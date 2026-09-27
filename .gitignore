@@ -134,3 +134,12 @@ game/assets/**/_pre-revoxel-*/
 # this directory. Its fonts, its .ui layouts and a workspace full of absolute
 # paths off one machine -- nothing in this project reads any of it.
 /config/
+
+# Downloaded survey data for the measured worlds (swisstopo, USGS 3DEP, NAIP,
+# ETOPO/EarthEnv) -- gigabytes, public, re-fetched by engine/tools/*fetch.py.
+source/earth/
+source/swiss/
+source/tahoe/
+# ...and what the converters derive from it, like the ignored *.vbdem/*.vbcov.
+engine/assets/dem/*.vbtrees
+engine/tools/rockybridge/build.log

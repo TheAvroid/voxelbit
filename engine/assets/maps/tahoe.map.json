@@ -1,0 +1,25 @@
+{
+    "map" : {
+        "name" : "voxelbit pine forest: Emerald Bay and the Desolation Wilderness edge, Lake Tahoe",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": { "text": "ReadyMap data courtesy of Pelican Mapping" }
+            },
+            { "name": "NAIP 2022 m_3812007_ne", "type": "GDALImage", "uri": "C:/voxelbit/source/tahoe/naip/m_3812007_ne_10_060_20220721.tif", "attribution": { "text": "USDA NAIP (public domain)" } },
+            { "name": "NAIP 2022 m_3812007_se", "type": "GDALImage", "uri": "C:/voxelbit/source/tahoe/naip/m_3812007_se_10_060_20220721.tif", "attribution": { "text": "USDA NAIP (public domain)" } },
+            { "name": "NAIP 2022 m_3812008_nw", "type": "GDALImage", "uri": "C:/voxelbit/source/tahoe/naip/m_3812008_nw_10_060_20220721.tif", "attribution": { "text": "USDA NAIP (public domain)" } },
+            { "name": "NAIP 2022 m_3812008_sw", "type": "GDALImage", "uri": "C:/voxelbit/source/tahoe/naip/m_3812008_sw_10_060_20220721.tif", "attribution": { "text": "USDA NAIP (public domain)" } },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            { "name": "3DEP 1m NoCAL Wildfires 2018 x74y432", "type": "GDALElevation", "uri": "C:/voxelbit/source/tahoe/dem/USGS_1m_x74y432_CA_NoCAL_Wildfires_B1_2018.tif", "attribution": { "text": "USGS 3DEP (public domain)" } },
+            { "name": "3DEP 1m Sierra Nevada B22 x74y432", "type": "GDALElevation", "uri": "C:/voxelbit/source/tahoe/dem/USGS_1M_10_x74y432_CA_SierraNevada_B22.tif", "attribution": { "text": "USGS 3DEP (public domain)" } },
+            { "name": "3DEP 1m Sierra Nevada B22 x75y432", "type": "GDALElevation", "uri": "C:/voxelbit/source/tahoe/dem/USGS_1M_10_x75y432_CA_SierraNevada_B22.tif", "attribution": { "text": "USGS 3DEP (public domain)" } }
+        ]
+    }
+}

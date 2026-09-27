@@ -423,6 +423,17 @@ struct Options {
     // camera in a fully resident ring. Flying passes through, so the ring
     // genuinely moves and the streamer is genuinely exercised.
     bool startFly = false;
+    // --terrain-classic: the generator as it was before the wipe (the DEM, the
+    // puzzle, water, trees). Without it the world is the blank plane -- see
+    // VoxelTerrain::flatWorld (user 2026-09-26: "wipe the terrain from the world").
+    bool terrainClassic = false;
+    // A MEASURED WORLD WAS ASKED FOR BY NAME (--dem, --acadia, --ouachita,
+    // --lauterbrunnen): its DEM loads and the blank plane stands aside.
+    bool measuredWorld = false;
+    // Open ground in the cover grows dense turf (VoxelTerrain::lushMeadows).
+    bool lushMeadows = false;
+    // Share of the tree stand kept (VoxelTerrain::standThin). --tahoe: 0.5.
+    float standThin = 1.0f;
     // PIN THE WHOLE WORLD TO ONE WOOD. Without either of these the biomes are
     // bands you walk between and /locate takes you to one; with one of them the
     // world is that wood everywhere, which is what a reproducible screenshot or
@@ -456,6 +467,11 @@ struct Options {
     // --desert: pin the world to the open sand. Its own landform, its own
     // floor, no water and no forest life -- see Biome::Desert.
     bool desertOnly = false;
+    // --arctic: pin the world to the ice. Its floor, its sea and its penguins
+    // everywhere -- see Biome::Arctic. A pinned world has no seams, so it
+    // stands on whatever DEM is loaded rather than the grafted Antarctic
+    // strip; the band in the ordinary world is where the real coast is.
+    bool arcticOnly = false;
     // --coords: open with the x/y/z readout already up. The same flag [F3]
     // toggles and the settings checkbox drives -- see showCoords_.
     bool coords = false;
@@ -722,6 +738,11 @@ struct Options {
     // trees stand and where the ground is bare, from a photograph rather
     // than from a threshold. Empty or missing = the old behaviour.
     std::string coverPath = asset("engine/assets/dem/rmnp50.vbcov");
+    // THE ARCTIC'S OWN GROUND -- Deception Island, South Shetlands, set into
+    // every arctic piece at load. See VoxelTerrain::carveWorld and
+    // engine/assets/dem/README.md. Empty leaves the arctic pieces on the main
+    // DEM like every other biome.
+    std::string arcticDemPath = asset("engine/assets/dem/deception17.vbdem");
     // WHETHER THE IMAGERY IS BELIEVED ABOUT THE GROUND as well as about the
     // water. See VoxelTerrain::coverGround: --acadia turns it off because the
     // Colorado classifier reads a Maine forest as bare rock, and --cover-water

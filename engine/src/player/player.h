@@ -133,7 +133,7 @@ inline float walkGroundM(const WalkWorld &w, float x, float z) {
 // ---------------------------------------------------------------------------
 // THE LAKE OVER ONE COLUMN: its surface, its bed, and whether there is one.
 //
-// v1 asks `waterAt(x, y, z)` once per probe height. On a heightfield that is
+// v1 asks `waterAt(x, z, y, z)` once per probe height. On a heightfield that is
 // the same two numbers compared twice, so this answers once and the probes are
 // comparisons -- and it goes through VoxelTerrain's own depth rule, so the
 // body cannot believe in water the mesher did not draw. That mattered: before

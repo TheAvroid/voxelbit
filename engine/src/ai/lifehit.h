@@ -193,6 +193,9 @@ inline LifeKind lifeAtSlot(int slot) {
         // off one is the joke v1 avoided by not putting it in the water.
         if (s < kBettaCount) return {"betta", false, false};
         s -= kBettaCount;
+        // THE COD, which IS a meal -- it is most of the fish anybody eats.
+        if (s < kCodCount) return {"cod", true, false};
+        s -= kCodCount;
         if (s < kLilyCount) return {};                // a lily pad is not alive
         s -= kLilyCount;
         if (s < kDflyCount) return {"dragonfly", false, true};

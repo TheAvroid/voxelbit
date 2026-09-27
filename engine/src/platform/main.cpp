@@ -62,6 +62,10 @@ void usage() {
         "  With --out, it renders one frame offline and exits.\n"
         "\n"
         "  --width N --height N      image / window size    (default 1280x720)\n"
+        "  --terrain-classic         the old terrain (DEM, biomes, water, trees); default is a blank plane\n"
+        "  --tahoe                   a true pine forest: Emerald Bay / Desolation Wilderness, Lake Tahoe\n"
+        "  --rocky                   the Earth through Rocky (tools/rockybridge/rocky2vb output)\n"
+        "  --lauterbrunnen           the Swiss Alps from swisstopo tiles, with the lidar's trees\n"
         "  --spp N                   samples per pixel      (default 64, offline only)\n"
         "  --spf N                   samples traced per displayed frame (viewer)\n"
         "  --shadow-rays N           sun samples per vertex           (default 1)\n"
@@ -226,6 +230,11 @@ void usage() {
         "  --coords                  open with the x y z readout up (F3 toggles it)\n"
         "  --desert                  pin the world to the open sand: dunes, cacti,\n"
         "                            scrub and no water at all\n"
+        "  --arctic                  pin the world to the ice: snow, glacier ice,\n"
+        "                            bare rock, a sea and penguins. Unpinned, the\n"
+        "                            arctic pieces stand on REAL Antarctic ground --\n"
+        "                            Deception Island -- and the game opens there\n"
+        "  --no-arctic-dem           leave the arctic band on the main DEM\n"
         "  --deathvalley             ...on the REAL thing -- 50 km of Death Valley,\n"
         "                            California, centred on the Mesquite Flat dunes\n"
         "                            ground with pink crowns, pink butterflies and\n"
@@ -348,7 +357,7 @@ bool parseLifeOpt(const std::string &a, int argc, char **argv, int &i, Options *
     // A gain over the stride and breath in render/helditem.h -- see kHandSway.
     if (a == "--hand-sway") { argFloat(argc, argv, i, &o->handSway); return true; }
     if (a == "--bird-dir") { if (i + 1 < argc) o->birdDir = argv[++i]; return true; }
-    if (a == "--dem") { if (i + 1 < argc) o->demPath = argv[++i]; return true; }
+    if (a == "--dem") { if (i + 1 < argc) o->demPath = argv[++i]; o->measuredWorld = true; return true; }
     // -----------------------------------------------------------------------
     // --acadia -- THE BIRCH WOOD ON MOUNT DESERT ISLAND.
     //
@@ -401,6 +410,7 @@ bool parseLifeOpt(const std::string &a, int argc, char **argv, int &i, Options *
     // fields rather than being read at load.
     // -----------------------------------------------------------------------
     if (a == "--acadia") {
+        o->measuredWorld = true;
         o->demPath = asset("engine/assets/dem/acadia10.vbdem");
         // -- THE IMAGERY, FOR THE WATER AND NOTHING ELSE --------------------
         //
@@ -498,7 +508,100 @@ bool parseLifeOpt(const std::string &a, int argc, char **argv, int &i, Options *
     //     called something else, which is the reservoir surface the imagery
     //     reads as dark forest. Without that pass this window is a third of a
     //     lake.
+    // -- THE SWISS ALPS: Lauterbrunnen, 4 x 4 km at 0.5 m -------------------
+    //
+    // (user 2026-09-26: "I want data that has alot of detail. We should be
+    //  able to generate cliffs, rocks, trees that are hyper detailed" -> "what
+    //  about doing the swiss alps?" -> "yes".)
+    //
+    // swisstopo's open data: swissALTI3D 0.5 m bare ground, SWISSIMAGE 10 cm
+    // photograph, swissSURFACE3D lidar (268 M points) -- LV95 tiles E 2633-2637,
+    // N 1156-1160: the valley floor south of the village (786-857 m), the
+    // Muerren shelf 800 m above it to the west, and the cliff walls between.
+    // Built by tools/swissfetch.py -> swissimg.py -> swiss2raw.cpp; see
+    // assets/dem/README.md. TRUE SCALE, TRUE HEIGHT: 0.5 m is five voxels.
+    //
+    // THE PINE because this is spruce country, and pinned so none of the
+    // biome machinery (pieces, carve, channels) touches measured ground.
+    // -- THE EARTH THROUGH ROCKY (user 2026-09-26: "restart the terrain again
+    //    and use this library for mapping the earth data correctly") ------
+    //
+    // assets/dem/rocky.vbdem/.vbcov are written by tools/rockybridge/rocky2vb
+    // from assets/maps/earth.map.json: Rocky (pelicanmapping/rocky) opens the
+    // map's layers -- ReadyMap's global 90 m elevation and 15 m imagery, with
+    // any finer local survey stacked over them -- and samples them on a
+    // transverse Mercator centred on the chosen point, so a world metre is a
+    // metre of ground. Built for the Lauterbrunnen block's centre (46.572358,
+    // 7.895185), so the same camera stands under the same wall. Any other
+    // place on Earth is one rocky2vb run away.
+    // -- A TRUE PINE FOREST: EMERALD BAY AND THE DESOLATION EDGE, LAKE TAHOE --
+    //
+    // (user 2026-09-26: "give me a place in the world that is in the pine
+    //  forest and has alot of water pockets and mountains/cliffs".)
+    //
+    // 6 x 6 km centred on 38.948 N, 120.127 W at 1 m, true scale: Jeffrey and
+    // lodgepole pine on glaciated granite, the Velma Lakes, Eagle, Granite and
+    // a dozen tarns, the Maggies Peaks walls and the west shore of Emerald Bay
+    // (1,898 m, Lake Tahoe's own surface) up to 2,838 m on the crest. USGS
+    // 3DEP 1 m lidar ground + 2022 NAIP 0.6 m photographs, mapped through
+    // Rocky (assets/maps/tahoe.map.json -> tools/rockybridge/rocky2vb). The
+    // lakes are found from the lidar's hydro-flattening (dead-flat and dark).
+    //
+    // Spawn NEAR, not AT (camPlace): a 7 ha lake at 2,127 m with 158 m of
+    // granite within 300 m; the picker finds its shore and faces the water.
+    if (a == "--tahoe") {
+        o->measuredWorld = true;
+        o->demPath = asset("engine/assets/dem/tahoe.vbdem");
+        o->coverPath = asset("engine/assets/dem/tahoe.vbcov");
+        o->demScale = 1.0f;
+        o->demExag = 1.0f;
+        o->pineOnly = true;
+        o->camX = 416.0f;
+        o->camZ = 657.0f;
+        o->camPlace = true;
+        // THE FULL STAND. It was halved for a while (standThin 0.5) and then
+        // restored (user 2026-09-26: "restore the trees"). To thin it, set
+        // o->standThin here -- NOT --density, which saturates at true scale
+        // and removes nothing (see VoxelTerrain::standThin).
+        return true;
+    }
+    if (a == "--rocky") {
+        o->measuredWorld = true;
+        o->demPath = asset("engine/assets/dem/rocky.vbdem");
+        o->coverPath = asset("engine/assets/dem/rocky.vbcov");
+        o->demScale = 1.0f;
+        o->demExag = 1.0f;
+        o->pineOnly = true;
+        o->lushMeadows = true;
+        o->camX = 1150.0f;
+        o->camZ = -600.0f;
+        o->camGiven = true;
+        o->yaw = 250.0f;
+        o->yawGiven = true;
+        return true;
+    }
+    if (a == "--lauterbrunnen") {
+        o->measuredWorld = true;
+        o->demPath = asset("engine/assets/dem/lauterbrunnen.vbdem");
+        o->coverPath = asset("engine/assets/dem/lauterbrunnen.vbcov");
+        o->demScale = 1.0f;
+        o->demExag = 1.0f;
+        o->pineOnly = true;
+        o->lushMeadows = true;
+        // IN THE MEADOW UNDER THE WEST WALL, FACING IT -- hundreds of metres
+        // of limestone, the measured spruce at its foot. Pinned (camGiven,
+        // yawGiven) because the spawn picker wandered ~1 km off any hint and
+        // put the walls out of the view disc; --cam-x/--cam-z/--yaw after
+        // this still override it.
+        o->camX = 1150.0f;
+        o->camZ = -600.0f;
+        o->camGiven = true;
+        o->yaw = 250.0f;
+        o->yawGiven = true;
+        return true;
+    }
     if (a == "--ouachita") {
+        o->measuredWorld = true;
         o->demPath = asset("engine/assets/dem/ouachita12.vbdem");
         o->coverPath = asset("engine/assets/dem/ouachita12.vbcov");
         o->demScale = 1.0f;     // 174-513 m asl: the stand table floors at 120
@@ -602,6 +705,9 @@ bool parse(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer) {
         // "compiler limit: blocks nested too deeply" (C1061), not a warning.
         // Anything new goes here, before it, and continues.
         if (a == "--water-ui") { o->waterPanelAtStart = true; continue; }
+        // BEFORE THE CHAIN -- see the note above. The old terrain generator;
+        // the default is the blank plane (VoxelTerrain::flatWorld).
+        if (a == "--terrain-classic") { o->terrainClassic = true; continue; }
         // BEFORE THE CHAIN, like every flag added since the C1061 -- see the
         // note above. Puts the three pause buttons up as soon as the spawn has
         // settled, so --shot-ui and --out can photograph them with no
@@ -660,6 +766,9 @@ bool parse(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer) {
         if (a == "--fullscreen") { o->fullscreen = true; o->fullscreenGiven = true; continue; }
         if (a == "--windowed") { o->fullscreen = false; o->fullscreenGiven = true; continue; }
         if (a == "--desert") { o->desertOnly = true; continue; }
+        // Out here with the other pins, for the C1061 reason above.
+        if (a == "--arctic") { o->arcticOnly = true; continue; }
+        if (a == "--no-arctic-dem") { o->arcticDemPath.clear(); continue; }
         if (a == "--coords") { o->coords = true; continue; }
         // -- DEATH VALLEY, CALIFORNIA -------------------------------------
         //

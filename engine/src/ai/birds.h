@@ -902,7 +902,8 @@ class Birds {
             // (see kSongDesertOut): this is v1's rule and v1 states it about
             // WHERE, not about what -- "the birds should be oak and pine
             // forests only. I only want them disabled in the desert".
-            if (terrain_ && terrain_->desertMix(s.cx) >= 0.5f) continue;
+            if (terrain_ && terrain_->desertMix(s.cx, s.cz) >= 0.5f) continue;
+            if (terrain_ && terrain_->arcticMix(s.cx, s.cz) >= 0.5f) continue;   // ...nor the ice
             const float tall = s.top - s.baseY;
             if (tall < kBirdMinTreeM) continue;
 
@@ -993,7 +994,7 @@ class Birds {
             // nothing else belongs there. Asked of the PERCH rather than of the
             // player, so a bird in a cherry at the edge of the band is pink and
             // one in the oak forty metres away is not.
-            const bool bloss = terrain_ && terrain_->cherryMix(lastX) >= 0.5f;
+            const bool bloss = terrain_ && terrain_->cherryMix(lastX, lastZ) >= 0.5f;
             int sp;
             if (bloss && species_[size_t(kBirdPink)].ok) {
                 sp = kBirdPink;

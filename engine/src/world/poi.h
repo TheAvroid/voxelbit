@@ -92,7 +92,15 @@ class PoiIndex {
     const std::vector<Poi> &all() const { return poi_; }
 
     // ----------------------------------------------------------------- build
-    void build(const DemField &dem, const CoverField &cov) {
+    // `foreign` answers true for a world point whose ground is NOT this
+    // window's own -- an arctic piece (Deception Island) or a channel, both
+    // cut in by VoxelTerrain::carveWorld. A feature there is refused outright: every
+    // name below is a place in the window the DEM was cut from, and one of
+    // them landing on Deception Island would send "/locate granby" to a
+    // glacier. Lake Granby's published point is inside the grafted sea's
+    // bounding box, which is exactly how that would happen.
+    void build(const DemField &dem, const CoverField &cov,
+               const std::function<bool(float, float)> &foreign = {}) {
         poi_.clear();
         if (!dem.ok()) return;
         const int w = dem.w(), h = dem.h();
@@ -138,6 +146,7 @@ class PoiIndex {
                         break;
                     }
                 if (!apart) continue;
+                if (foreign && foreign(x, z)) continue;
                 if (!dominates(dem, i, j, c.first, domR)) continue;
                 Poi p;
                 p.x = x; p.z = z; p.m = c.first; p.lake = false;
@@ -251,6 +260,7 @@ class PoiIndex {
                         const float d = (x - cx) * (x - cx) + (z - cz) * (z - cz);
                         if (d < bd) { bd = d; bx = x; bz = z; }
                     }
+                    if (foreign && (foreign(bx, bz) || foreign(cx, cz))) continue;
                     Poi p;
                     p.x = bx; p.z = bz;
                     p.m = surf; p.lake = true; p.size = float(n);

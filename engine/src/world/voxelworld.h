@@ -46,6 +46,9 @@
 #include <set>
 #include <memory>
 #include <mutex>
+#include <atomic>
+#include <climits>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -389,7 +392,26 @@ constexpr uint8_t SNOW_COUNT = 3;   // 72..74
 // a boulder's moss and for the cap of a mushroom you can chop.
 constexpr uint8_t CPINK_0 = 75;
 constexpr uint8_t CPINK_COUNT = 6;   // 75..80
-constexpr uint8_t TREE_BASE = 81;  // model palette entries are allocated from here up
+// -- THE ARCTIC'S GLACIER ICE, 2026-09-26 -----------------------------------
+//
+// (user: "create a new biome called the arctic ... alot of water and glaciers
+//  type of terrain".)
+//
+// SNOW IS NOT ICE, and the arctic needs both. SNOW_0..2 is the matte white
+// the summits wear; a glacier where it steepens toward the sea, and every
+// calving face, is old compressed ice -- blue, because a metre of it absorbs
+// the red end, and smoother than snow, because it has been scoured. Painting
+// those faces snow white is what makes a glacier read as a snowfield.
+//
+// THREE, for the reason the snow's own note gives: one value over a whole ice
+// face is a painted plane. Deep, mid and pale, dithered per column.
+//
+// NEW SLOTS AFTER THE PINK, and the chain of static_asserts in world.h is
+// extended by one link so TREE_BASE is still "everything the terrain paints
+// is below this". Three of the palette's spare entries.
+constexpr uint8_t ICE_0 = 81;
+constexpr uint8_t ICE_COUNT = 3;   // 81..83
+constexpr uint8_t TREE_BASE = 84;  // model palette entries are allocated from here up
 constexpr uint8_t COUNT = 255;
 }  // namespace mat
 
@@ -2010,6 +2032,14 @@ class Palette {
         set(mat::SNOW_0 + 0, 0.930f, 0.945f, 0.970f, 0.95f);
         set(mat::SNOW_0 + 1, 0.945f, 0.955f, 0.975f, 0.95f);
         set(mat::SNOW_0 + 2, 0.915f, 0.935f, 0.965f, 0.95f);
+        // -- GLACIER ICE, LINEAR -- sRGB (122,176,214), (160,204,232) and
+        // (196,226,244) decoded once, the trap the note over the sand is about.
+        // Bluer the deeper, which is what ice is. 0.45 rough: scoured and wet
+        // enough to take a soft highlight -- the one thing that separates an ice
+        // face from the snow above it once the colour is bleached by the sun.
+        set(mat::ICE_0 + 0, 0.195f, 0.434f, 0.672f, 0.45f);
+        set(mat::ICE_0 + 1, 0.352f, 0.604f, 0.807f, 0.45f);
+        set(mat::ICE_0 + 2, 0.552f, 0.760f, 0.904f, 0.45f);
         // WATER, AS A PLACEHOLDER TONE AND NOTHING MORE. A lake is a dielectric
         // and wants the delta lobe and the Beer-Lambert depth term that v1 and
         // v4 both carry in the tracer; none of that is here yet. This entry is
@@ -2098,6 +2128,7 @@ inline bool isSand(uint8_t m) {
 }
 inline bool isSoil(uint8_t m) { return m >= mat::SOIL_0 && m < mat::SOIL_0 + mat::SOIL_COUNT; }
 inline bool isSnow(uint8_t m) { return m >= mat::SNOW_0 && m < mat::SNOW_0 + mat::SNOW_COUNT; }
+inline bool isIce(uint8_t m) { return m >= mat::ICE_0 && m < mat::ICE_0 + mat::ICE_COUNT; }
 // THE BARE GROUND THE AERIAL IMAGERY PAINTS -- ten shades of decomposed
 // granite, dark olive to pale tan. See mat::GROUND_0. It had no predicate at
 // all, which is how it stayed out of every question a tool asks.
@@ -3194,9 +3225,15 @@ inline constexpr uint8_t kWoodCherry = 8u;
 // kWoodPine belongs on open sand, and leaving it out of both is what makes
 // "the forest life is not here" the default rather than a list of exceptions.
 inline constexpr uint8_t kWoodDesert = 16u;
+// ...AND THE ARCTIC, WHICH IS NOT A WOOD EITHER (user 2026-09-26). Ice, sea
+// and bare rock: no tree grows in it and no forest animal belongs in it, so it
+// is in no forest mask -- which, as with the desert, makes "the forest life is
+// not here" the default rather than a list of exceptions. Its one animal, the
+// penguin, names this bit and nothing else does.
+inline constexpr uint8_t kWoodArctic = 32u;
 inline constexpr uint8_t kWoodBroad = kWoodBirch | kWoodOak | kWoodCherry;
 inline constexpr uint8_t kWoodAll =
-    kWoodPine | kWoodBirch | kWoodOak | kWoodCherry | kWoodDesert;
+    kWoodPine | kWoodBirch | kWoodOak | kWoodCherry | kWoodDesert | kWoodArctic;
 // -- ...AND "EVERY WOOD", WHICH IS NO LONGER THE SAME SET -------------------
 //
 // kWoodAll does double duty: it is the full mask AND the sentinel every life
@@ -3291,6 +3328,27 @@ enum class Biome : uint8_t {
     // sum to zero and every density that lerps on them is already zero. The
     // forest thins into the rim and stops, with no gate written anywhere.
     Desert,
+    // -- ...AND THE ARCTIC, WHICH IS MEASURED ANTARCTICA ---------------------
+    //
+    // (user 2026-09-26: "create a new biome called the arctic ... get real data
+    //  from earth from somewhere in the artic. I want to have alot of water and
+    //  glaciers ... a place where penguins naturally live ... obeys the same
+    //  biome rules as everything else ... the player automatically spawns in
+    //  the arctic now.")
+    //
+    // PENGUINS DO NOT LIVE IN THE ARCTIC, so the two halves of that ask point
+    // at opposite poles. The ground is ANTARCTIC and the biome keeps the name
+    // it was asked for. Since the afternoon of the same day ("gather new data
+    // for the arctic, I dont like the layout") it is DECEPTION ISLAND in the
+    // South Shetlands -- the flooded caldera of Port Foster, Whalers Bay, a
+    // chinstrap colony at Baily Head -- set whole into every arctic piece of
+    // the puzzle. See VoxelTerrain::carveWorld.
+    //
+    // THE DESERT'S SHAPE, NOT THE CHERRY'S: its own floor (ice, snow, rock),
+    // its own water (the island's sea), no forest life, and OUT of the
+    // three-way view, so every forest density falls to zero through it with
+    // no gate written.
+    Arctic,
 };
 
 // ---------------------------------------------------------------------------
@@ -3685,7 +3743,7 @@ inline bool isSoilMat(uint8_t m) {
     // is not rock, and rock is the pick's.
     return m == mat::DIRT || m == mat::MOSS || m == mat::SILT || m == mat::TILLED ||
            isSand(m) || isSeed(m) || isGrass(m) || isBGrass(m) || isSoil(m) ||
-           isLitter(m) || isGround(m) || isSnow(m);
+           isLitter(m) || isGround(m) || isSnow(m) || isIce(m);
 }
 
 // ---------------------------------------------------------------------------
@@ -3702,7 +3760,7 @@ inline bool isSoilMat(uint8_t m) {
 // lives beside the other one is the only way that stays obvious.
 // ---------------------------------------------------------------------------
 inline bool isTillableMat(uint8_t m) {
-    return isSoilMat(m) && !isSand(m) && !isGround(m) && !isSnow(m);
+    return isSoilMat(m) && !isSand(m) && !isGround(m) && !isSnow(m) && !isIce(m);
 }
 
 class VoxelTerrain {
@@ -4267,6 +4325,11 @@ class VoxelTerrain {
         // A MOUNTAIN OR A STORM. The snowline is altitude and needs the DEM;
         // a blanket that has settled out of the weather does not.
         if (!dem_.ok() && snowLay <= 0.0f) return 0.0f;
+        // THE RETURN BELOW IS MULTIPLIED BY snowLay, so with none fallen the
+        // answer is zero whatever the rest says -- and the rest asks the
+        // puzzle which piece this is, on every height query in the world.
+        // Measured nothing; it is the arithmetic of the last line.
+        if (snowLay <= 0.0f) return 0.0f;
         // -- NOT ON THE DESERT'S MOUNTAINS (user 2026-09-19) ----------------
         //
         // Snow is decided by ALTITUDE alone, which was the whole world until a
@@ -4281,7 +4344,7 @@ class VoxelTerrain {
         // north-south line of snow down the rim. Multiplying keeps that
         // promise -- the drifts thin out across the blend and are gone by the
         // time the cacti start.
-        const float dry = 1.0f - desertMix(x);
+        const float dry = 1.0f - desertMix(x, z);
         if (dry <= 0.0f) return 0.0f;
         // THE ALTITUDE TERM IS THE SEASON'S TO OVERRIDE. Without a DEM there
         // is no "above sea level" to ask, and with the season on the answer is
@@ -4398,9 +4461,716 @@ class VoxelTerrain {
     bool usingCover() const { return cover_.ok(); }
     CoverField cover_;
 
+    // -- THE LIDAR'S OWN TREES ----------------------------------------------
+    //
+    // (user 2026-09-26: "generate cliffs, rocks, trees that are hyper
+    //  detailed" -> the Swiss Alps.)
+    //
+    // One entry per crown the point cloud found (tools/swiss2raw.cpp writes
+    // them beside the .vbdem as .vbtrees): where it stands, how tall it is,
+    // how wide its crown. With these loaded ChunkMesher::scatter stops
+    // inventing a stand and plants THESE, each with the model nearest its
+    // measured height -- see ChunkMesher::scatter and collectTrees.
+    //
+    // Shared, never copied: the mesher and every worker hold a by-value copy
+    // of the terrain, and 138,000 trees binned by chunk is not something to
+    // duplicate sixteen times.
+    struct LidarTree { float x, z, h, r; };   // world m, world m, height m, crown radius m
+    struct LidarForest {
+        std::vector<LidarTree> trees;
+        std::unordered_map<int64_t, std::vector<uint32_t>> byChunk;
+    };
+    std::shared_ptr<const LidarForest> lidar_;
+    static int64_t lidarKey(int cx, int cz) { return (int64_t(cx) << 32) ^ int64_t(uint32_t(cz)); }
+    bool loadLidarTrees(const std::string &path) {
+        lidar_.reset();
+        FILE *f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        char magic[8] = {0};
+        int32_t n = 0;
+        if (fread(magic, 8, 1, f) != 1 || memcmp(magic, "VBTREE1", 7) != 0 || fread(&n, 4, 1, f) != 1 || n < 0) {
+            fclose(f);
+            return false;
+        }
+        auto forest = std::make_shared<LidarForest>();
+        forest->trees.resize(size_t(n));
+        const size_t got = fread(forest->trees.data(), sizeof(LidarTree), size_t(n), f);
+        fclose(f);
+        if (got != size_t(n)) return false;
+        // The file is metres east and south of the grid's north-west corner;
+        // the world is centred on the grid and divided by the shrink.
+        const float s = dem_.ok() ? dem_.shrink() : 1.0f;
+        const float hx = dem_.ok() ? dem_.spanX() * 0.5f : 0.0f, hz = dem_.ok() ? dem_.spanZ() * 0.5f : 0.0f;
+        for (uint32_t i = 0; i < uint32_t(n); ++i) {
+            LidarTree &t = forest->trees[i];
+            t.x = t.x / s - hx;
+            t.z = t.z / s - hz;
+            const int cx = int(floorf(t.x / CHUNK_M)), cz = int(floorf(t.z / CHUNK_M));
+            forest->byChunk[lidarKey(cx, cz)].push_back(i);
+        }
+        lidar_ = std::move(forest);
+        return true;
+    }
+    bool hasLidarTrees() const { return lidar_ && !lidar_->trees.empty(); }
+    size_t lidarTreeCount() const { return lidar_ ? lidar_->trees.size() : 0; }
+    const std::vector<uint32_t> *lidarTreesIn(int cx, int cz) const {
+        if (!lidar_) return nullptr;
+        const auto it = lidar_->byChunk.find(lidarKey(cx, cz));
+        return it == lidar_->byChunk.end() ? nullptr : &it->second;
+    }
+    const LidarTree &lidarTree(uint32_t i) const { return lidar_->trees[i]; }
+
+    // -----------------------------------------------------------------------
+    // THE PUZZLE, CUT INTO THE MEASURED GROUND AT LOAD.
+    //
+    // (user 2026-09-26: "can you seperate the biomes with water ... make the
+    //  biomes fit together like puzzle pieces", and "gather new data for the
+    //  arctic" -- Deception Island, 40 m channels, 1.2 km pieces.)
+    //
+    // THREE THINGS HAPPEN TO EVERY POSTING OF THE WINDOW, and all of them are
+    // written into dem_ and cover_ rather than asked per column, for the reason
+    // the old arctic graft gave: the water is the cover's mask plus the shore
+    // planes baked off it, the bed is carved from those planes, and the spawn,
+    // /locate, the poi pass, the lake life and the float watch all read the
+    // two grids. Written here, there is still one DEM and one cover, and a
+    // channel is simply water they know about.
+    //
+    //  * WITHIN kChannelHalfM OF A BORDER BETWEEN TWO BIOMES IT IS SEA -- one
+    //    level for the whole world, the window's own lowest posting, so every
+    //    channel is one flat body of water however high the ground it cuts
+    //    through. (A channel at the ground's own height would have to climb a
+    //    mountain range, and water that climbs is the bug this engine has
+    //    spent most of its water notes getting rid of.)
+    //
+    //  * THE COAST COMES DOWN TO IT, on a smoothstep whose width grows with how
+    //    high the ground is: at most kCoastGrade of rise per metre, never less
+    //    than kCoastMinM nor more than kCoastMaxM. A meadow reaches the water
+    //    in 25 m; a ridge 200 m up takes 290 m to come down, which is a steep
+    //    mountain shore rather than a wall.
+    //
+    //  * AN ARCTIC PIECE IS DECEPTION ISLAND. The whole island, centred on the
+    //    piece and compressed kArcticShrink:1 horizontally so its 14 km ring
+    //    fits the piece's 1.2 km, at the world's own vertical scale so Mount
+    //    Pond is as tall as a Colorado ridge of the same height would be. Its
+    //    sea IS the channel sea -- Copernicus writes the ocean at 0 m and the
+    //    channels sit at the datum -- so the arctic needs no seating of its own
+    //    and meets its neighbours the way every piece does: across water.
+    //
+    // A LAKE THE RESHAPING WOULD TILT IS DRIED WHOLE. Anything inside the
+    // coast ramp has had its heights scaled toward the sea, so a lake lying
+    // across that line is no longer level; clipping it would stand water
+    // against air. See CoverField::dropWaterTouchingCells.
+    //
+    // INSIDE THE WINDOW ONLY. Past the edge the ground is the exterior plain
+    // plus each biome's invented relief, and there is no channel there -- the
+    // spawn and /locate both keep 200 m inside the window.
+    // -----------------------------------------------------------------------
+    // =======================================================================
+    // THE GROUND CHOOSES ITS BIOME, AND THE WATER FOLLOWS THE GROUND.
+    //
+    // (user 2026-09-26, taking three of the recommendations: "choose each
+    //  piece's biome to suit its ground", "let the sea level vary by region",
+    //  "keep more of each piece's interior untouched".)
+    //
+    // WHAT WAS WRONG with the first cut of the puzzle, measured on it: the
+    // biome was a hash, so a desert could land on the Continental Divide and
+    // the arctic in a valley; and every channel sat at ONE sea level, the
+    // window's lowest posting, so every mountain piece was dragged down two or
+    // three hundred metres to meet it -- half the window was coast ramp and
+    // 365,000 cells of Colorado lake were dried to make room.
+    // =======================================================================
+
+    // -- WHICH BIOME A PIECE IS, BY ITS GROUND -------------------------------
+    //
+    // Every site whose piece lies inside the measured window is ranked by the
+    // height of the ground at its middle, with a small hashed jitter so the
+    // biomes are not simply contour bands:
+    //
+    //     top 16%          arctic   -- the ice is the highest ground there is
+    //     next 20%         pine     -- the high conifer wood
+    //     middle 32%       oak on the steeper half, birch on the gentler --
+    //                      "low rounded hills" is the birch's own description
+    //     bottom 32%       desert on the flatter half, cherry on the rest
+    //
+    // RANKED, NOT THRESHOLDED, so every biome gets its share of the window
+    // whatever the window's relief is -- Colorado and a flatter DEM both come
+    // out one sixth arctic.
+    //
+    // FROZEN AT LOAD, before carveWorld rewrites the heights it was decided
+    // from -- a site asked again after the carve would see its own island and
+    // could change its mind. Outside the window the old hash stands.
+    std::vector<uint8_t> siteGrid_;   // bandIndex per site, 255 = not decided here
+    int sgCx0_ = 0, sgCz0_ = 0, sgW_ = 0, sgH_ = 0;
+    static constexpr uint8_t kSiteUndecided = 255u;
+    Biome siteBiomeByGround(int cx, int cz, bool *have) const {
+        *have = false;
+        const int i = cx - sgCx0_, j = cz - sgCz0_;
+        if (i < 0 || j < 0 || i >= sgW_ || j >= sgH_) return Biome::Pine;
+        const uint8_t b = siteGrid_[size_t(j) * size_t(sgW_) + size_t(i)];
+        if (b == kSiteUndecided) return Biome::Pine;
+        *have = true;
+        return biomeOfIndex(b);
+    }
+    int assignBiomesByGround() {
+        if (!dem_.ok() || forced) return 0;
+        const float hx = 0.5f * dem_.spanX(), hz = 0.5f * dem_.spanZ();
+        const float reach = kWarpBroadM + kWarpKnobM + kPieceM;
+        sgCx0_ = int(floorf((-hx - reach) / kPieceM));
+        sgCz0_ = int(floorf((-hz - reach) / kPieceM));
+        sgW_ = int(ceilf((hx + reach) / kPieceM)) - sgCx0_ + 1;
+        sgH_ = int(ceilf((hz + reach) / kPieceM)) - sgCz0_ + 1;
+        siteGrid_.assign(size_t(sgW_) * size_t(sgH_), kSiteUndecided);
+        struct Site { int k; float rank, grade; };
+        std::vector<Site> s;
+        std::vector<std::pair<float, int>> byHeight;
+        for (int j = 0; j < sgH_; ++j)
+            for (int i = 0; i < sgW_; ++i) {
+                float x, z;
+                pieceCentre(sgCx0_ + i, sgCz0_ + j, &x, &z);
+                if (fabsf(x) > hx - 100.0f || fabsf(z) > hz - 100.0f) continue;
+                const float d = 100.0f;
+                const float gx = (dem_.heightM(x + d, z) - dem_.heightM(x - d, z)) / (2.0f * d);
+                const float gz = (dem_.heightM(x, z + d) - dem_.heightM(x, z - d)) / (2.0f * d);
+                const int k = j * sgW_ + i;
+                s.push_back({k, 0.0f, sqrtf(gx * gx + gz * gz)});
+                byHeight.push_back({dem_.heightM(x, z), int(s.size()) - 1});
+            }
+        if (s.size() < 6) return 0;
+        std::sort(byHeight.begin(), byHeight.end());
+        for (size_t r = 0; r < byHeight.size(); ++r) {
+            Site &st = s[size_t(byHeight[r].second)];
+            const uint32_t hh = hashU32(uint32_t(st.k) * 0x9E37u, 0xB10E5u);
+            st.rank = float(r) / float(byHeight.size() - 1) + (hashUnit(0x7E11u, hh) - 0.5f) * 0.12f;
+        }
+        // Group by rank, then split the two mixed groups by slope.
+        std::vector<int> mid, low;
+        for (size_t n = 0; n < s.size(); ++n) {
+            const float r = s[n].rank;
+            uint8_t b;
+            if (r >= 0.84f) b = uint8_t(bandIndex(Biome::Arctic));
+            else if (r >= 0.64f) b = uint8_t(bandIndex(Biome::Pine));
+            else if (r >= 0.32f) { mid.push_back(int(n)); continue; }
+            else { low.push_back(int(n)); continue; }
+            siteGrid_[size_t(s[n].k)] = b;
+        }
+        auto split = [&](std::vector<int> &g, Biome steep, Biome gentle) {
+            std::sort(g.begin(), g.end(),
+                      [&](int a, int b) { return s[size_t(a)].grade > s[size_t(b)].grade; });
+            for (size_t n = 0; n < g.size(); ++n)
+                siteGrid_[size_t(s[size_t(g[n])].k)] =
+                    uint8_t(bandIndex(n < g.size() / 2 ? steep : gentle));
+        };
+        split(mid, Biome::Oak, Biome::Birch);
+        split(low, Biome::Cherry, Biome::Desert);
+        regionKey_ = hashU32(regionKey_ ^ 0xE1E7A7u, uint32_t(s.size()));
+        return int(s.size());
+    }
+
+    // -- WHERE THE WATER STANDS, BY REGION -----------------------------------
+    //
+    // A coarse map of the LOW ground: the window's heights, a minimum over
+    // kLevelLowRadiusM (so the water is never set above the valleys it runs
+    // through) and blurred over kLevelBlurM (so it does not change its mind
+    // every cell). CONTINUOUS -- no terraces -- and read IN PLACE by every
+    // posting, so the water surface is one smooth sheet over the whole
+    // window and nothing built on it can step. See settleWaterLevels for the
+    // one place it is made flat on purpose: the arctic's seas.
+    static constexpr float kLevelCellM = 30.0f;
+    // 90 m, not 240: a wider minimum set the water by lows well away from the
+    // channel, and the banks then had that much further to fall.
+    static constexpr float kLevelLowRadiusM = 90.0f;
+    static constexpr float kLevelBlurM = 180.0f;
+    std::vector<float> levelGrid_;   // ASL, blurred
+    std::vector<float> seaGrid_;     // ASL, the level actually used -- see settleWaterLevels
+    std::vector<float> lowGrid_;     // ASL, the minimum before the blur -- the ceiling
+    int lgW_ = 0, lgH_ = 0;
+    float lgX0_ = 0.0f, lgZ0_ = 0.0f;
+    void buildWaterLevels() {
+        if (!dem_.ok()) return;
+        const float sx = dem_.spanX(), sz = dem_.spanZ();
+        lgW_ = int(sx / kLevelCellM) + 2;
+        lgH_ = int(sz / kLevelCellM) + 2;
+        lgX0_ = -0.5f * sx;
+        lgZ0_ = -0.5f * sz;
+        std::vector<float> g(size_t(lgW_) * size_t(lgH_)), t(g.size());
+        for (int j = 0; j < lgH_; ++j)
+            for (int i = 0; i < lgW_; ++i) {
+                // THE LOWEST OF NINE, not the middle: one sample per 30 m cell
+                // would step over a narrow valley floor entirely.
+                float lo = 1e30f;
+                for (int b = -1; b <= 1; ++b)
+                    for (int a = -1; a <= 1; ++a)
+                        lo = minf(lo, dem_.aslAt(lgX0_ + (float(i) + 0.5f + a * 0.33f) * kLevelCellM,
+                                                 lgZ0_ + (float(j) + 0.5f + b * 0.33f) * kLevelCellM));
+                g[size_t(j) * size_t(lgW_) + size_t(i)] = lo;
+            }
+        auto idx = [&](int i, int j) { return size_t(j) * size_t(lgW_) + size_t(i); };
+        const int r = maxi(1, int(kLevelLowRadiusM / kLevelCellM));
+        for (int j = 0; j < lgH_; ++j)   // min along rows...
+            for (int i = 0; i < lgW_; ++i) {
+                float m = 1e30f;
+                for (int a = maxi(0, i - r); a <= mini(lgW_ - 1, i + r); ++a) m = minf(m, g[idx(a, j)]);
+                t[idx(i, j)] = m;
+            }
+        for (int j = 0; j < lgH_; ++j)   // ...then down columns
+            for (int i = 0; i < lgW_; ++i) {
+                float m = 1e30f;
+                for (int b = maxi(0, j - r); b <= mini(lgH_ - 1, j + r); ++b) m = minf(m, t[idx(i, b)]);
+                g[idx(i, j)] = m;
+            }
+        // THE MINIMUM IS KEPT, and the level may never rise above it -- see
+        // waterLevelAsl. The blur below averages valley floors with the slopes
+        // round them, so on its own it put a channel ABOVE the valley it was
+        // crossing, and the carve then built levees to hold it up: the first
+        // render of the doubled rivers was an aqueduct on grey walls.
+        // ...LIGHTLY SMOOTHED ITSELF, one 60 m box pass: the raw minimum is
+        // creased wherever the ground under it has a cliff, and a crease in
+        // the ceiling squeezed a whole terrace's cascade into a posting or
+        // two -- a 12 m step that the beach then carried out into the land.
+        {
+            lowGrid_ = g;
+            const int lb = 2;
+            std::vector<float> u(g.size());
+            for (int j = 0; j < lgH_; ++j)
+                for (int i = 0; i < lgW_; ++i) {
+                    float sum = 0.0f;
+                    int n = 0;
+                    for (int a = maxi(0, i - lb); a <= mini(lgW_ - 1, i + lb); ++a, ++n) sum += g[size_t(j) * size_t(lgW_) + size_t(a)];
+                    u[size_t(j) * size_t(lgW_) + size_t(i)] = sum / float(n);
+                }
+            for (int j = 0; j < lgH_; ++j)
+                for (int i = 0; i < lgW_; ++i) {
+                    float sum = 0.0f;
+                    int n = 0;
+                    for (int b = maxi(0, j - lb); b <= mini(lgH_ - 1, j + lb); ++b, ++n) sum += u[size_t(b) * size_t(lgW_) + size_t(i)];
+                    lowGrid_[size_t(j) * size_t(lgW_) + size_t(i)] = sum / float(n);
+                }
+        }
+        const int bl = maxi(1, int(kLevelBlurM / kLevelCellM));
+        for (int pass = 0; pass < 2; ++pass) {   // two box passes ~ a gaussian
+            for (int j = 0; j < lgH_; ++j)
+                for (int i = 0; i < lgW_; ++i) {
+                    float sum = 0.0f;
+                    int n = 0;
+                    for (int a = maxi(0, i - bl); a <= mini(lgW_ - 1, i + bl); ++a, ++n) sum += g[idx(a, j)];
+                    t[idx(i, j)] = sum / float(n);
+                }
+            for (int j = 0; j < lgH_; ++j)
+                for (int i = 0; i < lgW_; ++i) {
+                    float sum = 0.0f;
+                    int n = 0;
+                    for (int b = maxi(0, j - bl); b <= mini(lgH_ - 1, j + bl); ++b, ++n) sum += t[idx(i, b)];
+                    g[idx(i, j)] = sum / float(n);
+                }
+        }
+        levelGrid_.swap(g);
+    }
+    float waterLevelAsl(float x, float z) const {
+        if (levelGrid_.empty()) return dem_.minM();
+        const float gx = (x - lgX0_) / kLevelCellM - 0.5f, gz = (z - lgZ0_) / kLevelCellM - 0.5f;
+        int i0 = int(floorf(gx)), j0 = int(floorf(gz));
+        float tx = gx - float(i0), tz = gz - float(j0);
+        if (i0 < 0) { i0 = 0; tx = 0.0f; }
+        if (j0 < 0) { j0 = 0; tz = 0.0f; }
+        if (i0 >= lgW_ - 1) { i0 = lgW_ - 2; tx = 1.0f; }
+        if (j0 >= lgH_ - 1) { j0 = lgH_ - 2; tz = 1.0f; }
+        auto lerp2 = [&](const std::vector<float> &grid) {
+            const float *r0 = &grid[size_t(j0) * size_t(lgW_) + size_t(i0)];
+            const float *r1 = r0 + lgW_;
+            const float a = r0[0] + (r0[1] - r0[0]) * tx, b = r1[0] + (r1[1] - r1[0]) * tx;
+            return a + (b - a) * tz;
+        };
+        if (!seaGrid_.empty()) return lerp2(seaGrid_);
+        // SMOOTH WHERE IT CAN BE, NEVER ABOVE THE LOW GROUND -- so a channel
+        // is always cut into the land it crosses, never carried over it.
+        return maxf(dem_.minM(), minf(lerp2(levelGrid_), lerp2(lowGrid_)));
+    }
+
+    // -- THE ARCTIC'S SEAS ARE FLAT, AND THE WATER EASES INTO THEM ----------
+    //
+    // An island wants a level sea round it, which the regional map does not
+    // give. It used to be done per SITE: each arctic group of sites took the
+    // lowest level among them, and every channel touching an arctic piece
+    // took that level while every other channel took its own pair's. Two
+    // failures, measured with V2_CARVE_PROBE over the whole window (2026-09-26):
+    // 4,242 steps over 4 m, the worst 92 m. A group's LOWEST level sat 180 m
+    // under the ground round it, so where an arctic channel met any other
+    // there was a wall of water that height; and where three or four pieces
+    // met, the pairwise channel levels disagreed from one posting to the next.
+    //
+    // So it is done on the GRID instead, where continuity is free. Every grid
+    // cell inside an arctic piece is pinned; each connected arctic zone (its
+    // pins plus kArcticEaseM round them, so two islands close enough to share
+    // water share one sea) takes the MEAN level of the ground just outside its
+    // pins -- what the rivers arriving there are already at -- and the level
+    // eases from that sea out to the regional map over kArcticEaseM. A river
+    // running into the arctic runs down (or up) a long rapid, never a wall.
+    static constexpr float kArcticEaseM = 400.0f;
+    int settleWaterLevels() {
+        seaGrid_.clear();
+        if (levelGrid_.empty()) return 0;
+        const int W = lgW_, H = lgH_;
+        const size_t n = size_t(W) * size_t(H);
+        std::vector<float> f0(n);
+        for (size_t k = 0; k < n; ++k) f0[k] = maxf(dem_.minM(), minf(levelGrid_[k], lowGrid_[k]));
+        std::vector<uint8_t> pin(n, 0u);
+        for (int j = 0; j < H; ++j)
+            for (int i = 0; i < W; ++i)
+                pin[size_t(j) * size_t(W) + size_t(i)] =
+                    regionAt(lgX0_ + (float(i) + 0.5f) * kLevelCellM,
+                             lgZ0_ + (float(j) + 0.5f) * kLevelCellM).self == Biome::Arctic;
+        // Chamfer distance to the nearest pin, in metres.
+        std::vector<float> dist(n);
+        for (size_t k = 0; k < n; ++k) dist[k] = pin[k] ? 0.0f : 1e30f;
+        const float o = kLevelCellM, dg = kLevelCellM * 1.41421356f;
+        auto relax = [&](int i, int j, int a, int b, float c) {
+            if (a < 0 || b < 0 || a >= W || b >= H) return;
+            float &d = dist[size_t(j) * size_t(W) + size_t(i)];
+            d = minf(d, dist[size_t(b) * size_t(W) + size_t(a)] + c);
+        };
+        for (int j = 0; j < H; ++j)
+            for (int i = 0; i < W; ++i) {
+                relax(i, j, i - 1, j, o);
+                relax(i, j, i - 1, j - 1, dg);
+                relax(i, j, i, j - 1, o);
+                relax(i, j, i + 1, j - 1, dg);
+            }
+        for (int j = H - 1; j >= 0; --j)
+            for (int i = W - 1; i >= 0; --i) {
+                relax(i, j, i + 1, j, o);
+                relax(i, j, i + 1, j + 1, dg);
+                relax(i, j, i, j + 1, o);
+                relax(i, j, i - 1, j + 1, dg);
+            }
+        // Zones: connected cells within the ease of a pin.
+        std::vector<int> zone(n, -1);
+        std::vector<double> sum;
+        std::vector<int> cnt;
+        std::vector<size_t> stack;
+        for (size_t s0 = 0; s0 < n; ++s0) {
+            if (zone[s0] >= 0 || dist[s0] >= kArcticEaseM) continue;
+            const int z = int(sum.size());
+            sum.push_back(0.0);
+            cnt.push_back(0);
+            zone[s0] = z;
+            stack.assign(1, s0);
+            while (!stack.empty()) {
+                const size_t k = stack.back();
+                stack.pop_back();
+                const int i = int(k % size_t(W)), j = int(k / size_t(W));
+                const int di[4] = {1, -1, 0, 0}, dj[4] = {0, 0, 1, -1};
+                bool ring = false;
+                for (int d = 0; d < 4; ++d) {
+                    const int a = i + di[d], b = j + dj[d];
+                    if (a < 0 || b < 0 || a >= W || b >= H) continue;
+                    const size_t q = size_t(b) * size_t(W) + size_t(a);
+                    ring |= !pin[k] && pin[q];
+                    if (zone[q] >= 0 || dist[q] >= kArcticEaseM) continue;
+                    zone[q] = z;
+                    stack.push_back(q);
+                }
+                if (ring) {   // unpinned, beside a pin: the arctic's shore
+                    sum[size_t(z)] += double(f0[k]);
+                    ++cnt[size_t(z)];
+                }
+            }
+        }
+        seaGrid_ = f0;
+        for (size_t k = 0; k < n; ++k) {
+            if (zone[k] < 0 || cnt[size_t(zone[k])] == 0) continue;
+            const float a = float(sum[size_t(zone[k])] / double(cnt[size_t(zone[k])]));
+            const float w = 1.0f - sstep(saturate(dist[k] / kArcticEaseM));
+            seaGrid_[k] = f0[k] + (a - f0[k]) * w;
+        }
+        return int(sum.size());
+    }
+
+    struct CarveReport {
+        bool ok = false;
+        long channel = 0, coast = 0, arcticLand = 0, arcticSea = 0, lakesDried = 0;
+        int threads = 0;
+    };
+    // ...AND THE COAST IS SHORT AND MAY BE STEEP (2026-09-26, "keep more of
+    // each piece's interior untouched. Cap the coast ramp at about 150 m and
+    // allow a steeper, cliffier shore"). It was 0.7 grade over up to 320 m,
+    // which reshaped half the window; with the water following the ground a
+    // coast rarely has far to fall, and where it does it is a cliff.
+    // ...AND THEN FLAT, LIKE A BEACH (user, the same afternoon: "dont have the
+    // terrain have a steep drop off between biomes. make them much flatter,
+    // like beaches"). 1.2 made cliffs of every high bank. Now a flat sandy
+    // shelf at the water's edge, then a rise no steeper than 0.3 over up to
+    // 220 m -- a shore you can walk down to the water.
+    static constexpr float kCoastGrade = 0.3f;
+    static constexpr float kCoastMinM = 30.0f;
+    static constexpr float kCoastMaxM = 220.0f;
+    static constexpr float kBeachShelfM = 16.0f;   // metres of near-flat sand at the water
+    static constexpr float kBeachLiftM = 0.5f;     // ...and how far above the water it stands
+    static constexpr float kBeachShelfMaxM = kBeachShelfM * 1.65f;
+    static float beachShelfAt(float x, float z) {
+        return kBeachShelfM * (0.35f + 1.3f * regionNoise(x * (1.0f / 140.0f), z * (1.0f / 140.0f), 0x5A4Du));
+    }
+    // Horizontal real metres per world metre for the arctic's island.
+    // Deception is 12.7 x 14.7 km; at 14 it is 0.9 x 1.05 km -- inside one
+    // 1.2 km piece with its own sea still round it.
+    static constexpr float kArcticShrink = 14.0f;
+    // Where the island is in its own file, in that file's world metres at
+    // kArcticShrink -- the file is cut centred on the island, so zero.
+    float arcticIsleX = 0.0f, arcticIsleZ = 0.0f;
+    // Real metres the Copernicus sea reads as: the ocean is exactly 0.0, and
+    // half a metre takes in the coastal cells dem2raw's bilinear resample
+    // pulled a hair off it.
+    static constexpr float kArcticSeaAslM = 0.5f;
+    bool carved = false;
+
+    // One posting's worth of the rules above. `real` is the island's height
+    // in real metres when this is an arctic cell, NaN otherwise.
+    struct CarveCell { float asl; uint8_t kind; };   // 0 untouched 1 coast 2 channel 3 ice 4 ice sea
+    CarveCell carveCell(float x, float z, float colAsl, const DemField *isle) const {
+        const float vy = dem_.exag() / dem_.shrink();   // real metres -> world metres
+        const RegionHit h = regionAt(x, z);
+        // THE WATER HERE: the one continuous level, read in place.
+        const float seaAsl = waterLevelAsl(x, z);
+        CarveCell c{colAsl, 0};
+        if (h.self == Biome::Arctic && isle && isle->ok()) {
+            // The island is centred on THIS piece's own middle -- cached per
+            // thread, since a row of postings stays in one piece for hundreds.
+            struct Centre { int cx = INT_MIN, cz = INT_MIN; float x = 0, z = 0; };
+            thread_local Centre cc;
+            if (cc.cx != h.cx || cc.cz != h.cz) {
+                pieceCentre(h.cx, h.cz, &cc.x, &cc.z);
+                cc.cx = h.cx;
+                cc.cz = h.cz;
+            }
+            // The sea is flat here by construction -- see settleWaterLevels.
+            float real = isle->aslAt(arcticIsleX + (x - cc.x), arcticIsleZ + (z - cc.z));
+            // WHERE TWO ARCTIC PIECES TOUCH there is no channel -- same biome,
+            // no border -- so each island sinks to its sea before the line
+            // rather than meeting its twin's shore halfway up a cliff.
+            real *= sstep(saturate((h.edge - 30.0f) / 120.0f));
+            const bool sea = real <= kArcticSeaAslM;
+            c.asl = sea ? seaAsl : seaAsl + real;
+            c.kind = sea ? 4 : 3;
+        }
+        const float d = h.border;
+        if (d < kChannelHalfM) {
+            c.asl = seaAsl;
+            c.kind = 2;
+            return c;
+        }
+        if (d < kChannelHalfM + kBeachShelfMaxM + kCoastMaxM) {
+            // THE SHELF WANDERS, 6 to 26 m: a constant 16 m laid a flat step
+            // along every bank at one distance from the water -- a ruled line
+            // down the whole river (user: "the sandbanks are just straight lines").
+            const float shelf = beachShelfAt(x, z);
+            const float above = (c.asl - seaAsl) * vy;   // world metres over the sea
+            const float R = clampf(above / kCoastGrade, kCoastMinM, kCoastMaxM);
+            const float out = d - kChannelHalfM;          // metres from the water's edge
+            if (out < shelf + R) {
+                // THE SHELF: rises only kBeachLiftM across its width, so the
+                // first strip past the water is a beach, level enough to stand
+                // on. THEN THE RISE, smoothstepped so it leaves the shelf flat
+                // and meets the untouched ground with no crease.
+                //
+                // BLENDED FROM THE BEACH TO THE GROUND, not added on top: where
+                // the ground is BELOW the water (a valley the channel crosses)
+                // this rises to hold the water back and still meets the valley
+                // floor at the outer edge with no step.
+                const float beach = seaAsl + kBeachLiftM / vy * saturate(out / shelf);
+                const float s = sstep(saturate((out - shelf) / R));
+                c.asl = beach + (c.asl - beach) * s;
+                if (c.kind == 0) c.kind = 1;
+            }
+        }
+        return c;
+    }
+
+    CarveReport carveWorld(const DemField *isle) {
+        CarveReport r;
+        if (!dem_.ok() || forced) return r;
+        const int W = dem_.w(), H = dem_.h();
+        // After the pins, which may have claimed a site the ground gave the ice.
+        settleWaterLevels();
+        std::vector<uint8_t> kind(size_t(W) * size_t(H), 0u);
+        // THE HEIGHTS ARE WRITTEN IN PLACE, a row per task: carveCell reads
+        // only its own posting of dem_ (never a neighbour), so no thread ever
+        // reads a cell another has written.
+        const int nt = maxi(1, mini(16, int(std::thread::hardware_concurrency())));
+        // The probe below compares against the ground as it WAS.
+        const bool probe = std::getenv("V2_CARVE_PROBE") != nullptr;
+        std::vector<float> before;
+        if (probe) {
+            before.resize(size_t(W) * size_t(H));
+            for (int j = 0; j < H; ++j)
+                for (int i = 0; i < W; ++i) before[size_t(j) * size_t(W) + size_t(i)] = dem_.cellAsl(i, j);
+        }
+        std::atomic<int> nextRow{0};
+        std::vector<std::thread> pool;
+        for (int t = 0; t < nt; ++t)
+            pool.emplace_back([&]() {
+                for (int j = nextRow.fetch_add(1); j < H; j = nextRow.fetch_add(1)) {
+                    const float z = dem_.cellWorldZ(j);
+                    for (int i = 0; i < W; ++i) {
+                        const CarveCell c = carveCell(dem_.cellWorldX(i), z, dem_.cellAsl(i, j), isle);
+                        if (!c.kind) continue;
+                        kind[size_t(j) * size_t(W) + size_t(i)] = c.kind;
+                        dem_.setCellAsl(i, j, c.asl);
+                    }
+                }
+            });
+        for (std::thread &t : pool) t.join();
+        r.threads = nt;
+
+        const bool coverSameGrid = cover_.ok() && cover_.w() == W && cover_.h() == H;
+        if (coverSameGrid) {
+            // BEFORE the new water goes in, so the flood sees Colorado's lakes
+            // alone and a channel cannot join them all into one body.
+            r.lakesDried = cover_.dropWaterTouchingCells(kind);
+            for (int j = 0; j < H; ++j)
+                for (int i = 0; i < W; ++i) {
+                    const uint8_t k = kind[size_t(j) * size_t(W) + size_t(i)];
+                    if (!k) continue;
+                    const uint8_t old = cover_.cellRaw(i, j);
+                    uint8_t cls = uint8_t(old >> 4);
+                    if (k == 2 || k == 4) cls = uint8_t(CoverField::Water);
+                    else if (k == 3) cls = uint8_t(CoverField::Snow);
+                    cover_.setCellRaw(i, j, uint8_t((cls << 4) | (old & 0x0Fu)));
+                }
+        }
+        // V2_CARVE_PROBE=1: every neighbouring pair of postings the carve left
+        // more than 4 world m apart that was NOT that steep before -- the
+        // discontinuities -- with what the region lookup says on each side.
+        if (probe) {
+            const float vy = dem_.exag() / dem_.shrink();
+            // EVERY step is counted and the WORST are listed: a first-found cap
+            // spent itself on one junction at the window's south edge and
+            // reported the interior clean while a wall stood in a river.
+            struct Step { float m; int i, j; };
+            std::vector<Step> steps;
+            long total = 0;
+            for (int j = 1; j < H; j += 1)
+                for (int i = 1; i < W; i += 1) {
+                    // BOTH NEIGHBOURS, west and north: a wall running east-west
+                    // only shows as a step between rows.
+                    const float a = dem_.cellAsl(i, j);
+                    const float bw = dem_.cellAsl(i - 1, j), bn = dem_.cellAsl(i, j - 1);
+                    const float wasW = fabsf(before[size_t(j) * size_t(W) + size_t(i)] -
+                                             before[size_t(j) * size_t(W) + size_t(i - 1)]);
+                    const float wasN = fabsf(before[size_t(j) * size_t(W) + size_t(i)] -
+                                             before[size_t(j - 1) * size_t(W) + size_t(i)]);
+                    const float b = ((fabsf(a - bn) - wasN) > (fabsf(a - bw) - wasW)) ? bn : bw;
+                    const float was = (b == bn) ? wasN : wasW;
+                    if ((fabsf(a - b) - was) * vy < 4.0f) continue;
+                    // Not the island's own relief: Deception's slopes replace
+                    // Colorado's there, so every steep bit of it reads as a step.
+                    {
+                        const uint8_t ka = kind[size_t(j) * size_t(W) + size_t(i)];
+                        const uint8_t kb = (b == bn) ? kind[size_t(j - 1) * size_t(W) + size_t(i)]
+                                                     : kind[size_t(j) * size_t(W) + size_t(i - 1)];
+                        if (ka >= 3 && kb >= 3) continue;
+                    }
+                    // ANY step the carve made, carved postings or not -- an
+                    // uncarved one beside a carved one is exactly an edge.
+                    const float x = dem_.cellWorldX(i), z = dem_.cellWorldZ(j);
+                    // Not in the last 250 m of the window, where the data fades
+                    // to its exterior plain and nobody is ever spawned.
+                    if (fabsf(x) > 0.5f * dem_.spanX() - 250.0f ||
+                        fabsf(z) > 0.5f * dem_.spanZ() - 250.0f)
+                        continue;
+                    // V2_CARVE_PROBE_BOX="x0 z0 x1 z1" narrows it to one area.
+                    static float box[4] = {-1e9f, -1e9f, 1e9f, 1e9f};
+                    static const bool boxRead = [] {
+                        if (const char *e = std::getenv("V2_CARVE_PROBE_BOX"))
+                            std::sscanf(e, "%f %f %f %f", &box[0], &box[1], &box[2], &box[3]);
+                        return true;
+                    }();
+                    (void)boxRead;
+                    if (x < box[0] || z < box[1] || x > box[2] || z > box[3]) continue;
+                    ++total;
+                    steps.push_back({fabsf(a - b) * vy, i, j});
+                }
+            std::sort(steps.begin(), steps.end(), [](const Step &p, const Step &q) { return p.m > q.m; });
+            // One per 60 m neighbourhood, so one wall is not the whole list.
+            std::vector<Step> worst;
+            for (const Step &st : steps) {
+                bool dup = false;
+                for (const Step &w : worst)
+                    dup |= abs(w.i - st.i) + abs(w.j - st.j) < 12;
+                if (!dup) worst.push_back(st);
+                if (worst.size() >= 16) break;
+            }
+            std::printf("[carve] %ld steps over 4 m the carve made\n", total);
+            // HOW FAR THE WATER TILTS ACROSS A RIVER, read in place: the level's
+            // slope times the channel's width, over every channel posting.
+            {
+                std::vector<float> tilt;
+                float worstTilt = 0.0f, worstX = 0.0f, worstZ = 0.0f;
+                for (int j = 1; j < H - 1; j += 2)
+                    for (int i = 1; i < W - 1; i += 2) {
+                        if (kind[size_t(j) * size_t(W) + size_t(i)] != 2) continue;
+                        const float x = dem_.cellWorldX(i), z = dem_.cellWorldZ(j);
+                        const float gx = (waterLevelAsl(x + 5.0f, z) - waterLevelAsl(x - 5.0f, z)) / 10.0f;
+                        const float gz = (waterLevelAsl(x, z + 5.0f) - waterLevelAsl(x, z - 5.0f)) / 10.0f;
+                        tilt.push_back(sqrtf(gx * gx + gz * gz) * vy * 2.0f * kChannelHalfM);
+                        if (tilt.back() > worstTilt && fabsf(x) < 0.5f * dem_.spanX() - 250.0f &&
+                            fabsf(z) < 0.5f * dem_.spanZ() - 250.0f) {
+                            worstTilt = tilt.back();
+                            worstX = x;
+                            worstZ = z;
+                        }
+                    }
+                if (!tilt.empty()) {
+                    std::sort(tilt.begin(), tilt.end());
+                    auto pc = [&](float q) { return double(tilt[size_t(q * float(tilt.size() - 1))]); };
+                    std::printf("[carve] river tilt bank to bank: median %.1f m, p90 %.1f m, p99 %.1f m, max %.1f m\n",
+                                pc(0.5f), pc(0.9f), pc(0.99f), pc(1.0f));
+                    std::printf("[carve] steepest river inside the window: %.1f m at %.0f,%.0f\n",
+                                double(worstTilt), double(worstX), double(worstZ));
+                }
+            }
+            for (const Step &st : worst) {
+                const int i = st.i, j = st.j;
+                const float a = dem_.cellAsl(i, j);
+                const float b = (fabsf(a - dem_.cellAsl(i, j - 1)) > fabsf(a - dem_.cellAsl(i - 1, j)))
+                                    ? dem_.cellAsl(i, j - 1) : dem_.cellAsl(i - 1, j);
+                const float x = dem_.cellWorldX(i), z = dem_.cellWorldZ(j);
+                {
+                    const RegionHit h1 = regionAt(x, z), h0 = regionAt(dem_.cellWorldX(i - 1), z);
+                    {
+                        const float x0 = dem_.cellWorldX(i - 1);
+                        const float L0 = waterLevelAsl(x0, z), L1 = waterLevelAsl(x, z);
+                        std::printf("[carve]   levels %.2f|%.2f  b2 %.0f|%.0f b0 %.0f|%.0f\n",
+                                    double((L0 - dem_.minM()) * vy), double((L1 - dem_.minM()) * vy),
+                                    double(h0.border2), double(h1.border2), double(h0.border0),
+                                    double(h1.border0));
+                    }
+                    std::printf("[carve] step %.1f m at %.0f,%.0f kinds %d|%d  self %d|%d other %d|%d "
+                                "border %.0f|%.0f site %d,%d|%d,%d osite %d,%d|%d,%d o2 %d,%d|%d,%d\n",
+                                double(fabsf(a - b) * vy), double(x), double(z),
+                                kind[size_t(j) * size_t(W) + size_t(i - 1)],
+                                kind[size_t(j) * size_t(W) + size_t(i)], bandIndex(h0.self),
+                                bandIndex(h1.self), bandIndex(h0.other), bandIndex(h1.other),
+                                double(h0.border), double(h1.border), h0.cx, h0.cz, h1.cx, h1.cz,
+                                h0.ocx, h0.ocz, h1.ocx, h1.ocz, h0.o2cx, h0.o2cz, h1.o2cx, h1.o2cz);
+                }
+            }
+        }
+        for (uint8_t k : kind) {
+            r.coast += k == 1;
+            r.channel += k == 2;
+            r.arcticLand += k == 3;
+            r.arcticSea += k == 4;
+        }
+        dem_.refreshAfterEdit();
+        if (coverSameGrid) cover_.rebuildWater();
+        carved = true;
+        r.ok = true;
+        return r;
+    }
+
     // Does the imagery say a tree belongs here? With no cover loaded this is
     // true everywhere, which is the old behaviour exactly.
     bool coverAllowsTree(float x, float z) const {
+        if (flatWorld) return false;  // no canopy lattice either -- see `flatWorld`
         if (!cover_.ok()) return true;
         // NOTHING GROWS IN THE LAKE, WHATEVER ELSE IS DOUBTED. The water
         // class is trusted under --cover-water -- it is the half of the
@@ -4824,267 +5594,498 @@ class VoxelTerrain {
     static constexpr float kDuneRippleM = 0.70f;   // peak to peak
     static constexpr float kDuneRippleF = 1.25f;   // 1/wavelength, so 80 cm
     static constexpr float kDuneRippleA = 3.0f;    // ...stretched along the crest
-    static constexpr float kBandW = 800.0f;    // metres of one band
-    static constexpr float kBandBlend = 90.0f; // metres the two are mixed over
-
-    // Where the centre of each band sits, so /locate has somewhere to send you.
+    // =======================================================================
+    // THE WORLD IS A PUZZLE NOW, NOT A SET OF STRIPES (user 2026-09-26: "can
+    // you seperate the biomes with water. Could you instead make the biomes fit
+    // together like puzzle pieces vs bands?")
     //
-    // DERIVED FROM bandIndex NOW, rather than three literals that had to be
-    // kept in step with it by hand. The pine's used to be written -kBandW*0.5,
-    // which is 2.5W modulo the OLD three-band period and 3.5W modulo the new
-    // four-band one -- i.e. it would have silently started pointing at the
-    // cherry the moment a band was appended. One expression cannot do that.
-    static float bandCentre(Biome b) { return (float(bandIndex(b)) + 0.5f) * kBandW; }
-
-    // HOW MANY BANDS THE WORLD REPEATS OVER. One number, so nothing downstream
-    // can hold a stale copy of the period: App::nearestBandX had `2.0f * kBandW`
-    // written out and became silently wrong the moment the oak was inserted --
-    // /locate would have walked you to a multiple of the OLD period, which lands
-    // in whichever wood happens to be there.
-    static constexpr float bandCount() { return 5.0f; }
-
-    // Which band index a biome occupies in [0, 4W).
+    // WHAT IT WAS: six 800 m bands repeating along x, so every biome question
+    // in the engine was a function of x alone and the world was a barcode --
+    // walk north for an hour and you never left the wood you started in.
     //
-    // THE CHERRY WAS APPENDED, NOT INSERTED, and that is the whole reason the
-    // order reads oddly. Inserting it at index 1 or 2 would have shifted the
-    // pine inside the FIRST period as well; appended, the three existing woods
-    // keep [0, 2400) exactly as they have had it since the oak landed, and only
-    // [2400, 3200) -- which used to wrap back to the birch -- is new.
+    // WHAT IT IS: a WARPED VORONOI. A site every kPieceM on a jittered
+    // lattice, each site owns the ground nearest it, and each site draws a
+    // biome. The lattice is sampled through a two-scale warp -- a broad one
+    // that bends a piece's whole outline, a short one that puts the knobs and
+    // sockets in its edge -- which is what makes the pieces interlock instead
+    // of reading as a honeycomb. Two neighbouring sites that draw the SAME
+    // biome simply merge, so the pieces are not all one size.
     //
-    // OUTSIDE THAT FIRST PERIOD EVERYTHING MOVES, and there is no way to add a
-    // band to a repeating tiling without it. The period is 2400 -> 3200, so any
-    // recorded coordinate outside [0, 2400) now lands in a different wood:
-    // x = -2800 was pine and is birch, and the /locate destinations shift from
-    // (-2800 pine, -2000 birch, -1200 oak) to (2000, 400, 1200) plus 2800 for
-    // the cherry. The oak's own arrival cost exactly this and its note says so;
-    // it is worth re-reading before pinning a spawn against a band again.
+    // WHERE TWO DIFFERENT BIOMES MEET THERE IS WATER. `border` below is the
+    // distance to that meeting line, and the measured world cuts a channel
+    // along it at load -- see VoxelTerrain::carveChannels. Same-biome seams
+    // get no channel: they are not a border.
+    //
+    // THE BLEND IS KEPT, on the same 90 m sstep the bands used, so every
+    // weight in the engine is still continuous and still sums to one: at the
+    // border each side is a half, 45 m in it is all yours. On measured ground
+    // that blend sits under the channel and its banks; on the invented ground
+    // (--no-dem, which cuts no channel) it is what stops a pine ridge stepping
+    // straight down onto the dunes.
+    //
+    // THE BORDER IS (dOther - dSame) / 2 -- half the gap between the nearest
+    // site of this biome and the nearest of any other, in warped metres. Exact
+    // ON the border (zero), positive inside, continuous everywhere, and it
+    // never reads zero inside a merged piece, which the plain Voronoi bisector
+    // distance does. It runs a little slow near the three-way corners, so the
+    // water there widens into a small lake. That is a feature of the look, and
+    // it is the reason the formula was chosen over the bisector.
+    // =======================================================================
+    static constexpr float kPieceM = 1200.0f;       // one site per this many metres
+    static constexpr float kPieceJitter = 0.80f;    // how far a site wanders in its cell
+    static constexpr float kBandBlend = 90.0f;      // metres two grounds are mixed over
+    // The warp. Broad: a third of a piece, over a piece -- the outline. Knob:
+    // forty metres over a quarter-piece -- the tabs and blanks in the edge.
+    static constexpr float kWarpBroadM = 260.0f;
+    static constexpr float kWarpBroadF = 1.0f / 1100.0f;
+    static constexpr float kWarpKnobM = 42.0f;
+    static constexpr float kWarpKnobF = 1.0f / 270.0f;
+    // Half the width of the water between two biomes, in world metres -- the
+    // user's "channels ~40 m" -- and the widest a coast may take to come down
+    // to it. See carveChannels.
+    // DOUBLED (user 2026-09-26: "double the width of the rivers"): 80 m of
+    // water between two biomes, which was 40.
+    static constexpr float kChannelHalfM = 40.0f;
+    // The meander -- see regionAt. 55 m of swing over ~320 m, and 20 m over
+    // ~110 m on top, which is the scale of a lowland river's own bends.
+    static constexpr float kMeanderM = 55.0f;
+    static constexpr float kMeanderF = 1.0f / 320.0f;
+    static constexpr float kMeanderFineM = 20.0f;
+    static constexpr float kMeanderFineF = 1.0f / 110.0f;
+    // ...and how far past it sand can reach at most -- see channelSandAt.
+    static constexpr float kChannelBeachM = 60.0f;
+
+    // Which slot a biome's weight occupies -- the band order, kept so every
+    // five-argument caller of woodWeights still reads the same positions.
     static int bandIndex(Biome b) {
         return (b == Biome::Birch)    ? 0
                : (b == Biome::Oak)    ? 1
                : (b == Biome::Cherry) ? 3
                : (b == Biome::Desert) ? 4
+               : (b == Biome::Arctic) ? 5
                                       : 2;
+    }
+    static Biome biomeOfIndex(int k) {
+        static const Biome kB[6] = {Biome::Birch, Biome::Oak,    Biome::Pine,
+                                    Biome::Cherry, Biome::Desert, Biome::Arctic};
+        return kB[(k % 6 + 6) % 6];
+    }
+
+    // -- PINS: a place that must be a given biome -------------------------
+    //
+    // THE PINNED SPAWNS WERE MEASURED ON THE GROUND AND NAMED BY WOOD ("make
+    // -3339 212 -314 the spawnpoint for the birch forest"). A lattice that
+    // hashes its biomes would hand each of those clearings to whatever it
+    // drew, and [G] would drop you in "the pine" standing in the sand. So a
+    // pin forces the SITE whose piece contains the spot, and the piece grows
+    // round the clearing that was asked for. Set at load, before any chunk.
+    struct RegionPin { int cx = 0, cz = 0; Biome biome = Biome::Pine; };
+    static constexpr int kMaxPins = 24;
+    RegionPin pins_[kMaxPins];
+    int pinCount_ = 0;
+    uint32_t regionKey_ = 0x9E3779B9u;   // changes with the pins; keys the caches
+
+    static float regionNoise(float x, float z, uint32_t salt) {
+        const float xi = floorf(x), zi = floorf(z);
+        const float fx = x - xi, fz = z - zi;
+        const float ux = fx * fx * (3.0f - 2.0f * fx), uz = fz * fz * (3.0f - 2.0f * fz);
+        const int ix = int(xi), iz = int(zi);
+        auto H = [salt](int a, int b) {
+            return hashUnit(salt, hashU32(uint32_t(a), uint32_t(b)));
+        };
+        const float a = H(ix, iz), b = H(ix + 1, iz), c = H(ix, iz + 1), d = H(ix + 1, iz + 1);
+        const float lo = a + (b - a) * ux, hi = c + (d - c) * ux;
+        return lo + (hi - lo) * uz;
+    }
+    static void regionWarp(float x, float z, float *px, float *pz) {
+        *px = x + kWarpBroadM * (2.0f * regionNoise(x * kWarpBroadF, z * kWarpBroadF, 0xA11CEu) - 1.0f) +
+              kWarpKnobM * (2.0f * regionNoise(x * kWarpKnobF, z * kWarpKnobF, 0xB0B5u) - 1.0f);
+        *pz = z + kWarpBroadM * (2.0f * regionNoise(x * kWarpBroadF, z * kWarpBroadF, 0xC0DEu) - 1.0f) +
+              kWarpKnobM * (2.0f * regionNoise(x * kWarpKnobF, z * kWarpKnobF, 0xD1CEu) - 1.0f);
+    }
+    static void siteOfCell(int cx, int cz, float *sx, float *sz) {
+        const uint32_t h = hashU32(uint32_t(cx) * 0x9E37u + 17u, uint32_t(cz) * 0x85EBu + 31u);
+        *sx = (float(cx) + 0.5f + (hashUnit(0x51E5u, h) - 0.5f) * kPieceJitter) * kPieceM;
+        *sz = (float(cz) + 0.5f + (hashUnit(0x52E5u, h) - 0.5f) * kPieceJitter) * kPieceM;
+    }
+    Biome siteBiome(int cx, int cz) const {
+        for (int k = 0; k < pinCount_; ++k)
+            if (pins_[k].cx == cx && pins_[k].cz == cz) return pins_[k].biome;
+        // THE GROUND'S CHOICE, where the window decided one -- see
+        // assignBiomesByGround. The hash below is only for pieces off the data.
+        bool have = false;
+        const Biome g = siteBiomeByGround(cx, cz, &have);
+        if (have) return g;
+        const uint32_t h = hashU32(uint32_t(cx) * 0x27D4u + 7u, uint32_t(cz) * 0x1656u + 3u);
+        return biomeOfIndex(int(hashUnit(0xB10Eu, h) * 6.0f));
+    }
+    // The lattice cell of the site nearest a world point -- what a pin binds.
+    void nearestSite(float x, float z, int *outCx, int *outCz) const {
+        float px, pz;
+        regionWarp(x, z, &px, &pz);
+        const int c0x = int(floorf(px / kPieceM)), c0z = int(floorf(pz / kPieceM));
+        float best = 1e30f;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                float sx, sz;
+                siteOfCell(c0x + dx, c0z + dz, &sx, &sz);
+                const float d2 = (sx - px) * (sx - px) + (sz - pz) * (sz - pz);
+                if (d2 < best) { best = d2; *outCx = c0x + dx; *outCz = c0z + dz; }
+            }
+    }
+    // Returns false if the site was already pinned to a DIFFERENT biome -- two
+    // clearings of two woods inside one piece, which the caller reports.
+    bool pinRegion(float x, float z, Biome b) {
+        int cx = 0, cz = 0;
+        nearestSite(x, z, &cx, &cz);
+        for (int k = 0; k < pinCount_; ++k)
+            if (pins_[k].cx == cx && pins_[k].cz == cz) return pins_[k].biome == b;
+        if (pinCount_ >= kMaxPins) return false;
+        pins_[pinCount_++] = RegionPin{cx, cz, b};
+        regionKey_ = hashU32(regionKey_ ^ uint32_t(cx) * 73856093u, uint32_t(cz) * 19349663u ^
+                                                                         uint32_t(bandIndex(b)));
+        return true;
+    }
+
+    struct RegionHit {
+        Biome self = Biome::Pine;
+        Biome other = Biome::Pine;   // the nearest DIFFERENT biome, self if none in reach
+        float border = 1e9f;         // metres to where `other` begins; 0 on the line
+        float edge = 1e9f;           // ...and to the nearest edge of ANY neighbour, same
+                                     // biome or not -- where two arctic islands meet
+        int cx = 0, cz = 0;          // this piece's site
+        int ocx = 0, ocz = 0;        // ...and the site across `border`
+        // THE NEXT-NEAREST site of another biome, and the border to it: near
+        // a junction a point is close to TWO channels, and the meander fades
+        // out before the handover so the river cannot jump sides there.
+        float border2 = 1e9f;
+        float border0 = 1e9f;        // `border` before the meander -- what border2 is compared with
+        int o2cx = 0, o2cz = 0;
+        int mcx = 0, mcz = 0;        // this side's own site, before the meander
+    };
+    // -----------------------------------------------------------------------
+    // WHICH PIECE, AND HOW FAR TO ITS EDGE. Asked several times a column by
+    // the floor, the scatter and the life gates, so it carries two caches,
+    // both per thread (the mesher's workers each hold a copy of the terrain):
+    //
+    //   * the 5x5 block of sites round the current lattice cell, rebuilt only
+    //     when the query crosses into another cell -- every 1200 m;
+    //   * the last answer, reused within a metre. A metre is nothing to a
+    //     90 m blend and a hundredth of a channel, and it turns the dozen
+    //     questions a column asks into one evaluation.
+    // -----------------------------------------------------------------------
+    RegionHit regionAt(float x, float z) const {
+        RegionHit r;
+        if (forced) {
+            r.self = r.other = biome;
+            return r;
+        }
+        struct Last { float x = 1e30f, z = 1e30f; uint32_t key = 0; RegionHit hit; };
+        thread_local Last last;
+        if (last.key == regionKey_ && fabsf(x - last.x) < 1.0f && fabsf(z - last.z) < 1.0f)
+            return last.hit;
+        struct Block {
+            int c0x = INT_MIN, c0z = INT_MIN;
+            uint32_t key = 0;
+            float sx[25], sz[25];
+            uint8_t b[25];
+        };
+        thread_local Block blk;
+        float px, pz;
+        regionWarp(x, z, &px, &pz);
+        const int c0x = int(floorf(px / kPieceM)), c0z = int(floorf(pz / kPieceM));
+        if (blk.c0x != c0x || blk.c0z != c0z || blk.key != regionKey_) {
+            int k = 0;
+            for (int dz = -2; dz <= 2; ++dz)
+                for (int dx = -2; dx <= 2; ++dx, ++k) {
+                    siteOfCell(c0x + dx, c0z + dz, &blk.sx[k], &blk.sz[k]);
+                    blk.b[k] = uint8_t(bandIndex(siteBiome(c0x + dx, c0z + dz)));
+                }
+            blk.c0x = c0x;
+            blk.c0z = c0z;
+            blk.key = regionKey_;
+        }
+        float d2[25];
+        int nearest = 0;
+        for (int k = 0; k < 25; ++k) {
+            d2[k] = (blk.sx[k] - px) * (blk.sx[k] - px) + (blk.sz[k] - pz) * (blk.sz[k] - pz);
+            if (d2[k] < d2[nearest]) nearest = k;
+        }
+        const uint8_t mine = blk.b[nearest];
+        float other2 = 1e30f, second2 = 1e30f, next2 = 1e30f;
+        int otherK = -1, nextK = -1;
+        for (int k = 0; k < 25; ++k) {
+            if (k != nearest && d2[k] < second2) second2 = d2[k];
+            if (blk.b[k] == mine) continue;
+            if (d2[k] < other2) {
+                next2 = other2;
+                nextK = otherK;
+                other2 = d2[k];
+                otherK = k;
+            } else if (d2[k] < next2) {
+                next2 = d2[k];
+                nextK = k;
+            }
+        }
+        r.edge = 0.5f * (sqrtf(second2) - sqrtf(d2[nearest]));
+        r.self = biomeOfIndex(mine);
+        r.cx = c0x + (nearest % 5) - 2;
+        r.cz = c0z + (nearest / 5) - 2;
+        r.mcx = r.cx;
+        r.mcz = r.cz;
+        if (nextK >= 0) {
+            r.border2 = 0.5f * (sqrtf(next2) - sqrtf(d2[nearest]));
+            r.o2cx = c0x + (nextK % 5) - 2;
+            r.o2cz = c0z + (nextK / 5) - 2;
+        }
+        if (otherK >= 0) {
+            r.other = biomeOfIndex(blk.b[otherK]);
+            r.border = 0.5f * (sqrtf(other2) - sqrtf(d2[nearest]));
+            r.ocx = c0x + (otherK % 5) - 2;
+            r.ocz = c0z + (otherK / 5) - 2;
+            r.border0 = r.border;
+            // -- AND THE BORDER MEANDERS (user 2026-09-26: "the rivers are
+            //    very straight. make them more natural and curvy") ----------
+            //
+            // The border is a Voronoi bisector, and the region warp only bends
+            // it over a piece's length -- so a river along it ran in near
+            // straight reaches. A MEANDER shifts the line sideways by a smooth
+            // field (kMeanderM over ~320 m, and a shorter bend on top), so the
+            // water swings back and forth like a river on a plain.
+            //
+            // THE BIOME MOVES WITH THE WATER. The shift is applied to a SIGNED
+            // distance across the border -- signed by which of the pair is the
+            // lower band index, so both sides agree on the sign -- and where
+            // it crosses zero the two sides trade places. A bank is always its
+            // own biome; nothing is left on the wrong side of the river, and
+            // there is no straight edge left under the land.
+            const float side = (bandIndex(r.self) < bandIndex(r.other)) ? 1.0f : -1.0f;
+            // FADED OUT NEAR A JUNCTION. The sign is the PAIR's, and where the
+            // nearest other site changes the pair changes -- so a full meander
+            // there flipped sides across the switching line and the border
+            // distance jumped by up to twice the swing: a straight-sided
+            // trench cut into the ground at every junction. At the switch the
+            // meander is zero from both sides, which is continuous.
+            float nextOther2 = next2;
+            const float toSwitch = (nextK >= 0)
+                                       ? 0.5f * (sqrtf(nextOther2) - sqrtf(other2))
+                                       : 1e9f;
+            const float mfade = sstep(saturate(toSwitch / kLevelSwitchM));
+            const float sd = side * r.border +
+                             mfade * (kMeanderM * (2.0f * regionNoise(x * kMeanderF, z * kMeanderF, 0xE4A1u) - 1.0f) +
+                                      kMeanderFineM *
+                                          (2.0f * regionNoise(x * kMeanderFineF, z * kMeanderFineF, 0xE4B2u) - 1.0f));
+            if (sd * side < 0.0f) {
+                std::swap(r.self, r.other);
+                std::swap(r.cx, r.ocx);
+                std::swap(r.cz, r.ocz);
+            }
+            r.border = fabsf(sd);
+            r.edge = minf(r.edge, r.border);
+        } else {
+            r.other = r.self;
+        }
+        last.x = x;
+        last.z = z;
+        last.key = regionKey_;
+        last.hit = r;
+        return r;
+    }
+    // How far before the nearest site switches the meander fades out, so the
+    // river cannot jump sides where one piece's neighbour hands over to the
+    // next.
+    static constexpr float kLevelSwitchM = 60.0f;
+    // The site of a piece in WORLD metres, near enough: the lattice point is
+    // in warped space and the warp is at most ~300 m, so this is where to
+    // START looking for the piece, not its middle. See pieceInterior.
+    static void pieceSite(int cx, int cz, float *x, float *z) { siteOfCell(cx, cz, x, z); }
+    // THE SITE PULLED BACK THROUGH THE WARP -- the world point whose warped
+    // position IS the site, which is the middle of the piece as the player
+    // walks it. Fixed-point: the warp moves slowly (its steepest slope is
+    // well under one), so four steps land within a metre.
+    static void pieceCentre(int cx, int cz, float *x, float *z) {
+        float sx, sz;
+        siteOfCell(cx, cz, &sx, &sz);
+        float px = sx, pz = sz;
+        for (int it = 0; it < 6; ++it) {
+            float wx2, wz2;
+            regionWarp(px, pz, &wx2, &wz2);
+            px += sx - wx2;
+            pz += sz - wz2;
+        }
+        *x = px;
+        *z = pz;
+    }
+    // THE NEAREST PIECE OF A BIOME to a point, whose middle lies inside
+    // |x|, |z| <= lim (the measured window, less a margin). Ten cells round
+    // the point is 12 km -- every window this engine loads. False if the
+    // biome has no piece in reach, which a forced world answers for itself.
+    bool nearestPiece(Biome b, float fx, float fz, float lim, float *outX, float *outZ,
+                      int *outCx = nullptr, int *outCz = nullptr) const {
+        if (forced) {
+            if (b != biome) return false;
+            *outX = fx;
+            *outZ = fz;
+            return true;
+        }
+        int c0x = 0, c0z = 0;
+        nearestSite(fx, fz, &c0x, &c0z);
+        float best = 1e30f;
+        bool have = false;
+        for (int dz = -10; dz <= 10; ++dz)
+            for (int dx = -10; dx <= 10; ++dx) {
+                const int cx = c0x + dx, cz = c0z + dz;
+                if (siteBiome(cx, cz) != b) continue;
+                float x, z;
+                pieceCentre(cx, cz, &x, &z);
+                if (fabsf(x) > lim || fabsf(z) > lim) continue;
+                // The centre of a site that LOST its ground to a warped
+                // neighbour is not in its own piece; ask before offering it.
+                if (regionAt(x, z).self != b) continue;
+                const float d = (x - fx) * (x - fx) + (z - fz) * (z - fz);
+                if (d >= best) continue;
+                best = d;
+                *outX = x;
+                *outZ = z;
+                if (outCx) *outCx = cx;
+                if (outCz) *outCz = cz;
+                have = true;
+            }
+        return have;
     }
 
     // -----------------------------------------------------------------------
-    // HOW MUCH OF EACH WOOD THIS COLUMN IS, AND IT IS ONE FUNCTION.
-    //
-    // The two-wood version returned a single scalar and every caller read it as
-    // "1 means birch, 0 means pine" -- which stops being true the moment there
-    // is a third wood, because 0 now means "pine OR oak". So the primitive is
-    // the three weights, and birchMix/oakMix are views onto it.
-    //
-    // THEY SUM TO EXACTLY 1 AT EVERY x, which is what lets a caller lerp with
-    // them without normalising. Only ADJACENT bands ever mix: a seam is 90 m
-    // and a band is 800, so no column is ever within reach of two seams, and
-    // the blend is always between the band you are in and one neighbour.
-    //
-    // A PURE FUNCTION OF x -- no noise, no memo -- so anything may ask it at
-    // any time, which several callers rely on.
+    // HOW MUCH OF EACH BIOME THIS COLUMN IS. Six weights that sum to one: all
+    // of one inside a piece, shared with the neighbour across the last 45 m
+    // either side of the border. Same slots, same sstep as the bands were.
     // -----------------------------------------------------------------------
-    static void woodWeights(float x, float *pine, float *birch, float *oak, float *cherry,
-                            float *desert) {
-        const int n = int(bandCount());
-        const float period = bandCount() * kBandW;
-        float u = fmodf(x, period);
-        if (u < 0.0f) u += period;
-        // 0 birch, 1 oak, 2 pine, 3 cherry, 4 desert
-        const int band = mini(n - 1, int(u / kBandW));
-        const float within = u - float(band) * kBandW;
-        float w[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-        const float half = kBandBlend * 0.5f;
-        if (within < half) {
-            // Near the LOW edge: mixing with the band before this one.
-            const float t = sstep(saturate(within / kBandBlend + 0.5f));
-            w[band] = t;
-            w[(band + n - 1) % n] = 1.0f - t;
-        } else if (within > kBandW - half) {
-            // ...and near the HIGH edge, with the band after it.
-            const float t = sstep(saturate((kBandW - within) / kBandBlend + 0.5f));
-            w[band] = t;
-            w[(band + 1) % n] = 1.0f - t;
-        } else {
-            w[band] = 1.0f;
-        }
+    void woodWeights(float x, float z, float *pine, float *birch, float *oak, float *cherry,
+                     float *desert, float *arctic = nullptr) const {
+        float w[6] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        const RegionHit h = regionAt(x, z);
+        const float t = (h.other == h.self) ? 1.0f : sstep(saturate(0.5f + h.border / blendM()));
+        w[bandIndex(h.self)] += t;
+        w[bandIndex(h.other)] += 1.0f - t;
         *birch = w[0];
         *oak = w[1];
         *pine = w[2];
         *cherry = w[3];
         *desert = w[4];
+        if (arctic) *arctic = w[5];
     }
-    // THE THREE-WAY VIEW, AND IT FOLDS THE CHERRY INTO THE OAK.
-    //
-    // (user 2026-09-19: "have it be identical to the oak forest biome. the
-    //  difference is the life and the trees leaves are pink".)
-    //
-    // THIS ONE LINE IS THE WHOLE OF "IDENTICAL". Everything that shapes the
-    // ground reads these three -- the landform, the waterline, the sand band,
-    // the ground ramp, the grass, the flower and mushroom densities, the stand
-    // table -- and every one of them now answers in the cherry band with the
-    // number it would have given in the oak, by construction rather than by
-    // being tuned to match. There is no second set of constants to drift.
-    //
-    // v1 reaches the same place from the other side: its cherry is a sub-region
-    // living INSIDE oakM, so everything outside the crowns is simply the oak.
-    // The difference here is that it is a band of its own, which is what makes
-    // it somewhere /locate can send you.
-    //
-    // WHAT IS NOT FOLDED is cherryWeight below, and only two things ask it:
-    // which model the tree scatter plants, and which wood a species belongs to.
-    static void woodWeights(float x, float *pine, float *birch, float *oak) {
+    // THE THREE-WAY VIEW, AND IT FOLDS THE CHERRY INTO THE OAK -- the cherry
+    // IS the oak's ground by construction (user 2026-09-19: "have it be
+    // identical to the oak forest biome"). The sand and the ice are the two
+    // weights this view drops, so every forest density falls to zero through
+    // them with no gate written.
+    void woodWeights(float x, float z, float *pine, float *birch, float *oak) const {
         float ch = 0.0f, ds = 0.0f;
-        woodWeights(x, pine, birch, oak, &ch, &ds);
+        woodWeights(x, z, pine, birch, oak, &ch, &ds);
         *oak += ch;
     }
-    static float cherryWeight(float x) {
-        float p = 0.0f, b = 0.0f, o = 0.0f, c = 0.0f, d = 0.0f;
-        woodWeights(x, &p, &b, &o, &c, &d);
-        return c;
+    float weightOf(Biome b, float x, float z) const {
+        const RegionHit h = regionAt(x, z);
+        if (h.other == h.self) return h.self == b ? 1.0f : 0.0f;
+        const float t = sstep(saturate(0.5f + h.border / blendM()));
+        return (h.self == b ? t : 0.0f) + (h.other == b ? 1.0f - t : 0.0f);
     }
-    // ...AND THE DESERT, WHICH IS THE ONE WEIGHT THE THREE-WAY VIEW DROPS.
+    // -- ...AND NO BLEND AT ALL ACROSS WATER ------------------------------
     //
-    // THE THREE NO LONGER SUM TO 1 THROUGH THE SAND and that is the whole
-    // design. Every density in the engine is written as a lerp or a sum over
-    // those three -- the tree scatter, the grass, the flowers, the mushrooms,
-    // the stand table -- so through the desert they all evaluate to ZERO
-    // without a single one of them being told a desert exists. v1 writes the
-    // same rule thirteen times as `if (desertM(wx, wz) > 0.5) return null`.
-    //
-    // WHAT DOES HAVE TO BE TOLD is anything that SWITCHES rather than scales:
-    // the height field (it needs the dunes), the floor material (sand), the
-    // waterline (there is none) and the two scatters that are the desert's own.
-    // Four places, each of them named in its own note.
-    static float desertWeight(float x) {
-        float p = 0.0f, b = 0.0f, o = 0.0f, c = 0.0f, d = 0.0f;
-        woodWeights(x, &p, &b, &o, &c, &d);
-        return d;
+    // The 90 m blend is for ground that MEETS: on the invented world a pine
+    // ridge and the dunes have to cross over somewhere. Across a channel they
+    // never touch -- every bank is 20 m from the border -- and the blend only
+    // reached over the water to plant cherries on the oak's shore, which was
+    // the first aerial shot of the puzzle. So once carveWorld has cut the
+    // channels, a column is all of its own piece: a metre of blend, which
+    // no bank is inside.
+    float blendM() const { return carved ? 1.0f : kBandBlend; }
+    float cherryWeight(float x, float z) const { return weightOf(Biome::Cherry, x, z); }
+    float desertWeight(float x, float z) const { return weightOf(Biome::Desert, x, z); }
+    float arcticWeight(float x, float z) const { return weightOf(Biome::Arctic, x, z); }
+    float birchWeight(float x, float z) const { return weightOf(Biome::Birch, x, z); }
+    // The cherry counts as oak here -- see the three-way view.
+    float oakWeight(float x, float z) const {
+        return weightOf(Biome::Oak, x, z) + weightOf(Biome::Cherry, x, z);
+    }
+    // SIGNED metres toward the birch: positive inside a birch piece, negative
+    // outside -- the one caller (waterSeamFade) only reaches it in the
+    // dry-birch configuration, which nothing ships with.
+    float bandDist(float x, float z) const {
+        const RegionHit h = regionAt(x, z);
+        return (h.self == Biome::Birch) ? h.border : -h.border;
     }
 
-    // 0 in the pine band, 1 in the birch band, eased across the seam -- and 0
-    // through the whole oak band, which is what every existing caller wants
-    // until it is taught about the oak: "not birch" falls back to the pine
-    // answer, and the pine answer is the one this engine shipped with.
-    static float birchWeight(float x) {
-        float p = 0.0f, b = 0.0f, o = 0.0f;
-        woodWeights(x, &p, &b, &o);
-        return b;
-    }
-    static float oakWeight(float x) {
-        float p = 0.0f, b = 0.0f, o = 0.0f;
-        woodWeights(x, &p, &b, &o);
-        return o;
-    }
-
-    // THE SAME SIGNED DISTANCE, IN METRES, because the waterline needs it and
-    // birchWeight throws it away. Positive inside the birch, negative inside
-    // the pine, magnitude = how far in. Asking birchMix instead does not work:
-    // the waterline's old cutoff sat at mix <= 0.001, and sstep is quadratic
-    // near zero, so the whole useful range of mix there spans about two metres
-    // of world -- nothing to fade over. Distance has 800 m of band to use.
-    // STILL SIGNED TOWARD THE BIRCH, and the oak counts as "not birch" here
-    // for the same reason birchWeight does -- its one caller, waterSeamFade,
-    // exists only for the dry-birch case and early-returns before reaching this
-    // whenever birchWater is set, which it now always is.
-    static float bandDist(float x) {
-        const float period = bandCount() * kBandW;
-        float u = fmodf(x, period);
-        if (u < 0.0f) u += period;
-        if (u < kBandW) return minf(u, kBandW - u);           // inside the birch
-        return -minf(u - kBandW, period - u);                 // oak or pine
-    }
-
-    // Forced, when --birch or --pine pinned it; otherwise whatever the bands
+    // Forced, when --birch or --pine pinned it; otherwise whatever the pieces
     // say at this position.
     bool forced = false;
     Biome biome = Biome::Pine;
-    bool birchAt(float x) const { return forced ? (biome == Biome::Birch) : birchWeight(x) >= 0.5f; }
-    float birchMix(float x) const {
-        return forced ? (biome == Biome::Birch ? 1.0f : 0.0f) : birchWeight(x);
+    // -- THE BLANK WORLD, THE DEFAULT SINCE 2026-09-26 --------------------
+    // (user: "can you wipe the terrain from the world. keep the lighting and
+    //  mechanics and everything else obviosly, I want to restart on the
+    //  terrain generation.")
+    //
+    // One level plane of soil at kFlatM: heightM, waterAt, topMaterial and
+    // strandRows each answer it first, and ChunkMesher::scatter plants
+    // nothing. The world is also forced to the pine so every biome query
+    // stays constant -- creatures, /locate and spawn keep their answers.
+    // The water constants stay as they are ON PURPOSE: anyWater() false
+    // would make World::buildWater lay the legacy 16 km plane at pineWater.
+    // --terrain-classic brings the generator back.
+    bool flatWorld = false;
+    // Meadow cells grow the birch meadow's turf -- see strandRows. Set by
+    // --lauterbrunnen.
+    bool lushMeadows = false;
+    // THE SHARE OF THE STAND THAT IS KEPT, after the stand table has decided
+    // it (ChunkMesher::scatter). 1 keeps everything. A thinning roll of its
+    // own, because the density knob sits inside the acceptance product and at
+    // true scale that product saturates -- halving it removed no trees.
+    float standThin = 1.0f;
+    static constexpr float kFlatM = 40.0f;
+    bool birchAt(float x, float z) const {
+        return forced ? (biome == Biome::Birch) : birchWeight(x, z) >= 0.5f;
     }
-    // NOT TRUE IN THE CHERRY BAND. oakWeight folds the cherry in, so this
-    // would answer yes there -- and its callers are the ones that mean "an oak
-    // wood as opposed to a cherry one": woodName, and the /locate reply.
-    bool oakAt(float x) const {
+    float birchMix(float x, float z) const {
+        return forced ? (biome == Biome::Birch ? 1.0f : 0.0f) : birchWeight(x, z);
+    }
+    // NOT TRUE IN THE CHERRY -- see oakWeight, which folds it in.
+    bool oakAt(float x, float z) const {
         if (forced) return biome == Biome::Oak;
-        return oakWeight(x) >= 0.5f && cherryWeight(x) < 0.5f;
+        return oakWeight(x, z) >= 0.5f && cherryWeight(x, z) < 0.5f;
     }
-    // WHICH WOOD THIS IS, BY NAME. Five call sites asked `birchAt ? "birch" :
-    // "pine"` and every one of them called the oak band a pine wood -- /locate
-    // sent you to "the pine wood at 1200", which is the oak's own centre. One
-    // function so a fourth wood cannot reintroduce that five times over.
-    const char *woodName(float x) const {
-        return desertAt(x)   ? "desert"
-               : cherryAt(x) ? "cherry"
-               : oakAt(x)    ? "oak"
-               : birchAt(x)  ? "birch"
-                             : "pine";
+    // WHICH WOOD THIS IS, BY NAME -- one function so a new biome cannot be
+    // mis-named at five call sites.
+    const char *woodName(float x, float z) const {
+        return arcticAt(x, z)   ? "arctic"
+               : desertAt(x, z) ? "desert"
+               : cherryAt(x, z) ? "cherry"
+               : oakAt(x, z)    ? "oak"
+               : birchAt(x, z)  ? "birch"
+                                : "pine";
     }
     // -----------------------------------------------------------------------
     // WHICH WOOD THIS IS, AS A BIT, FOR THE POPULATIONS THAT BELONG TO ONE.
-    //
-    // (user 2026-09-17: "add the grass snake, frog, and mouse to the oak
-    //  forest. remove the armadillo and porcupine from the oak forest.")
-    //
-    // Every per-wood life gate used to be
-    // `(sp.wood == 1) != (birchMix(sx) >= 0.5f)`, which is a TWO-wood test --
-    // and birchMix is 0 through the whole oak band, so a pine-only species
-    // PASSED there and a birch-only species was REFUSED. Not a mis-tuning: the
-    // oak silently answering "pine" to every question about which wood it is.
-    // The armadillo, the porcupine and the fly stood in the oak with "pine
-    // only" printed beside them at load, and the mouse, the grass snake and the
-    // frog could not be there at all.
-    //
-    // A BIT RATHER THAN AN INDEX, so a table can name a SET -- "both broadleaf
-    // bands" is the commonest answer and has no index. v1 reached the same
-    // shape from the other side: its BIO_OAKF is read by sim/nav.js as EITHER
-    // broadleaf band, and DES_BIRCHF exists only to narrow one species back out
-    // of the oak again.
-    //
-    // THE LARGEST WEIGHT WINS, rather than a threshold on one mix. Inside a
-    // seam both neighbours have weight and the larger is the wood you are in --
-    // the same answer woodName gives, so a creature and the /locate line that
-    // sends you to it cannot disagree about where it lives.
-    uint8_t woodBit(float x) const {
-        // THE CHERRY IS ASKED FIRST because woodMix folds it into the oak --
-        // in the cherry band `wo` is 1 and reading it alone would call the
-        // place an oak wood, which is true of its ground and false of its
-        // trees and its life. This is the one question where the two bands
-        // must come apart.
-        if (desertMix(x) >= 0.5f) return kWoodDesert;
-        if (cherryMix(x) >= 0.5f) return kWoodCherry;
-        float wp = 0.0f, wb = 0.0f, wo = 0.0f;
-        woodMix(x, &wp, &wb, &wo);
-        if (wo >= wb && wo >= wp) return kWoodOak;
-        return (wb >= wp) ? kWoodBirch : kWoodPine;
-    }
-    // HOW MUCH CHERRY THIS COLUMN IS. Not folded into anything -- see the note
-    // over the three-way woodWeights. Two callers: the tree scatter and the
-    // life gates.
+    // A bit rather than an index so a species table can name a SET. The
+    // larger weight wins, so a creature and the /locate line that sends you
+    // to it agree about where it lives -- and on the border itself, which is
+    // under water on the measured world, that is simply the nearer piece.
     // -----------------------------------------------------------------------
-    // IS THE CHERRY STANDING HERE THE PALE ONE?
-    //
-    // (user 2026-09-19: "place pink petals underneath the cherry trees. make
-    //  sure to have the corresponding petal colors to the light and regular
-    //  pink trees".)
-    //
-    // ONE FIELD, TWO READERS, and that is the whole point of it being here
-    // rather than in either caller. The tree scatter asks it to choose between
-    // the blossom and the pale blossom; topMaterial asks it to choose which
-    // petal is lying under that tree. A coin tossed in the scatter could not be
-    // reached by the ground, and a second coin tossed by the ground would
-    // disagree with the tree half the time -- pale petals under a dark crown,
-    // which is exactly what the ask is about.
-    //
-    // A LATTICE, NOT A HASH PER COLUMN, because the question is about a TREE:
-    // it has to give one answer over the whole of a crown's footprint or the
-    // litter under one tree comes out speckled in both shades. 14 m cells are
-    // wider than any crown this wood grows, so a tree and its own ground agree
-    // -- and a crown that straddles a cell boundary is the one case where the
-    // ground under its far edge belongs to the neighbour, which reads as two
-    // trees' litter meeting rather than as an error.
-    //
-    // It costs nothing when there is no cherry: every caller is already inside
-    // a `cherryMix >= 0.5` branch.
+    uint8_t woodBit(float x, float z) const {
+        Biome b = biome;
+        if (!forced) {
+            const RegionHit h = regionAt(x, z);
+            b = h.self;
+        }
+        switch (b) {
+            case Biome::Birch: return kWoodBirch;
+            case Biome::Oak: return kWoodOak;
+            case Biome::Cherry: return kWoodCherry;
+            case Biome::Desert: return kWoodDesert;
+            case Biome::Arctic: return kWoodArctic;
+            default: return kWoodPine;
+        }
+    }
+    // IS THE CHERRY STANDING HERE THE PALE ONE? One lattice read by both the
+    // tree scatter and the petals under it, so a crown and its litter agree.
     static constexpr float kCherryPaleCellM = 14.0f;
     static bool cherryPale(float x, float z) {
         const int cx = int(floorf(x / kCherryPaleCellM));
@@ -5092,57 +6093,52 @@ class VoxelTerrain {
         return hashUnit(0xB10550u, hashU32(uint32_t(cx), uint32_t(cz))) < 0.5f;
     }
 
-    float cherryMix(float x) const {
-        return forced ? (biome == Biome::Cherry ? 1.0f : 0.0f) : cherryWeight(x);
+    float cherryMix(float x, float z) const {
+        return forced ? (biome == Biome::Cherry ? 1.0f : 0.0f) : cherryWeight(x, z);
     }
-    float desertMix(float x) const {
-        return forced ? (biome == Biome::Desert ? 1.0f : 0.0f) : desertWeight(x);
+    float desertMix(float x, float z) const {
+        return forced ? (biome == Biome::Desert ? 1.0f : 0.0f) : desertWeight(x, z);
     }
-    bool desertAt(float x) const {
-        return forced ? (biome == Biome::Desert) : desertWeight(x) >= 0.5f;
+    bool desertAt(float x, float z) const {
+        return forced ? (biome == Biome::Desert) : desertWeight(x, z) >= 0.5f;
     }
-    bool cherryAt(float x) const {
-        return forced ? (biome == Biome::Cherry) : cherryWeight(x) >= 0.5f;
+    float arcticMix(float x, float z) const {
+        return forced ? (biome == Biome::Arctic ? 1.0f : 0.0f) : arcticWeight(x, z);
     }
-    float oakMix(float x) const {
-        // THE CHERRY COUNTS AS OAK HERE, deliberately and everywhere -- see the
-        // note over the three-way woodWeights. Ask cherryMix for the other
-        // question.
+    bool arcticAt(float x, float z) const {
+        return forced ? (biome == Biome::Arctic) : arcticWeight(x, z) >= 0.5f;
+    }
+    bool cherryAt(float x, float z) const {
+        return forced ? (biome == Biome::Cherry) : cherryWeight(x, z) >= 0.5f;
+    }
+    float oakMix(float x, float z) const {
         return forced ? ((biome == Biome::Oak || biome == Biome::Cherry) ? 1.0f : 0.0f)
-                      : oakWeight(x);
+                      : oakWeight(x, z);
     }
-    // ...and all three at once, for the callers that genuinely need to weigh
-    // them against each other rather than ask twice.
-    void woodMix(float x, float *pine, float *birch, float *oak) const {
+    // ...and all three at once.
+    void woodMix(float x, float z, float *pine, float *birch, float *oak) const {
         if (forced) {
-            // A FORCED DESERT IS NO WOOD AT ALL -- all three zero, which is
-            // what the unforced path gives through the sand and is what makes
-            // every density in the engine come out empty there.
-            if (biome == Biome::Desert) {
+            // A FORCED DESERT OR ARCTIC IS NO WOOD AT ALL -- all three zero,
+            // which is what makes every forest density come out empty there.
+            if (biome == Biome::Desert || biome == Biome::Arctic) {
                 *pine = *birch = *oak = 0.0f;
                 return;
             }
             *pine = biome == Biome::Pine ? 1.0f : 0.0f;
             *birch = biome == Biome::Birch ? 1.0f : 0.0f;
-            // ...AND A FORCED CHERRY IS A FORCED OAK HERE, which is the same
-            // fold the unforced path does. --cherry has to give the oak's
-            // ground or the flag would be a different world rather than the
-            // same one in blossom.
+            // A forced cherry is a forced oak here -- the same fold.
             *oak = (biome == Biome::Oak || biome == Biome::Cherry) ? 1.0f : 0.0f;
             return;
         }
-        woodWeights(x, pine, birch, oak);
+        woodWeights(x, z, pine, birch, oak);
     }
-    // The old whole-world question, kept for the things that genuinely are
-    // global: which model sets to LOAD, and whether the hive pass can run at
-    // all. Both woods' trees are loaded whenever the bands are live.
+    // The whole-world questions: which model sets to LOAD. Everything loads
+    // whenever the pieces are live.
     bool birch() const { return !forced || biome == Biome::Birch; }
-    // ...AND A FORCED CHERRY STILL WANTS THE OAK MODELS LOADED, because the
-    // cherries ARE the oaks -- see tools/cherry_from_oak.py. Loading one set
-    // without the other would leave the scatter with a range it cannot index.
     bool oak() const { return !forced || biome == Biome::Oak || biome == Biome::Cherry; }
     bool cherry() const { return !forced || biome == Biome::Cherry; }
     bool desert() const { return !forced || biome == Biome::Desert; }
+    bool arctic() const { return !forced || biome == Biome::Arctic; }
 
     // -----------------------------------------------------------------------
     // THE WATERLINE, AND IT IS PER BAND. This is the single number that killed
@@ -5321,6 +6317,15 @@ class VoxelTerrain {
     // already dropped kOakDropM to give it water at all; that is the band
     // reading as a valley wood rather than a hillside one, and it is wanted.
     float oakWater = 6.0f;
+    // -- THE ARCTIC'S SEA, ON THE INVENTED GROUND ------------------------
+    //
+    // Only read without a DEM (--no-dem) -- the measured world's sea is the
+    // island's, set in by carveWorld. The arctic's invented
+    // landform IS the pine's mountain range (see arcticHeight), and the pine's
+    // own line of 36 floods 2.4% of it; 46 sits just under the field's median
+    // of 48.4, so the same ridges come up as islands and headlands in open
+    // water -- "alot of water", and a coast rather than a lake district.
+    float arcticWater = 46.0f;
 
     // THE BASIN THRESHOLD. It decides where heightM CARVES A HOLLOW, and that
     // is now the only thing it decides -- it used to gate the wet test too,
@@ -6017,10 +7022,10 @@ class VoxelTerrain {
     // two-wood assumption that drowned the oak in waterAt. The two constants
     // are equal today; the lerp is written on the weight that actually means
     // "broadleaf" so that stops being load-bearing.
-    float sandRiseAt(float x) const {
-        return lerpf(sandRiseM, birchSandRiseM, minf(1.0f, birchMix(x) + oakMix(x)));
+    float sandRiseAt(float x, float z) const {
+        return lerpf(sandRiseM, birchSandRiseM, minf(1.0f, birchMix(x, z) + oakMix(x, z)));
     }
-    int sandRiseVoxAt(float x) const { return maxi(1, int(sandRiseAt(x) / VOXEL_M)); }
+    int sandRiseVoxAt(float x, float z) const { return maxi(1, int(sandRiseAt(x, z) / VOXEL_M)); }
 
     // -----------------------------------------------------------------------
     // The bank, as a function of one column's height alone.
@@ -6136,7 +7141,7 @@ class VoxelTerrain {
         // it must not find a step in its own shore -- the wall-in-the-lake
         // failure, at a fourth boundary. lerpf on the same weight the terrain
         // and the waterline use.
-        const float broad = minf(1.0f, birchMix(x) + oakMix(x));
+        const float broad = minf(1.0f, birchMix(x, z) + oakMix(x, z));
         const float rise = lerpf(bankRiseMinM + (bankRiseM - bankRiseMinM) * bm,
                                  bankBroadRiseM, broad);
         // THE `edge` FADE IS GONE WITH THE GATE IT EXISTED FOR. It ramped the
@@ -6210,7 +7215,7 @@ class VoxelTerrain {
         //                             way, it is still perfectly EVEN, which is
         //                             what was actually asked for.
         // Continuous in `rise`, so neighbouring columns cannot disagree.
-        const float sandM = sandRiseAt(x);
+        const float sandM = sandRiseAt(x, z);
         // The FLOOR is what makes the broadleaf answer a constant -- see the
         // note over `rise` above, and bankBroadFlat for the number.
         const float slope =
@@ -6290,7 +7295,8 @@ class VoxelTerrain {
     // birchWater is still honoured if it is ever set to a real number; the
     // sinking only replaces the kNoWater case, which is the one that cut.
     // -----------------------------------------------------------------------
-    float waterAt(float x) const {
+    float waterAt(float x, float z) const {
+        if (flatWorld) return kNoWater;  // the blank world is dry -- see `flatWorld`
         // -- AND THE DESERT HAS NONE EITHER --------------------------------
         //
         // v1 guarantees this twice over -- its dune term is positive-only so
@@ -6303,7 +7309,7 @@ class VoxelTerrain {
         //
         // kNoWater rather than a number: the sinking-line machinery below is
         // for a band whose water ends, and the desert's never starts.
-        if (desertMix(x) >= 0.5f) return kNoWater;
+        if (desertMix(x, z) >= 0.5f) return kNoWater;
         // -- A MEASURED WORLD HAS NO INVENTED SEA --------------------------
         //
         // (user 2026-09-18: "I would rather have larger terrain formations then
@@ -6330,9 +7336,10 @@ class VoxelTerrain {
         // mappedWater and lakeLineAt, which is asked before this is.
         if (dem_.ok()) return kNoWater;
         if (forced)
-            return (biome == Biome::Birch) ? birchWater
-                   : (biome == Biome::Oak) ? oakWater
-                                           : pineWater;
+            return (biome == Biome::Birch)    ? birchWater
+                   : (biome == Biome::Oak)    ? oakWater
+                   : (biome == Biome::Arctic) ? arcticWater
+                                              : pineWater;
         // ALL THREE WET: the line is the same weighted sum the terrain is, on
         // the same weights, so it cannot part company with the ground it has to
         // sit in. The two-wood version lerped on birchMix alone, which is 0
@@ -6340,22 +7347,28 @@ class VoxelTerrain {
         // would have done.
         if (birchWater != kNoWater) {
             float wp = 0.0f, wb = 0.0f, wo = 0.0f;
-            woodMix(x, &wp, &wb, &wo);
-            return wp * pineWater + wb * birchWater + wo * oakWater;
+            woodMix(x, z, &wp, &wb, &wo);
+            // ...AND THE ARCTIC'S SEA ON ITS OWN WEIGHT. The four sum to one
+            // everywhere but the sand, where the desert's own test above has
+            // already answered -- so at the desert|arctic seam the line sinks
+            // toward nothing under the dunes, which is the tapering the note
+            // above asks of any band whose water ends.
+            return wp * pineWater + wb * birchWater + wo * oakWater +
+                   arcticMix(x, z) * arcticWater;
         }
         // BOTH WOODS WET: the line simply BLENDS between their two values on
         // the same weight the terrain blends on. No sink is needed and none
         // must be used -- there is no band where water stops existing, so
         // there is nothing to cut, and the old hard switch here is exactly
         // what sliced lakes in half along three lines of constant x.
-        if (birchWater != kNoWater) return lerpf(pineWater, birchWater, birchMix(x));
+        if (birchWater != kNoWater) return lerpf(pineWater, birchWater, birchMix(x, z));
         // Only the birch side dry: the line sinks under the ground instead of
         // switching off, so a lake at the seam tapers rather than being cut.
-        return pineWater - (1.0f - waterSeamFade(x)) * waterSeamDropM;
+        return pineWater - (1.0f - waterSeamFade(x, z)) * waterSeamDropM;
     }
 
     // 1 well inside the pine wood, 0 at the seam and through the birch.
-    float waterSeamFade(float x) const {
+    float waterSeamFade(float x, float z) const {
         if (forced) return (biome == Biome::Birch) ? 0.0f : 1.0f;
         // BOTH WOODS WET: there is no band where water stops existing, so
         // there is nothing to fade and nothing to protect. This fade exists
@@ -6363,7 +7376,7 @@ class VoxelTerrain {
         // multiplied the basin carve to ZERO across the whole birch band, so
         // its lakes were 1.0 m deep whatever basinBed said.
         if (birchWater != kNoWater) return 1.0f;
-        const float inPine = -bandDist(x);   // metres into the pine, negative in birch
+        const float inPine = -bandDist(x, z);   // metres into the pine, negative in birch
         return sstep(saturate((inPine - waterSeamEdgeM) / waterSeamFadeM));
     }
     // ------------------------------------ THE WATER SURFACE AT A *POINT*
@@ -6379,11 +7392,11 @@ class VoxelTerrain {
     float waterSurfaceAt(float x, float z) const {
         if (cover_.ok() && cover_.at(x, z) == CoverField::Water)
             return dem_.heightM(x, z);
-        return waterAt(x);
+        return waterAt(x, z);
     }
 
-    int waterVoxAt(float x) const {
-        const float w = waterAt(x);
+    int waterVoxAt(float x, float z) const {
+        const float w = waterAt(x, z);
         return (w == kNoWater) ? kNoWaterVox : int(w / VOXEL_M);
     }
     bool anyWater() const {
@@ -6600,16 +7613,18 @@ class VoxelTerrain {
     // -----------------------------------------------------------------------
     float exteriorRelief(float x, float z, TerrainMemo &memo) const {
         float r = 0.0f, used = 0.0f;
-        const float wDesert = desertMix(x);
+        const float wDesert = desertMix(x, z);
         if (wDesert > 0.001f) {
             r += wDesert * (duneHeight(x, z, memo) - kDesertFloorM);
             used += wDesert;
         }
-        const float wOak = oakMix(x);   // the cherry counts as oak here, as everywhere
+        const float wOak = oakMix(x, z);   // the cherry counts as oak here, as everywhere
         if (wOak > 0.001f) {
             r += wOak * (oakHeight(x, z, memo) - kOakFloorM);
             used += wOak;
         }
+        // The arctic's is the pine's range, so its share is left to fall into
+        // `rest` below -- the same expression, minus the same floor.
         // ...and whatever is left is pine or birch, which share the pine's
         // roll. Its own expression minus its own base, on the same memo the
         // measured path never touches.
@@ -6621,6 +7636,21 @@ class VoxelTerrain {
             r += rest * (roll * 48.0f + swell * 21.5f);
         }
         return r;
+    }
+
+    // -- THE ARCTIC'S INVENTED GROUND, for --no-dem and past a window's edge.
+    //
+    // THE PINE'S MOUNTAIN RANGE, value for value, under arcticWater -- which
+    // sits at the field's median, so half of it is sea and the ridges are
+    // islands. Not a new field: a coast is a range with the sea let in, and the
+    // measured arctic (carveWorld) is exactly that -- Deception Island is a
+    // volcano's rim standing in the Southern Ocean.
+    static constexpr float kArcticFloorM = 14.0f;
+    static float arcticHeight(float x, float z, TerrainMemo &memo) {
+        const float roll =
+            warpedFbm(memo.warpX, memo.warpZ, memo.roll, x * 0.0130f, z * 0.0130f, 1.5f, 2);
+        const float swell = fbm(memo.swell, x * 0.0070f + 71.3f, z * 0.0070f + 29.7f, 2);
+        return kArcticFloorM + roll * 48.0f + swell * 21.5f;
     }
 
     static float duneHeight(float x, float z, TerrainMemo &memo) {
@@ -6751,6 +7781,7 @@ class VoxelTerrain {
     // stipple, which reads as gravel rather than as ground and cost a side quad
     // on nearly every column to draw.
     float heightM(float x, float z, TerrainMemo &memo) const {
+        if (flatWorld) return kFlatM;  // the blank world -- see `flatWorld`
         // THE FINE OCTAVE IS SHARED, and asked once. Both woods want it for the
         // same reason -- at 10 cm a smooth slope terraces into wide flat
         // plateaus and the small stuff is what breaks the steps up -- and
@@ -7089,7 +8120,7 @@ class VoxelTerrain {
         // note above this one: carving one wood's field and then lerping toward
         // another's uncarved one put a wall through a lake.
         float wPine = 0.0f, wBirch = 0.0f, wOak = 0.0f;
-        woodMix(x, &wPine, &wBirch, &wOak);
+        woodMix(x, z, &wPine, &wBirch, &wOak);
         float h = 0.0f;
         if (wPine > 0.001f) {
             // ---------------------------------------------------------- pine
@@ -7140,8 +8171,13 @@ class VoxelTerrain {
         // seam column gets a real crossfade between the last dune and the first
         // trees rather than a step. Everything else about the desert falls out
         // of those three being zero; this is the one term that has to be added.
-        const float wDesert = desertMix(x);
+        const float wDesert = desertMix(x, z);
         if (wDesert > 0.001f) h += wDesert * duneHeight(x, z, memo);
+        // ...AND THE ARCTIC, THE OTHER BAND THE THREE DO NOT COVER. Its term
+        // makes the blend sum to one again through the ice exactly as the
+        // dunes do through the sand.
+        const float wArctic = arcticMix(x, z);
+        if (wArctic > 0.001f) h += wArctic * arcticHeight(x, z, memo);
 
         // THE CARVE IS A FUNCTION OF THE WATERLINE AND EXISTS FOR NOTHING
         // ELSE. It pulls low ground down toward the line so that a lake has a
@@ -7149,7 +8185,7 @@ class VoxelTerrain {
         // toward, and leaving it in would cut dry pits into a wood -- which is
         // exactly what removing the water from the old v4 left behind until it
         // was chased down. So a dry band is not carved.
-        const float wlm = waterAt(x);
+        const float wlm = waterAt(x, z);
         const float b = (wlm == kNoWater)
                             ? 1.0f
                             : basinAt(x, z, memo);
@@ -7160,7 +8196,7 @@ class VoxelTerrain {
             // 4.5 m lake lying at an angle. Multiplying the carve by the same
             // fade means there is simply no hollow there to fill.
             const float m =
-                sstep(minf(1.0f, (basinT - b) / 0.10f)) * waterSeamFade(x);
+                sstep(minf(1.0f, (basinT - b) / 0.10f)) * waterSeamFade(x, z);
             // THE GATE IS PINNED OVER THE WATERLINE, NOT OVER THE LANDFORM,
             // and that distinction is the whole reason the lakes were puddles.
             //
@@ -7192,7 +8228,7 @@ class VoxelTerrain {
             // being carved to the PINE's bed and its lakes came out shallower
             // than the birch's for no reason anybody chose.
             const float bed =
-                lerpf(basinBed, birchBasinBed, minf(1.0f, birchMix(x) + oakMix(x)));
+                lerpf(basinBed, birchBasinBed, minf(1.0f, birchMix(x, z) + oakMix(x, z)));
             h -= m * lowGate * (h - (wlm - bed));
         }
 
@@ -7598,6 +8634,27 @@ class VoxelTerrain {
     // The convenience overload below keeps the old signature for the scatter
     // code, which asks about a few thousand scattered columns rather than every
     // column in a chunk and has no grid to read from.
+    // -- HOW MUCH OF A RIVER BANK IS SAND ----------------------------------
+    //
+    // It was every column within 20 m of the channel: a stripe of one width,
+    // following the river exactly, with a ruled edge against the grass (user
+    // 2026-09-26: "the sandbanks are just straight lines ... make the
+    // sandbanks more natural against the terrain"). Sand is where the WATER
+    // puts it: on the low ground just above the line, not on a steep bank,
+    // and how high it climbs wanders along the river -- a wide spit on one
+    // bend, grass to the water's edge on the next. 0..1, and the caller
+    // dithers on it so the edge is a scatter rather than a line.
+    float channelSandAt(float x, float z, int h, int slope, float border) const {
+        const float above = float(h) * VOXEL_M - dem_.aslToWorld(waterLevelAsl(x, z));
+        const float n1 = regionNoise(x * (1.0f / 70.0f), z * (1.0f / 70.0f), 0x5A11u);
+        const float n2 = regionNoise(x * (1.0f / 18.0f), z * (1.0f / 18.0f), 0x5A22u);
+        const float climb = 0.5f + 3.0f * n1 + 0.8f * (n2 - 0.5f);   // metres above the water
+        const float byHeight = saturate((climb - above) / 0.9f);
+        const float bySlope = 1.0f - saturate((float(slope) - 10.0f) / 14.0f);
+        const float reach = beachShelfAt(x, z) + 6.0f + 14.0f * n2;
+        const float byDist = saturate((kChannelHalfM + reach - border) / 6.0f);
+        return byHeight * bySlope * byDist;
+    }
     uint8_t topMaterial(int i, int j, int h, int slope, TerrainMemo &memo) const {
         // THE HIGH GROUND IS WHITE WITH OR WITHOUT A PHOTOGRAPH. snowAt needs
         // only the DEM; the cover can pull the line down where it saw snow, and
@@ -7626,6 +8683,34 @@ class VoxelTerrain {
             // carved it, so the silt cannot end one cell short of the water or
             // one cell into the bank.
             if (mappedWater(wxm, wzm)) return mat::SILT;
+            // -- THE ARCTIC'S FLOOR IS ITS OWN, WHATEVER THE PICTURE SAYS --
+            //
+            // After the water, because the sea bed is a bed wherever it is;
+            // before the snowline and the imagery, because neither knows the
+            // ice is there -- the cover under a grafted column was rewritten
+            // to Snow only so it counts as bare (see carveWorld), and its
+            // colour nibble is still Colorado's.
+            //
+            // DITHERED ON THE WEIGHT, the desert's trick below: the seam is a
+            // scatter of ice and meadow rather than a drawn edge.
+            {
+                const float am = arcticMix(wxm, wzm);
+                if (am > 0.0f && hashUnit(0xA2C71u, hashU32(uint32_t(i), uint32_t(j))) < am)
+                    return arcticFloor(i, j, h, slope);
+            }
+            // -- A BEACH ALONG EVERY CHANNEL -----------------------------
+            // The imagery knows nothing of water that was cut at load, so a
+            // channel's bank would otherwise be whatever meadow or forest
+            // floor Colorado had there. Sand for the first few metres above
+            // the line, which is what the lakes' own shores wear.
+            if (carved && !forced) {
+                const RegionHit rh = regionAt(wxm, wzm);
+                if (rh.other != rh.self && rh.border < kChannelHalfM + kChannelBeachM) {
+                    const float sand = channelSandAt(wxm, wzm, h, slope, rh.border);
+                    if (sand > 0.0f && hashUnit(0x5A2D1u, hashU32(uint32_t(i), uint32_t(j))) < sand)
+                        return mat::SAND;
+                }
+            }
             // -- AND ABOVE EVERYTHING ELSE, THE SNOW ----------------------
             // After the water and before the ground, which is the only order
             // that works: a lake does not freeze over because it is high, and
@@ -7743,9 +8828,17 @@ class VoxelTerrain {
         // the shore band below and is BEACH, which is what dry ground at the
         // waterline is.
         if (wetColumn(i, j, h, wl, memo)) return mat::SAND;
+        // THE ARCTIC ON THE INVENTED GROUND -- the same dither as the measured
+        // branch above, and ahead of the beach, whose sand is the one thing an
+        // Antarctic shore is not made of.
+        {
+            const float am = arcticMix(wx(i), wx(j));
+            if (am > 0.0f && hashUnit(0xA2C71u, hashU32(uint32_t(i), uint32_t(j))) < am)
+                return arcticFloor(i, j, h, slope);
+        }
         // THE SAME BAND THE BANK FLATTENS. Sand that is not flattened, or a
         // flattened shore that is not sand, would each be visibly half a beach.
-        if (h <= wl + sandRiseVoxAt(wx(i))) return mat::SAND;  // the shore band
+        if (h <= wl + sandRiseVoxAt(wx(i), wx(j))) return mat::SAND;  // the shore band
 
         if (slope >= kRockSlope) return mat::ROCK;  // too steep to hold soil
         // alpine, and no imagery this trusts for the ground -- see coverGround
@@ -7770,7 +8863,7 @@ class VoxelTerrain {
         // AFTER the beach and the rock: a shore is sand already, and a cliff
         // face too steep to hold soil is too steep to hold sand.
         {
-            const float dm = desertMix(x);
+            const float dm = desertMix(x, z);
             if (dm > 0.0f &&
                 hashUnit(0xD35A1u, hashU32(uint32_t(i), uint32_t(j))) < dm)
                 return mat::SAND;
@@ -7846,7 +8939,7 @@ class VoxelTerrain {
         // soil -- the one shape nothing else in this terrain has -- and it is
         // the same trick, for the same reason, that bladeMaterial uses.
 
-        if (oakMix(x) > hashUnit(0x6A1Cu, hashU32(uint32_t(i), uint32_t(j))))
+        if (oakMix(x, z) > hashUnit(0x6A1Cu, hashU32(uint32_t(i), uint32_t(j))))
             return mat::BGRASS_0;
 
         if (standDensity(x, z, memo.stand) > 0.44f &&
@@ -7859,6 +8952,93 @@ class VoxelTerrain {
     uint8_t topMaterial(int i, int j, int h, int slope) const {
         TerrainMemo memo;
         return topMaterial(i, j, h, slope, memo);
+    }
+
+    // -----------------------------------------------------------------------
+    // WHAT THE ARCTIC IS MADE OF -- snow, glacier ice, bare rock and the
+    // gravel the penguins stand on.
+    //
+    // (user 2026-09-26: "alot of water and glaciers type of terrain".)
+    //
+    // DECIDED BY GRADE AND BY THE SEA, which are the two things that decide it
+    // on the Antarctic coasts it was measured on:
+    //
+    //   gentle ground      snow -- the ice sheet's surface, the white that
+    //                      covers nine-tenths of the peninsula
+    //   steepening ground  glacier ICE -- where a glacier falls toward the sea
+    //                      the snow is stripped and the blue shows
+    //   steep ground       bare ROCK -- nothing holds on a nunatak face...
+    //   ...at the sea      ...except where the steep face IS the glacier: a
+    //                      tidewater front is a wall of ice, not of rock
+    //   the shoreline      grey GRAVEL -- a raised beach, which is where every
+    //                      gentoo colony on this coast actually stands
+    //
+    // THE GRADE IS THE DATA'S WHEN THERE IS DATA. `slope` is a count of whole
+    // voxels across two columns and at 10 cm that is a coarse, jittery number
+    // -- a 45 degree face is two. The DEM's own bilinear gradient is smooth and
+    // costs four taps, so on measured ground it is what decides.
+    //
+    // THE THRESHOLDS WANDER on a 20 m noise, so the line between snow and ice
+    // and the edge of a rock band are ragged rather than contours -- contours
+    // are exactly the shape the terrain notes spend pages getting rid of.
+    // -----------------------------------------------------------------------
+    static constexpr float kArcticIceGrade = 0.45f;    // snow gives way to ice
+    static constexpr float kArcticRockGrade = 1.10f;   // ...and ice to rock
+    static constexpr float kArcticBeachM = 4.0f;       // world metres of gravel above the sea
+    static constexpr float kArcticTidewaterM = 12.0f;  // steep AND this near the sea -> ice front
+    uint8_t arcticIce(int i, int j) const {
+        uint32_t hh = uint32_t(i) * 2654435761u ^ uint32_t(j) * 40503u;
+        hh ^= hh >> 15; hh *= 2246822519u; hh ^= hh >> 13;
+        return uint8_t(mat::ICE_0 + int(hh % uint32_t(mat::ICE_COUNT)));
+    }
+    uint8_t arcticFloor(int i, int j, int h, int slope) const {
+        const float x = wx(i), z = wx(j);
+        float grade = float(slope) * 0.5f;
+        // -- THE GRADE IS A CENTRAL DIFFERENCE, NOT THE CELL'S OWN ----------
+        //
+        // (user 2026-09-26, with a picture of grey rock in hard-edged boxes on
+        //  a snowy dome: "the grey on the mountains in the arctic are very
+        //  box/squares. smooth it out".)
+        //
+        // THE BOXES WERE THE POSTINGS. heightAndGrade returns the analytic
+        // gradient of ONE bilinear cell, and that gradient is piecewise
+        // constant -- it jumps at every 1.7 m cell edge -- so a threshold on it
+        // traces the raster: rock came and went a whole cell at a time, in
+        // axis-aligned blocks, which is exactly the picture. A difference taken
+        // over 2.5 m either side is a CONTINUOUS function of position (a
+        // difference of continuous bilinear heights), so the same threshold
+        // now draws curves. Four lookups instead of one, on arctic columns only.
+        if (dem_.ok()) {
+            const float d = 2.5f;
+            const float gx = (dem_.heightM(x + d, z) - dem_.heightM(x - d, z)) / (2.0f * d);
+            const float gz = (dem_.heightM(x, z + d) - dem_.heightM(x, z - d)) / (2.0f * d);
+            grade = sqrtf(gx * gx + gz * gz);
+        }
+        // HOW FAR TO THE SEA, in world metres, when anything knows. The cover's
+        // signed plane is negative on land and in real metres; the invented
+        // ground knows only how far above its waterline this column stands.
+        float toSea = 1e9f;
+        if (cover_.ok()) {
+            const float sd = cover_.shoreDistance(x, z);
+            if (sd < 0.0f) toSea = -sd / dem_.shrink();
+            else toSea = 0.0f;
+        } else {
+            const int wl = waterVoxAt(x, z);
+            if (wl != kNoWaterVox) toSea = maxf(0.0f, float(h - wl) * VOXEL_M) * 2.0f;
+        }
+        // TWO SCALES OF WANDER: 20 m moves where a rock band starts, 6 m frays
+        // its edge so it reads as a scree margin and not a drawn line.
+        const float wob = (snowNoise(x * 0.05f + 7.1f, z * 0.05f + 3.3f) - 0.5f) +
+                          0.6f * (snowNoise(x * 0.17f + 41.3f, z * 0.17f + 12.9f) - 0.5f);
+        // THE GRAVEL IS mat::ROCK, the family id the device spreads over the
+        // boulders' six shades (see kStone0 in Shared.slang) -- one id on the
+        // host, so a beach merges into long runs like every other stone
+        // surface rather than breaking the top-face merge at every column.
+        if (toSea < kArcticBeachM * (1.0f + wob) && grade < kArcticIceGrade) return mat::ROCK;
+        if (grade >= kArcticRockGrade + 0.5f * wob)
+            return (toSea < kArcticTidewaterM) ? arcticIce(i, j) : mat::ROCK;
+        if (grade >= kArcticIceGrade + 0.3f * wob) return arcticIce(i, j);
+        return snowShade(i, j);
     }
 
     // -----------------------------------------------------------------------
@@ -8124,7 +9304,7 @@ class VoxelTerrain {
         // disagreement is a wall standing in open water.
         if (mappedWater(x, z))
             return int(dem_.heightM(x, z) / VOXEL_M);
-        const int wl = waterVoxAt(x);
+        const int wl = waterVoxAt(x, z);
         if (wl == kNoWaterVox) return kNoWaterVox;
         // THERE IS NO BASIN GATE ON THE WATER. THE LINE IS THE LINE.
         //
@@ -8322,7 +9502,7 @@ class VoxelTerrain {
 
     bool petalColumn(int i, int j, uint8_t top, TerrainMemo &memo, float *treeX,
                      float *treeZ) const {
-        if (!(woodBit(wx(i)) & kWoodCherry)) return false;
+        if (!(woodBit(wx(i), wx(j)) & kWoodCherry)) return false;
         // Only where a blade could root -- a petal on bare rock or in a lake
         // is not a petal, and this is the same floor test strandRows makes.
         if (!isSoilMat(top) || isSand(top) || isSnow(top)) return false;
@@ -8424,7 +9604,12 @@ class VoxelTerrain {
         // HOW MUCH BIRCH THIS COLUMN IS. That wood is a meadow, so its floor
         // gets no clearings at all -- the patch field is faded out of the
         // density as the birch takes over, and the blades grow taller with it.
-        const float bm = birchMix(x);
+        // AN ALPINE MEADOW IS TURF (--lauterbrunnen): where the photograph
+        // and the lidar found open grass, the blades are the birch meadow's --
+        // dense, tall and its lighter green -- not the pine floor's sparse
+        // tufts. Still blades on soil, never a green paint on the ground.
+        const float bm = (lushMeadows && cover_.ok() && cover_.at(x, z) == CoverField::Meadow)
+                             ? 1.0f : birchMix(x, z);
         const float ps = 1.0f / maxf(1.0f, grassPatchM);
         const float patch = fbm(memo.grassMask, x * ps + 31.7f, z * ps + 17.2f, 3);
         const float t = sstep(clampf((patch - 0.5f) * grassPatchGain + 0.5f, 0.0f, 1.0f));
@@ -8451,7 +9636,7 @@ class VoxelTerrain {
         // SAFE TO APPLY AFTER THE BIRCH LERP because no column is ever in
         // two seams at once -- a seam is 90 m and a band is 800 -- so bm and
         // om are never both non-zero and neither blend can undo the other.
-        const float om = oakMix(x);
+        const float om = oakMix(x, z);
         if (om > 0.0f) p = lerpf(p, oakGrassDensity, om);
         // ...and SHORTER on the birch side -- 1 to 5 voxels against the pine's
         // 3 to 6, which is two voxels off the mean of what the meadow used to
@@ -8564,8 +9749,8 @@ class VoxelTerrain {
     // have to be one colour; see the note over mat::BWHEAT_0, which says the
     // same thing about the foot of a tall blade.
     uint8_t bladeMaterial(int i, int j) const {
-        const float x = wx(i);
-        return (birchMix(x) + oakMix(x) > hashUnit(0x81E5u, hashU32(uint32_t(i), uint32_t(j))))
+        const float x = wx(i), z = wx(j);
+        return (birchMix(x, z) + oakMix(x, z) > hashUnit(0x81E5u, hashU32(uint32_t(i), uint32_t(j))))
                    ? mat::BGRASS_0
                    : mat::GRASS_0;
     }
@@ -8737,7 +9922,6 @@ class VoxelTerrain {
     uint8_t materialAt(int i, int j, int y, int h, uint8_t top) const {
         if (y > h) return mat::AIR;
         if (y == h) return top;
-        // -- THE LYING SNOW, WHICH IS A LAYER AND NOT A SKIN ----------------
         // Gated on the surface already being snow, so no column below the
         // snowline pays for this at all -- and above it, it is one DEM lookup
         // and a noise sample for the handful of voxels the layer is deep. What
@@ -8745,6 +9929,15 @@ class VoxelTerrain {
         // below carry on from the bare height.
         if (isSnow(top)) {
             if (float(h - y) * VOXEL_M < snowDepthM(wx(i), wx(j))) return snowShade(i, j);
+        }
+        // -- AND A GLACIER IS ICE ALL THE WAY DOWN --------------------------
+        // Dig into the arctic's snow or ice and what comes up is the glacier,
+        // not Colorado's soil: blue ice for ten times the crust, then the
+        // rock it rests on. A shovel through a snowfield into brown loam is
+        // the one thing that would give away that the ice is paint.
+        if ((isIce(top) || isSnow(top)) && arcticMix(wx(i), wx(j)) >= 0.5f) {
+            if (h - y >= kBedrockVox) return mat::BEDROCK;
+            return (h - y <= crustVox(i, j) * 10) ? arcticIce(i, j) : mat::ROCK;
         }
         if (h - y >= kBedrockVox) return mat::BEDROCK;
         if (top == mat::ROCK) return mat::ROCK;
@@ -8756,7 +9949,7 @@ class VoxelTerrain {
         // slope is never consulted, so it is not worth four height evaluations
         // to compute one that will be discarded.
         const int wl = lakeLineAt(wx(i), wx(j), memo);
-        if (h <= wl + sandRiseVoxAt(wx(i))) return topMaterial(i, j, h, 0, memo);
+        if (h <= wl + sandRiseVoxAt(wx(i), wx(j))) return topMaterial(i, j, h, 0, memo);
         const int slope = maxi(absi(heightVox(i + 1, j, memo) - heightVox(i - 1, j, memo)),
                                absi(heightVox(i, j + 1, memo) - heightVox(i, j - 1, memo)));
         return topMaterial(i, j, h, slope, memo);

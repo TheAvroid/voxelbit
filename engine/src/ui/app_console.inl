@@ -207,7 +207,7 @@
                     // flags, and the right one depends on what was asked for,
                     // so the reply names them rather than describing the state.
                     std::string m = std::string("no ") + bn.name + " in this world -- it is " +
-                                    world_.terrain.woodName(pos_.x) +
+                                    world_.terrain.woodName(pos_.x, pos_.z) +
                                     " everywhere. restart with --all-woods for the three "
                                     "bands, or --" + bn.name + " for a world of it";
                     // The birch has a whole island of its own now.
@@ -225,7 +225,8 @@
                 // the command reads as doing nothing. This takes the player to
                 // where the trees are THICK, at least kStandMinM away so the
                 // arrival is somewhere else, and says how far it was.
-                float tx = nearestBandX(bn.biome), tz = pos_.z;
+                float tx = pos_.x, tz = pos_.z;
+                if (!world_.terrain.forced) nearestPieceOf(bn.biome, &tx, &tz);
                 bool stand = false;
                 if (world_.terrain.forced) stand = nearestStand(&tx, &tz);
                 // -- AND IT HAS TO LAND ON THE DATA --------------------------
@@ -242,7 +243,9 @@
                 // (nearestStand already clamps its own candidates.)
                 if (world_.terrain.usingDem() && !stand) {
                     const float half = maxf(0.0f, 0.5f * world_.terrain.dem().spanX() - 200.0f);
+                    const float halfZ = maxf(0.0f, 0.5f * world_.terrain.dem().spanZ() - 200.0f);
                     tx = clampf(tx, -half, half);
+                    tz = clampf(tz, -halfZ, halfZ);
                 }
                 const float was[2] = {pos_.x, pos_.z};
                 teleportTo(tx, tz);
@@ -271,7 +274,7 @@
             char buf[160];
             std::snprintf(buf, sizeof(buf), "%.0f, %.0f, %.0f -- the %s wood", pos_.x, pos_.y,
                           pos_.z,
-                          world_.terrain.woodName(pos_.x));
+                          world_.terrain.woodName(pos_.x, pos_.z));
             return std::string(buf);
         }
         if (verb == "help") {

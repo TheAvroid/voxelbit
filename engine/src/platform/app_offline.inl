@@ -112,7 +112,7 @@
                     bunnies_.update(1.0f / 60.0f, cam.origin, groundAt,
                                     [this](float x, float z) { return wetColumnAt(x, z); },
                                     perches_,
-                                    [this](float x) { return world_.terrain.woodBit(x); },
+                                    [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                                     [this](float x, float z) { return sandAt(x, z); });
                 bunnies_.publish(world_, kBunnySlot0);
                 bunnies_.publishSkunks(world_, kMarchSlot0);
@@ -171,7 +171,7 @@
                     for (int i = 0; i < 1800; ++i)
                         critters_.update(1.0f / 60.0f, cam.origin, cgr,
                                          [this](float x, float z) { return wetColumnAt(x, z); },
-                                         [this](float x) { return world_.terrain.woodBit(x); },
+                                         [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                                          banksNear_, perches_, isNight(),
                                          Vec3(0.0f, 0.0f, 0.0f),
                                          [this](float x, float z) {
@@ -305,7 +305,7 @@
                         bunnies_.update(1.0f / 60.0f, cam.origin, groundAt,
                                         [this](float x, float z) { return wetColumnAt(x, z); },
                                         perches_,
-                                        [this](float x) { return world_.terrain.woodBit(x); },
+                                        [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                                         [this](float x, float z) { return sandAt(x, z); });
                         for (int k = 0; k < bunnies_.slots(); ++k) {
                             Bunnies::Probe pr;

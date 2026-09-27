@@ -48,12 +48,17 @@
         // The band's line. A dry band answers kNoWater, so `above` comes out
         // enormous and the gain saturates -- which is what "nowhere near water"
         // should mean here.
-        const float above = t.heightM(x, z) - (t.waterAt(x) + 0.8f);
+        const float above = t.heightM(x, z) - (t.waterAt(x, z) + 0.8f);
         if (!(above > 0.0f)) return 0.0f;
         const float wet = above < 4.0f ? above * 0.25f : 1.0f;
 
         const float closure = (t.standDensity(x, z) - 0.30f) / 0.32f;
-        return wet * (closure < 0.0f ? 0.0f : (closure > 1.0f ? 1.0f : closure));
+        // THE STAND FIELD DOES NOT KNOW WHERE THE TREES STOP. It is noise over
+        // the whole world, and the ice has none of the trunks it describes --
+        // so on a glacier this would still be playing a wood full of birdsong.
+        // Faded on the weight, so the chorus thins out across the seam.
+        const float wood = 1.0f - t.arcticMix(x, z);
+        return wet * wood * (closure < 0.0f ? 0.0f : (closure > 1.0f ? 1.0f : closure));
     }
 
     // -----------------------------------------------------------------------
@@ -172,7 +177,14 @@
         // The other four are still one keystroke away: [G] walks the cycle
         // (see respawnToNextBiome) and /locate <wood> goes straight there, so
         // nothing has become unreachable -- it has stopped being the OPENING.
-        uint8_t woods[5] = {kWoodPine, kWoodBirch, kWoodOak, kWoodCherry, kWoodDesert};
+        // -- THE ARCTIC IS FIRST NOW (user 2026-09-26: "the player
+        //    automatically spawns in the arctic") ---------------------------
+        //
+        //    nW is 1, so the first entry is the whole roll. The pinned opening
+        //    above is what an ordinary launch meets; this is every launch the
+        //    opening stands aside for -- a --spawn seed, a --no-dem world --
+        //    and the ask is about all of them.
+        uint8_t woods[6] = {kWoodArctic, kWoodPine, kWoodBirch, kWoodOak, kWoodCherry, kWoodDesert};
         // -- ALL FIVE AGAIN (user 2026-09-20: "you seem to spawn the player in
         //    the same spots ... on the initial spawn its always the same spot
         //    in the pine forest") -------------------------------------------
@@ -211,6 +223,7 @@
                        : (t.biome == Biome::Oak)    ? kWoodOak
                        : (t.biome == Biome::Cherry) ? kWoodCherry
                        : (t.biome == Biome::Desert) ? kWoodDesert
+                       : (t.biome == Biome::Arctic) ? kWoodArctic
                                                     : kWoodPine;
             nW = 1;
         }
@@ -249,13 +262,13 @@
                 // chosen by the gate it just stopped applying.
                 const float x = -halfX + 2.0f * halfX * hashUnit(seed + 11u + uint32_t(pass) * 4u, i);
                 const float z = -halfZ + 2.0f * halfZ * hashUnit(seed + 13u + uint32_t(pass) * 4u, i);
-                if (!(t.woodBit(x) & want)) continue;
+                if (!(t.woodBit(x, z) & want)) continue;
                 // The same two hard gates the scoring loop opens with -- well
                 // clear of the shore rather than merely out of the water, and
                 // off the scree. Asked here so a doomed anchor is never handed
                 // on.
                 const float h = t.heightM(x, z);
-                if (h < t.waterAt(x) + 5.0f) continue;
+                if (h < t.waterAt(x, z) + 5.0f) continue;
                 const int ci = int(floorf(x / VOXEL_M)), cj = int(floorf(z / VOXEL_M));
                 const int slope = maxi(absi(t.heightVox(ci + 1, cj) - t.heightVox(ci - 1, cj)),
                                        absi(t.heightVox(ci, cj + 1) - t.heightVox(ci, cj - 1)));
@@ -295,8 +308,24 @@
     //    2026-09-22, earlier the same day). That clearing is not lost -- it is
     //    row two of the pine rotation at -2121, -2073, where it keeps its own
     //    east-facing bearing.
-    static constexpr float kOpenAtX = 2056.0f;
-    static constexpr float kOpenAtZ = 224.0f;
+    // -- ...AND THEN TO THE ARCTIC (user 2026-09-26: "make sure that the
+    //    player automatically spawns in the arctic now") --------------------
+    //
+    //    THE FOURTH MOVE OF THIS LINE, and the pine's history above is the
+    //    reason it is a pinned row rather than a roll: a fixed opening is what
+    //    was asked for every time the wood was the question. The pine
+    //    clearing is still row one of the PINE's rotation, so [G] reaches it
+    //    on the first press -- the arctic is last in the cycle.
+    //
+    //    WORLD -320, -860 IS THE ARCTIC ROW IN kPinnedSpawns, scored on the
+    //    grafted Antarctic coast; see the note there. Only meaningful with
+    //    the default DEM -- a pinned world or a --no-dem one takes the roll.
+    //
+    //    ...AND THE ISLAND (the same afternoon, "gather new data for the
+    //    arctic"): the opening is the ARCTIC ROW of kPinnedSpawns now, whose
+    //    place is Whalers Bay on the Deception Island its piece carries --
+    //    resolved at load, see resolveArcticOpening. Nothing here to keep in
+    //    step with it: this function asks the row.
     // ...AND WHICH WAY YOU ARE POINTED WHEN YOU GET THERE ------------------
     //
     // (user 2026-09-22: "when the player spawns at -2131 234 -2073, have the
@@ -318,7 +347,12 @@
     // coordinate is two constants rather than an inline pair: the place and the
     // facing are one decision, and a bare number in the branch below is the
     // half of it that goes stale when somebody moves the clearing.
-    static constexpr float kOpenYaw = 225.0f;
+
+    // THE OLD OPENING, which the wood's diagnostics still start from -- see
+    // woodDiagnostic in chooseSpawn. The pine rotation's first row.
+    static constexpr float kWoodDiagAtX = 2056.0f;
+    static constexpr float kWoodDiagAtZ = 224.0f;
+    static constexpr float kWoodDiagYaw = 225.0f;
 
     void chooseSpawn() {
         uint32_t seed = opt_.spawnSeed;
@@ -355,9 +389,37 @@
         //    finds, which is the only height that survives an edit, a dig or a
         //    different DEM. 234 is where the ground happened to be when it was
         //    read.
+        // -- ...BUT THE WOOD'S DIAGNOSTICS STILL OPEN IN THE WOOD ------------
+        //
+        // (2026-09-26, the day the opening moved to the ice.) These tests were
+        // written against the pine clearing and each one needs something the
+        // arctic does not have within reach of the spawn: a tree to fell, fruit
+        // to pick, soil to sample, a duck, a hunter that bites, a ladybird on a
+        // leaf. Measured on the first build that opened on the ice: fell, food,
+        // soil, duck, bite and aim all came back "nothing here" or FAIL, and
+        // every one of them is a report about the spawn rather than about the
+        // code under test. So they keep the clearing -- row one of the pine's
+        // rotation, unchanged -- and the player gets the arctic.
+        const bool woodDiagnostic = opt_.fellTest || opt_.fellLive || opt_.foodTest ||
+                                    opt_.soilTest || opt_.duckTest || opt_.biteTest ||
+                                    opt_.aimTest || opt_.lbugTest || opt_.chipHoldTest ||
+                                    opt_.clipTest;   // nothing to clip against on the ice
+        if (woodDiagnostic && !opt_.camGiven && !opt_.camPlace && !t.forced &&
+            opt_.spawnSeed == 0) {
+            opt_.camX = kWoodDiagAtX;
+            opt_.camZ = kWoodDiagAtZ;
+            if (!opt_.yawGiven) opt_.yaw = kWoodDiagYaw;
+            std::printf("  spawn    a wood diagnostic -- the pine clearing, %.0f, %.0f\n",
+                        double(kWoodDiagAtX), double(kWoodDiagAtZ));
+            std::fflush(stdout);
+            return;
+        }
         if (!opt_.camGiven && !opt_.camPlace && !t.forced && opt_.spawnSeed == 0) {
-            opt_.camX = kOpenAtX;
-            opt_.camZ = kOpenAtZ;
+            const PinnedSpawn &open = kPinnedSpawns[0];   // the arctic row, first by design
+            float openX = 0.0f, openZ = 0.0f;
+            pinnedAt(open, &openX, &openZ);
+            opt_.camX = openX;
+            opt_.camZ = openZ;
             // -- ...AND THAT COUNTS AS A VISIT TO THE PINE -----------------
             //
             // (user 2026-09-22: "when pressing g, you spawn me at the first
@@ -376,12 +438,18 @@
             // it simply did not go through respawnToNextBiome to be counted as
             // one. Found by index rather than by comparing coordinates, so
             // moving kOpenAtX/Z to another pinned row keeps this honest.
-            for (uint32_t k = 0, seen = 0; k < uint32_t(std::size(kPinnedSpawns)); ++k) {
-                const PinnedSpawn &ps = kPinnedSpawns[k];
-                if (ps.biome != Biome::Pine) continue;
-                if (ps.x == kOpenAtX && ps.z == kOpenAtZ)
-                    pinnedVisit_[size_t(Biome::Pine)] = seen + 1;
-                ++seen;
+            // THE ARCTIC'S NOW (2026-09-26): the opening is the arctic row, so
+            // it is the arctic's visit that is counted -- found through the
+            // table rather than assumed, so the next move of the opening needs
+            // no edit here.
+            for (const Biome ob : {Biome::Arctic, Biome::Pine}) {
+                for (uint32_t k = 0, seen = 0; k < uint32_t(std::size(kPinnedSpawns)); ++k) {
+                    const PinnedSpawn &ps = kPinnedSpawns[k];
+                    if (ps.biome != ob) continue;
+                    if (&ps == &open)
+                        pinnedVisit_[size_t(ob)] = seen + 1;
+                    ++seen;
+                }
             }
             // -- ...FACING NORTH-EAST -------------------------------------
             //
@@ -396,9 +464,9 @@
             //    205: it is the fallback for every OTHER way into the world --
             //    --cam-x, a forced biome, a seeded roll -- and moving it would
             //    re-aim all of them to answer a question about one clearing.
-            if (!opt_.yawGiven) opt_.yaw = kOpenYaw;
-            std::printf("  spawn    the opening clearing, %.0f, %.0f, facing SW (yaw %.0f)\n",
-                        double(kOpenAtX), double(kOpenAtZ), double(opt_.yaw));
+            if (!opt_.yawGiven) opt_.yaw = open.yaw;
+            std::printf("  spawn    the opening, the %s, %.0f, %.0f (yaw %.0f)\n",
+                        t.woodName(openX, openZ), double(openX), double(openZ), double(opt_.yaw));
             std::fflush(stdout);
             return;
         }
@@ -556,7 +624,7 @@
                 // hand back a glade in the NEXT wood -- which is harmless to stand
                 // in and makes "pick a biome at random" false. The anchor is
                 // itself in the band, so there is always something left to pick.
-                if (roamed && !(t.woodBit(x) & rolled)) continue;
+                if (roamed && !(t.woodBit(x, z) & rolled)) continue;
 
                 const float h = t.heightM(x, z);
                 // WELL CLEAR OF THE SHORE, not merely out of the water. topMaterial
@@ -566,7 +634,7 @@
                 // forest in.
                 // Asked per candidate rather than hoisted: the waterline is per
                 // band now, and a spawn search ranges far enough to cross one.
-                if (h < t.waterAt(x) + 5.0f) continue;
+                if (h < t.waterAt(x, z) + 5.0f) continue;
 
                 const int ci = int(floorf(x / VOXEL_M)), cj = int(floorf(z / VOXEL_M));
                 const int slope = maxi(absi(t.heightVox(ci + 1, cj) - t.heightVox(ci - 1, cj)),
@@ -633,7 +701,7 @@
         // rather than a reassuring echo of the roll.
         std::printf("  spawn    %.1f, %.1f  the %s wood  openness %.2f%s  "
                     "(--spawn %u to come back here)\n",
-                    bestX, bestZ, t.woodName(bestX), double(bestScore),
+                    bestX, bestZ, t.woodName(bestX, bestZ), double(bestScore),
                     found ? "" : " -- nothing better found", unsigned(seed));
         if (!roamed && !opt_.camPlace)
             std::printf("  spawn    no shore found in the rolled wood -- fell back to the "

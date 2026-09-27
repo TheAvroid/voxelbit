@@ -129,7 +129,7 @@
         for (int i = 0; i < held_.count(); ++i)
             if (held_.tool(i).takes == Takes::Earth) hoe = i;
         std::printf("  spawn (%.0f, %.0f, %.0f) -- the %s wood, hoe in slot %d\n", pos_.x,
-                    pos_.y, pos_.z, world_.terrain.woodName(pos_.x), hoe);
+                    pos_.y, pos_.z, world_.terrain.woodName(pos_.x, pos_.z), hoe);
         if (hoe < 0) {
             std::printf("  FAIL -- the hoe did not load.\n");
             return;
@@ -2160,7 +2160,7 @@
         player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
         pos_ = player_.eyePosition();
         std::printf("  spawn (%.0f, %.0f, %.0f) -- the %s wood\n", pos_.x, pos_.y, pos_.z,
-                    world_.terrain.woodName(pos_.x));
+                    world_.terrain.woodName(pos_.x, pos_.z));
         std::printf("  kit: wheat slot %d, seeds slot %d\n", wheatTool_, seedsTool_);
         if (wheatTool_ < 0 || seedsTool_ < 0) {
             std::printf("  FAIL -- the drop models did not load.\n");
@@ -2717,7 +2717,7 @@
         for (int frame = 0; frame < 40 * 60; ++frame) {
             bunnies_.update(dt, pos_, groundAt,
                             [this](float x, float z) { return wetColumnAt(x, z); }, perches_,
-                            [this](float x) { return world_.terrain.woodBit(x); },
+                            [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                             [this](float x, float z) { return sandAt(x, z); });
             // -- WALK ONTO THE NEAREST HUNTER, ONE STEP A FRAME -----------
             //
@@ -2771,7 +2771,7 @@
         }
         player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
         pos_ = player_.eyePosition();
-        const bool birch = world_.terrain.birchAt(pos_.x);
+        const bool birch = world_.terrain.birchAt(pos_.x, pos_.z);
         std::printf("  spawn (%.0f, %.0f, %.0f) -- the %s wood, %04.1fh, sun %.1f deg (%s)\n",
                     pos_.x, pos_.y, pos_.z, birch ? "birch" : "pine",
                     double(opt_.timeOfDay * 24.0f), double(world_.sky.elevationDeg()),
@@ -2987,7 +2987,7 @@
             flock2_.update(dt, pos_, groundAt, &perches_);
             bunnies_.update(dt, pos_, groundAt,
                             [this](float x, float z) { return wetColumnAt(x, z); }, perches_,
-                            [this](float x) { return world_.terrain.woodBit(x); },
+                            [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                             // ...AND NOT ON THE BEACH -- see Bunnies::blocked.
                             [this](float x, float z) { return sandAt(x, z); });
             bees_.update(dt, pos_, hivesNear_, bloomsNear_, &perches_);
@@ -2995,7 +2995,7 @@
             lake_.bankSpots(uint32_t(frame), 8, &banksNear_);
             critters_.update(dt, pos_, groundAt,
                              [this](float x, float z) { return wetColumnAt(x, z); },
-                             [this](float x) { return world_.terrain.woodBit(x); }, banksNear_,
+                             [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_,
                              perches_, isNight(), Vec3(0.0f, 0.0f, 0.0f),
                              [this](float x, float z) { return waterTopAt(x, z); },
                              [this](float x, float z) { return sandAt(x, z); });
@@ -3216,17 +3216,20 @@
         player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
         pos_ = player_.eyePosition();
         std::printf("  start    (%.0f, %.0f) -- the %s wood\n", pos_.x, pos_.z,
-                    world_.terrain.woodName(pos_.x));
+                    world_.terrain.woodName(pos_.x, pos_.z));
         std::printf("  %-5s %10s %10s   %-8s %s\n", "press", "x", "z", "wood", "yaw");
         for (int p = 1; p <= opt_.hopTest; ++p) {
             respawnToNextBiome();
             std::printf("  %-5d %10.0f %10.0f   %-8s %.0f\n", p, pos_.x, pos_.z,
-                        world_.terrain.woodName(pos_.x), yaw_);
+                        world_.terrain.woodName(pos_.x, pos_.z), yaw_);
             std::fflush(stdout);
         }
         std::printf("\n  the pinned rows, in table order:\n");
-        for (const PinnedSpawn &ps : kPinnedSpawns)
-            std::printf("    %-8s %8.0f %8.0f\n", world_.terrain.woodName(ps.x), ps.x, ps.z);
+        for (const PinnedSpawn &ps : kPinnedSpawns) {
+            float px = 0.0f, pz = 0.0f;
+            pinnedAt(ps, &px, &pz);
+            std::printf("    %-8s %8.0f %8.0f\n", world_.terrain.woodName(px, pz), px, pz);
+        }
         std::fflush(stdout);
     }
 
@@ -3246,9 +3249,9 @@
         // so an OAK spawn reported itself as pine and every row was then judged
         // against the wrong wood -- which is what hid four bad gates in the
         // table for as long as it did. See LifeName::woods.
-        const uint8_t here = world_.terrain.woodBit(pos_.x);
+        const uint8_t here = world_.terrain.woodBit(pos_.x, pos_.z);
         std::printf("  spawn (%.0f, %.0f, %.0f) -- the %s wood\n", pos_.x, pos_.y, pos_.z,
-                    world_.terrain.woodName(pos_.x));
+                    world_.terrain.woodName(pos_.x, pos_.z));
 
         warmLife(pos_, 30);
 
@@ -3306,12 +3309,14 @@
                 // for.
                 bool woodOk = false;
                 for (int step = -2; step <= 2 && !woodOk; ++step)
-                    woodOk = (ln.woods &
-                              world_.terrain.woodBit(at.x + float(step) * 40.0f)) != 0;
+                    // Round it in BOTH axes now: a piece's border runs any way.
+                    woodOk = (ln.woods & (world_.terrain.woodBit(at.x + float(step) * 40.0f, at.z) |
+                                          world_.terrain.woodBit(at.x, at.z + float(step) * 40.0f))) !=
+                             0;
                 if (!ln.water && !woodOk) {
                     std::printf("      ^ TABLE WRONG: one is standing in the %s wood, which "
                                 "its row says it does not live in\n",
-                                world_.terrain.woodName(at.x));
+                                world_.terrain.woodName(at.x, at.z));
                     ++wrong;
                 }
                 continue;
@@ -3463,9 +3468,11 @@
             int pads = 0, flies = 0;
             lake_.census(byFish, &pads, &flies);
             std::printf("\n  -- the lake's own census, against the table --\n");
-            static const char *kFish[6] = {"salmon", "bass", "koi", "minnow", "catfish",
-                                           "bluegill"};
-            for (int s = 0; s < 6; ++s) {
+            // ALL EIGHT: the betta (6) and the cod (7) were never in this list,
+            // so the census could not see the two banded fish at all.
+            static const char *kFish[8] = {"salmon",  "bass",     "koi",   "minnow",
+                                           "catfish", "bluegill", "betta", "cod"};
+            for (int s = 0; s < 8; ++s) {
                 Vec3 at{0, 0, 0};
                 float d = 0.0f;
                 const bool got = lake_.nearestFish(pos_, s, &at, &d);
@@ -3508,7 +3515,7 @@
             // taken to it is asking for something possible. The OTHER two are
             // the refusal, and that is still the right answer for them.
             if (world_.terrain.forced) {
-                const char *pinned = world_.terrain.woodName(pos_.x);
+                const char *pinned = world_.terrain.woodName(pos_.x, pos_.z);
                 for (const BiomeName &bn : biomeNames()) {
                     const Vec3 from = pos_;
                     const std::string reply = runCommand(std::string("/locate ") + bn.name);
@@ -3532,12 +3539,12 @@
                     // legal teleport onto a featureless plain.
                     if (mine && moved)
                         std::printf("      landed at (%.0f, %.0f, %.0f), the %s wood\n", pos_.x,
-                                    pos_.y, pos_.z, world_.terrain.woodName(pos_.x));
+                                    pos_.y, pos_.z, world_.terrain.woodName(pos_.x, pos_.z));
                 }
             } else
             for (const BiomeName &bn : biomeNames()) {
                 const std::string reply = runCommand(std::string("/locate ") + bn.name);
-                const char *landed = world_.terrain.woodName(pos_.x);
+                const char *landed = world_.terrain.woodName(pos_.x, pos_.z);
                 const bool right = std::string(landed) == bn.name;
                 std::printf("  /locate %-6s -> %8.0f  lands in the %-5s wood  %s\n", bn.name,
                             double(pos_.x), landed,
@@ -3780,7 +3787,7 @@
                 // ASKED THE WAY THE SPAWN ASKS IT, off the row's own mask, so
                 // the test cannot drift from the gate again: the frog's row
                 // moves and this moves with it.
-                const uint8_t woodThere = world_.terrain.woodBit(pos_.x);
+                const uint8_t woodThere = world_.terrain.woodBit(pos_.x, pos_.z);
                 const bool frogWood = (woodThere & fr->woods) != 0;
                 // HOW FAR THE WATER IS FROM WHERE IT PUT YOU. A frog stands
                 // within kFrogShoreM of a bank, so an arrival that is not
@@ -3797,7 +3804,7 @@
                     }
                 }
                 std::printf("  arrived (%.0f, %.0f) -- the %s wood%s, water %.0f m away\n",
-                            pos_.x, pos_.z, world_.terrain.woodName(pos_.x),
+                            pos_.x, pos_.z, world_.terrain.woodName(pos_.x, pos_.z),
                             frogWood ? "" : " -- WHICH IS NOT THE FROG'S", double(best));
                 // ...AND THEN GIVE IT THE MOMENT THE REPLY PROMISES.
                 warmLife(pos_, 20);
@@ -3983,12 +3990,12 @@
         // by the time this runs.
         {
             const Vec3 spawn = pos_;
-            const uint8_t cropWood = world_.terrain.woodBit(spawn.x);
+            const uint8_t cropWood = world_.terrain.woodBit(spawn.x, spawn.z);
             static const char *kFruit[2] = {"apple", "orange"};
             Vec3 fat[2] = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
             bool got[2] = {false, false};
             std::printf("\n  -- the crop, in the %s wood --\n",
-                        world_.terrain.woodName(pos_.x));
+                        world_.terrain.woodName(pos_.x, pos_.z));
             for (int i = 0; i < 2; ++i) {
                 got[i] = world_.nearestFruit(i, spawn, 260.0f, &fat[i]);
                 if (!got[i]) {
@@ -4074,7 +4081,7 @@
                                     kFruit[i], said.c_str());
                         continue;
                     }
-                    const bool inOak = (world_.terrain.woodBit(pos_.x) & kWoodOak) != 0;
+                    const bool inOak = (world_.terrain.woodBit(pos_.x, pos_.z) & kWoodOak) != 0;
                     // -- IT ASKS THE TERRAIN, NOT THE CHUNKS ---------------
                     //
                     // This used to stream the destination (120 world_.update
@@ -4102,7 +4109,7 @@
                     // hardware refuses.
                     std::printf("  /locate %-6s -> %s\n", kFruit[i], said.c_str());
                     std::printf("      landed in the %s wood   %s\n",
-                                world_.terrain.woodName(pos_.x),
+                                world_.terrain.woodName(pos_.x, pos_.z),
                                 inOak ? "travelled (run --oak to see the crop checked)"
                                       : "WRONG");
                     if (!inOak) ++wrong;

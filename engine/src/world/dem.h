@@ -136,7 +136,7 @@ public:
             v2::maxf(v2::maxf(0.0f, v2::maxf(float(-gx), float(gx - double(w_ - 1)))),
                      v2::maxf(0.0f, v2::maxf(float(-gy), float(gy - double(h_ - 1)))));
         if (out <= 0.0f) return 0.0f;
-        const float t = v2::minf(1.0f, out / kEdgeFadeCells);
+        const float t = v2::minf(1.0f, out / edgeFadeCells());
         return t * t * (3.0f - 2.0f * t);
     }
 
@@ -232,7 +232,7 @@ public:
         // window; what this fixes is walking off the edge on your own, which
         // nothing prevents.
         if (outCells <= 0.0f) return aslToWorld(h);
-        const float t = v2::minf(1.0f, outCells / kEdgeFadeCells);
+        const float t = v2::minf(1.0f, outCells / edgeFadeCells());
         return aslToWorld(h + (exterior_ - h) * (t * t * (3.0f - 2.0f * t)));
     }
 
@@ -283,7 +283,7 @@ public:
         // grade at the border's value would tell every caller that reads it --
         // the snow shed, the rock scatter, terraceBreakM -- that the flat
         // exterior is a mountainside.
-        const float t = v2::minf(1.0f, outCells / kEdgeFadeCells);
+        const float t = v2::minf(1.0f, outCells / edgeFadeCells());
         const float k = t * t * (3.0f - 2.0f * t);
         *grade *= (1.0f - k);
         return aslToWorld(h + (exterior_ - h) * k);
@@ -325,6 +325,46 @@ public:
     float shrink() const { return shrink_; }
     float exag() const { return exag_; }
 
+    // -- THE GRAFT'S DOOR (see VoxelTerrain::carveWorld) --------------------
+    //
+    // The arctic band's ground is a second window written INTO this one's grid
+    // at load, so every system downstream -- the water, the shore plane, the
+    // spawn, /locate -- reads one DEM and never learns there were two. These
+    // are the only mutators this class has, and nothing calls them after load.
+    //
+    // A cell is addressed by its grid index; its world position is where
+    // heightM would sample it, so a graft written per cell lands exactly on
+    // the postings the ground is built from.
+    float cellAsl(int i, int j) const { return g_[size_t(j) * size_t(w_) + size_t(i)]; }
+    void setCellAsl(int i, int j, float asl) { g_[size_t(j) * size_t(w_) + size_t(i)] = asl; }
+    float cellWorldX(int i) const { return float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_); }
+    float cellWorldZ(int j) const { return float((double(j) - h_ * 0.5 + 0.5) * my_ / shrink_); }
+    // ...AND WHAT THE EDIT MOVED. maxM_ and the exterior plain follow the new
+    // grid; minM_ does NOT, because it is the DATUM -- aslToWorld hangs every
+    // height in the world off it, and a graft that moved it would re-seat the
+    // whole of Colorado under the player's feet. The graft keeps every cell at
+    // or above it instead.
+    void refreshAfterEdit() {
+        float hi = -1e30f;
+        for (float v : g_) hi = v > hi ? v : hi;
+        maxM_ = hi;
+        double sum = 0.0;
+        long n = 0;
+        for (int x = 0; x < w_; ++x) {
+            sum += double(g_[size_t(x)]) + double(g_[size_t(h_ - 1) * size_t(w_) + size_t(x)]);
+            n += 2;
+        }
+        for (int y = 0; y < h_; ++y) {
+            sum += double(g_[size_t(y) * size_t(w_)]) +
+                   double(g_[size_t(y) * size_t(w_) + size_t(w_ - 1)]);
+            n += 2;
+        }
+        exterior_ = n ? float(sum / double(n)) : minM_;
+    }
+    // The measured altitude at a world point, bilinear, with the same edge
+    // fade heightM has. The graft reads the SOURCE window through this.
+    float aslAt(float x, float z) const { return ok_ ? worldToAsl(heightM(x, z)) : 0.0f; }
+
 private:
     std::vector<float> g_;
     // The one height the ground settles to outside the window -- the mean of
@@ -341,6 +381,17 @@ private:
     // read worse than the artifact. At 150 the same drop is about 0.3, which
     // is a hillside.
     static constexpr float kEdgeFadeCells = 150.0f;
+    // ...BUT AT LEAST kEdgeFadeWorldM OF WORLD. 150 cells was chosen on a
+    // 10 m posting (1.5 km of fade); on Tahoe's 1 m lidar it is 150 m, and the
+    // few hundred metres between the border and the exterior plain came out
+    // as a sheer wall (user 2026-09-26: "the terrain is extremely steep ...
+    // there is a waterfall but it cuts through the terrain"). The fade is a
+    // DISTANCE, whatever the posting.
+    static constexpr float kEdgeFadeWorldM = 1500.0f;
+    float edgeFadeCells() const {
+        const float cellWorldM = float(mx_ / shrink_);
+        return v2::maxf(kEdgeFadeCells, kEdgeFadeWorldM / v2::maxf(0.01f, cellWorldM));
+    }
     int w_ = 0, h_ = 0;
     double mx_ = 1, my_ = 1;
     double originLon_ = 0, originLat_ = 0, stepLon_ = 1, stepLat_ = 1;

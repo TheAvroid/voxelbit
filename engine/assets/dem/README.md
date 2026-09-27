@@ -8,6 +8,58 @@ is past GitHub's 100 MB per-file hard limit. They rebuild from source in minutes
 
     rmnp50.vbdem    50 km on Rocky Mountain National Park (Options::demPath)
     rmnp50.vbcov    the land cover for it
+    deception17.vbdem  the ARCTIC's island (Options::arcticDemPath)
+
+## The puzzle and the arctic -- `deception17.vbdem`
+
+Since 2026-09-26 the biomes are **puzzle pieces, not bands**: a warped Voronoi of
+~1.2 km pieces (`VoxelTerrain::regionAt`), and wherever two different biomes meet
+there is a ~80 m river. `VoxelTerrain::carveWorld` writes that into rmnp50's own
+DEM and cover at load (2.5 s on 16 threads):
+
+* **the ground picks each piece's biome**: pieces are ranked by the height of
+  their middle -- top 16% arctic, next 20% pine, the middle third oak (steeper) or
+  birch (gentler), the bottom third cherry or desert (flatter) -- frozen before
+  anything is carved (`assignBiomesByGround`);
+* **the rivers meander**: the border is pushed up to 55 + 20 m either side by two
+  scales of noise (`kMeanderM`, `kMeanderFineM`), faded out where a junction hands
+  one neighbour over to the next;
+* **the water is one continuous sheet**: a map of the low ground (a 90 m minimum,
+  a 180 m blur, never above a lightly smoothed minimum) read IN PLACE by every
+  posting (`buildWaterLevels`, `waterLevelAsl`). Rivers run downhill along their
+  length -- a rapid where the ground is steep, never a wall. Each arctic zone is
+  pinned flat at the mean level of the ground round it and eased out over 400 m
+  (`settleWaterLevels`). Terraces, per-channel centre-line levels and a shared
+  lowest arctic sea were all tried first; the probe found walls up to 92 m in them;
+* **the banks are beaches**: 16 m of near-flat sand at the water, then a rise of
+  at most 0.3 grade over up to 220 m into the untouched ground;
+* `V2_CARVE_PROBE=1` counts every step over 4 m the carve made (the islands' own
+  relief excluded), lists the worst, and measures the river tilt bank to bank.
+  At the time of writing: 18 steps, the worst 4.2 m; the median river falls 3.8 m
+  across its width, 1 in 10 more than 12 m;
+* any Colorado lake the reshaping would tilt is dried whole (279k cells);
+* every **arctic** piece is Deception Island, centred on the piece.
+
+The island source is **Copernicus GLO-30** (30 m DSM, EGM2008, the ocean written
+as exactly 0.0), public on AWS:
+
+    base=https://copernicus-dem-30m.s3.amazonaws.com
+    for t in S63_00_W061 S64_00_W061; do
+      curl -o cop_$t.tif $base/Copernicus_DSM_COG_10_${t}_00_DEM/Copernicus_DSM_COG_10_${t}_00_DEM.tif
+    done
+    engine/tools/dem2raw.exe --dir <tiles> --index --center -60.62651 -62.95705 --km 17 \
+        --step-m 10.29 --out engine/assets/dem/deception17.vbdem
+
+Centred on the island's bounding box (12.7 x 14.7 km). It is loaded at
+**`VoxelTerrain::kArcticShrink` = 14:1 horizontally** so the whole island fits one
+piece, at the world's own vertical scale, standing on its zone's flat sea
+(`settleWaterLevels`), which the rivers ease into. There is no .vbcov:
+the sea is `asl <= 0.5`, written into the cover as Water; land is Snow (bare),
+and the floor is chosen by grade and distance to the sea in `arcticFloor`.
+
+The first arctic dataset, a 6 km strip of the Danco Coast (`danco_strip.vbdem`,
+cut with `engine/tools/demcrop.py`), was replaced the same day at the user's word
+("I dont like the layout").
 
 ## THE COVER'S BLOCKS OVERLAP AND FADE, AND THAT MATTERS
 
@@ -519,3 +571,89 @@ its roughness spectrum measured and the table set from it. That is the one job
 UAV photogrammetry is actually right for here: as a statistical exemplar, not as
 coverage -- it cannot see through a canopy and it fails on water, and every
 world here is forest and lake.
+
+## lauterbrunnen.vbdem / .vbcov / .vbtrees -- the Swiss Alps at 0.5 m (`--lauterbrunnen`, 2026-09-26)
+
+A 4 x 4 km block of the Lauterbrunnen valley -- LV95 kilometre tiles E 2633-2636,
+N 1156-1159: the valley floor (786-857 m), the Muerren shelf 800 m above it, and the
+limestone walls between (to 2592 m). 8000 x 8000 samples at 0.5 m, TRUE scale and
+height. swisstopo open government data, free with attribution "(c) swisstopo":
+
+  * swissALTI3D 0.5 m bare-ground DTM (2025): GeoTIFF float32, LZW, ~19 MB a km
+  * SWISSIMAGE 10 cm orthophoto (2024): JPEG-in-TIFF, ~40 MB a km
+  * swissSURFACE3D classified lidar (2022): LAS 1.2 zipped, ~15 pts/m2, ~170 MB a km
+
+Sources in C:/voxelbit/source/swiss/lauterbrunnen/ (~3.6 GB). Rebuild:
+
+    python tools/swissfetch.py C:/voxelbit/source/swiss/lauterbrunnen 2633 2637 1156 1160
+    python tools/swissimg.py   C:/voxelbit/source/swiss/lauterbrunnen/image C:/voxelbit/source/swiss/lauterbrunnen/img05
+    g++ -std=c++20 -O2 tools/swiss2raw.cpp -o tools/swiss2raw.exe -lz
+    L=C:/voxelbit/source/swiss/lauterbrunnen
+    tools/swiss2raw.exe $L/alti $L/img05 $L/las 2633 2637 1156 1160 assets/dem/lauterbrunnen
+
+swissfetch reads the STAC catalogue at data.geo.admin.ch and takes each tile's newest
+year. swissimg splices each internal JPEG tile with the shared tables and decodes them
+through ffmpeg (nothing else here reads JPEG), then area-averages 10 cm to 0.5 m.
+swiss2raw streams the LAS straight out of the zips through zlib, and writes:
+
+  * .vbdem -- the DTM mosaic, no resampling (the tiles share one lattice)
+  * .vbcov -- Forest where lidar vegetation stands >= 3 m (capped at 60 m: a shrub on a
+    cliff face measured against the wall's foot came out 341 m tall), Water from
+    class 9, Snow bright+grey, Rock steeper than 50 deg or grey-not-green, Meadow
+    otherwise; ramp = 10 k-means colours of the rock
+  * .vbtrees -- one entry per crown (local maxima of the canopy height model):
+    138,559 in the block. The engine plants THESE instead of its invented stand,
+    each with the pine model nearest its height (VoxelTerrain::LidarTree).
+
+It prints a check: Muerren station reads 1637.3 m against 1639 m real.
+
+## rocky.vbdem / .vbcov -- the Earth through Rocky (`--rocky`, the run.bat default, 2026-09-26)
+
+Rocky (github.com/pelicanmapping/rocky, checked out at C:/Users/mrwbh/rocky) maps the
+Earth: a MAP is a stack of elevation and imagery layers (TMS, WMTS, GeoTIFF/VRT via
+GDAL, MBTiles...), and it samples them in any projection PROJ knows. The engine
+never includes a Rocky header: tools/rockybridge/rockybridge.dll wraps it in a C API
+(rockybridge.h) that answers heights and colours on a transverse Mercator centred
+on a chosen lat/lon (x east, z south, true metres), layers stacked top first so the
+finest source wins where it exists.
+
+    assets/maps/earth.map.json   ReadyMap 90 m elevation + 15 m imagery (global, free,
+                                 "ReadyMap data courtesy of Pelican Mapping"), with the
+                                 Lauterbrunnen swissALTI3D / SWISSIMAGE VRTs over them
+                                 (tools/swissvrt.py builds those from the swiss tiles)
+
+Build Rocky with ITS scripts, from its repo root, with vcpkg's own CMake first on PATH
+(MSYS2's cmake has no Visual Studio generator and silently caches Ninja):
+
+    set PATH=C:\vcpkg\downloads\tools\cmake-4.4.2-windows\cmake-4.4.2-windows-x86_64\bin;%PATH%
+    cd /d C:\Users\mrwbh\rocky && build\configure.bat && build\build.bat
+    C:\voxelbit\engine\tools\rockybridge\build.bat
+    tools\rockybridge\rocky2vb.bat assets\maps\earth.map.json 46.572358 7.895185 4000 0.5 assets\dem\rocky
+
+Any place on Earth is the same command with another lat/lon (and a map with finer
+layers where they exist -- OpenTopography GeoTIFFs drop in as GDALElevation layers).
+Checked: Muerren station 1637.3 m through Rocky, identical to swiss2raw's.
+
+THREE THINGS ROCKY'S CORE NEEDS THAT ITS RENDERER NORMALLY SUPPLIES (all in
+rockybridge.cpp): a map FILE wraps the map in {"map":...} and Map::from_json wants
+the inner object; downloaded tiles need a decoder (Services.readImageFromStream --
+installed from GDAL_detail::readImage); and that decoder returns rows top-first
+while a Rocky image's row 0 is SOUTH, so each tile is flipped (unflipped, every
+ReadyMap tile was upside down in place). Also: ElevationSession::clampRange fails
+the WHOLE range at the first point with no data, and seeding z with NO_DATA sent
+datum-shifted layers (CH1903+) sixty kilometres off -- z starts at 0 and blocks
+that straddle a layer's edge are redone point by point.
+
+## tahoe.vbdem / .vbcov -- a true pine forest (`--tahoe`, the run.bat default, 2026-09-26)
+
+6 x 6 km centred on 38.948 N, 120.127 W at 1 m, true scale: Emerald Bay's west shore,
+the Velma / Eagle / Granite lakes and tarns, Maggies Peaks, 1,898-2,838 m. Public
+domain sources (USGS 3DEP 1 m lidar DEM, USDA NAIP 2022 0.6 m), mapped through Rocky:
+
+    python tools/usfetch.py C:/voxelbit/source/tahoe -120.165 38.920 -120.090 38.976
+    tools\rockybridge\rocky2vb.bat assets\maps\tahoe.map.json 38.948 -120.127 6000 1.0 assets\dem\tahoe
+
+usfetch takes the newest 3DEP project per 10 km tile from The National Map's product
+API and the newest NAIP year from Planetary Computer (anonymous SAS token). The
+lakes come from the lidar: 3DEP DEMs are hydro-flattened, so rocky2vb calls a
+dead-flat 5x5 patch that the photo sees dark water (5.9% of the block).

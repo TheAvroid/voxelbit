@@ -1186,7 +1186,7 @@
             "  O                     NUKETOWN -- a level in its own sky, and the\n"
             "                        only place the assault rifle exists;\n"
             "                        press again to come back to the wood\n"
-            "  ESC                   free the mouse -- again for the PAUSE BUTTONS,\n"
+            "  ESC                free the mouse -- again for the PAUSE BUTTONS,\n"
             "                        a third time to quit\n"
             "                        red quits, green returns, purple is Discord\n\n";
     }

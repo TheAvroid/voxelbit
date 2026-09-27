@@ -1,0 +1,30 @@
+{
+    "map" : {
+        "name" : "voxelbit Earth",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": { "text": "ReadyMap data courtesy of Pelican Mapping", "href": "https://www.pelicanmapping.com/readymap-data" }
+            },
+            {
+                "name": "SWISSIMAGE 10cm Lauterbrunnen",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/swiss/lauterbrunnen/image.vrt",
+                "attribution": { "text": "(c) swisstopo" }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "swissALTI3D 0.5m Lauterbrunnen",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/swiss/lauterbrunnen/alti.vrt",
+                "attribution": { "text": "(c) swisstopo" }
+            }
+        ]
+    }
+}

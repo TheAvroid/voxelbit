@@ -136,10 +136,16 @@
         // mid-walk. That is still true and it is the user's call to make, not
         // mine; `--water-ui` remains for opening it at start-up.
         // -----------------------------------------------------------------
-        if (e.key == Input::Key::L && !consoleOpen_) {
-            setWaterPanelOpen(!waterPanelOpen_);
-            return true;
-        }
+        // ...AND OFF IT AGAIN (user 2026-09-26: "remove the water settings
+        // from the l keybind"). [L] is unbound; `--water-ui` still opens the
+        // panel at start-up, and ESC still closes it.
+        // -- [P] -- UNBOUND, AND KEPT FROM THE PROFILER ----------------------
+        //
+        // (user 2026-09-26: "remove the profiler from p".) The key is
+        // CONSUMED and does nothing, because that is what keeps the profiler
+        // off it: Falcor's SampleApp toggles its profiler on an unmodified P
+        // only when onKeyEvent returns false.
+        if (e.key == Input::Key::P) return true;
         // [O] -- THE BUILDING LEVEL, AND O AGAIN TO COME BACK.
         //
         // The asset deck's door, with the deck's own reasoning ("A different

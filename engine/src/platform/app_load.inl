@@ -71,12 +71,25 @@
         // reason. See VoxelTerrain::snowDepthAt.
         world_.terrain.snowOn = opt_.snow;
         world_.terrain.forced = opt_.birch || opt_.pineOnly || opt_.oakOnly ||
-                                opt_.cherryOnly || opt_.desertOnly;
+                                opt_.cherryOnly || opt_.desertOnly || opt_.arcticOnly;
         world_.terrain.biome = opt_.birch         ? Biome::Birch
                                : opt_.oakOnly     ? Biome::Oak
                                : opt_.cherryOnly  ? Biome::Cherry
                                : opt_.desertOnly  ? Biome::Desert
+                               : opt_.arcticOnly  ? Biome::Arctic
                                                   : Biome::Pine;
+        // -- THE BLANK WORLD, unless --terrain-classic ----------------------
+        // No DEM (so no cover, carve, arctic island or place names either),
+        // and pinned to one wood so every biome query is a constant. A pin
+        // given on the command line is kept; otherwise it is the pine.
+        world_.terrain.flatWorld = !opt_.terrainClassic && !opt_.measuredWorld;
+        world_.terrain.lushMeadows = opt_.lushMeadows;
+        world_.terrain.standThin = clampf(opt_.standThin, 0.0f, 1.0f);
+        if (world_.terrain.flatWorld) {
+            opt_.demPath.clear();
+            world_.terrain.forced = true;
+        }
+
         showCoords_ = opt_.coords;
         world_.terrain.grassDensity = clampf(opt_.grass, 0.0f, 1.0f);
         world_.flowerDensity = clampf(opt_.flowers, 0.0f, 1.0f);
@@ -165,6 +178,19 @@
                 // published into the palette when the imagery is trusted for
                 // the ground -- see VoxelTerrain::coverGround.
                 world_.terrain.coverGround = opt_.coverGround;
+                // THE LIDAR'S TREES, beside the DEM when swiss2raw wrote any --
+                // see VoxelTerrain::LidarTree. After the DEM for its span and
+                // shrink; before World::build like everything the scatter reads.
+                {
+                    std::string tp = opt_.demPath;
+                    const size_t dot = tp.rfind(".vbdem");
+                    if (dot != std::string::npos) {
+                        tp.replace(dot, 6, ".vbtrees");
+                        if (world_.terrain.loadLidarTrees(tp))
+                            printf("[trees] %s  %zu measured crowns\n", tp.c_str(),
+                                   world_.terrain.lidarTreeCount());
+                    }
+                }
                 if (!opt_.coverPath.empty()) {
                     if (world_.terrain.loadCover(opt_.coverPath)) {
                         const CoverField &cv = world_.terrain.cover();
@@ -189,6 +215,53 @@
                                world_.terrain.cover().err());
                     }
                 }
+                // -- THE PUZZLE, CUT INTO THE GROUND ----------------------
+                //
+                // AFTER THE COVER, because the carve writes the channels and
+                // the island's sea into the cover's mask and rebuilds its shore
+                // planes; BEFORE the poi pass and World::build, because both
+                // read the ground as it will be played. See
+                // VoxelTerrain::carveWorld, a no-op on a pinned world.
+                //
+                // THE ISLAND IS LOADED AT kArcticShrink, not at the world's
+                // scale: it is the whole of Deception Island fitted to one
+                // piece. Only its heights are read (aslAt), so its own vertical
+                // mapping never reaches the ground.
+                if (!world_.terrain.forced) {
+                    // THE GROUND PICKS THE BIOMES AND THE WATER'S LEVELS, from the
+                    // heights as measured -- BEFORE the carve rewrites them -- and
+                    // only then do the pinned spawns pin their pieces, because the
+                    // clearance pass asks where each piece's water now is.
+                    const int ranked = world_.terrain.assignBiomesByGround();
+                    world_.terrain.buildWaterLevels();
+                    printf("[puzzle] %d pieces ranked by their ground; rivers follow the low "
+                           "ground\n",
+                           ranked);
+                    pinSpawnPieces();
+                    DemField isle;
+                    const bool haveIsle =
+                        !opt_.arcticDemPath.empty() &&
+                        isle.load(opt_.arcticDemPath, opt_.demBaseM, VoxelTerrain::kArcticShrink,
+                                  1.0f);
+                    if (!opt_.arcticDemPath.empty() && !haveIsle)
+                        printf("[arctic] FAILED to load %s: %s -- the arctic pieces keep the "
+                               "main DEM\n",
+                               opt_.arcticDemPath.c_str(), isle.err());
+                    const auto t0 = std::chrono::steady_clock::now();
+                    const VoxelTerrain::CarveReport c =
+                        world_.terrain.carveWorld(haveIsle ? &isle : nullptr);
+                    const double ms = std::chrono::duration<double, std::milli>(
+                                          std::chrono::steady_clock::now() - t0).count();
+                    if (c.ok) {
+                        const double n = double(world_.terrain.dem().w()) *
+                                         double(world_.terrain.dem().h());
+                        printf("[puzzle] carved in %.0f ms on %d threads: channel %.1f%%, coast "
+                               "%.1f%%, island %.1f%% land + %.1f%% sea; %ld lake cells dried\n",
+                               ms, c.threads, 100.0 * c.channel / n, 100.0 * c.coast / n,
+                               100.0 * c.arcticLand / n, 100.0 * c.arcticSea / n, c.lakesDried);
+                    }
+                    resolveArcticOpening();
+                }
                 // ------------------------------------ AFTER BOTH, NOT AFTER ONE
                 // This has now been in the wrong place twice. It started in
                 // the DEM block, which runs BEFORE the cover loads: the lake
@@ -199,7 +272,17 @@
                 // the heights. It belongs after BOTH, taking whatever each
                 // one has. Same ordering trap as the cover load itself: that
                 // one needs the shrink, this one needs the water.
-                poi_.build(world_.terrain.dem(), world_.terrain.cover());
+                // NOT THIS WINDOW'S OWN: the island, and the channels' sea --
+                // the channel network is one flat body spanning the window, and
+                // Lake Granby's published point falls inside its footprint.
+                poi_.build(world_.terrain.dem(), world_.terrain.cover(),
+                           [this](float x, float z) {
+                               const VoxelTerrain &t = world_.terrain;
+                               if (!t.carved) return false;
+                               const VoxelTerrain::RegionHit h = t.regionAt(x, z);
+                               return h.self == Biome::Arctic ||
+                                      h.border < VoxelTerrain::kChannelHalfM + 4.0f;
+                           });
                 printf("[poi] %d places in the data (%d named)\n",
                        int(poi_.all().size()), poi_.namedCount());
             } else {
@@ -207,6 +290,8 @@
                        world_.terrain.dem().err());
             }
         }
+        // NO MEASURED GROUND: the pins still name their woods on the hashed map.
+        if (!world_.terrain.usingDem()) pinSpawnPieces();
         world_.sky.turbidity = opt_.turbidity;
         // THE SCALES GO ON BEFORE THE BUILD, not after. setSun below is what
         // rebuilds the sky, and anything applied to these after it has run is a
@@ -299,7 +384,7 @@
         // pos_ is still the origin here, which printed "0, 0" from wherever you
         // actually were. opt_ is what the world was built around.
         std::printf("           the %s wood at %.0f, %.0f%s\n",
-                    world_.terrain.woodName(opt_.camX), opt_.camX,
+                    world_.terrain.woodName(opt_.camX, opt_.camZ), opt_.camX,
                     opt_.camZ, world_.terrain.forced ? " (pinned)" : " -- T, /locate");
         std::printf("           %.0f ms of that was structure building, %.0f of %.0f MB of tri pool used\n",
                     world_.buildMs(), double(world_.poolUsedBytes()) / (1024.0 * 1024.0),

@@ -48,6 +48,9 @@ inline constexpr int kSalmonFrames = 12;
 // hundreds is exactly as good as silence. The strip length is per species
 // because the ART is per species; there is no house number for it.
 inline constexpr int kBettaFrames = 8;
+// The cod's swim cycle -- eight frames baked out of source/wip/life/fish/cod.vox
+// by `python tools/bake_desert_life.py cod`, the betta's route.
+inline constexpr int kCodFrames = 8;
 inline constexpr int kDflyFrames = 6;
 inline constexpr int kLilyModels = 3;
 
@@ -159,6 +162,16 @@ inline constexpr int kBluegillCount = 6;
 // TEN, WHICH IS THE SALMON'S COUNT. A school wants enough fish to read as one
 // (see kSchoolMin/kSchoolMax); six would be two short schools rather than one.
 inline constexpr int kBettaCount = 10;
+// -- THE COD, AND THE ARCTIC SEA IS THE WHOLE OF ITS WATER -------------------
+//
+// (user 2026-09-26: "import the cod fish animation in the artic sea".)
+//
+// SPECIES 7, SCHOOLING, TEN -- the betta's shape exactly, with the arctic's bit
+// where the betta has the cherry's. Cod shoal, which is most of what they are,
+// so they take the salmon's school spacing. The lake's site gate refuses the
+// arctic's water to every population that does not name kWoodArctic (see
+// gatherSites), and this is the one that does.
+inline constexpr int kCodCount = 10;
 
 // ---------------------------------------------------------------------------
 // THE DUCKS, PORTED FROM v1: FOUR MOTHERS AND THREE DUCKLINGS EACH.
@@ -733,6 +746,8 @@ inline constexpr uint32_t kBluegillSalt = 0x81C6u;
 // The betta shoals on the salmon's own spacing -- see kBettaCount.
 inline constexpr float kBettaCellM = kSchoolCellM;
 inline constexpr uint32_t kBettaSalt = 0xB37Au;
+inline constexpr float kCodCellM = kSchoolCellM;
+inline constexpr uint32_t kCodSalt = 0xC0D5u;
 // A lily pad is leashed to its site for the reason a butterfly is leashed to
 // its home: the slot is given up when the SITE leaves range, so a pad that had
 // drifted a hundred metres from it would be recycled somewhere it is plainly
@@ -879,8 +894,8 @@ inline constexpr float kDflyOnPadFrac = 0.55f;
 // because setFlyerInstance's bounds check is against the BAND, which was still
 // the right size; it was the tenancy inside it that was wrong.
 static_assert(kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-                      kBluegillCount + kBettaCount + kLilyCount + kDflyCount + kDuckCount +
-                      kBabyCount ==
+                      kBluegillCount + kBettaCount + kCodCount + kLilyCount + kDflyCount +
+                      kDuckCount + kBabyCount ==
                   kLakeSlots,
               "LakeLife publishes kSalmonCount + kBassCount + kLilyCount + kDflyCount slots; "
               "kLakeSlots in gpu/world.h must reserve exactly that many");
@@ -1225,6 +1240,7 @@ class LakeLife {
         loadStrip(world, lifeDir + "/catfish", kSalmonFrames, &catfish_, "catfish");
         loadStrip(world, lifeDir + "/blue_gill", kSalmonFrames, &bluegill_, "blue gill");
         loadStrip(world, lifeDir + "/betta", kBettaFrames, &betta_, "betta");
+        loadStrip(world, lifeDir + "/cod", kCodFrames, &cod_, "cod");
 
         // THE DUCKS ARE TWO SINGLE MODELS, not strips -- base.vox is the mother
         // and baby.vox the duckling, and neither has a paddle cycle. A duck is
@@ -1266,11 +1282,18 @@ class LakeLife {
 
         static const char *kPads[kLilyModels] = {"lillypad_small", "lillypad_medium",
                                                  "lillypad_large"};
+        // THE PADS ARE GROWN, NOT READ (user 2026-09-26: "everything is now
+        // procedurally generated with the exception of the life") -- a plant,
+        // not a creature, so it comes from world/plantgen.h at the sizes the
+        // files had. The files stay on disk as the fallback.
+        const std::vector<VoxModel> grown = generateLilyPads(0x11E5EEDu);
         for (int i = 0; i < kLilyModels; ++i) {
             const std::string path = decorDir + "/" + kPads[i] + ".vox";
             VoxModel mo;
             std::string err;
-            if (!voxLoad(path, &mo, &err)) {
+            if (size_t(i) < grown.size() && grown[size_t(i)].sx > 0) {
+                mo = grown[size_t(i)];
+            } else if (!voxLoad(path, &mo, &err)) {
                 std::fprintf(stderr, "v2: lily %s: %s -- skipped\n", path.c_str(), err.c_str());
                 continue;
             }
@@ -1293,19 +1316,20 @@ class LakeLife {
         }
 
         fish_.resize(size_t(kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-                            kBluegillCount + kBettaCount));
+                            kBluegillCount + kBettaCount + kCodCount));
         pads_.resize(kLilyCount);
         flies_.resize(kDflyCount);
         fishHold_.clear();
         dflyHold_.clear();
         duckHold_.clear();
         ready_ = !salmon_.empty() || !bass_.empty() || !koi_.empty() || !minnow_.empty() ||
+                 !cod_.empty() ||
                  !lily_.empty() || !dfly_.empty() || !duckM_.empty();
         if (ready_)
-            std::printf("  lake     %zu betta + %zu salmon + %zu bass + %zu koi + %zu minnow "
+            std::printf("  lake     %zu cod + %zu betta + %zu salmon + %zu bass + %zu koi + %zu minnow "
                         "+ %zu catfish "
                         "+ %zu blue gill frames, %zu lily models, %zu dragonfly frames\n",
-                        betta_.size(), salmon_.size(), bass_.size(), koi_.size(),
+                        cod_.size(), betta_.size(), salmon_.size(), bass_.size(), koi_.size(),
                         minnow_.size(), catfish_.size(), bluegill_.size(), lily_.size(),
                         dfly_.size());
         return ready_;
@@ -1338,7 +1362,7 @@ class LakeLife {
     // ASKED OF THE SITE, NOT OF THE FISH. A betta may drift across the seam
     // afterwards and that is fine; a population that thinned every time one of
     // them did would not be.
-    std::function<uint8_t(float)> wood;
+    std::function<uint8_t(float, float)> wood;
 
     void update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
                 const Vec3 &look = Vec3(0.0f, 0.0f, 0.0f)) {
@@ -1774,7 +1798,7 @@ class LakeLife {
     // fish, pads, dragonflies, then ducks. The caller adds the band's base.
     static int duckLocalSlot(int i) {
         return kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-               kBluegillCount + kBettaCount + kLilyCount + kDflyCount + i;
+               kBluegillCount + kBettaCount + kCodCount + kLilyCount + kDflyCount + i;
     }
 
     // Every one HELD WHERE IT DIED -- see KillHold in core/noise.h -- at its
@@ -3360,8 +3384,31 @@ class LakeLife {
                 // the old rule never had to express, because until the betta
                 // there was not one.
                 if (terrain_ && !(woods & kWoodCherry) &&
-                    terrain_->cherryMix(st.x) >= 0.5f)
+                    terrain_->cherryMix(st.x, st.z) >= 0.5f)
                     continue;
+                // -- ...AND NOT THE ANTARCTIC SEA, 2026-09-26 -----------------
+                //
+                // The same one gate, for the same reason: every population in
+                // this file draws its home from here, and not one of them --
+                // koi, lily pads, a mallard and her brood, dragonflies --
+                // belongs in the Southern Ocean off a glacier front. The arctic
+                // band's water is the island's sea carveWorld wrote, and it is the
+                // penguins' shore, not a pond's.
+                if (terrain_ && !(woods & kWoodArctic) &&
+                    terrain_->arcticMix(st.x, st.z) >= 0.5f)
+                    continue;
+                // ...NOR A CHANNEL THAT OPENS ONTO IT. The half of a channel
+                // on the far side of the border belongs to the neighbouring
+                // piece by the map, and by the eye it is the same cold water
+                // lapping the ice: the first run found 32 lily pads floating
+                // off Whalers Bay. Within the channel and its beach of an
+                // arctic border, the water is the arctic's.
+                if (terrain_ && !(woods & kWoodArctic) && !terrain_->forced) {
+                    const VoxelTerrain::RegionHit rh = terrain_->regionAt(st.x, st.z);
+                    if (rh.other == Biome::Arctic &&
+                        rh.border < VoxelTerrain::kChannelHalfM + VoxelTerrain::kChannelBeachM)
+                        continue;
+                }
                 if (!field_.at(st.x, st.z, &st.top, &st.bed)) continue;
                 if (st.top - st.bed < minDepthM) continue;
                 sites_.push_back(st);
@@ -3515,7 +3562,7 @@ class LakeLife {
                     // ...AND STILL IN ITS OWN WOOD. A school stations off its
                     // LEADER, so without this a betta whose leader swam to the
                     // seam would post its followers over the next band.
-                    if (woods && !(wood(x) & woods)) continue;
+                    if (woods && !(wood(x, z) & woods)) continue;
                     f = n;
                     f.live = true;
                     f.species = species;
@@ -3556,6 +3603,21 @@ class LakeLife {
     }
 
     void fill(const VoxelTerrain &terrain, const Vec3 &player) {
+        // V2_LAKE_CENSUS=1: the living count per species every ~4 s, from
+        // wherever the player actually is -- --locate-test's census runs after
+        // its teleports and cannot say what a given shore holds.
+        static const bool probe = std::getenv("V2_LAKE_CENSUS") != nullptr;
+        static int probeTick = 0;
+        if (probe && (++probeTick % 240) == 0) {
+            int by[kFishSpecies] = {};
+            int pads = 0, flies = 0;
+            census(by, &pads, &flies);
+            std::printf("[lake] at %.0f, %.0f  field %s  fish", double(player.x), double(player.z),
+                        field_.any() ? "wet" : "DRY");
+            for (int k = 0; k < kFishSpecies; ++k) std::printf(" %d", by[k]);
+            std::printf("  pads %d\n", pads);
+            std::fflush(stdout);
+        }
         if (!field_.any()) return;
 
         // ---- the four fish, two of which school -------------------------
@@ -3584,6 +3646,9 @@ class LakeLife {
         // the only fish here that belongs to a band -- see kBettaCount.
         fillFish(player, at, at + kBettaCount, 6, betta_, kBettaCellM, kBettaSalt, true,
                  kWoodCherry);
+        at += kBettaCount;
+        // ...AND THE ARCTIC SEA'S -- see kCodCount.
+        fillFish(player, at, at + kCodCount, 7, cod_, kCodCellM, kCodSalt, true, kWoodArctic);
 
         // ---- the ducks, a family at a time --------------------------------
         //
@@ -3866,7 +3931,7 @@ class LakeLife {
                          int lo = 0, int hi = INT_MAX) {
         while (!sites_.empty()) {
             const Site &st = sites_.front();
-            if (taken(st.cx, st.cz) || (woods && wood && !(wood(st.x) & woods)) ||
+            if (taken(st.cx, st.cz) || (woods && wood && !(wood(st.x, st.z) & woods)) ||
                 (kills && kills->within(st.x, st.z, kKillQuietM, lo, hi))) {
                 sites_.erase(sites_.begin());
                 continue;
@@ -3979,7 +4044,8 @@ class LakeLife {
         // ONE FUNCTION, TWO SPECIES. The only thing a bass does differently is
         // wear a different strip -- everything else about it, down to the basis
         // built from its swim direction, is the salmon's.
-        const std::vector<FishFrame> &strip = f.species == 6   ? betta_
+        const std::vector<FishFrame> &strip = f.species == 7   ? cod_
+                                             : f.species == 6 ? betta_
                                              : f.species == 5 ? bluegill_
                                              : f.species == 4 ? catfish_
                                              : f.species == 3 ? minnow_
@@ -4217,7 +4283,7 @@ class LakeLife {
     WaterField field_;
     std::vector<Site> sites_;   // the candidate list, reused between passes
     Site held_{};               // what freeSite last handed back
-    std::vector<FishFrame> salmon_, bass_, koi_, minnow_, catfish_, bluegill_, betta_, dfly_;
+    std::vector<FishFrame> salmon_, bass_, koi_, minnow_, catfish_, bluegill_, betta_, cod_, dfly_;
     // The pads are not a strip -- three separate models, one picked per pad --
     // and they already carry their own extents in lilyHX_/lilyHZ_ below.
     std::vector<int> lily_;

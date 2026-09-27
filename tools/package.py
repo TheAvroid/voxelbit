@@ -120,6 +120,8 @@ DEM = [
     'ouachita12.vbdem', 'ouachita12.vbcov',    # --ouachita, the oak wood
     'front60.vbdem', 'front60.vbcov',          # --front
     'deathvalley50.vbdem',                     # the desert
+    'deception17.vbdem',                       # the arctic: Deception Island, set into
+                                               # every arctic piece at load
 ]
 
 CONTENT = [

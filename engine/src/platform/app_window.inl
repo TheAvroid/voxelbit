@@ -629,6 +629,10 @@
     // lap is a different piece of forest, small enough that the band hop is
     // still the thing you notice.
     static constexpr float kRespawnRoamM = 450.0f;
+    // ...AND HOW FAR FROM A PIECE'S MIDDLE -- a piece is ~1200 m across, so
+    // 300 m either way stays inside it and clear of its coast most of the
+    // time; the dry-spot loop rolls again when it does not.
+    static constexpr float kRespawnPieceRoamM = 300.0f;
     // How many dry destinations [G] will look for before it settles for the
     // ring step in teleportTo. Twenty is far more than a wooded band needs and
     // costs twenty pure terrain queries, which is nothing beside the hop
@@ -677,7 +681,108 @@
         // camera pointing wherever it was, which is what [G] did for every
         // row before this one and is why it is the default.
         float yaw = kKeepFacing;
+        // ON THE ISLAND: x/z are the ANCHOR that pins an arctic piece, and the
+        // arrival is Whalers Bay on the Deception Island that piece carries --
+        // resolved at load, since where the island's middle falls is the
+        // puzzle's business. See ForestApp::pinnedAt and arcticOpenX_.
+        bool isle = false;
     };
+    // WHERE THE ARCTIC IS PINNED. Clear of every other row by more than a
+    // piece, so no two woods ask for the same site.
+    static constexpr float kArcticAnchorX = -1500.0f;
+    static constexpr float kArcticAnchorZ = 800.0f;
+    // Whalers Bay, in the island's own world metres from its middle (the file
+    // is cut centred on the island, at VoxelTerrain::kArcticShrink) -- a
+    // gravel beach 5-8 m up inside the caldera, measured off deception17.
+    static constexpr float kWhalersX = 248.0f;
+    static constexpr float kWhalersZ = 181.0f;
+    // Filled at load by resolveArcticOpening; the anchor until then.
+    float arcticOpenX_ = kArcticAnchorX, arcticOpenZ_ = kArcticAnchorZ;
+    void pinnedAt(const PinnedSpawn &ps, float *x, float *z) const {
+        *x = ps.isle ? arcticOpenX_ : ps.x;
+        *z = ps.isle ? arcticOpenZ_ : ps.z;
+    }
+    // -----------------------------------------------------------------------
+    // EVERY PINNED SPAWN MAKES ITS PIECE ITS WOOD -- and keeps the water away.
+    //
+    // A pin forces the site nearest the spot. That is enough to name the
+    // wood, and not enough to keep the clearing dry: a spot 60 m from its
+    // piece's edge sits on the coast ramp, or in the channel. So each spot is
+    // then asked how far its border is, and while that is under
+    // kPinClearM the piece ACROSS the border is pinned to the same wood too --
+    // the two merge, the border moves away, and the clearing that was asked
+    // for stays a clearing. A few rounds settle every row this table has.
+    // -----------------------------------------------------------------------
+    static constexpr float kPinClearM = 160.0f;
+    void pinSpawnPieces() {
+        VoxelTerrain &t = world_.terrain;
+        if (t.forced) return;
+        for (const PinnedSpawn &ps : kPinnedSpawns)
+            // THE ISLAND IS NOT PINNED: the arctic is wherever the ground is
+            // highest now, and the opening goes to the nearest of it -- see
+            // resolveArcticOpening.
+            if (!ps.isle && !t.pinRegion(ps.x, ps.z, ps.biome))
+                std::printf("  pin      %.0f, %.0f wants the %s but its piece is already "
+                            "pinned to another wood\n",
+                            double(ps.x), double(ps.z), biomeWord(ps.biome));
+        for (int round = 0; round < 4; ++round) {
+            bool moved = false;
+            for (const PinnedSpawn &ps : kPinnedSpawns) {
+                if (ps.isle) continue;   // the island is its own piece's middle
+                const VoxelTerrain::RegionHit h = t.regionAt(ps.x, ps.z);
+                if (h.self != ps.biome || h.other == h.self || h.border >= kPinClearM) continue;
+                float ox = 0.0f, oz = 0.0f;
+                VoxelTerrain::pieceSite(h.ocx, h.ocz, &ox, &oz);
+                // pinRegion binds the site NEAREST a point, so hand it one
+                // that is unambiguously that site: the site itself, unwarped.
+                float cx = 0.0f, cz = 0.0f;
+                VoxelTerrain::pieceCentre(h.ocx, h.ocz, &cx, &cz);
+                if (t.pinRegion(cx, cz, ps.biome)) moved = true;
+            }
+            if (!moved) break;
+        }
+        for (const PinnedSpawn &ps : kPinnedSpawns) {
+            if (ps.isle) continue;
+            const VoxelTerrain::RegionHit h = t.regionAt(ps.x, ps.z);
+            std::printf("  pin      %-6s %6.0f %6.0f  -> %s, %.0f m to its water\n",
+                        biomeWord(ps.biome), double(ps.x), double(ps.z),
+                        h.self == ps.biome ? "its own wood" : "WRONG WOOD", double(h.border));
+        }
+    }
+    static const char *biomeWord(Biome b) {
+        switch (b) {
+            case Biome::Birch: return "birch";
+            case Biome::Oak: return "oak";
+            case Biome::Cherry: return "cherry";
+            case Biome::Desert: return "desert";
+            case Biome::Arctic: return "arctic";
+            default: return "pine";
+        }
+    }
+    // WHERE THE ISLAND PUTS WHALERS BAY. The anchor pinned an arctic piece;
+    // its middle is where the island is centred (carveWorld), so the bay is
+    // that middle plus the bay's own offset in the island's metres.
+    void resolveArcticOpening() {
+        const VoxelTerrain &t = world_.terrain;
+        // THE ARCTIC PIECE NEAREST THE MIDDLE OF THE WINDOW -- the ground chose
+        // where the ice is (assignBiomesByGround), so the opening follows it.
+        int cx = 0, cz = 0;
+        float mx = kArcticAnchorX, mz = kArcticAnchorZ;
+        const float lim = t.usingDem()
+                              ? maxf(0.0f, 0.5f * minf(t.dem().spanX(), t.dem().spanZ()) - 700.0f)
+                              : 1e9f;
+        if (!t.nearestPiece(Biome::Arctic, 0.0f, 0.0f, lim, &mx, &mz, &cx, &cz))
+            t.nearestSite(kArcticAnchorX, kArcticAnchorZ, &cx, &cz);
+        VoxelTerrain::pieceCentre(cx, cz, &mx, &mz);
+        arcticOpenX_ = mx + kWhalersX - t.arcticIsleX;
+        arcticOpenZ_ = mz + kWhalersZ - t.arcticIsleZ;
+        const VoxelTerrain::RegionHit h = t.regionAt(arcticOpenX_, arcticOpenZ_);
+        std::printf("  arctic   Deception Island centred at %.0f, %.0f; Whalers Bay at %.0f, %.0f "
+                    "(%s, %.0f m to the channel)\n",
+                    double(mx), double(mz), double(arcticOpenX_), double(arcticOpenZ_),
+                    h.self == Biome::Arctic ? "on the island's piece" : "OFF ITS PIECE",
+                    double(h.border));
+    }
     static constexpr PinnedSpawn kPinnedSpawns[] = {
         // -- THE PINE'S ORDER IS THE ASK, NOT THE ORDER THEY ARRIVED IN ----
         //
@@ -689,18 +794,29 @@
         // The clearing that used to be first is second now and has been
         // re-measured five metres north-east with it; the 1942 row keeps third
         // place because nothing asked it to move.
+        // -- THE ARCTIC OPENS THE GAME NOW, AND IT IS ITS FIRST ROW ---------
+        //
+        // (user 2026-09-26: "make sure that the player automatically spawns in
+        //  the arctic now".) The game opens on this row -- see chooseSpawn.
+        //
+        // WHALERS BAY, DECEPTION ISLAND: the beach just inside Neptune's
+        // Bellows, found in the data as the nearest gravel 5-8 m above the
+        // sea with grade under 0.12 and the water within 6 cells of it.
+        // Facing 314, across the flooded caldera of Port Foster to the far rim.
+        {Biome::Arctic, kArcticAnchorX, kArcticAnchorZ, 314.0f, true},   // 314 = NW,
+                                                                          // across Port Foster
         {Biome::Pine, 2056.0f, 224.0f, 225.0f},     // 225 = SW
+        // -- THE THREE THE BANDS MOVED ARE BACK WHERE THEY WERE ASKED -------
+        //
+        // The sixth band re-homed these (2026-09-26, morning); the puzzle that
+        // replaced the bands the same afternoon PINS a spot's piece to its
+        // row's wood (see VoxelTerrain::pinRegion), so the clearings that were
+        // measured and named can have their woods back where they are.
         {Biome::Pine, -2121.0f, -2073.0f, 90.0f},   // 90 = E -- was -2126, -2077
         {Biome::Pine, 1942.0f, 2505.0f, 315.0f},    // 315 = NW
         {Biome::Birch, -3339.0f, -314.0f},
         // (user 2026-09-22: "add the desert coords to the spawn cycle:
         //  -228 236 -375. facing west".)
-        //
-        // MEASURED BEFORE IT WAS PINNED, with tests/biome_hop_probe.cpp: x =
-        // -228 is 228 m from the nearest seam inside the desert band, so it is
-        // clear of the 90 m blend and cannot land you in the cherry beside it.
-        // The y is not used -- teleportTo stands the body on the ground it
-        // finds, which is the only height that survives an edit or a DEM.
         {Biome::Desert, -228.0f, -375.0f, 270.0f},   // 270 = W
         // (user 2026-09-22: "make the oak forest spawn at 1273 150 51 and
         //  facing south".) Measured with tests/biome_hop_probe.cpp before it
@@ -716,7 +832,7 @@
     // press count is the same parity at every visit and a two-row band would
     // show one of its addresses forever. Five biomes hide that; --pine, which
     // makes the cycle one long, does not.
-    uint32_t pinnedVisit_[size_t(Biome::Desert) + 1] = {};
+    uint32_t pinnedVisit_[size_t(Biome::Arctic) + 1] = {};
     // -- THE CACTUS SPINES ------------------------------------------------
     //
     // v1's CACT_CD and CACT_MARGIN, carried over rather than re-picked: 0.9 s
@@ -799,6 +915,11 @@
     //    finger is on, or -1; pend is the one whose action has not fired yet.
     static constexpr float kBtnDownSec = 0.08f, kBtnUpSec = 0.16f;
     float btnPress_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    // -- AND HOVER, 0 at rest and 1 lifted: the tool under the crosshair rises
+    //    kBtnHoverM and bobs, so you can see what a click would press. See
+    //    tickButtons and publishPanel.
+    static constexpr float kBtnHoverSec = 0.12f, kBtnHoverM = 0.08f, kBtnBobM = 0.015f;
+    float btnHover_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     // The green button has been pressed and the wood is not ready yet.
     float btnClock_ = 0.0f, btnAt_ = 0.0f;
     int btnHeld_ = -1, btnPend_ = -1;

@@ -32,6 +32,12 @@
             // and the birch -- see VoxelTerrain's band note -- so arriving
             // here last is a cycle order, not a walk.
             {"oak", "oak_forest", Biome::Oak},
+            // -- THE ARCTIC, LAST (user 2026-09-26) ------------------------
+            //    The game OPENS here now, so the first [G] leaves the ice for
+            //    the pine and the lap ends back on it -- the five woods keep
+            //    the order they were asked in, and the new band closes it.
+            //    Answers to "antarctica" as well, which is where it really is.
+            {"arctic", "antarctica", Biome::Arctic},
         };
         return t;
     }
@@ -75,7 +81,7 @@
     //          the grass snake and the frog are (kWoodBroad), so those three
     //          were written down as birch-only and the housefly, which is
     //          kWoodPine|kWoodOak, as pine-only. Nothing reported it: the
-    //          readers asked `birchAt(x)`, so in a PINE wood an oak-dweller and
+    //          readers asked `birchAt(x, z)`, so in a PINE wood an oak-dweller and
     //          a pine-dweller answered the same. --locate-test in `--oak`
     //          printed three TABLE WRONG lines the moment the check learned
     //          about the third wood, and all three were the column, not the
@@ -91,9 +97,11 @@
         // 2026-09-19 without rows here, so /locate could not reach three of the
         // engine's nineteen animals; the flamingo would have been the fourth.
         Gecko, Cobra, Scorpion, Flamingo,
+        // ...and the arctic's, 2026-09-26.
+        Penguin, PenguinChick,
         Ant, Fly, Ladybug, Frog, Firefly,
         Bee, Hive, Butterfly, Songbird, Flock,
-        Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Duck, Dragonfly, LilyPad,
+        Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Duck, Dragonfly, LilyPad,
         // -- AND TWO THINGS THAT ARE NOT ALIVE -------------------------------
         //
         // (user 2026-09-19: "give me a /locate apple command along with the
@@ -189,6 +197,9 @@
             {"gecko",     "",          Life::Gecko,      5.0f, kWoodDesert, false},
             {"cobra",     "",          Life::Cobra,      6.0f, kWoodDesert, false},
             {"scorpion",  "",          Life::Scorpion,   4.0f, kWoodDesert, false},
+            // THE ARCTIC'S ONE ANIMAL. See kMarchPenguin.
+            {"penguin",   "penguins",  Life::Penguin,    5.0f, kWoodArctic, false},
+            {"chick",     "babypenguin", Life::PenguinChick, 4.0f, kWoodArctic, false},
             // -- A WATERSIDE ROW, AND THAT IS THE FIX (user 2026-09-14: "I
             //    dont see any frogs even when doing /locate frog") -----------
             //
@@ -263,6 +274,7 @@
             // is the cherry's and nowhere else, so /locate betta in a pine
             // wood should say so rather than walk you to a salmon.
             {"betta",     "",          Life::Betta,      2.0f, kWoodCherry, true},
+            {"cod",       "",          Life::Cod,        2.0f, kWoodArctic, true},
             {"duck",      "",          Life::Duck,       2.0f, kWoodAll,  true},
             {"dragonfly", "",          Life::Dragonfly,  2.0f, kWoodAll,  true},
             {"lilypad",   "lily",      Life::LilyPad,    2.0f, kWoodAll,  true},
@@ -297,6 +309,7 @@
                : (bit & kWoodOak)    ? Biome::Oak
                : (bit & kWoodCherry) ? Biome::Cherry
                : (bit & kWoodDesert) ? Biome::Desert
+               : (bit & kWoodArctic) ? Biome::Arctic
                                      : Biome::Pine;
     }
     static const char *woodWord(uint8_t bit) {
@@ -304,6 +317,7 @@
                : (bit & kWoodOak)    ? "oak"
                : (bit & kWoodCherry) ? "cherry"
                : (bit & kWoodDesert) ? "desert"
+               : (bit & kWoodArctic) ? "arctic"
                                      : "pine";
     }
 
@@ -319,21 +333,24 @@
     // kWoodAll NEVER REACHES HERE: a row that lives everywhere and found
     // nothing has nowhere better to be sent, and locateLife says so instead.
     // -----------------------------------------------------------------------
-    bool nearestWoodX(uint8_t woods, float *outX, uint8_t *outBit) const {
+    bool nearestWoodAt(uint8_t woods, float *outX, float *outZ, uint8_t *outBit) const {
+        // EVERY BIT NOW, not the first three: the pieces put every biome a
+        // walk away in some direction, and a row can name any of them.
         bool any = false;
-        float bestX = 0.0f, best = 1e30f;
-        for (int i = 0; i < 3; ++i) {
-            const uint8_t bit = uint8_t(1u << i);   // pine, birch, oak
+        float best = 1e30f;
+        for (int i = 0; i < 6; ++i) {
+            const uint8_t bit = uint8_t(1u << i);
             if (!(woods & bit)) continue;
-            const float x = nearestBandX(woodBiome(bit));
-            const float d = fabsf(x - pos_.x);
+            float x = 0.0f, z = 0.0f;
+            if (!nearestPieceOf(woodBiome(bit), &x, &z)) continue;
+            const float d = (x - pos_.x) * (x - pos_.x) + (z - pos_.z) * (z - pos_.z);
             if (any && d >= best) continue;
             best = d;
-            bestX = x;
+            *outX = x;
+            *outZ = z;
             any = true;
             if (outBit) *outBit = bit;
         }
-        if (any && outX) *outX = bestX;
         return any;
     }
 
@@ -361,6 +378,8 @@
             case Life::Cobra:     return bunnies_.nearestSkunk(kMarchCobra, pos_, at, &d);
             case Life::Scorpion:  return bunnies_.nearestSkunk(kMarchScorpion, pos_, at, &d);
             case Life::Flamingo:  return bunnies_.nearestSkunk(kMarchFlamingo, pos_, at, &d);
+            case Life::Penguin:   return bunnies_.nearestSkunk(kMarchPenguin, pos_, at, &d);
+            case Life::PenguinChick: return bunnies_.nearestSkunk(kMarchPenguinChick, pos_, at, &d);
             case Life::Firefly:   return critters_.nearestFirefly(pos_, at, &d);
             case Life::Ant:       return critters_.nearestAnt(pos_, at, &d);
             case Life::Fly:       return critters_.nearestFly(pos_, at, &d);
@@ -378,6 +397,7 @@
             case Life::Catfish:   return lake_.nearestFish(pos_, 4, at, &d);
             case Life::Bluegill:  return lake_.nearestFish(pos_, 5, at, &d);
             case Life::Betta:     return lake_.nearestFish(pos_, 6, at, &d);
+            case Life::Cod:       return lake_.nearestFish(pos_, 7, at, &d);
             case Life::Duck:      return lake_.nearestDuck(pos_, at, &d);
             case Life::Dragonfly: return lake_.nearestDfly(pos_, at, &d);
             case Life::LilyPad:   return lake_.nearestPad(pos_, at, &d);
@@ -470,13 +490,13 @@
         // birch AND oak and this used to ask "is it birch", so every oak bank in
         // the world -- half the water a frog can live beside -- was refused.
         // See LifeName::woods.
-        auto rightWood = [&](float x) { return woods == kWoodAll || (t.woodBit(x) & woods); };
+        auto rightWood = [&](float x, float z) { return woods == kWoodAll || (t.woodBit(x, z) & woods); };
         auto lakeAt = [&](float x, float z) {
             const int vi = int(floorf(x / VOXEL_M)), vj = int(floorf(z / VOXEL_M));
             int wy = 0;
             return t.lakeColumn(vi, vj, memo, &wy);
         };
-        auto wetAt = [&](float x, float z) { return rightWood(x) && lakeAt(x, z); };
+        auto wetAt = [&](float x, float z) { return rightWood(x, z) && lakeAt(x, z); };
         float wx = 0.0f, wz = 0.0f;
         bool found = false;
         for (float r = 0.0f; r <= 6000.0f && !found; r += 6.0f) {
@@ -499,7 +519,7 @@
             for (int k = 0; k < steps; ++k) {
                 const float a = float(k) / float(steps) * 2.0f * PI;
                 const float x = wx + cosf(a) * r, z = wz + sinf(a) * r;
-                if (lakeAt(x, z) || !rightWood(x)) continue;
+                if (lakeAt(x, z) || !rightWood(x, z)) continue;
                 *outX = x; *outZ = z; return true;
             }
         }
@@ -555,7 +575,7 @@
 
         if (respawnBiome_ < 0) {
             // SEEDED FROM UNDERFOOT, so the first press leaves this wood.
-            const Biome here = woodBiome(world_.terrain.woodBit(pos_.x));
+            const Biome here = woodBiome(world_.terrain.woodBit(pos_.x, pos_.z));
             for (size_t k = 0; k < reachable.size(); ++k)
                 if (all[size_t(reachable[k])].biome == here) respawnBiome_ = int(k);
             if (respawnBiome_ < 0) respawnBiome_ = 0;
@@ -580,9 +600,13 @@
         //
         // The salt differs from the z stride's so the two axes cannot move
         // together and turn the roam into a diagonal line.
+        // ANYWHERE IN THE PIECE, on the press count's own two streams, so a
+        // second visit is a different spot. See kRespawnPieceRoamM.
+        float cx = pos_.x, cz = pos_.z;
+        nearestPieceOf(bn.biome, &cx, &cz);
         const float across =
-            (hashUnit(0x5A17u + respawnHops_ * 2246822519u, 1u) - 0.5f) * VoxelTerrain::kBandW * 0.8f;
-        float tx = nearestBandX(bn.biome) + across, tz = pos_.z + stride;
+            (hashUnit(0x5A17u + respawnHops_ * 2246822519u, 1u) - 0.5f) * 2.0f * kRespawnPieceRoamM;
+        float tx = cx + across, tz = cz + stride * (kRespawnPieceRoamM / kRespawnRoamM);
 
         // -- THE PINE HAS ADDRESSES, AND THEY ARE NOT ROLLED --------------
         //
@@ -611,6 +635,45 @@
         // and wooded when the destination was chosen at random; a spot chosen
         // by hand has already answered both, and re-rolling it would throw
         // the address away the first time the loop disliked something.
+        // -- A MEASURED FOREST: ANYWHERE IN IT, AT RANDOM ---------------------
+        //
+        // (user 2026-09-26: "when pressing g, spawn me at random points in the
+        //  pine forest".)
+        //
+        // On a measured world (--tahoe and the other DEM presets) the world IS
+        // one wood, and the pinned addresses below are Colorado's -- on
+        // another map they are two arbitrary spots. So every press picks a
+        // fresh random point anywhere in the data window (300 m clear of its
+        // edge), re-rolled until it is dry, in the trees the photograph and
+        // lidar mapped, and not on a cliff. Seeded from the clock once, so
+        // each session is a new sequence of places.
+        if (world_.terrain.forced && world_.terrain.usingDem() && !opt_.terrainClassic) {
+            static uint32_t sessionSalt = uint32_t(nowSeconds() * 1000.0) | 1u;
+            const DemField &d = world_.terrain.dem();
+            const float hx = maxf(10.0f, 0.5f * d.spanX() - 300.0f), hz = maxf(10.0f, 0.5f * d.spanZ() - 300.0f);
+            const CoverField &cv = world_.terrain.cover();
+            float bx = pos_.x, bz = pos_.z;
+            int bestScore = -1;
+            for (int tryN = 0; tryN < 400 && bestScore < 3; ++tryN) {
+                const uint32_t h = sessionSalt * 2654435761u + respawnHops_ * 40503u + uint32_t(tryN) * 97u;
+                const float x = (hashUnit(0x5A17u + h, 1u) * 2.0f - 1.0f) * hx;
+                const float z = (hashUnit(0x9E37u + h, 0u) * 2.0f - 1.0f) * hz;
+                if (wetColumnAt(x, z)) continue;
+                const float s = 2.0f;
+                const float gx = (d.heightM(x + s, z) - d.heightM(x - s, z)) / (2.0f * s);
+                const float gz = (d.heightM(x, z + s) - d.heightM(x, z - s)) / (2.0f * s);
+                const bool gentle = gx * gx + gz * gz < 0.45f * 0.45f;
+                const bool wooded = cv.ok() && cv.isForest(x, z);
+                const int score = 1 + (gentle ? 1 : 0) + (wooded ? 1 : 0);
+                if (score > bestScore) { bestScore = score; bx = x; bz = z; }
+            }
+            teleportTo(bx, bz, /*dryLand=*/true);
+            std::printf("v2: respawned at random in the pine forest at %.0f, %.0f\n", double(pos_.x), double(pos_.z));
+            std::fflush(stdout);
+            consoleMsg_ = "respawned -- somewhere new in the pine forest";
+            consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+            return;
+        }
         const PinnedSpawn *pinned = nullptr;
         int nPinned = 0;
         for (const PinnedSpawn &ps : kPinnedSpawns)
@@ -621,8 +684,7 @@
             uint32_t seen = 0;
             for (const PinnedSpawn &ps : kPinnedSpawns)
                 if (ps.biome == bn.biome && seen++ == turn) { pinned = &ps; break; }
-            tx = pinned->x;
-            tz = pinned->z;
+            pinnedAt(*pinned, &tx, &tz);
         }
         // -- ...AND IT IS RE-ROLLED UNTIL IT IS DRY ------------------------
         //
@@ -656,17 +718,23 @@
         // itself is fine". A desert destination grows no trees anywhere, so
         // asking would reject all twenty rolls and land you wherever the
         // last one fell -- worse than not asking. Only a WOOD is held to it.
-        const bool wantWood = bn.biome != Biome::Desert;
+        const bool wantWood = bn.biome != Biome::Desert && bn.biome != Biome::Arctic;
         auto poorSpot = [&](float x, float z) {
             if (wetColumnAt(x, z)) return true;
+            // ...AND IN THE PIECE THAT WAS ASKED FOR, and off its coast: the
+            // roam round a piece's middle can reach its channel or the next
+            // piece over, which a band's roam along z never could.
+            const VoxelTerrain::RegionHit rh = world_.terrain.regionAt(x, z);
+            if (!world_.terrain.forced &&
+                (rh.self != bn.biome || rh.border < VoxelTerrain::kChannelHalfM + 60.0f))
+                return true;
             return wantWood && !world_.terrain.plantableSpot(x, z);
         };
         for (int tryN = 1; !pinned && tryN <= kRespawnDryTries && poorSpot(tx, tz);
              ++tryN) {
             const uint32_t h = respawnHops_ * 2654435761u + uint32_t(tryN) * 40503u;
-            tx = nearestBandX(bn.biome) +
-                 (hashUnit(0x5A17u + h, 1u) - 0.5f) * VoxelTerrain::kBandW * 0.8f;
-            tz = pos_.z + (hashUnit(0x9E37u + h, 0u) - 0.5f) * 2.0f * kRespawnRoamM;
+            tx = cx + (hashUnit(0x5A17u + h, 1u) - 0.5f) * 2.0f * kRespawnPieceRoamM;
+            tz = cz + (hashUnit(0x9E37u + h, 0u) - 0.5f) * 2.0f * kRespawnPieceRoamM;
         }
         bool stand = false;
         if (world_.terrain.forced) stand = nearestStand(&tx, &tz);
@@ -685,7 +753,7 @@
         // asked for a bearing get one; the rest keep the roll's behaviour.
         if (pinned && pinned->yaw != kKeepFacing) yaw_ = pinned->yaw;
         std::printf("v2: respawned in the %s wood at %.0f, %.0f%s\n",
-                    world_.terrain.woodName(pos_.x), double(pos_.x), double(pos_.z),
+                    world_.terrain.woodName(pos_.x, pos_.z), double(pos_.x), double(pos_.z),
                     reachable.size() == 1 ? "  (the only wood in this world)" : "");
         std::fflush(stdout);
         // ON SCREEN as well as on the console: the same fading line every
@@ -738,29 +806,26 @@
     // and the clamp does what it did before. That is a world where [G] cannot
     // reach five woods, which is a fact about the data rather than a bug here.
     // -----------------------------------------------------------------------
-    float nearestBandX(Biome b) const {
-        const float period = VoxelTerrain::bandCount() * VoxelTerrain::kBandW;
-        const float c = VoxelTerrain::bandCentre(b);
-        const float k = floorf((pos_.x - c) / period + 0.5f);
-        const float plain = c + k * period;
-        if (!world_.terrain.usingDem()) return plain;
-        const float half = maxf(0.0f, 0.5f * world_.terrain.dem().spanX() - 200.0f);
-        const float lim = maxf(0.0f, half - VoxelTerrain::kBandW * 0.4f);
-        if (fabsf(plain) <= lim) return plain;
-        // OUTWARD FROM THE NEAREST, so the first one that fits is also the
-        // closest one that fits. Three periods either side is 24 km and covers
-        // any window this engine loads.
-        float best = 0.0f;
-        bool have = false;
-        for (int d = -3; d <= 3; ++d) {
-            const float cand = c + (k + float(d)) * period;
-            if (fabsf(cand) > lim) continue;
-            if (!have || fabsf(cand - pos_.x) < fabsf(best - pos_.x)) {
-                best = cand;
-                have = true;
-            }
+    bool nearestPieceOf(Biome b, float *outX, float *outZ) const {
+        // THE NEAREST PIECE OF THAT BIOME -- 2026-09-26, when the bands became
+        // a puzzle. It replaces nearestBandX, and the note above is still the
+        // reason for the limit: a destination must lie on the data, with room
+        // for the roam round it, or the clamp downstream picks the wood.
+        const VoxelTerrain &t = world_.terrain;
+        const float lim =
+            t.usingDem() ? maxf(0.0f, 0.5f * minf(t.dem().spanX(), t.dem().spanZ()) - 200.0f -
+                                          kRespawnPieceRoamM)
+                         : 1e9f;
+        if (!t.nearestPiece(b, pos_.x, pos_.z, lim, outX, outZ)) return false;
+        // AN ARCTIC PIECE'S MIDDLE IS THE CALDERA -- Port Foster, 400 m of open
+        // water -- so its address is the island's Whalers Bay instead, the same
+        // beach the game opens on. Every arctic piece carries the island
+        // centred on its middle, so the offset holds for all of them.
+        if (b == Biome::Arctic && t.carved) {
+            *outX += kWhalersX - t.arcticIsleX;
+            *outZ += kWhalersZ - t.arcticIsleZ;
         }
-        return have ? best : plain;
+        return true;
     }
 
     // -----------------------------------------------------------------------
@@ -811,7 +876,7 @@
             if (std::hypot(x - pos_.x, z - pos_.z) < kStandMinM) continue;
             if (!t.coverAllowsTree(x, z)) continue;
             const float h = t.heightM(x, z);
-            const float w = t.waterAt(x);
+            const float w = t.waterAt(x, z);
             if (w > -1.0e8f && h < w + 2.0f) continue;
             const float d = t.standDensity(x, z);
             if (d > best) {
@@ -1201,14 +1266,14 @@
         if (ln.woods != kWoodAll) {
             // -- ASKED AS A SET, NOT AS "IS IT BIRCH" ------------------------
             //
-            // This was `birchAt(x) == (ln.wood == 1)`, a pair of booleans over
+            // This was `birchAt(x, z) == (ln.wood == 1)`, a pair of booleans over
             // a gate the engine has always kept as a SET of three bits. It
             // answered correctly for a pine row and a birch row in a two-wood
             // world and for nothing else: an OAK row would have found agreement
             // standing in the PINE -- neither of them is birch -- and replied
             // "walk on a little", which is the answer for being in the right
             // wood, from two bands away. See the note on LifeName::woods.
-            const uint8_t here = world_.terrain.woodBit(pos_.x);
+            const uint8_t here = world_.terrain.woodBit(pos_.x, pos_.z);
             // ALREADY IN A WOOD IT LIVES IN AND STILL NOTHING. Not a place
             // problem, so do not teleport: either the models failed to load
             // (the loaders say so on stdout) or this stretch of the wood
@@ -1219,9 +1284,9 @@
             // WHICH OF ITS WOODS, ASKED ONCE. A row can name more than one and
             // the nearest is the only one worth either travelling to or
             // naming in the refusal below.
-            float tx = pos_.x;
+            float tx = pos_.x, tz = pos_.z;
             uint8_t want = kWoodPine;
-            if (!nearestWoodX(ln.woods, &tx, &want))
+            if (!nearestWoodAt(ln.woods, &tx, &tz, &want))
                 return std::string("no ") + ln.name + " anywhere -- its row lists no wood";
             if (world_.terrain.forced)
                 // -- AND IT NAMES A FLAG THAT EXISTS -----------------------
@@ -1233,14 +1298,14 @@
                 // was told to restart with one of two flags, neither of which
                 // would have helped.
                 return std::string("no ") + ln.name + " here -- this world is " +
-                       world_.terrain.woodName(pos_.x) +
+                       world_.terrain.woodName(pos_.x, pos_.z) +
                        " everywhere. restart with --all-woods for the three bands, or --" +
                        woodWord(want) + " for a world of it";
-            teleportTo(tx, pos_.z);
+            teleportTo(tx, tz);
             char buf[200];
             std::snprintf(buf, sizeof(buf), "no %s here -- the %s wood, %.0f, %.0f. "
                                             "give it a moment",
-                          ln.name, woodWord(want), tx, pos_.z);
+                          ln.name, woodWord(want), tx, tz);
             return std::string(buf);
         }
 

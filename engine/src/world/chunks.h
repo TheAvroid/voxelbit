@@ -1319,6 +1319,7 @@ class ChunkMesher {
     // instead of by launching the engine a dozen times.
   public:
     void scatter(ChunkBuild *b) {
+        if (terrain_.flatWorld) return;  // the blank world plants nothing -- see VoxelTerrain::flatWorld
         const int I0 = b->cx * CHUNK_VOX, J0 = b->cz * CHUNK_VOX;
         // THE BAND'S WATERLINE, ONCE PER CHUNK. These gates keep trees, rocks
         // and flowers out of the shallows, and the line they measure against is
@@ -1328,7 +1329,8 @@ class ChunkMesher {
         // the only columns this can answer differently from a per-cell query
         // are within one chunk of a seam that has no water on one side of it
         // anyway. kNoWaterVox makes every gate below fall through.
-        const int wl = terrain_.waterVoxAt(terrain_.wx(b->cx * CHUNK_VOX + CHUNK_VOX / 2));
+        const int wl = terrain_.waterVoxAt(terrain_.wx(b->cx * CHUNK_VOX + CHUNK_VOX / 2),
+                                                   terrain_.wx(b->cz * CHUNK_VOX + CHUNK_VOX / 2));
         // The scatter grids are coarse -- 2.4 m for trees, 0.9 for flowers --
         // so a memo hits far less often here than in the mesher. It still hits:
         // the height field's slowest octave is eighty metres across, and these
@@ -1339,7 +1341,54 @@ class ChunkMesher {
         std::vector<Placed> placed;
 
         // ---- trees ---------------------------------------------------------
-        if (!pineFoot.empty()) {
+        // THE LIDAR'S TREES, WHEN THERE ARE ANY -- see VoxelTerrain::LidarTree.
+        // Every one is a tree the laser found, so none of the lattice's
+        // inventing applies: no stand table, no spacing, no species roll and
+        // no slope limit (Alpine spruce stands on ground the invented wood
+        // refuses). What is kept is what a model needs to stand right: the
+        // water gates, the flush sink, the pinecones. The model is the pine
+        // nearest the measured height; below 4 m it is a shrub and skipped.
+        if (!pineFoot.empty() && terrain_.hasLidarTrees()) {
+            const int pineEnd = birchBase > 0 ? birchBase : int(pineFoot.size());
+            if (const std::vector<uint32_t> *list = terrain_.lidarTreesIn(b->cx, b->cz))
+                for (const uint32_t t : *list) {
+                    const VoxelTerrain::LidarTree &lt = terrain_.lidarTree(t);
+                    if (lt.h < 4.0f) continue;
+                    const int ci = int(floorf(lt.x / VOXEL_M));
+                    const int cj = int(floorf(lt.z / VOXEL_M));
+                    if (ci < I0 || ci >= I0 + CHUNK_VOX || cj < J0 || cj >= J0 + CHUNK_VOX) continue;
+                    const int h = terrain_.heightVox(ci, cj, memo);
+                    if (h <= wl + 8) continue;
+                    if (terrain_.mappedWater(lt.x, lt.z)) continue;
+                    const uint32_t cell = hashU32(t, 0x7A33u);
+                    int k = 0;
+                    float bestD = 1e30f;
+                    for (int m = 0; m < pineEnd; ++m) {
+                        const float d = fabsf(float(pineFoot[size_t(m)].sy) * VOXEL_M - lt.h) *
+                                        (1.0f + 0.05f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
+                        if (d < bestD) { bestD = d; k = m; }
+                    }
+                    const int yaw = int(hashUnit(seed + 16u, cell) * 4.0f) & 3;
+                    const Footprint &f = pineFoot[size_t(k)];
+                    int extraSink = 0;
+                    {
+                        const int bX = (yaw & 1) ? f.baseZ : f.baseX;
+                        const int bZ = (yaw & 1) ? f.baseX : f.baseZ;
+                        if (bX > 0 && bZ > 0) {
+                            const int base = decorSink(0, k, f.sy, seed, cell);
+                            int oi = 0, oj = 0;
+                            baseOffsetVox(f, yaw, &oi, &oj);
+                            const int drop = groundDrop(ci, cj, h, bX, bZ, memo, oi, oj);
+                            extraSink = maxi(0, drop - base);
+                        }
+                    }
+                    placed.push_back({lt.x, lt.z, kTrunkKeepM});
+                    b->decor.push_back({0, k, ci, cj, h, yaw, cell, 0, extraSink});
+                    hangPinecones(b, k, ci, cj, h, yaw, cell, extraSink);
+                    hangHive(b, k, ci, cj, h, yaw, cell, extraSink);
+                    hangFruit(b, k, ci, cj, h, yaw, cell, extraSink);
+                }
+        } else if (!pineFoot.empty()) {
             // Whichever wood this is, the SHAPE of the scatter is identical --
             // same jitter, same stand-density gate, same spacing rejection.
             // Only the grid pitch and how much of it fills changes.
@@ -1384,7 +1433,7 @@ class ChunkMesher {
                         // function of x with no noise and no memo behind it,
                         // so a pine band leaves here rather than paying for
                         // the height and slope lookups below.
-                        if (pass != 0 && terrain_.birchMix(x) <= 0.0f) continue;
+                        if (pass != 0 && terrain_.birchMix(x, z) <= 0.0f) continue;
 
                         const int ci = int(floorf(x / VOXEL_M));
                         const int cj = int(floorf(z / VOXEL_M));
@@ -1476,9 +1525,13 @@ class ChunkMesher {
                         // -- and the halfway point is its rule too, so the
                         // treeline thins across the rim rather than stopping on
                         // a line.
-                        if (terrain_.desertMix(x) >= 0.5f) continue;
+                        if (terrain_.desertMix(x, z) >= 0.5f) continue;
+                        // ...and the ice, for the same reason: its weights sum
+                        // to nothing too, and a forced species on the glacier
+                        // is a pine wood standing on the Antarctic Peninsula.
+                        if (terrain_.arcticMix(x, z) >= 0.5f) continue;
                         float wPine = 0.0f, wBirch = 0.0f, wOak = 0.0f;
-                        terrain_.woodMix(x, &wPine, &wBirch, &wOak);
+                        terrain_.woodMix(x, z, &wPine, &wBirch, &wOak);
                         const bool haveP = birchBase > 0;
                         const bool haveB = oakBase > birchBase;
                         const bool haveO = int(pineFoot.size()) > oakBase;
@@ -1527,6 +1580,14 @@ class ChunkMesher {
                         const float dens = terrain_.standDensity(x, z, memo.stand);
                         if (hashUnit(seed + 13u, cell) > standGate(dens) * tDensity * fill)
                             continue;
+                        // ...AND THEN THINNED, by a roll of its own -- see
+                        // VoxelTerrain::standThin. After the product above,
+                        // which saturates at true scale, so this removes the
+                        // share it says. The rock twin (collectTrees) does not
+                        // replay it: skipping a rejection there only reserves
+                        // room for a tree that is not there, never the reverse.
+                        if (terrain_.standThin < 1.0f && hashUnit(seed + 0x7417u, cell) >= terrain_.standThin)
+                            continue;
 
                         // The model comes from that species' own range.
                         const int lo = isBirch ? birchBase : isOak ? oakBase : 0;
@@ -1564,7 +1625,7 @@ class ChunkMesher {
                         // it plants is one. In the real oak band cherryMix is
                         // exactly zero and nothing changes.
                         if (isOak && cherryBase < int(pineFoot.size()) &&
-                            terrain_.cherryMix(x) > 0.0f) {
+                            terrain_.cherryMix(x, z) > 0.0f) {
                             k += cherryBase - oakBase;
                             // ...AND HALF OF THEM ARE THE PALE ONE. Its own
                             // hash, not a reuse of the species roll: that one
@@ -1979,8 +2040,22 @@ class ChunkMesher {
         const bool anyBirch = birchBase < int(pineFoot.size());
         const float tStride = anyBirch ? birchStride : treeStride;
         if (pineFoot.empty()) return;
+        // THE LIDAR'S TREES, when the scatter planted those instead -- the
+        // same list and the same 4 m floor, each trunk a 1 m box (every pine
+        // base fits inside one, so this can only over-reserve).
+        if (terrain_.hasLidarTrees()) {
+            for (int nz = -1; nz <= 1; ++nz)
+                for (int nx = -1; nx <= 1; ++nx)
+                    if (const std::vector<uint32_t> *list = terrain_.lidarTreesIn(b->cx + nx, b->cz + nz))
+                        for (const uint32_t t : *list) {
+                            const VoxelTerrain::LidarTree &lt = terrain_.lidarTree(t);
+                            if (lt.h >= 4.0f) out->push_back({lt.x, lt.z, 0.0f, 0.5f, 0.5f});
+                        }
+            return;
+        }
         // The band's waterline, as in scatter() -- see the note there.
-        const int wl = terrain_.waterVoxAt(terrain_.wx(b->cx * CHUNK_VOX + CHUNK_VOX / 2));
+        const int wl = terrain_.waterVoxAt(terrain_.wx(b->cx * CHUNK_VOX + CHUNK_VOX / 2),
+                                                   terrain_.wx(b->cz * CHUNK_VOX + CHUNK_VOX / 2));
         const int steps = int(CHUNK_M / tStride);
         const int passes = anyBirch ? 1 + int(ceilf(birchExtra)) : 1;
         for (int nz = -1; nz <= 1; ++nz)
@@ -2008,7 +2083,7 @@ class ChunkMesher {
                                 bx + (hashUnit(seed + 11u, cell) - 0.5f) * tStride * 1.8f;
                             const float z =
                                 bz + (hashUnit(seed + 12u, cell) - 0.5f) * tStride * 1.8f;
-                            if (pass != 0 && terrain_.birchMix(x) <= 0.0f) continue;
+                            if (pass != 0 && terrain_.birchMix(x, z) <= 0.0f) continue;
                             const int ci = int(floorf(x / VOXEL_M));
                             const int cj = int(floorf(z / VOXEL_M));
                             // A tree belongs to the chunk holding its own column --
@@ -2042,9 +2117,10 @@ class ChunkMesher {
                             // trunk it believes in that the scatter never
                             // planted is exactly the disagreement it exists to
                             // prevent.
-                            if (terrain_.desertMix(x) >= 0.5f) continue;
+                            if (terrain_.desertMix(x, z) >= 0.5f) continue;
+                            if (terrain_.arcticMix(x, z) >= 0.5f) continue;
                             float wPine = 0.0f, wBirch = 0.0f, wOak = 0.0f;
-                            terrain_.woodMix(x, &wPine, &wBirch, &wOak);
+                            terrain_.woodMix(x, z, &wPine, &wBirch, &wOak);
                             const bool haveP = birchBase > 0;
                             const bool haveB = oakBase > birchBase;
                             const bool haveO = int(pineFoot.size()) > oakBase;
@@ -2102,7 +2178,7 @@ class ChunkMesher {
                             // whole function exists. The long note there says
                             // why any cherry weight at all claims the tree.
                             if (isOak && cherryBase < int(pineFoot.size()) &&
-                                terrain_.cherryMix(x) > 0.0f) {
+                                terrain_.cherryMix(x, z) > 0.0f) {
                                 k += cherryBase - oakBase;
                                 // THE SAME COIN scatter's twin flips -- see the
                                 // note there. These two functions are mirrored
@@ -2221,13 +2297,20 @@ class ChunkMesher {
     // the stone placed. Measured as `--clip-test --oak` failing with 47
     // creature-frames inside a rock, in the oak and nowhere else, which is
     // this term exactly.
+    // How much of the ordinary stone density survives here: none on the ice,
+    // thinning across the seam. One function so the placer and its mirror in
+    // rockAtBase ask the identical question.
+    float arcticRockKeep(float bx, float bz) const {
+        return (terrain_.woodBit(bx, bz) & kWoodArctic) ? 0.0f : 1.0f - terrain_.arcticMix(bx, bz);
+    }
     RockAt rockAtBase(float bx, float bz, int ordinary) const {
         RockAt r;
         if (ordinary <= 0) return r;
         const uint32_t c = hashU32(uint32_t(int(bx * 16.0f)) ^ kRockSalt,
                                    uint32_t(int(bz * 16.0f)));
-        const float w = 1.0f - 0.5f * clampf(maxf(terrain_.oakMix(bx), terrain_.desertMix(bx)),
-                                             0.0f, 1.0f);
+        const float w = (1.0f - 0.5f * clampf(maxf(terrain_.oakMix(bx, bz), terrain_.desertMix(bx, bz)),
+                                              0.0f, 1.0f)) *
+                        arcticRockKeep(bx, bz);
         if (hashUnit(seed + 41u, c) >= rockDensity * w) return r;
         r.x = bx + (hashUnit(seed + 42u, c) - 0.5f) * kRockStride;
         r.z = bz + (hashUnit(seed + 43u, c) - 0.5f) * kRockStride;
@@ -2683,7 +2766,8 @@ class ChunkMesher {
         FbmMemo wobMemo;
         const int I0 = b->cx * CHUNK_VOX, J0 = b->cz * CHUNK_VOX;
         // The band's waterline, as in scatter() -- see the note there.
-        const int wl = terrain_.waterVoxAt(terrain_.wx(b->cx * CHUNK_VOX + CHUNK_VOX / 2));
+        const int wl = terrain_.waterVoxAt(terrain_.wx(b->cx * CHUNK_VOX + CHUNK_VOX / 2),
+                                                   terrain_.wx(b->cz * CHUNK_VOX + CHUNK_VOX / 2));
         const int steps = int(CHUNK_M / stride);
         // A DISTINCT SALT PER KIND, so the hash streams do not line up. Two
         // kinds sharing a salt land on exactly the same cells and every
@@ -2811,7 +2895,14 @@ class ChunkMesher {
                 // The CELL BASE rather than the jittered position: the jitter is
                 // 1.3 m and a band is 800, so the difference cannot change the
                 // answer, and asking here keeps it before the gate it feeds.
-                if (kind == 3) w *= lerpf(1.0f, birchMushroomScale, terrain_.birchMix(bx));
+                if (kind == 3) w *= lerpf(1.0f, birchMushroomScale, terrain_.birchMix(bx, bz));
+                // -- NOTHING FLOWERS AND NOTHING FRUITS ON THE ICE --------
+                // A weight AND a gate, the cactus's pair below for the same
+                // reason: the fade thins the meadow into the seam and the gate
+                // stops a flower 200 m out on the glacier on the other side.
+                if (kind == 2 || kind == 3)
+                    w *= (terrain_.woodBit(bx, bz) & kWoodArctic) ? 0.0f
+                                                              : 1.0f - terrain_.arcticMix(bx, bz);
                 // THE DESERT'S TWO EXIST ONLY IN THE SAND. Multiplying by the
                 // weight rather than testing it is what gives the rim its
                 // fade: a cactus at the treeline is rare, one a hundred metres
@@ -2838,7 +2929,7 @@ class ChunkMesher {
                 // this place is called. Inside the desert nothing changes --
                 // the taper toward the rim is the same taper it always was.
                 if (kind == 7)
-                    w *= (terrain_.woodBit(bx) & kWoodDesert) ? terrain_.desertMix(bx) : 0.0f;
+                    w *= (terrain_.woodBit(bx, bz) & kWoodDesert) ? terrain_.desertMix(bx, bz) : 0.0f;
                 // THE BUSH GROWS IN TWO BANDS NOW. The sand has it as scrub
                 // and the blossom has it as a flowering bush -- same models,
                 // different bloom (see World::loadCherryBush) -- so the weight
@@ -2865,7 +2956,7 @@ class ChunkMesher {
                 // nothing else needs unpicking, and putting them back is this
                 // one line.
                 if (kind == 8)
-                    w *= (terrain_.woodBit(bx) & kWoodDesert) ? terrain_.desertMix(bx) : 0.0f;
+                    w *= (terrain_.woodBit(bx, bz) & kWoodDesert) ? terrain_.desertMix(bx, bz) : 0.0f;
                 // -- HALF THE STONE IN THREE OF THE FIVE BANDS -------------
                 //
                 // (user 2026-09-19: "reduce the rock density in the desert by
@@ -2886,9 +2977,15 @@ class ChunkMesher {
                 // stone thins across the rim instead of halving on a line, and
                 // a column that is half oak and half pine gets three quarters.
                 if (kind == 1)
-                    w *= 1.0f - 0.5f * clampf(maxf(terrain_.oakMix(bx),
-                                                   terrain_.desertMix(bx)),
+                    w *= 1.0f - 0.5f * clampf(maxf(terrain_.oakMix(bx, bz),
+                                                   terrain_.desertMix(bx, bz)),
                                               0.0f, 1.0f);
+                // -- AND NO STONES ON THE ICE (user 2026-09-26: "remove the
+                //    rocks from the arctic") ------------------------------
+                // The same weight-and-gate pair as the flowers above, and the
+                // SAME expression rockAtBase uses, so the disc collectRocks
+                // reserves and the stone placed here cannot disagree.
+                if (kind == 1) w *= arcticRockKeep(bx, bz);
                 if (hashUnit(seed + 41u, cell) >= density * w) continue;
 
                 const float x = bx + (hashUnit(seed + 42u, cell) - 0.5f) * stride;
@@ -2999,7 +3096,7 @@ class ChunkMesher {
                     // Using it also means the stone agrees with the name --
                     // whatever /locate calls the ground you are standing on is
                     // the moss on the boulder beside you.
-                    const uint8_t wood = terrain_.woodBit(px);
+                    const uint8_t wood = terrain_.woodBit(px, pz);
                     // -- HALF THE BIG STONES IN THE SAND ------------------
                     //
                     // (user 2026-09-19: "reduce the desert big/med rocks in
@@ -3020,8 +3117,20 @@ class ChunkMesher {
                         const int span = ordinary - rockSmall0;
                         k = rockSmall0 + (int(hashUnit(seed + 0x5A18u, cell) * float(span)) % span);
                     }
-                    if (kind == 1 && (wood & kWoodDesert) && rockDesert0 > ordinary &&
-                        rockDesert0 < int(foot.size()))
+                    // ...AND THE ICE TAKES THE SAME BARE STONES. Moss is a
+                    // thing that grows, and nothing does out there -- a green
+                    // or a pink cap on a boulder beside a glacier would be the
+                    // one living colour in the band.
+                    //
+                    // `>=`, NOT `>`: in a world pinned to the sand or the ice
+                    // no pink set loads, so the bare set IS the first copy and
+                    // rockOrdinary() ends exactly where it begins. `>` skipped
+                    // the shift there and every stone on a pinned desert or a
+                    // pinned arctic wore the green moss -- found on the first
+                    // render of --arctic, and true of --desert since the bare
+                    // set landed.
+                    if (kind == 1 && (wood & (kWoodDesert | kWoodArctic)) && rockDesert0 > 0 &&
+                        rockDesert0 >= ordinary && rockDesert0 + k < int(foot.size()))
                         k += rockDesert0;
                     // Only kind 1 has a third range -- the flowers and the
                     // mushrooms do not grow out in the sand at all.
@@ -3105,7 +3214,7 @@ class ChunkMesher {
                     // is exactly what put pink moss in the sand at the
                     // cherry|desert seam, where both are exactly a half. See
                     // the shift block above, and woodBit.
-                    if (capTop < int(foot.size()) && (terrain_.woodBit(px) & kWoodCherry))
+                    if (capTop < int(foot.size()) && (terrain_.woodBit(px, pz) & kWoodCherry))
                         k += capTop;
                 }
                 const int yaw = int(hashUnit(seed + 45u, cell) * 4.0f) & 3;
@@ -3277,7 +3386,7 @@ class ChunkMesher {
                     if (!refuse && k < kRockBigEnd && hashUnit(seed + 0x6C2Du, cell) < 0.5f)
                         refuse = true;
                     if (!refuse && k < kRockBigMidEnd &&
-                        terrain_.oakMix(px) > hashUnit(seed + 0x0A4Bu, cell))
+                        terrain_.oakMix(px, pz) > hashUnit(seed + 0x0A4Bu, cell))
                         refuse = true;
 
                     if (refuse) {
@@ -3343,12 +3452,12 @@ class ChunkMesher {
                 if (kind == 1 && rockCherry0 > 0 && rockCherry0 < int(foot.size())) {
                     const bool pink =
                         k >= rockCherry0 && (rockDesert0 <= rockCherry0 || k < rockDesert0);
-                    if (pink && !(terrain_.woodBit(px) & kWoodCherry) &&
+                    if (pink && !(terrain_.woodBit(px, pz) & kWoodCherry) &&
                         rockWarn_.fetch_add(1) < 8) {
                         std::printf("  ROCK MISMATCH  k %d of %d at (%.0f, %.0f) -- "
                                     "pink stone in the %s wood\n",
                                     k, int(foot.size()), double(px), double(pz),
-                                    terrain_.woodName(px));
+                                    terrain_.woodName(px, pz));
                         std::fflush(stdout);
                     }
                 }

@@ -799,7 +799,7 @@
         if (on == pauseOpen_) return;
         pauseOpen_ = on;
         // Nothing half-pressed carries across -- see tickButtons.
-        for (int b = 0; b < kButtonSlots; ++b) btnPress_[b] = 0.0f;
+        for (int b = 0; b < kButtonSlots; ++b) btnPress_[b] = btnHover_[b] = 0.0f;
         btnHeld_ = -1;
         btnPend_ = -1;
         if (!on) {
@@ -975,7 +975,7 @@
         // line woodBit, waterAt and the tree scatter all draw -- so a rim
         // column that is half sand is still a shore to this test, and the
         // desert proper is not.
-        if (world_.terrain.desertMix(x) >= 0.5f) return false;
+        if (world_.terrain.desertMix(x, z) >= 0.5f) return false;
         const int ci = int(std::floor(x / VOXEL_M)), cj = int(std::floor(z / VOXEL_M));
         TerrainMemo memo;
         const int h = world_.terrain.heightVox(ci, cj, memo);
@@ -1144,10 +1144,26 @@
 
     void tickButtons(float dt) {
         btnClock_ += dt;
+        // V2_ROOM_HOLD=<b> holds button b at the bottom of its press and never
+        // fires it -- the only way a --room --shot-ui can photograph a press,
+        // since a headless run has no click.
+        static const char *holdEnv = std::getenv("V2_ROOM_HOLD");
+        if (holdEnv && pauseOpen_ && btnPend_ < 0) {
+            const int hb = std::atoi(holdEnv);
+            if (hb >= 0 && hb < kButtonSlots) btnHeld_ = hb;
+        }
         for (int b = 0; b < kButtonSlots; ++b) {
             const float want = (btnHeld_ == b) ? 1.0f : 0.0f;
             const float step = dt / ((btnHeld_ == b) ? kBtnDownSec : kBtnUpSec);
             btnPress_[b] += clampf(want - btnPress_[b], -step, step);
+        }
+        // HOVER, off the same crosshair ray the click uses, so the tool that
+        // lifts is the one a click would press. A tool being pressed stays
+        // lifted: the press is measured down from where it hovers.
+        const int over = pauseOpen_ ? buttonUnderCrosshair() : -1;
+        for (int b = 0; b < kButtonSlots; ++b) {
+            const float want = (over == b || btnHeld_ == b) ? 1.0f : 0.0f;
+            btnHover_[b] += clampf(want - btnHover_[b], -dt / kBtnHoverSec, dt / kBtnHoverSec);
         }
 
         // CONTACT. The order matters: the button is put at the bottom of its
@@ -1216,12 +1232,29 @@
             // about.
             setRoomLabels();
         }
-        const Vec3 at[kButtonSlots] = {panelButtonAt(0), panelButtonAt(1),
-                                       panelButtonAt(2), panelButtonAt(3)};
-        world_.publishButtons(show, btnPress_, at, panelRight_, panelUp_, panelInto_);
+        // -- HOVER UP, PRESS DOWN (user 2026-09-26: "when the player hovers
+        //    over the object, have it hover, then when the user left clicks
+        //    to select, it presses down").
+        //
+        //    Both along the panel's UP. The press used to push the ball away
+        //    from you, into a wall that no longer exists; a tool floating in
+        //    the air reads as pressed when it is pushed down. kBtnTravelM is
+        //    more than the lift, so a full press ends below where it rests.
+        //    The pick sphere stays on the REST centre -- see
+        //    buttonUnderCrosshair -- so the lift cannot move a tool out from
+        //    under the crosshair that lifted it.
+        Vec3 at[kButtonSlots];
+        for (int b = 0; b < kButtonSlots; ++b) {
+            const float h = btnHover_[b] * btnHover_[b] * (3.0f - 2.0f * btnHover_[b]);
+            const float bob = kBtnBobM * sinf(btnClock_ * 2.4f + float(b)) * h;
+            const float lift = kBtnHoverM * h + bob - World::kBtnTravelM * btnPress_[b];
+            at[b] = panelButtonAt(b) + panelUp_ * lift;
+        }
+        world_.publishButtons(show, at, panelRight_, panelUp_, panelInto_);
     }
 
-    // 0 red = quit, 1 green = back to the wood, 2 blue = the Discord server.
+    // 0 pliers = quit, 1 hammer = back to the wood, 2 pencil = the Discord
+    // server, 3 wrench = settings.
     // -----------------------------------------------------------------------
     // SWITCH THE TUBE OFF, AND LET tickQuit CLOSE THE DOOR.
     //

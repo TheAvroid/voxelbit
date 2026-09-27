@@ -153,6 +153,24 @@ enum MarchKind {
     // gate. The models were already in the shared asset tree beside every
     // other animal: game/assets/life/flamingo, ten walk frames.
     kMarchFlamingo,
+    // -- AND THE ARCTIC'S, 2026-09-26 -----------------------------------
+    //
+    // (user: "I want a place where penguins naturally live".)
+    //
+    // game/assets/life/penguin.vox was already in the shared tree and nothing
+    // loaded it. It is a little scene -- two adults and two small figures on
+    // keyframed parts -- so tools/bake_desert_life.py flattens it into twelve
+    // walk frames of ONE adult under life/penguin, the betta's route.
+    kMarchPenguin,
+    // -- ...AND ITS CHICKS (user 2026-09-26: "import ... baby penguins. make
+    //    them huddle together", then "dont make the penguins static") --------
+    //
+    // The small figure in the same penguin scene, baked by
+    // `tools/bake_desert_life.py penguin_baby`. A walking animal like the
+    // adult, on the ADULT'S OWN LATTICE -- same cell, same salt -- so its home
+    // site is the huddle's, and it is only ever born into a cell a live adult
+    // already stands in. See the chick branch in the fill.
+    kMarchPenguinChick,
     kMarchKinds
 };
 
@@ -292,6 +310,7 @@ inline const char *woodsName(uint8_t w) {
         case kWoodBroadGreen: return "birch and oak";
         case kWoodCherry: return "the blossom only";
         case kWoodDesert: return "desert only";
+        case kWoodArctic: return "arctic only";
         case uint8_t(kWoodBroad | kWoodDesert): return "birch, oak and desert";
         case uint8_t(kWoodGreen | kWoodDesert): return "the green woods and the sand";
         case kWoodPine:  return "pine only";
@@ -548,6 +567,38 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     //
     // dir            name          fr  n  cell  salt      spd  flee  fps  ffps  in    out   woods
     {"flamingo",      "flamingo",   10, 5, 16.0f, 0xF1A4u, 0.8f, 1.6f, 12.0f, 24.0f, 7.0f, 8.6f, kWoodCherry, 44},
+    // -- THE PENGUIN, AND THE ICE IS THE WHOLE OF ITS RANGE ------------------
+    //
+    // A WADDLE: 0.6 m/s about its business and 1.4 when you crowd it, which
+    // is a gentoo's walk and its hurry -- they do not outrun anything on land.
+    // Twelve frames at 12 fps is the bake's one stride a second.
+    //
+    // SIX, IN THREES -- see marchPerCell. A penguin alone reads as lost; a
+    // huddle of three on a gravel beach is what a colony looks like from the
+    // edge of it, and two huddles in the ring is a colony you can walk into.
+    // The 14 m cell spreads the huddles along a shore rather than stacking
+    // them.
+    //
+    // matchTol 44 like the other late arrivals: black, white, and an orange
+    // bill into a table with single digits free, and every one of those three
+    // already has a near neighbour in it.
+    //
+    // dir            name          fr  n  cell  salt      spd  flee  fps  ffps  in    out   woods
+    // -- ...DOUBLED, AND THEY STOP (user 2026-09-26: "double the count of the
+    //    penguins huddled together. also make them stop sometimes randomly")
+    //
+    // Forty-eight adults and thirty-two chicks: eight huddles of six and four,
+    // one per 64 m colony cell -- see kColonySpawnM.
+    // `rest` 0.3 is a stand-and-look at about one think in three, for two to
+    // four seconds -- the column the skunk had switched off, turned back on for
+    // these two with the re-roll guard its note asked for (see the forage).
+    {"penguin",       "penguin",    12, 48, 64.0f, 0x9E46u, 0.6f, 1.4f, 12.0f, 18.0f, 5.0f, 6.6f, kWoodArctic, 44,
+     false, 0, 0.30f},
+    // THE CHICK, on the adult's cell and salt -- that is what puts it in the
+    // same huddle -- a little slower and quicker-stepping, two to a huddle.
+    // dir            name          fr  n  cell  salt      spd  flee  fps  ffps  in    out   woods
+    {"penguin_baby",  "chick",      12, 32, 64.0f, 0x9E46u, 0.45f, 1.1f, 14.0f, 20.0f, 5.0f, 6.6f, kWoodArctic, 44,
+     false, 0, 0.30f},
 };
 
 // SUMMED OVER THE TABLE, not typed out. It was four terms added by hand and a
@@ -1060,10 +1111,51 @@ class Bunnies {
     // lambdas passed in, so a defaulted `const WetF &` would want to
     // default-construct a closure type, which no lambda has. Optional, so the
     // asset deck and the offline report tick exactly as they did.
+    // Which way the player looks, horizontal -- only the colony ranking asks.
+    void setFacing(float fx, float fz) {
+        const float l = std::sqrt(fx * fx + fz * fz);
+        faceX_ = l > 1e-4f ? fx / l : 0.0f;
+        faceZ_ = l > 1e-4f ? fz / l : 0.0f;
+    }
+    // -- A COLONY IS WHERE YOU CAN SEE IT ---------------------------------
+    //
+    // Hash order spreads a species over the whole 96 m disc, which is right
+    // for a rabbit and wrong for a penguin colony: two huddles is the whole
+    // population, and on the Whalers Bay opening both landed 80-90 m off and
+    // BEHIND the player, across the bay (user 2026-09-26: "I dont see any
+    // penguins in the arctic"). So the colony kinds take the NEAREST good
+    // site, counting one ahead of you as half as far -- never closer than
+    // kColonyMinM, so nobody spawns at your feet.
+    static constexpr float kColonyMinM = 14.0f;
+    // -- ...AND IT IS A PLACE, NOT A FOLLOWER -----------------------------
+    //
+    // On the 14 m lattice every cell is a colony site, so nearest-first put
+    // the huddles wherever the player stood -- they followed you round and
+    // the rest of the ice was empty (user 2026-09-26: "the penguins are still
+    // only where the players spawn is. They need to be evenly spread out
+    // across the entire arctic biome"). The colony lattice is kColonyCellM
+    // (the spec's cellM), one huddle per cell wherever the ground allows, and
+    // the colonies are kept out to kColonySpawnM rather than the rabbits' 96 m
+    // so the ice you can SEE is populated, not just the ice at your feet.
+    static constexpr float kColonySpawnM = 160.0f;
+    static constexpr float kColonyKeepM = 175.0f;
+    // WHICH WALK FRAMES HAVE BOTH FEET ON THE GROUND, one bit per frame; 0 =
+    // stop anywhere. Read off the baked life/penguin and life/penguin_baby
+    // frames: twelve ground voxels (ten for the chick) on 0, 1, 5, 6, 7 and
+    // 11, eight on the rest -- one foot is in the air on 2-4 and 8-10.
+    static uint32_t plantedFrames(int kind) {
+        return (kind == kMarchPenguin || kind == kMarchPenguinChick) ? 0x8E3u : 0u;
+    }
+    static bool isColony(int kind) { return kind == kMarchPenguin || kind == kMarchPenguinChick; }
+    float colonyOrder(float ex, float ez, float d2) const {
+        const float d = std::sqrt(d2);
+        const float ahead = d > 1e-3f ? (ex * faceX_ + ez * faceZ_) / d : 0.0f;
+        return (d / kColonySpawnM) * (ahead > 0.5f ? 0.5f : 1.0f);
+    }
     template <typename GroundF, typename WetF>
     void update(float dt, const Vec3 &player, const GroundF &ground, const WetF &wet,
                 const std::vector<Solid> &solids,
-                std::function<uint8_t(float)> wood = nullptr,
+                std::function<uint8_t(float, float)> wood = nullptr,
                 std::function<bool(float, float)> sand = nullptr) {
         if (!ready_) return;
         wet_ = wet;
@@ -1077,7 +1169,7 @@ class Bunnies {
         solids_ = &solids;
         clock_ += dt;
         // BEFORE fill, which asks it -- see kBirthMinM.
-        birth_.tick(dt, player.x, player.z);
+        birth_.tick(dt, player.x, player.z, faceX_, faceZ_);   // the cone is only asked by mayAt
         recycle(player, dt);
         // ...AND A KILL IS GIVEN BACK ON THE SAME RADIUS -- see KillHold.
         bunHold_.release(player.x, player.z, kBunnyKeepM);
@@ -1747,8 +1839,8 @@ class Bunnies {
         for (March &s : marchers_) {
             if (!s.live) continue;
             const float dx = s.sx - player.x, dz = s.sz - player.z;
-            const bool gone = s.stuck > kMarchStuckSec ||
-                              dx * dx + dz * dz > kBunnyKeepM * kBunnyKeepM;
+            const float keepM = isColony(s.kind) ? kColonyKeepM : kBunnyKeepM;
+            const bool gone = s.stuck > kMarchStuckSec || dx * dx + dz * dz > keepM * keepM;
             s.age += dt;
             if (gone && s.dying < 0.0f) s.dying = 0.0f;
             if (!gone && s.dying >= 0.0f) s.dying = -1.0f;
@@ -1777,7 +1869,22 @@ class Bunnies {
     // BY NAME AND NOT A NEW COLUMN. kMarchSpec is positional and carries two
     // notes about what inserting a field into it did to the rock loaders; one
     // species wanting one number does not justify touching twenty rows.
+    // -- HOW FAR FROM HOME BEFORE IT TURNS BACK ---------------------------
+    //
+    // kMarchLeashM for everything but the penguins, whose whole character is
+    // the huddle: 2.5 m keeps three adults and two chicks milling inside a few
+    // metres of one another instead of each wandering its own six. By name,
+    // for the reason marchPerCell gives.
+    static float marchLeash(const MarchSpec &sp) {
+        return (std::strcmp(sp.name, "penguin") == 0 || std::strcmp(sp.name, "chick") == 0)
+                   ? 3.5f   // 2.5 for five birds; ten need the room
+                   : kMarchLeashM;
+    }
     static int marchPerCell(const MarchSpec &sp) {
+        // ...AND THE PENGUIN TAKES THREE: a huddle, not a pair -- and two
+        // chicks go in with them.
+        if (std::strcmp(sp.name, "penguin") == 0) return 6;
+        if (std::strcmp(sp.name, "chick") == 0) return 4;
         return (std::strcmp(sp.name, "flamingo") == 0) ? 2 : 1;
     }
     // ...SO THE CLAIM IS A COUNT NOW. One bird no longer closes a flamingo's
@@ -1847,7 +1954,9 @@ class Bunnies {
             // reason for the skunk to stay away. The band is laid out by kind.
             const int hlo = marchBase(s.kind), hhi = hlo + sp.count;
 
-            const int r = int(kBunnySpawnM / sp.cellM) + 1;
+            const bool colony = isColony(s.kind);
+            const float spawnM = colony ? kColonySpawnM : kBunnySpawnM;
+            const int r = int(spawnM / sp.cellM) + 1;
             const int c0x = int(floorf(player.x / sp.cellM));
             const int c0z = int(floorf(player.z / sp.cellM));
             // IN HASH ORDER, for the reason the rabbits' fill gives: two of an
@@ -1860,14 +1969,47 @@ class Bunnies {
                 for (int dx = -r; dx <= r; ++dx) {
                     const int cx = c0x + dx, cz = c0z + dz;
                     if (skunkClaimed(s.kind, cx, cz)) continue;
+                    // A CHICK IS ONLY BORN BESIDE A PARENT. Same lattice as the
+                    // adults, so this cell is an adult huddle's cell or nothing.
+                    if (s.kind == kMarchPenguinChick && !skunkIn(kMarchPenguin, cx, cz)) continue;
                     float sx = 0, sz = 0;
                     siteOf(sp.cellM, sp.salt, cx, cz, &sx, &sz);
+                    // A COLONY CELL TRIES A FEW PLACES before it gives up: its
+                    // cell is 64 m, and on an island of cliffs and sea the one
+                    // hashed point is often in the water or on a slope, which
+                    // left whole stretches of the ice with no huddle at all.
+                    // The first good one, in a fixed order, so a huddle is in
+                    // the same place every time you come back.
+                    if (colony) {
+                        static const float kTry[5][2] = {{0, 0}, {14, 0}, {-14, 0}, {0, 14}, {0, -14}};
+                        bool ok = false;
+                        for (const auto &t : kTry) {
+                            const float qx = sx + t[0], qz = sz + t[1];
+                            if (wood_ && !(wood_(qx, qz) & sp.woods)) continue;
+                            const float q0 = ground(qx, qz);
+                            const float qs = maxf(maxf(fabsf(ground(qx + 1.0f, qz) - q0),
+                                                       fabsf(ground(qx - 1.0f, qz) - q0)),
+                                                  maxf(fabsf(ground(qx, qz + 1.0f) - q0),
+                                                       fabsf(ground(qx, qz - 1.0f) - q0)));
+                            if (qs > kBunnyStepM) continue;
+                            if (blocked(qx, qz, q0, marchHX_[s.kind], marchHZ_[s.kind])) continue;
+                            sx = qx;
+                            sz = qz;
+                            ok = true;
+                            break;
+                        }
+                        if (!ok) continue;
+                    }
                     const float ex = sx - player.x, ez = sz - player.z;
                     const float d2 = ex * ex + ez * ez;
-                    if (d2 > kBunnySpawnM * kBunnySpawnM) continue;
-                    const float ord = siteOrder(sp.salt, cx, cz);
+                    if (d2 > spawnM * spawnM) continue;
+                    if (colony && d2 < kColonyMinM * kColonyMinM) continue;
+                    const float ord = colony ? colonyOrder(ex, ez, d2) : siteOrder(sp.salt, cx, cz);
                     if (ord >= best) continue;
-                    if (!birth_.may(d2)) continue;
+                    // A COLONY IS NOT BORN IN FRONT OF YOU: nearest-first puts
+                    // it at the 30 m floor, in plain view, so outside a jump's
+                    // waiver it asks the cone as well (see BirthGate::mayAt).
+                    if (colony ? !birth_.mayAt(ex, ez) : !birth_.may(d2)) continue;
                     if (marchHold_.within(sx, sz, kKillQuietM, hlo, hhi)) continue;
                     // -- AND IN THE RIGHT WOOD --------------------------------
                     //
@@ -1877,7 +2019,7 @@ class Bunnies {
                     // across the seam afterwards and that is fine -- what would
                     // not be fine is a population that thins out every time one
                     // of them crosses it.
-                    if (sp.woods != kWoodAll && wood_ && !(wood_(sx) & sp.woods)) continue;
+                    if (sp.woods != kWoodAll && wood_ && !(wood_(sx, sz) & sp.woods)) continue;
                     const float g0 = ground(sx, sz);
                     const float sl = maxf(maxf(fabsf(ground(sx + 1.0f, sz) - g0),
                                                fabsf(ground(sx - 1.0f, sz) - g0)),
@@ -1931,11 +2073,25 @@ class Bunnies {
                 // The offset is under one body length (a flamingo is 1.5 m), which
                 // is what "next to each other" has to mean for a bird that size.
                 if (const March *mate = skunkIn(kind, bcx, bcz)) {
+                    // THE THIRD OF A HUDDLE GOES ROUND THE OTHER SIDE. The
+                    // angle is hashed on the cell, so a penguin cell's second
+                    // and third birds would otherwise take the SAME offset off
+                    // the same first bird and stand inside each other. Turning
+                    // it by how many are already here keeps the flamingo's
+                    // pair exactly where it always stood (one already here: no
+                    // turn) and puts the third 120 degrees on.
+                    const int already = skunkCount(kind, bcx, bcz);
+                    // A SPIRAL FOR A BIG HUDDLE: the golden angle between each
+                    // new bird and the last, and a little further out each time,
+                    // so six never stand in one another. The flamingo's second
+                    // bird has `already` 1 and gets exactly the offset it always had.
                     const float a = rnd(uint32_t(bcx * 311 + 13), uint32_t(bcz * 313 + 17)) *
-                                    6.2831853f;
+                                        6.2831853f +
+                                    float(maxi(0, already - 1)) * 2.3999632f;
                     const float rr = kFlamMateLo +
                                      rnd(uint32_t(bcx * 317 + 19), uint32_t(bcz * 331 + 23)) *
-                                         (kFlamMateHi - kFlamMateLo);
+                                         (kFlamMateHi - kFlamMateLo) +
+                                     0.35f * float(maxi(0, already - 1));
                     // OFF WHERE THE PARTNER IS, not off where it was born. v1
                     // offsets from the home (lone.hx) because that is what its
                     // census carries; a marcher walks, so at any moment after
@@ -1961,13 +2117,49 @@ class Bunnies {
                                 sp.name, bcx, bcz, bx, bz);
                 }
             }
+            // -- THE CHICK STANDS AT A PARENT'S FEET, AND SHARES ITS HOME ----
+            //
+            // Half a metre to a metre off a live adult of this cell, on a
+            // bearing hashed from the cell and how many chicks it has -- so
+            // the pair do not stand in each other -- and LEASHED TO THE
+            // ADULT'S HOME rather than to where it was put down, which is
+            // what keeps it in the huddle once everybody starts to mill.
+            float homeX = bx, homeZ = bz;
+            if (kind == kMarchPenguinChick) {
+                const int nth = skunkCount(kind, bcx, bcz);
+                // AT A DIFFERENT PARENT EACH, so four chicks are spread through
+                // the huddle rather than all at the first adult's feet.
+                const March *pa = nullptr;
+                {
+                    int seen = 0;
+                    for (const March &m : marchers_)
+                        if (m.live && m.kind == kMarchPenguin && m.cx == bcx && m.cz == bcz) {
+                            if (!pa || seen == nth) pa = &m;
+                            if (seen++ == nth) break;
+                        }
+                }
+                if (pa) {
+                    const float a = rnd(uint32_t(bcx * 419 + 7), uint32_t(bcz * 421 + 11)) *
+                                        6.2831853f +
+                                    float(nth) * 2.4f;
+                    const float rr = 0.5f + 0.5f * rnd(uint32_t(bcx * 431 + 3), uint32_t(bcz + nth));
+                    const float cxw = pa->x + cosf(a) * rr, czw = pa->z + sinf(a) * rr;
+                    const float cg = ground(cxw, czw);
+                    if (!blocked(cxw, czw, cg, marchHX_[kind], marchHZ_[kind])) {
+                        bx = cxw;
+                        bz = czw;
+                    }
+                    homeX = pa->sx;
+                    homeZ = pa->sz;
+                }
+            }
             s = March{};
             s.kind = kind;
             s.live = true;
             s.cx = bcx;
             s.cz = bcz;
-            s.sx = bx;
-            s.sz = bz;
+            s.sx = homeX;
+            s.sz = homeZ;
             s.x = bx;
             s.z = bz;
             // ANY BEARING, and it is already where it wants to be facing --
@@ -2083,8 +2275,13 @@ class Bunnies {
             // sink into rising ground and then pop out of it.
             const float lx0 = s->x - s->sx, lz0 = s->z - s->sz;
             const bool mustTurn = s->flee || ahead < kMarchStepClearM ||
-                                  lx0 * lx0 + lz0 * lz0 > kMarchLeashM * kMarchLeashM;
-            const bool forage = !mustTurn && sp.rest > 0.0f && rnd(i, 0x5A7u) < sp.rest;
+                                  lx0 * lx0 + lz0 * lz0 > marchLeash(sp) * marchLeash(sp);
+            // NOT WHILE ALREADY RESTING -- the guard the note on
+            // MarchSpec::rest asked for. Without it the think re-rolls every
+            // 1-1.6 s during a 2-4 s rest and chains them, which is how the
+            // skunk once stood still for the rest of a session.
+            const bool forage = !mustTurn && sp.rest > 0.0f && s->restT <= 0.0f &&
+                                rnd(i, 0x5A7u) < sp.rest;
             if (forage)
                 s->restT = kMarchRestMin + rnd(i, 0x5A8u) * (kMarchRestMax - kMarchRestMin);
 
@@ -2114,7 +2311,7 @@ class Bunnies {
                 // bearing look like one animal drawn twice.
                 want = (sp.hunts ? atan2f(-px, -pz) : atan2f(px, pz)) +
                        (rnd(i, 0x5A4u) - 0.5f) * 0.8f;
-            } else if (lx * lx + lz * lz > kMarchLeashM * kMarchLeashM) {
+            } else if (lx * lx + lz * lz > marchLeash(sp) * marchLeash(sp)) {
                 // HOME BEATS THE WANDER. The slot is recycled on the SITE, and
                 // v1's own note says what the leash is really for: without it
                 // the marchers drift together into a bunch.
@@ -2179,10 +2376,31 @@ class Bunnies {
         // speed without the fps would break it in the most visible direction
         // there is -- an animal pedalling on the spot.
         const float k = minf(1.0f, dt * kMarchEase);
-        const bool resting = s->restT > 0.0f;
-        s->spd += ((resting ? 0.0f : s->flee ? sp.fleeSpeed : sp.speed) - s->spd) * k;
-        s->fps += ((resting ? 0.0f : s->flee ? sp.fleeFps : sp.fps) - s->fps) * k;
-        s->frame = fmodf(s->frame + dt * s->fps, float(maxi(1, int(march_[s->kind].size()))));
+        bool resting = s->restT > 0.0f;
+        // -- ...UNLESS IT STOPS ON BOTH FEET --------------------------------
+        //
+        // Eased to a halt, the legs froze wherever the ramp ran out -- a
+        // penguin standing still on one foot (user 2026-09-26: "only have the
+        // penguin stop when both feet are touching the ground"). For a kind
+        // with plantedFrames, a rest that begins mid-stride keeps walking
+        // until the cycle reaches a frame with both feet down, then holds
+        // exactly that frame, body and legs stopped together.
+        const uint32_t planted = plantedFrames(s->kind);
+        if (resting && planted) {
+            const int fi = int(s->frame);
+            if (((planted >> fi) & 1u) == 0u) {
+                resting = false;   // finish the stride first
+            } else {
+                s->frame = float(fi);
+                s->fps = 0.0f;
+                s->spd = 0.0f;
+            }
+        }
+        if (!(resting && planted)) {
+            s->spd += ((resting ? 0.0f : s->flee ? sp.fleeSpeed : sp.speed) - s->spd) * k;
+            s->fps += ((resting ? 0.0f : s->flee ? sp.fleeFps : sp.fps) - s->fps) * k;
+            s->frame = fmodf(s->frame + dt * s->fps, float(maxi(1, int(march_[s->kind].size()))));
+        }
 
         // ADVANCE ONLY WHEN THE WAY IS CLEAR, which is what makes "never walks
         // into a rock" true rather than nearly true -- and asked of the heading
@@ -2311,6 +2529,7 @@ class Bunnies {
     // patch of wood.
     // -----------------------------------------------------------------------
     BirthGate birth_;
+    float faceX_ = 0.0f, faceZ_ = 0.0f;   // see setFacing
     // WHERE THINGS WERE KILLED, one per gait -- see KillHold in core/noise.h.
     KillHold bunHold_, marchHold_;
     // WHEN A KIND THAT FOUND NO SITE MAY LOOK AGAIN -- see fillSkunks. On the
@@ -2380,7 +2599,7 @@ class Bunnies {
                     // It costs five rabbits on a dune field now. Same shape as
                     // the marchers' gate twenty lines up, same mask, asked of
                     // the SITE rather than of the animal for the same reason.
-                    if (wood_ && !(wood_(sx) & kWoodGreen)) continue;
+                    if (wood_ && !(wood_(sx, sz) & kWoodGreen)) continue;
                     // ...NOR INSIDE ANYTHING. A site is a fact about the world
                     // and so is the boulder standing on it; the lattice does not
                     // know about the scatter, so this is where the two meet.
@@ -2752,7 +2971,7 @@ class Bunnies {
     // and for the same reason: the fill asks it per candidate site and nothing
     // else in this file cares, so threading a third template parameter through
     // every sensor to save an indirect call would spread it over the class.
-    std::function<uint8_t(float)> wood_;
+    std::function<uint8_t(float, float)> wood_;
     float clock_ = 0.0f;
     float hx_ = 0.25f, hz_ = 0.4f;   // half the body, across and along -- see loadStrip
     bool ready_ = false;

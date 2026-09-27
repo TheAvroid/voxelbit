@@ -47,7 +47,14 @@ NAMES = ['ant', 'cobra', 'desert_mouse', 'fly', 'gecko', 'scorpion', 'spider', '
 # body parts sitting at the origin, exactly the failure this file's header describes for the cobra.
 # So it is baked here and excluded from the manifest: same walk, same flattening, output in the same
 # <name>/00.vox shape the fish loader in assets/held-items.js already reads.
-EXTRA = ['betta']
+# ── AND THE PENGUIN (user 2026-09-26: the arctic biome, "a place where penguins naturally live") ── fourteen
+# body PARTS on keyframed transforms, the betta's shape exactly, so it takes the betta's route: baked, flat,
+# kept out of the desert manifest. It walks the arctic band through Bunnies, not the desert's slots.
+EXTRA = ['betta', 'penguin', 'penguin_baby', 'cod']
+# ...AND WHERE A NAME'S ART COMES FROM WHEN IT IS NOT <name>.vox. The baby is the small figure in the
+# same penguin scene, cut out by its own window below. The cod is source/wip/life/fish/cod.vox copied
+# into life/ -- eight body parts on keyframes, the betta's shape again.
+SOURCE = {'penguin_baby': 'penguin'}
 # ── PER-SPECIES FRAME WINDOW ── the gecko's scene runs to 67 frames only because its TONGUE keyframes sit at
 # _f 54-66; the body itself has 8. Baking all 67 spent 67 item-table entries on an animation that is a long
 # hold plus one flick. Capped at 7 (user 2026-08-15), which is the body loop, and 60 item slots come back.
@@ -64,6 +71,12 @@ EXTRA = ['betta']
 # only unnecessary but WRONG: 14..25 reads past the end of a 12-model file. A plain cap of 12 takes the
 # file as authored, and re-trimming the art again cannot silently resurrect the old offset.
 FRAME_CAP = {'gecko': 7, 'grass_snake': 12}
+# ── ONE ANIMAL OUT OF A SCENE ── penguin.vox is a little diorama: two adults (115 voxels, 7x10x11) and two small
+# 40-voxel figures, laid out 81 voxels wide along x. A creature slot draws ONE animal, so the frames are cut down
+# to the first adult -- x 10..40 of the composed scene, which holds it at every frame with the neighbours well
+# outside -- before the shared grid is sized. Without this the engine would walk a whole row of penguins about
+# as one body with a 8 m hitbox.
+FRAME_CROP_X = {'penguin': (10, 40), 'penguin_baby': (0, 9)}
 
 
 def read_dict(d, o):
@@ -204,9 +217,15 @@ def main():
     # loader prefetched a blind 20 per species and ate 82 wasted 404 round-trips every boot (58 frames really
     # exist across the seven). It is emitted HERE, by the tool that writes the frames, so the two cannot drift.
     manifest = {}
+    # NAMES ON THE COMMAND LINE BAKE ONLY THOSE, and leave desert_frames.json alone -- a partial run
+    # writing a partial manifest would drop every species it skipped. `python tools/bake_desert_life.py
+    # penguin` is how the arctic's one creature was baked without re-writing anybody else's frames.
+    only = set(sys.argv[1:])
     print('%-14s %7s %8s %10s %s' % ('creature', 'frames', 'voxels', 'grid', 'note'))
     for name in NAMES + EXTRA:
-        src = os.path.join(LIFE, name + '.vox')
+        if only and name not in only:
+            continue
+        src = os.path.join(LIFE, SOURCE.get(name, name) + '.vox')
         if not os.path.exists(src):
             print('%-14s MISSING' % name); continue
         sizes, models, pal, nodes = parse(src)
@@ -217,6 +236,11 @@ def main():
         for f in range(f0, f0 + nf):
             v, w = compose(sizes, models, nodes, f)
             comp.append(v); warn += w
+        if name in FRAME_CROP_X:
+            # Relative to the scene's own left edge over ALL frames, so every frame is cut on the same line.
+            left = min(p[0] for fr in comp for p in fr)
+            lo, hi = FRAME_CROP_X[name]
+            comp = [[p for p in fr if lo <= p[0] - left <= hi] for fr in comp]
         # ONE grid for every frame, sized to the union — a per-frame bbox would make the creature
         # jump around its own origin as the animation played.
         allv = [p for fr in comp for p in fr]
@@ -241,6 +265,9 @@ def main():
                                          '%dx%dx%d' % (sx, sy, sz), note))
         if name not in EXTRA:
             manifest[name] = nf                        # EXTRA species are not desert-band life, so they stay out of desert_frames.json — that file is read by the desert loader to size ITS bands
+    if only:
+        print('partial bake -- desert_frames.json left as it was')
+        return
     json.dump(manifest, open(os.path.join(LIFE, 'desert_frames.json'), 'w'))
     print('wrote desert_frames.json:', manifest)
 

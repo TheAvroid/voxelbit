@@ -49,7 +49,7 @@ REM ---------------------------------------------------------------------------
 REM Double-click this, or run it from a prompt. Any arguments are passed
 REM straight through to v1.exe:
 REM
-REM   run.bat                              walk around in the wood
+REM   run.bat                              walk the Tahoe pine forest, mapped by Rocky
 REM   run.bat --vulkan --nrc               neural shading, with the radiance cache
 REM   run.bat --seed 7 --density 0.8       a different, thicker wood
 REM   run.bat --vulkan --nrc --rr 16 --depth 16
@@ -160,10 +160,21 @@ REM the exe is launched by full path.
 
 REM Run from THIS folder, not the build folder, so screenshots (v2_shot_NNN.png)
 REM and any --out image land next to the launcher where they can be found.
+REM THE WORLD IS A TRUE PINE FOREST: --tahoe, 6 x 6 km of Emerald Bay and the
+REM Desolation Wilderness edge at Lake Tahoe -- lidar ground at 1 m, true
+REM scale, granite cliffs and a dozen lakes -- mapped by the Rocky SDK from
+REM engine\assets\maps\tahoe.map.json (see engine\tools\rockybridge). The
+REM trees, rocks and plants are grown at load, not read from the assets. It
+REM goes BEFORE the passed-through arguments, so anything typed after run.bat
+REM still wins -- "run.bat --rocky" or "--lauterbrunnen" are the Swiss valley,
+REM "run.bat --terrain-classic" the old Colorado world. Plain v1.exe with no
+REM arguments is the blank plane.
+set "WORLD=--tahoe"
+echo(%* | findstr /i /c:"--terrain-classic" /c:"--dem " /c:"--acadia" /c:"--ouachita" /c:"--colorado" /c:"--lauterbrunnen" /c:"--rocky" /c:"--tahoe" >nul && set "WORLD="
 if "%PINES%"=="" (
-  "%EXE%" %*
+  "%EXE%" %WORLD% %*
 ) else (
-  "%EXE%" --pines "%PINES%" --decor "%DECOR%" %*
+  "%EXE%" --pines "%PINES%" --decor "%DECOR%" %WORLD% %*
 )
 set "RC=%ERRORLEVEL%"
 

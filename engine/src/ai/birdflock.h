@@ -474,13 +474,17 @@ class BirdFlock {
             // culling it on the 0.5 line would read as an invisible wall in
             // open sky. It drifts out over the sand and is recycled once it is
             // properly out.
-            if (terrain_ && terrain_->desertMix(b->x) >= kSongDesertOut) b->live = false;
+            // ...AND OVER THE ICE, on the same line: a songbird over a glacier
+            // is as far from its trees as one over the dunes.
+            if (terrain_ && maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticMix(b->x, b->z)) >=
+                                kSongDesertOut)
+                b->live = false;
             // A PINK BIRD OUT OVER THE PINES IS THE SAME MISTAKE REVERSED, and
             // the same 0.85 line handles it: once it is properly out of the
             // blossom it is recycled, exactly as a blue bird drifting into one
             // is. Without this the blossom's birds would spread across the map.
             if (terrain_ && pinkStrip_ >= 0 && b->sp == pinkStrip_ &&
-                terrain_->cherryMix(b->x) <= 1.0f - kSongDesertOut)
+                terrain_->cherryMix(b->x, b->z) <= 1.0f - kSongDesertOut)
                 b->live = false;
             // ...AND NOT OVER THE BLOSSOM EITHER, on the same pair of lines
             // and for a reason v1 states twice: "pink belongs to the cherry
@@ -506,7 +510,7 @@ class BirdFlock {
             // blossom and nothing else belongs there". A cull that also
             // removes the pink one gets that exactly backwards. It still culls
             // every OTHER species, which is the half that was right.
-            if (terrain_ && terrain_->cherryMix(b->x) >= kSongDesertOut &&
+            if (terrain_ && terrain_->cherryMix(b->x, b->z) >= kSongDesertOut &&
                 !(pinkStrip_ >= 0 && b->sp == pinkStrip_))
                 b->live = false;
             // ...AND ONE THAT HAS LEFT THE WOOD ENTIRELY GOES WITH IT. The
@@ -546,7 +550,8 @@ class BirdFlock {
             // one, which is the same species the PERCHED birds already deal
             // there. Without the split the blossom got the desert's answer and
             // had no flyers of any colour.
-            if (terrain_ && terrain_->desertMix(b->x) >= kSongDesertIn) {
+            if (terrain_ && maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticMix(b->x, b->z)) >=
+                                kSongDesertIn) {
                 b->live = false;
                 return;
             }
@@ -572,7 +577,7 @@ class BirdFlock {
                 b->live = false;
                 return;
             }
-            const bool blossom = terrain_ && terrain_->cherryMix(b->x) >= kSongDesertIn;
+            const bool blossom = terrain_ && terrain_->cherryMix(b->x, b->z) >= kSongDesertIn;
             if (blossom && pinkStrip_ < 0) {
                 b->live = false;   // no pink art loaded: the old refusal stands
                 return;

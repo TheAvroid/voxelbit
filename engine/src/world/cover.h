@@ -284,6 +284,14 @@ class CoverField {
         if (!ok_ || shore_.empty()) return 0.0f;
         const double gx = double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5;
         const double gy = double(z) * shrink_ / my_ + h_ * 0.5 - 0.5;
+        // OUTSIDE THE WINDOW IT IS THE EXTERIOR'S ANSWER, NOT A ROW'S -- the
+        // same fault raw() fixed for the class. Clamped per row, a lake that
+        // touched the east edge ran on east for ever as a straight channel of
+        // water, standing on the rising edge fade as a waterfall (user
+        // 2026-09-26, at 3114 506 1417). Past the data it is deep water if
+        // the exterior is water, and far inland otherwise.
+        if (gx < -0.5 || gy < -0.5 || gx > double(w_) - 0.5 || gy > double(h_) - 0.5)
+            return (exterior_ >> 4) == Water ? 127.0f : -128.0f;
         int x0 = int(std::floor(gx)), y0 = int(std::floor(gy));
         float tx = float(gx - x0), ty = float(gy - y0);
         if (x0 < 0)       { x0 = 0;      tx = 0.0f; }
@@ -334,6 +342,67 @@ class CoverField {
     }
 
     bool isForest(float x, float z) const { return at(x, z) == Forest; }
+
+    // -- THE GRAFT'S DOOR (see VoxelTerrain::carveWorld) --------------------
+    //
+    // The same grid as the DEM beside it, so the same index names the same
+    // posting in both. Writes the RAW byte -- class in the high nibble,
+    // ground colour in the low -- and nothing reads the shore planes until
+    // rebuildWater() has been called, because they were baked from the mask
+    // this is about to change.
+    uint8_t cellRaw(int i, int j) const { return g_[size_t(j) * size_t(w_) + size_t(i)]; }
+    void setCellRaw(int i, int j, uint8_t v) { g_[size_t(j) * size_t(w_) + size_t(i)] = v; }
+    float cellWorldX(int i) const { return float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_); }
+    // -----------------------------------------------------------------------
+    // TAKE A WHOLE LAKE AWAY IF ANY OF IT WAS RESHAPED.
+    //
+    // The puzzle's coasts scale the ground toward the sea near every border
+    // (see VoxelTerrain::carveWorld), so a lake lying across that line is no
+    // longer sitting in a level bowl: half its basin has been bent. Clipping
+    // it at the line would leave a vertical face of water. So the WHOLE body
+    // goes -- flooded out as a connected component and returned to ground --
+    // and the lakes wholly inside a piece are untouched.
+    //
+    // `touched` is one byte per posting, non-zero where the ground moved.
+    // Returns how many cells were dried.
+    long dropWaterTouchingCells(const std::vector<uint8_t> &touched) {
+        const size_t n = size_t(w_) * size_t(h_);
+        if (!ok_ || touched.size() != n) return 0;
+        std::vector<uint8_t> seen(n, 0u);
+        std::vector<size_t> stack, cells;
+        long dried = 0;
+        for (size_t s = 0; s < n; ++s) {
+            if (seen[s] || (g_[s] >> 4) != Water) continue;
+            cells.clear();
+            stack.assign(1, s);
+            seen[s] = 1u;
+            bool hit = false;
+            while (!stack.empty()) {
+                const size_t k = stack.back();
+                stack.pop_back();
+                cells.push_back(k);
+                if (touched[k]) hit = true;
+                const int i = int(k % size_t(w_)), j = int(k / size_t(w_));
+                const int di[4] = {1, -1, 0, 0}, dj[4] = {0, 0, 1, -1};
+                for (int d = 0; d < 4; ++d) {
+                    const int ni = i + di[d], nj = j + dj[d];
+                    if (ni < 0 || nj < 0 || ni >= w_ || nj >= h_) continue;
+                    const size_t q = size_t(nj) * size_t(w_) + size_t(ni);
+                    if (seen[q] || (g_[q] >> 4) != Water) continue;
+                    seen[q] = 1u;
+                    stack.push_back(q);
+                }
+            }
+            if (!hit) continue;
+            for (size_t k : cells) g_[k] = uint8_t((Rock << 4) | (g_[k] & 0x0Fu));
+            dried += long(cells.size());
+        }
+        return dried;
+    }
+    // The despeckle and both shore planes, again, over the edited mask -- the
+    // same pass load() runs, so a grafted coast is cleaned and measured by
+    // exactly the rules every imaged one is.
+    void rebuildWater() { despeckleWater(); }
 
     // ------------------------------- IS THERE WATER HERE -- FOR GEOMETRY, NOT
     // FOR DRAWING, AND THE TWO ARE NOT THE SAME QUESTION.

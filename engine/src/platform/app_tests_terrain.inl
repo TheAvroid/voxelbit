@@ -605,7 +605,7 @@
                                                       int(std::floor(z / VOXEL_M))) + 1) * VOXEL_M;
                                  },
                                  [this](float x, float z) { return wetColumnAt(x, z); },
-                                 [this](float x) { return world_.terrain.woodBit(x); },
+                                 [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                                  banksNear_, perches_, isNight(), forward(),
                                  [this](float x, float z) { return waterTopAt(x, z); },
                                  [this](float x, float z) { return sandAt(x, z); });
@@ -864,7 +864,7 @@
         // the player asked for this band and there is nowhere else to go; the
         // old inner check asked "is it still sand after travelling", which is
         // the same question with the answer already decided.
-        if (world_.terrain.desertAt(pos_.x) && !world_.terrain.forced) {
+        if (world_.terrain.desertAt(pos_.x, pos_.z) && !world_.terrain.forced) {
             std::printf("  spawned in the sand -- travelling to the oak: %s\n",
                         runCommand("/locate oak").c_str());
         }
@@ -878,7 +878,7 @@
         warmLife(player_.pos, 3);
         publishLife();
         std::printf("  the %s wood, steak slot %d\n",
-                    world_.terrain.woodName(pos_.x), steakTool_);
+                    world_.terrain.woodName(pos_.x, pos_.z), steakTool_);
 
         std::printf("\n  %-10s  %-5s  %-6s  %-6s  %-5s  %s\n", "species", "hits", "pieces",
                     "sparks", "smoke", "meat");

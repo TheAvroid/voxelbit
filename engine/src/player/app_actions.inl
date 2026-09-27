@@ -162,14 +162,14 @@
             flock2_.update(dt, at, groundAt, &perches_);
             bunnies_.update(dt, at, groundAt,
                             [this](float x, float z) { return wetColumnAt(x, z); }, perches_,
-                            [this](float x) { return world_.terrain.woodBit(x); },
+                            [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                             // ...AND NOT ON THE BEACH -- see Bunnies::blocked.
                             [this](float x, float z) { return sandAt(x, z); });
             bees_.update(dt, at, hivesNear_, bloomsNear_, &perches_);
             lake_.bankSpots(uint32_t(frameTick_), 8, &banksNear_);
             critters_.update(dt, at, groundAt,
                              [this](float x, float z) { return wetColumnAt(x, z); },
-                             [this](float x) { return world_.terrain.woodBit(x); }, banksNear_,
+                             [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_,
                              perches_, isNight(), Vec3(0.0f, 0.0f, 0.0f),
                              [this](float x, float z) { return waterTopAt(x, z); });
         }
@@ -1090,6 +1090,12 @@
             case kMarchCobra:      return {"cobra", true, false};
             case kMarchScorpion:   return {"scorpion", true, false};
             case kMarchFlamingo:   return {"flamingo", true, false};
+            // ...AND THE PENGUIN, ON THE SAME ROW OF RULES -- listed here so it
+            // can die at all: the default below means "not alive", which is
+            // what made the desert's three arrow-proof on the day they landed.
+            case kMarchPenguin:    return {"penguin", true, false};
+            // A chick is a mouthful, not a meal -- the minnow's rule.
+            case kMarchPenguinChick: return {"penguin chick", false, false};
             default:               return {};
         }
     }

@@ -93,6 +93,10 @@
 #include "player/collide.h"
 #include "voxel/voxbox.h"
 #include "world/sky.h"
+// Everything that is not life is grown at load -- see World::generateModels.
+#include "world/pinegen.h"
+#include "world/plantgen.h"
+#include "world/stonegen.h"
 #include "voxel/vox.h"
 #include "world/voxelworld.h"
 #include "core/assetroot.h"
@@ -154,7 +158,10 @@ static_assert(v2::mat::GROUND_0 + v2::mat::GROUND_COUNT == v2::mat::SNOW_0,
 // which is the wrong-colour-on-a-hillside failure the note above describes.
 static_assert(v2::mat::SNOW_0 + v2::mat::SNOW_COUNT == v2::mat::CPINK_0,
               "the cherry pink follows the snow band -- see mat::CPINK_0");
-static_assert(v2::mat::CPINK_0 + v2::mat::CPINK_COUNT == v2::mat::TREE_BASE,
+// ...AND THE ARCTIC'S GLACIER ICE AFTER THE PINK -- one more link, same reason.
+static_assert(v2::mat::CPINK_0 + v2::mat::CPINK_COUNT == v2::mat::ICE_0,
+              "the arctic's ice follows the cherry pink -- see mat::ICE_0");
+static_assert(v2::mat::ICE_0 + v2::mat::ICE_COUNT == v2::mat::TREE_BASE,
               "the model palette overlaps the terrain's own ids");
 static_assert(v2::mat::SOIL_0 == v2::kSoil0, "soil ramp disagrees with the shader");
 static_assert(v2::mat::SNOW_0 == v2::kSnow0, "snow disagrees with the shader");
@@ -368,7 +375,7 @@ constexpr int kBirdSlots = 96;
 // 144: +54 for the lily pads, which reach the chunk ring now and needed the
 // count to follow the area -- see kLilyCount. lake.h static_asserts the exact
 // sum, so this number and that one move together or nothing builds.
-constexpr int kLakeSlots = 154;   // +10 for the cherry wood's betta
+constexpr int kLakeSlots = 164;   // +10 for the cherry wood's betta, +10 the arctic's cod
                                  // -- the static_assert in lake.h is the authority
 // ...and the songbirds that are IN THE AIR, which are a different population
 // from the ones in the trees and share nothing with them but their species --
@@ -428,7 +435,12 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // 44 now (gecko, cobra and scorpion at five apiece) and 40 would not hold it --
 // this is the first time the margin above was actually spent rather than
 // defended. Twelve spare, which is the same two-species headroom it had before.
-constexpr int kMarchSlots = 56;
+// ...AND TO 64 ON 2026-09-26 for the arctic: six penguins and four chicks
+// took the table to 59, three over the old line -- and to 80 the same day,
+// when the huddles doubled to twelve and eight (69) -- and to 96 when the
+// GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
+// when the colonies were spread over the whole arctic, eight huddles (129).
+constexpr int kMarchSlots = 136;
 // ...AND THE BEES, which are the first thing in this band that belongs to a
 // PLACEMENT rather than to the ground: a bee exists because a beehive does, and
 // the hives are 5% of the birches. Ten is two hives' worth at v1's five to a
@@ -14797,6 +14809,9 @@ class World {
     // any less drop and the settings label is written across the button it
     // hangs from. That leaves 28 cm of clear air, which is the whole budget.
     static constexpr float kBtnDropM = 1.05f;
+    // How far DOWN a press pushes a tool. More than App::kBtnHoverM, so a full
+    // press ends below where the tool rests rather than merely un-hovering.
+    static constexpr float kBtnTravelM = 0.12f;
 
     // -- WHAT EACH BUTTON IS CALLED, AND WHERE THE WORD HANGS ---------------
     //
@@ -14850,10 +14865,9 @@ class World {
     // -----------------------------------------------------------------------
     // WHERE THE THREE BUTTONS ARE THIS FRAME.
     //
-    // press[b] is 0 at rest and 1 fully depressed; it moves the button INTO the
-    // wall along -Z by kBtnTravelM and nothing else -- no squash, no rotation.
-    // A button is a rigid thing on a spring, and the only honest animation for
-    // one is a translation.
+    // A hovered tool rises and a pressed one is pushed DOWN by kBtnTravelM --
+    // translations only, no squash, no rotation; App::publishPanel works both
+    // out and hands the result in.
     //
     // CALLED EVERY FRAME, room or not. The band is a fixed set of slots and a
     // slot nobody writes keeps whatever was in it, so "switched off" has to be
@@ -14875,8 +14889,13 @@ class World {
     // flash, and it has to follow the panel or a button pressed from the south
     // would sink sideways.
     // -----------------------------------------------------------------------
-    void publishButtons(bool show, const float *press, const Vec3 *centre, const Vec3 &right,
-                        const Vec3 &up, const Vec3 &into) {
+    // THE CALLER HANDS IN WHERE EACH ONE IS THIS FRAME, hover and press
+    // already in it -- App::publishPanel owns both motions now (user
+    // 2026-09-26: "when the player hovers over the object, have it hover,
+    // then when the user left clicks to select, it presses down"), so this is
+    // placement and nothing else.
+    void publishButtons(bool show, const Vec3 *centre, const Vec3 &right, const Vec3 &up,
+                        const Vec3 &into) {
         if (btnModel_[0] < 0) return;
         // THE TRANSLATION IS THE MODEL'S CORNER, NOT ITS CENTRE. place() writes
         // tx/ty/tz straight into the transform and uses the half-box only to
@@ -14890,17 +14909,18 @@ class World {
         const float m[9] = {right.x, up.x, into.x,
                             right.y, up.y, into.y,
                             right.z, up.z, into.z};
-        const float hx = 0.5f * float(btnSx_) * VOXEL_M;
-        const float hy = 0.5f * float(btnSy_) * VOXEL_M;
-        const float hz = 0.5f * float(btnSz_) * VOXEL_M;
-        const float ox = m[0] * hx + m[1] * hy + m[2] * hz;
-        const float oy = m[3] * hx + m[4] * hy + m[5] * hz;
-        const float oz = m[6] * hx + m[7] * hy + m[8] * hz;
         for (int b = 0; b < kButtonSlots; ++b) {
-            const float d = press ? press[b] : 0.0f;
-            const Vec3 c = centre[b] + into * (d * kBtnTravelM);
+            // A HALF-BOX PER TOOL: a pencil is one voxel wide and a hammer
+            // five, so one shared box would hang three of them off centre.
+            const float hx = 0.5f * float(btnSx_[b]) * VOXEL_M;
+            const float hy = 0.5f * float(btnSy_[b]) * VOXEL_M;
+            const float hz = 0.5f * float(btnSz_[b]) * VOXEL_M;
+            const float ox = m[0] * hx + m[1] * hy + m[2] * hz;
+            const float oy = m[3] * hx + m[4] * hy + m[5] * hz;
+            const float oz = m[6] * hx + m[7] * hy + m[8] * hz;
+            const Vec3 c = centre[b];
             // THE ANIMAL, NOT ITS BOX -- the button's own centre, so a press is
-            // 2 cm of motion vector and the rotated half-box is not in it.
+            // its own few cm of motion vector and the rotated half-box is not in it.
             const float anchor[3] = {c.x, c.y, c.z};
             setFlyerInstance(kButtonSlot0 + b, btnModel_[b], m, c.x - ox, c.y - oy, c.z - oz,
                              nullptr, show && btnModel_[b] >= 0, nullptr, anchor);
@@ -16172,6 +16192,7 @@ class World {
 
         // Templates first: the terrain's grass and soil colours are sampled
         // from the palette the models bring with them.
+        generateModels();
         if (!loadPines()) return false;
         // The ground's colours come from the PINES; everything after this line
         // is rock and flower, and neither is a soil.
@@ -17408,6 +17429,15 @@ class World {
     Remesher remesh_;
 
     std::vector<ModelTemplate> pines_, rocks_, flowers_, mushrooms_, pinecones_;
+    // -- EVERYTHING THAT IS NOT LIFE IS GENERATED (user 2026-09-26: "everything
+    // is now procedurally generated with the exception of the life") --------
+    //
+    // "gen:..." names -> models grown at load by world/pinegen.h, stonegen.h
+    // and plantgen.h. loadModelSet serves a name found here instead of reading
+    // a file, so every set is still built by the one path the .vox assets took
+    // (the assets stay on disk, unread). Filled by generateModels() before the
+    // first set loads; cleared once the last one is built.
+    std::unordered_map<std::string, std::vector<VoxModel>> genModels_;
     // v1's desert, imported 2026-09-19 -- see ChunkMesher::cactusFoot.
     std::vector<ModelTemplate> cacti_, shrubs_;
     // The beehives. One model, and only the birch wood plants it -- see
@@ -17462,7 +17492,6 @@ class World {
     // is the button's own half-width plus a little grace, not a shape that
     // exists in the geometry at all.
     static constexpr int kBtnR = 4;                   // 0.4 m: the pick radius
-    static constexpr float kBtnTravelM = 0.12f;       // how far in a press goes
 
 
     // -- A SMALL PLATFORM, AND IT IS SMALL ON PURPOSE ---------------------
@@ -17491,11 +17520,11 @@ class World {
     // call site exactly as it was -- one pair of brackets -- so voxLoad and the
     // %s in the error beside it are both untouched.
     static const char *kButtonVox() {
-        static const std::string p = asset("game/assets/decoration/button.vox");
+        static const std::string p = asset("game/assets/stone_tools/workbench.vox");
         return p.c_str();
     }
     int btnModel_[4] = {-1, -1, -1, -1};
-    int btnSx_ = 0, btnSy_ = 0, btnSz_ = 0;
+    int btnSx_[4] = {}, btnSy_[4] = {}, btnSz_[4] = {};
     Blas stageBlas_;
     uint32_t stageTri_ = TriPool::kInvalid;
     bool stage_ = false;
@@ -19450,6 +19479,14 @@ class World {
         std::vector<VoxModel> models;
         for (const std::string &path : paths) {
             std::string err;
+            // A GENERATED MODEL IS ASKED FOR BY NAME, like a file -- see
+            // genModels_. Everything after this loop (solidify, palette fold,
+            // perches, footprints) treats it exactly as it would the .vox.
+            if (const auto g = genModels_.find(path); g != genModels_.end()) {
+                if (multiModel) models.insert(models.end(), g->second.begin(), g->second.end());
+                else if (!g->second.empty()) models.push_back(g->second.front());
+                continue;
+            }
             if (multiModel) {
                 if (!voxLoadAll(path, &models, &err)) {
                     if (!quiet) std::fprintf(stderr, "v2: %s\n", err.c_str());
@@ -19990,7 +20027,9 @@ class World {
         // asset -- would refuse to start. It is still right for every other
         // case: an empty set anywhere else IS a missing folder, and starting
         // into a bald world is a worse answer than saying so.
-        if (pines_.empty() && terrain.forced && terrain.biome == Biome::Desert) {
+        // ...AND THE ARCTIC, the other pinned world with no wood in it.
+        if (pines_.empty() && terrain.forced &&
+            (terrain.biome == Biome::Desert || terrain.biome == Biome::Arctic)) {
             mesher_.birchBase = mesher_.oakBase = mesher_.cherryBase = 0;
             mesher_.cherryLightBase = 0;
             loadedPines = 0;
@@ -20130,7 +20169,9 @@ class World {
         // AND IT ONLY LOADS WHERE IT CAN BE REACHED. terrain.desert() is false
         // in a world pinned to any other band, and there this would be 32 MB
         // of duplicated volume for ground you cannot stand on.
-        if (terrain.desert()) {
+        // ...AND THE ARCTIC WANTS THE BARE SET TOO -- see scatterSmall -- so a
+        // world pinned to the ice loads it as well.
+        if (terrain.desert() || terrain.arctic()) {
             mesher_.rockDesert0 = int(rocks_.size());
             for (const std::vector<std::string> *g : {&big, &mid, &rest})
                 loadModelSet(*g, &rocks_, false, /*quiet=*/true, /*mossSeed=*/0u, false, 0,
@@ -20139,6 +20180,11 @@ class World {
             std::printf("  desert   %d stones again, bare\n",
                         int(rocks_.size()) - mesher_.rockDesert0);
         }
+        // A DUG HOLE IN GRANITE SHOWS FRESH GRANITE: the generated stones'
+        // surfaces carry lichen, stain and biotite flecks that belong on a
+        // boulder's skin, not in the ramp the ground is dug from -- so their
+        // band is stonegen's own twelve fresh-granite colours.
+        if (genModels_.count(decorDir + "/rocks/BIG_1_BiG_0.vox")) rockCols = stoneGenBandColours();
         palette.setStoneBand(rockCols);
         std::printf("v2: stone ramp from %zu rock colours (%d usable)\n",
                     rockCols.size(), palette.stoneSampleCount());
@@ -20411,6 +20457,45 @@ class World {
     void loadPinecones() {
         loadModelSet({decorDir + "/pinecone.vox"}, &pinecones_, true, false);
         loadedPinecones = int(pinecones_.size());
+        genModels_.clear();   // the last set that reads a generated model -- see generateModels
+    }
+
+    // -- GROW EVERY MODEL THAT IS NOT LIFE --------------------------------
+    //
+    // (user 2026-09-26: "remove the 26 rocks from the world and generate new
+    //  realistic rocks that would be believable in the pine forest ...
+    //  procedurally generate the pine trees. dont remove the assets from the
+    //  files ... everything is now procedurally generated with the exception
+    //  of the life.")
+    //
+    // Each generated model is registered under the PATH of the asset it
+    // replaces, so every loader -- and every second load of the same file
+    // (the birch-stem flowers, the upscaled mushrooms, the desert's stones) --
+    // gets the generated one without a single call site knowing. Slot sizes
+    // match the assets, so the scatter's tuning (spacing, burial depth, the
+    // small-rock cut) holds. Fixed seeds: the same world grows the same things.
+    void generateModels() {
+        const auto t0 = std::chrono::steady_clock::now();
+        genModels_.clear();
+        std::vector<VoxModel> pines = generatePines(0x9A1E5EEDu);
+        for (size_t i = 0; i < pines.size() && i < 9; ++i)
+            genModels_[pineDir + "/pine_" + std::to_string(i + 1) + ".vox"] = {std::move(pines[i])};
+        genModels_[decorDir + "/pinecone.vox"] = {generatePinecone(0xC0DE5EEDu)};
+        static const char *kRockNames[26] = {
+            "BIG_1_BiG_0", "Big_2_BiG_0", "Big_3_BiG_0", "Big_4_BiG_0", "Big_5_BiG_0",
+            "Mid_1_MID_0", "Mid_2_MID_0", "Mid_3_MID_0", "Mid_4_MID_0", "Mid_4_MID_0_001", "Mid_5_MID_0",
+            "Runic_1_Runic_0", "Runic_2_Runic_0", "Runic_3_Runic_0", "Runic_4_Runic_0", "Runic_5_Runic_0",
+            "Runic_6_Runic_0", "Runic_7_Runic_0", "Small_1_SMall_0", "Small_2_SMall_0", "Small_3_SMall_0",
+            "Small_4_SMall_0", "Small_5_SMall_0", "Small_6_SMall_0", "Small_7_SMall_0", "Small_8_SMall_0"};
+        std::vector<VoxModel> stones = generateStones(0x57035EEDu);
+        for (size_t i = 0; i < stones.size() && i < 26; ++i)
+            genModels_[decorDir + "/rocks/" + kRockNames[i] + ".vox"] = {std::move(stones[i])};
+        genModels_[decorDir + "/flowers.vox"] = generateFlowers(0xF10E5EEDu);
+        genModels_[decorDir + "/mushroom.vox"] = generateMushrooms(0x5A0E5EEDu);
+        std::printf("  generated %zu pines, a pinecone, %zu stones, %zu flowers, %zu mushrooms in %.0f ms\n",
+                    pines.size(), stones.size(), genModels_[decorDir + "/flowers.vox"].size(),
+                    genModels_[decorDir + "/mushroom.vox"].size(),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     }
 
     // -----------------------------------------------------------------------
@@ -20434,47 +20519,65 @@ class World {
     // the line falls on the lattice rather than across it.
     // -----------------------------------------------------------------------
     // -----------------------------------------------------------------------
-    // A HOLLOW WHITE BOX WITH THREE COLOURED DISCS ON ONE WALL.
+    // THE FOUR TOOLS OFF THE WORKBENCH.
     //
-    // Built in code rather than authored, for the reason the stage deck is:
-    // it is a fixture of the interface and not a model anybody will re-author,
-    // so there is nothing for a .vox file to be the source of truth about.
-    // -----------------------------------------------------------------------
-    // -----------------------------------------------------------------------
-    // THE BUTTON, THREE TIMES, IN THREE COLOURS.
+    // (user 2026-09-26: "replace the current 3D ui with different objects ...
+    //  use the assets in workbench.vox". Quit is the red pliers, back the
+    //  hammer, settings the wrench, Discord the pencil.)
     //
-    // ONE FILE AND THREE MODELS. button.vox is 5 x 5 x 5 and every one of its
-    // 54 voxels is the same firebrick red, which makes recolouring it a
-    // one-entry edit of the palette it carries -- addFlyerModel reads
-    // mo.pal[e-1] and nothing else, so three copies with three palettes are
-    // three coloured buttons and no special case anywhere downstream.
+    // They were one button.vox loaded four times and TINTED -- every voxel of
+    // it one red, so a palette swap was a colour change. The tools are painted
+    // (a grey ramp on the heads, wood on the handles, yellow and pink on the
+    // pencil) so they keep the file's own palette and nothing is tinted. The
+    // WORD over each still wears kBtnRgb; it is how the four are told apart at
+    // a glance and the red one is still the one that ends the session.
+    //
+    // PIECES BY SCENE-GRAPH INDEX, and that is the fragile part. workbench.vox
+    // is six separate shapes -- 0 hammer, 1 saw, 2 wrench, 3 ruler, 4 pencil,
+    // 5 pliers -- and nothing in the format names them. Re-author the file and
+    // the order may move; the start-up line prints each tool's size so a swap
+    // shows up there rather than as a hammer labelled "discord".
+    //
+    // Each tool is ONE VOXEL THICK in file y, which toWorldWhole turns into the
+    // panel's `into` -- so they stand flat, face on to the player, 5 voxels
+    // tall like the ball they replace.
+    //
+    // EXACT COLOURS (matchTol 0). The heads are the same seven-step grey ramp
+    // as the held stone kit (107..147), and at kLifeMatch it would come back as
+    // whatever grey the wood already held -- the quantiser trap in the .vox
+    // notes. Anything the shared table refuses goes to the model's own table.
     // -----------------------------------------------------------------------
+    static constexpr int kToolPiece[4] = {5, 0, 4, 2};   // pliers, hammer, pencil, wrench
     void loadRoomButtons() {
         if (btnModel_[0] >= 0) return;
-        VoxModel mo;
+        std::vector<uint8_t> raw;
+        VoxScene sc;
         std::string err;
-        if (!voxLoad(kButtonVox(), &mo, &err)) {
-            std::fprintf(stderr, "v2: room button %s: %s -- the wall keeps its discs%s",
-                         kButtonVox(), err.c_str(), "\n");
+        if (!voxLoadScene(kButtonVox(), &raw, &sc, &err) || sc.pieces.size() < 6) {
+            std::fprintf(stderr, "v2: pause tools %s: %s -- no pause buttons%s", kButtonVox(),
+                         err.empty() ? "fewer than six pieces" : err.c_str(), "\n");
             return;
         }
-        // The colours the room has always used, and in the order the wall reads
-        // left to right: quit, back, Discord. They live beside buttonAt now --
-        // the label hanging over each button is tinted with the same three.
-        const auto &rgb = kBtnRgb;
         for (int b = 0; b < kButtonSlots; ++b) {
-            VoxModel tint = mo;
-            for (int e = 0; e < 255; ++e) {
-                if (!tint.pal[size_t(e)][3]) continue;
-                tint.pal[size_t(e)] = {rgb[b][0], rgb[b][1], rgb[b][2], 255};
+            const VoxScene::Piece &p = sc.pieces[size_t(kToolPiece[b])];
+            VoxModel mo;
+            mo.sx = p.sx;
+            mo.sy = p.sy;
+            mo.sz = p.sz;
+            mo.pal = sc.pal;
+            mo.m.assign(size_t(p.sx) * size_t(p.sy) * size_t(p.sz), 0);
+            for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
+                const int x = p.voxels[q], y = p.voxels[q + 1], z = p.voxels[q + 2];
+                if (x >= p.sx || y >= p.sy || z >= p.sz) continue;
+                mo.m[size_t(x) + size_t(y) * size_t(p.sx) + size_t(z) * size_t(p.sx) * size_t(p.sy)] =
+                    p.voxels[q + 3];
             }
-            int sx = 0, sy = 0, sz = 0;
-            btnModel_[b] = addFlyerModel(tint, "room button", &sx, &sy, &sz);
-            if (b == 0) { btnSx_ = sx; btnSy_ = sy; btnSz_ = sz; }
+            btnModel_[b] = addFlyerModel(mo, std::string("pause ") + buttonLabel(b), &btnSx_[b],
+                                         &btnSy_[b], &btnSz_[b], false, /*matchTol=*/0);
         }
-        if (btnModel_[0] >= 0)
-            std::printf("  room     button.vox %d x %d x %d, %d of them\n", btnSx_,
-                        btnSy_, btnSz_, kButtonSlots);
+        std::printf("  room     workbench.vox tools %dx%dx%d %dx%dx%d %dx%dx%d %dx%dx%d\n",
+                    btnSx_[0], btnSy_[0], btnSz_[0], btnSx_[1], btnSy_[1], btnSz_[1],
+                    btnSx_[2], btnSy_[2], btnSz_[2], btnSx_[3], btnSy_[3], btnSz_[3]);
     }
 
     void buildStage() {

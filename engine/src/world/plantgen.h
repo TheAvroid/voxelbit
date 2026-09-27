@@ -1,0 +1,1053 @@
+// ---------------------------------------------------------------------------
+// plantgen.h -- the SMALL PLANTS, grown from a seed instead of loaded.
+//
+// (user 2026-09-26: "everything is now procedurally generated with the
+//  exception of the life".)
+//
+// WHAT THIS REPLACES, slot for slot, and why the sizes are what they are:
+//
+//     flowers.vox     6 models   3x3x3, 3x3x3, 3x3x3, 3x3x8, 3x3x3, 5x5x5
+//     mushroom.vox    3 models   8x8x7, 12x12x11, 23x24x21
+//     lillypad_*.vox  3 models   5x4x1, 7x6x1, 9x9x3
+//
+// Every box is the box of the model it replaces. The scatter's footprints, the
+// mushroom size draw, the lily pad's half-box and its bank disc are all
+// measured off these extents, so a generator that drifted a voxel would move
+// things the life code has been tuned against. The .vox files stay on disk,
+// unused.
+//
+// The wood is a Sierra Nevada pine forest (Tahoe / Desolation Wilderness), so
+// the species are that country's:
+//
+//     flower 0  3x3x3  shooting star   magenta, nodding, dark beak
+//     flower 1  3x3x3  pussypaws       pink-and-white heads on a flat rosette
+//     flower 2  3x3x3  penstemon       blue-violet tubes, all on one side
+//     flower 3  3x3x8  lupine          a blue-purple raceme over palmate leaves
+//     flower 4  3x3x3  mule's ears     yellow rays round an orange disc
+//     flower 5  5x5x5  paintbrush      a clump of stems tipped with scarlet
+//     mushroom 0  8x8x7     a clump of small brown caps from one base
+//     mushroom 1  12x12x11  spring king bolete, brown bun over a club stem
+//     mushroom 2  23x24x21  fly agaric, red with white warts, ring and volva
+//     lily 0/1/2  Nuphar pads, round with a notch; the large one carries the
+//                 yellow cup
+//
+// Slot colours follow the originals (pink, white, blue, purple spike, yellow,
+// red) so a patch of "flower 2" is still the blue patch.
+//
+// -- THE CONTRACT WITH World::loadModelSet, AND IT IS A COLOUR CONTRACT ------
+//
+// The loader does not know which voxel is a stem. It asks the COLOUR, per
+// palette entry:
+//
+//     green     = g > r && g > b                    -> stemId (the grass ramp)
+//     chromatic = (max - min) > max / 3   (integer)  -> bloomBase (cherry pink)
+//     otherwise                                      -> kept as authored
+//
+// The pine and birch sets pass stemId = GRASS_0 / BGRASS_0, so every
+// green-dominant voxel of a flower -- stem AND leaf -- is repainted from the
+// wood's grass ramp. The cherry copy also passes bloomBase = CPINK_0, so every
+// chromatic non-green voxel -- petal, disc, cap -- is ranked by luminance onto
+// the six pinks, and every GREY (white petals, a mushroom's stem and gills,
+// the fly agaric's warts) is left exactly as authored. That is the user's
+// "keep the white base of the mushroom the same", and it is why a cap colour
+// here MUST be chromatic and a stem or gill colour MUST NOT be.
+//
+// Mushrooms pass no stemId, but `conifer` is true for them, so a green-dominant
+// colour would get the pine-needle lift (x1.7, translucent). None is used.
+//
+// So the palette is laid out in three BANDS and plantGenSelfCheck enforces
+// them, which makes the classification a checked property instead of a hope:
+//
+//     entries  1..15  GREEN   green-dominant: stems, leaves, pads
+//     entries 16..31  BLOOM   chromatic, not green: petals, discs, caps
+//     entries 32..47  PALE    neither: white petals, stems, gills, warts
+//
+// OTHER FACTS THE MODELS OBEY, each one a thing the engine relies on:
+//
+//   * TIGHT BOUNDS. toWorld() trims every decor model to its occupied box, so
+//     the box above is only the box the engine sees if something actually
+//     touches every face of it. Checked.
+//   * NOTHING FLOATS. Every voxel is 26-connected to a voxel on z = 0.
+//     Checked.
+//   * THE BASE IS CENTRED. The scatter stands a model at (x - sx/2, z - sz/2),
+//     so the stem sits on the centre column (or the central 2x2 on an even
+//     box). Checked.
+//   * SOLID. The mushrooms are generated solid; loadMushrooms' solidify pass
+//     then has nothing to fill, which is what it would have converged to.
+//   * LILY PADS ARE ONE VOXEL THICK. lake.h loads them through toWorldWhole
+//     (no trim) and draws them from the underside at the water line; the
+//     large pad is 3 tall only because its flower stands on it.
+//   * DETERMINISTIC. The same seed gives the same bytes. Each model is built
+//     from its own sub-seed and, if a draw misses a face of its box (the
+//     self-check fails), redrawn from the next sub-seed; a fixed "full" draw
+//     is the last resort. Nothing reads a clock or a global.
+//
+// Z-UP, 10 cm voxels, indexed x + y*sx + z*sx*sy -- VoxModel's own layout, so
+// the output goes into loadModelSet / addFlyerModel exactly where a parsed
+// file did.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include "voxel/vox.h"
+
+namespace v2 {
+
+// Declared up front: the generators redraw until it passes.
+inline bool plantGenSelfCheck(const VoxModel &m, std::string *why);
+
+namespace plantgen {
+
+// -- THE THREE PALETTE BANDS (see the note at the top) -----------------------
+inline constexpr int kGreenLo = 1, kGreenHi = 15;
+inline constexpr int kBloomLo = 16, kBloomHi = 31;
+inline constexpr int kPaleLo = 32, kPaleHi = 47;
+
+enum class PlRole : uint8_t { Green, Bloom, Pale, None };
+
+struct PlRgb {
+    int r = 0, g = 0, b = 0;
+};
+
+// loadModelSet's two tests, verbatim, so this file and the loader cannot
+// disagree about what a colour is.
+inline bool plIsGreen(int r, int g, int b) { return g > r && g > b; }
+inline bool plIsChromatic(int r, int g, int b) {
+    const int mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b));
+    return mx > 0 && (mx - mn) > mx / 3;
+}
+inline bool plFitsRole(const PlRgb &c, PlRole role) {
+    const bool gr = plIsGreen(c.r, c.g, c.b), ch = plIsChromatic(c.r, c.g, c.b);
+    switch (role) {
+    case PlRole::Green: return gr;
+    case PlRole::Bloom: return ch && !gr;
+    case PlRole::Pale: return !ch && !gr;
+    default: return false;
+    }
+}
+inline PlRole plRoleOfIndex(int e) {
+    if (e >= kGreenLo && e <= kGreenHi) return PlRole::Green;
+    if (e >= kBloomLo && e <= kBloomHi) return PlRole::Bloom;
+    if (e >= kPaleLo && e <= kPaleHi) return PlRole::Pale;
+    return PlRole::None;
+}
+
+// -- A SMALL, PRIVATE RNG ------------------------------------------------------
+// splitmix64. Named Pl* because v2 already has an Rng.
+struct PlRng {
+    uint64_t s;
+    explicit PlRng(uint64_t seed) : s(seed ^ 0x6A09E667F3BCC909ull) {}
+    uint64_t next() {
+        uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    }
+    float unit() { return float(next() >> 40) * (1.0f / 16777216.0f); }  // [0, 1)
+    float range(float a, float b) { return a + (b - a) * unit(); }
+    int irange(int a, int b) { return a + int(next() % uint64_t(b - a + 1)); }  // inclusive
+    bool chance(float p) { return unit() < p; }
+    template <class T>
+    void shuffle(T *v, int n) {
+        for (int i = n - 1; i > 0; --i) std::swap(v[i], v[irange(0, i)]);
+    }
+};
+
+inline uint64_t plMix(uint32_t seed, uint32_t salt, uint32_t attempt) {
+    uint64_t h = (uint64_t(seed) << 32) ^ (uint64_t(salt) * 0x9E3779B1ull) ^
+                 (uint64_t(attempt) * 0xC2B2AE3D27D4EB4Full);
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDull;
+    h ^= h >> 33;
+    return h;
+}
+
+// A per-voxel hash for texture (net, warts, speckle) that does not consume
+// the stream -- so adding a speckle never reshapes the plant.
+inline uint32_t plHash(int x, int y, int z, uint32_t s) {
+    uint32_t h = s * 0x9E3779B9u ^ uint32_t(x) * 0x85EBCA6Bu ^ uint32_t(y) * 0xC2B2AE35u ^
+                 uint32_t(z) * 0x27D4EB2Fu;
+    h ^= h >> 15;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12;
+    h *= 0x297A2D39u;
+    h ^= h >> 15;
+    return h;
+}
+inline float plHashUnit(int x, int y, int z, uint32_t s) {
+    return float(plHash(x, y, z, s) >> 8) * (1.0f / 16777216.0f);
+}
+
+inline constexpr int kCard[4][2] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
+inline constexpr int kDiag[4][2] = {{1, 1}, {-1, 1}, {-1, -1}, {1, -1}};
+inline constexpr float kPi = 3.14159265358979f;
+
+// -- THE CANVAS ----------------------------------------------------------------
+class PlCanvas {
+  public:
+    VoxModel mo;
+
+    PlCanvas(int sx, int sy, int sz) {
+        mo.sx = sx;
+        mo.sy = sy;
+        mo.sz = sz;
+        mo.m.assign(size_t(sx) * size_t(sy) * size_t(sz), 0);
+        mo.pal = {};
+    }
+    bool in(int x, int y, int z) const {
+        return x >= 0 && y >= 0 && z >= 0 && x < mo.sx && y < mo.sy && z < mo.sz;
+    }
+    void set(int x, int y, int z, uint8_t e) {
+        if (in(x, y, z)) mo.m[size_t(x) + size_t(y) * mo.sx + size_t(z) * mo.sx * mo.sy] = e;
+    }
+    uint8_t get(int x, int y, int z) const { return mo.at(x, y, z); }
+
+    // Mint the next entry of a band. A jittered colour that would cross into
+    // another band falls back to the base, which is chosen well inside its own
+    // -- so the jitter can vary a plant but never reclassify it.
+    uint8_t add(PlRole role, PlRgb base, PlRng *jit = nullptr, int amt = 0) {
+        PlRgb c = base;
+        if (jit && amt > 0) {
+            const int lum = jit->irange(-amt, amt);
+            c.r = std::clamp(c.r + lum + jit->irange(-amt / 2, amt / 2), 0, 255);
+            c.g = std::clamp(c.g + lum + jit->irange(-amt / 2, amt / 2), 0, 255);
+            c.b = std::clamp(c.b + lum + jit->irange(-amt / 2, amt / 2), 0, 255);
+            if (!plFitsRole(c, role)) c = base;
+        }
+        const int band = role == PlRole::Green ? 0 : role == PlRole::Bloom ? 1 : 2;
+        const int hi = band == 0 ? kGreenHi : band == 1 ? kBloomHi : kPaleHi;
+        int e = next_[band];
+        if (e > hi) return uint8_t(hi);  // band full: reuse its last entry
+        next_[band] = e + 1;
+        mo.pal[size_t(e - 1)] = {uint8_t(c.r), uint8_t(c.g), uint8_t(c.b), 255};
+        return uint8_t(e);
+    }
+
+  private:
+    int next_[3] = {kGreenLo, kBloomLo, kPaleLo};
+};
+
+// Redraw from the next sub-seed until the model passes, then fall back to the
+// fixed "full" draw (every optional part on), which the probe checks passes.
+template <class Build>
+inline VoxModel plBuildChecked(uint32_t seed, uint32_t salt, Build build) {
+    for (uint32_t attempt = 0; attempt < 48; ++attempt) {
+        PlRng r(plMix(seed, salt, attempt));
+        VoxModel m = build(r, false);
+        if (plantGenSelfCheck(m, nullptr)) return m;
+    }
+    PlRng r(plMix(seed, salt, 0xFFFFu));
+    return build(r, true);
+}
+
+// =============================================================================
+// FLOWERS. The stem is on the centre column, z = 0 up. Greens are the GREEN
+// band (repainted by the wood's grass ramp in the engine); petals the BLOOM
+// band; a white petal the PALE band.
+// =============================================================================
+
+// TWO COLOURS SHARED ACROSS SPECIES, unjittered, so the set asks the shared
+// palette for one entry each rather than one per flower: the white (the
+// pussypaws' heads, the lupine's banner) and the dark violet bud (lupine,
+// penstemon). Measured on the probe's seed: 18 non-green colours for the set
+// without this, 14 with it -- the same as flowers.vox asked for.
+inline constexpr PlRgb kWhitePetal = {244, 238, 246};
+inline constexpr PlRgb kVioletBud = {80, 62, 164};
+
+// 0 -- SHOOTING STAR (Dodecatheon). Two or three nodding heads on a short
+// scape: magenta petals swept UP at the top, the dark beak pointing DOWN
+// beneath each, a flat rosette on the ground.
+inline VoxModel plShootingStar(PlRng &r, bool full) {
+    PlCanvas c(3, 3, 3);
+    const uint8_t g1 = c.add(PlRole::Green, {72, 118, 52}, &r, 8);
+    const uint8_t g2 = c.add(PlRole::Green, {56, 98, 44}, &r, 8);
+    const uint8_t m1 = c.add(PlRole::Bloom, {206, 58, 142}, &r, 10);
+    const uint8_t m2 = c.add(PlRole::Bloom, {232, 118, 186}, &r, 10);
+    const uint8_t bk = c.add(PlRole::Bloom, {92, 34, 80}, &r, 6);
+    c.set(1, 1, 0, g2);
+    c.set(1, 1, 1, g1);
+    int ord[4] = {0, 1, 2, 3};
+    r.shuffle(ord, 4);
+    const int nLeaf = full ? 4 : r.irange(2, 3);
+    for (int i = 0; i < nLeaf; ++i)
+        c.set(1 + kCard[ord[i]][0], 1 + kCard[ord[i]][1], 0, r.chance(0.5f) ? g1 : g2);
+    const int p = r.irange(0, 1);
+    for (int k : {p, p + 2}) {
+        const int x = 1 + kDiag[k][0], y = 1 + kDiag[k][1];
+        c.set(x, y, 2, r.chance(0.5f) ? m1 : m2);
+        c.set(x, y, 1, bk);
+    }
+    if (full || r.chance(0.5f)) {
+        const int q = r.irange(0, 3);
+        c.set(1 + kCard[q][0], 1 + kCard[q][1], 2, m2);
+        c.set(1 + kCard[q][0], 1 + kCard[q][1], 1, bk);
+    }
+    c.set(1, 1, 2, (full || r.chance(0.5f)) ? g1 : m1);
+    return c.mo;
+}
+
+// 1 -- PUSSYPAWS (Calyptridium). A flat rosette of spoon leaves with fuzzy
+// pink-and-white heads lying out over it -- the plant that carpets the
+// Desolation granite sand.
+inline VoxModel plPussypaws(PlRng &r, bool full) {
+    PlCanvas c(3, 3, 3);
+    const uint8_t g1 = c.add(PlRole::Green, {70, 112, 50}, &r, 8);
+    const uint8_t g2 = c.add(PlRole::Green, {92, 128, 60}, &r, 8);
+    const uint8_t p1 = c.add(PlRole::Bloom, {224, 118, 168}, &r, 8);
+    const uint8_t p2 = c.add(PlRole::Bloom, {242, 150, 198}, &r, 6);
+    const uint8_t wt = c.add(PlRole::Pale, kWhitePetal);
+    auto head = [&]() -> uint8_t {
+        const float u = r.unit();
+        return u < 0.4f ? p1 : u < 0.75f ? p2 : wt;
+    };
+    c.set(1, 1, 0, g1);
+    for (int k = 0; k < 4; ++k) c.set(1 + kCard[k][0], 1 + kCard[k][1], 0, r.chance(0.5f) ? g1 : g2);
+    for (int k = 0; k < 4; ++k)
+        if (full || r.chance(0.35f)) c.set(1 + kDiag[k][0], 1 + kDiag[k][1], 0, g2);
+    c.set(1, 1, 1, g1);
+    int ring[8][2];
+    for (int k = 0; k < 4; ++k) {
+        ring[k][0] = kDiag[k][0];
+        ring[k][1] = kDiag[k][1];
+        ring[k + 4][0] = kCard[k][0];
+        ring[k + 4][1] = kCard[k][1];
+    }
+    int ord[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    r.shuffle(ord, 8);
+    const int n1 = full ? 4 : r.irange(2, 3);
+    for (int i = 0; i < n1; ++i) c.set(1 + ring[ord[i]][0], 1 + ring[ord[i]][1], 1, head());
+    bool top = false;
+    if (full || r.chance(0.6f)) {
+        c.set(1, 1, 2, head());
+        top = true;
+    }
+    const int n2 = full ? 2 : r.irange(0, 2);
+    for (int i = 0; i < n2; ++i) {
+        c.set(1 + ring[ord[i]][0], 1 + ring[ord[i]][1], 2, head());
+        top = true;
+    }
+    if (!top) c.set(1, 1, 2, head());
+    return c.mo;
+}
+
+// 2 -- PENSTEMON (showy penstemon, P. speciosus). Blue-violet tubes held all
+// on ONE side of the stem, which is the whole silhouette of the genus.
+inline VoxModel plPenstemon(PlRng &r, bool full) {
+    PlCanvas c(3, 3, 3);
+    const uint8_t g1 = c.add(PlRole::Green, {66, 112, 50}, &r, 8);
+    const uint8_t g2 = c.add(PlRole::Green, {52, 92, 42}, &r, 8);
+    const uint8_t b1 = c.add(PlRole::Bloom, {108, 90, 206}, &r, 10);
+    const uint8_t b2 = c.add(PlRole::Bloom, {142, 124, 230}, &r, 8);
+    const uint8_t b3 = c.add(PlRole::Bloom, kVioletBud);
+    const int d = r.irange(0, 3);
+    const int dx = kCard[d][0], dy = kCard[d][1];
+    const int px = -dy, py = dx;  // the perpendicular
+    c.set(1, 1, 0, g2);
+    c.set(1 - dx, 1 - dy, 0, g1);  // a leaf opposite the flowers
+    if (full || r.chance(0.6f)) c.set(1 + px, 1 + py, 0, g1);
+    if (full || r.chance(0.6f)) c.set(1 - px, 1 - py, 0, g1);
+    c.set(1, 1, 1, g1);
+    c.set(1 + dx, 1 + dy, 1, b1);
+    if (full || r.chance(0.6f)) {
+        const int s = r.chance(0.5f) ? 1 : -1;
+        c.set(1 + dx + s * px, 1 + dy + s * py, 1, b2);
+    }
+    c.set(1, 1, 2, r.chance(0.5f) ? b3 : g1);  // a bud or the stem tip
+    c.set(1 + dx, 1 + dy, 2, r.chance(0.5f) ? b1 : b2);
+    for (int s : {1, -1})
+        if (full || r.chance(0.7f)) c.set(1 + dx + s * px, 1 + dy + s * py, 2, r.chance(0.5f) ? b1 : b3);
+    if (!full && r.chance(0.3f)) {
+        const int s = r.chance(0.5f) ? 1 : -1;
+        c.set(1 + s * px, 1 + s * py, 2, b2);
+    }
+    return c.mo;
+}
+
+// 3 -- LUPINE (Lupinus). Palmate leaves low, then a tapering raceme of
+// blue-purple whorls: open flowers below, some with the white banner spot,
+// dark tight buds at the tip.
+inline VoxModel plLupine(PlRng &r, bool full) {
+    PlCanvas c(3, 3, 8);
+    const uint8_t g1 = c.add(PlRole::Green, {70, 120, 52}, &r, 8);
+    const uint8_t g2 = c.add(PlRole::Green, {54, 96, 42}, &r, 8);
+    const uint8_t l1 = c.add(PlRole::Bloom, {118, 96, 212}, &r, 10);
+    const uint8_t l2 = c.add(PlRole::Bloom, {152, 132, 232}, &r, 8);
+    const uint8_t l3 = c.add(PlRole::Bloom, kVioletBud);
+    const uint8_t wt = c.add(PlRole::Pale, kWhitePetal);
+    c.set(1, 1, 0, g2);
+    c.set(1, 1, 1, g2);
+    for (int k = 0; k < 4; ++k) c.set(1 + kCard[k][0], 1 + kCard[k][1], 1, g1);
+    for (int k = 0; k < 4; ++k)
+        if (full || r.chance(0.5f)) c.set(1 + kDiag[k][0], 1 + kDiag[k][1], 1, r.chance(0.5f) ? g1 : g2);
+    const int rs = full ? 2 : (r.chance(0.5f) ? 2 : 3);  // where the raceme starts
+    if (rs == 3) {
+        c.set(1, 1, 2, g1);
+        const int n = r.irange(0, 2);
+        for (int i = 0; i < n; ++i) {
+            const int k = r.irange(0, 3);
+            c.set(1 + kCard[k][0], 1 + kCard[k][1], 2, g2);
+        }
+    }
+    const int phase = r.irange(0, 1);
+    for (int z = rs; z <= 6; ++z) {
+        const float t = float(z - rs) / float(7 - rs);  // 0 at the bottom whorl
+        c.set(1, 1, z, t < 0.5f ? l1 : l3);
+        const bool fullWhorl = ((z - rs + phase) % 2) == 0;
+        for (int k = 0; k < 4; ++k) {
+            const float p = fullWhorl ? 1.0f - 0.45f * t : 0.35f - 0.2f * t;
+            if (!(r.chance(p) || (full && fullWhorl))) continue;
+            uint8_t e;
+            if (t < 0.45f)
+                e = r.chance(0.16f) ? wt : (r.chance(0.5f) ? l1 : l2);
+            else
+                e = r.chance(0.6f) ? l3 : l1;
+            c.set(1 + kCard[k][0], 1 + kCard[k][1], z, e);
+        }
+        if (z == rs)
+            for (int k = 0; k < 4; ++k)
+                if (r.chance(0.25f)) c.set(1 + kDiag[k][0], 1 + kDiag[k][1], z, l1);
+    }
+    c.set(1, 1, 7, r.chance(0.6f) ? l3 : l2);
+    return c.mo;
+}
+
+// 4 -- MULE'S EARS (Wyethia mollis). Big woolly grey-green leaves standing up
+// from the ground, and one sunflower head: yellow rays round an orange disc.
+inline VoxModel plMulesEars(PlRng &r, bool full) {
+    PlCanvas c(3, 3, 3);
+    const uint8_t g1 = c.add(PlRole::Green, {106, 134, 84}, &r, 8);  // woolly, grey
+    const uint8_t g2 = c.add(PlRole::Green, {80, 114, 62}, &r, 8);
+    const uint8_t y1 = c.add(PlRole::Bloom, {250, 208, 42}, &r, 6);
+    const uint8_t y2 = c.add(PlRole::Bloom, {236, 180, 28}, &r, 6);
+    const uint8_t ds = c.add(PlRole::Bloom, {196, 124, 34}, &r, 8);
+    c.set(1, 1, 0, g2);
+    c.set(1, 1, 1, g2);
+    int ord[4] = {0, 1, 2, 3};
+    r.shuffle(ord, 4);
+    const int nLeaf = full ? 4 : r.irange(2, 3);
+    for (int i = 0; i < nLeaf; ++i) {
+        const int x = 1 + kCard[ord[i]][0], y = 1 + kCard[ord[i]][1];
+        c.set(x, y, 0, g1);
+        if (full || r.chance(0.55f)) c.set(x, y, 1, r.chance(0.5f) ? g1 : g2);  // leaf standing up
+    }
+    c.set(1, 1, 2, ds);
+    for (int k = 0; k < 4; ++k) c.set(1 + kCard[k][0], 1 + kCard[k][1], 2, r.chance(0.65f) ? y1 : y2);
+    for (int k = 0; k < 4; ++k)
+        if (!full && r.chance(0.28f)) c.set(1 + kDiag[k][0], 1 + kDiag[k][1], 2, y2);
+    return c.mo;
+}
+
+// 5 -- INDIAN PAINTBRUSH (Castilleja). A clump: four or five stems spraying
+// out of one base, each tipped with scarlet bracts, orange at the very tip.
+inline VoxModel plPaintbrush(PlRng &r, bool full) {
+    PlCanvas c(5, 5, 5);
+    const uint8_t g1 = c.add(PlRole::Green, {78, 120, 56}, &r, 8);
+    const uint8_t g2 = c.add(PlRole::Green, {60, 100, 46}, &r, 8);
+    const uint8_t r1 = c.add(PlRole::Bloom, {218, 44, 34}, &r, 10);
+    const uint8_t r2 = c.add(PlRole::Bloom, {240, 96, 48}, &r, 8);
+    const uint8_t r3 = c.add(PlRole::Bloom, {176, 30, 38}, &r, 8);
+    c.set(2, 2, 0, g2);
+
+    struct Stem {
+        int tx, ty, tz;
+    };
+    std::vector<Stem> stems;
+    for (int side = 0; side < 4; ++side) {
+        Stem s;
+        const int along = r.irange(1, 3);
+        s.tx = side == 0 ? 4 : side == 2 ? 0 : along;
+        s.ty = side == 1 ? 4 : side == 3 ? 0 : along;
+        s.tz = r.irange(3, 4);
+        stems.push_back(s);
+    }
+    if (full || r.chance(0.6f)) stems.push_back({2 + r.irange(-1, 1), 2 + r.irange(-1, 1), r.irange(3, 4)});
+    bool tall = false;
+    for (const Stem &s : stems) tall = tall || s.tz == 4;
+    if (!tall) stems[size_t(r.irange(0, int(stems.size()) - 1))].tz = 4;
+
+    for (const Stem &s : stems) {
+        // Above 1 the stem rises first and flares late: a spray, not a star.
+        const float pw = r.range(1.0f, 1.8f);
+        int px = 2, py = 2;
+        for (int z = 1; z <= s.tz; ++z) {
+            const float f = std::pow(float(z) / float(s.tz), pw);
+            int nx = int(std::lround(2.0f + float(s.tx - 2) * f));
+            int ny = int(std::lround(2.0f + float(s.ty - 2) * f));
+            nx = std::clamp(nx, px - 1, px + 1);  // 26-connected, a step at a time
+            ny = std::clamp(ny, py - 1, py + 1);
+            px = nx;
+            py = ny;
+            uint8_t e;
+            if (z == s.tz)
+                e = r.chance(0.6f) ? r2 : r1;
+            else if (z == s.tz - 1)
+                e = r1;
+            else if (z == s.tz - 2 && s.tz >= 4 && r.chance(0.6f))
+                e = r3;
+            else
+                e = r.chance(0.5f) ? g1 : g2;
+            c.set(px, py, z, e);
+            // A narrow leaf off the lower stem now and then.
+            if (z <= 2 && e != r1 && e != r2 && e != r3 && r.chance(0.2f)) {
+                const int k = r.irange(0, 3);
+                const int lx = px + kCard[k][0], ly = py + kCard[k][1];
+                if (c.in(lx, ly, z) && !c.get(lx, ly, z)) c.set(lx, ly, z, g1);
+            }
+        }
+    }
+    return c.mo;
+}
+
+// =============================================================================
+// MUSHROOMS. Caps are the BLOOM band (chromatic, so the cherry copy turns them
+// pink); stems, gills, pores and warts are PALE (grey, so they stay as they
+// are). No green anywhere.
+// =============================================================================
+
+struct PlCap {
+    float cx, cy, rx, ry;  // centre and radii in voxel units (voxel x spans [x, x+1))
+    int zb, zt;            // underside and top layers, inclusive
+    float pw;              // dome exponent: 2 is a half-ellipsoid, higher is a flatter bun
+    float lump = 0.0f;     // how far the rim wanders, as a fraction of the radius
+    float lumpPh = 0.0f;
+};
+
+// The radial distance of a voxel from the cap axis, 1 at the rim of the
+// underside.
+inline float plCapU(const PlCap &k, int x, int y) {
+    const float dx = (float(x) + 0.5f - k.cx) / k.rx, dy = (float(y) + 0.5f - k.cy) / k.ry;
+    float u = std::sqrt(dx * dx + dy * dy);
+    if (k.lump > 0.0f) u *= 1.0f + k.lump * std::sin(3.0f * std::atan2(dy, dx) + k.lumpPh);
+    return u;
+}
+// How far out the cap reaches at layer z, as a fraction of the rim; <0 off it.
+inline float plCapRad(const PlCap &k, int z) {
+    if (z < k.zb || z > k.zt) return -1.0f;
+    const float h = float(z - k.zb) / float(k.zt - k.zb + 1);
+    return std::pow(std::max(0.0f, 1.0f - std::pow(h, k.pw)), 1.0f / k.pw);
+}
+inline bool plInCap(const PlCap &k, int x, int y, int z) {
+    const float rad = plCapRad(k, z);
+    return rad >= 0.0f && plCapU(k, x, y) <= rad;
+}
+
+// Stamp a cap. `paint(x, y, z, u, h, under)` picks each voxel's entry: u is
+// 0..1 across its layer, h is 0..1 bottom to top, `under` is true for the
+// underside a viewer sees from below (gills or pores).
+template <class Paint>
+inline void plStampCap(PlCanvas &c, const PlCap &k, Paint paint) {
+    for (int z = k.zb; z <= k.zt; ++z) {
+        const float rad = plCapRad(k, z);
+        const float h = float(z - k.zb) / float(std::max(1, k.zt - k.zb));
+        bool any = false;
+        for (int y = 0; y < c.mo.sy; ++y)
+            for (int x = 0; x < c.mo.sx; ++x) {
+                const float u = plCapU(k, x, y);
+                if (u > rad) continue;
+                const bool under = (z == k.zb) || !plInCap(k, x, y, z - 1);
+                c.set(x, y, z, paint(x, y, z, rad > 0.0f ? u / rad : 0.0f, h, under));
+                any = true;
+            }
+        // The crown of the dome can be narrower than a voxel; keep it.
+        if (!any) {
+            const int x = int(std::floor(k.cx)), y = int(std::floor(k.cy));
+            c.set(x, y, z, paint(x, y, z, 0.0f, h, false));
+        }
+    }
+}
+
+// A horizontal disc of stem at layer z.
+template <class Paint>
+inline void plDisc(PlCanvas &c, float cx, float cy, float r, int z, Paint paint) {
+    bool any = false;
+    for (int y = 0; y < c.mo.sy; ++y)
+        for (int x = 0; x < c.mo.sx; ++x) {
+            const float dx = float(x) + 0.5f - cx, dy = float(y) + 0.5f - cy;
+            if (dx * dx + dy * dy <= r * r) {
+                c.set(x, y, z, paint(x, y, z, std::sqrt(dx * dx + dy * dy) / std::max(r, 1e-3f)));
+                any = true;
+            }
+        }
+    if (!any) c.set(int(std::floor(cx)), int(std::floor(cy)), z, paint(int(cx), int(cy), z, 0.0f));
+}
+
+// A thick line, densely sampled so consecutive voxels always touch.
+inline void plLine(PlCanvas &c, float x0, float y0, float z0, float x1, float y1, float z1,
+                   float rad, uint8_t lower, uint8_t upper, int zSplit) {
+    const float len = std::max(std::fabs(x1 - x0), std::max(std::fabs(y1 - y0), std::fabs(z1 - z0)));
+    const int n = int(len * 4.0f) + 1;
+    const int reach = int(std::ceil(rad));
+    for (int i = 0; i <= n; ++i) {
+        const float t = float(i) / float(n);
+        const float px = x0 + (x1 - x0) * t, py = y0 + (y1 - y0) * t, pz = z0 + (z1 - z0) * t;
+        const int ix = int(std::floor(px)), iy = int(std::floor(py)), iz = int(std::floor(pz));
+        c.set(ix, iy, iz, iz <= zSplit ? lower : upper);
+        for (int dy = -reach; dy <= reach; ++dy)
+            for (int dx = -reach; dx <= reach; ++dx) {
+                const float qx = float(ix + dx) + 0.5f - px, qy = float(iy + dy) + 0.5f - py;
+                if (qx * qx + qy * qy <= rad * rad) c.set(ix + dx, iy + dy, iz, iz <= zSplit ? lower : upper);
+            }
+    }
+}
+
+// 0 -- A CLUMP OF SMALL BROWN CAPS, 8x8x7. One tall cap in the middle and two
+// shorter ones splayed to opposite corners, sometimes a button at a third,
+// all on pale stems out of one base -- the way a honey-mushroom cluster comes
+// up from a buried root. Two corners, diagonally opposite, is also what
+// reaches all four faces of the box with only three caps.
+inline VoxModel plMushroomCluster(PlRng &r, bool full) {
+    const int SX = 8, SY = 8, SZ = 7;
+    PlCanvas c(SX, SY, SZ);
+    const uint8_t t1 = c.add(PlRole::Bloom, {172, 118, 62}, &r, 10);
+    const uint8_t t2 = c.add(PlRole::Bloom, {144, 92, 50}, &r, 8);
+    const uint8_t t3 = c.add(PlRole::Bloom, {200, 150, 88}, &r, 8);
+    const uint8_t t4 = c.add(PlRole::Bloom, {118, 74, 42}, &r, 6);
+    const uint8_t gl = c.add(PlRole::Pale, {214, 202, 176}, &r, 4);
+    const uint8_t s1 = c.add(PlRole::Pale, {226, 216, 196}, &r, 4);
+    const uint8_t s2 = c.add(PlRole::Pale, {196, 184, 160}, &r, 4);
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+    const uint32_t tex = uint32_t(r.next());
+
+    struct Cap {
+        float x, y, R;
+        int zb, zt;
+    };
+    std::vector<Cap> caps;
+    // Which diagonal the two side caps take: (+,+)/(-,-) or (+,-)/(-,+).
+    const int diag = r.irange(0, 1);
+    for (int side = 0; side < 2; ++side) {
+        const int k = diag + 2 * side;  // kDiag index; k and k+2 are opposite
+        Cap cp;
+        cp.R = r.range(1.6f, 2.1f);
+        // Pulled in from the corner by less than half a voxel, so the rim
+        // still covers the edge voxel's centre and the box stays tight.
+        const float px = r.range(0.0f, 0.4f), py = r.range(0.0f, 0.4f);
+        cp.x = kDiag[k][0] > 0 ? SX - cp.R - px : cp.R + px;
+        cp.y = kDiag[k][1] > 0 ? SY - cp.R - py : cp.R + py;
+        cp.zt = side == 0 ? r.irange(3, 5) : r.irange(2, 4);
+        cp.zb = std::max(1, cp.zt - r.irange(1, 2));
+        caps.push_back(cp);
+    }
+    {
+        Cap cp;  // the tall one
+        cp.R = r.range(1.8f, 2.3f);
+        cp.x = cx + r.range(-0.4f, 0.4f);
+        cp.y = cy + r.range(-0.4f, 0.4f);
+        cp.zt = SZ - 1;
+        cp.zb = cp.zt - r.irange(1, 2);
+        caps.push_back(cp);
+    }
+    if (full || r.chance(0.6f)) {
+        Cap cp;  // a button at one of the other two corners
+        const int k = (diag + 1 + 2 * r.irange(0, 1)) & 3;
+        cp.R = r.range(1.0f, 1.3f);
+        cp.x = cx + float(kDiag[k][0]) * r.range(2.0f, 2.6f);
+        cp.y = cy + float(kDiag[k][1]) * r.range(2.0f, 2.6f);
+        cp.zt = r.irange(1, 2);
+        cp.zb = cp.zt - 1;
+        caps.push_back(cp);
+    }
+    // The shared base, and a stem to each cap.
+    for (int y = 3; y <= 4; ++y)
+        for (int x = 3; x <= 4; ++x) c.set(x, y, 0, s2);
+    for (const Cap &cp : caps) {
+        const float ang = std::atan2(cp.y - cy, cp.x - cx);
+        plLine(c, cx + 0.5f * std::cos(ang), cy + 0.5f * std::sin(ang), 0.5f, cp.x, cp.y,
+               float(cp.zb) + 0.5f, cp.R > 1.6f ? 0.75f : 0.55f, s2, s1, 1);
+    }
+    for (const Cap &cp : caps) {
+        PlCap k{cp.x, cp.y, cp.R, cp.R, cp.zb, cp.zt, 2.0f};
+        plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
+            if (under && z == k.zb && u < 0.8f) return gl;
+            const float n = plHashUnit(x, y, z, tex);
+            if (h > 0.5f && u < 0.45f) return n < 0.8f ? t2 : t4;  // the darker centre
+            if (u > 0.85f) return n < 0.6f ? t3 : t1;              // the pale margin
+            return n < 0.08f ? t2 : t1;
+        });
+    }
+    return c.mo;
+}
+
+// 1 -- SPRING KING BOLETE (Boletus rex-veris), 12x12x11. The Sierra's own:
+// a fat reddish-brown bun with a paler margin, cream pores underneath, and a
+// club stem swollen at the foot with a net over its upper half.
+inline VoxModel plBolete(PlRng &r, bool full) {
+    (void)full;
+    const int SX = 12, SY = 12, SZ = 11;
+    PlCanvas c(SX, SY, SZ);
+    const uint8_t b1 = c.add(PlRole::Bloom, {140, 82, 50}, &r, 10);
+    const uint8_t b2 = c.add(PlRole::Bloom, {118, 64, 40}, &r, 8);
+    const uint8_t b3 = c.add(PlRole::Bloom, {168, 108, 66}, &r, 8);
+    const uint8_t b4 = c.add(PlRole::Bloom, {98, 56, 36}, &r, 6);
+    const uint8_t p1 = c.add(PlRole::Pale, {216, 200, 152}, &r, 4);
+    const uint8_t p2 = c.add(PlRole::Pale, {198, 184, 142}, &r, 4);
+    const uint8_t s1 = c.add(PlRole::Pale, {214, 200, 170}, &r, 4);
+    const uint8_t s2 = c.add(PlRole::Pale, {186, 170, 140}, &r, 4);
+    const uint32_t tex = uint32_t(r.next());
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+    const int zb = r.irange(5, 6);
+    const float rb = r.range(2.5f, 2.9f), rt = r.range(1.6f, 2.0f);
+    const float lx = r.range(-0.5f, 0.5f), ly = r.range(-0.5f, 0.5f);
+    for (int z = 0; z < zb; ++z) {
+        const float t = float(z) / float(std::max(1, zb - 1));
+        float rad = rt + (rb - rt) * std::pow(1.0f - t, 0.8f);
+        if (z == 0) rad *= 0.88f;  // the foot rounds into the ground
+        const float bend = std::sin(kPi * t);
+        plDisc(c, cx + lx * bend, cy + ly * bend, rad, z, [&](int x, int y, int zz, float) -> uint8_t {
+            // The net: a lattice on the upper stem, broken by the hash.
+            const bool net = t > 0.3f && ((x + y + zz) % 2 == 0) && plHashUnit(x, y, zz, tex) < 0.7f;
+            return net ? s2 : s1;
+        });
+    }
+    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, r.range(2.0f, 2.7f), r.range(0.0f, 0.05f),
+            r.range(0.0f, 2.0f * kPi)};
+    plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
+        const float n = plHashUnit(x, y, z, tex ^ 0xB0B0u);
+        if (under && z == k.zb && u < 0.88f) return (u < 0.45f || n < 0.25f) ? p2 : p1;
+        if (h < 0.2f && u > 0.9f) return b4;                   // the lip, in shadow
+        if (h < 0.4f) return n < 0.75f ? b3 : b1;              // paler margin
+        if (h > 0.7f) return n < 0.7f ? b2 : b1;               // the darker crown
+        return n < 0.08f ? b2 : n < 0.14f ? b3 : b1;
+    });
+    return c.mo;
+}
+
+// 2 -- FLY AGARIC (Amanita muscaria var. flavivolvata), 23x24x21. Red, going
+// orange at the margin, flecked with white warts; white gills, a white stem
+// with a hanging ring and a bulb at the foot ringed with the volva's scales.
+inline VoxModel plAmanita(PlRng &r, bool full) {
+    (void)full;
+    const int SX = 23, SY = 24, SZ = 21;
+    PlCanvas c(SX, SY, SZ);
+    const uint8_t r1 = c.add(PlRole::Bloom, {204, 32, 26}, &r, 10);
+    const uint8_t r2 = c.add(PlRole::Bloom, {172, 20, 24}, &r, 8);
+    const uint8_t r3 = c.add(PlRole::Bloom, {230, 74, 38}, &r, 8);
+    const uint8_t r4 = c.add(PlRole::Bloom, {144, 16, 22}, &r, 6);
+    const uint8_t wt = c.add(PlRole::Pale, {242, 238, 226}, &r, 4);
+    const uint8_t cr = c.add(PlRole::Pale, {226, 216, 192}, &r, 4);
+    const uint8_t gl = c.add(PlRole::Pale, {216, 208, 188}, &r, 4);
+    const uint8_t gs = c.add(PlRole::Pale, {184, 176, 158}, &r, 4);
+    const uint32_t tex = uint32_t(r.next());
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+    const int zb = r.irange(11, 13);
+    const float rs = r.range(2.3f, 2.9f);
+    const float lx = r.range(-0.8f, 0.8f), ly = r.range(-0.8f, 0.8f);
+    const int zr = zb - r.irange(2, 4);  // the ring
+    for (int z = 0; z < zb; ++z) {
+        const float t = float(z) / float(zb);
+        float rad = rs * (1.0f - 0.12f * t);
+        static constexpr float kBulb[3] = {1.6f, 1.4f, 0.7f};
+        if (z < 3) rad += kBulb[z];
+        if (z == zr) rad += 1.5f;
+        if (z == zr - 1) rad += 1.1f;
+        const float bend = std::sin(kPi * t);
+        const float scx = cx + lx * bend, scy = cy + ly * bend;
+        plDisc(c, scx, scy, rad, z, [&](int x, int y, int zz, float u) -> uint8_t {
+            if (zz == 2 && u > 0.7f) return cr;               // the volva's lip
+            if (zz < 3 && plHashUnit(x, y, zz, tex) < 0.2f) return cr;  // its scales
+            if (zz == zr - 1 && u > 0.8f) return cr;          // the ring's hanging edge
+            return plHashUnit(x, y, zz, tex ^ 7u) < 0.12f ? cr : wt;
+        });
+    }
+    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, r.range(1.7f, 2.6f)};
+    plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
+        const float n = plHashUnit(x, y, z, tex ^ 0xA3A3u);
+        if (under && z == k.zb && u < 0.88f) return (u < 0.4f) ? gs : (n < 0.3f ? gs : gl);
+        // BY HEIGHT, so the bands run round the cap rather than up its side:
+        // deep red at the crown, orange-red toward the margin.
+        if (h < 0.2f && u > 0.9f) return n < 0.7f ? r4 : r2;   // the lip, in shadow
+        if (h < 0.45f) return n < 0.7f ? r3 : r1;
+        if (h < 0.75f) return n < 0.85f ? r1 : r3;
+        return n < 0.65f ? r2 : r1;
+    });
+    // The warts: flecks over the exposed upper surface, top AND shoulders,
+    // sometimes in pairs; none on the lowest margin, where they wash off.
+    const float density = r.range(0.07f, 0.11f);
+    for (int z = zb + 2; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const uint8_t here = c.get(x, y, z);
+                if (!here || !plInCap(k, x, y, z)) continue;
+                const bool exposed = !c.get(x, y, z + 1) || !c.get(x + 1, y, z) || !c.get(x - 1, y, z) ||
+                                     !c.get(x, y + 1, z) || !c.get(x, y - 1, z);
+                if (!exposed) continue;
+                if (float(z - zb) / float(SZ - 1 - zb) < 0.3f) continue;
+                const float n = plHashUnit(x, y, z, tex ^ 0x5157u);
+                if (n >= density) continue;
+                const uint8_t e = n < density * 0.6f ? wt : cr;
+                c.set(x, y, z, e);
+                if (n < density * 0.25f) {
+                    const int q = int(plHash(x, y, z, tex) & 3u);
+                    const int ax = x + kCard[q][0], ay = y + kCard[q][1];
+                    if (c.get(ax, ay, z) && plInCap(k, ax, ay, z)) c.set(ax, ay, z, e);
+                }
+            }
+    return c.mo;
+}
+
+// =============================================================================
+// LILY PADS -- Nuphar polysepala, the Sierra's yellow pond-lily. One voxel
+// thick, round-to-oval with the deep narrow sinus running in to the stalk;
+// green band throughout, the flower in the bloom band.
+// =============================================================================
+inline VoxModel plLilyPad(PlRng &r, bool full, int SX, int SY, int SZ) {
+    PlCanvas c(SX, SY, SZ);
+    const uint8_t g1 = c.add(PlRole::Green, {104, 152, 64}, &r, 8);   // the leaf
+    const uint8_t g2 = c.add(PlRole::Green, {132, 176, 82}, &r, 8);   // light, the hub
+    const uint8_t g3 = c.add(PlRole::Green, {80, 128, 54}, &r, 6);    // the rim
+    const uint8_t g4 = c.add(PlRole::Green, {136, 158, 72}, &r, 6);   // a sun-yellowed patch
+    const uint32_t tex = uint32_t(r.next());
+    const float cx = SX * 0.5f, cy = SY * 0.5f, rx = SX * 0.5f, ry = SY * 0.5f;
+    const float lim = r.range(0.96f, 1.08f);
+    // The sinus: along one of eight directions (four on the smallest pad,
+    // where a diagonal cut is a bite, not a notch), from near the stalk out.
+    const int dirs = (SX * SY <= 20) ? 4 : 8;
+    const int di = r.irange(0, dirs - 1);
+    const float ang = float(di) * 2.0f * kPi / float(dirs);
+    const float ux = std::cos(ang), uy = std::sin(ang);
+    const float ox = std::floor(cx) + 0.5f, oy = std::floor(cy) + 0.5f;
+    const float rIn = r.range(0.15f, 0.35f) * std::min(rx, ry);
+    // A WEDGE, not a slot: one voxel wide at the stalk, opening toward the
+    // rim, which is what the sinus of a Nuphar leaf looks like from above.
+    // (A wide wedge can take the only voxel on an edge row, which the
+    // self-check catches and a redraw fixes; the last-resort draw uses a
+    // one-voxel slot, which takes at most one voxel of a row that always has
+    // two or more -- the probe sweeps it.)
+    const float open = full ? 0.0f : (SX * SY <= 20) ? 0.08f : r.range(0.18f, 0.3f);
+    for (int y = 0; y < SY; ++y)
+        for (int x = 0; x < SX; ++x) {
+            const float dx = (float(x) + 0.5f - cx) / rx, dy = (float(y) + 0.5f - cy) / ry;
+            const float u = dx * dx + dy * dy;
+            if (u > lim) continue;
+            const float px = float(x) + 0.5f - ox, py = float(y) + 0.5f - oy;
+            const float along = px * ux + py * uy, perp = std::fabs(px * uy - py * ux);
+            if (along > rIn && perp < 0.55f + open * along) continue;
+            const float n = plHashUnit(x, y, 0, tex);
+            uint8_t e = g1;
+            if (u < 0.12f) e = g2;
+            else if (u > 0.62f) e = n < 0.7f ? g3 : g1;
+            else if (n < 0.05f) e = g4;
+            else if (n < 0.2f) e = g2;
+            c.set(x, y, 0, e);
+        }
+    if (SZ >= 3) {
+        // THE FLOWER: a yellow cup, the sepals curving up round an orange-red
+        // ring of stamens and the flat stigma disc. Sometimes a closed bud.
+        const uint8_t y1 = c.add(PlRole::Bloom, {248, 208, 40}, &r, 6);
+        const uint8_t y2 = c.add(PlRole::Bloom, {228, 176, 30}, &r, 6);
+        const uint8_t st = c.add(PlRole::Bloom, {186, 84, 42}, &r, 6);
+        const uint8_t dk = c.add(PlRole::Bloom, {204, 176, 58}, &r, 6);
+        // On the leaf, off the sinus: pick a centre within one voxel of the
+        // middle whose 3x3 is fully carried by the pad.
+        int fx = int(std::floor(cx)), fy = int(std::floor(cy));
+        for (int tries = 0; tries < 12; ++tries) {
+            const int qx = int(std::floor(cx)) + r.irange(-1, 1), qy = int(std::floor(cy)) + r.irange(-1, 1);
+            bool ok = true;
+            for (int dy = -1; dy <= 1 && ok; ++dy)
+                for (int dx = -1; dx <= 1 && ok; ++dx) ok = c.get(qx + dx, qy + dy, 0) != 0;
+            if (ok) {
+                fx = qx;
+                fy = qy;
+                break;
+            }
+        }
+        const bool bud = !full && r.chance(0.3f);
+        if (bud) {
+            c.set(fx, fy, 1, y2);
+            for (int k = 0; k < 4; ++k) c.set(fx + kCard[k][0], fy + kCard[k][1], 1, y2);
+            c.set(fx, fy, 2, y1);
+            if (r.chance(0.5f)) {
+                const int q = r.irange(0, 3);
+                c.set(fx + kCard[q][0], fy + kCard[q][1], 2, y1);
+            }
+        } else {
+            c.set(fx, fy, 1, dk);
+            for (int k = 0; k < 4; ++k) {
+                c.set(fx + kCard[k][0], fy + kCard[k][1], 1, r.chance(0.35f) ? st : y2);
+                c.set(fx + kDiag[k][0], fy + kDiag[k][1], 1, y2);
+            }
+            // The rim of the cup: the four sepals up, and the corners between.
+            for (int k = 0; k < 4; ++k) {
+                c.set(fx + kCard[k][0], fy + kCard[k][1], 2, y1);
+                if (full || r.chance(0.5f)) c.set(fx + kDiag[k][0], fy + kDiag[k][1], 2, y1);
+            }
+        }
+    }
+    return c.mo;
+}
+
+inline const char *plFlowerName(int i) {
+    static const char *k[6] = {"shooting star", "pussypaws", "penstemon",
+                               "lupine", "mule's ears", "paintbrush"};
+    return (i >= 0 && i < 6) ? k[i] : "?";
+}
+inline const char *plMushroomName(int i) {
+    static const char *k[3] = {"brown cluster", "spring king bolete", "fly agaric"};
+    return (i >= 0 && i < 3) ? k[i] : "?";
+}
+inline const char *plLilyName(int i) {
+    static const char *k[3] = {"small pad", "medium pad", "large pad + flower"};
+    return (i >= 0 && i < 3) ? k[i] : "?";
+}
+
+// One slot, unchecked -- `full` switches every optional part on. The probe
+// uses this to prove the last-resort draw passes; the engine wants the
+// generate* functions below.
+inline VoxModel plFlowerRaw(int slot, PlRng &r, bool full) {
+    switch (slot) {
+    case 0: return plShootingStar(r, full);
+    case 1: return plPussypaws(r, full);
+    case 2: return plPenstemon(r, full);
+    case 3: return plLupine(r, full);
+    case 4: return plMulesEars(r, full);
+    default: return plPaintbrush(r, full);
+    }
+}
+inline VoxModel plMushroomRaw(int slot, PlRng &r, bool full) {
+    switch (slot) {
+    case 0: return plMushroomCluster(r, full);
+    case 1: return plBolete(r, full);
+    default: return plAmanita(r, full);
+    }
+}
+inline VoxModel plLilyRaw(int slot, PlRng &r, bool full) {
+    switch (slot) {
+    case 0: return plLilyPad(r, full, 5, 4, 1);
+    case 1: return plLilyPad(r, full, 7, 6, 1);
+    default: return plLilyPad(r, full, 9, 9, 3);
+    }
+}
+
+}  // namespace plantgen
+
+// =============================================================================
+// THE API
+// =============================================================================
+
+// Exactly 6, in flowers.vox's slot order -- see the table at the top.
+inline std::vector<VoxModel> generateFlowers(uint32_t seed) {
+    std::vector<VoxModel> out;
+    for (int i = 0; i < 6; ++i)
+        out.push_back(plantgen::plBuildChecked(seed, 0xF10u + uint32_t(i), [i](plantgen::PlRng &r, bool full) {
+            return plantgen::plFlowerRaw(i, r, full);
+        }));
+    return out;
+}
+
+// Exactly 3: small (8x8x7), medium (12x12x11), large (23x24x21).
+inline std::vector<VoxModel> generateMushrooms(uint32_t seed) {
+    std::vector<VoxModel> out;
+    for (int i = 0; i < 3; ++i)
+        out.push_back(plantgen::plBuildChecked(seed, 0x3A5u + uint32_t(i), [i](plantgen::PlRng &r, bool full) {
+            return plantgen::plMushroomRaw(i, r, full);
+        }));
+    return out;
+}
+
+// Exactly 3: small (5x4x1), medium (7x6x1), large (9x9x3, with the flower).
+inline std::vector<VoxModel> generateLilyPads(uint32_t seed) {
+    std::vector<VoxModel> out;
+    for (int i = 0; i < 3; ++i)
+        out.push_back(plantgen::plBuildChecked(seed, 0x11Du + uint32_t(i), [i](plantgen::PlRng &r, bool full) {
+            return plantgen::plLilyRaw(i, r, full);
+        }));
+    return out;
+}
+
+// Everything the engine relies on, checked -- see the list at the top. `why`
+// says which rule failed, and where.
+inline bool plantGenSelfCheck(const VoxModel &m, std::string *why) {
+    auto fail = [&](const std::string &s) {
+        if (why) *why = s;
+        return false;
+    };
+    if (m.sx <= 0 || m.sy <= 0 || m.sz <= 0) return fail("empty box");
+    if (m.m.size() != size_t(m.sx) * size_t(m.sy) * size_t(m.sz)) return fail("voxel count != sx*sy*sz");
+
+    bool used[256] = {};
+    int total = 0;
+    int minX = m.sx, minY = m.sy, minZ = m.sz, maxX = -1, maxY = -1, maxZ = -1;
+    for (int z = 0; z < m.sz; ++z)
+        for (int y = 0; y < m.sy; ++y)
+            for (int x = 0; x < m.sx; ++x) {
+                const uint8_t v = m.at(x, y, z);
+                if (!v) continue;
+                used[v] = true;
+                ++total;
+                minX = std::min(minX, x); maxX = std::max(maxX, x);
+                minY = std::min(minY, y); maxY = std::max(maxY, y);
+                minZ = std::min(minZ, z); maxZ = std::max(maxZ, z);
+            }
+    if (!total) return fail("no voxels");
+
+    // THE CLASSIFICATION loadModelSet will make, per entry.
+    for (int e = 1; e < 256; ++e) {
+        if (!used[e]) continue;
+        const auto &p = m.pal[size_t(e - 1)];
+        const plantgen::PlRole role = plantgen::plRoleOfIndex(e);
+        const std::string at = "entry " + std::to_string(e) + " (" + std::to_string(p[0]) + "," +
+                               std::to_string(p[1]) + "," + std::to_string(p[2]) + ")";
+        if (role == plantgen::PlRole::None) return fail(at + " is outside the three bands");
+        if (p[3] == 0) return fail(at + " has zero alpha");
+        if (!plantgen::plFitsRole({p[0], p[1], p[2]}, role))
+            return fail(at + (role == plantgen::PlRole::Green   ? " is in the GREEN band but not green-dominant"
+                              : role == plantgen::PlRole::Bloom ? " is in the BLOOM band but not chromatic-and-not-green"
+                                                                : " is in the PALE band but is green or chromatic"));
+    }
+
+    // TIGHT: toWorld trims, so the box is only the box if every face is touched.
+    if (minX != 0 || minY != 0 || minZ != 0 || maxX != m.sx - 1 || maxY != m.sy - 1 || maxZ != m.sz - 1)
+        return fail("occupied " + std::to_string(maxX - minX + 1) + "x" + std::to_string(maxY - minY + 1) + "x" +
+                    std::to_string(maxZ - minZ + 1) + " != box " + std::to_string(m.sx) + "x" +
+                    std::to_string(m.sy) + "x" + std::to_string(m.sz));
+
+    // CENTRED: the centre column (or the central 2x2) stands on z = 0.
+    {
+        bool base = false;
+        for (int y = (m.sy - 1) / 2; y <= m.sy / 2; ++y)
+            for (int x = (m.sx - 1) / 2; x <= m.sx / 2; ++x) base = base || m.at(x, y, 0) != 0;
+        if (!base) return fail("nothing on the centre column at z = 0");
+    }
+
+    // NOTHING FLOATS: 26-connected to the ground layer.
+    {
+        std::vector<uint8_t> seen(m.m.size(), 0);
+        std::vector<int> stack;
+        auto idx = [&](int x, int y, int z) { return size_t(x) + size_t(y) * m.sx + size_t(z) * m.sx * m.sy; };
+        for (int y = 0; y < m.sy; ++y)
+            for (int x = 0; x < m.sx; ++x)
+                if (m.at(x, y, 0)) {
+                    seen[idx(x, y, 0)] = 1;
+                    stack.push_back(int(idx(x, y, 0)));
+                }
+        int reached = int(stack.size());
+        while (!stack.empty()) {
+            const int k = stack.back();
+            stack.pop_back();
+            const int x = k % m.sx, y = (k / m.sx) % m.sy, z = k / (m.sx * m.sy);
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int nx = x + dx, ny = y + dy, nz = z + dz;
+                        if (!m.at(nx, ny, nz)) continue;
+                        const size_t q = idx(nx, ny, nz);
+                        if (seen[q]) continue;
+                        seen[q] = 1;
+                        ++reached;
+                        stack.push_back(int(q));
+                    }
+        }
+        if (reached != total)
+            return fail(std::to_string(total - reached) + " voxel(s) float -- not 26-connected to z = 0");
+    }
+    return true;
+}
+
+}  // namespace v2

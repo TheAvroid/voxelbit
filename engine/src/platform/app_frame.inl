@@ -1055,7 +1055,7 @@
         // WHICH WOOD -- the betta is the cherry's own fish, see LakeLife::wood.
         // Set once rather than per frame would be enough, but this is where the
         // lake's other per-frame knob is and one place is easier to keep right.
-        if (!lake_.wood) lake_.wood = [this](float x) { return world_.terrain.woodBit(x); };
+        if (!lake_.wood) lake_.wood = [this](float x, float z) { return world_.terrain.woodBit(x, z); };
         lake_.padReachM =
             float(maxi(1, world_.viewChunks)) * float(CHUNK_VOX) * VOXEL_M;
         lake_.update(dt, world_.terrain, player_.pos, forward());
@@ -1095,6 +1095,7 @@
             edit_.publish(world_, kBunnySlot0);
         } else {
             const WalkWorld bgw = groundWorld();
+            { const Vec3 f = forward(); bunnies_.setFacing(f.x, f.z); }   // see colonyOrder
             bunnies_.update(dt, player_.pos,
                             // ...AND THE SAME FLOOR THE CRITTERS TAKE, for
                             // the same reason -- see the block over
@@ -1114,7 +1115,7 @@
                             // The generator's own band weight, not a threshold:
                             // the fill is the only caller and it makes its own
                             // decision about where the seam is.
-                            [this](float x) { return world_.terrain.woodBit(x); },
+                            [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                             // ...AND NOT ON THE BEACH -- see Bunnies::blocked.
                             [this](float x, float z) { return sandAt(x, z); });
             // -- AND IF ONE OF THEM REACHED YOU ---------------------------
@@ -1223,7 +1224,7 @@
             critters_.update(dt, player_.pos,
                              [&gw](float x, float z) { return walkGroundM(gw, x, z); },
                              [this](float x, float z) { return wetColumnAt(x, z); },
-                             [this](float x) { return world_.terrain.woodBit(x); }, banksNear_,
+                             [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_,
                              perches_,
                              // AFTER DARK. v1 swaps its flyer band on the sun's
                              // own sign; this is the same test in degrees, a

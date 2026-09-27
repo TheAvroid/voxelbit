@@ -776,7 +776,7 @@ class Butterflies {
     // 2026-09-19 as "the difference is the life"). Asked of the column the
     // butterfly is born over, so a cherry wood is pink and its neighbours are
     // not, with no second population and no gate on the scatter.
-    int cherryColour(const World &world, int col, float x) const {
+    int cherryColour(const World &world, int col, float x, float z) const {
         if (int(colours_.size()) <= kYellow) return col;
         // -- EVERY BUTTERFLY OVER THE BLOSSOM IS PINK --------------------
         //
@@ -795,7 +795,7 @@ class Butterflies {
         // next door still has its six. This is the same shape the perched
         // birds already had -- birds.h deals the pink bird by name over a
         // cherry crown and nothing else -- and the two now agree.
-        if (world.terrain.cherryMix(x) >= 0.5f) return kPink;
+        if (world.terrain.cherryMix(x, z) >= 0.5f) return kPink;
         // ...AND PINK BELONGS NOWHERE ELSE, which is the half that was always
         // here: outside the band the pink species flies as the yellow one.
         return (col == kPink) ? kYellow : col;
@@ -938,7 +938,9 @@ class Butterflies {
                 //
                 // v1 keeps its butterfly out too. Its desert band flies the
                 // fly, the bee and the ladybug (DES_FLYER) and nothing else.
-                if (world.terrain.desertMix(hm.x) >= 0.5f) continue;
+                if (world.terrain.desertMix(hm.x, hm.z) >= 0.5f) continue;
+                // ...and nothing flutters over the ice at all.
+                if (world.terrain.arcticMix(hm.x, hm.z) >= 0.5f) continue;
                 bool taken = false;
                 for (const Fly &b : flies_)
                     if (b.live && b.hcx == cx && b.hcz == cz) {
@@ -999,7 +1001,7 @@ class Butterflies {
             b.hcx = hm.cx;
             b.hcz = hm.cz;
             b.rng = hashU32(uint32_t(hm.cx * 2654435761u), uint32_t(hm.cz * 2246822519u)) | 1u;
-            b.colour = cherryColour(world, colourOf(hm.cx, hm.cz), hm.x);
+            b.colour = cherryColour(world, colourOf(hm.cx, hm.cz), hm.x, hm.z);
             b.phase = rnd(&b.rng) * float(kFlyFrames);
             b.th = rnd(&b.rng) * TWO_PI;
             // Its height in the band, and the two swells it drifts through it

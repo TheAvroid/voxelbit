@@ -492,7 +492,7 @@ class Critters {
     using GroundF = std::function<float(float, float)>;
     using WetF = std::function<bool(float, float)>;
     // Which wood a column is in, as a kWood* bit -- see VoxelTerrain::woodBit.
-    using BirchF = std::function<uint8_t(float)>;
+    using BirchF = std::function<uint8_t(float, float)>;
 
     bool ready() const { return ready_; }
 
@@ -1653,7 +1653,7 @@ class Critters {
                 // by inclusion, on a shore under trees it has no business
                 // under. "only the worm, pink bird, flamingos and pink
                 // butterflies should be in the cherry forest."
-                if (birch_ && !(birch_(b.x) & kWoodBroadGreen)) continue;
+                if (birch_ && !(birch_(b.x, b.z) & kWoodBroadGreen)) continue;
                 // ...AND NOT UP AGAINST A TRUNK. A bank spot is chosen from
                 // the shoreline and the shoreline runs right past the trees on
                 // it. The hop guard cannot help here -- it refuses a leap INTO
@@ -1813,7 +1813,7 @@ class Critters {
                 if (!birth_.mayAt(ex, ez)) continue;
                 // NOT WHERE ONE WAS JUST KILLED -- see KillHold.
                 if (kills.within(sx, sz, kKillQuietM)) continue;
-                if (woods != kWoodAll && birch_ && !(birch_(sx) & woods)) continue;
+                if (woods != kWoodAll && birch_ && !(birch_(sx, sz) & woods)) continue;
                 if (wet_ && wet_(sx, sz)) continue;   // never IN the water
                 // ...NOR ON THE BEACH BESIDE IT. See the note over update().
                 // The frog is deliberately exempt -- it is a bank animal and is
