@@ -866,7 +866,7 @@
         // the same question with the answer already decided.
         if (world_.terrain.desertAt(pos_.x, pos_.z) && !world_.terrain.forced) {
             std::printf("  spawned in the sand -- travelling to the oak: %s\n",
-                        runCommand("/locate oak").c_str());
+                        runCommand("/tp oak").c_str());
         }
         for (int i = 0; i < held_.count(); ++i)
             if (held_.tool(i).takes == Takes::Wood) held_.select(i);

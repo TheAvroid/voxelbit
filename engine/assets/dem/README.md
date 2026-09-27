@@ -657,3 +657,133 @@ usfetch takes the newest 3DEP project per 10 km tile from The National Map's pro
 API and the newest NAIP year from Planetary Computer (anonymous SAS token). The
 lakes come from the lidar: 3DEP DEMs are hydro-flattened, so rocky2vb calls a
 dead-flat 5x5 patch that the photo sees dark water (5.9% of the block).
+
+## forest.vbdem / .vbcov -- the pine AND a real birch forest (`--tahoe`, 2026-09-26)
+
+The birch biome is a second real place joined west of Tahoe: 5 x 6 km of the
+Boundary Waters lake country near Ely, Minnesota (centre 47.9483 N, 91.5368 W),
+chosen out of a 10 x 9 km lidar scan for the most water pockets with little water
+on the seam (15.5% water; pickblock scored windows by lake count). USGS 3DEP 1 m
+(MN_RainyLake 2020) + NAIP 2021 at 0.6 m (2023 is 0.3 m and 1.6 GB a tile).
+
+    python tools/usfetch.py C:/voxelbit/source/bwca -91.58 47.92 -91.44 48.00            (DEM)
+    python tools/usfetch.py C:/voxelbit/source/bwca -91.5703 47.9214 -91.5033 47.9752 --naip-year 2021 --no-dem
+    set RB_FOREST=smooth    (PowerShell: $env:RB_FOREST='smooth' -- NOT `set X=y &&`, which keeps a trailing space)
+    tools\rockybridge\rocky2vb.bat assets\maps\bwca.map.json 47.9483 -91.5368 5000x6000 1.0 assets\dem\bwca
+    g++ -std=c++20 -O2 tools/vbjoin.cpp -o tools/vbjoin.exe
+    tools/vbjoin.exe assets/dem/bwca assets/dem/tahoe 1000 assets/dem/forest
+
+RB_FOREST=smooth classifies forest on a ~9 m blur against the block's own brightness
+(the default per-pixel rule, tuned on Sierra conifer shade, called Minnesota's sunlit
+broadleaf canopy meadow: 16% forest -> 64.5% with it). vbjoin raises the west block by
+one constant (here 2,044 m, keeping every lake flat), bends the last 1 km onto the
+east block's edge row by row, and turns water inside that strip into meadow. The seam
+is at world x -500 (--tahoe sets birchRegion/birchSeamX); Tahoe's coordinates are
++2500 in the joined world.
+
+### ...now Kebler Pass, Colorado (the Boundary Waters proved too flat)
+
+The Boundary Waters are Canadian Shield: 120 m of relief ("the aspen forest seems alot
+less mountainy"). The birch region is now Kebler Pass / the Ruby Range, Colorado --
+one of North America's largest aspen stands -- 5 x 6 km centred 38.8936 N, 107.0948 W,
+2,888-3,939 m (1,050 m of relief), Irwin Lake and 17 ponds and tarns (0.9% water):
+
+    python tools/usfetch.py C:/voxelbit/source/kebler -107.24 38.82 -107.04 38.93 --naip-year 2021
+    $env:RB_FOREST='smooth'
+    tools\rockybridge\rocky2vb.bat assets\maps\kebler.map.json 38.8936 -107.0948 5000x6000 1.0 assets\dem\kebler
+    tools/vbjoin.exe assets/dem/kebler assets/dem/tahoe 1000 assets/dem/forest
+
+(usfetch now keeps the LARGEST file per 10 km tile before the newest: a 2026 project
+here clips one tile's corner with a 14 MB fragment.) bwca.* is kept for a lake-country
+region: rejoin it instead of kebler.
+
+### ...and back to the Boundary Waters (2026-09-27)
+
+The user asked for the flat lake country again ("it was more flat with alot of
+water"). forest.* is the bwca join once more, with the seam fix in place:
+
+    tools/vbjoin.exe assets/dem/bwca assets/dem/tahoe 1000 assets/dem/forest
+
+kebler.* stays on disk; the same line with `kebler` in place of `bwca` restores it.
+
+## forest.vbtrees -- Tahoe's REAL trees from the 3DEP point cloud (2026-09-27)
+
+370,866 crowns in the Tahoe block (joined x 5000..11000), one per local maximum of a
+lidar canopy height model, in the same "VBTREE1" format swiss2raw writes. Source:
+USGS 3DEP LPC **CA_SierraNevada_B22** (work unit CA_SierraNevada_5_2022, flown
+2022-06-02..08-20) -- the SAME project as the 1 m DEM tiles under tahoe.vbdem, so
+ground and canopy agree. 61 one-km LAZ tiles, 6.85 GB, 1.46 G points; 22.2 returns
+/ 16.9 first returns a m2 in the block. NAD83(2011) / UTM 10N + NAVD88 (GEOID18).
+Classes are only 1 (everything not ground: trees, shrubs, rock faces, roofs), 2, 9.
+
+    python tools/lpcfetch.py C:/voxelbit/source/tahoe/lpc -120.1628 38.9201 -120.0912 38.9759 CA_SierraNevada_B22 --jobs 32
+    g++ -std=c++20 -O2 -pthread tools/lpc2trees.cpp -o tools/lpc2trees.exe
+    L=C:/voxelbit/source/tahoe/lpc; D=C:/voxelbit/source/tahoe/dem
+    tools/lpc2trees.exe $L/laz assets/dem/tahoe 38.948 -120.127 6000 assets/dem/forest.vbtrees \
+        --join-dx 5000 --joined assets/dem/forest --shift 0.45 -0.05 --work $L --csv $L/tahoe_trees.csv \
+        --dem-tif $D/USGS_1M_10_x74y432_CA_SierraNevada_B22.tif --dem-tif $D/USGS_1M_10_x75y432_CA_SierraNevada_B22.tif
+
+rockyweb.usgs.gov throttles EACH CONNECTION to ~155 KB/s (one connection: 12 hours),
+hence --jobs; this project's LAZ are not on the prd-tnm S3 bucket. lpc2trees
+decompresses each tile with laz2las.exe into $L/las_tmp and deletes it once read
+(~2 min for all 61 on 8 threads), and caches the rasters in $L/lpc2trees.cache (1 GB)
+so `--reuse` re-detects without the LAZ. It checks the join holds tahoe's heights
+unmodified at column +5000, and writes x + 5000 (--join-dx); $L/tahoe_trees.csv has
+every tree with UTM, lon/lat, block and joined x, height, crown, ground, the
+multi-return share, cover class and slope.
+
+THE PROJECTION IS rocky2vb's OWN: +proj=tmerc +lat_0=38.948 +lon_0=-120.127 +k=1 on
+WGS84, x east / z south of the NW corner; NAD83(2011) taken as WGS84. Verified
+before writing, against 823k ground returns:
+
+  * vs the source GeoTIFFs in UTM (--dem-tif, no reprojection): median |dz| 0.03 m,
+    best shift 0 -- the data and the UTM series are exact (the series also matches
+    rocky2vb's PROJ corner to 0.03 mm and PDAL's tile corners to 1 mm).
+  * vs tahoe.vbdem unshifted: median 0.118 m, p90 0.438 m, and least squares says
+    the block sits 0.45 m EAST of the true position (+0.5 over the x74 GeoTIFF,
+    +0.2-0.4 over x75): Rocky's own resampling of the GeoTIFFs, not the projection.
+  * with --shift 0.45 -0.05 (trees go where the ENGINE's ground has them): median
+    0.088 m, p90 0.321 m, residual shift 0. It refuses to write past 0.5 m of either.
+
+THE TREES: canopy top = highest class-1 return a 0.5 m cell, minus the .vbdem
+(bilinear) -- heights are over the ground the tree will stand on in the game; over
+60 m is a cliff artefact (65 cells). 3x3 smooth, tops = local maxima >= 2 m in a
+circular window of radius 0.8 + 0.12 h (Popescu & Wynne's variable window; their
+CW = 2.51 + 0.009 h^2 is too wide for Sierra fir/lodgepole past 20 m). Height = raw
+max within 0.5 m; crown = mean of 16 rays to half height or the saddle into the next
+crown. HARD SURFACES ARE CLASS 1 TOO, so a top must let pulses through: multi-return
+share >= 0.10 anywhere and >= 0.20 on Rock cover or slope > 0.6 (tops under 0.2 were
+57-68% on rock at a median slope of 1.3-1.5 -- cliff steps). That dropped 77k of
+448k tops (21k of them >= 4 m); 619 on water.
+
+What came out: heights p10 3.3, p50 9.2, p90 25.2, p99 38.1, max 59.9 m (299,240 at
+>= 4 m, the engine's shrub cut); crown radius p50 1.5, p90 3.2 m. 135 a hectare of
+forested ground (20 m cells with >= 10% canopy), 144 / 141 / 130 / 125 / 188 by the
+1900 / 2100 / 2300 / 2500 / 2700 m bands; 28.5% canopy cover. No seam at tile edges.
+Lakes the .vbcov misses show up as the only "gaps" (no returns on hydro-flattened
+water, up to 46% of a 100 m square at 2521 m); no trees are found there.
+
+## ...and the Boundary Waters' REAL trees (2026-09-27)
+
+forest.vbtrees now holds BOTH blocks: Tahoe's 370,866 (kept alone in
+forest_tahoe.vbtrees) + 508,941 Boundary Waters crowns = 879,807. Source: USGS 3DEP
+LPC **MN_RainyLake_2020_B20**, the same project as bwca's 1 m DEM; 42 one-km tiles,
+4.2 GB in C:/voxelbit/source/bwca/lpc. QL2 and LEAF-OFF (flown 2021-04-30): 1.4
+returns / 0.9 first returns a m2, so the canopy raster is 1 m (--cell 1), not 0.5.
+The WKT lives in an EVLR at the END of each .laz (laz2las drops it) -- lpc2trees now
+reads it from the .laz, and takes the UTM zone from LON0 (15 here, 10 at Tahoe).
+
+    python tools/lpcfetch.py C:/voxelbit/source/bwca/lpc -91.5703 47.9214 -91.5033 47.9752 MN_RainyLake --jobs 32
+    L=C:/voxelbit/source/bwca/lpc; D=C:/voxelbit/source/bwca/dem
+    tools/lpc2trees.exe $L/laz assets/dem/bwca 47.9483 -91.5368 5000x6000 $L/bwca.vbtrees --work $L \
+        --shift 0.6 0.05 --cell 1 --csv $L/bwca_trees.csv --dem-tif $D/USGS_1M_15_x60y531_MN_RainyLake_2020_B20.tif ...
+    python tools/vbtrees_merge.py assets/dem/forest.vbtrees assets/dem/forest_tahoe.vbtrees $L/bwca.vbtrees
+
+Verified: vs the GeoTIFFs median |dz| 0.023 m, shift 0 (exact); bwca.vbdem sits 0.5-0.6 m
+EAST (Rocky's resampling, as at Tahoe) -> --shift 0.6 0.05 gives 0.041 m median in every
+2 km sub-block. No join check (--joined): vbjoin raises this block 2,044 m, and heights
+are over the block's own ground anyway; x is the block's own (join-dx 0).
+Trees: 200 a hectare, 67.9% canopy; heights p10 7.6, p50 12.5, p90 18.5, p99 23.5, max
+35.3 m (regrowth since the 1999 blowdown and the 2006-2011 fires) -- birchgen's 48
+heights are pitched to this. In the birch wood each takes aspen/paper by grove, then the
+nearest height (ChunkMesher::birchNearest).

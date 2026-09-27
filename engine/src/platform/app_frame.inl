@@ -230,6 +230,8 @@
             FALCOR_PROFILE(ctx, "stream");
             if (world_.update(streamAt)) tracer_.resetAccumulation();
         }
+        // [G]'s destination, once it has loaded -- see hopTo.
+        tickHop();
         const double streamMs =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - streamT0)
                 .count();
@@ -329,6 +331,9 @@
         // at full fade. kGameOverHoldMs is the window it is up for.
         if (opt_.dieFrame >= 0 && shotFrames_ == opt_.dieFrame)
             vitals_.hurt(1000, "the test asked");
+        if (opt_.cmdAtFrame >= 0 && shotFrames_ == opt_.cmdAtFrame && !opt_.cmdAt.empty())
+            std::printf("[cmd-at %d] %s -> %s\n", opt_.cmdAtFrame, opt_.cmdAt.c_str(),
+                        runCommand(opt_.cmdAt).c_str());
         if (opt_.hurtFrame >= 0 && shotFrames_ == opt_.hurtFrame) {
             int best = -1;
             float bestD = 1e30f;
@@ -1904,6 +1909,11 @@
                            tracer_.displayHeight(), nowSec);
             vb::Take take;
             if (recorder_.poll(take)) onTakeSaved(take, nowSec);
+            // The editor decodes, plays and exports here, on the render
+            // thread, where the context is -- and releases the textures a
+            // closed panel left behind (see VideoEditor::close).
+            videoEdit_.tick(ctx, nowSec);
+            tickEditArgs();
         }
 
         // -- the scripted take ------------------------------------------------
@@ -1997,6 +2007,7 @@
         tickFellLive(ctx, frameMs, streamMs);   // --fell-live only; see app_tests_interaction.inl
         tickEditLive(ctx);                      // V2_EDIT_LIVE only; same file
         tickCinemaTest(ctx);                    // V2_CINEMA_TEST only; ui/app_cinema.inl
+        tickScreenshot(ctx);                    // the 6 key; world/app_sun.inl
         if (!opt_.shotPath.empty() || opt_.profile || !opt_.shotUi.empty()) {
             ++shotFrames_;
             // --shot-ui does its own capture at the TOP of a frame, so it must

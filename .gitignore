@@ -140,6 +140,8 @@ game/assets/**/_pre-revoxel-*/
 source/earth/
 source/swiss/
 source/tahoe/
+source/bwca/
+source/kebler/
 # ...and what the converters derive from it, like the ignored *.vbdem/*.vbcov.
 engine/assets/dem/*.vbtrees
 engine/tools/rockybridge/build.log

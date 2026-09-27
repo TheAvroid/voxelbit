@@ -28,13 +28,13 @@
             // does not accept what the parser accepts trains the user out of a
             // form that works.
             const bool slashed = tok.empty() || tok[0] == '/';
-            for (const char *v : {"locate", "where", "help"})
+            for (const char *v : {"tp", "where", "help"})
                 pool.push_back(slashed ? std::string("/") + v : std::string(v));
         } else {
             std::string verb = line.substr(0, line.find(' '));
             if (!verb.empty() && verb[0] == '/') verb.erase(verb.begin());
             for (char &c : verb) c = char(tolower((unsigned char)c));
-            if (verb != "locate") return {};
+            if (verb != "tp") return {};
             pool.push_back("water");
             // FIRST, matching the order runCommand resolves them in -- a
             // completion list that ranks names differently from the parser is
@@ -90,8 +90,72 @@
         for (char &c : verb) c = char(tolower((unsigned char)c));
         for (char &c : arg) c = char(tolower((unsigned char)c));
 
-        if (verb == "locate") {
-            if (arg.empty()) return locateMenu("locate what?");
+        // /screenshot IS [6], typed -- the frame is written at the end of this
+        // frame (tickScreenshot), game only, into the recordings folder.
+        if (verb == "screenshot") {
+            screenshotAsk_ = true;
+            return "screenshot -- the next frame";
+        }
+
+        // /respawn IS [G], typed -- the same deferred hop (load there, then go;
+        // see hopTo), so a headless run can drive it with --cmd-at.
+        if (verb == "respawn") {
+            if (hopPending()) return "already loading a respawn";
+            respawnToNextBiome(/*deferred=*/true);
+            return hopPending() ? "respawn -- loading the destination first" : "respawned";
+        }
+
+        // /tp REPLACED /locate (user 2026-09-27: "replace the /locate command
+        // with the /tp command. let the player /tp to specific coords"). It is
+        // the same verb with one more form: numbers first, then every name
+        // /locate knew, in the order it knew them.
+        if (verb == "tp") {
+            if (arg.empty()) return locateMenu("tp where?  x z  |  x y z  |  a name:");
+            // ------------------------------------------ COORDINATES
+            //
+            // `x z` or `x y z`, commas allowed, in the numbers /where prints --
+            // so a spot read off /where can be typed straight back. y is the
+            // EYE, because that is what /where reports; below the ground it is
+            // clamped to standing on it, above it you arrive in the air and
+            // fall (or hover, if flying). Anything that does not parse as two
+            // or three numbers is a name and goes on to the tables below.
+            {
+                std::string nums = arg;
+                for (char &c : nums)
+                    if (c == ',') c = ' ';
+                float v[4];
+                int got = 0;
+                const char *cur = nums.c_str();
+                bool bad = false;
+                while (*cur) {
+                    while (*cur == ' ') ++cur;
+                    if (!*cur) break;
+                    char *end = nullptr;
+                    const float f = std::strtof(cur, &end);
+                    if (end == cur || got == 4) { bad = true; break; }
+                    v[got++] = f;
+                    cur = end;
+                }
+                if (!bad && (got == 2 || got == 3)) {
+                    const float tx = v[0], tz = got == 3 ? v[2] : v[1];
+                    if (!std::isfinite(tx) || !std::isfinite(tz) ||
+                        (got == 3 && !std::isfinite(v[1])))
+                        return std::string("tp: not a number");
+                    teleportTo(tx, tz);
+                    if (got == 3) {
+                        const float feet = v[1] - player_.eyeHeight();
+                        if (feet > player_.pos.y) {
+                            player_.pos.y = feet;
+                            player_.vy = 0.0f;
+                            player_.onGround = false;
+                            pos_ = player_.eyePosition();
+                        }
+                    }
+                    char buf[96];
+                    std::snprintf(buf, sizeof(buf), "%.0f, %.0f, %.0f", pos_.x, pos_.y, pos_.z);
+                    return std::string(buf);
+                }
+            }
             // ------------------------------------------ A MAP IN THE ARCADE
             //
             // (user 2026-09-18: "I want to be able to type /locate (map name)
@@ -131,7 +195,7 @@
                     // here means you are between basins, not in a dry wood.
                     return std::string("no water within 6 km -- lakes sit in basins, "
                                        "and you are between them; walk on or try "
-                                       "/locate <wood>");
+                                       "/tp <wood>");
                 teleportTo(wx, wz);
                 char buf[160];
                 std::snprintf(buf, sizeof(buf), "the shore -- %.0f, %.0f", wx, wz);
@@ -189,6 +253,32 @@
                 // would have broken: that world is pinned to birch as its
                 // ORDINARY state rather than as a debugging flag, and the
                 // player has ten kilometres of island to be taken across.
+                // THE MEASURED FOREST'S TWO WOODS: /locate birch or /locate
+                // pine goes to the nearest point well inside that wood.
+                if (world_.terrain.forced && world_.terrain.hasBirchMap() &&
+                    (bn.biome == Biome::Birch || bn.biome == Biome::Pine)) {
+                    float tx = pos_.x, tz = pos_.z;
+                    bool found = false;
+                    if (bn.biome == Biome::Birch) {
+                        found = world_.terrain.nearestBirch(pos_.x, pos_.z, &tx, &tz);
+                    } else {
+                        for (int r = 60; r <= 3000 && !found; r += 60)
+                            for (int a = 0; a < 16 && !found; ++a) {
+                                const float px = pos_.x + float(r) * std::cos(float(a) * 0.3927f);
+                                const float pz = pos_.z + float(r) * std::sin(float(a) * 0.3927f);
+                                if (world_.terrain.birchMix(px, pz) < 0.1f && !wetColumnAt(px, pz)) {
+                                    tx = px; tz = pz; found = true;
+                                }
+                            }
+                    }
+                    if (!found) return std::string("no ") + bn.name + " wood found in this world";
+                    const float was[2] = {pos_.x, pos_.z};
+                    teleportTo(tx, tz, /*dryLand=*/true);
+                    char buf[160];
+                    std::snprintf(buf, sizeof(buf), "%s forest -- %.0f, %.0f, %.0f m away", bn.name, pos_.x, pos_.z,
+                                  std::hypot(pos_.x - was[0], pos_.z - was[1]));
+                    return std::string(buf);
+                }
                 if (world_.terrain.forced && world_.terrain.biome != bn.biome) {
                     // -- AND THE REPLY HAS TO NAME A FLAG THAT EXISTS --------
                     //
@@ -281,14 +371,15 @@
             std::string maps;
             for (const World::LevelMap &m : world_.levelMaps())
                 maps += (maps.empty() ? "" : ", ") + m.name;
-            return std::string("/locate <place|biome|water>   /where   "
+            return std::string("/tp x z  or  /tp x y z   goes to those coordinates\n"
+                               "/tp <place|biome|water>   /where   "
                                "ENTER runs and closes   ESC cancels\n") +
                    (maps.empty() ? std::string()
-                                 : "/locate <map> walks you into the arcade: " + maps + "\n") +
-                   "/locate <animal> takes you to the nearest one:\n" + lifeList("  ", 7) +
+                                 : "/tp <map> walks you into the arcade: " + maps + "\n") +
+                   "/tp <animal> takes you to the nearest one:\n" + lifeList("  ", 7) +
                    // The crop is found the same way and is not an animal --
                    // see lifeList's own note on why it is listed apart.
-                   "\n/locate <fruit> takes you to the nearest one hanging:\n" +
+                   "\n/tp <fruit> takes you to the nearest one hanging:\n" +
                    lifeList("  ", 7, true);
         }
         return std::string("unknown command '" + verb + "' -- try /help");

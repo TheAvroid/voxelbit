@@ -89,7 +89,7 @@ void usage() {
         "  --dig-test                with no window: what a column is made of, which\n"
         "                            tool takes which band, and twelve swings at one\n"
         "                            spot to prove a pit is dug rather than repeated\n"
-        "  --locate-test             with no window: ask /locate for every animal it\n"
+        "  --locate-test             with no window: ask /tp for every animal it\n"
         "                            knows, print what each found and how far off, and\n"
         "                            check that standing next to one is dry and clear\n"
         "  --clip-test               with no window: tick every population for a minute\n"
@@ -130,6 +130,8 @@ void usage() {
         "                            is what gets produced; the mode picks what is traced.\n"
         "  --flare F                 sun glare and lens flare, 0 = off             (2.0)\n"
         "  --rec SECONDS             record a take this long from startup, then exit\n"
+        "  --edit FILE.mp4           open a take in the video editor at startup\n"
+        "  --edit-test FILE.mp4      export two quarters of FILE through the editor, then exit\n"
         "  --rec-fps N               recorder capture rate, frames/s                 (60)\n"
         "  --rec-width N             cap the recording width; H.264 stops at 4096  (3840)\n"
         "  --speed F                 walk speed, m/s; sprint is 1.85x it           (4.97)\n"
@@ -137,6 +139,9 @@ void usage() {
         "  --eye F                   eye height, metres -- 20 voxels               (2.00)\n"
         "  --seed N                  world seed            (default 20260904)\n"
         "  --view N                  chunks of 25.6 m kept resident, radius, max 24  (15)\n"
+        "  --far N                   far ring radius in chunks, drawn at coarse cells; 0 = off  (30)\n"
+        "  --far-step N              far ring cell in voxels, 2/4/8/16; doubles past 563 m  (4)\n"
+        "  --haze S                  distance haze per metre; 0 = no haze and no rim fade  (0.0001)\n"
         "  --density F               how thick the wood is, 0..1                 (0.3210)\n"
         "  --butterflies N           how many are in the air at once, 0 = none       (24)\n"
         "  --sfx F                   tool and weapon volume; 0 silences them        (1.0)\n"
@@ -213,7 +218,8 @@ void usage() {
         "  --water-ui                open the water panel at startup; it has no key\n"
         "  --level                   start in the BUILDING rather than the wood --\n"
         "                            what [O] opens, for a shot that needs no keypress\n"
-        "  --stage                   ...and the same for the asset editor's deck\n"
+        "  --level-map <name>        ...straight into one map of it (/tp <name>)\n"
+        "  --stage                ...and the same for the asset editor's deck\n"
         "  --ground-stats            print what the ground is made of, region by region,\n"
         "                            and what it is lit by -- sun against sky -- then exit\n"
         "  --fly                     start in fly mode -- no collision, so a scripted\n"
@@ -225,7 +231,7 @@ void usage() {
         "  --birch                   pin the world to the birch wood: low rounded\n"
         "                            hills, one light green, beehives in 1%% of trees\n"
         "  --pine                    pin the world to the pine wood. WITHOUT either flag\n"
-        "                            the two are BANDS you walk between -- T, /locate birch\n"
+        "                            the two are BANDS you walk between -- T, /tp birch\n"
         "  --cherry                  pin the world to the cherry wood: the oak's own\n"
         "  --coords                  open with the x y z readout up (F3 toggles it)\n"
         "  --desert                  pin the world to the open sand: dunes, cacti,\n"
@@ -238,7 +244,7 @@ void usage() {
         "  --deathvalley             ...on the REAL thing -- 50 km of Death Valley,\n"
         "                            California, centred on the Mesquite Flat dunes\n"
         "                            ground with pink crowns, pink butterflies and\n"
-        "                            the pink songbird. /locate cherry walks there\n"
+        "                            the pink songbird. /tp cherry walks there\n"
         "                            walk cannot park itself against a trunk\n"
         "  --shot-dt F               simulated seconds per frame  (default 1/60), so\n"
         "                            two captures cover the same ground\n"
@@ -343,6 +349,12 @@ bool parseLifeOpt(const std::string &a, int argc, char **argv, int &i, Options *
     // --level: arrive in the building rather than the wood. See --stage, and
     // Options::levelAtStart for why a key alone is not enough.
     if (a == "--level") { o->levelAtStart = true; return true; }
+    // --level-map <name>: arrive in one named map of the arcade -- what
+    // `/locate <name>` does from the console, for a headless shot of it.
+    if (a == "--level-map") {
+        if (i + 1 < argc) o->levelMapAtStart = argv[++i];
+        return true;
+    }
     // --gizmo move | rot: open the deck with the subject already selected and
     // that handle up. See Options::gizmoAtStart for why it is a flag.
     if (a == "--gizmo") {
@@ -551,14 +563,45 @@ bool parseLifeOpt(const std::string &a, int argc, char **argv, int &i, Options *
     // granite within 300 m; the picker finds its shore and faces the water.
     if (a == "--tahoe") {
         o->measuredWorld = true;
-        o->demPath = asset("engine/assets/dem/tahoe.vbdem");
-        o->coverPath = asset("engine/assets/dem/tahoe.vbcov");
+        // THE PINE AND, TO ITS WEST, A REAL ASPEN FOREST (user 2026-09-26:
+        // "can you use real birch forest terrain from the world?" -> a second
+        // real place beside Tahoe; then, of the flat Boundary Waters: "the
+        // aspen forest seems alot less mountainy ... is this how a aspin
+        // forest looks?" -> Kebler Pass; then, 2026-09-27: "revert the birch
+        // forest to the birch forest before that. it was more flat with alot
+        // of water" -> the Boundary Waters again). forest.vbdem is
+        // tools/vbjoin.cpp's join of bwca (the Boundary Waters near Ely MN,
+        // 5 x 6 km, 15.5% water; 3DEP 1 m + NAIP 2021) west of tahoe
+        // (6 x 6 km). The Minnesota block is raised 2,044 m to meet the Sierra
+        // and bent onto it over 1 km; the seam is at x -500. Tahoe's own
+        // coordinates are +2500 in this world. assets/dem/kebler.* (Kebler
+        // Pass, Colorado, 1,050 m of relief) is kept: rejoin it with vbjoin.
+        o->demPath = asset("engine/assets/dem/forest.vbdem");
+        o->coverPath = asset("engine/assets/dem/forest.vbcov");
+        o->birchRegion = true;
+        o->birchSeamX = -500.0f;
         o->demScale = 1.0f;
         o->demExag = 1.0f;
         o->pineOnly = true;
-        o->camX = 416.0f;
+        o->camX = 416.0f + 2500.0f;   // Tahoe's 7 ha lake, in the joined world
         o->camZ = 657.0f;
         o->camPlace = true;
+        // ...BUT WHERE, IS ROLLED (user 2026-09-27: "on spawn, make the spawn
+        // random, just make the spawn in the pine forest"). The lake above is
+        // only the fallback now -- see chooseSpawn.
+        o->randomPineSpawn = true;
+        // ...AND A BIRCH WOOD, as a biome of its own, in the wet gentle
+        // ground -- lake surrounds, meadow basins, drainages -- where the
+        // Sierra's aspen groves are (user 2026-09-26: "inserting the birch
+        // forest inside this map ... in a way that fits well and feels
+        // natural ... the birch forest needs to be its own biome").
+        o->birchWood = 0.0f;   // replaced by the real birch region above
+        // THE UNDERSTORY (user 2026-09-27: "can you upgrade the vegetation on
+        // the ground?"): greenleaf and pinemat manzanita, huckleberry oak,
+        // bush chinquapin, mountain whitethorn and red heather -- the
+        // Desolation's montane chaparral. See shrubgen.h and
+        // ChunkMesher::chaparralWeight.
+        o->sierraShrubs = true;
         // THE FULL STAND. It was halved for a while (standThin 0.5) and then
         // restored (user 2026-09-26: "restore the trees"). To thin it, set
         // o->standThin here -- NOT --density, which saturates at true scale
@@ -705,6 +748,17 @@ bool parse(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer) {
         // "compiler limit: blocks nested too deeply" (C1061), not a warning.
         // Anything new goes here, before it, and continues.
         if (a == "--water-ui") { o->waterPanelAtStart = true; continue; }
+        // BEFORE THE CHAIN (C1061). The far ring -- see Options::farView.
+        if (a == "--far") { argInt(argc, argv, i, &o->farView); continue; }
+        if (a == "--far-step") { argInt(argc, argv, i, &o->farStep); continue; }
+        if (a == "--cmd-at") {
+            argInt(argc, argv, i, &o->cmdAtFrame);
+            if (i + 1 < argc) o->cmdAt = argv[++i];
+            continue;
+        }
+        // The distance haze per metre; 0 turns it and the rim fade off, which
+        // is how a hole in the far ring is told apart from haze.
+        if (a == "--haze") { argFloat(argc, argv, i, &o->r.aerialSigma); continue; }
         // BEFORE THE CHAIN -- see the note above. The old terrain generator;
         // the default is the blank plane (VoxelTerrain::flatWorld).
         if (a == "--terrain-classic") { o->terrainClassic = true; continue; }
@@ -749,6 +803,12 @@ bool parse(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer) {
         if (a == "--refresh-frame") { argInt(argc, argv, i, &o->refreshFrame); continue; }
         if (a == "--hoe-test") { o->hoeTest = true; continue; }
         if (a == "--rec-test") { o->recTest = true; continue; }
+        if (a == "--edit") { if (i + 1 < argc) o->editPath = argv[++i]; continue; }
+        if (a == "--edit-test") {
+            if (i + 1 < argc) o->editPath = argv[++i];
+            o->editTest = true;
+            continue;
+        }
         if (a == "--shaft-test") { o->shaftTest = true; continue; }
         if (a == "--kill-test") { o->killTest = true; continue; }
         if (a == "--duck-test") { o->duckTest = true; continue; }

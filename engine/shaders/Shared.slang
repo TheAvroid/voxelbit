@@ -965,8 +965,16 @@ struct V6Params
     // reads it. The three pads are what a cbuffer row costs; they are not
     // waste, they are the price of the one that is used.
     float sparkGlow;
-    float sparkPad0;
-    float sparkPad1;
+    // -- THE DISTANCE HAZE (2026-09-27), in two of the row's three pads ------
+    //
+    // aerialSigma: extinction per metre of the air between the eye and a far
+    // surface -- the blue that puts depth in a mountainside. Not fogDensity,
+    // which is ground mist with a 30 m e-folding height and is gone entirely
+    // a few hundred metres up a granite face. farEdge: where the drawn world
+    // ends, in metres; the haze thickens to the sky's own colour there so the
+    // rim of the far ring reads as distance rather than as a cut. 0 = none.
+    float aerialSigma;
+    float farEdge;
     float sparkPad2;
 
     // Each cascade's min corner in world metres, and its cell size. Snapped to

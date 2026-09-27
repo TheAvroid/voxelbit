@@ -38,7 +38,7 @@ struct Box {
 };
 const Box kFlowerBox[6] = {{3, 3, 3}, {3, 3, 3}, {3, 3, 3}, {3, 3, 8}, {3, 3, 3}, {5, 5, 5}};
 const Box kMushBox[3] = {{8, 8, 7}, {12, 12, 11}, {23, 24, 21}};
-const Box kLilyBox[3] = {{5, 4, 1}, {7, 6, 1}, {9, 9, 3}};
+const Box kLilyBox[4] = {{5, 4, 1}, {7, 6, 1}, {9, 9, 3}, {9, 9, 3}};   // the 4th: pink flower
 
 int gFails = 0;
 void failf(const char *what, uint32_t seed, int slot, const std::string &why) {
@@ -148,7 +148,7 @@ std::string lilyCheck(const VoxModel &m, int slot) {
             if (v && !plIsGreen(m.pal[v - 1][0], m.pal[v - 1][1], m.pal[v - 1][2])) return "a non-green voxel in the leaf";
         }
     if (slot < 2 && m.sz != 1) return "small/medium pads must be one voxel thick";
-    if (slot == 2) {
+    if (slot >= 2) {
         int flower = 0;
         for (int z = 1; z < m.sz; ++z)
             for (int y = 0; y < m.sy; ++y)
@@ -335,7 +335,7 @@ int main(int argc, char **argv) {
         const auto l = generateLilyPads(seed);
         if (f.size() != 6) failf("flowers", seed, -1, "count != 6");
         if (m.size() != 3) failf("mushrooms", seed, -1, "count != 3");
-        if (l.size() != 3) failf("lilies", seed, -1, "count != 3");
+        if (l.size() != 4) failf("lilies", seed, -1, "count != 4");
         std::string why;
         for (int i = 0; i < 6 && i < int(f.size()); ++i) {
             if (!boxIs(f[i], kFlowerBox[i])) failf("flower", seed, i, "wrong box");
@@ -349,7 +349,7 @@ int main(int argc, char **argv) {
             const std::string e = mushroomCheck(m[i]);
             if (!e.empty()) failf("mushroom", seed, i, e);
         }
-        for (int i = 0; i < 3 && i < int(l.size()); ++i) {
+        for (int i = 0; i < 4 && i < int(l.size()); ++i) {
             if (!boxIs(l[i], kLilyBox[i])) failf("lily", seed, i, "wrong box");
             if (!plantGenSelfCheck(l[i], &why)) failf("lily", seed, i, why);
             const std::string e = lilyCheck(l[i], i);

@@ -1,73 +1,202 @@
 // ---------------------------------------------------------------------------
-// pinegen.h -- A SIERRA NEVADA PINE FOREST, GROWN INSTEAD OF LOADED.
+// pinegen.h -- A SIERRA NEVADA CONIFER FOREST, GROWN INSTEAD OF LOADED.
 //
-// The pine band is being rebuilt as the forest round Lake Tahoe and the
-// Desolation Wilderness: Jeffrey pine, lodgepole pine and western white pine on
-// granite, with some red fir. This grows those four species procedurally as
-// ordinary VoxModels -- the same Z-up, 10 cm, palette-indexed grids the .vox
-// loader returns -- in the nine SLOTS the hand-made pine9/pine_1..9.vox filled,
-// at the same sizes, so the density and spacing tuning (and everything else
-// that is positional into the pine range) still holds. The .vox files stay on
-// disk, unused.
+// The pine band is the forest round Lake Tahoe and the Desolation Wilderness:
+// Jeffrey pine on the dry granite, sugar pine on the low west shore, lodgepole
+// in the flats and meadow edges, red fir and western white pine in the mixed
+// belt, mountain hemlock on the cold slopes and whitebark pine at treeline.
+// This grows those seven species as ordinary VoxModels -- the same Z-up, 10 cm,
+// palette-indexed grids the .vox loader returns -- in FIFTY slots (kPgSlots):
+// FORTY-FIVE ADULTS, EVERY ONE AN INDIVIDUAL, and five young trees. pine_1..9 keep
+// the paths the hand-made set filled; the .vox files stay on disk, unused.
 //
 // GPU-free, header-only, stdlib only, deterministic in `seed`.
 //
-//     std::vector<VoxModel> generatePines(uint32_t seed);   // exactly 9, slot order
+//     std::vector<VoxModel> generatePines(uint32_t seed);   // exactly kPgPineCount (50), slot order
 //     VoxModel generatePinecone(uint32_t seed);              // one 3x3x5 cone
+//     std::vector<VoxModel> generateBirches(uint32_t seed); // exactly 16, slot order
 //     bool pineGenSelfCheck(const VoxModel &, std::string *why);
 //
-// THE SLOTS -- the box each is grown in is the hand-made pine's size
-//     0  lodgepole     pine_1  71 x 70 x 264
-//     1  Jeffrey       pine_2  82 x 75 x 258
-//     2  Jeffrey       pine_3  94 x 86 x 296
-//     3  white pine    pine_4  84 x 84 x 276
-//     4  red fir       pine_5  90 x 87 x 285
-//     5  Jeffrey       pine_6  90 x 87 x 305
-//     6  white pine    pine_7  79 x 75 x 247
-//     7  lodgepole     pine_8  61 x 59 x 227
-//     8  lodgepole     pine_9  73 x 72 x 238
-// The crop is symmetric about the trunk, so every width is ODD and never more
-// than the box; the height is the box's to the voxel. A crown that fell short
-// of 94% of the box on an axis gets one more branch out to the wall, so every
-// dimension lands within 90-100% of its slot (tests/pinegen_probe.cpp checks
-// 21 seeds). MEASURED over 12 seeds: 10k-19k voxels for a lodgepole, 20k-37k
-// for the Jeffrey and white pines, 28k-53k for the fir, against 23k-38k for
-// the hand-made set; 60-75 ms for all nine, single-threaded, -O2.
+// The birches (paper birch and quaking aspen, for the birch wood in the wet
+// basins) follow the same rules; see BIRCHES below, and
+// tests/birchgen_probe.cpp.
 //
-// THE SPECIES
-//   JEFFREY     straight thick trunk, cinnamon-orange bark in big vertical
-//               plates with dark recessed fissures; self-pruned, so the lower
-//               ~40% is bare but for a few grey snags; an OPEN, irregular crown
-//               (a quarter of the whorl branches are missing) of long limbs that
-//               sag and then sweep up, ending in upturned bottle-brush tufts.
-//   LODGEPOLE   slender straight grey-brown trunk with thin scaly bark, a
-//               narrow short crown in the top ~45%, and the dead lower branches
-//               it keeps in a stand -- many grey stubs, and the lowest whorls of
-//               the crown dead.
-//   WHITE PINE  small checkered plates below, smooth grey above; distinct whorls
-//               of long horizontal branches that curve up at the ends, a little
-//               narrower crown than the Jeffrey.
-//   RED FIR     dense symmetric spire, whorls of layered flat sprays to low down
-//               (not tufts: a fir's needles line the twig), deep red-brown
-//               furrowed bark below, grey above.
+// WHY ARCHETYPES (user 2026-09-27: "when you made 50 pine trees. you seem to
+// have just made existing pine trees smaller. I want you to create 40
+// procedurally generated and unique pine trees that are adults"). A species
+// recipe reseeded or rescaled is the same tree again. So every slot is a
+// hand-assigned ARCHETYPE -- a crown FORM (PgForm: spire, column, open,
+// umbrella, sparse veteran, sugar-pine arms, doghair, dome, full) plus
+// the TRAITS that happened to this tree (fork, basal twin, multi-stem clump,
+// candelabra after top loss, pistol-grip butt, lean, contorted stem, wind
+// flag, one-sided crown, dead spike top over a replacement leader, broken top,
+// fire-scar catface, lightning spiral, mistletoe brooms, wolf lichen, snags
+// and broken limbs, missing whorls, dense crown, nodding leader, pendulous
+// limbs, conspicuous cones, a dead silver stem, a stunted old tree's thick
+// gnarled wood) -- and its own seed and trait
+// draws. No two adults share a species+form+trait set (the probe checks it),
+// and tests/pinegen_probe.cpp draws each species' adults side by side, along
+// both axes, so any two that read alike are seen.
 //
-// WHAT THE ENGINE RELIES ON, AND HOW EACH IS GUARANTEED (the conventions of the
-// earlier treegen.h, which grew the tropical set the same way)
+// THE SLOTS: slot, species, archetype, height, box (x * y * z voxels, 10 cm).
+// 0-4 are the young (age < 1), 5-49 the adults (age >= 1). FIVE YOUNG, NOT TEN
+// (user 2026-09-27: "only have 5 growing pine trees instead of 10. so 45
+// adult pine trees"): the five added adults, 5-9, are SHORT MATURE trees,
+// 8-13 m -- the stunted veterans of rock, wind and snow that most of the
+// small trees the lidar measures (median ~9 m) are. 10-49 are unchanged.
+//    0 Jeffrey      open-grown sapling cone                      5.0 m   29 x  27 x  50
+//    1 lodgepole    suppressed sapling under canopy              7.0 m   15 x  15 x  70
+//    2 red fir      fir seedling, dense little spire             3.5 m   17 x  15 x  35
+//    3 white pine   whorled pole                                11.0 m   39 x  37 x 110
+//    4 hemlock      nodding sapling                              6.0 m   25 x  23 x  60
+//    5 Jeffrey      stunted veteran in a granite crack          10.0 m   91 x  75 x 100
+//    6 white pine   wind-bent old ridge pine                    12.0 m   87 x  55 x 120
+//    7 red fir      snow-bent J-butt at the snowline            13.0 m   45 x  39 x 130
+//    8 lodgepole    stunted open-grown on a granite bench        9.0 m   55 x  49 x  90
+//    9 hemlock      layered krummholz clump                      8.0 m   65 x  45 x  80
+//   10 Jeffrey      textbook open crown                         28.0 m  113 x 107 x 280
+//   11 Jeffrey      old growth, broad dome of clumps            44.0 m  177 x 167 x 440
+//   12 Jeffrey      candelabra top                              38.0 m  159 x 143 x 380
+//   13 Jeffrey      fire-scarred veteran, few massive limbs     48.0 m  173 x 155 x 480
+//   14 Jeffrey      wind-sculpted dome Jeffrey                  18.0 m  145 x  95 x 180
+//   15 Jeffrey      forked trunk                                34.0 m  149 x 119 x 340
+//   16 Jeffrey      pistol-grip slope tree                      31.0 m  125 x 111 x 310
+//   17 Jeffrey      lightning-struck, dead spike top            41.0 m  147 x 133 x 410
+//   18 Jeffrey      mistletoe witches' brooms                   22.0 m   97 x  91 x 220
+//   19 lodgepole    doghair pole                                24.0 m   37 x  35 x 240
+//   20 lodgepole    meadow-edge open-grown                      16.0 m   67 x  63 x 160
+//   21 lodgepole    witches'-broomed                            21.0 m   63 x  57 x 210
+//   22 lodgepole    subalpine krummholz lean                    15.0 m   75 x  53 x 150
+//   23 lodgepole    basal twin stem                             27.0 m   81 x  65 x 270
+//   24 lodgepole    one-sided, shaded                           22.0 m   67 x  53 x 220
+//   25 lodgepole    snag-laden stand pole, wolf lichen          32.0 m   71 x  63 x 320
+//   26 lodgepole    broken top, bushy crown of new tips         19.0 m   65 x  61 x 190
+//   27 white pine   symmetric whorled spire                     36.0 m  115 x 109 x 360
+//   28 white pine   old silver pine, few heavy limbs            45.0 m  171 x 153 x 450
+//   29 white pine   ridge-flagged                               25.0 m  115 x  79 x 250
+//   30 white pine   double top from the upper third             30.0 m  121 x 103 x 300
+//   31 white pine   gappy, missing whorls, pistol butt          40.0 m  121 x 109 x 400
+//   32 sugar pine   classic long-armed sugar pine               52.0 m  197 x 187 x 520
+//   33 sugar pine   ancient, limbs turned up as leaders         55.0 m  221 x 199 x 550
+//   34 sugar pine   young-mature, first arms                    38.0 m  121 x 115 x 380
+//   35 sugar pine   lopsided arms, leaning                      46.0 m  185 x 133 x 460
+//   36 sugar pine   dead top above live arms                    42.0 m  159 x 143 x 420
+//   37 whitebark    five-stemmed clump                           9.0 m   77 x  69 x  90
+//   38 whitebark    wind-flagged treeline mat                    6.0 m   61 x  37 x  60
+//   39 whitebark    single stem, several upswept leaders        14.0 m   79 x  71 x 140
+//   40 whitebark    clump with silver dead stems                11.0 m   79 x  67 x 110
+//   41 red fir      symmetric spire                             40.0 m  121 x 115 x 400
+//   42 red fir      narrow snow-shedding column                 46.0 m   87 x  83 x 460
+//   43 red fir      spike top over a new leader, wolf lichen    50.0 m  131 x 117 x 500
+//   44 red fir      snow-broken, candelabra of leaders          36.0 m  123 x 111 x 360
+//   45 red fir      dense full crown, upright cones             22.0 m   89 x  83 x 220
+//   46 red fir      one-sided, broken limbs                     33.0 m   99 x  79 x 330
+//   47 hemlock      classic nodding leader                      26.0 m   93 x  89 x 260
+//   48 hemlock      old columnar hemlock                        30.0 m   73 x  65 x 300
+//   49 hemlock      treeline twin, skirted                      16.0 m   89 x  65 x 160
+// The lidar scatter takes the slot nearest a measured tree's height within the
+// species its elevation rolls (ChunkMesher::lidarSpecies), so the heights are
+// spread: 3.5-11 m young, 6-14 m whitebark, 9-32 m lodgepole, 8-30 m
+// hemlock, 10-48 m Jeffrey, 13-50 m red fir, 12-45 m white pine, 38-55 m
+// sugar pine (the tallest pine there is); twelve adults are 16 m or less.
+//
+// THE SPECIES, AND WHAT EACH HAS TO READ AS
+//   JEFFREY     a straight thick bole of cinnamon-orange JIGSAW PLATES with
+//               dark recessed fissures (a young "blackjack" is dark grey-brown);
+//               an open, irregular crown of long limbs that sag and sweep up,
+//               ending in CLUMPS of long blue-green needle tufts; old trees go
+//               broad-domed or keep a few massive upcurved limbs with sky
+//               between them.
+//   SUGAR PINE  the tallest pine: a long clean purple-brown bole of long
+//               ridges, and LONG, near-level, kinked ARMS high on it, the upper
+//               as long as the lower, foliage in clumps along them and the
+//               25-50 cm cones hanging in twos and threes from their ends.
+//   LODGEPOLE   (Sierra "tamarack pine") slender, thin orange-grey scaly bark,
+//               a short narrow crown of short yellow-green needles and the dead
+//               grey stubs a stand leaves below it; mistletoe brooms.
+//   WHITE PINE  small squarish checkered plates below, smooth grey above;
+//               regular whorls of level limbs that curve up at the ends,
+//               slender cones hanging from the upper tips; old trees a few
+//               heavy limbs and a dead spike.
+//   WHITEBARK   treeline: smooth chalky pale-grey bark, several stems from one
+//               root (a nutcracker's cache), upswept limbs with yellow-green
+//               brushes at their ends, purple cones; wind-flagged over a
+//               krummholz skirt where it is exposed.
+//   RED FIR     a dense symmetric spire of layered flat sprays, deep red-brown
+//               furrowed bark below, silver-grey above, barrel cones upright on
+//               the top whorls; snow-broken tops and spike tops when old; WOLF
+//               LICHEN from the winter snow line up.
+//   HEMLOCK     the NODDING LEADER, pendulous limbs with drooping sprays of
+//               needles all round the twig, dark purplish red-brown furrowed
+//               bark; at treeline a skirt of low limbs.
+//
+// HOW A TREE IS GROWN (pgTree). STEMS first (PgAxis: a centre and radius per
+// voxel layer) -- the bole, and any fork, twin, clump, candelabra or
+// replacement leader, each z-monotone and never flatter than 45 degrees so a
+// z-slice is one ellipse; bark is drawn on them as plates on an unrolled
+// cylinder, with the scars cut in. Then WHORLS up each stem's crown band, the
+// branch lengths from the form's envelope (normalised so the widest whorl
+// meets the box), an azimuth mask (flag, one-sided, away from a partner stem)
+// and a per-branch jitter, so lengths vary within a whorl and whorls go
+// missing. A BRANCH is a centreline (bezier, or a kinked polyline for a sugar
+// pine arm) drawn as a tapered limb with alternating twigs, tertiary side
+// shoots, and foliage by species: bottle-brush tufts (pines), flat sprays
+// (fir), drooping all-round sprays (hemlock). Old growth and long mature limbs
+// end in PADS grown by space colonisation (as shrubgen.h): the clumped cloud
+// of an old pine's crown. Then cones, brooms, lichen, snags; a branch to the
+// wall if the crown is short of 94% of the box on an axis; the ground strip;
+// and the flood.
+//
+// WHAT THE ENGINE RELIES ON, AND HOW EACH IS GUARANTEED
+//   * NO FLAT TOPS (user 2026-09-27: "some of the trees have flat tops: fix
+//     this"). A crown that grows into the box ceiling is clipped by the grid
+//     into a plate. Every stem's top is an apex, and nothing live rises above
+//     the CROWN CAP falling away from it (see pgTree): limbs high in the crown
+//     are shortened under it, tips, twig ends and pads are held a foliage
+//     length below it, the leader's tuft ends at the tip, so the top layer is
+//     the leader alone and a multi-leader tree has one point per leader. There
+//     is no flat form; the old "flat-topped" Jeffrey is a broad dome of clumps
+//     and the shade-flattened fir seedling is a small spire. The probe fails a
+//     top layer over max(9, 0.4% of the widest layer) voxels, or any in-plane
+//     cluster in the top 3% wider than 1.1 m and 35% of the crown's extent.
 //   * NOTHING FLOATS: after growing, a 26-connected flood from the z=0 layer
-//     keeps what it reaches and deletes the rest.
-//   * z=0 is the trunk foot, and the crop is SYMMETRIC about it in x and y, so
-//     the base sits at (sx/2, sy/2).
+//     keeps what it reaches and deletes the rest (pgFinish).
+//   * NOTHING BUT THE BOLE BELOW 0.5 m: the fell seeds its flood from the
+//     model's bottom rows, so a limb there anchors a felled crown. Limbs are
+//     clamped to END above z=6, and below z=5 only wood within a ground stem's
+//     radius + 1.5 survives -- a twin's two stems and a clump's five are all
+//     bole. The probe checks every voxel at z=1..4 is wood near the footprint.
+//   * z=0 is bark only, its centroid on the x/y centre, and the crop is
+//     SYMMETRIC about it, so every width is ODD; a leaning or flagged tree's
+//     box just holds the lean.
 //   * Needles are green-dominant (g >= max(r,b)+8), bark never is
 //     (g+5 <= max(r,b)) -- voxelworld.h's classifier is c[1]>c[0]&&c[1]>c[2],
 //     and a colour near that line would flip class under the palette match.
+//     Wolf lichen is chartreuse FOLIAGE by that rule (212 >= 178+8).
 //   * Wood wins over needles: a needle write never overwrites anything, a wood
 //     write always does, so limbs run unbroken through the tufts.
-//   * A SMALL PALETTE, AND MOSTLY COLOURS THE TABLE ALREADY HOLDS. The global
-//     colour table is 255 entries and has been full before. Every model uses
-//     <= 10 colours; the pine9 bark ramp, pine9 needle greens and the
-//     birch/oak greens are reused EXACTLY. Five colours are new to the table
-//     (see kPgNewColours below): the Jeffrey/fir cinnamon and red-brown, the
-//     fissure dark, and two blue-greens.
+//   * Every model fills 90-100% of its slot box on every axis.
+//   * A SMALL PALETTE, MOSTLY COLOURS THE TABLE ALREADY HOLDS. The world colour
+//     table is 255 entries and nearly full, and pines register first. <= 12
+//     colours a model; the pine9 bark ramp and needles, the birch/oak greens
+//     and the birch lenticel black are reused EXACTLY. kPgNewColours lists the
+//     pines' own: the five from the first set (Jeffrey cinnamon and red-brown,
+//     fissure dark, two blue-greens) and SIX added for this set --
+//         kPgSugarBark  (118, 88, 96)   sugar pine bark; fir and whitebark cones
+//         kPgPaleBark   (146,140,150)   whitebark, silver fir bole, bleached wood  = chaparral kSgWtStem2
+//         kPgChalk      (178,175,184)   whitebark chalk, a dead silver stem        = chaparral kSgWtStem1
+//         kPgHemBark    (100, 58, 66)   mountain hemlock bark
+//         kPgWolfLichen (178,212, 44)   wolf lichen (foliage class)
+//         kPgGlaucous   (100,132,116)   silvery blue-green needles                 = chaparral kSgWtLeaf0
+//     Each is more than kModelMatch (16) from every other pine colour; the
+//     three marked are exactly chaparral entries, so with the chaparral loaded
+//     they cost nothing extra.
+//
+// MEASURED (tests/pinegen_probe.cpp, g++ -O2): all fifty in ~110 ms on every
+// hardware thread; 1k-135k voxels a tree, 2.0 M in all (the first set: 1.4 M);
+// dense grids 195 MB for all fifty (the first set: 110 MB); deterministic; the
+// contract holds over 25 seeds; the birches and the cone are bit-identical to
+// the first set's. MSVC /W4 /WX clean.
 //
 // Every helper lives in v2::pinegen and every type is Pg-prefixed: v2 already
 // has an Rng and a dozen other common names.
@@ -78,10 +207,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace v2 {
@@ -184,7 +315,21 @@ inline constexpr PgCol kPgRedBrown{138, 80, 54};  // Jeffrey plate / red fir rid
 inline constexpr PgCol kPgFissure{60, 44, 36};    // the dark in the fissures
 inline constexpr PgCol kPgBG0{40, 72, 52};        // deep blue-green needle
 inline constexpr PgCol kPgBG1{58, 92, 68};        // blue-green needle
-inline constexpr std::array<PgCol, 5> kPgNewColours{kPgOrange, kPgRedBrown, kPgFissure, kPgBG0, kPgBG1};
+// NEW for the forty-adult set (2026-09-27) -- six more, the whole budget the
+// three new species and the lichen needed (the brief allowed eight). Each is
+// more than kModelMatch (16) from every pine colour above, so they mint. Three
+// of them are EXACTLY chaparral colours (shrubgen.h's whitethorn stems and
+// leaf), so once the chaparral loads they are one entry each, not two.
+inline constexpr PgCol kPgSugarBark{118, 88, 96};  // sugar pine bark, purple-brown; fir/whitebark cones
+inline constexpr PgCol kPgPaleBark{146, 140, 150}; // whitebark bark, silver fir bole, bleached spike (= kSgWtStem2)
+inline constexpr PgCol kPgChalk{178, 175, 184};    // whitebark's chalky bark, a silver dead stem (= kSgWtStem1)
+inline constexpr PgCol kPgHemBark{100, 58, 66};    // mountain hemlock, dark purplish red-brown
+inline constexpr PgCol kPgWolfLichen{178, 212, 44};    // wolf lichen, chartreuse -- FOLIAGE class: 212 >= 178+8
+inline constexpr PgCol kPgGlaucous{100, 132, 116}; // silvery blue-green needle: white pine, fir, hemlock (= kSgWtLeaf0)
+// ...and one reused EXACTLY from the birches below (their lenticel black):
+inline constexpr PgCol kPgChar{44, 42, 47};        // the charred hollow of a catface
+inline constexpr std::array<PgCol, 11> kPgNewColours{kPgOrange,   kPgRedBrown, kPgFissure, kPgBG0,     kPgBG1,     kPgSugarBark,
+                                                     kPgPaleBark, kPgChalk,    kPgHemBark, kPgWolfLichen, kPgGlaucous};
 
 // Wood colours are added first, needles after; the grid's firstLeaf splits them.
 struct PgPal {
@@ -327,9 +472,24 @@ inline VoxModel pgFinish(PgGrid &g, const PgPal &pal) {
 }
 
 // ============================================================================
-// SPECIES
+// SPECIES, FORMS AND TRAITS
 // ============================================================================
-enum PgKind : int { kPgJeffrey = 0, kPgLodgepole = 1, kPgWhitePine = 2, kPgRedFir = 3 };
+enum PgKind : int {
+    kPgJeffrey = 0,
+    kPgLodgepole = 1,
+    kPgWhitePine = 2,
+    kPgRedFir = 3,
+    kPgSugarPine = 4,
+    kPgWhitebark = 5,
+    kPgHemlock = 6,
+    // THE BROADLEAVES of the birch wood (user 2026-09-27: "generate the birch
+    // trees using the same data the pine trees are using"). Their PgSp rows
+    // below drive birchgen.h's grower, which is pgTree's plumbing -- stems,
+    // bark stamping, space colonisation -- with a broadleaf crown. pgTree
+    // itself is never called with these.
+    kPgBirch = 7,     // paper birch
+    kPgQAspen = 8     // quaking aspen (kPgAspen is taken by the old PgBirchKind below)
+};
 
 inline const char *pgKindName(int k) {
     switch (k) {
@@ -337,153 +497,924 @@ inline const char *pgKindName(int k) {
         case kPgLodgepole: return "lodgepole pine";
         case kPgWhitePine: return "western white pine";
         case kPgRedFir: return "red fir";
+        case kPgSugarPine: return "sugar pine";
+        case kPgWhitebark: return "whitebark pine";
+        case kPgHemlock: return "mountain hemlock";
+        case kPgBirch: return "paper birch";
+        case kPgQAspen: return "quaking aspen";
         default: return "?";
     }
 }
 
-struct PgSpecies {
-    float r0a, r0b;            // trunk radius at breast height, voxels
-    float baseA, baseB;        // lowest live whorl, fraction of H
-    float gapA, gapB;          // whorl spacing, voxels
-    int nbA, nbB;              // branches per whorl
-    float skip;                // chance a whorl branch is missing
-    float lenExp;              // crown profile (1-u)^lenExp
-    float jitA, jitB;          // per-branch length factor
-    float pitchLo, pitchHi;    // initial slope (dz per horizontal) bottom..top of crown
-    float dip, rise;           // sag in the middle, upturn at the tip (fractions of L)
+// THE SILHOUETTE a crown is grown to. A form is the envelope the whorls fill
+// (pgProfile) and, for the three old-growth forms, a different way of building
+// the crown altogether: massive limbs ending in foliage PADS grown by space
+// colonisation, or a sugar pine's long arms.
+enum PgForm : int {
+    kPgSpire = 0,     // a cone, longest limbs lowest: fir, hemlock, a young pine
+    kPgColumn = 1,    // a narrow cylinder under a short cone: the snow-shedding fir
+    kPgOpen = 2,      // the open ovate pine crown, widest a third up, round-topped
+    kPgUmbrella = 3,  // old growth: massive upcurved limbs ending in a broad rounded dome of clumps
+    kPgSparse = 4,    // a veteran's few massive limbs and the sky between them
+    kPgArms = 5,      // sugar pine: long horizontal arms high on a clean bole
+    kPgHigh = 6,      // doghair: a short narrow crown on the top of a bare pole
+    kPgDome = 7,      // a rounded bush: whitebark, a broken-topped lodgepole
+    kPgFull = 8,      // open-grown: a broad cone, green nearly to the ground
+};
+
+// TRAITS: the events and circumstances that make one tree an individual. A
+// slot takes a form and any number of these; the generator reads each one.
+enum : uint32_t {
+    kPgFork = 1u << 0,        // the trunk forks into two leaders from mid-height
+    kPgTwin = 1u << 1,        // two stems from one root (both are bole)
+    kPgMulti = 1u << 2,       // three to five stems from one root (whitebark)
+    kPgCandelabra = 1u << 3,  // top lost; limbs below it turned up as new leaders
+    kPgPistol = 1u << 4,      // the butt sweeps downhill, then the stem stands up
+    kPgLean = 1u << 5,        // the whole stem leans
+    kPgTwist = 1u << 6,       // a contorted, sinuous stem (wind, snow creep)
+    kPgFlag = 1u << 7,        // wind-flagged: limbs only on the leeward side
+    kPgOneSide = 1u << 8,     // a neighbour shaded one side
+    kPgSpike = 1u << 9,       // dead spike top, a live replacement leader below it
+    kPgBroken = 1u << 10,     // top snapped off; a bushy crown of new tops round the stub
+    kPgCatface = 1u << 11,    // a fire scar hollowed into the foot of the bole
+    kPgLightning = 1u << 12,  // a spiral strip of bark blown off by lightning
+    kPgBrooms = 1u << 13,     // dwarf-mistletoe witches' brooms
+    kPgLichen = 1u << 14,     // wolf lichen above the snow line and on dead wood
+    kPgSnags = 1u << 15,      // broken limbs, dead stubs, dead lower crown
+    kPgGappy = 1u << 16,      // missing whorls, big gaps
+    kPgDense = 1u << 17,      // a full, dense crown
+    kPgNod = 1u << 18,        // hemlock's nodding leader
+    kPgDroop = 1u << 19,      // pendulous branches
+    kPgCones = 1u << 20,      // conspicuous cones (hanging, or upright on a fir)
+    kPgDeadStem = 1u << 21,   // one stem of a clump is a silver snag
+    kPgStunted = 1u << 22,    // old but short: a thick, gnarled bole and limbs for its height
+    // ...and four the broadleaves bring (birchgen.h's archetypes):
+    kPgConk = 1u << 23,       // a black chaga canker bulging from an old birch's stem
+    kPgScar = 1u << 24,       // aspen: the black scarred lower bole (elk, sunscald, canker)
+    kPgOldFoot = 1u << 25,    // a dark, furrowed foot -- the bark of an old birch's base
+    kPgThin = 1u << 26,       // a thin crown, sky through it
+};
+
+struct PgSp {
+    float rPerM;             // trunk radius at the foot per metre of height, voxels
+    int style;               // branch style (PgBr)
+    float baseA, baseB;      // lowest live whorl of an adult, fraction of H
+    float gapA, gapB;        // whorl spacing at 26.5 m, voxels
+    int nbA, nbB;            // branches per whorl
+    float skip;              // chance a whorl branch is missing
+    float jitA, jitB;        // per-branch length factor: lengths vary within a whorl
+    float pitchLo, pitchHi;  // initial slope (dz per horizontal), bottom..top of crown
+    float dip, rise;         // sag mid-branch, upturn at the tip (fractions of L)
     float twigUp, twigLen, twigGap;
     float tuftLen;
     int tuftN;
-    bool spray;                // fir: needles line the twigs, flat
-    int snagA, snagB;          // dead stubs on the bare trunk
-    float deadFrac;            // bottom fraction of the crown whose branches may be dead
-    float deadChance;
-    float rMax;                // thickest branch radius
-    float reach;               // fraction of the box the longest branch reaches
-    float twigFrom;            // needles only on the branch beyond this fraction
+    float twigFrom;          // foliage only beyond this fraction of a long branch
+    float rMaxPerM;          // thickest ordinary limb, voxels per metre of height
+    float deadFrac, deadChance;
+    int snagA, snagB;        // dead stubs on the bare bole
 };
 
-inline PgSpecies pgSpecies(int kind) {
-    PgSpecies s{};
+enum PgBr : int { kPgBrPine = 0, kPgBrFir = 1, kPgBrHem = 2, kPgBrArm = 3, kPgBrUp = 4, kPgBrLimb = 5,
+                  kPgBrBirch = 6,    // sympodial ascending limbs, arching out, pendulous twigs
+                  kPgBrAspen = 7 };  // short stiff upswept limbs, twigs held out
+
+inline PgSp pgSp(int kind) {
     switch (kind) {
         case kPgJeffrey:
-            s = {3.6f, 4.4f, 0.36f, 0.46f, 7.5f, 11.5f, 3, 5, 0.33f, 0.55f, 0.55f, 1.1f, -0.25f, 0.65f,
-                 0.16f, 0.34f, 0.75f, 5.0f, 3.4f, 3.6f, 16, false, 3, 6, 0.10f, 0.35f, 1.5f, 1.0f, 0.5f};
-            break;
+            return {0.125f, kPgBrPine, 0.36f, 0.46f, 7.5f, 11.5f, 3, 5, 0.33f, 0.55f, 1.12f, -0.25f, 0.65f,
+                    0.16f, 0.34f, 0.75f, 3.4f, 3.6f, 5.0f, 16, 0.5f, 0.057f, 0.10f, 0.35f, 3, 6};
         case kPgLodgepole:
-            s = {2.3f, 2.9f, 0.52f, 0.60f, 5.0f, 7.5f, 4, 5, 0.12f, 0.8f, 0.72f, 1.0f, -0.2f, 0.45f,
-                 0.20f, 0.20f, 0.45f, 3.5f, 2.6f, 2.6f, 11, false, 10, 18, 0.25f, 0.6f, 0.9f, 1.0f, 0.3f};
-            break;
+            return {0.09f, kPgBrPine, 0.50f, 0.60f, 5.0f, 7.5f, 4, 5, 0.12f, 0.72f, 1.08f, -0.2f, 0.45f,
+                    0.20f, 0.20f, 0.45f, 2.6f, 2.6f, 3.5f, 11, 0.3f, 0.034f, 0.25f, 0.6f, 10, 18};
         case kPgWhitePine:
-            s = {3.0f, 3.5f, 0.30f, 0.38f, 8.5f, 12.0f, 4, 5, 0.2f, 0.7f, 0.8f, 1.05f, -0.08f, 0.3f,
-                 0.10f, 0.35f, 0.35f, 4.0f, 2.8f, 3.0f, 13, false, 3, 6, 0.10f, 0.4f, 1.1f, 1.0f, 0.4f};
-            break;
-        default:  // red fir
-            s = {3.5f, 4.1f, 0.10f, 0.16f, 5.0f, 7.0f, 5, 6, 0.05f, 1.0f, 0.78f, 1.04f, -0.32f, 0.12f,
-                 0.12f, 0.12f, 0.10f, 5.0f, 2.4f, 2.0f, 0, true, 2, 4, 0.12f, 0.5f, 1.1f, 1.0f, 0.1f};
-            break;
+            return {0.115f, kPgBrPine, 0.30f, 0.38f, 8.5f, 12.0f, 4, 5, 0.2f, 0.8f, 1.08f, -0.08f, 0.3f,
+                    0.10f, 0.35f, 0.35f, 2.8f, 3.0f, 4.0f, 13, 0.4f, 0.042f, 0.10f, 0.4f, 3, 6};
+        case kPgRedFir:
+            return {0.125f, kPgBrFir, 0.10f, 0.16f, 5.0f, 7.0f, 5, 6, 0.05f, 0.78f, 1.08f, -0.32f, 0.12f,
+                    0.12f, 0.12f, 0.10f, 5.0f, 2.4f, 2.0f, 0, 0.1f, 0.042f, 0.12f, 0.5f, 2, 4};
+        case kPgSugarPine:
+            return {0.15f, kPgBrPine, 0.42f, 0.55f, 9.0f, 14.0f, 3, 5, 0.4f, 0.5f, 1.1f, -0.12f, 0.2f,
+                    0.10f, 0.18f, 0.45f, 3.0f, 3.4f, 4.2f, 14, 0.45f, 0.06f, 0.10f, 0.4f, 3, 6};
+        case kPgWhitebark:
+            return {0.20f, kPgBrUp, 0.08f, 0.20f, 3.5f, 5.0f, 3, 5, 0.15f, 0.7f, 1.1f, 0.15f, 0.55f,
+                    0.05f, 0.3f, 0.8f, 2.2f, 2.0f, 3.2f, 14, 0.45f, 0.08f, 0.2f, 0.4f, 1, 3};
+        // THE BROADLEAVES. The fields mean what they mean for a conifer, read
+        // for a birch: the "whorl" gap is the spacing of the alternate scaffold
+        // limbs up the stem, nb the limbs per node (1-2, spiralled at the
+        // golden angle), pitch how steeply a limb climbs (a paper birch's
+        // ascend at 30-60 deg and arch out, an aspen's are held stiffly up),
+        // dip/rise the arch of a limb (a paper birch's outer limb sags; an
+        // aspen's turns up), twigUp the hang of the twigs (paper birch
+        // pendulous, aspen held out), tuft the size of a LEAF SPRAY -- the
+        // few leaves on a short shoot -- and twigFrom where along a twig they
+        // start. THE CROWN BASE IS MEASURED (Russell & Weiskittel 2011, stand-
+        // grown live crown ratio): paper birch 0.44 +- 0.15, aspen 0.39 +-
+        // 0.15 -- so a stand birch's crown starts at 45-64% of its height, an
+        // aspen's at 52-70%. Open-grown forms move it down (birchgen.h). The
+        // trunk (rPerM) and crown width are NOT read from here for these two:
+        // birchgen.h takes them from the Minnesota FIA height-diameter fit and
+        // Bechtold's crown-width equations.
+        case kPgBirch:
+            return {0.10f, kPgBrBirch, 0.45f, 0.64f, 5.0f, 8.0f, 1, 2, 0.15f, 0.6f, 1.1f, 0.55f, 1.6f,
+                    0.18f, -0.10f, -0.55f, 5.0f, 2.5f, 2.6f, 12, 0.35f, 0.05f, 0.12f, 0.3f, 1, 3};
+        case kPgQAspen:
+            return {0.09f, kPgBrAspen, 0.52f, 0.70f, 4.0f, 6.5f, 1, 2, 0.2f, 0.5f, 1.0f, 1.0f, 2.4f,
+                    0.05f, 0.08f, 0.25f, 2.6f, 2.0f, 2.3f, 10, 0.25f, 0.04f, 0.15f, 0.35f, 1, 4};
+        default:  // mountain hemlock
+            return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
+                    0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
     }
-    return s;
 }
 
-// One tree, grown in a box of (2*hx+1) x (2*hy+1) x H.
-inline VoxModel pgTree(uint32_t seed, int kind, int hx, int hy, int H) {
-    const PgSpecies sp = pgSpecies(kind);
-    PgRng r(seed);
-    PgPal pal;
+// ============================================================================
+// THE SLOTS
+// ============================================================================
+struct PgSlot {
+    int sx, sy, sz;
+    int kind;
+    float age;   // < 1 young (the fraction of the species' mature height), >= 1 adult
+};
 
-    // -- palette: wood first, then needles, dark to light --------------------
-    uint8_t cA = 0, cB = 0, cC = 0, cFis = 0, cDead = 0, cLimb = 0, cLimb2 = 0;
-    std::vector<uint8_t> greens;
+// FORTY-FIVE ADULTS AND FIVE YOUNG TREES, EVERY ONE AN INDIVIDUAL (user 2026-09-27:
+// "you seem to have just made existing pine trees smaller. I want you to
+// create 40 procedurally generated and unique pine trees that are adults").
+// So a slot is not a species and a height: it is a hand-assigned ARCHETYPE --
+// a form plus the traits that happened to this tree -- and its own seed. No
+// two adults share a form+trait set, and the probe draws them side by side.
+//
+// wr is the box width over the height, asp the y width over the x width (a
+// flagged or one-sided crown is laid along x, so its box is narrower in y).
+struct PgSlotSpec {
+    int kind;
+    float hM;
+    float wr, asp;
+    int form;
+    uint32_t tr;
+    const char *arch;
+};
+inline constexpr int kPgPineCount = 50;
+inline constexpr int kPgYoungCount = 5;
+inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
+    // -- the young: 0..4 (user 2026-09-27: "only have 5 growing pine trees") ----
+    {kPgJeffrey, 5.0f, 0.56f, 0.94f, kPgFull, kPgDense, "open-grown sapling cone"},
+    {kPgLodgepole, 7.0f, 0.22f, 0.9f, kPgSpire, kPgGappy | kPgLean | kPgSnags, "suppressed sapling under canopy"},
+    {kPgRedFir, 3.5f, 0.5f, 0.9f, kPgSpire, kPgDense, "fir seedling, dense little spire"},
+    {kPgWhitePine, 11.0f, 0.36f, 0.95f, kPgSpire, 0, "whorled pole"},
+    {kPgHemlock, 6.0f, 0.42f, 0.9f, kPgSpire, kPgNod | kPgDroop, "nodding sapling"},
+    // -- SHORT ADULTS: 5..9 ----------------------------------------------------------
+    // Old trees that never got tall -- rock, wind, snow and a short season --
+    // so the small trees the lidar measures (median ~9 m) are drawn as the
+    // stunted veterans most of them are, not as saplings.
+    {kPgJeffrey, 10.0f, 0.9f, 0.84f, kPgDome, kPgStunted | kPgTwist | kPgSnags, "stunted veteran in a granite crack"},
+    {kPgWhitePine, 12.0f, 0.72f, 0.64f, kPgOpen, kPgStunted | kPgFlag | kPgLean, "wind-bent old ridge pine"},
+    {kPgRedFir, 13.0f, 0.34f, 0.9f, kPgSpire, kPgPistol | kPgLichen, "snow-bent J-butt at the snowline"},
+    {kPgLodgepole, 9.0f, 0.6f, 0.92f, kPgDome, kPgStunted | kPgTwist | kPgGappy, "stunted open-grown on a granite bench"},
+    {kPgHemlock, 8.0f, 0.82f, 0.7f, kPgSpire, kPgMulti | kPgFlag | kPgNod | kPgDroop, "layered krummholz clump"},
+    // -- Jeffrey pine: 10..18 -----------------------------------------------------
+    {kPgJeffrey, 28.0f, 0.4f, 0.95f, kPgOpen, kPgCones, "textbook open crown"},
+    {kPgJeffrey, 44.0f, 0.4f, 0.95f, kPgUmbrella, kPgSnags, "old growth, broad dome of clumps"},
+    {kPgJeffrey, 38.0f, 0.42f, 0.9f, kPgOpen, kPgCandelabra, "candelabra top"},
+    {kPgJeffrey, 48.0f, 0.36f, 0.9f, kPgSparse, kPgCatface | kPgSnags, "fire-scarred veteran, few massive limbs"},
+    {kPgJeffrey, 18.0f, 0.8f, 0.66f, kPgOpen, kPgFlag | kPgTwist | kPgLean, "wind-sculpted dome Jeffrey"},
+    {kPgJeffrey, 34.0f, 0.44f, 0.8f, kPgOpen, kPgFork, "forked trunk"},
+    {kPgJeffrey, 31.0f, 0.4f, 0.9f, kPgOpen, kPgPistol | kPgGappy, "pistol-grip slope tree"},
+    {kPgJeffrey, 41.0f, 0.36f, 0.9f, kPgOpen, kPgLightning | kPgSpike, "lightning-struck, dead spike top"},
+    {kPgJeffrey, 22.0f, 0.44f, 0.95f, kPgOpen, kPgBrooms, "mistletoe witches' brooms"},
+    // -- lodgepole pine: 19..26 ---------------------------------------------------
+    {kPgLodgepole, 24.0f, 0.15f, 0.95f, kPgHigh, 0, "doghair pole"},
+    {kPgLodgepole, 16.0f, 0.42f, 0.95f, kPgFull, kPgDense, "meadow-edge open-grown"},
+    {kPgLodgepole, 21.0f, 0.3f, 0.9f, kPgOpen, kPgBrooms | kPgSnags, "witches'-broomed"},
+    {kPgLodgepole, 15.0f, 0.5f, 0.7f, kPgOpen, kPgTwist | kPgLean | kPgFlag, "subalpine krummholz lean"},
+    {kPgLodgepole, 27.0f, 0.3f, 0.8f, kPgSpire, kPgTwin, "basal twin stem"},
+    {kPgLodgepole, 22.0f, 0.3f, 0.8f, kPgSpire, kPgOneSide, "one-sided, shaded"},
+    {kPgLodgepole, 32.0f, 0.22f, 0.9f, kPgHigh, kPgSnags | kPgLichen, "snag-laden stand pole, wolf lichen"},
+    {kPgLodgepole, 19.0f, 0.34f, 0.95f, kPgDome, kPgBroken, "broken top, bushy crown of new tips"},
+    // -- western white pine: 27..31 -------------------------------------------------
+    {kPgWhitePine, 36.0f, 0.32f, 0.95f, kPgSpire, kPgCones, "symmetric whorled spire"},
+    {kPgWhitePine, 45.0f, 0.38f, 0.9f, kPgSparse, kPgSpike | kPgCones, "old silver pine, few heavy limbs"},
+    {kPgWhitePine, 25.0f, 0.46f, 0.68f, kPgOpen, kPgFlag, "ridge-flagged"},
+    {kPgWhitePine, 30.0f, 0.4f, 0.85f, kPgOpen, kPgFork | kPgCones, "double top from the upper third"},
+    {kPgWhitePine, 40.0f, 0.3f, 0.9f, kPgSpire, kPgGappy | kPgPistol, "gappy, missing whorls, pistol butt"},
+    // -- sugar pine: 32..36 ---------------------------------------------------------
+    {kPgSugarPine, 52.0f, 0.38f, 0.95f, kPgArms, kPgCones, "classic long-armed sugar pine"},
+    {kPgSugarPine, 55.0f, 0.4f, 0.9f, kPgArms, kPgCandelabra | kPgCones | kPgSnags, "ancient, limbs turned up as leaders"},
+    {kPgSugarPine, 38.0f, 0.32f, 0.95f, kPgSpire, kPgCones, "young-mature, first arms"},
+    {kPgSugarPine, 46.0f, 0.4f, 0.72f, kPgArms, kPgOneSide | kPgLean | kPgCones, "lopsided arms, leaning"},
+    {kPgSugarPine, 42.0f, 0.38f, 0.9f, kPgArms, kPgSpike | kPgCones, "dead top above live arms"},
+    // -- whitebark pine: 37..40 ------------------------------------------------------
+    {kPgWhitebark, 9.0f, 0.86f, 0.9f, kPgDome, kPgMulti | kPgCones, "five-stemmed clump"},
+    {kPgWhitebark, 6.0f, 1.0f, 0.62f, kPgDome, kPgMulti | kPgFlag | kPgTwist, "wind-flagged treeline mat"},
+    {kPgWhitebark, 14.0f, 0.56f, 0.9f, kPgOpen, kPgCandelabra | kPgLichen | kPgCones, "single stem, several upswept leaders"},
+    {kPgWhitebark, 11.0f, 0.72f, 0.85f, kPgDome, kPgMulti | kPgDeadStem | kPgLichen, "clump with silver dead stems"},
+    // -- red fir: 41..46 ----------------------------------------------------------------
+    {kPgRedFir, 40.0f, 0.3f, 0.95f, kPgSpire, kPgCones, "symmetric spire"},
+    {kPgRedFir, 46.0f, 0.19f, 0.95f, kPgColumn, 0, "narrow snow-shedding column"},
+    {kPgRedFir, 50.0f, 0.26f, 0.9f, kPgColumn, kPgSpike | kPgLichen, "spike top over a new leader, wolf lichen"},
+    {kPgRedFir, 36.0f, 0.34f, 0.9f, kPgOpen, kPgCandelabra | kPgLichen, "snow-broken, candelabra of leaders"},
+    {kPgRedFir, 22.0f, 0.4f, 0.95f, kPgFull, kPgDense | kPgCones, "dense full crown, upright cones"},
+    {kPgRedFir, 33.0f, 0.3f, 0.8f, kPgSpire, kPgOneSide | kPgLichen | kPgSnags, "one-sided, broken limbs"},
+    // -- mountain hemlock: 47..49 ------------------------------------------------------
+    {kPgHemlock, 26.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "classic nodding leader"},
+    {kPgHemlock, 30.0f, 0.24f, 0.9f, kPgColumn, kPgNod | kPgDroop | kPgLichen, "old columnar hemlock"},
+    {kPgHemlock, 16.0f, 0.56f, 0.72f, kPgSpire, kPgTwin | kPgLean | kPgDroop | kPgNod, "treeline twin, skirted"},
+}};
+inline const char *pgSlotArchetype(int i) {
+    return i >= 0 && i < kPgPineCount ? kPgSlotSpecs[size_t(i)].arch : "?";
+}
+
+// The height the species reaches as a mature tree: a young slot's age is its
+// fraction of it; an adult's is at least 1 and grows past it into old growth.
+inline float pgMatureM(int kind) {
+    switch (kind) {
+        case kPgLodgepole: return 20.0f;
+        case kPgWhitebark: return 8.0f;
+        case kPgHemlock: return 22.0f;
+        case kPgSugarPine: return 35.0f;
+        case kPgBirch: return 20.0f;
+        case kPgQAspen: return 18.0f;
+        default: return 28.0f;
+    }
+}
+
+// THE BROADLEAVES' MEASURED SIZES (user 2026-09-27: "pull real measurements
+// for paper birch and quaking aspen"):
+//   DBH from height -- Mondino et al. 2020, Minnesota FIA, H(m) = a D(m)^b:
+//     paper birch a 31.658 b 0.504, aspen a 36.966 b 0.530.
+//   crown width from DBH -- Bechtold 2003, stand-grown CW(ft) = b0 + b1 D(in):
+//     birch 5.2177 + 1.3332 D, aspen 4.6305 + 1.2798 D; open-grown (FVS Lake
+//     States): birch 3.639 + 1.953 D, aspen 4.203 + 2.129 D.
+inline float pgDbhM(int kind, float hM) {
+    return kind == kPgQAspen ? std::pow(hM / 36.966f, 1.0f / 0.530f) : std::pow(hM / 31.658f, 1.0f / 0.504f);
+}
+inline float pgCrownWidthM(int kind, float hM, bool open) {
+    const float din = pgDbhM(kind, hM) * 39.37f;
+    const float ft = kind == kPgQAspen ? (open ? 4.203f + 2.129f * din : 4.6305f + 1.2798f * din)
+                                       : (open ? 3.639f + 1.953f * din : 5.2177f + 1.3332f * din);
+    return ft * 0.3048f;
+}
+
+inline std::array<PgSlot, kPgPineCount> pgMakeSlots() {
+    std::array<PgSlot, kPgPineCount> out{};
+    for (int i = 0; i < kPgPineCount; ++i) {
+        const PgSlotSpec &sp = kPgSlotSpecs[size_t(i)];
+        const float a = sp.hM / pgMatureM(sp.kind);
+        const float age = i < kPgYoungCount ? std::clamp(a, 0.1f, 0.9f) : std::clamp(a, 1.0f, 1.8f);
+        const int sz = int(sp.hM * 10.0f + 0.5f);   // 10 cm voxels
+        const float w = std::max(15.0f, float(sz) * sp.wr);
+        const int sx = int(w) | 1;
+        const int sy = std::max(15, int(w * sp.asp)) | 1;
+        out[size_t(i)] = {sx, sy, sz, sp.kind, age};
+    }
+    return out;
+}
+inline const std::array<PgSlot, kPgPineCount> kPgSlots = pgMakeSlots();
+
+// ============================================================================
+// THE GROWER
+// ============================================================================
+
+// One stem: a centre and radius per voxel layer from z0 to z1. Every stem is
+// z-monotone and never flatter than 45 degrees, so a horizontal slice of it is
+// one ellipse -- which is how it is drawn, and why a leader that takes off
+// from a limb starts steep.
+struct PgAxis {
+    int z0 = 0, z1 = 0;
+    std::vector<PgV3> c;
+    std::vector<float> r;
+    float deadAbove = 1e9f;   // bleached grey above this z (a spike top)
+    bool bole = false;        // stands on the ground: part of the trunk for the ground strip
+    bool dead = false;        // a whole silver snag stem
+    bool broken = false;      // a jagged snapped top
+    bool nod = false;         // hemlock's nodding tip
+    float cLo = 0, cHi = -1;  // whorl band, z (cHi < cLo: no crown)
+    float rx = 1, ry = 1;     // crown radii at the widest
+    float awayAz = 0, away = 0;  // shortens limbs pointing back at a partner stem
+    PgV3 at(float z) const {
+        const int n = int(c.size());
+        const float fz = std::clamp(z, float(z0), float(z1)) - float(z0);
+        const int i0 = std::clamp(int(fz), 0, n - 1), i1 = std::min(i0 + 1, n - 1);
+        const float t = fz - float(i0);
+        return c[size_t(i0)] + (c[size_t(i1)] - c[size_t(i0)]) * t;
+    }
+    float rad(float z) const {
+        const int n = int(r.size());
+        const float fz = std::clamp(z, float(z0), float(z1)) - float(z0);
+        const int i0 = std::clamp(int(fz), 0, n - 1), i1 = std::min(i0 + 1, n - 1);
+        const float t = fz - float(i0);
+        return r[size_t(i0)] + (r[size_t(i1)] - r[size_t(i0)]) * t;
+    }
+};
+
+// Space colonisation (Runions et al. 2007), as shrubgen.h: nodes grow toward
+// the attraction points nearest them and branch where two groups pull apart.
+// Here it grows the foliage PADS at the ends of old-growth limbs -- the
+// clumped cloud a 400-year-old Jeffrey or sugar pine carries instead of whorls.
+struct PgNode {
+    PgV3 p;
+    int parent = -1, kids = 0, tips = 0, depth = 0;
+};
+inline void pgColonize(std::vector<PgNode> &nodes, const std::vector<PgV3> &attr, float step, float influence,
+                       float kill, int iters, PgV3 bias, PgRng &r) {
+    const size_t na = attr.size();
+    std::vector<int> nearI(na, -1);
+    std::vector<float> nearD(na, 1e30f);
+    std::vector<uint8_t> alive(na, 1);
+    std::vector<PgV3> sum;
+    std::vector<int> cnt;
+    size_t fresh = 0;
+    const float k2 = kill * kill, i2 = influence * influence;
+    for (int it = 0; it < iters; ++it) {
+        const size_t nn = nodes.size();
+        for (size_t a = 0; a < na; ++a) {
+            if (!alive[a]) continue;
+            for (size_t j = fresh; j < nn; ++j) {
+                const PgV3 d = attr[a] - nodes[j].p;
+                const float d2 = pgDot(d, d);
+                if (d2 < nearD[a]) nearD[a] = d2, nearI[a] = int(j);
+            }
+            if (nearD[a] < k2) alive[a] = 0;
+        }
+        fresh = nn;
+        sum.assign(nn, PgV3{});
+        cnt.assign(nn, 0);
+        for (size_t a = 0; a < na; ++a)
+            if (alive[a] && nearI[a] >= 0 && nearD[a] < i2) {
+                const int j = nearI[a];
+                sum[size_t(j)] = sum[size_t(j)] + pgNorm(attr[a] - nodes[size_t(j)].p);
+                ++cnt[size_t(j)];
+            }
+        bool grew = false;
+        for (size_t i = 0; i < nn; ++i) {
+            if (!cnt[i]) continue;
+            PgV3 d = pgNorm(sum[i]);
+            const PgNode &n = nodes[i];
+            if (n.parent >= 0) d = pgNorm(d * 0.7f + pgNorm(n.p - nodes[size_t(n.parent)].p) * 0.3f);
+            d = pgNorm(d + bias + PgV3{r.range(-0.15f, 0.15f), r.range(-0.15f, 0.15f), r.range(-0.1f, 0.1f)});
+            PgNode c;
+            c.p = n.p + d * step;
+            c.parent = int(i), c.depth = n.depth + 1;
+            nodes.push_back(c);
+            ++nodes[i].kids;
+            grew = true;
+        }
+        if (!grew) break;
+    }
+    for (PgNode &n : nodes) n.tips = 0;
+    for (size_t k = nodes.size(); k-- > 0;) {
+        PgNode &n = nodes[k];
+        if (!n.kids) n.tips += 1;
+        if (n.parent >= 0) nodes[size_t(n.parent)].tips += n.tips;
+    }
+}
+
+inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &sl, bool youngSlot);
+// One tree: slot `slot` of kPgSlotSpecs, grown in its kPgSlots box.
+inline VoxModel pgTree(uint32_t seed, int slot) {
+    return pgTreeFrom(seed, kPgSlotSpecs[size_t(slot)], kPgSlots[size_t(slot)], slot < kPgYoungCount);
+}
+// ...or any spec in any box. THE BIRCH WOOD COMES THROUGH HERE TOO (user
+// 2026-09-27: "rebuild the birch trees inside pgTree"): birchgen.h hands its
+// archetypes to this same grower, and `broad` below is every place a paper
+// birch or an aspen differs from a conifer -- the colours, the bark, a leaf
+// spray where a needle tuft would be, the clumps, the crown's cap. Stems,
+// whorls, limbs, twigs, clumps by space colonisation, the crown cap, the
+// width promise and the ground rule are the pines' own code.
+inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &sl, bool youngSlot) {
+    const int kind = spec.kind, form = spec.form;
+    const uint32_t tr = spec.tr;
+    auto has = [tr](uint32_t b) { return (tr & b) != 0u; };
+    const int hx = (sl.sx - 1) / 2, hy = (sl.sy - 1) / 2, H = sl.sz;
+    const float age = sl.age;
+    const bool young = youngSlot;
+    // a stunted tree is OLD whatever its height: big plates, stubs, clumps
+    const float old = std::max(age - 1.0f, (tr & kPgStunted) ? 0.7f : 0.0f);
+    const float hm = float(H) * 0.1f;
+    const float twoPi = 2.0f * kPgPi;
+    PgRng r(seed);
+    PgSp sp = pgSp(kind);
+    const bool fir = kind == kPgRedFir, hem = kind == kPgHemlock;
+    const bool broad = kind == kPgBirch || kind == kPgQAspen;
+
+    // -- SIZE --------------------------------------------------------------------
+    // Needles are needles at any height (a tuft is a tuft); whorl spacing grows
+    // with the square root of height, as leader growth slows with age.
+    const float s = float(H) / 265.0f;
+    {
+        const float gs = std::clamp(std::sqrt(s), 0.55f, 1.25f);
+        sp.gapA *= gs, sp.gapB *= gs;
+        sp.twigLen *= std::clamp(std::sqrt(s), 0.6f, 1.2f);
+        // (a broadleaf's leaf spray keeps nearly its size on a small tree:
+        // leaves are leaves, and a crown of specks reads as a bare one)
+        const float ts = std::clamp(std::sqrt(s), broad ? 0.85f : young ? 0.5f : 0.65f, 1.0f);
+        sp.tuftLen *= ts;
+        sp.tuftN = std::max(6, int(float(sp.tuftN) * ts));
+        if (young) sp.deadChance *= 0.4f, sp.snagA = sp.snagA / 3, sp.snagB = std::max(sp.snagA, sp.snagB / 2);
+    }
+    if (has(kPgDroop) && hem) sp.twigUp -= 0.15f;
+    if (has(kPgDroop) && broad) sp.twigUp -= 0.35f, sp.twigLen *= 1.3f;   // the weeping curtain
+
+    // -- PALETTE: wood first, then foliage ------------------------------------
+    PgPal pal;
+    uint8_t cA = 0, cB = 0, cC = 0, cFis = 0, cDead = 0, cLimb = 0, cPale = 0, cChar = 0, cCone = 0, cCone2 = 0,
+            cFleck = 0;
     switch (kind) {
         case kPgJeffrey:
-            cA = pal.add(kPgOrange), cB = pal.add(kPgRedBrown), cC = pal.add(kPgW3);
-            cFis = pal.add(kPgFissure), cDead = pal.add(kPgGrey), cLimb = pal.add(kPgW0);
-            cLimb2 = cB;
+            if (young) {
+                // A young Jeffrey (a "blackjack") is dark grey-brown and finely
+                // furrowed; the cinnamon plates come with age.
+                cA = pal.add(kPgW1), cB = pal.add(kPgW0), cC = pal.add(kPgGrey), cFis = pal.add(kPgFissure);
+                cDead = cC, cLimb = cB, cPale = cC, cChar = cFis, cCone = cA, cCone2 = cB, cFleck = cB;
+            } else {
+                cA = pal.add(kPgOrange), cB = pal.add(kPgRedBrown), cC = pal.add(kPgW3), cFis = pal.add(kPgFissure);
+                cDead = pal.add(kPgGrey), cLimb = pal.add(kPgW0), cCone = cC, cCone2 = cB, cFleck = cB;
+                cPale = has(kPgLightning) ? pal.add(kPgPaleBark) : cDead;
+                cChar = has(kPgCatface) ? pal.add(kPgChar) : cFis;
+            }
             break;
         case kPgLodgepole:
-            cA = pal.add(kPgW2), cB = pal.add(kPgW1), cC = pal.add(kPgW3);
-            cDead = pal.add(kPgGrey), cLimb = pal.add(kPgW0), cFis = cLimb, cLimb2 = cB;
+            cA = pal.add(kPgW2), cB = pal.add(kPgW1), cC = pal.add(kPgW3), cDead = pal.add(kPgGrey);
+            cLimb = pal.add(kPgW0), cFleck = pal.add(kPgOrange);
+            cFis = cLimb, cPale = cDead, cChar = cLimb, cCone = cC, cCone2 = cB;
             break;
         case kPgWhitePine:
-            cA = pal.add(kPgW0), cB = pal.add(kPgGrey), cC = pal.add(kPgW1);
-            cFis = pal.add(kPgFissure), cDead = cB, cLimb = cA, cLimb2 = cC;
+            cA = pal.add(kPgW0), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cPale = pal.add(kPgPaleBark), cCone = pal.add(kPgW3);
+            cDead = cB, cLimb = cA, cChar = cFis, cCone2 = cC, cFleck = cC;
             break;
-        default:
-            cA = pal.add(kPgRedBrown), cB = pal.add(kPgW1), cC = pal.add(kPgW0);
-            cFis = pal.add(kPgFissure), cDead = pal.add(kPgGrey), cLimb = cC, cLimb2 = cB;
+        case kPgSugarPine:
+            cA = pal.add(kPgSugarBark), cB = pal.add(kPgW1), cC = pal.add(kPgW0), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cCone = pal.add(kPgW3), cCone2 = pal.add(kPgW2);
+            cPale = has(kPgSpike) ? pal.add(kPgPaleBark) : cDead;
+            cLimb = cC, cChar = cFis, cFleck = cB;
+            break;
+        case kPgWhitebark:
+            cA = pal.add(kPgPaleBark), cB = pal.add(kPgChalk), cC = pal.add(kPgGrey), cLimb = pal.add(kPgW1);
+            cCone = pal.add(kPgSugarBark);
+            cFis = cC, cDead = cB, cPale = cB, cChar = cC, cCone2 = cCone, cFleck = cC;
+            break;
+        case kPgRedFir:
+            cA = pal.add(kPgRedBrown), cB = pal.add(kPgW1), cC = pal.add(kPgW0), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cPale = pal.add(kPgPaleBark), cCone = pal.add(kPgSugarBark);
+            cLimb = cC, cChar = cFis, cCone2 = cCone, cFleck = cC;
+            break;
+        case kPgBirch:
+        case kPgQAspen:
+            // THE HAND-MADE BIRCHES' EIGHT COLOURS, EXACTLY -- the world's table
+            // is full, and a tree that brings the same eight costs nothing.
+            // Chalk and cream bark, the grey of dead wood, the black of the
+            // lenticels, the eyes and an old foot. The limbs are pale, as a
+            // birch's are; the fine twigs carry the cream.
+            cA = pal.add(PgCol{244, 243, 238}), cB = pal.add(PgCol{223, 222, 214});
+            cC = pal.add(PgCol{74, 74, 79}), cFis = pal.add(PgCol{43, 43, 47});
+            cDead = cC, cLimb = cB, cPale = cA, cChar = cFis, cCone = cC, cCone2 = cFis, cFleck = cFis;
+            break;
+        default:  // hemlock
+            cA = pal.add(kPgHemBark), cB = pal.add(kPgW0), cFis = pal.add(kPgFissure), cDead = pal.add(kPgGrey);
+            cCone = pal.add(kPgW1);
+            cC = cDead, cLimb = cB, cPale = cDead, cChar = cFis, cCone2 = cCone, cFleck = cB;
             break;
     }
     const uint8_t firstLeaf = uint8_t(pal.c.size() + 1);
+    std::vector<uint8_t> greens;
     switch (kind) {
-        case kPgJeffrey:
-            greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB4), pal.add(kPgB2)};
+        case kPgJeffrey: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB4), pal.add(kPgB2)}; break;
+        case kPgLodgepole: greens = {pal.add(kPgN0), pal.add(kPgN1), pal.add(kPgN2), pal.add(kPgN4)}; break;
+        case kPgWhitePine: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB0), pal.add(kPgGlaucous)}; break;
+        case kPgSugarPine: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB2), pal.add(kPgGlaucous)}; break;
+        case kPgWhitebark: greens = {pal.add(kPgN1), pal.add(kPgB4), pal.add(kPgN4), pal.add(kPgB2)}; break;
+        case kPgRedFir: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB4), pal.add(kPgGlaucous)}; break;
+        case kPgBirch:
+        case kPgQAspen:   // the originals' four greens, dark to light
+            greens = {pal.add(PgCol{82, 115, 47}), pal.add(PgCol{105, 143, 51}), pal.add(PgCol{107, 141, 77}),
+                      pal.add(PgCol{134, 167, 89})};
             break;
-        case kPgLodgepole:
-            greens = {pal.add(kPgN0), pal.add(kPgN1), pal.add(kPgN2), pal.add(kPgN4)};
-            break;
-        case kPgWhitePine:
-            greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB0), pal.add(kPgB2)};
-            break;
-        default:
-            greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB4), pal.add(kPgN1)};
-            break;
+        default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
+    const bool lichen = has(kPgLichen);
+    const uint8_t cLichen = lichen ? pal.add(kPgWolfLichen) : 0;
     const int nG = int(greens.size());
-    auto green = [&](float s) { return greens[size_t(std::clamp(int(s * nG), 0, nG - 1))]; };
+    const float shade = r.range(-0.08f, 0.08f);   // one tree a touch darker or lighter than the next
+    auto green = [&](float b) { return greens[size_t(std::clamp(int((b + shade) * float(nG)), 0, nG - 1))]; };
 
     PgGrid g(hx, hy, H);
     g.firstLeaf = firstLeaf;
 
-    // -- the trunk -------------------------------------------------------------
-    const float r0 = r.range(sp.r0a, sp.r0b);
-    const float zTop = float(H) - r.range(2.0f, 3.5f);  // the leader tuft fills the rest
-    const float crownBase = float(H) * r.range(sp.baseA, sp.baseB);
-    const float wa = r.range(0.4f, 1.6f), wf1 = r.range(0.015f, 0.03f), wf2 = r.range(0.012f, 0.025f);
-    const float wp1 = r.range(0.0f, 6.28f), wp2 = r.range(0.0f, 6.28f);
-    auto centre = [&](float z) {
+    // -- THE STEMS -------------------------------------------------------------
+    const float halfMin = float(std::min(hx, hy));
+    const float leaderLen = hem ? r.range(0.035f, 0.05f) * float(H) + 3.0f
+                                : r.range(2.0f, 3.5f) * std::clamp(std::sqrt(s), 0.8f, 1.4f);
+    // A flag, a lean, a one-sided crown, a pistol butt: all laid along x, the
+    // long side of the box.
+    const float leeAz = ((r.next() & 1u) ? 0.0f : kPgPi) + r.range(-0.25f, 0.25f);
+    const PgV3 leeDir{std::cos(leeAz), std::sin(leeAz), 0.0f};
+    float r0 = sp.rPerM * hm * r.range(0.9f, 1.1f) * (young ? 0.75f : 1.0f + 0.12f * old);
+    // A BROADLEAF'S TRUNK IS THE MEASURED ONE: the DBH for its height, as a
+    // radius at breast height (boleR's taper and flare undone so z = 13 reads
+    // it). A 20 m birch is 40 cm through, a 10 m one 10 cm.
+    if (broad)
+        r0 = 5.0f * pgDbhM(kind, hm) / std::pow(std::max(0.2f, 1.0f - 13.0f / float(H)), 0.85f) *
+             r.range(0.92f, 1.08f) * (1.0f + 0.1f * old);
+    if (form == kPgHigh) r0 *= 0.72f;
+    // THE STUNTED VETERAN: centuries of growth rings on a 10 m tree -- a
+    // bole as thick as a 30 m tree's, short internodes, gnarled limbs.
+    if (has(kPgStunted)) r0 *= 1.9f;
+    if (has(kPgMulti)) r0 *= 0.55f;
+    else if (has(kPgTwin)) r0 *= 0.72f;
+    r0 = std::max(1.0f, r0);
+    const float wa = r.range(0.4f, 1.6f) * (has(kPgTwist) ? 2.4f : 1.0f);
+    const float wf1 = r.range(0.015f, 0.03f) * (has(kPgTwist) ? 2.0f : 1.0f), wf2 = r.range(0.012f, 0.025f);
+    const float wp1 = r.range(0.0f, twoPi), wp2 = r.range(0.0f, twoPi);
+    auto wobble = [=](float z) {
         const float fade = std::min(1.0f, z / 30.0f);  // the foot stays on the centre
         return PgV3{wa * fade * (std::sin(z * wf1 + wp1) - std::sin(wp1)),
-                    wa * fade * (std::sin(z * wf2 + wp2) - std::sin(wp2)), z};
+                    wa * fade * (std::sin(z * wf2 + wp2) - std::sin(wp2)), 0.0f};
     };
-    auto radius = [&](float z) {
-        const float t = std::clamp(z / zTop, 0.0f, 1.0f);
-        return 0.3f + (r0 - 0.3f) * std::pow(1.0f - t, 0.85f) + r0 * 0.4f * std::exp(-z / (r0 * 1.3f));
+    auto bend = [](float t) { t = std::clamp(t, 0.0f, 1.0f); return 1.0f - (1.0f - t) * (1.0f - t); };
+    // THE PISTOL GRIP: snow creep on a slope bends a young stem downhill, and
+    // the tree turns back up -- so the butt sweeps sideways and the stem above
+    // it stands vertical. The foot stays on the box centre; the box holds the
+    // offset. Slope at the foot <= 0.8 (a z-slice stays one ellipse).
+    const float halfLee = std::fabs(leeDir.x) > 0.7f ? float(hx) : float(hy);
+    const float pistolZ0 = float(H) * r.range(0.09f, 0.15f);
+    // A FIR'S J-BUTT is the snowpack's: it bends the stem as deep as the
+    // snow lies, 1.8-2.8 m, whatever the tree's height.
+    const float pistolZ = fir ? std::max(pistolZ0, 18.0f + 10.0f * pgHashF(pgHash(seed ^ 0x5a0bu))) : pistolZ0;
+    const float pistolD = has(kPgPistol) ? std::min(0.38f * pistolZ, (fir ? 0.3f : 0.2f) * halfLee) : 0.0f;
+    const float leanD = has(kPgLean) ? halfLee * (has(kPgFlag) ? r.range(0.3f, 0.42f) : r.range(0.2f, 0.32f)) : 0.0f;
+    float zTop = float(H - 1) - leaderLen;
+    auto mainOff = [=](float z) {
+        PgV3 p = wobble(z);
+        p = p + leeDir * (pistolD * bend(z / pistolZ));
+        p = p + leeDir * (leanD * std::pow(std::clamp(z / zTop, 0.0f, 1.0f), 1.4f));
+        return p;
+    };
+    auto boleR = [](float z, float zt, float rr) {
+        const float t = std::clamp(z / zt, 0.0f, 1.0f);
+        return 0.3f + (rr - 0.3f) * std::pow(1.0f - t, 0.85f) + rr * 0.4f * std::exp(-z / (rr * 1.3f));
+    };
+    std::vector<PgAxis> ax;
+    auto mk = [&](int z0, int z1, auto &&off, auto &&rad) {
+        PgAxis a;
+        a.z0 = z0, a.z1 = std::max(z0, z1);
+        for (int z = a.z0; z <= a.z1; ++z) {
+            PgV3 p = off(float(z));
+            p.z = float(z);
+            a.c.push_back(p);
+            a.r.push_back(std::max(0.3f, rad(float(z))));
+        }
+        return a;
     };
 
-    // Bark: plates on an unrolled cylinder of fixed circumference, so a plate
-    // is a plate all the way up and the seam at +-pi is just another fissure.
+    // crown base, before the stems: a candelabra's leaders take off above it
+    float baseF = r.range(sp.baseA, sp.baseB);
+    switch (form) {
+        case kPgHigh: baseF = r.range(0.7f, 0.78f); break;
+        case kPgFull: baseF = r.range(0.02f, 0.07f); break;
+        case kPgDome: baseF = r.range(0.12f, 0.28f); break;
+        case kPgColumn: baseF = r.range(0.08f, 0.18f); break;
+        case kPgUmbrella: baseF = r.range(0.45f, 0.52f); break;
+        case kPgSparse: baseF = r.range(0.42f, 0.52f); break;
+        default: break;
+    }
+    // A BROADLEAF'S CROWN STARTS WHERE THE MEASURED RATIO PUTS IT: the species
+    // band (pgSp: stand-grown crown ratio birch 0.44, aspen 0.39), lower only
+    // for the open-grown forms. The conifer overrides above are a fir's column
+    // and a doghair lodgepole's, not these.
+    if (broad) {
+        switch (form) {
+            case kPgFull: baseF = r.range(0.08f, 0.16f); break;
+            case kPgDome: baseF = r.range(0.22f, 0.32f); break;
+            case kPgHigh: baseF = r.range(0.66f, 0.75f); break;
+            case kPgSpire: baseF = r.range(0.06f, 0.14f); break;
+            case kPgSparse: baseF = r.range(sp.baseA, sp.baseB) + 0.04f; break;
+            default: baseF = r.range(sp.baseA, sp.baseB); break;
+        }
+    }
+    if (young && form != kPgHigh) baseF *= std::clamp(age * 0.9f, 0.15f, 0.8f);
+    if (has(kPgGappy) && !young) baseF += 0.05f;
+    if (has(kPgFlag)) baseF = std::min(baseF, r.range(0.14f, 0.28f));
+    const float crownBase = std::max(7.0f, float(H) * baseF);
+
+    if (has(kPgMulti)) {
+        // THE WHITEBARK CLUMP: several stems from one root crown -- often
+        // several trees from one Clark's nutcracker cache -- splaying early
+        // and then growing up, one of them perhaps a silver snag.
+        const int n = r.irange(3, 5);
+        const float phi0 = r.range(0.0f, twoPi);
+        for (int k = 0; k < n; ++k) {
+            // a flagged clump's stems are laid over toward the lee: krummholz
+            const float phi = has(kPgFlag) ? leeAz + (float(k) / float(std::max(1, n - 1)) - 0.5f) * 2.0f + r.range(-0.2f, 0.2f)
+                                           : phi0 + twoPi * float(k) / float(n) + r.range(-0.25f, 0.25f);
+            const PgV3 dir{std::cos(phi), std::sin(phi), 0.0f};
+            const float foot = r0 * 0.9f;
+            const float spread = has(kPgFlag) ? halfLee * r.range(0.35f, 0.55f) : halfMin * r.range(0.22f, 0.4f);
+            const float zs = float(H) * r.range(0.35f, 0.55f);
+            const bool deadStem = has(kPgDeadStem) && k == n - 1;
+            const float top = k == 0 ? zTop : float(H) * (deadStem ? r.range(0.45f, 0.7f) : r.range(0.62f, 0.92f));
+            const float rr = r0 * (k == 0 ? 1.0f : r.range(0.7f, 0.95f));
+            const float wph = r.range(0.0f, twoPi);
+            PgAxis a = mk(
+                0, int(top),
+                [&](float z) {
+                    return dir * (foot + spread * bend(z / zs)) +
+                           PgV3{std::sin(z * 0.05f + wph), std::cos(z * 0.043f + wph), 0.0f} *
+                               (std::min(1.0f, z / 20.0f) * 1.2f);
+                },
+                [&](float z) { return boleR(z, top, rr); });
+            a.bole = true, a.dead = deadStem;
+            a.cLo = crownBase * r.range(0.8f, 1.3f), a.cHi = top - 1.0f;
+            a.rx = has(kPgFlag) ? float(hx) - 1.0f : halfMin * 0.62f;
+            a.ry = has(kPgFlag) ? float(hy) - 1.0f : halfMin * 0.62f;
+            a.awayAz = phi, a.away = 0.55f;
+            ax.push_back(std::move(a));
+        }
+    } else if (has(kPgTwin)) {
+        // TWO STEMS FROM ONE ROOT: they part in the lowest third and then
+        // stand up side by side, the smaller a little shorter.
+        const float phi = leeAz + 1.5708f + r.range(-0.3f, 0.3f);
+        for (int k = 0; k < 2; ++k) {
+            const PgV3 dir = PgV3{std::cos(phi), std::sin(phi), 0.0f} * (k ? -1.0f : 1.0f);
+            const float foot = r0 * 0.8f, spread = halfMin * r.range(0.1f, 0.18f);
+            const float zs = float(H) * r.range(0.25f, 0.4f);
+            const float top = k == 0 ? zTop : zTop * r.range(0.8f, 0.93f);
+            const float rr = r0 * (k ? 0.85f : 1.0f);
+            PgAxis a = mk(
+                0, int(top),
+                [&](float z) { return dir * (foot + spread * bend(z / zs)) + wobble(z) + leeDir * (leanD * std::pow(z / zTop, 1.4f)); },
+                [&](float z) { return boleR(z, top, rr); });
+            a.bole = true;
+            a.cLo = crownBase, a.cHi = top - 2.0f;
+            a.awayAz = std::atan2(dir.y, dir.x), a.away = 0.6f;
+            ax.push_back(std::move(a));
+        }
+    } else {
+        // the main bole
+        const bool topLost = has(kPgCandelabra) || has(kPgBroken);
+        const float zBreak = has(kPgCandelabra) ? float(H) * (kind == kPgSugarPine ? r.range(0.72f, 0.8f) : r.range(0.62f, 0.74f))
+                                                 : float(H) * r.range(0.8f, 0.87f);
+        float forkZ = 0.0f, forkD = 0.0f;
+        PgV3 forkDir{};
+        if (has(kPgFork)) {
+            forkZ = float(H) * (young ? r.range(0.6f, 0.72f) : (kind == kPgWhitePine ? r.range(0.6f, 0.68f) : r.range(0.38f, 0.5f)));
+            forkD = halfMin * r.range(0.24f, 0.32f);
+            const float fa = leeAz + r.range(-0.3f, 0.3f);   // along x, the long side of the box
+            forkDir = PgV3{std::cos(fa), std::sin(fa), 0.0f};
+        }
+        const float forkSpan = std::max(4.0f, 2.0f * forkD / 0.7f);
+        const float mainTop = topLost ? zBreak : zTop;
+        PgAxis a = mk(
+            0, int(mainTop),
+            [&](float z) {
+                PgV3 p = mainOff(z);
+                if (forkD > 0.0f && z > forkZ) p = p + forkDir * (forkD * bend((z - forkZ) / forkSpan));
+                return p;
+            },
+            [&](float z) {
+                float rr = boleR(z, topLost ? zTop : mainTop, r0);
+                if (forkD > 0.0f && z > forkZ) rr *= 0.8f;
+                return rr;
+            });
+        a.bole = true;
+        a.broken = topLost;
+        a.cLo = crownBase, a.cHi = mainTop - (topLost ? 3.0f : 1.0f);
+        if (forkD > 0.0f) a.awayAz = std::atan2(forkDir.y, forkDir.x), a.away = 0.0f;
+        ax.push_back(std::move(a));
+        const PgAxis m = ax[0];   // a copy: ax grows below
+        if (forkD > 0.0f) {
+            // THE SECOND LEADER of a fork, from forkZ, as thick as the first
+            const float top = zTop * r.range(0.88f, 0.97f);
+            const float rf = m.rad(forkZ) * 0.8f;
+            PgAxis b = mk(
+                int(forkZ), int(top),
+                [&](float z) { return mainOff(z) - forkDir * (forkD * bend((z - forkZ) / forkSpan)); },
+                [&](float z) { return 0.3f + (rf - 0.3f) * std::pow(1.0f - std::clamp((z - forkZ) / (top - forkZ), 0.0f, 1.0f), 0.85f); });
+            b.cLo = std::max(crownBase, forkZ + 2.0f), b.cHi = top - 1.0f;
+            b.awayAz = std::atan2(-forkDir.y, -forkDir.x), b.away = 0.6f;
+            ax[0].away = 0.6f;
+            ax.push_back(std::move(b));
+        }
+        if (topLost) {
+            // THE CANDELABRA: the leader snapped (snow, wind, lightning) and
+            // the limbs of the whorls under the break turned up and became
+            // leaders themselves -- several tops, none on the centre. A
+            // broken lodgepole does the same thing smaller: a bushy top of new tips
+            // round a grey stub.
+            const bool cand = has(kPgCandelabra);
+            const int n = cand ? (kind == kPgSugarPine ? r.irange(2, 3) : r.irange(3, 5)) : r.irange(2, 3);
+            const float phi0 = r.range(0.0f, twoPi);
+            for (int k = 0; k < n; ++k) {
+                const float zs = zBreak - r.range(2.0f, float(H) * (cand ? 0.12f : 0.06f));
+                const float phi = phi0 + twoPi * float(k) / float(n) + r.range(-0.4f, 0.4f);
+                const PgV3 dir{std::cos(phi), std::sin(phi), 0.0f};
+                const float D = halfMin * (cand ? (kind == kPgSugarPine ? r.range(0.22f, 0.32f) : r.range(0.3f, 0.45f))
+                                                : r.range(0.08f, 0.16f));
+                const float span = std::max(4.0f, 2.0f * D / 0.85f);
+                const float top = k == 0 ? zTop : zTop - float(H) * r.range(0.02f, 0.14f);
+                const float rs = std::max(1.0f, m.rad(zs) * (cand ? 0.55f : 0.4f));
+                const PgV3 base = m.at(zs);
+                PgAxis b = mk(
+                    int(zs), int(top),
+                    [&](float z) { return base + dir * (m.rad(zs) * 0.5f + D * bend((z - zs) / span)); },
+                    [&](float z) { return 0.3f + (rs - 0.3f) * std::pow(1.0f - std::clamp((z - zs) / (top - zs), 0.0f, 1.0f), 0.9f); });
+                b.cLo = zs + span * (kind == kPgSugarPine ? 0.35f : 0.55f), b.cHi = top - 1.0f;
+                b.rx = b.ry = halfMin * (cand ? (kind == kPgWhitebark ? r.range(0.3f, 0.4f) : r.range(0.14f, 0.2f)) : r.range(0.3f, 0.45f));
+                b.awayAz = phi, b.away = cand ? 0.6f : 0.3f;
+                ax.push_back(std::move(b));
+            }
+            ax[0].cHi = std::min(ax[0].cHi, zBreak - float(H) * 0.04f);
+        }
+        if (has(kPgSpike)) {
+            // THE SPIKE TOP: the leader died (lightning, drought, a bark
+            // beetle) and stands on as a bleached spike; a limb just under it
+            // turned up and carries on as the new leader.
+            const float zD = float(H) * (1.0f - r.range(0.09f, 0.15f));
+            ax[0].deadAbove = zD;
+            ax[0].z1 = H - 1;
+            // redo the spike's own extent to the box top
+            {
+                PgAxis &mm = ax[0];
+                while (int(mm.c.size()) < mm.z1 - mm.z0 + 1) {
+                    const float z = float(mm.z0 + int(mm.c.size()));
+                    PgV3 p = mainOff(z);
+                    p.z = z;
+                    mm.c.push_back(p);
+                    mm.r.push_back(0.35f);
+                }
+                for (int z = int(zD); z <= mm.z1; ++z) {
+                    const float t = (float(z) - zD) / std::max(1.0f, float(mm.z1) - zD);
+                    mm.r[size_t(z - mm.z0)] = std::max(0.35f, mm.r[size_t(int(zD) - mm.z0)] * (1.0f - 0.85f * t));
+                }
+            }
+            ax[0].cHi = zD - 1.0f;
+            const PgAxis &mm = ax[0];
+            const float zs = zD - r.range(3.0f, 8.0f);
+            const float phi = r.range(0.0f, twoPi);
+            const PgV3 dir{std::cos(phi), std::sin(phi), 0.0f};
+            const float D = r.range(2.0f, 3.0f) + mm.rad(zs);
+            const float span = std::max(4.0f, 2.0f * D / 0.85f);
+            const float top = zD + (float(H - 1) - zD) * r.range(0.3f, 0.55f);
+            const float rs = std::max(1.0f, mm.rad(zs) * 0.4f);
+            const PgV3 base = mm.at(zs);
+            PgAxis b = mk(
+                int(zs), int(top), [&](float z) { return base + dir * (D * bend((z - zs) / span)); },
+                [&](float z) { return 0.3f + (rs - 0.3f) * (1.0f - std::clamp((z - zs) / (top - zs), 0.0f, 1.0f)); });
+            b.cLo = zs + span * 0.5f, b.cHi = top - 1.0f;
+            b.rx = b.ry = halfMin * 0.2f;
+            b.awayAz = phi, b.away = 0.3f;
+            ax.push_back(std::move(b));
+        }
+    }
+    for (PgAxis &a : ax)
+        if (hem && has(kPgNod) && !a.dead && !a.broken && a.deadAbove > 1e8f) a.nod = true;
+
+    // Crown radii: the box less how far the stem strays from the centre
+    // through its crown, so a leaning tree's crown is not flattened on the wall.
+    for (PgAxis &a : ax) {
+        if (a.cHi <= a.cLo) continue;
+        float mx = 0.0f, my = 0.0f;
+        for (int z = std::max(a.z0, int(a.cLo)); z <= std::min(a.z1, int(a.cHi)); ++z) {
+            const PgV3 c = a.at(float(z));
+            mx = std::max(mx, std::fabs(c.x)), my = std::max(my, std::fabs(c.y));
+        }
+        if (a.rx <= 1.0f && has(kPgFlag)) {
+            // a flag's limbs run out to the lee wall however far the stem leans
+            a.rx = float(hx) - 1.0f, a.ry = float(hy) - 1.0f;
+        } else if (a.rx <= 1.0f) {
+            a.rx = std::max(4.0f, float(hx) - mx - 1.0f);
+            a.ry = std::max(4.0f, float(hy) - my - 1.0f);
+            if (ax.size() > 1) a.rx *= 0.7f, a.ry *= 0.7f;
+        } else {
+            a.rx = std::min(a.rx, std::max(4.0f, float(hx) - mx * 0.5f)), a.ry = std::min(a.ry, std::max(4.0f, float(hy) - my * 0.5f));
+        }
+    }
+
+    // -- BARK ------------------------------------------------------------------
+    // Plates on an unrolled cylinder of fixed circumference, so a plate is a
+    // plate all the way up and the seam at +-pi is just another fissure.
     const uint32_t bs = pgHash(seed ^ 0xb5297a4du);
     struct PlateSpec {
         float pw, ph, fu, fv;
-        bool relief;
     };
-    PlateSpec ps{};
+    PlateSpec ps{0, 0, 0, 0};
+    bool plates = true;
     switch (kind) {
-        case kPgJeffrey: ps = {4.6f, 11.0f, 0.24f, 0.13f, true}; break;
-        case kPgWhitePine: ps = {3.0f, 3.4f, 0.26f, 0.24f, true}; break;
-        case kPgRedFir: ps = {3.8f, 17.0f, 0.32f, 0.06f, true}; break;
-        default: ps = {3.0f, 5.0f, 0.0f, 0.0f, false}; break;
+        case kPgJeffrey:
+            // JIGSAW PLATES: broad cinnamon-orange plates in an old tree
+            ps = young ? PlateSpec{2.6f, 5.0f, 0.22f, 0.18f}
+                       : PlateSpec{4.6f * (1.0f + 0.4f * old), 11.0f * (1.0f + 0.3f * old), 0.24f, 0.13f};
+            break;
+        case kPgWhitePine: ps = {2.6f, 2.8f, 0.26f, 0.26f}; break;          // small squarish checkers
+        case kPgRedFir: ps = {3.8f, 17.0f, 0.32f, 0.06f}; break;            // deep long furrows
+        case kPgSugarPine: ps = {3.2f, 22.0f, 0.3f, 0.05f}; break;          // long purple-brown ridges
+        case kPgHemlock: ps = {3.0f, 8.0f, 0.34f, 0.12f}; break;            // deeply furrowed
+        default: plates = false; break;                                      // lodgepole scales, whitebark smooth
     }
-    const int ncol = std::max(5, int(std::lround(2.0f * kPgPi * r0 / std::max(1.0f, ps.pw))));
-    const float smoothAbove = kind == kPgWhitePine ? crownBase + 10.0f
-                              : kind == kPgRedFir ? float(H) * 0.55f
-                                                  : 1e9f;
-    // returns the colour, and whether this column of the surface is recessed
-    auto bark = [&](int X, int Y, int z, float fx, float fy, bool *fissure) -> uint8_t {
-        *fissure = false;
-        if (kind == kPgLodgepole || float(z) > smoothAbove) {
-            const float n = pgNoise3(X * 0.45f, Y * 0.45f, z * 0.2f, bs);
-            const uint32_t h = pgHash3(X, Y, z, bs);
-            if (kind == kPgLodgepole) {
-                if (pgHashF(h) < 0.06f) return cC;
-                return n > 0.64f ? cDead : (n < 0.3f ? cB : cA);
-            }
-            if (kind == kPgWhitePine) return n > 0.4f ? cB : cC;  // smooth grey
-            return n > 0.45f ? cDead : cB;                         // fir: grey upper bole
+    // The birch's eyes -- shed-branch scars on each bole below its crown --
+    // placed before the stamping reads them; its dark old foot; the aspen's
+    // scarred height. See the `broad` branch of barkCol.
+    struct PgEye { size_t ai; float z, az, w; };
+    std::vector<PgEye> broadEyes;
+    float broadFoot = 0.0f, broadScarTop = 0.0f;
+    if (broad) {
+        for (size_t ai = 0; ai < ax.size(); ++ai) {
+            const PgAxis &a = ax[ai];
+            if (!a.bole || a.dead) continue;
+            const float lo = float(H) * 0.07f, hi = std::max(lo + 4.0f, a.cHi > a.cLo ? a.cLo : float(H) * 0.4f);
+            const int n = young ? r.irange(0, 2) : (kind == kPgQAspen ? r.irange(6, 12) : r.irange(3, 8));
+            for (int k = 0; k < n; ++k) broadEyes.push_back({ai, r.range(lo, hi), r.range(-kPgPi, kPgPi), r.range(1.5f, 3.2f)});
         }
-        const float th = std::atan2(fy, fx) + kPgPi;  // 0..2pi
-        const float cu = th / (2.0f * kPgPi) * float(ncol);
+        broadFoot = has(kPgOldFoot) ? float(H) * r.range(0.05f, 0.09f) : float(H) * 0.015f;
+        broadScarTop = float(H) * r.range(0.18f, 0.3f);
+    }
+    const float r0Main = ax[0].rad(10.0f);
+    const int ncol = std::max(5, int(std::lround(2.0f * kPgPi * r0Main / std::max(1.0f, ps.pw))));
+    const bool smoothAll = young && (kind == kPgWhitePine || kind == kPgRedFir || kind == kPgSugarPine);
+    const float smoothAbove = smoothAll ? -1.0f
+                              : kind == kPgWhitePine ? crownBase + 12.0f
+                              : kind == kPgRedFir    ? float(H) * 0.55f
+                              : kind == kPgSugarPine ? float(H) * 0.8f
+                                                     : 1e9f;
+    // THE LIGHTNING SCAR: a strip a hand or two wide, spiralling down the bole
+    // with the grain from the top, the bark gone and the wood bleached.
+    const float stripW = r.range(1.1f, 1.8f), stripTwist = twoPi / r.range(90.0f, 160.0f), strip0 = r.range(0.0f, twoPi);
+    const float stripLo = float(H) * r.range(0.04f, 0.12f);
+    // THE CATFACE: a fire burned into the uphill side of the foot, where the
+    // litter piles against it; a charred hollow, rolled callus at its edges.
+    const float cfAz = r.range(0.0f, twoPi), cfH = std::min(float(H) * 0.14f, r.range(18.0f, 30.0f));
+    const float cfW = r.range(0.7f, 1.0f);
+    auto barkCol = [&](const PgAxis &a, size_t ai, int X, int Y, int z, float fx, float fy, float d, float rad,
+                       bool *recess) -> uint8_t {
+        *recess = false;
+        const uint32_t h = pgHash3(X, Y, z, bs);
+        if (a.dead) return pgHashF(h) < 0.2f ? cC : (pgNoise3(X * 0.4f, Y * 0.4f, z * 0.12f, bs) > 0.5f ? cB : cA);
+        if (float(z) > a.deadAbove || (a.broken && z > a.z1 - 3)) return pgHashF(h) < 0.35f ? cDead : cPale;
+        const float th = std::atan2(fy, fx) + kPgPi;
+        if (ai == 0 && has(kPgLightning) && float(z) > stripLo) {
+            const float ang = std::fabs(std::remainder(th - (strip0 + float(z) * stripTwist), twoPi));
+            if (ang * rad < stripW) {
+                if (d > rad - 0.7f) *recess = true;
+                return cPale;
+            }
+        }
+        if (ai == 0 && has(kPgCatface) && float(z) < cfH) {
+            const float half = cfW * (1.0f - float(z) / cfH);
+            const float ang = std::fabs(std::remainder(th - cfAz, twoPi));
+            if (ang < half) {
+                if (d > rad * 0.55f + 0.5f) *recess = true;
+                return cChar;
+            }
+            if (ang < half + 0.3f) return cC;  // the callus roll
+        }
+        if (broad) {
+            // PAPER BIRCH AND ASPEN: chalk and cream in patches (an aspen's
+            // creamier), LENTICEL DASHES -- short black horizontal runs a voxel
+            // tall on rows 3-7 voxels apart -- the dark EYE of a shed branch on
+            // the bare stem (a black chevron, its arms drooping from the scar),
+            // a dark furrowed foot on an old tree, an aspen's black scarred bole.
+            const float th2 = std::atan2(fy, fx);
+            if (float(z) < broadFoot) {
+                const float k = 1.0f - float(z) / broadFoot;
+                if (pgHashF(h) < 0.2f + 0.55f * k) return (h & 3u) ? cC : cFis;
+            }
+            if (has(kPgScar) && float(z) < broadScarTop && a.bole) {
+                const float n = pgNoise3(X * 0.3f, Y * 0.3f, z * 0.06f, bs ^ 0x5CA2u);
+                if (n > 0.58f - 0.12f * (1.0f - float(z) / broadScarTop)) return n > 0.7f ? cFis : cC;
+            }
+            for (const PgEye &e : broadEyes) {
+                if (e.ai != ai || std::fabs(float(z) - e.z) > 4.0f) continue;
+                const float arc = std::fabs(std::remainder(th2 - e.az, twoPi)) * rad;
+                if (arc > e.w) continue;
+                if (std::fabs((float(z) - e.z) + arc * 0.45f) < 0.75f) return cFis;
+                if (arc < 0.8f && std::fabs(float(z) - e.z) < 1.0f) return cFis;
+            }
+            const float n = pgNoise3(X * 0.25f, Y * 0.25f, z * 0.08f, bs ^ 0xC3u);
+            uint8_t c = n > (kind == kPgQAspen ? 0.5f : 0.62f) ? cB : cA;
+            const uint32_t rowH = pgHash(uint32_t(z) * 0x9E3779B1u ^ bs);
+            if ((rowH & 3u) == 0u || (z % 5) == int((rowH >> 29) % 5u)) {
+                const float a01 = (th2 + kPgPi) * (1.0f / twoPi);
+                const uint32_t seg = uint32_t(a01 * (kind == kPgQAspen ? 9.0f : 6.0f));
+                if (pgHash(rowH ^ seg * 0x85EBCA6Bu) % (kind == kPgQAspen ? 4u : 3u) == 0u) c = cFis;
+            }
+            return c;
+        }
+        if (kind == kPgLodgepole) {  // thin orange-grey scales
+            const float n = pgNoise3(X * 0.45f, Y * 0.45f, z * 0.2f, bs);
+            if (pgHashF(h) < 0.05f) return cC;
+            if (pgHashF(h >> 3) < 0.03f) return cFleck;
+            return n > 0.64f ? cDead : (n < 0.3f ? cB : cA);
+        }
+        if (kind == kPgWhitebark) {  // smooth pale; a scaly grey foot on an old stem
+            const float n = pgNoise3(X * 0.5f, Y * 0.5f, z * 0.15f, bs);
+            if (float(z) < float(H) * 0.12f && n < 0.45f) return cC;
+            return n > 0.58f ? cB : (pgHashF(h) < 0.06f ? cC : cA);
+        }
+        if (float(z) > smoothAbove || !plates) {
+            const float n = pgNoise3(X * 0.45f, Y * 0.45f, z * 0.2f, bs);
+            if (kind == kPgWhitePine) return n > 0.4f ? cB : (n > 0.25f ? cC : cPale);
+            if (kind == kPgRedFir) return n > 0.5f ? cPale : cDead;  // silver-grey upper bole
+            return n > 0.45f ? cB : cA;
+        }
+        const float cu = th / twoPi * float(ncol);
         const int col = int(cu) % ncol;
         const float fu = cu - std::floor(cu);
         const float off = pgHashF(pgHash(uint32_t(col) * 0x9e3779b9u ^ bs)) * ps.ph;
@@ -491,73 +1422,161 @@ inline VoxModel pgTree(uint32_t seed, int kind, int hx, int hy, int H) {
         const int row = int(std::floor(cv));
         const float fv = cv - std::floor(cv);
         if (fu < ps.fu || fv < ps.fv) {
-            *fissure = true;
+            if (rad > 2.2f && d > rad - 0.7f) *recess = true;
             return cFis;
         }
-        const float h = pgHashF(pgHash3(col, row, 7, bs));
+        const float hp = pgHashF(pgHash3(col, row, 7, bs));
         const float fleck = pgHashF(pgHash3(X, Y, z, bs ^ 0x51u));
         switch (kind) {
             case kPgJeffrey:
                 if (fleck < 0.08f) return cB;
-                return h < 0.48f ? cA : (h < 0.84f ? cB : cC);
-            case kPgWhitePine:
-                return h < 0.45f ? cB : (h < 0.82f ? cA : cC);
+                return hp < 0.48f ? cA : (hp < 0.84f ? cB : cC);
+            case kPgWhitePine: return hp < 0.45f ? cB : (hp < 0.82f ? cA : cC);
+            case kPgSugarPine:
+                if (fleck < 0.06f) return cC;
+                return hp < 0.6f ? cA : (hp < 0.88f ? cB : cC);
+            case kPgHemlock: return hp < 0.62f ? cA : (hp < 0.9f ? cB : cDead);
             default:  // red fir
                 if (fleck < 0.06f) return cC;
-                return h < 0.62f ? cA : (h < 0.9f ? cB : cC);
+                return hp < 0.62f ? cA : (hp < 0.9f ? cB : cC);
         }
     };
-
-    for (int z = 0; z <= int(zTop); ++z) {
-        const PgV3 c = centre(float(z));
-        const float rad = radius(float(z));
-        const int ri = int(std::ceil(rad)) + 1;
-        const int X0 = int(std::lround(c.x)), Y0 = int(std::lround(c.y));
-        for (int dy = -ri; dy <= ri; ++dy)
-            for (int dx = -ri; dx <= ri; ++dx) {
-                const int X = X0 + dx, Y = Y0 + dy;
-                const float fx = float(X) - c.x, fy = float(Y) - c.y;
-                const float d = std::sqrt(fx * fx + fy * fy);
-                if (d > rad + 0.3f) continue;
-                bool fis = false;
-                const uint8_t col = bark(X, Y, z, fx, fy, &fis);
-                // a fissure is the plate's edge sunk one voxel -- relief, not paint
-                if (fis && ps.relief && rad > 2.2f && d > rad - 0.7f) continue;
-                g.put(X, Y, z, col);
-            }
+    for (size_t ai = 0; ai < ax.size(); ++ai) {
+        const PgAxis &a = ax[ai];
+        for (int z = a.z0; z <= a.z1; ++z) {
+            const PgV3 c = a.at(float(z)), cn = a.at(float(z + 1)), cp = a.at(float(z - 1));
+            const float rad = a.rad(float(z));
+            PgV3 tilt{(cn.x - cp.x) * 0.5f, (cn.y - cp.y) * 0.5f, 0.0f};
+            const float tl = pgLen(tilt);
+            const float stretch = std::min(1.6f, std::sqrt(1.0f + tl * tl));
+            tilt = tl > 1e-4f ? tilt * (1.0f / tl) : PgV3{1, 0, 0};
+            const int ri = int(std::ceil(rad * stretch)) + 1;
+            const int X0 = int(std::lround(c.x)), Y0 = int(std::lround(c.y));
+            // a snapped top is jagged: its last few layers lose voxels
+            const float jag = a.broken ? std::clamp(float(z - (a.z1 - 4)) / 4.0f, 0.0f, 1.0f) : 0.0f;
+            for (int dy = -ri; dy <= ri; ++dy)
+                for (int dx = -ri; dx <= ri; ++dx) {
+                    const int X = X0 + dx, Y = Y0 + dy;
+                    const float fx = float(X) - c.x, fy = float(Y) - c.y;
+                    const float par = fx * tilt.x + fy * tilt.y, perp = -fx * tilt.y + fy * tilt.x;
+                    const float d = std::sqrt(par * par / (stretch * stretch) + perp * perp);
+                    if (d > rad + 0.3f) continue;
+                    if (jag > 0.0f && pgHashF(pgHash3(X, Y, z, bs ^ 0x1a6u)) < jag * 0.8f && d > 0.8f) continue;
+                    bool rec = false;
+                    const uint8_t col = barkCol(a, ai, X, Y, z, fx, fy, d, rad, &rec);
+                    if (rec && z > 0) continue;
+                    g.put(X, Y, z, col);
+                }
+        }
     }
 
-    // -- needle tufts (pines) ----------------------------------------------------
-    // A bottle-brush: strands of needles radiating forward and up from a twig
-    // end, round a small dark core. Strands are lines, so the tuft is always
+    // -- A BIRCH'S BARK PEELS, AND AN OLD ONE CARRIES A CONK ------------------
+    //
+    // (user 2026-09-27: "peeling bark curls on older paper birches".) Paper
+    // birch sheds its bark in thin horizontal sheets that curl away from the
+    // trunk: a strip a hand or two wide, lifted off the surface, its edges
+    // rolling further out. Drawn as a short arc one voxel off the bark, cream
+    // on the face and grey where it turns under -- more of them on an older
+    // tree, all on the bare bole below the crown. Aspen bark does not peel.
+    if (broad) {
+        for (size_t ai = 0; ai < ax.size(); ++ai) {
+            const PgAxis &a = ax[ai];
+            if (!a.bole || a.dead || kind != kPgBirch || young) break;
+            const float zTopCurl = std::max(12.0f, a.cHi > a.cLo ? a.cLo : float(H) * 0.5f);
+            const int n = int(float(H) / 14.0f * (0.4f + old)) + (has(kPgOldFoot) ? 3 : 0);
+            for (int k = 0; k < n; ++k) {
+                const float z0 = r.range(8.0f, zTopCurl), az = r.range(0.0f, twoPi);
+                const float rad = a.rad(z0);
+                const float w = r.range(1.5f, 3.2f);          // half-width of the strip, voxels of arc
+                const int rows = r.irange(1, 2);
+                for (int dz = 0; dz < rows; ++dz)
+                    for (float sw = -w; sw <= w; sw += 0.5f) {
+                        const float th = az + sw / std::max(1.0f, rad);
+                        const float lift = 0.9f + 0.6f * std::fabs(sw) / w;   // the edges roll out further
+                        const PgV3 c = a.at(z0 + float(dz));
+                        const PgV3 p{c.x + std::cos(th) * (rad + lift), c.y + std::sin(th) * (rad + lift), z0 + float(dz)};
+                        g.putf(p, std::fabs(sw) > w * 0.7f ? cC : cB);
+                    }
+            }
+            break;   // the main bole only
+        }
+        if (has(kPgConk) && !ax.empty()) {
+            const PgAxis &a = ax[0];
+            const float z = float(H) * r.range(0.2f, 0.38f), az = r.range(0.0f, twoPi);
+            const PgV3 d{std::cos(az), std::sin(az), 0.0f};
+            const PgV3 p = a.at(z) + d * (a.rad(z) + 0.4f);
+            const float rc = r.range(1.3f, 2.0f);
+            pgLimb(g, p - PgV3{0, 0, rc * 0.5f}, p + d * 0.6f + PgV3{0, 0, rc * 0.4f}, rc, rc * 0.7f, cFis);
+        }
+    }
+
+    // -- FOLIAGE ---------------------------------------------------------------
+    // A pine's bottle-brush: strands of needles radiating forward and up from a
+    // twig end round a small dark core. Strands are lines, so a tuft is always
     // connected to its twig and always has light through it.
-    auto tuft = [&](PgV3 p, PgV3 f, float len, int n, float bright, uint32_t h) {
-        PgRng tr(h);
+    auto tuft = [&](PgV3 p, PgV3 f, float len, int n, float bright, uint32_t h, float spread = 1.05f) {
+        PgRng tr2(h);
+        if (broad) {
+            // A LEAF SPRAY, NOT A NEEDLE BRUSH. A birch's or an aspen's leaves
+            // are a few centimetres -- under a voxel -- and grow in small
+            // bunches on the short shoots; so a spray is a small, flattened,
+            // porous bunch a little out along the shoot, denser at its heart,
+            // lighter on top, and on a paper birch a leaf or two hanging under
+            // it off the pendulous twig. Every caller that asks for a tuft --
+            // twig ends, limb tips, clumps, the leader -- gets this instead.
+            (void)n, (void)spread;
+            // ~5 voxels across at a birch's scale: the originals' leaf masses
+            // are 10-25 voxels, built here out of several of these.
+            const float rad = std::max(1.4f, len * 0.95f);
+            const PgV3 c = p + f * (rad * 0.35f);
+            const int R = int(std::ceil(rad)) + 1;
+            for (int dz = -R; dz <= R; ++dz)
+                for (int dy = -R; dy <= R; ++dy)
+                    for (int dx = -R; dx <= R; ++dx) {
+                        const float fx = float(dx) / rad, fy = float(dy) / rad, fz = float(dz) / (rad * 0.7f);
+                        const float d = std::sqrt(fx * fx + fy * fy + fz * fz);
+                        if (d > 1.1f) continue;
+                        if (tr2.f() < 0.12f + 0.4f * d) continue;
+                        const PgV3 q = c + PgV3{float(dx), float(dy), float(dz)};
+                        if (q.z < 7.0f) continue;
+                        // darker than a needle's light: the originals' leaves
+                        // are half their darkest green
+                        g.putf(q, green(bright - 0.2f + 0.2f * fz + tr2.range(-0.25f, 0.25f)));
+                    }
+            if (sp.twigUp < 0.0f)
+                for (int k = 0; k < 2; ++k)
+                    if (tr2.f() < 0.6f) {
+                        const PgV3 q = c + PgV3{tr2.range(-rad, rad) * 0.6f, tr2.range(-rad, rad) * 0.6f, -rad - float(k)};
+                        if (q.z >= 7.0f) g.putf(q, green(bright - 0.15f));
+                    }
+            return;
+        }
         for (int dz = -1; dz <= 1; ++dz)
             for (int dy = -1; dy <= 1; ++dy)
                 for (int dx = -1; dx <= 1; ++dx)
-                    if (std::abs(dx) + std::abs(dy) + std::abs(dz) <= 1 && tr.f() < 0.8f)
+                    if (std::abs(dx) + std::abs(dy) + std::abs(dz) <= 1 && tr2.f() < 0.8f)
                         g.putf(p + PgV3{float(dx), float(dy), float(dz)}, green(bright - 0.3f));
         for (int i = 0; i < n; ++i) {
-            const PgV3 u = tr.unit();
-            const PgV3 d = pgNorm(f * 0.9f + u * 1.05f + PgV3{0, 0, sp.twigUp * 0.6f});
-            const float l = len * tr.range(0.55f, 1.0f);
-            const float base = bright + 0.3f * d.z + tr.range(-0.2f, 0.2f);
-            const PgV3 s = p - f * tr.range(0.0f, 1.5f);
-            pgLine(s, s + d * l, [&](int x, int y, int z, float t) { g.put(x, y, z, green(base + 0.25f * t)); });
+            const PgV3 u = tr2.unit();
+            const PgV3 d = pgNorm(f * 0.9f + u * spread + PgV3{0, 0, sp.twigUp * 0.6f});
+            const float l = len * tr2.range(0.55f, 1.0f);
+            const float base = bright + 0.3f * d.z + tr2.range(-0.2f, 0.2f);
+            const PgV3 s0 = p - f * tr2.range(0.0f, 1.5f);
+            pgLine(s0, s0 + d * l, [&](int x, int y, int z, float t) { g.put(x, y, z, green(base + 0.25f * t)); });
         }
     };
-    // A fir spray: needles in two flat ranks either side of the twig, and a
-    // shorter rank curving up off its top. Lined along the whole twig.
+    // A fir spray: needles in two flat ranks either side of the twig and a
+    // shorter rank curving up off its top ("hockey-stick" needles on the upper
+    // branches), lined along the whole twig.
     auto spray = [&](PgV3 a, PgV3 b, float bright, uint32_t h) {
         const PgV3 d = pgNorm(b - a);
-        PgV3 side = pgNorm(PgV3{-d.y, d.x, 0});
+        const PgV3 side = pgNorm(PgV3{-d.y, d.x, 0});
         const float L = pgLen(b - a);
         const int n = std::max(1, int(L * 1.5f));
         for (int i = 0; i <= n; ++i) {
             const float t = float(i) / float(n);
             const PgV3 p = a + (b - a) * t;
-            const int w = t > 0.85f ? 1 : 2;
+            const int w = (t > 0.85f || L < 3.0f) ? 1 : 2;  // a short spray is one rank each side
             for (int sg = -1; sg <= 1; sg += 2)
                 for (int k = 1; k <= w; ++k) {
                     const uint32_t hh = pgHash(h + uint32_t(i * 8 + k * 2 + (sg > 0)));
@@ -571,92 +1590,342 @@ inline VoxModel pgTree(uint32_t seed, int kind, int hx, int hy, int H) {
             if (pgHashF(pgHash(h ^ uint32_t(i * 257))) < 0.3f) g.putf(p + PgV3{0, 0, -1}, green(bright - 0.35f));
         }
     };
-
-    // -- a branch: sag, then sweep up; twigs along its outer part ---------------
-    // `u` is the height in the crown (0 bottom, 1 top); `dead` makes it a grey
-    // skeleton with twig stubs and no needles.
-    uint32_t hs = pgHash(seed ^ 0x3c6ef372u);
-    auto boxReach = [&](float az) {  // distance to the box edge along az
-        const float c = std::cos(az), s = std::sin(az);
-        return 1.0f / std::sqrt(c * c / float(hx * hx) + s * s / float(hy * hy));
-    };
-    float reachX = 0.0f, reachY = 0.0f;  // furthest live tip from the axis, per axis
-    auto branch = [&](PgV3 A, float az, float L, float u, bool dead, float rb, bool fork) {
-        const PgV3 h{std::cos(az), std::sin(az), 0};
-        const float pitch = sp.pitchLo + (sp.pitchHi - sp.pitchLo) * u + r.range(-0.12f, 0.12f);
-        const float dip = L * sp.dip * (1.0f - 0.6f * u) * r.range(0.6f, 1.3f);
-        const float rise = L * (sp.rise + 0.25f * u) * r.range(0.7f, 1.3f) * (dead ? 0.3f : 1.0f);
-        PgV3 B = A + h * L + PgV3{0, 0, L * pitch + rise};
-        B.z = std::min(B.z, float(H) - 1.5f - sp.tuftLen);  // no tuft sheared flat by the box top
-        const PgV3 C = A + h * (L * 0.5f) + PgV3{0, 0, L * pitch * 0.5f - dip};
-        if (!dead) {
-            reachX = std::max(reachX, std::fabs(B.x));
-            reachY = std::max(reachY, std::fabs(B.y));
+    // A hemlock spray: short needles all round a drooping twig (a star in
+    // section, where a fir's are two flat ranks), its tip hanging.
+    auto hemSpray = [&](PgV3 a, PgV3 b, float bright, uint32_t h) {
+        const PgV3 d = pgNorm(b - a);
+        const PgV3 side = pgNorm(PgV3{-d.y, d.x, 0});
+        const float L = pgLen(b - a);
+        const int n = std::max(1, int(L * 1.5f));
+        for (int i = 0; i <= n; ++i) {
+            const float t = float(i) / float(n);
+            const PgV3 p = a + (b - a) * t;
+            const PgV3 o[5] = {side, side * -1.0f, PgV3{0, 0, 1}, PgV3{0, 0, -1}, side * 1.6f + PgV3{0, 0, -1}};
+            for (int k = 0; k < 5; ++k) {
+                const uint32_t hh = pgHash(h + uint32_t(i * 16 + k));
+                if (pgHashF(hh) > (k < 4 ? 0.7f : 0.25f)) continue;
+                g.putf(p + o[k], green(bright + (k == 2 ? 0.25f : k == 3 ? -0.3f : 0.0f) + (pgHashF(hh >> 4) - 0.5f) * 0.4f));
+            }
         }
-        const uint8_t wc = dead ? cDead : (u < 0.35f && rb > 0.9f ? cLimb2 : cLimb);
-        const int nseg = std::max(2, int(L / 4.0f));
-        for (int i = 0; i < nseg; ++i) {
-            const float t0 = float(i) / nseg, t1 = float(i + 1) / nseg;
-            pgLimb(g, pgBez(A, C, B, t0), pgBez(A, C, B, t1), rb * (1.0f - 0.8f * t0), rb * (1.0f - 0.8f * t1), wc);
+        const PgV3 e = b + PgV3{d.x * 0.5f, d.y * 0.5f, -1.6f};
+        pgLine(b, e, [&](int x, int y, int z, float) { g.put(x, y, std::max(z, 6), green(bright - 0.1f)); });
+    };
+
+    // -- DETAIL: cones, brooms, lichen ------------------------------------------
+    auto hangCone = [&](PgV3 p, int len, bool wide) {  // sugar / white pine: hangs from the tip
+        const int X = int(std::lround(p.x)), Y = int(std::lround(p.y)), Z = int(std::lround(p.z));
+        for (int k = 1; k <= len; ++k) {
+            if (Z - k < 7) break;
+            g.put(X, Y, Z - k, (k & 1) ? cCone : cCone2);
+            if (wide && k > 1 && k < len) g.put(X + 1, Y, Z - k, (k & 1) ? cCone2 : cCone);
+        }
+    };
+    auto uprightCone = [&](PgV3 p) {  // a fir's barrels stand on the upper limbs
+        const int X = int(std::lround(p.x)), Y = int(std::lround(p.y)), Z = int(std::lround(p.z));
+        if (Z + 3 > H - 3) return;
+        for (int k = 1; k <= 3; ++k)
+            for (int q = 0; q < (k < 3 ? 2 : 1); ++q) g.put(X + q, Y, Z + k, (k + q) & 1 ? cCone : cCone2);
+    };
+    auto lichenAt = [&](PgV3 p, uint32_t h) {
+        if (!lichen || p.z < 7.0f) return;
+        g.putf(p, cLichen);
+        if (pgHashF(h) < 0.5f) g.putf(p + PgV3{0, 0, 1}, cLichen);
+        if (pgHashF(h >> 5) < 0.3f) g.putf(p + PgV3{pgHashF(h >> 9) < 0.5f ? 1.0f : -1.0f, 0, 0}, cLichen);
+    };
+    // DWARF MISTLETOE'S WITCHES' BROOMS: the parasite makes the limb throw a
+    // dense ball of short twigs -- a dark clot in an otherwise open crown. Some
+    // brooms are dead, grey and needleless.
+    auto broom = [&](PgV3 p, float rad, uint32_t h) {
+        PgRng br(h);
+        // a broom is a clot in the crown, never a lid on it: none in the top
+        // eighth, and none reaching into the top 7%
+        if (p.z > float(H) * 0.88f || p.z + rad + 3.0f > float(H) * 0.93f) return;
+        const bool deadB = br.f() < 0.25f;
+        const int n = 14 + int(rad * 6.0f);
+        for (int i = 0; i < n; ++i) {
+            const PgV3 d = pgNorm(br.unit() + PgV3{0, 0, 0.35f});
+            const PgV3 e = p + d * (rad * br.range(0.5f, 1.0f));
+            if (e.z < 8.0f) continue;
+            pgLine(p, e, [&](int x, int y, int z, float) { g.put(x, y, z, deadB ? cDead : cLimb); });
+            if (deadB) continue;
+            for (int k = 0; k < 11; ++k) {
+                const PgV3 q = e + br.unit() * br.range(0.5f, 2.6f);
+                pgLine(e, q, [&](int x, int y, int z, float) { g.put(x, y, z, greens[size_t(br.irange(0, 1))]); });
+            }
+        }
+    };
+
+    // -- A BRANCH ---------------------------------------------------------------
+    uint32_t hs = pgHash(seed ^ 0x3c6ef372u);
+    // how far foliage stands out past the end of a limb
+    // (a fir seedling's sprays are small: its margin shrinks with the tree, or
+    // a 3.5 m fir is a column the width of its foliage)
+    const float fol = fir ? 2.5f * std::clamp(float(H) / 120.0f, 0.5f, 1.0f) : hem ? 3.0f : sp.tuftLen * 0.75f + 1.0f;
+    const bool flag = has(kPgFlag), oneSide = has(kPgOneSide);
+    const float sideAmt = r.range(0.55f, 0.75f);
+    auto wallDist = [&](PgV3 p, float az) {
+        const float dx = std::cos(az), dy = std::sin(az);
+        const float Wx = float(hx) - 0.5f, Wy = float(hy) - 0.5f;
+        float t = 1e9f;
+        if (dx > 1e-4f) t = std::min(t, (Wx - p.x) / dx);
+        else if (dx < -1e-4f) t = std::min(t, (-Wx - p.x) / dx);
+        if (dy > 1e-4f) t = std::min(t, (Wy - p.y) / dy);
+        else if (dy < -1e-4f) t = std::min(t, (-Wy - p.y) / dy);
+        return std::max(0.0f, t);
+    };
+    // big limbs carry the trunk's bark a little way out
+    const uint8_t cLimbBig = (kind == kPgJeffrey && !young) ? cB
+                             : (kind == kPgSugarPine || kind == kPgRedFir || kind == kPgWhitebark || hem) ? cA
+                                                                                                           : cLimb;
+    auto foliage = [&](PgV3 p, PgV3 e, PgV3 td, float bright, float tl) {
+        hs = pgHash(hs + 1u);
+        if (fir) {
+            spray(p, e, bright, hs);
+        } else if (hem) {
+            hemSpray(p, e, bright, hs);
+        } else {
+            tuft(e, td, sp.tuftLen, sp.tuftN, bright, hs);
+            if (tl > 3.0f && pgHashF(hs >> 5) < 0.5f)
+                tuft(p + td * (tl * 0.5f), td, sp.tuftLen * 0.7f, sp.tuftN / 2, bright - 0.1f, hs ^ 0x77u);
+        }
+    };
+    const float zMinTip = 7.0f + fol, zMaxTip = float(H) - 1.5f - fol;
+
+    // THE CROWN CAP -- NO FLAT TOPS (user 2026-09-27: "some of the trees have
+    // flat tops: fix this"). A branch tip, a twig end or a pad that rises
+    // into the box ceiling is clipped by the grid into a PLATE, and a crown
+    // grown by rules that know only the box meets the ceiling across its whole
+    // width. So every stem's top is an APEX -- the tip of its leader, or of
+    // its dead spike or broken stub -- and nothing live may rise above a
+    // surface falling away from the nearest apex: a cone near the tip (the
+    // leader always stands clear) rounding into a dome. Limbs high in the
+    // crown are shortened to stay under it, tips and twig ends are held a
+    // foliage length below it, and pads grow only beneath it, so an old
+    // Jeffrey is a rounded dome of clumps and a candelabra has one pointed top
+    // per leader. capRc is the dome's radius of curvature: tight for the
+    // spires, broad for the old-growth forms.
+    size_t tallest = 0;
+    for (size_t ai = 0; ai < ax.size(); ++ai)
+        if (ax[ai].z1 > ax[tallest].z1 && !ax[ai].dead) tallest = ai;
+    auto tipZOf = [&](size_t ai) {
+        const PgAxis &a = ax[ai];
+        if (a.dead || a.broken || a.deadAbove < 1e8f) return float(a.z1);
+        return ai == tallest ? float(H - 1) : std::min(float(H - 1), float(a.z1) + leaderLen);
+    };
+    std::vector<PgV3> apex;
+    for (size_t ai = 0; ai < ax.size(); ++ai) {
+        const PgV3 c = ax[ai].at(float(ax[ai].z1));
+        apex.push_back(PgV3{c.x, c.y, tipZOf(ai)});
+    }
+    // (a lodgepole is a narrow pointed tree whatever its crown form)
+    const float capRc = float(std::max(hx, hy)) *
+                        (form == kPgSpire || form == kPgColumn || form == kPgHigh || kind == kPgLodgepole ? 0.3f
+                         : form == kPgUmbrella || form == kPgSparse               ? 0.75f
+                         : form == kPgArms                                         ? 0.55f
+                                                                                   : 0.45f);
+    // The cone near the apex is steeper on the pointed forms; the surface is
+    // LUMPY (value noise round the apex, a foliage length either way), so the
+    // dome breaks into clumps with tips poking up rather than a smooth lid.
+    const float capCone = form == kPgUmbrella || form == kPgSparse ? 0.3f
+                          : form == kPgArms                           ? 0.4f
+                          : broad                                      ? 0.45f   // a broadleaf's crown is rounded
+                          : kind == kPgJeffrey || kind == kPgWhitebark ? 0.65f
+                                                                       : 0.8f;   // the pointed species
+    const uint32_t capSeed = pgHash(seed ^ 0xc4b5u);
+    auto capZ = [&](PgV3 p) {
+        float best = -1e9f;
+        for (const PgV3 &q : apex) {
+            const float dx = p.x - q.x, dy = p.y - q.y;
+            const float d2 = dx * dx + dy * dy, d = std::sqrt(d2);
+            // lumps grow in away from the apex, and nothing but the leader
+            // itself ever reaches the apex's height
+            const float lump = (pgNoise3(dx * 0.12f, dy * 0.12f, 0.0f, capSeed) - 0.5f) * 2.0f * fol * std::min(1.0f, d / 12.0f);
+            best = std::max(best, std::min(q.z - (d > 1.5f ? 1.5f : 0.0f), q.z - capCone * d - d2 / (2.0f * capRc) + lump));
+        }
+        return best;
+    };
+    float limbCx = 0.55f, limbCz = 0.2f;   // where a veteran's limb bends up (kPgBrLimb)
+    // A branch: its centreline is returned so a caller can hang a pad or a
+    // cone off it. `u` is the height in the crown (0 bottom, 1 top); `dead`
+    // makes it a grey skeleton with twig stubs and no needles; `lift` is how
+    // far a massive limb (kPgBrLimb) climbs.
+    auto branch = [&](PgV3 A, float az, float L, float u, bool dead, float rb, int style, bool mayFork,
+                      float lift) -> std::vector<PgV3> {
+        const PgV3 hd{std::cos(az), std::sin(az), 0};
+        std::vector<PgV3> P;
+        const float pitch = sp.pitchLo + (sp.pitchHi - sp.pitchLo) * u + r.range(-0.12f, 0.12f);
+        if (style == kPgBrArm) {
+            // A SUGAR PINE ARM: long, near level, kinked where it lost its
+            // leading shoot and a side shoot took over; the end turns up.
+            const int nk = r.irange(3, 5);
+            const float seg = L / float(nk);
+            PgV3 p = A;
+            float a = az;
+            P.push_back(p);
+            for (int k = 0; k < nk; ++k) {
+                a += r.range(-0.28f, 0.28f);
+                const bool last = k == nk - 1;
+                const float dz = seg * (pitch * 0.4f + r.range(-0.12f, 0.1f)) + (last ? seg * r.range(0.2f, 0.45f) : 0.0f);
+                PgV3 q = p + PgV3{std::cos(a), std::sin(a), 0} * seg + PgV3{0, 0, dz};
+                q.z = std::clamp(std::min(q.z, capZ(q) - fol), zMinTip, zMaxTip);
+                const int ns = std::max(1, int(seg / 2.0f));
+                for (int j = 1; j <= ns; ++j) P.push_back(p + (q - p) * (float(j) / float(ns)));
+                p = q;
+            }
+        } else {
+            PgV3 B, C;
+            if (style == kPgBrLimb) {
+                // A VETERAN'S LIMB: out, then up -- the upcurve of an old pine
+                B = A + hd * L + PgV3{0, 0, lift};
+                C = A + hd * (L * limbCx) + PgV3{0, 0, lift * limbCz};
+            } else {
+                const float dip = L * sp.dip * (1.0f - 0.6f * u) * r.range(0.6f, 1.3f);
+                const float up = style == kPgBrUp ? 0.35f : (hem ? 0.05f : 0.25f);
+                const float rise = L * (sp.rise + up * u) * r.range(0.7f, 1.3f) * (dead ? 0.3f : 1.0f);
+                B = A + hd * L + PgV3{0, 0, L * pitch + rise};
+                C = A + hd * (L * 0.5f) + PgV3{0, 0, L * pitch * 0.5f - dip};
+            }
+            B.z = std::clamp(std::min(B.z, capZ(B) - fol), zMinTip, zMaxTip);
+            C.z = std::max(std::min(C.z, capZ(C) - fol * 0.5f), 6.0f);
+            const int n = std::max(2, int(std::ceil(L / 2.0f)));
+            for (int i = 0; i <= n; ++i) P.push_back(pgBez(A, C, B, float(i) / float(n)));
+            if (hem && !dead) {
+                // the pendulous tip
+                const PgV3 T = B + hd * (L * 0.12f) + PgV3{0, 0, -L * 0.12f};
+                P.push_back(B + (T - B) * 0.5f);
+                P.push_back(PgV3{T.x, T.y, std::max(T.z, zMinTip - 1.0f)});
+            }
+        }
+        std::vector<float> cum(P.size(), 0.0f);
+        for (size_t i = 1; i < P.size(); ++i) cum[i] = cum[i - 1] + pgLen(P[i] - P[i - 1]);
+        const float total = std::max(1.0f, cum.back());
+        auto atArc = [&](float sA, PgV3 *tan) {
+            size_t i = 1;
+            while (i + 1 < P.size() && cum[i] < sA) ++i;
+            const float seg = std::max(1e-4f, cum[i] - cum[i - 1]);
+            const float t = std::clamp((sA - cum[i - 1]) / seg, 0.0f, 1.0f);
+            if (tan) *tan = pgNorm(P[i] - P[i - 1]);
+            return P[i - 1] + (P[i] - P[i - 1]) * t;
+        };
+        // wood
+        for (size_t i = 0; i + 1 < P.size(); ++i) {
+            const float t0 = cum[i] / total, t1 = cum[i + 1] / total;
+            const float ra = rb * (1.0f - 0.8f * t0), rc = rb * (1.0f - 0.8f * t1);
+            pgLimb(g, P[i], P[i + 1], ra, rc, dead ? cDead : (ra > 1.3f ? cLimbBig : cLimb));
         }
         const float bright = 0.25f + 0.45f * u;
-        // twigs
-        const float tw0 = dead ? 0.4f : (L > 14.0f ? sp.twigFrom : 0.1f);
-        const float arc = L * 1.05f;
-        const float gap = sp.twigGap * r.range(0.85f, 1.15f);
-        int side = (r.next() & 1) ? 1 : -1;
-        for (float s = tw0 * arc; s < arc - 1.0f; s += gap) {
-            const float t = s / arc;
-            const PgV3 p = pgBez(A, C, B, t);
-            const PgV3 tan = pgBezTan(A, C, B, t);
+        const bool bigLimb = style == kPgBrLimb || style == kPgBrArm;
+        const float tw0 = dead ? 0.4f : (bigLimb ? 0.5f : (L > 14.0f ? sp.twigFrom : 0.1f));
+        const float gap = sp.twigGap * r.range(0.85f, 1.15f) * (style == kPgBrLimb ? 1.3f : 1.0f);
+        int side = (r.next() & 1u) ? 1 : -1;
+        for (float sA = tw0 * total; sA < total - 1.0f; sA += gap) {
+            const float t = sA / total;
+            PgV3 tan;
+            const PgV3 p = atArc(sA, &tan);
             const PgV3 perp = pgNorm(PgV3{-tan.y, tan.x, 0});
             side = -side;
             const float a = r.range(0.7f, 1.25f);
-            const PgV3 td = pgNorm(tan * std::cos(a) + perp * (std::sin(a) * float(side)) +
-                                   PgV3{0, 0, sp.twigUp * r.range(0.5f, 1.2f)});
+            const float up = style == kPgBrUp ? 0.9f : sp.twigUp;
+            const PgV3 td = pgNorm(tan * std::cos(a) + perp * (std::sin(a) * float(side)) + PgV3{0, 0, up * r.range(0.5f, 1.2f)});
             // a fir's sprays are a flat fan, longest mid-branch; a pine's
             // twigs shorten toward the tip
-            const float along = sp.spray ? 0.45f + 0.55f * std::sin(kPgPi * t) : 1.0f - 0.45f * t;
-            const float tl = sp.twigLen * r.range(0.6f, 1.15f) * along * std::min(1.0f, 0.4f + L / 25.0f);
-            const PgV3 e = p + td * (dead ? tl * 0.5f : tl);
+            const float along = fir ? 0.45f + 0.55f * std::sin(kPgPi * t)
+                                : hem ? 0.5f + 0.5f * std::sin(kPgPi * t)
+                                      : 1.0f - 0.45f * t;
+            // a short upper branch has short twigs: the spire comes to a point
+            const float tl = sp.twigLen * r.range(0.6f, 1.15f) * along * std::min(1.0f, 0.15f + L / 20.0f);
+            // a dead limb keeps only some of its twigs, snapped short
+            if (dead && pgHashF(pgHash(hs += 3u)) < 0.5f) continue;
+            PgV3 e = p + td * (dead ? tl * 0.35f : tl);
+            e.z = std::max(std::min(e.z, capZ(e) - fol), 7.0f);
             pgLine(p, e, [&](int x, int y, int z, float) { g.put(x, y, z, dead ? cDead : cLimb); });
-            if (dead) continue;
-            hs = pgHash(hs + 1u);
-            if (sp.spray) {
-                spray(p, e, bright, hs);
-            } else {
-                tuft(e, td, sp.tuftLen, sp.tuftN, bright, hs);
-                if (tl > 3.0f && pgHashF(hs >> 5) < 0.5f)
-                    tuft(p + td * (tl * 0.5f), td, sp.tuftLen * 0.7f, sp.tuftN / 2, bright - 0.1f, hs ^ 0x77u);
+            if (dead) {
+                if (pgHashF(pgHash(hs += 7u)) < 0.4f) lichenAt(e + PgV3{0, 0, 1}, hs);
+                continue;
+            }
+            foliage(p, e, td, bright, tl);
+            // TERTIARY: a long twig throws its own side shoot
+            if (tl > 3.5f && r.f() < 0.45f) {
+                const PgV3 q = p + td * (tl * r.range(0.35f, 0.6f));
+                const float rot = r.range(0.5f, 0.9f) * ((r.next() & 1u) ? 1.0f : -1.0f);
+                const PgV3 td2 = pgNorm(PgV3{td.x * std::cos(rot) - td.y * std::sin(rot),
+                                             td.x * std::sin(rot) + td.y * std::cos(rot), td.z + 0.1f});
+                PgV3 e2 = q + td2 * (tl * r.range(0.4f, 0.6f));
+                e2.z = std::max(std::min(e2.z, capZ(e2) - fol), 7.0f);
+                pgLine(q, e2, [&](int x, int y, int z, float) { g.put(x, y, z, cLimb); });
+                foliage(q, e2, td2, bright - 0.05f, tl * 0.5f);
             }
         }
-        if (dead) return;
-        const PgV3 tipDir = pgNorm(pgBezTan(A, C, B, 1.0f) + PgV3{0, 0, 0.4f});
+        if (lichen && dead)
+            for (size_t i = 0; i < P.size(); i += 2)
+                if (pgHashF(pgHash(hs += 13u)) < 0.35f) lichenAt(P[i] + PgV3{0, 0, 1.0f + rb * 0.8f}, hs);
+        if (dead) return P;
+        PgV3 tanE;
+        const PgV3 B = atArc(total, &tanE);
+        const PgV3 tipDir = pgNorm(tanE + PgV3{0, 0, hem ? -0.3f : 0.4f});
         hs = pgHash(hs + 1u);
-        if (sp.spray) {
-            spray(pgBez(A, C, B, 0.4f), B, bright, hs);
-            spray(B, B + tipDir * 2.5f, bright + 0.1f, hs ^ 9u);
-            pgLine(B, B + tipDir * 2.5f, [&](int x, int y, int z, float) { g.put(x, y, z, cLimb); });
+        if (fir) {
+            spray(atArc(total * 0.4f, nullptr), B, bright, hs);
+            const float tipL = 2.5f * std::min(1.0f, 0.3f + L / 10.0f);
+            spray(B, B + tipDir * tipL, bright + 0.1f, hs ^ 9u);
+            pgLine(B, B + tipDir * tipL, [&](int x, int y, int z, float) { g.put(x, y, z, cLimb); });
+        } else if (hem) {
+            hemSpray(atArc(total * 0.5f, nullptr), B, bright, hs);
         } else {
             tuft(B, tipDir, sp.tuftLen * 1.15f, sp.tuftN + 4, bright + 0.1f, hs);
         }
-        // long lower limbs fork once or twice: the pines' clumps are forks
-        if (fork && L > 16.0f && !sp.spray) {
+        // CONES
+        {
+            const float cr = r.f();
+            const bool many = has(kPgCones);
+            switch (kind) {
+                case kPgBirch:
+                case kPgQAspen:
+                    break;   // no cones on a broadleaf
+                case kPgSugarPine:
+                    if (u > 0.45f && cr < (many ? 0.35f : 0.12f)) hangCone(B, r.irange(3, 5), true);
+                    break;
+                case kPgWhitePine:
+                    if (u > 0.55f && cr < (many ? 0.45f : 0.12f)) hangCone(B, r.irange(2, 3), false);
+                    break;
+                case kPgRedFir:
+                    if (u > 0.72f && cr < (many ? 0.6f : 0.12f)) uprightCone(atArc(total * r.range(0.3f, 0.6f), nullptr));
+                    break;
+                case kPgJeffrey:
+                    if (!young && u > 0.45f && cr < (many ? 0.35f : 0.1f)) hangCone(B, 2, true);
+                    break;
+                case kPgWhitebark:
+                    if (u > 0.4f && cr < (many ? 0.15f : 0.04f)) uprightCone(B);
+                    break;
+                default:
+                    if (u > 0.4f && cr < 0.2f) hangCone(B, 2, false);
+                    break;
+            }
+        }
+        // brooms sit mostly in the lower crown, out toward the limb ends,
+        // where they show as dark clots against the sky
+        if (has(kPgBrooms) && r.f() < (u < 0.5f ? 0.3f : 0.1f))
+            broom(atArc(total * r.range(0.55f, 0.9f), nullptr), r.range(4.0f, 7.0f) * std::clamp(s, 0.7f, 1.3f),
+                  pgHash(hs += 0x51u));
+        // long lower limbs of a pine fork once or twice: its clumps are forks
+        if (mayFork && L > 16.0f && !fir && !hem) {
             const int nf = L > 26.0f ? 2 : 1;
             for (int k = 0; k < nf; ++k) {
                 const float t = r.range(0.4f, 0.7f);
-                const PgV3 p = pgBez(A, C, B, t);
+                const PgV3 p = atArc(total * t, nullptr);
                 const float faz = az + r.range(0.35f, 0.8f) * ((k & 1) ? -1.0f : 1.0f);
-                const float fl = L * (1.0f - t) * r.range(0.55f, 0.85f);
+                const float fl = std::min(L * (1.0f - t) * r.range(0.55f, 0.85f), wallDist(p, faz) - fol);
+                if (fl < 3.0f) continue;
                 const PgV3 fh{std::cos(faz), std::sin(faz), 0};
-                const PgV3 fb = p + fh * fl + PgV3{0, 0, fl * (0.35f + sp.rise)};
+                PgV3 fb = p + fh * fl + PgV3{0, 0, fl * (0.35f + sp.rise)};
+                fb.z = std::clamp(std::min(fb.z, capZ(fb) - fol), zMinTip, zMaxTip);
                 const PgV3 fc = p + fh * (fl * 0.5f) + PgV3{0, 0, -fl * 0.05f};
                 const float fr = std::max(0.0f, rb * 0.4f);
                 pgLimb(g, p, fc, fr, fr * 0.6f, cLimb);
                 pgLimb(g, fc, fb, fr * 0.6f, 0.0f, cLimb);
-                for (float s = 0.3f; s < 1.0f; s += gap / std::max(4.0f, fl)) {
-                    const PgV3 q = pgBez(p, fc, fb, s);
-                    const PgV3 tn = pgBezTan(p, fc, fb, s);
+                for (float s2 = 0.3f; s2 < 1.0f; s2 += gap / std::max(4.0f, fl)) {
+                    const PgV3 q = pgBez(p, fc, fb, s2);
+                    const PgV3 tn = pgBezTan(p, fc, fb, s2);
                     side = -side;
                     const PgV3 pr = pgNorm(PgV3{-tn.y, tn.x, 0});
                     const PgV3 td = pgNorm(tn * 0.5f + pr * (0.85f * float(side)) + PgV3{0, 0, sp.twigUp});
@@ -669,137 +1938,1059 @@ inline VoxModel pgTree(uint32_t seed, int kind, int hx, int hy, int H) {
                 tuft(fb, pgNorm(fh + PgV3{0, 0, 0.8f}), sp.tuftLen * 1.1f, sp.tuftN + 2, bright + 0.1f, hs);
             }
         }
+        return P;
     };
 
-    // -- whorls ------------------------------------------------------------------
-    const float crownTop = zTop - 2.0f;
-    const float roundTop = kind == kPgJeffrey ? r.range(1.0f, 2.2f) : 1.0f;
-    auto spawn = [&](float z, float az, float jit, bool mayDie) {
-        const float u = std::clamp((z - crownBase) / (crownTop - crownBase), 0.0f, 1.0f);
-        const float rad = radius(z);
-        float prof = std::pow(std::max(0.0f, 1.0f - std::pow(u, roundTop)), sp.lenExp);
-        prof = std::max(prof, 0.06f);
-        // jit <= 0: told to reach the box; <= -2: right to its wall
-        const float edge = jit <= -2.0f ? boxReach(az) - 1.5f : boxReach(az) * sp.reach - sp.tuftLen * 0.7f - 1.0f;
-        if (jit <= 0.0f) prof = 1.0f, jit = 1.0f;
-        const float L = std::max(2.5f, edge * prof * jit - rad * 0.5f);
-        const bool dead = mayDie && u < sp.deadFrac && r.f() < sp.deadChance;
-        const float rb = std::min({sp.rMax, 0.25f + L * 0.03f, rad * 0.6f});
-        const PgV3 A = centre(z) + PgV3{std::cos(az), std::sin(az), 0} * (rad * 0.5f);
-        branch(A, az, dead ? L * r.range(0.4f, 0.75f) : L, u, dead, rb, true);
+    // A FOLIAGE PAD at the end of a veteran's limb, grown by space
+    // colonisation from the limb's outer part into an ellipsoid of attraction
+    // points: the clumped cloud of an old pine's crown, with its own secondary
+    // and tertiary branching and the light through it. Returns the tips.
+    auto pad = [&](const std::vector<PgV3> &P, size_t i0, PgV3 E, float prx, float prz, float bright, float rWood) {
+        PgRng pr(pgHash(hs += 0x9e37u));
+        std::vector<PgNode> nodes;
+        for (size_t i = std::min(i0, P.size() - 1); i < P.size(); i += 2) {
+            PgNode n;
+            n.p = P[i];
+            n.parent = nodes.empty() ? -1 : int(nodes.size() - 1);
+            if (n.parent >= 0) ++nodes[size_t(n.parent)].kids;
+            nodes.push_back(n);
+        }
+        const size_t nSeed = nodes.size();
+        const float vol = 4.19f * prx * prx * prz;
+        const int na = std::clamp(int(vol * 0.025f), 20, 600);
+        std::vector<PgV3> at;
+        for (int tries = 0; tries < na * 4 && int(at.size()) < na; ++tries) {
+            const PgV3 q{pr.range(-1, 1), pr.range(-1, 1), pr.range(-1, 1)};
+            if (pgDot(q, q) > 1.0f) continue;
+            const PgV3 p = E + PgV3{q.x * prx, q.y * prx, q.z * prz + prz * 0.35f};
+            // a pad's tip tufts reach 1.15 tuft lengths past its attractors
+            if (p.z < 10.0f || p.z > std::min(float(H) - 1.0f - fol * 0.6f, capZ(p) - sp.tuftLen * 1.2f - 1.0f)) continue;
+            if (std::fabs(p.x) > float(hx) - fol || std::fabs(p.y) > float(hy) - fol) continue;
+            at.push_back(p);
+        }
+        pgColonize(nodes, at, 1.6f, std::max(5.0f, prx * 0.7f), 2.4f, 36, PgV3{0, 0, 0.12f}, pr);
+        // growth can overshoot an attraction point: the new nodes are held
+        // under the cap too, a tip tuft's reach below it
+        for (size_t i = nSeed; i < nodes.size(); ++i)
+            nodes[i].p.z = std::min(nodes[i].p.z, capZ(nodes[i].p) - sp.tuftLen * 1.25f - 1.5f);
+        for (size_t i = nSeed; i < nodes.size(); ++i) {
+            const PgNode &n = nodes[i];
+            const PgV3 q = nodes[size_t(n.parent)].p;
+            const float rr = std::min(rWood * 0.7f, 0.32f * std::sqrt(float(n.tips)) - 0.3f);
+            if (rr > 0.4f) pgLimb(g, q, n.p, rr, rr, cLimb);
+            else pgLine(q, n.p, [&](int x, int y, int z, float) { g.put(x, y, z, cLimb); });
+        }
+        std::vector<PgV3> tips;
+        for (size_t i = nSeed; i < nodes.size(); ++i) {
+            const PgNode &n = nodes[i];
+            if (n.kids && pr.f() > 0.3f) continue;
+            const PgV3 q = nodes[size_t(n.parent)].p;
+            const PgV3 d = pgNorm(n.p - q + PgV3{0, 0, 0.6f});
+            hs = pgHash(hs + 1u);
+            const float b = bright + 0.25f * (n.p.z - E.z) / std::max(1.0f, prz);
+            if (fir) spray(q, n.p + d, b, hs);
+            else tuft(n.p, d, sp.tuftLen * (n.kids ? 0.8f : 1.15f), n.kids ? sp.tuftN / 2 : sp.tuftN + 2, b, hs);
+            if (!n.kids) tips.push_back(n.p);
+        }
+        return tips;
     };
-    float z = crownBase;
-    float azW = r.range(0.0f, 6.28f);
-    while (z < crownTop) {
-        const float u = std::clamp((z - crownBase) / (crownTop - crownBase), 0.0f, 1.0f);
-        const int nb = r.irange(sp.nbA, sp.nbB);
-        azW += 2.39996f;  // golden turn between whorls
-        for (int k = 0; k < nb; ++k) {
-            if (r.f() < sp.skip * (u > 0.85f ? 0.3f : 1.0f)) continue;
-            const float az = azW + 6.2832f * float(k) / float(nb) + r.range(-0.35f, 0.35f);
-            spawn(z, az, r.range(sp.jitA, sp.jitB), true);
-        }
-        z += r.range(sp.gapA, sp.gapB) * (1.0f - 0.45f * u);
-    }
-    // THE SLOT'S WIDTH IS A PROMISE. The crop is symmetric, so one long branch
-    // either side of the axis sets the width; if the random whorls fell short
-    // on an axis, one more full-length branch goes out along it, low in the
-    // crown where the crown is widest.
-    for (int axis = 0; axis < 2; ++axis) {
-        const float want = (float(axis == 0 ? hx : hy) * sp.reach - sp.tuftLen * 0.7f - 1.0f) * 0.97f;
-        if ((axis == 0 ? reachX : reachY) >= want) continue;
-        const float zz = crownBase + (crownTop - crownBase) * r.range(0.06f, 0.22f);
-        const float az = (axis == 0 ? 0.0f : 1.5708f) + ((r.next() & 1) ? kPgPi : 0.0f) + r.range(-0.15f, 0.15f);
-        spawn(zz, az, -1.0f, false);
-    }
-    // ...and checked on the voxels themselves, since a tuft that curls upward
-    // adds less width than its length: if the grown crown is still short of
-    // 94% of the box on an axis, a branch goes right to the box wall.
-    for (int axis = 0; axis < 2; ++axis)
-        for (int tries = 0; tries < 3; ++tries) {
-            int ext = 0;
-            for (int zz = 0; zz < g.nz; ++zz)
-                for (int yy = 0; yy < g.ny; ++yy)
-                    for (int xx = 0; xx < g.nx; ++xx)
-                        if (g.v[g.idx(xx, yy, zz)])
-                            ext = std::max(ext, axis == 0 ? std::abs(xx - g.cx) : std::abs(yy - g.cy));
-            const int half = axis == 0 ? hx : hy;
-            if (float(ext) >= float(half) * 0.94f) break;
-            const float zz = crownBase + (crownTop - crownBase) * r.range(0.05f, 0.3f);
-            const float az = (axis == 0 ? 0.0f : 1.5708f) + ((r.next() & 1) ? kPgPi : 0.0f) + r.range(-0.1f, 0.1f);
-            spawn(zz, az, -2.0f, false);
-        }
 
-    // -- the leader --------------------------------------------------------------
-    {
-        const PgV3 top = centre(zTop);
-        const PgV3 tip = top + PgV3{0, 0, float(H) - 1.0f - zTop};
-        pgLimb(g, top, tip, 0.3f, 0.0f, cLimb);
-        hs = pgHash(hs + 1u);
-        if (sp.spray) {
-            // a fir's leader is a bare spike with a ring of short sprays under it
-            for (int k = 0; k < 4; ++k) {
-                const float a = 1.5708f * float(k) + 0.4f;
-                const PgV3 p = top + PgV3{0, 0, -1.0f};
-                spray(p, p + PgV3{std::cos(a) * 2.5f, std::sin(a) * 2.5f, 1.0f}, 0.8f, hs + uint32_t(k));
+    // -- THE CROWN ---------------------------------------------------------------
+    const float cpE = r.range(0.85f, 1.1f), uc = r.range(0.66f, 0.8f);
+    const float rt = (kind == kPgJeffrey && old > 0.1f) ? r.range(2.2f, 3.6f) : r.range(1.2f, 2.2f);
+    auto profile0 = [&](float u) -> float {
+        switch (form) {
+            case kPgSpire: return std::pow(1.0f - u, cpE) * (0.82f + 0.18f * std::min(1.0f, u * 6.0f));
+            case kPgColumn: return u < uc ? 1.0f - 0.2f * u / uc : 0.8f * std::pow((1.0f - u) / (1.0f - uc), 0.85f);
+            case kPgHigh: return std::pow(1.0f - u, 0.85f);
+            case kPgFull: return std::pow(1.0f - u, 0.95f);
+            case kPgDome: return std::sqrt(std::max(0.0f, 1.0f - u * u)) * (0.65f + 0.35f * std::min(1.0f, u * 3.0f));
+            default: {
+                const float sm = std::clamp(u / 0.35f, 0.0f, 1.0f);
+                return std::pow(std::max(0.0f, 1.0f - std::pow(u, rt)), 0.75f) * (0.55f + 0.45f * sm * sm * (3 - 2 * sm));
             }
-        } else {
-            tuft(tip - PgV3{0, 0, 1.0f}, PgV3{0, 0, 1}, sp.tuftLen, sp.tuftN + 4, 0.75f, hs);
+        }
+    };
+    // Normalised so the widest whorl reaches the envelope: the box is the
+    // crown's, and a crown that never reaches it gets a lone branch to the
+    // wall from the fix-up below -- the thing that makes a tree look drawn.
+    float pMax = 1e-3f, uMax = 0.0f;
+    for (int i = 0; i <= 64; ++i) {
+        const float p = profile0(float(i) / 64.0f);
+        if (p > pMax) pMax = p, uMax = float(i) / 64.0f;
+    }
+    auto profile = [&](float u) { return profile0(u) / pMax; };
+    auto maskAz = [&](const PgAxis &a, float az) {
+        float m = 1.0f;
+        if (a.away > 0.0f) m *= 1.0f - a.away * 0.5f * (1.0f - std::cos(az - a.awayAz));
+        const float d = std::cos(az - leeAz);
+        if (flag) m *= d > -0.25f ? 0.3f + 0.7f * std::pow((d + 0.25f) / 1.25f, 0.8f) : 0.0f;
+        if (oneSide) m *= 1.0f - sideAmt * 0.5f * (1.0f - d);
+        return m;
+    };
+    float skip = sp.skip, whorlSkip = 0.04f, jitA = sp.jitA, jitB = sp.jitB, brokenP = 0.0f;
+    int nbA = sp.nbA, nbB = sp.nbB;
+    float gapA = sp.gapA, gapB = sp.gapB;
+    if (has(kPgDense)) skip *= 0.4f, nbB += 1, gapA *= 0.8f, gapB *= 0.8f;
+    if (has(kPgStunted)) gapA *= 0.7f, gapB *= 0.75f, sp.rMaxPerM *= 1.8f, jitA = std::min(jitA, 0.45f);
+    if (has(kPgGappy)) whorlSkip = 0.3f, skip = std::min(0.6f, skip * 1.6f);
+    if (has(kPgSnags)) brokenP = 0.12f, sp.deadChance = std::min(0.9f, sp.deadChance + 0.25f), sp.deadFrac += 0.15f;
+    if (kind == kPgJeffrey) skip = std::min(0.62f, skip * (1.0f + 0.5f * old));
+    if (form == kPgUmbrella || form == kPgSparse) skip = 0.8f, jitA = 0.25f, jitB = 0.55f;
+    if (form == kPgArms) skip = 0.5f, jitA = 0.3f, jitB = 0.6f;
+    if (form == kPgHigh) sp.deadFrac = 0.0f;
+    if (has(kPgThin)) skip = std::min(0.7f, skip * 1.8f), whorlSkip = std::max(whorlSkip, 0.15f);
+    // A FLAG is carved by the prevailing wind on a ridge: the survivors are
+    // the leeward limbs, long and near level, low on a leaning stem.
+    if (flag) sp.pitchLo -= 0.12f, sp.pitchHi -= 0.3f, jitA = std::max(jitA, 0.8f);
+    const int style0 = sp.style;
+    const float padS = std::clamp(std::sqrt(s), 0.8f, 1.4f);
+    const float clumpP = young ? 0.0f
+                         : has(kPgStunted) && !fir && !hem ? 0.6f
+                         : kind == kPgJeffrey   ? 0.55f
+                         : kind == kPgSugarPine ? 0.6f
+                         : kind == kPgWhitePine ? (old > 0.2f ? 0.35f : 0.1f)
+                         // A BROADLEAF'S LIMBS END IN CLUMPS -- the sympodial
+                         // lumps of a birch's crown, grown by the same
+                         // colonisation as an old pine's pads.
+                         : broad                ? (has(kPgThin) ? 0.45f : 0.8f)
+                                                : 0.0f;
+
+    // mode 0: a whorl branch; mode 2: a branch right to the box wall
+    auto spawn = [&](size_t ai, float z, float az, float jit, int mode) {
+        const PgAxis &a = ax[ai];
+        const float u = std::clamp((z - a.cLo) / std::max(1.0f, a.cHi - a.cLo), 0.0f, 1.0f);
+        const float rad = a.rad(z);
+        const PgV3 A = a.at(z) + PgV3{std::cos(az), std::sin(az), 0} * (rad * 0.5f);
+        // THE KRUMMHOLZ SKIRT: at treeline the wind kills every shoot that
+        // stands above the winter snow, and the snow shields what is under it
+        // -- so a flagged whitebark keeps a dense mat all round its foot and
+        // flags only above it.
+        const bool skirt = ((flag && (kind == kPgWhitebark || hem)) || (hem && has(kPgTwin))) && u < 0.28f;
+        const float m = skirt ? 1.0f : maskAz(a, az);
+        bool dead = a.dead || z > a.deadAbove;
+        if (mode == 0 && m < 0.12f) {
+            if (!flag || r.f() > 0.35f) return;
+            dead = true;  // the windward side of a flag: grey stubs
+        }
+        const float c = std::cos(az), sn = std::sin(az);
+        const float env = 1.0f / std::sqrt(c * c / (a.rx * a.rx) + sn * sn / (a.ry * a.ry));
+        const float wall = wallDist(A, az) / (hem ? 1.12f : 1.0f);
+        float L;
+        if (mode == 2) L = wallDist(A, az) - 1.0f;
+        else if (skirt) L = (wall - fol) * jit * 0.9f - rad * 0.5f;   // the skirt spreads to the box
+        else L = std::min((env - fol) * profile(u) * jit * std::max(m, 0.15f), wall - fol) - rad * 0.5f;
+        L = std::max(H < 60 ? 0.8f : 1.5f, L);
+        // under the crown cap a high limb is shortened, not bent down into it
+        const PgV3 hd{c, sn, 0.0f};
+        if (mode != 2)
+            for (int k = 0; k < 14 && L > 2.5f && capZ(A + hd * L) - fol < A.z; ++k) L *= 0.88f;
+        if (mode == 0) dead = dead || (u < sp.deadFrac && r.f() < sp.deadChance);
+        const bool broken = mode == 0 && !dead && r.f() < brokenP;
+        const float rb = std::min({sp.rMaxPerM * hm, 0.25f + L * 0.03f, rad * 0.6f});
+        if (dead) L *= r.range(0.4f, 0.75f);
+        if (broken) L *= r.range(0.15f, 0.35f);
+        const std::vector<PgV3> P = branch(A, az, L, u, dead || broken, rb, style0, true, 0.0f);
+        // CLUMPS: a mature pine's long limb does not end in one tuft but in a
+        // clump of its own branchlets -- the open, clumpy crown of an adult
+        // Jeffrey or sugar pine, and of an old white pine.
+        if (!dead && !broken && mode == 0 && L > (broad ? 5.0f : kind == kPgSugarPine || has(kPgStunted) ? 8.0f : 16.0f) &&
+            r.f() < clumpP) {
+            const float prx = std::min(L * r.range(0.16f, 0.24f) + 2.0f, 12.0f * padS);
+            pad(P, P.size() * 6 / 10, P.back(), prx, prx * r.range(0.45f, 0.6f), 0.3f + 0.45f * u, rb);
+        }
+    };
+
+    for (size_t ai = 0; ai < ax.size(); ++ai) {
+        const PgAxis &a = ax[ai];
+        if (a.cHi <= a.cLo) continue;
+        float z = a.cLo + r.range(0.0f, gapA * 0.5f);
+        float azW = r.range(0.0f, twoPi);
+        while (z < a.cHi) {
+            const float u = std::clamp((z - a.cLo) / (a.cHi - a.cLo), 0.0f, 1.0f);
+            const float gz = r.range(gapA, gapB) * (1.0f - 0.45f * u);
+            if (u < 0.9f && r.f() < whorlSkip) {  // a missing whorl: a dry year, a browsed leader
+                z += gz;
+                continue;
+            }
+            const int nb = r.irange(nbA, nbB);
+            azW += 2.39996f;  // golden turn between whorls
+            // the old-growth forms thin only the main stem's whorls (their
+            // limbs and arms are grown below); a reiterated leader is young wood
+            const bool thin = ai == 0 || !(form == kPgArms || form == kPgUmbrella || form == kPgSparse);
+            const float sk = thin ? skip : sp.skip;
+            for (int k = 0; k < nb; ++k) {
+                if (r.f() < sk * (u > 0.85f ? 0.3f : 1.0f)) continue;
+                const float az = azW + twoPi * float(k) / float(nb) + r.range(-0.35f, 0.35f);
+                spawn(ai, z, az, thin ? r.range(jitA, jitB) : r.range(sp.jitA, sp.jitB), 0);
+            }
+            z += gz;
         }
     }
 
-    // -- dead snags on the bare trunk ---------------------------------------------
-    const int ns = r.irange(sp.snagA, sp.snagB);
-    for (int i = 0; i < ns; ++i) {
-        const float sz = crownBase * r.range(0.22f, 1.0f);
-        const float az = r.range(0.0f, 6.28f);
-        const float rad = radius(sz);
-        const PgV3 A = centre(sz) + PgV3{std::cos(az), std::sin(az), 0} * (rad * 0.6f);
-        const float L = rad + r.range(2.0f, kind == kPgLodgepole ? 11.0f : 7.0f);
-        const PgV3 B = A + PgV3{std::cos(az) * L, std::sin(az) * L, L * r.range(-0.45f, 0.1f)};
-        pgLimb(g, A, B, r.range(0.3f, 0.7f), 0.0f, cDead);
-        if (L > 7.0f && r.f() < 0.5f) {  // a broken side twig
-            const PgV3 p = A + (B - A) * r.range(0.5f, 0.8f);
-            const float a2 = az + r.range(0.5f, 1.0f) * ((r.next() & 1) ? 1.0f : -1.0f);
-            pgLine(p, p + PgV3{std::cos(a2) * 3.0f, std::sin(a2) * 3.0f, r.range(-1.0f, 1.5f)},
-                   [&](int x, int y, int zz, float) { g.put(x, y, zz, cDead); });
+    // -- THE OLD-GROWTH CROWNS ---------------------------------------------------
+    if (form == kPgSparse || form == kPgUmbrella) {
+        // A VETERAN'S FEW MASSIVE LIMBS, each ending in a pad, with sky
+        // between them; or, for the broad dome, limbs that climb until their
+        // pads all end level with the leader.
+        PgAxis &a = ax[0];
+        const bool umb = form == kPgUmbrella;
+        const int nL = umb ? r.irange(8, 11) : r.irange(5, 8);
+        const float z0 = umb ? float(H) * 0.6f : a.cLo, z1 = umb ? float(H) * 0.88f : a.cHi - float(H) * 0.03f;
+        // the dome's limbs rise early and then run out level; a
+        // veteran's run out and then turn up
+        limbCx = umb ? 0.3f : 0.55f, limbCz = umb ? 0.6f : 0.2f;
+        const float az0 = r.range(0.0f, twoPi);
+        for (int i = 0; i < nL; ++i) {
+            const float z = z0 + (z1 - z0) * (float(i) + r.range(0.0f, 0.8f)) / float(nL);
+            if (z > a.deadAbove) continue;
+            const float az = az0 + float(i) * 2.39996f + r.range(-0.5f, 0.5f);
+            const float u = std::clamp((z - a.cLo) / std::max(1.0f, a.cHi - a.cLo), 0.0f, 1.0f);
+            const float rad = a.rad(z);
+            const PgV3 A = a.at(z) + PgV3{std::cos(az), std::sin(az), 0} * (rad * 0.5f);
+            const float c = std::cos(az), sn = std::sin(az);
+            const float env = 1.0f / std::sqrt(c * c / (a.rx * a.rx) + sn * sn / (a.ry * a.ry));
+            const float prz = umb ? r.range(3.0f, 5.0f) * padS : 0.0f;
+            float L = env * (umb ? r.range(0.55f, 0.95f) : r.range(0.6f, 0.95f) * (0.75f + 0.25f * std::sin(kPgPi * (0.2f + 0.7f * u))));
+            float prx = L * r.range(0.24f, 0.34f) + 3.0f;
+            L = std::min(L - prx * 0.4f, wallDist(A, az) - prx * 0.7f - fol);
+            {
+                const PgV3 hd{c, sn, 0.0f};
+                for (int k = 0; k < 14 && L > 4.0f && capZ(A + hd * L) - prx * 0.5f - fol < A.z + L * 0.15f; ++k)
+                    L *= 0.88f;
+            }
+            if (L < 4.0f) continue;
+            prx = std::min(prx, L * 0.5f + 3.0f);
+            const float przU = umb ? prz : prx * r.range(0.38f, 0.55f);
+            // the dome droops toward its rim: a dome, never a table
+            const float rim = std::clamp(L / std::max(1.0f, env), 0.0f, 1.0f);
+            // the pads of the old dome end just under the crown cap
+            const PgV3 endH = A + PgV3{c, sn, 0.0f} * L;
+            const float lift0 = umb ? float(H) - 1.0f - przU * 1.5f - (r.range(0.0f, 0.02f) + 0.05f * rim) * float(H) - A.z
+                                    : L * r.range(0.3f, 0.75f) * (1.0f - 0.3f * u);
+            const float lift = std::max(L * 0.15f, std::min(lift0, capZ(endH) - przU * 1.4f - fol - A.z));
+            const float rb = std::min({sp.rMaxPerM * hm * 1.5f, rad * 0.55f, 0.4f + L * 0.045f});
+            if (has(kPgSnags) && r.f() < 0.18f) {  // a limb broken off short, long dead
+                branch(A, az, L * r.range(0.3f, 0.55f), u, true, rb, kPgBrLimb, false, lift * 0.4f);
+                continue;
+            }
+            const std::vector<PgV3> P = branch(A, az, L, u, false, rb, kPgBrLimb, false, lift);
+            pad(P, P.size() * 5 / 10, P.back(), prx, przU, 0.3f + 0.4f * u, rb);
+            if (r.f() < (umb ? 0.7f : 0.45f)) {  // a second, smaller pad part-way out
+                const size_t mid = P.size() * size_t(r.irange(45, 65)) / 100;
+                pad(P, mid * 6 / 10, P[mid], prx * 0.6f, przU * 0.8f, 0.25f + 0.4f * u, rb * 0.6f);
+            }
+        }
+        if (umb) {  // the leader ends in a pad too, level with the rest
+            const PgV3 top = a.at(float(a.z1));
+            std::vector<PgV3> P{a.at(float(a.z1) - 6.0f), top};
+            pad(P, 0, top, halfMin * 0.25f, r.range(3.0f, 4.5f) * padS, 0.75f, a.rad(float(a.z1)));
         }
     }
+    if (form == kPgArms) {
+        // THE SUGAR PINE'S ARMS: few, long, near level, high on a clean bole,
+        // the upper ones nearly as long as the lower -- so the crown is broad
+        // and ragged -- with foliage in clumps along them and the huge cones
+        // hanging from their ends.
+        PgAxis &a = ax[0];
+        const int nA = r.irange(11, 15) + (H > 480 ? 2 : 0);
+        const float az0 = r.range(0.0f, twoPi);
+        const float zHi = std::min(a.cHi, a.deadAbove - 2.0f);
+        for (int i = 0; i < nA; ++i) {
+            const float z = a.cLo + (zHi - a.cLo) * (float(i) + r.range(0.0f, 0.85f)) / float(nA);
+            const float az = az0 + float(i) * 2.39996f + r.range(-0.4f, 0.4f);
+            const float u = std::clamp((z - a.cLo) / std::max(1.0f, a.cHi - a.cLo), 0.0f, 1.0f);
+            const float m = maskAz(a, az);
+            if (m < 0.2f) continue;
+            const float rad = a.rad(z);
+            const PgV3 A = a.at(z) + PgV3{std::cos(az), std::sin(az), 0} * (rad * 0.5f);
+            const float c = std::cos(az), sn = std::sin(az);
+            const float env = 1.0f / std::sqrt(c * c / (a.rx * a.rx) + sn * sn / (a.ry * a.ry));
+            const float prx = r.range(5.0f, 8.0f) * padS;
+            // long arms high on the bole -- but they shorten over the last
+            // few, so the top is a ragged point, not a lid
+            const float topTaper = 1.0f - 0.55f * std::clamp((u - 0.7f) / 0.3f, 0.0f, 1.0f);
+            const float prof = (0.55f + 0.45f * std::sin(kPgPi * (0.1f + 0.75f * u))) * topTaper;
+            float L = std::min(env * prof * r.range(0.8f, 1.05f) * m, wallDist(A, az) - fol - prx * 0.8f);
+            {
+                const PgV3 hd{c, sn, 0.0f};
+                for (int k = 0; k < 14 && L > 6.0f && capZ(A + hd * L) - prx * 0.6f - fol < A.z; ++k) L *= 0.88f;
+            }
+            if (L < 6.0f) continue;
+            const float rb = std::min({sp.rMaxPerM * hm * 1.6f, rad * 0.5f, 0.5f + L * 0.04f});
+            if (has(kPgSnags) && r.f() < 0.15f) {
+                branch(A, az, L * r.range(0.25f, 0.5f), u, true, rb, kPgBrArm, false, 0.0f);
+                continue;
+            }
+            const std::vector<PgV3> P = branch(A, az, L, u, false, rb, kPgBrArm, false, 0.0f);
+            const size_t n = P.size();
+            const float ts[3] = {0.5f, 0.76f, 1.0f};
+            for (int k = 0; k < 3; ++k) {
+                if (k < 2 && r.f() < 0.15f) continue;
+                const size_t idx = std::min(n - 1, size_t(float(n - 1) * ts[k]));
+                const size_t i0 = size_t(std::max(0.0f, float(idx) - float(n) * 0.15f));
+                const float kx = prx * (k == 2 ? 1.15f : 0.85f);
+                const std::vector<PgV3> tips = pad(P, i0, P[idx], kx, kx * 0.6f, 0.35f + 0.4f * u, rb * 0.5f);
+                if (k == 2 && has(kPgCones)) {
+                    // THE CONES: 25-50 cm, hanging in twos and threes from the
+                    // arm's end -- the sugar pine's signature
+                    const int nc = r.irange(2, 4);
+                    for (int q = 0; q < nc && !tips.empty(); ++q) {
+                        const PgV3 t = tips[size_t(r.irange(0, int(tips.size()) - 1))];
+                        hangCone(t, r.irange(3, 5), true);
+                    }
+                    hangCone(P.back(), r.irange(4, 5), true);
+                }
+            }
+        }
+    }
+
+    // -- LEADERS AND TOPS ------------------------------------------------------------
+    for (size_t ai = 0; ai < ax.size(); ++ai) {
+        const PgAxis &a = ax[ai];
+        if (a.dead || a.broken || a.deadAbove < 1e8f) continue;
+        // (the broad dome keeps its leader too: a tip poking up out of the clumps)
+        const PgV3 top = a.at(float(a.z1));
+        const float tipZ = tipZOf(ai);
+        const PgV3 tip = PgV3{top.x, top.y, tipZ};
+        hs = pgHash(hs + 1u);
+        if (a.nod) {
+            // THE NODDING LEADER, a mountain hemlock's mark at any distance:
+            // the new leader climbs, turns over in a tight crook -- a
+            // shepherd's crook, not a rounded arch, so its top is a point --
+            // and hangs, never quite upright.
+            const float naz = r.range(0.0f, twoPi);
+            const PgV3 nd{std::cos(naz), std::sin(naz), 0};
+            const PgV3 perp{-nd.y, nd.x, 0};
+            const PgV3 peak{top.x, top.y, tipZ};
+            std::vector<PgV3> P{top, peak - PgV3{0, 0, 1.0f}, peak + nd * 1.0f, peak + nd * 2.0f - PgV3{0, 0, 1.0f}};
+            const int nh = std::max(2, int((tipZ - top.z) * 0.35f));
+            for (int k = 1; k <= nh; ++k) P.push_back(peak + nd * (2.0f + 0.5f * float(k)) - PgV3{0, 0, 1.0f + float(k)});
+            for (size_t i = 0; i + 1 < P.size(); ++i)
+                pgLine(P[i], P[i + 1], [&](int x, int y, int z, float) { g.put(x, y, z, cLimb); });
+            // drooping sprays up the rising shoot, shorter toward the crook;
+            // the crook itself is bare
+            for (float z = top.z + 1.0f; z < tipZ - 2.5f; z += 2.0f) {
+                const float t = (z - top.z) / std::max(1.0f, tipZ - top.z);
+                const float l = 2.5f * (1.0f - t) + 1.0f;
+                const PgV3 p{top.x, top.y, z};
+                hemSpray(p, p + perp * l + PgV3{0, 0, -0.8f}, 0.8f, hs + uint32_t(z * 3.0f));
+                hemSpray(p, p - perp * l + PgV3{0, 0, -0.8f}, 0.8f, hs + uint32_t(z * 7.0f));
+            }
+            // and a few short ones hanging off the drooping end
+            for (size_t i = 5; i < P.size(); i += 2) hemSpray(P[i], P[i] + perp * 1.5f + PgV3{0, 0, -1.0f}, 0.85f, hs ^ uint32_t(i));
+        } else if (fir) {
+            // a fir's leader is a bare spike with a ring of short sprays under it
+            pgLimb(g, top, tip, 0.3f, 0.0f, cLimb);
+            const float ringL = std::min(2.5f, 0.8f + float(H) * 0.012f);  // a seedling's ring is small
+            for (int k = 0; k < 4; ++k) {
+                const float an = 1.5708f * float(k) + 0.4f;
+                const PgV3 p = top + PgV3{0, 0, -1.0f};
+                spray(p, p + PgV3{std::cos(an) * ringL, std::sin(an) * ringL, 1.0f}, 0.8f, hs + uint32_t(k));
+            }
+            spray(top + (tip - top) * 0.3f, tip - PgV3{0, 0, 2.5f}, 0.85f, hs ^ 0x33u);
+        } else if (hem) {
+            pgLimb(g, top, tip, 0.3f, 0.0f, cLimb);
+            hemSpray(top, tip - PgV3{0, 0, 1.5f}, 0.8f, hs);
+        } else {
+            pgLimb(g, top, tip, 0.3f, 0.0f, cLimb);
+            // the leader tuft's strands end at the tip: a point, never a plate
+            tuft(tip - PgV3{0, 0, sp.tuftLen + 0.5f}, PgV3{0, 0, 1}, sp.tuftLen, sp.tuftN + 4, 0.75f, hs, 0.5f);
+            if (kind == kPgSugarPine && ai > 0) {  // a reiterated sugar pine leader ends in a clump
+                const std::vector<PgV3> P{a.at(float(a.z1) - 8.0f), top};
+                pad(P, 0, top - PgV3{0, 0, 3.0f}, 7.0f * padS, 4.0f * padS, 0.7f, a.rad(float(a.z1) - 8.0f));
+            }
+            if (kind == kPgWhitebark) tuft(tip - PgV3{0, 0, sp.tuftLen + 2.5f}, PgV3{0.5f, 0, 0.8f}, sp.tuftLen, sp.tuftN, 0.7f, hs ^ 5u);
+        }
+    }
+    // the dead spike and a dead stem carry grey stubs of their old whorls
+    for (size_t ai = 0; ai < ax.size(); ++ai) {
+        const PgAxis &a = ax[ai];
+        if (a.deadAbove > 1e8f && !a.dead) continue;
+        const float zLo = a.dead ? float(H) * 0.25f : a.deadAbove;
+        for (float z = zLo + 2.0f; z < float(a.z1) - 2.0f; z += r.range(4.0f, 8.0f)) {
+            const float az = r.range(0.0f, twoPi);
+            const float rad = a.rad(z);
+            const PgV3 A = a.at(z);
+            const float L = std::min(rad + r.range(2.0f, 7.0f) * (1.0f - (z - zLo) / std::max(1.0f, float(a.z1) - zLo)) + 1.0f,
+                                     wallDist(A, az) - 1.0f);
+            if (L < 1.5f) continue;
+            PgV3 B = A + PgV3{std::cos(az), std::sin(az), 0} * L + PgV3{0, 0, L * r.range(-0.3f, 0.3f)};
+            B.z = std::min(B.z, float(H - 1));
+            pgLimb(g, A, B, 0.45f, 0.0f, cDead);
+            if (lichen && r.f() < 0.4f) lichenAt(B + PgV3{0, 0, 1}, pgHash(hs += 3u));
+        }
+    }
+
+    // -- DEAD STUBS ON THE BARE BOLE -----------------------------------------------
+    {
+        int ns = r.irange(sp.snagA, sp.snagB);
+        if (has(kPgSnags)) ns = int(float(ns) * 2.5f) + 2;
+        if (form == kPgHigh) ns += 8;  // a doghair pole is all stubs below its crown
+        for (int i = 0; i < ns; ++i) {
+            const size_t ai = size_t(r.irange(0, int(ax.size()) - 1));
+            const PgAxis &a = ax[ai];
+            if (!a.bole) continue;
+            const float top = std::max(9.0f, std::min(a.cLo, float(a.z1) * 0.9f));
+            const float sz = r.range(8.0f, top);
+            const float az = r.range(0.0f, twoPi);
+            const float rad = a.rad(sz);
+            const PgV3 A = a.at(sz) + PgV3{std::cos(az), std::sin(az), 0} * (rad * 0.6f);
+            const float L = std::min(rad + r.range(2.0f, kind == kPgLodgepole ? 11.0f : 7.0f) * (has(kPgSnags) ? 1.4f : 1.0f),
+                                     wallDist(A, az) - 1.0f);
+            if (L < 1.5f) continue;
+            PgV3 B = A + PgV3{std::cos(az) * L, std::sin(az) * L, L * r.range(-0.45f, 0.1f)};
+            B.z = std::max(B.z, 7.0f);
+            pgLimb(g, A, B, r.range(0.3f, 0.7f), 0.0f, cDead);
+            if (L > 7.0f && r.f() < 0.5f) {  // a broken side twig
+                const PgV3 p = A + (B - A) * r.range(0.5f, 0.8f);
+                const float a2 = az + r.range(0.5f, 1.0f) * ((r.next() & 1u) ? 1.0f : -1.0f);
+                PgV3 q = p + PgV3{std::cos(a2) * 3.0f, std::sin(a2) * 3.0f, r.range(-1.0f, 1.5f)};
+                q.z = std::max(q.z, 7.0f);
+                pgLine(p, q, [&](int x, int y, int zz, float) { g.put(x, y, zz, cDead); });
+            }
+            if (lichen) lichenAt(B + PgV3{0, 0, 1}, pgHash(hs += 5u));
+        }
+    }
+
+    // -- WOLF LICHEN -----------------------------------------------------------------
+    // Letharia vulpina, the chartreuse lichen of the Desolation's red fir and
+    // lodgepole. It does not grow under the snowpack, so it starts at the
+    // winter snow line -- 2.5 to 3.5 m up -- a sharp lower edge that is the
+    // snow depth, read off the trunk.
+    if (lichen) {
+        const float snow = r.range(25.0f, 35.0f);
+        for (const PgAxis &a : ax) {
+            const float zEnd = std::min(float(a.z1), a.cHi > a.cLo ? a.cHi : float(a.z1));
+            for (int z = int(snow); z <= int(zEnd); ++z) {
+                const float fall = 1.0f - 0.7f * (float(z) - snow) / std::max(1.0f, zEnd - snow);
+                const float rad = a.rad(float(z));
+                const PgV3 c = a.at(float(z));
+                const int nt = std::max(2, int(2.0f * kPgPi * rad * 0.4f));
+                for (int i = 0; i < nt; ++i) {
+                    const uint32_t h = pgHash3(i, z, int(a.z0), bs ^ 0x71c4u);
+                    const float th = pgHashF(h) * twoPi;
+                    if (pgNoise3(std::cos(th) * 2.0f + 5.0f, std::sin(th) * 2.0f, float(z) * 0.09f, bs) < 0.56f) continue;
+                    if (pgHashF(h >> 7) > 0.35f * fall) continue;
+                    lichenAt(c + PgV3{std::cos(th), std::sin(th), 0} * (rad + 0.8f), h);
+                }
+            }
+        }
+    }
+    // a big broom on the bole itself
+    if (has(kPgBrooms)) {
+        const PgAxis &a = ax[0];
+        for (int k = 0; k < 2; ++k) {
+            const float z = a.cLo + (a.cHi - a.cLo) * r.range(0.1f, 0.6f);
+            const float az = r.range(0.0f, twoPi);
+            broom(a.at(z) + PgV3{std::cos(az), std::sin(az), 0} * (a.rad(z) + 1.0f), r.range(4.0f, 7.0f) * std::clamp(s, 0.7f, 1.3f),
+                  pgHash(hs += 0x99u));
+        }
+    }
+
+    // -- THE SLOT'S WIDTH IS A PROMISE -------------------------------------------------
+    // The crop is symmetric, so the furthest voxel either side of the axis
+    // sets the width. If the grown crown falls short of 94% of the box on an
+    // axis, a branch goes out to the wall along it -- on the side the crown
+    // actually grows (a flag's lee, the lit side of a one-sided tree).
+    {
+        size_t fa = 0;
+        for (size_t ai = 0; ai < ax.size(); ++ai)
+            if (ax[ai].cHi > ax[ai].cLo && !ax[ai].dead) { fa = ai; break; }
+        for (int axis = 0; axis < 2; ++axis)
+            for (int tries = 0; tries < 3; ++tries) {
+                int ext = 0;
+                for (int zz = 0; zz < g.nz; ++zz)
+                    for (int yy = 0; yy < g.ny; ++yy) {
+                        const uint8_t *row = &g.v[g.idx(0, yy, zz)];
+                        for (int xx = 0; xx < g.nx; ++xx)
+                            if (row[xx]) ext = std::max(ext, axis == 0 ? std::abs(xx - g.cx) : std::abs(yy - g.cy));
+                    }
+                const int half = axis == 0 ? hx : hy;
+                if (float(ext) >= float(half) * 0.94f) break;
+                const float base = axis == 0 ? 0.0f : 1.5708f;
+                const PgAxis &a = ax[fa];
+                const bool neg = maskAz(a, base + kPgPi) > maskAz(a, base) + 0.05f ? true
+                                 : maskAz(a, base) > maskAz(a, base + kPgPi) + 0.05f ? false
+                                                                                       : (r.next() & 1u) != 0u;
+                const float az = base + (neg ? kPgPi : 0.0f) + r.range(-0.1f, 0.1f);
+                const float zz = a.cLo + (a.cHi - a.cLo) * std::clamp(uMax + r.range(-0.04f, 0.08f), 0.03f, 0.9f);
+                spawn(fa, zz, az, -2.0f, 2);
+            }
+    }
+
+    // -- NOTHING BUT THE BOLE BELOW HALF A METRE -----------------------------------------
+    // The fell reads "still standing" as "connected to the model's bottom
+    // rows" (World::looseFraction seeds its flood from the bottom two voxel
+    // rows), so a limb that droops to the ground ANCHORS THE CROWN: cut the
+    // trunk and the tree stays up. Limbs are clamped to end above z=6; this
+    // strip is the guarantee. Below kPgGroundClear only voxels within a bole
+    // stem's radius + 1.5 survive -- every stem that stands on the ground (a
+    // twin's two, a clump's five) is bole.
+    constexpr int kPgGroundClear = 5;
+    for (int zz = 0; zz < std::min(kPgGroundClear, g.nz); ++zz)
+        for (int yy = 0; yy < g.ny; ++yy)
+            for (int xx = 0; xx < g.nx; ++xx) {
+                uint8_t &v = g.v[g.idx(xx, yy, zz)];
+                if (!v) continue;
+                bool keep = false;
+                if (v < g.firstLeaf)
+                    for (const PgAxis &a : ax) {
+                        if (!a.bole) continue;
+                        const PgV3 c = a.at(float(zz));
+                        const float k = a.rad(float(zz)) + 1.5f;
+                        const float dx = float(xx - g.cx) - c.x, dy = float(yy - g.cy) - c.y;
+                        if (dx * dx + dy * dy <= k * k) {
+                            keep = true;
+                            break;
+                        }
+                    }
+                if (!keep) v = 0;
+            }
     return pgFinish(g, pal);
 }
 
 // ============================================================================
-// THE SLOTS
+// BIRCHES -- paper birch and quaking aspen, for the wet basins and lake shores
 // ============================================================================
-struct PgSlot {
+//
+// Sixteen slots, replacing game/assets/foilage/birch_trees/1.vox .. 16.vox at
+// the same sizes (slot k is file k+1). Slender chalk-white trunks with black
+// horizontal lenticels, dark "eye" scars where branches were shed and a dark,
+// furrowed foot; single stems and clumps of two to four from one root, leaning
+// apart; the lower 30-55% bare; an airy OVAL crown of thin upswept branches
+// ending in small round leaf clusters, with sky between them. Paper birch has
+// the whiter bark, long lenticels, longer arching limbs and a few dead lower
+// branches kept; aspen the creamier bark, short lenticels, more eye scars and
+// short steeply-rising branches.
+//
+// THE COLOURS, AND WHY THESE (see World::loadPines / deriveGroundFromTrees)
+//   * LEAVES are the hand-made birches' four greens, EXACTLY. Pines load
+//     first and pgTree already mints two of them -- (82,115,47) and
+//     (107,141,77) -- so those are the pines' entries; the other two,
+//     (105,143,51) and (134,167,89), are minted by the birches alone, and
+//     "the entries only the birches carry" is precisely what
+//     deriveGroundFromTrees builds the BGRASS ramp from. Using the same two
+//     keeps the birch floor exactly the green it is with the .vox birches.
+//     No autumn yellow for that reason: a new, lighter green-dominant yellow
+//     would become the top (the pivot) of the BGRASS ramp.
+//   * BARK: the dark grey (74,74,79) is the originals' and already the pines'
+//     dead wood. The originals' white (244,243,238), cream (223,222,214) and
+//     black (43,43,47) sit ONE step from green-dominant (g+5 > max(r,b)), so
+//     each is moved a few units to the nearest colour that keeps the margin:
+//     three new entries, which replace three the .vox birches minted and
+//     nothing else uses -- net zero once the generated set is served.
+//
+// THE SLOTS: kind, stems, and the bare fraction of the stem under the crown.
+// The crop is symmetric about the clump's centre, so an even slot width comes
+// out one voxel narrower; heights are the slot's to the voxel, and a crown
+// short of 94% of the box on an axis gets a limb out to the wall (as pgTree),
+// so every width lands within 90-100% of its slot (tests/birchgen_probe.cpp
+// checks 21 seeds). MEASURED: 12k-59k voxels a tree, ~65% of them leaves,
+// against 12k-105k for the hand-made set; ~140 ms for all sixteen,
+// single-threaded, -O2.
+inline constexpr PgCol kPgBirchWhite{247, 242, 236};  // NEW: chalk white   (was 244,243,238)
+inline constexpr PgCol kPgBirchCream{227, 222, 214};  // NEW: cream-grey    (was 223,222,214)
+inline constexpr PgCol kPgBirchBlack{44, 42, 47};     // NEW: lenticel black (was 43,43,47)
+inline constexpr PgCol kPgBirchLeaf{105, 143, 51};    // the birch green (birch-only entry)
+inline constexpr PgCol kPgBirchLight{134, 167, 89};   // the birch light green (birch-only entry)
+inline constexpr std::array<PgCol, 3> kPgBirchNewColours{kPgBirchWhite, kPgBirchCream, kPgBirchBlack};
+
+enum PgBirchKind : int { kPgPaperBirch = 0, kPgAspen = 1 };
+inline const char *pgBirchKindName(int k) { return k == kPgAspen ? "quaking aspen" : "paper birch"; }
+
+struct PgBirchSlot {
     int sx, sy, sz;
     int kind;
+    int stems;   // 1 = single stem, 2..4 = a clump from one root
+    float bare;  // fraction of the main stem below the crown
 };
-// The sizes of pine9/pine_1..9.vox, which the engine's density and spacing
-// tuning was done against.
-inline constexpr std::array<PgSlot, 9> kPgSlots{{
-    {71, 70, 264, kPgLodgepole},
-    {82, 75, 258, kPgJeffrey},
-    {94, 86, 296, kPgJeffrey},
-    {84, 84, 276, kPgWhitePine},
-    {90, 87, 285, kPgRedFir},
-    {90, 87, 305, kPgJeffrey},
-    {79, 75, 247, kPgWhitePine},
-    {61, 59, 227, kPgLodgepole},
-    {73, 72, 238, kPgLodgepole},
+inline constexpr std::array<PgBirchSlot, 16> kPgBirchSlots{{
+    {77, 62, 183, kPgPaperBirch, 2, 0.40f},   //  1.vox
+    {43, 52, 184, kPgAspen, 1, 0.45f},        //  2.vox
+    {49, 43, 194, kPgAspen, 1, 0.48f},        //  3.vox
+    {60, 57, 198, kPgPaperBirch, 1, 0.34f},   //  4.vox
+    {37, 42, 210, kPgAspen, 1, 0.50f},        //  5.vox
+    {86, 76, 272, kPgPaperBirch, 3, 0.38f},   //  6.vox
+    {107, 115, 275, kPgPaperBirch, 4, 0.42f}, //  7.vox
+    {60, 58, 283, kPgAspen, 1, 0.54f},        //  8.vox
+    {108, 111, 283, kPgPaperBirch, 3, 0.44f}, //  9.vox
+    {100, 114, 287, kPgPaperBirch, 2, 0.42f}, // 10.vox
+    {99, 95, 291, kPgPaperBirch, 1, 0.40f},   // 11.vox
+    {75, 69, 294, kPgAspen, 2, 0.50f},        // 12.vox
+    {67, 78, 300, kPgAspen, 1, 0.52f},        // 13.vox
+    {98, 90, 300, kPgPaperBirch, 3, 0.45f},   // 14.vox
+    {66, 78, 300, kPgAspen, 1, 0.55f},        // 15.vox
+    {81, 93, 305, kPgPaperBirch, 2, 0.48f},   // 16.vox
 }};
+
+// One stem of a birch: a quadratic curve from its foot to its top whose
+// control sits at half height, so z is linear in the curve parameter and the
+// stem splays early and then grows straight up -- the shape of a clump.
+struct PgStem {
+    PgV3 foot, ctl, top;
+    float h = 1.0f, r0 = 2.0f, flare = 0.9f;
+    float az = 0.0f;     // the direction it leans
+    float reach = 1e9f;  // how far its crown may spread from it
+    float zDark = 0.0f;  // top of the dark rough foot
+    float zCrown = 0.0f; // bottom of the crown
+    float wa = 0.0f, wf = 0.03f, wp = 0.0f;
+    PgV3 at(float z) const {
+        const float t = std::clamp(z / h, 0.0f, 1.0f);
+        PgV3 p = pgBez(foot, ctl, top, t);
+        const float fade = std::min(1.0f, z / 20.0f);
+        p.x += wa * fade * std::sin(z * wf + wp);
+        p.y += wa * fade * std::cos(z * wf * 1.3f + wp);
+        p.z = z;
+        return p;
+    }
+    float radius(float z) const {
+        const float t = std::clamp(z / h, 0.0f, 1.0f);
+        return 0.45f + (r0 - 0.45f) * std::pow(1.0f - t, 0.7f) + flare * std::exp(-z / 3.5f);
+    }
+};
+
+inline VoxModel pgBirch(uint32_t seed, const PgBirchSlot &sl) {
+    PgRng r(seed);
+    const bool aspen = sl.kind == kPgAspen;
+    const int hx = (sl.sx - 1) / 2, hy = (sl.sy - 1) / 2, H = sl.sz;
+    const float twoPi = 2.0f * kPgPi;
+
+    // -- palette: bark first, then leaves dark to light -------------------------
+    PgPal pal;
+    const uint8_t cWhite = pal.add(kPgBirchWhite), cCream = pal.add(kPgBirchCream);
+    const uint8_t cGrey = pal.add(kPgGrey), cBlack = pal.add(kPgBirchBlack);
+    const uint8_t firstLeaf = uint8_t(pal.c.size() + 1);
+    const uint8_t gDark = pal.add(kPgB4), gMuted = pal.add(kPgB2);
+    const uint8_t gMid = pal.add(kPgBirchLeaf), gLight = pal.add(kPgBirchLight);
+
+    PgGrid g(hx, hy, H);
+    g.firstLeaf = firstLeaf;
+    const uint32_t bs = pgHash(seed ^ 0xb1c4a11u);
+
+    // Distance from (px,py) along (dx,dy) to the ellipse inscribed in the box:
+    // crowns are round in plan, and this is the wall they grow to.
+    const float ex = std::max(2.0f, float(hx) - 1.0f), ey = std::max(2.0f, float(hy) - 1.0f);
+    auto toWall = [&](float px, float py, float dx, float dy) -> float {
+        const float a = dx * dx / (ex * ex) + dy * dy / (ey * ey);
+        const float b = 2.0f * (px * dx / (ex * ex) + py * dy / (ey * ey));
+        const float c = px * px / (ex * ex) + py * py / (ey * ey) - 1.0f;
+        const float disc = b * b - 4.0f * a * c;
+        if (a < 1e-9f || disc < 0.0f) return 0.0f;
+        return std::max(0.0f, (-b + std::sqrt(disc)) / (2.0f * a));
+    };
+    auto angDist = [twoPi](float a, float b) { return std::fabs(std::remainder(a - b, twoPi)); };
+
+    // -- the stems ------------------------------------------------------------
+    const int n = std::clamp(sl.stems, 1, 4);
+    std::vector<PgStem> stems(static_cast<size_t>(n));
+    const float phi0 = r.range(0.0f, twoPi);
+    const float rBase = 1.45f + 0.8f * std::clamp((float(H) - 180.0f) / 125.0f, 0.0f, 1.0f);
+    for (int k = 0; k < n; ++k) {
+        PgStem &s = stems[size_t(k)];
+        s.az = n == 1 ? r.range(0.0f, twoPi) : phi0 + twoPi * float(k) / float(n) + r.range(-0.3f, 0.3f);
+        const PgV3 dir{std::cos(s.az), std::sin(s.az), 0.0f};
+        const float rf = n == 1 ? 0.0f : (n == 2 ? 1.5f : 2.1f);
+        s.foot = dir * rf;
+        s.h = k == 0 ? float(H - 1) : float(H - 1) * r.range(0.78f, 0.93f);
+        s.r0 = rBase * (n == 1 ? 1.0f : (k == 0 ? 0.88f : 0.8f)) * r.range(0.92f, 1.08f);
+        s.flare = n == 1 ? 0.9f : 0.5f;
+        const float wall = toWall(0.0f, 0.0f, dir.x, dir.y);
+        const float lean = n == 1 ? r.range(0.8f, 3.5f)
+                                  : std::min(s.h * r.range(0.07f, 0.11f) * (k == 0 ? 0.6f : 1.0f), wall * 0.42f);
+        s.top = s.foot + dir * lean + PgV3{0.0f, 0.0f, s.h};
+        s.ctl = s.foot + dir * (lean * 0.85f) + PgV3{0.0f, 0.0f, s.h * 0.5f};
+        s.wa = r.range(0.3f, 1.1f), s.wf = r.range(0.02f, 0.045f), s.wp = r.range(0.0f, twoPi);
+        s.zDark = float(H) * (aspen ? r.range(0.05f, 0.09f) : r.range(0.04f, 0.08f));
+        s.zCrown = s.h * std::clamp(sl.bare + r.range(-0.04f, 0.04f) + (k ? 0.05f : 0.0f), 0.2f, 0.75f);
+        s.reach = n == 1 ? 1e9f : float(std::max(hx, hy)) * (n == 2 ? 0.66f : (n == 3 ? 0.58f : 0.52f));
+    }
+
+    // -- bark -----------------------------------------------------------------
+    // th is the angle round stem k. A dark furrowed foot with a ragged top
+    // edge; above it chalk white with cream peel, and horizontal lenticels --
+    // whole ROWS, each a dash of arc round the stem.
+    auto bark = [&](int k, float th, int X, int Y, int z) -> uint8_t {
+        const PgStem &s = stems[size_t(k)];
+        const float ct = std::cos(th), st = std::sin(th), fz = float(z);
+        const uint32_t ks = bs + uint32_t(k) * 0x9e3779b9u;
+        const uint32_t hv = pgHash3(X, Y, z, ks);
+        const float edge = s.zDark + (pgNoise3(ct * 1.6f, st * 1.6f, fz * 0.09f, ks ^ 0x11u) - 0.5f) * 14.0f;
+        if (fz < edge) {
+            if (fz > edge - 5.0f && pgHashF(hv) < (fz - edge + 5.0f) / 7.0f) return cWhite;
+            const float nf = pgNoise3(ct * 2.6f, st * 2.6f, fz * 0.22f, ks ^ 0x22u);
+            if (nf > 0.66f) return cBlack;
+            if (nf < 0.36f) return pgHashF(hv) < 0.6f ? cCream : cWhite;
+            return pgHashF(hv) < 0.12f ? cBlack : cGrey;
+        }
+        const uint32_t hrow = pgHash3(k, z, 91, ks);
+        if (pgHashF(hrow) < (aspen ? 0.11f : 0.19f)) {
+            const float thc = pgHashF(pgHash(hrow)) * twoPi;
+            const float w = aspen ? 0.35f + 0.7f * pgHashF(pgHash(hrow ^ 0x5u))
+                                  : 0.8f + 1.4f * pgHashF(pgHash(hrow ^ 0x5u));
+            if (angDist(th, thc) < w) return pgHashF(pgHash(hrow ^ 0x9u)) < 0.72f ? cBlack : cGrey;
+        }
+        const float np = pgNoise3(ct * 1.3f, st * 1.3f, fz * 0.3f, ks ^ 0x33u);
+        if (np > (aspen ? 0.55f : 0.64f)) return cCream;
+        if (pgHashF(hv) < 0.012f) return cGrey;
+        return cWhite;
+    };
+
+    // one root for a clump: a low dark collar the stems rise out of
+    if (n > 1) {
+        const float rc = (n == 2 ? 1.5f : 2.1f) + rBase * 0.8f;
+        for (int z = 0; z <= 4; ++z) {
+            const float rr = rc - 0.35f * float(z);
+            const int ri = int(std::ceil(rr));
+            for (int dy = -ri; dy <= ri; ++dy)
+                for (int dx = -ri; dx <= ri; ++dx)
+                    if (float(dx * dx + dy * dy) <= rr * rr)
+                        g.put(dx, dy, z, pgHashF(pgHash3(dx, dy, z, bs ^ 0x44u)) < 0.45f ? cBlack : cGrey);
+        }
+    }
+    for (int k = 0; k < n; ++k) {
+        const PgStem &s = stems[size_t(k)];
+        for (int z = 0; z <= int(s.h); ++z) {
+            const PgV3 c = s.at(float(z));
+            const float rad = s.radius(float(z));
+            const int ri = int(std::ceil(rad)) + 1;
+            const int X0 = int(std::lround(c.x)), Y0 = int(std::lround(c.y));
+            for (int dy = -ri; dy <= ri; ++dy)
+                for (int dx = -ri; dx <= ri; ++dx) {
+                    const int X = X0 + dx, Y = Y0 + dy;
+                    const float fx = float(X) - c.x, fy = float(Y) - c.y;
+                    if (fx * fx + fy * fy > (rad + 0.3f) * (rad + 0.3f)) continue;
+                    g.put(X, Y, z, bark(k, std::atan2(fy, fx), X, Y, z));
+                }
+        }
+    }
+
+    // -- shed-branch scars on the bare stem, a few with a dead stub ----------
+    for (int k = 0; k < n; ++k) {
+        const PgStem &s = stems[size_t(k)];
+        const int nk = aspen ? r.irange(5, 10) : r.irange(3, 7);
+        for (int i = 0; i < nk; ++i) {
+            const float zk = r.range(s.zDark + 5.0f, s.zCrown + 4.0f);
+            const float thk = r.range(0.0f, twoPi);
+            const bool eye = aspen || r.f() < 0.5f;
+            const bool stub = r.f() < (aspen ? 0.15f : 0.3f);
+            if (zk <= s.zDark + 4.0f) continue;
+            for (int dz = -1; dz <= 2; ++dz) {
+                const int z = int(zk) + dz;
+                const PgV3 c = s.at(float(z));
+                const float rad = s.radius(float(z));
+                const int ri = int(std::ceil(rad)) + 1;
+                const int X0 = int(std::lround(c.x)), Y0 = int(std::lround(c.y));
+                for (int dy = -ri; dy <= ri; ++dy)
+                    for (int dx = -ri; dx <= ri; ++dx) {
+                        const int X = X0 + dx, Y = Y0 + dy;
+                        const float fx = float(X) - c.x, fy = float(Y) - c.y;
+                        const float d = std::sqrt(fx * fx + fy * fy);
+                        if (d > rad + 0.3f || d < rad - 0.9f) continue;
+                        const float arc = angDist(std::atan2(fy, fx), thk) * std::max(rad, 1.0f);
+                        const bool mark = (dz <= 0 && arc <= 1.1f) ||
+                                          (eye && dz >= 1 && arc >= 0.4f + 0.8f * float(dz) &&
+                                           arc <= 1.2f + 0.8f * float(dz));
+                        if (mark) g.put(X, Y, z, cBlack);
+                    }
+            }
+            if (stub) {
+                const PgV3 dir{std::cos(thk), std::sin(thk), r.range(-0.3f, 0.45f)};
+                const PgV3 A = s.at(zk) + PgV3{dir.x, dir.y, 0.0f} * (s.radius(zk) * 0.7f);
+                const PgV3 B = A + dir * r.range(2.0f, 6.0f);
+                pgLimb(g, A, B, 0.35f, 0.0f, r.f() < 0.5f ? cGrey : cCream);
+            }
+        }
+    }
+
+    // -- leaves ---------------------------------------------------------------
+    // Shade from dark to light: the lower and inner side of a cluster is in
+    // its own shade, the top of the crown catches the sun.
+    auto leafCol = [&](float sh, uint32_t hh) -> uint8_t {
+        if (sh < 0.40f) return gDark;
+        if (sh < 0.80f) return pgHashF(pgHash(hh ^ 0x3u)) < 0.4f ? gMuted : gMid;
+        return gLight;
+    };
+    // A small round cluster of leaves, flattened a little, with holes in it.
+    auto cluster = [&](PgV3 p, float rl, float u) {
+        const float rz = rl * 0.78f;
+        const int ix = int(std::ceil(rl)), iz = int(std::ceil(rz));
+        const int px = int(std::lround(p.x)), py = int(std::lround(p.y)), pz = int(std::lround(p.z));
+        for (int dz = -iz; dz <= iz; ++dz)
+            for (int dy = -ix; dy <= ix; ++dy)
+                for (int dx = -ix; dx <= ix; ++dx) {
+                    const float q = float(dx * dx + dy * dy) / (rl * rl) + float(dz * dz) / (rz * rz);
+                    if (q > 1.0f) continue;
+                    const uint32_t hh = pgHash3(px + dx, py + dy, pz + dz, bs ^ 0x7ea5u);
+                    if (pgHashF(hh) > 0.86f - 0.4f * q) continue;
+                    const float sh = 0.28f + 0.3f * float(dz) / rz + 0.25f * u + (pgHashF(pgHash(hh)) - 0.5f) * 0.55f;
+                    g.put(px + dx, py + dy, pz + dz, leafCol(sh, hh));
+                }
+    };
+    // Twigs off a curved limb A-C-B from parameter t0 on, each ending in a
+    // leaf cluster (and often one more half way along); `dead` leaves them bare.
+    auto twigs = [&](PgV3 A, PgV3 C, PgV3 B, float t0, float scale, float u, bool dead) {
+        const float arcLen = pgLen(C - A) + pgLen(B - C);
+        const float step = aspen ? r.range(1.8f, 2.6f) : r.range(2.0f, 3.0f);
+        int side = (r.next() & 1) ? 1 : -1;
+        for (float sa = t0 * arcLen; sa < arcLen - 1.0f; sa += step) {
+            const float tt = sa / arcLen;
+            const PgV3 p = pgBez(A, C, B, tt);
+            const PgV3 tan = pgBezTan(A, C, B, tt);
+            const PgV3 perp = pgNorm(PgV3{-tan.y, tan.x, 0.0f});
+            side = -side;
+            // an aspen's twigs rise; a paper birch's hang as often as not
+            const float up = aspen ? r.range(0.2f, 0.8f) : r.range(-0.45f, 0.6f);
+            const PgV3 td = pgNorm(tan * 0.45f + perp * (0.9f * float(side)) + PgV3{0.0f, 0.0f, up});
+            const float tl = r.range(2.5f, 6.5f) * (1.0f - 0.35f * tt) * scale;
+            const PgV3 e = p + td * (dead ? tl * 0.6f : tl);
+            pgLine(p, e, [&](int x, int y, int zz, float) { g.put(x, y, zz, cGrey); });
+            if (dead) continue;
+            const float rl = r.range(1.8f, 3.0f) * (aspen ? 0.9f : 1.0f);
+            cluster(e, rl, u);
+            if (r.f() < 0.35f)  // a bunch, not a bead on a string
+                cluster(e + PgV3{r.range(-1.8f, 1.8f), r.range(-1.8f, 1.8f), r.range(-1.2f, 1.5f)}, rl * 0.8f, u);
+            if (tl > 3.5f && r.f() < 0.6f) cluster(p + td * (tl * 0.5f), rl * 0.7f, u - 0.05f);
+        }
+    };
+    // A limb from A on the stem to B on the crown's envelope: it leaves the
+    // stem steeply and bends outward, and a paper birch's lower ones nod at
+    // the tip. White where it is thick, grey twig where it is thin.
+    auto limb = [&](PgV3 A, PgV3 B, float u, bool dead) {
+        const PgV3 dh{B.x - A.x, B.y - A.y, 0.0f};
+        const float Lh = pgLen(dh);
+        if (Lh < 1.0f) return;
+        const PgV3 hd = dh * (1.0f / Lh);
+        PgV3 C = A + hd * (Lh * 0.28f) + PgV3{0.0f, 0.0f, (B.z - A.z) * 0.78f};
+        if (!aspen && !dead && u < 0.55f) B.z -= Lh * r.range(0.0f, 0.18f);
+        // under the box top by a cluster's height, or the crown is shorn flat
+        B.z = std::min(B.z, float(H) - 5.0f);
+        C.z = std::min(C.z, float(H) - 4.0f);
+        const float L = pgLen(B - A);
+        const float rb = std::clamp(0.25f + L * 0.018f, 0.3f, 1.1f) * (dead ? 0.7f : 1.0f);
+        const int nseg = std::max(2, int(L / 3.0f));
+        const uint32_t lh = pgHash(r.next());
+        for (int i = 0; i < nseg; ++i) {
+            const float s0 = float(i) / float(nseg), s1 = float(i + 1) / float(nseg);
+            const bool pale = pgHashF(pgHash(lh + uint32_t(i))) < 0.75f;
+            const uint8_t wc = dead ? (pale ? cCream : cGrey) : (s0 < 0.6f ? (pale ? cWhite : cCream) : cGrey);
+            pgLimb(g, pgBez(A, C, B, s0), pgBez(A, C, B, s1), rb * (1.0f - 0.8f * s0), rb * (1.0f - 0.8f * s1), wc);
+        }
+        const float scale = std::min(1.0f, 0.4f + L / 25.0f);
+        twigs(A, C, B, dead ? 0.4f : 0.3f, scale, u, dead);
+        if (dead) return;
+        const PgV3 tipDir = pgNorm(pgBezTan(A, C, B, 1.0f) + PgV3{0.0f, 0.0f, aspen ? 0.4f : 0.0f});
+        const PgV3 tip = B + tipDir * 1.5f;
+        pgLine(B, tip, [&](int x, int y, int zz, float) { g.put(x, y, zz, cGrey); });
+        cluster(tip, r.range(2.2f, 3.2f), u + 0.1f);
+        // a long limb forks once or twice
+        if (L > 18.0f) {
+            const int nf = L > 30.0f ? 2 : 1;
+            const float laz = std::atan2(hd.y, hd.x);
+            for (int kf = 0; kf < nf; ++kf) {
+                const float t = r.range(0.35f, 0.65f);
+                const PgV3 p = pgBez(A, C, B, t);
+                const float faz = laz + r.range(0.45f, 1.0f) * ((kf & 1) ? -1.0f : 1.0f);
+                const PgV3 fh{std::cos(faz), std::sin(faz), 0.0f};
+                const float fl = std::min(Lh * (1.0f - t) * r.range(0.55f, 0.85f), toWall(p.x, p.y, fh.x, fh.y) - 2.0f);
+                if (fl < 3.0f) continue;
+                PgV3 fb = p + fh * fl + PgV3{0.0f, 0.0f, fl * (aspen ? 0.8f : 0.5f)};
+                fb.z = std::min(fb.z, float(H) - 5.0f);
+                const PgV3 fc = p + fh * (fl * 0.35f) + PgV3{0.0f, 0.0f, (fb.z - p.z) * 0.75f};
+                const float fr = std::max(0.3f, rb * 0.45f);
+                pgLimb(g, p, fc, fr, fr * 0.6f, cGrey);
+                pgLimb(g, fc, fb, fr * 0.6f, 0.0f, cGrey);
+                twigs(p, fc, fb, 0.2f, scale * 0.85f, u, false);
+                cluster(fb, r.range(2.0f, 2.8f), u + 0.1f);
+            }
+        }
+    };
+
+    // -- the crowns -------------------------------------------------------------
+    // Each stem's crown is an OVAL: limbs leave the stem all the way up the
+    // crown and each runs up and out to a point on the oval's surface, so the
+    // lower limbs fill the middle of the crown and the upper ones round its top.
+    for (int k = 0; k < n; ++k) {
+        const PgStem &s = stems[size_t(k)];
+        const float zb = s.zCrown, zt = k == 0 ? float(H - 1) : s.h + 1.0f;
+        const float span = std::max(8.0f, zt - zb);
+        const float zw = zb + span * (aspen ? 0.45f : 0.4f);  // the widest point
+        auto env = [&](float zq) {
+            const float e = zq < zw ? (zw - zq) / (zw - zb) : (zq - zw) / (zt - zw);
+            return std::pow(std::max(0.0f, 1.0f - std::pow(std::fabs(e), 2.6f)), 0.385f);  // fuller than an ellipse
+        };
+        const float gap = span / (aspen ? 34.0f : 28.0f);  // ~30 limbs, whatever the size
+        float z = zb;
+        float az = r.range(0.0f, twoPi);
+        while (z < zb + span * 0.93f) {
+            az += 2.39996f + r.range(-0.45f, 0.45f);
+            // in a clump the limbs face out, away from the other stems
+            const float face = n > 1 ? 0.5f + 0.5f * std::cos(az - s.az) : 1.0f;
+            if (n > 1 && r.f() > 0.3f + 0.7f * face) {
+                z += gap * 0.3f;
+                continue;
+            }
+            const PgV3 c = s.at(z);
+            const float ze = std::min(zt - 5.0f, z + span * (aspen ? r.range(0.12f, 0.35f) : r.range(0.06f, 0.3f)));
+            const PgV3 ce = s.at(std::min(ze, s.h));
+            const PgV3 hd{std::cos(az), std::sin(az), 0.0f};
+            const float wall = toWall(ce.x, ce.y, hd.x, hd.y) - 2.5f;
+            const float want = n == 1 ? wall : s.reach * (0.55f + 0.45f * face);
+            const float Rt = std::min(wall, want * env(ze) * r.range(0.78f, 1.02f));
+            if (Rt >= 2.5f)
+                limb(c + hd * (s.radius(z) * 0.5f), PgV3{ce.x + hd.x * Rt, ce.y + hd.y * Rt, ze}, (ze - zb) / span, false);
+            // short leafy sprays straight off the stem fill the crown's middle
+            for (int sp = r.irange(1, 2); sp > 0; --sp) {
+                const float saz = r.range(0.0f, twoPi);
+                const PgV3 sd = pgNorm(PgV3{std::cos(saz), std::sin(saz), r.range(0.3f, 1.2f)});
+                const PgV3 a0 = s.at(z + r.range(0.0f, gap));
+                const PgV3 e = a0 + sd * r.range(2.0f, 6.0f);
+                pgLine(a0, e, [&](int x, int y, int zz, float) { g.put(x, y, zz, cGrey); });
+                cluster(e, r.range(1.8f, 2.8f), (z - zb) / span);
+            }
+            z += gap * r.range(0.6f, 1.4f);
+        }
+        // the leader and its top cluster; the main stem's reaches the box top
+        const PgV3 top = s.at(s.h);
+        pgLine(top, PgV3{top.x, top.y, zt}, [&](int x, int y, int zz, float) { g.put(x, y, zz, cGrey); });
+        cluster(PgV3{top.x, top.y, zt - 1.2f}, 1.8f, 1.0f);
+        for (int i = 0; i < 5; ++i) {  // a rounded cap, not a spike
+            const float caz = r.range(0.0f, twoPi), cr = r.range(1.5f, 5.0f), cz = zt - r.range(4.0f, 10.0f);
+            const PgV3 cc{top.x + std::cos(caz) * cr, top.y + std::sin(caz) * cr, cz};
+            pgLine(PgV3{top.x, top.y, cz - 2.0f}, cc, [&](int x, int y, int zz, float) { g.put(x, y, zz, cGrey); });
+            cluster(cc, r.range(2.2f, 3.0f), 0.95f);
+        }
+        // a paper birch keeps a few dead limbs under its crown
+        const int nd = aspen ? r.irange(0, 1) : r.irange(1, 3);
+        for (int i = 0; i < nd; ++i) {
+            const float zd = s.zCrown - r.range(2.0f, 22.0f);
+            if (zd < s.zDark + 8.0f) continue;
+            const float daz = r.range(0.0f, twoPi);
+            const PgV3 c = s.at(zd);
+            const PgV3 hd{std::cos(daz), std::sin(daz), 0.0f};
+            const float Lh = std::min(toWall(c.x, c.y, hd.x, hd.y) - 1.0f, r.range(4.0f, 13.0f));
+            if (Lh > 2.0f) limb(c, c + hd * Lh + PgV3{0.0f, 0.0f, Lh * std::tan(r.range(0.25f, 0.6f))}, 0.0f, true);
+        }
+    }
+
+    // THE SLOT'S WIDTH IS A PROMISE (see pgTree): measured on the voxels, and
+    // if the crown is short of 94% of the box on an axis, a limb goes out to
+    // the wall along it, from the stem that leans furthest that way.
+    for (int axis = 0; axis < 2; ++axis)
+        for (int tries = 0; tries < 3; ++tries) {
+            int extLo = 0, extHi = 0;
+            for (int zz = 0; zz < g.nz; ++zz)
+                for (int yy = 0; yy < g.ny; ++yy)
+                    for (int xx = 0; xx < g.nx; ++xx)
+                        if (g.v[g.idx(xx, yy, zz)]) {
+                            const int d = axis == 0 ? xx - g.cx : yy - g.cy;
+                            extLo = std::max(extLo, -d), extHi = std::max(extHi, d);
+                        }
+            const int half = axis == 0 ? hx : hy;
+            if (float(std::max(extLo, extHi)) >= float(half) * 0.94f) break;
+            // grow the side that is already fuller; a tie picks at random
+            const float sgn = extHi > extLo ? 1.0f : (extLo > extHi ? -1.0f : ((r.next() & 1) ? 1.0f : -1.0f));
+            int best = 0;
+            float bestLean = -1e9f;
+            for (int k = 0; k < n; ++k) {
+                const PgV3 t = stems[size_t(k)].top;
+                const float lean = sgn * (axis == 0 ? t.x : t.y);
+                if (lean > bestLean) bestLean = lean, best = k;
+            }
+            const PgStem &s = stems[size_t(best)];
+            const float az = (axis == 0 ? 0.0f : 0.5f * kPgPi) + (sgn < 0.0f ? kPgPi : 0.0f) + r.range(-0.12f, 0.12f);
+            const float zFix = s.zCrown + (s.h - s.zCrown) * r.range(0.25f, 0.45f);
+            const PgV3 c = s.at(zFix);
+            const float Lh = toWall(c.x, c.y, std::cos(az), std::sin(az)) - 0.5f;
+            const PgV3 hd{std::cos(az), std::sin(az), 0.0f};
+            if (Lh > 2.0f) limb(c, c + hd * Lh + PgV3{0.0f, 0.0f, Lh * 0.45f}, 0.35f, false);
+        }
+    return pgFinish(g, pal);
+}
 
 }  // namespace pinegen
 
-// Nine pines, in slot order (see the table at the top of this file).
+// Fifty pines, in slot order (see kPgSlots). Grown on every hardware thread:
+// each tree has its own seed and its own grid, so the order they finish in
+// changes nothing and the set is as deterministic as it was single-threaded.
 inline std::vector<VoxModel> generatePines(uint32_t seed) {
     using namespace pinegen;
+    std::vector<VoxModel> out(kPgSlots.size());
+    std::atomic<size_t> next{0};
+    auto work = [&] {
+        for (size_t i = next++; i < kPgSlots.size(); i = next++) {
+            out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));
+        }
+    };
+    const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < nt; ++t) pool.emplace_back(work);
+    work();
+    for (std::thread &t : pool) t.join();
+    return out;
+}
+
+// Sixteen birches and aspens, in slot order: slot k replaces
+// game/assets/foilage/birch_trees/(k+1).vox (see kPgBirchSlots).
+// -- SNOW ON THE BOUGHS, AS VOXELS ------------------------------------------------
+//
+// (user 2026-09-27: "the snow on top of trees seem to be just flat pixels. the
+//  snow needs to be represented as voxels on top of trees where there is snow
+//  at the peaks.")
+//
+// The shader's snow bit (treeFlags 4) paints the upward FACES white, which is
+// flat: a painted lid. Snow on a conifer is a LAYER -- it sits on each branch
+// tier's upper side and humps up on the crown -- so a tree in the snowpack now
+// stands as its own snow-dressed copy: every top surface open to the sky gets
+// two voxels of snow (one where the wind took some), a surface sheltered by a
+// little of the tree above gets one, one under thick boughs gets none. The
+// white is the birch bark's exact (244,243,238): the pines load first and mint
+// it, the birches then share it, so the full palette pays nothing. The model
+// grows three voxels taller to hold the cap; its base is untouched, so it stands
+// exactly where the bare tree would.
+inline VoxModel pgSnowDressed(const VoxModel &m, uint32_t seed) {
+    VoxModel s;
+    s.sx = m.sx, s.sy = m.sy, s.sz = m.sz + 3;
+    s.pal = m.pal;
+    int snow = 0;
+    for (int i = 0; i < 255; ++i)
+        if (!s.pal[size_t(i)][3]) { snow = i + 1; break; }
+    if (!snow) return m;   // a full model palette: leave it bare
+    s.pal[size_t(snow - 1)] = {244, 243, 238, 255};
+    s.m.assign(size_t(s.sx) * s.sy * s.sz, 0);
+    const size_t layer = size_t(m.sx) * m.sy;
+    for (int z = 0; z < m.sz; ++z)
+        std::copy(m.m.begin() + ptrdiff_t(layer * size_t(z)), m.m.begin() + ptrdiff_t(layer * size_t(z + 1)),
+                  s.m.begin() + ptrdiff_t(layer * size_t(z)));
+    auto put = [&](int x, int y, int z) {
+        uint8_t &c = s.m[size_t(x) + size_t(y) * s.sx + size_t(z) * layer];
+        if (!c) c = uint8_t(snow);
+    };
+    for (int y = 0; y < m.sy; ++y)
+        for (int x = 0; x < m.sx; ++x) {
+            int above = 0;   // solid voxels over this one in the column: how sheltered it is
+            for (int z = m.sz - 1; z >= 1; --z) {
+                if (!m.at(x, y, z)) continue;
+                if (!m.at(x, y, z + 1)) {
+                    const float h = pinegen::pgHashF(pinegen::pgHash3(x, y, z, seed));
+                    // the peaks' pack is deep (to 1.2 m): up to three voxels on
+                    // what the sky sees, one under a thin shelter of boughs
+                    const int depth = above == 0 ? (h < 0.35f ? 3 : h < 0.85f ? 2 : 1)
+                                      : above <= 3 ? (h < 0.7f ? 1 : 0) : 0;
+                    for (int k = 1; k <= depth; ++k) put(x, y, z + k);
+                }
+                ++above;
+            }
+        }
+    return s;
+}
+
+inline std::vector<VoxModel> generateBirches(uint32_t seed) {
+    using namespace pinegen;
     std::vector<VoxModel> out;
-    out.reserve(kPgSlots.size());
-    for (size_t i = 0; i < kPgSlots.size(); ++i) {
-        const PgSlot &s = kPgSlots[i];
-        out.push_back(pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), s.kind, (s.sx - 1) / 2, (s.sy - 1) / 2, s.sz));
-    }
+    out.reserve(kPgBirchSlots.size());
+    for (size_t i = 0; i < kPgBirchSlots.size(); ++i)
+        out.push_back(pgBirch(pgHash(seed * 31u + 0xB1C0u + uint32_t(i)), kPgBirchSlots[i]));
     return out;
 }
 

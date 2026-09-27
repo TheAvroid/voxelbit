@@ -1,0 +1,156 @@
+{
+    "map": {
+        "name": "voxelbit aspen forest: Kebler Pass and the Ruby Range, Colorado",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3810707_se_13",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/kebler/naip/m_3810707_se_13_060_20210907.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3810707_sw_13",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/kebler/naip/m_3810707_sw_13_060_20210907.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3810708_se_13",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/kebler/naip/m_3810708_se_13_060_20210907.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3810708_sw_13",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/kebler/naip/m_3810708_sw_13_060_20210907.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3810715_ne_13",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/kebler/naip/m_3810715_ne_13_060_20210907.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3810715_nw_13",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/kebler/naip/m_3810715_nw_13_060_20210907.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3810716_ne_13",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/kebler/naip/m_3810716_ne_13_060_20210907.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3810716_nw_13",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/kebler/naip/m_3810716_nw_13_060_20210907.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x32y432_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x32y432_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x30y432_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x30y432_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x31y432_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x31y432_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x32y430_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x32y430_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x32y431_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x32y431_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x31y430_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x31y430_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x30y431_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x30y431_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x31y431_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x31y431_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_13_x30y430_CO_WestCentral_2019_A19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kebler/dem/USGS_1M_13_x30y430_CO_WestCentral_2019_A19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            }
+        ]
+    }
+}

@@ -60,6 +60,8 @@
 #include "voxel/expand.h"
 #include "player/collide.h"
 #include "world/voxelworld.h"
+#include "world/lodmesh.h"
+#include "world/pinegen.h"
 
 namespace v2 {
 
@@ -99,6 +101,14 @@ struct ChunkBuild {
     // swell moves, and on this world that is under one chunk in a hundred --
     // which is the entire reason an animated lake is affordable.
     bool hasWater = false;
+    // FAR RING: the cell this was meshed at, in voxels -- 0 for a full-detail
+    // chunk. See world/lodmesh.h; World routes the two kinds to different maps.
+    int lodStep = 0;
+    // ...and, for a far chunk, which scatter slot each kept placement was. The
+    // near chunk's decor slot IS the scatter index, and a felled tree is
+    // remembered by (chunk, slot) -- so this is what lets the far ring leave a
+    // tree down that was cut down near. See World::adoptFar.
+    std::vector<int> farSlot;
 };
 
 // ---------------------------------------------------------------------------
@@ -152,10 +162,12 @@ class ChunkMesher {
             std::lock_guard<std::mutex> lk(inMx_);
             pending_.clear();
             busy_ = 0;
+            busyFar_ = 0;
         }
         {
             std::lock_guard<std::mutex> lk(outMx_);
             done_.clear();
+            doneFar_.clear();
         }
         terrain_ = terrain;
         stop_ = false;
@@ -224,11 +236,11 @@ class ChunkMesher {
     // it had just woken, thirty times over. Measured: the ask half of rering
     // at up to 9.5 ms. Same queue, same order, same pick -- one lock, and every
     // worker woken once at the end.
-    void requestMany(const std::vector<std::pair<int, int>> &cells) {
+    void requestMany(const std::vector<std::pair<int, int>> &cells, int lodStep = 0) {
         if (cells.empty()) return;
         {
             std::lock_guard<std::mutex> lk(inMx_);
-            for (const auto &c : cells) pending_.push_back({c.first, c.second, false});
+            for (const auto &c : cells) pending_.push_back({c.first, c.second, false, lodStep});
         }
         inCv_.notify_all();
     }
@@ -249,10 +261,65 @@ class ChunkMesher {
         done_.pop_front();
         return true;
     }
+    // ...OF ONE KIND. The near and far rings are adopted against separate
+    // budgets, so a far chunk at the head of the queue must not hold up a near
+    // one behind it, nor the other way round.
+    //
+    // TWO QUEUES, NOT ONE SCANNED. The first cut walked done_ for the first
+    // item of the wanted kind; after a prime or a hop that deque holds two
+    // thousand far chunks, and every near take walked all of them under the
+    // lock the workers push through -- 1.1 s of `take` over one 900-frame walk.
+    // WHILE THE LOAD PRIMES, THE DETAIL GOES FIRST: nothing is on screen yet,
+    // so the far ring's head start buys nothing and only slows the prime.
+    void setNearFirst(bool v) {
+        std::lock_guard<std::mutex> lk(inMx_);
+        nearFirst_ = v;
+    }
+    size_t doneCount(bool farRing) {
+        std::lock_guard<std::mutex> lk(outMx_);
+        return farRing ? doneFar_.size() : done_.size();
+    }
+    // NEAREST FIRST, as the workers pick their jobs -- see the gaps note in
+    // World::rering. A far result near the disc is a hole until it lands; one
+    // at the rim is behind the haze. Linear over the backlog, which is a few
+    // hundred at worst and usually a handful.
+    bool takeFarNearest(ChunkBuild *out, int cx, int cz) {
+        std::lock_guard<std::mutex> lk(outMx_);
+        if (doneFar_.empty()) return false;
+        size_t pick = 0;
+        long long best = -1;
+        for (size_t q = 0; q < doneFar_.size(); ++q) {
+            const long long dx = (long long)doneFar_[q].cx - cx;
+            const long long dz = (long long)doneFar_[q].cz - cz;
+            const long long d2 = dx * dx + dz * dz;
+            if (best < 0 || d2 < best) { best = d2; pick = q; }
+        }
+        *out = std::move(doneFar_[pick]);
+        doneFar_.erase(doneFar_.begin() + long(pick));
+        return true;
+    }
+    bool take(ChunkBuild *out, bool farRing) {
+        if (!farRing) return take(out);
+        std::lock_guard<std::mutex> lk(outMx_);
+        if (doneFar_.empty()) return false;
+        *out = std::move(doneFar_.front());
+        doneFar_.pop_front();
+        return true;
+    }
 
     size_t inFlight() {
         std::lock_guard<std::mutex> lk(inMx_);
         return pending_.size() + busy_;
+    }
+    // ...THE NEAR RING'S ALONE. The far ring streams almost continuously while
+    // anything moves, so "nothing in flight" stopped ever being true once it
+    // existed -- and that is the test World uses to trickle compactions out a
+    // little each frame. See World::update's streamIdle_.
+    size_t inFlightNear() {
+        std::lock_guard<std::mutex> lk(inMx_);
+        size_t n = busy_ - busyFar_;
+        for (const Job &j : pending_) if (j.lodStep == 0) ++n;
+        return n;
     }
 
     // Meshing cost, summed across workers. Atomic rather than guarded because
@@ -359,6 +426,188 @@ class ChunkMesher {
     // at the full one.
     float cactusDensity = 0.0275f;
     float shrubDensity = 0.05f;
+
+    // ---- THE SIERRA'S CHAPARRAL, decor kind 9 ------------------------------
+    //
+    // (user 2026-09-27: "can you upgrade the vegetation on the ground?")
+    //
+    // The Desolation's understory is montane chaparral on the granite:
+    // greenleaf and pinemat manzanita, huckleberry oak, bush chinquapin and
+    // mountain whitethorn in the openings, red heather round the lakes. Empty
+    // (and so off) unless the world asked for it -- see World::loadChaparral.
+    // `chaparralSpecies` is slot -> shrubgen::SgSpecies, so a site can pick a
+    // SPECIES from where it is and then any slot of it.
+    std::vector<Footprint> chaparralFoot;
+    std::vector<int> chaparralSpecies;
+    float chaparralDensity = 0.45f;
+    static constexpr float kChaparralStride = 2.2f;
+
+    // HOW MUCH CHAPARRAL THIS GROUND CARRIES, 0..~1.9, multiplied into the
+    // density. It is a THICKET plant -- manzanita and huckleberry oak spread
+    // from the root into patches tens of metres across with bare granite or
+    // open forest floor between -- so most of the weight is a 40 m patch
+    // field, and the cover class scales it: most on the rock and in the
+    // openings, least under a closed canopy, none on snow, water, sand or ice,
+    // and none in the birch region (the Boundary Waters are not the Sierra).
+    float chaparralWeight(float x, float z, FbmMemo &m) const {
+        if (chaparralFoot.empty() || !terrain_.sierraShrubs) return 0.0f;
+        const uint8_t wood = terrain_.woodBit(x, z);
+        if (wood & (kWoodDesert | kWoodArctic)) return 0.0f;
+        const float birchW = clampf(terrain_.birchMix(x, z), 0.0f, 1.0f);
+        const float pine = 1.0f - birchW;
+        // THE BOREAL UNDERSTORY (borealgen.h) on the birch side -- see
+        // chaparralSlot. Not a thicket plant: hazel, ferns, bunchberry and the
+        // litter of logs cover the whole floor of a birch-aspen wood, thinner
+        // where the photo says open water or snow, in drifts rather than stands.
+        float boreal = 0.0f;
+        if (birchW > 0.0f && borealBase_ > 0) {
+            float c = 0.8f;
+            if (terrain_.usingCover()) {
+                switch (terrain_.cover().at(x, z)) {
+                    case CoverField::Rock: c = 0.65f; break;
+                    case CoverField::Meadow: c = 0.75f; break;
+                    case CoverField::Forest: c = 0.9f; break;
+                    case CoverField::Snow:
+                    case CoverField::Water: c = 0.0f; break;
+                    default: break;
+                }
+            }
+            const float p = fbm(m, x * 0.03f - 41.7f, z * 0.03f + 12.9f, 3);
+            boreal = birchW * c * (0.35f + 1.1f * sstep(clampf((p - 0.35f) / 0.3f, 0.0f, 1.0f)));
+        }
+        if (pine <= 0.0f) return boreal;
+        float c = 0.30f;
+        // Where the lidar scanned, ITS canopy says how shaded the ground is
+        // (the photo's Forest class misses half the crowns); the class still
+        // says rock, meadow, snow or water.
+        const float can = terrain_.lidarCanopy(x, z);
+        if (terrain_.usingCover()) {
+            switch (terrain_.cover().at(x, z)) {
+                case CoverField::Rock: c = 0.55f; break;
+                case CoverField::Meadow: c = 0.45f; break;
+                case CoverField::Forest: c = can >= 0.0f ? 0.45f : 0.20f; break;
+                case CoverField::Snow:
+                case CoverField::Water: return 0.0f;
+                default: break;
+            }
+        }
+        if (can >= 0.0f) c = lerpf(c, 0.20f, can);
+        const float p = fbm(m, x * 0.024f + 17.3f, z * 0.024f - 5.1f, 3);
+        const float patch = sstep(clampf((p - 0.44f) / 0.16f, 0.0f, 1.0f));
+        return pine * c * (0.12f + 1.8f * patch) + boreal;
+    }
+    // Where the boreal slots begin in the kind-9 set (the Sierra's are first);
+    // 0 when none were loaded. See World::loadChaparral.
+    int borealBase_ = 0;
+    // ...and the lily pads, last: [padBase_, padBase_ + padCount_). Species id
+    // kPadSpecies, which neither chaparralSlot nor borealSlot ever asks for.
+    static constexpr int kPadSpecies = 19;
+    int padBase_ = 0, padCount_ = 0;
+
+    // WHICH SHRUB, from where it stands. Weights per species (greenleaf
+    // manzanita, pinemat manzanita, huckleberry oak, bush chinquapin,
+    // whitethorn, red heather), bent by the place:
+    //   * by the water (within 20 m of a shore)  heather, and pinemat
+    //   * high (> 2,450 m)                       pinemat and huckleberry oak
+    //   * low (< 2,150 m)                        greenleaf manzanita, whitethorn
+    //   * under the canopy                       chinquapin -- the shade-tolerant one
+    //   * on the bare granite                    huckleberry oak, pinemat
+    // ONE SPECIES TO A THICKET: the roll is taken on a 12 m cell four times in
+    // five, so a patch is mostly one plant spreading, with the odd other.
+    int chaparralSlot(float x, float z, int hVox, uint32_t cell) const {
+        const int n = int(chaparralFoot.size());
+        if (n <= 0 || int(chaparralSpecies.size()) != n) return -1;
+        // THE BIRCH SIDE TAKES THE BOREAL SET, dithered across the ecotone on
+        // the cell's own hash so the change is a drift and not a line.
+        if (borealBase_ > 0 && hashUnit(seed + 0xB0E1u, cell) < terrain_.birchMix(x, z))
+            return borealSlot(x, z, cell);
+        float w[6] = {0.30f, 0.15f, 0.25f, 0.10f, 0.15f, 0.05f};
+        const float asl =
+            terrain_.usingDem() ? terrain_.dem().worldToAsl(float(hVox) * VOXEL_M) : 2300.0f;
+        if (asl > 2450.0f) w[1] *= 2.5f, w[2] *= 1.5f, w[0] *= 0.5f, w[4] *= 0.6f, w[5] *= 2.0f;
+        if (asl < 2150.0f) w[0] *= 1.5f, w[4] *= 1.6f, w[1] *= 0.3f, w[5] *= 0.3f;
+        if (terrain_.usingCover()) {
+            const float shore = terrain_.cover().shoreDistance(x, z);   // negative on land
+            if (shore <= 0.0f && shore > -20.0f) w[5] *= 8.0f, w[1] *= 1.5f;
+            const uint8_t cls = terrain_.cover().at(x, z);
+            const float can = terrain_.lidarCanopy(x, z);
+            const bool shaded = can >= 0.0f ? can > 0.5f : cls == CoverField::Forest;
+            if (shaded) w[3] *= 3.0f, w[1] *= 1.5f, w[0] *= 0.6f, w[4] *= 0.5f;
+            if (cls == CoverField::Rock) w[2] *= 1.6f, w[1] *= 1.4f, w[3] *= 0.5f;
+        }
+        const uint32_t patchCell = hashU32(uint32_t(int(floorf(x / 12.0f))) ^ 0x3A11C0DEu,
+                                           uint32_t(int(floorf(z / 12.0f))));
+        const float u = hashUnit(seed + 0xC4A9u, cell) < 0.8f ? hashUnit(seed + 0xC4AAu, patchCell)
+                                                             : hashUnit(seed + 0xC4ABu, cell);
+        float sum = 0.0f;
+        for (float v : w) sum += v;
+        float acc = 0.0f;
+        int species = 5;
+        for (int s = 0; s < 6; ++s) {
+            acc += w[s] / sum;
+            if (u < acc) { species = s; break; }
+        }
+        int count = 0;
+        for (int i = 0; i < n; ++i) count += chaparralSpecies[size_t(i)] == species;
+        if (count == 0) return int(hashUnit(seed + 0xC4ACu, cell) * float(n)) % n;
+        int pick = int(hashUnit(seed + 0xC4ACu, cell) * float(count)) % count;
+        for (int i = 0; i < n; ++i)
+            if (chaparralSpecies[size_t(i)] == species && pick-- == 0) return i;
+        return 0;
+    }
+    // WHICH BOREAL PLANT, from where it stands (species ids are borealgen's):
+    //   hazel, mountain maple, speckled alder, juneberry, lowbush blueberry,
+    //   bracken, bunchberry, wild sarsaparilla, bluebead lily, fallen log,
+    //   snapped stump, reindeer lichen, moss --
+    // bent by the place: under the canopy the shade plants and the logs; in
+    // the open bracken, blueberry and juneberry; within 20 m of a shore the
+    // speckled alder thicket; on the bare granite lichen, moss and blueberry.
+    // A colony is one species -- the roll is on a 10 m cell four times in five.
+    int borealSlot(float x, float z, uint32_t cell) const {
+        constexpr int kFirst = 6, kN = 13;
+        float w[kN] = {0.20f, 0.08f, 0.02f, 0.04f, 0.06f, 0.16f, 0.10f, 0.08f, 0.06f, 0.07f, 0.04f, 0.02f, 0.07f};
+        if (terrain_.usingCover()) {
+            const float shore = terrain_.cover().shoreDistance(x, z);   // negative on land
+            const uint8_t cls = terrain_.cover().at(x, z);
+            const float can = terrain_.lidarCanopy(x, z);
+            const bool shaded = can >= 0.0f ? can > 0.5f : cls == CoverField::Forest;
+            if (shaded) {
+                const float k[kN] = {1.3f, 2.0f, 1.0f, 0.6f, 0.4f, 0.7f, 1.5f, 1.5f, 1.5f, 1.2f, 1.0f, 0.2f, 1.3f};
+                for (int i = 0; i < kN; ++i) w[i] *= k[i];
+            } else {
+                const float k[kN] = {1.2f, 0.4f, 1.0f, 1.5f, 2.0f, 2.0f, 0.6f, 0.8f, 0.8f, 0.8f, 1.0f, 1.0f, 0.8f};
+                for (int i = 0; i < kN; ++i) w[i] *= k[i];
+            }
+            if (shore <= 0.0f && shore > -20.0f) {
+                for (float &v : w) v *= 0.6f;
+                w[2] *= 25.0f;
+            }
+            if (cls == CoverField::Rock) {
+                const float k[kN] = {0.5f, 0.5f, 1.0f, 1.5f, 3.0f, 0.5f, 0.3f, 0.5f, 0.5f, 0.5f, 0.5f, 12.0f, 3.0f};
+                for (int i = 0; i < kN; ++i) w[i] *= k[i];
+            }
+        }
+        const uint32_t patchCell = hashU32(uint32_t(int(floorf(x / 10.0f))) ^ 0xB0E2C0DEu,
+                                           uint32_t(int(floorf(z / 10.0f))));
+        const float u = hashUnit(seed + 0xB0E3u, cell) < 0.8f ? hashUnit(seed + 0xB0E4u, patchCell)
+                                                             : hashUnit(seed + 0xB0E5u, cell);
+        float sum = 0.0f;
+        for (float v : w) sum += v;
+        float acc = 0.0f;
+        int species = kFirst;
+        for (int s = 0; s < kN; ++s) {
+            acc += w[s] / sum;
+            if (u < acc) { species = kFirst + s; break; }
+        }
+        const int n = int(chaparralFoot.size());
+        int count = 0;
+        for (int i = borealBase_; i < n; ++i) count += chaparralSpecies[size_t(i)] == species;
+        if (count == 0) return -1;
+        int pick = int(hashUnit(seed + 0xB0E6u, cell) * float(count)) % count;
+        for (int i = borealBase_; i < n; ++i)
+            if (chaparralSpecies[size_t(i)] == species && pick-- == 0) return i;
+        return -1;
+    }
     // The beehive's footprint. Empty in the pine wood, which is what turns the
     // hive pass off there -- no flag needed.
     std::vector<Footprint> hiveFoot;
@@ -369,6 +618,80 @@ class ChunkMesher {
     // birch, size means every one is a pine, and both are what --birch / --pine
     // produce.
     int birchBase = 0;
+    // -- THE BIRCH WOOD'S CLASSES (2026-09-27) --------------------------------
+    //
+    // (user: "build a birch generator styled on my 16 originals. mix
+    //  conifers.") Absolute model indices, filled by World::loadPines when the
+    // 48-tree set loaded. Empty means the old uniform pick.
+    struct BirchClasses {
+        std::vector<int> paper, aspen, young, conifer, coniferYoung;
+        void clear() { paper.clear(); aspen.clear(); young.clear(); conifer.clear(); coniferYoung.clear(); }
+        bool ok() const { return !paper.empty() && !aspen.empty(); }
+    };
+    BirchClasses birchClasses;
+    // Smooth value noise, 0..1, for the groves -- a lattice of `cell` metres.
+    static float groveNoise(float x, float z, float cell, uint32_t salt) {
+        const float fx = x / cell, fz = z / cell;
+        const float x0 = std::floor(fx), z0 = std::floor(fz);
+        float tx = fx - x0, tz = fz - z0;
+        tx = tx * tx * (3.0f - 2.0f * tx);
+        tz = tz * tz * (3.0f - 2.0f * tz);
+        auto H = [&](int a, int b) { return hashUnit(salt, hashU32(uint32_t(a), uint32_t(b))); };
+        const int xi = int(x0), zi = int(z0);
+        const float a = H(xi, zi) + (H(xi + 1, zi) - H(xi, zi)) * tx;
+        const float b = H(xi, zi + 1) + (H(xi + 1, zi + 1) - H(xi, zi + 1)) * tx;
+        return a + (b - a) * tz;
+    }
+    // WHICH TREE THE BIRCH WOOD PLANTS HERE. The two scatter passes call this
+    // and nothing else, so they cannot disagree (see collectTrees).
+    //   * NO CONIFERS: the birch wood and the pine wood are separate biomes
+    //     (user 2026-09-27: "not mixed in"); a pine never comes from here.
+    //   * GROVES: quaking aspen grows in clonal stands, so a 70 m field puts
+    //     aspen in patches and paper birch between them, never a salt-and-
+    //     pepper mix.
+    //   * YOUNG trees, 8% on the whole and up to 20% at a grove's edge, where
+    //     the suckers spread.
+    int birchModel(float x, float z, uint32_t cell) const {
+        const BirchClasses &bc = birchClasses;
+        const float g = 0.6f * groveNoise(x, z, 70.0f, 0xA5E1u) + 0.4f * groveNoise(x, z, 28.0f, 0xA5E2u);
+        const bool aspen = g > 0.56f;
+        const float edge = std::max(0.0f, 1.0f - std::fabs(g - 0.56f) * 12.0f);
+        if (!bc.young.empty() && hashUnit(seed + 0xB0A7u, cell) < 0.08f + 0.12f * edge)
+            return bc.young[size_t(hashU32(seed + 0xB0A8u, cell) % uint32_t(bc.young.size()))];
+        const std::vector<int> &v = aspen ? bc.aspen : bc.paper;
+        return v[size_t(hashU32(seed + 15u, cell) % uint32_t(v.size()))];
+    }
+    // A MEASURED TREE IN THE BIRCH WOOD: its grove says aspen or paper birch
+    // (the same field birchModel reads, so lidar and invented woods agree on
+    // where the aspen stands are), and within that species -- young models
+    // included, which are simply the short ones -- the model nearest the
+    // height the laser measured. -1 when the classes are not loaded.
+    static constexpr float kMatureBirch = 1.45f;
+    // THE SNOW-DRESSED PINES: [snowBase_, snowBase_ + snowCount_) are pines
+    // [0, snowCount_) with snow on their boughs (pinegen::pgSnowDressed). A
+    // pine whose foot is in the snowpack -- the same test that sets the
+    // shader's snow bit (World::makeInstance) -- becomes its snowy copy.
+    int snowBase_ = 0, snowCount_ = 0;
+    int snowSwap(int k, float x, float z) const {
+        return (snowCount_ > 0 && k >= 0 && k < snowCount_ && terrain_.snowDepthM(x, z) >= 0.05f) ? k + snowBase_
+                                                                                                   : k;
+    }
+    int birchNearest(float x, float z, float hM, uint32_t cell) const {
+        const BirchClasses &bc = birchClasses;
+        if (!bc.ok()) return -1;
+        const float g = 0.6f * groveNoise(x, z, 70.0f, 0xA5E1u) + 0.4f * groveNoise(x, z, 28.0f, 0xA5E2u);
+        const std::vector<int> &v = g > 0.56f ? bc.aspen : bc.paper;
+        int k = -1;
+        float bd = 1e30f;
+        auto consider = [&](int m) {
+            const float d = fabsf(float(pineFoot[size_t(m)].sy) * VOXEL_M - hM) *
+                            (1.0f + 0.05f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
+            if (d < bd) { bd = d; k = m; }
+        };
+        for (int m : v) consider(m);
+        for (int m : bc.young) consider(m);
+        return k;
+    }
     // ...and where the OAKS begin. Birches are [birchBase, oakBase) and oaks
     // [oakBase, size) -- see loadPines. Equal to the array size means no oak
     // models were loaded, which is what --pine and --birch produce.
@@ -831,6 +1154,35 @@ class ChunkMesher {
     // The measured total is +25.0%.
     float treeDensity = 0.3666f;  // was 0.55, less a quarter three times, then +25% of wood
 
+    // WHICH SPECIES A MEASURED TREE IS, from where it stands -- the Tahoe
+    // basin's zones (Emerald Bay to the Desolation crest), rolled with `u`.
+    // Below ~2,100 m Jeffrey pine with fir (the white fir of the lower slopes
+    // is drawn as red fir, the one fir modelled); 2,100-2,450 m the mixed
+    // belt; above it red fir and lodgepole, Jeffrey only on the dry granite,
+    // western white pine scattered throughout. Off a DEM it is the mixed belt.
+    //
+    // SEVEN SPECIES since the set was rebuilt as forty individual adults (user
+    // 2026-09-27): sugar pine on the low west shore, mountain hemlock on the
+    // cold slopes above ~2,300 m, whitebark pine in the treeline band.
+    int lidarSpecies(int hVox, float u) const {
+        const float asl = terrain_.usingDem() ? terrain_.dem().worldToAsl(float(hVox) * VOXEL_M) : 2300.0f;
+        //                 Jeffrey lodgepole white  red fir sugar  whitebark hemlock
+        static const float kLow[7]   = {0.45f, 0.08f, 0.04f, 0.25f, 0.15f, 0.00f, 0.03f};  // < 2,100 m
+        static const float kMid[7]   = {0.25f, 0.25f, 0.10f, 0.30f, 0.03f, 0.00f, 0.07f};  // < 2,450 m
+        static const float kHigh[7]  = {0.10f, 0.35f, 0.15f, 0.25f, 0.00f, 0.05f, 0.10f};  // < 2,650 m
+        static const float kCrest[7] = {0.00f, 0.30f, 0.12f, 0.10f, 0.00f, 0.33f, 0.15f};  // above
+        const float *w = asl < 2100.0f ? kLow : asl < 2450.0f ? kMid : asl < 2650.0f ? kHigh : kCrest;
+        const int kinds[7] = {pinegen::kPgJeffrey,   pinegen::kPgLodgepole,  pinegen::kPgWhitePine,
+                              pinegen::kPgRedFir,    pinegen::kPgSugarPine,  pinegen::kPgWhitebark,
+                              pinegen::kPgHemlock};
+        float acc = 0.0f;
+        for (int i = 0; i < 7; ++i) {
+            acc += w[i];
+            if (u < acc) return kinds[i];
+        }
+        return kinds[1];
+    }
+
     // The closest two trunks may ever stand, whatever the stand table asks for.
     // It was the floor of the old canopy rule and keeps that job; what it no
     // longer shares is the job of spacing an OPEN wood, which the canopy term
@@ -1154,6 +1506,7 @@ class ChunkMesher {
     struct Job {
         int cx = 0, cz = 0;
         bool urgent = false;
+        int lodStep = 0;  // 0 = full detail; else the far ring's cell, in voxels
     };
     std::deque<Job> pending_;
     // WHERE THE PLAYER IS, IN CHUNKS. Set by World::rering, read by the pick
@@ -1161,10 +1514,13 @@ class ChunkMesher {
     // can never read a centre that is half-written.
     int centreX_ = 0, centreZ_ = 0;
     std::deque<ChunkBuild> done_;
+    std::deque<ChunkBuild> doneFar_;  // the far ring's -- see take(out, farRing)
     std::mutex inMx_, outMx_;
     std::condition_variable inCv_;
     bool stop_ = false;
     size_t busy_ = 0;
+    size_t busyFar_ = 0;   // the part of busy_ that is far-ring work
+    bool nearFirst_ = false;   // see setNearFirst
 
     // -----------------------------------------------------------------------
     // One chunk through the brick path, as the VoxMesh the rest of the engine
@@ -1216,6 +1572,7 @@ class ChunkMesher {
         // chunk was several hundred kilobytes of allocate-and-zero per job.
         // See ChunkScratch in voxelworld.h for why reuse is safe.
         ChunkScratch scratch;
+        LodScratch lodScratch;  // the far ring's, on the same terms
         // ONE PER WORKER TOO, for the same reason and one more: the stack LRU
         // inside it is warm for the chunk NEXT DOOR, whose bricks share a
         // column footprint at the seam. A store per job would throw that away
@@ -1248,17 +1605,30 @@ class ChunkMesher {
                     if (p.urgent) { pick = q; break; }
                     const long long dx = (long long)p.cx - centreX_;
                     const long long dz = (long long)p.cz - centreZ_;
-                    const long long d2 = dx * dx + dz * dz;
+                    // A FAR CHUNK WAITS BEHIND A NEAR ONE at up to twice its
+                    // distance: the ground you can walk on matters more than
+                    // a hillside half a kilometre off, and after a hop the far
+                    // ring would otherwise take workers from the near one.
+                    //
+                    // ...REVERSED 2026-09-27: a far job now ranks as if it were
+                    // HALF as far (d2 / 4). It costs a twentieth of a detail job,
+                    // and it is what the player sees first after a hop -- the far
+                    // form fills the whole view outward from the player, and the
+                    // detail follows it in, as Distant Horizons does it.
+                    const long long raw2 = dx * dx + dz * dz;
+                    const long long d2 = p.lodStep ? (nearFirst_ ? raw2 * 4 : raw2 / 4) : raw2;
                     if (best < 0 || d2 < best) { best = d2; pick = q; }
                 }
                 job = pending_[pick];
                 pending_.erase(pending_.begin() + long(pick));
                 ++busy_;
+                if (job.lodStep > 0) ++busyFar_;
             }
 
             ChunkBuild b;
             b.cx = job.cx;
             b.cz = job.cz;
+            b.lodStep = job.lodStep;
             const auto t0 = std::chrono::steady_clock::now();
             // AN EMPTY WORLD, ON PURPOSE. The terrain generator and the
             // scatter both still exist and both still work -- they are simply
@@ -1268,7 +1638,13 @@ class ChunkMesher {
             // the crust and the bedrock are the source data, not the renderer.
             //
             // --world brings it back for comparison.
-            if (!emptyWorld) {
+            if (!emptyWorld && job.lodStep > 0) {
+                // THE FAR RING -- see world/lodmesh.h. No edits, no bricks,
+                // and only what stands tall enough to be seen from 400 m.
+                b.mesh = meshChunkLod(terrain_, b.cx, b.cz, job.lodStep, lodScratch, &b.hasWater);
+                scatter(&b);
+                keepFarDecor(&b);
+            } else if (!emptyWorld) {
                 // The chunk's edits, if anybody has dug here. Null is the
                 // ordinary case and costs one hash lookup per chunk.
                 const std::shared_ptr<const ChunkEdits> ce = edits.get(b.cx, b.cz);
@@ -1290,11 +1666,12 @@ class ChunkMesher {
 
             {
                 std::lock_guard<std::mutex> lk(outMx_);
-                done_.push_back(std::move(b));
+                (b.lodStep > 0 ? doneFar_ : done_).push_back(std::move(b));
             }
             {
                 std::lock_guard<std::mutex> lk(inMx_);
                 --busy_;
+                if (job.lodStep > 0) --busyFar_;
             }
         }
     }
@@ -1318,6 +1695,38 @@ class ChunkMesher {
     // own -- which is exactly what lets a density be swept in a g++ loop
     // instead of by launching the engine a dozen times.
   public:
+    // -----------------------------------------------------------------------
+    // WHAT THE FAR RING PLANTS: what can be seen from four hundred metres.
+    //
+    // Trees, the big and mid boulders, the cacti and the chaparral -- each is
+    // metres across, several pixels even at the outer edge. Flowers,
+    // mushrooms, cones, hives, fruit, small stones and the desert scrub are a
+    // few decimetres and would cost an instance each to draw less than a pixel.
+    // The scatter itself runs unchanged, so a far tree stands exactly where the
+    // same tree stands when its chunk comes into the full-detail disc.
+    // -----------------------------------------------------------------------
+    static void keepFarDecor(ChunkBuild *b) {
+        std::vector<Placement> &decor = b->decor;
+        b->farSlot.clear();
+        size_t w = 0;
+        for (size_t r = 0; r < decor.size(); ++r) {
+            const Placement &p = decor[r];
+            // ONE CHAPARRAL IN FOUR. Measured 2026-09-27: the far ring carried
+            // 26,700 decor instances, most of them Sierra shrubs, and that
+            // tripled the top-level rebuild (2.1 -> 6.5 ms) the walk pays on
+            // every adopt. A thicket is a patch of colour at 500 m, and the
+            // ground under it is already painted from the photograph. Chosen
+            // by the placement's own hash, so the same quarter every time.
+            const bool shrubKept = p.kind == 9 && ((p.cell >> 7) & 3u) == 0u;
+            const bool keep = p.kind == 0 || p.kind == 7 || shrubKept ||
+                              (p.kind == 1 && p.index < kRockBigMidEnd);
+            if (!keep) continue;
+            decor[w++] = p;
+            b->farSlot.push_back(int(r));
+        }
+        decor.resize(w);
+    }
+
     void scatter(ChunkBuild *b) {
         if (terrain_.flatWorld) return;  // the blank world plants nothing -- see VoxelTerrain::flatWorld
         const int I0 = b->cx * CHUNK_VOX, J0 = b->cz * CHUNK_VOX;
@@ -1348,8 +1757,9 @@ class ChunkMesher {
         // refuses). What is kept is what a model needs to stand right: the
         // water gates, the flush sink, the pinecones. The model is the pine
         // nearest the measured height; below 4 m it is a shrub and skipped.
-        if (!pineFoot.empty() && terrain_.hasLidarTrees()) {
-            const int pineEnd = birchBase > 0 ? birchBase : int(pineFoot.size());
+        if (!pineFoot.empty() && terrain_.lidarCoversChunk(b->cx, b->cz)) {
+            // the bare pines only: the snowy copies come from snowSwap below
+            const int pineEnd = snowCount_ > 0 ? snowBase_ : birchBase > 0 ? birchBase : int(pineFoot.size());
             if (const std::vector<uint32_t> *list = terrain_.lidarTreesIn(b->cx, b->cz))
                 for (const uint32_t t : *list) {
                     const VoxelTerrain::LidarTree &lt = terrain_.lidarTree(t);
@@ -1361,13 +1771,54 @@ class ChunkMesher {
                     if (h <= wl + 8) continue;
                     if (terrain_.mappedWater(lt.x, lt.z)) continue;
                     const uint32_t cell = hashU32(t, 0x7A33u);
-                    int k = 0;
-                    float bestD = 1e30f;
-                    for (int m = 0; m < pineEnd; ++m) {
-                        const float d = fabsf(float(pineFoot[size_t(m)].sy) * VOXEL_M - lt.h) *
-                                        (1.0f + 0.05f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
-                        if (d < bestD) { bestD = d; k = m; }
+                    // THE SPECIES FROM THE ELEVATION, THEN THE HEIGHT. With
+                    // fifty slots nearest-height alone makes species an
+                    // accident of the slot table; the lidar says where and how
+                    // tall, not what. So the zone rolls the species -- see
+                    // lidarSpecies -- and that species' nearest height is
+                    // taken, unless it cannot reach this tree (a 45 m stem
+                    // rolled lodgepole, whose tallest slot is 33 m), when the
+                    // nearest of any species is.
+                    const bool bySpecies = pineEnd == pinegen::kPgPineCount;
+                    const int want = bySpecies ? lidarSpecies(h, hashUnit(seed + 0x5BEC1u, cell)) : -1;
+                    auto nearest = [&](int kind) {
+                        int kk = -1;
+                        float bd = 1e30f;
+                        for (int m = 0; m < pineEnd; ++m) {
+                            if (kind >= 0 && pinegen::kPgSlots[size_t(m)].kind != kind) continue;
+                            const float d = fabsf(float(pineFoot[size_t(m)].sy) * VOXEL_M - lt.h) *
+                                            (1.0f + 0.05f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
+                            if (d < bd) { bd = d; kk = m; }
+                        }
+                        return std::pair<int, float>(kk, bd);
+                    };
+                    auto [k, bestD] = nearest(want);
+                    if (k < 0 || bestD > maxf(2.5f, 0.2f * lt.h)) k = nearest(-1).first;
+                    if (k < 0) continue;
+                    // ON THE BIRCH SIDE OF THE LINE IT IS A BIRCH. The scan's
+                    // extent is a rectangle and the birch region's edge wanders,
+                    // so a measured tree can stand in the birch wood; it keeps
+                    // its place and height and takes the nearest birch model --
+                    // the same hard line the invented scatter draws.
+                    if (terrain_.hasBirchMap() && oakBase > birchBase &&
+                        terrain_.birchMix(lt.x, lt.z) >= 0.5f) {
+                        // A MATURE STAND (user 2026-09-27: "go ahead and mature
+                        // the birch stand"). The Boundary Waters scan is regrowth
+                        // since the 1999 blowdown and the 2006-2011 fires (median
+                        // 12.5 m) and was flown leaf-off and sparse, which reads a
+                        // crown low; x kMatureBirch puts the median at ~18 m, a
+                        // mature paper birch / aspen stand, every tree still on
+                        // its measured spot and in its measured rank.
+                        const int kb = birchNearest(lt.x, lt.z, lt.h * kMatureBirch, cell);
+                        float bd = kb >= 0 ? -1.0f : 1e30f;
+                        if (kb >= 0) k = kb;
+                        for (int m = birchBase; m < oakBase && bd >= 0.0f; ++m) {
+                            const float d = fabsf(float(pineFoot[size_t(m)].sy) * VOXEL_M - lt.h) *
+                                            (1.0f + 0.05f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
+                            if (d < bd) { bd = d; k = m; }
+                        }
                     }
+                    k = snowSwap(k, lt.x, lt.z);
                     const int yaw = int(hashUnit(seed + 16u, cell) * 4.0f) & 3;
                     const Footprint &f = pineFoot[size_t(k)];
                     int extraSink = 0;
@@ -1532,6 +1983,17 @@ class ChunkMesher {
                         if (terrain_.arcticMix(x, z) >= 0.5f) continue;
                         float wPine = 0.0f, wBirch = 0.0f, wOak = 0.0f;
                         terrain_.woodMix(x, z, &wPine, &wBirch, &wOak);
+                        // NO PINES IN THE BIRCH WOOD AND NO BIRCHES IN THE PINE
+                        // (user 2026-09-27: "can you take pine trees out of the
+                        // birch forest and vice versa"). In a measured forest
+                        // with a birch region the species is a HARD side of the
+                        // ecotone line; the blend itself stays for the ground,
+                        // water and grass (woodMix feeds the terrain too).
+                        // collectTrees makes the same call -- keep them paired.
+                        if (terrain_.hasBirchMap()) {
+                            wBirch = (wBirch >= 0.5f * (wPine + wBirch)) ? 1.0f : 0.0f;
+                            wPine = 1.0f - wBirch;
+                        }
                         const bool haveP = birchBase > 0;
                         const bool haveB = oakBase > birchBase;
                         const bool haveO = int(pineFoot.size()) > oakBase;
@@ -1591,9 +2053,11 @@ class ChunkMesher {
 
                         // The model comes from that species' own range.
                         const int lo = isBirch ? birchBase : isOak ? oakBase : 0;
-                        const int hi = isBirch ? oakBase : isOak ? cherryBase : birchBase;
+                        const int hi = isBirch ? oakBase : isOak ? cherryBase : (snowCount_ > 0 ? snowBase_ : birchBase);
                         const int span = maxi(1, hi - lo);
-                        int k = lo + (int(hashUnit(seed + 15u, cell) * float(span)) % span);
+                        int k = (isBirch && birchClasses.ok()) ? birchModel(x, z, cell)   // groves; both passes
+                                                     : lo + (int(hashUnit(seed + 15u, cell) * float(span)) % span);
+                        if (!isBirch && !isOak) k = snowSwap(k, x, z);   // both passes
                         // ...AND IN THE CHERRY BAND IT IS THE SAME TREE IN
                         // BLOSSOM. See cherryBase: the roll above already chose
                         // WHICH oak, and this only changes which palette it is
@@ -1825,6 +2289,62 @@ class ChunkMesher {
         // stride would put every cactus in a bush.
         scatterSmall(b, 7, cactusFoot, cactusDensity, 3.2f, false, &solid);
         scatterSmall(b, 8, shrubFoot, shrubDensity, 1.8f, false, &solid);
+        // THE SIERRA'S CHAPARRAL -- off (empty) unless the world asked for it.
+        // Not spaced against itself: a thicket's shrubs do grow into each
+        // other. Kept out of the rocks and the trunks like everything small.
+        scatterSmall(b, 9, chaparralFoot, chaparralDensity, kChaparralStride, false, &solid);
+        scatterPads(b);
+    }
+
+    // -- LILY PAD COLONIES ON THE SHALLOWS, TO THE EDGE OF THE RING ----------
+    //
+    // (user 2026-09-27: "can you make the lillypads procedurally generate as
+    //  far as the 400m ring".)
+    //
+    // LakeLife's pads are a pool of 78 live ones handed out nearest-first, so
+    // however far their reach they gather round the player and the far lakes
+    // have none. These are the WATER'S OWN: placed by the chunk, from the
+    // chunk's hash, so they stream in and out with the ground -- to the edge
+    // of the near ring (384 m at the default view) and a quarter of them on
+    // past it with the far ring's decor.
+    //
+    // WHERE LILIES GROW: shallow water, 0.2 to 2 m deep, within 35 m of the
+    // shore, in COLONIES -- a 25 m noise field decides which bays have them,
+    // so a lake is lily-choked in its coves and open in the middle. A 1.6 m
+    // lattice with jitter, most cells filled inside a colony. Each pad sits ON
+    // the surface: the lake line is its ground and one voxel up undoes kind
+    // 9's sink, so its underside is the water.
+    void scatterPads(ChunkBuild *b) {
+        if (padCount_ <= 0 || terrain_.flatWorld) return;
+        constexpr float kStep = 1.6f;
+        const int I0 = b->cx * CHUNK_VOX, J0 = b->cz * CHUNK_VOX;
+        const int n = int(CHUNK_M / kStep);
+        TerrainMemo memo;
+        FbmMemo fm;
+        for (int j = 0; j < n; ++j)
+            for (int i = 0; i < n; ++i) {
+                const float bx = float(I0) * VOXEL_M + (float(i) + 0.5f) * kStep;
+                const float bz = float(J0) * VOXEL_M + (float(j) + 0.5f) * kStep;
+                const uint32_t cell = hashU32(uint32_t(int(bx * 16.0f)) ^ 0x11E0u, uint32_t(int(bz * 16.0f)));
+                const float x = bx + (hashUnit(seed + 0x11E1u, cell) - 0.5f) * kStep * 0.8f;
+                const float z = bz + (hashUnit(seed + 0x11E2u, cell) - 0.5f) * kStep * 0.8f;
+                const int ci = int(floorf(x / VOXEL_M)), cj = int(floorf(z / VOXEL_M));
+                if (ci < I0 || ci >= I0 + CHUNK_VOX || cj < J0 || cj >= J0 + CHUNK_VOX) continue;
+                // a colony here at all? (cheapest first)
+                const float col = fbm(fm, x * 0.04f + 7.3f, z * 0.04f - 19.1f, 2);
+                if (col < 0.52f) continue;
+                if (hashUnit(seed + 0x11E3u, cell) > 0.35f + 1.6f * (col - 0.52f)) continue;
+                const int line = terrain_.lakeLineAt(terrain_.wx(ci), terrain_.wx(cj), memo);
+                if (line == VoxelTerrain::kNoWaterVox) continue;
+                const int h = terrain_.heightVox(ci, cj, memo);
+                if (!terrain_.wetColumn(ci, cj, h, line, memo)) continue;
+                const int depth = line - h;
+                if (depth < 2 || depth > 20) continue;
+                if (terrain_.usingCover() && terrain_.cover().shoreDistance(x, z) > 35.0f) continue;
+                const int k = padBase_ + int(hashUnit(seed + 0x11E4u, cell) * float(padCount_)) % padCount_;
+                const int yaw = int(hashUnit(seed + 0x11E5u, cell) * 4.0f) & 3;
+                b->decor.push_back({9, k, ci, cj, line, yaw, cell, /*yOff=*/1, 0});
+            }
     }
 
   private:
@@ -2043,16 +2563,27 @@ class ChunkMesher {
         // THE LIDAR'S TREES, when the scatter planted those instead -- the
         // same list and the same 4 m floor, each trunk a 1 m box (every pine
         // base fits inside one, so this can only over-reserve).
+        //
+        // PER NEIGHBOUR, because the scan may cover only part of the world
+        // (see VoxelTerrain::lidarCoversChunk): a covered neighbour reserves
+        // its measured trunks, an uncovered one replays the invented lattice
+        // below -- exactly the split scatter() made when it planted them.
+        bool allCovered = terrain_.hasLidarTrees();
         if (terrain_.hasLidarTrees()) {
             for (int nz = -1; nz <= 1; ++nz)
-                for (int nx = -1; nx <= 1; ++nx)
+                for (int nx = -1; nx <= 1; ++nx) {
+                    if (!terrain_.lidarCoversChunk(b->cx + nx, b->cz + nz)) {
+                        allCovered = false;
+                        continue;
+                    }
                     if (const std::vector<uint32_t> *list = terrain_.lidarTreesIn(b->cx + nx, b->cz + nz))
                         for (const uint32_t t : *list) {
                             const VoxelTerrain::LidarTree &lt = terrain_.lidarTree(t);
                             if (lt.h >= 4.0f) out->push_back({lt.x, lt.z, 0.0f, 0.5f, 0.5f});
                         }
-            return;
+                }
         }
+        if (allCovered) return;
         // The band's waterline, as in scatter() -- see the note there.
         const int wl = terrain_.waterVoxAt(terrain_.wx(b->cx * CHUNK_VOX + CHUNK_VOX / 2),
                                                    terrain_.wx(b->cz * CHUNK_VOX + CHUNK_VOX / 2));
@@ -2060,6 +2591,7 @@ class ChunkMesher {
         const int passes = anyBirch ? 1 + int(ceilf(birchExtra)) : 1;
         for (int nz = -1; nz <= 1; ++nz)
             for (int nx = -1; nx <= 1; ++nx) {
+                if (terrain_.lidarCoversChunk(b->cx + nx, b->cz + nz)) continue;   // reserved above
                 const int I0 = (b->cx + nx) * CHUNK_VOX, J0 = (b->cz + nz) * CHUNK_VOX;
                 // THE SECOND BIRCH SWEEP TOO. If this walk and the placing
                 // one ever disagree about how many candidates a cell offers,
@@ -2121,6 +2653,11 @@ class ChunkMesher {
                             if (terrain_.arcticMix(x, z) >= 0.5f) continue;
                             float wPine = 0.0f, wBirch = 0.0f, wOak = 0.0f;
                             terrain_.woodMix(x, z, &wPine, &wBirch, &wOak);
+                            // The hard species line -- the scatter's own, above.
+                            if (terrain_.hasBirchMap()) {
+                                wBirch = (wBirch >= 0.5f * (wPine + wBirch)) ? 1.0f : 0.0f;
+                                wPine = 1.0f - wBirch;
+                            }
                             const bool haveP = birchBase > 0;
                             const bool haveB = oakBase > birchBase;
                             const bool haveO = int(pineFoot.size()) > oakBase;
@@ -2163,9 +2700,11 @@ class ChunkMesher {
                             if (hashUnit(seed + 13u, cell) > standGate(dens) * tDensity * fill)
                                 continue;
                             const int lo = isBirch ? birchBase : isOak ? oakBase : 0;
-                            const int hi = isBirch ? oakBase : isOak ? cherryBase : birchBase;
+                            const int hi = isBirch ? oakBase : isOak ? cherryBase : (snowCount_ > 0 ? snowBase_ : birchBase);
                             const int span = maxi(1, hi - lo);
-                            int k = lo + (int(hashUnit(seed + 15u, cell) * float(span)) % span);
+                            int k = (isBirch && birchClasses.ok()) ? birchModel(x, z, cell)   // groves; both passes
+                                                     : lo + (int(hashUnit(seed + 15u, cell) * float(span)) % span);
+                            if (!isBirch && !isOak) k = snowSwap(k, x, z);   // both passes
                             // THE SAME SHIFT collectTrees' twin makes. This
                             // function mirrors scatter deliberately -- its own
                             // note says letting the two disagree is the bug it
@@ -2774,6 +3313,7 @@ class ChunkMesher {
         // mushroom grows out of the middle of a flower.
         const uint32_t salt = (kind == 7)   ? 0x51F3A7C5u
                               : (kind == 8) ? 0x2D9B4E11u
+                              : (kind == 9) ? 0x6C0FFEE5u
                               : (kind == 1) ? kRockSalt
                               : (kind == 3) ? 0x9E3779B1u
                                             : 0x27D4EB2Fu;
@@ -2957,6 +3497,7 @@ class ChunkMesher {
                 // one line.
                 if (kind == 8)
                     w *= (terrain_.woodBit(bx, bz) & kWoodDesert) ? terrain_.desertMix(bx, bz) : 0.0f;
+                if (kind == 9) w *= chaparralWeight(bx, bz, wobMemo);
                 // -- HALF THE STONE IN THREE OF THE FIVE BANDS -------------
                 //
                 // (user 2026-09-19: "reduce the rock density in the desert by
@@ -3059,6 +3600,10 @@ class ChunkMesher {
                 // arguments so the disc it reserved is this stone's box and
                 // not some other stone's.
                 if (kind == 1) k = rockVariety(bx, bz, x, z, cell, k, ordinary);
+                if (kind == 9) {
+                    k = chaparralSlot(px, pz, h, cell);
+                    if (k < 0) continue;
+                }
                 // WHICH WOOD'S STEM. The colony picked a species out of the
                 // first half; the second half is the same flowers wearing the
                 // birch's green. Dithered on the column hash exactly as

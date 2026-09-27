@@ -371,6 +371,9 @@
         // it drops the file rather than waiting on an encoder while the device
         // is being torn down underneath it.
         recorder_.abandon();
+        // Its voice is made from audio_'s engine, which closes below, and an
+        // export in flight owns a sink writer -- cancelled, not finished.
+        videoEdit_.shutdown();
         // THE TRAINED NETWORK, IF ANYONE ASKED FOR IT. Written here rather
         // than on a timer because a run is the unit of training: whatever the
         // cache learnt walking around is what gets kept.
@@ -1017,6 +1020,14 @@
     // acknowledgement in onGuiRender. Cleared once it has faded.
     vb::Take savedTake_;
     double savedAt_ = 0.0;
+    // -- the video editor ---------------------------------------------------
+    // Opens on its own when a take finishes (see onTakeSaved). It frees the
+    // mouse while it is up and gives it back on close if it took it.
+    vb::VideoEditor videoEdit_;
+    bool captureBeforeEdit_ = false;
+    int editStage_ = 0;          // --edit / --edit-test: 0 waiting, 1 open, 2 done
+    int editIndex_ = 0;          // v2_edit_NNN.mp4
+    int frameIndex_ = 0;         // v2_frame_NNN.png
     static constexpr double kSavedNotice = 6.0;  // seconds the notice lives
 
     // One entry per displayed frame, in milliseconds. Kept whole rather than

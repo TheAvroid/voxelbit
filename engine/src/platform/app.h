@@ -107,6 +107,7 @@
 #include "player/player.h"
 #include "core/assetroot.h"
 #include "platform/recorder.h"
+#include "platform/videoedit.h"
 #include "platform/crashlog.h"
 #include "world/daynight.h"
 #include "world/palplate.h"
@@ -404,6 +405,12 @@ struct Options {
     // which is the case worth capturing: a still take tells you nothing about
     // frame pacing.
     float recSeconds = 0.0f;
+    // --edit FILE opens a take in the video editor once the first frame is
+    // up; --edit-test FILE does that, keeps [N/8,3N/8) and [5N/8,7N/8), exports
+    // and exits -- the headless check that the export path writes what the
+    // timeline says, picture and sound together.
+    std::string editPath;
+    bool editTest = false;
     // The recording is never wider than this. Hardware H.264 stops at 4096 and
     // the encoder is the one thing in the pipeline that cannot be told to try
     // harder, so a 5K window records at 3840 rather than failing to record.
@@ -432,8 +439,17 @@ struct Options {
     bool measuredWorld = false;
     // Open ground in the cover grows dense turf (VoxelTerrain::lushMeadows).
     bool lushMeadows = false;
+    // The Sierra's montane chaparral on the ground (VoxelTerrain::sierraShrubs).
+    bool sierraShrubs = false;
     // Share of the tree stand kept (VoxelTerrain::standThin). --tahoe: 0.5.
     float standThin = 1.0f;
+    // A measured pine forest grows a birch wood in its wet basins
+    // (VoxelTerrain::buildBirchMap): the share of the land it takes, 0 for none.
+    float birchWood = 0.0f;
+    // ...or a whole real birch forest west of this world x (tools/vbjoin.cpp
+    // joins one beside the pine); applies when birchRegion is set.
+    bool birchRegion = false;
+    float birchSeamX = 0.0f;
     // PIN THE WHOLE WORLD TO ONE WOOD. Without either of these the biomes are
     // bands you walk between and /locate takes you to one; with one of them the
     // world is that wood everywhere, which is what a reproducible screenshot or
@@ -527,6 +543,13 @@ struct Options {
     // the driver starts spilling to host memory, so this is the last rung
     // that is free rather than the last one that runs.
     int view = 15;
+    // THE FAR RING (2026-09-27, "double the render distance"): chunks from
+    // `view` out to `farView` are drawn at `farStep` voxels a cell -- 0.4 m at
+    // the default, about a pixel at 384 m. 30 is 768 m, twice the near disc.
+    // --far 0 turns it off. See world/lodmesh.h for why this is not a loss of
+    // anything the screen can show.
+    int farView = 30;
+    int farStep = 4;
     // HALVED (user 2026-09-18: "can you reduce the pine tree density by 50%").
     // 0.3210 -> 0.1605. This is the knob app_load pushes into World::treeDensity
     // and the one the scatter multiplies by stemFill, so halving it halves the
@@ -983,6 +1006,10 @@ struct Options {
     // Empty the health bar on this frame -- see --die-frame. For shooting the
     // game over screen, which otherwise needs a live death to look at.
     int dieFrame = -1;
+    // --cmd-at N "/tp x z": run one console command on frame N -- how a
+    // headless run reaches anything the console can do (a hop, a /locate).
+    int cmdAtFrame = -1;
+    std::string cmdAt;
     // ...AND THE OTHER HALF OF THE A/B. The walk-up and the aim happen either
     // way; only the flash itself is switched, so the two pictures are of the
     // same animal from the same place and every pixel that differs differs
@@ -997,6 +1024,8 @@ struct Options {
     // it is the only way to check the level headlessly, since a key press is
     // not something --shot-frame can make.
     bool levelAtStart = false;
+    // ...or straight into ONE named map of it (--level-map ridgeline).
+    std::string levelMapAtStart;
     // ...AND WITH THE SUBJECT ALREADY PICKED, which is what the mouse does.
     // 0 none, 1 the move arrows, 2 the rotation rings. It exists for the same
     // reason --stage does, and the note there gives it: a shot of the deck has
@@ -1119,6 +1148,10 @@ struct Options {
     //
     // So: camGiven is "do not pick at all", camPlace is "pick, but near here".
     bool camPlace = false;
+    // --tahoe: roll the spawn at random in the PINE wood each launch, then let
+    // the camPlace search settle it -- see chooseSpawn. --cam-x/--cam-z pin it,
+    // --spawn N repeats one.
+    bool randomPineSpawn = false;
     // 0 means "somewhere new", which is the default for the viewer. Any other
     // value returns to the same place -- the seed is printed on every launch so
     // a spot worth finding again can be. It chooses the BIOME and the shore as

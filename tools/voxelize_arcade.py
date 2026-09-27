@@ -398,6 +398,26 @@ MAPS = [
         'gates': (),
     },
     {
+        # -- NUKETOWN HD (user 2026-09-26: "remove the waterpark. I want you
+        # to try to create a hyperdetailed version of nuketown.")
+        #
+        # GENERATED, NOT VOXELIZED: tools/gen_nuketown.py rebuilds the map at
+        # the player's scale and the engine's 10 cm -- clapboard with a real
+        # lip, framed windows, furnished rooms, the bus with seats in it --
+        # following the voxelized nuketown's layout below, which is left as it
+        # was for comparison. Its header has the plan and the cost rules.
+        #
+        # BEFORE NUKETOWN IN THIS LIST, so the original is still last and still
+        # the map [O] arrives in; GAP_M (100 m) is the gap between them.
+        # /locate nuketownhd is the way across.
+        'on': True,
+        'name': 'nuketownhd',
+        'gen': 'gen_nuketown',
+        'scale': 1.0,
+        'yaw': 0.0,
+        'gates': (),
+    },
+    {
         'on': True,
         'name': 'nuketown',
         'fbx': os.path.join(ROOT, 'source', 'fbx', 'nuket.fbx'),
@@ -900,6 +920,43 @@ class Model:
         print('  solid  %d voxels' % int(self.solid.sum()))
 
 
+class GenModel:
+    """A GENERATED map: the grid comes from a tools/ module, not a model.
+
+    It stands in for Model everywhere the layout reads one -- NX/NY/NZ, solid,
+    ground -- and carries its whole painted grid (gen_idx, 1-based into gen_pal)
+    instead of a sampled shell, because every voxel's colour is already known:
+    the inside of a wall is plaster, the inside of a trunk is wood, and the
+    shell-then-fill passes have nothing to add. The paint pass writes it whole.
+    """
+
+    def __init__(self, spec):
+        import importlib
+        self.spec = spec
+        self.name = spec['name']
+        print('%s:' % self.name)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        t = time.time()
+        mod = importlib.import_module(spec['gen'])
+        got = mod.generate()
+        grid, pal, ground = got[:3]
+        # HOW MANY ROWS UNDER ITS GROUND IT DIGS INTO -- a pool floor. The trim
+        # below keeps at least this many, or the floor is cut off the grid.
+        self.below = int(got[3]) if len(got) > 3 else 0
+        self.gen_idx = grid
+        self.gen_pal = [tuple(int(v) for v in c) for c in pal]
+        self.NX, self.NY, self.NZ = (int(v) for v in grid.shape)
+        self.solid = grid != 0
+        self.ground = int(ground)
+        self.textured = False
+        self.prims = []
+        self.sflat = np.zeros(0, np.int64)
+        self.scol = np.zeros((0, 3))
+        print('  gen    %s: %d x %d x %d voxels (%.1f x %.1f x %.1f m), %d solid, %d colours, %.0f s'
+              % (spec['gen'], self.NX, self.NY, self.NZ, self.NX * VOX, self.NY * VOX, self.NZ * VOX,
+                 int(self.solid.sum()), len(self.gen_pal), time.time() - t))
+
+
 # ---------------------------------------------------------------------------
 # THE GATES -- only for a map that lists them. See the note in MAPS.
 # ---------------------------------------------------------------------------
@@ -1021,7 +1078,7 @@ t_all = time.time()
 specs = [m for m in MAPS if m['on']]
 if not specs:
     sys.exit('every map in MAPS is switched off -- nothing to build')
-models = [Model(s) for s in specs]
+models = [GenModel(s) if s.get('gen') else Model(s) for s in specs]
 
 # -- LAY THEM OUT ------------------------------------------------------------
 #
@@ -1096,6 +1153,11 @@ for m, ox, oy, oz in place:
 # which is the other half of this change and does not work without it.
 _before = int(solid.sum())
 for m, ox, oy, oz in place:
+    # A GENERATED MAP BRINGS ITS OWN GROUND, solid from its bottom row up --
+    # and it may dig below its ground row (a pool). The slab would fill that
+    # back in, so it is not laid there.
+    if getattr(m, 'gen_idx', None) is not None:
+        continue
     solid[ox:ox + m.NX, :GROUND_ROW + 1, oz:oz + m.NZ] = True
 print('  base   %d voxels of foundation up to row %d, under the maps only '
       '(%d of the grid\'s %d columns are now open air)'
@@ -1124,7 +1186,8 @@ for m, ox, oy, oz in place:
 #
 # MEASURED: 291 MB -> 72 MB, 608 M cells -> 552 M.
 KEEP_BASE = int(round(BASE_M / VOX))
-_trim = max(0, GROUND_ROW - KEEP_BASE)
+_keep = max([KEEP_BASE] + [getattr(m, 'below', 0) + KEEP_BASE for m in models])
+_trim = max(0, GROUND_ROW - _keep)
 if _trim:
     solid = solid[:, _trim:, :]
     NY -= _trim
@@ -1182,7 +1245,20 @@ def fold_in(reps, shades, tol):
 # last and it did NOT survive: nuketown's road grey is 8.1 from it and got
 # there first, and FOUND_IDX indexes this list by identity.
 reps = [FOUNDATION]
-for m in models:
+# AUTHORED MAPS FIRST, GENERATED ONES AFTER. The fold is order-dependent -- a
+# later map's shade snaps onto an earlier one within tolerance -- and a
+# generated map is listed BEFORE nuketown (so [O] still lands in nuketown). Left
+# in list order its 54 shades went in first and 7 of nuketown's 16 folded onto
+# them: nuketown's look moved. Generated colours are chosen here, so they are
+# the ones that can afford to bend.
+for m in sorted(models, key=lambda mm: getattr(mm, 'gen_pal', None) is not None):
+    if getattr(m, 'gen_pal', None) is not None:
+        # ITS OWN SHADES, deduped at 6 like k-means centres -- they were chosen
+        # one by one in the generator, and folding them at MERGE_TOL would bend
+        # its two-tone siding and bark into one flat colour.
+        added = fold_in(reps, m.gen_pal, 6)
+        print('  colour %-10s %d generated shades, %d NEW entries' % (m.name, len(m.gen_pal), added))
+        continue
     if m.textured:
         q = np.round(m.scol).astype(np.int64)
         key = (q[:, 0] * 256 + q[:, 1]) * 256 + q[:, 2]
@@ -1229,6 +1305,25 @@ FOUND_IDX = np.uint8(reps.index(FOUNDATION))
 idxgrid = np.zeros((NX, NY, NZ), dtype=np.uint8)
 idxgrid[solid] = FOUND_IDX + 1                       # 1-based; 0 is empty
 for m, ox, oy, oz in place:
+    if getattr(m, 'gen_idx', None) is not None:
+        lut = np.zeros(256, np.uint8)
+        for k, c in enumerate(m.gen_pal):
+            d2 = ((PAL.astype(np.int64) - np.array(c, np.int64)[None, :]) ** 2).sum(1)
+            lut[k + 1] = np.uint8(int(d2.argmin()) + 1)
+        ys0 = max(0, -oy)                      # rows the trim took off the bottom
+        yd0 = oy + ys0
+        ny = min(m.NY - ys0, NY - yd0)
+        src = m.gen_idx[:, ys0:ys0 + ny, :]
+        dst = idxgrid[ox:ox + m.NX, yd0:yd0 + ny, oz:oz + m.NZ]
+        put = src > 0
+        dst[put] = lut[src[put]]
+        gr = dst[:, max(0, GROUND_ROW - yd0), :]
+        vals = gr[gr > 0]
+        m.groundIdx = int(np.bincount(vals).argmax()) if len(vals) else int(FOUND_IDX) + 1
+        m.bodyIdx = m.groundIdx
+        print('  paint  %-10s %d generated voxels written whole, %d trimmed off the bottom'
+              % (m.name, int(put.sum()), ys0 * m.NX * m.NZ))
+        continue
     sx_, sy_, sz_ = np.unravel_index(m.sflat, (m.NX, m.NY, m.NZ))
     sx_, sy_, sz_ = sx_ + ox, sy_ + oy, sz_ + oz
     dd = ((m.scol[:, None, :] - PAL[None, :, :].astype(np.float64)) ** 2).sum(2)

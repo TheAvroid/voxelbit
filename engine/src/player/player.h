@@ -592,6 +592,7 @@ class Player {
 
             if (jump) pos.y += spd * dt;
             if (down) pos.y -= spd * dt;
+            flyVy_ = (jump ? spd : 0.0f) - (down ? spd : 0.0f);   // what leaveFlight carries on
             // AND THE GROUND IS STILL A FLOOR. Descending is the one direction
             // the axis moves above cannot speak for, so it is clamped here --
             // against the same groundInfo a fall lands on, which is the terrain
@@ -663,9 +664,13 @@ class Player {
             // only a sustained fall commits you. By half a second it is 1.4,
             // by a second 0.6, and it floors at airGripMin so you never lose
             // steering entirely and cannot be stranded mid-air.
+            if (onGround && carryT_ > 0.0f) slideT_ = kLandSlideS;   // a coast lands sliding
+            if (onGround || swimming_) carryT_ = 0.0f;               // ...and a landing ends the coast
+            if (slideT_ > 0.0f) slideT_ = onGround ? slideT_ - dt : 0.0f;
             const float airK =
-                maxf(airGripMin, airGrip * expf(-fallT_ / airGripFallT));
-            const float k = 1.0f - expf(-(onGround ? groundGrip : airK) * dt);
+                maxf(airGripMin, airGrip * expf(-(fallT_ + carryT_) / airGripFallT));
+            const float gGrip = slideT_ > 0.0f ? kLandSlideGrip : groundGrip;
+            const float k = 1.0f - expf(-(onGround ? gGrip : airK) * dt);
             hvx_ += (move.x * spd - hvx_) * k;
             hvz_ += (move.z * spd - hvz_) * k;
 
@@ -818,6 +823,7 @@ class Player {
         }
         for (int i = 0; i < w.solidCount; ++i) {
             const Solid &s = w.solids[i];
+            if (s.toolOnly) continue;   // a bush: hit by tools, never a wall -- see Solid::toolOnly
             // -- A MODEL WITH ROOMS IS ASKED A DIFFERENT QUESTION -----------
             //
             // The floor under the FEET, not the top of the column: see
@@ -962,6 +968,7 @@ class Player {
         const float feet = fly ? pos.y : (w.terrain ? walkGroundM(w, x, z) : pos.y);
         for (int i = 0; i < w.solidCount; ++i) {
             const Solid &s = w.solids[i];
+            if (s.toolOnly) continue;   // a bush: hit by tools, never a wall -- see Solid::toolOnly
             // -- A WALL AND A FLOOR AT ONCE ---------------------------------
             //
             // `standable` solids fall out of this loop below, which is right
@@ -1060,6 +1067,7 @@ class Player {
         }
         for (int i = 0; i < w.solidCount; ++i) {
             const Solid &s = w.solids[i];
+            if (s.toolOnly) continue;   // a bush: hit by tools, never a wall -- see Solid::toolOnly
             if (!s.standable) continue;
             if (s.col ? !overModel(s, x, z, VOXEL_M, hw) : !touches(s, x, z, hw)) continue;
             float y = 0.0f;
@@ -1088,6 +1096,38 @@ class Player {
 
   private:
     float hvx_ = 0.0f, hvz_ = 0.0f;
+    // -- LEAVING FLIGHT KEEPS ITS MOMENTUM (user 2026-09-27: "when flying and
+    //    releasing f to fall down, the momentum stops completely") ------------
+    //
+    // flyVy_ is the climb or dive the flight was making on its last frame (the
+    // flight moves pos.y directly, so vy never held it). carryT_ is how far
+    // into a fall the air grip should believe it already is: leaving flight at
+    // flying speed with the jump's fresh grip (3.2/s toward WALKING speed)
+    // threw away 96% of it inside a second. It is added to fallT_ in the grip
+    // only -- never the gravity ramp -- and cleared on landing or in water.
+    float flyVy_ = 0.0f, carryT_ = 0.0f;
+    // -- ...BUT NOT AT FULL FLYING SPEED, AND A LANDING SLIDES (user 2026-09-27:
+    //    "the user seems to fall forward to fast. slow it down a bit. also the
+    //    player keeps stopping") -------------------------------------------------
+    // Flight is walk x 6 (x sprint): carried whole, the fall shot forward at
+    // 30+ m/s. It is capped at kFlyExitSpeed, a hard run, and the air grip
+    // starts at about 1/s instead of its floor, so the coast slows as it
+    // falls. And the landing from a coast used the ground's 14/s grip -- the
+    // body stopped dead in a fifth of a second, every time. slideT_ gives the
+    // first moments on the ground a sliding grip instead.
+    float slideT_ = 0.0f;
+    static constexpr float kFlyExitSpeedMul = 2.4f;   // x walk: ~12 m/s
+    static constexpr float kLandSlideS = 0.5f, kLandSlideGrip = 3.5f;
+public:
+    void leaveFlight() {
+        fly = false;
+        onGround = false;
+        vy = flyVy_ > 0.0f ? minf(flyVy_, jumpVel) : maxf(flyVy_, -walk * 3.0f);
+        const float hs = sqrtf(hvx_ * hvx_ + hvz_ * hvz_), cap = walk * kFlyExitSpeedMul;
+        if (hs > cap) hvx_ *= cap / hs, hvz_ *= cap / hs;
+        carryT_ = 1.0f;   // the grip starts near 1/s and eases to its floor as the fall goes on
+    }
+private:
     // Whether the body is swimming THIS frame. Resolved at the top of update,
     // before the horizontal moves, because moveAxis reads it for the step-up.
     bool swimming_ = false;

@@ -160,10 +160,11 @@ REM the exe is launched by full path.
 
 REM Run from THIS folder, not the build folder, so screenshots (v2_shot_NNN.png)
 REM and any --out image land next to the launcher where they can be found.
-REM THE WORLD IS A TRUE PINE FOREST: --tahoe, 6 x 6 km of Emerald Bay and the
-REM Desolation Wilderness edge at Lake Tahoe -- lidar ground at 1 m, true
-REM scale, granite cliffs and a dozen lakes -- mapped by the Rocky SDK from
-REM engine\assets\maps\tahoe.map.json (see engine\tools\rockybridge). The
+REM THE WORLD IS TWO REAL FORESTS: --tahoe -- the Sierra pine of Emerald Bay and
+REM the Desolation Wilderness edge (6 x 6 km, granite cliffs, a dozen lakes)
+REM and, joined on its west, the birch lake country of the Boundary Waters,
+REM Minnesota (5 x 6 km, hundreds of ponds). Lidar ground at 1 m, true scale,
+REM mapped by the Rocky SDK (engine\tools\rockybridge, engine\tools\vbjoin.cpp). The
 REM trees, rocks and plants are grown at load, not read from the assets. It
 REM goes BEFORE the passed-through arguments, so anything typed after run.bat
 REM still wins -- "run.bat --rocky" or "--lauterbrunnen" are the Swiss valley,

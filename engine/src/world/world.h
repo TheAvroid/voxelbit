@@ -1,4 +1,4 @@
-﻿// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 // world.h -- the endless wood, as DXR acceleration structures.
 //
 // THE DESIGN QUESTION IS STILL INSTANCING. Nine pine models meshed to their
@@ -67,6 +67,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>   // UploadRing's memcpy
 #include <deque>
 #include <fstream>    // the arcade's .maps sidecar -- see loadLevelMaps
 #include <sstream>
@@ -95,6 +96,9 @@
 #include "world/sky.h"
 // Everything that is not life is grown at load -- see World::generateModels.
 #include "world/pinegen.h"
+#include "world/birchgen.h"
+#include "world/borealgen.h"
+#include "world/shrubgen.h"
 #include "world/plantgen.h"
 #include "world/stonegen.h"
 #include "voxel/vox.h"
@@ -1925,10 +1929,169 @@ static_assert(v2::VoxelTerrain::kWaveVoxMaxDefault == 0,
               "the water lid is back; the tracer assumes there is none");
 static_assert(kMaskHeld == uint8_t(MASK_HELD), "ray masks disagree with the shader");
 
+// ---------------------------------------------------------------------------
+// THE STAGING RING (2026-09-27): chunk vertices and indices go up through one
+// persistently-mapped upload buffer instead of RenderContext::updateBuffer.
+//
+// After the slab heap took the compaction drain out of the worst frames of a
+// flight, what was left was UPLOAD: one frame spent 28 ms in updateBuffer for a
+// single detail chunk (~8 MB of positions and indices). updateBuffer stages
+// through Falcor's upload heap, which makes a fresh buffer for an allocation
+// past its page size -- an allocation on the frame, which is the stall this
+// engine keeps meeting. A ring allocates once, at the first build.
+//
+// A range is live from the epoch it was recorded in until the fence has passed
+// that epoch; retire() drops finished ranges from the front. Anything that does
+// not fit (the load's prime asks for 48 chunks a frame) falls back to
+// updateBuffer, which is correct, merely slower.
+// ---------------------------------------------------------------------------
+struct UploadRing {
+    ref<Buffer> buf;
+    uint8_t *ptr = nullptr;
+    uint64_t cap = 0, head = 0;
+    struct Live { uint64_t off, len, epoch; };
+    std::deque<Live> live;
+
+    bool init(const ref<Device> &device, uint64_t bytes) {
+        buf = device->createBuffer(bytes, ResourceBindFlags::None, Falcor::MemoryType::Upload);
+        if (!buf) return false;
+        buf->setName("v2::stagingRing");
+        ptr = static_cast<uint8_t *>(buf->map());
+        cap = ptr ? bytes : 0;
+        return ptr != nullptr;
+    }
+    void retire(uint64_t deviceDone) {
+        while (!live.empty() && live.front().epoch <= deviceDone) live.pop_front();
+        if (live.empty()) head = 0;
+    }
+    // Space for `n` bytes, or false. Live ranges are [tail, head) around the ring.
+    bool alloc(uint64_t n, uint64_t epoch, uint64_t *off) {
+        if (!ptr) return false;
+        n = (n + 255) & ~uint64_t(255);
+        if (n == 0 || n > cap) return false;
+        uint64_t start = head;
+        if (!live.empty()) {
+            const uint64_t tail = live.front().off;
+            if (head >= tail) {
+                if (start + n > cap) {   // wrap to the front, below the tail
+                    if (n > tail) return false;
+                    start = 0;
+                }
+            } else if (head + n > tail) {
+                return false;
+            }
+        } else if (start + n > cap) {
+            start = 0;
+        }
+        live.push_back({start, n, epoch});
+        head = start + n;
+        *off = start;
+        return true;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// COMPACTED STRUCTURES LIVE IN SLABS, NOT IN A BUFFER EACH (2026-09-27).
+//
+// (user: "there seems to be some hitching ... when flying for example".)
+//
+// Measured on a flight: every one of the ten worst frames was the compaction
+// drain, 25-98 ms, and the known cost inside it is ALLOCATION -- finishCompact
+// made a new committed D3D12 buffer for every chunk it compacted, and with the
+// far ring a flight compacts hundreds a second. (The optimisation pass of
+// 2026-09-23 already named this: "a BLAS result buffer create at 48 ms ... the
+// fix would be sub-allocation from a reserved heap".)
+//
+// So compacted structures are placed in 64 MB slabs, first fit at the 256-byte
+// alignment D3D12 requires of an acceleration structure. A range goes back on
+// the free list only once the device has certainly finished every frame that
+// could have traced it: freed at epoch E, reusable when the fence has passed
+// E + 1 (the frame that freed it rebuilt its TLAS without it; see reclaim).
+// The heap is shared-owned, so a Blas outliving the World's other members
+// still returns its range to something that exists.
+// ---------------------------------------------------------------------------
+struct AsSlabHeap {
+    struct Slab {
+        ref<Buffer> buf;
+        uint64_t size = 0;
+        std::map<uint64_t, uint64_t> free;   // offset -> length
+    };
+    ref<Device> device;
+    const uint64_t *epoch = nullptr;   // World::epoch_, read when a range is freed
+    std::vector<Slab> slabs;
+    struct Pending { int slab; uint64_t off, len, epoch; };
+    std::vector<Pending> pending;
+    static constexpr uint64_t kSlab = 64ull << 20;
+    static constexpr uint64_t kAlign = 256;
+    uint64_t live = 0;
+
+    bool alloc(uint64_t want, int *slabOut, uint64_t *offOut) {
+        const uint64_t len = (want + kAlign - 1) & ~(kAlign - 1);
+        for (size_t si = 0; si < slabs.size(); ++si) {
+            auto &fr = slabs[si].free;
+            for (auto it = fr.begin(); it != fr.end(); ++it) {
+                if (it->second < len) continue;
+                const uint64_t off = it->first, rest = it->second - len;
+                fr.erase(it);
+                if (rest) fr[off + len] = rest;
+                *slabOut = int(si);
+                *offOut = off;
+                live += len;
+                return true;
+            }
+        }
+        Slab s;
+        s.size = std::max(kSlab, len);
+        s.buf = device->createBuffer(s.size, ResourceBindFlags::AccelerationStructure,
+                                     Falcor::MemoryType::DeviceLocal);
+        if (!s.buf) return false;
+        s.buf->setName("v2::blasSlab");
+        if (s.size > len) s.free[len] = s.size - len;
+        slabs.push_back(std::move(s));
+        *slabOut = int(slabs.size() - 1);
+        *offOut = 0;
+        live += len;
+        return true;
+    }
+    void release(int slab, uint64_t off, uint64_t want) {
+        const uint64_t len = (want + kAlign - 1) & ~(kAlign - 1);
+        pending.push_back({slab, off, len, epoch ? *epoch : 0});
+        live -= len;
+    }
+    // Give back every range the device is certainly finished with, merging
+    // neighbours so the slab does not fragment into slivers.
+    void reclaim(uint64_t deviceDone) {
+        size_t w = 0;
+        for (size_t r = 0; r < pending.size(); ++r) {
+            const Pending &p = pending[r];
+            if (p.epoch + 1 > deviceDone) { pending[w++] = p; continue; }
+            auto &fr = slabs[size_t(p.slab)].free;
+            uint64_t off = p.off, len = p.len;
+            auto nx = fr.lower_bound(off);
+            if (nx != fr.end() && off + len == nx->first) { len += nx->second; nx = fr.erase(nx); }
+            if (nx != fr.begin()) {
+                auto pv = std::prev(nx);
+                if (pv->first + pv->second == off) { off = pv->first; len += pv->second; fr.erase(pv); }
+            }
+            fr[off] = len;
+        }
+        pending.resize(w);
+    }
+};
+
+// The range a compacted structure occupies; handing it back is its destructor.
+struct AsRange {
+    std::shared_ptr<AsSlabHeap> heap;
+    int slab = -1;
+    uint64_t off = 0, len = 0;
+    ~AsRange() { if (heap && slab >= 0) heap->release(slab, off, len); }
+};
+
 // A bottom-level structure and the buffer under it.
 struct Blas {
     ref<Buffer> buffer;
     ref<RtAccelerationStructure> as;
+    std::shared_ptr<AsRange> range;   // set when `buffer` is a shared slab -- see AsSlabHeap
     bool valid() const { return as != nullptr; }
 };
 
@@ -2247,6 +2410,25 @@ struct Chunk {
     bool hasWater = false;
 };
 
+// ---------------------------------------------------------------------------
+// A CHUNK OF THE FAR RING -- see world/lodmesh.h.
+//
+// Kept apart from Chunk on purpose. Forty-odd places ask chunks_ "is this
+// loaded" and mean "can I walk on it, fell it, dig it, spawn on it" -- a far
+// chunk is none of those. It is geometry and the tall decor on it, drawn only
+// while the full-detail chunk with the same key is NOT resident.
+// ---------------------------------------------------------------------------
+struct FarChunk {
+    int cx = 0, cz = 0;
+    int step = 0;  // the cell it was meshed at, in voxels
+    Blas blas;
+    uint32_t triOffset = TriPool::kInvalid;
+    size_t tris = 0;
+    std::vector<RtInstanceDesc> decorDesc;
+    std::vector<V6Instance> decorInfo;
+    int decorKind[10] = {};  // placements by kind, for the load report
+};
+
 inline long long chunkKey(int cx, int cz) {
     // Packed so a std::map can order them; 21 bits each side is +/- a million
     // chunks, which at 25.6 m is a world about 50 000 km across.
@@ -2279,6 +2461,28 @@ class World {
     std::string palProbe;
     std::string shrubDir = asset("game/assets/foilage/desert_shrub");
     int viewChunks = 12;  // ring radius, in chunks -- app_load.inl sets it
+    // THE FAR RING (2026-09-27): chunks from viewChunks out to farChunks are
+    // drawn at farStep voxels a cell -- see world/lodmesh.h. farChunks <=
+    // viewChunks turns it off. app_load.inl sets both.
+    int farChunks = 30;
+    int farStep = 4;
+    // The far ring starts this many chunks INSIDE the near disc's edge, so a
+    // chunk leaving the near disc already has its far form resident and never
+    // shows a hole. Drawn only where the near chunk is not -- see rebuildTlas.
+    static constexpr int kFarMargin = 2;
+    // Far chunks adopted per frame. One is ~4k triangles against a near
+    // chunk's ~216k (tests/lod_mesh_test.cpp, Tahoe spawn, 0.4 m cells), so
+    // eight of them cost a sixth of one near adopt.
+    //
+    // THREE, NOT EIGHT (measured): each far BLAS still costs ~0.5 ms of main
+    // thread to record -- acquire, upload, prebuild -- whatever its size, so
+    // eight a frame put 3-4 ms on every streaming frame of a walk. A chunk
+    // crossing asks for ~60 far chunks; three a frame lands them in a third of
+    // a second, long before the next crossing.
+    static constexpr int kFarBudget = 3;
+    // What one far chunk is budgeted in the tri pool, in uint16 units -- the
+    // pool grows if the ground is rougher, so this sizes for "rare".
+    static constexpr size_t kFarUnits = 12000;
 
     // HOW MANY CHUNKS A RADIUS ACTUALLY HOLDS, counted rather than approximated.
     //
@@ -4790,7 +4994,7 @@ class World {
         };
         for (const std::vector<ModelTemplate> *v : {&pines_, &rocks_, &flowers_, &mushrooms_,
                                                     &pinecones_, &cacti_, &shrubs_, &hives_,
-                                                    &fruit_})
+                                                    &fruit_, &chaparral_})
             for (const ModelTemplate &t : *v) layPrivate(t.matBase, t.priv);
         for (const HeldModel &h : held_) layPrivate(h.matBase, h.priv);
         for (const HeldModel &h : flyers_) layPrivate(h.matBase, h.priv);
@@ -5447,6 +5651,7 @@ class World {
             const bool felled = d.felled;
             const bool scenery = d.scenery;
             const uint8_t takesAs = d.takesAs;
+            const uint32_t matBaseP = d.matBase;
             const float3 tint = d.tint;
             const double born = d.bornMs;
             const Vec3 pos = d.pos, oOff = d.originOff;
@@ -5516,8 +5721,10 @@ class World {
                 }
                 if (makeLooseBody(ph, use, std::move(cuts[k].vox), cuts[k].sx, cuts[k].sy,
                                   cuts[k].sz, cuts[k].off, pos, quat, lin, ang, felled, scenery,
-                                  takesAs, tint, born, nowMs))
+                                  takesAs, tint, born, nowMs)) {
+                    debris_[use].matBase = matBaseP;
                     ++made;
+                }
             }
             rebuildTlas();
             return made > 0;
@@ -5981,6 +6188,7 @@ class World {
         float3 tint{1.0f, 1.0f, 1.0f};
         float quat[4] = {0, 0, 0, 1};
         uint8_t takesAs = 0;
+        uint32_t matBase = 0;   // the parent's colour table -- see spawnDebris
         double bornMs = 0.0;
         bool absorbNow = false;   // see Debris::absorbNow
         // -- WHAT THE PARENT WAS, WHICH THE PIECES INHERIT -------------
@@ -6065,6 +6273,7 @@ class World {
         Vec3 pos{0, 0, 0}, oOff{0, 0, 0}, lin{0, 0, 0}, ang{0, 0, 0};
         float3 tint{1.0f, 1.0f, 1.0f};
         float quat[4] = {0, 0, 0, 1};
+        uint32_t matBase = 0;   // the parent's colour table -- see spawnDebris
         uint8_t takesAs = 0;
         bool absorbNow = false;
     };
@@ -6084,6 +6293,7 @@ class World {
         Vec3 pos{0, 0, 0}, lin{0, 0, 0}, ang{0, 0, 0};
         float3 tint{1.0f, 1.0f, 1.0f};
         float quat[4] = {0, 0, 0, 1};
+        uint32_t matBase = 0;   // the parent's colour table -- see spawnDebris
         uint8_t takesAs = 0;
         bool absorbNow = false;
     };
@@ -6752,6 +6962,7 @@ class World {
                               cl, ca, /*felled=*/false, /*scenery=*/false, c.takesAs,
                               c.tint, c.bornMs, nowMs, /*withWindow=*/false)) {
                 Debris &nb = debris_[use];
+                nb.matBase = c.matBase;   // the parent's colours -- see spawnDebris
                 // EVERY PIECE IS LOOT, a mushroom cap's as much as a tree's --
                 // see the end of the note on PendingChunk. It used to take its
                 // parent's `scenery`, and the only parent left that had one was
@@ -7476,6 +7687,7 @@ class World {
         j.pos = d.pos;
         j.oOff = d.originOff;
         j.takesAs = d.takesAs;
+        j.matBase = d.matBase;
         j.absorbNow = d.absorbNow;
         j.tint = d.tint;
         for (int k = 0; k < 4; ++k) j.quat[k] = d.quat[k];
@@ -7670,6 +7882,7 @@ class World {
             q.tint = done.tint;
             for (int t = 0; t < 4; ++t) q.quat[t] = done.quat[t];
             q.takesAs = done.takesAs;
+            q.matBase = done.matBase;
             q.bornMs = nowMs;
             q.absorbNow = done.absorbNow;
             shatterQueue_.push_back(std::move(q));
@@ -7716,6 +7929,7 @@ class World {
         out->tint = j.tint;
         for (int k = 0; k < 4; ++k) out->quat[k] = j.quat[k];
         out->takesAs = j.takesAs;
+        out->matBase = j.matBase;
         out->absorbNow = j.absorbNow;
         const int nx = j.nx, ny = j.ny, nz = j.nz;
         const size_t plane = size_t(nx) * size_t(nz);
@@ -8434,6 +8648,16 @@ class World {
                     // this door is for; the callers that build a body out of
                     // something already broken say so.
                     bool severed = true) {
+        // -- A PIECE OF A MODEL WEARS THE MODEL'S COLOURS (user 2026-09-27:
+        //    "when hitting bushes in the birch forest, the wood turns to birch
+        //    color") -------------------------------------------------------
+        // A model loaded with its OWN table (privateOnly_: the chaparral, the
+        // boreal understory, the lily pads) stores ids that mean its colours
+        // only through V6Instance::matBase. A chip or a cut piece built from
+        // those voxels with matBase 0 reads them in the WOOD's table -- where
+        // the same ids are the birch's bark and leaves. So a body cut from a
+        // model inherits that model's table unless the caller says otherwise.
+        if (matBase == 0u && src && src->modelKind >= 0) matBase = matBaseOf(*src);
         // `src` is no longer read. buildWindow asks the world for everything
         // solid near the bite, which of course includes the rock it came out
         // of -- and also the one beside it, which naming a single source could
@@ -8659,7 +8883,7 @@ class World {
     // not become a body is a cut that vanished.
     // -----------------------------------------------------------------------
     int spawnCutPlant(Physics &ph, const std::vector<uint8_t> &vol, int n, const Vec3 &centre,
-                      float yawRad, uint8_t takesAs, double nowMs) {
+                      float yawRad, uint8_t takesAs, double nowMs, uint32_t matBase = 0) {
         if (n < 1 || vol.size() != size_t(n) * size_t(n) * size_t(n)) return -1;
         int slot = -1;
         for (int i = 0; i < kDebrisInstances; ++i)
@@ -8699,6 +8923,7 @@ class World {
                            nowMs, nowMs, /*withWindow=*/false, /*cell0=*/VOXEL_M))
             return -1;
         Debris &d = debris_[size_t(slot)];
+        d.matBase = matBase;   // the plant's own colours -- see spawnDebris
         // spawnDebris' two stamps: it came off the static world, this big.
         d.severed = true;
         d.voxSolid = count;
@@ -8722,9 +8947,9 @@ class World {
     // spawnCutPlant's; anything else, or a plant it refused, is a chip, and a
     // plant that became a chip is still scenery.
     int spawnHangerBody(Physics &ph, const std::vector<uint8_t> &vol, int n, const Vec3 &centre,
-                        float yawRad, uint8_t takesAs, bool plant, double nowMs) {
+                        float yawRad, uint8_t takesAs, bool plant, double nowMs, uint32_t matBase = 0) {
         looseFail_ = "no free slot";
-        int slot = plant ? spawnCutPlant(ph, vol, n, centre, yawRad, takesAs, nowMs) : -1;
+        int slot = plant ? spawnCutPlant(ph, vol, n, centre, yawRad, takesAs, nowMs, matBase) : -1;
         if (plant) {
             // WHICH BODY IT BECAME, because the fallback is silent on screen:
             // a chip looks exactly like the bug this replaced.
@@ -8738,7 +8963,8 @@ class World {
         }
         if (slot >= 0) return slot;
         const Vec3 still{0.0f, 0.0f, 0.0f};
-        slot = spawnDebris(ph, vol, n, centre, still, still, nowMs, yawRad, nullptr, takesAs);
+        slot = spawnDebris(ph, vol, n, centre, still, still, nowMs, yawRad, nullptr, takesAs, kAbsorbAnywhere,
+                           matBase);
         if (slot >= 0 && plant) markScenery(slot);
         return slot;
     }
@@ -11848,7 +12074,7 @@ class World {
         if (!blas.valid()) return false;
         // WHAT IT IS MADE OF decides which TOOL cuts it -- see fellTree. It no
         // longer decides anything about how it comes down.
-        const bool fleshy = so.modelKind == 3 || so.modelKind == 7 || so.modelKind == 8;
+        const bool fleshy = so.modelKind == 3 || so.modelKind == 7 || so.modelKind == 8 || so.modelKind == 9;
         const uint8_t takes = so.modelKind == 0 ? uint8_t(kDebrisWood)
                               : fleshy          ? uint8_t(kDebrisSoft)
                                                 : uint8_t(kDebrisStone);
@@ -11930,6 +12156,7 @@ class World {
         d.vsy = cy;
         d.vsz = cz;
         d.takesAs = takes;
+        d.matBase = t.matBase;   // its own colours -- see spawnDebris
         // THE SAME SHAPE RULE AS A CUT -- see Debris::topples. No swing, so no
         // hinge and the default lean axis, exactly as before; what changed is
         // that a squat body is no longer pushed (and lifted) at all.
@@ -12142,6 +12369,7 @@ class World {
         fallVol_.assign(vol.size(), mat::AIR);
         stumpVol_.assign(vol.size(), mat::AIR);
         int woodLo = INT_MAX, woodHi = INT_MIN;
+        long fallN = 0, stayN = 0;   // how big each half is -- see the stump gate
         for (int y = 0; y < t.sy; ++y)
             for (int z = 0; z < t.sz; ++z)
                 for (int x = 0; x < t.sx; ++x) {
@@ -12154,8 +12382,10 @@ class World {
                                                         : (sevSeen_[cellIx(x, y, z)] != 0);
                     if (stays) {
                         stumpVol_[i] = vol[i];   // still connected to the ground
+                        ++stayN;
                     } else {
                         fallVol_[i] = vol[i];    // no longer standing on anything
+                        ++fallN;
                         if (!palette.isFoliage(vol[i])) {   // see boleTop below
                             woodLo = mini(woodLo, y);
                             woodHi = maxi(woodHi, y);
@@ -12196,7 +12426,7 @@ class World {
         //
         // What is left keyed on the kind is WHICH TOOL CUTS IT (takesAs), which
         // is a fact about the material and not a mechanic.
-        const bool fleshy = so.modelKind == 3 || so.modelKind == 7 || so.modelKind == 8;
+        const bool fleshy = so.modelKind == 3 || so.modelKind == 7 || so.modelKind == 8 || so.modelKind == 9;
         const uint8_t takes = so.modelKind == 0 ? uint8_t(kDebrisWood)
                               : fleshy          ? uint8_t(kDebrisSoft)
                                                 : uint8_t(kDebrisStone);
@@ -12456,6 +12686,7 @@ class World {
         // and the desert shrub -- see makeInstance, where the same two numbers
         // decide standable.
         d.takesAs = takes;
+        d.matBase = t.matBase;   // its own colours -- see spawnDebris
         // ...AND THE REST OF THE ONE RULE SET -- see Debris::topples.
         d.topples = topples;
         d.srcChunk = so.ownerChunk;
@@ -12590,7 +12821,24 @@ class World {
             // stalk too thin to come apart no longer lingers as a fat collider:
             // a body the partition cannot split leaves as ONE piece (see
             // pumpShatter), which is what the gate above was protecting.
-            if (topples)
+            // -- ...BUT ONLY WHEN WHAT FELL WAS THE TREE, NOT A LIMB ----------
+            //
+            // (user 2026-09-27: "I chopped down a birch tree and it broke into
+            //  chunks as usual, however there was another copy that never broke
+            //  at all".)
+            //
+            // "What is left" is only a STUMP when most of the tree went over.
+            // A blow that shears a low limb off -- easy on the measured birches,
+            // whose trunks are true to size (a 16 m birch is 26 cm through) and
+            // whose crowns start low -- severs a few hundred voxels, and the
+            // limb topples; queueing "the stump" then felled everything that
+            // was still standing, the whole tree, crown and all, as a second
+            // body. Measured with --fell-live in the birch wood: a 452-voxel
+            // limb, then the 25,413-voxel remainder felled `whole`. So the
+            // stump follows only when the falling half is at least as big as
+            // the standing one; a limb falls, and the tree keeps standing
+            // without it, as the stump volume already leaves it.
+            if (topples && fallN >= stayN)
                 stumpQueue_.push_back(PendingStump{so.ownerChunk, int(so.decorSlot),
                                                    Vec3{so.tx, so.baseY, so.tz}, wholeCap,
                                                    slot, nowMs});
@@ -14743,6 +14991,41 @@ class World {
         return n;
     }
     size_t residentTris() const { return residentTris_; }
+    size_t farChunkCount() const { return far_.size(); }
+    // How many of the pine models, from index 0, are YOUNG trees -- pinegen
+    // grows kPgYoungCount of them first, and they load as pines_ 0.. in that
+    // order (loadPines). Zero when the pine set is not pinegen's.
+    // Every model index that is a YOUNG tree -- the pines' first kPgYoungCount
+    // and birchgen's young slots -- for the perched birds.
+    std::vector<uint8_t> youngTreeMask() const {
+        std::vector<uint8_t> m(pines_.size(), 0);
+        const int yp = youngPineModels();
+        for (int i = 0; i < yp && i < int(m.size()); ++i) m[size_t(i)] = 1;
+        // ...and their snow-dressed copies
+        for (int i = 0; i < yp && mesher_.snowCount_ > 0 && mesher_.snowBase_ + i < int(m.size()); ++i)
+            m[size_t(mesher_.snowBase_ + i)] = 1;
+        for (int i : mesher_.birchClasses.young) if (i >= 0 && i < int(m.size())) m[size_t(i)] = 1;
+        return m;
+    }
+    // Snow-dressed trees are worth growing only where the peaks carry snow.
+    bool treeSnowWanted() const { return terrain.peakSnow && terrain.usingDem(); }
+    int youngPineModels() const {
+        return (mesher_.birchBase == pinegen::kPgPineCount + mesher_.snowCount_ &&
+                int(pines_.size()) >= pinegen::kPgPineCount)
+                   ? pinegen::kPgYoungCount
+                   : 0;
+    }
+    size_t farTris() const { return farTris_; }
+    size_t farDecorCount() const {
+        size_t n = 0;
+        for (const auto &kv : far_) n += kv.second.decorDesc.size();
+        return n;
+    }
+    size_t farDecorOfKind(int k) const {
+        size_t n = 0;
+        for (const auto &kv : far_) n += size_t(kv.second.decorKind[k]);
+        return n;
+    }
     size_t pendingChunks() { return mesher_.inFlight(); }
 
     // -----------------------------------------------------------------------
@@ -15732,7 +16015,8 @@ class World {
             ++slot;
         };
         for (std::vector<ModelTemplate> *v : {&pines_, &rocks_, &flowers_, &mushrooms_,
-                                              &pinecones_, &cacti_, &shrubs_, &hives_, &fruit_})
+                                              &pinecones_, &cacti_, &shrubs_, &hives_, &fruit_,
+                                              &chaparral_})
             for (ModelTemplate &t : *v) take(t.matBase);
         for (HeldModel &h : held_) take(h.matBase);
         for (HeldModel &h : flyers_) take(h.matBase);
@@ -16177,7 +16461,11 @@ class World {
         // the pool grows by copying itself device-side, so the size is chosen
         // to make that rare, not impossible.
         const size_t chunks = discChunks(viewChunks);
-        pool_.init(device_, size_t(double(chunks * kChunkUnits) * kPoolSlack) + (8u << 20));
+        // ...and the far ring's annulus, at its own much smaller budget.
+        const int farInner = maxi(1, viewChunks - kFarMargin);
+        const size_t farN = farChunks > viewChunks ? discChunks(farChunks) - discChunks(farInner) : 0;
+        pool_.init(device_,
+                   size_t(double(chunks * kChunkUnits + farN * kFarUnits) * kPoolSlack) + (8u << 20));
         // The worker that re-meshes broken models -- see Remesher.
         remesh_.start();
         // ...and the one that partitions a felled tree -- see shatterFelled.
@@ -16206,6 +16494,7 @@ class World {
         // starts at zero and is the whole array, which the scatter's
         // `shrubCherry0 > 0` guard reads correctly.
         loadCherryBush();
+        loadChaparral();
         loadPinecones();
         loadHives();
         loadFruit();
@@ -16244,6 +16533,8 @@ class World {
             mesher_.cactusFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
         for (const ModelTemplate &t : shrubs_)
             mesher_.shrubFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+        for (const ModelTemplate &t : chaparral_)
+            mesher_.chaparralFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
         for (const ModelTemplate &t : hives_)
             mesher_.hiveFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
         for (const ModelTemplate &t : fruit_)
@@ -16299,7 +16590,8 @@ class World {
     // frame. Returns true if the set changed and the launch needs a new
     // top-level handle.
     // -----------------------------------------------------------------------
-    bool update(Vec3 camPos, int buildBudget = 2, bool rebuildTop = true) {
+    bool update(Vec3 camPos, int buildBudget = 2, bool rebuildTop = true,
+                int farBudget = kFarBudget) {
         const int cx = floorDiv(int(floorf(camPos.x / VOXEL_M)), CHUNK_VOX);
         const int cz = floorDiv(int(floorf(camPos.z / VOXEL_M)), CHUNK_VOX);
 
@@ -16310,12 +16602,18 @@ class World {
             const uint64_t v = fence_->getCurrentValue();
             if (v > deviceDone_) deviceDone_ = v;
         }
+        if (asHeap_) asHeap_->reclaim(deviceDone_);
+        upRing_.retire(deviceDone_);
 
         // IDLE MEANS: nothing arrived last frame and nothing is being meshed.
         // Measured before the drain, because the drain is what it gates -- and
         // taken from LAST frame's delivery rather than this one's, since this
         // frame's has not happened yet.
-        streamIdle_ = (lastAdopted_ == 0 && mesher_.inFlight() == 0);
+        // NEAR work only (2026-09-27): with the far ring streaming, the whole
+        // queue was never empty, the budgeted per-frame drain never ran, and
+        // compactions piled up until the valve paid for them in one 20-30 ms
+        // stall -- every one of the worst frames on a flight.
+        streamIdle_ = (lastAdopted_ == 0 && mesher_.inFlightNear() == 0);
 
         bool changed = false;
         // Compacting a structure REPLACES it, so the top level has to be told:
@@ -16374,18 +16672,85 @@ class World {
         // The queue jump in remesh() is the half that was worth keeping: it
         // costs nothing and puts an edit in front of STREAMING, which is a real
         // queue with real depth. `urgent_` is still tracked for that.
-        while (int(batch.size()) < buildBudget && mesher_.take(&b)) {
+        // THE DETAIL, TOO, TAKES MORE WHILE A BACKLOG LASTS: two a frame is the
+        // walking rate (and the note above is why it is not raised in general),
+        // but after a hop the whole disc is waiting and two a frame is six
+        // seconds. Four while TWENTY-FOUR or more are ready -- a hop's backlog,
+        // not a flight's trickle: at eight it fired all through a fast flight,
+        // and every extra detail chunk is ~20 MB of uncompacted structure
+        // pushing the valve toward a forced drain.
+        const int nearTake = (buildBudget == 2 && mesher_.doneCount(false) >= 24) ? 4 : buildBudget;
+        while (int(batch.size()) < nearTake && mesher_.take(&b, /*far=*/false)) {
             requested_.erase(chunkKey(b.cx, b.cz));
             urgent_.erase(chunkKey(b.cx, b.cz));
             if (wanted_.count(chunkKey(b.cx, b.cz)) == 0) continue;  // evicted while queued
             batch.push_back(std::move(b));
         }
+        // THE FAR RING, on its own budget -- see kFarBudget.
+        //
+        // -- AND IT RIDES ON A REBUILD THAT IS ALREADY HAPPENING -------------
+        //
+        // (user 2026-09-27: "the performance dropped".) Every adopt means a
+        // whole-TLAS rebuild -- 2.5 ms of main thread at ~78k instances -- and
+        // on a real flight (545 chunks crossed) the far ring's three-a-frame
+        // turned rebuilds from one frame in three (308 of 900, far off) into
+        // EVERY frame (879): streaming 1.8 -> 5.1 ms a frame, p99 27 -> 38 ms.
+        // So a far batch is taken on a frame that is rebuilding anyway -- a
+        // near adopt, a compaction handed back, a chunk crossing -- or on every
+        // fourth frame so a still camera keeps filling, twice the size so the
+        // throughput holds. The prime passes its own budget and is never held.
+        const bool farDue = farBudget > kFarBudget || changed || !batch.empty() ||
+                            (frameNo_ & 3u) == 0u;
+        // ...AND MORE OF THEM WHEN THEY ARE PILED UP -- after a hop, a load or
+        // a respawn there are hundreds waiting, and six a frame is eight
+        // seconds of a half-built horizon. Up to 24 while the backlog lasts.
+        const size_t farBacklog = mesher_.doneCount(true);
+        const int farTake = farBudget > kFarBudget
+                                ? farBudget
+                                : maxi(2 * kFarBudget, mini(24, int(farBacklog / 8)));
+        std::vector<ChunkBuild> farBatch;
+        while (farDue && int(farBatch.size()) < farTake && mesher_.takeFarNearest(&b, cx, cz)) {
+            const long long k = chunkKey(b.cx, b.cz);
+            const auto rq = farRequested_.find(k);
+            if (rq != farRequested_.end() && rq->second == b.lodStep) farRequested_.erase(rq);
+            const auto w = farWanted_.find(k);
+            if (w == farWanted_.end() || w->second != b.lodStep) continue;  // moved on
+            if (farInner_.count(k) && chunks_.count(k)) {   // the detail beat it
+                farInner_.erase(k);
+                farWanted_.erase(w);
+                continue;
+            }
+            farBatch.push_back(std::move(b));
+        }
+        // (adopted below, after the take timer -- see there)
         prof_.takeMs +=
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tk).count();
         lastAdopted_ = batch.size();
         if (!batch.empty()) {
             adoptMany(std::move(batch));
             changed = true;
+        }
+        // The far ring's adopt, OUTSIDE the take timer so `take` in the profile
+        // stays the queue and nothing else. Its BLAS time lands in `blas`.
+        // V2_FILL_LOG=1: one line per frame that adopts, with the distances in
+        // chunks -- the only way to SEE the order the world fills in, headless.
+        static const bool kFillLog = std::getenv("V2_FILL_LOG") != nullptr;
+        if (kFillLog && (lastAdopted_ > 0 || !farBatch.empty())) {
+            std::printf("FILL %llu near %zu far", (unsigned long long)frameNo_, size_t(lastAdopted_));
+            for (const ChunkBuild &fb : farBatch) {
+                const int dx = fb.cx - cx, dz = fb.cz - cz;
+                std::printf(" %.1f", std::sqrt(float(dx * dx + dz * dz)));
+            }
+            std::printf("\n");
+        }
+        if (!farBatch.empty()) {
+            adoptFar(std::move(farBatch));
+            changed = true;
+        }
+        // Only worth a pass when something could have changed what lingers.
+        if (lastAdopted_ > 0 || !farBatch.empty() || lingerCheck_) {
+            lingerCheck_ = false;
+            changed |= settleLingering();
         }
 
         // Deferred while priming: the top-level structure is rebuilt WHOLE
@@ -17000,7 +17365,9 @@ class World {
         return dropped;
     }
 
-    void collidersNear(Vec3 p, float reach, std::vector<Solid> *out) const {
+    // withToolOnly: include the bushes (Solid::toolOnly) -- only the player's
+    // own WalkWorld asks, so its swing can hit them; its movement skips them.
+    void collidersNear(Vec3 p, float reach, std::vector<Solid> *out, bool withToolOnly = false) const {
         out->clear();
         const float span = reach + 8.0f;
         const int x0 = floorDiv(int(floorf((p.x - span) / VOXEL_M)), CHUNK_VOX);
@@ -17012,6 +17379,7 @@ class World {
                 auto it = chunks_.find(chunkKey(cx, cz));
                 if (it == chunks_.end()) continue;
                 for (const Solid &s : it->second.solids) {
+                    if (s.toolOnly && !withToolOnly) continue;
                     // -- ON THE MODEL, NOT ON THE TRUNK ---------------------
                     //
                     // This tested s.cx/s.hx, which for a pine is a 60 cm trunk
@@ -17259,14 +17627,28 @@ class World {
             requested_.insert(kv.first);
             mesher_.request(kv.second.cx, kv.second.cz, /*urgent=*/false);
         }
+        // The far ring re-meshes the same way, behind the near one.
+        farRequested_.clear();
+        for (const auto &kv : far_) {
+            farRequested_[kv.first] = kv.second.step;
+            mesher_.requestMany({{kv.second.cx, kv.second.cz}}, kv.second.step);
+        }
     }
 
     void reloadWorld() {
         mesher_.edits.clear();
+        farInner_.clear();
         for (auto it = chunks_.begin(); it != chunks_.end();) {
             pool_.release(it->second.triOffset, it->second.tris);
             it = chunks_.erase(it);
         }
+        for (auto it = far_.begin(); it != far_.end();) {
+            pool_.release(it->second.triOffset, it->second.tris);
+            it = far_.erase(it);
+        }
+        farTris_ = 0;
+        farWanted_.clear();
+        farRequested_.clear();
         wanted_.clear();
         requested_.clear();
         urgent_.clear();
@@ -17298,11 +17680,13 @@ class World {
     bool primeBudgeted(Vec3 camPos, double maxMs) {
         const auto t0 = std::chrono::steady_clock::now();
         update(camPos, 0, false);
-        while (mesher_.inFlight() > 0 || !requested_.empty()) {
+        // THE DETAIL ONLY -- the far ring streams in behind the first frame,
+        // outward from the player. See primeBlocking.
+        while (mesher_.inFlightNear() > 0 || !requested_.empty()) {
             if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
                     .count() > maxMs)
                 return false;
-            if (!update(camPos, 48, false))
+            if (!update(camPos, 48, false, 256))
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         drainCompactions(true);
@@ -17311,8 +17695,17 @@ class World {
     }
 
     void primeBlocking(Vec3 camPos) {
+        mesher_.setNearFirst(true);
+        primingBlocking_ = true;
         update(camPos, 0, false);
-        while (mesher_.inFlight() > 0 || !requested_.empty()) {
+        primingBlocking_ = false;
+        // -- THE DETAIL ONLY (2026-09-27, "can you speed up the loading") ----
+        // The far ring used to be primed too: 2,292 more chunks, every one a
+        // main-thread BLAS, before the first frame. It is scenery behind haze,
+        // so it now streams in over the first second or two at the backlog
+        // rate (up to 24 a frame), nearest first -- the world visibly grows
+        // outward from the player rather than making them wait for it.
+        while (mesher_.inFlightNear() > 0 || !requested_.empty()) {
             // No cap worth the name here and no top-level rebuild: nothing is
             // being displayed yet, so the only thing that matters is draining
             // the queue as fast as the workers can fill it. 48 at a time keeps
@@ -17326,6 +17719,7 @@ class World {
         // the whole ring's worth would not fit.
         drainCompactions(true);
         rebuildTlas();
+        mesher_.setNearFirst(false);
     }
 
   private:
@@ -17350,6 +17744,7 @@ class World {
     struct PendingCompact {
         Staged staged;
         long long key = 0;       // the chunk to hand the compacted structure to
+        bool farRing = false;    // ...in far_ rather than chunks_
         Blas *direct = nullptr;  // ...or, at load time, this Blas
         // ...or a held model, by index, REBUILT WHILE THE GAME RAN. See
         // recordHeldBuild. The generation is what makes that safe: the same
@@ -17440,6 +17835,14 @@ class World {
     std::unordered_map<std::string, std::vector<VoxModel>> genModels_;
     // v1's desert, imported 2026-09-19 -- see ChunkMesher::cactusFoot.
     std::vector<ModelTemplate> cacti_, shrubs_;
+    // The Sierra's montane chaparral, decor kind 9 (shrubgen.h) -- then the
+    // Boundary Waters' understory (borealgen.h) and the lily pads, whose
+    // counts generateModels records so loadChaparral can lay out the ranges.
+    std::vector<ModelTemplate> chaparral_;
+    int chapBoreal_ = 0, chapLily_ = 0;
+    // While true, loadModelSet mints nothing in the wood's shared table -- see
+    // loadChaparral.
+    bool privateOnly_ = false;
     // The beehives. One model, and only the birch wood plants it -- see
     // loadHives and the hive pass in scene/chunks.h.
     std::vector<ModelTemplate> hives_;
@@ -18236,6 +18639,19 @@ class World {
     // count() tests and one iteration that does not care what order it gets.
     std::unordered_set<long long> wanted_;
     std::set<long long> requested_;
+    // THE FAR RING'S THREE: what is resident, what is wanted (and at which
+    // cell), and what has been asked for (and at which cell). Keyed by the
+    // same chunkKey as the near ring -- a key can be in both at once, which is
+    // what lets the far form stay until the near one arrives.
+    std::map<long long, FarChunk> far_;
+    std::unordered_map<long long, int> farWanted_;
+    std::unordered_map<long long, int> farRequested_;
+    // The subset of farWanted_ that is a placeholder inside the detail disc --
+    // dropped (and no longer wanted) the moment its detail chunk is resident.
+    std::unordered_set<long long> farInner_;
+    bool primingBlocking_ = false;   // see primeBlocking
+    size_t farTris_ = 0;
+    bool lingerCheck_ = false;   // a rering happened: re-ask the lingerers
     // The subset of `requested_` that an EDIT asked for, which update() adopts
     // without waiting for the streaming budget. See remesh().
     std::set<long long> urgent_;
@@ -18399,6 +18815,9 @@ class World {
     ref<Fence> fence_;
     uint64_t epoch_ = 1;
     uint64_t deviceDone_ = 0;
+    std::shared_ptr<AsSlabHeap> asHeap_;   // the compacted structures' slabs -- see AsSlabHeap
+    UploadRing upRing_;                    // chunk geometry's staging -- see UploadRing
+    bool upRingTried_ = false;
     uint64_t frameNo_ = 0;
     size_t lastAdopted_ = 0;
     bool streamIdle_ = false;
@@ -18596,8 +19015,21 @@ class World {
             g.idx = idxPool_.acquire(ibytes, deviceDone_);
         }
         const auto rb1 = std::chrono::steady_clock::now();
-        ctx_->updateBuffer(g.verts.get(), m.position.data(), 0, vbytes);
-        ctx_->updateBuffer(g.idx.get(), m.index.data(), 0, ibytes);
+        // THROUGH THE RING when it has room -- see UploadRing.
+        if (!upRing_.buf && !upRingTried_) {
+            upRingTried_ = true;
+            upRing_.init(device_, 128ull << 20);
+        }
+        uint64_t vo = 0, io = 0;
+        if (vbytes && ibytes && upRing_.alloc(vbytes, epoch_, &vo) && upRing_.alloc(ibytes, epoch_, &io)) {
+            std::memcpy(upRing_.ptr + vo, m.position.data(), vbytes);
+            std::memcpy(upRing_.ptr + io, m.index.data(), ibytes);
+            ctx_->copyBufferRegion(g.verts.get(), 0, upRing_.buf.get(), vo, vbytes);
+            ctx_->copyBufferRegion(g.idx.get(), 0, upRing_.buf.get(), io, ibytes);
+        } else {
+            ctx_->updateBuffer(g.verts.get(), m.position.data(), 0, vbytes);
+            ctx_->updateBuffer(g.idx.get(), m.index.data(), 0, ibytes);
+        }
         stagedSinceFrame_ += vbytes + ibytes;   // see endDeviceFrameIfDue
         const auto rb2 = std::chrono::steady_clock::now();
         blasAcquireMs_ += std::chrono::duration<double, std::milli>(rb1 - rb0).count();
@@ -18769,12 +19201,30 @@ class World {
             (compacted > 0 && compacted < g.uncompactedSize) ? compacted : g.uncompactedSize;
 
         Blas b;
-        b.buffer = device_->createBuffer(finalSize, ResourceBindFlags::AccelerationStructure,
-                                         Falcor::MemoryType::DeviceLocal);
-        b.buffer->setName("v2::blas");
+        // IN A SLAB, NOT A BUFFER OF ITS OWN -- see AsSlabHeap.
+        if (!asHeap_) {
+            asHeap_ = std::make_shared<AsSlabHeap>();
+            asHeap_->device = device_;
+            asHeap_->epoch = &epoch_;
+        }
+        uint64_t slabOff = 0;
+        int slab = -1;
         RtAccelerationStructure::Desc bdc;
         bdc.setKind(RtAccelerationStructureKind::BottomLevel);
-        bdc.setBuffer(b.buffer, 0, finalSize);
+        if (asHeap_->alloc(finalSize, &slab, &slabOff)) {
+            b.buffer = asHeap_->slabs[size_t(slab)].buf;
+            b.range = std::make_shared<AsRange>();
+            b.range->heap = asHeap_;
+            b.range->slab = slab;
+            b.range->off = slabOff;
+            b.range->len = finalSize;
+            bdc.setBuffer(b.buffer, slabOff, finalSize);
+        } else {
+            b.buffer = device_->createBuffer(finalSize, ResourceBindFlags::AccelerationStructure,
+                                             Falcor::MemoryType::DeviceLocal);
+            b.buffer->setName("v2::blas");
+            bdc.setBuffer(b.buffer, 0, finalSize);
+        }
         b.as = RtAccelerationStructure::create(device_, bdc);
 
         ctx_->copyAccelerationStructure(
@@ -18807,8 +19257,13 @@ class World {
             // The chunk may have been evicted while this was in flight, in
             // which case the compacted structure is simply dropped -- it is a
             // buffer and a descriptor, and nothing else ever knew about it.
-            auto it = chunks_.find(p.key);
-            if (it != chunks_.end()) it->second.blas = std::move(b);
+            if (p.farRing) {
+                auto it = far_.find(p.key);
+                if (it != far_.end()) it->second.blas = std::move(b);
+            } else {
+                auto it = chunks_.find(p.key);
+                if (it != chunks_.end()) it->second.blas = std::move(b);
+            }
         }
     }
 
@@ -19055,7 +19510,9 @@ class World {
                 // are the only two writers. Anything else is history: the copy
                 // is not made, which also saves the buffer and the copy it cost.
                 const bool stale = staleChunkBuild(p);
-                if (stale) ++(chunks_.count(p.key) ? prof_.staleCompactions : prof_.evictedCompactions);
+                if (stale)
+                    ++((p.farRing ? far_.count(p.key) : chunks_.count(p.key)) ? prof_.staleCompactions
+                                                                          : prof_.evictedCompactions);
                 const bool wanted =
                     !stale && (compactAll || !(p.key == kNoOwner && !p.direct && p.held < 0));
                 if (wanted && maxItems >= 0 && done >= maxItems) return any;
@@ -19084,6 +19541,10 @@ class World {
     // loose builds answer false and keep their own rules.
     bool staleChunkBuild(const PendingCompact &p) const {
         if (p.direct || p.held >= 0 || p.key == kNoOwner) return false;
+        if (p.farRing) {
+            const auto it = far_.find(p.key);
+            return it == far_.end() || it->second.blas.as.get() != p.staged.as.get();
+        }
         const auto it = chunks_.find(p.key);
         return it == chunks_.end() || it->second.blas.as.get() != p.staged.as.get();
     }
@@ -19093,7 +19554,7 @@ class World {
     // structures, which are perfectly good structures -- they are simply bigger
     // than they need to be, and that is a problem for three frames from now.
     // -----------------------------------------------------------------------
-    Blas recordChunkBuild(const VoxMesh &m, long long key) {
+    Blas recordChunkBuild(const VoxMesh &m, long long key, bool farRing = false) {
         const auto t0 = std::chrono::steady_clock::now();
         CompactGroup &grp = openGroup();
         Staged g = recordBuild(m, &grp);
@@ -19105,6 +19566,7 @@ class World {
         PendingCompact p;
         p.staged = std::move(g);
         p.key = key;
+        p.farRing = farRing;
         grp.epoch = epoch_;
         grp.items.push_back(std::move(p));
 
@@ -19611,6 +20073,15 @@ class World {
                             idOfEntry[e] = stemId;
                         else if (bloomBase != mat::AIR && chromatic && !green)
                             bloomWanted.push_back(uint8_t(e));
+                        else if (privateOnly_) {
+                            // A SET THAT TAKES NOTHING FROM THE WOOD: every
+                            // colour is refused on purpose and minted into the
+                            // model's own table below, the snap here being only
+                            // the fallback that step overwrites. See
+                            // loadChaparral for why.
+                            idOfEntry[e] = palette.nearestModelColor(pc, 1 << 15);
+                            entryRefused[e] = true;
+                        }
                         else
                             // THE FOLIAGE LIFT IS NOT TOUCHED HERE. `conifer`
                             // stays true, so a green-dominant colour is still
@@ -19824,11 +20295,24 @@ class World {
         // only that one is worth the load time and the triangles.
         std::vector<std::string> paths;
         const bool wantPine = !terrain.forced || terrain.biome == Biome::Pine;
-        const bool wantBirch = !terrain.forced || terrain.biome == Biome::Birch;
+        const bool wantBirch = terrain.birch();   // a measured forest with a birch wood too -- see BirchMap
         if (wantPine)
-            for (int i = 1; i <= 9; ++i)
+            // FIFTY, all grown at load (pinegen.h, kPgSlots): pine_1..9 are the
+            // paths the hand-made set filled, pine_10..50 exist only in
+            // genModels_. The loader looks there first, so no file is needed.
+            for (int i = 1; i <= pinegen::kPgPineCount; ++i)
                 paths.push_back(pineDir + "/pine_" + std::to_string(i) + ".vox");
-        mesher_.birchBase = wantPine ? 9 : 0;
+        // THE SNOW-DRESSED FIFTY, straight after the pines and before the
+        // birches (see pgSnowDressed): pines [0, 50), snowy pines [50, 100),
+        // birches from 100. ChunkMesher::snowSwap moves a pine into its copy
+        // where the ground under it carries snow.
+        const bool snowy = wantPine && treeSnowWanted();
+        if (snowy)
+            for (int i = 1; i <= pinegen::kPgPineCount; ++i)
+                paths.push_back(pineDir + "/pine_snow_" + std::to_string(i) + ".vox");
+        mesher_.snowBase_ = snowy ? pinegen::kPgPineCount : 0;
+        mesher_.snowCount_ = snowy ? pinegen::kPgPineCount : 0;
+        mesher_.birchBase = wantPine ? pinegen::kPgPineCount + mesher_.snowCount_ : 0;
         if (wantBirch)
             // 1.vox .. 16.vox, authored at 10 cm like everything else -- 18.2 m
             // to 30.5 m, the tallest a 100 ft tree exactly. The set was scaled by
@@ -19842,7 +20326,12 @@ class World {
             // the tallest a .vox coordinate byte can address -- see the scene-graph
             // note at the top of scene/vox.h, and tools/revoxel_trees_tall.py,
             // which writes them.
-            for (int i = 1; i <= 16; ++i)
+            // ONLY birchgen's thirty-two now, 17.vox .. 48.vox, which exist only in
+            // genModels_ (see generateModels). The hand-made 1..16 are left on
+            // disk but not loaded (user 2026-09-27: "remove any of the original
+            // birch trees from the field. I only want procedurally generated
+            // birch trees").
+            for (int i = 17; i <= 16 + birchgen::kCount; ++i)
                 paths.push_back(birchDir + "/" + std::to_string(i) + ".vox");
         // -- AND THE OAKS (user 2026-09-16: "import the oak forest from v1") --
         //
@@ -19917,6 +20406,24 @@ class World {
         // compromise". Both halves of this set now share, for two different
         // reasons that happen to agree.
         mesher_.oakBase = int(pines_.size());
+        // THE BIRCH WOOD'S CLASSES, for the scatter's groves -- see
+        // ChunkMesher::birchModel. Only when the whole set loaded in order.
+        mesher_.birchClasses.clear();
+        if (mesher_.oakBase - mesher_.birchBase == birchgen::kCount &&
+            mesher_.birchBase == pinegen::kPgPineCount + mesher_.snowCount_) {
+            ChunkMesher::BirchClasses &bc = mesher_.birchClasses;
+            for (int i = 0; i < birchgen::kCount; ++i) {
+                const birchgen::Slot &sl = birchgen::kSlots[size_t(i)];
+                const int idx = mesher_.birchBase + i;
+                if (sl.age < 1.0f) bc.young.push_back(idx);
+                else (sl.kind == birchgen::kAspen ? bc.aspen : bc.paper).push_back(idx);
+            }
+            // NO CONIFERS (user 2026-09-27: "the birch and the pine trees need to
+            // be in their own seperate biomes. not mixed in") -- the birch wood is
+            // birch and aspen only; BirchClasses::conifer stays empty.
+            std::printf("  birch    %zu paper, %zu aspen, %zu young\n", bc.paper.size(), bc.aspen.size(),
+                        bc.young.size());
+        }
         // terrain.oak() rather than the biome test that was here: a forced
         // CHERRY wants the oaks loaded too, because the cherries are built out
         // of exactly these three models and the scatter indexes both ranges.
@@ -20341,6 +20848,41 @@ class World {
                     int(shrubs_.size()) - mesher_.shrubCherry0);
     }
 
+    // THE SIERRA'S CHAPARRAL -- kind 9, grown at load (shrubgen.h) and only in
+    // a world that asks for it (VoxelTerrain::sierraShrubs). Authored colours,
+    // flat, the way the desert's scrub is: a manzanita leaf is leathery and
+    // bright, not a backlit needle, and the needle lift would wash it pale.
+    //
+    // PRIVATE ONLY. The wood's 255 shared entries were down to their last few
+    // when this landed, and the chaparral's fifty-odd new colours took them --
+    // so the butterflies, which load later and register into the same table,
+    // lost 500 colours to the nearest shade. Every model has a table of its
+    // own now, so these take nothing shared and the wood stays as it was.
+    void loadChaparral() {
+        if (!terrain.sierraShrubs) return;
+        privateOnly_ = true;
+        loadModelSet({decorDir + "/chaparral.vox"}, &chaparral_, true, false, 0u, false, 0, nullptr,
+                     mat::AIR, /*solidify=*/true, /*matchTol=*/Palette::kModelMatch,
+                     /*bloomBase=*/mat::AIR, /*bloomCount=*/mat::CPINK_COUNT,
+                     /*mossBase=*/mat::GRASS_0, /*revoxel=*/false, /*conifer=*/false);
+        privateOnly_ = false;
+        mesher_.chaparralSpecies.clear();
+        mesher_.borealBase_ = 0;
+        mesher_.padBase_ = 0, mesher_.padCount_ = 0;
+        const int nSg = shrubgen::kSgShrubCount;
+        const bool laidOut = int(chaparral_.size()) == nSg + chapBoreal_ + chapLily_;
+        for (size_t i = 0; i < chaparral_.size(); ++i) {
+            const int k = int(i);
+            mesher_.chaparralSpecies.push_back(k < nSg                         ? shrubgen::sgSpeciesOf(k)
+                                               : k < nSg + chapBoreal_        ? borealgen::bgSpeciesOf(k - nSg)
+                                                                               : ChunkMesher::kPadSpecies);
+        }
+        if (laidOut && chapBoreal_ > 0) mesher_.borealBase_ = nSg;
+        if (laidOut && chapLily_ > 0) mesher_.padBase_ = nSg + chapBoreal_, mesher_.padCount_ = chapLily_;
+        std::printf("  chaparral %d shrubs, 6 Sierra species%s\n", int(chaparral_.size()),
+                    mesher_.borealBase_ ? " + the Boundary Waters' understory (13 species)" : "");
+    }
+
     void loadDesert() {
         if (!terrain.desert()) return;
         std::vector<std::string> cacti, shrubs;
@@ -20478,9 +21020,50 @@ class World {
         const auto t0 = std::chrono::steady_clock::now();
         genModels_.clear();
         std::vector<VoxModel> pines = generatePines(0x9A1E5EEDu);
-        for (size_t i = 0; i < pines.size() && i < 9; ++i)
+        // ...AND EACH ONE DRESSED IN SNOW, for the trees in the peaks' snowpack
+        // -- see pgSnowDressed and loadPines. Only where the peaks carry snow.
+        if (treeSnowWanted())
+            for (size_t i = 0; i < pines.size(); ++i)
+                genModels_[pineDir + "/pine_snow_" + std::to_string(i + 1) + ".vox"] = {
+                    pgSnowDressed(pines[i], 0x5A0Du + uint32_t(i) * 0x9E37u)};
+        for (size_t i = 0; i < pines.size(); ++i)
             genModels_[pineDir + "/pine_" + std::to_string(i + 1) + ".vox"] = {std::move(pines[i])};
         genModels_[decorDir + "/pinecone.vox"] = {generatePinecone(0xC0DE5EEDu)};
+        // The chaparral has no file it replaces: the path is only its key.
+        if (terrain.sierraShrubs) {
+            genModels_[decorDir + "/chaparral.vox"] = generateSierraShrubs(0x5C4A5EEDu);
+            // ...AND THE BOUNDARY WATERS' UNDERSTORY AFTER THEM (borealgen.h), in
+            // the same set: kind 9 is "the ground layer this wood grows", and
+            // chaparralSlot sends the birch side to these slots.
+            std::vector<VoxModel> &set = genModels_[decorDir + "/chaparral.vox"];
+            chapBoreal_ = 0, chapLily_ = 0;
+            if (terrain.birch()) {
+                for (VoxModel &m : generateBorealUnderstory(0xB0E45EEDu)) set.push_back(std::move(m));
+                chapBoreal_ = borealgen::kBgCount;
+            }
+            // ...AND THE LILY PADS' COLONIES (user 2026-09-27: "can you make the
+            // lillypads procedurally generate as far as the 400m ring"). The
+            // lake's own four models (plantgen), placed by the chunk scatter
+            // on shallow water -- see ChunkMesher::scatterPads -- so they stream
+            // with the ground to the edge of the ring.
+            for (VoxModel &m : generateLilyPads(0x11E5EEDu)) {
+                set.push_back(std::move(m));
+                ++chapLily_;
+            }
+        }
+        // ...AND THIRTY-TWO GROWN BESIDE THEM (user 2026-09-27: "build a birch
+        // generator styled on my 16 originals"): birchgen.h, registered as
+        // birch_trees/17.vox .. 48.vox. 1..16 are still the files on disk.
+        if (terrain.birch()) {
+            std::vector<VoxModel> birches = birchgen::generateBirchSet(0xB12C5EEDu);
+            for (size_t i = 0; i < birches.size(); ++i)
+                genModels_[birchDir + "/" + std::to_string(17 + i) + ".vox"] = {std::move(birches[i])};
+        }
+        // THE BIRCH WOOD'S TREES ARE THE HAND-MADE ONES (user 2026-09-26:
+        // "replace the current birch trees with the previous birch trees from
+        // 1b0e166") -- birch_trees/1..16.vox, read from disk as before, so
+        // nothing is registered for them here. generateBirches (pinegen.h)
+        // still exists; registering its 16 under birchDir brings it back.
         static const char *kRockNames[26] = {
             "BIG_1_BiG_0", "Big_2_BiG_0", "Big_3_BiG_0", "Big_4_BiG_0", "Big_5_BiG_0",
             "Mid_1_MID_0", "Mid_2_MID_0", "Mid_3_MID_0", "Mid_4_MID_0", "Mid_4_MID_0_001", "Mid_5_MID_0",
@@ -20841,6 +21424,19 @@ class World {
                 // (79,213,231) and correctly fail it, because blue beats green
                 // there.
                 const std::array<uint8_t, 4> &c = levelPal_[size_t(e) - 1];
+                // -- A POOL IS WATER, THE LAKE'S OWN ------------------------
+                //
+                // (user 2026-09-26: "design a waterpark ... very colorful".)
+                // tools/gen_waterpark.py paints every pool with ONE sentinel
+                // colour, WATER_RGB there, and it becomes mat::WATER here -- so
+                // the tracer's water branch (keyed on the material id, whatever
+                // mesh it is in) gives it the lake's refraction and swell. The
+                // tool leaves a 0.6 m gap under each sheet so the pool floor
+                // has a face to be seen through it.
+                if (c[0] == 2 && c[1] == 104 && c[2] == 200) {
+                    idOfEntry[size_t(e)] = mat::WATER;
+                    continue;
+                }
                 if (int(c[1]) > int(c[0]) + 24 && int(c[1]) > int(c[2]) + 24) {
                     idOfEntry[size_t(e)] = mat::BGRASS_0;
                     ++greens;
@@ -22125,6 +22721,46 @@ class World {
     // straight ahead. The corners it drops were the furthest, haziest and most
     // expensive part of the frame.
     std::vector<std::pair<int, int>> askScratch_;   // see rering's request batch
+
+    // -- THE DESTINATION, LOADED BEFORE THE PLAYER GOES THERE ----------------
+    //
+    // (user 2026-09-27: "when pressing g to respawn, load in the world first,
+    //  then teleport the player".)
+    //
+    // A SECOND DISC IN THE WANTED SET, NOT A PRIME. Priming the destination in
+    // the key press is what this did on 2026-09-20, and it took the device out:
+    // a whole ring adopted at once is a whole ring of compaction queries read
+    // back on the next frame (DXGI_ERROR_DEVICE_REMOVED in finishCompact). So
+    // the destination's disc is simply ADDED to what the streamer wants: it is
+    // asked for after the player's own ring, meshed by the same workers (the
+    // pick is nearest the player, so it fills in once the ring is idle) and
+    // adopted at the same per-frame budget as any walk -- spread, like
+    // everything else. The player's ring is untouched, so the world round them
+    // stays up while the other one loads. prefetchMissing() says when it is in;
+    // clearPrefetch() is called at the jump, and the next rering keeps what
+    // the new disc wants and lets the rest go.
+    int prefCx_ = 0, prefCz_ = 0, prefR_ = 0;
+public:
+    void setPrefetch(float x, float z, int radiusChunks) {
+        prefCx_ = floorDiv(int(floorf(x / VOXEL_M)), CHUNK_VOX);
+        prefCz_ = floorDiv(int(floorf(z / VOXEL_M)), CHUNK_VOX);
+        prefR_ = maxi(0, radiusChunks);
+        if (primed_) rering(lastCx_, lastCz_);
+    }
+    void clearPrefetch() { prefR_ = 0; }
+    // Chunks of the destination's disc not resident yet; 0 when it is all in
+    // (or when nothing is being prefetched).
+    int prefetchMissing() const {
+        if (prefR_ <= 0) return 0;
+        int n = 0;
+        for (int j = -prefR_; j <= prefR_; ++j)
+            for (int i = -prefR_; i <= prefR_; ++i)
+                if (i * i + j * j <= prefR_ * prefR_ && !chunks_.count(chunkKey(prefCx_ + i, prefCz_ + j))) ++n;
+        return n;
+    }
+    int prefetchTotal() const { return prefR_ > 0 ? int(discChunks(prefR_)) : 0; }
+private:
+
     bool rering(int cx, int cz) {
         const int R = maxi(1, viewChunks);
         const int R2 = R * R;
@@ -22152,11 +22788,26 @@ class World {
                 if (i * i + j * j > R2) continue;
                 wanted_.insert(chunkKey(cx + i, cz + j));
             }
+        // ...and the respawn's destination, if one is loading -- see setPrefetch.
+        const int PR = prefR_, PR2 = PR * PR;
+        for (int j = -PR; j <= PR; ++j)
+            for (int i = -PR; i <= PR; ++i)
+                if (i * i + j * j <= PR2) wanted_.insert(chunkKey(prefCx_ + i, prefCz_ + j));
 
         bool changed = false;
         const auto te0 = std::chrono::steady_clock::now();
         for (auto it = chunks_.begin(); it != chunks_.end();) {
             if (wanted_.count(it->first) == 0) {
+                // -- THE GAPS (user 2026-09-27: "there are missing gaps in the
+                //    terrain") -- a near chunk leaving the disc is NOT dropped
+                //    until its far form is there to take its place. It used to
+                //    go at once, and the far form, adopted first-come three a
+                //    frame behind every band re-mesh and outer-edge chunk, could
+                //    be seconds late on a flight: a hole just past the disc.
+                if (nearMustLinger(it->first, cx, cz)) {
+                    ++it;
+                    continue;
+                }
                 pool_.release(it->second.triOffset, it->second.tris);
                 residentTris_ -= it->second.tris;
                 it = chunks_.erase(it);
@@ -22216,11 +22867,261 @@ class World {
             askScratch_.push_back(o.second);
         }
         mesher_.requestMany(askScratch_);
+        // THE DESTINATION'S DISC, after the ring, nearest ITS centre first so
+        // the ground the player will stand on is the first of it to arrive.
+        if (PR > 0) {
+            order.clear();
+            for (int j = -PR; j <= PR; ++j)
+                for (int i = -PR; i <= PR; ++i) {
+                    const int d2 = i * i + j * j;
+                    if (d2 > PR2) continue;
+                    const long long k = chunkKey(prefCx_ + i, prefCz_ + j);
+                    if (chunks_.count(k) || requested_.count(k)) continue;
+                    order.push_back({d2, {prefCx_ + i, prefCz_ + j}});
+                }
+            std::sort(order.begin(), order.end(),
+                      [](const std::pair<int, std::pair<int, int>> &a,
+                         const std::pair<int, std::pair<int, int>> &b) { return a.first < b.first; });
+            askScratch_.clear();
+            for (const auto &o : order) {
+                requested_.insert(chunkKey(o.second.first, o.second.second));
+                askScratch_.push_back(o.second);
+            }
+            if (!askScratch_.empty()) mesher_.requestMany(askScratch_);
+        }
         prof_.askWorst = std::max(
             prof_.askWorst,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - te1)
                 .count());
+        // AFTER the near ring's ask, so its requests are ahead in the queue as
+        // well as nearer -- the pick favours them either way.
+        changed |= reringFar(cx, cz);
+        lingerCheck_ = true;
         return changed;
+    }
+
+    // -----------------------------------------------------------------------
+    // THE FAR RING'S RERING -- the same disc walk, over an annulus.
+    //
+    // Wanted: every chunk with (R - kFarMargin)^2 < d2 <= F^2. The inner edge
+    // sits INSIDE the near disc so that a chunk the near ring is about to drop
+    // already has its far form; it is drawn only while the near chunk is
+    // absent, so the overlap costs memory for a two-chunk band and nothing on
+    // screen. See rebuildTlas.
+    //
+    // THE SAME RULE AS THE NEAR RING ABOUT `farRequested_`: it is not cleared on
+    // a jump, because clearing does not cancel a job already queued. A result
+    // for a chunk nobody wants any more is dropped at adopt.
+    // -----------------------------------------------------------------------
+    std::vector<std::pair<int, int>> farAsk_;
+    // TWO BANDS, THE DISTANT HORIZONS RULE: the cell doubles where a pixel
+    // does. Past 22 chunks (563 m) an internal pixel -- 995 rows at DLSS
+    // performance over 90 degrees -- is over a metre across, so 0.8 m cells are
+    // still under one, at a quarter of the triangles of the 0.4 m band.
+    static constexpr int kFarBand2 = 22;
+    // Pinecones are listed in the TLAS only this many chunks out -- see the
+    // note in rebuildTlas.
+    static constexpr int kConeChunks = 6;
+    int farStepFor(int d2) const {
+        return (d2 > kFarBand2 * kFarBand2 && farStep < 16) ? farStep * 2 : farStep;
+    }
+    bool reringFar(int cx, int cz) {
+        const int R = maxi(1, viewChunks);
+        const int F = farChunks;
+        farWanted_.clear();
+        farInner_.clear();
+        if (F > R) {
+            const int inner = maxi(0, R - kFarMargin);
+            const int in2 = inner * inner, F2 = F * F;
+            farWanted_.reserve(discChunks(F) - discChunks(maxi(1, inner)) + 64);
+            for (int j = -F; j <= F; ++j)
+                for (int i = -F; i <= F; ++i) {
+                    const int d2 = i * i + j * j;
+                    if (d2 > F2) continue;
+                    const long long k = chunkKey(cx + i, cz + j);
+                    if (d2 <= in2) {
+                        // -- A PLACEHOLDER WHERE THE DETAIL IS NOT YET ------------
+                        //
+                        // (user 2026-09-27: "the terrain needs to load from the
+                        // player outwards ... the outer band is loading inwards".)
+                        // Measured after a 2.9 km hop: the detail disc fills at two
+                        // chunks a frame from the middle -- six seconds -- while the
+                        // far ring starts 333 m out, so what you saw was a distant
+                        // ring first and the detail closing on it: inwards. Now the
+                        // far form fills the INSIDE of the disc too wherever the
+                        // detail is missing, it is meshed ahead of the detail (see
+                        // ChunkMesher's pick), and settleLingering drops each one
+                        // the moment its detail lands. Walking, every inner chunk is
+                        // already resident, so this asks for nothing.
+                        // Not while priming the load: nothing is on screen until the
+                        // whole ring is in, so a placeholder there is thrown away.
+                        if (primingBlocking_ || chunks_.count(k)) continue;
+                        farInner_.insert(k);
+                    }
+                    farWanted_[k] = farStepFor(d2);
+                }
+        }
+
+        // HYSTERESIS AT THE BAND EDGE. A chunk within two of the boundary keeps
+        // the cell it already has, so crossing one chunk does not re-mesh a
+        // whole ring of them twice over -- that churn was half of all far work
+        // on a flight, and it queued ahead of chunks that were actually missing.
+        for (auto &kv : farWanted_) {
+            const auto have = far_.find(kv.first);
+            if (have == far_.end() || have->second.step == kv.second) continue;
+            const int kcz = int(int32_t(uint32_t(kv.first) & 0x1fffffu) << 11) >> 11;
+            const int kcx = int((kv.first ^ (long long)kcz) >> 21);
+            const float d = std::sqrt(float((kcx - cx) * (kcx - cx) + (kcz - cz) * (kcz - cz)));
+            if (std::fabs(d - float(kFarBand2)) <= 2.0f) kv.second = have->second.step;
+        }
+
+        bool changed = false;
+        for (auto it = far_.begin(); it != far_.end();) {
+            // ...AND THE OTHER WAY: a far chunk the near disc has taken over is
+            // kept until the near chunk is actually resident.
+            if (farWanted_.count(it->first) == 0 && wanted_.count(it->first) &&
+                !chunks_.count(it->first)) {
+                ++it;
+                continue;
+            }
+            if (farWanted_.count(it->first) == 0) {
+                pool_.release(it->second.triOffset, it->second.tris);
+                farTris_ -= it->second.tris;
+                it = far_.erase(it);
+                changed = true;
+            } else {
+                ++it;
+            }
+        }
+        if (farWanted_.empty()) return changed;
+
+        // Nearest first, one batch per cell size.
+        struct Ask { int d2, cx, cz, step; };
+        std::vector<Ask> order;
+        for (int j = -F; j <= F; ++j)
+            for (int i = -F; i <= F; ++i) {
+                const long long k = chunkKey(cx + i, cz + j);
+                const auto w = farWanted_.find(k);
+                if (w == farWanted_.end()) continue;
+                const auto have = far_.find(k);
+                if (have != far_.end() && have->second.step == w->second) continue;
+                const auto asked = farRequested_.find(k);
+                if (asked != farRequested_.end() && asked->second == w->second) continue;
+                order.push_back({i * i + j * j, cx + i, cz + j, w->second});
+            }
+        std::sort(order.begin(), order.end(),
+                  [](const Ask &a, const Ask &b) { return a.d2 < b.d2; });
+        while (!order.empty()) {
+            const int step = order.front().step;
+            farAsk_.clear();
+            std::vector<Ask> rest;
+            for (const Ask &a : order) {
+                if (a.step != step) { rest.push_back(a); continue; }
+                farRequested_[chunkKey(a.cx, a.cz)] = step;
+                farAsk_.push_back({a.cx, a.cz});
+            }
+            mesher_.requestMany(farAsk_, step);
+            order.swap(rest);
+        }
+        return changed;
+    }
+
+    // -----------------------------------------------------------------------
+    // ADOPT A BATCH OF FAR CHUNKS. adoptMany's shape, without the parts a far
+    // chunk has no use for: no colliders, no damage, no water ring.
+    //
+    // A TREE THAT WAS FELLED NEAR STAYS FELLED FAR. The far scatter is the near
+    // one filtered, and ChunkBuild::farSlot says which near slot each kept
+    // placement was, so fellSlots_ and hiddenScatter_ -- keyed by (chunk, slot)
+    // -- apply unchanged.
+    // -----------------------------------------------------------------------
+    // A near chunk outside the disc stays while the far ring wants its key and
+    // has not yet got a far form for it with geometry resident.
+    bool nearMustLinger(long long key, int cx, int cz) const {
+        const int R = maxi(1, viewChunks), F = farChunks;
+        if (F <= R) return false;
+        const int kcz = int(int32_t(uint32_t(key) & 0x1fffffu) << 11) >> 11;
+        const int kcx = int((key ^ (long long)kcz) >> 21);
+        const int di = kcx - cx, dj = kcz - cz;
+        if (di * di + dj * dj > F * F) return false;   // beyond the far ring: nothing is coming
+        const auto f = far_.find(key);
+        return f == far_.end();
+    }
+
+    // THE LINGERERS, re-asked every frame -- rering runs only on a chunk
+    // crossing, and the far form they wait for lands between crossings.
+    bool settleLingering() {
+        if (farChunks <= viewChunks) return false;
+        bool changed = false;
+        for (auto it = chunks_.begin(); it != chunks_.end();) {
+            if (wanted_.count(it->first) || nearMustLinger(it->first, lastCx_, lastCz_)) {
+                ++it;
+                continue;
+            }
+            pool_.release(it->second.triOffset, it->second.tris);
+            residentTris_ -= it->second.tris;
+            it = chunks_.erase(it);
+            changed = true;
+            ++prof_.evicted;
+        }
+        for (auto it = far_.begin(); it != far_.end();) {
+            // A placeholder whose detail has landed stops being wanted here.
+            if (farInner_.count(it->first) && chunks_.count(it->first)) {
+                farInner_.erase(it->first);
+                farWanted_.erase(it->first);
+            }
+            if (farWanted_.count(it->first) || (wanted_.count(it->first) && !chunks_.count(it->first))) {
+                ++it;
+                continue;
+            }
+            pool_.release(it->second.triOffset, it->second.tris);
+            farTris_ -= it->second.tris;
+            it = far_.erase(it);
+            changed = true;
+        }
+        return changed;
+    }
+
+    void adoptFar(std::vector<ChunkBuild> &&batch) {
+        for (ChunkBuild &b : batch) {
+            const long long key = chunkKey(b.cx, b.cz);
+            FarChunk c;
+            c.cx = b.cx;
+            c.cz = b.cz;
+            c.step = b.lodStep;
+            c.tris = b.mesh.triCount();
+            if (c.tris > 0) {
+                c.blas = recordChunkBuild(b.mesh, key, /*far=*/true);
+                c.triOffset = pool_.upload(ctx_, b.mesh.tri);
+                if (c.triOffset == TriPool::kInvalid) {
+                    std::printf("v2: FAR CHUNK %d,%d DROPPED -- the tri pool refused %zu units" "\n",
+                                b.cx, b.cz, b.mesh.tri.size());
+                    c.tris = 0;
+                    c.blas = Blas{};
+                }
+            }
+            for (size_t i = 0; i < b.decor.size(); ++i) {
+                const int slot = i < b.farSlot.size() ? b.farSlot[i] : -1;
+                if (slot >= 0 &&
+                    (fellSlots_.count({key, slot}) || hiddenScatter_.count({key, slot})))
+                    continue;
+                V6Instance info{};
+                c.decorDesc.push_back(makeInstance(b.decor[i], &info, nullptr));
+                c.decorInfo.push_back(info);
+                if (b.decor[i].kind >= 0 && b.decor[i].kind < 10) ++c.decorKind[b.decor[i].kind];
+            }
+            farTris_ += c.tris;
+            if (const auto old = far_.find(key); old != far_.end()) {
+                pool_.release(old->second.triOffset, old->second.tris);
+                farTris_ -= old->second.tris;
+            }
+            far_.insert_or_assign(key, std::move(c));
+            // The same valve adoptMany closes -- see the note there.
+            if (uncompactedBytes() >= kUncompactedBudget) {
+                drainCompactions(false);
+                if (uncompactedBytes() >= kUncompactedBudget) drainCompactions(true);
+            }
+        }
     }
 
     // NOTHING IS COPIED HERE ANY MORE. This used to build a vector of MESHES
@@ -22298,14 +23199,24 @@ class World {
                 // ...AND A FRUIT (kind 6), for the reason a cone is: it hangs in
                 // a crown out of reach, and a 40 cm collider up a tree is a
                 // thing to snag on rather than a thing to stand on.
+                // ...AND THE CHAPARRAL (kind 9): a manzanita thicket is a
+                // thing you push through in a game, not a wall -- and a heather
+                // mat a hand high would otherwise be a step.
+                // ...EXCEPT A FALLEN LOG OR A STUMP in the boreal set, which is
+                // a trunk on the ground: stepped over, not walked through.
+                const bool solidFloor = p.kind == 9 && size_t(p.index) < mesher_.chaparralSpecies.size() &&
+                                        borealgen::bgSolid(mesher_.chaparralSpecies[size_t(p.index)]);
                 const bool walkThrough =
-                    (p.kind == 2 || p.kind == 4 || p.kind == 5 || p.kind == 6);
+                    (p.kind == 2 || p.kind == 4 || p.kind == 5 || p.kind == 6 || (p.kind == 9 && !solidFloor));
                 // The slot this instance is about to take, recorded on its
                 // Solid so a blow can find its way back here. solids is a
                 // FILTERED subset of decorDesc, so its own index is no use.
+                // ...BUT A BUSH IS STILL SOMETHING A TOOL CAN HIT: it gets its
+                // Solid, marked toolOnly -- see Solid::toolOnly.
+                const bool toolOnly = p.kind == 9 && walkThrough;
                 s.ownerChunk = key;
                 s.decorSlot = int32_t(c.decorDesc.size());
-                c.decorDesc.push_back(makeInstance(p, &info, walkThrough ? nullptr : &s));
+                c.decorDesc.push_back(makeInstance(p, &info, (walkThrough && !toolOnly) ? nullptr : &s));
                 c.decorInfo.push_back(info);
                 {
                     // The same halfOf makeInstance subtracted -- read back off
@@ -22329,7 +23240,10 @@ class World {
                     if (p.kind == 6 && fruitSeen_.size() < 4)
                         fruitSeen_.push_back({da.x, da.y, da.z});
                 }
-                if (!walkThrough && s.hx > 0.0f) c.solids.push_back(s);
+                if ((!walkThrough || toolOnly) && s.hx > 0.0f) {
+                    s.toolOnly = toolOnly;
+                    c.solids.push_back(s);
+                }
             }
 
             // DAMAGE OUTLIVES THE CHUNK IT IS IN.
@@ -22416,6 +23330,13 @@ class World {
         }
     }
 
+    // The colour table a model's ids mean -- 0 for the shared one. See the
+    // note in spawnDebris.
+public:
+    uint32_t matBaseOf(const Solid &s) const {
+        return s.modelKind >= 0 ? templateFor(s.modelKind, s.modelIndex).matBase : 0u;
+    }
+private:
     const ModelTemplate &templateFor(int kind, int index) const {
         const std::vector<ModelTemplate> &v =
             (kind == 0)   ? pines_
@@ -22424,6 +23345,7 @@ class World {
             : (kind == 3) ? mushrooms_
             : (kind == 7) ? cacti_
             : (kind == 8) ? shrubs_
+            : (kind == 9) ? chaparral_
             : (kind == 5) ? hives_
             : (kind == 6) ? fruit_
                           : pinecones_;
@@ -22629,6 +23551,12 @@ class World {
         // A tree does not move, so the motion vector's static-world formula is
         // exactly right for it and there is nothing to subtract -- and nothing
         // on it flaps, so there is nothing to add either.
+        // SNOW ON THE BOUGHS: a tree standing in the peaks' snowpack wears it
+        // on every upward face -- see treeFlags bit 2 in Trace.cs.slang. Asked
+        // at the tree's own foot, so the snowline on the trees is the snowline
+        // on the ground, patches and all.
+        if (p.kind == 0 && terrain.snowDepthM(float(p.ci) * VOXEL_M, float(p.cj) * VOXEL_M) >= 0.05f)
+            info->treeFlags |= 4u;
         info->prevOffset = float3(0.0f, 0.0f, 0.0f);
         info->flap = float3(0.0f, 0.0f, 0.0f);
 
@@ -23242,6 +24170,47 @@ class World {
             push(water, info);
         }
 
+        // -- DISTANT PINECONES ARE LEFT OUT OF THE TOP LEVEL (2026-09-27) ------
+        //
+        // (user: "the performance dropped".) Measured on a flight: a rebuild is
+        // 4.5 ms at 67.5k instances -- 2.7 assembling this list, 1.6 uploading
+        // it -- and it runs on most streaming frames. Thirty thousand of those
+        // instances are pinecones: a hand-sized model hung in a crown, one
+        // instance each. Past six chunks (154 m) a cone is under half a pixel
+        // at the internal resolution and nothing can see it, so it is not
+        // listed there. Its placement, slot and collider are untouched -- this
+        // is the list the device traces and nothing else, and no CPU code maps
+        // a TLAS index back to a placement (the index only reaches gInstances).
+        // A chunk crossing reruns the ring and rebuilds, so the cut follows you.
+        auto conesOut = [&](const Chunk &c) {
+            const int dx = c.cx - lastCx_, dz = c.cz - lastCz_;
+            return dx * dx + dz * dz > kConeChunks * kConeChunks;
+        };
+        // A WHOLE CHUNK'S DECOR IN TWO COPIES, not one push per instance: the
+        // per-instance lambda measured ~47 ns an instance -- 1.5 ms of a 1.9 ms
+        // rebuild at 32k -- for what is a memcpy and an index. The id has to
+        // be the array position (gInstances is indexed by it), so the new
+        // range is walked once to write it.
+        auto pushBlock = [&](const std::vector<RtInstanceDesc> &d, const std::vector<V6Instance> &in) {
+            const size_t base = instanceDescs_.size();
+            instanceDescs_.insert(instanceDescs_.end(), d.begin(), d.end());
+            instanceInfos_.insert(instanceInfos_.end(), in.begin(), in.end());
+            for (size_t k = base; k < instanceDescs_.size(); ++k) {
+                instanceDescs_[k].instanceID = uint32_t(k);
+                if (instanceInfos_[k].treeFlags & 1u) ++tlasTreeFlagged_;
+            }
+        };
+        auto pushDecor = [&](const Chunk &c) {
+            if (!conesOut(c) || c.decorAt.size() != c.decorDesc.size() ||
+                c.decorKind[4] == 0) {
+                pushBlock(c.decorDesc, c.decorInfo);
+                return;
+            }
+            for (size_t i = 0; i < c.decorDesc.size(); ++i) {
+                if (c.decorAt[i].kind == 4) continue;
+                push(c.decorDesc[i], c.decorInfo[i]);
+            }
+        };
         for (const auto &kv : chunks_) {
             const Chunk &c = kv.second;
             // NOTHING TO POINT AT. A chunk of pure air built no structure, so
@@ -23250,8 +24219,7 @@ class World {
             // below is still placed: a tree stands in the air above a chunk
             // with no ground in it perfectly well.
             if (!c.blas.as) {
-                for (size_t di = 0; di < c.decorDesc.size(); ++di)
-                    push(c.decorDesc[di], c.decorInfo[di]);
+                pushDecor(c);
                 continue;
             }
             RtInstanceDesc ci = {};
@@ -23267,7 +24235,27 @@ class World {
             info.tint = float3(1.0f, 1.0f, 1.0f);
             push(ci, info);
 
-            for (size_t i = 0; i < c.decorDesc.size(); ++i) push(c.decorDesc[i], c.decorInfo[i]);
+            pushDecor(c);
+        }
+
+        // THE FAR RING, wherever the near ring is not. A key resident in both
+        // is the band kFarMargin keeps overlapped, or a near chunk that has
+        // just arrived over its far form -- either way the near one is drawn.
+        for (const auto &kv : far_) {
+            if (chunks_.count(kv.first)) continue;
+            const FarChunk &c = kv.second;
+            if (c.blas.as) {
+                RtInstanceDesc ci = {};
+                writeTransform(ci, kI, 0.0f, 0.0f, 0.0f);
+                ci.instanceMask = kMaskWorld;
+                ci.accelerationStructure = c.blas.as->getGpuAddress();
+                V6Instance info{};
+                info.triOffset = c.triOffset;
+                info.kind = KIND_TERRAIN;
+                info.tint = float3(1.0f, 1.0f, 1.0f);
+                push(ci, info);
+            }
+            pushBlock(c.decorDesc, c.decorInfo);
         }
         }  // ...and the end of the "not on the stage" branch above.
 

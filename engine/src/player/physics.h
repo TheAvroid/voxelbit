@@ -166,6 +166,10 @@ class Physics {
         // WOOD ON EARTH. A felled trunk digs in and stays where it lands; it
         // does not skid and it certainly does not bounce.
         timber_ = physics_->createMaterial(0.75f, 0.62f, 0.0f);
+        // ...AND IT MEANS IT. PhysX AVERAGES the two materials' restitution by
+        // default, so timber's 0 met the ground's 0.1 as 0.05 -- a trunk
+        // landing on its crown still sprang. MIN makes the log's 0 win.
+        timber_->setRestitutionCombineMode(physx::PxCombineMode::eMIN);
         controllers_ = PxCreateControllerManager(*scene_);
         if (!controllers_) {
             status_ = "PxCreateControllerManager failed";
@@ -1253,6 +1257,42 @@ class Physics {
         return k;
     }
 
+    // -- A FELLED TRUNK DOES NOT BOUNCE ------------------------------------
+    //
+    // (user 2026-09-27: "can you also make the trees 'weigh' more? when they
+    //  get chopped and fall over, they bounce around. this shouldnt really
+    //  happen.")
+    //
+    // MASS IS NOT WHAT BOUNCES A RIGID BODY -- restitution and the contact
+    // solver's depenetration are, and a heavier body rebounds exactly as high.
+    // Timber's own restitution was already 0 but averaged with the ground's
+    // 0.1 (see the combine mode on timber_), and a long compound landing on
+    // its crown is pushed back out of the height field hard enough to hop.
+    //
+    // SO A TIMBER BODY MAY NOT RISE FASTER THAN kTimberMaxRise. A toppling
+    // tree's centre of mass only ever goes DOWN, and so does a log rolling to
+    // rest, so upward speed on one is a bounce by definition. What is kept: the
+    // fall, the roll, the slide -- everything but the rebound. Kinematic
+    // (held, absorbing) and sleeping bodies are left alone.
+    static constexpr float kTimberMaxRise = 0.35f;   // m/s
+    void settleTimber() {
+#if V2_HAS_PHYSX
+        for (physx::PxRigidDynamic *a : bodies_) {
+            if (!a || a->isSleeping()) continue;
+            if (a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) continue;
+            physx::PxShape *sh = nullptr;
+            if (a->getShapes(&sh, 1) != 1 || !sh) continue;
+            physx::PxMaterial *m = nullptr;
+            if (sh->getMaterials(&m, 1) != 1 || m != timber_) continue;
+            physx::PxVec3 v = a->getLinearVelocity();
+            if (v.y > kTimberMaxRise) {
+                v.y = kTimberMaxRise;
+                a->setLinearVelocity(v, false);
+            }
+        }
+#endif
+    }
+
     // FIXED STEP, ACCUMULATED. A solver fed a variable dt gives answers that
     // change with the frame rate, and the only thing worse than a chip that
     // tumbles oddly is one that tumbles differently on two machines.
@@ -1281,6 +1321,7 @@ class Physics {
             const auto t0 = std::chrono::steady_clock::now();
             scene_->simulate(h);
             scene_->fetchResults(true);
+            settleTimber();
             const double ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - t0).count();
             stepMs_ = ms;

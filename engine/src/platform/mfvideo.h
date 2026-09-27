@@ -7,10 +7,8 @@
 //   VideoWriter   NV12 frames in, an mp4 out. Used by the live
 //                 recorder and, at a different bitrate and GOP, by the export.
 //   VideoReader   an mp4 in, decoded BGRA frames out, seekable by frame index.
-//                 Nothing in the engine reads takes back today -- this is kept
-//                 because the writer's constant-rate guarantee is only worth
-//                 anything if something can verify it, and because it is the
-//                 half any future editing or transcode step would need.
+//                 The video editor (videoedit.h) reads takes back through it
+//                 for its preview and for the source of every export.
 //
 // WHY MEDIA FOUNDATION AND NOT NVENC. NVENC would be faster and would let the
 // display texture reach the encoder without ever touching system memory, and
@@ -564,11 +562,17 @@ class VideoReader {
     // SetCurrentPosition flushes the decoder and lands on the preceding
     // keyframe: at a 1 s GOP, stepping forward through 30 frames is cheaper
     // than seeking and re-decoding up to 60.
+    //
+    // THE FRAME AT THE CURSOR IS BEHIND IT TOO. cursor_ is the frame already
+    // handed out, so asking for it again has to seek: reading forward from
+    // there returns the NEXT picture, one frame late and without complaint.
+    // Nothing hit that until the editor, which re-asks for a frame whenever a
+    // trim handle is dropped back where it started.
     bool readFrame(int64_t index, std::vector<uint8_t> &rgba) {
         if (!reader_ || index < 0) return false;
         if (frames_ > 0 && index >= frames_) return false;
 
-        if (cursor_ < 0 || index < cursor_ || index > cursor_ + kSeekAhead) {
+        if (cursor_ < 0 || index <= cursor_ || index > cursor_ + kSeekAhead) {
             if (!seekTo(index)) return false;
         }
 

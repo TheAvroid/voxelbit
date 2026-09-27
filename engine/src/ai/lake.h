@@ -52,7 +52,7 @@ inline constexpr int kBettaFrames = 8;
 // by `python tools/bake_desert_life.py cod`, the betta's route.
 inline constexpr int kCodFrames = 8;
 inline constexpr int kDflyFrames = 6;
-inline constexpr int kLilyModels = 3;
+inline constexpr int kLilyModels = 4;   // the fourth is the large pad in PINK flower -- see plLilyPad
 
 // -- HOW MANY OF EACH ARE ALIVE AT ONCE -------------------------------------
 //
@@ -1281,7 +1281,7 @@ class LakeLife {
         loadStrip(world, lifeDir + "/dragonfly", kDflyFrames, &dfly_, "dragonfly");
 
         static const char *kPads[kLilyModels] = {"lillypad_small", "lillypad_medium",
-                                                 "lillypad_large"};
+                                                 "lillypad_large", "lillypad_large_pink"};
         // THE PADS ARE GROWN, NOT READ (user 2026-09-26: "everything is now
         // procedurally generated with the exception of the life") -- a plant,
         // not a creature, so it comes from world/plantgen.h at the sizes the

@@ -1,0 +1,100 @@
+{
+    "map": {
+        "name": "voxelbit birch forest: the Boundary Waters lake country near Ely, Minnesota",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4709104_ne_15",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/bwca/naip/m_4709104_ne_15_060_20210725.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4709104_nw_15",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/bwca/naip/m_4709104_nw_15_060_20210725.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4709104_se_15",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/bwca/naip/m_4709104_se_15_060_20210725.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4709104_sw_15",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/bwca/naip/m_4709104_sw_15_060_20210725.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4709105_nw_15",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/bwca/naip/m_4709105_nw_15_060_20210725.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4709105_sw_15",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/bwca/naip/m_4709105_sw_15_060_20210725.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m USGS_1M_15_x60y531_MN_RainyLake_2020_B20",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/bwca/dem/USGS_1M_15_x60y531_MN_RainyLake_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_15_x60y532_MN_RainyLake_2020_B20",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/bwca/dem/USGS_1M_15_x60y532_MN_RainyLake_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_15_x61y531_MN_RainyLake_2020_B20",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/bwca/dem/USGS_1M_15_x61y531_MN_RainyLake_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_15_x61y532_MN_RainyLake_2020_B20",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/bwca/dem/USGS_1M_15_x61y532_MN_RainyLake_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            }
+        ]
+    }
+}

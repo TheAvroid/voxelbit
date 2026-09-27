@@ -148,6 +148,13 @@ inline int decorSink(int kind, int model, int sy, uint32_t seed, uint32_t cell) 
 
 // One solid thing, placed in the world.
 struct Solid {
+    // A BUSH: something a tool can hit and nothing can walk into (user
+    // 2026-09-27: "have all of the bushes on the ground be able to be hit with
+    // any tool. keep them with no hitboxes to the player"). Every collision
+    // loop skips it; the swing's ray (swingRayModels) does not.
+    // collidersNear leaves these out unless asked, so animals and perches
+    // never see them either.
+    bool toolOnly = false;
     float cx = 0.0f, cz = 0.0f;  // centre of the footprint, world metres
     // Half extents; the footprint is the ellipse inscribed in them. Zero by
     // default and never pushed that way -- a Solid that was never filled in
@@ -642,6 +649,7 @@ struct LifeAt {
 inline bool solidsContain(const Solid *list, int n, float x, float y, float z, float voxel) {
     for (int k = 0; k < n; ++k) {
         const Solid &s = list[k];
+        if (s.toolOnly) continue;   // a bush: hit by tools, never a wall -- see Solid::toolOnly
         if (s.hx <= 0.0f || s.hz <= 0.0f || y > s.top) continue;
         if (s.vol) {
             if (solidAtWorld(s, x, y, z, voxel)) return true;
@@ -683,6 +691,7 @@ inline float solidsFloor(const Solid *list, int n, float x, float z, float voxel
     const float ceil = g + rise;
     for (int k = 0; k < n; ++k) {
         const Solid &s = list[k];
+        if (s.toolOnly) continue;   // a bush: hit by tools, never a wall -- see Solid::toolOnly
         if (!s.standable || s.top <= top) continue;   // cannot raise the answer
         float y = 0.0f;
         if (solidColumnTop(s, x, z, voxel, &y) && y > top && y <= ceil) top = y;

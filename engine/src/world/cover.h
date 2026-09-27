@@ -118,6 +118,7 @@ class CoverField {
             exterior_ = uint8_t(best);
         }
         ok_ = true;
+        reopenEdgeRim();
         despeckleWater();
         return true;
     }
@@ -219,9 +220,53 @@ class CoverField {
         // did, which is beyond the data, and the ground is sliding toward the
         // exterior plain over the same stretch. A dithered boundary was the
         // alternative and it buys a speckled band instead of a clean one.
-        if (i < 0 || i >= w_ || j < 0 || j >= h_) return exterior_;
+        if (i < 0 || i >= w_ || j < 0 || j >= h_) return exteriorAt(i, j);
         return g_[(size_t)j * w_ + i];
     }
+
+    // -- ...BUT THE ONE CLASS STARTING AT THE BORDER WAS ITSELF A LINE ------
+    //
+    // (user 2026-09-27, at -5500 603 -1681: "the terrain is a straight line".)
+    // Forest one metre inside, meadow one metre out, the whole length of the
+    // window: a dead-straight change of colour, grass and trees along the
+    // border. So for the first 400 m the exterior is the data MIRRORED across
+    // the edge -- the photograph's own patches, continued rather than cut --
+    // and it hands over to the exterior class through blobs of a coherent
+    // value noise (64-cell lattice, smoothstepped), never per cell. That is
+    // the speckle the note above rejected; blobs are what land cover looks
+    // like anyway.
+    uint8_t exteriorAt(int i, int j) const {
+        const int oi = i < 0 ? -i : (i >= w_ ? i - (w_ - 1) : 0);
+        const int oj = j < 0 ? -j : (j >= h_ ? j - (h_ - 1) : 0);
+        const int out = oi > oj ? oi : oj;
+        const float cellM = float(mx_ / shrink_) > 0.01f ? float(mx_ / shrink_) : 0.01f;
+        const float band = kMirrorBandM / cellM;
+        if (float(out) >= band) return exterior_;
+        // Coherent 0..1 noise: bilinear, smoothstepped, over a 64-cell lattice.
+        auto h01 = [](int a, int b) {
+            uint32_t v = uint32_t(a) * 0x8DA6B343u ^ uint32_t(b) * 0xD8163841u ^ 0x5F3759DFu;
+            v ^= v >> 15; v *= 0x2C1B3C6Du; v ^= v >> 12; v *= 0x297A2D39u; v ^= v >> 15;
+            return float(v & 0xFFFFFFu) * (1.0f / 16777215.0f);
+        };
+        const int L = 64;
+        const int bi = (i >= 0 ? i / L : -((-i + L - 1) / L)), bj = (j >= 0 ? j / L : -((-j + L - 1) / L));
+        float fx = float(i - bi * L) / float(L), fz = float(j - bj * L) / float(L);
+        fx = fx * fx * (3.0f - 2.0f * fx);
+        fz = fz * fz * (3.0f - 2.0f * fz);
+        const float n0 = h01(bi, bj) + (h01(bi + 1, bj) - h01(bi, bj)) * fx;
+        const float n1 = h01(bi, bj + 1) + (h01(bi + 1, bj + 1) - h01(bi, bj + 1)) * fx;
+        const float n = n0 + (n1 - n0) * fz;
+        if (n < float(out) / band) return exterior_;
+        int mi = i < 0 ? -i - 1 : (i >= w_ ? 2 * w_ - 1 - i : i);
+        int mj = j < 0 ? -j - 1 : (j >= h_ ? 2 * h_ - 1 - j : j);
+        mi = mi < 0 ? 0 : (mi > w_ - 1 ? w_ - 1 : mi);
+        mj = mj < 0 ? 0 : (mj > h_ - 1 ? h_ - 1 : mj);
+        const uint8_t m = g_[(size_t)mj * w_ + mi];
+        // Never a lake: water needs ground shaped to hold it, and out here the
+        // ground is the blurred border, not the basin the photograph saw.
+        return (m >> 4) == Water ? exterior_ : m;
+    }
+    static constexpr float kMirrorBandM = 400.0f;
 
     // THE BYTE IS PACKED: class in the high nibble, ground-colour index in the
     // low one. Everything that used to read the byte as a class still can, as
@@ -290,8 +335,73 @@ class CoverField {
         // water, standing on the rising edge fade as a waterfall (user
         // 2026-09-26, at 3114 506 1417). Past the data it is deep water if
         // the exterior is water, and far inland otherwise.
-        if (gx < -0.5 || gy < -0.5 || gx > double(w_) - 0.5 || gy > double(h_) - 0.5)
-            return (exterior_ >> 4) == Water ? 127.0f : -128.0f;
+        if (gx < -0.5 || gy < -0.5 || gx > double(w_) - 0.5 || gy > double(h_) - 0.5) {
+            if ((exterior_ >> 4) == Water) return 127.0f;
+            // -- A LAKE CUT BY THE BORDER CLOSES, IT DOES NOT STOP (2026-09-27) --
+            //
+            // (user, at -5500 603 -1681: "the terrain is a straight line".) A
+            // Boundary Waters lake runs off the west edge of the window. Inside,
+            // its bed is carved 6.6 m under the line; one metre outside this
+            // said "far inland" and the carve stopped -- a straight 6.6 m wall
+            // under a water surface that ended in a straight line, 3 km long.
+            //
+            // So the field is read MIRRORED across the edge and eased toward
+            // land by how far out the point is: a lake that is 50 m from shore
+            // at the border carries on for up to 50 m and closes on a rounded
+            // shore -- the signed distance does the rounding. Land stays land.
+            const double mgx = gx < -0.5 ? -1.0 - gx : (gx > double(w_) - 0.5 ? 2.0 * w_ - 1.0 - gx : gx);
+            const double mgy = gy < -0.5 ? -1.0 - gy : (gy > double(h_) - 0.5 ? 2.0 * h_ - 1.0 - gy : gy);
+            const double outC = std::max(std::max(-0.5 - gx, gx - (double(w_) - 0.5)),
+                                         std::max(-0.5 - gy, gy - (double(h_) - 0.5)));
+            const float outM = float(std::max(0.0, outC) * mx_);   // real metres, as the field is
+            if (mgx < -0.5 || mgy < -0.5 || mgx > double(w_) - 0.5 || mgy > double(h_) - 0.5)
+                return -128.0f;   // beyond one window's width out: nothing to mirror
+            // -- ...AND THE SHORE IT CLOSES ON WANDERS (2026-09-27) ----------
+            //
+            // (user, at 5626 1197: "there is a straight line through the
+            //  terrain. it borders the water ... it needs to look more
+            //  natural".) The field saturates at 127 m, so a BIG lake cut by
+            //  the border -- Lake Tahoe on the east edge -- read 127 all along
+            //  it and closed at exactly 127 m out: a ruler-straight shore
+            //  1.7 km long. So how far a lake carries past the border is capped
+            //  by a reach that wanders along the edge, 25-110 m on a 150 m and
+            //  a 40 m swell, and the closing shore meanders like a real one. A
+            //  small lake that closes sooner than its cap is unchanged.
+            const float swell = 0.65f * edgeNoise(gx, gy, 150.0 / mx_, 0x51u) + 0.35f * edgeNoise(gx, gy, 40.0 / mx_, 0x52u);
+            const float reach = 25.0f + 85.0f * swell;
+            // CONTINUOUS AT THE BORDER: a cap (min(sd, reach) - out) dropped a
+            // 127 m reading to the reach in one step, and the bed carve -- which
+            // reads this field -- followed it in one step too: a straight 2 m
+            // underwater ledge along the edge. So the reading is SCALED from its
+            // value at the border down to zero at the closing distance instead.
+            // A lake that closes sooner than its reach does exactly as before
+            // (sd - out); a big one closes at the wandering reach.
+            const float sdm = shoreAtGrid(mgx, mgy);
+            if (sdm <= 0.0f) return std::max(-128.0f, sdm - outM);   // land at the border stays land
+            const float D = std::max(1.0f, std::min(sdm, reach));
+            return std::max(-128.0f, sdm * (1.0f - outM / D));
+        }
+        return shoreAtGrid(gx, gy);
+    }
+    // Coherent 0..1 value noise over a lattice of `cells` grid cells --
+    // bilinear, smoothstepped (exteriorAt's, as a function).
+    static float edgeNoise(double gx, double gy, double cells, uint32_t salt) {
+        auto h01 = [salt](int a, int b) {
+            uint32_t v = uint32_t(a) * 0x8DA6B343u ^ uint32_t(b) * 0xD8163841u ^ (0x5F3759DFu + salt * 0x9E3779B9u);
+            v ^= v >> 15; v *= 0x2C1B3C6Du; v ^= v >> 12; v *= 0x297A2D39u; v ^= v >> 15;
+            return float(v & 0xFFFFFFu) * (1.0f / 16777215.0f);
+        };
+        const double u = gx / std::max(1.0, cells), v = gy / std::max(1.0, cells);
+        const double fu0 = std::floor(u), fv0 = std::floor(v);
+        const int bi = int(fu0), bj = int(fv0);
+        float fx = float(u - fu0), fz = float(v - fv0);
+        fx = fx * fx * (3.0f - 2.0f * fx);
+        fz = fz * fz * (3.0f - 2.0f * fz);
+        const float n0 = h01(bi, bj) + (h01(bi + 1, bj) - h01(bi, bj)) * fx;
+        const float n1 = h01(bi, bj + 1) + (h01(bi + 1, bj + 1) - h01(bi, bj + 1)) * fx;
+        return n0 + (n1 - n0) * fz;
+    }
+    float shoreAtGrid(double gx, double gy) const {
         int x0 = int(std::floor(gx)), y0 = int(std::floor(gy));
         float tx = float(gx - x0), ty = float(gy - y0);
         if (x0 < 0)       { x0 = 0;      tx = 0.0f; }
@@ -668,13 +778,196 @@ class CoverField {
         // Write the decision back into the class nibble, keeping the colour.
         // A cell that GAINED water takes the ramp entry it already had; the
         // bed is painted by the terrain, not from here, so nothing reads it.
+        // The hole fill is ONE pass over the map, and when a DEM is coming it is
+        // done there instead -- see fillFlatHoles, which fills specks and flat
+        // holes together.
+        if (!deferHoleFill) fillEnclosedHoles(wet);
         for (size_t k = 0; k < n; ++k) {
             const uint8_t cls = g_[k] >> 4, col = g_[k] & 0x0Fu;
             if (wet[k] && cls != Water) g_[k] = uint8_t((Water << 4) | col);
             else if (!wet[k] && cls == Water) g_[k] = uint8_t((Rock << 4) | col);
         }
+        if (!deferHoleFill) buildShoreField();   // else fillFlatHoles builds it, once
+    }
+
+    // -- THE LAND RIM THE BAKE LEFT ROUND THE BORDER (2026-09-27) --------------
+    //
+    // (user, at 2663 469 3000: "theres a straight line in the terrain".)
+    //
+    // Where a lake runs off the edge of the window, the baked mask ends it one
+    // or two cells short: the last one or two rows (columns) are LAND right
+    // across the lake's width, while everywhere else they match the row inside.
+    // Measured on the Tahoe window: 799 cells on the south edge (a 250 m lake
+    // at x 2590-2850), 1,687 on the east edge (1,675 of them exactly two cells
+    // deep), 295 on the west. The DEM under them is the lake's flat surface.
+    // The shore field then put a shore ON THE BORDER, and the bed rose five
+    // metres in a dead-straight bank along it.
+    //
+    // So a border cell that is dry with water one or two cells in becomes water
+    // (its colour kept -- the terrain paints the bed). The lake then reaches the
+    // edge, and past it shoreDistanceRaw's mirror closes it on a rounded shore,
+    // as it already did for the lakes the bake left touching the border.
+    // Deeper dry runs (3+ cells) are left alone: those are real shores that
+    // happen to come near the edge.
+    void reopenEdgeRim() {
+        auto wetAt = [&](int i, int j) { return (g_[size_t(j) * size_t(w_) + size_t(i)] >> 4) == Water; };
+        auto wetten = [&](int i, int j) {
+            uint8_t &c = g_[size_t(j) * size_t(w_) + size_t(i)];
+            c = uint8_t((Water << 4) | (c & 0x0Fu));
+        };
+        if (w_ < 4 || h_ < 4) return;
+        size_t n = 0;
+        for (int e = 0; e < 4; ++e) {
+            const int len = e < 2 ? w_ : h_;
+            for (int k = 0; k < len; ++k) {
+                // cell at depth d in from edge e, along it at k
+                auto ij = [&](int d, int &i, int &j) {
+                    switch (e) {
+                        case 0: i = k, j = d; break;
+                        case 1: i = k, j = h_ - 1 - d; break;
+                        case 2: i = d, j = k; break;
+                        default: i = w_ - 1 - d, j = k; break;
+                    }
+                };
+                int i, j;
+                ij(0, i, j);
+                if (wetAt(i, j)) continue;
+                int d = 1;
+                for (; d <= 2; ++d) {
+                    ij(d, i, j);
+                    if (wetAt(i, j)) break;
+                }
+                if (d > 2) continue;
+                for (int s = 0; s < d; ++s) {
+                    ij(s, i, j);
+                    wetten(i, j);
+                    ++n;
+                }
+            }
+        }
+        if (n) std::printf("[cover] %zu border cells given back to the lakes they cut\n", n);
+    }
+
+    // -- SPECKS OF "LAND" IN OPEN WATER (2026-09-27) -------------------------
+    //
+    // (user, at 4817 165 -659 on Lake Tahoe: "there are alot of scattered
+    //  terrain in the lake. can you remove it".)
+    //
+    // The photograph's water mask has holes where the lake is not dark --
+    // sun glint, whitecaps, a boat -- and the majority passes above only close
+    // a hole ONE cell wide. Every surviving hole stood as ground at the lake's
+    // own level (the DEM is hydro-flattened), so the lake was dotted with flat
+    // specks of terrain poking through the surface.
+    //
+    // So: every 4-connected patch of not-water that does NOT touch the edge of
+    // the raster is, by construction, ringed by water; if it is smaller than
+    // kHoleMaxM2 it is a hole in the mask, not an island, and it becomes water.
+    // Real islands keep their shores -- Fannette, in Emerald Bay, is ~13,000
+    // m2, twenty-six times the limit. Span flood fill, so the land's one giant
+    // component costs a small stack rather than a queue of tens of millions.
+    static constexpr float kHoleMaxM2 = 500.0f;
+    void fillEnclosedHoles(std::vector<uint8_t> &wet) const {
+        fillEnclosedHoles(wet, kHoleMaxM2, [](const std::vector<uint32_t> &) { return true; });
+    }
+    // The general form: fill every enclosed not-water patch up to maxM2 that
+    // `keep` says is really water. See fillFlatHoles for the second caller.
+    template <class Pred>
+    size_t fillEnclosedHoles(std::vector<uint8_t> &wet, float maxM2, Pred keep) const {
+        const size_t n = size_t(w_) * size_t(h_);
+        const double cellM2 = std::max(1e-6, mx_ * my_);   // real metres, as kHoleMaxM2 is
+        const size_t maxCells = size_t(std::max(1.0, double(maxM2) / cellM2));
+        std::vector<uint8_t> seen(n, 0);
+        std::vector<uint32_t> cells;
+        std::vector<std::pair<int, int>> stack;
+        size_t filled = 0, holes = 0;
+        for (int j0 = 0; j0 < h_; ++j0)
+            for (int i0 = 0; i0 < w_; ++i0) {
+                const size_t k0 = size_t(j0) * w_ + i0;
+                if (wet[k0] || seen[k0]) continue;
+                // One component, by spans.
+                cells.clear();
+                bool edge = false, big = false;
+                size_t area = 0;
+                stack.clear();
+                stack.push_back({i0, j0});
+                seen[k0] = 1;
+                while (!stack.empty()) {
+                    auto [x, y] = stack.back();
+                    stack.pop_back();
+                    int xl = x, xr = x;
+                    const size_t row = size_t(y) * w_;
+                    while (xl > 0 && !wet[row + xl - 1] && !seen[row + xl - 1]) { --xl; seen[row + xl] = 1; }
+                    while (xr < w_ - 1 && !wet[row + xr + 1] && !seen[row + xr + 1]) { ++xr; seen[row + xr] = 1; }
+                    if (xl == 0 || xr == w_ - 1 || y == 0 || y == h_ - 1) edge = true;
+                    area += size_t(xr - xl + 1);
+                    if (!big) {
+                        if (area > maxCells) { big = true; cells.clear(); }
+                        else for (int x2 = xl; x2 <= xr; ++x2) cells.push_back(uint32_t(row + x2));
+                    }
+                    for (int dy = -1; dy <= 1; dy += 2) {
+                        const int y2 = y + dy;
+                        if (y2 < 0 || y2 >= h_) continue;
+                        const size_t r2 = size_t(y2) * w_;
+                        for (int x2 = xl; x2 <= xr; ++x2) {
+                            const size_t k2 = r2 + x2;
+                            if (wet[k2] || seen[k2]) continue;
+                            seen[k2] = 1;
+                            stack.push_back({x2, y2});
+                        }
+                    }
+                }
+                if (edge || big || !keep(cells)) continue;
+                for (uint32_t k : cells) wet[k] = 1u;
+                filled += cells.size();
+                ++holes;
+            }
+        if (holes)
+            std::printf("[cover] %zu holes in the water mask filled (%zu cells, each under %.0f m2)\n",
+                        holes, filled, double(maxM2));
+        return holes;
+    }
+
+  public:
+    // -- ...AND THE BIG ONES, IF THEY ARE FLAT (same ask, 2026-09-27) --------
+    //
+    // A pale shoal or a glinting streak can be far bigger than a speck -- one
+    // at 4817, -659 was a 150 x 30 m ribbon of dots -- and area alone cannot
+    // tell it from an island. HEIGHT can: 3DEP is hydro-flattened, so a hole in
+    // the water mask is DEAD FLAT at the lake's level, and an island rises out
+    // of it. Any enclosed not-water patch up to kFlatHoleMaxM2 whose ground
+    // varies by less than kFlatHoleM is water. `heightAt(x, z)` is the DEM, in
+    // world metres; the cell centre is the inverse of raw()'s mapping.
+    static constexpr float kFlatHoleMaxM2 = 200000.0f;   // 20 ha
+    bool deferHoleFill = false;   // set by VoxelTerrain::loadCover: fillFlatHoles does both
+    static constexpr float kFlatHoleM = 0.25f;
+    template <class HeightFn>
+    void fillFlatHoles(HeightFn heightAt) {
+        if (!ok_ || w_ < 3 || h_ < 3) return;
+        const size_t n = size_t(w_) * size_t(h_);
+        std::vector<uint8_t> wet(n);
+        for (size_t k = 0; k < n; ++k) wet[k] = (g_[k] >> 4) == Water ? 1u : 0u;
+        const double cellM2 = std::max(1e-6, mx_ * my_);
+        const size_t holes = fillEnclosedHoles(wet, kFlatHoleMaxM2, [&](const std::vector<uint32_t> &cells) {
+            if (double(cells.size()) * cellM2 <= double(kHoleMaxM2)) return true;   // a speck
+            float lo = 1e30f, hi = -1e30f;
+            for (uint32_t k : cells) {
+                const int i = int(k % uint32_t(w_)), j = int(k / uint32_t(w_));
+                const float x = float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_);
+                const float z = float((double(j) - h_ * 0.5 + 0.5) * my_ / shrink_);
+                const float h = heightAt(x, z);
+                lo = std::min(lo, h);
+                hi = std::max(hi, h);
+                if (hi - lo >= kFlatHoleM) return false;
+            }
+            return true;
+        });
+        if (holes)
+            for (size_t k = 0; k < n; ++k)
+                if (wet[k] && (g_[k] >> 4) != Water) g_[k] = uint8_t((Water << 4) | (g_[k] & 0x0Fu));
         buildShoreField();
     }
+
+  private:
 
     // THE SHORE PLANE IS SIGNED, AND THAT IS WHY THE WATERLINE IS A CURVE.
     //

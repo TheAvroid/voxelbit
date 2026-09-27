@@ -327,7 +327,7 @@
     // ITS OWN VECTOR, so a wide gather cannot leave the walk's list holding
     // half the wood for the rest of the frame.
     WalkWorld wideWalkWorld(float reachM) {
-        world_.collidersNear(player_.pos, reachM, &wideSolids_);
+        world_.collidersNear(player_.pos, reachM, &wideSolids_, /*withToolOnly=*/true);
         if (world_.levelOn()) {
             Solid lv;
             if (world_.levelSolid(&lv)) wideSolids_.push_back(lv);
@@ -360,7 +360,7 @@
     }
 
     WalkWorld walkWorld() {
-        world_.collidersNear(player_.pos, 6.0f, &solids_);
+        world_.collidersNear(player_.pos, 6.0f, &solids_, /*withToolOnly=*/true);
         // THE LEVEL IS NOT IN A CHUNK, so collidersNear cannot find it: that
         // walk goes through the resident chunk map and this building is four
         // kilometres from the nearest chunk and 640 m over it. One solid,

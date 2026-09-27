@@ -118,7 +118,7 @@
             };
             if (!tillableHere()) {
                 std::printf("  nothing here a hoe can turn -- travelling to the oak: %s\n",
-                            runCommand("/locate oak").c_str());
+                            runCommand("/tp oak").c_str());
                 if (!tillableHere()) {
                     std::printf("  SKIPPED -- no tillable earth in this world\n");
                     return;
@@ -3256,7 +3256,7 @@
         warmLife(pos_, 30);
 
         // ---- the survey ---------------------------------------------------
-        std::printf("\n  -- what /locate finds from here --\n");
+        std::printf("\n  -- what /tp finds from here --\n");
         // "lives" IS A SET AND NEEDS THE ROOM TO SAY SO -- bunnies.h's
         // woodsName prints "birch and oak", which is the whole point of the
         // column and does not fit in six characters.
@@ -3332,7 +3332,7 @@
             // it is sparse. A line that gives the wrong reason for a real
             // miss is worse than no line -- it sends the next reader to the
             // band table to fix something that is not there.
-            const char *why = "(not this wood -- /locate will travel)";
+            const char *why = "(not this wood -- /tp will travel)";
             // -- A BEE IS GATED ON A LANDMARK, NOT ON A WOOD ---------------
             //
             // kBeeHiveM is 40 m: a bee exists because a HIVE is within forty
@@ -3349,7 +3349,7 @@
             // one to find at all.
             if (ln.life == Life::Bee && hivesNear_.empty()) {
                 elsewhere = true;
-                why = "(no hive within 40 m -- /locate will travel)";
+                why = "(no hive within 40 m -- /tp will travel)";
             }
             // -- AND A HIVE IS THE SPARSE LANDMARK THE BEE IS GATED ON -------
             //
@@ -3397,7 +3397,7 @@
                 }
                 if (perchable == 0) {
                     elsewhere = true;
-                    why = "(no tree tall enough within 42 m -- /locate will travel)";
+                    why = "(no tree tall enough within 42 m -- /tp will travel)";
                 }
             }
             // -- AND A CROP IS SPARSE, WHICH IS NOT THE SAME AS MISSING ------
@@ -3476,7 +3476,7 @@
                 Vec3 at{0, 0, 0};
                 float d = 0.0f;
                 const bool got = lake_.nearestFish(pos_, s, &at, &d);
-                std::printf("  species %d  %-9s %2d alive   /locate %-9s %s\n", s, kFish[s],
+                std::printf("  species %d  %-9s %2d alive   /tp %-9s %s\n", s, kFish[s],
                             byFish[s], kFish[s],
                             got ? "finds one" : (byFish[s] ? "FINDS NOTHING -- WRONG" : "none"));
                 if (!got && byFish[s]) ++wrong;
@@ -3518,16 +3518,20 @@
                 const char *pinned = world_.terrain.woodName(pos_.x, pos_.z);
                 for (const BiomeName &bn : biomeNames()) {
                     const Vec3 from = pos_;
-                    const std::string reply = runCommand(std::string("/locate ") + bn.name);
-                    const bool mine = std::string(pinned) == bn.name;
+                    const std::string reply = runCommand(std::string("/tp ") + bn.name);
+                    // A MEASURED FOREST WITH A BIRCH WOOD HAS TWO WOODS: the
+                    // birch is reachable too, and must land IN the birch.
+                    const bool twoWoods = world_.terrain.hasBirchMap() && bn.biome == Biome::Birch;
+                    const bool mine = std::string(pinned) == bn.name || twoWoods;
                     const bool moved = std::fabs(pos_.x - from.x) > 0.5f ||
                                        std::fabs(pos_.z - from.z) > 0.5f;
                     // The refusal names the flag that would put that wood in
                     // reach -- see the reply itself for why "pinned" is not the
                     // word to look for any more.
                     const bool says = reply.find("--all-woods") != std::string::npos;
-                    const bool right = mine ? (moved && !says) : (says && !moved);
-                    std::printf("  /locate %-6s in a %s world -> %-42s %s\n", bn.name, pinned,
+                    const bool landedRight = !twoWoods || std::string(world_.terrain.woodName(pos_.x, pos_.z)) == bn.name;
+                    const bool right = mine ? (moved && !says && landedRight) : (says && !moved);
+                    std::printf("  /tp %-6s in a %s world -> %-42s %s\n", bn.name, pinned,
                                 reply.c_str(),
                                 right ? (mine ? "teleported" : "says so, which is right")
                                       : (mine ? "DID NOT TELEPORT -- WRONG"
@@ -3543,10 +3547,10 @@
                 }
             } else
             for (const BiomeName &bn : biomeNames()) {
-                const std::string reply = runCommand(std::string("/locate ") + bn.name);
+                const std::string reply = runCommand(std::string("/tp ") + bn.name);
                 const char *landed = world_.terrain.woodName(pos_.x, pos_.z);
                 const bool right = std::string(landed) == bn.name;
-                std::printf("  /locate %-6s -> %8.0f  lands in the %-5s wood  %s\n", bn.name,
+                std::printf("  /tp %-6s -> %8.0f  lands in the %-5s wood  %s\n", bn.name,
                             double(pos_.x), landed,
                             right ? "correct" : "THE WRONG WOOD -- WRONG");
                 if (!right) ++wrong;
@@ -3555,7 +3559,7 @@
             // table like this rots: a name that answers and an alias that does
             // not look identical until someone types the alias.
             for (const BiomeName &bn : biomeNames()) {
-                const std::string reply = runCommand(std::string("/locate ") + bn.alias);
+                const std::string reply = runCommand(std::string("/tp ") + bn.alias);
                 const bool known = reply.find("nothing called") == std::string::npos;
                 if (!known) {
                     std::printf("  alias '%s' is not recognised -- WRONG\n", bn.alias);
@@ -3597,7 +3601,7 @@
                 struct Probe { const char *typed; bool wantHit; };
                 const Probe kProbe[] = {
                     {"/loc", true}, {"loc", true}, {"/LOC", true},
-                    {"/locate ", true}, {"/locate wat", true}, {"/locate zzz", false},
+                    {"/tp ", true}, {"/tp wat", true}, {"/tp zzz", false},
                 };
                 for (const Probe &pr : kProbe) {
                     const std::vector<std::string> hits = completions(pr.typed);
@@ -3615,10 +3619,10 @@
                 {
                     const std::string nm = poi_.all()[0].name;
                     const std::vector<std::string> hits =
-                        completions("/locate " + nm.substr(0, 2));
+                        completions("/tp " + nm.substr(0, 2));
                     bool offered = false;
                     for (const std::string &hnm : hits) offered |= (hnm == nm);
-                    std::printf("  tab after \"/locate %s\" offers '%s': %s\n",
+                    std::printf("  tab after \"/tp %s\" offers '%s': %s\n",
                                 nm.substr(0, 2).c_str(), nm.c_str(),
                                 offered ? "yes" : "NO -- WRONG");
                     if (!offered) ++wrong;
@@ -3638,7 +3642,7 @@
                     if (!pl) continue;
                     const float tx = pl->x, tz = pl->z;
                     const std::string nm = pl->name;
-                    const std::string reply = runCommand("/locate " + nm);
+                    const std::string reply = runCommand("/tp " + nm);
                     // Streamed before it is asked about, for runLocateTest's
                     // own reason: collidersNear only sees RESIDENT chunks.
                     for (int i = 0; i < 200; ++i) {
@@ -3647,7 +3651,7 @@
                     }
                     const bool wet = wetColumnAt(pos_.x, pos_.z);
                     const float off = std::hypot(tx - pos_.x, tz - pos_.z);
-                    std::printf("  /locate %-10s -> \"%s\"\n", nm.c_str(), reply.c_str());
+                    std::printf("  /tp %-10s -> \"%s\"\n", nm.c_str(), reply.c_str());
                     std::printf("      stood (%.0f, %.0f, %.0f)  %.0f m from the "
                                 "%s  in water: %s\n",
                                 pos_.x, pos_.y, pos_.z, off, k ? "summit" : "lake's centre",
@@ -3673,12 +3677,12 @@
                 break;
             }
             if (!pick) {
-                std::printf("  no %s life in range to try -- /locate would travel\n",
+                std::printf("  no %s life in range to try -- /tp would travel\n",
                             pass ? "water" : "land");
                 continue;
             }
             const Vec3 target = at;
-            const std::string reply = runCommand(std::string("/locate ") + pick->name);
+            const std::string reply = runCommand(std::string("/tp ") + pick->name);
             // THE GROUND YOU LANDED ON HAS TO BE STREAMED BEFORE IT CAN BE
             // ASKED ABOUT. collidersNear only sees RESIDENT chunks, so a trunk
             // check run on the frame of the teleport reads an empty list and
@@ -3693,7 +3697,7 @@
             const float off = std::hypot(target.x - pos_.x, target.z - pos_.z);
             const bool wet = wetColumnAt(pos_.x, pos_.z);
             const bool tree = trunkAt(pos_.x, pos_.z);
-            std::printf("  /locate %-10s -> \"%s\"\n", pick->name, reply.c_str());
+            std::printf("  /tp %-10s -> \"%s\"\n", pick->name, reply.c_str());
             // "from" RATHER THAN "asked", because the stand-off is where the
             // ring STARTS and not what the answer has to be: a fish five
             // metres out from the bank is reached from the bank, which is
@@ -3760,7 +3764,7 @@
             const LifeName *fr = nullptr;
             for (const LifeName &ln : lifeNames())
                 if (std::string(ln.name) == "frog") fr = &ln;
-            std::printf("\n  -- /locate frog, the one row gated by a wood AND by water --\n");
+            std::printf("\n  -- /tp frog, the one row gated by a wood AND by water --\n");
             if (!fr) {
                 std::printf("  NO FROG ROW -- WRONG\n");
                 ++wrong;
@@ -3919,7 +3923,7 @@
         // is a pure function of the asset.
         {
             const auto &maps = world_.levelMaps();
-            std::printf("\n  -- what /locate finds in the arcade --\n");
+            std::printf("\n  -- what /tp finds in the arcade --\n");
             if (maps.empty()) {
                 std::printf("  no maps -- the level asset has no .maps sidecar beside it; "
                             "run tools/voxelize_arcade.py\n");
@@ -4045,7 +4049,7 @@
                     ++wrong;
                     continue;
                 }
-                const std::string said = runCommand(std::string("/locate ") + kFruit[i]);
+                const std::string said = runCommand(std::string("/tp ") + kFruit[i]);
                 pos_ = player_.eyePosition();
                 // -- THE TRAVEL ARM, WHICH IS THE ONE A PLAYER MEETS FIRST ---
                 //
@@ -4069,14 +4073,14 @@
                     // world and pushed this test past ten minutes, which is
                     // long enough that it stops being run.
                     if (walked) {
-                        std::printf("  /locate %-6s -> %s\n      (the same trip the %s just "
+                        std::printf("  /tp %-6s -> %s\n      (the same trip the %s just "
                                     "made -- not walked twice)\n",
                                     kFruit[i], said.c_str(), kFruit[1 - i]);
                         continue;
                     }
                     walked = true;
                     if (world_.terrain.forced) {
-                        std::printf("  /locate %-6s -> %s\n      (pinned to one wood -- there "
+                        std::printf("  /tp %-6s -> %s\n      (pinned to one wood -- there "
                                     "is nowhere to travel, and saying so is the answer)\n",
                                     kFruit[i], said.c_str());
                         continue;
@@ -4107,7 +4111,7 @@
                     // species filter and the arrival. Between them the claim
                     // is covered; it is only covering it in ONE run that the
                     // hardware refuses.
-                    std::printf("  /locate %-6s -> %s\n", kFruit[i], said.c_str());
+                    std::printf("  /tp %-6s -> %s\n", kFruit[i], said.c_str());
                     std::printf("      landed in the %s wood   %s\n",
                                 world_.terrain.woodName(pos_.x, pos_.z),
                                 inOak ? "travelled (run --oak to see the crop checked)"
@@ -4133,7 +4137,7 @@
                 // trunk it landed in -- so the arrival is at least `stand` and
                 // a few metres more is the ring doing its job, not a miss.
                 const bool closeEnough = d >= row->stand - 1.5f && d < row->stand + 6.0f;
-                std::printf("  /locate %-6s -> %s\n", kFruit[i], said.c_str());
+                std::printf("  /tp %-6s -> %s\n", kFruit[i], said.c_str());
                 std::printf("      stood %.1f m off (asked %.1f), crosshair %.3f   %s\n", d,
                             row->stand, dot,
                             (closeEnough && dot > 0.99f) ? "on it" : "WRONG");
@@ -4144,6 +4148,31 @@
             // block. The player still goes home: a test that ends somewhere
             // other than it started is one you cannot read the last section of.
             teleportTo(spawn.x, spawn.z);
+        }
+
+        // ---- /tp TO COORDINATES ----------------------------------------------
+        // x z lands on the ground there; x y z with y above the ground lands
+        // with the EYE at y, which is the number /where prints back; junk is
+        // not a coordinate and falls through to the name tables.
+        {
+            std::printf("\n  -- /tp to coordinates --\n");
+            const Vec3 home = pos_;
+            const float gx = home.x + 40.0f, gz = home.z - 30.0f;
+            std::string said = runCommand("/tp " + std::to_string(gx) + " " + std::to_string(gz));
+            const bool okXZ = std::fabs(pos_.x - gx) < 7.0f && std::fabs(pos_.z - gz) < 7.0f;
+            std::printf("  /tp x z          -> \"%s\"  %s\n", said.c_str(), okXZ ? "arrived" : "WRONG");
+            const float wantY = pos_.y + 50.0f;
+            said = runCommand("/tp " + std::to_string(gx) + ", " + std::to_string(wantY) + ", " +
+                              std::to_string(gz));
+            const bool okXYZ = std::fabs(pos_.y - wantY) < 0.5f;
+            std::printf("  /tp x, y, z      -> \"%s\"  %s\n", said.c_str(), okXYZ ? "eye at y" : "WRONG");
+            said = runCommand("/tp 12 abc");
+            const bool okJunk = said.find("nothing called") != std::string::npos;
+            std::printf("  /tp 12 abc       -> %s\n", okJunk ? "not a coordinate, as it should be" : "WRONG");
+            if (!okXZ) ++wrong;
+            if (!okXYZ) ++wrong;
+            if (!okJunk) ++wrong;
+            teleportTo(home.x, home.z);
         }
 
         std::printf("\n  %s\n", wrong ? "FAIL" : "PASS -- every row is wired to its own animal, "
@@ -4269,7 +4298,7 @@
         }();
         ++editLiveFrame_;
         if (editLiveFrame_ == kEditLiveWarm / 3) {
-            std::printf("  edit     /locate oak: %s\n", runCommand("/locate oak").c_str());
+            std::printf("  edit     /tp oak: %s\n", runCommand("/tp oak").c_str());
             std::fflush(stdout);
         }
         if (editLiveFrame_ < kEditLiveWarm) return;
@@ -4389,8 +4418,8 @@
                 return std::string(e ? e : "");
             }();
             if (!locate.empty() && fellLiveFrame_ == kFellLiveWarmFrames / 3) {
-                std::printf("  live     /locate %s\n", locate.c_str());
-                runCommand("/locate " + locate);
+                std::printf("  live     /tp %s\n", locate.c_str());
+                runCommand("/tp " + locate);
             }
             if (fellLiveFrame_ < kFellLiveWarmFrames) return;
             std::printf("\n=== FELL LIVE === (the real frame loop, frame %d)\n", fellLiveFrame_);

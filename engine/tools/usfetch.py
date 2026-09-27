@@ -41,12 +41,13 @@ def fetch(url, dst):
 def main():
     out = sys.argv[1]
     w, s, e, n = map(float, sys.argv[2:6])
+    skip_dem = "--no-dem" in sys.argv
     bbox = "%f,%f,%f,%f" % (w, s, e, n)
     os.makedirs(os.path.join(out, "dem"), exist_ok=True)
     os.makedirs(os.path.join(out, "naip"), exist_ok=True)
 
     # -- 3DEP 1 m: one file per 10 km tile, newest project wins -------------
-    items = json.load(get(TNM.replace("{bbox}", bbox)))["items"]
+    items = [] if skip_dem else json.load(get(TNM.replace("{bbox}", bbox)))["items"]
     best = {}
     for it in items:
         url = it["downloadURL"]
@@ -55,7 +56,11 @@ def main():
         if not tile:
             continue
         key = zone + tile
-        if key not in best or it.get("publicationDate", "") > best[key].get("publicationDate", ""):
+        # THE MOST COMPLETE FILE, then the newest: a later project that only
+        # clips the tile's corner (Kebler Pass: a 14 MB 2026 fragment against
+        # the full 200 MB 2019 tile) must not replace the whole tile.
+        rank = (it.get("sizeInBytes", 0) or 0, it.get("publicationDate", ""))
+        if key not in best or rank > (best[key].get("sizeInBytes", 0) or 0, best[key].get("publicationDate", "")):
             best[key] = it
     print("dem: %d tiles" % len(best), flush=True)
     for key, it in sorted(best.items()):
@@ -66,7 +71,11 @@ def main():
     # -- NAIP: newest year's quarter-quads ------------------------------------
     body = json.dumps({"collections": ["naip"], "bbox": [w, s, e, n], "limit": 100}).encode()
     feats = json.load(get(PC_SEARCH, body, {"Content-Type": "application/json"}))["features"]
+    # --naip-year Y picks a year (Minnesota's newest is 0.3 m, 1.6 GB a tile --
+    # a 0.6 m year is plenty under a 1 m DEM); default the newest.
     year = max(int(f["properties"]["naip:year"]) for f in feats)
+    if "--naip-year" in sys.argv:
+        year = int(sys.argv[sys.argv.index("--naip-year") + 1])
     feats = [f for f in feats if int(f["properties"]["naip:year"]) == year]
     token = json.load(get(PC_TOKEN))["token"]
     print("naip: %d quarter-quads from %d" % (len(feats), year), flush=True)

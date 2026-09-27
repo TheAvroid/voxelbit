@@ -518,6 +518,8 @@ struct Swing {
     // for one cap. The audio is the only reader: the engine this came from
     // leaves a mushroom cap silent.
     bool soft = false;
+    // A BUSH (Solid::toolOnly): every tool takes it, not only the axe.
+    bool anyTool = false;
 
     // WHAT A LOOSE BODY IS MADE OF, on a Loose hit and only then.
     //
@@ -656,7 +658,8 @@ inline Swing swingRayModels(const WalkWorld &w, const Vec3 &eye, const Vec3 &dir
         // reasoning, in its own words: "a saguaro is a fleshy plant, which is
         // what a mushroom is". The two now agree about what a cactus is instead
         // of disagreeing across two files.
-        out.soft = s.bouncy || s.modelKind == 7 || s.modelKind == 8;
+        out.soft = s.bouncy || s.modelKind == 7 || s.modelKind == 8 || s.toolOnly;
+        out.anyTool = s.toolOnly;   // a bush takes any tool -- see toolTakes
         out.material = mat::AIR;
         out.dist = t;
         out.point = eye + dir * t;
@@ -705,6 +708,7 @@ inline bool toolTakes(Takes t, const Swing &s) {
     // Standing and fallen disagreeing about which tool works is exactly the
     // shape of bug the note above this function exists to prevent.
     // -----------------------------------------------------------------------
+    if (s.anyTool) return t != Takes::Nothing;   // a bush: axe, pick, shovel, hoe alike
     if (s.soft) return t == Takes::Wood || t == Takes::Stone;
     // A LOOSE BODY CARRIES ITS OWN ANSWER, so this is one comparison and not a
     // fourth arm in every case below. A felled tree is wood wherever it is

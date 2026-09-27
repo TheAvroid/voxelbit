@@ -517,24 +517,53 @@ struct PlCap {
     float pw;              // dome exponent: 2 is a half-ellipsoid, higher is a flatter bun
     float lump = 0.0f;     // how far the rim wanders, as a fraction of the radius
     float lumpPh = 0.0f;
+    // -- ORGANIC (user 2026-09-27: "they are currently very round domes. I want
+    //    you to make them more organic looking. more irregular") ------------
+    // A real cap is never a turned dome: it LEANS (tiltX/Y, voxels of rise at
+    // the rim), its margin WAVES up and down as it goes round (wave, voxels at
+    // the rim), its top is LUMPY (bump, voxels), and its outline is ragged
+    // (lump, now three harmonics). All zero is the old dome, exactly.
+    float tiltX = 0.0f, tiltY = 0.0f;
+    float wave = 0.0f, wavePh = 0.0f;
+    float bump = 0.0f;
+    uint32_t seed = 0;
 };
 
 // The radial distance of a voxel from the cap axis, 1 at the rim of the
-// underside.
+// underside -- with a ragged outline: three harmonics, not one.
 inline float plCapU(const PlCap &k, int x, int y) {
     const float dx = (float(x) + 0.5f - k.cx) / k.rx, dy = (float(y) + 0.5f - k.cy) / k.ry;
     float u = std::sqrt(dx * dx + dy * dy);
-    if (k.lump > 0.0f) u *= 1.0f + k.lump * std::sin(3.0f * std::atan2(dy, dx) + k.lumpPh);
+    if (k.lump > 0.0f) {
+        const float a = std::atan2(dy, dx);
+        u *= 1.0f + k.lump * (0.55f * std::sin(3.0f * a + k.lumpPh) + 0.3f * std::sin(5.0f * a + 2.1f * k.lumpPh + 1.0f) +
+                              0.2f * std::sin(8.0f * a + 0.7f * k.lumpPh + 2.3f));
+    }
     return u;
 }
+// How far this column of the cap is lifted (or dropped), in voxels: the lean,
+// the wavy margin (growing toward the rim), and a coarse lumpiness.
+inline float plCapLift(const PlCap &k, int x, int y) {
+    if (k.tiltX == 0.0f && k.tiltY == 0.0f && k.wave == 0.0f && k.bump == 0.0f) return 0.0f;
+    const float dx = (float(x) + 0.5f - k.cx) / k.rx, dy = (float(y) + 0.5f - k.cy) / k.ry;
+    const float rr = std::min(1.2f, std::sqrt(dx * dx + dy * dy));
+    float lift = k.tiltX * dx + k.tiltY * dy;
+    lift += k.wave * rr * rr * std::sin(4.0f * std::atan2(dy, dx) + k.wavePh);
+    if (k.bump > 0.0f) lift += k.bump * (plHashUnit(x >> 1, y >> 1, 11, k.seed) - 0.5f) * rr;
+    return lift;
+}
 // How far out the cap reaches at layer z, as a fraction of the rim; <0 off it.
-inline float plCapRad(const PlCap &k, int z) {
-    if (z < k.zb || z > k.zt) return -1.0f;
-    const float h = float(z - k.zb) / float(k.zt - k.zb + 1);
+inline float plCapRadF(const PlCap &k, float z) {
+    if (z < float(k.zb) - 0.5f || z > float(k.zt) + 0.5f) return -1.0f;
+    const float h = std::clamp((z - float(k.zb)) / float(k.zt - k.zb + 1), 0.0f, 1.0f);
     return std::pow(std::max(0.0f, 1.0f - std::pow(h, k.pw)), 1.0f / k.pw);
 }
+inline float plCapRad(const PlCap &k, int z) {
+    if (z < k.zb || z > k.zt) return -1.0f;
+    return plCapRadF(k, float(z));
+}
 inline bool plInCap(const PlCap &k, int x, int y, int z) {
-    const float rad = plCapRad(k, z);
+    const float rad = plCapRadF(k, float(z) - plCapLift(k, x, y));
     return rad >= 0.0f && plCapU(k, x, y) <= rad;
 }
 
@@ -542,22 +571,37 @@ inline bool plInCap(const PlCap &k, int x, int y, int z) {
 // 0..1 across its layer, h is 0..1 bottom to top, `under` is true for the
 // underside a viewer sees from below (gills or pores).
 template <class Paint>
-inline void plStampCap(PlCanvas &c, const PlCap &k, Paint paint) {
-    for (int z = k.zb; z <= k.zt; ++z) {
-        const float rad = plCapRad(k, z);
-        const float h = float(z - k.zb) / float(std::max(1, k.zt - k.zb));
+inline void plStampCap(PlCanvas &c, const PlCap &k0, Paint paint, bool full = false) {
+    // THE LAST-RESORT DRAW HAS TO FILL ITS BOX, and a ragged outline can pull
+    // the rim in off an edge -- so it keeps the lean, the wave and the lumps
+    // and loses only the ragged outline.
+    PlCap k = k0;
+    if (full) k.lump = 0.0f;
+    // The lifted surface can reach a layer or two either side of zb..zt; the
+    // PAINT is handed the layer UNLIFTED, so every rule written against zb
+    // (the gills on the underside, the bands by height) follows the cap
+    // wherever it leans.
+    const int z0 = std::max(0, k.zb - 2), z1 = std::min(c.mo.sz - 1, k.zt + 2);
+    for (int z = z0; z <= z1; ++z) {
         bool any = false;
         for (int y = 0; y < c.mo.sy; ++y)
             for (int x = 0; x < c.mo.sx; ++x) {
+                const float lift = plCapLift(k, x, y);
+                const float zf = float(z) - lift;
+                const float rad = plCapRadF(k, zf);
+                if (rad < 0.0f) continue;
                 const float u = plCapU(k, x, y);
                 if (u > rad) continue;
-                const bool under = (z == k.zb) || !plInCap(k, x, y, z - 1);
-                c.set(x, y, z, paint(x, y, z, rad > 0.0f ? u / rad : 0.0f, h, under));
+                const int zp = std::clamp(int(std::lround(zf)), k.zb, k.zt);
+                const float h = float(zp - k.zb) / float(std::max(1, k.zt - k.zb));
+                const bool under = !plInCap(k, x, y, z - 1);
+                c.set(x, y, z, paint(x, y, under ? k.zb : zp, rad > 0.0f ? u / rad : 0.0f, h, under));
                 any = true;
             }
         // The crown of the dome can be narrower than a voxel; keep it.
-        if (!any) {
+        if (!any && z >= k.zb && z <= k.zt) {
             const int x = int(std::floor(k.cx)), y = int(std::floor(k.cy));
+            const float h = float(z - k.zb) / float(std::max(1, k.zt - k.zb));
             c.set(x, y, z, paint(x, y, z, 0.0f, h, false));
         }
     }
@@ -567,10 +611,15 @@ inline void plStampCap(PlCanvas &c, const PlCap &k, Paint paint) {
 template <class Paint>
 inline void plDisc(PlCanvas &c, float cx, float cy, float r, int z, Paint paint) {
     bool any = false;
+    // Not a turned column: the section is a little out of round, differently
+    // at every layer, so the stem reads as grown.
+    const float wob = r > 1.2f ? 0.12f * r : 0.0f;
+    const float ph = float(z) * 1.7f + cx * 0.3f;
     for (int y = 0; y < c.mo.sy; ++y)
         for (int x = 0; x < c.mo.sx; ++x) {
             const float dx = float(x) + 0.5f - cx, dy = float(y) + 0.5f - cy;
-            if (dx * dx + dy * dy <= r * r) {
+            const float rr = r + wob * std::sin(2.0f * std::atan2(dy, dx) + ph);
+            if (dx * dx + dy * dy <= rr * rr) {
                 c.set(x, y, z, paint(x, y, z, std::sqrt(dx * dx + dy * dy) / std::max(r, 1e-3f)));
                 any = true;
             }
@@ -663,14 +712,19 @@ inline VoxModel plMushroomCluster(PlRng &r, bool full) {
                float(cp.zb) + 0.5f, cp.R > 1.6f ? 0.75f : 0.55f, s2, s1, 1);
     }
     for (const Cap &cp : caps) {
-        PlCap k{cp.x, cp.y, cp.R, cp.R, cp.zb, cp.zt, 2.0f};
+        PlCap k{cp.x, cp.y, cp.R, cp.R, cp.zb, cp.zt, r.range(1.7f, 2.6f), r.range(0.1f, 0.2f), r.range(0.0f, 2.0f * kPi)};
+        // each cap its own: leaning out from the cluster, a wavy margin
+        const float lean = r.range(0.3f, 0.8f), la = std::atan2(cp.y - cy, cp.x - cx);
+        k.tiltX = -std::cos(la) * lean, k.tiltY = -std::sin(la) * lean;
+        k.wave = r.range(0.2f, 0.6f), k.wavePh = r.range(0.0f, 2.0f * kPi);
+        k.seed = uint32_t(r.next());
         plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
             if (under && z == k.zb && u < 0.8f) return gl;
             const float n = plHashUnit(x, y, z, tex);
             if (h > 0.5f && u < 0.45f) return n < 0.8f ? t2 : t4;  // the darker centre
             if (u > 0.85f) return n < 0.6f ? t3 : t1;              // the pale margin
             return n < 0.08f ? t2 : t1;
-        });
+        }, full);
     }
     return c.mo;
 }
@@ -706,8 +760,15 @@ inline VoxModel plBolete(PlRng &r, bool full) {
             return net ? s2 : s1;
         });
     }
-    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, r.range(2.0f, 2.7f), r.range(0.0f, 0.05f),
+    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, r.range(1.8f, 2.8f), r.range(0.08f, 0.16f),
             r.range(0.0f, 2.0f * kPi)};
+    // A bolete's bun is lopsided and lumpy, its margin rolled unevenly.
+    {
+        const float lean = r.range(0.4f, 1.0f), la = r.range(0.0f, 2.0f * kPi);
+        k.tiltX = std::cos(la) * lean, k.tiltY = std::sin(la) * lean;
+        k.wave = r.range(0.3f, 0.8f), k.wavePh = r.range(0.0f, 2.0f * kPi);
+        k.bump = r.range(0.6f, 1.2f), k.seed = uint32_t(r.next());
+    }
     plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
         const float n = plHashUnit(x, y, z, tex ^ 0xB0B0u);
         if (under && z == k.zb && u < 0.88f) return (u < 0.45f || n < 0.25f) ? p2 : p1;
@@ -715,7 +776,7 @@ inline VoxModel plBolete(PlRng &r, bool full) {
         if (h < 0.4f) return n < 0.75f ? b3 : b1;              // paler margin
         if (h > 0.7f) return n < 0.7f ? b2 : b1;               // the darker crown
         return n < 0.08f ? b2 : n < 0.14f ? b3 : b1;
-    });
+    }, full);
     return c.mo;
 }
 
@@ -756,7 +817,15 @@ inline VoxModel plAmanita(PlRng &r, bool full) {
             return plHashUnit(x, y, zz, tex ^ 7u) < 0.12f ? cr : wt;
         });
     }
-    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, r.range(1.7f, 2.6f)};
+    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, r.range(1.7f, 2.6f), r.range(0.07f, 0.13f),
+            r.range(0.0f, 2.0f * kPi)};
+    // A fly agaric opens unevenly: it leans, its margin waves and splits.
+    {
+        const float lean = r.range(0.6f, 1.6f), la = r.range(0.0f, 2.0f * kPi);
+        k.tiltX = std::cos(la) * lean, k.tiltY = std::sin(la) * lean;
+        k.wave = r.range(0.8f, 1.6f), k.wavePh = r.range(0.0f, 2.0f * kPi);
+        k.bump = r.range(0.6f, 1.2f), k.seed = uint32_t(r.next());
+    }
     plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
         const float n = plHashUnit(x, y, z, tex ^ 0xA3A3u);
         if (under && z == k.zb && u < 0.88f) return (u < 0.4f) ? gs : (n < 0.3f ? gs : gl);
@@ -766,7 +835,7 @@ inline VoxModel plAmanita(PlRng &r, bool full) {
         if (h < 0.45f) return n < 0.7f ? r3 : r1;
         if (h < 0.75f) return n < 0.85f ? r1 : r3;
         return n < 0.65f ? r2 : r1;
-    });
+    }, full);
     // The warts: flecks over the exposed upper surface, top AND shoulders,
     // sometimes in pairs; none on the lowest margin, where they wash off.
     const float density = r.range(0.07f, 0.11f);
@@ -797,7 +866,12 @@ inline VoxModel plAmanita(PlRng &r, bool full) {
 // thick, round-to-oval with the deep narrow sinus running in to the stalk;
 // green band throughout, the flower in the bloom band.
 // =============================================================================
-inline VoxModel plLilyPad(PlRng &r, bool full, int SX, int SY, int SZ) {
+// `pink`: the same pad with a PINK flower (user 2026-09-27: "have half of the
+// lillypad flowers yellow and the other half pink") -- a fourth model, so the
+// lake's uniform pick over its models makes it exactly half of the flowering
+// pads. Lily pads are loaded as flyer models with their own colour table, so
+// the pinks cost the world palette nothing.
+inline VoxModel plLilyPad(PlRng &r, bool full, int SX, int SY, int SZ, bool pink = false) {
     PlCanvas c(SX, SY, SZ);
     const uint8_t g1 = c.add(PlRole::Green, {104, 152, 64}, &r, 8);   // the leaf
     const uint8_t g2 = c.add(PlRole::Green, {132, 176, 82}, &r, 8);   // light, the hub
@@ -840,10 +914,15 @@ inline VoxModel plLilyPad(PlRng &r, bool full, int SX, int SY, int SZ) {
     if (SZ >= 3) {
         // THE FLOWER: a yellow cup, the sepals curving up round an orange-red
         // ring of stamens and the flat stigma disc. Sometimes a closed bud.
-        const uint8_t y1 = c.add(PlRole::Bloom, {248, 208, 40}, &r, 6);
-        const uint8_t y2 = c.add(PlRole::Bloom, {228, 176, 30}, &r, 6);
-        const uint8_t st = c.add(PlRole::Bloom, {186, 84, 42}, &r, 6);
-        const uint8_t dk = c.add(PlRole::Bloom, {204, 176, 58}, &r, 6);
+        // Yellow: the Nuphar's cup. Pink: a water-lily pink with a golden heart.
+        const uint8_t y1 = pink ? c.add(PlRole::Bloom, {240, 138, 184}, &r, 6)
+                                : c.add(PlRole::Bloom, {248, 208, 40}, &r, 6);
+        const uint8_t y2 = pink ? c.add(PlRole::Bloom, {218, 100, 156}, &r, 6)
+                                : c.add(PlRole::Bloom, {228, 176, 30}, &r, 6);
+        const uint8_t st = pink ? c.add(PlRole::Bloom, {184, 64, 118}, &r, 6)
+                                : c.add(PlRole::Bloom, {186, 84, 42}, &r, 6);
+        const uint8_t dk = pink ? c.add(PlRole::Bloom, {236, 192, 64}, &r, 6)
+                                : c.add(PlRole::Bloom, {204, 176, 58}, &r, 6);
         // On the leaf, off the sinus: pick a centre within one voxel of the
         // middle whose 3x3 is fully carried by the pad.
         int fx = int(std::floor(cx)), fy = int(std::floor(cy));
@@ -883,18 +962,260 @@ inline VoxModel plLilyPad(PlRng &r, bool full, int SX, int SY, int SZ) {
     return c.mo;
 }
 
+// =============================================================================
+// THE NEW MUSHROOMS -- three shapes that are not a dome on a stalk.
+//
+// (user 2026-09-27: "I want completely new shapes. your still currently just
+//  using the round mushroom and modifying it.")
+//
+//   0  CHANTERELLES   8x8x7   golden trumpets: a thin stem flaring into a wavy,
+//                              cupped funnel, blunt false gills running down it
+//   1  CORAL FUNGUS   12x12x11 a bushy clump of upright forking branches with
+//                              blunt, paler tips, from one fleshy base
+//   2  MORELS         23x24x21 tall conical caps with a real HONEYCOMB -- pits
+//                              carved in, ridges standing proud -- on stout,
+//                              granular pale stems
+//
+// Same boxes as the three they replace, so the scatter's size draw, sink and
+// spacing hold. Caps and branches are the BLOOM band (the cherry copy pinks
+// them), stems and the base PALE. `full` is the last-resort draw: every
+// ornament that can pull a shape in off a face of its box is off, and the
+// pieces are placed to touch all six.
+// =============================================================================
+
+// -- 0: CHANTERELLES --------------------------------------------------------------
+struct PlFunnel {
+    float bx, by;   // foot
+    float tx, ty;   // centre of the cup
+    int zTop;
+    float R;        // rim radius
+    float ph;       // phase of the wavy rim
+};
+inline void plStampFunnel(PlCanvas &c, const PlFunnel &f, bool full, uint8_t stem, const uint8_t *cap, uint8_t gill,
+                          uint32_t tex) {
+    const int zs = std::max(1, int(float(f.zTop) * 0.38f));   // where the flare begins
+    for (int z = 0; z <= f.zTop; ++z) {
+        const float t = float(z) / float(std::max(1, f.zTop));
+        const float cx = f.bx + (f.tx - f.bx) * t, cy = f.by + (f.ty - f.by) * t;
+        const bool flare = z >= zs;
+        const float u = flare ? float(z - zs) / float(std::max(1, f.zTop - zs)) : 0.0f;
+        const float rBase = flare ? 0.8f + (f.R - 0.8f) * std::pow(u, 1.25f) : 0.55f + 0.25f * t;
+        for (int y = 0; y < c.mo.sy; ++y)
+            for (int x = 0; x < c.mo.sx; ++x) {
+                const float dx = float(x) + 0.5f - cx, dy = float(y) + 0.5f - cy;
+                const float a = std::atan2(dy, dx);
+                // a wavy, lobed margin -- a funnel is never a turned cup
+                const float wob = full ? 0.0f : 0.16f * std::sin(5.0f * a + f.ph) + 0.08f * std::sin(9.0f * a + 2.0f * f.ph);
+                const float rad = rBase * (1.0f + (flare ? wob * u : 0.0f));
+                const float d = std::sqrt(dx * dx + dy * dy);
+                if (d > rad) continue;
+                if (!flare) {
+                    c.set(x, y, z, stem);
+                    continue;
+                }
+                // the top is CUPPED: the middle of the last two layers is the
+                // hollow of the funnel; the rim dips and rises round it
+                if (z >= f.zTop - 1 && d < rad * 0.5f) continue;
+                if (!full && z == f.zTop && std::sin(3.0f * a + f.ph * 1.7f) < -0.35f) continue;
+                // FALSE GILLS: blunt ridges running down the outside of the flare
+                const bool outer = d > rad - 1.05f;
+                const bool ridge = outer && z < f.zTop && std::sin(a * 11.0f + f.ph) > 0.35f;
+                const float n = plHashUnit(x, y, z, tex);
+                c.set(x, y, z, ridge ? gill : cap[std::clamp(int((u * 0.7f + 0.3f * n) * 3.0f), 0, 2)]);
+            }
+    }
+}
+inline VoxModel plChanterelles(PlRng &r, bool full) {
+    const int SX = 8, SY = 8, SZ = 7;
+    PlCanvas c(SX, SY, SZ);
+    const uint8_t cap[3] = {c.add(PlRole::Bloom, {214, 142, 36}, &r, 8), c.add(PlRole::Bloom, {232, 166, 48}, &r, 8),
+                            c.add(PlRole::Bloom, {244, 188, 70}, &r, 6)};
+    const uint8_t gill = c.add(PlRole::Bloom, {236, 178, 84}, &r, 6);
+    const uint8_t stem = c.add(PlRole::Pale, {226, 212, 178}, &r, 4);
+    const uint32_t tex = uint32_t(r.next());
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+    std::vector<PlFunnel> fs;
+    // the tall one in the middle, leaning a little; two or three shorter ones
+    // splaying out toward the corners (all four in the last-resort draw, so
+    // every face is reached)
+    fs.push_back({cx, cy, cx + r.range(-0.4f, 0.4f), cy + r.range(-0.4f, 0.4f), SZ - 1, r.range(2.0f, 2.5f),
+                  r.range(0.0f, 6.28f)});
+    const int n = full ? 4 : r.irange(2, 3);
+    const int k0 = r.irange(0, 3);
+    for (int i = 0; i < n; ++i) {
+        const int k = (k0 + i * (full ? 1 : 2)) & 3;
+        const float R = full ? 2.0f : r.range(1.5f, 2.1f);
+        PlFunnel f;
+        f.bx = cx + float(kDiag[k][0]) * 0.8f, f.by = cy + float(kDiag[k][1]) * 0.8f;
+        f.tx = kDiag[k][0] > 0 ? SX - R : R, f.ty = kDiag[k][1] > 0 ? SY - R : R;
+        f.zTop = full ? 4 : r.irange(3, 5);
+        f.R = R, f.ph = r.range(0.0f, 6.28f);
+        fs.push_back(f);
+    }
+    for (const PlFunnel &f : fs) plStampFunnel(c, f, full, stem, cap, gill, tex);
+    for (int y = 3; y <= 4; ++y)
+        for (int x = 3; x <= 4; ++x) c.set(x, y, 0, stem);
+    return c.mo;
+}
+
+// -- 1: CORAL FUNGUS ----------------------------------------------------------------
+inline void plCoralBranch(PlCanvas &c, PlRng &r, float x, float y, float z, float dx, float dy, float dz, float len,
+                          float rad, int depth, uint8_t body, uint8_t tip, bool full) {
+    const float nl = std::max(1e-3f, std::sqrt(dx * dx + dy * dy + dz * dz));
+    dx /= nl, dy /= nl, dz /= nl;
+    const float ex = x + dx * len, ey = y + dy * len, ez = z + dz * len;
+    plLine(c, x, y, z, ex, ey, ez, rad, body, body, -1);
+    if (depth <= 0) {
+        // a blunt, paler tip -- a little knob, sometimes forked into two prongs
+        c.set(int(std::floor(ex)), int(std::floor(ey)), int(std::floor(ez)), tip);
+        c.set(int(std::floor(ex)), int(std::floor(ey)), int(std::floor(ez)) + 1, tip);
+        if (!full && r.chance(0.5f)) {
+            const int q = r.irange(0, 3);
+            c.set(int(std::floor(ex)) + kCard[q][0], int(std::floor(ey)) + kCard[q][1], int(std::floor(ez)) + 1, tip);
+        }
+        return;
+    }
+    const int kids = r.irange(2, 3);
+    for (int k = 0; k < kids; ++k) {
+        const float spread = 0.55f;
+        plCoralBranch(c, r, ex, ey, ez, dx + r.range(-spread, spread), dy + r.range(-spread, spread),
+                      dz + r.range(0.1f, 0.5f), len * r.range(0.6f, 0.8f), std::max(0.35f, rad * 0.72f), depth - 1,
+                      body, tip, full);
+    }
+}
+inline VoxModel plCoral(PlRng &r, bool full) {
+    const int SX = 12, SY = 12, SZ = 11;
+    PlCanvas c(SX, SY, SZ);
+    const uint8_t body = c.add(PlRole::Bloom, {226, 186, 104}, &r, 8);
+    const uint8_t tip = c.add(PlRole::Bloom, {246, 214, 138}, &r, 6);
+    const uint8_t base = c.add(PlRole::Pale, {228, 220, 202}, &r, 4);
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+    // the fleshy base
+    for (int z = 0; z <= 2; ++z) plDisc(c, cx, cy, 2.2f - 0.3f * float(z), z, [&](int, int, int, float) { return base; });
+    // primary branches off the top of the base, spreading up and out
+    const int n = full ? 4 : r.irange(5, 7);
+    const float a0 = r.range(0.0f, 6.28f);
+    for (int i = 0; i < n; ++i) {
+        const float a = full ? float(i) * 1.5708f : a0 + 6.28318f * float(i) / float(n) + r.range(-0.3f, 0.3f);
+        const float up = full ? 0.9f : r.range(0.7f, 1.6f);
+        plCoralBranch(c, r, cx + std::cos(a) * 0.8f, cy + std::sin(a) * 0.8f, 2.5f, std::cos(a), std::sin(a), up,
+                      full ? 3.4f : r.range(2.6f, 3.4f), 0.9f, 2, body, tip, full);
+    }
+    // the last-resort draw reaches every face on purpose: four level arms and
+    // one straight up
+    if (full) {
+        for (int k = 0; k < 4; ++k)
+            plLine(c, cx, cy, 3.5f, cx + float(kCard[k][0]) * (SX * 0.5f - 0.3f), cy + float(kCard[k][1]) * (SY * 0.5f - 0.3f),
+                   5.5f, 0.5f, tip, tip, -1);
+        plLine(c, cx, cy, 3.0f, cx, cy, float(SZ) - 0.5f, 0.6f, body, tip, SZ - 3);
+    }
+    return c.mo;
+}
+
+// -- 2: MORELS --------------------------------------------------------------------
+struct PlMorel {
+    float cx, cy;
+    int h;          // total height, voxels
+    float R;        // cap radius at its widest
+    float ph;       // the honeycomb's phase
+};
+inline void plStampMorel(PlCanvas &c, const PlMorel &m, bool full, uint8_t stem0, uint8_t stem1, uint8_t ridge,
+                         uint8_t ridge2, uint8_t pit, uint32_t tex) {
+    const int zc = std::max(2, int(float(m.h) * 0.4f));   // where the cap begins
+    const int nV = std::max(5, int(m.R * 1.6f));            // vertical ridges round the cap
+    for (int z = 0; z < m.h; ++z) {
+        for (int y = 0; y < c.mo.sy; ++y)
+            for (int x = 0; x < c.mo.sx; ++x) {
+                const float dx = float(x) + 0.5f - m.cx, dy = float(y) + 0.5f - m.cy;
+                const float d = std::sqrt(dx * dx + dy * dy);
+                if (z < zc) {
+                    // THE STEM: stout, a little swollen at the foot, granular
+                    const float t = float(z) / float(zc);
+                    const float rs = m.R * (0.62f - 0.12f * t) + (z == 0 ? 0.4f : 0.0f);
+                    if (d > rs) continue;
+                    c.set(x, y, z, plHashUnit(x, y, z, tex) < 0.3f ? stem1 : stem0);
+                    continue;
+                }
+                // THE CAP: conical, blunt at the tip -- widest where it joins
+                // the stem, narrowing to a rounded point
+                const float t = float(z - zc) / float(std::max(1, m.h - 1 - zc));
+                const float rad = m.R * std::pow(std::max(0.0f, 1.0f - std::pow(t, 1.9f)), 0.55f) * (1.0f - 0.25f * t);
+                if (d > rad + 0.25f) continue;
+                // THE HONEYCOMB: meandering vertical ridges, and cross-ridges at
+                // heights that differ from one gap between ridges to the next
+                const float a = std::atan2(dy, dx) + 0.35f * std::sin(float(z) * 0.45f + m.ph);
+                const float sector = (a + kPi) / (2.0f * kPi) * float(nV);
+                const int si = int(std::floor(sector));
+                const float fs = sector - float(si);
+                const float rowH = 2.2f + 1.3f * plHashUnit(si, 0, 0, tex ^ 0x3A1u);
+                const float off = 3.0f * plHashUnit(si, 1, 0, tex ^ 0x3A2u);
+                const float fr = std::fmod(float(z - zc) + off, rowH) / rowH;
+                const bool onRidge = fs < 0.22f || fs > 0.9f || fr < 0.28f || z == m.h - 1;
+                const bool surface = d > rad - 1.1f;
+                if (surface && !onRidge) {
+                    // a PIT: carved one voxel in -- the relief is the morel
+                    if (!full && d > rad - 0.6f) continue;
+                    c.set(x, y, z, pit);
+                    continue;
+                }
+                c.set(x, y, z, onRidge && surface ? (plHashUnit(x, y, z, tex) < 0.35f ? ridge2 : ridge) : pit);
+            }
+    }
+    // the blunt tip: the cone closes on a voxel, not on nothing
+    const int tx = int(std::floor(m.cx)), ty = int(std::floor(m.cy));
+    c.set(tx, ty, m.h - 1, ridge);
+    c.set(tx, ty, m.h - 2, ridge);
+}
+inline VoxModel plMorels(PlRng &r, bool full) {
+    const int SX = 23, SY = 24, SZ = 21;
+    PlCanvas c(SX, SY, SZ);
+    const uint8_t ridge = c.add(PlRole::Bloom, {196, 162, 108}, &r, 8);
+    const uint8_t ridge2 = c.add(PlRole::Bloom, {214, 184, 128}, &r, 8);
+    const uint8_t pit = c.add(PlRole::Bloom, {98, 66, 40}, &r, 6);
+    const uint8_t stem0 = c.add(PlRole::Pale, {228, 218, 196}, &r, 4);
+    const uint8_t stem1 = c.add(PlRole::Pale, {208, 198, 176}, &r, 4);
+    const uint32_t tex = uint32_t(r.next());
+    std::vector<PlMorel> ms;
+    // the tall one near the middle...
+    ms.push_back({SX * 0.5f + r.range(-1.5f, 1.5f), SY * 0.5f + r.range(-1.5f, 1.5f), SZ, r.range(4.2f, 4.8f),
+                  r.range(0.0f, 6.28f)});
+    // ...and one against each face, shorter, so the cluster fills its box
+    for (int k = 0; k < 4; ++k) {
+        PlMorel m;
+        m.R = full ? 3.5f : r.range(3.2f, 3.9f);
+        m.h = full ? 12 : r.irange(10, 16);
+        const float along = full ? 0.5f : r.range(0.3f, 0.7f);
+        switch (k) {
+            case 0: m.cx = m.R - 0.3f, m.cy = SY * along; break;
+            case 1: m.cx = SX - m.R + 0.3f, m.cy = SY * (1.0f - along); break;
+            case 2: m.cx = SX * along, m.cy = m.R - 0.3f; break;
+            default: m.cx = SX * (1.0f - along), m.cy = SY - m.R + 0.3f; break;
+        }
+        m.ph = r.range(0.0f, 6.28f);
+        ms.push_back(m);
+    }
+    for (const PlMorel &m : ms) plStampMorel(c, m, full, stem0, stem1, ridge, ridge2, pit, tex);
+    // a patch of pale mycelium ties the foot of the cluster together
+    for (int y = 0; y < SY; ++y)
+        for (int x = 0; x < SX; ++x) {
+            const float dx = float(x) + 0.5f - SX * 0.5f, dy = float(y) + 0.5f - SY * 0.5f;
+            if (dx * dx + dy * dy <= 3.2f * 3.2f && !c.get(x, y, 0)) c.set(x, y, 0, stem1);
+        }
+    return c.mo;
+}
+
 inline const char *plFlowerName(int i) {
     static const char *k[6] = {"shooting star", "pussypaws", "penstemon",
                                "lupine", "mule's ears", "paintbrush"};
     return (i >= 0 && i < 6) ? k[i] : "?";
 }
 inline const char *plMushroomName(int i) {
-    static const char *k[3] = {"brown cluster", "spring king bolete", "fly agaric"};
+    static const char *k[3] = {"chanterelles", "coral fungus", "morels"};
     return (i >= 0 && i < 3) ? k[i] : "?";
 }
 inline const char *plLilyName(int i) {
-    static const char *k[3] = {"small pad", "medium pad", "large pad + flower"};
-    return (i >= 0 && i < 3) ? k[i] : "?";
+    static const char *k[4] = {"small pad", "medium pad", "large pad + flower", "large pad + pink flower"};
+    return (i >= 0 && i < 4) ? k[i] : "?";
 }
 
 // One slot, unchecked -- `full` switches every optional part on. The probe
@@ -912,16 +1233,19 @@ inline VoxModel plFlowerRaw(int slot, PlRng &r, bool full) {
 }
 inline VoxModel plMushroomRaw(int slot, PlRng &r, bool full) {
     switch (slot) {
-    case 0: return plMushroomCluster(r, full);
-    case 1: return plBolete(r, full);
-    default: return plAmanita(r, full);
+    // NEW SHAPES (user 2026-09-27) -- see "THE NEW MUSHROOMS". The dome caps
+    // (plMushroomCluster, plBolete, plAmanita) are kept but no longer grown.
+    case 0: return plChanterelles(r, full);
+    case 1: return plCoral(r, full);
+    default: return plMorels(r, full);
     }
 }
 inline VoxModel plLilyRaw(int slot, PlRng &r, bool full) {
     switch (slot) {
     case 0: return plLilyPad(r, full, 5, 4, 1);
     case 1: return plLilyPad(r, full, 7, 6, 1);
-    default: return plLilyPad(r, full, 9, 9, 3);
+    case 2: return plLilyPad(r, full, 9, 9, 3);
+    default: return plLilyPad(r, full, 9, 9, 3, /*pink=*/true);
     }
 }
 
@@ -954,7 +1278,7 @@ inline std::vector<VoxModel> generateMushrooms(uint32_t seed) {
 // Exactly 3: small (5x4x1), medium (7x6x1), large (9x9x3, with the flower).
 inline std::vector<VoxModel> generateLilyPads(uint32_t seed) {
     std::vector<VoxModel> out;
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)   // small, medium, large + yellow flower, large + pink flower
         out.push_back(plantgen::plBuildChecked(seed, 0x11Du + uint32_t(i), [i](plantgen::PlRng &r, bool full) {
             return plantgen::plLilyRaw(i, r, full);
         }));

@@ -184,6 +184,29 @@
     }
 
     // -----------------------------------------------------------------------
+    // 6. A SCREENSHOT, written from the tracer's displayed frame -- the same
+    // picture --shot writes, so no crosshair and no interface -- into the
+    // recordings folder beside the takes, numbered like them.
+    // -----------------------------------------------------------------------
+    bool screenshotAsk_ = false;
+    int screenshotIndex_ = 0;
+    void tickScreenshot(Falcor::RenderContext *ctx) {
+        if (!screenshotAsk_) return;
+        screenshotAsk_ = false;
+        const std::string path = outputPath("v2_screenshot_%03d.png", &screenshotIndex_);
+        if (tracer_.writePng(ctx, path)) {
+            std::printf("v2: screenshot %s (%dx%d)\n", path.c_str(), tracer_.displayWidth(), tracer_.displayHeight());
+            const size_t slash = path.find_last_of("/\\");
+            consoleMsg_ = "screenshot saved -- " + (slash == std::string::npos ? path : path.substr(slash + 1));
+        } else {
+            std::printf("v2: could not write the screenshot %s\n", path.c_str());
+            consoleMsg_ = "screenshot failed";
+        }
+        std::fflush(stdout);
+        consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+    }
+
+    // -----------------------------------------------------------------------
     // R. One key, two states: the second press stops, and the file is written.
     // -----------------------------------------------------------------------
     void toggleRecording() {
@@ -221,18 +244,64 @@
     }
 
     // -----------------------------------------------------------------------
-    // A take that has finished encoding.
+    // A take that has finished encoding -- and the editor opens on it.
     //
-    // THE FILE IS THE WHOLE PRODUCT. It is already written, already named on
-    // stdout by the recorder, and sitting next to v2.bat where anything else
-    // can pick it up -- so there is nothing for an editor to be the gateway
-    // to. Stopping a take costs one keystroke and takes nothing away: no
-    // panel to dismiss, no cursor handed back and forth, no camera parked
-    // while a modal window is up. All that is left is to say it happened.
+    // (user 2026-09-27: "when the user presses r to record, then r again to
+    //  finish, have it automatically open the video editor with the video in
+    //  it already. look to the original v1".)
+    //
+    // v1 did exactly this (veLoadBlob: "pop the editor open so a fresh capture
+    // is ready to trim"). v7 had it too and it was removed on 2026-09-06 at the
+    // user's word -- "just automatically download the file ... remove the video
+    // editor ui menu" -- which is why this used to say the file was the whole
+    // product. It is asked for again, so the panel is back; the file is still
+    // written first and exactly as before, so closing the editor without
+    // touching anything leaves the take where it always was.
+    //
+    // NOT FOR A SCRIPTED TAKE. --rec exits the moment the take is written and
+    // --rec-test is counting key presses; neither has anyone to edit anything.
     // -----------------------------------------------------------------------
     void onTakeSaved(const vb::Take &take, double nowSec) {
         savedTake_ = take;
         savedAt_ = nowSec;
+        if (opt_.recSeconds > 0.0f || opt_.recTest) return;
+        openVideoEditor(take);
+        // The editor names the take in its own header; the fading line would
+        // only be waiting underneath it for when it closes.
+        if (videoEdit_.isOpen()) savedTake_ = vb::Take{};
+    }
+
+    // --edit FILE and --edit-test FILE, once there is a picture to draw over.
+    void tickEditArgs() {
+        if (opt_.editPath.empty() || tracer_.displayWidth() <= 0) return;
+        if (editStage_ == 0) {
+            editStage_ = 1;
+            vb::Take t;
+            t.path = opt_.editPath;
+            openVideoEditor(t);
+            if (!videoEdit_.isOpen()) {
+                if (opt_.editTest) askShutdown(1);
+                editStage_ = 2;
+                return;
+            }
+            if (opt_.editTest) {
+                // Two separated quarters, so the export has to jump a gap and
+                // butt two clips together -- the one thing a single range
+                // would never exercise.
+                const int64_t n = videoEdit_.frameCount();
+                videoEdit_.setClips({{n / 8, 3 * n / 8}, {5 * n / 8, 7 * n / 8}});
+                videoEdit_.startExportNow();
+            }
+            return;
+        }
+        if (editStage_ == 1 && opt_.editTest && !videoEdit_.exporting()) {
+            editStage_ = 2;
+            const bool ok = !videoEdit_.lastSaved().empty();
+            std::printf("v2: edit-test %s %s\n", ok ? "wrote" : "FAILED",
+                        videoEdit_.lastSaved().c_str());
+            std::fflush(stdout);
+            askShutdown(ok ? 0 : 1);
+        }
     }
 
     // -----------------------------------------------------------------------

@@ -652,6 +652,17 @@
         // time; see bakePx3 for why the frame is then given up.
         if (bakePx3(pGui, fbH)) return;
 
+        // THE VIDEO EDITOR, AND NOTHING ELSE. It covers the screen and dims the
+        // game, so a readout or a crosshair drawn after it would sit on top of
+        // a modal; drawn before it they would only be dimmed clutter.
+        if (videoEdit_.isOpen()) {
+            px3Font face(px3_);
+            const float scale = px3_ ? 1.0f : v2FontPx(fbH) / maxf(1.0f, ImGui::GetFontSize());
+            videoEdit_.draw(fbW, fbH, scale);
+            if (videoEdit_.wantsClose()) closeVideoEditor();
+            return;
+        }
+
         // CINEMA: the one word, and nothing else -- see ui/app_cinema.inl. The
         // pause menu and the console still draw when opened: you cannot use a
         // thing you cannot see.

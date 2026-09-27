@@ -20,6 +20,52 @@
         }
     }
 
+    // -----------------------------------------------------------------------
+    // THE VIDEO EDITOR. Opened by onTakeSaved (or --edit); modal while it is
+    // up -- the game keeps running behind it but gets no keys, no clicks and
+    // no walking. The mouse is handed over on open and taken back on close
+    // only if it was ours, the water panel's rule.
+    // -----------------------------------------------------------------------
+    void openVideoEditor(const vb::Take &take) {
+        if (!videoEdit_.load(take)) return;
+        if (consoleOpen_) setConsoleOpen(false);
+        if (menuOpen_) setMenuOpen(false);
+        if (waterPanelOpen_) setWaterPanelOpen(false);
+        captureBeforeEdit_ = looking_;
+        if (looking_) setCapture(false);
+        holdLook_ = false;
+    }
+
+    void closeVideoEditor() {
+        videoEdit_.close();
+        if (captureBeforeEdit_) {
+            setCapture(true);
+            captureBeforeEdit_ = false;
+        }
+    }
+
+    // Every key while the editor is up. Consumed, all of them: a key that fell
+    // through would walk, reload or open a panel behind a modal.
+    bool editorKey(const KeyboardEvent &e) {
+        switch (e.key) {
+        case Input::Key::Escape: closeVideoEditor(); break;       // v1: Escape closes
+        case Input::Key::Space: videoEdit_.togglePlay(); break;
+        case Input::Key::Left: videoEdit_.step(-1); break;
+        case Input::Key::Right: videoEdit_.step(1); break;
+        case Input::Key::Del:
+        case Input::Key::Backspace: videoEdit_.deleteSelected(); break;
+        // R STILL RECORDS. The panel goes and the next take starts, so the
+        // key that made this take is the key that makes the next one.
+        case Input::Key::R:
+        case Input::Key::F9:
+            closeVideoEditor();
+            toggleRecording();
+            break;
+        default: break;
+        }
+        return true;
+    }
+
     void setMenuOpen(bool on) {
         // Re-centre next time it is drawn. See menuPlaced_.
         if (on && !menuOpen_) menuPlaced_ = false;
@@ -297,7 +343,7 @@
         // nudge frames instead. v1's rule, in its own words: "the asset editor
         // owns these two keys while it is up". A key cannot mean two things at
         // once in one mode, and the sky over the stage is empty anyway.
-        if (!menuOpen_ && !world_.staged()) {
+        if (!menuOpen_ && !world_.staged() && !videoEdit_.isOpen()) {
             const float scrub = 1.5f * dt;  // hours per second held
             if (in.isKeyDown(Input::Key::Left)) clock_.scrubHours(-scrub);
             if (in.isKeyDown(Input::Key::Right)) clock_.scrubHours(scrub);
@@ -307,7 +353,8 @@
 
         const bool sprint =
             in.isKeyDown(Input::Key::LeftShift) || in.isKeyDown(Input::Key::RightShift);
-        const bool jump = in.isKeyDown(Input::Key::Space);
+        // Space is the editor's play key while it is up.
+        const bool jump = in.isKeyDown(Input::Key::Space) && !videoEdit_.isOpen();
         // -- CROUCH IS CAPS LOCK, AND IT IS HELD --------------------------
         //
         // Straight off the JS engine's DEFBINDS, which has read
@@ -348,7 +395,7 @@
         if (opt_.shotWalk) move += flat;
         // ...and nothing while the cinema rig has the camera: a body you cannot
         // see, walking off somewhere the camera then has to fly back to.
-        if (!menuOpen_ && !cinemaHoldsPlayer()) {
+        if (!menuOpen_ && !videoEdit_.isOpen() && !cinemaHoldsPlayer()) {
             if (in.isKeyDown(Input::Key::W)) move += flat;
             if (in.isKeyDown(Input::Key::S)) move -= flat;
             if (in.isKeyDown(Input::Key::A)) move -= r;
@@ -471,7 +518,7 @@
         // the blow still lands 250 ms into whichever swing is running -- see
         // HeldItem::update.
         {
-            const bool lmb = opt_.swingHold || (!cinema_ && in.isMouseButtonDown(Input::MouseButton::Left));
+            const bool lmb = opt_.swingHold || (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Left));
             if (!lmb) swingArmed_ = true;
             // -- A GUN DOES NOT SWING -------------------------------------
             //
@@ -507,7 +554,7 @@
                                     held_.selected() == bulbTool_ && held_.carrying() &&
                                     world_.levelOn();
             if (bulbInHand && (looking_ || opt_.swingHold) && !menuOpen_) {
-                const bool rmb = (!cinema_ && in.isMouseButtonDown(Input::MouseButton::Right));
+                const bool rmb = (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Right));
                 if (!lmb && !rmb) bulbArmed_ = true;
                 if (bulbArmed_ && (lmb || rmb)) {
                     bulbArmed_ = false;
@@ -567,7 +614,7 @@
             // what fires it, so a still of an arrow leaving is reproducible.
             const bool scripted =
                 opt_.drawHold && (opt_.shotLoose < 0 || shotFrames_ < opt_.shotLoose);
-            const bool drawing = scripted || ((!cinema_ && in.isMouseButtonDown(Input::MouseButton::Right)) &&
+            const bool drawing = scripted || ((!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Right)) &&
                                               looking_ && !menuOpen_ && !holdLook_);
             // -- WHAT THE RIGHT BUTTON IS DOING, ON THE FRAME IT GOES DOWN ---
             //
@@ -581,7 +628,7 @@
             // has, and the palette table the hand is resolving against, so one
             // press settles which of those two is wrong. V2_HELD_PROBE=1.
             {
-                const bool rmbNow = (!cinema_ && in.isMouseButtonDown(Input::MouseButton::Right));
+                const bool rmbNow = (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Right));
                 if (rmbNow && !rmbWas_ && held_.ready() && std::getenv("V2_HELD_PROBE")) {
                     const int selT = held_.selected();
                     const Tool &ht = held_.tool(selT);
@@ -837,11 +884,13 @@
                     // on distance every time, which is the exact failure the
                     // note above describes for a pick beside a boulder.
                     const bool wantWood = tk == Takes::Wood;
-                    if (wantStone || wantWood) {
+                    // ...AND ANY TOOL WANTS A BUSH (Swing::anyTool), so every
+                    // tool asks the models again, and a bush answers all of them.
+                    if (wantStone || wantWood || tk != Takes::Nothing) {
                         const Vec3 eye = player_.eyePosition(), dir = forward();
                         Swing best;
                         const Swing ms = swingRayModels(walkWorld(), eye, dir);
-                        if (ms.hit && ((wantStone && ms.kind == Swing::Rock) ||
+                        if (ms.hit && (ms.anyTool || (wantStone && ms.kind == Swing::Rock) ||
                                        (wantWood && (ms.kind == Swing::Trunk ||
                                                      (ms.kind == Swing::Rock && ms.soft)))))
                             best = ms;
@@ -1200,7 +1249,10 @@
                                     : isSoilMat(lastSwing_.material)
                                         ? uint8_t(kDebrisSoil)
                                         : uint8_t(kDebrisStone),
-                                    lastSwing_.soft, simMs_);
+                                    lastSwing_.soft, simMs_,
+                                    (lastSwing_.kind == Swing::Rock || lastSwing_.kind == Swing::Trunk)
+                                        ? world_.matBaseOf(lastSwing_.solid)
+                                        : 0u);
                                 // ...AND A MUSHROOM THAT CAME OFF THE GROUND
                                 // STAYS ON IT. This is the body that was
                                 // flying: a model smaller than

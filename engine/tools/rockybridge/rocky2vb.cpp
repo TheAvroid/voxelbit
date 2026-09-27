@@ -32,9 +32,12 @@ int main(int argc, char **argv) {
         return 2;
     }
     const double lat0 = std::atof(argv[2]), lon0 = std::atof(argv[3]);
-    const double size = std::atof(argv[4]), step = std::atof(argv[5]);
+    // SIZE_M is "6000" for a square or "5000x6000" for east-west x north-south.
+    double size = std::atof(argv[4]), sizeZ = size;
+    if (const char *xpos = std::strchr(argv[4], 'x')) sizeZ = std::atof(xpos + 1);
+    const double step = std::atof(argv[5]);
     const std::string out = argv[6];
-    const int W = int(std::lround(size / step)), H = W;
+    const int W = int(std::lround(size / step)), H = int(std::lround(sizeZ / step));
     const size_t n = size_t(W) * size_t(H);
     if (W < 2 || n > 600000000ull) { std::fprintf(stderr, "grid %dx%d out of range\n", W, H); return 2; }
 
@@ -46,10 +49,10 @@ int main(int argc, char **argv) {
     std::printf("map      %s: %d elevation, %d imagery layer(s)\n", argv[1], ne, ni);
     for (int i = 0; i < ne; ++i) std::printf("  elevation %d (top first): %s\n", i, rb_layer_name(m, 0, i));
     for (int i = 0; i < ni; ++i) std::printf("  imagery   %d (top first): %s\n", i, rb_layer_name(m, 1, i));
-    std::printf("block    %.0f m square at %.6f, %.6f, %d x %d at %.2f m\n", size, lat0, lon0, W, H, step);
+    std::printf("block    %.0f x %.0f m at %.6f, %.6f, %d x %d at %.2f m\n", size, sizeZ, lat0, lon0, W, H, step);
 
     // Sample centres: the square spans [-size/2, size/2] on both axes.
-    const double x0 = -size * 0.5 + step * 0.5, z0 = -size * 0.5 + step * 0.5;
+    const double x0 = -size * 0.5 + step * 0.5, z0 = -sizeZ * 0.5 + step * 0.5;
     std::vector<float> dem(n);
     const int64_t gotH = rb_heights(m, lat0, lon0, x0, z0, W, H, step, dem.data());
     std::vector<uint8_t> rgb(n * 3);
@@ -67,6 +70,41 @@ int main(int argc, char **argv) {
     enum : uint8_t { Unknown = 0, Forest = 1, Meadow = 2, Rock = 3, Snow = 4, Water = 5 };
     std::vector<uint8_t> cls(n, Meadow);
     long cnt[6] = {0};
+    // RB_FOREST=smooth: judge the wood on a crown-sized blur (~9 m) and
+    // against this block's OWN brightness -- forest is green-leaning ground
+    // darker than the open ground's median. The per-pixel rule below
+    // (green and darker than 95) was tuned on Sierra conifer shade and called
+    // Minnesota's sunlit broadleaf canopy "meadow" with forest speckle.
+    const bool smoothForest = [] { const char *e = std::getenv("RB_FOREST"); return e && std::string(e) == "smooth"; }();
+    std::vector<float> sr, sgc, sb;
+    float lumThr = 0.0f;
+    if (smoothForest && gotC) {
+        auto blur = [&](int ch) {
+            std::vector<double> S(size_t(W + 1) * size_t(H + 1), 0.0);
+            for (int j = 0; j < H; ++j) {
+                double row = 0;
+                for (int i = 0; i < W; ++i) {
+                    row += rgb[(size_t(j) * size_t(W) + size_t(i)) * 3 + size_t(ch)];
+                    S[size_t(j + 1) * size_t(W + 1) + size_t(i + 1)] = S[size_t(j) * size_t(W + 1) + size_t(i + 1)] + row;
+                }
+            }
+            const int rr = std::max(1, int(std::lround(4.5 / step)));
+            std::vector<float> o(n);
+            for (int j = 0; j < H; ++j)
+                for (int i = 0; i < W; ++i) {
+                    const int a0 = std::max(0, i - rr), a1 = std::min(W, i + rr + 1), b0 = std::max(0, j - rr), b1 = std::min(H, j + rr + 1);
+                    const double s = S[size_t(b1) * size_t(W + 1) + size_t(a1)] - S[size_t(b0) * size_t(W + 1) + size_t(a1)] -
+                                     S[size_t(b1) * size_t(W + 1) + size_t(a0)] + S[size_t(b0) * size_t(W + 1) + size_t(a0)];
+                    o[size_t(j) * size_t(W) + size_t(i)] = float(s / double((a1 - a0) * (b1 - b0)));
+                }
+            return o;
+        };
+        sr = blur(0); sgc = blur(1); sb = blur(2);
+        std::vector<float> lum;
+        for (size_t k = 0; k < n; k += 7) lum.push_back(0.3f * sr[k] + 0.55f * sgc[k] + 0.15f * sb[k]);
+        std::nth_element(lum.begin(), lum.begin() + std::ptrdiff_t(lum.size() * 8 / 10), lum.end());
+        lumThr = lum[lum.size() * 8 / 10];   // the brightest fifth is open ground
+    }
     for (int j = 0; j < H; ++j)
         for (int i = 0; i < W; ++i) {
             const size_t k = size_t(j) * size_t(W) + size_t(i);
@@ -90,7 +128,9 @@ int main(int argc, char **argv) {
             else if (flat && mx < 110) c = Water;
             else if (b > r + 12 && b >= g && mx < 150 && grade < 0.02f) c = Water;
             else if (mn > 185 && mx - mn < 30) c = Snow;
-            else if (green && mx < 95) c = Forest;
+            else if (!smoothForest && green && mx < 95) c = Forest;
+            else if (smoothForest && sgc[k] + 1.0f >= sr[k] &&
+                     0.3f * sr[k] + 0.55f * sgc[k] + 0.15f * sb[k] < lumThr) c = Forest;
             else if (grade > 1.19f) c = Rock;
             else if (mx - mn < 22 && !green && mx > 70) c = Rock;
             cls[k] = c;
@@ -177,8 +217,8 @@ int main(int argc, char **argv) {
 
     // -- HEADERS ------------------------------------------------------------
     double lonNW = lon0, latNW = lat0, lonSE = lon0, latSE = lat0;
-    rb_to_lonlat(lat0, lon0, -size * 0.5, -size * 0.5, &lonNW, &latNW);
-    rb_to_lonlat(lat0, lon0, size * 0.5, size * 0.5, &lonSE, &latSE);
+    rb_to_lonlat(lat0, lon0, -size * 0.5, -sizeZ * 0.5, &lonNW, &latNW);
+    rb_to_lonlat(lat0, lon0, size * 0.5, sizeZ * 0.5, &lonSE, &latSE);
     const double slon = (lonSE - lonNW) / W, slat = (latNW - latSE) / H;
 #pragma pack(push, 1)
     struct { char magic[8]; int32_t w, h; double olon, olat, slon, slat, mx, my; float minM, maxM; int32_t pad[8]; } dh{};

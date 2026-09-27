@@ -84,6 +84,7 @@
         // given on the command line is kept; otherwise it is the pine.
         world_.terrain.flatWorld = !opt_.terrainClassic && !opt_.measuredWorld;
         world_.terrain.lushMeadows = opt_.lushMeadows;
+        world_.terrain.sierraShrubs = opt_.sierraShrubs;
         world_.terrain.standThin = clampf(opt_.standThin, 0.0f, 1.0f);
         if (world_.terrain.flatWorld) {
             opt_.demPath.clear();
@@ -118,6 +119,16 @@
         // can exhaust a 12 GB card on its own. The spill is silent and reads
         // as LOWER local VRAM, not higher -- see the memory note.
         world_.viewChunks = mini(24, maxi(1, opt_.view));
+        // The far ring: 0 (or anything inside the near disc) turns it off; the
+        // cell must divide a chunk, so it is snapped to 2, 4, 8 or 16.
+        world_.farChunks = mini(96, maxi(0, opt_.farView));
+        world_.farStep = opt_.farStep <= 2 ? 2 : opt_.farStep <= 4 ? 4 : opt_.farStep <= 8 ? 8 : 16;
+        // WHERE THE DRAWN WORLD ENDS, for the haze -- see V6Params::farEdge.
+        // The ring is whole chunks around the chunk you stand in, so the
+        // radius every direction is guaranteed to reach is about a chunk and
+        // a bit short of R chunks: the haze has to be complete by there.
+        opt_.r.farEdge = (float(maxi(world_.viewChunks, world_.farChunks)) - 1.2f) * CHUNK_M;
+        if (opt_.r.aerialSigma <= 0.0f) opt_.r.farEdge = 0.0f;   // --haze 0: see the world bare
         world_.terrain.grassMinRows = maxi(1, opt_.grassMin);
         world_.terrain.grassMaxRows = maxi(opt_.grassMin, opt_.grassMax);
         // A stream of its own, so re-seeding the wood does not also reshuffle
@@ -193,6 +204,18 @@
                 }
                 if (!opt_.coverPath.empty()) {
                     if (world_.terrain.loadCover(opt_.coverPath)) {
+                        // THE BIRCH WOOD, if this measured forest has one --
+                        // after the cover (it reads the lakes and the rock) and
+                        // before World::build (the model sets and the scatter
+                        // read it). See VoxelTerrain::buildBirchMap.
+                        if (opt_.birchRegion && world_.terrain.forced) {
+                            world_.terrain.buildBirchRegion(opt_.birchSeamX);
+                        } else if (opt_.birchWood > 0.0f && world_.terrain.forced) {
+                            const auto tb = std::chrono::steady_clock::now();
+                            world_.terrain.buildBirchMap(opt_.birchWood);
+                            std::printf("[birch] built in %.0f ms\n",
+                                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb).count());
+                        }
                         const CoverField &cv = world_.terrain.cover();
                         // BEFORE World::build, ALWAYS. A colour minted after it
                         // renders flat 170-grey until the table is uploaded
@@ -353,6 +376,14 @@
             "  world    %.2f s -- %zu chunks of %.1f m resident, %.1f M tris, %zu instances\n",
             secondsSince(t0), world_.chunkCount(), CHUNK_M, world_.residentTris() / 1e6,
             world_.instanceCount());
+        if (world_.farChunkCount() > 0)
+            std::printf("  far      %zu chunks to %.0f m at %.1f m cells, %.1f M tris, %zu decor\n",
+                        world_.farChunkCount(), world_.farChunks * CHUNK_M,
+                        world_.farStep * VOXEL_M, world_.farTris() / 1e6, world_.farDecorCount());
+        if (world_.farChunkCount() > 0)
+            std::printf("           %zu trees, %zu rocks, %zu cacti, %zu chaparral\n",
+                        world_.farDecorOfKind(0), world_.farDecorOfKind(1),
+                        world_.farDecorOfKind(7), world_.farDecorOfKind(9));
         v2::loadMark("world: the resident ring");
 
         // AFTER the ring is resident, because a collider only exists once the
@@ -385,7 +416,7 @@
         // actually were. opt_ is what the world was built around.
         std::printf("           the %s wood at %.0f, %.0f%s\n",
                     world_.terrain.woodName(opt_.camX, opt_.camZ), opt_.camX,
-                    opt_.camZ, world_.terrain.forced ? " (pinned)" : " -- T, /locate");
+                    opt_.camZ, world_.terrain.forced ? " (pinned)" : " -- T, /tp");
         std::printf("           %.0f ms of that was structure building, %.0f of %.0f MB of tri pool used\n",
                     world_.buildMs(), double(world_.poolUsedBytes()) / (1024.0 * 1024.0),
                     double(world_.poolBytes()) / (1024.0 * 1024.0));
@@ -1298,6 +1329,14 @@
         // first R: a first take that spent 300 ms in the shader compiler would
         // start by recording a hitch.
         recorder_.init(getDevice());
+        // The editor that opens when a take ends borrows the recorder's NV12
+        // pass for its export, and names what it writes the way takes are
+        // named, into the same folder. audio_ is not open yet; the editor asks
+        // it whether it is ready each time it plays.
+        videoEdit_.init(getDevice(), &recorder_.converter(), &audio_, [this](const char *ext) {
+            return std::string(ext) == "png" ? outputPath("v2_frame_%03d.png", &frameIndex_)
+                                             : outputPath("v2_edit_%03d.mp4", &editIndex_);
+        });
 
         // The bed is decoded and started HERE, silently, and then only its
         // volume ever moves -- render/audio.h says why it is not started on
@@ -2007,6 +2046,25 @@
         // (0, 0, 0) -- underground, four kilometres from the spawn. There is
         // nowhere better to go back to than wherever the wood had put them by
         // now, which is exactly what the key would have recorded.
+        if (!opt_.levelMapAtStart.empty()) {
+            if (const World::LevelMap *m = world_.findLevelMap(opt_.levelMapAtStart)) {
+                if (!enterLevelAt(*m)) std::fprintf(stderr, "v2: --level-map: no arcade to travel to\n");
+                // --yaw / --pitch / --eye / --fly still aim the shot after the
+                // arrival picked its own facing -- a map photographed from one
+                // fixed angle is a map checked from one side.
+                if (opt_.yawGiven) {
+                    yaw_ = opt_.yaw;
+                    pitch_ = opt_.pitch;
+                }
+                if (opt_.startFly) {
+                    player_.fly = true;
+                    player_.pos.y += opt_.eye > 2.0f ? opt_.eye : 0.0f;
+                }
+                pos_ = player_.eyePosition();
+            } else {
+                std::fprintf(stderr, "v2: --level-map: no map called %s\n", opt_.levelMapAtStart.c_str());
+            }
+        }
         if (opt_.levelAtStart) {
             woodPos_ = player_.pos;
             woodYaw_ = yaw_;

@@ -193,6 +193,7 @@ class Birds {
         // -- it is handed trees and a player and has never needed the terrain
         // before. World outlives every population in it.
         terrain_ = &world.terrain;
+        youngTree_ = world.youngTreeMask();
 
         for (int s = 0; s < kBirdSpecies; ++s) {
             std::vector<VoxModel> frames;
@@ -272,6 +273,7 @@ class Birds {
     // reads the same solids the player is walking into and the two cannot
     // disagree about which trees exist.
     // -----------------------------------------------------------------------
+    std::vector<uint8_t> youngTree_;   // per tree model: young -- see tryPerch
     void update(float dt, const std::vector<Solid> &trees, const Vec3 &player) {
         if (!ready_) return;
         nowMs_ += double(dt) * 1000.0;
@@ -906,6 +908,16 @@ class Birds {
             if (terrain_ && terrain_->arcticMix(s.cx, s.cz) >= 0.5f) continue;   // ...nor the ice
             const float tall = s.top - s.baseY;
             if (tall < kBirdMinTreeM) continue;
+            // -- NOT IN A GROWING TREE (user 2026-09-27: "prevent birds from
+            // spawning on the baby/growing trees. only spawn perched birds on
+            // the adult trees") -- pinegen's slots 0..kPgYoungCount-1 are the
+            // young, and they load as pines_ 0..4. A young tree can be taller
+            // than kBirdMinTreeM (a 38 % sugar pine is 14 m), so the height gate
+            // above does not catch them; the model does.
+            // ...and the young BIRCHES the same way (birchgen's young slots).
+            if (s.modelKind == 0 && s.modelIndex >= 0 && size_t(s.modelIndex) < youngTree_.size() &&
+                youngTree_[size_t(s.modelIndex)])
+                continue;
 
             const float ang = hashUnit(h, 11u) * 6.2831853f;
             const float dx = cosf(ang), dz = sinf(ang);

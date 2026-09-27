@@ -15,6 +15,8 @@
         // player now would only be drawn into the last few frames of a shot
         // nobody asked for.
         if (quitting_) return true;
+        // The video editor is modal: see editorKey.
+        if (videoEdit_.isOpen()) return editorKey(e);
 
         if (e.key == Input::Key::X) return true;  // held modifier for the wheel
         // CINEMA -- see ui/app_cinema.inl. Ctrl+C is the level's bulb export.
@@ -23,9 +25,20 @@
             toggleCinema();
             return true;
         }
+        // 6 -- A SCREENSHOT OF THE GAME ALONE (user 2026-09-27: "by pressing 6,
+        // let me take a screenshot of the game. store it in the recording
+        // folder. dont include any ui or the crosshair, just the game"). The
+        // frame is written from the tracer's own output -- see tickScreenshot --
+        // which is taken before the crosshair and the interface are drawn over
+        // it, so neither is in the file.
+        if (e.key == Input::Key::Key6 && !consoleOpen_) {
+            screenshotAsk_ = true;
+            return true;
+        }
         if (e.key == Input::Key::F) {
-            player_.fly = !player_.fly;
-            if (!player_.fly) player_.vy = 0.0f;  // do not inherit a climb as a fall
+            // OFF KEEPS THE MOMENTUM -- see Player::leaveFlight.
+            if (player_.fly) player_.leaveFlight();
+            else player_.fly = true;
             std::printf("v2: %s\n", player_.fly ? "flying" : "walking");
             std::fflush(stdout);
             return true;
@@ -405,7 +418,7 @@
                 // FOUND WITHOUT BEING TOLD, so the hint that would have taught
                 // it ten seconds in never runs. See App::drawNotice.
                 respawnUsed_ = true;
-                respawnToNextBiome();
+                respawnToNextBiome(/*deferred=*/true);   // loads there first -- see hopTo
             }
             return true;
         }
@@ -533,6 +546,9 @@
     // -----------------------------------------------------------------------
     bool onMouseEvent(const MouseEvent &e) override {
         if (quitting_) return true;   // see onKeyEvent
+        // The editor's window covers the screen, so ImGui has every event it
+        // wants already; whatever it passed on is not the game's either.
+        if (videoEdit_.isOpen()) return true;
         // AN `if` WITH NO BODY BINDS TO THE NEXT STATEMENT, and the next
         // statement here is the whole wheel. There used to be a
         //

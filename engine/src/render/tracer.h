@@ -116,6 +116,12 @@ struct RenderSettings {
     // ceiling -- anybody who wants the old look can drag it back.
     float sparkGlow = 0.25f;
     float fogHeight = 30.0f;      // e-folding height of the haze, metres
+    // THE DISTANCE HAZE -- see V6Params::aerialSigma. 1.0e-4 per metre is a
+    // clear mountain day: 96% of a surface's light survives 400 m, 93% 768 m.
+    // (1.5e-4 first; eased 2026-09-27 -- "the far bands render differently".)
+    float aerialSigma = 1.0e-4f;
+    // Where the drawn world ends, metres -- app_load sets it from the rings.
+    float farEdge = 0.0f;
     uint32_t seed = 20260904u;
     // 0 = accumulate without limit. Set while the day/night clock is running,
     // so the film tracks the moving sun instead of being reset by it.
@@ -915,8 +921,8 @@ class Tracer {
         p.fogAniso = volfog_ ? volfog_->anisotropy : 0.7f;
         p.fogAmbient = volfog_ ? volfog_->ambient : 0.25f;
         p.sparkGlow = cfg.sparkGlow;
-        p.sparkPad0 = 0.0f;
-        p.sparkPad1 = 0.0f;
+        p.aerialSigma = cfg.aerialSigma;
+        p.farEdge = cfg.farEdge;
         p.sparkPad2 = 0.0f;
         if (volfog_) {
             p.fogOrigin0 = volfog_->originWs(0);

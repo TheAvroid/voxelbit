@@ -366,6 +366,52 @@
         }
 
         const VoxelTerrain &t = world_.terrain;
+        // -- A RANDOM PLACE IN THE PINE WOOD (user 2026-09-27: "on spawn, make
+        //    the spawn random, just make the spawn in the pine forest") ---------
+        //
+        // Rolled over the whole data window, 300 m in from its edge, until a
+        // point is dry, well inside the pine (pine 150 m out on all four
+        // sides, so never on the ecotone), gentle and wooded. That point
+        // becomes the anchor the camPlace search below settles on -- the same
+        // search that used to settle on one fixed lake. The seed is the launch
+        // clock unless --spawn gives one, and the line below prints it.
+        if (opt_.randomPineSpawn && !opt_.camGiven && t.usingDem()) {
+            const DemField &d = t.dem();
+            const float hx = std::max(10.0f, 0.5f * d.spanX() - 300.0f);
+            const float hz = std::max(10.0f, 0.5f * d.spanZ() - 300.0f);
+            auto pine = [&](float x, float z) { return (t.woodBit(x, z) & kWoodPine) != 0; };
+            float bx = opt_.camX, bz = opt_.camZ;
+            int best = -1;
+            for (uint32_t k = 0; k < 800 && best < 3; ++k) {
+                const uint32_t h = seed * 2654435761u + k * 40503u;
+                const float x = (hashUnit(0x51A7u + h, 1u) * 2.0f - 1.0f) * hx;
+                const float z = (hashUnit(0x9E3Bu + h, 2u) * 2.0f - 1.0f) * hz;
+                if (!pine(x, z) || !pine(x + 150.0f, z) || !pine(x - 150.0f, z) || !pine(x, z + 150.0f) ||
+                    !pine(x, z - 150.0f))
+                    continue;
+                if (wetColumnAt(x, z)) continue;
+                // ...and not under the peaks' snow: the pine wood runs up into
+                // it, and a spawn in a snowfield is not "in the pine forest".
+                auto snowy = [&](float sx, float sz) { return t.snowDepthAt(sx, sz, t.heightM(sx, sz)) > 0.02f; };
+                if (snowy(x, z) || snowy(x + 150.0f, z) || snowy(x - 150.0f, z) || snowy(x, z + 150.0f) ||
+                    snowy(x, z - 150.0f))
+                    continue;
+                const float s = 2.0f;
+                const float gx = (d.heightM(x + s, z) - d.heightM(x - s, z)) / (2.0f * s);
+                const float gz = (d.heightM(x, z + s) - d.heightM(x, z - s)) / (2.0f * s);
+                const bool gentle = gx * gx + gz * gz < 0.35f * 0.35f;
+                const bool wooded = t.usingCover() && t.cover().isForest(x, z);
+                const int score = 1 + (gentle ? 1 : 0) + (wooded ? 1 : 0);
+                if (score > best) { best = score; bx = x; bz = z; }
+            }
+            if (best > 0) {
+                opt_.camX = bx;
+                opt_.camZ = bz;
+                std::printf("  spawn    rolled a place in the pine wood: %.0f, %.0f (--spawn %u to come back)\n",
+                            double(bx), double(bz), unsigned(seed));
+                std::fflush(stdout);
+            }
+        }
         float bestX = opt_.camX, bestZ = opt_.camZ;
         bool found = false;
 

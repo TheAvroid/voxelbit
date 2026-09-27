@@ -445,9 +445,10 @@
     static constexpr double kAchFadeMs = 900.0;
     // How far the banner sits above where it used to -- see its use. TWENTY
     // AND THEN TWENTY MORE (user 2026-09-20: "move the discovery banner up
-    // another 20 pixels"), which is why this is one constant and not a number
+    // another 20 pixels"), AND TWENTY AGAIN (2026-09-27: "can you move the
+    // acheivement get 20 pixels up"), which is why this is one constant and not a number
     // written into the line: the next nudge is one edit in one place.
-    static constexpr float kNoticeRaiseP = 40.0f;
+    static constexpr float kNoticeRaiseP = 60.0f;
     // How big the discovery banner is against the size it was authored at.
     // See its use for why one factor rather than four edited numbers.
     static constexpr float kBannerScale = 0.75f;
@@ -602,41 +603,21 @@
                        ImVec4(1.0f, 1.0f, 1.0f, 1.0f), /*tracking=*/4.0f * kBannerScale);
         }
 
-        // -- THE ONE-OFF HINT ------------------------------------------------
-        if (hintSpent_) return;
-        const double age = simMs_ - spawnAtMs_ - kHintDelayMs;
-        if (age >= kHintShowMs) {
-            hintSpent_ = true;
-            return;
+        // -- "loading..." UNDER THE CROSSHAIR WHILE [G]'s DESTINATION LOADS --
+        //
+        // (user 2026-09-27: "having a loading... text display underneath the
+        //  cursor. make sure the text is gold.") The banner's gold, the
+        // game's one gold; the crosshair is the window's centre, and the line
+        // sits a little under it. A slow breath in the alpha says it is alive.
+        if (hopPending()) {
+            const float breath = 0.75f + 0.25f * float(std::sin(simMs_ * 0.006));
+            noticeText(pGui, "loading...", cw * 0.5f, ch * 0.5f + 22.0f * noticeUi_, 1.0f, breath, kBadgeGold,
+                       /*tracking=*/3.0f);
         }
-        if (age < 0.0) return;
-        if (respawnUsed_) {
-            hintSpent_ = true;
-            return;
-        }
-        const double ph = std::fmod(age, kHintBlinkMs);
-        double b = 0.0;
-        if (ph < kHintRampMs)
-            b = ph / kHintRampMs;
-        else if (ph < kHintBlinkOnMs - kHintRampMs)
-            b = 1.0;
-        else if (ph < kHintBlinkOnMs)
-            b = (kHintBlinkOnMs - ph) / kHintRampMs;
-        const double left = kHintShowMs - age;
-        if (left < kHintTailMs) b *= left / kHintTailMs;
-        if (b <= 0.0) return;
-        if (!hintSaid_) {
-            hintSaid_ = true;
-            std::printf("v2: hint -- press g to respawn (%.1f s in)\n",
-                        (simMs_ - spawnAtMs_) / 1000.0);
-            std::fflush(stdout);
-        }
-        // A BIT BELOW THE MARK, not on it: the crosshair's arm reaches 16 px
-        // from the centre at 1080p, so this leaves the same again clear.
-        // THE KEY IS GOLD, the banner's own -- so the one thing the player has
-        // to press is the one thing coloured. Drawn as three runs rather than
-        // one string, which is the only way ImGui colours part of a line.
-        noticeKeyLine(pGui, cw * 0.5f, ch * 0.5f + 34.0f * noticeUi_, float(b));
+
+        // THE "press g to respawn" HINT IS GONE (user 2026-09-26: "remove the
+        // press g to respawn text"). [G] itself still respawns; noticeKeyLine
+        // is kept for any later key prompt.
     }
 
     // The interface's own scale, so the notice grows with the rest of it.
@@ -1159,14 +1140,14 @@
             // why /locate needed telling about twice.
             "  K                     the stack count beside the hand -- size, place, tilt\n"
             "                        (it is the AMMO count with the rifle up)\n"
-            "  T                     CONSOLE -- /locate <animal|biome|water> takes\n"
-            "                        you to the nearest one, /where says where you\n"
+            "  T                     CONSOLE -- /tp x y z goes to coordinates,\n"
+            "                        /tp <animal|biome|water> takes you to the\n"
+            "                        nearest one, /where says where you\n"
             "                        are, /help lists them. ENTER runs, ESC cancels\n"
             "  I  or  U             ASSET EDITOR -- a deck in the sky, with the\n"
             "                        porcupine standing in the middle of it\n"
-            "  G                     RESPAWN -- drops you in the next biome, and\n"
-            "                        again for the one after that: pine, birch, oak,\n"
-            "                        cherry, sand, round again\n"
+            "  G                     RESPAWN -- a random dry spot in a measured forest,\n"
+            "                        or the next biome on the classic map\n"
             "  ctrl+G                REFRESH -- the wood as it was generated: every\n"
             "                        pit filled in, every tilled bed turned back,\n"
             "                        the life re-scattered. Not a rebuild -- a\n"

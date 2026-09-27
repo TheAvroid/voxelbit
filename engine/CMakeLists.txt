@@ -63,6 +63,7 @@ target_sources(v1 PRIVATE
     src/player/player.h
     src/platform/recorder.h
     src/platform/mfvideo.h
+    src/platform/videoedit.h
 
     src/render/tracer.h
     src/world/world.h

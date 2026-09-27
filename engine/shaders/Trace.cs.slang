@@ -1561,6 +1561,32 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
                 // above describes is preserved rather than flattened.
                 h.mat.albedo *= float3(0.44f, 0.50f, 0.40f);
         }
+
+        // -- SNOW ON THE BOUGHS (user 2026-09-27: "can you put snow on the
+        //    trees as well on top of the mountains where the snow currently
+        //    is") --------------------------------------------------------------
+        //
+        // treeFlags BIT 2, set on the host for a tree whose foot stands in the
+        // peaks' snowpack (World::makeInstance asks VoxelTerrain::snowDepthM).
+        // Snow lies where it can LAND: on the upward face of a voxel, not on
+        // its sides or under it -- so this looks only at faces whose world
+        // normal points up, which on a conifer is the top of every whorl and
+        // every bough, and that is exactly the white-shelved look of a snowy
+        // fir. Per VOXEL, not per face, and not all of them: about five in six,
+        // so the load is lumpy and the green shows through in places, as it
+        // does on a real tree. Bark and needles alike -- a limb carries snow.
+        if ((inst.treeFlags & 4u) != 0u && ng.y > 0.5f)
+        {
+            const int3 sv = int3(floor((h.p - ng * (0.5f * kVoxelM)) / kVoxelM));
+            const uint sh = hashVoxel(sv + int3(7919, 104729, 1299709));
+            if ((sh & 255u) < 214u)
+            {
+                const float v = 0.93f + float((sh >> 8) & 255u) * (0.05f / 255.0f);
+                h.mat.albedo = float3(0.90f, 0.92f, 0.95f) * v;
+                h.mat.translucency = 0.0f;
+                h.mat.roughness = max(h.mat.roughness, 0.75f);
+            }
+        }
     }
 
     // -- ...AND AN ANIMAL THAT HAS JUST BEEN HIT IS RED ---------------------
@@ -2048,6 +2074,11 @@ float3 sampleSky(Hit h, Frame fr, float3 wo, inout Rng rng, int depth, bool inWa
 // ---------------------------------------------------------------------------
 static const int kFogSteps = 40;
 
+// Past this, a primary hit keeps one bounce of indirect and no more -- see the
+// note in the path loop. Inside the full-detail disc (384 m), so the change of
+// path length is under the haze rather than at the far ring's edge.
+static const float kFarPathM = 320.0f;
+
 
 // One sample of the volume: the near cascade if the point is inside it, the far
 // one otherwise, nothing past the edge of both. The margin keeps a trilinear
@@ -2142,7 +2173,8 @@ float3 pointLightGlow(float3 ro, float3 dir, float dist)
     // 1/(4 pi) is the isotropic phase function; kGlowSigma is the medium.
     return gParams.bulbRadiance * acc * (kGlowSigma * 0.0795774715f * gParams.sparkGlow);
 }
-void fogTerms(float2 pixelUv, float3 dir, float dist, out float T, out float3 inscatter)
+// The ground mist -- the marched volume. See fogTerms below for the rest.
+void volumeFogTerms(float2 pixelUv, float3 dir, float dist, out float T, out float3 inscatter)
 {
     T = 1.0f;
     inscatter = float3(0.0f);
@@ -2237,6 +2269,84 @@ void fogTerms(float2 pixelUv, float3 dir, float dist, out float T, out float3 in
 
     inscatter = scattering;
     T = trans;
+}
+
+// ---------------------------------------------------------------------------
+// THE DISTANCE HAZE -- the air between the eye and a far surface.
+//
+// (user 2026-09-27: "double the render distance ... make sure it still looks
+//  good at a distance".)
+//
+// THE VOLUME ABOVE CANNOT DO THIS, for two reasons that each suffice. Its far
+// cascade is 512 m across centred on the camera, so past ~256 m it has nothing
+// to sample; and its density is ground mist with a 30 m e-folding height, so
+// up a granite face a few hundred metres above the datum it is zero anyway.
+// With the far ring out to 768 m, a ridge there came back exactly as crisp as
+// one at 50 m -- a cut-out against the sky, which is what "flat" looks like.
+//
+// SO IT IS THE CLASSIC TERM: extinction exp(-sigma d), and in-scatter equal to
+// the sky's own radiance in that direction just above the horizon times what
+// was extinguished. That colour is the integral the sky itself already
+// computed for an infinitely long ray, so a far surface fades INTO the sky
+// behind it -- blue by day, orange at dusk, dark at night -- with no second
+// atmosphere to keep in agreement with the first. The clouds fade into the
+// same colour for the same reason (see hazeC in the miss branch).
+//
+// AND IT FINISHES AT THE EDGE. Over the last 7% of the drawn radius the
+// haze runs to completion, so where the far ring stops the terrain has already
+// become sky -- the rim reads as distance, never as a cut.
+//
+// MISSES ARE SKIPPED: the sky already IS the atmosphere.
+// ---------------------------------------------------------------------------
+void aerialTerms(float3 dir, float dist, out float T, out float3 inscatter)
+{
+    T = 1.0f;
+    inscatter = float3(0.0f);
+    if (dist >= 1e4f || (gParams.aerialSigma <= 0.0f && gParams.farEdge <= 0.0f))
+        return;
+    const float Ta = exp(-max(gParams.aerialSigma, 0.0f) * dist);
+    // THE LAST 7% ONLY, not the last 20% (user 2026-09-27: "there are missing
+    // gaps in the terrain", with a video from a hundred metres up). Seen from
+    // above, a wide fade dissolved whole valleys at 590-740 m into sky while
+    // the nearer ridges stood -- patches of blue in the middle of the land,
+    // which is exactly what a hole looks like. Only the rim itself needs it.
+    //
+    // AND MEASURED ACROSS THE GROUND, NOT ALONG THE RAY. The rings are discs:
+    // what ends at farEdge is HORIZONTAL distance. From a summit 430 m up, a
+    // lake 550 m off is 700 m down the ray, and the 3D test faded it out as if
+    // it stood at the rim -- the higher the eye, the more of the land it ate.
+    // That was the rest of the "gaps".
+    const float distXZ = dist * length(dir.xz);
+    const float e = gParams.farEdge > 0.0f
+                        ? smoothstep(0.93f * gParams.farEdge, gParams.farEdge, distXZ)
+                        : 0.0f;
+    if (Ta * (1.0f - e) >= 0.9999f)
+        return;
+    // TWO COLOURS, measured 2026-09-27 from the summit at (3516, 747). The haze
+    // goes to the sky just ABOVE the horizon, which is what air in front of a
+    // far hillside really looks like. The edge fade does not: it goes to
+    // exactly what a PRIMARY miss in this direction draws -- the sky mirrored
+    // below the horizon, abs(d.y), see the miss branch -- because that is what
+    // shows past the rim. Fading the rim to the horizon white left a white
+    // band of ridge; fading it to skyDome's own below-horizon stand-in (not
+    // what a primary miss draws) left a brown one.
+    const float3 hazeC =
+        skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, normalize(float3(dir.x, max(dir.y, 0.02f), dir.z)));
+    const float3 voidC = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, float3(dir.x, abs(dir.y), dir.z));
+    T = Ta * (1.0f - e);
+    inscatter = hazeC * (1.0f - Ta) * (1.0f - e) + voidC * e;
+}
+
+// The ground mist, then the distance haze behind it: what the haze adds is seen
+// THROUGH the mist, and what the surface sends is dimmed by both.
+void fogTerms(float2 pixelUv, float3 dir, float dist, out float T, out float3 inscatter)
+{
+    volumeFogTerms(pixelUv, dir, dist, T, inscatter);
+    float Ta;
+    float3 Sa;
+    aerialTerms(dir, dist, Ta, Sa);
+    inscatter += Sa * T;
+    T *= Ta;
 }
 
 float3 applyFog(float2 pixelUv, float3 L, float3 dir, float dist)
@@ -3221,7 +3331,15 @@ void main(uint3 tid: SV_DispatchThreadID)
             // Escaped: the sky. The dome is never light-sampled, so it always
             // arrives at full weight; the disk may have been, so it is weighted
             // against the cone pdf that could have found it.
-            float3 sky = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, d);
+            //
+            // BELOW THE HORIZON THE CAMERA SEES SKY, MIRRORED. skyDome's own
+            // answer there is a dim ground fade, which from any height read as
+            // a flat grey-brown floor cut hard against the haze. Folding d.y
+            // keeps it continuous at the horizon. depth == 0 only: a bounce
+            // that escapes downward still gets the ground fade, so no lighting
+            // changes -- only what the eye sees past the edge of the world.
+            float3 sky = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp,
+                                 depth == 0 ? float3(d.x, abs(d.y), d.z) : d);
             // THE DOME IS NOW REACHABLE TWO WAYS, so it can no longer arrive at
             // full weight. Before sky NEE existed this was correct because
             // continuing the path was the only strategy that could find the
@@ -4091,6 +4209,20 @@ void main(uint3 tid: SV_DispatchThreadID)
         // escape branch must pay it in full.
         skyPdfPrev =
             (gParams.skyRays > 0 && !bs.specular) ? skyDomePdf(h.ns, wi) : 0.0f;
+
+        // -- A FAR PIXEL STOPS AFTER ONE BOUNCE (2026-09-27) ----------------
+        //
+        // (user: "the performance dropped. can you investigate that".)
+        //
+        // MEASURED: the far ring turned pixels that were sky -- one lookup --
+        // into terrain and forest traced with the full path, and from a summit
+        // that took the GPU from 9.7 to 16.6 ms. What a far pixel gets out of
+        // the second bounce onward is a few per cent of fill in shadows 300 m
+        // off, under haze, at a pixel covering a dozen voxels -- and roulette
+        // had already ended most of those paths anyway. The sun, the sky and
+        // one bounce of indirect stay; the tail is cut.
+        if (depth >= 1 && primaryDist > kFarPathM)
+            break;
 
         // Russian roulette on throughput, from the SECOND bounce. Starting it
         // late is the textbook advice and it is wrong here: a conifer canopy is

@@ -564,7 +564,66 @@
     // that looks broken, so there the press is still a respawn -- a new drop in
     // the only wood there is -- and the reply names it.
     // -----------------------------------------------------------------------
-    void respawnToNextBiome() {
+    // -- LOAD THERE FIRST, THEN GO ------------------------------------------
+    //
+    // (user 2026-09-27: "when pressing g to respawn, load in the world first,
+    //  then teleport the player. having a loading... text display underneath
+    //  the cursor. make sure the text is gold.")
+    //
+    // The destination is chosen exactly as before; only the arrival waits.
+    // World::setPrefetch adds a disc of kHopPrefetchChunks round it to what the
+    // streamer loads -- over frames, at the walk's own adopt budget, which is
+    // what the 2026-09-20 prime (a whole ring in one press) got wrong -- while
+    // the player stays where they are with "loading..." under the crosshair
+    // (drawNoticeGui). tickHop makes the jump once every chunk of that disc is
+    // resident, or after kHopMaxWaitS whatever is left. The rest of the ring
+    // then fills outward from the player as any arrival does.
+    //
+    // `deferred` is the key's; --hop-test calls straight through and expects
+    // the player to have moved when the call returns.
+    static constexpr int kHopPrefetchChunks = 7;      // 179 m round the landing
+    static constexpr double kHopMaxWaitS = 12.0;
+    struct PendingHop {
+        bool on = false;
+        float x = 0.0f, z = 0.0f;
+        double t0 = 0.0;
+        std::function<void()> arrived;
+    } hop_;
+    bool hopPending() const { return hop_.on; }
+    void hopTo(float x, float z, bool deferred, std::function<void()> arrived) {
+        if (!deferred) {
+            teleportTo(x, z, /*dryLand=*/true);
+            if (arrived) arrived();
+            return;
+        }
+        hop_.on = true;
+        hop_.x = x, hop_.z = z;
+        hop_.t0 = nowSeconds();
+        hop_.arrived = std::move(arrived);
+        world_.setPrefetch(x, z, kHopPrefetchChunks);
+        std::printf("v2: respawn -- loading %d chunks round %.0f, %.0f first\n", world_.prefetchMissing(), double(x),
+                    double(z));
+        std::fflush(stdout);
+    }
+    // Once a frame, after the world has streamed.
+    void tickHop() {
+        if (!hop_.on) return;
+        const int miss = world_.prefetchMissing();
+        const double waited = nowSeconds() - hop_.t0;
+        if (miss > 0 && waited < kHopMaxWaitS) return;
+        world_.clearPrefetch();
+        hop_.on = false;
+        std::printf("v2: respawn -- the destination loaded in %.2f s%s\n", waited,
+                    miss > 0 ? " (timed out; the rest streams in round you)" : "");
+        teleportTo(hop_.x, hop_.z, /*dryLand=*/true);
+        if (hop_.arrived) hop_.arrived();
+        hop_.arrived = nullptr;
+    }
+
+    void respawnToNextBiome(bool deferred = false) {
+        // ONE HOP AT A TIME: a second press while the first is loading would
+        // throw away the half-loaded destination for another.
+        if (hop_.on) return;
         const std::vector<BiomeName> &all = biomeNames();
         // WHICH OF THEM THIS WORLD ACTUALLY HAS.
         std::vector<int> reachable;
@@ -647,14 +706,37 @@
         // edge), re-rolled until it is dry, in the trees the photograph and
         // lidar mapped, and not on a cliff. Seeded from the clock once, so
         // each session is a new sequence of places.
+        //
+        // -- ...AND NEVER THE SAME BIOME TWICE IN A ROW ----------------------
+        //
+        // (user 2026-09-27: "when pressing g, make sure to cycle the player
+        //  through difference biomes in a row. not the same biome in a row".)
+        //
+        // The joined forest is two woods -- the aspen west of the seam, the
+        // pine east of it -- and a point anywhere in the window lands in
+        // whichever one it lands in, so two presses could both be pine. A spot
+        // in a DIFFERENT wood from the one underfoot now outranks every spot
+        // in the same one, and it has to be that wood all round (kHopDeepM),
+        // not a crown on the wandering ecotone that reads as either. A world
+        // with one wood never finds such a spot and falls back to the old
+        // choice, so a pine-only map still respawns.
         if (world_.terrain.forced && world_.terrain.usingDem() && !opt_.terrainClassic) {
             static uint32_t sessionSalt = uint32_t(nowSeconds() * 1000.0) | 1u;
             const DemField &d = world_.terrain.dem();
             const float hx = maxf(10.0f, 0.5f * d.spanX() - 300.0f), hz = maxf(10.0f, 0.5f * d.spanZ() - 300.0f);
             const CoverField &cv = world_.terrain.cover();
+            const uint8_t hereWood = world_.terrain.woodBit(pos_.x, pos_.z);
+            constexpr float kHopDeepM = 150.0f;
+            auto otherWood = [&](float x, float z) {
+                const uint8_t w = world_.terrain.woodBit(x, z);
+                return w != hereWood && world_.terrain.woodBit(x + kHopDeepM, z) == w &&
+                       world_.terrain.woodBit(x - kHopDeepM, z) == w &&
+                       world_.terrain.woodBit(x, z + kHopDeepM) == w &&
+                       world_.terrain.woodBit(x, z - kHopDeepM) == w;
+            };
             float bx = pos_.x, bz = pos_.z;
             int bestScore = -1;
-            for (int tryN = 0; tryN < 400 && bestScore < 3; ++tryN) {
+            for (int tryN = 0; tryN < 400 && bestScore < 7; ++tryN) {
                 const uint32_t h = sessionSalt * 2654435761u + respawnHops_ * 40503u + uint32_t(tryN) * 97u;
                 const float x = (hashUnit(0x5A17u + h, 1u) * 2.0f - 1.0f) * hx;
                 const float z = (hashUnit(0x9E37u + h, 0u) * 2.0f - 1.0f) * hz;
@@ -664,14 +746,17 @@
                 const float gz = (d.heightM(x, z + s) - d.heightM(x, z - s)) / (2.0f * s);
                 const bool gentle = gx * gx + gz * gz < 0.45f * 0.45f;
                 const bool wooded = cv.ok() && cv.isForest(x, z);
-                const int score = 1 + (gentle ? 1 : 0) + (wooded ? 1 : 0);
+                const int score = 1 + (gentle ? 1 : 0) + (wooded ? 1 : 0) + (otherWood(x, z) ? 4 : 0);
                 if (score > bestScore) { bestScore = score; bx = x; bz = z; }
             }
-            teleportTo(bx, bz, /*dryLand=*/true);
-            std::printf("v2: respawned at random in the pine forest at %.0f, %.0f\n", double(pos_.x), double(pos_.z));
-            std::fflush(stdout);
-            consoleMsg_ = "respawned -- somewhere new in the pine forest";
-            consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+            hopTo(bx, bz, deferred, [this]() {
+                std::printf("v2: respawned at random in the %s forest at %.0f, %.0f\n",
+                            world_.terrain.woodName(pos_.x, pos_.z), double(pos_.x), double(pos_.z));
+                std::fflush(stdout);
+                consoleMsg_ = std::string("respawned -- somewhere new in the ") +
+                              world_.terrain.woodName(pos_.x, pos_.z) + " forest";
+                consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+            });
             return;
         }
         const PinnedSpawn *pinned = nullptr;
@@ -744,7 +829,9 @@
             tx = clampf(tx, -half, half);
             tz = clampf(tz, -halfZ, halfZ);
         }
-        teleportTo(tx, tz, /*dryLand=*/true);
+        const bool onlyOne = reachable.size() == 1;
+        const std::string bandName = bn.name;
+        hopTo(tx, tz, deferred, [this, pinned, onlyOne, bandName]() {
         // WHICH WAY YOU ARE POINTING WHEN YOU GET THERE. teleportTo moves the
         // body and leaves the camera alone, which is right for a roll -- there
         // is nothing at a random destination to be aimed at. A PINNED row is
@@ -754,14 +841,15 @@
         if (pinned && pinned->yaw != kKeepFacing) yaw_ = pinned->yaw;
         std::printf("v2: respawned in the %s wood at %.0f, %.0f%s\n",
                     world_.terrain.woodName(pos_.x, pos_.z), double(pos_.x), double(pos_.z),
-                    reachable.size() == 1 ? "  (the only wood in this world)" : "");
+                    onlyOne ? "  (the only wood in this world)" : "");
         std::fflush(stdout);
         // ON SCREEN as well as on the console: the same fading line every
         // /locate reply uses, because this IS a /locate reply -- the player
         // pressed a key instead of typing it.
-        consoleMsg_ = std::string("respawned -- the ") + bn.name +
-                      (reachable.size() == 1 ? " wood, the only one in this world" : " wood");
+        consoleMsg_ = std::string("respawned -- the ") + bandName +
+                      (onlyOne ? " wood, the only one in this world" : " wood");
         consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+        });
     }
 
     // -----------------------------------------------------------------------

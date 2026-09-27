@@ -4321,7 +4321,76 @@ class VoxelTerrain {
     // half of it you can see from where you are standing.
     float snowLay = 0.0f;
 
+    // -- THE PEAKS' OWN SNOW, WHATEVER THE WEATHER (2026-09-27) ----------------
+    //
+    // (user: "I want you to put realistic snow on mountain peaks".)
+    //
+    // The weather blanket below starts at kSnowlineAslM -- 3,770 m, a Colorado
+    // number -- and Tahoe tops out at 2,838, so the Sierra had none at all.
+    // This is the snowpack a high range keeps: measured against THIS world's
+    // relief (its top 14%), and placed the way real late-season snow lies:
+    //
+    //   * ASPECT. A slope facing north (the ground rising toward +z, which is
+    //     south -- raster rows run north to south) keeps its snow up to
+    //     kPeakAspectM lower than the line; a south face loses it higher.
+    //   * HOLLOWS AND CRESTS. Wind strips a convex ridge and drops it in the
+    //     concave gully under it: the line moves with the curvature over a
+    //     20 m baseline, so couloirs and cirques hold drifts below the line and
+    //     the crest itself goes bare.
+    //   * STEEP ROCK SHEDS IT. Above a 0.9 grade nothing holds; it ramps in
+    //     from 0.5, so a granite face stays grey with white ledges under it.
+    //   * EDGES ARE PATCHES. A coarse value noise moves the edge by tens of
+    //     metres, so the lower limit is a ragged line of snowfields, never a
+    //     contour.
+    //
+    // Depth is up to kPeakDeepM, and it is REAL: heightM adds it, so you walk
+    // on it, and snowAt makes it the SNOW ramp -- both meshers, near and far,
+    // read those two and nothing else, so the far ring shows the same snow.
+    bool peakSnow = true;
+    static constexpr float kPeakReliefFrac = 0.14f;   // top 14% of the relief: Tahoe 2,706 m, 4.6% of the map
+    static constexpr float kPeakFadeM = 45.0f;        // real metres of feathered edge
+    static constexpr float kPeakAspectM = 140.0f;     // north faces keep it this much lower
+    static constexpr float kPeakHollowM = 900.0f;     // metres of line per unit of curvature
+    static constexpr float kPeakDeepM = 1.2f;
+    float peakSnowDepth(float x, float z, float bareY) const {
+        if (!peakSnow || !dem_.ok()) return 0.0f;
+        const float relief = dem_.maxM() - dem_.minM();
+        if (relief < 150.0f) return 0.0f;   // no range, no peaks
+        const float line = dem_.maxM() - kPeakReliefFrac * relief;
+        const float asl = dem_.worldToAsl(bareY);
+        if (asl < line - kPeakAspectM - 60.0f - kPeakFadeM) return 0.0f;   // the cheap exit
+        const float sh = dem_.shrink();
+        const float d = 6.0f / sh, D = 20.0f / sh;
+        const float h0 = dem_.heightM(x, z);
+        const float hx0 = dem_.heightM(x - d, z), hx1 = dem_.heightM(x + d, z);
+        const float hz0 = dem_.heightM(x, z - d), hz1 = dem_.heightM(x, z + d);
+        // Grade in REAL metres per real metre, as the shed thresholds are.
+        const float vx = (hx1 - hx0) / (2.0f * d), vz = (hz1 - hz0) / (2.0f * d);
+        const float grade = std::sqrt(vx * vx + vz * vz) * sh / maxf(0.01f, dem_.exag());
+        const float northness = grade > 0.02f ? vz / std::sqrt(vx * vx + vz * vz) : 0.0f;
+        const float lap = (dem_.heightM(x + D, z) + dem_.heightM(x - D, z) + dem_.heightM(x, z + D) +
+                           dem_.heightM(x, z - D) - 4.0f * h0) / (D * D);
+        // Concave (lap > 0) pulls the line DOWN, a crest pushes it up; clamped so
+        // one steep cleft cannot drag snow down a whole mountainside.
+        const float hollow = clampf(lap * kPeakHollowM, -60.0f, 60.0f);
+        const float noise = (snowNoise(x * 0.018f + 3.1f, z * 0.018f + 8.9f) - 0.5f) * 70.0f;
+        const float eff = line - kPeakAspectM * northness * minf(1.0f, grade / 0.3f) - hollow + noise;
+        float t = clampf((asl - (eff - kPeakFadeM)) / kPeakFadeM, 0.0f, 1.0f);
+        if (t <= 0.0f) return 0.0f;
+        t *= clampf((0.9f - grade) / 0.4f, 0.0f, 1.0f);
+        if (t <= 0.0f) return 0.0f;
+        // Deeper in the hollows, thinner where it is only just holding on.
+        const float deep = kPeakDeepM * (0.45f + 0.55f * snowNoise(x * 0.11f + 1.7f, z * 0.11f + 5.3f)) *
+                           clampf(0.6f + hollow / 60.0f * 0.4f, 0.2f, 1.0f);
+        return t * t * (3.0f - 2.0f * t) * deep;
+    }
+
+    // THE SNOW ON THE GROUND: the peaks' own pack or the weather's blanket,
+    // whichever is deeper here.
     float snowDepthAt(float x, float z, float bareY) const {
+        return maxf(peakSnowDepth(x, z, bareY), weatherSnowDepth(x, z, bareY));
+    }
+    float weatherSnowDepth(float x, float z, float bareY) const {
         // A MOUNTAIN OR A STORM. The snowline is altitude and needs the DEM;
         // a blanket that has settled out of the weather does not.
         if (!dem_.ok() && snowLay <= 0.0f) return 0.0f;
@@ -4455,7 +4524,12 @@ class VoxelTerrain {
     // Optional, and loaded AFTER the DEM because it has to be handed the same
     // shrink -- one scale in the world, and it belongs to the terrain.
     bool loadCover(const std::string &path) {
-        return cover_.load(path, dem_.ok() ? dem_.shrink() : 1.0f);
+        cover_.deferHoleFill = dem_.ok();
+        if (!cover_.load(path, dem_.ok() ? dem_.shrink() : 1.0f)) return false;
+        cover_.deferHoleFill = false;
+        // Flat enclosed holes in the water mask are water -- see fillFlatHoles.
+        if (dem_.ok()) cover_.fillFlatHoles([this](float x, float z) { return dem_.heightM(x, z); });
+        return true;
     }
     const CoverField &cover() const { return cover_; }
     bool usingCover() const { return cover_.ok(); }
@@ -4479,6 +4553,19 @@ class VoxelTerrain {
     struct LidarForest {
         std::vector<LidarTree> trees;
         std::unordered_map<int64_t, std::vector<uint32_t>> byChunk;
+        // THE GROUND THE SCAN COVERS, as the extent of what it found. A joined
+        // world can be measured on one side only (--tahoe: the lidar is
+        // Tahoe's, the Boundary Waters west of the seam grow the invented
+        // birch wood), so "are there lidar trees" is a question per CHUNK.
+        float x0 = 0.0f, x1 = 0.0f, z0 = 0.0f, z1 = 0.0f;
+        // THE MEASURED CANOPY, as a 2 m raster of crown cover 0..255 -- each
+        // planted crown (>= 4 m) laid down as a disc of its measured radius
+        // with a soft rim. What "is this ground under trees" should ask in a
+        // scanned world: the photo's Forest class misses more than half the
+        // crowns the laser found (196k of 371k Tahoe tops stand on Meadow).
+        static constexpr float kCanopyCell = 2.0f;
+        std::vector<uint8_t> canopy;
+        int cw = 0, ch = 0;
     };
     std::shared_ptr<const LidarForest> lidar_;
     static int64_t lidarKey(int cx, int cz) { return (int64_t(cx) << 32) ^ int64_t(uint32_t(cz)); }
@@ -4507,11 +4594,57 @@ class VoxelTerrain {
             t.z = t.z / s - hz;
             const int cx = int(floorf(t.x / CHUNK_M)), cz = int(floorf(t.z / CHUNK_M));
             forest->byChunk[lidarKey(cx, cz)].push_back(i);
+            if (i == 0) forest->x0 = forest->x1 = t.x, forest->z0 = forest->z1 = t.z;
+            forest->x0 = minf(forest->x0, t.x), forest->x1 = maxf(forest->x1, t.x);
+            forest->z0 = minf(forest->z0, t.z), forest->z1 = maxf(forest->z1, t.z);
+        }
+        // The canopy raster over the same extent -- see LidarForest::canopy.
+        // Full cover out to the measured radius, fading to none by 1.35x it.
+        {
+            const float cell = LidarForest::kCanopyCell;
+            LidarForest &F = *forest;
+            F.cw = int(ceilf((F.x1 - F.x0) / cell)) + 1;
+            F.ch = int(ceilf((F.z1 - F.z0) / cell)) + 1;
+            F.canopy.assign(size_t(F.cw) * size_t(F.ch), 0);
+            for (const LidarTree &t : F.trees) {
+                if (t.h < 4.0f) continue;   // the scatter's own floor: no crown is drawn
+                const float R = maxf(0.5f, t.r), reach = 1.35f * R;
+                const int i0 = maxi(0, int(floorf((t.x - reach - F.x0) / cell)));
+                const int i1 = mini(F.cw - 1, int(floorf((t.x + reach - F.x0) / cell)));
+                const int j0 = maxi(0, int(floorf((t.z - reach - F.z0) / cell)));
+                const int j1 = mini(F.ch - 1, int(floorf((t.z + reach - F.z0) / cell)));
+                for (int j = j0; j <= j1; ++j)
+                    for (int i = i0; i <= i1; ++i) {
+                        const float dx = F.x0 + (float(i) + 0.5f) * cell - t.x;
+                        const float dz = F.z0 + (float(j) + 0.5f) * cell - t.z;
+                        const float d = sqrtf(dx * dx + dz * dz);
+                        const float v = sstep(clampf((reach - d) / (reach - R + 1e-3f), 0.0f, 1.0f));
+                        uint8_t &c = F.canopy[size_t(j) * size_t(F.cw) + size_t(i)];
+                        c = uint8_t(maxi(int(c), int(v * 255.0f + 0.5f)));
+                    }
+            }
         }
         lidar_ = std::move(forest);
         return true;
     }
     bool hasLidarTrees() const { return lidar_ && !lidar_->trees.empty(); }
+    // Measured crown cover at (x, z), 0..1 -- or -1 where nothing was scanned,
+    // so a caller falls back to the photo's cover class there.
+    float lidarCanopy(float x, float z) const {
+        if (!lidar_ || lidar_->canopy.empty()) return -1.0f;
+        const LidarForest &F = *lidar_;
+        if (x < F.x0 || x > F.x1 || z < F.z0 || z > F.z1) return -1.0f;
+        const int i = mini(F.cw - 1, int((x - F.x0) / LidarForest::kCanopyCell));
+        const int j = mini(F.ch - 1, int((z - F.z0) / LidarForest::kCanopyCell));
+        return float(F.canopy[size_t(j) * size_t(F.cw) + size_t(i)]) * (1.0f / 255.0f);
+    }
+    // Whether chunk (cx, cz) is planted from the scan: its CENTRE inside the
+    // extent of the trees found. Everything else grows the invented stand.
+    bool lidarCoversChunk(int cx, int cz) const {
+        if (!hasLidarTrees()) return false;
+        const float x = (float(cx) + 0.5f) * CHUNK_M, z = (float(cz) + 0.5f) * CHUNK_M;
+        return x >= lidar_->x0 && x <= lidar_->x1 && z >= lidar_->z0 && z <= lidar_->z1;
+    }
     size_t lidarTreeCount() const { return lidar_ ? lidar_->trees.size() : 0; }
     const std::vector<uint32_t> *lidarTreesIn(int cx, int cz) const {
         if (!lidar_) return nullptr;
@@ -6035,16 +6168,251 @@ class VoxelTerrain {
     // Meadow cells grow the birch meadow's turf -- see strandRows. Set by
     // --lauterbrunnen.
     bool lushMeadows = false;
+    // THE SIERRA'S CHAPARRAL ON THE GROUND -- decor kind 9, see
+    // ChunkMesher::chaparralWeight. Only a Sierra world asks for it. It also
+    // thins the blades off the forest floor and the rock -- see strandRows.
+    bool sierraShrubs = false;
+    static constexpr float kSierraForestGrass = 0.30f, kSierraRockGrass = 0.20f;
     // THE SHARE OF THE STAND THAT IS KEPT, after the stand table has decided
     // it (ChunkMesher::scatter). 1 keeps everything. A thinning roll of its
     // own, because the density knob sits inside the acceptance product and at
     // true scale that product saturates -- halving it removed no trees.
     float standThin = 1.0f;
     static constexpr float kFlatM = 40.0f;
+
+    // -- THE BIRCH WOOD OF A MEASURED FOREST -------------------------------
+    //
+    // (user 2026-09-26: "How can we go about inserting the birch forest inside
+    //  this map?" -> "in a way that fits well and feels natural" -> "the birch
+    //  forest needs to be its own biome".)
+    //
+    // A pinned pine world with a SECOND wood in it, placed where the ground
+    // says a broadleaf wood would stand: the wet, gentle, low ground -- lake
+    // surrounds, meadow basins, the hollows water drains into -- which in the
+    // Sierra is where aspen groves are, the pine keeping the dry slopes and
+    // the granite. Built once at load from the DEM and the cover (see
+    // buildBirchMap) as a 0..1 weight on a 4 m grid, smoothed to wood-sized
+    // regions with a soft ecotone. Every biome question on the pinned world
+    // (birchMix, birchAt, woodBit, woodMix, birch()) reads it, so the birch is
+    // the whole biome -- trees, grass, floor, creatures, /locate, [G].
+    struct BirchMap {
+        int w = 0, h = 0;
+        float cell = 4.0f, x0 = 0.0f, z0 = 0.0f;   // world metres; (x0, z0) is cell (0, 0)'s centre
+        std::vector<uint8_t> v;                     // weight * 255
+    };
+    std::shared_ptr<const BirchMap> birchMap_;
+    bool hasBirchMap() const { return birchMap_ != nullptr; }
+    float birchMapAt(float x, float z) const {
+        const BirchMap &B = *birchMap_;
+        const float fx = (x - B.x0) / B.cell, fz = (z - B.z0) / B.cell;
+        if (fx < 0.0f || fz < 0.0f || fx > float(B.w - 1) || fz > float(B.h - 1)) return 0.0f;
+        const int i = mini(B.w - 2, int(fx)), j = mini(B.h - 2, int(fz));
+        const float tx = fx - float(i), tz = fz - float(j);
+        const uint8_t *r0 = &B.v[size_t(j) * size_t(B.w) + size_t(i)], *r1 = r0 + B.w;
+        const float a = float(r0[0]) + (float(r0[1]) - float(r0[0])) * tx;
+        const float b = float(r1[0]) + (float(r1[1]) - float(r1[0])) * tx;
+        return (a + (b - a) * tz) * (1.0f / 255.0f);
+    }
+    // Build it. `share` is the fraction of the dry land the birch takes.
+    void buildBirchMap(float share = 0.22f) {
+        birchMap_.reset();
+        if (!dem_.ok() || !cover_.ok()) return;
+        auto B = std::make_shared<BirchMap>();
+        B->cell = 4.0f;
+        B->w = maxi(8, int(dem_.spanX() / B->cell));
+        B->h = maxi(8, int(dem_.spanZ() / B->cell));
+        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
+        const int W = B->w, H = B->h;
+        const size_t N = size_t(W) * size_t(H);
+        std::vector<float> hgt(N), score(N, 0.0f);
+        std::vector<uint8_t> wet(N, 0), rock(N, 0);
+        {
+            std::vector<std::thread> pool;
+            const int nt = maxi(1, mini(16, int(std::thread::hardware_concurrency())));
+            for (int t = 0; t < nt; ++t)
+                pool.emplace_back([&, t]() {
+                    for (int j = t; j < H; j += nt)
+                        for (int i = 0; i < W; ++i) {
+                            const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
+                            const size_t k = size_t(j) * size_t(W) + size_t(i);
+                            hgt[k] = dem_.heightM(x, z);
+                            const uint8_t c = cover_.at(x, z);
+                            wet[k] = c == CoverField::Water;
+                            rock[k] = c == CoverField::Rock || c == CoverField::Snow;
+                        }
+                });
+            for (auto &th : pool) th.join();
+        }
+        // Distance to open water over the land (chamfer, metres).
+        std::vector<float> dw(N, 1e9f);
+        for (size_t k = 0; k < N; ++k) if (wet[k]) dw[k] = 0.0f;
+        const float c1 = B->cell, c2 = B->cell * 1.41421f;
+        for (int pass = 0; pass < 2; ++pass)
+            for (int jj = 0; jj < H; ++jj)
+                for (int ii = 0; ii < W; ++ii) {
+                    const int j = pass ? H - 1 - jj : jj, i = pass ? W - 1 - ii : ii, s = pass ? 1 : -1;
+                    float &d = dw[size_t(j) * size_t(W) + size_t(i)];
+                    const int ia = i + s, ja = j + s;
+                    if (ia >= 0 && ia < W) d = minf(d, dw[size_t(j) * size_t(W) + size_t(ia)] + c1);
+                    if (ja >= 0 && ja < H) {
+                        d = minf(d, dw[size_t(ja) * size_t(W) + size_t(i)] + c1);
+                        if (i > 0) d = minf(d, dw[size_t(ja) * size_t(W) + size_t(i - 1)] + c2);
+                        if (i < W - 1) d = minf(d, dw[size_t(ja) * size_t(W) + size_t(i + 1)] + c2);
+                    }
+                }
+        // A box mean by summed-area table (radius in cells).
+        auto boxMean = [&](const std::vector<float> &src, int r) {
+            std::vector<double> S(size_t(W + 1) * size_t(H + 1), 0.0);
+            for (int j = 0; j < H; ++j) {
+                double row = 0.0;
+                for (int i = 0; i < W; ++i) {
+                    row += double(src[size_t(j) * size_t(W) + size_t(i)]);
+                    S[size_t(j + 1) * size_t(W + 1) + size_t(i + 1)] = S[size_t(j) * size_t(W + 1) + size_t(i + 1)] + row;
+                }
+            }
+            std::vector<float> out(N);
+            for (int j = 0; j < H; ++j)
+                for (int i = 0; i < W; ++i) {
+                    const int a0 = maxi(0, i - r), a1 = mini(W, i + r + 1), b0 = maxi(0, j - r), b1 = mini(H, j + r + 1);
+                    const double sum = S[size_t(b1) * size_t(W + 1) + size_t(a1)] - S[size_t(b0) * size_t(W + 1) + size_t(a1)] -
+                                       S[size_t(b1) * size_t(W + 1) + size_t(a0)] + S[size_t(b0) * size_t(W + 1) + size_t(a0)];
+                    out[size_t(j) * size_t(W) + size_t(i)] = float(sum / double((a1 - a0) * (b1 - b0)));
+                }
+            return out;
+        };
+        const std::vector<float> meanH = boxMean(hgt, 15);   // ~60 m round each cell
+        std::vector<float> rockF(N);
+        for (size_t k = 0; k < N; ++k) rockF[k] = float(rock[k]);
+        const std::vector<float> rockNear = boxMean(rockF, 8);
+        // THE SCORE: near water, lower than its surroundings, gentle, and not
+        // granite. Water itself scores nothing (the wood stands on the shore).
+        for (int j = 1; j < H - 1; ++j)
+            for (int i = 1; i < W - 1; ++i) {
+                const size_t k = size_t(j) * size_t(W) + size_t(i);
+                if (wet[k]) continue;
+                const float gx = (hgt[k + 1] - hgt[k - 1]) / (2.0f * B->cell);
+                const float gz = (hgt[k + size_t(W)] - hgt[k - size_t(W)]) / (2.0f * B->cell);
+                const float grade = std::sqrt(gx * gx + gz * gz);
+                const float nearWater = std::exp(-dw[k] / 140.0f);
+                const float hollow = clampf((meanH[k] - hgt[k]) / 5.0f, 0.0f, 1.0f);
+                const float gentle = clampf(1.0f - grade / 0.55f, 0.0f, 1.0f);
+                score[k] = (0.62f * nearWater + 0.38f * hollow) * (0.3f + 0.7f * gentle) * (1.0f - 0.85f * rockNear[k]);
+            }
+        // WOOD-SIZED, NOT SPECKLED: smoothed over ~100 m, then pushed about by
+        // a slow noise so the edge of a wood wanders instead of tracing a
+        // contour.
+        std::vector<float> sm = boxMean(boxMean(score, 12), 12);
+        TerrainMemo memo;
+        for (int j = 0; j < H; ++j)
+            for (int i = 0; i < W; ++i) {
+                const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
+                const float n = fbm(memo.fine, x * 0.004f + 71.3f, z * 0.004f + 13.9f, 3) - 0.5f;
+                sm[size_t(j) * size_t(W) + size_t(i)] *= 1.0f + 0.9f * n;
+            }
+        // THE THRESHOLD IS A SHARE OF THE LAND, not a guessed number: the top
+        // `share` of the dry cells by score are birch, with an ecotone across
+        // the next few percent either side.
+        std::vector<float> land;
+        land.reserve(N);
+        for (size_t k = 0; k < N; ++k) if (!wet[k]) land.push_back(sm[k]);
+        if (land.size() < 16) return;
+        auto pct = [&](float p) {
+            std::vector<float> t(land);
+            const size_t q = mini(int(t.size()) - 1, maxi(0, int(p * float(t.size()))));
+            std::nth_element(t.begin(), t.begin() + std::ptrdiff_t(q), t.end());
+            return t[q];
+        };
+        const float lo = pct(1.0f - share - 0.05f), hi = pct(1.0f - share + 0.05f);
+        B->v.assign(N, 0);
+        size_t birchCells = 0;
+        for (size_t k = 0; k < N; ++k) {
+            float t = (sm[k] - lo) / maxf(1e-6f, hi - lo);
+            t = clampf(t, 0.0f, 1.0f);
+            t = t * t * (3.0f - 2.0f * t);
+            // Water keeps the weight of its shore, so a lake inside a birch
+            // wood is a birch lake (its frogs and ducks belong to that wood).
+            B->v[k] = uint8_t(std::lround(t * 255.0f));
+            if (!wet[k] && t >= 0.5f) ++birchCells;
+        }
+        // V2_BIRCH_MAP=<file.ppm>: the map for looking at -- birch green,
+        // pine dark, water blue, rock grey.
+        if (const char *dump = std::getenv("V2_BIRCH_MAP")) {
+            if (FILE *f = std::fopen(dump, "wb")) {
+                std::fprintf(f, "P6 %d %d 255\n", W, H);
+                for (size_t k = 0; k < N; ++k) {
+                    const float t = float(B->v[k]) / 255.0f;
+                    uint8_t c[3] = {uint8_t(30 + 150 * t), uint8_t(70 + 150 * t), uint8_t(40 + 60 * t)};
+                    if (wet[k]) { c[0] = 40; c[1] = 90; c[2] = 200; }
+                    else if (rock[k] && t < 0.5f) { c[0] = c[1] = c[2] = 130; }
+                    std::fwrite(c, 1, 3, f);
+                }
+                std::fclose(f);
+            }
+        }
+        std::printf("[birch] the birch wood takes %.1f%% of the land (%zu of %zu cells at %.0f m)\n",
+                    100.0 * double(birchCells) / double(land.size()), birchCells, land.size(), double(B->cell));
+        birchMap_ = std::move(B);
+    }
+    // -- ...OR A WHOLE REAL PLACE OF IT ------------------------------------
+    //
+    // (user 2026-09-26: "can you use real birch forest terrain from the
+    //  world? much like the current pine forest is real terrain?")
+    //
+    // tools/vbjoin.cpp sets a real birch forest (the Boundary Waters,
+    // Minnesota) beside the pine block; everything WEST of seamX is that
+    // place and that wood. The boundary is an ecotone `ecotoneM` wide whose
+    // line wanders by a slow noise, so the two woods interleave for a few
+    // hundred metres instead of meeting on a surveyed line.
+    void buildBirchRegion(float seamX, float ecotoneM = 500.0f) {
+        birchMap_.reset();
+        if (!dem_.ok()) return;
+        auto B = std::make_shared<BirchMap>();
+        B->cell = 4.0f;
+        B->w = maxi(8, int(dem_.spanX() / B->cell));
+        B->h = maxi(8, int(dem_.spanZ() / B->cell));
+        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
+        B->v.assign(size_t(B->w) * size_t(B->h), 0);
+        TerrainMemo memo;
+        size_t birchCells = 0;
+        for (int j = 0; j < B->h; ++j)
+            for (int i = 0; i < B->w; ++i) {
+                const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
+                const float wander = (fbm(memo.fine, x * 0.0025f + 5.1f, z * 0.0025f + 44.7f, 3) - 0.5f) * 700.0f;
+                float t = 0.5f + (seamX + wander - x) / ecotoneM;
+                t = clampf(t, 0.0f, 1.0f);
+                t = t * t * (3.0f - 2.0f * t);
+                B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
+                if (t >= 0.5f) ++birchCells;
+            }
+        std::printf("[birch] the real birch region: west of x %.0f, %.1f%% of the world\n", double(seamX),
+                    100.0 * double(birchCells) / double(B->v.size()));
+        birchMap_ = std::move(B);
+    }
+    // The nearest point well inside the birch wood (weight >= 0.8), within
+    // the map; false if there is none.
+    bool nearestBirch(float x, float z, float *ox, float *oz) const {
+        if (!birchMap_) return false;
+        const BirchMap &B = *birchMap_;
+        float best = 1e30f;
+        bool found = false;
+        for (int j = 0; j < B.h; j += 4)
+            for (int i = 0; i < B.w; i += 4) {
+                if (B.v[size_t(j) * size_t(B.w) + size_t(i)] < 252) continue;   // fully inside, not in the ecotone
+                const float px = B.x0 + float(i) * B.cell, pz = B.z0 + float(j) * B.cell;
+                const float d = (px - x) * (px - x) + (pz - z) * (pz - z);
+                if (d < best && d > 40.0f * 40.0f) { best = d; *ox = px; *oz = pz; found = true; }
+            }
+        return found;
+    }
+
     bool birchAt(float x, float z) const {
+        if (forced && birchMap_) return birchMapAt(x, z) >= 0.5f;
         return forced ? (biome == Biome::Birch) : birchWeight(x, z) >= 0.5f;
     }
     float birchMix(float x, float z) const {
+        if (forced && birchMap_) return birchMapAt(x, z);
         return forced ? (biome == Biome::Birch ? 1.0f : 0.0f) : birchWeight(x, z);
     }
     // NOT TRUE IN THE CHERRY -- see oakWeight, which folds it in.
@@ -6074,6 +6442,8 @@ class VoxelTerrain {
         if (!forced) {
             const RegionHit h = regionAt(x, z);
             b = h.self;
+        } else if (birchMap_ && birchMapAt(x, z) >= 0.5f) {
+            b = Biome::Birch;   // the measured forest's birch wood -- see BirchMap
         }
         switch (b) {
             case Biome::Birch: return kWoodBirch;
@@ -6126,6 +6496,10 @@ class VoxelTerrain {
             }
             *pine = biome == Biome::Pine ? 1.0f : 0.0f;
             *birch = biome == Biome::Birch ? 1.0f : 0.0f;
+            if (birchMap_ && biome == Biome::Pine) {   // the two woods of a measured forest
+                *birch = birchMapAt(x, z);
+                *pine = 1.0f - *birch;
+            }
             // A forced cherry is a forced oak here -- the same fold.
             *oak = (biome == Biome::Oak || biome == Biome::Cherry) ? 1.0f : 0.0f;
             return;
@@ -6134,7 +6508,7 @@ class VoxelTerrain {
     }
     // The whole-world questions: which model sets to LOAD. Everything loads
     // whenever the pieces are live.
-    bool birch() const { return !forced || biome == Biome::Birch; }
+    bool birch() const { return !forced || biome == Biome::Birch || birchMap_ != nullptr; }
     bool oak() const { return !forced || biome == Biome::Oak || biome == Biome::Cherry; }
     bool cherry() const { return !forced || biome == Biome::Cherry; }
     bool desert() const { return !forced || biome == Biome::Desert; }
@@ -9302,8 +9676,20 @@ class VoxelTerrain {
         // and the two sample the jitter independently -- so a column could have
         // its bed carved and no line over it, or a line and no bed. That
         // disagreement is a wall standing in open water.
-        if (mappedWater(x, z))
-            return int(dem_.heightM(x, z) / VOXEL_M);
+        if (mappedWater(x, z)) {
+            // A LAKE PAST THE BORDER KEEPS ITS LEVEL (user 2026-09-27, at 5626
+            // 1197). Outside the window the DEM is its blurred exterior, which
+            // RISES away from a lake -- so the water climbed with it, 1.1 m in
+            // 40 m, a staircase of one-voxel steps drawn as lines across the
+            // lake. The water is the hydro-flattened surface at the border,
+            // read at the nearest point inside it.
+            float qx = x, qz = z;
+            if (dem_.ok()) {
+                const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
+                qx = clampf(x, -hx, hx), qz = clampf(z, -hz, hz);
+            }
+            return int(dem_.heightM(qx, qz) / VOXEL_M);
+        }
         const int wl = waterVoxAt(x, z);
         if (wl == kNoWaterVox) return kNoWaterVox;
         // THERE IS NO BASIN GATE ON THE WATER. THE LINE IS THE LINE.
@@ -9570,36 +9956,18 @@ class VoxelTerrain {
         return canopyNear(x, z, fill, memo, treeX, treeZ);
     }
 
-    uint8_t strandRows(int i, int j, uint8_t top, TerrainMemo &memo) const {
-        // A PETAL IS A ONE-ROW STRAND. Before the grass, because this column
-        // carries a petal INSTEAD of a blade -- one strand material per column
-        // is the shape of the cache (see voxel/columns.h), and a petal lying
-        // where a blade would have stood is the right picture anyway.
-        if (petalColumn(i, j, top, memo)) return 1;
-        // ONLY ON THE DIRT FLOOR. This used to ask isGrass(top), which was the
-        // surface paint; with the paint gone the question is whether this is
-        // ground a blade could root in at all -- so sand, rock and a lake bed
-        // still grow nothing, and that is the whole of what the old test was
-        // really protecting.
-        // -- ...AND THE OAK'S GREEN FLOOR, WHICH IS WHY IT HAD NO GRASS ----
-        //
-        // (user 2026-09-16: "there are still no grass strands in the oak
-        // forest".)
-        //
-        // THIS TEST IS WHAT BROKE IT, and it broke the moment the oak floor was
-        // made green a few hours earlier. It asks "is this ground a blade could
-        // root in", and it answered by naming the two materials that existed
-        // when it was written -- soil and litter. BGRASS_0 is neither, so every
-        // column in the oak wood returned 0 and the wood grew not one blade.
-        //
-        // The floor LOOKED right, which is exactly why this was not obvious: a
-        // green surface with no strands on it reads as grass rendered flat
-        // rather than as grass that is missing.
-        //
-        // isBGrass ONLY REACHES THE OAK. The birch floor is soil and litter
-        // like the pine's -- see the long note in topMaterial -- so the only
-        // ground in the world wearing this ramp is the oak's.
-        if (!isSoil(top) && !isLitter(top) && !isBGrass(top)) return 0;
+    // -- HOW GRASSY THIS COLUMN'S GROUND IS, before the dice (2026-09-27) ---
+    //
+    // The chance a column carries a blade, and the blade height range --
+    // everything strandRows decides except the per-column roll and the tall
+    // tufts. Split out so the far ring (world/lodmesh.h) can ask how green a
+    // 0.4 m cell of ground READS from a distance by the SAME rule the blades
+    // are grown by; two copies of this is how the grass would come out in two
+    // different places.
+    static constexpr float kBorealForestGrass = 0.35f;   // grass under a full birch-aspen canopy
+    float grassDensityAt(int i, int j, uint8_t top, TerrainMemo &memo, float *loOut,
+                         float *hiOut) const {
+        if (!isSoil(top) && !isLitter(top) && !isBGrass(top)) return 0.0f;
         const float x = wx(i), z = wx(j);
         // HOW MUCH BIRCH THIS COLUMN IS. That wood is a meadow, so its floor
         // gets no clearings at all -- the patch field is faded out of the
@@ -9615,8 +9983,38 @@ class VoxelTerrain {
         const float t = sstep(clampf((patch - 0.5f) * grassPatchGain + 0.5f, 0.0f, 1.0f));
         // The pine floor keeps its glades and thickets; the birch floor is
         // uniformly full, and the two crossfade so the seam is not a line.
-        const float pineP = grassDensity * (grassSparse + grassFull * t);
-        float p = lerpf(pineP, birchGrassDensity, bm);
+        float pineP = grassDensity * (grassSparse + grassFull * t);
+        // A SIERRA FOREST FLOOR IS NOT A LAWN (user 2026-09-27: "can you
+        // upgrade the vegetation on the ground?"). Under Jeffrey pine and red
+        // fir the ground is needle duff with sparse sedge; on the granite,
+        // grass grows only in the cracks; the turf is the meadows'. So in a
+        // Sierra world the cover class scales the pine's blades -- the birch
+        // region's own density (bm) is untouched.
+        //
+        // UNDER THE MEASURED CANOPY WHERE THERE IS ONE. The photo's Forest
+        // class missed more than half the crowns the lidar found, which left
+        // lawn under trees; where the scan covers the ground its canopy
+        // raster decides, blended so a crown's rim thins the grass gradually.
+        if (sierraShrubs && cover_.ok()) {
+            const uint8_t cls = cover_.at(x, z);
+            const float can = lidarCanopy(x, z);
+            if (can >= 0.0f) pineP *= lerpf(1.0f, kSierraForestGrass, can);
+            else if (cls == CoverField::Forest) pineP *= kSierraForestGrass;
+            if (cls == CoverField::Rock) pineP *= kSierraRockGrass;
+        }
+        // THE BIRCH WOOD'S FLOOR IS NOT A LAWN EITHER, under its canopy (user
+        // 2026-09-27: the boreal understory -- borealgen.h). Beneath a closed
+        // birch-aspen crown the floor is bracken, bunchberry, sarsaparilla,
+        // hazel and the litter of logs, with grass in the gaps; the meadows
+        // and the openings keep their turf. The Boundary Waters are scanned
+        // now, so the measured canopy says which is which.
+        float birchP = birchGrassDensity;
+        if (sierraShrubs && cover_.ok() && bm > 0.0f) {
+            const float can = lidarCanopy(x, z);
+            if (can >= 0.0f) birchP *= lerpf(1.0f, kBorealForestGrass, can);
+            if (cover_.at(x, z) == CoverField::Rock) birchP *= kSierraRockGrass;
+        }
+        float p = lerpf(pineP, birchP, bm);
         // -- AND THE OAK IS THICK WITH IT -------------------------------
         //
         // (user 2026-09-16: "have the grass strands be abundant in the oak
@@ -9663,8 +10061,44 @@ class VoxelTerrain {
         // reaches in two steps. Clamped because a seam can carry a little of
         // both.
         const float broad = clampf(bm + om, 0.0f, 1.0f);
-        float loF = lerpf(float(grassMinRows), float(birchGrassMinRows), broad);
-        float hiF = lerpf(float(grassMaxRows), float(birchGrassMaxRows), broad);
+        *loOut = lerpf(float(grassMinRows), float(birchGrassMinRows), broad);
+        *hiOut = lerpf(float(grassMaxRows), float(birchGrassMaxRows), broad);
+        return p;
+    }
+
+    uint8_t strandRows(int i, int j, uint8_t top, TerrainMemo &memo) const {
+        // A PETAL IS A ONE-ROW STRAND. Before the grass, because this column
+        // carries a petal INSTEAD of a blade -- one strand material per column
+        // is the shape of the cache (see voxel/columns.h), and a petal lying
+        // where a blade would have stood is the right picture anyway.
+        if (petalColumn(i, j, top, memo)) return 1;
+        // ONLY ON THE DIRT FLOOR. This used to ask isGrass(top), which was the
+        // surface paint; with the paint gone the question is whether this is
+        // ground a blade could root in at all -- so sand, rock and a lake bed
+        // still grow nothing, and that is the whole of what the old test was
+        // really protecting.
+        // -- ...AND THE OAK'S GREEN FLOOR, WHICH IS WHY IT HAD NO GRASS ----
+        //
+        // (user 2026-09-16: "there are still no grass strands in the oak
+        // forest".)
+        //
+        // THIS TEST IS WHAT BROKE IT, and it broke the moment the oak floor was
+        // made green a few hours earlier. It asks "is this ground a blade could
+        // root in", and it answered by naming the two materials that existed
+        // when it was written -- soil and litter. BGRASS_0 is neither, so every
+        // column in the oak wood returned 0 and the wood grew not one blade.
+        //
+        // The floor LOOKED right, which is exactly why this was not obvious: a
+        // green surface with no strands on it reads as grass rendered flat
+        // rather than as grass that is missing.
+        //
+        // isBGrass ONLY REACHES THE OAK. The birch floor is soil and litter
+        // like the pine's -- see the long note in topMaterial -- so the only
+        // ground in the world wearing this ramp is the oak's.
+        float loF = 0.0f, hiF = 0.0f;
+        const float p = grassDensityAt(i, j, top, memo, &loF, &hiF);
+        if (p <= 0.0f) return 0;
+        const float x = wx(i), z = wx(j);
 
         const uint32_t cell = hashU32(uint32_t(i), uint32_t(j));
         if (hashUnit(strandSeed, cell) >= p) return 0;

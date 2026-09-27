@@ -98,6 +98,7 @@ public:
             }
             exterior_ = n ? float(sum / double(n)) : minM_;
         }
+        buildEdgeSums();
         ok_ = true;
         return true;
     }
@@ -232,8 +233,9 @@ public:
         // window; what this fixes is walking off the edge on your own, which
         // nothing prevents.
         if (outCells <= 0.0f) return aslToWorld(h);
+        const float hb = exteriorBase(gx, gy, outCells, h);   // see buildEdgeSums
         const float t = v2::minf(1.0f, outCells / edgeFadeCells());
-        return aslToWorld(h + (exterior_ - h) * (t * t * (3.0f - 2.0f * t)));
+        return aslToWorld(hb + (exterior_ - hb) * (t * t * (3.0f - 2.0f * t)));
     }
 
     // THE HEIGHT AND THE SLOPE, OUT OF THE SAME FOUR TAPS.
@@ -277,8 +279,9 @@ public:
         const float ddx = (dx0 + (dx1 - dx0) * ty) * vy / float(mx_ / shrink_);
         const float ddy = (b - a) * vy / float(my_ / shrink_);
         *grade = std::sqrt(ddx * ddx + ddy * ddy);
-        const float h = a + (b - a) * ty;
-        if (outCells <= 0.0f) return aslToWorld(h);
+        const float h0 = a + (b - a) * ty;
+        if (outCells <= 0.0f) return aslToWorld(h0);
+        const float h = exteriorBase(gx, gy, outCells, h0);   // see buildEdgeSums
         // ...AND THE SLOPE GOES WITH IT. A plain has none, and leaving the
         // grade at the border's value would tell every caller that reads it --
         // the snow shed, the rock scatter, terraceBreakM -- that the flat
@@ -360,12 +363,71 @@ public:
             n += 2;
         }
         exterior_ = n ? float(sum / double(n)) : minM_;
+        buildEdgeSums();
     }
     // The measured altitude at a world point, bilinear, with the same edge
     // fade heightM has. The graft reads the SOURCE window through this.
     float aslAt(float x, float z) const { return ok_ ? worldToAsl(heightM(x, z)) : 0.0f; }
 
 private:
+    // -- THE BORDER, BLURRED WIDER THE FURTHER OUT YOU ARE (2026-09-27) --------
+    //
+    // (user, standing at -5500 603 -1681: "the terrain is a straight line.
+    //  investigate and fix. audit the entire world for straight line terrain".)
+    //
+    // THE FADE BELOW WAS ONLY HALF A FIX. Past the window the clamp pins x0 and
+    // tx, so the height is a function of the ROW alone: every row's last sample
+    // runs straight out, and the fade to exterior_ only turns those ridges down
+    // over 1.5 km -- it never bends them. Near the border, where the fade has
+    // barely started, the exterior was still a fan of dead-straight ridges and
+    // gullies at right angles to the edge. That is the line at -5500 (the
+    // joined world's west border).
+    //
+    // SO THE EXTERIOR NO LONGER READS ONE ROW. It reads the border averaged
+    // over a window along the edge whose half-width is how far out the point
+    // is: one cell out it is the border as it is, a hundred cells out it is the
+    // border smoothed over two hundred -- no row survives long enough to draw a
+    // line, and the contours bend round the corner of the data instead of
+    // running off it. Prefix sums make it O(1). The fade to exterior_ and the
+    // procedural relief VoxelTerrain lays on top (exteriorRelief) are unchanged.
+    void buildEdgeSums() {
+        auto pref = [](std::vector<double> &P, int n, auto at) {
+            P.assign(size_t(n) + 1, 0.0);
+            for (int i = 0; i < n; ++i) P[size_t(i) + 1] = P[size_t(i)] + double(at(i));
+        };
+        pref(edgeW_, h_, [&](int y) { return g_[size_t(y) * size_t(w_)]; });
+        pref(edgeE_, h_, [&](int y) { return g_[size_t(y) * size_t(w_) + size_t(w_ - 1)]; });
+        pref(edgeN_, w_, [&](int x) { return g_[size_t(x)]; });
+        pref(edgeS_, w_, [&](int x) { return g_[size_t(h_ - 1) * size_t(w_) + size_t(x)]; });
+    }
+    // Mean of one border over cells [c - r, c + r], clamped to the border.
+    static float edgeBox(const std::vector<double> &P, int n, double c, double r) {
+        if (n <= 0 || P.size() < size_t(n) + 1) return 0.0f;
+        int a = int(std::floor(c - r)), b = int(std::ceil(c + r));
+        a = a < 0 ? 0 : (a > n - 1 ? n - 1 : a);
+        b = b < 0 ? 0 : (b > n - 1 ? n - 1 : b);
+        return float((P[size_t(b) + 1] - P[size_t(a)]) / double(b - a + 1));
+    }
+    // What the exterior stands on before the fade: the blurred border. `hEdge`
+    // is the clamped bilinear value, used as-is for the first cell out so the
+    // border itself is continuous.
+    float exteriorBase(double gx, double gy, float outCells, float hEdge) const {
+        const bool ox = gx < 0.0 || gx > double(w_ - 1);
+        const bool oy = gy < 0.0 || gy > double(h_ - 1);
+        const double r = double(outCells);
+        const double cy = gy < 0.0 ? 0.0 : (gy > double(h_ - 1) ? double(h_ - 1) : gy);
+        const double cx = gx < 0.0 ? 0.0 : (gx > double(w_ - 1) ? double(w_ - 1) : gx);
+        float sum = 0.0f;
+        int n = 0;
+        if (ox) { sum += edgeBox(gx < 0.0 ? edgeW_ : edgeE_, h_, cy, r); ++n; }
+        if (oy) { sum += edgeBox(gy < 0.0 ? edgeN_ : edgeS_, w_, cx, r); ++n; }
+        if (n == 0) return hEdge;
+        const float blurred = sum / float(n);
+        const float k = v2::minf(1.0f, outCells);
+        return hEdge + (blurred - hEdge) * k;
+    }
+
+    std::vector<double> edgeW_, edgeE_, edgeN_, edgeS_;   // prefix sums -- see buildEdgeSums
     std::vector<float> g_;
     // The one height the ground settles to outside the window -- the mean of
     // the border ring, in ASL. See heightM's fade.
