@@ -81,7 +81,6 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
     const int P2 = n + 4, P1 = n + 2;
     const int I0 = cx * CHUNK_VOX, J0 = cz * CHUNK_VOX;
     const float s = VOXEL_M;
-    const float cell = float(S) * s;
     TerrainMemo &memo = sc.memo;
 
     m.position.reserve(size_t(n) * n * 6);
@@ -139,6 +138,12 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
             const bool inner = a >= -1 && a <= n && b >= -1 && b <= n;
             const bool w = inner ? sc.wet[I1(a, b)] != 0u : t.deepWet(hc, ln);
             if (w) {
+                // A LAKE BED IS NEVER ROUNDED UP (2026-09-28, the swamp). The
+                // rounding above can lift it half a cell -- 0.2 or 0.4 m -- and
+                // the swamp's water is only 0.8 m deep, so far water came out a
+                // hand's depth over its bed: blackwater that thin shows the bed
+                // and the sky and reads pale, a stair of pale chunks at the ring.
+                qv = mini(qv, hc);
                 // The bed must stay under the water's top at (line + 1).
                 if (qv > ln - 1) qv = ln - 1;
             } else if (ln != VoxelTerrain::kNoWaterVox && qv < hc) {
@@ -213,8 +218,9 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
             const int g = G(a, b);
             int k = a + 1;
             while (k < n && TT(k, b) == top && TOP(k, b) == tm && G(k, b) == g) ++k;
+            // corners from integers, one rounding each -- see expandBrick
             const float x0 = float(I0 + a * S) * s, x1 = float(I0 + k * S) * s;
-            const float z0 = float(J0 + b * S) * s, z1 = z0 + cell;
+            const float z0 = float(J0 + b * S) * s, z1 = float(J0 + (b + 1) * S) * s;
             const float y = float(top + 1) * s;
             // The blade's base is the first row above the soil; the top face is
             // shaded by the voxel under it, row `top`, so it reads as the tip.
@@ -236,7 +242,7 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
                 int k = a + 1;
                 while (k < n && WET(k, b) && LINE(k, b) == ln) ++k;
                 const float x0 = float(I0 + a * S) * s, x1 = float(I0 + k * S) * s;
-                const float z0 = float(J0 + b * S) * s, z1 = z0 + cell;
+                const float z0 = float(J0 + b * S) * s, z1 = float(J0 + (b + 1) * S) * s;
                 const float y = float(ln + 1) * s;
                 m.addQuad({x0, y, z0}, {x0, y, z1}, {x1, y, z1}, {x1, y, z0}, mat::WATER,
                           face::POS_Y);
@@ -254,10 +260,11 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
     auto band = [&](int a, int b, int dir, int lo, int hi, uint8_t mtl, int run, uint8_t code) {
         if (hi <= lo) return;
         const bool alongZ = (dir == 0 || dir == 1);
+        // corners from integers, one rounding each -- see expandBrick
         const float x0 = float(I0 + a * S) * s;
-        const float x1 = x0 + (alongZ ? cell : float(run) * cell);
+        const float x1 = float(I0 + (a + (alongZ ? 1 : run)) * S) * s;
         const float z0 = float(J0 + b * S) * s;
-        const float z1 = z0 + (alongZ ? float(run) * cell : cell);
+        const float z1 = float(J0 + (b + (alongZ ? run : 1)) * S) * s;
         const float y0 = float(lo) * s, y1 = float(hi) * s;
         switch (dir) {
             case 0: m.addQuad({x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1}, mtl, face::POS_X, code); break;

@@ -504,11 +504,23 @@ class Ambience {
     // endpoint at all, gets a line on stderr and a silent forest -- an engine
     // that refused to start because a bird recording was missing would be a
     // worse bug than the missing birds.
-    bool open(AudioDevice &dev, const std::string &path, float masterGain) {
+    // `palindrome`: loop the take forward then backward (v1's desert bed,
+    // 2026-08-16) -- the seam is then a sample meeting itself, so a recording
+    // that was never cut to loop still loops inaudibly.
+    bool open(AudioDevice &dev, const std::string &path, float masterGain, bool palindrome = false) {
         stop();
         master_ = masterGain;
         if (!dev.ready()) return false;
         if (!decodeToPcm48Stereo(path, &pcm_)) return false;
+        if (palindrome && pcm_.size() >= 8) {
+            // frames n-2 .. 1 reversed: neither end sample is played twice
+            const size_t frames = pcm_.size() / 2;
+            pcm_.reserve(pcm_.size() * 2);
+            for (size_t f = frames - 2; f >= 1; --f) {
+                pcm_.push_back(pcm_[f * 2]);
+                pcm_.push_back(pcm_[f * 2 + 1]);
+            }
+        }
 
         // THE BIRDS ARE TWENTY DB OVER THE WOOD, and the volume in
         // update() is one number for the whole bed -- it can only take the

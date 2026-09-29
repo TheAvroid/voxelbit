@@ -75,6 +75,12 @@ enum BgSpecies : int {
     kBgStump = 16,
     kBgLichen = 17,
     kBgMoss = 18,
+    // THE SIERRA'S DEAD WOOD (user 2026-09-27: "dead wood on the pine side").
+    // Their own ids -- 19 is the lily pads' (ChunkMesher::kPadSpecies) -- so
+    // borealSlot, which walks 6..18, never lays a red conifer log in the birch
+    // wood; ChunkMesher::chaparralSlot picks them on the pine side.
+    kBgSierraLog = 20,
+    kBgSierraStump = 21,
 };
 inline constexpr int kBgFirstSpecies = kBgHazel, kBgLastSpecies = kBgMoss;
 
@@ -84,7 +90,7 @@ struct BgSlot {
     float wide;    // footprint across, metres
     int variant;   // species-specific: 0/1 birch vs conifer log, flower vs berry...
 };
-inline constexpr std::array<BgSlot, 36> kBgSlots{{
+inline constexpr std::array<BgSlot, 41> kBgSlots{{
     {kBgHazel, 1.6f, 1.6f, 0}, {kBgHazel, 2.2f, 2.2f, 0}, {kBgHazel, 2.8f, 2.6f, 1}, {kBgHazel, 2.0f, 2.4f, 1},
     {kBgMaple, 2.8f, 2.2f, 0}, {kBgMaple, 3.8f, 2.8f, 0}, {kBgMaple, 4.6f, 3.2f, 1},
     {kBgAlder, 2.4f, 2.8f, 0}, {kBgAlder, 3.2f, 3.4f, 0}, {kBgAlder, 3.8f, 3.8f, 1},
@@ -98,12 +104,17 @@ inline constexpr std::array<BgSlot, 36> kBgSlots{{
     {kBgStump, 0.6f, 0.4f, 0}, {kBgStump, 1.2f, 0.45f, 0}, {kBgStump, 0.9f, 0.6f, 1},
     {kBgLichen, 0.12f, 0.8f, 0}, {kBgLichen, 0.15f, 1.4f, 1},
     {kBgMoss, 0.12f, 1.0f, 0}, {kBgMoss, 0.15f, 1.6f, 1},
+    // the Sierra's: variant 0 bark still on, 1 silvered and barkless
+    {kBgSierraLog, 5.0f, 0.5f, 0}, {kBgSierraLog, 8.0f, 0.7f, 0}, {kBgSierraLog, 11.0f, 0.85f, 1},
+    {kBgSierraStump, 0.9f, 0.6f, 0}, {kBgSierraStump, 1.6f, 0.8f, 1},
 }};
 inline constexpr int kBgCount = int(kBgSlots.size());
 inline int bgSpeciesOf(int slot) { return slot >= 0 && slot < kBgCount ? kBgSlots[size_t(slot)].species : kBgHazel; }
 // Logs and stumps are SOLID -- a trunk on the ground is something to step
 // over, not through. Everything else in kind 9 is walked through.
-inline bool bgSolid(int species) { return species == kBgLog || species == kBgStump; }
+inline bool bgSolid(int species) {
+    return species == kBgLog || species == kBgStump || species == kBgSierraLog || species == kBgSierraStump;
+}
 
 // -- colours: every one clearly wood (g + 5 <= max(r, b)) or clearly leaf
 //    (g >= max(r, b) + 8), in shrubgen's bands -----------------------------------
@@ -442,6 +453,106 @@ inline VoxModel bgStump(uint32_t seed, const BgSlot &sl) {
     return pgFinish(g, pal);
 }
 
+// -- THE SIERRA'S DEAD WOOD: Jeffrey, fir and lodgepole down on the granite -------
+// Red-brown plated bark on a fresh one (variant 0); on an old one the bark has
+// slid off in sheets and the wood under it has weathered silver, checked along
+// the grain (variant 1). Dry country: no moss mat -- a few wolf-lichen patches on
+// the top (the foliage colour every kind-9 model needs) and a charred scar where
+// a ground fire ran along it. Every colour is pinegen's, already in the table.
+inline VoxModel bgSierraLog(uint32_t seed, const BgSlot &sl) {
+    PgRng r(seed);
+    const int L = int(sl.size * 10.0f);
+    const float rad = sl.wide * 5.0f;
+    const bool silver = sl.variant == 1;
+    const int half = L / 2 + 2, hy = int(rad) + 4;
+    PgGrid g(half, hy, int(rad * 2.0f) + 4);
+    PgPal pal;
+    const uint8_t b0 = pal.add(silver ? kPgPaleBark : kPgRedBrown), b1 = pal.add(silver ? kPgChalk : kPgOrange);
+    const uint8_t fis = pal.add(kPgFissure), grey = pal.add(kPgGrey), rot = pal.add(kRotGrey), heart = pal.add(kHeart);
+    const uint8_t chr = pal.add(kPgChar);
+    g.firstLeaf = uint8_t(pal.c.size() + 1);
+    const uint8_t lic = pal.add(kPgWolfLichen);
+    // bedded deep enough that the thin end still touches: the 30% taper needs it
+    const float bow = r.range(-1.0f, 1.0f), sink = rad * 0.34f;
+    const float cz = rad - sink;
+    const float burnX = r.f() < 0.4f ? r.range(-0.3f, 0.3f) * float(L) : 1e9f;   // a fire scar along one side
+    const uint32_t hs = pgHash(seed ^ 0x51E6u);
+    for (int x = -L / 2; x <= L / 2; ++x) {
+        const float t = float(x + L / 2) / float(L);
+        const float rr = rad * (1.0f - 0.3f * t);
+        const float yc = bow * std::sin(kPgPi * t);
+        const bool jag = t > 0.96f;
+        for (int z = 0; z <= int(cz + rr) + 1; ++z)
+            for (int y = int(yc - rr) - 1; y <= int(yc + rr) + 1; ++y) {
+                const float dy = float(y) - yc, dz = float(z) - cz;
+                const float d = std::sqrt(dy * dy + dz * dz);
+                if (d > rr + 0.3f) continue;
+                if (jag && pgHashF(pgHash3(x, y, z, hs)) < 0.5f) continue;
+                const float n = pgNoise3(x * 0.15f, y * 0.35f, z * 0.35f, hs);
+                uint8_t c;
+                if (d < rr - 1.2f) c = (x == -L / 2 || x == L / 2) ? (d < rr * 0.45f ? rot : heart) : rot;
+                else if (std::fabs(float(x) - burnX) < rad * 1.5f && dy < 0.0f && n > 0.35f) c = chr;
+                else if (silver)   // checked along the grain: dark lines running with x
+                    c = (pgHash3(0, y, z, hs ^ 3u) % 5u == 0u) ? grey : (n > 0.55f ? b1 : b0);
+                else   // plates: red-brown with the cinnamon on them, dark fissures between
+                    c = pgNoise3(x * 0.35f, y * 0.6f, z * 0.6f, hs ^ 9u) < 0.3f ? fis : (n > 0.6f ? b1 : b0);
+                g.put(x, y, z, c);
+                if (dz > rr * 0.6f && d > rr - 0.8f && n > 0.72f) g.put(x, y, z + 1, lic);
+            }
+        if (x > -L / 2 + 4 && x < L / 2 - 4 && r.f() < 0.05f) {   // a limb stub
+            const float az = r.range(0.2f, 2.9f);
+            const PgV3 p{float(x), yc + std::cos(az) * rr, cz + std::sin(az) * rr};
+            pgLine(p, p + PgV3{r.range(-1.0f, 1.0f), std::cos(az) * 4.0f, std::sin(az) * 4.0f},
+                   [&](int X, int Y, int Z, float) { g.put(X, Y, Z, grey); });
+        }
+    }
+    g.putf(PgV3{0.0f, 0.0f, cz + rad * (1.0f - 0.15f) + 1.0f}, lic);   // at least the one patch
+    return pgFinish(g, pal);
+}
+
+// ...and a Sierra stump: a snag's foot, snapped or long since burned down.
+inline VoxModel bgSierraStump(uint32_t seed, const BgSlot &sl) {
+    PgRng r(seed);
+    const int H = int(sl.size * 10.0f);
+    const float rad = sl.wide * 5.0f;
+    const bool silver = sl.variant == 1;
+    const int half = int(rad) + 4;
+    PgGrid g(half, half, H + 3);
+    PgPal pal;
+    const uint8_t b0 = pal.add(silver ? kPgPaleBark : kPgRedBrown), b1 = pal.add(silver ? kPgChalk : kPgOrange);
+    const uint8_t fis = pal.add(kPgFissure), rot = pal.add(kRotGrey), heart = pal.add(kHeart), chr = pal.add(kPgChar);
+    g.firstLeaf = uint8_t(pal.c.size() + 1);
+    const uint8_t lic = pal.add(kPgWolfLichen);
+    const uint32_t hs = pgHash(seed ^ 0x5157u);
+    const float burnAz = r.range(0.0f, 2.0f * kPgPi);
+    for (int y = -half; y <= half; ++y)
+        for (int x = -half; x <= half; ++x) {
+            const float d = std::sqrt(float(x * x + y * y));
+            const float lip = float(H) * (0.7f + 0.3f * (float(x) / std::max(1.0f, rad))) +
+                              (pgHashF(pgHash3(x, y, 0, hs)) - 0.5f) * 5.0f;
+            const float az = std::atan2(float(y), float(x));
+            const bool burnt = std::fabs(std::remainder(az - burnAz, 2.0f * kPgPi)) < 0.8f;
+            for (int z = 0; z < H + 2; ++z) {
+                const float flare = rad + 2.0f * std::exp(-float(z) / 3.0f);
+                if (d > flare) continue;
+                if (float(z) > lip) continue;
+                uint8_t c;
+                if (float(z) > lip - 1.5f && d < flare - 1.0f) c = d < rad * 0.5f ? rot : heart;
+                else if (d < flare - 1.1f) continue;
+                else if (burnt && float(z) < float(H) * 0.6f) c = chr;
+                else c = pgNoise3(x * 0.4f, y * 0.4f, z * 0.2f, hs) < 0.3f ? fis
+                       : pgNoise3(x * 0.3f, y * 0.3f, z * 0.3f, hs ^ 5u) > 0.55f ? b1 : b0;
+                g.put(x, y, z, c);
+            }
+        }
+    for (int k = 0; k < 4; ++k) {   // lichen on the foot, where it holds on
+        const float a = r.range(0.0f, 2.0f * kPgPi);
+        const float fl = rad + 2.0f * std::exp(-1.0f / 3.0f);
+        g.putf(PgV3{std::cos(a) * (fl + 0.5f), std::sin(a) * (fl + 0.5f), float(r.irange(1, 3))}, lic);
+    }
+    return pgFinish(g, pal);
+}
+
 // -- REINDEER LICHEN and MOSS: low cushions on a thin skin of duff -----------------
 inline VoxModel bgCushion(uint32_t seed, const BgSlot &sl) {
     PgRng r(seed);
@@ -484,13 +595,16 @@ inline VoxModel bgGrow(uint32_t seed, int slot) {
         case kBgBluebead: return bgForb(s, sl);
         case kBgLog: return bgLog(s, sl);
         case kBgStump: return bgStump(s, sl);
+        case kBgSierraLog: return bgSierraLog(s, sl);
+        case kBgSierraStump: return bgSierraStump(s, sl);
         default: return bgCushion(s, sl);
     }
 }
 
 }  // namespace borealgen
 
-// The thirty-six, in slot order (see borealgen::kBgSlots).
+// The forty-one, in slot order (see borealgen::kBgSlots): the Boundary Waters'
+// thirty-six, then the Sierra's five logs and stumps.
 inline std::vector<VoxModel> generateBorealUnderstory(uint32_t seed) {
     std::vector<VoxModel> out;
     out.reserve(borealgen::kBgCount);

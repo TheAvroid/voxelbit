@@ -27,7 +27,7 @@ position of a voxel is  translation + voxel - floor(size / 2).
 
 Stdlib only; run with the plain `python` on PATH.
 """
-import json, os, struct, sys
+import json, math, os, struct, sys
 from collections import OrderedDict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,7 +50,10 @@ NAMES = ['ant', 'cobra', 'desert_mouse', 'fly', 'gecko', 'scorpion', 'spider', '
 # ── AND THE PENGUIN (user 2026-09-26: the arctic biome, "a place where penguins naturally live") ── fourteen
 # body PARTS on keyframed transforms, the betta's shape exactly, so it takes the betta's route: baked, flat,
 # kept out of the desert manifest. It walks the arctic band through Bunnies, not the desert's slots.
-EXTRA = ['betta', 'penguin', 'penguin_baby', 'cod']
+EXTRA = ['betta', 'penguin', 'penguin_baby', 'cod', 'alligator']
+# ...AND THE SWAMP'S ALLIGATOR (user 2026-09-28: "load in the alligator located C:\voxelbit\game\assets\life
+# make sure it only plays 10 total frames"). A scene of parts on keyframed transforms, the betta's shape: baked,
+# flat, out of the desert manifest; it walks the swamp through Bunnies' marcher table. Capped at 10 below.
 # ...AND WHERE A NAME'S ART COMES FROM WHEN IT IS NOT <name>.vox. The baby is the small figure in the
 # same penguin scene, cut out by its own window below. The cod is source/wip/life/fish/cod.vox copied
 # into life/ -- eight body parts on keyframes, the betta's shape again.
@@ -70,13 +73,22 @@ SOURCE = {'penguin_baby': 'penguin'}
 # user re-authored the .vox down to exactly the 12 loop frames on 2026-08-17, so the window is now not
 # only unnecessary but WRONG: 14..25 reads past the end of a 12-model file. A plain cap of 12 takes the
 # file as authored, and re-trimming the art again cannot silently resurrect the old offset.
-FRAME_CAP = {'gecko': 7, 'grass_snake': 12}
+FRAME_CAP = {'gecko': 7, 'grass_snake': 12, 'alligator': 10}
 # ── ONE ANIMAL OUT OF A SCENE ── penguin.vox is a little diorama: two adults (115 voxels, 7x10x11) and two small
 # 40-voxel figures, laid out 81 voxels wide along x. A creature slot draws ONE animal, so the frames are cut down
 # to the first adult -- x 10..40 of the composed scene, which holds it at every frame with the neighbours well
 # outside -- before the shared grid is sized. Without this the engine would walk a whole row of penguins about
 # as one body with a 8 m hitbox.
 FRAME_CROP_X = {'penguin': (10, 40), 'penguin_baby': (0, 9)}
+# ── ONE SIDE'S LIMBS REBUILT FROM THE OTHER'S (user 2026-09-28: "the right side legs are not loading in
+# correctly ... like the legs are backwards") ── alligator.vox mirrors its right legs from its left ones with
+# _r = 20 (a flip in X) -- but the right FRONT leg is the HIND leg's model and the right HIND the front's,
+# each 2-3 voxels off the left one's station, so the right front knee bends like a hind knee. With the
+# rotation applied correctly that is exactly what shows. So for a species listed here the authored limbs
+# in `drop` are left out, and the `src` limbs are composed a second time `phase` frames on and MIRRORED
+# across the body's own midline (the x-centre of everything that is not a limb): a true pair, half a cycle
+# apart, so the diagonals step together the way a walking reptile's do.
+MIRROR_LIMBS = {'alligator': {'drop': (42, 46), 'src': (34, 38), 'phase': 5}}
 
 
 def read_dict(d, o):
@@ -164,37 +176,85 @@ def n_frames(nodes):
     return hi + 1
 
 
-def compose(sizes, models, nodes, f):
-    """-> [(x, y, z, colour_index)] in world space for animation frame f."""
+def rot_matrix(r):
+    """MagicaVoxel's packed _r byte -> a 3x3 integer matrix (rows are output axes).
+
+    bits 0-1: which column row 0's one non-zero sits in; bits 2-3: row 1's; row 2 takes the column left
+    over; bits 4, 5, 6: that row's sign is NEGATIVE. A single negative sign is a MIRROR (determinant -1),
+    which is how an authored right-hand limb is made from the left-hand one.
+    """
+    r = int(r)
+    i0, i1 = r & 3, (r >> 2) & 3
+    i2 = 3 - i0 - i1
+    if i0 == i1 or not 0 <= i2 <= 2:   # malformed: treat as identity
+        return ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    m = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
+    m[0][i0] = -1 if r & 16 else 1
+    m[1][i1] = -1 if r & 32 else 1
+    m[2][i2] = -1 if r & 64 else 1
+    return tuple(tuple(row) for row in m)
+
+
+def mat_mul(a, b):
+    return tuple(tuple(sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)) for i in range(3))
+
+
+def mat_vec(a, v):
+    return tuple(a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2] for i in range(3))
+
+
+IDENT = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+
+
+def compose(sizes, models, nodes, f, skip=(), only=None):
+    """-> [(x, y, z, colour_index)] in world space for animation frame f.
+
+    ROTATIONS ARE APPLIED (2026-09-28). They used to be ignored with a warning -- harmless while every baked
+    creature was translation-only, and wrong the moment one was not: the alligator's RIGHT legs are its left
+    legs MIRRORED through _r, and baked without it they stood on the right side facing the wrong way ("the
+    right side legs are not loading in correctly ... the legs are backwards"). Transforms compose down the
+    graph (R = R_parent * R_node, t = R_parent * t_node + t_parent) and a model's voxel is taken about the
+    model's PIVOT voxel, v - floor(size / 2), MagicaVoxel's own rule -- for R = identity exactly the old one.
+    """
     out = []
     warned = []
 
-    def rec(nid, tx, ty, tz):
+    def rec(nid, R, t, inside):
+        if nid in skip:
+            return
+        inside = inside or (only is not None and nid in only)
         kind, child, frames = nodes[nid]
         if kind == 'TRN':
             fr = at_frame(frames, f)
-            if '_r' in fr and fr['_r'] not in ('0', '4', '', None):
-                warned.append(fr['_r'])
-            t = fr.get('_t')
-            if t:
-                a, b2, c = (int(v) for v in t.split())
-                tx, ty, tz = tx + a, ty + b2, tz + c
-            rec(child, tx, ty, tz)
+            Rn = rot_matrix(fr['_r']) if fr.get('_r') not in (None, '') else IDENT
+            tn = (0, 0, 0)
+            tt = fr.get('_t')
+            if tt:
+                tn = tuple(int(v) for v in tt.split())
+            dt = mat_vec(R, tn)
+            rec(child, mat_mul(R, Rn), (t[0] + dt[0], t[1] + dt[1], t[2] + dt[2]), inside)
         elif kind == 'GRP':
             for k in child:
-                rec(k, tx, ty, tz)
+                rec(k, R, t, inside)
         else:
+            if only is not None and not inside:
+                return
             md = at_frame(frames, f)
             mi = int(md.get('_mi', 0))
             if mi >= len(models):
                 return
             sx, sy, sz = sizes[mi]
-            ox, oy, oz = tx - sx // 2, ty - sy // 2, tz - sz // 2
             for (vx, vy, vz, ci) in models[mi]:
-                if ci >= 1:
-                    out.append((vx + ox, vy + oy, vz + oz, ci))
+                if ci < 1:
+                    continue
+                # MAGICAVOXEL'S PIVOT IS THE INTEGER VOXEL floor(size / 2), not the true middle: with a
+                # mirror in R the two differ by one voxel on an even axis, and the float middle left the
+                # alligator's right front leg floating a voxel off its shoulder.
+                local = (vx - sx // 2, vy - sy // 2, vz - sz // 2)
+                w = mat_vec(R, local)
+                out.append((w[0] + t[0], w[1] + t[1], w[2] + t[2], ci))
 
-    rec(0, 0, 0, 0)
+    rec(0, IDENT, (0, 0, 0), False)
     return out, warned
 
 
@@ -233,8 +293,19 @@ def main():
         win = FRAME_CAP.get(name, nf)
         f0, nf = (win[0], min(win[1], max(0, nf - win[0]))) if isinstance(win, tuple) else (0, min(win, nf))
         comp, warn = [], []
+        mir = MIRROR_LIMBS.get(name)
         for f in range(f0, f0 + nf):
-            v, w = compose(sizes, models, nodes, f)
+            if mir:
+                drop = tuple(mir['drop']) + tuple(mir['src'])
+                body, w = compose(sizes, models, nodes, f, skip=drop)
+                left, _ = compose(sizes, models, nodes, f, skip=mir['drop'], only=mir['src'])
+                g = f0 + (f - f0 + mir['phase']) % nf
+                other, _ = compose(sizes, models, nodes, g, skip=mir['drop'], only=mir['src'])
+                # the body's midline: its x extent, so the pair is symmetric about the spine
+                lo = min(p[0] for p in body); hi = max(p[0] for p in body)
+                v = body + left + [(lo + hi - x, y, z, ci) for (x, y, z, ci) in other]
+            else:
+                v, w = compose(sizes, models, nodes, f)
             comp.append(v); warn += w
         if name in FRAME_CROP_X:
             # Relative to the scene's own left edge over ALL frames, so every frame is cut on the same line.
@@ -260,7 +331,7 @@ def main():
             flat = [(k[0], k[1], k[2], ci) for k, ci in vv]
             counts.append(len(flat))
             write_vox(os.path.join(outdir, '%02d.vox' % f), sx, sy, sz, flat, pal)
-        note = 'rotated keyframes ignored (%s)' % set(warn) if warn else ''
+        note = ('right limbs mirrored from the left' if mir else '')
         print('%-14s %7d %8s %10s %s' % (name, nf, '%d-%d' % (min(counts), max(counts)),
                                          '%dx%dx%d' % (sx, sy, sz), note))
         if name not in EXTRA:
@@ -272,4 +343,5 @@ def main():
     print('wrote desert_frames.json:', manifest)
 
 
-main()
+if __name__ == '__main__':
+    main()

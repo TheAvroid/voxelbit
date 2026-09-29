@@ -143,18 +143,26 @@ inline const std::array<Slot, kCount> kSlots = makeSlots();
 // THE SLOT pgTree GROWS IN: its box is the measured crown width (x the
 // archetype's factor; a lean or one-sided crown is laid along x and gets
 // room for it), the height to the voxel.
+// GROWN AT TWICE THE MEASURED SIZE (user 2026-09-27: "double the height of
+// the oak and birch trees"): height and crown box both, so every proportion
+// holds; pgTreeFrom takes the DBH from the measured height and doubles it too.
+// The scatter still matches a lidar tree to a slot by the MEASURED height
+// (kSlots, heightM) -- the wood keeps the measured stand's mix of sizes, every
+// tree in it twice as big.
+inline constexpr float kGrow = 2.0f;
+
 inline PgSlotSpec pgSpecOf(int i) {
     const Slot &s = kSlots[size_t(i)];
     const float wM = s.cwf * pgCrownWidthM(pgKindOf(s.kind), s.hM, openGrown(s.form)) *
                      ((s.tr & kPgLean) ? 1.25f : 1.0f);
-    return PgSlotSpec{pgKindOf(s.kind), s.hM, wM / s.hM, s.asp, s.form, s.tr, s.what};
+    return PgSlotSpec{pgKindOf(s.kind), s.hM * kGrow, wM / s.hM, s.asp, s.form, s.tr, s.what};
 }
 inline PgSlot pgSlotOf(int i) {
     const Slot &s = kSlots[size_t(i)];
     const PgSlotSpec sp = pgSpecOf(i);
-    const int sz = int(s.hM * 10.0f + 0.5f);
+    const int sz = int(sp.hM * 10.0f + 0.5f);
     const float w = std::max(15.0f, float(sz) * sp.wr);
-    return PgSlot{int(w) | 1, std::max(15, int(w * sp.asp)) | 1, sz, sp.kind, s.age};
+    return PgSlot{int(w) | 1, std::max(15, int(w * sp.asp)) | 1, sz, sp.kind, s.age, kGrow};
 }
 
 // One tree. `slot` indexes kSlots.

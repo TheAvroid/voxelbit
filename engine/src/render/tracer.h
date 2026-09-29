@@ -38,6 +38,7 @@
 #include "Utils/Image/Bitmap.h"
 #include "Utils/Timing/Profiler.h"   // FALCOR_PROFILE -- see renderSample's scopes
 
+#include <thread>
 #include <functional>
 #include <cstdio>
 #include <string>
@@ -122,6 +123,8 @@ struct RenderSettings {
     float aerialSigma = 1.0e-4f;
     // Where the drawn world ends, metres -- app_load sets it from the rings.
     float farEdge = 0.0f;
+    // The cypress swamp's seam, world x -- see V6Params::swampWaterX.
+    float swampWaterX = -1.0e30f;
     uint32_t seed = 20260904u;
     // 0 = accumulate without limit. Set while the day/night clock is running,
     // so the film tracks the moving sun instead of being reset by it.
@@ -512,7 +515,7 @@ class Tracer {
     }
     // WHICH WATER TERMS ARE ON -- one bit each, see kWF* in Shared.slang. All
     // of them by default; the [I] panel is the only thing that clears any.
-    uint32_t waterFlags = 0x3DFu;  // every water term except kWFSunPath -- see app.h
+    uint32_t waterFlags = 0x35Fu;  // every water term except kWFSunPath and kWFRipple -- see app.h
     float waterTime = 0.0f;
 
     // Auto-exposure and bloom live in their own module because they share a
@@ -923,7 +926,7 @@ class Tracer {
         p.sparkGlow = cfg.sparkGlow;
         p.aerialSigma = cfg.aerialSigma;
         p.farEdge = cfg.farEdge;
-        p.sparkPad2 = 0.0f;
+        p.swampWaterX = cfg.swampWaterX;
         if (volfog_) {
             p.fogOrigin0 = volfog_->originWs(0);
             p.fogCell0 = volfog_->cellSize(0);
@@ -1608,6 +1611,53 @@ class Tracer {
         return true;
     }
 
+    // -- THE SCREENSHOT, TAKEN WHERE THE FRAME IS PRESENTED (user 2026-09-27:
+    //    "when taking a screenshot, 25% of the game is missing at the bottom
+    //    and is a black rectangle box. pressing 6 also crashed the game") ----
+    //
+    // writePng reads display_ itself, synchronously, whenever it is asked --
+    // fine for --shot at the end of a headless run, wrong in a live frame:
+    // display_ is also tagged to DLSS Frame Generation (Streamline), which
+    // holds it while it builds the in-between frame, so a readback there got
+    // a part-written frame and could take the device down. So the frame is
+    // COPIED into a texture of our own at the blit, on the same command list,
+    // before anything else touches it (captureDisplay); the copy is read on a
+    // LATER frame (takeCapture), and the float->sRGB conversion and the PNG
+    // encode run on a thread of their own so the game does not hitch.
+    void captureDisplay(Falcor::RenderContext *ctx) {
+        if (!display_ || displayW_ <= 0) return;
+        if (!shot_ || int(shot_->getWidth()) != ow_ || int(shot_->getHeight()) != oh_) {
+            shot_ = device_->createTexture2D(ow_, oh_, ResourceFormat::RGBA32Float, 1, 1, nullptr,
+                                             Falcor::ResourceBindFlags::ShaderResource);
+            shot_->setName("v2::screenshot");
+        }
+        ctx->copyResource(shot_.get(), display_.get());
+        shotW_ = displayW_, shotH_ = displayH_, shotStride_ = ow_, shotRows_ = oh_;
+    }
+    bool takeCapture(Falcor::RenderContext *ctx, const std::string &path) {
+        if (!shot_ || shotW_ <= 0) return false;
+        std::vector<uint8_t> raw = ctx->readTextureSubresource(shot_.get(), 0);
+        if (raw.size() < size_t(shotStride_) * size_t(shotRows_) * 4 * sizeof(float)) return false;
+        const int w = shotW_, h = shotH_, stride = shotStride_;
+        std::thread([raw = std::move(raw), w, h, stride, path]() {
+            const float *src = reinterpret_cast<const float *>(raw.data());
+            std::vector<uint8_t> rgba(size_t(w) * size_t(h) * 4);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const size_t s = (size_t(y) * size_t(stride) + size_t(x)) * 4;
+                    const size_t d = (size_t(y) * size_t(w) + size_t(x)) * 4;
+                    for (int c = 0; c < 3; ++c) rgba[d + c] = encodeSrgb(src[s + c]);
+                    rgba[d + 3] = 255;
+                }
+            Falcor::Bitmap::saveImage(path, uint32_t(w), uint32_t(h), Falcor::Bitmap::FileFormat::PngFile,
+                                      Falcor::Bitmap::ExportFlags::None, ResourceFormat::RGBA8Unorm, true,
+                                      rgba.data());
+        }).detach();
+        return true;
+    }
+    int shotWidth() const { return shotW_; }
+    int shotHeight() const { return shotH_; }
+
     // The linear radiance, before any curve -- the only way to see what the
     // tracer actually produced. PFM because it is four lines to write and every
     // image tool reads it.
@@ -1649,6 +1699,8 @@ class Tracer {
     Falcor::ref<Texture> blueNoiseTex_;
     Post post_;
     Falcor::ref<Texture> accum_, color_, display_, dlssOut_;
+    Falcor::ref<Texture> shot_;   // the screenshot's own copy -- see captureDisplay
+    int shotW_ = 0, shotH_ = 0, shotStride_ = 0, shotRows_ = 0;
     Falcor::ref<Texture> guideAlbedo_, guideSpecular_, guideNormRough_, guideDepth_, guideMotion_;
     Falcor::ref<Texture> diffRadiance_, specRadiance_, emission_, demodAlbedo_;
     Falcor::ref<Texture> demodDiff_, demodSpec_, remodOut_;

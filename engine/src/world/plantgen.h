@@ -25,9 +25,9 @@
 //     flower 3  3x3x8  lupine          a blue-purple raceme over palmate leaves
 //     flower 4  3x3x3  mule's ears     yellow rays round an orange disc
 //     flower 5  5x5x5  paintbrush      a clump of stems tipped with scarlet
-//     mushroom 0  8x8x7     a clump of small brown caps from one base
-//     mushroom 1  12x12x11  spring king bolete, brown bun over a club stem
-//     mushroom 2  23x24x21  fly agaric, red with white warts, ring and volva
+//     mushroom 0  8x8x7     fly agaric BUTTON: globose, crowded warts
+//     mushroom 1  12x12x11  fly agaric, mature: convex scarlet, skirt, ruffs
+//     mushroom 2  23x24x21  fly agaric, old: upturned plate, rain-washed
 //     lily 0/1/2  Nuphar pads, round with a notch; the large one carries the
 //                 yellow cup
 //
@@ -507,8 +507,8 @@ inline VoxModel plPaintbrush(PlRng &r, bool full) {
 
 // =============================================================================
 // MUSHROOMS. Caps are the BLOOM band (chromatic, so the cherry copy turns them
-// pink); stems, gills, pores and warts are PALE (grey, so they stay as they
-// are). No green anywhere.
+// pink); stems, gills, rings and warts are PALE (grey, so they stay as they
+// are). No green anywhere. The cap shape first, then THE FLY AGARIC.
 // =============================================================================
 
 struct PlCap {
@@ -527,6 +527,12 @@ struct PlCap {
     float wave = 0.0f, wavePh = 0.0f;
     float bump = 0.0f;
     uint32_t seed = 0;
+    // -- DISH (user 2026-09-27: "remake the mushroom again. make them red") --
+    // Voxels of lift at the rim, growing with the square of the radius: <0
+    // curls the margin DOWN round the stem (a button fresh out of its egg),
+    // >0 turns it UP into a saucer (an old cap, gills showing). Zero is the
+    // old cap, exactly.
+    float dish = 0.0f;
 };
 
 // The radial distance of a voxel from the cap axis, 1 at the rim of the
@@ -544,10 +550,10 @@ inline float plCapU(const PlCap &k, int x, int y) {
 // How far this column of the cap is lifted (or dropped), in voxels: the lean,
 // the wavy margin (growing toward the rim), and a coarse lumpiness.
 inline float plCapLift(const PlCap &k, int x, int y) {
-    if (k.tiltX == 0.0f && k.tiltY == 0.0f && k.wave == 0.0f && k.bump == 0.0f) return 0.0f;
+    if (k.tiltX == 0.0f && k.tiltY == 0.0f && k.wave == 0.0f && k.bump == 0.0f && k.dish == 0.0f) return 0.0f;
     const float dx = (float(x) + 0.5f - k.cx) / k.rx, dy = (float(y) + 0.5f - k.cy) / k.ry;
     const float rr = std::min(1.2f, std::sqrt(dx * dx + dy * dy));
-    float lift = k.tiltX * dx + k.tiltY * dy;
+    float lift = k.tiltX * dx + k.tiltY * dy + k.dish * rr * rr;
     lift += k.wave * rr * rr * std::sin(4.0f * std::atan2(dy, dx) + k.wavePh);
     if (k.bump > 0.0f) lift += k.bump * (plHashUnit(x >> 1, y >> 1, 11, k.seed) - 0.5f) * rr;
     return lift;
@@ -581,7 +587,9 @@ inline void plStampCap(PlCanvas &c, const PlCap &k0, Paint paint, bool full = fa
     // PAINT is handed the layer UNLIFTED, so every rule written against zb
     // (the gills on the underside, the bands by height) follows the cap
     // wherever it leans.
-    const int z0 = std::max(0, k.zb - 2), z1 = std::min(c.mo.sz - 1, k.zt + 2);
+    // ...and the dish carries it further: 1.44 is rr's clamp (1.2) squared.
+    const int reach = 2 + int(std::ceil(std::fabs(k.dish) * 1.44f));
+    const int z0 = std::max(0, k.zb - reach), z1 = std::min(c.mo.sz - 1, k.zt + reach);
     for (int z = z0; z <= z1; ++z) {
         bool any = false;
         for (int y = 0; y < c.mo.sy; ++y)
@@ -646,218 +654,293 @@ inline void plLine(PlCanvas &c, float x0, float y0, float z0, float x1, float y1
     }
 }
 
-// 0 -- A CLUMP OF SMALL BROWN CAPS, 8x8x7. One tall cap in the middle and two
-// shorter ones splayed to opposite corners, sometimes a button at a third,
-// all on pale stems out of one base -- the way a honey-mushroom cluster comes
-// up from a buried root. Two corners, diagonally opposite, is also what
-// reaches all four faces of the box with only three caps.
-inline VoxModel plMushroomCluster(PlRng &r, bool full) {
-    const int SX = 8, SY = 8, SZ = 7;
-    PlCanvas c(SX, SY, SZ);
-    const uint8_t t1 = c.add(PlRole::Bloom, {172, 118, 62}, &r, 10);
-    const uint8_t t2 = c.add(PlRole::Bloom, {144, 92, 50}, &r, 8);
-    const uint8_t t3 = c.add(PlRole::Bloom, {200, 150, 88}, &r, 8);
-    const uint8_t t4 = c.add(PlRole::Bloom, {118, 74, 42}, &r, 6);
-    const uint8_t gl = c.add(PlRole::Pale, {214, 202, 176}, &r, 4);
-    const uint8_t s1 = c.add(PlRole::Pale, {226, 216, 196}, &r, 4);
-    const uint8_t s2 = c.add(PlRole::Pale, {196, 184, 160}, &r, 4);
-    const float cx = SX * 0.5f, cy = SY * 0.5f;
-    const uint32_t tex = uint32_t(r.next());
+// =============================================================================
+// THE FLY AGARIC (Amanita muscaria), AT THREE AGES.
+//
+// (user 2026-09-27: "also remake the mushroom again. make them red.")
+//
+// The red mushroom that actually grows in both woods: it is mycorrhizal with
+// pine AND birch, so it fruits under the Tahoe/Desolation pines (the western
+// var. flavivolvata, whose warts run yellowish) and under the Boundary Waters
+// birches alike. What the references agree on (Wikipedia, "Amanita muscaria",
+// Description), and where each lands below:
+//
+//   * it comes out of the soil as a white EGG, the universal veil; the cap
+//     goes GLOBOSE -> HEMISPHERICAL -> PLATE-LIKE with age        -> the ages
+//   * the veil breaks into small white-to-yellow pyramidal WARTS; they do not
+//     grow, so they spread thinner as the cap expands, and age and RAIN wash
+//     them off and fade the red                                     -> warts
+//   * the cap is bright red, paler/orange toward the margin, which is faintly
+//     STRIATE on an older cap                                        -> ramp
+//   * FREE gills, white; the stem white and fibrous; a white RING (partial
+//     veil) that goes wide and flaccid with age                      -> ring
+//   * a BULB at the foot carrying the veil's remains as two to four
+//     concentric rings or ruffs                                      -> bulb
+//
+//   0  BUTTON  8x8x7     just out of the egg: a globose cap curled down round
+//                        the stem, the partial veil still whole over the
+//                        gills, crowded with warts; a stub of stem in a
+//                        ringed bulb
+//   1  MATURE  12x12x11  convex, scarlet going orange at the margin, warts
+//                        scattered and some standing proud; white gills, a
+//                        hanging skirt, ruffs on the bulb
+//   2  OLD     23x24x21  plate-like with the margin turned UP so the gills
+//                        show, rain-washed toward orange with most warts
+//                        gone, the margin striate and split; a tall curving
+//                        stem, the ring slack and torn
+//
+// Same boxes as every mushroom set before it, so the scatter's size draw,
+// sink and spacing hold. Caps are the BLOOM band (the cherry copy pinks them);
+// warts, gills, stem, ring and bulb are PALE, so a pink cherry-wood agaric
+// keeps its white spots and white stem -- "keep the white base the same".
+// =============================================================================
 
-    struct Cap {
-        float x, y, R;
-        int zb, zt;
+// ONE RAMP AND ONE SET OF WHITES FOR ALL THREE, unjittered, so the set asks
+// the shared palette for eleven colours and not one per model (the flowers'
+// shared-white rule). Crown to margin, crimson to the old cap's washed
+// orange; each age wears a four- or five-entry slice of it. (A first cut ran
+// the mature margin and the old cap out to apricot and the previews read
+// ORANGE, which is not what was asked -- the power in the cap's paint keeps
+// the orange to the last of the margin.)
+inline constexpr PlRgb kAgRed[6] = {{166, 14, 20}, {194, 20, 22}, {216, 30, 24},
+                                    {230, 50, 28},  {240, 78, 36}, {244, 112, 54}};
+inline constexpr PlRgb kAgWhite = {244, 240, 228};  // warts, gills, stem, ring
+inline constexpr PlRgb kAgShade = {216, 210, 196};  // stem fibres, the veil's creases
+inline constexpr PlRgb kAgGap = {186, 180, 166};    // between the gills
+inline constexpr PlRgb kAgCream = {236, 224, 186};  // flavivolvata's yellowish veil
+inline constexpr PlRgb kAgSoil = {192, 180, 152};   // the bulb's lowest ruff, in the dirt
+
+// Cellular noise: the distance to the nearest of one jittered point per cube
+// of side g, and a hash naming that point. A wart is a PATCH round a point --
+// the veil cracks into pieces -- where a per-voxel hash would be salt.
+inline float plWorley(float x, float y, float z, float g, uint32_t s, uint32_t *cell) {
+    const int ix = int(std::floor(x / g)), iy = int(std::floor(y / g)), iz = int(std::floor(z / g));
+    float best = 1e9f;
+    uint32_t bestCell = 0;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int qx = ix + dx, qy = iy + dy, qz = iz + dz;
+                const uint32_t h = plHash(qx, qy, qz, s);
+                const float px = (float(qx) + float(h & 255u) / 255.0f) * g;
+                const float py = (float(qy) + float((h >> 8) & 255u) / 255.0f) * g;
+                const float pz = (float(qz) + float((h >> 16) & 255u) / 255.0f) * g;
+                const float d2 = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz);
+                if (d2 < best) {
+                    best = d2;
+                    bestCell = plHash(qx, qy, qz, s ^ 0x5EEDu);
+                }
+            }
+    *cell = bestCell;
+    return std::sqrt(best);
+}
+
+inline VoxModel plFlyAgaric(PlRng &r, bool full, int age) {
+    const int SX = age == 0 ? 8 : age == 1 ? 12 : 23;
+    const int SY = age == 0 ? 8 : age == 1 ? 12 : 24;
+    const int SZ = age == 0 ? 7 : age == 1 ? 11 : 21;
+    PlCanvas c(SX, SY, SZ);
+    // The reds, crown to margin: the button's are the deepest (the red is only
+    // just showing through the veil), the old cap's the most washed out.
+    const int red0 = age == 2 ? 1 : 0;
+    const int nRed = age == 0 ? 4 : 5;
+    uint8_t red[5] = {};
+    bool isRed[256] = {};
+    for (int i = 0; i < nRed; ++i) {
+        red[i] = c.add(PlRole::Bloom, kAgRed[red0 + i]);
+        isRed[red[i]] = true;
+    }
+    const uint8_t wt = c.add(PlRole::Pale, kAgWhite), sh = c.add(PlRole::Pale, kAgShade),
+                  gp = c.add(PlRole::Pale, kAgGap), cr = c.add(PlRole::Pale, kAgCream),
+                  so = c.add(PlRole::Pale, kAgSoil);
+    const uint32_t tex = uint32_t(r.next());
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+
+    // -- THE STEM AND ITS BULB ------------------------------------------------
+    // bulbAdd: how much wider than the stem each of the bottom layers is, and
+    // whether it is one of the veil's RUFFS (a proud, cream-edged roll) or the
+    // swollen flesh between them.
+    static constexpr float kBulbAdd[3][6] = {
+        {0.9f, 1.2f, 0.0f, 0.0f, 0.0f, 0.0f},
+        {1.1f, 1.6f, 1.0f, 1.2f, 0.0f, 0.0f},
+        {1.6f, 2.3f, 1.7f, 2.0f, 1.1f, 1.3f},
     };
-    std::vector<Cap> caps;
-    // Which diagonal the two side caps take: (+,+)/(-,-) or (+,-)/(-,+).
-    const int diag = r.irange(0, 1);
-    for (int side = 0; side < 2; ++side) {
-        const int k = diag + 2 * side;  // kDiag index; k and k+2 are opposite
-        Cap cp;
-        cp.R = r.range(1.6f, 2.1f);
-        // Pulled in from the corner by less than half a voxel, so the rim
-        // still covers the edge voxel's centre and the box stays tight.
-        const float px = r.range(0.0f, 0.4f), py = r.range(0.0f, 0.4f);
-        cp.x = kDiag[k][0] > 0 ? SX - cp.R - px : cp.R + px;
-        cp.y = kDiag[k][1] > 0 ? SY - cp.R - py : cp.R + py;
-        cp.zt = side == 0 ? r.irange(3, 5) : r.irange(2, 4);
-        cp.zb = std::max(1, cp.zt - r.irange(1, 2));
-        caps.push_back(cp);
-    }
-    {
-        Cap cp;  // the tall one
-        cp.R = r.range(1.8f, 2.3f);
-        cp.x = cx + r.range(-0.4f, 0.4f);
-        cp.y = cy + r.range(-0.4f, 0.4f);
-        cp.zt = SZ - 1;
-        cp.zb = cp.zt - r.irange(1, 2);
-        caps.push_back(cp);
-    }
-    if (full || r.chance(0.6f)) {
-        Cap cp;  // a button at one of the other two corners
-        const int k = (diag + 1 + 2 * r.irange(0, 1)) & 3;
-        cp.R = r.range(1.0f, 1.3f);
-        cp.x = cx + float(kDiag[k][0]) * r.range(2.0f, 2.6f);
-        cp.y = cy + float(kDiag[k][1]) * r.range(2.0f, 2.6f);
-        cp.zt = r.irange(1, 2);
-        cp.zb = cp.zt - 1;
-        caps.push_back(cp);
-    }
-    // The shared base, and a stem to each cap.
-    for (int y = 3; y <= 4; ++y)
-        for (int x = 3; x <= 4; ++x) c.set(x, y, 0, s2);
-    for (const Cap &cp : caps) {
-        const float ang = std::atan2(cp.y - cy, cp.x - cx);
-        plLine(c, cx + 0.5f * std::cos(ang), cy + 0.5f * std::sin(ang), 0.5f, cp.x, cp.y,
-               float(cp.zb) + 0.5f, cp.R > 1.6f ? 0.75f : 0.55f, s2, s1, 1);
-    }
-    for (const Cap &cp : caps) {
-        PlCap k{cp.x, cp.y, cp.R, cp.R, cp.zb, cp.zt, r.range(1.7f, 2.6f), r.range(0.1f, 0.2f), r.range(0.0f, 2.0f * kPi)};
-        // each cap its own: leaning out from the cluster, a wavy margin
-        const float lean = r.range(0.3f, 0.8f), la = std::atan2(cp.y - cy, cp.x - cx);
-        k.tiltX = -std::cos(la) * lean, k.tiltY = -std::sin(la) * lean;
-        k.wave = r.range(0.2f, 0.6f), k.wavePh = r.range(0.0f, 2.0f * kPi);
-        k.seed = uint32_t(r.next());
-        plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
-            if (under && z == k.zb && u < 0.8f) return gl;
-            const float n = plHashUnit(x, y, z, tex);
-            if (h > 0.5f && u < 0.45f) return n < 0.8f ? t2 : t4;  // the darker centre
-            if (u > 0.85f) return n < 0.6f ? t3 : t1;              // the pale margin
-            return n < 0.08f ? t2 : t1;
-        }, full);
-    }
-    return c.mo;
-}
-
-// 1 -- SPRING KING BOLETE (Boletus rex-veris), 12x12x11. The Sierra's own:
-// a fat reddish-brown bun with a paler margin, cream pores underneath, and a
-// club stem swollen at the foot with a net over its upper half.
-inline VoxModel plBolete(PlRng &r, bool full) {
-    (void)full;
-    const int SX = 12, SY = 12, SZ = 11;
-    PlCanvas c(SX, SY, SZ);
-    const uint8_t b1 = c.add(PlRole::Bloom, {140, 82, 50}, &r, 10);
-    const uint8_t b2 = c.add(PlRole::Bloom, {118, 64, 40}, &r, 8);
-    const uint8_t b3 = c.add(PlRole::Bloom, {168, 108, 66}, &r, 8);
-    const uint8_t b4 = c.add(PlRole::Bloom, {98, 56, 36}, &r, 6);
-    const uint8_t p1 = c.add(PlRole::Pale, {216, 200, 152}, &r, 4);
-    const uint8_t p2 = c.add(PlRole::Pale, {198, 184, 142}, &r, 4);
-    const uint8_t s1 = c.add(PlRole::Pale, {214, 200, 170}, &r, 4);
-    const uint8_t s2 = c.add(PlRole::Pale, {186, 170, 140}, &r, 4);
-    const uint32_t tex = uint32_t(r.next());
-    const float cx = SX * 0.5f, cy = SY * 0.5f;
-    const int zb = r.irange(5, 6);
-    const float rb = r.range(2.5f, 2.9f), rt = r.range(1.6f, 2.0f);
-    const float lx = r.range(-0.5f, 0.5f), ly = r.range(-0.5f, 0.5f);
-    for (int z = 0; z < zb; ++z) {
-        const float t = float(z) / float(std::max(1, zb - 1));
-        float rad = rt + (rb - rt) * std::pow(1.0f - t, 0.8f);
-        if (z == 0) rad *= 0.88f;  // the foot rounds into the ground
-        const float bend = std::sin(kPi * t);
-        plDisc(c, cx + lx * bend, cy + ly * bend, rad, z, [&](int x, int y, int zz, float) -> uint8_t {
-            // The net: a lattice on the upper stem, broken by the hash.
-            const bool net = t > 0.3f && ((x + y + zz) % 2 == 0) && plHashUnit(x, y, zz, tex) < 0.7f;
-            return net ? s2 : s1;
-        });
-    }
-    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, r.range(1.8f, 2.8f), r.range(0.08f, 0.16f),
-            r.range(0.0f, 2.0f * kPi)};
-    // A bolete's bun is lopsided and lumpy, its margin rolled unevenly.
-    {
-        const float lean = r.range(0.4f, 1.0f), la = r.range(0.0f, 2.0f * kPi);
-        k.tiltX = std::cos(la) * lean, k.tiltY = std::sin(la) * lean;
-        k.wave = r.range(0.3f, 0.8f), k.wavePh = r.range(0.0f, 2.0f * kPi);
-        k.bump = r.range(0.6f, 1.2f), k.seed = uint32_t(r.next());
-    }
-    plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
-        const float n = plHashUnit(x, y, z, tex ^ 0xB0B0u);
-        if (under && z == k.zb && u < 0.88f) return (u < 0.45f || n < 0.25f) ? p2 : p1;
-        if (h < 0.2f && u > 0.9f) return b4;                   // the lip, in shadow
-        if (h < 0.4f) return n < 0.75f ? b3 : b1;              // paler margin
-        if (h > 0.7f) return n < 0.7f ? b2 : b1;               // the darker crown
-        return n < 0.08f ? b2 : n < 0.14f ? b3 : b1;
-    }, full);
-    return c.mo;
-}
-
-// 2 -- FLY AGARIC (Amanita muscaria var. flavivolvata), 23x24x21. Red, going
-// orange at the margin, flecked with white warts; white gills, a white stem
-// with a hanging ring and a bulb at the foot ringed with the volva's scales.
-inline VoxModel plAmanita(PlRng &r, bool full) {
-    (void)full;
-    const int SX = 23, SY = 24, SZ = 21;
-    PlCanvas c(SX, SY, SZ);
-    const uint8_t r1 = c.add(PlRole::Bloom, {204, 32, 26}, &r, 10);
-    const uint8_t r2 = c.add(PlRole::Bloom, {172, 20, 24}, &r, 8);
-    const uint8_t r3 = c.add(PlRole::Bloom, {230, 74, 38}, &r, 8);
-    const uint8_t r4 = c.add(PlRole::Bloom, {144, 16, 22}, &r, 6);
-    const uint8_t wt = c.add(PlRole::Pale, {242, 238, 226}, &r, 4);
-    const uint8_t cr = c.add(PlRole::Pale, {226, 216, 192}, &r, 4);
-    const uint8_t gl = c.add(PlRole::Pale, {216, 208, 188}, &r, 4);
-    const uint8_t gs = c.add(PlRole::Pale, {184, 176, 158}, &r, 4);
-    const uint32_t tex = uint32_t(r.next());
-    const float cx = SX * 0.5f, cy = SY * 0.5f;
-    const int zb = r.irange(11, 13);
-    const float rs = r.range(2.3f, 2.9f);
-    const float lx = r.range(-0.8f, 0.8f), ly = r.range(-0.8f, 0.8f);
-    const int zr = zb - r.irange(2, 4);  // the ring
+    static constexpr int kBulbN[3] = {2, 4, 6};
+    const int nBulb = kBulbN[age];
+    const int zb = age == 0 ? r.irange(2, 3) : age == 1 ? r.irange(6, 7) : 16;  // the cap's underside
+    const float rs = age == 0 ? r.range(1.3f, 1.6f) : age == 1 ? r.range(1.2f, 1.5f) : r.range(1.7f, 2.1f);
+    // An old stem curves; a button's has not had the height to.
+    const float leanAmt = age == 0 ? 0.0f : age == 1 ? 0.6f : 1.3f;
+    const float la = r.range(0.0f, 2.0f * kPi);
+    const float lx = std::cos(la) * leanAmt * r.range(0.5f, 1.0f), ly = std::sin(la) * leanAmt * r.range(0.5f, 1.0f);
+    auto stemAt = [&](int z, float *sxo, float *syo) {
+        const float bend = std::sin(kPi * float(z) / float(zb));
+        *sxo = cx + lx * bend;
+        *syo = cy + ly * bend;
+    };
     for (int z = 0; z < zb; ++z) {
         const float t = float(z) / float(zb);
-        float rad = rs * (1.0f - 0.12f * t);
-        static constexpr float kBulb[3] = {1.6f, 1.4f, 0.7f};
-        if (z < 3) rad += kBulb[z];
-        if (z == zr) rad += 1.5f;
-        if (z == zr - 1) rad += 1.1f;
-        const float bend = std::sin(kPi * t);
-        const float scx = cx + lx * bend, scy = cy + ly * bend;
+        float rad = rs * (1.0f + 0.15f * (1.0f - t));   // tapering upward
+        const bool bulb = z < nBulb;
+        const bool ruff = bulb && (z & 1) == 1;
+        if (bulb) rad += kBulbAdd[age][z];
+        if (z == zb - 1 && age > 0) rad += 0.3f;         // the apex flares into the cap
+        float scx, scy;
+        stemAt(z, &scx, &scy);
         plDisc(c, scx, scy, rad, z, [&](int x, int y, int zz, float u) -> uint8_t {
-            if (zz == 2 && u > 0.7f) return cr;               // the volva's lip
-            if (zz < 3 && plHashUnit(x, y, zz, tex) < 0.2f) return cr;  // its scales
-            if (zz == zr - 1 && u > 0.8f) return cr;          // the ring's hanging edge
-            return plHashUnit(x, y, zz, tex ^ 7u) < 0.12f ? cr : wt;
+            const float n = plHashUnit(x, y, zz, tex ^ 0x57E3u);
+            if (bulb) {
+                if (zz == 0 && u > 0.6f && n < 0.45f) return so;       // dirt on the foot
+                if (ruff && u > 0.7f) return n < 0.6f ? cr : wt;       // the ruff's edge
+                return n < 0.15f ? sh : wt;
+            }
+            // FIBROUS: faint streaks that run up the stem, not speckle
+            return plHashUnit(x, y, zz / 3, tex ^ 0xF1B3u) < 0.16f ? sh : wt;
         });
     }
-    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, r.range(1.7f, 2.6f), r.range(0.07f, 0.13f),
-            r.range(0.0f, 2.0f * kPi)};
-    // A fly agaric opens unevenly: it leans, its margin waves and splits.
-    {
-        const float lean = r.range(0.6f, 1.6f), la = r.range(0.0f, 2.0f * kPi);
-        k.tiltX = std::cos(la) * lean, k.tiltY = std::sin(la) * lean;
-        k.wave = r.range(0.8f, 1.6f), k.wavePh = r.range(0.0f, 2.0f * kPi);
-        k.bump = r.range(0.6f, 1.2f), k.seed = uint32_t(r.next());
+
+    // -- THE RING (the partial veil, torn free of the cap's margin) -----------
+    // A shelf round the stem and a skirt hanging from it, open underneath. A
+    // button has none: its veil is still whole across the gills.
+    if (age > 0) {
+        const int zr = age == 1 ? zb - 1 : zb - r.irange(3, 4);
+        const int nHang = age == 1 ? 1 : 2;
+        const float ringW = age == 1 ? r.range(1.1f, 1.4f) : r.range(2.2f, 2.7f);
+        const float ringPh = r.range(0.0f, 2.0f * kPi);
+        for (int j = 0; j <= nHang; ++j) {
+            const int z = zr - j;
+            float scx, scy;
+            stemAt(z, &scx, &scy);
+            // slack with age: the skirt sags outward as it hangs
+            const float outer = rs + ringW + (age == 2 ? 0.25f * float(j) : -0.1f * float(j));
+            for (int y = 0; y < SY; ++y)
+                for (int x = 0; x < SX; ++x) {
+                    const float dx = float(x) + 0.5f - scx, dy = float(y) + 0.5f - scy;
+                    const float d = std::sqrt(dx * dx + dy * dy);
+                    const float a = std::atan2(dy, dx);
+                    const float o = outer + 0.35f * std::sin(3.0f * a + ringPh + float(j));
+                    if (d > o) continue;
+                    if (j > 0 && d < o - 1.1f) continue;     // the skirt is a sleeve, not a disc
+                    if (j > 0 && c.get(x, y, z)) continue;    // never paint over the stem
+                    // the old ring hangs in tatters
+                    if (!full && age == 2 && j == nHang && plHashUnit(x, y, z, tex ^ 0x7EA2u) < 0.35f) continue;
+                    const bool edge = d > o - 1.0f;
+                    c.set(x, y, z, edge && (j == nHang || plHashUnit(x, y, z, tex ^ 0x21u) < 0.3f) ? cr : wt);
+                }
+        }
     }
-    plStampCap(c, k, [&](int x, int y, int z, float u, float h, bool under) -> uint8_t {
-        const float n = plHashUnit(x, y, z, tex ^ 0xA3A3u);
-        if (under && z == k.zb && u < 0.88f) return (u < 0.4f) ? gs : (n < 0.3f ? gs : gl);
-        // BY HEIGHT, so the bands run round the cap rather than up its side:
-        // deep red at the crown, orange-red toward the margin.
-        if (h < 0.2f && u > 0.9f) return n < 0.7f ? r4 : r2;   // the lip, in shadow
-        if (h < 0.45f) return n < 0.7f ? r3 : r1;
-        if (h < 0.75f) return n < 0.85f ? r1 : r3;
-        return n < 0.65f ? r2 : r1;
+
+    // -- THE CAP --------------------------------------------------------------
+    PlCap k{cx, cy, SX * 0.5f, SY * 0.5f, zb, SZ - 1, 2.0f, 0.0f, r.range(0.0f, 2.0f * kPi)};
+    k.seed = uint32_t(r.next());
+    {
+        const float ta = r.range(0.0f, 2.0f * kPi);
+        float lean = 0.0f;
+        if (age == 0) {
+            // GLOBOSE: a fat dome whose margin curls down toward the bulb
+            k.pw = r.range(1.6f, 1.9f);
+            k.dish = -r.range(0.8f, 1.3f);
+            lean = r.range(0.0f, 0.4f);
+            k.wave = r.range(0.1f, 0.3f);
+            k.bump = r.range(0.3f, 0.6f);
+            k.lump = r.range(0.03f, 0.07f);
+        } else if (age == 1) {
+            // CONVEX: flatter across the top, the margin level
+            k.pw = r.range(2.2f, 2.8f);
+            k.dish = r.range(-0.4f, 0.3f);
+            lean = r.range(0.3f, 0.8f);
+            k.wave = r.range(0.3f, 0.6f);
+            k.bump = r.range(0.4f, 0.8f);
+            k.lump = r.range(0.05f, 0.1f);
+        } else {
+            // PLATE-LIKE: a thin lens whose margin has turned up. The rim's
+            // total rise is budgeted so it does not run out of the box's top.
+            k.pw = r.range(1.8f, 2.2f);
+            k.dish = r.range(1.4f, 2.0f);
+            lean = r.range(0.2f, 0.6f);
+            k.wave = r.range(0.4f, 0.8f);
+            k.bump = r.range(0.6f, 1.0f);
+            k.lump = r.range(0.06f, 0.11f);
+        }
+        k.tiltX = std::cos(ta) * lean, k.tiltY = std::sin(ta) * lean;
+        k.wavePh = r.range(0.0f, 2.0f * kPi);
+    }
+    const int nGill = age == 1 ? 18 : 30;
+    const int nSplit = (full || age < 2) ? 0 : r.irange(1, 2);
+    const float splitA[2] = {r.range(-kPi, kPi), r.range(-kPi, kPi)};
+    const float fadeCut = r.range(0.62f, 0.72f);
+    plStampCap(c, k, [&](int x, int y, int z, float, float, bool under) -> uint8_t {
+        const float dx = float(x) + 0.5f - cx, dy = float(y) + 0.5f - cy;
+        const float a = std::atan2(dy, dx);
+        const float rr = plCapU(k, x, y);   // 0 on the axis, ~1 at the rim
+        const float n = plHashUnit(x, y, z, tex ^ 0xA6A6u);
+        // SPLITS: an old margin tears in from the edge, a V wider at the rim
+        for (int s = 0; s < nSplit; ++s) {
+            float da = std::fabs(a - splitA[s]);
+            if (da > kPi) da = 2.0f * kPi - da;
+            if (rr > 0.78f && da * rr * k.rx < 0.35f + 3.0f * (rr - 0.78f)) return 0;
+        }
+        if (under) {
+            if (age == 0) return rr > 0.86f ? red[nRed - 1] : (n < 0.2f ? sh : wt);   // the veil, still whole
+            if (rr < 0.26f) return gp;   // FREE gills: a dark gap round the stem apex
+            // radial gills, with the short ones (lamellulae) between them
+            // toward the rim, where the circumference has room for twice as many
+            const float per = float(rr > 0.6f ? 2 * nGill : nGill) * (a + kPi) / (2.0f * kPi);
+            const float f = per - std::floor(per);
+            return f < 0.55f ? (n < 0.12f ? cr : wt) : (n < 0.5f ? gp : sh);
+        }
+        // CROWN TO MARGIN: deeper red in the middle, paler and more orange
+        // toward the rim, mottled so the bands are not rings on a target. The
+        // power keeps it RED -- the orange is only the last of the margin.
+        float t = rr + 0.2f * (n - 0.5f);
+        // RAIN-WASHED: an old cap fades in broad soft patches, not per voxel
+        if (age == 2 && plHashUnit(x / 3, y / 3, 7, tex ^ 0x2A1Du) > fadeCut) t += 0.2f;
+        t = std::pow(std::clamp(t, 0.0f, 1.2f), 1.8f);
+        int i = std::clamp(int(std::floor(t * (float(nRed) - 0.4f))), 0, nRed - 1);
+        // STRIATE MARGIN: fine grooves at the edge of a grown cap
+        if (age > 0 && rr > 0.84f && std::sin(a * float(nGill)) > 0.55f) i = std::min(i + 1, nRed - 1);
+        return red[i];
     }, full);
-    // The warts: flecks over the exposed upper surface, top AND shoulders,
-    // sometimes in pairs; none on the lowest margin, where they wash off.
-    const float density = r.range(0.07f, 0.11f);
-    for (int z = zb + 2; z < SZ; ++z)
+
+    // -- THE WARTS ------------------------------------------------------------
+    // Patches round cellular points over the exposed top and shoulders. The
+    // button's are crowded (the veil has only just cracked); the mature cap's
+    // scattered, a few standing up a voxel like the little pyramids they are;
+    // the old cap's mostly gone, the survivors near the crown where the rain
+    // reaches them last.
+    const float wg = age == 0 ? 1.7f : age == 1 ? 2.1f : 2.8f;       // spacing
+    const float wr = age == 0 ? 0.85f : age == 1 ? 0.85f : 1.0f;     // patch radius
+    const float wp = age == 0 ? 0.9f : age == 1 ? 0.75f : 0.4f;      // share of points that are a wart
+    const float wTall = age == 0 ? 0.0f : age == 1 ? 0.4f : 0.3f;    // share that stand proud
+    const float wCream = age == 0 ? 0.55f : 0.3f;                    // young warts run yellowish
+    struct Raise {
+        int x, y, z;
+        uint8_t e;
+    };
+    std::vector<Raise> proud;
+    for (int z = 0; z < SZ; ++z)
         for (int y = 0; y < SY; ++y)
             for (int x = 0; x < SX; ++x) {
                 const uint8_t here = c.get(x, y, z);
-                if (!here || !plInCap(k, x, y, z)) continue;
-                const bool exposed = !c.get(x, y, z + 1) || !c.get(x + 1, y, z) || !c.get(x - 1, y, z) ||
-                                     !c.get(x, y + 1, z) || !c.get(x, y - 1, z);
+                if (!here || !isRed[here]) continue;
+                const bool top = !c.get(x, y, z + 1);
+                const bool exposed = top || !c.get(x + 1, y, z) || !c.get(x - 1, y, z) || !c.get(x, y + 1, z) ||
+                                     !c.get(x, y - 1, z);
                 if (!exposed) continue;
-                if (float(z - zb) / float(SZ - 1 - zb) < 0.3f) continue;
-                const float n = plHashUnit(x, y, z, tex ^ 0x5157u);
-                if (n >= density) continue;
-                const uint8_t e = n < density * 0.6f ? wt : cr;
+                const float rr = plCapU(k, x, y);
+                if (age > 0 && rr > 0.92f) continue;   // the margin's warts wash off first
+                uint32_t cell = 0;
+                const float d = plWorley(float(x) + 0.5f, float(y) + 0.5f, float(z) + 0.5f, wg, tex ^ 0xBA75u, &cell);
+                const float pick = float(cell >> 8) * (1.0f / 16777216.0f);
+                const float p = age == 2 ? wp * std::clamp(1.3f - rr, 0.0f, 1.0f) : wp;
+                if (pick >= p) continue;
+                if (d >= wr * (1.0f - 0.3f * rr)) continue;
+                const uint8_t e = float(cell & 255u) / 255.0f < wCream ? cr : wt;
                 c.set(x, y, z, e);
-                if (n < density * 0.25f) {
-                    const int q = int(plHash(x, y, z, tex) & 3u);
-                    const int ax = x + kCard[q][0], ay = y + kCard[q][1];
-                    if (c.get(ax, ay, z) && plInCap(k, ax, ay, z)) c.set(ax, ay, z, e);
-                }
+                // THE PYRAMID: the voxel nearest the point stands up one
+                if (top && d < 0.62f && z + 1 < SZ && pick < p * wTall) proud.push_back({x, y, z + 1, e});
             }
+    for (const Raise &w : proud) c.set(w.x, w.y, w.z, w.e);
     return c.mo;
 }
 
@@ -964,6 +1047,9 @@ inline VoxModel plLilyPad(PlRng &r, bool full, int SX, int SY, int SZ, bool pink
 
 // =============================================================================
 // THE NEW MUSHROOMS -- three shapes that are not a dome on a stalk.
+//
+// NO LONGER GROWN (user 2026-09-27, later: "remake the mushroom again. make
+// them red") -- plMushroomRaw grows the fly agaric above. Kept, unreferenced.
 //
 // (user 2026-09-27: "I want completely new shapes. your still currently just
 //  using the round mushroom and modifying it.")
@@ -1204,13 +1290,86 @@ inline VoxModel plMorels(PlRng &r, bool full) {
     return c.mo;
 }
 
+// =============================================================================
+// THE SWAMP'S BROWN MUSHROOM -- A BOLETE, AT THREE AGES (2026-09-28).
+//
+// (user: "double the rate of the mushrooms in the swamp. also generate a brown
+//  mushroom in the swamp.")
+//
+// The bottomland's common brown mushroom is a BOLETE: oaks line the ridges of
+// the Atchafalaya and the boletes are mycorrhizal with them. What reads at
+// this scale: a chestnut-brown cap, paler toward the rim; no gills but a
+// cream-to-olive PORE face under it; a fat pale STEM, swollen at the foot,
+// with a darker net (the reticulation) on its upper part.
+//
+//   0  BUTTON  8x8x7     a near-round cap on a club of a stem
+//   1  MATURE  12x12x11  a convex cap, the pore face flat under it
+//   2  OLD     23x24x21  broad and flattening, the rim cracked and paler
+//
+// The fly agaric's three boxes exactly, so the scatter's size draw, sink and
+// spacing hold for it unchanged. Cap = BLOOM band (brown is chromatic), pores
+// and stem = PALE.
+// =============================================================================
+inline VoxModel plBolete(PlRng &r, bool full, int age) {
+    const int SX = age == 0 ? 8 : age == 1 ? 12 : 23;
+    const int SY = age == 0 ? 8 : age == 1 ? 12 : 24;
+    const int SZ = age == 0 ? 7 : age == 1 ? 11 : 21;
+    PlCanvas c(SX, SY, SZ);
+    const uint8_t cap[3] = {c.add(PlRole::Bloom, {112, 70, 40}, &r, 8), c.add(PlRole::Bloom, {132, 84, 50}, &r, 8),
+                            c.add(PlRole::Bloom, {96, 60, 34}, &r, 6)};
+    const uint8_t rim = c.add(PlRole::Bloom, {160, 114, 72}, &r, 6);
+    const uint8_t pore = c.add(PlRole::Pale, {222, 210, 170}, &r, 4);
+    const uint8_t stem = c.add(PlRole::Pale, {214, 198, 164}, &r, 4);
+    const uint8_t net = c.add(PlRole::Pale, {184, 168, 134}, &r, 4);
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+    // THE STEM: swollen at the foot, a club on the button
+    const int capBase = age == 0 ? 2 : age == 1 ? 5 : 10;
+    const float stemR = age == 0 ? 1.6f : age == 1 ? 1.8f : 3.2f;
+    const float bulbR = stemR * (age == 0 ? 1.35f : 1.5f);
+    for (int z = 0; z <= capBase; ++z) {
+        const float t = float(z) / float(std::max(1, capBase));
+        const float R = bulbR + (stemR - bulbR) * t;
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const float dx = float(x) + 0.5f - cx, dy = float(y) + 0.5f - cy;
+                if (dx * dx + dy * dy > R * R) continue;
+                const bool reticle = t > 0.4f && ((x + y + z) % 3 == 0) && dx * dx + dy * dy > (R - 1.0f) * (R - 1.0f);
+                c.set(x, y, z, reticle ? net : stem);
+            }
+    }
+    // THE CAP: a dome over the full box, the pore face flat underneath
+    const int capH = SZ - 1 - capBase;
+    const uint32_t tex = uint32_t(r.next());
+    for (int z = capBase; z < SZ; ++z) {
+        const float t = float(z - capBase) / float(std::max(1, capH));
+        // round on the button, flattening with age
+        const float shape = age == 0 ? 0.92f : age == 1 ? 0.88f : 0.8f;
+        const float f = std::sqrt(std::max(0.0f, 1.0f - t * t * shape));
+        const float rx = SX * 0.5f * f, ry = SY * 0.5f * f;
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const float dx = (float(x) + 0.5f - cx) / std::max(0.5f, rx), dy = (float(y) + 0.5f - cy) / std::max(0.5f, ry);
+                const float d2 = dx * dx + dy * dy;
+                if (d2 > 1.0f) continue;
+                // the old cap's rim cracks: a few voxels missing at the edge
+                if (age == 2 && !full && d2 > 0.82f && t < 0.2f && ((plMix(tex, uint32_t(x * 31 + y), 7u) & 7u) == 0u)) continue;
+                uint8_t v;
+                if (z == capBase && d2 < 0.9f) v = pore;             // the pore face
+                else if (d2 > 0.7f && t < 0.35f) v = rim;            // the paler rim
+                else v = cap[int(plMix(tex, uint32_t(x + y * 64 + z * 4096), 3u) % 3u)];
+                c.set(x, y, z, v);
+            }
+    }
+    return c.mo;
+}
+
 inline const char *plFlowerName(int i) {
     static const char *k[6] = {"shooting star", "pussypaws", "penstemon",
                                "lupine", "mule's ears", "paintbrush"};
     return (i >= 0 && i < 6) ? k[i] : "?";
 }
 inline const char *plMushroomName(int i) {
-    static const char *k[3] = {"chanterelles", "coral fungus", "morels"};
+    static const char *k[3] = {"fly agaric button", "fly agaric", "old fly agaric"};
     return (i >= 0 && i < 3) ? k[i] : "?";
 }
 inline const char *plLilyName(int i) {
@@ -1233,11 +1392,12 @@ inline VoxModel plFlowerRaw(int slot, PlRng &r, bool full) {
 }
 inline VoxModel plMushroomRaw(int slot, PlRng &r, bool full) {
     switch (slot) {
-    // NEW SHAPES (user 2026-09-27) -- see "THE NEW MUSHROOMS". The dome caps
-    // (plMushroomCluster, plBolete, plAmanita) are kept but no longer grown.
-    case 0: return plChanterelles(r, full);
-    case 1: return plCoral(r, full);
-    default: return plMorels(r, full);
+    // RED (user 2026-09-27: "remake the mushroom again. make them red") --
+    // the fly agaric at three ages, see "THE FLY AGARIC". The chanterelles,
+    // coral and morels below are kept but no longer grown.
+    case 0: return plFlyAgaric(r, full, 0);
+    case 1: return plFlyAgaric(r, full, 1);
+    default: return plFlyAgaric(r, full, 2);
     }
 }
 inline VoxModel plLilyRaw(int slot, PlRng &r, bool full) {
@@ -1271,6 +1431,16 @@ inline std::vector<VoxModel> generateMushrooms(uint32_t seed) {
     for (int i = 0; i < 3; ++i)
         out.push_back(plantgen::plBuildChecked(seed, 0x3A5u + uint32_t(i), [i](plantgen::PlRng &r, bool full) {
             return plantgen::plMushroomRaw(i, r, full);
+        }));
+    return out;
+}
+
+// Exactly 3, the fly agaric's boxes -- the swamp's brown bolete, see plBolete.
+inline std::vector<VoxModel> generateBrownMushrooms(uint32_t seed) {
+    std::vector<VoxModel> out;
+    for (int i = 0; i < 3; ++i)
+        out.push_back(plantgen::plBuildChecked(seed, 0xB01Eu + uint32_t(i), [i](plantgen::PlRng &r, bool full) {
+            return plantgen::plBolete(r, full, i);
         }));
     return out;
 }

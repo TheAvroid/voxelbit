@@ -1350,6 +1350,188 @@
     }
 
     // -----------------------------------------------------------------------
+    // --glide-test -- DOES A COAST OUT OF FLIGHT KEEP MOVING, AND SMOOTHLY?
+    //
+    // (user 2026-09-27: "when flying and pushing f to glide back down to the
+    //  ground ... its currently very jittery and even stops and just falls
+    //  down.")
+    //
+    // Climbs out of the spawn, sprint-flies forward, presses F and holds W
+    // until the feet land -- all through the real Player::update with a fresh
+    // walkWorld() per tick, as the frame does. A STALL is a tick that covered
+    // under half the ground its own velocity promised. TRUNK COLUMN counts the
+    // airborne ticks spent over a trunk's ground-anchored column: every one of
+    // them was a tick the old rule walled. Run it over a wood (--tahoe).
+    // -----------------------------------------------------------------------
+    void runGlideTest() {
+        std::printf("\n=== GLIDE TEST -- climb, fly, F, coast to the ground ===\n\n");
+        const float dt = 1.0f / 60.0f;
+        Vec3 flat(0.0f, 0.0f, -1.0f);
+        const Vec3 still(0.0f, 0.0f, 0.0f);
+        int bad = 0;
+        auto chk = [&](const char *what, bool ok) {
+            if (!ok) ++bad;
+            std::printf("  %-44s %s\n", what, ok ? "ok" : "<== WRONG");
+        };
+
+        struct Seg {
+            int ticks = 0, stalls = 0, trunk = 0, solids = 0, groundWalls = 0;
+            float dist = 0.0f, maxDv = 0.0f, maxDvy = 0.0f;
+        };
+        float lastVy = 0.0f;
+        auto run = [&](Seg &s, bool sprint, int maxTicks, bool toGround) {
+            for (int i = 0; i < maxTicks; ++i) {
+                const WalkWorld ww = walkWorld();
+                const Vec3 p0 = player_.pos;
+                const float v0 = player_.speed();
+                if (!player_.onGround && player_.blockedAt(ww, p0.x, p0.z, false)) ++s.trunk;
+                player_.update(ww, flat, sprint, false, false, false, dt);
+                const float dx = player_.pos.x - p0.x, dz = player_.pos.z - p0.z;
+                const float moved = sqrtf(dx * dx + dz * dz);
+                const float promised = minf(v0, player_.speed()) * dt;
+                if (promised > 0.02f && moved < 0.5f * promised) {
+                    ++s.stalls;
+                    // THE HILL CASE: the terrain (or a rock) ahead refusing the
+                    // move, as against a trunk -- flown into, a trunk SHOULD stop you.
+                    const float gx = player_.pos.x + flat.x * promised * 2.0f;
+                    const float gz = player_.pos.z + flat.z * promised * 2.0f;
+                    if (player_.groundHeight(ww, gx, gz, player_.pos.y + player_.upMax()) >
+                        player_.pos.y + player_.upMax())
+                        ++s.groundWalls;
+                }
+                const float vyNow = (player_.pos.y - p0.y) / dt;
+                if (!player_.onGround)   // a landing is meant to stop the fall
+                    s.maxDvy = maxf(s.maxDvy, fabsf(vyNow - lastVy));   // lastVy spans the F press
+                lastVy = vyNow;
+                s.maxDv = maxf(s.maxDv, fabsf(player_.speed() - v0));
+                s.dist += moved;
+                s.solids = s.solids > ww.solidCount ? s.solids : ww.solidCount;
+                ++s.ticks;
+                // WHAT STOPPED IT, on a segment's first stall: every collider
+                // that alone would refuse the step, and whether it carries
+                // voxels -- one without falls back to touches(), an ellipse
+                // with no height at all.
+                if (promised > 0.02f && moved < 0.5f * promised && s.stalls == 1) {
+                    const float nx = player_.pos.x + flat.x * promised * 2.0f;
+                    const float nz = player_.pos.z + flat.z * promised * 2.0f;
+                    // PER AXIS, the way moveAxis asks it.
+                    const float ceil = player_.pos.y + player_.upMax();
+                    for (int ax = 0; ax < 2; ++ax) {
+                        const float qx = ax == 0 ? nx : player_.pos.x, qz = ax == 0 ? player_.pos.z : nz;
+                        std::printf("    AXIS %c  stuck %d  blocked %d  ground %.2f vs reach %.2f  (feet %.2f, onGround %d)\n",
+                                    ax == 0 ? 'x' : 'z',
+                                    int(player_.blockedAt(ww, player_.pos.x, player_.pos.z, true)),
+                                    int(player_.blockedAt(ww, qx, qz, true)),
+                                    double(player_.groundHeight(ww, qx, qz, ceil)), double(ceil),
+                                    double(player_.pos.y), int(player_.onGround));
+                    }
+                    for (int k = 0; k < ww.solidCount; ++k) {
+                        WalkWorld one = ww;
+                        one.solids = ww.solids + k;
+                        one.solidCount = 1;
+                        const Solid &q = ww.solids[k];
+                        if (!player_.blockedAt(one, nx, nz, true)) continue;
+                        std::printf("    BLOCKER kind %d model %d  %s%s%s  top %.1f (feet %.1f)  "
+                                    "half %.2f x %.2f  %.1f m off\n",
+                                    int(q.modelKind), int(q.modelIndex),
+                                    q.vol ? "voxels" : "NO VOXELS (ellipse)",
+                                    q.standable ? " standable" : "", q.interior ? " interior" : "",
+                                    double(q.top), double(player_.pos.y), double(q.hx), double(q.hz),
+                                    double(sqrtf((q.cx - player_.pos.x) * (q.cx - player_.pos.x) +
+                                                 (q.cz - player_.pos.z) * (q.cz - player_.pos.z))));
+                        // ...and the ids in the way, with what the palette
+                        // calls them: a wall of leaves reads leaf=1.
+                        if (q.vol && !q.standable && !q.interior) {
+                            int tally[256] = {0};
+                            float px = 0.0f, pz = 0.0f;
+                            solidModelSpace(q, nx, nz, &px, &pz);
+                            const float hw = player_.halfWidth + VOXEL_M;
+                            const int y0 = maxi(0, int((player_.pos.y - q.baseY) / VOXEL_M));
+                            const int y1 = mini(int(q.vsy) - 1, int((player_.pos.y + kBodyHeightM - q.baseY) / VOXEL_M));
+                            for (int my = y0; my <= y1; ++my)
+                                for (int mz = maxi(0, int((pz - hw) / VOXEL_M)); mz <= mini(int(q.msz) - 1, int((pz + hw) / VOXEL_M)); ++mz)
+                                    for (int mx = maxi(0, int((px - hw) / VOXEL_M)); mx <= mini(int(q.msx) - 1, int((px + hw) / VOXEL_M)); ++mx)
+                                        ++tally[q.vol[size_t(mx) + size_t(mz) * size_t(q.msx) + size_t(my) * size_t(q.msx) * size_t(q.msz)]];
+                            for (int id = 1; id < 256; ++id)
+                                if (tally[id]) {
+                                    const Vec3 c = world_.palette[uint8_t(id)].albedo;
+                                    std::printf("      id %3d x%-4d leaf=%d  albedo %.2f %.2f %.2f\n", id,
+                                                tally[id], int(world_.palette.isFoliage(uint8_t(id))),
+                                                double(c.x), double(c.y), double(c.z));
+                                }
+                        }
+                    }
+                }
+                if (promised > 0.02f && moved < 0.5f * promised && s.stalls <= 3)
+                    std::printf("    %s t=%.2f  %5.1f m up  vy %6.1f  %5.1f m/s  moved %.2f of %.2f%s\n",
+                                toGround ? "coast" : "fly  ", double(s.ticks) * double(dt),
+                                double(player_.pos.y - player_.surfaceAt(ww, player_.pos.x, player_.pos.z)),
+                                double(vyNow), double(player_.speed()), double(moved), double(promised),
+                                moved < 0.5f * promised ? "  STALL" : "");
+                if (toGround && player_.onGround) break;
+            }
+        };
+        auto print = [](const char *name, const Seg &s) {
+            std::printf("  %-6s %4d ticks  %7.1f m  %3d stalls  %4d over a trunk column  "
+                        "max |dv| %.2f m/s/tick  max |dvy| %.2f  up to %d solids near  %d ground walls\n",
+                        name, s.ticks, double(s.dist), s.stalls, s.trunk, double(s.maxDv),
+                        double(s.maxDvy), s.solids, s.groundWalls);
+        };
+
+        // EIGHT HEADINGS FROM THE SPAWN, so the paths cross open slope and
+        // standing wood alike. Each one: a LOW flight that starts on the ground
+        // (the hill case -- rising terrain at flying speed), then back to the
+        // spawn, a climb, a sprint and F, coasting with W held to the ground.
+        const float x0 = player_.pos.x, z0 = player_.pos.z;
+        Seg low, fly, coast;
+        int landed = 0;
+        for (int h = 0; h < 8; ++h) {
+            const float a = float(h) * (TWO_PI / 8.0f);
+            flat = Vec3(sinf(a), 0.0f, -cosf(a));
+            Seg l1, f1, c1;
+            player_.placeOnGround(walkWorld(), x0, z0);
+            player_.enterFlight();
+            run(l1, true, 120, false);
+            player_.leaveFlight();
+            player_.placeOnGround(walkWorld(), x0, z0);
+            player_.enterFlight();
+            for (int i = 0; i < 90; ++i) player_.update(walkWorld(), still, false, true, false, false, dt);
+            for (int i = 0; i < 20; ++i) player_.update(walkWorld(), still, false, false, false, false, dt);
+            const float up = player_.pos.y - player_.surfaceAt(walkWorld(), player_.pos.x, player_.pos.z);
+            run(f1, true, 45, false);
+            const float vFly = player_.speed();
+            player_.leaveFlight();
+            run(c1, false, 900, true);
+            if (player_.onGround) ++landed;
+            std::printf("  heading %3.0f: low flight %5.1f m, %d stalls | from %4.1f m up at %4.1f m/s the coast "
+                        "went %5.1f m in %.2f s, %d stalls, %d ticks over a trunk column, max |dv| %.2f\n",
+                        double(a * 180.0f / PI), double(l1.dist), l1.stalls, double(up), double(vFly),
+                        double(c1.dist), double(c1.ticks) * double(dt), c1.stalls, c1.trunk,
+                        double(c1.maxDv));
+            for (Seg *d : {&low, &fly, &coast}) {
+                const Seg &src = d == &low ? l1 : (d == &fly ? f1 : c1);
+                d->ticks += src.ticks, d->stalls += src.stalls, d->trunk += src.trunk;
+                d->groundWalls += src.groundWalls;
+                d->dist += src.dist, d->maxDv = maxf(d->maxDv, src.maxDv);
+                d->maxDvy = maxf(d->maxDvy, src.maxDvy);
+                d->solids = d->solids > src.solids ? d->solids : src.solids;
+            }
+        }
+        std::printf("\n");
+        print("low", low);
+        print("fly", fly);
+        print("coast", coast);
+        std::printf("\n");
+        chk("every coast reached the ground", landed == 8);
+        chk("no coast speed step over 3 m/s in a tick", coast.maxDv < 3.0f);
+        chk("coast stalled ticks under 2%", coast.stalls * 50 <= coast.ticks);
+        chk("high-flight stalled ticks under 2%", fly.stalls * 50 <= fly.ticks);
+        chk("no low flight walled by the ground", low.groundWalls == 0);
+        std::printf("\n%d wrong\n", bad);
+        std::fflush(stdout);
+    }
+
+    // -----------------------------------------------------------------------
     // --chip-hold-test -- DO THE CHIPS ON THE FLOOR STAY PUT WHEN YOU FIRE?
     //
     // (user 2026-09-24: "in the arcade mode, when shooting, the chunks that are
@@ -2642,7 +2824,7 @@
 
         std::printf("  %-11s %7s %7s  %-18s %s\n", "species", "dist", "3d", "half box (m)",
                     "aim");
-        int tried = 0, missed = 0;
+        int tried = 0, missed = 0, nearTried = 0, nearOk = 0, farHit = 0;
         for (int slot = 0; slot < kFlyerInstances; ++slot) {
             const LifeKind k = lifeKindAt(slot);
             if (!k.alive()) continue;
@@ -2678,10 +2860,28 @@
                                                                        : "MISS -- box not found")
                                                : "hit ANOTHER slot";
             if (got != slot) ++missed;
+            // -- ...AND JUST PAST ITS SIDE, AND WELL PAST IT (2026-09-28) ------
+            // A swing a hand's width off the animal should land now (the near
+            // miss, see kNearMissM); one most of a metre off should not.
+            {
+                const float sl = std::sqrt(dir.x * dir.x + dir.z * dir.z);
+                const Vec3 side = sl > 1e-4f ? Vec3(dir.z / sl, 0.0f, -dir.x / sl) : Vec3(1.0f, 0.0f, 0.0f);
+                const float ext = fabsf(side.x) * half.x + fabsf(side.z) * half.z;
+                for (int w = 0; w < 2; ++w) {
+                    const Vec3 tgt = mid + side * (ext + (w == 0 ? 0.2f : 0.7f));
+                    const Vec3 dv = tgt - pos_;
+                    const Vec3 dn = dv * (1.0f / maxf(1e-4f, length(dv)));
+                    const int g = lifeHits_.aim(world_, pos_, dn);
+                    if (w == 0) ++nearTried, nearOk += g == slot ? 1 : 0;
+                    else farHit += g == slot ? 1 : 0;
+                }
+            }
             std::printf("  %-11s %6.2fm %6.2fm  %5.2f %5.2f %5.2f   %s\n", k.name, double(dh),
                         double(d3), double(half.x), double(half.y), double(half.z), verdict);
         }
         std::printf("\n  %d animals, %d missed with the crosshair dead centre\n", tried, missed);
+        std::printf("  0.2 m past the side: %d of %d landed (the near miss)\n", nearOk, nearTried);
+        std::printf("  0.7 m past the side: %d of %d landed (should be few -- empty air)\n", farHit, nearTried);
         std::printf("  reach %.1f m flat / %.1f m 3d, forgiveness %.2f m\n", double(kLifeReachM),
                     double(kLifeReach3dM), double(kAimForgiveM));
         std::printf("  %s\n", missed == 0 ? "PASS -- every animal in range answers the crosshair."
@@ -4622,11 +4822,16 @@
             const char *e = std::getenv("V2_FELL_MODEL");
             return e ? std::atoi(e) : -1;
         }();
+        // V2_FELL_BIGGEST: the BIGGEST such placement in reach, not the nearest
+        // -- the per-blow cost is per volume (user 2026-09-27: "the hitching
+        // seems to happen when hitting the big trees with the axe").
+        static const bool fellBiggest = std::getenv("V2_FELL_BIGGEST") != nullptr;
         for (const Solid &s : around) {
             if (s.modelKind != fellKind || !s.vol || s.hx <= 0.0f) continue;
             if (fellModel >= 0 && int(s.modelIndex) != fellModel) continue;
             const float dx = s.cx - player_.pos.x, dz = s.cz - player_.pos.z;
-            if (dx * dx + dz * dz < best) { best = dx * dx + dz * dz; tree = &s; }
+            const float key = fellBiggest ? -float(s.msx) * float(s.msz) * (s.top - s.baseY) : dx * dx + dz * dz;
+            if (key < best) { best = key; tree = &s; }
         }
         if (!tree) {
             std::printf("  no kind-%d placement within 80 m of the spawn -- try another --spawn\n",
@@ -4673,7 +4878,14 @@
         // ...AND LOW ENOUGH TO REACH A SHORT ONE. 1.2 m is chest height on a
         // trunk and over the top of a desert shrub, so the cut is taken a third
         // of the way up anything shorter than that would allow.
-        const float cutY = so.baseY + minf(1.2f, 0.35f * (so.top - so.baseY));
+        // V2_FELL_CUT_FRAC moves the cut up the model: 0.8 on a mushroom is the
+        // stem just under the cap, which is where the user cut it (2026-09-27).
+        static const float cutFrac = [] {
+            const char *e = std::getenv("V2_FELL_CUT_FRAC");
+            const float v = e ? float(std::atof(e)) : 0.0f;
+            return v > 0.0f ? v : 0.35f;
+        }();
+        const float cutY = so.baseY + minf(1.2f, cutFrac * (so.top - so.baseY));
         // -- ANYTHING BUT A TREE IS CUT THE WAY THE SWING CUTS IT -----------
         //
         // (user 2026-09-23: "when cutting a mushroom down from its stem, it
@@ -4693,6 +4905,10 @@
         const bool asSwing = so.modelKind != 0;
         const bool soft = so.bouncy || so.modelKind == 7 || so.modelKind == 8;
         if (asSwing) player_.placeOnGround(walkWorld(), wx + 2.5f, wz);
+        // THE WIND-UP, as the swing has it: the first blow's homework is done
+        // before it lands -- see World::prepareCarve.
+        world_.prepareCarve(so);
+        world_.joinPrep();
         int blows = 0;
         bool down = false;
         for (; blows < 60 && !down; ++blows) {
@@ -4727,9 +4943,15 @@
                 const int hs = world_.spawnHangerBody(physics_, *hv, hn, hat, hyaw, takes, soft,
                                                       simMs_);
                 if (hs >= 0) {
-                    std::printf("  blow %d cut it free as a hanger body, slot %d\n", blows + 1, hs);
+                    // A CRUMB IS NOT THE MODEL COMING DOWN: a one-voxel hanger
+                    // used to end the chop, so the test called a mushroom felled
+                    // while its cap still stood on nothing (user 2026-09-27).
+                    long got = 0;
+                    for (uint8_t v : *hv) got += v != mat::AIR;
+                    std::printf("  blow %d cut it free as a hanger body of %ld voxels, slot %d\n", blows + 1,
+                                got, hs);
                     if (bodySlot) *bodySlot = hs;
-                    down = true;
+                    if (got >= 20) down = true;
                 }
             }
         }

@@ -48,6 +48,7 @@
 #include <mutex>
 #include <atomic>
 #include <climits>
+#include <filesystem>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -58,6 +59,7 @@
 #include "world/cover.h"
 #include "world/dem.h"
 #include "world/inset.h"
+#include "world/vegmap.h"
 #include "voxel/vox.h"
 
 namespace v2 {
@@ -2586,18 +2588,35 @@ inline void growMoss(VoxAsset *a, std::vector<uint8_t> *idOfEntry, uint32_t seed
 // Zero means the column is empty, which is why the value stored is the top
 // index PLUS ONE: a single voxel sitting on the base is 1, and its top surface
 // is one voxel above the model's base.
+// PLANE BY PLANE, TOP DOWN, rather than a column at a time: y is the slowest
+// axis of the grid, so walking one column strode a whole x-z plane per step --
+// on the 560 x 293 x 2877 level that was 1.2 s of cache misses at every boot.
+// A column's top is the first plane from above that holds it, which is the
+// same answer. Bands of z rows go to separate threads once the grid is big.
 inline std::vector<int16_t> columnTops(const VoxAsset &a,
                                        const std::vector<uint8_t> &idOfEntry) {
-    std::vector<int16_t> t(size_t(a.sx) * size_t(a.sz), 0);
-    for (int z = 0; z < a.sz; ++z)
-        for (int x = 0; x < a.sx; ++x)
-            for (int y = a.sy - 1; y >= 0; --y) {
-                const uint8_t v = a.at(x, y, z);
-                if (v != 0 && idOfEntry[v] != mat::AIR) {
-                    t[size_t(x) + size_t(z) * size_t(a.sx)] = int16_t(y + 1);
-                    break;
+    const size_t plane = size_t(a.sx) * size_t(a.sz);
+    std::vector<int16_t> t(plane, 0);
+    auto band = [&](int z0, int z1) {
+        const size_t k0 = size_t(z0) * size_t(a.sx), k1 = size_t(z1) * size_t(a.sx);
+        size_t left = k1 - k0;
+        for (int y = a.sy - 1; y >= 0 && left; --y) {
+            const uint8_t *row = a.a.data() + size_t(y) * plane;
+            for (size_t k = k0; k < k1; ++k) {
+                const uint8_t v = row[k];
+                if (v != 0 && t[k] == 0 && idOfEntry[v] != mat::AIR) {
+                    t[k] = int16_t(y + 1);
+                    --left;
                 }
             }
+        }
+    };
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int nt = (plane * size_t(a.sy) < (size_t(1) << 24)) ? 1 : std::max(1, std::min(a.sz, int(hw ? hw : 4u)));
+    std::vector<std::thread> pool;
+    for (int i = 1; i < nt; ++i) pool.emplace_back(band, int(int64_t(a.sz) * i / nt), int(int64_t(a.sz) * (i + 1) / nt));
+    band(0, int(int64_t(a.sz) / nt));
+    for (std::thread &th : pool) th.join();
     return t;
 }
 
@@ -2883,8 +2902,14 @@ inline void blockSummary(const std::vector<uint8_t> &vol, int sx, int sy, int sz
 // rule this whole engine runs on: emit a face where solid meets air, and keep
 // everything else.
 // ---------------------------------------------------------------------------
+// `solidIx`: WALK ONLY THESE VOXELS -- every index that can be solid, a
+// superset of what is (see ModelTemplate::solidIx). A 72 m tree is a 33 M-voxel
+// box around ~200 k of wood, and walking the box was the frame it fell on.
+// Ascending indices give exactly the dense walk's mesh; any order gives the
+// same surface.
 inline VoxMesh meshVolume(const std::vector<uint8_t> &vol, int sx, int sy, int sz, float scale,
-                          bool resolveShades = false, const std::vector<uint8_t> *blocks = nullptr) {
+                          bool resolveShades = false, const std::vector<uint8_t> *blocks = nullptr,
+                          const std::vector<uint32_t> *solidIx = nullptr) {
     VoxMesh m;
     const float s = scale;
     // THE SHADE IS DECIDED HERE, NOT ON THE DEVICE.
@@ -2957,6 +2982,66 @@ inline VoxMesh meshVolume(const std::vector<uint8_t> &vol, int sx, int sy, int s
                blockAt(i, j, k - 1) == BLOCK_FULL && blockAt(i, j, k + 1) == BLOCK_FULL;
     };
 
+    auto emit = [&](VoxMesh &mm, int x, int y, int z) {
+                const uint8_t id = resolved(at(x, y, z), x, y, z);
+                if (id == mat::AIR) return;
+                const float x0 = float(x) * s, x1 = x0 + s;
+                const float y0 = float(y) * s, y1 = y0 + s;
+                const float z0 = float(z) * s, z1 = z0 + s;
+                if (at(x, y + 1, z) == mat::AIR)
+                    mm.addQuad({x0,y1,z0},{x0,y1,z1},{x1,y1,z1},{x1,y1,z0}, id, face::POS_Y);
+                if (at(x, y - 1, z) == mat::AIR)
+                    mm.addQuad({x0,y0,z0},{x1,y0,z0},{x1,y0,z1},{x0,y0,z1}, id, face::NEG_Y);
+                if (at(x + 1, y, z) == mat::AIR)
+                    mm.addQuad({x1,y0,z0},{x1,y1,z0},{x1,y1,z1},{x1,y0,z1}, id, face::POS_X);
+                if (at(x - 1, y, z) == mat::AIR)
+                    mm.addQuad({x0,y0,z0},{x0,y0,z1},{x0,y1,z1},{x0,y1,z0}, id, face::NEG_X);
+                if (at(x, y, z + 1) == mat::AIR)
+                    mm.addQuad({x0,y0,z1},{x1,y0,z1},{x1,y1,z1},{x0,y1,z1}, id, face::POS_Z);
+                if (at(x, y, z - 1) == mat::AIR)
+                    mm.addQuad({x0,y0,z0},{x0,y1,z0},{x1,y1,z0},{x1,y0,z0}, id, face::NEG_Z);
+    };
+    if (solidIx) {
+        const size_t plane = size_t(sx) * size_t(sz);
+        auto walk = [&](VoxMesh &mm, size_t k0, size_t k1) {
+            for (size_t k = k0; k < k1; ++k) {
+                const uint32_t i = (*solidIx)[k];
+                const int y = int(i / plane);
+                const int r = int(i - size_t(y) * plane);
+                const int z = r / sx;
+                emit(mm, r - z * sx, y, z);
+            }
+        };
+        // IN SLICES, SIDE BY SIDE, THEN JOINED IN ORDER -- so the mesh is the
+        // one a single walk makes. A 72 m tree is 650 k triangles, and that was
+        // 46 ms of the frame it fell on (user 2026-09-28: "theres hitching
+        // right after a tree gets seperated and starts falling").
+        const size_t n = solidIx->size();
+        const unsigned hw = std::thread::hardware_concurrency();
+        const size_t nt = n < 40000 ? 1 : std::min<size_t>(8, hw ? hw : 4);
+        if (nt == 1) {
+            walk(m, 0, n);
+            return m;
+        }
+        std::vector<VoxMesh> part(nt);
+        std::vector<std::thread> pool;
+        for (size_t t = 1; t < nt; ++t)
+            pool.emplace_back(walk, std::ref(part[t]), n * t / nt, n * (t + 1) / nt);
+        walk(part[0], 0, n / nt);
+        for (std::thread &th : pool) th.join();
+        size_t np = 0, ni = 0, nq = 0;
+        for (const VoxMesh &pm : part) { np += pm.position.size(); ni += pm.index.size(); nq += pm.tri.size(); }
+        m.position.reserve(np);
+        m.index.reserve(ni);
+        m.tri.reserve(nq);
+        for (const VoxMesh &pm : part) {
+            const uint32_t base = uint32_t(m.position.size());
+            m.position.insert(m.position.end(), pm.position.begin(), pm.position.end());
+            for (const uint32_t ix : pm.index) m.index.push_back(ix + base);
+            m.tri.insert(m.tri.end(), pm.tri.begin(), pm.tri.end());
+        }
+        return m;
+    }
     for (int y = 0; y < sy; ++y)
         for (int z = 0; z < sz; ++z) {
             const int bj = y / kBlockVox, bk = z / kBlockVox;
@@ -2966,23 +3051,7 @@ inline VoxMesh meshVolume(const std::vector<uint8_t> &vol, int sx, int sy, int s
                     x = (x / kBlockVox + 1) * kBlockVox - 1;
                     continue;
                 }
-                const uint8_t id = resolved(at(x, y, z), x, y, z);
-                if (id == mat::AIR) continue;
-                const float x0 = float(x) * s, x1 = x0 + s;
-                const float y0 = float(y) * s, y1 = y0 + s;
-                const float z0 = float(z) * s, z1 = z0 + s;
-                if (at(x, y + 1, z) == mat::AIR)
-                    m.addQuad({x0,y1,z0},{x0,y1,z1},{x1,y1,z1},{x1,y1,z0}, id, face::POS_Y);
-                if (at(x, y - 1, z) == mat::AIR)
-                    m.addQuad({x0,y0,z0},{x1,y0,z0},{x1,y0,z1},{x0,y0,z1}, id, face::NEG_Y);
-                if (at(x + 1, y, z) == mat::AIR)
-                    m.addQuad({x1,y0,z0},{x1,y1,z0},{x1,y1,z1},{x1,y0,z1}, id, face::POS_X);
-                if (at(x - 1, y, z) == mat::AIR)
-                    m.addQuad({x0,y0,z0},{x0,y0,z1},{x0,y1,z1},{x0,y1,z0}, id, face::NEG_X);
-                if (at(x, y, z + 1) == mat::AIR)
-                    m.addQuad({x0,y0,z1},{x1,y0,z1},{x1,y1,z1},{x0,y1,z1}, id, face::POS_Z);
-                if (at(x, y, z - 1) == mat::AIR)
-                    m.addQuad({x0,y0,z0},{x0,y1,z0},{x1,y1,z0},{x1,y0,z0}, id, face::NEG_Z);
+                emit(m, x, y, z);
             }
         }
     return m;
@@ -3231,9 +3300,13 @@ inline constexpr uint8_t kWoodDesert = 16u;
 // not here" the default rather than a list of exceptions. Its one animal, the
 // penguin, names this bit and nothing else does.
 inline constexpr uint8_t kWoodArctic = 32u;
-inline constexpr uint8_t kWoodBroad = kWoodBirch | kWoodOak | kWoodCherry;
+// ...AND THE CYPRESS SWAMP (Lake Fausse Pointe, 2026-09-28): a WOOD, and a
+// broadleaf one -- the frog, the snake, the armadillo and the mouse live in
+// the Atchafalaya -- so it joins the forest masks below.
+inline constexpr uint8_t kWoodSwamp = 64u;
+inline constexpr uint8_t kWoodBroad = kWoodBirch | kWoodOak | kWoodCherry | kWoodSwamp;
 inline constexpr uint8_t kWoodAll =
-    kWoodPine | kWoodBirch | kWoodOak | kWoodCherry | kWoodDesert | kWoodArctic;
+    kWoodPine | kWoodBirch | kWoodOak | kWoodCherry | kWoodDesert | kWoodArctic | kWoodSwamp;
 // -- ...AND "EVERY WOOD", WHICH IS NO LONGER THE SAME SET -------------------
 //
 // kWoodAll does double duty: it is the full mask AND the sentinel every life
@@ -3252,7 +3325,7 @@ inline constexpr uint8_t kWoodAll =
 // v1 has the same rule and states it the other way round -- every forest
 // creature takes the `dmS > BIO_FOREST` end of its spawn gate, which is
 // "refuse if there is any sand here at all".
-inline constexpr uint8_t kWoodForest = kWoodPine | kWoodBirch | kWoodOak | kWoodCherry;
+inline constexpr uint8_t kWoodForest = kWoodPine | kWoodBirch | kWoodOak | kWoodCherry | kWoodSwamp;
 // -- ...AND "EVERY WOOD THAT IS NOT IN BLOSSOM", 2026-09-19 ----------------
 //
 // (user: "remove all life that isnt pink in the cherry forest. only the worm,
@@ -3270,10 +3343,10 @@ inline constexpr uint8_t kWoodForest = kWoodPine | kWoodBirch | kWoodOak | kWood
 // v1 reaches the same place from its own side -- its cherry band is a
 // sub-region of the oak and every ground creature's spawn gate carries
 // `cherryM(sx, sz) < BIO_DESERT` to stay out of it.
-inline constexpr uint8_t kWoodGreen = kWoodPine | kWoodBirch | kWoodOak;
+inline constexpr uint8_t kWoodGreen = kWoodPine | kWoodBirch | kWoodOak | kWoodSwamp;
 // The two broadleaf woods WITHOUT the blossom -- the frog, the grass snake and
 // the mouse, which were kWoodBroad and so were in the cherry by inclusion.
-inline constexpr uint8_t kWoodBroadGreen = kWoodBirch | kWoodOak;
+inline constexpr uint8_t kWoodBroadGreen = kWoodBirch | kWoodOak | kWoodSwamp;
 
 enum class Biome : uint8_t {
     Pine,   // the original: high relief, ridges, basins, a needle floor
@@ -4524,11 +4597,44 @@ class VoxelTerrain {
     // Optional, and loaded AFTER the DEM because it has to be handed the same
     // shrink -- one scale in the world, and it belongs to the terrain.
     bool loadCover(const std::string &path) {
+        // THE PROCESSED COVER IS CACHED (user 2026-09-27: "speed up the initial
+        // loading screen"): load + fillFlatHoles are a pure function of the
+        // cover file, the DEM and this build -- 9.6 s of every --tahoe launch.
+        // The key is the cover file's size and time, the DEM's size, span and
+        // relief, the shrink and the build's own compile stamp, so any change
+        // to any of them recomputes; the cache lives in the temp folder.
+        uint64_t key = 1469598103934665603ull;
+        auto mix = [&key](const void *p, size_t n) {
+            const unsigned char *b = static_cast<const unsigned char *>(p);
+            for (size_t i = 0; i < n; ++i) key = (key ^ b[i]) * 1099511628211ull;
+        };
+        std::error_code ec;
+        const auto fsz = std::filesystem::file_size(path, ec);
+        const auto ftm = std::filesystem::last_write_time(path, ec).time_since_epoch().count();
+        mix(&fsz, sizeof fsz);
+        mix(&ftm, sizeof ftm);
+        if (dem_.ok()) {
+            const float d[5] = {float(dem_.w()), float(dem_.h()), dem_.spanX(), dem_.minM(), dem_.maxM()};
+            mix(d, sizeof d);
+        }
+        const float sh = dem_.ok() ? dem_.shrink() : 1.0f;
+        mix(&sh, sizeof sh);
+        static const char kBuilt[] = __DATE__ " " __TIME__;
+        mix(kBuilt, sizeof kBuilt);
+        const std::filesystem::path dir = std::filesystem::temp_directory_path(ec) / "voxelbit-cache";
+        const std::string cachePath =
+            (dir / (std::filesystem::path(path).filename().string() + ".processed")).string();
+        if (!ec && cover_.loadCache(cachePath, key)) {
+            std::printf("[cover] processed field from the cache (%s)\n", cachePath.c_str());
+            return true;
+        }
         cover_.deferHoleFill = dem_.ok();
-        if (!cover_.load(path, dem_.ok() ? dem_.shrink() : 1.0f)) return false;
+        if (!cover_.load(path, sh)) return false;
         cover_.deferHoleFill = false;
         // Flat enclosed holes in the water mask are water -- see fillFlatHoles.
         if (dem_.ok()) cover_.fillFlatHoles([this](float x, float z) { return dem_.heightM(x, z); });
+        std::filesystem::create_directories(dir, ec);
+        if (!ec) cover_.saveCache(cachePath, key);
         return true;
     }
     const CoverField &cover() const { return cover_; }
@@ -4652,6 +4758,33 @@ class VoxelTerrain {
         return it == lidar_->byChunk.end() ? nullptr : &it->second;
     }
     const LidarTree &lidarTree(uint32_t i) const { return lidar_->trees[i]; }
+
+    // -- WHICH TREES: LANDFIRE'S VEGETATION MAP -------------------------------
+    //
+    // (2026-09-27: species from data instead of an elevation dice roll.)
+    //
+    // forest.vbveg (tools/evt2veg.py, from LANDFIRE Existing Vegetation Type,
+    // 30 m, resampled to a 10 m world grid) beside the .vbdem: the forest
+    // group at each point -- "Sierra red fir", "Sub-boreal aspen-birch",
+    // "Sierra cliff and canyon" -- with the seven Sierra conifer weights, the
+    // aspen/birch split and flags (FOREST, BARE, WATER, ...). See vegmap.h.
+    // Optional: no file, no map, and every caller keeps its old rule.
+    // Shared, never copied, for the same reason as lidar_.
+    std::shared_ptr<const VegMap> veg_;
+    bool loadVeg(const std::string &path) {
+        veg_.reset();
+        auto fresh = std::make_shared<VegMap>();
+        if (!fresh->load(path, dem_.ok() ? dem_.shrink() : 1.0f)) return false;
+        veg_ = std::move(fresh);
+        return true;
+    }
+    bool hasVeg() const { return veg_ && veg_->ok(); }
+    // The group LANDFIRE maps at world (x, z); nullptr outside the map.
+    const VegGroup *vegAt(float x, float z) const { return veg_ ? veg_->at(x, z) : nullptr; }
+    // The nearest FOREST group within the map's nearM (300 m), never across
+    // the join's seam -- for a tree on rock, meadow, shore or road ground.
+    const VegGroup *vegForestNear(float x, float z) const { return veg_ ? veg_->forestNear(x, z) : nullptr; }
+    const VegMap *vegMap() const { return veg_.get(); }
 
     // -----------------------------------------------------------------------
     // THE PUZZLE, CUT INTO THE MEASURED GROUND AT LOAD.
@@ -6202,8 +6335,10 @@ class VoxelTerrain {
     };
     std::shared_ptr<const BirchMap> birchMap_;
     bool hasBirchMap() const { return birchMap_ != nullptr; }
-    float birchMapAt(float x, float z) const {
-        const BirchMap &B = *birchMap_;
+    float birchMapAt(float x, float z) const { return regionMapAt(*birchMap_, x, z); }
+    // Bilinear read of a region weight map (BirchMap's layout; the oak region
+    // uses it too), 0 outside it.
+    static float regionMapAt(const BirchMap &B, float x, float z) {
         const float fx = (x - B.x0) / B.cell, fz = (z - B.z0) / B.cell;
         if (fx < 0.0f || fz < 0.0f || fx > float(B.w - 1) || fz > float(B.h - 1)) return 0.0f;
         const int i = mini(B.w - 2, int(fx)), j = mini(B.h - 2, int(fz));
@@ -6366,6 +6501,8 @@ class VoxelTerrain {
     // hundred metres instead of meeting on a surveyed line.
     void buildBirchRegion(float seamX, float ecotoneM = 500.0f) {
         birchMap_.reset();
+        birchSeamX_ = seamX;
+        birchEcotoneM_ = ecotoneM;
         if (!dem_.ok()) return;
         auto B = std::make_shared<BirchMap>();
         B->cell = 4.0f;
@@ -6383,12 +6520,260 @@ class VoxelTerrain {
                 float t = 0.5f + (seamX + wander - x) / ecotoneM;
                 t = clampf(t, 0.0f, 1.0f);
                 t = t * t * (3.0f - 2.0f * t);
+                // WEST OF THE BIRCH IS THE OAK, where there is an oak region:
+                // the birch takes what the oak leaves, so birchMix is 0 inside
+                // the oak wood and the two share one ecotone (oak + birch = 1).
+                // ...AND WEST OF THE OAK THE DESERT (2026-09-28), which the oak
+                // already yields to: oak + desert <= 1, so the birch takes the rest.
+                {
+                    float taken = oakMap_ ? regionMapAt(*oakMap_, x, z) : 0.0f;
+                    if (desertMap_) taken += regionMapAt(*desertMap_, x, z);
+                    if (swampMap_) taken += regionMapAt(*swampMap_, x, z);
+                    t *= maxf(0.0f, 1.0f - taken);
+                }
                 B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
                 if (t >= 0.5f) ++birchCells;
             }
-        std::printf("[birch] the real birch region: west of x %.0f, %.1f%% of the world\n", double(seamX),
-                    100.0 * double(birchCells) / double(B->v.size()));
+        std::printf("[birch] the real birch region: west of x %.0f%s, %.1f%% of the world\n", double(seamX),
+                    oakMap_ ? " and east of the oak" : "", 100.0 * double(birchCells) / double(B->v.size()));
         birchMap_ = std::move(B);
+    }
+    float birchSeamX_ = 0.0f, birchEcotoneM_ = 500.0f;
+
+    // -- ...AND A THIRD: A REAL OAK FOREST WEST OF THE BIRCH ----------------
+    //
+    // (user 2026-09-27: "procedurally generate me an oak forest ... using 100%
+    //  real data like the pine forest. select a place with alot of water
+    //  pockets. make it fit well within the biomes.")
+    //
+    // tools/vbjoin.cpp puts Kettle Moraine State Forest (the Southern Unit,
+    // Wisconsin: oak-hickory on glacial moraine, Lulu and Eagle Spring lakes
+    // and the kettle ponds round them) WEST of the Boundary Waters block, so
+    // the joined world reads oak -> birch -> pine, the Great Lakes order west
+    // to east. Everything WEST of seamX is that place and that wood, with the
+    // birch's own kind of ecotone: `ecotoneM` wide, its line wandering by a
+    // slow noise of its own (a different field from the birch's, so the two
+    // edges do not wander in step). Same 4 m map as the birch region.
+    //
+    //   hasOakMap()      an oak region was built (--tahoe with an oak block)
+    //   oakMix(x, z)     0..1, 1 = oak wood; 0 east of the ecotone, never in
+    //                    Tahoe. birchMix falls to 0 where this rises (the birch
+    //                    takes 1 - oak), so oak + birch + pine = 1 there.
+    //   oakAt(x, z)      oakMix >= 0.5
+    //   woodBit          kWoodOak where oakMix >= 0.5
+    //   oakSeamX()       the seam the region was built from
+    // -- ...AND A FOURTH: A REAL DESERT, WEST OF THE OAK (2026-09-28) ---------
+    //
+    // (user: "implement the desert. use a real desert ... get real data from
+    //  the real world like the previous biomes".) The Ajo Range foothills in
+    // Organ Pipe Cactus National Monument, Arizona -- Sonoran saguaro-palo
+    // verde scrub -- joined WEST of the Smokies (tools/vbjoin.cpp, role
+    // "desert"). Everything west of seamX is that place, with the oak's kind of
+    // wandering ecotone, and the OAK REGION YIELDS TO IT (the oak's map is
+    // "west of its own seam", which would otherwise take the desert too).
+    //
+    //   hasDesertMap()     a desert region was built
+    //   desertMapAt(x, z)  0..1, 1 = the desert; what desertMix returns here
+    std::shared_ptr<const BirchMap> desertMap_;
+    float desertSeamX_ = 0.0f;
+    bool hasDesertMap() const { return desertMap_ != nullptr; }
+    float desertMapAt(float x, float z) const { return desertMap_ ? regionMapAt(*desertMap_, x, z) : 0.0f; }
+    float desertSeamX() const { return desertSeamX_; }
+    void buildDesertRegion(float seamX, float ecotoneM = 400.0f) {
+        desertMap_.reset();
+        desertSeamX_ = seamX;
+        if (!dem_.ok()) return;
+        auto B = std::make_shared<BirchMap>();
+        B->cell = 4.0f;
+        B->w = maxi(8, int(dem_.spanX() / B->cell));
+        B->h = maxi(8, int(dem_.spanZ() / B->cell));
+        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
+        B->v.assign(size_t(B->w) * size_t(B->h), 0);
+        TerrainMemo memo;
+        size_t cells = 0;
+        for (int j = 0; j < B->h; ++j)
+            for (int i = 0; i < B->w; ++i) {
+                const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
+                const float wander = (fbm(memo.fine, x * 0.0025f + 23.9f, z * 0.0025f + 77.1f, 3) - 0.5f) * 600.0f;
+                float t = 0.5f + (seamX + wander - x) / ecotoneM;
+                t = clampf(t, 0.0f, 1.0f);
+                t = t * t * (3.0f - 2.0f * t);
+                if (swampMap_) t *= 1.0f - regionMapAt(*swampMap_, x, z);   // the swamp is west of it
+                B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
+                if (t >= 0.5f) ++cells;
+            }
+        std::printf("[desert] the real desert region: west of x %.0f, %.1f%% of the world\n", double(seamX),
+                    100.0 * double(cells) / double(B->v.size()));
+        desertMap_ = std::move(B);
+        // An oak region built FIRST is rebuilt so it yields to the desert.
+        if (oakMap_) buildOakRegion(oakSeamX_);
+    }
+
+    // -- ...AND THE CYPRESS SWAMP, WEST OF THE DESERT (2026-09-28) -------------
+    //
+    // (user: "add the cypress swamp to the biome mix".) Lake Fausse Pointe on
+    // the Atchafalaya Basin (tools/vbjoin.cpp role "swamp"), the WESTMOST block:
+    // a swamp is water to its edges and water cannot be bent onto a mountain
+    // seam, so it was joined to the one neighbour with no water at its edge --
+    // the desert -- and the desert took the bend (vbjoin --bend-east). It is
+    // everything west of its seam; the desert yields to it, the oak to both,
+    // the birch to all three.
+    //
+    //   hasSwampMap()     a swamp region was built
+    //   swampMapAt(x, z)  0..1, 1 = the swamp
+    std::shared_ptr<const BirchMap> swampMap_;
+    float swampSeamX_ = 0.0f;
+    // A swamp is SHALLOW: the lake bed ramp would put five metres of water
+    // under the cypress; the Atchafalaya's is a metre or less.
+    static constexpr float kSwampDepthM = 0.8f;
+    bool hasSwampMap() const { return swampMap_ != nullptr; }
+    float swampMapAt(float x, float z) const { return swampMap_ ? regionMapAt(*swampMap_, x, z) : 0.0f; }
+    float swampMix(float x, float z) const { return (forced && biome == Biome::Pine) ? swampMapAt(x, z) : 0.0f; }
+    bool swampAt(float x, float z) const { return swampMix(x, z) >= 0.5f; }
+    void buildSwampRegion(float seamX, float ecotoneM = 400.0f) {
+        swampMap_.reset();
+        swampSeamX_ = seamX;
+        if (!dem_.ok()) return;
+        auto B = std::make_shared<BirchMap>();
+        B->cell = 4.0f;
+        B->w = maxi(8, int(dem_.spanX() / B->cell));
+        B->h = maxi(8, int(dem_.spanZ() / B->cell));
+        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
+        B->v.assign(size_t(B->w) * size_t(B->h), 0);
+        TerrainMemo memo;
+        size_t cells = 0;
+        for (int j = 0; j < B->h; ++j)
+            for (int i = 0; i < B->w; ++i) {
+                const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
+                const float wander = (fbm(memo.fine, x * 0.0025f + 88.4f, z * 0.0025f + 31.7f, 3) - 0.5f) * 600.0f;
+                float t = 0.5f + (seamX + wander - x) / ecotoneM;
+                t = clampf(t, 0.0f, 1.0f);
+                t = t * t * (3.0f - 2.0f * t);
+                B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
+                if (t >= 0.5f) ++cells;
+            }
+        std::printf("[swamp] the real cypress swamp: west of x %.0f, %.1f%% of the world\n",
+                    double(seamX), 100.0 * double(cells) / double(B->v.size()));
+        swampMap_ = std::move(B);
+        // A desert or an oak built FIRST is rebuilt so it yields to the swamp.
+        if (desertMap_) buildDesertRegion(desertSeamX_);
+        else if (oakMap_) buildOakRegion(oakSeamX_);
+    }
+
+    std::shared_ptr<const BirchMap> oakMap_;
+    float oakSeamX_ = 0.0f;
+    bool hasOakMap() const { return oakMap_ != nullptr; }
+    float oakMapAt(float x, float z) const { return oakMap_ ? regionMapAt(*oakMap_, x, z) : 0.0f; }
+    float oakSeamX() const { return oakSeamX_; }
+    void buildOakRegion(float seamX, float ecotoneM = 500.0f) {
+        oakMap_.reset();
+        oakSeamX_ = seamX;
+        if (!dem_.ok()) return;
+        auto B = std::make_shared<BirchMap>();
+        B->cell = 4.0f;
+        B->w = maxi(8, int(dem_.spanX() / B->cell));
+        B->h = maxi(8, int(dem_.spanZ() / B->cell));
+        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
+        B->v.assign(size_t(B->w) * size_t(B->h), 0);
+        TerrainMemo memo;
+        size_t oakCells = 0;
+        for (int j = 0; j < B->h; ++j)
+            for (int i = 0; i < B->w; ++i) {
+                const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
+                const float wander = (fbm(memo.fine, x * 0.0025f + 61.7f, z * 0.0025f + 18.3f, 3) - 0.5f) * 700.0f;
+                float t = 0.5f + (seamX + wander - x) / ecotoneM;
+                t = clampf(t, 0.0f, 1.0f);
+                t = t * t * (3.0f - 2.0f * t);
+                // WEST OF THE OAK IS THE DESERT, where there is one: the oak
+                // takes what the desert leaves (desert + oak = 1 across it).
+                if (desertMap_) t *= 1.0f - regionMapAt(*desertMap_, x, z);
+                if (swampMap_) t *= 1.0f - regionMapAt(*swampMap_, x, z);   // ...and the swamp
+                B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
+                if (t >= 0.5f) ++oakCells;
+            }
+        std::printf("[oak] the real oak region: west of x %.0f, %.1f%% of the world\n", double(seamX),
+                    100.0 * double(oakCells) / double(B->v.size()));
+        oakMap_ = std::move(B);
+        // A birch region built FIRST is rebuilt so it yields to the oak.
+        if (birchMap_) buildBirchRegion(birchSeamX_, birchEcotoneM_);
+    }
+
+    // -- THE JOIN'S MAP OF ITSELF (tools/vbjoin.cpp writes OUT.vbjoin) ---------
+    //
+    // Which measured block is where in a joined world, so the regions follow
+    // the data instead of constants that go stale when a join grows the grid:
+    // "block <name> <role> <x0> <x1>" per line, world metres at shrink 1, west
+    // first. Optional: no sidecar, no blocks, and the caller keeps its options.
+    struct JoinBlock {
+        std::string name, role;       // role: "pine", "birch", "oak"
+        float x0 = 0.0f, x1 = 0.0f;   // world metres (divided by the shrink)
+    };
+    std::vector<JoinBlock> joinBlocks_;
+    // "ramp <name> #rrggbb x10" -- a block that kept its OWN ground colours
+    // (vbjoin --keep-west-ramp; the Sonoran desert). Its terrain draws through a
+    // material table of its own with these in the ground slots -- see
+    // World::desertTable_.
+    struct JoinRamp {
+        std::string name;
+        uint8_t rgb[30] = {};
+    };
+    std::vector<JoinRamp> joinRamps_;
+    const JoinRamp *joinRamp(const std::string &name) const {
+        for (const JoinRamp &r : joinRamps_)
+            if (r.name == name) return &r;
+        return nullptr;
+    }
+    bool loadJoin(const std::string &path) {
+        joinBlocks_.clear();
+        joinRamps_.clear();
+        FILE *f = fopen(path.c_str(), "r");
+        if (!f) return false;
+        char line[512];
+        const float s = dem_.ok() ? dem_.shrink() : 1.0f;
+        bool head = false;
+        while (fgets(line, sizeof line, f)) {
+            if (!head) {
+                head = strncmp(line, "VBJOIN1", 7) == 0;
+                if (!head) break;
+                continue;
+            }
+            char nm[128] = {0}, rl[64] = {0};
+            double a = 0.0, b = 0.0;
+            if (sscanf(line, "block %127s %63s %lf %lf", nm, rl, &a, &b) == 4) {
+                joinBlocks_.push_back({nm, rl, float(a) / s, float(b) / s});
+            } else if (strncmp(line, "ramp ", 5) == 0) {
+                JoinRamp r;
+                char rn[128] = {0};
+                int off = 0;
+                if (sscanf(line, "ramp %127s%n", rn, &off) == 1) {
+                    r.name = rn;
+                    const char *c = line + off;
+                    int got = 0;
+                    for (int k = 0; k < 10; ++k) {
+                        unsigned rr = 0, gg = 0, bb = 0;
+                        int used = 0;
+                        if (sscanf(c, " #%02x%02x%02x%n", &rr, &gg, &bb, &used) != 3) break;
+                        r.rgb[k * 3] = uint8_t(rr), r.rgb[k * 3 + 1] = uint8_t(gg), r.rgb[k * 3 + 2] = uint8_t(bb);
+                        c += used;
+                        ++got;
+                    }
+                    if (got == 10) joinRamps_.push_back(r);
+                }
+            }
+        }
+        fclose(f);
+        if (!head) joinBlocks_.clear();
+        return !joinBlocks_.empty();
+    }
+    const std::vector<JoinBlock> &joinBlocks() const { return joinBlocks_; }
+    // The block with this role, or nullptr.
+    const JoinBlock *joinBlock(const char *role) const {
+        for (const JoinBlock &b : joinBlocks_)
+            if (b.role == role) return &b;
+        return nullptr;
     }
     // The nearest point well inside the birch wood (weight >= 0.8), within
     // the map; false if there is none.
@@ -6409,6 +6794,7 @@ class VoxelTerrain {
 
     bool birchAt(float x, float z) const {
         if (forced && birchMap_) return birchMapAt(x, z) >= 0.5f;
+        if (forced && oakMap_ && biome == Biome::Pine) return false;
         return forced ? (biome == Biome::Birch) : birchWeight(x, z) >= 0.5f;
     }
     float birchMix(float x, float z) const {
@@ -6417,13 +6803,15 @@ class VoxelTerrain {
     }
     // NOT TRUE IN THE CHERRY -- see oakWeight, which folds it in.
     bool oakAt(float x, float z) const {
+        if (forced && oakMap_ && biome == Biome::Pine) return oakMapAt(x, z) >= 0.5f;   // the measured oak wood
         if (forced) return biome == Biome::Oak;
         return oakWeight(x, z) >= 0.5f && cherryWeight(x, z) < 0.5f;
     }
     // WHICH WOOD THIS IS, BY NAME -- one function so a new biome cannot be
     // mis-named at five call sites.
     const char *woodName(float x, float z) const {
-        return arcticAt(x, z)   ? "arctic"
+        return swampAt(x, z)    ? "swamp"
+               : arcticAt(x, z) ? "arctic"
                : desertAt(x, z) ? "desert"
                : cherryAt(x, z) ? "cherry"
                : oakAt(x, z)    ? "oak"
@@ -6438,10 +6826,15 @@ class VoxelTerrain {
     // under water on the measured world, that is simply the nearer piece.
     // -----------------------------------------------------------------------
     uint8_t woodBit(float x, float z) const {
+        if (forced && swampMap_ && biome == Biome::Pine && swampMapAt(x, z) >= 0.5f) return kWoodSwamp;
         Biome b = biome;
         if (!forced) {
             const RegionHit h = regionAt(x, z);
             b = h.self;
+        } else if (desertMap_ && biome == Biome::Pine && desertMapAt(x, z) >= 0.5f) {
+            b = Biome::Desert;  // the measured world's desert -- see buildDesertRegion
+        } else if (oakMap_ && biome == Biome::Pine && oakMapAt(x, z) >= 0.5f) {
+            b = Biome::Oak;     // the measured forest's oak wood -- see buildOakRegion
         } else if (birchMap_ && birchMapAt(x, z) >= 0.5f) {
             b = Biome::Birch;   // the measured forest's birch wood -- see BirchMap
         }
@@ -6467,9 +6860,11 @@ class VoxelTerrain {
         return forced ? (biome == Biome::Cherry ? 1.0f : 0.0f) : cherryWeight(x, z);
     }
     float desertMix(float x, float z) const {
+        if (forced && desertMap_ && biome == Biome::Pine) return desertMapAt(x, z);   // the measured desert
         return forced ? (biome == Biome::Desert ? 1.0f : 0.0f) : desertWeight(x, z);
     }
     bool desertAt(float x, float z) const {
+        if (forced && desertMap_ && biome == Biome::Pine) return desertMapAt(x, z) >= 0.5f;
         return forced ? (biome == Biome::Desert) : desertWeight(x, z) >= 0.5f;
     }
     float arcticMix(float x, float z) const {
@@ -6482,6 +6877,7 @@ class VoxelTerrain {
         return forced ? (biome == Biome::Cherry) : cherryWeight(x, z) >= 0.5f;
     }
     float oakMix(float x, float z) const {
+        if (forced && oakMap_ && biome == Biome::Pine) return oakMapAt(x, z);   // the measured oak wood
         return forced ? ((biome == Biome::Oak || biome == Biome::Cherry) ? 1.0f : 0.0f)
                       : oakWeight(x, z);
     }
@@ -6502,6 +6898,17 @@ class VoxelTerrain {
             }
             // A forced cherry is a forced oak here -- the same fold.
             *oak = (biome == Biome::Oak || biome == Biome::Cherry) ? 1.0f : 0.0f;
+            if (oakMap_ && biome == Biome::Pine) {     // ...and the third: the measured oak wood
+                *oak = oakMapAt(x, z);
+                *pine = maxf(0.0f, 1.0f - *birch - *oak);
+            }
+            // ...AND THE DESERT IS NO WOOD AT ALL: what it takes comes off the
+            // pine, so every forest density fades to nothing across its edge.
+            if (desertMap_ && biome == Biome::Pine)
+                *pine = maxf(0.0f, *pine - desertMapAt(x, z));
+            // ...nor is the swamp a pine wood: its own trees, see ChunkMesher.
+            if (swampMap_ && biome == Biome::Pine)
+                *pine = maxf(0.0f, *pine - swampMapAt(x, z));
             return;
         }
         woodWeights(x, z, pine, birch, oak);
@@ -6509,9 +6916,11 @@ class VoxelTerrain {
     // The whole-world questions: which model sets to LOAD. Everything loads
     // whenever the pieces are live.
     bool birch() const { return !forced || biome == Biome::Birch || birchMap_ != nullptr; }
-    bool oak() const { return !forced || biome == Biome::Oak || biome == Biome::Cherry; }
+    // ...and the measured forest's oak region wants the oaks (and their fruit),
+    // exactly as its birch region wants the birches.
+    bool oak() const { return !forced || biome == Biome::Oak || biome == Biome::Cherry || oakMap_ != nullptr; }
     bool cherry() const { return !forced || biome == Biome::Cherry; }
-    bool desert() const { return !forced || biome == Biome::Desert; }
+    bool desert() const { return !forced || biome == Biome::Desert || desertMap_ != nullptr; }
     bool arctic() const { return !forced || biome == Biome::Arctic; }
 
     // -----------------------------------------------------------------------
@@ -8198,7 +8607,7 @@ class VoxelTerrain {
             // error bar, invisible on a profile, and the difference between
             // ground that looks poured and ground that looks walked on.
             float grade = 0.0f;
-            const float g = dem_.heightAndGrade(x, z, &grade);
+            const float g = exteriorLakeGround(x, z, dem_.heightAndGrade(x, z, &grade));
             // ----------------------------------------------- A LAKE IS FLAT
             // AND THE NOISE MUST NOT TOUCH IT. 3DEP maps still water as a level
             // plane, so the DEM arrives perfectly flat here -- and then `fine`
@@ -8289,7 +8698,14 @@ class VoxelTerrain {
                 // the foam are measured from.
                 const float bedW = clampf(depth - kLakeDepthM, 0.0f, 1.0f) *
                                    clampf(kSeaDepthM - depth, 0.0f, 1.0f);
-                return g - maxf(0.20f, depth) + bedW * terraceBreakM(x, z, kSeaGradeW);
+                // THE SWAMP IS SHALLOW -- see kSwampDepthM -- so a cypress
+                // stands in a metre of water, not at the bottom of a lake.
+                float deep = depth;
+                if (swampMap_) {
+                    const float sm = swampMapAt(x, z);
+                    if (sm > 0.0f) deep = lerpf(depth, minf(depth, kSwampDepthM), sm);
+                }
+                return g - maxf(0.20f, deep) + (deep == depth ? bedW * terraceBreakM(x, z, kSeaGradeW) : 0.0f);
             }
             // -- AND THE MEASURED GROUND IS SMOOTH -------------------------
             //
@@ -9091,6 +9507,24 @@ class VoxelTerrain {
             // bare rock at 4,000 m is under snow whatever colour the imagery
             // sampled off it. See snowAt.
             if (snowAt(i, j)) return snowShade(i, j);
+            // -- THE SWAMP'S FLOOR: leaf litter over black mud ---------------
+            if (swampMap_ && forced && cover_.ok() && cover_.at(wxm, wzm) == CoverField::Forest) {
+                const float sm = swampMapAt(wxm, wzm);
+                const uint32_t hs = hashU32(uint32_t(i) ^ 0x5A4Bu, uint32_t(j));
+                if (sm > 0.0f && hashUnit(0x5A4Cu, hs) < sm)
+                    return hashUnit(0x5A4Du, hs) < 0.55f ? mat::LITTER_0 : mat::SOIL_0;
+            }
+            // -- THE DESERT'S FLOOR IS THE PHOTOGRAPH, EVERY CLASS OF IT ------
+            // (the measured Sonoran block, 2026-09-28.) Bajada gravel, wash
+            // sand, desert pavement and rhyolite alike are the ground ramp --
+            // that block's OWN ramp, through its own material table (see
+            // World::desertTable_) -- never a forest floor, a turf or needles.
+            // Dithered on the weight across the ecotone, like the arctic above.
+            if (desertMap_ && forced) {
+                const float dm = desertMapAt(wxm, wzm);
+                if (dm > 0.0f && hashUnit(0xDE5E7u, hashU32(uint32_t(i), uint32_t(j))) < dm)
+                    return uint8_t(mat::GROUND_0 + mini(int(mat::GROUND_COUNT) - 1, cover_.colourIndex(wxm, wzm)));
+            }
             // ...AND THE GROUND ITSELF IS ONLY THE PICTURE'S WHERE THE PICTURE
             // IS TRUSTED FOR IT -- see coverGround. The water above this line
             // is believed either way; what is gated here is the imagery's
@@ -9313,8 +9747,19 @@ class VoxelTerrain {
         // soil -- the one shape nothing else in this terrain has -- and it is
         // the same trick, for the same reason, that bladeMaterial uses.
 
-        if (oakMix(x, z) > hashUnit(0x6A1Cu, hashU32(uint32_t(i), uint32_t(j))))
+        if (oakMix(x, z) > hashUnit(0x6A1Cu, hashU32(uint32_t(i), uint32_t(j)))) {
+            // ...BUT THE MEASURED OAK WOOD IS THE SOUTHERN APPALACHIANS NOW,
+            // and its floor is LEAF LITTER (user 2026-09-27: "recreate the
+            // Appalachian Oak Forests"; every Smokies reference photograph is
+            // a floor of brown oak leaves and needles, no sward): litter under
+            // the scanned canopy, a little soil showing in the gaps.
+            if (oakMap_) {
+                const float can = lidarCanopy(x, z);
+                const float litterP = can >= 0.0f ? lerpf(0.55f, 0.95f, can) : 0.85f;
+                return hashUnit(0x6A1Du, hashU32(uint32_t(i), uint32_t(j))) < litterP ? mat::LITTER_0 : mat::SOIL_0;
+            }
             return mat::BGRASS_0;
+        }
 
         if (standDensity(x, z, memo.stand) > 0.44f &&
             fbm(memo.litter, x * 3.1f + 63.0f, z * 3.1f + 88.0f, 2) > 0.36f)
@@ -9593,6 +10038,38 @@ class VoxelTerrain {
     // Nothing per-column at runtime can see a whole water body, which is why
     // every threshold here is a proxy for the thing that actually decides it.
     static constexpr float kLakeInteriorM = 6.0f;
+
+    // -- PAST THE BORDER, THE GROUND AROUND A LAKE KEEPS THE LAKE'S LEVEL ------
+    //
+    // (user 2026-09-28, at 8073 -2866: "the terrain is messed up completely.
+    //  tis messed up with bordering with water".) A lake cut by the border
+    // carries on past it -- CoverField::shoreDistanceRaw mirrors the field and
+    // closes it on a wandering shore -- and lakeLineAt holds its surface at the
+    // level measured at the nearest border point. But the GROUND out there is
+    // the DEM's exterior fade, heading for the mean of the whole border ring,
+    // and at Tahoe's south-east corner that mean is above the lake: the bed was
+    // carved down from ground that rose away from the water, so it came up out
+    // of it -- a band of dry silt metres wide between the water and a bank
+    // standing on the faded ground.
+    //
+    // So outside the window, within kExtBankM of a mirrored lake, the ground is
+    // eased from the lake's own level (on the water: exactly it, so the bed
+    // hangs off the surface) to the faded exterior by a smoothstep. At the
+    // border it is continuous -- the fade and the line both start from the
+    // border's own height -- and inside the window nothing changes.
+    static constexpr float kExtBankM = 60.0f;   // real metres, as the shore field
+    float exteriorLakeGround(float x, float z, float g) const {
+        if (!dem_.ok() || !cover_.ok()) return g;
+        const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
+        if (x >= -hx && x <= hx && z >= -hz && z <= hz) return g;
+        const float sd = cover_.shoreDistanceRaw(x, z);
+        if (sd <= -kExtBankM) return g;
+        const float line = dem_.heightM(clampf(x, -hx, hx), clampf(z, -hz, hz));
+        if (sd >= 0.0f) return line;
+        const float t = -sd / kExtBankM;
+        return line + (g - line) * (t * t * (3.0f - 2.0f * t));
+    }
+
     bool mappedWater(float x, float z) const {
         if (!cover_.ok()) return false;
         const float sd = cover_.shoreDistance(x, z);
@@ -10035,7 +10512,22 @@ class VoxelTerrain {
         // two seams at once -- a seam is 90 m and a band is 800 -- so bm and
         // om are never both non-zero and neither blend can undo the other.
         const float om = oakMix(x, z);
-        if (om > 0.0f) p = lerpf(p, oakGrassDensity, om);
+        if (om > 0.0f) {
+            // ...THE MEASURED OAK WOOD (Pachaug, 2026-09-27) keeps "abundant"
+            // in its gaps, and half of it under a closed crown, where the floor
+            // is leaf litter, laurel and sedge (oakfloorgen) -- the scanned
+            // canopy says which is which, as it does for the birch.
+            float oakP = oakGrassDensity;
+            if (oakMap_ && sierraShrubs) {
+                // THE SOUTHERN APPALACHIANS (2026-09-27): no sward under a
+                // closed oak canopy -- a blade here and there, some in the
+                // gaps and on the old fields. The floor is litter, laurel,
+                // galax and fern (oakfloorgen), not grass.
+                const float can = lidarCanopy(x, z);
+                oakP = can >= 0.0f ? lerpf(0.04f, 0.005f, can) : 0.02f;
+            }
+            p = lerpf(p, oakP, om);
+        }
         // ...and SHORTER on the birch side -- 1 to 5 voxels against the pine's
         // 3 to 6, which is two voxels off the mean of what the meadow used to
         // stand at. BOTH ENDS CROSSFADE: carrying only the ceiling over would
@@ -10060,7 +10552,12 @@ class VoxelTerrain {
         // "how broadleaf is this column" -- the same quantity the density
         // reaches in two steps. Clamped because a seam can carry a little of
         // both.
-        const float broad = clampf(bm + om, 0.0f, 1.0f);
+        float swm = 0.0f;
+        if (swampMap_ && forced) {
+            swm = swampMapAt(x, z);
+            if (swm > 0.0f && cover_.ok() && cover_.at(x, z) == CoverField::Forest) p *= 1.0f - 0.8f * swm;
+        }
+        const float broad = clampf(bm + om + swm, 0.0f, 1.0f);
         *loOut = lerpf(float(grassMinRows), float(birchGrassMinRows), broad);
         *hiOut = lerpf(float(grassMaxRows), float(birchGrassMaxRows), broad);
         return p;

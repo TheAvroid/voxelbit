@@ -7,7 +7,7 @@ there is no diff to take against upstream Falcor 8.0 and no patch file to
 apply. This document is the record instead.
 
 Without these changes v2 does not build. Rebuilding the fork from a clean
-Falcor 8.0 checkout means re-applying all six by hand.
+Falcor 8.0 checkout means re-applying all eight by hand.
 
 ## 1. `ShaderModel::SM6_10` — `Source/Falcor/Core/API/Types.h:51-75`
 
@@ -47,6 +47,28 @@ were found.
 
 Falcor 8.0 does not compile clean against the MSVC that ships with VS2026
 without it.
+
+## 7. `FALCOR_WINDOW_START_HIDDEN` — `Core/Window.cpp` (the constructor)
+
+When the environment variable is set, the window is made with `GLFW_VISIBLE`
+off (and `GLFW_FOCUS_ON_SHOW` on), and the final `glfwShowWindow` /
+`glfwFocusWindow` pair is skipped. The Minimized path is untouched.
+`#include <cstdlib>` added for `std::getenv`.
+
+Why: the game draws its own loading screen (`src/platform/splash.h`) and sets
+the variable in `main.cpp` when it runs. Falcor's window, shown and focused
+two seconds in with nothing painted, was a white window over that screen.
+`onFrameRender` shows the window itself once the first frame is presented.
+
+## 8. No "Initializing Falcor" bar under the same variable — `Core/SampleApp.cpp` (the constructor)
+
+`mProgressBar.show(...)` is skipped when `FALCOR_WINDOW_START_HIDDEN` is set.
+`#include <cstdlib>` added.
+
+Why: that bar is a real window that calls `SetForegroundWindow`; closing it a
+moment later handed the focus to whatever program was next, which came up over
+the loading screen. Closing it early (`getProgressBar().close()` in the app's
+constructor, still there) was not enough -- it had to never be made.
 
 ## Slang
 

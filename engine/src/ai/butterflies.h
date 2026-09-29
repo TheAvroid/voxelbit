@@ -941,6 +941,7 @@ class Butterflies {
                 if (world.terrain.desertMix(hm.x, hm.z) >= 0.5f) continue;
                 // ...and nothing flutters over the ice at all.
                 if (world.terrain.arcticMix(hm.x, hm.z) >= 0.5f) continue;
+                if (world.terrain.swampMix(hm.x, hm.z) >= 0.5f) continue;   // not on the swamp's roster (2026-09-28)
                 bool taken = false;
                 for (const Fly &b : flies_)
                     if (b.live && b.hcx == cx && b.hcz == cz) {

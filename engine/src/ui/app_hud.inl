@@ -610,9 +610,28 @@
         // game's one gold; the crosshair is the window's centre, and the line
         // sits a little under it. A slow breath in the alpha says it is alive.
         if (hopPending()) {
+            // A GOLD BAR UNDER THE WORDS fills as the destination's ring comes
+            // in, over the game -- which goes on (user 2026-09-27: "have the
+            // loading text with the bar stay on the screen without taking the
+            // player away from the game"). A PILL, twice the first bar's
+            // thickness ("make the loading bar twice as thick and make it pill
+            // shape"): both ends round, the fill a pill of its own inside the
+            // track, and never narrower than it is tall so it stays one.
+            {
+                ImDrawList *dl = ImGui::GetForegroundDrawList();
+                const float bw = 220.0f * noticeUi_, bh = 6.0f * noticeUi_, rr = bh * 0.5f;
+                const float bx = cw * 0.5f - bw * 0.5f, by = ch * 0.5f + 44.0f * noticeUi_;
+                dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + bw, by + bh), IM_COL32(20, 18, 12, 170), rr,
+                                  ImDrawFlags_RoundCornersAll);
+                const float fw = maxf(bh, bw * clampf(hopProgress(), 0.0f, 1.0f));
+                dl->AddRectFilled(ImVec2(bx, by), ImVec2(bx + fw, by + bh), ImGui::ColorConvertFloat4ToU32(kBadgeGold),
+                                  rr, ImDrawFlags_RoundCornersAll);
+            }
             const float breath = 0.75f + 0.25f * float(std::sin(simMs_ * 0.006));
-            noticeText(pGui, "loading...", cw * 0.5f, ch * 0.5f + 22.0f * noticeUi_, 1.0f, breath, kBadgeGold,
-                       /*tracking=*/3.0f);
+            // HALF THE SIZE IT WAS (user 2026-09-27: "making the loading text and
+            // the oak forest text 50% smaller") -- the biome label is the same call.
+            noticeText(pGui, "loading...", cw * 0.5f, ch * 0.5f + 22.0f * noticeUi_, 0.5f, breath, kBadgeGold,
+                       /*tracking=*/1.5f);
         }
 
         // THE "press g to respawn" HINT IS GONE (user 2026-09-26: "remove the
@@ -871,6 +890,27 @@
                             "result %.2f  create %.2f\n",
                             double(h->bAcq), double(h->bUpd), double(h->bPre), double(h->bRes),
                             double(h->bCre));
+            // ...and where the rest of it went, by block of onFrameRender.
+            std::printf("          frame #%zu  cpu:", size_t(h - f.data()) + skip);
+            for (int s = 0; s < int(kSegCount); ++s)
+                if (h->seg[s] >= 2.0f) std::printf("  %s %.1f", kSegName[s], double(h->seg[s]));
+            std::printf("\n");
+            // THE GPU, this frame's and the one before (a Reflex wait in "pre"
+            // is the previous frame's device work), largest passes first.
+            const size_t at = size_t(h - f.data());
+            for (int back = 1; back >= 0; --back) {
+                if (at < size_t(back)) continue;
+                std::vector<std::pair<int, float>> g = f[at - size_t(back)].gpu;
+                if (g.empty()) continue;
+                std::sort(g.begin(), g.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
+                std::printf("          gpu%s:", back ? "[-1]" : "    ");
+                for (size_t k = 0; k < g.size() && k < 7; ++k) {
+                    const std::string &nm = size_t(g[k].first) < hitchEvName_.size() ? hitchEvName_[size_t(g[k].first)] : "?";
+                    const size_t sl = nm.find_last_of('/');
+                    std::printf("  %s %.1f", sl == std::string::npos ? nm.c_str() : nm.c_str() + sl + 1, double(g[k].second));
+                }
+                std::printf("\n");
+            }
         }
         // WHERE THE TIME OVER BUDGET ACTUALLY WENT, summed over the bad frames
         // only. This is the number that says what to fix: the total bill from

@@ -66,6 +66,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include "platform/splash.h"
 #pragma comment(lib, "dwmapi.lib")
 // ...AND DXGI, FOR THE ONE THING FALCOR'S Device::Info DOES NOT CARRY: how
 // much video memory this card has. See the gpu line in the boot report.
@@ -217,6 +218,11 @@ struct Options {
     // yanks the cursor out of whatever window had it, which is intolerable if
     // you are playing your own copy at the time.
     bool background = false;
+    // THE LOADING SCREEN IN THE GAME'S WINDOW, not over the whole monitor
+    // (user 2026-09-28: "make a seperate one for me that only does the usual
+    // window"). run.bat passes it; a plain launch keeps the fullscreen one.
+    // See platform/splash.h.
+    bool loadingWindow = false;
 
     // THE GAME'S RESOLUTION, as a fraction of the window.
     //
@@ -380,7 +386,9 @@ struct Options {
     // ON by default because it is what a lake actually does; it has a switch
     // now because it is also the brightest thing in the frame and it used to be
     // impossible to turn off without losing the sparkle with it.
-    uint32_t waterFlags = 0x3DFu;
+    // 0x35F since 2026-09-28 -- kWFRipple (bit 7) OFF by default too (user: "turn off
+    // the surface ripple on default"). The water panel ([L]) turns it back on.
+    uint32_t waterFlags = 0x35Fu;
     bool groundStats = false;
 
     // -- the built-in recorder, on R -------------------------------------
@@ -833,6 +841,7 @@ struct Options {
     // whatever the hanger sweep cuts loose. See runRipTest.
     bool ripTest = false;
     bool chipHoldTest = false;   // --chip-hold-test, see runChipHoldTest
+    bool glideTest = false;      // --glide-test, see runGlideTest
     bool levelResetTest = false;
     // --pole-test: cut every free-standing post in the level and check it
     // comes down. The companion to --rip-test; see runPoleTest for why
@@ -1391,7 +1400,11 @@ inline ImVec4 kGoldBot(float a = 1.0f) { return rgb(143, 121, 60, a); }
 // ---------------------------------------------------------------------------
 class ForestApp : public SampleApp {
   public:
-    ForestApp(const SampleAppConfig &config, const Options &opt) : SampleApp(config), opt_(opt) {}
+    // FALCOR'S "Initializing Falcor" BAR GOES AT ONCE -- the voxelbit loading
+    // screen (platform/splash.h) is up over it from the first line of main().
+    ForestApp(const SampleAppConfig &config, const Options &opt) : SampleApp(config), opt_(opt) {
+        getProgressBar().close();
+    }
 
     #include "platform/app_load.inl"
     #include "platform/app_frame.inl"

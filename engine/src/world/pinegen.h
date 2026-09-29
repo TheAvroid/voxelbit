@@ -12,7 +12,7 @@
 //
 // GPU-free, header-only, stdlib only, deterministic in `seed`.
 //
-//     std::vector<VoxModel> generatePines(uint32_t seed);   // exactly kPgPineCount (50), slot order
+//     std::vector<VoxModel> generatePines(uint32_t seed);   // exactly kPgPineCount (58: 50 live + 8 snags), slot order
 //     VoxModel generatePinecone(uint32_t seed);              // one 3x3x5 cone
 //     std::vector<VoxModel> generateBirches(uint32_t seed); // exactly 16, slot order
 //     bool pineGenSelfCheck(const VoxModel &, std::string *why);
@@ -94,6 +94,16 @@
 //   47 hemlock      classic nodding leader                      26.0 m   93 x  89 x 260
 //   48 hemlock      old columnar hemlock                        30.0 m   73 x  65 x 300
 //   49 hemlock      treeline twin, skirted                      16.0 m   89 x  65 x 160
+//   -- SNAGS (kPgDead, 2026-09-27): never picked by height; ChunkMesher::snagFor
+//   turns 3-9% of measured stems (by elevation) into the nearest of these --
+//   50 Jeffrey      grey snag, bark sloughing                   30.0 m   61 x  55 x 300
+//   51 Jeffrey      fire-killed stub, charred foot              17.0 m   41 x  37 x 170
+//   52 lodgepole    beetle-killed pole                          21.0 m   29 x  27 x 210
+//   53 lodgepole    leaning snag                                12.0 m   25 x  21 x 120
+//   54 red fir      snag, wolf lichen                           38.0 m   61 x  57 x 380
+//   55 red fir      snapped, broken limbs                       24.0 m   49 x  43 x 240
+//   56 sugar pine   drought-killed, bare arms                   44.0 m  115 x 103 x 440
+//   57 white pine   silver snag                                 27.0 m   49 x  43 x 270
 // The lidar scatter takes the slot nearest a measured tree's height within the
 // species its elevation rolls (ChunkMesher::lidarSpecies), so the heights are
 // spread: 3.5-11 m young, 6-14 m whitebark, 9-32 m lodgepole, 8-30 m
@@ -488,8 +498,24 @@ enum PgKind : int {
     // bark stamping, space colonisation -- with a broadleaf crown. pgTree
     // itself is never called with these.
     kPgBirch = 7,     // paper birch
-    kPgQAspen = 8     // quaking aspen (kPgAspen is taken by the old PgBirchKind below)
+    kPgQAspen = 8,    // quaking aspen (kPgAspen is taken by the old PgBirchKind below)
+    // THE OAK WOOD (user 2026-09-27: an oak forest from real data -- the
+    // Kettle Moraine State Forest, Southern Unit, Wisconsin: oak-hickory on
+    // glacial moraine). oakgen.h's slot table is grown by pgTree like the
+    // birches; every oak difference is an `oak` branch in it.
+    kPgWhiteOak = 9,   // Quercus alba
+    // THE APPALACHIAN OAK WOOD (user 2026-09-27: "completely redo the oak biome
+    // ... recreate the Appalachian Oak Forests"): Hazel Creek, Great Smoky
+    // Mountains. Bur oak is not native there, so its kind is CHESTNUT OAK now,
+    // the ridge oak of the Southern Appalachians; tulip poplar is new (15).
+    kPgBurOak = 10,    // Quercus montana, chestnut oak (was bur oak, the Wisconsin wood's)
+    kPgRedOak = 11,    // Quercus rubra
+    kPgBlackOak = 12,  // Quercus velutina
+    kPgHickory = 13,   // Carya ovata, shagbark hickory
+    kPgHardwood = 14,  // the mesic associates: red maple, blackgum, sourwood
+    kPgTulip = 15      // Liriodendron tulipifera, tulip poplar: the cove giant
 };
+inline bool pgIsOak(int k) { return k >= kPgWhiteOak && k <= kPgTulip; }
 
 inline const char *pgKindName(int k) {
     switch (k) {
@@ -502,6 +528,13 @@ inline const char *pgKindName(int k) {
         case kPgHemlock: return "mountain hemlock";
         case kPgBirch: return "paper birch";
         case kPgQAspen: return "quaking aspen";
+        case kPgWhiteOak: return "white oak";
+        case kPgBurOak: return "chestnut oak";
+        case kPgRedOak: return "northern red oak";
+        case kPgBlackOak: return "black oak";
+        case kPgHickory: return "shagbark hickory";
+        case kPgHardwood: return "red maple / blackgum / sourwood";
+        case kPgTulip: return "tulip poplar";
         default: return "?";
     }
 }
@@ -553,6 +586,13 @@ enum : uint32_t {
     kPgScar = 1u << 24,       // aspen: the black scarred lower bole (elk, sunscald, canker)
     kPgOldFoot = 1u << 25,    // a dark, furrowed foot -- the bark of an old birch's base
     kPgThin = 1u << 26,       // a thin crown, sky through it
+    // A STANDING SNAG (user 2026-09-27: "dead wood on the pine side"): every
+    // stem dead -- grey stubs, no needles, wolf lichen for the one foliage
+    // colour -- the bark sloughing from the top down, most tops snapped blunt.
+    kPgDead = 1u << 27,
+    // ...and two the oaks bring (oakgen.h's archetypes):
+    kPgDeadLimb = 1u << 28,   // a whole scaffold limb dead, grey and broken off short
+    kPgLowLimb = 1u << 29,    // the savanna oak's huge low limb, sweeping out near level to the crown's rim
 };
 
 struct PgSp {
@@ -576,7 +616,8 @@ struct PgSp {
 
 enum PgBr : int { kPgBrPine = 0, kPgBrFir = 1, kPgBrHem = 2, kPgBrArm = 3, kPgBrUp = 4, kPgBrLimb = 5,
                   kPgBrBirch = 6,    // sympodial ascending limbs, arching out, pendulous twigs
-                  kPgBrAspen = 7 };  // short stiff upswept limbs, twigs held out
+                  kPgBrAspen = 7,    // short stiff upswept limbs, twigs held out
+                  kPgBrOak = 8 };    // the oaks' secondary limbs: zig-zag, spreading, twigs in clusters
 
 inline PgSp pgSp(int kind) {
     switch (kind) {
@@ -620,6 +661,43 @@ inline PgSp pgSp(int kind) {
         case kPgQAspen:
             return {0.09f, kPgBrAspen, 0.52f, 0.70f, 4.0f, 6.5f, 1, 2, 0.2f, 0.5f, 1.0f, 1.0f, 2.4f,
                     0.05f, 0.08f, 0.25f, 2.6f, 2.0f, 2.3f, 10, 0.25f, 0.04f, 0.15f, 0.35f, 1, 4};
+        // THE OAK WOOD. A "whorl" here is a secondary limb on the central
+        // stem above the scaffold limbs (pgTree's oak crown grows those);
+        // pitch the climb of a secondary limb, near level low in an oak's
+        // crown and ascending high in it (red oak: "stout branches at right
+        // angles to the stem, a narrow round-topped head"; hickory and maple
+        // ascending), tuft a CLUSTER of leaves at a twig end. THE CROWN BASE
+        // is 1 - crown ratio for a stand-grown tree (the oaks 0.40-0.52,
+        // hickory 0.38, the shade-tolerant maple 0.55); open-grown forms move
+        // it down in pgTree. The trunk and the crown width are NOT read from
+        // here: pgDbhM / pgOakCrownWidthM take them from FVS Lake States.
+        // CROWN BASES from stand-grown live crown ratios (Lake States / New
+        // England oak-hickory, ~40-55% of the height is crown): the first cut
+        // started the crown at 45-65% and the forest trees read as lollipops.
+        case kPgWhiteOak:
+            return {0.12f, kPgBrOak, 0.38f, 0.50f, 6.0f, 9.0f, 1, 3, 0.2f, 0.45f, 0.8f, 0.12f, 0.85f,
+                    0.2f, 0.25f, 0.25f, 3.6f, 2.4f, 2.4f, 12, 0.3f, 0.07f, 0.2f, 0.3f, 0, 2};
+        case kPgBurOak:
+            return {0.12f, kPgBrOak, 0.36f, 0.48f, 6.0f, 9.0f, 1, 3, 0.2f, 0.45f, 0.8f, 0.05f, 0.8f,
+                    0.25f, 0.3f, 0.3f, 3.2f, 2.2f, 2.5f, 12, 0.3f, 0.08f, 0.25f, 0.35f, 0, 2};
+        case kPgRedOak:
+            return {0.12f, kPgBrOak, 0.40f, 0.52f, 6.5f, 9.5f, 1, 3, 0.2f, 0.45f, 0.8f, 0.2f, 0.9f,
+                    0.15f, 0.2f, 0.3f, 3.6f, 2.4f, 2.4f, 12, 0.3f, 0.07f, 0.2f, 0.3f, 0, 2};
+        case kPgBlackOak:
+            return {0.12f, kPgBrOak, 0.38f, 0.50f, 6.0f, 10.0f, 1, 3, 0.3f, 0.35f, 0.95f, 0.15f, 1.0f,
+                    0.2f, 0.25f, 0.25f, 3.4f, 2.5f, 2.3f, 12, 0.3f, 0.07f, 0.25f, 0.35f, 0, 2};
+        case kPgHickory:
+            return {0.11f, kPgBrOak, 0.45f, 0.56f, 6.5f, 9.5f, 1, 2, 0.2f, 0.4f, 0.75f, 0.6f, 1.4f,
+                    0.1f, 0.3f, 0.45f, 3.4f, 2.6f, 2.6f, 12, 0.3f, 0.06f, 0.2f, 0.3f, 0, 2};
+        case kPgHardwood:
+            return {0.11f, kPgBrOak, 0.35f, 0.45f, 5.5f, 8.0f, 1, 3, 0.15f, 0.45f, 0.8f, 0.5f, 1.3f,
+                    0.1f, 0.25f, 0.35f, 3.2f, 2.2f, 2.5f, 12, 0.3f, 0.06f, 0.15f, 0.3f, 0, 2};
+        // TULIP POPLAR: the tallest hardwood in the East, a clear straight bole
+        // to half its height or more and a narrow high crown of ascending limbs
+        // (forest-grown live crown ratio ~0.35-0.45).
+        case kPgTulip:
+            return {0.10f, kPgBrOak, 0.52f, 0.64f, 5.5f, 8.5f, 1, 2, 0.15f, 0.4f, 0.75f, 0.7f, 1.5f,
+                    0.1f, 0.3f, 0.45f, 3.4f, 2.3f, 2.6f, 12, 0.3f, 0.05f, 0.15f, 0.3f, 0, 2};
         default:  // mountain hemlock
             return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
                     0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
@@ -633,6 +711,16 @@ struct PgSlot {
     int sx, sy, sz;
     int kind;
     float age;   // < 1 young (the fraction of the species' mature height), >= 1 adult
+    // HOW MANY TIMES ITS MEASURED SIZE THE TREE IS GROWN (user 2026-09-27:
+    // "double the height of the oak and birch trees ... keep things
+    // proportional ... not just scale up the current voxel models"). The box
+    // and height arrive already multiplied; this undoes it where a MEASURED
+    // equation reads the height (the DBH fit is not linear in it, so a doubled
+    // birch would come out four times as thick), and lets the foliage pads
+    // keep their density in a crown eight times the volume. Leaves, twigs and
+    // bark stay their real size on the same 10 cm voxels -- a bigger tree has
+    // more of them, not bigger ones.
+    float grow = 1.0f;
 };
 
 // FORTY-FIVE ADULTS AND FIVE YOUNG TREES, EVERY ONE AN INDIVIDUAL (user 2026-09-27:
@@ -652,7 +740,14 @@ struct PgSlotSpec {
     uint32_t tr;
     const char *arch;
 };
-inline constexpr int kPgPineCount = 50;
+// THE SNAGS ARE THE LAST kPgSnagCount SLOTS, [kPgLiveCount, kPgPineCount): the
+// scatter picks a live tree from [0, kPgLiveCount) exactly as it did when the
+// set was fifty, and a separate roll turns a measured tree into the snag
+// nearest its height (ChunkMesher::snagFor). Appended rather than interleaved
+// so every live slot keeps its index, its seed and so its shape.
+inline constexpr int kPgLiveCount = 50;
+inline constexpr int kPgSnagCount = 8;
+inline constexpr int kPgPineCount = kPgLiveCount + kPgSnagCount;
 inline constexpr int kPgYoungCount = 5;
 inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     // -- the young: 0..4 (user 2026-09-27: "only have 5 growing pine trees") ----
@@ -717,6 +812,20 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgHemlock, 26.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "classic nodding leader"},
     {kPgHemlock, 30.0f, 0.24f, 0.9f, kPgColumn, kPgNod | kPgDroop | kPgLichen, "old columnar hemlock"},
     {kPgHemlock, 16.0f, 0.56f, 0.72f, kPgSpire, kPgTwin | kPgLean | kPgDroop | kPgNod, "treeline twin, skirted"},
+    // -- SNAGS: 50..57 ------------------------------------------------------------------
+    // What the 2012-16 drought and its bark beetles left standing: Jeffrey
+    // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
+    // (fir engraver) and the low-elevation sugar pines. Narrow boxes: a snag
+    // keeps its stubs, not its crown. Every one carries lichen -- a tree needs a
+    // foliage colour (pineGenSelfCheck), and on a snag that is the wolf lichen.
+    {kPgJeffrey, 30.0f, 0.2f, 0.9f, kPgOpen, kPgDead | kPgLichen, "grey Jeffrey snag, bark sloughing"},
+    {kPgJeffrey, 17.0f, 0.24f, 0.9f, kPgSparse, kPgDead | kPgLichen | kPgCatface, "fire-killed Jeffrey stub, charred foot"},
+    {kPgLodgepole, 21.0f, 0.14f, 0.95f, kPgHigh, kPgDead | kPgLichen, "beetle-killed lodgepole pole"},
+    {kPgLodgepole, 12.0f, 0.2f, 0.9f, kPgSpire, kPgDead | kPgLichen | kPgLean, "leaning lodgepole snag"},
+    {kPgRedFir, 38.0f, 0.16f, 0.95f, kPgColumn, kPgDead | kPgLichen, "red fir snag, wolf lichen"},
+    {kPgRedFir, 24.0f, 0.2f, 0.9f, kPgSpire, kPgDead | kPgLichen | kPgSnags, "snapped red fir, broken limbs"},
+    {kPgSugarPine, 44.0f, 0.26f, 0.9f, kPgArms, kPgDead | kPgLichen, "drought-killed sugar pine, bare arms"},
+    {kPgWhitePine, 27.0f, 0.18f, 0.9f, kPgSpire, kPgDead | kPgLichen | kPgPistol, "silver white pine snag"},
 }};
 inline const char *pgSlotArchetype(int i) {
     return i >= 0 && i < kPgPineCount ? kPgSlotSpecs[size_t(i)].arch : "?";
@@ -732,6 +841,14 @@ inline float pgMatureM(int kind) {
         case kPgSugarPine: return 35.0f;
         case kPgBirch: return 20.0f;
         case kPgQAspen: return 18.0f;
+        // the oak wood, as a mature stand in southern Wisconsin (20-27 m)
+        case kPgWhiteOak: return 24.0f;
+        case kPgBurOak: return 24.0f;   // chestnut oak
+        case kPgRedOak: return 25.0f;
+        case kPgBlackOak: return 21.0f;
+        case kPgHickory: return 23.0f;
+        case kPgHardwood: return 22.0f;
+        case kPgTulip: return 40.0f;
         default: return 28.0f;
     }
 }
@@ -743,27 +860,105 @@ inline float pgMatureM(int kind) {
 //   crown width from DBH -- Bechtold 2003, stand-grown CW(ft) = b0 + b1 D(in):
 //     birch 5.2177 + 1.3332 D, aspen 4.6305 + 1.2798 D; open-grown (FVS Lake
 //     States): birch 3.639 + 1.953 D, aspen 4.203 + 2.129 D.
+//
+// THE OAK WOOD'S MEASURED SIZES (Kettle Moraine, Southern Unit), all from the
+// USFS Forest Vegetation Simulator's Lake States variant overview (FVS LS,
+// July 2026), tables 4.1.1 and 4.4.1-2:
+//   DBH from height -- inverted Curtis-Arney, H(ft) = 4.5 + P2 exp(-P3 D(in)^P4):
+//     white oak 170.1331 3.2782 -0.4874   bur oak (scarlet oak surrogate) 196.0565 3.0067 -0.3850
+//     red oak   700.0636 4.1061 -0.2139   black oak 224.7163 3.1165 -0.3598
+//     shagbark hickory 337.6685 3.6273 -0.3208   sugar maple 209.8555 2.9528 -0.3679
+//   forest-grown crown width, Bechtold 2003, FCW(ft) = a1 + a2 D + a4 CR% + a5 HI:
+//     white oak 3.2375 1.5234 0.0455 -0.0324 (< 69 ft)   bur oak 1.7827 1.6549 0.0343 (< 61)
+//     red oak   2.8908 1.4077 0.0643 (< 82)              black oak 2.8974 1.3697 0.0671 (< 52)
+//     hickory   4.5453 1.3721 0.0430 (< 54)              sugar maple 4.9399 1.0727 0.1096 -0.0493 (< 54)
+//   open-grown crown width, OCW(ft):
+//     white oak 1.80 + 1.883 D (Krajicek 1961)   black oak 4.51 + 1.67 D (Krajicek)
+//     bur oak 0.942 + 3.539 D^0.7952 (Ek 1974)   red oak 2.85 + 3.782 D^0.7968 (Ek)
+//     hickory 2.36 + 3.548 D^0.7986 (Ek)         sugar maple 0.868 + 4.15 D^0.7514 (Ek)
+//   HI, the Hopkins index, is 21.3 at the Southern Unit (42.85 N, 88.45 W, 950 ft).
+// A forest tree's DBH is the fit's; a savanna veteran's is its own (oakgen.h
+// gives it -- an open-grown oak is far stouter for its height than the fit)
+// and its crown width follows from it through the open-grown equation.
+struct PgCurtisArney {
+    float p2, p3, p4;
+};
+inline PgCurtisArney pgOakHd(int kind) {
+    switch (kind) {
+        case kPgWhiteOak: return {170.1331f, 3.2782f, -0.4874f};
+        case kPgBurOak: return {196.0565f, 3.0067f, -0.3850f};
+        case kPgRedOak: return {700.0636f, 4.1061f, -0.2139f};
+        case kPgBlackOak: return {224.7163f, 3.1165f, -0.3598f};
+        case kPgHickory: return {337.6685f, 3.6273f, -0.3208f};
+        default: return {209.8555f, 2.9528f, -0.3679f};   // sugar maple
+    }
+}
+inline float pgOakCrownWidthM(int kind, float dbhM, bool open) {
+    const float d = std::max(1.0f, dbhM * 39.37f);   // inches
+    constexpr float kHopkins = 21.3f;
+    // the species' stand-grown crown ratio, the middle of pgSp's crown base band
+    const float cr = 100.0f * (1.0f - 0.5f * (pgSp(kind).baseA + pgSp(kind).baseB));
+    float ft = 0.0f, cap = 60.0f;
+    switch (kind) {
+        case kPgWhiteOak:
+            ft = open ? 1.80f + 1.883f * d : 3.2375f + 1.5234f * d + 0.0455f * cr - 0.0324f * kHopkins, cap = 69.0f;
+            break;
+        case kPgBurOak:
+            ft = open ? 0.942f + 3.539f * std::pow(d, 0.7952f) : 1.7827f + 1.6549f * d + 0.0343f * cr;
+            cap = open ? 78.0f : 61.0f;
+            break;
+        case kPgRedOak:
+            ft = open ? 2.85f + 3.782f * std::pow(d, 0.7968f) : 2.8908f + 1.4077f * d + 0.0643f * cr, cap = 82.0f;
+            break;
+        case kPgBlackOak:
+            ft = open ? 4.51f + 1.67f * d : 2.8974f + 1.3697f * d + 0.0671f * cr, cap = 52.0f;
+            break;
+        case kPgHickory:
+            ft = open ? 2.36f + 3.548f * std::pow(d, 0.7986f) : 4.5453f + 1.3721f * d + 0.0430f * cr, cap = 54.0f;
+            break;
+        default:
+            ft = open ? 0.868f + 4.15f * std::pow(d, 0.7514f) : 4.9399f + 1.0727f * d + 0.1096f * cr - 0.0493f * kHopkins;
+            cap = 54.0f;
+            break;
+    }
+    return std::min(ft, cap) * 0.3048f;
+}
 inline float pgDbhM(int kind, float hM) {
+    // TULIP POPLAR grows tall fast: a forest-grown yellow-poplar is about 1.9 cm
+    // of DBH per metre of height (a 40 m tree ~75 cm) -- the Lake States oak
+    // fits above have no row for it.
+    if (kind == kPgTulip) return 0.019f * hM;
+    if (pgIsOak(kind)) {
+        const PgCurtisArney c = pgOakHd(kind);
+        const float hft = std::min(hM * 3.2808f - 4.5f, c.p2 * 0.97f);
+        return std::pow(std::log(c.p2 / std::max(1.0f, hft)) / c.p3, 1.0f / c.p4) / 39.37f;
+    }
     return kind == kPgQAspen ? std::pow(hM / 36.966f, 1.0f / 0.530f) : std::pow(hM / 31.658f, 1.0f / 0.504f);
 }
 inline float pgCrownWidthM(int kind, float hM, bool open) {
+    if (pgIsOak(kind)) return pgOakCrownWidthM(kind, pgDbhM(kind, hM), open);
     const float din = pgDbhM(kind, hM) * 39.37f;
     const float ft = kind == kPgQAspen ? (open ? 4.203f + 2.129f * din : 4.6305f + 1.2798f * din)
                                        : (open ? 3.639f + 1.953f * din : 5.2177f + 1.3332f * din);
     return ft * 0.3048f;
 }
 
+// THE PINES ARE GROWN HALF AGAIN THEIR MEASURED HEIGHT (user 2026-09-27: "also
+// make the pine trees 50% taller"), box and height together so every
+// proportion holds -- see PgSlot::grow. kPgSlotSpecs keeps the measured
+// heights, and the scatter matches a lidar tree to a slot by those.
+inline constexpr float kPgGrow = 1.5f;
 inline std::array<PgSlot, kPgPineCount> pgMakeSlots() {
     std::array<PgSlot, kPgPineCount> out{};
     for (int i = 0; i < kPgPineCount; ++i) {
         const PgSlotSpec &sp = kPgSlotSpecs[size_t(i)];
         const float a = sp.hM / pgMatureM(sp.kind);
         const float age = i < kPgYoungCount ? std::clamp(a, 0.1f, 0.9f) : std::clamp(a, 1.0f, 1.8f);
-        const int sz = int(sp.hM * 10.0f + 0.5f);   // 10 cm voxels
+        const int sz = int(sp.hM * kPgGrow * 10.0f + 0.5f);   // 10 cm voxels
         const float w = std::max(15.0f, float(sz) * sp.wr);
         const int sx = int(w) | 1;
         const int sy = std::max(15, int(w * sp.asp)) | 1;
-        out[size_t(i)] = {sx, sy, sz, sp.kind, age};
+        out[size_t(i)] = {sx, sy, sz, sp.kind, age, kPgGrow};
     }
     return out;
 }
@@ -786,6 +981,8 @@ struct PgAxis {
     bool dead = false;        // a whole silver snag stem
     bool broken = false;      // a jagged snapped top
     bool nod = false;         // hemlock's nodding tip
+    bool oakTop = false;      // an oak's stem that ends where it divides into its limbs
+    int oakZ1 = 0;            // ...and where it would have gone on to
     float cLo = 0, cHi = -1;  // whorl band, z (cHi < cLo: no crown)
     float rx = 1, ry = 1;     // crown radii at the widest
     float awayAz = 0, away = 0;  // shortens limbs pointing back at a partner stem
@@ -889,11 +1086,18 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     // a stunted tree is OLD whatever its height: big plates, stubs, clumps
     const float old = std::max(age - 1.0f, (tr & kPgStunted) ? 0.7f : 0.0f);
     const float hm = float(H) * 0.1f;
+    const float gr = std::max(1.0f, sl.grow);
     const float twoPi = 2.0f * kPgPi;
     PgRng r(seed);
     PgSp sp = pgSp(kind);
     const bool fir = kind == kPgRedFir, hem = kind == kPgHemlock;
     const bool broad = kind == kPgBirch || kind == kPgQAspen;
+    // THE OAK WOOD (oakgen.h): every place an oak or a hickory differs from a
+    // pine or a birch is an `oak` branch. No line a pine or a birch reaches
+    // draws from `r` differently for it, so those models are byte-identical.
+    const bool oak = pgIsOak(kind);
+    // open-grown: the savanna forms -- a short bole, a crown wider than tall
+    const bool openOak = oak && (form == kPgDome || form == kPgUmbrella || form == kPgFull);
 
     // -- SIZE --------------------------------------------------------------------
     // Needles are needles at any height (a tuft is a tuft); whorl spacing grows
@@ -905,7 +1109,7 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
         sp.twigLen *= std::clamp(std::sqrt(s), 0.6f, 1.2f);
         // (a broadleaf's leaf spray keeps nearly its size on a small tree:
         // leaves are leaves, and a crown of specks reads as a bare one)
-        const float ts = std::clamp(std::sqrt(s), broad ? 0.85f : young ? 0.5f : 0.65f, 1.0f);
+        const float ts = std::clamp(std::sqrt(s), (broad || oak) ? 0.85f : young ? 0.5f : 0.65f, 1.0f);
         sp.tuftLen *= ts;
         sp.tuftN = std::max(6, int(float(sp.tuftN) * ts));
         if (young) sp.deadChance *= 0.4f, sp.snagA = sp.snagA / 3, sp.snagB = std::max(sp.snagA, sp.snagB / 2);
@@ -968,12 +1172,65 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             cC = pal.add(PgCol{74, 74, 79}), cFis = pal.add(PgCol{43, 43, 47});
             cDead = cC, cLimb = cB, cPale = cA, cChar = cFis, cCone = cC, cCone2 = cFis, cFleck = cFis;
             break;
+        // THE OAK WOOD'S BARKS, every colour one the pines or the birches
+        // already put in the world's table (the palette is full): the
+        // whitebark's pale bark and chalk, the birch's dark grey, the pine9
+        // browns, the fissure dark, the hemlock's red-brown, the catface char
+        // and the Jeffrey's cinnamon for a black oak's orange inner bark.
+        // cA the plates, cB the second plate tone (the red oak's shiny
+        // stripe), cC the third, cFis the furrows; twigs are grey.
+        case kPgWhiteOak:   // light ash-grey, shallow fissures, scaly plates
+            // NOT THE CHALK: (178,175,184) reads white in the sun and a white
+            // oak stand read as a birch wood (2026-09-27 render). Ash-grey plates
+            // with a brown cast, brown-black in the fissures.
+            cA = pal.add(kPgPaleBark), cB = pal.add(kPgW1), cC = pal.add(kPgGrey), cFis = pal.add(kPgFissure);
+            cLimb = cC, cDead = cA;
+            break;
+        case kPgBurOak:     // CHESTNUT OAK: dark grey-brown, massive V-furrowed ridges
+            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgW0), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgRedOak:     // dark grey ridges with a pale shiny stripe down each: "ski tracks"
+            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgHemBark), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgBlackOak:   // near-black blocks, the orange inner bark in the furrows
+            cA = pal.add(kPgChar), cB = pal.add(kPgGrey), cC = pal.add(kPgOrange), cFis = pal.add(kPgFissure);
+            cLimb = cB, cDead = pal.add(kPgPaleBark);
+            break;
+        case kPgHickory:    // grey shaggy strips peeling away
+            cA = pal.add(kPgPaleBark), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cLimb = cB, cDead = pal.add(kPgChalk);
+            break;
+        case kPgHardwood:   // red maple / blackgum: grey furrowed plates
+            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgTulip:      // light grey, interlacing furrows in a diamond net
+            cA = pal.add(kPgPaleBark), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cLimb = cB, cDead = cA;
+            break;
         default:  // hemlock
             cA = pal.add(kPgHemBark), cB = pal.add(kPgW0), cFis = pal.add(kPgFissure), cDead = pal.add(kPgGrey);
             cCone = pal.add(kPgW1);
             cC = cDead, cLimb = cB, cPale = cDead, cChar = cFis, cCone2 = cCone, cFleck = cB;
             break;
     }
+    // A SNAG'S SILVERED WOOD, where the bark has sloughed off (kPgDead): the
+    // whitebark's pale bark and chalk, already in the world's table, so the full
+    // palette pays nothing. Reused when this species already has the entry.
+    const bool snag = has(kPgDead);
+    auto addOnce = [&pal](PgCol k) -> uint8_t {
+        for (size_t i = 0; i < pal.c.size(); ++i)
+            if (pal.c[i][0] == k.r && pal.c[i][1] == k.g && pal.c[i][2] == k.b) return uint8_t(i + 1);
+        return pal.add(k);
+    };
+    if (oak) {
+        cPale = cDead, cCone = cA, cCone2 = cB, cFleck = cC;
+        cChar = has(kPgCatface) ? addOnce(kPgChar) : cFis;   // a fire scar's charred hollow
+    }
+    const uint8_t cSilA = snag ? addOnce(kPgPaleBark) : cDead;
+    const uint8_t cSilB = snag ? addOnce(kPgChalk) : cDead;
     const uint8_t firstLeaf = uint8_t(pal.c.size() + 1);
     std::vector<uint8_t> greens;
     switch (kind) {
@@ -987,6 +1244,28 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
         case kPgQAspen:   // the originals' four greens, dark to light
             greens = {pal.add(PgCol{82, 115, 47}), pal.add(PgCol{105, 143, 51}), pal.add(PgCol{107, 141, 77}),
                       pal.add(PgCol{134, 167, 89})};
+            break;
+        // THE OAK WOOD'S LEAVES, dark to light, all greens the pines or the
+        // birches already mint: white and bur oak the bluer (the glaucous is
+        // the white pine's), red oak glossier and brighter (the birch green),
+        // black oak the deep shiny green, hickory's compound leaves the
+        // yellow-green, the maples the birch set's four.
+        case kPgWhiteOak: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB4), pal.add(kPgGlaucous)}; break;
+        // chestnut oak: the glossy yellow-green of a chestnut's leaf
+        case kPgBurOak: greens = {pal.add(kPgBG0), pal.add(kPgB4), pal.add(PgCol{105, 143, 51}), pal.add(kPgB2)}; break;
+        // tulip poplar: the brightest canopy on the mountain, yellow-green
+        case kPgTulip:
+            greens = {pal.add(kPgB4), pal.add(PgCol{134, 167, 89}), pal.add(PgCol{105, 143, 51}), pal.add(kPgB2)};
+            break;
+        case kPgRedOak:
+            greens = {pal.add(kPgBG0), pal.add(kPgB4), pal.add(PgCol{105, 143, 51}), pal.add(kPgB2)};
+            break;
+        case kPgBlackOak: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB4), pal.add(kPgB2)}; break;
+        case kPgHickory:
+            greens = {pal.add(kPgB4), pal.add(kPgN4), pal.add(PgCol{105, 143, 51}), pal.add(kPgB2)};
+            break;
+        case kPgHardwood:
+            greens = {pal.add(kPgB4), pal.add(PgCol{105, 143, 51}), pal.add(kPgB2), pal.add(PgCol{134, 167, 89})};
             break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
@@ -1012,9 +1291,16 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     // radius at breast height (boleR's taper and flare undone so z = 13 reads
     // it). A 20 m birch is 40 cm through, a 10 m one 10 cm.
     if (broad)
-        r0 = 5.0f * pgDbhM(kind, hm) / std::pow(std::max(0.2f, 1.0f - 13.0f / float(H)), 0.85f) *
+        r0 = 5.0f * gr * pgDbhM(kind, hm / gr) / std::pow(std::max(0.2f, 1.0f - 13.0f / float(H)), 0.85f) *
              r.range(0.92f, 1.08f) * (1.0f + 0.1f * old);
-    if (form == kPgHigh) r0 *= 0.72f;
+    // AN OAK'S TRUNK IS THE MEASURED ONE TOO -- the FVS Lake States height-
+    // diameter fit -- and an adult's `age` is how much STOUTER than the fit
+    // it is: 1 for a forest tree, 2-3 for a savanna veteran whose DBH oakgen
+    // gives (a 20 m open-grown bur oak is a metre through, a forest one 45 cm).
+    if (oak)
+        r0 = 5.0f * gr * pgDbhM(kind, hm / gr) / std::pow(std::max(0.2f, 1.0f - 13.0f / float(H)), 0.85f) *
+             r.range(0.94f, 1.06f) * (young ? 1.0f : std::clamp(age, 1.0f, 3.5f));
+    if (form == kPgHigh && !oak) r0 *= 0.72f;   // (an oak's fit is already a stand tree's)
     // THE STUNTED VETERAN: centuries of growth rings on a 10 m tree -- a
     // bole as thick as a 30 m tree's, short internodes, gnarled limbs.
     if (has(kPgStunted)) r0 *= 1.9f;
@@ -1087,6 +1373,21 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             case kPgHigh: baseF = r.range(0.66f, 0.75f); break;
             case kPgSpire: baseF = r.range(0.06f, 0.14f); break;
             case kPgSparse: baseF = r.range(sp.baseA, sp.baseB) + 0.04f; break;
+            default: baseF = r.range(sp.baseA, sp.baseB); break;
+        }
+    }
+    // AN OAK'S CROWN BASE is the fork: where the bole divides into its
+    // scaffold limbs. A stand tree's is the measured crown ratio (pgSp); an
+    // open-grown oak forks low, 1.5-4 m up -- the savanna oak's short
+    // massive bole -- and a suppressed one high.
+    if (oak) {
+        switch (form) {
+            case kPgFull: baseF = r.range(0.07f, 0.12f); break;
+            case kPgDome: baseF = r.range(0.12f, 0.19f); break;
+            case kPgUmbrella: baseF = r.range(0.1f, 0.16f); break;
+            case kPgHigh: baseF = r.range(0.6f, 0.7f); break;
+            case kPgSpire: baseF = r.range(0.08f, 0.18f); break;
+            case kPgSparse: baseF = r.range(0.3f, 0.4f); break;
             default: baseF = r.range(sp.baseA, sp.baseB); break;
         }
     }
@@ -1172,6 +1473,12 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             [&](float z) {
                 float rr = boleR(z, topLost ? zTop : mainTop, r0);
                 if (forkD > 0.0f && z > forkZ) rr *= 0.8f;
+                // AN OAK'S BOLE LOSES ITSELF IN ITS LIMBS (deliquescent):
+                // above the fork what goes on up is one limb among several --
+                // wholly so in an open-grown oak, much less in a hickory
+                if (oak && !young && z > crownBase)
+                    rr *= 1.0f - (openOak ? 0.55f : kind == kPgHickory ? 0.15f : 0.35f) *
+                                     std::min(1.0f, (z - crownBase) / std::max(8.0f, float(H) * 0.2f));
                 return rr;
             });
         a.bole = true;
@@ -1223,7 +1530,8 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             }
             ax[0].cHi = std::min(ax[0].cHi, zBreak - float(H) * 0.04f);
         }
-        if (has(kPgSpike)) {
+        // (an oak's stag head is its top limbs dying back: see the oak crown)
+        if (has(kPgSpike) && !oak) {
             // THE SPIKE TOP: the leader died (lightning, drought, a bark
             // beetle) and stands on as a bleached spike; a limb just under it
             // turned up and carries on as the new leader.
@@ -1267,6 +1575,53 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     for (PgAxis &a : ax)
         if (hem && has(kPgNod) && !a.dead && !a.broken && a.deadAbove > 1e8f) a.nod = true;
 
+    // -- A SNAG: EVERY STEM DEAD ------------------------------------------------------
+    // The dead-stem path does the rest -- limbs grown short and grey, twigs
+    // snapped, no needles, lichen on the dead wood, stubs up the bole (see
+    // `dead` in spawn and branch). Most snags have lost their top; the break
+    // is where the stem ends, at the thickness it had there, not a taper to a
+    // point. Hashed off the seed, not drawn from `r`: no live tree's stream moves.
+    if (snag) {
+        for (PgAxis &a : ax) {
+            a.dead = true;
+            a.nod = false;
+        }
+        if (!ax.empty() && pgHashF(pgHash(seed ^ 0x51A6u)) < 0.7f) {
+            PgAxis &m0 = ax[0];
+            const int keep = std::max(8, int(float(m0.z1 - m0.z0) * (0.78f + 0.14f * pgHashF(pgHash(seed ^ 0x51A7u)))));
+            if (keep < m0.z1 - m0.z0) {
+                m0.z1 = m0.z0 + keep;
+                m0.c.resize(size_t(keep) + 1);
+                m0.r.resize(size_t(keep) + 1);
+                m0.cHi = std::min(m0.cHi, float(m0.z1) - 2.0f);
+                m0.broken = true;
+            }
+        }
+    }
+
+    // AN OAK'S STEM ENDS IN ITS LIMBS. Past the fork an oak has no leader:
+    // the bole divides into scaffold limbs of nearly its own girth, and the
+    // crown's top is theirs. So each crowned stem stops a little into its
+    // crown (a fifth of the way on an open-grown or veteran oak, half on a
+    // stand oak), tapering into the joint; the oak crown below grows the
+    // limbs, and its tallest keep the apex the crown cap is drawn from. A
+    // hickory (and a column) keeps its leader: its crown is excurrent.
+    // (A storm-broken oak keeps its stub and the new leaders round it.)
+    if (oak && !young && kind != kPgHickory && form != kPgColumn && !has(kPgBroken)) {
+        const float frac = openOak || form == kPgSparse ? 0.22f : 0.45f;
+        for (PgAxis &a : ax) {
+            if (a.dead || a.broken || a.deadAbove < 1e8f || a.cHi <= a.cLo) continue;
+            const int zc = int(a.cLo + (a.cHi - a.cLo) * frac);
+            if (zc >= a.z1 - 4 || zc <= a.z0 + 6) continue;
+            a.oakZ1 = a.z1;
+            a.z1 = zc;
+            a.c.resize(size_t(zc - a.z0) + 1);
+            a.r.resize(size_t(zc - a.z0) + 1);
+            for (int k = 0; k < 4; ++k) a.r[a.r.size() - 1 - size_t(k)] *= 0.7f + 0.075f * float(k);
+            a.oakTop = true;
+        }
+    }
+
     // Crown radii: the box less how far the stem strays from the centre
     // through its crown, so a leaning tree's crown is not flattened on the wall.
     for (PgAxis &a : ax) {
@@ -1307,6 +1662,13 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
         case kPgRedFir: ps = {3.8f, 17.0f, 0.32f, 0.06f}; break;            // deep long furrows
         case kPgSugarPine: ps = {3.2f, 22.0f, 0.3f, 0.05f}; break;          // long purple-brown ridges
         case kPgHemlock: ps = {3.0f, 8.0f, 0.34f, 0.12f}; break;            // deeply furrowed
+        case kPgWhiteOak: ps = {2.6f, 4.0f, 0.2f, 0.22f}; break;            // small scaly plates, shallow
+        case kPgBurOak: ps = {3.0f, 10.0f, 0.36f, 0.1f}; break;             // deep corky ridges
+        case kPgRedOak: ps = {3.4f, 28.0f, 0.3f, 0.03f}; break;             // long flat ridges: ski tracks
+        case kPgBlackOak: ps = {2.8f, 3.4f, 0.28f, 0.24f}; break;           // blocky, near black
+        case kPgHickory: ps = {2.4f, 26.0f, 0.22f, 0.05f}; break;           // long loose strips
+        case kPgHardwood: ps = {3.0f, 9.0f, 0.26f, 0.12f}; break;           // furrowed grey plates
+        case kPgTulip: ps = {2.6f, 7.0f, 0.3f, 0.14f}; break;               // interlacing diamond furrows
         default: plates = false; break;                                      // lodgepole scales, whitebark smooth
     }
     // The birch's eyes -- shed-branch scars on each bole below its crown --
@@ -1342,11 +1704,21 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     // litter piles against it; a charred hollow, rolled callus at its edges.
     const float cfAz = r.range(0.0f, twoPi), cfH = std::min(float(H) * 0.14f, r.range(18.0f, 30.0f));
     const float cfW = r.range(0.7f, 1.0f);
+    // how high a snag's bark still holds, 10-70% of the box (kPgDead)
+    const float snagBarkZ = float(H) * (0.1f + 0.6f * pgHashF(pgHash(seed ^ 0xBA4Cu)));
     auto barkCol = [&](const PgAxis &a, size_t ai, int X, int Y, int z, float fx, float fy, float d, float rad,
                        bool *recess) -> uint8_t {
         *recess = false;
         const uint32_t h = pgHash3(X, Y, z, bs);
-        if (a.dead) return pgHashF(h) < 0.2f ? cC : (pgNoise3(X * 0.4f, Y * 0.4f, z * 0.12f, bs) > 0.5f ? cB : cA);
+        // A SNAG KEEPS ITS BARK LOW and loses it from the top down: above a
+        // ragged line the wood is silver, below it the species' own bark.
+        if (a.dead && snag) {
+            const float line = snagBarkZ + (pgNoise3(X * 0.3f, Y * 0.3f, z * 0.05f, bs ^ 0x5A6u) - 0.5f) * 40.0f;
+            if (float(z) >= line)
+                return pgHashF(h) < 0.18f ? cDead : (pgNoise3(X * 0.4f, Y * 0.4f, z * 0.12f, bs) > 0.5f ? cSilA : cSilB);
+        } else if (a.dead) {
+            return pgHashF(h) < 0.2f ? cC : (pgNoise3(X * 0.4f, Y * 0.4f, z * 0.12f, bs) > 0.5f ? cB : cA);
+        }
         if (float(z) > a.deadAbove || (a.broken && z > a.z1 - 3)) return pgHashF(h) < 0.35f ? cDead : cPale;
         const float th = std::atan2(fy, fx) + kPgPi;
         if (ai == 0 && has(kPgLightning) && float(z) > stripLo) {
@@ -1364,6 +1736,70 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
                 return cChar;
             }
             if (ang < half + 0.3f) return cC;  // the callus roll
+        }
+        if (oak) {
+            // THE OAK WOOD'S BARKS. A sapling's is smooth grey; an adult's is
+            // plates on the unrolled cylinder like a pine's, coloured and cut
+            // by species (see the palette above for what each colour is).
+            if (young) {
+                const float n = pgNoise3(X * 0.4f, Y * 0.4f, z * 0.15f, bs);
+                if (pgHashF(h) < 0.05f) return cFis;
+                return kind == kPgWhiteOak || kind == kPgHickory ? (n > 0.55f ? cB : cA) : (n > 0.6f ? cB : cA);
+            }
+            const float cu = th / twoPi * float(ncol);
+            const int col = int(cu) % ncol;
+            const float fu = cu - std::floor(cu);
+            const float off = pgHashF(pgHash(uint32_t(col) * 0x9e3779b9u ^ bs)) * ps.ph;
+            const float cv = (float(z) + off) / ps.ph;
+            const int row = int(std::floor(cv));
+            const float fv = cv - std::floor(cv);
+            const float hp = pgHashF(pgHash3(col, row, 7, bs));
+            const float fleck = pgHashF(pgHash3(X, Y, z, bs ^ 0x51u));
+            const bool furrow = fu < ps.fu || fv < ps.fv;
+            switch (kind) {
+                case kPgWhiteOak:
+                    // shallow fissures; pale plates, the upper ones loose
+                    // scales lighter at their lower edge
+                    if (furrow) {
+                        if (fu < ps.fu * 0.5f && rad > 2.2f && d > rad - 0.7f) *recess = true;
+                        return cC;
+                    }
+                    if (fleck < 0.06f) return cC;
+                    return (hp < 0.55f) != (fv > 0.8f) ? cA : cB;
+                case kPgBurOak:
+                    if (furrow) {
+                        if (rad > 2.2f && d > rad - 0.7f) *recess = true;
+                        return fleck < 0.3f ? cC : cFis;
+                    }
+                    if (fleck < 0.1f) return cB;   // corky, light-catching
+                    return hp < 0.55f ? cA : hp < 0.82f ? cC : cB;
+                case kPgRedOak:
+                    if (furrow) {
+                        if (rad > 2.2f && d > rad - 0.7f) *recess = true;
+                        return fleck < 0.4f ? cC : cFis;
+                    }
+                    // the stripe down the middle of each ridge
+                    if (fu > 0.48f && fu < 0.78f && fleck > 0.08f) return cB;
+                    return fleck < 0.05f ? cC : cA;
+                case kPgBlackOak:
+                    if (furrow) {
+                        if (rad > 2.2f && d > rad - 0.7f) *recess = true;
+                        return fleck < 0.18f ? cC : cFis;   // the orange inner bark
+                    }
+                    return hp < 0.62f ? cA : cB;
+                case kPgHickory:
+                    if (furrow) {
+                        if (rad > 2.2f && d > rad - 0.7f) *recess = true;
+                        return cFis;
+                    }
+                    return hp < 0.55f ? cA : hp < 0.85f ? cB : cC;
+                default:   // maple / basswood
+                    if (furrow) {
+                        if (rad > 2.2f && d > rad - 0.7f) *recess = true;
+                        return cFis;
+                    }
+                    return hp < 0.55f ? cA : hp < 0.85f ? cB : cC;
+            }
         }
         if (broad) {
             // PAPER BIRCH AND ASPEN: chalk and cream in patches (an aspen's
@@ -1509,6 +1945,33 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             pgLimb(g, p - PgV3{0, 0, rc * 0.5f}, p + d * 0.6f + PgV3{0, 0, rc * 0.4f}, rc, rc * 0.7f, cFis);
         }
     }
+    // -- A SHAGBARK'S STRIPS --------------------------------------------------
+    // The hickory's name: long plates of bark, a hand wide and a foot or two
+    // long, loose at both ends and curling away from the trunk, held on in
+    // the middle. Drawn as a vertical run of voxels off the bark, lifted
+    // further toward each end; grey on the face, brown where it turns out.
+    if (oak && kind == kPgHickory && !young) {
+        const PgAxis &a = ax[0];
+        const float zHi = std::max(14.0f, a.cHi > a.cLo ? a.cLo : float(H) * 0.5f);
+        const int n = int(float(H) / 5.0f);
+        for (int k = 0; k < n; ++k) {
+            const float z0 = r.range(6.0f, zHi), az = r.range(0.0f, twoPi);
+            const float len = r.range(6.0f, 16.0f);
+            const int w = r.irange(1, 2);
+            for (float t = 0.0f; t <= 1.0f; t += 0.5f / len) {
+                const float z = z0 + t * len;
+                const float end = std::fabs(t - 0.5f) * 2.0f;
+                const float lift = 0.7f + 1.8f * end * end;
+                const PgV3 c = a.at(z);
+                const float rad = a.rad(z);
+                for (int q = 0; q < w; ++q) {
+                    const float th = az + float(q) / std::max(1.0f, rad);
+                    const PgV3 p{c.x + std::cos(th) * (rad + lift), c.y + std::sin(th) * (rad + lift), z};
+                    g.putf(p, end > 0.75f ? cC : (q ? cB : cA));
+                }
+            }
+        }
+    }
 
     // -- FOLIAGE ---------------------------------------------------------------
     // A pine's bottle-brush: strands of needles radiating forward and up from a
@@ -1516,6 +1979,34 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     // connected to its twig and always has light through it.
     auto tuft = [&](PgV3 p, PgV3 f, float len, int n, float bright, uint32_t h, float spread = 1.05f) {
         PgRng tr2(h);
+        if (oak) {
+            // AN OAK'S LEAF CLUSTER. Oak leaves are 10-20 cm -- one or two
+            // voxels -- and crowd at the ends of the twigs (the buds cluster
+            // at the tip), so a spray is a dense, slightly flattened clump,
+            // darker at its heart and lighter on top: the dark-green mass an
+            // oak crown is built of. A hickory's compound leaves make a
+            // looser, longer spray held out along the shoot.
+            (void)n, (void)spread;
+            const bool hick = kind == kPgHickory;
+            const float rad = std::max(1.6f, len * (hick ? 1.1f : 1.0f));
+            const PgV3 c = p + f * (rad * (hick ? 0.6f : 0.4f));
+            const int R = int(std::ceil(rad)) + 1;
+            for (int dz = -R; dz <= R; ++dz)
+                for (int dy = -R; dy <= R; ++dy)
+                    for (int dx = -R; dx <= R; ++dx) {
+                        const float fz = float(dz) / (rad * 0.7f);
+                        // a cluster at a shoot's top (the crown's apex) narrows upward to a point
+                        const float taper = f.z > 0.9f ? 1.0f + 1.4f * std::max(0.0f, fz) : 1.0f;
+                        const float fx = float(dx) / rad * taper, fy = float(dy) / rad * taper;
+                        const float d = std::sqrt(fx * fx + fy * fy + fz * fz);
+                        if (d > 1.05f) continue;
+                        if (tr2.f() < (hick ? 0.15f : 0.06f) + (hick ? 0.45f : 0.38f) * d) continue;
+                        const PgV3 q = c + PgV3{float(dx), float(dy), float(dz)};
+                        if (q.z < 7.0f) continue;
+                        g.putf(q, green(bright - 0.12f + 0.25f * fz - 0.15f * (1.0f - d) + tr2.range(-0.2f, 0.2f)));
+                    }
+            return;
+        }
         if (broad) {
             // A LEAF SPRAY, NOT A NEEDLE BRUSH. A birch's or an aspen's leaves
             // are a few centimetres -- under a voxel -- and grow in small
@@ -1628,6 +2119,8 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     };
     auto lichenAt = [&](PgV3 p, uint32_t h) {
         if (!lichen || p.z < 7.0f) return;
+        // on a snag, patches above the winter snow -- not a coat on every stub
+        if (snag && (p.z < 25.0f || pgHashF(h ^ 0x11C4u) > 0.3f)) return;
         g.putf(p, cLichen);
         if (pgHashF(h) < 0.5f) g.putf(p + PgV3{0, 0, 1}, cLichen);
         if (pgHashF(h >> 5) < 0.3f) g.putf(p + PgV3{pgHashF(h >> 9) < 0.5f ? 1.0f : -1.0f, 0, 0}, cLichen);
@@ -1674,7 +2167,8 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
         return std::max(0.0f, t);
     };
     // big limbs carry the trunk's bark a little way out
-    const uint8_t cLimbBig = (kind == kPgJeffrey && !young) ? cB
+    const uint8_t cLimbBig = oak ? cA   // an oak's limbs are its trunk's bark
+                             : (kind == kPgJeffrey && !young) ? cB
                              : (kind == kPgSugarPine || kind == kPgRedFir || kind == kPgWhitebark || hem) ? cA
                                                                                                            : cLimb;
     auto foliage = [&](PgV3 p, PgV3 e, PgV3 td, float bright, float tl) {
@@ -1710,6 +2204,7 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     auto tipZOf = [&](size_t ai) {
         const PgAxis &a = ax[ai];
         if (a.dead || a.broken || a.deadAbove < 1e8f) return float(a.z1);
+        if (a.oakTop) return ai == tallest ? float(H - 1) : std::min(float(H - 1), float(a.oakZ1) + leaderLen);
         return ai == tallest ? float(H - 1) : std::min(float(H - 1), float(a.z1) + leaderLen);
     };
     std::vector<PgV3> apex;
@@ -1718,7 +2213,10 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
         apex.push_back(PgV3{c.x, c.y, tipZOf(ai)});
     }
     // (a lodgepole is a narrow pointed tree whatever its crown form)
-    const float capRc = float(std::max(hx, hy)) *
+    // (an oak's crown is a broad round dome, broadest when open-grown; a
+    // hickory's a narrow rounded column)
+    const float capRc = oak ? float(std::max(hx, hy)) * (openOak ? 0.8f : form == kPgColumn || form == kPgHigh ? 0.4f : 0.5f)
+                        : float(std::max(hx, hy)) *
                         (form == kPgSpire || form == kPgColumn || form == kPgHigh || kind == kPgLodgepole ? 0.3f
                          : form == kPgUmbrella || form == kPgSparse               ? 0.75f
                          : form == kPgArms                                         ? 0.55f
@@ -1729,6 +2227,7 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     const float capCone = form == kPgUmbrella || form == kPgSparse ? 0.3f
                           : form == kPgArms                           ? 0.4f
                           : broad                                      ? 0.45f   // a broadleaf's crown is rounded
+                          : oak                                        ? (openOak ? 0.12f : 0.4f)
                           : kind == kPgJeffrey || kind == kPgWhitebark ? 0.65f
                                                                        : 0.8f;   // the pointed species
     const uint32_t capSeed = pgHash(seed ^ 0xc4b5u);
@@ -1881,6 +2380,13 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             switch (kind) {
                 case kPgBirch:
                 case kPgQAspen:
+                case kPgWhiteOak:
+                case kPgBurOak:
+                case kPgRedOak:
+                case kPgBlackOak:
+                case kPgHickory:
+                case kPgHardwood:
+                case kPgTulip:
                     break;   // no cones on a broadleaf
                 case kPgSugarPine:
                     if (u > 0.45f && cr < (many ? 0.35f : 0.12f)) hangCone(B, r.irange(3, 5), true);
@@ -1957,7 +2463,7 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
         }
         const size_t nSeed = nodes.size();
         const float vol = 4.19f * prx * prx * prz;
-        const int na = std::clamp(int(vol * 0.025f), 20, 600);
+        const int na = std::clamp(int(vol * 0.025f), 20, int(600.0f * gr * gr * gr));
         std::vector<PgV3> at;
         for (int tries = 0; tries < na * 4 && int(at.size()) < na; ++tries) {
             const PgV3 q{pr.range(-1, 1), pr.range(-1, 1), pr.range(-1, 1)};
@@ -2040,6 +2546,7 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     if (form == kPgArms) skip = 0.5f, jitA = 0.3f, jitB = 0.6f;
     if (form == kPgHigh) sp.deadFrac = 0.0f;
     if (has(kPgThin)) skip = std::min(0.7f, skip * 1.8f), whorlSkip = std::max(whorlSkip, 0.15f);
+    if (snag) skip = std::max(skip, 0.45f), whorlSkip = std::max(whorlSkip, 0.2f);   // limbs fall off a snag
     // A FLAG is carved by the prevailing wind on a ridge: the survivors are
     // the leeward limbs, long and near level, low on a leaning stem.
     if (flag) sp.pitchLo -= 0.12f, sp.pitchHi -= 0.3f, jitA = std::max(jitA, 0.8f);
@@ -2054,6 +2561,8 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
                          // lumps of a birch's crown, grown by the same
                          // colonisation as an old pine's pads.
                          : broad                ? (has(kPgThin) ? 0.45f : 0.8f)
+                         // an oak's limbs end in the dense clumps of its crown
+                         : oak                  ? (has(kPgThin) ? 0.45f : 0.8f)
                                                 : 0.0f;
 
     // mode 0: a whorl branch; mode 2: a branch right to the box wall
@@ -2094,12 +2603,255 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
         // CLUMPS: a mature pine's long limb does not end in one tuft but in a
         // clump of its own branchlets -- the open, clumpy crown of an adult
         // Jeffrey or sugar pine, and of an old white pine.
-        if (!dead && !broken && mode == 0 && L > (broad ? 5.0f : kind == kPgSugarPine || has(kPgStunted) ? 8.0f : 16.0f) &&
+        if (!dead && !broken && mode == 0 && L > ((broad || oak) ? 5.0f : kind == kPgSugarPine || has(kPgStunted) ? 8.0f : 16.0f) &&
             r.f() < clumpP) {
             const float prx = std::min(L * r.range(0.16f, 0.24f) + 2.0f, 12.0f * padS);
             pad(P, P.size() * 6 / 10, P.back(), prx, prx * r.range(0.45f, 0.6f), 0.3f + 0.45f * u, rb);
         }
     };
+
+    // -- THE OAK CROWN: SCAFFOLD LIMBS ------------------------------------------------
+    //
+    // An oak is not whorled. Its bole runs up clear and then DIVIDES -- low and
+    // into four to six huge limbs flung out near level when it grew in the
+    // open (the savanna oak, as wide as it is tall), higher and into three or
+    // four climbing ones in a stand -- and each limb goes out in a zig-zag, a
+    // kink wherever a shoot died and a side bud took over, throwing secondary
+    // limbs to either side that end in the dense clumps of leaves the crown is
+    // made of. So here, for each crown stem: the scaffold limbs from the fork,
+    // thick, sinuous and bark-coloured; their secondaries (pgTree's own
+    // branch(), twigs and leaf clusters); a clump at every end (pad, space
+    // colonisation); then the whorl loop below fills the crown above the fork
+    // with the central stem's lesser limbs. A limb can be dead and snapped
+    // (kPgDeadLimb), the top limbs' tips dead above the leaves (kPgSpike: the
+    // stag-headed oak), and a savanna oak can carry one huge low limb out to
+    // the rim (kPgLowLimb).
+    if (oak && !young) {
+        // bark carried out along a limb in streaks; dead wood grey
+        auto limbCol = [&](int x, int y, int z, float rr, bool dead) -> uint8_t {
+            const float n = pgNoise3(float(x) * 0.3f, float(y) * 0.3f, float(z) * 0.3f, bs ^ 0x0A4Bu);
+            if (dead) return n > 0.62f ? cLimb : cDead;
+            if (rr < 1.2f) return cLimb;
+            return n < 0.5f ? cA : n < 0.68f ? cB : cFis;
+        };
+        auto oakLimb = [&](PgV3 a, PgV3 b, float ra, float rb2, bool dead) {
+            pgLine(a, b, [&](int x, int y, int z, float) { g.put(x, y, z, limbCol(x, y, z, ra, dead)); });
+            const float rm = std::max(ra, rb2) + 1.0f;
+            const int x0 = int(std::floor(std::min(a.x, b.x) - rm)), x1 = int(std::ceil(std::max(a.x, b.x) + rm));
+            const int y0 = int(std::floor(std::min(a.y, b.y) - rm)), y1 = int(std::ceil(std::max(a.y, b.y) + rm));
+            const int z0 = int(std::floor(std::min(a.z, b.z) - rm)), z1 = int(std::ceil(std::max(a.z, b.z) + rm));
+            const PgV3 ab = b - a;
+            const float l2 = std::max(1e-6f, pgDot(ab, ab));
+            for (int z = z0; z <= z1; ++z)
+                for (int y = y0; y <= y1; ++y)
+                    for (int x = x0; x <= x1; ++x) {
+                        const PgV3 p{float(x), float(y), float(z)};
+                        const float t = std::clamp(pgDot(p - a, ab) / l2, 0.0f, 1.0f);
+                        const PgV3 dd = p - (a + ab * t);
+                        const float rr = ra + (rb2 - ra) * t + 0.35f;
+                        if (pgDot(dd, dd) <= rr * rr) g.put(x, y, z, limbCol(x, y, z, rr, dead));
+                    }
+        };
+        const float padMax = 10.0f * padS;
+        // `top`: one of the limbs the stem ends in, climbing steeply to make
+        // the crown's top; `low`: the savanna oak's long low limb
+        // `lead`: the top limb that goes on to the apex and ends in the
+        // crown's highest clump, so the top is a point and not a plateau
+        // `toWall`: out to the box wall at the ordinary climb (the width promise)
+        auto scaffold = [&](size_t ai, float z, float az, float u, float m, bool deadL, bool stagTip, bool low, bool top,
+                            bool lead = false, bool toWall = false) {
+            const PgAxis &a = ax[ai];
+            const float c = std::cos(az), sn = std::sin(az);
+            const PgV3 dir{c, sn, 0.0f}, perp{-sn, c, 0.0f};
+            const float rad = a.rad(z);
+            const PgV3 A = a.at(z) + dir * (rad * 0.4f);
+            const float env = 1.0f / std::sqrt(c * c / (a.rx * a.rx) + sn * sn / (a.ry * a.ry));
+            const float padR = std::min(3.0f + env * 0.22f, padMax);   // the end clump
+            const float przE = padR * r.range(0.65f, 0.8f);   // an oak's clumps are rounded, not a pine's pads
+            float reach = (low || toWall) ? wallDist(A, az) - fol - padR * 0.4f
+                          : top ? env * r.range(0.3f, 0.55f) * std::max(m, 0.45f)
+                                : env * r.range(0.72f, 0.95f) * std::max(m, 0.45f) - padR * 0.4f;
+            reach = std::min(reach, wallDist(A, az) - fol - padR * 0.6f);
+            // under the crown cap a limb is shortened, not bent down into it
+            for (int k = 0; k < 14 && !top && reach > 5.0f && capZ(A + dir * reach) - przE * 1.4f - fol < A.z + 2.0f; ++k)
+                reach *= 0.88f;
+            if (reach < 5.0f) return;
+            // how steeply it climbs: an open-grown oak's lowest limbs run out
+            // near level, a stand oak's climb, a hickory's climb steeply
+            float elev = low ? r.range(0.03f, 0.12f)
+                         : top ? r.range(1.6f, 3.2f)
+                         : openOak ? 0.1f + 0.8f * u + r.range(-0.06f, 0.1f)
+                         : form == kPgSparse ? 0.3f + 0.8f * u + r.range(-0.1f, 0.1f)
+                                             : 0.3f + 0.9f * u + r.range(-0.1f, 0.15f);
+            if (kind == kPgHickory || form == kPgColumn || form == kPgHigh) elev += 0.5f;
+            PgV3 E = A + dir * reach + PgV3{0.0f, 0.0f, reach * elev};
+            if (lead) {
+                const PgV3 ap = a.at(float(a.z1));
+                E = PgV3{ap.x + r.range(-1.5f, 1.5f), ap.y + r.range(-1.5f, 1.5f), tipZOf(ai) - sp.tuftLen * 1.2f};
+            } else {
+                E.z = stagTip ? std::min(float(H) - 4.0f, capZ(E) - 1.0f)   // dead, standing out of the leaves
+                              : std::min(E.z, capZ(E) - przE * 1.4f - fol);
+                E.z = std::clamp(E.z, std::max(zMinTip, 10.0f), zMaxTip);
+            }
+            const float len = pgLen(E - A);
+            const int nseg = std::clamp(int(len / 9.0f), 3, 10);
+            // THE ZIG-ZAG: each joint stepped to alternate sides of the line
+            const float kinkAmp = r.range(0.22f, 0.38f) * len / float(nseg);
+            // a long near-level limb bows down mid-way and turns up at its end
+            const float sag = (low || (openOak && u < 0.35f)) ? r.range(0.05f, 0.1f) * reach : 0.0f;
+            const float limX = float(hx) - 1.0f - fol, limY = float(hy) - 1.0f - fol;
+            std::vector<PgV3> K{A};
+            int side = (r.next() & 1u) ? 1 : -1;
+            for (int k = 1; k <= nseg; ++k) {
+                const float t = float(k) / float(nseg);
+                PgV3 q = A + (E - A) * t;
+                q.z -= sag * std::sin(kPgPi * t);
+                if (k < nseg) {
+                    q = q + perp * (float(side) * kinkAmp * r.range(0.6f, 1.2f));
+                    q.z += r.range(-0.5f, 0.5f) * kinkAmp;
+                }
+                side = -side;
+                q.x = std::clamp(q.x, -limX, limX), q.y = std::clamp(q.y, -limY, limY);
+                q.z = std::clamp(std::min(q.z, capZ(q) - fol), 8.0f, zMaxTip);
+                K.push_back(q);
+            }
+            std::vector<float> cum(K.size(), 0.0f);
+            for (size_t i = 1; i < K.size(); ++i) cum[i] = cum[i - 1] + pgLen(K[i] - K[i - 1]);
+            const float total = std::max(1.0f, cum.back());
+            const float rb0 = std::max(1.0f, rad * (openOak ? r.range(0.5f, 0.62f) : r.range(0.4f, 0.54f)) * (low ? 0.85f : 1.0f));
+            auto radAt = [&](float t) { return std::max(0.5f, rb0 * (1.0f - 0.62f * t)); };
+            // a dead limb snapped part-way out; a stag-headed top dead past here
+            const int keepSeg = deadL ? std::max(1, int(float(nseg) * r.range(0.4f, 0.7f))) : nseg;
+            const float deadFrom = stagTip ? r.range(0.55f, 0.72f) : 2.0f;
+            for (int i = 0; i < keepSeg; ++i) {
+                const float t0 = cum[size_t(i)] / total, t1 = cum[size_t(i) + 1] / total;
+                oakLimb(K[size_t(i)], K[size_t(i) + 1], radAt(t0), radAt(t1), deadL || t0 >= deadFrom);
+            }
+            auto atK = [&](float sA, PgV3 *tan) {
+                size_t i = 1;
+                while (i + 1 < K.size() && cum[i] < sA) ++i;
+                const float sg = std::max(1e-4f, cum[i] - cum[i - 1]);
+                const float t = std::clamp((sA - cum[i - 1]) / sg, 0.0f, 1.0f);
+                if (tan) *tan = pgNorm(K[i] - K[i - 1]);
+                return K[i - 1] + (K[i] - K[i - 1]) * t;
+            };
+            // SECONDARY LIMBS, to alternate sides, each ending in a clump
+            const float gap2 = r.range(5.0f, 8.0f) * std::clamp(std::sqrt(s), 0.8f, 1.3f);
+            const float endArc = cum[size_t(keepSeg)];
+            int sd = (r.next() & 1u) ? 1 : -1;
+            for (float sA = total * (openOak ? 0.15f : 0.2f); sA < endArc - 2.0f; sA += gap2 * r.range(0.75f, 1.25f)) {
+                const float t = sA / total;
+                PgV3 tn;
+                const PgV3 p = atK(sA, &tn);
+                sd = -sd;
+                const bool dS = deadL || t >= deadFrom;
+                const float taz = std::atan2(tn.y, tn.x) + float(sd) * r.range(0.5f, 1.15f);
+                const PgV3 hd{std::cos(taz), std::sin(taz), 0.0f};
+                float L = std::min((total - sA) * r.range(0.35f, 0.6f) + reach * r.range(0.15f, 0.25f),
+                                   wallDist(p, taz) - fol - 1.0f);
+                // inside the crown's envelope about its stem, and under the cap
+                const PgV3 o = a.at(p.z);
+                for (int k = 0; k < 12 && L > 3.0f; ++k) {
+                    const PgV3 q = p + hd * L;
+                    const float ex = (q.x - o.x) / a.rx, ey = (q.y - o.y) / a.ry;
+                    if (ex * ex + ey * ey <= 1.0f && capZ(q) - fol > p.z) break;
+                    L *= 0.85f;
+                }
+                if (L < 3.0f) continue;
+                if (dS) L *= r.range(0.3f, 0.6f);
+                const float uu = std::clamp((p.z - crownBase) / std::max(1.0f, float(H) - crownBase), 0.0f, 1.0f);
+                const float rbS = std::max(0.35f, radAt(t) * r.range(0.35f, 0.5f));
+                const bool snapped = !dS && has(kPgSnags) && r.f() < 0.12f;
+                const std::vector<PgV3> Q = branch(p, taz, snapped ? L * 0.3f : L, uu, dS || snapped, rbS, style0, true, 0.0f);
+                if (!dS && !snapped && L > 4.0f && r.f() < clumpP) {
+                    const float prx = std::min(L * r.range(0.25f, 0.35f) + 3.0f, padMax);
+                    pad(Q, Q.size() * 6 / 10, Q.back(), prx, prx * r.range(0.65f, 0.85f), 0.3f + 0.45f * uu, rbS);
+                }
+            }
+            // the limb's own end: the big clump it carries out to the rim --
+            // or, on the leading limb, the leaf cluster that is the crown's top
+            if (lead && !stagTip) {
+                tuft(E, PgV3{0.0f, 0.0f, 1.0f}, sp.tuftLen, sp.tuftN, 0.8f, pgHash(hs += 0x1eadu));
+                pad(K, K.size() - 1, E - PgV3{0.0f, 0.0f, przE}, padR * 0.6f, przE * 0.8f, 0.7f, radAt(1.0f));
+            } else if (!deadL && !stagTip) {
+                pad(K, K.size() - 1, E, padR, przE, 0.35f + 0.4f * u, radAt(1.0f));
+            }
+        };
+
+        const float rMain = std::max(1.0f, ax[0].rad(ax[0].cLo));
+        std::vector<size_t> crownAx;
+        for (size_t ai = 0; ai < ax.size(); ++ai)
+            if (!ax[ai].dead && ax[ai].cHi > ax[ai].cLo + 6.0f) crownAx.push_back(ai);
+        bool first = true;
+        for (size_t ai : crownAx) {
+            PgAxis &a = ax[ai];
+            const float span = a.cHi - a.cLo;
+            const float share = std::clamp(a.rad(a.cLo) / rMain, 0.35f, 1.0f);
+            int nS = openOak ? r.irange(5, 7)
+                     : form == kPgSparse ? r.irange(4, 6)
+                     : (form == kPgColumn || form == kPgHigh) ? r.irange(3, 4)
+                                                              : r.irange(4, 5);
+            nS = std::max(1, int(std::lround(float(nS) * share * (crownAx.size() > 1 ? 0.65f : 1.0f))));
+            // the limbs leave the stem between the fork and where it ends
+            const float zoneF = a.oakTop ? (float(a.z1) - a.cLo) / std::max(1.0f, span) : 0.4f;
+            const float az0 = r.range(0.0f, twoPi);
+            const int deadI = (first && has(kPgDeadLimb)) ? r.irange(0, nS - 1) : -1;
+            for (int i = 0; i < nS; ++i) {
+                const float fi = (float(i) + r.range(0.0f, 0.8f)) / float(nS);
+                const float z = a.cLo + span * zoneF * fi;
+                const float az = az0 + float(i) * 2.39996f + r.range(-0.45f, 0.45f);
+                const float m = maskAz(a, az);
+                if (m < 0.15f) continue;
+                scaffold(ai, z, az, fi, m, i == deadI, false, false, false);
+            }
+            // ...and the limbs it ends in, climbing to the crown's top. A
+            // stag-headed oak's are dead past the leaves.
+            if (a.oakTop) {
+                const int nT = r.irange(2, 3);
+                const float azT = r.range(0.0f, twoPi);
+                for (int k = 0; k < nT; ++k) {
+                    const float az = azT + twoPi * float(k) / float(nT) + r.range(-0.4f, 0.4f);
+                    scaffold(ai, float(a.z1) - 1.0f, az, 1.0f, std::max(0.5f, maskAz(a, az)), false,
+                             has(kPgSpike) && first && k < 2, false, true, k == 0);
+                }
+            }
+            if (first && has(kPgLowLimb)) {
+                // out along the box's long side (the lit side of a one-sided tree)
+                const float zl = std::max(12.0f, std::min(a.cLo - 2.0f, float(H) * r.range(0.07f, 0.12f)));
+                scaffold(ai, std::max(zl, float(a.z0) + 1.0f), leeAz + r.range(-0.3f, 0.3f), 0.0f, 1.0f, false, false, true, false);
+            }
+            // the whorl loop fills the crown above the scaffolds of a stem
+            // that goes on up (a hickory's); an oak's own stem has ended
+            if (a.oakTop) a.cHi = a.cLo - 1.0f;
+            else a.cLo += span * zoneF * 0.8f;
+            first = false;
+        }
+        // THE WIDTH PROMISE, KEPT BY A LIMB: pgTree's own (below) sends a
+        // thin branch to the wall; an oak short of its box on an axis grows
+        // another scaffold that way instead, from the fork, out near level.
+        if (!crownAx.empty())
+            for (int axis = 0; axis < 2; ++axis)
+                for (int tries = 0; tries < 2; ++tries) {
+                    int ext = 0;
+                    for (int zz = 0; zz < g.nz; ++zz)
+                        for (int yy = 0; yy < g.ny; ++yy) {
+                            const uint8_t *row = &g.v[g.idx(0, yy, zz)];
+                            for (int xx = 0; xx < g.nx; ++xx)
+                                if (row[xx]) ext = std::max(ext, axis == 0 ? std::abs(xx - g.cx) : std::abs(yy - g.cy));
+                        }
+                    const int half = axis == 0 ? hx : hy;
+                    if (float(ext) >= float(half) * 0.95f) break;
+                    const size_t ai = crownAx[0];
+                    const PgAxis &a = ax[ai];
+                    const float base = axis == 0 ? 0.0f : 1.5708f;
+                    const bool neg = maskAz(a, base + kPgPi) > maskAz(a, base) + 0.05f ? true
+                                     : maskAz(a, base) > maskAz(a, base + kPgPi) + 0.05f ? false
+                                                                                           : (r.next() & 1u) != 0u;
+                    const float zs = std::min(float(a.z1) - 1.0f, a.cLo + r.range(0.0f, 0.15f) * float(H));
+                    scaffold(ai, std::max(zs, float(a.z0) + 8.0f), base + (neg ? kPgPi : 0.0f) + r.range(-0.12f, 0.12f), 0.3f,
+                             1.0f, false, false, openOak, false, false, true);
+                }
+    }
 
     for (size_t ai = 0; ai < ax.size(); ++ai) {
         const PgAxis &a = ax[ai];
@@ -2129,7 +2881,8 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     }
 
     // -- THE OLD-GROWTH CROWNS ---------------------------------------------------
-    if (form == kPgSparse || form == kPgUmbrella) {
+    // (an oak's veteran forms are its scaffold limbs, grown above)
+    if ((form == kPgSparse || form == kPgUmbrella) && !oak) {
         // A VETERAN'S FEW MASSIVE LIMBS, each ending in a pad, with sky
         // between them; or, for the broad dome, limbs that climb until their
         // pads all end level with the leader.
@@ -2170,7 +2923,9 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
                                     : L * r.range(0.3f, 0.75f) * (1.0f - 0.3f * u);
             const float lift = std::max(L * 0.15f, std::min(lift0, capZ(endH) - przU * 1.4f - fol - A.z));
             const float rb = std::min({sp.rMaxPerM * hm * 1.5f, rad * 0.55f, 0.4f + L * 0.045f});
-            if (has(kPgSnags) && r.f() < 0.18f) {  // a limb broken off short, long dead
+            // (a snag's limbs are all dead: `snag ||` first, so a live tree's
+            // stream draws exactly what it always drew)
+            if (snag || (has(kPgSnags) && r.f() < 0.18f)) {  // a limb broken off short, long dead
                 branch(A, az, L * r.range(0.3f, 0.55f), u, true, rb, kPgBrLimb, false, lift * 0.4f);
                 continue;
             }
@@ -2218,8 +2973,9 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             }
             if (L < 6.0f) continue;
             const float rb = std::min({sp.rMaxPerM * hm * 1.6f, rad * 0.5f, 0.5f + L * 0.04f});
-            if (has(kPgSnags) && r.f() < 0.15f) {
-                branch(A, az, L * r.range(0.25f, 0.5f), u, true, rb, kPgBrArm, false, 0.0f);
+            // a dead sugar pine keeps its long bare arms (see the note above)
+            if (snag || (has(kPgSnags) && r.f() < 0.15f)) {
+                branch(A, az, L * (snag ? r.range(0.5f, 0.85f) : r.range(0.25f, 0.5f)), u, true, rb, kPgBrArm, false, 0.0f);
                 continue;
             }
             const std::vector<PgV3> P = branch(A, az, L, u, false, rb, kPgBrArm, false, 0.0f);
@@ -2249,6 +3005,7 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     for (size_t ai = 0; ai < ax.size(); ++ai) {
         const PgAxis &a = ax[ai];
         if (a.dead || a.broken || a.deadAbove < 1e8f) continue;
+        if (a.oakTop) continue;   // an oak's limbs are its top
         // (the broad dome keeps its leader too: a tip poking up out of the clumps)
         const PgV3 top = a.at(float(a.z1));
         const float tipZ = tipZOf(ai);

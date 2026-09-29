@@ -296,6 +296,34 @@
                     float3(up2.x, up2.y, up2.z), cellM, tint);
     }
 
+    // -- THE x-NUMBER OVER A STACK ON THE GROUND -----------------------------
+    //
+    // (user 2026-09-28: "have the in game x2 stack number hovering with the
+    // levitating steak".) The hand's own badge -- the same glyphs, the same
+    // white at kStackNits -- hung over the nearest kHoloDrops drops that are
+    // more than one, turned to face you and riding their hover.
+    void setDropBadges() {
+        for (int i = 0; i < kHoloDrops; ++i) tracer_.holo[kHoloDrop0 + i] = V2Holo{};
+        if (pauseOpen_ || menuOpen_) return;
+        struct S { Vec3 at; int n; float d; };
+        // (NOT `near`: windows.h defines it empty, as it does `far`)
+        std::vector<S> stacks;
+        drops_.forEachStack([&](const Vec3 &p, float halfH, int n) {
+            const Vec3 at = p + Vec3(0.0f, halfH + 0.16f, 0.0f);
+            const float d = length(at - pos_);
+            if (d < 30.0f) stacks.push_back({at, n, d});
+        });
+        std::sort(stacks.begin(), stacks.end(), [](const S &a, const S &b) { return a.d < b.d; });
+        const Vec3 rt = camRight(), up = camUp();
+        for (int i = 0; i < kHoloDrops && i < int(stacks.size()); ++i) {
+            char word[8];
+            std::snprintf(word, sizeof(word), "x%d", stacks[size_t(i)].n);
+            const Vec3 &a = stacks[size_t(i)].at;
+            holoSetWord(tracer_.holo[kHoloDrop0 + i], word, float3(a.x, a.y, a.z), float3(rt.x, rt.y, rt.z),
+                        float3(up.x, up.y, up.z), 0.028f, float3(kStackNits, kStackNits, kStackNits));
+        }
+    }
+
     void setRoomLabels() {
         for (int b = 0; b < kButtonSlots; ++b) setRoomLabel(b, World::buttonLabel(b));
     }

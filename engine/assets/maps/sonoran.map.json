@@ -1,0 +1,60 @@
+{
+    "map": {
+        "name": "voxelbit Sonoran desert: Ajo Range foothills, Organ Pipe Cactus National Monument, Arizona",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NAIP 2019 m_3211258_ne_12_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/sonoran/naip/m_3211258_ne_12_060_20190616.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2019 m_3211258_se_12_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/sonoran/naip/m_3211258_se_12_060_20190623.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2019 m_3211259_nw_12_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/sonoran/naip/m_3211259_nw_12_060_20190616.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2019 m_3211259_sw_12_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/sonoran/naip/m_3211259_sw_12_060_20190616.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m USGS_1M_12_x33y355_AZ_OrganPipeCactusNM_2020_B20",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/sonoran/dem/USGS_1M_12_x33y355_AZ_OrganPipeCactusNM_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            }
+        ]
+    }
+}

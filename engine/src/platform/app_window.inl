@@ -390,6 +390,7 @@
         // from the engine and must be destroyed before it, so the two voices
         // go first and the device last.
         ambience_.stop();
+        desertBed_.stop();
         toolSfx_.close();
         audio_.close();
         saveWindowPlacement();
@@ -508,6 +509,9 @@
     // farmable along its length, near enough that it is a reason to farm THERE.
     static constexpr float kSeedWaterM = 4.0f;
     bool swingArmed_ = false;
+    // the swing button last frame, and a tick: see World::prepareCarve
+    bool swingWasDown_ = false;
+    int swingPrepTick_ = 0;
     // The last pose the menu's copy row printed, kept so the row can show it
     // back rather than the player having to find the console.
     std::string poseCopied_;
@@ -523,6 +527,12 @@
     DebrisHit lastDebris_;
     vb::AudioDevice audio_;
     vb::Ambience ambience_;
+    // THE DESERT'S WIND -- v1's sound/desert_ambience.mp4 (2026-08-16), looped
+    // as a palindrome as v1 did, faded in on desertMix as the birds fade out.
+    // kDesertBedGain puts it ~6 dB under the bird bed: measured -27.5 LUFS
+    // against bird_ambience.mp3's -15.7, so 2.0 of the ambience master.
+    vb::Ambience desertBed_;
+    static constexpr float kDesertBedGain = 2.0f;
     // THE GRASS UNDERFOOT -- v1's sound/footsteps/grass.mp4, the same looping
     // element faded by gain. See the footstep block in app_capture.inl.
     vb::Ambience steps_;
@@ -558,6 +568,7 @@
     void applyVolumes() {
         const float m = clampf(opt_.volume, 0.0f, 1.0f);
         ambience_.setMasterGain(opt_.ambience * m);
+        desertBed_.setMasterGain(kDesertBedGain * opt_.ambience * m);
         steps_.setMasterGain(kStepGain * opt_.sfx * m);
         toolSfx_.setGain(opt_.sfx * m);
     }
@@ -588,6 +599,7 @@
     // ...and the wide gather's own, so the two cannot tread on each
     // other. See wideWalkWorld.
     std::vector<Solid> wideSolids_;  // decor near the player, regathered each tick
+    uint8_t foliageIds_[256] = {};   // Palette::isFoliage as a table -- see WalkWorld::foliage
 
     Vec3 pos_{0, 2, 0};  // the EYE, derived from the player every frame
     float yaw_ = 0.0f, pitch_ = 0.0f, fov_ = 50.0f;
@@ -854,6 +866,14 @@
         const float head = feet + kBodyHeightM;
         for (const Solid &s : solids_) {
             if (s.modelKind != 7) continue;
+            // ONLY A CACTUS (user 2026-09-28: "only make the cactus cause
+            // damage ... the brush in the desert is causing damage as well").
+            // The measured desert's kind 7 also holds the ocotillo -- a vase
+            // of whips that reads as brush -- and a dead saguaro's bare ribs.
+            {
+                const int sp = world_.cactusSpeciesOf(s.modelIndex);
+                if (sp == desertgen::kDgOcotillo || sp == desertgen::kDgSaguaroRibs) continue;
+            }
             if (solidBoxOverlap(s, player_.pos.x, feet, player_.pos.z, head,
                                 player_.halfWidth + kCactusReachM, VOXEL_M))
                 return true;
@@ -1089,6 +1109,9 @@
     // for a wound too -- and a test that took that for a kill measured a corpse
     // that was never made.
     bool lastKilled_ = false;
+    // THE LAST ANIMAL UNDER THE CROSSHAIR, and when -- see kStickyM in ai/lifehit.h.
+    int recentAim_ = -1;
+    double recentAimMs_ = -1e9;
     // How many pieces the last kill actually threw. For --kill-test: the
     // shatter can be refused (no debris slot, a model loaded without its
     // voxels) and a corpse that simply vanishes looks the same as one that

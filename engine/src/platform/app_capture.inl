@@ -580,6 +580,15 @@
             }
             const bool swinging = !gunInHand && !bulbInHand &&
                 (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_));
+            // THE WIND-UP DOES THE FIRST BLOW'S HOMEWORK -- see
+            // World::prepareCarve. Asked on the press, 250 ms before impact.
+            // ...and again every quarter second while held, for the next tree.
+            if (swinging && (!swingWasDown_ || ++swingPrepTick_ % 15 == 0)) {
+                const Swing pre = swingRay(walkWorld(), pos_, forward());
+                if (pre.hit && (pre.kind == Swing::Trunk || pre.kind == Swing::Rock))
+                    world_.prepareCarve(pre.solid);
+            }
+            swingWasDown_ = swinging;
             // -- ...IT FIRES, AND IT KEEPS FIRING -------------------------
             //
             // AUTOMATIC, because it is an assault rifle and because the swing
@@ -652,7 +661,12 @@
             // letting go early loses the bite -- the model is visibly half
             // eaten while the button is down, so springing back whole is
             // exactly the feedback that says it did not count.
-            const bool swallowed = held_.wantEat(drawing, simMs_);
+            // ...AND NOT AT ALL WHEN FULL AND WELL (user 2026-09-28: "dont let
+            // the player eat unless the player is hungry or damaged"). The bite
+            // used to run and use the food up, and only then report "nothing
+            // to gain"; now it does not start.
+            const bool canEat = vitals_.hp < kVitHpMax || vitals_.food < kVitFoodMax;
+            const bool swallowed = held_.wantEat(drawing && canEat, simMs_);
             // THE CHEW GOES WITH THE BITE STARTING, not with it finishing --
             // see ToolSounds::eat. AFTER wantEat, because that is what raises
             // the edge; reading it first would play last frame's bite.
@@ -762,6 +776,13 @@
             // arrow on the string. Silent until sound/bow/reload.mp4 exists --
             // see ToolSounds::open.
             if (held_.nockedNow()) toolSfx_.nocked();
+            // WHICH ANIMAL IS UNDER THE CROSSHAIR THIS FRAME -- the exact
+            // pass only, so the memory is of what you actually pointed at. See
+            // kStickyM in ai/lifehit.h.
+            if (world_.flyersLoaded()) {
+                const int onNow = lifeHits_.aimExact(world_, pos_, forward());
+                if (onNow >= 0) recentAim_ = onNow, recentAimMs_ = simMs_;
+            }
             if (held_.struck()) {
                 // THE IMPACT FRAME. What a bite would be spent on; for now it
                 // is the verdict and nothing else -- see the header of

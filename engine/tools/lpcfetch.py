@@ -1,6 +1,6 @@
 """Fetch USGS 3DEP lidar point-cloud (LPC) tiles for a box, ONE project only.
 
-    python tools/lpcfetch.py OUTDIR WEST SOUTH EAST NORTH PROJECT [--list] [--jobs N]
+    python tools/lpcfetch.py OUTDIR WEST SOUTH EAST NORTH PROJECT [--list] [--jobs N] [--split K]
 
   python tools/lpcfetch.py C:/voxelbit/source/tahoe/lpc -120.1628 38.9201 -120.0912 38.9759 CA_SierraNevada_B22
 
@@ -51,6 +51,64 @@ def fetch(url, dst, want):
     return True
 
 
+def fetch_split(url, dst, want, k):
+    """--split K (2026-09-28, the swamp's 17 GB): the throttle is per
+    CONNECTION, so one tile is fetched as K byte ranges at once -- 20 jobs x
+    ~145 KB/s was 2.5 MB/s, an hour and a half for Catahoula. The .part so far
+    is kept as the head; the rest is cut into K segments, each its own
+    resumable file (dst.segI), joined when all are whole. The cut is recorded
+    in dst.segs so a resume cuts the same way."""
+    if os.path.exists(dst) and os.path.getsize(dst) == want:
+        return False
+    tmp, plan = dst + ".part", dst + ".segs"
+    if os.path.exists(plan):
+        have, k = json.load(open(plan))
+    else:
+        have = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+        json.dump([have, k], open(plan, "w"))
+    cuts = [have + (want - have) * i // k for i in range(k + 1)]
+
+    def seg(i):
+        p = "%s.seg%d" % (dst, i)
+        a, b = cuts[i], cuts[i + 1]
+        for attempt in range(8):
+            got = os.path.getsize(p) if os.path.exists(p) else 0
+            if a + got >= b:
+                return
+            try:
+                with get(url, {"Range": "bytes=%d-%d" % (a + got, b - 1)}) as r:
+                    if r.status != 206:
+                        raise IOError("no range support (%d)" % r.status)
+                    with open(p, "ab") as f:
+                        while True:
+                            blk = r.read(1 << 20)
+                            if not blk:
+                                break
+                            f.write(blk)
+            except Exception as ex:
+                print("  %s seg %d: %s (attempt %d)" % (os.path.basename(dst), i, ex, attempt + 1), flush=True)
+        raise IOError("%s seg %d incomplete" % (dst, i))
+
+    with concurrent.futures.ThreadPoolExecutor(k) as pool:
+        list(pool.map(seg, range(k)))
+    with open(tmp, "ab" if have else "wb") as f:
+        f.truncate(have)
+        for i in range(k):
+            with open("%s.seg%d" % (dst, i), "rb") as g:
+                while True:
+                    blk = g.read(1 << 24)
+                    if not blk:
+                        break
+                    f.write(blk)
+    if os.path.getsize(tmp) != want:
+        raise IOError("%s: %d bytes, TNM says %d" % (dst, os.path.getsize(tmp), want))
+    os.replace(tmp, dst)
+    for i in range(k):
+        os.remove("%s.seg%d" % (dst, i))
+    os.remove(plan)
+    return True
+
+
 def main():
     out = sys.argv[1]
     w, s, e, n = map(float, sys.argv[2:6])
@@ -65,14 +123,28 @@ def main():
             break
     json.dump(items, open(os.path.join(out, "tnm_lpc.json"), "w"), indent=1)
     keep = []
+    seen = {}
     for it in items:
         url = it["downloadURL"]
         if "/" + project + "/" not in url and "_" + project + "_" not in url:
+            continue
+        # THE LIST REPEATS ITEMS (CT_Statewide_B2_2016, 2026-09-27: 161 items,
+        # 116 distinct), and two workers on one file append to one .part -- the
+        # tiles came out corrupt, 1.5x their size. One worker per URL.
+        # ...by FILE NAME, not URL: the same tile is also listed under two URLs
+        # (two paths, one basename), and both land on one .part all the same.
+        # (and one of the two sizes is often a byte short: keep the larger)
+        name = os.path.basename(url)
+        if name in seen:
+            prev = seen[name]
+            if int(it.get("sizeInBytes") or 0) > int(prev.get("sizeInBytes") or 0):
+                prev["sizeInBytes"] = it.get("sizeInBytes")
             continue
         b = it["boundingBox"]
         if b["maxX"] < w or b["minX"] > e or b["maxY"] < s or b["minY"] > n:
             continue
         keep.append(it)
+        seen[os.path.basename(url)] = it
     total = sum(it.get("sizeInBytes") or 0 for it in keep)
     print("%s: %d tiles, %.2f GB (of %d LPC items in the box)" % (project, len(keep), total / 1e9, len(items)), flush=True)
     if "--list" in sys.argv:
@@ -80,13 +152,15 @@ def main():
             print("  ", os.path.basename(it["downloadURL"]), it.get("publicationDate"), it.get("sizeInBytes"))
         return
     jobs = int(sys.argv[sys.argv.index("--jobs") + 1]) if "--jobs" in sys.argv else 24
+    split = int(sys.argv[sys.argv.index("--split") + 1]) if "--split" in sys.argv else 1
 
     def one(it):
         url = it["downloadURL"]
         dst = os.path.join(out, "laz", os.path.basename(url))
+        want = int(it.get("sizeInBytes") or 0)
         for attempt in range(5):
             try:
-                if fetch(url, dst, it.get("sizeInBytes") or 0):
+                if (fetch_split(url, dst, want, split) if split > 1 and want else fetch(url, dst, want)):
                     print("  %s %.0f MB" % (os.path.basename(url), os.path.getsize(dst) / 1e6), flush=True)
                 return 1
             except Exception as ex:   # a dropped connection resumes from the .part

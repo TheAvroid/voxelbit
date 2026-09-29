@@ -1,0 +1,8 @@
+{
+ "exclude": ["Icosphere"],
+ "clips": {
+  "walk": {"action": "Armature|Armature.001|Armature|ArmatureAction|Armature|Armature", "frames": 16, "range": [20, 40]},
+  "run":  {"action": "Armature|Armature.001|Armature|ArmatureAction|Armature|Armature", "frames": 12, "range": [20, 40], "speedup": 2.5},
+  "idle": {"action": "Armature|Armature.001|Armature|ArmatureAction|Armature|Armature", "frames": 1, "range": [20, 20]}
+ }
+}

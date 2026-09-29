@@ -868,6 +868,10 @@
             std::printf("  spawned in the sand -- travelling to the oak: %s\n",
                         runCommand("/tp oak").c_str());
         }
+        // V2_KILL_TP="/locate alligator": run that first and hunt there --
+        // how the alligator, which lives nowhere else, is reached (2026-09-28).
+        if (const char *tp = std::getenv("V2_KILL_TP"); tp && *tp)
+            std::printf("  travelling: %s\n", runCommand(tp).c_str());
         for (int i = 0; i < held_.count(); ++i)
             if (held_.tool(i).takes == Takes::Wood) held_.select(i);
         // AND THE POPULATIONS HAVE TO HAVE RUN. The first version of this
@@ -879,6 +883,120 @@
         publishLife();
         std::printf("  the %s wood, steak slot %d\n",
                     world_.terrain.woodName(pos_.x, pos_.z), steakTool_);
+        // V2_KILL_PROBE: every drawn marcher near you -- its box against its
+        // voxels, the ground under it, and what the crosshair picks from a
+        // player stood 3 m off on each side, aimed at the middle of its body.
+        if (std::getenv("V2_KILL_PROBE")) {
+            const Vec3 home = player_.pos;
+            for (int m = 0; m < kMarchSlots; ++m) {
+                const int slot = kMarchSlot0 + m;
+                Vec3 mid, half;
+                if (!world_.flyerBox(slot, &mid, &half)) continue;
+                if (length(mid - home) > 80.0f) continue;
+                const int mk = bunnies_.marchKindAt(m);
+                if (mk < 0 || mk >= kMarchKinds) continue;
+                int solid = 0;
+                Vec3 sum(0, 0, 0);
+                for (float y = -half.y; y <= half.y; y += 0.1f)
+                    for (float x = -half.x; x <= half.x; x += 0.1f)
+                        for (float z = -half.z; z <= half.z; z += 0.1f) {
+                            const Vec3 p = mid + Vec3(x, y, z);
+                            if (world_.flyerSolidAt(slot, p)) ++solid, sum = sum + p;
+                        }
+                const Vec3 body = solid ? sum * (1.0f / float(solid)) : mid;
+                std::printf("  PROBE %-9s slot %d box mid (%.1f %.1f %.1f) half (%.2f %.2f %.2f)  %d voxels, body at (%.1f %.1f %.1f)  ground %.2f  water %.2f\n",
+                            kMarchSpec[mk].name, slot, mid.x, mid.y, mid.z, half.x, half.y, half.z, solid,
+                            body.x, body.y, body.z, walkGroundM(walkWorld(), body.x, body.z),
+                            world_.terrain.waterSurfaceAt(body.x, body.z));
+                for (int side = 0; side < 4; ++side) {
+                    const float a = 1.5708f * float(side);
+                    player_.placeOnGround(walkWorld(), body.x + 3.0f * sinf(a), body.z + 3.0f * cosf(a));
+                    const Vec3 eye = player_.eyePosition();
+                    const Vec3 d = body - eye;
+                    const Vec3 dir = d * (1.0f / maxf(1e-4f, length(d)));
+                    const int got = lifeHits_.aim(world_, eye, dir);
+                    std::printf("        from %s: eye y %.2f, %.1f m -> %s\n", side == 0 ? "N" : side == 1 ? "E" : side == 2 ? "S" : "W",
+                                eye.y, length(d), got == slot ? "HIT" : got < 0 ? "nothing" : "ANOTHER slot");
+                }
+            }
+            // ...AND ONE ARROW INTO THE NEAREST THREE-ARROW ANIMAL: does the
+            // shaft stand in it, and is it still in its body once it has moved?
+            // ONE OF EACH: a deer (which should run -- user 2026-09-28) and a bear.
+            for (int pass = 0; pass < 2; ++pass) {
+            int target = -1;
+            float td = 1e30f;
+            for (int m = 0; m < kMarchSlots; ++m) {
+                Vec3 mid, half;
+                if (!world_.flyerBox(kMarchSlot0 + m, &mid, &half)) continue;
+                const LifeKind lk = lifeKindAt(kMarchSlot0 + m);
+                if (lk.arrows <= 1 || !lk.name) continue;
+                const bool isDeer = !std::strcmp(lk.name, "deer") || !std::strcmp(lk.name, "buck");
+                if ((pass == 0) != isDeer) continue;
+                const float d = length(mid - home);
+                if (d < td) td = d, target = kMarchSlot0 + m;
+            }
+            if (target >= 0) {
+                Vec3 mid, half;
+                world_.flyerBox(target, &mid, &half);
+                // the deer from OUTSIDE its 14 m sphere, so a run is the wound's
+                const float off = pass == 0 ? 25.0f : 6.0f;
+                player_.placeOnGround(walkWorld(), mid.x + off, mid.z);
+                pos_ = player_.eyePosition();
+                const float fly = length(mid - pos_) / 40.0f;
+                const Vec3 d = mid + Vec3(0.0f, -0.5f * kArrowG * fly * fly, 0.0f) - pos_;
+                const Vec3 dir = d * (1.0f / maxf(1e-4f, length(d)));
+                arrows_.launch(pos_, dir * 40.0f);
+                for (int f = 0; f < 60; ++f) {
+                    arrows_.update(1.0f / 60.0f, walkWorld(),
+                                   [this](const Vec3 &qa, const Vec3 &qb) { return arrowKill(qa, qb); });
+                    arrows_.lifeStep([this](int s, float *m9, float *t3) {
+                        float im[9], it[3];
+                        if (!world_.flyerTransform(s, im, it)) return false;
+                        return bunnies_.marcherFrame(s - kMarchSlot0, m9, t3);
+                    },
+                                     [this](int s, const Vec3 &p) { return world_.flyerSolidAt(s, p); });
+                }
+                Vec3 sp;
+                std::printf("  ARROW shot from %.1f m at (%.1f %.1f %.1f)\n", double(length(mid - pos_)),
+                            double(mid.x), double(mid.y), double(mid.z));
+                arrows_.describe();
+                const int in = arrows_.inLife(&sp, target);
+                std::printf("  ARROW at the %s (slot %d): %s", lifeKindAt(target).name, target,
+                            in == target ? "standing in it" : in >= 0 ? "in ANOTHER animal" : "NOT in it");
+                if (in == target) {
+                    Vec3 m0;
+                    world_.flyerBox(target, &m0, nullptr);
+                    const Vec3 off0 = sp - m0;
+                    const auto frameFn = [this](int s, float *m9, float *t3) {
+                        float im[9], it[3];
+                        if (!world_.flyerTransform(s, im, it)) return false;
+                        return bunnies_.marcherFrame(s - kMarchSlot0, m9, t3);
+                    };
+                    const auto solidFn = [this](int s, const Vec3 &p) { return world_.flyerSolidAt(s, p); };
+                    warmLife(player_.pos, 2, [&] { arrows_.lifeStep(frameFn, solidFn); });
+                    publishLife();
+                    arrows_.lifeStep([this](int s, float *m9, float *t3) {
+                        float im[9], it[3];
+                        if (!world_.flyerTransform(s, im, it)) return false;
+                        return bunnies_.marcherFrame(s - kMarchSlot0, m9, t3);
+                    },
+                                     [this](int s, const Vec3 &p) { return world_.flyerSolidAt(s, p); });
+                    Vec3 m1, sp1 = sp;
+                    const bool drawn = world_.flyerBox(target, &m1, nullptr);
+                    const int in1 = arrows_.inLife(&sp1, target);
+                    std::printf("; after 2 s the animal moved %.2f m, the shaft %.2f m, %s",
+                                drawn ? length(m1 - m0) : -1.0f, length(sp1 - sp),
+                                in1 == target ? "still in it" : "it DROPPED");
+                    if (in1 == target)
+                        std::printf(" (offset from the middle %.2f -> %.2f m, in its voxels: %s)", length(off0),
+                                    length(sp1 - m1), world_.flyerSolidAt(target, sp1 - Vec3(0, 0, 0)) ? "yes" : "near");
+                }
+                std::printf("\n");
+            }
+            }   // pass
+            player_.placeOnGround(walkWorld(), home.x, home.z);
+            pos_ = player_.eyePosition();
+        }
 
         std::printf("\n  %-10s  %-5s  %-6s  %-6s  %-5s  %s\n", "species", "hits", "pieces",
                     "sparks", "smoke", "meat");
@@ -974,7 +1092,9 @@
             const int drops0 = drops_.count();
             int hits = 0;
             bool died = false;
-            for (int k = 0; k < 6 && !died; ++k) {
+            // 12, not 6: the deer, the bear and the camel take TEN of anything
+            // but the axe (user 2026-09-28)
+            for (int k = 0; k < 12 && !died; ++k) {
                 ++hits;
                 if (!strikeLife()) break;
                 died = !lifeHits_.flashing(slot) || lifeHits_.dying(slot);
@@ -990,6 +1110,10 @@
                 if (particles_.at(q, &pp, &sm, simMs_) && sm) ++smoke;
             }
             const int got = drops_.count() - drops0;
+            // ...and how many that drop IS -- a stack of two steaks is one drop
+            int stackN = 0;
+            drops_.forEachStack([&](const Vec3 &, float, int n) { stackN = maxi(stackN, n); });
+            if (stackN > 1) std::printf("  %-10s  left a stack of x%d\n", ln.name, stackN);
             const bool meatRight = kind.meat ? (got > 0) : (got == 0);
             // -- ...AND A FISH'S STEAK HAS TO BE ON THE LAKE ----------------
             //

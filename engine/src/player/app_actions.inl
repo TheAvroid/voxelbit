@@ -108,15 +108,30 @@
             // to rest. Every carried tool is spilled on a bearing of its own
             // so the pack opens in a ring rather than stacking into one pile.
             player_.dead = true;
+            // -- ...AND WHAT FELL IS NO LONGER CARRIED (user 2026-09-28: "on
+            //    death and I respawn, I seem to respawn with another set of
+            //    tools in inventory") ------------------------------------------
+            // The pack was SPILLED and never taken out of the kit, so the body
+            // got up still holding everything while a second set lay where it
+            // fell -- walk back and the pickups stacked onto the first. Now the
+            // slot is stowed as it spills (stowPile keeps a stack's count for
+            // the one drop that stands for it): what you carry after the
+            // respawn is what you go back for.
             int spilled = 0;
             for (int i = 0; i < held_.count(); ++i) {
                 const Tool &t = held_.tool(i);
                 if (!t.carried || t.models.empty()) continue;
+                // THE POOL HOLDS kDropSlots: past that a spill would recycle
+                // one already on the ground and the item would be gone for
+                // good, so the rest of the pack stays in it.
+                if (spilled >= kDropSlots) break;
                 const float bearing = 6.2831853f * float(spilled) / 8.0f;
                 drops_.spill(i, t.models[0], t.sx, t.sy, t.sz,
                              Vec3(player_.pos.x, player_.pos.y + 0.9f, player_.pos.z), bearing);
+                held_.stowPile(i);
                 ++spilled;
             }
+            held_.shown = false;   // an empty hand until something is picked up
             if (spilled)
                 std::printf("v2: dropped %d item(s) where you fell\n", spilled);
         }
@@ -130,6 +145,11 @@
             pos_ = player_.eyePosition();
             vitals_.reset(player_.pos);
             vitLastHp_ = kVitHpMax;
+            int carried = 0;
+            for (int i = 0; i < held_.count(); ++i)
+                if (held_.tool(i).carried && !held_.tool(i).models.empty()) ++carried;
+            std::printf("v2: respawned -- %d item(s) carried; the rest wait where you fell\n", carried);
+            std::fflush(stdout);
         }
     }
 
@@ -145,7 +165,8 @@
         world_.flushFlyerInstances();
     }
 
-    void warmLife(const Vec3 &at, int seconds) {
+    // `each`, if given, runs after every 1/60 s tick (tests: the arrows in life).
+    void warmLife(const Vec3 &at, int seconds, const std::function<void()> &each = nullptr) {
         // THE SAME FLOOR THE FRAME LOOP HANDS THEM -- a warm-up that settles
         // the life onto a different surface from the one it will walk is a
         // warm-up that has to be undone.
@@ -172,6 +193,7 @@
                              [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_,
                              perches_, isNight(), Vec3(0.0f, 0.0f, 0.0f),
                              [this](float x, float z) { return waterTopAt(x, z); });
+            if (each) each();
         }
     }
 
@@ -256,35 +278,37 @@
     // it; what it passed through in between is what it hit. See LifeHits::along
     // and the note over Arrows::LifeF.
     // -----------------------------------------------------------------------
-    bool arrowKill(const Vec3 &from, const Vec3 &p) {
-        if (!world_.flyersLoaded()) return false;
+    // -1 missed; -2 hit and killed (the shaft drops); else the slot it now stands in.
+    int arrowKill(const Vec3 &from, const Vec3 &p) {
+        if (!world_.flyersLoaded()) return -1;
         const int slot = lifeHits_.along(world_, from, p);
-        if (slot < 0) return false;
+        if (slot < 0) return -1;
         const LifeKind kind = lifeKindAt(slot);
-        if (!kind.alive()) return false;
+        if (!kind.alive()) return -1;
         // ONE SHOT, WHATEVER IT IS. v1's arrow count is 1 for everything.
-        const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_);
-        if (!b.landed) return false;
+        const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true);
+        if (!b.landed) return -1;
+        if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots) bunnies_.provoke(slot - kMarchSlot0);
         particles_.hitSparks(b.at, simMs_, /*red=*/true);
         // SWINGING IS HOW AN ACTIVE PLAYER GETS HUNGRY -- v1's vitOnAttack, on
         // every landed blow. See player/vitals.h.
         vitals_.onAttack();
         if (!b.killed) {
             toolSfx_.lifeHit();
-            return true;
+            return slot;
         }
         toolSfx_.lifeKilled();
         v2::crumbAction("killing the %s (arrow) at (%.1f, %.1f, %.1f)", kind.name, p.x,
                         p.y, p.z);
         lastPieces_ = world_.shatterFlyer(physics_, slot, p, simMs_);
         particles_.deathBurst(b.at, simMs_);
-        if (kind.meat) dropMeatAt(b.at);
+        if (kind.meat) dropMeatAt(b.at, kind.steaks);
         killLifeAt(slot);
         lifeHits_.clear(slot);
         std::printf("v2: an arrow killed the %s -- %d pieces%s\n", kind.name, lastPieces_,
                     kind.meat ? ", left a steak" : "");
         std::fflush(stdout);
-        return true;
+        return -2;
     }
 
     // -----------------------------------------------------------------------
@@ -1010,7 +1034,7 @@
     // a world point and the body it came off was AT the surface it died at, so
     // handing it the animal's own position is that rule for free.
     // -----------------------------------------------------------------------
-    void dropMeatAt(const Vec3 &at) {
+    void dropMeatAt(const Vec3 &at, int count = 1) {
         if (steakTool_ < 0) return;
         const Tool &st = held_.tool(steakTool_);
         if (st.models.empty()) return;
@@ -1043,7 +1067,7 @@
             p.y = top;
             floorY = top;
         }
-        drops_.spill(steakTool_, st.models[0], st.sx, st.sy, st.sz, p, 0.0f, floorY);
+        drops_.spill(steakTool_, st.models[0], st.sx, st.sy, st.sz, p, 0.0f, floorY, count);
     }
 
     // -----------------------------------------------------------------------
@@ -1096,7 +1120,27 @@
             case kMarchPenguin:    return {"penguin", true, false};
             // A chick is a mouthful, not a meal -- the minnow's rule.
             case kMarchPenguinChick: return {"penguin chick", false, false};
-            default:               return {};
+            // THE SWAMP'S AND THE DESERT'S BIG TWO (user 2026-09-28: "the
+            // alligator can not be hit at all") -- the trap the note above
+            // describes, a third time: the alligator landed on `default`.
+            case kMarchAlligator:  return {"alligator", true, false};
+            case kMarchTurtle:     return {"turtle", true, false};
+            // THE BIG THREE (user 2026-09-28): three arrows, three axe blows,
+            // TEN of anything else -- see LifeKind::arrows / axe / tough.
+            // ...and each leaves TWO steaks, as one stack (user 2026-09-28).
+            case kMarchCamel:      return {"camel", true, false, 10, 3, 3, 2};
+            case kMarchDeer:       return {"deer", true, false, 10, 3, 3, 2};
+            case kMarchBuck:       return {"buck", true, false, 10, 3, 3, 2};
+            case kMarchBear:       return {"bear", true, false, 10, 3, 3, 2};
+            case kMarchBearCub:    return {"bear cub", true, false};
+            // ...AND THE TRAP IS CLOSED. A row that exists in kMarchSpec is an
+            // animal: it is alive and it leaves meat unless a case above says
+            // otherwise. Only an index past the table is "not life".
+            default: {
+                const int mk = bunnies_.marchKindAt(slot - kMarchSlot0);
+                if (mk >= 0 && mk < kMarchKinds) return {kMarchSpec[mk].name, true, false};
+                return {};
+            }
         }
     }
 
@@ -1145,7 +1189,10 @@
     // -----------------------------------------------------------------------
     bool strikeLife() {
         if (!world_.flyersLoaded()) return false;
-        const int slot = lifeHits_.aim(world_, pos_, forward());
+        // ...WITH THE ANIMAL THAT WAS UNDER THE CROSSHAIR A MOMENT AGO -- see
+        // kStickyM in ai/lifehit.h.
+        const int sticky = (recentAim_ >= 0 && simMs_ - recentAimMs_ <= kStickyMs) ? recentAim_ : -1;
+        const int slot = lifeHits_.aim(world_, pos_, forward(), sticky);
         if (slot < 0) return false;
         const LifeKind kind = lifeKindAt(slot);
         if (!kind.alive()) return false;
@@ -1153,6 +1200,8 @@
         const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, axe, simMs_);
         lastKilled_ = b.killed;
         if (!b.landed) return false;
+        // ...AND A BEAR ANSWERS IT -- see Bunnies::provoke.
+        if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots) bunnies_.provoke(slot - kMarchSlot0);
 
         // ---- every blow: the red embers ----------------------------------
         //
@@ -1202,7 +1251,7 @@
         const int pieces = world_.shatterFlyer(physics_, slot, pos_, simMs_);
         lastPieces_ = pieces;
         particles_.deathBurst(b.at, simMs_);
-        if (kind.meat) dropMeatAt(b.at);
+        if (kind.meat) dropMeatAt(b.at, kind.steaks);
         killLifeAt(slot);
         lifeHits_.clear(slot);
         std::printf("v2: killed the %s -- %d pieces%s\n", kind.name, pieces,

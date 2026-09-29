@@ -63,9 +63,17 @@ inline void expandBrick(const Brick &b, int bx, int by, int bz, VoxMesh *out) {
             default: spanX = w; spanY = h; break;  // POS_Z, NEG_Z
         }
 
-        const float x0 = float(i0 + lx) * s, x1 = x0 + float(spanX) * s;
-        const float y0 = float(k0 + ly) * s, y1 = y0 + float(spanY) * s;
-        const float z0 = float(j0 + lz) * s, z1 = z0 + float(spanZ) * s;
+        // EVERY CORNER FROM ITS OWN INTEGER (user 2026-09-27: "there are slits
+        // in the voxels: like seems"). x1 used to be x0 + span * s -- two
+        // roundings -- while the neighbour starting at that edge computed it
+        // as one product. The vertices are in WORLD metres, and at x = -8000
+        // (the Appalachian block) a float step is half a millimetre: the two
+        // copies of one edge disagreed, and the sky showed through the gap
+        // as hairlines along the merged rows. Integer first, one rounding:
+        // every quad that shares an edge now writes the same float for it.
+        const float x0 = float(i0 + lx) * s, x1 = float(i0 + lx + spanX) * s;
+        const float y0 = float(k0 + ly) * s, y1 = float(k0 + ly + spanY) * s;
+        const float z0 = float(j0 + lz) * s, z1 = float(j0 + lz + spanZ) * s;
 
         switch (dir) {
             case face::POS_Y:

@@ -70,6 +70,7 @@
 #include <cstring>   // UploadRing's memcpy
 #include <deque>
 #include <fstream>    // the arcade's .maps sidecar -- see loadLevelMaps
+#include <future>     // generateModels runs its generators side by side
 #include <sstream>
 #include <condition_variable>
 #include <deque>
@@ -78,6 +79,7 @@
 #include <mutex>
 #include <atomic>
 #include <thread>
+#include <filesystem>   // the generated-model cache -- see generateModels
 #include <set>
 #include <unordered_set>   // wanted_ -- see the note over it
 #include <string>
@@ -85,6 +87,7 @@
 
 #include "../../shaders/Shared.slang"
 #include "core/noise.h"
+#include "core/loadtrace.h"
 #include "world/chunks.h"
 #include <cstdio>
 #include <climits>
@@ -98,9 +101,15 @@
 #include "world/pinegen.h"
 #include "world/birchgen.h"
 #include "world/borealgen.h"
+#include "world/erraticgen.h"
+#include "world/oakfloorgen.h"
+#include "world/oakgen.h"
 #include "world/shrubgen.h"
 #include "world/plantgen.h"
 #include "world/stonegen.h"
+#include "world/desertgen.h"
+#include "world/desertstone.h"
+#include "world/swampgen.h"
 #include "voxel/vox.h"
 #include "world/voxelworld.h"
 #include "core/assetroot.h"
@@ -266,6 +275,12 @@ class TriPool {
         return off;
     }
 
+    // Grow to at least `units` NOW, while a stall costs nothing -- see
+    // World::reservePoolForStreaming.
+    void reserve(RenderContext *ctx, size_t units) {
+        if (units > units_) growTo(ctx, units);   // exactly: grow() doubles, 500 MB of VRAM nobody asked for
+    }
+
     void release(uint32_t offset, size_t count) {
         if (offset == kInvalid || count == 0) return;
         auto it = free_.emplace(offset, count).first;
@@ -305,8 +320,8 @@ class TriPool {
         return kInvalid;
     }
 
-    void grow(RenderContext *ctx, size_t need) {
-        const size_t want = std::max(units_ * 2, units_ + need * 2);
+    void grow(RenderContext *ctx, size_t need) { growTo(ctx, std::max(units_ * 2, units_ + need * 2)); }
+    void growTo(RenderContext *ctx, size_t want) {
         ref<Buffer> nb = device_->createBuffer(want * sizeof(uint16_t),
                                               ResourceBindFlags::ShaderResource,
                                               Falcor::MemoryType::DeviceLocal);
@@ -379,7 +394,7 @@ constexpr int kBirdSlots = 96;
 // 144: +54 for the lily pads, which reach the chunk ring now and needed the
 // count to follow the area -- see kLilyCount. lake.h static_asserts the exact
 // sum, so this number and that one move together or nothing builds.
-constexpr int kLakeSlots = 164;   // +10 for the cherry wood's betta, +10 the arctic's cod
+constexpr int kLakeSlots = 125;   // -39: the lily pads halved (2026-09-27); was 164   // +10 for the cherry wood's betta, +10 the arctic's cod
                                  // -- the static_assert in lake.h is the authority
 // ...and the songbirds that are IN THE AIR, which are a different population
 // from the ones in the trees and share nothing with them but their species --
@@ -444,7 +459,8 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 136;
+constexpr int kMarchSlots = 160;   // (the bear cubs, 2, fit in it too)   // +16, 2026-09-28: the pine wood's deer (4 + 2 bucks) and the bear (2)
+// was: constexpr int kMarchSlots = 144;   // +8: the swamp's alligator (3) and turtle (4), 2026-09-28
 // ...AND THE BEES, which are the first thing in this band that belongs to a
 // PLACEMENT rather than to the ground: a bee exists because a beehive does, and
 // the hives are 5% of the birches. Ten is two hives' worth at v1's five to a
@@ -570,6 +586,10 @@ class Remesher {
         std::vector<uint8_t> vol;
         int sx = 0, sy = 0, sz = 0;
         uint32_t seq = 0;
+        // ...OR SPARSE: the template's solid indices and what each holds now,
+        // unpacked into `vol` on the worker. See ModelTemplate::solidIx.
+        std::shared_ptr<const std::vector<uint32_t>> ix;
+        std::vector<uint8_t> mats;
     };
     struct Done {
         std::pair<long long, int> key;
@@ -627,7 +647,11 @@ class Remesher {
             Done d;
             d.key = j.key;
             d.seq = j.seq;
-            d.mesh = meshVolume(j.vol, j.sx, j.sy, j.sz, VOXEL_M);
+            if (j.ix) {
+                j.vol.assign(size_t(j.sx) * size_t(j.sy) * size_t(j.sz), mat::AIR);
+                for (size_t k = 0; k < j.ix->size(); ++k) j.vol[(*j.ix)[k]] = j.mats[k];
+            }
+            d.mesh = meshVolume(j.vol, j.sx, j.sy, j.sz, VOXEL_M, false, nullptr, j.ix.get());
             {
                 std::lock_guard<std::mutex> lk(outMx_);
                 out_.push_back(std::move(d));
@@ -1058,6 +1082,19 @@ constexpr float kTrunkPadM = 0.20f;
 // here, and the same fill at 10 cm would be eight times that on the frame a
 // blow already re-meshes and rebuilds a structure.
 constexpr int kSeverCell = 2;   // voxels per cell
+// ...EXCEPT ON A SMALL MODEL, which is flooded at the voxel. (user 2026-09-27:
+// "cutting a mushroom off from the stem, it should fall, but it just floats".)
+// "Coarse in the safe direction" means one more blow for a tree -- but on a
+// fly agaric the thing a 20 cm cell bridges is the hanging ring or a gill one
+// voxel from the stem stub below the cut, and no blow ever takes that away:
+// measured on the old cap cut mid-stem, 1,695 voxels truly loose and 0 coarse
+// cells. At 10 cm a model this size floods in well under a millisecond.
+constexpr size_t kSeverFineVox = size_t(512) * 1024;
+// Below this a model's dense walks are already cheap -- see solidIndexOf.
+constexpr size_t kSparseMinVox = size_t(1) << 20;
+inline int severCellFor(int sx, int sy, int sz) {
+    return size_t(sx) * size_t(sy) * size_t(sz) <= kSeverFineVox ? 1 : kSeverCell;
+}
 
 // ...AND HOW MUCH OF IT HAS TO COME AWAY BEFORE IT IS A FELL RATHER THAN A
 // NICK. Measured on the real models: a glancing blow leaves 0% of the tree
@@ -2053,6 +2090,27 @@ struct AsSlabHeap {
         live += len;
         return true;
     }
+    // At least `bytes` free across the slabs, adding whole slabs until there
+    // is -- see World::reserveAsHeadroom.
+    int reserveFree(uint64_t bytes) {
+        uint64_t freeB = 0;
+        for (const Slab &sl : slabs)
+            for (const auto &kv : sl.free) freeB += kv.second;
+        int added = 0;
+        while (freeB < bytes) {
+            Slab sl;
+            sl.size = kSlab;
+            sl.buf = device->createBuffer(sl.size, ResourceBindFlags::AccelerationStructure,
+                                          Falcor::MemoryType::DeviceLocal);
+            if (!sl.buf) break;
+            sl.buf->setName("v2::blasSlab");
+            sl.free[0] = sl.size;
+            slabs.push_back(std::move(sl));
+            freeB += kSlab;
+            ++added;
+        }
+        return added;
+    }
     void release(int slab, uint64_t off, uint64_t want) {
         const uint64_t len = (want + kAlign - 1) & ~(kAlign - 1);
         pending.push_back({slab, off, len, epoch ? *epoch : 0});
@@ -2079,6 +2137,10 @@ struct AsSlabHeap {
     }
 };
 
+// A loose build bigger than this keeps its own buffer: a whole felled tree
+// lying in a slab would pin 64 MB until the last of its pieces is picked up.
+constexpr uint64_t kLooseSlabMaxBytes = 8ull << 20;
+
 // The range a compacted structure occupies; handing it back is its destructor.
 struct AsRange {
     std::shared_ptr<AsSlabHeap> heap;
@@ -2093,6 +2155,21 @@ struct Blas {
     ref<RtAccelerationStructure> as;
     std::shared_ptr<AsRange> range;   // set when `buffer` is a shared slab -- see AsSlabHeap
     bool valid() const { return as != nullptr; }
+};
+
+// THE SEVER FLOOD'S GRID, AS A GRAPH OF THE CELLS THAT CAN EVER BE SOLID.
+//
+// The 72 m tulip poplar's coarse grid is 4.16 M cells and 46 k of them hold
+// wood; touching all 4.16 M twice a blow (clear, fill, clear, flood) was 5 ms
+// of every axe blow. A blow only takes voxels away, so no cell outside the
+// template's own solid ones can ever be solid -- this is those cells, their
+// six neighbours precomputed, and which cell every solidIx entry falls in.
+// Built once per model on its first blow, beside solidIx.
+struct SeverGraph {
+    std::vector<uint32_t> cellOf;   // per ModelTemplate::solidIx entry: its cell
+    std::vector<uint32_t> dense;    // per cell: its index in looseFraction's dense grid
+    std::vector<int32_t> nbr;       // 6 per cell (+x -x +y -y +z -z), -1 = never solid
+    std::vector<uint32_t> ground;   // the cells in row zero, where the flood starts
 };
 
 // One instanced model: a pine, a rock, a flower. They differ only in what
@@ -2178,7 +2255,98 @@ struct ModelTemplate {
     // with its centres turned and its half extents swapped. See kStaticCellM.
     mutable std::vector<VoxBox> staticBoxes;
     mutable bool staticBuilt = false;
+
+    // EVERY SOLID VOXEL'S INDEX INTO `volume`, ascending -- so y-major.
+    //
+    // (user 2026-09-27: "the hitching seems to happen when hitting the big
+    //  trees with the axe".) A 72 m tulip poplar is 218 x 720 x 211: 33.1 M
+    // voxels of box and ~200 k of wood, and every blow walked the whole box
+    // three times -- the sever flood's cell fill (15-18 ms), the hinge rows
+    // and the column tops (5 ms) -- and copied it once more for the worker
+    // (4 ms). ~27 ms a blow, measured. A damaged instance is only ever this
+    // volume with voxels TAKEN AWAY (carve, hangers, the stump split), so this
+    // list is a superset of what any instance still holds, and a blow walks it
+    // instead. Built on the first blow, shared by every placement; empty on a
+    // model that is more than an eighth solid (a boulder), which keeps the
+    // dense walks -- there the list would be bigger than the box.
+    mutable std::shared_ptr<const std::vector<uint32_t>> solidIx;
+    mutable bool solidIxBuilt = false;
+    mutable std::shared_ptr<const SeverGraph> sevGraph;   // see SeverGraph
 };
+
+// ...and building it: nullptr for a dense model. A word at a time, because the
+// box is almost all air and a zero word is eight voxels skipped.
+inline const std::vector<uint32_t> *solidIndexOf(const ModelTemplate &t) {
+    if (!t.solidIxBuilt) {
+        t.solidIxBuilt = true;
+        const size_t n = t.volume.size();
+        if (n > kSparseMinVox && n < (size_t(1) << 32)) {
+            auto v = std::make_shared<std::vector<uint32_t>>();
+            const uint8_t *a = t.volume.data();
+            const size_t cap = n / 8;
+            size_t i = 0;
+            bool dense = false;
+            for (; i + 8 <= n && !dense; i += 8) {
+                uint64_t w;
+                std::memcpy(&w, a + i, 8);
+                if (!w) continue;
+                for (size_t k = 0; k < 8; ++k)
+                    if (a[i + k] != mat::AIR) v->push_back(uint32_t(i + k));
+                dense = v->size() > cap;
+            }
+            for (; i < n && !dense; ++i)
+                if (a[i] != mat::AIR) v->push_back(uint32_t(i));
+            if (!dense) {
+                v->shrink_to_fit();
+                t.solidIx = std::move(v);
+            }
+        }
+    }
+    return t.solidIx ? t.solidIx.get() : nullptr;
+}
+
+// ...and the sever graph over it, on severCellFor's grid. nullptr for a dense
+// model, which floods the dense grid as it always has.
+inline std::shared_ptr<const SeverGraph> severGraphOf(const ModelTemplate &t) {
+    if (t.sevGraph) return t.sevGraph;
+    const std::vector<uint32_t> *six = solidIndexOf(t);
+    if (!six) return nullptr;
+    const int f = severCellFor(t.sx, t.sy, t.sz);
+    const int nx = (t.sx + f - 1) / f, ny = (t.sy + f - 1) / f, nz = (t.sz + f - 1) / f;
+    const size_t plane = size_t(t.sx) * size_t(t.sz);
+    auto g = std::make_shared<SeverGraph>();
+    std::vector<int32_t> toC(size_t(nx) * size_t(ny) * size_t(nz), -1);   // once, then dropped
+    g->cellOf.resize(six->size());
+    for (size_t k = 0; k < six->size(); ++k) {
+        const uint32_t i = (*six)[k];
+        const int y = int(i / plane);
+        const int r = int(i - size_t(y) * plane);
+        const int z = r / t.sx, x = r - z * t.sx;
+        const size_t d = size_t(x / f) + size_t(z / f) * size_t(nx) + size_t(y / f) * size_t(nx) * size_t(nz);
+        if (toC[d] < 0) {
+            toC[d] = int32_t(g->dense.size());
+            g->dense.push_back(uint32_t(d));
+        }
+        g->cellOf[k] = uint32_t(toC[d]);
+    }
+    g->nbr.assign(g->dense.size() * 6, -1);
+    for (size_t c = 0; c < g->dense.size(); ++c) {
+        const size_t d = g->dense[c];
+        const int i = int(d % size_t(nx));
+        const int k = int((d / size_t(nx)) % size_t(nz));
+        const int j = int(d / (size_t(nx) * size_t(nz)));
+        if (j == 0) g->ground.push_back(uint32_t(c));
+        const int off[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        for (int o = 0; o < 6; ++o) {
+            const int a = i + off[o][0], b = j + off[o][1], e = k + off[o][2];
+            if (a < 0 || b < 0 || e < 0 || a >= nx || b >= ny || e >= nz) continue;
+            g->nbr[c * 6 + size_t(o)] =
+                toC[size_t(a) + size_t(e) * size_t(nx) + size_t(b) * size_t(nx) * size_t(nz)];
+        }
+    }
+    t.sevGraph = std::move(g);
+    return t.sevGraph;
+}
 
 // ---------------------------------------------------------------------------
 // A recycling pool for the buffers a structure build needs and then discards.
@@ -2332,6 +2500,33 @@ class TransientPool {
     // the worst thing it ever did -- the prime asks for far more at once than
     // flying ever does, and without this the whole prime's peak stayed resident
     // for the session.
+    //
+    // A slot handed back on frame 0 -- during the LOAD -- reads as never
+    // released here and is never trimmed; trimIdle below is for that.
+    // Idle slots, largest first, until the pool is under `cap` bytes.
+    void trimToBytes(size_t cap, uint64_t deviceDone) {
+        while (bytes_ > cap) {
+            size_t best = slots_.size();
+            for (size_t i = 0; i < slots_.size(); ++i) {
+                const Slot &s = slots_[i];
+                if (s.busy || s.freeAt > deviceDone) continue;
+                if (best == slots_.size() || s.size > slots_[best].size) best = i;
+            }
+            if (best == slots_.size()) return;   // everything left is in use
+            bytes_ -= slots_[best].size;
+            slots_.erase(slots_.begin() + ptrdiff_t(best));
+        }
+    }
+    size_t trimIdle(uint64_t deviceDone) {
+        const size_t before = bytes_;
+        for (size_t i = slots_.size(); i-- > 0;) {
+            const Slot &s = slots_[i];
+            if (s.busy || s.freeAt > deviceDone) continue;
+            bytes_ -= s.size;
+            slots_.erase(slots_.begin() + ptrdiff_t(i));
+        }
+        return before - bytes_;
+    }
     void trim(uint64_t beforeFrame) {
         for (size_t i = slots_.size(); i-- > 0;) {
             const Slot &s = slots_[i];
@@ -2446,6 +2641,7 @@ class World {
     std::string decorDir = asset("game/assets/decoration");
     // The birch wood's sixteen trees. Same 10 cm grid as the pines.
     std::string birchDir = asset("game/assets/foilage/birch_trees");
+    static constexpr int kOldBirchCount = 16;   // birch_trees/1.vox .. 16.vox, hand-made -- see loadPines
     // ...and the oak wood's seven, from v1's own asset folder.
     std::string oakDir = asset("game/assets/foilage/oak_trees");
     // ...AND THE SAME THREE OAKS IN BLOSSOM. Written by
@@ -3426,7 +3622,9 @@ class World {
         HeldModel fm;
         fm.priv = std::move(priv);
         fm.tri = pool_.upload(ctx_, mesh.tri);
-        fm.blas = buildBlas(mesh);
+        // Inside a batch the structure is recorded and drawn uncompacted until
+        // endFlyerBatch; outside one it is built and compacted right here.
+        fm.blas = flyerBatch_ ? recordFlyerBuild(mesh, int(flyers_.size())) : buildBlas(mesh);
         if (!fm.blas.valid()) return -1;
         fm.sx = a.sx;
         fm.sy = a.sy;
@@ -3445,6 +3643,80 @@ class World {
     }
 
     bool flyersLoaded() const { return !flyers_.empty(); }
+
+    // THE MODELS SHARE THE TRIANGLE POOL WITH THE CHUNKS, and the pool was
+    // sized for the chunks alone (user 2026-09-27: "the game is really laggy
+    // and stuttering ... its hitching bad"). With the trees grown past their
+    // measured size (pinegen kPgGrow, oakgen/birchgen kGrow) the models took
+    // ~240 MB of it, the ring filled the rest while you walked, and the pool
+    // grew mid-game: a device-side copy and a blocking submit, a 427 ms frame
+    // in `stream`. Called once after the models load: room for everything
+    // loaded so far PLUS the whole ring, so streaming never grows it.
+    // ROOM FOR THE RING TO MOVE, MADE AT LOAD (user 2026-09-27: the hitching).
+    // A compacted chunk structure goes into a 64 MB slab, and a new slab was
+    // created on whichever frame ran out -- 100 ms of one frame while flying
+    // (the `drain` column), with VRAM near its budget. The prime fills the
+    // slabs to exactly what the first ring needs; this adds headroom for the
+    // ring's churn so a flight draws on slabs that already exist.
+    void reserveAsHeadroom(uint64_t bytes) {
+        if (!asHeap_) {
+            asHeap_ = std::make_shared<AsSlabHeap>();
+            asHeap_->device = device_;
+            asHeap_->epoch = &epoch_;
+        }
+        // ...AND WHAT THE PRIME BORROWED. It builds 48 at a time and hands the
+        // buffers back on frame 0, which trim() never reclaims -- measured
+        // 1.9 GB of idle build pools still held after a minute's walk, the
+        // difference between 9 GB and 10.8 GB against a 9.7 GB budget.
+        drainCompactions(true);
+        const size_t freed = vertPool_.trimIdle(deviceDone_) + idxPool_.trimIdle(deviceDone_) +
+                             scratchPool_.trimIdle(deviceDone_) + rawPool_.trimIdle(deviceDone_);
+        std::printf("  blas     %.0f MB of the prime's build buffers handed back\n", double(freed) / (1024.0 * 1024.0));
+        const int n = asHeap_->reserveFree(bytes);
+        if (n) std::printf("  blas     %d slab(s) of headroom for the ring\n", n);
+    }
+
+    void reservePoolForStreaming(RenderContext *ctx) {
+        // x1.2: a [G] holds the player's small disc as well as the whole
+        // destination ring while it loads -- see World::setNearRadius.
+        pool_.reserve(ctx, pool_.usedUnits() + poolStreamUnits_ + poolStreamUnits_ / 5);
+        // ...AND HAND BACK WHAT BUILDING THE MODELS BORROWED. The staging
+        // buffers of the biggest trees -- vertices, indices, scratch and the
+        // uncompacted structure, sixteen builds to a generation -- were sized
+        // for 60 m crowns and were released on frame 0, which trim() never
+        // reclaims: VRAM held all session that the streaming then allocated
+        // around (BLAS `acquire` spikes of 30-90 ms, measured). The ring's own
+        // builds re-grow what they actually need.
+        drainCompactions(true);
+        const size_t freed = vertPool_.trimIdle(deviceDone_) + idxPool_.trimIdle(deviceDone_) +
+                             scratchPool_.trimIdle(deviceDone_) + rawPool_.trimIdle(deviceDone_);
+        std::printf("  blas     %.0f MB of model staging handed back\n", double(freed) / (1024.0 * 1024.0));
+    }
+
+    // -- THE CREATURES' STRUCTURES, BUILT AS ONE BATCH (user 2026-09-27:
+    //    "speed up ... the initial loading screen") -------------------------
+    // addFlyerModel built each structure with buildBlas: record, submit, WAIT
+    // for the device, compact -- a full GPU round trip for every one of the
+    // ~450 animation frames, 4.1 s of the boot. Between begin and end each is
+    // recorded the way a chunk's is and lands compacted in the one drain at
+    // the end. Until then a model's Blas is its uncompacted structure, so an
+    // instance written in between points at a buffer the drain recycles:
+    // endFlyerBatch re-points the whole flyer band at the compacted ones.
+    void beginFlyerBatch() { flyerBatch_ = true; }
+    void endFlyerBatch() {
+        if (!flyerBatch_) return;
+        flyerBatch_ = false;
+        drainCompactions(true);
+        if (flyers_.empty() || flyerBase_ < 0) return;
+        for (int slot = 0; slot < kFlyerInstances; ++slot) {
+            const size_t idx = size_t(flyerBase_ + slot);
+            if (idx >= instanceDescs_.size()) break;
+            const int mi = flyerModel_[size_t(slot)];
+            const size_t m = (mi >= 0 && mi < int(flyers_.size())) ? size_t(mi) : 0;
+            instanceDescs_[idx].accelerationStructure = flyers_[m].blas.as->getGpuAddress();
+        }
+        flyersDirty_ = true;
+    }
     // -----------------------------------------------------------------------
     // Where a dropped item is this frame.
     //
@@ -3736,6 +4008,44 @@ class World {
     // a point for an arrow, a segment for a shaft between two frames, a ray for
     // the crosshair. See ai/lifehit.h, which does all three.
     // -----------------------------------------------------------------------
+    // THE TRANSFORM A FLYER SLOT IS DRAWN WITH, row-major 3x3 and translation
+    // -- for an arrow standing in an animal (user 2026-09-28: "make the arrows
+    // stick to the life, then they move with the arrow"). See Arrows::lifeStep.
+    bool flyerTransform(int slot, float m[9], float t[3]) const {
+        if (slot < 0 || slot >= kFlyerInstances || flyerBase_ < 0) return false;
+        const size_t idx = size_t(flyerBase_ + slot);
+        if (idx >= instanceDescs_.size() || !instanceDescs_[idx].instanceMask) return false;
+        if (flyerModel_[size_t(slot)] < 0) return false;
+        const auto &T = instanceDescs_[idx].transform;
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) m[r * 3 + c] = T[r][c];
+            t[r] = T[r][3];
+        }
+        return true;
+    }
+    // ...AND IS THIS WORLD POINT INSIDE ONE OF ITS VOXELS -- the animal's own
+    // body, not the box a hit is decided against, which for a camel is metres
+    // of air round it.
+    bool flyerSolidAt(int slot, const Vec3 &p) const {
+        float m[9], t[3];
+        if (!flyerTransform(slot, m, t)) return false;
+        const int mi = flyerModel_[size_t(slot)];
+        if (mi < 0 || mi >= int(flyers_.size())) return false;
+        const HeldModel &fm = flyers_[size_t(mi)];
+        if (fm.vol.empty()) return false;
+        const float a = m[0], b = m[1], c = m[2], d = m[3], e = m[4], f = m[5], g = m[6], h = m[7], k = m[8];
+        const float det = a * (e * k - f * h) - b * (d * k - f * g) + c * (d * h - e * g);
+        if (fabsf(det) < 1e-12f) return false;
+        const float id = 1.0f / det;
+        const float q0 = p.x - t[0], q1 = p.y - t[1], q2 = p.z - t[2];
+        const float lx = ((e * k - f * h) * q0 + (c * h - b * k) * q1 + (b * f - c * e) * q2) * id;
+        const float ly = ((f * g - d * k) * q0 + (a * k - c * g) * q1 + (c * d - a * f) * q2) * id;
+        const float lz = ((d * h - e * g) * q0 + (b * g - a * h) * q1 + (a * e - b * d) * q2) * id;
+        const int x = int(floorf(lx / VOXEL_M)), y = int(floorf(ly / VOXEL_M)), z = int(floorf(lz / VOXEL_M));
+        if (x < 0 || y < 0 || z < 0 || x >= fm.sx || y >= fm.sy || z >= fm.sz) return false;
+        return fm.vol[size_t(x) + size_t(z) * size_t(fm.sx) + size_t(y) * size_t(fm.sx) * size_t(fm.sz)] != 0;
+    }
+
     bool flyerBox(int slot, Vec3 *mid, Vec3 *half) const {
         if (slot < 0 || slot >= kFlyerInstances || flyerBase_ < 0) return false;
         const size_t idx = size_t(flyerBase_ + slot);
@@ -4416,6 +4726,9 @@ class World {
     };
     std::map<int, SharedWin> winShared_;
     int winSharedBuilt_ = 0, winSharedJoined_ = 0;   // for --fell-test
+    int winSharedTried_ = 0;   // cuts attempted, found something or not -- see shareWindow
+    std::vector<long long> winFailCells_;   // cells whose cut came back empty at winFailAtMs_
+    double winFailAtMs_ = -1.0;
     // HOW MANY TIMES THE FLOOR BACKSTOP HAS LIFTED A PIECE -- see updateDebris.
     // A piece resting on the ground must never be one of them.
     int floorClamps_ = 0;
@@ -4488,10 +4801,38 @@ class World {
             return true;
         }
         if (!mayBuild) return false;
+        // -- A CUT THAT FOUND NOTHING IS STILL A CUT --------------------------
+        //
+        // (user 2026-09-27: "the hitching seems to happen when hitting the big
+        //  trees with the axe".) A 72 m tree hung up in its neighbours breaks
+        // 40-70 m in the air, and a piece that high has no ground in reach
+        // (kWinGroundReachM): the cut comes back empty. It used to cost the
+        // frame's budget only when it SUCCEEDED, so ~95 falling pieces each
+        // cut an empty 0.75 ms window on every frame of their fall -- 70 ms
+        // frames for two seconds, measured. Now an attempt spends the budget
+        // and a failed piece waits kWinRetryMs, so the same few slots cannot
+        // take the budget every frame while the rest wait behind them.
+        if (nowMs < d.winRetryMs) return false;
+        // ...AND ONE EMPTY CUT PER CELL PER FRAME: the reveal asks for all 880
+        // pieces at once, and every piece in a cell that came back empty
+        // would find the same nothing.
+        const float c = kWinShareCellM;
+        const long long cellKey = (long long)(std::floor(d.pos.x / c)) * 73856093LL ^
+                                  (long long)(std::floor(d.pos.y / c)) * 19349663LL ^
+                                  (long long)(std::floor(d.pos.z / c)) * 83492791LL;
+        if (winFailAtMs_ != nowMs) {
+            winFailAtMs_ = nowMs;
+            winFailCells_.clear();
+        }
+        for (const long long k : winFailCells_)
+            if (k == cellKey) {
+                d.winRetryMs = nowMs + kWinRetryMs;
+                return false;
+            }
+        ++winSharedTried_;
         // THE CELL THE PIECE IS IN, grown to hold the piece, plus the pad on
         // every side -- so a neighbour up to kStaticPadM outside the cell is
         // still inside the window, and joins it rather than cutting another.
-        const float c = kWinShareCellM;
         Vec3 wlo{std::floor(d.pos.x / c) * c, std::floor(d.pos.y / c) * c,
                  std::floor(d.pos.z / c) * c};
         Vec3 whi{wlo.x + c, wlo.y + c, wlo.z + c};
@@ -4504,7 +4845,11 @@ class World {
         // for an oak lying on its crown is well up in the air.
         const int w = buildSolidWindow(ph, wlo, whi, /*skipTrees=*/false,
                                        /*reachGround=*/true, &wlo, /*skipStumps=*/true);
-        if (w < 0) return false;
+        if (w < 0) {
+            d.winRetryMs = nowMs + kWinRetryMs;
+            winFailCells_.push_back(cellKey);
+            return false;
+        }
         winShared_[w] = SharedWin{wlo, whi, nowMs};
         winRefs_[w] = 1;
         dropWindow(ph, d.window);
@@ -4574,6 +4919,8 @@ class World {
         // is the one place it has to go back.
         d.vox.clear();
         d.vox.shrink_to_fit();
+        d.voxIx.reset();
+        d.voxIxOf = nullptr;
         d.vsx = d.vsy = d.vsz = 0;
         d.boxes.clear();
         d.takesAs = kDebrisStone;
@@ -4584,6 +4931,7 @@ class World {
         dropWindow(ph, d.window);
         d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};
         d.sharesWin = false;   // spawnPiece sets fields one at a time
+        d.winRetryMs = -1e18;
         // ...AND WHATEVER WAS RESTING ON IT MAY NOT STAY FROZEN -- see thawNear.
         if (d.frozen || d.loot) thawAt(d.pos, maxf(d.halfM[0], maxf(d.halfM[1], d.halfM[2])));
         if (d.frozen) --frozenNow_;
@@ -4998,6 +5346,29 @@ class World {
             for (const ModelTemplate &t : *v) layPrivate(t.matBase, t.priv);
         for (const HeldModel &h : held_) layPrivate(h.matBase, h.priv);
         for (const HeldModel &h : flyers_) layPrivate(h.matBase, h.priv);
+        // THE DESERT'S OWN GROUND RAMP over its copy -- see desertTable_.
+        if (desertTable_ != 0u) {
+            if (const VoxelTerrain::JoinRamp *r = terrain.joinRamp("desert")) {
+                for (int k = 0; k < int(mat::GROUND_COUNT); ++k) {
+                    MaterialLook m = wood[size_t(mat::GROUND_0 + k)];
+                    // THE PHOTO'S SHADOWS ARE NOT A GROUND COLOUR. NAIP's
+                    // shaded slopes land in the ramp as near-black (#191b1d)
+                    // and the tracer shades them a second time, so the Ajo
+                    // slopes drew black. Anything darker than luma 70 is
+                    // pulled toward a varnished volcanic brown by how dark it is.
+                    float c[3] = {float(r->rgb[k * 3]), float(r->rgb[k * 3 + 1]), float(r->rgb[k * 3 + 2])};
+                    const float luma = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+                    if (luma < 70.0f) {
+                        static const float kVarnish[3] = {96.0f, 80.0f, 66.0f};
+                        const float t = (70.0f - luma) / 70.0f;
+                        for (int q = 0; q < 3; ++q) c[q] = c[q] * (1.0f - t) + kVarnish[q] * t;
+                    }
+                    m.albedo = Vec3{srgbToLinearF(c[0] / 255.0f), srgbToLinearF(c[1] / 255.0f),
+                                    srgbToLinearF(c[2] / 255.0f)};
+                    put(size_t(desertTable_) + size_t(mat::GROUND_0 + k), m);
+                }
+            }
+        }
         // -- IN PLACE IF IT CAN BE, AND IT ALWAYS CAN ------------------------
         //
         // THIS USED TO REPLACE THE BUFFER EVERY TIME AND THAT IS A BUG THE
@@ -6260,6 +6631,11 @@ class World {
     struct ShatterJob {
         // THE VOLUME IS A COPY AND THAT IS THE POINT -- see shatterFelled.
         std::vector<uint8_t> vox;
+        // ...OR, FOR A FELLED TREE, ITS WOOD: every index that can be solid and
+        // what each holds now, unpacked into `vox` on the worker. A 33 MB copy
+        // on the frame after the fell was 11 ms. See Debris::voxIx.
+        std::shared_ptr<const std::vector<uint32_t>> ix;
+        std::vector<uint8_t> mats;
         int nx = 0, ny = 0, nz = 0;
         int room = 0;       // decided at submit, where debrisFree() means something
         int chunkVox = 0;
@@ -6343,6 +6719,10 @@ class World {
                     if (stop_) return;
                     j = std::move(in_.front());
                     in_.pop_front();
+                }
+                if (j.ix) {
+                    j.vox.assign(size_t(j.nx) * size_t(j.ny) * size_t(j.nz), mat::AIR);
+                    for (size_t k = 0; k < j.ix->size(); ++k) j.vox[(*j.ix)[k]] = j.mats[k];
                 }
                 ShatterDone d;
                 shatterWork(j, &d);
@@ -6493,6 +6873,7 @@ class World {
     // a tree's worth of pieces to scatter and settle into it; short enough that
     // a piece arriving later meets the ground as it is now. See shareWindow.
     static constexpr double kWinShareAgeMs = 20000.0;
+    static constexpr double kWinRetryMs = 150.0;   // see shareWindow
     double drainWall0_ = 0.0;
     // PIECES THE DRAIN COULD NOT BUILD -- see the else branch, which used to
     // not exist.
@@ -6616,7 +6997,14 @@ class World {
     // takes as many as fit rather than a fixed count. Six milliseconds is
     // about a third of a 16.7 ms frame, which is what is left once frame
     // generation has taken its share.
-    static constexpr double kShatterBudgetMs = 6.0;
+    //
+    // 6 -> 3 (user 2026-09-28: "theres hitching right after a tree gets
+    // seperated and starts falling. especially on bigger trees"). The drain
+    // runs during the fall, and the 72 m trees' 880 pieces kept 6 ms of every
+    // frame of it. They take ~260 ms of work and have five seconds; at 3 ms a
+    // frame that is ~1.5 s at 60 fps, and the late rate below still makes sure
+    // of the five seconds on a slow machine.
+    static constexpr double kShatterBudgetMs = 3.0;
     // ...AND THE MOST IT MAY SPEND WHEN IT IS RUNNING LATE. The six is what
     // a frame can spare; this is what it will spare rather than miss the five
     // seconds. The drain works out, each frame, how many pieces a frame it
@@ -7665,8 +8053,12 @@ class World {
             const int free0 = debrisFree();
             if (free0 - kFellSlotsKeep < kFellSlotsShare) {
                 int solid = 0;
-                for (uint8_t v : d.vox)
-                    if (v != mat::AIR) ++solid;
+                if (d.voxIx && d.voxIxOf == d.vox.data()) {
+                    for (const uint32_t vi : *d.voxIx)
+                        if (d.vox[vi] != mat::AIR) ++solid;
+                } else
+                    for (uint8_t v : d.vox)
+                        if (v != mat::AIR) ++solid;
                 const int want = mini(kFellSlotsShare, maxi(2, solid / maxi(1, chunkVox)));
                 const int short_ = want + kFellSlotsKeep - free0;
                 if (short_ > 0) reclaimLoot(ph, short_, nowMs, slot);
@@ -7676,7 +8068,12 @@ class World {
         if (room < 2) return 0;   // no room yet: the caller asks again
 
         ShatterJob j;
-        j.vox = d.vox;             // the copy -- see the note above
+        if (d.voxIx && d.voxIxOf == d.vox.data()) {
+            j.ix = d.voxIx;        // the wood and its bytes -- see ShatterJob::ix
+            j.mats.resize(d.voxIx->size());
+            for (size_t k = 0; k < d.voxIx->size(); ++k) j.mats[k] = d.vox[(*d.voxIx)[k]];
+        } else
+            j.vox = d.vox;         // the copy -- see the note above
         j.nx = nx; j.ny = ny; j.nz = nz;
         j.room = room;
         j.chunkVox = chunkVox;
@@ -9373,10 +9770,23 @@ class World {
     // `skipSlot` / `skipChunk` name ONE placement to leave out: a toppling
     // body's own stump -- see Debris::topples. A tree's was always left out,
     // with every other tree; this is the same thing for anything else.
+    // WHERE A FELLED TREE STANDS: under its centre of mass, at the bottom of its
+    // collider -- the point a hinge turns it about. See Physics::spinAbout.
+    static Vec3 fellFoot(const Physics &ph, int phys, const Vec3 &fallback) {
+        Vec3 c{0, 0, 0}, lo{0, 0, 0}, hi{0, 0, 0};
+        if (!ph.centreOfMass(phys, &c)) return fallback;
+        if (!ph.boundsOf(phys, &lo, &hi)) return c;
+        return Vec3{c.x, lo.y, c.z};
+    }
+
     int buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool skipTrees = false,
                          bool reachGround = false, Vec3 *loOut = nullptr,
                          bool skipStumps = false, long long skipChunk = 0, int skipSlot = -1) {
         if (!ph.available()) return -1;
+        static const bool wprof = std::getenv("V2_DEBRIS_PROF") != nullptr;
+        const auto wT0 = std::chrono::steady_clock::now();
+        double wNear = 0.0, wModels = 0.0, wGround = 0.0;
+        size_t wBoxModel = 0;
         Vec3 lo = loIn;
         if (reachGround && !level_) {
             TerrainMemo memo;
@@ -9406,7 +9816,10 @@ class World {
         if (loOut) *loOut = lo;
         const Vec3 c{(lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f};
         const float reach = 0.5f * maxf(hi.x - lo.x, hi.z - lo.z) + 24.0f;
+        const auto wT1 = std::chrono::steady_clock::now();
         collidersNear(c, reach, &winSolids_);
+        wNear = msSince(wT1);
+        const auto wT2 = std::chrono::steady_clock::now();
         winTreesCut_ = 0;
         winTreesIn_ = 0;
         winBoxes_.clear();
@@ -9430,6 +9843,13 @@ class World {
             //  degrees over at 4.5 s against 89 -- it would come apart standing.
             //  debrisInStump is the measure to use before trying it again.)
             if (skipTrees && sl.modelKind == 0) { ++winTreesCut_; continue; }
+            static const char *skipK = std::getenv("V2_FELL_SKIPKIND");   // test: "89" leaves kinds 8 and 9 out
+            if (skipTrees && skipK && sl.modelKind >= 0 && sl.modelKind <= 9 &&
+                std::strchr(skipK, char('0' + sl.modelKind)))
+                continue;
+            if (skipTrees && std::getenv("V2_FELL_WHY") && sl.baseY <= hi.y && sl.top >= lo.y)
+                std::printf("  window   kind %d at (%.1f, %.1f) base %.2f top %.2f\n", int(sl.modelKind),
+                            double(sl.cx), double(sl.cz), double(sl.baseY), double(sl.top));
             if (skipStumps && stump) continue;
             if (skipSlot >= 0 && sl.ownerChunk == skipChunk && int(sl.decorSlot) == skipSlot)
                 continue;   // its own stump -- see the note above the signature
@@ -9520,6 +9940,9 @@ class World {
         // box per run of equal-height columns, a metre thick -- enough to stop
         // anything resting on it and not so deep that a body already buried is
         // trapped under a slab.
+        wModels = msSince(wT2);
+        wBoxModel = winBoxes_.size();
+        const auto wT3 = std::chrono::steady_clock::now();
         const size_t groundBox0 = winBoxes_.size();
         int topLo = INT_MAX, topHi = INT_MIN;
         {
@@ -9571,8 +9994,16 @@ class World {
                 std::fflush(stdout);
             }
         }
+        wGround = msSince(wT3);
         if (winBoxes_.empty()) return -1;
-        return ph.addStaticBoxes(winBoxes_.data(), int(winBoxes_.size()));
+        const auto wT4 = std::chrono::steady_clock::now();
+        const int wId = ph.addStaticBoxes(winBoxes_.data(), int(winBoxes_.size()), /*holdsTrees=*/!skipTrees);
+        if (wprof && msSince(wT0) > 3.0)
+            std::printf("  wprof    window %.1f x %.1f x %.1f m: %.1f ms  (near %.1f: %zu solids  models %.1f: %zu boxes  "
+                        "ground %.1f: %zu boxes  physx %.1f)\n",
+                        double(hi.x - lo.x), double(hi.y - lo.y), double(hi.z - lo.z), msSince(wT0), wNear,
+                        winSolids_.size(), wModels, wBoxModel, wGround, winBoxes_.size() - wBoxModel, msSince(wT4));
+        return wId;
     }
 
     // -----------------------------------------------------------------------
@@ -10788,6 +11219,7 @@ class World {
                         : 0.0f;
         lastDebrisMs_ = nowMs;
         sweepLoose();    // free what the device has finished with
+        pumpFellMeshes();   // a big felled tree's two meshes -- see FellMeshJob
         pumpRemesh();    // ...and take whatever the re-mesher finished
 
         // How many collision windows may be rebuilt this frame -- see the
@@ -10808,9 +11240,24 @@ class World {
         whyMoving_ = whyOnNothing_ = whyOnMoving_ = 0;
 
         int winBudget = kWinRebuildsPerFrame;
+        // V2_DEBRIS_PROF: where the per-piece loop's time goes, on any frame it
+        // spends more than 10 ms (a big tree's 880 pieces landing).
+        static const bool dprof = std::getenv("V2_DEBRIS_PROF") != nullptr;
+        double dpA = 0.0, dpWin = 0.0, dpB = 0.0, dpRest = 0.0, dpShare = 0.0, dpCube = 0.0;
+        int dpN = 0, dpShareN = 0, dpCubeN = 0;
+        using DpClock = std::chrono::steady_clock;
+        const auto dpT0 = DpClock::now();
         for (int i = 0; i < kDebrisInstances; ++i) {
             Debris &d = debris_[i];
             if (!d.live) continue;
+            ++dpN;
+            auto dpT = dprof ? DpClock::now() : DpClock::time_point{};
+            auto dpLap = [&](double &acc) {
+                if (!dprof) return;
+                const auto n = DpClock::now();
+                acc += std::chrono::duration<double, std::milli>(n - dpT).count();
+                dpT = n;
+            };
 
             if (!d.absorbing) {
                 // Where the solver put it.
@@ -10942,7 +11389,8 @@ class World {
                 if (d.felled && d.tipArmed && nowMs - d.bornMs > 100.0) {
                     Vec3 lin{0, 0, 0}, ang{0, 0, 0};
                     if (ph.velocityOf(d.phys, &lin, &ang) && lin.y > -0.35f) {
-                        ph.nudgeSpin(d.phys, d.tipAxis, kFellNudge);
+                        // ABOUT ITS FOOT -- see Physics::spinAbout
+                        ph.spinAbout(d.phys, d.tipAxis, kFellNudge, fellFoot(ph, d.phys, d.pos), false);
                         d.tipArmed = false;
                     }
                 }
@@ -11060,14 +11508,42 @@ class World {
                             d.leanW = 0.0f;
                             std::printf("  fell     stuck at %.1f degrees -- tipping it %s\n",
                                         double(acosf(minf(1.0f, uyNow)) * 57.29578f), how);
+                            if (fellWhy()) {
+                                Vec3 cm{0, 0, 0};
+                                ph.centreOfMass(d.phys, &cm);
+                                std::printf("  fellwhy  bounds (%.2f %.2f %.2f)..(%.2f %.2f %.2f)  com (%.2f %.2f %.2f)  "
+                                            "ground under com %.2f, under the box middle %.2f\n",
+                                            double(bl.x), double(bl.y), double(bl.z), double(bh.x), double(bh.y),
+                                            double(bh.z), double(cm.x), double(cm.y), double(cm.z),
+                                            double(terrainAt(cm.x, cm.z)), double(terrainAt(bx, bz)));
+                                float dd = -1.0f;
+                                const int ty = ph.typeBelow(Vec3{cm.x, bl.y - 0.02f, cm.z}, 5.0f, &dd);
+                                std::printf("  fellwhy  under the foot: geometry type %d at %.2f m; the body rests on %d "
+                                            "(1 static, 3 kinematic, 2 simulated); %d statics live\n",
+                                            ty, double(dd), ph.supportBelow(d.phys, cm, 20.0f), ph.liveStatics());
+                                std::vector<int> ids;
+                                ph.staticsNear(Vec3{cm.x, bl.y + 0.3f, cm.z}, 1.2f, &ids);
+                                for (const int id : ids) {
+                                    int owner = -1;
+                                    bool ownerFelled = false;
+                                    for (int k = 0; k < kDebrisInstances; ++k)
+                                        if (debris_[k].live && debris_[k].window == id) {
+                                            owner = k;
+                                            ownerFelled = debris_[k].felled;
+                                        }
+                                    std::printf("  fellwhy  at the foot: static %d, the window of debris %d%s (this is %d)\n", id,
+                                                owner, ownerFelled ? " (felled)" : "", int(&d - &debris_[0]));
+                                }
+                            }
                             std::fflush(stdout);
                         }
                         const float acc =
                             minf(kFellLeanMax, leanAcc + kFellLeanRamp * d.leanStuckS);
-                        ph.addSpin(d.phys, d.tipAxis, acc * debrisDt_);
+                        ph.spinAbout(d.phys, d.tipAxis, acc * debrisDt_, fellFoot(ph, d.phys, d.pos), true);
                     }
                 }
 
+                dpLap(dpA);
                 // ...AND THE SOLID WORLD FOLLOWS IT DOWN.
                 //
                 // A window built once at the stump is a window the far end of
@@ -11092,9 +11568,12 @@ class World {
                     if (inside) {
                         d.winCentre = d.pos;
                     } else {
-                        const int built0 = winSharedBuilt_;
+                        const int tried0 = winSharedTried_;
+                        const auto swT = std::chrono::steady_clock::now();
                         shareWindow(ph, i, nowMs, winBudget > 0);
-                        if (winSharedBuilt_ != built0) --winBudget;
+                        dpShare += msSince(swT);
+                        ++dpShareN;
+                        if (winSharedTried_ != tried0) --winBudget;   // tried, found or not
                     }
                 } else if (d.felled || d.longBody) {
                     Vec3 bl{0, 0, 0}, bh{0, 0, 0};
@@ -11162,7 +11641,10 @@ class World {
                         d.winCentre = d.pos;
                     } else if ((winBudget > 0 || d.winNow) &&
                                dx * dx + dy * dy + dz * dz > kWinRecentreM * kWinRecentreM) {
+                        const auto bwT = std::chrono::steady_clock::now();
                         const int nw = buildWindow(ph, d.pos);
+                        dpCube += msSince(bwT);
+                        ++dpCubeN;
                         // ONLY IF THE NEW ONE IS REAL. buildWindow returns -1
                         // where there is nothing solid nearby, and swapping a
                         // good window for that would take the floor out from
@@ -11185,6 +11667,7 @@ class World {
                     }
                 }
 
+                dpLap(dpWin);
                 // ...AND A FELLED TREE GETS A FLOOR TEST TOO, MEASURED RIGHT.
                 //
                 // Not the one that was here before -- that one is described
@@ -11620,6 +12103,7 @@ class World {
                 // tree needed was to be left alone.
             }
 
+            dpLap(dpB);
             // ---- and then it comes to you ---------------------------------
             //
             // ...UNLESS IT IS A MUSHROOM, WHICH IS THE ONE THING HERE THAT IS
@@ -11915,6 +12399,14 @@ class World {
                 wq[3] = cw * bw - ax * bx - ay * by - az * bz;
             }
             setDebrisInstance(i, d.pos, wq);
+            dpLap(dpRest);
+        }
+        if (dprof) {
+            const double tot = std::chrono::duration<double, std::milli>(DpClock::now() - dpT0).count();
+            if (tot > 10.0)
+                std::printf("  dprof    %d live: %.1f ms  (pose..lean %.1f  windows %.1f  floor..rest-test %.1f  "
+                            "absorb..instance %.1f)  share %d: %.1f  cube %d: %.1f\n",
+                            dpN, tot, dpA, dpWin, dpB, dpRest, dpShareN, dpShare, dpCubeN, dpCube);
         }
     }
 
@@ -12028,23 +12520,123 @@ class World {
         return *ratio > kToppleRatio;
     }
 
+    // ...THE SAME QUESTION OFF A LIST OF THE SHAPE'S SOLID VOXELS, rows
+    // ascending (a mirror flip keeps y, and a footprint's width is the same
+    // either way round). See fellTree.
+    static bool toppleShapeIx(const std::vector<uint32_t> &ix, int sx, int sz, float *ratio) {
+        *ratio = 0.0f;
+        if (ix.empty()) return false;
+        const size_t plane = size_t(sx) * size_t(sz);
+        const int yLo = int(ix.front() / plane);
+        double sumY = 0.0;
+        int x0 = sx, x1 = -1, z0 = sz, z1 = -1;
+        for (const uint32_t i : ix) {
+            const int y = int(i / plane);
+            sumY += double(y) + 0.5;
+            if (y >= yLo + kToppleFootRows) continue;
+            const int r = int(i - size_t(y) * plane);
+            const int z = r / sx, x = r - z * sx;
+            x0 = mini(x0, x); x1 = maxi(x1, x);
+            z0 = mini(z0, z); z1 = maxi(z1, z);
+        }
+        const float half = maxf(0.5f * VOXEL_M, 0.25f * float((x1 - x0 + 1) + (z1 - z0 + 1)) * VOXEL_M);
+        const float comH = float(sumY / double(ix.size()) - double(yLo)) * VOXEL_M;
+        *ratio = comH / half;
+        return *ratio > kToppleRatio;
+    }
+
+    // -- A BIG FELLED TREE'S TWO MESHES, WHEN THE WORKER HAS THEM -------------
+    //
+    // See asyncMesh in fellTree. Both go in on the same frame -- the body's and
+    // the stump's -- so there is never a frame with the tree twice or not at
+    // all. Either half is dropped if what it was for has moved on: the body
+    // retired or re-meshed by a blow of its own, the stump edited or evicted.
+    void pumpFellMeshes() {
+        for (size_t n = 0; n < fellMeshJobs_.size();) {
+            FellMeshJob &jb = fellMeshJobs_[n];
+            if (jb.fut.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                ++n;
+                continue;
+            }
+            const auto a0 = std::chrono::steady_clock::now();
+            FellMeshes r = jb.fut.get();
+            bool bodyIn = false, stumpIn = false;
+            if (jb.slot >= 0 && jb.slot < kDebrisInstances) {
+                Debris &bd = debris_[jb.slot];
+                if (bd.live && bd.bornMs == jb.bornMs && !bd.blas.valid() && !bd.borrowAs &&
+                    r.fall.triCount() > 0) {
+                    Blas fb = recordLooseBuild(r.fall);
+                    if (fb.valid()) {
+                        bd.blas = std::move(fb);
+                        bd.triOffset = pool_.upload(ctx_, r.fall.tri);
+                        bd.tris = r.fall.tri.size();
+                        debrisDirty_ = true;
+                        bodyIn = true;
+                    }
+                }
+            }
+            const auto ch = chunks_.find(jb.key.first);
+            const auto dit = damaged_.find(jb.key);
+            if (ch != chunks_.end() && dit != damaged_.end() && dit->second.seq == jb.seq &&
+                size_t(jb.key.second) < ch->second.decorDesc.size()) {
+                Chunk &sc = ch->second;
+                Damaged &sdm = dit->second;
+                if (jb.hide) {
+                    sc.decorDesc[size_t(jb.key.second)].instanceMask = 0;
+                    stumpIn = true;
+                } else if (r.stump.triCount() > 0) {
+                    if (Blas sb = recordLooseBuild(r.stump); sb.valid()) {
+                        retireLoose(std::move(sdm.blas), sdm.triOffset, sdm.tris);
+                        sdm.triOffset = pool_.upload(ctx_, r.stump.tri);
+                        sdm.tris = r.stump.tri.size();
+                        sdm.blas = std::move(sb);
+                        sc.decorDesc[size_t(jb.key.second)].accelerationStructure = sdm.blas.as->getGpuAddress();
+                        sc.decorInfo[size_t(jb.key.second)].triOffset = sdm.triOffset;
+                        stumpIn = true;
+                    }
+                }
+            }
+            if (bodyIn || stumpIn) rebuildTlas();
+            if (hitTiming())
+                std::printf("  fellmesh in: body %s (%zu tris), stump %s (%zu tris), %.1f ms\n",
+                            bodyIn ? "yes" : "no", r.fall.triCount(), stumpIn ? "yes" : "no",
+                            r.stump.triCount(), msSince(a0));
+            fellMeshJobs_.erase(fellMeshJobs_.begin() + std::ptrdiff_t(n));
+        }
+    }
+
     bool fellWhole(Physics &ph, const Solid &so, Chunk &c, const ModelTemplate &t,
                    const std::vector<uint8_t> &vol, double nowMs, int chunkVoxHint,
                    bool breakAtOnce) {
         const auto fw0 = std::chrono::steady_clock::now();
         const int sx = t.sx, sy = t.sy, sz = t.sz;
         int x0 = sx, y0 = sy, z0 = sz, x1 = -1, y1 = -1, z1 = -1, solid = 0;
-        for (int y = 0; y < sy; ++y) {
-            const uint8_t *row = vol.data() + size_t(y) * size_t(sx) * size_t(sz);
-            for (int z = 0; z < sz; ++z)
-                for (int x = 0; x < sx; ++x) {
-                    if (row[size_t(x) + size_t(z) * size_t(sx)] == mat::AIR) continue;
-                    ++solid;
-                    x0 = mini(x0, x); x1 = maxi(x1, x);
-                    y0 = mini(y0, y); y1 = maxi(y1, y);
-                    z0 = mini(z0, z); z1 = maxi(z1, z);
-                }
-        }
+        joinPrep();
+        if (const std::vector<uint32_t> *wix = solidIndexOf(t)) {
+            // the template's wood, not its box -- see ModelTemplate::solidIx
+            const size_t pl = size_t(sx) * size_t(sz);
+            for (const uint32_t si : *wix) {
+                if (vol[si] == mat::AIR) continue;
+                const int vy = int(si / pl);
+                const int vr = int(si - size_t(vy) * pl);
+                const int vz = vr / sx, vx = vr - vz * sx;
+                ++solid;
+                x0 = mini(x0, vx); x1 = maxi(x1, vx);
+                y0 = mini(y0, vy); y1 = maxi(y1, vy);
+                z0 = mini(z0, vz); z1 = maxi(z1, vz);
+            }
+        } else
+            for (int y = 0; y < sy; ++y) {
+                const uint8_t *row = vol.data() + size_t(y) * size_t(sx) * size_t(sz);
+                for (int z = 0; z < sz; ++z)
+                    for (int x = 0; x < sx; ++x) {
+                        if (row[size_t(x) + size_t(z) * size_t(sx)] == mat::AIR) continue;
+                        ++solid;
+                        x0 = mini(x0, x); x1 = maxi(x1, x);
+                        y0 = mini(y0, y); y1 = maxi(y1, y);
+                        z0 = mini(z0, z); z1 = maxi(z1, z);
+                    }
+            }
         if (solid == 0) return false;
         const int cx = x1 - x0 + 1, cy = y1 - y0 + 1, cz = z1 - z0 + 1;
         std::vector<uint8_t> box(size_t(cx) * size_t(cy) * size_t(cz), mat::AIR);
@@ -12054,7 +12646,15 @@ class World {
                     box[size_t(x) + size_t(z) * size_t(cx) + size_t(y) * size_t(cx) * size_t(cz)] =
                         vol[size_t(x + x0) + size_t(z + z0) * size_t(sx) +
                             size_t(y + y0) * size_t(sx) * size_t(sz)];
-        const Vec3 off{float(x0) * VOXEL_M, float(y0) * VOXEL_M, float(z0) * VOXEL_M};
+        // A MIRRORED TREE becomes a body as its flipped voxels under the plain
+        // quarter turn -- a quaternion cannot reflect. The crop's corner moves
+        // to where x1 lands once flipped. See yawOnlyCorner.
+        const bool mirrored = (so.yaw & kYawMirror) != 0;
+        if (mirrored) flipVolumeX(box, cx, cy, cz);
+        const Vec3 off{float(mirrored ? sx - 1 - x1 : x0) * VOXEL_M, float(y0) * VOXEL_M,
+                       float(z0) * VOXEL_M};
+        float bodyTx = 0.0f, bodyTz = 0.0f;
+        const uint8_t bodyYaw = yawOnlyCorner(so, float(sx) * VOXEL_M, &bodyTx, &bodyTz);
 
         int slot = -1;
         for (int i = 0; i < kDebrisInstances; ++i)
@@ -12120,10 +12720,10 @@ class World {
             retireLoose(std::move(blas), TriPool::kInvalid, 0);
             return false;
         }
-        const float yawRad = float(so.yaw & 3) * 1.57079633f;
+        const float yawRad = float(bodyYaw) * 1.57079633f;
         const float density = takes == kDebrisStone ? kStoneDensity : kTimberDensity;
         const int phys = ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()),
-                                            Vec3{so.tx, so.baseY, so.tz}, yawRad, density);
+                                            Vec3{bodyTx, so.baseY, bodyTz}, yawRad, density);
         if (phys < 0) {
             retireLoose(std::move(blas), TriPool::kInvalid, 0);
             return false;
@@ -12135,6 +12735,7 @@ class World {
             ph.setBodyMass(phys, maxf(50.0f, float(logVol * density)));
         }
         ph.stopBody(phys);
+        ph.markFelled(phys, true);   // it ignores the other bodies' windows of trees -- see v2FelledVsTrees
 
         Debris &d = debris_[slot];
         d = Debris{};
@@ -12165,7 +12766,7 @@ class World {
         d.halfM[1] = 0.5f * float(cy) * VOXEL_M;
         d.halfM[2] = 0.5f * float(cz) * VOXEL_M;
         d.originOff = off;
-        d.pos = Vec3{so.tx, so.baseY, so.tz};
+        d.pos = Vec3{bodyTx, so.baseY, bodyTz};
         d.quat[0] = 0.0f;
         d.quat[1] = std::sin(yawRad * 0.5f);
         d.quat[2] = 0.0f;
@@ -12205,9 +12806,16 @@ class World {
         return true;
     }
 
+    // V2_FELL_WHY=1: say why a cut model stayed standing (or fell) -- the
+    // floating mushroom cap (user 2026-09-27) was a refusal nothing printed.
+    static bool fellWhy() {
+        static const bool on = [] { const char *e = std::getenv("V2_FELL_WHY"); return e && *e == '1'; }();
+        return on;
+    }
     bool fellTree(Physics &ph, const Solid &so, const Vec3 &swingDir, double nowMs,
                   bool whole = false, int chunkVoxHint = 0, bool breakAtOnce = false) {
         if (so.decorSlot < 0 || so.modelKind < 0) return false;
+        joinPrep();
         // A TREE (OR STUMP) LEAVING THE STATIC WORLD takes its trunk out from
         // under anything frozen against it -- see kFreezeAfterMs.
         thawAt(Vec3{so.cx, 0.5f * (so.baseY + so.top), so.cz},
@@ -12230,6 +12838,12 @@ class World {
         // A WHOLE BODY -- a stump, or a placement with nothing left under it --
         // goes the cropped way. See fellWhole.
         if (whole) return fellWhole(ph, so, c, t, vol, nowMs, chunkVoxHint, breakAtOnce);
+        struct FellClock {
+            std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+            ~FellClock() {
+                if (hitTiming()) std::printf("  hit      fellTree %.1f ms\n", msSince(t0));
+            }
+        } fellClock;
 
         // The fill leaves sevSolid_ and sevSeen_ describing this volume: which
         // coarse cells hold wood, and which of those are still standing on the
@@ -12251,11 +12865,15 @@ class World {
         // WHAT THIS BLOW DID, and not what the model was drawn like -- see
         // ModelTemplate::bornLoose, which is what three pines falling over on
         // their first blow cost to find.
+        const std::vector<uint32_t> *six = solidIndexOf(t);
+        const std::shared_ptr<const SeverGraph> sg = severGraphOf(t);
         if (t.bornLoose < 0) {
-            looseFraction(t.volume, t.sx, t.sy, t.sz);
+            looseFraction(t.volume, t.sx, t.sy, t.sz, six, sg);
             t.bornLoose = sevLooseCells_;
         }
-        looseFraction(vol, t.sx, t.sy, t.sz);
+        const auto hS0 = std::chrono::steady_clock::now();
+        looseFraction(vol, t.sx, t.sy, t.sz, six, sg);
+        if (hitTiming()) std::printf("  hit      sever flood %.1f ms\n", msSince(hS0));
         // PER CALL, or the `whole` path below inherits the last tree's hinge
         // and splits this one at a row that means nothing here.
         hingeCut_ = -1;
@@ -12264,9 +12882,14 @@ class World {
             // see dropUndermined. The fill's answer is about the model's own
             // bottom row, which is exactly the assumption that has stopped
             // being true, so it is thrown away and all of it falls.
-            sevSeen_.assign(sevSeen_.size(), 0);
+            sevGraph_.reset();
+            sevSeen_.assign(sevCells_, 0);
         } else {
             const int cut = sevLooseCells_ - t.bornLoose;
+            // the same VOLUME as kMinLooseCells coarse cells, on whichever grid
+            // looseFraction flooded (severCellFor): a crumb is not a fell
+            const int sf = kSeverCell / severCellFor(t.sx, t.sy, t.sz);
+            const int minLoose = kMinLooseCells * sf * sf * sf;
             // -- ...OR THE HINGE IS TOO THIN TO HOLD IT UP ------------------
             //
             // See kHingeFrac. The connectivity test above is the honest answer
@@ -12276,17 +12899,24 @@ class World {
             if (t.bornHinge < 0) {
                 int r0 = 0, c0 = 0;
                 long a0 = 0;
-                hingeRow(t.volume, t.sx, t.sy, t.sz, &r0, &c0, &a0);
+                hingeRow(t.volume, t.sx, t.sy, t.sz, &r0, &c0, &a0, nullptr, nullptr, six);
                 t.bornHinge = maxi(1, c0);
             }
             int hr = -1, hc = 0, ho = 0;
             long habove = 0;
             // THE CUT ROW, AGAINST ITS OWN ORIGINAL -- see hingeRow's `orig`.
             // A quarter or less of that row's wood left and it goes over.
-            hingeRow(vol, t.sx, t.sy, t.sz, &hr, &hc, &habove, &t.volume, &ho);
+            hingeRow(vol, t.sx, t.sy, t.sz, &hr, &hc, &habove, &t.volume, &ho, six);
             const bool hinged = hr >= 0 && habove >= kHingeAboveVox &&
                                 hc <= maxi(1, int(float(ho) * kHingeFrac));
-            if (!hinged && cut < kMinLooseCells && sevLooseFrac_ < kFellFraction) return false;
+            if (fellWhy())
+                std::printf("  fellwhy  kind %d model %d: loose cells %d (born %d, cut %d), frac %.3f, hinge row %d "
+                            "count %d above %ld of %d -> %s\n",
+                            int(so.modelKind), int(so.modelIndex), sevLooseCells_, t.bornLoose, cut,
+                            double(sevLooseFrac_), hr, hc, habove, ho,
+                            (!hinged && cut < minLoose && sevLooseFrac_ < kFellFraction) ? "STANDS" : "falls");
+            if (!hinged && cut < minLoose && sevLooseFrac_ < kFellFraction) return false;
+            sevSeenDense();   // it falls: the split below reads the dense grid
             // THE SPLIT IS BY ROW WHEN IT IS THE HINGE THAT GAVE, not by
             // connectivity -- the point is that the thread is still joined, so
             // asking the flood where to cut would put the whole tree in the
@@ -12299,7 +12929,7 @@ class World {
         int slot = -1;
         for (int i = 0; i < kDebrisInstances; ++i)
             if (!debris_[i].live) { slot = i; break; }
-        if (slot < 0) return false;
+        if (slot < 0) { if (fellWhy()) std::printf("  fellwhy  no free debris slot\n"); return false; }
 
         // -- HOW BIG THIS TREE'S CHUNKS WILL BE, DECIDED FOR THE WHOLE TREE --
         //
@@ -12318,8 +12948,12 @@ class World {
         // whole and the cap taken over that half agree to within a voxel or
         // two. What moves is the stump, from a sixth of a chunk to one.
         int wholeVox = 0;
-        for (uint8_t mv : vol)
-            if (mv != mat::AIR) ++wholeVox;
+        if (six) {   // the wood, not the 33 M-voxel box -- see ModelTemplate::solidIx
+            for (const uint32_t si : *six)
+                if (vol[si] != mat::AIR) ++wholeVox;
+        } else
+            for (uint8_t mv : vol)
+                if (mv != mat::AIR) ++wholeVox;
         const int wholeK = maxi(2, mini((wholeVox + kFellChunkVox - 1) / kFellChunkVox,
                                         kFellSlotsShare));
         // -- ...AND A STUMP IS DICED, NOT HALVED ------------------------
@@ -12360,22 +12994,35 @@ class World {
         // slot, same transform, just with everything above the cut gone. Only
         // the severed part becomes a body, which is what a felled tree does --
         // the butt end does not walk off with the trunk.
-        const int f = kSeverCell;
+        const int f = severCellFor(t.sx, t.sy, t.sz);   // looseFraction's grid
         const int nx = (t.sx + f - 1) / f, nz = (t.sz + f - 1) / f;
         auto cellIx = [&](int x, int y, int z) {
             return size_t(x / f) + size_t(z / f) * size_t(nx) +
                    size_t(y / f) * size_t(nx) * size_t(nz);
         };
-        fallVol_.assign(vol.size(), mat::AIR);
-        stumpVol_.assign(vol.size(), mat::AIR);
+        // V2_HIT_TIMING: where the frame a tree comes loose goes (user
+        // 2026-09-28: "theres hitching right after a tree gets seperated and
+        // starts falling. especially on bigger trees").
+        auto fT = std::chrono::steady_clock::now();
+        double fLap[12] = {};
+        auto fl = [&](int k) {
+            const auto n = std::chrono::steady_clock::now();
+            fLap[k] += std::chrono::duration<double, std::milli>(n - fT).count();
+            fT = n;
+        };
+        // ALREADY ZERO when the wind-up made them -- see prepareCarve.
+        if (!(fallZero_ && fallVol_.size() == vol.size())) fallVol_.assign(vol.size(), mat::AIR);
+        if (!(stumpZero_ && stumpVol_.size() == vol.size())) stumpVol_.assign(vol.size(), mat::AIR);
+        fallZero_ = stumpZero_ = false;
         int woodLo = INT_MAX, woodHi = INT_MIN;
         long fallN = 0, stayN = 0;   // how big each half is -- see the stump gate
-        for (int y = 0; y < t.sy; ++y)
-            for (int z = 0; z < t.sz; ++z)
-                for (int x = 0; x < t.sx; ++x) {
-                    const size_t i = size_t(x) + size_t(z) * size_t(t.sx) +
-                                     size_t(y) * size_t(t.sx) * size_t(t.sz);
-                    if (vol[i] == mat::AIR) continue;
+        // EACH HALF'S OWN LIST TOO, when the template has one -- the mesher,
+        // the topple test and the collider walk those instead of the box.
+        // (user 2026-09-28: "theres hitching right after a tree gets seperated
+        //  and starts falling. especially on bigger trees".)
+        fallIx_.clear();
+        stumpIx_.clear();
+        auto splitOne = [&](size_t i, int x, int y, int z) {
                     // THE HINGE'S OWN CUT LINE, when that is what fired -- see
                     // hingeCut_. Otherwise the flood's.
                     const bool stays = (hingeCut_ >= 0) ? (y <= hingeCut_)
@@ -12383,21 +13030,94 @@ class World {
                     if (stays) {
                         stumpVol_[i] = vol[i];   // still connected to the ground
                         ++stayN;
+                        if (six) stumpIx_.push_back(uint32_t(i));
                     } else {
                         fallVol_[i] = vol[i];    // no longer standing on anything
                         ++fallN;
+                        if (six) fallIx_.push_back(uint32_t(i));
                         if (!palette.isFoliage(vol[i])) {   // see boleTop below
                             woodLo = mini(woodLo, y);
                             woodHi = maxi(woodHi, y);
                         }
                     }
-                }
+        };
+        if (six) {
+            const size_t pl = size_t(t.sx) * size_t(t.sz);
+            for (const uint32_t si : *six) {
+                if (vol[si] == mat::AIR) continue;
+                const int vy = int(si / pl);
+                const int vr = int(si - size_t(vy) * pl);
+                const int vz = vr / t.sx;
+                splitOne(si, vr - vz * t.sx, vy, vz);
+            }
+        } else
+            for (int y = 0; y < t.sy; ++y)
+                for (int z = 0; z < t.sz; ++z)
+                    for (int x = 0; x < t.sx; ++x) {
+                        const size_t i = size_t(x) + size_t(z) * size_t(t.sx) +
+                                         size_t(y) * size_t(t.sx) * size_t(t.sz);
+                        if (vol[i] == mat::AIR) continue;
+                        splitOne(i, x, y, z);
+                    }
 
         // ---- the half that falls, as geometry ------------------------------
-        const VoxMesh fallMesh = meshVolume(fallVol_, t.sx, t.sy, t.sz, VOXEL_M);
-        if (fallMesh.triCount() == 0) return false;
-        Blas fallBlas = recordLooseBuild(fallMesh);
-        if (!fallBlas.valid()) return false;
+        // A MIRRORED TREE falls as its flipped half under the plain quarter
+        // turn -- a quaternion cannot reflect -- from the corner that puts it
+        // exactly where it stood. The stump stays in the model's own frame: it
+        // is still drawn by the mirrored instance. See yawOnlyCorner.
+        fl(0);
+        if ((so.yaw & kYawMirror) && six) {
+            // THE FLIP, VOXEL BY VOXEL: lift every falling voxel out, then set
+            // each down at x -> sx-1-x in the same row. The box is 33 M voxels
+            // and the wood ~200 k -- see ModelTemplate::solidIx.
+            flipMats_.resize(fallIx_.size());
+            for (size_t k = 0; k < fallIx_.size(); ++k) {
+                flipMats_[k] = fallVol_[fallIx_[k]];
+                fallVol_[fallIx_[k]] = mat::AIR;
+            }
+            for (size_t k = 0; k < fallIx_.size(); ++k) {
+                uint32_t &i = fallIx_[k];
+                const uint32_t x = i % uint32_t(t.sx);
+                i = i - x + uint32_t(t.sx - 1) - x;
+                fallVol_[i] = flipMats_[k];
+            }
+        } else if (so.yaw & kYawMirror) {
+            flipVolumeX(fallVol_, t.sx, t.sy, t.sz);
+        }
+        float bodyTx = 0.0f, bodyTz = 0.0f;
+        const uint8_t bodyYaw = yawOnlyCorner(so, float(t.sx) * VOXEL_M, &bodyTx, &bodyTz);
+        fl(11);
+        // -- THE MESHES ARE MADE OFF THE FRAME, FOR A BIG ONE ------------------
+        //
+        // (user 2026-09-28: "theres hitching right after a tree gets seperated
+        //  and starts falling. especially on bigger trees".) Measured on the
+        // 66-72 m trees: the falling half is 580-650 k triangles, and meshing
+        // it and the stump and building both structures was ~70 ms of a 130 ms
+        // frame. So a model with a solid index (see solidIndexOf) hands both
+        // halves to a worker and keeps drawing what is on screen: the body is
+        // made now -- collider, mass, window -- but drawn by nothing, and the
+        // instance goes on drawing the standing tree, until pumpFellMeshes puts
+        // both meshes in on one frame a few frames later. The body starts at
+        // rest, so in that time it has settled a centimetre or two; nothing
+        // anybody can see has moved. See FellMeshJob.
+        const bool asyncMesh = six != nullptr;
+        VoxMesh fallMesh;
+        std::vector<uint8_t> fallMats;
+        if (asyncMesh) {
+            if (fallIx_.empty()) { if (fellWhy()) std::printf("  fellwhy  the falling half is empty\n"); return false; }
+            fallMats.resize(fallIx_.size());
+            for (size_t k = 0; k < fallIx_.size(); ++k) fallMats[k] = fallVol_[fallIx_[k]];
+        } else {
+            fallMesh = meshVolume(fallVol_, t.sx, t.sy, t.sz, VOXEL_M);
+        }
+        fl(1);
+        if (!asyncMesh && fallMesh.triCount() == 0) { if (fellWhy()) std::printf("  fellwhy  the falling half meshed empty\n"); return false; }
+        Blas fallBlas;
+        if (!asyncMesh) {
+            fallBlas = recordLooseBuild(fallMesh);
+            if (!fallBlas.valid()) return false;
+        }
+        fl(2);
 
         // ---- ...and as a collider ------------------------------------------
         //
@@ -12435,7 +13155,8 @@ class World {
         // "something in the falling half is not foliage".
         const bool leafRule = woodLo <= woodHi;
         float toppleRatio = 0.0f;
-        const bool topples = toppleShape(fallVol_, t.sx, t.sy, t.sz, &toppleRatio);
+        const bool topples = six ? toppleShapeIx(fallIx_, t.sx, t.sz, &toppleRatio)
+                                 : toppleShape(fallVol_, t.sx, t.sy, t.sz, &toppleRatio);        fl(3);
         std::printf("  fell     balance: centre of mass %.1f x its footing's half-width over the "
                     "cut -- %s\n",
                     double(toppleRatio), topples ? "it goes over" : "it stands, gravity only");
@@ -12482,6 +13203,34 @@ class World {
             const int q = maxi(1, int(cell / VOXEL_M + 0.5f));
             const int cx = (t.sx + q - 1) / q, cy = (t.sy + q - 1) / q, cz = (t.sz + q - 1) / q;
             const int need = maxi(1, int(float(q * q * q) * kFellFillFrac));
+            // WHICH CELLS HOLD ANYTHING, off the falling half's list: most of a
+            // 33 M-voxel box is air, and an empty cell read voxel by voxel is
+            // q^3 reads to say no.
+            // ...AND WHAT EACH CELL HOLDS, counted once: the predicate below
+            // then reads three numbers instead of q^3 voxels. Same answer --
+            // the counts only grow, so "reached the bar at some voxel" is
+            // "the total reaches it", and the bole test is "any wood that low".
+            const bool useAny = six != nullptr;
+            if (useAny) {
+                const size_t ncell = size_t(cx) * size_t(cy) * size_t(cz);
+                cellWood_.assign(ncell, 0);
+                cellAnyN_.assign(ncell, 0);
+                cellAny_.assign(ncell, 0);   // bit 0: any; bit 1: wood at or below boleTop
+                const size_t pl = size_t(t.sx) * size_t(t.sz);
+                for (const uint32_t fi : fallIx_) {
+                    const int vy = int(fi / pl);
+                    const int vr = int(fi - size_t(vy) * pl);
+                    const int vz = vr / t.sx, vx = vr - vz * t.sx;
+                    const size_t ci = size_t(vx / q) + size_t(vz / q) * size_t(cx) +
+                                      size_t(vy / q) * size_t(cx) * size_t(cz);
+                    cellAny_[ci] |= 1;
+                    ++cellAnyN_[ci];
+                    if (!(leafRule && palette.isFoliage(fallVol_[fi]))) {
+                        ++cellWood_[ci];
+                        if (vy <= boleTop) cellAny_[ci] |= 2;
+                    }
+                }
+            }
             // A ROCK HAS NO CANOPY, so the second bar is the first one for
             // anything that is not a tree and the loop below is what it was.
             const int needAny =
@@ -12538,6 +13287,13 @@ class World {
                     // solid at kFellCrownFrac is the dense inner canopy, which
                     // is what a felled conifer actually comes to rest on. A
                     // cell passes on either.
+                    if (useAny) {
+                        const size_t ci = size_t(i) + size_t(k) * size_t(cx) +
+                                          size_t(j) * size_t(cx) * size_t(cz);
+                        if (!cellAny_[ci]) return false;
+                        if (bole && (cellAny_[ci] & 2)) return true;   // the bole
+                        return int(cellWood_[ci]) >= need || int(cellAnyN_[ci]) >= needAny;
+                    }
                     int wood = 0, any = 0;
                     for (int b2 = 0; b2 < q; ++b2)
                         for (int a2 = 0; a2 < q; ++a2)
@@ -12562,7 +13318,14 @@ class World {
             cell *= 1.5f;
         }
         }   // pass
-        if (winBoxes_.empty()) return false;
+        fl(4);
+        if (winBoxes_.empty()) { if (fellWhy()) std::printf("  fellwhy  no collider box held %ld voxels\n", fallN); return false; }
+        if (fellWhy())
+            for (const VoxBox &b : winBoxes_)
+                if (b.cy - b.hy < 3.0f)
+                    std::printf("  fellwhy  low box at (%.1f, %.1f, %.1f) half (%.2f %.2f %.2f) of a %.1f x %.1f m model\n",
+                                double(b.cx), double(b.cy), double(b.cz), double(b.hx), double(b.hy), double(b.hz),
+                                double(t.sx * VOXEL_M), double(t.sz * VOXEL_M));
         {
             float cLo = 1e9f;
             for (const VoxBox &b : winBoxes_) cLo = minf(cLo, b.cy - b.hy);
@@ -12578,11 +13341,11 @@ class World {
         // and the frame the mesh is in, so the solver and the renderer describe
         // the same object with the same numbers, and the tree does not jump on
         // the frame it is cut.
-        const float yawRad = float(so.yaw & 3) * 1.57079633f;
+        const float yawRad = float(bodyYaw) * 1.57079633f;
         const float density = takes == kDebrisStone ? kStoneDensity : kTimberDensity;
         const int phys = ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()),
-                                            Vec3{so.tx, so.baseY, so.tz}, yawRad, density);
-        if (phys < 0) return false;
+                                            Vec3{bodyTx, so.baseY, bodyTz}, yawRad, density);
+        if (phys < 0) { if (fellWhy()) std::printf("  fellwhy  the solver refused the body\n"); return false; }
 
         // ...AND IT WEIGHS WHAT ITS BOXES WEIGH. Left to the shapes a tree came
         // out at over a hundred tonnes -- see Physics::setBodyMass. The same
@@ -12624,6 +13387,7 @@ class World {
         // is armed and applied by updateDebris on the frame it lands.
         // -------------------------------------------------------------------
         ph.stopBody(phys);
+        ph.markFelled(phys, true);   // it ignores the other bodies' windows of trees -- see v2FelledVsTrees
 
         Debris &d = debris_[slot];
         d = Debris{};
@@ -12647,9 +13411,11 @@ class World {
         d.phys = phys;
         d.bornMs = nowMs;
         d.lastMs = nowMs;
-        d.blas = std::move(fallBlas);
-        d.triOffset = pool_.upload(ctx_, fallMesh.tri);
-        d.tris = fallMesh.tri.size();
+        d.blas = std::move(fallBlas);   // none yet, for a big one -- see asyncMesh
+        if (!asyncMesh) {
+            d.triOffset = pool_.upload(ctx_, fallMesh.tri);
+            d.tris = fallMesh.tri.size();
+        }
         d.tint = c.decorInfo[size_t(so.decorSlot)].tint;
         // Its voxels are a whole tree's, which is far past kAbsorbSize: a
         // felled tree is scenery, not loot, and is never collected.
@@ -12658,7 +13424,14 @@ class World {
         // on. A COPY: fallVol_ is scratch and the next tree to come down
         // overwrites it. The body's origin is the model's corner, so these are
         // in the frame the mesh is in with no offset -- see originOff below.
-        d.vox = fallVol_;
+        fl(5);
+        d.vox = std::move(fallVol_);   // scratch: re-assigned by the next fell
+        fallVol_.clear();
+        if (six) {   // its wood, for the shatter -- see Debris::voxIx
+            d.voxIx = std::make_shared<const std::vector<uint32_t>>(fallIx_);
+            d.voxIxOf = d.vox.data();
+        }
+        fl(6);
         d.vsx = t.sx;
         d.vsy = t.sy;
         d.vsz = t.sz;
@@ -12698,7 +13471,7 @@ class World {
         // corner -- so there is no offset to carry, unlike a chip, whose body
         // sits at its centre of mass.
         d.originOff = Vec3{0.0f, 0.0f, 0.0f};
-        d.pos = Vec3{so.tx, so.baseY, so.tz};
+        d.pos = Vec3{bodyTx, so.baseY, bodyTz};
         d.quat[0] = 0.0f;
         d.quat[1] = std::sin(yawRad * 0.5f);
         d.quat[2] = 0.0f;
@@ -12720,7 +13493,9 @@ class World {
             dit = damaged_.emplace(key, std::move(nd)).first;
         }
         Damaged &dm = dit->second;
-        dm.vol = stumpVol_;
+        fl(5);
+        dm.vol.swap(stumpVol_);   // stumpVol_ is scratch from here on
+        fl(6);
 
         // ---- AND THE WHOLE TREE STOPS BEING ON ITS WAY BACK ----------------
         //
@@ -12740,15 +13515,29 @@ class World {
         ++dm.seq;
         dm.meshed = dm.seq;
 
-        const VoxMesh stump = meshVolume(dm.vol, t.sx, t.sy, t.sz, VOXEL_M);
-        if (stump.triCount() == 0) {
+        VoxMesh stump;
+        if (!asyncMesh) stump = meshVolume(dm.vol, t.sx, t.sy, t.sz, VOXEL_M);
+        fl(7);
+        const bool stumpEmpty = asyncMesh ? stumpIx_.empty() : stump.triCount() == 0;
+        if (stumpEmpty) {
             // CUT OFF AT THE VERY GROUND: there is no stump to leave, so the
             // slot is hidden -- and remembered, because chunk decor is
             // regenerated from the deterministic scatter and would otherwise
             // put the whole tree back on the next adopt.
-            c.decorDesc[size_t(so.decorSlot)].instanceMask = 0;
+            // (Hidden when the body's mesh goes in, if that is still to come:
+            // until then the instance is what shows the tree.)
+            if (!asyncMesh) c.decorDesc[size_t(so.decorSlot)].instanceMask = 0;
             dropSolid(c, so);
             fellSlots_.insert({so.ownerChunk, int(so.decorSlot)});
+        } else if (asyncMesh) {
+            // WHAT YOU WALK INTO IS THE STUMP NOW; what you see follows with
+            // the worker's mesh. The stump comes away as below -- see there.
+            refitSolid(c, so, t, dm);
+            fl(8);
+            if (topples && fallN >= stayN)
+                stumpQueue_.push_back(PendingStump{so.ownerChunk, int(so.decorSlot),
+                                                   Vec3{so.tx, so.baseY, so.tz}, wholeCap,
+                                                   slot, nowMs});
         } else if (Blas sb = recordLooseBuild(stump); sb.valid()) {
             retireLoose(std::move(dm.blas), dm.triOffset, dm.tris);
             dm.triOffset = pool_.upload(ctx_, stump.tri);
@@ -12838,6 +13627,7 @@ class World {
             // stump follows only when the falling half is at least as big as
             // the standing one; a limb falls, and the tree keeps standing
             // without it, as the stump volume already leaves it.
+            fl(8);
             if (topples && fallN >= stayN)
                 stumpQueue_.push_back(PendingStump{so.ownerChunk, int(so.decorSlot),
                                                    Vec3{so.tx, so.baseY, so.tz}, wholeCap,
@@ -12863,7 +13653,44 @@ class World {
         // every rock past that, which is exactly what was reported. This covers
         // the body's own bounds with room to turn in, and updateDebris rebuilds
         // it as the tree comes down.
-        {
+        fl(5);
+        if (asyncMesh) {
+            FellMeshJob job;
+            job.slot = slot;
+            job.bornMs = nowMs;
+            job.key = key;
+            job.seq = dm.seq;
+            job.hide = stumpEmpty;
+            // COPIES: the lists and scratch are the next fell's.
+            std::vector<uint32_t> ofIx = fallIx_;
+            std::vector<uint32_t> osIx;
+            std::vector<uint8_t> osM;
+            if (!stumpEmpty) {
+                osIx = stumpIx_;
+                osM.resize(osIx.size());
+                for (size_t k = 0; k < osIx.size(); ++k) osM[k] = dm.vol[osIx[k]];
+            }
+            const int jx = t.sx, jy = t.sy, jz = t.sz;
+            job.fut = std::async(std::launch::async,
+                                 [jx, jy, jz, jfIx = std::move(ofIx), jfM = std::move(fallMats),
+                                  jsIx = std::move(osIx), jsM = std::move(osM)]() {
+                                     FellMeshes out;
+                                     std::vector<uint8_t> box(size_t(jx) * size_t(jy) * size_t(jz), mat::AIR);
+                                     for (size_t e = 0; e < jfIx.size(); ++e) box[jfIx[e]] = jfM[e];
+                                     out.fall = meshVolume(box, jx, jy, jz, VOXEL_M, false, nullptr, &jfIx);
+                                     if (!jsIx.empty()) {
+                                         for (const uint32_t e : jfIx) box[e] = mat::AIR;
+                                         for (size_t e = 0; e < jsIx.size(); ++e) box[jsIx[e]] = jsM[e];
+                                         out.stump = meshVolume(box, jx, jy, jz, VOXEL_M, false, nullptr, &jsIx);
+                                     }
+                                     return out;
+                                 });
+            fellMeshJobs_.push_back(std::move(job));
+        }
+        // ...AND ITS STONE ON THE NEXT FRAME, for a big one: winLo/winHi left
+        // at zero are a window the body is outside of, so updateDebris cuts
+        // it there. The body is at rest; one frame without is 0.3 mm.
+        if (!asyncMesh) {
             Vec3 lo{0, 0, 0}, hi{0, 0, 0};
             if (ph.boundsOf(phys, &lo, &hi)) {
                 d.winLo = Vec3{lo.x - kStaticPadM, lo.y - kStaticPadM, lo.z - kStaticPadM};
@@ -12890,8 +13717,18 @@ class World {
                     winBoxes_.size(), winTreesCut_, winTreesIn_);
         std::fflush(stdout);
 
+        fl(9);
         debrisDirty_ = true;
         rebuildTlas();
+        fl(10);
+        if (hitTiming())
+            std::printf("  fellprof split %.1f  fallMesh %.1f (%zu tris)  fallBlas %.1f  topple %.1f  collider %.1f  "
+                        "misc %.1f  copies %.1f  stumpMesh %.1f  stumpBlas+refit %.1f  window %.1f  tlas %.1f ms\n",
+                        fLap[0], fLap[1], fallMesh.triCount(), fLap[2], fLap[3], fLap[4], fLap[5], fLap[6],
+                        fLap[7], fLap[8], fLap[9], fLap[10]);
+        if (hitTiming())
+            std::printf("  fellprof (flip %.1f ms, mirrored %d, %zu fall voxels)\n", fLap[11],
+                        int((so.yaw & kYawMirror) != 0), fallIx_.size());
         return true;
     }
 
@@ -13032,21 +13869,33 @@ class World {
     // quarter or less of this trunk left" of the right trunk.
     static void hingeRow(const std::vector<uint8_t> &vol, int sx, int sy, int sz, int *row,
                          int *count, long *above, const std::vector<uint8_t> *orig = nullptr,
-                         int *origCount = nullptr) {
+                         int *origCount = nullptr, const std::vector<uint32_t> *solidIx = nullptr) {
         int bestRow = -1, bestN = INT_MAX, bestO = 0;
         float bestFrac = 2.0f;
         const int top = maxi(2, sy / 2);
-        std::vector<int> perRow(size_t(sy), 0);
-        for (int y = 0; y < sy; ++y) {
-            int n = 0, o = 0;
-            for (int z = 0; z < sz; ++z)
-                for (int x = 0; x < sx; ++x) {
-                    const size_t i =
-                        size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz);
-                    if (vol[i] != mat::AIR) ++n;
-                    if (orig && y < top && (*orig)[i] != mat::AIR) ++o;
+        std::vector<int> perRow(size_t(sy), 0), origRow(size_t(sy), 0);
+        const size_t plane = size_t(sx) * size_t(sz);
+        if (solidIx) {
+            // The template's solid voxels -- a superset of `vol` and of `orig`,
+            // which is the template itself. See ModelTemplate::solidIx.
+            for (const uint32_t i : *solidIx) {
+                const int y = int(i / plane);
+                if (vol[i] != mat::AIR) ++perRow[size_t(y)];
+                if (orig && y < top && (*orig)[i] != mat::AIR) ++origRow[size_t(y)];
+            }
+        } else
+            for (int y = 0; y < sy; ++y) {
+                const size_t y0 = size_t(y) * plane;
+                int n = 0, o = 0;
+                for (size_t k = 0; k < plane; ++k) {
+                    if (vol[y0 + k] != mat::AIR) ++n;
+                    if (orig && y < top && (*orig)[y0 + k] != mat::AIR) ++o;
                 }
-            perRow[size_t(y)] = n;
+                perRow[size_t(y)] = n;
+                origRow[size_t(y)] = o;
+            }
+        for (int y = 0; y < sy; ++y) {
+            const int n = perRow[size_t(y)], o = origRow[size_t(y)];
             // ROW ZERO IS THE FOOT and is never the hinge -- a tree standing on
             // the ground has its narrowest section there by construction on
             // anything that tapers.
@@ -13079,24 +13928,91 @@ class World {
         if (above) *above = up;
     }
 
-    float looseFraction(const std::vector<uint8_t> &vol, int sx, int sy, int sz) const {
-        const int f = kSeverCell;
+    // The compact flood's answer as the dense grid fellTree's split reads by
+    // cell index. A no-op after a dense flood, which wrote it already.
+    void sevSeenDense() const {
+        if (!sevGraph_) return;
+        sevSeen_.assign(sevCells_, 0);
+        for (size_t c = 0; c < sevSeenC_.size(); ++c)
+            if (sevSeenC_[c]) sevSeen_[sevGraph_->dense[c]] = 1;
+        sevGraph_.reset();
+    }
+
+    float looseFraction(const std::vector<uint8_t> &vol, int sx, int sy, int sz,
+                        const std::vector<uint32_t> *solidIx = nullptr,
+                        const std::shared_ptr<const SeverGraph> &graph = nullptr) const {
+        const int f = severCellFor(sx, sy, sz);   // the split in fellTree reads the same grid
         const int nx = (sx + f - 1) / f, ny = (sy + f - 1) / f, nz = (sz + f - 1) / f;
         const size_t n = size_t(nx) * size_t(ny) * size_t(nz);
         if (!n) return 0.0f;
+        sevCells_ = n;
+        sevGraph_.reset();
+        if (solidIx && graph) {
+            // THE COMPACT FLOOD -- see SeverGraph. sevSeen_ is left for
+            // sevSeenDense to write, on the one blow that fells the tree.
+            const auto gT0 = std::chrono::steady_clock::now();
+            const SeverGraph &g = *graph;
+            const size_t nc = g.dense.size();
+            sevAlive_.assign(nc, 0);
+            size_t solidC = 0;
+            for (size_t k = 0; k < solidIx->size(); ++k)
+                if (vol[(*solidIx)[k]] != mat::AIR) {
+                    uint8_t &a = sevAlive_[g.cellOf[k]];
+                    if (!a) { a = 1; ++solidC; }
+                }
+            if (!solidC) return 0.0f;
+            sevSeenC_.assign(nc, 0);
+            sevStack_.clear();
+            size_t reachedC = 0;
+            for (const uint32_t c : g.ground)
+                if (sevAlive_[c] && !sevSeenC_[c]) {
+                    sevSeenC_[c] = 1;
+                    ++reachedC;
+                    sevStack_.push_back(int(c));
+                }
+            while (!sevStack_.empty()) {
+                const size_t p = size_t(sevStack_.back());
+                sevStack_.pop_back();
+                for (int o = 0; o < 6; ++o) {
+                    const int32_t q = g.nbr[p * 6 + size_t(o)];
+                    if (q < 0 || !sevAlive_[size_t(q)] || sevSeenC_[size_t(q)]) continue;
+                    sevSeenC_[size_t(q)] = 1;
+                    ++reachedC;
+                    sevStack_.push_back(int(q));
+                }
+            }
+            sevGraph_ = graph;
+            if (hitTiming())
+                std::printf("  hit      flood: %zu cells of %zu (compact): %.2f ms\n", solidC, n, msSince(gT0));
+            sevLooseCells_ = int(solidC - reachedC);
+            sevLooseFrac_ = float(double(solidC - reachedC) / double(solidC));
+            return sevLooseFrac_;
+        }
         sevSolid_.assign(n, 0);
         auto ix = [&](int i, int j, int k) {
             return size_t(i) + size_t(k) * size_t(nx) + size_t(j) * size_t(nx) * size_t(nz);
         };
         size_t solid = 0;
-        for (int y = 0; y < sy; ++y)
-            for (int z = 0; z < sz; ++z)
-                for (int x = 0; x < sx; ++x)
-                    if (vol[size_t(x) + size_t(z) * size_t(sx) +
-                            size_t(y) * size_t(sx) * size_t(sz)] != mat::AIR) {
-                        uint8_t &cell = sevSolid_[ix(x / f, y / f, z / f)];
-                        if (!cell) { cell = 1; ++solid; }
-                    }
+        if (solidIx) {
+            // THE TEMPLATE'S SOLID VOXELS ONLY -- see ModelTemplate::solidIx.
+            const size_t plane = size_t(sx) * size_t(sz);
+            for (const uint32_t i : *solidIx) {
+                if (vol[i] == mat::AIR) continue;
+                const int y = int(i / plane);
+                const int r = int(i - size_t(y) * plane);
+                const int z = r / sx;
+                uint8_t &cell = sevSolid_[ix((r - z * sx) / f, y / f, z / f)];
+                if (!cell) { cell = 1; ++solid; }
+            }
+        } else
+            for (int y = 0; y < sy; ++y)
+                for (int z = 0; z < sz; ++z)
+                    for (int x = 0; x < sx; ++x)
+                        if (vol[size_t(x) + size_t(z) * size_t(sx) +
+                                size_t(y) * size_t(sx) * size_t(sz)] != mat::AIR) {
+                            uint8_t &cell = sevSolid_[ix(x / f, y / f, z / f)];
+                            if (!cell) { cell = 1; ++solid; }
+                        }
         if (!solid) return 0.0f;
 
         sevSeen_.assign(n, 0);
@@ -14344,11 +15260,70 @@ class World {
     // actually broken rather than by the size of the world. This is what
     // ModelTemplate::volume was kept for.
     // ---------------------------------------------------------------------
+    // -- THE FIRST BLOW'S ONE-TIME WORK, STARTED AT THE CLICK ---------------
+    //
+    // (user 2026-09-27: "the hitching seems to happen when hitting the big
+    //  trees with the axe".) The first blow on a big model builds its solid
+    // index and sever graph (once per MODEL) and copies its volume into a
+    // private one (once per TREE): ~30 ms on the 72 m tulip poplar, on the
+    // impact frame. The blow lands 250 ms after the button goes down, so the
+    // swing asks for this when it starts and a worker does it in the wind-up.
+    // One at a time; everything that reads the template's index joins it.
+    void prepareCarve(const Solid &so) {
+        if (so.decorSlot < 0 || so.modelKind < 0) return;
+        if (prepF_.valid()) {
+            if (prepF_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+            prepF_.get();
+        }
+        const ModelTemplate &t = templateFor(so.modelKind, so.modelIndex);
+        if (t.volume.size() <= kSparseMinVox) return;
+        const std::pair<long long, int> key{so.ownerChunk, int(so.decorSlot)};
+        const bool needCopy = damaged_.find(key) == damaged_.end() &&
+                              !(prepKey_ == key && prepCopy_.size() == t.volume.size());
+        const bool needIx = !t.solidIxBuilt || (t.solidIx && !t.sevGraph);
+        // ...AND THE FELL'S TWO SCRATCH VOLUMES, allocated and zeroed here: a
+        // fresh 33 MB buffer is ~10 ms of page faults, and the frame the tree
+        // comes loose was paying for two of them.
+        const bool needScratch = !(fallZero_ && fallVol_.size() == t.volume.size()) ||
+                                 !(stumpZero_ && stumpVol_.size() == t.volume.size());
+        if (!needCopy && !needIx && !needScratch) return;
+        if (needCopy) {
+            prepKey_ = key;
+            prepCopy_.clear();
+        }
+        const ModelTemplate *tp = &t;
+        std::vector<uint8_t> *dst = needCopy ? &prepCopy_ : nullptr;
+        // prepF_ is joined before anything touches these two -- see joinPrep.
+        std::vector<uint8_t> *fv = needScratch ? &fallVol_ : nullptr;
+        std::vector<uint8_t> *sv = needScratch ? &stumpVol_ : nullptr;
+        if (needScratch) fallZero_ = stumpZero_ = true;   // true once the job is joined
+        prepF_ = std::async(std::launch::async, [tp, dst, fv, sv] {
+            if (dst) *dst = tp->volume;
+            if (fv) fv->assign(tp->volume.size(), mat::AIR);
+            if (sv) sv->assign(tp->volume.size(), mat::AIR);
+            severGraphOf(*tp);   // and solidIndexOf under it
+        });
+    }
+    void joinPrep() {
+        if (prepF_.valid()) prepF_.get();
+    }
+
+    // V2_HIT_TIMING: one line per blow on a model -- where the main thread's
+    // time went (user 2026-09-27: "the hitching seems to happen when hitting
+    // the big trees with the axe").
+    static bool hitTiming() {
+        static const bool on = std::getenv("V2_HIT_TIMING") != nullptr;
+        return on;
+    }
+    static double msSince(std::chrono::steady_clock::time_point t) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+    }
     bool carveModel(const Solid &so, const Vec3 &eye, const Vec3 &dir, float reach,
                     int radiusVox, std::vector<uint8_t> *spoil = nullptr,
                     int *spoilN = nullptr, Vec3 *spoilAt = nullptr,
                     float *spoilYaw = nullptr) {
         if (so.decorSlot < 0 || so.modelKind < 0) return false;
+        joinPrep();
         const auto ch = chunks_.find(so.ownerChunk);
         if (ch == chunks_.end()) return false;
         Chunk &c = ch->second;
@@ -14472,12 +15447,19 @@ class World {
         if (!found) return false;   // a model with no solid voxel in it at all
 
         // IT BITES. Now the instance leaves the template it was sharing.
+        const auto hT0 = std::chrono::steady_clock::now();
         if (it == damaged_.end()) {
             Damaged nd;
-            nd.vol = t.volume;
+            if (prepKey_ == key && prepCopy_.size() == t.volume.size()) {
+                nd.vol = std::move(prepCopy_);   // made in the wind-up -- see prepareCarve
+                prepCopy_.clear();
+                prepKey_ = {0, -1};
+            } else
+                nd.vol = t.volume;
             it = damaged_.emplace(key, std::move(nd)).first;
         }
         Damaged &d = it->second;
+        const double hCopy = msSince(hT0);
 
     // WHAT CAME OUT, AS VOXELS. A chip has to be made of the same cubes the
     // thing it came off is made of -- the boulders carry their own minted
@@ -14511,8 +15493,10 @@ class World {
         if (removed == 0) return false;   // the swing missed the model's own voxels
 
         // ...AND NOTHING THE BITE CUT LOOSE IS LEFT IN THE AIR EITHER.
+        const auto hT1 = std::chrono::steady_clock::now();
         dropModelHangers(d.vol, t.sx, t.sy, t.sz, mx, my, mz, spoil, spoil && spoilN ? *spoilN : 0,
                          radiusVox);
+        const double hHang = msSince(hT1);
 
         // WHERE THE BITE ACTUALLY LANDED, in world metres.
         //
@@ -14523,6 +15507,13 @@ class World {
         // not, which reads as it teleporting.
         // Which way this model stands, so the piece can be born wearing it.
         if (spoilYaw) *spoilYaw = float(so.yaw & 3) * 1.57079633f;
+        // A MIRRORED TREE's chips are born under the plain turn, so their own
+        // voxels flip -- both cubes are centred on the bitten voxel, so the
+        // flip keeps them where they are. See kYawMirror.
+        if (so.yaw & kYawMirror) {
+            if (spoil && spoilN && *spoilN > 0) flipVolumeX(*spoil, *spoilN, *spoilN, *spoilN);
+            if (hangHave_) flipVolumeX(hangVol_, hangN_, hangN_, hangN_);
+        }
         if (spoilAt) {
             const float pmx = (float(mx) + 0.5f) * VOXEL_M;
             const float pmz = (float(mz) + 0.5f) * VOXEL_M;
@@ -14550,7 +15541,10 @@ class World {
         // previous mesh for a frame or two, which nobody has ever noticed,
         // because the thing that makes a blow feel like it landed is the chunk
         // flying at you and that is meshed from the spoil and appears now.
+        const auto hT2 = std::chrono::steady_clock::now();
         refitSolid(c, so, t, d);
+        const double hRefit = msSince(hT2);
+        const auto hT3 = std::chrono::steady_clock::now();
 
         ++d.seq;
         // SMALL ONES STAY ON THE FRAME. A pebble meshes in a tenth of a
@@ -14562,14 +15556,26 @@ class World {
         } else {
             Remesher::Job j;
             j.key = key;
-            j.vol = d.vol;   // a copy: the volume keeps being edited behind it
+            if (const std::vector<uint32_t> *six = solidIndexOf(t)) {
+                j.ix = t.solidIx;   // a byte per wood voxel, not the 33 MB box
+                j.mats.resize(six->size());
+                for (size_t k = 0; k < six->size(); ++k) j.mats[k] = d.vol[(*six)[k]];
+            } else
+                j.vol = d.vol;   // a copy: the volume keeps being edited behind it
             j.sx = t.sx;
             j.sy = t.sy;
             j.sz = t.sz;
             j.seq = d.seq;
             remesh_.submit(std::move(j));
         }
+        const double hMesh = msSince(hT3);
+        const auto hT4 = std::chrono::steady_clock::now();
         rebuildTlas();
+        if (hitTiming())
+            std::printf("  hit      model %d.%d  %d x %d x %d (%.1f M voxels): copy %.1f  hangers %.1f  refit %.1f  "
+                        "mesh/submit %.1f  tlas %.1f ms\n",
+                        int(so.modelKind), int(so.modelIndex), t.sx, t.sy, t.sz,
+                        double(t.sx) * t.sy * t.sz / 1e6, hCopy, hHang, hRefit, hMesh, msSince(hT4));
         return true;
     }
 
@@ -16020,6 +17026,8 @@ class World {
             for (ModelTemplate &t : *v) take(t.matBase);
         for (HeldModel &h : held_) take(h.matBase);
         for (HeldModel &h : flyers_) take(h.matBase);
+        // THE DESERT'S GROUND, a table like a model's: see desertTable_.
+        if (terrain.hasDesertMap() && terrain.joinRamp("desert")) take(desertTable_);
         if (slot == modelTables_) return modelTables_;   // nothing new to do
         modelTables_ = slot;
         // THE CAPACITY CHANGES HERE AND ONLY HERE, which is what lets
@@ -16030,6 +17038,13 @@ class World {
         return modelTables_;
     }
     uint32_t modelTableCount() const { return modelTables_; }
+    // WHICH desertgen species a kind-7 model is, or -1 (v1's set, no table).
+    // Wrapped the way templateFor wraps an index.
+    int cactusSpeciesOf(int index) const {
+        const std::vector<int> &sp = mesher_.cactusSpecies;
+        if (sp.empty() || index < 0) return -1;
+        return sp[size_t(index) % sp.size()];
+    }
     long long oakSeenCount() const { return oakSeen_; }
     long long oakDarkCount() const { return oakDark_; }
     long long tlasTreeFlaggedCount() const { return tlasTreeFlagged_; }
@@ -16464,8 +17479,8 @@ class World {
         // ...and the far ring's annulus, at its own much smaller budget.
         const int farInner = maxi(1, viewChunks - kFarMargin);
         const size_t farN = farChunks > viewChunks ? discChunks(farChunks) - discChunks(farInner) : 0;
-        pool_.init(device_,
-                   size_t(double(chunks * kChunkUnits + farN * kFarUnits) * kPoolSlack) + (8u << 20));
+        poolStreamUnits_ = size_t(double(chunks * kChunkUnits + farN * kFarUnits) * kPoolSlack) + (8u << 20);
+        pool_.init(device_, poolStreamUnits_);
         // The worker that re-meshes broken models -- see Remesher.
         remesh_.start();
         // ...and the one that partitions a felled tree -- see shatterFelled.
@@ -16481,7 +17496,9 @@ class World {
         // Templates first: the terrain's grass and soil colours are sampled
         // from the palette the models bring with them.
         generateModels();
+        loadMark("  build: generated models");
         if (!loadPines()) return false;
+        loadMark("  build: trees loaded (pines, birches, oaks)");
         // The ground's colours come from the PINES; everything after this line
         // is rock and flower, and neither is a soil.
         palette.markPinesLoaded();
@@ -16494,7 +17511,9 @@ class World {
         // starts at zero and is the whole array, which the scatter's
         // `shrubCherry0 > 0` guard reads correctly.
         loadCherryBush();
+        loadSwampUnderstory();
         loadChaparral();
+        loadMark("  build: rocks, flowers, mushrooms, ground layer");
         loadPinecones();
         loadHives();
         loadFruit();
@@ -16503,7 +17522,9 @@ class World {
         // off the table and would otherwise have a building's stucco in the
         // sample -- the same ordering hazard HeldItem::prewarmColors is placed
         // around. Before uploadMaterials, because these are entries.
+        loadMark("  build: cones, hives, fruit, ground colours");
         loadLevel();
+        loadMark("  build: the level");
         buildWater();
 
         // BEFORE THE FIRST CHUNK IS ADOPTED. Every decor model is loaded by
@@ -16594,6 +17615,17 @@ class World {
                 int farBudget = kFarBudget) {
         const int cx = floorDiv(int(floorf(camPos.x / VOXEL_M)), CHUNK_VOX);
         const int cz = floorDiv(int(floorf(camPos.z / VOXEL_M)), CHUNK_VOX);
+        // V2_DEBRIS_PROF: where an update over 10 ms went.
+        static const bool uprof = std::getenv("V2_DEBRIS_PROF") != nullptr;
+        auto uT = std::chrono::steady_clock::now();
+        const auto uT0 = uT;
+        double uLap[8] = {};
+        auto ul = [&](int k) {
+            if (!uprof) return;
+            const auto n = std::chrono::steady_clock::now();
+            uLap[k] += std::chrono::duration<double, std::milli>(n - uT).count();
+            uT = n;
+        };
 
         // WHERE THE DEVICE HAS ACTUALLY GOT TO. Polled once, at the top, and
         // never waited on -- everything downstream that needs to know whether
@@ -16621,8 +17653,10 @@ class World {
         // ONE GENERATION, so a backlog is spread over frames rather than
         // spent on whichever one the streamer happens to go idle on. See
         // drainCompactions.
+        ul(0);
         if (drainCompactions(false, kDrainPerFrame)) changed = true;
         releaseBuildInputs();
+        ul(1);
 
         // Hand back pooled buffers nothing has wanted for a few hundred frames.
         // The prime asks for far more at once than flying ever does, and
@@ -16637,6 +17671,13 @@ class World {
             idxPool_.trim(cutoff);
             scratchPool_.trim(cutoff);
             rawPool_.trim(cutoff);
+            // ...AND THE RAW POOL IS CAPPED. It gets back every uncompacted
+            // structure once its compacted copy is made, and at most
+            // kUncompactedBudget of those are ever in flight -- yet it was
+            // holding 1.48 GB (measured at a [G] press, 2026-09-27), video
+            // memory the structure heap then had to grow around mid-hop in
+            // 50-200 ms frames.
+            rawPool_.trimToBytes(kRawPoolCap, deviceDone_);
         }
         if (!primed_ || cx != lastCx_ || cz != lastCz_) {
             lastCx_ = cx;
@@ -16649,6 +17690,7 @@ class World {
                     .count();
         }
 
+        ul(2);
         // Collect a batch first, then build them together. See adoptMany.
         const auto tk = std::chrono::steady_clock::now();
         std::vector<ChunkBuild> batch;
@@ -16726,10 +17768,13 @@ class World {
         prof_.takeMs +=
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tk).count();
         lastAdopted_ = batch.size();
+        const size_t uNear = batch.size(), uFar = farBatch.size();
+        ul(2);
         if (!batch.empty()) {
             adoptMany(std::move(batch));
             changed = true;
         }
+        ul(3);
         // The far ring's adopt, OUTSIDE the take timer so `take` in the profile
         // stays the queue and nothing else. Its BLAS time lands in `blas`.
         // V2_FILL_LOG=1: one line per frame that adopts, with the distances in
@@ -16747,6 +17792,7 @@ class World {
             adoptFar(std::move(farBatch));
             changed = true;
         }
+        ul(4);
         // Only worth a pass when something could have changed what lingers.
         if (lastAdopted_ > 0 || !farBatch.empty() || lingerCheck_) {
             lingerCheck_ = false;
@@ -16757,7 +17803,9 @@ class World {
         // every time it changes, so doing it once per batch of adopted chunks
         // meant hundreds of full rebuilds to reach the same state one rebuild
         // at the end would have produced.
+        ul(5);
         if (changed && rebuildTop) rebuildTlas();
+        ul(6);
 
         // Close the frame's recording and put a fence value behind it. This is
         // a submit and NOT a wait: it costs a driver call, and it is what makes
@@ -16770,6 +17818,15 @@ class World {
             recorded_ = false;
             ++submitsSinceFrame_;
             endDeviceFrameIfDue();
+        }
+        ul(7);
+        if (uprof) {
+            const double tot = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - uT0).count();
+            if (tot > 10.0)
+                std::printf("  uprof    update %.1f ms: fence %.1f  compact %.1f  pools+rering+take %.1f  "
+                            "adopt %zu: %.1f  far %zu: %.1f  linger %.1f  tlas %.1f  submit %.1f\n",
+                            tot, uLap[0], uLap[1], uLap[2], uNear, uLap[3], uFar, uLap[4], uLap[5], uLap[6],
+                            uLap[7]);
         }
         return changed;
     }
@@ -17694,6 +18751,23 @@ class World {
         return true;
     }
 
+    // V2_PRONG_CHECK: every resident tree placement whose model is a prong form
+    // (ChunkMesher::pineProngs -- candelabra, spike or broken top; a snowy copy
+    // counts as its bare slot). Should print 0. (2026-09-27, the third report.)
+    void prongCheck() const {
+        long long trees = 0, prongs = 0;
+        const int sb = mesher_.snowBase_, sc = mesher_.snowCount_;
+        for (const auto &kv : chunks_)
+            for (const DecorAt &d : kv.second.decorAt) {
+                if (d.kind != 0) continue;
+                ++trees;
+                int m = int(d.index);
+                if (sc > 0 && m >= sb && m < sb + sc) m -= sb;
+                if (m < mesher_.birchBase && ChunkMesher::pineProngs(m)) ++prongs;
+            }
+        std::printf("prong check: %lld of %lld resident tree placements are prong forms\n", prongs, trees);
+    }
+
     void primeBlocking(Vec3 camPos) {
         mesher_.setNearFirst(true);
         primingBlocking_ = true;
@@ -17732,6 +18806,10 @@ class World {
         ref<Buffer> verts, idx, scratch, uncompacted;
         ref<RtAccelerationStructure> as;
         uint64_t uncompactedSize = 0;
+        // set when `uncompacted` is a range of an AsSlabHeap slab -- a loose
+        // build's result, see recordBuild's ownResult
+        std::shared_ptr<AsRange> range;
+        uint64_t uncompactedOff = 0;
         uint32_t query = 0;
         // THE COMPACTED SIZE WAS EMITTED INTO THE GROUP'S READBACK -- see
         // emitCompactedSize. False when the emit could not get the native list;
@@ -17753,6 +18831,8 @@ class World {
         // model back a version. A stale one is dropped instead.
         int held = -1;
         uint32_t heldGen = 0;
+        // ...or a flyer, by index, loaded inside a batch -- see beginFlyerBatch.
+        int flyer = -1;
     };
 
     // A key no chunk can have, for a build whose compacted form nobody wants.
@@ -17810,6 +18890,7 @@ class World {
     // a straight line for a minute is the case that pays, and it pays in memory
     // instead of in frames.
     static constexpr size_t kUncompactedBudget = size_t(320) << 20;
+    static constexpr size_t kRawPoolCap = size_t(512) << 20;   // see rawPool_.trimToBytes in update
 
     // How many epochs a pooled buffer may sit unwanted before it is released.
     // An epoch is a frame that recorded something, so this is a few seconds of
@@ -17821,6 +18902,12 @@ class World {
     RenderContext *ctx_ = nullptr;
     ChunkMesher mesher_;
     TriPool pool_;
+    size_t poolStreamUnits_ = 0;
+    // MinimizeMemory for a build, when set. TRIED on the static models
+    // (2026-09-27, the grown trees): VRAM 8.4 -> 7.9 GB, but a worse BVH under
+    // the crowns every camera ray walks through -- frames over 33 ms 5 -> 16
+    // on the same walk. Left unset; kept so the trade can be measured again.
+    bool blasMinimize_ = false;   // what the resident ring can hold at once -- see reservePoolForStreaming
     Remesher remesh_;
 
     std::vector<ModelTemplate> pines_, rocks_, flowers_, mushrooms_, pinecones_;
@@ -17839,7 +18926,7 @@ class World {
     // Boundary Waters' understory (borealgen.h) and the lily pads, whose
     // counts generateModels records so loadChaparral can lay out the ranges.
     std::vector<ModelTemplate> chaparral_;
-    int chapBoreal_ = 0, chapLily_ = 0;
+    int chapBoreal_ = 0, chapLily_ = 0, chapOak_ = 0;
     // While true, loadModelSet mints nothing in the wood's shared table -- see
     // loadChaparral.
     bool privateOnly_ = false;
@@ -18130,6 +19217,12 @@ class World {
     // One loose thing: its own geometry, its own body, and the clock that
     // decides when it stops being the simulation's problem and becomes loot.
     struct Debris {
+        // EVERY INDEX OF `vox` THAT CAN BE SOLID, for a felled tree -- see
+        // ShatterJob::ix. Good only while `vox` is the buffer it was made for,
+        // which is what voxIxOf proves: anything that replaces the volume
+        // changes its data(), and the shatter falls back to the copy.
+        std::shared_ptr<const std::vector<uint32_t>> voxIx;
+        const uint8_t *voxIxOf = nullptr;
         Blas blas;
         uint32_t triOffset = TriPool::kInvalid;
         size_t tris = 0;           // pool units held, to hand back on retire
@@ -18413,6 +19506,8 @@ class World {
         // A SHATTER PIECE, WHICH ONLY EVER HOLDS SHARED WINDOWS -- see
         // World::shareWindow. Everything else keeps a window of its own.
         bool sharesWin = false;
+        // NOT BEFORE THIS, a window cut that found nothing -- see shareWindow.
+        double winRetryMs = -1e18;
         // SETTLED AND TAKEN OUT OF THE SOLVER -- see kFreezeAfterMs. Kinematic
         // while true; `stillT0` is when it last stopped moving (-1: it is not
         // still).
@@ -18537,9 +19632,13 @@ class World {
             const auto ch = chunks_.find(done.key.first);
             if (ch == chunks_.end()) continue;   // the chunk was evicted
             d.meshed = done.seq;
+            const auto hA = std::chrono::steady_clock::now();
             adoptMesh(ch->second, done.key.second, d, done.mesh);
             ++adopted;
             rebuildTlas();
+            if (hitTiming())
+                std::printf("  hit      remesh adopted: %zu tris, BLAS + upload + tlas %.1f ms\n", done.mesh.triCount(),
+                            msSince(hA));
         }
     }
 
@@ -18569,9 +19668,35 @@ class World {
     std::vector<VoxBox> winBoxes_;
     // Scratch for the sever test, which runs on every axe blow.
     mutable std::vector<uint8_t> sevSolid_, sevSeen_;
+    // the compact flood's own state -- see SeverGraph and sevSeenDense
+    mutable std::vector<uint8_t> sevAlive_, sevSeenC_;
+    mutable std::shared_ptr<const SeverGraph> sevGraph_;
+    mutable size_t sevCells_ = 0;
     // The two halves a fell makes. Members so cutting a tree does not allocate
     // two megabytes on the frame the axe lands.
     std::vector<uint8_t> fallVol_, stumpVol_;
+    std::vector<uint32_t> fallIx_, stumpIx_;   // each half's solid voxels -- see the split
+    std::vector<uint8_t> flipMats_;   // the falling voxels, lifted out for a mirror flip
+    // A BIG FELLED TREE'S MESHES, MADE ON A WORKER -- see asyncMesh in fellTree.
+    struct FellMeshes {
+        VoxMesh fall, stump;
+    };
+    struct FellMeshJob {
+        int slot = -1;             // the body...
+        double bornMs = 0.0;       // ...while it is still that body
+        std::pair<long long, int> key{0, -1};   // the stump's instance...
+        uint32_t seq = 0;          // ...while it is still that edit
+        bool hide = false;         // no stump: the instance goes when the body shows
+        std::future<FellMeshes> fut;
+    };
+    std::vector<FellMeshJob> fellMeshJobs_;
+    bool fallZero_ = false, stumpZero_ = false;   // all AIR, made so by prepareCarve
+    std::vector<uint8_t> cellAny_;             // the fell collider's occupied cells
+    std::vector<uint32_t> cellWood_, cellAnyN_;   // ...and what each holds
+    // prepareCarve's worker and the private copy it makes for prepKey_
+    std::future<void> prepF_;
+    std::pair<long long, int> prepKey_{0, -1};
+    std::vector<uint8_t> prepCopy_;
     mutable std::vector<int> sevStack_;
     // What the last fill found loose: as cells, and as a fraction of the model.
     mutable int sevLooseCells_ = 0;
@@ -18769,6 +19894,7 @@ class World {
     std::vector<Vec3> flyerMid_ = std::vector<Vec3>(size_t(kFlyerInstances), Vec3{0, 0, 0});
     std::vector<Vec3> flyerHalf_ = std::vector<Vec3>(size_t(kFlyerInstances), Vec3{0, 0, 0});
     bool flyersDirty_ = false;  // anything written since the last flush
+    bool flyerBatch_ = false;   // see beginFlyerBatch
     int dropBase_ = -1;         // ...and the same pair for what has been put down
     bool dropsDirty_ = false;
     ref<Buffer> tlasUpdateScratch_;
@@ -18783,6 +19909,21 @@ class World {
     long long oakSeen_ = 0, oakDark_ = 0;
     long long tlasTreeFlagged_ = 0;
     uint32_t modelTables_ = 0;
+    // -- THE DESERT'S GROUND IS ITS OWN (2026-09-28) --------------------------
+    //
+    // The measured Sonoran block kept its OWN ten ground colours through the
+    // join (vbjoin --keep-west-ramp), because the palette is full and the one
+    // shared ramp is Tahoe's granite: desert tans snapped onto it came out
+    // grey. So the desert's TERRAIN draws through a table of its own -- the
+    // wood's, with GROUND_0..9 replaced by that block's ramp -- and a chunk
+    // reads it when its centre is in the desert (terrainTableAt). Decor keeps
+    // its model tables; only the ground band differs.
+    uint32_t desertTable_ = 0;
+    uint32_t terrainTableAt(int cx, int cz) const {
+        if (desertTable_ == 0u) return 0u;
+        const float x = (float(cx) + 0.5f) * CHUNK_M, z = (float(cz) + 0.5f) * CHUNK_M;
+        return terrain.desertMapAt(x, z) >= 0.5f ? desertTable_ : 0u;
+    }
     // A PALETTE NOTHING RENDERS. It exists only so privateModelEntry can ask
     // the real forModelColor to build a MaterialLook for a colour the wood had
     // no room for; the id it returns is an index into THIS table and never
@@ -19068,6 +20209,7 @@ class World {
         inputs.flags = compacted ? (RtAccelerationStructureBuildFlags::PreferFastTrace |
                                     RtAccelerationStructureBuildFlags::AllowCompaction)
                                  : RtAccelerationStructureBuildFlags::PreferFastTrace;
+        if (blasMinimize_) inputs.flags = inputs.flags | RtAccelerationStructureBuildFlags::MinimizeMemory;
         inputs.descCount = 1;
         inputs.geometryDescs = &geom;
 
@@ -19094,14 +20236,37 @@ class World {
         // that a rock was still being drawn out of. This pool is released from
         // exactly one place -- sweepLoose, when the body retires and the device
         // has passed it -- so nothing can take it while it is still on screen.
-        g.uncompacted = ownResult
-                            ? looseRawPool_.acquire(pre.resultDataMaxSize, deviceDone_)
-                            : rawPool_.acquire(pre.resultDataMaxSize, deviceDone_);
+        //
+        // ...AND NOW NOT EVEN THAT: A RANGE OF A SLAB (2026-09-27). The pool
+        // only has what earlier bodies gave back, so a big tree's shatter still
+        // made a buffer per piece: 880 pieces off the 72 m tulip poplar, 260 ms
+        // of createBuffer over the drain, frames of 50-95 ms for a second after
+        // it fell. The compacted structures' slabs (AsSlabHeap) are fenced the
+        // same way sweepLoose is -- a range comes back when the Blas holding it
+        // is destroyed, and is reusable only once the device has passed that --
+        // so a piece takes a range there, and the pool is the fallback.
+        g.uncompacted = nullptr;
+        if (ownResult && asHeap_ && pre.resultDataMaxSize <= kLooseSlabMaxBytes) {
+            int slab = -1;
+            uint64_t off = 0;
+            if (asHeap_->alloc(pre.resultDataMaxSize, &slab, &off)) {
+                g.uncompacted = asHeap_->slabs[size_t(slab)].buf;
+                g.uncompactedOff = off;
+                g.range = std::make_shared<AsRange>();
+                g.range->heap = asHeap_;
+                g.range->slab = slab;
+                g.range->off = off;
+                g.range->len = pre.resultDataMaxSize;
+            }
+        }
+        if (!g.uncompacted)
+            g.uncompacted = ownResult ? looseRawPool_.acquire(pre.resultDataMaxSize, deviceDone_)
+                                      : rawPool_.acquire(pre.resultDataMaxSize, deviceDone_);
         const auto rb5 = std::chrono::steady_clock::now();
 
         RtAccelerationStructure::Desc cd;
         cd.setKind(RtAccelerationStructureKind::BottomLevel);
-        cd.setBuffer(g.uncompacted, 0, pre.resultDataMaxSize);
+        cd.setBuffer(g.uncompacted, g.uncompactedOff, pre.resultDataMaxSize);
         g.as = RtAccelerationStructure::create(device_, cd);
         const auto rb6 = std::chrono::steady_clock::now();
         blasPrebuildMs_ += std::chrono::duration<double, std::milli>(rb4 - rb3).count();
@@ -19239,6 +20404,8 @@ class World {
 
         if (p.direct) {
             *p.direct = std::move(b);
+        } else if (p.flyer >= 0) {
+            if (p.flyer < int(flyers_.size())) flyers_[size_t(p.flyer)].blas = std::move(b);
         } else if (p.held >= 0) {
             if (p.held < int(held_.size()) && p.held < int(heldGen_.size()) &&
                 heldGen_[size_t(p.held)] == p.heldGen) {
@@ -19514,7 +20681,7 @@ class World {
                     ++((p.farRing ? far_.count(p.key) : chunks_.count(p.key)) ? prof_.staleCompactions
                                                                           : prof_.evictedCompactions);
                 const bool wanted =
-                    !stale && (compactAll || !(p.key == kNoOwner && !p.direct && p.held < 0));
+                    !stale && (compactAll || !(p.key == kNoOwner && !p.direct && p.held < 0 && p.flyer < 0));
                 if (wanted && maxItems >= 0 && done >= maxItems) return any;
                 if (wanted) {
                     finishCompact(p, grp);
@@ -19540,7 +20707,7 @@ class World {
     // (`direct`), held models (their own generation check) and owner-less
     // loose builds answer false and keep their own rules.
     bool staleChunkBuild(const PendingCompact &p) const {
-        if (p.direct || p.held >= 0 || p.key == kNoOwner) return false;
+        if (p.direct || p.held >= 0 || p.flyer >= 0 || p.key == kNoOwner) return false;
         if (p.farRing) {
             const auto it = far_.find(p.key);
             return it == far_.end() || it->second.blas.as.get() != p.staged.as.get();
@@ -19724,6 +20891,7 @@ class World {
         Blas raw;
         raw.buffer = g.uncompacted;
         raw.as = g.as;
+        raw.range = g.range;   // a slab range, when it got one -- see recordBuild
         // -- AND THE THREE SCRATCH BUFFERS GO STRAIGHT BACK ---------------
         //
         // THIS IS THE WHOLE COST OF A SHATTER. Measured on a 220-piece oak:
@@ -19755,6 +20923,21 @@ class World {
         // still own. They are cleared out of the Staged so nothing downstream
         // can mistake them for pooled buffers.
         g.verts = g.idx = g.scratch = nullptr;
+        return raw;
+    }
+
+    Blas recordFlyerBuild(const VoxMesh &m, int index) {
+        CompactGroup &grp = openGroup();
+        Staged g = recordBuild(m, &grp);
+        Blas raw;
+        raw.buffer = g.uncompacted;
+        raw.as = g.as;
+
+        PendingCompact p;
+        p.staged = std::move(g);
+        p.flyer = index;
+        grp.epoch = epoch_;
+        grp.items.push_back(std::move(p));
         return raw;
     }
 
@@ -20018,7 +21201,38 @@ class World {
                                   std::chrono::steady_clock::now() - vA).count();
             }
 
-            for (size_t mi = 0; mi < models.size(); ++mi) {
+            // IN BATCHES, THE PURE WORK IN PARALLEL (user 2026-09-27: "speed up
+            // ... the initial loading screen"). The palette mapping stays serial --
+            // it registers colours in load order into one shared table -- and so do
+            // the upload and the BLAS, in the original order; the mesh, perches,
+            // column tops, volume copy and collider are pure functions of one model
+            // and ran one model at a time: ~6 s of the --tahoe boot. Batches of 16
+            // keep the meshes held at once to a few hundred MB, not the whole set.
+            struct LoadJob {
+                VoxAsset a;
+                std::vector<uint8_t> idOfEntry;
+                std::vector<std::pair<uint8_t, MaterialLook>> priv;
+                bool live = false;
+                VoxMesh mesh;
+                ModelTemplate t;
+            };
+            // 32, NOT 16 (2026-09-28, "make the game load faster"): the mesh pool
+            // runs hw - 1 workers -- 27 on the i7-14700K this was measured on --
+            // and a batch of 16 can never busy more than 16 of them, fewer once
+            // the small models in it are done and the batch waits on its biggest.
+            constexpr size_t kLoadBatch = 32;
+            // PIPELINED (2026-09-28, "make the game load faster"): batch k+1 is
+            // prepared on this thread and meshed on the pool WHILE batch k is
+            // uploaded and built here -- the upload and the BLAS used to wait for
+            // the next batch's meshing to finish, and the pool sat idle through
+            // them. `pendingAhead` is how many of the batch in flight are still
+            // to be pushed, so the birch-start test below sees the index the old
+            // strictly-serial loop saw.
+            size_t pendingAhead = 0;
+            auto prepBatch = [&](size_t b0) {
+            const size_t b1 = std::min(models.size(), b0 + kLoadBatch);
+            std::vector<LoadJob> jobs(b1 - b0);
+            for (size_t mi = b0; mi < b1; ++mi) {
                 const VoxModel &mo = models[mi];
                 VoxAsset a = std::move(prepped[mi]);
                 if (a.sx <= 0) continue;
@@ -20052,7 +21266,7 @@ class World {
                 // both species -- pines below birchBase, birches at and above
                 // it -- so this is the only moment the palette can be told
                 // which greens belong to which wood. See markBirchStart.
-                if (&pines_ == out && int(out->size()) == mesher_.birchBase)
+                if (&pines_ == out && int(out->size() + pendingAhead) == mesher_.birchBase)
                     palette.markBirchStart();
                 for (int e = 1; e <= 255; ++e)
                     if (used[e]) {
@@ -20147,7 +21361,6 @@ class World {
 
                 loadPalMs_ += std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - pA).count();
-                const auto mA = std::chrono::steady_clock::now();
                 // -- ...AND WHAT THE WOOD REFUSED GOES IN THIS MODEL'S OWN --
                 //
                 // BEFORE meshAsset, which bakes idOfEntry into the triangles.
@@ -20218,50 +21431,98 @@ class World {
                                                    : paths.front().c_str(),
                                      airLost);
                 }
-                VoxMesh mesh = meshAsset(a, idOfEntry, VOXEL_M);
+                LoadJob &job = jobs[mi - b0];
+                job.a = std::move(a);
+                job.idOfEntry = std::move(idOfEntry);
+                job.priv = std::move(priv);
+                job.live = true;
+            }
+            return jobs;
+            };
+            auto meshBatch = [&](std::vector<LoadJob> &jobs) {
+                const auto mA = std::chrono::steady_clock::now();
+                const bool hiveCandidates = perches && &pines_ == out;
+                std::atomic<size_t> nextJob{0};
+                const int hw = int(std::thread::hardware_concurrency());
+                const int nT = maxi(1, mini(hw > 0 ? hw - 1 : 3, int(jobs.size())));
+                std::vector<std::thread> workers;
+                for (int w = 0; w < nT; ++w)
+                    workers.emplace_back([&] {
+                        for (;;) {
+                            const size_t j = nextJob.fetch_add(1);
+                            if (j >= jobs.size()) return;
+                            LoadJob &jb = jobs[j];
+                            if (!jb.live) continue;
+                            jb.mesh = meshAsset(jb.a, jb.idOfEntry, VOXEL_M);
+                            if (jb.mesh.triCount() == 0) { jb.live = false; continue; }
+                            ModelTemplate &t = jb.t;
+                            t.priv = std::move(jb.priv);
+                            if (perches) {
+                                t.perches = collectPerches(jb.a, jb.idOfEntry);
+                                // the birches' hive anchors: which models ARE birches
+                                // is only known at the push, so every tree gets them
+                                // here and the push drops what is not a birch's
+                                if (hiveCandidates) t.hivePerches = collectPerches(jb.a, jb.idOfEntry, 5);
+                            }
+                            t.colTop = columnTops(jb.a, jb.idOfEntry);
+                            t.volume.assign(jb.a.a.size(), mat::AIR);
+                            for (size_t k = 0; k < jb.a.a.size(); ++k)
+                                t.volume[k] = jb.idOfEntry[size_t(jb.a.a[k])];
+                            t.sx = jb.a.sx;
+                            t.sy = jb.a.sy;
+                            t.sz = jb.a.sz;
+                            t.col = measureCollider(jb.a, VOXEL_M, kBodyHeightM);
+                            t.tris = jb.mesh.triCount();
+                        }
+                    });
+                for (std::thread &th : workers) th.join();
+                // one wall-clock figure for what used to be mesh + side data
                 loadMeshMs_ += std::chrono::duration<double, std::milli>(
                                    std::chrono::steady_clock::now() - mA).count();
-                if (mesh.triCount() == 0) continue;
-
-                ModelTemplate t;
-                t.priv = std::move(priv);
-                const auto mS = std::chrono::steady_clock::now();
-                if (perches) {
-                    t.perches = collectPerches(a, idOfEntry);
-                    // 5 for the 5 x 5 x 5 beehive. Only the birches carry them,
-                    // and they are the models loaded at or past birchBase --
-                    // out_ is being appended to, so its CURRENT size is the
-                    // index this model is about to take.
-                    if (int(out->size()) >= mesher_.birchBase && &pines_ == out)
-                        t.hivePerches = collectPerches(a, idOfEntry, 5);
-                }
-                t.colTop = columnTops(a, idOfEntry);
-                // ALWAYS, for every object. `a` goes out of scope with this
-                // loop and is the only place the model's voxels exist.
-                const auto cA = std::chrono::steady_clock::now();
-                t.volume.assign(a.a.size(), mat::AIR);
-                for (size_t k = 0; k < a.a.size(); ++k)
-                    t.volume[k] = idOfEntry[size_t(a.a[k])];
-                loadVolMs_ += std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - cA).count();
-                t.sx = a.sx;
-                t.sy = a.sy;
-                t.sz = a.sz;
-                // Here and not later: `a` is the only place the model's voxels
-                // exist on the host, and it goes out of scope with this loop.
-                t.col = measureCollider(a, VOXEL_M, kBodyHeightM);
-                loadSideMs_ += std::chrono::duration<double, std::milli>(
-                                   std::chrono::steady_clock::now() - mS).count();
-                t.tris = mesh.triCount();
+            };
+            auto finishBatch = [&](std::vector<LoadJob> &jobs) {
+            for (LoadJob &jb : jobs) {
+                if (!jb.live) continue;
+                ModelTemplate &t = jb.t;
+                // 5 for the 5 x 5 x 5 beehive. Only the birches carry them,
+                // and they are the models loaded at or past birchBase --
+                // out_ is being appended to, so its CURRENT size is the
+                // index this model is about to take.
+                if (!(int(out->size()) >= mesher_.birchBase && &pines_ == out)) t.hivePerches.clear();
                 const auto mU = std::chrono::steady_clock::now();
-                t.triOffset = pool_.upload(ctx_, mesh.tri);
+                t.triOffset = pool_.upload(ctx_, jb.mesh.tri);
                 const auto mB = std::chrono::steady_clock::now();
-                t.blas = buildBlas(mesh);
+                // NOT blasMinimize_: measured 2026-09-27, it saved 0.5 GB of
+                // VRAM and cost the trace -- a smaller, worse tree of boxes
+                // under the crowns every camera ray walks through. See
+                // blasMinimize_.
+                t.blas = buildBlas(jb.mesh);
                 const auto mE = std::chrono::steady_clock::now();
                 loadUploadMs_ += std::chrono::duration<double, std::milli>(mB - mU).count();
                 loadBlasMs_ += std::chrono::duration<double, std::milli>(mE - mB).count();
-                uniqueTris += mesh.triCount();
+                uniqueTris += jb.mesh.triCount();
                 out->push_back(std::move(t));
+                jb.mesh = VoxMesh{};   // let the batch's memory go as it is uploaded
+            }
+            };
+            if (!models.empty()) {
+                std::vector<LoadJob> cur = prepBatch(0);
+                meshBatch(cur);
+                for (size_t b0 = kLoadBatch;; b0 += kLoadBatch) {
+                    pendingAhead = 0;
+                    for (const LoadJob &jb : cur) pendingAhead += jb.live ? 1 : 0;
+                    std::vector<LoadJob> next;
+                    std::thread meshing;
+                    if (b0 < models.size()) {
+                        next = prepBatch(b0);
+                        meshing = std::thread([&] { meshBatch(next); });
+                    }
+                    finishBatch(cur);
+                    pendingAhead = 0;
+                    if (meshing.joinable()) meshing.join();
+                    if (b0 >= models.size()) break;
+                    cur = std::move(next);
+                }
             }
         }
     }
@@ -20313,6 +21574,9 @@ class World {
         mesher_.snowBase_ = snowy ? pinegen::kPgPineCount : 0;
         mesher_.snowCount_ = snowy ? pinegen::kPgPineCount : 0;
         mesher_.birchBase = wantPine ? pinegen::kPgPineCount + mesher_.snowCount_ : 0;
+        // the snags are pinegen's last slots -- see ChunkMesher::snagFor
+        mesher_.snagBase_ = wantPine ? pinegen::kPgLiveCount : 0;
+        mesher_.snagCount_ = wantPine ? pinegen::kPgSnagCount : 0;
         if (wantBirch)
             // 1.vox .. 16.vox, authored at 10 cm like everything else -- 18.2 m
             // to 30.5 m, the tallest a 100 ft tree exactly. The set was scaled by
@@ -20326,12 +21590,12 @@ class World {
             // the tallest a .vox coordinate byte can address -- see the scene-graph
             // note at the top of scene/vox.h, and tools/revoxel_trees_tall.py,
             // which writes them.
-            // ONLY birchgen's thirty-two now, 17.vox .. 48.vox, which exist only in
-            // genModels_ (see generateModels). The hand-made 1..16 are left on
-            // disk but not loaded (user 2026-09-27: "remove any of the original
-            // birch trees from the field. I only want procedurally generated
-            // birch trees").
-            for (int i = 17; i <= 16 + birchgen::kCount; ++i)
+            // THE HAND-MADE SIXTEEN AGAIN (user 2026-09-27: "remove the current
+            // birch trees and implement the old birch trees"). birchgen's set
+            // (17.vox .. 64.vox, generated into genModels_) is no longer grown or
+            // loaded; its code stays for the record. These are the files on
+            // disk, at their authored size -- not grown past it (treeGrow 1).
+            for (int i = 1; i <= kOldBirchCount; ++i)
                 paths.push_back(birchDir + "/" + std::to_string(i) + ".vox");
         // -- AND THE OAKS (user 2026-09-16: "import the oak forest from v1") --
         //
@@ -20409,7 +21673,18 @@ class World {
         // THE BIRCH WOOD'S CLASSES, for the scatter's groves -- see
         // ChunkMesher::birchModel. Only when the whole set loaded in order.
         mesher_.birchClasses.clear();
-        if (mesher_.oakBase - mesher_.birchBase == birchgen::kCount &&
+        // THE HAND-MADE SIXTEEN have no species table: every one of them is the
+        // paper birch AND the aspen -- the groves draw from the same set -- and
+        // none is a sapling (the shortest is 18.2 m).
+        if (mesher_.oakBase - mesher_.birchBase == kOldBirchCount &&
+            mesher_.birchBase == pinegen::kPgPineCount + mesher_.snowCount_) {
+            ChunkMesher::BirchClasses &bc = mesher_.birchClasses;
+            for (int i = 0; i < kOldBirchCount; ++i) {
+                bc.paper.push_back(mesher_.birchBase + i);
+                bc.aspen.push_back(mesher_.birchBase + i);
+            }
+            std::printf("  birch    the %d hand-made birches\n", kOldBirchCount);
+        } else if (mesher_.oakBase - mesher_.birchBase == birchgen::kCount &&
             mesher_.birchBase == pinegen::kPgPineCount + mesher_.snowCount_) {
             ChunkMesher::BirchClasses &bc = mesher_.birchClasses;
             for (int i = 0; i < birchgen::kCount; ++i) {
@@ -20452,11 +21727,50 @@ class World {
             // and the set they replace is parked in the asset folder beside
             // them.
             std::vector<std::string> oaks;
-            for (int i = 1; i <= 3; ++i)
-                oaks.push_back(oakDir + "/oak_" + std::to_string(i) + ".vox");
+            // THE MEASURED OAK WOOD grows its own (oakgen.h): forty-four
+            // individual oaks, hickories and hardwoods, in slot order, so the
+            // scatter can ask for a species at a height -- see OakClasses.
+            const bool genOaks = terrain.hasOakMap() && genModels_.count(oakDir + "/oak_gen_1.vox");
+            if (genOaks)
+                for (int i = 1; i <= oakgen::kCount; ++i)
+                    oaks.push_back(oakDir + "/oak_gen_" + std::to_string(i) + ".vox");
+            else
+                for (int i = 1; i <= 3; ++i)
+                    oaks.push_back(oakDir + "/oak_" + std::to_string(i) + ".vox");
+            const int oak0 = int(pines_.size());
             loadModelSet(oaks, &pines_, false, false, 0u, /*perches=*/true, /*upscale=*/0,
                          /*colourSink=*/nullptr, /*stemId=*/mat::AIR, /*solidify=*/true,
                          /*matchTol=*/30);
+            mesher_.oakClasses.clear();
+            if (genOaks && int(pines_.size()) - oak0 == oakgen::kCount) {
+                for (int i = 0; i < oakgen::kCount; ++i)
+                    mesher_.oakClasses.byKind[size_t(oakgen::kindOf(i))].push_back(oak0 + i);
+                mesher_.oakClasses.base = oak0;
+                std::printf("  oak      %d generated (white %zu, bur %zu, red %zu, black %zu, hickory %zu, other %zu)\n",
+                            oakgen::kCount, mesher_.oakClasses.byKind[0].size(), mesher_.oakClasses.byKind[1].size(),
+                            mesher_.oakClasses.byKind[2].size(), mesher_.oakClasses.byKind[3].size(),
+                            mesher_.oakClasses.byKind[4].size(), mesher_.oakClasses.byKind[5].size());
+            }
+        }
+        // WHAT EACH TREE WAS GROWN AT, for the scatter's height matching -- see
+        // ChunkMesher::treeGrow. Only the generated sets are grown: pinegen's
+        // live trees, snags and their snowy copies, birchgen's, oakgen's.
+        {
+            std::vector<float> &tg = mesher_.treeGrow;
+            tg.assign(pines_.size(), 1.0f);
+            if (genModels_.count(pineDir + "/pine_1.vox"))
+                for (int i = 0; i < mesher_.birchBase && i < int(tg.size()); ++i) tg[size_t(i)] = pinegen::kPgGrow;
+            if (genModels_.count(birchDir + "/17.vox"))   // birchgen's, which are grown; the hand-made are not
+                for (int i = mesher_.birchBase; i < mesher_.oakBase && i < int(tg.size()); ++i)
+                    tg[size_t(i)] = birchgen::kGrow;
+            if (mesher_.oakClasses.base > 0)
+                for (int i = mesher_.oakClasses.base; i < mesher_.oakClasses.base + oakgen::kCount && i < int(tg.size()); ++i)
+                    tg[size_t(i)] = oakgen::kGrow;
+            mesher_.pineGrow = (!tg.empty() && mesher_.birchBase > 0) ? tg[0] : 1.0f;
+            mesher_.birchGrow = (mesher_.birchBase < mesher_.oakBase && mesher_.birchBase < int(tg.size()))
+                                    ? tg[size_t(mesher_.birchBase)] : 1.0f;
+            mesher_.oakGrow = (mesher_.oakClasses.base > 0 && mesher_.oakClasses.base < int(tg.size()))
+                                  ? tg[size_t(mesher_.oakClasses.base)] : 1.0f;
         }
 
         // -- AND THE CHERRIES, WHICH ARE THOSE OAKS WITH PINK CROWNS -------
@@ -20526,6 +21840,48 @@ class World {
                 std::printf("  cherry   %d of them the PALE blossom (4 more pink entries)\n",
                             int(pines_.size()) - mesher_.cherryLightBase);
             }
+        }
+        // -- ...AND THE MEASURED DESERT'S TREES, LAST (2026-09-28) ---------
+        //
+        // Foothill palo verde, ironwood and velvet mesquite (desertgen.h), a
+        // sixth range on the same positional rule: [desertTreeBase,
+        // desertTreeBase + desertTreeCount). The lidar's crowns in the desert
+        // take them -- see ChunkMesher::desertLidarPlant. Own colour tables.
+        mesher_.desertTreeBase = int(pines_.size());
+        mesher_.desertTreeCount = 0;
+        if (terrain.hasDesertMap() && genModels_.count(desertTreePath(0))) {
+            std::vector<std::string> dt;
+            for (int i = 0; i < desertgen::kTreeCount; ++i) dt.push_back(desertTreePath(i));
+            privateOnly_ = true;
+            loadModelSet(dt, &pines_, false, false, 0u, /*perches=*/true, /*upscale=*/0,
+                         /*colourSink=*/nullptr, /*stemId=*/mat::AIR, /*solidify=*/true,
+                         /*matchTol=*/Palette::kModelMatch, /*bloomBase=*/mat::AIR,
+                         /*bloomCount=*/mat::CPINK_COUNT, /*mossBase=*/mat::GRASS_0, /*revoxel=*/false,
+                         /*conifer=*/false);
+            privateOnly_ = false;
+            if (int(pines_.size()) - mesher_.desertTreeBase == desertgen::kTreeCount)
+                mesher_.desertTreeCount = desertgen::kTreeCount;
+            std::printf("  desert   %d trees (palo verde, ironwood, mesquite)\n", mesher_.desertTreeCount);
+        }
+        // -- ...AND THE SWAMP'S, LAST (2026-09-28) -----------------------------
+        // [swampTreeBase, + swampTreeCount), slot order (swampgen::kTreeSlots),
+        // their own tables. Spanish moss is grey-GREEN, so it classes as crown.
+        mesher_.swampTreeBase = int(pines_.size());
+        mesher_.swampTreeCount = 0;
+        if (terrain.hasSwampMap() && genModels_.count(swampTreePath(0))) {
+            std::vector<std::string> st;
+            for (int i = 0; i < swampgen::kTreeCount; ++i) st.push_back(swampTreePath(i));
+            privateOnly_ = true;
+            loadModelSet(st, &pines_, false, false, 0u, /*perches=*/true, /*upscale=*/0,
+                         /*colourSink=*/nullptr, /*stemId=*/mat::AIR, /*solidify=*/true,
+                         /*matchTol=*/Palette::kModelMatch, /*bloomBase=*/mat::AIR,
+                         /*bloomCount=*/mat::CPINK_COUNT, /*mossBase=*/mat::GRASS_0, /*revoxel=*/false,
+                         /*conifer=*/false);
+            privateOnly_ = false;
+            if (int(pines_.size()) - mesher_.swampTreeBase == swampgen::kTreeCount)
+                mesher_.swampTreeCount = swampgen::kTreeCount;
+            std::printf("  swamp    %d trees (bald cypress, water tupelo, live oak, bottomland, red maple, willow)\n",
+                        mesher_.swampTreeCount);
         }
         // -- ...AND A DESERT HAS NO TREES, WHICH IS NOT A FAILURE ---------
         //
@@ -20678,7 +22034,23 @@ class World {
         // of duplicated volume for ground you cannot stand on.
         // ...AND THE ARCTIC WANTS THE BARE SET TOO -- see scatterSmall -- so a
         // world pinned to the ice loads it as well.
-        if (terrain.desert() || terrain.arctic()) {
+        if (terrain.hasDesertMap() && genModels_.count(desertStonePath(0))) {
+            // THE MEASURED DESERT'S OWN STONES (2026-09-28): desertstone.h --
+            // jointed volcanic blocks, talus, tuff ledges under varnish -- in the SAME
+            // 26 size classes and order, so the scatter's shift by rockDesert0
+            // picks the same class of stone. Their own colour tables: the
+            // palette is full, and folded they would come out granite.
+            mesher_.rockDesert0 = int(rocks_.size());
+            std::vector<std::string> ds;
+            for (int i = 0; i < stonegen::kSgSlots; ++i) ds.push_back(desertStonePath(i));
+            privateOnly_ = true;
+            loadModelSet(ds, &rocks_, false, /*quiet=*/true, /*mossSeed=*/0u, false, 0,
+                         /*colourSink=*/nullptr, /*stemId=*/mat::AIR, /*solidify=*/false,
+                         /*matchTol=*/Palette::kModelMatch);
+            privateOnly_ = false;
+            std::printf("  desert   %d generated volcanic stones\n", int(rocks_.size()) - mesher_.rockDesert0);
+            if (int(rocks_.size()) - mesher_.rockDesert0 != stonegen::kSgSlots) mesher_.rockDesert0 = 0;
+        } else if (terrain.desert() || terrain.arctic()) {
             mesher_.rockDesert0 = int(rocks_.size());
             for (const std::vector<std::string> *g : {&big, &mid, &rest})
                 loadModelSet(*g, &rocks_, false, /*quiet=*/true, /*mossSeed=*/0u, false, 0,
@@ -20691,6 +22063,21 @@ class World {
         // surfaces carry lichen, stain and biotite flecks that belong on a
         // boulder's skin, not in the ramp the ground is dug from -- so their
         // band is stonegen's own twelve fresh-granite colours.
+        // THE OAK WOOD'S STONES: glacial erratics (erraticgen.h), a copy in the
+        // granite's own 26 size classes, so the scatter's roll over the
+        // ordinary set and a shift by rockOak0 pick the same class of stone.
+        // Their moss and lichen are grown in, so no moss pass (mossSeed 0).
+        mesher_.rockOak0 = 0;
+        if (terrain.hasOakMap() && genModels_.count(decorDir + "/rocks/erratic_1.vox")) {
+            mesher_.rockOak0 = int(rocks_.size());
+            std::vector<std::string> errs;
+            for (int i = 1; i <= 26; ++i) errs.push_back(decorDir + "/rocks/erratic_" + std::to_string(i) + ".vox");
+            loadModelSet(errs, &rocks_, false, /*quiet=*/true, /*mossSeed=*/0u, false, 0,
+                         /*colourSink=*/nullptr, /*stemId=*/mat::AIR, /*solidify=*/false,
+                         /*matchTol=*/Palette::kModelMatch);
+            std::printf("  oak      %d glacial erratics\n", int(rocks_.size()) - mesher_.rockOak0);
+            if (int(rocks_.size()) - mesher_.rockOak0 != 26) mesher_.rockOak0 = 0;   // not the set: no shift
+        }
         if (genModels_.count(decorDir + "/rocks/BIG_1_BiG_0.vox")) rockCols = stoneGenBandColours();
         palette.setStoneBand(rockCols);
         std::printf("v2: stone ramp from %zu rock colours (%d usable)\n",
@@ -20783,6 +22170,22 @@ class World {
         loadModelSet({decorDir + "/mushroom.vox"}, &mushrooms_, true, /*quiet=*/true, 0u, false,
                      /*upscale=*/1, nullptr, mat::AIR, /*solidify=*/true,
                      /*matchTol=*/Palette::kModelMatch, /*bloomBase=*/mat::CPINK_0);
+        // -- ...AND THE SWAMP'S BROWN BOLETE, BOTH SIZES (2026-09-28) --------
+        // Its own tables (privateOnly_), the swamp trees' reason: the shared
+        // palette is full and a snapped chestnut would come out some other
+        // wood's brown. See ChunkMesher::mushroomSwamp0.
+        mesher_.mushroomSwamp0 = 0;
+        if (terrain.hasSwampMap() && genModels_.count(decorDir + "/mushroom_brown.vox")) {
+            const int base = int(mushrooms_.size());
+            privateOnly_ = true;
+            loadModelSet({decorDir + "/mushroom_brown.vox"}, &mushrooms_, true, /*quiet=*/true, 0u, false, 0,
+                         nullptr, mat::AIR, /*solidify=*/true);
+            loadModelSet({decorDir + "/mushroom_brown.vox"}, &mushrooms_, true, /*quiet=*/true, 0u, false,
+                         /*upscale=*/1, nullptr, mat::AIR, /*solidify=*/true);
+            privateOnly_ = false;
+            if (int(mushrooms_.size()) - base == 2 * mesher_.mushroomBig0) mesher_.mushroomSwamp0 = base;
+            std::printf("  swamp    %d brown boletes\n", int(mushrooms_.size()) - base);
+        }
         loadedMushrooms = int(mushrooms_.size());
     }
 
@@ -20870,26 +22273,70 @@ class World {
         mesher_.borealBase_ = 0;
         mesher_.padBase_ = 0, mesher_.padCount_ = 0;
         const int nSg = shrubgen::kSgShrubCount;
-        const bool laidOut = int(chaparral_.size()) == nSg + chapBoreal_ + chapLily_;
+        const int oakFloor0 = nSg + chapBoreal_ + chapLily_;
+        const bool laidOut = int(chaparral_.size()) == oakFloor0 + chapOak_;
         for (size_t i = 0; i < chaparral_.size(); ++i) {
             const int k = int(i);
             mesher_.chaparralSpecies.push_back(k < nSg                         ? shrubgen::sgSpeciesOf(k)
                                                : k < nSg + chapBoreal_        ? borealgen::bgSpeciesOf(k - nSg)
-                                                                               : ChunkMesher::kPadSpecies);
+                                               : k < oakFloor0                 ? ChunkMesher::kPadSpecies
+                                                                               : oakfloorgen::ofSpeciesOf(k - oakFloor0));
         }
+        mesher_.oakFloorBase_ = (laidOut && chapOak_ > 0) ? oakFloor0 : 0;
+        mesher_.oakFloorCount_ = (laidOut && chapOak_ > 0) ? chapOak_ : 0;
         if (laidOut && chapBoreal_ > 0) mesher_.borealBase_ = nSg;
+        mesher_.sierraDeadSlots_.clear();
+        if (laidOut && chapBoreal_ > 0)
+            for (int i = nSg; i < nSg + chapBoreal_; ++i)
+                if (mesher_.chaparralSpecies[size_t(i)] == borealgen::kBgSierraLog ||
+                    mesher_.chaparralSpecies[size_t(i)] == borealgen::kBgSierraStump)
+                    mesher_.sierraDeadSlots_.push_back(i);
+        mesher_.sierraDeadCount_ = int(mesher_.sierraDeadSlots_.size());
         if (laidOut && chapLily_ > 0) mesher_.padBase_ = nSg + chapBoreal_, mesher_.padCount_ = chapLily_;
         std::printf("  chaparral %d shrubs, 6 Sierra species%s\n", int(chaparral_.size()),
                     mesher_.borealBase_ ? " + the Boundary Waters' understory (13 species)" : "");
     }
 
+    // The swamp's understory -- dwarf palmetto, buttonbush -- appended to the
+    // shrubs (decor kind 8). See ChunkMesher::swampSmallSlot.
+    void loadSwampUnderstory() {
+        mesher_.swampShrubBase = int(shrubs_.size());
+        mesher_.swampShrubCount = 0;
+        if (!terrain.hasSwampMap() || !genModels_.count(swampShrubPath(0))) return;
+        std::vector<std::string> paths;
+        for (int i = 0; i < swampgen::kShrubCount; ++i) paths.push_back(swampShrubPath(i));
+        privateOnly_ = true;
+        loadModelSet(paths, &shrubs_, true, false, 0u, false, 0, nullptr, mat::AIR,
+                     /*solidify=*/true, /*matchTol=*/Palette::kModelMatch,
+                     /*bloomBase=*/mat::AIR, /*bloomCount=*/mat::CPINK_COUNT,
+                     /*mossBase=*/mat::GRASS_0, /*revoxel=*/false, /*conifer=*/false);
+        privateOnly_ = false;
+        if (int(shrubs_.size()) - mesher_.swampShrubBase == swampgen::kShrubCount)
+            mesher_.swampShrubCount = swampgen::kShrubCount;
+        std::printf("  swamp    %d understory (dwarf palmetto, buttonbush)\n", mesher_.swampShrubCount);
+    }
+
     void loadDesert() {
         if (!terrain.desert()) return;
         std::vector<std::string> cacti, shrubs;
-        for (int i = 1; i <= 9; ++i)
-            cacti.push_back(cactusDir + "/cactus_" + std::to_string(i) + ".vox");
-        for (int i = 1; i <= 6; ++i)
-            shrubs.push_back(shrubDir + "/" + std::to_string(i) + ".vox");
+        // THE MEASURED DESERT GROWS ITS OWN (desertgen.h, 2026-09-28: "make
+        // sure that the cactus and any shrubs are procedurally generated") --
+        // saguaro, organ pipe, the chollas, prickly pear, barrel, ocotillo;
+        // creosote, bursage, brittlebush, jojoba, galleta -- in place of v1's
+        // nine and six, each with its own colour table.
+        const bool gen = terrain.hasDesertMap() && genModels_.count(desertCactusPath(0));
+        mesher_.cactusSpecies.clear();
+        mesher_.shrubSpecies.clear();
+        if (gen) {
+            for (int i = 0; i < desertgen::kCactusCount; ++i) cacti.push_back(desertCactusPath(i));
+            for (int i = 0; i < desertgen::kShrubCount; ++i) shrubs.push_back(desertShrubPath(i));
+            privateOnly_ = true;
+        } else {
+            for (int i = 1; i <= 9; ++i)
+                cacti.push_back(cactusDir + "/cactus_" + std::to_string(i) + ".vox");
+            for (int i = 1; i <= 6; ++i)
+                shrubs.push_back(shrubDir + "/" + std::to_string(i) + ".vox");
+        }
         // -- ...AND THE CACTI ARE REVOXELISED AT TWICE THE SIZE ----------
         //
         // (user 2026-09-19: "revoxelize the cactus in the desert. make them
@@ -20934,7 +22381,23 @@ class World {
                      /*solidify=*/true, /*matchTol=*/Palette::kModelMatch,
                      /*bloomBase=*/mat::AIR, /*bloomCount=*/mat::CPINK_COUNT,
                      /*mossBase=*/mat::GRASS_0, /*revoxel=*/false, /*conifer=*/false);
-        std::printf("  desert   %d cacti, %d shrubs\n", int(cacti_.size()), int(shrubs_.size()));
+        privateOnly_ = false;
+        // A CACTUS IS A WAXY SUCCULENT, NOT A BACKLIT LEAF: its greens mint
+        // as foliage, and foliage is translucent, which lit a saguaro against
+        // the sun as pale lime. Opaque and a little glossy, like the skin is.
+        if (gen)
+            for (ModelTemplate &t : cacti_)
+                for (auto &pe : t.priv) {
+                    pe.second.translucency = 0.0f;
+                    pe.second.roughness = minf(pe.second.roughness, 0.7f);
+                }
+        // slot -> species, so the scatter can ask for a plant by what grows here
+        if (gen && int(cacti_.size()) == desertgen::kCactusCount && int(shrubs_.size()) == desertgen::kShrubCount) {
+            for (int i = 0; i < desertgen::kCactusCount; ++i) mesher_.cactusSpecies.push_back(desertgen::cactusSpeciesOf(i));
+            for (int i = 0; i < desertgen::kShrubCount; ++i) mesher_.shrubSpecies.push_back(desertgen::shrubSpeciesOf(i));
+        }
+        std::printf("  desert   %d cacti, %d shrubs%s\n", int(cacti_.size()), int(shrubs_.size()),
+                    mesher_.cactusSpecies.empty() ? "" : " (generated, Sonoran species)");
     }
 
     // The beehive. Birch only -- see the hive pass in scene/chunks.h, which
@@ -21016,69 +22479,315 @@ class World {
     // gets the generated one without a single call site knowing. Slot sizes
     // match the assets, so the scatter's tuning (spacing, burial depth, the
     // small-rock cut) holds. Fixed seeds: the same world grows the same things.
+    std::string desertCactusPath(int i) const { return cactusDir + "/cactus_gen_" + std::to_string(i + 1) + ".vox"; }
+    std::string desertShrubPath(int i) const { return shrubDir + "/shrub_gen_" + std::to_string(i + 1) + ".vox"; }
+    std::string desertTreePath(int i) const { return decorDir + "/desert/tree_gen_" + std::to_string(i + 1) + ".vox"; }
+    std::string desertStonePath(int i) const { return decorDir + "/rocks/desert_gen_" + std::to_string(i + 1) + ".vox"; }
+    std::string swampTreePath(int i) const { return decorDir + "/swamp/tree_gen_" + std::to_string(i + 1) + ".vox"; }
+    std::string swampShrubPath(int i) const { return decorDir + "/swamp/shrub_gen_" + std::to_string(i + 1) + ".vox"; }
+    // -- THE GENERATED MODELS, CACHED ON DISK (user 2026-09-28: "make the game
+    //    load faster") ----------------------------------------------------------
+    //
+    // Every generator is a pure function of its seed and of this build's code,
+    // so the ~400 models are the same on every boot of the same build -- and
+    // growing them was 6.5 s of a 38.7 s warm boot. They are written once, run-
+    // length encoded (a tree's box is mostly air), to %TEMP%/voxelbit-cache/
+    // genmodels.bin, and read back on the next boot instead of grown.
+    //
+    // THE KEY IS THE BUILD AND THE WORLD'S SWITCHES -- the cover cache's rule:
+    // __DATE__ __TIME__ changes on every build, so no cache ever outlives the
+    // code that grew it, and the flags below decide which sets exist at all.
+    // Anything wrong with the file -- key, size, truncation -- is a miss, and a
+    // miss is only the old path.
+    //
+    // ...AND THE DIRECTORIES (user 2026-09-28: "I see old tree assets and old
+    // rock assets"). Every entry is stored under its FULL PATH, and the loaders
+    // look a model up by the path THEY were handed -- so a cache written by a
+    // launch whose asset dirs were spelled "C:/voxelbit/game/..." and read by
+    // run.bat's "C:\voxelbit\game\..." was a HIT whose ~350 paths matched
+    // nothing: every generated pine, birch, oak and rock fell back to the old
+    // .vox on disk, and the tree list's bases shifted so oaks stood in the
+    // birch wood. The dirs are in the key now, and the file is named by a hash
+    // of the key, so two launchers keep two caches instead of fighting over one.
+    std::string genCacheKey() const {
+        static const char kBuilt[] = __DATE__ " " __TIME__;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "GENMODELS4|%s|%d%d%d%d%d%d", kBuilt, int(treeSnowWanted()),
+                      int(terrain.sierraShrubs), int(terrain.hasOakMap()), int(terrain.birch()),
+                      int(terrain.hasDesertMap()), int(terrain.hasSwampMap()));
+        return std::string(buf) + "|" + pineDir + "|" + decorDir + "|" + birchDir + "|" + oakDir + "|" +
+               cactusDir + "|" + shrubDir;
+    }
+    std::string genCachePath() const {
+        uint64_t h = 1469598103934665603ull;   // FNV-1a of the key
+        for (const char c : genCacheKey()) h = (h ^ uint8_t(c)) * 1099511628211ull;
+        char name[48];
+        std::snprintf(name, sizeof name, "genmodels-%016llx.bin", static_cast<unsigned long long>(h));
+        std::error_code ec;
+        return (std::filesystem::temp_directory_path(ec) / "voxelbit-cache" / name).string();
+    }
+    static void genPut32(std::vector<uint8_t> &b, uint32_t v) {
+        for (int k = 0; k < 4; ++k) b.push_back(uint8_t(v >> (8 * k)));
+    }
+    static bool genGet32(const std::vector<uint8_t> &b, size_t &o, uint32_t *v) {
+        if (o + 4 > b.size()) return false;
+        *v = uint32_t(b[o]) | uint32_t(b[o + 1]) << 8 | uint32_t(b[o + 2]) << 16 | uint32_t(b[o + 3]) << 24;
+        o += 4;
+        return true;
+    }
+    void saveGenCache() const {
+        std::vector<uint8_t> b;
+        const std::string key = genCacheKey();
+        genPut32(b, uint32_t(key.size()));
+        b.insert(b.end(), key.begin(), key.end());
+        genPut32(b, uint32_t(chapBoreal_)), genPut32(b, uint32_t(chapLily_)), genPut32(b, uint32_t(chapOak_));
+        genPut32(b, uint32_t(genModels_.size()));
+        for (const auto &kv : genModels_) {
+            genPut32(b, uint32_t(kv.first.size()));
+            b.insert(b.end(), kv.first.begin(), kv.first.end());
+            genPut32(b, uint32_t(kv.second.size()));
+            for (const VoxModel &m : kv.second) {
+                genPut32(b, uint32_t(m.sx)), genPut32(b, uint32_t(m.sy)), genPut32(b, uint32_t(m.sz));
+                for (const auto &c : m.pal) b.insert(b.end(), c.begin(), c.end());
+                // runs of (count, value), count up to 65535
+                size_t i = 0;
+                const size_t n = m.m.size();
+                std::vector<uint8_t> rle;
+                while (i < n) {
+                    const uint8_t v = m.m[i];
+                    size_t j = i + 1;
+                    while (j < n && m.m[j] == v && j - i < 65535) ++j;
+                    const uint32_t run = uint32_t(j - i);
+                    rle.push_back(uint8_t(run)), rle.push_back(uint8_t(run >> 8)), rle.push_back(v);
+                    i = j;
+                }
+                genPut32(b, uint32_t(rle.size()));
+                b.insert(b.end(), rle.begin(), rle.end());
+            }
+        }
+        // THE WRITE IS NOT WAITED FOR: the bytes are ours now, and a boot that
+        // grew its models has already paid enough.
+        const std::string path = genCachePath();
+        std::thread([b = std::move(b), path] {
+            std::error_code ec;
+            std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+            const std::string tmp = path + ".tmp";
+            if (FILE *f = std::fopen(tmp.c_str(), "wb")) {
+                const bool ok = std::fwrite(b.data(), 1, b.size(), f) == b.size();
+                std::fclose(f);
+                if (ok) std::filesystem::rename(tmp, path, ec);   // never a half-written cache under the real name
+            }
+        }).detach();
+    }
+    bool loadGenCache() {
+        std::vector<uint8_t> b;
+        {
+            FILE *f = std::fopen(genCachePath().c_str(), "rb");
+            if (!f) return false;
+            std::fseek(f, 0, SEEK_END);
+            const long sz = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            if (sz <= 0) { std::fclose(f); return false; }
+            b.resize(size_t(sz));
+            const bool ok = std::fread(b.data(), 1, b.size(), f) == b.size();
+            std::fclose(f);
+            if (!ok) return false;
+        }
+        size_t o = 0;
+        uint32_t n = 0;
+        if (!genGet32(b, o, &n) || o + n > b.size()) return false;
+        if (std::string(reinterpret_cast<const char *>(&b[o]), n) != genCacheKey()) return false;
+        o += n;
+        uint32_t cb = 0, cl = 0, co = 0, entries = 0;
+        if (!genGet32(b, o, &cb) || !genGet32(b, o, &cl) || !genGet32(b, o, &co) || !genGet32(b, o, &entries)) return false;
+        std::unordered_map<std::string, std::vector<VoxModel>> out;
+        for (uint32_t e = 0; e < entries; ++e) {
+            uint32_t kl = 0, nm = 0;
+            if (!genGet32(b, o, &kl) || o + kl > b.size()) return false;
+            std::string key(reinterpret_cast<const char *>(&b[o]), kl);
+            o += kl;
+            if (!genGet32(b, o, &nm)) return false;
+            std::vector<VoxModel> ms(nm);
+            for (VoxModel &m : ms) {
+                uint32_t sx = 0, sy = 0, sz = 0, rl = 0;
+                if (!genGet32(b, o, &sx) || !genGet32(b, o, &sy) || !genGet32(b, o, &sz)) return false;
+                if (o + m.pal.size() * 4 > b.size()) return false;
+                for (auto &c : m.pal) {
+                    for (int k = 0; k < 4; ++k) c[size_t(k)] = b[o + size_t(k)];
+                    o += 4;
+                }
+                if (!genGet32(b, o, &rl) || o + rl > b.size() || rl % 3) return false;
+                m.sx = int(sx), m.sy = int(sy), m.sz = int(sz);
+                const size_t total = size_t(sx) * sy * sz;
+                m.m.resize(total);
+                size_t w = 0;
+                for (size_t r = o; r < o + rl; r += 3) {
+                    const size_t run = size_t(b[r]) | size_t(b[r + 1]) << 8;
+                    if (w + run > total) return false;
+                    std::memset(m.m.data() + w, b[r + 2], run);
+                    w += run;
+                }
+                if (w != total) return false;
+                o += rl;
+            }
+            out[key] = std::move(ms);
+        }
+        genModels_ = std::move(out);
+        chapBoreal_ = int(cb), chapLily_ = int(cl), chapOak_ = int(co);
+        return true;
+    }
+
     void generateModels() {
         const auto t0 = std::chrono::steady_clock::now();
         genModels_.clear();
-        std::vector<VoxModel> pines = generatePines(0x9A1E5EEDu);
+        if (!std::getenv("V2_NO_GEN_CACHE") && loadGenCache()) {
+            std::printf("  generated models from the cache: %zu sets in %.0f ms\n", genModels_.size(),
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            return;
+        }
+        // EVERY SET AT ONCE (user 2026-09-27: "speed up ... the initial loading
+        // screen"). Each generator is a pure function of its seed, and they ran
+        // one after another -- 7.4 s of the --tahoe boot, the erratics alone ~3 s
+        // on one thread. Launched together here and registered below in the old
+        // order, so genModels_ comes out exactly as it did.
+        const bool snow = treeSnowWanted(), shrubs = terrain.sierraShrubs, oakWood = terrain.hasOakMap(),
+                   birchWood = terrain.birch();
+        auto run = [](auto fn) { return std::async(std::launch::async, fn); };
+        auto fPines = run([snow] {
+            std::pair<std::vector<VoxModel>, std::vector<VoxModel>> r;
+            r.first = generatePines(0x9A1E5EEDu);
+            if (snow) {
+                // each copy on its own task: 58 of them one after another were
+                // the longest single thread of the whole generation
+                std::vector<std::future<VoxModel>> dress;
+                for (size_t i = 0; i < r.first.size(); ++i)
+                    dress.push_back(std::async(std::launch::async, [&r, i] {
+                        return pgSnowDressed(r.first[i], 0x5A0Du + uint32_t(i) * 0x9E37u);
+                    }));
+                for (auto &f : dress) r.second.push_back(f.get());
+            }
+            return r;
+        });
+        auto fCone = run([] { return generatePinecone(0xC0DE5EEDu); });
+        auto fShrubs = run([shrubs] { return shrubs ? generateSierraShrubs(0x5C4A5EEDu) : std::vector<VoxModel>{}; });
+        auto fBoreal = run([shrubs] { return shrubs ? generateBorealUnderstory(0xB0E45EEDu) : std::vector<VoxModel>{}; });
+        auto fPads = run([shrubs] { return shrubs ? generateLilyPads(0x11E5EEDu) : std::vector<VoxModel>{}; });
+        auto fOakFloor =
+            run([shrubs, oakWood] { return shrubs && oakWood ? generateOakFloor(0x0F1005EDu) : std::vector<VoxModel>{}; });
+        auto fOaks = run([oakWood] { return oakWood ? oakgen::generateOakSet(0x0A4E5EEDu) : std::vector<VoxModel>{}; });
+        // one task per slot: these generators run their slots in order, which
+        // left one thread growing 48 birches while the rest sat idle
+        auto perSlot = [&run](bool on, int n, auto one) {
+            std::vector<std::future<VoxModel>> fs;
+            if (on)
+                for (int k = 0; k < n; ++k) fs.push_back(run([one, k] { return one(k); }));
+            return fs;
+        };
+        auto collect = [](std::vector<std::future<VoxModel>> &fs) {
+            std::vector<VoxModel> out;
+            out.reserve(fs.size());
+            for (auto &f : fs) out.push_back(f.get());
+            return out;
+        };
+        auto fErr = perSlot(oakWood, stonegen::kSgSlots, [](int k) { return erraticgen::egGenerateOne(k, 0xE44A5EEDu); });
+        // (not birchWood: the birch wood stands the hand-made sixteen again -- see loadPines)
+        auto fBirch = perSlot(false, birchgen::kCount, [](int k) { return birchgen::growBirch(0xB12C5EEDu, k); });
+        auto fStones = perSlot(true, stonegen::kSgSlots, [](int k) { return stonegen::sgGenerateOne(k, 0x57035EEDu); });
+        // THE MEASURED DESERT'S PLANTS AND STONES (desertgen.h,
+        // desertstone.h) -- only where the world has a desert region.
+        const bool desertWood = terrain.hasDesertMap();
+        auto fDCacti = perSlot(desertWood, desertgen::kCactusCount, [](int k) {
+            return desertgen::dgGrow(desertgen::kCactusSlots[k], desertgen::dgSlotSeed(0xDE5E27EDu, 1, k));
+        });
+        auto fDShrubs = perSlot(desertWood, desertgen::kShrubCount, [](int k) {
+            return desertgen::dgGrow(desertgen::kShrubSlots[k], desertgen::dgSlotSeed(0xDE5E27EDu, 2, k));
+        });
+        auto fDTrees = perSlot(desertWood, desertgen::kTreeCount, [](int k) {
+            return desertgen::dgGrow(desertgen::kTreeSlots[k], desertgen::dgSlotSeed(0xDE5E27EDu, 3, k));
+        });
+        auto fDStones = perSlot(desertWood, stonegen::kSgSlots, [](int k) { return desertstone::dsGenerateOne(k, 0xDE5E57EDu); });
+        // THE CYPRESS SWAMP'S TREES AND UNDERSTORY (swampgen.h).
+        const bool swampWood = terrain.hasSwampMap();
+        auto fSTrees = perSlot(swampWood, swampgen::kTreeCount, [](int k) {
+            return swampgen::swGrow(swampgen::kTreeSlots[k], swampgen::swSlotSeed(0x5A4B9u, 1, k));
+        });
+        auto fSShrubs = perSlot(swampWood, swampgen::kShrubCount, [](int k) {
+            return swampgen::swGrow(swampgen::kShrubSlots[k], swampgen::swSlotSeed(0x5A4B9u, 2, k));
+        });
+        auto fFlowers = run([] { return generateFlowers(0xF10E5EEDu); });
+        auto fMush = run([] { return generateMushrooms(0x5A0E5EEDu); });
+        auto fBrown = run([] { return generateBrownMushrooms(0xB01E7EEDu); });   // the swamp's bolete
+
+        auto pr = fPines.get();
+        std::vector<VoxModel> &pines = pr.first;
         // ...AND EACH ONE DRESSED IN SNOW, for the trees in the peaks' snowpack
         // -- see pgSnowDressed and loadPines. Only where the peaks carry snow.
-        if (treeSnowWanted())
-            for (size_t i = 0; i < pines.size(); ++i)
-                genModels_[pineDir + "/pine_snow_" + std::to_string(i + 1) + ".vox"] = {
-                    pgSnowDressed(pines[i], 0x5A0Du + uint32_t(i) * 0x9E37u)};
+        for (size_t i = 0; i < pr.second.size(); ++i)
+            genModels_[pineDir + "/pine_snow_" + std::to_string(i + 1) + ".vox"] = {std::move(pr.second[i])};
         for (size_t i = 0; i < pines.size(); ++i)
             genModels_[pineDir + "/pine_" + std::to_string(i + 1) + ".vox"] = {std::move(pines[i])};
-        genModels_[decorDir + "/pinecone.vox"] = {generatePinecone(0xC0DE5EEDu)};
-        // The chaparral has no file it replaces: the path is only its key.
-        if (terrain.sierraShrubs) {
-            genModels_[decorDir + "/chaparral.vox"] = generateSierraShrubs(0x5C4A5EEDu);
-            // ...AND THE BOUNDARY WATERS' UNDERSTORY AFTER THEM (borealgen.h), in
-            // the same set: kind 9 is "the ground layer this wood grows", and
-            // chaparralSlot sends the birch side to these slots.
-            std::vector<VoxModel> &set = genModels_[decorDir + "/chaparral.vox"];
-            chapBoreal_ = 0, chapLily_ = 0;
-            if (terrain.birch()) {
-                for (VoxModel &m : generateBorealUnderstory(0xB0E45EEDu)) set.push_back(std::move(m));
+        genModels_[decorDir + "/pinecone.vox"] = {fCone.get()};
+        // The chaparral has no file it replaces: the path is only its key -- the
+        // Sierra's shrubs, then the Boundary Waters' understory (whose last slots
+        // are the Sierra's logs and stumps), the lily pads, the oak wood's floor.
+        {
+            std::vector<VoxModel> sh = fShrubs.get(), bo = fBoreal.get(), pads = fPads.get(), of = fOakFloor.get();
+            if (shrubs) {
+                std::vector<VoxModel> &set = genModels_[decorDir + "/chaparral.vox"];
+                set = std::move(sh);
+                chapBoreal_ = 0, chapLily_ = 0, chapOak_ = 0;
+                for (VoxModel &m : bo) set.push_back(std::move(m));
                 chapBoreal_ = borealgen::kBgCount;
-            }
-            // ...AND THE LILY PADS' COLONIES (user 2026-09-27: "can you make the
-            // lillypads procedurally generate as far as the 400m ring"). The
-            // lake's own four models (plantgen), placed by the chunk scatter
-            // on shallow water -- see ChunkMesher::scatterPads -- so they stream
-            // with the ground to the edge of the ring.
-            for (VoxModel &m : generateLilyPads(0x11E5EEDu)) {
-                set.push_back(std::move(m));
-                ++chapLily_;
+                for (VoxModel &m : pads) set.push_back(std::move(m)), ++chapLily_;
+                for (VoxModel &m : of) set.push_back(std::move(m)), ++chapOak_;
             }
         }
-        // ...AND THIRTY-TWO GROWN BESIDE THEM (user 2026-09-27: "build a birch
-        // generator styled on my 16 originals"): birchgen.h, registered as
-        // birch_trees/17.vox .. 48.vox. 1..16 are still the files on disk.
-        if (terrain.birch()) {
-            std::vector<VoxModel> birches = birchgen::generateBirchSet(0xB12C5EEDu);
+        // THE MEASURED OAK WOOD'S TREES AND STONES -- see loadPines and loadRocks.
+        {
+            std::vector<VoxModel> oaks = fOaks.get(), errs = collect(fErr);
+            for (size_t i = 0; i < oaks.size(); ++i)
+                genModels_[oakDir + "/oak_gen_" + std::to_string(i + 1) + ".vox"] = {std::move(oaks[i])};
+            for (size_t i = 0; i < errs.size(); ++i)
+                genModels_[decorDir + "/rocks/erratic_" + std::to_string(i + 1) + ".vox"] = {std::move(errs[i])};
+        }
+        // THE BIRCHES, birchgen.h, registered as birch_trees/17.vox .. 64.vox.
+        {
+            std::vector<VoxModel> birches = collect(fBirch);
             for (size_t i = 0; i < birches.size(); ++i)
                 genModels_[birchDir + "/" + std::to_string(17 + i) + ".vox"] = {std::move(birches[i])};
         }
-        // THE BIRCH WOOD'S TREES ARE THE HAND-MADE ONES (user 2026-09-26:
-        // "replace the current birch trees with the previous birch trees from
-        // 1b0e166") -- birch_trees/1..16.vox, read from disk as before, so
-        // nothing is registered for them here. generateBirches (pinegen.h)
-        // still exists; registering its 16 under birchDir brings it back.
         static const char *kRockNames[26] = {
             "BIG_1_BiG_0", "Big_2_BiG_0", "Big_3_BiG_0", "Big_4_BiG_0", "Big_5_BiG_0",
             "Mid_1_MID_0", "Mid_2_MID_0", "Mid_3_MID_0", "Mid_4_MID_0", "Mid_4_MID_0_001", "Mid_5_MID_0",
             "Runic_1_Runic_0", "Runic_2_Runic_0", "Runic_3_Runic_0", "Runic_4_Runic_0", "Runic_5_Runic_0",
             "Runic_6_Runic_0", "Runic_7_Runic_0", "Small_1_SMall_0", "Small_2_SMall_0", "Small_3_SMall_0",
             "Small_4_SMall_0", "Small_5_SMall_0", "Small_6_SMall_0", "Small_7_SMall_0", "Small_8_SMall_0"};
-        std::vector<VoxModel> stones = generateStones(0x57035EEDu);
+        std::vector<VoxModel> stones = collect(fStones);
         for (size_t i = 0; i < stones.size() && i < 26; ++i)
             genModels_[decorDir + "/rocks/" + kRockNames[i] + ".vox"] = {std::move(stones[i])};
-        genModels_[decorDir + "/flowers.vox"] = generateFlowers(0xF10E5EEDu);
-        genModels_[decorDir + "/mushroom.vox"] = generateMushrooms(0x5A0E5EEDu);
+        genModels_[decorDir + "/flowers.vox"] = fFlowers.get();
+        genModels_[decorDir + "/mushroom.vox"] = fMush.get();
+        genModels_[decorDir + "/mushroom_brown.vox"] = fBrown.get();
+        // The desert's: keys only, no files -- see loadDesert, loadRocks, loadPines.
+        {
+            std::vector<VoxModel> dc = collect(fDCacti), ds = collect(fDShrubs), dt = collect(fDTrees), dst = collect(fDStones);
+            for (size_t i = 0; i < dc.size(); ++i) genModels_[desertCactusPath(int(i))] = {std::move(dc[i])};
+            for (size_t i = 0; i < ds.size(); ++i) genModels_[desertShrubPath(int(i))] = {std::move(ds[i])};
+            for (size_t i = 0; i < dt.size(); ++i) genModels_[desertTreePath(int(i))] = {std::move(dt[i])};
+            for (size_t i = 0; i < dst.size(); ++i) genModels_[desertStonePath(int(i))] = {std::move(dst[i])};
+            if (!dc.empty())
+                std::printf("  generated the desert: %zu cacti, %zu shrubs, %zu trees, %zu stones\n", dc.size(), ds.size(),
+                            dt.size(), dst.size());
+            std::vector<VoxModel> swt = collect(fSTrees), sws = collect(fSShrubs);
+            for (size_t i = 0; i < swt.size(); ++i) genModels_[swampTreePath(int(i))] = {std::move(swt[i])};
+            for (size_t i = 0; i < sws.size(); ++i) genModels_[swampShrubPath(int(i))] = {std::move(sws[i])};
+            if (!swt.empty()) std::printf("  generated the swamp: %zu trees, %zu understory\n", swt.size(), sws.size());
+        }
         std::printf("  generated %zu pines, a pinecone, %zu stones, %zu flowers, %zu mushrooms in %.0f ms\n",
                     pines.size(), stones.size(), genModels_[decorDir + "/flowers.vox"].size(),
                     genModels_[decorDir + "/mushroom.vox"].size(),
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        if (!std::getenv("V2_NO_GEN_CACHE")) saveGenCache();   // the next boot reads these instead
     }
 
     // -----------------------------------------------------------------------
@@ -21450,12 +23159,31 @@ class World {
                 ++asked;
             }
 
-        levelVol_.assign(levelAsset_.a.size(), mat::AIR);
+        // ON EVERY THREAD: the level is ~470 M voxels, and this one pass over
+        // it cost over a second of the boot on one (user 2026-09-27: "speed up
+        // ... the initial loading screen").
+        levelVol_.resize(levelAsset_.a.size());
         int lost = 0;
-        for (size_t k = 0; k < levelAsset_.a.size(); ++k) {
-            const uint8_t id = idOfEntry[size_t(levelAsset_.a[k])];
-            levelVol_[k] = id;
-            if (levelAsset_.a[k] && id == mat::AIR) ++lost;
+        {
+            const size_t n = levelAsset_.a.size();
+            const unsigned hw = std::thread::hardware_concurrency();
+            const int nt = std::max(1, int(hw ? hw : 4u));
+            std::vector<int> lostOf(size_t(nt), 0);
+            auto slice = [&](int t) {
+                const size_t k0 = n * size_t(t) / size_t(nt), k1 = n * size_t(t + 1) / size_t(nt);
+                int l = 0;
+                for (size_t k = k0; k < k1; ++k) {
+                    const uint8_t id = idOfEntry[size_t(levelAsset_.a[k])];
+                    levelVol_[k] = id;
+                    if (levelAsset_.a[k] && id == mat::AIR) ++l;
+                }
+                lostOf[size_t(t)] = l;
+            };
+            std::vector<std::thread> pool;
+            for (int t = 1; t < nt; ++t) pool.emplace_back(slice, t);
+            slice(0);
+            for (std::thread &th : pool) th.join();
+            for (int l : lostOf) lost += l;
         }
         seatLevelOnItsFoundation();
         markLevelGrounded();
@@ -22740,14 +24468,78 @@ class World {
     // clearPrefetch() is called at the jump, and the next rering keeps what
     // the new disc wants and lets the rest go.
     int prefCx_ = 0, prefCz_ = 0, prefR_ = 0;
+    bool prefFar_ = false;   // see setPrefetch
+    // HOW FAR OUT the destination's far ring is fetched before a [G] jump: 16
+    // chunks, 410 m. The whole of it (30, 768 m) was 2,800 more far chunks
+    // and 0.8 GB, and growing the structure heap for them mid-load cost frames
+    // of 90-208 ms; past 410 m is haze, and fills in after the jump.
+    static constexpr int kPrefFarChunks = 16;
+    int prefFarR() const { return mini(farChunks, kPrefFarChunks); }
+    int nearR_ = 0;   // see setNearRadius
 public:
-    void setPrefetch(float x, float z, int radiusChunks) {
+    // `withFar`: the destination's WHOLE far ring as well (0.4 / 0.8 m cells out
+    // to farChunks) -- see prefetchFarMissing and the [G] note in app_locate.
+    void setPrefetch(float x, float z, int radiusChunks, bool withFar = false) {   // not `far`: a Windows macro
         prefCx_ = floorDiv(int(floorf(x / VOXEL_M)), CHUNK_VOX);
         prefCz_ = floorDiv(int(floorf(z / VOXEL_M)), CHUNK_VOX);
         prefR_ = maxi(0, radiusChunks);
+        prefFar_ = withFar;
         if (primed_) rering(lastCx_, lastCz_);
     }
-    void clearPrefetch() { prefR_ = 0; }
+    void clearPrefetch() { prefR_ = 0; prefFar_ = false; }
+    // WHAT ONE RESIDENT DETAIL CHUNK COSTS, measured: the compacted structures'
+    // live slab bytes over the chunks holding them. 0 before there is a ring.
+    // [G] sizes the destination's detail disc with it -- see hopTo.
+    // ...and the build buffers nobody is using, handed back before [G] sizes
+    // its disc: 780 MB of them sat idle at a measured press.
+    // Returns the bytes let go -- they leave the device's count a frame later,
+    // so the caller credits them itself.
+    size_t trimIdleBuildPools() {
+        return vertPool_.trimIdle(deviceDone_) + idxPool_.trimIdle(deviceDone_) +
+               scratchPool_.trimIdle(deviceDone_) + rawPool_.trimIdle(deviceDone_);
+    }
+    double bytesPerNearChunk() const {
+        if (!asHeap_ || chunks_.empty()) return 0.0;
+        return double(asHeap_->live) / double(chunks_.size());
+    }
+    // Far chunks of the destination's far ring with no form resident yet --
+    // neither a far form nor the detail. 0 when not prefetching far.
+    int prefetchFarMissing() const {
+        if (prefR_ <= 0 || !prefFar_ || farChunks <= prefR_) return 0;
+        const int F = prefFarR(), pin = maxi(0, prefR_ - kFarMargin), pin2 = pin * pin, F2 = F * F;
+        int n = 0;
+        for (int j = -F; j <= F; ++j)
+            for (int i = -F; i <= F; ++i) {
+                const int d2 = i * i + j * j;
+                if (d2 > F2 || d2 <= pin2) continue;
+                const long long k = chunkKey(prefCx_ + i, prefCz_ + j);
+                if (!far_.count(k) && !chunks_.count(k)) ++n;
+            }
+        return n;
+    }
+    int prefetchFarTotal() const {
+        if (prefR_ <= 0 || !prefFar_ || farChunks <= prefR_) return 0;
+        return int(discChunks(prefFarR()) - discChunks(maxi(1, prefR_ - kFarMargin)));
+    }
+    // -- THE PLAYER'S RING, HELD SMALL WHILE A DESTINATION LOADS -------------
+    //
+    // (user 2026-09-27: "have the loading text with the bar stay on the screen
+    // without taking the player away from the game".) Playing on while the
+    // destination's whole ring loads means two rings at once, and two did not
+    // fit: 12.3 GB of video memory against a 10.1 GB budget, frames of 100-250
+    // ms as the card paged. So while [G] loads, the player's own FULL-DETAIL
+    // disc is cut to `r` chunks; past it the far ring takes over (its inner
+    // edge follows nearRadius, and a near chunk lingers until its far form is
+    // in -- nearMustLinger), so the land round the player turns to the 0.4 m
+    // form behind the haze rather than to holes. 0 restores viewChunks.
+    // `now` false: only set it, for the jump -- the old centre must not be
+    // re-asked for its whole disc; the next update re-rings where they land.
+    void setNearRadius(int r, bool now = true) {
+        const int was = nearRadius();
+        nearR_ = maxi(0, r);
+        if (now && primed_ && nearRadius() != was) rering(lastCx_, lastCz_);   // ...which re-rings the far ring too
+    }
+    int nearRadius() const { return maxi(1, nearR_ > 0 ? mini(nearR_, viewChunks) : viewChunks); }
     // Chunks of the destination's disc not resident yet; 0 when it is all in
     // (or when nothing is being prefetched).
     int prefetchMissing() const {
@@ -22759,10 +24551,47 @@ public:
         return n;
     }
     int prefetchTotal() const { return prefR_ > 0 ? int(discChunks(prefR_)) : 0; }
+    // THE WHOLE RING ROUND (x, z), for [G] (user 2026-09-27: "make sure that
+    // you load all of the terrain before you load the player in"): how many
+    // chunks of the resident disc there are not in yet, and whether anything
+    // -- near or far ring -- is still being meshed or waiting to be. The
+    // streamer must already be pointed at (x, z); see the hop in app_locate.
+    int ringMissingAt(float x, float z) const {
+        const int cx = floorDiv(int(floorf(x / VOXEL_M)), CHUNK_VOX);
+        const int cz = floorDiv(int(floorf(z / VOXEL_M)), CHUNK_VOX);
+        const int R = maxi(1, viewChunks);
+        int n = 0;
+        for (int j = -R; j <= R; ++j)
+            for (int i = -R; i <= R; ++i)
+                if (i * i + j * j <= R * R && !chunks_.count(chunkKey(cx + i, cz + j))) ++n;
+        return n;
+    }
+    int ringTotal() const { return int(discChunks(maxi(1, viewChunks))); }
+    // WHERE THE VIDEO MEMORY IS, in MB: the compacted structures' slabs (size
+    // and live), the build pools, the triangle pool (size and used), the
+    // uncompacted structures waiting, and the chunks resident. For [G]'s report.
+    std::string memReport() const {
+        double slab = 0.0, live = 0.0;
+        if (asHeap_) {
+            for (const auto &sl : asHeap_->slabs) slab += double(sl.size);
+            live = double(asHeap_->live);
+        }
+        const double mb = 1024.0 * 1024.0;
+        const double pools = double(vertPool_.bytes() + idxPool_.bytes() + scratchPool_.bytes() + rawPool_.bytes());
+        char buf[400];
+        std::snprintf(buf, sizeof buf,
+                      "slabs %.0f (live %.0f)  build pools %.0f (v %.0f i %.0f s %.0f r %.0f)  tri pool %.0f (used %.0f)  "
+                      "uncompacted %.0f  chunks %zu near / %zu far",
+                      slab / mb, live / mb, pools / mb, double(vertPool_.bytes()) / mb, double(idxPool_.bytes()) / mb,
+                      double(scratchPool_.bytes()) / mb, double(rawPool_.bytes()) / mb, double(pool_.capacityUnits() * 2) / mb,
+                      double(pool_.usedUnits() * 2) / mb, double(uncompactedBytes()) / mb, chunks_.size(), far_.size());
+        return buf;
+    }
+    bool streamingBusy() { return !requested_.empty() || !farRequested_.empty() || mesher_.inFlight() > 0; }
 private:
 
     bool rering(int cx, int cz) {
-        const int R = maxi(1, viewChunks);
+        const int R = nearRadius();
         const int R2 = R * R;
         // -- WHERE THE FILL GROWS FROM ------------------------------------
         //
@@ -22926,7 +24755,7 @@ private:
         return (d2 > kFarBand2 * kFarBand2 && farStep < 16) ? farStep * 2 : farStep;
     }
     bool reringFar(int cx, int cz) {
-        const int R = maxi(1, viewChunks);
+        const int R = nearRadius();
         const int F = farChunks;
         farWanted_.clear();
         farInner_.clear();
@@ -22959,6 +24788,20 @@ private:
                         farInner_.insert(k);
                     }
                     farWanted_[k] = farStepFor(d2);
+                }
+        }
+        // ...AND THE [G] DESTINATION'S FAR RING, round the prefetch centre --
+        // see setPrefetch. Only where the player's own ring does not already
+        // want the key.
+        if (prefR_ > 0 && prefFar_ && F > prefR_) {
+            const int PF = prefFarR();
+            const int pin = maxi(0, prefR_ - kFarMargin), pin2 = pin * pin, PF2 = PF * PF;
+            for (int j = -PF; j <= PF; ++j)
+                for (int i = -PF; i <= PF; ++i) {
+                    const int d2 = i * i + j * j;
+                    if (d2 > PF2 || d2 <= pin2) continue;
+                    const long long k = chunkKey(prefCx_ + i, prefCz_ + j);
+                    if (!farWanted_.count(k)) farWanted_[k] = farStepFor(d2);
                 }
         }
 
@@ -23009,6 +24852,22 @@ private:
                 if (asked != farRequested_.end() && asked->second == w->second) continue;
                 order.push_back({i * i + j * j, cx + i, cz + j, w->second});
             }
+        if (prefR_ > 0 && prefFar_ && F > prefR_) {
+            const int far2 = 4 * F * F;   // behind every one of the player's own
+            for (int j = -F; j <= F; ++j)
+                for (int i = -F; i <= F; ++i) {
+                    const long long k = chunkKey(prefCx_ + i, prefCz_ + j);
+                    const auto w = farWanted_.find(k);
+                    if (w == farWanted_.end()) continue;
+                    const int pdx = prefCx_ + i - cx, pdz = prefCz_ + j - cz;
+                    if (std::abs(pdx) <= F && std::abs(pdz) <= F) continue;   // inside the player's square: asked above
+                    const auto have = far_.find(k);
+                    if (have != far_.end() && have->second.step == w->second) continue;
+                    const auto asked = farRequested_.find(k);
+                    if (asked != farRequested_.end() && asked->second == w->second) continue;
+                    order.push_back({far2 + i * i + j * j, prefCx_ + i, prefCz_ + j, w->second});
+                }
+        }
         std::sort(order.begin(), order.end(),
                   [](const Ask &a, const Ask &b) { return a.d2 < b.d2; });
         while (!order.empty()) {
@@ -23038,8 +24897,13 @@ private:
     // A near chunk outside the disc stays while the far ring wants its key and
     // has not yet got a far form for it with geometry resident.
     bool nearMustLinger(long long key, int cx, int cz) const {
-        const int R = maxi(1, viewChunks), F = farChunks;
+        const int R = nearRadius(), F = farChunks;
         if (F <= R) return false;
+        // NOT WHILE A [G] LOADS: lingering kept the player's old ring resident
+        // for the whole load -- two rings, over the video memory budget. The
+        // far forms are asked for fast then (kHopFarBudget), so the gap past
+        // the held disc is a fraction of a second.
+        if (nearR_ > 0) return false;
         const int kcz = int(int32_t(uint32_t(key) & 0x1fffffu) << 11) >> 11;
         const int kcx = int((key ^ (long long)kcz) >> 21);
         const int di = kcx - cx, dj = kcz - cz;
@@ -23204,8 +25068,7 @@ private:
                 // mat a hand high would otherwise be a step.
                 // ...EXCEPT A FALLEN LOG OR A STUMP in the boreal set, which is
                 // a trunk on the ground: stepped over, not walked through.
-                const bool solidFloor = p.kind == 9 && size_t(p.index) < mesher_.chaparralSpecies.size() &&
-                                        borealgen::bgSolid(mesher_.chaparralSpecies[size_t(p.index)]);
+                const bool solidFloor = p.kind == 9 && chaparralSolid(p.index);
                 const bool walkThrough =
                     (p.kind == 2 || p.kind == 4 || p.kind == 5 || p.kind == 6 || (p.kind == 9 && !solidFloor));
                 // The slot this instance is about to take, recorded on its
@@ -23357,6 +25220,14 @@ private:
     // purpose: the collider is read back out of the transform this just wrote,
     // so there is no second copy of the placement arithmetic that could drift
     // away from the first.
+    // A kind-9 slot that is SOLID -- a fallen log or a stump (borealgen's, the
+    // Sierra's) -- rather than a plant you push through. One answer for the
+    // adopt (walk-through or not) and makeInstance (standable).
+    bool chaparralSolid(int index) const {
+        if (index < 0 || size_t(index) >= mesher_.chaparralSpecies.size()) return false;
+        const int sp = mesher_.chaparralSpecies[size_t(index)];
+        return borealgen::bgSolid(sp) || oakfloorgen::ofSolid(sp);
+    }
     RtInstanceDesc makeInstance(const Placement &p, V6Instance *info, Solid *solidOut) {
         static const float kRot[4][9] = {
             { 1, 0, 0,  0, 1, 0,  0, 0, 1},
@@ -23365,7 +25236,16 @@ private:
             { 0, 0,-1,  0, 1, 0,  1, 0, 0},
         };
         const ModelTemplate &t = templateFor(p.kind, p.index);
-        const float *m = kRot[p.yaw & 3];
+        // A MIRRORED placement flips the model's own x first -- R * diag(-1,1,1)
+        // negates the turn's first column. See kYawMirror in player/collide.h.
+        float mm[9];
+        for (int i = 0; i < 9; ++i) mm[i] = kRot[p.yaw & 3][i];
+        if (p.yaw & kYawMirror) {
+            mm[0] = -mm[0];
+            mm[3] = -mm[3];
+            mm[6] = -mm[6];
+        }
+        const float *m = mm;
         const int fx = (p.yaw & 1) ? t.sz : t.sx;
         const int fz = (p.yaw & 1) ? t.sx : t.sz;
 
@@ -23443,8 +25323,13 @@ private:
             // what a standable solid is tested against -- so a saguaro stops
             // being a box the width of its widest arm and becomes its own
             // shape, and the gaps between the arms are gaps.
-            solidOut->standable =
-                (p.kind == 1 || p.kind == 3 || p.kind == 7 || p.kind == 8);
+            // ...AND A LOG OR A STUMP ON THE FLOOR (kind 9, chaparralSolid):
+            // (user 2026-09-27: "I cant jump over a log laying in the
+            // terrain".) Filed as a wall it blocked at every height, exactly as
+            // the cactus did -- standable, its own voxel tops are the collider
+            // and a log is something to jump over or stand on.
+            solidOut->standable = (p.kind == 1 || p.kind == 3 || p.kind == 7 || p.kind == 8 ||
+                                   (p.kind == 9 && chaparralSolid(p.index)));
             solidOut->modelKind = int16_t(p.kind);
             solidOut->modelIndex = int16_t(p.index);
             solidOut->bouncy = (p.kind == 3);
@@ -23458,7 +25343,7 @@ private:
                 solidOut->col = t.colTop.data();
                 solidOut->msx = int16_t(t.sx);
                 solidOut->msz = int16_t(t.sz);
-                solidOut->yaw = uint8_t(p.yaw & 3);
+                solidOut->yaw = uint8_t(p.yaw & (3 | kYawMirror));
                 solidOut->tx = inst.transform[0][3];
                 solidOut->tz = inst.transform[2][3];
                 solidOut->baseY = inst.transform[1][3];
@@ -23472,7 +25357,7 @@ private:
                 solidOut->msx = int16_t(t.sx);
                 solidOut->msz = int16_t(t.sz);
                 solidOut->vsy = int16_t(t.sy);
-                solidOut->yaw = uint8_t(p.yaw & 3);
+                solidOut->yaw = uint8_t(p.yaw & (3 | kYawMirror));
                 solidOut->tx = inst.transform[0][3];
                 solidOut->tz = inst.transform[2][3];
                 solidOut->baseY = inst.transform[1][3];
@@ -23593,26 +25478,35 @@ private:
             for (int i = 0; i < 256; ++i) v[size_t(i)] = uint8_t(i);
             return v;
         }();
-        d.colTop = columnTops(view, kIdentity);
+        const auto rT0 = std::chrono::steady_clock::now();
+        if (const std::vector<uint32_t> *six = solidIndexOf(t)) {
+            // ascending index is ascending y, so the last write is the top
+            const size_t plane = size_t(t.sx) * size_t(t.sz);
+            d.colTop.assign(plane, 0);
+            for (const uint32_t i : *six)
+                if (view.a[i] != mat::AIR) {
+                    const size_t y = i / plane;
+                    d.colTop[i - y * plane] = int16_t(y + 1);
+                }
+        } else
+            d.colTop = columnTops(view, kIdentity);
+        const double rTops = msSince(rT0);
+        const auto rT1 = std::chrono::steady_clock::now();
         const ModelCollider mc = measureCollider(view, VOXEL_M, kBodyHeightM);
+        if (hitTiming()) std::printf("  hit      refit: column tops %.1f  collider %.1f ms\n", rTops, msSince(rT1));
         view.a.swap(d.vol);   // and back, before anything can observe the gap
         if (mc.hx <= 0.0f || mc.hz <= 0.0f) { dropSolid(c, so); return; }
 
-        // Rows 0 and 2 of kRot, forward this time -- solidModelSpace is the
-        // transpose of exactly this.
-        static const float R[4][4] = {
-            { 1.0f,  0.0f,  0.0f,  1.0f},
-            { 0.0f,  1.0f, -1.0f,  0.0f},
-            {-1.0f,  0.0f,  0.0f, -1.0f},
-            { 0.0f, -1.0f,  1.0f,  0.0f},
-        };
-        const float *r = R[so.yaw & 3];
+        // Forward through the placement -- solidWorldSpace, the one copy of it,
+        // which also carries a mirrored tree's flip (kYawMirror).
         const float qx = float(t.sx) * VOXEL_M * 0.5f + mc.cx;
         const float qz = float(t.sz) * VOXEL_M * 0.5f + mc.cz;
+        float wcx = 0.0f, wcz = 0.0f;
+        solidWorldSpace(so, qx, qz, &wcx, &wcz);
         for (Solid &sl : c.solids) {
             if (sl.decorSlot != so.decorSlot) continue;
-            sl.cx = r[0] * qx + r[1] * qz + so.tx;
-            sl.cz = r[2] * qx + r[3] * qz + so.tz;
+            sl.cx = wcx;
+            sl.cz = wcz;
             sl.hx = (so.yaw & 1) ? mc.hz : mc.hx;
             sl.hz = (so.yaw & 1) ? mc.hx : mc.hz;
             sl.top = so.baseY + mc.top;
@@ -24233,6 +26127,7 @@ private:
             info.triOffset = c.triOffset;
             info.kind = KIND_TERRAIN;
             info.tint = float3(1.0f, 1.0f, 1.0f);
+            info.matBase = terrainTableAt(c.cx, c.cz);
             push(ci, info);
 
             pushDecor(c);
@@ -24253,6 +26148,7 @@ private:
                 info.triOffset = c.triOffset;
                 info.kind = KIND_TERRAIN;
                 info.tint = float3(1.0f, 1.0f, 1.0f);
+                info.matBase = terrainTableAt(c.cx, c.cz);
                 push(ci, info);
             }
             pushBlock(c.decorDesc, c.decorInfo);

@@ -62,6 +62,11 @@
 #include "world/voxelworld.h"
 #include "world/lodmesh.h"
 #include "world/pinegen.h"
+#include "world/borealgen.h"
+#include "world/oakfloorgen.h"
+#include "world/oakgen.h"
+#include "world/desertgen.h"
+#include "world/swampgen.h"
 
 namespace v2 {
 
@@ -402,6 +407,16 @@ class ChunkMesher {
     int bigRockFlatVox = 12;
     float maxBuryFrac = 0.55f;
     std::vector<Footprint> pineFoot, rockFoot, flowerFoot, mushroomFoot, pineconeFoot;
+    // HOW MANY TIMES ITS MEASURED SIZE each tree model is grown (pinegen's
+    // kPgGrow, birchgen/oakgen's kGrow; 1 for anything read from a file), by
+    // pineFoot index. Every match of a MEASURED height to a model goes through
+    // measuredH, so a lidar tree takes the slot that was measured at its height
+    // and is drawn at that slot's grown size. Empty = all 1.
+    std::vector<float> treeGrow;
+    float measuredH(int m) const {
+        const float g = (m >= 0 && m < int(treeGrow.size())) ? treeGrow[size_t(m)] : 1.0f;
+        return float(pineFoot[size_t(m)].sy) * VOXEL_M / g;
+    }
     // -- THE DESERT'S TWO SCATTERS, WHICH ARE v1's ------------------------
     //
     // (user 2026-09-19: "import the desert assets from v1 ... create the
@@ -426,6 +441,203 @@ class ChunkMesher {
     // at the full one.
     float cactusDensity = 0.0275f;
     float shrubDensity = 0.05f;
+
+    // -- THE MEASURED DESERT (Organ Pipe, 2026-09-28) -------------------------
+    //
+    // slot -> desertgen::DgSpecies for the generated cacti and shrubs (empty:
+    // v1's sets, picked uniformly as before), and where the generated desert
+    // TREES sit in pines_: [desertTreeBase, desertTreeBase + desertTreeCount).
+    std::vector<int> cactusSpecies, shrubSpecies;
+    int desertTreeBase = 0, desertTreeCount = 0;
+
+    // -- THE CYPRESS SWAMP (Lake Fausse Pointe, 2026-09-28) ------------------
+    //
+    // Its generated trees at pines_[swampTreeBase, + swampTreeCount) and its
+    // understory at shrubs_[swampShrubBase, + swampShrubCount) -- see
+    // swampgen.h. The block was scanned, so every tree is a lidar crown; the
+    // vegetation map (LANDFIRE through evt2veg, flag SWAMP) says which species.
+    int swampTreeBase = 0, swampTreeCount = 0;
+    int swampShrubBase = 0, swampShrubCount = 0;
+    bool inMeasuredSwamp(float x, float z) const {
+        return terrain_.hasSwampMap() && terrain_.swampMapAt(x, z) >= 0.5f;
+    }
+    // A measured crown in the swamp: IN THE WATER it is a cypress or a tupelo
+    // (nothing else roots there); on the ridges and flats it is what the
+    // vegetation map's mix says. Returns the model or -1.
+    int swampTreeModel(float x, float z, float hM, bool wet, uint32_t cell) const {
+        static const float kDefault[6] = {0.3f, 0.2f, 0.1f, 0.3f, 0.1f, 0.0f};
+        const float *mix = kDefault;
+        if (const VegGroup *g = terrain_.hasVeg() ? terrain_.vegAt(x, z) : nullptr)
+            if (g->has(VegGroup::kSwamp)) mix = g->oak;
+        float w[5] = {mix[0], mix[1], mix[2], mix[3], mix[4]};   // palmetto is a shrub, not a crown
+        if (wet) w[2] = w[3] = w[4] = 0.0f;
+        if (wet && w[0] + w[1] <= 1e-4f) w[0] = 0.65f, w[1] = 0.35f;
+        float tot = 0.0f;
+        for (float v : w) tot += v;
+        if (tot <= 1e-4f) return -1;
+        float u = hashUnit(seed + 0x5A41u, cell) * tot;
+        int col = 0;
+        for (; col < 4; ++col)
+            if ((u -= w[col]) < 0.0f) break;
+        int sp;
+        switch (col) {
+            case 0: sp = swampgen::kSwCypress; break;
+            case 1: sp = swampgen::kSwTupelo; break;
+            case 2: sp = swampgen::kSwLiveOak; break;
+            case 3: sp = swampgen::kSwBottomland; break;
+            default: sp = hashUnit(seed + 0x5A42u, cell) < 0.6f ? swampgen::kSwMaple : swampgen::kSwWillow; break;
+        }
+        // THE GHOST CYPRESS: one crown in fourteen of the water trees is dead
+        // and standing (lidar sees a snag as a crown like any other).
+        if ((sp == swampgen::kSwCypress || sp == swampgen::kSwTupelo) && hashUnit(seed + 0x5A46u, cell) < 0.07f)
+            sp = swampgen::kSwSnag;
+        // THE NEAREST HEIGHT, LOOSELY: a random 0-3 m on each candidate's
+        // distance, so a stand of 24 m cypress draws from every slot near 24 m
+        // rather than all taking the one closest -- pine-level variety is
+        // wasted if one height always gets one model.
+        int k = -1;
+        float bd = 1e30f;
+        for (int m = swampTreeBase; m < swampTreeBase + swampTreeCount && m < int(pineFoot.size()); ++m) {
+            if (swampgen::treeSpeciesOf(m - swampTreeBase) != sp) continue;
+            const float d = fabsf(measuredH(m) - hM) + 3.0f * hashUnit(seed + 0x5A43u + uint32_t(m), cell);
+            if (d < bd) bd = d, k = m;
+        }
+        return k;
+    }
+    int swampSmallSlot(float x, float z, uint32_t cell) const {
+        float palm = 0.4f;
+        if (const VegGroup *g = terrain_.hasVeg() ? terrain_.vegAt(x, z) : nullptr)
+            if (g->has(VegGroup::kSwamp)) palm = 0.3f + g->oak[VegGroup::kSwPalmettoW];
+        const int sp = hashUnit(seed + 0x5A44u, cell) < palm ? swampgen::kSwPalmetto : swampgen::kSwButtonbush;
+        int n = 0;
+        for (int k = 0; k < swampShrubCount; ++k) n += swampgen::shrubSpeciesOf(k) == sp;
+        if (n == 0) return -1;
+        int pick = int(hashU32(cell, 0x5A45u) % uint32_t(n));
+        for (int k = 0; k < swampShrubCount; ++k)
+            if (swampgen::shrubSpeciesOf(k) == sp && pick-- == 0) return swampShrubBase + k;
+        return -1;
+    }
+    bool inMeasuredDesert(float x, float z) const {
+        return terrain_.hasDesertMap() && terrain_.desertMapAt(x, z) >= 0.5f;
+    }
+    // The plant mix LANDFIRE gives this spot (VegGroup::DesertMix), or null.
+    const float *desertMixAt(float x, float z) const {
+        const VegGroup *g = terrain_.hasVeg() ? terrain_.vegAt(x, z) : nullptr;
+        return (g && g->has(VegGroup::kDesert)) ? g->oak : nullptr;
+    }
+    // One slot of a species, by hash; -1 if the set has none.
+    static int slotOfSpecies(const std::vector<int> &species, int sp, uint32_t h) {
+        int n = 0;
+        for (int v : species) n += v == sp;
+        if (n == 0) return -1;
+        int pick = int(h % uint32_t(n));
+        for (size_t i = 0; i < species.size(); ++i)
+            if (species[i] == sp && pick-- == 0) return int(i);
+        return -1;
+    }
+    // The slot of a species nearest a measured height (10% jitter), or -1.
+    int slotNearestHeight(const std::vector<int> &species, const std::vector<Footprint> &foot, int sp, float hM,
+                          uint32_t cell) const {
+        int k = -1;
+        float bd = 1e30f;
+        for (size_t i = 0; i < species.size() && i < foot.size(); ++i) {
+            if (species[i] != sp) continue;
+            const float d = fabsf(float(foot[i].sy) * VOXEL_M - hM) * (1.0f + 0.1f * hashUnit(seed + 0xDE51u + uint32_t(i), cell));
+            if (d < bd) bd = d, k = int(i);
+        }
+        return k;
+    }
+    // WHICH CACTUS OR SHRUB, by what grows here: LANDFIRE's plant mix for the
+    // cacti; for the shrubs the ground -- brittlebush and jojoba on the rocky
+    // slopes, creosote and bursage on the bajada, galleta in the flats.
+    int desertSmallSlot(int kind, float x, float z, uint32_t cell) const {
+        using namespace desertgen;
+        const float r = hashUnit(seed + 0xDE52u, cell), r2 = hashUnit(seed + 0xDE53u, cell);
+        if (kind == 7) {
+            float sag = 0.3f, org = 0.05f, cho = 0.4f, oco = 0.1f;
+            if (const float *m = desertMixAt(x, z))
+                sag = m[VegGroup::kSaguaro], org = m[VegGroup::kOrganPipe], cho = m[VegGroup::kCholla],
+                oco = m[VegGroup::kOcotillo];
+            const float tot = sag + org + cho + oco;
+            if (tot <= 1e-4f) return -1;
+            float u = r * tot;
+            int sp;
+            if ((u -= sag) < 0.0f) sp = r2 < 0.05f ? kDgSaguaroRibs : kDgSaguaro;
+            else if ((u -= org) < 0.0f) sp = kDgOrganPipe;
+            else if ((u -= cho) < 0.0f)
+                sp = r2 < 0.42f ? kDgTeddyCholla : r2 < 0.64f ? kDgChainCholla : r2 < 0.84f ? kDgPricklyPear : kDgBarrel;
+            else sp = kDgOcotillo;
+            return slotOfSpecies(cactusSpecies, sp, hashU32(cell, 0xDE54u));
+        }
+        const bool rocky = terrain_.cover().ok() && terrain_.cover().at(x, z) == CoverField::Rock;
+        int sp;
+        if (rocky) sp = r < 0.4f ? kDgBrittlebush : r < 0.62f ? kDgJojoba : r < 0.87f ? kDgBursage : r < 0.96f ? kDgCreosote : kDgGalleta;
+        else sp = r < 0.36f ? kDgCreosote : r < 0.76f ? kDgBursage : r < 0.86f ? kDgBrittlebush : r < 0.91f ? kDgJojoba : kDgGalleta;
+        return slotOfSpecies(shrubSpecies, sp, hashU32(cell, 0xDE55u));
+    }
+    // How much fuller the measured desert's two scatters are than the old
+    // band's: its cacti by the share of the plants that are cacti, its shrubs
+    // by theirs (Sonoran scrub is 15-30% perennial cover, mostly shrubs).
+    float desertScatterScale(int kind, float x, float z) const {
+        const float *m = desertMixAt(x, z);
+        if (kind == 7) {
+            const float c = m ? m[VegGroup::kSaguaro] + m[VegGroup::kOrganPipe] + m[VegGroup::kCholla] + m[VegGroup::kOcotillo]
+                              : 0.4f;
+            return 0.25f + 1.1f * c;   // the lidar adds the tall ones
+        }
+        return 1.2f + 3.2f * (m ? m[VegGroup::kDesertShrub] : 0.6f);
+    }
+    // THE LIDAR'S PLANTS IN THE DESERT. Every crown the laser found over
+    // 1.5 m stands where it was measured, at its measured height: a slender
+    // one is a saguaro (or an organ pipe, where the map says those grow), a
+    // broad one a desert tree -- ironwood and mesquite along the washes, palo
+    // verde on the bajada -- and a low broad one a creosote or a jojoba.
+    // Returns false when nothing fits (the caller skips it).
+    bool desertLidarPlant(ChunkBuild *b, const VoxelTerrain::LidarTree &lt, int ci, int cj, int h, uint32_t cell,
+                          TerrainMemo &memo, float *keepR) const {
+        using namespace desertgen;
+        const float crownW = 2.0f * lt.r;
+        const bool slender = lt.h >= 2.2f && crownW < 0.55f * lt.h + 0.6f;
+        const float *mix = desertMixAt(lt.x, lt.z);
+        const float r = hashUnit(seed + 0xDE56u, cell);
+        int kind = 0, k = -1;
+        if (slender && !cactusSpecies.empty()) {
+            const float sag = mix ? mix[VegGroup::kSaguaro] : 0.8f, org = mix ? mix[VegGroup::kOrganPipe] : 0.1f;
+            const int sp = (org > 0.0f && r < org / maxf(1e-4f, sag + org)) ? kDgOrganPipe : kDgSaguaro;
+            kind = 7;
+            k = slotNearestHeight(cactusSpecies, cactusFoot, sp, lt.h, cell);
+        } else if (lt.h < 2.5f && !shrubSpecies.empty()) {
+            kind = 8;
+            k = slotNearestHeight(shrubSpecies, shrubFoot, r < 0.7f ? kDgCreosote : kDgJojoba, lt.h, cell);
+        } else if (desertTreeCount > 0) {
+            const VegGroup *g = terrain_.hasVeg() ? terrain_.vegAt(lt.x, lt.z) : nullptr;
+            const bool wash = g && g->has(VegGroup::kWet);
+            const int sp = wash ? (r < 0.4f ? kDgIronwood : r < 0.75f ? kDgMesquite : kDgPaloVerde)
+                                : (r < 0.65f ? kDgPaloVerde : r < 0.95f ? kDgIronwood : kDgMesquite);
+            float bd = 1e30f;
+            for (int m = desertTreeBase; m < desertTreeBase + desertTreeCount && m < int(pineFoot.size()); ++m) {
+                if (treeSpeciesOf(m - desertTreeBase) != sp) continue;
+                const float d = fabsf(measuredH(m) - lt.h) * (1.0f + 0.15f * hashUnit(seed + 0xDE57u + uint32_t(m), cell));
+                if (d < bd) bd = d, k = m;
+            }
+        }
+        if (k < 0) return false;
+        const std::vector<Footprint> &foot = kind == 7 ? cactusFoot : kind == 8 ? shrubFoot : pineFoot;
+        const int yaw = treeYaw(cell);
+        const Footprint &f = foot[size_t(k)];
+        int extraSink = 0;
+        const int bX = (yaw & 1) ? f.baseZ : f.baseX, bZ = (yaw & 1) ? f.baseX : f.baseZ;
+        if (bX > 0 && bZ > 0) {
+            const int base = decorSink(kind, k, f.sy, seed, cell);
+            int oi = 0, oj = 0;
+            baseOffsetVox(f, yaw, &oi, &oj);
+            const int drop = groundDrop(ci, cj, h, bX, bZ, memo, oi, oj);
+            extraSink = maxi(0, drop - base);
+        }
+        *keepR = kind == 0 ? kTrunkKeepM : 0.5f * float(maxi(f.sx, f.sz)) * VOXEL_M;
+        b->decor.push_back({kind, k, ci, cj, h, yaw, cell, 0, extraSink});
+        return true;
+    }
 
     // ---- THE SIERRA'S CHAPARRAL, decor kind 9 ------------------------------
     //
@@ -454,7 +666,28 @@ class ChunkMesher {
         const uint8_t wood = terrain_.woodBit(x, z);
         if (wood & (kWoodDesert | kWoodArctic)) return 0.0f;
         const float birchW = clampf(terrain_.birchMix(x, z), 0.0f, 1.0f);
-        const float pine = 1.0f - birchW;
+        const float oakW = terrain_.hasOakMap() ? clampf(terrain_.oakMapAt(x, z), 0.0f, 1.0f) : 0.0f;
+        const float pine = maxf(0.0f, 1.0f - birchW - oakW - clampf(terrain_.desertMix(x, z), 0.0f, 1.0f) -
+                                          clampf(terrain_.swampMix(x, z), 0.0f, 1.0f));
+        // THE OAK WOOD'S FLOOR (oakfloorgen.h): laurel thickets, ferns,
+        // blueberry at the ponds -- the whole floor of a New England oak wood,
+        // thicker under the canopy, in drifts. See oakFloorSlot.
+        float oakFloor = 0.0f;
+        if (oakW > 0.0f && oakFloorCount_ > 0) {
+            float c = 0.8f;
+            if (terrain_.usingCover()) {
+                switch (terrain_.cover().at(x, z)) {
+                    case CoverField::Rock: c = 0.6f; break;
+                    case CoverField::Meadow: c = 0.7f; break;
+                    case CoverField::Forest: c = 1.0f; break;
+                    case CoverField::Snow:
+                    case CoverField::Water: c = 0.0f; break;
+                    default: break;
+                }
+            }
+            const float p = fbm(m, x * 0.028f + 7.3f, z * 0.028f - 33.1f, 3);
+            oakFloor = oakW * c * (0.4f + 1.2f * sstep(clampf((p - 0.35f) / 0.3f, 0.0f, 1.0f)));
+        }
         // THE BOREAL UNDERSTORY (borealgen.h) on the birch side -- see
         // chaparralSlot. Not a thicket plant: hazel, ferns, bunchberry and the
         // litter of logs cover the whole floor of a birch-aspen wood, thinner
@@ -475,7 +708,7 @@ class ChunkMesher {
             const float p = fbm(m, x * 0.03f - 41.7f, z * 0.03f + 12.9f, 3);
             boreal = birchW * c * (0.35f + 1.1f * sstep(clampf((p - 0.35f) / 0.3f, 0.0f, 1.0f)));
         }
-        if (pine <= 0.0f) return boreal;
+        if (pine <= 0.0f) return boreal + oakFloor;
         float c = 0.30f;
         // Where the lidar scanned, ITS canopy says how shaded the ground is
         // (the photo's Forest class misses half the crowns); the class still
@@ -494,8 +727,43 @@ class ChunkMesher {
         if (can >= 0.0f) c = lerpf(c, 0.20f, can);
         const float p = fbm(m, x * 0.024f + 17.3f, z * 0.024f - 5.1f, 3);
         const float patch = sstep(clampf((p - 0.44f) / 0.16f, 0.0f, 1.0f));
-        return pine * c * (0.12f + 1.8f * patch) + boreal;
+        return pine * c * (0.12f + 1.8f * patch) + boreal + oakFloor + sierraDeadWeight(x, z);
     }
+    // -- THE SIERRA'S DEAD WOOD ON THE FLOOR ------------------------------------
+    //
+    // (user 2026-09-27: "dead wood on the pine side".) Logs and stumps --
+    // borealgen's kBgSierraLog / kBgSierraStump -- under the canopy, where the
+    // trees that fall come from: ~80 a hectare under a closed crown (Sierra
+    // mixed conifer carries 50-200 logs over 25 cm a hectare), a few in the
+    // open, none on snow or water. Not patchy like the thickets -- a tree falls
+    // where a tree stood -- so no fbm: chaparralSlot recomputes it exactly to
+    // split a placement between the thicket and the log.
+    // Density: weight x chaparralDensity (0.45) per 2.2 m lattice cell, so
+    // 0.085 is ~0.038 a cell, one per ~125 m2.
+    float sierraDeadWeight(float x, float z) const {
+        if (borealBase_ <= 0 || sierraDeadCount_ <= 0) return 0.0f;
+        const float oakW = terrain_.hasOakMap() ? clampf(terrain_.oakMapAt(x, z), 0.0f, 1.0f) : 0.0f;
+        const float pine = 1.0f - clampf(terrain_.birchMix(x, z), 0.0f, 1.0f) - oakW;
+        if (pine <= 0.0f) return 0.0f;
+        const float can = terrain_.lidarCanopy(x, z);
+        float c = 0.015f;
+        if (terrain_.usingCover()) {
+            switch (terrain_.cover().at(x, z)) {
+                case CoverField::Rock: c = 0.008f; break;
+                case CoverField::Meadow: c = 0.006f; break;
+                case CoverField::Forest: c = can >= 0.0f ? 0.015f : 0.06f; break;
+                case CoverField::Snow:
+                case CoverField::Water: return 0.0f;
+                default: break;
+            }
+        }
+        if (can >= 0.0f) c = lerpf(c, 0.085f, clampf(can, 0.0f, 1.0f));
+        return pine * c;
+    }
+    // Where the Sierra's logs and stumps sit in the kind-9 set; set by
+    // World::loadChaparral from the species table. 0 when none were loaded.
+    std::vector<int> sierraDeadSlots_;
+    int sierraDeadCount_ = 0;
     // Where the boreal slots begin in the kind-9 set (the Sierra's are first);
     // 0 when none were loaded. See World::loadChaparral.
     int borealBase_ = 0;
@@ -521,6 +789,30 @@ class ChunkMesher {
         // the cell's own hash so the change is a drift and not a line.
         if (borealBase_ > 0 && hashUnit(seed + 0xB0E1u, cell) < terrain_.birchMix(x, z))
             return borealSlot(x, z, cell);
+        // ...AND THE OAK SIDE ITS OWN FLOOR, dithered across its ecotone the
+        // same way.
+        if (oakFloorCount_ > 0 && terrain_.hasOakMap() && hashUnit(seed + 0x0AF1u, cell) < terrain_.oakMapAt(x, z))
+            return oakFloorSlot(x, z, cell);
+        // A LOG OR A STUMP, in the share sierraDeadWeight added to the weight
+        // this placement was accepted on. Logs three to one: a stump is what
+        // is left when the top is still standing or long since rotted away.
+        if (sierraDeadCount_ > 0) {
+            const float dead = sierraDeadWeight(x, z);
+            if (dead > 0.0f) {
+                FbmMemo fm;
+                const float all = chaparralWeight(x, z, fm);
+                if (all > 0.0f && hashUnit(seed + 0xDEADu, cell) * all < dead) {
+                    const bool stump = hashUnit(seed + 0xDEAEu, cell) < 0.25f;
+                    int nOf = 0;
+                    for (int i : sierraDeadSlots_) nOf += (chaparralSpecies[size_t(i)] == borealgen::kBgSierraStump) == stump;
+                    if (nOf > 0) {
+                        int pick = int(hashUnit(seed + 0xDEAFu, cell) * float(nOf)) % nOf;
+                        for (int i : sierraDeadSlots_)
+                            if ((chaparralSpecies[size_t(i)] == borealgen::kBgSierraStump) == stump && pick-- == 0) return i;
+                    }
+                }
+            }
+        }
         float w[6] = {0.30f, 0.15f, 0.25f, 0.10f, 0.15f, 0.05f};
         const float asl =
             terrain_.usingDem() ? terrain_.dem().worldToAsl(float(hVox) * VOXEL_M) : 2300.0f;
@@ -554,6 +846,86 @@ class ChunkMesher {
         for (int i = 0; i < n; ++i)
             if (chaparralSpecies[size_t(i)] == species && pick-- == 0) return i;
         return 0;
+    }
+    // WHICH PLANT ON THE OAK WOOD'S FLOOR (oakfloorgen's species 22..55), from
+    // where it stands. Pachaug State Forest, Connecticut: under the oaks the
+    // mountain laurel thicket, witch hazel, maple-leaved viburnum, seedlings,
+    // Pennsylvania sedge, Canada mayflower and the leaf litter; in the gaps
+    // hay-scented fern, raspberry and gray dogwood; within 20 m of a pond or in
+    // LANDFIRE's swamp and wet-meadow cells highbush blueberry, sweet
+    // pepperbush, buttonbush, tussock sedge, cattail, interrupted fern; on the
+    // ledge rock columbine and fern; logs, stumps, maitake and puffballs
+    // throughout. Prickly ash, mayapple and phlox are rare there: weight 0. A
+    // colony is one species four times in five, on an 8 m cell.
+    int oakFloorSlot(float x, float z, uint32_t cell) const {
+        constexpr int kFirst = oakfloorgen::kOfFirstSpecies, kN = oakfloorgen::kOfSpeciesCount;
+        float w[kN] = {};
+        auto W = [&](int sp) -> float & { return w[sp - kFirst]; };
+        using namespace oakfloorgen;
+        // THE SOUTHERN APPALACHIAN FLOOR (user 2026-09-27: "recreate the
+        // Appalachian Oak Forests" -- Hazel Creek, Great Smoky Mountains): the
+        // mountain laurel and rosebay rhododendron that wall every trail, galax
+        // and Christmas fern carpeting the slopes, flame azalea and blueberry
+        // where the canopy opens, flowering dogwood and witch hazel under the
+        // oaks, deep leaf litter, logs. The Wisconsin / New England plants --
+        // hazel, prickly ash, gooseberry, gray dogwood, Canada mayflower,
+        // pepperbush -- are not drawn here.
+        W(kOfLaurel) = 0.24f, W(kOfRosebay) = 0.12f, W(kOfGalax) = 0.10f, W(kOfXmasFern) = 0.07f;
+        W(kOfLitter) = 0.12f, W(kOfSeedling) = 0.06f, W(kOfFlDogwood) = 0.03f, W(kOfWitchHazel) = 0.02f;
+        W(kOfFlameAzalea) = 0.02f, W(kOfHighbush) = 0.03f, W(kOfViburnum) = 0.02f, W(kOfHayFern) = 0.02f;
+        W(kOfTrillium) = 0.015f, W(kOfMayapple) = 0.01f, W(kOfSolomon) = 0.01f, W(kOfJack) = 0.005f;
+        W(kOfLadySlipper) = 0.005f, W(kOfPennSedge) = 0.02f, W(kOfIronwood) = 0.01f, W(kOfPhlox) = 0.005f;
+        W(kOfLog) = 0.06f, W(kOfStump) = 0.02f, W(kOfMaitake) = 0.01f, W(kOfPuffball) = 0.003f;
+        bool wet = false, shaded = true;
+        if (terrain_.hasVeg())
+            if (const VegGroup *g = terrain_.vegAt(x, z)) wet = g->has(VegGroup::kWet);
+        if (terrain_.usingCover()) {
+            const float shore = terrain_.cover().shoreDistance(x, z);   // negative on land
+            const uint8_t cls = terrain_.cover().at(x, z);
+            const float can = terrain_.lidarCanopy(x, z);
+            shaded = can >= 0.0f ? can > 0.5f : cls == CoverField::Forest;
+            // Fontana is a reservoir: its shore is drawdown gravel and sedge, not
+            // a cattail marsh -- a little sedge and dog-hobble at the waterline.
+            if (shore <= 0.0f && shore > -20.0f) {
+                wet = true;
+                W(kOfTussock) = 0.03f, W(kOfDogHobble) = 0.06f;
+            }
+            if (cls == CoverField::Rock) {
+                for (float &v : w) v *= 0.5f;
+                W(kOfColumbine) = 0.03f, W(kOfLaurel) *= 2.0f, W(kOfGalax) *= 1.5f, W(kOfPennSedge) *= 2.0f;
+            }
+        }
+        // THE STREAMS AND COVES: rosebay thickets and dog-hobble along every
+        // wet run, ferns, trillium; laurel gives way to them.
+        if (wet) {
+            W(kOfRosebay) *= 4.0f, W(kOfDogHobble) = maxf(W(kOfDogHobble), 0.15f), W(kOfInterruptedFern) = 0.04f;
+            W(kOfXmasFern) *= 2.0f, W(kOfTrillium) *= 2.0f, W(kOfLaurel) *= 0.5f, W(kOfGalax) *= 0.5f;
+        }
+        if (!shaded) {
+            W(kOfFlameAzalea) *= 3.0f, W(kOfHighbush) *= 3.0f, W(kOfHayFern) *= 3.0f, W(kOfRaspberry) = 0.03f;
+            W(kOfFlDogwood) *= 1.5f, W(kOfLitter) *= 0.5f, W(kOfLog) *= 0.5f, W(kOfStump) *= 0.5f;
+        }
+        const uint32_t patchCell = hashU32(uint32_t(int(floorf(x / 8.0f))) ^ 0x0A4FC0DEu,
+                                           uint32_t(int(floorf(z / 8.0f))));
+        const float u = hashUnit(seed + 0x0AF2u, cell) < 0.8f ? hashUnit(seed + 0x0AF3u, patchCell)
+                                                              : hashUnit(seed + 0x0AF4u, cell);
+        float sum = 0.0f;
+        for (float v : w) sum += v;
+        if (sum <= 0.0f) return -1;
+        float acc = 0.0f;
+        int species = kOfLaurel;
+        for (int i = 0; i < kN; ++i) {
+            acc += w[i] / sum;
+            if (u < acc) { species = kFirst + i; break; }
+        }
+        const int e = oakFloorBase_ + oakFloorCount_;
+        int count = 0;
+        for (int i = oakFloorBase_; i < e; ++i) count += chaparralSpecies[size_t(i)] == species;
+        if (count == 0) return -1;
+        int pick = int(hashUnit(seed + 0x0AF5u, cell) * float(count)) % count;
+        for (int i = oakFloorBase_; i < e; ++i)
+            if (chaparralSpecies[size_t(i)] == species && pick-- == 0) return i;
+        return -1;
     }
     // WHICH BOREAL PLANT, from where it stands (species ids are borealgen's):
     //   hazel, mountain maple, speckled alder, juneberry, lowbush blueberry,
@@ -672,19 +1044,207 @@ class ChunkMesher {
     // pine whose foot is in the snowpack -- the same test that sets the
     // shader's snow bit (World::makeInstance) -- becomes its snowy copy.
     int snowBase_ = 0, snowCount_ = 0;
+    // -- THE MEASURED OAK WOOD (2026-09-27: Pachaug State Forest, CT) ----------
+    // oakgen's forty-four by species (oakgen::kindOf: white, bur, red, black,
+    // hickory, other hardwood), absolute model indices; filled by
+    // World::loadPines when the generated set loaded. Empty: the old uniform
+    // oak pick (the imported oaks of the classic world).
+    struct OakClasses {
+        std::array<std::vector<int>, 6> byKind;
+        int base = 0;
+        void clear() {
+            for (auto &v : byKind) v.clear();
+            base = 0;
+        }
+        bool ok() const {
+            for (const auto &v : byKind)
+                if (!v.empty()) return true;
+            return false;
+        }
+    };
+    OakClasses oakClasses;
+    // The oak floor's slots in the kind-9 set (oakfloorgen, species 22..55),
+    // after the lily pads: [oakFloorBase_, oakFloorBase_ + oakFloorCount_).
+    int oakFloorBase_ = 0, oakFloorCount_ = 0;
+    // Where a measured tree stands in the oak wood: the region's own line,
+    // no dither -- the same hard edge the birch wood draws.
+    bool inOakWood(float x, float z) const { return terrain_.hasOakMap() && terrain_.oakMapAt(x, z) >= 0.5f; }
+    // -- NO PRONGS, ANYWHERE (user 2026-09-27, the third report: "theres still
+    //    4 prongs coming out of a pine tree ... its coming out the top") -----
+    // The candelabra of leaders, the dead spike top and the broken top's bush
+    // of new leaders. They were kept off sheltered ground (below 2,550 m) and
+    // allowed on the exposed high ground -- which is where the red fir lives,
+    // so its "snow-broken, candelabra of leaders" slot stood there with four
+    // prongs; and the invented scatter and the oak wood's conifers never asked
+    // at all. Now no pick anywhere takes one. Forks (two tops) stay.
+    static bool pineProngs(int m) {
+        return m >= 0 && m < pinegen::kPgPineCount &&
+               (pinegen::kPgSlotSpecs[size_t(m)].tr & (pinegen::kPgSpike | pinegen::kPgCandelabra | pinegen::kPgBroken)) != 0;
+    }
+    // THE STAND THINS AS ITS TREES GROW (user 2026-09-27: "double the height of
+    // the oak and birch trees ... keep things proportional", "make the pine
+    // trees 50% taller"). A tree grown g times its measured size has a crown g
+    // times as wide, and on every measured stem the crowns would close into a
+    // roof -- a stand scaled whole keeps 1/g^2 of its stems per area. So each
+    // measured tree stands with probability 1 / g^2 of the wood it is in: a
+    // quarter of the oak and birch woods' stems, 44% of the pines'. The two
+    // loops that read the lidar trees (the scatter and the trunk list the
+    // rocks keep clear of) both ask this, by the tree's index.
+    float pineGrow = 1.0f, birchGrow = 1.0f, oakGrow = 1.0f;   // set by World with treeGrow
+    // Below this a measured crown is a shrub the scatter already covers --
+    // except in the desert, where a 1.5 m crown is a creosote or a young
+    // saguaro and is placed as one.
+    float lidarMinH(float x, float z) const { return inMeasuredDesert(x, z) ? 1.5f : 4.0f; }
+    bool lidarTreeStands(uint32_t t, float x, float z) const {
+        if (inMeasuredDesert(x, z)) return true;   // measured, not grown: every plant stands
+        if (inMeasuredSwamp(x, z)) return true;    // ...and every swamp tree
+        const float g = inOakWood(x, z) ? oakGrow
+                        : (terrain_.hasBirchMap() && terrain_.birchMix(x, z) >= 0.5f) ? birchGrow
+                                                                                       : pineGrow;
+        return g <= 1.0f || hashUnit(seed + 0x7417u, hashU32(t, 0x7A34u)) < 1.0f / (g * g);
+    }
+    // The oak of this species nearest a measured height AND CROWN (30% jitter,
+    // as the pines take theirs), or any species' nearest when that one has no
+    // model.
+    //
+    // THE CROWN COUNTS (user 2026-09-27: "is the density correct in the oak
+    // forest? seems dense?"). By height alone half the oaks drawn at 17-22 m
+    // were the OPEN-GROWN forms -- a savanna oak's 13-23 m crown -- over lidar
+    // crowns 6-8 m across at forest spacing, so the canopy read twice as thick
+    // as the stand is. The width term (0.6 m of height per metre of crown) lets
+    // an open form win only where the measured crown really is that broad: a
+    // field edge, a pond shore. crownM <= 0 (no measurement) is height alone.
+    int oakNearest(int kind, float hM, uint32_t cell, float crownM = 0.0f) const {
+        auto pick = [&](const std::vector<int> &v) {
+            int k = -1;
+            float bd = 1e30f;
+            for (int m : v) {
+                if (m < 0 || m >= int(pineFoot.size())) continue;
+                const Footprint &f = pineFoot[size_t(m)];
+                const float wM = float(maxi(f.sx, f.sz)) * VOXEL_M * measuredH(m) / maxf(1e-3f, float(f.sy) * VOXEL_M);
+                const float d = (fabsf(float(f.sy) * VOXEL_M - hM) + (crownM > 0.0f ? 0.6f * fabsf(wM - crownM) : 0.0f)) *
+                                (1.0f + 0.3f * hashUnit(seed + 0x0A1Au + uint32_t(m), cell));
+                if (d < bd) { bd = d, k = m; }
+            }
+            return k;
+        };
+        int k = (kind >= 0 && kind < 6) ? pick(oakClasses.byKind[size_t(kind)]) : -1;
+        if (k < 0)
+            for (const auto &v : oakClasses.byKind)
+                if ((k = pick(v)) >= 0) break;
+        return k;
+    }
+    // A MEASURED TREE IN THE OAK WOOD, from LANDFIRE's group under it (or the
+    // nearest forest group): conifer with probability 1 - broadleaf (white pine
+    // and pitch pine, hemlock -- the stand-ins' live pines), else aspen with
+    // probability `aspen`, else the oak[] species. -1: leave k alone.
+    int oakWoodModel(float x, float z, float hM, uint32_t cell, int pineLiveEnd, float crownM = 0.0f) const {
+        if (!oakClasses.ok()) return -1;
+        // A FEW BIRCHES (user 2026-09-27: "throw some birch trees in the oak
+        // forest. just a few") -- black, gray and paper birch all grow in
+        // Pachaug's oak woods. One measured tree in 25, drawn as the paper
+        // birch nearest its height.
+        if (hashUnit(seed + 0x0B1Cu, cell) < 0.04f) {
+            const int kb = birchNearestIn(birchClasses.paper, hM, cell);
+            if (kb >= 0) return kb;
+        }
+        const VegGroup *g = terrain_.hasVeg() ? terrain_.vegAt(x, z) : nullptr;
+        if (!g || !g->has(VegGroup::kOak)) g = terrain_.hasVeg() ? terrain_.vegForestNear(x, z) : nullptr;
+        if (!g || !g->has(VegGroup::kOak))
+            return oakNearest(int(hashU32(seed + 0x0A1Bu, cell) % 6u), hM, cell, crownM);
+        // NO PINES IN THE OAK WOOD (user 2026-09-28: "can you take the pine
+        // trees out of the oak forest. make sure to replace them with oak
+        // trees"). LANDFIRE's pine and hemlock groups used to hand a measured
+        // tree its conifer share as a western stand-in pine; every one of them
+        // is an oak now, drawn from the group's own hardwood mix -- scaled up
+        // to the whole tree, since `oak[]` sums to the broadleaf share only --
+        // or any oak where the group lists none (a pure pine stand).
+        (void)pineLiveEnd;
+        if (g->aspen > 0.0f && hashUnit(seed + 0x0A1Eu, cell) < g->aspen) {
+            const int ka = aspenNearest(hM, cell);
+            if (ka >= 0) return ka;
+        }
+        float oakSum = 0.0f;
+        for (int q = 0; q < VegGroup::kOakCount; ++q) oakSum += maxf(0.0f, g->oak[q]);
+        const int kind = oakSum > 0.0f ? g->pickOak(hashUnit(seed + 0x0A1Fu, cell) * oakSum)
+                                       : int(hashU32(seed + 0x0A1Bu, cell) % 6u);
+        return oakNearest(kind, hM, cell, crownM);
+    }
+    // THE SNAGS: [snagBase_, snagBase_ + snagCount_) are pinegen's standing dead
+    // trees (kPgDead), after the live slots. No scatter picks one by range; a
+    // tree becomes one only through snagFor. 0/0 when the set is not pinegen's.
+    int snagBase_ = 0, snagCount_ = 0;
+    // DEAD WOOD ON THE PINE SIDE (user 2026-09-27). The 2012-16 drought and its
+    // bark beetles left the Sierra's mixed conifer 5-15% standing dead; the
+    // Tahoe basin, cooler and wetter, sits at the low end, and mortality falls
+    // with elevation (the beetles need warm summers; the subalpine stands were
+    // barely touched). So the share is by zone, like lidarSpecies' bands, and a
+    // tree under 8 m is never one -- a snag that small reads as a stick.
+    // Returns k itself, or the snag nearest hM, the same species preferred.
+    bool isSnag(int k) const {
+        if (snagCount_ <= 0) return false;
+        if (snowCount_ > 0 && k >= snowBase_ && k < snowBase_ + snowCount_) k -= snowBase_;   // its snowy copy
+        return k >= snagBase_ && k < snagBase_ + snagCount_;
+    }
+    int snagFor(int k, float hM, int hVox, uint32_t cell) const {
+        if (snagCount_ <= 0 || hM < 8.0f || k < 0 || k >= pinegen::kPgPineCount) return k;
+        const float asl = terrain_.usingDem() ? terrain_.dem().worldToAsl(float(hVox) * VOXEL_M) : 2300.0f;
+        const float rate = asl < 2100.0f ? 0.09f : asl < 2450.0f ? 0.07f : asl < 2650.0f ? 0.045f : 0.03f;
+        if (hashUnit(seed + 0x5A6Du, cell) >= rate) return k;
+        const int kind = pinegen::kPgSlots[size_t(k)].kind;
+        int best = k;
+        float bd = 1e30f;
+        for (int m = snagBase_; m < snagBase_ + snagCount_ && m < int(pineFoot.size()); ++m) {
+            const float d = fabsf(measuredH(m) - hM) *
+                            (pinegen::kPgSlots[size_t(m)].kind == kind ? 1.0f : 1.5f);
+            if (d < bd) { bd = d; best = m; }
+        }
+        return best;
+    }
     int snowSwap(int k, float x, float z) const {
         return (snowCount_ > 0 && k >= 0 && k < snowCount_ && terrain_.snowDepthM(x, z) >= 0.05f) ? k + snowBase_
                                                                                                    : k;
+    }
+    // The model of a birch class nearest a measured height.
+    int birchNearestIn(const std::vector<int> &cls, float hM, uint32_t cell) const {
+        int k = -1;
+        float bd = 1e30f;
+        for (int m : cls) {
+            if (m < 0 || m >= int(pineFoot.size())) continue;
+            const float d = fabsf(measuredH(m) - hM) *
+                            (1.0f + 0.3f * hashUnit(seed + 0x3E3u + uint32_t(m), cell));
+            if (d < bd) { bd = d; k = m; }
+        }
+        return k;
+    }
+    // The aspen nearest a measured height, for an aspen grove on the pine side.
+    int aspenNearest(float hM, uint32_t cell) const {
+        int k = -1;
+        float bd = 1e30f;
+        for (int m : birchClasses.aspen) {
+            if (m < 0 || m >= int(pineFoot.size())) continue;
+            const float d = fabsf(measuredH(m) - hM) *
+                            (1.0f + 0.3f * hashUnit(seed + 0x3E2u + uint32_t(m), cell));
+            if (d < bd) { bd = d; k = m; }
+        }
+        return k;
     }
     int birchNearest(float x, float z, float hM, uint32_t cell) const {
         const BirchClasses &bc = birchClasses;
         if (!bc.ok()) return -1;
         const float g = 0.6f * groveNoise(x, z, 70.0f, 0xA5E1u) + 0.4f * groveNoise(x, z, 28.0f, 0xA5E2u);
-        const std::vector<int> &v = g > 0.56f ? bc.aspen : bc.paper;
+        // THE GROVES STAY (an aspen stand is one clone), THE SHARE IS THE MAP'S:
+        // LANDFIRE's group says what part of the broadleaves are aspen -- .65 in
+        // the aspen-birch forest, .35 in the northern hardwoods -- and the grove
+        // field's threshold moves with it. 0.56 (about 40% aspen) off the map.
+        float cut = 0.56f;
+        if (const VegGroup *vg = terrain_.hasVeg() ? terrain_.vegAt(x, z) : nullptr)
+            if (vg->broadleaf > 0.0f) cut = clampf(0.5f + (0.5f - vg->aspen) * 0.5f, 0.25f, 0.75f);
+        const std::vector<int> &v = g > cut ? bc.aspen : bc.paper;
         int k = -1;
         float bd = 1e30f;
         auto consider = [&](int m) {
-            const float d = fabsf(float(pineFoot[size_t(m)].sy) * VOXEL_M - hM) *
+            const float d = fabsf(measuredH(m) - hM) *
                             (1.0f + 0.05f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
             if (d < bd) { bd = d; k = m; }
         };
@@ -839,13 +1399,31 @@ class ChunkMesher {
     // the bare set and no pink one, so rockCherry0 is zero there and the bare
     // set is the first.
     int rockOrdinary() const {
-        const int first = (rockCherry0 > 0 && rockDesert0 > 0)
-                              ? mini(rockCherry0, rockDesert0)
-                              : maxi(rockCherry0, rockDesert0);
+        int first = 0;
+        for (int b : {rockCherry0, rockDesert0, rockOak0})
+            if (b > 0 && (first == 0 || b < first)) first = b;
         return (first > 0 && first < int(rockFoot.size())) ? first : int(rockFoot.size());
     }
+    // THE OAK WOOD'S STONES ARE GLACIAL ERRATICS: [rockOak0, +26), the
+    // granite's size classes in the granite's order. ONE FUNCTION for the
+    // placer and collectRocks, whose reserved disc has to be this stone's --
+    // an erratic is not the granite's shape, as a pink copy was.
+    int rockOak0 = 0;
+    int rockOakShift(int k, float x, float z) const {
+        return (rockOak0 > 0 && k >= 0 && k < rockOrdinary() && rockOak0 + k < int(rockFoot.size()) &&
+                inOakWood(x, z))
+                   ? k + rockOak0
+                   : k;
+    }
+    // The oak's halving of the stone (user 2026-09-19, the classic oak band)
+    // does not reach the MEASURED oak wood: New England's woods are full of
+    // glacial boulders, and the user asked for the rocks (2026-09-27).
+    float rockOakThin(float x, float z) const { return terrain_.hasOakMap() ? 0.0f : terrain_.oakMix(x, z); }
     int flowerCherry0 = 0;
     int mushroomCherry0 = 0;
+    // ...AND THE SWAMP'S BROWN BOLETE COPY, the same small-then-big layout
+    // (0 = none). Most of the swamp's mushrooms draw from it -- see the scatter.
+    int mushroomSwamp0 = 0;
     // ...AND THE BLOSSOM'S BUSH, which is the desert's scrub with its flowers
     // turned pink -- see World::loadCherryBush. [0, shrubCherry0) is the red
     // one and [shrubCherry0, size) the pink.
@@ -1164,7 +1742,28 @@ class ChunkMesher {
     // SEVEN SPECIES since the set was rebuilt as forty individual adults (user
     // 2026-09-27): sugar pine on the low west shore, mountain hemlock on the
     // cold slopes above ~2,300 m, whitebark pine in the treeline band.
-    int lidarSpecies(int hVox, float u) const {
+    //
+    // -- ...AND NOW FROM A MAP, WHERE THERE IS ONE (user 2026-09-27: "real
+    // species maps instead of elevation dice") ----------------------------------
+    // LANDFIRE's Existing Vegetation Type, baked to forest.vbveg (tools/
+    // evt2veg.py): each 10 m cell names an ecological system -- Sierra red fir,
+    // mountain hemlock, subalpine lodgepole, Jeffrey pine, mixed conifer -- with
+    // the share of each of the seven species that grows in it. The cell under
+    // the tree answers, or the nearest forest group within 300 m when the cell
+    // carries no conifers (open water under a shoreline crown, a road). The bands
+    // below stay as the answer off the map.
+    int lidarSpecies(int hVox, float u, float x, float z) const {
+        if (terrain_.hasVeg()) {
+            const VegGroup *g = terrain_.vegAt(x, z);
+            if (!g || !g->hasConifers()) g = terrain_.vegForestNear(x, z);
+            if (g && g->hasConifers()) {
+                static const int kinds[VegGroup::kConiferCount] = {
+                    pinegen::kPgJeffrey,  pinegen::kPgLodgepole, pinegen::kPgWhitePine, pinegen::kPgRedFir,
+                    pinegen::kPgSugarPine, pinegen::kPgWhitebark, pinegen::kPgHemlock};
+                const int c = g->pickConifer(u);
+                if (c >= 0) return kinds[c];
+            }
+        }
         const float asl = terrain_.usingDem() ? terrain_.dem().worldToAsl(float(hVox) * VOXEL_M) : 2300.0f;
         //                 Jeffrey lodgepole white  red fir sugar  whitebark hemlock
         static const float kLow[7]   = {0.45f, 0.08f, 0.04f, 0.25f, 0.15f, 0.00f, 0.03f};  // < 2,100 m
@@ -1719,7 +2318,7 @@ class ChunkMesher {
             // by the placement's own hash, so the same quarter every time.
             const bool shrubKept = p.kind == 9 && ((p.cell >> 7) & 3u) == 0u;
             const bool keep = p.kind == 0 || p.kind == 7 || shrubKept ||
-                              (p.kind == 1 && p.index < kRockBigMidEnd);
+                              (p.kind == 1 && p.index % kRockSetSize < kRockBigMidEnd);
             if (!keep) continue;
             decor[w++] = p;
             b->farSlot.push_back(int(r));
@@ -1763,14 +2362,41 @@ class ChunkMesher {
             if (const std::vector<uint32_t> *list = terrain_.lidarTreesIn(b->cx, b->cz))
                 for (const uint32_t t : *list) {
                     const VoxelTerrain::LidarTree &lt = terrain_.lidarTree(t);
-                    if (lt.h < 4.0f) continue;
+                    if (lt.h < lidarMinH(lt.x, lt.z)) continue;
+                    if (!lidarTreeStands(t, lt.x, lt.z)) continue;
                     const int ci = int(floorf(lt.x / VOXEL_M));
                     const int cj = int(floorf(lt.z / VOXEL_M));
                     if (ci < I0 || ci >= I0 + CHUNK_VOX || cj < J0 || cj >= J0 + CHUNK_VOX) continue;
                     const int h = terrain_.heightVox(ci, cj, memo);
                     if (h <= wl + 8) continue;
-                    if (terrain_.mappedWater(lt.x, lt.z)) continue;
+                    // THE SWAMP'S CROWNS STAND IN ITS WATER -- see swampTreeModel.
+                    const bool swampHere = swampTreeCount > 0 && inMeasuredSwamp(lt.x, lt.z);
+                    const bool wet = terrain_.mappedWater(lt.x, lt.z);
+                    if (wet && !swampHere) continue;
                     const uint32_t cell = hashU32(t, 0x7A33u);
+                    if (swampHere) {
+                        const int k = swampTreeModel(lt.x, lt.z, lt.h, wet, cell);
+                        if (k < 0) continue;
+                        const int yaw = treeYaw(cell);
+                        const Footprint &f = pineFoot[size_t(k)];
+                        int extraSink = 0;
+                        const int bX = (yaw & 1) ? f.baseZ : f.baseX, bZ = (yaw & 1) ? f.baseX : f.baseZ;
+                        if (bX > 0 && bZ > 0) {
+                            const int base = decorSink(0, k, f.sy, seed, cell);
+                            int oi = 0, oj = 0;
+                            baseOffsetVox(f, yaw, &oi, &oj);
+                            extraSink = maxi(0, groundDrop(ci, cj, h, bX, bZ, memo, oi, oj) - base);
+                        }
+                        placed.push_back({lt.x, lt.z, kTrunkKeepM});
+                        b->decor.push_back({0, k, ci, cj, h, yaw, cell, 0, extraSink});
+                        continue;
+                    }
+                    // THE DESERT'S MEASURED PLANTS -- see desertLidarPlant.
+                    if (inMeasuredDesert(lt.x, lt.z)) {
+                        float keepR = 0.0f;
+                        if (desertLidarPlant(b, lt, ci, cj, h, cell, memo, &keepR)) placed.push_back({lt.x, lt.z, keepR});
+                        continue;
+                    }
                     // THE SPECIES FROM THE ELEVATION, THEN THE HEIGHT. With
                     // fifty slots nearest-height alone makes species an
                     // accident of the slot table; the lidar says where and how
@@ -1780,14 +2406,40 @@ class ChunkMesher {
                     // rolled lodgepole, whose tallest slot is 33 m), when the
                     // nearest of any species is.
                     const bool bySpecies = pineEnd == pinegen::kPgPineCount;
-                    const int want = bySpecies ? lidarSpecies(h, hashUnit(seed + 0x5BEC1u, cell)) : -1;
+                    // the LIVE slots: a snag is chosen by snagFor below, never by height
+                    const int liveEnd = (bySpecies && snagCount_ > 0) ? snagBase_ : pineEnd;
+                    const int want = bySpecies ? lidarSpecies(h, hashUnit(seed + 0x5BEC1u, cell), lt.x, lt.z) : -1;
+                    // THE JITTER IS 30%, NOT 5% (user 2026-09-27: harder-to-spot
+                    // repeats). At 5% the nearest slot always won, so every tree
+                    // of a height in a species was the same model; at 30% two
+                    // slots within a few metres trade places tree by tree,
+                    // while one that is far off in height still never wins.
+                    // THE WIND-FLAGGED AND ONE-SIDED FORMS ONLY WHERE THE WIND
+                    // IS (user 2026-09-27: "some pine trees look cut in
+                    // half"). Eight of the fifty live slots carry their limbs on
+                    // one side (kPgFlag, kPgOneSide) -- real on an exposed ridge
+                    // or at treeline, but picked by height they stood anywhere,
+                    // ~16% of the wood, and in a sheltered stand a flagged tree
+                    // reads as half a tree. Above 2,550 m (the subalpine band of
+                    // this window) they stay; below it the others are drawn.
+                    const bool exposed =
+                        !terrain_.usingDem() || terrain_.dem().worldToAsl(float(h) * VOXEL_M) >= 2550.0f;
                     auto nearest = [&](int kind) {
                         int kk = -1;
                         float bd = 1e30f;
-                        for (int m = 0; m < pineEnd; ++m) {
+                        for (int m = 0; m < liveEnd; ++m) {
                             if (kind >= 0 && pinegen::kPgSlots[size_t(m)].kind != kind) continue;
-                            const float d = fabsf(float(pineFoot[size_t(m)].sy) * VOXEL_M - lt.h) *
-                                            (1.0f + 0.05f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
+                            // ...and THE PRONGS (user 2026-09-27: "some of the pine
+                            // trees now have prongs coming out the top of them"): a
+                            // dead spike top, a candelabra of new leaders, a broken
+                            // top's bush of new tips -- lightning and snow-break,
+                            // which is the exposed ridge again. Forks stay.
+                            if (bySpecies && pineProngs(m)) continue;
+                            if (!exposed && bySpecies &&
+                                (pinegen::kPgSlotSpecs[size_t(m)].tr & (pinegen::kPgFlag | pinegen::kPgOneSide)))
+                                continue;
+                            const float d = fabsf(measuredH(m) - lt.h) *
+                                            (1.0f + 0.3f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
                             if (d < bd) { bd = d; kk = m; }
                         }
                         return std::pair<int, float>(kk, bd);
@@ -1795,6 +2447,21 @@ class ChunkMesher {
                     auto [k, bestD] = nearest(want);
                     if (k < 0 || bestD > maxf(2.5f, 0.2f * lt.h)) k = nearest(-1).first;
                     if (k < 0) continue;
+                    k = snagFor(k, lt.h, h, cell);   // some of the measured stems are dead
+                    // NO ASPENS IN THE PINE FOREST (user 2026-09-28: "take birch
+                    // trees out of the pine forest. there wasnt alot, but take
+                    // the few of them that are there out"). LANDFIRE's aspen and
+                    // riparian cells used to hand their `broadleaf` share of the
+                    // measured trees the nearest aspen -- which is the birch
+                    // wood's own model set, so it read as a birch among the
+                    // pines. Every measured tree here keeps the pine it rolled.
+                    // IN THE OAK WOOD IT IS THE OAK WOOD'S TREE -- LANDFIRE says
+                    // which (see oakWoodModel); the pine the zone rolled above
+                    // is only kept where the map says conifer.
+                    if (inOakWood(lt.x, lt.z)) {
+                        const int ko = oakWoodModel(lt.x, lt.z, lt.h, cell, liveEnd, 2.0f * lt.r);
+                        if (ko >= 0) k = ko;
+                    }
                     // ON THE BIRCH SIDE OF THE LINE IT IS A BIRCH. The scan's
                     // extent is a rectangle and the birch region's edge wanders,
                     // so a measured tree can stand in the birch wood; it keeps
@@ -1813,13 +2480,13 @@ class ChunkMesher {
                         float bd = kb >= 0 ? -1.0f : 1e30f;
                         if (kb >= 0) k = kb;
                         for (int m = birchBase; m < oakBase && bd >= 0.0f; ++m) {
-                            const float d = fabsf(float(pineFoot[size_t(m)].sy) * VOXEL_M - lt.h) *
+                            const float d = fabsf(measuredH(m) - lt.h) *
                                             (1.0f + 0.05f * hashUnit(seed + 0x3E1u + uint32_t(m), cell));
                             if (d < bd) { bd = d; k = m; }
                         }
                     }
                     k = snowSwap(k, lt.x, lt.z);
-                    const int yaw = int(hashUnit(seed + 16u, cell) * 4.0f) & 3;
+                    const int yaw = treeYaw(cell);
                     const Footprint &f = pineFoot[size_t(k)];
                     int extraSink = 0;
                     {
@@ -2053,11 +2720,14 @@ class ChunkMesher {
 
                         // The model comes from that species' own range.
                         const int lo = isBirch ? birchBase : isOak ? oakBase : 0;
-                        const int hi = isBirch ? oakBase : isOak ? cherryBase : (snowCount_ > 0 ? snowBase_ : birchBase);
+                        const int hi = isBirch ? oakBase : isOak ? cherryBase : (snagCount_ > 0 ? snagBase_ : snowCount_ > 0 ? snowBase_ : birchBase);
                         const int span = maxi(1, hi - lo);
                         int k = (isBirch && birchClasses.ok()) ? birchModel(x, z, cell)   // groves; both passes
                                                      : lo + (int(hashUnit(seed + 15u, cell) * float(span)) % span);
-                        if (!isBirch && !isOak) k = snowSwap(k, x, z);   // both passes
+                        // never a prong form -- see pineProngs (the scatter and its trunk replay alike)
+                        if (!isBirch && !isOak && snagCount_ > 0)
+                            for (int t = 0; t < span && pineProngs(k); ++t) k = lo + (k - lo + 1) % span;
+                        if (!isBirch && !isOak) k = snowSwap(snagFor(k, measuredH(k), terrain_.heightVox(ci, cj, memo), cell), x, z);   // both passes
                         // ...AND IN THE CHERRY BAND IT IS THE SAME TREE IN
                         // BLOSSOM. See cherryBase: the roll above already chose
                         // WHICH oak, and this only changes which palette it is
@@ -2110,7 +2780,7 @@ class ChunkMesher {
                                 VoxelTerrain::cherryPale(x, z))
                                 k += cherryLightBase - cherryBase;
                         }
-                        const int yaw = int(hashUnit(seed + 16u, cell) * 4.0f) & 3;
+                        const int yaw = treeYaw(cell);
                         const Footprint &f = pineFoot[size_t(k)];
                         const float footX = float((yaw & 1) ? f.sz : f.sx) * VOXEL_M;
                         const float footZ = float((yaw & 1) ? f.sx : f.sz) * VOXEL_M;
@@ -2333,7 +3003,9 @@ class ChunkMesher {
                 // a colony here at all? (cheapest first)
                 const float col = fbm(fm, x * 0.04f + 7.3f, z * 0.04f - 19.1f, 2);
                 if (col < 0.52f) continue;
-                if (hashUnit(seed + 0x11E3u, cell) > 0.35f + 1.6f * (col - 0.52f)) continue;
+                // HALF AS MANY (user 2026-09-27: "theres way to many lilly pads
+                // here: reduce them in half") -- the same colonies, half the fill.
+                if (hashUnit(seed + 0x11E3u, cell) > 0.5f * (0.35f + 1.6f * (col - 0.52f))) continue;
                 const int line = terrain_.lakeLineAt(terrain_.wx(ci), terrain_.wx(cj), memo);
                 if (line == VoxelTerrain::kNoWaterVox) continue;
                 const int h = terrain_.heightVox(ci, cj, memo);
@@ -2579,7 +3251,8 @@ class ChunkMesher {
                     if (const std::vector<uint32_t> *list = terrain_.lidarTreesIn(b->cx + nx, b->cz + nz))
                         for (const uint32_t t : *list) {
                             const VoxelTerrain::LidarTree &lt = terrain_.lidarTree(t);
-                            if (lt.h >= 4.0f) out->push_back({lt.x, lt.z, 0.0f, 0.5f, 0.5f});
+                            if (lt.h >= lidarMinH(lt.x, lt.z) && lidarTreeStands(t, lt.x, lt.z))
+                                out->push_back({lt.x, lt.z, 0.0f, 0.5f, 0.5f});
                         }
                 }
         }
@@ -2700,11 +3373,14 @@ class ChunkMesher {
                             if (hashUnit(seed + 13u, cell) > standGate(dens) * tDensity * fill)
                                 continue;
                             const int lo = isBirch ? birchBase : isOak ? oakBase : 0;
-                            const int hi = isBirch ? oakBase : isOak ? cherryBase : (snowCount_ > 0 ? snowBase_ : birchBase);
+                            const int hi = isBirch ? oakBase : isOak ? cherryBase : (snagCount_ > 0 ? snagBase_ : snowCount_ > 0 ? snowBase_ : birchBase);
                             const int span = maxi(1, hi - lo);
                             int k = (isBirch && birchClasses.ok()) ? birchModel(x, z, cell)   // groves; both passes
                                                      : lo + (int(hashUnit(seed + 15u, cell) * float(span)) % span);
-                            if (!isBirch && !isOak) k = snowSwap(k, x, z);   // both passes
+                            // never a prong form -- see pineProngs (the scatter and its trunk replay alike)
+                            if (!isBirch && !isOak && snagCount_ > 0)
+                                for (int t = 0; t < span && pineProngs(k); ++t) k = lo + (k - lo + 1) % span;
+                            if (!isBirch && !isOak) k = snowSwap(snagFor(k, measuredH(k), terrain_.heightVox(ci, cj, memo), cell), x, z);   // both passes
                             // THE SAME SHIFT collectTrees' twin makes. This
                             // function mirrors scatter deliberately -- its own
                             // note says letting the two disagree is the bug it
@@ -2733,7 +3409,7 @@ class ChunkMesher {
                                     VoxelTerrain::cherryPale(x, z))
                                     k += cherryLightBase - cherryBase;
                             }
-                            const int yaw = int(hashUnit(seed + 16u, cell) * 4.0f) & 3;
+                            const int yaw = treeYaw(cell);
                             const Footprint &f = pineFoot[size_t(k)];
                             // THE TRUNK, not the crown. baseX/baseZ is what meets
                             // the ground; measuring the canopy would push rocks a
@@ -2761,7 +3437,7 @@ class ChunkMesher {
                             // model -- and then the model-space offset turned
                             // by the placement's own quarter turn, which is the
                             // 2x2 of the kRot matrix that function uses.
-                            float ox = f.cx, oz = f.cz;
+                            float ox = (yaw & kYawMirror) ? -f.cx : f.cx, oz = f.cz;
                             switch (yaw & 3) {
                                 case 1: { const float t = ox; ox = oz; oz = -t; break; }
                                 case 2: { ox = -ox; oz = -oz; break; }
@@ -2847,7 +3523,7 @@ class ChunkMesher {
         if (ordinary <= 0) return r;
         const uint32_t c = hashU32(uint32_t(int(bx * 16.0f)) ^ kRockSalt,
                                    uint32_t(int(bz * 16.0f)));
-        const float w = (1.0f - 0.5f * clampf(maxf(terrain_.oakMix(bx, bz), terrain_.desertMix(bx, bz)),
+        const float w = (1.0f - 0.5f * clampf(maxf(rockOakThin(bx, bz), terrain_.desertMix(bx, bz)),
                                               0.0f, 1.0f)) *
                         arcticRockKeep(bx, bz);
         if (hashUnit(seed + 41u, c) >= rockDensity * w) return r;
@@ -2947,7 +3623,7 @@ class ChunkMesher {
                 const int ord = rockOrdinary();
                 const int base = int(hashUnit(seed + 44u, c) * float(ord)) % ord;
                 // THE SAME SHIFT THE PLACING SITE APPLIES -- see rockVariety.
-                const int k = rockVariety(bx, bz, x, z, c, base, ord);
+                const int k = rockOakShift(rockVariety(bx, bz, x, z, c, base, ord), x, z);
                 const Footprint &f = rockFoot[size_t(k)];
                 // -- THE WHOLE STONE, NOT A CIRCLE THROUGH ITS MIDDLE ------
                 //
@@ -3016,13 +3692,38 @@ class ChunkMesher {
     // turned by the placement's quarter turn. Footprint::cx/cz is that offset
     // in the model's own frame, in metres -- see ModelCollider::baseCX.
     static void baseOffsetVox(const Footprint &f, int yaw, int *oi, int *oj) {
-        const int dx = int(lroundf(f.cx / VOXEL_M));
+        const int dx = int(lroundf(((yaw & kYawMirror) ? -f.cx : f.cx) / VOXEL_M));
         const int dz = int(lroundf(f.cz / VOXEL_M));
         switch (yaw & 3) {
             case 1: *oi = dz;  *oj = -dx; break;
             case 2: *oi = -dx; *oj = -dz; break;
             case 3: *oi = -dz; *oj = dx;  break;
             default: *oi = dx; *oj = dz;  break;
+        }
+    }
+
+    // A TREE'S TURN: the quarter turn it always had, plus -- on half of them,
+    // on its own hash so no tree's quarter turn changed -- the mirror
+    // (kYawMirror, player/collide.h). Eight orientations of each model instead
+    // of four. ONE function because three places derive it and they must
+    // agree: the lidar pass, the invented pass and trunkFootprints.
+    int treeYaw(uint32_t cell) const {
+        return (int(hashUnit(seed + 16u, cell) * 4.0f) & 3) |
+               ((hashU32(seed + 0x313Bu, cell) & 1u) ? int(kYawMirror) : 0);
+    }
+
+    // A perch in a tree model's own voxels, as the offset from the model centre
+    // in world voxels -- the tree's mirror first (the voxel x lands at
+    // sx - 1 - x), then its quarter turn, the same four cases as kRot.
+    static void perchOffset(const Perch &q, const Footprint &pf, int yaw, int *rx, int *rz) {
+        const int px = (yaw & kYawMirror) ? pf.sx - 1 - int(q.x) : int(q.x);
+        const int dx = px - pf.sx / 2;
+        const int dz = int(q.z) - pf.sz / 2;
+        switch (yaw & 3) {
+            case 1: *rx = dz;  *rz = -dx; break;
+            case 2: *rx = -dx; *rz = -dz; break;
+            case 3: *rx = -dz; *rz = dx;  break;
+            default: *rx = dx; *rz = dz;  break;
         }
     }
 
@@ -3054,6 +3755,7 @@ class ChunkMesher {
         // through the birch wood.
         if (pineIndex >= birchBase && birchBase < int(pineFoot.size())) return;
         if (pineconeFoot.empty() || pineconesPerTree <= 0) return;
+        if (isSnag(pineIndex)) return;   // a dead tree bears no cones
         if (pineIndex < 0 || size_t(pineIndex) >= pinePerch.size()) return;
         const std::vector<Perch> &pp = pinePerch[size_t(pineIndex)];
         if (pp.empty()) return;
@@ -3067,15 +3769,8 @@ class ChunkMesher {
 
             // Offset from the model centre, in voxels, then the same quarter
             // turn kRot applies to the tree itself.
-            const int dx = int(q.x) - pf.sx / 2;
-            const int dz = int(q.z) - pf.sz / 2;
-            int rx = dx, rz = dz;
-            switch (yaw & 3) {
-                case 1: rx = dz;  rz = -dx; break;
-                case 2: rx = -dx; rz = -dz; break;
-                case 3: rx = -dz; rz = dx;  break;
-                default: break;
-            }
+            int rx = 0, rz = 0;
+            perchOffset(q, pf, yaw, &rx, &rz);
 
             const int k = int(hashU32(seed + 0x5177u + uint32_t(n), cell) % pineconeFoot.size());
             const int cyaw = int(hashU32(seed + 0x2B3Du + uint32_t(n), cell) & 3u);
@@ -3121,6 +3816,7 @@ class ChunkMesher {
         if (hiveFoot.empty() || birchHiveRate <= 0.0f) return;
         if (treeIndex < 0 || size_t(treeIndex) >= pineHivePerch.size()) return;
         if (treeIndex < birchBase) return;  // a pine carries no hive
+        if (treeIndex >= oakBase && oakClasses.ok()) return;   // nor the measured oak wood's oaks (the birch's hives)
 
         // THE ELIGIBILITY TEST COMES BEFORE THE DRAW, and the order is the
         // difference between 1% and 0.76%.
@@ -3147,15 +3843,8 @@ class ChunkMesher {
             if (!best || q.y > best->y) best = &q;
         }
 
-        const int dx = int(best->x) - pf.sx / 2;
-        const int dz = int(best->z) - pf.sz / 2;
-        int rx = dx, rz = dz;
-        switch (yaw & 3) {
-            case 1: rx = dz;  rz = -dx; break;
-            case 2: rx = -dx; rz = -dz; break;
-            case 3: rx = -dz; rz = dx;  break;
-            default: break;
-        }
+        int rx = 0, rz = 0;
+        perchOffset(*best, pf, yaw, &rx, &rz);
 
         const int k = int(hashU32(seed + 0x77A1u, cell) % hiveFoot.size());
         const int hyaw = int(hashU32(seed + 0x1D0Bu, cell) & 3u);
@@ -3204,6 +3893,8 @@ class ChunkMesher {
                    int treeExtraSink) {
         if (fruitFoot.empty() || oakFruitRate <= 0.0f) return;
         if (treeIndex < oakBase || size_t(treeIndex) >= oakFruitPerch.size()) return;
+        // THE MEASURED OAK WOOD IS A WILD ONE: no orchard fruit on its oaks.
+        if (oakClasses.ok()) return;
         // ...AND NOT ON A TREE THAT IS IN FLOWER. The cherry models share the
         // oaks' perch lists by construction, so without this every cherry in
         // the band would hang apples and oranges. A crop of cherries is its own
@@ -3265,15 +3956,8 @@ class ChunkMesher {
             // Offset from the model centre, then the tree's own quarter turn --
             // the same four cases as kRot, exactly as the cones do it. Get
             // this wrong and the crop hangs in the next tree along.
-            const int dx = int(q.x) - pf.sx / 2;
-            const int dz = int(q.z) - pf.sz / 2;
-            int rx = dx, rz = dz;
-            switch (yaw & 3) {
-                case 1: rx = dz;  rz = -dx; break;
-                case 2: rx = -dx; rz = -dz; break;
-                case 3: rx = -dz; rz = dx;  break;
-                default: break;
-            }
+            int rx = 0, rz = 0;
+            perchOffset(q, pf, yaw, &rx, &rz);
 
             bool clash = false;
             for (int t = 0; t < taken && !clash; ++t)
@@ -3385,7 +4069,10 @@ class ChunkMesher {
                              uint32_t *oprio) -> bool {
             const uint32_t c = hashU32(uint32_t(int(bx * 16.0f)) ^ salt,
                                        uint32_t(int(bz * 16.0f)));
-            if (hashUnit(seed + 41u, c) >= density) return false;
+            // THE SWAMP'S DOUBLED MUSHROOMS -- the same factor as the weight
+            // below, or the spacing would be judged against half of them.
+            const float dm = (kind == 3) ? 1.0f + clampf(terrain_.swampMix(bx, bz), 0.0f, 1.0f) : 1.0f;
+            if (hashUnit(seed + 41u, c) >= density * dm) return false;
             *ox = bx + (hashUnit(seed + 42u, c) - 0.5f) * stride;
             *oz = bz + (hashUnit(seed + 43u, c) - 0.5f) * stride;
             // OVER THE ORDINARY SET, and this lambda only wants the RADIUS --
@@ -3436,6 +4123,9 @@ class ChunkMesher {
                 // 1.3 m and a band is 800, so the difference cannot change the
                 // answer, and asking here keeps it before the gate it feeds.
                 if (kind == 3) w *= lerpf(1.0f, birchMushroomScale, terrain_.birchMix(bx, bz));
+                // TWICE AS MANY IN THE SWAMP (user 2026-09-28: "double the rate
+                // of the mushrooms in the swamp"), by its mix so the seam fades.
+                if (kind == 3) w *= 1.0f + clampf(terrain_.swampMix(bx, bz), 0.0f, 1.0f);
                 // -- NOTHING FLOWERS AND NOTHING FRUITS ON THE ICE --------
                 // A weight AND a gate, the cactus's pair below for the same
                 // reason: the fade thins the meadow into the seam and the gate
@@ -3497,7 +4187,17 @@ class ChunkMesher {
                 // one line.
                 if (kind == 8)
                     w *= (terrain_.woodBit(bx, bz) & kWoodDesert) ? terrain_.desertMix(bx, bz) : 0.0f;
+                // THE MEASURED DESERT IS FULLER, by what LANDFIRE says grows there.
+                if ((kind == 7 && !cactusSpecies.empty()) || (kind == 8 && !shrubSpecies.empty()))
+                    if (w > 0.0f) w *= desertScatterScale(kind, bx, bz);
+                // ...AND THE SWAMP'S PALMETTO AND BUTTONBUSH, in its own block.
+                if (kind == 8 && swampShrubCount > 0 && inMeasuredSwamp(bx, bz))
+                    w = clampf(terrain_.swampMix(bx, bz), 0.0f, 1.0f) * 1.2f;
                 if (kind == 9) w *= chaparralWeight(bx, bz, wobMemo);
+                // THE MEASURED OAK WOOD'S FLOWERS ARE ITS OWN (oakfloorgen:
+                // trillium, lady's slipper, mayflower, jack-in-the-pulpit,
+                // columbine...), so the Sierra meadow set stays out of it.
+                if (kind == 2 && terrain_.hasOakMap()) w *= 1.0f - clampf(terrain_.oakMapAt(bx, bz), 0.0f, 1.0f);
                 // -- HALF THE STONE IN THREE OF THE FIVE BANDS -------------
                 //
                 // (user 2026-09-19: "reduce the rock density in the desert by
@@ -3518,7 +4218,7 @@ class ChunkMesher {
                 // stone thins across the rim instead of halving on a line, and
                 // a column that is half oak and half pine gets three quarters.
                 if (kind == 1)
-                    w *= 1.0f - 0.5f * clampf(maxf(terrain_.oakMix(bx, bz),
+                    w *= 1.0f - 0.5f * clampf(maxf(rockOakThin(bx, bz),
                                                    terrain_.desertMix(bx, bz)),
                                               0.0f, 1.0f);
                 // -- AND NO STONES ON THE ICE (user 2026-09-26: "remove the
@@ -3604,6 +4304,13 @@ class ChunkMesher {
                     k = chaparralSlot(px, pz, h, cell);
                     if (k < 0) continue;
                 }
+                if (kind == 8 && swampShrubCount > 0 && inMeasuredSwamp(px, pz)) {
+                    k = swampSmallSlot(px, pz, cell);
+                    if (k < 0) continue;
+                } else if ((kind == 7 && !cactusSpecies.empty()) || (kind == 8 && !shrubSpecies.empty())) {
+                    k = desertSmallSlot(kind, px, pz, cell);
+                    if (k < 0) continue;
+                }
                 // WHICH WOOD'S STEM. The colony picked a species out of the
                 // first half; the second half is the same flowers wearing the
                 // birch's green. Dithered on the column hash exactly as
@@ -3656,9 +4363,15 @@ class ChunkMesher {
                     // Its own hash stream, so the swap cannot correlate with
                     // which model was drawn: sharing seed+44 would send the
                     // same four boulders every time and keep the other one.
+                    // THE MEASURED DESERT'S BOULDERS ARE ON ITS ROCK (Organ
+                    // Pipe, 2026-09-28): the Ajo bajada is gravel and cobbles,
+                    // the volcanic blocks are up on the outcrops -- so off the
+                    // cover's Rock class nearly every big one is a small one.
+                    const bool bajada = inMeasuredDesert(px, pz) &&
+                                        !(terrain_.cover().ok() && terrain_.cover().at(px, pz) == CoverField::Rock);
                     if (kind == 1 && (wood & kWoodDesert) && rockSmall0 > 0 &&
                         rockSmall0 < ordinary && k < rockSmall0 &&
-                        hashUnit(seed + 0x5A17u, cell) < 0.5f) {
+                        hashUnit(seed + 0x5A17u, cell) < (bajada ? 0.97f : 0.5f)) {
                         const int span = ordinary - rockSmall0;
                         k = rockSmall0 + (int(hashUnit(seed + 0x5A18u, cell) * float(span)) % span);
                     }
@@ -3677,6 +4390,8 @@ class ChunkMesher {
                     if (kind == 1 && (wood & (kWoodDesert | kWoodArctic)) && rockDesert0 > 0 &&
                         rockDesert0 >= ordinary && rockDesert0 + k < int(foot.size()))
                         k += rockDesert0;
+                    else if (kind == 1 && rockOak0 > 0 && inOakWood(px, pz))
+                        k = rockOakShift(k, px, pz);   // collectRocks makes the same shift
                     // Only kind 1 has a third range -- the flowers and the
                     // mushrooms do not grow out in the sand at all.
                     // -- ...AND PINK MOSS NEEDS BLOSSOM OVERHEAD ---------
@@ -3761,6 +4476,10 @@ class ChunkMesher {
                     // the shift block above, and woodBit.
                     if (capTop < int(foot.size()) && (terrain_.woodBit(px, pz) & kWoodCherry))
                         k += capTop;
+                    // ...AND IN THE SWAMP, SEVEN IN TEN ARE ITS BROWN BOLETE.
+                    else if (mushroomSwamp0 > 0 && mushroomSwamp0 + capTop <= int(foot.size()) &&
+                             (terrain_.woodBit(px, pz) & kWoodSwamp) && hashUnit(seed + 0xB01Eu, cell) < 0.7f)
+                        k += mushroomSwamp0;
                 }
                 const int yaw = int(hashUnit(seed + 45u, cell) * 4.0f) & 3;
                 // ON TOP OF THE BLADE. yOff is exactly this mechanism -- see

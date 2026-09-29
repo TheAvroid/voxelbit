@@ -157,6 +157,11 @@ class Drops {
     struct Item {
         bool live = false;
         int tool = -1;    // which entry of the kit this was
+        // HOW MANY IT IS (user 2026-09-28: "have the bear, deer, camel, all
+        // drop 2 raw steak. have the in game x2 stack number hovering with the
+        // levitating steak"). One model on the ground, `count` into the kit
+        // when it arrives -- and the x2 above it, see App::setDropBadges.
+        int count = 1;
         int model = -1;   // ...and the model that draws it
         int sx = 0, sy = 0, sz = 0;
         Vec3 pos{0, 0, 0};
@@ -253,7 +258,7 @@ class Drops {
     // it is the ground, which is every other spill in the game. See
     // Item::floorY for what went wrong when only the launch height was moved.
     void spill(int tool, int model, int sx, int sy, int sz, const Vec3 &at, float bearing,
-               float floorY = -1e9f) {
+               float floorY = -1e9f, int count = 1) {
         const Vec3 out(sinf(bearing), 0.0f, cosf(bearing));
         const int slot = toss(tool, model, sx, sy, sz, at, out);
         if (slot < 0) return;
@@ -266,6 +271,7 @@ class Drops {
         d.vel.y = kSpillUp;
         d.floorY = floorY;   // toss() reset it; set it after, not before
         d.leaveFirst = false;   // the world spilled it; nobody threw it
+        d.count = count < 1 ? 1 : count;
     }
 
     // -----------------------------------------------------------------------
@@ -396,7 +402,7 @@ class Drops {
                 d.spin += kAbsorbSpin * h;
                 d.dspin = d.spin - wasFly;
                 if (k >= 1.0f) {
-                    arrived_.push_back(d.tool);
+                    for (int c = 0; c < d.count; ++c) arrived_.push_back(d.tool);   // a stack arrives whole
                     d = Item{};
                 }
                 continue;
@@ -600,6 +606,14 @@ class Drops {
     // The tools that reached the chest this tick, in the order they landed.
     // Empty on almost every frame; never more than kDropSlots long.
     const std::vector<int> &arrivedThisTick() const { return arrived_; }
+
+    // Every drop on the ground that is MORE THAN ONE: where its middle is, its
+    // half height, and how many. For the x-number above it.
+    template <typename F>
+    void forEachStack(F f) const {
+        for (const Item &d : items_)
+            if (d.live && !d.taken && d.count > 1) f(d.pos, 0.5f * float(d.sy) * VOXEL_M, d.count);
+    }
 
     // -----------------------------------------------------------------------
     // Every slot onto the pipeline, empty ones included -- the band is a fixed

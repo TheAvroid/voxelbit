@@ -787,3 +787,132 @@ Trees: 200 a hectare, 67.9% canopy; heights p10 7.6, p50 12.5, p90 18.5, p99 23.
 35.3 m (regrowth since the 1999 blowdown and the 2006-2011 fires) -- birchgen's 48
 heights are pitched to this. In the birch wood each takes aspen/paper by grove, then the
 nearest height (ChunkMesher::birchNearest).
+
+## forest.vbveg -- which SPECIES, from LANDFIRE (2026-09-27)
+
+The vegetation-type map the tree scatter takes species from instead of an
+elevation roll. Source: **LANDFIRE Existing Vegetation Type (EVT), 30 m** --
+**LF 2025** at Tahoe, **LF 2024** in Minnesota (LF 2025 is released by GeoArea
+through 2026 and the North Central one, Minnesota's, is not out until November;
+the tool falls back a year when a block comes back nodata). Public domain,
+USGS/USFS; no account, no GUI, no GDAL:
+
+    python tools/evt2veg.py C:/voxelbit/source/landfire assets/dem/forest.vbveg
+
+It pulls each block (+600 m) from the ArcGIS ImageServer at
+`lfps.usgs.gov/arcgis/rest/services/Landfire_LF{YEAR}/LF{YEAR}_EVT_CONUS/ImageServer/exportImage`
+in the product's own EPSG:5070 with the bbox snapped to its 30 m lattice (edges
+at 15 mod 30), so the server's "resampling" is the identity -- checked: 40 of 40
+class-boundary pixels match the service's own `identify`. The attribute table is
+`https://www.landfire.gov/sites/default/files/CSV/LF2025/LF2025_EVT.csv` (2024:
+`.../CSV/2024/LF2024_EVT.csv`). The exact exportImage URLs are saved beside each
+.tif as `.url`. Runs in ~3 s with the downloads cached.
+
+**The frame is the join's own**: each block's rocky2vb tmerc (x east, z south),
+world x = tm_x - 3000 (bwca) / + 2500 (tahoe), world z = -tm_y. Checked against the
+lon/lat lpc2trees wrote for every crown (agrees to the 0.45/0.6 m --shift it
+applied). The Albers matches the service's GeometryServer to ~1 m (NAD83 taken as
+WGS84).
+
+**LANDFIRE's water sits 30 m W, 10 m N of the lidar's at Tahoe**, so that block
+reads the raster at (x - 30, z - 10) (`SHIFT` in the tool, `--shift NAME DX DZ`).
+Measured by `tests/veg_probe.cpp`: LANDFIRE Open Water against the .vbcov water
+(hydro-flattened lidar lakes), IoU over +-90 m shifts --
+
+    Tahoe whole side     0.800 at (0,0)  ->  0.860 at (-30,-10)
+    Tahoe inland tarns   0.659           ->  0.742 at (-30,-10)   (same shift)
+    Boundary Waters      0.842 at (0,0);  best 0.852 at (-10,-10) -- under half a cell, left alone
+
+A one-pixel Landsat offset on steep shaded granite; the chain above is exact.
+
+**Format**: 104-byte header (magic `VBVEG01`, version, w, h, groups, x0, z0, cell,
+nearM, 64-byte source), `uint8 id[w*h]` (0 = no data), `uint8 near[w*h]` (nearest
+FOREST group within 300 m, same side of the seam), then 92-byte group records
+(name[48], conifer[7] Jeffrey/lodgepole/white pine/red fir/sugar pine/whitebark/
+hemlock, aspen, broadleaf, flags, evtCount). 10 m cells over the whole 11 x 6 km
+world, 1100 x 600, 1.3 MB. `src/world/vegmap.h` reads it; `VoxelTerrain::loadVeg`
+loads it beside the .vbtrees (optional -- missing means no map, nothing changes).
+
+**29 groups**, by EVT value in `GROUPS` (tools/evt2veg.py), weights from each
+ecological system's description and its SAF/SRM cover type. Red fir also draws
+white fir. On the birch side the seven conifer models are LOOK-ALIKES (flag
+STANDIN): jack pine -> lodgepole, eastern white -> western white pine, red pine ->
+Jeffrey, balsam fir / white spruce -> red fir, black spruce / tamarack / cedar ->
+hemlock. An EVT value with no rule stops the tool by name.
+
+What the world holds (`build/veg_probe.exe`):
+
+    TAHOE (54.6% forest groups)            BWCA (80.6% forest groups)
+    19.9  Sierra mountain hemlock          37.9  Sub-boreal fir-spruce-birch
+    16.6  Sierra montane chaparral         13.8  Open water
+    11.5  Sierra cliff and canyon          10.3  Jack pine-black spruce
+    11.2  Sierra red fir                   10.2  Red pine-white pine
+     9.8  Sierra mesic mixed conifer        6.7  Sub-boreal aspen-birch
+     7.8  Sierra alpine bedrock and scree   5.7  Laurentian northern hardwoods
+     6.8  Sierra subalpine woodland         5.2  Black spruce-tamarack swamp
+     5.8  Open water                        3.5  Cedar-ash swamp
+     3.4  Sierra subalpine lodgepole        2.9  Developed
+     ...  meadow, riparian, Jeffrey 1.2,    ...  wetland, ruderal, pine-spruce-hardwood
+          aspen 0.3, ...
+
+and the altitudinal zoning comes out of the data on its own: 1850-2100 m mesic
+mixed conifer (white fir), 2100-2300 red fir, 2300-2650 mountain hemlock, above
+2650 alpine bedrock and scree. 70% of Tahoe's lidar crowns >= 4 m stand on a
+FOREST group and the other 30% (chaparral, cliffs, bedrock) all have one within
+300 m; in Minnesota 96% / 4%.
+
+## The oak wood: Hazel Creek, Great Smoky Mountains, North Carolina (2026-09-27)
+
+(user 2026-09-27: "completely redo the oak biome. it looks terrible. I want you to
+recreate the Appalachian Oak Forests.") Replaces Pachaug (CT/RI) -- the first oak
+block; its files are backed up in C:/voxelbit/source/backup-forest-pachaug-2026-09-27.
+The block is still NAMED oak (role oak): every engine path that reads the oak region
+is unchanged.
+
+Chosen by scoring fifteen 5 x 6 km Appalachian windows on LANDFIRE EVT 2024
+(C:/voxelbit/source/appalachia/scout.py): the north shore of Fontana Lake at Hazel
+Creek, inside the national park -- 51% Southern Appalachian Oak Forest, 29% Cove
+Forest, 13% open water, 0% developed. (Moomaw VA, Watauga TN, Santeetlah NC and the
+rest scored lower on oak, water or roads.)
+
+    python tools/usfetch.py C:/voxelbit/source/smokies -83.7500 35.4430 -83.6900 35.4970 --naip-year 2020
+    RB_FOREST=smooth  tools\rockybridge\rocky2vb.bat assets\maps\appalachia.map.json 35.4700 -83.7200 5000x6000 1.0 assets\dem\oak
+    tools/vbflatwater.exe assets/dem/oak                      # 9.57% -> 9.69% water
+    tools/vbjoin.exe assets/dem/oak C:/voxelbit/source/oak/forest_bt 500 assets/dem/forest --west oak:oak
+    python tools/lpcfetch.py C:/voxelbit/source/smokies/lpc -83.7500 35.4430 -83.6900 35.4970 NC_Phase5_2018_A18 --jobs 72
+    tools/lpc2trees.exe C:/voxelbit/source/smokies/lpc/laz assets/dem/oak 35.4700 -83.7200 5000x6000 \
+        C:/voxelbit/source/smokies/lpc/oak_new.vbtrees --work C:/voxelbit/source/smokies/lpc/work --cell 1 \
+        --src nc-ftus --shift 0.5 0.1 --canopy 3,4,5 --min-multi 0 --min-multi-steep 0 \
+        --csv C:/voxelbit/source/smokies/lpc/oak_trees.csv
+    # forest.vbtrees: file x < 5000 is the oak block -- drop those, append oak_new (x is already joined)
+    python tools/evt2veg.py C:/voxelbit/source/landfire assets/dem/forest.vbveg
+
+185,862 crowns (2026-09-27): p10 20.5 m, median 28.8, p90 38.1, max 56.0; crown r median
+5.4 m; 69 per forested hectare; 88.2% canopy over 2 m. forest.vbtrees = 1,065,669
+(879,807 Tahoe + Boundary Waters, unchanged). Pachaug's is in
+C:/voxelbit/source/backup-forest-pachaug-2026-09-27.
+
+TRAPS, each met once:
+  * NAIP 2018 here was flown 30 Oct / 11 Nov -- LEAF-OFF in the Smokies. 2020 (8 Sep,
+    0.6 m, all five NC quarter-quads) is leaf-on. Check the acquisition DATE, not the year.
+  * The 3DEP list includes a Tennessee fragment of tile x25y394 (TN_Eastern 2016);
+    the NC_Phase5 tiles cover the window -- the map lists only those.
+  * The lidar (NC_Phase5_2018_A18, flown March 2017, leaf-off) is NC State Plane in US
+    survey feet (EPSG 6543, LCC 34 20' / 36 10', origin 33 45' -79, FE 2,000,000 ftUS):
+    lpc2trees --src nc-ftus. Ground vs the 3DEP DEM: median 0.15 m.
+  * 72 tiles, 19.5 GB; rockyweb throttles PER CONNECTION -- --jobs 72.
+  * THIS DELIVERY HAS NO RETURN NUMBERS: every point is "return 1 of 1" (64.3 /m2 all
+    returns and 64.3 /m2 first). The multi-return test that tells a crown from a rock
+    therefore rejected all 185,862 tops -- "0 kept". It DOES classify vegetation (3/4/5
+    are 86% of points, buildings 0%), so --canopy 3,4,5 --min-multi 0 --min-multi-steep 0.
+  * rocky2vb calls ~19.5% of the closed forest "meadow" (the drawdown shore and deep
+    slope shade); the floor and grass read the lidar canopy, not the class.
+  * vbjoin raised the block +1800.6 m to meet the Boundary Waters' edge.
+
+The oak side's LANDFIRE groups are the Smokies' own (evt2veg.py, flag OAK): oak
+forest, montane oak, cove forest, low-elevation pine, montane pine, northern hardwood,
+hemlock, riparian, young forest, field, wet meadow. oak[] = white, CHESTNUT (oakgen's
+kBur slot), red, SCARLET (drawn as black oak), hickory, other (tulip poplar, red
+maple, blackgum, sourwood); conifers are stand-ins (eastern white pine -> western
+white, Virginia / pitch / Table Mountain pine -> Jeffrey, eastern hemlock -> mountain
+hemlock).

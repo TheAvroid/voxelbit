@@ -186,7 +186,10 @@ struct GizBox {
 // bake table between the PASTE markers, and the two lines in bakeSource that
 // name that table -- which the static_assert below will not let you forget.
 // -----------------------------------------------------------------------
-inline constexpr int kEditSubjects[] = {kStripPorcupine};
+// THE FROG, since 2026-09-28 ("remove the current asset thats current in the
+// editor and place the frog there"). The porcupine's bake stays compiled --
+// the wild porcupines still read it -- it is simply not on the deck.
+inline constexpr int kEditSubjects[] = {kStripFrog};
 inline constexpr int kEditSubjectCount =
     int(sizeof(kEditSubjects) / sizeof(kEditSubjects[0]));
 
@@ -637,9 +640,9 @@ class AssetEdit {
         // export names the variable you paste over, and naming the wrong one
         // is a paste that compiles and silently re-bakes a different animal.
         static const char *kVar[kBunnyStrips] = {"kBunnyHopBake", "kBunnyTurnLBake",
-                                                 "kBunnyTurnRBake", "kPorcupineWalkBake"};
+                                                 "kBunnyTurnRBake", "kPorcupineWalkBake", "kFrogHopBake"};
         static const char *kCount[kBunnyStrips] = {"kBunnyJumpFrames", "kBunnyTurnFrames",
-                                                   "kBunnyTurnFrames", "kPorcupineFrames"};
+                                                   "kBunnyTurnFrames", "kPorcupineFrames", "kFrogHopFrames"};
         std::string s;
         // ONLY WHAT THE DECK EDITS. Exporting the rabbit's three as well would
         // hand you a paste that reverts any bake committed since this build --
@@ -725,7 +728,7 @@ class AssetEdit {
     // cannot go on describing a binding after it has moved.
     static const char *const *help(int *n) {
         static const char *const kRows[] = {
-            "  LEFT CLICK IT         select the porcupine -- the move arrows come up",
+            "  LEFT CLICK IT         select the frog -- the move arrows come up",
             "  drag an arrow         slide this frame along that axis",
             "  R                     swap to the rotation rings; drag one to turn it",
             "  E                     back to the move arrows / put them away",
@@ -734,7 +737,7 @@ class AssetEdit {
             "  left / right          reorder: this frame earlier / later",
             "  up / down             nudge one voxel -- G picks the axis",
             "  V / SHIFT+V           one quarter turn: yaw / pitch",
-            "  B                     next subject -- the porcupine is the only one",
+            "  B                     next subject -- the frog is the only one",
             "  C                     COPY THE BAKE to the clipboard, as C++",
             "  N                     throw this strip's edits away",
         };

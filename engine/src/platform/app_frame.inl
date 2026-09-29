@@ -8,6 +8,28 @@
 // Contents: onFrameRender: the per-frame loop
 // -----------------------------------------------------------------------------
     void onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) override {
+        {
+            static int traced = 0;   // the first frames' cost -- see --load-trace
+            if (traced < 3) {
+                ++traced;
+                v2::loadMark(traced == 1 ? "first frame entered" : traced == 2 ? "second frame entered" : "third frame entered");
+                // THE FIRST FRAME HAS BEEN PRESENTED: the loading screen fills
+                // its bar and goes (platform/splash.h).
+                if (traced == 2) {
+                    v2::Splash::get().finish();
+                    // THE GAME'S WINDOW, HIDDEN SINCE IT WAS MADE -- see
+                    // FALCOR_WINDOW_START_HIDDEN in main.cpp. It has a frame on
+                    // it now, so it comes up with the picture, not white.
+                    if (getWindow()) {
+                        HWND gw = (HWND)getWindow()->getApiHandle();
+                        if (gw && !::IsWindowVisible(gw)) {
+                            ::ShowWindow(gw, SW_SHOW);
+                            ::SetForegroundWindow(gw);
+                        }
+                    }
+                }
+            }
+        }
         const auto hitchT0 = std::chrono::steady_clock::now();
         segBegin();   // see CpuSeg -- the frame split at its block boundaries
         world_.frameMark();   // SampleApp ends this device frame -- see World::endDeviceFrameIfDue
@@ -228,7 +250,14 @@
             // level -- which no scope measured, so a GPU spike on a frame a
             // chunk arrived in had nowhere to show up.
             FALCOR_PROFILE(ctx, "stream");
-            if (world_.update(streamAt)) tracer_.resetAccumulation();
+            // WHILE [G] LOADS the far ring is rebuilt inward over the player's
+            // held-back disc (World::setNearRadius), and every near chunk out
+            // there lingers until its far form is in -- at the usual far
+            // budget that kept the old ring resident for most of the load, two
+            // rings of memory. Far forms are cheap (0.4 m cells), so they are
+            // asked for faster until the jump.
+            if (hopPending() ? world_.update(streamAt, 2, true, kHopFarBudget) : world_.update(streamAt))
+                tracer_.resetAccumulation();
         }
         // [G]'s destination, once it has loaded -- see hopTo.
         tickHop();
@@ -334,6 +363,7 @@
         if (opt_.cmdAtFrame >= 0 && shotFrames_ == opt_.cmdAtFrame && !opt_.cmdAt.empty())
             std::printf("[cmd-at %d] %s -> %s\n", opt_.cmdAtFrame, opt_.cmdAt.c_str(),
                         runCommand(opt_.cmdAt).c_str());
+        tickPendingTp();   // a /tp <animal> still waiting for one to be born
         if (opt_.hurtFrame >= 0 && shotFrames_ == opt_.hurtFrame) {
             int best = -1;
             float bestD = 1e30f;
@@ -778,7 +808,12 @@
             // and the item that went through the map. levelFloorBelowM scans
             // DOWN from the item, so a thing dropped on a first storey lands on
             // that storey rather than on the lawn under the building.
-            drops_.update(dt, walkWorld(), player_.pos, player_.eyePosition(),
+            // A DEAD BODY TAKES NOTHING BACK (2026-09-28): it floats up out of
+            // the pack it just spilled, and at the old reach it re-absorbed the
+            // lot before the respawn. Asked from nowhere until it is alive.
+            const Vec3 kNowhere(0.0f, -1.0e6f, 0.0f);
+            drops_.update(dt, walkWorld(), player_.dead ? kNowhere : player_.pos,
+                          player_.dead ? kNowhere : player_.eyePosition(),
                           world_.levelOn()
                               ? Drops::FloorF([this](float x, float y, float z) {
                                     return world_.levelFloorBelowM(x, y, z);
@@ -897,6 +932,17 @@
         arrows_.rideStep([this](int b, double gen, Vec3 *pos, float *q) {
             return world_.bodyPose(b, gen, pos, q);
         });
+        // ...AND THE ONES STANDING IN ANIMALS -- see Arrows::lifeStep.
+        arrows_.lifeStep([this](int slot, float *m, float *t) {
+            // A MARCHER'S OWN FRAME, not its clip's -- see Bunnies::marcherFrame
+            if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots) {
+                float im[9], it[3];
+                if (!world_.flyerTransform(slot, im, it)) return false;
+                return bunnies_.marcherFrame(slot - kMarchSlot0, m, t);
+            }
+            return world_.flyerTransform(slot, m, t);
+        },
+                         [this](int slot, const Vec3 &p) { return world_.flyerSolidAt(slot, p); });
 
         // -- ...AND THE SAME THREE THINGS FOR THE RIFLE'S ROUNDS -------------
         //
@@ -915,7 +961,7 @@
         if (bullets_.inFlight() > 0) {
             const WalkWorld bw = wideWalkWorld(kBulletSolidsM);
             bullets_.update(dt, bw,
-                            [this](const Vec3 &a, const Vec3 &b) { return arrowKill(a, b); });
+                            [this](const Vec3 &a, const Vec3 &b) { return arrowKill(a, b) != -1; });
         } else {
             // THE LAST ROUND'S IMPACT IS STILL IN THE LIST. See
             // Bullets::clearImpacts -- the shot that lands is the shot that
@@ -1133,8 +1179,25 @@
             // Bunnies::biteDamage. On the 20-point scale, which Vitals::hurt
             // converts at its own door, so the cobra's 5 is two points of a
             // five-point bar and the scorpion's 3 is one. v1's numbers.
-            if (const int bit = bunnies_.biteDamage(); bit > 0)
-                vitals_.hurt(bit, bit >= 5 ? "a cobra struck you" : "a scorpion stung you");
+            // NAMED BY WHAT BIT -- it said "a cobra" for the alligator and would
+            // have for the bear.
+            if (const int bit = bunnies_.biteDamage(); bit > 0) {
+                // KEPT FOR THE LIFE OF THE PROGRAM: Vitals holds the pointer as
+                // the death screen's cause, so a temporary string here left the
+                // screen reading "you died -- " and nothing after it. One
+                // message per species, built once, never moved (map nodes are
+                // stable).
+                static std::unordered_map<std::string, std::string> kBiteMsg;
+                const std::string by = bunnies_.biteBy();
+                auto it = kBiteMsg.find(by);
+                if (it == kBiteMsg.end())
+                    it = kBiteMsg.emplace(by, by == "cobra"      ? std::string("a cobra struck you")
+                                              : by == "scorpion" ? std::string("a scorpion stung you")
+                                              : by == "bear"     ? std::string("a bear mauled you")
+                                                                 : "a " + by + " bit you").first;
+                vitals_.hurt(bit, it->second.c_str());
+                std::printf("v2: %s (-%d of 20)\n", it->second.c_str(), bit);
+            }
             bunnies_.publish(world_, kBunnySlot0);
             lap(kLapMammals);
             // ...AND THE MARCHERS, WHICH HAVE THEIR OWN RUN OF THE BAND. The
@@ -1325,6 +1388,7 @@
         // cycle -- the shot clock when one is running -- so a scripted move
         // and a live one fade identically.
         ambience_.update(dt, forestGain());
+        desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f));
 
         // Simulation is over: the camera is where it is going to be and the ring
         // has streamed. Everything after this is the GPU's frame.
@@ -1498,6 +1562,13 @@
             // frame rather than on a change: the hand bobs and sways, so the
             // point it hangs off moves whether or not the COUNT does.
             setStackBadge();
+            setDropBadges();   // the x2 over a stack of steak -- see ui/app_room.inl
+            // V2_TEST_STACK: a TEST knob -- at frame 40 a stack of two steaks is
+            // spilled three metres ahead, so a headless shot can see the x2.
+            if (std::getenv("V2_TEST_STACK") && shotFrames_ == 40) {
+                const Vec3 f = forward();
+                dropMeatAt(player_.pos + Vec3(f.x * 3.0f, 1.2f, f.z * 3.0f), 2);
+            }
             // CINEMA HIDES THE TOOL HERE, AT THE DRAW, and nowhere else -- see
             // toggleCinema for why it no longer touches held_.shown.
             const bool handDrawn = hx.show && !cinema_;
@@ -1879,6 +1950,13 @@
             ctx->blit(tracer_.display()->getSRV(), target->getRenderTargetView(0),
                       Falcor::uint4(0, 0, uint32_t(tracer_.displayWidth()),
                                     uint32_t(tracer_.displayHeight())));
+            // [6]: the frame exactly as it is being shown, before the crosshair
+            // and the interface go on top -- see Tracer::captureDisplay.
+            if (screenshotAsk_) {
+                tracer_.captureDisplay(ctx);
+                screenshotAsk_ = false;
+                screenshotWait_ = 2;   // read it back two frames on, once the copy has run
+            }
             // NOT IN CINEMA -- "all ui dissapears". The game-over curtain stays:
             // it is not interface, it is the game saying you died.
             if (!cinema_) {
@@ -2001,6 +2079,18 @@
             h.phys = float(hPhys_);
             h.life = float(hLife_);
             h.pub = float(hPub_);
+            for (int s = 0; s < int(kSegCount); ++s) h.seg[s] = float(segFrame_[s]);
+            if (opt_.profile)
+                if (Falcor::Profiler *pr = getDevice()->getProfiler()) {
+                    const auto &evs = pr->getEvents();
+                    if (hitchEvName_.size() < evs.size()) hitchEvName_.resize(evs.size());
+                    for (size_t i = 0; i < evs.size(); ++i) {
+                        if (!evs[i]) continue;
+                        if (hitchEvName_[i].empty()) hitchEvName_[i] = evs[i]->getName();
+                        const float g = evs[i]->getGpuTime();
+                        if (g > 0.5f) h.gpu.push_back({int(i), g});
+                    }
+                }
             hitchWas_ = wp;
             hitch_.push_back(h);
         }

@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -770,43 +771,75 @@ inline int fillCavities(VoxAsset *a) {
     auto id = [&](int x, int y, int z) {
         return size_t(x) + size_t(z) * size_t(W) + size_t(y) * size_t(W) * size_t(D);
     };
+    const std::vector<uint8_t> &vol = a->a;
 
-    // -- 1. what the outside air can reach ---------------------------------
-    std::vector<uint8_t> seen(n, 0);
-    std::vector<int> stack;
-    stack.reserve(n / 8);
-    auto push = [&](int x, int y, int z) {
-        if (x < 0 || y < 0 || z < 0 || x >= W || y >= H || z >= D) return;
-        const size_t k = id(x, y, z);
-        if (seen[k] || a->a[k]) return;
-        seen[k] = 1;
-        stack.push_back(x);
-        stack.push_back(y);
-        stack.push_back(z);
+    // ONLY AIR BOXED IN ON ALL THREE AXES CAN BE A CAVITY (user 2026-09-27,
+    // the trees grown twice their size: flooding every exterior air voxel of a
+    // 99%-empty 200 M-voxel box cost 0.4 s an oak). Air with no solid between
+    // it and the box's edge along some axis has a straight air path out, so it
+    // is outside; a boundary voxel always does. What is left -- "enclosed" --
+    // is flooded on its own: a piece of it that touches any other air is
+    // outside too, and a piece that touches none is sealed in. The same holes
+    // the whole-box flood found, in the same order.
+    std::vector<int> x0(size_t(H) * D, W), x1(size_t(H) * D, -1);   // per (y, z): first / last solid x
+    std::vector<int> y0(size_t(W) * D, H), y1(size_t(W) * D, -1);   // per (x, z)
+    std::vector<int> z0(size_t(W) * H, D), z1(size_t(W) * H, -1);   // per (x, y)
+    for (int y = 0; y < H; ++y)
+        for (int z = 0; z < D; ++z) {
+            const uint8_t *row = &vol[id(0, y, z)];
+            for (int x = 0; x < W; ++x)
+                if (row[x]) {
+                    const size_t r = size_t(y) * D + z, c = size_t(z) * W + x, q = size_t(y) * W + x;
+                    x0[r] = std::min(x0[r], x), x1[r] = std::max(x1[r], x);
+                    y0[c] = std::min(y0[c], y), y1[c] = std::max(y1[c], y);
+                    z0[q] = std::min(z0[q], z), z1[q] = std::max(z1[q], z);
+                }
+        }
+    auto enclosed = [&](int x, int y, int z) {
+        const size_t r = size_t(y) * D + z, c = size_t(z) * W + x, q = size_t(y) * W + x;
+        return x > x0[r] && x < x1[r] && y > y0[c] && y < y1[c] && z > z0[q] && z < z1[q];
     };
-    for (int y = 0; y < H; ++y)
-        for (int z = 0; z < D; ++z) { push(0, y, z); push(W - 1, y, z); }
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x) { push(x, y, 0); push(x, y, D - 1); }
-    for (int z = 0; z < D; ++z)
-        for (int x = 0; x < W; ++x) { push(x, 0, z); push(x, H - 1, z); }
-    while (!stack.empty()) {
-        const int z = stack.back(); stack.pop_back();
-        const int y = stack.back(); stack.pop_back();
-        const int x = stack.back(); stack.pop_back();
-        push(x + 1, y, z); push(x - 1, y, z);
-        push(x, y + 1, z); push(x, y - 1, z);
-        push(x, y, z + 1); push(x, y, z - 1);
-    }
-
-    // -- 2. everything else that is empty is sealed in ---------------------
-    std::vector<int> holes;
-    for (int y = 0; y < H; ++y)
-        for (int z = 0; z < D; ++z)
-            for (int x = 0; x < W; ++x) {
-                const size_t k = id(x, y, z);
-                if (!a->a[k] && !seen[k]) { holes.push_back(x); holes.push_back(y); holes.push_back(z); }
+    std::vector<uint64_t> seen((n + 63) / 64, 0);
+    auto seenAt = [&](size_t k) { return (seen[k >> 6] >> (k & 63)) & 1u; };
+    auto mark = [&](size_t k) { seen[k >> 6] |= uint64_t(1) << (k & 63); };
+    std::vector<size_t> holeIdx, comp, stack;
+    static const int kDx[6] = {1, -1, 0, 0, 0, 0}, kDy[6] = {0, 0, 1, -1, 0, 0}, kDz[6] = {0, 0, 0, 0, 1, -1};
+    for (int y = 1; y < H - 1; ++y)
+        for (int z = 1; z < D - 1; ++z) {
+            const size_t r = size_t(y) * D + z;
+            for (int x = x0[r] + 1; x < x1[r]; ++x) {
+                const size_t k0 = id(x, y, z);
+                if (vol[k0] || seenAt(k0) || !enclosed(x, y, z)) continue;
+                bool outside = false;
+                comp.clear();
+                stack.clear();
+                mark(k0);
+                stack.push_back(k0);
+                while (!stack.empty()) {
+                    const size_t k = stack.back();
+                    stack.pop_back();
+                    comp.push_back(k);
+                    const int ky = int(k / (size_t(W) * D)), rem = int(k % (size_t(W) * D));
+                    const int kz = rem / W, kx = rem % W;
+                    for (int e = 0; e < 6; ++e) {
+                        const int nx = kx + kDx[e], ny = ky + kDy[e], nz = kz + kDz[e];
+                        if (nx < 0 || ny < 0 || nz < 0 || nx >= W || ny >= H || nz >= D) { outside = true; continue; }
+                        const size_t nk = id(nx, ny, nz);
+                        if (vol[nk]) continue;
+                        if (!enclosed(nx, ny, nz)) { outside = true; continue; }
+                        if (!seenAt(nk)) mark(nk), stack.push_back(nk);
+                    }
+                }
+                if (!outside) holeIdx.insert(holeIdx.end(), comp.begin(), comp.end());
             }
+        }
+    std::sort(holeIdx.begin(), holeIdx.end());   // the whole-box scan's order: y, then z, then x
+    std::vector<int> holes;
+    holes.reserve(holeIdx.size() * 3);
+    for (size_t k : holeIdx) {
+        const int ky = int(k / (size_t(W) * D)), rem = int(k % (size_t(W) * D));
+        holes.push_back(rem % W), holes.push_back(ky), holes.push_back(rem / W);
+    }
     const int filled = int(holes.size() / 3);
     if (!filled) return 0;
 

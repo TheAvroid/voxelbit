@@ -72,6 +72,7 @@ void usage() {
         "  --shadow-ray-depth N      bounces that get them            (default 1)\n"
         "  --settle                  let a still camera converge; default holds the grain\n"
         "  --background              open minimised, never take focus or the mouse\n"
+        "  --loading-window          the loading screen in the game's window, not fullscreen\n"
         "                            (and silent -- see --no-sound)\n"
         "  --ambience F              forest ambience gain, 0 = silent   (default 0.25)\n"
         "                            what you hear is this times the canopy overhead\n"
@@ -748,6 +749,9 @@ bool parse(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer) {
         // "compiler limit: blocks nested too deeply" (C1061), not a warning.
         // Anything new goes here, before it, and continues.
         if (a == "--water-ui") { o->waterPanelAtStart = true; continue; }
+        // BEFORE THE CHAIN (C1061). The loading screen in the game's window --
+        // see Options::loadingWindow and platform/splash.h.
+        if (a == "--loading-window") { o->loadingWindow = true; continue; }
         // BEFORE THE CHAIN (C1061). The far ring -- see Options::farView.
         if (a == "--far") { argInt(argc, argv, i, &o->farView); continue; }
         if (a == "--far-step") { argInt(argc, argv, i, &o->farStep); continue; }
@@ -798,6 +802,7 @@ bool parse(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer) {
         if (a == "--float-sweep") { o->floatSweep = true; continue; }
         if (a == "--rip-test") { o->ripTest = true; continue; }
         if (a == "--chip-hold-test") { o->chipHoldTest = true; continue; }
+        if (a == "--glide-test") { o->glideTest = true; continue; }
         if (a == "--level-reset-test") { o->levelResetTest = true; continue; }
         if (a == "--pole-test") { o->poleTest = true; continue; }
         if (a == "--refresh-frame") { argInt(argc, argv, i, &o->refreshFrame); continue; }
@@ -1295,7 +1300,7 @@ int main(int argc, char **argv) {
     //    whoever is at the keyboard.
     c.headless = o.spawnPick || o.outGiven || o.fellTest || o.floatTest || o.digTest ||
                  o.hopTest > 0 || o.locateTest ||
-                 o.clipTest || o.wheatTest || o.hoeTest || o.foodTest || o.floatAudit || o.floatSweep || o.ripTest || o.chipHoldTest || o.poleTest || o.levelResetTest ||
+                 o.clipTest || o.wheatTest || o.hoeTest || o.foodTest || o.floatAudit || o.floatSweep || o.ripTest || o.chipHoldTest || o.glideTest || o.poleTest || o.levelResetTest ||
                  o.shaftTest || o.killTest || o.soilTest || o.duckTest || o.lbugTest ||
                  o.recTest;
 
@@ -1327,6 +1332,30 @@ int main(int argc, char **argv) {
     }
     v2::loadTraceOn = o.loadTrace;
     v2::loadMark("args parsed  (this gap is the C runtime, Streamline and NGX)");
+    // THE VOXELBIT LOADING SCREEN, in place of Falcor's -- see platform/splash.h.
+    // Only for a launch somebody is going to look at: never headless, never
+    // minimised (--background, --shot), which is every test and every tool.
+    // -- ...AND NO "NOT RESPONDING" GHOST OVER IT (user 2026-09-28: "the
+    //    voxelbit loading screen shows breifly then gets replaced by the white
+    //    screen, then at the end the voxelbit loading screen appears again").
+    // The main thread pumps no messages while it loads, so after five seconds
+    // Windows swaps the game's window for a white ghost of it -- which sits
+    // over the windowed splash until the load ends and the ghost goes. The
+    // splash is what tells the player the game is alive; the ghost is not
+    // needed.
+    DisableProcessWindowsGhosting();
+    if (!c.headless && c.windowDesc.mode != Falcor::Window::WindowMode::Minimized) {
+        v2::Splash::get().start(v2::asset("engine/assets/loading"), o.loadingWindow, o.r.width, o.r.height);
+        // -- AND THE GAME'S WINDOW STAYS HIDDEN UNTIL IT HAS A FRAME (user
+        //    2026-09-28: "theres still a white screen that pops up in the
+        //    beggining"). splash.log showed it: Falcor showed and focused its
+        //    window two seconds in, unpainted -- white -- and on top, until
+        //    the splash's next frame put itself back over it. With this
+        //    Falcor makes the window hidden (external/falcor Window.cpp) and
+        //    onFrameRender shows it once the first frame is presented, so the
+        //    loading screen is the only window there is while the game loads.
+        _putenv_s("FALCOR_WINDOW_START_HIDDEN", "1");
+    }
     try {
         // ON THE HEAP, NOT THE STACK. The app holds the World by value, and
         // the World holds its debris table inline -- at 2048 slots that pushed

@@ -176,6 +176,15 @@ class Arrows {
         float roll = 0.0f;
         bool live = false;   // in the air
         bool stuck = false;  // landed, and still standing in whatever it hit
+        // IT HAS HIT AN ANIMAL and is falling away -- it cannot hit another,
+        // and it lands like any shaft. See the life test in update().
+        bool spent = false;
+        float checkT = 0.0f;  // seconds since its footing was last asked about
+        // -- STANDING IN AN ANIMAL (user 2026-09-28: "make the arrows stick to
+        //    the life, then they move with the arrow") -- see lifeStep -------
+        int life = -1;        // the flyer slot it is in, or -1
+        bool lifeNew = false; // just hit: find the body along the shaft first
+        Vec3 lifeOff{0, 0, 0}, lifeDir{0, 0, 1};   // in the animal's own frame
         // IS IT UNDER THE WATERLINE -- see the crossing in update(). State
         // rather than a test, because the SPLASH is a transition and a shaft
         // loosed from under water has not made one.
@@ -246,6 +255,25 @@ class Arrows {
     // Loose one. The oldest slot is taken when every one is busy, which is the
     // pool behaving as a pool rather than refusing the shot.
     // -----------------------------------------------------------------------
+    // Every shaft in use, one line each (tests).
+    void describe() const {
+        for (const Shaft &a : shafts_)
+            if (a.live || a.stuck)
+                std::printf("        shaft at (%.2f %.2f %.2f) %s%s life %d%s\n", double(a.pos.x), double(a.pos.y),
+                            double(a.pos.z), a.live ? "flying" : "", a.stuck ? "stuck" : "", a.life,
+                            a.spent ? " spent" : "");
+    }
+
+    // The first shaft standing in an animal: its slot, and where it is (tests).
+    int inLife(Vec3 *pos, int want = -1) const {
+        for (const Shaft &a : shafts_)
+            if (a.stuck && a.life >= 0 && (want < 0 || a.life == want)) {
+                if (pos) *pos = a.pos;
+                return a.life;
+            }
+        return -1;
+    }
+
     void launch(const Vec3 &from, const Vec3 &vel) {
         if (!ready()) return;
         int slot = -1;
@@ -299,7 +327,9 @@ class Arrows {
     // through one could be outside it at both samples. The callback is handed
     // where the shaft WAS and where it is going, and ai/lifehit.h tests the
     // segment between them.
-    using LifeF = std::function<bool(const Vec3 &, const Vec3 &)>;
+    // -1 missed; -2 hit, and the animal is gone (killed) -- the shaft drops;
+    // otherwise the slot of the animal it is now standing in.
+    using LifeF = std::function<int(const Vec3 &, const Vec3 &)>;
 
     void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr) {
         if (!ready()) return;
@@ -315,8 +345,32 @@ class Arrows {
             if (!a.live && !a.stuck) continue;
             a.age += dt;
             if (a.stuck) {
-                if (a.age > kArrowRestSec) a = Shaft{};
-                continue;
+                if (a.age > kArrowRestSec) { a = Shaft{}; continue; }
+                // -- NOTHING FLOATS, ARROWS INCLUDED (user 2026-09-28: "arrows
+                //    should not float peroid") ------------------------------
+                //
+                // A shaft stands in what it hit. When that goes -- the ground
+                // dug out from under it, the trunk cut away -- it FALLS, and
+                // lands again on whatever is below. Asked a few times a second:
+                // the tip, a hand's length along the shaft, must be inside
+                // something. (One riding a felled body is the body's to move;
+                // see rideStep.)
+                if (a.ride < 0 && a.life < 0) {
+                    a.checkT += dt;
+                    if (a.checkT >= 0.2f) {
+                        a.checkT = 0.0f;
+                        bool held = false;
+                        for (float t = 0.04f; t <= 0.32f && !held; t += 0.07f)
+                            held = insideWorld(w, a.pos + a.dir * t);
+                        if (!held) {
+                            a.stuck = false;
+                            a.live = true;
+                            a.spent = true;
+                            a.vel = Vec3(0.0f, -0.5f, 0.0f);
+                        }
+                    }
+                }
+                if (a.stuck) continue;
             }
             // -- ...AND WATER IS A SURFACE, NOT A HOLE IN THE WORLD ---------
             //
@@ -348,14 +402,29 @@ class Arrows {
                 // THE ANIMAL FIRST. A creature standing against a trunk is
                 // nearer than the trunk, and a shaft that resolved the wood
                 // first would bury itself a voxel behind the thing it hit.
-                if (hitLife && hitLife(a.pos, next)) {
+                // -- ...AND IT DOES NOT STAY WHERE THE ANIMAL WAS -------------
+                //
+                // (user 2026-09-28: "when shooting arrows at life, and the life
+                //  dies, the arrow gets stuck in the air.") It used to stop dead
+                // at the point of the hit, in the animal's box -- and the
+                // animal walked on, or came apart, and left the shaft hanging
+                // in the air. Now the hit takes almost all its speed and the
+                // shaft drops from there, to land in the ground like any other.
+                // ...AND IF IT LIVES, THE SHAFT STAYS IN IT -- see lifeStep.
+                const int hl = (!a.spent && hitLife) ? hitLife(a.pos, next) : -1;
+                if (hl >= 0) {
                     a.live = false;
                     a.stuck = true;
                     a.age = 0.0f;
-                    a.pos = next;
-                    landed_.push_back(a.pos);
-                    landedIdx_.push_back(int(&a - shafts_.data()));
+                    a.life = hl;
+                    a.lifeNew = true;
                     break;
+                }
+                if (hl == -2) {
+                    a.spent = true;
+                    a.vel = Vec3(a.vel.x * 0.06f, minf(0.0f, a.vel.y * 0.1f), a.vel.z * 0.06f);
+                    a.free_ = true;
+                    continue;
                 }
                 // THE SURFACE, FOR THE COLUMN IT IS OVER. Asked per column and
                 // not off a global waterline -- that number is the camera
@@ -707,6 +776,79 @@ class Arrows {
             ++n;
         }
         return n;
+    }
+
+    // -----------------------------------------------------------------------
+    // THE SHAFTS STANDING IN ANIMALS, carried with them.
+    //
+    // `xform(slot, m, t)` is where that animal is drawn now (false if it is
+    // not); `solid(slot, p)` whether p is inside its voxels. A shaft that has
+    // just hit runs on along its own line until it meets the body -- the hit
+    // was decided on the animal's BOX, and a camel's box is metres of air --
+    // and is then held in the animal's own frame. If the animal goes (killed,
+    // gone out of range, its slot given to another) the shaft drops.
+    // -----------------------------------------------------------------------
+    template <typename XF, typename SF>
+    void lifeStep(const XF &xform, const SF &solid) {
+        auto drop = [](Shaft &a) {
+            a.life = -1;
+            a.lifeNew = false;
+            a.stuck = false;
+            a.live = true;
+            a.spent = true;
+            a.vel = Vec3(0.0f, -0.5f, 0.0f);
+        };
+        for (Shaft &a : shafts_) {
+            if (a.life < 0 || !a.stuck) continue;
+            float m[9], t[3];
+            if (!xform(a.life, m, t)) { drop(a); continue; }
+            const float det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                              m[2] * (m[3] * m[7] - m[4] * m[6]);
+            if (fabsf(det) < 1e-12f) { drop(a); continue; }
+            if (a.lifeNew) {
+                bool found = false;
+                Vec3 p = a.pos;
+                for (float d = 0.0f; d <= 7.0f; d += 0.05f) {
+                    p = a.pos + a.dir * d;
+                    if (solid(a.life, p)) { found = true; break; }
+                }
+                if (!found) { drop(a); continue; }
+                a.pos = p + a.dir * 0.06f;   // a hand's width in
+                // into the animal's frame once: the inverse of m
+                const float id = 1.0f / det;
+                const float inv[9] = {
+                    (m[4] * m[8] - m[5] * m[7]) * id, (m[2] * m[7] - m[1] * m[8]) * id, (m[1] * m[5] - m[2] * m[4]) * id,
+                    (m[5] * m[6] - m[3] * m[8]) * id, (m[0] * m[8] - m[2] * m[6]) * id, (m[2] * m[3] - m[0] * m[5]) * id,
+                    (m[3] * m[7] - m[4] * m[6]) * id, (m[1] * m[6] - m[0] * m[7]) * id, (m[0] * m[4] - m[1] * m[3]) * id};
+                const Vec3 q(a.pos.x - t[0], a.pos.y - t[1], a.pos.z - t[2]);
+                a.lifeOff = Vec3(inv[0] * q.x + inv[1] * q.y + inv[2] * q.z, inv[3] * q.x + inv[4] * q.y + inv[5] * q.z,
+                                 inv[6] * q.x + inv[7] * q.y + inv[8] * q.z);
+                a.lifeDir = Vec3(inv[0] * a.dir.x + inv[1] * a.dir.y + inv[2] * a.dir.z,
+                                 inv[3] * a.dir.x + inv[4] * a.dir.y + inv[5] * a.dir.z,
+                                 inv[6] * a.dir.x + inv[7] * a.dir.y + inv[8] * a.dir.z);
+                a.lifeNew = false;
+                continue;
+            }
+            const Vec3 &o = a.lifeOff;
+            const Vec3 np(m[0] * o.x + m[1] * o.y + m[2] * o.z + t[0], m[3] * o.x + m[4] * o.y + m[5] * o.z + t[1],
+                          m[6] * o.x + m[7] * o.y + m[8] * o.z + t[2]);
+            // a slot given to another animal far away is not this one moving
+            if (lengthSq(np - a.pos) > 16.0f) { drop(a); continue; }
+            const Vec3 &l = a.lifeDir;
+            const Vec3 nd(m[0] * l.x + m[1] * l.y + m[2] * l.z, m[3] * l.x + m[4] * l.y + m[5] * l.z,
+                          m[6] * l.x + m[7] * l.y + m[8] * l.z);
+            a.dir = nd * (1.0f / sqrtf(maxf(1e-8f, lengthSq(nd))));
+            // ...AND IN THE BODY, WHICH MOVES INSIDE THAT FRAME: legs swing, a
+            // bear rears. Slide along the shaft's own line to the nearest of
+            // its voxels, up to 0.8 m either way; held where it was otherwise.
+            a.pos = np;
+            if (!solid(a.life, np))
+                for (float k = 0.1f; k <= 0.8f; k += 0.1f) {
+                    if (solid(a.life, np + a.dir * k)) { a.pos = np + a.dir * k; break; }
+                    if (solid(a.life, np - a.dir * k)) { a.pos = np - a.dir * k; break; }
+                }
+            a.age = 0.0f;   // it stays as long as the animal carries it
+        }
     }
 
     // `pose` answers "where is body i now", false if it has gone.

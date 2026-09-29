@@ -50,6 +50,7 @@ static constexpr float kCineOrbitRad = 0.12f;    // rad/s round a still animal
 static constexpr float kCineElev = 0.28f;        // rad above it, ~16 degrees
 
 bool cinema_ = false;
+
 // -- THE WHEEL PULLS THE CAMERA BACK (user 2026-09-23: "let me zoom out in
 // cinema mode with the scroll wheel. creating more distance from the life") --
 // A multiplier on the follow distance, 20% a notch: down is further out, up is

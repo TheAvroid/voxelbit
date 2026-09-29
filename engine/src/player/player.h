@@ -77,6 +77,10 @@ struct WalkWorld {
     const EditStore *edits = nullptr;
     const Solid *solids = nullptr;
     int solidCount = 0;
+    // 256 bytes, nonzero where a voxel id is a LEAF (Palette::isFoliage). An
+    // airborne body flies through these -- see Player::blockedAt. Null: every
+    // voxel is a wall, which is what every caller that does not fill it gets.
+    const uint8_t *foliage = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -565,7 +569,9 @@ class Player {
         // creep at four fifths of a walk.
         sprint = sprint && !crouching;
         if (fly) {
-            const float spd = walk * 6.0f * (sprint ? sprintMul : 1.0f);
+            // x12, doubled from x6 (user 2026-09-27: "also double the flight
+            // speed") -- the climb and the dive with it, since vt reads spd.
+            const float spd = walk * 12.0f * (sprint ? sprintMul : 1.0f);
             const float k = 1.0f - expf(-10.0f * dt);
             hvx_ += (move.x * spd - hvx_) * k;
             hvz_ += (move.z * spd - hvz_) * k;
@@ -590,16 +596,48 @@ class Player {
             moveAxis(w, 0, hvx_ * dt);
             moveAxis(w, 2, hvz_ * dt);
 
-            if (jump) pos.y += spd * dt;
-            if (down) pos.y -= spd * dt;
-            flyVy_ = (jump ? spd : 0.0f) - (down ? spd : 0.0f);   // what leaveFlight carries on
+            // -- THE CLIMB AND THE DIVE EASE LIKE THE HORIZONTAL DOES (user
+            //    2026-09-27: "when flying it seems to stutter ... make it fluid
+            //    and smooth") --------------------------------------------------
+            // Space and Control used to switch the vertical between 0 and a full
+            // 30 m/s in one frame, both ways -- the only unsmoothed velocity in
+            // the game, and the one a camera feels most. Same 10/s ease as above.
+            const float vt = (jump ? spd : 0.0f) - (down ? spd : 0.0f);
+            flyVy_ += (vt - flyVy_) * k;   // ...and what leaveFlight carries on
+            // -- A HILL LIFTS A FLIGHT INSTEAD OF WALLING IT (same report) ---
+            // Low over rising ground the only way up was moveAxis's step: 0.62 m
+            // at a time, and a refused move -- a dead stop -- wherever the
+            // slope beat that in one tick, which at flying speed is most hills
+            // (--glide-test: 7 stalled ticks in 1.5 s up a Tahoe slope). So the
+            // ground a quarter of a second ahead along the flight is read now,
+            // and the climb is at least what reaches it in time. It grows as
+            // the slope enters the window, and the ease above lets it go again
+            // past the crest.
+            if (hvx_ * hvx_ + hvz_ * hvz_ > 1.0f) {
+                float lift = 0.0f;
+                for (int i = 1; i <= 3; ++i) {
+                    const float t = kFlyLookS * float(i) / 3.0f;
+                    // Reach = what this climb could gain in time, so a boulder
+                    // ahead lifts the flight too instead of reading as a roof.
+                    const float ga = groundInfo(w, pos.x + hvx_ * t, pos.z + hvz_ * t,
+                                                pos.y + upMax() + spd * t).y;
+                    lift = maxf(lift, (ga - pos.y) / t);
+                }
+                if (flyVy_ < lift) flyVy_ = lift;
+            }
+            pos.y += flyVy_ * dt;
             // AND THE GROUND IS STILL A FLOOR. Descending is the one direction
             // the axis moves above cannot speak for, so it is clamped here --
             // against the same groundInfo a fall lands on, which is the terrain
             // AND the top of anything standable, so you settle onto a boulder
-            // rather than into it.
+            // rather than into it. The lift goes through stepLag_ like any step:
+            // skimming the ground was a stream of raw 10 cm jolts in the eye.
             const Ground g = groundInfo(w, pos.x, pos.z, pos.y + upMax());
-            if (pos.y < g.y) pos.y = g.y;
+            if (pos.y < g.y) {
+                stepLag_ = clampf(stepLag_ + (pos.y - g.y), -stepDown, stepUp);
+                pos.y = g.y;
+                if (flyVy_ < 0.0f) flyVy_ = 0.0f;
+            }
         } else {
             // -----------------------------------------------------------
             // AM I IN WATER, AND AM I SWIMMING? Two different questions, at
@@ -667,6 +705,16 @@ class Player {
             if (onGround && carryT_ > 0.0f) slideT_ = kLandSlideS;   // a coast lands sliding
             if (onGround || swimming_) carryT_ = 0.0f;               // ...and a landing ends the coast
             if (slideT_ > 0.0f) slideT_ = onGround ? slideT_ - dt : 0.0f;
+            // A COAST SHEDS FLYING SPEED OVER A THIRD OF A SECOND, not on the
+            // frame F is pressed -- see kCarryBleed.
+            if (carryT_ > 0.0f) {
+                const float hs = sqrtf(hvx_ * hvx_ + hvz_ * hvz_), exitCap = walk * kFlyExitSpeedMul;
+                if (hs > exitCap) {
+                    const float s = (exitCap + (hs - exitCap) * expf(-kCarryBleed * dt)) / hs;
+                    hvx_ *= s;
+                    hvz_ *= s;
+                }
+            }
             const float airK =
                 maxf(airGripMin, airGrip * expf(-(fallT_ + carryT_) / airGripFallT));
             const float gGrip = slideT_ > 0.0f ? kLandSlideGrip : groundGrip;
@@ -731,8 +779,18 @@ class Player {
                     onGround = false;
                 }
             } else if (!onGround) {
-                const float gK = 1.0f + minf(fallRampMax, fallT_ * fallRamp);
-                vy = maxf(-fallTermV, vy - gravity * gK * dt);
+                // EXPONENTIAL AND UNCAPPED (user 2026-09-27: "make the momentum
+                // of the fall increase exponentially and never stop"). Gravity
+                // is scaled by e^(fallRamp * t): exactly 1 the instant a fall
+                // begins, so a jump arc is what it was, then 1.5x at 1 s, 2.3x
+                // at 2 s, 7.8x at 5 s -- about 330 m/s after five seconds --
+                // with no terminal speed. The landing test below is the ground
+                // height of the column, not a sweep, so no speed goes through it.
+                // (The exponent is held under 40 -- e^40 is already 2e17 --
+                // only so a fall through a hole in the world cannot overflow a
+                // float into a NaN position.)
+                const float gK = expf(minf(fallT_ * fallRamp, 40.0f));
+                vy -= gravity * gK * dt;
                 pos.y += vy * dt;
                 const Ground g = groundInfo(w, pos.x, pos.z, pos.y + upMax());
                 if (pos.y <= g.y && vy <= 0.0f) {
@@ -960,12 +1018,21 @@ class Player {
         // ran into invisible walls -- reported as "getting stuck in the air,
         // like running into obstacles".
         //
-        // Gated on `fly` rather than on `!onGround` deliberately: a JUMP and a
-        // FALL still want the ground anchor, because a body dropping into a
-        // canopy should meet it, and the airborne branch of moveAxis leans on
-        // that. Only free flight has a height of its own that is unrelated to
-        // the ground below it.
-        const float feet = fly ? pos.y : (w.terrain ? walkGroundM(w, x, z) : pos.y);
+        // -- ...AND SO DOES A FALL (user 2026-09-27: "pushing f to glide back
+        //    down ... very jittery and even stops and just falls down") --------
+        // This was gated on `fly` alone, on the theory that a fall dropping
+        // into a canopy should meet the tree's column. But the gather is a 6 m
+        // CIRCLE with no height to it, so a body coasting down out of a flight
+        // met every trunk forty metres below as the same sky-high column: the
+        // move was refused and the coast stood still in the air, one axis and
+        // then the other, all the way across the wood. A falling body meets a
+        // trunk where the trunk IS now. moveAxis asks blockedAt with the body
+        // anchor for any airborne body; this public form keeps the ground
+        // anchor for placement, which is asked of spots the body is not in yet.
+        return blockedAt(w, x, z, fly);
+    }
+    bool blockedAt(const WalkWorld &w, float x, float z, bool atBody) const {
+        const float feet = atBody ? pos.y : (w.terrain ? walkGroundM(w, x, z) : pos.y);
         for (int i = 0; i < w.solidCount; ++i) {
             const Solid &s = w.solids[i];
             if (s.toolOnly) continue;   // a bush: hit by tools, never a wall -- see Solid::toolOnly
@@ -1031,11 +1098,33 @@ class Player {
                     return true;
                 continue;
             }
+            // -- A BODY IN THE AIR MEETS THE TRUNK, NOT THE CROWN (user
+            //    2026-09-27, the same flying report) ----------------------------
+            // A tree's volume is the whole model, needles, boughs and snow, so
+            // a flight or a coast through a crown stopped dead on the first
+            // sprig -- --glide-test named a pine's tip, its branches and a snow
+            // crust as what held a coast still in the air 44 m up. In the air
+            // only a standing trunk is a wall; see solidBoxTrunk. A walk is
+            // unchanged: its box is anchored at the ground, under the crown.
+            //
+            // -- AND A ROOT IS NOT A WALL (user 2026-09-28, in the cypress swamp:
+            //    "theres roots that are blocking the player from running") -----
+            // The walk box started AT THE FEET, so every voxel of a tree down
+            // there stopped the body: a cypress's knees standing round it, the
+            // low skirt of its buttress, a pine's root flare. A rock has always
+            // started its box at the step-up for exactly this reason -- a thing
+            // shorter than a stride is walked over, not into. A trunk is taller
+            // than any stride, so it still stops you at the bark.
             if (s.vol) {
-                if (solidBoxOverlap(s, x, feet, z, feet + kBodyHeightM, halfWidth, VOXEL_M))
+                if (atBody ? solidBoxTrunk(s, x, feet, z, feet + kBodyHeightM, halfWidth, VOXEL_M,
+                                           w.foliage, kAirTrunkFrac)
+                           : solidBoxOverlap(s, x, feet + stepUp, z, feet + kBodyHeightM, halfWidth, VOXEL_M))
                     return true;
                 continue;
             }
+            // No voxels: the ellipse has no height, so in the air it at least
+            // ends at the model's top rather than at the sky.
+            if (atBody && pos.y > s.top) continue;
             if (touches(s, x, z, halfWidth)) return true;
         }
         return false;
@@ -1116,16 +1205,32 @@ class Player {
     // body stopped dead in a fifth of a second, every time. slideT_ gives the
     // first moments on the ground a sliding grip instead.
     float slideT_ = 0.0f;
-    static constexpr float kFlyExitSpeedMul = 2.4f;   // x walk: ~12 m/s
+    // x walk: ~19 m/s. 2.4 (~12) was too slow (user 2026-09-27: "the momentum
+    // needs to be faster when pressing f again to fall"); uncapped (30+) too fast.
+    static constexpr float kFlyExitSpeedMul = 3.8f;
     static constexpr float kLandSlideS = 0.5f, kLandSlideGrip = 3.5f;
+    // -- ...AND THE CAP IS APPROACHED, NOT APPLIED (user 2026-09-27: "pushing f
+    //    to glide back down ... its currently very jittery and even stops") ----
+    // leaveFlight cut the speed to the cap on the key press: a sprinting flight
+    // went 55 -> 19 m/s in one frame, which reads as a stop. The excess over
+    // the cap now decays at 3/s instead (~1/3 s), and the dive is carried whole
+    // rather than cut to 15 m/s -- that was the same stop, vertically.
+    static constexpr float kCarryBleed = 3.0f;
+    static constexpr float kFlyLookS = 0.25f;   // how far ahead a flight reads the ground
+    // How much of a box column wood must fill to be a trunk to a body in the
+    // air: 6 voxels of 20. See solidBoxTrunk.
+    static constexpr float kAirTrunkFrac = 0.3f;
 public:
+    void enterFlight() {
+        fly = true;
+        flyVy_ = vy;   // a fall eases to a hover through the flight's own ease, not in one frame
+    }
     void leaveFlight() {
         fly = false;
         onGround = false;
-        vy = flyVy_ > 0.0f ? minf(flyVy_, jumpVel) : maxf(flyVy_, -walk * 3.0f);
-        const float hs = sqrtf(hvx_ * hvx_ + hvz_ * hvz_), cap = walk * kFlyExitSpeedMul;
-        if (hs > cap) hvx_ *= cap / hs, hvz_ *= cap / hs;
-        carryT_ = 1.0f;   // the grip starts near 1/s and eases to its floor as the fall goes on
+        vy = flyVy_ > 0.0f ? minf(flyVy_, jumpVel) : flyVy_;   // a dive is carried whole: no terminal any more
+        flyVy_ = 0.0f;
+        carryT_ = 2.0f;   // the grip starts at its floor (~0.45/s): the coast keeps its speed
     }
 private:
     // Whether the body is swimming THIS frame. Resolved at the top of update,
@@ -1167,8 +1272,9 @@ private:
         // out of fly mode -- from being welded in place: if standing here is
         // blocked too then moving cannot make it worse, so let it move and walk
         // out. The ground test below is let off on the same grounds.
-        const bool stuck = blocked(w, pos.x, pos.z);
-        if (!stuck && blocked(w, next.x, next.z)) return;
+        const bool atBody = fly || !onGround;   // see blocked()
+        const bool stuck = blockedAt(w, pos.x, pos.z, atBody);
+        if (!stuck && blockedAt(w, next.x, next.z, atBody)) return;
 
         // THE BODY'S OWN HEIGHT GOES IN -- see groundInfo's ceilY. Without it the
         // "a wall, not a step" test below reads an overhang three metres over the

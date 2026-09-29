@@ -140,6 +140,9 @@ CONTENT = [
     # The one file the engine reads out of the authoring tree -- the level's
     # light bulb. See World::kLevelBulbVox.
     ('source/wip/technology/lightbulb.vox', 'data/source/wip/technology/lightbulb.vox'),
+    # THE LOADING SCREEN -- the backgrounds and the title, see
+    # engine/src/platform/splash.h. A new biome shot is a new bg_*.jpg here.
+    ('engine/assets/loading', 'data/engine/assets/loading'),
 ] + [('engine/assets/dem/' + f, 'data/engine/assets/dem/' + f) for f in DEM]
 
 SKIP_EXES = {

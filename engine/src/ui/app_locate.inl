@@ -99,6 +99,10 @@
         Gecko, Cobra, Scorpion, Flamingo,
         // ...and the arctic's, 2026-09-26.
         Penguin, PenguinChick,
+        // ...the swamp's alligator and the desert's camel, 2026-09-28.
+        Alligator, Camel,
+        // ...and the pine wood's deer and the bear (pines and oaks), 2026-09-28.
+        Deer, Buck, Bear, Cub,
         Ant, Fly, Ladybug, Frog, Firefly,
         Bee, Hive, Butterfly, Songbird, Flock,
         Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Duck, Dragonfly, LilyPad,
@@ -187,7 +191,7 @@
             // ...AND THE HOUSEFLY IS THE PAIR NOTHING ELSE IS: pine and oak,
             // straight off its claim() in critters.h.
             {"fly",       "flies",     Life::Fly,        4.0f,
-             uint8_t(kWoodPine | kWoodOak),                                false},
+             uint8_t(kWoodPine | kWoodOak | kWoodSwamp),                   false},
             {"ladybug",   "ladybird",  Life::Ladybug,    4.0f, kWoodGreen, false},
             // THE BLOSSOM'S OWN, and the only row in this table that lives in
             // one band and no other. See kMarchFlamingo.
@@ -200,6 +204,16 @@
             // THE ARCTIC'S ONE ANIMAL. See kMarchPenguin.
             {"penguin",   "penguins",  Life::Penguin,    5.0f, kWoodArctic, false},
             {"chick",     "babypenguin", Life::PenguinChick, 4.0f, kWoodArctic, false},
+            // THE ALLIGATOR IS STOOD OFF AT 12 m, outside its 8 m sphere --
+            // arriving at 6 like the rest would land you in the charge.
+            {"alligator", "gator",     Life::Alligator,  12.0f, kWoodSwamp, false},
+            {"camel",     "camels",    Life::Camel,      7.0f, kWoodDesert, false},
+            // STOOD OFF OUTSIDE THEIR SPHERES -- a deer breaks at 14 m and a
+            // bear at 10, and arriving inside one is watching it leave.
+            {"deer",      "doe",       Life::Deer,      17.0f, kWoodPine, false},
+            {"buck",      "stag",      Life::Buck,      19.0f, kWoodPine, false},
+            {"bear",      "blackbear", Life::Bear,      13.0f, uint8_t(kWoodPine | kWoodOak), false},
+            {"cub",       "bearcub",   Life::Cub,       10.0f, uint8_t(kWoodPine | kWoodOak), false},
             // -- A WATERSIDE ROW, AND THAT IS THE FIX (user 2026-09-14: "I
             //    dont see any frogs even when doing /locate frog") -----------
             //
@@ -317,6 +331,7 @@
                : (bit & kWoodOak)    ? "oak"
                : (bit & kWoodCherry) ? "cherry"
                : (bit & kWoodDesert) ? "desert"
+               : (bit & kWoodSwamp)  ? "swamp"
                : (bit & kWoodArctic) ? "arctic"
                                      : "pine";
     }
@@ -334,11 +349,39 @@
     // nothing has nowhere better to be sent, and locateLife says so instead.
     // -----------------------------------------------------------------------
     bool nearestWoodAt(uint8_t woods, float *outX, float *outZ, uint8_t *outBit) const {
-        // EVERY BIT NOW, not the first three: the pieces put every biome a
-        // walk away in some direction, and a row can name any of them.
         bool any = false;
         float best = 1e30f;
-        for (int i = 0; i < 6; ++i) {
+        // -- THE MEASURED WORLD IS BLOCKS, NOT PIECES (user 2026-09-28: "typing
+        //    /tp alligator doesnt work" / "/tp camel doesnt work") ------------
+        // nearestPieceOf answers for the classic world's pieces. In the joined
+        // measured world the woods are the join's BLOCKS, so a creature's home
+        // is the middle of the nearest block of its role -- which is what this
+        // never asked, so from outside the swamp there was nowhere to go.
+        if (measuredHop()) {
+            for (const auto &jb : world_.terrain.joinBlocks()) {
+                const uint8_t bit = jb.role == "pine"     ? kWoodPine
+                                    : jb.role == "birch"  ? kWoodBirch
+                                    : jb.role == "oak"    ? kWoodOak
+                                    : jb.role == "desert" ? kWoodDesert
+                                    : jb.role == "swamp"  ? kWoodSwamp
+                                    : jb.role == "cherry" ? kWoodCherry
+                                    : jb.role == "arctic" ? kWoodArctic
+                                                          : uint8_t(0);
+                if (!(woods & bit)) continue;
+                const float x = 0.5f * (jb.x0 + jb.x1), z = 0.0f;
+                const float d = (x - pos_.x) * (x - pos_.x) + (z - pos_.z) * (z - pos_.z);
+                if (any && d >= best) continue;
+                best = d;
+                *outX = x;
+                *outZ = z;
+                any = true;
+                if (outBit) *outBit = bit;
+            }
+            if (any) return true;
+        }
+        // EVERY BIT NOW -- all seven, the swamp's included: the pieces put
+        // every biome a walk away in some direction, and a row can name any.
+        for (int i = 0; i < 7; ++i) {
             const uint8_t bit = uint8_t(1u << i);
             if (!(woods & bit)) continue;
             float x = 0.0f, z = 0.0f;
@@ -362,6 +405,37 @@
     // asking for an armadillo from the birch wood finds nothing because there
     // IS nothing, and the caller's job is then to say where they are instead.
     // -----------------------------------------------------------------------
+    // -- A /tp <animal> THAT IS STILL LOOKING (2026-09-28) --------------------
+    //
+    // A population only exists inside the streaming ring, and it is born over
+    // a few seconds after you arrive -- so "/tp alligator" from the pine wood
+    // lands you in the swamp with none alive yet. Rather than make you type it
+    // again, the command stays armed for kPendingTpMs and finishes the jump the
+    // frame one is found. Called every frame from the app's tick.
+    static constexpr double kPendingTpMs = 25000.0;
+    const LifeName *pendingTp_ = nullptr;
+    double pendingTpUntil_ = 0.0;
+    void armPendingTp(const LifeName &ln) {
+        pendingTp_ = &ln;
+        pendingTpUntil_ = simMs_ + kPendingTpMs;
+    }
+    void tickPendingTp() {
+        if (!pendingTp_) return;
+        if (world_.staged() || pauseOpen_) return;   // not from in here -- see locateLife
+        Vec3 at{0.0f, 0.0f, 0.0f};
+        if (nearestLife(pendingTp_->life, &at)) {
+            const float d = teleportToLife(at, pendingTp_->stand);
+            char buf[200];
+            std::snprintf(buf, sizeof(buf), "%s -- %.0f, %.0f, %.0f m off", pendingTp_->name, pos_.x, pos_.z, d);
+            consoleMsg_ = buf;
+            std::printf("v2: /tp %s\n", buf);
+            pendingTp_ = nullptr;
+        } else if (simMs_ > pendingTpUntil_) {
+            consoleMsg_ = std::string("no ") + pendingTp_->name + " turned up -- try again further in";
+            pendingTp_ = nullptr;
+        }
+    }
+
     bool nearestLife(Life k, Vec3 *at) const {
         float d = 0.0f;
         switch (k) {
@@ -380,6 +454,20 @@
             case Life::Flamingo:  return bunnies_.nearestSkunk(kMarchFlamingo, pos_, at, &d);
             case Life::Penguin:   return bunnies_.nearestSkunk(kMarchPenguin, pos_, at, &d);
             case Life::PenguinChick: return bunnies_.nearestSkunk(kMarchPenguinChick, pos_, at, &d);
+            case Life::Alligator: return bunnies_.nearestSkunk(kMarchAlligator, pos_, at, &d);
+            case Life::Camel:     return bunnies_.nearestSkunk(kMarchCamel, pos_, at, &d);
+            case Life::Deer: {   // a doe or a buck, whichever is nearer
+                Vec3 a, b;
+                float da = 1e30f, db = 1e30f;
+                const bool ha = bunnies_.nearestSkunk(kMarchDeer, pos_, &a, &da);
+                const bool hb = bunnies_.nearestSkunk(kMarchBuck, pos_, &b, &db);
+                if (!ha && !hb) return false;
+                *at = (ha && (!hb || da <= db)) ? a : b;
+                return true;
+            }
+            case Life::Buck:      return bunnies_.nearestSkunk(kMarchBuck, pos_, at, &d);
+            case Life::Bear:      return bunnies_.nearestSkunk(kMarchBear, pos_, at, &d);
+            case Life::Cub:       return bunnies_.nearestSkunk(kMarchBearCub, pos_, at, &d);
             case Life::Firefly:   return critters_.nearestFirefly(pos_, at, &d);
             case Life::Ant:       return critters_.nearestAnt(pos_, at, &d);
             case Life::Fly:       return critters_.nearestFly(pos_, at, &d);
@@ -583,6 +671,32 @@
     // the player to have moved when the call returns.
     static constexpr int kHopPrefetchChunks = 7;      // 179 m round the landing
     static constexpr double kHopMaxWaitS = 12.0;
+    // -- ...THE WHOLE RING, AND YOU KEEP PLAYING (user 2026-09-27: "make sure
+    //    that you load all of the terrain before you load the player in", then
+    //    "have the loading text with the bar stay on the screen without taking
+    //    the player away from the game") ----------------------------------
+    // The prefetch disc is the destination's WHOLE resident ring now, not
+    // 179 m of it: the rest used to stream in round the player after the
+    // jump, at the walk's budget, and that was the lag. The player's own ring
+    // stays up and they play on with "loading..." and a bar on screen; the
+    // jump is made once every chunk of the destination's disc is resident, or
+    // after kHopRingMaxWaitS. (A cover that pointed the streamer at the
+    // destination and held the player was tried first -- asked away.)
+    static constexpr double kHopRingMaxWaitS = 30.0;
+    // -- WHAT IS LOADED BEFORE THE JUMP (user 2026-09-27: "when pressing g, it
+    //    reloads the current terrain the player is in. fix this") ---------
+    // Two WHOLE detail rings do not fit (12.3 GB of a 10 GB budget), and
+    // holding the player's own ring small to make room (World::setNearRadius,
+    // kept) turned their surroundings into the far form in front of them --
+    // "it reloads the current terrain". So the player's ring is left alone,
+    // and the destination gets its detail round the landing (kHopDetailChunks)
+    // plus its WHOLE far ring: on arrival there is ground everywhere out to
+    // 768 m, and the rest of the detail fills outward from the player, the way
+    // it does on any walk (the far form stands in wherever it is missing).
+    static constexpr int kHopDetailChunks = 6;   // 154 m of full detail at the landing -- the FLOOR now
+    static constexpr double kHopSpareGB = 0.5;     // left free while the destination loads
+    static constexpr double kHopChunkSlack = 1.1;  // over its slab share -- which already carries the far ring's
+    static constexpr int kHopFarBudget = 16;   // far forms a frame while it loads -- see the stream call
     struct PendingHop {
         bool on = false;
         float x = 0.0f, z = 0.0f;
@@ -600,24 +714,130 @@
         hop_.x = x, hop_.z = z;
         hop_.t0 = nowSeconds();
         hop_.arrived = std::move(arrived);
-        world_.setPrefetch(x, z, kHopPrefetchChunks);
-        std::printf("v2: respawn -- loading %d chunks round %.0f, %.0f first\n", world_.prefetchMissing(), double(x),
-                    double(z));
+        if (opt_.hitch)
+            std::printf("v2: respawn -- %.2f GB in use at the press: %s\n", vramUsedGB(), world_.memReport().c_str());
+        // V2_HOP_DETAIL=<chunks> (-1: the whole view ring) -- for measuring.
+        static const int detailOverride = [] {
+            const char *e = std::getenv("V2_HOP_DETAIL");
+            return e ? std::atoi(e) : 0;
+        }();
+        // -- AS MUCH OF THE DESTINATION IN FULL DETAIL AS THE CARD HOLDS -----
+        //
+        // (user 2026-09-28: "you are not loading in the terrain completely
+        // before teleporting the player to a new biome by pressing g".) It was
+        // a fixed kHopDetailChunks -- 154 m -- and everything between that and
+        // the ring's edge came in after the jump, in front of the player.
+        // Measured at a press: 8.05 GB in use of an 11 GB card, the player's
+        // 709-chunk ring holding 4.4 GB of structure -- 6.3 MB a chunk -- so a
+        // second WHOLE ring (another 4.5 GB) still does not fit, as the note
+        // above found. So the disc is as big as the free memory makes it:
+        // (budget - in use - kHopSpareGB) over what a chunk costs here, with
+        // kHopChunkSlack for its build buffers and triangles on top, from
+        // kHopDetailChunks up to the whole view ring.
+        int detail = kHopDetailChunks;
+        {
+            const double freedGB = double(world_.trimIdleBuildPools()) / (1024.0 * 1024.0 * 1024.0);
+            const double budget = vramBudgetGB(), used = vramUsedGB() - freedGB;
+            const double perChunkGB = world_.bytesPerNearChunk() / (1024.0 * 1024.0 * 1024.0) * kHopChunkSlack;
+            if (budget > 0.0 && used > 0.0 && perChunkGB > 0.0) {
+                const double chunks = std::max(0.0, budget - used - kHopSpareGB) / perChunkGB;
+                const int r = int(std::floor(std::sqrt(chunks / 3.14159265)));
+                detail = std::clamp(r, kHopDetailChunks, world_.viewChunks);
+            }
+            std::printf("v2: respawn -- %.2f of %.2f GB in use, %.1f MB a chunk: full detail %d chunks out "
+                        "(the ring is %d)\n",
+                        used, budget, perChunkGB * 1024.0, detail, world_.viewChunks);
+        }
+        if (detailOverride < 0) detail = world_.viewChunks;
+        else if (detailOverride > 0) detail = detailOverride;
+        world_.setPrefetch(x, z, detail, /*withFar=*/true);
+        std::printf("v2: respawn -- loading the whole ring round %.0f, %.0f first (%d chunks)\n", double(x),
+                    double(z), world_.prefetchMissing());
         std::fflush(stdout);
+    }
+    // 0..1, for the bar.
+    float hopProgress() const {
+        if (!hop_.on) return 1.0f;
+        const int total = world_.prefetchTotal() + world_.prefetchFarTotal();
+        return total > 0
+                   ? 1.0f - float(world_.prefetchMissing() + world_.prefetchFarMissing()) / float(total)
+                   : 1.0f;
     }
     // Once a frame, after the world has streamed.
     void tickHop() {
         if (!hop_.on) return;
-        const int miss = world_.prefetchMissing();
+        if (opt_.hitch && (hitch_.size() % 60) == 0)   // the load's memory, once a second or so
+            std::printf("v2: respawn -- %.2f GB in use: %s\n", vramUsedGB(), world_.memReport().c_str());
+        const int miss = world_.prefetchMissing() + world_.prefetchFarMissing();
         const double waited = nowSeconds() - hop_.t0;
-        if (miss > 0 && waited < kHopMaxWaitS) return;
+        if (miss > 0 && waited < kHopRingMaxWaitS) return;
         world_.clearPrefetch();
         hop_.on = false;
+        if (opt_.hitch)
+            std::printf("v2: respawn -- arrived on hitch frame #%zu, %.2f GB of video memory in use\n", hitch_.size(),
+                        vramUsedGB());
         std::printf("v2: respawn -- the destination loaded in %.2f s%s\n", waited,
                     miss > 0 ? " (timed out; the rest streams in round you)" : "");
         teleportTo(hop_.x, hop_.z, /*dryLand=*/true);
         if (hop_.arrived) hop_.arrived();
         hop_.arrived = nullptr;
+    }
+
+    // -- [G] HELD: THE BIOME MENU ------------------------------------------
+    //
+    // (user 2026-09-27: "let me hold the g keybind, then a menu pops up. it
+    // contains all the biome names. while g is being pressed, left the cursor
+    // select which biome to teleport to. if the person is in the pine forest
+    // and selects pine forest again, then it teleports the person to a
+    // different location in the pine forest.")
+    //
+    // Pressing G opens it and frees the cursor; a left click on a name goes
+    // there (the same deferred hop -- load it, then jump); letting go of G
+    // closes it. `key` is a wood bit on a measured world and an index into the
+    // reachable biome list on the classic one -- see respawnToBiome.
+    bool biomeMenu_ = false;
+    uint8_t forceWood_ = 0;   // respawnToNextBiome's target, when the menu chose it
+    struct BiomeItem {
+        std::string name;
+        int key = 0;
+        bool here = false;
+    };
+    bool measuredHop() const {
+        return world_.terrain.forced && world_.terrain.usingDem() && !opt_.terrainClassic;
+    }
+    std::vector<BiomeItem> biomeMenuItems() const {
+        std::vector<BiomeItem> out;
+        if (measuredHop()) {
+            const uint8_t here = world_.terrain.woodBit(pos_.x, pos_.z);
+            auto add = [&](uint8_t w, const char *n) { out.push_back({n, int(w), (here & w) != 0}); };
+            if (world_.terrain.hasSwampMap()) add(kWoodSwamp, "swamp");   // Lake Fausse Pointe, Louisiana (user 2026-09-28: "rename the swamp to just swamp")
+            if (world_.terrain.hasDesertMap()) add(kWoodDesert, "desert");   // Organ Pipe, Arizona
+            if (world_.terrain.hasOakMap()) add(kWoodOak, "oak forest");   // Hazel Creek, the Smokies
+            if (world_.terrain.hasBirchMap()) add(kWoodBirch, "birch forest");
+            add(kWoodPine, "pine forest");
+            return out;
+        }
+        const std::vector<BiomeName> &all = biomeNames();
+        const Biome here = woodBiome(world_.terrain.woodBit(pos_.x, pos_.z));
+        int k = 0;
+        for (size_t i = 0; i < all.size(); ++i)
+            if (!world_.terrain.forced || world_.terrain.biome == all[i].biome)
+                out.push_back({std::string(all[i].name), k++, all[i].biome == here});
+        return out;
+    }
+    void respawnToBiome(int key) {
+        if (hop_.on) return;
+        if (measuredHop()) {
+            forceWood_ = uint8_t(key);
+            respawnToNextBiome(/*deferred=*/true);
+            forceWood_ = 0;
+            return;
+        }
+        // the classic cycle advances before it picks, so stand one short
+        const int n = int(biomeMenuItems().size());
+        if (n <= 0) return;
+        respawnBiome_ = (key - 1 + n) % n;
+        respawnToNextBiome(/*deferred=*/true);
     }
 
     void respawnToNextBiome(bool deferred = false) {
@@ -727,16 +947,41 @@
             const CoverField &cv = world_.terrain.cover();
             const uint8_t hereWood = world_.terrain.woodBit(pos_.x, pos_.z);
             constexpr float kHopDeepM = 150.0f;
+            // THE NEXT WOOD IN TURN, not "any other" (user 2026-09-27: "its just
+            // tping me between the oak and birch forest and is leaving out the
+            // pine forest"). With "any other" the first sample that was also
+            // gentle and wooded won, and Tahoe is steep granite with 27% forest
+            // against the oak's and birch's 70-80% -- so the pine almost never
+            // won. Oak -> birch -> pine -> oak, whichever of them the world has.
+            std::vector<uint8_t> order;
+            if (world_.terrain.hasSwampMap()) order.push_back(uint8_t(kWoodSwamp));   // west to east
+            if (world_.terrain.hasDesertMap()) order.push_back(uint8_t(kWoodDesert));
+            if (world_.terrain.hasOakMap()) order.push_back(uint8_t(kWoodOak));
+            if (world_.terrain.hasBirchMap()) order.push_back(uint8_t(kWoodBirch));
+            order.push_back(uint8_t(kWoodPine));
+            uint8_t target = 0;
+            for (size_t k = 0; k < order.size(); ++k)
+                if (hereWood & order[k]) target = order[(k + 1) % order.size()];
+            if (!target) target = order[0];
+            if (forceWood_) target = forceWood_;   // the [G] menu's pick
+            // THE SAME WOOD AGAIN IS SOMEWHERE ELSE IN IT (user 2026-09-27: "if
+            // the person is in the pine forest and selects pine forest again,
+            // then it teleports the person to a different location in the pine
+            // forest"): a spot in that wood at least kHopAwayM from here.
+            const bool sameWood = (hereWood & target) != 0;
+            constexpr float kHopAwayM = 800.0f;
             auto otherWood = [&](float x, float z) {
                 const uint8_t w = world_.terrain.woodBit(x, z);
-                return w != hereWood && world_.terrain.woodBit(x + kHopDeepM, z) == w &&
+                const float ax = x - pos_.x, az = z - pos_.z;
+                const bool away = sameWood ? ax * ax + az * az > kHopAwayM * kHopAwayM : w != hereWood;
+                return away && (w & target) && world_.terrain.woodBit(x + kHopDeepM, z) == w &&
                        world_.terrain.woodBit(x - kHopDeepM, z) == w &&
                        world_.terrain.woodBit(x, z + kHopDeepM) == w &&
                        world_.terrain.woodBit(x, z - kHopDeepM) == w;
             };
             float bx = pos_.x, bz = pos_.z;
             int bestScore = -1;
-            for (int tryN = 0; tryN < 400 && bestScore < 7; ++tryN) {
+            for (int tryN = 0; tryN < 1200 && bestScore < 7; ++tryN) {
                 const uint32_t h = sessionSalt * 2654435761u + respawnHops_ * 40503u + uint32_t(tryN) * 97u;
                 const float x = (hashUnit(0x5A17u + h, 1u) * 2.0f - 1.0f) * hx;
                 const float z = (hashUnit(0x9E37u + h, 0u) * 2.0f - 1.0f) * hz;
@@ -749,12 +994,35 @@
                 const int score = 1 + (gentle ? 1 : 0) + (wooded ? 1 : 0) + (otherWood(x, z) ? 4 : 0);
                 if (score > bestScore) { bestScore = score; bx = x; bz = z; }
             }
+            // -- THE USER'S OWN PLACES, SOMETIMES (user 2026-09-27: "save -4189
+            //    519 -633. theres a cool river here. spawn the player here
+            //    sometimes when picking the oak forest") ----------------------
+            // A third of the picks of that wood land on the saved spot instead
+            // of a random one -- unless the player is already within kHopAwayM
+            // of it, when "somewhere else" is the point. The y is not used:
+            // teleportTo stands the body on the ground it finds.
+            struct SavedSpot { uint8_t wood; float x, z; };
+            static constexpr SavedSpot kSavedSpots[] = {
+                // x +2500 for the desert and +2500 again for the swamp (2026-09-28)
+                {uint8_t(kWoodOak), 811.0f, -633.0f},   // the river in the Smokies block
+            };
+            for (const SavedSpot &sp : kSavedSpots) {
+                if (!(target & sp.wood)) continue;
+                const float ax = sp.x - pos_.x, az = sp.z - pos_.z;
+                if (ax * ax + az * az < kHopAwayM * kHopAwayM) continue;
+                if (hashUnit(0x5A7Eu + respawnHops_ * 2654435761u, sessionSalt) < 0.34f) bx = sp.x, bz = sp.z;
+            }
             hopTo(bx, bz, deferred, [this]() {
-                std::printf("v2: respawned at random in the %s forest at %.0f, %.0f\n",
-                            world_.terrain.woodName(pos_.x, pos_.z), double(pos_.x), double(pos_.z));
+                // "the desert", not "the desert forest"
+                const char *wn = world_.terrain.woodName(pos_.x, pos_.z);
+                const std::string place =
+                    std::strcmp(wn, "desert") == 0  ? std::string("desert")
+                    : std::strcmp(wn, "swamp") == 0 ? std::string("swamp")
+                                                    : std::string(wn) + " forest";
+                std::printf("v2: respawned at random in the %s at %.0f, %.0f\n", place.c_str(), double(pos_.x),
+                            double(pos_.z));
                 std::fflush(stdout);
-                consoleMsg_ = std::string("respawned -- somewhere new in the ") +
-                              world_.terrain.woodName(pos_.x, pos_.z) + " forest";
+                consoleMsg_ = std::string("respawned -- somewhere new in the ") + place;
                 consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
             });
             return;
@@ -1367,8 +1635,12 @@
             // (the loaders say so on stdout) or this stretch of the wood
             // simply drew none -- a hive is on 5% of the birches and a crop on
             // 15% of the oaks big enough to carry one.
-            if (here & ln.woods)
-                return std::string("no ") + ln.name + " in range -- walk on a little";
+            // ...BUT A POPULATION IS BORN AROUND YOU OVER A FEW SECONDS, so the
+            // command WAITS for one rather than giving up -- see tickPendingTp.
+            if (here & ln.woods) {
+                armPendingTp(ln);
+                return std::string("no ") + ln.name + " right here yet -- you'll be taken to one when it turns up";
+            }
             // WHICH OF ITS WOODS, ASKED ONCE. A row can name more than one and
             // the nearest is the only one worth either travelling to or
             // naming in the refusal below.
@@ -1376,7 +1648,7 @@
             uint8_t want = kWoodPine;
             if (!nearestWoodAt(ln.woods, &tx, &tz, &want))
                 return std::string("no ") + ln.name + " anywhere -- its row lists no wood";
-            if (world_.terrain.forced)
+            if (world_.terrain.forced && !measuredHop())
                 // -- AND IT NAMES A FLAG THAT EXISTS -----------------------
                 //
                 // The biome branch carries the paragraph about why: "restart
@@ -1389,10 +1661,12 @@
                        world_.terrain.woodName(pos_.x, pos_.z) +
                        " everywhere. restart with --all-woods for the three bands, or --" +
                        woodWord(want) + " for a world of it";
-            teleportTo(tx, tz);
+            teleportTo(tx, tz, /*dryLand=*/true);
+            // ...AND FINISH THE JOB when one is born around you -- see tickPendingTp.
+            armPendingTp(ln);
             char buf[200];
-            std::snprintf(buf, sizeof(buf), "no %s here -- the %s wood, %.0f, %.0f. "
-                                            "give it a moment",
+            std::snprintf(buf, sizeof(buf), "no %s here -- off to the %s, %.0f, %.0f. "
+                                            "you'll be taken to one when it turns up",
                           ln.name, woodWord(want), tx, tz);
             return std::string(buf);
         }

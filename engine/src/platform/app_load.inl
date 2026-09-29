@@ -197,19 +197,63 @@
                     const size_t dot = tp.rfind(".vbdem");
                     if (dot != std::string::npos) {
                         tp.replace(dot, 6, ".vbtrees");
+                        v2::loadMark("  terrain: DEM read");
                         if (world_.terrain.loadLidarTrees(tp))
                             printf("[trees] %s  %zu measured crowns\n", tp.c_str(),
                                    world_.terrain.lidarTreeCount());
+                        // AND WHICH SPECIES, from LANDFIRE (tools/evt2veg.py) --
+                        // optional; see VoxelTerrain::loadVeg.
+                        std::string vp = opt_.demPath;
+                        vp.replace(dot, 6, ".vbveg");
+                        if (world_.terrain.loadVeg(vp))
+                            printf("[veg] %s  %dx%d cells at %.0f m, %d groups (%s)\n", vp.c_str(),
+                                   world_.terrain.vegMap()->width(), world_.terrain.vegMap()->height(),
+                                   double(world_.terrain.vegMap()->cellM()), world_.terrain.vegMap()->groupCount(),
+                                   world_.terrain.vegMap()->source().c_str());
                     }
                 }
+                v2::loadMark("  terrain: lidar trees and species map");
                 if (!opt_.coverPath.empty()) {
                     if (world_.terrain.loadCover(opt_.coverPath)) {
+                        v2::loadMark("  terrain: cover read");
                         // THE BIRCH WOOD, if this measured forest has one --
                         // after the cover (it reads the lakes and the rock) and
                         // before World::build (the model sets and the scatter
                         // read it). See VoxelTerrain::buildBirchMap.
                         if (opt_.birchRegion && world_.terrain.forced) {
-                            world_.terrain.buildBirchRegion(opt_.birchSeamX);
+                            // THE SEAMS COME FROM THE JOIN ITSELF when it says
+                            // where its blocks are (tools/vbjoin.cpp writes
+                            // forest.vbjoin): the oak block (Kettle Moraine,
+                            // 2026-09-27) grew the grid west and re-centred it,
+                            // so the old constant seam would sit in the wrong
+                            // block. No sidecar: --tahoe's own birchSeamX.
+                            float birchSeam = opt_.birchSeamX;
+                            std::string jp = opt_.demPath;
+                            const size_t jdot = jp.rfind(".vbdem");
+                            if (jdot != std::string::npos) jp.replace(jdot, 6, ".vbjoin");
+                            if (jdot != std::string::npos && world_.terrain.loadJoin(jp)) {
+                                std::printf("[join] %s:", jp.c_str());
+                                for (const auto &jb : world_.terrain.joinBlocks())
+                                    std::printf("  %s (%s) x %.0f..%.0f", jb.name.c_str(), jb.role.c_str(), double(jb.x0),
+                                                double(jb.x1));
+                                std::printf("\n");
+                                if (const auto *bb = world_.terrain.joinBlock("birch")) birchSeam = bb->x1;
+                                // ...AND THE FALLBACK SPAWN FROM THE PINE BLOCK: Tahoe's 7 ha lake is
+                                // 416 m east of its block's centre, wherever the join put the block
+                                // (the oak block moved it from +2500 to +5000, 2026-09-27).
+                                if (const auto *pb = world_.terrain.joinBlock("pine"))
+                                    if (opt_.camPlace && !opt_.camGiven) opt_.camX = 0.5f * (pb->x0 + pb->x1) + 416.0f;
+                                // WEST TO EAST (2026-09-28): the swamp, then the desert, which
+                                // yields to it; the oak region yields to both.
+                                if (const auto *sb = world_.terrain.joinBlock("swamp")) {
+                                    world_.terrain.buildSwampRegion(sb->x1);
+                                    opt_.r.swampWaterX = sb->x1;   // its blackwater, see V6Params
+                                }
+                                if (const auto *db = world_.terrain.joinBlock("desert")) world_.terrain.buildDesertRegion(db->x1);
+                                if (const auto *ob = world_.terrain.joinBlock("oak")) world_.terrain.buildOakRegion(ob->x1);
+                            }
+                            world_.terrain.buildBirchRegion(birchSeam);
+                            v2::loadMark("  terrain: oak and birch regions");
                         } else if (opt_.birchWood > 0.0f && world_.terrain.forced) {
                             const auto tb = std::chrono::steady_clock::now();
                             world_.terrain.buildBirchMap(opt_.birchWood);
@@ -298,6 +342,7 @@
                 // NOT THIS WINDOW'S OWN: the island, and the channels' sea --
                 // the channel network is one flat body spanning the window, and
                 // Lake Granby's published point falls inside its footprint.
+                v2::loadMark("  terrain: cover fixes, carve");
                 poi_.build(world_.terrain.dem(), world_.terrain.cover(),
                            [this](float x, float z) {
                                const VoxelTerrain &t = world_.terrain;
@@ -343,7 +388,9 @@
         // SOMEWHERE NEW EACH TIME, but only in the viewer. --out renders one
         // frame from a named camera and the whole point of it is that the same
         // flags give the same picture, so it keeps the camera it was given.
+        v2::loadMark("  terrain: points of interest");
         if ((!opt_.outGiven || opt_.spawnPick) && !opt_.camGiven) chooseSpawn();
+        v2::loadMark("  spawn chosen");
         if (opt_.groundStats) { groundStats(); skyStats(); shutdown(0); return; }
 
         // BEFORE THE MODELS LOAD, because the load is the only moment their
@@ -365,13 +412,32 @@
                     VOXEL_M * 100.0f);
         world_.reportVolumes();
         v2::loadMark("models: read, mesh, BLAS, upload");
+        world_.reservePoolForStreaming(ctx);   // no pool growth while you walk -- see World
         if (opt_.loadTrace) world_.reportLoad();
 
         // Fill the ring before the first frame, so nobody sees a hole in the
         // ground while the workers catch up.
         t0 = std::chrono::steady_clock::now();
         const float gy = world_.terrain.heightM(opt_.camX, opt_.camZ);
+        // -- ONLY THE INNER DISC BEFORE THE FIRST FRAME (user 2026-09-28: "make
+        //    the game load faster. optimize the loading in of the game") -------
+        // The whole full-detail disc was meshed and built before anything was
+        // drawn: 5.3 s of a 38.7 s warm boot. Its outer half is scenery 200 m
+        // and more away, so it goes the far ring's way: prime kBootPrimeR
+        // chunks (~200 m, about a quarter of the disc's area), then hand the
+        // full radius back and let the rest stream in nearest-first over the
+        // first second or two -- the mechanism [G] already uses to hold the
+        // ring small while a destination loads (World::setNearRadius).
+        // V2_FULL_PRIME restores the old wait, for a capture that needs it.
+        constexpr int kBootPrimeR = 8;
+        const bool smallPrime = std::getenv("V2_FULL_PRIME") == nullptr;
+        if (smallPrime) world_.setNearRadius(kBootPrimeR, false);
         world_.primeBlocking(Vec3(opt_.camX, gy + opt_.eye, opt_.camZ));
+        if (smallPrime) world_.setNearRadius(0, true);
+        // the ring's churn and a [G] destination's detail and near far ring
+        // (7 slabs measured) -- see World::reserveAsHeadroom
+        world_.reserveAsHeadroom(512ull << 20);
+        if (std::getenv("V2_PRONG_CHECK")) world_.prongCheck();
         std::printf(
             "  world    %.2f s -- %zu chunks of %.1f m resident, %.1f M tris, %zu instances\n",
             secondsSince(t0), world_.chunkCount(), CHUNK_M, world_.residentTris() / 1e6,
@@ -791,6 +857,7 @@
         // measurement and the argument; it takes colours only, so the models
         // themselves still load below where the pool and the structures exist.
         //
+        v2::loadMark("gpu systems (dlss, physx, cuda, fog, clouds, sky, restir, sharc)");
         // HERE and not above: deriveGroundFromTrees has run, and the note on
         // the flyer band below explains what registering ahead of it does.
         if (opt_.axeOn) {
@@ -897,6 +964,7 @@
                         took, world_.palette.used(), int(mat::COUNT));
             std::fflush(stdout);
         }
+        v2::loadMark("held kit");
 
 
         // -- and what is in the air (render/butterflies.h) -------------------
@@ -916,20 +984,28 @@
         // because it runs none of the per-frame systems that would otherwise.
         if (opt_.butterflies > 0) {
             flock_.wanted = mini(opt_.butterflies, kButterflySlots);
+            world_.beginFlyerBatch();   // one GPU wait for every creature -- see World
             flock_.init(world_, opt_.butterflyDir);
+            v2::loadMark("  life: butterflies");
             // The songbirds share the band -- see kButterflySlots -- so they
             // are loaded here, beside the flock, and for the same reason: the
             // flyer models have to exist before anything is built.
             birds_.init(world_, opt_.birdDir);
+            v2::loadMark("  life: birds");
             // ...and the lake, which shares the band for the same reason and
             // has to be registered in the same window. See render/lake.h.
             lake_.load(world_, opt_.birdDir, opt_.decor);
+            v2::loadMark("  life: lake");
             flock2_.load(world_, opt_.birdDir);
+            v2::loadMark("  life: songbird flock");
             // ...and the bunnies, in the same window and for the same reason:
             // every flyer-band model has to be registered before anything is
             // built. opt_.birdDir is assets/life, which is where they live.
             bunnies_.load(world_, opt_.birdDir + "/bunny");
+            v2::loadMark("  life: bunnies");
+            v2::loadMark("  life: the player's body");
             bees_.load(world_, opt_.birdDir);
+            v2::loadMark("  life: bees");
             // ...AND THE ANT, THE FLY, THE LADYBUG AND THE FROG. After the
             // bees for the reason everything here is ordered: the palette is
             // served first-come (see World::prewarmRoom), and these four are
@@ -956,6 +1032,7 @@
             // fewer palette entry than before.
             if (opt_.smokeIor > 0.0f) particles_.setSmokeIor(opt_.smokeIor);
             particles_.load(world_, &tracer_);
+            v2::loadMark("  life: particles");
             critters_.load(world_, opt_.birdDir, particles_.ready() ? particles_.sparkRgb()
                                                                     : nullptr,
                            particles_.sparkMtl());
@@ -963,6 +1040,9 @@
             // than loaded -- see Bullets::useModel and the header's note on why
             // a tracer round wants exactly the spark's private emissive
             // material and nothing of its own.
+            v2::loadMark("  life: critters");
+            // THE FROG ON THE ASSET EDITOR'S DECK -- see Bunnies::setFrogStrip.
+            bunnies_.setFrogStrip(critters_.frogHopFrames());
             bullets_.useModel(particles_.sparkModel());
             // ...and the override, if one was given. After load(), which is
             // what registers the material the emitter is keyed on.
@@ -1015,6 +1095,8 @@
             // call. Being last costs the arcade nothing -- it is not competing
             // with anybody for entries any more, which is the whole point of
             // it having a table.
+            world_.endFlyerBatch();   // every creature's structure, compacted in one wait
+            v2::loadMark("  life: structures compacted");
             world_.prepareLevelPalette();
 
             // -- ...AND A TABLE FOR EVERY MODEL THAT LOADED AFTER THE WORLD --
@@ -1120,6 +1202,7 @@
         // of azimuth away, which moved every shadow in the frame and made a
         // matched comparison against the OptiX engine impossible.
         //
+        v2::loadMark("creatures (butterflies, birds, lake, critters)");
         // The clock is a VIEWER concept. Offline renders one frame at one sun,
         // named on the command line and reproducible from it.
         if (opt_.checkDemod) {
@@ -1272,13 +1355,18 @@
             return;
         }
 
-        nudgeOutOfSolids();
-
         player_.walk = opt_.speed;
         player_.fly = opt_.startFly;
         player_.eye = opt_.eye;
         held_.sway = opt_.handSway;
+        // PLACED FIRST, THEN NUDGED (2026-09-28). nudgeOutOfSolids asks about
+        // player_.pos, and before this line that is the default -- the world
+        // origin. Once the desert join put a Boundary Waters lake there, every
+        // spawn was "blocked" (wet), stepped clear of the ORIGIN, and written
+        // back over camX: the player opened beside x 0, z 0 wherever the spawn
+        // had been chosen.
         player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
+        nudgeOutOfSolids();
         pos_ = player_.eyePosition();
         yaw_ = opt_.yaw;
         pitch_ = opt_.pitch;
@@ -1358,6 +1446,10 @@
         // background would otherwise chop away audibly in a minimised window.
         if (opt_.soundOn && !opt_.outGiven && !opt_.background && audio_.open()) {
             ambience_.open(audio_, opt_.sound, opt_.ambience);
+            // ...and the desert's wind, where there is a desert to hear it in.
+            if (world_.terrain.hasDesertMap() || (world_.terrain.forced && world_.terrain.biome == Biome::Desert))
+                desertBed_.open(audio_, opt_.soundDir + "/desert_ambience.mp4", kDesertBedGain * opt_.ambience,
+                                /*palindrome=*/true);
             // -- AND THE FOOTSTEPS ------------------------------------
             //
             // v1's own level, ported as it stands: 0.372, which its note
@@ -2168,6 +2260,11 @@
             shutdown(0);
             return;
         }
+        if (opt_.glideTest) {
+            runGlideTest();
+            shutdown(0);
+            return;
+        }
         if (opt_.chipHoldTest) {
             runChipHoldTest();
             shutdown(0);
@@ -2207,6 +2304,7 @@
             return;
         }
 
+        v2::loadMark("onLoad done (held items, room, level, ...)");
         printHelp();
         lastTime_ = std::chrono::steady_clock::now();
     }
@@ -2240,7 +2338,17 @@
         float life = 0.0f;     // every population's update
         float pub = 0.0f;      // ...and every population's publish
         int adopted = 0;
+        // THIS FRAME'S CPU SEGMENTS (see CpuSeg), so a bad frame that none of
+        // the columns above explain -- "unaccounted" -- says which block of
+        // onFrameRender it was spent in. (user 2026-09-27: "Im still getting
+        // frame spikes ... investigate further".)
+        float seg[16] = {};
+        // ...AND THE GPU'S PASSES, under --profile: (event, ms) for every
+        // profiled pass over 0.5 ms. A spike that lands in "pre" is Reflex
+        // waiting for the device, so its cause is in here, one frame back.
+        std::vector<std::pair<int, float>> gpu;
     };
+    std::vector<std::string> hitchEvName_;   // HitchFrame::gpu's event index -> name
     std::vector<HitchFrame> hitch_;
     World::Profile hitchWas_{};
     // -- AND THE SAME, FOR THE LOUD-FRAME WARNING -------------------------
@@ -2282,13 +2390,46 @@
         "render setup", "publish + refit", "record gpu work", "fg tag + blit + hud",
         "recorder, stats, tail"};
     double segSum_[kSegCount] = {}, segWorst_[kSegCount] = {};
+    double segFrame_[kSegCount] = {};   // this frame's, for --hitch; reset when it is recorded
+    static_assert(int(kSegCount) <= 16, "HitchFrame::seg holds 16");
     long segFrames_ = 0;
     std::chrono::steady_clock::time_point segMark_;
-    void segBegin() { segMark_ = std::chrono::steady_clock::now(); }
+    // Video memory in use now, GB (DXGI's CurrentUsage); -1 if unreported.
+    // The same query as the load's "gpu" line, for reports mid-game.
+    double vramUsedGB() { return vramGB(false); }
+    // What the OS will let this process have -- the Budget DXGI reports, which
+    // is below the card's size by whatever else the desktop is holding.
+    double vramBudgetGB() { return vramGB(true); }
+    double vramGB(bool budget) {
+        ID3D12Device *d3d = getDevice()->getNativeHandle().as<ID3D12Device *>();
+        IDXGIFactory4 *fac = nullptr;
+        double gb = -1.0;
+        if (d3d && SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), (void **)&fac))) {
+            IDXGIAdapter1 *ad1 = nullptr;
+            if (SUCCEEDED(fac->EnumAdapterByLuid(d3d->GetAdapterLuid(), __uuidof(IDXGIAdapter1), (void **)&ad1)) &&
+                ad1) {
+                IDXGIAdapter3 *ad3 = nullptr;
+                DXGI_QUERY_VIDEO_MEMORY_INFO vm{};
+                if (SUCCEEDED(ad1->QueryInterface(__uuidof(IDXGIAdapter3), (void **)&ad3)) && ad3) {
+                    if (SUCCEEDED(ad3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vm)))
+                        gb = double(budget ? vm.Budget : vm.CurrentUsage) / (1024.0 * 1024.0 * 1024.0);
+                    ad3->Release();
+                }
+                ad1->Release();
+            }
+            fac->Release();
+        }
+        return gb;
+    }
+    void segBegin() {
+        segMark_ = std::chrono::steady_clock::now();
+        for (double &v : segFrame_) v = 0.0;   // once a frame: see onFrameRender's first line
+    }
     void segEnd(CpuSeg s) {
         const auto t = std::chrono::steady_clock::now();
         const double ms = std::chrono::duration<double, std::milli>(t - segMark_).count();
         segSum_[s] += ms;
+        segFrame_[s] += ms;
         if (ms > segWorst_[s]) segWorst_[s] = ms;
         segMark_ = t;
     }

@@ -1,0 +1,244 @@
+"""glb_frames.py -- run inside Blender: sample a rigged glb's animations into posed
+meshes, for tools/bake_animals.py.
+
+  blender -b --factory-startup -P tools/glb_frames.py -- IN.glb OUT.npz SPEC.json
+
+SPEC.json: {"exclude": ["Icosphere", ...],                 # object names left out
+            "clips": {"walk": {"action": "Walk", "frames": 16},
+                      "graze": {"action": "Stand_Eating_01", "frames": 12,
+                                "range": [40, 100]}, ...}}
+  frames are sampled evenly over [range) (default the action's whole range; a
+  cycle's last frame is its first again, so it is left out).
+
+OUT.npz: tris (T,3) int, tri_rgb (T,3) uint8 from the textures at each
+triangle's centroid UV, tri_obj (T,) the object index, objs (names), and
+clip_<name> (n, V, 3) float32 world positions (Blender: Z up).
+"""
+import json
+import math
+import sys
+
+import bpy
+import numpy as np
+from mathutils import Quaternion
+
+argv = sys.argv[sys.argv.index('--') + 1:]
+src, out, specp = argv[0], argv[1], argv[2]
+spec = json.load(open(specp))
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=src)
+scene = bpy.context.scene
+excl = set(spec.get('exclude', []))
+# "include": name PREFIXES -- for a model that comes as a whole scene (the
+# alligator's river, floor and backdrop), only the animal's own meshes
+inc = spec.get('include')
+meshes = [o for o in bpy.data.objects if o.type == 'MESH' and o.name not in excl and
+          (not inc or any(o.name.startswith(p) for p in inc))]
+arms = [o for o in bpy.data.objects if o.type == 'ARMATURE']
+if spec.get('armature'):
+    arms = [a for a in arms if a.name == spec['armature']] or arms
+arm = arms[0]
+# "decimate": a ratio, for a model far denser than 10 cm voxels can use. The
+# modifier goes FIRST, before the armature, so it simplifies the REST shape
+# once and every posed frame has the same triangles.
+if spec.get('decimate'):
+    for o in meshes:
+        m = o.modifiers.new('decimate', 'DECIMATE')
+        m.ratio = float(spec['decimate'])
+        while o.modifiers.find('decimate') > 0:
+            bpy.context.view_layer.objects.active = o
+            bpy.ops.object.modifier_move_up(modifier='decimate')
+
+
+def base_image(mat):
+    """The image feeding the material's base colour, if any."""
+    if not mat or not mat.use_nodes:
+        return None, None
+    for n in mat.node_tree.nodes:
+        if n.type == 'BSDF_PRINCIPLED':
+            inp = n.inputs['Base Color']
+            if inp.is_linked:
+                node = inp.links[0].from_node
+                # through a mix / multiply to the texture
+                for _ in range(4):
+                    if node.type == 'TEX_IMAGE':
+                        return node.image, None
+                    nxt = [l.from_node for i in node.inputs if i.is_linked for l in i.links]
+                    if not nxt:
+                        break
+                    node = nxt[0]
+            c = inp.default_value
+            return None, (c[0], c[1], c[2])
+    return None, (0.6, 0.6, 0.6)
+
+
+pix_cache = {}
+
+
+def sample(img, uv):
+    if img.name not in pix_cache:
+        a = np.array(img.pixels[:], dtype=np.float32).reshape(img.size[1], img.size[0], img.channels)
+        pix_cache[img.name] = a
+    a = pix_cache[img.name]
+    h, w = a.shape[0], a.shape[1]
+    x = int((uv[0] % 1.0) * (w - 1))
+    y = int((uv[1] % 1.0) * (h - 1))
+    return a[y, x, :3]
+
+
+# -- the static topology and the colours, from the rest pose -----------------
+dg = bpy.context.evaluated_depsgraph_get()
+tris, rgb, tobj, offsets = [], [], [], []
+voff = 0
+evals = []
+for oi, o in enumerate(meshes):
+    e = o.evaluated_get(dg)
+    me = e.to_mesh()
+    evals.append((e, me))
+    me.calc_loop_triangles()
+    uvl = me.uv_layers.active.data if me.uv_layers.active else None
+    for lt in me.loop_triangles:
+        tris.append([voff + v for v in lt.vertices])
+        mat = me.materials[lt.material_index] if len(me.materials) else None
+        img, flat = base_image(mat)
+        if img is not None and uvl is not None:
+            uv = np.mean([uvl[l].uv[:] for l in lt.loops], axis=0)
+            c = sample(img, uv)
+        else:
+            c = np.array(flat if flat else (0.6, 0.6, 0.6))
+        # ALREADY sRGB: an 8-bit texture's Image.pixels are its stored values
+        # over 255, not linearised -- converting again washed every coat out
+        # (the camel came out white). A flat base colour IS linear, though.
+        if img is None:
+            c = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(np.clip(c, 0, 1), 1 / 2.4) - 0.055)
+        rgb.append(np.clip(c * 255 + 0.5, 0, 255).astype(np.uint8))
+        tobj.append(oi)
+    offsets.append(voff)
+    voff += len(me.vertices)
+
+result = {'tris': np.array(tris, np.int32), 'tri_rgb': np.array(rgb, np.uint8),
+          'tri_obj': np.array(tobj, np.int32), 'objs': np.array([o.name for o in meshes])}
+
+
+def posed():
+    dg = bpy.context.evaluated_depsgraph_get()
+    vs = []
+    for o in meshes:
+        e = o.evaluated_get(dg)
+        m = e.to_mesh()
+        M = np.array(e.matrix_world)
+        co = np.empty(len(m.vertices) * 3, np.float32)
+        m.vertices.foreach_get('co', co)
+        co = co.reshape(-1, 3)
+        vs.append(co @ M[:3, :3].T + M[:3, 3])
+        e.to_mesh_clear()
+    return np.concatenate(vs, 0)
+
+
+IK = {}   # leg bone -> (its IK constraint, the empty it reaches for)
+BENT = []  # (pose bone, its rotation before the bend) -- put back before the next frame_set,
+           # or a bone the action does not key would bend further every frame
+
+
+def reach_restore():
+    while BENT:
+        pb, q = BENT.pop()
+        pb.rotation_quaternion = q
+
+
+def reach_ready(r):
+    """The IK pins a "reach" needs, made once: each named leg bone's tail is
+    held where the action put it, so a spine bent down folds the legs instead
+    of pushing the feet through the ground."""
+    for lb in r.get('ik', []):
+        if lb in IK:
+            continue
+        e = bpy.data.objects.new('ik_' + lb, None)
+        bpy.context.scene.collection.objects.link(e)
+        c = arm.pose.bones[lb].constraints.new('IK')
+        c.target = e
+        c.chain_count = 2
+        c.influence = 0.0
+        IK[lb] = (c, e)
+
+
+def reach_apply(r, w):
+    """A "reach" (the camel's graze): the action's own pose, then each
+    [bone, [axis], degrees] of r['bends'] turned a further w of the way, with
+    r['ik']'s feet pinned where they stood. Called straight after frame_set."""
+    for c, _ in IK.values():
+        c.influence = 0.0
+    if w <= 0.0:
+        return
+    bpy.context.view_layer.update()
+    pins = {lb: arm.matrix_world @ arm.pose.bones[lb].tail for lb in r.get('ik', [])}
+    for bone, axis, deg in r['bends']:
+        pb = arm.pose.bones[bone]
+        BENT.append((pb, pb.rotation_quaternion.copy()))
+        pb.rotation_quaternion = pb.rotation_quaternion @ Quaternion(axis, math.radians(deg * w))
+    for lb, at in pins.items():
+        c, e = IK[lb]
+        e.location = at
+        c.influence = 1.0
+    bpy.context.view_layer.update()
+
+
+def sample_action(c):
+    act = bpy.data.actions.get(c['action'])
+    if act is None:
+        print('MISSING ACTION', c['action'])
+        return []
+    if arm.animation_data is None:
+        arm.animation_data_create()
+    arm.animation_data.action = act
+    try:
+        if act.slots and arm.animation_data.action_slot is None:
+            arm.animation_data.action_slot = act.slots[0]
+    except AttributeError:
+        pass
+    a0, a1 = c.get('range') or list(act.frame_range)
+    n = c['frames']
+    frames = []
+    r = c.get('reach')
+    if r:
+        reach_ready(r)
+    for i in range(n):
+        t = a0 + (a1 - a0) * i / (n if c.get('loop', True) else max(1, n - 1))
+        fi = int(np.floor(t))
+        reach_restore()
+        scene.frame_set(fi, subframe=float(t - fi))
+        # "reach": {"bends": [[bone, [x,y,z], deg], ...], "ik": [leg bones],
+        #           "w": [from, to]} -- eased over the part
+        if r:
+            w0, w1 = r.get('w', [1.0, 1.0])
+            u = i / max(1, n - 1)
+            u = u * u * (3.0 - 2.0 * u)
+            reach_apply(r, w0 + (w1 - w0) * u)
+        frames.append(posed())
+    if r:
+        reach_restore()
+        reach_apply(r, 0.0)
+    print('CLIP', c['action'], a0, a1, n)
+    fps = scene.render.fps / scene.render.fps_base
+    return frames, (a1 - a0) / fps
+
+
+# A clip is one action, or PARTS played one after another (the bear's rise
+# onto its hind legs, then the hold).
+for cname, c in spec['clips'].items():
+    frames, secs, first, lens = [], 0.0, None, []
+    for part in c.get('parts', [c]):
+        fs, dur = sample_action(part)
+        frames += fs
+        secs += dur
+        lens.append(len(fs))
+        if first is None:
+            first = len(fs)
+    if frames:
+        result['clip_' + cname] = np.array(frames, np.float32)
+        # how long the artist made it, and where its first part ends
+        result['dur_' + cname] = np.array([secs, first], np.float32)
+        result['parts_' + cname] = np.array(lens, np.int32)
+
+np.savez_compressed(out, **result)
+print('WROTE', out, len(tris), 'tris')

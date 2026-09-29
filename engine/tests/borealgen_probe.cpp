@@ -67,10 +67,11 @@ int main(int argc, char **argv) {
         std::printf("%2zu species %2d  %3d x %3d x %3d  voxels %6ld  %s%s\n", i, borealgen::bgSpeciesOf(int(i)), m.sx,
                     m.sy, m.sz, n, ok ? "ok" : "FAIL ", why.c_str());
     }
-    // three rows: shrubs, ground layer, floor -- each scaled to be seen
-    const int rows[4] = {0, 12, 25, 36};
-    const int scale[3] = {3, 6, 4};
-    for (int row = 0; row < 3; ++row) {
+    // four rows: shrubs, ground layer, floor, the Sierra's dead wood -- each
+    // scaled to be seen
+    const int rows[5] = {0, 12, 25, 36, borealgen::kBgCount};
+    const int scale[4] = {3, 6, 4, 4};
+    for (int row = 0; row < 4; ++row) {
         const int S = scale[row];
         int W = 20, H = 0;
         for (int i = rows[row]; i < rows[row + 1]; ++i) { W += set[size_t(i)].sx * S + 12; H = std::max(H, set[size_t(i)].sz * S); }

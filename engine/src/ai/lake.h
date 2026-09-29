@@ -329,7 +329,7 @@ inline constexpr float kDuckNearPadM = 0.5f;
 // IT COSTS 54 SLOTS IN THE LAKE BAND, and kLakeSlots must be raised by exactly
 // the same amount: the static_assert below is an EQUALITY, deliberately, for
 // the reason its own note gives.
-inline constexpr int kLilyCount = 78;
+inline constexpr int kLilyCount = 39;   // halved (user 2026-09-27: "way to many lilly pads") -- was 78
 inline constexpr int kDflyCount = 4;   // halved (user 2026-09-13)
 
 // ---------------------------------------------------------------------------
@@ -3397,6 +3397,14 @@ class LakeLife {
                 if (terrain_ && !(woods & kWoodArctic) &&
                     terrain_->arcticMix(st.x, st.z) >= 0.5f)
                     continue;
+                // -- ...AND NOT THE SWAMP, 2026-09-28 --------------------------
+                //
+                // (user: "rmeove all the other life thats currently in the
+                //  swamp".) Its roster is by name -- the dragonflies stay, and
+                //  the lily pads, which are plants -- so those two callers name
+                //  kWoodSwamp and every fish and duck is refused here.
+                if (terrain_ && !(woods & kWoodSwamp) && terrain_->swampMix(st.x, st.z) >= 0.5f)
+                    continue;
                 // ...NOR A CHANNEL THAT OPENS ONTO IT. The half of a channel
                 // on the far side of the border belongs to the neighbouring
                 // piece by the map, and by the eye it is the same cold water
@@ -3724,7 +3732,7 @@ class LakeLife {
             if (p.live || lily_.empty()) continue;
             if (!gatheredPads) {
                 gatherSites(player, kPadCellM, kPadSalt, 0.15f, kPadBirthMinM, kPadBirthFarM,
-                            padReachM);
+                            padReachM, kWoodSwamp);
                 gatheredPads = true;
             }
             // -- AND THE LEAF HAS TO FIT, WHICH IS NOT WHAT THE SITE SAYS ---
@@ -3791,7 +3799,7 @@ class LakeLife {
             Dfly &d = flies_[i];
             if (d.live || dfly_.empty() || dflyHold_.held(int(i))) continue;   // see KillHold
             if (!gatheredFlies) {
-                gatherSites(player, kDflyCellM, kDflySalt, 0.15f);
+                gatherSites(player, kDflyCellM, kDflySalt, 0.15f, kBirthMinM, kBirthFarM, kLakePlaceM, kWoodSwamp);
                 gatheredFlies = true;
             }
             const Site *st = freeSite([&](int cx, int cz) {
@@ -3859,7 +3867,8 @@ class LakeLife {
         // re-placed on -- see padReachM. The pads are the only caller with a
         // reach of their own, so the test is on the salt.
         gatherSites(player, cellM, salt, 0.15f, birthMinM, birthFarM,
-                    salt == kPadSalt ? padReachM : kLakePlaceM);
+                    salt == kPadSalt ? padReachM : kLakePlaceM,
+                    (salt == kPadSalt || salt == kDflySalt) ? uint8_t(kWoodSwamp) : uint8_t(0));
         const Site *want = nullptr;
         for (const Site &st : sites_) {
             if (claimed(v, st.cx, st.cz, owns)) continue;   // sorted, nearest first

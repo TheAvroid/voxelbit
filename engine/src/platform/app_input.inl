@@ -38,7 +38,7 @@
         if (e.key == Input::Key::F) {
             // OFF KEEPS THE MOMENTUM -- see Player::leaveFlight.
             if (player_.fly) player_.leaveFlight();
-            else player_.fly = true;
+            else player_.enterFlight();
             std::printf("v2: %s\n", player_.fly ? "flying" : "walking");
             std::fflush(stdout);
             return true;
@@ -159,6 +159,13 @@
         // off it: Falcor's SampleApp toggles its profiler on an unmodified P
         // only when onKeyEvent returns false.
         if (e.key == Input::Key::P) return true;
+        // -- [L] -- THE WATER PANEL, BACK (user 2026-09-28: "bring me back the
+        //    water settings on the l toggle") -------------------------------
+        // A toggle, as it was; ESC still closes it too.
+        if (e.key == Input::Key::L && !consoleOpen_ && !menuOpen_) {
+            setWaterPanelOpen(!waterPanelOpen_);
+            return true;
+        }
         // [O] -- THE BUILDING LEVEL, AND O AGAIN TO COME BACK.
         //
         // The asset deck's door, with the deck's own reasoning ("A different
@@ -418,7 +425,12 @@
                 // FOUND WITHOUT BEING TOLD, so the hint that would have taught
                 // it ten seconds in never runs. See App::drawNotice.
                 respawnUsed_ = true;
-                respawnToNextBiome(/*deferred=*/true);   // loads there first -- see hopTo
+                // HELD, IT IS A MENU -- see biomeMenu_. The cursor is freed so
+                // the names can be clicked; letting go of G closes it.
+                if (!hopPending() && !biomeMenu_) {
+                    biomeMenu_ = true;
+                    setCapture(false);
+                }
             }
             return true;
         }
@@ -599,7 +611,7 @@
         }
 
         // The mouse belongs to whichever panel is up.
-        if (menuOpen_ || waterPanelOpen_) return false;
+        if (menuOpen_ || waterPanelOpen_ || biomeMenu_) return false;
 
         // -- IN THE ROOM, A CLICK IS A BUTTON PRESS AND NOTHING ELSE --------
         //

@@ -1191,6 +1191,31 @@
                                   ImVec2(cx + arm, ty + arm * 1.5f), gold);
         }
 
+        // ---- the biome name ---------------------------------------------------
+        //
+        // (user 2026-09-27: "can you display the biome name in the top middle of
+        //  the screen".) The wood the player stands in, from the terrain's own
+        // answer (VoxelTerrain::woodName -- the same one /locate and the life
+        // tables use), centred under the compass, or at the top without it.
+        // Drawn exactly as the compass is: the viewport's foreground list and
+        // the face's own ruler, so it is on the screen and centred.
+        {
+            const char *w = world_.terrain.woodName(pos_.x, pos_.z);
+            const char *label = !std::strcmp(w, "pine")     ? "pine forest"
+                                : !std::strcmp(w, "birch")  ? "birch forest"
+                                : !std::strcmp(w, "oak")    ? "oak forest"   // the Smokies' (user 2026-09-27: "just oak forest")
+                                : !std::strcmp(w, "cherry") ? "cherry forest"
+                                                            : w;   // desert, arctic
+            // AS BIG AS "loading..." (user 2026-09-27: "making the loading text
+            // as big as the biome text") -- the same call, noticeText at scale
+            // 1 with the same tracking, so the two can never drift apart. Under
+            // the compass's letters and arrow when it is on.
+            const float cpx = px3_ ? px3_->FontSize : maxf(1.0f, v2FontPx(fbH));
+            const float y = opt_.compass ? 12.0f + cpx * 1.2f + maxf(3.0f, cpx * 0.33f) * 1.5f + cpx * 0.8f : 12.0f;
+            // half size (user 2026-09-27), with "loading..." -- see app_hud.inl
+            noticeText(pGui, label, fbW * 0.5f, y, 0.5f, 0.95f, ImVec4(0.93f, 0.93f, 0.9f, 1.0f), /*tracking=*/1.5f);
+        }
+
         // ---- what the recorder has to say, top left ------------------------
         //
         // IT IS DRAWN INTO THE WINDOW, NOT INTO THE FRAME, so it can never end
@@ -1494,6 +1519,58 @@
             // above went straight to the draw list, which ImGui does not
             // measure. Without this the box is empty and collapses.
             ImGui::Dummy(ImVec2(wide, rs.y));
+        }
+
+        // ---- [G] held: the biome menu -------------------------------------
+        // See biomeMenu_. One card in the settings' skin, centred, a button a
+        // biome; a click goes there, letting go of G closes it.
+        // V2_BIOME_MENU_TEST opens it and holds it open, so a --shot-ui run can
+        // capture it without a key held.
+        static const bool kMenuTest = std::getenv("V2_BIOME_MENU_TEST") != nullptr;
+        if (kMenuTest && !hopPending()) biomeMenu_ = true;
+        if (biomeMenu_) {
+            bool close = !kMenuTest && !getInputState().isKeyDown(Input::Key::G);
+            int pick = -1;
+            if (!close) {
+                const std::vector<BiomeItem> items = biomeMenuItems();
+                cardSkin skin;
+                px3Font face(px3_);
+                ImGui::SetNextWindowPos(ImVec2(fbW * 0.5f, fbH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+                // ROUND, AND THE BUTTONS PILLS (user 2026-09-27: "make the menu
+                // have rounded corners. make all the boxes round ... make the
+                // boxes inside the main box pill shaped"). ImGui clamps a
+                // rounding to half the shorter side, so 999 is a full pill.
+                // cardEdge follows WindowRounding, so the gold edge curves too.
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, maxf(12.0f, fbH * 0.018f));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 999.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 999.0f);
+                ImGui::Begin("##v2biomes", nullptr, cardWinFlags() | ImGuiWindowFlags_NoMove);
+                if (!px3_) ImGui::SetWindowFontScale(v2FontPx(fbH) / maxf(1.0f, ImGui::GetFontSize()));
+                const float bw = maxf(220.0f, fbH * 0.16f);
+                // CENTRED over the buttons (user 2026-09-27: "make the teleport
+                // text in the middle"): the buttons set the card's width, so the
+                // heading is placed on theirs, which is known on the first frame.
+                ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x +
+                                     maxf(0.0f, (bw - ImGui::CalcTextSize("teleport").x) * 0.5f));
+                cardHead("teleport");
+                ImGui::Spacing();
+                for (size_t i = 0; i < items.size(); ++i) {
+                    const std::string label =
+                        items[i].name + (items[i].here ? "  (here)" : "") + "##b" + std::to_string(i);
+                    if (ImGui::Button(label.c_str(), ImVec2(bw, 0.0f))) pick = int(i);
+                }
+                cardEdge();
+                ImGui::End();
+                ImGui::PopStyleVar(3);
+                if (pick >= 0) {
+                    close = true;
+                    respawnToBiome(items[size_t(pick)].key);
+                }
+            }
+            if (close) {
+                biomeMenu_ = false;
+                setCapture(true);
+            }
         }
 
         // ---- the console --------------------------------------------------

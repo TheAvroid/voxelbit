@@ -1,0 +1,58 @@
+{
+ "exclude": [
+  "Icosphere"
+ ],
+ "clips": {
+  "walk": {
+   "action": "Walk",
+   "frames": 24
+  },
+  "run": {
+   "action": "Run",
+   "frames": 12
+  },
+  "idle": {
+   "action": "Stand_Idle_01",
+   "frames": 32
+  },
+  "graze": {
+   "action": "Stand_Eating_01",
+   "frames": 32,
+   "range": [
+    20,
+    100
+   ]
+  },
+  "drink": {
+   "action": "Stand_Eating_01",
+   "frames": 32,
+   "range": [
+    100,
+    176
+   ]
+  },
+  "alert": {
+   "parts": [
+    {
+     "action": "Trans_Stand_to_StandHind",
+     "frames": 8,
+     "loop": false
+    },
+    {
+     "action": "Trans_Stand_to_StandHind",
+     "frames": 1,
+     "range": [
+      72,
+      72
+     ]
+    },
+    {
+     "action": "Trans_StandHind_to_Stand",
+     "frames": 8,
+     "loop": false
+    }
+   ],
+   "speedup": 6.0
+  }
+ }
+}

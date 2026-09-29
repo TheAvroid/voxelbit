@@ -57,7 +57,9 @@
         // the whole world, and the ice has none of the trunks it describes --
         // so on a glacier this would still be playing a wood full of birdsong.
         // Faded on the weight, so the chorus thins out across the seam.
-        const float wood = 1.0f - t.arcticMix(x, z);
+        // ...AND NO SONGBIRDS IN THE DESERT (user 2026-09-28: "remove the bird
+        // sounds out of the desert") -- the same fade across its edge.
+        const float wood = (1.0f - t.arcticMix(x, z)) * (1.0f - clampf(t.desertMix(x, z), 0.0f, 1.0f));
         return wet * wood * (closure < 0.0f ? 0.0f : (closure > 1.0f ? 1.0f : closure));
     }
 

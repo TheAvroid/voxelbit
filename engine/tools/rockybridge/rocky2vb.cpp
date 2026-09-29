@@ -76,6 +76,12 @@ int main(int argc, char **argv) {
     // (green and darker than 95) was tuned on Sierra conifer shade and called
     // Minnesota's sunlit broadleaf canopy "meadow" with forest speckle.
     const bool smoothForest = [] { const char *e = std::getenv("RB_FOREST"); return e && std::string(e) == "smooth"; }();
+    // RB_DESERT=1 (2026-09-28, the Sonoran block): no snow -- pale desert
+    // pavement passes the snow test -- and water only where the photograph
+    // is blue as well as dark; and the ground ramp is sampled from ALL bare
+    // ground, not only rock and snow, because in a desert the open floor IS
+    // the ground colour.
+    const bool desert = [] { const char *e = std::getenv("RB_DESERT"); return e && e[0] == '1'; }();
     std::vector<float> sr, sgc, sb;
     float lumThr = 0.0f;
     if (smoothForest && gotC) {
@@ -125,9 +131,9 @@ int main(int argc, char **argv) {
                     flat = std::fabs(dem[size_t(j + b2) * size_t(W) + size_t(i + a2)] - dem[k]) < 0.02f;
             uint8_t c = Meadow;
             if (!gotC) c = flat ? Water : grade > 1.19f ? Rock : Meadow;
-            else if (flat && mx < 110) c = Water;
+            else if (!desert && flat && mx < 110) c = Water;
             else if (b > r + 12 && b >= g && mx < 150 && grade < 0.02f) c = Water;
-            else if (mn > 185 && mx - mn < 30) c = Snow;
+            else if (!desert && mn > 185 && mx - mn < 30) c = Snow;
             else if (!smoothForest && green && mx < 95) c = Forest;
             else if (smoothForest && sgc[k] + 1.0f >= sr[k] &&
                      0.3f * sr[k] + 0.55f * sgc[k] + 0.15f * sb[k] < lumThr) c = Forest;
@@ -144,7 +150,7 @@ int main(int argc, char **argv) {
     constexpr int K = 10;
     std::vector<std::array<float, 3>> samp;
     for (size_t k = 0; k < n; k += 13)
-        if (cls[k] == Rock || cls[k] == Snow) samp.push_back({float(rgb[k * 3]), float(rgb[k * 3 + 1]), float(rgb[k * 3 + 2])});
+        if (cls[k] == Rock || cls[k] == Snow || (desert && cls[k] == Meadow)) samp.push_back({float(rgb[k * 3]), float(rgb[k * 3 + 1]), float(rgb[k * 3 + 2])});
     while (samp.size() < size_t(K)) samp.push_back({128, 128, 128});
     std::sort(samp.begin(), samp.end(), [](const auto &a, const auto &b) { return a[0] + a[1] + a[2] < b[0] + b[1] + b[2]; });
     float cen[K][3];

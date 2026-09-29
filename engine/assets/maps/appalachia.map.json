@@ -1,0 +1,76 @@
+{
+    "map": {
+        "name": "voxelbit Appalachian oak forest: Hazel Creek, Fontana Lake, Great Smoky Mountains NP, North Carolina",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NAIP 2020 m_3508327_se_17_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/smokies/naip/m_3508327_se_17_060_20200908.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2020 m_3508327_sw_17_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/smokies/naip/m_3508327_sw_17_060_20200908.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2020 m_3508334_ne_17_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/smokies/naip/m_3508334_ne_17_060_20200908.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2020 m_3508335_ne_17_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/smokies/naip/m_3508335_ne_17_060_20200908.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2020 m_3508335_nw_17_0",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/smokies/naip/m_3508335_nw_17_060_20200908.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m USGS_1M_17_x25y393_NC_Phase5_2018_A18",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/smokies/dem/USGS_1M_17_x25y393_NC_Phase5_2018_A18.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_17_x25y394_NC_Phase5_2018_A18",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/smokies/dem/USGS_1M_17_x25y394_NC_Phase5_2018_A18.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            }
+        ]
+    }
+}

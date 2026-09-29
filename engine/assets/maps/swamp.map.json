@@ -1,0 +1,68 @@
+{
+    "map": {
+        "name": "voxelbit cypress swamp: Lake Fausse Pointe, Atchafalaya Basin, Louisiana",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3009160_ne_15_03",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/swamp/naip/m_3009160_ne_15_030_20211114.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3009160_nw_15_03",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/swamp/naip/m_3009160_nw_15_030_20211114.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3009160_se_15_03",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/swamp/naip/m_3009160_se_15_030_20211114.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_3009160_sw_15_03",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/swamp/naip/m_3009160_sw_15_030_20211114.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m USGS_one_meter_x63y333_LA_Atchafalaya2_2012",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/swamp/dem/USGS_one_meter_x63y333_LA_Atchafalaya2_2012.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_15_x63y333_LA_Catahoula_Concordia_2017_D17",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/swamp/dem/USGS_1M_15_x63y333_LA_Catahoula_Concordia_2017_D17.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            }
+        ]
+    }
+}

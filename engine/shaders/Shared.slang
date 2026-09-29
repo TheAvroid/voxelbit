@@ -726,8 +726,10 @@ static const float3 kHurtRed = float3(1.0f, 0.07f, 0.055f);
 // an animal is a few hundred, so the same radiance would be a flare.
 static const float kHurtNits = 6.0f;
 
-static const int kHoloSlots = 5;      // four pause-room buttons + the hand
+static const int kHoloSlots = 9;      // four pause-room buttons + the hand + four dropped stacks
 static const int kHoloHand = 4;       // ...and which one the hand's is
+static const int kHoloDrop0 = 5;      // the x-number over a stack on the ground (2026-09-28)
+static const int kHoloDrops = 4;      // ...and how many can show at once -- the nearest
 static const int kHoloCols = 5;       // a glyph's own grid
 static const int kHoloRows = 6;       // five for the letter, a sixth for the tail of a g
 static const int kHoloAdvance = 6;    // ...and the sixth column is the gap between them
@@ -975,7 +977,11 @@ struct V6Params
     // rim of the far ring reads as distance rather than as a cut. 0 = none.
     float aerialSigma;
     float farEdge;
-    float sparkPad2;
+    // THE SWAMP'S BLACKWATER (2026-09-28), in the row's last pad: world x of
+    // the cypress swamp's seam. Water WEST of it is tannin-stained -- tea
+    // brown, opaque at a metre -- rather than the lakes' clear blue-green; see
+    // waterMediumAt in Trace.cs.slang. -1e30 = no swamp.
+    float swampWaterX;
 
     // Each cascade's min corner in world metres, and its cell size. Snapped to
     // a whole number of cells host-side; the shader only ever reads them.

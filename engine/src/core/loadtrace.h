@@ -24,6 +24,7 @@
 // which for this binary is Streamline and the NGX signature checks, and those
 // are not free.
 // ---------------------------------------------------------------------------
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 
@@ -39,7 +40,15 @@ inline std::chrono::steady_clock::time_point &loadT0() {
 // Print the time since start and since the previous mark. The GAP is the
 // number that matters: a milestone's own cost is the distance from the one
 // before it, and a total tells you nothing about which call to look at.
+// HOW MANY MILESTONES THE LOAD HAS PASSED, traced or not -- the loading
+// screen's bar reads it (see platform/splash.h).
+inline std::atomic<int> &loadMarkCount() {
+    static std::atomic<int> n{0};
+    return n;
+}
+
 inline void loadMark(const char *what) {
+    loadMarkCount().fetch_add(1, std::memory_order_relaxed);
     if (!loadTraceOn) return;
     static std::chrono::steady_clock::time_point prev = loadT0();
     const auto now = std::chrono::steady_clock::now();

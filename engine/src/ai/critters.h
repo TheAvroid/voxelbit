@@ -36,6 +36,7 @@
 #include "core/noise.h"
 #include "core/vecmath.h"
 #include "world/world.h"
+#include "ai/bunnies.h"   // kFrogHopBake -- the frog's hop is the asset editor's now
 #include "player/collide.h"
 #include "voxel/vox.h"
 
@@ -373,16 +374,15 @@ static_assert(kFireflyCount + kAntCount + kHouseflyCount + kLbugCount + kFrogCou
 //
 // and the 17 cross-checks against v1, which documents the hop as 17 frames.
 // ---------------------------------------------------------------------------
-inline constexpr int kFrogHopFrames = 17;
+// kFrogHopFrames is in ai/bunnies.h now, beside kFrogHopBake.
 inline constexpr int kFrogRibbetFrames = 14;
 inline constexpr int kFrogTongueFrames = 24;
 inline constexpr int kFrogHopShape = 13, kFrogRibbetShape = 5, kFrogTongueShape = 9;
 inline constexpr float kFrogFps = 24.0f;
 // [up, forward] in VOXELS, per hop frame. Forward is negative because the
 // model's nose is at -y; the leap is 10 voxels, which is the metre v1 measured.
-inline constexpr float kFrogHop[kFrogHopFrames][2] = {
-    {0, 0}, {0, 0}, {0, 0}, {0, -1}, {2, -3}, {3, -4}, {4, -5}, {5, -6}, {5, -7},
-    {3, -8}, {1, -8}, {0, -8}, {0, -8}, {0, -9}, {0, -10}, {0, -10}, {0, -10}};
+// ...WHICH IS kFrogHopBake IN ai/bunnies.h SINCE 2026-09-28: the frog is the
+// asset editor's subject and its leap is the deck's bake (oy up, oz back).
 // The turning hop IS the hop, frame for frame, with the FORWARD column dropped
 // -- so it keeps the leap's rise and lands back on its own square. Derived
 // rather than typed out again: two tables that must stay identical are two
@@ -544,6 +544,17 @@ class Critters {
         // matchTol.
         loadStrip(world, lifeDir + "/firefly", kFireflyFrames, "firefly", &ffly_, glowPaint,
                   /*matchTol=*/0);
+        // ...AND THE SAME INSECT WITH ITS LAMP OUT (user 2026-09-28: "when the
+        // firefly blinks off, it dissapears. fix this"). The lamp's material is
+        // shared and emissive, so the off phase used to HIDE THE WHOLE SLOT --
+        // the insect went with its light. This copy has the lamp repainted the
+        // dull olive of an unlit abdomen, snapped like any other colour, and the
+        // dark phase draws it: the firefly stays, only the light goes out. The
+        // point light still reads the blink, see publishSparkLights.
+        {
+            const uint8_t darkPaint[6] = {kGlowRgb[0], kGlowRgb[1], kGlowRgb[2], 104, 98, 56};
+            loadStrip(world, lifeDir + "/firefly", kFireflyFrames, "firefly (dark)", &fflyDark_, darkPaint);
+        }
 
         loadStrip(world, lifeDir + "/ant", 1, "ant", &ant_);
         // NO REPAINT AND NO PRIVATE MATERIAL. The wing is the white the file
@@ -693,7 +704,13 @@ class Critters {
         frogHold_.release(player.x, player.z, kFrogDropM);
 
         night_ = night;
-        if (!ffly_.empty()) { recycleFlies2(player, dt); if (night) fillFireflies(player); stepFireflies(dt); }
+        // BY NIGHT EVERYWHERE, AND BY DAY IN THE SWAMP (user 2026-09-28: "add
+        // a firely during the night and day ... in the swamp").
+        if (!ffly_.empty()) {
+            recycleFlies2(player, dt);
+            fillFireflies(player, night ? uint8_t(kWoodGreen) : uint8_t(kWoodSwamp));
+            stepFireflies(dt);
+        }
         if (!ant_.empty()) { recycleAnts(player, dt); fillAnts(player); stepAnts(dt); }
         if (!fly_.empty()) { recycleFlies(player, dt); fillFlies(player); stepFlies(dt); }
         if (!lbug_.empty()) { recycleBugs(player, dt); fillBugs(player); stepBugs(dt, player); }
@@ -740,10 +757,14 @@ class Critters {
         // THE SAME CALL place() MAKES FOR A DEAD BODY, so there is one way to
         // switch a flyer slot off rather than two.
         for (const Firefly &f : fireflies_) {
-            if (f.live && f.blink >= kFireflyOnS)
-                world.setFlyerInstance(s++, 0, nullptr, 0, 0, 0, nullptr, false);
-            else
+            if (f.live && f.blink >= kFireflyOnS) {
+                if (!fflyDark_.empty())
+                    place(world, s++, fflyDark_, f, int(f.frame), 0.0f);   // lamp out, insect still there
+                else
+                    world.setFlyerInstance(s++, 0, nullptr, 0, 0, 0, nullptr, false);
+            } else {
                 place(world, s++, ffly_, f, int(f.frame), 0.0f);
+            }
         }
         for (const Ant &a : ants_) putAnt(world, s++, a);
         for (const Fly &f : flies_) putFly(world, s++, f);
@@ -864,6 +885,8 @@ class Critters {
         for (const Lbug &b : bugs_) n += (b.live && b.ph == kSit) ? 1 : 0;
         return n;
     }
+    // The hop strip, for the asset editor's deck -- see Bunnies::setFrogStrip.
+    const auto &frogHopFrames() const { return frogHop_; }   // auto: Frame is declared below
     void frogCycleShare(long *out4) const {
         for (int k = 0; k < 4; ++k) out4[k] = frogTicks_[k];
     }
@@ -986,6 +1009,26 @@ class Critters {
         float ph = 0;                   // phase on the ring
         float rad = kHouseflyOrbitM;    // ...and its own radius on it
         int leadr = -1;                 // which fly owns the anchor
+        // -- ITS OWN FLIGHT (user 2026-09-28: "improve the ai of the flys. I
+        //    want them to have their own ai seperately, however they orbit
+        //    each other") ---------------------------------------------------
+        // The bunch used to be ONE ring turning at ONE rate -- five flies on a
+        // rigid wheel. Now every fly keeps the shared anchor (so they still
+        // circle one another) but flies its own orbit: its own speed and
+        // direction, its own tilted plane, a radius that breathes, its own
+        // bob, a zig-zag -- and now and then a DART out from the cluster and
+        // back, which is the thing a real swarm does that a wheel never can.
+        float w = kHouseflyOrbitW;      // rad/s, and its sign is its direction
+        float incl = 0, node = 0;       // the tilt of its orbit plane
+        float bobW = 1.7f, bobA = kHouseflyOrbitY;
+        float dartT = 0, dartCool = 2;  // in a dart for this long / until the next
+        float dox = 0, doy = 0, doz = 0;
+        // HAS IT BEEN PUT ON ITS ORBIT YET. The 2 m snap below exists for a fly
+        // that has only just been given its slot; a DART takes the target 2 m
+        // and more away on purpose, and with the snap still armed every dart
+        // was a teleport out and another one back (user 2026-09-28: "the flies
+        // seem to be teleporting"). So the snap fires once, at birth.
+        bool placed = false;
     };
 
     // Where fly `rank` of a bunch sits on the ring, and how far out. Evenly
@@ -997,6 +1040,15 @@ class Critters {
                 (hashUnit(0x9Au, slot * 37u + 5u) - 0.5f) * 2.0f * kHouseflyPhaseJit;
         f->rad = kHouseflyOrbitM *
                  (1.0f + (hashUnit(0xA6u, slot * 53u + 11u) - 0.5f) * 2.0f * kHouseflyRingSpread);
+        // ITS OWN ORBIT -- see Fly::w. Off the slot, so a recycled slot is a
+        // different fly and one fly keeps one character for its whole life.
+        const float sgn = hashUnit(0xC1u, slot * 71u + 3u) < 0.35f ? -1.0f : 1.0f;
+        f->w = sgn * (1.3f + 1.8f * hashUnit(0xC2u, slot * 29u + 7u));
+        f->incl = 0.7f * hashUnit(0xC3u, slot * 43u + 1u);
+        f->node = 6.2831853f * hashUnit(0xC4u, slot * 17u + 9u);
+        f->bobW = 1.1f + 1.9f * hashUnit(0xC5u, slot * 61u + 2u);
+        f->bobA = 0.12f + 0.24f * hashUnit(0xC6u, slot * 83u + 4u);
+        f->dartCool = 1.0f + 3.0f * hashUnit(0xC7u, slot * 97u + 6u);
     }
 
     enum LbugPhase { kCruise = 0, kDown, kSit };
@@ -1022,13 +1074,13 @@ class Critters {
     // NO WOOD GATE AND NO WATER GATE: "import the firefly and its mechanics to
     // all biomes", which is also what v1 does with it -- the flyer band's night
     // half is BIO_ANY and is thinned by nothing but the dark.
-    void fillFireflies(const Vec3 &player) {
+    void fillFireflies(const Vec3 &player, uint8_t woods) {
         for (size_t i = 0; i < fireflies_.size(); ++i) {
             Firefly &f = fireflies_[i];
             if (f.live || fireflyHold_.held(int(i))) continue;   // see KillHold
             float sx = 0, sz = 0;
             int cx = 0, cz = 0;
-            if (!claim(fireflies_, fireflyHold_, kFireflyCellM, kFireflySalt, player, kWoodGreen, 0.0f,
+            if (!claim(fireflies_, fireflyHold_, kFireflyCellM, kFireflySalt, player, woods, 0.0f,
                        &sx, &sz, &cx, &cz))
                 break;
             f = Firefly{};
@@ -1070,7 +1122,8 @@ class Critters {
             // DAYBREAK RETIRES THEM, on the same fade every other critter uses
             // rather than by vanishing: a light that switches off mid-air is
             // the pop this engine keeps finding and fixing.
-            if (!night_ && f.dying < 0.0f) f.dying = 0.0f;
+            // ...EXCEPT IN THE SWAMP, where they stay lit all day.
+            if (!night_ && f.dying < 0.0f && !(birch_ && (birch_(f.x, f.z) & kWoodSwamp))) f.dying = 0.0f;
             f.vx += (hashUnit(0xE1u, uint32_t(f.age * 37.0f) + uint32_t(i)) - 0.5f) *
                     kFireflyTurn * dt * 2.0f;
             f.vz += (hashUnit(0xE2u, uint32_t(f.age * 41.0f) + uint32_t(i)) - 0.5f) *
@@ -1168,7 +1221,7 @@ class Critters {
             }
             float sx = 0, sz = 0;
             int cx = 0, cz = 0;
-            if (!claim(ants_, antHold_, kAntCellM, kAntSalt, player, kWoodGreen, 0.0f, &sx, &sz, &cx,
+            if (!claim(ants_, antHold_, kAntCellM, kAntSalt, player, uint8_t(kWoodGreen & ~kWoodSwamp), 0.0f, &sx, &sz, &cx,
                        &cz))
                 break;
             a = Ant{};
@@ -1291,7 +1344,7 @@ class Critters {
             // v1's rule, and it is what stops a lone fly ever existing.
             int host = -1, hostN = kHouseflyPerBunch;
             for (size_t j = 0; j < flies_.size(); ++j) {
-                if (!flies_[j].live || flies_[j].leadr >= 0) continue;
+                if (!flies_[j].live || flies_[j].leadr >= 0 || flies_[j].dying >= 0.0f) continue;   // not a fading bunch
                 // -- NOT A BUNCH YOU HAVE JUST SWATTED ONE OUT OF -----------
                 //
                 // THIS JOIN HAD NO GATE AT ALL, not even the floor the ant's
@@ -1321,7 +1374,7 @@ class Critters {
             // PINE ONLY, as asked. v1 has the fly in its broadleaf wood; this
             // is the one species of the seven whose home the user MOVED.
             if (!claim(flies_, flyHold_, kHouseflyCellM, kHouseflySalt, player,
-                       uint8_t(kWoodPine | kWoodOak), 0.0f, &sx, &sz, &cx, &cz))
+                       uint8_t(kWoodPine | kWoodOak | kWoodSwamp), 0.0f, &sx, &sz, &cx, &cz))
                 break;
             f = Fly{};
             f.live = true;
@@ -1377,10 +1430,30 @@ class Critters {
             if (!f.live) continue;
             const Fly &A = (f.leadr >= 0) ? flies_[size_t(f.leadr)] : f;
             if (f.leadr >= 0) f.age += dt;
-            f.ph += kHouseflyOrbitW * dt;
-            const float px = A.ax + cosf(f.ph) * f.rad;
-            const float pz = A.az + sinf(f.ph) * f.rad;
-            const float py = A.ay + sinf(f.ph * 1.7f) * kHouseflyOrbitY;
+            // ITS OWN ORBIT round the shared anchor -- see Fly::w.
+            f.ph += f.w * dt;
+            const float rNow = f.rad * (0.7f + 0.5f * (0.5f + 0.5f * sinf(f.age * 0.9f + f.node * 3.0f)));
+            const float ox = cosf(f.ph) * rNow, oz = sinf(f.ph) * rNow;
+            const float oy = sinf(f.ph - f.node) * rNow * sinf(f.incl);   // the tilted plane
+            // THE ZIG-ZAG: two incommensurate wobbles, so it never repeats
+            const float zx = 0.07f * sinf(f.age * 23.0f + f.node), zz = 0.07f * cosf(f.age * 19.0f + f.incl * 9.0f);
+            // THE DART: out from the cluster and back, on its own clock
+            f.dartCool -= dt;
+            if (f.dartT > 0.0f) {
+                f.dartT -= dt;
+            } else if (f.dartCool <= 0.0f) {
+                const uint32_t hs = hashU32(uint32_t(i) * 131u, uint32_t(f.age * 1000.0f));
+                const float a = hashUnit(0xD1u, hs) * 6.2831853f, len = 0.8f + 1.4f * hashUnit(0xD2u, hs);
+                f.dox = cosf(a) * len;
+                f.doz = sinf(a) * len;
+                f.doy = (hashUnit(0xD3u, hs) - 0.4f) * 0.8f;
+                f.dartT = 0.35f + 0.4f * hashUnit(0xD4u, hs);
+                f.dartCool = 1.5f + 3.5f * hashUnit(0xD5u, hs);
+            }
+            const float dk = f.dartT > 0.0f ? 1.0f : 0.0f;
+            const float px = A.ax + ox + zx + f.dox * dk;
+            const float pz = A.az + oz + zz + f.doz * dk;
+            const float py = A.ay + oy + sinf(f.age * f.bobW + f.node) * f.bobA + f.doy * dk;
             // -- THE RING IS A TARGET IT FLIES AT, NOT A SEAT IT IS PUT IN ---
             //
             // The ring point moves at omega * rad = 1.2 m/s and the cap is
@@ -1408,7 +1481,8 @@ class Critters {
             // kHouseflyOrbitM is 0.65 and the ring point moves at 1.2 m/s, so
             // two metres is far outside anything the orbit can do in a frame
             // and safely inside "this fly is not on its ring at all yet".
-            if (e > kHouseflySnapM) {
+            if (!f.placed && e > kHouseflySnapM) {
+                f.placed = true;
                 f.x = px;
                 f.y = py;
                 f.z = pz;
@@ -1435,14 +1509,18 @@ class Critters {
                 f.framePrev = f.frame;
                 continue;   // seated this frame; nothing to track toward
             }
-            const float cap = kHouseflyTrackM * dt;
+            // A DART IS FAST: twice the tracking speed out and back
+            f.placed = true;   // tracking from here on -- see Fly::placed
+            const float cap = kHouseflyTrackM * (f.dartT > 0.0f ? 2.0f : 1.0f) * dt;
             const float k = (e > cap && e > 1e-6f) ? (cap / e) : 1.0f;
             // ...AND THE HEADING IS THE ORBIT'S TANGENT, EASED. It used to be
             // atan2 of the frame's own position delta, so anything that moved
             // the fly by an unusual amount -- including the two smoothings
             // above -- span the model as well. The tangent is what the fly is
             // actually doing and is continuous by construction.
-            const float tth = atan2f(-sinf(f.ph), cosf(f.ph)) + 3.14159265f;
+            // FACING WHERE IT IS ACTUALLY GOING -- its own orbit runs either way
+            // round and it darts, so the ring's tangent is no longer the answer.
+            const float tth = (e > 0.02f) ? atan2f(ex, ez) + 3.14159265f : f.th;
             float dth = tth - f.th;
             while (dth > 3.14159265f) dth -= 6.2831853f;
             while (dth < -3.14159265f) dth += 6.2831853f;
@@ -1460,7 +1538,7 @@ class Critters {
             if (b.live || bugHold_.held(int(i))) continue;   // see KillHold
             float sx = 0, sz = 0;
             int cx = 0, cz = 0;
-            if (!claim(bugs_, bugHold_, kLbugCellM, kLbugSalt, player, kWoodGreen, 0.0f, &sx, &sz, &cx,
+            if (!claim(bugs_, bugHold_, kLbugCellM, kLbugSalt, player, uint8_t(kWoodGreen & ~kWoodSwamp), 0.0f, &sx, &sz, &cx,
                        &cz))
                 break;
             b = Lbug{};
@@ -1711,10 +1789,12 @@ class Critters {
             // ...AND THE TRAVEL IS THE TABLE. Only the hop carries the frog
             // forward; the rotate keeps its rise and lands on its own square.
             float up = 0.0f, fwd = 0.0f;
+            // THE ASSET EDITOR'S BAKE, not a private table (2026-09-28): see
+            // kFrogHopBake -- oy is the rise, oz the leap in the bake's "back".
             if (f.cyc == kHop || f.cyc == kRotate) {
                 const int k = mini(kFrogHopFrames - 1, fi);
-                up = kFrogHop[k][0] * VOXEL_M;
-                fwd = (f.cyc == kHop) ? -kFrogHop[k][1] * VOXEL_M : 0.0f;
+                up = float(kFrogHopBake[k].oy) * VOXEL_M;
+                fwd = (f.cyc == kHop) ? -float(kFrogHopBake[k].oz) * VOXEL_M : 0.0f;
             }
             const float hx = float(kAntDir[f.head][0]), hz = float(kAntDir[f.head][1]);
             const float nx = f.bx + hx * fwd, nz = f.bz + hz * fwd;
@@ -1912,8 +1992,21 @@ class Critters {
         recycleRun(flies_, p, dt);
         for (Fly &f : flies_)
             if (f.live && f.leadr >= 0 && f.dying < 0.0f &&
-                (!flies_[size_t(f.leadr)].live || flies_[size_t(f.leadr)].dying >= 0.0f))
+                (!flies_[size_t(f.leadr)].live || flies_[size_t(f.leadr)].dying >= 0.0f)) {
                 f.dying = 0.0f;
+                // ...AND IT TAKES THE ANCHOR WITH IT. The leader's slot is
+                // zeroed when its fade ends, and a follower still fading would
+                // then orbit the world origin -- a teleport under the old snap,
+                // a dash across the map without it. It carries on as its own
+                // leader, from where the bunch was, until its own fade is done.
+                const Fly &L = flies_[size_t(f.leadr)];
+                if (L.live) {
+                    f.ax = L.ax, f.ay = L.ay, f.az = L.az, f.ath = L.ath, f.hx = L.hx, f.hz = L.hz;
+                } else {
+                    f.ax = f.x, f.ay = f.y, f.az = f.z, f.hx = f.x, f.hz = f.z;
+                }
+                f.leadr = -1;
+            }
     }
     void recycleBugs(const Vec3 &p, float dt) { recycleRun(bugs_, p, dt); }
     // ...ON THE LAKE'S RADIUS. See kFrogDropM: a frog belongs to a body of
@@ -2132,7 +2225,10 @@ class Critters {
         place(w, s, lbug_, b, int(b.frame), 3.14159265f, true);
     }
     void putFrog(World &w, int s, const Frog &f) const {
-        place(w, s, frogStrip(f.cyc), f, int(f.frame), 0.0f, true);
+        // A HOP PLAYS THE BAKE'S `src` -- the deck can reorder the leap.
+        int fi = int(f.frame);
+        if (f.cyc == kHop || f.cyc == kRotate) fi = kFrogHopBake[mini(kFrogHopFrames - 1, maxi(0, fi))].src;
+        place(w, s, frogStrip(f.cyc), f, fi, 0.0f, true);
     }
 
     // ---- loading --------------------------------------------------------
@@ -2289,6 +2385,7 @@ class Critters {
 
     // ---- state ----------------------------------------------------------
     std::vector<Frame> ffly_, ant_, fly_, lbug_, frogHop_, frogRib_, frogTon_;
+    std::vector<Frame> fflyDark_;   // the firefly with its lamp out -- see load()
     std::vector<Firefly> fireflies_;
     uint8_t glowMtl_ = 0;
     bool sharesSpark_ = false;

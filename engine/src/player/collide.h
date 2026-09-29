@@ -96,6 +96,7 @@ struct ModelCollider {
 // it names the boundary rather than counting.
 constexpr int kRockBigEnd = 5;      // one past Big_5_BiG_0, where Mid_1 begins
 constexpr int kRockBigMidEnd = 11;  // one past Mid_5_MID_0, where Runic_1 begins
+constexpr int kRockSetSize = 26;    // one rock set; every copy repeats it in order
 
 inline int decorSink(int kind, int model, int sy, uint32_t seed, uint32_t cell) {
     // FIVE VOXELS, HALF A METRE, for both trees and rocks.
@@ -133,6 +134,10 @@ inline int decorSink(int kind, int model, int sy, uint32_t seed, uint32_t cell) 
         // that particular footprint and deepens this number until no part of
         // the base is above the terrain. This is what a rock on FLAT ground
         // gets, and the minimum anything gets.
+        // BY THE INDEX WITHIN THE SET: the copies (pink, bare, and the oak
+        // wood's glacial erratics, 2026-09-27) are the 26 in the same order, so
+        // a copy's big boulder is sunk as a big boulder, not as a pebble.
+        if (model >= 0) model %= kRockSetSize;
         if (model >= 0 && model < kRockBigEnd) return 40;
         if (model < kRockBigMidEnd) return 20;
         return 5;
@@ -230,10 +235,28 @@ struct Solid {
     long long ownerChunk = 0;
     int32_t decorSlot = -1;
     int16_t modelKind = -1, modelIndex = -1;
-    uint8_t yaw = 0;
+    uint8_t yaw = 0;   // quarter turns in bits 0-1, kYawMirror in bit 2
     float tx = 0.0f, tz = 0.0f;
     float baseY = 0.0f;
 };
+
+// -- A MIRRORED PLACEMENT -----------------------------------------------------
+//
+// (user 2026-09-27: mirror the trees so the repeats are harder to spot.)
+//
+// Bit 2 of a placement's yaw flips the model in its OWN x before the quarter
+// turn: world = R * diag(-1, 1, 1) * p + T. The transform is still a signed
+// permutation, so everything the quarter-turn rule buys -- the crisp lattice,
+// the normal through the plain 3x3 -- still holds, and the tree count's
+// orientations double from four to eight at no memory cost.
+//
+// THE REFLECTION LIVES IN THESE HELPERS AND NOWHERE ELSE on the collider side:
+// model x comes out in [0, sx] as before, because T is the translation the
+// mirrored transform actually wrote. `yaw & 1` swaps still hold -- a mirror in
+// x does not change which extent lies along which world axis. What CANNOT carry
+// it is a quaternion, so a mirrored tree that becomes a body flips its voxels
+// first -- see World::fellTree and yawOnlyCorner.
+inline constexpr uint8_t kYawMirror = 4;
 
 // The world height of the model surface under (wx, wz), to the voxel.
 //
@@ -265,8 +288,39 @@ inline void solidWorldSpace(const Solid &s, float px, float pz, float *wx, float
         { 0.0f, -1.0f,  1.0f,  0.0f},
     };
     const float *r = R[s.yaw & 3];
+    if (s.yaw & kYawMirror) px = -px;   // the flip comes before the turn
     *wx = r[0] * px + r[1] * pz + s.tx;
     *wz = r[2] * px + r[3] * pz + s.tz;
+}
+
+// A MIRRORED placement as the plain quarter turn a body can carry: the corner
+// at which the model's voxels, FLIPPED in x (v'[x] = v[sx - 1 - x]), land
+// exactly where the mirrored instance drew the originals. From
+// R p' + T' = R F p + T with p'x = SX - px: T' = T - R (SX, 0), which is the
+// yaw-only transform of the point (-SX, 0). Returns the yaw it goes with.
+inline uint8_t yawOnlyCorner(const Solid &s, float modelWidthM, float *tx, float *tz) {
+    Solid r = s;
+    r.yaw = uint8_t(s.yaw & 3);
+    if (!(s.yaw & kYawMirror)) {
+        *tx = s.tx;
+        *tz = s.tz;
+        return r.yaw;
+    }
+    solidWorldSpace(r, -modelWidthM, 0.0f, tx, tz);
+    return r.yaw;
+}
+
+// Flip a volume laid out x + z*sx + y*sx*sz in its own x, in place.
+inline void flipVolumeX(std::vector<uint8_t> &v, int sx, int sy, int sz) {
+    for (int y = 0; y < sy; ++y)
+        for (int z = 0; z < sz; ++z) {
+            uint8_t *row = v.data() + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz);
+            for (int a = 0, b = sx - 1; a < b; ++a, --b) {
+                const uint8_t t = row[a];
+                row[a] = row[b];
+                row[b] = t;
+            }
+        }
 }
 
 // A DIRECTION in the model's frame -- the same quarter turn as
@@ -283,6 +337,7 @@ inline void solidModelDir(const Solid &s, float wx, float wz, float *px, float *
     const float *r = R[s.yaw & 3];
     *px = r[0] * wx + r[2] * wz;
     *pz = r[1] * wx + r[3] * wz;
+    if (s.yaw & kYawMirror) *px = -*px;   // undone after the turn
 }
 
 inline void solidModelSpace(const Solid &s, float wx, float wz, float *px, float *pz) {
@@ -298,6 +353,7 @@ inline void solidModelSpace(const Solid &s, float wx, float wz, float *px, float
     // Transposed: px uses m0 and m6, pz uses m2 and m8.
     *px = r[0] * dx + r[2] * dz;
     *pz = r[1] * dx + r[3] * dz;
+    if (s.yaw & kYawMirror) *px = -*px;   // undone after the turn
 }
 
 // ---------------------------------------------------------------------------
@@ -362,6 +418,51 @@ inline bool solidBoxOverlap(const Solid &s, float x, float feetY, float z, float
 inline bool solidBoxOverlap(const Solid &s, float x, float feetY, float z, float headY, float w,
                             float voxel) {
     return solidBoxOverlap(s, x, feetY, z, headY, w, w, voxel);
+}
+
+// -- THE TRUNK IN THE BOX, NOT ANY WOOD: the question a body IN THE AIR asks --
+//
+// (user 2026-09-27: flying "seems to stutter", and a glide "stops and just
+// falls down".) --glide-test named what held a flight still 44 m up: a pine's
+// branches, its needle tip, the snow crust on a snowy copy -- a few dozen wood
+// voxels CROSSING the body's box. Any-voxel-is-a-wall is right on foot, where
+// the box stands under the crown; in the air it makes every crown a net.
+//
+// A trunk STANDS UP through the box and a branch or a crust LIES ACROSS it, so
+// a column of the box counts only when wood fills `minFrac` of its height --
+// a leaning birch (20 degrees, 0.3 m) still fills ~40% of each column it
+// crosses, a bough at most a few voxels of twenty. `leaf` (256 entries,
+// nonzero = foliage) does not count at all.
+inline bool solidBoxTrunk(const Solid &s, float x, float feetY, float z, float headY, float w,
+                          float voxel, const uint8_t *leaf, float minFrac) {
+    if (!s.vol) return false;
+    if (headY < s.baseY || feetY > s.top) return false;
+    float px = 0.0f, pz = 0.0f;
+    solidModelSpace(s, x, z, &px, &pz);
+    const float ex = float(s.msx) * voxel, ez = float(s.msz) * voxel;
+    if (px + w < 0.0f || pz + w < 0.0f || px - w > ex || pz - w > ez) return false;
+    const int x0 = maxi(0, int(floorf((px - w) / voxel)));
+    const int x1 = mini(int(s.msx) - 1, int(floorf((px + w) / voxel)));
+    const int z0 = maxi(0, int(floorf((pz - w) / voxel)));
+    const int z1 = mini(int(s.msz) - 1, int(floorf((pz + w) / voxel)));
+    // Measured against the BOX'S height, not the part of it inside the model,
+    // so a tip that only reaches the feet is skimmed over, not walled.
+    const int span = maxi(1, int((headY - feetY) / voxel));
+    const int need = maxi(1, int(ceilf(float(span) * minFrac)));
+    const int y0 = maxi(0, int(floorf((feetY - s.baseY) / voxel)));
+    const int y1 = mini(int(s.vsy) - 1, int(floorf((headY - s.baseY) / voxel)));
+    if (y1 - y0 + 1 < need) return false;
+    const size_t layer = size_t(s.msx) * size_t(s.msz);
+    for (int mz = z0; mz <= z1; ++mz)
+        for (int mx = x0; mx <= x1; ++mx) {
+            int n = 0;
+            const uint8_t *col = s.vol + size_t(mx) + size_t(mz) * size_t(s.msx);
+            for (int my = y0; my <= y1; ++my) {
+                const uint8_t v = col[size_t(my) * layer];
+                if (v != 0 && !(leaf && leaf[v]) && ++n >= need) return true;
+            }
+        }
+    return false;
 }
 
 inline bool solidBoxOverlap(const Solid &s, float x, float feetY, float z, float headY, float wx,

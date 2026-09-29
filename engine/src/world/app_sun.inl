@@ -189,13 +189,13 @@
     // recordings folder beside the takes, numbered like them.
     // -----------------------------------------------------------------------
     bool screenshotAsk_ = false;
+    int screenshotWait_ = 0;   // frames until the copy taken at the blit is read -- see app_frame
     int screenshotIndex_ = 0;
     void tickScreenshot(Falcor::RenderContext *ctx) {
-        if (!screenshotAsk_) return;
-        screenshotAsk_ = false;
+        if (screenshotWait_ <= 0 || --screenshotWait_ > 0) return;
         const std::string path = outputPath("v2_screenshot_%03d.png", &screenshotIndex_);
-        if (tracer_.writePng(ctx, path)) {
-            std::printf("v2: screenshot %s (%dx%d)\n", path.c_str(), tracer_.displayWidth(), tracer_.displayHeight());
+        if (tracer_.takeCapture(ctx, path)) {
+            std::printf("v2: screenshot %s (%dx%d)\n", path.c_str(), tracer_.shotWidth(), tracer_.shotHeight());
             const size_t slash = path.find_last_of("/\\");
             consoleMsg_ = "screenshot saved -- " + (slash == std::string::npos ? path : path.substr(slash + 1));
         } else {

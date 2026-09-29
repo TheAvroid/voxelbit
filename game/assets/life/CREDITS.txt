@@ -1,0 +1,25 @@
+voxelbit -- third-party data used by the life in the game
+=========================================================
+
+The animals below were voxelised at 10 cm from these sources
+(tools/bake_animals.py). The sources are kept in source/animals.
+
+ANIMALS (Sketchfab, Creative Commons Attribution 4.0 -- CC BY 4.0)
+  Deer (the deer and the buck)
+    "Deer Animated Cel Shading 3D Model" by WildMesh 3D
+    https://sketchfab.com/3d-models/f798cc7ee1214ddcb3417329636c4433
+  Black bear (the bear and its cub)
+    "Realistic Animated Bear 3D Model" by WildMesh 3D
+    https://sketchfab.com/3d-models/bffc3c87d2d148ff8533e1cc8a11c9f1
+  Camel
+    "Camel" by eb78
+    https://sketchfab.com/3d-models/99af7daa5baf450ea7b809937937e6d5
+  Alligator
+    "Alligator Animated" by Muhammad
+    https://sketchfab.com/3d-models/27e81ddf2910456d8f2e5474d006ca6c
+    (untextured; its colours are generated -- an American alligator's)
+  License: https://creativecommons.org/licenses/by/4.0/
+  Changes: posed from their animations, rescaled, re-oriented and voxelised
+  at 10 cm; the colours were sampled from the textures and reduced to a
+  palette; the camel's blanket and hair cards were left out; the doe is the
+  deer model without its antlers.

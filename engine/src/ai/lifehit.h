@@ -104,6 +104,35 @@ inline constexpr float kLifeReach3dM = 10.7f;
 // correct: a songbird perched 13-31 m up a trunk is past kLifeReach3dM, and
 // overlapping school members resolve to whichever box the ray meets first.
 inline constexpr float kAimForgiveM = 0.16f;
+// A BOX THIS BIG (its largest half extent, metres) IS AN ANIMAL AN ARROW MUST
+// HIT BY ITS VOXELS -- see LifeHits::along. A deer's is 1.5 m and up; a fly's,
+// a songbird's, a rabbit's are well under.
+inline constexpr float kBodyAimM = 0.6f;
+// -- ...AND THE NEAR MISS, WHICH ONLY COUNTS WHEN NOTHING WAS HIT -------------
+//
+// (user 2026-09-28: "improve the hitboxes of the alligator. improve the
+//  hitboxes of all of life. I can't hit them accurately. I feel like I should
+//  be hitting them but I'm not.")
+//
+// The note above is right that a fatter box STEALS in a school -- but only
+// because the fat box competed on equal terms with the true one. Here it does
+// not: every box the ray passes through (grown by kAimForgiveM) is asked
+// FIRST, and only when none is does the near miss get a turn. So a fish in a
+// school is still decided by the ray, and a lone rabbit you swung a hand's
+// width past is no longer a whiff. The slack grows with distance because what
+// a player can hold steady is an ANGLE, not a length: 0.25 m at your boots,
+// 0.5 m at the edge of the reach.
+inline constexpr float kNearMissM = 0.25f, kNearMissPerM = 0.05f;
+// -- AND THE ANIMAL THAT WAS UNDER THE CROSSHAIR A MOMENT AGO -----------------
+//
+// A blow lands on the swing's IMPACT frame, a fifth of a second or more after
+// the click, and the aim is asked THEN. A charging alligator covers most of a
+// metre in that time: you clicked on it and the blade arrived where it had
+// been. So the app keeps the last animal the crosshair was on, and when the
+// impact finds nothing it still takes that one if it is within kStickyM of the
+// ray and was under the crosshair within kStickyMs.
+inline constexpr float kStickyM = 0.9f;
+inline constexpr double kStickyMs = 400.0;
 // v1's HITS_TO_KILL and HURT_MS. "ONE blink, half a second" -- and its note on
 // why not shorter: an 83 ms flash is inside the temporal filter's own blend and
 // is very nearly invisible on screen. The same is true here, more so.
@@ -124,6 +153,20 @@ struct LifeKind {
     const char *name = nullptr;
     bool meat = false;    // v1's dropsMeat
     bool frail = false;   // v1's one-hit rule
+    // BLOWS TO KILL, when not kHitsToKill -- the adult bear (2 m at the
+    // shoulder) takes 8, and an axe or an arrow counts double against it, so
+    // it lives long enough to turn on you. 0 means the ordinary rule.
+    int tough = 0;
+    // ARROWS TO KILL, when not the ordinary one (user 2026-09-28: "make the
+    // deer take 3 arrow shots to be killed. same with the bear. same with the
+    // camel."). 0 means the ordinary rule.
+    int arrows = 0;
+    // AXE BLOWS TO KILL, when not the axe's one (user 2026-09-28: "make the
+    // axe also take 3 hits to kill the bear, camel, and deer. other tools make
+    // it 10 hits." -- the other tools are `tough`). 0 means the ordinary rule.
+    int axe = 0;
+    // STEAKS LEFT BEHIND, when not one (the bear, the deer and the camel: two).
+    int steaks = 1;
     bool alive() const { return name != nullptr; }
 };
 
@@ -340,16 +383,91 @@ class LifeHits {
     // crosshair used to be settled by which middle was closer, which on a snake
     // lying in front of a rabbit picks the rabbit.
     // -----------------------------------------------------------------------
-    int aim(const World &w, const Vec3 &eye, const Vec3 &dir) const {
+    // HOW FAR THE RAY FROM `eye` ALONG unit `dir` (out to `len`) PASSES FROM
+    // A BOX, and how far along it that happens. The ray's point nearest the
+    // box's centre, then that point's distance to the box -- exact for a ray
+    // aimed through the middle, a touch generous past a long box's end.
+    static float missBox(const Vec3 &eye, const Vec3 &dir, float len, const Vec3 &mid,
+                         const Vec3 &half, float *along) {
+        const float cx = mid.x - eye.x, cy = mid.y - eye.y, cz = mid.z - eye.z;
+        float t = cx * dir.x + cy * dir.y + cz * dir.z;
+        t = t < 0.0f ? 0.0f : (t > len ? len : t);
+        const float px = eye.x + dir.x * t, py = eye.y + dir.y * t, pz = eye.z + dir.z * t;
+        auto out = [](float p, float c, float h) {
+            const float d = std::fabs(p - c) - h;
+            return d > 0.0f ? d : 0.0f;
+        };
+        const float ex = out(px, mid.x, half.x), ey = out(py, mid.y, half.y), ez = out(pz, mid.z, half.z);
+        if (along) *along = t;
+        return std::sqrt(ex * ex + ey * ey + ez * ez);
+    }
+
+    // IN REACH, measured to where the blow LANDS on the animal -- not to its
+    // centre. A three-metre alligator's middle is a metre and a half past its
+    // snout, and the old test turned away a swing at the snout from 4.5 m.
+    static bool inReach(const Vec3 &eye, const Vec3 &dir, float t) {
+        const float hx = dir.x * t, hz = dir.z * t;
+        return std::sqrt(hx * hx + hz * hz) <= kLifeReachM && t <= kLifeReach3dM;
+    }
+
+    // THE CROSSHAIR, in two passes -- see kNearMissM. `sticky` is the slot
+    // that was under the crosshair within kStickyMs (or -1) -- see kStickyM.
+    int aim(const World &w, const Vec3 &eye, const Vec3 &dir, int sticky = -1) const {
+        int hit = aimExact(w, eye, dir);
+        if (hit >= 0) return hit;
+        // PASS 2: the nearest miss, as a fraction of the slack it is allowed
+        int best = -1;
+        float bestK = 1.0f;
+        for (int i = 0; i < kFlyerInstances; ++i) {
+            if (!lifeAtSlot(i).alive()) continue;
+            Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
+            if (!w.flyerBox(i, &mid, &half)) continue;
+            float t = 0.0f;
+            const float miss = missBox(eye, dir, kLifeReach3dM, mid, half, &t);
+            if (!inReach(eye, dir, t)) continue;
+            const float slack = kNearMissM + kNearMissPerM * t;
+            const float k = miss / slack;
+            if (k < bestK) bestK = k, best = i;
+        }
+        if (best >= 0) return best;
+        // PASS 3: the animal you clicked on, if it has only just slipped off
+        if (sticky >= 0 && sticky < kFlyerInstances && lifeAtSlot(sticky).alive()) {
+            Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
+            if (w.flyerBox(sticky, &mid, &half)) {
+                float t = 0.0f;
+                const float miss = missBox(eye, dir, kLifeReach3dM, mid, half, &t);
+                if (miss <= kStickyM && inReach(eye, dir, t)) return sticky;
+            }
+        }
+        return -1;
+    }
+
+    // PASS 1: every box the ray passes through, nearest along the ray -- AFTER
+    // PASS 0, the animal whose own VOXELS the ray meets first.
+    //
+    // (user 2026-09-28: "I cant damage the alligator".) A box is the model's
+    // whole grid, and a baked animal's grid is every frame of every clip laid
+    // over each other: the alligator's is six metres across round a body a
+    // metre wide. Nearest-box-first then gives the blow to whatever box the
+    // ray enters first -- a worm's or a fly's in front of the alligator, or
+    // the alligator's own acre of air in front of the snake beside it. The
+    // body itself decides first; the boxes, with their forgiveness, are only
+    // for a ray that touched no body at all.
+    int aimExact(const World &w, const Vec3 &eye, const Vec3 &dir) const {
+        const int body = aimBody(w, eye, dir);
+        if (body >= 0) return body;
         int best = -1;
         float bestT = 1e30f;
         for (int i = 0; i < kFlyerInstances; ++i) {
             if (!lifeAtSlot(i).alive()) continue;
             Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
             if (!w.flyerBox(i, &mid, &half)) continue;   // not drawn: not there
+            // A CHEAP CULL FIRST, on the centre with the box's own size added
+            // back -- the real reach test is on the entry point, below.
             const float dx = mid.x - eye.x, dy = mid.y - eye.y, dz = mid.z - eye.z;
-            const float dh = std::sqrt(dx * dx + dz * dz);
-            const float d3 = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const float hr = std::sqrt(half.x * half.x + half.z * half.z);
+            const float dh = std::sqrt(dx * dx + dz * dz) - hr;
+            const float d3 = std::sqrt(dx * dx + dy * dy + dz * dz) - hr - half.y;
             if (dh > kLifeReachM || d3 > kLifeReach3dM) continue;
             // NO 0.2 m FLOOR ANY MORE. It was there because the centre could be
             // inside the player and a zero-length vector has no direction; the
@@ -366,8 +484,37 @@ class LifeHits {
                              half.z + kAimForgiveM};
             const float t = hitBox(eye, tip, mid, grown);
             if (t < 0.0f || t >= bestT) continue;
+            if (!inReach(eye, dir, t * kLifeReach3dM)) continue;   // where it LANDS
             bestT = t;
             best = i;
+        }
+        return best;
+    }
+
+    // PASS 0: march the ray through each box it enters, 5 cm at a time, and
+    // keep the nearest slot whose voxels it actually reaches.
+    int aimBody(const World &w, const Vec3 &eye, const Vec3 &dir) const {
+        int best = -1;
+        float bestD = 1e30f;
+        const Vec3 tip{eye.x + dir.x * kLifeReach3dM, eye.y + dir.y * kLifeReach3dM,
+                       eye.z + dir.z * kLifeReach3dM};
+        for (int i = 0; i < kFlyerInstances; ++i) {
+            if (!lifeAtSlot(i).alive()) continue;
+            Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
+            if (!w.flyerBox(i, &mid, &half)) continue;
+            const float t0 = hitBox(eye, tip, mid, half);
+            if (t0 < 0.0f) continue;
+            const float d0 = t0 * kLifeReach3dM;
+            if (d0 >= bestD) continue;
+            // where it leaves the box: the entry, asked backwards
+            const float t1 = 1.0f - hitBox(tip, eye, mid, half);
+            const float d1 = minf(bestD, t1 * kLifeReach3dM);
+            for (float d = d0; d <= d1; d += 0.05f) {
+                const Vec3 p{eye.x + dir.x * d, eye.y + dir.y * d, eye.z + dir.z * d};
+                if (!w.flyerSolidAt(i, p)) continue;
+                if (inReach(eye, dir, d)) bestD = d, best = i;
+                break;
+            }
         }
         return best;
     }
@@ -392,12 +539,51 @@ class LifeHits {
             if (!lifeAtSlot(i).alive()) continue;
             Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
             if (!w.flyerBox(i, &mid, &half)) continue;
+            // A BIG ANIMAL IS HIT BY ITS BODY, NOT ITS BOX (user 2026-09-28:
+            // "the arrows still seem to just bounce off the bear"). A baked
+            // animal's box is every frame of every clip laid over each other --
+            // metres of air round the body -- and a shaft that crossed only the
+            // air was counted a hit, found no body to stand in, and dropped
+            // there: a bounce. So when the box is big, the step must reach one
+            // of its voxels; a miss flies on past. The small ones keep the box
+            // and its forgiveness, which is what makes a fly hittable at all.
+            if (maxf(half.x, maxf(half.y, half.z)) >= kBodyAimM) {
+                const float t0 = hitBox(from, to, mid, half);
+                if (t0 < 0.0f || t0 >= bestT) continue;
+                const float t1 = 1.0f - hitBox(to, from, mid, half);
+                const Vec3 seg{to.x - from.x, to.y - from.y, to.z - from.z};
+                const float segLen = std::sqrt(seg.x * seg.x + seg.y * seg.y + seg.z * seg.z);
+                const float stepT = segLen > 1e-4f ? 0.05f / segLen : 1.0f;
+                for (float t = t0; t <= t1 + 1e-6f; t += stepT) {
+                    const Vec3 p{from.x + seg.x * t, from.y + seg.y * t, from.z + seg.z * t};
+                    if (!w.flyerSolidAt(i, p)) continue;
+                    if (t < bestT) bestT = t, best = i;
+                    break;
+                }
+                continue;
+            }
             const Vec3 grown{half.x + kAimForgiveM, half.y + kAimForgiveM,
                              half.z + kAimForgiveM};
             const float t = hitBox(from, to, mid, grown);
             if (t < 0.0f || t >= bestT) continue;   // the first thing it reaches
             bestT = t;
             best = i;
+        }
+        if (best >= 0) return best;
+        // ...AND A SHAFT THAT GRAZED ONE -- the crosshair's second pass, at a
+        // fixed slack: an arrow is its own line and has no distance to scale by.
+        const float sx = to.x - from.x, sy = to.y - from.y, sz = to.z - from.z;
+        const float len = std::sqrt(sx * sx + sy * sy + sz * sz);
+        if (len < 1e-4f) return -1;
+        const Vec3 dir{sx / len, sy / len, sz / len};
+        float bestM = kNearMissM;
+        for (int i = 0; i < kFlyerInstances; ++i) {
+            if (!lifeAtSlot(i).alive()) continue;
+            Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
+            if (!w.flyerBox(i, &mid, &half)) continue;
+            if (maxf(half.x, maxf(half.y, half.z)) >= kBodyAimM) continue;   // by its body -- see above
+            const float miss = missBox(from, dir, len, mid, half, nullptr);
+            if (miss < bestM) bestM = miss, best = i;
         }
         return best;
     }
@@ -425,7 +611,7 @@ class LifeHits {
         int needed = 0;
     };
 
-    Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs) {
+    Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow = false) {
         Blow b;
         b.slot = slot;
         b.kind = kind;
@@ -441,7 +627,11 @@ class LifeHits {
         // THE FLASH IS ON EVERY HIT, not just the first. v1: "gating this to
         // the first one made hits two and three look like misses."
         q.flashT0 = nowMs;
-        const int need = (oneBlow || kind.frail) ? 1 : kHitsToKill;
+        // (oneBlow without `arrow` is the axe -- see App::strikeLife)
+        const int need = (arrow && kind.arrows > 0)   ? kind.arrows
+                         : (oneBlow && !arrow && kind.axe > 0) ? kind.axe
+                         : kind.tough > 0 ? (oneBlow ? (kind.tough + 1) / 2 : kind.tough)
+                         : (oneBlow || kind.frail) ? 1 : kHitsToKill;
         q.hits += 1;
         b.hits = q.hits;
         b.needed = need;

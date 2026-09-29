@@ -639,7 +639,15 @@ inline Swing swingRayModels(const WalkWorld &w, const Vec3 &eye, const Vec3 &dir
         }
         bestT = t;
         out.hit = true;
-        out.kind = s.standable ? Swing::Rock : Swing::Trunk;
+        // -- A LOG ON THE GROUND IS WOOD, NOT STONE (user 2026-09-28: "make
+        //    sure that logs/trees that are laying on the ground are able to be
+        //    hit with the axe") -----------------------------------------------
+        // `standable` used to decide this alone, and the fallen logs and stumps
+        // of the understory (decor kind 9 with chaparralSolid -- nothing else
+        // of kind 9 is solid) were made standable so a log can be jumped onto.
+        // That filed them as Rock, and Rock answers to the pick: the axe rang
+        // off a log. Standable is about the FEET; what a blade meets is wood.
+        out.kind = (s.standable && s.modelKind != 9) ? Swing::Rock : Swing::Trunk;
         out.solid = s;
         out.eye = eye;
         out.dir = dir;
@@ -1837,6 +1845,19 @@ class HeldItem {
     // walking over a pick while swinging an axe does not swap the axe out.
     // ...and how deep one goes. v1's STACK_MAX, which it moved from 8 to 10.
     static constexpr int kStackMax = 10;
+    std::vector<int> pendingStack_;   // see stowPile
+
+    // -- A PILE DROPPED AS ONE ITEM (the death spill, 2026-09-28) -------------
+    //
+    // The drop pool holds eight items, so a death spills ONE per slot rather
+    // than one per apple. stowPile remembers how many that one stands for and
+    // the pickup that brings it back restores them -- see give().
+    void stowPile(int tool) {
+        if (tool < 0 || tool >= int(tools_.size())) return;
+        if (pendingStack_.size() < tools_.size()) pendingStack_.resize(tools_.size(), 0);
+        pendingStack_[size_t(tool)] = maxi(1, tools_[size_t(tool)].stack);
+        stow(tool);
+    }
 
     void give(int tool) {
         if (tool < 0 || tool >= int(tools_.size())) return;
@@ -1845,7 +1866,12 @@ class HeldItem {
         // while already carrying some must not reset the pile to one, which is
         // what the bare `carried = true` did -- every stalk you gathered was
         // the only stalk you had.
-        t.stack = t.carried ? mini(kStackMax, t.stack + 1) : 1;
+        int pile = 1;
+        if (size_t(tool) < pendingStack_.size() && pendingStack_[size_t(tool)] > 0) {
+            pile = pendingStack_[size_t(tool)];
+            pendingStack_[size_t(tool)] = 0;
+        }
+        t.stack = t.carried ? mini(kStackMax, t.stack + pile) : pile;
         tools_[size_t(tool)].carried = true;
         if (!shown) {
             sel_ = tool;

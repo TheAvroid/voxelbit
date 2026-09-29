@@ -75,6 +75,9 @@
 //     share round the top (pulses that went on through, which a crown has and
 //     rock or a roof does not) must be >= --min-multi (0.10) everywhere and
 //     >= --min-multi-steep (0.20) on Rock cover or ground steeper than 0.6.
+//     --wet-crowns (2026-09-28, the cypress swamp) keeps the tops over water:
+//     in a swamp a crown standing in the water IS the forest -- bald cypress
+//     and tupelo -- and open water has no canopy returns to invent one from.
 //
 // Big intermediate: each .laz is decompressed by tools/laz2las.exe into
 // --work/las_tmp and deleted as soon as it is read. The rasters are cached in
@@ -145,6 +148,69 @@ struct TM {
         *lonDeg = lon0 + lam / kD2R;
     }
 };
+
+// -- STATE PLANE (2026-09-27: Pachaug, Connecticut / Rhode Island) -------------
+// The CT and RI statewide lidar is NAD83(2011) State Plane in US survey feet,
+// not UTM: Connecticut (EPSG 6434) is a Lambert conformal conic on two
+// standard parallels, Rhode Island (EPSG 6568) a transverse Mercator. Snyder's
+// ellipsoidal LCC (Map Projections -- A Working Manual, 15-1..15-11), on the
+// same ellipsoid constants as TM above (GRS80 and WGS84 differ by 0.1 mm here).
+struct LCC {
+    double lon0 = 0, fe = 0, fn = 0, n = 1, F = 1, rho0 = 0;
+    static double mfun(double phi) { return std::cos(phi) / std::sqrt(1.0 - kE2 * std::sin(phi) * std::sin(phi)); }
+    static double tfun(double phi) {
+        const double e = std::sqrt(kE2), es = e * std::sin(phi);
+        return std::tan(kPi / 4 - phi / 2) / std::pow((1.0 - es) / (1.0 + es), e / 2);
+    }
+    LCC() = default;
+    LCC(double lat1, double lat2, double lat0, double lo0, double e, double nn) : lon0(lo0), fe(e), fn(nn) {
+        const double p1 = lat1 * kD2R, p2 = lat2 * kD2R, p0 = lat0 * kD2R;
+        n = (std::log(mfun(p1)) - std::log(mfun(p2))) / (std::log(tfun(p1)) - std::log(tfun(p2)));
+        F = mfun(p1) / (n * std::pow(tfun(p1), n));
+        rho0 = kA * F * std::pow(tfun(p0), n);
+    }
+    void fwd(double lonDeg, double latDeg, double *x, double *y) const {
+        const double rho = kA * F * std::pow(tfun(latDeg * kD2R), n), th = n * (lonDeg - lon0) * kD2R;
+        *x = fe + rho * std::sin(th);
+        *y = fn + rho0 - rho * std::cos(th);
+    }
+    void inv(double x, double y, double *lonDeg, double *latDeg) const {
+        const double dx = x - fe, dy = rho0 - (y - fn);
+        const double rho = std::copysign(std::sqrt(dx * dx + dy * dy), n);
+        const double th = std::atan2(dx, dy);
+        const double t = std::pow(rho / (kA * F), 1.0 / n), e = std::sqrt(kE2);
+        double phi = kPi / 2 - 2 * std::atan(t);
+        for (int i = 0; i < 12; ++i) {
+            const double es = e * std::sin(phi);
+            phi = kPi / 2 - 2 * std::atan(t * std::pow((1.0 - es) / (1.0 + es), e / 2));
+        }
+        *latDeg = phi / kD2R;
+        *lonDeg = lon0 + th / n / kD2R;
+    }
+};
+// The point cloud's own CRS: UTM (metres), or a state plane in US survey feet.
+// fwd/inv work in the SOURCE's units; `unit` is metres per source unit, which
+// also scales every z (NAVD88 heights in US survey feet on CT/RI).
+struct SrcProj {
+    int kind = 0;   // 0 TM, 1 LCC
+    TM tm;
+    LCC lcc;
+    double unit = 1.0;
+    void fwd(double lonDeg, double latDeg, double *x, double *y) const {
+        double mx, my;
+        if (kind == 1) lcc.fwd(lonDeg, latDeg, &mx, &my);
+        else tm.fwd(lonDeg, latDeg, &mx, &my);
+        *x = mx / unit, *y = my / unit;
+    }
+    void inv(double x, double y, double *lonDeg, double *latDeg) const {
+        if (kind == 1) lcc.inv(x * unit, y * unit, lonDeg, latDeg);
+        else tm.inv(x * unit, y * unit, lonDeg, latDeg);
+    }
+};
+constexpr double kFtUS = 1200.0 / 3937.0;
+// --src: utm (default, the zone from the block's centre), ct-ftus, ri-ftus, nc-ftus.
+std::string gSrc = "utm";
+double gZUnit = 1.0;
 
 // -- THE BLOCK ----------------------------------------------------------------
 #pragma pack(push, 1)
@@ -431,7 +497,8 @@ struct Lattice {
 };
 
 struct Xform {
-    TM utm, local;
+    SrcProj utm;   // the point cloud's CRS (named for the UTM it usually is)
+    TM local;
     double sizeX = 0, sizeZ = 0, shiftX = 0, shiftZ = 0;
     void exact(double e, double n, double *gx, double *gz) const {
         double lon, lat, x, y;
@@ -489,7 +556,16 @@ bool readLas(const fs::path &p, const Lattice &lat, Grid &G, const bool canopy[2
     }
     if (wktOut) *wktOut = L.wkt;
     if (encOut) *encOut = L.globalEnc;
-    const int zone = utmZoneFromWkt(L.wkt);
+    // A STATE PLANE source names itself in the WKT instead of a UTM zone.
+    const bool spOk = (gSrc == "ct-ftus" && L.wkt.find("Connecticut") != std::string::npos) ||
+                      (gSrc == "ri-ftus" && L.wkt.find("Rhode Island") != std::string::npos) ||
+                      (gSrc == "nc-ftus" && L.wkt.find("North Carolina") != std::string::npos);
+    const int zone = spOk ? wantZone : utmZoneFromWkt(L.wkt);
+    if (gSrc != "utm" && !spOk) {
+        std::fprintf(stderr, "%s: not %s -- refused\n", p.filename().string().c_str(), gSrc.c_str());
+        std::fclose(f);
+        return false;
+    }
     if (zone != wantZone) {
         std::fprintf(stderr, "%s: UTM zone %d, expected %d -- refused\n", p.filename().string().c_str(), zone, wantZone);
         std::fclose(f);
@@ -525,7 +601,7 @@ bool readLas(const fs::path &p, const Lattice &lat, Grid &G, const bool canopy[2
             int32_t X, Y, Z;
             std::memcpy(&X, r, 4); std::memcpy(&Y, r + 4, 4); std::memcpy(&Z, r + 8, 4);
             const double e = X * L.sc[0] + L.of[0], n = Y * L.sc[1] + L.of[1];
-            const float z = float(Z * L.sc[2] + L.of[2]);
+            const float z = float((Z * L.sc[2] + L.of[2]) * gZUnit);
             double gx, gz;
             if (!lat.at(e, n, &gx, &gz)) continue;
             const double ux = gx + padX, uz = gz + padZ;
@@ -596,8 +672,8 @@ int main(int argc, char **argv) {
     if (argc < 7) {
         std::fprintf(stderr,
                      "usage: lpc2trees LAZ_DIR BLOCK_PREFIX LAT0 LON0 SIZE_M OUT.vbtrees [--join-dx M] [--joined PREFIX]\n"
-                     "       [--work DIR] [--csv FILE] [--reuse] [--shift DX DZ] [--canopy 1,3,4,5] [--min-multi F]\n"
-                     "       [--max-dz M] [--force] [--threads N] [--cell M]\n");
+                     "       [--work DIR] [--csv FILE] [--reuse] [--shift DX DZ] [--canopy 1,3,4,5] [--min-multi F] [--wet-crowns]\n"
+                     "       [--max-dz M] [--force] [--threads N] [--cell M] [--src utm|ct-ftus|ri-ftus|nc-ftus]\n");
         return 2;
     }
     const fs::path lazDir = argv[1];
@@ -610,7 +686,7 @@ int main(int argc, char **argv) {
     std::string joined, csvPath;
     std::vector<std::string> demTifs;
     fs::path work = lazDir.parent_path();
-    bool reuse = false, force = false;
+    bool reuse = false, force = false, wetCrowns = false;
     bool canopy[256] = {false};
     canopy[1] = canopy[3] = canopy[4] = canopy[5] = true;
     unsigned threads = 8;
@@ -623,12 +699,14 @@ int main(int argc, char **argv) {
         else if (s == "--dem-tif" && a + 1 < argc) demTifs.push_back(argv[++a]);
         else if (s == "--reuse") reuse = true;
         else if (s == "--force") force = true;
+        else if (s == "--wet-crowns") wetCrowns = true;
         else if (s == "--shift" && a + 2 < argc) { shiftX = std::atof(argv[++a]); shiftZ = std::atof(argv[++a]); }
         else if (s == "--min-multi" && a + 1 < argc) minMulti = std::atof(argv[++a]);
         else if (s == "--min-multi-steep" && a + 1 < argc) minMultiSteep = std::atof(argv[++a]);
         else if (s == "--max-dz" && a + 1 < argc) maxDz = std::atof(argv[++a]);
         else if (s == "--threads" && a + 1 < argc) threads = unsigned(std::atoi(argv[++a]));
         else if (s == "--cell" && a + 1 < argc) kCell = std::atof(argv[++a]);
+        else if (s == "--src" && a + 1 < argc) gSrc = argv[++a];
         else if (s == "--canopy" && a + 1 < argc) {
             std::fill(canopy, canopy + 256, false);
             for (const char *c = argv[++a]; *c;) { canopy[std::atoi(c) & 255] = true; while (*c && *c != ',') ++c; if (*c) ++c; }
@@ -673,7 +751,23 @@ int main(int argc, char **argv) {
     // refused per tile below if the WKT says otherwise.
     const int zone = int(std::floor((lon0 + 180.0) / 6.0)) + 1;
     Xform X;
-    X.utm = TM(0.0, zone * 6.0 - 183.0, 0.9996, 500000.0, 0.0);
+    if (gSrc == "ct-ftus") {   // EPSG 6434: LCC 41 12' / 41 52', origin 40 50' -72 45', FE 1,000,000 ftUS, FN 500,000
+        X.utm.kind = 1, X.utm.unit = kFtUS;
+        X.utm.lcc = LCC(41.0 + 52.0 / 60.0, 41.2, 40.0 + 50.0 / 60.0, -72.75, 1000000.0 * kFtUS, 500000.0 * kFtUS);
+        gZUnit = kFtUS;
+    } else if (gSrc == "nc-ftus") {   // EPSG 6543: LCC 34 20' / 36 10', origin 33 45' -79, FE 2,000,000 ftUS, FN 0
+        // (2026-09-27, the Appalachian oak wood: NC_Phase5_2018_A18, Hazel Creek)
+        X.utm.kind = 1, X.utm.unit = kFtUS;
+        X.utm.lcc = LCC(36.0 + 10.0 / 60.0, 34.0 + 20.0 / 60.0, 33.75, -79.0, 2000000.0 * kFtUS, 0.0);
+        gZUnit = kFtUS;
+    } else if (gSrc == "ri-ftus") {   // EPSG 6568: TM origin 41 05' -71 30', k 0.99999375, FE 328,083.333 ftUS
+        X.utm.kind = 0, X.utm.unit = kFtUS;
+        X.utm.tm = TM(41.0 + 5.0 / 60.0, -71.5, 0.99999375, 100000.0, 0.0);
+        gZUnit = kFtUS;
+    } else {
+        X.utm.tm = TM(0.0, zone * 6.0 - 183.0, 0.9996, 500000.0, 0.0);
+    }
+    std::printf("source   %s (%s units, z x %.10f)\n", gSrc.c_str(), X.utm.unit == 1.0 ? "metre" : "US survey foot", gZUnit);
     X.local = TM(lat0, lon0, 1.0, 0.0, 0.0);
     X.sizeX = sizeX; X.sizeZ = sizeZ;
     {
@@ -1077,7 +1171,7 @@ int main(int argc, char **argv) {
                 }
             const float multi = ng ? float(mu) / float(ng) : 0.0f;
             const int cls = B.cls(gx, gz);
-            if (cls == Water || G.water[size_t(j1) * size_t(W1) + size_t(i1)] > 0) { ++onWater; continue; }
+            if (!wetCrowns && (cls == Water || G.water[size_t(j1) * size_t(W1) + size_t(i1)] > 0)) { ++onWater; continue; }
             // HARD SURFACES ARE NOT CROWNS. This delivery classifies only ground
             // and water: rock faces, boulders, cabins and walls are class 1 like
             // the trees. A crown lets pulses through (a multi-return share of

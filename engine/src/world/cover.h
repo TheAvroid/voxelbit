@@ -27,6 +27,7 @@
 #include <vector>
 #include <cstring>
 #include <algorithm>
+#include <thread>
 
 // A LOCAL VALUE NOISE, so this header keeps its only dependency the standard
 // library. core/noise.h has a better one, but it lives in namespace v2 and
@@ -367,7 +368,12 @@ class CoverField {
             //  by a reach that wanders along the edge, 25-110 m on a 150 m and
             //  a 40 m swell, and the closing shore meanders like a real one. A
             //  small lake that closes sooner than its cap is unchanged.
-            const float swell = 0.65f * edgeNoise(gx, gy, 150.0 / mx_, 0x51u) + 0.35f * edgeNoise(gx, gy, 40.0 / mx_, 0x52u);
+            // ...AND ON A 12 m SCALE TOO (user 2026-09-28, at 8073 -2866): with
+            // only the 150 m and 40 m swells, a hundred metres of closing shore
+            // seen from the bank was a ruler line.
+            const float swell = 0.50f * edgeNoise(gx, gy, 150.0 / mx_, 0x51u) +
+                                0.30f * edgeNoise(gx, gy, 40.0 / mx_, 0x52u) +
+                                0.20f * edgeNoise(gx, gy, 12.0 / mx_, 0x53u);
             const float reach = 25.0f + 85.0f * swell;
             // CONTINUOUS AT THE BORDER: a cap (min(sd, reach) - out) dropped a
             // 127 m reading to the reach in one step, and the bed carve -- which
@@ -678,38 +684,62 @@ class CoverField {
         }
     }
 
+    // [0, n) split across the hardware threads; fn(begin, end) per slice.
+    template <class Fn>
+    static void parallelSlices(int n, Fn fn) {
+        const unsigned hw = std::thread::hardware_concurrency();
+        const int nt = std::max(1, std::min(n, int(hw ? hw : 4u)));
+        std::vector<std::thread> pool;
+        for (int t = 1; t < nt; ++t)
+            pool.emplace_back([&fn, t, nt, n] { fn(int(int64_t(n) * t / nt), int(int64_t(n) * (t + 1) / nt)); });
+        fn(0, int(int64_t(n) / nt));
+        for (std::thread &th : pool) th.join();
+    }
+
+    // EVERY COLUMN AND EVERY ROW IS ITS OWN 1D TRANSFORM, so both passes run
+    // on every hardware thread (user 2026-09-27: "speed up ... the initial
+    // loading screen"): on the 16000 x 6000 --tahoe cover the shore field's
+    // two transforms were 3.3 s on one thread. Same arithmetic, same result.
     static void chamfer(std::vector<int> &d, int w_, int h_) {
         const size_t n = size_t(w_) * size_t(h_);
         if (!n) return;
         const float kBig = 1e20f;
         std::vector<float> f(n);
-        for (size_t k = 0; k < n; ++k) f[k] = d[k] ? kBig : 0.0f;
+        parallelSlices(h_, [&](int j0, int j1) {
+            for (size_t k = size_t(j0) * w_; k < size_t(j1) * w_; ++k) f[k] = d[k] ? kBig : 0.0f;
+        });
 
         const int m = (w_ > h_ ? w_ : h_);
         // static_cast, not size_t(m): `col(size_t(m))` is a vexing parse and
         // declares a FUNCTION returning vector<float>.
         const size_t mz = static_cast<size_t>(m);
-        std::vector<float> col(mz), res(mz), z(mz + 1);
-        std::vector<int> v(mz);
 
         // down the columns...
-        for (int i = 0; i < w_; ++i) {
-            for (int j = 0; j < h_; ++j) col[size_t(j)] = f[size_t(j) * w_ + i];
-            edt1d(col.data(), res.data(), h_, v.data(), z.data());
-            for (int j = 0; j < h_; ++j) f[size_t(j) * w_ + i] = res[size_t(j)];
-        }
+        parallelSlices(w_, [&](int i0, int i1) {
+            std::vector<float> col(mz), res(mz), z(mz + 1);
+            std::vector<int> v(mz);
+            for (int i = i0; i < i1; ++i) {
+                for (int j = 0; j < h_; ++j) col[size_t(j)] = f[size_t(j) * w_ + i];
+                edt1d(col.data(), res.data(), h_, v.data(), z.data());
+                for (int j = 0; j < h_; ++j) f[size_t(j) * w_ + i] = res[size_t(j)];
+            }
+        });
         // ...then along the rows of that, which is the exact 2D transform.
-        for (int j = 0; j < h_; ++j) {
-            float *row = &f[size_t(j) * w_];
-            for (int i = 0; i < w_; ++i) col[size_t(i)] = row[i];
-            edt1d(col.data(), res.data(), w_, v.data(), z.data());
-            for (int i = 0; i < w_; ++i) row[i] = res[size_t(i)];
-        }
-        for (size_t k = 0; k < n; ++k) {
-            const float d2 = f[k];
-            d[k] = (d2 >= 1e19f) ? (1 << 28)
-                                 : int(std::sqrt(double(d2)) * 10.0 + 0.5);
-        }
+        parallelSlices(h_, [&](int j0, int j1) {
+            std::vector<float> col(mz), res(mz), z(mz + 1);
+            std::vector<int> v(mz);
+            for (int j = j0; j < j1; ++j) {
+                float *row = &f[size_t(j) * w_];
+                for (int i = 0; i < w_; ++i) col[size_t(i)] = row[i];
+                edt1d(col.data(), res.data(), w_, v.data(), z.data());
+                for (int i = 0; i < w_; ++i) row[i] = res[size_t(i)];
+                for (int i = 0; i < w_; ++i) {
+                    const float d2 = row[i];
+                    d[size_t(j) * w_ + i] = (d2 >= 1e19f) ? (1 << 28)
+                                                         : int(std::sqrt(double(d2)) * 10.0 + 0.5);
+                }
+            }
+        });
     }
 
   private:
@@ -759,20 +789,22 @@ class CoverField {
         for (size_t k = 0; k < n; ++k) wet[k] = (g_[k] >> 4) == Water ? 1u : 0u;
         for (int pass = 0; pass < 2; ++pass) {
             next = wet;
-            for (int j = 1; j < h_ - 1; ++j)
-                for (int i = 1; i < w_ - 1; ++i) {
-                    const size_t k = size_t(j) * w_ + i;
-                    int on = 0;
-                    for (int dj = -1; dj <= 1; ++dj)
-                        for (int di = -1; di <= 1; ++di)
-                            if (di || dj) on += wet[k + size_t(dj) * w_ + di];
-                    // Five of eight is a majority of the neighbourhood, so a
-                    // straight edge (which has exactly four either side) is
-                    // left alone and only a cell the neighbourhood outvotes
-                    // moves.
-                    if (wet[k] && on <= 2) next[k] = 0u;
-                    else if (!wet[k] && on >= 6) next[k] = 1u;
-                }
+            parallelSlices(h_ - 2, [&](int r0, int r1) {   // rows 1 .. h-2; each reads wet only
+                for (int j = r0 + 1; j < r1 + 1; ++j)
+                    for (int i = 1; i < w_ - 1; ++i) {
+                        const size_t k = size_t(j) * w_ + i;
+                        int on = 0;
+                        for (int dj = -1; dj <= 1; ++dj)
+                            for (int di = -1; di <= 1; ++di)
+                                if (di || dj) on += wet[k + size_t(dj) * w_ + di];
+                        // Five of eight is a majority of the neighbourhood, so a
+                        // straight edge (which has exactly four either side) is
+                        // left alone and only a cell the neighbourhood outvotes
+                        // moves.
+                        if (wet[k] && on <= 2) next[k] = 0u;
+                        else if (!wet[k] && on >= 6) next[k] = 1u;
+                    }
+            });
             wet.swap(next);
         }
         // Write the decision back into the class nibble, keeping the colour.
@@ -1058,6 +1090,64 @@ class CoverField {
     // NO FORMAT CHANGE AND NO RE-BAKE, which is the same argument buildShoreField
     // itself makes: the engine already owns this transform, so widening it
     // costs one downsampled pass and keeps every .vbcov on disk valid.
+    // -- THE PROCESSED FIELD, CACHED (user 2026-09-27: "speed up ... the initial
+    //    loading screen") ---------------------------------------------------
+    // despeckleWater, reopenEdgeRim, fillFlatHoles and the shore and deep
+    // fields are a pure function of the cover file and the DEM under it, and on
+    // the 16 x 6 km --tahoe world they cost 9.6 s of every launch. The caller
+    // (VoxelTerrain::loadCover) keys the cache on both files and the build, so a
+    // new file or a new binary simply recomputes. Everything load() leaves set.
+  public:
+    bool saveCache(const std::string &path, uint64_t key) const {
+        if (!ok_) return false;
+        FILE *f = fopen(path.c_str(), "wb");
+        if (!f) return false;
+        const char magic[8] = {'V', 'B', 'C', 'O', 'V', 'C', '1', 0};
+        bool good = fwrite(magic, 8, 1, f) == 1 && fwrite(&key, sizeof key, 1, f) == 1 &&
+                    fwrite(&w_, sizeof w_, 1, f) == 1 && fwrite(&h_, sizeof h_, 1, f) == 1 &&
+                    fwrite(&mx_, sizeof mx_, 1, f) == 1 && fwrite(&my_, sizeof my_, 1, f) == 1 &&
+                    fwrite(&shrink_, sizeof shrink_, 1, f) == 1 && fwrite(&exterior_, 1, 1, f) == 1 &&
+                    fwrite(ramp_, sizeof ramp_, 1, f) == 1 && fwrite(&deepW_, sizeof deepW_, 1, f) == 1 &&
+                    fwrite(&deepH_, sizeof deepH_, 1, f) == 1;
+        good = good && fwrite(g_.data(), 1, g_.size(), f) == g_.size() &&
+               fwrite(shore_.data(), 1, shore_.size(), f) == shore_.size() &&
+               fwrite(deep_.data(), 1, deep_.size(), f) == deep_.size();
+        fclose(f);
+        if (!good) std::remove(path.c_str());
+        return good;
+    }
+    bool loadCache(const std::string &path, uint64_t key) {
+        FILE *f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        char magic[8] = {0};
+        uint64_t k = 0;
+        int w = 0, h = 0, dw = 0, dh = 0;
+        double mx = 0, my = 0;
+        float sh = 1.0f;
+        uint8_t ext = 0, ramp[kRamp * 3] = {0};
+        bool good = fread(magic, 8, 1, f) == 1 && std::memcmp(magic, "VBCOVC1", 7) == 0 &&
+                    fread(&k, sizeof k, 1, f) == 1 && k == key && fread(&w, sizeof w, 1, f) == 1 &&
+                    fread(&h, sizeof h, 1, f) == 1 && fread(&mx, sizeof mx, 1, f) == 1 &&
+                    fread(&my, sizeof my, 1, f) == 1 && fread(&sh, sizeof sh, 1, f) == 1 &&
+                    fread(&ext, 1, 1, f) == 1 && fread(ramp, sizeof ramp, 1, f) == 1 &&
+                    fread(&dw, sizeof dw, 1, f) == 1 && fread(&dh, sizeof dh, 1, f) == 1 && w > 1 && h > 1 &&
+                    dw >= 0 && dh >= 0;
+        if (good) {
+            g_.resize(size_t(w) * size_t(h));
+            shore_.resize(g_.size());
+            deep_.resize(size_t(dw) * size_t(dh));
+            good = fread(g_.data(), 1, g_.size(), f) == g_.size() &&
+                   fread(shore_.data(), 1, shore_.size(), f) == shore_.size() &&
+                   fread(deep_.data(), 1, deep_.size(), f) == deep_.size();
+        }
+        fclose(f);
+        if (!good) return false;
+        w_ = w, h_ = h, mx_ = mx, my_ = my, shrink_ = sh, exterior_ = ext, deepW_ = dw, deepH_ = dh;
+        std::memcpy(ramp_, ramp, sizeof ramp_);
+        ok_ = true;
+        return true;
+    }
+  private:
     void buildDeepField(const std::vector<int> &into) {
         deepW_ = (w_ + kDeepShift - 1) / kDeepShift;
         deepH_ = (h_ + kDeepShift - 1) / kDeepShift;

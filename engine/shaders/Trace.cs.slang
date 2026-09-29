@@ -807,6 +807,23 @@ float featureSizeM(float dist, float baseM);
 // ---------------------------------------------------------------------------
 static const float kWaveCrestM = 0.30f;   // 0.130 + 0.072 + 0.034 + 0.020, rounded up
 
+// THE SWAMP'S WATER (2026-09-28), 1 west of its seam, 0 east, over 400 m.
+// swampStillAt is that weight; waterMediumAt is the medium where a
+// segment starts: the lakes' clear blue-green, or
+// west of the swamp's seam its blackwater, blended over 400 m so the ecotone
+// has no line in the water. See waterSigma.
+float swampStillAt(float x)
+{
+    return saturate((gParams.swampWaterX + 200.0f - x) / 400.0f);
+}
+
+void waterMediumAt(float x, inout float3 sigma, inout float3 scat)
+{
+    const float t = swampStillAt(x);
+    sigma = lerp(float3(1.20f, 0.46f, 0.208f), float3(2.4f, 3.3f, 5.2f), t);
+    scat = lerp(float3(0.018f, 0.070f, 0.092f), float3(0.030f, 0.026f, 0.010f), t);
+}
+
 bool marchWaterVoxels(float3 ro, float3 rd, float tHit, float baseTop, float t,
                       out float tOut, out bool sideFace, out float3 sideN)
 {
@@ -1378,7 +1395,22 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
             // onto the water. A ray leaving from underneath keeps the flat
             // top it already found.
             bool marched = false;
-            if (waterOn(kWFSwell) && d.y < -0.01f)
+            // THE SWAMP KEEPS ITS WAVES (user 2026-09-28: "the swamp water doesnt
+            // seem to carry the animated waves on top. bring them back. the
+            // brown color is good though"). They were switched off west of the
+            // seam for a few hours; only the blackwater medium stays its own.
+            // ...BUT NOT THE SWAMP'S FAR SWELL (user 2026-09-28: "the swamp
+            // terrain has these odd lines of water and empty terrain"). The
+            // march's crest cell GROWS with range (featureSizeM), so past the
+            // distance where a voxel drops under a pixel the crests are steps
+            // metres wide, and their SIDES mirror the sky. On a clear lake that
+            // is a bright sea; on blackwater, whose body is nearly black, the
+            // sky in those sides is all there is -- grey sheets starting on a
+            // hard arc, and on the far ring's chunk staircase. So in the swamp
+            // the swell is marched only while a crest is still one voxel, and
+            // beyond that the water keeps its moving ripple on a flat lid.
+            const bool swampFar = swampStillAt(h.p.x) > 0.5f && featureSizeM(h.t, kVoxelM) > kVoxelM * 1.001f;
+            if (waterOn(kWFSwell) && d.y < -0.01f && !swampFar)
             {
                 float wt;
                 bool ws;
@@ -2850,7 +2882,14 @@ void main(uint3 tid: SV_DispatchThreadID)
     // reads as ink. Every channel is halved so the RATIO -- the colour -- is
     // exactly v1's while the water stays see-through at the depths this world
     // actually has: at 5 m, red 0.2%, green 10%, blue 35%.
-    const float3 waterSigma = float3(1.20f, 0.46f, 0.208f);
+    //
+    // ...EXCEPT IN THE SWAMP (2026-09-28), whose water is BLACKWATER: tannins
+    // leached from the cypress and its litter absorb blue hardest, so it goes
+    // tea-brown and swallows the bed within a metre -- the dark mirror the
+    // cypress stand in. The in-scatter goes olive-brown with it. Set per water
+    // segment from where it is, see waterMediumAt; this is the lakes' value.
+    float3 waterSigma = float3(1.20f, 0.46f, 0.208f);
+    float3 waterScat = float3(0.018f, 0.070f, 0.092f);
 
     // -- the neural radiance cache: is this a training path? -----------------
     //
@@ -3169,6 +3208,7 @@ void main(uint3 tid: SV_DispatchThreadID)
             // The colour is v1's scatC (0.018, 0.070, 0.092) -- blue-green,
             // dimmer than any surface, and scaled by the sun because a lake at
             // night does not glow.
+            waterMediumAt(o.x, waterSigma, waterScat);
             const float wDist = h.hit ? h.t : 60.0f;
             const float3 wTr = exp(waterSigma * -wDist);
             const float wSun = saturate(0.25f + gParams.sky.sunDir.y * 2.0f);
@@ -3212,7 +3252,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // steps would band into four visible shells.
                 const int kWSteps = 4;
                 const float dtW = wDist / float(kWSteps);
-                const float3 scatC = float3(0.018f, 0.070f, 0.092f);
+                const float3 scatC = waterScat;
                 // Floored for the same reason the bed's slant path is: a sun on
                 // the horizon would otherwise divide the downward path to
                 // infinity and black the whole column out in one frame.

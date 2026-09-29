@@ -378,6 +378,10 @@
         w.edits = &world_.editStore();
         w.solids = solids_.data();
         w.solidCount = int(solids_.size());
+        // REFILLED EVERY CALL: 256 lookups, and a model set loaded mid-game
+        // (the level, the editor's stage) adds classified ids.
+        for (int q = 0; q < 256; ++q) foliageIds_[q] = world_.palette.isFoliage(uint8_t(q)) ? 1 : 0;
+        w.foliage = foliageIds_;
         return w;
     }
 

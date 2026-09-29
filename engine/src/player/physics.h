@@ -73,10 +73,28 @@ namespace v2 {
 // frame, and a discrete solver would let it through the face it should have
 // bounced off.
 // ---------------------------------------------------------------------------
-inline physx::PxFilterFlags v2LooseFilter(physx::PxFilterObjectAttributes a0, physx::PxFilterData,
-                                          physx::PxFilterObjectAttributes a1, physx::PxFilterData,
+//
+// -- ...EXCEPT A FALLING TREE AND SOMEBODY ELSE'S WINDOW OF TREES ------------
+//
+// (user 2026-09-28: "the swamp trees dont seem to fall over properly when
+// felled".) Every loose body carries a static WINDOW -- its own copy of the
+// scenery round it -- and every window is a static actor in the one scene, so
+// every body collides with every window. A falling tree's own window leaves
+// the trees out (see World::buildSolidWindow's skipTrees), but the chips its
+// blows knocked off, lying at its foot, carry windows made while it stood:
+// its own trunk and stump, its neighbours' crowns. It stood on those, 0.8 m
+// over the real ground, and could not be turned. word2 says what a shape is
+// (1 a window, 2 a falling tree) and a window's word3 whether it holds trees;
+// that pair, and only that pair, does not touch.
+inline bool v2FelledVsTrees(const physx::PxFilterData &f, const physx::PxFilterData &w) {
+    return f.word2 == 2u && w.word2 == 1u && w.word3 == 1u;
+}
+
+inline physx::PxFilterFlags v2LooseFilter(physx::PxFilterObjectAttributes a0, physx::PxFilterData f0,
+                                          physx::PxFilterObjectAttributes a1, physx::PxFilterData f1,
                                           physx::PxPairFlags &pairFlags, const void *, physx::PxU32) {
     pairFlags = physx::PxPairFlag::eCONTACT_DEFAULT;
+    if (v2FelledVsTrees(f0, f1) || v2FelledVsTrees(f1, f0)) return physx::PxFilterFlag::eSUPPRESS;
     if (physx::PxFilterObjectIsKinematic(a0) && physx::PxFilterObjectIsKinematic(a1))
         return physx::PxFilterFlag::eSUPPRESS;
     pairFlags |= physx::PxPairFlag::eDETECT_CCD_CONTACT;
@@ -627,9 +645,10 @@ class Physics {
     // origin and every box carries its own world centre as a local pose, so
     // there is no transform to get wrong.
     // -----------------------------------------------------------------------
-    int addStaticBoxes(const VoxBox *boxes, int n) {
+    // A WINDOW -- see v2FelledVsTrees for the tag and `holdsTrees`.
+    int addStaticBoxes(const VoxBox *boxes, int n, bool holdsTrees = true) {
 #if !V2_HAS_PHYSX
-        (void)boxes; (void)n;
+        (void)boxes; (void)n; (void)holdsTrees;
         return -1;
 #else
         if (!ready_ || !boxes || n <= 0) return -1;
@@ -641,6 +660,7 @@ class Physics {
                 physx::PxBoxGeometry(b.hx, b.hy, b.hz), *stone_, true);
             if (!sh) continue;
             sh->setLocalPose(physx::PxTransform(physx::PxVec3(b.cx, b.cy, b.cz)));
+            sh->setSimulationFilterData(physx::PxFilterData(0, 0, 1u, holdsTrees ? 1u : 0u));
             a->attachShape(*sh);
             sh->release();   // the actor holds it now
         }
@@ -1022,6 +1042,58 @@ class Physics {
 #endif
     }
 
+    // -----------------------------------------------------------------------
+    // TURN IT ABOUT ITS FOOT, NOT ITS MIDDLE.
+    //
+    // An angular velocity alone turns a body about its centre of mass. For a
+    // felled tree whose collider carries its crown -- a swamp tree's dense
+    // leaves put the centre ten metres up -- that swings the BUTT sideways
+    // across the ground, friction takes it back, and the tree stands there at
+    // half a degree however hard it is pushed (user 2026-09-28: "the swamp
+    // trees dont seem to fall over properly"). A hinge turns about the foot:
+    // the same spin, plus the velocity that spin gives the centre of mass
+    // about `pivot` -- so the foot stays where it is and the top goes over.
+    // `add` true adds it to what the body is doing; false replaces it.
+    // -----------------------------------------------------------------------
+    void spinAbout(int h, const Vec3 &axis, float radPerSec, const Vec3 &pivot, bool add) {
+#if V2_HAS_PHYSX
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+        physx::PxRigidDynamic *a = bodies_[size_t(h)];
+        const physx::PxVec3 c = a->getGlobalPose().transform(a->getCMassLocalPose().p);
+        const physx::PxVec3 dw(axis.x * radPerSec, axis.y * radPerSec, axis.z * radPerSec);
+        const physx::PxVec3 dv = dw.cross(c - physx::PxVec3(pivot.x, pivot.y, pivot.z));
+        if (add) {
+            a->setAngularVelocity(a->getAngularVelocity() + dw);
+            a->setLinearVelocity(a->getLinearVelocity() + dv);
+        } else {
+            a->setAngularVelocity(dw);
+            a->setLinearVelocity(physx::PxVec3(dv.x, minf(0.0f, a->getLinearVelocity().y) + dv.y, dv.z));
+        }
+        a->wakeUp();
+#else
+        (void)h; (void)axis; (void)radPerSec; (void)pivot; (void)add;
+#endif
+    }
+
+    // THIS BODY IS A FALLING TREE -- see v2FelledVsTrees.
+    void markFelled(int h, bool on) {
+#if V2_HAS_PHYSX
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+        physx::PxRigidDynamic *a = bodies_[size_t(h)];
+        const physx::PxU32 n = a->getNbShapes();
+        std::vector<physx::PxShape *> sh(n);
+        a->getShapes(sh.data(), n);
+        for (physx::PxShape *s : sh) {
+            physx::PxFilterData f = s->getSimulationFilterData();
+            f.word2 = on ? 2u : 0u;
+            s->setSimulationFilterData(f);
+        }
+        if (a->getScene()) scene_->resetFiltering(*a);
+#else
+        (void)h; (void)on;
+#endif
+    }
+
     void nudgeSpin(int h, const Vec3 &axis, float radPerSec) {
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
@@ -1154,6 +1226,31 @@ class Physics {
     // disagree the cook is failing, and nothing is stopping a falling chip.
     int convexMade() const { return convexMade_; }
     int convexTried() const { return convexTried_; }
+
+    // WHICH STATIC ACTORS reach into this sphere, by the id addStatic* gave
+    // them (-1 for one this wrapper does not hold, e.g. the ground patch).
+    void staticsNear(const Vec3 &at, float r, std::vector<int> *ids) const {
+        ids->clear();
+#if V2_HAS_PHYSX
+        if (!ready_ || !scene_) return;
+        physx::PxOverlapHit buf[64];
+        physx::PxOverlapBuffer hit(buf, 64);
+        physx::PxQueryFilterData fd;
+        fd.flags = physx::PxQueryFlag::eSTATIC | physx::PxQueryFlag::eNO_BLOCK;
+        scene_->overlap(physx::PxSphereGeometry(r), physx::PxTransform(physx::PxVec3(at.x, at.y, at.z)), hit, fd);
+        for (physx::PxU32 i = 0; i < hit.getNbTouches(); ++i) {
+            int id = -1;
+            for (size_t k = 0; k < statics_.size(); ++k)
+                if (statics_[k] && static_cast<const physx::PxRigidActor *>(statics_[k]) == hit.getTouch(i).actor) {
+                    id = int(k);
+                    break;
+                }
+            ids->push_back(id);
+        }
+#else
+        (void)at; (void)r;
+#endif
+    }
 
     // IS THERE ANYTHING SOLID HERE AT ALL? Asked of the scene itself, because
     // every other way of answering it has been an assumption.

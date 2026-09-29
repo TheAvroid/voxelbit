@@ -172,10 +172,13 @@ REM "run.bat --terrain-classic" the old Colorado world. Plain v1.exe with no
 REM arguments is the blank plane.
 set "WORLD=--tahoe"
 echo(%* | findstr /i /c:"--terrain-classic" /c:"--dem " /c:"--acadia" /c:"--ouachita" /c:"--colorado" /c:"--lauterbrunnen" /c:"--rocky" /c:"--tahoe" >nul && set "WORLD="
+REM THE LOADING SCREEN IN THE GAME'S WINDOW, not over the whole monitor
+REM (--loading-window). This launcher is the one on the dev machine; the
+REM installed game keeps the fullscreen one.
 if "%PINES%"=="" (
-  "%EXE%" %WORLD% %*
+  "%EXE%" --loading-window %WORLD% %*
 ) else (
-  "%EXE%" --pines "%PINES%" --decor "%DECOR%" %WORLD% %*
+  "%EXE%" --pines "%PINES%" --decor "%DECOR%" --loading-window %WORLD% %*
 )
 set "RC=%ERRORLEVEL%"
 

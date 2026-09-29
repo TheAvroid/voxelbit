@@ -220,9 +220,14 @@ FlatTop flatTop(const VoxModel &m) {
     return f;
 }
 
-bool fits(const VoxModel &m, const pinegen::PgSlot &sl) {
-    auto in = [](int got, int want) { return got <= want && got >= want * 0.9; };
-    return in(m.sx, sl.sx) && in(m.sy, sl.sy) && in(m.sz, sl.sz);
+// A SNAG (slots kPgLiveCount..) has lost limbs and most have lost the top, so
+// it is allowed to fall short of its box -- and its snapped top is flat on
+// purpose, so flatTop does not judge it.
+bool isSnag(size_t i) { return int(i) >= pinegen::kPgLiveCount; }
+
+bool fits(const VoxModel &m, const pinegen::PgSlot &sl, bool snag = false) {
+    auto in = [](int got, int want, double lo) { return got <= want && got >= want * lo; };
+    return in(m.sx, sl.sx, snag ? 0.4 : 0.9) && in(m.sy, sl.sy, snag ? 0.4 : 0.9) && in(m.sz, sl.sz, snag ? 0.7 : 0.9);
 }
 
 void sheet(const std::vector<VoxModel> &pines, const std::vector<int> &ids, const std::string &path) {
@@ -286,9 +291,9 @@ int main(int argc, char **argv) {
         dense += double(m.sx) * m.sy * m.sz;
         std::string why;
         bool ok = pineGenSelfCheck(m, &why);
-        if (ok && !fits(m, sl)) ok = false, why = "size outside 90-100% of the slot";
+        if (ok && !fits(m, sl, isSnag(i))) ok = false, why = "size outside 90-100% of the slot";
         if (ok && !groundClear(m, &why)) ok = false;
-        if (ok && flatTop(m).flat) ok = false, why = "flat top";
+        if (ok && !isSnag(i) && flatTop(m).flat) ok = false, why = "flat top";
         bad += !ok;
         std::printf("%4zu %-19s %-44s %3dx%3dx%3d (%3dx%3dx%3d) %4.1fm %8ld %7ld %5d %3d%%  %s\n", i,
                     pinegen::pgKindName(sl.kind), pinegen::pgSlotArchetype(int(i)), m.sx, m.sy, m.sz, sl.sx, sl.sy,
@@ -312,7 +317,7 @@ int main(int argc, char **argv) {
             std::printf("  %2zu %-44s top %4d (%3.0f)  sheet %3d / %3d = %.2f %s\n", i, pinegen::pgSlotArchetype(int(i)),
                         f.top, std::max(float(kTopMin), kTopFrac * float(f.widest)), f.sheet, f.maxExt,
                         double(f.sheet) / double(std::max(1, f.maxExt)), f.flat ? "FLAT" : "");
-            bad += f.flat;
+            bad += f.flat && !isSnag(i);
         }
     }
     // more seeds through every check, so a rare failure shows up here
@@ -328,11 +333,11 @@ int main(int argc, char **argv) {
             const VoxModel &m = set[i];
             std::string why;
             bool ok = pineGenSelfCheck(m, &why);
-            if (ok && !fits(m, pinegen::kPgSlots[i]))
+            if (ok && !fits(m, pinegen::kPgSlots[i], isSnag(i)))
                 ok = false, why = std::to_string(m.sx) + "x" + std::to_string(m.sy) + "x" + std::to_string(m.sz) +
                                   " outside 90-100% of the slot";
             if (ok && !groundClear(m, &why)) ok = false;
-            if (ok && flatTop(m).flat) {
+            if (ok && !isSnag(i) && flatTop(m).flat) {
                 const FlatTop f = flatTop(m);
                 ok = false, why = "flat top (top layer " + std::to_string(f.top) + ", sheet " + std::to_string(f.sheet) +
                                   " of " + std::to_string(f.maxExt) + ")";
@@ -354,15 +359,18 @@ int main(int argc, char **argv) {
     sheet(pines, young, out + "/sheet_young.ppm");
     // the short adults (<= 16 m) together: most measured trees are this size
     std::vector<int> shortAdults;
-    for (int i = pinegen::kPgYoungCount; i < pinegen::kPgPineCount; ++i)
-        if (pinegen::kPgSlots[size_t(i)].sz <= 160) shortAdults.push_back(i);
+    for (int i = pinegen::kPgYoungCount; i < pinegen::kPgLiveCount; ++i)
+        if (pinegen::kPgSlots[size_t(i)].sz <= int(160 * pinegen::kPgGrow)) shortAdults.push_back(i);
     sheet(pines, shortAdults, out + "/sheet_short.ppm");
     const char *names[7] = {"jeffrey", "lodgepole", "whitepine", "redfir", "sugarpine", "whitebark", "hemlock"};
     for (int k = 0; k < 7; ++k) {
         std::vector<int> ids;
-        for (int i = pinegen::kPgYoungCount; i < pinegen::kPgPineCount; ++i)
+        for (int i = pinegen::kPgYoungCount; i < pinegen::kPgLiveCount; ++i)
             if (pinegen::kPgSlots[size_t(i)].kind == k) ids.push_back(i);
         sheet(pines, ids, out + "/sheet_" + names[k] + ".ppm");
     }
+    std::vector<int> snags;
+    for (int i = pinegen::kPgLiveCount; i < pinegen::kPgPineCount; ++i) snags.push_back(i);
+    sheet(pines, snags, out + "/sheet_snags.ppm");
     return bad ? 1 : 0;
 }

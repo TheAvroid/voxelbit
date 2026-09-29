@@ -1,0 +1,92 @@
+{
+    "map": {
+        "name": "voxelbit oak forest: Pachaug State Forest (Green Falls Pond), Connecticut / Rhode Island",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4107126_se_19_",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/pachaug/naip/m_4107126_se_19_060_20210926.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4107126_sw_19_",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/pachaug/naip/m_4107126_sw_19_060_20210926.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4107134_ne_19_",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/pachaug/naip/m_4107134_ne_19_060_20210926.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_4107134_nw_19_",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/pachaug/naip/m_4107134_nw_19_060_20210926.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m USGS_1M_19_x26y460_CT_Statewide_C16",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/pachaug/dem/USGS_1M_19_x26y460_CT_Statewide_C16.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_19_x26y460_RI_Statewide_D22",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/pachaug/dem/USGS_1M_19_x26y460_RI_Statewide_D22.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_19_x26y461_CT_Statewide_C16",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/pachaug/dem/USGS_1M_19_x26y461_CT_Statewide_C16.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_19_x26y461_RI_Statewide_D22",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/pachaug/dem/USGS_1M_19_x26y461_RI_Statewide_D22.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_19_x27y461_RI_Statewide_D22",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/pachaug/dem/USGS_1M_19_x27y461_RI_Statewide_D22.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            }
+        ]
+    }
+}
