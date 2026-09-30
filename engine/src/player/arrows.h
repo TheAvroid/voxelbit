@@ -61,7 +61,7 @@ namespace v2 {
 // numbers over ten.
 inline constexpr float kArrowSpeed = 48.0f;  // ARROW_V 480 vox/s, at a full draw
 inline constexpr float kArrowUp = 1.8f;      // ARROW_UP 18 vox/s
-inline constexpr float kArrowG = -17.0f;     // TOSS_G -170 vox/s^2
+inline constexpr float kArrowG = -kGravity;  // the one rule (was TOSS_G -17) -- core/physrules.h
 
 // WHERE IT STARTS, and it is not the eye: the viewmodel sits a hand's breadth
 // from the lens, far too close to spawn a full-size shaft, so the launch point

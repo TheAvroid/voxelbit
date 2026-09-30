@@ -442,6 +442,60 @@ void tickWheelTest() {
     std::fflush(stdout);
 }
 
+// -- V2_HUNT_TEST=1 -- THE HUNTING RIFLE AT THE NEAREST ANIMAL, WITH NO MOUSE --
+// Frame 240 prints what the wheel holds and takes the hunting rifle; from then
+// on, every 90 frames, it aims at the nearest living creature within 80 m and
+// fires -- five rounds. Each kill prints from arrowKill ("a round killed the").
+void tickHuntTest() {
+    static const bool on = std::getenv("V2_HUNT_TEST") != nullptr;
+    static int frame = 0, shots = 0;
+    if (!on || huntTool_ < 0) return;
+    ++frame;
+    if (frame == 240) {
+        std::printf("v2: hunt test -- the wheel holds:");
+        for (int i = 0; i < held_.count(); ++i)
+            if (held_.tool(i).carried) std::printf(" [%s]", held_.tool(i).name);
+        std::printf("\n");
+        held_.select(huntTool_);
+        std::fflush(stdout);
+    }
+    if (frame < 300 || (frame - 300) % 90 || shots >= 8) return;
+    // SHOTS 6-8: INTO THE GROUND 4 m AHEAD, and what each round dug is printed
+    // the next time round (the crater is drained a frame after the hit)
+    if (shots >= 5) {
+        if (shots > 5)
+            std::printf("v2: hunt test -- ground shot %d dug %d voxels\n", shots - 5, lastChipN_);
+        if (shots == 7) { ++shots; std::fflush(stdout); return; }
+        held_.cancelReload();
+        huntAmmo_ = kHuntMag;
+        pitch_ = -30.0f;
+        lastChipN_ = 0;
+        const bool fired = fireGun();
+        ++shots;
+        std::printf("v2: hunt test -- ground shot %d %s\n", shots - 5, fired ? "FIRED" : "did not fire");
+        std::fflush(stdout);
+        return;
+    }
+    int best = -1;
+    float bestD = 80.0f;
+    Vec3 at{0, 0, 0};
+    for (int i = 0; i < kFlyerInstances; ++i) {
+        Vec3 mid{0, 0, 0};
+        if (!lifeKindAt(i).alive() || !world_.flyerBox(i, &mid, nullptr)) continue;
+        const float d = length(mid - pos_);
+        if (d < bestD) { bestD = d; best = i; at = mid; }
+    }
+    if (best < 0) { std::printf("v2: hunt test -- nothing alive within 80 m\n"); ++shots; return; }
+    const Vec3 look = normalize(at - pos_);
+    yaw_ = atan2f(look.x, -look.z) * 180.0f / PI;
+    pitch_ = asinf(look.y) * 180.0f / PI;
+    const bool fired = fireGun();
+    ++shots;
+    std::printf("v2: hunt test -- shot %d at the %s %.1f m off: %s, %d/%d left\n", shots, lifeKindAt(best).name,
+                double(bestD), fired ? "FIRED" : "did not fire", gunAmmoOf(huntTool_), gunMagOf(huntTool_));
+    std::fflush(stdout);
+}
+
 // -- V2_SPIKE_SCAN=<half-width m> -- A GROUND COLUMN FAR ABOVE ITS NEIGHBOURS --
 // At frame 60 (after a --cmd-at /tp), every 10 cm column in the square around
 // the player is asked heightM, and one more than 3 m above all four of its

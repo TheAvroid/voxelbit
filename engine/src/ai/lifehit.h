@@ -70,6 +70,7 @@
 // v1's arrow and knife counts (1 and 2) are left out: v2's bow does not shoot
 // at life yet and it has no knife. Adding either is one line here.
 // ---------------------------------------------------------------------------
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -239,6 +240,9 @@ inline LifeKind lifeAtSlot(int slot) {
         // THE COD, which IS a meal -- it is most of the fish anybody eats.
         if (s < kCodCount) return {"cod", true, false};
         s -= kCodCount;
+        // THE GOLDFISH, straight after the cod as fish_ holds it; no steak.
+        if (s < kGoldfishCount) return {"goldfish", false, false};
+        s -= kGoldfishCount;
         if (s < kLilyCount) return {};                // a lily pad is not alive
         s -= kLilyCount;
         if (s < kDflyCount) return {"dragonfly", false, true};
@@ -652,7 +656,8 @@ class LifeHits {
         int needed = 0;
     };
 
-    Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow = false) {
+    Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow = false,
+                bool certain = false) {
         Blow b;
         b.slot = slot;
         b.kind = kind;
@@ -669,7 +674,13 @@ class LifeHits {
         // the first one made hits two and three look like misses."
         q.flashT0 = nowMs;
         // (oneBlow without `arrow` is the axe -- see App::strikeLife)
-        const int need = (arrow && kind.arrows > 0)   ? kind.arrows
+        // A RIFLE ROUND KILLS IN ONE -- see App::arrowKill -- EXCEPT A GROWN BEAR,
+        // which takes two (user 2026-09-29: "make bear take 2 hits to be killed
+        // by the rifle"). The cub is still one.
+        const bool bigBear = kind.name && (std::strcmp(kind.name, "bear") == 0 ||
+                                           std::strcmp(kind.name, "polar bear") == 0);
+        const int need = certain ? (bigBear ? 2 : 1)
+                         : (arrow && kind.arrows > 0)   ? kind.arrows
                          : (oneBlow && !arrow && kind.axe > 0) ? kind.axe
                          : kind.tough > 0 ? (oneBlow ? (kind.tough + 1) / 2 : kind.tough)
                          : (oneBlow || kind.frail) ? 1 : kHitsToKill;

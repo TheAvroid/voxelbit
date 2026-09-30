@@ -920,6 +920,13 @@ struct Options {
     // points --rifle at a gun whose rest pose is called base.vox, which is what
     // every OTHER gun in the folder has.
     std::string rifleReload = asset("game/assets/guns/assault_rifle/reload");
+    // -- THE HUNTING RIFLE, THE SANDBOX'S GUN (user 2026-09-29: "load in the
+    //    hunting rifle into the sandbox") -- its rest pose and its reload
+    //    strip, as the assault rifle's. (base.vox in the folder is the
+    //    MagicaVoxel scene the frames were cut from; addGun skips it.)
+    std::string huntRifle = asset("game/assets/guns/hunting_rifle/00.vox");
+    std::string huntRifleReload = asset("game/assets/guns/hunting_rifle/reload");
+    std::string huntRifleFire = asset("game/assets/guns/hunting_rifle/fire");   // the bolt, after each shot
     // -- THE PISTOL, WHICH IS THE LEVEL'S SECOND GUN -----------------------
     //
     // (user 2026-09-18: "import the pistol asset into the fps mode. put it in

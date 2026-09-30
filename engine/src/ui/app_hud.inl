@@ -644,17 +644,6 @@
                            ImVec4(0.78f, 0.82f, 0.40f, 1.0f), /*tracking=*/1.5f);
             }
         }
-        // -- THE FLIGHT SPEED, for a second and a half after the wheel sets it --
-        {
-            const double age = simMs_ - flySpeedAtMs_;
-            if (age >= 0.0 && age < 1500.0 && player_.fly) {
-                const float a = age > 1000.0 ? float((1500.0 - age) / 500.0) : 1.0f;
-                char lbl[32];
-                std::snprintf(lbl, sizeof(lbl), "flight speed x%.2g", double(player_.flySpeedMul));
-                noticeText(pGui, lbl, cw * 0.5f, ch * 0.5f + 60.0f * noticeUi_, 0.5f, a,
-                           ImVec4(0.93f, 0.93f, 0.9f, 1.0f), /*tracking=*/1.5f);
-            }
-        }
         // THE "press g to respawn" HINT IS GONE (user 2026-09-26: "remove the
         // press g to respawn text"). [G] itself still respawns; noticeKeyLine
         // is kept for any later key prompt.
@@ -1216,9 +1205,8 @@
             "  F9                    RECORD -- press again to stop and save. Always\n"
             "                        the recorder, in every mode and with anything\n"
             "                        in your hands\n"
-            "  R                     the same recorder -- but with a GUN in hand it\n"
-            "                        RELOADS, so in the arcade record on F9 (ctrl+R\n"
-            "                        works there too)\n"
+            "  shift+R               the same recorder (ctrl+R works too)\n"
+            "  R                     RELOAD the gun in your hand\n"
             "  - / =                 exposure down / up\n"
             "  [ / ]                 bounces down / up\n"
             "  F1                    this help\n"

@@ -163,7 +163,8 @@ class Physics {
         // gravity from the game's -- and it reads the same way: a severed trunk
         // that hangs.
         // -------------------------------------------------------------------
-        desc.gravity = physx::PxVec3(0.0f, -20.0f, 0.0f);
+        // ...AND NOW kGravity, REAL (user 2026-09-30) -- see core/physrules.h.
+        desc.gravity = physx::PxVec3(0.0f, -kGravity, 0.0f);
         // TWO WORKER THREADS, not as many as the machine has. The chunk mesher
         // already owns a pool and is the thing actually competing for cores;
         // handing PhysX a thread per core would have the two fighting over the
@@ -824,10 +825,21 @@ class Physics {
         // touched -- and a 2.5 rad/s cap clipped the end of every long fall.
         // Light damping keeps what gravity gave it, so a log carries through,
         // rolls and slides on; the cap stays, higher, for the cartwheel above.
+        // -- ...AND BACK AGAIN (user 2026-09-29, the same evening: "restore the
+        //    tree felling to its natural values? it seems to heavy but it also
+        //    seems to glide") ------------------------------------------------
+        // At 0.08 / 0.01 a landed log slid and rolled on as if on ice, and with
+        // the half-gravity lift below the fall itself floated. The original
+        // tuning is back: 0.55 angular, 0.10 linear, 2.5 rad/s.
         // V2_BODY_ADAMP / V2_BODY_LDAMP / V2_BODY_MAXW override, for A/B runs.
-        static const float kAngDamp = envOr("V2_BODY_ADAMP", 0.08f);
-        static const float kLinDamp = envOr("V2_BODY_LDAMP", 0.01f);
-        static const float kMaxW = envOr("V2_BODY_MAXW", 6.0f);
+        // -- ...AND NOW RAW (user 2026-09-30: "remove any multiplyers from the
+        //    gravity from the tree. I want raw gravity/physics from the falling
+        //    trees") -- PhysX's own defaults: no linear damping, its 0.05
+        //    angular, its 100 rad/s limit. The env knobs bring any of the old
+        //    tuning back for an A/B (0.55 / 0.10 / 2.5 was the last).
+        static const float kAngDamp = envOr("V2_BODY_ADAMP", 0.05f);
+        static const float kLinDamp = envOr("V2_BODY_LDAMP", 0.0f);
+        static const float kMaxW = envOr("V2_BODY_MAXW", 100.0f);
         a->setMaxAngularVelocity(kMaxW);
         a->setAngularDamping(kAngDamp);
         a->setLinearDamping(kLinDamp);
@@ -1400,9 +1412,23 @@ class Physics {
     // every step, so a trunk falls at 10 while chips, rocks and the player keep
     // 20. An ACCELERATION force: PhysX clears it after the step, and mass does
     // not come into it.
-    static constexpr float kTimberLift = 10.0f;   // m/s^2 of the scene's 20
+    // ...AND OFF AGAIN (user 2026-09-29, later: "restore the tree felling to its
+    // natural values ... it also seems to glide"): timber falls at the scene's
+    // gravity like everything else. V2_TIMBER_LIFT=<m/s^2> brings the lift back.
+    // -- ...AND THEN AT EARTH'S (user 2026-09-29, later: "the trees are falling
+    //    too fast") -- the scene's 20 is twice a real 9.81, which a jump wants
+    //    and a falling pine does not. Lifted by 10.2 it falls at 9.8; the glide
+    //    the half-gravity try had came from the light damping, which stays at
+    //    the original 0.55 / 0.10.
+    static float timberLift() {
+        // RAW since 2026-09-30 (see addCompoundBody): no lift -- a trunk falls
+        // at the scene's gravity like every other body.
+        static const float v = envOr("V2_TIMBER_LIFT", 0.0f);
+        return v;
+    }
     void liftTimber() {
 #if V2_HAS_PHYSX
+        if (timberLift() <= 0.0f) return;
         for (physx::PxRigidDynamic *a : bodies_) {
             if (!a || a->isSleeping()) continue;
             if (a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) continue;
@@ -1410,7 +1436,7 @@ class Physics {
             if (a->getShapes(&sh, 1) != 1 || !sh) continue;
             physx::PxMaterial *m = nullptr;
             if (sh->getMaterials(&m, 1) != 1 || m != timber_) continue;
-            a->addForce(physx::PxVec3(0.0f, kTimberLift, 0.0f), physx::PxForceMode::eACCELERATION, false);
+            a->addForce(physx::PxVec3(0.0f, timberLift(), 0.0f), physx::PxForceMode::eACCELERATION, false);
         }
 #endif
     }
@@ -1461,7 +1487,10 @@ class Physics {
             liftTimber();
             scene_->simulate(h);
             scene_->fetchResults(true);
-            settleTimber();
+            // the rise clamp is off with the rest of the tuning (2026-09-30,
+            // "raw physics"); V2_TIMBER_CLAMP=1 brings it back
+            static const bool kClamp = std::getenv("V2_TIMBER_CLAMP") != nullptr;
+            if (kClamp) settleTimber();
             const double ms = std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - t0).count();
             stepMs_ = ms;

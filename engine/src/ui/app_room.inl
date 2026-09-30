@@ -68,6 +68,10 @@
             // either of the two cuts above; the sky note still applies to
             // anything much taller than this.
             {"assault rifle", {0.0150f, 0.145f, 0.338f, 0.000f}},
+            // THE HUNTING RIFLE'S, the user's bake off the [K] card (2026-09-29),
+            // with the fifth number -- `along` -- they asked for to slide it down
+            // the gun's length.
+            {"hunting rifle", {0.0110f, -0.185f, -0.102f, 0.000f, -0.624f}},
             // THE PISTOL'S IS THE USER'S BAKE (2026-09-18), off the [K] card,
             // and it sits closer in and lower than anything derived would have
             // put it. What was derived first, and why it is worth keeping the
@@ -257,7 +261,7 @@
             if (u >= 0.0f && u < 1.0f) cellM *= 1.0f + kStackPopSwell * sinf(PI * u);
         }
         const float halfW = 0.5f * float(t.sx) * VOXEL_M + cfg.across;
-        const Vec3 at = hand + rt * halfW + up * cfg.up;
+        const Vec3 at = hand + rt * halfW + up * cfg.up + fw * cfg.along;
         // THE TILT IS A ROLL OF THE PAGE, not of the glyphs: holoSetWord takes
         // the two axes the word is laid out on, so turning both of them in
         // their own plane turns the whole number. v1's `tilt` is the same

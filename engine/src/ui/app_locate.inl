@@ -111,7 +111,7 @@
         RedFox, Moose,
         Ant, Fly, Ladybug, Frog, Firefly,
         Bee, Hive, Butterfly, Songbird, Flock,
-        Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Duck, Dragonfly, LilyPad,
+        Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Goldfish, Duck, Dragonfly, LilyPad,
         // -- AND TWO THINGS THAT ARE NOT ALIVE -------------------------------
         //
         // (user 2026-09-19: "give me a /locate apple command along with the
@@ -309,6 +309,7 @@
             // wood should say so rather than walk you to a salmon.
             {"betta",     "",          Life::Betta,      2.0f, kWoodCherry, true},
             {"cod",       "",          Life::Cod,        2.0f, kWoodArctic, true},
+            {"goldfish",  "gold_fish", Life::Goldfish,   2.0f, kWoodAll,  true},
             {"duck",      "",          Life::Duck,       2.0f, kWoodAll,  true},
             {"dragonfly", "",          Life::Dragonfly,  2.0f, kWoodAll,  true},
             {"lilypad",   "lily",      Life::LilyPad,    2.0f, kWoodAll,  true},
@@ -514,6 +515,7 @@
             case Life::Bluegill:  return lake_.nearestFish(pos_, 5, at, &d);
             case Life::Betta:     return lake_.nearestFish(pos_, 6, at, &d);
             case Life::Cod:       return lake_.nearestFish(pos_, 7, at, &d);
+            case Life::Goldfish:  return lake_.nearestFish(pos_, 8, at, &d);
             case Life::Duck:      return lake_.nearestDuck(pos_, at, &d);
             case Life::Dragonfly: return lake_.nearestDfly(pos_, at, &d);
             case Life::LilyPad:   return lake_.nearestPad(pos_, at, &d);
@@ -733,8 +735,15 @@
     // disc finish their builds and the far ring its uploads -- and the jump
     // waits this long after the prefetch first reports nothing missing. The
     // bar spends its last kHopSettleShare on the hold.
-    static constexpr double kHopSettleS = 2.0;
-    static constexpr float kHopSettleShare = 0.15f;
+    // -- ...AND TAKEN BACK OUT (user 2026-09-30: "restore the biome teleport
+    //    loading speed before we extended it ... its not working. when
+    //    spawning in a new biome, the fps is still too low as the terrain is
+    //    generating"). The hold did not change what the frame rate does after
+    //    the jump -- the outer detail band still builds round the player then
+    //    -- so it only made the wait longer. Zero: the jump is made the moment
+    //    the prefetch reports nothing missing, as before 2026-09-29.
+    static constexpr double kHopSettleS = 0.0;
+    static constexpr float kHopSettleShare = 0.0f;
     struct PendingHop {
         bool on = false;
         float x = 0.0f, z = 0.0f;

@@ -786,8 +786,13 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
      false, 0, 0.35f},
     // THE RED FOX: four in the pines, each ALONE on its own wide lattice -- one
     // cell in twenty holds a pair that chases (see chaseKind). The arctic fox's
-    // gaits (0.57 m/s at 16 fps, 3.5 at 30); wary, it breaks at 12 m.
-    {"redfox_gen/walk", "red fox",  16, 4, 45.0f, 0xF0C7u, 0.57f, 3.5f, 16.0f, 30.0f, 12.0f, 16.0f, kWoodPine, 1,
+    // gaits (0.57 m/s at 16 fps); wary, it breaks at 12 m.
+    // ...AND IT RUNS AT 2x YOUR WALK (user 2026-09-30: "make the fox run away
+    // from the player at 2x speed like everything else"): the deer, the bear
+    // and the moose all bolt at 8-10 m/s, twice Player::walk (4.97); the fox
+    // ran at 3.5, slower than you walk. 9.9 m/s, the 12-frame run at 48 fps
+    // (four strides a second, a fox's gallop) so the paws do not skate.
+    {"redfox_gen/walk", "red fox",  16, 4, 45.0f, 0xF0C7u, 0.57f, 9.9f, 16.0f, 48.0f, 12.0f, 16.0f, kWoodPine, 1,
      false, 0, 0.35f},
     // THE MOOSE: three bulls in the pines on a 80 m lattice. 1.85 m/s at 9.8
     // fps walking, 8.7 trotting at 16.3 (the grown strides at size 1.5). It
@@ -869,6 +874,28 @@ inline constexpr float kMarchEase = 6.0f;        // v1's dt*6 ramp, on the pace 
 // you turn the bunny" -- a quarter circle takes four fifths of a second in both
 // animals, whether or not the art is animating the turn.
 inline constexpr float kMarchYaw = 2.0f;         // rad/s
+// -- THE TURN, SETTLED (user 2026-09-29: "the deer gets stuck rotating when
+//    near the player. fix this. the deer animations should be smooth through
+//    and through") --------------------------------------------------------
+// V2_DEER_WATCH caught it: a deer resting (grazing, standing) re-rolled its
+// heading every 1-1.6 s, up to half a radian at a time, swivelling on the spot
+// with its legs frozen for the whole of the rest. And a turn could be undone
+// before it finished: the think re-asked every 0.28 s whenever the way down
+// the heading it was facing MID-TURN was shut, and a boxed or cornered one
+// asked for "round the other way" each time -- a target that moved half a
+// turn away every time it was asked. Now a resting animal holds its heading,
+// the early re-think waits for the turn to land, a fleeing or cornered one
+// sweeps the whole circle once instead of flipping, and one with nowhere at
+// all to go stands still rather than spinning. V2_MARCH_OLD_TURN=1 restores
+// the old behaviour for an A/B.
+inline bool marchOldTurn() {
+    static const bool v = std::getenv("V2_MARCH_OLD_TURN") != nullptr;
+    return v;
+}
+inline constexpr float kMarchPlayMaxV = 4.0f;     // m/s -- a chasing pair at play, at most
+inline constexpr float kMarchArriveRad = 0.25f;   // a turn this close to its want has landed
+inline constexpr float kMarchFleeYawMul = 1.8f;   // a startled animal whips round
+inline constexpr float kMarchClipHoldSec = 0.3f;  // walk/run/idle never swap faster than this
 // ...AND IT KEEPS WALKING WHILE IT TURNS, as long as there is room for the
 // step. Half a metre is its own body length ahead of it, which at 2.4 m/s is a
 // frame and a half: short enough that it does not stop for nothing, long enough
@@ -900,6 +927,7 @@ inline constexpr float kThirstSec = 90.0f;
 // how long it spends up on its hind legs (the rise and the drop, each 7 frames
 // at 8/sqrt(2) fps, with a moment held between).
 inline constexpr float kBearAngerSec = 30.0f, kBearChaseM = 45.0f, kBearRearSec = 3.0f;
+inline constexpr float kBearSeeM = 20.0f;   // how far a bear sees you -- it stands up (user 2026-09-29)
 
 // -- WHICH STRIP ------------------------------------------------------------
 // An index rather than four names, because the asset editor cycles through
@@ -1680,6 +1708,29 @@ class Bunnies {
         }
         static const bool kStats = std::getenv("V2_MARCH_STATS") != nullptr;
         if (kStats) statsTick(dt, player);
+        // V2_DEER_WATCH: the nearest deer inside 30 m, ten times a second --
+        // heading, want, clip, and what the step thought of the way ahead.
+        static const bool kDeerWatch = std::getenv("V2_DEER_WATCH") != nullptr;
+        if (kDeerWatch && int(clock_ * 10.0f) != int((clock_ - dt) * 10.0f)) {
+            const March *best = nullptr;
+            float bd = 30.0f * 30.0f;
+            for (const March &m : marchers_) {
+                static const bool kFoxWatch = std::strcmp(std::getenv("V2_DEER_WATCH"), "fox") == 0;   // =fox watches the red fox
+                if (!m.live || (kFoxWatch ? m.kind != kMarchRedFox : (m.kind != kMarchDeer && m.kind != kMarchBuck))) continue;
+                const float dx = m.x - player.x, dz = m.z - player.z;
+                if (dx * dx + dz * dz < bd) bd = dx * dx + dz * dz, best = &m;
+            }
+            if (best) {
+                const March &m = *best;
+                static const char *kClipN[] = {"walk", "run", "idle", "graze", "drink", "alert", "x6", "x7"};
+                std::printf("[deer] t %.1f d %.1f th %+.2f want %+.2f dth %+.3f spd %.2f clip %s cf %.1f fr %.1f"
+                            " flee %d alert %.2f rest %.1f ahead %.2f open %d boxed %d stuck %.1f\n",
+                            double(clock_), double(std::sqrt(bd)), double(angleTo(m.th)), double(angleTo(m.thWant)),
+                            double(m.dth), double(m.spd), m.clip >= 0 && m.clip < 8 ? kClipN[m.clip] : "?",
+                            double(m.cf), double(m.frame), int(m.flee), double(m.alertT), double(m.restT),
+                            double(m.dbgAhead), int(m.dbgOpen), int(m.boxed), double(m.stuck));
+            }
+        }
     }
 
     // -- V2_MARCH_STATS: what every marcher species is DOING, every 5 s --------
@@ -2216,6 +2267,7 @@ class Bunnies {
         float sx = 0.0f, sz = 0.0f;  // ...and that cell's site, which it is leashed to
         float x = 0, y = 0, z = 0;
         float g = 0;                 // the ground under it
+        float fallV = 0.0f;          // falling -- see step()'s floor (core/physrules.h)
         float th = 0;                // heading; 0 looks down -Z, as everything here does
         float th0 = 0, th1 = 0;      // a turn's start and end
         // How far it turned this frame -- the motion vector the translation
@@ -2285,6 +2337,7 @@ class Bunnies {
         float angryUntil = 0.0f;     // provoked: it hunts you until then -- see provoke()
         float woundedUntil = 0.0f;   // hit: a deer runs until then -- see provoke()
         bool wasSpooked = false;     // the neutral bear's "noticed you" edge
+        bool sawPlayer = false;      // ...and the bear's "it can see you" edge -- see kBearSeeM
         bool follow = false, hurry = false;   // a cub going to its mother
         float fx = 0.0f, fz = 0.0f;
         // -- A CHASING PAIR AT PLAY -- see chaseKind and behave ---------------
@@ -2292,6 +2345,11 @@ class Bunnies {
         // -- THE SKUNK'S GAS -- see gasEvents ---------------------------------
         float gasAt = 0.0f;      // its next puff
         bool gasDue = false;     // a warning has begun: the spray is owed
+        float clipAt = -1.0e9f;      // when `clip` last changed -- see kMarchClipHoldSec
+        // -- V2_DEER_WATCH: the step's own view of the way, kept for the probe --
+        float dbgAhead = 0.0f;
+        float vy = 0.0f;             // falling -- see the floor in stepSkunk
+        bool dbgOpen = true;
     };
 
     // -----------------------------------------------------------------------
@@ -3029,10 +3087,22 @@ class Bunnies {
         // the point of testing every frame rather than on an approach edge: a
         // creature CIRCLING at contact range goes on being in contact.
         const bool angry = s->angryUntil > clock_;
-        if ((sp.hunts || angry) && sp.bite > 0 && clock_ > s->biteAt && !gLifeIgnoresPlayer) {
+        // -- THE BITE IS AT THE MOUTH (user 2026-09-29: "make the attacking
+        //    mechanism on the predator life more accurate to hit the player") --
+        // The reach used to be a circle round the body's CENTRE, as wide as the
+        // animal was long: an alligator bit with its tail and a charging bear
+        // could pass you at a metre and a half without the circle ever lining
+        // up with where it was heading. Now it is the JAWS -- the front of the
+        // body, where it is facing -- or you pressed against its flank.
+        const bool hunting = (sp.hunts || angry) && sp.bite > 0 && !gLifeIgnoresPlayer;
+        const float mouthX = s->x + sinf(s->th) * hz * 0.9f, mouthZ = s->z + cosf(s->th) * hz * 0.9f;
+        const float mdx = mouthX - player.x, mdz = mouthZ - player.z;
+        const float mouthD2 = mdx * mdx + mdz * mdz;
+        const float jaw = kMarchBiteM + 0.25f * hx;   // a wide head reaches a little wider
+        if (hunting && clock_ > s->biteAt) {
             const float bx = s->x - player.x, bz = s->z - player.z;
-            const float reach = kMarchBiteM + maxf(hx, hz);
-            if (bx * bx + bz * bz < reach * reach &&
+            const float flank = hx + kMarchBiteM * 0.6f;
+            if ((mouthD2 < jaw * jaw || bx * bx + bz * bz < flank * flank) &&
                 fabsf(player.y - s->y) < kMarchBiteRiseM) {
                 s->biteAt = clock_ + kMarchBiteCool;
                 // THE WORST ONE THIS FRAME, not the sum: standing in a nest
@@ -3154,7 +3224,9 @@ class Bunnies {
         // intention that walks you into a trunk is not one worth keeping.
         // (NOT WHILE ALERT: a frozen deer or a reared bear is facing you, and
         // that is its whole intention until the clock runs out -- see behave.)
-        if (s->alertT <= 0.0f && clock_ > s->holdAt && (clock_ > s->whimAt || ahead < kMarchStepClearM)) {
+        const bool landed = marchOldTurn() || fabsf(angleTo(s->thWant - s->th)) < kMarchArriveRad;
+        if (s->alertT <= 0.0f && clock_ > s->holdAt &&
+            (clock_ > s->whimAt || (ahead < kMarchStepClearM && landed))) {
             s->holdAt = clock_ + kMarchThinkCool;
             s->whimAt =
                 clock_ + kMarchWhimMin + rnd(i, 0x5A3u) * (kMarchWhimMax - kMarchWhimMin);
@@ -3197,6 +3269,12 @@ class Bunnies {
             float want = s->th;
             if (drink) {
                 // thirstThink turned it to the water; nothing else to decide
+                s->boxed = false;
+            } else if (!marchOldTurn() && s->restT > 0.0f && !s->flee && !s->play && !s->follow) {
+                // ALREADY RESTING: it stays as it stands. This is the swivel
+                // V2_DEER_WATCH caught -- the wander below re-rolled the
+                // heading of a grazing deer every whim.
+                s->thWant = s->th;
                 s->boxed = false;
             } else if (forage) {
                 // IT KEEPS THE HEADING IT HAS. A rest is the absence of a new
@@ -3242,7 +3320,7 @@ class Bunnies {
             // always somewhere AHEAD -- so an animal that walked into a pocket
             // of cacti asked seven shut bearings again and again until its
             // slot was taken back. The way out of a pocket is behind you.
-            if (s->boxed) want = s->th + 3.14159265f + (rnd(i, 0x5AAu) - 0.5f) * 0.8f;
+            if (s->boxed && marchOldTurn()) want = s->th + 3.14159265f + (rnd(i, 0x5AAu) - 0.5f) * 0.8f;
 
             // -- THE FAN, SWEPT ABOUT WHAT IT WANTED --------------------
             //
@@ -3250,6 +3328,7 @@ class Bunnies {
             // will let it have. The freest of seven, biased toward the intent
             // so a skunk with open ground all round still goes where it meant
             // to. Character for character the rabbit's, which is the point.
+            if (marchOldTurn()) {
             float best = -1e9f;
             float bestTh = want;
             for (int k = -kBunnyWhiskers; k <= kBunnyWhiskers; ++k) {
@@ -3260,6 +3339,29 @@ class Bunnies {
             s->thWant = bestTh;
             // NOWHERE AT ALL TO GO is the one case a turn cannot answer.
             s->boxed = best <= 0.0f;
+            } else {
+            // -- THE WHOLE CIRCLE WHEN IT HAS TO (fleeing, boxed, or the way
+            //    ahead shut), the seven whiskers otherwise. Only an OPEN bearing
+            //    can win while there is one -- the old score let a shut bearing
+            //    near the want outscore an open one behind -- and the bias
+            //    toward the want still picks the nearest way out. Boxed is now
+            //    what it says: no open bearing anywhere, and then it keeps the
+            //    heading it has (the wade, for a big one, gets it out) instead
+            //    of asking for the other way round every think.
+            const bool wide = s->flee || s->boxed || ahead < kMarchStepClearM;
+            const int n = wide ? 6 : kBunnyWhiskers;
+            const float stepR = wide ? 3.14159265f / 6.0f : kBunnyWhiskerRad;
+            float best = -1e9f, bestTh = want, bestReach = 0.0f;
+            for (int k = -n; k <= n; ++k) {
+                const float off = float(k) * stepR;
+                const float r = reach(want + off);
+                const float sc = (r >= kMarchStepClearM ? r : r - 10.0f) - fabsf(off) * 0.35f;
+                bestReach = maxf(bestReach, r);
+                if (sc > best) { best = sc; bestTh = want + off; }
+            }
+            s->boxed = bestReach < kMarchStepClearM;
+            if (!s->boxed) s->thWant = bestTh;
+            }
             }
         }
         // -- A PAIR AT PLAY IS STEERED EVERY FRAME, not every think: the chaser
@@ -3277,6 +3379,23 @@ class Bunnies {
             s->thWant = bestTh;
             s->boxed = false;
         }
+        // -- A HUNTER AFTER YOU AIMS AT YOU EVERY FRAME, not every think, and
+        //    with no scatter: the think's +-0.4 rad and its cooldown are a
+        //    wander's, and at contact range they had it orbiting you instead of
+        //    closing. Through the same fan, so it still goes round a trunk.
+        const bool pursuing = hunting && s->flee;
+        if (pursuing) {
+            const float want = atan2f(-px, -pz);
+            float best = -1e9f, bestTh = want;
+            for (int k = -3; k <= 3; ++k) {
+                const float o = float(k) * 0.35f;
+                const float sc = reach(want + o) - fabsf(o) * 0.6f;
+                if (sc > best) best = sc, bestTh = want + o;
+            }
+            // up close there is nothing to go round -- face the player exactly
+            s->thWant = (px * px + pz * pz < 4.0f * (hz + 1.0f) * (hz + 1.0f)) ? want : bestTh;
+            s->boxed = false;
+        }
         // ...and a marcher that stays wedged gives its slot back rather than
         // treading the same voxel for the rest of the session. COUNTED IN
         // SECONDS, not in thinks: the think runs on a cooldown, so counting
@@ -3290,9 +3409,12 @@ class Bunnies {
         // capped by kMarchYaw rather than assigned -- which is the difference
         // between an animal turning and an animal being replaced by one facing
         // the other way.
+        float turnErr = 0.0f;
         {
             const float err = angleTo(s->thWant - s->th);
-            const float step = kMarchYaw * dt * (s->play ? 2.2f : 1.0f);   // (a chase turns quick)
+            turnErr = err;
+            const float step = kMarchYaw * dt * ((s->play || pursuing) ? 2.2f
+                                                 : (s->flee && !marchOldTurn()) ? kMarchFleeYawMul : 1.0f);   // (a chase turns quick)
             const float was = s->th;
             s->th += clampf(err, -step, step);
             // ...AND THAT IS THE FRAME'S TURN, kept for the motion vector. Not
@@ -3330,12 +3452,30 @@ class Bunnies {
         if (big && s->stuck > kMarchGhostAfter && s->ghostT <= 0.0f) {
             s->ghostT = kMarchGhostSec;
             s->stuck = 0.0f;
+            // ...AND IT WADES THE WAY THE WADE CAN GO: the most open bearing
+            // with the solids ignored, round the whole circle, nearest the
+            // heading it has. Kept through the wade -- a boxed think leaves
+            // thWant alone -- so it turns there once and walks out.
+            if (!marchOldTurn()) {
+                float best = -1e9f, bestTh = s->th;
+                for (int w = -6; w <= 6; ++w) {
+                    const float off = float(w) * (3.14159265f / 6.0f);
+                    const float r = clearNose(*s, s->th + off, hx, hz, kMarchLookM, ground, false);
+                    const float sc = (r >= kMarchStepClearM ? r : r - 10.0f) - fabsf(off) * 0.2f;
+                    if (sc > best) best = sc, bestTh = s->th + off;
+                }
+                s->thWant = bestTh;
+            }
         }
         if (s->ghostT > 0.0f) s->ghostT -= dt;
         const bool open = s->ghostT > 0.0f
                               ? clearNose(*s, s->th, hx, hz, kMarchLookM, ground, false) >= kMarchStepClearM
                               : reach(s->th) >= kMarchStepClearM;
-        bool resting = s->restT > 0.0f || s->alertT > 0.0f || !open;
+        // ...AND AT THE JAWS' REACH IT STOPS, facing you, instead of running on
+        // past and coming round again -- so the next bite is there when the
+        // cooldown is, and the one after that.
+        const bool atBite = pursuing && mouthD2 < 0.6f * jaw * jaw;
+        bool resting = s->restT > 0.0f || s->alertT > 0.0f || !open || atBite;
         // -- ...UNLESS IT STOPS ON BOTH FEET --------------------------------
         //
         // Eased to a halt, the legs froze wherever the ramp ran out -- a
@@ -3355,9 +3495,26 @@ class Bunnies {
                 s->spd = 0.0f;
             }
         }
+        // -- TURNING ON THE SPOT, ITS FEET MOVE --------------------------------
+        // Stopped only because the way is shut, and coming round: the walk
+        // clip at a stepping rate, rather than a statue on a turntable.
+        const bool turnStep = !marchOldTurn() && !planted && resting && !atBite && s->restT <= 0.0f &&
+                              s->alertT <= 0.0f && fabsf(turnErr) > 0.2f;
+        // -- ...AND IT PIVOTS BEFORE IT BOLTS -----------------------------------
+        // The pace follows how nearly it faces where it is going: full speed
+        // lined up, a stepping walk while it is still facing the wrong way. A
+        // deer coming out of its alert used to reach 8 m/s mid-turn and sweep
+        // an arc TOWARD the player on the way round.
+        const float align = marchOldTurn() ? 1.0f : clampf((cosf(turnErr) + 0.3f) / 1.3f, 0.15f, 1.0f);
         if (!(resting && planted)) {
-            s->spd += ((resting ? 0.0f : (s->flee || s->hurry) ? fleeSpeed_[s->kind] : speed_[s->kind]) - s->spd) * k;
-            s->fps += ((resting ? 0.0f : s->flee ? fleeFps_[s->kind] : fps_[s->kind]) - s->fps) * k;
+            // A PAIR AT PLAY keeps to kMarchPlayMaxV -- the fox's flight is
+            // 9.9 m/s now, and two of them circling at that read as a fault.
+            const float playK = (s->play && !s->spooked && fleeSpeed_[s->kind] > kMarchPlayMaxV)
+                                    ? kMarchPlayMaxV / fleeSpeed_[s->kind] : 1.0f;
+            s->spd += ((resting ? 0.0f : ((s->flee || s->hurry) ? fleeSpeed_[s->kind] * playK : speed_[s->kind]) * align) - s->spd) * k;
+            s->fps += ((resting ? (turnStep ? 0.6f * fps_[s->kind] : 0.0f)
+                                : maxf((s->flee ? fleeFps_[s->kind] * playK : fps_[s->kind]) * align,
+                                       fabsf(turnErr) > 0.2f ? 0.6f * fps_[s->kind] : 0.0f)) - s->fps) * k;
             s->frame = fmodf(s->frame + dt * s->fps, float(maxi(1, int(march_[s->kind].size()))));
         }
 
@@ -3365,11 +3522,12 @@ class Bunnies {
         // into a rock" true rather than nearly true -- and asked of the heading
         // it is FACING NOW, part way through a turn, not of the one it is
         // turning toward.
-        if (open) {
+        s->dbgAhead = ahead, s->dbgOpen = open;
+        if (open && !atBite) {
             s->x += sinf(s->th) * s->spd * dt;
             s->z += cosf(s->th) * s->spd * dt;
         }
-        if (rich) advanceClip(s, dt, open);
+        if (rich) advanceClip(s, dt, open, turnStep);
 
         // -- AND THE FLOOR, LAST AND UNCONDITIONALLY -----------------------
         //
@@ -3379,7 +3537,20 @@ class Bunnies {
         // to be stale against -- the footprint it samples is rotated into the
         // frame the animal is facing NOW.
         const float gh = groundUnder(s->x, s->z, s->th, hx, hz, ground);
-        s->g = maxf(gh, s->g + (gh - s->g) * (1.0f - expf(-14.0f * dt)));
+        // -- ...AND DOWN BY GRAVITY (user 2026-09-30, core/physrules.h) ----
+        // It eased down at 14/s whatever the drop, so an animal off a ledge
+        // slid down the air at a set rate. Now it falls: kGravity, its own
+        // vertical speed gaining the whole way, and it lands when it meets
+        // the ground. Up is still at once.
+        if (gh >= s->g) {
+            s->g = gh;
+            s->vy = 0.0f;
+        } else {
+            s->vy -= kGravity * dt;
+            s->g = maxf(gh, s->g + s->vy * dt);
+            if (s->g <= gh) s->vy = 0.0f;
+        }
+        const bool airborne = s->g > gh + 0.05f;
         s->y = s->g;
         // -- A BIG BODY LIES ALONG THE SLOPE (user 2026-09-28: "the camel is
         //    floating off the terrain ... make the bigger life adjust their
@@ -3397,7 +3568,7 @@ class Bunnies {
         // and right, this is wrong ... when it tilts downwards and upwards
         // this is right"). An animal on a side slope stands upright; tiltR is
         // held at zero so poseOf and marcherFrame keep an upright body.
-        if (big) {
+        if (big && !airborne) {
             const float sn = sinf(s->th), c = cosf(s->th);
             const float rf = hz * 0.8f;
             const float gF = ground(s->x + sn * rf, s->z + c * rf), gB = ground(s->x - sn * rf, s->z - c * rf);
@@ -3406,7 +3577,7 @@ class Bunnies {
             s->tiltP += (wantP - s->tiltP) * e;
             s->tiltR = 0.0f;
             s->y = maxf(0.5f * (gF + gB), ground(s->x, s->z) - 0.15f);
-        } else {
+        } else if (!big) {
             s->tiltP = s->tiltR = 0.0f;
         }
     }
@@ -3474,6 +3645,30 @@ class Bunnies {
     // kBearAngerSec: it rears and roars, then hunts you, biting on contact,
     // until the clock runs out or you are kBearChaseM away. Anything else is
     // untouched: a deer already runs, and that is its answer.
+    // -- A SHOT IS HEARD (user 2026-09-29: "have it where if you shoot the deer
+    //    and you miss, the deer runs away") --------------------------------
+    // Every deer (and the rest of the herds, and the fox) within `radiusM` of
+    // the muzzle bolts exactly as one that was hit does -- provoke()'s own
+    // wounded clock, running from the player -- so a miss sends it off and a
+    // hit has killed it anyway. The bears are not startled: provoking one is
+    // being struck by it, and a shot that missed has not.
+    int hearShot(const Vec3 &at, float radiusM) {
+        int n = 0;
+        for (March &d : marchers_) {
+            if (!d.live || d.dying >= 0.0f) continue;
+            if (!herdOf(d.kind) && d.kind != kMarchFox && d.kind != kMarchRedFox) continue;
+            const float dx = d.x - at.x, dz = d.z - at.z;
+            if (dx * dx + dz * dz > radiusM * radiusM) continue;
+            d.woundedUntil = clock_ + kDeerWoundSec;
+            d.alertT = 0.0f;
+            d.alertCool = clock_ + 15.0f;
+            d.restT = 0.0f;
+            d.seek = false;
+            ++n;
+        }
+        return n;
+    }
+
     void provoke(int i) {
         if (i < 0 || i >= int(marchers_.size()) || !marchers_[size_t(i)].live) return;
         // A HIT DEER BOLTS -- at once, no freeze and stare first: it has
@@ -3929,8 +4124,28 @@ class Bunnies {
         // THE NEUTRAL BEAR NOTICES YOU: walk up to one and it rears onto its
         // hind legs to look and smell -- and then goes back to what it was
         // doing. It does not run, and it does not come for you unless provoked.
-        if (fights(s->kind) && s->angryUntil <= clock_ && s->spooked && !s->wasSpooked &&
-            clock_ > s->alertCool && rnd(i, 0x5C3u) < 0.8f) {
+        //
+        // -- ...WHENEVER IT SEES YOU (user 2026-09-29: "have it where when the
+        //    bear sees the player, it stands up") -----------------------------
+        // It used to rear on crossing its 8 m flee sphere, four times in five --
+        // which is most of the way to being on top of it. A bear SEES you from
+        // kBearSeeM, and it stands up every time it first does (turning to face
+        // you -- see the alert below), and again whenever you come back into
+        // view after leaving it (kBearSeeM + 6 m, so the edge does not flicker).
+        {
+            const bool bear = s->kind == kMarchBear || s->kind == kMarchPolarBear;
+            const float seeM = s->sawPlayer ? kBearSeeM + 6.0f : kBearSeeM;
+            const bool sees = bear && !gLifeIgnoresPlayer && px * px + pz * pz < seeM * seeM;
+            if (sees && !s->sawPlayer && s->angryUntil <= clock_ && clock_ > s->alertCool) {
+                s->alertT = kBearRearSec + rnd(i, 0x5C4u) * 1.2f;
+                s->alertCool = clock_ + 10.0f;
+                s->restT = 0.0f;
+                s->seek = false;
+            }
+            s->sawPlayer = sees;
+        }
+        if (fights(s->kind) && s->kind != kMarchBear && s->kind != kMarchPolarBear && s->angryUntil <= clock_ &&
+            s->spooked && !s->wasSpooked && clock_ > s->alertCool && rnd(i, 0x5C3u) < 0.8f) {
             s->alertT = kBearRearSec + rnd(i, 0x5C4u) * 1.2f;
             s->alertCool = clock_ + 20.0f;
             s->restT = 0.0f;
@@ -3974,6 +4189,11 @@ class Bunnies {
         }
         if (s->alertT > 0.0f) {
             s->alertT -= dt;
+            // ...AND WHEN IT ENDS, IT THINKS AGAIN AT ONCE. The alert leaves it
+            // facing you; without a fresh think it bolted the way it was
+            // staring -- AT you -- until the whim clock ran out (V2_DEER_WATCH:
+            // 1.5 m closer at 7 m/s before it turned).
+            if (s->alertT <= 0.0f && !marchOldTurn()) s->whimAt = 0.0f, s->holdAt = 0.0f;
             // ...BUT NOT WITH YOU ON TOP OF IT: close in and it goes at once
             // (the bear still has to come down off its hind legs first).
             // (a neutral bear is only looking, so it stays up)
@@ -4049,19 +4269,51 @@ class Bunnies {
 
     // WHICH CLIP IS DRAWN, and where in it. The walk is march_ on the old
     // clock (s->frame, eased with the pace); every other clip runs on its own.
-    void advanceClip(March *s, float dt, bool open) {
+    void advanceClip(March *s, float dt, bool open, bool turnStep = false) {
         const int kd = s->kind;
+        const bool old = marchOldTurn();
         int want = kClipWalk;
+        // STILL MOVING, IT KEEPS ITS LEGS: a rest that begins at a walk used to
+        // show the graze or the idle while the body slid on to a stop. Now the
+        // walk plays on, slowing with the pace, until it is nearly still.
+        const bool coasting = !old && s->spd > 0.3f * speed_[kd];
+        // THE GAIT IS THE PACE: whenever its legs are moving, walk or run is
+        // picked by how fast the body actually goes -- a deer swerving round a
+        // trunk at 8 m/s showed the walk until it had slowed.
+        // (a pair at play runs at kMarchPlayMaxV, so its gallop starts halfway to that)
+        const float runV = (s->play && !s->spooked) ? minf(fleeSpeed_[kd], kMarchPlayMaxV) : fleeSpeed_[kd];
+        const int gait = s->spd > 0.5f * (speed_[kd] + runV) ? kClipRun : kClipWalk;
         if (s->alertT > 0.0f) want = kClipAlert;
-        else if (s->restT > 0.0f) want = s->act;
-        else if (!open || s->spd < 0.25f * speed_[kd]) want = kClipIdle;   // turning on the spot
+        else if (s->restT > 0.0f) want = coasting ? gait : s->act;
+        else if (!old && (open || turnStep || coasting)) want = gait;   // stepping round -- see stepSkunk
+        // (setting off: the walk from the first step, its rate ramping with the
+        //  pace -- the idle here slid the standing pose up to walking speed)
+        else if (!open || s->spd < 0.25f * speed_[kd]) want = (coasting && open) ? kClipWalk : kClipIdle;
         else if (s->spd > 0.5f * (speed_[kd] + fleeSpeed_[kd])) want = kClipRun;
         // a clip this animal has not got: stand, if it can; else walk
         if (want != kClipWalk && clips_[kd][want].empty())
             want = (want != kClipRun && !clips_[kd][kClipIdle].empty()) ? kClipIdle : kClipWalk;
         if (want != s->clip) {
-            s->clip = want;
-            s->cf = 0.0f;
+            // WALK, RUN AND IDLE NEVER FLICKER: one of them held for less than
+            // kMarchClipHoldSec is kept a moment longer. The alert and a rest's
+            // own clip are intentions and go at once.
+            auto loco = [](int c) { return c == kClipWalk || c == kClipRun || c == kClipIdle; };
+            if (!old && loco(want) && loco(s->clip) && clock_ - s->clipAt < kMarchClipHoldSec) {
+                want = s->clip;
+            } else {
+                // ...AND A GAIT CHANGE KEEPS ITS PLACE IN THE STRIDE: walk to run
+                // and back carry the phase across, so the legs do not snap to
+                // frame 0 of the other cycle.
+                const int nWalk = int(march_[kd].size()), nRun = int(clips_[kd][kClipRun].size());
+                if (!old && want == kClipRun && s->clip == kClipWalk && nWalk > 0 && nRun > 0)
+                    s->cf = fmodf(s->frame, float(nWalk)) / float(nWalk) * float(nRun);
+                else if (!old && want == kClipWalk && s->clip == kClipRun && nWalk > 0 && nRun > 0)
+                    s->frame = fmodf(s->cf, float(nRun)) / float(nRun) * float(nWalk), s->cf = 0.0f;
+                else
+                    s->cf = 0.0f;
+                s->clip = want;
+                s->clipAt = clock_;
+            }
         }
         if (want == kClipWalk) return;
         const mammalgen::ClipSpec cs = clipSpec_[kd][want];
@@ -4447,7 +4699,15 @@ class Bunnies {
         }
 
         const float gh = groundUnder(*b, ground);
-        b->g = maxf(gh, b->g + (gh - b->g) * (1.0f - expf(-14.0f * dt)));
+        // down by gravity, like everything (2026-09-30) -- see stepSkunk's floor
+        if (gh >= b->g) {
+            b->g = gh;
+            b->fallV = 0.0f;
+        } else {
+            b->fallV -= kGravity * dt;
+            b->g = maxf(gh, b->g + b->fallV * dt);
+            if (b->g <= gh) b->fallV = 0.0f;
+        }
         // -- THE RISE, AND A TURN GETS IT TOO ------------------------------
         //
         // A TURN IS A HOP THAT GOES NOWHERE. The three strips are the SAME

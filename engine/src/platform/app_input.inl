@@ -452,8 +452,26 @@
         // Said here rather than in a help line nobody reads: a key that
         // silently changed meaning is the complaint this is trying not to
         // cause.
-        if (e.key == Input::Key::R && !consoleOpen_ && !menuOpen_ &&
-            !e.hasModifier(Input::Modifier::Ctrl) && holdingGun()) {
+        // -- SHIFT+R RECORDS, R RELOADS (user 2026-09-29: "change the key to
+        //    shift + r") ------------------------------------------------------
+        // The split above stopped working once the wood's kit carried the
+        // hunting rifle: R had to mean the recorder there, so the wood's gun
+        // could not be reloaded by hand. Now the recorder has its own chord
+        // everywhere -- shift+R, with ctrl+R and F9 kept -- and plain R is
+        // only ever the reload. Plain R with no gun does nothing but say where
+        // the recorder went.
+        const bool recChord = e.hasModifier(Input::Modifier::Shift) ||
+                              e.hasModifier(Input::Modifier::Ctrl);
+        if (e.key == Input::Key::R && !recChord && !consoleOpen_ && !menuOpen_ &&
+            !holdingGun()) {
+            if (!recHintSpent_) {
+                recHintSpent_ = true;
+                recHintAt_ = nowSeconds();
+            }
+            return true;
+        }
+        if (e.key == Input::Key::R && !recChord && !consoleOpen_ && !menuOpen_ &&
+            holdingGun()) {
             const bool started = reloadGun();
             // ...AND SAY WHERE THE RECORDER WENT, ONCE. This keypress is the
             // exact moment the player believes recording is broken: they
@@ -472,7 +490,7 @@
             std::fflush(stdout);
             return true;
         }
-        if (e.key == Input::Key::R) toggleRecording();
+        if (e.key == Input::Key::R && recChord) toggleRecording();
         // -- [F9] RECORDS, AND NO MODE CAN TAKE IT --------------------------
         //
         // (user 2026-09-21: "the recording function doesnt work in the fps
@@ -606,7 +624,6 @@
             // The hotbar waits until you land.
             if (player_.fly && !menuOpen_) {
                 player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
-                flySpeedAtMs_ = simMs_;
                 std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
                 std::fflush(stdout);
                 return true;

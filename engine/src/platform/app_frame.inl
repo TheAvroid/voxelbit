@@ -994,7 +994,14 @@
         if (bullets_.inFlight() > 0) {
             const WalkWorld bw = wideWalkWorld(kBulletSolidsM);
             bullets_.update(dt, bw,
-                            [this](const Vec3 &a, const Vec3 &b) { return arrowKill(a, b) != -1; });
+                            [this](const Vec3 &a, const Vec3 &b) { return arrowKill(a, b, /*certain=*/true) != -1; },
+                            // ...AND THE LOOSE BODIES, which the walk world does not hold
+                            [this](const Vec3 &a, const Vec3 &b) {
+                                const Vec3 d = b - a;
+                                const float l = length(d);
+                                DebrisHit dh;
+                                return l > 1e-5f && world_.debrisRay(a, d * (1.0f / l), l, &dh);
+                            });
         } else {
             // THE LAST ROUND'S IMPACT IS STILL IN THE LIST. See
             // Bullets::clearImpacts -- the shot that lands is the shot that
@@ -1064,7 +1071,7 @@
                 std::printf("v2: round hit (%.2f %.2f %.2f)\n", im.at.x, im.at.y, im.at.z);
                 std::fflush(stdout);
             }
-            arrowChip(im.at, im.dir, kBulletChipVox);
+            arrowChip(im.at, im.dir, im.chip);
         }
 
         // ...and the flock. It gathers its OWN colliders rather than taking the
@@ -2190,6 +2197,7 @@
         tickCinemaTest(ctx);                    // V2_CINEMA_TEST only; ui/app_cinema.inl
         tickWheelTest();                        // V2_WHEEL_TEST only; ui/app_cinema.inl
         tickSpikeScan();                        // V2_SPIKE_SCAN only; ui/app_cinema.inl
+        tickHuntTest();                         // V2_HUNT_TEST only; ui/app_cinema.inl
         tickScreenshot(ctx);                    // the 6 key; world/app_sun.inl
         if (!opt_.shotPath.empty() || opt_.profile || !opt_.shotUi.empty()) {
             ++shotFrames_;

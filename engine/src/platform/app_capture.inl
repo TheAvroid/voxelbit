@@ -54,9 +54,13 @@
         case Input::Key::Right: videoEdit_.step(1); break;
         case Input::Key::Del:
         case Input::Key::Backspace: videoEdit_.deleteSelected(); break;
-        // R STILL RECORDS. The panel goes and the next take starts, so the
-        // key that made this take is the key that makes the next one.
+        // SHIFT+R STILL RECORDS. The panel goes and the next take starts, so
+        // the key that made this take is the key that makes the next one.
+        // (Plain R is the reload now -- see onKeyEvent.)
         case Input::Key::R:
+            if (!e.hasModifier(Input::Modifier::Shift) && !e.hasModifier(Input::Modifier::Ctrl))
+                break;
+            [[fallthrough]];
         case Input::Key::F9:
             closeVideoEditor();
             toggleRecording();
@@ -92,6 +96,45 @@
     // why there is no first-move special case here -- the cursor is always
     // already where the last warp put it.
     // -----------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // A CROSS, NOT AN ARROW, WHILE A MENU HAS THE MOUSE (user 2026-09-29:
+    // "make the cursor when holding g a cross. same thing for the settings
+    // menu").
+    //
+    // GLFW answers every WM_SETCURSOR itself -- the arrow, on each mouse move
+    // -- so a SetCursor from here would be undone the next time the pointer
+    // moved. Falcor keeps the GLFW handle (and so glfwSetCursor) private; the
+    // HWND is what it gives us, so the window's procedure is SUBCLASSED, once,
+    // and a client-area WM_SETCURSOR is answered with the cross while
+    // gMenuCross is set. Everything else goes straight through to GLFW.
+    // -----------------------------------------------------------------------
+    static inline std::atomic<bool> gMenuCross{false};
+    static inline WNDPROC gGlfwProc = nullptr;
+    static LRESULT CALLBACK crossProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gMenuCross.load()) {
+            ::SetCursor(::LoadCursor(nullptr, IDC_CROSS));
+            return TRUE;
+        }
+        return ::CallWindowProcW(gGlfwProc, h, msg, wp, lp);
+    }
+    // Once a frame: is a menu up with the mouse free? The first call hooks the
+    // window; a change is applied at once, not on the next mouse move.
+    void updateMenuCursor() {
+        if (!getWindow() || opt_.background) return;
+        HWND hwnd = (HWND)getWindow()->getApiHandle();
+        if (!hwnd) return;
+        if (!gGlfwProc)
+            gGlfwProc = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+                                                                     reinterpret_cast<LONG_PTR>(&crossProc)));
+        const bool want = !looking_ && (biomeMenu_ || menuOpen_);
+        if (want == gMenuCross.load()) return;
+        gMenuCross = want;
+        POINT p{};
+        RECT rc{};
+        if (::GetCursorPos(&p) && ::ScreenToClient(hwnd, &p) && ::GetClientRect(hwnd, &rc) && ::PtInRect(&rc, p))
+            ::SetCursor(::LoadCursor(nullptr, want ? IDC_CROSS : IDC_ARROW));
+    }
+
     void setCapture(bool on) {
         // BACK IN THE WORLD IS BACK AT THE BOTTOM OF THE LADDER. Without
         // this, clicking in after two presses would leave the NEXT ESC on
@@ -334,6 +377,7 @@
         // BEFORE THE LOOK. applyMouseLook is what warps the cursor, so asking
         // afterwards would still spend one frame with the pointer in our fist.
         releaseMouseOffFocus();
+        updateMenuCursor();   // the cross over the [G] and settings menus
         bool turned = applyMouseLook();
 
         // The arrows scrub the CLOCK, not the sun directly: with a cycle

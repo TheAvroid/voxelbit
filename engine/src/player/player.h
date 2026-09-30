@@ -256,8 +256,10 @@ class Player {
     // sqrt(1.5) on the velocity, not 1.5. 1.09 m -> 1.63 m, while the hang
     // time only lengthens by 22%, which is the point of taking it this way:
     // 1.5x the velocity would have been a 2.45 m moon jump.
-    float jumpVel = 8.08f;    // m/s up at the moment of the jump; apex 1.63 m
-    float gravity = 20.0f;    // m/s^2
+    // RETUNED FOR REAL GRAVITY (2026-09-30, core/physrules.h): the same
+    // 1.63 m apex, sqrt(2 * 9.81 * 1.63) up -- a longer hang, the same height.
+    float jumpVel = 5.66f;    // m/s up at the moment of the jump; apex 1.63 m
+    float gravity = kGravity; // m/s^2 -- the one rule
 
     // -- THE BODY LETS GO AND GOES UP -----------------------------------
     //
@@ -805,7 +807,12 @@ class Player {
                 // (The exponent is held under 40 -- e^40 is already 2e17 --
                 // only so a fall through a hole in the world cannot overflow a
                 // float into a NaN position.)
-                const float gK = expf(minf(fallT_ * fallRamp, 40.0f));
+                // ONE RULE NOW (user 2026-09-30: "all objects in the game all
+                // follow the same rules of gravity" / "all things carry
+                // momentum as the object falls"): constant kGravity, no cap, so
+                // the fall still winds up every second it lasts -- the way every
+                // other body's does -- rather than on a curve of its own.
+                const float gK = 1.0f;
                 vy -= gravity * gK * dt;
                 pos.y += vy * dt;
                 const Ground g = groundInfo(w, pos.x, pos.z, pos.y + upMax());

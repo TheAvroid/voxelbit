@@ -544,11 +544,96 @@ class StrandColumns {
                   int by)
         : g_(ground), s_(stack), ed_(edits), y0_(by * BRICK_VOX) {}
 
+    // -- THE WHEAT NODS (user 2026-09-29: "make the tips at the top bent", and
+    //    then "the wheat model doesnt look much different") ----------------
+    // A tall straw blade (isWheat, kBendRows or more) gives up its TOP voxel,
+    // and that voxel goes one column over at the same height -- the ear
+    // turned over -- in a direction hashed off the blade's own column, so a
+    // stand bends every which way rather than in a wind. Everything that asks
+    // about a voxel (the occupancy, its material, its strand code, what covers
+    // a face) asks bentTipFrom() too, so the tip is shaded as part of the
+    // blade it came from. Neighbours past the padded ring have no rows here
+    // and count as bare -- a tip that would come in across a brick edge from
+    // two columns out is not drawn.
+    static constexpr int kBendRows = 4;
+    bool wheatBends(int lx, int lz) const {
+        if (lx < -1 || lz < -1 || lx > BRICK_VOX || lz > BRICK_VOX) return false;
+        return rowsAt(lx, lz) >= kBendRows && isWheat(s_.bladeAt(lx, lz));
+    }
+    int bendDir(int lx, int lz) const {   // 0 +x, 1 +z, 2 -x, 3 -z
+        uint32_t h = uint32_t(s_.i0 + lx) * 0x9E3779B1u ^ uint32_t(s_.j0 + lz) * 0x85EBCA77u;
+        h ^= h >> 15, h *= 0x2C1B3C6Du, h ^= h >> 12;
+        return int(h & 3u);
+    }
+    // The blade whose bent tip sits in THIS column at world row `wy`; false if none.
+    bool bentTipFrom(int lx, int lz, int wy, int *fromX, int *fromZ) const {
+        static const int kDx[4] = {1, 0, -1, 0}, kDz[4] = {0, 1, 0, -1};
+        for (int d = 0; d < 4; ++d) {
+            const int nx = lx - kDx[d], nz = lz - kDz[d];   // a neighbour bending toward us
+            if (!wheatBends(nx, nz) || bendDir(nx, nz) != d) continue;
+            if (wy != s_.heightAt(nx, nz) + rowsAt(nx, nz)) continue;   // its old top row
+            *fromX = nx, *fromZ = nz;
+            return true;
+        }
+        return false;
+    }
+    // This column's own blade span, the top row taken off a bending one.
+    // (Same span the probe answers from -- see VoxelTerrain::bladeSpan -- less
+    // the nodding ear.)
+    void ownSpan(int lx, int lz, int *lo, int *hi) const {
+        VoxelTerrain::bladeSpan(s_.heightAt(lx, lz), rowsAt(lx, lz), lo, hi);
+        if (wheatBends(lx, lz) && !awnUp(lx, lz)) *hi -= 1;
+    }
+    // -- ...AND THE EARS BRISTLE (user 2026-09-30: "procedurally generate the
+    //    wheat again. I want stalks at the tips", with a photo of bearded
+    //    wheat) ------------------------------------------------------------
+    // The awns: pale straw bristles standing up out of the ear. At 10 cm a
+    // bristle is one voxel, so a bending blade grows up to two of them -- one
+    // straight above its nodding ear (always), and one where its stalk ends,
+    // pointing on up past where the ear turned over (half of them, hashed
+    // off the column, so a stand is ragged the way the photo is). They wear
+    // the straw ramp's PALEST shade, 7 -- 8 and 9 are the seed head's brown --
+    // which the strand code reaches by naming a base kAwnShadeRows below the
+    // voxel (the shader halves the row for wheat; see Trace.cs.slang). No
+    // palette entry is spent: the palette is full.
+    static constexpr int kAwnShadeRows = 14;   // (14 >> 1) == shade 7
+    bool awnUp(int lx, int lz) const {
+        uint32_t h = uint32_t(s_.i0 + lx) * 0x27D4EB2Fu ^ uint32_t(s_.j0 + lz) * 0x165667B1u;
+        h ^= h >> 13, h *= 0x85EBCA6Bu, h ^= h >> 16;
+        return (h & 1u) != 0u;
+    }
+    // Is world row `wy` of this column the TOP voxel of its own bending blade,
+    // kept as an awn?
+    bool ownAwn(int lx, int lz, int wy) const {
+        return wheatBends(lx, lz) && awnUp(lx, lz) && wy == s_.heightAt(lx, lz) + rowsAt(lx, lz);
+    }
+    // A neighbour's ear or the awn above it, in THIS column at row `wy`:
+    // 0 none, 1 the nodding ear, 2 the awn over it.
+    int leanFrom(int lx, int lz, int wy, int *fromX, int *fromZ) const {
+        static const int kDx[4] = {1, 0, -1, 0}, kDz[4] = {0, 1, 0, -1};
+        for (int d = 0; d < 4; ++d) {
+            const int nx = lx - kDx[d], nz = lz - kDz[d];
+            if (!wheatBends(nx, nz) || bendDir(nx, nz) != d) continue;
+            const int top = s_.heightAt(nx, nz) + rowsAt(nx, nz);
+            if (wy != top && wy != top + 1) continue;
+            *fromX = nx, *fromZ = nz;
+            return wy == top ? 1 : 2;
+        }
+        return 0;
+    }
+
     Column column(int lx, int lz) const {
-        // Same span the probe answers from -- see VoxelTerrain::bladeSpan.
         int lo = 0, hi = 0;
-        VoxelTerrain::bladeSpan(s_.heightAt(lx, lz), rowsAt(lx, lz), &lo, &hi);
-        return columnRange(lo - y0_, hi - y0_);
+        ownSpan(lx, lz, &lo, &hi);
+        Column c = columnRange(lo - y0_, hi - y0_);
+        static const int kDx[4] = {1, 0, -1, 0}, kDz[4] = {0, 1, 0, -1};
+        for (int d = 0; d < 4; ++d) {
+            const int nx = lx - kDx[d], nz = lz - kDz[d];
+            if (!wheatBends(nx, nz) || bendDir(nx, nz) != d) continue;
+            const int ty = s_.heightAt(nx, nz) + rowsAt(nx, nz) - y0_;
+            c |= columnRange(ty, ty + 1);   // the ear, and the awn above it
+        }
+        return c;
     }
 
     Column occluder(int lx, int lz) const { return column(lx, lz) | g_.column(lx, lz); }
@@ -560,9 +645,25 @@ class StrandColumns {
     // the wood. This returned the floor's own material, which was right only
     // while the floor under a blade was painted green; the floor is soil and
     // litter now, and left alone this drew every blade brown.
-    uint8_t material(int lx, int, int lz) const { return s_.bladeAt(lx, lz); }
+    // ...AND A NODDING EAR IS ITS OWN BLADE'S, not the column it leans into.
+    uint8_t material(int lx, int ly, int lz) const {
+        int lo = 0, hi = 0, fx = 0, fz = 0;
+        ownSpan(lx, lz, &lo, &hi);
+        const int wy = y0_ + ly;
+        if ((wy < lo || wy > hi) && leanFrom(lx, lz, wy, &fx, &fz)) return s_.bladeAt(fx, fz);
+        return s_.bladeAt(lx, lz);
+    }
 
-    uint8_t strand(int lx, int, int lz) const {
+    uint8_t strand(int lx, int ly, int lz) const {
+        int lo = 0, hi = 0, fx = 0, fz = 0;
+        ownSpan(lx, lz, &lo, &hi);
+        const int wy = y0_ + ly;
+        if (wy < lo || wy > hi) {
+            const int k = leanFrom(lx, lz, wy, &fx, &fz);
+            if (k == 2) return strandCodeFor(wy - kAwnShadeRows);   // an awn: the palest straw
+            if (k == 1) return strandCodeFor(s_.heightAt(fx, fz) + 1);
+        }
+        if (ownAwn(lx, lz, wy)) return strandCodeFor(wy - kAwnShadeRows);
         return strandCodeFor(s_.heightAt(lx, lz) + 1);
     }
 
@@ -597,8 +698,11 @@ class StrandColumns {
         const int wy = y0_ + ly;
         const int hc = s_.heightAt(lx, lz);
         if (wy <= hc) return true;  // the soil it stands on
-        const int rows = rowsAt(lx, lz);
-        return rows > 0 && wy <= hc + rows;
+        int lo = 0, hi = 0;
+        ownSpan(lx, lz, &lo, &hi);
+        if (hi >= lo && wy >= lo && wy <= hi) return true;
+        int fx = 0, fz = 0;
+        return leanFrom(lx, lz, wy, &fx, &fz) != 0;   // a neighbour's nodding ear, or its awn
     }
 
     const TerrainColumns &g_;

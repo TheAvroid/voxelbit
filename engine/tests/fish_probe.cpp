@@ -12,7 +12,7 @@ using namespace v2;
 using namespace v2::fishgen;
 
 int main(int argc, char **argv) {
-    const char *names[] = {"salmon", "bass", "koi", "minnow", "catfish", "bluegill", "betta", "cod"};
+    const char *names[] = {"salmon", "bass", "koi", "minnow", "catfish", "bluegill", "betta", "cod", "goldfish"};
     std::vector<std::vector<VoxModel>> rows;
     int maxF = 0, cw = 0, ch = 0;
     for (int s = 0; s < kSpeciesCount; ++s) {

@@ -1103,7 +1103,6 @@
     // v1's sparks and its death smoke. See render/particles.h.
     Particles particles_;
     SkunkGas gas_;                 // the skunks' puffs and sprays -- see render/gas.h
-    double flySpeedAtMs_ = -1e12;  // when the wheel last set the flight speed -- see drawNoticeGui
     double gasHurtAtMs_ = -1e12;   // the gas's last heart of damage -- one per 2 s
     double skunkedAtMs_ = -1e12;   // when the player last walked into the gas -- see drawNoticeGui
     // ...and what a blow does to a living thing. See render/lifehit.h.
@@ -1173,6 +1172,10 @@
     // "when the player scrolls up it selects it"). Handed over and taken back
     // by the same door, for the same reason -- see standInLevel.
     int pistolTool_ = -1;
+    // ...AND THE HUNTING RIFLE, the one gun that is the WOOD'S -- in the wheel
+    // beside the axe from the start, stowed at the level's door like the rest
+    // of the wood's kit (user 2026-09-29).
+    int huntTool_ = -1;
     // The lamp you place them with -- see the kit block. Immediately after the
     // rifle in the wheel, which is the whole of "scroll up from the rifle".
     int bulbTool_ = -1;
@@ -1216,6 +1219,15 @@
     // reason that one is not on the Tool -- see above.
     static constexpr int kPistolMag = 6;
     int pistolAmmo_ = kPistolMag;
+    // THE HUNTING RIFLE'S FOUR, a bolt gun's internal magazine, and a round
+    // every 1.1 s -- the bolt worked between shots. Every round is a kill
+    // (see arrowKill's `certain`), so the rate is the whole of its balance.
+    static constexpr int kHuntMag = 4;   // four (user 2026-09-29: "make the hunting rifle bullet mag count 4, not 5")
+    static constexpr double kHuntIntervalMs = 1100.0;
+    // HOW FAR A SHOT IS HEARD by the deer -- see Bunnies::hearShot. Past their
+    // own flee sphere by a long way: a rifle is the loudest thing in the wood.
+    static constexpr float kShotHeardM = 60.0f;
+    int huntAmmo_ = kHuntMag;
     // -- THE LAST RELOAD FRAME --swing-log REPORTED ------------------------
     //
     // (user 2026-09-18: "the reload needs to stay open as it cycles through

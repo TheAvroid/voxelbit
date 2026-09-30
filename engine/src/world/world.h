@@ -396,7 +396,8 @@ constexpr int kBirdSlots = 96;
 // 144: +54 for the lily pads, which reach the chunk ring now and needed the
 // count to follow the area -- see kLilyCount. lake.h static_asserts the exact
 // sum, so this number and that one move together or nothing builds.
-constexpr int kLakeSlots = 125;   // -39: the lily pads halved (2026-09-27); was 164   // +10 for the cherry wood's betta, +10 the arctic's cod
+constexpr int kLakeSlots = 137;   // +8 the goldfish, +4 swamp dragonflies (2026-09-29)
+//   // -39: the lily pads halved (2026-09-27); was 164   // +10 for the cherry wood's betta, +10 the arctic's cod
                                  // -- the static_assert in lake.h is the authority
 // ...and the songbirds that are IN THE AIR, which are a different population
 // from the ones in the trees and share nothing with them but their species --
@@ -4425,23 +4426,59 @@ class World {
         // tree piece. Run on the frame: an animal is a few thousand voxels,
         // the partition is per-voxel, and the pieces must fly at the hit.
         std::vector<ShatterCut> cuts;
+        // -- A BODY IS SOLID, SO ITS CHUNKS ARE LUMPS (user 2026-09-30: "make
+        //    the camels death chunks smaller. all the chunks in the game should
+        //    follow the same rule: chunks are all similar in size") ---------
+        // The camel came apart in 8 pieces of ~161 voxels -- a tree piece's
+        // count -- with a longest edge of 21 voxels, 2.1 m: its model is a
+        // SHELL (1294 voxels round a 42-long box), so a count's worth of it is
+        // a thin plate two metres across. A tree's sealed-in hollows are filled
+        // at load (vox.h::fillCavities) for exactly this; the dead animal is
+        // filled the same way before it is cut, with its own walls' colours,
+        // so the partition cuts solid 175-voxel lumps like every other chunk.
+        VoxAsset body;
+        body.sx = sx, body.sy = sy, body.sz = sz;
+        body.a = fm.vol;   // same x + z*sx + y*sx*sz layout
+        const int filled = fillCavities(&body);
         {
             int solid = 0;
-            for (uint8_t v : fm.vol)
+            for (uint8_t v : body.a)
                 if (v != mat::AIR) ++solid;
             const int room = mini(debrisFree() - kFellSlotsKeep, kFellSlotsShare);
             if (solid >= 2 * kFellChunkVox && room >= 2) {
                 ShatterJob j;
-                j.vox = fm.vol;   // same x + z*sx + y*sx*sz layout shatterWork reads
+                j.vox = body.a;   // same x + z*sx + y*sx*sz layout shatterWork reads
                 j.nx = sx; j.ny = sy; j.nz = sz;
                 j.room = room;
                 j.chunkVox = kFellChunkVox;
                 ShatterDone done;
-                shatterWork(j, &done);
+                shatterEven(j, &done);   // the one chunk rule -- see shatterEven
                 if (!done.noBreak && done.cuts.size() >= 2) cuts = std::move(done.cuts);
             }
         }
         const int pieces = cuts.empty() ? 8 : int(cuts.size());
+        // -- THE REPORT A TREE ALREADY PRINTS, for an animal: how many, how
+        //    big, how long -- so "the camel's chunks are bigger" is a number.
+        {
+            int vmin = 1 << 30, vmax = 0, edge = 0;
+            std::vector<int> vs;
+            for (const ShatterCut &c : cuts) {
+                vmin = mini(vmin, c.n), vmax = maxi(vmax, c.n);
+                edge = maxi(edge, maxi(c.sx, maxi(c.sy, c.sz)));
+                vs.push_back(c.n);
+            }
+            std::sort(vs.begin(), vs.end());
+            int solidN = 0;
+            for (uint8_t v : fm.vol) solidN += v != mat::AIR;
+            if (cuts.empty())
+                std::printf("  shatter  life  %d voxels (+%d filled) in a %dx%dx%d box -> 8 octants\n", solidN,
+                            filled, sx, sy, sz);
+            else
+                std::printf("  shatter  life  %d voxels (+%d filled) in a %dx%dx%d box -> %d pieces, %d..%d voxels "
+                            "(p50 %d), longest edge %d\n",
+                            solidN, filled, sx, sy, sz, pieces, vmin, vmax, vs[vs.size() / 2], edge);
+            std::fflush(stdout);
+        }
         int made = 0;
         std::vector<uint8_t> cube(size_t(n) * size_t(n) * size_t(n), mat::AIR);
         for (int q = 0; q < pieces; ++q) {
@@ -7090,7 +7127,7 @@ class World {
                     for (size_t k = 0; k < j.ix->size(); ++k) j.vox[(*j.ix)[k]] = j.mats[k];
                 }
                 ShatterDone d;
-                shatterWork(j, &d);
+                shatterEven(std::move(j), &d);   // the one chunk rule -- see shatterEven
                 {
                     std::lock_guard<std::mutex> lk(outMx_);
                     out_.push_back(std::move(d));
@@ -8701,6 +8738,33 @@ class World {
     // job's copy, `palette.isFoliage` is the snapshot table, and the phase
     // timers write the result.
     // -----------------------------------------------------------------------
+    // -- ONE RULE FOR EVERY CHUNK: NOT LONGER THAN kChunkEdgeMax (user
+    //    2026-09-30: "make the camels death chunks smaller. all the chunks in
+    //    the game should follow the same rule: chunks are all similar in
+    //    size") -----------------------------------------------------------
+    // A voxel COUNT is not a size. The camel's 161-voxel pieces were 2.1 m
+    // sticks of neck and leg; a felled pine's trunk piece was 833 voxels and
+    // 5.2 m. So every partition -- a tree's, an animal's -- is asked the
+    // longest edge it produced, and while any piece is longer than
+    // kChunkEdgeMax the count per piece is halved and it is cut again. It
+    // stops at kChunkVoxMin or when the pieces would outrun the debris room.
+    static constexpr int kChunkEdgeMax = 12;   // voxels -- 1.2 m, a tree's leaf piece at p50
+    static constexpr int kChunkVoxMin = 20;
+    static void shatterEven(ShatterJob j, ShatterDone *out) {
+        shatterWork(j, out);
+        for (int tries = 0; tries < 5; ++tries) {
+            if (out->noBreak || out->cuts.empty()) return;
+            int edge = 0;
+            for (const ShatterCut &c : out->cuts) edge = maxi(edge, maxi(c.sx, maxi(c.sy, c.sz)));
+            if (edge <= kChunkEdgeMax || j.chunkVox <= kChunkVoxMin) return;
+            if (int(out->cuts.size()) >= j.room) return;   // no slots for more
+            j.chunkVox = maxi(kChunkVoxMin, j.chunkVox / 2);
+            ShatterDone again;
+            shatterWork(j, &again);
+            if (again.noBreak || again.cuts.size() < out->cuts.size()) return;
+            *out = std::move(again);
+        }
+    }
     static void shatterWork(const ShatterJob &j, ShatterDone *out) {
         const auto wall0 = std::chrono::steady_clock::now();
         out->slot = j.slot;
@@ -10308,7 +10372,17 @@ class World {
                     winBoxes_.push_back(w);
                 continue;
             }
-            if (skipTrees && sl.modelKind == 0) { ++winTreesCut_; continue; }
+            // -- ...AND THE NEIGHBOURS' TRUNKS STAY IN (user 2026-09-29: "when the
+            //    tree fells, dont let it clip through other trees. make them have
+            //    hitboxes in relation to each other") ---------------------------
+            // A standing tree's boxes are its TRUNK column only (see modelBoxes:
+            // "what stops a falling log is another trunk"), so keeping them costs
+            // none of the crown snags that took the trees out of this window: the
+            // falling tree meets the other trunks and leans on or rolls off them,
+            // and passes through their needles. V2_FELL_SKIPTREES=1 is the old
+            // "every other tree out", for an A/B.
+            static const bool kSkipAllTrees = std::getenv("V2_FELL_SKIPTREES") != nullptr;
+            if (skipTrees && sl.modelKind == 0 && kSkipAllTrees) { ++winTreesCut_; continue; }
             static const char *skipK = std::getenv("V2_FELL_SKIPKIND");   // test: "89" leaves kinds 8 and 9 out
             if (skipTrees && skipK && sl.modelKind >= 0 && sl.modelKind <= 9 &&
                 std::strchr(skipK, char('0' + sl.modelKind)))

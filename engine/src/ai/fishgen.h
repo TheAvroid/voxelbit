@@ -39,7 +39,10 @@
 namespace v2 {
 namespace fishgen {
 
-enum Species : int { kSalmon = 0, kBass, kKoi, kMinnow, kCatfish, kBluegill, kBetta, kCod, kSpeciesCount };
+// ...AND THE GOLDFISH (user 2026-09-29: "add the goldfish to the water. the
+// goldfish travels in a school") -- no hand-made one exists, so it is grown
+// here even while the hand-made fish are the default (see LakeLife::load).
+enum Species : int { kSalmon = 0, kBass, kKoi, kMinnow, kCatfish, kBluegill, kBetta, kCod, kGoldfish, kSpeciesCount };
 
 inline int framesOf(Species sp) { return (sp == kBetta || sp == kCod) ? 8 : 12; }
 
@@ -64,6 +67,9 @@ inline Body bodyOf(Species sp) {
         case kCatfish:  return {0.88f, 0.30f, 0.16f, 0.22f, 0.13f, 0.08f, 0.26f, 0.38f, 0.10f, 0.55f, 0.90f, 0.05f, 0.11f, 4};
         case kBluegill: return {0.56f, 0.42f, 0.10f, 0.15f, 0.12f, 0.03f, 0.28f, 0.82f, 0.08f, 0.55f, 0.82f, 0.06f, 0.10f, 0};
         case kBetta:    return {0.44f, 0.24f, 0.08f, 0.30f, 0.30f, 0.00f, 0.34f, 0.85f, 0.18f, 0.28f, 0.95f, 0.20f, 0.15f, 0};
+        // THE COMMON GOLDFISH: short and deep, a tall dorsal, a long flowing
+        // tail with a shallow fork, and a lively stroke
+        case kGoldfish: return {0.46f, 0.30f, 0.12f, 0.26f, 0.19f, 0.04f, 0.30f, 0.70f, 0.10f, 0.62f, 0.80f, 0.06f, 0.15f, 0};
         case kCod:
         default:        return {0.70f, 0.26f, 0.10f, 0.15f, 0.10f, 0.01f, 0.30f, 0.80f, 0.05f, 0.52f, 0.82f, 0.04f, 0.11f, 1};
     }
@@ -162,6 +168,11 @@ inline VoxModel render(Species sp, const Pose &ps) {
             back = body[0], belly = body[2], stripe = body[1];
             fin = add(243, 122, 149), finEdge = add(243, 154, 174), eye = add(0, 0, 0), extra = add(243, 144, 166);
             break;
+        case kGoldfish: // bright orange-gold, a deeper red-orange back, a pale gold belly, fins lighter at the edge
+            body[0] = add(250, 132, 20), body[1] = add(255, 146, 30), body[2] = add(244, 120, 16);
+            back = add(222, 92, 12), belly = add(255, 196, 96), stripe = body[1];
+            fin = add(255, 160, 58), finEdge = add(255, 204, 130), eye = add(0, 0, 0), extra = belly;
+            break;
         case kCod:
         default:        // mottled brown, a pale lateral line and belly, a chin barbel
             body[0] = add(150, 120, 95), body[1] = add(142, 115, 91), body[2] = add(157, 126, 100);
@@ -221,6 +232,7 @@ inline VoxModel render(Species sp, const Pose &ps) {
                                 else if (u > 0.16f && u < 0.26f && std::fabs(rz) < 0.4f) c = extra;
                                 break;
                             case kCatfish: if (rz > 0.4f) c = back; else if (rz < -0.4f) c = belly; break;
+                            case kGoldfish: if (rz > 0.55f) c = back; else if (rz < -0.5f) c = belly; break;
                             case kBluegill:
                                 if (u > 0.16f && u < 0.24f && std::fabs(rz) < 0.3f) c = extra;   // the ear flap
                                 else if (rz < -0.3f && u < 0.55f) c = belly;
@@ -286,7 +298,8 @@ inline int speciesOfDir(const std::string &dir) {
     const size_t cut = dir.find_last_of("/\\");
     const std::string leaf = cut == std::string::npos ? dir : dir.substr(cut + 1);
     static const char *kN[kSpeciesCount] = {"gen_salmon", "gen_bass", "gen_koi", "gen_minnow",
-                                            "gen_catfish", "gen_bluegill", "gen_betta", "gen_cod"};
+                                            "gen_catfish", "gen_bluegill", "gen_betta", "gen_cod",
+                                            "gen_goldfish"};
     for (int k = 0; k < kSpeciesCount; ++k)
         if (leaf == kN[k]) return k;
     return -1;

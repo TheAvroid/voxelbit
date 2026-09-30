@@ -296,7 +296,7 @@ inline constexpr uint8_t kTearCand[][3] = {
 // thing in the game. Low, because a tear catches light -- it does not cast it.
 inline constexpr float kTearEmit[3] = {1.15f, 1.35f, 1.5f};
 
-inline constexpr float kSparkG = 8.5f;
+inline constexpr float kSparkG = kGravity;   // the one rule (was 8.5) -- core/physrules.h
 inline constexpr float kSmokeG = 0.15f;
 inline constexpr float kSparkSpin = 7.0f;
 // The three lifts v1 uses, kept apart because they are what its three call

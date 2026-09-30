@@ -174,6 +174,13 @@ inline constexpr int kBettaCount = 10;
 // arctic's water to every population that does not name kWoodArctic (see
 // gatherSites), and this is the one that does.
 inline constexpr int kCodCount = 10;
+// -- THE GOLDFISH, IN EVERY WOOD'S WATER (user 2026-09-29: "add the goldfish to
+//    the water. the goldfish travels in a school ... let the schools be between
+//    1-4 goldfish") -------------------------------------------------------------
+// SPECIES 8, SCHOOLING, EIGHT -- two to four small schools about a lake. Grown by
+// fishgen (there is no hand-made goldfish), so it loads whichever set the other
+// fish use.
+inline constexpr int kGoldfishCount = 8;
 
 // ---------------------------------------------------------------------------
 // THE DUCKS, PORTED FROM v1: FOUR MOTHERS AND THREE DUCKLINGS EACH.
@@ -332,7 +339,12 @@ inline constexpr float kDuckNearPadM = 0.5f;
 // the same amount: the static_assert below is an EQUALITY, deliberately, for
 // the reason its own note gives.
 inline constexpr int kLilyCount = 39;   // halved (user 2026-09-27: "way to many lilly pads") -- was 78
-inline constexpr int kDflyCount = 4;   // halved (user 2026-09-13)
+inline constexpr int kDflyCount = 8;   // 4 anywhere + 4 more in the swamp -- see kDflyAnywhere
+// DOUBLED IN THE SWAMP (user 2026-09-29: "double the count of dragon flies in
+// the swamp"). The first kDflyAnywhere slots take any pond (halved there, user
+// 2026-09-13); the rest are born only on swamp water, so every other lake keeps
+// its four and the swamp has eight.
+inline constexpr int kDflyAnywhere = 4;
 
 // ---------------------------------------------------------------------------
 // THE FISH, CONFIG FOR CONFIG FROM THE JS ENGINE'S FISH_CFG.
@@ -383,6 +395,7 @@ inline constexpr float kLilyShoreTurn = 2.6f; // rad/s away from a dry lookahead
 // DOUBLED, 2.6 -> 5.2 (user 2026-09-13). That puts it just under the
 // butterflies' 5.6, which is about right for the two insects side by side.
 inline constexpr float kDflySpeed = 5.2f;     // m/s
+inline constexpr float kDflyAccel = 2.5f;     // 1/s -- how quickly its speed eases to the wanted one
 // -- ...AND THE SAME 2x RULE EVERY OTHER FLYER OBEYS ------------------------
 //
 // The butterflies have had this since they were written -- kFlyThreatM,
@@ -435,8 +448,10 @@ inline constexpr float kDflyStuckSec = 0.6f;
 // heading in the air "would curve the arc off its validated splash-down".
 // ---------------------------------------------------------------------------
 inline constexpr float kJumpCoolMin = 9.0f, kJumpCoolMax = 31.0f;
-inline constexpr float kJumpVMin = 6.5f, kJumpVMax = 8.8f;
-inline constexpr float kJumpGrav = 16.5f;
+// REAL GRAVITY (2026-09-30, core/physrules.h) -- the launch scaled by
+// sqrt(9.81 / 16.5) so a leap reaches the height it did; it hangs longer.
+inline constexpr float kJumpVMin = 5.01f, kJumpVMax = 6.79f;
+inline constexpr float kJumpGrav = kGravity;
 inline constexpr float kJumpFwd = 2.6f;
 inline constexpr float kJumpMinDepthM = 0.5f;
 // -- HOW SHALLOW IS TOO SHALLOW TO SWIM IN --------------------------------
@@ -467,6 +482,10 @@ inline constexpr float kFishShallowM = 0.45f;   // a cell under this is not swim
 // the case for pulling the cone in was the pads' stillness.
 inline constexpr float kFishBirthMinM = 12.0f;
 inline constexpr float kFishBedClearM = 0.25f;  // ...and it keeps this far off the bed
+// ...AND THIS FAR OFF A BANK, beyond its own nose, tail and flanks -- see the
+// whole-body test in stepFish (user 2026-09-29: "the fish should avoid touching
+// the banks").
+inline constexpr float kFishBankM = 0.3f;
 // -- HOW THE LEAP STARTS, WHICH IS NOT WITH A TELEPORT ---------------------
 //
 // The first version put the fish AT the surface on the frame it decided to
@@ -504,6 +523,23 @@ inline constexpr float kFishBedClearM = 0.25f;  // ...and it keeps this far off 
 // leaps. Nothing in stepFish knows it is being followed -- which is what keeps
 // a school from being a second kind of animal with its own bugs.
 inline constexpr int kSchoolMin = 3, kSchoolMax = 6;
+// -- ...AND EACH SPECIES ITS OWN RANGE (user 2026-09-29: "make sure salmon
+//    schools have vareity. all schools should have vareity in count") --------
+// One 3..6 for everything, drawn once per founder, with ten salmon to share:
+// the lake kept showing the same two schools of five. Each schooling fish now
+// has a range of its own and a founder draws its want from it -- a salmon
+// school is 2 to 8, a goldfish one 1 to 4 (a lone goldfish is a school of one).
+// kSchoolMin/kSchoolMax stay as the fallback for a species without a row.
+inline void schoolRange(int species, int *lo, int *hi) {
+    switch (species) {
+        case 0: *lo = 2, *hi = 8; break;    // salmon
+        case 3: *lo = 3, *hi = 10; break;   // minnows
+        case 6: *lo = 2, *hi = 8; break;    // betta
+        case 7: *lo = 3, *hi = 8; break;    // cod
+        case 8: *lo = 1, *hi = 4; break;    // goldfish
+        default: *lo = kSchoolMin, *hi = kSchoolMax; break;
+    }
+}
 // -- A SHOAL, NOT A FORMATION ----------------------------------------------
 //
 // The first version put every follower on a rank of a V, and that is exactly
@@ -749,6 +785,8 @@ inline constexpr uint32_t kBluegillSalt = 0x81C6u;
 inline constexpr float kBettaCellM = kSchoolCellM;
 inline constexpr uint32_t kBettaSalt = 0xB37Au;
 inline constexpr float kCodCellM = kSchoolCellM;
+inline constexpr float kGoldfishCellM = 26.0f;   // small, and a little more common than a salmon school
+inline constexpr uint32_t kGoldfishSalt = 0x601Du;
 inline constexpr uint32_t kCodSalt = 0xC0D5u;
 // A lily pad is leashed to its site for the reason a butterfly is leashed to
 // its home: the slot is given up when the SITE leaves range, so a pad that had
@@ -896,7 +934,7 @@ inline constexpr float kDflyOnPadFrac = 0.55f;
 // because setFlyerInstance's bounds check is against the BAND, which was still
 // the right size; it was the tenancy inside it that was wrong.
 static_assert(kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-                      kBluegillCount + kBettaCount + kCodCount + kLilyCount + kDflyCount +
+                      kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kLilyCount + kDflyCount +
                       kDuckCount + kBabyCount ==
                   kLakeSlots,
               "LakeLife publishes kSalmonCount + kBassCount + kLilyCount + kDflyCount slots; "
@@ -959,6 +997,7 @@ class WaterField {
     }
 
     void rebuild(const VoxelTerrain &t, const Vec3 &p) {
+        t_ = &t;
         cx_ = p.x;
         cz_ = p.z;
         wet_.assign(size_t(kN) * kN, 0);
@@ -1109,6 +1148,42 @@ class WaterField {
     // different situations: dry land inside the field, and anywhere at all
     // outside it. Everything that reads at() was treating them the same, and
     // that is the whole of "a fish got stuck in the air" -- see LakeLife::update.
+    // -- THE WATER AT ONE POINT, EXACTLY -- the 10 cm column under it, not
+    //    the 2 m cell (user 2026-09-29: "the fish swim through the sand ... the
+    //    fish should avoid touching the banks"). A cell is sampled at ONE
+    //    corner, and on a bank the bed climbs most of a metre across it, so a
+    //    cell that reads deep can have sand where the fish's body is. Asked only
+    //    near a bank -- see nearBank -- because it is two heightM calls.
+    bool exact(float x, float z, float *topM, float *bedM) const {
+        if (!t_) return at(x, z, topM, bedM);
+        TerrainMemo memo;
+        const int ci = int(floorf(x / VOXEL_M)), cj = int(floorf(z / VOXEL_M));
+        const int line = t_->lakeLineAt(t_->wx(ci), t_->wx(cj), memo);
+        if (line == VoxelTerrain::kNoWaterVox) return false;
+        const int h = t_->heightVox(ci, cj, memo);
+        if (!t_->wetColumn(ci, cj, h, line, memo)) return false;
+        *topM = float(line + 1) * VOXEL_M;
+        *bedM = float(h + 1) * VOXEL_M;
+        return true;
+    }
+    // Could a body `reachM` across, centred here, touch anything but deep
+    // water? False only when this cell and every cell round it is wet and at
+    // least `deepM` deep -- then the coarse field is the truth and exact() is
+    // not needed.
+    bool nearBank(float x, float z, float reachM, float deepM) const {
+        const int r = int(ceilf(reachM / kCellM)) + 1;
+        const int i0 = int(floorf((x - cx_) / kCellM + kN * 0.5f));
+        const int j0 = int(floorf((z - cz_) / kCellM + kN * 0.5f));
+        for (int dj = -r; dj <= r; ++dj)
+            for (int di = -r; di <= r; ++di) {
+                const int i = i0 + di, j = j0 + dj;
+                if (i < 0 || j < 0 || i >= kN || j >= kN) return true;
+                const size_t k = size_t(j) * kN + size_t(i);
+                if (!wet_[k] || top_[k] - bed_[k] < deepM) return true;
+            }
+        return false;
+    }
+
     bool covers(float x, float z) const {
         const int i = int(floorf((x - cx_) / kCellM + kN * 0.5f));
         const int j = int(floorf((z - cz_) / kCellM + kN * 0.5f));
@@ -1195,6 +1270,7 @@ class WaterField {
   private:
     float cx_ = 0.0f, cz_ = 0.0f;
     bool built_ = false, any_ = false;
+    const VoxelTerrain *t_ = nullptr;   // the world this field was cut from -- see exact()
     std::vector<uint8_t> wet_;
     std::vector<float> top_, bed_;
     std::vector<int> lake_;    // the connected body the player is at -- findLake
@@ -1227,6 +1303,7 @@ class LakeLife {
             loadGen(world, fishgen::kBluegill, &bluegill_, "blue gill");
             loadGen(world, fishgen::kBetta, &betta_, "betta");
             loadGen(world, fishgen::kCod, &cod_, "cod");
+            loadGoldfish(world, lifeDir);
         } else {
         loadStrip(world, lifeDir + "/salmon", kSalmonFrames, &salmon_, "salmon");
         loadStrip(world, lifeDir + "/bass", kSalmonFrames, &bass_, "bass");
@@ -1258,6 +1335,7 @@ class LakeLife {
         loadStrip(world, lifeDir + "/blue_gill", kSalmonFrames, &bluegill_, "blue gill");
         loadStrip(world, lifeDir + "/betta", kBettaFrames, &betta_, "betta");
         loadStrip(world, lifeDir + "/cod", kCodFrames, &cod_, "cod");
+        loadGoldfish(world, lifeDir);
         }   // the hand-made fish
 
         // THE DUCKS ARE TWO SINGLE MODELS, not strips -- base.vox is the mother
@@ -1361,7 +1439,7 @@ class LakeLife {
         }
 
         fish_.resize(size_t(kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-                            kBluegillCount + kBettaCount + kCodCount));
+                            kBluegillCount + kBettaCount + kCodCount + kGoldfishCount));
         pads_.resize(kLilyCount);
         flies_.resize(kDflyCount);
         fishHold_.clear();
@@ -1843,7 +1921,7 @@ class LakeLife {
     // fish, pads, dragonflies, then ducks. The caller adds the band's base.
     static int duckLocalSlot(int i) {
         return kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-               kBluegillCount + kBettaCount + kCodCount + kLilyCount + kDflyCount + i;
+               kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kLilyCount + kDflyCount + i;
     }
 
     // Every one HELD WHERE IT DIED -- see KillHold in core/noise.h -- at its
@@ -2057,6 +2135,7 @@ class LakeLife {
         float pox = 0.0f, poz = 0.0f, pth = 0.0f;
         float phAt = 0.0f, dropAt = 0.0f;
         int pose = 0, poseWas = 0; // for the wing motion vector
+        float v = 0.0f;            // its speed now, eased -- see stepDfly
     };
 
     // =======================================================================
@@ -2418,10 +2497,46 @@ class LakeLife {
         float topM = 0.0f, bedM = 0.0f;
         // A SHALLOW CELL COUNTS AS A BANK. Wet is not the test -- a fish needs
         // water it fits in, and the shelf at the edge of a lake is wet.
-        auto swimmable = [&](float ax, float az, float *t, float *b) {
-            return field_.at(ax, az, t, b) && (*t - *b) >= kFishShallowM;
+        //
+        // -- ...AND THE WHOLE BODY FITS, NOT ONLY ITS CENTRE (user 2026-09-29:
+        //    "the fish swim through the sand ... the fish should avoid touching
+        //    the banks") ------------------------------------------------------
+        // The nose, the tail and both flanks, each a margin clear of the body,
+        // must be over water at least as deep as the fish needs, asked of the
+        // EXACT column (WaterField::exact) wherever a bank is within reach; in
+        // open water the coarse cell is still the answer. And what comes back
+        // is the HIGHEST bed under the body and the LOWEST top, so the depth
+        // band below keeps the whole fish in the water and out of the sand.
+        const std::vector<FishFrame> &body = stripFor(f->species);
+        const float halfLen = body.empty() ? 0.4f : maxf(body[0].hx, body[0].hz);
+        const float halfWide = body.empty() ? 0.15f : minf(body[0].hx, body[0].hz);
+        auto swimmable = [&](float ax, float az, float th, float *t, float *b) {
+            if (!field_.at(ax, az, t, b) || (*t - *b) < kFishShallowM) return false;
+            const float reach = halfLen + kFishBankM;
+            if (!field_.nearBank(ax, az, reach, kFishShallowM + 1.0f)) return true;
+            const float fx = sinf(th), fz = cosf(th);   // forward; the side is (fz, -fx)
+            const float wide = halfWide + 0.5f * kFishBankM;
+            const float px[5] = {ax, ax + fx * reach, ax - fx * reach, ax + fz * wide, ax - fz * wide};
+            const float pz[5] = {az, az + fz * reach, az - fz * reach, az - fx * wide, az + fx * wide};
+            float bedHi = -1e9f, topLo = 1e9f;
+            for (int k = 0; k < 5; ++k) {
+                float tt = 0.0f, bb = 0.0f;
+                if (!field_.exact(px[k], pz[k], &tt, &bb) || (tt - bb) < kFishShallowM) return false;
+                bedHi = maxf(bedHi, bb);
+                topLo = minf(topLo, tt);
+            }
+            *t = topLo;
+            *b = bedHi;
+            return true;
         };
-        if (swimmable(nx, nz, &topM, &bedM)) {
+        // A FISH ALREADY TOUCHING -- born against a bank, or pushed there by a
+        // school's station -- would have every step refused and spin where it
+        // is. So while it touches, the old centre test lets it swim OUT.
+        float t0 = 0.0f, b0 = 0.0f;
+        const bool touching = !swimmable(f->x, f->z, f->th, &t0, &b0);
+        const bool stepOk = touching ? (field_.at(nx, nz, &topM, &bedM) && (topM - bedM) >= kFishShallowM)
+                                     : swimmable(nx, nz, f->th, &topM, &bedM);
+        if (stepOk) {
             f->x = nx;
             f->z = nz;
         } else {
@@ -2446,7 +2561,7 @@ class LakeLife {
                     const float a = f->th + float(sgn) * off;
                     const float sxp = f->x + sinf(a) * f->spd * dt;
                     const float szp = f->z + cosf(a) * f->spd * dt;
-                    if (!swimmable(sxp, szp, &topM, &bedM)) continue;
+                    if (!swimmable(sxp, szp, a, &topM, &bedM)) continue;
                     f->x = sxp;
                     f->z = szp;
                     f->th = a;
@@ -2454,7 +2569,9 @@ class LakeLife {
                 }
             }
             if (!slid) f->th += 2.2f * dt * 3.0f;
-            field_.at(f->x, f->z, &topM, &bedM);
+            // where it IS, asked the same way -- a fish refused its step may
+            // still be touching a bank it slid into last frame
+            if (!swimmable(f->x, f->z, f->th, &topM, &bedM)) field_.at(f->x, f->z, &topM, &bedM);
         }
 
         // THE BODY STAYS UNDER THE SURFACE AND OFF THE BED. See kFishBedClearM
@@ -3001,7 +3118,11 @@ class LakeLife {
         if (!gLifeIgnoresPlayer && px * px + py * py + pz * pz < kDflyThreatM * kDflyThreatM)
             d->fleeUntil = clock_ + kDflyFleeHold;
         const bool fleeing = clock_ < d->fleeUntil;
-        const float spd = kDflySpeed * (fleeing ? kDflyFleeMul : 1.0f);
+        // -- THE SPEED IS EASED (user 2026-09-30: "smooth out the movement of
+        //    the ... dragon flies"). It went from 0 to 5.2 m/s the frame it left
+        //    a leaf, and doubled in one frame when startled.
+        const float spdWant = kDflySpeed * (fleeing ? kDflyFleeMul : 1.0f);
+        d->v += (spdWant - d->v) * (1.0f - expf(-kDflyAccel * dt));
 
         // -- THE LANDING SUSPENDS THE FLIGHT, AND RETURNS -------------------
         //
@@ -3011,6 +3132,7 @@ class LakeLife {
         // is handled by stepPerch and nothing else gets a say.
         if (d->ph != 0) {
             stepPerch(d, dt, fleeing);
+            d->v = 0.0f;   // it leaves the leaf from a standstill
             return;
         }
         // ...and while it is flying, it decides whether to come down.
@@ -3022,8 +3144,10 @@ class LakeLife {
         if (clock_ > d->turnAt) {
             d->turnAt = clock_ + 0.6f + hashUnit(0x3C1u, hashU32(uint32_t(clock_ * 53.0f),
                                                                 uint32_t(d->x * 37.0f))) * 1.4f;
-            d->wantTh = hashUnit(0x3C2u, hashU32(uint32_t(clock_ * 71.0f),
-                                                uint32_t(d->z * 41.0f))) * 6.2831853f;
+            // A NEW LINE WITHIN +-1.8 rad OF THE ONE IT IS ON (was anywhere
+            // round the circle: a U-turn every second or two).
+            d->wantTh = d->th + (hashUnit(0x3C2u, hashU32(uint32_t(clock_ * 71.0f),
+                                                         uint32_t(d->z * 41.0f))) - 0.5f) * 3.6f;
         }
         // THE LEASH IS A GOAL, NOT A WALL. Past its radius the home simply
         // becomes the thing it wants to fly at, so it turns back of its own
@@ -3032,8 +3156,35 @@ class LakeLife {
         const float hx = d->hx - d->x, hz = d->hz - d->z;
         if (hx * hx + hz * hz > kDflyLeashM * kDflyLeashM) d->wantTh = atan2f(hx, hz);
 
+        // -- IT SEES THE BANK COMING. A point ahead -- farther the faster it
+        //    flies -- that is not over water turns it for home now, harder,
+        //    so it curves away along the water instead of flying into the
+        //    edge, stopping dead and spinning there.
+        float probeM = 0.0f;
+        const float look = 0.6f + d->v * 0.35f;
+        const bool dryAhead = !field_.at(d->x + sinf(d->th) * look, d->z + cosf(d->th) * look, &probeM);
+        if (dryAhead) {
+            // the nearest bearing either side that has water ahead, turning
+            // first the way home lies; home itself only if none has
+            const float toHome = atan2f(sinf(atan2f(hx, hz) - d->th), cosf(atan2f(hx, hz) - d->th));
+            const float sgn = toHome >= 0.0f ? 1.0f : -1.0f;
+            static const float kOff[7] = {0.7f, -0.7f, 1.4f, -1.4f, 2.2f, -2.2f, 3.1f};
+            bool found = false;
+            for (float o : kOff) {
+                const float t = d->th + o * sgn;
+                if (field_.at(d->x + sinf(t) * look, d->z + cosf(t) * look, &probeM)) {
+                    d->wantTh = t;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found && hx * hx + hz * hz > 1e-4f) d->wantTh = atan2f(hx, hz);
+        }
         const float err = atan2f(sinf(d->wantTh - d->th), cosf(d->wantTh - d->th));
-        d->th += clampf(err * 3.0f, -3.0f, 3.0f) * dt;
+        const float turnMax = dryAhead ? 5.0f : 3.0f;
+        d->th += clampf(err * 3.0f, -turnMax, turnMax) * dt;
+        // ...and slows into a hard turn, rather than drawing a wide one at speed
+        const float spd = d->v * (0.55f + 0.45f * cosf(clampf(err, -1.57f, 1.57f)));
 
         const float nx = d->x + sinf(d->th) * spd * dt;
         const float nz = d->z + cosf(d->th) * spd * dt;
@@ -3057,14 +3208,16 @@ class LakeLife {
             // fish does at a bank -- and after kDflyStuckSec of getting
             // nowhere it stops trusting its heading at all and takes a fresh
             // one from the hash. Between the two there is no way to sit still.
+            // (2026-09-30: no snap. It turned 4 rad/s on the spot and then
+            //  JUMPED to a fresh heading; now it loses speed and turns at its
+            //  hard rate toward home, and a fresh want is only a want.)
             d->stuck += dt;
-            d->th += 4.0f * dt;
+            d->v *= expf(-4.0f * dt);
             if (hx * hx + hz * hz > 1e-4f) d->wantTh = atan2f(hx, hz);
             if (d->stuck > kDflyStuckSec) {
                 d->stuck = 0.0f;
                 d->wantTh = hashUnit(0x3C9u, hashU32(uint32_t(clock_ * 977.0f),
                                                      uint32_t(d->x * 13.0f))) * 6.2831853f;
-                d->th = d->wantTh;
             }
         }
         if (field_.at(d->x, d->z, &topM)) {
@@ -3334,7 +3487,9 @@ class LakeLife {
             for (size_t i = 0; i < fish_.size(); ++i)
                 if (fish_[i].live && fish_[i].lead == int(li)) { heir = int(i); break; }
             if (heir < 0) continue;
-            const int want = fish_[li].want > 0 ? fish_[li].want : kSchoolMin;
+            int wlo = kSchoolMin, whi = kSchoolMax;
+            schoolRange(fish_[li].species, &wlo, &whi);
+            const int want = fish_[li].want > 0 ? fish_[li].want : wlo;
             fish_[size_t(heir)].lead = -1;
             fish_[size_t(heir)].want = want;
             fish_[size_t(heir)].slotR = 0.0f;
@@ -3544,9 +3699,11 @@ class LakeLife {
         int free = 0;
         // A killed fish's slot is not room -- see KillHold.
         for (size_t i = lo; i < hi; ++i) free += (fish_[i].live || fishHold_.held(int(i))) ? 0 : 1;
-        if (free >= kSchoolMin) return -1;   // there is room to found a real one
+        int smin = kSchoolMin, smax = kSchoolMax;
+        schoolRange(species, &smin, &smax);
+        if (free >= smin) return -1;   // there is room to found a real one
 
-        int best = -1, bestN = kSchoolMax;
+        int best = -1, bestN = smax;
         for (size_t i = lo; i < hi; ++i) {
             const Fish &f = fish_[i];
             if (!f.live || f.lead != -1 || f.want <= 0 || f.species != species) continue;
@@ -3648,9 +3805,10 @@ class LakeLife {
             if (!schools) {
                 f.want = 0;
             } else {
-                f.want =
-                    kSchoolMin + int(hashUnit(0x13u, fh) * float(kSchoolMax - kSchoolMin + 1));
-                if (f.want > kSchoolMax) f.want = kSchoolMax;
+                int smin = kSchoolMin, smax = kSchoolMax;
+                schoolRange(species, &smin, &smax);
+                f.want = smin + int(hashUnit(0x13u, fh) * float(smax - smin + 1));
+                if (f.want > smax) f.want = smax;
             }
         }
     }
@@ -3672,6 +3830,31 @@ class LakeLife {
             std::fflush(stdout);
         }
         if (!field_.any()) return;
+        // V2_FISH_BANK=1: every ~4 s, how many living fish have any of their
+        // body -- nose, tail, either flank -- over sand or water too shallow to
+        // hold them, asked of the exact columns. A TEST knob for the bank rule
+        // in stepFish; it should read 0.
+        static const bool bankProbe = std::getenv("V2_FISH_BANK") != nullptr;
+        static int bankTick = 0;
+        if (bankProbe && (++bankTick % 240) == 0) {
+            int live = 0, touching = 0;
+            for (const Fish &f : fish_) {
+                if (!f.live || f.jumpOn) continue;
+                ++live;
+                const std::vector<FishFrame> &body = stripFor(f.species);
+                const float hl = body.empty() ? 0.4f : maxf(body[0].hx, body[0].hz);
+                const float hw = body.empty() ? 0.15f : minf(body[0].hx, body[0].hz);
+                const float fx = sinf(f.th), fz = cosf(f.th);
+                const float px[4] = {f.x + fx * hl, f.x - fx * hl, f.x + fz * hw, f.x - fz * hw};
+                const float pz[4] = {f.z + fz * hl, f.z - fz * hl, f.z - fx * hw, f.z + fx * hw};
+                for (int k = 0; k < 4; ++k) {
+                    float tt = 0.0f, bb = 0.0f;
+                    if (!field_.exact(px[k], pz[k], &tt, &bb) || f.y < bb) { ++touching; break; }
+                }
+            }
+            std::printf("[fishbank] %d of %d fish touching a bank\n", touching, live);
+            std::fflush(stdout);
+        }
 
         // ---- the four fish, two of which school -------------------------
         //
@@ -3702,6 +3885,9 @@ class LakeLife {
         at += kBettaCount;
         // ...AND THE ARCTIC SEA'S -- see kCodCount.
         fillFish(player, at, at + kCodCount, 7, cod_, kCodCellM, kCodSalt, true, kWoodArctic);
+        at += kCodCount;
+        // ...AND THE GOLDFISH, in any wood's water, in schools of 1 to 4 -- see kGoldfishCount.
+        fillFish(player, at, at + kGoldfishCount, 8, goldfish_, kGoldfishCellM, kGoldfishSalt, true);
 
         // ---- the ducks, a family at a time --------------------------------
         //
@@ -3849,7 +4035,7 @@ class LakeLife {
             }
             const Site *st = freeSite([&](int cx, int cz) {
                 return claimed(flies_, cx, cz, [](const Dfly &) { return true; });
-            }, 0, &dflyHold_);
+            }, i < size_t(kDflyAnywhere) ? uint8_t(0) : uint8_t(kWoodSwamp), &dflyHold_);
             if (!st) break;
             const uint32_t h = hashU32(kDflySalt ^ uint32_t(st->cx), uint32_t(st->cz));
             d = Dfly{};
@@ -4094,11 +4280,24 @@ class LakeLife {
         m[6] = -s; m[7] = 0; m[8] = c;
     }
 
+    const std::vector<FishFrame> &stripFor(int species) const {
+        return species == 8   ? goldfish_
+             : species == 7 ? cod_
+             : species == 6 ? betta_
+             : species == 5 ? bluegill_
+             : species == 4 ? catfish_
+             : species == 3 ? minnow_
+             : species == 2 ? koi_
+             : species == 1 ? bass_
+                            : salmon_;
+    }
+
     void putFish(World &world, int slot, const Fish &f) const {
         // ONE FUNCTION, TWO SPECIES. The only thing a bass does differently is
         // wear a different strip -- everything else about it, down to the basis
         // built from its swim direction, is the salmon's.
-        const std::vector<FishFrame> &strip = f.species == 7   ? cod_
+        const std::vector<FishFrame> &strip = f.species == 8   ? goldfish_
+                                             : f.species == 7 ? cod_
                                              : f.species == 6 ? betta_
                                              : f.species == 5 ? bluegill_
                                              : f.species == 4 ? catfish_
@@ -4346,6 +4545,68 @@ class LakeLife {
     }
     // ONE GROWN FISH: its strip from fishgen, registered as loadStrip registers
     // a file's -- exact colours (matchTol 1), as every grown animal's are
+    // -- THE USER'S GOLDFISH (user 2026-09-29: "your using the wrong goldfish
+    //    model. the goldfish model is located: ...source/wip/life/fish") ----
+    // life/goldfish.vox, head at y = 0 like every hand-made strip.
+    //
+    // ITS SWIM IS IN THE FILE, AS KEYFRAMES (user, the same evening: "audit the
+    // goldfish, they are not playing through their frames correctly"). The
+    // fish is seven one-voxel-wide slices, each on its own nTRN with a
+    // translation keyed on frames 0..7 -- the body flexes by moving the slices
+    // side to side. voxLoad composes frame 0 only, and this used to invent a
+    // tail swing on top of that one (bent) pose. Now each frame is composed
+    // at its own keys (voxWantFrame) and laid on ONE grid, the union of all
+    // eight frames' bounds, so nothing but the slices moves between frames.
+    void loadGoldfish(World &world, const std::string &lifeDir) {
+        const std::string path = lifeDir + "/goldfish.vox";
+        struct Placed { long long x, y, z; uint8_t c; };
+        std::vector<std::vector<Placed>> frames;
+        std::array<std::array<uint8_t, 4>, 255> pal{};
+        long long lo[3] = {1LL << 40, 1LL << 40, 1LL << 40}, hi[3] = {-(1LL << 40), -(1LL << 40), -(1LL << 40)};
+        voxMaxFrame() = 0;
+        for (int f = 0;; ++f) {
+            std::vector<uint8_t> raw;
+            VoxScene sc;
+            std::string err;
+            voxWantFrame() = f;
+            const bool ok = voxLoadScene(path, &raw, &sc, &err);
+            voxWantFrame() = 0;
+            if (!ok) {
+                if (frames.empty()) {
+                    std::fprintf(stderr, "v2: goldfish %s -- the grown one instead\n", err.c_str());
+                    loadGen(world, fishgen::kGoldfish, &goldfish_, "goldfish");
+                    return;
+                }
+                break;
+            }
+            pal = sc.pal;
+            std::vector<Placed> v;
+            for (const VoxScene::Piece &pc : sc.pieces)
+                for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+                    const Placed w{pc.ox + pc.voxels[q], pc.oy + pc.voxels[q + 1], pc.oz + pc.voxels[q + 2],
+                                   pc.voxels[q + 3]};
+                    lo[0] = std::min(lo[0], w.x), lo[1] = std::min(lo[1], w.y), lo[2] = std::min(lo[2], w.z);
+                    hi[0] = std::max(hi[0], w.x), hi[1] = std::max(hi[1], w.y), hi[2] = std::max(hi[2], w.z);
+                    v.push_back(w);
+                }
+            frames.push_back(std::move(v));
+            if (f >= voxMaxFrame() || f >= 63) break;   // every keyed frame, once
+        }
+        const int SX = int(hi[0] - lo[0] + 1), SY = int(hi[1] - lo[1] + 1), SZ = int(hi[2] - lo[2] + 1);
+        for (const std::vector<Placed> &v : frames) {
+            VoxModel m;
+            m.sx = SX, m.sy = SY, m.sz = SZ;
+            m.pal = pal;
+            m.m.assign(size_t(SX) * size_t(SY) * size_t(SZ), 0);
+            for (const Placed &w : v)
+                m.m[size_t(w.x - lo[0]) + size_t(w.y - lo[1]) * size_t(SX) + size_t(w.z - lo[2]) * size_t(SX) * size_t(SY)] = w.c;
+            int sx = 0, sy = 0, sz = 0;
+            const int mi = world.addFlyerModel(m, "goldfish", &sx, &sy, &sz, true);
+            if (mi < 0) { goldfish_.clear(); return; }
+            goldfish_.push_back(frameOf(mi, sx, sy, sz));
+        }
+        std::printf("  lake     goldfish: life/goldfish.vox, %zu keyframed swim frames, %dx%dx%d\n", frames.size(), SX, SY, SZ);
+    }
     void loadGen(World &world, fishgen::Species sp, std::vector<FishFrame> *out, const char *what) {
         const int frames = fishgen::framesOf(sp);
         for (int f = 0; f < frames; ++f) {
@@ -4386,7 +4647,7 @@ class LakeLife {
     WaterField field_;
     std::vector<Site> sites_;   // the candidate list, reused between passes
     Site held_{};               // what freeSite last handed back
-    std::vector<FishFrame> salmon_, bass_, koi_, minnow_, catfish_, bluegill_, betta_, cod_, dfly_;
+    std::vector<FishFrame> salmon_, bass_, koi_, minnow_, catfish_, bluegill_, betta_, cod_, goldfish_, dfly_;
     // The pads are not a strip -- three separate models, one picked per pad --
     // and they already carry their own extents in lilyHX_/lilyHZ_ below.
     std::vector<int> lily_;
@@ -4410,7 +4671,7 @@ class LakeLife {
     // That table is gone -- the half-box belongs to the FRAME now, and the
     // frame carries it (see FishFrame) -- so a new fish cannot be mis-sized by
     // forgetting to widen anything.
-    static constexpr int kFishSpecies = 8;
+    static constexpr int kFishSpecies = 16;   // a POWER OF TWO -- census masks with it (9 in use: + the goldfish)
     std::vector<Fish> fish_;
     std::vector<Duck> ducks_;
     std::vector<int> duckM_, duckB_;   // the two models: mother, duckling (grown: every clip's frames)

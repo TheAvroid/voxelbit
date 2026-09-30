@@ -253,6 +253,7 @@ inline constexpr uint8_t kHouseflyWingRgb[3] = {214, 232, 255};
 inline constexpr float kHouseflyRiseRate = 3.5f;   // the anchor's altitude ease, per second
 inline constexpr float kHouseflyTrackM = 3.2f;     // how fast a fly may close on its ring point
 inline constexpr float kHouseflyYawRate = 9.0f;    // ...and how fast it may turn to face it
+inline constexpr float kHouseflySpringW = 9.0f;    // rad/s -- the chase spring (critically damped)
 // ...and past this it is not tracking, it is arriving. See the ring loop.
 inline constexpr float kHouseflySnapM = 2.0f;
 inline constexpr float kHouseflyPhaseJit = 0.35f;   // radians, of a 1.26 rad gap
@@ -1022,6 +1023,12 @@ class Critters {
         float incl = 0, node = 0;       // the tilt of its orbit plane
         float bobW = 1.7f, bobA = kHouseflyOrbitY;
         float dartT = 0, dartCool = 2;  // in a dart for this long / until the next
+        float dartDur = 0;              // ...out of how long -- the dart's envelope
+        // -- ITS OWN VELOCITY (user 2026-09-30: "smooth out the movement of the
+        //    flies") -- the ring point is chased by a damped spring, not at a
+        //    capped speed: the old capped step was either stopped or flat out,
+        //    and a dart switched its target 2 m away in one frame.
+        float vx = 0, vy = 0, vz = 0;
         float dox = 0, doy = 0, doz = 0;
         // HAS IT BEEN PUT ON ITS ORBIT YET. The 2 m snap below exists for a fly
         // that has only just been given its slot; a DART takes the target 2 m
@@ -1436,7 +1443,8 @@ class Critters {
             const float ox = cosf(f.ph) * rNow, oz = sinf(f.ph) * rNow;
             const float oy = sinf(f.ph - f.node) * rNow * sinf(f.incl);   // the tilted plane
             // THE ZIG-ZAG: two incommensurate wobbles, so it never repeats
-            const float zx = 0.07f * sinf(f.age * 23.0f + f.node), zz = 0.07f * cosf(f.age * 19.0f + f.incl * 9.0f);
+            // (softened 2026-09-30: 7 cm at 3-4 Hz read as the fly vibrating)
+            const float zx = 0.035f * sinf(f.age * 11.0f + f.node), zz = 0.035f * cosf(f.age * 9.0f + f.incl * 9.0f);
             // THE DART: out from the cluster and back, on its own clock
             f.dartCool -= dt;
             if (f.dartT > 0.0f) {
@@ -1448,9 +1456,13 @@ class Critters {
                 f.doz = sinf(a) * len;
                 f.doy = (hashUnit(0xD3u, hs) - 0.4f) * 0.8f;
                 f.dartT = 0.35f + 0.4f * hashUnit(0xD4u, hs);
+                f.dartDur = f.dartT;
                 f.dartCool = 1.5f + 3.5f * hashUnit(0xD5u, hs);
             }
-            const float dk = f.dartT > 0.0f ? 1.0f : 0.0f;
+            // THE DART EASES OUT AND BACK -- half a sine over its length, so the
+            // target never jumps (it was a 0/1 switch: 0.8-2.2 m in one frame).
+            const float dk = (f.dartT > 0.0f && f.dartDur > 1e-3f)
+                                 ? sinf(3.14159265f * (1.0f - f.dartT / f.dartDur)) : 0.0f;
             const float px = A.ax + ox + zx + f.dox * dk;
             const float pz = A.az + oz + zz + f.doz * dk;
             const float py = A.ay + oy + sinf(f.age * f.bobW + f.node) * f.bobA + f.doy * dk;
@@ -1487,6 +1499,7 @@ class Critters {
                 f.y = py;
                 f.z = pz;
                 f.th = atan2f(-sinf(f.ph), cosf(f.ph)) + 3.14159265f;
+                f.vx = f.vy = f.vz = 0.0f;
                 f.frame = fmodf(f.frame + kHouseflyFps * dt, float(maxi(1, int(fly_.size()))));
                 // -- AND THE WING SWEEP IS CLEARED WITH IT ------------------
                 //
@@ -1511,8 +1524,20 @@ class Critters {
             }
             // A DART IS FAST: twice the tracking speed out and back
             f.placed = true;   // tracking from here on -- see Fly::placed
-            const float cap = kHouseflyTrackM * (f.dartT > 0.0f ? 2.0f : 1.0f) * dt;
-            const float k = (e > cap && e > 1e-6f) ? (cap / e) : 1.0f;
+            // -- A DAMPED SPRING ON ITS OWN VELOCITY, critically damped, its
+            //    speed still capped at the tracking speed (twice it in a dart).
+            //    Acceleration is continuous, so it swings into and out of a
+            //    dart and round a refused step instead of lurching.
+            {
+                const float w = kHouseflySpringW;
+                const float ax = w * w * ex - 2.0f * w * f.vx;
+                const float ay = w * w * ey - 2.0f * w * f.vy;
+                const float az = w * w * ez - 2.0f * w * f.vz;
+                f.vx += ax * dt, f.vy += ay * dt, f.vz += az * dt;
+                const float vmax = kHouseflyTrackM * (f.dartT > 0.0f ? 2.0f : 1.0f);
+                const float v = sqrtf(f.vx * f.vx + f.vy * f.vy + f.vz * f.vz);
+                if (v > vmax) { const float s = vmax / v; f.vx *= s, f.vy *= s, f.vz *= s; }
+            }
             // ...AND THE HEADING IS THE ORBIT'S TANGENT, EASED. It used to be
             // atan2 of the frame's own position delta, so anything that moved
             // the fly by an unusual amount -- including the two smoothings
@@ -1520,12 +1545,16 @@ class Critters {
             // actually doing and is continuous by construction.
             // FACING WHERE IT IS ACTUALLY GOING -- its own orbit runs either way
             // round and it darts, so the ring's tangent is no longer the answer.
-            const float tth = (e > 0.02f) ? atan2f(ex, ez) + 3.14159265f : f.th;
+            // (2026-09-30: from its VELOCITY, not the direction to a target
+            //  that the zig-zag swings about -- that twitched the model round)
+            const float hv = sqrtf(f.vx * f.vx + f.vz * f.vz);
+            const float tth = (hv > 0.15f) ? atan2f(f.vx, f.vz) + 3.14159265f : f.th;
             float dth = tth - f.th;
             while (dth > 3.14159265f) dth -= 6.2831853f;
             while (dth < -3.14159265f) dth += 6.2831853f;
             f.th += dth * (1.0f - expf(-kHouseflyYawRate * dt));
-            flyTo(&f.x, &f.y, &f.z, f.x + ex * k, f.y + ey * k, f.z + ez * k, kCritBodyR);
+            if (!flyTo(&f.x, &f.y, &f.z, f.x + f.vx * dt, f.y + f.vy * dt, f.z + f.vz * dt, kCritBodyR))
+                f.vx *= 0.5f, f.vy *= 0.5f, f.vz *= 0.5f;   // refused: it loses its way, it does not bounce
             f.framePrev = f.frame;
             f.frame = fmodf(f.frame + kHouseflyFps * dt, float(maxi(1, int(fly_.size()))));
         }

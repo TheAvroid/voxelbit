@@ -99,7 +99,7 @@ void usage() {
         "                            and follow the spoil out of the hole\n"
         "                            check it turns the earth, refuses to dig itself\n"
         "                            deeper, and grows back over\n"
-        "  --rec-test                with no window: press R and ctrl+R empty-handed and\n"
+        "  --rec-test                with no window: press R, shift+R and ctrl+R empty-handed and\n"
         "                            with the gun up, and print which one each starts\n"
         "  --wheat-test              with no window: find a stand of wheat, swing at it,\n"
         "                            and check it breaks, pays one wheat and one seed, and\n"

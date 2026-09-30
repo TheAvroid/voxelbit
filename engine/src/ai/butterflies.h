@@ -286,6 +286,22 @@ inline void yellowFromPink(VoxModel *mo) {
     }
 }
 
+// ...AND A WHITE ONE THE SAME WAY (user 2026-09-29: "instead of a red
+// butterfly, make it white"), built from the RED set: every wing cell goes to a
+// warm white at its own lightness, lifted so the darkest wing shade is still a
+// white and not a grey. The body stays as authored.
+inline void whiteFromRed(VoxModel *mo) {
+    for (auto &c : mo->pal) {
+        const int mx = maxi(int(c[0]), maxi(int(c[1]), int(c[2])));
+        const int mn = mini(int(c[0]), mini(int(c[1]), int(c[2])));
+        if (mx - mn <= 24) continue;  // body grey -- untouched
+        const float l = 0.72f + 0.28f * float(mx) / 255.0f;
+        c[0] = uint8_t(246.0f * l + 0.5f);
+        c[1] = uint8_t(244.0f * l + 0.5f);
+        c[2] = uint8_t(236.0f * l + 0.5f);
+    }
+}
+
 // ---------------------------------------------------------------------------
 class Butterflies {
   public:
@@ -296,6 +312,8 @@ class Butterflies {
     // else, and the yellow stands in for it everywhere else.
     static constexpr int kPink = 4;
     static constexpr int kYellow = 6;
+    static constexpr int kRed = 1;     // authored; never dealt -- see kWhite
+    static constexpr int kWhite = 7;   // built from the red set, see whiteFromRed
     // How many are wanted in the air. Slots past what the world can house
     // simply stay empty; see kFlyerInstances for the ceiling the structure has.
     // The app sets this from Options::butterflies at load (12, halved on
@@ -321,13 +339,16 @@ class Butterflies {
         // keeping it means a given cell wears the colour it wears there.
         static const char *kColours[] = {"orange", "red", "blue", "lime", "pink", "purple"};
 
-        // SEVEN PASSES OVER SIX FOLDERS. Pass 6 re-reads the pink set and
+        // EIGHT PASSES OVER SIX FOLDERS (pass 7 whitens the red -- see kWhite). Pass 6 re-reads the pink set and
         // yellows it, so the yellow lands at index kYellow == 6 and the six
         // authored colours keep the indices the spatial hash has always dealt
         // them. Building it as a SEVENTH rather than in place is the whole of
         // what lets both exist at once -- see the note over yellowFromPink.
-        for (int c = 0; c < 7; ++c) {
-            const int folder = (c == kYellow) ? kPink : c;
+        for (int c = 0; c < 8; ++c) {
+            const int folder = (c == kYellow) ? kPink : (c == kWhite) ? kRed : c;
+            // (the eighth set only if the seven before it are all there, or
+            //  its index would not be kWhite)
+            if (c == kWhite && int(colours_.size()) != kWhite) break;
             std::vector<VoxModel> frames;
             bool whole = true;
             for (int f = 0; f < kFlyFrames; ++f) {
@@ -343,6 +364,7 @@ class Butterflies {
                     break;
                 }
                 if (c == kYellow) yellowFromPink(&mo);
+                if (c == kWhite) whiteFromRed(&mo);
                 frames.push_back(std::move(mo));
             }
             if (!whole) continue;
@@ -350,7 +372,7 @@ class Butterflies {
             std::vector<int> ids;
             for (int f = 0; f < kFlyFrames; ++f) {
                 int sx = 0, sy = 0, sz = 0;
-                const std::string what = dir + "/" + kColours[folder] + (c == kYellow ? "@y" : "");
+                const std::string what = dir + "/" + kColours[folder] + (c == kYellow ? "@y" : c == kWhite ? "@w" : "");
                 const int m = world.addFlyerModel(frames[size_t(f)], what, &sx, &sy, &sz, true);
                 if (m < 0) break;
                 // THE FRAMES SHARE A BOX or the body walks sideways as the
@@ -766,9 +788,16 @@ class Butterflies {
         // what pink becomes outside the blossom, chosen at the BIRTH (see
         // cherryColour). Dealing it here would put yellow butterflies in the
         // cherry wood and thin the pink everywhere.
-        const int n = mini(6, int(colours_.size()));
+        // -- ORANGE, YELLOW, PURPLE AND WHITE, AND NOTHING ELSE (user
+        //    2026-09-29: "remove the green butterfly. I only want a orange,
+        //    yellow, purple, red butterflies on the field" and then "instead
+        //    of a red butterfly, make it white") -- the green (lime) and the
+        //    blue are no longer dealt. Dealt as the SOURCE folder -- pink and
+        //    red -- and cherryColour turns those into the yellow and the white.
+        static const int kDealt[] = {0 /*orange*/, kPink /*-> yellow*/, 5 /*purple*/, kRed /*-> white*/};
         const uint32_t h = (uint32_t(cx) * 374761393u) ^ (uint32_t(cz) * 668265263u);
-        return int(h % uint32_t(n));
+        if (int(colours_.size()) < 6) return int(h % uint32_t(colours_.size()));
+        return kDealt[h % 4u];
     }
 
     // ...AND PINK BELONGS TO THE CHERRY BLOSSOM AND NOWHERE ELSE (v1's rule,
@@ -798,6 +827,7 @@ class Butterflies {
         if (world.terrain.cherryMix(x, z) >= 0.5f) return kPink;
         // ...AND PINK BELONGS NOWHERE ELSE, which is the half that was always
         // here: outside the band the pink species flies as the yellow one.
+        if (col == kRed && int(colours_.size()) > kWhite) return kWhite;
         return (col == kPink) ? kYellow : col;
     }
 

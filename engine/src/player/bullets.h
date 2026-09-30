@@ -61,7 +61,10 @@ inline constexpr float kBulletSpeed = 120.0f;
 // straight line and a straight line is cheaper to be sure of. Kept as a named
 // zero rather than deleted so the day somebody wants ballistics there is one
 // place to put them.
-inline constexpr float kBulletDrop = 0.0f;
+// ...AND NOW IT HAS SOME (user 2026-09-30: every object under one gravity).
+// The gun ZEROES on what is under the crosshair instead -- see fireGun -- so
+// the arc still lands where you point.
+inline constexpr float kBulletDrop = kGravity;
 
 // Long enough to cross the map, short enough that a shot into the sky does not
 // sit in a slot for ever. 120 m/s for 1.2 s is 144 m; nuketown is 98 m on its
@@ -126,6 +129,7 @@ class Bullets {
         Vec3 vel{0, 0, 0};
         float age = 0.0f;
         bool live = false;
+        int chip = 1;   // the crater's radius, voxels -- the gun's; see launch
         // -- HAS IT BEEN DRAWN WHERE IT WAS BORN ---------------------------
         //
         // (user 2026-09-17, twice: "the bullet doesnt seem to be coming from
@@ -151,6 +155,7 @@ class Bullets {
     struct Impact {
         Vec3 at{0, 0, 0};
         Vec3 dir{0, 0, 1};
+        int chip = 1;   // the round's own crater -- see Round::chip
     };
 
     // The spark's one-voxel model, borrowed rather than loaded. -1 until
@@ -159,7 +164,10 @@ class Bullets {
     void useModel(int model) { model_ = model; }
     bool ready() const { return model_ >= 0; }
 
-    void launch(const Vec3 &from, const Vec3 &dir) {
+    // `chip` IS THE GUN'S CRATER, carried by the round to wherever it lands
+    // (user 2026-09-29: "double the size of the sphere of the chunk the hunting
+    // rifle bullet takes out of the terrain").
+    void launch(const Vec3 &from, const Vec3 &dir, int chip = 1) {
         if (!ready()) return;
         int slot = -1;
         float oldest = -1.0f;
@@ -180,6 +188,7 @@ class Bullets {
         b.pos = from;
         b.vel = dir * (kBulletSpeed / l);
         b.live = true;
+        b.chip = chip;
         b.born = true;   // drawn at the barrel before it is allowed to travel
     }
 
@@ -201,7 +210,12 @@ class Bullets {
     // arms on distance rather than on open air because a bullet is not slow
     // enough for the difference to matter.
     // -----------------------------------------------------------------------
-    void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr) {
+    // `hitLife` ends a round WITHOUT an impact -- a round that killed a deer
+    // must not also dig a crater in the ground behind it. `hitBody` is the
+    // loose bodies (felled trees, their pieces, chips), which the WalkWorld
+    // does not hold, and ends it WITH one (user 2026-09-29: "make sure the
+    // bullet can damage everything").
+    void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr, const LifeF &hitBody = nullptr) {
         impacts_.clear();
         if (!ready() || dt <= 0.0f) return;
         for (int i = 0; i < kBulletSlots; ++i) {
@@ -227,8 +241,12 @@ class Bullets {
                 const float travelled = float(b.age - dt) * kBulletSpeed + float(s) * kBulletStepM;
                 if (travelled > kBulletArmM) {
                     if (hitLife && hitLife(b.pos, next)) {
+                        b.live = false;   // a kill digs nothing -- see update's note
+                        break;
+                    }
+                    if (hitBody && hitBody(b.pos, next)) {
                         b.live = false;
-                        impacts_.push_back({next, dir});
+                        impacts_.push_back({next, dir, b.chip});
                         break;
                     }
                     // insideWorld is the SAME test the arrow and the walk
@@ -239,7 +257,7 @@ class Bullets {
                     // from.
                     if (insideWorld(w, next)) {
                         b.live = false;
-                        impacts_.push_back({next, dir});
+                        impacts_.push_back({next, dir, b.chip});
                         break;
                     }
                 }

@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -180,6 +181,18 @@ inline size_t voxSkipDict(const std::vector<uint8_t> &raw, size_t o, size_t end,
     return o;
 }
 
+// WHICH ANIMATION FRAME a keyframed scene is composed at, and the highest
+// frame the last parse saw. Thread-local, 0 by default, so every caller that
+// never asks gets exactly what it always got.
+inline int &voxWantFrame() {
+    thread_local int f = 0;
+    return f;
+}
+inline int &voxMaxFrame() {
+    thread_local int f = 0;
+    return f;
+}
+
 // "_t" is three space-separated integers. A malformed one leaves the
 // translation at zero, which stacks that piece at the origin -- wrong, but in
 // bounds.
@@ -211,12 +224,25 @@ inline bool voxParseNode(const std::vector<uint8_t> &raw, const uint8_t *id, siz
         const int frames = i32le(raw.data(), o + 12);
         o += 16;
         // The translation lives in the FRAME dict, not the node's own. A static
-        // scene has exactly one frame; a keyframed one takes the first.
+        // scene has exactly one frame; a keyframed one takes the one asked for
+        // by voxWantFrame() -- frame 0 unless a caller set it (the goldfish's
+        // swim is authored as per-slice keyframes -- see LakeLife::loadGoldfish)
+        // -- or failing an exact key, the last one before it. A key with no
+        // "_t" is the origin.
+        int bestF = -1;
         for (int f = 0; f < frames; ++f) {
-            std::string t;
-            o = voxSkipDict(raw, o, end, "_t", &t);
-            if (!o) return false;
-            if (f == 0) voxTranslation(t, node);
+            std::string t, fr;
+            const size_t o2 = voxSkipDict(raw, o, end, "_t", &t);
+            if (!o2) return false;
+            voxSkipDict(raw, o, end, "_f", &fr);
+            o = o2;
+            const int fi = fr.empty() ? f : std::atoi(fr.c_str());
+            voxMaxFrame() = std::max(voxMaxFrame(), fi);
+            if (f == 0 || (fi <= voxWantFrame() && fi > bestF)) {
+                bestF = (f == 0 && fi > voxWantFrame()) ? -1 : fi;
+                node->tx = node->ty = node->tz = 0;
+                voxTranslation(t, node);
+            }
         }
         node->kids.push_back(child);
         return true;
