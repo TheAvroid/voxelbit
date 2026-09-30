@@ -396,7 +396,10 @@ constexpr int kBirdSlots = 96;
 // 144: +54 for the lily pads, which reach the chunk ring now and needed the
 // count to follow the area -- see kLilyCount. lake.h static_asserts the exact
 // sum, so this number and that one move together or nothing builds.
-constexpr int kLakeSlots = 137;   // +8 the goldfish, +4 swamp dragonflies (2026-09-29)
+constexpr int kLakeSlots = 429;   // + 256 still far lily pads (2026-09-30) -- see LakeLife::farPadTick
+// was: constexpr int kLakeSlots = 173;   // + 4 loons (2026-09-30)
+// was: constexpr int kLakeSlots = 169;   // + 32, the Boundary Waters' pike 6, walleye 8, lake trout 6, perch 12 (2026-09-30)
+// was: constexpr int kLakeSlots = 137;   // +8 the goldfish, +4 swamp dragonflies (2026-09-29)
 //   // -39: the lily pads halved (2026-09-27); was 164   // +10 for the cherry wood's betta, +10 the arctic's cod
                                  // -- the static_assert in lake.h is the authority
 // ...and the songbirds that are IN THE AIR, which are a different population
@@ -462,7 +465,10 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 258;   // + 8 cubs (litters of 1-3, user 2026-09-30); 250 had + 37 raised caps
+constexpr int kMarchSlots = 304;   // + 41, the Boundary Waters' (whitetail 8 + 4, wolf 6, beaver 4, hare 6,
+                                   //   chipmunk 8, grouse 5 -- the birch overhaul, user 2026-09-30)
+// was: constexpr int kMarchSlots = 263;   // + 5 green geckos (user 2026-09-30)
+// was: constexpr int kMarchSlots = 258;   // + 8 cubs (litters of 1-3, user 2026-09-30); 250 had + 37 raised caps
 // was: constexpr int kMarchSlots = 250;   // + 37 raised caps (user 2026-09-30: more life); was 206
 // was: constexpr int kMarchSlots = 198;   // + the squirrel's 6, 2026-09-29
 // was: constexpr int kMarchSlots = 192;   // Svalbard 2026-09-29: + polar bear 4, walrus 6, musk ox out; was 176
@@ -561,9 +567,12 @@ constexpr int kBulletSlots = kBulletRounds * kTracerVox;
 // THE SKUNK'S GAS (2026-09-29) -- see render/gas.h. Last in the band, after the
 // rounds, so nothing before it moves.
 constexpr int kGasSlots = 64;
+// THE BALD EAGLES OVER THE BIRCH (2026-09-30, the birch overhaul) -- see
+// ai/eagles.h. Last of all, after the gas, so nothing before them moves.
+constexpr int kEagleSlots = 3;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
-                                kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots;
+                                kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -572,6 +581,7 @@ constexpr int kCritterSlot0 = kButtonSlot0 + kButtonSlots;
 constexpr int kParticleSlot0 = kCritterSlot0 + kCritterSlots;
 constexpr int kBulletSlot0 = kParticleSlot0 + kParticleSlots;
 constexpr int kGasSlot0 = kBulletSlot0 + kBulletSlots;
+constexpr int kEagleSlot0 = kGasSlot0 + kGasSlots;
 
 // -- THE LIFE CANNOT SEE YOU (user 2026-09-29: "when Im in cinema mode, make me
 //    invisible to the life. they should not detect me") ---------------------
@@ -4194,6 +4204,79 @@ class World {
         return true;
     }
 
+    // UP TO maxN OF ITS SOLID VOXELS' CENTRES, in the world as drawn -- evenly
+    // through the model -- for V2_HITBOX_AUDIT (ui/app_cinema.inl).
+    int flyerVoxelSamples(int slot, std::vector<Vec3> *out, int maxN) const {
+        float m[9], t[3];
+        if (!flyerTransform(slot, m, t)) return 0;
+        const int mi = flyerModel_[size_t(slot)];
+        if (mi < 0 || mi >= int(flyers_.size())) return 0;
+        const HeldModel &fm = flyers_[size_t(mi)];
+        if (fm.vol.empty()) return 0;
+        const size_t sx = size_t(fm.sx), sxz = size_t(fm.sx) * size_t(fm.sz);
+        size_t solid = 0;
+        for (uint8_t v : fm.vol) solid += v != 0;
+        if (solid == 0) return 0;
+        const size_t every = std::max<size_t>(1, solid / size_t(std::max(1, maxN)));
+        size_t k = 0;
+        int n = 0;
+        for (size_t i = 0; i < fm.vol.size() && n < maxN; ++i) {
+            if (!fm.vol[i] || (k++ % every) != 0) continue;
+            const float lx = float(i % sx) + 0.5f, lz = float((i / sx) % size_t(fm.sz)) + 0.5f, ly = float(i / sxz) + 0.5f;
+            const float x = lx * VOXEL_M, y = ly * VOXEL_M, z = lz * VOXEL_M;
+            out->push_back(Vec3{t[0] + m[0] * x + m[1] * y + m[2] * z, t[1] + m[3] * x + m[4] * y + m[5] * z,
+                                t[2] + m[6] * x + m[7] * y + m[8] * z});
+            ++n;
+        }
+        return n;
+    }
+
+    // ...AND BACK: a point in the animal's own voxel grid, in the world as it
+    // stands NOW -- what a round steers to (see Bullets::steer).
+    bool flyerWorldOf(int slot, const float l[3], Vec3 *out) const {
+        float m[9], t[3];
+        if (!flyerTransform(slot, m, t)) return false;
+        const float x = l[0] * VOXEL_M, y = l[1] * VOXEL_M, z = l[2] * VOXEL_M;
+        *out = Vec3{t[0] + m[0] * x + m[1] * y + m[2] * z, t[1] + m[3] * x + m[4] * y + m[5] * z,
+                    t[2] + m[6] * x + m[7] * y + m[8] * z};
+        return true;
+    }
+
+    // THE AIMED VOXEL, IN THE POSE DRAWN NOW. A round follows the voxel it was
+    // aimed at (App::steerRounds), held in the model's grid -- and a pose swap
+    // can leave that cell AIR: a bear aimed at on all fours and reared by the
+    // time the round arrives had its chest a metre further back, and the round
+    // was steered through the empty cell in front of it (user 2026-09-30:
+    // "when im shooting at the bear when its standing up, my bullets are going
+    // straight through them"). So an empty cell is moved to the nearest solid
+    // one within `reach` voxels. False if there is none.
+    bool flyerSolidNear(int slot, float l[3], int reach = 16) const {
+        if (slot < 0 || slot >= kFlyerInstances) return false;
+        const int mi = flyerModel_[size_t(slot)];
+        if (mi < 0 || mi >= int(flyers_.size())) return false;
+        const HeldModel &fm = flyers_[size_t(mi)];
+        if (fm.vol.empty()) return false;
+        auto solid = [&](int x, int y, int z) {
+            return x >= 0 && y >= 0 && z >= 0 && x < fm.sx && y < fm.sy && z < fm.sz &&
+                   fm.vol[size_t(x) + size_t(z) * size_t(fm.sx) + size_t(y) * size_t(fm.sx) * size_t(fm.sz)] != 0;
+        };
+        const int cx = int(floorf(l[0])), cy = int(floorf(l[1])), cz = int(floorf(l[2]));
+        if (solid(cx, cy, cz)) return true;
+        int best = INT_MAX, bx = 0, by = 0, bz = 0;
+        for (int r = 1; r <= reach && best == INT_MAX; ++r)   // shell by shell: the first shell with one is nearest enough
+            for (int z = cz - r; z <= cz + r; ++z)
+                for (int y = cy - r; y <= cy + r; ++y)
+                    for (int x = cx - r; x <= cx + r; ++x) {
+                        if (std::max({std::abs(x - cx), std::abs(y - cy), std::abs(z - cz)}) != r) continue;
+                        if (!solid(x, y, z)) continue;
+                        const int d = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz);
+                        if (d < best) best = d, bx = x, by = y, bz = z;
+                    }
+        if (best == INT_MAX) return false;
+        l[0] = float(bx) + 0.5f, l[1] = float(by) + 0.5f, l[2] = float(bz) + 0.5f;
+        return true;
+    }
+
     // -- THE SEGMENT a..b AGAINST THE ANIMAL'S OWN VOXELS, EXACTLY (user
     //    2026-09-29: "hitting the camel is inconsistent ... double check that
     //    all life has consistent hitboxes") -----------------------------------
@@ -4933,6 +5016,63 @@ class World {
         h.vox[2] = hz;
         h.takes = d.takesAs;
         return carveDebris(ph, h, radiusVox, nowMs) ? best : -1;
+    }
+    // --fell-live: A CENSUS OF EVERYTHING THAT IS THAT TREE (user 2026-09-30: "I
+    // saw a tree fall, break into pieces, but there was a duplicate that stayed
+    // behind"). Within r of where it stood: every live body, split by what it
+    // is -- a WHOLE felled trunk (not a piece: one of these still alive after
+    // the break is a duplicate), the visible pieces, the unseen ones -- every
+    // STANDING tree instance still drawn there (near and far), and the shatter
+    // hand-off state. One line; the test prints it each second.
+    void felledCensus(Physics &ph, double nowMs, float x, float z, float r, std::string *out) const {
+        int whole = 0, pieces = 0, unseen = 0, other = 0;
+        std::string wholes;
+        for (int i = 0; i < kDebrisInstances; ++i) {
+            const Debris &d = debris_[i];
+            if (!d.live) continue;
+            Vec3 p = d.pos;
+            float q[4];
+            if (d.phys >= 0) ph.poseOf(d.phys, &p, q);
+            const float dx = p.x - x, dz = p.z - z;
+            if (dx * dx + dz * dz > r * r) continue;
+            if (d.unseen) ++unseen;
+            else if (d.loot) ++pieces;
+            else if (d.felled) {
+                ++whole;
+                char b[160];
+                // DRAWN is the instance as it will be uploaded: a body with no
+                // mesh yet (a big fell's worker still has it) is drawn by nothing
+                const size_t di = size_t(debrisBase_ + i);
+                const bool drawn = debrisBase_ >= 0 && di < instanceDescs_.size() && instanceDescs_[di].instanceMask &&
+                                   (d.blas.valid() || d.borrowAs);
+                std::snprintf(b, sizeof(b), " [slot %d, %d vox, age %.1f s%s%s%s, %s, tilt %d]", i, d.voxels,
+                              (nowMs - d.bornMs) / 1000.0, d.noBreak ? ", noBreak" : "",
+                              i == shatterParent_ ? ", PARENT" : "", i == shatterRetire_ ? ", RETIRING" : "",
+                              drawn ? "DRAWN" : "NOT DRAWN", d.tilt);
+                wholes += b;
+            } else ++other;
+        }
+        int standNear = 0, standFar = 0;
+        long standTris = -2;   // the standing slot's own mesh: -1 the pristine model
+        for (const auto &kv : chunks_)
+            for (const Solid &sl : kv.second.solids) {
+                if (sl.decorSlot < 0 || size_t(sl.decorSlot) >= kv.second.decorDesc.size()) continue;
+                if (kv.second.decorDesc[size_t(sl.decorSlot)].instanceMask == 0 || sl.modelKind != 0) continue;
+                const float dx = sl.cx - x, dz = sl.cz - z;
+                if (dx * dx + dz * dz < 1.5f * 1.5f) {
+                    ++standNear;
+                    const auto dit = damaged_.find({sl.ownerChunk, int(sl.decorSlot)});
+                    standTris = dit != damaged_.end() ? long(dit->second.tris) : -1;
+                }
+            }
+        const int ccx = floorDiv(int(floorf(x / VOXEL_M)), CHUNK_VOX), ccz = floorDiv(int(floorf(z / VOXEL_M)), CHUNK_VOX);
+        if (const auto f = far_.find(chunkKey(ccx, ccz)); f != far_.end()) standFar = int(f->second.decorDesc.size());
+        char buf[320];
+        std::snprintf(buf, sizeof(buf), "whole %d, pieces %d, unseen %d, other %d; STANDING tree instances on the "
+                      "spot %d, %ld tris (far chunk resident: %s, %d placements); parent %d retiring %d",
+                      whole, pieces, unseen, other, standNear, standTris, far_.count(chunkKey(ccx, ccz)) ? "yes" : "no", standFar,
+                      shatterParent_, shatterRetire_);
+        *out = std::string(buf) + wholes;
     }
     // --fell-live V2_FELL_LIVE_HIT_REVEAL: a blow on the tree in the frames it is
     // held after its pieces are shown -- the window that made the tree twice
@@ -10246,6 +10386,451 @@ class World {
     // with every other tree; this is the same thing for anything else.
     // WHERE A FELLED TREE STANDS: under its centre of mass, at the bottom of its
     // collider -- the point a hinge turns it about. See Physics::spinAbout.
+    // -----------------------------------------------------------------------
+    // THE CLASSIC TILT AND FALL (user 2026-09-30: "I want the trees to have a
+    // classic, 'tilt and fall' mechanic. gravity is not working properly on
+    // the felled trees").
+    //
+    // THE FALL IS A HINGE, NOT A PILE OF CONTACTS. Handed to the solver whole,
+    // a felled tree was a long box on a height field: it wedged on the steps,
+    // propped itself on its crown at 57 degrees, and every assist added to get
+    // it moving (the lean push, the stuck ramp, the downhill turn, the lift)
+    // was one more way for it to be thrown. So from the moment it stands on
+    // its cut, the tree is KINEMATIC and goes over on its hinge -- the edge of
+    // the stump on the side it falls -- the way a pole tipping on its base
+    // does, at the one gravity (core/physrules.h):
+    //
+    //     phi'' = (3 g / 2 H) sin(phi)       a uniform pole of height H
+    //
+    // slow at first, then fast; a 32 m pine is flat in ~2.7 s, a 15 m birch in
+    // ~2 s, both inside the 5 s break clock. When any part of it reaches the
+    // ground (its trunk line, and its crown's reach over the upper part) it
+    // stops there -- a small rebound off a hard hit -- and settles, and only
+    // then is it handed back to the solver, at rest, for the break.
+    // V2_FELL_PHYSICS=1 brings back the old physics fall for an A/B.
+    // -----------------------------------------------------------------------
+    static bool classicFell() {
+        static const bool physics = std::getenv("V2_FELL_PHYSICS") != nullptr;
+        return !physics;
+    }
+    static constexpr float kTiltKick = 0.35f;      // rad/s: the cut's push off the stump
+    static constexpr float kTiltRebound = 0.18f;   // of the landing's spin, back up
+    static constexpr float kTiltMaxPhi = 2.0f;     // ~115 degrees: over a drop, never past
+    static constexpr float kTiltFlatPhi = 1.4f;    // ~80 degrees: under it, it landed propped -- see tiltTick
+    static void quatMul(const float *a, const float *b, float *o) {
+        o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+        o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+        o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+        o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+    }
+    static Vec3 quatRot(const float *q, const Vec3 &v) {
+        const Vec3 u{q[0], q[1], q[2]};
+        const Vec3 t = cross(u, v) * 2.0f;
+        return v + t * q[3] + cross(u, t);
+    }
+    template <class D>   // a template: Debris is declared further down the class
+    void startTilt(Physics &ph, D &d) {
+        Vec3 lo{0, 0, 0}, hi{0, 0, 0}, com{0, 0, 0};
+        if (!ph.boundsOf(d.phys, &lo, &hi) || !ph.centreOfMass(d.phys, &com)) return;
+        ph.poseOf(d.phys, &d.pos, d.quat);
+        const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};   // tipAxis x up: where +phi takes the top
+        d.tiltH = maxf(2.0f, hi.y - lo.y);
+        d.tiltCrown = 0.5f * maxf(hi.x - lo.x, hi.z - lo.z);
+        // THE OLD GUESS, for a body with no voxels to ask: under the centre of
+        // mass, a little toward the fall, at the COLLIDER's bottom -- which on
+        // the Tahoe pine was 0.55 m under the cut face, inside the stump
+        const float rootR = minf(0.4f, 0.25f * minf(hi.x - lo.x, hi.z - lo.z));
+        d.tiltPivot = Vec3{com.x + fall.x * rootR, lo.y, com.z + fall.z * rootR};
+        d.tiltP0 = d.pos;
+        for (int k = 0; k < 4; ++k) d.tiltQ0[k] = d.quat[k];
+        buildTiltHull(d, fall);
+        buildTiltStump(d, fall);
+        // -- WHERE THE TOP ACTUALLY RESTS, AND A NOTCHED ONE FALLS ONTO IT ----
+        //
+        // (user 2026-09-30: "when I take out a notch in the tree to fell it,
+        //  when it tilts its floating ... have the top part of tree be subject
+        //  to gravity and fall and hit the bottom trunk".)
+        //
+        // The hinge was a guess -- the centre, 0.4 m toward the fall, at the
+        // collider's bottom -- and it turned the top about a point inside the
+        // stump, over the notch, so the top swung in the air above the gap and
+        // never came down into it. Now its own underside is asked (tiltFoot)
+        // against the stump's own top (tiltStump) and the ground: the top drops
+        // the smallest gap there is, at the one gravity, onto whatever it meets
+        // first; and the hinge is the contact furthest toward the fall -- the
+        // front of the wood it stands on. See tiltTick for the notch closing.
+        d.tiltDrop = 0.0f;
+        d.tiltDropV = 0.0f;
+        d.tiltPhi = 0.0f;
+        d.tiltPhiBase = 0.0f;
+        if (!d.tiltFoot.empty()) {
+            float minGap = 1e30f;
+            for (size_t k = 0; k + 2 < d.tiltFoot.size(); k += 3) {
+                const float u = d.tiltFoot[k], f = d.tiltFoot[k + 1], sa = d.tiltFoot[k + 2];
+                const float x = d.tiltPivot.x + fall.x * f + d.tipAxis.x * sa;
+                const float z = d.tiltPivot.z + fall.z * f + d.tipAxis.z * sa;
+                minGap = minf(minGap, d.tiltPivot.y + u - tiltSupport(d, fall, x, z));
+            }
+            const float drop = maxf(0.0f, minGap);
+            float bu = 0.0f, bf = -1e30f;
+            for (size_t k = 0; k + 2 < d.tiltFoot.size(); k += 3) {
+                const float u = d.tiltFoot[k], f = d.tiltFoot[k + 1], sa = d.tiltFoot[k + 2];
+                const float x = d.tiltPivot.x + fall.x * f + d.tipAxis.x * sa;
+                const float z = d.tiltPivot.z + fall.z * f + d.tipAxis.z * sa;
+                const float gap = d.tiltPivot.y + u - tiltSupport(d, fall, x, z);
+                if (gap - drop < kTiltContactM && f > bf) bf = f, bu = u;
+            }
+            if (bf > -1e29f) tiltRebase(d, fall, bu, bf, 0.0f);
+            if (drop > 0.05f) d.tiltDrop = drop;
+            if (fellWhy()) {
+                // WHAT IS AHEAD OF THE HINGE: the notch the top has to close
+                int n = 0;
+                float fMax = 0.0f, gMin = 1e30f, gMax = -1e30f;
+                for (size_t k = 0; k + 2 < d.tiltFoot.size(); k += 3) {
+                    const float u = d.tiltFoot[k], f = d.tiltFoot[k + 1], sa = d.tiltFoot[k + 2];
+                    if (f <= kTiltContactM) continue;
+                    const float x = d.tiltPivot.x + fall.x * f + d.tipAxis.x * sa;
+                    const float z = d.tiltPivot.z + fall.z * f + d.tipAxis.z * sa;
+                    const float g = d.tiltPivot.y - drop + u - tiltSupport(d, fall, x, z);
+                    ++n, fMax = maxf(fMax, f), gMin = minf(gMin, g), gMax = maxf(gMax, g);
+                }
+                std::printf("  fellwhy  ahead of the hinge: %d underside points out to %.2f m, %.2f..%.2f m over "
+                            "what is under them\n", n, double(fMax), double(n ? gMin : 0.0f), double(n ? gMax : 0.0f));
+            }
+            if (fellWhy())
+                std::printf("  fellwhy  the top rests %.2f m over its stump/ground (%zu underside points, "
+                            "%zu stump cells); the hinge %.2f m %s of the old guess%s\n",
+                            double(minGap), d.tiltFoot.size() / 3, d.tiltStump.size(), double(std::fabs(bf)),
+                            bf >= 0.0f ? "ahead" : "behind", drop > 0.05f ? " -- notched, it drops first" : "");
+        }
+        d.tiltW = kTiltKick;
+        d.tiltBounces = 0;
+        d.tilt = 1;
+        ph.stopBody(d.phys);
+        ph.setKinematic(d.phys, true);
+        if (fellWhy())
+            std::printf("  fellwhy  tilt begins: %.1f m tall, crown %.1f m, pivot (%.2f %.2f %.2f)\n",
+                        double(d.tiltH), double(d.tiltCrown), double(d.tiltPivot.x), double(d.tiltPivot.y),
+                        double(d.tiltPivot.z));
+    }
+    // A point of the underside counts as resting on something within this
+    static constexpr float kTiltContactM = 0.06f;
+    // -- THE HINGE MOVES: the pose at lean phi becomes the new upright, and
+    // the point (u, f) of the body at that lean -- in the old frame -- the new
+    // pivot. Every stored point is carried into the new frame, which is the
+    // world's (up, fall, hinge) about the new pivot, so the rest of the fall
+    // is the same formula about a different line. See tiltTick.
+    template <class D>
+    void tiltRebase(D &d, const Vec3 &fall, float u, float f, float phi) {
+        const float sn = sinf(phi), cs = cosf(phi);
+        const float dh = u * cs - f * sn, dF = u * sn + f * cs;
+        const float s = sinf(0.5f * phi), c = cosf(0.5f * phi);
+        const float qr[4] = {d.tipAxis.x * s, d.tipAxis.y * s, d.tipAxis.z * s, c};
+        float q[4];
+        quatMul(qr, d.tiltQ0, q);
+        d.tiltP0 = d.tiltPivot + quatRot(qr, d.tiltP0 - d.tiltPivot);
+        for (int k = 0; k < 4; ++k) d.tiltQ0[k] = q[k];
+        d.tiltPivot = Vec3{d.tiltPivot.x + fall.x * dF, d.tiltPivot.y + dh, d.tiltPivot.z + fall.z * dF};
+        auto carry = [&](std::vector<float> &v) {
+            for (size_t k = 0; k + 2 < v.size(); k += 3) {
+                const float uu = v[k], ff = v[k + 1];
+                v[k] = uu * cs - ff * sn - dh;
+                v[k + 1] = uu * sn + ff * cs - dF;
+            }
+        };
+        carry(d.tiltHull);
+        carry(d.tiltFoot);
+        d.tiltPhiBase += phi;
+        d.tiltPhi = 0.0f;
+    }
+    // -- THE STUMP'S OWN TOP, for the top to land on and roll over ----------
+    //
+    // Each column of what is left standing, over the trunk's footprint and
+    // half a metre round it, as the world height of its highest voxel -- keyed
+    // by where it is along the fall (F) and along the hinge (S), so the
+    // support under any point of the top is one lookup. A column is entered
+    // at its four corners, so a grid turned by the tree's yaw leaves no holes.
+    static constexpr float kTiltStumpBinM = 0.1f;
+    static long long tiltStumpKey(float F, float S) {
+        return (long long)std::floor(F / kTiltStumpBinM) * 1000003LL + (long long)std::floor(S / kTiltStumpBinM);
+    }
+    template <class D>
+    void buildTiltStump(D &d, const Vec3 &fall) {
+        d.tiltStump.clear();
+        const auto ch = chunks_.find(d.srcChunk);
+        if (ch == chunks_.end()) return;
+        const Solid *sl = nullptr;
+        for (const Solid &s : ch->second.solids)
+            if (int(s.decorSlot) == d.srcSlot) { sl = &s; break; }
+        if (!sl) return;
+        const ModelTemplate &t = templateFor(sl->modelKind, sl->modelIndex);
+        const auto dit = damaged_.find({sl->ownerChunk, int(sl->decorSlot)});
+        if (dit == damaged_.end()) return;
+        const std::vector<uint8_t> &vol = dit->second.vol;
+        const int sx = t.sx, sy = t.sy, sz = t.sz;
+        if (sx <= 0 || sy <= 0 || sz <= 0 || vol.size() != size_t(sx) * size_t(sy) * size_t(sz)) return;
+        const float bcx = float(sx) * VOXEL_M * 0.5f + t.col.baseCX;
+        const float bcz = float(sz) * VOXEL_M * 0.5f + t.col.baseCZ;
+        const float bhx = float(t.col.baseX) * VOXEL_M * 0.5f + 0.5f;
+        const float bhz = float(t.col.baseZ) * VOXEL_M * 0.5f + 0.5f;
+        const int i0 = maxi(0, int(std::floor((bcx - bhx) / VOXEL_M)));
+        const int i1 = mini(sx - 1, int(std::ceil((bcx + bhx) / VOXEL_M)) - 1);
+        const int k0 = maxi(0, int(std::floor((bcz - bhz) / VOXEL_M)));
+        const int k1 = mini(sz - 1, int(std::ceil((bcz + bhz) / VOXEL_M)) - 1);
+        const size_t pl = size_t(sx) * size_t(sz);
+        for (int z = k0; z <= k1; ++z)
+            for (int x = i0; x <= i1; ++x) {
+                int top = -1;
+                for (int y = sy - 1; y >= 0; --y)
+                    if (vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * pl] != mat::AIR) { top = y; break; }
+                if (top < 0) continue;
+                const float topY = sl->baseY + float(top + 1) * VOXEL_M;
+                for (int c = 0; c < 4; ++c) {
+                    const float lx = (float(x) + ((c & 1) ? 0.95f : 0.05f)) * VOXEL_M;
+                    const float lz = (float(z) + ((c & 2) ? 0.95f : 0.05f)) * VOXEL_M;
+                    float wx = 0.0f, wz = 0.0f;
+                    solidWorldSpace(*sl, lx, lz, &wx, &wz);
+                    const long long key = tiltStumpKey(wx * fall.x + wz * fall.z, wx * d.tipAxis.x + wz * d.tipAxis.z);
+                    auto it = d.tiltStump.find(key);
+                    if (it == d.tiltStump.end()) d.tiltStump.emplace(key, topY);
+                    else it->second = maxf(it->second, topY);
+                }
+            }
+    }
+    // What holds a point of the top up: the stump under it, else the ground.
+    template <class D>
+    float tiltSupport(const D &d, const Vec3 &fall, float x, float z) const {
+        float g = float(terrain.heightVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M))) + 1) * VOXEL_M;
+        const auto it = d.tiltStump.find(tiltStumpKey(x * fall.x + z * fall.z, x * d.tipAxis.x + z * d.tipAxis.z));
+        if (it != d.tiltStump.end()) g = maxf(g, it->second);
+        return g;
+    }
+    // -- THE TREE'S OWN OUTLINE, FOR THE TOUCH TEST --------------------------
+    //
+    // (user 2026-09-30: "when the tree tilts over, it freezes for a second
+    //  before being subject to gravity again. smooth that out.")
+    //
+    // The touch test guessed the crown as its widest half-width all the way
+    // to the top. A pine is a cone: its tip is a metre across, not nineteen,
+    // so the guess had the tip 8 m under the trunk line and the fall STOPPED
+    // IN THE AIR -- measured, a 51 m Tahoe pine held at 64 degrees from 3.5 s
+    // until the 5 s break dropped its pieces the rest of the way. That hold is
+    // the freeze.
+    //
+    // So the test asks the voxels themselves. In the hinge's frame -- u up
+    // the trunk, f the way it falls, s along the hinge -- a lean of phi puts a
+    // point at height u cos(phi) - f sin(phi) over the pivot, so of all the
+    // voxels at one (u, s) the one furthest along f is always the lowest.
+    // Binned 0.75 m in u and s, that is a few hundred points per tree.
+    //
+    // ...AND ITS UNDERSIDE, for the stump (see startTilt): per 0.2 m of (f, s)
+    // the lowest voxel's bottom, over the butt's first metre -- tiltFoot.
+    static constexpr float kTiltHullBinM = 0.75f;
+    static constexpr float kTiltFootBinM = 0.2f;
+    template <class D>
+    void buildTiltHull(D &d, const Vec3 &fall) {
+        d.tiltHull.clear();
+        d.tiltFoot.clear();
+        if (d.vox.empty() || d.vsx <= 0 || d.vsy <= 0 || d.vsz <= 0) return;
+        float m[9];
+        quatMat3(d.quat, m);
+        const Vec3 ax = d.tipAxis;
+        const size_t pl = size_t(d.vsx) * size_t(d.vsz);
+        std::unordered_map<long long, std::array<float, 3>> best, foot;
+        d.tiltFootY = 1e30f;
+        auto take = [&](size_t i) {
+            if (d.vox[i] == mat::AIR) return;
+            const int y = int(i / pl);
+            const int r = int(i - size_t(y) * pl);
+            const int z = r / d.vsx, x = r - z * d.vsx;
+            const float lx = d.originOff.x + (float(x) + 0.5f) * VOXEL_M;
+            const float ly = d.originOff.y + (float(y) + 0.5f) * VOXEL_M;
+            const float lz = d.originOff.z + (float(z) + 0.5f) * VOXEL_M;
+            const Vec3 w{d.pos.x + m[0] * lx + m[1] * ly + m[2] * lz, d.pos.y + m[3] * lx + m[4] * ly + m[5] * lz,
+                         d.pos.z + m[6] * lx + m[7] * ly + m[8] * lz};
+            d.tiltFootY = minf(d.tiltFootY, w.y - 0.5f * VOXEL_M);
+            const Vec3 q = w - d.tiltPivot;
+            const float u = q.y, f = q.x * fall.x + q.z * fall.z, sa = q.x * ax.x + q.z * ax.z;
+            {
+                const long long fk = (long long)(std::floor(f / kTiltFootBinM)) * 100003LL +
+                                     (long long)(std::floor(sa / kTiltFootBinM));
+                const float ub = u - 0.5f * VOXEL_M;   // its underside
+                auto it = foot.find(fk);
+                if (it == foot.end()) foot.emplace(fk, std::array<float, 3>{ub, f, sa});
+                else if (ub < it->second[0]) it->second = {ub, f, sa};
+            }
+            // the butt turns on the pivot itself: what is under 1.5 m is the
+            // cut face, not something that lands (the old test's own floor)
+            if (u < 1.5f) return;
+            const long long key = (long long)(std::floor(u / kTiltHullBinM)) * 100003LL +
+                                  (long long)(std::floor(sa / kTiltHullBinM));
+            auto it = best.find(key);
+            if (it == best.end()) best.emplace(key, std::array<float, 3>{u, f, sa});
+            else if (f > it->second[1]) it->second = {u, f, sa};
+        };
+        if (d.voxIx && d.voxIxOf == d.vox.data())
+            for (const uint32_t i : *d.voxIx) take(size_t(i));
+        else
+            for (size_t i = 0; i < d.vox.size(); ++i) take(i);
+        d.tiltHull.reserve(best.size() * 3);
+        for (const auto &kv : best) d.tiltHull.insert(d.tiltHull.end(), kv.second.begin(), kv.second.end());
+        // THE UNDERSIDE IS THE BUTT'S: a column whose lowest voxel is a branch
+        // two metres up is not something the top stands on
+        const float footU = d.tiltFootY - d.tiltPivot.y;
+        for (const auto &kv : foot)
+            if (kv.second[0] <= footU + 1.0f) d.tiltFoot.insert(d.tiltFoot.end(), kv.second.begin(), kv.second.end());
+    }
+    // IS ANY OF IT IN THE GROUND at lean phi? Its own outline (see
+    // buildTiltHull); failing that, the trunk line from the pivot, and over
+    // its upper part the crown's reach below that line.
+    template <class D>
+    bool tiltTouches(const D &d, float phi, const std::function<float(float, float)> &terrainAt) const {
+        if (!terrainAt) return d.tiltPhiBase + phi >= 1.5708f;
+        if (!d.tiltHull.empty()) {
+            const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};
+            const float sn = sinf(phi), cs = cosf(phi);
+            for (size_t k = 0; k + 2 < d.tiltHull.size(); k += 3) {
+                const float u = d.tiltHull[k], f = d.tiltHull[k + 1], sa = d.tiltHull[k + 2];
+                const float y = d.tiltPivot.y + u * cs - f * sn;
+                const float h = u * sn + f * cs;
+                const float x = d.tiltPivot.x + fall.x * h + d.tipAxis.x * sa;
+                const float z = d.tiltPivot.z + fall.z * h + d.tipAxis.z * sa;
+                if (y <= terrainAt(x, z)) return true;
+            }
+            return false;
+        }
+        const float s = sinf(0.5f * phi), c = cosf(0.5f * phi);
+        const float qr[4] = {d.tipAxis.x * s, d.tipAxis.y * s, d.tipAxis.z * s, c};
+        const Vec3 up = quatRot(qr, Vec3{0.0f, 1.0f, 0.0f});
+        for (float a = 1.5f; a <= d.tiltH; a += 0.75f) {
+            const Vec3 pt = d.tiltPivot + up * a;
+            // 0.9 of the crown's half-width: 0.6 let an oak's branches sink 2.3 m into the hill
+            const float reach = a > 0.4f * d.tiltH ? 0.9f * d.tiltCrown * minf(1.0f, (a - 0.4f * d.tiltH) / (0.3f * d.tiltH)) : 0.4f;
+            if (pt.y - maxf(0.4f, reach) <= terrainAt(pt.x, pt.z)) return true;
+        }
+        return false;
+    }
+    // THE UNDERSIDE AHEAD OF THE HINGE, INTO THE STUMP OR THE GROUND at lean
+    // phi: the point furthest along the fall that has met something, or false.
+    // That is the notch closing -- the top's face coming down on the stump's --
+    // and after it the stump's front edge.
+    template <class D>
+    bool tiltFootHits(const D &d, const Vec3 &fall, float phi, float *hu, float *hf) const {
+        const float sn = sinf(phi), cs = cosf(phi);
+        float bf = kTiltContactM;
+        bool hit = false;
+        for (size_t k = 0; k + 2 < d.tiltFoot.size(); k += 3) {
+            const float u = d.tiltFoot[k], f = d.tiltFoot[k + 1], sa = d.tiltFoot[k + 2];
+            if (f <= bf) continue;
+            const float y = d.tiltPivot.y + u * cs - f * sn;
+            const float h = u * sn + f * cs;
+            const float x = d.tiltPivot.x + fall.x * h + d.tipAxis.x * sa;
+            const float z = d.tiltPivot.z + fall.z * h + d.tipAxis.z * sa;
+            if (y < tiltSupport(d, fall, x, z) - 0.01f) bf = f, *hu = u, *hf = f, hit = true;
+        }
+        return hit;
+    }
+    template <class D>
+    void tiltTick(Physics &ph, D &d, const std::function<float(float, float)> &terrainAt) {
+        // THE DROP ONTO THE STUMP -- see startTilt. Straight down at the one
+        // gravity, the pivot and the pose going with it; the hinge starts on
+        // the frame it lands, with the cut's own push.
+        if (d.tiltDrop > 0.0f) {
+            d.tiltDropV += kGravity * debrisDt_;
+            const float step = minf(d.tiltDrop, d.tiltDropV * debrisDt_);
+            d.tiltDrop -= step;
+            d.tiltPivot.y -= step;
+            d.tiltP0.y -= step;
+            if (d.tiltDrop <= 1e-4f) {
+                d.tiltDrop = 0.0f;
+                if (fellWhy())
+                    std::printf("  fellwhy  the top hit its stump at %.1f m/s -- now it goes over\n",
+                                double(d.tiltDropV));
+            }
+            ph.setPose(d.phys, d.tiltP0, d.tiltQ0);
+            d.pos = d.tiltP0;
+            for (int k = 0; k < 4; ++k) d.quat[k] = d.tiltQ0[k];
+            return;
+        }
+        const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};
+        const int sub = 4;
+        const float h = debrisDt_ / float(sub);
+        for (int i = 0; i < sub && d.tilt == 1; ++i) {
+            const float acc = 1.5f * kGravity / d.tiltH * sinf(maxf(d.tiltPhiBase + d.tiltPhi, 0.02f));
+            const float w = d.tiltW + acc * h;
+            const float phi = d.tiltPhi + w * h;
+            // THE NOTCH CLOSES: the underside ahead of the hinge comes down on
+            // the stump (or the ground), and the hinge moves forward to it --
+            // the top rolls over the stump's face instead of turning in the air
+            // above it. A little of the swing goes into the knock.
+            float hu = 0.0f, hf = 0.0f;
+            if (w > 0.0f && tiltFootHits(d, fall, phi, &hu, &hf)) {
+                tiltRebase(d, fall, hu, hf, d.tiltPhi);
+                d.tiltW = w * 0.85f;
+                if (fellWhy())
+                    std::printf("  fellwhy  the underside met the stump at %.1f degrees -- the hinge moves %.2f m forward\n",
+                                double(d.tiltPhiBase * 57.29578f), double(hf));
+                continue;
+            }
+            if (tiltTouches(d, phi, terrainAt) || d.tiltPhiBase + phi >= kTiltMaxPhi) {
+                // IT HITS THE GROUND: held where it met it, a little of the spin
+                // coming back as a rebound off a hard landing, then down
+                if (w > 0.6f && d.tiltBounces < 2) {
+                    d.tiltW = -kTiltRebound * w;
+                    ++d.tiltBounces;
+                } else {
+                    d.tiltLandW = maxf(0.0f, w);
+                    d.tiltW = 0.0f;
+                    d.tilt = 2;
+                }
+                continue;
+            }
+            d.tiltW = w;
+            // (never back past the upright it started this hinge from)
+            d.tiltPhi = maxf(0.0f, phi);
+        }
+        const float s = sinf(0.5f * d.tiltPhi), c = cosf(0.5f * d.tiltPhi);
+        const float qr[4] = {d.tipAxis.x * s, d.tipAxis.y * s, d.tipAxis.z * s, c};
+        float q[4];
+        quatMul(qr, d.tiltQ0, q);
+        const Vec3 p = d.tiltPivot + quatRot(qr, d.tiltP0 - d.tiltPivot);
+        ph.setPose(d.phys, p, q);
+        d.pos = p;
+        for (int k = 0; k < 4; ++k) d.quat[k] = q[k];
+        if (d.tilt == 2) {
+            // DOWN: back to the solver for the break and the axe -- WITH THE
+            // SWING IT STILL HAS, about the same hinge. Stopped dead here, a
+            // tree whose needles had met the ground before its wood hung
+            // still for a beat and then started down again from nothing.
+            ph.setKinematic(d.phys, false);
+            ph.stopBody(d.phys);
+            if (d.tiltLandW > 0.0f) {
+                const Vec3 ang = d.tipAxis * d.tiltLandW;
+                ph.setVelocity(d.phys, cross(ang, d.pos - d.tiltPivot), ang);
+            }
+            d.tiltHull.clear();
+            d.tiltHull.shrink_to_fit();
+            d.tiltFoot.clear();
+            d.tiltFoot.shrink_to_fit();
+            d.tiltStump.clear();
+            const float lean = d.tiltPhiBase + d.tiltPhi;
+            // -- PROPPED ON ITS OWN BRANCHES, IT BREAKS ON THE IMPACT ---------
+            //
+            // A big pine's lowest limbs reach 9 m out on the side it falls to,
+            // and they meet the hillside with the trunk still at ~60 degrees:
+            // real geometry, and the solver props it there -- and there it
+            // stood, still, until the 5 s clock (the freeze, measured: landed
+            // at 3.0 s, broke at 5.0). A real one smashes its crown on that
+            // impact and the trunk comes on down, so a tree that lands short
+            // of lying down breaks NOW and its pieces carry on falling. One
+            // that lands flat keeps the clock (see kBreakAfterMs).
+            if (lean < kTiltFlatPhi) d.breakNow = true;
+            if (fellWhy())
+                std::printf("  fellwhy  tilt landed at %.1f degrees after %d rebound(s)\n",
+                            double(lean * 57.29578f), d.tiltBounces);
+        }
+    }
+
     static Vec3 fellFoot(const Physics &ph, int phys, const Vec3 &fallback) {
         Vec3 c{0, 0, 0}, lo{0, 0, 0}, hi{0, 0, 0};
         if (!ph.centreOfMass(phys, &c)) return fallback;
@@ -11950,14 +12535,24 @@ class World {
                 // The 100 ms floor is so the very first frame, before gravity
                 // has moved it at all, is not read as a landing; a tree cut at
                 // the base has nothing to fall and arms on the next one.
-                if (d.felled && d.tipArmed && nowMs - d.bornMs > 100.0) {
+                // THE CLASSIC FALL HINGES AT THE CUT ITSELF, at once: waiting to
+                // "land" first dropped a trunk cut at chest height 1.3 m onto
+                // the ground before it tipped (--fell-test: y 251.40 -> 250.05
+                // in the first half second), which is not how a tree goes.
+                const bool atOnce = classicFell() && d.topples;
+                if (d.felled && d.tipArmed && (atOnce || nowMs - d.bornMs > 100.0)) {
                     Vec3 lin{0, 0, 0}, ang{0, 0, 0};
-                    if (ph.velocityOf(d.phys, &lin, &ang) && lin.y > -0.35f) {
-                        // ABOUT ITS FOOT -- see Physics::spinAbout
-                        ph.spinAbout(d.phys, d.tipAxis, kFellNudge, fellFoot(ph, d.phys, d.pos), false);
+                    if (ph.velocityOf(d.phys, &lin, &ang) && (atOnce || lin.y > -0.35f)) {
+                        if (classicFell() && d.topples) {
+                            startTilt(ph, d);   // THE CLASSIC TILT AND FALL -- see tiltTick
+                        } else {
+                            // ABOUT ITS FOOT -- see Physics::spinAbout
+                            ph.spinAbout(d.phys, d.tipAxis, kFellNudge, fellFoot(ph, d.phys, d.pos), false);
+                        }
                         d.tipArmed = false;
                     }
                 }
+                if (d.felled && d.tilt == 1 && debrisDt_ > 0.0f) tiltTick(ph, d, terrainAt);
                 // ...AND IT KEEPS LEANING UNTIL IT IS COMMITTED -- see
                 // kFellLeanAcc for why the opening of the fall needs help and
                 // the rest of it does not.
@@ -11973,7 +12568,7 @@ class World {
                 // DEFAULT axis when it had none of its own: a cut cactus could
                 // not turn against its stump, read as stuck, and the branch
                 // below lifted it 0.3 m every second -- the jitter.
-                if (d.felled && d.topples && debrisDt_ > 0.0f) {
+                if (d.felled && d.topples && debrisDt_ > 0.0f && !classicFell()) {
                     const float uyNow =
                         1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
                     static const float leanAcc = [] {
@@ -13123,9 +13718,10 @@ class World {
                 continue;
             }
             const auto a0 = std::chrono::steady_clock::now();
-            FellMeshes r = jb.fut.get();
-            bool bodyIn = false, stumpIn = false;
-            if (jb.slot >= 0 && jb.slot < kDebrisInstances) {
+            if (!jb.got) jb.res = jb.fut.get(), jb.got = true;
+            const FellMeshes &r = jb.res;
+            bool bodyIn = false, stumpIn = false, bodyLate = false, stumpLate = false;
+            if (!jb.bodyDone && jb.slot >= 0 && jb.slot < kDebrisInstances) {
                 Debris &bd = debris_[jb.slot];
                 if (bd.live && bd.bornMs == jb.bornMs && !bd.blas.valid() && !bd.borrowAs &&
                     r.fall.triCount() > 0) {
@@ -13134,37 +13730,67 @@ class World {
                         bd.blas = std::move(fb);
                         bd.triOffset = pool_.upload(ctx_, r.fall.tri);
                         bd.tris = r.fall.tri.size();
+                        setDebrisInstance(jb.slot, bd.pos, bd.quat);   // with the stump, this frame
                         debrisDirty_ = true;
                         bodyIn = true;
-                    }
+                    } else
+                        bodyLate = true;
                 }
             }
+            if (!bodyLate) jb.bodyDone = true;
+            // -- THE STANDING TREE GOES, WHATEVER HAS HAPPENED SINCE --------
+            //
+            // (user 2026-09-30: "I saw a tree fall, break into pieces, but
+            //  there was a duplicate that stayed behind. I thought we fixed
+            //  this.") Until this lands the instance IS the tree -- whole,
+            //  notch and all -- and everything that stopped it landing left
+            //  that tree standing beside the one coming down: the edit's seq
+            //  moved on, the chunk was evicted and came back with the old
+            //  mesh, the structure could not be built. So a slot that is down
+            //  for good is hidden here unconditionally; a stump is taken into
+            //  its record even with its chunk gone (reapplyDamage draws it
+            //  from there); and a structure that could not be built is tried
+            //  again next frame rather than dropped.
             const auto ch = chunks_.find(jb.key.first);
+            Chunk *sc = ch != chunks_.end() && jb.key.second >= 0 &&
+                                size_t(jb.key.second) < ch->second.decorDesc.size()
+                            ? &ch->second
+                            : nullptr;
             const auto dit = damaged_.find(jb.key);
-            if (ch != chunks_.end() && dit != damaged_.end() && dit->second.seq == jb.seq &&
-                size_t(jb.key.second) < ch->second.decorDesc.size()) {
-                Chunk &sc = ch->second;
-                Damaged &sdm = dit->second;
-                if (jb.hide) {
-                    sc.decorDesc[size_t(jb.key.second)].instanceMask = 0;
+            // THE STUMP WAITS FOR THE BODY: swapped in while the body could
+            // not be drawn, the tree would be gone for as long as that lasts
+            // (on the last try it goes in regardless -- never a standing duplicate)
+            const bool stumpWaits = bodyLate && jb.tries < 119;
+            if (!jb.stumpDone && !stumpWaits) {
+                if (jb.hide || fellSlots_.count(jb.key)) {
+                    if (sc) sc->decorDesc[size_t(jb.key.second)].instanceMask = 0;
                     stumpIn = true;
-                } else if (r.stump.triCount() > 0) {
-                    if (Blas sb = recordLooseBuild(r.stump); sb.valid()) {
-                        retireLoose(std::move(sdm.blas), sdm.triOffset, sdm.tris);
-                        sdm.triOffset = pool_.upload(ctx_, r.stump.tri);
-                        sdm.tris = r.stump.tri.size();
-                        sdm.blas = std::move(sb);
-                        sc.decorDesc[size_t(jb.key.second)].accelerationStructure = sdm.blas.as->getGpuAddress();
-                        sc.decorInfo[size_t(jb.key.second)].triOffset = sdm.triOffset;
-                        stumpIn = true;
-                    }
+                } else if (dit != damaged_.end() && dit->second.seq == jb.seq) {
+                    // (a stump that meshed to nothing is down for good -- adoptMesh)
+                    if (adoptMesh(sc, jb.key, dit->second, r.stump)) stumpIn = true;
+                    else stumpLate = true;
                 }
+                // ...else it was hit again since: that blow's own remesh, of
+                // the stump as it is now, is in flight and draws it (pumpRemesh)
             }
+            if (!stumpLate && !stumpWaits) jb.stumpDone = true;
             if (bodyIn || stumpIn) rebuildTlas();
-            if (hitTiming())
+            if (hitTiming() || ((bodyLate || stumpLate) && fellWhy()))
                 std::printf("  fellmesh in: body %s (%zu tris), stump %s (%zu tris), %.1f ms\n",
-                            bodyIn ? "yes" : "no", r.fall.triCount(), stumpIn ? "yes" : "no",
-                            r.stump.triCount(), msSince(a0));
+                            bodyIn ? "yes" : bodyLate ? "LATE" : "no", r.fall.triCount(),
+                            stumpIn ? "yes" : stumpLate ? "LATE" : "no", r.stump.triCount(), msSince(a0));
+            // NO STRUCTURE THIS FRAME: once more next frame, for two seconds of
+            // them. Past that the tree is HIDDEN, never left standing -- a
+            // stump you walk into and cannot see is the lesser wrong.
+            if ((bodyLate || stumpLate) && ++jb.tries < 120) {
+                ++n;
+                continue;
+            }
+            if (stumpLate && sc) {
+                sc->decorDesc[size_t(jb.key.second)].instanceMask = 0;
+                rebuildTlas();
+                std::printf("v2: a felled tree's stump could not be drawn -- hidden\n");
+            }
             fellMeshJobs_.erase(fellMeshJobs_.begin() + std::ptrdiff_t(n));
         }
     }
@@ -13365,6 +13991,17 @@ class World {
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
                                                               fw0).count());
         std::fflush(stdout);
+        // -- AND THE BODY IS DRAWN ON THIS FRAME, NOT THE NEXT --------------
+        //
+        // (user 2026-09-30: "right when the tree falls from being felled it
+        //  dissapears very briefly".) The standing instance was just hidden
+        //  or swapped for its stump, and the TLAS rebuilt below -- but the
+        //  body's own slot was only written by the next updateDebris, so a
+        //  fell that landed after it this frame drew NEITHER: one frame with
+        //  no tree, which Ray Reconstruction then smears. Written here, both
+        //  go in together. (A big one with its mesh still on the worker is
+        //  hidden by this, as it should be: the instance still shows it.)
+        setDebrisInstance(slot, d.pos, d.quat);
         debrisDirty_ = true;
         rebuildTlas();
         return true;
@@ -14282,6 +14919,17 @@ class World {
         std::fflush(stdout);
 
         fl(9);
+        // -- AND THE BODY IS DRAWN ON THIS FRAME, NOT THE NEXT --------------
+        //
+        // (user 2026-09-30: "right when the tree falls from being felled it
+        //  dissapears very briefly".) The standing instance was just hidden
+        //  or swapped for its stump, and the TLAS rebuilt below -- but the
+        //  body's own slot was only written by the next updateDebris, so a
+        //  fell that landed after it this frame drew NEITHER: one frame with
+        //  no tree, which Ray Reconstruction then smears. Written here, both
+        //  go in together. (A big one with its mesh still on the worker is
+        //  hidden by this, as it should be: the instance still shows it.)
+        setDebrisInstance(slot, d.pos, d.quat);
         debrisDirty_ = true;
         rebuildTlas();
         fl(10);
@@ -16116,7 +16764,7 @@ class World {
         // frame of latency to the one case that never needed it.
         if (size_t(t.sx) * size_t(t.sy) * size_t(t.sz) <= kInlineMeshVox) {
             const VoxMesh mesh = meshVolume(d.vol, t.sx, t.sy, t.sz, VOXEL_M);
-            adoptMesh(c, so.decorSlot, d, mesh);
+            adoptMesh(&c, key, d, mesh);
         } else {
             Remesher::Job j;
             j.key = key;
@@ -20111,6 +20759,20 @@ class World {
         // of rotating through the wood underneath it. See fellTree.
         bool tipArmed = false;
         Vec3 tipAxis{1, 0, 0};
+        // -- THE CLASSIC TILT AND FALL -- see tiltTick. 0 not begun, 1 going
+        //    over on the hinge, 2 down (handed back to the solver).
+        int tilt = 0;
+        float tiltPhi = 0.0f, tiltW = 0.0f, tiltH = 0.0f, tiltCrown = 0.0f;
+        int tiltBounces = 0;
+        float tiltLandW = 0.0f;          // the swing at the last touch -- handed to the solver
+        float tiltFootY = 0.0f;          // its lowest voxel's underside, world y -- see buildTiltHull
+        std::vector<float> tiltFoot;     // (u, f, s) of its underside -- see buildTiltHull
+        std::unordered_map<long long, float> tiltStump;   // the stump's top by (F, S) -- see buildTiltStump
+        float tiltPhiBase = 0.0f;        // the lean before the hinge last moved -- see tiltRebase
+        float tiltDrop = 0.0f, tiltDropV = 0.0f;   // the gap under a notched top, and its fall -- see startTilt
+        std::vector<float> tiltHull;     // (u, f, s) triples -- see buildTiltHull
+        Vec3 tiltPivot{0, 0, 0}, tiltP0{0, 0, 0};
+        float tiltQ0[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         // -- IT IS LEFT STANDING ON ITS OWN CUT, SO IT GOES OVER ----------
         //
         // (user 2026-09-23: "EVERYTHING that breaks from the static
@@ -20229,24 +20891,34 @@ class World {
     // a `Damaged &`. Declared above the struct they do not parse, and the error
     // says "'d': undeclared identifier" pointing at the body.
     // Put a freshly built mesh onto an instance, whoever built it.
-    void adoptMesh(Chunk &c, int slot, Damaged &d, const VoxMesh &mesh) {
-        if (slot < 0 || size_t(slot) >= c.decorDesc.size()) return;
+    // `c` is null for a chunk that has been evicted: the mesh is still TAKEN
+    // into `d`, because reapplyDamage draws d.blas when the chunk comes back,
+    // and a mesh dropped here left it drawing the one from before -- for a
+    // felled tree, the whole tree standing next to the one on the ground.
+    // False only when no structure could be built; nothing changed then.
+    bool adoptMesh(Chunk *c, const std::pair<long long, int> &key, Damaged &d, const VoxMesh &mesh) {
+        const int slot = key.second;
+        if (slot < 0 || (c && size_t(slot) >= c->decorDesc.size())) return true;
         if (mesh.triCount() == 0) {
             // BROKEN TO NOTHING. Not an error and not a special case: an empty
             // mask is how this engine already hides an instance, and building a
             // structure for no triangles is what would be the special case.
-            c.decorDesc[size_t(slot)].instanceMask = 0;
-            for (Solid &sl : c.solids)
+            // ...AND FOR GOOD: decor is regenerated from the scatter on every
+            // adopt, and reapplyDamage would put the last mesh back on it.
+            fellSlots_.insert(key);
+            if (!c) return true;
+            c->decorDesc[size_t(slot)].instanceMask = 0;
+            for (Solid &sl : c->solids)
                 if (sl.decorSlot == slot) {
                     sl.hx = 0.0f;
                     sl.hz = 0.0f;
                     sl.col = nullptr;
                     sl.vol = nullptr;
                 }
-            return;
+            return true;
         }
         Blas nb = recordLooseBuild(mesh);   // NOT buildBlas: see the note there
-        if (!nb.valid()) return;
+        if (!nb.valid()) return false;
         // The structure this instance was drawn with a moment ago is still
         // being read by whatever frame is in flight -- see retireLoose. It is
         // handed over to be freed later, NOT dropped here.
@@ -20254,8 +20926,11 @@ class World {
         d.triOffset = pool_.upload(ctx_, mesh.tri);
         d.tris = mesh.tri.size();
         d.blas = std::move(nb);
-        c.decorDesc[size_t(slot)].accelerationStructure = d.blas.as->getGpuAddress();
-        c.decorInfo[size_t(slot)].triOffset = d.triOffset;
+        if (c) {
+            c->decorDesc[size_t(slot)].accelerationStructure = d.blas.as->getGpuAddress();
+            c->decorInfo[size_t(slot)].triOffset = d.triOffset;
+        }
+        return true;
     }
 
     // ...AND THE ONES THE WORKER FINISHED. Once a frame, from updateDebris.
@@ -20270,11 +20945,11 @@ class World {
             // job is already in flight for the newer state, and drawing this
             // one would put a hole back that a later blow had widened.
             if (done.seq != d.seq || done.seq <= d.meshed) continue;
+            // AN EVICTED CHUNK STILL TAKES IT -- see adoptMesh
             const auto ch = chunks_.find(done.key.first);
-            if (ch == chunks_.end()) continue;   // the chunk was evicted
             d.meshed = done.seq;
             const auto hA = std::chrono::steady_clock::now();
-            adoptMesh(ch->second, done.key.second, d, done.mesh);
+            adoptMesh(ch != chunks_.end() ? &ch->second : nullptr, done.key, d, done.mesh);
             ++adopted;
             rebuildTlas();
             if (hitTiming())
@@ -20329,6 +21004,10 @@ class World {
         uint32_t seq = 0;          // ...while it is still that edit
         bool hide = false;         // no stump: the instance goes when the body shows
         std::future<FellMeshes> fut;
+        // A structure that could not be built is tried again -- see pumpFellMeshes
+        FellMeshes res;
+        bool got = false, bodyDone = false, stumpDone = false;
+        int tries = 0;
     };
     std::vector<FellMeshJob> fellMeshJobs_;
     bool fallZero_ = false, stumpZero_ = false;   // all AIR, made so by prepareCarve

@@ -468,10 +468,8 @@
         const bool recChord = tabHeld() || e.hasModifier(Input::Modifier::Ctrl);
         if (e.key == Input::Key::R && !recChord && !consoleOpen_ && !menuOpen_ &&
             !holdingGun()) {
-            if (!recHintSpent_) {
-                recHintSpent_ = true;
-                recHintAt_ = nowSeconds();
-            }
+            // (no hint any more -- user 2026-09-30: "when pressing r stop showing the
+            //  'pressing r reloads the gun' text")
             return true;
         }
         if (e.key == Input::Key::R && !recChord && !consoleOpen_ && !menuOpen_ &&
@@ -483,10 +481,8 @@
             // is the difference between a key that moved and a key that
             // vanished. Once per session -- the second time it would be a
             // nag, and by then it has been read or it never will be.
-            if (!recHintSpent_) {
-                recHintSpent_ = true;
-                recHintAt_ = nowSeconds();
-            }
+            // (no hint any more -- user 2026-09-30: "when pressing r stop showing the
+            //  'pressing r reloads the gun' text")
             std::printf("v2: reload%s\n",
                         started ? "ing"
                                 : (held_.reloading() ? " -- already reloading"

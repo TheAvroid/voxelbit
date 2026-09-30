@@ -97,4 +97,29 @@ elk.mp3  <-  https://www.nps.gov/subjects/sound/sounds-elk.htm
 frog_pig.mp3  <-  https://www.nps.gov/subjects/sound/sounds-pigfrog.htm
 grasshopper.mp3  <-  https://www.nps.gov/subjects/sound/sounds-grasshopper.htm
 
+-- U.S. Fish and Wildlife Service, public domain (US Government work) --
+(added 2026-09-30 for the Boundary Waters' birch forest)
+
+loon_1.mp3, loon_2.mp3  <-  "Loons.ogg", Wikimedia Commons, from USFWS
+  http://video.fws.gov/sounds/44loons.mp3 -- common loon wails
+  https://commons.wikimedia.org/wiki/File:Loons.ogg
+wolf_1.mp3, wolf_2.mp3  <-  "Wolf howls.ogg", Wikimedia Commons, from USFWS
+  http://www.fws.gov/video/sound.htm -- a gray wolf pack howling (two 6 s
+  phrases of the chorus, band-passed and faded)
+  https://commons.wikimedia.org/wiki/File:Wolf_howls.ogg
+
+-- Freesound, CC0 (public domain dedication) --
+deer_1.mp3, deer_2.mp3  <-  "Hot summer woods hawk Deer snort Little Grassy RTR Trail
+  July 2 2025" by kvgarlic, https://freesound.org/people/kvgarlic/sounds/816601/
+  -- a white-tailed deer buck's alarm SNORTS at 40.7 s and 44.1 s, Crab Orchard
+  National Wildlife Refuge, Illinois. Isolated 2026-09-30: harmonic/percussive
+  separation (the snort is broadband, the birdsong over it tonal), the wood's
+  hiss learned from its quietest fifth and subtracted, band-passed, gated and
+  levelled. (The 128 kbps preview was the source; the 48 kHz WAV would be better.)
+
+-- NPS & Montana State University Acoustic Atlas, public domain --
+loon_3.mp3  <-  "Yellowstone sound library - Common Loon - 001.mp3" (Jennifer
+  Jerrett), https://www.nps.gov/yell/learn/photosmultimedia/sounds-commonloon.htm
+  -- a common loon's tremolo on Yellowstone Lake
+
 hit.wav, kill.wav -- the engine's own (not part of this set).

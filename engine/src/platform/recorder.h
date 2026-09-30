@@ -329,11 +329,22 @@ class Recorder {
         // to a stereo AAC stream, or 44100 samples labelled 48000, both produce
         // a file that plays -- wrongly -- which is the worst way for this to
         // fail. Better a silent take and a line saying why.
+        // -- ...AND A SURROUND ENDPOINT IS FOLDED TO STEREO, not refused
+        //    (user 2026-09-30: "the sound still is not playing when pressing
+        //    tab + record"). Measured on the user's machine with
+        //    tests/audio_tap_probe.cpp: the mastering voice was 8 channels at
+        //    48 kHz -- Windows' spatial sound / a 7.1 output presents the device
+        //    that way -- and this refused every take's sound track outright.
+        //    See drainAudio for the fold.
+        outCh_ = 0;
         if (audio_) {
             const int ch = audio_->channels(), hz = audio_->rate();
-            if ((ch == 1 || ch == 2) && (hz == 44100 || hz == 48000)) {
-                cfg.audioChannels = ch;
+            if (ch >= 1 && ch <= 8 && (hz == 44100 || hz == 48000)) {
+                cfg.audioChannels = ch <= 2 ? ch : 2;
                 cfg.audioRate = hz;
+                outCh_ = cfg.audioChannels;
+                if (ch > 2)
+                    std::printf("v2: the endpoint is %d ch -- this take's sound is folded to stereo\n", ch);
             } else {
                 std::fprintf(stderr,
                              "v2: endpoint is %d ch at %d Hz -- not something AAC takes, "
@@ -586,16 +597,31 @@ class Recorder {
         for (;;) {
             const int got = audio_->read(fbuf_.data(), int(fbuf_.size()) / ch);
             if (got <= 0) break;
-            const int n = got * ch;
             // FLOAT TO 16-BIT, clamped. XAudio2 mixes in float and can hand
             // back values past unity when several voices land together, and
             // wrapping those instead of clamping is the loudest possible click.
-            for (int i = 0; i < n; ++i) {
-                float v = fbuf_[size_t(i)];
-                v = v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v);
-                pcm_[size_t(i)] = int16_t(v * 32767.0f);
+            auto to16 = [](float v) { return int16_t((v < -1.0f ? -1.0f : (v > 1.0f ? 1.0f : v)) * 32767.0f); };
+            const int oc = outCh_ > 0 ? outCh_ : ch;
+            if (oc == ch) {
+                const int n = got * ch;
+                for (int i = 0; i < n; ++i) pcm_[size_t(i)] = to16(fbuf_[size_t(i)]);
+            } else {
+                // THE FOLD, in the speaker order XAudio2 mixes in (FL FR FC LFE
+                // BL BR SL SR): the fronts straight, the centre at -3 dB into
+                // both, the rears and sides at -3 dB into their own side, the LFE
+                // left out -- the ITU downmix, as a player of the file would do.
+                constexpr float k = 0.7071f;
+                for (int f = 0; f < got; ++f) {
+                    const float *sm = &fbuf_[size_t(f) * size_t(ch)];
+                    float l = sm[0], r = ch > 1 ? sm[1] : sm[0];
+                    if (ch > 2) l += k * sm[2], r += k * sm[2];
+                    if (ch > 5) l += k * sm[4], r += k * sm[5];
+                    if (ch > 7) l += k * sm[6], r += k * sm[7];
+                    pcm_[size_t(f) * 2] = to16(l);
+                    pcm_[size_t(f) * 2 + 1] = to16(r);
+                }
             }
-            writer.writeAudio(pcm_.data(), got, ch, frames);
+            writer.writeAudio(pcm_.data(), got, oc, frames);
             frames += got;
         }
     }
@@ -687,6 +713,7 @@ class Recorder {
     // The tap's ring, borrowed from AudioDevice. Null when there is no sound --
     // a --background run, or an endpoint that refused.
     vb::AudioRing *audio_ = nullptr;
+    int outCh_ = 0;   // the take's own channel count -- see drainAudio's fold
     std::function<void(bool)> armTap_;
     std::vector<float> fbuf_;
     std::vector<int16_t> pcm_;

@@ -1053,6 +1053,10 @@
             v2::loadMark("  life: lake");
             flock2_.load(world_, opt_.birdDir);
             v2::loadMark("  life: songbird flock");
+            // ...and the bald eagles over the birch (ai/eagles.h, 2026-09-30)
+            eagles_.ground = [this](float x, float z) { return world_.terrain.heightM(x, z); };
+            eagles_.wood = [this](float x, float z) { return world_.terrain.woodBit(x, z); };
+            eagles_.load(world_);
             // ...and the bunnies, in the same window and for the same reason:
             // every flyer-band model has to be registered before anything is
             // built. opt_.birdDir is assets/life, which is where they live.
@@ -1532,7 +1536,13 @@
             // rest of the SFX -- v1 says the same, and the recording arrived
             // 56 LUFS down with 20 dB of headroom, so most of the gain it has
             // is all there was.
-            if (steps_.open(audio_, opt_.soundDir + "/footsteps/grass.mp4", kStepGain))
+            //
+            // ...SUPERSEDED WHERE THE FOLEY IS THERE (user 2026-09-30, "high
+            // quality and dynamic footsteps ... for different materials"): a
+            // footfall per step from the ground underfoot -- player/footsteps.h.
+            // The loop stays for a clone without sound/nature, which is not in git.
+            if (!feet_.open(audio_, opt_.soundDir) &&
+                steps_.open(audio_, opt_.soundDir + "/footsteps/grass.mp4", kStepGain))
                 steps_.setFade(kStepFadePerSec, /*square=*/false);
             toolSfx_.open(audio_, opt_.soundDir);
             // -- AND THE WHOLE MIX AT ONCE, THROUGH THE ONE PATH ----------

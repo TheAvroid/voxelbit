@@ -45,7 +45,7 @@ static int components(const VoxModel &m, int *biggest) {
 
 int main(int argc, char **argv) {
     const int only = argc > 2 ? std::atoi(argv[2]) : -1;
-    const char *names[] = {"doe", "buck", "bear", "cub", "cari", "ox", "fox", "pbear", "wal", "peng", "chk", "skunk", "squir", "rfox", "moose", "porc", "arma", "rab", "mouse"};
+    const char *names[] = {"doe", "buck", "bear", "cub", "cari", "ox", "fox", "pbear", "wal", "peng", "chk", "skunk", "squir", "rfox", "moose", "porc", "arma", "rab", "mouse", "wtdoe", "wtbuck", "wolf", "beav", "hare", "chip", "grouse"};
     const bool top = argc > 3 && argv[3][0] == 't';   // "top": looked at from above
     const char *clips[] = {"walk", "run", "idle", "graze", "drink", "alert"};
     std::vector<std::vector<VoxModel>> rows;   // one row per (species, clip)

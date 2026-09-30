@@ -53,6 +53,11 @@ constexpr float kBloom = 0.0f;
 // background rather than a foreground, and it is where the Volume slider
 // sits at its MIDPOINT. Menu row "Volume", or --ambience.
 constexpr float kAmbience = 0.25f;
+// THE FOOTSTEPS' LEVEL (user 2026-09-30: "make the default footstep sound set to
+// 0.25. then make it half way on the slider") -- a gain over the footfalls on
+// top of the SFX bus; the Footsteps slider runs 0 to twice this, so the default
+// sits in the middle of the track, as the Ambient one does. --footsteps.
+constexpr float kFootsteps = 0.25f;
 
 // HOW MUCH THE THING IN YOUR HAND MOVES as you walk -- a gain over the
 // stride and the breath in render/helditem.h, not a speed and not a shape.

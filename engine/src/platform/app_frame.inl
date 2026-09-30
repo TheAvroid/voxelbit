@@ -993,6 +993,7 @@
         // and must not run from inside the march loop.
         if (bullets_.inFlight() > 0) {
             const WalkWorld bw = wideWalkWorld(kBulletSolidsM);
+            steerRounds();   // a round follows the animal it was fired at -- see Bullets::steer
             bullets_.update(dt, bw,
                             [this](const Vec3 &a, const Vec3 &b) { return arrowKill(a, b, /*certain=*/true) != -1; },
                             // ...AND THE LOOSE BODIES, which the walk world does not hold
@@ -1173,6 +1174,9 @@
         if (!lake_.wood) lake_.wood = [this](float x, float z) { return world_.terrain.woodBit(x, z); };
         lake_.padReachM =
             float(maxi(1, world_.viewChunks)) * float(CHUNK_VOX) * VOXEL_M;
+        // ...and the still ones to the far ring's edge (user 2026-09-30: "give
+        // the lilly pads an infinite render distance") -- see farPadTick
+        lake_.farPadReachM = float(maxi(world_.viewChunks, world_.farChunks)) * float(CHUNK_VOX) * VOXEL_M;
         if (!arcadeLife) lake_.update(dt, world_.terrain, player_.pos, forward());
         // ...AND ANY DUCKLING THAT WEPT THIS TICK GETS ITS DROPLET. The lake
         // queues world points rather than reaching into the particle pool --
@@ -1199,6 +1203,11 @@
                        // argued not to need -- see the note over its update.
                        &perches_);
         if (!arcadeLife) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots);
+        // ...and the eagles wheeling over the birch (ai/eagles.h)
+        if (!arcadeLife) {
+            eagles_.update(dt, player_.pos);
+            eagles_.publish(world_);
+        }
         lap(kLapFlock);
         // ...AND THE BUNNIES, on the generator's ground for the reason the
         // songbirds are: a rabbit does not care about a hole somebody dug, and
@@ -1575,6 +1584,7 @@
             desertBed_.setMuffle(mh);
             lifeVoices_.setMuffle(mh);
             toolSfx_.setMuffle(mh);
+            feet_.setMuffle(mh);
         }
         // ...and every creature's own call, heard before it is seen -- platform/lifesound.h.
         {
@@ -1587,6 +1597,7 @@
                 flock_.livePoints(&lifeHeard_);
                 bunnies_.livePoints(&lifeHeard_);
                 flock2_.livePoints(&lifeHeard_);
+                eagles_.livePoints(&lifeHeard_);
                 birds_.livePoints(&lifeHeard_);
                 lake_.livePoints(&lifeHeard_);
             }
@@ -2310,6 +2321,7 @@
         tickSpikeScan();                        // V2_SPIKE_SCAN only; ui/app_cinema.inl
         tickHuntTest();                         // V2_HUNT_TEST only; ui/app_cinema.inl
         tickCubCryTest();                       // V2_CUB_CRY_TEST only; ui/app_cinema.inl
+        tickHitboxAudit();                      // V2_HITBOX_AUDIT only; ui/app_cinema.inl
         tickScreenshot(ctx);                    // the 6 key; world/app_sun.inl
         if (!opt_.shotPath.empty() || opt_.profile || !opt_.shotUi.empty()) {
             ++shotFrames_;

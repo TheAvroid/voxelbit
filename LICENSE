@@ -1,10 +1,19 @@
 voxelbit
 Copyright (c) 2026 voxelbit. All rights reserved.
 
-PROPRIETARY LICENSE — SOURCE-AVAILABLE, NOT OPEN SOURCE
+PROPRIETARY LICENSE — CLOSED SOURCE, NOT OPEN SOURCE
 
-This repository is published publicly so that the work can be read. That is the
-only reason. Publishing it grants no licence to use it.
+The source code of voxelbit is private and confidential. The game is released
+to the public only as a compiled program, voxelbit.exe, from
+https://voxelbit.net. This licence governs that program and everything it
+contains, and -- for anyone the copyright holder has given access to it -- the
+source code as well.
+
+The repository was publicly viewable until 30 September 2026, under a licence
+that allowed it to be read and nothing more. Any copy of the source obtained
+then is covered by section 3 below: it may not be used, built, modified,
+published or shared, and it carries no permission beyond what section 2 grants
+here.
 
 1. RESERVATION OF RIGHTS
 
@@ -16,12 +25,17 @@ only reason. Publishing it grants no licence to use it.
 
 2. WHAT YOU MAY DO
 
-   a. View and read the source code.
-   b. Fork the repository and clone it, to the extent GitHub's Terms of Service
-      permit for a public repository, for the sole purpose of reading it.
-   c. Download the released game (voxelbit.exe, from https://voxelbit.net) and
+   a. Download the released game (voxelbit.exe, from https://voxelbit.net) and
       install and play it on your own computers, for your own non-commercial
       use. This does not extend to redistributing it; see section 3.
+   b. Record and share videos, streams and screenshots of yourself playing the
+      game, including monetised ones, provided they show the game as played
+      and do not distribute the game itself or its files.
+   c. If the copyright holder has given you access to the private source code,
+      use it only for work on voxelbit that the copyright holder has asked for,
+      and keep it confidential. That access and this permission end when the
+      copyright holder withdraws them, and you must then delete every copy you
+      hold.
 
 3. WHAT YOU MAY NOT DO
 
@@ -36,12 +50,19 @@ only reason. Publishing it grants no licence to use it.
       audio and video — separately from the software;
    e. remove, obscure or alter any copyright, trademark or attribution notice,
       including the in-game copyright watermark;
-   f. use it, or any part of it, as training data for machine learning models.
+   f. use it, or any part of it, as training data for machine learning models;
+   g. reverse engineer, decompile or disassemble voxelbit.exe or any program
+      file it installs, except to the extent that applicable law expressly
+      permits this despite this restriction;
+   h. extract, rip or convert the game's models, sounds, textures, shaders or
+      data files out of the installed game for any use outside it;
+   i. access, use, copy or share the private source code, or any copy of it
+      however obtained, except as section 2c permits.
 
 4. CONTRIBUTIONS ARE NOT ACCEPTED
 
-   This project does not accept outside contributions. Pull requests, patches
-   and other submissions will not be merged. If you submit one anyway, you
+   This project does not accept outside contributions. Code, patches, models,
+   sounds and other submissions will not be used. If you submit one anyway, you
    assign to the copyright holder all right, title and interest in it, and you
    confirm that it is your own original work and that you have the right to
    assign it; the copyright holder is under no obligation to use it, credit it
@@ -132,6 +153,22 @@ only reason. Publishing it grants no licence to use it.
    game. The voxelised results are covered by CC BY 4.0 as adaptations; section
    3 of this licence does not restrict what CC BY 4.0 permits for them.
 
+   ── The creature calls (game/sound/life) ───────────────────────────────────
+   Recordings from the U.S. National Park Service Sound Gallery (public domain)
+   and from Wikimedia Commons -- most of them xeno-canto recordings, the rest
+   from the British Library and BioAcoustica -- under CC BY and CC BY-SA
+   licences. Each was trimmed, isolated and levelled. Who recorded each one,
+   its licence and what was changed are in game/sound/life/CREDITS.txt, which
+   ships with the game; the adapted CC BY-SA files remain under CC BY-SA, and
+   section 3 does not restrict what their licences permit for them.
+
+   ── The nature sounds and footsteps (game/sound/nature) ────────────────────
+   Cut, looped, layered and levelled from the Sonniss.com GDC Game Audio
+   Bundles (2015-2020), licensed royalty-free for use in this game. They are
+   the property of their original authors, not of the copyright holder, and
+   their licence forbids using or redistributing them as standalone sound
+   files -- so section 3d and 3h apply to them in full.
+
    ── Terrain data ───────────────────────────────────────────────────────────
    The Arctic island is Deception Island, cut from the Copernicus DEM GLO-30:
 
@@ -181,4 +218,5 @@ only reason. Publishing it grants no licence to use it.
 7. CONTACT
 
    For permission to use this software in any way not granted above, contact the
-   copyright holder through https://github.com/TheAvroid/voxelbit.
+   copyright holder through https://voxelbit.net or the voxelbit Discord
+   (https://discord.gg/AtW5fWZtSG).

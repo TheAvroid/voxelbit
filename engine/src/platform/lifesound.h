@@ -186,16 +186,26 @@ class LifeVoices {
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[9] = {
+    Voice voices_[12] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_tree", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_pig", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
         {{"alligator", nullptr, nullptr, nullptr}, {"alligator", nullptr, nullptr, nullptr}, {}, 0, 0.5f, 80.0f, kAny, 0.9f, 20.0f, 0},
-        {{"deer", "buck", "moose", nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        // THE DEER'S OWN (user 2026-09-30: "find a high quality deer sound ... isolate
+        // the deer sound from the background"): a white-tailed buck's alarm SNORT,
+        // the whitetail's best-known call (kvgarlic, Freesound, CC0 -- see
+        // CREDITS.txt). The elk's bugle stays for the moose only.
+        {{"deer", "buck", nullptr, nullptr}, {"deer_1", "deer_2", nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        {{"moose", nullptr, nullptr, nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
         {{"bear", "cub", nullptr, nullptr}, {"bear", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 50.0f, kAny, 0.8f, 12.0f, 0},
         {{"squirrel", nullptr, nullptr, nullptr}, {"squirrel", "nature/squirrel_douglas_1", nullptr, nullptr}, {}, 0, 1.2f, 35.0f, kDay, 0.5f, 6.0f, 0},
         {{"red fox", nullptr, nullptr, nullptr}, {"fox", "nature/fox_scream_1", "nature/fox_scream_2", nullptr}, {}, 0, 0.4f, 90.0f, kNight, 0.6f, 25.0f, 0},
         {{"bee", nullptr, nullptr, nullptr}, {"bee", nullptr, nullptr, nullptr}, {}, 0, 8.0f, 8.0f, kDay, 0.35f, 2.5f, 0},
+        // THE BOUNDARY WATERS' TWO (2026-09-30): the loon's wail and tremolo
+        // carry across a lake -- most at dusk and dawn -- and a wolf pack's
+        // chorus carries further still, at night. US FWS / NPS, public domain.
+        {{"loon", nullptr, nullptr, nullptr}, {"loon_1", "loon_2", "loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
+        {{"wolf", nullptr, nullptr, nullptr}, {"wolf_1", "wolf_2", nullptr, nullptr}, {}, 0, 0.25f, 320.0f, kNight, 0.55f, 45.0f, 0},
     };
     Ambient ambient_[12] = {
         {{"owl"}, {}, 0, 1.5f, kNight, 0.55f, 0},

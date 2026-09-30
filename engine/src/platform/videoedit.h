@@ -59,6 +59,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -159,6 +160,21 @@ class VideoEditor {
         nameFor_ = std::move(nameFor);
     }
 
+    // -- A TAKE IS NOT A DOWNLOAD --------------------------------------------
+    //
+    // (user 2026-09-30: "after Im done with recording it seems to download the
+    //  video automatically? prevent that from happening. it should only
+    //  download the video when the user presses export")
+    //
+    // A take recorded for the editor is written under `dir` -- the app's
+    // scratch folder, out of the recordings folder -- and is the editor's to
+    // throw away: close() deletes it, exported or not. Only export (and
+    // snapshot) put a file where the user keeps them.
+    void setScratchDir(std::string dir) { scratchDir_ = std::move(dir); }
+    bool isScratch(const std::string &path) const {
+        return !scratchDir_.empty() && path.compare(0, scratchDir_.size(), scratchDir_) == 0;
+    }
+
     bool isOpen() const { return open_; }
     bool exporting() const { return exp_.active; }
     int64_t frameCount() const { return take_.frames; }
@@ -237,8 +253,16 @@ class VideoEditor {
         reader_.close();
         // ...AND IF IT WAS DELETED, IT GOES NOW -- the reader has let go of it.
         if (!pendingDelete_.empty()) {
-            recycle(pendingDelete_);
+            if (!isScratch(pendingDelete_)) recycle(pendingDelete_);
             pendingDelete_.clear();
+        }
+        // ...AND A SCRATCH TAKE GOES WHATEVER WAS DONE WITH IT -- see
+        // setScratchDir. Not to the Recycle Bin: it was never in a folder
+        // anybody saw.
+        if (open_ && isScratch(take_.path)) {
+            std::error_code ec;
+            std::filesystem::remove(take_.path, ec);
+            take_ = Take{};
         }
         clips_.clear();
         pcm_.clear();
@@ -719,7 +743,8 @@ class VideoEditor {
             };
             const bool busy = exp_.active;
             if (tool("##done", "done", true)) requestClose();
-            if (tool("##reveal", "show file", !lastSaved_.empty() || !take_.path.empty()))
+            // (a scratch take is not a file to show -- only what export wrote)
+            if (tool("##reveal", "show file", !lastSaved_.empty() || (!take_.path.empty() && !isScratch(take_.path))))
                 revealInExplorer(lastSaved_.empty() ? take_.path : lastSaved_);
             char exportLbl[32];
             if (busy)
@@ -1332,7 +1357,8 @@ class VideoEditor {
     bool open_ = false;
     bool playing_ = false;
     bool closeRequested_ = false;
-    std::string pendingDelete_;    // the take to recycle once close() has let go of it
+    std::string pendingDelete_;
+    std::string scratchDir_;       // takes under here are the editor's own -- see setScratchDir    // the take to recycle once close() has let go of it
     int sel_ = 0;
     int64_t playhead_ = 0;  // SOURCE frame
     double pos_ = 0.0;      // the playhead with its fraction, while playing

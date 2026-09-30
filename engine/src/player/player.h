@@ -223,6 +223,12 @@ class Player {
     // The EYE is under the surface -- see the note where it is set. Not the
     // same question as swimming().
     bool submerged() const { return submerged_; }
+    // MUSHROOM BOUNCES (user 2026-09-30: "a high quality mushroom bounce sound").
+    // A count rather than a flag, so the app cannot miss one between frames or
+    // hear one twice; and how far up the compounding chain this one is, 0 on
+    // the first mushroom to 1 at kBounceMax -- the sound climbs with it.
+    int bounceCount() const { return bounces_; }
+    float bounceChain() const { return (bounceMul_ - kBounceGain) / (kBounceMax - kBounceGain); }
 
     // THE WHOLE GAIT MOVED DOWN ONE STEP: what used to be a walk is now a run.
     //
@@ -840,6 +846,7 @@ class Player {
                         bounceMul_ = minf(bounceMul_ * kBounceGain, kBounceMax);
                         vy = jumpVel * bounceMul_ * kBounceBoost;
                         onGround = false;
+                        ++bounces_;   // the sound's cue -- see bounceCount()
                     } else {
                         vy = 0.0f;
                         onGround = true;
@@ -1292,6 +1299,7 @@ private:
     // 1.0 until the first mushroom; multiplied by every one after it, and spent
     // the moment the feet find ordinary ground.
     float bounceMul_ = 1.0f;
+    int bounces_ = 0;
 
     void moveAxis(const WalkWorld &w, int axis, float d) {
         if (d == 0.0f) return;

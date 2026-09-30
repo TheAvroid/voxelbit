@@ -243,11 +243,24 @@ inline LifeKind lifeAtSlot(int slot) {
         // THE GOLDFISH, straight after the cod as fish_ holds it; no steak.
         if (s < kGoldfishCount) return {"goldfish", false, false};
         s -= kGoldfishCount;
+        // THE BOUNDARY WATERS' FOUR (2026-09-30), straight after the goldfish as
+        // fish_ holds them -- every one of them a meal.
+        if (s < kPikeCount) return {"northern pike", true, false};
+        s -= kPikeCount;
+        if (s < kWalleyeCount) return {"walleye", true, false};
+        s -= kWalleyeCount;
+        if (s < kLakeTroutCount) return {"lake trout", true, false};
+        s -= kLakeTroutCount;
+        if (s < kPerchCount) return {"yellow perch", true, false};
+        s -= kPerchCount;
         if (s < kLilyCount) return {};                // a lily pad is not alive
         s -= kLilyCount;
         if (s < kDflyCount) return {"dragonfly", false, true};
         s -= kDflyCount;
-        return {"duck", false, false};                // ...and its ducklings
+        if (s < kDuckCount + kBabyCount) return {"duck", false, false};   // ...and its ducklings
+        s -= kDuckCount + kBabyCount;
+        if (s < kLoonCount) return {"loon", true, false};   // the Boundary Waters' (2026-09-30)
+        return {};                                    // a still far lily pad -- see LakeLife::farPadTick
     }
     s -= kLakeSlots;
     // -- the songbirds in the air (render/birdflock.h) ----------------------
@@ -291,9 +304,15 @@ inline LifeKind lifeAtSlot(int slot) {
         // V2_AIM_DYN: 100% still and mid-leap), but three were needed off the
         // axe, and a frog leaps a metre between them -- the second and third
         // blow went where it had been.
-        if (s < kFrogCount + kSwampFrogCount) return {"frog", true, true};   // the swamp's red-eyed tree frogs too
+        // the swamp's red-eyed tree frogs too; NO MEAT (user 2026-09-30: "dont let
+        // the frog drop any meat")
+        if (s < kFrogCount + kSwampFrogCount) return {"frog", false, true};
         return {};                                          // the spare margin
     }
+    // -- THE BALD EAGLES, last in the band after the gas (user 2026-09-30: "let
+    //    the eagles be hit") -- a meal, on the ordinary rules. Everything else
+    //    back here -- particles, rounds, gas -- is not alive.
+    if (slot >= kEagleSlot0 && slot < kEagleSlot0 + kEagleSlots) return {"eagle", true, false};
     // -- and the particles, which are not alive either ----------------------
     return {};
 }
@@ -585,6 +604,28 @@ class LifeHits {
     int along(const World &w, const Vec3 &from, const Vec3 &to) const {
         int best = -1;
         float bestT = 1e30f;
+        const bool still = (to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y) +
+                               (to.z - from.z) * (to.z - from.z) < 1e-8f;
+        // -- FIRST, EXACTLY: THE NEAREST ANIMAL WHOSE OWN VOXELS IT CROSSES ----
+        //
+        // (user 2026-09-30: "make sure all of the lifes hitboxes are accurate".)
+        // The forgiving box below is what makes a fly or an ant hittable at all,
+        // but where two creatures stand together it steals shots: V2_HITBOX_AUDIT
+        // found a gecko whose every voxel answered as its neighbour, whose grown
+        // box was nearer the eye. So a real hit on a body wins first, whatever
+        // box is in front of it; the forgiveness is only for a shot that touched
+        // no body at all.
+        for (int i = 0; i < kFlyerInstances; ++i) {
+            if (!lifeAtSlot(i).alive()) continue;
+            Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
+            if (!w.flyerBox(i, &mid, &half)) continue;
+            const float t0 = hitBox(from, to, mid, half);
+            if (t0 < 0.0f || t0 >= bestT) continue;
+            float t = 0.0f;
+            if (still ? w.flyerSolidAt(i, from) : w.flyerRayBody(i, from, to, &t))
+                if (t < bestT) bestT = t, best = i;
+        }
+        if (best >= 0) return best;
         for (int i = 0; i < kFlyerInstances; ++i) {
             if (!lifeAtSlot(i).alive()) continue;
             Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
@@ -601,8 +642,6 @@ class LifeHits {
                 const float t0 = hitBox(from, to, mid, half);
                 if (t0 < 0.0f || t0 >= bestT) continue;
                 float t = 0.0f;
-                const bool still = (to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y) +
-                                       (to.z - from.z) * (to.z - from.z) < 1e-8f;
                 if (still ? w.flyerSolidAt(i, from) : w.flyerRayBody(i, from, to, &t))
                     if (t < bestT) bestT = t, best = i;
                 continue;

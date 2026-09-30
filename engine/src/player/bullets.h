@@ -177,8 +177,9 @@ class Bullets {
     // `chip` IS THE GUN'S CRATER, carried by the round to wherever it lands
     // (user 2026-09-29: "double the size of the sphere of the chunk the hunting
     // rifle bullet takes out of the terrain").
-    void launch(const Vec3 &from, const Vec3 &dir, int chip = 1, float speed = kMuzzleRifle) {
-        if (!ready()) return;
+    // Which round it is, or -1 -- see steer.
+    int launch(const Vec3 &from, const Vec3 &dir, int chip = 1, float speed = kMuzzleRifle) {
+        if (!ready()) return -1;
         int slot = -1;
         float oldest = -1.0f;
         for (int i = 0; i < kBulletRounds; ++i) {
@@ -191,7 +192,7 @@ class Bullets {
                 slot = i;
             }
         }
-        if (slot < 0) return;
+        if (slot < 0) return -1;
         const float l = sqrtf(maxf(1e-8f, lengthSq(dir)));
         Round &b = r_[size_t(slot)];
         b = Round{};
@@ -200,6 +201,28 @@ class Bullets {
         b.live = true;
         b.chip = chip;
         b.born = true;   // drawn at the barrel before it is allowed to travel
+        return slot;
+    }
+
+    // -- A ROUND FOLLOWS WHAT IT WAS FIRED AT (user 2026-09-30: "im clearly
+    //    hitting the camel with my bullet but its not registering") ----------
+    // At 120 m/s a round takes a third of a second to cross 40 m, and a running
+    // camel is 1.5 m on by then: the round arrived where the crosshair had been.
+    // The app keeps the point of the animal the crosshair was on and calls this
+    // each frame; the round turns onto it at its own speed, so the shot lands
+    // where it was seen to land. False (and nothing changed) if it is gone,
+    // still at the barrel, or would have to turn more than kSteerMaxRad.
+    static constexpr float kSteerMaxRad = 0.6f;
+    bool steer(int i, const Vec3 &to) {
+        if (i < 0 || i >= kBulletRounds) return false;
+        Round &b = r_[size_t(i)];
+        if (!b.live) return false;
+        const Vec3 d = to - b.pos;
+        const float dl = sqrtf(maxf(1e-8f, lengthSq(d))), sp = sqrtf(maxf(1e-8f, lengthSq(b.vel)));
+        const float cosA = (d.x * b.vel.x + d.y * b.vel.y + d.z * b.vel.z) / (dl * sp);
+        if (cosA < cosf(kSteerMaxRad)) return false;
+        b.vel = d * (sp / dl);
+        return true;
     }
 
     // WHERE THE ROUND WAS AND WHERE IT IS GOING -- see Arrows::LifeF, which
@@ -269,6 +292,10 @@ class Bullets {
                     if (insideWorld(w, next)) {
                         b.live = false;
                         impacts_.push_back({next, dir, b.chip});
+                        static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // where a miss went
+                        if (kSay)
+                            std::printf("v2: round %d stopped in the world after %.1f m at (%.1f %.1f %.1f)\n", i,
+                                        double(b.dist), double(next.x), double(next.y), double(next.z));
                         break;
                     }
                 }

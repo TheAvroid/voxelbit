@@ -100,12 +100,14 @@
 #include "player/helditem.h"
 #include "ui/holotext.h"
 #include "ai/birdflock.h"
+#include "ai/eagles.h"
 #include "ai/bunnies.h"
 #include "ui/assetedit.h"
 #include "ai/lake.h"
 #include "player/toolsound.h"
 #include "platform/lifesound.h"
 #include "platform/soundscape.h"
+#include "player/footsteps.h"
 #include "core/loadtrace.h"
 #include "player/vitals.h"
 #include "player/player.h"
@@ -668,6 +670,12 @@ struct Options {
     // and the toggle in the settings that turns it on without a relaunch.
     bool snow = false;
     float sfx = 1.0f;
+    // THE FOOTSTEPS' OWN LEVEL (user 2026-09-30: "put a slider in settings
+    // under sound for the footstep sounds") -- a gain over the footfalls (and
+    // the landing thuds, and v1's grass loop where that is what plays), ON TOP
+    // of the SFX bus: SFX still takes them with everything else, this takes
+    // them alone. --footsteps on the command line.
+    float footsteps = defaults::kFootsteps;
 
     // ---- how much the hand moves (render/helditem.h) --------------------
     //

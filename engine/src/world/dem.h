@@ -417,12 +417,22 @@ private:
         const double r = double(outCells);
         const double cy = gy < 0.0 ? 0.0 : (gy > double(h_ - 1) ? double(h_ - 1) : gy);
         const double cx = gx < 0.0 ? 0.0 : (gx > double(w_ - 1) ? double(w_ - 1) : gx);
-        float sum = 0.0f;
-        int n = 0;
-        if (ox) { sum += edgeBox(gx < 0.0 ? edgeW_ : edgeE_, h_, cy, r); ++n; }
-        if (oy) { sum += edgeBox(gy < 0.0 ? edgeN_ : edgeS_, w_, cx, r); ++n; }
-        if (n == 0) return hEdge;
-        const float blurred = sum / float(n);
+        // -- EACH BORDER WEIGHTED BY HOW FAR PAST IT THE POINT IS --------------
+        //
+        // (user 2026-09-30, at 13641 2989: "there is a wall of stone".) Past a
+        // CORNER both borders count, and they counted EQUALLY -- so the moment
+        // a point east of the map crossed z = 3000 as well, the north border's
+        // mean switched in at full weight, and the ground stepped 68 m in one
+        // metre (392.4 -> 460.8, measured). Weighted by the distance past each
+        // border, the second one comes in from nothing on the line itself, and
+        // the corner is the smooth blend of the two it always meant to be.
+        const double ex = gx < 0.0 ? -gx : (gx > double(w_ - 1) ? gx - double(w_ - 1) : 0.0);
+        const double ey = gy < 0.0 ? -gy : (gy > double(h_ - 1) ? gy - double(h_ - 1) : 0.0);
+        double sum = 0.0, wsum = 0.0;
+        if (ox) { sum += ex * double(edgeBox(gx < 0.0 ? edgeW_ : edgeE_, h_, cy, r)); wsum += ex; }
+        if (oy) { sum += ey * double(edgeBox(gy < 0.0 ? edgeN_ : edgeS_, w_, cx, r)); wsum += ey; }
+        if (wsum <= 0.0) return hEdge;
+        const float blurred = float(sum / wsum);
         const float k = v2::minf(1.0f, outCells);
         return hEdge + (blurred - hEdge) * k;
     }

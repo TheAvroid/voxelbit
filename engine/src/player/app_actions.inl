@@ -323,6 +323,11 @@
         vitals_.onAttack();
         if (!b.killed) {
             toolSfx_.lifeHit();
+            static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // the hunt test counts wounds too
+            if (kSay) {
+                std::printf("v2: %s hit the %s -- %d of %d\n", certain ? "a round" : "an arrow", kind.name, b.hits, b.needed);
+                std::fflush(stdout);
+            }
             return slot;
         }
         toolSfx_.lifeKilled();
@@ -610,11 +615,21 @@
         // hit. So the view ray is asked first; if it meets a living thing, the
         // round converges ON it, and it goes where the crosshair is.
         float convergeM = kBulletConvergeM;
+        int aimSlot = -1;
+        float aimLocal[3] = {0, 0, 0};
         if (world_.flyersLoaded()) {
             const int s = lifeHits_.along(world_, pos_, pos_ + aim * kBulletRangeM);
             Vec3 at{0, 0, 0};
             float r = 0.0f;
-            if (s >= 0 && world_.flyerAt(s, &at, &r)) convergeM = maxf(1.0f, length(at - pos_));
+            if (s >= 0 && world_.flyerAt(s, &at, &r)) {
+                // THE POINT OF THE BODY THE CROSSHAIR IS ON, not its middle: a
+                // big animal's own voxels where it has them, else its centre
+                Vec3 hit = at;
+                float t = 0.0f;
+                if (world_.flyerRayBody(s, pos_, pos_ + aim * kBulletRangeM, &t)) hit = pos_ + aim * (kBulletRangeM * t);
+                convergeM = maxf(1.0f, length(hit - pos_));
+                if (world_.flyerLocalVox(s, hit, aimLocal, nullptr)) aimSlot = s;
+            }
         }
         // -- ...OR THE GROUND UNDER IT, AND ZEROED FOR THE DROP (user
         //    2026-09-30: every object under one gravity -- core/physrules.h) --
@@ -643,7 +658,20 @@
         // THE HUNTING RIFLE'S CRATER IS TWICE THE ASSAULT RIFLE'S (user
         // 2026-09-29: "double the size of the sphere of the chunk the hunting
         // rifle bullet takes out of the terrain").
-        bullets_.launch(from, dir, hunt ? 2 * kBulletChipVox : kBulletChipVox, muzzle);
+        const int round = bullets_.launch(from, dir, hunt ? 2 * kBulletChipVox : kBulletChipVox, muzzle);
+        // ...AND IT FOLLOWS THAT ANIMAL -- see Bullets::steer and steerRounds
+        if (round >= 0 && round < kBulletRounds) {
+            RoundAim &ra = roundAim_[size_t(round)];
+            ra.slot = aimSlot;
+            for (int k = 0; k < 3; ++k) ra.local[k] = aimLocal[k];
+            ra.kind = aimSlot >= 0 ? lifeKindAt(aimSlot).name : nullptr;
+            static const bool kSayAim = std::getenv("V2_HUNT_TEST") != nullptr;
+            if (kSayAim) {
+                std::printf("v2: aim -- %s%s, converging at %.1f m\n", aimSlot >= 0 ? "on the " : "on nothing",
+                            aimSlot >= 0 ? ra.kind : "", double(convergeM));
+                std::fflush(stdout);
+            }
+        }
         // -- THE MUZZLE FLASH (user 2026-09-30: "also add muzzleflash to the
         //    guns") -- a cone of glowing embers out of the barrel for a few
         //    frames, lighting what is round it -- see Particles::muzzleFlash.
@@ -1216,7 +1244,11 @@
             // NOT FRAIL. `frail` is v1's one-hit rule and it belongs to the
             // WORM, which is the row above and the only thing here small
             // enough for it.
-            case kMarchGecko:      return {"gecko", true, false};
+            // NO MEAT FROM A GECKO, either of them (user 2026-09-30: "dont let
+            // the gecko drop any meat") -- the green one is named here too,
+            // or the default below would hand it a steak.
+            case kMarchGecko:      return {"gecko", false, false};
+            case kMarchGreenGecko: return {"gecko", false, false};
             case kMarchCobra:      return {"cobra", true, false};
             case kMarchScorpion:   return {"scorpion", true, false};
             case kMarchFlamingo:   return {"flamingo", true, false};
@@ -1250,6 +1282,16 @@
             // THE MOOSE (user 2026-09-29: "make the moose 3 hits to kill. 10 hits
             // if its not the axe or arrow") -- the big three's rules exactly.
             case kMarchMoose:      return {"moose", true, false, 10, 3, 3, 2};
+            // THE BOUNDARY WATERS' (2026-09-30): the whitetail is a deer by the
+            // deer's rules; the wolf is big enough for them too; the beaver,
+            // hare and grouse are a meal each; a chipmunk is a mouthful.
+            case kMarchWhitetail:     return {"deer", true, false, 10, 3, 3, 2};
+            case kMarchWhitetailBuck: return {"buck", true, false, 10, 3, 3, 2};
+            case kMarchWolf:          return {"wolf", true, false, 10, 3, 3, 2};
+            case kMarchBeaver:        return {"beaver", true, false};
+            case kMarchHare:          return {"hare", true, false};
+            case kMarchGrouse:        return {"grouse", true, false};
+            case kMarchChipmunk:      return {"chipmunk", false, false};
             // ...AND THE TRAP IS CLOSED. A row that exists in kMarchSpec is an
             // animal: it is alive and it leaves meat unless a case above says
             // otherwise. Only an index past the table is "not life".
@@ -1288,6 +1330,8 @@
         if (s < kButtonSlots) return false;   // a button is not alive
         s -= kButtonSlots;
         if (s < kCritterSlots) return critters_.killSlot(s);
+        // ...and the eagles, at the very end of the band (ai/eagles.h)
+        if (slot >= kEagleSlot0 && slot < kEagleSlot0 + kEagleSlots) return eagles_.killSlot(slot - kEagleSlot0);
         return false;   // the particles
     }
 

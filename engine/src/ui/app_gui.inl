@@ -2691,6 +2691,18 @@
                     //    answer above it as well as below.
                     if (hoverSlider(w, "SFX", opt_.sfx, 0.0f, 2.0f, false, "%.2f"))
                         applyVolumes();
+
+                    // -- 4. THE FOOTSTEPS, ON THEIR OWN -----------------
+                    //
+                    //    (user 2026-09-30: "put a slider in settings under
+                    //    sound for the footstep sounds".) A gain over the
+                    //    footfalls within the SFX bus -- SFX above still moves
+                    //    them with everything else. 0 to twice the default
+                    //    (0.25, user 2026-09-30), so it starts HALF WAY along
+                    //    the track -- Ambient's rule, and its floor on the top.
+                    const float footTop = maxf(0.05f, defaults::kFootsteps * 2.0f);
+                    if (hoverSlider(w, "Footsteps", opt_.footsteps, 0.0f, footTop, false, "%.2f"))
+                        applyVolumes();
                 } else {
                     ImGui::PushStyleColor(ImGuiCol_Text, ui::kNote());
                     ImGui::TextUnformatted(opt_.background

@@ -564,6 +564,80 @@
             steps_.update(dt, (afoot && grass) ? 1.0f : 0.0f);
         }
 
+        // -- ...OR A FOOTFALL PER STEP (player/footsteps.h) -----------------
+        //
+        // THE STRIDE FOLLOWS THE SPEED, the way legs do: stride = 0.35 v + 0.45
+        // metres, so a 1.4 m/s stroll is ~1.5 steps a second, the 4.97 walk
+        // ~2.2, a sprint ~2.4 with a far longer stride. Distance, not time:
+        // like the loop above it is measured from the ground covered, so a
+        // shove or a slide reads honestly, and stopping mid-stride holds the
+        // phase at 0.6 -- the next walk's first foot lands after 40 % of a
+        // stride, promptly but not on the key press.
+        //
+        // A LANDING is the step the loop could never make: the vertical speed
+        // on the frame before touching down picks its weight, from a hop (4 m/s,
+        // silent -- a normal step covers it) to a 14 m/s drop.
+        if (feet_.ready()) {
+            const Vec3 at = player_.pos;
+            const float dx = at.x - stepLastX_, dz = at.z - stepLastZ_;
+            const float moved = std::sqrt(dx * dx + dz * dz);
+            stepLastX_ = at.x;
+            stepLastZ_ = at.z;
+            const float speed = moved / maxf(dt, 1e-4f);
+            const bool grounded = player_.onGround && !player_.fly && !player_.swimming();
+            const bool afoot = grounded && speed > kStepMoveMs && moved < kVitTeleportM;
+
+            // THE GROUND UNDERFOOT, asked only when a foot is about to land
+            auto underfoot = [&]() -> Footsteps::Ground {
+                VoxelTerrain &t = world_.terrain;
+                const float wt = waterTopAt(at.x, at.z);
+                if (wt > -1.0e29f && wt > at.y + 0.03f) return Footsteps::kWater;   // wading
+                if (world_.levelOn()) return Footsteps::kStone;
+                if (t.desertMix(at.x, at.z) >= 0.5f) return Footsteps::kSand;
+                if (t.snowDepthM(at.x, at.z) >= 0.05f) return Footsteps::kSnow;
+                const int ci = int(std::floor(at.x / VOXEL_M)), cj = int(std::floor(at.z / VOXEL_M));
+                TerrainMemo memo;
+                const uint8_t m = t.topMaterial(ci, cj, t.heightVox(ci, cj, memo), memo);
+                if (isSnow(m)) return Footsteps::kSnow;
+                if (isIce(m)) return Footsteps::kIce;
+                if (isSand(m)) return Footsteps::kSand;
+                if (m == mat::ROCK || m == mat::BEDROCK || (m >= mat::STONE_0 && m < mat::STONE_0 + mat::STONE_COUNT))
+                    return Footsteps::kStone;
+                if (isLitter(m)) return Footsteps::kLeaves;
+                if (m == mat::DIRT || m == mat::SILT || m == mat::TILLED || isSoil(m) || isSeed(m))
+                    return Footsteps::kDirt;
+                // THE FOREST FLOOR: under a wood the imagery's ground ramp is
+                // needles under pine and leaf litter under broadleaf
+                if (forestGain() > 0.4f)
+                    return (t.woodBit(at.x, at.z) & (kWoodPine | kWoodSwamp)) ? Footsteps::kNeedles
+                                                                              : Footsteps::kLeaves;
+                return Footsteps::kGrass;
+            };
+
+            // A MUSHROOM: the player never touches down on one -- the landing
+            // IS the launch -- so it is its own event, not a landing.
+            if (player_.bounceCount() != feetBounces_) {
+                feetBounces_ = player_.bounceCount();
+                feet_.bounce(player_.bounceChain());
+            }
+            if (grounded && !feetWasGround_ && feetAirVy_ < -4.0f) {
+                feet_.land(underfoot(), (-feetAirVy_ - 4.0f) / 10.0f);
+                stepPhase_ = 0.3f;   // the landing WAS a footfall
+            } else if (afoot) {
+                const bool run = speed > player_.walk * 1.35f;
+                stepPhase_ += moved / (0.35f * speed + 0.45f);
+                if (stepPhase_ >= 1.0f) {
+                    stepPhase_ -= std::floor(stepPhase_);
+                    feet_.step(underfoot(), run);
+                }
+            } else if (grounded) {
+                stepPhase_ = 0.6f;
+            }
+            if (!grounded) feetAirVy_ = player_.vy;
+            feetWasGround_ = grounded;
+            feet_.tick(dt);
+        }
+
         // -- the swing -------------------------------------------------------
         //
         // POLLED, NOT LATCHED FROM THE EVENT, for the reason the X modifier on

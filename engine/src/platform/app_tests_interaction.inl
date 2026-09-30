@@ -4427,6 +4427,7 @@
     // hit to disk, because a flicker is something to LOOK at.
     static constexpr double kFellLiveHitEveryS = 0.8;
     int fellLiveHits_ = 0, fellLiveShot_ = -1000;
+    int fellLiveEarly_ = 1000;   // frames since the cut, for the per-frame census
     float fellLiveTrunkX_ = 0.0f, fellLiveTrunkZ_ = 0.0f;
     uint32_t fellLiveShotMask_ = 0;
     float fellLiveTx_ = 0.0f, fellLiveTz_ = 0.0f;
@@ -4648,6 +4649,7 @@
                 return;
             }
             fellLiveCut_ = true;
+            fellLiveEarly_ = 0;
             fellLiveT0_ = now;
             fellLiveTx_ = fellLiveTrunkX_;
             fellLiveTz_ = fellLiveTrunkZ_;
@@ -4655,6 +4657,15 @@
             fellLivePhys0_ = physics_.stepSumMs();
             std::fflush(stdout);
             return;
+        }
+        // THE FIRST FRAMES AFTER THE CUT, ONE BY ONE (user 2026-09-30: "right
+        // when the tree falls from being felled it dissapears very briefly"):
+        // the standing slot's mesh and whether the body is drawn, per frame.
+        if (fellLiveEarly_ < 45) {
+            std::string cen;
+            world_.felledCensus(physics_, simMs_, fellLiveTx_, fellLiveTz_, 35.0f, &cen);
+            std::printf("  live     frame %2d %+6.0f ms: %s\n", fellLiveEarly_, simMs_ - fellLiveSim0_, cen.c_str());
+            ++fellLiveEarly_;
         }
         const double ms = std::chrono::duration<double, std::milli>(now - fellLiveLast_).count();
         fellLiveLast_ = now;
@@ -4785,6 +4796,14 @@
                         world_.frozenPieces(), wm, wn, wo, fellLiveStream_ / n,
                         (wp.blasMs - fellLiveProf_.blasMs) / n, (wp.tlasMs - fellLiveProf_.tlasMs) / n,
                         fellLiveLife_ / n, fellLivePub_ / n, simMs_ - fellLiveSim0_);
+            // ...AND WHAT IS ON THE SPOT: a whole trunk still alive after the
+            // break, or a tree still standing where it was, is the duplicate
+            // (user 2026-09-30) -- see World::felledCensus.
+            {
+                std::string cen;
+                world_.felledCensus(physics_, simMs_, fellLiveTx_, fellLiveTz_, 35.0f, &cen);
+                std::printf("  live     census %+6.0f ms: %s\n", simMs_ - fellLiveSim0_, cen.c_str());
+            }
             fellLiveProf_ = wp;
             fellLiveStream_ = fellLiveLife_ = fellLivePub_ = 0.0;
             std::fflush(stdout);
@@ -4941,7 +4960,16 @@
         bool down = false;
         for (; blows < 60 && !down; ++blows) {
             const float off = (float(blows % 11) - 5.0f) * 0.12f;
-            const Vec3 eye{wx + 3.0f, cutY + (float(blows % 3) - 1.0f) * 0.1f, wz + off};
+            // V2_FELL_BAND=<m>: the blows spread over a band that tall, top to
+            // bottom -- a notch taken right out, so the top stands on nothing
+            // (user 2026-09-30, "when I take out a notch ... its floating")
+            static const float band = [] {
+                const char *e = std::getenv("V2_FELL_BAND");
+                return e ? float(std::atof(e)) : 0.0f;
+            }();
+            const float dy = band > 0.0f ? (float(blows % 5) / 4.0f - 0.5f) * band
+                                         : (float(blows % 3) - 1.0f) * 0.1f;
+            const Vec3 eye{wx + 3.0f, cutY + dy, wz + off};
             const Vec3 dir{-1.0f, 0.0f, 0.0f};
             if (!world_.carveModel(so, eye, dir, 5.0f, kDigRadiusVox, &spoilVol_, &spoilN_,
                                    &spoilAt_, &spoilYaw_))

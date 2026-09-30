@@ -394,6 +394,7 @@
         toolSfx_.close();
         lifeVoices_.close();
         scape_.close();
+        feet_.close();
         audio_.close();
         saveWindowPlacement();
 
@@ -549,6 +550,17 @@
     // THE GRASS UNDERFOOT -- v1's sound/footsteps/grass.mp4, the same looping
     // element faded by gain. See the footstep block in app_capture.inl.
     vb::Ambience steps_;
+    // ...or, where sound/nature/steps is there, a footfall per step from the
+    // ground underfoot -- player/footsteps.h. stepPhase_ is how far into the
+    // current stride you are; the two after it catch a landing.
+    Footsteps feet_;
+    float stepPhase_ = 0.6f;
+    bool feetWasGround_ = true;
+    float feetAirVy_ = 0.0f;
+    int feetBounces_ = 0;   // Player::bounceCount last heard -- see the mushroom in footsteps.h
+    // Where a footfall sits on the SFX bus: the takes are levelled to -20 dBFS
+    // RMS on their loudest 100 ms, and 0.42 puts a walk a little under the axe.
+    static constexpr float kFootGain = 0.42f;
     float stepLastX_ = 0.0f, stepLastZ_ = 0.0f;
     ToolSounds toolSfx_;
 
@@ -584,7 +596,8 @@
         desertBed_.setMasterGain(kDesertBedGain * opt_.ambience * m);
         scape_.setMasterGain(opt_.ambience * m);
         scape_.setSfxGain(opt_.sfx * m);
-        steps_.setMasterGain(kStepGain * opt_.sfx * m);
+        steps_.setMasterGain(kStepGain * opt_.sfx * opt_.footsteps * m);
+        feet_.setGain(kFootGain * opt_.sfx * opt_.footsteps * m);
         toolSfx_.setGain(opt_.sfx * m);
         lifeVoices_.setGain(opt_.sfx * m);
     }
@@ -1050,6 +1063,35 @@
     // The one-off "f9 records" line, and whether it has been spent. See the
     // reload branch in onKeyEvent for why this is raised there of all places.
     double recHintAt_ = -1.0;
+    // -- WHAT EACH ROUND IN FLIGHT WAS FIRED AT -- see steerRounds
+    struct RoundAim {
+        int slot = -1;              // the life slot the crosshair was on, or -1
+        float local[3] = {0, 0, 0}; // ...and the point of it, in its own voxel grid
+        const char *kind = nullptr; // what it was, so a recycled slot is not chased
+    };
+    RoundAim roundAim_[kBulletRounds];
+    // Each frame before the rounds move: every round aimed at an animal turns
+    // onto the point of it the crosshair was on, where that animal is NOW.
+    void steerRounds() {
+        for (int i = 0; i < kBulletRounds; ++i) {
+            RoundAim &ra = roundAim_[size_t(i)];
+            if (ra.slot < 0) continue;
+            Vec3 to{0, 0, 0};
+            const LifeKind lk = lifeKindAt(ra.slot);
+            // (the aimed voxel as the animal is posed NOW -- see World::flyerSolidNear)
+            if (lk.alive() && lk.name == ra.kind) world_.flyerSolidNear(ra.slot, ra.local);
+            if (!lk.alive() || lk.name != ra.kind || !world_.flyerWorldOf(ra.slot, ra.local, &to) ||
+                !bullets_.steer(i, to)) {
+                static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;
+                if (kSay && bullets_.at(i, nullptr)) {
+                    std::printf("v2: round %d stops following the %s (%s)\n", i, ra.kind ? ra.kind : "?",
+                                !lk.alive() ? "it is gone" : lk.name != ra.kind ? "slot recycled" : "past it / behind");
+                    std::fflush(stdout);
+                }
+                ra.slot = -1;   // gone, recycled, or behind it: the round flies on as it is
+            }
+        }
+    }
     // IS TAB HELD DOWN RIGHT NOW -- the recorder's chord (see onKeyEvent).
     // Asked of Windows, not tracked from key events: a key let go while
     // the window was unfocused never sends its release, and a stuck flag would
@@ -1120,6 +1162,7 @@
     // ...and the songbirds in the sky, which are not the perched ones in a
     // different state -- see render/birdflock.h.
     BirdFlock flock2_;
+    Eagles eagles_;   // the bald eagles over the birch -- ai/eagles.h
     Bunnies bunnies_;
     Bees bees_;
     Critters critters_;

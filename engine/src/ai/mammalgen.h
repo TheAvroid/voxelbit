@@ -99,7 +99,31 @@ enum Species : int {
     // porcupine and armadillo as well. and the bunny")
     kRedFox, kMoose, kPorcupine, kArmadillo, kRabbit,
     // ...AND THE MOUSE (user 2026-09-29: "procedurally generate the mouse")
-    kMouse, kSpeciesCount
+    kMouse,
+    // THE BOUNDARY WATERS' OWN (user 2026-09-30: "a birch life overhaul, remove
+    // any life that doesnt naturally go there, and procedurally generate any
+    // life that does") -- the birch band is the BWCA, Minnesota. Sizes and
+    // markings from Wikipedia (White-tailed deer, Wolf, North American beaver,
+    // Snowshoe hare, Eastern chipmunk, Ruffed grouse):
+    //   WHITE-TAILED DEER  0.53-1.2 m at the shoulder; reddish-brown summer coat,
+    //                      a white throat, eye ring and muzzle band, the tail
+    //                      brown above and white below -- raised as a FLAG when
+    //                      it runs. The buck's main beam sweeps forward with the
+    //                      tines standing up off it. It GALLOPS; the mule deer stots.
+    //   GRAY WOLF          0.80-0.85 m at the shoulder, 1.05-1.6 m long, a
+    //                      29-50 cm tail; grizzled grey, brown and black, pale
+    //                      below. The Great Lakes wolf, in packs.
+    //   BEAVER             74-90 cm head and body, a 20-35 cm flat scaly tail;
+    //                      dark brown, orange incisors, webbed hind feet.
+    //   SNOWSHOE HARE      41-52 cm; hind feet 12-15 cm, long and broad; ears
+    //                      6-7 cm; grizzled rusty-brown in summer, a dark line
+    //                      down the back, white belly, black ear tips.
+    //   EASTERN CHIPMUNK   30 cm with its tail; reddish-brown, five dark stripes
+    //                      down the back with pale ones between, pale face stripes.
+    //   RUFFED GROUSE      40-50 cm; mottled grey-brown, a black RUFF on the neck,
+    //                      a barred fan tail with a broad black band near the end.
+    kWhitetail, kWhitetailBuck, kWolf, kBeaver, kHare, kChipmunk, kGrouse,
+    kSpeciesCount
 };
 // THE WOOD'S TWO SMALL ONES (user 2026-09-29: "procedurally generate the
 // skunk. also procudurally generate a squirrel. the squirrel can run up trees.
@@ -135,6 +159,17 @@ inline float sizeOf(Species sp) {
     if (sp == kArmadillo) return 0.85f;
     if (sp == kRabbit) return 0.90f;
     if (sp == kMouse) return 1.0f;
+    // THE BOUNDARY WATERS' SMALL ONES, on the same deer-scale convention: the
+    // beaver 1.7 m with its paddle (twice life, as the others), the hare a
+    // shade over the cottontail, the chipmunk the squirrel's body well under.
+    if (sp == kBeaver) return 1.0f;
+    if (sp == kHare) return 1.0f;
+    if (sp == kChipmunk) return 0.70f;
+    // THE GROUSE is modelled in its own metres, like the penguin, and drawn
+    // at 2.5 -- a bird 45 cm long is eleven voxels at 2.5 and five at 1.
+    if (sp == kGrouse) return 2.5f;
+    // THE WOLF is modelled in its own metres (0.82 m at the withers) and drawn
+    // at 2, the deer's own scale, so the pair stand in their true proportion.
     // THE MOOSE IS MODELLED IN ITS OWN METRES (1.95 m at the hump, a bull) and
     // drawn at 1.5 -- not the deer's 2, which would stand it 3.9 m at the
     // shoulder over a 1.8 m deer; at 1.5 it is 2.9 m, a head and more over them.
@@ -238,6 +273,50 @@ inline ClipSpec clipSpecAtSize1(Species sp, int clip) {
             default:         return ClipSpec{11, 12.0f, 0};
         }
     }
+    if (sp == kBeaver) {   // see beaverPose
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 16.0f, 0};   // the humped waddle
+            case kClipRun:   return ClipSpec{12, 24.0f, 0};
+            case kClipIdle:  return ClipSpec{16, 5.0f, 0};    // sat up, grooming
+            case kClipGraze: return ClipSpec{12, 9.0f, 0};    // gnawing at a stem
+            case kClipDrink: return ClipSpec{12, 7.0f, 0};
+            case kClipAlert: return ClipSpec{12, 12.0f, 7};   // THE TAIL SLAP, then hunched
+            default:         return ClipSpec{};
+        }
+    }
+    if (sp == kHare) {   // see harePose -- the cottontail's hop, bigger
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{11, 12.0f, 0};
+            case kClipRun:   return ClipSpec{11, 30.0f, 0};
+            case kClipIdle:  return ClipSpec{12, 6.0f, 0};
+            case kClipGraze: return ClipSpec{12, 8.0f, 0};
+            case kClipDrink: return ClipSpec{12, 8.0f, 0};
+            case kClipAlert: return ClipSpec{8, 8.0f, 4};     // crouched flat, ears up, FROZEN
+            default:         return ClipSpec{};
+        }
+    }
+    if (sp == kChipmunk) {   // see chipPose -- the squirrel's, quicker
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 16.0f, 0};
+            case kClipRun:   return ClipSpec{12, 30.0f, 0};
+            case kClipIdle:  return ClipSpec{16, 7.0f, 0};
+            case kClipGraze: return ClipSpec{12, 10.0f, 0};
+            case kClipDrink: return ClipSpec{12, 7.0f, 0};
+            case kClipAlert: return ClipSpec{10, 16.0f, 2};
+            default:         return ClipSpec{};
+        }
+    }
+    if (sp == kGrouse) {   // see grouseFrame
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 14.0f, 0};   // the head-bobbing walk
+            case kClipRun:   return ClipSpec{12, 22.0f, 0};
+            case kClipIdle:  return ClipSpec{16, 5.0f, 0};
+            case kClipGraze: return ClipSpec{12, 8.0f, 0};    // pecking at buds
+            case kClipDrink: return ClipSpec{12, 7.0f, 0};
+            case kClipAlert: return ClipSpec{12, 10.0f, 6};   // THE DISPLAY: fan up, ruff out, then held
+            default:         return ClipSpec{};
+        }
+    }
     if (sp == kPenguin || sp == kPenguinChick) {   // see penguinFrame
         switch (clip) {
             case kClipWalk:  return ClipSpec{16, 16.0f, 0};
@@ -251,8 +330,10 @@ inline ClipSpec clipSpecAtSize1(Species sp, int clip) {
     }
     switch (clip) {
         case kClipWalk:  return bear ? ClipSpec{16, 14.0f, 0} : ClipSpec{16, 16.0f, 0};
-        // the fox runs the bear's gallop (a fox does not stot) -- see foxPose
-        case kClipRun:   return (bear || sp == kFox || sp == kRedFox) ? ClipSpec{12, 30.0f, 0} : ClipSpec{12, 24.0f, 0};
+        // the fox runs the bear's gallop (a fox does not stot) -- see foxPose;
+        // so do the wolf and the WHITE-TAILED deer, which gallops, flag up
+        case kClipRun:   return (bear || sp == kFox || sp == kRedFox || sp == kWolf || sp == kWhitetail ||
+                                 sp == kWhitetailBuck) ? ClipSpec{12, 30.0f, 0} : ClipSpec{12, 24.0f, 0};
         case kClipIdle:  return ClipSpec{16, 5.0f, 0};
         case kClipGraze: return bear ? ClipSpec{12, 6.0f, 0} : ClipSpec{12, 7.0f, 0};
         case kClipDrink: return ClipSpec{12, 7.0f, 0};
@@ -622,6 +703,84 @@ inline Body bodyOf(Species sp) {
         b.skullR = {0.085f, 0.10f, 0.085f};
         b.snoutLen = 0.10f, b.snoutR0 = 0.05f, b.snoutR1 = 0.035f;
         b.tailBase = {0.0f, 1.08f, 0.42f}, b.tailLen = 0.70f;
+        return b;
+    }
+    if (sp == kWhitetail || sp == kWhitetailBuck) {
+        // WHITE-TAILED DEER (Odocoileus virginianus -- the northern race, the
+        // big one): the mule deer's frame, a finer head with smaller ears, and
+        // the FLAG -- a long broad tail, brown above and white beneath. The doe
+        // is the buck at 0.9, as the mule deer's.
+        b = bodyOf(sp == kWhitetail ? kDoe : kBuck);
+        b.skullR = {0.08f, 0.12f, 0.095f};
+        b.snoutLen = 0.19f, b.snoutR0 = 0.065f, b.snoutR1 = 0.05f;
+        b.tailBase = {0.0f, 1.60f, 0.90f}, b.tailLen = 0.30f;
+        return b;
+    }
+    if (sp == kWolf) {
+        // GRAY WOLF (Canis lupus -- the Great Lakes wolf), in its own metres:
+        // 0.82 m at the withers, 1.25 m nose to rump, a deep narrow chest over
+        // long legs, a broad head with a long muzzle, short pointed ears, and a
+        // straight bushy tail carried low. Drawn at 2 (see sizeOf).
+        b.SX = 9, b.SY = 21, b.SZ = 12;
+        b.sc = 1.0f;
+        b.chest = {0.0f, 0.52f, 0.60f}, b.chestR = {0.15f, 0.20f, 0.19f};
+        b.barrel = {0.0f, 0.82f, 0.61f}, b.barrelR = {0.13f, 0.30f, 0.14f};
+        b.rump = {0.0f, 1.10f, 0.63f}, b.rumpR = {0.12f, 0.15f, 0.14f};
+        b.thigh = {0.08f, 1.10f, 0.53f}, b.thighR = {0.06f, 0.12f, 0.14f};
+        b.shoulder = {0.08f, 0.54f, 0.62f};
+        b.topF = {0.08f, 0.54f, 0.48f}, b.footF = {0.08f, 0.52f, 0.03f};
+        b.topH = {0.08f, 1.12f, 0.52f}, b.footH = {0.08f, 1.18f, 0.03f};
+        b.l1F = 0.23f, b.l2F = 0.25f, b.l1H = 0.25f, b.l2H = 0.30f;
+        b.rUpF = 0.055f, b.rLoF = 0.035f, b.rUpH = 0.07f, b.rLoH = 0.035f;
+        b.shiftF = 0.35f, b.shiftH = 0.30f;
+        b.bearLegs = false;
+        b.neckBase = {0.0f, 0.40f, 0.70f}, b.head = {0.0f, 0.18f, 0.75f};
+        b.neckR0 = 0.13f, b.neckR1 = 0.10f;
+        b.skullR = {0.095f, 0.12f, 0.09f};
+        b.snoutLen = 0.20f, b.snoutR0 = 0.06f, b.snoutR1 = 0.04f;
+        b.tailBase = {0.0f, 1.22f, 0.64f}, b.tailLen = 0.46f;
+        return b;
+    }
+    if (sp == kBeaver) {
+        // NORTH AMERICAN BEAVER (Castor canadensis): a heavy humped body low on
+        // short legs -- plantigrade, the hind feet big and webbed -- a blunt
+        // round head with small ears, and the PADDLE: a flat, scaled, black
+        // tail, trailing on the ground as it walks (see render). Deer-scale
+        // metres, drawn at 1: 1.7 m nose to paddle-tip, twice life.
+        b.SX = 10, b.SY = 22, b.SZ = 10;
+        b.sc = 1.0f;
+        b.chest = {0.0f, 0.42f, 0.30f}, b.chestR = {0.18f, 0.17f, 0.17f};
+        b.barrel = {0.0f, 0.70f, 0.34f}, b.barrelR = {0.26f, 0.32f, 0.26f};
+        b.rump = {0.0f, 1.00f, 0.32f}, b.rumpR = {0.24f, 0.20f, 0.22f};
+        b.thigh = {0.14f, 0.98f, 0.20f}, b.thighR = {0.08f, 0.13f, 0.12f};
+        b.shoulder = {0.13f, 0.44f, 0.26f};
+        b.topF = {0.14f, 0.44f, 0.16f}, b.footF = {0.15f, 0.40f, 0.03f};
+        b.topH = {0.15f, 1.00f, 0.18f}, b.footH = {0.16f, 1.08f, 0.03f};
+        b.l1F = 0.08f, b.l2F = 0.08f, b.l1H = 0.10f, b.l2H = 0.10f;
+        b.rUpF = 0.05f, b.rLoF = 0.04f, b.rUpH = 0.07f, b.rLoH = 0.05f;
+        b.shiftF = 0.30f, b.shiftH = 0.30f;
+        b.bearLegs = true;
+        b.neckBase = {0.0f, 0.30f, 0.32f}, b.head = {0.0f, 0.18f, 0.30f};
+        b.neckR0 = 0.14f, b.neckR1 = 0.12f;
+        b.skullR = {0.11f, 0.12f, 0.10f};
+        b.snoutLen = 0.10f, b.snoutR0 = 0.085f, b.snoutR1 = 0.07f;
+        b.tailBase = {0.0f, 1.08f, 0.25f}, b.tailLen = 0.50f;   // rooted in the rump
+        return b;
+    }
+    if (sp == kHare) {
+        // SNOWSHOE HARE (Lepus americanus): the cottontail's frame on longer
+        // legs, the hind feet BIG -- the snowshoes (see render) -- ears a little
+        // shorter than a jackrabbit's, black-tipped.
+        b = bodyOf(kRabbit);
+        b.l1H = 0.14f, b.l2H = 0.14f;
+        b.footH = {0.10f, 0.96f, 0.03f};
+        return b;
+    }
+    if (sp == kChipmunk) {
+        // EASTERN CHIPMUNK (Tamias striatus): the squirrel's frame, the tail
+        // shorter and far thinner (see render), drawn at 0.7 (at 0.55 it was 22 voxels).
+        b = bodyOf(kSquirrel);
+        b.tailLen = 0.50f;
         return b;
     }
     if (sp == kFox) {
@@ -1362,6 +1521,356 @@ inline Pose squirrelPose(const Body &b, int clip, int f) {
     return p;
 }
 
+// -- THE BOUNDARY WATERS' POSES ------------------------------------------------
+
+// THE WHITE-TAILED DEER: the mule deer's walk, idle, graze and drink -- but it
+// does not stot, it GALLOPS (the bear's footfall on its own long legs), head up
+// and the white FLAG straight up behind; and its alert adds the head-bob and a
+// half-raised tail to the stamp. At rest the tail hangs, brown side out.
+inline Pose whitetailPose(const Body &b, int clip, int f) {
+    if (clip == kClipRun) {
+        Pose p = bearPose(b, clip, f);
+        p.pivot = {0.0f, 1.06f, 0.79f};
+        p.head = b.head + CV{0.0f, 0.0f, 0.04f};
+        p.hPitch = 0.10f;
+        p.tail = 1.0f;
+        p.earBack = 0.5f;
+        return p;
+    }
+    Pose p = deerPose(b, clip, f);
+    if (clip == kClipAlert) {
+        p.tail = 0.3f + 0.4f * smooth01(float(f) / 3.0f);
+        if (f >= 5) p.head = p.head + CV{0.0f, 0.0f, (f & 1) ? -0.07f : 0.02f};   // the bob
+    } else {
+        p.tail = std::min(p.tail, 0.12f);
+    }
+    return p;
+}
+
+// THE WOLF: the deer's walk on its own long legs at three-quarters of the
+// stride, the bear's gallop, the head carried low as it travels and the tail
+// low -- straight out behind at the run, level when it stops and STARES (the
+// alert: head low, ears pricked forward, fixed on you).
+inline Pose wolfPose(const Body &b, int clip, int f) {
+    Pose p = clip == kClipRun ? bearPose(b, clip, f) : deerPose(b, clip, f);
+    Pose st;
+    standFeet(b, &st);
+    constexpr float kStride = 0.75f;
+    for (int k = 0; k < 4; ++k) {
+        p.foot[k] = st.foot[k] + (p.foot[k] - st.foot[k]) * kStride;
+        p.shift[k] *= kStride;
+    }
+    p.off = p.off * 0.7f;
+    if (clip == kClipRun) p.pivot = {0.0f, 0.82f, 0.61f};
+    if (clip == kClipWalk) {
+        p.head = p.head + CV{0.0f, 0.0f, -0.06f};
+        p.hPitch -= 0.10f;
+    }
+    if (clip == kClipAlert) {
+        const float u = smooth01(float(f) / 3.0f);
+        p.head = b.head + CV{0.0f, -0.02f, -0.07f * u};
+        p.hPitch = -0.15f * u;
+        p.earBack = -0.35f * u;
+        p.foot[0].z = st.foot[0].z, p.foot[0].y = st.foot[0].y;   // no stamp: it stands and watches
+    }
+    p.tail = clip == kClipRun ? 0.55f : clip == kClipAlert ? 0.45f : 0.12f;
+    return p;
+}
+
+// THE BEAVER: the skunk's amble, low and humped, the paddle trailing flat on
+// the ground; it sits up on its haunches to groom, gnaws with its head up at a
+// stem, and its alarm is the famous TAIL SLAP -- the paddle up over the back,
+// then brought down hard -- before it bolts for the water.
+inline Pose beaverPose(const Body &b, int clip, int f) {
+    if (clip == kClipAlert) {
+        Pose p;
+        p.pivot = {0.0f, 1.00f, 0.32f};
+        standFeet(b, &p);
+        const float up = f <= 3 ? smooth01(float(f) / 3.0f) : 0.0f;   // raised 0-3, SLAPPED at 4
+        p.tail = 0.95f * up;
+        p.pitch = -0.08f;
+        p.off = {0.0f, 0.0f, f == 4 ? -0.02f : 0.01f};   // the jolt of the slap
+        p.head = b.head + CV{0.0f, 0.0f, -0.03f};
+        p.hPitch = -0.10f;
+        p.earBack = 0.3f;
+        return p;
+    }
+    Pose p = skunkPose(b, clip, f);
+    p.pivot = {0.0f, 0.70f, 0.34f};
+    p.tail = clip == kClipRun ? 0.12f : 0.0f;
+    if (clip == kClipIdle) {
+        // SAT UP ON THE PADDLE, the forepaws working over the face and fur
+        const float ph = 2.0f * kPi * float(f) / 16.0f;
+        p.pivot = {0.0f, 1.00f, 0.18f};
+        p.pitch = 0.55f;
+        p.crouch = 0.8f;
+        p.hangY = -0.06f, p.hangZ = -0.10f + 0.05f * std::sin(2.0f * ph);
+        p.head = b.head;
+        p.hPitch = -0.50f + 0.08f * std::sin(2.0f * ph);
+        p.tail = 0.0f;
+    } else if (clip == kClipGraze) {
+        // GNAWING: the head up and forward at a stem, the jaw working
+        p.head = {0.0f, 0.14f, 0.36f + 0.012f * std::sin(float(f) * kPi / 2.0f)};
+        p.hPitch = 0.25f;
+    }
+    return p;
+}
+
+// THE SNOWSHOE HARE: the cottontail's hop (the population's own keys) and its
+// sitting clips; the run is the same hop stretched half again and played fast;
+// and alarmed it does what a hare does first -- FREEZES, pressed flat, ears up.
+inline Pose harePose(const Body &b, int clip, int f) {
+    if (clip == kClipAlert) {
+        Pose p;
+        p.pivot = {0.0f, 0.84f, 0.26f};
+        standFeet(b, &p);
+        p.head = b.head + CV{0.0f, 0.02f, -0.03f};
+        p.pitch = -0.05f;
+        p.off = {0.0f, 0.0f, -0.03f};
+        p.earBack = -0.25f;
+        p.hPitch = 0.05f + (f >= 5 ? 0.03f * float(f & 1) : 0.0f);   // the nose working
+        return p;
+    }
+    Pose p = rabbitPose(b, clip == kClipRun ? int(kClipWalk) : clip, f);
+    if (clip == kClipRun) {
+        Pose st;
+        standFeet(b, &st);
+        for (int k = 0; k < 4; ++k) {
+            p.foot[k] = st.foot[k] + (p.foot[k] - st.foot[k]) * 1.5f;
+            p.shift[k] *= 1.5f;
+        }
+        p.pitch *= 1.3f;
+        p.earBack = 0.9f;
+    }
+    return p;
+}
+
+// THE CHIPMUNK: the squirrel's hop, sit-up, forage and freeze -- and it runs
+// with the thin tail held straight UP, where the squirrel's streams behind.
+inline Pose chipPose(const Body &b, int clip, int f) {
+    Pose p = squirrelPose(b, clip, f);
+    if (clip == kClipRun) p.tail = 1.0f, p.tailFlick = 0.0f;
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// THE RUFFED GROUSE, GROWN FROM CODE -- the penguin's route: a bird is not a
+// quadruped, so it has its own pose and its own frame, on the same clips.
+//
+// Bonasa umbellus, 40-50 cm: a chunky, chicken-shaped ground bird, mottled
+// grey-brown, a small crest, a black RUFF of feathers on each side of the neck,
+// and a FAN of a tail -- barred, with a broad black band near its end and a pale
+// tip. It walks with the head bobbing, pecks at buds, and its display is the one
+// every hunter knows: the fan up and spread, the ruff flared, the crest raised.
+// Modelled in its own metres, drawn at 2.5 (see sizeOf).
+// ---------------------------------------------------------------------------
+struct GrousePose {
+    float lean = 0.0f, bob = 0.0f;          // the body tipped forward about the feet, and lifted
+    float headY = 0.0f, headZ = 0.0f;       // the head's bob, along the body and up
+    float hPitch = 0.0f, hYaw = 0.0f;
+    float display = 0.0f;                   // 0 going about .. 1 the full display
+    float footY[2] = {0.0f, 0.0f}, footZ[2] = {0.0f, 0.0f};
+};
+
+inline GrousePose grousePose(int clip, int f, int frames) {
+    GrousePose p;
+    const float t = float(f) / float(std::max(1, frames));
+    const float ph = 2.0f * kPi * t;
+    switch (clip) {
+        case kClipWalk:
+        case kClipRun: {
+            // THE HEAD BOBS WITH THE STEP: thrust forward as a foot lifts, held
+            // still in space while the body walks up under it
+            const bool run = clip == kClipRun;
+            const float stepL = run ? 0.12f : 0.07f;
+            for (int k = 0; k < 2; ++k) {
+                const float u = std::sin(ph + (k ? kPi : 0.0f));
+                p.footY[k] = -stepL * 0.5f * u;
+                p.footZ[k] = std::max(0.0f, u) * (run ? 0.035f : 0.025f);
+            }
+            p.headY = (run ? -0.012f : -0.022f) * std::cos(2.0f * ph);
+            p.lean = run ? 0.28f : 0.04f;
+            p.bob = 0.006f * std::fabs(std::cos(ph));
+            p.hPitch = run ? 0.25f : 0.0f;
+            break;
+        }
+        case kClipIdle: {
+            p.hYaw = 0.7f * std::clamp(1.5f * std::sin(ph), -1.0f, 1.0f);
+            p.hPitch = 0.10f * std::sin(2.0f * ph);
+            p.display = (f >= 9 && f <= 11) ? 0.15f : 0.0f;   // a flick of the tail
+            break;
+        }
+        case kClipGraze:
+        case kClipDrink: {
+            // PECKING: tipped forward, the bill down to the buds, twice a cycle
+            const float u = 0.5f - 0.5f * std::cos(2.0f * ph);
+            p.lean = 0.35f + 0.15f * u;
+            p.hPitch = -0.6f - 0.4f * u;
+            p.headY = -0.01f * u;
+            break;
+        }
+        case kClipAlert: {
+            // THE DISPLAY: the fan swings up and opens, the ruff flares, the
+            // crest lifts; then it holds there, strutting, the fan shivering
+            p.display = smooth01(float(f) / 5.0f);
+            p.lean = -0.10f * p.display;
+            p.hPitch = 0.20f * p.display;
+            p.headZ = 0.015f * p.display;
+            if (f >= 6) {
+                p.hYaw = 0.25f * std::sin(float(f - 6) * kPi / 3.0f);
+                p.footZ[(f / 2) & 1] = 0.02f;
+                p.display = 0.95f + 0.05f * float(f & 1);
+            }
+            break;
+        }
+        default: break;
+    }
+    return p;
+}
+
+inline VoxModel grouseFrame(int clip, int f, int frames) {
+    const GrousePose ps = grousePose(clip, f, frames);
+    const float size = sizeOf(kGrouse), V = 0.1f / size;
+    const float GX = 0.40f, GY = 0.68f, GZ = 0.52f;   // own metres: bill at y ~0.04, the fan back to 0.64
+    const int SX = int(GX / V + 0.5f), SY = int(GY / V + 0.5f), SZ = int(GZ / V + 0.5f);
+    const float cx = 0.5f * GX;
+    const CV P0{cx, 0.30f, 0.0f};   // between the feet
+
+    auto rotX = [](CV v, float a) { const float c = std::cos(a), s = std::sin(a); return CV{v.x, v.y * c - v.z * s, v.y * s + v.z * c}; };
+    auto rotZ = [](CV v, float a) { const float c = std::cos(a), s = std::sin(a); return CV{v.x * c - v.y * s, v.x * s + v.y * c, v.z}; };
+    // grid -> body: undo the bob and the lean (which tips the top toward -y)
+    auto toBody = [&](CV p) { return rotX(p - P0 - CV{0.0f, 0.0f, ps.bob}, -ps.lean) + P0; };
+    const float disp = std::clamp(ps.display, 0.0f, 1.0f);
+
+    const CV bodyC{cx, 0.31f, 0.19f}, bodyR{0.085f, 0.15f, 0.09f};
+    const CV breastC{cx, 0.20f, 0.18f}, breastR{0.078f, 0.09f, 0.085f};
+    const CV neckRoot{cx, 0.17f, 0.24f};
+    const CV headC = CV{cx, 0.10f + ps.headY, 0.29f + ps.headZ};
+    const float headR = 0.040f;
+    // the head's own frame, turned and tipped about the neck's root
+    auto headL = [&](CV q) {   // body -> head-local (unturned)
+        CV r = q - neckRoot;
+        r = rotZ(r, -ps.hYaw);
+        r = rotX(r, ps.hPitch);
+        return r + neckRoot;
+    };
+    auto headW = [&](CV q) {   // head-local -> body, the inverse
+        CV r = q - neckRoot;
+        r = rotX(r, -ps.hPitch);
+        r = rotZ(r, ps.hYaw);
+        return r + neckRoot;
+    };
+    const CV headAt = headW(headC);
+    const CV bill0{cx, 0.072f + ps.headY, 0.285f + ps.headZ}, bill1{cx, 0.046f + ps.headY, 0.276f + ps.headZ};
+    const CV crestC{cx, 0.115f + ps.headY, 0.322f + ps.headZ + 0.015f * disp};
+    // the fan: its root, the line down its middle and its half-angle, from
+    // closed and trailing to spread and standing
+    const CV fanRoot{cx, 0.39f, 0.21f};   // inside the rump: a sector's root is a point
+    CV fanDir{0.0f, 1.0f - 0.80f * disp, -0.30f + 1.30f * disp};
+    fanDir = fanDir * (1.0f / clen(fanDir));
+    const CV fanSide{1.0f, 0.0f, 0.0f};
+    const CV fanN{0.0f, fanDir.z, -fanDir.y};   // side x dir
+    const float fanR = 0.17f + 0.03f * disp, fanHalf = 0.28f + 1.20f * disp;
+
+    VoxModel m;
+    m.sx = SX, m.sy = SY, m.sz = SZ;
+    m.m.assign(size_t(SX) * SY * SZ, 0);
+    int np = 0;
+    auto add = [&](int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    };
+    const uint8_t mott0 = add(122, 104, 86), mott1 = add(104, 88, 72), mott2 = add(140, 122, 100);
+    const uint8_t bar = add(70, 58, 48), paleB = add(202, 188, 162), ruff = add(26, 22, 20);
+    const uint8_t band = add(20, 18, 16), tip = add(176, 166, 150), billC = add(58, 50, 44);
+    const uint8_t eyeC = add(12, 10, 10), comb = add(196, 96, 60), legC = add(150, 136, 116), toe = add(80, 70, 60);
+
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const CV g{(float(x) + 0.5f) * V, (float(y) + 0.5f) * V, (float(z) + 0.5f) * V};
+                const CV q = toBody(g);
+                float dB = sdEllipsoid(q, bodyC, bodyR);
+                dB = smin(dB, sdEllipsoid(q, breastC, breastR), 0.03f);
+                const CV hq = headL(q);
+                const float dN = sdCapsule(q, neckRoot, headAt, 0.042f, 0.034f);
+                const float dH = clen(hq - headC) - headR;
+                const float dBill = sdCapsule(hq, bill0, bill1, 0.012f, 0.006f);
+                const float dC = sdEllipsoid(hq, crestC, CV{0.018f, 0.030f, 0.016f + 0.010f * disp});
+                float dR = 1e9f;   // the ruffs
+                for (int s = -1; s <= 1; s += 2)
+                    dR = std::min(dR, sdEllipsoid(q, CV{cx + float(s) * (0.045f + 0.02f * disp), 0.15f, 0.235f},
+                                                  CV{0.026f, 0.030f, 0.032f} * (1.0f + 0.9f * disp)));
+                // the fan, a thin sector of a disc
+                float dF = 1e9f;
+                {
+                    const CV r = q - fanRoot;
+                    const float u = cdot(r, fanDir), v = cdot(r, fanSide), w = cdot(r, fanN);
+                    const float rad = std::sqrt(u * u + v * v);
+                    const float ang = std::fabs(std::atan2(v, std::max(1e-4f, u)));
+                    dF = std::max(std::max(rad - fanR, (ang - fanHalf) * std::max(rad, 0.02f)), std::fabs(w) - 0.024f);
+                    if (u < -0.01f) dF = std::max(dF, -u);
+                    dF = std::min(dF, std::max(rad - 0.07f, std::fabs(w) - 0.03f));   // the base of the fan, solid
+                }
+                float d = smin(dB, dN, 0.02f);
+                d = smin(d, dH, 0.015f);
+                d = std::min(d, dBill);
+                d = std::min(d, dC);
+                d = std::min(d, dR);
+                d = std::min(d, dF);
+                if (d > 0.0f) continue;
+                const float own[6] = {dB, dN, dH, dBill, dC, dR};
+                int part = 0;
+                for (int k = 1; k < 6; ++k)
+                    if (own[k] < own[part]) part = k;
+                if (dF < own[part]) part = 6;
+                const float h = chash(x, y, z, 0x6A05u);
+                uint8_t c = h < 0.45f ? mott0 : h < 0.8f ? mott1 : mott2;
+                switch (part) {
+                    case 0: {   // the body: pale and barred under the breast
+                        if (q.z < bodyC.z - 0.02f && q.y < 0.30f) c = (int(q.z / 0.02f) & 1) ? paleB : bar;
+                        else if (h > 0.92f) c = bar;
+                        break;
+                    }
+                    case 3: c = billC; break;
+                    case 5: c = ruff; break;
+                    case 6: {   // barred, the black band near the end, the pale tip
+                        const CV r = q - fanRoot;
+                        const float rr = std::sqrt(cdot(r, fanDir) * cdot(r, fanDir) + cdot(r, fanSide) * cdot(r, fanSide)) / fanR;
+                        c = rr > 0.86f ? tip : rr > 0.70f ? band : ((int(rr * 9.0f) & 1) ? mott1 : mott2);
+                        break;
+                    }
+                    default: break;
+                }
+                m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+            }
+    // the legs, feathered at the top, and the feet -- lines, so they never break
+    auto put = [&](CV pb, uint8_t c) {
+        const int x = int(std::floor(pb.x / V)), y = int(std::floor(pb.y / V)), z = int(std::floor(pb.z / V));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+    };
+    auto toGrid = [&](CV b) { return rotX(b - P0, ps.lean) + P0 + CV{0.0f, 0.0f, ps.bob}; };
+    for (int k = 0; k < 2; ++k) {
+        const float sx = k ? 1.0f : -1.0f;
+        const CV hip = toGrid(CV{cx + sx * 0.035f, 0.30f, 0.12f});
+        const CV foot{cx + sx * 0.035f, 0.30f + ps.footY[k], 0.01f + ps.footZ[k]};
+        const int n = 12;
+        for (int i = 0; i <= n; ++i) {
+            const float u = float(i) / float(n);
+            put(hip + (foot - hip) * u, u < 0.4f ? legC : toe);
+        }
+        put(foot + CV{0.0f, -0.03f, 0.0f}, toe);
+    }
+    // the eyes, and the little red comb over each
+    for (int s = -1; s <= 1; s += 2) {
+        const CV e = CV{cx + float(s) * (headR - 0.004f), 0.095f + ps.headY, 0.297f + ps.headZ};
+        put(toGrid(headW(e)), eyeC);
+        if (disp > 0.5f) put(toGrid(headW(e + CV{0.0f, 0.004f, 0.012f})), comb);   // swollen only in the display
+    }
+    return m;
+}
+
 // ---------------------------------------------------------------------------
 // THE RENDER: a pose into a voxel model.
 // ---------------------------------------------------------------------------
@@ -1378,13 +1887,18 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
     const Body b = bodyOf(sp);
     const bool polar = sp == kPolarBear, walrus = sp == kWalrus;
     const bool bear = sp == kBear || sp == kCub || polar || walrus;   // the bear's legs, paws and ears
-    const bool ox = sp == kMuskOx, fox = sp == kFox || sp == kRedFox, cari = sp == kCaribou;
+    // THE BOUNDARY WATERS' (2026-09-30): the whitetail, the wolf (the fox's
+    // brush and margins), the beaver, and the hare and chipmunk on the
+    // cottontail's and the squirrel's shapes -- their own colours below.
+    const bool wt = sp == kWhitetail || sp == kWhitetailBuck, wolf = sp == kWolf, beav = sp == kBeaver;
+    const bool hare = sp == kHare, chip = sp == kChipmunk;
+    const bool ox = sp == kMuskOx, fox = sp == kFox || sp == kRedFox || wolf, cari = sp == kCaribou;
     const bool deer = sp == kDoe || sp == kBuck;   // the mule deer's own markings
     const bool heavy = bear || ox;                  // the heavy neck, the round ears
     const bool rfox = sp == kRedFox, moose = sp == kMoose;
-    const bool porc = sp == kPorcupine, arma = sp == kArmadillo, rab = sp == kRabbit, mouse = sp == kMouse;
-    const bool skunk = sp == kSkunk, squir = sp == kSquirrel;
-    const bool little = skunk || squir || porc || arma || rab || mouse;   // (not `small`: a Windows macro)
+    const bool porc = sp == kPorcupine, arma = sp == kArmadillo, rab = sp == kRabbit || hare, mouse = sp == kMouse;
+    const bool skunk = sp == kSkunk, squir = sp == kSquirrel || chip;
+    const bool little = skunk || squir || porc || arma || rab || mouse || beav;   // (not `small`: a Windows macro)
     const bool plume = skunk || squir;                            // the polyline tails
     // the voxel, in the body's own metres -- see sizeOf
     const float size = sizeOf(sp);
@@ -1501,10 +2015,18 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
             const float bk = std::clamp(ps.earBack, -0.4f, 1.0f);
             earBase[e] = HL(s * 0.12f, -0.14f, 0.13f);
             earTip[e] = HL(s * (0.30f - 0.05f * bk), -0.18f - 0.12f * bk, 0.24f - 0.06f * bk);
+        } else if (wolf) {
+            // SHORT, POINTED and furred, set wide -- a wolf's, not a fox's
+            earBase[e] = HL(s * 0.065f, -0.05f, 0.07f);
+            earTip[e] = HL(s * 0.085f, -0.07f - 0.05f * ps.earBack, 0.17f);
         } else if (rfox) {
             // tall and POINTED, black-backed
             earBase[e] = HL(s * 0.055f, -0.03f, 0.07f);
             earTip[e] = HL(s * 0.075f, -0.05f - 0.05f * ps.earBack, 0.19f);
+        } else if (beav) {
+            // small and round, nearly lost in the fur
+            earBase[e] = HL(s * 0.085f, -0.06f, 0.05f);
+            earTip[e] = HL(s * 0.095f, -0.07f, 0.07f);
         } else if (porc) {
             // tiny, round, half lost in the fur
             earBase[e] = HL(s * 0.08f, -0.05f, 0.04f);
@@ -1519,8 +2041,9 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
             earTip[e] = HL(s * 0.085f, -0.06f - 0.02f * ps.earBack, 0.13f);
         } else if (rab) {
             // LONG, and laid back along the back as it leaps
+            // (the snowshoe's a little shorter than the cottontail's)
             earBase[e] = HL(s * 0.04f, -0.06f, 0.08f);
-            earTip[e] = HL(s * 0.07f, -0.14f - 0.12f * ps.earBack, 0.36f - 0.08f * ps.earBack);
+            earTip[e] = HL(s * 0.07f, -0.14f - 0.12f * ps.earBack, (hare ? 0.31f : 0.36f) - 0.08f * ps.earBack);
         } else if (skunk) {
             // small, round and low on the head
             earBase[e] = HL(s * 0.06f, -0.05f, 0.06f);
@@ -1533,6 +2056,11 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
             // short and rounded, upright
             earBase[e] = HL(s * 0.06f, -0.04f, 0.07f);
             earTip[e] = HL(s * 0.075f, -0.05f - 0.04f * ps.earBack, 0.14f);
+        } else if (wt) {
+            // THE WHITETAIL'S: smaller than the mule deer's and carried higher
+            earBase[e] = HL(s * 0.05f, -0.07f, 0.07f);
+            const float bk = std::clamp(ps.earBack, -0.4f, 1.0f);
+            earTip[e] = HL(s * (0.10f - 0.02f * bk), -0.06f - 0.12f * bk, 0.15f - 0.05f * bk);
         } else {
             // MULE ears: big, out and up, laid back when it runs
             earBase[e] = HL(s * 0.05f, -0.07f, 0.07f);
@@ -1599,6 +2127,77 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         earC = coat[1], earRim = coat[1];
         hoof = dark, legC = white;
         antler = add(208, 196, 170), antlerTip = add(64, 56, 46);    // the horns
+    } else if (wolf) {
+        // GRIZZLED: grey mottled with brown and black, a dark saddle down the
+        // back, pale buff below and on the muzzle, tawny legs and ears
+        coat[0] = add(132, 125, 114), coat[1] = add(114, 108, 99), coat[2] = add(152, 144, 131);
+        back[0] = add(72, 68, 64), back[1] = add(58, 55, 52);
+        pale[0] = add(214, 204, 186), pale[1] = add(198, 188, 170);
+        white = add(226, 218, 202);
+        dark = add(30, 28, 27);
+        muzzle = add(200, 190, 172);
+        nose = add(16, 14, 14);
+        eye = add(176, 132, 52);   // amber
+        earC = add(150, 122, 94), earRim = back[0];
+        hoof = dark, legC = add(168, 144, 112);
+        antler = antlerTip = coat[0];
+    } else if (beav) {
+        // DARK BROWN, a little paler and warmer below; the paddle black and
+        // scaled; the incisors ORANGE (see the teeth)
+        coat[0] = add(96, 64, 42), coat[1] = add(84, 56, 37), coat[2] = add(108, 74, 48);
+        back[0] = add(76, 50, 33), back[1] = add(68, 45, 30);
+        pale[0] = add(128, 94, 66), pale[1] = add(118, 86, 60);
+        white = add(214, 120, 40);   // (the teeth)
+        dark = add(40, 32, 28);      // the webbed feet
+        muzzle = add(70, 50, 38);
+        nose = add(24, 20, 18);
+        eye = add(10, 9, 9);
+        earC = coat[1], earRim = coat[1];
+        hoof = dark, legC = add(60, 44, 34);
+        antler = add(46, 44, 44), antlerTip = add(62, 60, 58);   // (the paddle's scales)
+    } else if (hare) {
+        // SUMMER: grizzled rusty grey-brown, a dark line down the back, buff
+        // flanks, a white belly, pale feet, BLACK-TIPPED ears
+        coat[0] = add(138, 106, 76), coat[1] = add(124, 95, 69), coat[2] = add(150, 116, 84);
+        back[0] = add(92, 70, 52), back[1] = add(84, 64, 48);
+        pale[0] = add(236, 230, 218), pale[1] = add(224, 218, 204);
+        white = add(238, 234, 226);
+        dark = add(204, 194, 176);   // the snowshoes, pale
+        muzzle = add(146, 116, 88);
+        nose = add(110, 84, 74);
+        eye = add(16, 12, 10);
+        earC = add(144, 112, 82), earRim = add(28, 24, 22);
+        hoof = dark, legC = add(170, 146, 118);
+        antler = antlerTip = coat[0];
+    } else if (chip) {
+        // REDDISH-BROWN, the rump warmer; five dark stripes down the back with
+        // pale ones between the outer pairs; a pale belly; a dark tail
+        coat[0] = add(170, 108, 64), coat[1] = add(156, 98, 58), coat[2] = add(182, 118, 70);
+        back[0] = add(46, 34, 28), back[1] = add(62, 46, 36);   // the dark stripes
+        pale[0] = add(236, 226, 206), pale[1] = add(224, 212, 190);
+        white = add(226, 208, 176);                             // the light stripes
+        dark = add(52, 44, 38);
+        muzzle = add(170, 120, 80);
+        nose = add(44, 36, 32);
+        eye = add(10, 9, 9);
+        earC = add(160, 106, 66), earRim = coat[1];
+        hoof = dark, legC = coat[1];
+        antler = antlerTip = add(90, 64, 46);   // (the tail's fringe, dark)
+    } else if (wt) {
+        // REDDISH-BROWN SUMMER COAT, darker down the back, WHITE beneath, a
+        // white throat, eye ring and band behind the black nose
+        coat[0] = add(164, 104, 62), coat[1] = add(150, 94, 56), coat[2] = add(138, 86, 52);
+        back[0] = add(124, 78, 46), back[1] = add(112, 70, 42);
+        pale[0] = add(234, 228, 216), pale[1] = add(222, 216, 202);
+        white = add(242, 240, 234);
+        dark = add(28, 22, 20);
+        muzzle = add(118, 80, 54);
+        nose = add(20, 16, 14);
+        eye = add(16, 13, 11);
+        earC = add(150, 102, 66), earRim = add(60, 44, 34);
+        hoof = add(44, 38, 34);
+        legC = add(156, 108, 70);
+        antler = add(170, 146, 110), antlerTip = add(222, 208, 178);
     } else if (rfox) {
         // FOX RED, a white throat, chest and tail tip, black "stockings" and
         // black backs to the ears
@@ -1758,7 +2357,8 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         legC = add(156, 128, 98);
         antler = add(176, 154, 118), antlerTip = add(216, 202, 172);
     }
-    const uint8_t forehead = (deer || cari) ? add(cari ? 84 : 92, cari ? 68 : 76, cari ? 54 : 62) : coat[1];
+    const uint8_t forehead = (deer || cari) ? add(cari ? 84 : 92, cari ? 68 : 76, cari ? 54 : 62)
+                             : wt ? add(118, 78, 50) : coat[1];
     const uint8_t mane = cari ? add(218, 210, 194) : coat[0];   // the caribou's cream neck
 
     auto neckD = [&](CV p) {
@@ -1779,7 +2379,12 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
     };
     const float rs = b.sc;
     const CV tail0 = Bp(b.tailBase);
-    const CV tailDir = Bd(CV{0.0f, 0.25f + 0.55f * ps.tail, -1.0f + 1.1f * ps.tail});
+    // THE WHITETAIL'S FLAG goes straight UP; the beaver's paddle lies flat
+    // behind it at 0 and rises over its back at 1 (the slap)
+    const float ta = -0.12f + 1.5f * ps.tail;
+    const CV tailDir = wt ? Bd(CV{0.0f, 0.30f - 0.10f * ps.tail, -1.0f + 2.0f * ps.tail})
+                     : beav ? Bd(CV{0.0f, std::cos(ta), std::sin(ta)})
+                            : Bd(CV{0.0f, 0.25f + 0.55f * ps.tail, -1.0f + 1.1f * ps.tail});
     const float tdl = clen(tailDir);
     CV tail1 = tail0 + tailDir * (b.tailLen * b.sc / std::max(1e-3f, tdl));
     // -- THE SMALL ONES' TAILS ARE THEIR SHAPES, so a polyline, not one bone ---
@@ -1804,7 +2409,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
             if (squir) {
                 ty = kSqOut[k][0] + (kSqUp[k][0] - kSqOut[k][0]) * u;
                 tz = kSqOut[k][1] + (kSqUp[k][1] - kSqOut[k][1]) * u;
-                tailR[k] = kSqR[k];
+                tailR[k] = kSqR[k] * (chip ? 0.55f : 1.0f);
             } else {
                 const float (*A)[2] = u < 0.5f ? kSkLow : kSkArc;
                 const float (*B)[2] = u < 0.5f ? kSkArc : kSkUp;
@@ -1854,13 +2459,13 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                 const float dS = sdCapsule(p, snout0, snout1, b.snoutR0 * rs, b.snoutR1 * rs);
                 float dE = 1e9f;
                 for (int e = 0; e < 2; ++e) {
-                    if (rfox || arma || rab) {
+                    if (rfox || arma || rab || wolf) {
                         // a tapering capsule: the fox's point, the rabbit's length
-                        dE = std::min(dE, sdCapsule(p, earBase[e], earTip[e], (rab ? 0.07f : rfox ? 0.05f : 0.04f) * rs,
-                                                    (rab ? 0.05f : rfox ? 0.012f : 0.03f) * rs));
+                        dE = std::min(dE, sdCapsule(p, earBase[e], earTip[e], (rab ? 0.07f : wolf ? 0.055f : rfox ? 0.05f : 0.04f) * rs,
+                                                    (rab ? 0.05f : wolf ? 0.015f : rfox ? 0.012f : 0.03f) * rs));
                     } else if (heavy || fox || little) {
                         dE = std::min(dE, clen(p - (earBase[e] + earTip[e]) * 0.5f) -
-                                              (ox ? 0.04f : skunk ? 0.035f : squir ? 0.04f : porc ? 0.03f : mouse ? 0.06f : fox ? 0.05f : 0.055f));
+                                              (ox ? 0.04f : skunk ? 0.035f : squir ? 0.04f : porc || beav ? 0.03f : mouse ? 0.06f : fox ? 0.05f : 0.055f));
                     } else {
                         const CV ax = earTip[e] - earBase[e];
                         const float al = clen(ax);
@@ -1870,13 +2475,22 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         const float bl = clen(bb);
                         bb = bl > 1e-4f ? bb * (1.0f / bl) : CV{0.0f, 0.0f, 1.0f};
                         dE = std::min(dE, sdOriented(p, earBase[e] + ax * 0.5f, a, bb, n, 0.5f * al + 0.03f,
-                                                     (moose ? 0.12f : 0.075f) * rs, moose ? 0.06f : 0.05f));
+                                                     (moose ? 0.12f : wt ? 0.06f : 0.075f) * rs, moose ? 0.06f : 0.05f));
                     }
                 }
                 float dUp = 1e9f, dLo = 1e9f, dF = 1e9f;
                 for (const Leg &L : legs) {
                     dUp = std::min(dUp, sdCapsule(p, L.top, L.knee, L.r1, L.r2 * 1.15f));
                     dLo = std::min(dLo, sdCapsule(p, L.knee, L.foot, L.r2, L.r2 * (bear ? 0.95f : 0.85f)));
+                    if (hare && !L.front) {
+                        // THE SNOWSHOES: long, broad hind feet flat on the ground
+                        dF = std::min(dF, sdEllipsoid(p, L.foot + CV{0.0f, -0.06f, -0.01f}, CV{0.045f, 0.10f, 0.025f}));
+                    }
+                    if (beav) {
+                        // the webbed hind feet, big and flat; small forepaws
+                        const CV r = L.front ? CV{0.05f, 0.06f, 0.035f} : CV{0.07f, 0.11f, 0.035f};
+                        dF = std::min(dF, sdEllipsoid(p, L.foot + CV{0.0f, L.front ? -0.03f : -0.06f, -0.01f}, r));
+                    }
                     if (bear) {
                         // the paw: a pad forward of the wrist, a long sole behind
                         const CV c = L.front ? L.foot + CV{0.0f, -0.05f, -0.05f} : L.foot + CV{0.0f, -0.09f, -0.03f};
@@ -1884,12 +2498,25 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         dF = std::min(dF, sdEllipsoid(p, c, r));
                     }
                 }
-                float dTail = fox ? sdCapsule(p, tail0, tail1, 0.07f * rs, 0.09f * rs)   // the brush
+                float dTail = wolf ? sdCapsule(p, tail0, tail1, 0.075f * rs, 0.06f * rs)    // straight and bushy
+                            : wt ? sdCapsule(p, tail0, tail1, 0.055f * rs, 0.045f * rs)    // the flag
+                            : fox ? sdCapsule(p, tail0, tail1, 0.07f * rs, 0.09f * rs)   // the brush
                                   : sdCapsule(p, tail0, tail1, (heavy ? 0.06f : 0.04f) * rs, 0.035f * rs);
                 if (rab) dTail = clen(p - tail0) - 0.075f * rs;                               // the cotton ball
                 if (porc) dTail = sdCapsule(p, tail0, tail1, 0.09f * rs, 0.07f * rs);         // the club
                 if (arma) dTail = sdCapsule(p, tail0, tail1, 0.065f * rs, 0.018f * rs);       // tapering to a point
                 if (mouse) dTail = sdCapsule(p, tail0, tail1, 0.03f * rs, 0.015f * rs);       // long and thin
+                if (beav) {
+                    // THE PADDLE: flat, broad and oval, along the tail's line
+                    const CV ax = (tail1 - tail0) * (1.0f / std::max(1e-3f, clen(tail1 - tail0)));
+                    const CV sx{1.0f, 0.0f, 0.0f};
+                    const CV nz{ax.y * sx.z - ax.z * sx.y, ax.z * sx.x - ax.x * sx.z, ax.x * sx.y - ax.y * sx.x};
+                    // centred forward of the middle and longer than the tail, so its root
+                    // sinks into the rump -- an ellipsoid's end is a point, and a point
+                    // at 10 cm is a gap
+                    dTail = sdOriented(p, tail0 + (tail1 - tail0) * 0.42f, ax, sx, nz, 0.62f * b.tailLen * rs, 0.15f * rs,
+                                       0.055f * rs);
+                }
                 if (plume) {
                     dTail = 1e9f;
                     for (int k = 0; k + 1 < kTP; ++k)
@@ -1923,6 +2550,40 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                             const float ax = std::fabs(l.x);
                             if (l.z > 0.40f && ((l.y < 0.58f && ax < 0.11f) || (l.y < 1.12f && ax > 0.04f && ax < 0.13f)))
                                 c = h < 0.8f ? white : antler;
+                            break;
+                        }
+                        if (chip) {
+                            // FIVE DARK STRIPES down the back, pale ones between the
+                            // outer pairs, from the shoulders to the rump
+                            const float ax = std::fabs(l.x);
+                            if (l.z < 0.30f) c = pale[h < 0.6f ? 0 : 1];
+                            else if (l.z > 0.36f && l.y > 0.46f && l.y < 1.02f) {
+                                if (ax < 0.018f || (ax > 0.045f && ax < 0.063f) || (ax > 0.090f && ax < 0.108f))
+                                    c = back[tone == 2 ? 1 : 0];
+                                else if (ax > 0.066f && ax < 0.087f) c = white;
+                            }
+                            break;
+                        }
+                        if (wolf) {
+                            if (l.y < 0.60f && l.z < 0.58f && std::fabs(l.x) < 0.10f) c = pale[0];   // the pale chest
+                            else if (l.z > 0.70f && l.y > 0.50f) c = h < 0.55f ? back[tone == 2 ? 1 : 0] : coat[tone];   // the saddle
+                            else if (l.z < 0.50f && std::fabs(l.x) < 0.10f) c = pale[h < 0.6f ? 0 : 1];
+                            break;
+                        }
+                        if (beav) {
+                            if (l.z > 0.52f) c = back[tone == 2 ? 1 : 0];
+                            else if (l.z < 0.16f) c = pale[h < 0.6f ? 0 : 1];
+                            break;
+                        }
+                        if (hare) {
+                            if (l.z > 0.48f && std::fabs(l.x) < 0.05f) c = back[tone == 2 ? 1 : 0];   // the line down the back
+                            else if (l.z < 0.22f) c = pale[h < 0.6f ? 0 : 1];
+                            break;
+                        }
+                        if (wt) {
+                            if (l.z > 0.94f) c = back[tone == 2 ? 1 : 0];
+                            else if (l.z < 0.62f && std::fabs(l.x) < 0.12f) c = pale[h < 0.6f ? 0 : 1];
+                            if (l.y > 1.52f && l.z < 0.84f && std::fabs(l.x) < 0.07f) c = white;   // under the flag
                             break;
                         }
                         if (squir) {
@@ -1982,7 +2643,8 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         // the white throat patch, just under the jaw
                         const CV thr = HL(0.0f, -0.04f, -0.09f);
                         if (cari) c = (clen(p - thr) < 0.16f * rs || h < 0.7f) ? mane : white;
-                        else if (deer && clen(p - thr) < 0.12f * rs) c = white;
+                        else if ((deer || wt) && clen(p - thr) < 0.12f * rs) c = white;
+                        else if (wolf && cdot(p - NB, CV{0.0f, 0.0f, 1.0f}) < -0.01f) c = pale[0];   // the pale throat
                         else if (deer && l.z > 0.0f && cdot(p - NB, up) > 0.04f) c = back[0];
                         else if (rfox && cdot(p - NB, CV{0.0f, 0.0f, 1.0f}) < -0.02f) c = pale[0];   // the white throat
                         break;
@@ -1990,7 +2652,10 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                     case kPHead: {
                         const CV r = p - H;
                         const float ly = cdot(r, fw), lz = cdot(r, up);
-                        if ((deer || cari) && lz > 0.02f && ly > -0.04f) c = forehead;
+                        if ((deer || cari || wt) && lz > 0.02f && ly > -0.04f) c = forehead;
+                        if (wolf && lz < -0.02f) c = pale[0];    // pale cheeks
+                        if (chip && std::fabs(cdot(r, sd)) > 0.05f && lz > -0.01f && lz < 0.03f)
+                            c = (lz > 0.012f) ? white : back[0];   // the pale brow stripe over the dark eye stripe
                         // the skunk's white cap, running back onto the nape
                         if (skunk && lz > 0.02f && std::fabs(cdot(r, sd)) < 0.05f) c = white;
                         if (squir && lz < -0.03f) c = pale[0];   // pale cheeks and chin
@@ -2006,13 +2671,16 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         // the skunk's blaze: a white line up the top of the snout
                         else if (skunk && cdot(r, up) > 0.0f && std::fabs(cdot(r, sd)) < 0.022f) c = white;
                         else if (rfox && cdot(r, up) < 0.0f) c = pale[0];   // the white under-jaw
-                        else if ((deer || cari) && ly < 0.10f && cdot(r, up) > 0.0f) c = forehead;
+                        else if ((deer || cari || wt) && ly < 0.10f && cdot(r, up) > 0.0f) c = forehead;
+                        // the whitetail's white band behind the black nose
+                        if (wt && ly > b.snoutLen - 0.075f && ly <= b.snoutLen - 0.035f) c = white;
+                        if (wolf && cdot(r, up) > 0.01f) c = coat[1];   // grey over the bridge
                         break;
                     }
                     case kPEar: {
                         c = bear ? coat[1] : earC;
                         // the rabbit's dark ear rims, at the tips
-                        if (rab && std::min(clen(p - earTip[0]), clen(p - earTip[1])) < 0.08f * rs) c = earRim;
+                        if (rab && std::min(clen(p - earTip[0]), clen(p - earTip[1])) < (hare ? 0.045f : 0.08f) * rs) c = earRim;
                         break;
                     }
                     case kPUpLeg:
@@ -2038,6 +2706,16 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         // black, white along the top and at the tip -- the plume
                         if (skunk) c = (cdot(p - tail0, CV{0.0f, 0.0f, 1.0f}) > 0.0f && h < 0.55f) || clen(p - tail1) < 0.12f * rs
                                            ? (h < 0.8f ? white : antler) : coat[tone];
+                        if (wt) {
+                            // BROWN ABOVE, WHITE BENEATH: hanging, the brown faces
+                            // back; raised as the flag, the white does
+                            const CV ax = tail1 - tail0;
+                            const float tt = std::clamp(cdot(p - tail0, ax) / std::max(1e-4f, cdot(ax, ax)), 0.0f, 1.0f);
+                            const bool rear = (p - (tail0 + ax * tt)).y > 0.0f;
+                            c = (rear == (ps.tail < 0.5f)) ? coat[tone] : white;
+                        }
+                        if (wolf) c = clen(p - tail1) < 0.12f * rs ? back[1] : (h < 0.5f ? coat[tone] : back[0]);   // the black tip
+                        if (beav) c = (chash(x / 2, y / 2, z, 0x5CA1u) < 0.5f) ? antler : antlerTip;   // the scales
                         if (squir) {
                             // grey at the core, a silver fringe outside it
                             float core = 1e9f;
@@ -2157,6 +2835,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         const float s = e == 0 ? -1.0f : 1.0f;
         // the squirrel's big dark eye, in its pale ring
         if (squir) put(HL(s * (b.skullR.x + 0.005f), 0.035f, 0.045f), pale[0], true);
+        if (wt) put(HL(s * (b.skullR.x + 0.005f), 0.02f, 0.045f), white, true);   // the white eye ring
         put(HL(s * (b.skullR.x + 0.01f), bear ? 0.07f : 0.03f, bear ? 0.04f : 0.03f), eye, true);
     }
     put(HL(0.0f, b.snoutLen - 0.01f, bear ? -0.03f : -0.045f), nose, true);
@@ -2219,6 +2898,37 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
             line(a, bb, white, true);
             line(a + CV{0.0f, 0.0f, 0.02f}, bb + CV{0.0f, 0.0f, 0.02f}, white, true);
         }
+    }
+    // -- THE BEAVER'S INCISORS: two orange teeth at the front of the jaw ------
+    if (beav) {
+        put(HL(-0.015f, b.snoutLen - 0.005f, -0.075f), white, true);
+        put(HL(0.015f, b.snoutLen - 0.005f, -0.075f), white, true);
+        put(HL(-0.015f, b.snoutLen - 0.005f, -0.105f), white, true);
+        put(HL(0.015f, b.snoutLen - 0.005f, -0.105f), white, true);
+    }
+    // -- THE WHITETAIL BUCK'S ANTLERS: the main beam out, back and then sweeping
+    //    FORWARD round the front, the tines standing straight up off it -- an
+    //    eight-pointer (the mule deer's forks on forks are the other kind) -----
+    if (sp == kWhitetailBuck) {
+        struct Seg { float a[3], b[3]; bool tip; };
+        static const Seg kAnt[] = {
+            {{0.04f, -0.02f, 0.07f}, {0.15f, -0.09f, 0.17f}, false},   // burr, out and back
+            {{0.15f, -0.09f, 0.17f}, {0.25f, -0.05f, 0.27f}, false},   // the beam rising
+            {{0.25f, -0.05f, 0.27f}, {0.25f, 0.07f, 0.33f}, false},    // ...sweeping forward
+            {{0.25f, 0.07f, 0.33f}, {0.17f, 0.17f, 0.36f}, true},      // ...and in, the tip
+            {{0.10f, -0.05f, 0.12f}, {0.09f, -0.03f, 0.23f}, true},    // the brow tine
+            {{0.22f, -0.07f, 0.24f}, {0.22f, -0.06f, 0.43f}, true},    // G2, the longest
+            {{0.26f, 0.02f, 0.30f}, {0.25f, 0.04f, 0.46f}, true},      // G3
+            {{0.22f, 0.12f, 0.35f}, {0.21f, 0.13f, 0.45f}, true},      // G4
+        };
+        for (const Seg &sg : kAnt)
+            for (int e = 0; e < 2; ++e) {
+                const float s = e == 0 ? -1.0f : 1.0f;
+                const CV a = HL(s * sg.a[0], sg.a[1], sg.a[2]);
+                const CV bb = HL(s * sg.b[0], sg.b[1], sg.b[2]);
+                line(a, bb, antler, false);
+                if (sg.tip) put(bb, antlerTip, true);
+            }
     }
     // -- THE BUCK'S ANTLERS: a fork on a fork, each side -----------------------
     if (sp == kBuck) {
@@ -2469,6 +3179,7 @@ inline VoxModel penguinFrame(bool chick, int clip, int f, int frames) {
 inline VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, float yawRad = 0.0f, bool square = false) {
     if (sp == kPenguin || sp == kPenguinChick)
         return penguinFrame(sp == kPenguinChick, clip, f, clipSpec(sp, clip).frames);
+    if (sp == kGrouse) return grouseFrame(clip, f, clipSpec(sp, clip).frames);
     const Body b = bodyOf(sp);
     const Pose p = sp == kMuskOx ? oxPose(b, clip, f)
                    : sp == kFox  ? foxPose(b, clip, f)
@@ -2481,6 +3192,11 @@ inline VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, float yawRa
                    : sp == kMouse ? mousePose(b, clip, f)
                    : sp == kSquirrel ? squirrelPose(b, clip, f)
                    : sp == kWalrus ? walrusPose(b, clip, f)
+                   : (sp == kWhitetail || sp == kWhitetailBuck) ? whitetailPose(b, clip, f)
+                   : sp == kWolf ? wolfPose(b, clip, f)
+                   : sp == kBeaver ? beaverPose(b, clip, f)
+                   : sp == kHare ? harePose(b, clip, f)
+                   : sp == kChipmunk ? chipPose(b, clip, f)
                    : (sp == kBear || sp == kCub || sp == kPolarBear) ? bearPose(b, clip, f) : deerPose(b, clip, f);
     return render(sp, p, vox, yawRad, square);
 }
@@ -2508,6 +3224,13 @@ inline int speciesOfDir(const std::string &dir) {
     if (leaf == "gen_armadillo") return kArmadillo;
     if (leaf == "gen_rabbit") return kRabbit;
     if (leaf == "gen_mouse") return kMouse;
+    if (leaf == "gen_whitetail") return kWhitetail;
+    if (leaf == "gen_whitetailbuck") return kWhitetailBuck;
+    if (leaf == "gen_wolf") return kWolf;
+    if (leaf == "gen_beaver") return kBeaver;
+    if (leaf == "gen_hare") return kHare;
+    if (leaf == "gen_chipmunk") return kChipmunk;
+    if (leaf == "gen_grouse") return kGrouse;
     return -1;
 }
 

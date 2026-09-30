@@ -924,7 +924,10 @@ class Birds {
     // of sight, as every recycle is.
     // -----------------------------------------------------------------------
     static constexpr float kScareM = 7.0f;       // a bird you walk up to goes
-    static constexpr float kBirdGroundP = 0.3f;  // of perches taken on the ground -- see `ground`
+    // OFF (user 2026-09-30: "get the song birds off the ground and keep them in
+    // the trees"): no perch is taken on the ground any more, so every bird sits
+    // and lands in a crown. The foraging code stays, at 0 -- it was 0.3.
+    static constexpr float kBirdGroundP = 0.0f;  // of perches taken on the ground -- see `ground`
     static constexpr float kCruiseMps = 7.0f;
     static constexpr float kLandM = 4.0f;        // where the landing begins
     void takeOff(Bird *b, const std::vector<Solid> &trees, const Vec3 &player, uint32_t salt, bool scared) {

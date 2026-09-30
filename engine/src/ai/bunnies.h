@@ -219,6 +219,21 @@ enum MarchKind {
     // chase each other") -- mammalgen's kRedFox and kMoose.
     kMarchRedFox,
     kMarchMoose,
+    // -- THE WOODS' GECKO (user 2026-09-30: "make the gecko green outside of
+    //    the desert") -- the desert's generated gecko in a green coat, in the
+    //    green woods; the desert keeps the banded one (kMarchGecko).
+    kMarchGreenGecko,
+    // -- THE BOUNDARY WATERS' OWN (user 2026-09-30: "a birch life overhaul,
+    //    remove any life that doesnt naturally go there, and procedurally
+    //    generate any life that does") -- mammalgen's species of the same names.
+    //    The birch band is the BWCA, Minnesota; the roster is its own.
+    kMarchWhitetail,
+    kMarchWhitetailBuck,
+    kMarchWolf,
+    kMarchBeaver,
+    kMarchHare,
+    kMarchChipmunk,
+    kMarchGrouse,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -226,7 +241,8 @@ inline constexpr bool mammalMarcher(int k) {
            k == kMarchMuskOx || k == kMarchFox || k == kMarchPolarBear || k == kMarchWalrus ||
            k == kMarchPenguin || k == kMarchPenguinChick || k == kMarchSkunk || k == kMarchSquirrel ||
            k == kMarchRedFox || k == kMarchMoose || k == kMarchPorcupine || k == kMarchArmadillo ||
-           k == kMarchMouse;
+           k == kMarchMouse || k == kMarchWhitetail || k == kMarchWhitetailBuck || k == kMarchWolf ||
+           k == kMarchBeaver || k == kMarchHare || k == kMarchChipmunk || k == kMarchGrouse;
 }
 
 struct MarchSpec {
@@ -374,6 +390,8 @@ inline const char *woodsName(uint8_t w) {
         case kWoodBroad: return "birch and oak";
         case uint8_t(kWoodPine | kWoodOak):  return "pine and oak";
         case uint8_t(kWoodPine | kWoodBirch): return "pine and birch";
+        case uint8_t(kWoodGreen & ~kWoodBirch): return "pine and oak";          // (the swamp's bit is dropped at the site)
+        case uint8_t(kWoodPine | kWoodBirch | kWoodOak): return "pine, birch and oak";
         default: return "some woods";
     }
 }
@@ -551,8 +569,11 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // and 30 fps); startled it JUMPS straight up (the alert) before it runs.
     // THE PORCUPINE waddles 0.44 and hurries 2.2; startled it turns its back on
     // you with its quills up and its tail lashing, and only then goes.
+    // ...AND OUT OF THE BIRCH (user 2026-09-30, the birch overhaul): a
+    // nine-banded armadillo is a southern animal -- there is none within a
+    // thousand kilometres of the Boundary Waters.
     {"armadillo_gen/walk","armadillo", 16, 5, 11.0f, 0xA2DAu, 0.53f, 2.75f, 19.5f, 30.4f, 3.0f, 4.6f,
-     kWoodGreen, 1, false, 0, 0.30f},
+     uint8_t(kWoodGreen & ~kWoodBirch), 1, false, 0, 0.30f},
     {"porcupine_gen/walk","porcupine", 16, 5, 11.0f, 0x90C0u, 0.44f, 2.2f, 18.5f, 27.7f, 3.0f, 4.6f,
      kWoodGreen, 1, false, 0, 0.30f},
     // ...AND THE MOUSE IS IN THE SAND TOO, WHICH IS WHERE ITS NAME CAME FROM.
@@ -619,12 +640,12 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // ramp collapses onto a handful of entries the world already holds, and
     // with avoidFoliage on the share search none of them can land on an id
     // that carries behaviour. See World::addFlyerModel.
-    {"gecko",         "gecko",       7, 5, 11.0f, 0x6EC0u, 3.2f, 6.4f, 24.0f, 48.0f, 7.0f, 8.6f, kWoodDesert, 44},
+    {"gen_gecko",     "gecko",       7, 5, 11.0f, 0x6EC0u, 3.2f, 6.4f, 24.0f, 48.0f, 7.0f, 8.6f, kWoodDesert, 44},
     // THE TWO THAT HUNT. Their `fleeSpeed` is what they now CHARGE at -- the
     // column was always "how fast when it has noticed you", and which way it
     // points is the new bool beside it.
     {"gen_cobra",     "cobra",      12, 5, 13.0f, 0xC0B7u, 1.6f, 3.2f, 24.0f, 48.0f, 7.0f, 8.6f, kWoodDesert, 44, true, 5},
-    {"scorpion",      "scorpion",    4, 5, 11.0f, 0x5C09u, 1.6f, 3.2f, 12.0f, 24.0f, 7.0f, 8.6f, kWoodDesert, 44, true, 3},
+    {"gen_scorpion",  "scorpion",    4, 5, 11.0f, 0x5C09u, 1.6f, 3.2f, 12.0f, 24.0f, 7.0f, 8.6f, kWoodDesert, 44, true, 3},
     // -- THE FLAMINGO, AND THE BLOSSOM IS THE WHOLE OF ITS RANGE --------
     //
     // SLOW AND UNBOTHERED, which is most of what a flamingo is: v1 gives it no
@@ -756,13 +777,14 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // be neutral to the player. only if the player attacks does it attack
     // back"). The sphere is where it NOTICES you -- it rears up to look -- not
     // where it runs; `bite` is what it does once provoked. See Bunnies::provoke.
+    // ...AND THE BIRCH (2026-09-30): black bears are the Boundary Waters' own.
     {"bear/walk",     "bear",       24,  4, 60.0f, 0xBEA2u, 1.26f, 9.0f, 9.9f, 21.2f, 8.0f, 12.0f,
-     uint8_t(kWoodPine | kWoodOak), 1, false, 6, 0.45f},
+     uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 6, 0.45f},
     // ...AND HER CUB, the old bear: same lattice and salt as its mother, so it
     // is born in her cell.
     // TWELVE: a litter of one to three per mother (see litterSize) at four mothers.
     {"bear_cub/walk", "cub",        24, 12, 60.0f, 0xBEA2u, 0.90f, 6.5f, 14.0f, 30.0f, 8.0f, 12.0f,
-     uint8_t(kWoodPine | kWoodOak), 1, false, 0, 0.45f},
+     uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
     // THE ARCTIC'S -- generated only (no baked strip under these dirs). Speeds
     // from the gaits as the deer rows: the caribou is the buck at 1.1, the
     // muskox walks and gallops the bear's stride, the fox's is 0.55 of the
@@ -794,14 +816,53 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // and the moose all bolt at 8-10 m/s, twice Player::walk (4.97); the fox
     // ran at 3.5, slower than you walk. 9.9 m/s, the 12-frame run at 48 fps
     // (four strides a second, a fox's gallop) so the paws do not skate.
-    {"redfox_gen/walk", "red fox",  16, 6, 45.0f, 0xF0C7u, 0.57f, 9.9f, 16.0f, 48.0f, 12.0f, 16.0f, kWoodPine, 1,
-     false, 0, 0.35f},
+    // ...AND THE BIRCH (2026-09-30): the red fox is common in the BWCA.
+    {"redfox_gen/walk", "red fox",  16, 6, 45.0f, 0xF0C7u, 0.57f, 9.9f, 16.0f, 48.0f, 12.0f, 16.0f,
+     uint8_t(kWoodPine | kWoodBirch), 1, false, 0, 0.35f},
     // THE MOOSE: three bulls in the pines on a 80 m lattice. 1.85 m/s at 9.8
     // fps walking, 8.7 trotting at 16.3 (the grown strides at size 1.5). It
     // does NOT run from you: at 10 m it lifts its head and watches (the alert);
     // struck, it comes for you -- the bear's rules (neutral, fights).
-    {"moose_gen/walk", "moose",     16, 5, 80.0f, 0x3A05u, 1.85f, 8.7f, 9.8f, 16.3f, 10.0f, 14.0f, kWoodPine, 1,
-     false, 7, 0.50f},
+    // ...AND THE BIRCH (2026-09-30): the western moose is the Boundary Waters'
+    // signature animal.
+    {"moose_gen/walk", "moose",     16, 5, 80.0f, 0x3A05u, 1.85f, 8.7f, 9.8f, 16.3f, 10.0f, 14.0f,
+     uint8_t(kWoodPine | kWoodBirch), 1, false, 7, 0.50f},
+    // ...AND THE WOODS' GECKO, the desert row's numbers on its own lattice
+    // (not the birch, 2026-09-30: Minnesota has no geckos)
+    {"gen_greengecko", "gecko",     7, 5, 11.0f, 0x6EC7u, 3.2f, 6.4f, 24.0f, 48.0f, 7.0f, 8.6f,
+     uint8_t(kWoodGreen & ~(kWoodSwamp | kWoodBirch)), 44},
+    // -- THE BOUNDARY WATERS' OWN (2026-09-30) -------------------------------
+    // Grown by mammalgen (no strip under these dirs); every speed is what the
+    // grown stride slides the planted feet by at that fps (see the deer rows).
+    //   WHITE-TAILED DEER  the doe and the buck, named "deer" and "buck" so they
+    //                      pair, range and herd exactly as the pine's mule deer
+    //                      do -- the same rows at the same scale, 1.30/1.45 m/s
+    //                      walking and a 9.0 m/s gallop (the whitetail does not
+    //                      stot), flag up.
+    //   WOLF               packs of one to four (groupKind), on a wide 90 m
+    //                      lattice; WARY -- a wolf that sees you at 25 m is gone.
+    //                      Trots 1.1 m/s, runs 9.8.
+    //   BEAVER             born within 15 m of water; waddles 0.5, hurries 2.5;
+    //                      slaps its tail at 7 m and makes for the water.
+    //   SNOWSHOE HARE      the birch's rabbit (the cottontail stays out of it):
+    //                      hops 0.55, bolts 8.0; freezes first.
+    //   CHIPMUNK           quick and everywhere on the floor; 0.63 / 5.0.
+    //   RUFFED GROUSE      walks 0.31 m/s head bobbing (at 0.2 it read as standing); displays when you close in.
+    // dir                  name       fr  n  cell  salt      spd    flee  fps   ffps  in     out    woods
+    {"whitetail_gen/walk", "deer",     16, 8, 45.0f, 0xD7E1u, 1.30f, 9.0f, 11.3f, 21.2f, 14.0f, 20.0f, kWoodBirch, 1,
+     false, 0, 0.40f},
+    {"whitetail_gen/buck", "buck",     16, 4, 55.0f, 0xB7C5u, 1.45f, 9.0f, 11.3f, 21.2f, 16.0f, 22.0f, kWoodBirch, 1,
+     false, 0, 0.40f},
+    {"wolf_gen/walk",      "wolf",     16, 6, 90.0f, 0x3017u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodBirch, 1,
+     false, 0, 0.35f},
+    {"beaver_gen/walk",    "beaver",   16, 4, 40.0f, 0xBEA7u, 0.50f, 2.5f, 16.0f, 24.0f, 7.0f, 10.0f, kWoodBirch, 1,
+     false, 0, 0.45f},
+    {"hare_gen/walk",      "hare",     11, 6, 18.0f, 0x4A2Eu, 0.55f, 8.0f, 12.0f, 30.0f, 8.0f, 12.0f, kWoodBirch, 1,
+     false, 0, 0.45f},
+    {"chipmunk_gen/walk",  "chipmunk", 16, 8, 12.0f, 0xC41Du, 0.63f, 5.0f, 19.1f, 35.9f, 7.0f, 10.0f, kWoodBirch, 1,
+     false, 0, 0.40f},
+    {"grouse_gen/walk",    "grouse",   16, 5, 25.0f, 0x6A05u, 0.31f, 2.5f, 14.0f, 35.0f, 6.0f, 9.0f, kWoodBirch, 1,
+     false, 0, 0.45f},
 };
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
@@ -816,7 +877,10 @@ static_assert(kMarchSpec[kMarchAlligator].name[0] == 'a' && kMarchSpec[kMarchTur
                   kMarchSpec[kMarchWalrus].name[0] == 'w' && kMarchSpec[kMarchSkunk].name[1] == 'k' &&
                   kMarchSpec[kMarchSquirrel].name[1] == 'q' && kMarchSpec[kMarchRedFox].name[0] == 'r' &&
                   kMarchSpec[kMarchMoose].name[0] == 'm' && kMarchSpec[kMarchPorcupine].name[0] == 'p' &&
-                  kMarchSpec[kMarchArmadillo].name[0] == 'a',
+                  kMarchSpec[kMarchArmadillo].name[0] == 'a' && kMarchSpec[kMarchWhitetail].salt == 0xD7E1u &&
+                  kMarchSpec[kMarchWhitetailBuck].salt == 0xB7C5u && kMarchSpec[kMarchWolf].name[0] == 'w' &&
+                  kMarchSpec[kMarchBeaver].name[1] == 'e' && kMarchSpec[kMarchHare].name[0] == 'h' &&
+                  kMarchSpec[kMarchChipmunk].name[1] == 'h' && kMarchSpec[kMarchGrouse].name[0] == 'g',
               "kMarchSpec rows must follow the MarchKind enum's order");
 
 // -- THE SWAMP'S ROSTER IS BY NAME (user 2026-09-28: "rmeove all the other
@@ -834,8 +898,11 @@ static_assert(kMarchSpec[kMarchAlligator].name[0] == 'a' && kMarchSpec[kMarchTur
 // camel and snake by day, and the alligator basks through the hot hours.
 inline float marchActivity(int k, float h) {
     switch (k) {
-    case kMarchDeer: case kMarchBuck: case kMarchMoose: case kMarchCaribou: return lifeclock::crepuscular(h);
-    case kMarchRedFox: case kMarchFox: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
+    case kMarchDeer: case kMarchBuck: case kMarchMoose: case kMarchCaribou:
+    case kMarchWhitetail: case kMarchWhitetailBuck: return lifeclock::crepuscular(h);
+    case kMarchRedFox: case kMarchFox: case kMarchWolf: case kMarchBeaver: case kMarchHare:
+        return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
+    case kMarchChipmunk: case kMarchGrouse: return lifeclock::diurnal(h);
     case kMarchSkunk: case kMarchArmadillo: case kMarchPorcupine: case kMarchMouse: return lifeclock::nocturnal(h);
     case kMarchAlligator: return 1.25f - 0.8f * lifeclock::bump(h, 13.0f, 6.0f);   // basks at midday
     case kMarchBear: case kMarchBearCub: case kMarchSquirrel: case kMarchCamel: case kMarchSnake:
@@ -1505,7 +1572,7 @@ class Bunnies {
                 const std::string base = life + "/" + baseOf(kMarchSpec[k].dir);
                 if (march_[k].empty()) {
                     std::printf("  %-8s no baked strip -- the generated one\n", kMarchSpec[k].name);
-                    loadStrip(world, life + "/" + gen, k == kMarchAlligator ? 10 : 16,   // the generators' walks are 16
+                    loadStrip(world, life + "/" + gen, k == kMarchAlligator ? 10 : k == kMarchHare ? 11 : 16,   // the generators' walks are 16 (the hare hops 11)
                               &march_[k], kMarchSpec[k].name,
                               &marchHX_[k], &marchHZ_[k], kMarchSpec[k].matchTol);
                     baked_[k] = false;
@@ -1554,6 +1621,14 @@ class Bunnies {
             if (!baked_[kMarchPorcupine] && !oldPorcupine()) body(kMarchPorcupine, 0.22f, 0.47f);
             if (!baked_[kMarchArmadillo] && !oldArmadillo()) body(kMarchArmadillo, 0.19f, 0.47f);
             if (!baked_[kMarchMouse] && !oldMouse()) body(kMarchMouse, 0.16f, 0.45f);
+            // the Boundary Waters' (2026-09-30), off their grown bodies
+            if (!baked_[kMarchWhitetail]) body(kMarchWhitetail, 0.38f, 1.60f);
+            if (!baked_[kMarchWhitetailBuck]) body(kMarchWhitetailBuck, 0.42f, 1.76f);
+            if (!baked_[kMarchWolf]) body(kMarchWolf, 0.30f, 1.20f);
+            if (!baked_[kMarchBeaver]) body(kMarchBeaver, 0.26f, 0.60f);
+            if (!baked_[kMarchHare]) body(kMarchHare, 0.17f, 0.45f);
+            if (!baked_[kMarchChipmunk]) body(kMarchChipmunk, 0.10f, 0.38f);
+            if (!baked_[kMarchGrouse]) body(kMarchGrouse, 0.21f, 0.38f);
             for (int k = 0; k < kMarchKinds; ++k)
                 if (baked_[k] && manBodyHX_[k] > 0.0f) marchHX_[k] = manBodyHX_[k], marchHZ_[k] = manBodyHZ_[k];
         }
@@ -2294,7 +2369,15 @@ class Bunnies {
     void cubCryTick() {
         cubTears_.clear();
         const std::vector<Frame> &strip = march_[kMarchBearCub];
-        const float tall = strip.empty() ? 0.9f : float(strip[0].sy) * VOXEL_M;
+        // THE EYES, MEASURED ON THE GROWN CUB (mammalgen kCub, walk frame 0): 6.5
+        // voxels over its feet, 2.5 behind the front of its model, 1.2 either side
+        // of the midline. NOT a fraction of the frame's box -- every cub frame
+        // shares one box tall enough for the rearing clip (21 voxels, the body
+        // only 9), and 78% of that put the tears 1.6 m up, over its head
+        // (user 2026-09-30: "the tears are not coming out of the cubs eyes, but
+        // way above it").
+        const float len = strip.empty() ? 1.9f : float(strip[0].sz) * VOXEL_M;   // engine z = its length
+        const float eyeUp = 6.5f * VOXEL_M, eyeFwd = 0.5f * len - 2.5f * VOXEL_M, eyeSide = 1.2f * VOXEL_M;
         for (March &c : marchers_) {
             if (!c.live || c.kind != kMarchBearCub || c.cryTo < 0.0f) continue;
             if (clock_ > c.cryTo) { c.cryTo = -1.0f; continue; }   // wept out
@@ -2303,13 +2386,22 @@ class Bunnies {
             // ...AND IT WELLS OUT OF THE SIDE OF AN EYE, cheeks alternating:
             // just behind the snout, near the top of the head, a hand out
             const float fx = sinf(c.th), fz = cosf(c.th);   // forward -- see stepSkunk
-            const float fwd = marchHZ_[kMarchBearCub] * 0.78f;
-            const float side = ((c.cryEye & 1) ? 1.0f : -1.0f) * 0.16f;
+            const float side = ((c.cryEye & 1) ? 1.0f : -1.0f) * eyeSide;
             ++c.cryEye;
-            cubTears_.push_back(Vec3(c.x + fx * fwd + fz * side, c.y + tall * 0.78f, c.z + fz * fwd - fx * side));
+            cubTears_.push_back(Vec3(c.x + fx * eyeFwd + fz * side, c.y + eyeUp, c.z + fz * eyeFwd - fx * side));
         }
     }
     const std::vector<Vec3> &cubTearsThisTick() const { return cubTears_; }
+    // V2_BEAR_REAR (ui/app_cinema.inl, with V2_HITBOX_AUDIT): every adult bear
+    // held up on its hind legs, so the audit asks the reared pose (user
+    // 2026-09-30: "when im shooting at the bear when its standing up, my
+    // bullets are going straight through them"). How many are up.
+    int holdBearsUp() {
+        int n = 0;
+        for (March &m : marchers_)
+            if (m.live && m.kind == kMarchBear) m.alertT = maxf(m.alertT, 4.0f), ++n;
+        return n;
+    }
     // The nearest living mother bear to `from` that has a cub in her cell -- for
     // V2_CUB_CRY_TEST (ui/app_cinema.inl). The marcher index, or -1.
     int nearestMotherBear(const Vec3 &from) const {
@@ -2731,7 +2823,8 @@ class Bunnies {
     // after the first is born a body or two off one already there (the mate
     // placement below), and keeps to the group's eldest as it walks (behave).
     static bool groupKind(int kind) {
-        return kind == kMarchCaribou || kind == kMarchMuskOx || kind == kMarchFox || kind == kMarchWalrus;
+        return kind == kMarchCaribou || kind == kMarchMuskOx || kind == kMarchFox || kind == kMarchWalrus ||
+               kind == kMarchWolf;   // (a wolf pack of one to four, 2026-09-30)
     }
     static int groupSize(int kind, int cx, int cz) {
         // a pure hash of the cell -- rnd() mixes in the clock, and a size that
@@ -3006,6 +3099,8 @@ class Bunnies {
                     if (marchSiteWoods(s.kind) != kWoodAll && wood_ && !(wood_(sx, sz) & marchSiteWoods(s.kind))) continue;
                     // A WALRUS HAULS OUT: only within ~30 m of the water.
                     if (s.kind == kMarchWalrus && !nearWater(sx, sz, 30.0f)) continue;
+                    // ...AND A BEAVER NEVER LEAVES IT: within 15 m of a lake or a stream.
+                    if (s.kind == kMarchBeaver && !nearWater(sx, sz, 15.0f)) continue;
                     const float g0 = ground(sx, sz);
                     const float sl = maxf(maxf(fabsf(ground(sx + 1.0f, sz) - g0),
                                                fabsf(ground(sx - 1.0f, sz) - g0)),
@@ -3777,6 +3872,13 @@ class Bunnies {
                : kind == kMarchPorcupine ? mammalgen::kPorcupine
                : kind == kMarchArmadillo ? mammalgen::kArmadillo
                : kind == kMarchMouse ? mammalgen::kMouse
+               : kind == kMarchWhitetail ? mammalgen::kWhitetail
+               : kind == kMarchWhitetailBuck ? mammalgen::kWhitetailBuck
+               : kind == kMarchWolf ? mammalgen::kWolf
+               : kind == kMarchBeaver ? mammalgen::kBeaver
+               : kind == kMarchHare ? mammalgen::kHare
+               : kind == kMarchChipmunk ? mammalgen::kChipmunk
+               : kind == kMarchGrouse ? mammalgen::kGrouse
                                        : mammalgen::kDoe;
     }
     // Kinds that NOTICE you and do not run -- see the note over the bear row.
@@ -3792,7 +3894,8 @@ class Bunnies {
         // in, on their own tight lattices -- the far ring is for bodies a player
         // would see appear.
         if (kind == kMarchSkunk || kind == kMarchSquirrel || kind == kMarchPorcupine || kind == kMarchArmadillo ||
-            kind == kMarchMouse)
+            kind == kMarchMouse || kind == kMarchBeaver || kind == kMarchHare || kind == kMarchChipmunk ||
+            kind == kMarchGrouse)
             return false;
         return (kind >= 0 && kind < kMarchKinds && marchHZ_[kind] > kMarchBigHZ) || mammalMarcher(kind) ||
                kind == kMarchCamel || kind == kMarchAlligator || kind == kMarchTurtle;
@@ -3803,8 +3906,8 @@ class Bunnies {
     }
     // Kinds whose bolt takes the rest of their herd with them.
     static int herdOf(int kind) {
-        return (kind == kMarchDeer || kind == kMarchBuck) ? 1 : kind == kMarchCaribou ? 2 : kind == kMarchFox ? 3
-               : kind == kMarchWalrus ? 4 : 0;
+        return (kind == kMarchDeer || kind == kMarchBuck || kind == kMarchWhitetail || kind == kMarchWhitetailBuck) ? 1
+               : kind == kMarchCaribou ? 2 : kind == kMarchFox ? 3 : kind == kMarchWalrus ? 4 : kind == kMarchWolf ? 5 : 0;
     }
     // A kind born beside another and kept to it: the chick, and the cub.
     static int parentOf(int kind) {
@@ -3930,6 +4033,13 @@ class Bunnies {
             case kMarchPorcupine: return "gen_porcupine";
             case kMarchArmadillo: return "gen_armadillo";
             case kMarchMouse: return "gen_mouse";
+            case kMarchWhitetail: return "gen_whitetail";
+            case kMarchWhitetailBuck: return "gen_whitetailbuck";
+            case kMarchWolf: return "gen_wolf";
+            case kMarchBeaver: return "gen_beaver";
+            case kMarchHare: return "gen_hare";
+            case kMarchChipmunk: return "gen_chipmunk";
+            case kMarchGrouse: return "gen_grouse";
             case kMarchAlligator: return "alligator";   // the hand-made strip
             default: return nullptr;
         }
@@ -4492,7 +4602,9 @@ class Bunnies {
                              : s->kind == kMarchMoose ? 0.70f : s->kind == kMarchPorcupine ? 0.60f
                              : s->kind == kMarchArmadillo ? 0.70f : s->kind == kMarchMouse ? 0.50f
                              : s->kind == kMarchSkunk ? 0.70f : s->kind == kMarchSquirrel ? 0.45f
-                             : s->kind == kMarchMuskOx ? 0.75f : 0.65f;
+                             : s->kind == kMarchMuskOx ? 0.75f : s->kind == kMarchWolf ? 0.25f   // nose down, not grazing
+                             : s->kind == kMarchBeaver ? 0.60f : s->kind == kMarchHare ? 0.55f
+                             : s->kind == kMarchChipmunk ? 0.50f : s->kind == kMarchGrouse ? 0.60f : 0.65f;
         if (rnd(i, 0x5B1u) < grazeP) {
             s->act = kClipGraze;
             s->restT = 4.0f + 5.0f * rnd(i, 0x5B2u);
@@ -4797,7 +4909,9 @@ class Bunnies {
                     // the marchers' gate twenty lines up, same mask, asked of
                     // the SITE rather than of the animal for the same reason.
                     // ...AND NOT THE SWAMP -- see marchSiteWoods; the rabbit is not on its roster.
-                    if (wood_ && !(wood_(sx, sz) & uint8_t(kWoodGreen & ~kWoodSwamp))) continue;
+                    // NOT THE BIRCH EITHER (2026-09-30): the cottontail is not the
+                    // Boundary Waters' rabbit -- the snowshoe hare is (kMarchHare).
+                    if (wood_ && !(wood_(sx, sz) & uint8_t(kWoodGreen & ~(kWoodSwamp | kWoodBirch)))) continue;
                     // ...NOR INSIDE ANYTHING. A site is a fact about the world
                     // and so is the boulder standing on it; the lattice does not
                     // know about the scatter, so this is where the two meet.

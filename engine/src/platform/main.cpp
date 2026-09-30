@@ -316,6 +316,7 @@ bool parseLifeOpt(const std::string &a, int argc, char **argv, int &i, Options *
         return true;
     }
     if (a == "--sfx") { argFloat(argc, argv, i, &o->sfx); return true; }
+    if (a == "--footsteps") { argFloat(argc, argv, i, &o->footsteps); return true; }
     // Three numbers, in whole voxels -- see ArrowOffset in render/bow.h.
     if (a == "--arrow-pos") {
         argInt(argc, argv, i, &o->arrowNudge.across);

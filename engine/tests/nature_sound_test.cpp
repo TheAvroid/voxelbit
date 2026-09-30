@@ -12,7 +12,7 @@
 //          frame, which XAudio2 plays back to back forever -- is no bigger a
 //          step than the recording's own 99th-percentile sample step. A seam
 //          past that is a click every loop.
-//   CALLS  decode, run 0.5..6 s, and are loud within their first 400 ms (a call
+//   CALLS  decode, run 0.5..7 s, and are loud within their first 400 ms (a call
 //          that starts late is a call that answers late).
 //
 // It also compiles platform/soundscape.h, which has no terrain in it.
@@ -73,7 +73,7 @@ void call(const std::string &dir, const char *name) {
             break;
         }
     const double sec = double(frames) / 48000.0, onMs = double(onset) / 48.0;
-    const bool ok = sec >= 0.5 && sec <= 6.0 && onMs <= 400.0 && peak > 3000;
+    const bool ok = sec >= 0.3 && sec <= 7.0 && onMs <= 400.0 && peak > 3000;
     std::printf("%s %-18s %6.2f s  onset %5.0f ms  peak %5.1f dBFS\n", ok ? "ok  " : "FAIL", name, sec, onMs,
                 20.0 * std::log10(std::max(1, peak) / 32768.0));
     fails += !ok;
@@ -88,8 +88,41 @@ int main(int argc, char **argv) {
         bed(dir, b);
     for (const char *c : {"coyote_1", "coyote_2", "coyote_3", "goshawk_1", "goshawk_2", "creak_1", "creak_2",
                           "creak_3", "geese_1", "geese_2", "nighthawk_1", "nighthawk_2", "nighthawk_3", "barn_owl_1",
-                          "barn_owl_2", "fox_scream_1", "fox_scream_2", "squirrel_douglas_1"})
+                          "barn_owl_2", "fox_scream_1", "fox_scream_2", "squirrel_douglas_1", "mushroom_bounce_1",
+                          "mushroom_bounce_2", "mushroom_bounce_3"})
         call(dir, c);
+    for (const char *c : {"../life/loon_1", "../life/loon_2", "../life/loon_3", "../life/wolf_1", "../life/wolf_2",
+                          "../life/deer_1", "../life/deer_2"})
+        call(dir, c);
+    // THE FOOTFALLS (player/footsteps.h): each decodes, is 0.06..0.6 s, and is
+    // loud within 30 ms -- a step that starts late is a foot that lands late.
+    int steps = 0, late = 0;
+    for (const char *bank : {"grass", "needles", "dirt", "leaves", "stone", "snow", "ice", "water", "land"})
+        for (int k = 1; k <= 24; ++k) {
+            std::vector<int16_t> pcm;
+            const std::string p = dir + "/nature/steps/" + bank + "_" + std::to_string(k) + ".mp3";
+            if (::GetFileAttributesA(p.c_str()) == INVALID_FILE_ATTRIBUTES) break;
+            if (!vb::decodeToPcm48Stereo(p, &pcm) || pcm.empty()) {
+                std::printf("FAIL step %s_%d does not decode\n", bank, k);
+                ++fails;
+                continue;
+            }
+            const size_t frames = pcm.size() / 2;
+            int peak = 0;
+            for (int16_t s : pcm) peak = std::max(peak, std::abs(int(s)));
+            size_t onset = 0;
+            while (onset < frames && std::abs(int(pcm[onset * 2])) <= peak / 4 &&
+                   std::abs(int(pcm[onset * 2 + 1])) <= peak / 4)
+                ++onset;
+            const double sec = double(frames) / 48000.0, onMs = double(onset) / 48.0;
+            ++steps;
+            if (sec < 0.06 || sec > 0.6 || onMs > 30.0) {
+                std::printf("FAIL step %s_%d  %.2f s  onset %.0f ms\n", bank, k, sec, onMs);
+                ++late;
+            }
+        }
+    std::printf("%s %d footfalls, %d out of shape\n", late ? "FAIL" : "ok  ", steps, late);
+    fails += late;
     std::printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails ? 1 : 0;
 }

@@ -360,6 +360,125 @@ inline VoxModel cobraFrame(int f) {
     return g.m;
 }
 
+// ===================== THE DESERT'S SMALL ONES ===============================
+//
+// (user 2026-09-30: "procedurall generate the gecko and the scorpion.")
+//
+// The desert is Organ Pipe Cactus NM (the Sonoran), so the two are its own:
+//
+//   WESTERN BANDED GECKO  Coleonyx variegatus: soft, pale cream-yellow skin
+//       crossed by broad chocolate-brown bands (head, body and a ringed tail),
+//       a big head with large dark eyes, slender legs held splayed. It walks
+//       with the lizard's sway -- diagonal legs together, the body and tail
+//       swinging the other way -- over the row's seven frames.
+//   DESERT HAIRY SCORPION  Hadrurus arizonensis, the largest scorpion in North
+//       America and an Organ Pipe resident: pale yellow legs, claws and tail,
+//       a darker olive-brown back, the thick five-segment tail arched up over
+//       the back with the dark-tipped sting pointing forward, claws held out
+//       ahead. Eight legs in the alternating-tetrapod gait over four frames.
+//
+// Both at the life scale the hand-made ones had (7x13x4 and 7x11x6), nose /
+// claws at y = 0, feet on z = 0.
+inline constexpr int kGeckoFrames = 7, kScorpionFrames = 4;
+
+// `green`: the WOODS' gecko (user 2026-09-30: "make the gecko green outside of
+// the desert") -- a bright green day-gecko coat flecked orange-red in place of
+// the banded one, same body and walk. The desert keeps the banded gecko.
+inline VoxModel geckoFrame(int f, bool green = false) {
+    const int L = 13, W = 7, H = 4;
+    RgGrid g(W, L, H);
+    const uint8_t cream0 = green ? g.add(96, 184, 58) : g.add(232, 206, 150);
+    const uint8_t cream1 = green ? g.add(84, 168, 50) : g.add(222, 192, 136);
+    const uint8_t band = green ? g.add(214, 82, 40) : g.add(104, 64, 40);
+    const uint8_t belly = green ? g.add(214, 226, 150) : g.add(242, 230, 204);
+    const uint8_t eye = g.add(28, 22, 18);
+    const uint8_t toe = green ? g.add(120, 190, 80) : g.add(214, 180, 130);
+    const float ph = 6.2831853f * float(f) / float(kGeckoFrames);
+    const float mid = 3.5f;
+    auto sway = [&](float y) { return std::sin(ph - y * 0.5f) * (0.15f + 0.07f * y); };
+    // the bands: head, shoulders, mid-back, hips, then rings down the tail
+    auto banded = [&](int y) { return y == 2 || y == 4 || y == 6 || y == 9 || y == 11; };
+    for (int y = 0; y < L; ++y) {
+        const float fy = float(y);
+        float rx, h, z0 = 0.6f;
+        if (fy < 2.6f) rx = 1.25f + 0.25f * fy / 2.6f, h = 1.6f;          // the broad head
+        else if (fy < 3.4f) rx = 1.0f, h = 1.3f;                            // the neck
+        else if (fy < 8.0f) rx = 1.45f, h = 1.5f;                           // the body
+        else rx = std::max(0.5f, 1.2f - (fy - 8.0f) * 0.17f), h = std::max(0.8f, 1.3f - (fy - 8.0f) * 0.1f);   // the tail
+        rgSection(g, y, mid + sway(fy), rx, z0, h, [&](int x, int yy, int z, float, float dz) {
+            const bool mark = green ? (rgHash(x, yy, z, 0x6EC2u) < 0.12f && yy > 2) : banded(yy);
+            uint8_t c = mark ? band : (rgHash(x, yy, z, 0x6EC1u) < 0.6f ? cream0 : cream1);
+            if (dz < -0.45f) c = belly;
+            g.put(x, yy, z, c);
+        });
+    }
+    // the big eyes, high on the sides of the head
+    const int hx = int(std::floor(mid + sway(1.0f)));
+    g.put(hx - 1, 1, 1, eye);
+    g.put(hx + 1, 1, 1, eye);
+    // FOUR LEGS, splayed, diagonal pairs stepping together
+    auto leg = [&](float y0, int side, float phase) {
+        const float s = std::sin(ph + phase);
+        const int y = int(std::lround(y0 - s * 0.9f));
+        const int x0 = int(std::floor(mid + sway(y0))) + (side < 0 ? -2 : 1);
+        const int xf = x0 + (side < 0 ? -1 : 1);
+        g.put(x0, y, 0, cream1);
+        g.put(xf, y, 0, toe);
+        if (s > 0.6f) g.put(xf, y, 1, toe);   // the foot lifted mid-stride
+    };
+    leg(3.0f, -1, 0.0f);
+    leg(3.0f, 1, 3.14159f);
+    leg(7.0f, -1, 3.14159f);
+    leg(7.0f, 1, 0.0f);
+    return g.m;
+}
+
+inline VoxModel scorpionFrame(int f) {
+    const int L = 11, W = 7, H = 6;
+    RgGrid g(W, L, H);
+    // RED (user 2026-09-30: "make the scorpion red"): claws, legs and tail a
+    // warm red, the back a deep maroon, the sting near black.
+    const uint8_t pale0 = g.add(192, 58, 40), pale1 = g.add(172, 48, 34), back = g.add(118, 30, 24);
+    const uint8_t back1 = g.add(100, 24, 20), sting = g.add(34, 18, 14), eye = g.add(16, 10, 8);
+    const int ph = f % kScorpionFrames;
+    auto pale = [&](int x, int y, int z) { return rgHash(x, y, z, 0x5C0Au) < 0.6f ? pale0 : pale1; };
+    // THE BODY: carapace (y 3-4) and the broad back (y 5-7), dark on top, pale beneath
+    for (int y = 3; y <= 7; ++y)
+        for (int x = 2; x <= 4; ++x) {
+            g.put(x, y, 0, pale(x, y, 0));
+            g.put(x, y, 1, ((x + y) & 1) ? back : back1);
+        }
+    g.put(3, 3, 2, eye);            // the median eyes, a dark spot on the carapace (flush, not a block)
+    // THE CLAWS: arms from the carapace forward, a two-voxel pincer each side, opening and closing
+    const int open = (ph == 1 || ph == 2) ? 1 : 0;
+    for (int side = -1; side <= 1; side += 2) {
+        const int ax = side < 0 ? 2 : 4;
+        const int cx = side < 0 ? 1 : 5;
+        g.put(ax, 2, 1, pale(ax, 2, 1));
+        g.put(cx, 1, 1, pale(cx, 1, 1));
+        g.put(cx, 0, 1, pale(cx, 0, 1));
+        g.put(cx - side, 0, 1 + open, pale(cx - side, 0, 1));   // the movable finger
+    }
+    // THE TAIL: five segments rising from the back, arched over it, the sting forward
+    const int tail[6][3] = {{3, 8, 1}, {3, 9, 2}, {3, 9, 3}, {3, 9, 4}, {3, 8, 5}, {3, 7, 5}};
+    for (int k = 0; k < 6; ++k) g.put(tail[k][0], tail[k][1], tail[k][2], k < 5 ? pale(3, tail[k][1], tail[k][2]) : sting);
+    g.put(3, 6, 4, sting);          // the curved barb, hooked down and forward
+    if (ph == 3) g.put(3, 10, 3, pale(3, 10, 3));   // the tail flexing back a little on the step
+    // EIGHT LEGS in the alternating tetrapod: L1 R2 L3 R4 together, then the others
+    for (int k = 0; k < 4; ++k) {
+        const int y = 3 + k;
+        for (int side = -1; side <= 1; side += 2) {
+            const bool setA = ((k & 1) == 0) == (side < 0);
+            const bool up = setA ? (ph < 2) : (ph >= 2);
+            const int x1 = side < 0 ? 1 : 5, x2 = side < 0 ? 0 : 6;
+            const int reach = up ? (k < 2 ? -1 : 1) : 0;   // the lifted legs swing
+            g.put(x1, y, 1, pale(x1, y, 1));
+            g.put(x2, std::max(0, std::min(L - 1, y + reach)), up ? 1 : 0, pale(x2, y, 0));
+        }
+    }
+    return g.m;
+}
+
 // THE HOOK loadStrip asks first: true, with `out` filled, if `dir` names a
 // generated strip. By the directory's last component, so the life root it is
 // joined to cannot matter.
@@ -370,6 +489,9 @@ inline bool reptileFrame(const std::string &dir, int f, VoxModel *out) {
     if (leaf == "gen_turtle") { *out = turtleFrame(f); return true; }
     if (leaf == "gen_grasssnake") { *out = grassSnakeFrame(f); return true; }
     if (leaf == "gen_cobra") { *out = cobraFrame(f); return true; }
+    if (leaf == "gen_gecko") { *out = geckoFrame(f); return true; }
+    if (leaf == "gen_greengecko") { *out = geckoFrame(f, true); return true; }
+    if (leaf == "gen_scorpion") { *out = scorpionFrame(f); return true; }
     return false;
 }
 
