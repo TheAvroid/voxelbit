@@ -462,7 +462,8 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 206;   // + the red fox 4 and the moose 3, 2026-09-29
+constexpr int kMarchSlots = 258;   // + 8 cubs (litters of 1-3, user 2026-09-30); 250 had + 37 raised caps
+// was: constexpr int kMarchSlots = 250;   // + 37 raised caps (user 2026-09-30: more life); was 206
 // was: constexpr int kMarchSlots = 198;   // + the squirrel's 6, 2026-09-29
 // was: constexpr int kMarchSlots = 192;   // Svalbard 2026-09-29: + polar bear 4, walrus 6, musk ox out; was 176
 // was: constexpr int kMarchSlots = 160;   // 151 used since 2026-09-29 (deer 6, buck 3, bear 3, cub 3); (the bear cubs fit in it too)   // +16, 2026-09-28: the pine wood's deer (4 + 2 bucks) and the bear (2)
@@ -528,8 +529,17 @@ constexpr int kParticleSmoke = 16;
 // the same one the smoke uses -- skip this tear rather than cut a live one
 // short. A missing droplet cannot be seen; one that blinks out half way down a
 // cheek can.
-constexpr int kParticleTears = 4;
-constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears;
+// TEN since 2026-09-30: an orphaned bear litter weeps too (up to three cubs,
+// ~3 tears alive each -- see Bunnies::cubCryTick), and four dropped most of them.
+constexpr int kParticleTears = 10;
+// -- ...AND THE MUZZLE FLASH (user 2026-09-30: "add muzzleflash to the guns")
+// -- its own few embers after the tears, so a round's impact sparks, stamped a
+// few milliseconds later, cannot cut the flash short.
+constexpr int kParticleFlash = 6;
+// -- ...AND A LEAPING FISH'S SPRAY (user 2026-09-30: "ripples") -- one ring
+// at a time; a second leap inside half a second restamps it.
+constexpr int kParticleSplash = 8;
+constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash;
 // -- ...AND THE ROUNDS THE RIFLE THROWS (see render/bullets.h) -------------
 //
 // The band lives here with the others rather than in bullets.h because THIS is
@@ -541,7 +551,13 @@ constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears
 // The rifle fires every kBulletIntervalMs and a round lives kBulletLifeS, so at
 // most about a dozen are ever up at once; twenty-four is that with room, and
 // the pool takes the oldest slot rather than refusing a shot.
-constexpr int kBulletSlots = 24;
+constexpr int kBulletRounds = 24;
+// -- ...EACH DRAWN AS A TRACER STREAK (user 2026-09-30: "you seemed to have
+// made the bullet from the rifle dissapear. bring the bullet back") -- at a
+// real 853 m/s a round moves 14 m a frame and one voxel of it is never seen,
+// so it is drawn as kTracerVox voxels trailing back along its line.
+constexpr int kTracerVox = 6;
+constexpr int kBulletSlots = kBulletRounds * kTracerVox;
 // THE SKUNK'S GAS (2026-09-29) -- see render/gas.h. Last in the band, after the
 // rounds, so nothing before it moves.
 constexpr int kGasSlots = 64;
@@ -808,6 +824,12 @@ enum DebrisTakes : uint8_t {
     kDebrisSoil = 2,
     kDebrisSoft = 3,
 };
+// ...AND WHAT EACH WEIGHS, kg/m^3 -- see core/physrules.h. Soft is an animal's
+// piece or a mushroom: flesh, near water's own.
+inline float densityOfTakes(uint8_t takes) {
+    return takes == kDebrisWood ? kDensityWood : takes == kDebrisSoil ? kDensitySoil
+         : takes == kDebrisSoft ? kDensityFlesh : kDensityStone;
+}
 
 // The first loose body under a ray, and the voxel of it that was struck. The
 // VOXEL and not the point: re-deriving one from the other is a rounding away
@@ -6731,7 +6753,7 @@ class World {
         // was lying down has to be lying down -- see addCompoundBody's quat.
         const int phys =
             ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()), at, 0.0f,
-                               wasWood ? kTimberDensity : kStoneDensity, quat);
+                               wasWood ? kTimberDensity : densityOfTakes(takesAs), quat);
         if (phys < 0) {
             looseFail_ = "PhysX refused the body";
             retireLoose(std::move(b), TriPool::kInvalid, 0);
@@ -10009,7 +10031,9 @@ class World {
                         }
                     }
         }
-        d.phys = ph.addChunkBody(cloud.data(), int(cloud.size()), com, yawRad, kStoneDensity);
+        // WHAT IT IS MADE OF (2026-09-30, core/physrules.h): every chip was
+        // stone-heavy, a splinter of wood and a dead rabbit's piece included.
+        d.phys = ph.addChunkBody(cloud.data(), int(cloud.size()), com, yawRad, densityOfTakes(takesAs));
         // -- ...AND IT LEAVES WITH WHATEVER IT WAS THROWN AT -----------------
         //
         // (user 2026-09-15: "have the life pop up more upon death. its not
@@ -13261,7 +13285,7 @@ class World {
             return false;
         }
         const float yawRad = float(bodyYaw) * 1.57079633f;
-        const float density = takes == kDebrisStone ? kStoneDensity : kTimberDensity;
+        const float density = takes == kDebrisWood ? kTimberDensity : densityOfTakes(takes);
         const int phys = ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()),
                                             Vec3{bodyTx, so.baseY, bodyTz}, yawRad, density);
         if (phys < 0) {
@@ -13882,7 +13906,7 @@ class World {
         // the same object with the same numbers, and the tree does not jump on
         // the frame it is cut.
         const float yawRad = float(bodyYaw) * 1.57079633f;
-        const float density = takes == kDebrisStone ? kStoneDensity : kTimberDensity;
+        const float density = takes == kDebrisWood ? kTimberDensity : densityOfTakes(takes);
         const int phys = ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()),
                                             Vec3{bodyTx, so.baseY, bodyTz}, yawRad, density);
         if (phys < 0) { if (fellWhy()) std::printf("  fellwhy  the solver refused the body\n"); return false; }

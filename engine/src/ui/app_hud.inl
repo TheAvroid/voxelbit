@@ -1205,7 +1205,7 @@
             "  F9                    RECORD -- press again to stop and save. Always\n"
             "                        the recorder, in every mode and with anything\n"
             "                        in your hands\n"
-            "  shift+R               the same recorder (ctrl+R works too)\n"
+            "  tab+R                 the same recorder (ctrl+R works too)\n"
             "  R                     RELOAD the gun in your hand\n"
             "  - / =                 exposure down / up\n"
             "  [ / ]                 bounces down / up\n"

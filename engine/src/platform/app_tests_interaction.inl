@@ -5765,17 +5765,19 @@
     // -----------------------------------------------------------------------
     void runRecTest() {
         int bad = 0;
-        // mod: 0 none, 1 shift, 2 ctrl
+        // mod: 0 none, 1 tab held, 2 ctrl, 3 shift (a reload now)
         auto tap = [&](const char *where, Input::Key key, int mod, bool wantRec,
                        bool wantReload) {
             held_.cancelReload();
             KeyboardEvent e{};
             e.type = KeyboardEvent::Type::KeyPressed;
             e.key = key;
-            e.mods = mod == 1 ? Input::ModifierFlags::Shift
+            e.mods = mod == 3 ? Input::ModifierFlags::Shift
                    : mod == 2 ? Input::ModifierFlags::Ctrl : Input::ModifierFlags::None;
+            tabForTest_ = mod == 1;
             const int asks = recAsks_;
             onKeyEvent(e);
+            tabForTest_ = false;
             const bool rec = recAsks_ > asks;
             const bool rel = held_.reloading();
             const bool ok = rec == wantRec && rel == wantReload;
@@ -5784,7 +5786,7 @@
             std::snprintf(did, sizeof(did), "%s%s%s", rec ? "recorder" : "",
                           rec && rel ? " + " : "", rel ? "reload" : (rec ? "" : "nothing"));
             const char *shown = key == Input::Key::F9 ? "f9"
-                              : mod == 1 ? "shift+r" : mod == 2 ? "ctrl+r" : "r";
+                              : mod == 1 ? "tab+r" : mod == 2 ? "ctrl+r" : mod == 3 ? "shift+r" : "r";
             std::printf("  %-34s %-6s -> %-16s %s\n", where, shown, did,
                         ok ? "ok" : "<== WRONG");
             held_.cancelReload();
@@ -5792,9 +5794,10 @@
 
         std::printf("\n=== the recorder key ===\n\n");
         std::printf("in the wood, empty-handed or with a tool:\n");
-        // SHIFT+R IS THE RECORDER (user 2026-09-29: "change the key to shift
-        // + r"); plain R is only ever the reload, so empty-handed it is nothing.
+        // TAB+R IS THE RECORDER (user 2026-09-30; shift+R, then caps lock+R before it); plain R
+        // and shift+R are only ever the reload, so empty-handed they are nothing.
         tap("nothing in hand", Input::Key::R, 0, false, false);
+        tap("nothing in hand", Input::Key::R, 3, false, false);
         tap("nothing in hand", Input::Key::R, 1, true, false);
         tap("nothing in hand", Input::Key::R, 2, true, false);
         tap("nothing in hand", Input::Key::F9, 0, true, false);
@@ -5802,13 +5805,14 @@
         // THE REAL DOORWAY, not a hand-placed gun: setLevel then standInLevel
         // is exactly what [O] does, so the kit, the ammo and the selected slot
         // are the ones a player actually has when they press R in there.
-        // THE WOOD'S OWN GUN: R reloads it, shift+R records.
+        // THE WOOD'S OWN GUN: R and shift+R reload it, tab+R records.
         if (huntTool_ >= 0) {
             std::printf("\nin the wood, the hunting rifle up:\n");
             held_.give(huntTool_);
             held_.select(huntTool_);
             setGunAmmo(huntTool_, 0);
             tap("hunting rifle, empty", Input::Key::R, 0, false, true);
+            tap("hunting rifle, empty", Input::Key::R, 3, false, true);
             tap("hunting rifle, empty", Input::Key::R, 1, true, false);
             setGunAmmo(huntTool_, gunMagOf(huntTool_));
         }

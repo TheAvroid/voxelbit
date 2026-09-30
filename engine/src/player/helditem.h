@@ -2022,13 +2022,16 @@ class HeldItem {
         nowMs_ = nowMs;
         const bool pressed = down && !eatWasDown_;
         eatWasDown_ = down;
+        if (!down) eatChain_ = false;
         if (!holdingFood()) {
             eating_ = false;
+            eatChain_ = false;
             return false;
         }
         if (!eating_) {
-            // A FRESH PRESS STARTS ONE, and nothing else does.
-            if (!pressed) return false;
+            // A FRESH PRESS STARTS ONE -- or, with the button still held after
+            // a swallow, the next mouthful (see eatChain_).
+            if (!pressed && !eatChain_) return false;
             eating_ = true;
             eatT0_ = nowMs;
             bitNow_ = true;   // the caller's cue to play the chew -- see bitNow
@@ -2039,6 +2042,7 @@ class HeldItem {
         // rather than left finished, or holding the button would eat the whole
         // stack in one press.
         eating_ = false;
+        eatChain_ = true;   // still held: the next bite follows -- see eatChain_
         consumeSelected();
         return true;
     }
@@ -3009,6 +3013,13 @@ class HeldItem {
     // The right button's state LAST frame, so a bite starts on the press
     // rather than on the hold -- see wantEat.
     bool eatWasDown_ = false;
+    // HOLD TO KEEP EATING (user 2026-09-30: "have it where the user can hold
+    // down left click to continously eat food until there are no ill effects
+    // left"): set by a swallow, cleared by letting go. While it is set the next
+    // bite starts with no fresh press. The caller stops it by passing down =
+    // false once there is nothing left to mend (canEat), and running out of
+    // food stops it here.
+    bool eatChain_ = false;
     bool bitNow_ = false;
     double eatT0_ = -1.0e9;
 

@@ -446,6 +446,26 @@ void tickWheelTest() {
 // Frame 240 prints what the wheel holds and takes the hunting rifle; from then
 // on, every 90 frames, it aims at the nearest living creature within 80 m and
 // fires -- five rounds. Each kill prints from arrowKill ("a round killed the").
+// -- V2_CUB_CRY_TEST=1 -- a mother bear killed at frame 600 (the nearest one
+// with a cub), then every orphan tear counted for six seconds. The cubs'
+// crying is Bunnies::orphanCubs / cubCryTick (user 2026-09-30).
+void tickCubCryTest() {
+    static const bool on = std::getenv("V2_CUB_CRY_TEST") != nullptr;
+    static int frame = 0, tears = 0;
+    if (!on) return;
+    ++frame;
+    if (frame == 600) {
+        const int i = bunnies_.nearestMotherBear(player_.pos);
+        const bool ok = i >= 0 && killLifeAt(kMarchSlot0 + i);
+        std::printf("v2: cub cry test -- killed mother bear %d: %s\n", i, ok ? "yes" : "NO BEAR");
+    }
+    if (frame > 600 && frame <= 600 + 360) {
+        tears += int(bunnies_.cubTearsThisTick().size());
+        if ((frame - 600) % 60 == 0) std::printf("v2: cub cry test -- %.0f s: %d tear(s) so far\n", double(frame - 600) / 60.0, tears);
+    }
+    std::fflush(stdout);
+}
+
 void tickHuntTest() {
     static const bool on = std::getenv("V2_HUNT_TEST") != nullptr;
     static int frame = 0, shots = 0;
@@ -716,8 +736,35 @@ void drawCinemaLabel(Gui *pGui, float fbW, float fbH) {
     // second and dim for half -- a camera's tally light. On the FOREGROUND
     // list: the window is sized to the word and would clip anything beside it.
     {
-        const float r = maxf(2.0f, floorf(sz.y * 0.32f));
-        const ImVec2 c(floorf(at.x - r * 2.2f), floorf(at.y + sz.y * 0.5f));
+        // 25% smaller (user 2026-09-30: "make the cinema circlr 25% smaller"):
+        // 0.32 -> 0.24 of the text's height.
+        const float r = maxf(2.0f, floorf(sz.y * 0.24f));
+        // -- ...AND ON THE LETTERS, NOT THE LINE (user 2026-09-30: "align the
+        //    red circle to the cinema text") -------------------------------------
+        // sz is the LINE box, and this pixel face's lowercase ink sits low in
+        // it, so a dot centred on the box floated above the word. Its centre is
+        // the middle of the ink the glyphs actually cover, and its gap to the
+        // first letter is measured from that letter's own left edge. Read from
+        // the font's own tables (FindGlyph is not reliably exported from
+        // Falcor.dll -- see the GImGui note).
+        float inkTop = 1e9f, inkBot = -1e9f, inkLeft = 0.0f;
+        {
+            const ImFont *f = ImGui::GetFont();
+            const float fs = f && f->FontSize > 0.0f ? ImGui::GetFontSize() / f->FontSize : 1.0f;
+            bool first = true;
+            for (const char *q = text; f && *q; ++q) {
+                const unsigned ch = static_cast<unsigned char>(*q);
+                if (ch >= unsigned(f->IndexLookup.Size)) continue;
+                const ImWchar gi = f->IndexLookup.Data[ch];
+                if (gi == static_cast<ImWchar>(-1) || int(gi) >= f->Glyphs.Size) continue;
+                const ImFontGlyph &g = f->Glyphs.Data[gi];
+                inkTop = minf(inkTop, g.Y0 * fs);
+                inkBot = maxf(inkBot, g.Y1 * fs);
+                if (first) inkLeft = g.X0 * fs, first = false;
+            }
+            if (inkTop > inkBot) inkTop = 0.0f, inkBot = sz.y;
+        }
+        const ImVec2 c(floorf(at.x + inkLeft - r * 2.2f), floorf(at.y + 0.5f * (inkTop + inkBot)));
         const double t = ImGui::GetTime();
         const float ph = float(t - std::floor(t));                 // 0..1 each second
         const float on = ph < 0.5f ? 1.0f : 0.18f;                 // lit, then a dim ember

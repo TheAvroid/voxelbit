@@ -181,6 +181,33 @@ inline bool decodeToPcm48Stereo(const std::string &path, std::vector<int16_t> *o
 }
 
 // ---------------------------------------------------------------------------
+// THE MUFFLE -- a low-pass on a source voice, for the ear going under water.
+//
+// (user 2026-09-30: "add an underwater sound".)
+//
+// ONE-POLE, AND THAT IS NOT A DETAIL. Every voice is created with
+// XAUDIO2_VOICE_USEFILTER so the muffle can reach it, and a voice with that flag
+// starts with XAudio2's DEFAULT filter: the state-variable low-pass at
+// Frequency 1.0 -- which is not "off", it is a cutoff at sampleRate/6 = 8 kHz,
+// and would dull every bird in the wood the moment the flag went on. A one-pole
+// low-pass at coefficient 1.0 is y = x exactly. So a voice is set open the
+// instant it is made, and "open" is that, never the default.
+// ---------------------------------------------------------------------------
+inline void setVoiceMuffle(IXAudio2SourceVoice *v, float hz) {
+    if (!v) return;
+    // Spelled out rather than named: MinGW's xaudio2.h (the g++ sound tests)
+    // predates the one-pole types. 4 is LowPassOnePoleFilter in the Windows
+    // SDK's XAUDIO2_FILTER_TYPE, and the coefficient is its own
+    // XAudio2CutoffFrequencyToOnePoleCoefficient: 1 - (1 - 2 f / sr)^2.
+    XAUDIO2_FILTER_PARAMETERS f{};
+    f.Type = XAUDIO2_FILTER_TYPE(4);
+    const float k = 1.0f - 2.0f * hz / 48000.0f;
+    f.Frequency = (hz <= 0.0f || hz >= 20000.0f) ? 1.0f : 1.0f - k * k;
+    f.OneOverQ = 1.0f;   // no effect on a one-pole; set so the struct is whole
+    v->SetFilterParameters(&f);
+}
+
+// ---------------------------------------------------------------------------
 // AudioDevice -- one XAudio2 engine and one mastering voice, shared.
 //
 // ONE DEVICE FOR THE WHOLE PROCESS, and the reason is not tidiness. A mastering
@@ -366,7 +393,8 @@ class Sfx {
         wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
         for (int i = 0; i < (voices < 1 ? 1 : voices); ++i) {
             IXAudio2SourceVoice *v = nullptr;
-            if (FAILED(xa_->CreateSourceVoice(&v, &wfx))) break;
+            if (FAILED(xa_->CreateSourceVoice(&v, &wfx, XAUDIO2_VOICE_USEFILTER))) break;
+            setVoiceMuffle(v, muffleHz_);   // open unless already under -- see setVoiceMuffle
             c.voices.push_back(v);
         }
         if (c.voices.empty()) {
@@ -415,6 +443,15 @@ class Sfx {
         }
     }
 
+    // The muffle on every voice of every cue (0 = open). Cached: a call per
+    // frame that changes nothing costs nothing.
+    void setMuffle(float hz) {
+        if (hz == muffleHz_) return;
+        muffleHz_ = hz;
+        for (Cue &c : cues_)
+            for (IXAudio2SourceVoice *v : c.voices) setVoiceMuffle(v, hz);
+    }
+
     // Every voice, before the device closes. See Ambience::stop.
     void close() {
         for (Cue &c : cues_) {
@@ -442,6 +479,7 @@ class Sfx {
     };
     std::deque<Cue> cues_;
     IXAudio2 *xa_ = nullptr;
+    float muffleHz_ = 0.0f;
 };
 
 // ---------------------------------------------------------------------------
@@ -543,12 +581,14 @@ class Ambience {
         wfx.wBitsPerSample = 16;
         wfx.nBlockAlign = WORD(wfx.nChannels * wfx.wBitsPerSample / 8);
         wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
-        const HRESULT hr = dev.engine()->CreateSourceVoice(&voice_, &wfx);
+        const HRESULT hr = dev.engine()->CreateSourceVoice(&voice_, &wfx, XAUDIO2_VOICE_USEFILTER);
         if (FAILED(hr)) {
             std::fprintf(stderr, "v2: CreateSourceVoice failed (0x%08lx)\n", (unsigned long)hr);
             stop();
             return false;
         }
+        muffleHz_ = 0.0f;
+        setVoiceMuffle(voice_, 0.0f);   // open -- the default filter is NOT (see setVoiceMuffle)
 
         // The buffer points straight into pcm_, which therefore may not move
         // or be freed while the voice lives -- it is a member for exactly that
@@ -630,6 +670,12 @@ class Ambience {
     }
 
     void setMasterGain(float g) { master_ = g; }
+    // The under-water muffle, 0 = open. Cached like Sfx::setMuffle.
+    void setMuffle(float hz) {
+        if (!voice_ || hz == muffleHz_) return;
+        muffleHz_ = hz;
+        setVoiceMuffle(voice_, hz);
+    }
     float masterGain() const { return master_; }
     float level() const { return level_; }
     bool active() const { return voice_ != nullptr; }
@@ -660,6 +706,7 @@ class Ambience {
     float fade_ = 0.45f;    // per second -- see setFade
     bool square_ = true;    // ...and whether the ramp is tapered
     float rate_ = 1.0f;
+    float muffleHz_ = 0.0f;
 };
 
 }  // namespace vb

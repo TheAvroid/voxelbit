@@ -1119,6 +1119,7 @@
         const bool arcadeLife = world_.levelOn();
         // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
         gLifeIgnoresPlayer = cinema_;
+        gDayHour = clock_.tday * 24.0f;   // the life's schedule -- see ai/lifeclock.h
         if (arcadeLife != arcadeLifeHidden_) {
             arcadeLifeHidden_ = arcadeLife;
             if (arcadeLife) {
@@ -1153,6 +1154,11 @@
         if ((frameTick_ % 30) == 0)
             world_.collidersNear(player_.pos, kLifeGatherM, &perches_);   // the animals' far ring -- see kBigSpawnM
         lap(kLapPerchGather);
+        // THE FLOOR AND THE WATER, for the ones that forage on the ground -- see Birds::ground
+        if (!birds_.ground) {
+            birds_.ground = [this](float x, float z) { return walkGroundM(groundWorld(), x, z); };
+            birds_.wet = [this](float x, float z) { return wetColumnAt(x, z); };
+        }
         if (!arcadeLife) birds_.update(dt, perches_, player_.pos);
         lap(kLapBirds);
         // WHAT LIVES ON THE WATER. Ticked beside the birds because it is the
@@ -1173,6 +1179,9 @@
         // see LakeLife::cryTick -- so this is the one line that joins them, and
         // it is the same shape as the arrow's landed/impact drains above.
         for (const Vec3 &t : lake_.tearsThisTick()) particles_.tear(t, simMs_);
+        // ...AND ANY FISH THAT BROKE THE SURFACE, its ring of spray -- if you are near enough to see it
+        for (const Vec3 &sp : lake_.splashesThisTick())
+            if (lengthSq(sp - player_.pos) < 60.0f * 60.0f) particles_.splash(sp, simMs_);
         if (!arcadeLife) lake_.publish(world_);
         lap(kLapLake);
         // THE GROUND THE FLOCK FOLLOWS IS THE ONE EVERYTHING ELSE STANDS ON,
@@ -1228,6 +1237,8 @@
                             [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                             // ...AND NOT ON THE BEACH -- see Bunnies::blocked.
                             [this](float x, float z) { return sandAt(x, z); });
+            // ...AND AN ORPHANED CUB'S TEARS, the ducklings' droplet -- see Bunnies::cubCryTick
+            for (const Vec3 &t : bunnies_.cubTearsThisTick()) particles_.tear(t, simMs_);
             // ...AND WHATEVER GAS THE SKUNKS LET GO -- see render/gas.h
             for (const Bunnies::GasEvent &g : bunnies_.gasEvents()) {
                 gas_.emit(g.at, g.bx, g.bz, g.n, g.power, simMs_);
@@ -1483,7 +1494,107 @@
         // The bed follows the canopy. Fed the same dt as the walk and the day
         // cycle -- the shot clock when one is running -- so a scripted move
         // and a live one fade identically.
-        ambience_.update(dt, forestGain());
+        // THE DAWN CHORUS (user 2026-09-30, point 3): the bird bed swells at
+        // dawn, holds through the day and thins out at night -- ai/lifeclock.h.
+        // ...and a snowy wood takes the birds over with its own (soundscape.h).
+        ambience_.update(dt, forestGain() * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
+                                 (1.0f - 0.8f * scape_.winter()));
+        // -- THE PLACE, MEASURED FOR THE SOUNDSCAPE ----------------------------
+        //
+        // Four times a second, and the beds ease between readings (each is a
+        // two-second fade), so a coarse probe is all this needs. WATER is a
+        // ring search: 8 bearings at 3, 9, 18 and 32 m, asking waterTopAt --
+        // the same wet test the birds and the walk use -- and the nearest hit
+        // sets how near the water is. WHETHER IT RUNS is the spread of the
+        // surfaces it found: a lake is one level, a stream falls. 33 column
+        // queries a quarter second is nothing next to a frame.
+        static const bool scapeWhy = std::getenv("V2_SCAPE_WHY") != nullptr;   // a TEST knob: print the place
+        scapeProbeAt_ += dt;
+        if (scapeProbeAt_ >= 0.25f && (scape_.any() || scapeWhy)) {
+            scapeProbeAt_ = 0.0f;
+            const VoxelTerrain &tt = world_.terrain;
+            Soundscape::Place pl;
+            // THE BIRD BED'S OWN MEASURE, NOT THE RAW STAND FIELD: that is noise
+            // over the whole world and reads 1.00 out in Lake Tahoe (measured,
+            // V2_SCAPE_WHY). forestGain knows water, desert and ice have no trees.
+            pl.woods = forestGain();
+            pl.swamp = clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f);
+            pl.desert = clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f);
+            pl.snow = clampf(tt.snowDepthM(pos_.x, pos_.z) / 0.25f, 0.0f, 1.0f);
+            const float ground = tt.heightM(pos_.x, pos_.z);
+            pl.high = clampf((pos_.y - ground - 14.0f) / 50.0f, 0.0f, 1.0f);
+            // WHETHER IT RUNS is the water's SLOPE between the wet samples:
+            // the rise between two of them, less one voxel (the surface is
+            // quantised to 0.1 m), over the distance between them. A lake is
+            // level (Tahoe measures 0); the Smokies creek at 811 -633 falls a
+            // few percent, which a raw hi-lo spread over the ring missed.
+            struct WetAt { float x, z, y; } wetAt[33];
+            int wet = 0, rings = 0;
+            const float here = waterTopAt(pos_.x, pos_.z);
+            if (here > -1.0e29f) pl.water = 1.0f, wetAt[wet++] = {pos_.x, pos_.z, here};
+            static const float kRingM[4] = {3.0f, 9.0f, 18.0f, 32.0f};
+            for (float r : kRingM)
+                for (int k = 0; k < 8; ++k, ++rings) {
+                    const float a = float(k) * 0.785398f + r * 0.1f;   // a twist per ring
+                    const float sx = pos_.x + r * std::cos(a), sz = pos_.z + r * std::sin(a);
+                    const float y = waterTopAt(sx, sz);
+                    if (y < -1.0e29f) continue;
+                    wetAt[wet++] = {sx, sz, y};
+                    pl.water = maxf(pl.water, 1.0f - r / 40.0f);
+                }
+            float slope = 0.0f;
+            for (int i = 0; i < wet; ++i)
+                for (int j = i + 1; j < wet; ++j) {
+                    const float d = std::sqrt((wetAt[i].x - wetAt[j].x) * (wetAt[i].x - wetAt[j].x) +
+                                              (wetAt[i].z - wetAt[j].z) * (wetAt[i].z - wetAt[j].z));
+                    if (d < 4.0f) continue;
+                    slope = maxf(slope, maxf(0.0f, std::fabs(wetAt[i].y - wetAt[j].y) - VOXEL_M) / d);
+                }
+            pl.wide = float(wet) / float(rings + 1);
+            pl.flow = clampf((slope - 0.003f) / 0.009f, 0.0f, 1.0f);   // 0.3 % still .. 1.2 % running
+            // ...AND OUT ON THE WATER THERE ARE NO TREES. forestGain asks the
+            // band's line, which the mapped lake is not -- it read 1.00 standing
+            // in Lake Tahoe -- so the ring's own answer takes the woods away:
+            // gone in the water, half at 9 m out, all back by 18 m.
+            pl.woods *= 1.0f - clampf((pl.water - 0.6f) / 0.4f, 0.0f, 1.0f);
+            scapeAt_ = pl;
+            if (scapeWhy) {
+                static int once = 0;
+                if ((once++ & 3) == 0)
+                    std::printf("v2: scape at %.0f %.0f %.0f  woods %.2f water %.2f flow %.2f (slope %.4f) wide %.2f swamp %.2f "
+                                "desert %.2f snow %.2f high %.2f  hour %.1f\n",
+                                pos_.x, pos_.y, pos_.z, pl.woods, pl.water, pl.flow, slope, pl.wide, pl.swamp, pl.desert,
+                                pl.snow, pl.high, gDayHour);
+            }
+        }
+        scape_.update(dt, scapeAt_, gDayHour, player_.submerged());
+        // ...and under the surface the rest of the mix is heard through water
+        {
+            const float mh = scape_.muffleHz();
+            ambience_.setMuffle(mh);
+            desertBed_.setMuffle(mh);
+            lifeVoices_.setMuffle(mh);
+            toolSfx_.setMuffle(mh);
+        }
+        // ...and every creature's own call, heard before it is seen -- platform/lifesound.h.
+        {
+            lifeHeardAt_ += dt;
+            if (lifeHeardAt_ >= 0.25f) {
+                lifeHeardAt_ = 0.0f;
+                lifeHeard_.clear();
+                critters_.livePoints(&lifeHeard_);
+                bees_.livePoints(&lifeHeard_);
+                flock_.livePoints(&lifeHeard_);
+                bunnies_.livePoints(&lifeHeard_);
+                flock2_.livePoints(&lifeHeard_);
+                birds_.livePoints(&lifeHeard_);
+                lake_.livePoints(&lifeHeard_);
+            }
+            const VoxelTerrain &tt = world_.terrain;
+            const float woods = clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
+            lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f),
+                             clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f), scapeAt_.water);
+        }
         desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f));
 
         // Simulation is over: the camera is where it is going to be and the ring
@@ -2198,6 +2309,7 @@
         tickWheelTest();                        // V2_WHEEL_TEST only; ui/app_cinema.inl
         tickSpikeScan();                        // V2_SPIKE_SCAN only; ui/app_cinema.inl
         tickHuntTest();                         // V2_HUNT_TEST only; ui/app_cinema.inl
+        tickCubCryTest();                       // V2_CUB_CRY_TEST only; ui/app_cinema.inl
         tickScreenshot(ctx);                    // the 6 key; world/app_sun.inl
         if (!opt_.shotPath.empty() || opt_.profile || !opt_.shotUi.empty()) {
             ++shotFrames_;

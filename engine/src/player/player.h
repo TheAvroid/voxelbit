@@ -205,8 +205,15 @@ class Player {
     // notch feels like the same change. It survives landing: the next take-off
     // is at the speed you chose.
     float flySpeedMul = 1.0f;
-    static constexpr float kFlySpeedMin = 0.25f, kFlySpeedMax = 8.0f, kFlySpeedStep = 1.25f;
+    // DOWN TO A STOP (user 2026-09-30: "let me scroll down the flight speed
+    // untill it stops. then I can scroll up again"): the notches run down to
+    // kFlySpeedMin and the next one is ZERO -- hovering, not moving -- and the
+    // first notch up from zero lands back on kFlySpeedMin.
+    static constexpr float kFlySpeedMin = 0.05f, kFlySpeedMax = 8.0f, kFlySpeedStep = 1.25f;
     void nudgeFlySpeed(float notches) {
+        if (notches < 0.0f && flySpeedMul <= kFlySpeedMin * 1.001f) { flySpeedMul = 0.0f; return; }   // the stop
+        if (notches > 0.0f && flySpeedMul <= 0.0f) { flySpeedMul = kFlySpeedMin; return; }          // and off it
+        if (flySpeedMul <= 0.0f) return;
         flySpeedMul = clampf(flySpeedMul * powf(kFlySpeedStep, notches), kFlySpeedMin, kFlySpeedMax);
         if (fabsf(flySpeedMul - 1.0f) < 0.03f) flySpeedMul = 1.0f;   // the default is reachable again
     }
@@ -256,10 +263,12 @@ class Player {
     // sqrt(1.5) on the velocity, not 1.5. 1.09 m -> 1.63 m, while the hang
     // time only lengthens by 22%, which is the point of taking it this way:
     // 1.5x the velocity would have been a 2.45 m moon jump.
-    // RETUNED FOR REAL GRAVITY (2026-09-30, core/physrules.h): the same
-    // 1.63 m apex, sqrt(2 * 9.81 * 1.63) up -- a longer hang, the same height.
-    float jumpVel = 5.66f;    // m/s up at the moment of the jump; apex 1.63 m
-    float gravity = kGravity; // m/s^2 -- the one rule
+    // RESTORED (user 2026-09-30: "restore the jumping velocity/gravity to how
+    // it was"): the player's own 20 m/s^2 and the 8.08 jump, and the fall that
+    // winds up exponentially -- the user's named exception to the one-gravity
+    // rule (core/physrules.h), which everything else still follows.
+    float jumpVel = 8.08f;    // m/s up at the moment of the jump; apex 1.63 m
+    float gravity = 20.0f;    // m/s^2
 
     // -- THE BODY LETS GO AND GOES UP -----------------------------------
     //
@@ -812,7 +821,9 @@ class Player {
                 // momentum as the object falls"): constant kGravity, no cap, so
                 // the fall still winds up every second it lasts -- the way every
                 // other body's does -- rather than on a curve of its own.
-                const float gK = 1.0f;
+                // ...AND BACK TO THE EXPONENTIAL WIND-UP (user 2026-09-30: "restore
+                // the jumping velocity/gravity to how it was") -- see above.
+                const float gK = expf(minf(fallT_ * fallRamp, 40.0f));
                 vy -= gravity * gK * dt;
                 pos.y += vy * dt;
                 const Ground g = groundInfo(w, pos.x, pos.z, pos.y + upMax());

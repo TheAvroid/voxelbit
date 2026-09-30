@@ -49,6 +49,7 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <functional>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -334,9 +335,27 @@ class Birds {
     // disagree about which trees exist.
     // -----------------------------------------------------------------------
     std::vector<uint8_t> youngTree_;   // per tree model: young -- see tryPerch
+    // A LOUD THING HAPPENED AT `at` (user 2026-09-30, point 4: "chain
+    // reactions" -- a gunshot, a tree coming down): every perched bird inside
+    // `radiusM` takes off away from it on the next update, as it would from you.
+    // -- ON THE GROUND AS WELL AS IN THE CROWNS (user 2026-09-30, point 2:
+    //    "life at eye level -- ground-foraging birds") -----------------------
+    // Set by the app: the floor the animals walk on and its one test for
+    // water. Left empty (the offline census, the tests) no bird goes down.
+    std::function<float(float, float)> ground;
+    std::function<bool(float, float)> wet;
+
+    void startle(const Vec3 &at, float radiusM) {
+        startleAt_ = at;
+        startleR_ = radiusM;
+        startleT_ = 0.4f;
+    }
+
     void update(float dt, const std::vector<Solid> &trees, const Vec3 &player) {
         if (!ready_) return;
         nowMs_ += double(dt) * 1000.0;
+        const bool loud = startleT_ > 0.0f;
+        startleT_ -= dt;
         // BEFORE any perch is taken -- see kBirthMinM.
         birth_.tick(dt, player.x, player.z);
         hold_.release(player.x, player.z, kBirdDropM);   // see KillHold
@@ -419,9 +438,12 @@ class Birds {
                 const float py = b.p.y - player.y;
                 const bool scared = !gLifeIgnoresPlayer && d2 < kScareM * kScareM && py < 12.0f && py > -3.0f;
                 const bool restless = b.leaveT <= 0.0f;
-                if (scared || restless || lost) {
-                    if (scared) ++scared_;
-                    takeOff(&b, trees, player, uint32_t(i), scared);
+                // ...or a gunshot / a falling tree near it (see startle)
+                const Vec3 fromLoud = b.p - startleAt_;
+                const bool flushed = loud && dot(fromLoud, fromLoud) < startleR_ * startleR_;
+                if (scared || restless || lost || flushed) {
+                    if (scared || flushed) ++scared_;
+                    takeOff(&b, trees, flushed && !scared ? startleAt_ : player, uint32_t(i), scared || flushed);
                     continue;
                 }
             }
@@ -858,6 +880,7 @@ class Birds {
         float modeT = 0.0f, clk = 0.0f;
         float leaveT = -1.0f;  // seconds until it thinks about leaving on its own (<0: not yet dealt)
         bool hasDest = false;  // a perch to land on; false: flying away for good
+        bool onGround = false, destGround = false;   // foraging under the crown -- see kBirdGroundP
         Vec3 dest{0, 0, 0};
         float dtx = 0.0f, dtz = 0.0f;
         Vec3 away{0, 0, 0};
@@ -901,6 +924,7 @@ class Birds {
     // of sight, as every recycle is.
     // -----------------------------------------------------------------------
     static constexpr float kScareM = 7.0f;       // a bird you walk up to goes
+    static constexpr float kBirdGroundP = 0.3f;  // of perches taken on the ground -- see `ground`
     static constexpr float kCruiseMps = 7.0f;
     static constexpr float kLandM = 4.0f;        // where the landing begins
     void takeOff(Bird *b, const std::vector<Solid> &trees, const Vec3 &player, uint32_t salt, bool scared) {
@@ -940,7 +964,9 @@ class Birds {
         if (b->hasDest) {
             b->dest = cand.p;
             b->dtx = cand.tx, b->dtz = cand.tz;
+            b->destGround = cand.onGround;
         }
+        b->onGround = false;
         b->mode = kTakeoff;
         b->modeT = 0.0f;
         b->clk = hashUnit(0x3C1Au + salt, uint32_t(nowMs_)) * 3.0f;
@@ -1005,6 +1031,7 @@ class Birds {
         if (b->mode == kLanding && (dist < 0.3f || b->modeT > 4.0f)) {
             ++landed_;
             b->p = b->dest;
+            b->onGround = b->destGround;
             b->tx = b->dtx, b->tz = b->dtz;
             b->mode = kPerched;
             b->v = Vec3(0, 0, 0);
@@ -1081,6 +1108,8 @@ class Birds {
     // branch. A dropped tree has no columns at all -- dropSolid clears col --
     // so a bird on a felled tree finds nothing anywhere and lets go.
     bool stillPerched(const Bird &b, const std::vector<Solid> &trees) const {
+        // a forager is perched while the ground it stands on is where it was
+        if (b.onGround) return ground && fabsf(ground(b.p.x, b.p.z) - b.p.y) < 0.35f;
         for (const Solid &s : trees) {
             if (!s.col || s.standable) continue;
             float y = 0.0f;
@@ -1323,6 +1352,27 @@ class Birds {
             }
             if (!species_[size_t(sp)].ok) return;
 
+            // -- ...OR DOWN UNDER IT, FORAGING (see `ground`): the same bird on
+            //    the floor below the crown's edge, where you walk past it.
+            //    Dry, not steep, on the lattice; a failed spot keeps the crown.
+            b->onGround = false;
+            if (ground && hashUnit(h, 0x6D0u) < kBirdGroundP) {
+                const float r = reach * (0.45f + 0.5f * hashUnit(h, 0x6D1u));
+                const float gx = roundf((s.cx + dx * r) / VOXEL_M) * VOXEL_M;
+                const float gz = roundf((s.cz + dz * r) / VOXEL_M) * VOXEL_M;
+                const float gy = ground(gx, gz);
+                const bool steep = fabsf(ground(gx + 0.5f, gz) - gy) > 0.35f ||
+                                   fabsf(ground(gx, gz + 0.5f) - gy) > 0.35f;
+                bool clear = !steep && !(wet && wet(gx, gz));
+                for (size_t oi = 0; oi < birds_.size() && clear; ++oi) {
+                    const Bird &o = birds_[oi];
+                    if (oi == size_t(salt) || !o.live) continue;
+                    const float ax = o.p.x - gx, ay = o.p.y - gy, az = o.p.z - gz;
+                    clear = ax * ax + ay * ay + az * az >= kBirdSepM * kBirdSepM;
+                }
+                if (clear) lastX = gx, lastY = gy, lastZ = gz, b->onGround = true;
+            }
+
             b->live = true;
             b->tx = s.cx;
             b->tz = s.cz;
@@ -1352,7 +1402,9 @@ class Birds {
     const VoxelTerrain *terrain_ = nullptr;   // see init -- which wood a perch is in
     double nowMs_ = 0.0;
     int landed_ = 0;   // see V2_BIRD_STATS
-    int scared_ = 0;   // ditto: take-offs because you came within kScareM
+    int scared_ = 0;   // ditto: take-offs because you came within kScareM (or a startle)
+    Vec3 startleAt_;   // see startle
+    float startleR_ = 0.0f, startleT_ = 0.0f;
     int loaded_ = 0;
     bool ready_ = false;
 };

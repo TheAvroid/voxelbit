@@ -291,7 +291,7 @@ inline LifeKind lifeAtSlot(int slot) {
         // V2_AIM_DYN: 100% still and mid-leap), but three were needed off the
         // axe, and a frog leaps a metre between them -- the second and third
         // blow went where it had been.
-        if (s < kFrogCount) return {"frog", true, true};
+        if (s < kFrogCount + kSwampFrogCount) return {"frog", true, true};   // the swamp's red-eyed tree frogs too
         return {};                                          // the spare margin
     }
     // -- and the particles, which are not alive either ----------------------
@@ -656,6 +656,15 @@ class LifeHits {
         int needed = 0;
     };
 
+    // HOW MANY RIFLE ROUNDS a kind takes -- one for everything but the big game.
+    static int roundsToKill(const char *name) {
+        if (!name) return 1;
+        auto is = [name](const char *n) { return std::strcmp(name, n) == 0; };
+        if (is("moose") || is("bear") || is("polar bear")) return 3;
+        if (is("deer") || is("buck")) return 2;
+        return 1;
+    }
+
     Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow = false,
                 bool certain = false) {
         Blow b;
@@ -674,12 +683,11 @@ class LifeHits {
         // the first one made hits two and three look like misses."
         q.flashT0 = nowMs;
         // (oneBlow without `arrow` is the axe -- see App::strikeLife)
-        // A RIFLE ROUND KILLS IN ONE -- see App::arrowKill -- EXCEPT A GROWN BEAR,
-        // which takes two (user 2026-09-29: "make bear take 2 hits to be killed
-        // by the rifle"). The cub is still one.
-        const bool bigBear = kind.name && (std::strcmp(kind.name, "bear") == 0 ||
-                                           std::strcmp(kind.name, "polar bear") == 0);
-        const int need = certain ? (bigBear ? 2 : 1)
+        // A RIFLE ROUND KILLS IN ONE -- see App::arrowKill -- EXCEPT THE BIG GAME
+        // (user 2026-09-30: "make the moose 3 shot to kill. not 1. make a bear 3
+        // shot to kill. make a deer 2 shot to kill"; the bear was 2 since
+        // 2026-09-29). A buck is a deer; the cub is still one. See roundsToKill.
+        const int need = certain ? roundsToKill(kind.name)
                          : (arrow && kind.arrows > 0)   ? kind.arrows
                          : (oneBlow && !arrow && kind.axe > 0) ? kind.axe
                          : kind.tough > 0 ? (oneBlow ? (kind.tough + 1) / 2 : kind.tough)

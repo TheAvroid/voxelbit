@@ -392,6 +392,8 @@
         ambience_.stop();
         desertBed_.stop();
         toolSfx_.close();
+        lifeVoices_.close();
+        scape_.close();
         audio_.close();
         saveWindowPlacement();
 
@@ -533,6 +535,17 @@
     // against bird_ambience.mp3's -15.7, so 2.0 of the ambience master.
     vb::Ambience desertBed_;
     static constexpr float kDesertBedGain = 2.0f;
+    // THE LIFE CALLS (user 2026-09-30) -- see platform/lifesound.h
+    LifeVoices lifeVoices_;
+    std::vector<LifeAt> lifeHeard_;
+    float lifeHeardAt_ = 0.0f;
+    // THE PLACE'S OWN SOUND (user 2026-09-30, the Sonniss bundles) -- wind,
+    // water, night, swamp and snow beds; see platform/soundscape.h. The place
+    // is measured every quarter second (scapeProbe in app_frame.inl) and eased
+    // by each bed's own fade in between.
+    Soundscape scape_;
+    Soundscape::Place scapeAt_;
+    float scapeProbeAt_ = 1.0f;   // due on the first frame
     // THE GRASS UNDERFOOT -- v1's sound/footsteps/grass.mp4, the same looping
     // element faded by gain. See the footstep block in app_capture.inl.
     vb::Ambience steps_;
@@ -569,8 +582,11 @@
         const float m = clampf(opt_.volume, 0.0f, 1.0f);
         ambience_.setMasterGain(opt_.ambience * m);
         desertBed_.setMasterGain(kDesertBedGain * opt_.ambience * m);
+        scape_.setMasterGain(opt_.ambience * m);
+        scape_.setSfxGain(opt_.sfx * m);
         steps_.setMasterGain(kStepGain * opt_.sfx * m);
         toolSfx_.setGain(opt_.sfx * m);
+        lifeVoices_.setGain(opt_.sfx * m);
     }
     // What the settings panel has asked the arrow to be, and whether the frame
     // still has to act on it. The rows edit this rather than the tool's own
@@ -1034,6 +1050,13 @@
     // The one-off "f9 records" line, and whether it has been spent. See the
     // reload branch in onKeyEvent for why this is raised there of all places.
     double recHintAt_ = -1.0;
+    // IS TAB HELD DOWN RIGHT NOW -- the recorder's chord (see onKeyEvent).
+    // Asked of Windows, not tracked from key events: a key let go while
+    // the window was unfocused never sends its release, and a stuck flag would
+    // turn every reload into a recording. (It was caps lock, and there the HELD
+    // state mattered, not the toggle light.) tabForTest_ is --rec-test's.
+    bool tabForTest_ = false;
+    bool tabHeld() const { return tabForTest_ || (GetAsyncKeyState(VK_TAB) & 0x8000) != 0; }
     bool recHintSpent_ = false;
     bool recStarted_ = false;  // --rec has fired; see the scripted take
     // The take that finished most recently, and when, for the on-screen

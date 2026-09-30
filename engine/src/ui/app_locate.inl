@@ -1063,6 +1063,7 @@
             static constexpr SavedSpot kSavedSpots[] = {
                 // x +2500 for the desert and +2500 again for the swamp (2026-09-28)
                 {uint8_t(kWoodOak), 811.0f, -633.0f},   // the river in the Smokies block
+                {uint8_t(kWoodOak), -799.0f, -608.0f},  // saved by the user 2026-09-30 (-799 451 -608)
             };
             for (const SavedSpot &sp : kSavedSpots) {
                 if (!(target & sp.wood)) continue;

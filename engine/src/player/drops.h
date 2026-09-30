@@ -52,7 +52,7 @@ namespace v2 {
 // and is named there as the same constant.
 inline constexpr float kTossSpeed = 5.5f;  // TOSS_V 55 -- along the view
 inline constexpr float kTossUp = 1.8f;     // TOSS_UP 18 -- the up-kick over it
-inline constexpr float kTossG = -17.0f;    // TOSS_G -170
+inline constexpr float kTossG = -kGravity; // the one rule (was TOSS_G -17) -- core/physrules.h
 
 // -- ...AND THE SPILL, WHICH IS NOT A THROW --------------------------------
 //

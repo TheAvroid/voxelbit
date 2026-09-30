@@ -54,6 +54,8 @@
 #include "voxel/voxbox.h"
 
 #include <cstdlib>
+#include <cstring>
+#include <functional>
 
 namespace v2 {
 
@@ -329,6 +331,7 @@ class Physics {
             bs->setSimulationFilterData(
                 physx::PxFilterData(0, physx::PxU32(ignoreStatic + 1), 0, 0));
         physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
+        tagDensity(a, density);
         if (kinematic) {
             a->setRigidBodyFlag(physx::PxRigidBodyFlag::eKINEMATIC, true);
         } else {
@@ -736,6 +739,7 @@ class Physics {
         cm->release();
         if (!sh) { a->release(); return -1; }
         physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
+        tagDensity(a, density);
         a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
         // IT NEVER GOES COMPLETELY STILL. A chip is collected half a second
         // after it comes loose, and a body that falls asleep in that time sits
@@ -808,6 +812,7 @@ class Physics {
         }
         if (a->getNbShapes() == 0) { a->release(); return -1; }
         physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
+        tagDensity(a, density);
         a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
         a->setSleepThreshold(0.05f);
         // A THUMP, NOT A CARTWHEEL. Traced landing a felled pine: the impact
@@ -1426,6 +1431,63 @@ class Physics {
         static const float v = envOr("V2_TIMBER_LIFT", 0.0f);
         return v;
     }
+    // -- WHAT A BODY IS MADE OF, kept on the actor itself (userData, as the
+    //    float's bits) so a reused slot can never read a stale one.
+    static void tagDensity(physx::PxRigidDynamic *a, float rho) {
+        uint32_t bits = 0;
+        std::memcpy(&bits, &rho, 4);
+        a->userData = reinterpret_cast<void *>(uintptr_t(bits));
+    }
+    static float densityOf(const physx::PxRigidDynamic *a) {
+        const uint32_t bits = uint32_t(reinterpret_cast<uintptr_t>(a->userData));
+        float rho = 0.0f;
+        std::memcpy(&rho, &bits, 4);
+        return rho > 1.0f ? rho : 900.0f;
+    }
+    // THE WATERLINE at (x, z), or anything very low for none -- set by the app
+    // (VoxelTerrain::waterSurfaceAt). Buoyancy asks it; see airAndWater.
+    std::function<float(float, float)> waterY;
+    // -- WATER, EVERY STEP (user 2026-09-30 -- core/physrules.h) ------------
+    // No air drag: the user kept buoyancy only. The part of the body under
+    // the waterline is buoyed by
+    // rho_water / rho_body of gravity -- wood floats, stone and flesh sink --
+    // and dragged by water, a thousand times thicker than air; its spin is
+    // damped the same way. The submerged part is read off the body's box.
+    void airAndWater(float h) {
+#if V2_HAS_PHYSX
+        for (physx::PxRigidDynamic *a : bodies_) {
+            if (!a || a->isSleeping()) continue;
+            if (a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) continue;
+            const float m = a->getMass();
+            if (m <= 0.0f) continue;
+            const float rho = densityOf(a);
+            const physx::PxBounds3 b = a->getWorldBounds();
+            float sub = 0.0f;
+            if (waterY) {
+                const physx::PxVec3 c = b.getCenter();
+                const float wy = waterY(c.x, c.z);
+                const float hgt = b.maximum.y - b.minimum.y;
+                if (wy > b.minimum.y && hgt > 1e-4f) sub = std::min(1.0f, (wy - b.minimum.y) / hgt);
+            }
+            if (sub <= 0.0f) continue;   // in the air: gravity and nothing else
+            const physx::PxVec3 v = a->getLinearVelocity();
+            const float sp = v.magnitude();
+            const float k = waterDragK(m, rho) * sub;
+            // an explicit step of k|v|v can overshoot through zero in thick
+            // water; the drag is capped so it can at most stop the body
+            physx::PxVec3 acc = -v * std::min(k * sp, 1.0f / h);
+            if (sub > 0.0f) {
+                acc.y += kGravity * (kWaterDensity / rho) * sub;
+                const physx::PxVec3 w = a->getAngularVelocity();
+                a->setAngularVelocity(w * std::exp(-4.0f * sub * h), false);
+            }
+            if (acc.magnitudeSquared() > 0.0f)
+                a->addForce(acc, physx::PxForceMode::eACCELERATION, false);
+        }
+#else
+        (void)h;
+#endif
+    }
     void liftTimber() {
 #if V2_HAS_PHYSX
         if (timberLift() <= 0.0f) return;
@@ -1485,10 +1547,13 @@ class Physics {
             // from a slow step with five hundred.
             const auto t0 = std::chrono::steady_clock::now();
             liftTimber();
+            airAndWater(h);
             scene_->simulate(h);
             scene_->fetchResults(true);
             // the rise clamp is off with the rest of the tuning (2026-09-30,
-            // "raw physics"); V2_TIMBER_CLAMP=1 brings it back
+            // "raw physics"); V2_TIMBER_CLAMP=1 brings it back. KNOWN: without
+            // it a 21 m pine landing on a slope (--spawn 3582531997
+            // --fell-test) rose 18 m and flipped -- solver energy, not a fall.
             static const bool kClamp = std::getenv("V2_TIMBER_CLAMP") != nullptr;
             if (kClamp) settleTimber();
             const double ms = std::chrono::duration<double, std::milli>(

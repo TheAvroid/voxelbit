@@ -54,12 +54,11 @@
         case Input::Key::Right: videoEdit_.step(1); break;
         case Input::Key::Del:
         case Input::Key::Backspace: videoEdit_.deleteSelected(); break;
-        // SHIFT+R STILL RECORDS. The panel goes and the next take starts, so
-        // the key that made this take is the key that makes the next one.
+        // TAB+R STILL RECORDS. The panel goes and the next take starts,
+        // so the key that made this take is the key that makes the next one.
         // (Plain R is the reload now -- see onKeyEvent.)
         case Input::Key::R:
-            if (!e.hasModifier(Input::Modifier::Shift) && !e.hasModifier(Input::Modifier::Ctrl))
-                break;
+            if (!tabHeld() && !e.hasModifier(Input::Modifier::Ctrl)) break;
             [[fallthrough]];
         case Input::Key::F9:
             closeVideoEditor();
@@ -638,7 +637,9 @@
             } else {
                 bulbArmed_ = true;
             }
-            const bool swinging = !gunInHand && !bulbInHand &&
+            // FOOD IS EATEN WITH THE LEFT BUTTON, not swung -- see the bite below.
+            const bool foodInHand = held_.holdingFood();
+            const bool swinging = !gunInHand && !bulbInHand && !foodInHand &&
                 (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_));
             // THE WIND-UP DOES THE FIRST BLOW'S HOMEWORK -- see
             // World::prepareCarve. Asked on the press, 250 ms before impact.
@@ -726,7 +727,15 @@
             // used to run and use the food up, and only then report "nothing
             // to gain"; now it does not start.
             const bool canEat = vitals_.hp < kVitHpMax || vitals_.food < kVitFoodMax;
-            const bool swallowed = held_.wantEat(drawing && canEat, simMs_);
+            // -- ...AND THE LEFT BUTTON, HELD, KEEPS EATING (user 2026-09-30:
+            //    "hold down left click to continously eat food until there are
+            //    no ill effects left") -- bite after bite while it is down, and
+            //    it stops by itself the moment health and hunger are both full
+            //    (canEat) or the stack runs out. The right button still takes
+            //    one bite a press, as it did.
+            const bool eatLmb = (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Left)) &&
+                                looking_ && !menuOpen_ && swingArmed_;   // not the click that took the mouse
+            const bool swallowed = held_.wantEat((drawing || eatLmb) && canEat, simMs_);
             // THE CHEW GOES WITH THE BITE STARTING, not with it finishing --
             // see ToolSounds::eat. AFTER wantEat, because that is what raises
             // the edge; reading it first would play last frame's bite.
@@ -1199,9 +1208,11 @@
                         // what is still connected to the model's bottom rather
                         // than by what kind of thing it is.
                         if (dug && physics_.available() &&
-                            (lastSwing_.kind == Swing::Trunk || lastSwing_.kind == Swing::Rock))
+                            (lastSwing_.kind == Swing::Trunk || lastSwing_.kind == Swing::Rock)) {
                             felled_ = world_.fellTree(physics_, lastSwing_.solid, lastSwing_.dir,
                                                       simMs_);
+                            if (felled_) birds_.startle(lastSwing_.point, 30.0f);
+                        }
 
                         // ...AND SO DOES WHATEVER WAS STANDING ON THE GROUND
                         // THAT JUST LEFT. The rule above is about one model's

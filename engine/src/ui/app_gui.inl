@@ -1340,7 +1340,7 @@
                 const double f = (kSavedNotice - (nowSeconds() - recHintAt_)) / 1.2;
                 const float a = float(f > 1.0 ? 1.0 : f);
                 ImGui::PushStyleColor(ImGuiCol_Text, ui::rgb(255, 214, 120, a));
-                ImGui::TextUnformatted("shift+r records -- r reloads the gun");
+                ImGui::TextUnformatted("tab+r records -- r reloads the gun");
                 ImGui::PopStyleColor();
             }
         }

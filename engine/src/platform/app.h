@@ -104,6 +104,8 @@
 #include "ui/assetedit.h"
 #include "ai/lake.h"
 #include "player/toolsound.h"
+#include "platform/lifesound.h"
+#include "platform/soundscape.h"
 #include "core/loadtrace.h"
 #include "player/vitals.h"
 #include "player/player.h"

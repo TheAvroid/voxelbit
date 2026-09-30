@@ -117,10 +117,15 @@
             // slot is stowed as it spills (stowPile keeps a stack's count for
             // the one drop that stands for it): what you carry after the
             // respawn is what you go back for.
+            // -- ...EXCEPT THE KIT (user 2026-09-30: "when you die have the
+            //    player spawn back with the axe and rifle again") -----------
+            // The stone axe and the hunting rifle are what the wood hands you
+            // at the start, so they are what you get up holding: they never
+            // spill, and nothing on the ground can stack a second set onto them.
             int spilled = 0;
             for (int i = 0; i < held_.count(); ++i) {
                 const Tool &t = held_.tool(i);
-                if (!t.carried || t.models.empty()) continue;
+                if (!t.carried || t.models.empty() || kitTool(i)) continue;
                 // THE POOL HOLDS kDropSlots: past that a spill would recycle
                 // one already on the ground and the item would be gone for
                 // good, so the rest of the pack stays in it.
@@ -131,7 +136,7 @@
                 held_.stowPile(i);
                 ++spilled;
             }
-            held_.shown = false;   // an empty hand until something is picked up
+            held_.shown = false;   // nothing in the hand while the body drifts up
             if (spilled)
                 std::printf("v2: dropped %d item(s) where you fell\n", spilled);
         }
@@ -145,12 +150,32 @@
             pos_ = player_.eyePosition();
             vitals_.reset(player_.pos);
             vitLastHp_ = kVitHpMax;
+            // THE KIT, BACK IN THE HAND: the axe and the hunting rifle, the
+            // rifle's magazine full, the axe up -- see kitTool.
+            int axe = -1;
+            for (int i = 0; i < held_.count(); ++i)
+                if (kitTool(i)) {
+                    held_.give(i);
+                    if (i != huntTool_) axe = i;
+                }
+            if (!world_.levelOn()) {
+                if (huntTool_ >= 0) setGunAmmo(huntTool_, gunMagOf(huntTool_));
+                if (axe >= 0) held_.select(axe);
+                held_.shown = true;
+            }
             int carried = 0;
             for (int i = 0; i < held_.count(); ++i)
                 if (held_.tool(i).carried && !held_.tool(i).models.empty()) ++carried;
             std::printf("v2: respawned -- %d item(s) carried; the rest wait where you fell\n", carried);
             std::fflush(stdout);
         }
+    }
+
+    // THE WOOD'S STARTING KIT -- the stone axe and the hunting rifle; what a
+    // death keeps and a respawn hands back.
+    bool kitTool(int i) const {
+        if (i < 0 || i >= held_.count() || world_.levelOn()) return false;   // the arcade has its own
+        return i == huntTool_ || std::string(held_.tool(i).name) == "stone axe";
     }
 
     void publishLife() {
@@ -586,7 +611,7 @@
         // round converges ON it, and it goes where the crosshair is.
         float convergeM = kBulletConvergeM;
         if (world_.flyersLoaded()) {
-            const int s = lifeHits_.along(world_, pos_, pos_ + aim * (kBulletSpeed * kBulletLifeS));
+            const int s = lifeHits_.along(world_, pos_, pos_ + aim * kBulletRangeM);
             Vec3 at{0, 0, 0};
             float r = 0.0f;
             if (s >= 0 && world_.flyerAt(s, &at, &r)) convergeM = maxf(1.0f, length(at - pos_));
@@ -607,8 +632,10 @@
             }
         }
         Vec3 converge = pos_ + aim * convergeM;
+        const bool hunt = tool == huntTool_;
+        const float muzzle = hunt ? kMuzzleHunt : kMuzzleRifle;
         {
-            const float t = length(converge - from) / kBulletSpeed;
+            const float t = length(converge - from) / muzzle;
             converge.y += 0.5f * kBulletDrop * t * t;
         }
         Vec3 dir = converge - from;
@@ -616,11 +643,16 @@
         // THE HUNTING RIFLE'S CRATER IS TWICE THE ASSAULT RIFLE'S (user
         // 2026-09-29: "double the size of the sphere of the chunk the hunting
         // rifle bullet takes out of the terrain").
-        bullets_.launch(from, dir, tool == huntTool_ ? 2 * kBulletChipVox : kBulletChipVox);
+        bullets_.launch(from, dir, hunt ? 2 * kBulletChipVox : kBulletChipVox, muzzle);
+        // -- THE MUZZLE FLASH (user 2026-09-30: "also add muzzleflash to the
+        //    guns") -- a cone of glowing embers out of the barrel for a few
+        //    frames, lighting what is round it -- see Particles::muzzleFlash.
+        particles_.muzzleFlash(from, normalize(dir), simMs_, hunt);
         // ...AND EVERY DEER IN EARSHOT HEARS IT -- a miss sends them running
         // (see Bunnies::hearShot). Not in the arcade, which has no life.
         if (!world_.levelOn()) {
             const int heard = bunnies_.hearShot(pos_, kShotHeardM);
+            birds_.startle(pos_, 45.0f);   // ...and the perched birds flush (user 2026-09-30, point 4)
             static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;
             if (heard > 0 && (opt_.swingLog || kSay)) {
                 std::printf("v2: the shot sent %d animal(s) running\n", heard);
@@ -751,7 +783,7 @@
         for (int i = 0; i < kParticleSlots; ++i)
             if (particles_.at(i, &sp, &smoke, simMs_) && !smoke) offer(sp);
         // ...AND THE ROUNDS IN FLIGHT, which are the same voxel travelling.
-        for (int i = 0; i < kBulletSlots; ++i)
+        for (int i = 0; i < kBulletRounds; ++i)
             if (bullets_.at(i, &sp)) offer(sp);
         // ...AND THE FIREFLIES, once they wear that voxel too (user 2026-09-17:
         // "have the lightning bug at night share the same lit voxel as the
@@ -1059,9 +1091,10 @@
         // returning early on an empty chip would skip the one case that
         // matters. The swing guards on `dug` alone for the same reason.
         if (dug && physics_.available()) {
-            if (sw.kind == Swing::Trunk || sw.kind == Swing::Rock)
+            if (sw.kind == Swing::Trunk || sw.kind == Swing::Rock) {
                 felled_ = world_.fellTree(physics_, sw.solid, sw.dir, simMs_);
-            else if (sw.kind == Swing::Ground)
+                if (felled_) birds_.startle(sw.point, 30.0f);   // the crash flushes the wood round it
+            } else if (sw.kind == Swing::Ground)
                 world_.dropUndermined(physics_, sw.point, simMs_);
         }
         if (!dug || n <= 0) return;

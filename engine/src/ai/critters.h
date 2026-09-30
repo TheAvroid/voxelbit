@@ -37,6 +37,7 @@
 #include "core/vecmath.h"
 #include "world/world.h"
 #include "ai/bunnies.h"   // kFrogHopBake -- the frog's hop is the asset editor's now
+#include "ai/froggen.h"   // the swamp's red-eyed tree frog, grown from code
 #include "player/collide.h"
 #include "voxel/vox.h"
 
@@ -94,6 +95,15 @@ inline constexpr int kLbugCount = 3;
 // because it was never DRAWN, which was a slot-band fault rather than a count
 // one. With that fixed, six on one shoreline is a chorus.
 inline constexpr int kFrogCount = 3;
+// -- ...AND THE SWAMP'S OWN (user 2026-09-30: "create me a procedurally
+//    generated frog located in the swamp. the frog should only be in the
+//    swamp"; the red-eyed tree frog since "I want the green frog instead with
+//    the red eyes") -- the frog of ai/froggen.h, in the frog's own sim (hop
+//    bake, ribbet, tongue, rotate) and on its own banks. These slots come after
+//    the three hand-made frogs in frogs_ and in the band, and take ONLY swamp
+//    banks; the hand-made frog now takes only birch and oak ones. Five, not
+//    three: the swamp is mostly shore.
+inline constexpr int kSwampFrogCount = 5;
 // HALF THE BUTTERFLIES, WHICH IS v1's RULE. Its flyer band carries butterflies
 // by day and fireflies after dark, and the night target is `nActD >> 1` against
 // the day's `nActD * 3.125` -- so the night sky is deliberately thinner than
@@ -101,7 +111,7 @@ inline constexpr int kFrogCount = 3;
 inline constexpr int kFireflyCount = 6;
 
 inline constexpr int kCritterCount =
-    kAntCount + kHouseflyCount + kLbugCount + kFrogCount + kFireflyCount;
+    kAntCount + kHouseflyCount + kLbugCount + kFrogCount + kSwampFrogCount + kFireflyCount;
 
 // ---------------------------------------------------------------------------
 // THE ANT, AND IT WALKS ON THE COMPASS.
@@ -351,7 +361,7 @@ inline constexpr float kLbugScareM = 3.0f;
 // The lake and the marchers have carried an assert like this from the start
 // (see LakeLife's slot sum and kMarchCount); this file did not, and it is the
 // one with five populations in it.
-static_assert(kFireflyCount + kAntCount + kHouseflyCount + kLbugCount + kFrogCount <=
+static_assert(kFireflyCount + kAntCount + kHouseflyCount + kLbugCount + kFrogCount + kSwampFrogCount <=
                   kCritterSlots,
               "the critters do not fit in their run of the flyer band -- see kCritterSlots");
 
@@ -569,16 +579,25 @@ class Critters {
         loadShape(world, lifeDir + "/frog.vox", kFrogHopShape, "frog hop", &frogHop_);
         loadShape(world, lifeDir + "/frog.vox", kFrogRibbetShape, "frog ribbet", &frogRib_);
         loadShape(world, lifeDir + "/frog.vox", kFrogTongueShape, "frog tongue", &frogTon_);
+        // THE RED-EYED TREE FROG IS GROWN, NOT LOADED -- see ai/froggen.h
+        {
+            std::vector<VoxModel> mo[3];
+            for (int c = 0; c < 3; ++c)
+                for (int k = 0; k < froggen::fgFrames(c); ++k) mo[c].push_back(froggen::frogFrame(c, k));
+            adopt(world, mo[froggen::kFgCycHop], "red-eyed tree frog hop", &genHop_);
+            adopt(world, mo[froggen::kFgCycRibbet], "red-eyed tree frog ribbet", &genRib_);
+            adopt(world, mo[froggen::kFgCycTongue], "red-eyed tree frog tongue", &genTon_);
+        }
 
         fireflies_.assign(size_t(kFireflyCount), Firefly{});
         ants_.assign(size_t(kAntCount), Ant{});
         flies_.assign(size_t(kHouseflyCount), Fly{});
         bugs_.assign(size_t(kLbugCount), Lbug{});
-        frogs_.assign(size_t(kFrogCount), Frog{});
+        frogs_.assign(size_t(kFrogCount + kSwampFrogCount), Frog{});
         clearHolds();
 
         ready_ = !ant_.empty() || !fly_.empty() || !lbug_.empty() || !frogHop_.empty() ||
-                 !ffly_.empty();
+                 !genHop_.empty() || !ffly_.empty();
         // ...AND THE GLOW IS ASKED THE SAME QUESTION. It was registered exactly
         // and the id kept, which is the assumption the wing disproved -- if the
         // firefly's yellow had snapped onto the butterflies' instead, every
@@ -636,6 +655,9 @@ class Critters {
                         "%.1f m of bank, birch and oak\n",
                         frogHop_.size(), frogRib_.size(), frogTon_.size(), kFrogCount,
                         double(kFrogShoreM));
+        if (!genHop_.empty())
+            std::printf("  red-eyed tree frog %zu hop + %zu ribbet + %zu tongue frames (grown), %d slots, the swamp only\n",
+                        genHop_.size(), genRib_.size(), genTon_.size(), kSwampFrogCount);
         return ready_;
     }
 
@@ -715,7 +737,7 @@ class Critters {
         if (!ant_.empty()) { recycleAnts(player, dt); fillAnts(player); stepAnts(dt); }
         if (!fly_.empty()) { recycleFlies(player, dt); fillFlies(player); stepFlies(dt); }
         if (!lbug_.empty()) { recycleBugs(player, dt); fillBugs(player); stepBugs(dt, player); }
-        if (!frogHop_.empty()) { recycleFrogs(player, dt); fillFrogs(player, banks); stepFrogs(dt); }
+        if (!frogHop_.empty() || !genHop_.empty()) { recycleFrogs(player, dt); fillFrogs(player, banks); stepFrogs(dt); }
     }
 
     // -----------------------------------------------------------------------
@@ -1068,6 +1090,7 @@ class Critters {
 
     enum FrogCycle { kHop = 0, kRibbet, kTongue, kRotate };
     struct Frog : Body {
+        bool gen = false;      // the swamp's grown red-eyed tree frog -- see kSwampFrogCount
         int cyc = kRibbet;
         int head = 0;          // 0-3, cardinal like the ant
         int turn = 0;          // -1 / +1 for a rotate, applied at kFrogTurnFrame
@@ -1743,6 +1766,8 @@ class Critters {
         for (size_t i = 0; i < frogs_.size(); ++i) {
             Frog &f = frogs_[i];
             if (f.live || frogHold_.held(int(i))) continue;   // see KillHold
+            const bool gen = i >= size_t(kFrogCount);   // a swamp slot -- see kSwampFrogCount
+            if (gen ? genHop_.empty() : frogHop_.empty()) continue;
             for (const Vec3 &b : banks) {
                 const float ex = b.x - player.x, ez = b.z - player.z;
                 const float d2 = ex * ex + ez * ez;
@@ -1760,7 +1785,13 @@ class Critters {
                 // by inclusion, on a shore under trees it has no business
                 // under. "only the worm, pink bird, flamingos and pink
                 // butterflies should be in the cherry forest."
-                if (birch_ && !(birch_(b.x, b.z) & kWoodBroadGreen)) continue;
+                // ...AND THE SWAMP IS THE GROWN FROG'S ALONE (user 2026-09-30:
+                // "the frog should only be in the swamp"): its slots take swamp
+                // banks and nothing else, and this frog no longer takes those.
+                if (birch_) {
+                    const uint8_t w = birch_(b.x, b.z);
+                    if (gen ? !(w & kWoodSwamp) : !(w & (kWoodBirch | kWoodOak))) continue;
+                }
                 // ...AND NOT UP AGAINST A TRUNK. A bank spot is chosen from
                 // the shoreline and the shoreline runs right past the trees on
                 // it. The hop guard cannot help here -- it refuses a leap INTO
@@ -1779,6 +1810,7 @@ class Critters {
                 if (crowd) continue;
                 f = Frog{};
                 f.live = true;
+                f.gen = gen;
                 f.x = f.bx = b.x;
                 f.z = f.bz = b.z;
                 f.y = groundAt(b.x, b.z);
@@ -1796,7 +1828,7 @@ class Critters {
             if (!f.live) continue;
             f.age += dt;
             ++frogTicks_[f.cyc];
-            const int n = cycleLen(f.cyc);
+            const int n = cycleLen(f.cyc, f.gen);
             f.frame += kFrogFps * dt;
             const int fi = int(f.frame);
 
@@ -1862,16 +1894,16 @@ class Critters {
         f->turn = (hashUnit(0x8Eu, hashU32(seed + 23u, uint32_t(f->age * 131.0f))) < 0.5f) ? 1 : -1;
     }
 
-    int cycleLen(int cyc) const {
-        if (cyc == kRibbet) return int(frogRib_.empty() ? frogHop_.size() : frogRib_.size());
-        if (cyc == kTongue) return int(frogTon_.empty() ? frogHop_.size() : frogTon_.size());
-        return int(frogHop_.size());
-    }
+    int cycleLen(int cyc, bool gen = false) const { return int(frogStrip(cyc, gen).size()); }
 
-    const std::vector<Frame> &frogStrip(int cyc) const {
-        if (cyc == kRibbet && !frogRib_.empty()) return frogRib_;
-        if (cyc == kTongue && !frogTon_.empty()) return frogTon_;
-        return frogHop_;
+    // THE HAND-MADE FROG'S STRIPS, OR THE GROWN ONE'S -- see Frog::gen.
+    const std::vector<Frame> &frogStrip(int cyc, bool gen = false) const {
+        const std::vector<Frame> &hop = gen ? genHop_ : frogHop_;
+        const std::vector<Frame> &rib = gen ? genRib_ : frogRib_;
+        const std::vector<Frame> &ton = gen ? genTon_ : frogTon_;
+        if (cyc == kRibbet && !rib.empty()) return rib;
+        if (cyc == kTongue && !ton.empty()) return ton;
+        return hop;
     }
 
     // ===================== shared =========================================
@@ -2313,7 +2345,7 @@ class Critters {
         // A HOP PLAYS THE BAKE'S `src` -- the deck can reorder the leap.
         int fi = int(f.frame);
         if (f.cyc == kHop || f.cyc == kRotate) fi = kFrogHopBake[mini(kFrogHopFrames - 1, maxi(0, fi))].src;
-        place(w, s, frogStrip(f.cyc), f, fi, 0.0f, true);
+        place(w, s, frogStrip(f.cyc, f.gen), f, fi, 0.0f, true);
     }
 
     // ---- loading --------------------------------------------------------
@@ -2470,6 +2502,7 @@ class Critters {
 
     // ---- state ----------------------------------------------------------
     std::vector<Frame> ffly_, ant_, fly_, lbug_, frogHop_, frogRib_, frogTon_;
+    std::vector<Frame> genHop_, genRib_, genTon_;   // the red-eyed tree frog's -- see ai/froggen.h
     std::vector<Frame> fflyDark_;   // the firefly with its lamp out -- see load()
     std::vector<Firefly> fireflies_;
     uint8_t glowMtl_ = 0;

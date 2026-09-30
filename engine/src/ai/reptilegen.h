@@ -30,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "voxel/vox.h"
 
@@ -214,6 +215,151 @@ inline VoxModel turtleFrame(int f) {
     return g.m;
 }
 
+// ===================== THE SNAKES ===========================================
+//
+// (user 2026-09-30: "I want you to procedurally generate the cobra snake and
+//  the grass snake.")
+//
+// ONE BODY, SWEPT ALONG A CURVE. A snake is a tube: a centreline from the snout
+// back to the tail tip, a radius along it (the head a little broader than the
+// neck, the middle thickest, the tail tapering to a point), and every voxel
+// within that radius of the line is snake. The SLITHER is the line itself -- a
+// sideways S whose waves run back down the body as the frames go, which is how
+// lateral undulation looks from above -- so the twelve frames are one wave
+// travelling one wavelength. The marcher sim moves the animal; the strip only
+// has to make the body flow.
+//
+//   GRASS SNAKE   Natrix natrix, what the hand-made model was: olive-green back
+//       with dark bars down the flanks, a pale chequered belly, and the one
+//       thing everybody knows it by -- the YELLOW COLLAR behind the head with a
+//       black crescent after it. ~1.7 m at the life scale, a voxel or two thick,
+//       its tongue flicking out on two of the twelve frames.
+//   COBRA         the desert's hooded snake, as the hand-made one was: sandy tan
+//       with brown mottling, the front third REARED -- head up at ~0.75 m, the
+//       HOOD spread flat behind it (dark throat bands on its face) -- and the
+//       rest of the body lying in S-coils on the sand. The raised part sways a
+//       little and the tongue flicks; the hood breathes wider and narrower.
+//
+// Nose at y = 0, belly on z = 0, like every marcher strip (see the top).
+inline constexpr int kSnakeFrames = 12;
+
+struct SnPt { float x, y, z, r; };
+
+// Sweep spheres of radius r along the points, painting each voxel once with
+// paint(x, y, z, s, up) -- s the arc position 0 (snout) .. 1 (tail tip) of the
+// nearest point, up how far above that point's centre the voxel is (-1..1).
+template <class Paint>
+inline void snSweep(RgGrid &g, const std::vector<SnPt> &pts, Paint paint) {
+    const int n = int(pts.size());
+    for (int z = 0; z < g.m.sz; ++z)
+        for (int y = 0; y < g.m.sy; ++y)
+            for (int x = 0; x < g.m.sx; ++x) {
+                const float px = float(x) + 0.5f, py = float(y) + 0.5f, pz = float(z) + 0.5f;
+                int best = -1;
+                float bd = 1e9f;
+                for (int i = 0; i < n; ++i) {
+                    const SnPt &q = pts[size_t(i)];
+                    const float dx = px - q.x, dy = py - q.y, dz = pz - q.z;
+                    const float d = std::sqrt(dx * dx + dy * dy + dz * dz) - q.r;
+                    if (d < bd) bd = d, best = i;
+                }
+                if (best < 0 || bd > 0.0f) continue;
+                const SnPt &q = pts[size_t(best)];
+                paint(x, y, z, float(best) / float(std::max(1, n - 1)), (pz - q.z) / std::max(0.5f, q.r));
+            }
+}
+
+inline VoxModel grassSnakeFrame(int f) {
+    const int L = 17, W = 5, H = 3;
+    RgGrid g(W, L, H);
+    const uint8_t olive0 = g.add(108, 118, 70), olive1 = g.add(96, 106, 64), bar = g.add(52, 56, 36);
+    const uint8_t belly0 = g.add(206, 206, 190), belly1 = g.add(70, 72, 64), collar = g.add(236, 206, 64);
+    const uint8_t crescent = g.add(26, 26, 22), eye = g.add(18, 16, 14), tongue = g.add(214, 70, 90);
+    const float ph = 6.2831853f * float(f) / float(kSnakeFrames);
+    const float mid = float(W) * 0.5f;
+    // the centreline: the S grows from nothing at the head to its full swing mid-body
+    std::vector<SnPt> pts;
+    const float len = 16.2f;
+    for (float a = 0.0f; a <= len; a += 0.25f) {
+        const float t = a / len;
+        const float amp = 1.3f * std::min(1.0f, t * 2.2f) * (1.0f - 0.35f * t);
+        const float r = t < 0.07f ? 0.95f : t < 0.12f ? 0.72f : 0.62f + 0.36f * std::sin(std::min(1.0f, t * 1.15f) * 3.14159f) * (1.0f - t);
+        pts.push_back({mid + amp * std::sin(ph - a * 0.62f), 0.55f + a, t < 0.08f ? 0.95f : 0.62f, std::max(0.35f, r)});
+    }
+    snSweep(g, pts, [&](int x, int y, int z, float s, float up) {
+        uint8_t c = rgHash(x, y, z, 0x5A7u) < 0.6f ? olive0 : olive1;
+        if (up < -0.3f) c = ((x + y) & 1) ? belly0 : belly1;               // the chequered belly
+        else if (s > 0.13f && s < 0.9f && (y % 3) == 0 && z == 0) c = bar;  // dark bars low on the flanks
+        if (y == 2 && up >= -0.3f) c = collar;                               // THE YELLOW COLLAR
+        if (y == 3 && up >= -0.3f) c = crescent;                             // ...and the black behind it
+        g.put(x, y, z, c);
+    });
+    // the eyes, either side of the head, and the tongue on two frames
+    g.put(int(mid) - 1, 0, 1, eye);
+    g.put(int(mid) + 1, 0, 1, eye);
+    if (f % 6 == 1) g.put(int(mid), 0, 0, tongue);
+    return g.m;
+}
+
+inline VoxModel cobraFrame(int f) {
+    const int L = 19, W = 11, H = 9;
+    RgGrid g(W, L, H);
+    const uint8_t tan0 = g.add(198, 162, 108), tan1 = g.add(182, 146, 94), mottle = g.add(128, 96, 62);
+    const uint8_t belly = g.add(226, 206, 160), band = g.add(70, 50, 34), eye = g.add(16, 14, 12);
+    const uint8_t tongue = g.add(40, 30, 28);
+    const float ph = 6.2831853f * float(f) / float(kSnakeFrames);
+    const float mid = float(W) * 0.5f;
+    const float sway = 0.45f * std::sin(ph);           // the reared part weaving
+    const float breathe = 0.5f + 0.5f * std::sin(ph * 2.0f + 1.0f);
+    std::vector<SnPt> pts;
+    // THE REARED FRONT: head up high, neck curving down and back to the ground
+    const SnPt head{mid + sway, 1.2f, 7.4f, 0.95f};
+    const SnPt bend{mid + sway * 0.6f, 3.4f, 4.3f, 0.85f};
+    const SnPt foot{mid, 6.2f, 0.9f, 0.95f};
+    for (float t = 0.0f; t <= 1.0f; t += 0.05f) {   // a quadratic through the bend
+        const float u = 1.0f - t;
+        pts.push_back({u * u * head.x + 2 * u * t * bend.x + t * t * foot.x,
+                       u * u * head.y + 2 * u * t * bend.y + t * t * foot.y,
+                       u * u * head.z + 2 * u * t * bend.z + t * t * foot.z, 0.95f - 0.1f * t});
+    }
+    const size_t reared = pts.size();
+    // ...AND THE REST ON THE SAND, in slow S-coils, tapering to the tail
+    const float len = 12.2f;
+    for (float a = 0.25f; a <= len; a += 0.25f) {
+        const float t = a / len;
+        pts.push_back({mid + 2.6f * std::sin(ph * 0.5f + a * 0.55f) * std::min(1.0f, a / 2.0f),
+                       foot.y + a * 0.97f, 0.9f - 0.2f * t, std::max(0.4f, 1.05f - 0.65f * t)});
+    }
+    const float n = float(pts.size() - 1);
+    snSweep(g, pts, [&](int x, int y, int z, float s, float up) {
+        uint8_t c = rgHash(x, y, z, 0xC0Bu) < 0.62f ? tan0 : tan1;
+        if (rgHash(x, y, z, 0xC0Cu) < 0.14f) c = mottle;
+        if (up < -0.35f && s > float(reared) / n) c = belly;
+        (void)s;
+        g.put(x, y, z, c);
+    });
+    // THE HOOD: a flat disc spread either side of the neck, behind the head
+    const float hw = 2.4f + 0.8f * breathe;
+    for (int z = 3; z <= 7; ++z) {
+        const float t = (float(z) - 3.0f) / 4.0f;                   // 0 bottom .. 1 top
+        const float half = hw * std::sin((0.15f + 0.85f * t) * 3.14159f * 0.9f);
+        const float cx = mid + sway * (0.6f + 0.4f * t);
+        const int y = t > 0.6f ? 2 : 3;
+        for (int x = int(std::floor(cx - half)); x <= int(std::ceil(cx + half)); ++x) {
+            if (x < 0 || x >= W) continue;
+            // its face toward you: pale, with two dark throat bands
+            g.put(x, y, z, (z == 4 || z == 5) && std::fabs(float(x) + 0.5f - cx) < 1.3f ? band : belly);
+            g.put(x, y + 1, z, rgHash(x, y, z, 0xC0Du) < 0.2f ? mottle : tan0);   // and tan behind
+        }
+    }
+    // the eyes and the flicking tongue
+    const int hx = int(std::floor(head.x));
+    g.put(hx - 1, 0, 7, eye);
+    g.put(hx + 1, 0, 7, eye);
+    if (f % 4 == 1) g.put(hx, 0, 6, tongue);
+    return g.m;
+}
+
 // THE HOOK loadStrip asks first: true, with `out` filled, if `dir` names a
 // generated strip. By the directory's last component, so the life root it is
 // joined to cannot matter.
@@ -222,6 +368,8 @@ inline bool reptileFrame(const std::string &dir, int f, VoxModel *out) {
     const std::string leaf = cut == std::string::npos ? dir : dir.substr(cut + 1);
     if (leaf == "gen_alligator") { *out = alligatorFrame(f); return true; }
     if (leaf == "gen_turtle") { *out = turtleFrame(f); return true; }
+    if (leaf == "gen_grasssnake") { *out = grassSnakeFrame(f); return true; }
+    if (leaf == "gen_cobra") { *out = cobraFrame(f); return true; }
     return false;
 }
 

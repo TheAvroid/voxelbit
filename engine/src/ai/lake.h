@@ -221,6 +221,8 @@ inline constexpr int kBabyCount = kDuckCount * kBabyPerDuck;   // v1's BABY_N = 
 inline constexpr float kDuckCellM = 38.0f;    // one family per cell of the lattice
 inline constexpr uint32_t kDuckSalt = 0xD0CCu;
 inline constexpr float kDuckSpeed = 0.70f;    // v1's 7 vox/s
+// a fish leaping within kDuckStartleM of a duck sends her off -- see stepDuck
+inline constexpr float kDuckStartleM = 6.0f, kDuckStartleS = 2.5f, kDuckStartleMul = 2.6f;
 inline constexpr float kDuckYaw = 2.8f;       // its turn cap, rad/s
 inline constexpr float kDuckAvoidGain = 2.8f, kDuckFollowGain = 2.2f;
 inline constexpr float kDuckSeeMin = 0.4f, kDuckSeeMax = 1.5f, kDuckSeeStep = 0.3f;
@@ -1497,6 +1499,7 @@ class LakeLife {
         // signature than the question is worth.
         terrain_ = &terrain;
         clock_ += dt;
+        splashes_.clear();   // this tick's -- see splashesThisTick
         // BEFORE ANYTHING ASKS. It is what decides whether this tick is allowed
         // to put a creature down where you are looking -- see kBirthMinM.
         birth_.tick(dt, player.x, player.z, look.x, look.z);
@@ -1884,6 +1887,11 @@ class LakeLife {
     // Where a tear should be born this tick, and the drain that empties it.
     // See cryTick.
     const std::vector<Vec3> &tearsThisTick() const { return tears_; }
+    // WHERE A FISH BROKE THE SURFACE THIS TICK, going out or coming back in
+    // (user 2026-09-30, points 4 and 5: "a fish jump startles the ducks" and
+    // "ripples") -- the app throws a ring of spray there, and a duck near one
+    // scatters (see kDuckStartleM).
+    const std::vector<Vec3> &splashesThisTick() const { return splashes_; }
 
     // -----------------------------------------------------------------------
     // ...AND WHAT THE DUCKS ARE DOING, FOR --duck-test.
@@ -2038,6 +2046,7 @@ class LakeLife {
         //    rather than a sentinel value, because 0 is a real vertical speed
         //    at the top of the arc.
         bool jumpOn = false;
+        bool broke = false;    // this leap has broken the surface -- its splash is out
         float jumpV = 0.0f;
         float jumpTop = 0.0f;  // the launch speed being eased onto -- see kJumpRiseRate
         float jumpAt = 0.0f;   // when the next attempt is allowed
@@ -2113,6 +2122,7 @@ class LakeLife {
         // `% length` pinned the alternation to a single cheek for ever.
         float cryFrom = -1.0f, cryTo = -1.0f, cryNext = -1.0f;
         int cryEye = 0;
+        float scareUntil = -1.0f, scareTh = 0.0f;   // a leap beside her -- see kDuckStartleM
     };
 
     struct Dfly {
@@ -2278,6 +2288,7 @@ class LakeLife {
             // actually out. Crossing the surface is then a change in what acts
             // on it, not a change in where it is.
             const bool out = f->y > topM - kJumpBreakM;
+            if (out && !f->broke) f->broke = true, splashes_.push_back(Vec3(f->x, topM, f->z));
             if (out) f->jumpV -= kJumpGrav * dt;
             else f->jumpV += (f->jumpTop - f->jumpV) * (1.0f - expf(-kJumpRiseRate * dt));
 
@@ -2306,6 +2317,7 @@ class LakeLife {
             // here was the second snap in the same manoeuvre.
             if (f->jumpV < 0.0f && f->y <= topM - kJumpBreakM) {
                 f->jumpOn = false;
+                if (f->broke) splashes_.push_back(Vec3(f->x, topM, f->z));   // ...and back in
                 f->y = minf(f->y, topM - kJumpBreakM);
             }
             return;
@@ -2644,6 +2656,7 @@ class LakeLife {
             }
             if (!fleeing && deep && clear) {
                 f->jumpOn = true;
+                f->broke = false;
                 // IT LEAVES FROM WHERE IT IS, at the speed it already had. The
                 // launch speed is a TARGET now (jumpTop) and the run-up above
                 // eases onto it -- nothing is assigned to y, which is the whole
@@ -2674,6 +2687,7 @@ class LakeLife {
     // tear positions queued this tick. See scanBabyEyes and cryTick.
     std::vector<Vec3> babyEyes_;
     std::vector<Vec3> tears_;
+    std::vector<Vec3> splashes_;   // see splashesThisTick
 
     // IS A LILY PAD IN THIS CIRCLE? Asked of every live leaf, which is
     // twenty-four distance tests -- the pads are a flat array and there is
@@ -2753,7 +2767,21 @@ class LakeLife {
             d->omT = (hashUnit(0xD12u, hashU32(i * 7u, uint32_t(clock_ * 53.0f))) - 0.5f) * 1.0f;
         }
 
-        stepDuckBody(d, dt, kDuckSpeed);
+        // -- A FISH LEAPT BESIDE HER (user 2026-09-30, point 4): she turns
+        //    away from the splash and paddles off at kDuckStartleMul for
+        //    kDuckStartleS. The bank still wins -- the fan above has already
+        //    set omT when a shore is near, and this only steers open water.
+        for (const Vec3 &sp : splashes_) {
+            const float sx = d->x - sp.x, sz = d->z - sp.z;
+            if (sx * sx + sz * sz < kDuckStartleM * kDuckStartleM)
+                d->scareUntil = clock_ + kDuckStartleS, d->scareTh = atan2f(sx, sz);
+        }
+        const bool startled = clock_ < d->scareUntil;
+        if (startled && rx * rx + rz * rz <= 0.02f) {
+            const float dth = atan2f(sinf(d->scareTh - d->th), cosf(d->scareTh - d->th));
+            d->omT = clampf(dth * kDuckAvoidGain, -kDuckYaw, kDuckYaw);
+        }
+        stepDuckBody(d, dt, startled ? kDuckSpeed * kDuckStartleMul : kDuckSpeed);
         // A PERSON IS NOT A THREAT TO A DUCK IN v1 and is not one here: it has
         // no flee state at all. What it has is the shore, which it is already
         // avoiding -- adding a flee would send it straight at one.

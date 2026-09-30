@@ -728,6 +728,8 @@
             std::printf("  physx    %s\n", physics_.status().c_str());
         else
             std::printf("  physx    unavailable: %s\n", physics_.status().c_str());
+        // THE WATERLINE, for buoyancy (core/physrules.h): wood floats.
+        physics_.waterY = [this](float x, float z) { return world_.terrain.waterSurfaceAt(x, z); };
         std::fflush(stdout);
 
         // CUDA, and whether it really shares memory with the renderer.
@@ -1516,6 +1518,12 @@
             if (world_.terrain.hasDesertMap() || (world_.terrain.forced && world_.terrain.biome == Biome::Desert))
                 desertBed_.open(audio_, opt_.soundDir + "/desert_ambience.mp4", kDesertBedGain * opt_.ambience,
                                 /*palindrome=*/true);
+            // ...and the life's own calls (NPS recordings) -- see platform/lifesound.h
+            if (lifeVoices_.open(audio_, opt_.soundDir)) lifeVoices_.setGain(opt_.sfx);
+            // ...and the place's own sound: wind, water, night, swamp, snow
+            if (scape_.open(audio_, opt_.soundDir, opt_.ambience, world_.terrain.hasSwampMap()) &&
+                scape_.has("night"))
+                lifeVoices_.dropCrickets();
             // -- AND THE FOOTSTEPS ------------------------------------
             //
             // v1's own level, ported as it stands: 0.372, which its note

@@ -460,8 +460,12 @@
         // everywhere -- shift+R, with ctrl+R and F9 kept -- and plain R is
         // only ever the reload. Plain R with no gun does nothing but say where
         // the recorder went.
-        const bool recChord = e.hasModifier(Input::Modifier::Shift) ||
-                              e.hasModifier(Input::Modifier::Ctrl);
+        // -- TAB+R RECORDS (user 2026-09-30: "make the record button tab + r";
+        //    caps lock+R before it the same day -- and caps lock is CROUCH, so
+        //    that chord ducked you as it started a take) -- in place of shift+R, which is now a reload
+        //    like plain R (sprinting while reloading no longer starts a take).
+        //    ctrl+R and F9 are kept. See tabHeld.
+        const bool recChord = tabHeld() || e.hasModifier(Input::Modifier::Ctrl);
         if (e.key == Input::Key::R && !recChord && !consoleOpen_ && !menuOpen_ &&
             !holdingGun()) {
             if (!recHintSpent_) {
@@ -615,14 +619,17 @@
             // still belongs to the slider in the settings menu. This is not a
             // return to the zoom: it is the hotbar, and with nothing in the
             // hand it still does nothing.
-            // CINEMA: the wheel is the follow camera's distance -- see cinemaZoom.
-            if (cinema_) {
+            // CINEMA: the wheel is the follow camera's distance -- see cinemaZoom --
+            // while it is following something. Otherwise, flying, it is the
+            // flight speed, as it is out of cinema (user 2026-09-30: "let me
+            // adjust the flight speed in cinema mode").
+            if (cinema_ && (cineSlot_ >= 0 || !player_.fly)) {
                 cinemaZoom(e.wheelDelta.y);
                 return true;
             }
             // FLYING: the wheel is the flight speed -- see Player::nudgeFlySpeed.
             // The hotbar waits until you land.
-            if (player_.fly && !menuOpen_) {
+            if (player_.fly && (!menuOpen_ || cinema_)) {
                 player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
                 std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
                 std::fflush(stdout);
