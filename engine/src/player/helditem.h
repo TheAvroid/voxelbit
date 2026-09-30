@@ -599,7 +599,8 @@ inline float swingReachM(const Vec3 &dir) {
 
 inline Swing swingRayModels(const WalkWorld &w, const Vec3 &eye, const Vec3 &dir) {
     Swing out;
-    if (!w.terrain) return out;
+    // (NO TERRAIN IS NOT NO WORLD: in the arcade the walk world carries no
+    //  ground -- see App::walkWorld -- and the level is one of these solids)
 
     const float reach = swingReachM(dir);
 
@@ -744,7 +745,9 @@ inline bool toolTakes(Takes t, const Swing &s) {
 
 inline Swing swingRay(const WalkWorld &w, const Vec3 &eye, const Vec3 &dir) {
     Swing out;
-    if (!w.terrain) return out;
+    // NO GROUND (the arcade -- see App::walkWorld): the models, the level
+    // among them, are all there is to hit
+    if (!w.terrain) return swingRayModels(w, eye, dir);
 
     const float reach = swingReachM(dir);
 

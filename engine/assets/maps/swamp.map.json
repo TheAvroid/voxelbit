@@ -1,6 +1,6 @@
 {
     "map": {
-        "name": "voxelbit cypress swamp: Lake Fausse Pointe, Atchafalaya Basin, Louisiana",
+        "name": "voxelbit swamp: Congaree National Park, South Carolina",
         "layers": [
             {
                 "name": "ReadyMap 15m Base Imagery",
@@ -11,33 +11,33 @@
                 }
             },
             {
-                "name": "NAIP 2021 m_3009160_ne_15_03",
+                "name": "NAIP 2023 m_3308010_ne_17_06",
                 "type": "GDALImage",
-                "uri": "C:/voxelbit/source/swamp/naip/m_3009160_ne_15_030_20211114.tif",
+                "uri": "C:/voxelbit/source/congaree/naip/m_3308010_ne_17_060_20230412_20230712.tif",
                 "attribution": {
                     "text": "USDA NAIP (public domain)"
                 }
             },
             {
-                "name": "NAIP 2021 m_3009160_nw_15_03",
+                "name": "NAIP 2023 m_3308010_nw_17_06",
                 "type": "GDALImage",
-                "uri": "C:/voxelbit/source/swamp/naip/m_3009160_nw_15_030_20211114.tif",
+                "uri": "C:/voxelbit/source/congaree/naip/m_3308010_nw_17_060_20230412_20230712.tif",
                 "attribution": {
                     "text": "USDA NAIP (public domain)"
                 }
             },
             {
-                "name": "NAIP 2021 m_3009160_se_15_03",
+                "name": "NAIP 2023 m_3308010_se_17_06",
                 "type": "GDALImage",
-                "uri": "C:/voxelbit/source/swamp/naip/m_3009160_se_15_030_20211114.tif",
+                "uri": "C:/voxelbit/source/congaree/naip/m_3308010_se_17_060_20230412_20230712.tif",
                 "attribution": {
                     "text": "USDA NAIP (public domain)"
                 }
             },
             {
-                "name": "NAIP 2021 m_3009160_sw_15_03",
+                "name": "NAIP 2023 m_3308010_sw_17_06",
                 "type": "GDALImage",
-                "uri": "C:/voxelbit/source/swamp/naip/m_3009160_sw_15_030_20211114.tif",
+                "uri": "C:/voxelbit/source/congaree/naip/m_3308010_sw_17_060_20230412_20230712.tif",
                 "attribution": {
                     "text": "USDA NAIP (public domain)"
                 }
@@ -48,17 +48,49 @@
                 "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
             },
             {
-                "name": "3DEP 1m USGS_one_meter_x63y333_LA_Atchafalaya2_2012",
+                "name": "3DEP 1m USGS_one_meter_x51y374_SC_East_Central_2017",
                 "type": "GDALElevation",
-                "uri": "C:/voxelbit/source/swamp/dem/USGS_one_meter_x63y333_LA_Atchafalaya2_2012.tif",
+                "uri": "C:/voxelbit/source/congaree/dem/USGS_one_meter_x51y374_SC_East_Central_2017.tif",
                 "attribution": {
                     "text": "USGS 3DEP (public domain)"
                 }
             },
             {
-                "name": "3DEP 1m USGS_1M_15_x63y333_LA_Catahoula_Concordia_2017_D17",
+                "name": "3DEP 1m USGS_one_meter_x52y374_SC_East_Central_2017",
                 "type": "GDALElevation",
-                "uri": "C:/voxelbit/source/swamp/dem/USGS_1M_15_x63y333_LA_Catahoula_Concordia_2017_D17.tif",
+                "uri": "C:/voxelbit/source/congaree/dem/USGS_one_meter_x52y374_SC_East_Central_2017.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_17_x51y374_SC_SavannahPeeDee_2019_B19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/congaree/dem/USGS_1M_17_x51y374_SC_SavannahPeeDee_2019_B19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_17_x52y374_SC_SavannahPeeDee_2019_B19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/congaree/dem/USGS_1M_17_x52y374_SC_SavannahPeeDee_2019_B19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_17_x51y375_SC_SavannahPeeDee_2019_B19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/congaree/dem/USGS_1M_17_x51y375_SC_SavannahPeeDee_2019_B19.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m USGS_1M_17_x52y375_SC_SavannahPeeDee_2019_B19",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/congaree/dem/USGS_1M_17_x52y375_SC_SavannahPeeDee_2019_B19.tif",
                 "attribution": {
                     "text": "USGS 3DEP (public domain)"
                 }

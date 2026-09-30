@@ -419,6 +419,22 @@
         const Vec3 before = player_.eyePosition();
         player_.update(walkWorld(), move, dead ? false : sprint, dead ? false : jump,
                        dead ? false : down, dead ? false : crouch, dt);
+        // V2_WALK_MPS=v with --shot-walk: a TEST knob -- the scripted walk as a
+        // straight line at v m/s along the starting heading, on the ground and
+        // through anything in the way. The collided walk parks against the
+        // first trunk and --fly crosses a wood in seconds; neither measures
+        // what a walker meets (see V2_MARCH_STATS's sighting line).
+        if (opt_.shotWalk) {
+            static const float kWalkMps = std::getenv("V2_WALK_MPS") ? float(std::atof(std::getenv("V2_WALK_MPS"))) : 0.0f;
+            static bool began = false;
+            static float wx = 0, wz = 0, wdx = 0, wdz = 0;
+            if (kWalkMps > 0.0f) {
+                if (!began) began = true, wx = player_.pos.x, wz = player_.pos.z, wdx = flat.x, wdz = flat.z;
+                wx += wdx * kWalkMps * dt;
+                wz += wdz * kWalkMps * dt;
+                player_.pos = Vec3(wx, walkGroundM(groundWorld(), wx, wz), wz);
+            }
+        }
         clampToStage();
         clampToLevel();
         tickButtons(dt);

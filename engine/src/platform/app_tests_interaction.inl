@@ -4698,6 +4698,15 @@
             const Vec3 look = normalize(Vec3(aim.x - pos_.x, aim.y - pos_.y, aim.z - pos_.z));
             yaw_ = atan2f(look.x, -look.z) * 180.0f / PI;
             pitch_ = asinf(look.y) * 180.0f / PI;
+            // V2_FELL_LIVE_HIT_REVEAL: also strike the tree on every frame it is
+            // held after its pieces show -- see World::testHitRetiringParent.
+            static const bool hitReveal = std::getenv("V2_FELL_LIVE_HIT_REVEAL") != nullptr;
+            if (hitReveal) {
+                const int r = world_.testHitRetiringParent(physics_, simMs_, kDigRadiusVox);
+                if (r != -2)
+                    std::printf("  live     HIT-REVEAL on the held tree at %+.0f ms: %s\n", simMs_ - fellLiveSim0_,
+                                r ? "CARVED (the tree twice)" : "refused");
+            }
             if (fellLiveHits_ < hitsWanted && since > 1.0 + kFellLiveHitEveryS * fellLiveHits_) {
                 const auto h0 = std::chrono::steady_clock::now();
                 const int slot = world_.testHitFelled(physics_, simMs_, kDigRadiusVox);

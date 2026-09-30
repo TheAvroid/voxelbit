@@ -28,6 +28,7 @@
 #include <cstring>
 #include <algorithm>
 #include <thread>
+#include <functional>
 
 // A LOCAL VALUE NOISE, so this header keeps its only dependency the standard
 // library. core/noise.h has a better one, but it lives in namespace v2 and
@@ -385,7 +386,16 @@ class CoverField {
             const float sdm = shoreAtGrid(mgx, mgy);
             if (sdm <= 0.0f) return std::max(-128.0f, sdm - outM);   // land at the border stays land
             const float D = std::max(1.0f, std::min(sdm, reach));
-            return std::max(-128.0f, sdm * (1.0f - outM / D));
+            // ...AND NEVER SLOWER THAN sdm - out (user 2026-09-29, at 8091
+            // 3779: "there are these spikes in the pine forest"). D is floored
+            // at 1 m, so on a mirrored WATERLINE -- sdm a few centimetres --
+            // the scaled reading was sdm * (1 - out): 700 m past the border it
+            // said -7 m, "just inland of a lake", on every column along the
+            // contour, and exteriorLakeGround lifted each one to the border's
+            // lake level. Up to 140 m of 10 cm spike. sdm - out is what a lake
+            // that closes sooner than its reach reads anyway, so this only
+            // changes the sdm < 1 m case it was wrong in.
+            return std::max(-128.0f, std::min(sdm * (1.0f - outM / D), sdm - outM));
         }
         return shoreAtGrid(gx, gy);
     }

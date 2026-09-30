@@ -1261,7 +1261,7 @@ int main(int argc, char **argv) {
     // revision, the biome it opened on when it only had one, and the renderer
     // it links -- none of which is the product. The [background] tag stays:
     // that is a state of THIS window and the only way to tell two apart.
-    c.windowDesc.title = o.background ? "voxelbit v1.4 [background]" : "voxelbit v1.4";
+    c.windowDesc.title = o.background ? "voxelbit v1.5 [background]" : "voxelbit v1.5";
     c.windowDesc.resizableWindow = true;
     // Straight to the taskbar rather than shown and then minimised: the latter
     // flashes a window across whatever the person at the keyboard is looking at.

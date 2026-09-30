@@ -602,6 +602,15 @@
                 cinemaZoom(e.wheelDelta.y);
                 return true;
             }
+            // FLYING: the wheel is the flight speed -- see Player::nudgeFlySpeed.
+            // The hotbar waits until you land.
+            if (player_.fly && !menuOpen_) {
+                player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
+                flySpeedAtMs_ = simMs_;
+                std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
+                std::fflush(stdout);
+                return true;
+            }
             if (held_.ready() && !menuOpen_) {
                 held_.cycle(e.wheelDelta.y > 0.0f ? 1 : -1);
                 std::printf("v2: hand %s\n", held_.name());

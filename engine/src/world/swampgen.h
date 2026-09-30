@@ -126,7 +126,7 @@ inline void swMoss(DgGrid &g, DgRng &r, const std::vector<DgV3> &from, float sha
                    uint8_t m2) {
     for (const DgV3 &p0 : from) {
         if (r.u() > share) continue;
-        const int strands = 2 + int(r.u() * 4.0f);
+        const int strands = 3 + int(r.u() * 4.0f);
         for (int s = 0; s < strands; ++s) {
             DgV3 p = p0 + DgV3{r.r(-1.8f, 1.8f), r.r(-1.8f, 1.8f), r.r(-1.5f, 0.0f)};
             const float len = maxLen * r.r(0.35f, 1.0f);
@@ -390,7 +390,9 @@ inline VoxModel swTree(int species, float hM, int variant, uint32_t seed) {
     DgTreeSpec S;
     S.blob = true;
     std::array<std::array<uint8_t, 3>, 3> barkC{}, leafC{};
-    float wide = 1.0f, flareM = 0.0f, flareMul = 1.0f, mossShare = 0.5f;
+    // MOSS RAISED 2026-09-29 (user: "make the swamp seem more swampy", photos of
+    // cypress bearded to the water): every share up, beards longer -- see swMoss.
+    float wide = 1.0f, flareM = 0.0f, flareMul = 1.0f, mossShare = 0.75f;
     bool knees = false;
     SwLeaf L;   // how its foliage sprays -- see SwLeaf
     SwBark K;   // how its stems grow and its bark reads -- see SwBark
@@ -402,7 +404,7 @@ inline VoxModel swTree(int species, float hM, int variant, uint32_t seed) {
             S.trunkR = std::max(2.0f, float(H) * 0.03f);
             S.forks = r.i(4, 6); S.depth = 3; S.spread = 1.5f; S.upBias = 0.12f; S.lenDecay = 0.62f;   // flat-topped
             S.clumpR = std::max(3.0f, float(H) * 0.06f); S.clumpRz = S.clumpR * 0.45f; S.leafDensity = 0.62f;
-            wide = 0.9f; flareM = 2.2f + hM * 0.06f; flareMul = 2.6f; knees = true; mossShare = 0.7f;
+            wide = 0.9f; flareM = 2.2f + hM * 0.06f; flareMul = 2.6f; knees = true; mossShare = 0.95f;
             break;
         case kSwTupelo:
             barkC = {{{112, 106, 98}, {94, 88, 82}, {128, 122, 112}}};
@@ -412,7 +414,7 @@ inline VoxModel swTree(int species, float hM, int variant, uint32_t seed) {
             S.trunkR = std::max(1.8f, float(H) * 0.026f);
             S.forks = r.i(4, 5); S.depth = 4; S.spread = 0.7f; S.upBias = 0.6f; S.lenDecay = 0.68f;
             S.clumpR = std::max(3.0f, float(H) * 0.07f); S.clumpRz = S.clumpR * 0.8f; S.leafDensity = 0.66f;
-            wide = 0.7f; flareM = 1.6f + hM * 0.04f; flareMul = 2.2f; mossShare = 0.35f;
+            wide = 0.7f; flareM = 1.6f + hM * 0.04f; flareMul = 2.2f; mossShare = 0.7f;
             L.pads = 4; L.padRz = 1.4f; L.mid = true;   // open clusters, sky through the crown
             // a swollen, lightly fluted base; long shallow grey ridges
             K.flutes = 5; K.fluteAmp = 0.07f; K.lumps = 0.10f; K.furrows = 10; K.furrowW = 0.24f; K.sweep = 0.018f; K.bend = 0.05f;
@@ -439,7 +441,7 @@ inline VoxModel swTree(int species, float hM, int variant, uint32_t seed) {
             S.trunkR = std::max(1.2f, float(H) * 0.035f);
             S.forks = 3; S.depth = 3; S.spread = 0.9f; S.upBias = 0.5f; S.lenDecay = 0.7f;
             S.clumpR = std::max(3.0f, float(H) * 0.08f); S.clumpRz = S.clumpR * 0.8f; S.leafDensity = 0.68f;
-            wide = 1.0f; mossShare = 0.3f;
+            wide = 1.0f; mossShare = 0.55f;
             L.pads = 5; L.padRz = 1.6f; L.mid = true;
             // smooth grey stems, faint shallow fissures, a little crooked
             K.flutes = 3; K.fluteAmp = 0.04f; K.lumps = 0.08f; K.furrows = 7; K.furrowW = 0.14f; K.sweep = 0.035f; K.bend = 0.06f;
@@ -549,7 +551,7 @@ inline VoxModel swTree(int species, float hM, int variant, uint32_t seed) {
         F.flutes = 5;
         swTube(g, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 2.5f}, S.trunkR * 1.5f, S.trunkR, 0.0f, 2.5f, F, seed ^ 0xF1A2u);
     }
-    swMoss(g, r, ends, mossShare, std::max(10.0f, float(H) * 0.14f), m0, m1, m2);
+    swMoss(g, r, ends, mossShare, std::max(14.0f, float(H) * 0.20f), m0, m1, m2);
     return dgFinish(g);
 }
 

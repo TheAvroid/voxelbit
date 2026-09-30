@@ -53,7 +53,15 @@
 #include "core/vecmath.h"
 #include "voxel/voxbox.h"
 
+#include <cstdlib>
+
 namespace v2 {
+
+// A tuning knob: the float in environment variable `name`, else `fallback`.
+inline float envOr(const char *name, float fallback) {
+    const char *e = std::getenv(name);
+    return e ? float(std::atof(e)) : fallback;
+}
 
 #if V2_HAS_PHYSX
 // ---------------------------------------------------------------------------
@@ -808,9 +816,21 @@ class Physics {
         // right about all of it -- it is just not what a tree does. Capping the
         // turn rate and damping it hard is the difference between a tree coming
         // down and a tree being thrown.
-        a->setMaxAngularVelocity(2.5f);
-        a->setAngularDamping(0.55f);
-        a->setLinearDamping(0.10f);
+        // -- ...BUT IT KEEPS ITS MOMENTUM (user 2026-09-29: "can you add
+        //    momentum to the falling trees? all rigid bodies that fall should
+        //    have momentum") ---------------------------------------------------
+        // 0.55 angular and 0.10 linear damping drained a fall the whole way
+        // down -- a tree went over as if through syrup and stopped dead where it
+        // touched -- and a 2.5 rad/s cap clipped the end of every long fall.
+        // Light damping keeps what gravity gave it, so a log carries through,
+        // rolls and slides on; the cap stays, higher, for the cartwheel above.
+        // V2_BODY_ADAMP / V2_BODY_LDAMP / V2_BODY_MAXW override, for A/B runs.
+        static const float kAngDamp = envOr("V2_BODY_ADAMP", 0.08f);
+        static const float kLinDamp = envOr("V2_BODY_LDAMP", 0.01f);
+        static const float kMaxW = envOr("V2_BODY_MAXW", 6.0f);
+        a->setMaxAngularVelocity(kMaxW);
+        a->setAngularDamping(kAngDamp);
+        a->setLinearDamping(kLinDamp);
         a->setMaxDepenetrationVelocity(1.0f);
         // MORE ITERATIONS THAN A CHIP GETS. A twenty-six metre body resting on a
         // height field along its whole length is a long chain of contacts, and
@@ -1372,6 +1392,28 @@ class Physics {
     // fall, the roll, the slide -- everything but the rebound. Kinematic
     // (held, absorbing) and sleeping bodies are left alone.
     static constexpr float kTimberMaxRise = 0.35f;   // m/s
+    // -- A FALLING TREE AT HALF THE SCENE'S GRAVITY (user 2026-09-29: "can you
+    //    decrease the gravity on the trees falling in half? they fall too heavy
+    //    now") --------------------------------------------------------------
+    // The scene is 20 m/s^2 for everything (see the note at its creation, the
+    // player's own number); a timber body is pushed back up by half of it before
+    // every step, so a trunk falls at 10 while chips, rocks and the player keep
+    // 20. An ACCELERATION force: PhysX clears it after the step, and mass does
+    // not come into it.
+    static constexpr float kTimberLift = 10.0f;   // m/s^2 of the scene's 20
+    void liftTimber() {
+#if V2_HAS_PHYSX
+        for (physx::PxRigidDynamic *a : bodies_) {
+            if (!a || a->isSleeping()) continue;
+            if (a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) continue;
+            physx::PxShape *sh = nullptr;
+            if (a->getShapes(&sh, 1) != 1 || !sh) continue;
+            physx::PxMaterial *m = nullptr;
+            if (sh->getMaterials(&m, 1) != 1 || m != timber_) continue;
+            a->addForce(physx::PxVec3(0.0f, kTimberLift, 0.0f), physx::PxForceMode::eACCELERATION, false);
+        }
+#endif
+    }
     void settleTimber() {
 #if V2_HAS_PHYSX
         for (physx::PxRigidDynamic *a : bodies_) {
@@ -1416,6 +1458,7 @@ class Physics {
             // question: a slow step with forty bodies is a different fault
             // from a slow step with five hundred.
             const auto t0 = std::chrono::steady_clock::now();
+            liftTimber();
             scene_->simulate(h);
             scene_->fetchResults(true);
             settleTimber();

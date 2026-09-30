@@ -149,3 +149,11 @@ source/kebler/
 # ...and what the converters derive from it, like the ignored *.vbdem/*.vbcov.
 engine/assets/dem/*.vbtrees
 engine/tools/rockybridge/build.log
+
+# NEON API token (personal, never commit)
+**/neon_token.txt
+
+# The bonsai on the asset deck (engine kStripBonsai): voxelized from
+# BONSAIENCE's scan of an Omiya Bonsai Art Museum tree. NO licence was found,
+# so it stays out of this public repo and out of the installer.
+source/bonsai/

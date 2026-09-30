@@ -1161,9 +1161,9 @@ class Critters {
     //
     // WHY THE LEADER IS A SLOT AND NOT A FLAG. Every ant in a column shares one
     // lattice cell, and the first one to claim it becomes the leader: the rest
-    // adopt it by index. A follower that outlives its leader is retired with it
-    // (see recycleAnts), because a column whose head has gone is four ants
-    // walking a trail nobody is extending.
+    // adopt it by index. A KILLED leader is succeeded by the next in line; one
+    // that fades out of range takes its followers with it (see recycleAnts),
+    // because that column is four ants walking a trail nobody is extending.
     void fillAnts(const Vec3 &player) {
         int leader = -1;
         for (size_t i = 0; i < ants_.size(); ++i)
@@ -1641,7 +1641,7 @@ class Critters {
             // flee time is deliberate -- there is one answer in this file to
             // "how long before it may look for the ground again".
             if (b.ph != kCruise) {
-                if (ld < kLbugScareM) {
+                if (ld < kLbugScareM && !gLifeIgnoresPlayer) {
                     // ldx/ldz are BUG MINUS PLAYER, so away from the player
                     // is straight down them and no sign flip is wanted here.
                     const float n = maxf(1e-4f, ld);
@@ -1979,14 +1979,70 @@ class Critters {
 
     void recycleAnts(const Vec3 &p, float dt) {
         recycleRun(ants_, p, dt);
-        // A column whose leader has gone is a column walking a trail nobody is
-        // extending, so the followers go with him.
+        // -- A KILLED LEADER IS SUCCEEDED (user 2026-09-29: "when killing the
+        //    leader ant, all the other ants dissapear ... the ant second in
+        //    line should take the lead") ------------------------------------
+        //
+        // killSlot empties the leader's slot outright, so no leader is LIVE.
+        // The first follower in line takes over where it stands. A leader that
+        // is merely FADING (its column left range) still takes the column with
+        // it below -- that is recycling, not a death.
+        bool anyLead = false;
+        for (const Ant &a : ants_)
+            if (a.live && a.lead < 0) anyLead = true;
+        if (!anyLead) promoteAnt();
+        // A column whose leader is fading out is a column walking a trail
+        // nobody is extending, so the followers go with him.
         bool haveLead = false;
         for (const Ant &a : ants_)
             if (a.live && a.lead < 0 && a.dying < 0.0f) haveLead = true;
         if (!haveLead)
             for (Ant &a : ants_)
                 if (a.live && a.lead >= 0 && a.dying < 0.0f) a.dying = 0.0f;
+    }
+
+    // The second in line becomes the leader. It stands on the crumb kAntGap
+    // behind the newest, so the crumbs AHEAD of it are dropped: every follower's
+    // rank falls by one, and with the trail cut back by the same gap each one
+    // still reads the crumb it was already standing on -- nobody jumps.
+    void promoteAnt() {
+        int nl = -1;
+        for (size_t i = 0; i < ants_.size(); ++i)
+            if (ants_[i].live && ants_[i].lead >= 0 && ants_[i].dying < 0.0f) { nl = int(i); break; }
+        if (nl < 0) return;
+        Ant &a = ants_[size_t(nl)];
+        // Its heading: the way the trail runs from its crumb to the next one
+        // on, snapped to the four directions a leader walks.
+        float dx = sinf(a.th - 3.14159265f), dz = cosf(a.th - 3.14159265f);
+        float x0 = 0, z0 = 0, x1 = 0, z1 = 0;
+        if (crumbAt(kAntGap, &x0, &z0) && crumbAt(0.5f * kAntGap, &x1, &z1) &&
+            (x1 - x0) * (x1 - x0) + (z1 - z0) * (z1 - z0) > 1e-6f) {
+            dx = x1 - x0;
+            dz = z1 - z0;
+        }
+        int best = 0;
+        float bestDot = -1e30f;
+        for (int h = 0; h < 4; ++h) {
+            const float d = dx * float(kAntDir[h][0]) + dz * float(kAntDir[h][1]);
+            if (d > bestDot) { bestDot = d; best = h; }
+        }
+        a.lead = -1;
+        a.head = best;
+        a.turnLock = 0.0f;
+        a.whim = kAntWhim;
+        a.th = atan2f(float(kAntDir[best][0]), float(kAntDir[best][1])) + 3.14159265f;
+        const int cut = int(kAntGap / kAntCrumb + 0.5f);
+        trailN_ = trailN_ > cut ? trailN_ - cut : 0;
+        if (trailN_ > 0) {
+            const int idx = ((trailN_ - 1) % kAntTrail + kAntTrail) % kAntTrail;
+            trailLast_[0] = trail_[size_t(idx) * 2];
+            trailLast_[1] = trail_[size_t(idx) * 2 + 1];
+        } else {
+            trailLast_[0] = a.x;
+            trailLast_[1] = a.z;
+        }
+        for (Ant &f : ants_)
+            if (f.live && f.lead >= 0) f.lead = nl;
     }
     void recycleFlies(const Vec3 &p, float dt) {
         recycleRun(flies_, p, dt);

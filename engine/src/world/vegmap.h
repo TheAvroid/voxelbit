@@ -63,7 +63,7 @@ struct VegGroup {
                           // are picked from oak[] (pickOak), not paper birch
         kDesert = 512,    // the desert side (Organ Pipe, 2026-09-28): oak[] is
                           // the PLANT MIX instead -- see DesertMix
-        kSwamp = 2048,    // the swamp side (Lake Fausse Pointe): oak[] is SwampMix
+        kSwamp = 2048,    // the swamp side (Congaree NP since 2026-09-29): oak[] is SwampMix
     };
     // Index into oak[] ON A kSwamp GROUP (tools/evt2veg.py's SWAMP_MIX).
     enum SwampMix : int { kSwCypressW = 0, kSwTupeloW, kSwLiveOakW, kSwBottomlandW, kSwMapleW, kSwPalmettoW, kSwampMixCount };

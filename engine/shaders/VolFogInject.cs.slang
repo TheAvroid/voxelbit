@@ -39,8 +39,8 @@ cbuffer VolFogCB {
     uint gFrame;
     uint gAccumulate;   // 0 on the first frame and after a teleport
     float gAlpha;       // how much of THIS frame survives the blend
-    float gPad0;
-    float gPad1;
+    float gMistY;       // the swamp's floodplain water, world y (see VolFog::setMist)
+    float gMistX;       // its seam: the mist is west of here; -1e30 = no swamp
 
     // THE WORLD-CELL INDEX OF THIS VOLUME.S MIN CORNER.
     //
@@ -99,7 +99,17 @@ void main(uint3 tid: SV_DispatchThreadID)
     const float3 jit = fogCellJitter(gOriginCell + c, gFrame);
     const float3 p = gOriginWs + (float3(c) + 0.5f + jit) * gCellSize;
 
-    const float density = fogDensityAt(p, gDensity, gHeight);
+    float density = fogDensityAt(p, gDensity, gHeight);
+    // -- SWAMP MIST (user 2026-09-29: "make edits to the swamp to make it seem
+    //    more swampy") -- a ground mist lying on the water: thick at the
+    //    waterline, an e-fold every kMistH metres above it, faded in over the
+    //    400 m at the swamp's seam as its blackwater is. The haze above is a
+    //    datum at y = 0 and is nothing up here; this sits on the swamp itself.
+    if (gMistX > -1.0e29f) {
+        const float kMist = 0.010f, kMistH = 3.0f;
+        const float w = saturate((gMistX + 200.0f - p.x) / 400.0f);
+        density += w * kMist * exp(-max(0.0f, p.y - gMistY) / kMistH);
+    }
     if (density <= 0.0f) {
         gFogVol[c] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;

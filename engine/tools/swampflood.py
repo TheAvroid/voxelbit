@@ -1,6 +1,6 @@
 """swampflood.py -- put the water back in the swamp.
 
-    python tools/swampflood.py assets/dem/swamp [--stage 0.2]
+    python tools/swampflood.py assets/dem/swamp [--stage 0.2] [--sloughs 0.4] [--no-rock]
 
 (2026-09-28, the cypress swamp.) The photograph cannot find a swamp's water:
 NAIP sees the CROWNS over the flooded cypress, and the bayous and the borrow
@@ -22,6 +22,18 @@ millimetre over 5 m. So:
   3. that water is flat (its height = the stage), the photograph's water
      specks on ground that stayed dry are forest again, Snow (the levee's
      pale gravel) is Rock, and the shore distance is recomputed.
+
+--sloughs MARGIN (2026-09-29, Congaree): a floodplain whose DEM flattens only
+the river. Its guts, sloughs and oxbows are real channels in the lidar ground,
+never flattened, so step 1 cannot see them. Any ground MARGIN metres or more
+below the floodplain floor round it (the median over ~60 m) is water, at a
+surface MARGIN under that floor -- so a gut's water follows the valley down
+instead of standing as one sheet, and only the floodplain floods (the bluff's
+ravines stay dry). Bodies under 300 m^2 are specks and stay forest.
+
+--no-rock: a floodplain has no rock. What the photograph calls rock there is
+pale leaf litter and mud in the old meander swales, drawn as stone; it becomes
+forest floor (the swamp's litter and soil).
 
 The trees stay: the lidar crowns stand in the water (ChunkMesher's
 swampTreeModel), and the engine caps the swamp's depth at kSwampDepthM.
@@ -72,6 +84,47 @@ def main():
         surf[grow] = top
         print(f'  level {L:5.2f} m -> {top:5.2f}: {100 * grow.mean():5.1f}% of the block')
 
+    # -- 2b. the sloughs (--sloughs) -------------------------------------------
+    if '--sloughs' in sys.argv:
+        margin = float(sys.argv[sys.argv.index('--sloughs') + 1])
+        small = dem[::4, ::4]
+        floor = ndimage.zoom(ndimage.median_filter(small, size=15), 4, order=1)[:H, :W]
+        floor = ndimage.gaussian_filter(floor, 6)
+        plain = floor < np.percentile(dem, 50) + 4.0      # the floodplain, not the bluff
+        top = floor - margin
+        slough = plain & (dem < top) & ~water
+        lab, n = ndimage.label(slough, structure=np.ones((3, 3)))
+        size = np.bincount(lab.ravel())
+        size[0] = 0
+        slough = size[lab] >= 300
+        water |= slough
+        surf = np.where(slough, top, surf).astype(np.float32)
+        print(f'  sloughs {margin:.2f} m under the floor: {100 * slough.mean():.1f}% of the block, '
+              f'{int((size >= 300).sum())} bodies')
+
+    # -- 2c. the back swamps (--backswamp) --------------------------------------
+    # (2026-09-29, "bump up the water surface area" with photos of cypress
+    # standing in open water.) The sloughs are CHANNELS -- low against the floor
+    # 60 m round them. A back swamp is a FLAT that lies low against the whole
+    # floodplain round it: the same test against the median over ~400 m, so a
+    # broad low flat floods as a sheet with its trees standing in it.
+    if '--backswamp' in sys.argv:
+        bm = float(sys.argv[sys.argv.index('--backswamp') + 1])
+        small = dem[::8, ::8]
+        broad = ndimage.zoom(ndimage.median_filter(small, size=51), 8, order=1)[:H, :W]
+        broad = ndimage.gaussian_filter(broad, 12)
+        plain = broad < np.percentile(dem, 50) + 4.0
+        btop = broad - bm
+        back = plain & (dem < btop) & ~water
+        lab, n = ndimage.label(back, structure=np.ones((3, 3)))
+        size = np.bincount(lab.ravel())
+        size[0] = 0
+        back = size[lab] >= 2000
+        water |= back
+        surf = np.where(back, btop, surf).astype(np.float32)
+        print(f'  back swamps {bm:.2f} m under the plain: {100 * back.mean():.1f}% of the block, '
+              f'{int((size >= 2000).sum())} bodies')
+
     # The flood's edge through a hummocky floor is a spray of one-metre specks,
     # which the engine would draw as a ragged waterline: close then open by 2 m.
     raw = water
@@ -108,6 +161,8 @@ def main():
     before = (cls == WATER).mean()
     cls = np.where(water, WATER, np.where(cls == WATER, FOREST, cls))
     cls = np.where(cls == SNOW, ROCK, cls)
+    if '--no-rock' in sys.argv:
+        cls = np.where(cls == ROCK, FOREST, cls)
     dem = np.where(water, surf, dem).astype(np.float32)
     print(f'water {100 * before:.1f}% (the photograph) -> {100 * water.mean():.1f}%')
 

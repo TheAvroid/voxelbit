@@ -42,6 +42,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>   // meshAsset's eight-byte empty-space skip
 #include <map>
 #include <set>
 #include <memory>
@@ -63,6 +64,16 @@
 #include "voxel/vox.h"
 
 namespace v2 {
+
+// THE COVER CACHE'S CODE KEY, set by the app before the terrain loads -- a hash
+// of the cover's source (core/srcstamp.h) when it can vouch that the running
+// exe was built from it, empty otherwise, and then loadCover falls back to the
+// build stamp. Held here rather than computed here because srcstamp needs
+// Falcor and this header must stay GPU-free for the g++ harnesses.
+inline std::string &coverCodeStamp() {
+    static std::string s;
+    return s;
+}
 
 // The edge of a voxel, in metres. This is the number the pine assets are
 // authored against -- they come out 22.5 m tall at this scale -- and every
@@ -2761,27 +2772,69 @@ struct Perch {
 // birch render showed. Asking for the whole footprint to be clear is the same
 // rule the browser engine's BIRCH_BANCH uses, and it costs a wider inner loop
 // on a list built once per model at load.
+//
+// -- ASKED OF EACH COLUMN ONCE, NOT OF EACH VOXEL (user 2026-09-29: "go ahead
+//    and implement everything" -- the boot-time pass) -----------------------
+//
+// The rule is unchanged and so is the list, entry for entry and in the same
+// order. What changed is how it is found: the old loop walked the whole column
+// beneath EVERY air voxel with wood over it, which in a crown is most of them
+// -- 22 s of CPU across the --tahoe boot's trees, three times the meshing.
+//
+// "Air here, wood directly above, nothing solid anywhere below" can only be
+// true one voxel under a column's LOWEST solid voxel, so each column has at
+// most one candidate; and "nothing solid below in the clearW footprint" is the
+// footprint's lowest solid voxel being at or above it. Both are one pass over
+// the volume. The candidates come out in (z, x) order per height and are
+// stably sorted by height, which is the old y-z-x walk's order exactly.
 inline std::vector<Perch> collectPerches(const VoxAsset &a,
                                          const std::vector<uint8_t> &idOfEntry,
                                          int clearW = 1) {
     std::vector<Perch> out;
-    auto solid = [&](int x, int y, int z) -> bool {
-        const uint8_t v = a.at(x, y, z);
-        return v != 0 && idOfEntry[v] != mat::AIR;
-    };
-    const int r = (clearW - 1) / 2;
-    const int y0 = a.sy / 3;
-    for (int y = y0; y < a.sy; ++y)
-        for (int z = 0; z < a.sz; ++z)
-            for (int x = 0; x < a.sx; ++x) {
-                if (solid(x, y, z) || !solid(x, y + 1, z)) continue;
-                bool open = true;
-                for (int yy = y - 1; yy >= 0 && open; --yy)
-                    for (int dz = -r; dz <= r && open; ++dz)
-                        for (int dx = -r; dx <= r && open; ++dx)
-                            if (solid(x + dx, yy, z + dz)) open = false;
-                if (open) out.push_back({int16_t(x), int16_t(y), int16_t(z)});
+    const int sx = a.sx, sy = a.sy, sz = a.sz;
+    if (sx <= 0 || sy <= 0 || sz <= 0 || a.a.size() < size_t(sx) * size_t(sy) * size_t(sz)) return out;
+    bool isSolid[256];
+    for (int i = 0; i < 256; ++i)
+        isSolid[i] = i != 0 && size_t(i) < idOfEntry.size() && idOfEntry[size_t(i)] != mat::AIR;
+    // The lowest solid voxel of every column, INT_MAX where there is none.
+    const size_t cols = size_t(sx) * size_t(sz);
+    std::vector<int> low(cols, INT_MAX);
+    size_t open = cols;   // columns still without one -- stop when none are left
+    for (int y = 0; y < sy && open > 0; ++y) {
+        const uint8_t *plane = a.a.data() + size_t(y) * cols;
+        for (size_t c = 0; c < cols; ++c)
+            if (low[c] == INT_MAX && isSolid[plane[c]]) {
+                low[c] = y;
+                --open;
             }
+    }
+    const int r = (clearW - 1) / 2;
+    const int y0 = sy / 3;
+    struct Cand {
+        int y;
+        Perch p;
+    };
+    std::vector<Cand> cand;
+    for (int z = 0; z < sz; ++z)
+        for (int x = 0; x < sx; ++x) {
+            const int l = low[size_t(x) + size_t(z) * size_t(sx)];
+            if (l == INT_MAX) continue;
+            const int y = l - 1;   // air, with this column's lowest wood right above it
+            if (y < y0) continue;
+            // Nothing solid below y across the footprint. A column off the
+            // grid holds nothing, exactly as at() answered for it.
+            bool clear = true;
+            for (int dz = -r; dz <= r && clear; ++dz)
+                for (int dx = -r; dx <= r && clear; ++dx) {
+                    const int cx = x + dx, cz = z + dz;
+                    if (cx < 0 || cz < 0 || cx >= sx || cz >= sz) continue;
+                    if (low[size_t(cx) + size_t(cz) * size_t(sx)] < y) clear = false;
+                }
+            if (clear) cand.push_back({y, {int16_t(x), int16_t(y), int16_t(z)}});
+        }
+    std::stable_sort(cand.begin(), cand.end(), [](const Cand &p, const Cand &q) { return p.y < q.y; });
+    out.reserve(cand.size());
+    for (const Cand &c : cand) out.push_back(c.p);
     return out;
 }
 
@@ -2820,11 +2873,20 @@ inline std::vector<Perch> collectPerches(const VoxAsset &a,
 // ---------------------------------------------------------------------------
 inline std::vector<Perch> fruitAnchors(const std::vector<Perch> &src, int sx, int sz,
                                        int cap = 96) {
-    std::vector<Perch> a = src;
     const float cx = float(sx) * 0.5f, cz = float(sz) * 0.5f;
     auto ang = [&](const Perch &p) { return atan2f(float(p.z) - cz, float(p.x) - cx); };
-    std::sort(a.begin(), a.end(),
-              [&](const Perch &p, const Perch &q) { return ang(p) < ang(q); });
+    // THE ANGLE ONCE PER ANCHOR, NOT TWICE PER COMPARISON (the boot-time pass,
+    // 2026-09-29): the sort called atan2f ~30 times per anchor, and a grown
+    // crown has 14,000 of them. The comparisons see the same floats, so the
+    // sort makes the same moves and the order is the one it always was.
+    std::vector<std::pair<float, Perch>> keyed;
+    keyed.reserve(src.size());
+    for (const Perch &p : src) keyed.push_back({ang(p), p});
+    std::sort(keyed.begin(), keyed.end(),
+              [](const std::pair<float, Perch> &p, const std::pair<float, Perch> &q) { return p.first < q.first; });
+    std::vector<Perch> a;
+    a.reserve(keyed.size());
+    for (const auto &k : keyed) a.push_back(k.second);
     if (int(a.size()) <= cap) return a;
     std::vector<Perch> out;
     out.reserve(size_t(cap));
@@ -3057,43 +3119,143 @@ inline VoxMesh meshVolume(const std::vector<uint8_t> &vol, int sx, int sy, int s
     return m;
 }
 
+// -- THE SAME MESH, FASTER (user 2026-09-29: "go ahead and implement
+//    everything" -- the boot-time pass) ---------------------------------------
+//
+// BYTE-IDENTICAL TO THE LOOP IT REPLACED: y, then z, then x, and per voxel the
+// six faces in the order +Y -Y +X -X +Z -Z with the same vertex arithmetic.
+// What changed is only how it gets there:
+//
+//   * EMPTY SPACE IS SKIPPED EIGHT BYTES AT A TIME. A tree's box is 1.8% solid
+//     (the load report's own figure), so the old loop spent almost all of its
+//     1.4 G iterations asking at() -- with its bounds test -- about air.
+//   * TWO PASSES: count the faces, reserve exactly, emit. The old loop grew
+//     three vectors by doubling -- 81 M tree triangles is ~3 GB written, and
+//     the regrowth copied most of it again.
+//   * A BIG MODEL IS MESHED IN Y-SLABS SIDE BY SIDE AND JOINED IN ORDER, which
+//     is exactly the mesh one walk makes (the rebasing below is the `base` a
+//     single walk would have had). The load meshes a batch of models on every
+//     core, and a batch used to wait on its one biggest tree meshing alone.
 inline VoxMesh meshAsset(const VoxAsset &a, const std::vector<uint8_t> &idOfEntry, float scale) {
-    VoxMesh m;
     const float s = scale;
-
+    const int sx = a.sx, sy = a.sy, sz = a.sz;
+    VoxMesh m;
+    if (sx <= 0 || sy <= 0 || sz <= 0 || a.a.size() < size_t(sx) * size_t(sy) * size_t(sz)) return m;
+    // The face records below hold each coordinate in 16 bits -- 6.5 km of
+    // voxels, far past anything that is meshed whole.
+    if (sx > 0xFFFF || sy > 0xFFFF || sz > 0xFFFF) {
+        std::fprintf(stderr, "v2: meshAsset %dx%dx%d is past 65535 voxels on a side -- not meshed\n", sx, sy, sz);
+        return m;
+    }
+    // The resolved id of every palette entry, AIR for "not solid" -- entry 0 is
+    // air whatever the table says, exactly as `v != 0 &&` made it before.
+    uint8_t lut[256];
+    for (int i = 0; i < 256; ++i)
+        lut[i] = (i == 0 || size_t(i) >= idOfEntry.size()) ? mat::AIR : idOfEntry[size_t(i)];
+    const uint8_t *vol = a.a.data();
+    const size_t plane = size_t(sx) * size_t(sz);
     auto solid = [&](int x, int y, int z) -> bool {
-        const uint8_t v = a.at(x, y, z);
-        return v != 0 && idOfEntry[v] != mat::AIR;
+        if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) return false;
+        return lut[vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane]] != mat::AIR;
     };
-
-    for (int y = 0; y < a.sy; ++y)
-        for (int z = 0; z < a.sz; ++z)
-            for (int x = 0; x < a.sx; ++x) {
-                const uint8_t v = a.at(x, y, z);
-                if (!v) continue;
-                const uint8_t id = idOfEntry[v];
-                if (id == mat::AIR) continue;
-
-                const float x0 = float(x) * s, x1 = x0 + s;
-                const float y0 = float(y) * s, y1 = y0 + s;
-                const float z0 = float(z) * s, z1 = z0 + s;
-
-                // Wound counter-clockwise seen from outside, so the winding and
-                // the stored direction agree about which way is out.
-                if (!solid(x, y + 1, z))
-                    m.addQuad({x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, id,
-                              face::POS_Y);
-                if (!solid(x, y - 1, z))
-                    m.addQuad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, id, face::NEG_Y);
-                if (!solid(x + 1, y, z))
-                    m.addQuad({x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1}, id, face::POS_X);
-                if (!solid(x - 1, y, z))
-                    m.addQuad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, id, face::NEG_X);
-                if (!solid(x, y, z + 1))
-                    m.addQuad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, id, face::POS_Z);
-                if (!solid(x, y, z - 1))
-                    m.addQuad({x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {x1, y0, z0}, id, face::NEG_Z);
+    // Visits every solid voxel of [y0, y1) in the original order with its six
+    // face bits, +Y first in bit 0.
+    auto walk = [&](int y0, int y1, auto &&visit) {
+        for (int y = y0; y < y1; ++y)
+            for (int z = 0; z < sz; ++z) {
+                const uint8_t *row = vol + size_t(z) * size_t(sx) + size_t(y) * plane;
+                int x = 0;
+                while (x < sx) {
+                    if (x + 8 <= sx) {
+                        uint64_t w;
+                        std::memcpy(&w, row + x, 8);
+                        if (w == 0) {
+                            x += 8;
+                            continue;
+                        }
+                    }
+                    const uint8_t v = row[x];
+                    const uint8_t id = lut[v];
+                    if (id != mat::AIR) {
+                        unsigned f = 0;
+                        if (!solid(x, y + 1, z)) f |= 1u;
+                        if (!solid(x, y - 1, z)) f |= 2u;
+                        if (!solid(x + 1, y, z)) f |= 4u;
+                        if (!solid(x - 1, y, z)) f |= 8u;
+                        if (!solid(x, y, z + 1)) f |= 16u;
+                        if (!solid(x, y, z - 1)) f |= 32u;
+                        if (f) visit(x, y, z, id, f);
+                    }
+                    ++x;
+                }
             }
+    };
+    // Pass one records every voxel that shows a face -- x, y, z 16 bits each,
+    // the id and the six bits -- and counts the quads; pass two reserves
+    // exactly and emits from the records, so the neighbour tests run once.
+    // A record is 8 bytes against the 76 its quads cost, so this is small.
+    auto slab = [&](VoxMesh &mm, int y0, int y1) {
+        size_t quads = 0;
+        std::vector<uint64_t> rec;
+        walk(y0, y1, [&](int x, int y, int z, uint8_t id, unsigned f) {
+            for (unsigned b = f; b; b &= b - 1u) ++quads;
+            rec.push_back(uint64_t(uint16_t(x)) | uint64_t(uint16_t(y)) << 16 | uint64_t(uint16_t(z)) << 32 |
+                          uint64_t(id) << 48 | uint64_t(f) << 56);
+        });
+        mm.position.reserve(quads * 4);
+        mm.index.reserve(quads * 6);
+        mm.tri.reserve(quads * 2);
+        for (const uint64_t r : rec) {
+            const int x = int(r & 0xFFFFu), y = int((r >> 16) & 0xFFFFu), z = int((r >> 32) & 0xFFFFu);
+            const uint8_t id = uint8_t((r >> 48) & 0xFFu);
+            const unsigned f = unsigned(r >> 56);
+            const float x0 = float(x) * s, x1 = x0 + s;
+            const float y0f = float(y) * s, y1f = y0f + s;
+            const float z0 = float(z) * s, z1 = z0 + s;
+            // Wound counter-clockwise seen from outside, so the winding and
+            // the stored direction agree about which way is out.
+            if (f & 1u)
+                mm.addQuad({x0, y1f, z0}, {x0, y1f, z1}, {x1, y1f, z1}, {x1, y1f, z0}, id, face::POS_Y);
+            if (f & 2u)
+                mm.addQuad({x0, y0f, z0}, {x1, y0f, z0}, {x1, y0f, z1}, {x0, y0f, z1}, id, face::NEG_Y);
+            if (f & 4u)
+                mm.addQuad({x1, y0f, z0}, {x1, y1f, z0}, {x1, y1f, z1}, {x1, y0f, z1}, id, face::POS_X);
+            if (f & 8u)
+                mm.addQuad({x0, y0f, z0}, {x0, y0f, z1}, {x0, y1f, z1}, {x0, y1f, z0}, id, face::NEG_X);
+            if (f & 16u)
+                mm.addQuad({x0, y0f, z1}, {x1, y0f, z1}, {x1, y1f, z1}, {x0, y1f, z1}, id, face::POS_Z);
+            if (f & 32u)
+                mm.addQuad({x0, y0f, z0}, {x0, y1f, z0}, {x1, y1f, z0}, {x1, y0f, z0}, id, face::NEG_Z);
+        }
+    };
+    // 2 M voxels is a mid tree's box and a few ms of walking; below it a
+    // thread costs more than it buys.
+    const size_t cells = plane * size_t(sy);
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int nt = (cells < (size_t(2) << 20) || sy < 16) ? 1 : mini(mini(8, int(hw ? hw : 4u)), sy / 8);
+    if (nt <= 1) {
+        slab(m, 0, sy);
+        return m;
+    }
+    std::vector<VoxMesh> part(static_cast<size_t>(nt));
+    {
+        std::vector<std::thread> pool;
+        for (int t = 1; t < nt; ++t)
+            pool.emplace_back([&, t] { slab(part[size_t(t)], sy * t / nt, sy * (t + 1) / nt); });
+        slab(part[0], 0, sy / nt);
+        for (std::thread &th : pool) th.join();
+    }
+    size_t np = 0, ni = 0, nq = 0;
+    for (const VoxMesh &pm : part) np += pm.position.size(), ni += pm.index.size(), nq += pm.tri.size();
+    m.position.reserve(np);
+    m.index.reserve(ni);
+    m.tri.reserve(nq);
+    for (const VoxMesh &pm : part) {
+        const uint32_t base = uint32_t(m.position.size());
+        m.position.insert(m.position.end(), pm.position.begin(), pm.position.end());
+        for (const uint32_t ix : pm.index) m.index.push_back(ix + base);
+        m.tri.insert(m.tri.end(), pm.tri.begin(), pm.tri.end());
+    }
     return m;
 }
 
@@ -4208,6 +4370,7 @@ class VoxelTerrain {
     // site -- see the caller in strandRows.
     bool mountainForWheat(int i, int j, TerrainMemo &memo) const {
         if (aboveTimberlineVox(heightVox(i, j, memo))) return true;
+        if (arcticMap_ && arcticMapAt(wx(i), wx(j)) >= 0.5f) return true;   // no crop on the tundra
         const int dx = absi(heightVox(i + 1, j) - heightVox(i - 1, j));
         const int dz = absi(heightVox(i, j + 1) - heightVox(i, j - 1));
         return maxi(dx, dz) > kWheatSlope;
@@ -4619,8 +4782,15 @@ class VoxelTerrain {
         }
         const float sh = dem_.ok() ? dem_.shrink() : 1.0f;
         mix(&sh, sizeof sh);
+        // THE CODE'S SHARE OF THE KEY: a hash of the source this depends on
+        // when the app could vouch for it (see core/srcstamp.h and
+        // coverCodeStamp), the build stamp otherwise -- which throws the cache
+        // away on every build, the reason the stamp is not the default.
         static const char kBuilt[] = __DATE__ " " __TIME__;
-        mix(kBuilt, sizeof kBuilt);
+        if (!coverCodeStamp().empty())
+            mix(coverCodeStamp().data(), coverCodeStamp().size());
+        else
+            mix(kBuilt, sizeof kBuilt);
         const std::filesystem::path dir = std::filesystem::temp_directory_path(ec) / "voxelbit-cache";
         const std::string cachePath =
             (dir / (std::filesystem::path(path).filename().string() + ".processed")).string();
@@ -4698,6 +4868,18 @@ class VoxelTerrain {
             LidarTree &t = forest->trees[i];
             t.x = t.x / s - hx;
             t.z = t.z / s - hz;
+        }
+        finishForest(*forest);
+        lidar_ = std::move(forest);
+        return true;
+    }
+    // The bins, the extent and the canopy raster of a forest whose trees are in
+    // world metres -- the load's second half, and the seam pass's.
+    static void finishForest(LidarForest &Fo) {
+        LidarForest *forest = &Fo;
+        forest->byChunk.clear();
+        for (uint32_t i = 0; i < uint32_t(forest->trees.size()); ++i) {
+            const LidarTree &t = forest->trees[i];
             const int cx = int(floorf(t.x / CHUNK_M)), cz = int(floorf(t.z / CHUNK_M));
             forest->byChunk[lidarKey(cx, cz)].push_back(i);
             if (i == 0) forest->x0 = forest->x1 = t.x, forest->z0 = forest->z1 = t.z;
@@ -4730,9 +4912,8 @@ class VoxelTerrain {
                     }
             }
         }
-        lidar_ = std::move(forest);
-        return true;
     }
+
     bool hasLidarTrees() const { return lidar_ && !lidar_->trees.empty(); }
     // Measured crown cover at (x, z), 0..1 -- or -1 where nothing was scanned,
     // so a caller falls back to the photo's cover class there.
@@ -6499,6 +6680,31 @@ class VoxelTerrain {
     // place and that wood. The boundary is an ecotone `ecotoneM` wide whose
     // line wanders by a slow noise, so the two woods interleave for a few
     // hundred metres instead of meeting on a surveyed line.
+    // THE ROWS OF A REGION MAP ON EVERY CORE (the boot-time pass, 2026-09-29).
+    // Every cell of these 4 m maps is a pure function of where it is, and one
+    // thread walked ~6 M of them per region -- four regions and a rebuild or
+    // two per boot, 1.0 s of it. `row(j, memo)` fills row j and returns how
+    // many of its cells it counted; each thread has its own memo, which is only
+    // a cache of the noise lattice and so gives the same values.
+    template <class Row>
+    static size_t regionRows(int h, Row row) {
+        const unsigned hw = std::thread::hardware_concurrency();
+        const int nt = maxi(1, mini(int(hw ? hw : 4u), h));
+        std::vector<size_t> cnt(static_cast<size_t>(nt), size_t(0));
+        auto slice = [&](int t) {
+            TerrainMemo memo;
+            size_t c = 0;
+            for (int j = h * t / nt; j < h * (t + 1) / nt; ++j) c += row(j, memo);
+            cnt[size_t(t)] = c;
+        };
+        std::vector<std::thread> pool;
+        for (int t = 1; t < nt; ++t) pool.emplace_back(slice, t);
+        slice(0);
+        for (std::thread &th : pool) th.join();
+        size_t total = 0;
+        for (size_t c : cnt) total += c;
+        return total;
+    }
     void buildBirchRegion(float seamX, float ecotoneM = 500.0f) {
         birchMap_.reset();
         birchSeamX_ = seamX;
@@ -6511,9 +6717,8 @@ class VoxelTerrain {
         B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
-        TerrainMemo memo;
-        size_t birchCells = 0;
-        for (int j = 0; j < B->h; ++j)
+        const size_t birchCells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
+            size_t c = 0;
             for (int i = 0; i < B->w; ++i) {
                 const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
                 const float wander = (fbm(memo.fine, x * 0.0025f + 5.1f, z * 0.0025f + 44.7f, 3) - 0.5f) * 700.0f;
@@ -6532,8 +6737,10 @@ class VoxelTerrain {
                     t *= maxf(0.0f, 1.0f - taken);
                 }
                 B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
-                if (t >= 0.5f) ++birchCells;
+                if (t >= 0.5f) ++c;
             }
+            return c;
+        });
         std::printf("[birch] the real birch region: west of x %.0f%s, %.1f%% of the world\n", double(seamX),
                     oakMap_ ? " and east of the oak" : "", 100.0 * double(birchCells) / double(B->v.size()));
         birchMap_ = std::move(B);
@@ -6590,9 +6797,8 @@ class VoxelTerrain {
         B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
-        TerrainMemo memo;
-        size_t cells = 0;
-        for (int j = 0; j < B->h; ++j)
+        const size_t cells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
+            size_t c = 0;
             for (int i = 0; i < B->w; ++i) {
                 const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
                 const float wander = (fbm(memo.fine, x * 0.0025f + 23.9f, z * 0.0025f + 77.1f, 3) - 0.5f) * 600.0f;
@@ -6601,8 +6807,10 @@ class VoxelTerrain {
                 t = t * t * (3.0f - 2.0f * t);
                 if (swampMap_) t *= 1.0f - regionMapAt(*swampMap_, x, z);   // the swamp is west of it
                 B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
-                if (t >= 0.5f) ++cells;
+                if (t >= 0.5f) ++c;
             }
+            return c;
+        });
         std::printf("[desert] the real desert region: west of x %.0f, %.1f%% of the world\n", double(seamX),
                     100.0 * double(cells) / double(B->v.size()));
         desertMap_ = std::move(B);
@@ -6642,9 +6850,8 @@ class VoxelTerrain {
         B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
-        TerrainMemo memo;
-        size_t cells = 0;
-        for (int j = 0; j < B->h; ++j)
+        const size_t cells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
+            size_t c = 0;
             for (int i = 0; i < B->w; ++i) {
                 const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
                 const float wander = (fbm(memo.fine, x * 0.0025f + 88.4f, z * 0.0025f + 31.7f, 3) - 0.5f) * 600.0f;
@@ -6652,14 +6859,77 @@ class VoxelTerrain {
                 t = clampf(t, 0.0f, 1.0f);
                 t = t * t * (3.0f - 2.0f * t);
                 B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
-                if (t >= 0.5f) ++cells;
+                if (t >= 0.5f) ++c;
             }
+            return c;
+        });
         std::printf("[swamp] the real cypress swamp: west of x %.0f, %.1f%% of the world\n",
                     double(seamX), 100.0 * double(cells) / double(B->v.size()));
         swampMap_ = std::move(B);
         // A desert or an oak built FIRST is rebuilt so it yields to the swamp.
         if (desertMap_) buildDesertRegion(desertSeamX_);
         else if (oakMap_) buildOakRegion(oakSeamX_);
+    }
+
+    // -- ...AND THE ARCTIC, EAST OF THE PINES (2026-09-29) ----------------------
+    //
+    // (user: "implement the artic using real data like all the other biomes" ->
+    // Jiehkkevarri, Lyngen Alps, Troms; "put it next to the pine forest, but
+    // not near the desert".) The EASTMOST block (tools/vbjoin.cpp --append-east,
+    // role "arctic"), so unlike every region before it this one lies EAST of its
+    // seam; the same wandering 400 m ecotone. It is the measured world's
+    // kWoodArctic: no invented stand, the desert's stones, its own ground ramp
+    // (World::arcticTable_).
+    //   hasArcticMap()     an arctic region was built
+    //   arcticMapAt(x, z)  0..1, 1 = the arctic
+    std::shared_ptr<const BirchMap> arcticMap_;
+    float arcticSeaM_ = 0.0f;   // the measured arctic's sea, DEM metres -- see buildArcticRegion
+    float arcticSeamX_ = 0.0f;
+    // A FROZEN LAKE in the measured arctic's cover: class Snow, colour slot 15
+    // (the ramp uses 0..9). Written by the block's own tooling, read by topMaterial.
+    static constexpr int kArcticIce = 15;
+    bool hasArcticMap() const { return arcticMap_ != nullptr; }
+    float arcticMapAt(float x, float z) const { return arcticMap_ ? regionMapAt(*arcticMap_, x, z) : 0.0f; }
+    void buildArcticRegion(float seamX, float ecotoneM = 400.0f) {
+        arcticMap_.reset();
+        arcticSeamX_ = seamX;
+        if (!dem_.ok()) return;
+        auto B = std::make_shared<BirchMap>();
+        B->cell = 4.0f;
+        B->w = maxi(8, int(dem_.spanX() / B->cell));
+        B->h = maxi(8, int(dem_.spanZ() / B->cell));
+        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
+        B->v.assign(size_t(B->w) * size_t(B->h), 0);
+        const size_t cells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
+            size_t c = 0;
+            for (int i = 0; i < B->w; ++i) {
+                const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
+                const float wander = (fbm(memo.fine, x * 0.0025f + 51.3f, z * 0.0025f - 18.7f, 3) - 0.5f) * 600.0f;
+                float t = 0.5f + (x - seamX - wander) / ecotoneM;   // EAST of the seam
+                t = clampf(t, 0.0f, 1.0f);
+                t = t * t * (3.0f - 2.0f * t);
+                B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
+                if (t >= 0.5f) ++c;
+            }
+            return c;
+        });
+        std::printf("[arctic] the real arctic region: east of x %.0f, %.1f%% of the world\n", double(seamX),
+                    100.0 * double(cells) / double(B->v.size()));
+        // ITS SEA: the median of its water, well inside the block -- the
+        // snowline is measured from it (see topMaterial).
+        {
+            std::vector<float> w;
+            for (float z = -0.5f * dem_.spanZ() + 10.0f; z < 0.5f * dem_.spanZ(); z += 20.0f)
+                for (float x = seamX + 900.0f; x < 0.5f * dem_.spanX(); x += 20.0f)
+                    if (cover_.ok() && cover_.at(x, z) == CoverField::Water) w.push_back(dem_.heightM(x, z));
+            if (!w.empty()) {
+                std::nth_element(w.begin(), w.begin() + long(w.size() / 2), w.end());
+                arcticSeaM_ = w[w.size() / 2];
+            }
+            std::printf("[arctic] sea level %.1f m (%zu samples)\n", double(arcticSeaM_), w.size());
+        }
+        arcticMap_ = std::move(B);
     }
 
     std::shared_ptr<const BirchMap> oakMap_;
@@ -6678,9 +6948,8 @@ class VoxelTerrain {
         B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
-        TerrainMemo memo;
-        size_t oakCells = 0;
-        for (int j = 0; j < B->h; ++j)
+        const size_t oakCells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
+            size_t c = 0;
             for (int i = 0; i < B->w; ++i) {
                 const float x = B->x0 + float(i) * B->cell, z = B->z0 + float(j) * B->cell;
                 const float wander = (fbm(memo.fine, x * 0.0025f + 61.7f, z * 0.0025f + 18.3f, 3) - 0.5f) * 700.0f;
@@ -6692,8 +6961,10 @@ class VoxelTerrain {
                 if (desertMap_) t *= 1.0f - regionMapAt(*desertMap_, x, z);
                 if (swampMap_) t *= 1.0f - regionMapAt(*swampMap_, x, z);   // ...and the swamp
                 B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
-                if (t >= 0.5f) ++oakCells;
+                if (t >= 0.5f) ++c;
             }
+            return c;
+        });
         std::printf("[oak] the real oak region: west of x %.0f, %.1f%% of the world\n", double(seamX),
                     100.0 * double(oakCells) / double(B->v.size()));
         oakMap_ = std::move(B);
@@ -6811,7 +7082,7 @@ class VoxelTerrain {
     // mis-named at five call sites.
     const char *woodName(float x, float z) const {
         return swampAt(x, z)    ? "swamp"
-               : arcticAt(x, z) ? "arctic"
+               : (arcticAt(x, z) || arcticMapAt(x, z) >= 0.5f) ? "arctic"
                : desertAt(x, z) ? "desert"
                : cherryAt(x, z) ? "cherry"
                : oakAt(x, z)    ? "oak"
@@ -6831,6 +7102,8 @@ class VoxelTerrain {
         if (!forced) {
             const RegionHit h = regionAt(x, z);
             b = h.self;
+        } else if (arcticMap_ && biome == Biome::Pine && arcticMapAt(x, z) >= 0.5f) {
+            b = Biome::Arctic;  // the measured world's arctic -- see buildArcticRegion
         } else if (desertMap_ && biome == Biome::Pine && desertMapAt(x, z) >= 0.5f) {
             b = Biome::Desert;  // the measured world's desert -- see buildDesertRegion
         } else if (oakMap_ && biome == Biome::Pine && oakMapAt(x, z) >= 0.5f) {
@@ -6867,12 +7140,21 @@ class VoxelTerrain {
         if (forced && desertMap_ && biome == Biome::Pine) return desertMapAt(x, z) >= 0.5f;
         return forced ? (biome == Biome::Desert) : desertWeight(x, z) >= 0.5f;
     }
+    // THE PROCEDURAL ARCTIC'S WEIGHT, and only that. arcticMix feeds the old
+    // penguin island's ice floor and its ice-sheet heights; the MEASURED arctic
+    // (Lyngen) must not take either -- its ground is its own cover classes and
+    // ramp -- so it is marked through woodBit and woodName, never through here.
     float arcticMix(float x, float z) const {
         return forced ? (biome == Biome::Arctic ? 1.0f : 0.0f) : arcticWeight(x, z);
     }
     bool arcticAt(float x, float z) const {
         return forced ? (biome == Biome::Arctic) : arcticWeight(x, z) >= 0.5f;
     }
+    // EITHER ARCTIC, for the life that belongs in neither: the procedural
+    // island's weight or the measured block's (2026-09-29: "remove the
+    // butterflies and song birds from the arctic completely" -- every one of
+    // their gates asked arcticMix, which is 0 on the measured arctic).
+    float arcticAny(float x, float z) const { return maxf(arcticMix(x, z), arcticMapAt(x, z)); }
     bool cherryAt(float x, float z) const {
         return forced ? (biome == Biome::Cherry) : cherryWeight(x, z) >= 0.5f;
     }
@@ -8563,6 +8845,21 @@ class VoxelTerrain {
     // amplitude. At 10 cm voxels those were quantising into single-voxel
     // stipple, which reads as gravel rather than as ground and cost a side quad
     // on nearly every column to draw.
+    // THE MEASURED BRANCH OF heightM, TERM BY TERM -- for V2_SPIKE_SCAN only:
+    // dem, exterior-lake ground, wet, snow, terrace, rough, inset, exterior.
+    void heightParts(float x, float z, float out[8]) const {
+        TerrainMemo memo;
+        float grade = 0.0f;
+        const float d = dem_.ok() ? dem_.heightAndGrade(x, z, &grade) : 0.0f;
+        const float g = exteriorLakeGround(x, z, d);
+        out[0] = d, out[1] = g, out[2] = cover_.ok() ? cover_.shoreDistanceRaw(x, z) : 0.0f;
+        out[3] = snowDepthAt(x, z, g);
+        out[4] = terraceBreakM(x, z, grade);
+        out[5] = demRoughnessM(x, z, memo, grade);
+        out[6] = inset.ok() ? inset.deviationM(x, z) : 0.0f;
+        out[7] = dem_.outFraction(x, z) > 0.0f ? dem_.outFraction(x, z) * exteriorRelief(x, z, memo) : 0.0f;
+    }
+
     float heightM(float x, float z, TerrainMemo &memo) const {
         if (flatWorld) return kFlatM;  // the blank world -- see `flatWorld`
         // THE FINE OCTAVE IS SHARED, and asked once. Both woods want it for the
@@ -9445,6 +9742,39 @@ class VoxelTerrain {
         const float byDist = saturate((kChannelHalfM + reach - border) / 6.0f);
         return byHeight * bySlope * byDist;
     }
+    // THE SAND ON A MAPPED LAKE'S SHORE, as a probability -- see its one caller
+    // in topMaterial. `landM` is metres from the water. The lake's level is the
+    // DEM a few metres INTO the water, stepped down the shore field's gradient
+    // (the DEM is hydro-flattened there), so the band is measured from the
+    // water it belongs to and not from some other line. The reach, the height
+    // it climbs and the slope it gives up at are the channel beach's
+    // (channelSandAt) at a lake's scale: 5-23 m wide, 0.4-2.5 m up, none on a
+    // steep bank.
+    static constexpr float kShoreSandReachM = 24.0f;
+    float shoreSandAt(float x, float z, int h, int slope, float landM) const {
+        if (!dem_.ok()) return 0.0f;
+        const float e = 1.5f;
+        float gx = cover_.shoreDistance(x + e, z) - cover_.shoreDistance(x - e, z);
+        float gz = cover_.shoreDistance(x, z + e) - cover_.shoreDistance(x, z - e);
+        const float gl = std::sqrt(gx * gx + gz * gz);
+        if (gl < 1e-4f) return 0.0f;
+        gx /= gl, gz /= gl;
+        const float step = landM + 3.0f;
+        float qx = x + gx * step, qz = z + gz * step;
+        if (!mappedWater(qx, qz)) return 0.0f;   // not a lake's shore
+        const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
+        qx = clampf(qx, -hx, hx), qz = clampf(qz, -hz, hz);   // as lakeLineAt: past the border it keeps its level
+        const float above = float(h) * VOXEL_M - dem_.heightM(qx, qz);
+        if (above < -0.5f) return 0.0f;
+        const float n1 = regionNoise(x * (1.0f / 60.0f), z * (1.0f / 60.0f), 0x5A33u);
+        const float n2 = regionNoise(x * (1.0f / 15.0f), z * (1.0f / 15.0f), 0x5A44u);
+        const float climb = 0.6f + 1.6f * n1 + 0.5f * (n2 - 0.5f);
+        const float byHeight = saturate((climb - above) / 0.8f);
+        const float bySlope = 1.0f - saturate((float(slope) - 10.0f) / 14.0f);
+        const float reach = 5.0f + 12.0f * n1 + 6.0f * n2;
+        const float byDist = saturate((reach - landM) / 4.0f);
+        return byHeight * bySlope * byDist;
+    }
     uint8_t topMaterial(int i, int j, int h, int slope, TerrainMemo &memo) const {
         // THE HIGH GROUND IS WHITE WITH OR WITHOUT A PHOTOGRAPH. snowAt needs
         // only the DEM; the cover can pull the line down where it saw snow, and
@@ -9507,12 +9837,83 @@ class VoxelTerrain {
             // bare rock at 4,000 m is under snow whatever colour the imagery
             // sampled off it. See snowAt.
             if (snowAt(i, j)) return snowShade(i, j);
+            // -- A SANDY BANK ON EVERY MAPPED SHORE (user 2026-09-29: "add
+            //    sandy banks to the coast of biomes. theres a coast located at
+            //    13054 -1095 that needs sand") ------------------------------
+            // Lake Tahoe's west shore: the photo has forest to the waterline, so
+            // litter and grass ran straight into the lake. The channels already
+            // wore a beach (above); every lake the photo found gets the same,
+            // after the snow and before the ground. Not the swamp, whose banks
+            // are black mud by choice.
+            if (!(swampMap_ && swampMapAt(wxm, wzm) > 0.3f)) {
+                const float sd = cover_.shoreDistance(wxm, wzm);   // negative on land
+                if (sd < 0.0f && sd > -kShoreSandReachM) {
+                    const float sand = shoreSandAt(wxm, wzm, h, slope, -sd);
+                    if (sand > 0.0f && hashUnit(0x5A2E3u, hashU32(uint32_t(i), uint32_t(j))) < sand)
+                        return mat::SAND;
+                }
+            }
             // -- THE SWAMP'S FLOOR: leaf litter over black mud ---------------
             if (swampMap_ && forced && cover_.ok() && cover_.at(wxm, wzm) == CoverField::Forest) {
                 const float sm = swampMapAt(wxm, wzm);
                 const uint32_t hs = hashU32(uint32_t(i) ^ 0x5A4Bu, uint32_t(j));
                 if (sm > 0.0f && hashUnit(0x5A4Cu, hs) < sm)
                     return hashUnit(0x5A4Du, hs) < 0.55f ? mat::LITTER_0 : mat::SOIL_0;
+            }
+            // -- THE ARCTIC IS KONGSFJORDEN, SVALBARD (2026-09-29: "I want
+            //    glaciers ... I want ice caps" -> "implement Svalbard, at
+            //    Kongsfjorden") ------------------------------------------------
+            // The glaciers are the Polar Institute's own outlines (S100
+            // Isbreer), baked into the cover as class Snow with colour index 12,
+            // 13 or 14 by the orthophoto's lightness (tools: source/svalbard/
+            // classify.py) -- so the crevasse fields of the photo come through
+            // as dark ice between pale. The land is the photo's own rock and
+            // tundra; snow lies above a snowline ~380 m over the fjord that
+            // wanders by noise, bare stone on anything steep (see below).
+            if (arcticMap_ && forced) {
+                const float am = arcticMapAt(wxm, wzm);
+                const uint32_t hh = hashU32(uint32_t(i), uint32_t(j));
+                if (am > 0.0f && hashUnit(0xA7C71u, hh) < am) {
+                    const int idx = cover_.colourIndex(wxm, wzm);
+                    const uint8_t cls = cover_.ok() ? cover_.at(wxm, wzm) : uint8_t(0);
+                    if (cls == CoverField::Snow && idx >= 12 && idx <= 14) {
+                        // THE GLACIER: bright ice is snow-dusted, mid is pale
+                        // blue ice, the crevassed dark is the deeper blues
+                        const float r = hashUnit(0x1CE5u, hh);
+                        // (the photo's ice is grey-white: blue only in the crevasses)
+                        if (idx == 14) return r < 0.9f ? snowShade(i, j) : uint8_t(mat::ICE_0 + 2);
+                        if (idx == 13) return r < 0.6f ? snowShade(i, j) : uint8_t(mat::ICE_0 + 2);
+                        return r < 0.25f ? uint8_t(mat::ICE_0 + 1) : r < 0.65f ? uint8_t(mat::ICE_0 + 2) : snowShade(i, j);
+                    }
+                    if (idx == kArcticIce) {
+                        const float r = hashUnit(0x1CE5u, hh);
+                        return r < 0.12f ? snowShade(i, j) : r < 0.72f ? uint8_t(mat::ICE_0 + 2) : uint8_t(mat::ICE_0 + 1);
+                    }
+                    if (dem_.ok()) {
+                        const float d = 4.0f, h0 = dem_.heightM(wxm, wzm);   // 4 m: ArcticDEM is 2 m facets, a 1.5 m slope striped the snow
+                        const float hE = dem_.heightM(wxm + d, wzm), hW = dem_.heightM(wxm - d, wzm);
+                        const float hS = dem_.heightM(wxm, wzm + d), hN = dem_.heightM(wxm, wzm - d);
+                        // SNOW DOES NOT HOLD ON A CLIFF: past ~40 degrees the face
+                        // is bare stone (28 on what the photo called rock), in
+                        // patches and 4 m strata, never salt-and-pepper.
+                        const float grade = std::sqrt((hE - hW) * (hE - hW) + (hS - hN) * (hS - hN)) / (2.0f * d);
+                        const bool rockCls = cls == CoverField::Rock;
+                        const float s0 = rockCls ? 0.55f : 0.85f;
+                        const float bareN = 0.65f * vnoise(wxm * 0.33f, wzm * 0.33f) +
+                                            0.35f * vnoise(wxm * 1.1f + 17.0f, wzm * 1.1f - 5.0f);
+                        // steep: the photo's own rock (Svalbard's shale is brown,
+                        // not the boulders' grey), and no snow holds there
+                        if (grade > s0 && bareN < clampf((grade - s0) / 0.3f, 0.0f, 1.0f))
+                            return uint8_t(mat::GROUND_0 + mini(int(mat::GROUND_COUNT) - 1, idx));
+                        // THE SNOWLINE: ~380 m over the fjord, wandering 140 m,
+                        // feathered over 60 m in drifts rather than per voxel
+                        const float above = h0 - arcticSeaM_;
+                        const float line = 380.0f + 140.0f * (vnoise(wxm * 0.004f + 7.0f, wzm * 0.004f) - 0.5f);
+                        if (bareN < clampf((above - line) / 60.0f, 0.0f, 1.0f)) return snowShade(i, j);
+                    }
+                    if (cls == CoverField::Snow) return snowShade(i, j);   // the photo's own snow patches
+                    return uint8_t(mat::GROUND_0 + mini(int(mat::GROUND_COUNT) - 1, idx));
+                }
             }
             // -- THE DESERT'S FLOOR IS THE PHOTOGRAPH, EVERY CLASS OF IT ------
             // (the measured Sonoran block, 2026-09-28.) Bajada gravel, wash
@@ -10444,8 +10845,11 @@ class VoxelTerrain {
     static constexpr float kBorealForestGrass = 0.35f;   // grass under a full birch-aspen canopy
     float grassDensityAt(int i, int j, uint8_t top, TerrainMemo &memo, float *loOut,
                          float *hiOut) const {
-        if (!isSoil(top) && !isLitter(top) && !isBGrass(top)) return 0.0f;
         const float x = wx(i), z = wx(j);
+        // THE ARCTIC'S FLOOR IS THE PHOTO'S GROUND RAMP (see topMaterial), and
+        // its low heath grows on it; everywhere else only soil and litter do.
+        const bool arcticGround = arcticMap_ && (isGround(top) || isSnow(top)) && arcticMapAt(x, z) >= 0.5f;
+        if (!isSoil(top) && !isLitter(top) && !isBGrass(top) && !arcticGround) return 0.0f;
         // HOW MUCH BIRCH THIS COLUMN IS. That wood is a meadow, so its floor
         // gets no clearings at all -- the patch field is faded out of the
         // density as the birch takes over, and the blades grow taller with it.
@@ -10560,6 +10964,25 @@ class VoxelTerrain {
         const float broad = clampf(bm + om + swm, 0.0f, 1.0f);
         *loOut = lerpf(float(grassMinRows), float(birchGrassMinRows), broad);
         *hiOut = lerpf(float(grassMaxRows), float(birchGrassMaxRows), broad);
+        // -- THE ARCTIC IS TUNDRA, NOT A LAWN (2026-09-29, Lyngen) -----------
+        // Low heath -- crowberry, dwarf birch, moss and lichen -- a hand high
+        // at most, thin, with stony ground between; next to nothing on rock.
+        // Blended on the region weight so the pine|arctic ecotone is gradual.
+        if (arcticMap_) {
+            const float am = arcticMapAt(x, z);
+            if (am > 0.0f) {
+                float tundra = 0.12f;   // tussocks on the wind-bared patches, in the photo's own colour
+                if (cover_.ok() && cover_.at(x, z) == CoverField::Rock) tundra = 0.01f;
+                // WINTER (user 2026-09-29: "the terrain needs to be snow/ice"):
+                // no standing blades -- the heath lies under the snow and shows
+                // only as the wind-bared patches' own colour (see topMaterial).
+                // Blades here drew lime whatever bladeMaterial said.
+                tundra = 0.0f;
+                p = lerpf(p, tundra, am);
+                *loOut = lerpf(*loOut, 1.0f, am);
+                *hiOut = lerpf(*hiOut, 2.0f, am);
+            }
+        }
         return p;
     }
 
@@ -10727,6 +11150,17 @@ class VoxelTerrain {
         // tree, which wears one shade or the other. The trunk is what
         // canopyNear just found, and it is the same point the scatter asked
         // this field at when it chose which model to plant.
+        // THE ARCTIC'S TUSSOCKS WEAR THE GROUND THEY GROW FROM (Toolik,
+        // 2026-09-29): the photo's own colour at 1 m, so the low heath is the
+        // tundra's olive, khaki, rust and lichen in relief -- not the pine's
+        // lime lawn ("green stubble").
+        // ...and a third of them the sward's green, dithered per voxel, so the
+        // heath is a mosaic of green and khaki tussocks rather than one carpet.
+        // (winter: the bared heath is dead -- khaki and straw, never green)
+        if (arcticMap_ && isGround(top) && arcticMapAt(wx(i), wx(j)) >= 0.5f)
+            return hashUnit(0x7D55u, hashU32(uint32_t(i), uint32_t(j))) < 0.35f ? uint8_t(mat::WHEAT_0 + 4) : top;
+        // ...and in the snow they are last summer's dead straw.
+        if (arcticMap_ && isSnow(top) && arcticMapAt(wx(i), wx(j)) >= 0.5f) return uint8_t(mat::WHEAT_0 + 5);
         float tx = 0.0f, tz = 0.0f;
         if (rows == 1 && petalColumn(i, j, top, memo, &tx, &tz))
             return uint8_t(mat::CPINK_0 + (cherryPale(tx, tz) ? 5 : 3));
@@ -10734,6 +11168,16 @@ class VoxelTerrain {
     }
 
     uint8_t bladeMaterial(int i, int j, int rows) const {
+        // THE ARCTIC IN WINTER: every blade is last summer's dead heath --
+        // pale straw and khaki, never green. HERE, because this is the
+        // overload the mesher and the probe both call (the one with `top`
+        // is only the column cache's), so the rule cannot be half-applied.
+        if (arcticMap_ && arcticMapAt(wx(i), wx(j)) >= 0.5f)
+            // BASE 4..5: a blade's colour is its base PLUS the row it stands on
+            // (the gradient), so a base near the top of the ramp runs off its
+            // end into BWHEAT -- the birches' green -- which is what drew lime.
+            return hashUnit(0x7D56u, hashU32(uint32_t(i), uint32_t(j))) < 0.5f ? uint8_t(mat::WHEAT_0 + 5)
+                                                                            : uint8_t(mat::WHEAT_0 + 4);
         const uint8_t green = bladeMaterial(i, j);
         if (!tallStrand(rows)) return green;
         return (green == mat::BGRASS_0) ? mat::BWHEAT_0 : mat::WHEAT_0;
@@ -10870,8 +11314,21 @@ class VoxelTerrain {
             if (h - y >= kBedrockVox) return mat::BEDROCK;
             return (h - y <= crustVox(i, j) * 10) ? arcticIce(i, j) : mat::ROCK;
         }
+        // A GLACIER IS ICE ALL THE WAY DOWN: a calving front 40 m high is a
+        // face of blue ice, never soil (the measured arctic's glaciers are
+        // cover class Snow, colour index 12-14 -- see topMaterial).
+        if (arcticMap_ && (isIce(top) || isSnow(top)) && cover_.ok()) {
+            const float xm = wx(i), zm = wx(j);
+            const int ci = cover_.colourIndex(xm, zm);
+            if (cover_.at(xm, zm) == CoverField::Snow && ci >= 12 && ci <= 14 && arcticMapAt(xm, zm) >= 0.5f) {
+                if (h - y >= kBedrockVox) return mat::BEDROCK;
+                return (h - y <= crustVox(i, j) * 12) ? arcticIce(i, j) : mat::ROCK;
+            }
+        }
         if (h - y >= kBedrockVox) return mat::BEDROCK;
         if (top == mat::ROCK) return mat::ROCK;
+        // the arctic's bare faces are stone through -- no soil crust on a cliff
+        if (arcticMap_ && top >= mat::STONE_0 && top < mat::STONE_0 + mat::STONE_COUNT) return mat::ROCK;
         return (h - y <= crustVox(i, j)) ? mat::SOIL_0 : mat::ROCK;
     }
 

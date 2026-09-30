@@ -943,11 +943,16 @@ inline float pgCrownWidthM(int kind, float hM, bool open) {
     return ft * 0.3048f;
 }
 
-// THE PINES ARE GROWN HALF AGAIN THEIR MEASURED HEIGHT (user 2026-09-27: "also
-// make the pine trees 50% taller"), box and height together so every
-// proportion holds -- see PgSlot::grow. kPgSlotSpecs keeps the measured
-// heights, and the scatter matches a lidar tree to a slot by those.
-inline constexpr float kPgGrow = 1.5f;
+// THE PINES ARE GROWN AT THEIR MEASURED HEIGHT. They were grown half again
+// (user 2026-09-27: "also make the pine trees 50% taller") and are back at 1x
+// (user 2026-09-29: "restore the pine trees to their original 1x height ...
+// make sure they get revoxelized properly and stay porportional"). This is the
+// one knob: box and height scale together through PgSlot::grow, so every
+// proportion holds and each pine is regrown on 10 cm voxels, never shrunk; the
+// scatter's measuredH, the stand thinning (1/g^2) and the snowy copies all
+// follow it, and pinegen.h is in the genmodels cache key so no 1.5x model is
+// read back. kPgSlotSpecs keeps the measured heights.
+inline constexpr float kPgGrow = 1.0f;
 inline std::array<PgSlot, kPgPineCount> pgMakeSlots() {
     std::array<PgSlot, kPgPineCount> out{};
     for (int i = 0; i < kPgPineCount; ++i) {

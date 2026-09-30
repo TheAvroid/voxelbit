@@ -206,7 +206,7 @@ class Albers:
 # no sidecar.
 BLOCKS = [
     ["desert", 32.0450, -112.7250, 5000.0, 6000.0, None, None],   # Ajo Range, Organ Pipe Cactus NM
-    ["swamp", 30.0500, -91.5900, 5000.0, 6000.0, None, None],     # Lake Fausse Pointe, Atchafalaya Basin
+    ["swamp", 33.8000, -80.7900, 5000.0, 6000.0, None, None],     # Congaree National Park, SC (was Lake Fausse Pointe, LA)
     ["oak", 35.4700, -83.7200, 5000.0, 6000.0, None, None],   # Hazel Creek, Great Smoky Mountains
     ["bwca", 47.9483, -91.5368, 5000.0, 6000.0, -3000.0, (-5500.0, -500.0)],
     ["tahoe", 38.948, -120.127, 6000.0, 6000.0, 2500.0, (-500.0, 5500.0)],
@@ -216,7 +216,7 @@ JOIN = "assets/dem/forest.vbjoin"
 # lpc2trees' per-tree CSV for each block (lon/lat and block x of every crown):
 # the world mapping is checked against it before anything is written.
 TREE_CSV = {"desert": "C:/voxelbit/source/sonoran/lpc/desert_trees.csv",
-            "swamp": "C:/voxelbit/source/swamp/lpc/swamp_trees.csv",
+            "swamp": "C:/voxelbit/source/congaree/lpc/swamp_trees.csv",   # Congaree since 2026-09-29
             "oak": "C:/voxelbit/source/smokies/lpc/oak_trees.csv",
             "bwca": "C:/voxelbit/source/bwca/lpc/bwca_trees.csv",
             "tahoe": "C:/voxelbit/source/tahoe/lpc/tahoe_trees.csv"}
@@ -663,7 +663,7 @@ GROUPS = [
     # --- Lake Fausse Pointe (the swamp side): flag SWAMP, the mix in oak[] (sw) ---
     # The Bottomland Depression IS the cypress-tupelo swamp: standing water most of
     # the year, bald cypress and water tupelo in it, red maple at the edges.
-    ("Cypress-tupelo swamp", cw(), 0.0, 0.0, FOREST | WET | SWAMP, [9138, 9332, 9320],
+    ("Cypress-tupelo swamp", cw(), 0.0, 0.0, FOREST | WET | SWAMP, [9138, 9332, 9320, 9050, 9041, 9042, 7468],
      sw(cypress=0.56, tupelo=0.34, maple=0.08, bottomland=0.02)),
     # The low floodplain: flooded in spring -- overcup and water oak, sweetgum,
     # green ash, red maple, with cypress in the sloughs.
@@ -673,8 +673,19 @@ GROUPS = [
     # hackberry, pecan; dwarf palmetto under them.
     ("Bottomland ridge", cw(), 0.0, 0.0, FOREST | SWAMP, [9139, 9321, 7381, 9322, 9639],
      sw(liveoak=0.32, bottomland=0.46, maple=0.07, palmetto=0.15)),
-    ("Swamp marsh and meadow", cw(), 0.0, 0.0, HERB | WET | SWAMP, [9641, 9823, 9324, 7996, 9323],
+    ("Swamp marsh and meadow", cw(), 0.0, 0.0, HERB | WET | SWAMP,
+     [9641, 9823, 9324, 7996, 9323, 9743, 9742, 9541, 9542, 7452, 7977, 7974, 7975, 7973, 7978],
      sw(maple=0.35, bottomland=0.25, palmetto=0.40)),
+    # --- Congaree National Park (the swamp side since 2026-09-29) ------------------
+    # The Large River Floodplain Forest is the whole Congaree bottom: sweetgum,
+    # cherrybark and laurel oak, green ash, hackberry and red maple on the flats
+    # and ridges, bald cypress and water tupelo down every slough and gut, dwarf
+    # palmetto and cane under them.
+    ("Congaree floodplain", cw(), 0.0, 0.0, FOREST | WET | SWAMP, [9242],
+     sw(bottomland=0.46, cypress=0.20, tupelo=0.12, maple=0.12, palmetto=0.10)),
+    # The bluff above it: mesic hardwoods (beech, white oak), dry oak, longleaf.
+    ("Congaree bluff", cw(), 0.0, 0.0, FOREST | SWAMP, [7343, 7335, 7346, 7347, 7449],
+     sw(bottomland=0.70, liveoak=0.15, maple=0.15)),
 ]
 GROUPS = [g if len(g) == 7 else g + (ow(),) for g in GROUPS]
 GID = {g[0]: i + 1 for i, g in enumerate(GROUPS)}

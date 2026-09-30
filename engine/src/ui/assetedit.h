@@ -189,7 +189,8 @@ struct GizBox {
 // THE FROG, since 2026-09-28 ("remove the current asset thats current in the
 // editor and place the frog there"). The porcupine's bake stays compiled --
 // the wild porcupines still read it -- it is simply not on the deck.
-inline constexpr int kEditSubjects[] = {kStripFrog};
+// ...AND THE BONSAI BESIDE IT, second, so [B] reaches it (2026-09-29).
+inline constexpr int kEditSubjects[] = {kStripFrog, kStripBonsai};
 inline constexpr int kEditSubjectCount =
     int(sizeof(kEditSubjects) / sizeof(kEditSubjects[0]));
 
@@ -330,9 +331,7 @@ class AssetEdit {
                 say("nudge axis %c", "XYZ"[axis_]);
                 return true;
             case Input::Key::B:
-                // ROUND THE SUBJECT LIST, which is one strip today -- so this
-                // is a no-op that still SAYS what you are looking at, and
-                // becomes a cycle again the moment a second row is added.
+                // ROUND THE SUBJECT LIST -- the frog, then the bonsai.
                 subj_ = (subj_ + 1) % kEditSubjectCount;
                 strip_ = kEditSubjects[subj_];
                 sel_ = 0;
@@ -410,8 +409,8 @@ class AssetEdit {
                     hide(k);
         } else if (gizmo_ == kGizRot) {
             for (int r = 0; r < 2; ++r, ++k)
-                if (ring_[r] >= 0)
-                    world.setFlyerInstance(slot + k, ring_[r], kI, gizAt_[3 + r][0],
+                if (ring_[subj_][r] >= 0)
+                    world.setFlyerInstance(slot + k, ring_[subj_][r], kI, gizAt_[3 + r][0],
                                            gizAt_[3 + r][1], gizAt_[3 + r][2], nullptr, true);
                 else
                     hide(k);
@@ -449,12 +448,12 @@ class AssetEdit {
                 arrowBox_[a].hi[r] = (r == a) ? (tail + len + slop) : (c[r] + pick);
             }
         }
-        const float rr = float(ringR_ + 1) * VOXEL_M;
+        const float rr = float(ringR_[subj_] + 1) * VOXEL_M;
         const float rpick = float(kRingPickVox) * VOXEL_M;
         for (int r = 0; r < 2; ++r) {
             const int thin = (r == 0) ? 1 : 0;   // yaw is flat in Y, pitch upright through X
             for (int q = 0; q < 3; ++q) {
-                gizAt_[3 + r][q] = c[q] - 0.5f * float(ringDim_[r][q]) * VOXEL_M;
+                gizAt_[3 + r][q] = c[q] - 0.5f * float(ringDim_[subj_][r][q]) * VOXEL_M;
                 const float h = (q == thin) ? rpick : rr;
                 ringBox_[r].lo[q] = c[q] - h;
                 ringBox_[r].hi[q] = c[q] + h;
@@ -504,13 +503,13 @@ class AssetEdit {
         // square root that runs once per click.
         if (!playing_ && gizmo_ == kGizRot)
             for (int r = 0; r < 2; ++r) {
-                if (ring_[r] < 0 || !ringBox_[r].hit(o, d, &t) || t >= best) continue;
+                if (ring_[subj_][r] < 0 || !ringBox_[r].hit(o, d, &t) || t >= best) continue;
                 const float hp[3] = {o.x + d.x * t, o.y + d.y * t, o.z + d.z * t};
                 // The ring's two in-plane axes: yaw lies in XZ, pitch in YZ.
                 const int u = (r == 0) ? 0 : 1, v = 2;
                 const float du = hp[u] - c_[u], dv = hp[v] - c_[v];
                 const float rad = sqrtf(du * du + dv * dv);
-                if (fabsf(rad - float(ringR_) * VOXEL_M) > float(kRingPickVox) * VOXEL_M)
+                if (fabsf(rad - float(ringR_[subj_]) * VOXEL_M) > float(kRingPickVox) * VOXEL_M)
                     continue;
                 best = t;
                 hit = kHitYaw + r;
@@ -640,9 +639,11 @@ class AssetEdit {
         // export names the variable you paste over, and naming the wrong one
         // is a paste that compiles and silently re-bakes a different animal.
         static const char *kVar[kBunnyStrips] = {"kBunnyHopBake", "kBunnyTurnLBake",
-                                                 "kBunnyTurnRBake", "kPorcupineWalkBake", "kFrogHopBake"};
+                                                 "kBunnyTurnRBake", "kPorcupineWalkBake", "kFrogHopBake",
+                                                 "kBonsaiBake"};
         static const char *kCount[kBunnyStrips] = {"kBunnyJumpFrames", "kBunnyTurnFrames",
-                                                   "kBunnyTurnFrames", "kPorcupineFrames", "kFrogHopFrames"};
+                                                   "kBunnyTurnFrames", "kPorcupineFrames", "kFrogHopFrames",
+                                                   "kBonsaiFrames"};
         std::string s;
         // ONLY WHAT THE DECK EDITS. Exporting the rabbit's three as well would
         // hand you a paste that reverts any bake committed since this build --
@@ -765,6 +766,9 @@ class AssetEdit {
     // paid for five BLASes.
     // -----------------------------------------------------------------------
     void buildGizmos(World &world) {
+        // -1 is "no ring" to every reader; 0 is a real model id.
+        if (!gizBuilt_)
+            for (auto &pr : ring_) pr[0] = pr[1] = -1;
         if (gizBuilt_ || !buns_) return;
         gizBuilt_ = true;
 
@@ -793,25 +797,31 @@ class AssetEdit {
         // be a ring sized round an animal that is not on this deck. The
         // porcupine is the shorter of the two, so measuring the rabbit would
         // leave the handles floating well clear of the body.
-        int big = 1;
+        //
+        // ...AND ONE PAIR PER SUBJECT (2026-09-29), because the bonsai is 1.9 m
+        // across and the frog is a hand's width: one ring sized off the
+        // biggest would put a 2.4 m hoop round the frog. [B] swaps which pair
+        // is up; two more ring BLASes is the whole cost.
         for (int k = 0; k < kEditSubjectCount; ++k) {
             const int st = kEditSubjects[k];
+            int big = 1;
             for (int i = 0; i < buns_->frames(st); ++i) {
                 const BunnyPose q = buns_->pose(st, i, 0.0f, 1.0f, Vec3(0, 0, 0), nullptr);
                 for (int r = 0; r < 3; ++r)
                     big = maxi(big, int((q.hi[r] - q.lo[r]) / VOXEL_M + 0.5f));
             }
+            ringR_[k] = (big >> 1) + kRingPad;
+            for (int r = 0; r < 2; ++r) {
+                VoxModel mo = ringModel(r, ringR_[k], kRingRgb[r]);
+                int sx = 0, sy = 0, sz = 0;
+                ring_[k][r] = world.addFlyerModel(mo, "gizmo ring", &sx, &sy, &sz);
+                ringDim_[k][r][0] = sx;
+                ringDim_[k][r][1] = sy;
+                ringDim_[k][r][2] = sz;
+            }
+            std::printf("  gizmo    %s: 2 rings r=%d\n", bunnyStripName(st), ringR_[k]);
         }
-        ringR_ = (big >> 1) + kRingPad;
-        for (int r = 0; r < 2; ++r) {
-            VoxModel mo = ringModel(r, ringR_, kRingRgb[r]);
-            int sx = 0, sy = 0, sz = 0;
-            ring_[r] = world.addFlyerModel(mo, "gizmo ring", &sx, &sy, &sz);
-            ringDim_[r][0] = sx;
-            ringDim_[r][1] = sy;
-            ringDim_[r][2] = sz;
-        }
-        std::printf("  gizmo    3 arrows %d long, 2 rings r=%d\n", kGizLen, ringR_);
+        std::printf("  gizmo    3 arrows %d long\n", kGizLen);
     }
 
     // -- ONE ARROW, POINTING DOWN WORLD AXIS `ax` --------------------------
@@ -1070,9 +1080,10 @@ class AssetEdit {
     bool gizBuilt_ = false;
     int arrow_[3] = {-1, -1, -1};
     int arrowDim_[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
-    int ring_[2] = {-1, -1};
-    int ringDim_[2][3] = {{0, 0, 0}, {0, 0, 0}};
-    int ringR_ = 8;
+    // ONE PAIR OF RINGS PER SUBJECT -- see buildGizmos.
+    int ring_[kEditSubjectCount][2] = {};
+    int ringDim_[kEditSubjectCount][2][3] = {};
+    int ringR_[kEditSubjectCount] = {};
     int gizmo_ = kGizNone;
     int drag_ = kHitNone;
     float acc_ = 0.0f;

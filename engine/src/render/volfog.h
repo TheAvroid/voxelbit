@@ -76,6 +76,10 @@ class VolFog {
     // more -- the far cascade reaches 512 m whatever this says -- but of how
     // much of it is worth integrating per pixel.
     float farD = 400.0f;
+    // THE SWAMP'S GROUND MIST (2026-09-29): west of `x` (the swamp block's east
+    // seam), lying on water at world y `y`. Set once at load; x = -1e30 is none.
+    void setMist(float x, float y) { mistX_ = x; mistY_ = y; }
+    float mistX_ = -1.0e30f, mistY_ = 0.0f;
 
     // CELL SIZES, AND THE REASON THERE ARE TWO.
     //
@@ -228,6 +232,8 @@ class VolFog {
             var["VolFogCB"]["gDensity"] = density;
             var["VolFogCB"]["gCellSize"] = float3(cell, cell, cell);
             var["VolFogCB"]["gHeight"] = height;
+            var["VolFogCB"]["gMistY"] = mistY_;   // the swamp mist -- see setMist
+            var["VolFogCB"]["gMistX"] = mistX_;
             // -- THE KEY LIGHT, NOT THE SUN (user 2026-09-07: "moon rays") ---
             //
             // This was sky.sunDir unconditionally, and that is why the night

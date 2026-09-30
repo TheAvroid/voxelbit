@@ -282,7 +282,12 @@ inline LifeKind lifeAtSlot(int slot) {
         s -= kHouseflyCount;
         if (s < kLbugCount) return {"ladybug", false, true};
         s -= kLbugCount;
-        if (s < kFrogCount) return {"frog", true, false};   // v1's DES_MEAT
+        // v1's DES_MEAT -- and ONE blow with anything (user 2026-09-29: "hitting
+        // the frog is inconsistent"). Every blow lands (V2_AIM_PROBE and
+        // V2_AIM_DYN: 100% still and mid-leap), but three were needed off the
+        // axe, and a frog leaps a metre between them -- the second and third
+        // blow went where it had been.
+        if (s < kFrogCount) return {"frog", true, true};
         return {};                                          // the spare margin
     }
     // -- and the particles, which are not alive either ----------------------
@@ -410,6 +415,44 @@ class LifeHits {
         return std::sqrt(hx * hx + hz * hz) <= kLifeReachM && t <= kLifeReach3dM;
     }
 
+    // -- ONE RULE FOR EVERY ANIMAL (user 2026-09-29: "hitting the camel is
+    //    inconsistent. update the camels hitbox to be more accurate. double
+    //    check that all life has consistent hitboxes") --------------------
+    //
+    // A BIG animal (a box half-extent of kBodyAimM or more: the deer, the
+    // bear, the camel, the alligator) is judged by its VOXELS in every pass,
+    // by the crosshair and the arrow alike. Its box is a baked grid -- every
+    // frame of a clip laid over each other -- and the crosshair used to fall
+    // back to that box: a swing at the air beside a camel landed, while an
+    // arrow through the same air flew on, and the camel's acre of box won
+    // every near miss beside it. A SMALL animal keeps the grown box, which for
+    // a fly or a rabbit is its body give or take a hand's width.
+    static bool bigBox(const Vec3 &half) { return maxf(half.x, maxf(half.y, half.z)) >= kBodyAimM; }
+
+    // How near the ray from `eye` along unit `dir` (out to `len`) passes to a
+    // big animal's voxels, looked for out to maxM, and where along it. Sampled
+    // every 5 cm through the box grown by maxM -- the only part of the ray
+    // that can come within maxM of the body.
+    static float bodyMiss(const World &w, int slot, const Vec3 &eye, const Vec3 &dir, float len,
+                          const Vec3 &mid, const Vec3 &half, float maxM, float *along) {
+        const Vec3 tip{eye.x + dir.x * len, eye.y + dir.y * len, eye.z + dir.z * len};
+        const Vec3 grown{half.x + maxM, half.y + maxM, half.z + maxM};
+        const float t0 = hitBox(eye, tip, mid, grown);
+        if (t0 < 0.0f) return 1e30f;
+        const float t1 = 1.0f - hitBox(tip, eye, mid, grown);
+        float best = 1e30f;
+        for (float d = t0 * len; d <= t1 * len; d += 0.05f) {
+            const Vec3 p{eye.x + dir.x * d, eye.y + dir.y * d, eye.z + dir.z * d};
+            const float m = w.flyerBodyDist(slot, p, maxM);
+            if (m < best) {
+                best = m;
+                if (along) *along = d;
+                if (m <= 0.0f) break;
+            }
+        }
+        return best;
+    }
+
     // THE CROSSHAIR, in two passes -- see kNearMissM. `sticky` is the slot
     // that was under the crosshair within kStickyMs (or -1) -- see kStickyM.
     int aim(const World &w, const Vec3 &eye, const Vec3 &dir, int sticky = -1) const {
@@ -423,10 +466,14 @@ class LifeHits {
             Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
             if (!w.flyerBox(i, &mid, &half)) continue;
             float t = 0.0f;
-            const float miss = missBox(eye, dir, kLifeReach3dM, mid, half, &t);
+            // a big one by its body, looked for out to the slack at the far
+            // end of reach; a small one by its box
+            const float miss =
+                bigBox(half) ? bodyMiss(w, i, eye, dir, kLifeReach3dM, mid, half,
+                                        kNearMissM + kNearMissPerM * kLifeReach3dM, &t)
+                             : missBox(eye, dir, kLifeReach3dM, mid, half, &t);
             if (!inReach(eye, dir, t)) continue;
-            const float slack = kNearMissM + kNearMissPerM * t;
-            const float k = miss / slack;
+            const float k = miss / (kNearMissM + kNearMissPerM * t);
             if (k < bestK) bestK = k, best = i;
         }
         if (best >= 0) return best;
@@ -435,7 +482,9 @@ class LifeHits {
             Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
             if (w.flyerBox(sticky, &mid, &half)) {
                 float t = 0.0f;
-                const float miss = missBox(eye, dir, kLifeReach3dM, mid, half, &t);
+                const float miss = bigBox(half)
+                                       ? bodyMiss(w, sticky, eye, dir, kLifeReach3dM, mid, half, kStickyM, &t)
+                                       : missBox(eye, dir, kLifeReach3dM, mid, half, &t);
                 if (miss <= kStickyM && inReach(eye, dir, t)) return sticky;
             }
         }
@@ -462,6 +511,7 @@ class LifeHits {
             if (!lifeAtSlot(i).alive()) continue;
             Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
             if (!w.flyerBox(i, &mid, &half)) continue;   // not drawn: not there
+            if (bigBox(half)) continue;   // by its body, in pass 0 -- see bigBox
             // A CHEAP CULL FIRST, on the centre with the box's own size added
             // back -- the real reach test is on the entry point, below.
             const float dx = mid.x - eye.x, dy = mid.y - eye.y, dz = mid.z - eye.z;
@@ -506,15 +556,11 @@ class LifeHits {
             if (t0 < 0.0f) continue;
             const float d0 = t0 * kLifeReach3dM;
             if (d0 >= bestD) continue;
-            // where it leaves the box: the entry, asked backwards
-            const float t1 = 1.0f - hitBox(tip, eye, mid, half);
-            const float d1 = minf(bestD, t1 * kLifeReach3dM);
-            for (float d = d0; d <= d1; d += 0.05f) {
-                const Vec3 p{eye.x + dir.x * d, eye.y + dir.y * d, eye.z + dir.z * d};
-                if (!w.flyerSolidAt(i, p)) continue;
-                if (inReach(eye, dir, d)) bestD = d, best = i;
-                break;
-            }
+            // the exact voxel walk -- see World::flyerRayBody
+            float th = 0.0f;
+            if (!w.flyerRayBody(i, eye, tip, &th)) continue;
+            const float d = th * kLifeReach3dM;
+            if (d < bestD && inReach(eye, dir, d)) bestD = d, best = i;
         }
         return best;
     }
@@ -547,19 +593,14 @@ class LifeHits {
             // there: a bounce. So when the box is big, the step must reach one
             // of its voxels; a miss flies on past. The small ones keep the box
             // and its forgiveness, which is what makes a fly hittable at all.
-            if (maxf(half.x, maxf(half.y, half.z)) >= kBodyAimM) {
+            if (bigBox(half)) {
                 const float t0 = hitBox(from, to, mid, half);
                 if (t0 < 0.0f || t0 >= bestT) continue;
-                const float t1 = 1.0f - hitBox(to, from, mid, half);
-                const Vec3 seg{to.x - from.x, to.y - from.y, to.z - from.z};
-                const float segLen = std::sqrt(seg.x * seg.x + seg.y * seg.y + seg.z * seg.z);
-                const float stepT = segLen > 1e-4f ? 0.05f / segLen : 1.0f;
-                for (float t = t0; t <= t1 + 1e-6f; t += stepT) {
-                    const Vec3 p{from.x + seg.x * t, from.y + seg.y * t, from.z + seg.z * t};
-                    if (!w.flyerSolidAt(i, p)) continue;
+                float t = 0.0f;
+                const bool still = (to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y) +
+                                       (to.z - from.z) * (to.z - from.z) < 1e-8f;
+                if (still ? w.flyerSolidAt(i, from) : w.flyerRayBody(i, from, to, &t))
                     if (t < bestT) bestT = t, best = i;
-                    break;
-                }
                 continue;
             }
             const Vec3 grown{half.x + kAimForgiveM, half.y + kAimForgiveM,
@@ -581,7 +622,7 @@ class LifeHits {
             if (!lifeAtSlot(i).alive()) continue;
             Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
             if (!w.flyerBox(i, &mid, &half)) continue;
-            if (maxf(half.x, maxf(half.y, half.z)) >= kBodyAimM) continue;   // by its body -- see above
+            if (bigBox(half)) continue;   // by its body -- see above
             const float miss = missBox(from, dir, len, mid, half, nullptr);
             if (miss < bestM) bestM = miss, best = i;
         }

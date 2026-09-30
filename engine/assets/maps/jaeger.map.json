@@ -1,0 +1,476 @@
+{
+    "map": {
+        "name": "voxelbit arctic: Jaegervatnet, northern Lyngen Alps, Troms, Norway",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "Sentinel-2 L2A 2023-07-12 T34WDC true colour",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/lyngen/s2/T34WDC_20230712_TCI.tif",
+                "attribution": {
+                    "text": "Contains modified Copernicus Sentinel data 2023"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_688000_7737000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_688000_7737000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_688000_7738000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_688000_7738000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_688000_7739000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_688000_7739000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_688000_7740000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_688000_7740000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_688000_7741000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_688000_7741000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_688000_7742000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_688000_7742000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_688000_7743000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_688000_7743000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_688000_7744000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_688000_7744000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_689000_7737000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_689000_7737000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_689000_7738000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_689000_7738000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_689000_7739000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_689000_7739000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_689000_7740000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_689000_7740000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_689000_7741000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_689000_7741000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_689000_7742000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_689000_7742000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_689000_7743000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_689000_7743000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_689000_7744000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_689000_7744000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_690000_7737000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_690000_7737000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_690000_7738000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_690000_7738000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_690000_7739000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_690000_7739000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_690000_7740000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_690000_7740000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_690000_7741000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_690000_7741000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_690000_7742000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_690000_7742000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_690000_7743000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_690000_7743000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_690000_7744000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_690000_7744000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_691000_7737000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_691000_7737000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_691000_7738000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_691000_7738000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_691000_7739000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_691000_7739000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_691000_7740000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_691000_7740000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_691000_7741000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_691000_7741000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_691000_7742000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_691000_7742000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_691000_7743000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_691000_7743000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_691000_7744000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_691000_7744000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_692000_7737000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_692000_7737000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_692000_7738000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_692000_7738000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_692000_7739000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_692000_7739000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_692000_7740000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_692000_7740000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_692000_7741000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_692000_7741000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_692000_7742000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_692000_7742000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_692000_7743000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_692000_7743000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_692000_7744000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_692000_7744000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_693000_7737000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_693000_7737000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_693000_7738000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_693000_7738000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_693000_7739000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_693000_7739000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_693000_7740000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_693000_7740000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_693000_7741000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_693000_7741000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_693000_7742000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_693000_7742000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_693000_7743000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_693000_7743000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_693000_7744000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_693000_7744000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_694000_7737000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_694000_7737000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_694000_7738000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_694000_7738000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_694000_7739000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_694000_7739000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_694000_7740000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_694000_7740000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_694000_7741000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_694000_7741000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_694000_7742000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_694000_7742000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_694000_7743000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_694000_7743000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "Kartverket DTM 1m dtm1_33_694000_7744000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/jaeger/dem/dtm1_33_694000_7744000.tif",
+                "attribution": {
+                    "text": "(c) Kartverket (CC BY 4.0)"
+                }
+            }
+        ]
+    }
+}

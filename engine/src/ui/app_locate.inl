@@ -103,6 +103,12 @@
         Alligator, Camel,
         // ...and the pine wood's deer and the bear (pines and oaks), 2026-09-28.
         Deer, Buck, Bear, Cub,
+        // ...and the measured arctic's, 2026-09-29.
+        Caribou, MuskOx, ArcticFox, PolarBear, Walrus,
+        // ...and the green woods' squirrel, 2026-09-29.
+        Squirrel,
+        // ...and the pine wood's red fox and moose, 2026-09-29.
+        RedFox, Moose,
         Ant, Fly, Ladybug, Frog, Firefly,
         Bee, Hive, Butterfly, Songbird, Flock,
         Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Duck, Dragonfly, LilyPad,
@@ -166,7 +172,8 @@
             //  so a row left saying anywhere would report every one of them
             //  MISSING from the cherry band rather than correctly absent.
             {"bunny",     "rabbit",    Life::Bunny,      5.0f, kWoodGreen, false},
-            {"skunk",     "",          Life::Skunk,      5.0f, kWoodGreen, false},
+            // (8 m: the grown skunk warns at 5 m and lets go at 7 -- see its row)
+            {"skunk",     "",          Life::Skunk,      8.0f, kWoodGreen, false},
             // -- ALL THREE GREEN WOODS, AS kMarchSpec HAS SAID SINCE 09-17 ------
             //
             // (2026-09-23.) "There should be an even amount of land mammals in
@@ -214,6 +221,19 @@
             {"buck",      "stag",      Life::Buck,      19.0f, kWoodPine, false},
             {"bear",      "blackbear", Life::Bear,      13.0f, uint8_t(kWoodPine | kWoodOak), false},
             {"cub",       "bearcub",   Life::Cub,       10.0f, uint8_t(kWoodPine | kWoodOak), false},
+            {"caribou",   "reindeer",  Life::Caribou,   20.0f, kWoodArctic, false},
+            {"muskox",    "ox",        Life::MuskOx,    12.0f, kWoodArctic, false},
+            // ("fox" is the pine wood's red fox now; the arctic's answers to its own name)
+            {"arcticfox", "polarfox",  Life::ArcticFox, 11.0f, kWoodArctic, false},
+            {"polarbear", "icebear",   Life::PolarBear, 15.0f, kWoodArctic, false},
+            {"walrus",    "walruses",  Life::Walrus,    13.0f, kWoodArctic, false},
+            // THE SQUIRREL: 14 m, outside its 9-13 m flight -- walk in and it
+            // goes up the nearest tree
+            {"squirrel",  "squirrels", Life::Squirrel,  14.0f, kWoodGreen, false},
+            // THE RED FOX: 17 m, outside its 12-16 m flight. THE MOOSE: 16 m,
+            // outside the 10-14 m where it lifts its head to watch you.
+            {"fox",       "redfox",    Life::RedFox,    17.0f, kWoodPine, false},
+            {"moose",     "bullmoose", Life::Moose,     16.0f, kWoodPine, false},
             // -- A WATERSIDE ROW, AND THAT IS THE FIX (user 2026-09-14: "I
             //    dont see any frogs even when doing /locate frog") -----------
             //
@@ -468,6 +488,14 @@
             case Life::Buck:      return bunnies_.nearestSkunk(kMarchBuck, pos_, at, &d);
             case Life::Bear:      return bunnies_.nearestSkunk(kMarchBear, pos_, at, &d);
             case Life::Cub:       return bunnies_.nearestSkunk(kMarchBearCub, pos_, at, &d);
+            case Life::Caribou:   return bunnies_.nearestSkunk(kMarchCaribou, pos_, at, &d);
+            case Life::MuskOx:    return bunnies_.nearestSkunk(kMarchMuskOx, pos_, at, &d);
+            case Life::ArcticFox: return bunnies_.nearestSkunk(kMarchFox, pos_, at, &d);
+            case Life::PolarBear: return bunnies_.nearestSkunk(kMarchPolarBear, pos_, at, &d);
+            case Life::Walrus:    return bunnies_.nearestSkunk(kMarchWalrus, pos_, at, &d);
+            case Life::Squirrel:  return bunnies_.nearestSkunk(kMarchSquirrel, pos_, at, &d);
+            case Life::RedFox:    return bunnies_.nearestSkunk(kMarchRedFox, pos_, at, &d);
+            case Life::Moose:     return bunnies_.nearestSkunk(kMarchMoose, pos_, at, &d);
             case Life::Firefly:   return critters_.nearestFirefly(pos_, at, &d);
             case Life::Ant:       return critters_.nearestAnt(pos_, at, &d);
             case Life::Fly:       return critters_.nearestFly(pos_, at, &d);
@@ -697,10 +725,21 @@
     static constexpr double kHopSpareGB = 0.5;     // left free while the destination loads
     static constexpr double kHopChunkSlack = 1.1;  // over its slab share -- which already carries the far ring's
     static constexpr int kHopFarBudget = 16;   // far forms a frame while it loads -- see the stream call
+    // -- ...AND TWO SECONDS MORE ONCE IT HAS (user 2026-09-29: "you're still
+    //    loading the player in before all the chunks are finished. can you
+    //    just add 2 more seconds to the load time before the player teleports
+    //    to a new location") ---------------------------------------------
+    // The streamer keeps working the whole time -- the last chunks of the
+    // disc finish their builds and the far ring its uploads -- and the jump
+    // waits this long after the prefetch first reports nothing missing. The
+    // bar spends its last kHopSettleShare on the hold.
+    static constexpr double kHopSettleS = 2.0;
+    static constexpr float kHopSettleShare = 0.15f;
     struct PendingHop {
         bool on = false;
         float x = 0.0f, z = 0.0f;
         double t0 = 0.0;
+        double readyT = -1.0;   // when the prefetch first had nothing missing
         std::function<void()> arrived;
     } hop_;
     bool hopPending() const { return hop_.on; }
@@ -713,6 +752,7 @@
         hop_.on = true;
         hop_.x = x, hop_.z = z;
         hop_.t0 = nowSeconds();
+        hop_.readyT = -1.0;
         hop_.arrived = std::move(arrived);
         if (opt_.hitch)
             std::printf("v2: respawn -- %.2f GB in use at the press: %s\n", vramUsedGB(), world_.memReport().c_str());
@@ -758,10 +798,14 @@
     // 0..1, for the bar.
     float hopProgress() const {
         if (!hop_.on) return 1.0f;
+        if (hop_.readyT >= 0.0)
+            return (1.0f - kHopSettleShare) +
+                   kHopSettleShare * float(std::min(1.0, (nowSeconds() - hop_.readyT) / kHopSettleS));
         const int total = world_.prefetchTotal() + world_.prefetchFarTotal();
-        return total > 0
-                   ? 1.0f - float(world_.prefetchMissing() + world_.prefetchFarMissing()) / float(total)
-                   : 1.0f;
+        const float load = total > 0
+                               ? 1.0f - float(world_.prefetchMissing() + world_.prefetchFarMissing()) / float(total)
+                               : 1.0f;
+        return (1.0f - kHopSettleShare) * load;
     }
     // Once a frame, after the world has streamed.
     void tickHop() {
@@ -771,6 +815,9 @@
         const int miss = world_.prefetchMissing() + world_.prefetchFarMissing();
         const double waited = nowSeconds() - hop_.t0;
         if (miss > 0 && waited < kHopRingMaxWaitS) return;
+        // ...then the settle -- see kHopSettleS
+        if (hop_.readyT < 0.0) hop_.readyT = nowSeconds();
+        if (nowSeconds() - hop_.readyT < kHopSettleS) return;
         world_.clearPrefetch();
         hop_.on = false;
         if (opt_.hitch)
@@ -810,11 +857,12 @@
         if (measuredHop()) {
             const uint8_t here = world_.terrain.woodBit(pos_.x, pos_.z);
             auto add = [&](uint8_t w, const char *n) { out.push_back({n, int(w), (here & w) != 0}); };
-            if (world_.terrain.hasSwampMap()) add(kWoodSwamp, "swamp");   // Lake Fausse Pointe, Louisiana (user 2026-09-28: "rename the swamp to just swamp")
+            if (world_.terrain.hasSwampMap()) add(kWoodSwamp, "swamp");   // Congaree NP, South Carolina since 2026-09-29 (was Lake Fausse Pointe) (user 2026-09-28: "rename the swamp to just swamp")
             if (world_.terrain.hasDesertMap()) add(kWoodDesert, "desert");   // Organ Pipe, Arizona
             if (world_.terrain.hasOakMap()) add(kWoodOak, "oak forest");   // Hazel Creek, the Smokies
             if (world_.terrain.hasBirchMap()) add(kWoodBirch, "birch forest");
             add(kWoodPine, "pine forest");
+            if (world_.terrain.hasArcticMap()) add(kWoodArctic, "arctic");   // Jiehkkevarri, Lyngen Alps (2026-09-29)
             return out;
         }
         const std::vector<BiomeName> &all = biomeNames();
@@ -959,6 +1007,7 @@
             if (world_.terrain.hasOakMap()) order.push_back(uint8_t(kWoodOak));
             if (world_.terrain.hasBirchMap()) order.push_back(uint8_t(kWoodBirch));
             order.push_back(uint8_t(kWoodPine));
+            if (world_.terrain.hasArcticMap()) order.push_back(uint8_t(kWoodArctic));   // east of the pines
             uint8_t target = 0;
             for (size_t k = 0; k < order.size(); ++k)
                 if (hereWood & order[k]) target = order[(k + 1) % order.size()];

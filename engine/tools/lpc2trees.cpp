@@ -208,8 +208,11 @@ struct SrcProj {
     }
 };
 constexpr double kFtUS = 1200.0 / 3937.0;
-// --src: utm (default, the zone from the block's centre), ct-ftus, ri-ftus, nc-ftus.
+// --src: utm (default, the zone from the block's centre), ct-ftus, ri-ftus, nc-ftus, sc-ft.
 std::string gSrc = "utm";
+// --min-h: the lowest crown kept, metres (2 = a tree; the arctic's shrubs want 0.5).
+float gMinH = 2.0f;
+bool gAssumeUtm = false;   // see the zone check where a tile is read
 double gZUnit = 1.0;
 
 // -- THE BLOCK ----------------------------------------------------------------
@@ -559,8 +562,11 @@ bool readLas(const fs::path &p, const Lattice &lat, Grid &G, const bool canopy[2
     // A STATE PLANE source names itself in the WKT instead of a UTM zone.
     const bool spOk = (gSrc == "ct-ftus" && L.wkt.find("Connecticut") != std::string::npos) ||
                       (gSrc == "ri-ftus" && L.wkt.find("Rhode Island") != std::string::npos) ||
-                      (gSrc == "nc-ftus" && L.wkt.find("North Carolina") != std::string::npos);
-    const int zone = spOk ? wantZone : utmZoneFromWkt(L.wkt);
+                      (gSrc == "nc-ftus" && L.wkt.find("North Carolina") != std::string::npos) ||
+                      (gSrc == "sc-ft" && L.wkt.find("South Carolina") != std::string::npos);
+    // --assume-utm: a source that names its CRS in GeoTIFF keys (NEON AOP:
+    // ProjectedCSTypeGeoKey 32606), not a WKT, reads as zone 0; the flag vouches.
+    const int zone = (spOk || gAssumeUtm) ? wantZone : utmZoneFromWkt(L.wkt);
     if (gSrc != "utm" && !spOk) {
         std::fprintf(stderr, "%s: not %s -- refused\n", p.filename().string().c_str(), gSrc.c_str());
         std::fclose(f);
@@ -673,7 +679,7 @@ int main(int argc, char **argv) {
         std::fprintf(stderr,
                      "usage: lpc2trees LAZ_DIR BLOCK_PREFIX LAT0 LON0 SIZE_M OUT.vbtrees [--join-dx M] [--joined PREFIX]\n"
                      "       [--work DIR] [--csv FILE] [--reuse] [--shift DX DZ] [--canopy 1,3,4,5] [--min-multi F] [--wet-crowns]\n"
-                     "       [--max-dz M] [--force] [--threads N] [--cell M] [--src utm|ct-ftus|ri-ftus|nc-ftus]\n");
+                     "       [--max-dz M] [--force] [--threads N] [--cell M] [--src utm|ct-ftus|ri-ftus|nc-ftus|sc-ft] [--min-h M] [--assume-utm]\n");
         return 2;
     }
     const fs::path lazDir = argv[1];
@@ -706,6 +712,8 @@ int main(int argc, char **argv) {
         else if (s == "--max-dz" && a + 1 < argc) maxDz = std::atof(argv[++a]);
         else if (s == "--threads" && a + 1 < argc) threads = unsigned(std::atoi(argv[++a]));
         else if (s == "--cell" && a + 1 < argc) kCell = std::atof(argv[++a]);
+        else if (s == "--min-h" && a + 1 < argc) gMinH = float(std::atof(argv[++a]));
+        else if (s == "--assume-utm") gAssumeUtm = true;
         else if (s == "--src" && a + 1 < argc) gSrc = argv[++a];
         else if (s == "--canopy" && a + 1 < argc) {
             std::fill(canopy, canopy + 256, false);
@@ -760,6 +768,14 @@ int main(int argc, char **argv) {
         X.utm.kind = 1, X.utm.unit = kFtUS;
         X.utm.lcc = LCC(36.0 + 10.0 / 60.0, 34.0 + 20.0 / 60.0, 33.75, -79.0, 2000000.0 * kFtUS, 0.0);
         gZUnit = kFtUS;
+    } else if (gSrc == "sc-ft") {   // EPSG 6570: LCC 34 50' / 32 30', origin 31 50' -81, FE 2,000,000 ft, FN 0
+        // (2026-09-29, the swamp at Congaree: SC_SavannahPeeDee_2019_B19). The
+        // INTERNATIONAL foot across (the WKT's UNIT["foot",0.3048]), but the
+        // heights are NAVD88 in US survey feet -- two units, 2 ppm apart, which
+        // at 2,000,000 ft of false easting is 4 m of misplaced crown.
+        X.utm.kind = 1, X.utm.unit = 0.3048;
+        X.utm.lcc = LCC(34.0 + 50.0 / 60.0, 32.5, 31.0 + 50.0 / 60.0, -81.0, 2000000.0 * 0.3048, 0.0);
+        gZUnit = kFtUS;
     } else if (gSrc == "ri-ftus") {   // EPSG 6568: TM origin 41 05' -71 30', k 0.99999375, FE 328,083.333 ftUS
         X.utm.kind = 0, X.utm.unit = kFtUS;
         X.utm.tm = TM(41.0 + 5.0 / 60.0, -71.5, 0.99999375, 100000.0, 0.0);
@@ -767,7 +783,7 @@ int main(int argc, char **argv) {
     } else {
         X.utm.tm = TM(0.0, zone * 6.0 - 183.0, 0.9996, 500000.0, 0.0);
     }
-    std::printf("source   %s (%s units, z x %.10f)\n", gSrc.c_str(), X.utm.unit == 1.0 ? "metre" : "US survey foot", gZUnit);
+    std::printf("source   %s (%s units, z x %.10f)\n", gSrc.c_str(), X.utm.unit == 1.0 ? "metre" : X.utm.unit == 0.3048 ? "international foot" : "US survey foot", gZUnit);
     X.local = TM(lat0, lon0, 1.0, 0.0, 0.0);
     X.sizeX = sizeX; X.sizeZ = sizeZ;
     {
@@ -1124,7 +1140,7 @@ int main(int argc, char **argv) {
         for (int i = 2; i < W5 - 2; ++i) {
             const size_t k = size_t(j) * size_t(W5) + size_t(i);
             const float h = sm[k];
-            if (h < 2.0f) continue;
+            if (h < gMinH) continue;
             const double rw = 0.8 + 0.12 * h;
             const int rad = std::max(2, int(std::lround(rw / kCell)));
             bool top = true;

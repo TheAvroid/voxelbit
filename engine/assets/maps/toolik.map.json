@@ -1,0 +1,364 @@
+{
+    "map": {
+        "name": "voxelbit arctic: kettle-lake tundra NW of Toolik Lake, North Slope, Alaska (NEON TOOL)",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NEON AOP 2019/2018/2022 detail on Sentinel-2 2021-07-12 (blend_rgb.py)",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/toolik/toolik_blend_1m.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0); contains modified Copernicus Sentinel data 2021"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "NEON AOP 2022 DTM 390000_7617000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_390000_7617000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 390000_7618000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_390000_7618000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 390000_7619000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_390000_7619000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 390000_7620000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_390000_7620000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 390000_7621000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_390000_7621000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 390000_7622000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_390000_7622000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 390000_7623000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_390000_7623000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 391000_7617000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_391000_7617000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 391000_7618000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_391000_7618000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 391000_7619000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_391000_7619000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 391000_7620000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_391000_7620000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 391000_7621000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_391000_7621000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 391000_7622000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_391000_7622000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 391000_7623000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_391000_7623000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 392000_7617000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_392000_7617000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 392000_7618000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_392000_7618000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 392000_7619000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_392000_7619000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 392000_7620000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_392000_7620000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 392000_7621000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_392000_7621000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 392000_7622000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_392000_7622000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 392000_7623000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_392000_7623000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 393000_7617000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_393000_7617000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 393000_7618000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_393000_7618000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 393000_7619000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_393000_7619000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 393000_7620000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_393000_7620000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 393000_7621000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_393000_7621000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 393000_7622000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_393000_7622000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 393000_7623000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_393000_7623000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 394000_7617000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_394000_7617000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 394000_7618000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_394000_7618000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 394000_7619000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_394000_7619000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 394000_7620000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_394000_7620000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 394000_7621000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_394000_7621000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 394000_7622000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_394000_7622000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 394000_7623000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_394000_7623000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 395000_7617000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_395000_7617000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 395000_7618000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_395000_7618000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 395000_7619000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_395000_7619000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 395000_7620000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_395000_7620000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 395000_7621000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_395000_7621000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 395000_7622000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_395000_7622000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            },
+            {
+                "name": "NEON AOP 2022 DTM 395000_7623000",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/toolik/dem/NEON_D18_TOOL_DP3_395000_7623000_DTM.tif",
+                "attribution": {
+                    "text": "NSF NEON AOP (CC0)"
+                }
+            }
+        ]
+    }
+}

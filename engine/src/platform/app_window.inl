@@ -1102,6 +1102,10 @@
     Critters critters_;
     // v1's sparks and its death smoke. See render/particles.h.
     Particles particles_;
+    SkunkGas gas_;                 // the skunks' puffs and sprays -- see render/gas.h
+    double flySpeedAtMs_ = -1e12;  // when the wheel last set the flight speed -- see drawNoticeGui
+    double gasHurtAtMs_ = -1e12;   // the gas's last heart of damage -- one per 2 s
+    double skunkedAtMs_ = -1e12;   // when the player last walked into the gas -- see drawNoticeGui
     // ...and what a blow does to a living thing. See render/lifehit.h.
     LifeHits lifeHits_;
     // Whether the last blow on a living thing KILLED it, as against merely
@@ -1117,6 +1121,11 @@
     // voxels) and a corpse that simply vanishes looks the same as one that
     // came apart unless somebody counts.
     int lastPieces_ = 0;
+    // THE LOADING SCREEN'S HOLD -- see the top of onFrameRender.
+    static constexpr double kBootSettleS = 2.0;    // after the ring is in, as the [G] hop
+    static constexpr double kBootHoldMaxS = 45.0;  // after the first frame, whatever is left
+    bool bootShown_ = false;
+    double bootHoldT0_ = -1.0, bootReadyT_ = -1.0;
     // WHERE THE HIVES AND THE BLOOMS ARE, gathered off World::decorNear twice a
     // second rather than per bee per frame -- the same clock and the same
     // reasoning as the perched birds' tree list, and for the same kind of
@@ -1130,6 +1139,7 @@
 
     // Where the wood was when U was pressed -- see the handler.
     Vec3 woodPos_{0, 0, 0};
+    bool arcadeLifeHidden_ = false;   // the life bands were switched off for the arcade -- see arcadeLife
     float woodYaw_ = 0.0f, woodPitch_ = 0.0f;
     bool woodFly_ = false;
     std::vector<Solid> perches_;  // trees a songbird may sit in -- see the note at its update

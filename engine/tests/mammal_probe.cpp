@@ -45,7 +45,8 @@ static int components(const VoxModel &m, int *biggest) {
 
 int main(int argc, char **argv) {
     const int only = argc > 2 ? std::atoi(argv[2]) : -1;
-    const char *names[] = {"doe", "buck", "bear", "cub"};
+    const char *names[] = {"doe", "buck", "bear", "cub", "cari", "ox", "fox", "pbear", "wal", "peng", "chk", "skunk", "squir", "rfox", "moose", "porc", "arma", "rab", "mouse"};
+    const bool top = argc > 3 && argv[3][0] == 't';   // "top": looked at from above
     const char *clips[] = {"walk", "run", "idle", "graze", "drink", "alert"};
     std::vector<std::vector<VoxModel>> rows;   // one row per (species, clip)
     int maxF = 0, cw = 0, ch = 0;
@@ -87,12 +88,12 @@ int main(int argc, char **argv) {
             std::printf("     %-5s %2d frames @%4.1f fps: top %.1f..%.1f m, %d frames split, %d off the ground\n",
                         clips[c], cs.frames, double(cs.fps), double(hMin), double(hMax), badConn, airborne);
             maxF = std::max(maxF, cs.frames);
-            cw = std::max(cw, row[0].sy + 2), ch = std::max(ch, row[0].sz + 2);
+            cw = std::max(cw, row[0].sy + 2), ch = std::max(ch, (top ? row[0].sx : row[0].sz) + 2);
             rows.push_back(std::move(row));
         }
     }
     if (argc < 2) return 0;
-    const int S = 4;
+    const int S = 8;
     const int W = maxF * cw * S, H = int(rows.size()) * ch * S;
     std::vector<unsigned char> img(size_t(W) * H * 3, 235);
     auto px = [&](int X, int Y, const std::array<uint8_t, 4> &c, float sh) {
@@ -108,6 +109,16 @@ int main(int argc, char **argv) {
         for (size_t f = 0; f < rows[r].size(); ++f) {
             const VoxModel &m = rows[r][f];
             const int ox = int(f) * cw, oy = int(r) * ch;
+            if (top) {
+                for (int y = 0; y < m.sy; ++y)
+                    for (int x = 0; x < m.sx; ++x)
+                        for (int z = m.sz - 1; z >= 0; --z)
+                            if (uint8_t c = m.at(x, y, z)) {
+                                px(ox + y, oy + x, m.pal[c - 1], 0.55f + 0.45f * float(z) / m.sz);
+                                break;
+                            }
+                continue;
+            }
             for (int y = 0; y < m.sy; ++y)
                 for (int z = 0; z < m.sz; ++z)
                     for (int x = 0; x < m.sx; ++x)

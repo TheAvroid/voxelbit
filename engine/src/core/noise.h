@@ -455,6 +455,19 @@ class BirthGate {
         return (dx * fx_ + dz * fz_) / d <= kBirthConeCos;
     }
     bool waived() const { return waive_ > 0.0f; }
+    // ...WITH NO WAIVER, for a thing drawn whole from its first frame (the big
+    // marchers): a jump no longer hides the world behind a cover (the G hop
+    // keeps you playing), so "just jumped" is not "nobody is looking".
+    bool mayAtUnwaived(float dx, float dz, float minM = kBirthMinM,
+                       float farM = kBirthFarM) const {
+        const float d2 = dx * dx + dz * dz;
+        if (d2 < minM * minM) return false;
+        if (d2 >= farM * farM) return true;
+        if (fx_ == 0.0f && fz_ == 0.0f) return true;
+        const float d = sqrtf(d2);
+        if (d <= 1e-4f) return false;
+        return (dx * fx_ + dz * fz_) / d <= kBirthConeCos;
+    }
 
   private:
     float lx_ = 0.0f, lz_ = 0.0f, waive_ = 0.0f;

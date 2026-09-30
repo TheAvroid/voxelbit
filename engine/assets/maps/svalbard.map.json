@@ -1,0 +1,36 @@
+{
+    "map": {
+        "name": "voxelbit arctic: Kongsfjorden fjord head, Svalbard (Kongsbreen, Kronebreen, Collethogda)",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "Norwegian Polar Institute orthophoto, Kongsfjorden (NP_Ortofoto_Svalbard, 1 m)",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/svalbard/kongsfjorden_ortho_1m.tif",
+                "attribution": {
+                    "text": "(c) Norsk Polarinstitutt (CC BY 4.0)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "ArcticDEM v4.1 2 m mosaic 34_51_2_1",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/svalbard/arcticdem_34_51_2_1.tif",
+                "attribution": {
+                    "text": "ArcticDEM, Polar Geospatial Center (NSF)"
+                }
+            }
+        ]
+    }
+}

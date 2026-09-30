@@ -1090,6 +1090,33 @@ float foamMix(float2 p, float t)
     return step(0.35f, hsh * w) * kFoamK * gate;
 }
 
+// -- DUCKWEED (user 2026-09-29: "make edits to the swamp to make it seem more
+//    swampy", with photographs of still water under cypress, half of it
+//    carpeted green) ---------------------------------------------------------
+// Floating mats on the swamp's still water: a low-frequency mask decides where
+// (patches ~8-20 m, gathering on the shore band, where a real mat is blown and
+// held), and a per-cell hash breaks the edge into voxels. Cells grow with range
+// like the foam's, so a far mat is a flat colour, not a sparkle. Returns 0..1
+// how far INSIDE a mat this point is (0 = open water). Static: duckweed drifts
+// over hours, not seconds.
+float duckweedAt(float2 p, float rangeM, bool shore)
+{
+    const float cellM = featureSizeM(rangeM, kVoxelM);
+    const float2 c = (floor(p / cellM) + 0.5f) * cellM;
+    // PATCHY (user 2026-09-29: "split up the moss in the water a bit more. I
+    // want it to be more patchy"): three octaves, the fine one heavy -- ~22 m
+    // says where mats gather, ~6 m splits them into rafts, ~2 m cuts leads of
+    // open water through each raft.
+    const float mask = 0.42f * wNoise2(c * 0.045f + float2(31.7f, 5.3f)) +
+                       0.33f * wNoise2(c * 0.17f + float2(-8.1f, 17.9f)) +
+                       0.25f * wNoise2(c * 0.55f + float2(4.4f, -12.6f));
+    // the hash only breaks the EDGE: +-0.025 against a mask that moves 0.1 per
+    // metre, so a mat is solid inside and ragged by a voxel or two at its rim
+    const float ragged = (wHash2(floor(p / cellM) + float2(911.0f, 173.0f)) - 0.5f) * 0.07f;   // loose flecks at a raft's rim
+    const float gate = shore ? 0.445f : 0.515f;   // ~14% of open water (as before the split), more along the banks
+    return saturate((mask + ragged - gate) * 8.0f);
+}
+
 float waterCaustic(float2 p, float t, float scale)
 {
     // scale < 1 stretches the webs, which is what keeps them resolvable far
@@ -1358,6 +1385,28 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
         // moves h.p off it -- see Hit::waterTop for what reading the global
         // instead cost.
         h.waterTop = h.p.y;
+        // A DUCKWEED MAT IS NOT WATER TO LOOK AT: opaque, rough, flat -- no
+        // swell, no ripple, no mirror. Only on the swamp's still water, only
+        // from above. See duckweedAt.
+        if (topFace && d.y < 0.0f && swampStillAt(h.p.x) > 0.5f)
+        {
+            const float dw = duckweedAt(float2(h.p.x, h.p.z), h.t, triMat == kFoam);
+            if (dw > 0.5f)
+            {
+                const float2 cell = floor(float2(h.p.x, h.p.z) / featureSizeM(h.t, kVoxelM));
+                const float v = wHash2(cell + float2(47.0f, 3.0f));
+                h.ns = float3(0.0f, 1.0f, 0.0f);
+                h.ng = float3(0.0f, 1.0f, 0.0f);
+                h.mat.type = MAT_OPAQUE;
+                h.mat.albedo = lerp(float3(0.32f, 0.46f, 0.07f), float3(0.46f, 0.55f, 0.12f), v);   // duckweed's yellow-green
+                h.mat.roughness = 0.85f;
+                h.mat.specular = 0.02f;
+                h.mat.translucency = 0.0f;
+                h.mat.alpha = 1.0f;
+                h.waterTop = 0.0f;   // an opaque mat, not a surface to refract through
+                return h;
+            }
+        }
         bool wSide = false;   // the march may land on a vertical step between crests
         // THE SURFACE IS BOTH: VOXEL CRESTS FOR SHAPE, A NORMAL FOR MOTION.
         //

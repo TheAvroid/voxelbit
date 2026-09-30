@@ -89,6 +89,8 @@ class Splash {
 
     // The first frame is on screen: fill the bar and go. Does not wait.
     void finish() { done_ = true; }
+    // Up and not yet told to go -- the game holds its window back while it is.
+    bool active() const { return th_.joinable() && !done_; }
 
     ~Splash() {
         done_ = true;

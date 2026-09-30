@@ -214,6 +214,19 @@
                 }
                 v2::loadMark("  terrain: lidar trees and species map");
                 if (!opt_.coverPath.empty()) {
+                    // The processed cover's code key: its source, when the exe
+                    // can be vouched for -- see core/srcstamp.h. Empty keeps
+                    // the build stamp.
+                    v2::coverCodeStamp() = v2::sourceStamp(
+                        {{"engine/src/world/cover.h", "", ""},
+                         {"engine/src/world/dem.h", "", ""},
+                         // "\n" first: a marker must match a real line, never a
+                         // quotation of itself -- see World::genCodeStamp.
+                         {"engine/src/world/voxelworld.h", "\n    bool loadCover(const std::string &path) {",
+                          "\n    const CoverField &cover() const"}});
+                    std::printf("[cover] cache keyed on %s\n", v2::coverCodeStamp().empty()
+                                                                  ? "the build stamp (source not vouched for)"
+                                                                  : v2::coverCodeStamp().c_str());
                     if (world_.terrain.loadCover(opt_.coverPath)) {
                         v2::loadMark("  terrain: cover read");
                         // THE BIRCH WOOD, if this measured forest has one --
@@ -250,6 +263,8 @@
                                     opt_.r.swampWaterX = sb->x1;   // its blackwater, see V6Params
                                 }
                                 if (const auto *db = world_.terrain.joinBlock("desert")) world_.terrain.buildDesertRegion(db->x1);
+                                // ...AND THE ARCTIC, EAST OF EVERYTHING (2026-09-29) -- its seam is its WEST edge.
+                                if (const auto *ab = world_.terrain.joinBlock("arctic")) world_.terrain.buildArcticRegion(ab->x0);
                                 if (const auto *ob = world_.terrain.joinBlock("oak")) world_.terrain.buildOakRegion(ob->x1);
                             }
                             world_.terrain.buildBirchRegion(birchSeam);
@@ -389,6 +404,10 @@
         // frame from a named camera and the whole point of it is that the same
         // flags give the same picture, so it keeps the camera it was given.
         v2::loadMark("  terrain: points of interest");
+        // THE GENERATED MODELS LOAD BESIDE THE SPAWN SEARCH -- the terrain's
+        // flags are final here and the spawn is not one of their inputs. See
+        // World::prefetchGenerated. Not on the paths that never build a world.
+        if (!opt_.groundStats) world_.prefetchGenerated();
         if ((!opt_.outGiven || opt_.spawnPick) && !opt_.camGiven) chooseSpawn();
         v2::loadMark("  spawn chosen");
         if (opt_.groundStats) { groundStats(); skyStats(); shutdown(0); return; }
@@ -413,6 +432,7 @@
         world_.reportVolumes();
         v2::loadMark("models: read, mesh, BLAS, upload");
         world_.reservePoolForStreaming(ctx);   // no pool growth while you walk -- see World
+        v2::loadMark("  tri pool reserved for streaming");
         if (opt_.loadTrace) world_.reportLoad();
 
         // Fill the ring before the first frame, so nobody sees a hole in the
@@ -432,14 +452,31 @@
         constexpr int kBootPrimeR = 8;
         const bool smallPrime = std::getenv("V2_FULL_PRIME") == nullptr;
         if (smallPrime) world_.setNearRadius(kBootPrimeR, false);
-        world_.primeBlocking(Vec3(opt_.camX, gy + opt_.eye, opt_.camZ));
+        // -- ASKED FOR BELOW THE TRACER, COLLECTED BELOW THE CREATURES (user
+        //    2026-09-29: "go ahead and implement everything" -- the boot-time
+        //    pass) ---------------------------------------------------------
+        // The prime was 4.0 s of this thread waiting while the mesher's workers
+        // built the disc. From the GPU systems to the creatures -- the held
+        // kit's colours and every animal's frames -- is ~4.5 s of this thread
+        // that needs no chunk, so the workers build the ring BESIDE it now and
+        // finishRing adopts it at the end. Nothing between the two may expect
+        // a resident chunk; the collide probe moved down with the ring for
+        // exactly that reason.
+        //
+        // NOT BEFORE THE TRACER. Asked for here first, the tracer's init --
+        // shader programs, 1.4-1.8 s alone -- measured 1.4, 1.8, 2.4, 5.7 and
+        // 7.3 s across five boots with the 26 workers beside it, so the ring
+        // is asked for just after it (see beginPrime below the tracer).
+        const Vec3 primeAt(opt_.camX, gy + opt_.eye, opt_.camZ);
+        auto finishRing = [&, t0, primeAt, smallPrime]() {
+        world_.finishPrime(primeAt);
         if (smallPrime) world_.setNearRadius(0, true);
         // the ring's churn and a [G] destination's detail and near far ring
         // (7 slabs measured) -- see World::reserveAsHeadroom
         world_.reserveAsHeadroom(512ull << 20);
         if (std::getenv("V2_PRONG_CHECK")) world_.prongCheck();
         std::printf(
-            "  world    %.2f s -- %zu chunks of %.1f m resident, %.1f M tris, %zu instances\n",
+            "  world    %.2f s since it was asked for -- %zu chunks of %.1f m resident, %.1f M tris, %zu instances\n",
             secondsSince(t0), world_.chunkCount(), CHUNK_M, world_.residentTris() / 1e6,
             world_.instanceCount());
         if (world_.farChunkCount() > 0)
@@ -450,11 +487,6 @@
             std::printf("           %zu trees, %zu rocks, %zu cacti, %zu chaparral\n",
                         world_.farDecorOfKind(0), world_.farDecorOfKind(1),
                         world_.farDecorOfKind(7), world_.farDecorOfKind(9));
-        v2::loadMark("world: the resident ring");
-
-        // AFTER the ring is resident, because a collider only exists once the
-        // chunk that owns it has been adopted.
-        if (opt_.collideProbe) { collideProbe(); shutdown(0); return; }
         // The hive count is only interesting in the birch wood, and printing
         // "0 hives" in the pine one would read as a fault rather than as a
         // species that does not have them.
@@ -486,6 +518,8 @@
         std::printf("           %.0f ms of that was structure building, %.0f of %.0f MB of tri pool used\n",
                     world_.buildMs(), double(world_.poolUsedBytes()) / (1024.0 * 1024.0),
                     double(world_.poolBytes()) / (1024.0 * 1024.0));
+        v2::loadMark("world: the resident ring");
+        };
 
         // -- Streamline: Frame Generation and Reflex -------------------------
         //
@@ -514,6 +548,7 @@
             std::printf("  stream   unavailable: %s\n", sl_.status().c_str());
         }
         std::fflush(stdout);
+        v2::loadMark("  streamline");
 
         // RTX NEURAL SHADING, ASKED BEFORE THE TRACER IS BUILT.
         //
@@ -531,6 +566,7 @@
             std::printf("  neural   unavailable: %s\n", neural_.status().c_str());
 
         std::fflush(stdout);
+        v2::loadMark("  neural shading");
 
         sharc_.voxelKey = !opt_.sharcHashGrid;
         sharc_.statsOn = opt_.sharcStats;
@@ -561,6 +597,9 @@
         tracer_.init(getDevice(), &world_, neural_.available(), !opt_.sharcHashGrid,
                      !opt_.nrcFreqEncoding);
         v2::loadMark("terrain, DEM and cover");
+        // THE RING, ASKED FOR NOW -- see finishRing above for why here.
+        world_.beginPrime(primeAt);
+        v2::loadMark("world: the ring asked for (built beside what follows)");
         makeCrosshair();
         makeVitalsPasses();   // the two bars and the death curtain
         v2::loadMark("screen passes built");
@@ -711,6 +750,20 @@
         if (volfog_.init(getDevice())) {
             tracer_.setVolFog(&volfog_);
             std::printf("  fog      volumetric, %s\n", volfog_.status().c_str());
+            // THE SWAMP'S GROUND MIST, lying on its floodplain: the 30th
+            // percentile of the block's ground on a 50 m grid is the low flats,
+            // where the water stands (the bluff is the top of the spread).
+            if (const auto *sb = world_.terrain.joinBlock("swamp")) {
+                std::vector<float> hs;
+                for (float x = sb->x0 + 25.0f; x < sb->x1; x += 50.0f)
+                    for (float z = -2975.0f; z < 3000.0f; z += 50.0f) hs.push_back(world_.terrain.heightM(x, z));
+                if (!hs.empty()) {
+                    std::nth_element(hs.begin(), hs.begin() + hs.size() * 3 / 10, hs.end());
+                    const float y = hs[hs.size() * 3 / 10];
+                    volfog_.setMist(sb->x1, y);
+                    std::printf("  fog      swamp mist on the water at y %.1f, west of x %.0f\n", double(y), double(sb->x1));
+                }
+            }
         } else {
             std::printf("  fog      unavailable: %s\n", volfog_.status().c_str());
         }
@@ -1032,6 +1085,7 @@
             // fewer palette entry than before.
             if (opt_.smokeIor > 0.0f) particles_.setSmokeIor(opt_.smokeIor);
             particles_.load(world_, &tracer_);
+            gas_.load(world_);
             v2::loadMark("  life: particles");
             critters_.load(world_, opt_.birdDir, particles_.ready() ? particles_.sparkRgb()
                                                                     : nullptr,
@@ -1043,6 +1097,10 @@
             v2::loadMark("  life: critters");
             // THE FROG ON THE ASSET EDITOR'S DECK -- see Bunnies::setFrogStrip.
             bunnies_.setFrogStrip(critters_.frogHopFrames());
+            // ...AND THE BONSAI BESIDE IT -- see kStripBonsai for why it is
+            // read out of source/ and not game/assets.
+            bunnies_.loadBonsai(world_, asset("source/bonsai"));
+            bunnies_.setNoPenguins(false)   /* Svalbard has them now -- by request, not by nature (2026-09-29) */;   // Lyngen is the Arctic: no penguins there
             bullets_.useModel(particles_.sparkModel());
             // ...and the override, if one was given. After load(), which is
             // what registers the material the emitter is keyed on.
@@ -1098,6 +1156,7 @@
             world_.endFlyerBatch();   // every creature's structure, compacted in one wait
             v2::loadMark("  life: structures compacted");
             world_.prepareLevelPalette();
+            v2::loadMark("  life: the arcade's palette (the level)");
 
             // -- ...AND A TABLE FOR EVERY MODEL THAT LOADED AFTER THE WORLD --
             //
@@ -1115,6 +1174,7 @@
             // voxels turn green"). This call exists for the band and the kit's
             // PREWARM; the one at the end exists for everything after.
             world_.assignModelTables();
+            v2::loadMark("  life: model tables");
 
             {
                 const int used = world_.palette.used();
@@ -1203,6 +1263,12 @@
         // matched comparison against the OptiX engine impossible.
         //
         v2::loadMark("creatures (butterflies, birds, lake, critters)");
+        // THE RING, COLLECTED -- see beginPrime above. Before anything below,
+        // every one of which may walk, collide or render.
+        finishRing();
+        // AFTER the ring is resident, because a collider only exists once the
+        // chunk that owns it has been adopted.
+        if (opt_.collideProbe) { collideProbe(); shutdown(0); return; }
         // The clock is a VIEWER concept. Offline renders one frame at one sun,
         // named on the command line and reproducible from it.
         if (opt_.checkDemod) {
@@ -1484,6 +1550,10 @@
         // them. World::loadHeldModel does all of it and re-uploads the material
         // table for the handful of entries the tool adds.
         if (opt_.axeOn) {
+            // ONE MATERIAL UPLOAD FOR THE WHOLE KIT, not one per held frame --
+            // see World::beginMaterialBatch. Closed just before the report
+            // below that reads what reached the buffer.
+            world_.beginMaterialBatch();
             // THE STARTING KIT, IN HOTBAR ORDER. The JS engine's giveStartKit
             // for 2026-08-31 is "spawn me with an axe and a pick", axe first --
             // and first is what the hand opens with. The wheel cycles them.
@@ -2066,6 +2136,7 @@
                 // a private colour. A held model with private entries and a
                 // matBase of 0 reads them out of the wood's table, and the
                 // wood's 250/251 is where the green came from last time.
+                world_.endMaterialBatch();   // the kit's one upload -- privateLaid is counted in it
                 std::printf("  private  %d colour(s) total after the kit, %d reached the buffer "
                             "across %d model(s)\n",
                             world_.privateEntryCount(), world_.privateLaidCount(),

@@ -18,8 +18,10 @@ only reason. Publishing it grants no licence to use it.
 
    a. View and read the source code.
    b. Fork the repository and clone it, to the extent GitHub's Terms of Service
-      permit for a public repository, for the sole purpose of reading it or of
-      preparing a contribution offered back under section 4.
+      permit for a public repository, for the sole purpose of reading it.
+   c. Download the released game (voxelbit.exe, from https://voxelbit.net) and
+      install and play it on your own computers, for your own non-commercial
+      use. This does not extend to redistributing it; see section 3.
 
 3. WHAT YOU MAY NOT DO
 
@@ -29,20 +31,22 @@ only reason. Publishing it grants no licence to use it.
       service, game, model, or other work, whether commercial or not;
    b. copy, publish, host, distribute, sell, sublicense or otherwise make
       available this software or any derivative of it;
-   c. modify or create derivative works from it, except as needed to prepare a
-      contribution under section 4;
+   c. modify or create derivative works from it;
    d. use its assets — including but not limited to the voxel models, palette,
       audio and video — separately from the software;
    e. remove, obscure or alter any copyright, trademark or attribution notice,
       including the in-game copyright watermark;
    f. use it, or any part of it, as training data for machine learning models.
 
-4. CONTRIBUTIONS
+4. CONTRIBUTIONS ARE NOT ACCEPTED
 
-   By submitting a pull request or any other contribution, you assign to the
-   copyright holder all right, title and interest in that contribution, and you
+   This project does not accept outside contributions. Pull requests, patches
+   and other submissions will not be merged. If you submit one anyway, you
+   assign to the copyright holder all right, title and interest in it, and you
    confirm that it is your own original work and that you have the right to
-   assign it. Contributions become subject to this licence.
+   assign it; the copyright holder is under no obligation to use it, credit it
+   or respond to it. Bug reports and feedback are welcome through the channels
+   named in the README.
 
 5. NO WARRANTY
 
@@ -65,11 +69,11 @@ only reason. Publishing it grants no licence to use it.
    (https://github.com/jeantimex/procedural-clouds), used under the MIT licence.
    It was ported first into the browser engine and then again into the native
    one. The browser engine was retired in September 2026 and its copy went with
-   it; what remains is the Slang port, which the engine in v1/ still evaluates
-   every frame and which the shipped voxelbit.exe therefore carries:
+   it; what remains is the Slang port, which the engine in engine/ still
+   evaluates every frame and which the shipped voxelbit.exe therefore carries:
 
-     v1/shaders/Clouds.slang          the Slang port of the original WGSL port
-     v1/shaders/CloudFill.cs.slang    the pass that evaluates it
+     engine/shaders/Clouds.slang          the Slang port of the original WGSL port
+     engine/shaders/CloudFill.cs.slang    the pass that evaluates it
 
    The MIT licence requires its notice to travel with substantial portions of
    the work, including in binary form -- which is why a copy of this file ships
@@ -108,16 +112,60 @@ only reason. Publishing it grants no licence to use it.
    commercial use and redistribution provided the creator is credited, and this
    notice is that credit.
 
+   ── The animal models (CC BY 4.0) ──────────────────────────────────────────
+   Four animals were voxelised from Sketchfab models published under the
+   Creative Commons Attribution 4.0 International licence (CC BY 4.0,
+   https://creativecommons.org/licenses/by/4.0/):
+
+     the deer and the buck   "Deer Animated Cel Shading 3D Model" by WildMesh 3D
+                             https://sketchfab.com/3d-models/f798cc7ee1214ddcb3417329636c4433
+     the bear and its cub    "Realistic Animated Bear 3D Model" by WildMesh 3D
+                             https://sketchfab.com/3d-models/bffc3c87d2d148ff8533e1cc8a11c9f1
+     the camel               "Camel" by eb78
+                             https://sketchfab.com/3d-models/99af7daa5baf450ea7b809937937e6d5
+     the alligator           "Alligator Animated" by Muhammad
+                             https://sketchfab.com/3d-models/27e81ddf2910456d8f2e5474d006ca6c
+
+   Changes: posed from their animations, rescaled, re-oriented and voxelised at
+   10 cm, with colours sampled from the textures and reduced to a palette. The
+   full list of changes is in game/assets/life/CREDITS.txt, which ships with the
+   game. The voxelised results are covered by CC BY 4.0 as adaptations; section
+   3 of this licence does not restrict what CC BY 4.0 permits for them.
+
+   ── Terrain data ───────────────────────────────────────────────────────────
+   The Arctic island is Deception Island, cut from the Copernicus DEM GLO-30:
+
+     produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus
+     Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European
+     Union and ESA; all rights reserved.
+
+     The organisations in charge of the Copernicus programme by law or by
+     delegation do not incur any liability for any use of the Copernicus
+     WorldDEM-30.
+
+   The United States terrain comes from USGS 3DEP elevation and USDA NAIP
+   imagery, which are in the public domain.
+
+   ── The browser denoiser (game/assets/oidn) ────────────────────────────────
+   A leftover of the retired browser engine; the native engine does not load
+   it, but the folder is still in game/assets and so still ships. It holds
+   oidn-web (MIT, Copyright (c) 2024 Dennis Smolek; its licence is
+   LICENSE-denoiser.txt in that folder), ONNX Runtime Web (MIT, Copyright (c)
+   Microsoft Corporation) and the Intel Open Image Denoise network weights
+   (Apache-2.0, Copyright Intel Corporation).
+
    -- THE COMPONENTS voxelbit.exe REDISTRIBUTES --------------------------------
    The packaged build is not source. It carries third-party BINARIES, and each
    of them travels under its own licence, which this one does not override:
 
      NVIDIA         DLSS and DLSS Ray Reconstruction, Streamline (frame
-                    generation and Reflex), NGX, PhysX 5, NRD, the RTXGI
-                    libraries, NVAPI and the CUDA runtime -- under the NVIDIA
-                    licences accepted when those SDKs were obtained.
+                    generation and Reflex), NGX, NRD, the RTXGI libraries, the
+                    neural radiance cache, SHaRC, NVAPI and the CUDA runtime --
+                    under the NVIDIA licences accepted when those SDKs were
+                    obtained.
+     PhysX 5        NVIDIA's physics engine, BSD-3-Clause.
      Falcor         NVIDIA's rendering framework, BSD-3-Clause. Its notice is
-                    at v1/external/falcor/LICENSE.md in this repository and
+                    at engine/external/falcor/LICENSE.md in this repository and
                     travels with the framework it covers.
      Slang          the shader compiler and its runtime, Apache-2.0.
      CPython        the embedded interpreter Falcor initialises at startup,

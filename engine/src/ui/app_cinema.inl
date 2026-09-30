@@ -97,6 +97,7 @@ void cinemaZoom(float wheel) {
 }
 int cineSlot_ = -1;          // the band slot being followed; -1 is none
 bool cineRig_ = false;       // the rig owns the frame camera (following or returning)
+float cineHomeT_ = 0.0f;     // seconds on the way home -- see tickCinema
 Vec3 cineCam_{0, 0, 0}, cineCamVel_{0, 0, 0};
 Vec3 cineLook_{0, 0, 0}, cineLookVel_{0, 0, 0};
 Vec3 cinePrev_{0, 0, 0}, cineVel_{0, 0, 0};
@@ -148,7 +149,11 @@ void toggleCinema() {
     // At once, not next frame: a cobra strike later this same frame must
     // already find the player out of reach. See Vitals::frozen.
     vitals_.frozen = cinema_;
-    if (!cinema_) cinemaRelease();
+    if (!cinema_) {
+        cinemaRelease();
+        // ...AND THE MOUSE IS TAKEN BACK: out of cinema is back in play
+        if (!looking_ && !menuOpen_ && !pauseOpen_) setCapture(true);
+    }
     std::printf("v2: cinema %s\n", cinema_ ? "ON -- click life to follow it, right click to let go"
                                            : "off");
     std::fflush(stdout);
@@ -372,10 +377,22 @@ void tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
         const Vec3 at = eye + forward() * 5.0f;
         cineCam_ = cineDamp(cineCam_, eye, &cineCamVel_, kCineReturnSmooth, dt);
         cineLook_ = cineDamp(cineLook_, at, &cineLookVel_, kCineReturnSmooth, dt);
-        if (length(cineCam_ - eye) < 0.02f && length(cineLook_ - at) < 0.05f) {
+        cineHomeT_ += dt;
+        // -- ...AND IT ALWAYS GETS THERE (user 2026-09-29: "when I watch a
+        //    animal in c, then return from c, my cursor cant lock back") -----
+        // The rig held the view and the walk (cinemaHoldsPlayer) until the
+        // spring put the camera within 2 cm of the eye -- and the ground/water
+        // clamp below could hold it short of an eye under that line (a
+        // swimmer's, one in a hollow), or a bobbing eye kept moving the goal:
+        // the camera never arrived, and the mouse and the keys stayed the
+        // rig's. Close enough, or three seconds, and the eye has it back.
+        if ((length(cineCam_ - eye) < 0.12f && length(cineLook_ - at) < 0.3f) || cineHomeT_ > 3.0f) {
             cineRig_ = false;   // the eye has the camera again
+            cineHomeT_ = 0.0f;
             return;
         }
+    } else {
+        cineHomeT_ = 0.0f;
     }
     // -- AND THE CAMERA ITSELF NEVER GOES UNDER --------------------------------
     // The clamp above keeps the DESTINATION out of the ground; the spring then
@@ -383,7 +400,7 @@ void tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
     // rabbit 50 m off goes through whatever dune is between them -- measured,
     // a frame of solid black. So the flown position is lifted too, every frame,
     // and loses its downward speed when it is.
-    {
+    if (cineSlot_ >= 0) {   // (not on the way home: the eye is where it lands, whatever is under it)
         const float gy = maxf(walkGroundM(walkWorld(), cineCam_.x, cineCam_.z) + 0.5f,
                               waterTopAt(cineCam_.x, cineCam_.z) + 0.3f);
         if (cineCam_.y < gy) {
@@ -400,6 +417,76 @@ void tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
 
 // The rig holds the player still: no walking, no looking, while it is away.
 bool cinemaHoldsPlayer() const { return cineRig_; }
+
+// -- V2_WHEEL_TEST=1 -- THE FLIGHT-SPEED WHEEL, WITH NO MOUSE -----------------
+// Run with --fly --shot-walk. From frame 200, one notch up every 15 frames
+// (x6), then down (x10), each sent the way GLFW sends it: through the
+// window's callbacks, so Falcor's Gui sees it first exactly as a real scroll.
+// Every notch prints whether the Gui swallowed it, the multiplier and the
+// flight speed.
+int wheelTestFrame_ = 0;
+void tickWheelTest() {
+    static const bool on = std::getenv("V2_WHEEL_TEST") != nullptr;
+    if (!on) return;
+    const int f = ++wheelTestFrame_ - 200;
+    if (f < 0 || f % 15 || f / 15 >= 16) return;
+    const float before = player_.flySpeedMul;
+    Falcor::MouseEvent ev;
+    ev.type = Falcor::MouseEvent::Type::Wheel;
+    ev.pos = Falcor::float2(0.5f, 0.5f);
+    ev.wheelDelta = Falcor::float2(0.0f, f / 15 < 6 ? 1.0f : -1.0f);
+    static_cast<Falcor::Window::ICallbacks *>(this)->handleMouseEvent(ev);
+    std::printf("v2: wheel test -- notch %+d: fly %d, gui wants mouse %d, x%.2f -> x%.2f, speed %.1f m/s\n",
+                int(ev.wheelDelta.y), int(player_.fly), int(ImGui::GetIO().WantCaptureMouse), double(before),
+                double(player_.flySpeedMul), double(player_.speed()));
+    std::fflush(stdout);
+}
+
+// -- V2_SPIKE_SCAN=<half-width m> -- A GROUND COLUMN FAR ABOVE ITS NEIGHBOURS --
+// At frame 60 (after a --cmd-at /tp), every 10 cm column in the square around
+// the player is asked heightM, and one more than 3 m above all four of its
+// neighbours is reported. A TEST knob for the "spikes in the pine forest".
+void tickSpikeScan() {
+    static const float half = std::getenv("V2_SPIKE_SCAN") ? float(std::atof(std::getenv("V2_SPIKE_SCAN"))) : 0.0f;
+    static int frame = 0;
+    if (half <= 0.0f || ++frame != 60) return;
+    const float x0 = player_.pos.x - half, z0 = player_.pos.z - half;
+    const int n = int(2.0f * half / VOXEL_M);
+    std::vector<float> rows[3];
+    auto row = [&](int j, std::vector<float> &out) {
+        TerrainMemo memo;
+        out.resize(size_t(n));
+        for (int i = 0; i < n; ++i) out[size_t(i)] = world_.terrain.heightM(x0 + float(i) * VOXEL_M, z0 + float(j) * VOXEL_M, memo);
+    };
+    row(0, rows[0]);
+    row(1, rows[1]);
+    int found = 0;
+    float hmin = 1e9f, hmax = -1e9f;
+    for (int j = 1; j + 1 < n; ++j) {
+        row(j + 1, rows[(j + 1) % 3]);
+        const std::vector<float> &up = rows[(j - 1) % 3], &mid = rows[j % 3], &dn = rows[(j + 1) % 3];
+        for (int i = 1; i + 1 < n; ++i) {
+            const float v = mid[size_t(i)];
+            hmin = minf(hmin, v), hmax = maxf(hmax, v);
+            const float nb = maxf(maxf(mid[size_t(i - 1)], mid[size_t(i + 1)]), maxf(up[size_t(i)], dn[size_t(i)]));
+            if (!(v - nb <= 3.0f)) {
+                if (found < 12) {
+                    const float px = x0 + float(i) * VOXEL_M, pz = z0 + float(j) * VOXEL_M;
+                    float p[8];
+                    world_.terrain.heightParts(px, pz, p);
+                    std::printf("v2: spike at %.1f %.1f -- %.2f m, neighbours up to %.2f | dem %.2f ground %.2f sdRaw %.1f "
+                                "snow %.2f terrace %.2f rough %.2f inset %.2f ext %.2f\n",
+                                double(px), double(pz), double(v), double(nb), double(p[0]), double(p[1]), double(p[2]),
+                                double(p[3]), double(p[4]), double(p[5]), double(p[6]), double(p[7]));
+                }
+                ++found;
+            }
+        }
+    }
+    std::printf("v2: spike scan -- %d columns over %.0f m square at %.0f %.0f, heights %.1f..%.1f\n", found,
+                double(2.0f * half), double(player_.pos.x), double(player_.pos.z), double(hmin), double(hmax));
+    std::fflush(stdout);
+}
 
 // -- V2_CINEMA_TEST=<dir> -- THE WHOLE THING, WITH NO KEYS -------------------
 // Frame 200 enters cinema; 260 turns to the nearest creature within 40 m and
@@ -429,7 +516,9 @@ void tickCinemaTest(Falcor::RenderContext *ctx) {
         for (int i = 0; i < kFlyerInstances; ++i) {
             Vec3 mid{0, 0, 0};
             if (!lifeAtSlot(i).alive() || !world_.flyerBox(i, &mid, nullptr)) continue;
-            if (!kind.empty() && kind != lifeAtSlot(i).name) continue;
+            // (lifeKindAt, not lifeAtSlot: the marchers' run is named per animal
+            //  there -- "squirrel", "skunk" -- and only "marcher" here)
+            if (!kind.empty() && kind != lifeKindAt(i).name) continue;
             const float d = length(mid - pos_);
             if (d < bestD) { bestD = d; best = i; at = mid; }
         }
@@ -567,4 +656,19 @@ void drawCinemaLabel(Gui *pGui, float fbW, float fbH) {
     ImGui::PushStyleColor(ImGuiCol_Text, ui::rgb(255, 26, 26));
     ImGui::TextUnformatted(text);
     ImGui::PopStyleColor();
+    // -- THE RECORDING LIGHT (user 2026-09-29: "add a red circle that flashes
+    //    next to the cinema text") ------------------------------------------
+    // A red dot just left of the word, the label's own red, on for half a
+    // second and dim for half -- a camera's tally light. On the FOREGROUND
+    // list: the window is sized to the word and would clip anything beside it.
+    {
+        const float r = maxf(2.0f, floorf(sz.y * 0.32f));
+        const ImVec2 c(floorf(at.x - r * 2.2f), floorf(at.y + sz.y * 0.5f));
+        const double t = ImGui::GetTime();
+        const float ph = float(t - std::floor(t));                 // 0..1 each second
+        const float on = ph < 0.5f ? 1.0f : 0.18f;                 // lit, then a dim ember
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        dl->AddCircleFilled(ImVec2(c.x + off, c.y + off), r, IM_COL32(0, 0, 0, int(170.0f * on)), 24);
+        dl->AddCircleFilled(c, r, IM_COL32(255, 26, 26, int(255.0f * on)), 24);
+    }
 }

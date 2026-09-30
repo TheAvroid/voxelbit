@@ -1132,7 +1132,18 @@
             case kMarchDeer:       return {"deer", true, false, 10, 3, 3, 2};
             case kMarchBuck:       return {"buck", true, false, 10, 3, 3, 2};
             case kMarchBear:       return {"bear", true, false, 10, 3, 3, 2};
-            case kMarchBearCub:    return {"bear cub", true, false};
+            // A cub leaves no meat (user 2026-09-29: "dont have the bear cubs
+            // drop any meat").
+            case kMarchBearCub:    return {"bear cub", false, false};
+            // THE ARCTIC'S BIG TWO take the big three's rules; the fox the
+            // default's.
+            case kMarchCaribou:    return {"caribou", true, false, 10, 3, 3, 2};
+            case kMarchMuskOx:     return {"muskox", true, false, 10, 3, 3, 2};
+            case kMarchPolarBear:  return {"polar bear", true, false, 10, 3, 3, 2};
+            case kMarchWalrus:     return {"walrus", true, false, 10, 3, 3, 2};
+            // THE MOOSE (user 2026-09-29: "make the moose 3 hits to kill. 10 hits
+            // if its not the axe or arrow") -- the big three's rules exactly.
+            case kMarchMoose:      return {"moose", true, false, 10, 3, 3, 2};
             // ...AND THE TRAP IS CLOSED. A row that exists in kMarchSpec is an
             // animal: it is alive and it leaves meat unless a case above says
             // otherwise. Only an index past the table is "not life".

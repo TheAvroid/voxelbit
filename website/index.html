@@ -439,13 +439,13 @@ h1 .tver {
    but the watermark is centred and a narrow phone brings them close.
 
    THE COLUMN OWNS THE CORNER, NOT THE BUTTONS. Each badge used to be fixed in
-   its own right; four of them fixed to the same corner would stack on top of
+   its own right; several of them fixed to the same corner would stack on top of
    one another, and pinning each to its own `bottom` would hard-code the
    spacing in a box whose height is a clamp. One fixed flex column and the
    buttons are laid out by the flow, so the gap survives every viewport width
    the clamp passes through. `column-reverse` puts the FIRST child at the
    BOTTOM: discord is written first because it is the one that was here, and
-   the three added above it read top-to-bottom in source order after it. */
+   the two added above it read top-to-bottom in source order after it. */
 .social {
   position: fixed;
   right: 20px;
@@ -455,7 +455,7 @@ h1 .tver {
   flex-direction: column-reverse;
   align-items: center;
   /* SCALED WITH THE BADGE, not a fixed px: at the clamp's floor a 12px gap is
-     38% of a button and the column reads as four loose dots. 30% of the badge
+     38% of a button and the column reads as loose dots. 30% of the badge
      holds the grouping at both ends of the range. */
   gap: clamp(9.5px, 0.95vw, 12px);
 }
@@ -486,11 +486,10 @@ h1 .tver {
 
 /* THE BRAND FACES. Each is the house colour under the same top-lit ramp the
    discord badge already had -- lighter at 0%, the brand at 52%, darker at the
-   foot -- so four different palettes still read as one row of buttons.
+   foot -- so three different palettes still read as one row of buttons.
    Instagram is the exception and has to be: its mark IS the corner-to-corner
    gradient, and a vertical ramp through those hues is unrecognisable. */
 .dc-discord   { background: linear-gradient(180deg, #7b86ff 0%, var(--blurple) 52%, #404ec9 100%); }
-.dc-github    { background: linear-gradient(180deg, #555e68 0%, #24292f 52%, #14171a 100%); }
 .dc-instagram { background: linear-gradient(135deg, #feda75 0%, #fa7e1e 25%, #d62976 60%, #962fbf 82%, #4f5bd5 100%); }
 /* TikTok's ground is black, which a drop shadow cannot separate from a dark
    page. The ramp stops at #0b0b0b rather than #000 and the inset highlight
@@ -502,13 +501,11 @@ h1 .tver {
    55% leaves the ring of brand colour that makes it read as a badge. */
 .dc svg { width: 55%; height: 55%; }
 
-/* GITHUB AND TIKTOK RUN SMALLER. 55% is tuned to the discord mark, which is a
-   wide, squat wordless shape with its own built-in margin. The octocat fills
-   its viewBox corner to corner and the tiktok note is TALL; at a flat 55%
-   both crowd the rim while discord and instagram sit comfortably inside it.
-   Optical size, not geometric -- the number that matters is how much ring is
-   left, and these two need a smaller box to leave the same amount. */
-.dc-github svg { width: 52%; height: 52%; }
+/* TIKTOK RUNS SMALLER. 55% is tuned to the discord mark, which is a wide,
+   squat wordless shape with its own built-in margin. The tiktok note is TALL;
+   at a flat 55% it crowds the rim while discord and instagram sit comfortably
+   inside it. Optical size, not geometric -- the number that matters is how
+   much ring is left, and the note needs a smaller box to leave the same amount. */
 .dc-tiktok svg { width: 48%; height: 48%; }
 
 .dc:hover  { transform: translateY(-3px); box-shadow: 0 7.5px 19.5px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.34); }
@@ -662,7 +659,7 @@ h1 .tver {
     <svg viewBox="0 0 127.14 96.36" fill="currentColor" aria-hidden="true"><path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/></svg>
   </a>
 
-  <!-- TODO(links): the three hrefs below are the voxelbit handle guessed from
+  <!-- TODO(links): the two hrefs below are the voxelbit handle guessed from
        the name -- nothing in the tree records the real accounts. Correct any
        that are wrong before this goes up; the markup does not care. -->
   <a class="dc dc-tiktok" href="https://www.tiktok.com/@voxelbit" target="_blank" rel="noopener noreferrer" aria-label="tiktok" title="tiktok">
@@ -671,10 +668,6 @@ h1 .tver {
 
   <a class="dc dc-instagram" href="https://www.instagram.com/voxelbit" target="_blank" rel="noopener noreferrer" aria-label="instagram" title="instagram">
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0C8.74 0 8.333.015 7.053.072 5.775.132 4.905.333 4.14.63c-.789.306-1.459.717-2.126 1.384S.935 3.35.63 4.14C.333 4.905.131 5.775.072 7.053.012 8.333 0 8.74 0 12s.015 3.667.072 4.947c.06 1.277.261 2.148.558 2.913.306.788.717 1.459 1.384 2.126.667.666 1.336 1.079 2.126 1.384.766.296 1.636.499 2.913.558C8.333 23.988 8.74 24 12 24s3.667-.015 4.947-.072c1.277-.06 2.148-.262 2.913-.558.788-.306 1.459-.718 2.126-1.384.666-.667 1.079-1.335 1.384-2.126.296-.765.499-1.636.558-2.913.06-1.28.072-1.687.072-4.947s-.015-3.667-.072-4.947c-.06-1.277-.262-2.149-.558-2.913-.306-.789-.718-1.459-1.384-2.126C21.319 1.347 20.651.935 19.86.63c-.765-.297-1.636-.499-2.913-.558C15.667.012 15.26 0 12 0zm0 2.16c3.203 0 3.585.016 4.85.071 1.17.055 1.805.249 2.227.415.562.217.96.477 1.382.896.419.42.679.819.896 1.381.164.422.36 1.057.413 2.227.057 1.266.07 1.646.07 4.85s-.015 3.585-.074 4.85c-.061 1.17-.256 1.805-.421 2.227-.224.562-.479.96-.899 1.382-.419.419-.824.679-1.38.896-.42.164-1.065.36-2.235.413-1.274.057-1.649.07-4.859.07-3.211 0-3.586-.015-4.859-.074-1.171-.061-1.816-.256-2.236-.421-.569-.224-.96-.479-1.379-.899-.421-.419-.69-.824-.9-1.38-.165-.42-.359-1.065-.42-2.235-.045-1.26-.061-1.649-.061-4.844 0-3.196.016-3.586.061-4.861.061-1.17.255-1.814.42-2.234.21-.57.479-.96.9-1.381.419-.419.81-.689 1.379-.898.42-.166 1.051-.361 2.221-.421 1.275-.045 1.65-.06 4.859-.06l.045.03zm0 3.678a6.162 6.162 0 1 0 0 12.324 6.162 6.162 0 0 0 0-12.324zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm7.846-10.405a1.441 1.441 0 1 1-2.88 0 1.44 1.44 0 0 1 2.88 0z"/></svg>
-  </a>
-
-  <a class="dc dc-github" href="https://github.com/TheAvroid/voxelbit" target="_blank" rel="noopener noreferrer" aria-label="github" title="github">
-    <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
   </a>
 
 </nav>
@@ -706,7 +699,7 @@ h1 .tver {
    finish well inside the tick; at 140 ms it measured the drum dropping 0.6).
 --------------------------------------------------------------------------- */
 (function () {
-  var VER_TO   = 1.4;    // WHAT THE DRUM COUNTS UP TO -- the one place it is written
+  var VER_TO   = 1.5;    // WHAT THE DRUM COUNTS UP TO -- the one place it is written
   var STEP_MS  = 150;    // v1's tick; the roll below must land well inside it
 
   var tver  = document.querySelector('.tver');

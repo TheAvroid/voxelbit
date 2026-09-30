@@ -13,9 +13,42 @@
             if (traced < 3) {
                 ++traced;
                 v2::loadMark(traced == 1 ? "first frame entered" : traced == 2 ? "second frame entered" : "third frame entered");
-                // THE FIRST FRAME HAS BEEN PRESENTED: the loading screen fills
-                // its bar and goes (platform/splash.h).
-                if (traced == 2) {
+            }
+            // -- THE LOADING SCREEN GOES WHEN THE WORLD IS IN, NOT ON FRAME 2
+            //    (user 2026-09-29: "the initial loadtime is not long enough
+            //    when generating the chunks. when I spawn in initially, the
+            //    chunks are still loading") -------------------------------
+            //
+            // Boot primes only kBootPrimeR chunks (see app_load) and hands the
+            // rest of the disc and the whole far ring to the streamer -- which
+            // used to happen with the player already looking at it. So the
+            // splash stays up and the window hidden while the frames run and
+            // the streamer works, until every chunk of the ring is resident
+            // and nothing near or far is still being meshed, then
+            // kBootSettleS more (the [G] hop's settle). kBootHoldMaxS caps it.
+            // Only while the splash is up: a test or --background run has
+            // none, and goes on frame 2 exactly as before.
+            if (traced >= 2 && !bootShown_) {
+                const double now = nowSeconds();
+                if (bootHoldT0_ < 0.0) bootHoldT0_ = now;
+                bool go = true;
+                if (v2::Splash::get().active()) {
+                    const int missing = world_.ringMissingAt(player_.pos.x, player_.pos.z);
+                    if (bootReadyT_ < 0.0 && missing == 0 && !world_.streamingBusy()) {
+                        bootReadyT_ = now;
+                        std::printf("v2: the world is resident %.2f s after the first frame\n", now - bootHoldT0_);
+                        std::fflush(stdout);
+                    }
+                    go = (bootReadyT_ >= 0.0 && now - bootReadyT_ >= kBootSettleS) ||
+                         now - bootHoldT0_ >= kBootHoldMaxS;
+                    if (go && bootReadyT_ < 0.0)
+                        std::printf("v2: the loading screen timed out with %d chunks still to come\n", missing);
+                }
+                if (go) {
+                    bootShown_ = true;
+                    v2::loadMark("world resident, loading screen down");
+                    // THE FIRST FRAME HAS BEEN PRESENTED: the loading screen
+                    // fills its bar and goes (platform/splash.h).
                     v2::Splash::get().finish();
                     // THE GAME'S WINDOW, HIDDEN SINCE IT WAS MADE -- see
                     // FALCOR_WINDOW_START_HIDDEN in main.cpp. It has a frame on
@@ -1068,7 +1101,25 @@
         segEnd(kSegPhysics);
         hStart();
         lapBegin();
-        flock_.update(dt, world_, player_.pos);
+        // -- NO LIFE IN THE ARCADE (user 2026-09-29: "remove all the animals from
+        //    the arcade mode. they shouldnt be there") -------------------------
+        // Every population claims its sites round the PLAYER, and in the arcade
+        // the player stands in the level -- so rabbits, bears and ducks were
+        // born round Nuketown. None of them ticks while the level is on, and
+        // their run of the flyer band is switched off once on the way in (a slot
+        // nobody writes keeps what it last held -- see World::hideFlyerBand).
+        // Particles, bullets and arrows are not life and carry on.
+        const bool arcadeLife = world_.levelOn();
+        // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
+        gLifeIgnoresPlayer = cinema_;
+        if (arcadeLife != arcadeLifeHidden_) {
+            arcadeLifeHidden_ = arcadeLife;
+            if (arcadeLife) {
+                world_.hideFlyerBand(0, kBeeSlot0 + kBeeSlots);          // butterflies .. bees
+                world_.hideFlyerBand(kCritterSlot0, kCritterSlots);      // the small ones
+            }
+        }
+        if (!arcadeLife) flock_.update(dt, world_, player_.pos);
         lap(kLapButterflies);
         // -- PERCHES ARE LOOKED FOR FURTHER OUT THAN COLLISION IS ----------
         //
@@ -1093,9 +1144,9 @@
         // This one keeps tick 0 because it is the widest of the four: 115 m of
         // colliders is every chunk in a square a hundred metres across.
         if ((frameTick_ % 30) == 0)
-            world_.collidersNear(player_.pos, kBirdKeepM, &perches_);
+            world_.collidersNear(player_.pos, kLifeGatherM, &perches_);   // the animals' far ring -- see kBigSpawnM
         lap(kLapPerchGather);
-        birds_.update(dt, perches_, player_.pos);
+        if (!arcadeLife) birds_.update(dt, perches_, player_.pos);
         lap(kLapBirds);
         // WHAT LIVES ON THE WATER. Ticked beside the birds because it is the
         // same kind of thing -- a small population that follows the player --
@@ -1109,20 +1160,20 @@
         if (!lake_.wood) lake_.wood = [this](float x, float z) { return world_.terrain.woodBit(x, z); };
         lake_.padReachM =
             float(maxi(1, world_.viewChunks)) * float(CHUNK_VOX) * VOXEL_M;
-        lake_.update(dt, world_.terrain, player_.pos, forward());
+        if (!arcadeLife) lake_.update(dt, world_.terrain, player_.pos, forward());
         // ...AND ANY DUCKLING THAT WEPT THIS TICK GETS ITS DROPLET. The lake
         // queues world points rather than reaching into the particle pool --
         // see LakeLife::cryTick -- so this is the one line that joins them, and
         // it is the same shape as the arrow's landed/impact drains above.
         for (const Vec3 &t : lake_.tearsThisTick()) particles_.tear(t, simMs_);
-        lake_.publish(world_);
+        if (!arcadeLife) lake_.publish(world_);
         lap(kLapLake);
         // THE GROUND THE FLOCK FOLLOWS IS THE ONE EVERYTHING ELSE STANDS ON,
         // handed in rather than reached for -- see BirdFlock::update. The
         // generator's own height, not the walk's: a bird does not care about a
         // hole somebody dug, and asking the edit layer would cost a scan per
         // lookahead sample per bird per frame.
-        flock2_.update(dt, player_.pos,
+        if (!arcadeLife) flock2_.update(dt, player_.pos,
                        [this](float x, float z) {
                            return float(world_.terrain.heightVox(
                                             int(std::floor(x / VOXEL_M)),
@@ -1131,7 +1182,7 @@
                        // ...AND THE WOOD, which a bird thirty metres up was
                        // argued not to need -- see the note over its update.
                        &perches_);
-        flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots);
+        if (!arcadeLife) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots);
         lap(kLapFlock);
         // ...AND THE BUNNIES, on the generator's ground for the reason the
         // songbirds are: a rabbit does not care about a hole somebody dug, and
@@ -1145,6 +1196,7 @@
             edit_.update(dt);
             edit_.publish(world_, kBunnySlot0);
         } else {
+          if (!arcadeLife) {   // see arcadeLife -- the populations through the critters
             const WalkWorld bgw = groundWorld();
             { const Vec3 f = forward(); bunnies_.setFacing(f.x, f.z); }   // see colonyOrder
             bunnies_.update(dt, player_.pos,
@@ -1169,6 +1221,16 @@
                             [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                             // ...AND NOT ON THE BEACH -- see Bunnies::blocked.
                             [this](float x, float z) { return sandAt(x, z); });
+            // ...AND WHATEVER GAS THE SKUNKS LET GO -- see render/gas.h
+            for (const Bunnies::GasEvent &g : bunnies_.gasEvents()) {
+                gas_.emit(g.at, g.bx, g.bz, g.n, g.power, simMs_);
+                static const bool gasLog = std::getenv("V2_GAS_LOG") != nullptr;   // a TEST knob
+                if (gasLog) {
+                    const float dx = g.at.x - player_.pos.x, dz = g.at.z - player_.pos.z;
+                    std::printf("v2: skunk %s, %d puffs, %.1f m from you (%d live)\n", g.power > 0.5f ? "SPRAY" : "puff",
+                                g.n, double(std::sqrt(dx * dx + dz * dz)), gas_.live());
+                }
+            }
             // -- AND IF ONE OF THEM REACHED YOU ---------------------------
             //
             // (user 2026-09-19: "have the cobra attack the player instead of
@@ -1305,12 +1367,39 @@
                              [this](float x, float z) { return waterTopAt(x, z); },
                              [this](float x, float z) { return sandAt(x, z); });
             critters_.publish(world_, kCritterSlot0);
+          }   // !arcadeLife
             lap(kLapCritters);
             // The sparks are on the same clock as everything else in the band.
             // update() only retires what has run out -- a particle's position
             // is a closed form off its birth, so nothing here integrates.
             particles_.update(simMs_);
             particles_.publish(world_, simMs_);
+            gas_.update(simMs_);
+            gas_.publish(world_, simMs_);
+            // WALKED INTO IT: the notice, once a spell -- see drawNoticeGui
+            if (gas_.live() > 0) {
+                // ...AND IT HURTS (user 2026-09-29: "make the skunk gas bubbles
+                // damage the player"): one heart on the way in, then one every
+                // two seconds while any bubble holds the eye or the chest, so a
+                // crouch under a cloud is no shelter. A heart is the least
+                // Vitals::hurt takes, and at one a second the five went in five
+                // seconds -- a skunk would be deadlier than the bear. Flight is
+                // spared by Vitals::hurt, as for all damage.
+                const Vec3 eye = player_.eyePosition();
+                const Vec3 chest = (eye + player_.pos) * 0.5f;
+                const bool inGas = gas_.inCloud(eye, simMs_) || gas_.inCloud(chest, simMs_);
+                if (inGas && simMs_ - skunkedAtMs_ > 6000.0) {
+                    skunkedAtMs_ = simMs_;
+                    std::printf("v2: skunked\n");
+                    std::fflush(stdout);
+                }
+                if (inGas && simMs_ - gasHurtAtMs_ >= 2000.0) {
+                    gasHurtAtMs_ = simMs_;
+                    vitals_.hurt(1, "the skunk's gas got you");
+                    std::printf("v2: the skunk's gas got you (-1 heart)\n");
+                    std::fflush(stdout);
+                }
+            }
             lap(kLapParticles);
             hLife_ += hStop();
             // ...AND THE RED, AFTER EVERY POPULATION HAS PUBLISHED. It is
@@ -1629,8 +1718,10 @@
             // hideFlyerBand the room did on the way in. Both the room and that
             // hide are gone; the wood ticks while the buttons are up, so these
             // two publish with it.
-            flock_.publish(world_);
-            birds_.publish(world_);
+            if (!world_.levelOn()) {   // see arcadeLife
+                flock_.publish(world_);
+                birds_.publish(world_);
+            }
             hPub_ += hStop();
             world_.refitTlas();
         }
@@ -2097,6 +2188,8 @@
         tickFellLive(ctx, frameMs, streamMs);   // --fell-live only; see app_tests_interaction.inl
         tickEditLive(ctx);                      // V2_EDIT_LIVE only; same file
         tickCinemaTest(ctx);                    // V2_CINEMA_TEST only; ui/app_cinema.inl
+        tickWheelTest();                        // V2_WHEEL_TEST only; ui/app_cinema.inl
+        tickSpikeScan();                        // V2_SPIKE_SCAN only; ui/app_cinema.inl
         tickScreenshot(ctx);                    // the 6 key; world/app_sun.inl
         if (!opt_.shotPath.empty() || opt_.profile || !opt_.shotUi.empty()) {
             ++shotFrames_;

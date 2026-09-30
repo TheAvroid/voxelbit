@@ -52,12 +52,15 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <future>
 #include <vector>
 
 #include "core/vecmath.h"
 #include "world/world.h"
 #include "player/collide.h"
 #include "world/voxelworld.h"
+#include "ai/songgen.h"
+#include "voxel/vox.h"
 
 namespace v2 {
 
@@ -172,6 +175,7 @@ inline constexpr int kBirdLift[kBirdFrames] = {0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0};
 class Birds {
   public:
     bool ready() const { return ready_; }
+    float drawScale_ = 1.0f;   // see init: the songbirds' voxel over VOXEL_M
     int count() const {
         int n = 0;
         for (const Bird &b : birds_)
@@ -195,23 +199,31 @@ class Birds {
         terrain_ = &world.terrain;
         youngTree_ = world.youngTreeMask();
 
+        // THE USER'S OWN BIRDS BY DEFAULT (user 2026-09-29: "bring back my song
+        // birds. Add the landing mechanic to the song birds"): life/<name>/
+        // rotate/00..10 perched and /flight/00..06 in the air, at 10 cm. The
+        // grown ones (ai/songgen.h: blue jay, American robin, cardinal, pink
+        // robin, in the same slots) load with V2_SONGBIRD_GEN=1 -- see
+        // songgen::grown. The perch/take-off/land cycle is the same for both.
+        const bool grown = songgen::grown();
+        drawScale_ = grown ? songgen::voxelM() / VOXEL_M : 1.0f;
         for (int s = 0; s < kBirdSpecies; ++s) {
             std::vector<VoxModel> frames;
-            bool whole = true;
-            for (int f = 0; f < kBirdFrames; ++f) {
-                char path[600];
-                std::snprintf(path, sizeof(path), "%s/%s/rotate/%02d.vox", dir.c_str(), kNames[s],
-                              f);
+            bool okFiles = true;
+            for (int f = 0; f < kBirdFrames && okFiles; ++f) {
+                if (grown) { frames.push_back(songgen::perchFrame(songgen::Kind(s), f)); continue; }
+                char path[64];
+                std::snprintf(path, sizeof(path), "/%s/rotate/%02d.vox", kNames[s], f);
                 VoxModel mo;
                 std::string err;
-                if (!voxLoad(path, &mo, &err)) {
-                    std::fprintf(stderr, "v2: bird %s: %s -- species skipped\n", path, err.c_str());
-                    whole = false;
+                if (!voxLoad(dir + path, &mo, &err)) {
+                    std::fprintf(stderr, "v2: bird %s -- skipped\n", err.c_str());
+                    okFiles = false;
                     break;
                 }
                 frames.push_back(std::move(mo));
             }
-            if (!whole) continue;
+            if (!okFiles) continue;
 
             Species sp;
             for (int f = 0; f < kBirdFrames; ++f) {
@@ -247,6 +259,54 @@ class Birds {
                 sp.bz[f] = sz;
             }
             if (sp.model[0] < 0) continue;
+            // -- AND ITS FLIGHT: nine poses (songgen::airFrame), at the four
+            //    re-sampled headings in the 1 cm build (see songgen::gridLock) --
+            // -- ...OR, FOR THE HAND-MADE BIRD, ITS OWN SEVEN WINGBEATS: the
+            //    flight strip the flock flies, 00..06 for the flap, with 02
+            //    (wings level) as the glide and 03 (wings raised) as the flare
+            //    -- measured off the files: the wingtip rows sit at z 3 and 4.
+            if (!grown) {
+                static const int kPick[songgen::kAirFrames] = {0, 1, 2, 3, 4, 5, 6, 2, 3};
+                static_assert(songgen::kAirFrames == 9, "the glide and flare are frames 7 and 8");
+                int fm[songgen::kFlightFrames];
+                bool okAir = true;
+                for (int f = 0; f < songgen::kFlightFrames && okAir; ++f) {
+                    char path[64];
+                    std::snprintf(path, sizeof(path), "/%s/flight/%02d.vox", kNames[s], f);
+                    VoxModel mo;
+                    std::string err;
+                    int ax = 0, ay = 0, az = 0;
+                    if (!voxLoad(dir + path, &mo, &err) ||
+                        (fm[f] = world.addFlyerModel(mo, std::string(kNames[s]), &ax, &ay, &az, true)) < 0) {
+                        okAir = false;
+                        break;
+                    }
+                    sp.abx[0] = ax, sp.aby[0] = ay, sp.abz[0] = az;
+                }
+                if (okAir)
+                    for (int f = 0; f < songgen::kAirFrames; ++f) sp.air[0][f] = fm[kPick[f]];
+                sp.airYaws = okAir ? 1 : 0;
+            } else {
+                const int yaws = songgen::gridLock() ? songgen::kGridYaws : 1;
+                std::vector<std::future<VoxModel>> jobs;
+                for (int q = 0; q < yaws; ++q)
+                    for (int f = 0; f < songgen::kAirFrames; ++f)
+                        jobs.push_back(std::async(std::launch::async, [s, q, f] {
+                            return songgen::airFrame(songgen::Kind(s), f, float(q) * 0.39269908f);
+                        }));
+                bool okAir = true;
+                for (int q = 0; q < yaws; ++q)
+                    for (int f = 0; f < songgen::kAirFrames; ++f) {
+                        VoxModel mo = jobs[size_t(q * songgen::kAirFrames + f)].get();
+                        if (!okAir) continue;
+                        int ax = 0, ay = 0, az = 0;
+                        const int am = world.addFlyerModel(mo, std::string(kNames[s]), &ax, &ay, &az, true);
+                        if (am < 0) { okAir = false; continue; }
+                        sp.air[q][f] = am;
+                        sp.abx[q] = ax, sp.aby[q] = ay, sp.abz[q] = az;
+                    }
+                sp.airYaws = okAir ? yaws : 0;
+            }
             sp.ok = true;
             species_[s] = sp;
             ++loaded_;
@@ -344,6 +404,28 @@ class Birds {
             // A KILLED ONE IS NOT RE-PERCHED until you have left -- KillHold.
             if (!b.live && hold_.held(int(i))) continue;
 
+            // -- IN THE AIR: it flies until it lands or is gone ----------------
+            if (b.live && b.mode != kPerched) {
+                flyTick(&b, dt, trees, player, uint32_t(i));
+                continue;
+            }
+            // -- ...OR IT LEAVES (user 2026-09-29: "if the player is too close
+            //    to a perched song bird, it should take off and fly away") -----
+            // Startled inside kScareM of you; otherwise now and then of its own
+            // accord; and when its tree is felled under it.
+            if (b.live && !tooFar) {
+                if (b.leaveT < 0.0f) b.leaveT = 25.0f + 70.0f * hashUnit(0xB1D5u + uint32_t(i), uint32_t(nowMs_));
+                b.leaveT -= dt;
+                const float py = b.p.y - player.y;
+                const bool scared = !gLifeIgnoresPlayer && d2 < kScareM * kScareM && py < 12.0f && py > -3.0f;
+                const bool restless = b.leaveT <= 0.0f;
+                if (scared || restless || lost) {
+                    if (scared) ++scared_;
+                    takeOff(&b, trees, player, uint32_t(i), scared);
+                    continue;
+                }
+            }
+
             if (!b.live || tooFar || lost) {
                 Bird cand = b;
                 cand.live = false;
@@ -369,6 +451,25 @@ class Birds {
             }
             if (b.live) tick(&b);
         }
+        // V2_BIRD_STATS: how many are perched / taking off / cruising / landing,
+        // once a second -- a TEST knob, so a headless run can watch the cycle.
+        static const bool kStats = std::getenv("V2_BIRD_STATS") != nullptr;
+        if (kStats && int(nowMs_ / 1000.0) != int((nowMs_ - double(dt) * 1000.0) / 1000.0)) {
+            int n[4] = {0, 0, 0, 0}, withDest = 0;
+            float nearest = 1e9f;
+            for (const Bird &b : birds_) {
+                if (b.live && b.mode >= 0 && b.mode < 4) ++n[b.mode];
+                if (b.live && b.mode != kPerched && b.hasDest) {
+                    ++withDest;
+                    const Vec3 d = b.dest - b.p;
+                    nearest = minf(nearest, std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z));
+                }
+            }
+            std::printf("[birds] flying with a perch to go to: %d, nearest %.1f m from it\n", withDest, nearest);
+            std::printf("[birds] perched %d  take-off %d  cruise %d  landing %d  (landed so far %d)\n", n[0], n[1],
+                        n[2], n[3], landed_);
+            if (scared_) std::printf("[birds] startled by you so far: %d" "%c", scared_, 10);
+        }
     }
 
 
@@ -388,7 +489,7 @@ class Birds {
         // not -- leaving it out would be the same answer with nothing checking
         // that it is still the reason.
         for (const Bird &b : birds_)
-            if (b.live && !b.staged) out->push_back({b.p, "songbird", 0.12f, true, false});
+            if (b.live && !b.staged) out->push_back({b.p, "songbird", 0.12f, b.mode == kPerched, false});
     }
 
     void publish(World &world) const {
@@ -399,6 +500,10 @@ class Birds {
             const Species &sp = species_[size_t(b.species)];
             if (!b.live || !sp.ok) {
                 world.setFlyerInstance(slot, 0, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+                continue;
+            }
+            if (b.mode != kPerched && sp.airYaws) {   // in the air -- see flyTick
+                putAir(world, slot, b);
                 continue;
             }
 
@@ -457,7 +562,11 @@ class Birds {
             // quarters at any instant, which is the same four-way spread
             // without a second source of truth about which way a bird faces.
             const float ang = float(q) * 1.5707963f;
-            const float c = cosf(ang), s = sinf(ang);
+            const float k = drawScale_;   // the generated bird's voxel over VOXEL_M -- see init
+            // exact quarter turns on the grid (cosf(pi/2) is not 0 -- see songgen::gridLock)
+            const bool exactQ = songgen::gridLock();
+            const float c = (exactQ ? std::round(cosf(ang)) : cosf(ang)) * k,
+                        s = (exactQ ? std::round(sinf(ang)) : sinf(ang)) * k;
             // NO VOXEL_M IN HERE, and that is the difference between a bird and
             // a bird a tenth of its size. A FLYER model is meshed at VOXEL_M --
             // see addFlyerModel -- so its object space is ALREADY metres and the
@@ -466,7 +575,7 @@ class Birds {
             // copying one of those is how the scale got applied twice.
             // setFlyerInstance says so over itself; the butterflies build the
             // same rotation with a fade in place of this 1.
-            const float m[9] = {c, 0.0f, s, 0.0f, 1.0f, 0.0f, -s, 0.0f, c};
+            const float m[9] = {c, 0.0f, s, 0.0f, k, 0.0f, -s, 0.0f, c};
 
             // The mesh runs from its own corner and `p` is the middle of the
             // bird, so the translation is the centre less the half-box carried
@@ -590,8 +699,13 @@ class Birds {
             // The perch plus this frame's lift is the bird's own foot, which is
             // exactly what moves and all that moves.
             const float anchor[3] = {b.p.x, b.p.y + lift, b.p.z};
-            world.setFlyerInstance(slot, sp.model[fi], m, b.p.x - ox, b.p.y + lift, b.p.z - oz,
-                                   nullptr, true, spin, anchor);
+            // THE 1 cm BIRD ON THE GRID: a quarter turn already, and the
+            // translation snapped to whole cells -- see songgen::gridLock
+            const bool lock = songgen::gridLock();
+            const float tx = lock ? songgen::snapGrid(b.p.x - ox) : b.p.x - ox;
+            const float ty = lock ? songgen::snapGrid(b.p.y + lift) : b.p.y + lift;
+            const float tz = lock ? songgen::snapGrid(b.p.z - oz) : b.p.z - oz;
+            world.setFlyerInstance(slot, sp.model[fi], m, tx, ty, tz, nullptr, true, spin, anchor);
         }
         // AND THE BAND IS FLUSHED AFTER THIS HALF OF IT IS WRITTEN, not before.
         // The butterflies flush at the end of their own publish, and they run
@@ -710,6 +824,11 @@ class Birds {
     struct Species {
         bool ok = false;
         int model[kBirdFrames] = {-1};
+        // the flight poses, [heading][pose] -- see songgen::airFrame: four
+        // re-sampled headings in the 1 cm build, one otherwise
+        int air[songgen::kGridYaws][songgen::kAirFrames] = {};
+        int abx[songgen::kGridYaws] = {}, aby[songgen::kGridYaws] = {}, abz[songgen::kGridYaws] = {};
+        int airYaws = 0;
         // PER FRAME, because a quarter turn turns the footprint with it.
         int bx[kBirdFrames] = {0}, by[kBirdFrames] = {0}, bz[kBirdFrames] = {0};
     };
@@ -732,7 +851,19 @@ class Birds {
         int fi = 0, q = 0, fiWas = 0;
         float dth = 0.0f;      // radians turned since the last rendered frame
         bool started = false;  // ...so the first frame does not report a step
+        // -- IN THE AIR (see flyTick) -------------------------------------
+        int mode = 0;          // kPerched, kTakeoff, kCruise, kLanding
+        Vec3 v{0, 0, 0};       // velocity, m/s
+        float th = 0.0f;       // heading: forward is (sin th, cos th), the flock's convention
+        float modeT = 0.0f, clk = 0.0f;
+        float leaveT = -1.0f;  // seconds until it thinks about leaving on its own (<0: not yet dealt)
+        bool hasDest = false;  // a perch to land on; false: flying away for good
+        Vec3 dest{0, 0, 0};
+        float dtx = 0.0f, dtz = 0.0f;
+        Vec3 away{0, 0, 0};
+        int airFrame = 0;
     };
+    enum : int { kPerched = 0, kTakeoff, kCruise, kLanding };
 
     // -----------------------------------------------------------------------
     // WHERE IT IS IN ITS TURN, and HOW FAR IT TURNED TO GET THERE.
@@ -752,6 +883,181 @@ class Birds {
     // The sign follows from continuity. At the wrap the quarter steps by -90 and
     // the frame index drops by ten, so 11 * step = -90: the bird turns the
     // negative way, 8.2 degrees at a time.
+    // -----------------------------------------------------------------------
+    // THE FLIGHT, all of it procedural (user 2026-09-29: "program the song
+    // birds to be able to land on trees and perch, and perched birds can leave
+    // the trees and fly away ... all procedurally generated animations").
+    //
+    //   TAKE-OFF  half a second of fast beats, up and AWAY -- from you if you
+    //             startled it, else any way it pleases.
+    //   CRUISE    a songbird's BOUNDING flight: a burst of beats, then the wings
+    //             folded for a dip (songgen's glide pose), toward a perch in
+    //             another tree found for it at take-off; flying a little high and
+    //             coming down to it.
+    //   LANDING   the last few metres: slowing, the beats slower, then the FLARE
+    //             (wings high, feet down) and it settles onto the branch -- where
+    //             the perched strip takes over.
+    // No perch to go to: it flies away for good and its slot is dealt again out
+    // of sight, as every recycle is.
+    // -----------------------------------------------------------------------
+    static constexpr float kScareM = 7.0f;       // a bird you walk up to goes
+    static constexpr float kCruiseMps = 7.0f;
+    static constexpr float kLandM = 4.0f;        // where the landing begins
+    void takeOff(Bird *b, const std::vector<Solid> &trees, const Vec3 &player, uint32_t salt, bool scared) {
+        if (!species_[size_t(b->species)].airYaws) {   // no flight poses: the old re-perch
+            b->leaveT = 30.0f;
+            return;
+        }
+        // which way: away from you when you startled it, else anywhere
+        float ax = b->p.x - player.x, az = b->p.z - player.z;
+        const float al = std::sqrt(ax * ax + az * az);
+        if (!scared || al < 0.1f) {
+            const float a = hashUnit(0x7A4Eu + salt, uint32_t(nowMs_)) * 6.2831853f;
+            ax = std::cos(a), az = std::sin(a);
+        } else {
+            ax /= al, az /= al;
+        }
+        b->away = Vec3(ax, 0.0f, az);
+        // A NEW PERCH, searched round a point 25 m out that way (tryPerch looks
+        // round its `player` argument), never its own tree, never close to you
+        // -- ...ASKED EIGHT TIMES. One tryPerch rolls twenty trees out of the
+        //    whole 115 m gather and keeps only those near `centre`, so a single
+        //    call found a perch for one bird in five and the rest flew off for
+        //    good (V2_BIRD_STATS: 1-4 of ~20 flying birds had somewhere to go).
+        //    A take-off is rare; eight searches cost nothing.
+        const Vec3 centre(b->p.x + ax * 25.0f, player.y, b->p.z + az * 25.0f);
+        b->hasDest = false;
+        Bird cand = *b;
+        for (int t = 0; t < 8 && !b->hasDest; ++t) {
+            cand = *b;
+            cand.live = false;
+            tryPerch(&cand, trees, centre, salt * 8u + uint32_t(t) + 0x51u, /*displaced=*/true);
+            const float tdx = cand.tx - b->tx, tdz = cand.tz - b->tz;
+            const float cpx = cand.p.x - player.x, cpz = cand.p.z - player.z;
+            b->hasDest = cand.live && tdx * tdx + tdz * tdz > kBirdOneTreeM * kBirdOneTreeM &&
+                         cpx * cpx + cpz * cpz > 12.0f * 12.0f;
+        }
+        if (b->hasDest) {
+            b->dest = cand.p;
+            b->dtx = cand.tx, b->dtz = cand.tz;
+        }
+        b->mode = kTakeoff;
+        b->modeT = 0.0f;
+        b->clk = hashUnit(0x3C1Au + salt, uint32_t(nowMs_)) * 3.0f;
+        b->v = Vec3(ax * 3.0f, 4.0f, az * 3.0f);
+        b->th = std::atan2(ax, az);
+        b->dth = 0.0f;
+    }
+
+    void flyTick(Bird *b, float dt, const std::vector<Solid> &trees, const Vec3 &player, uint32_t salt) {
+        (void)trees;
+        b->modeT += dt;
+        b->clk += dt;
+        const float pdx = b->p.x - player.x, pdz = b->p.z - player.z;
+        // gone: out of reach, or a fly-away that has had its time
+        if (pdx * pdx + pdz * pdz > kBirdDropM * kBirdDropM || (!b->hasDest && b->modeT > 14.0f)) {
+            b->live = false;
+            b->mode = kPerched;
+            return;
+        }
+        // where it is heading
+        Vec3 aim;
+        float speed = kCruiseMps;
+        float dist = 1e9f;
+        if (b->hasDest) {
+            const Vec3 d = b->dest - b->p;
+            const float hd = std::sqrt(d.x * d.x + d.z * d.z);
+            dist = std::sqrt(hd * hd + d.y * d.y);
+            if (b->mode == kCruise && dist < kLandM) b->mode = kLanding, b->modeT = 0.0f;
+            aim = (b->mode == kLanding) ? b->dest + Vec3(0.0f, 0.15f, 0.0f)
+                                        : b->dest + Vec3(0.0f, 1.0f + minf(3.0f, hd * 0.12f), 0.0f);
+            if (b->mode == kLanding) speed = clampf(dist * 1.8f, 0.8f, 5.0f);
+        } else {
+            aim = b->p + b->away * 30.0f + Vec3(0.0f, 8.0f, 0.0f);
+        }
+        if (b->mode == kTakeoff && b->modeT > 0.5f) b->mode = kCruise, b->modeT = 0.0f;
+        // steer: the velocity eases toward the aim, harder when landing
+        Vec3 want = aim - b->p;
+        const float wl = std::sqrt(want.x * want.x + want.y * want.y + want.z * want.z);
+        if (wl > 1e-4f) want = want * (speed / wl);
+        const float k = 1.0f - std::exp(-(b->mode == kLanding ? 6.0f : b->mode == kTakeoff ? 1.5f : 2.5f) * dt);
+        b->v = b->v + (want - b->v) * k;
+        // the bound: a small rise on the beats, a dip on the glide
+        const bool glide = b->mode == kCruise && std::fmod(b->clk, 1.1f) > 0.65f;
+        if (b->mode == kCruise) b->v.y += (glide ? -1.6f : 1.1f) * dt;
+        b->p = b->p + b->v * dt;
+        if (std::fabs(b->v.x) + std::fabs(b->v.z) > 0.2f) {
+            const float want_th = std::atan2(b->v.x, b->v.z);
+            float dd = want_th - b->th;
+            while (dd > 3.14159265f) dd -= 6.2831853f;
+            while (dd < -3.14159265f) dd += 6.2831853f;
+            b->th += dd * (1.0f - std::exp(-8.0f * dt));
+        }
+        // the pose
+        if (b->mode == kTakeoff) b->airFrame = int(b->clk * 26.0f) % songgen::kFlightFrames;
+        else if (b->mode == kLanding && dist < 1.3f) b->airFrame = songgen::kAirFlare;
+        else if (b->mode == kLanding) b->airFrame = int(b->clk * 13.0f) % songgen::kFlightFrames;
+        else b->airFrame = glide ? songgen::kAirGlide : int(b->clk * 18.0f) % songgen::kFlightFrames;
+        // down on the branch
+        // (0.3 m, not 0.1: at the landing's 0.8 m/s floor a 0.1 m sphere is
+        //  crossed in one frame and missed, and the bird hovered 0.2 m off the
+        //  branch until the 4 s clock -- the flare covers the last hop)
+        if (b->mode == kLanding && (dist < 0.3f || b->modeT > 4.0f)) {
+            ++landed_;
+            b->p = b->dest;
+            b->tx = b->dtx, b->tz = b->dtz;
+            b->mode = kPerched;
+            b->v = Vec3(0, 0, 0);
+            b->leaveT = 25.0f + 70.0f * hashUnit(0xB1D6u + salt, uint32_t(nowMs_));
+            b->started = false;
+        }
+    }
+
+    // A BIRD IN THE AIR, DRAWN -- the flock's placement, feet (the pose's own
+    // origin) on the bird's point. In the 1 cm build it never leaves the grid:
+    // heading quantised to 16, the sub-quarter part baked into the model, the
+    // rest an exact quarter turn, translation snapped (see songgen::gridLock).
+    void putAir(World &world, int slot, const Bird &b) const {
+        const Species &sp = species_[size_t(b.species)];
+        const bool lock = songgen::gridLock();
+        const float k = drawScale_;
+        const float phi = 3.14159265f - b.th;   // from -z toward +x
+        float m[9];
+        int sub = 0;
+        if (lock) {
+            int idx = int(std::lround(phi / 0.39269908f));
+            idx = ((idx % 16) + 16) % 16;
+            sub = idx % songgen::kGridYaws;
+            const int quarter = idx / songgen::kGridYaws;
+            static const float kC[4] = {1.0f, 0.0f, -1.0f, 0.0f}, kS[4] = {0.0f, -1.0f, 0.0f, 1.0f};
+            const float c = kC[quarter] * k, sn = kS[quarter] * k;
+            const float mm[9] = {c, 0.0f, sn, 0.0f, k, 0.0f, -sn, 0.0f, c};
+            for (int q = 0; q < 9; ++q) m[q] = mm[q];
+        } else {
+            // yaw, and a pitch off the climb
+            const float a = -phi;
+            const float hs = std::sqrt(b.v.x * b.v.x + b.v.z * b.v.z);
+            const float pitch = clampf(std::atan2(b.v.y, maxf(0.5f, hs)), -0.45f, 0.45f);
+            const float c = std::cos(a), sa = std::sin(a), cp = std::cos(pitch), spn = std::sin(pitch);
+            // RotY(a) * RotX(pitch)
+            const float mm[9] = {c, sa * spn, sa * cp, 0.0f, cp, -spn, -sa, c * spn, c * cp};
+            for (int q = 0; q < 9; ++q) m[q] = mm[q] * k;
+        }
+        const int model = sp.air[sub][b.airFrame];
+        // the feet of the flight grid: its centre across, 8 cm up (songgen::bird)
+        // -- or the hand-made strip's bottom row, whose voxel is the game's
+        const float lx = 0.5f * float(sp.abx[sub]) * VOXEL_M;
+        const float ly = songgen::grown() ? (0.08f / songgen::voxelM()) * VOXEL_M : 0.5f * VOXEL_M;
+        const float lz = 0.5f * float(sp.abz[sub]) * VOXEL_M;
+        const float ox = m[0] * lx + m[1] * ly + m[2] * lz;
+        const float oy = m[3] * lx + m[4] * ly + m[5] * lz;
+        const float oz = m[6] * lx + m[7] * ly + m[8] * lz;
+        float tx = b.p.x - ox, ty = b.p.y - oy, tz = b.p.z - oz;
+        if (lock) tx = songgen::snapGrid(tx), ty = songgen::snapGrid(ty), tz = songgen::snapGrid(tz);
+        const float anchor[3] = {b.p.x, b.p.y, b.p.z};
+        world.setFlyerInstance(slot, model, m, tx, ty, tz, nullptr, true, nullptr, anchor);
+    }
+
     void tick(Bird *b) {
         const double cyc = double(kBirdFrames) * double(kBirdStepMs);
         const double t = fmod(nowMs_ + b->phase, cyc);
@@ -905,7 +1211,7 @@ class Birds {
             // WHERE, not about what -- "the birds should be oak and pine
             // forests only. I only want them disabled in the desert".
             if (terrain_ && terrain_->desertMix(s.cx, s.cz) >= 0.5f) continue;
-            if (terrain_ && terrain_->arcticMix(s.cx, s.cz) >= 0.5f) continue;   // ...nor the ice
+            if (terrain_ && terrain_->arcticAny(s.cx, s.cz) >= 0.5f) continue;   // ...nor the ice
             const float tall = s.top - s.baseY;
             if (tall < kBirdMinTreeM) continue;
             // -- NOT IN A GROWING TREE (user 2026-09-27: "prevent birds from
@@ -1045,6 +1351,8 @@ class Birds {
     Species species_[kBirdSpecies];
     const VoxelTerrain *terrain_ = nullptr;   // see init -- which wood a perch is in
     double nowMs_ = 0.0;
+    int landed_ = 0;   // see V2_BIRD_STATS
+    int scared_ = 0;   // ditto: take-offs because you came within kScareM
     int loaded_ = 0;
     bool ready_ = false;
 };

@@ -173,9 +173,14 @@ inline Lake lakeAt(const WalkWorld &w, float x, float z) {
 inline bool inLake(const Lake &l, float y) { return l.any && y >= l.bedM && y < l.topM; }
 
 inline bool insideWorld(const WalkWorld &w, const Vec3 &p) {
-    if (!w.terrain) return false;
+    // NO TERRAIN IS NOT NOTHING TO HIT (user 2026-09-29: "in the arcade mode,
+    // the bullets dont cause an impact anymore"). The arcade's walk world drops
+    // the wood's ground (it stood over Nuketown's floor -- see App::walkWorld),
+    // and this returned false before it ever asked the solids -- the level is
+    // one of them -- so every round flew through every wall.
     const int i = int(floorf(p.x / VOXEL_M)), j = int(floorf(p.z / VOXEL_M));
     const int y = int(floorf(p.y / VOXEL_M));
+    if (!w.terrain) return solidsContain(w.solids, w.solidCount, p.x, p.y, p.z, VOXEL_M);
     // ...AND A PIT IS NOT GROUND. An arrow used to bury itself in a phantom
     // surface over a hole and a flier used to turn away from ground that was
     // no longer there -- the same fault as the walk, in two more verbs.
@@ -194,6 +199,17 @@ class Player {
     float vy = 0.0f;
     bool onGround = false;
     bool fly = false;
+    // THE WHEEL SETS THE FLIGHT SPEED (user 2026-09-29: "when I am flying, let
+    // the scroll wheel adjust the speed of flight"). A multiplier on the x12
+    // below, a quarter to eight, stepped by a fixed ratio per notch so every
+    // notch feels like the same change. It survives landing: the next take-off
+    // is at the speed you chose.
+    float flySpeedMul = 1.0f;
+    static constexpr float kFlySpeedMin = 0.25f, kFlySpeedMax = 8.0f, kFlySpeedStep = 1.25f;
+    void nudgeFlySpeed(float notches) {
+        flySpeedMul = clampf(flySpeedMul * powf(kFlySpeedStep, notches), kFlySpeedMin, kFlySpeedMax);
+        if (fabsf(flySpeedMul - 1.0f) < 0.03f) flySpeedMul = 1.0f;   // the default is reachable again
+    }
     // IS THE BODY IN A LAKE. Swimming costs a tenth of what walking does (see
     // kExhSwim), and the drain has no other way to tell water from ground.
     bool swimming() const { return swimming_; }
@@ -571,7 +587,7 @@ class Player {
         if (fly) {
             // x12, doubled from x6 (user 2026-09-27: "also double the flight
             // speed") -- the climb and the dive with it, since vt reads spd.
-            const float spd = walk * 12.0f * (sprint ? sprintMul : 1.0f);
+            const float spd = walk * 12.0f * flySpeedMul * (sprint ? sprintMul : 1.0f);
             const float k = 1.0f - expf(-10.0f * dt);
             hvx_ += (move.x * spd - hvx_) * k;
             hvz_ += (move.z * spd - hvz_) * k;

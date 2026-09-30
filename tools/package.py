@@ -213,6 +213,7 @@ def stage():
             shutil.copy2(src, dst)
             copied += os.path.getsize(src)
     print('  app      %s' % human(copied))
+    strip_shaders(app)
 
     content = 0
     for src_rel, dst_rel in CONTENT:
@@ -230,6 +231,72 @@ def stage():
             content += os.path.getsize(src)
     print('  content  %s' % human(content))
     return copied + content
+
+
+# ---------------------------------------------------------------------------
+# THE SHIPPED SHADERS LOSE THEIR COMMENTS. (2026-09-29, "prevent copy cats".)
+#
+# Falcor compiles Slang at load, so voxelbit's own shaders go out as SOURCE --
+# 13k lines in which the comments are most of the explanation of how and why.
+# The stage copy is stripped; the repository and the build keep every word.
+#
+# NEWLINES SURVIVE. A block comment becomes as many blank lines as it spanned,
+# so a compile error on a player's machine still names the line it would in
+# the source. Only shaders/v1 is touched: nrcsdk/ and sharc/ are NVIDIA's, and
+# their copyright headers must travel with them. The one MIT notice among ours
+# (Clouds.slang, procedural-clouds) is carried by license.txt, section 6.
+#
+# A scan, not a regex: quotes appear inside comments ("Voronoi Texture") and a
+# regex that honoured strings would open one there.
+# ---------------------------------------------------------------------------
+SHADER_EXTS = ('.slang', '.slangh', '.hlsli', '.h')
+SHADER_KEEP = ('nrcsdk', 'sharc')
+
+
+def strip_comments(src):
+    out, i, n = [], 0, len(src)
+    while i < n:
+        c = src[i]
+        two = src[i:i + 2]
+        if two == '//':
+            j = src.find('\n', i)
+            i = n if j < 0 else j
+        elif two == '/*':
+            j = src.find('*/', i + 2)
+            j = n if j < 0 else j + 2
+            out.append('\n' * src.count('\n', i, j))
+            i = j
+        elif c == '"':
+            j = i + 1
+            while j < n and src[j] != '"' and src[j] != '\n':
+                j += 2 if src[j] == '\\' else 1
+            out.append(src[i:j + 1])
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return '\n'.join(line.rstrip() for line in ''.join(out).split('\n'))
+
+
+def strip_shaders(app):
+    root = os.path.join(app, 'shaders', 'v1')
+    if not os.path.isdir(root):
+        sys.exit('package: no shaders/v1 in the stage -- the Release layout changed')
+    before = after = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SHADER_KEEP]
+        for name in filenames:
+            if not name.endswith(SHADER_EXTS):
+                continue
+            path = os.path.join(dirpath, name)
+            with open(path, encoding='utf-8') as f:
+                src = f.read()
+            dst = strip_comments(src)
+            with open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write(dst)
+            before += len(src)
+            after += len(dst)
+    print('  shaders  comments stripped, %s -> %s' % (human(before), human(after)))
 
 
 # ---------------------------------------------------------------------------

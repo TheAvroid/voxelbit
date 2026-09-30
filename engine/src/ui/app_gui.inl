@@ -1536,32 +1536,104 @@
                 cardSkin skin;
                 px3Font face(px3_);
                 ImGui::SetNextWindowPos(ImVec2(fbW * 0.5f, fbH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-                // ROUND, AND THE BUTTONS PILLS (user 2026-09-27: "make the menu
-                // have rounded corners. make all the boxes round ... make the
-                // boxes inside the main box pill shaped"). ImGui clamps a
-                // rounding to half the shorter side, so 999 is a full pill.
-                // cardEdge follows WindowRounding, so the gold edge curves too.
-                ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, maxf(12.0f, fbH * 0.018f));
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 999.0f);
-                ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 999.0f);
+                // -- NO BOX, AND THE BIOMES ARE THE WEBSITE'S GOLD BUTTON (user
+                //    2026-09-29: "remove the outerline/box on the teleport box.
+                //    make the biome lavels a gold button, like the download
+                //    button on the website") ----------------------------------
+                // The window is only a layout now: no fill, no border, no gold
+                // edge. Each biome is voxelbit.net's .dl -- a pill, a vertical
+                // gradient #ffe9a6 -> #ffd76a (46%) -> #e0a72e, dark #241a05
+                // text, a soft drop shadow, a 1 px white highlight under its top
+                // edge, and a 3 px lift on hover -- drawn by hand, since ImGui
+                // has no gradient for a rounded shape: one scanline at a time.
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(0, 0, 0, 0));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
                 ImGui::Begin("##v2biomes", nullptr, cardWinFlags() | ImGuiWindowFlags_NoMove);
                 if (!px3_) ImGui::SetWindowFontScale(v2FontPx(fbH) / maxf(1.0f, ImGui::GetFontSize()));
                 const float bw = maxf(220.0f, fbH * 0.16f);
-                // CENTRED over the buttons (user 2026-09-27: "make the teleport
-                // text in the middle"): the buttons set the card's width, so the
-                // heading is placed on theirs, which is known on the first frame.
-                ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x +
-                                     maxf(0.0f, (bw - ImGui::CalcTextSize("teleport").x) * 0.5f));
-                cardHead("teleport");
-                ImGui::Spacing();
-                for (size_t i = 0; i < items.size(); ++i) {
-                    const std::string label =
-                        items[i].name + (items[i].here ? "  (here)" : "") + "##b" + std::to_string(i);
-                    if (ImGui::Button(label.c_str(), ImVec2(bw, 0.0f))) pick = int(i);
+                const float bh = ImGui::GetFrameHeight() * 1.35f;
+                const float sc = bh / 30.0f;   // the site's px, scaled to this pill
+                ImDrawList *dl = ImGui::GetWindowDrawList();
+                // THE HEADING, with a dark ring so it reads over any ground now
+                // that nothing is behind it.
+                {
+                    const char *head = "teleport";
+                    const ImVec2 ts = ImGui::CalcTextSize(head);
+                    ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x + maxf(0.0f, (bw - ts.x) * 0.5f));
+                    const ImVec2 at = ImGui::GetCursorScreenPos();
+                    const float o = maxf(1.0f, sc * 1.2f);
+                    for (int k = 0; k < 8; ++k) {
+                        const float a = float(k) * 0.785398f;
+                        dl->AddText(ImVec2(at.x + cosf(a) * o, at.y + sinf(a) * o), IM_COL32(0, 0, 0, 170), head);
+                    }
+                    cardHead(head);
                 }
-                cardEdge();
+                ImGui::Dummy(ImVec2(bw, bh * 0.35f));
+                auto lerpCol = [](const float *a, const float *b, float t, float alpha) {
+                    return IM_COL32(int(a[0] + (b[0] - a[0]) * t), int(a[1] + (b[1] - a[1]) * t),
+                                    int(a[2] + (b[2] - a[2]) * t), int(alpha * 255.0f));
+                };
+                static const float kTop[3] = {255, 233, 166}, kMid[3] = {255, 215, 106}, kBot[3] = {224, 167, 46};
+                // HALF THE GAP (user 2026-09-29: "decrease the gaps in between
+                // the teleport pills by half"): it was two item spacings plus a
+                // 0.28-pill spacer; now one spacing of half that.
+                const float gap = 0.5f * (2.0f * ImGui::GetStyle().ItemSpacing.y + bh * 0.28f);
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, gap));
+                for (size_t i = 0; i < items.size(); ++i) {
+                    // NO "(here)" (user 2026-09-29: "remove the (here) in the biome menu")
+                    const std::string &text = items[i].name;
+                    const ImVec2 c0 = ImGui::GetCursorScreenPos();
+                    ImGui::PushID(int(i));
+                    if (ImGui::InvisibleButton("##gold", ImVec2(bw, bh))) pick = int(i);
+                    const bool hovNow = ImGui::IsItemHovered();
+                    // THE HOVER EASES IN AND OUT, as the site's 0.16 s ease does
+                    // ("make the hover transition smooth, not instant"): each pill
+                    // keeps its own 0..1 and chases the hover with a ~50 ms time
+                    // constant. (Not ImGui's state storage: that reaches GImGui,
+                    // which Falcor.dll does not export -- the link fails.)
+                    static float pillEase[32] = {};
+                    float &ease = pillEase[i & 31u];
+                    ease += ((hovNow ? 1.0f : 0.0f) - ease) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.05f));
+                    const float hv = ease;
+                    ImGui::PopID();
+                    const float lift = -3.0f * sc * hv;
+                    const float x0 = c0.x, x1 = c0.x + bw, y0 = c0.y + lift, y1 = y0 + bh, r = bh * 0.5f;
+                    dl->PushClipRectFullScreen();
+                    // the drop shadow: 0 4.5px 15px rgba(0,0,0,.45), deeper on hover
+                    const float sy = (4.5f + 3.0f * hv) * sc, blur = (15.0f + 4.5f * hv) * sc;
+                    const float sa = 0.45f + 0.05f * hv;
+                    for (int k = 6; k >= 1; --k) {
+                        const float e = blur * float(k) / 12.0f;
+                        dl->AddRectFilled(ImVec2(x0 - e, y0 + sy - e), ImVec2(x1 + e, y1 + sy + e),
+                                          IM_COL32(0, 0, 0, int(255.0f * sa / 6.0f)), r + e);
+                    }
+                    // the pill, scanline by scanline down the gradient
+                    const int rows = maxi(2, int(bh));
+                    for (int y = 0; y < rows; ++y) {
+                        const float t = (float(y) + 0.5f) / float(rows);
+                        const float dy = (float(y) + 0.5f) - r;
+                        const float in = r - sqrtf(maxf(0.0f, r * r - dy * dy));
+                        const ImU32 col = t < 0.46f ? lerpCol(kTop, kMid, t / 0.46f, 1.0f)
+                                                    : lerpCol(kMid, kBot, (t - 0.46f) / 0.54f, 1.0f);
+                        dl->AddRectFilled(ImVec2(x0 + in, y0 + float(y)), ImVec2(x1 - in, y0 + float(y) + 1.0f), col);
+                    }
+                    // a soft rim so the scanlined ends are not stair-stepped
+                    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(224, 167, 46, 150), r, 0, 1.0f);
+                    // inset 0 1px 0 rgba(255,255,255,.55)
+                    {
+                        const float dy = 1.5f - r, in = r - sqrtf(maxf(0.0f, r * r - dy * dy));
+                        dl->AddRectFilled(ImVec2(x0 + in, y0 + 1.0f), ImVec2(x1 - in, y0 + 2.0f),
+                                          IM_COL32(255, 255, 255, 140));
+                    }
+                    const ImVec2 ts = ImGui::CalcTextSize(text.c_str());
+                    dl->AddText(ImVec2(x0 + (bw - ts.x) * 0.5f, y0 + (bh - ts.y) * 0.5f), IM_COL32(36, 26, 5, 255),
+                                text.c_str());
+                    dl->PopClipRect();
+                }
+                ImGui::PopStyleVar(1);   // the pills' spacing
                 ImGui::End();
-                ImGui::PopStyleVar(3);
+                ImGui::PopStyleVar(1);
+                ImGui::PopStyleColor(1);
                 if (pick >= 0) {
                     close = true;
                     respawnToBiome(items[size_t(pick)].key);

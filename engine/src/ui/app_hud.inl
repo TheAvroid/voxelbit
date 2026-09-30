@@ -634,6 +634,27 @@
                        /*tracking=*/1.5f);
         }
 
+        // -- "you got skunked" UNDER THE CROSSHAIR, in the gas's own green,
+        //    for two and a half seconds after you walk into a skunk's cloud --
+        {
+            const double age = simMs_ - skunkedAtMs_;
+            if (age >= 0.0 && age < 2500.0) {
+                const float a = age < 200.0 ? float(age / 200.0) : age > 1800.0 ? float((2500.0 - age) / 700.0) : 1.0f;
+                noticeText(pGui, "you got skunked", cw * 0.5f, ch * 0.5f + 60.0f * noticeUi_, 0.6f, a,
+                           ImVec4(0.78f, 0.82f, 0.40f, 1.0f), /*tracking=*/1.5f);
+            }
+        }
+        // -- THE FLIGHT SPEED, for a second and a half after the wheel sets it --
+        {
+            const double age = simMs_ - flySpeedAtMs_;
+            if (age >= 0.0 && age < 1500.0 && player_.fly) {
+                const float a = age > 1000.0 ? float((1500.0 - age) / 500.0) : 1.0f;
+                char lbl[32];
+                std::snprintf(lbl, sizeof(lbl), "flight speed x%.2g", double(player_.flySpeedMul));
+                noticeText(pGui, lbl, cw * 0.5f, ch * 0.5f + 60.0f * noticeUi_, 0.5f, a,
+                           ImVec4(0.93f, 0.93f, 0.9f, 1.0f), /*tracking=*/1.5f);
+            }
+        }
         // THE "press g to respawn" HINT IS GONE (user 2026-09-26: "remove the
         // press g to respawn text"). [G] itself still respawns; noticeKeyLine
         // is kept for any later key prompt.
@@ -1185,7 +1206,7 @@
             "                        nearest one, /where says where you\n"
             "                        are, /help lists them. ENTER runs, ESC cancels\n"
             "  I  or  U             ASSET EDITOR -- a deck in the sky, with the\n"
-            "                        porcupine standing in the middle of it\n"
+            "                        frog in the middle of it; B swaps in the bonsai\n"
             "  G                     RESPAWN -- a random dry spot in a measured forest,\n"
             "                        or the next biome on the classic map\n"
             "  ctrl+G                REFRESH -- the wood as it was generated: every\n"

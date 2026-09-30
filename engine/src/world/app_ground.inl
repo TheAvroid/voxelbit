@@ -333,7 +333,7 @@
             if (world_.levelSolid(&lv)) wideSolids_.push_back(lv);
         }
         WalkWorld w;
-        w.terrain = &world_.terrain;
+        w.terrain = world_.levelOn() ? nullptr : &world_.terrain;   // see walkWorld
         w.edits = &world_.editStore();
         w.solids = wideSolids_.data();
         w.solidCount = int(wideSolids_.size());
@@ -371,7 +371,13 @@
             if (world_.levelSolid(&lv)) solids_.push_back(lv);
         }
         WalkWorld w;
-        w.terrain = &world_.terrain;
+        // -- NO WOOD UNDER THE ARCADE (user 2026-09-29: "in the arcade, im
+        //    still spawning on top of the invisible cieling") ----------------
+        // The note above assumed the level floats 640 m over the wood; the
+        // joined world's exterior plain now stands at ~649 m under it, 8 m ABOVE
+        // Nuketown's floor (641 m) -- an invisible sheet of wood ground the walk
+        // stood you on. In the level the level is the whole ground.
+        w.terrain = world_.levelOn() ? nullptr : &world_.terrain;
         // ...AND WHERE THE HOLES ARE. The ground is the generator plus the
         // edits, and a swing that asked only the first could not see a pit it
         // had dug a moment ago -- see TerrainProbe.

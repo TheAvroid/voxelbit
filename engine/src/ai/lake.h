@@ -27,6 +27,8 @@
 #include <string>
 #include <vector>
 
+#include "ai/duckgen.h"
+#include "ai/fishgen.h"
 #include "world/world.h"
 #include "player/collide.h"
 #include "world/shore.h"
@@ -1211,6 +1213,21 @@ class LakeLife {
     // no dragonfly art still gets its fish.
     // -----------------------------------------------------------------------
     bool load(World &world, const std::string &lifeDir, const std::string &decorDir) {
+        // -- THE FISH ARE GROWN NOW (user 2026-09-29: "replace the fish with
+        //    their procedral fish counterpart. salmon, catfish, bass, blue gill,
+        //    and any others Ive missed") -- ai/fishgen.h, on mammalgen's rules:
+        //    all eight at their originals' sizes, frame counts and colours. The
+        //    hand-made strips below are the default again; V2_FISH_GEN=1 grows these.
+        if (!oldFish()) {
+            loadGen(world, fishgen::kSalmon, &salmon_, "salmon");
+            loadGen(world, fishgen::kBass, &bass_, "bass");
+            loadGen(world, fishgen::kKoi, &koi_, "koi");
+            loadGen(world, fishgen::kMinnow, &minnow_, "minnow");
+            loadGen(world, fishgen::kCatfish, &catfish_, "catfish");
+            loadGen(world, fishgen::kBluegill, &bluegill_, "blue gill");
+            loadGen(world, fishgen::kBetta, &betta_, "betta");
+            loadGen(world, fishgen::kCod, &cod_, "cod");
+        } else {
         loadStrip(world, lifeDir + "/salmon", kSalmonFrames, &salmon_, "salmon");
         loadStrip(world, lifeDir + "/bass", kSalmonFrames, &bass_, "bass");
         // -- THE KOI'S TWELVE FRAMES ARE INSIDE ONE FILE ------------------
@@ -1241,12 +1258,40 @@ class LakeLife {
         loadStrip(world, lifeDir + "/blue_gill", kSalmonFrames, &bluegill_, "blue gill");
         loadStrip(world, lifeDir + "/betta", kBettaFrames, &betta_, "betta");
         loadStrip(world, lifeDir + "/cod", kCodFrames, &cod_, "cod");
+        }   // the hand-made fish
 
         // THE DUCKS ARE TWO SINGLE MODELS, not strips -- base.vox is the mother
         // and baby.vox the duckling, and neither has a paddle cycle. A duck is
         // carried by the water rather than by its own animation, so a still
         // model reads correctly in a way a still fish would not.
-        {
+        // -- THE MALLARD AND HER DUCKLINGS ARE GROWN NOW (user 2026-09-29:
+        //    "procedurally generate the mallards and the ducklings") -- see
+        //    ai/duckgen.h. Every clip of a species goes into its model list in
+        //    order (swim, dabble, preen, look), all on one grid, and putDuck picks
+        //    the frame. The hand-made pair below is the default again; V2_DUCK_GEN=1 grows these.
+        if (!oldDucks()) {
+            for (int i = 0; i < 2; ++i) {
+                const duckgen::Species sp = i ? duckgen::kDuckling : duckgen::kHen;
+                VoxModel first;
+                for (int c = 0; c < duckgen::kClipCount; ++c)
+                    for (int f = 0; f < duckgen::framesOf(c); ++f) {
+                        VoxModel mo = duckgen::frame(sp, c, f);
+                        int sx = 0, sy = 0, sz = 0;
+                        const int m = world.addFlyerModel(mo, i ? "duckling" : "duck", &sx, &sy, &sz, true, 1);
+                        if (m < 0) continue;
+                        (i ? duckB_ : duckM_).push_back(m);
+                        if (c == 0 && f == 0) {
+                            first = mo;
+                            (i ? babyHX_ : duckHX_) = 0.5f * float(sx) * VOXEL_M;
+                            (i ? babyHY_ : duckHY_) = 0.5f * float(sy) * VOXEL_M;
+                            (i ? babyHZ_ : duckHZ_) = 0.5f * float(sz) * VOXEL_M;
+                            (i ? babyR_ : duckR_) = maxf(0.5f * float(sx) * VOXEL_M, 0.35f * float(sz) * VOXEL_M);
+                        }
+                    }
+                if (i) scanBabyEyes(first);
+            }
+            genDucks_ = !duckM_.empty() && !duckB_.empty();
+        } else {
             const char *kD[2] = {"/duck/base.vox", "/duck/baby.vox"};
             for (int i = 0; i < 2; ++i) {
                 VoxModel mo;
@@ -2195,7 +2240,7 @@ class LakeLife {
         // the fish ignore you.
         const float dx = f->x - player.x, dz = f->z - player.z;
         const float dy = f->y - (player.y - 1.0f);
-        if (dx * dx + dy * dy + dz * dz < kFishThreatM * kFishThreatM) {
+        if (!gLifeIgnoresPlayer && dx * dx + dy * dy + dz * dz < kFishThreatM * kFishThreatM) {
             f->fleeUntil = clock_ + kFishFleeHold;
             f->thrX = player.x;
             f->thrZ = player.z;
@@ -2953,7 +2998,7 @@ class LakeLife {
         //    FLICKER AT THE RIM. Same shape as the fish's, same constants as
         //    the butterflies'.
         const float px = d->x - player.x, py = d->y - player.y, pz = d->z - player.z;
-        if (px * px + py * py + pz * pz < kDflyThreatM * kDflyThreatM)
+        if (!gLifeIgnoresPlayer && px * px + py * py + pz * pz < kDflyThreatM * kDflyThreatM)
             d->fleeUntil = clock_ + kDflyFleeHold;
         const bool fleeing = clock_ < d->fleeUntil;
         const float spd = kDflySpeed * (fleeing ? kDflyFleeMul : 1.0f);
@@ -3395,8 +3440,8 @@ class LakeLife {
                 // band's water is the island's sea carveWorld wrote, and it is the
                 // penguins' shore, not a pond's.
                 if (terrain_ && !(woods & kWoodArctic) &&
-                    terrain_->arcticMix(st.x, st.z) >= 0.5f)
-                    continue;
+                    (terrain_->arcticMix(st.x, st.z) >= 0.5f || terrain_->arcticMapAt(st.x, st.z) >= 0.5f))
+                    continue;   // ...and the measured arctic's winter lakes (2026-09-29): no pads, ducks, dragonflies
                 // -- ...AND NOT THE SWAMP, 2026-09-28 --------------------------
                 //
                 // (user: "rmeove all the other life thats currently in the
@@ -4192,12 +4237,36 @@ class LakeLife {
                                nullptr, anchor);
     }
 
+    // WHICH FRAME A GROWN DUCK IS SHOWING (user 2026-09-29: "give all the life
+    // in the list dynamic animations"). Every seven seconds -- offset per duck,
+    // so a family is not in step -- it is hashed whether this spell is spent
+    // paddling, dabbling (tipped up), preening or looking round; the chosen
+    // clip plays once and it paddles out the rest of the spell. Ducklings
+    // dabble less and look about more.
+    int duckFrame(int slot, bool baby) const {
+        constexpr float kSpell = 7.0f;
+        const float tt = clock_ + hashUnit(0xD0C0u, uint32_t(slot)) * kSpell;
+        const int w = int(tt / kSpell);
+        const float tw = tt - float(w) * kSpell;
+        const float r = hashUnit(0xD0C1u, hashU32(uint32_t(slot) * 2654435761u, uint32_t(w)));
+        int clip = duckgen::kSwim;
+        if (r >= (baby ? 0.60f : 0.45f))
+            clip = r < (baby ? 0.70f : 0.70f) ? duckgen::kDabble : r < 0.86f ? duckgen::kPreen : duckgen::kLook;
+        const float fps = duckgen::fpsOf(clip);
+        if (clip != duckgen::kSwim && tw > float(duckgen::framesOf(clip)) / fps) clip = duckgen::kSwim;
+        const float ct = clip == duckgen::kSwim ? tt : tw;
+        int off = 0;
+        for (int c = 0; c < clip; ++c) off += duckgen::framesOf(c);
+        return off + int(ct * fps) % duckgen::framesOf(clip);
+    }
+
     void putDuck(World &world, int slot, const Duck &d) const {
         const std::vector<int> &mdl = (d.mom < 0) ? duckM_ : duckB_;
         if (!d.live || mdl.empty()) {
             world.setFlyerInstance(slot, 0, nullptr, 0, 0, 0, nullptr, false);
             return;
         }
+        const int mi = genDucks_ ? mini(int(mdl.size()) - 1, duckFrame(slot, d.mom >= 0)) : 0;
         float m[9];
         yawMat(d.th, m);
         const float k = fadeOf(d.age, d.dying);
@@ -4216,7 +4285,8 @@ class LakeLife {
         // a constant and so never moved anything either; the anchor is her, at
         // the waterline.
         const float anchor[3] = {d.x, d.y, d.z};
-        world.setFlyerInstance(slot, mdl[0], m, d.x - ox, d.y - oy + hy * 0.45f + kDuckRideM,
+        // (a grown duck's grid is centred ON its waterline -- see duckgen.h)
+        world.setFlyerInstance(slot, mdl[size_t(mi)], m, d.x - ox, d.y - oy + (genDucks_ ? 0.0f : hy * 0.45f) + kDuckRideM,
                                d.z - oz, nullptr, true, nullptr, anchor);
     }
 
@@ -4262,6 +4332,30 @@ class LakeLife {
         std::printf("  lake     %s %zu frames out of one file\n", what, mo.size());
     }
 
+    // THE HAND-MADE MALLARDS AND FISH ARE BACK (user 2026-09-29: "bring back
+    // the original 10cm mallards. bring back all of the original fish") -- an
+    // exception to the one-generation rule, by the user's word. The grown ones
+    // stay in code: V2_DUCK_GEN=1 / V2_FISH_GEN=1.
+    static bool oldDucks() {
+        static const bool v = std::getenv("V2_DUCK_GEN") == nullptr;
+        return v;
+    }
+    static bool oldFish() {
+        static const bool v = std::getenv("V2_FISH_GEN") == nullptr;
+        return v;
+    }
+    // ONE GROWN FISH: its strip from fishgen, registered as loadStrip registers
+    // a file's -- exact colours (matchTol 1), as every grown animal's are
+    void loadGen(World &world, fishgen::Species sp, std::vector<FishFrame> *out, const char *what) {
+        const int frames = fishgen::framesOf(sp);
+        for (int f = 0; f < frames; ++f) {
+            const VoxModel mo = fishgen::frame(sp, f);
+            int sx = 0, sy = 0, sz = 0;
+            const int m = world.addFlyerModel(mo, what, &sx, &sy, &sz, true, 1);
+            if (m < 0) { out->clear(); return; }
+            out->push_back(frameOf(m, sx, sy, sz));
+        }
+    }
     void loadStrip(World &world, const std::string &dir, int frames,
                    std::vector<FishFrame> *out, const char *what) {
         // NOT `mo(size_t(frames))`. That is the most vexing parse: `size_t(frames)`
@@ -4319,7 +4413,8 @@ class LakeLife {
     static constexpr int kFishSpecies = 8;
     std::vector<Fish> fish_;
     std::vector<Duck> ducks_;
-    std::vector<int> duckM_, duckB_;   // the two models: mother, duckling
+    std::vector<int> duckM_, duckB_;   // the two models: mother, duckling (grown: every clip's frames)
+    bool genDucks_ = false;            // the grown ones -- see duckFrame
     float duckHX_ = 0.0f, duckHY_ = 0.0f, duckHZ_ = 0.0f;
     float duckR_ = 0.25f, babyR_ = 0.15f;
     float babyHX_ = 0.0f, babyHY_ = 0.0f, babyHZ_ = 0.0f;

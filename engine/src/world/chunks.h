@@ -67,6 +67,7 @@
 #include "world/oakgen.h"
 #include "world/desertgen.h"
 #include "world/swampgen.h"
+#include "world/arcticgen.h"
 
 namespace v2 {
 
@@ -458,6 +459,9 @@ class ChunkMesher {
     // vegetation map (LANDFIRE through evt2veg, flag SWAMP) says which species.
     int swampTreeBase = 0, swampTreeCount = 0;
     int swampShrubBase = 0, swampShrubCount = 0;
+    // THE ARCTIC'S WINTER SHRUBS in shrubs_ (kind 8): [arcticShrubBase, + arcticShrubCount),
+    // slot k is arcticgen::kShrubH[k] metres tall. See arcticShrubPlant.
+    int arcticShrubBase = 0, arcticShrubCount = 0;
     bool inMeasuredSwamp(float x, float z) const {
         return terrain_.hasSwampMap() && terrain_.swampMapAt(x, z) >= 0.5f;
     }
@@ -593,6 +597,53 @@ class ChunkMesher {
     // broad one a desert tree -- ironwood and mesquite along the washes, palo
     // verde on the bajada -- and a low broad one a creosote or a jojoba.
     // Returns false when nothing fits (the caller skips it).
+    // THE ARCTIC'S MEASURED SHRUBS (user 2026-09-29: "use the point cloud
+    // data"): every crown NEON's lidar found at Toolik (0.6-3.5 m, the willow
+    // and dwarf birch standing above the snow) takes the winter shrub slot
+    // nearest its height, jittered so neighbours of one height differ.
+    bool arcticShrubPlant(ChunkBuild *b, const VoxelTerrain::LidarTree &lt, int ci, int cj, int h, uint32_t cell,
+                          TerrainMemo &memo, float *keepR) const {
+        if (arcticShrubCount <= 0) return false;
+        // -- HALF AS MANY, IN POCKETS (user 2026-09-29: "go easy on the shrubs
+        //    in the arctic. make the density 50% less. also have pockets with
+        //    more density and theres areas where theres nothing/sparse") ----
+        // A smooth field ~170 m across (with 45 m detail) keeps a measured
+        // crown with probability 0..1: measured over the block it keeps 51%,
+        // 27% of the ground keeps none and 30% keeps every one.
+        {
+            const float nz = 0.7f * vnoise(lt.x / 170.0f, lt.z / 170.0f) +
+                             0.3f * vnoise(lt.x / 45.0f + 31.0f, lt.z / 45.0f - 7.0f);
+            // ...AND HALF AGAIN (user 2026-09-29: "reduce the shrubs by another
+            // 50%"): 0.48 / 0.26 keeps ~25% overall, bare on over half the
+            // ground, every crown in the densest ~12%.
+            float t = clampf((nz - 0.48f) / 0.26f, 0.0f, 1.0f);
+            t = t * t * (3.0f - 2.0f * t);
+            if (hashUnit(seed + 0xAC5Fu, cell) >= t) return false;
+        }
+        int k = -1;
+        float bd = 1e30f;
+        for (int s = 0; s < arcticShrubCount; ++s) {
+            const int m = arcticShrubBase + s;
+            if (m < 0 || m >= int(shrubFoot.size())) continue;
+            const float d = fabsf(arcticgen::kShrubH[s] - lt.h) * (1.0f + 0.35f * hashUnit(seed + 0xAC51u + uint32_t(s), cell));
+            if (d < bd) bd = d, k = m;
+        }
+        if (k < 0) return false;
+        const int yaw = treeYaw(cell);
+        const Footprint &f = shrubFoot[size_t(k)];
+        int extraSink = 0;
+        const int bX = (yaw & 1) ? f.baseZ : f.baseX, bZ = (yaw & 1) ? f.baseX : f.baseZ;
+        if (bX > 0 && bZ > 0) {
+            const int base = decorSink(8, k, f.sy, seed, cell);
+            int oi = 0, oj = 0;
+            baseOffsetVox(f, yaw, &oi, &oj);
+            extraSink = maxi(0, groundDrop(ci, cj, h, bX, bZ, memo, oi, oj) - base);
+        }
+        *keepR = 0.5f * float(maxi(f.sx, f.sz)) * VOXEL_M;
+        b->decor.push_back({8, k, ci, cj, h, yaw, cell, 0, extraSink});
+        return true;
+    }
+
     bool desertLidarPlant(ChunkBuild *b, const VoxelTerrain::LidarTree &lt, int ci, int cj, int h, uint32_t cell,
                           TerrainMemo &memo, float *keepR) const {
         using namespace desertgen;
@@ -990,6 +1041,19 @@ class ChunkMesher {
     // birch, size means every one is a pine, and both are what --birch / --pine
     // produce.
     int birchBase = 0;
+    // THE YELLOW-GREEN BIRCHES: [yellowBirchBase, oakBase) are the hand-made
+    // birches [birchBase, yellowBirchBase) with yellow-green leaves; half the
+    // trees wear them (user 2026-09-29). 0: not loaded. See birchLeaf.
+    int yellowBirchBase = 0;
+    // A birch picked by any of the pickers below becomes its yellow-green copy
+    // for half the trees, by the tree's own cell hash -- so every pass that
+    // plants or replays the same tree agrees.
+    int birchLeaf(int k, uint32_t cell) const {
+        if (yellowBirchBase > birchBase && k >= birchBase && k < yellowBirchBase &&
+            hashUnit(seed + 0x7E11u, cell) < 0.5f)
+            return k + (yellowBirchBase - birchBase);
+        return k;
+    }
     // -- THE BIRCH WOOD'S CLASSES (2026-09-27) --------------------------------
     //
     // (user: "build a birch generator styled on my 16 originals. mix
@@ -1029,9 +1093,9 @@ class ChunkMesher {
         const bool aspen = g > 0.56f;
         const float edge = std::max(0.0f, 1.0f - std::fabs(g - 0.56f) * 12.0f);
         if (!bc.young.empty() && hashUnit(seed + 0xB0A7u, cell) < 0.08f + 0.12f * edge)
-            return bc.young[size_t(hashU32(seed + 0xB0A8u, cell) % uint32_t(bc.young.size()))];
+            return birchLeaf(bc.young[size_t(hashU32(seed + 0xB0A8u, cell) % uint32_t(bc.young.size()))], cell);
         const std::vector<int> &v = aspen ? bc.aspen : bc.paper;
-        return v[size_t(hashU32(seed + 15u, cell) % uint32_t(v.size()))];
+        return birchLeaf(v[size_t(hashU32(seed + 15u, cell) % uint32_t(v.size()))], cell);
     }
     // A MEASURED TREE IN THE BIRCH WOOD: its grove says aspen or paper birch
     // (the same field birchModel reads, so lidar and invented woods agree on
@@ -1094,10 +1158,14 @@ class ChunkMesher {
     // Below this a measured crown is a shrub the scatter already covers --
     // except in the desert, where a 1.5 m crown is a creosote or a young
     // saguaro and is placed as one.
-    float lidarMinH(float x, float z) const { return inMeasuredDesert(x, z) ? 1.5f : 4.0f; }
+    float lidarMinH(float x, float z) const {
+        if (terrain_.arcticMapAt(x, z) >= 0.5f) return 0.5f;   // the arctic's crowns are shrubs
+        return inMeasuredDesert(x, z) ? 1.5f : 4.0f;
+    }
     bool lidarTreeStands(uint32_t t, float x, float z) const {
         if (inMeasuredDesert(x, z)) return true;   // measured, not grown: every plant stands
         if (inMeasuredSwamp(x, z)) return true;    // ...and every swamp tree
+        if (terrain_.arcticMapAt(x, z) >= 0.5f) return true;   // ...and every arctic shrub
         const float g = inOakWood(x, z) ? oakGrow
                         : (terrain_.hasBirchMap() && terrain_.birchMix(x, z) >= 0.5f) ? birchGrow
                                                                                        : pineGrow;
@@ -1215,7 +1283,7 @@ class ChunkMesher {
                             (1.0f + 0.3f * hashUnit(seed + 0x3E3u + uint32_t(m), cell));
             if (d < bd) { bd = d; k = m; }
         }
-        return k;
+        return birchLeaf(k, cell);
     }
     // The aspen nearest a measured height, for an aspen grove on the pine side.
     int aspenNearest(float hM, uint32_t cell) const {
@@ -1227,7 +1295,7 @@ class ChunkMesher {
                             (1.0f + 0.3f * hashUnit(seed + 0x3E2u + uint32_t(m), cell));
             if (d < bd) { bd = d; k = m; }
         }
-        return k;
+        return birchLeaf(k, cell);
     }
     int birchNearest(float x, float z, float hM, uint32_t cell) const {
         const BirchClasses &bc = birchClasses;
@@ -1250,7 +1318,7 @@ class ChunkMesher {
         };
         for (int m : v) consider(m);
         for (int m : bc.young) consider(m);
-        return k;
+        return birchLeaf(k, cell);
     }
     // ...and where the OAKS begin. Birches are [birchBase, oakBase) and oaks
     // [oakBase, size) -- see loadPines. Equal to the array size means no oak
@@ -2304,7 +2372,7 @@ class ChunkMesher {
     // The scatter itself runs unchanged, so a far tree stands exactly where the
     // same tree stands when its chunk comes into the full-detail disc.
     // -----------------------------------------------------------------------
-    static void keepFarDecor(ChunkBuild *b) {
+    void keepFarDecor(ChunkBuild *b) const {
         std::vector<Placement> &decor = b->decor;
         b->farSlot.clear();
         size_t w = 0;
@@ -2317,7 +2385,15 @@ class ChunkMesher {
             // ground under it is already painted from the photograph. Chosen
             // by the placement's own hash, so the same quarter every time.
             const bool shrubKept = p.kind == 9 && ((p.cell >> 7) & 3u) == 0u;
-            const bool keep = p.kind == 0 || p.kind == 7 || shrubKept ||
+            // THE ARCTIC'S WINTER SHRUBS, EVERY ONE, AS FAR AS THE GROUND IS
+            // DRAWN (user 2026-09-29: "make the shrub load with the terrain.
+            // make it infinite distance"). They are the only thing standing on
+            // that snow, so a ring without them read as bare ground popping
+            // into scrub at 384 m. At a quarter of the measured crowns (see
+            // arcticShrubPlant) it is a few thousand instances.
+            const bool arcticKept = p.kind == 8 && arcticShrubCount > 0 && p.index >= arcticShrubBase &&
+                                    p.index < arcticShrubBase + arcticShrubCount;
+            const bool keep = p.kind == 0 || p.kind == 7 || shrubKept || arcticKept ||
                               (p.kind == 1 && p.index % kRockSetSize < kRockBigMidEnd);
             if (!keep) continue;
             decor[w++] = p;
@@ -2389,6 +2465,12 @@ class ChunkMesher {
                         }
                         placed.push_back({lt.x, lt.z, kTrunkKeepM});
                         b->decor.push_back({0, k, ci, cj, h, yaw, cell, 0, extraSink});
+                        continue;
+                    }
+                    // THE ARCTIC'S MEASURED SHRUBS -- see arcticShrubPlant.
+                    if (terrain_.arcticMapAt(lt.x, lt.z) >= 0.5f) {
+                        float keepR = 0.0f;
+                        if (arcticShrubPlant(b, lt, ci, cj, h, cell, memo, &keepR)) placed.push_back({lt.x, lt.z, keepR});
                         continue;
                     }
                     // THE DESERT'S MEASURED PLANTS -- see desertLidarPlant.
@@ -2648,6 +2730,7 @@ class ChunkMesher {
                         // to nothing too, and a forced species on the glacier
                         // is a pine wood standing on the Antarctic Peninsula.
                         if (terrain_.arcticMix(x, z) >= 0.5f) continue;
+                        if (terrain_.arcticMapAt(x, z) >= 0.5f) continue;   // the MEASURED arctic (Lyngen): above the treeline, no pines in Norway
                         float wPine = 0.0f, wBirch = 0.0f, wOak = 0.0f;
                         terrain_.woodMix(x, z, &wPine, &wBirch, &wOak);
                         // NO PINES IN THE BIRCH WOOD AND NO BIRCHES IN THE PINE
@@ -3006,6 +3089,8 @@ class ChunkMesher {
                 // HALF AS MANY (user 2026-09-27: "theres way to many lilly pads
                 // here: reduce them in half") -- the same colonies, half the fill.
                 if (hashUnit(seed + 0x11E3u, cell) > 0.5f * (0.35f + 1.6f * (col - 0.52f))) continue;
+                // no lily pads on the winter arctic's lakes
+                if (terrain_.arcticMapAt(x, z) >= 0.5f) continue;
                 const int line = terrain_.lakeLineAt(terrain_.wx(ci), terrain_.wx(cj), memo);
                 if (line == VoxelTerrain::kNoWaterVox) continue;
                 const int h = terrain_.heightVox(ci, cj, memo);
@@ -3324,6 +3409,7 @@ class ChunkMesher {
                             // prevent.
                             if (terrain_.desertMix(x, z) >= 0.5f) continue;
                             if (terrain_.arcticMix(x, z) >= 0.5f) continue;
+                            if (terrain_.arcticMapAt(x, z) >= 0.5f) continue;   // the MEASURED arctic (Lyngen): above the treeline, no pines in Norway
                             float wPine = 0.0f, wBirch = 0.0f, wOak = 0.0f;
                             terrain_.woodMix(x, z, &wPine, &wBirch, &wOak);
                             // The hard species line -- the scatter's own, above.

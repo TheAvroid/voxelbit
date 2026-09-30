@@ -883,6 +883,102 @@
         publishLife();
         std::printf("  the %s wood, steak slot %d\n",
                     world_.terrain.woodName(pos_.x, pos_.z), steakTool_);
+        // V2_AIM_PROBE (2026-09-29, "hitting the frog is inconsistent"): every
+        // living slot within 40 m, as a HIT RATE -- 40 rays from random stands
+        // 1.5-4 m off at eye height at random voxels of its body, and 40 aimed
+        // 0.15 m clear of it. Nothing moves between the rays.
+        if (std::getenv("V2_AIM_PROBE")) {
+            const Vec3 home = player_.pos;
+            uint32_t rs = 0x51AEu;
+            auto rnd = [&rs]() { rs = rs * 1664525u + 1013904223u; return float(rs >> 8) / 16777216.0f; };
+            for (int slot = 0; slot < kFlyerInstances; ++slot) {
+                const LifeKind lk = lifeKindAt(slot);
+                if (!lk.alive() || !lk.name) continue;
+                Vec3 mid, half;
+                if (!world_.flyerBox(slot, &mid, &half) || length(mid - home) > 40.0f) continue;
+                std::vector<Vec3> body;
+                const float st = maxf(0.03f, minf(0.1f, maxf(half.x, maxf(half.y, half.z)) / 8.0f));
+                for (float y = -half.y; y <= half.y; y += st)
+                    for (float x = -half.x; x <= half.x; x += st)
+                        for (float z = -half.z; z <= half.z; z += st)
+                            if (world_.flyerSolidAt(slot, mid + Vec3(x, y, z))) body.push_back(mid + Vec3(x, y, z));
+                if (body.empty()) {
+                    std::printf("  AIM %-12s slot %4d: NO VOXELS FOUND in its box\n", lk.name, slot);
+                    continue;
+                }
+                int hit = 0, other = 0, offHit = 0, offOther = 0;
+                std::vector<int> stole;
+                for (int k = 0; k < 80; ++k) {
+                    const Vec3 tgt = body[size_t(rnd() * float(body.size())) % body.size()];
+                    const float a = rnd() * 6.2831853f, dh = 1.5f + 2.5f * rnd();
+                    const float gy = walkGroundM(walkWorld(), tgt.x + dh * sinf(a), tgt.z + dh * cosf(a));
+                    const Vec3 eye(tgt.x + dh * sinf(a), gy + 1.62f, tgt.z + dh * cosf(a));
+                    Vec3 d = tgt - eye;
+                    d = d * (1.0f / maxf(1e-4f, length(d)));
+                    if (k >= 40) {
+                        // 0.15 m to the side of the body point, across the ray
+                        const Vec3 side = normalize(Vec3(-d.z, 0.0f, d.x));
+                        Vec3 t2 = tgt + side * (0.15f * (rnd() < 0.5f ? -1.0f : 1.0f));
+                        d = normalize(t2 - eye);
+                    }
+                    const int got = lifeHits_.aim(world_, eye, d);
+                    if (k < 40) { if (got == slot) ++hit; else if (got >= 0) { ++other; stole.push_back(got); } }
+                    else { if (got == slot) ++offHit; else if (got >= 0) ++offOther; }
+                }
+                std::printf("  AIM %-12s slot %4d half (%.2f %.2f %.2f) %4zu vox: on body %2d/40 hit, %2d other%s;  0.15 m off %2d/40 hit, %2d other\n",
+                            lk.name, slot, half.x, half.y, half.z, body.size(), hit, other,
+                            stole.empty() ? "" : (" (" + std::string(lifeKindAt(stole[0]).name ? lifeKindAt(stole[0]).name : "?") + ")").c_str(),
+                            offHit, offOther);
+            }
+            std::fflush(stdout);
+        }
+        // V2_AIM_DYN: the same, but as a SWING -- the click aims (aimExact,
+        // which is what fills recentAim_), the world runs kImpactMs (15 ticks),
+        // and the blow is judged then with the sticky slot, exactly as the
+        // impact frame judges it. Per species: hits, and how many of them only
+        // the sticky pass saved.
+        if (std::getenv("V2_AIM_DYN")) {
+            std::map<std::string, std::array<int, 4>> tally;   // tries, hits, sticky-only, hit ANOTHER
+            warmLife(player_.pos, 6);   // the frogs arrive a few seconds after a /tp
+            struct Click { int slot; Vec3 eye, d; std::string name; };
+            for (int trial = 0; trial < 30; ++trial) {
+                publishLife();
+                const Vec3 here = player_.pos;
+                std::vector<Click> clicks;
+                for (int slot = 0; slot < kFlyerInstances; ++slot) {
+                    const LifeKind lk = lifeKindAt(slot);
+                    if (!lk.alive() || !lk.name) continue;
+                    Vec3 mid, half, body;
+                    if (!world_.flyerBox(slot, &mid, &half) || length(mid - here) > 40.0f) continue;
+                    if (!world_.flyerBodyMid(slot, &body)) continue;
+                    const float a = 0.7f * float(trial) + float(slot);
+                    const float gy = walkGroundM(walkWorld(), body.x + 2.5f * sinf(a), body.z + 2.5f * cosf(a));
+                    const Vec3 eye(body.x + 2.5f * sinf(a), gy + 1.62f, body.z + 2.5f * cosf(a));
+                    const Vec3 d = normalize(body - eye);
+                    if (lifeHits_.aimExact(world_, eye, d) != slot) continue;   // not what was clicked
+                    clicks.push_back({slot, eye, d, lk.name});
+                }
+                int ticks = 0;
+                warmLife(here, 1, [&]() {
+                    if (++ticks != 15) return;   // kImpactMs at 60 Hz
+                    publishLife();
+                    for (const Click &c : clicks) {
+                        auto &t = tally[c.name];
+                        ++t[0];
+                        const int got = lifeHits_.aim(world_, c.eye, c.d, c.slot);
+                        const int bare = lifeHits_.aim(world_, c.eye, c.d, -1);
+                        if (got == c.slot) ++t[1];
+                        if (got == c.slot && bare != c.slot) ++t[2];
+                        if (got >= 0 && got != c.slot) ++t[3];
+                    }
+                });
+            }
+            for (const auto &kv : tally)
+                std::printf("  SWING %-12s %3d swings: %3d landed (%3.0f%%), %d only by the sticky pass, %d hit another, %d hit nothing\n",
+                            kv.first.c_str(), kv.second[0], kv.second[1], 100.0 * kv.second[1] / std::max(1, kv.second[0]),
+                            kv.second[2], kv.second[3], kv.second[0] - kv.second[1] - kv.second[3]);
+            std::fflush(stdout);
+        }
         // V2_KILL_PROBE: every drawn marcher near you -- its box against its
         // voxels, the ground under it, and what the crosshair picks from a
         // player stood 3 m off on each side, aimed at the middle of its body.
@@ -1062,6 +1158,15 @@
             // whole of "look at the animal" -- the same trick --hoe-test uses
             // to stop its ray landing somewhere it never approved.
             pos_ = player_.eyePosition();
+            // AT ITS BODY, not its box: a big animal is hit by its voxels now
+            // (see LifeHits::bigBox), and its box middle can be air.
+            for (int s = 0; s < kFlyerInstances; ++s) {
+                Vec3 c{0, 0, 0};
+                if (world_.flyerAt(s, &c, nullptr) && length(c - at) < 1e-3f) {
+                    world_.flyerBodyMid(s, &at);
+                    break;
+                }
+            }
             const Vec3 d = normalize(Vec3(at.x - pos_.x, at.y - pos_.y, at.z - pos_.z));
             yaw_ = atan2f(d.x, -d.z) * 180.0f / PI;
             pitch_ = asinf(d.y) * 180.0f / PI;

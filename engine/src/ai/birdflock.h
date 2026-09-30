@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <future>
 #include <vector>
 
 #include "world/world.h"
@@ -25,6 +26,7 @@
 #include "voxel/vox.h"
 #include "world/voxelworld.h"
 #include "ai/birds.h"
+#include "ai/songgen.h"
 
 namespace v2 {
 
@@ -195,29 +197,54 @@ class BirdFlock {
         // and `sp` can still be chosen by a plain modulo over them.
         static const char *kNames[kBirdWoodSpecies + 1] = {"blue_bird", "robin", "cardinal",
                                                            "pink_bird"};
+        // THE HAND-MADE FLIGHT STRIPS BY DEFAULT, the grown ones with
+        // V2_SONGBIRD_GEN=1 -- see Birds::init and songgen::grown.
+        const bool grown = songgen::grown();
+        drawScale_ = grown ? songgen::voxelM() / VOXEL_M : 1.0f;
+        gridLock_ = songgen::gridLock();
         for (int s = 0; s < kBirdWoodSpecies + 1; ++s) {
             std::vector<VoxModel> mo;
-            mo.resize(size_t(kFlightFrames));
-            bool whole = true;
             for (int f = 0; f < kFlightFrames; ++f) {
-                char path[600];
-                std::snprintf(path, sizeof(path), "%s/%s/flight/%02d.vox", lifeDir.c_str(),
-                              kNames[s], f);
+                if (grown) { mo.push_back(songgen::flightFrame(songgen::Kind(s), f)); continue; }
+                char path[64];
+                std::snprintf(path, sizeof(path), "/%s/flight/%02d.vox", kNames[s], f);
+                VoxModel one;
                 std::string err;
-                if (!voxLoad(path, &mo[size_t(f)], &err)) {
-                    std::fprintf(stderr, "v2: flight %s: %s -- species skipped\n", path,
-                                 err.c_str());
-                    whole = false;
+                if (!voxLoad(lifeDir + path, &one, &err)) {
+                    std::fprintf(stderr, "v2: flight %s -- skipped\n", err.c_str());
                     break;
                 }
+                mo.push_back(std::move(one));
             }
-            if (!whole) continue;
+            if (mo.size() != size_t(kFlightFrames)) continue;
+            // ...AND, ON THE GRID, THE SAME BEAT AT 22.5 / 45 / 67.5 DEGREES,
+            // grown on every core (they are 1 cm: half a million cells each)
+            std::vector<VoxModel> yaw;
+            if (gridLock_) {
+                std::vector<std::future<VoxModel>> jobs;
+                for (int q = 0; q < songgen::kGridYaws; ++q)
+                    for (int f = 0; f < kFlightFrames; ++f)
+                        jobs.push_back(std::async(std::launch::async, [s, q, f] {
+                            return songgen::flightFrame(songgen::Kind(s), f, float(q) * 0.39269908f);
+                        }));
+                for (auto &j : jobs) yaw.push_back(j.get());
+            }
             Strip st;
             for (int f = 0; f < kFlightFrames; ++f) {
                 int sx = 0, sy = 0, sz = 0;
                 const int m = world.addFlyerModel(mo[size_t(f)], kNames[s], &sx, &sy, &sz, true);
                 if (m < 0) { st.model.clear(); break; }
                 st.model.push_back(m);
+            }
+            if (gridLock_ && st.model.size() == size_t(kFlightFrames)) {
+                for (int q = 0; q < songgen::kGridYaws; ++q)
+                    for (int f = 0; f < kFlightFrames; ++f) {
+                        int sx = 0, sy = 0, sz = 0;
+                        const int m = world.addFlyerModel(yaw[size_t(q * kFlightFrames + f)], kNames[s], &sx, &sy, &sz, true);
+                        if (m < 0) { st.yawModel.clear(); q = songgen::kGridYaws; break; }
+                        st.yawModel.push_back(m);
+                        st.bx[q] = sx, st.by[q] = sy, st.bz[q] = sz;
+                    }
             }
             if (st.model.size() == size_t(kFlightFrames)) {
                 // WHICH INDEX THE PINK ONE LANDED ON. -1 if its art is missing,
@@ -364,7 +391,13 @@ class BirdFlock {
     const VoxelTerrain *terrain_ = nullptr;   // see load -- which band a bird is over
     KillHold hold_;
 
-    struct Strip { std::vector<int> model; };
+    struct Strip {
+        std::vector<int> model;
+        // THE 1 cm BUILD'S RE-SAMPLED HEADINGS: [yaw * kFlightFrames + frame],
+        // and each yaw's box in voxels -- see songgen::gridLock and put()
+        std::vector<int> yawModel;
+        int bx[songgen::kGridYaws] = {}, by[songgen::kGridYaws] = {}, bz[songgen::kGridYaws] = {};
+    };
 
     struct Bird {
         bool live = false;
@@ -476,7 +509,7 @@ class BirdFlock {
             // properly out.
             // ...AND OVER THE ICE, on the same line: a songbird over a glacier
             // is as far from its trees as one over the dunes.
-            if (terrain_ && maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticMix(b->x, b->z)) >=
+            if (terrain_ && maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticAny(b->x, b->z)) >=
                                 kSongDesertOut)
                 b->live = false;
             // A PINK BIRD OUT OVER THE PINES IS THE SAME MISTAKE REVERSED, and
@@ -550,7 +583,7 @@ class BirdFlock {
             // one, which is the same species the PERCHED birds already deal
             // there. Without the split the blossom got the desert's answer and
             // had no flyers of any colour.
-            if (terrain_ && maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticMix(b->x, b->z)) >=
+            if (terrain_ && maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticAny(b->x, b->z)) >=
                                 kSongDesertIn) {
                 b->live = false;
                 return;
@@ -739,6 +772,34 @@ class BirdFlock {
             world.setFlyerInstance(slot, 0, nullptr, 0, 0, 0, nullptr, false);
             return;
         }
+        // -- THE 1 cm BIRD NEVER LEAVES THE GRID -- see songgen::gridLock -----
+        // The heading (angle from -z toward +x) quantised to 16; the part under
+        // a quarter turn is the re-sampled model, the rest an exact quarter turn
+        // of the instance; centred on the bird and snapped to whole cells. No
+        // bank, no pitch.
+        {
+            const Strip &st = strips_[size_t(b.sp) % strips_.size()];
+            if (gridLock_ && st.yawModel.size() == size_t(songgen::kGridYaws * kFlightFrames)) {
+                const float phi = 3.14159265f - b.th;
+                int idx = int(std::lround(phi / 0.39269908f));
+                idx = ((idx % 16) + 16) % 16;
+                const int sub = idx % songgen::kGridYaws, quarter = idx / songgen::kGridYaws;
+                static const float kC[4] = {1.0f, 0.0f, -1.0f, 0.0f}, kS[4] = {0.0f, -1.0f, 0.0f, 1.0f};   // a = -quarter * 90
+                const float k = drawScale_;
+                const float c = kC[quarter] * k, sn = kS[quarter] * k;
+                const float m[9] = {c, 0.0f, sn, 0.0f, k, 0.0f, -sn, 0.0f, c};
+                const int fi = int(b.animClk) % kFlightFrames;
+                const float hx = 0.5f * float(st.bx[sub]) * VOXEL_M, hy = 0.5f * float(st.by[sub]) * VOXEL_M,
+                            hz = 0.5f * float(st.bz[sub]) * VOXEL_M;
+                const float ox = m[0] * hx + m[1] * hy + m[2] * hz, oy = m[3] * hx + m[4] * hy + m[5] * hz,
+                            oz = m[6] * hx + m[7] * hy + m[8] * hz;
+                const float anchor[3] = {b.x, b.y, b.z};
+                world.setFlyerInstance(slot, st.yawModel[size_t(sub * kFlightFrames + fi)], m,
+                                       songgen::snapGrid(b.x - ox), songgen::snapGrid(b.y - oy),
+                                       songgen::snapGrid(b.z - oz), nullptr, true, nullptr, anchor);
+                return;
+            }
+        }
         const float hx = sinf(b.th), hz = cosf(b.th);
         const float fy = clampf(b.vyS / kSongSpeed * 3.0f, -0.6f, 0.6f);
         const float fl = sqrtf(1.0f + fy * fy);
@@ -762,9 +823,10 @@ class BirdFlock {
         // The strip is authored beak-along -z, which is the JS engine's "the
         // beak (model -depth) points along it" carried through toWorld's
         // Z-up-to-Y-up swap.
-        const float m[9] = {wx, bx, -Fx,
-                            wy, by, -Fy,
-                            wz, bz, -Fz};
+        const float k = drawScale_;   // the generated bird's voxel over VOXEL_M -- see init
+        const float m[9] = {wx * k, bx * k, -Fx * k,
+                            wy * k, by * k, -Fy * k,
+                            wz * k, bz * k, -Fz * k};
         const Strip &st = strips_[size_t(b.sp) % strips_.size()];
         const int fi = int(b.animClk) % int(st.model.size());
         // THE BIRD, NOT ITS BOX, AND HERE IT MATTERS. This publish hands
@@ -785,6 +847,8 @@ class BirdFlock {
     }
 
     bool ready_ = false;
+    bool gridLock_ = false;   // the 1 cm build -- see songgen::gridLock
+    float drawScale_ = 1.0f;
     float clock_ = 0.0f;
     std::vector<Strip> strips_;
     // WHICH STRIP IS THE PINK BIRD, or -1 if its flight art is missing.

@@ -92,6 +92,7 @@
 #include "ai/bees.h"
 #include "ai/critters.h"
 #include "render/particles.h"
+#include "render/gas.h"
 #include "ai/lifehit.h"
 #include "ai/birds.h"
 #include "ai/butterflies.h"

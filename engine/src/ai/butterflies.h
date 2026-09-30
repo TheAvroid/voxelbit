@@ -940,7 +940,7 @@ class Butterflies {
                 // fly, the bee and the ladybug (DES_FLYER) and nothing else.
                 if (world.terrain.desertMix(hm.x, hm.z) >= 0.5f) continue;
                 // ...and nothing flutters over the ice at all.
-                if (world.terrain.arcticMix(hm.x, hm.z) >= 0.5f) continue;
+                if (world.terrain.arcticAny(hm.x, hm.z) >= 0.5f) continue;
                 if (world.terrain.swampMix(hm.x, hm.z) >= 0.5f) continue;   // not on the swamp's roster (2026-09-28)
                 bool taken = false;
                 for (const Fly &b : flies_)
@@ -1088,7 +1088,7 @@ class Butterflies {
 
         // -- a person too close ---------------------------------------------
         const float px = b.p.x - player.x, pz = b.p.z - player.z, py = b.p.y - player.y;
-        if (px * px + py * py + pz * pz < kFlyThreatM * kFlyThreatM)
+        if (!gLifeIgnoresPlayer && px * px + py * py + pz * pz < kFlyThreatM * kFlyThreatM)
             b.fleeT = t_ + double(kFlyFleeHold);
 
         // -- the wander ------------------------------------------------------
