@@ -228,6 +228,9 @@ class Player {
     // hear one twice; and how far up the compounding chain this one is, 0 on
     // the first mushroom to 1 at kBounceMax -- the sound climbs with it.
     int bounceCount() const { return bounces_; }
+    // The decor instance the last bounce was off (slot -1: not one).
+    long long bounceChunk() const { return bounceChunk_; }
+    int bounceSlot() const { return bounceSlot_; }
     float bounceChain() const { return (bounceMul_ - kBounceGain) / (kBounceMax - kBounceGain); }
 
     // THE WHOLE GAIT MOVED DOWN ONE STEP: what used to be a walk is now a run.
@@ -847,6 +850,14 @@ class Player {
                         vy = jumpVel * bounceMul_ * kBounceBoost;
                         onGround = false;
                         ++bounces_;   // the sound's cue -- see bounceCount()
+                        // ...and the mushroom's: which one, so it can give
+                        // under you -- see World::bounceMushroom
+                        if (g.solid >= 0) {
+                            bounceChunk_ = w.solids[g.solid].ownerChunk;
+                            bounceSlot_ = w.solids[g.solid].decorSlot;
+                        } else {
+                            bounceSlot_ = -1;
+                        }
                     } else {
                         vy = 0.0f;
                         onGround = true;
@@ -878,6 +889,7 @@ class Player {
     struct Ground {
         float y = -1e9f;
         bool bouncy = false;
+        int solid = -1;   // which of w.solids it is, when it is one
     };
 
     // THE COLUMN, NOT THE CYLINDER. The old version took a standable solid's
@@ -1014,6 +1026,7 @@ class Player {
             if (any && hit > g.y) {
                 g.y = hit;
                 g.bouncy = s.bouncy;
+                g.solid = i;
             }
         }
         return g;
@@ -1300,6 +1313,8 @@ private:
     // the moment the feet find ordinary ground.
     float bounceMul_ = 1.0f;
     int bounces_ = 0;
+    long long bounceChunk_ = 0;
+    int bounceSlot_ = -1;
 
     void moveAxis(const WalkWorld &w, int axis, float d) {
         if (d == 0.0f) return;

@@ -1193,6 +1193,10 @@
         // lifts is the one a click would press. A tool being pressed stays
         // lifted: the press is measured down from where it hovers.
         const int over = pauseOpen_ ? buttonUnderCrosshair() : -1;
+        // THE HOVER TICK, on the frame the crosshair comes onto a button --
+        // not every frame it stays there, and not when it leaves
+        if (over >= 0 && over != btnOverLast_) toolSfx_.uiHover();
+        btnOverLast_ = over;
         for (int b = 0; b < kButtonSlots; ++b) {
             const float want = (over == b || btnHeld_ == b) ? 1.0f : 0.0f;
             btnHover_[b] += clampf(want - btnHover_[b], -dt / kBtnHoverSec, dt / kBtnHoverSec);

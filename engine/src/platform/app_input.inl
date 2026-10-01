@@ -421,16 +421,23 @@
                 respawnUsed_ = true;
                 resetLevel();
             }
-            else {
-                // FOUND WITHOUT BEING TOLD, so the hint that would have taught
-                // it ten seconds in never runs. See App::drawNotice.
-                respawnUsed_ = true;
-                // HELD, IT IS A MENU -- see biomeMenu_. The cursor is freed so
-                // the names can be clicked; letting go of G closes it.
-                if (!hopPending() && !biomeMenu_) {
-                    biomeMenu_ = true;
-                    setCapture(false);
-                }
+            // (plain G in the wood did the teleport menu -- it is TAB now, below)
+            return true;
+        }
+        // -- [TAB] HELD IS THE TELEPORT MENU (user 2026-09-30: "instead of g
+        //    to teleport, press tab") ------------------------------------------
+        // Everything [G] did in the wood, moved: held, the biome menu is up
+        // and the cursor free to click a name; letting go closes it (see the
+        // menu in app_gui.inl, which asks tabHeld). Tab+R still records -- R
+        // shuts the menu first (see the record chord). In the level [G] still
+        // resets the map and ctrl+G still refreshes.
+        if (e.key == Input::Key::Tab && !consoleOpen_ && !menuOpen_ && !world_.levelOn()) {
+            // FOUND WITHOUT BEING TOLD, so the hint that would have taught
+            // it ten seconds in never runs. See App::drawNotice.
+            respawnUsed_ = true;
+            if (!hopPending() && !biomeMenu_) {
+                biomeMenu_ = true;
+                setCapture(false);
             }
             return true;
         }
@@ -490,7 +497,15 @@
             std::fflush(stdout);
             return true;
         }
-        if (e.key == Input::Key::R && recChord) toggleRecording();
+        if (e.key == Input::Key::R && recChord) {
+            // TAB+R: the Tab that began the chord opened the teleport menu --
+            // the recording is what was meant, so the menu goes first
+            if (biomeMenu_) {
+                biomeMenu_ = false;
+                setCapture(true);
+            }
+            toggleRecording();
+        }
         // -- [F9] RECORDS, AND NO MODE CAN TAKE IT --------------------------
         //
         // (user 2026-09-21: "the recording function doesnt work in the fps

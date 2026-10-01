@@ -14,6 +14,7 @@ int main(int argc, char **argv) {
     std::vector<VoxModel> ms;
     for (int f = 0; f < reptilegen::kGatorFrames; ++f) ms.push_back(reptilegen::alligatorFrame(f));
     for (int f = 0; f < reptilegen::kTurtleFrames; ++f) ms.push_back(reptilegen::turtleFrame(f));
+    for (int f = 0; f < reptilegen::kSnakeFrames; f += 2) ms.push_back(reptilegen::cottonmouthFrame(f));
     const int S = 8, cellW = 34, cellH = 34 + 10;
     const int W = int(ms.size()) * cellW * S, H = cellH * S;
     std::vector<unsigned char> img(size_t(W) * size_t(H) * 3, 230);

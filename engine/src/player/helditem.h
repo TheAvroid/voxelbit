@@ -1947,6 +1947,15 @@ class HeldItem {
         stow(tool);
     }
 
+    // WHAT PILES UP IN ONE SLOT: food, wheat and seeds. Everything else -- the
+    // axe, the pick, the shovel, the hoe, the bow, the guns -- is one of a kind.
+    bool stacks(int tool) const {
+        if (tool < 0 || tool >= int(tools_.size())) return false;
+        const Tool &t = tools_[size_t(tool)];
+        if (t.food) return true;
+        const std::string n(t.name ? t.name : "");
+        return n == "wheat" || n == "seeds";
+    }
     void give(int tool) {
         if (tool < 0 || tool >= int(tools_.size())) return;
         Tool &t = tools_[size_t(tool)];
@@ -1959,7 +1968,15 @@ class HeldItem {
             pile = pendingStack_[size_t(tool)];
             pendingStack_[size_t(tool)] = 0;
         }
-        t.stack = t.carried ? mini(kStackMax, t.stack + pile) : pile;
+        // -- ...BUT ONLY WHAT IS MEANT TO STACK (user 2026-09-30: "on death and
+        //    on respawn, the player has duplicate items in hand") ------------
+        // The respawn gives the kit back -- the stone axe and the hunting rifle
+        // -- and the kit is never spilled, so it was still carried: every death
+        // stacked another axe and another rifle onto the ones in the hand. A
+        // tool is one of a kind; only food, wheat and seeds pile up. So giving
+        // a carried tool again is a no-op, whichever path asks.
+        if (!stacks(tool)) pile = 1;
+        t.stack = t.carried ? (stacks(tool) ? mini(kStackMax, t.stack + pile) : 1) : pile;
         tools_[size_t(tool)].carried = true;
         if (!shown) {
             sel_ = tool;
@@ -2417,7 +2434,7 @@ class HeldItem {
     void restoreKit(const std::vector<std::pair<bool, int>> &k) {
         for (size_t i = 0; i < tools_.size() && i < k.size(); ++i) {
             tools_[i].carried = k[i].first;
-            tools_[i].stack = k[i].second;
+            tools_[i].stack = stacks(int(i)) ? k[i].second : mini(k[i].second, 1);   // a tool is one of a kind -- see stacks
         }
         // THE HAND MAY BE POINTING AT SOMETHING THAT IS GONE. Restoring the kit
         // can uncarry whatever was selected, and a selection on an uncarried

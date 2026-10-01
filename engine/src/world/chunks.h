@@ -3046,6 +3046,21 @@ class ChunkMesher {
         // Not spaced against itself: a thicket's shrubs do grow into each
         // other. Kept out of the rocks and the trunks like everything small.
         scatterSmall(b, 9, chaparralFoot, chaparralDensity, kChaparralStride, false, &solid);
+        // -- WINDFALL APPLES ON THE OAK WOOD'S FLOOR ----------------------
+        //
+        // (user 2026-09-30: "put apples in the oak forest. make them somewhat
+        //  rare. let the apple be able to be picked up and eaten. put the
+        //  apples on the ground, not in the trees.")
+        //
+        // The orchard's own apple model (kind 6, index 0), so picking and
+        // eating are the crop's: takeFruitAlong finds any kind-6 placement,
+        // wherever it lies, and the kit slot it becomes is food. ON THE
+        // GROUND: no yOff, sunk a voxel like any small thing. Not grassOnly
+        // -- the floor under the oaks is litter, not blades. Somewhat rare:
+        // one 3 m cell in about 67 (kAppleGroundDensity), about one apple per
+        // 600 m2 of oak floor, kept off trunks and stones.
+        if (!fruitFoot.empty())
+            scatterSmall(b, 6, fruitFoot, kAppleGroundDensity, kAppleGroundStride, false, &solid);
         scatterPads(b);
     }
 
@@ -4068,6 +4083,8 @@ class ChunkMesher {
     // `avoid`, when given, is ground already taken by something of another
     // kind -- in practice the boulders. Nothing in this pass may stand inside
     // one. See collectRocks.
+    static constexpr float kAppleGroundStride = 3.0f, kAppleGroundDensity = 0.015f;
+
     void scatterSmall(ChunkBuild *b, int kind, const std::vector<Footprint> &foot, float density,
                       float stride, bool grassOnly, const std::vector<Disc> *avoid = nullptr) {
         if (foot.empty() || density <= 0.0f) return;
@@ -4086,6 +4103,7 @@ class ChunkMesher {
                               : (kind == 9) ? 0x6C0FFEE5u
                               : (kind == 1) ? kRockSalt
                               : (kind == 3) ? 0x9E3779B1u
+                              : (kind == 6) ? 0xA9917E5Du
                                             : 0x27D4EB2Fu;
 
         // ── NOTHING GROWS THROUGH ANYTHING ELSE OF ITS OWN KIND ────────────
@@ -4132,7 +4150,10 @@ class ChunkMesher {
         // THE FIRST COPY IS THE CEILING, whichever it is: a pinned world may
         // load the bare set without the pink one, so this cannot assume the
         // cherry base is the boundary.
+        // (kind 6, the windfall apples: the apple alone -- fruitFoot is
+        // apple then orange, and no orange falls in an oak wood)
         const int ordinary =
+            (kind == 6) ? mini(1, int(foot.size())) :
             (kind == 8 && shrubCherry0 > 0 && shrubCherry0 < int(foot.size())) ? shrubCherry0
             : (kind == 1) ? rockOrdinary()
                              : (kind == 2 && flowerCherry0 > 0 && flowerCherry0 < int(foot.size()))
@@ -4313,6 +4334,9 @@ class ChunkMesher {
                 // SAME expression rockAtBase uses, so the disc collectRocks
                 // reserves and the stone placed here cannot disagree.
                 if (kind == 1) w *= arcticRockKeep(bx, bz);
+                // WINDFALL APPLES ARE THE OAK WOOD'S, AND ONLY ITS -- see the
+                // kind-6 pass in scatter()
+                if (kind == 6) w *= (terrain_.woodBit(bx, bz) & kWoodOak) ? 1.0f : 0.0f;
                 if (hashUnit(seed + 41u, cell) >= density * w) continue;
 
                 const float x = bx + (hashUnit(seed + 42u, cell) - 0.5f) * stride;

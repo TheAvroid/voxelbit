@@ -56,7 +56,10 @@ namespace fishgen {
 //                   lower fins edged white.
 //   YELLOW PERCH    gold, six or seven dark bars down its flanks, orange lower fins.
 enum Species : int { kSalmon = 0, kBass, kKoi, kMinnow, kCatfish, kBluegill, kBetta, kCod, kGoldfish,
-                     kPike, kWalleye, kLakeTrout, kPerch, kSpeciesCount };
+                     kPike, kWalleye, kLakeTrout, kPerch,
+                     // ...and Congaree's swamp water (user 2026-09-30: "add the bowfin and
+                     // gar fish. procedural of course.")
+                     kBowfin, kGar, kSpeciesCount };
 
 inline int framesOf(Species sp) { return (sp == kBetta || sp == kCod) ? 8 : 12; }
 
@@ -89,6 +92,14 @@ inline Body bodyOf(Species sp) {
         case kWalleye:   return {0.90f, 0.26f, 0.14f, 0.20f, 0.13f, 0.05f, 0.22f, 0.70f, 0.09f, 0.64f, 0.80f, 0.05f, 0.10f, 0};
         case kLakeTrout: return {0.98f, 0.26f, 0.14f, 0.22f, 0.16f, 0.10f, 0.36f, 0.50f, 0.07f, 0.66f, 0.78f, 0.05f, 0.11f, 0};
         case kPerch:     return {0.56f, 0.24f, 0.10f, 0.14f, 0.10f, 0.03f, 0.20f, 0.72f, 0.09f, 0.62f, 0.78f, 0.05f, 0.12f, 0};
+        // THE BOWFIN (Amia calva): a thick cylinder, a ROUNDED tail (no fork),
+        // and its mark -- the long low dorsal fin rippling from mid-back almost
+        // to the tail
+        case kBowfin:    return {0.84f, 0.24f, 0.16f, 0.18f, 0.12f, 0.00f, 0.38f, 0.97f, 0.06f, 0.80f, 0.92f, 0.05f, 0.10f, 0};
+        // THE LONGNOSE GAR (Lepisosteus osseus): long and pencil-thin, the
+        // dorsal and anal fins set far back opposite each other, a rounded
+        // tail, and the beak -- see profileFor
+        case kGar:       return {1.30f, 0.15f, 0.12f, 0.16f, 0.10f, 0.00f, 0.80f, 0.92f, 0.07f, 0.79f, 0.91f, 0.06f, 0.07f, 0};
         case kCod:
         default:        return {0.70f, 0.26f, 0.10f, 0.15f, 0.10f, 0.01f, 0.30f, 0.80f, 0.05f, 0.52f, 0.82f, 0.04f, 0.11f, 1};
     }
@@ -109,6 +120,16 @@ inline float hashf(int a, int b, int c, uint32_t salt) {
 inline float profileOf(float u) {
     if (u < 0.25f) return std::sqrt(std::clamp(u / 0.25f, 0.0f, 1.0f)) * 0.9f + 0.1f * smooth01(u / 0.25f);
     return 1.0f - 0.65f * smooth01((u - 0.55f) / 0.45f);   // full to past the middle, as the originals are
+}
+
+// ...BY SPECIES: the gar's front fifth is its BEAK -- a long thin snout
+// lined with teeth, a sliver of the body's depth, before the head swells.
+inline float profileFor(Species sp, float u) {
+    if (sp == kGar) {
+        if (u < 0.20f) return 0.30f;                                  // the beak
+        if (u < 0.30f) return 0.30f + 0.70f * smooth01((u - 0.20f) / 0.10f);   // the head
+    }
+    return profileOf(u);
 }
 
 // THE POSE: the swim's phase. One clip, `frames` long.
@@ -139,7 +160,7 @@ inline VoxModel render(Species sp, const Pose &ps) {
         const float uu = std::clamp(u, 0.0f, 1.0f + b.tailLen / b.len);
         return b.amp * b.len * std::pow(std::min(uu, 1.3f), 1.6f) * std::sin(ps.ph - 6.2831853f * 0.9f * uu);
     };
-    auto D = [&](float u) { return 0.5f * b.depth * profileOf(u); };
+    auto D = [&](float u) { return 0.5f * b.depth * profileFor(sp, u); };
 
     VoxModel m;
     m.sx = SX, m.sy = SY, m.sz = SZ;
@@ -207,6 +228,17 @@ inline VoxModel render(Species sp, const Pose &ps) {
             back = add(78, 86, 74), belly = add(222, 222, 210), stripe = body[1];
             fin = add(130, 112, 84), finEdge = add(238, 236, 226), eye = add(0, 0, 0), extra = add(206, 208, 190);
             break;
+        case kBowfin:   // olive mottled darker, a pale belly, green-tinged fins, and the
+                        // male's black EYE-SPOT ringed orange at the root of the tail
+            body[0] = add(98, 104, 62), body[1] = add(86, 92, 56), body[2] = add(110, 114, 70);
+            back = add(62, 68, 42), belly = add(196, 192, 150), stripe = add(48, 52, 34);
+            fin = add(76, 104, 66), finEdge = add(96, 128, 80), eye = add(0, 0, 0), extra = add(230, 140, 40);
+            break;
+        case kGar:      // olive-brown back, silver-olive flanks, round dark spots toward the tail
+            body[0] = add(150, 150, 110), body[1] = add(162, 160, 120), body[2] = add(140, 140, 104);
+            back = add(86, 80, 52), belly = add(222, 220, 196), stripe = add(56, 50, 34);
+            fin = add(126, 104, 66), finEdge = add(150, 124, 80), eye = add(0, 0, 0), extra = stripe;
+            break;
         case kPerch:    // gold, six or seven dark bars, an olive back, orange lower fins
             body[0] = add(208, 176, 70), body[1] = add(218, 188, 80), body[2] = add(196, 164, 64);
             back = add(120, 120, 56), belly = add(232, 226, 200), stripe = add(70, 80, 40);
@@ -243,12 +275,12 @@ inline VoxModel render(Species sp, const Pose &ps) {
                 const float h = hashf(x, y, z, 0xF15Eu + uint32_t(sp) * 131u);
                 uint8_t c = 0;
                 if (u <= 1.0f) {
-                    const float Dd = D(u), W = std::max(halfV, 0.5f * b.width * profileOf(u));
+                    const float Dd = D(u), W = std::max(halfV, 0.5f * b.width * profileFor(sp, u));
                     // A FISH NO WIDER THAN A VOXEL IS A SLAB: its nearest column,
                     // full depth. As an ellipse, a bend that left the spine
                     // between two voxel centres ate its depth -- the rear half
                     // came out a one-voxel line.
-                    const bool slab = 0.5f * b.width * profileOf(u) < 0.08f;
+                    const bool slab = 0.5f * b.width * profileFor(sp, u) < 0.08f;
                     const float ex = slab ? (std::fabs(dx) <= halfV ? 0.0f : 2.0f) : (dx / W) * (dx / W);
                     const float e = ex + (dz / std::max(1e-3f, Dd)) * (dz / std::max(1e-3f, Dd));
                     if (e <= 1.0f) {
@@ -290,6 +322,18 @@ inline VoxModel render(Species sp, const Pose &ps) {
                                 if (rz < -0.5f) c = belly;
                                 else if (h < 0.30f) c = extra;
                                 else if (rz > 0.6f) c = back;
+                                break;
+                            case kBowfin:   // mottled, and the ringed eye-spot by the tail
+                                if (u > 0.86f && u < 0.94f && std::fabs(rz) < 0.45f) c = (std::fabs(rz) < 0.25f && u > 0.88f && u < 0.92f) ? stripe : extra;
+                                else if (rz < -0.5f) c = belly;
+                                else if (rz > 0.55f) c = back;
+                                else if (h < 0.25f) c = stripe;
+                                break;
+                            case kGar:   // the beak dark above, the spots thickening toward the tail
+                                if (u < 0.20f) c = rz > 0.0f ? back : belly;
+                                else if (rz < -0.5f) c = belly;
+                                else if (rz > 0.55f) c = back;
+                                else if (u > 0.55f && hashf(int(u * 22.0f), int(rz * 3.0f + 3.0f), 2, 0x6A70u) < 0.30f) c = stripe;
                                 break;
                             case kPerch:   // the bars, down from the back
                                 if (rz < -0.5f) c = belly;

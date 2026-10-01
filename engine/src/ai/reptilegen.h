@@ -171,47 +171,79 @@ inline VoxModel alligatorFrame(int f) {
 // ===================== THE POND TURTLE ======================================
 inline constexpr int kTurtleFrames = 6;
 inline VoxModel turtleFrame(int f) {
-    const int L = 11, W = 9, H = 5;
+    // THE RED-EARED SLIDER (user 2026-09-30: "improve the model of the turtle.
+    // I want the shell to be a light brownish color. I want it to be the turtle
+    // with the red color near its eye") -- Trachemys scripta elegans, the
+    // slider of every southern slough: a low domed shell of light tan-brown
+    // plates with darker seams and a paler rim, a yellow plastron, green skin
+    // striped yellow, and the red bar behind each eye it is named for.
+    //
+    // TEN WIDE (see the note this replaced: on nine the left legs fell off the
+    // grid). The midline is the 4|5 boundary and every pair (4,5) (3,6) ...
+    // (0,9) is a mirror. Nose at y = 0, plastron on z = 0.
+    const int L = 12, W = 10, H = 5;
     RgGrid g(W, L, H);
-    const uint8_t shell0 = g.add(66, 72, 44), shell1 = g.add(82, 86, 52), seam = g.add(132, 126, 70);
-    const uint8_t plastron = g.add(196, 172, 88), skin = g.add(78, 86, 58), stripe = g.add(188, 176, 72);
-    const uint8_t eye = g.add(24, 22, 16);
+    const uint8_t shell0 = g.add(156, 124, 80), shell1 = g.add(142, 112, 72), shell2 = g.add(166, 134, 88);
+    const uint8_t seam = g.add(98, 74, 46), rim = g.add(184, 154, 100), plastron = g.add(222, 198, 92);
+    const uint8_t skin0 = g.add(78, 108, 54), skin1 = g.add(66, 94, 46), stripe = g.add(210, 200, 86);
+    const uint8_t red = g.add(204, 44, 30), eye = g.add(22, 20, 16), claw = g.add(46, 40, 30);
     const float ph = 6.2831853f * float(f) / float(kTurtleFrames);
-    const float mid = float(W) * 0.5f;
-    // THE CARAPACE: a dome over y 2..9, scute seams in a grid of pale lines
-    for (int y = 2; y <= 9; ++y) {
-        const float t = (float(y) - 5.5f) / 4.0f;
-        const float rx = 3.6f * std::sqrt(std::max(0.0f, 1.0f - t * t * 0.7f));
-        rgSection(g, y, mid, rx, 0.6f, 3.4f * std::sqrt(std::max(0.05f, 1.0f - t * t * 0.8f)),
-                  [&](int x, int yy, int z, float dx, float dz) {
-                      if (dz < -0.45f) { g.put(x, yy, z, plastron); return; }
-                      const bool s = (yy == 4 || yy == 7) || (std::fabs(dx) > 0.3f && std::fabs(dx) < 0.45f);
-                      g.put(x, yy, z, s ? seam : (rgHash(x, yy, z, 0x7E2u) < 0.6f ? shell0 : shell1));
-                  });
+    const float mid = float(W) * 0.5f;   // 5.0: between columns 4 and 5
+    auto skin = [&](int x, int y, int z) { return rgHash(x, y, z, 0x7E31u) < 0.6f ? skin0 : skin1; };
+
+    // -- THE CARAPACE: y 3..10, a low dome, the plates outlined in a darker seam
+    //    (a spine row down the middle, four costal plates a side), the marginal
+    //    plates round the edge paler, and the yellow plastron under it all
+    for (int y = 3; y <= 10; ++y) {
+        const float t = (float(y) - 6.5f) / 4.0f;                 // -1 front .. +1 back
+        const float rx = 3.9f * std::sqrt(std::max(0.0f, 1.0f - t * t * 0.55f));
+        const float h = 3.3f * std::sqrt(std::max(0.05f, 1.0f - t * t * 0.75f));
+        rgSection(g, y, mid, rx, 0.6f, h, [&](int x, int yy, int z, float dx, float dz) {
+            if (dz < -0.5f) { g.put(x, yy, z, plastron); return; }
+            const float ex = std::fabs(dx);
+            uint8_t c;
+            if (ex > 0.82f || (dz < -0.15f && ex > 0.6f) || yy == 3 || yy == 10) c = rim;   // the marginal plates
+            else if ((yy == 5 || yy == 8) || (ex > 0.24f && ex < 0.36f)) c = seam;          // the seams
+            else { const float hh = rgHash(x, yy, z, 0x7E30u); c = hh < 0.45f ? shell0 : hh < 0.8f ? shell1 : shell2; }
+            g.put(x, yy, z, c);
+        });
     }
-    // THE HEAD, bobbing in and out, with the slider's yellow stripes
+    // -- THE HEAD, out and in on its neck: green, striped yellow down the side
+    //    and chin, a dark eye, and the RED behind it
     const float reach = 0.5f + 0.5f * std::sin(ph);
-    const int hy = int(std::round(1.4f - reach * 1.2f));
-    for (int y = hy; y <= 2; ++y)
-        for (int x = int(mid) - 1; x <= int(mid); ++x) {
-            g.put(x, y, 1, skin);
-            g.put(x, y, 2, (y == hy) ? skin : stripe);
+    const int hy = int(std::lround(1.3f - reach * 1.3f));   // 0 out .. 1 drawn back
+    for (int y = hy; y <= 3; ++y)
+        for (int x = 4; x <= 5; ++x) {
+            g.put(x, y, 1, (y == hy + 1) ? stripe : skin(x, y, 1));   // the chin stripe
+            g.put(x, y, 2, skin(x, y, 2));
         }
-    g.put(int(mid) - 2, hy, 2, eye);
-    g.put(int(mid) + 1, hy, 2, eye);
-    // FOUR LEGS paddling in diagonal pairs, and a stub of tail
-    auto leg = [&](int y0, int sideS, float phase) {
-        const int sw = int(std::round(std::sin(ph + phase) * 1.0f));
-        const int x = int(mid) + sideS * 4 - (sideS < 0 ? 1 : 0);
-        g.put(x, y0 - sw, 0, skin);
-        g.put(x, y0 - sw, 1, skin);
-        g.put(x + sideS, y0 - sw, 0, stripe);
+    for (int s = 0; s < 2; ++s) {
+        const int xo = s ? 6 : 3;   // the cheeks, mirrored
+        g.put(xo, hy, 2, eye);
+        g.put(xo, hy, 1, stripe);           // the yellow stripe under the eye
+        g.put(xo, hy + 1, 2, red);          // THE RED EAR
+        g.put(xo, hy + 1, 1, stripe);
+        if (hy + 2 <= 3) g.put(xo, hy + 2, 1, skin(xo, hy + 2, 1));
+    }
+    // -- FOUR LEGS, MIRRORED, paddling in diagonal pairs: the striped upper leg
+    //    under the rim (x 1 | 8), the foot out past it (x 0 | 9) with dark claws
+    //    at its tip on the reach
+    auto leg = [&](int y0, int side, float phase) {
+        const float sv = std::sin(ph + phase);
+        const int y = y0 - int(std::lround(sv));
+        const int xi = side < 0 ? 1 : W - 2, xo = side < 0 ? 0 : W - 1;
+        g.put(xi, y, 0, skin(xi, y, 0));
+        g.put(xi, y, 1, stripe);
+        g.put(xo, y, 0, skin(xo, y, 0));
+        g.put(xo, y + (y0 < 6 ? -1 : 1), 0, sv > 0.3f ? claw : skin(xo, y, 0));
     };
-    leg(3, -1, 0.0f);
-    leg(3, 1, 3.14159f);
-    leg(8, -1, 3.14159f);
-    leg(8, 1, 0.0f);
-    g.put(int(mid), 10, 1, skin);
+    leg(4, -1, 0.0f);
+    leg(4, 1, 3.14159f);
+    leg(9, -1, 3.14159f);
+    leg(9, 1, 0.0f);
+    // -- THE TAIL, a short point out from under the back of the shell
+    g.put(4, 11, 1, skin(4, 11, 1));
+    g.put(5, 11, 1, skin(5, 11, 1));
     return g.m;
 }
 
@@ -360,6 +392,65 @@ inline VoxModel cobraFrame(int f) {
     return g.m;
 }
 
+// ===================== THE COTTONMOUTH =========================================
+//
+// (user 2026-09-30: "add procedural cottonmouth snake" -- Agkistrodon
+// piscivorus, the water moccasin of Congaree's sloughs.) The same swept tube as
+// the grass snake, made into a pit viper: HEAVY -- thick through the body, a
+// broad flat triangular head on a narrow neck, a short tail that tapers fast --
+// dark olive-brown with wider black crossbands (faint on an old one), a dark
+// belly, a pale lip line under a dark mask through the eye, and the thing it is
+// named for: on the threat frames the mouth gapes open and the inside is
+// cotton white. It swims and suns at the water's edge.
+inline VoxModel cottonmouthFrame(int f) {
+    const int L = 16, W = 6, H = 4;
+    RgGrid g(W, L, H);
+    const uint8_t olive0 = g.add(72, 62, 44), olive1 = g.add(60, 52, 38), band = g.add(30, 27, 22);
+    const uint8_t belly0 = g.add(52, 46, 36), belly1 = g.add(88, 80, 60), lip = g.add(206, 192, 156);
+    const uint8_t mask = g.add(22, 20, 16), eye = g.add(14, 12, 10), cotton = g.add(244, 242, 234);
+    const float ph = 6.2831853f * float(f) / float(kSnakeFrames);
+    const float mid = float(W) * 0.5f;
+    const bool gape = (f % 6) == 3 || (f % 6) == 4;   // the threat display, two frames in six
+    // THE CENTRELINE: a slower, flatter S than the grass snake's, the head held
+    // up a little on the gaping frames
+    std::vector<SnPt> pts;
+    const float len = 14.8f;
+    for (float a = 0.0f; a <= len; a += 0.25f) {
+        const float t = a / len;
+        const float amp = 1.05f * std::min(1.0f, t * 2.0f) * (1.0f - 0.3f * t);
+        // broad head, a pinched neck, the thick body, a short fast taper to the tail
+        const float r = t < 0.06f ? 1.15f : t < 0.11f ? 0.78f
+                        : t < 0.80f ? 0.92f + 0.30f * std::sin((t - 0.11f) / 0.69f * 3.14159f)
+                                    : std::max(0.35f, 0.92f - (t - 0.80f) * 3.0f);
+        const float lift = gape ? std::max(0.0f, 1.0f - t * 8.0f) * 0.9f : 0.0f;
+        pts.push_back({mid + amp * std::sin(ph - a * 0.55f), 0.6f + a, 1.05f + lift, std::max(0.35f, r)});
+    }
+    snSweep(g, pts, [&](int x, int y, int z, float s, float up) {
+        uint8_t c = rgHash(x, y, z, 0xC077u) < 0.6f ? olive0 : olive1;
+        // the crossbands, wide and ragged, every three voxels down the body
+        if (s > 0.10f && ((y + (rgHash(0, y, 0, 0xC078u) < 0.3f ? 1 : 0)) % 3) == 0) c = band;
+        if (up < -0.35f) c = rgHash(x, y, z, 0xC079u) < 0.7f ? belly0 : belly1;   // the dark mottled belly
+        if (s < 0.06f) {
+            if (up < -0.1f) c = lip;        // the pale lips under the head
+            else if (up < 0.35f) c = mask;  // the dark mask through the eyes
+        }
+        g.put(x, y, z, c);
+    });
+    // the eyes, in the mask
+    const int hx = int(std::floor(pts[0].x));
+    const int hz = int(std::floor(pts[0].z));
+    g.put(hx - 1, 1, hz, eye);
+    g.put(hx + 1, 1, hz, eye);
+    // THE COTTON MOUTH: the jaws open at the snout and the white inside shows
+    if (gape) {
+        g.put(hx, 0, hz, cotton);
+        g.put(hx - 1, 0, hz, cotton);
+        g.put(hx, 0, std::max(0, hz - 1), cotton);
+        g.put(hx, 1, std::max(0, hz - 1), cotton);
+    }
+    return g.m;
+}
+
 // ===================== THE DESERT'S SMALL ONES ===============================
 //
 // (user 2026-09-30: "procedurall generate the gecko and the scorpion.")
@@ -489,6 +580,7 @@ inline bool reptileFrame(const std::string &dir, int f, VoxModel *out) {
     if (leaf == "gen_turtle") { *out = turtleFrame(f); return true; }
     if (leaf == "gen_grasssnake") { *out = grassSnakeFrame(f); return true; }
     if (leaf == "gen_cobra") { *out = cobraFrame(f); return true; }
+    if (leaf == "gen_cottonmouth") { *out = cottonmouthFrame(f); return true; }
     if (leaf == "gen_gecko") { *out = geckoFrame(f); return true; }
     if (leaf == "gen_greengecko") { *out = geckoFrame(f, true); return true; }
     if (leaf == "gen_scorpion") { *out = scorpionFrame(f); return true; }

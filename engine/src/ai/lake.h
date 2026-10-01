@@ -194,6 +194,14 @@ inline constexpr int kWalleyeCount = 8;
 inline constexpr int kLakeTroutCount = 6;
 inline constexpr int kPerchCount = 12;
 inline constexpr int kBwcaFishCount = kPikeCount + kWalleyeCount + kLakeTroutCount + kPerchCount;
+// -- ...AND THE SWAMP'S (user 2026-09-30: "add the bowfin and gar fish.
+//    procedural of course.") -- SPECIES 13 and 14, fishgen's, SWAMP WATER
+// ONLY, after the Boundary Waters' four in fish_ and in the band. The bowfin
+// alone on its cell, the longnose gar in loose groups of two or three, the way
+// they hang in a slough.
+inline constexpr int kBowfinCount = 6;
+inline constexpr int kGarCount = 6;
+inline constexpr int kSwampFishCount = kBowfinCount + kGarCount;
 
 // ---------------------------------------------------------------------------
 // THE DUCKS, PORTED FROM v1: FOUR MOTHERS AND THREE DUCKLINGS EACH.
@@ -568,6 +576,7 @@ inline void schoolRange(int species, int *lo, int *hi) {
         case 8: *lo = 1, *hi = 4; break;    // goldfish
         case 10: *lo = 2, *hi = 5; break;   // walleye
         case 12: *lo = 4, *hi = 10; break;  // yellow perch
+        case 14: *lo = 2, *hi = 3; break;   // longnose gar
         default: *lo = kSchoolMin, *hi = kSchoolMax; break;
     }
 }
@@ -819,6 +828,8 @@ inline constexpr float kCodCellM = kSchoolCellM;
 inline constexpr float kGoldfishCellM = 26.0f;   // small, and a little more common than a salmon school
 inline constexpr uint32_t kGoldfishSalt = 0x601Du;
 inline constexpr float kPikeCellM = 34.0f, kWalleyeCellM = 30.0f, kLakeTroutCellM = 38.0f, kPerchCellM = 24.0f;
+inline constexpr float kBowfinCellM = 26.0f, kGarCellM = 30.0f;
+inline constexpr uint32_t kBowfinSalt = 0xB0F1u, kGarSalt = 0x6A72u;
 inline constexpr uint32_t kPikeSalt = 0x91CEu, kWalleyeSalt = 0x3A11u, kLakeTroutSalt = 0x7120u, kPerchSalt = 0xAE8Cu;
 inline constexpr uint32_t kCodSalt = 0xC0D5u;
 // A lily pad is leashed to its site for the reason a butterfly is leashed to
@@ -967,8 +978,8 @@ inline constexpr float kDflyOnPadFrac = 0.55f;
 // because setFlyerInstance's bounds check is against the BAND, which was still
 // the right size; it was the tenancy inside it that was wrong.
 static_assert(kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-                      kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount + kLilyCount +
-                      kDflyCount + kDuckCount + kBabyCount + kLoonCount + kFarPadSlots ==
+                      kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount + kSwampFishCount +
+                      kLilyCount + kDflyCount + kDuckCount + kBabyCount + kLoonCount + kFarPadSlots ==
                   kLakeSlots,
               "LakeLife publishes kSalmonCount + kBassCount + kLilyCount + kDflyCount slots; "
               "kLakeSlots in gpu/world.h must reserve exactly that many");
@@ -1346,6 +1357,8 @@ class LakeLife {
         loadGen(world, fishgen::kWalleye, &walleye_, "walleye");
         loadGen(world, fishgen::kLakeTrout, &laketrout_, "lake trout");
         loadGen(world, fishgen::kPerch, &perch_, "yellow perch");
+        loadGen(world, fishgen::kBowfin, &bowfin_, "bowfin");
+        loadGen(world, fishgen::kGar, &gar_, "longnose gar");
         if (!oldFish()) {
             loadGen(world, fishgen::kSalmon, &salmon_, "salmon");
             loadGen(world, fishgen::kBass, &bass_, "bass");
@@ -1492,7 +1505,8 @@ class LakeLife {
         }
 
         fish_.resize(size_t(kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-                            kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount));
+                            kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount +
+                            kSwampFishCount));
         pads_.resize(kLilyCount);
         flies_.resize(kDflyCount);
         fishHold_.clear();
@@ -2271,7 +2285,8 @@ class LakeLife {
     // fish, pads, dragonflies, then ducks. The caller adds the band's base.
     static int duckLocalSlot(int i) {
         return kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-               kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount + kLilyCount + kDflyCount + i;
+               kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount + kSwampFishCount +
+               kLilyCount + kDflyCount + i;
     }
 
     // Every one HELD WHERE IT DIED -- see KillHold in core/noise.h -- at its
@@ -2446,6 +2461,7 @@ class LakeLife {
         int sib = 0;               // 0, 1 or 2 -- its place in the line
         float x = 0, y = 0, z = 0;
         float th = 0, om = 0, omT = 0;
+        float v = 0.0f;            // the speed it is actually swimming at, eased -- see stepDuckBody
         float turnAcc = 0.0f;      // signed wind-up -- see kDuckWindUp
         float tRe = 0.0f;          // when the wander may pick a new heading
         float age = 0.0f, dying = -1.0f;
@@ -3240,17 +3256,44 @@ class LakeLife {
             return;
         }
 
-        float dth = atan2f(ex, ez) - d->th;
+        // -- FOLLOWING WITHOUT CHASING A POINT (user 2026-09-30: "the baby ducks
+        //    are glitching out when following the mom") -----------------------
+        //
+        // It steered AT the heel spot and swam at one of three speeds by how
+        // far that spot was: 1.0, 0.7, or 0.15 m/s past 0.9 / 0.35 m. So it
+        // overshot, idled, was left, scrambled -- stop, go, stop -- and the
+        // moment it passed the spot the bearing to it swung round BEHIND it:
+        // the duckling wheeled about to face the wrong way, then back. That
+        // is the glitch.
+        //
+        // NOW: far from its place it heads for it; close, it takes its
+        // leader's heading, bent gently back toward the line -- blended
+        // between the two by distance, so there is no edge to flicker on --
+        // and its speed is the leader's own, plus or minus a correction for
+        // the gap ALONG the line (a spot just behind it slows it, it never
+        // turns round for it).
+        const float fx = sinf(lead.th), fz = cosf(lead.th);
+        const float along = ex * fx + ez * fz;     // + : its place is still ahead of it
+        const float lateral = ex * fz - ez * fx;   // + : its place is to the right of the line
+        const float inLine = lead.th + clampf(lateral * 1.5f, -0.6f, 0.6f);
+        const float chase = atan2f(ex, ez);
+        const float wFar = clampf((e - 0.30f) / 0.60f, 0.0f, 1.0f);   // 0 in its place .. 1 well out of it
+        float blend = chase - inLine;
+        blend = atan2f(sinf(blend), cosf(blend));
+        const float want = inLine + blend * wFar * wFar;
+        float dth = want - d->th;
         dth = atan2f(sinf(dth), cosf(dth));
         d->omT = clampf(dth * kDuckFollowGain, -kDuckYaw, kDuckYaw);
-        // v1's three-step table, by distance to the heel spot: scrambling,
-        // keeping up, or idling on the spot.
-        const float spd = (e > kBabyFarM) ? kBabyFast : (e > kBabyNearM ? kBabyKeep : kBabyIdle);
+        const float spd = e > kBabyFarM ? kBabyFast : clampf(lead.v + 1.2f * along, 0.0f, kBabyFast);
         stepDuckBody(d, dt, spd);
     }
 
     // What both of them do once a heading and a speed are chosen.
-    void stepDuckBody(Duck *d, float dt, float spd) {
+    void stepDuckBody(Duck *d, float dt, float spdWant) {
+        // THE SPEED IS EASED, not set: a duck does not go from gliding to
+        // paddling hard in a frame (and the duckling behind matches this)
+        d->v += (spdWant - d->v) * (1.0f - expf(-4.0f * dt));
+        const float spd = d->v;
         d->om += (d->omT - d->om) * (1.0f - expf(-6.0f * dt));
         d->th += d->om * dt;
         // The wind-up, leaked per second so it means "how far it has turned
@@ -3486,6 +3529,21 @@ class LakeLife {
     // =======================================================================
     // THE DRAGONFLY -- the butterfly's wander with a water home.
     // =======================================================================
+    // -- WHERE A DRAGONFLY MAY FLY, AND OVER WHAT ---------------------------
+    //
+    // Water, anywhere: the field's answer, and the floor is its top. ...AND IN
+    // THE SWAMP, ANYWHERE AT ALL (user 2026-09-30: "the dragon flies in the
+    // swamp dont have to be confined to water, they can fly everywhere"): over
+    // swamp ground the floor is the ground, and the same height band rides
+    // over it. Outside the swamp they keep to the water as they always have.
+    static constexpr float kDflySwampLeashM = 30.0f;   // a swamp one strays this far from home
+    bool dflyAir(float x, float z, float *floorM) const {
+        if (field_.at(x, z, floorM)) return true;
+        if (!terrain_ || !wood || !(wood(x, z) & kWoodSwamp)) return false;
+        *floorM = float(terrain_->heightVox(int(floorf(x / VOXEL_M)), int(floorf(z / VOXEL_M))) + 1) * VOXEL_M;
+        return true;
+    }
+    bool dflyRoams(const Dfly &d) const { return wood && (wood(d.hx, d.hz) & kWoodSwamp); }
     void stepDfly(Dfly *d, float dt, const Vec3 &player) {
         // -- IT BREAKS WHEN YOU GET CLOSE, AND THE HOLD IS WHY IT DOES NOT
         //    FLICKER AT THE RIM. Same shape as the fish's, same constants as
@@ -3530,7 +3588,8 @@ class LakeLife {
         // accord instead of hitting an invisible edge -- which is how the
         // butterflies' leash works and why they never bounce.
         const float hx = d->hx - d->x, hz = d->hz - d->z;
-        if (hx * hx + hz * hz > kDflyLeashM * kDflyLeashM) d->wantTh = atan2f(hx, hz);
+        const float leash = dflyRoams(*d) ? kDflySwampLeashM : kDflyLeashM;   // see dflyAir
+        if (hx * hx + hz * hz > leash * leash) d->wantTh = atan2f(hx, hz);
 
         // -- IT SEES THE BANK COMING. A point ahead -- farther the faster it
         //    flies -- that is not over water turns it for home now, harder,
@@ -3538,7 +3597,7 @@ class LakeLife {
         //    edge, stopping dead and spinning there.
         float probeM = 0.0f;
         const float look = 0.6f + d->v * 0.35f;
-        const bool dryAhead = !field_.at(d->x + sinf(d->th) * look, d->z + cosf(d->th) * look, &probeM);
+        const bool dryAhead = !dflyAir(d->x + sinf(d->th) * look, d->z + cosf(d->th) * look, &probeM);
         if (dryAhead) {
             // the nearest bearing either side that has water ahead, turning
             // first the way home lies; home itself only if none has
@@ -3548,7 +3607,7 @@ class LakeLife {
             bool found = false;
             for (float o : kOff) {
                 const float t = d->th + o * sgn;
-                if (field_.at(d->x + sinf(t) * look, d->z + cosf(t) * look, &probeM)) {
+                if (dflyAir(d->x + sinf(t) * look, d->z + cosf(t) * look, &probeM)) {
                     d->wantTh = t;
                     found = true;
                     break;
@@ -3565,7 +3624,7 @@ class LakeLife {
         const float nx = d->x + sinf(d->th) * spd * dt;
         const float nz = d->z + cosf(d->th) * spd * dt;
         float topM = 0.0f;
-        if (field_.at(nx, nz, &topM)) {
+        if (dflyAir(nx, nz, &topM)) {
             d->x = nx;
             d->z = nz;
             d->stuck = 0.0f;
@@ -3596,7 +3655,7 @@ class LakeLife {
                                                      uint32_t(d->x * 13.0f))) * 6.2831853f;
             }
         }
-        if (field_.at(d->x, d->z, &topM)) {
+        if (dflyAir(d->x, d->z, &topM)) {
             const float want = topM + kDflyLoM +
                                (kDflyHiM - kDflyLoM) *
                                    (0.5f + 0.5f * sinf(clock_ * 1.7f + d->phase));
@@ -4294,6 +4353,11 @@ class LakeLife {
         fillFish(player, at, at + kLakeTroutCount, 11, laketrout_, kLakeTroutCellM, kLakeTroutSalt, false, kWoodBirch);
         at += kLakeTroutCount;
         fillFish(player, at, at + kPerchCount, 12, perch_, kPerchCellM, kPerchSalt, true, kWoodBirch);
+        at += kPerchCount;
+        // ...AND THE SWAMP'S, its water only -- see kSwampFishCount
+        fillFish(player, at, at + kBowfinCount, 13, bowfin_, kBowfinCellM, kBowfinSalt, false, kWoodSwamp);
+        at += kBowfinCount;
+        fillFish(player, at, at + kGarCount, 14, gar_, kGarCellM, kGarSalt, true, kWoodSwamp);
         fillLoons(player);
 
         // ---- the ducks, a family at a time --------------------------------
@@ -4689,7 +4753,9 @@ class LakeLife {
     }
 
     const std::vector<FishFrame> &stripFor(int species) const {
-        return species == 12  ? perch_
+        return species == 14  ? gar_
+             : species == 13  ? bowfin_
+             : species == 12  ? perch_
              : species == 11 ? laketrout_
              : species == 10 ? walleye_
              : species == 9  ? pike_
@@ -4708,7 +4774,9 @@ class LakeLife {
         // ONE FUNCTION, TWO SPECIES. The only thing a bass does differently is
         // wear a different strip -- everything else about it, down to the basis
         // built from its swim direction, is the salmon's.
-        const std::vector<FishFrame> &strip = f.species == 12  ? perch_
+        const std::vector<FishFrame> &strip = f.species == 14  ? gar_
+                                             : f.species == 13  ? bowfin_
+                                             : f.species == 12  ? perch_
                                              : f.species == 11 ? laketrout_
                                              : f.species == 10 ? walleye_
                                              : f.species == 9  ? pike_
@@ -5065,6 +5133,7 @@ class LakeLife {
     Site held_{};               // what freeSite last handed back
     std::vector<FishFrame> salmon_, bass_, koi_, minnow_, catfish_, bluegill_, betta_, cod_, goldfish_, dfly_;
     std::vector<FishFrame> pike_, walleye_, laketrout_, perch_;   // the Boundary Waters' (2026-09-30)
+    std::vector<FishFrame> bowfin_, gar_;                           // ...and the swamp's (2026-09-30)
     std::vector<Loon> loons_;
     std::vector<int> loonM_;
     float loonHX_ = 0.0f, loonHY_ = 0.0f, loonHZ_ = 0.0f;

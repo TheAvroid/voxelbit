@@ -1284,7 +1284,12 @@
                                               : by == "scorpion" ? std::string("a scorpion stung you")
                                               : by == "bear"     ? std::string("a bear mauled you")
                                                                  : "a " + by + " bit you").first;
-                vitals_.hurt(bit, it->second.c_str());
+                // V2_NO_BITE: a TEST knob -- bites are logged, not taken, so a
+                // headless run can watch a chase at contact for longer than
+                // two bites (see V2_PROVOKE_KIND)
+                static const bool kNoBite = std::getenv("V2_NO_BITE") != nullptr;
+                if (kNoBite) std::printf("[bite] %s for %d (V2_NO_BITE: not taken)\n", by.c_str(), bit);
+                else vitals_.hurt(bit, it->second.c_str());
                 std::printf("v2: %s (-%d of 20)\n", it->second.c_str(), bit);
             }
             bunnies_.publish(world_, kBunnySlot0);
@@ -1414,7 +1419,11 @@
                 const Vec3 eye = player_.eyePosition();
                 const Vec3 chest = (eye + player_.pos) * 0.5f;
                 const bool inGas = gas_.inCloud(eye, simMs_) || gas_.inCloud(chest, simMs_);
-                if (inGas && simMs_ - skunkedAtMs_ > 6000.0) {
+                // ONCE A GAME (user 2026-09-30: "only have the 'you got
+                // skunked' text only happen once per game") -- it was once
+                // every 6 s spell; the gas still hurts every time
+                if (inGas && !skunkedShown_) {
+                    skunkedShown_ = true;
                     skunkedAtMs_ = simMs_;
                     std::printf("v2: skunked\n");
                     std::fflush(stdout);
@@ -1602,6 +1611,7 @@
             }
             const VoxelTerrain &tt = world_.terrain;
             const float woods = clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
+            lifeVoices_.setListener(pos_, forward());   // every call placed against the eye -- see Sfx::playAt
             lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f),
                              clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f), scapeAt_.water);
         }

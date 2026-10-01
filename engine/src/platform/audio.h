@@ -60,6 +60,7 @@
 #include "platform/mfvideo.h"  // mfInit, widen, ComPtr -- and mfapi/mfidl/mfreadwrite
 
 #include <xaudio2.h>
+#include <x3daudio.h>   // the life's calls placed in the room -- see Sfx::playAt (in xaudio2.lib for 2.9)
 
 #include "platform/audiotap.h"
 
@@ -70,6 +71,7 @@
 #include <cstring>
 #include <deque>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace vb {
@@ -259,6 +261,17 @@ class AudioDevice {
         XAUDIO2_VOICE_DETAILS det{};
         master_->GetVoiceDetails(&det);
         ring_.reset(int(det.InputChannels), int(det.InputSampleRate));
+        // -- WHERE THE SPEAKERS ARE (user 2026-09-30: "make it surround sound
+        //    ... directional based on where the life is actually at") -------
+        // X3DAudio, from the speaker layout the endpoint reports: stereo pans
+        // left-right, a 5.1 / 7.1 setup puts a call behind you behind you.
+        outCh_ = int(det.InputChannels);
+        DWORD mask = 0;
+        if (SUCCEEDED(master_->GetChannelMask(&mask)) && mask != 0 &&
+            SUCCEEDED(X3DAudioInitialize(mask, X3DAUDIO_SPEED_OF_SOUND, x3d_)))
+            x3dOk_ = true;
+        std::printf("  audio    %d output channel(s), mask 0x%lx%s\n", outCh_, (unsigned long)mask,
+                    x3dOk_ ? " -- positional sound on" : " -- positional sound OFF");
         tap_ = new AudioTap(&ring_);
         XAUDIO2_EFFECT_DESCRIPTOR fx{};
         fx.pEffect = static_cast<IXAPO *>(tap_);
@@ -284,6 +297,10 @@ class AudioDevice {
 
     IXAudio2 *engine() const { return xa_.Get(); }
     bool ready() const { return xa_ && master_; }
+    // the positional half -- see Sfx::playAt
+    bool spatial() const { return x3dOk_; }
+    const X3DAUDIO_HANDLE &x3d() const { return x3d_; }
+    int outChannels() const { return outCh_; }
 
     // Called after every voice made from this engine is already destroyed --
     // see the note on Ambience::stop for why that order is not optional.
@@ -307,6 +324,9 @@ class AudioDevice {
     IXAudio2MasteringVoice *master_ = nullptr;  // owned by xa_, destroyed by hand
     AudioTap *tap_ = nullptr;                   // ...and this one is ours
     AudioRing ring_;
+    X3DAUDIO_HANDLE x3d_{};
+    bool x3dOk_ = false;
+    int outCh_ = 2;
 };
 
 // ---------------------------------------------------------------------------
@@ -360,7 +380,65 @@ class Sfx {
 
     bool open(AudioDevice &dev) {
         xa_ = dev.ready() ? dev.engine() : nullptr;
+        dev_ = dev.ready() ? &dev : nullptr;
         return xa_ != nullptr;
+    }
+
+    // -- WHERE THE LISTENER IS, for playAt: the eye, and which way it faces --
+    void setListener(const float pos[3], const float front[3]) {
+        for (int k = 0; k < 3; ++k) lPos_[k] = pos[k], lFront_[k] = front[k];
+        haveListener_ = true;
+    }
+
+    // -- A SOUND FROM SOMEWHERE (user 2026-09-30: "make it surround sound. make
+    //    the sound directional based on where the life is actually at") --------
+    // play(), placed: X3DAudio turns where the sound is, against where the
+    // listener is and faces, into this voice's speaker mix -- a call off to the
+    // left is in the left speaker, one behind you in the rear pair on 5.1 or
+    // 7.1. The level is still the caller's (`g`, its own distance falloff), so
+    // X3DAudio's distance curve is switched off with a huge scaler. The two
+    // channels of the take are both put AT the source, a point, and the mix
+    // is trimmed by 1/sqrt2 for the sum. Within kNearM it fades back toward
+    // the plain stereo mix, so a bird on your shoulder does not snap from ear
+    // to ear.
+    void playAt(int cue, float g, const float at[3]) {
+        if (!dev_ || !dev_->spatial() || !haveListener_) {
+            play(cue, g);
+            return;
+        }
+        IXAudio2SourceVoice *v = start(cue, g);
+        if (!v) return;
+        const int out = dev_->outChannels();
+        X3DAUDIO_LISTENER L{};
+        L.OrientFront = {lFront_[0], lFront_[1], lFront_[2]};
+        L.OrientTop = {0.0f, 1.0f, 0.0f};
+        L.Position = {lPos_[0], lPos_[1], lPos_[2]};
+        // X3DAudio is LEFT-handed: +x right, +y up, +z ahead. Our world is
+        // right-handed with the same y, so a source on the right would come out
+        // on the left: mirror z for both (the listener's front with it).
+        L.OrientFront.z = -L.OrientFront.z;
+        L.Position.z = -L.Position.z;
+        X3DAUDIO_EMITTER E{};
+        float az[2] = {0.0f, 0.0f};
+        E.ChannelCount = 2;
+        E.ChannelRadius = 0.0f;
+        E.pChannelAzimuths = az;
+        E.Position = {at[0], at[1], -at[2]};
+        E.OrientFront = {0.0f, 0.0f, 1.0f};
+        E.OrientTop = {0.0f, 1.0f, 0.0f};
+        E.CurveDistanceScaler = 1.0e6f;   // the caller owns the distance falloff
+        E.InnerRadius = kNearM;
+        E.InnerRadiusAngle = X3DAUDIO_PI / 4.0f;
+        float mtx[2 * 8] = {};
+        X3DAUDIO_DSP_SETTINGS dsp{};
+        dsp.SrcChannelCount = 2;
+        dsp.DstChannelCount = UINT32(out > 8 ? 8 : out);
+        dsp.pMatrixCoefficients = mtx;
+        X3DAudioCalculate(dev_->x3d(), &L, &E, X3DAUDIO_CALCULATE_MATRIX, &dsp);
+        for (UINT32 k = 0; k < 2 * dsp.DstChannelCount; ++k) mtx[k] *= 0.7071f;
+        v->SetOutputMatrix(nullptr, 2, dsp.DstChannelCount, mtx);
+        placed_.insert(v);
+        v->Start(0);
     }
     bool ready() const { return xa_ != nullptr; }
 
@@ -414,27 +492,14 @@ class Sfx {
     // the cue stutters through both.
     // -----------------------------------------------------------------------
     void play(int cue, float g = 1.0f) {
-        if (cue < 0 || cue >= int(cues_.size())) return;
-        Cue &c = cues_[size_t(cue)];
-        IXAudio2SourceVoice *v = c.voices[c.next++ % c.voices.size()];
-        v->Stop(0);
-        v->FlushSourceBuffers();
-
-        XAUDIO2_BUFFER b{};
-        b.AudioBytes = UINT32(c.pcm.size() * sizeof(int16_t));
-        b.pAudioData = reinterpret_cast<const BYTE *>(c.pcm.data());
-        b.Flags = XAUDIO2_END_OF_STREAM;
-        if (FAILED(v->SubmitSourceBuffer(&b))) return;
-        // sndLevel, verbatim: base * SND_GAIN * bus * per-play gain, clamped.
-        float lv = c.base * kSndGain * gain * g;
-        if (!(lv > 0.0f)) lv = 0.0f;
-        if (lv > 1.0f) lv = 1.0f;
-        v->SetVolume(lv);
+        IXAudio2SourceVoice *v = start(cue, g);
+        if (!v) return;
+        // A VOICE LAST USED BY playAt still carries that direction: put it back
+        // on the plain mix before a sound meant to be everywhere uses it
+        if (placed_.erase(v) && dev_) restoreMix(v);
         v->Start(0);
     }
 
-    // Cut a cue mid-sound. One user: the bow's creak, which must not ring on
-    // over the release -- see stopBowStretch in the engine this came from.
     void stop(int cue) {
         if (cue < 0 || cue >= int(cues_.size())) return;
         for (IXAudio2SourceVoice *v : cues_[size_t(cue)].voices) {
@@ -477,9 +542,45 @@ class Sfx {
         size_t next = 0;
         float base = 1.0f;
     };
+    // The next voice of a cue, its take queued and its level set -- not
+    // started, so the caller can set the mix first.
+    IXAudio2SourceVoice *start(int cue, float g) {
+        if (cue < 0 || cue >= int(cues_.size())) return nullptr;
+        Cue &c = cues_[size_t(cue)];
+        IXAudio2SourceVoice *v = c.voices[c.next++ % c.voices.size()];
+        v->Stop(0);
+        v->FlushSourceBuffers();
+        XAUDIO2_BUFFER b{};
+        b.AudioBytes = UINT32(c.pcm.size() * sizeof(int16_t));
+        b.pAudioData = reinterpret_cast<const BYTE *>(c.pcm.data());
+        b.Flags = XAUDIO2_END_OF_STREAM;
+        if (FAILED(v->SubmitSourceBuffer(&b))) return nullptr;
+        float lv = c.base * kSndGain * gain * g;
+        if (!(lv > 0.0f)) lv = 0.0f;
+        if (lv > 1.0f) lv = 1.0f;
+        v->SetVolume(lv);
+        return v;
+    }
+    // XAudio2's own stereo-to-output mix: L to the left speakers, R to the right
+    void restoreMix(IXAudio2SourceVoice *v) {
+        const int out = dev_->outChannels() > 8 ? 8 : dev_->outChannels();
+        float mtx[2 * 8] = {};
+        if (out == 1) {
+            mtx[0] = mtx[1] = 0.5f;
+        } else {
+            mtx[0 * 2 + 0] = 1.0f;   // front left <- L
+            mtx[1 * 2 + 1] = 1.0f;   // front right <- R
+        }
+        v->SetOutputMatrix(nullptr, 2, UINT32(out), mtx);
+    }
+    static constexpr float kNearM = 2.0f;
     std::deque<Cue> cues_;
     IXAudio2 *xa_ = nullptr;
+    AudioDevice *dev_ = nullptr;
     float muffleHz_ = 0.0f;
+    float lPos_[3] = {0, 0, 0}, lFront_[3] = {0, 0, 1};
+    bool haveListener_ = false;
+    std::unordered_set<IXAudio2SourceVoice *> placed_;   // voices carrying a direction
 };
 
 // ---------------------------------------------------------------------------

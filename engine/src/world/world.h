@@ -397,7 +397,8 @@ constexpr int kBirdSlots = 96;
 // 144: +54 for the lily pads, which reach the chunk ring now and needed the
 // count to follow the area -- see kLilyCount. lake.h static_asserts the exact
 // sum, so this number and that one move together or nothing builds.
-constexpr int kLakeSlots = 429;   // + 256 still far lily pads (2026-09-30) -- see LakeLife::farPadTick
+constexpr int kLakeSlots = 441;   // + 12, the swamp's bowfin 6 and gar 6 (2026-09-30)
+// was: constexpr int kLakeSlots = 429;   // + 256 still far lily pads (2026-09-30) -- see LakeLife::farPadTick
 // was: constexpr int kLakeSlots = 173;   // + 4 loons (2026-09-30)
 // was: constexpr int kLakeSlots = 169;   // + 32, the Boundary Waters' pike 6, walleye 8, lake trout 6, perch 12 (2026-09-30)
 // was: constexpr int kLakeSlots = 137;   // +8 the goldfish, +4 swamp dragonflies (2026-09-29)
@@ -466,7 +467,9 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 304;   // + 41, the Boundary Waters' (whitetail 8 + 4, wolf 6, beaver 4, hare 6,
+constexpr int kMarchSlots = 324;   // + 8 turtles and 6 cottonmouths, the swamp's (2026-09-30)
+// was: constexpr int kMarchSlots = 310;   // + 6 alligators, the swamp's twelve (2026-09-30)
+// was: constexpr int kMarchSlots = 304;   // + 41, the Boundary Waters' (whitetail 8 + 4, wolf 6, beaver 4, hare 6,
                                    //   chipmunk 8, grouse 5 -- the birch overhaul, user 2026-09-30)
 // was: constexpr int kMarchSlots = 263;   // + 5 green geckos (user 2026-09-30)
 // was: constexpr int kMarchSlots = 258;   // + 8 cubs (litters of 1-3, user 2026-09-30); 250 had + 37 raised caps
@@ -545,7 +548,12 @@ constexpr int kParticleTears = 10;
 constexpr int kParticleFlash = 6;
 // -- ...AND A LEAPING FISH'S SPRAY (user 2026-09-30: "ripples") -- one ring
 // at a time; a second leap inside half a second restamps it.
-constexpr int kParticleSplash = 8;
+// FOUR RINGS OF EIGHT (user 2026-09-30: "the splash caused by the fish is
+// still dissapearing to early. let the splash voxels land on the water before
+// dissapearing") -- a leap splashes twice, out and back in half a second apart,
+// and with one ring the second wiped the first in mid-air. See Particles::splash.
+constexpr int kSplashRing = 8;
+constexpr int kParticleSplash = 4 * kSplashRing;
 constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash;
 // -- ...AND THE ROUNDS THE RIFLE THROWS (see render/bullets.h) -------------
 //
@@ -7538,6 +7546,9 @@ class World {
     // set when the queue only cleared a kinematic flag; it now also re-inserts
     // the actor, which is the part that costs.
     static constexpr int kShatterWakePerFrame = 64;
+    // How much of the swing a tree struck the ground with its pieces carry on
+    // with -- see the reveal and tiltTick's landing.
+    static constexpr float kImpactCarry = 0.3f;
     // -- WHAT ONE BLAS RECORD IS MADE OF -- see the drain report.
     double blasAcquireMs_ = 0.0, blasUpdateMs_ = 0.0, blasPrebuildMs_ = 0.0;
     double blasResultMs_ = 0.0, blasCreateMs_ = 0.0;
@@ -8062,10 +8073,18 @@ class World {
         //
         // breakNow BODIES ARE EXEMPT -- a stump has no clock to wait for and is
         // sinking into the ground while it waits. See Debris::breakNow.
+        // -- ...AND A TREE STILL GOING OVER WAITS FOR ITS IMPACT -----------
+        // (user 2026-09-30: break when it hits the terrain, not on the 5 s
+        //  clock) -- a tilting tree's pieces are held until tiltTick says it
+        //  has met the ground (breakNow); kFellBreakMs is the backstop for one
+        //  that somehow never does. Everything else keeps the clock.
+        const bool parentTilting = shatterParent_ >= 0 && shatterParent_ < kDebrisInstances &&
+                                   debris_[shatterParent_].live && debris_[shatterParent_].tilt == 1 &&
+                                   nowMs - debris_[shatterParent_].bornMs < kFellBreakMs;
         const bool onTheClock =
             shatterParent_ >= 0 && shatterParent_ < kDebrisInstances &&
             debris_[shatterParent_].live && !debris_[shatterParent_].breakNow &&
-            nowMs - debris_[shatterParent_].bornMs < kBreakAfterMs;
+            (nowMs - debris_[shatterParent_].bornMs < kBreakAfterMs || parentTilting);
         if (shatterQueue_.empty() && shatterParent_ >= 0 && !onTheClock) {
             if (drainFrames_ > 0) {
                 std::printf("  drain    %d piece(s) over %d frame(s)  %.1f ms total, "
@@ -8211,6 +8230,22 @@ class World {
         if (par >= 0 && par < kDebrisInstances && debris_[par].live && debris_[par].phys >= 0) {
             ph.velocityOf(debris_[par].phys, &plin, &pang);
             spin = ph.centreOfMass(debris_[par].phys, &pcom);
+            // A TREE HELD AT ITS IMPACT IS KINEMATIC, so the solver reports it
+            // still: its pieces take kImpactCarry of the swing it struck with,
+            // about the same hinge -- they crumble on through the impact
+            // instead of stopping dead and then dropping (see tiltTick).
+            // -- A MOVING TREE STOPS ON THE FRAME ITS PIECES REPLACE IT --------
+            // Its pieces are let go 64 a frame, held where they were shown
+            // until then; a parent still falling for its hold frames would
+            // draw a second tree beside them. So it is stopped here, at the
+            // swap -- not before, which froze trees in the air while their
+            // pieces were made -- and the pieces carry its real motion.
+            const float mv2 = plin.x * plin.x + plin.y * plin.y + plin.z * plin.z +
+                              pang.x * pang.x + pang.y * pang.y + pang.z * pang.z;
+            if (mv2 > 1e-4f) {
+                ph.stopBody(debris_[par].phys);
+                ph.setKinematic(debris_[par].phys, true);
+            }
             // THE POSE THE TREE IS DRAWN AT THIS FRAME -- the solver has
             // already stepped, and d.pos is last frame's. Placing the pieces
             // against that put them a step behind the tree they overlap.
@@ -8230,6 +8265,7 @@ class World {
         const float ang2 = pang.x * pang.x + pang.y * pang.y + pang.z * pang.z;
         const bool atRest = lin2 < kShatterRestLin * kShatterRestLin &&
                             ang2 < kShatterRestAng * kShatterRestAng;
+        const size_t wakeFrom = wake_.size();   // this reveal's entries -- see the sort below
         for (int slot : shatterShown_) {
             if (slot < 0 || slot >= kDebrisInstances) continue;
             Debris &nb = debris_[slot];
@@ -8410,6 +8446,18 @@ class World {
             setDebrisInstance(slot, nb.pos, nb.quat);
             revealed_.push_back(slot);
         }
+        // -- THE CROWN COMES DOWN FIRST -------------------------------------
+        // The queue is woken from the back, 64 a frame, so this reveal's
+        // entries are ordered low to high: the highest pieces -- the ones
+        // that have somewhere to fall -- go first and the trunk lying on the
+        // ground last, which reads as the tree settling onto its own wreck
+        // rather than bits dropping out of it at random (user 2026-09-30:
+        // "just smooth that transition out a bit").
+        if (wake_.size() > wakeFrom + 1)
+            std::sort(wake_.begin() + std::ptrdiff_t(wakeFrom), wake_.end(),
+                      [this](const Waking &a, const Waking &b) {
+                          return debris_[a.slot].pos.y < debris_[b.slot].pos.y;
+                      });
         shatterShown_.clear();
         // -- ...AND THE SOLID WORLD UNDER THEM: A FEW WINDOWS, SHARED ---------
         //
@@ -10476,9 +10524,14 @@ class World {
         return !physics;
     }
     static constexpr float kTiltKick = 0.35f;      // rad/s: the cut's push off the stump
-    static constexpr float kTiltRebound = 0.18f;   // of the landing's spin, back up
+    static constexpr float kTiltRebound = 0.28f;   // of the landing's spin, back up -- the one bounce
+    static constexpr float kBounceMinW = 0.2f;     // a landing slower than this does not bounce
     static constexpr float kTiltMaxPhi = 2.0f;     // ~115 degrees: over a drop, never past
     static constexpr float kTiltFlatPhi = 1.4f;    // ~80 degrees: under it, it landed propped -- see tiltTick
+    // THE CROWN CRUSHING (see tiltTick's contact): how far a limb may be driven
+    // into the ground before it counts as the impact, how hard it brakes the
+    // fall meanwhile, and the swing under which a propped tree has stalled.
+    static constexpr float kCrushM = 0.6f, kCrushDamp = 2.5f, kCrushStallW = 0.12f;
     static void quatMul(const float *a, const float *b, float *o) {
         o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
         o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
@@ -10742,6 +10795,40 @@ class World {
         for (const auto &kv : foot)
             if (kv.second[0] <= footU + 1.0f) d.tiltFoot.insert(d.tiltFoot.end(), kv.second.begin(), kv.second.end());
     }
+    // HOW FAR ITS OUTLINE IS INTO THE GROUND at lean phi (m; <= 0 clear), and
+    // whether the TRUNK -- the line up its middle, not a branch tip -- has met
+    // it. See tiltTick's contact.
+    template <class D>
+    float tiltPenetration(const D &d, float phi, const std::function<float(float, float)> &terrainAt,
+                          bool *trunk) const {
+        *trunk = false;
+        if (!terrainAt) return d.tiltPhiBase + phi >= 1.5708f ? 1.0f : -1.0f;
+        const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};
+        const float sn = sinf(phi), cs = cosf(phi);
+        float pen = -1e30f;
+        for (size_t k = 0; k + 2 < d.tiltHull.size(); k += 3) {
+            const float u = d.tiltHull[k], f = d.tiltHull[k + 1], sa = d.tiltHull[k + 2];
+            const float y = d.tiltPivot.y + u * cs - f * sn;
+            const float h = u * sn + f * cs;
+            const float x = d.tiltPivot.x + fall.x * h + d.tipAxis.x * sa;
+            const float z = d.tiltPivot.z + fall.z * h + d.tipAxis.z * sa;
+            pen = maxf(pen, terrainAt(x, z) - y);
+        }
+        // THE TRUNK LINE: its own up, leaned by everything so far -- the
+        // reference frame of a moved hinge is already tilted by tiltPhiBase
+        // (see tiltRebase) -- with half a metre of trunk round it
+        const float lean = d.tiltPhiBase + phi;
+        const float upY = cosf(lean), upF = sinf(lean);   // the trunk's up, in (height, fall)
+        for (float a = 2.0f; a <= 0.92f * d.tiltH; a += 1.0f) {
+            const float y = d.tiltPivot.y + a * upY;
+            const float h = a * upF;
+            if (y - 0.5f <= terrainAt(d.tiltPivot.x + fall.x * h, d.tiltPivot.z + fall.z * h)) {
+                *trunk = true;
+                break;
+            }
+        }
+        return pen;
+    }
     // IS ANY OF IT IN THE GROUND at lean phi? Its own outline (see
     // buildTiltHull); failing that, the trunk line from the pivot, and over
     // its upper part the crown's reach below that line.
@@ -10834,17 +10921,58 @@ class World {
                                 double(d.tiltPhiBase * 57.29578f), double(hf));
                 continue;
             }
-            if (tiltTouches(d, phi, terrainAt) || d.tiltPhiBase + phi >= kTiltMaxPhi) {
-                // IT HITS THE GROUND: held where it met it, a little of the spin
-                // coming back as a rebound off a hard landing, then down
-                if (w > 0.6f && d.tiltBounces < 2) {
-                    d.tiltW = -kTiltRebound * w;
-                    ++d.tiltBounces;
-                } else {
-                    d.tiltLandW = maxf(0.0f, w);
-                    d.tiltW = 0.0f;
-                    d.tilt = 2;
-                }
+            // -- THE CROWN CRUSHES, THE TRUNK LANDS -------------------------
+            //
+            // (user 2026-09-30: "some of the trees are breaking into chunks
+            //  before they hit the ground. the trees are freezing mid air
+            //  before breaking".) The first needle of the outline to touch the
+            //  terrain was the "impact": a tree whose lowest limb tip grazed a
+            //  slope broke with its trunk still high in the air, and over a
+            //  drop the tilt limit counted as a landing too. Now a branch
+            //  touching only SLOWS it -- the crown giving way -- and the
+            //  impact is the TRUNK meeting the ground, or the crown driven in
+            //  past kCrushM, or the fall stalling on its limbs. Reaching the
+            //  tilt limit with nothing under it hands it to the solver to keep
+            //  falling, unbroken (the 5 s clock is its backstop then).
+            // ON THE WAY BACK UP FROM THE BOUNCE it is leaving the ground --
+            // nothing to meet until it turns and comes down again
+            if (w < 0.0f) {
+                d.tiltW = w;
+                d.tiltPhi = maxf(0.0f, phi);
+                continue;
+            }
+            bool trunkIn = false;
+            const float pen = tiltPenetration(d, phi, terrainAt, &trunkIn);
+            const bool overEdge = d.tiltPhiBase + phi >= kTiltMaxPhi;
+            if (pen > 0.0f && !trunkIn && pen < kCrushM && w > kCrushStallW && !overEdge) {
+                d.tiltW = w * expf(-kCrushDamp * h);   // the crown giving way
+                d.tiltPhi = maxf(0.0f, phi);
+                continue;
+            }
+            // -- ...AND IT BOUNCES ONCE (user 2026-09-30: "when the tree lands
+            //    on the terrain, have it bounce once") -- the first real impact
+            //    throws a part of the swing back up; it comes down again, and
+            //    that second landing is the one it breaks on.
+            if (pen > 0.0f && d.tiltBounces == 0 && w > kBounceMinW) {
+                d.tiltW = -kTiltRebound * w;
+                ++d.tiltBounces;
+                continue;
+            }
+            if (pen > 0.0f || overEdge) {
+                d.tiltImpact = pen > 0.0f;   // over the edge with nothing hit is not an impact
+                // -- IT HITS THE GROUND, AND THAT IS THE BREAK ----------------
+                //
+                // (user 2026-09-30: "can you detect when the tree collides
+                //  with the terrain after tilting over ... replace the chunk
+                //  mechanics with that vs the currently 5 second timer".) The
+                //  first substep any of its own outline meets the terrain is
+                //  the impact: no rebound (it used to bounce up to twice and
+                //  break on the 5 s clock), the swing it has is handed to the
+                //  solver, and breakNow lets the pieces go at once -- they
+                //  carry the fall on into the ground. See onTheClock.
+                d.tiltLandW = maxf(0.0f, w);
+                d.tiltW = 0.0f;
+                d.tilt = 2;
                 continue;
             }
             d.tiltW = w;
@@ -10864,6 +10992,14 @@ class World {
             // SWING IT STILL HAS, about the same hinge. Stopped dead here, a
             // tree whose needles had met the ground before its wood hung
             // still for a beat and then started down again from nothing.
+            // -- BACK TO THE SOLVER WITH ITS SWING ----------------------------
+            //
+            // (user 2026-09-30: "the trees are freezing mid air before
+            //  breaking".) It was held still here until its pieces were ready
+            //  -- up to a second and a half for a tree whose pieces were still
+            //  being made -- frozen wherever it had touched. It keeps falling
+            //  now; it is stopped only on the frame its pieces replace it (the
+            //  reveal), which is what keeps the swap from showing two trees.
             ph.setKinematic(d.phys, false);
             ph.stopBody(d.phys);
             if (d.tiltLandW > 0.0f) {
@@ -10876,20 +11012,16 @@ class World {
             d.tiltFoot.shrink_to_fit();
             d.tiltStump.clear();
             const float lean = d.tiltPhiBase + d.tiltPhi;
-            // -- PROPPED ON ITS OWN BRANCHES, IT BREAKS ON THE IMPACT ---------
+            // -- IT BREAKS ON THE IMPACT, ALWAYS ---------------------------------
             //
-            // A big pine's lowest limbs reach 9 m out on the side it falls to,
-            // and they meet the hillside with the trunk still at ~60 degrees:
-            // real geometry, and the solver props it there -- and there it
-            // stood, still, until the 5 s clock (the freeze, measured: landed
-            // at 3.0 s, broke at 5.0). A real one smashes its crown on that
-            // impact and the trunk comes on down, so a tree that lands short
-            // of lying down breaks NOW and its pieces carry on falling. One
-            // that lands flat keeps the clock (see kBreakAfterMs).
-            if (lean < kTiltFlatPhi) d.breakNow = true;
+            // Propped on its limbs at 60 degrees or lying flat, the moment it
+            // meets the terrain is the moment it comes apart (user 2026-09-30,
+            // above). A propped one used to stand still until the 5 s clock --
+            // the "freeze" -- and a flat one lay whole until it.
+            d.breakNow = d.tiltImpact;   // (over a drop, unbroken: the clock decides)
             if (fellWhy())
-                std::printf("  fellwhy  tilt landed at %.1f degrees after %d rebound(s)\n",
-                            double(lean * 57.29578f), d.tiltBounces);
+                std::printf("  fellwhy  it hit the terrain at %.1f degrees, %.2f rad/s, %.2f s after the cut -- it breaks now\n",
+                            double(lean * 57.29578f), double(d.tiltLandW), (lastDebrisMs_ - d.bornMs) / 1000.0);
         }
     }
 
@@ -12615,6 +12747,13 @@ class World {
                     }
                 }
                 if (d.felled && d.tilt == 1 && debrisDt_ > 0.0f) tiltTick(ph, d, terrainAt);
+                // HELD AT ITS IMPACT and no pieces have come for it: back to the
+                // solver, at rest -- see tiltTick's landing
+                if (d.impactHeld && nowMs - d.tiltLandMs > 1500.0) {
+                    d.impactHeld = false;
+                    ph.setKinematic(d.phys, false);
+                    ph.stopBody(d.phys);
+                }
                 // ...AND IT KEEPS LEANING UNTIL IT IS COMMITTED -- see
                 // kFellLeanAcc for why the opening of the fall needs help and
                 // the rest of it does not.
@@ -15676,6 +15815,199 @@ class World {
         // THE TLAS CARRIES THE MASK, so changing one is a rebuild -- the same
         // line dropHangers' caller runs after it clears a hive.
         rebuildTlas();
+    }
+
+    // -----------------------------------------------------------------------
+    // THE MUSHROOM GIVES UNDER YOU (user 2026-09-30: "can you animate the red
+    // mushroom when a person bounces on it").
+    //
+    // ON THE GRID, NOT SCALED -- everything is 10 cm voxels, and a squashed
+    // instance would draw 8 cm ones. So a bounce plays FRAMES: the model
+    // re-meshed with whole rows taken out of the middle of its stem (the cap
+    // pressed down) or repeated (the cap thrown up past rest), and the
+    // instance's structure is swapped through them -- pressed by the landing,
+    // springing past rest as it throws you, and settling. Rows come out of
+    // the STEM only, found as the low rows under a quarter of the cap's
+    // widest row, so the cap keeps its shape and never meets the ground.
+    //
+    // A frame is meshed the first time a model needs it (one a tick, so the
+    // first bounce on a new size is spread over frames, not one hitch) and
+    // kept for the run: six models, a handful of frames each. A damaged
+    // mushroom has its own structure and is left alone.
+    // -----------------------------------------------------------------------
+    struct BounceFrames {
+        int stemH = 0, amp = 0;   // stem rows; frames span -amp .. +amp rows
+        std::vector<Blas> blas;   // index off + amp; the rest frame is the template
+        std::vector<uint32_t> tri;
+        std::vector<size_t> tris;
+        std::vector<char> tried;
+    };
+    struct Bouncing {
+        long long chunk = 0;
+        int slot = -1, model = 0, shown = 0;
+        double t0 = 0.0;
+    };
+    std::unordered_map<int, BounceFrames> bounceFrames_;
+    std::vector<Bouncing> bouncing_;
+    static constexpr double kBounceAnimSec = 0.5;
+
+    static double bounceNowSec() {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // The rows of the stem, and how far a bounce may press it.
+    BounceFrames &bounceFramesFor(int model) {
+        auto it = bounceFrames_.find(model);
+        if (it != bounceFrames_.end()) return it->second;
+        BounceFrames bf;
+        const ModelTemplate &t = templateFor(3, model);
+        if (!t.volume.empty() && t.sx > 0 && t.sy > 0 && t.sz > 0) {
+            const size_t plane = size_t(t.sx) * size_t(t.sz);
+            std::vector<int> area(size_t(t.sy), 0);
+            int widest = 0;
+            for (int y = 0; y < t.sy; ++y) {
+                const uint8_t *row = t.volume.data() + size_t(y) * plane;
+                for (size_t k = 0; k < plane; ++k) area[size_t(y)] += row[k] != mat::AIR;
+                widest = maxi(widest, area[size_t(y)]);
+            }
+            int y = 0;
+            while (y < t.sy && area[size_t(y)] > 0 && area[size_t(y)] * 5 < widest * 3) ++y;
+            bf.stemH = y;
+            // the stem: the low rows under 60% of the cap's widest (a fat bolete stem
+            // counts). A third of it pressed, at least a row, never half of it
+            bf.amp = (y >= 2) ? mini(maxi(1, int(std::lround(float(y) * 0.35f))), maxi(1, y / 2)) : 0;
+            bf.amp = mini(bf.amp, 6);
+        }
+        const size_t n = size_t(2 * bf.amp + 1);
+        bf.blas.resize(n);
+        bf.tri.assign(n, TriPool::kInvalid);
+        bf.tris.assign(n, 0);
+        bf.tried.assign(n, 0);
+        return bounceFrames_.emplace(model, std::move(bf)).first->second;
+    }
+
+    // Mesh one frame: `off` rows out of (< 0) or into (> 0) the stem's middle.
+    bool buildBounceFrame(int model, BounceFrames &bf, int off) {
+        const size_t fi = size_t(off + bf.amp);
+        if (bf.tried[fi]) return bf.blas[fi].valid();
+        bf.tried[fi] = 1;
+        const ModelTemplate &t = templateFor(3, model);
+        const size_t plane = size_t(t.sx) * size_t(t.sz);
+        const int at = bf.stemH / 2;   // the row taken out or repeated
+        const int sy = t.sy + off;
+        std::vector<uint8_t> vol(plane * size_t(sy), mat::AIR);
+        for (int y = 0; y < sy; ++y) {
+            int src = y;
+            if (off < 0 && y >= at) src = y - off;                          // skip -off rows at `at`
+            if (off > 0 && y >= at) src = (y < at + off) ? at : y - off;    // repeat row `at`
+            std::memcpy(vol.data() + size_t(y) * plane, t.volume.data() + size_t(src) * plane, plane);
+        }
+        const VoxMesh mesh = meshVolume(vol, t.sx, sy, t.sz, VOXEL_M);
+        if (mesh.triCount() == 0) return false;
+        Blas b = recordLooseBuild(mesh);
+        if (!b.valid()) return false;
+        const uint32_t tri = pool_.upload(ctx_, mesh.tri);
+        if (tri == TriPool::kInvalid) return false;
+        bf.blas[fi] = std::move(b);
+        bf.tri[fi] = tri;
+        bf.tris[fi] = mesh.tri.size();
+        return true;
+    }
+
+    // V2_MUSH_TEST: the nearest standing mushroom to `p`, bounced.
+    bool bounceNearestMushroom(const Vec3 &p) {
+        long long bestKey = 0;
+        int bestSlot = -1;
+        float best = 1e30f;
+        for (const auto &kv : chunks_) {
+            const Chunk &c = kv.second;
+            for (size_t i = 0; i < c.decorAt.size() && i < c.decorDesc.size(); ++i) {
+                const DecorAt &q = c.decorAt[i];
+                if (q.kind != 3 || !c.decorDesc[i].instanceMask) continue;
+                const float dx = q.midX() - p.x, dz = q.midZ() - p.z, d2 = dx * dx + dz * dz;
+                if (d2 < best) best = d2, bestKey = kv.first, bestSlot = int(i);
+            }
+        }
+        if (bestSlot < 0) return false;
+        {
+            const Chunk &c = chunks_.at(bestKey);
+            const int model = int(c.decorAt[size_t(bestSlot)].index);
+            const ModelTemplate &t = templateFor(3, model);
+            const BounceFrames &bf = bounceFramesFor(model);
+            std::printf("[mush] bouncing the mushroom %.1f m away: model %d %dx%dx%d vol %zu stem %d amp %d%s\n",
+                        std::sqrt(best), model, t.sx, t.sy, t.sz, t.volume.size(), bf.stemH, bf.amp,
+                        damaged_.count({bestKey, bestSlot}) ? " DAMAGED" : "");
+        }
+        bounceMushroom(bestKey, bestSlot);
+        return true;
+    }
+
+    // The player landed on this mushroom.
+    void bounceMushroom(long long chunk, int slot) {
+        auto it = chunks_.find(chunk);
+        if (it == chunks_.end() || slot < 0) return;
+        const Chunk &c = it->second;
+        if (size_t(slot) >= c.decorAt.size() || size_t(slot) >= c.decorDesc.size()) return;
+        if (c.decorAt[size_t(slot)].kind != 3 || !c.decorDesc[size_t(slot)].instanceMask) return;
+        if (damaged_.count({chunk, slot})) return;   // its own structure -- leave it be
+        const int model = int(c.decorAt[size_t(slot)].index);
+        if (bounceFramesFor(model).amp <= 0) return;
+        for (Bouncing &b : bouncing_)
+            if (b.chunk == chunk && b.slot == slot) { b.t0 = bounceNowSec(); return; }   // again: from the top
+        bouncing_.push_back(Bouncing{chunk, slot, model, 0, bounceNowSec()});
+    }
+
+    // Once a frame: each bouncing mushroom shown at its row offset now.
+    void tickBounces() {
+        if (bouncing_.empty()) return;
+        const double now = bounceNowSec();
+        bool built = false, changed = false;
+        for (size_t i = 0; i < bouncing_.size();) {
+            Bouncing &b = bouncing_[i];
+            BounceFrames &bf = bounceFramesFor(b.model);
+            const double t = now - b.t0;
+            // PRESSED, THEN THROWN UP PAST REST, THEN SETTLING -- held
+            // keyframes in fractions of the full press, each at least one
+            // whole row: a smooth spring rounded to rows is a 60 ms blink on
+            // a small mushroom whose press is one row
+            const double s = t < 0.10 ? -1.0 : t < 0.18 ? -0.5 : t < 0.32 ? 0.6 : t < 0.44 ? -0.3 : 0.0;
+            int want = 0;
+            if (s != 0.0) {
+                want = maxi(1, int(std::lround(std::fabs(s) * double(bf.amp))));
+                want = mini(bf.amp, want) * (s < 0.0 ? -1 : 1);
+            }
+            // not meshed yet: one new frame a tick, the rest hold what shows
+            if (want != 0 && !bf.tried[size_t(want + bf.amp)]) {
+                if (!built) { built = true; buildBounceFrame(b.model, bf, want); }
+                else want = b.shown;
+            }
+            if (want != 0 && !bf.blas[size_t(want + bf.amp)].valid()) want = 0;
+            auto it = chunks_.find(b.chunk);
+            const bool alive = it != chunks_.end() && size_t(b.slot) < it->second.decorDesc.size() &&
+                               it->second.decorDesc[size_t(b.slot)].instanceMask &&
+                               !damaged_.count({b.chunk, b.slot});
+            if (alive && want != b.shown) {
+                Chunk &c = it->second;
+                const ModelTemplate &tm = templateFor(3, b.model);
+                const size_t fi = size_t(want + bf.amp);
+                c.decorDesc[size_t(b.slot)].accelerationStructure =
+                    want ? bf.blas[fi].as->getGpuAddress() : tm.blas.as->getGpuAddress();
+                c.decorInfo[size_t(b.slot)].triOffset = want ? bf.tri[fi] : tm.triOffset;
+                b.shown = want;
+                changed = true;
+                static const bool why = std::getenv("V2_MUSH_TEST") != nullptr;
+                if (why)
+                    std::printf("[mush] model %d t %.3f s rows %+d (stem %d amp %d)\n", b.model, t, want,
+                                bf.stemH, bf.amp);
+            }
+            if (!alive || (t >= kBounceAnimSec && b.shown == 0)) {
+                bouncing_[i] = bouncing_.back();
+                bouncing_.pop_back();
+            } else {
+                ++i;
+            }
+        }
+        if (changed) rebuildTlas();   // the TLAS carries the structure
     }
 
     // HOW MANY OF THE FLOOR SCATTER IN THIS DISC ARE STILL DRAWN.
@@ -20851,6 +21183,11 @@ class World {
         float tiltPhi = 0.0f, tiltW = 0.0f, tiltH = 0.0f, tiltCrown = 0.0f;
         int tiltBounces = 0;
         float tiltLandW = 0.0f;          // the swing at the last touch -- handed to the solver
+        // HELD WHERE IT STRUCK until its pieces replace it -- see tiltTick's
+        // landing; tiltLandMs is when, for the fallback in updateDebris
+        bool impactHeld = false;   // (unused since 2026-09-30 -- see the reveal)
+        bool tiltImpact = false;   // the tilt ended on the ground, not over an edge
+        double tiltLandMs = -1.0;
         float tiltFootY = 0.0f;          // its lowest voxel's underside, world y -- see buildTiltHull
         std::vector<float> tiltFoot;     // (u, f, s) of its underside -- see buildTiltHull
         std::unordered_map<long long, float> tiltStump;   // the stump's top by (F, S) -- see buildTiltStump

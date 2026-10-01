@@ -116,6 +116,8 @@
         Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Goldfish, Duck, Dragonfly, LilyPad,
         // ...and the Boundary Waters' fish, 2026-09-30
         Pike, Walleye, LakeTrout, Perch, Loon, Eagle,
+        // ...and the swamp's, 2026-09-30
+        Turtle, Cottonmouth, Bowfin, Gar,
         // -- AND TWO THINGS THAT ARE NOT ALIVE -------------------------------
         //
         // (user 2026-09-19: "give me a /locate apple command along with the
@@ -218,6 +220,10 @@
             // THE ALLIGATOR IS STOOD OFF AT 12 m, outside its 8 m sphere --
             // arriving at 6 like the rest would land you in the charge.
             {"alligator", "gator",     Life::Alligator,  12.0f, kWoodSwamp, false},
+            // the swamp's turtle and pit viper (2026-09-30) -- the cottonmouth
+            // stood off outside its 2.5 m strike
+            {"turtle",    "slider",    Life::Turtle,     4.0f, kWoodSwamp, false},
+            {"cottonmouth", "watermoccasin", Life::Cottonmouth, 5.0f, kWoodSwamp, false},
             {"camel",     "camels",    Life::Camel,      7.0f, kWoodDesert, false},
             // STOOD OFF OUTSIDE THEIR SPHERES -- a deer breaks at 14 m and a
             // bear at 10, and arriving inside one is watching it leave.
@@ -329,6 +335,9 @@
             {"laketrout", "trout",     Life::LakeTrout,  2.0f, kWoodBirch, true},
             {"perch",     "yellowperch", Life::Perch,    2.0f, kWoodBirch, true},
             {"loon",      "commonloon", Life::Loon,      6.0f, kWoodBirch, true},
+            // the swamp's two -- swamp water only
+            {"bowfin",    "dogfish",   Life::Bowfin,     2.0f, kWoodSwamp, true},
+            {"gar",       "longnosegar", Life::Gar,      2.0f, kWoodSwamp, true},
             // the eagle circles 45-80 m up: /tp puts you under it
             {"eagle",     "baldeagle", Life::Eagle,     20.0f, kWoodBirch, false},
             {"duck",      "",          Life::Duck,       2.0f, kWoodAll,  true},
@@ -504,6 +513,8 @@
             case Life::Penguin:   return bunnies_.nearestSkunk(kMarchPenguin, pos_, at, &d);
             case Life::PenguinChick: return bunnies_.nearestSkunk(kMarchPenguinChick, pos_, at, &d);
             case Life::Alligator: return bunnies_.nearestSkunk(kMarchAlligator, pos_, at, &d);
+            case Life::Turtle:    return bunnies_.nearestSkunk(kMarchTurtle, pos_, at, &d);
+            case Life::Cottonmouth: return bunnies_.nearestSkunk(kMarchCottonmouth, pos_, at, &d);
             case Life::Camel:     return bunnies_.nearestSkunk(kMarchCamel, pos_, at, &d);
             case Life::Deer: {   // a doe or a buck, whichever is nearer
                 Vec3 a, b;
@@ -570,6 +581,8 @@
             case Life::Walleye:   return lake_.nearestFish(pos_, 10, at, &d);
             case Life::LakeTrout: return lake_.nearestFish(pos_, 11, at, &d);
             case Life::Perch:     return lake_.nearestFish(pos_, 12, at, &d);
+            case Life::Bowfin:    return lake_.nearestFish(pos_, 13, at, &d);
+            case Life::Gar:       return lake_.nearestFish(pos_, 14, at, &d);
             case Life::Loon:      return lake_.nearestLoon(pos_, at, &d);
             case Life::Eagle:     return eagles_.nearest(pos_, at, &d);
             case Life::Duck:      return lake_.nearestDuck(pos_, at, &d);

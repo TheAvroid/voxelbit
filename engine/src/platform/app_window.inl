@@ -557,12 +557,14 @@
     float stepPhase_ = 0.6f;
     bool feetWasGround_ = true;
     float feetAirVy_ = 0.0f;
+    int mushBounces_ = 0;   // ...and last seen by the mushroom's squash -- see World::bounceMushroom
     int feetBounces_ = 0;   // Player::bounceCount last heard -- see the mushroom in footsteps.h
     // Where a footfall sits on the SFX bus: the takes are levelled to -20 dBFS
     // RMS on their loudest 100 ms, and 0.42 puts a walk a little under the axe.
     static constexpr float kFootGain = 0.42f;
     float stepLastX_ = 0.0f, stepLastZ_ = 0.0f;
     ToolSounds toolSfx_;
+    int btnOverLast_ = -1;   // the pause button the crosshair was on last frame -- the hover tick
 
     // -- THE MIX, PUSHED DOWN TO THE VOICES ---------------------------------
     //
@@ -1184,6 +1186,7 @@
     SkunkGas gas_;                 // the skunks' puffs and sprays -- see render/gas.h
     double gasHurtAtMs_ = -1e12;   // the gas's last heart of damage -- one per 2 s
     double skunkedAtMs_ = -1e12;   // when the player last walked into the gas -- see drawNoticeGui
+    bool skunkedShown_ = false;    // the notice has had its one showing this game
     // ...and what a blow does to a living thing. See render/lifehit.h.
     LifeHits lifeHits_;
     // Whether the last blow on a living thing KILLED it, as against merely

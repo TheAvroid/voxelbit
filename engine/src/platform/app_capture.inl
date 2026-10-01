@@ -462,6 +462,17 @@
         const Vec3 before = player_.eyePosition();
         player_.update(walkWorld(), move, dead ? false : sprint, dead ? false : jump,
                        dead ? false : down, dead ? false : crouch, dt);
+        // THE MUSHROOM GIVES UNDER YOU -- see World::bounceMushroom
+        if (player_.bounceCount() != mushBounces_) {
+            mushBounces_ = player_.bounceCount();
+            if (player_.bounceSlot() >= 0) world_.bounceMushroom(player_.bounceChunk(), player_.bounceSlot());
+        }
+        {   // V2_MUSH_TEST=1: bounce the nearest mushroom every 2 s and log its frames
+            static const bool mushTest = std::getenv("V2_MUSH_TEST") != nullptr;
+            static int mushFrame = 0;
+            if (mushTest && ++mushFrame % 120 == 60) world_.bounceNearestMushroom(player_.eyePosition());
+        }
+        world_.tickBounces();
         // V2_WALK_MPS=v with --shot-walk: a TEST knob -- the scripted walk as a
         // straight line at v m/s along the starting heading, on the ground and
         // through anything in the way. The collided walk parks against the
