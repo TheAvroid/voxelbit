@@ -338,7 +338,7 @@
                     std::printf("  lake     %d living on the water, %.0f / %.0f / %.0f m "
                                 "nearest / mean / farthest\n",
                                 lake_.living(), double(llo), double(lmean), double(lhi));
-                    int nf[8] = {};
+                    int nf[16] = {};
                     int npd = 0, nfl = 0;
                     lake_.census(nf, &npd, &nfl);
                     std::printf("  lake     %d salmon, %d bass, %d koi, %d minnows, %d catfish, "

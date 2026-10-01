@@ -452,8 +452,28 @@
         // Said here rather than in a help line nobody reads: a key that
         // silently changed meaning is the complaint this is trying not to
         // cause.
-        if (e.key == Input::Key::R && !consoleOpen_ && !menuOpen_ &&
-            !e.hasModifier(Input::Modifier::Ctrl) && holdingGun()) {
+        // -- SHIFT+R RECORDS, R RELOADS (user 2026-09-29: "change the key to
+        //    shift + r") ------------------------------------------------------
+        // The split above stopped working once the wood's kit carried the
+        // hunting rifle: R had to mean the recorder there, so the wood's gun
+        // could not be reloaded by hand. Now the recorder has its own chord
+        // everywhere -- shift+R, with ctrl+R and F9 kept -- and plain R is
+        // only ever the reload. Plain R with no gun does nothing but say where
+        // the recorder went.
+        // -- TAB+R RECORDS (user 2026-09-30: "make the record button tab + r";
+        //    caps lock+R before it the same day -- and caps lock is CROUCH, so
+        //    that chord ducked you as it started a take) -- in place of shift+R, which is now a reload
+        //    like plain R (sprinting while reloading no longer starts a take).
+        //    ctrl+R and F9 are kept. See tabHeld.
+        const bool recChord = tabHeld() || e.hasModifier(Input::Modifier::Ctrl);
+        if (e.key == Input::Key::R && !recChord && !consoleOpen_ && !menuOpen_ &&
+            !holdingGun()) {
+            // (no hint any more -- user 2026-09-30: "when pressing r stop showing the
+            //  'pressing r reloads the gun' text")
+            return true;
+        }
+        if (e.key == Input::Key::R && !recChord && !consoleOpen_ && !menuOpen_ &&
+            holdingGun()) {
             const bool started = reloadGun();
             // ...AND SAY WHERE THE RECORDER WENT, ONCE. This keypress is the
             // exact moment the player believes recording is broken: they
@@ -461,10 +481,8 @@
             // is the difference between a key that moved and a key that
             // vanished. Once per session -- the second time it would be a
             // nag, and by then it has been read or it never will be.
-            if (!recHintSpent_) {
-                recHintSpent_ = true;
-                recHintAt_ = nowSeconds();
-            }
+            // (no hint any more -- user 2026-09-30: "when pressing r stop showing the
+            //  'pressing r reloads the gun' text")
             std::printf("v2: reload%s\n",
                         started ? "ing"
                                 : (held_.reloading() ? " -- already reloading"
@@ -472,7 +490,7 @@
             std::fflush(stdout);
             return true;
         }
-        if (e.key == Input::Key::R) toggleRecording();
+        if (e.key == Input::Key::R && recChord) toggleRecording();
         // -- [F9] RECORDS, AND NO MODE CAN TAKE IT --------------------------
         //
         // (user 2026-09-21: "the recording function doesnt work in the fps
@@ -597,16 +615,18 @@
             // still belongs to the slider in the settings menu. This is not a
             // return to the zoom: it is the hotbar, and with nothing in the
             // hand it still does nothing.
-            // CINEMA: the wheel is the follow camera's distance -- see cinemaZoom.
-            if (cinema_) {
+            // CINEMA: the wheel is the follow camera's distance -- see cinemaZoom --
+            // while it is following something. Otherwise, flying, it is the
+            // flight speed, as it is out of cinema (user 2026-09-30: "let me
+            // adjust the flight speed in cinema mode").
+            if (cinema_ && (cineSlot_ >= 0 || !player_.fly)) {
                 cinemaZoom(e.wheelDelta.y);
                 return true;
             }
             // FLYING: the wheel is the flight speed -- see Player::nudgeFlySpeed.
             // The hotbar waits until you land.
-            if (player_.fly && !menuOpen_) {
+            if (player_.fly && (!menuOpen_ || cinema_)) {
                 player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
-                flySpeedAtMs_ = simMs_;
                 std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
                 std::fflush(stdout);
                 return true;

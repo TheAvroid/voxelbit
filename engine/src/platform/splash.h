@@ -385,6 +385,12 @@ class Splash {
             // whatever size that turns out to be -- see buildScene's COVER.
             const int W = windowed_ ? std::min(winW_, SW) : SW;
             const int H = windowed_ ? std::min(winH_, SH) : SH;
+            // IN THE MIDDLE OF THE SCREEN, and it stays there (user 2026-09-29:
+            // "it should fit the middle of my screen like it has been"). It
+            // opened on the game's SAVED frame for one build and landed off to
+            // one side wherever the window was last left; the jump it was
+            // meant to fix is fixed by the loop instead -- it does not follow
+            // a game window nobody can see.
             const int X = windowed_ ? (SW - W) / 2 : 0, Y = windowed_ ? (SH - H) / 2 : 0;
             if (W > 0 && H > 0 && buildScene(dir_, W, H, &sc)) runWindow(sc, X, Y);
             freeScene(&sc);
@@ -545,7 +551,13 @@ class Splash {
                         topmost = want;
                     }
                 }
-                if (HWND game = findGame(hwnd)) {
+                // ONLY A GAME WINDOW YOU CAN SEE IS FOLLOWED -- it is hidden for
+                // the whole load (FALCOR_WINDOW_START_HIDDEN) and gets moved
+                // while hidden, and following it there was the jump. Nor once
+                // the splash has been told to go.
+                HWND game = done_ ? nullptr : findGame(hwnd);
+                if (game && !IsWindowVisible(game) && !IsIconic(game)) game = nullptr;
+                if (game) {
                     // NOT OWNED BY IT: making the game's window the owner ties
                     // this thread's input queue to the main thread's, which
                     // pumps nothing while it loads.

@@ -644,17 +644,6 @@
                            ImVec4(0.78f, 0.82f, 0.40f, 1.0f), /*tracking=*/1.5f);
             }
         }
-        // -- THE FLIGHT SPEED, for a second and a half after the wheel sets it --
-        {
-            const double age = simMs_ - flySpeedAtMs_;
-            if (age >= 0.0 && age < 1500.0 && player_.fly) {
-                const float a = age > 1000.0 ? float((1500.0 - age) / 500.0) : 1.0f;
-                char lbl[32];
-                std::snprintf(lbl, sizeof(lbl), "flight speed x%.2g", double(player_.flySpeedMul));
-                noticeText(pGui, lbl, cw * 0.5f, ch * 0.5f + 60.0f * noticeUi_, 0.5f, a,
-                           ImVec4(0.93f, 0.93f, 0.9f, 1.0f), /*tracking=*/1.5f);
-            }
-        }
         // THE "press g to respawn" HINT IS GONE (user 2026-09-26: "remove the
         // press g to respawn text"). [G] itself still respawns; noticeKeyLine
         // is kept for any later key prompt.
@@ -1088,6 +1077,14 @@
             w.blasCalls ? w.blasMs / double(w.blasCalls) : 0.0, w.blasCalls, w.blasMs,
             w.adopted ? w.poolMs / double(w.adopted) : 0.0, w.poolMs,
             w.tlasCalls ? w.tlasMs / double(w.tlasCalls) : 0.0, w.tlasCalls, w.tlasMs);
+        if (w.tlasCalls)
+            std::printf("  tlas      split: list %.2f  upload %.2f  build %.2f ms/rebuild, %zu instances at the last\n",
+                        w.tlasAsmMs / double(w.tlasCalls), w.tlasUpMs / double(w.tlasCalls),
+                        w.tlasBuildMs / double(w.tlasCalls), w.tlasInstances);
+        if (w.tlasCalls)
+            std::printf("  tlas      list: bands %.2f  plan %.2f  copy %.2f ms/rebuild%s",
+                        w.tlasBandMs / double(w.tlasCalls), w.tlasPlanMs / double(w.tlasCalls),
+                        w.tlasCopyMs / double(w.tlasCalls), "\n");
         if (opt_.sharcStats && sharc_.available()) {
             const Sharc::Stats st = sharc_.readStats();
             const double cap = double(sharc_.capacity());
@@ -1101,6 +1098,13 @@
         }
         std::printf("  drain     %.1f ms over %zu drains (%zu forced)   take %.1f   rering %.1f\n",
                     w.drainMs, w.drains, w.forcedDrains, w.takeMs, w.reringMs);
+        {
+            size_t ph = 0, pm = 0;
+            double pms = 0.0, pmb = 0.0;
+            world_.poolMisses(&ph, &pm, &pms, &pmb);
+            std::printf("  bpools    %zu hits, %zu misses (%.1f ms creating buffers), %.0f MB held now\n", ph, pm, pms,
+                        pmb);
+        }
         std::printf("  read      %.1f ms over %zu compacted-size reads, worst %.2f ms\n",
                     w.compactReadMs, w.compactReads, w.compactReadWorst);
         std::printf("  rering    worst evict %.2f ms (%zu chunks evicted in all), worst ask %.2f ms\n",
@@ -1216,9 +1220,8 @@
             "  F9                    RECORD -- press again to stop and save. Always\n"
             "                        the recorder, in every mode and with anything\n"
             "                        in your hands\n"
-            "  R                     the same recorder -- but with a GUN in hand it\n"
-            "                        RELOADS, so in the arcade record on F9 (ctrl+R\n"
-            "                        works there too)\n"
+            "  tab+R                 the same recorder (ctrl+R works too)\n"
+            "  R                     RELOAD the gun in your hand\n"
             "  - / =                 exposure down / up\n"
             "  [ / ]                 bounces down / up\n"
             "  F1                    this help\n"

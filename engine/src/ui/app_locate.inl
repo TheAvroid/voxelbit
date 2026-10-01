@@ -109,9 +109,13 @@
         Squirrel,
         // ...and the pine wood's red fox and moose, 2026-09-29.
         RedFox, Moose,
+        // ...and the Boundary Waters' own, 2026-09-30 (the birch overhaul).
+        Wolf, Beaver, Hare, Chipmunk, Grouse,
         Ant, Fly, Ladybug, Frog, Firefly,
         Bee, Hive, Butterfly, Songbird, Flock,
-        Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Duck, Dragonfly, LilyPad,
+        Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Goldfish, Duck, Dragonfly, LilyPad,
+        // ...and the Boundary Waters' fish, 2026-09-30
+        Pike, Walleye, LakeTrout, Perch, Loon, Eagle,
         // -- AND TWO THINGS THAT ARE NOT ALIVE -------------------------------
         //
         // (user 2026-09-19: "give me a /locate apple command along with the
@@ -217,10 +221,11 @@
             {"camel",     "camels",    Life::Camel,      7.0f, kWoodDesert, false},
             // STOOD OFF OUTSIDE THEIR SPHERES -- a deer breaks at 14 m and a
             // bear at 10, and arriving inside one is watching it leave.
-            {"deer",      "doe",       Life::Deer,      17.0f, kWoodPine, false},
-            {"buck",      "stag",      Life::Buck,      19.0f, kWoodPine, false},
-            {"bear",      "blackbear", Life::Bear,      13.0f, uint8_t(kWoodPine | kWoodOak), false},
-            {"cub",       "bearcub",   Life::Cub,       10.0f, uint8_t(kWoodPine | kWoodOak), false},
+            // (the pine's mule deer AND the birch's whitetails, 2026-09-30)
+            {"deer",      "doe",       Life::Deer,      17.0f, uint8_t(kWoodPine | kWoodBirch), false},
+            {"buck",      "stag",      Life::Buck,      19.0f, uint8_t(kWoodPine | kWoodBirch), false},
+            {"bear",      "blackbear", Life::Bear,      13.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
+            {"cub",       "bearcub",   Life::Cub,       10.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
             {"caribou",   "reindeer",  Life::Caribou,   20.0f, kWoodArctic, false},
             {"muskox",    "ox",        Life::MuskOx,    12.0f, kWoodArctic, false},
             // ("fox" is the pine wood's red fox now; the arctic's answers to its own name)
@@ -232,8 +237,16 @@
             {"squirrel",  "squirrels", Life::Squirrel,  14.0f, kWoodGreen, false},
             // THE RED FOX: 17 m, outside its 12-16 m flight. THE MOOSE: 16 m,
             // outside the 10-14 m where it lifts its head to watch you.
-            {"fox",       "redfox",    Life::RedFox,    17.0f, kWoodPine, false},
-            {"moose",     "bullmoose", Life::Moose,     16.0f, kWoodPine, false},
+            {"fox",       "redfox",    Life::RedFox,    17.0f, uint8_t(kWoodPine | kWoodBirch), false},
+            {"moose",     "bullmoose", Life::Moose,     16.0f, uint8_t(kWoodPine | kWoodBirch), false},
+            // THE BOUNDARY WATERS' (2026-09-30), each stood off outside its flight:
+            // the wolf breaks at 25 m, the others far closer. The BEAVER is a
+            // waterside row -- it is only ever born within 15 m of the water.
+            {"wolf",      "wolves",    Life::Wolf,      30.0f, kWoodBirch, false},
+            {"beaver",    "beavers",   Life::Beaver,     9.0f, kWoodBirch, false},
+            {"hare",      "snowshoe",  Life::Hare,      10.0f, kWoodBirch, false},
+            {"chipmunk",  "chipmunks", Life::Chipmunk,   8.0f, kWoodBirch, false},
+            {"grouse",    "ruffedgrouse", Life::Grouse,  7.0f, kWoodBirch, false},
             // -- A WATERSIDE ROW, AND THAT IS THE FIX (user 2026-09-14: "I
             //    dont see any frogs even when doing /locate frog") -----------
             //
@@ -309,6 +322,15 @@
             // wood should say so rather than walk you to a salmon.
             {"betta",     "",          Life::Betta,      2.0f, kWoodCherry, true},
             {"cod",       "",          Life::Cod,        2.0f, kWoodArctic, true},
+            {"goldfish",  "gold_fish", Life::Goldfish,   2.0f, kWoodAll,  true},
+            // the Boundary Waters' four -- birch water only
+            {"pike",      "northernpike", Life::Pike,     2.0f, kWoodBirch, true},
+            {"walleye",   "walleyes",  Life::Walleye,    2.0f, kWoodBirch, true},
+            {"laketrout", "trout",     Life::LakeTrout,  2.0f, kWoodBirch, true},
+            {"perch",     "yellowperch", Life::Perch,    2.0f, kWoodBirch, true},
+            {"loon",      "commonloon", Life::Loon,      6.0f, kWoodBirch, true},
+            // the eagle circles 45-80 m up: /tp puts you under it
+            {"eagle",     "baldeagle", Life::Eagle,     20.0f, kWoodBirch, false},
             {"duck",      "",          Life::Duck,       2.0f, kWoodAll,  true},
             {"dragonfly", "",          Life::Dragonfly,  2.0f, kWoodAll,  true},
             {"lilypad",   "lily",      Life::LilyPad,    2.0f, kWoodAll,  true},
@@ -468,7 +490,14 @@
             case Life::Mouse:     return bunnies_.nearestSkunk(kMarchMouse, pos_, at, &d);
             case Life::Worm:      return bunnies_.nearestSkunk(kMarchWorm, pos_, at, &d);
             case Life::Snake:     return bunnies_.nearestSkunk(kMarchSnake, pos_, at, &d);
-            case Life::Gecko:     return bunnies_.nearestSkunk(kMarchGecko, pos_, at, &d);
+            case Life::Gecko: {   // the desert's banded one or the woods' green one, whichever is nearer
+                Vec3 a2{0, 0, 0};
+                float d2 = 1e30f;
+                const bool g1 = bunnies_.nearestSkunk(kMarchGecko, pos_, at, &d);
+                const bool g2 = bunnies_.nearestSkunk(kMarchGreenGecko, pos_, &a2, &d2);
+                if (g2 && (!g1 || d2 < d)) *at = a2, d = d2;
+                return g1 || g2;
+            }
             case Life::Cobra:     return bunnies_.nearestSkunk(kMarchCobra, pos_, at, &d);
             case Life::Scorpion:  return bunnies_.nearestSkunk(kMarchScorpion, pos_, at, &d);
             case Life::Flamingo:  return bunnies_.nearestSkunk(kMarchFlamingo, pos_, at, &d);
@@ -481,11 +510,28 @@
                 float da = 1e30f, db = 1e30f;
                 const bool ha = bunnies_.nearestSkunk(kMarchDeer, pos_, &a, &da);
                 const bool hb = bunnies_.nearestSkunk(kMarchBuck, pos_, &b, &db);
+                // ...or the birch's whitetails, whichever deer is nearest
+                Vec3 c, e;
+                float dc = 0.0f, de = 0.0f;
+                const bool hc = bunnies_.nearestSkunk(kMarchWhitetail, pos_, &c, &dc);
+                const bool he = bunnies_.nearestSkunk(kMarchWhitetailBuck, pos_, &e, &de);
+                if (!ha && !hb && !hc && !he) return false;
+                float best = 1e30f;
+                if (ha && da < best) best = da, *at = a;
+                if (hb && db < best) best = db, *at = b;
+                if (hc && dc < best) best = dc, *at = c;
+                if (he && de < best) best = de, *at = e;
+                return true;
+            }
+            case Life::Buck: {
+                Vec3 a, b;
+                float da = 0.0f, db = 0.0f;
+                const bool ha = bunnies_.nearestSkunk(kMarchBuck, pos_, &a, &da);
+                const bool hb = bunnies_.nearestSkunk(kMarchWhitetailBuck, pos_, &b, &db);
                 if (!ha && !hb) return false;
                 *at = (ha && (!hb || da <= db)) ? a : b;
                 return true;
             }
-            case Life::Buck:      return bunnies_.nearestSkunk(kMarchBuck, pos_, at, &d);
             case Life::Bear:      return bunnies_.nearestSkunk(kMarchBear, pos_, at, &d);
             case Life::Cub:       return bunnies_.nearestSkunk(kMarchBearCub, pos_, at, &d);
             case Life::Caribou:   return bunnies_.nearestSkunk(kMarchCaribou, pos_, at, &d);
@@ -496,6 +542,11 @@
             case Life::Squirrel:  return bunnies_.nearestSkunk(kMarchSquirrel, pos_, at, &d);
             case Life::RedFox:    return bunnies_.nearestSkunk(kMarchRedFox, pos_, at, &d);
             case Life::Moose:     return bunnies_.nearestSkunk(kMarchMoose, pos_, at, &d);
+            case Life::Wolf:      return bunnies_.nearestSkunk(kMarchWolf, pos_, at, &d);
+            case Life::Beaver:    return bunnies_.nearestSkunk(kMarchBeaver, pos_, at, &d);
+            case Life::Hare:      return bunnies_.nearestSkunk(kMarchHare, pos_, at, &d);
+            case Life::Chipmunk:  return bunnies_.nearestSkunk(kMarchChipmunk, pos_, at, &d);
+            case Life::Grouse:    return bunnies_.nearestSkunk(kMarchGrouse, pos_, at, &d);
             case Life::Firefly:   return critters_.nearestFirefly(pos_, at, &d);
             case Life::Ant:       return critters_.nearestAnt(pos_, at, &d);
             case Life::Fly:       return critters_.nearestFly(pos_, at, &d);
@@ -514,6 +565,13 @@
             case Life::Bluegill:  return lake_.nearestFish(pos_, 5, at, &d);
             case Life::Betta:     return lake_.nearestFish(pos_, 6, at, &d);
             case Life::Cod:       return lake_.nearestFish(pos_, 7, at, &d);
+            case Life::Goldfish:  return lake_.nearestFish(pos_, 8, at, &d);
+            case Life::Pike:      return lake_.nearestFish(pos_, 9, at, &d);
+            case Life::Walleye:   return lake_.nearestFish(pos_, 10, at, &d);
+            case Life::LakeTrout: return lake_.nearestFish(pos_, 11, at, &d);
+            case Life::Perch:     return lake_.nearestFish(pos_, 12, at, &d);
+            case Life::Loon:      return lake_.nearestLoon(pos_, at, &d);
+            case Life::Eagle:     return eagles_.nearest(pos_, at, &d);
             case Life::Duck:      return lake_.nearestDuck(pos_, at, &d);
             case Life::Dragonfly: return lake_.nearestDfly(pos_, at, &d);
             case Life::LilyPad:   return lake_.nearestPad(pos_, at, &d);
@@ -733,8 +791,15 @@
     // disc finish their builds and the far ring its uploads -- and the jump
     // waits this long after the prefetch first reports nothing missing. The
     // bar spends its last kHopSettleShare on the hold.
-    static constexpr double kHopSettleS = 2.0;
-    static constexpr float kHopSettleShare = 0.15f;
+    // -- ...AND TAKEN BACK OUT (user 2026-09-30: "restore the biome teleport
+    //    loading speed before we extended it ... its not working. when
+    //    spawning in a new biome, the fps is still too low as the terrain is
+    //    generating"). The hold did not change what the frame rate does after
+    //    the jump -- the outer detail band still builds round the player then
+    //    -- so it only made the wait longer. Zero: the jump is made the moment
+    //    the prefetch reports nothing missing, as before 2026-09-29.
+    static constexpr double kHopSettleS = 0.0;
+    static constexpr float kHopSettleShare = 0.0f;
     struct PendingHop {
         bool on = false;
         float x = 0.0f, z = 0.0f;
@@ -1054,6 +1119,7 @@
             static constexpr SavedSpot kSavedSpots[] = {
                 // x +2500 for the desert and +2500 again for the swamp (2026-09-28)
                 {uint8_t(kWoodOak), 811.0f, -633.0f},   // the river in the Smokies block
+                {uint8_t(kWoodOak), -799.0f, -608.0f},  // saved by the user 2026-09-30 (-799 451 -608)
             };
             for (const SavedSpot &sp : kSavedSpots) {
                 if (!(target & sp.wood)) continue;

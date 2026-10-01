@@ -1,0 +1,100 @@
+Creature sounds in this folder -- sources and licenses (2026-09-30)
+
+Each was isolated from its background (band-passed to the animal's range, the
+background learned from the quietest stretches of the full recording and
+subtracted spectrally with noisereduce, the gaps between calls expanded down to
+silence), trimmed to one call, faded and loudness-levelled (ffmpeg loudnorm).
+
+-- Wikimedia Commons (most are xeno-canto recordings mirrored there) --
+CC BY / CC BY-SA files may be shared and adapted, including commercially, with
+attribution; the trimmed CC BY-SA files here are themselves CC BY-SA.
+
+robin.mp3
+  "Turdus migratorius - American Robin XC132864.ogg" by Jonathon Jongsma
+  CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0
+  https://commons.wikimedia.org/wiki/File:Turdus_migratorius_-_American_Robin_XC132864.ogg
+  (trimmed to 4.5 s from 45.3 s, isolated and levelled)
+
+jay.mp3
+  "Cyanocitta cristata - Blue Jay XC86756.mp3" by Jonathon Jongsma
+  CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0
+  https://commons.wikimedia.org/wiki/File:Cyanocitta_cristata_-_Blue_Jay_XC86756.mp3
+  (trimmed to 3.5 s from 0.3 s, isolated and levelled)
+
+sparrow.mp3
+  "Melospiza melodia - Song Sparrow XC142620.ogg" by Jonathon Jongsma
+  CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0
+  https://commons.wikimedia.org/wiki/File:Melospiza_melodia_-_Song_Sparrow_XC142620.ogg
+  (trimmed to 4.0 s from 113.5 s, isolated and levelled)
+
+thrush.mp3
+  "Hylocichla mustelina - Wood Thrush XC133910.ogg" by Jonathon Jongsma
+  CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0
+  https://commons.wikimedia.org/wiki/File:Hylocichla_mustelina_-_Wood_Thrush_XC133910.ogg
+  (trimmed to 5.0 s from 67.9 s, isolated and levelled)
+
+frog_tree.mp3
+  "Spring Peeper (Pseudacris crucifer).ogg" by Don Becker
+  CC0 http://creativecommons.org/publicdomain/zero/1.0/deed.en
+  https://commons.wikimedia.org/wiki/File:Spring_Peeper_(Pseudacris_crucifer).ogg
+  (trimmed to 5.0 s from 28.3 s, isolated and levelled)
+
+alligator.mp3
+  "27alligator2bellow.ogg" -- public domain, uploaded by Borisblue
+  Public domain 
+  https://commons.wikimedia.org/wiki/File:27alligator2bellow.ogg
+  (trimmed to 5.0 s from 0.9 s, isolated and levelled)
+
+squirrel.mp3
+  "Grey Squirrel (Sciurus carolinensis) (W1CDR0001470 BD12).ogg" -- British Library, digital collections (Camberley, Surrey, England)
+  CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0
+  https://commons.wikimedia.org/wiki/File:Grey_Squirrel_(Sciurus_carolinensis)_(W1CDR0001470_BD12).ogg
+  (trimmed to 4.0 s from 56.7 s, isolated and levelled)
+
+fox.mp3
+  "Red Fox (Vulpes vulpes) (W1CDR0001529 BD12).ogg" -- British Library, digital collections (Pinbury Park, Gloucestershire, England)
+  CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0
+  https://commons.wikimedia.org/wiki/File:Red_Fox_(Vulpes_vulpes)_(W1CDR0001529_BD12).ogg
+  (trimmed to 4.0 s from 20.1 s, isolated and levelled)
+
+bee.mp3
+  "Bombus buzz.ogg" by Mysid
+  Public domain 
+  https://commons.wikimedia.org/wiki/File:Bombus_buzz.ogg
+  (trimmed to 4.0 s from 5.1 s, isolated and levelled)
+
+owl.mp3
+  "Barred Owl (Strix varia) (W1CDR0000351 BD27).ogg" -- British Library, digital collections (recorded in Florida, USA)
+  CC BY 4.0 https://creativecommons.org/licenses/by/4.0
+  https://commons.wikimedia.org/wiki/File:Barred_Owl_(Strix_varia)_(W1CDR0000351_BD27).ogg
+  (trimmed to 6.0 s from 69.1 s, isolated and levelled)
+
+woodpecker.mp3
+  "Dryocopus pileatus - Pileated Woodpecker XC61518.mp3" by Jonathon Jongsma
+  CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0
+  https://commons.wikimedia.org/wiki/File:Dryocopus_pileatus_-_Pileated_Woodpecker_XC61518.mp3
+  (trimmed to 5.0 s from 0.0 s, isolated and levelled)
+
+raven.mp3
+  "Corvus corax - Northern Raven - XC110257, noisefiltered-cropped.oga" by Jonathon Jongsma
+  CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0
+  https://commons.wikimedia.org/wiki/File:Corvus_corax_-_Northern_Raven_-_XC110257,_noisefiltered-cropped.oga
+  (trimmed to 4.0 s from 10.9 s, isolated and levelled)
+
+crickets.mp3
+  "BioAcoustica 566 21 Gryllus campestris 638r19.flac" -- BioAcoustica, http://bio.acousti.ca/node/9952
+  CC BY 3.0 https://creativecommons.org/licenses/by/3.0
+  https://commons.wikimedia.org/wiki/File:BioAcoustica_566_21_Gryllus_campestris_638r19.flac
+  (trimmed to 30.0 s from 31.7 s, isolated and levelled)
+
+-- U.S. National Park Service Sound Gallery, public domain --
+https://www.nps.gov/subjects/sound/gallery.htm -- "The files are in the public domain and may be downloaded."
+
+anhinga.mp3  <-  https://www.nps.gov/subjects/sound/sounds-anhinga.htm
+bear.mp3  <-  https://www.nps.gov/subjects/sound/sounds-bearcubs.htm
+dawn_chorus.mp3  <-  https://www.nps.gov/subjects/sound/sounds-dawnchorus_bryce.htm
+elk.mp3  <-  https://www.nps.gov/subjects/sound/sounds-elk.htm
+frog_pig.mp3  <-  https://www.nps.gov/subjects/sound/sounds-pigfrog.htm
+grasshopper.mp3  <-  https://www.nps.gov/subjects/sound/sounds-grasshopper.htm
+
+hit.wav, kill.wav -- the engine's own (not part of this set).

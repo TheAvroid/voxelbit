@@ -85,6 +85,7 @@
 #include "render/tracer.h"
 #include "world/poi.h"
 #include "world/world.h"
+#include "world/colcache.h"
 #include "platform/audio.h"
 #include "render/camera.h"
 #include "player/arrows.h"
@@ -100,10 +101,14 @@
 #include "player/helditem.h"
 #include "ui/holotext.h"
 #include "ai/birdflock.h"
+#include "ai/eagles.h"
 #include "ai/bunnies.h"
 #include "ui/assetedit.h"
 #include "ai/lake.h"
 #include "player/toolsound.h"
+#include "platform/lifesound.h"
+#include "platform/soundscape.h"
+#include "player/footsteps.h"
 #include "core/loadtrace.h"
 #include "player/vitals.h"
 #include "player/player.h"
@@ -666,6 +671,12 @@ struct Options {
     // and the toggle in the settings that turns it on without a relaunch.
     bool snow = false;
     float sfx = 1.0f;
+    // THE FOOTSTEPS' OWN LEVEL (user 2026-09-30: "put a slider in settings
+    // under sound for the footstep sounds") -- a gain over the footfalls (and
+    // the landing thuds, and v1's grass loop where that is what plays), ON TOP
+    // of the SFX bus: SFX still takes them with everything else, this takes
+    // them alone. --footsteps on the command line.
+    float footsteps = defaults::kFootsteps;
 
     // ---- how much the hand moves (render/helditem.h) --------------------
     //
@@ -920,6 +931,13 @@ struct Options {
     // points --rifle at a gun whose rest pose is called base.vox, which is what
     // every OTHER gun in the folder has.
     std::string rifleReload = asset("game/assets/guns/assault_rifle/reload");
+    // -- THE HUNTING RIFLE, THE SANDBOX'S GUN (user 2026-09-29: "load in the
+    //    hunting rifle into the sandbox") -- its rest pose and its reload
+    //    strip, as the assault rifle's. (base.vox in the folder is the
+    //    MagicaVoxel scene the frames were cut from; addGun skips it.)
+    std::string huntRifle = asset("game/assets/guns/hunting_rifle/00.vox");
+    std::string huntRifleReload = asset("game/assets/guns/hunting_rifle/reload");
+    std::string huntRifleFire = asset("game/assets/guns/hunting_rifle/fire");   // the bolt, after each shot
     // -- THE PISTOL, WHICH IS THE LEVEL'S SECOND GUN -----------------------
     //
     // (user 2026-09-18: "import the pistol asset into the fps mode. put it in

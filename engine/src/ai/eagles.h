@@ -1,0 +1,211 @@
+// ===========================================================================
+// ai/eagles.h -- THE BALD EAGLES OVER THE BIRCH
+// ===========================================================================
+//
+// (user 2026-09-30, the birch overhaul: "remove any life that doesnt naturally
+//  go there, and procedurally generate any life that does" -- the birch band is
+//  the Boundary Waters, where bald eagles nest in the old white pines over the
+//  lakes.)
+//
+// THREE, SOARING. An eagle here is what you see of one from the ground: a big
+// dark bird wheeling in wide slow circles 45-80 m up, wings held flat, now and
+// then a few deep beats, the circle drifting over the wood. Each rides a circle
+// round a centre (25-55 m across, 8.5 m/s, banked into the turn as v^2/gr says)
+// that wanders to a new spot every minute or so; born out of sight of the player
+// over the birch only, and gone when the circle is left far behind.
+//
+// Grown by songgen::eagleFrame (5 cm voxels, drawn at 10 -- twice life, as the
+// rest of the wood). HITTABLE (user 2026-09-30: "let the eagles be hit") --
+// lifehit.h names its slots "eagle" and killSlot takes one down; another soars
+// in over the birch half a minute later.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <vector>
+
+#include "ai/songgen.h"
+#include "player/collide.h"
+#include "voxel/vox.h"
+#include "world/voxelworld.h"
+#include "world/world.h"
+
+namespace v2 {
+
+class Eagles {
+  public:
+    std::function<float(float, float)> ground;    // the terrain's height
+    std::function<uint8_t(float, float)> wood;    // VoxelTerrain::woodBit
+
+    bool load(World &world) {
+        models_.clear();
+        for (int f = 0; f < songgen::kEagleFrames; ++f) {
+            const VoxModel mo = songgen::eagleFrame(f);
+            int sx = 0, sy = 0, sz = 0;
+            const int m = world.addFlyerModel(mo, "eagle", &sx, &sy, &sz, true, 1);
+            if (m < 0) { models_.clear(); return false; }
+            models_.push_back(m);
+            hx_[f] = 0.5f * float(sx) * VOXEL_M, hy_[f] = 0.5f * float(sy) * VOXEL_M, hz_[f] = 0.5f * float(sz) * VOXEL_M;
+        }
+        eagles_.assign(size_t(kEagleSlots), Eagle{});
+        std::printf("  eagles   %d bald eagles, %zu grown frames (a soar and a wing beat)\n", kEagleSlots, models_.size());
+        return true;
+    }
+    bool ready() const { return !models_.empty(); }
+
+    void update(float dt, const Vec3 &player) {
+        if (!ready() || !ground || !wood) return;
+        clock_ += dt;
+        for (size_t i = 0; i < eagles_.size(); ++i) {
+            Eagle &e = eagles_[i];
+            if (!e.live) {
+                if (clock_ >= e.retry) spawn(&e, uint32_t(i), player);
+                continue;
+            }
+            e.age += dt;
+            // LEFT BEHIND: the circle, not the bird, is what is far
+            const float cdx = e.cx - player.x, cdz = e.cz - player.z;
+            if (cdx * cdx + cdz * cdz > kGoneM * kGoneM) {
+                e.live = false;
+                e.retry = clock_ + 4.0f;
+                continue;
+            }
+            // THE CIRCLE DRIFTS: every minute or so toward a new centre over the birch
+            if (clock_ >= e.nextDrift) {
+                const float a = u01(uint32_t(i), 0xEA71u) * 6.2831853f, d = 30.0f + 50.0f * u01(uint32_t(i), 0xEA72u);
+                const float tx = e.cx + std::sin(a) * d, tz = e.cz + std::cos(a) * d;
+                if (wood(tx, tz) & kWoodBirch) e.tx = tx, e.tz = tz;
+                e.nextDrift = clock_ + 45.0f + 60.0f * u01(uint32_t(i), 0xEA73u);
+            }
+            const float mx = e.tx - e.cx, mz = e.tz - e.cz, ml = std::sqrt(mx * mx + mz * mz);
+            if (ml > 0.5f) e.cx += mx / ml * kDriftMs * dt, e.cz += mz / ml * kDriftMs * dt;
+            // ROUND THE CIRCLE -- and the heading and the bank are the CIRCLE'S,
+            // worked out, not differenced off the last frame. The bank was
+            // v.om/g with om = (the heading's change)/dt, and a frame time that
+            // wobbled made the whole bird rock with it; on a steady circle the
+            // turn rate is exactly dir.v/r, so the bank is a constant.
+            e.ph += e.dir * kSoarMs / e.r * dt;
+            e.x = e.cx + e.r * std::sin(e.ph), e.z = e.cz + e.r * std::cos(e.ph);
+            e.th = std::atan2(e.dir * std::cos(e.ph), -e.dir * std::sin(e.ph));
+            const float omWant = e.dir * kSoarMs / e.r;
+            e.om += (omWant - e.om) * (1.0f - std::exp(-2.0f * dt));   // eased in after a birth
+            // HIGH OVER THE GROUND UNDER IT, eased so a ridge does not jolt it
+            const float want = std::max(ground(e.x, e.z), ground(e.cx, e.cz)) + e.alt;
+            e.y += (want - e.y) * (1.0f - std::exp(-0.3f * dt));
+            // A FEW BEATS now and then, else the soar: WHOLE beats, so the last
+            // one ends on frame 0 -- the soar -- and the wings come to rest
+            // without a jump (see songgen::eagleFrame)
+            if (clock_ >= e.nextFlap) {
+                e.flapFrom = clock_;
+                e.flapUntil = clock_ + float(2 + int(u01(uint32_t(i), 0xEA7Du) * 2.0f)) / kBeatHz;
+                e.nextFlap = clock_ + 12.0f + 20.0f * u01(uint32_t(i), 0xEA74u);
+            }
+        }
+    }
+
+    void publish(World &world) {
+        if (!ready()) return;
+        for (size_t i = 0; i < eagles_.size(); ++i) put(world, kEagleSlot0 + int(i), eagles_[i]);
+        world.flushFlyerInstances();
+    }
+
+    // A kill (App::killLifeAt): gone, and its slot is dealt again out of sight
+    // after a while -- the same shape as every other population's.
+    bool killSlot(int i) {
+        if (i < 0 || size_t(i) >= eagles_.size() || !eagles_[size_t(i)].live) return false;
+        eagles_[size_t(i)] = Eagle{};
+        eagles_[size_t(i)].retry = clock_ + 30.0f;
+        return true;
+    }
+
+    // For the life census (the calls) and /tp.
+    void livePoints(std::vector<LifeAt> *out) const {
+        for (const Eagle &e : eagles_)
+            if (e.live) out->push_back({Vec3(e.x, e.y, e.z), "eagle", 1.0f, false, false});
+    }
+    bool nearest(const Vec3 &p, Vec3 *at, float *dist) const {
+        float best = 1e30f;
+        for (const Eagle &e : eagles_) {
+            if (!e.live) continue;
+            const float d = std::sqrt((e.x - p.x) * (e.x - p.x) + (e.z - p.z) * (e.z - p.z));
+            if (d < best) best = d, *at = Vec3(e.x, e.y, e.z);
+        }
+        if (best > 1e29f) return false;
+        *dist = best;
+        return true;
+    }
+
+  private:
+    struct Eagle {
+        bool live = false;
+        float cx = 0, cz = 0, tx = 0, tz = 0;   // the circle's centre, and where it drifts to
+        float r = 40.0f, ph = 0.0f, dir = 1.0f, alt = 60.0f;
+        float x = 0, y = 0, z = 0, th = 0, om = 0;
+        float age = 0.0f, retry = 0.0f, nextDrift = 0.0f, nextFlap = 0.0f, flapFrom = -1.0f, flapUntil = -1.0f;
+    };
+    static constexpr float kSoarMs = 8.5f, kDriftMs = 1.5f, kGoneM = 320.0f;
+    static constexpr float kBeatHz = 1.1f;   // a slow deep beat -- 1.1 a second
+
+    float u01(uint32_t i, uint32_t salt) const {
+        uint32_t h = (i + 1u) * 2654435761u ^ salt * 2246822519u ^ uint32_t(clock_ * 97.0f) * 3266489917u;
+        h ^= h >> 15, h *= 0x2C1B3C6Du, h ^= h >> 12;
+        return float(h & 0xFFFFFFu) / 16777216.0f;
+    }
+
+    void spawn(Eagle *e, uint32_t i, const Vec3 &player) {
+        e->retry = clock_ + 2.0f;
+        // over the birch, out where it has not been watched arriving
+        const float a = u01(i, 0xEA75u) * 6.2831853f, d = 70.0f + 110.0f * u01(i, 0xEA76u);
+        const float cx = player.x + std::sin(a) * d, cz = player.z + std::cos(a) * d;
+        if (!(wood(cx, cz) & kWoodBirch)) return;
+        *e = Eagle{};
+        e->live = true;
+        e->cx = e->tx = cx, e->cz = e->tz = cz;
+        e->r = 25.0f + 30.0f * u01(i, 0xEA77u);
+        e->dir = u01(i, 0xEA78u) < 0.5f ? -1.0f : 1.0f;
+        e->alt = 45.0f + 35.0f * u01(i, 0xEA79u);
+        e->ph = u01(i, 0xEA7Au) * 6.2831853f;
+        e->x = cx + e->r * std::sin(e->ph), e->z = cz + e->r * std::cos(e->ph);
+        e->th = std::atan2(e->dir * std::cos(e->ph), -e->dir * std::sin(e->ph));
+        e->om = e->dir * kSoarMs / e->r;
+        e->y = ground(cx, cz) + e->alt;
+        e->nextDrift = clock_ + 30.0f + 40.0f * u01(i, 0xEA7Bu);
+        e->nextFlap = clock_ + 5.0f + 15.0f * u01(i, 0xEA7Cu);
+    }
+
+    // The songbirds' own flight basis (birdflock.h put): heading, level, banked
+    // into the turn by v.om/g -- and centred on the bird, not its box's corner.
+    void put(World &world, int slot, const Eagle &e) const {
+        if (!e.live) {
+            world.setFlyerInstance(slot, 0, nullptr, 0, 0, 0, nullptr, false);
+            return;
+        }
+        int f = songgen::kEagleSoar;
+        if (clock_ < e.flapUntil && e.flapFrom >= 0.0f)
+            f = int((clock_ - e.flapFrom) * kBeatHz * float(songgen::kEagleFrames)) % songgen::kEagleFrames;
+        const float Fx = std::sin(e.th), Fz = std::cos(e.th);
+        const float ax = Fz, az = -Fx;
+        const float bank = std::fmax(-0.6f, std::fmin(0.6f, kSoarMs * e.om / 9.81f));
+        const float cb = std::cos(bank), sb = std::sin(bank);
+        const float wx = ax * cb, wy = -sb, wz = az * cb;
+        const float bx = ax * sb, by = cb, bz = az * sb;
+        // the fade in: a speck growing out of the distance rather than a pop
+        const float k = std::fmin(1.0f, e.age / 2.0f);
+        const float m[9] = {wx * k, bx * k, -Fx * k, wy * k, by * k, 0.0f, wz * k, bz * k, -Fz * k};
+        const float ox = m[0] * hx_[f] + m[1] * hy_[f] + m[2] * hz_[f];
+        const float oy = m[3] * hx_[f] + m[4] * hy_[f] + m[5] * hz_[f];
+        const float oz = m[6] * hx_[f] + m[7] * hy_[f] + m[8] * hz_[f];
+        const float anchor[3] = {e.x, e.y, e.z};
+        world.setFlyerInstance(slot, models_[size_t(f)], m, e.x - ox, e.y - oy, e.z - oz, nullptr, true, nullptr,
+                               anchor);
+    }
+
+    std::vector<Eagle> eagles_;
+    std::vector<int> models_;
+    float hx_[songgen::kEagleFrames] = {}, hy_[songgen::kEagleFrames] = {}, hz_[songgen::kEagleFrames] = {};
+    float clock_ = 0.0f;
+};
+
+}  // namespace v2

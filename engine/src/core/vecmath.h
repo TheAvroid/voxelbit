@@ -260,3 +260,5 @@ inline Vec2 haltonJitter(uint32_t frame) {
 }
 
 }  // namespace v2
+
+#include "core/physrules.h"   // kGravity -- the one rule, see there

@@ -128,7 +128,10 @@ inline constexpr double kHopPrimeMs = 33.0;
 // 25%", read as amplitude. The fade is its STEP_FADE of 0.09 s, expressed here
 // as the per-second constant the lag wants, because v2's Ambience::update is
 // an exponential follow rather than a linear ramp -- 1/0.09 is 11.1.
-inline constexpr float kStepGain = 0.372f;
+// HALVED (user 2026-09-30: "lower the footstep sound by 50%"), amplitude,
+// read the way v1's 25% was: 0.372 -> 0.186.
+// ...AND HALVED AGAIN (user 2026-09-30: "decrease them by another 50%"): 0.186 -> 0.093.
+inline constexpr float kStepGain = 0.093f;
 inline constexpr float kStepFadePerSec = 11.1f;
 // ABOVE THIS THE FEET ARE MOVING. Below it you are turning on the spot or
 // being nudged by a collider, neither of which is a footfall.

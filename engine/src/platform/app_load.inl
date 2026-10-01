@@ -728,6 +728,8 @@
             std::printf("  physx    %s\n", physics_.status().c_str());
         else
             std::printf("  physx    unavailable: %s\n", physics_.status().c_str());
+        // THE WATERLINE, for buoyancy (core/physrules.h): wood floats.
+        physics_.waterY = [this](float x, float z) { return world_.terrain.waterSurfaceAt(x, z); };
         std::fflush(stdout);
 
         // CUDA, and whether it really shares memory with the renderer.
@@ -1051,6 +1053,10 @@
             v2::loadMark("  life: lake");
             flock2_.load(world_, opt_.birdDir);
             v2::loadMark("  life: songbird flock");
+            // ...and the bald eagles over the birch (ai/eagles.h, 2026-09-30)
+            eagles_.ground = [this](float x, float z) { return world_.terrain.heightM(x, z); };
+            eagles_.wood = [this](float x, float z) { return world_.terrain.woodBit(x, z); };
+            eagles_.load(world_);
             // ...and the bunnies, in the same window and for the same reason:
             // every flyer-band model has to be registered before anything is
             // built. opt_.birdDir is assets/life, which is where they live.
@@ -1516,6 +1522,12 @@
             if (world_.terrain.hasDesertMap() || (world_.terrain.forced && world_.terrain.biome == Biome::Desert))
                 desertBed_.open(audio_, opt_.soundDir + "/desert_ambience.mp4", kDesertBedGain * opt_.ambience,
                                 /*palindrome=*/true);
+            // ...and the life's own calls (NPS recordings) -- see platform/lifesound.h
+            if (lifeVoices_.open(audio_, opt_.soundDir)) lifeVoices_.setGain(opt_.sfx);
+            // ...and the place's own sound: wind, water, night, swamp, snow
+            if (scape_.open(audio_, opt_.soundDir, opt_.ambience, world_.terrain.hasSwampMap()) &&
+                scape_.has("night"))
+                lifeVoices_.dropCrickets();
             // -- AND THE FOOTSTEPS ------------------------------------
             //
             // v1's own level, ported as it stands: 0.372, which its note
@@ -1524,7 +1536,13 @@
             // rest of the SFX -- v1 says the same, and the recording arrived
             // 56 LUFS down with 20 dB of headroom, so most of the gain it has
             // is all there was.
-            if (steps_.open(audio_, opt_.soundDir + "/footsteps/grass.mp4", kStepGain))
+            //
+            // ...SUPERSEDED WHERE THE FOLEY IS THERE (user 2026-09-30, "high
+            // quality and dynamic footsteps ... for different materials"): a
+            // footfall per step from the ground underfoot -- player/footsteps.h.
+            // The loop stays for a clone without sound/nature, which is not in git.
+            if (!feet_.open(audio_, opt_.soundDir) &&
+                steps_.open(audio_, opt_.soundDir + "/footsteps/grass.mp4", kStepGain))
                 steps_.setFade(kStepFadePerSec, /*square=*/false);
             toolSfx_.open(audio_, opt_.soundDir);
             // -- AND THE WHOLE MIX AT ONCE, THROUGH THE ONE PATH ----------
@@ -1742,9 +1760,17 @@
             // THE STEAK KEEPS ITS OWN FOLD. Its note is about marbling a
             // player cannot distinguish, which is a different argument from
             // this one and still holds.
-            if (!held_.add(world_, "wheat", opt_.wheat,
-                           HeldPose{11.570f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f},
-                           Takes::Nothing))
+            // -- THE WHEAT IS GROWN NOW (user 2026-09-29: "can you replace my
+            //    wheat and procedural generate wheat instead. make the tips at the
+            //    top bent") -- plantgen's plWheat, four nodding ears; the hand-made
+            //    decoration/wheat.vox (opt_.wheat) loads with V2_WHEAT_VOX=1.
+            if (!(std::getenv("V2_WHEAT_VOX")
+                      ? held_.add(world_, "wheat", opt_.wheat,
+                                  HeldPose{11.570f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f},
+                                  Takes::Nothing)
+                      : held_.addVox(world_, "wheat", generateWheat(opt_.r.seed), "gen_wheat",
+                                     HeldPose{11.570f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f},
+                                     Takes::Nothing)))
                 wheatTool_ = -1;
             seedsTool_ = held_.count();
             if (!held_.add(world_, "seeds", opt_.seeds,
@@ -2048,6 +2074,31 @@
                               HeldItem::kGunMergeTol, &kPistolAds, kPistolReloadMs,
                               /*reloadRounds=*/1))
                 pistolTool_ = -1;
+            // -- THE HUNTING RIFLE, THE WOOD'S OWN GUN ----------------------
+            //
+            // (user 2026-09-29: "load in the hunting rifle into the sandbox ...
+            // the hunting rifle should share similar mechanics to the assault
+            // rifle in the arcade mode. make the rifle kill all of life in 1
+            // hit.")
+            //
+            // THE ASSAULT RIFLE'S GUN IN EVERY RESPECT BUT THREE: five rounds,
+            // a bolt's 1.1 s between them (see kHuntMag / kHuntIntervalMs), and
+            // its own reload strip. Same trigger, recoil, climb, tracer, muzzle,
+            // [R] and badge. THE POSE IS DERIVED from the assault rifle's bake:
+            // the model is 4 x 5 x 14 against 3 x 4 x 11, so its box centre is
+            // a voxel and a half further out to keep the stock where the other
+            // gun's is, and half a voxel higher for the box being shallower.
+            // Tune it on [K] and bake it back here like the others.
+            static const HeldPose kHuntAds{-0.558f, 0.113f, 14.330f, 0.000f, -1.571f, 0.000f, 1.000f};   // the user's bake, 2026-09-29 (second)
+            huntTool_ = held_.count();
+            if (!held_.addGun(world_, "hunting rifle", opt_.huntRifle, opt_.huntRifleReload,
+                              HeldPose{7.248f, -0.066f, 15.266f, 0.000f, -1.571f, 0.000f, 1.000f},   // the user's bake, 2026-09-29
+                              HeldItem::kGunMergeTol, &kHuntAds, kReloadMs, 0,
+                              // THE BOLT, WORKED AFTER EVERY SHOT (user 2026-09-29: "the 2
+                              // silver voxels ... need to come backwards after the fire has
+                              // shot") -- fire/00..16 over 1 s, inside the 1.1 s between rounds
+                              opt_.huntRifleFire, 1000.0f))
+                huntTool_ = -1;
             // -- THE BULB, RIGHT AFTER THE RIFLE ---------------------------
             //
             // ORDER WAS THE ASK HERE TOO, AND IT HAS BEEN SUPERSEDED. "put a
@@ -2085,6 +2136,23 @@
             if (bulbTool_ >= 0) held_.stow(bulbTool_);
 
             held_.addEmpty("empty hand");
+            // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING
+            //    ELSE (user 2026-09-29: "remove all the tools in hand except
+            //    the axe. so just axe and rifle") --------------------------
+            // Everything else stays LOADED -- its colours are served and a
+            // pickup (a steak, an apple, wheat) can still hand one over -- but
+            // it starts out of the wheel. The empty hand goes too.
+            {
+                int axeSlot = -1;
+                for (int i = 0; i < held_.count(); ++i)
+                    if (std::string(held_.tool(i).name) == "stone axe") axeSlot = i;
+                for (int i = 0; i < held_.count(); ++i)
+                    if (i != axeSlot && i != huntTool_) held_.stow(i);
+                if (opt_.tool == 0 && axeSlot >= 0) opt_.tool = axeSlot;
+                // ...but a tool a test names with --tool is handed back, or
+                // every harness that opens with the bow or the hoe holds air
+                else if (opt_.tool > 0 && opt_.tool < held_.count()) held_.give(opt_.tool);
+            }
             held_.select(opt_.tool);
             // -- AND *NOW* EVERY MODEL HAS A TABLE. THE EARLIER CALL DOES NOT. --
             //

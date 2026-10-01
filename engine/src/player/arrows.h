@@ -61,7 +61,7 @@ namespace v2 {
 // numbers over ten.
 inline constexpr float kArrowSpeed = 48.0f;  // ARROW_V 480 vox/s, at a full draw
 inline constexpr float kArrowUp = 1.8f;      // ARROW_UP 18 vox/s
-inline constexpr float kArrowG = -17.0f;     // TOSS_G -170 vox/s^2
+inline constexpr float kArrowG = -kGravity;  // the one rule (was TOSS_G -17) -- core/physrules.h
 
 // WHERE IT STARTS, and it is not the eye: the viewmodel sits a hand's breadth
 // from the lens, far too close to spawn a full-size shaft, so the launch point
@@ -127,13 +127,18 @@ inline bool arrowLog() {
 // THE PAIR IS WHAT MATTERS, NOT EITHER NUMBER. 3.0 against 55% of gravity puts
 // terminal at about 3 m/s, so a three-metre lake is crossed in about a second
 // -- fast enough to read as sinking, slow enough that you watch it happen.
-inline constexpr float kArrowWaterDrag = 3.0f;
+// REAL NOW (2026-09-30): water drag is quadratic too, a = -k|v|v, and a
+// thousand times the air's -- a shot into a lake stops within ~2 m and then
+// sinks at its terminal speed.
+inline constexpr float kArrowWaterDrag = 2.0f;
 
 // AND GRAVITY IS ONLY PARTLY CANCELLED, which is buoyancy without modelling it:
 // a wooden shaft is light in water but it is not neutral, and it is fletched at
 // one end and pointed at the other. 55% sinks it. The 12% this replaced was
 // near enough to neutral that nothing reached the bed.
-inline constexpr float kArrowWaterG = 0.55f;
+// ...AND THE BUOYANCY IS ARCHIMEDES': what is left of gravity in water is
+// 1 - rho_water / rho_arrow (2026-09-30).
+inline constexpr float kArrowWaterG = 1.0f - kWaterDensity / kDensityArrow;
 
 // The roll, from the JS engine's projectiles.js. Radians a second about the
 // shaft's own axis -- about 1.4 turns a second.
@@ -511,7 +516,7 @@ class Arrows {
                 }
                 if (a.wet) {
                     // exp(-k*h) rather than (1 - k*h): see kArrowWaterDrag.
-                    const float keep = std::exp(-kArrowWaterDrag * h);
+                    const float keep = 1.0f / (1.0f + kArrowWaterDrag * sqrtf(lengthSq(a.vel)) * h);   // quadratic
                     a.vel.x *= keep;
                     a.vel.y *= keep;
                     a.vel.z *= keep;

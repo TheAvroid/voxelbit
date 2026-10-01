@@ -157,3 +157,11 @@ engine/tools/rockybridge/build.log
 # BONSAIENCE's scan of an Omiya Bonsai Art Museum tree. NO licence was found,
 # so it stays out of this public repo and out of the installer.
 source/bonsai/
+
+# 2026-09-30: the soundscape beds and calls (game/sound/nature/) are cut from the
+# Sonniss GDC Game Audio Bundles. Their licence allows use in a game, commercially
+# and with no credit, but FORBIDS redistributing the files as standalone sounds --
+# which is what a public repo is. So they ship in the installer (game/ is packaged
+# from disk) and never go to GitHub. Every one loads as optional: a clone without
+# them plays the older beds and calls, silently.
+game/sound/nature/

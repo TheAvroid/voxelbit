@@ -37,6 +37,7 @@
 #include "core/vecmath.h"
 #include "world/world.h"
 #include "ai/bunnies.h"   // kFrogHopBake -- the frog's hop is the asset editor's now
+#include "ai/froggen.h"   // the swamp's red-eyed tree frog, grown from code
 #include "player/collide.h"
 #include "voxel/vox.h"
 
@@ -94,6 +95,15 @@ inline constexpr int kLbugCount = 3;
 // because it was never DRAWN, which was a slot-band fault rather than a count
 // one. With that fixed, six on one shoreline is a chorus.
 inline constexpr int kFrogCount = 3;
+// -- ...AND THE SWAMP'S OWN (user 2026-09-30: "create me a procedurally
+//    generated frog located in the swamp. the frog should only be in the
+//    swamp"; the red-eyed tree frog since "I want the green frog instead with
+//    the red eyes") -- the frog of ai/froggen.h, in the frog's own sim (hop
+//    bake, ribbet, tongue, rotate) and on its own banks. These slots come after
+//    the three hand-made frogs in frogs_ and in the band, and take ONLY swamp
+//    banks; the hand-made frog now takes only birch and oak ones. Five, not
+//    three: the swamp is mostly shore.
+inline constexpr int kSwampFrogCount = 5;
 // HALF THE BUTTERFLIES, WHICH IS v1's RULE. Its flyer band carries butterflies
 // by day and fireflies after dark, and the night target is `nActD >> 1` against
 // the day's `nActD * 3.125` -- so the night sky is deliberately thinner than
@@ -101,7 +111,7 @@ inline constexpr int kFrogCount = 3;
 inline constexpr int kFireflyCount = 6;
 
 inline constexpr int kCritterCount =
-    kAntCount + kHouseflyCount + kLbugCount + kFrogCount + kFireflyCount;
+    kAntCount + kHouseflyCount + kLbugCount + kFrogCount + kSwampFrogCount + kFireflyCount;
 
 // ---------------------------------------------------------------------------
 // THE ANT, AND IT WALKS ON THE COMPASS.
@@ -253,6 +263,7 @@ inline constexpr uint8_t kHouseflyWingRgb[3] = {214, 232, 255};
 inline constexpr float kHouseflyRiseRate = 3.5f;   // the anchor's altitude ease, per second
 inline constexpr float kHouseflyTrackM = 3.2f;     // how fast a fly may close on its ring point
 inline constexpr float kHouseflyYawRate = 9.0f;    // ...and how fast it may turn to face it
+inline constexpr float kHouseflySpringW = 9.0f;    // rad/s -- the chase spring (critically damped)
 // ...and past this it is not tracking, it is arriving. See the ring loop.
 inline constexpr float kHouseflySnapM = 2.0f;
 inline constexpr float kHouseflyPhaseJit = 0.35f;   // radians, of a 1.26 rad gap
@@ -350,7 +361,7 @@ inline constexpr float kLbugScareM = 3.0f;
 // The lake and the marchers have carried an assert like this from the start
 // (see LakeLife's slot sum and kMarchCount); this file did not, and it is the
 // one with five populations in it.
-static_assert(kFireflyCount + kAntCount + kHouseflyCount + kLbugCount + kFrogCount <=
+static_assert(kFireflyCount + kAntCount + kHouseflyCount + kLbugCount + kFrogCount + kSwampFrogCount <=
                   kCritterSlots,
               "the critters do not fit in their run of the flyer band -- see kCritterSlots");
 
@@ -568,16 +579,25 @@ class Critters {
         loadShape(world, lifeDir + "/frog.vox", kFrogHopShape, "frog hop", &frogHop_);
         loadShape(world, lifeDir + "/frog.vox", kFrogRibbetShape, "frog ribbet", &frogRib_);
         loadShape(world, lifeDir + "/frog.vox", kFrogTongueShape, "frog tongue", &frogTon_);
+        // THE RED-EYED TREE FROG IS GROWN, NOT LOADED -- see ai/froggen.h
+        {
+            std::vector<VoxModel> mo[3];
+            for (int c = 0; c < 3; ++c)
+                for (int k = 0; k < froggen::fgFrames(c); ++k) mo[c].push_back(froggen::frogFrame(c, k));
+            adopt(world, mo[froggen::kFgCycHop], "red-eyed tree frog hop", &genHop_);
+            adopt(world, mo[froggen::kFgCycRibbet], "red-eyed tree frog ribbet", &genRib_);
+            adopt(world, mo[froggen::kFgCycTongue], "red-eyed tree frog tongue", &genTon_);
+        }
 
         fireflies_.assign(size_t(kFireflyCount), Firefly{});
         ants_.assign(size_t(kAntCount), Ant{});
         flies_.assign(size_t(kHouseflyCount), Fly{});
         bugs_.assign(size_t(kLbugCount), Lbug{});
-        frogs_.assign(size_t(kFrogCount), Frog{});
+        frogs_.assign(size_t(kFrogCount + kSwampFrogCount), Frog{});
         clearHolds();
 
         ready_ = !ant_.empty() || !fly_.empty() || !lbug_.empty() || !frogHop_.empty() ||
-                 !ffly_.empty();
+                 !genHop_.empty() || !ffly_.empty();
         // ...AND THE GLOW IS ASKED THE SAME QUESTION. It was registered exactly
         // and the id kept, which is the assumption the wing disproved -- if the
         // firefly's yellow had snapped onto the butterflies' instead, every
@@ -635,6 +655,9 @@ class Critters {
                         "%.1f m of bank, birch and oak\n",
                         frogHop_.size(), frogRib_.size(), frogTon_.size(), kFrogCount,
                         double(kFrogShoreM));
+        if (!genHop_.empty())
+            std::printf("  red-eyed tree frog %zu hop + %zu ribbet + %zu tongue frames (grown), %d slots, the swamp only\n",
+                        genHop_.size(), genRib_.size(), genTon_.size(), kSwampFrogCount);
         return ready_;
     }
 
@@ -714,7 +737,7 @@ class Critters {
         if (!ant_.empty()) { recycleAnts(player, dt); fillAnts(player); stepAnts(dt); }
         if (!fly_.empty()) { recycleFlies(player, dt); fillFlies(player); stepFlies(dt); }
         if (!lbug_.empty()) { recycleBugs(player, dt); fillBugs(player); stepBugs(dt, player); }
-        if (!frogHop_.empty()) { recycleFrogs(player, dt); fillFrogs(player, banks); stepFrogs(dt); }
+        if (!frogHop_.empty() || !genHop_.empty()) { recycleFrogs(player, dt); fillFrogs(player, banks); stepFrogs(dt); }
     }
 
     // -----------------------------------------------------------------------
@@ -1022,6 +1045,12 @@ class Critters {
         float incl = 0, node = 0;       // the tilt of its orbit plane
         float bobW = 1.7f, bobA = kHouseflyOrbitY;
         float dartT = 0, dartCool = 2;  // in a dart for this long / until the next
+        float dartDur = 0;              // ...out of how long -- the dart's envelope
+        // -- ITS OWN VELOCITY (user 2026-09-30: "smooth out the movement of the
+        //    flies") -- the ring point is chased by a damped spring, not at a
+        //    capped speed: the old capped step was either stopped or flat out,
+        //    and a dart switched its target 2 m away in one frame.
+        float vx = 0, vy = 0, vz = 0;
         float dox = 0, doy = 0, doz = 0;
         // HAS IT BEEN PUT ON ITS ORBIT YET. The 2 m snap below exists for a fly
         // that has only just been given its slot; a DART takes the target 2 m
@@ -1061,6 +1090,7 @@ class Critters {
 
     enum FrogCycle { kHop = 0, kRibbet, kTongue, kRotate };
     struct Frog : Body {
+        bool gen = false;      // the swamp's grown red-eyed tree frog -- see kSwampFrogCount
         int cyc = kRibbet;
         int head = 0;          // 0-3, cardinal like the ant
         int turn = 0;          // -1 / +1 for a rotate, applied at kFrogTurnFrame
@@ -1436,7 +1466,8 @@ class Critters {
             const float ox = cosf(f.ph) * rNow, oz = sinf(f.ph) * rNow;
             const float oy = sinf(f.ph - f.node) * rNow * sinf(f.incl);   // the tilted plane
             // THE ZIG-ZAG: two incommensurate wobbles, so it never repeats
-            const float zx = 0.07f * sinf(f.age * 23.0f + f.node), zz = 0.07f * cosf(f.age * 19.0f + f.incl * 9.0f);
+            // (softened 2026-09-30: 7 cm at 3-4 Hz read as the fly vibrating)
+            const float zx = 0.035f * sinf(f.age * 11.0f + f.node), zz = 0.035f * cosf(f.age * 9.0f + f.incl * 9.0f);
             // THE DART: out from the cluster and back, on its own clock
             f.dartCool -= dt;
             if (f.dartT > 0.0f) {
@@ -1448,9 +1479,13 @@ class Critters {
                 f.doz = sinf(a) * len;
                 f.doy = (hashUnit(0xD3u, hs) - 0.4f) * 0.8f;
                 f.dartT = 0.35f + 0.4f * hashUnit(0xD4u, hs);
+                f.dartDur = f.dartT;
                 f.dartCool = 1.5f + 3.5f * hashUnit(0xD5u, hs);
             }
-            const float dk = f.dartT > 0.0f ? 1.0f : 0.0f;
+            // THE DART EASES OUT AND BACK -- half a sine over its length, so the
+            // target never jumps (it was a 0/1 switch: 0.8-2.2 m in one frame).
+            const float dk = (f.dartT > 0.0f && f.dartDur > 1e-3f)
+                                 ? sinf(3.14159265f * (1.0f - f.dartT / f.dartDur)) : 0.0f;
             const float px = A.ax + ox + zx + f.dox * dk;
             const float pz = A.az + oz + zz + f.doz * dk;
             const float py = A.ay + oy + sinf(f.age * f.bobW + f.node) * f.bobA + f.doy * dk;
@@ -1487,6 +1522,7 @@ class Critters {
                 f.y = py;
                 f.z = pz;
                 f.th = atan2f(-sinf(f.ph), cosf(f.ph)) + 3.14159265f;
+                f.vx = f.vy = f.vz = 0.0f;
                 f.frame = fmodf(f.frame + kHouseflyFps * dt, float(maxi(1, int(fly_.size()))));
                 // -- AND THE WING SWEEP IS CLEARED WITH IT ------------------
                 //
@@ -1511,8 +1547,20 @@ class Critters {
             }
             // A DART IS FAST: twice the tracking speed out and back
             f.placed = true;   // tracking from here on -- see Fly::placed
-            const float cap = kHouseflyTrackM * (f.dartT > 0.0f ? 2.0f : 1.0f) * dt;
-            const float k = (e > cap && e > 1e-6f) ? (cap / e) : 1.0f;
+            // -- A DAMPED SPRING ON ITS OWN VELOCITY, critically damped, its
+            //    speed still capped at the tracking speed (twice it in a dart).
+            //    Acceleration is continuous, so it swings into and out of a
+            //    dart and round a refused step instead of lurching.
+            {
+                const float w = kHouseflySpringW;
+                const float ax = w * w * ex - 2.0f * w * f.vx;
+                const float ay = w * w * ey - 2.0f * w * f.vy;
+                const float az = w * w * ez - 2.0f * w * f.vz;
+                f.vx += ax * dt, f.vy += ay * dt, f.vz += az * dt;
+                const float vmax = kHouseflyTrackM * (f.dartT > 0.0f ? 2.0f : 1.0f);
+                const float v = sqrtf(f.vx * f.vx + f.vy * f.vy + f.vz * f.vz);
+                if (v > vmax) { const float s = vmax / v; f.vx *= s, f.vy *= s, f.vz *= s; }
+            }
             // ...AND THE HEADING IS THE ORBIT'S TANGENT, EASED. It used to be
             // atan2 of the frame's own position delta, so anything that moved
             // the fly by an unusual amount -- including the two smoothings
@@ -1520,12 +1568,16 @@ class Critters {
             // actually doing and is continuous by construction.
             // FACING WHERE IT IS ACTUALLY GOING -- its own orbit runs either way
             // round and it darts, so the ring's tangent is no longer the answer.
-            const float tth = (e > 0.02f) ? atan2f(ex, ez) + 3.14159265f : f.th;
+            // (2026-09-30: from its VELOCITY, not the direction to a target
+            //  that the zig-zag swings about -- that twitched the model round)
+            const float hv = sqrtf(f.vx * f.vx + f.vz * f.vz);
+            const float tth = (hv > 0.15f) ? atan2f(f.vx, f.vz) + 3.14159265f : f.th;
             float dth = tth - f.th;
             while (dth > 3.14159265f) dth -= 6.2831853f;
             while (dth < -3.14159265f) dth += 6.2831853f;
             f.th += dth * (1.0f - expf(-kHouseflyYawRate * dt));
-            flyTo(&f.x, &f.y, &f.z, f.x + ex * k, f.y + ey * k, f.z + ez * k, kCritBodyR);
+            if (!flyTo(&f.x, &f.y, &f.z, f.x + f.vx * dt, f.y + f.vy * dt, f.z + f.vz * dt, kCritBodyR))
+                f.vx *= 0.5f, f.vy *= 0.5f, f.vz *= 0.5f;   // refused: it loses its way, it does not bounce
             f.framePrev = f.frame;
             f.frame = fmodf(f.frame + kHouseflyFps * dt, float(maxi(1, int(fly_.size()))));
         }
@@ -1714,6 +1766,8 @@ class Critters {
         for (size_t i = 0; i < frogs_.size(); ++i) {
             Frog &f = frogs_[i];
             if (f.live || frogHold_.held(int(i))) continue;   // see KillHold
+            const bool gen = i >= size_t(kFrogCount);   // a swamp slot -- see kSwampFrogCount
+            if (gen ? genHop_.empty() : frogHop_.empty()) continue;
             for (const Vec3 &b : banks) {
                 const float ex = b.x - player.x, ez = b.z - player.z;
                 const float d2 = ex * ex + ez * ez;
@@ -1731,7 +1785,13 @@ class Critters {
                 // by inclusion, on a shore under trees it has no business
                 // under. "only the worm, pink bird, flamingos and pink
                 // butterflies should be in the cherry forest."
-                if (birch_ && !(birch_(b.x, b.z) & kWoodBroadGreen)) continue;
+                // ...AND THE SWAMP IS THE GROWN FROG'S ALONE (user 2026-09-30:
+                // "the frog should only be in the swamp"): its slots take swamp
+                // banks and nothing else, and this frog no longer takes those.
+                if (birch_) {
+                    const uint8_t w = birch_(b.x, b.z);
+                    if (gen ? !(w & kWoodSwamp) : !(w & (kWoodBirch | kWoodOak))) continue;
+                }
                 // ...AND NOT UP AGAINST A TRUNK. A bank spot is chosen from
                 // the shoreline and the shoreline runs right past the trees on
                 // it. The hop guard cannot help here -- it refuses a leap INTO
@@ -1750,6 +1810,7 @@ class Critters {
                 if (crowd) continue;
                 f = Frog{};
                 f.live = true;
+                f.gen = gen;
                 f.x = f.bx = b.x;
                 f.z = f.bz = b.z;
                 f.y = groundAt(b.x, b.z);
@@ -1767,7 +1828,7 @@ class Critters {
             if (!f.live) continue;
             f.age += dt;
             ++frogTicks_[f.cyc];
-            const int n = cycleLen(f.cyc);
+            const int n = cycleLen(f.cyc, f.gen);
             f.frame += kFrogFps * dt;
             const int fi = int(f.frame);
 
@@ -1833,16 +1894,16 @@ class Critters {
         f->turn = (hashUnit(0x8Eu, hashU32(seed + 23u, uint32_t(f->age * 131.0f))) < 0.5f) ? 1 : -1;
     }
 
-    int cycleLen(int cyc) const {
-        if (cyc == kRibbet) return int(frogRib_.empty() ? frogHop_.size() : frogRib_.size());
-        if (cyc == kTongue) return int(frogTon_.empty() ? frogHop_.size() : frogTon_.size());
-        return int(frogHop_.size());
-    }
+    int cycleLen(int cyc, bool gen = false) const { return int(frogStrip(cyc, gen).size()); }
 
-    const std::vector<Frame> &frogStrip(int cyc) const {
-        if (cyc == kRibbet && !frogRib_.empty()) return frogRib_;
-        if (cyc == kTongue && !frogTon_.empty()) return frogTon_;
-        return frogHop_;
+    // THE HAND-MADE FROG'S STRIPS, OR THE GROWN ONE'S -- see Frog::gen.
+    const std::vector<Frame> &frogStrip(int cyc, bool gen = false) const {
+        const std::vector<Frame> &hop = gen ? genHop_ : frogHop_;
+        const std::vector<Frame> &rib = gen ? genRib_ : frogRib_;
+        const std::vector<Frame> &ton = gen ? genTon_ : frogTon_;
+        if (cyc == kRibbet && !rib.empty()) return rib;
+        if (cyc == kTongue && !ton.empty()) return ton;
+        return hop;
     }
 
     // ===================== shared =========================================
@@ -2284,7 +2345,7 @@ class Critters {
         // A HOP PLAYS THE BAKE'S `src` -- the deck can reorder the leap.
         int fi = int(f.frame);
         if (f.cyc == kHop || f.cyc == kRotate) fi = kFrogHopBake[mini(kFrogHopFrames - 1, maxi(0, fi))].src;
-        place(w, s, frogStrip(f.cyc), f, fi, 0.0f, true);
+        place(w, s, frogStrip(f.cyc, f.gen), f, fi, 0.0f, true);
     }
 
     // ---- loading --------------------------------------------------------
@@ -2441,6 +2502,7 @@ class Critters {
 
     // ---- state ----------------------------------------------------------
     std::vector<Frame> ffly_, ant_, fly_, lbug_, frogHop_, frogRib_, frogTon_;
+    std::vector<Frame> genHop_, genRib_, genTon_;   // the red-eyed tree frog's -- see ai/froggen.h
     std::vector<Frame> fflyDark_;   // the firefly with its lamp out -- see load()
     std::vector<Firefly> fireflies_;
     uint8_t glowMtl_ = 0;

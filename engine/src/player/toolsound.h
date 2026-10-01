@@ -259,6 +259,8 @@ class ToolSounds {
     }
 
     void setGain(float g) { sfx_.gain = g; }
+    // Under water (platform/soundscape.h's muffleHz) -- 0 = open.
+    void setMuffle(float hz) { sfx_.setMuffle(hz); }
     float gain() const { return sfx_.gain; }
     bool ready() const { return sfx_.ready(); }
     void close() { sfx_.close(); }

@@ -969,6 +969,7 @@
             sw.slider("across", cfg.across, -0.4f, 0.6f, false, "%.3f m");
             sw.slider("up", cfg.up, -0.3f, 0.4f, false, "%.3f m");
             sw.slider("tilt", cfg.tilt, -1.6f, 1.6f, false, "%.3f rad");
+            sw.slider("along", cfg.along, -0.8f, 0.8f, false, "%.3f m");
             sw.separator();
             if (sw.button("defaults")) cfg = StackCfg{};
             // -- THE BAKE (user 2026-09-14: "let me bake the stack count number
@@ -992,9 +993,9 @@
                 // where a thing happens to sit in the wheel this build and a
                 // name is what it is -- the same reason v1 keys sbCfgs by
                 // ITEM_NAMES and not by index.
-                stackBaked_ = fmt("        { \"%s\", { %.4ff, %.3ff, %.3ff, %.3ff } },",
+                stackBaked_ = fmt("        { \"%s\", { %.4ff, %.3ff, %.3ff, %.3ff, %.3ff } },",
                                   sel >= 0 ? held_.tool(sel).name : "?", double(cfg.cell),
-                                  double(cfg.across), double(cfg.up), double(cfg.tilt));
+                                  double(cfg.across), double(cfg.up), double(cfg.tilt), double(cfg.along));
                 std::printf("v2: stack badge bake -- paste into kStackBakes:\n%s\n",
                             stackBaked_.c_str());
                 std::fflush(stdout);
@@ -1002,8 +1003,8 @@
             }
             sw.text(stackBaked_.empty() ? "tune it, then bake" : "copied -- paste into app.h");
             char line[160];
-            std::snprintf(line, sizeof(line), "%.4f  %.3f  %.3f  %.3f", double(cfg.cell),
-                          double(cfg.across), double(cfg.up), double(cfg.tilt));
+            std::snprintf(line, sizeof(line), "%.4f  %.3f  %.3f  %.3f  %.3f", double(cfg.cell),
+                          double(cfg.across), double(cfg.up), double(cfg.tilt), double(cfg.along));
             sw.text(line);
             const ImVec2 ssz = ImGui::GetWindowSize();
             // UNDER THE OTHER TWO, not pinned to the bottom corner as it was
@@ -1339,7 +1340,7 @@
                 const double f = (kSavedNotice - (nowSeconds() - recHintAt_)) / 1.2;
                 const float a = float(f > 1.0 ? 1.0 : f);
                 ImGui::PushStyleColor(ImGuiCol_Text, ui::rgb(255, 214, 120, a));
-                ImGui::TextUnformatted("f9 records -- r reloads the gun");
+                ImGui::TextUnformatted("tab+r records -- r reloads the gun");
                 ImGui::PopStyleColor();
             }
         }
@@ -2689,6 +2690,18 @@
                     //    levelled at rather than a ceiling, so there is a real
                     //    answer above it as well as below.
                     if (hoverSlider(w, "SFX", opt_.sfx, 0.0f, 2.0f, false, "%.2f"))
+                        applyVolumes();
+
+                    // -- 4. THE FOOTSTEPS, ON THEIR OWN -----------------
+                    //
+                    //    (user 2026-09-30: "put a slider in settings under
+                    //    sound for the footstep sounds".) A gain over the
+                    //    footfalls within the SFX bus -- SFX above still moves
+                    //    them with everything else. 0 to twice the default
+                    //    (0.25, user 2026-09-30), so it starts HALF WAY along
+                    //    the track -- Ambient's rule, and its floor on the top.
+                    const float footTop = maxf(0.05f, defaults::kFootsteps * 2.0f);
+                    if (hoverSlider(w, "Footsteps", opt_.footsteps, 0.0f, footTop, false, "%.2f"))
                         applyVolumes();
                 } else {
                     ImGui::PushStyleColor(ImGuiCol_Text, ui::kNote());

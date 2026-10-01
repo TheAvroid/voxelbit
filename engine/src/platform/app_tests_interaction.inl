@@ -2924,13 +2924,28 @@
             // At a walk, not a teleport: the charge is a state the animal
             // enters when you cross its rim, and dropping the player inside the
             // rim would skip the very transition being tested.
+            // V2_BITE_MODE=still: walk only to 6 m and let the HUNTER close;
+            // =circle: then walk round it at a walk, which is what its aim has
+            // to keep up with. Bites are counted, not spent, in both.
+            static const std::string mode = std::getenv("V2_BITE_MODE") ? std::getenv("V2_BITE_MODE") : "";
             Vec3 at{0, 0, 0};
             int kind = -1;
             if (bunnies_.nearestHunter(pos_, &at, &kind)) {
                 const float dx = at.x - pos_.x, dz = at.z - pos_.z;
                 const float d = std::sqrt(dx * dx + dz * dz);
                 closest = minf(closest, d);
-                if (d > 1.2f) {
+                static bool arrived = false;
+                if (!mode.empty() && (arrived || d <= 6.0f)) {
+                    arrived = true;
+                    if (d < 1.6f) ++charged;
+                    if (mode == "circle" && d > 0.3f) {
+                        const float step = player_.walk * dt;   // tangential, a walk
+                        player_.pos.x += -dz / d * step;
+                        player_.pos.z += dx / d * step;
+                        player_.pos.y = groundAt(player_.pos.x, player_.pos.z);
+                        pos_ = player_.eyePosition();
+                    }
+                } else if (d > 1.2f) {
                     const float step = minf(player_.walk * dt, d - 1.0f);
                     player_.pos.x += dx / d * step;
                     player_.pos.z += dz / d * step;
@@ -2940,7 +2955,10 @@
                     ++charged;
                 }
             }
-            if (const int bit = bunnies_.biteDamage(); bit > 0) {
+            if (const int bit = bunnies_.biteDamage(); bit > 0 && !mode.empty()) {
+                ++bites;
+                std::printf("  bite     %s at %.1f s\n", bit >= 5 ? "cobra" : "scorpion", double(frame) / 60.0);
+            } else if (bit > 0) {
                 ++bites;
                 vitals_.hurt(bit, bit >= 5 ? "a cobra struck you" : "a scorpion stung you");
                 std::printf("  bite     %s for %d, hp now %d/%d\n",
@@ -2956,7 +2974,8 @@
         std::printf("  closest  %.2f m, %d frames at contact, %d bites\n", double(closest), charged,
                     bites);
         std::printf("  health   %d -> %d of %d\n", hp0, vitals_.hp, kVitHpMax);
-        const bool ok = bites > 0 && vitals_.hp < hp0;
+        // (the counting modes spend no health -- a bite at all is the pass)
+        const bool ok = bites > 0 && (std::getenv("V2_BITE_MODE") != nullptr || vitals_.hp < hp0);
         std::printf("  %s\n", ok ? "PASS -- it came at the player and it cost health."
                                 : "FAIL -- nothing reached the player.");
         std::fflush(stdout);
@@ -3664,15 +3683,15 @@
         // the same integer. If a row has the wrong one, two names return the
         // same animal and a name with fish in the lake returns nothing.
         {
-            int byFish[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            int byFish[16] = {};
             int pads = 0, flies = 0;
             lake_.census(byFish, &pads, &flies);
             std::printf("\n  -- the lake's own census, against the table --\n");
             // ALL EIGHT: the betta (6) and the cod (7) were never in this list,
             // so the census could not see the two banded fish at all.
-            static const char *kFish[8] = {"salmon",  "bass",     "koi",   "minnow",
-                                           "catfish", "bluegill", "betta", "cod"};
-            for (int s = 0; s < 8; ++s) {
+            static const char *kFish[9] = {"salmon",  "bass",     "koi",   "minnow",
+                                           "catfish", "bluegill", "betta", "cod", "goldfish"};
+            for (int s = 0; s < 9; ++s) {
                 Vec3 at{0, 0, 0};
                 float d = 0.0f;
                 const bool got = lake_.nearestFish(pos_, s, &at, &d);
@@ -4408,6 +4427,7 @@
     // hit to disk, because a flicker is something to LOOK at.
     static constexpr double kFellLiveHitEveryS = 0.8;
     int fellLiveHits_ = 0, fellLiveShot_ = -1000;
+    int fellLiveEarly_ = 1000;   // frames since the cut, for the per-frame census
     float fellLiveTrunkX_ = 0.0f, fellLiveTrunkZ_ = 0.0f;
     uint32_t fellLiveShotMask_ = 0;
     float fellLiveTx_ = 0.0f, fellLiveTz_ = 0.0f;
@@ -4629,6 +4649,7 @@
                 return;
             }
             fellLiveCut_ = true;
+            fellLiveEarly_ = 0;
             fellLiveT0_ = now;
             fellLiveTx_ = fellLiveTrunkX_;
             fellLiveTz_ = fellLiveTrunkZ_;
@@ -4636,6 +4657,15 @@
             fellLivePhys0_ = physics_.stepSumMs();
             std::fflush(stdout);
             return;
+        }
+        // THE FIRST FRAMES AFTER THE CUT, ONE BY ONE (user 2026-09-30: "right
+        // when the tree falls from being felled it dissapears very briefly"):
+        // the standing slot's mesh and whether the body is drawn, per frame.
+        if (fellLiveEarly_ < 45) {
+            std::string cen;
+            world_.felledCensus(physics_, simMs_, fellLiveTx_, fellLiveTz_, 35.0f, &cen);
+            std::printf("  live     frame %2d %+6.0f ms: %s\n", fellLiveEarly_, simMs_ - fellLiveSim0_, cen.c_str());
+            ++fellLiveEarly_;
         }
         const double ms = std::chrono::duration<double, std::milli>(now - fellLiveLast_).count();
         fellLiveLast_ = now;
@@ -4766,6 +4796,14 @@
                         world_.frozenPieces(), wm, wn, wo, fellLiveStream_ / n,
                         (wp.blasMs - fellLiveProf_.blasMs) / n, (wp.tlasMs - fellLiveProf_.tlasMs) / n,
                         fellLiveLife_ / n, fellLivePub_ / n, simMs_ - fellLiveSim0_);
+            // ...AND WHAT IS ON THE SPOT: a whole trunk still alive after the
+            // break, or a tree still standing where it was, is the duplicate
+            // (user 2026-09-30) -- see World::felledCensus.
+            {
+                std::string cen;
+                world_.felledCensus(physics_, simMs_, fellLiveTx_, fellLiveTz_, 35.0f, &cen);
+                std::printf("  live     census %+6.0f ms: %s\n", simMs_ - fellLiveSim0_, cen.c_str());
+            }
             fellLiveProf_ = wp;
             fellLiveStream_ = fellLiveLife_ = fellLivePub_ = 0.0;
             std::fflush(stdout);
@@ -4922,7 +4960,16 @@
         bool down = false;
         for (; blows < 60 && !down; ++blows) {
             const float off = (float(blows % 11) - 5.0f) * 0.12f;
-            const Vec3 eye{wx + 3.0f, cutY + (float(blows % 3) - 1.0f) * 0.1f, wz + off};
+            // V2_FELL_BAND=<m>: the blows spread over a band that tall, top to
+            // bottom -- a notch taken right out, so the top stands on nothing
+            // (user 2026-09-30, "when I take out a notch ... its floating")
+            static const float band = [] {
+                const char *e = std::getenv("V2_FELL_BAND");
+                return e ? float(std::atof(e)) : 0.0f;
+            }();
+            const float dy = band > 0.0f ? (float(blows % 5) / 4.0f - 0.5f) * band
+                                         : (float(blows % 3) - 1.0f) * 0.1f;
+            const Vec3 eye{wx + 3.0f, cutY + dy, wz + off};
             const Vec3 dir{-1.0f, 0.0f, 0.0f};
             if (!world_.carveModel(so, eye, dir, 5.0f, kDigRadiusVox, &spoilVol_, &spoilN_,
                                    &spoilAt_, &spoilYaw_))
@@ -5746,15 +5793,19 @@
     // -----------------------------------------------------------------------
     void runRecTest() {
         int bad = 0;
-        auto tap = [&](const char *where, Input::Key key, bool ctrl, bool wantRec,
+        // mod: 0 none, 1 tab held, 2 ctrl, 3 shift (a reload now)
+        auto tap = [&](const char *where, Input::Key key, int mod, bool wantRec,
                        bool wantReload) {
             held_.cancelReload();
             KeyboardEvent e{};
             e.type = KeyboardEvent::Type::KeyPressed;
             e.key = key;
-            e.mods = ctrl ? Input::ModifierFlags::Ctrl : Input::ModifierFlags::None;
+            e.mods = mod == 3 ? Input::ModifierFlags::Shift
+                   : mod == 2 ? Input::ModifierFlags::Ctrl : Input::ModifierFlags::None;
+            tabForTest_ = mod == 1;
             const int asks = recAsks_;
             onKeyEvent(e);
+            tabForTest_ = false;
             const bool rec = recAsks_ > asks;
             const bool rel = held_.reloading();
             const bool ok = rec == wantRec && rel == wantReload;
@@ -5762,7 +5813,8 @@
             char did[48];
             std::snprintf(did, sizeof(did), "%s%s%s", rec ? "recorder" : "",
                           rec && rel ? " + " : "", rel ? "reload" : (rec ? "" : "nothing"));
-            const char *shown = key == Input::Key::F9 ? "f9" : (ctrl ? "ctrl+r" : "r");
+            const char *shown = key == Input::Key::F9 ? "f9"
+                              : mod == 1 ? "tab+r" : mod == 2 ? "ctrl+r" : mod == 3 ? "shift+r" : "r";
             std::printf("  %-34s %-6s -> %-16s %s\n", where, shown, did,
                         ok ? "ok" : "<== WRONG");
             held_.cancelReload();
@@ -5770,13 +5822,29 @@
 
         std::printf("\n=== the recorder key ===\n\n");
         std::printf("in the wood, empty-handed or with a tool:\n");
-        tap("nothing in hand", Input::Key::R, false, true, false);
-        tap("nothing in hand", Input::Key::R, true, true, false);
-        tap("nothing in hand", Input::Key::F9, false, true, false);
+        // TAB+R IS THE RECORDER (user 2026-09-30; shift+R, then caps lock+R before it); plain R
+        // and shift+R are only ever the reload, so empty-handed they are nothing.
+        tap("nothing in hand", Input::Key::R, 0, false, false);
+        tap("nothing in hand", Input::Key::R, 3, false, false);
+        tap("nothing in hand", Input::Key::R, 1, true, false);
+        tap("nothing in hand", Input::Key::R, 2, true, false);
+        tap("nothing in hand", Input::Key::F9, 0, true, false);
 
         // THE REAL DOORWAY, not a hand-placed gun: setLevel then standInLevel
         // is exactly what [O] does, so the kit, the ammo and the selected slot
         // are the ones a player actually has when they press R in there.
+        // THE WOOD'S OWN GUN: R and shift+R reload it, tab+R records.
+        if (huntTool_ >= 0) {
+            std::printf("\nin the wood, the hunting rifle up:\n");
+            held_.give(huntTool_);
+            held_.select(huntTool_);
+            setGunAmmo(huntTool_, 0);
+            tap("hunting rifle, empty", Input::Key::R, 0, false, true);
+            tap("hunting rifle, empty", Input::Key::R, 3, false, true);
+            tap("hunting rifle, empty", Input::Key::R, 1, true, false);
+            setGunAmmo(huntTool_, gunMagOf(huntTool_));
+        }
+
         std::printf("\nin the fps level, gun up:\n");
         if (!world_.setLevel(true)) {
             std::printf("  NO LEVEL -- run tools/voxelize_arcade.py; cannot test the gun case\n");
@@ -5790,12 +5858,13 @@
         const int gun = heldGun();
         std::printf("  gun in hand: %s\n", gun >= 0 ? held_.tool(gun).name : "NONE");
         if (gun >= 0) setGunAmmo(gun, 0);
-        tap("gun in hand", Input::Key::R, false, false, true);
-        tap("gun in hand", Input::Key::R, true, true, false);
+        tap("gun in hand", Input::Key::R, 0, false, true);
+        tap("gun in hand", Input::Key::R, 1, true, false);
+        tap("gun in hand", Input::Key::R, 2, true, false);
         // THE KEY THE REPORT IS ABOUT. If this one ever reads "reload", the
         // recorder is unreachable in the level again and the report comes back
         // word for word.
-        tap("gun in hand", Input::Key::F9, false, true, false);
+        tap("gun in hand", Input::Key::F9, 0, true, false);
 
         std::printf("\n%d wrong\n", bad);
         std::fflush(stdout);

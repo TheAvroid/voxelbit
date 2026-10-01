@@ -1415,6 +1415,53 @@ inline VoxModel plLilyRaw(int slot, PlRng &r, bool full) {
 // THE API
 // =============================================================================
 
+namespace plantgen {
+// -- WHEAT, THE HELD SHEAF (user 2026-09-29: "can you replace my wheat and
+//    procedural generate wheat instead. make the tips at the top bent") ------
+// Replaces decoration/wheat.vox (5x5x6, straight stalks). Four stalks from one
+// foot, leaning out to the four sides: green at the base drying to straw, a
+// three-grain golden ear, and the HEAD BENT OVER -- it turns out one more
+// voxel at the top and the tip hangs down, the way a ripe ear nods. A pale awn
+// stands off an ear now and then. 5x5x8.
+inline VoxModel plWheat(PlRng &r, bool full) {
+    PlCanvas c(5, 5, 9);   // (9 tall since the awns, 2026-09-30)
+    const uint8_t g1 = c.add(PlRole::Green, {96, 132, 58}, &r, 6);
+    const uint8_t g2 = c.add(PlRole::Green, {116, 144, 68}, &r, 6);
+    const uint8_t s1 = c.add(PlRole::Bloom, {192, 172, 100}, &r, 6);
+    const uint8_t k1 = c.add(PlRole::Bloom, {224, 180, 86}, &r, 6);
+    const uint8_t k2 = c.add(PlRole::Bloom, {206, 158, 70}, &r, 6);
+    const uint8_t aw = c.add(PlRole::Pale, {236, 226, 188}, &r, 4);
+    int tallest = r.irange(0, 3);
+    for (int k = 0; k < 4; ++k) {
+        const int dx = kCard[k][0], dy = kCard[k][1];
+        const int H = (k == tallest || full) ? 7 : r.irange(6, 7);
+        for (int z = 0; z <= H - 3; ++z) {   // the stem, leaning out from z 2
+            const int o = z >= 2 ? 1 : 0;
+            c.set(2 + dx * o, 2 + dy * o, z, z <= 2 ? (r.chance(0.5f) ? g1 : g2) : s1);
+        }
+        for (int z = H - 2; z <= H; ++z)     // the ear
+            c.set(2 + dx, 2 + dy, z, (z & 1) ? k1 : k2);
+        c.set(2 + 2 * dx, 2 + 2 * dy, H, k1);       // ...bent over
+        c.set(2 + 2 * dx, 2 + 2 * dy, H - 1, k2);   // ...and nodding down
+        if (full || r.chance(0.5f)) {               // an awn off the side of the ear
+            const int px = dy, py = -dx;             // perpendicular
+            c.set(2 + dx + px, 2 + dy + py, H - 1, aw);
+        }
+        // THE BEARD (user 2026-09-30: "I want stalks at the tips"): pale awns
+        // standing up out of the ear -- one over the nodding tip, and over the
+        // top of the ear on most stalks, the way bearded wheat bristles.
+        c.set(2 + 2 * dx, 2 + 2 * dy, H + 1, aw);
+        if (full || r.chance(0.7f)) c.set(2 + dx, 2 + dy, H + 1, aw);
+    }
+    return c.mo;
+}
+}   // namespace plantgen
+
+// One, 5x5x8 -- see plWheat.
+inline VoxModel generateWheat(uint32_t seed) {
+    return plantgen::plBuildChecked(seed, 0x57EA7u, [](plantgen::PlRng &r, bool full) { return plantgen::plWheat(r, full); });
+}
+
 // Exactly 6, in flowers.vox's slot order -- see the table at the top.
 inline std::vector<VoxModel> generateFlowers(uint32_t seed) {
     std::vector<VoxModel> out;

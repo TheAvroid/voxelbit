@@ -392,6 +392,9 @@
         ambience_.stop();
         desertBed_.stop();
         toolSfx_.close();
+        lifeVoices_.close();
+        scape_.close();
+        feet_.close();
         audio_.close();
         saveWindowPlacement();
 
@@ -533,9 +536,31 @@
     // against bird_ambience.mp3's -15.7, so 2.0 of the ambience master.
     vb::Ambience desertBed_;
     static constexpr float kDesertBedGain = 2.0f;
+    // THE LIFE CALLS (user 2026-09-30) -- see platform/lifesound.h
+    LifeVoices lifeVoices_;
+    std::vector<LifeAt> lifeHeard_;
+    float lifeHeardAt_ = 0.0f;
+    // THE PLACE'S OWN SOUND (user 2026-09-30, the Sonniss bundles) -- wind,
+    // water, night, swamp and snow beds; see platform/soundscape.h. The place
+    // is measured every quarter second (scapeProbe in app_frame.inl) and eased
+    // by each bed's own fade in between.
+    Soundscape scape_;
+    Soundscape::Place scapeAt_;
+    float scapeProbeAt_ = 1.0f;   // due on the first frame
     // THE GRASS UNDERFOOT -- v1's sound/footsteps/grass.mp4, the same looping
     // element faded by gain. See the footstep block in app_capture.inl.
     vb::Ambience steps_;
+    // ...or, where sound/nature/steps is there, a footfall per step from the
+    // ground underfoot -- player/footsteps.h. stepPhase_ is how far into the
+    // current stride you are; the two after it catch a landing.
+    Footsteps feet_;
+    float stepPhase_ = 0.6f;
+    bool feetWasGround_ = true;
+    float feetAirVy_ = 0.0f;
+    int feetBounces_ = 0;   // Player::bounceCount last heard -- see the mushroom in footsteps.h
+    // Where a footfall sits on the SFX bus: the takes are levelled to -20 dBFS
+    // RMS on their loudest 100 ms, and 0.42 puts a walk a little under the axe.
+    static constexpr float kFootGain = 0.42f;
     float stepLastX_ = 0.0f, stepLastZ_ = 0.0f;
     ToolSounds toolSfx_;
 
@@ -569,8 +594,12 @@
         const float m = clampf(opt_.volume, 0.0f, 1.0f);
         ambience_.setMasterGain(opt_.ambience * m);
         desertBed_.setMasterGain(kDesertBedGain * opt_.ambience * m);
-        steps_.setMasterGain(kStepGain * opt_.sfx * m);
+        scape_.setMasterGain(opt_.ambience * m);
+        scape_.setSfxGain(opt_.sfx * m);
+        steps_.setMasterGain(kStepGain * opt_.sfx * opt_.footsteps * m);
+        feet_.setGain(kFootGain * opt_.sfx * opt_.footsteps * m);
         toolSfx_.setGain(opt_.sfx * m);
+        lifeVoices_.setGain(opt_.sfx * m);
     }
     // What the settings panel has asked the arrow to be, and whether the frame
     // still has to act on it. The rows edit this rather than the tool's own
@@ -1034,6 +1063,42 @@
     // The one-off "f9 records" line, and whether it has been spent. See the
     // reload branch in onKeyEvent for why this is raised there of all places.
     double recHintAt_ = -1.0;
+    // -- WHAT EACH ROUND IN FLIGHT WAS FIRED AT -- see steerRounds
+    struct RoundAim {
+        int slot = -1;              // the life slot the crosshair was on, or -1
+        float local[3] = {0, 0, 0}; // ...and the point of it, in its own voxel grid
+        const char *kind = nullptr; // what it was, so a recycled slot is not chased
+    };
+    RoundAim roundAim_[kBulletRounds];
+    // Each frame before the rounds move: every round aimed at an animal turns
+    // onto the point of it the crosshair was on, where that animal is NOW.
+    void steerRounds() {
+        for (int i = 0; i < kBulletRounds; ++i) {
+            RoundAim &ra = roundAim_[size_t(i)];
+            if (ra.slot < 0) continue;
+            Vec3 to{0, 0, 0};
+            const LifeKind lk = lifeKindAt(ra.slot);
+            // (the aimed voxel as the animal is posed NOW -- see World::flyerSolidNear)
+            if (lk.alive() && lk.name == ra.kind) world_.flyerSolidNear(ra.slot, ra.local);
+            if (!lk.alive() || lk.name != ra.kind || !world_.flyerWorldOf(ra.slot, ra.local, &to) ||
+                !bullets_.steer(i, to)) {
+                static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;
+                if (kSay && bullets_.at(i, nullptr)) {
+                    std::printf("v2: round %d stops following the %s (%s)\n", i, ra.kind ? ra.kind : "?",
+                                !lk.alive() ? "it is gone" : lk.name != ra.kind ? "slot recycled" : "past it / behind");
+                    std::fflush(stdout);
+                }
+                ra.slot = -1;   // gone, recycled, or behind it: the round flies on as it is
+            }
+        }
+    }
+    // IS TAB HELD DOWN RIGHT NOW -- the recorder's chord (see onKeyEvent).
+    // Asked of Windows, not tracked from key events: a key let go while
+    // the window was unfocused never sends its release, and a stuck flag would
+    // turn every reload into a recording. (It was caps lock, and there the HELD
+    // state mattered, not the toggle light.) tabForTest_ is --rec-test's.
+    bool tabForTest_ = false;
+    bool tabHeld() const { return tabForTest_ || (GetAsyncKeyState(VK_TAB) & 0x8000) != 0; }
     bool recHintSpent_ = false;
     bool recStarted_ = false;  // --rec has fired; see the scripted take
     // The take that finished most recently, and when, for the on-screen
@@ -1044,6 +1109,19 @@
     // Opens on its own when a take finishes (see onTakeSaved). It frees the
     // mouse while it is up and gives it back on close if it took it.
     vb::VideoEditor videoEdit_;
+    // THE LIFE'S COLUMN QUESTIONS, ASKED ONCE -- see world/colcache.h. Ticked
+    // in onFrameRender; V2_NO_COLCACHE=1 asks the terrain every time (A/B).
+    ColumnCache colCache_;
+    static bool colCacheOn() {
+        static const bool on = std::getenv("V2_NO_COLCACHE") == nullptr;
+        return on;
+    }
+    float lifeGroundM(float x, float z) {
+        return colCacheOn() ? colCache_.groundM(world_.terrain, &world_.editStore(), x, z)
+                            : walkGroundM(groundWorld(), x, z);
+    }
+    bool lifeWet(float x, float z) { return colCacheOn() ? colCache_.wet(world_.terrain, x, z) : wetColumnAt(x, z); }
+    bool lifeSand(float x, float z) { return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z); }
     bool captureBeforeEdit_ = false;
     int editStage_ = 0;          // --edit / --edit-test: 0 waiting, 1 open, 2 done
     int editIndex_ = 0;          // v2_edit_NNN.mp4
@@ -1097,13 +1175,13 @@
     // ...and the songbirds in the sky, which are not the perched ones in a
     // different state -- see render/birdflock.h.
     BirdFlock flock2_;
+    Eagles eagles_;   // the bald eagles over the birch -- ai/eagles.h
     Bunnies bunnies_;
     Bees bees_;
     Critters critters_;
     // v1's sparks and its death smoke. See render/particles.h.
     Particles particles_;
     SkunkGas gas_;                 // the skunks' puffs and sprays -- see render/gas.h
-    double flySpeedAtMs_ = -1e12;  // when the wheel last set the flight speed -- see drawNoticeGui
     double gasHurtAtMs_ = -1e12;   // the gas's last heart of damage -- one per 2 s
     double skunkedAtMs_ = -1e12;   // when the player last walked into the gas -- see drawNoticeGui
     // ...and what a blow does to a living thing. See render/lifehit.h.
@@ -1173,6 +1251,10 @@
     // "when the player scrolls up it selects it"). Handed over and taken back
     // by the same door, for the same reason -- see standInLevel.
     int pistolTool_ = -1;
+    // ...AND THE HUNTING RIFLE, the one gun that is the WOOD'S -- in the wheel
+    // beside the axe from the start, stowed at the level's door like the rest
+    // of the wood's kit (user 2026-09-29).
+    int huntTool_ = -1;
     // The lamp you place them with -- see the kit block. Immediately after the
     // rifle in the wheel, which is the whole of "scroll up from the rifle".
     int bulbTool_ = -1;
@@ -1216,6 +1298,15 @@
     // reason that one is not on the Tool -- see above.
     static constexpr int kPistolMag = 6;
     int pistolAmmo_ = kPistolMag;
+    // THE HUNTING RIFLE'S FOUR, a bolt gun's internal magazine, and a round
+    // every 1.1 s -- the bolt worked between shots. Every round is a kill
+    // (see arrowKill's `certain`), so the rate is the whole of its balance.
+    static constexpr int kHuntMag = 4;   // four (user 2026-09-29: "make the hunting rifle bullet mag count 4, not 5")
+    static constexpr double kHuntIntervalMs = 1100.0;
+    // HOW FAR A SHOT IS HEARD by the deer -- see Bunnies::hearShot. Past their
+    // own flee sphere by a long way: a rifle is the loudest thing in the wood.
+    static constexpr float kShotHeardM = 60.0f;
+    int huntAmmo_ = kHuntMag;
     // -- THE LAST RELOAD FRAME --swing-log REPORTED ------------------------
     //
     // (user 2026-09-18: "the reload needs to stay open as it cycles through

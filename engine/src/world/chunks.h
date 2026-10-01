@@ -4816,12 +4816,24 @@ class ChunkMesher {
                 // ground -- and refuse only if that would swallow it.
                 {
                     const Footprint &f = foot[size_t(k)];
-                    const int footX = (yaw & 1) ? f.baseZ : f.baseX;
-                    const int footZ = (yaw & 1) ? f.baseX : f.baseZ;
+                    // -- A ROCK IS SUNK OVER ITS WHOLE FOOTPRINT, NOT ITS BASE
+                    //    (user 2026-09-30: "you have a boulder ontop of a little
+                    //    rock ... only the boulder should be there") --------------
+                    // `baseX/baseZ` is the model's BOTTOM slab. While a rock's
+                    // buried part was its widest outline carried straight down,
+                    // that slab WAS the whole footprint. Since the buried part
+                    // narrows with depth (stonegen::sgBuryTapered, same day), the
+                    // bottom slab is a small patch: the drop was measured under
+                    // that patch alone, the ground falling away under the wide
+                    // body was never counted, and a boulder stood up on its own
+                    // exposed root. The full box is what the old slab measured.
+                    const bool rock = kind == 1;
+                    const int footX = rock ? ((yaw & 1) ? f.sz : f.sx) : ((yaw & 1) ? f.baseZ : f.baseX);
+                    const int footZ = rock ? ((yaw & 1) ? f.sx : f.sz) : ((yaw & 1) ? f.baseX : f.baseZ);
                     if (footX > 0 && footZ > 0) {
                         const int base = decorSink(kind, k, f.sy, seed, cell);
                         int oi = 0, oj = 0;
-                        baseOffsetVox(f, yaw, &oi, &oj);
+                        if (!rock) baseOffsetVox(f, yaw, &oi, &oj);   // the full box is centred
                         const int drop = groundDrop(ci, cj, h, footX, footZ, memo, oi, oj);
                         const int total = maxi(base, drop);
                         if (f.sy > 0 && float(total) > maxBuryFrac * float(f.sy)) continue;

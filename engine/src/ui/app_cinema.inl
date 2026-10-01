@@ -442,6 +442,143 @@ void tickWheelTest() {
     std::fflush(stdout);
 }
 
+// -- V2_HUNT_TEST=1 -- THE HUNTING RIFLE AT THE NEAREST ANIMAL, WITH NO MOUSE --
+// Frame 240 prints what the wheel holds and takes the hunting rifle; from then
+// on, every 90 frames, it aims at the nearest living creature within 80 m and
+// fires -- five rounds. Each kill prints from arrowKill ("a round killed the").
+// -- V2_CUB_CRY_TEST=1 -- a mother bear killed at frame 600 (the nearest one
+// with a cub), then every orphan tear counted for six seconds. The cubs'
+// crying is Bunnies::orphanCubs / cubCryTick (user 2026-09-30).
+void tickCubCryTest() {
+    static const bool on = std::getenv("V2_CUB_CRY_TEST") != nullptr;
+    static int frame = 0, tears = 0;
+    if (!on) return;
+    ++frame;
+    if (frame == 600) {
+        const int i = bunnies_.nearestMotherBear(player_.pos);
+        const bool ok = i >= 0 && killLifeAt(kMarchSlot0 + i);
+        std::printf("v2: cub cry test -- killed mother bear %d: %s\n", i, ok ? "yes" : "NO BEAR");
+    }
+    if (frame > 600 && frame <= 600 + 360) {
+        tears += int(bunnies_.cubTearsThisTick().size());
+        if ((frame - 600) % 60 == 0) std::printf("v2: cub cry test -- %.0f s: %d tear(s) so far\n", double(frame - 600) / 60.0, tears);
+    }
+    std::fflush(stdout);
+}
+
+// -- V2_HITBOX_AUDIT=<frame> -- IS EVERY ANIMAL HIT WHERE IT IS DRAWN (user
+// 2026-09-30: "make sure all of the lifes hitboxes are accurate") -- on that
+// frame, for every living thing within 60 m: up to 16 of its own voxels as
+// drawn, and the hit test the gun and the bow use (LifeHits::along) asked along
+// the line from the eye through each one. A voxel counts if the answer is that
+// animal, "blocked" if something alive is in front of it; anything else is a
+// voxel you could see and not hit. Printed per species. It also names every
+// slot that is DRAWN but that the hit test calls not alive -- life that cannot
+// be shot at all.
+void tickHitboxAudit() {
+    static const int at = std::getenv("V2_HITBOX_AUDIT") ? std::atoi(std::getenv("V2_HITBOX_AUDIT")) : 0;
+    static int frame = 0;
+    static const bool rear = std::getenv("V2_BEAR_REAR") != nullptr;
+    if (at > 0 && rear && frame < at) bunnies_.holdBearsUp();   // see Bunnies::holdBearsUp
+    if (at <= 0 || ++frame != at) return;
+    struct Row { int animals = 0, tried = 0, hit = 0, blocked = 0, missed = 0; };
+    std::map<std::string, Row> rows;
+    int ghosts = 0;
+    std::vector<Vec3> pts;
+    for (int i = 0; i < kFlyerInstances; ++i) {
+        Vec3 mid{0, 0, 0}, half{0, 0, 0};
+        if (!world_.flyerBox(i, &mid, &half)) continue;
+        const LifeKind lk = lifeKindAt(i);
+        if (!lk.alive()) continue;
+        // V2_BEAR_REAR: the bears wherever they are, each from an eye 12 m off
+        // its side at chest height -- the player need not be near one
+        const bool bearOnly = rear;
+        if (bearOnly && !(lk.name && std::string(lk.name) == "bear")) continue;
+        if (!bearOnly && length(mid - pos_) > 60.0f) continue;
+        const Vec3 eye = bearOnly ? Vec3(mid.x + 12.0f, mid.y + 0.2f, mid.z + 3.0f) : pos_;
+        Row &r = rows[lk.name ? lk.name : "?"];
+        ++r.animals;
+        if (bearOnly)
+            std::printf("v2: hitbox audit -- bear slot %d, box %.2f x %.2f x %.2f m (tall %s)\n", i, 2.0 * half.x,
+                        2.0 * half.y, 2.0 * half.z, half.y > 1.0f ? "yes" : "no");
+        pts.clear();
+        world_.flyerVoxelSamples(i, &pts, 32);
+        for (const Vec3 &p : pts) {
+            const Vec3 d = normalize(p - eye);
+            const int s = lifeHits_.along(world_, eye, p + d * 0.3f);
+            ++r.tried;
+            if (s == i) ++r.hit;
+            else if (s >= 0) ++r.blocked;
+            else ++r.missed;
+        }
+    }
+    std::printf("v2: hitbox audit at %.0f %.0f -- per species: animals, voxels asked, hit / blocked by other life / MISSED\n",
+                double(pos_.x), double(pos_.z));
+    for (const auto &kv : rows)
+        std::printf("  %-14s %3d  %4d  %4d / %3d / %3d%s\n", kv.first.c_str(), kv.second.animals, kv.second.tried,
+                    kv.second.hit, kv.second.blocked, kv.second.missed, kv.second.missed ? "   <== MISSES" : "");
+    (void)ghosts;
+    std::fflush(stdout);
+}
+
+void tickHuntTest() {
+    static const bool on = std::getenv("V2_HUNT_TEST") != nullptr;
+    static int frame = 0, shots = 0;
+    if (!on || huntTool_ < 0) return;
+    ++frame;
+    if (frame == 240) {
+        std::printf("v2: hunt test -- the wheel holds:");
+        for (int i = 0; i < held_.count(); ++i)
+            if (held_.tool(i).carried) std::printf(" [%s]", held_.tool(i).name);
+        std::printf("\n");
+        held_.select(huntTool_);
+        std::fflush(stdout);
+    }
+    static const int maxShots = std::getenv("V2_HUNT_KIND") ? 5 : 8;   // a kind test skips the ground shots
+    if (frame < 300 || (frame - 300) % 90 || shots >= maxShots) return;
+    // SHOTS 6-8: INTO THE GROUND 4 m AHEAD, and what each round dug is printed
+    // the next time round (the crater is drained a frame after the hit)
+    if (shots >= 5) {
+        if (shots > 5)
+            std::printf("v2: hunt test -- ground shot %d dug %d voxels\n", shots - 5, lastChipN_);
+        if (shots == 7) { ++shots; std::fflush(stdout); return; }
+        held_.cancelReload();
+        huntAmmo_ = kHuntMag;
+        pitch_ = -30.0f;
+        lastChipN_ = 0;
+        const bool fired = fireGun();
+        ++shots;
+        std::printf("v2: hunt test -- ground shot %d %s\n", shots - 5, fired ? "FIRED" : "did not fire");
+        std::fflush(stdout);
+        return;
+    }
+    int best = -1;
+    float bestD = std::getenv("V2_HUNT_KIND") ? 140.0f : 80.0f;   // a kind test follows a herd that ran
+    Vec3 at{0, 0, 0};
+    // V2_HUNT_KIND=<name> shoots only that animal (user 2026-09-30: "im clearly
+    // hitting the camel with my bullet but its not registering"), and the aim
+    // is the middle of its VOXELS -- a big animal's box middle can be air.
+    static const std::string kind = std::getenv("V2_HUNT_KIND") ? std::getenv("V2_HUNT_KIND") : "";
+    for (int i = 0; i < kFlyerInstances; ++i) {
+        Vec3 mid{0, 0, 0};
+        const LifeKind lk = lifeKindAt(i);
+        if (!lk.alive() || !world_.flyerBox(i, &mid, nullptr)) continue;
+        if (!kind.empty() && (!lk.name || kind != lk.name)) continue;
+        world_.flyerBodyMid(i, &mid);
+        const float d = length(mid - pos_);
+        if (d < bestD) { bestD = d; best = i; at = mid; }
+    }
+    if (best < 0) { std::printf("v2: hunt test -- nothing alive within 80 m\n"); ++shots; return; }
+    const Vec3 look = normalize(at - pos_);
+    yaw_ = atan2f(look.x, -look.z) * 180.0f / PI;
+    pitch_ = asinf(look.y) * 180.0f / PI;
+    const bool fired = fireGun();
+    ++shots;
+    std::printf("v2: hunt test -- shot %d at the %s %.1f m off: %s, %d/%d left\n", shots, lifeKindAt(best).name,
+                double(bestD), fired ? "FIRED" : "did not fire", gunAmmoOf(huntTool_), gunMagOf(huntTool_));
+    std::fflush(stdout);
+}
+
 // -- V2_SPIKE_SCAN=<half-width m> -- A GROUND COLUMN FAR ABOVE ITS NEIGHBOURS --
 // At frame 60 (after a --cmd-at /tp), every 10 cm column in the square around
 // the player is asked heightM, and one more than 3 m above all four of its
@@ -662,8 +799,35 @@ void drawCinemaLabel(Gui *pGui, float fbW, float fbH) {
     // second and dim for half -- a camera's tally light. On the FOREGROUND
     // list: the window is sized to the word and would clip anything beside it.
     {
-        const float r = maxf(2.0f, floorf(sz.y * 0.32f));
-        const ImVec2 c(floorf(at.x - r * 2.2f), floorf(at.y + sz.y * 0.5f));
+        // 25% smaller (user 2026-09-30: "make the cinema circlr 25% smaller"):
+        // 0.32 -> 0.24 of the text's height.
+        const float r = maxf(2.0f, floorf(sz.y * 0.24f));
+        // -- ...AND ON THE LETTERS, NOT THE LINE (user 2026-09-30: "align the
+        //    red circle to the cinema text") -------------------------------------
+        // sz is the LINE box, and this pixel face's lowercase ink sits low in
+        // it, so a dot centred on the box floated above the word. Its centre is
+        // the middle of the ink the glyphs actually cover, and its gap to the
+        // first letter is measured from that letter's own left edge. Read from
+        // the font's own tables (FindGlyph is not reliably exported from
+        // Falcor.dll -- see the GImGui note).
+        float inkTop = 1e9f, inkBot = -1e9f, inkLeft = 0.0f;
+        {
+            const ImFont *f = ImGui::GetFont();
+            const float fs = f && f->FontSize > 0.0f ? ImGui::GetFontSize() / f->FontSize : 1.0f;
+            bool first = true;
+            for (const char *q = text; f && *q; ++q) {
+                const unsigned ch = static_cast<unsigned char>(*q);
+                if (ch >= unsigned(f->IndexLookup.Size)) continue;
+                const ImWchar gi = f->IndexLookup.Data[ch];
+                if (gi == static_cast<ImWchar>(-1) || int(gi) >= f->Glyphs.Size) continue;
+                const ImFontGlyph &g = f->Glyphs.Data[gi];
+                inkTop = minf(inkTop, g.Y0 * fs);
+                inkBot = maxf(inkBot, g.Y1 * fs);
+                if (first) inkLeft = g.X0 * fs, first = false;
+            }
+            if (inkTop > inkBot) inkTop = 0.0f, inkBot = sz.y;
+        }
+        const ImVec2 c(floorf(at.x + inkLeft - r * 2.2f), floorf(at.y + 0.5f * (inkTop + inkBot)));
         const double t = ImGui::GetTime();
         const float ph = float(t - std::floor(t));                 // 0..1 each second
         const float on = ph < 0.5f ? 1.0f : 0.18f;                 // lit, then a dim ember

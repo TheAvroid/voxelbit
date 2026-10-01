@@ -159,6 +159,30 @@
         return std::string();
     }
 
+    // WHERE A TAKE FOR THE EDITOR IS WRITTEN: %TEMP%/voxelbit/takes, not the
+    // recordings folder -- the take is the editor's working copy, and only
+    // export files anything (see VideoEditor::setScratchDir). Anything a
+    // crash left in it a day ago is swept on the way in. Empty if there is no
+    // temp folder, and then the take goes to recordings as it always did.
+    static std::string scratchTakeDir() {
+        std::error_code ec;
+        const std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
+        if (ec || tmp.empty()) return std::string();
+        const std::filesystem::path dir = tmp / "voxelbit" / "takes";
+        if (!std::filesystem::exists(dir, ec) && !std::filesystem::create_directories(dir, ec)) return std::string();
+        static bool swept = false;
+        if (!swept) {
+            swept = true;
+            const auto now = std::filesystem::file_time_type::clock::now();
+            for (const auto &e : std::filesystem::directory_iterator(dir, ec)) {
+                std::error_code ec2;
+                const auto t = std::filesystem::last_write_time(e.path(), ec2);
+                if (!ec2 && now - t > std::chrono::hours(24)) std::filesystem::remove(e.path(), ec2);
+            }
+        }
+        return dir.generic_string();
+    }
+
     static std::string outputPath(const char *fmt, int *counter) {
         std::error_code ec;
         const std::string into = recordingsDir();
@@ -228,7 +252,22 @@
 
         if (tracer_.displayWidth() <= 0) return;
 
-        const std::string take = outputPath("v2_take_%03d.mp4", &takeIndex_);
+        // A TAKE FOR THE EDITOR IS SCRATCH -- see scratchTakeDir. A scripted
+        // one (--rec, --rec-test) has no editor and is the product, so it is
+        // filed in recordings as before.
+        std::string take;
+        const std::string scratch =
+            opt_.recSeconds > 0.0f || opt_.recTest ? std::string() : scratchTakeDir();
+        if (!scratch.empty()) {
+            videoEdit_.setScratchDir(scratch);
+            char nm[64];
+            std::error_code ec;
+            do {
+                std::snprintf(nm, sizeof(nm), "/v2_take_%03d.mp4", takeIndex_++);
+                take = scratch + nm;
+            } while (std::filesystem::exists(take, ec) && takeIndex_ < 100000);
+        } else
+            take = outputPath("v2_take_%03d.mp4", &takeIndex_);
         const char *name = take.c_str();
         const double nowSec =
             std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
@@ -268,7 +307,20 @@
         openVideoEditor(take);
         // The editor names the take in its own header; the fading line would
         // only be waiting underneath it for when it closes.
-        if (videoEdit_.isOpen()) savedTake_ = vb::Take{};
+        if (videoEdit_.isOpen()) {
+            savedTake_ = vb::Take{};
+        } else if (videoEdit_.isScratch(take.path)) {
+            // NO EDITOR TO OWN IT, so it is filed after all: a take nobody can
+            // export is still a take nobody should lose.
+            std::error_code ec;
+            const std::string to = outputPath("v2_take_%03d.mp4", &takeIndex_);
+            std::filesystem::rename(take.path, to, ec);
+            if (ec) {
+                std::filesystem::copy_file(take.path, to, ec);
+                if (!ec) std::filesystem::remove(take.path, ec);
+            }
+            if (!ec) savedTake_.path = to;
+        }
     }
 
     // --edit FILE and --edit-test FILE, once there is a picture to draw over.

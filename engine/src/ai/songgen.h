@@ -367,6 +367,145 @@ inline VoxModel airFrame(Kind k, int f, float yawRad = 0.0f) {
     if (f == kAirFlare) return bird(k, true, 1.25f, yawRad, voxelM(), false, /*legsDown=*/true);
     return flightFrame(k, f, yawRad);
 }
+// ---------------------------------------------------------------------------
+// THE BALD EAGLE (user 2026-09-30, the birch overhaul: "procedurally generate
+// any life that does [naturally go there]") -- the Boundary Waters' raptor.
+// Wikipedia: 70-102 cm long, a 1.8-2.3 m wingspan, "mainly brown with a white
+// head and tail", the "yellow beak ... large and hooked". This one is modelled
+// in its OWN metres (a 2.0 m span) and grown at 5 cm a voxel, so drawn at the
+// game's 10 cm it soars at twice life -- the rest of the wood's scale. A SOARING
+// bird, not a songbird: the wings are long broad planks, drawn point by point
+// (a plank five centimetres thick would fall between voxels as an ellipsoid),
+// the primaries splayed at the tips like fingers.
+// ONE CYCLE, SIXTEEN FRAMES, AND FRAME 0 IS THE SOAR (user 2026-09-30: "when
+// the bald eagle is flying the wings are glitching and unstable. smooth out the
+// wings"). It was seven beat frames and a separate soar pose, with nothing
+// joining them: every change between soaring and beating jumped the wings to a
+// new angle. Now the soar is the rest point of a smooth sine beat -- the wings
+// level with a little dihedral -- so starting and stopping a beat is seamless.
+// ---------------------------------------------------------------------------
+inline constexpr int kEagleFrames = 16, kEagleSoar = 0;
+inline float eagleFlapOf(int f) {
+    // level plus a little dihedral at rest; a beat of 0.36 rad each way from it
+    return 0.08f + 0.36f * std::sin(6.2831853f * float(f % kEagleFrames) / float(kEagleFrames));
+}
+inline VoxModel eagleFrame(int f) {
+    const float flap = eagleFlapOf(f);
+    constexpr float vox = 0.05f;
+    const float half = 1.08f, lenY = 1.00f, H = 1.90f;
+    const int SX = int(2.0f * half / vox + 0.5f), SY = int(lenY / vox + 0.5f), SZ = int(H / vox + 0.5f);
+    const float fx = 0.5f * float(SX) * vox, fz = 0.5f * float(SZ) * vox;   // the body's centre height
+    auto toGrid = [&](CV b) { return CV{fx + b.x, b.y, fz + b.z}; };       // bird: x across, y nose->tail, z up
+
+    VoxModel m;
+    m.sx = SX, m.sy = SY, m.sz = SZ;
+    m.m.assign(size_t(SX) * SY * SZ, 0);
+    int np = 0;
+    auto add = [&](int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    };
+    const uint8_t brown0 = add(74, 50, 34), brown1 = add(62, 42, 28), brown2 = add(88, 60, 40);
+    const uint8_t white0 = add(242, 240, 234), white1 = add(228, 226, 220), yellow = add(234, 186, 44);
+    const uint8_t eyeC = add(236, 206, 70), tip = add(40, 28, 20);
+    auto put = [&](CV b, uint8_t c, bool over) {
+        const CV g = toGrid(b);
+        const int x = int(std::floor(g.x / vox)), y = int(std::floor(g.y / vox)), z = int(std::floor(g.z / vox));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        uint8_t &v = m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY];
+        if (over || !v) v = c;
+    };
+    // -- the body, head and tail, sampled
+    const CV bodyC{0.0f, 0.42f, 0.0f}, headC{0.0f, 0.15f, 0.03f};
+    const CV tailC{0.0f, 0.76f, -0.01f};
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const CV g{(float(x) + 0.5f) * vox, (float(y) + 0.5f) * vox, (float(z) + 0.5f) * vox};
+                const CV p{g.x - fx, g.y, g.z - fz};
+                if (std::fabs(p.x) > 0.25f) continue;   // the wings are drawn below
+                const float dB = sdEllipsoid(p, bodyC, CV{0.11f, 0.27f, 0.10f});
+                const float dH = clen(p - headC) - 0.078f;
+                const float dT = sdEllipsoid(p, tailC, CV{0.13f, 0.15f, 0.03f});
+                const float dBill = sdCapsule(p, CV{0.0f, 0.085f, 0.02f}, CV{0.0f, 0.03f, 0.0f}, 0.032f, 0.014f);
+                float d = smin(dB, dH, 0.05f);
+                d = std::min(d, dT);
+                d = std::min(d, dBill);
+                if (d > 0.0f) continue;
+                const float h = chash(x, y, z, 0xEA61u);
+                uint8_t c = h < 0.4f ? brown0 : h < 0.8f ? brown1 : brown2;
+                if (dBill <= std::min(dB, std::min(dH, dT))) c = yellow;
+                else if (dH < dB || p.y < 0.24f) c = h < 0.6f ? white0 : white1;   // the white head and neck
+                else if (dT < dB) c = h < 0.6f ? white0 : white1;                  // the white tail
+                m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+            }
+    // -- the hooked tip of the bill, the eyes, the yellow feet tucked under the tail
+    put(CV{0.0f, 0.060f, -0.020f}, yellow, true);   // the hook, under the bill's end (at 0.028 it floated a cell in front)
+    for (int s = -1; s <= 1; s += 2) {
+        put(CV{float(s) * 0.072f, 0.13f, 0.045f}, eyeC, true);
+        put(CV{float(s) * 0.045f, 0.62f, -0.08f}, yellow, false);
+    }
+    // -- THE WINGS: a plate from the shoulder, broad at the root and narrowing,
+    //    swept back a little, beaten about the body's axis; five fingers at the
+    //    tip, spread and curled up.
+    //
+    //    SAMPLED AT THE VOXEL CENTRES AS A SOLID, NOT DRAWN POINT BY POINT. The
+    //    wing was a lattice of points put into cells, one voxel thick: as the
+    //    angle changed frame to frame a different staircase of cells lit, holes
+    //    opened and closed in it, and from the ground at sixty metres a one-voxel
+    //    sheet shimmers under the denoiser. Now each wing is a plate TWO voxels
+    //    thick (a 0.06 m half-thickness at 5 cm voxels), and every cell whose
+    //    centre is inside it is set -- the same plate at every angle, never a
+    //    hole in it. Its colour is sampled the same way, so the pattern holds
+    //    still on the wing as it beats instead of crawling.
+    struct WingF { CV root, span, chordAx, nrm; };
+    WingF wf[2];
+    const float L = 0.92f, halfT = 0.06f;
+    for (int s = 0; s < 2; ++s) {
+        const float sx = s ? 1.0f : -1.0f;
+        wf[s].root = CV{sx * 0.09f, 0.36f, 0.03f};
+        wf[s].span = cnorm(CV{sx * std::cos(flap), 0.0f, std::sin(flap)});
+        wf[s].chordAx = CV{0.0f, 1.0f, 0.0f};
+        wf[s].nrm = cnorm(ccross(wf[s].span, wf[s].chordAx));
+    }
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                uint8_t &cell = m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY];
+                if (cell) continue;
+                const CV p{(float(x) + 0.5f) * vox - fx, (float(y) + 0.5f) * vox, (float(z) + 0.5f) * vox - fz};
+                for (int s = 0; s < 2; ++s) {
+                    const WingF &w = wf[s];
+                    const CV r = p - w.root;
+                    const float u = cdot(r, w.span);
+                    if (u < -0.02f || u > L + 0.18f) continue;
+                    const float t = std::fabs(cdot(r, w.nrm));
+                    const float un = std::clamp(u / L, 0.0f, 1.0f);
+                    const float v = cdot(r, w.chordAx) - 0.08f * un;   // swept back toward the tip
+                    if (u <= L) {
+                        const float chord = 0.34f * (1.0f - un) + 0.24f * un;
+                        if (t > halfT || std::fabs(v) > 0.5f * chord) continue;
+                        // the trailing edge a shade darker; mottled, fixed to the WING
+                        const float h = chash(int(u * 25.0f), int((v + 0.3f) * 25.0f), s, 0xEA62u);
+                        cell = v > 0.30f * chord ? brown1 : (h < 0.5f ? brown0 : brown2);
+                    } else {
+                        // THE FINGERS: five primaries splayed across the tip, curling up
+                        const float du = u - L;
+                        for (int k = 0; k < 5; ++k) {
+                            const float fv = -0.12f + 0.06f * float(k) + 0.15f * du * (float(k) - 2.0f) / 2.0f;
+                            const float curl = (0.10f + 0.03f * float(k)) * du;
+                            if (std::fabs(v - fv) < 0.030f && std::fabs(cdot(r, w.nrm) - curl) < halfT) {
+                                cell = tip;
+                                break;
+                            }
+                        }
+                    }
+                    if (cell) break;
+                }
+            }
+    return m;
+}
+
 inline constexpr int kGridYaws = 4;
 inline float snapGrid(float v) {
     const float g = voxelM();

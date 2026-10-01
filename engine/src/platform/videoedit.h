@@ -59,6 +59,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -159,6 +160,21 @@ class VideoEditor {
         nameFor_ = std::move(nameFor);
     }
 
+    // -- A TAKE IS NOT A DOWNLOAD --------------------------------------------
+    //
+    // (user 2026-09-30: "after Im done with recording it seems to download the
+    //  video automatically? prevent that from happening. it should only
+    //  download the video when the user presses export")
+    //
+    // A take recorded for the editor is written under `dir` -- the app's
+    // scratch folder, out of the recordings folder -- and is the editor's to
+    // throw away: close() deletes it, exported or not. Only export (and
+    // snapshot) put a file where the user keeps them.
+    void setScratchDir(std::string dir) { scratchDir_ = std::move(dir); }
+    bool isScratch(const std::string &path) const {
+        return !scratchDir_.empty() && path.compare(0, scratchDir_.size(), scratchDir_) == 0;
+    }
+
     bool isOpen() const { return open_; }
     bool exporting() const { return exp_.active; }
     int64_t frameCount() const { return take_.frames; }
@@ -235,6 +251,19 @@ class VideoEditor {
         cancelExport();
         stopVoice();
         reader_.close();
+        // ...AND IF IT WAS DELETED, IT GOES NOW -- the reader has let go of it.
+        if (!pendingDelete_.empty()) {
+            if (!isScratch(pendingDelete_)) recycle(pendingDelete_);
+            pendingDelete_.clear();
+        }
+        // ...AND A SCRATCH TAKE GOES WHATEVER WAS DONE WITH IT -- see
+        // setScratchDir. Not to the Recycle Bin: it was never in a folder
+        // anybody saw.
+        if (open_ && isScratch(take_.path)) {
+            std::error_code ec;
+            std::filesystem::remove(take_.path, ec);
+            take_ = Take{};
+        }
         clips_.clear();
         pcm_.clear();
         pcm_.shrink_to_fit();
@@ -714,7 +743,8 @@ class VideoEditor {
             };
             const bool busy = exp_.active;
             if (tool("##done", "done", true)) requestClose();
-            if (tool("##reveal", "show file", !lastSaved_.empty() || !take_.path.empty()))
+            // (a scratch take is not a file to show -- only what export wrote)
+            if (tool("##reveal", "show file", !lastSaved_.empty() || (!take_.path.empty() && !isScratch(take_.path))))
                 revealInExplorer(lastSaved_.empty() ? take_.path : lastSaved_);
             char exportLbl[32];
             if (busy)
@@ -726,6 +756,17 @@ class VideoEditor {
                 std::snprintf(exportLbl, sizeof(exportLbl), "export");
             if (tool("##export", exportLbl, !busy)) startExport();
             if (tool("##snap", "snapshot", !busy)) snapshot();
+            // -- DELETE THE TAKE (user 2026-09-29: "add a delete button next to
+            //    snapshot to delete the video from the folder and discard it") --
+            // ONE CLICK (user: "remove the sure? when clicking delete, just
+            // delete it"): it closes the editor and sends the file to the
+            // Recycle Bin -- deleted from the folder, and still recoverable from
+            // a mis-click. The file goes in close(), after the reader has let
+            // go of it.
+            if (tool("##delete", "delete", !busy && !take_.path.empty())) {
+                pendingDelete_ = take_.path;
+                requestClose();
+            }
 
             // #veEst's place: a muted caption between the title and the row.
             if (!status_.empty()) {
@@ -1237,6 +1278,21 @@ class VideoEditor {
         return k == std::string::npos ? p : p.substr(k + 1);
     }
 
+    // To the Recycle Bin, not gone for good -- see the delete button.
+    static void recycle(const std::string &path) {
+        char full[MAX_PATH];
+        if (!::GetFullPathNameA(path.c_str(), MAX_PATH, full, nullptr)) return;
+        std::string from(full);
+        from.push_back('\0');   // SHFileOperation wants a double-NUL-terminated list
+        SHFILEOPSTRUCTA op{};
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.c_str();
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+        const int rc = ::SHFileOperationA(&op);
+        std::printf("v2: take %s %s\n", full, rc == 0 && !op.fAnyOperationsAborted ? "sent to the Recycle Bin" : "could NOT be deleted");
+        std::fflush(stdout);
+    }
+
     static void revealInExplorer(const std::string &path) {
         if (path.empty()) return;
         char full[MAX_PATH];
@@ -1301,6 +1357,8 @@ class VideoEditor {
     bool open_ = false;
     bool playing_ = false;
     bool closeRequested_ = false;
+    std::string pendingDelete_;
+    std::string scratchDir_;       // takes under here are the editor's own -- see setScratchDir    // the take to recycle once close() has let go of it
     int sel_ = 0;
     int64_t playhead_ = 0;  // SOURCE frame
     double pos_ = 0.0;      // the playhead with its fraction, while playing

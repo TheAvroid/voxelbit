@@ -78,6 +78,7 @@
 #include <map>
 #include <mutex>
 #include <atomic>
+#include <execution>   // the TLAS assembly's parallel copy -- see rebuildTlasNow
 #include <thread>
 #include <filesystem>   // the generated-model cache -- see generateModels
 #include <set>
@@ -396,7 +397,11 @@ constexpr int kBirdSlots = 96;
 // 144: +54 for the lily pads, which reach the chunk ring now and needed the
 // count to follow the area -- see kLilyCount. lake.h static_asserts the exact
 // sum, so this number and that one move together or nothing builds.
-constexpr int kLakeSlots = 125;   // -39: the lily pads halved (2026-09-27); was 164   // +10 for the cherry wood's betta, +10 the arctic's cod
+constexpr int kLakeSlots = 429;   // + 256 still far lily pads (2026-09-30) -- see LakeLife::farPadTick
+// was: constexpr int kLakeSlots = 173;   // + 4 loons (2026-09-30)
+// was: constexpr int kLakeSlots = 169;   // + 32, the Boundary Waters' pike 6, walleye 8, lake trout 6, perch 12 (2026-09-30)
+// was: constexpr int kLakeSlots = 137;   // +8 the goldfish, +4 swamp dragonflies (2026-09-29)
+//   // -39: the lily pads halved (2026-09-27); was 164   // +10 for the cherry wood's betta, +10 the arctic's cod
                                  // -- the static_assert in lake.h is the authority
 // ...and the songbirds that are IN THE AIR, which are a different population
 // from the ones in the trees and share nothing with them but their species --
@@ -461,7 +466,11 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 206;   // + the red fox 4 and the moose 3, 2026-09-29
+constexpr int kMarchSlots = 304;   // + 41, the Boundary Waters' (whitetail 8 + 4, wolf 6, beaver 4, hare 6,
+                                   //   chipmunk 8, grouse 5 -- the birch overhaul, user 2026-09-30)
+// was: constexpr int kMarchSlots = 263;   // + 5 green geckos (user 2026-09-30)
+// was: constexpr int kMarchSlots = 258;   // + 8 cubs (litters of 1-3, user 2026-09-30); 250 had + 37 raised caps
+// was: constexpr int kMarchSlots = 250;   // + 37 raised caps (user 2026-09-30: more life); was 206
 // was: constexpr int kMarchSlots = 198;   // + the squirrel's 6, 2026-09-29
 // was: constexpr int kMarchSlots = 192;   // Svalbard 2026-09-29: + polar bear 4, walrus 6, musk ox out; was 176
 // was: constexpr int kMarchSlots = 160;   // 151 used since 2026-09-29 (deer 6, buck 3, bear 3, cub 3); (the bear cubs fit in it too)   // +16, 2026-09-28: the pine wood's deer (4 + 2 bucks) and the bear (2)
@@ -527,8 +536,17 @@ constexpr int kParticleSmoke = 16;
 // the same one the smoke uses -- skip this tear rather than cut a live one
 // short. A missing droplet cannot be seen; one that blinks out half way down a
 // cheek can.
-constexpr int kParticleTears = 4;
-constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears;
+// TEN since 2026-09-30: an orphaned bear litter weeps too (up to three cubs,
+// ~3 tears alive each -- see Bunnies::cubCryTick), and four dropped most of them.
+constexpr int kParticleTears = 10;
+// -- ...AND THE MUZZLE FLASH (user 2026-09-30: "add muzzleflash to the guns")
+// -- its own few embers after the tears, so a round's impact sparks, stamped a
+// few milliseconds later, cannot cut the flash short.
+constexpr int kParticleFlash = 6;
+// -- ...AND A LEAPING FISH'S SPRAY (user 2026-09-30: "ripples") -- one ring
+// at a time; a second leap inside half a second restamps it.
+constexpr int kParticleSplash = 8;
+constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash;
 // -- ...AND THE ROUNDS THE RIFLE THROWS (see render/bullets.h) -------------
 //
 // The band lives here with the others rather than in bullets.h because THIS is
@@ -540,13 +558,22 @@ constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears
 // The rifle fires every kBulletIntervalMs and a round lives kBulletLifeS, so at
 // most about a dozen are ever up at once; twenty-four is that with room, and
 // the pool takes the oldest slot rather than refusing a shot.
-constexpr int kBulletSlots = 24;
+constexpr int kBulletRounds = 24;
+// -- ...EACH DRAWN AS A TRACER STREAK (user 2026-09-30: "you seemed to have
+// made the bullet from the rifle dissapear. bring the bullet back") -- at a
+// real 853 m/s a round moves 14 m a frame and one voxel of it is never seen,
+// so it is drawn as kTracerVox voxels trailing back along its line.
+constexpr int kTracerVox = 6;
+constexpr int kBulletSlots = kBulletRounds * kTracerVox;
 // THE SKUNK'S GAS (2026-09-29) -- see render/gas.h. Last in the band, after the
 // rounds, so nothing before it moves.
 constexpr int kGasSlots = 64;
+// THE BALD EAGLES OVER THE BIRCH (2026-09-30, the birch overhaul) -- see
+// ai/eagles.h. Last of all, after the gas, so nothing before them moves.
+constexpr int kEagleSlots = 3;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
-                                kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots;
+                                kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -555,6 +582,7 @@ constexpr int kCritterSlot0 = kButtonSlot0 + kButtonSlots;
 constexpr int kParticleSlot0 = kCritterSlot0 + kCritterSlots;
 constexpr int kBulletSlot0 = kParticleSlot0 + kParticleSlots;
 constexpr int kGasSlot0 = kBulletSlot0 + kBulletSlots;
+constexpr int kEagleSlot0 = kGasSlot0 + kGasSlots;
 
 // -- THE LIFE CANNOT SEE YOU (user 2026-09-29: "when Im in cinema mode, make me
 //    invisible to the life. they should not detect me") ---------------------
@@ -807,6 +835,12 @@ enum DebrisTakes : uint8_t {
     kDebrisSoil = 2,
     kDebrisSoft = 3,
 };
+// ...AND WHAT EACH WEIGHS, kg/m^3 -- see core/physrules.h. Soft is an animal's
+// piece or a mushroom: flesh, near water's own.
+inline float densityOfTakes(uint8_t takes) {
+    return takes == kDebrisWood ? kDensityWood : takes == kDebrisSoil ? kDensitySoil
+         : takes == kDebrisSoft ? kDensityFlesh : kDensityStone;
+}
 
 // The first loose body under a ray, and the voxel of it that was struck. The
 // VOXEL and not the point: re-deriving one from the other is a rounding away
@@ -2539,11 +2573,21 @@ class TransientPool {
             slots_.erase(slots_.begin() + ptrdiff_t(best));
         }
     }
+    // -- A FLOOR THE TRIMS DO NOT GO UNDER ---------------------------------
+    //
+    // (user 2026-09-30: "the hitching is currently really bad".) Measured on
+    // a 25 m/s walk: the load handed back all but 220 MB of these, and the walk
+    // then created 1,299 buffers -- 600 ms of committed-resource creates, the
+    // "acquire" spikes of 7-22 ms -- growing them back to 900 MB. The trims
+    // now keep kFloor of idle buffers per pool: the walking working set is
+    // ready the moment you move, after the load and after standing still.
+    static constexpr size_t kFloor = size_t(128) << 20;
     size_t trimIdle(uint64_t deviceDone) {
         const size_t before = bytes_;
         for (size_t i = slots_.size(); i-- > 0;) {
             const Slot &s = slots_[i];
             if (s.busy || s.freeAt > deviceDone) continue;
+            if (bytes_ - s.size < kFloor) continue;   // see kFloor
             bytes_ -= s.size;
             slots_.erase(slots_.begin() + ptrdiff_t(i));
         }
@@ -2553,6 +2597,7 @@ class TransientPool {
         for (size_t i = slots_.size(); i-- > 0;) {
             const Slot &s = slots_[i];
             if (s.busy || s.freeFrame == 0 || s.freeFrame > beforeFrame) continue;
+            if (bytes_ - s.size < kFloor) continue;   // see kFloor
             bytes_ -= s.size;
             slots_.erase(slots_.begin() + ptrdiff_t(i));
         }
@@ -2599,6 +2644,33 @@ struct DecorAt {
     float midZ() const { return z + hz; }
 };
 
+// -- AN ALLOCATOR THAT DOES NOT ZERO WHAT IS ABOUT TO BE WRITTEN ------------
+//
+// The TLAS instance arrays are resized to the world's instance count on every
+// rebuild and then written end to end (see rebuildTlasNow): a std::vector
+// value-initialises the new range first, which for 50k instances was 6.7 MB of
+// zeros laid down only to be overwritten. Default-initialising leaves them as
+// the struct's own constructor does -- RtInstanceDesc and V6Instance are plain
+// data, so that is nothing at all.
+template <class T>
+struct DefaultInitAlloc : std::allocator<T> {
+    template <class U>
+    struct rebind {
+        using other = DefaultInitAlloc<U>;
+    };
+    DefaultInitAlloc() noexcept = default;
+    template <class U>
+    DefaultInitAlloc(const DefaultInitAlloc<U> &) noexcept {}
+    template <class U>
+    void construct(U *p) noexcept(std::is_nothrow_default_constructible<U>::value) {
+        ::new (static_cast<void *>(p)) U;
+    }
+    template <class U, class... A>
+    void construct(U *p, A &&...a) {
+        ::new (static_cast<void *>(p)) U(std::forward<A>(a)...);
+    }
+};
+
 struct Chunk {
     int cx = 0, cz = 0;
     Blas blas;
@@ -2622,6 +2694,10 @@ struct Chunk {
     // keeps the totals honest without anything having to be searched.
     // pine, rock, flower, mushroom, cone, hive, fruit
     int decorKind[7] = {0, 0, 0, 0, 0, 0, 0};
+    // World::terrainTableAt for this chunk, kept -- see rebuildTlasNow's plan
+    mutable uint32_t tableAt = 0xFFFFFFFFu, tableKey = 0;   // ...and the table ids it was asked against
+    // how many of its decor are not cones, for decor of this size -- see the plan
+    mutable size_t nonCone = 0, nonConeOf = size_t(-1);
     // Whether this chunk drew water. The wave scheduler walks only these, and
     // on this world under one chunk in a hundred is wet.
     bool hasWater = false;
@@ -2644,6 +2720,7 @@ struct FarChunk {
     std::vector<RtInstanceDesc> decorDesc;
     std::vector<V6Instance> decorInfo;
     int decorKind[10] = {};  // placements by kind, for the load report
+    mutable uint32_t tableAt = 0xFFFFFFFFu, tableKey = 0;   // see Chunk::tableAt
 };
 
 inline long long chunkKey(int cx, int cz) {
@@ -2751,7 +2828,11 @@ class World {
 
     // A ref rather than a raw pointer: ShaderVar::setAccelerationStructure
     // takes one, and it is the only thing the tracer needs from here.
-    const ref<RtAccelerationStructure> &tlasRef() const { return tlas_; }
+    // (flushes a rebuild that has been asked for -- see rebuildTlas)
+    const ref<RtAccelerationStructure> &tlasRef() const {
+        if (tlasWanted_) const_cast<World *>(this)->rebuildTlasNow();
+        return tlas_;
+    }
     const ref<Buffer> &triPool() const { return pool_.buffer(); }
     const ref<Buffer> &instanceBuffer() const { return instanceInfo_; }
     const ref<Buffer> &materialBuffer() const { return materials_; }
@@ -3733,6 +3814,13 @@ class World {
         const size_t freed = vertPool_.trimIdle(deviceDone_) + idxPool_.trimIdle(deviceDone_) +
                              scratchPool_.trimIdle(deviceDone_) + rawPool_.trimIdle(deviceDone_);
         std::printf("  blas     %.0f MB of the prime's build buffers handed back\n", double(freed) / (1024.0 * 1024.0));
+        {
+            size_t ph = 0, pm = 0;
+            double pms = 0.0, pmb = 0.0;
+            poolMisses(&ph, &pm, &pms, &pmb);
+            std::printf("  bpools   at the prime's end: %zu hits, %zu misses (%.1f ms creating buffers), %.0f MB held\n",
+                        ph, pm, pms, pmb);
+        }
         const int n = asHeap_->reserveFree(bytes);
         if (n) std::printf("  blas     %d slab(s) of headroom for the ring\n", n);
     }
@@ -4171,6 +4259,79 @@ class World {
         return true;
     }
 
+    // UP TO maxN OF ITS SOLID VOXELS' CENTRES, in the world as drawn -- evenly
+    // through the model -- for V2_HITBOX_AUDIT (ui/app_cinema.inl).
+    int flyerVoxelSamples(int slot, std::vector<Vec3> *out, int maxN) const {
+        float m[9], t[3];
+        if (!flyerTransform(slot, m, t)) return 0;
+        const int mi = flyerModel_[size_t(slot)];
+        if (mi < 0 || mi >= int(flyers_.size())) return 0;
+        const HeldModel &fm = flyers_[size_t(mi)];
+        if (fm.vol.empty()) return 0;
+        const size_t sx = size_t(fm.sx), sxz = size_t(fm.sx) * size_t(fm.sz);
+        size_t solid = 0;
+        for (uint8_t v : fm.vol) solid += v != 0;
+        if (solid == 0) return 0;
+        const size_t every = std::max<size_t>(1, solid / size_t(std::max(1, maxN)));
+        size_t k = 0;
+        int n = 0;
+        for (size_t i = 0; i < fm.vol.size() && n < maxN; ++i) {
+            if (!fm.vol[i] || (k++ % every) != 0) continue;
+            const float lx = float(i % sx) + 0.5f, lz = float((i / sx) % size_t(fm.sz)) + 0.5f, ly = float(i / sxz) + 0.5f;
+            const float x = lx * VOXEL_M, y = ly * VOXEL_M, z = lz * VOXEL_M;
+            out->push_back(Vec3{t[0] + m[0] * x + m[1] * y + m[2] * z, t[1] + m[3] * x + m[4] * y + m[5] * z,
+                                t[2] + m[6] * x + m[7] * y + m[8] * z});
+            ++n;
+        }
+        return n;
+    }
+
+    // ...AND BACK: a point in the animal's own voxel grid, in the world as it
+    // stands NOW -- what a round steers to (see Bullets::steer).
+    bool flyerWorldOf(int slot, const float l[3], Vec3 *out) const {
+        float m[9], t[3];
+        if (!flyerTransform(slot, m, t)) return false;
+        const float x = l[0] * VOXEL_M, y = l[1] * VOXEL_M, z = l[2] * VOXEL_M;
+        *out = Vec3{t[0] + m[0] * x + m[1] * y + m[2] * z, t[1] + m[3] * x + m[4] * y + m[5] * z,
+                    t[2] + m[6] * x + m[7] * y + m[8] * z};
+        return true;
+    }
+
+    // THE AIMED VOXEL, IN THE POSE DRAWN NOW. A round follows the voxel it was
+    // aimed at (App::steerRounds), held in the model's grid -- and a pose swap
+    // can leave that cell AIR: a bear aimed at on all fours and reared by the
+    // time the round arrives had its chest a metre further back, and the round
+    // was steered through the empty cell in front of it (user 2026-09-30:
+    // "when im shooting at the bear when its standing up, my bullets are going
+    // straight through them"). So an empty cell is moved to the nearest solid
+    // one within `reach` voxels. False if there is none.
+    bool flyerSolidNear(int slot, float l[3], int reach = 16) const {
+        if (slot < 0 || slot >= kFlyerInstances) return false;
+        const int mi = flyerModel_[size_t(slot)];
+        if (mi < 0 || mi >= int(flyers_.size())) return false;
+        const HeldModel &fm = flyers_[size_t(mi)];
+        if (fm.vol.empty()) return false;
+        auto solid = [&](int x, int y, int z) {
+            return x >= 0 && y >= 0 && z >= 0 && x < fm.sx && y < fm.sy && z < fm.sz &&
+                   fm.vol[size_t(x) + size_t(z) * size_t(fm.sx) + size_t(y) * size_t(fm.sx) * size_t(fm.sz)] != 0;
+        };
+        const int cx = int(floorf(l[0])), cy = int(floorf(l[1])), cz = int(floorf(l[2]));
+        if (solid(cx, cy, cz)) return true;
+        int best = INT_MAX, bx = 0, by = 0, bz = 0;
+        for (int r = 1; r <= reach && best == INT_MAX; ++r)   // shell by shell: the first shell with one is nearest enough
+            for (int z = cz - r; z <= cz + r; ++z)
+                for (int y = cy - r; y <= cy + r; ++y)
+                    for (int x = cx - r; x <= cx + r; ++x) {
+                        if (std::max({std::abs(x - cx), std::abs(y - cy), std::abs(z - cz)}) != r) continue;
+                        if (!solid(x, y, z)) continue;
+                        const int d = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz);
+                        if (d < best) best = d, bx = x, by = y, bz = z;
+                    }
+        if (best == INT_MAX) return false;
+        l[0] = float(bx) + 0.5f, l[1] = float(by) + 0.5f, l[2] = float(bz) + 0.5f;
+        return true;
+    }
+
     // -- THE SEGMENT a..b AGAINST THE ANIMAL'S OWN VOXELS, EXACTLY (user
     //    2026-09-29: "hitting the camel is inconsistent ... double check that
     //    all life has consistent hitboxes") -----------------------------------
@@ -4425,23 +4586,59 @@ class World {
         // tree piece. Run on the frame: an animal is a few thousand voxels,
         // the partition is per-voxel, and the pieces must fly at the hit.
         std::vector<ShatterCut> cuts;
+        // -- A BODY IS SOLID, SO ITS CHUNKS ARE LUMPS (user 2026-09-30: "make
+        //    the camels death chunks smaller. all the chunks in the game should
+        //    follow the same rule: chunks are all similar in size") ---------
+        // The camel came apart in 8 pieces of ~161 voxels -- a tree piece's
+        // count -- with a longest edge of 21 voxels, 2.1 m: its model is a
+        // SHELL (1294 voxels round a 42-long box), so a count's worth of it is
+        // a thin plate two metres across. A tree's sealed-in hollows are filled
+        // at load (vox.h::fillCavities) for exactly this; the dead animal is
+        // filled the same way before it is cut, with its own walls' colours,
+        // so the partition cuts solid 175-voxel lumps like every other chunk.
+        VoxAsset body;
+        body.sx = sx, body.sy = sy, body.sz = sz;
+        body.a = fm.vol;   // same x + z*sx + y*sx*sz layout
+        const int filled = fillCavities(&body);
         {
             int solid = 0;
-            for (uint8_t v : fm.vol)
+            for (uint8_t v : body.a)
                 if (v != mat::AIR) ++solid;
             const int room = mini(debrisFree() - kFellSlotsKeep, kFellSlotsShare);
             if (solid >= 2 * kFellChunkVox && room >= 2) {
                 ShatterJob j;
-                j.vox = fm.vol;   // same x + z*sx + y*sx*sz layout shatterWork reads
+                j.vox = body.a;   // same x + z*sx + y*sx*sz layout shatterWork reads
                 j.nx = sx; j.ny = sy; j.nz = sz;
                 j.room = room;
                 j.chunkVox = kFellChunkVox;
                 ShatterDone done;
-                shatterWork(j, &done);
+                shatterEven(j, &done);   // the one chunk rule -- see shatterEven
                 if (!done.noBreak && done.cuts.size() >= 2) cuts = std::move(done.cuts);
             }
         }
         const int pieces = cuts.empty() ? 8 : int(cuts.size());
+        // -- THE REPORT A TREE ALREADY PRINTS, for an animal: how many, how
+        //    big, how long -- so "the camel's chunks are bigger" is a number.
+        {
+            int vmin = 1 << 30, vmax = 0, edge = 0;
+            std::vector<int> vs;
+            for (const ShatterCut &c : cuts) {
+                vmin = mini(vmin, c.n), vmax = maxi(vmax, c.n);
+                edge = maxi(edge, maxi(c.sx, maxi(c.sy, c.sz)));
+                vs.push_back(c.n);
+            }
+            std::sort(vs.begin(), vs.end());
+            int solidN = 0;
+            for (uint8_t v : fm.vol) solidN += v != mat::AIR;
+            if (cuts.empty())
+                std::printf("  shatter  life  %d voxels (+%d filled) in a %dx%dx%d box -> 8 octants\n", solidN,
+                            filled, sx, sy, sz);
+            else
+                std::printf("  shatter  life  %d voxels (+%d filled) in a %dx%dx%d box -> %d pieces, %d..%d voxels "
+                            "(p50 %d), longest edge %d\n",
+                            solidN, filled, sx, sy, sz, pieces, vmin, vmax, vs[vs.size() / 2], edge);
+            std::fflush(stdout);
+        }
         int made = 0;
         std::vector<uint8_t> cube(size_t(n) * size_t(n) * size_t(n), mat::AIR);
         for (int q = 0; q < pieces; ++q) {
@@ -4874,6 +5071,63 @@ class World {
         h.vox[2] = hz;
         h.takes = d.takesAs;
         return carveDebris(ph, h, radiusVox, nowMs) ? best : -1;
+    }
+    // --fell-live: A CENSUS OF EVERYTHING THAT IS THAT TREE (user 2026-09-30: "I
+    // saw a tree fall, break into pieces, but there was a duplicate that stayed
+    // behind"). Within r of where it stood: every live body, split by what it
+    // is -- a WHOLE felled trunk (not a piece: one of these still alive after
+    // the break is a duplicate), the visible pieces, the unseen ones -- every
+    // STANDING tree instance still drawn there (near and far), and the shatter
+    // hand-off state. One line; the test prints it each second.
+    void felledCensus(Physics &ph, double nowMs, float x, float z, float r, std::string *out) const {
+        int whole = 0, pieces = 0, unseen = 0, other = 0;
+        std::string wholes;
+        for (int i = 0; i < kDebrisInstances; ++i) {
+            const Debris &d = debris_[i];
+            if (!d.live) continue;
+            Vec3 p = d.pos;
+            float q[4];
+            if (d.phys >= 0) ph.poseOf(d.phys, &p, q);
+            const float dx = p.x - x, dz = p.z - z;
+            if (dx * dx + dz * dz > r * r) continue;
+            if (d.unseen) ++unseen;
+            else if (d.loot) ++pieces;
+            else if (d.felled) {
+                ++whole;
+                char b[160];
+                // DRAWN is the instance as it will be uploaded: a body with no
+                // mesh yet (a big fell's worker still has it) is drawn by nothing
+                const size_t di = size_t(debrisBase_ + i);
+                const bool drawn = debrisBase_ >= 0 && di < instanceDescs_.size() && instanceDescs_[di].instanceMask &&
+                                   (d.blas.valid() || d.borrowAs);
+                std::snprintf(b, sizeof(b), " [slot %d, %d vox, age %.1f s%s%s%s, %s, tilt %d]", i, d.voxels,
+                              (nowMs - d.bornMs) / 1000.0, d.noBreak ? ", noBreak" : "",
+                              i == shatterParent_ ? ", PARENT" : "", i == shatterRetire_ ? ", RETIRING" : "",
+                              drawn ? "DRAWN" : "NOT DRAWN", d.tilt);
+                wholes += b;
+            } else ++other;
+        }
+        int standNear = 0, standFar = 0;
+        long standTris = -2;   // the standing slot's own mesh: -1 the pristine model
+        for (const auto &kv : chunks_)
+            for (const Solid &sl : kv.second.solids) {
+                if (sl.decorSlot < 0 || size_t(sl.decorSlot) >= kv.second.decorDesc.size()) continue;
+                if (kv.second.decorDesc[size_t(sl.decorSlot)].instanceMask == 0 || sl.modelKind != 0) continue;
+                const float dx = sl.cx - x, dz = sl.cz - z;
+                if (dx * dx + dz * dz < 1.5f * 1.5f) {
+                    ++standNear;
+                    const auto dit = damaged_.find({sl.ownerChunk, int(sl.decorSlot)});
+                    standTris = dit != damaged_.end() ? long(dit->second.tris) : -1;
+                }
+            }
+        const int ccx = floorDiv(int(floorf(x / VOXEL_M)), CHUNK_VOX), ccz = floorDiv(int(floorf(z / VOXEL_M)), CHUNK_VOX);
+        if (const auto f = far_.find(chunkKey(ccx, ccz)); f != far_.end()) standFar = int(f->second.decorDesc.size());
+        char buf[320];
+        std::snprintf(buf, sizeof(buf), "whole %d, pieces %d, unseen %d, other %d; STANDING tree instances on the "
+                      "spot %d, %ld tris (far chunk resident: %s, %d placements); parent %d retiring %d",
+                      whole, pieces, unseen, other, standNear, standTris, far_.count(chunkKey(ccx, ccz)) ? "yes" : "no", standFar,
+                      shatterParent_, shatterRetire_);
+        *out = std::string(buf) + wholes;
     }
     // --fell-live V2_FELL_LIVE_HIT_REVEAL: a blow on the tree in the frames it is
     // held after its pieces are shown -- the window that made the tree twice
@@ -5453,6 +5707,13 @@ class World {
     // the traversal thirteen times for the same frame.
     // -----------------------------------------------------------------------
     void refitTlas() {
+        // A REBUILD ASKED FOR THIS FRAME IS DONE HERE, after every band has
+        // been published -- and it uploads all of them, so there is nothing
+        // left for a refit to do. See rebuildTlas.
+        if (tlasWanted_) {
+            rebuildTlasNow();
+            return;
+        }
         // EITHER MOVER IS ENOUGH. This used to ask only whether a tool was
         // loaded, which was the whole truth while the tool was the only thing
         // in this world that moved. `--noaxe` with a flock in the air is now a
@@ -6694,7 +6955,7 @@ class World {
         // was lying down has to be lying down -- see addCompoundBody's quat.
         const int phys =
             ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()), at, 0.0f,
-                               wasWood ? kTimberDensity : kStoneDensity, quat);
+                               wasWood ? kTimberDensity : densityOfTakes(takesAs), quat);
         if (phys < 0) {
             looseFail_ = "PhysX refused the body";
             retireLoose(std::move(b), TriPool::kInvalid, 0);
@@ -7090,7 +7351,7 @@ class World {
                     for (size_t k = 0; k < j.ix->size(); ++k) j.vox[(*j.ix)[k]] = j.mats[k];
                 }
                 ShatterDone d;
-                shatterWork(j, &d);
+                shatterEven(std::move(j), &d);   // the one chunk rule -- see shatterEven
                 {
                     std::lock_guard<std::mutex> lk(outMx_);
                     out_.push_back(std::move(d));
@@ -8701,6 +8962,33 @@ class World {
     // job's copy, `palette.isFoliage` is the snapshot table, and the phase
     // timers write the result.
     // -----------------------------------------------------------------------
+    // -- ONE RULE FOR EVERY CHUNK: NOT LONGER THAN kChunkEdgeMax (user
+    //    2026-09-30: "make the camels death chunks smaller. all the chunks in
+    //    the game should follow the same rule: chunks are all similar in
+    //    size") -----------------------------------------------------------
+    // A voxel COUNT is not a size. The camel's 161-voxel pieces were 2.1 m
+    // sticks of neck and leg; a felled pine's trunk piece was 833 voxels and
+    // 5.2 m. So every partition -- a tree's, an animal's -- is asked the
+    // longest edge it produced, and while any piece is longer than
+    // kChunkEdgeMax the count per piece is halved and it is cut again. It
+    // stops at kChunkVoxMin or when the pieces would outrun the debris room.
+    static constexpr int kChunkEdgeMax = 12;   // voxels -- 1.2 m, a tree's leaf piece at p50
+    static constexpr int kChunkVoxMin = 20;
+    static void shatterEven(ShatterJob j, ShatterDone *out) {
+        shatterWork(j, out);
+        for (int tries = 0; tries < 5; ++tries) {
+            if (out->noBreak || out->cuts.empty()) return;
+            int edge = 0;
+            for (const ShatterCut &c : out->cuts) edge = maxi(edge, maxi(c.sx, maxi(c.sy, c.sz)));
+            if (edge <= kChunkEdgeMax || j.chunkVox <= kChunkVoxMin) return;
+            if (int(out->cuts.size()) >= j.room) return;   // no slots for more
+            j.chunkVox = maxi(kChunkVoxMin, j.chunkVox / 2);
+            ShatterDone again;
+            shatterWork(j, &again);
+            if (again.noBreak || again.cuts.size() < out->cuts.size()) return;
+            *out = std::move(again);
+        }
+    }
     static void shatterWork(const ShatterJob &j, ShatterDone *out) {
         const auto wall0 = std::chrono::steady_clock::now();
         out->slot = j.slot;
@@ -9945,7 +10233,9 @@ class World {
                         }
                     }
         }
-        d.phys = ph.addChunkBody(cloud.data(), int(cloud.size()), com, yawRad, kStoneDensity);
+        // WHAT IT IS MADE OF (2026-09-30, core/physrules.h): every chip was
+        // stone-heavy, a splinter of wood and a dead rabbit's piece included.
+        d.phys = ph.addChunkBody(cloud.data(), int(cloud.size()), com, yawRad, densityOfTakes(takesAs));
         // -- ...AND IT LEAVES WITH WHATEVER IT WAS THROWN AT -----------------
         //
         // (user 2026-09-15: "have the life pop up more upon death. its not
@@ -10158,6 +10448,451 @@ class World {
     // with every other tree; this is the same thing for anything else.
     // WHERE A FELLED TREE STANDS: under its centre of mass, at the bottom of its
     // collider -- the point a hinge turns it about. See Physics::spinAbout.
+    // -----------------------------------------------------------------------
+    // THE CLASSIC TILT AND FALL (user 2026-09-30: "I want the trees to have a
+    // classic, 'tilt and fall' mechanic. gravity is not working properly on
+    // the felled trees").
+    //
+    // THE FALL IS A HINGE, NOT A PILE OF CONTACTS. Handed to the solver whole,
+    // a felled tree was a long box on a height field: it wedged on the steps,
+    // propped itself on its crown at 57 degrees, and every assist added to get
+    // it moving (the lean push, the stuck ramp, the downhill turn, the lift)
+    // was one more way for it to be thrown. So from the moment it stands on
+    // its cut, the tree is KINEMATIC and goes over on its hinge -- the edge of
+    // the stump on the side it falls -- the way a pole tipping on its base
+    // does, at the one gravity (core/physrules.h):
+    //
+    //     phi'' = (3 g / 2 H) sin(phi)       a uniform pole of height H
+    //
+    // slow at first, then fast; a 32 m pine is flat in ~2.7 s, a 15 m birch in
+    // ~2 s, both inside the 5 s break clock. When any part of it reaches the
+    // ground (its trunk line, and its crown's reach over the upper part) it
+    // stops there -- a small rebound off a hard hit -- and settles, and only
+    // then is it handed back to the solver, at rest, for the break.
+    // V2_FELL_PHYSICS=1 brings back the old physics fall for an A/B.
+    // -----------------------------------------------------------------------
+    static bool classicFell() {
+        static const bool physics = std::getenv("V2_FELL_PHYSICS") != nullptr;
+        return !physics;
+    }
+    static constexpr float kTiltKick = 0.35f;      // rad/s: the cut's push off the stump
+    static constexpr float kTiltRebound = 0.18f;   // of the landing's spin, back up
+    static constexpr float kTiltMaxPhi = 2.0f;     // ~115 degrees: over a drop, never past
+    static constexpr float kTiltFlatPhi = 1.4f;    // ~80 degrees: under it, it landed propped -- see tiltTick
+    static void quatMul(const float *a, const float *b, float *o) {
+        o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+        o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+        o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+        o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+    }
+    static Vec3 quatRot(const float *q, const Vec3 &v) {
+        const Vec3 u{q[0], q[1], q[2]};
+        const Vec3 t = cross(u, v) * 2.0f;
+        return v + t * q[3] + cross(u, t);
+    }
+    template <class D>   // a template: Debris is declared further down the class
+    void startTilt(Physics &ph, D &d) {
+        Vec3 lo{0, 0, 0}, hi{0, 0, 0}, com{0, 0, 0};
+        if (!ph.boundsOf(d.phys, &lo, &hi) || !ph.centreOfMass(d.phys, &com)) return;
+        ph.poseOf(d.phys, &d.pos, d.quat);
+        const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};   // tipAxis x up: where +phi takes the top
+        d.tiltH = maxf(2.0f, hi.y - lo.y);
+        d.tiltCrown = 0.5f * maxf(hi.x - lo.x, hi.z - lo.z);
+        // THE OLD GUESS, for a body with no voxels to ask: under the centre of
+        // mass, a little toward the fall, at the COLLIDER's bottom -- which on
+        // the Tahoe pine was 0.55 m under the cut face, inside the stump
+        const float rootR = minf(0.4f, 0.25f * minf(hi.x - lo.x, hi.z - lo.z));
+        d.tiltPivot = Vec3{com.x + fall.x * rootR, lo.y, com.z + fall.z * rootR};
+        d.tiltP0 = d.pos;
+        for (int k = 0; k < 4; ++k) d.tiltQ0[k] = d.quat[k];
+        buildTiltHull(d, fall);
+        buildTiltStump(d, fall);
+        // -- WHERE THE TOP ACTUALLY RESTS, AND A NOTCHED ONE FALLS ONTO IT ----
+        //
+        // (user 2026-09-30: "when I take out a notch in the tree to fell it,
+        //  when it tilts its floating ... have the top part of tree be subject
+        //  to gravity and fall and hit the bottom trunk".)
+        //
+        // The hinge was a guess -- the centre, 0.4 m toward the fall, at the
+        // collider's bottom -- and it turned the top about a point inside the
+        // stump, over the notch, so the top swung in the air above the gap and
+        // never came down into it. Now its own underside is asked (tiltFoot)
+        // against the stump's own top (tiltStump) and the ground: the top drops
+        // the smallest gap there is, at the one gravity, onto whatever it meets
+        // first; and the hinge is the contact furthest toward the fall -- the
+        // front of the wood it stands on. See tiltTick for the notch closing.
+        d.tiltDrop = 0.0f;
+        d.tiltDropV = 0.0f;
+        d.tiltPhi = 0.0f;
+        d.tiltPhiBase = 0.0f;
+        if (!d.tiltFoot.empty()) {
+            float minGap = 1e30f;
+            for (size_t k = 0; k + 2 < d.tiltFoot.size(); k += 3) {
+                const float u = d.tiltFoot[k], f = d.tiltFoot[k + 1], sa = d.tiltFoot[k + 2];
+                const float x = d.tiltPivot.x + fall.x * f + d.tipAxis.x * sa;
+                const float z = d.tiltPivot.z + fall.z * f + d.tipAxis.z * sa;
+                minGap = minf(minGap, d.tiltPivot.y + u - tiltSupport(d, fall, x, z));
+            }
+            const float drop = maxf(0.0f, minGap);
+            float bu = 0.0f, bf = -1e30f;
+            for (size_t k = 0; k + 2 < d.tiltFoot.size(); k += 3) {
+                const float u = d.tiltFoot[k], f = d.tiltFoot[k + 1], sa = d.tiltFoot[k + 2];
+                const float x = d.tiltPivot.x + fall.x * f + d.tipAxis.x * sa;
+                const float z = d.tiltPivot.z + fall.z * f + d.tipAxis.z * sa;
+                const float gap = d.tiltPivot.y + u - tiltSupport(d, fall, x, z);
+                if (gap - drop < kTiltContactM && f > bf) bf = f, bu = u;
+            }
+            if (bf > -1e29f) tiltRebase(d, fall, bu, bf, 0.0f);
+            if (drop > 0.05f) d.tiltDrop = drop;
+            if (fellWhy()) {
+                // WHAT IS AHEAD OF THE HINGE: the notch the top has to close
+                int n = 0;
+                float fMax = 0.0f, gMin = 1e30f, gMax = -1e30f;
+                for (size_t k = 0; k + 2 < d.tiltFoot.size(); k += 3) {
+                    const float u = d.tiltFoot[k], f = d.tiltFoot[k + 1], sa = d.tiltFoot[k + 2];
+                    if (f <= kTiltContactM) continue;
+                    const float x = d.tiltPivot.x + fall.x * f + d.tipAxis.x * sa;
+                    const float z = d.tiltPivot.z + fall.z * f + d.tipAxis.z * sa;
+                    const float g = d.tiltPivot.y - drop + u - tiltSupport(d, fall, x, z);
+                    ++n, fMax = maxf(fMax, f), gMin = minf(gMin, g), gMax = maxf(gMax, g);
+                }
+                std::printf("  fellwhy  ahead of the hinge: %d underside points out to %.2f m, %.2f..%.2f m over "
+                            "what is under them\n", n, double(fMax), double(n ? gMin : 0.0f), double(n ? gMax : 0.0f));
+            }
+            if (fellWhy())
+                std::printf("  fellwhy  the top rests %.2f m over its stump/ground (%zu underside points, "
+                            "%zu stump cells); the hinge %.2f m %s of the old guess%s\n",
+                            double(minGap), d.tiltFoot.size() / 3, d.tiltStump.size(), double(std::fabs(bf)),
+                            bf >= 0.0f ? "ahead" : "behind", drop > 0.05f ? " -- notched, it drops first" : "");
+        }
+        d.tiltW = kTiltKick;
+        d.tiltBounces = 0;
+        d.tilt = 1;
+        ph.stopBody(d.phys);
+        ph.setKinematic(d.phys, true);
+        if (fellWhy())
+            std::printf("  fellwhy  tilt begins: %.1f m tall, crown %.1f m, pivot (%.2f %.2f %.2f)\n",
+                        double(d.tiltH), double(d.tiltCrown), double(d.tiltPivot.x), double(d.tiltPivot.y),
+                        double(d.tiltPivot.z));
+    }
+    // A point of the underside counts as resting on something within this
+    static constexpr float kTiltContactM = 0.06f;
+    // -- THE HINGE MOVES: the pose at lean phi becomes the new upright, and
+    // the point (u, f) of the body at that lean -- in the old frame -- the new
+    // pivot. Every stored point is carried into the new frame, which is the
+    // world's (up, fall, hinge) about the new pivot, so the rest of the fall
+    // is the same formula about a different line. See tiltTick.
+    template <class D>
+    void tiltRebase(D &d, const Vec3 &fall, float u, float f, float phi) {
+        const float sn = sinf(phi), cs = cosf(phi);
+        const float dh = u * cs - f * sn, dF = u * sn + f * cs;
+        const float s = sinf(0.5f * phi), c = cosf(0.5f * phi);
+        const float qr[4] = {d.tipAxis.x * s, d.tipAxis.y * s, d.tipAxis.z * s, c};
+        float q[4];
+        quatMul(qr, d.tiltQ0, q);
+        d.tiltP0 = d.tiltPivot + quatRot(qr, d.tiltP0 - d.tiltPivot);
+        for (int k = 0; k < 4; ++k) d.tiltQ0[k] = q[k];
+        d.tiltPivot = Vec3{d.tiltPivot.x + fall.x * dF, d.tiltPivot.y + dh, d.tiltPivot.z + fall.z * dF};
+        auto carry = [&](std::vector<float> &v) {
+            for (size_t k = 0; k + 2 < v.size(); k += 3) {
+                const float uu = v[k], ff = v[k + 1];
+                v[k] = uu * cs - ff * sn - dh;
+                v[k + 1] = uu * sn + ff * cs - dF;
+            }
+        };
+        carry(d.tiltHull);
+        carry(d.tiltFoot);
+        d.tiltPhiBase += phi;
+        d.tiltPhi = 0.0f;
+    }
+    // -- THE STUMP'S OWN TOP, for the top to land on and roll over ----------
+    //
+    // Each column of what is left standing, over the trunk's footprint and
+    // half a metre round it, as the world height of its highest voxel -- keyed
+    // by where it is along the fall (F) and along the hinge (S), so the
+    // support under any point of the top is one lookup. A column is entered
+    // at its four corners, so a grid turned by the tree's yaw leaves no holes.
+    static constexpr float kTiltStumpBinM = 0.1f;
+    static long long tiltStumpKey(float F, float S) {
+        return (long long)std::floor(F / kTiltStumpBinM) * 1000003LL + (long long)std::floor(S / kTiltStumpBinM);
+    }
+    template <class D>
+    void buildTiltStump(D &d, const Vec3 &fall) {
+        d.tiltStump.clear();
+        const auto ch = chunks_.find(d.srcChunk);
+        if (ch == chunks_.end()) return;
+        const Solid *sl = nullptr;
+        for (const Solid &s : ch->second.solids)
+            if (int(s.decorSlot) == d.srcSlot) { sl = &s; break; }
+        if (!sl) return;
+        const ModelTemplate &t = templateFor(sl->modelKind, sl->modelIndex);
+        const auto dit = damaged_.find({sl->ownerChunk, int(sl->decorSlot)});
+        if (dit == damaged_.end()) return;
+        const std::vector<uint8_t> &vol = dit->second.vol;
+        const int sx = t.sx, sy = t.sy, sz = t.sz;
+        if (sx <= 0 || sy <= 0 || sz <= 0 || vol.size() != size_t(sx) * size_t(sy) * size_t(sz)) return;
+        const float bcx = float(sx) * VOXEL_M * 0.5f + t.col.baseCX;
+        const float bcz = float(sz) * VOXEL_M * 0.5f + t.col.baseCZ;
+        const float bhx = float(t.col.baseX) * VOXEL_M * 0.5f + 0.5f;
+        const float bhz = float(t.col.baseZ) * VOXEL_M * 0.5f + 0.5f;
+        const int i0 = maxi(0, int(std::floor((bcx - bhx) / VOXEL_M)));
+        const int i1 = mini(sx - 1, int(std::ceil((bcx + bhx) / VOXEL_M)) - 1);
+        const int k0 = maxi(0, int(std::floor((bcz - bhz) / VOXEL_M)));
+        const int k1 = mini(sz - 1, int(std::ceil((bcz + bhz) / VOXEL_M)) - 1);
+        const size_t pl = size_t(sx) * size_t(sz);
+        for (int z = k0; z <= k1; ++z)
+            for (int x = i0; x <= i1; ++x) {
+                int top = -1;
+                for (int y = sy - 1; y >= 0; --y)
+                    if (vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * pl] != mat::AIR) { top = y; break; }
+                if (top < 0) continue;
+                const float topY = sl->baseY + float(top + 1) * VOXEL_M;
+                for (int c = 0; c < 4; ++c) {
+                    const float lx = (float(x) + ((c & 1) ? 0.95f : 0.05f)) * VOXEL_M;
+                    const float lz = (float(z) + ((c & 2) ? 0.95f : 0.05f)) * VOXEL_M;
+                    float wx = 0.0f, wz = 0.0f;
+                    solidWorldSpace(*sl, lx, lz, &wx, &wz);
+                    const long long key = tiltStumpKey(wx * fall.x + wz * fall.z, wx * d.tipAxis.x + wz * d.tipAxis.z);
+                    auto it = d.tiltStump.find(key);
+                    if (it == d.tiltStump.end()) d.tiltStump.emplace(key, topY);
+                    else it->second = maxf(it->second, topY);
+                }
+            }
+    }
+    // What holds a point of the top up: the stump under it, else the ground.
+    template <class D>
+    float tiltSupport(const D &d, const Vec3 &fall, float x, float z) const {
+        float g = float(terrain.heightVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M))) + 1) * VOXEL_M;
+        const auto it = d.tiltStump.find(tiltStumpKey(x * fall.x + z * fall.z, x * d.tipAxis.x + z * d.tipAxis.z));
+        if (it != d.tiltStump.end()) g = maxf(g, it->second);
+        return g;
+    }
+    // -- THE TREE'S OWN OUTLINE, FOR THE TOUCH TEST --------------------------
+    //
+    // (user 2026-09-30: "when the tree tilts over, it freezes for a second
+    //  before being subject to gravity again. smooth that out.")
+    //
+    // The touch test guessed the crown as its widest half-width all the way
+    // to the top. A pine is a cone: its tip is a metre across, not nineteen,
+    // so the guess had the tip 8 m under the trunk line and the fall STOPPED
+    // IN THE AIR -- measured, a 51 m Tahoe pine held at 64 degrees from 3.5 s
+    // until the 5 s break dropped its pieces the rest of the way. That hold is
+    // the freeze.
+    //
+    // So the test asks the voxels themselves. In the hinge's frame -- u up
+    // the trunk, f the way it falls, s along the hinge -- a lean of phi puts a
+    // point at height u cos(phi) - f sin(phi) over the pivot, so of all the
+    // voxels at one (u, s) the one furthest along f is always the lowest.
+    // Binned 0.75 m in u and s, that is a few hundred points per tree.
+    //
+    // ...AND ITS UNDERSIDE, for the stump (see startTilt): per 0.2 m of (f, s)
+    // the lowest voxel's bottom, over the butt's first metre -- tiltFoot.
+    static constexpr float kTiltHullBinM = 0.75f;
+    static constexpr float kTiltFootBinM = 0.2f;
+    template <class D>
+    void buildTiltHull(D &d, const Vec3 &fall) {
+        d.tiltHull.clear();
+        d.tiltFoot.clear();
+        if (d.vox.empty() || d.vsx <= 0 || d.vsy <= 0 || d.vsz <= 0) return;
+        float m[9];
+        quatMat3(d.quat, m);
+        const Vec3 ax = d.tipAxis;
+        const size_t pl = size_t(d.vsx) * size_t(d.vsz);
+        std::unordered_map<long long, std::array<float, 3>> best, foot;
+        d.tiltFootY = 1e30f;
+        auto take = [&](size_t i) {
+            if (d.vox[i] == mat::AIR) return;
+            const int y = int(i / pl);
+            const int r = int(i - size_t(y) * pl);
+            const int z = r / d.vsx, x = r - z * d.vsx;
+            const float lx = d.originOff.x + (float(x) + 0.5f) * VOXEL_M;
+            const float ly = d.originOff.y + (float(y) + 0.5f) * VOXEL_M;
+            const float lz = d.originOff.z + (float(z) + 0.5f) * VOXEL_M;
+            const Vec3 w{d.pos.x + m[0] * lx + m[1] * ly + m[2] * lz, d.pos.y + m[3] * lx + m[4] * ly + m[5] * lz,
+                         d.pos.z + m[6] * lx + m[7] * ly + m[8] * lz};
+            d.tiltFootY = minf(d.tiltFootY, w.y - 0.5f * VOXEL_M);
+            const Vec3 q = w - d.tiltPivot;
+            const float u = q.y, f = q.x * fall.x + q.z * fall.z, sa = q.x * ax.x + q.z * ax.z;
+            {
+                const long long fk = (long long)(std::floor(f / kTiltFootBinM)) * 100003LL +
+                                     (long long)(std::floor(sa / kTiltFootBinM));
+                const float ub = u - 0.5f * VOXEL_M;   // its underside
+                auto it = foot.find(fk);
+                if (it == foot.end()) foot.emplace(fk, std::array<float, 3>{ub, f, sa});
+                else if (ub < it->second[0]) it->second = {ub, f, sa};
+            }
+            // the butt turns on the pivot itself: what is under 1.5 m is the
+            // cut face, not something that lands (the old test's own floor)
+            if (u < 1.5f) return;
+            const long long key = (long long)(std::floor(u / kTiltHullBinM)) * 100003LL +
+                                  (long long)(std::floor(sa / kTiltHullBinM));
+            auto it = best.find(key);
+            if (it == best.end()) best.emplace(key, std::array<float, 3>{u, f, sa});
+            else if (f > it->second[1]) it->second = {u, f, sa};
+        };
+        if (d.voxIx && d.voxIxOf == d.vox.data())
+            for (const uint32_t i : *d.voxIx) take(size_t(i));
+        else
+            for (size_t i = 0; i < d.vox.size(); ++i) take(i);
+        d.tiltHull.reserve(best.size() * 3);
+        for (const auto &kv : best) d.tiltHull.insert(d.tiltHull.end(), kv.second.begin(), kv.second.end());
+        // THE UNDERSIDE IS THE BUTT'S: a column whose lowest voxel is a branch
+        // two metres up is not something the top stands on
+        const float footU = d.tiltFootY - d.tiltPivot.y;
+        for (const auto &kv : foot)
+            if (kv.second[0] <= footU + 1.0f) d.tiltFoot.insert(d.tiltFoot.end(), kv.second.begin(), kv.second.end());
+    }
+    // IS ANY OF IT IN THE GROUND at lean phi? Its own outline (see
+    // buildTiltHull); failing that, the trunk line from the pivot, and over
+    // its upper part the crown's reach below that line.
+    template <class D>
+    bool tiltTouches(const D &d, float phi, const std::function<float(float, float)> &terrainAt) const {
+        if (!terrainAt) return d.tiltPhiBase + phi >= 1.5708f;
+        if (!d.tiltHull.empty()) {
+            const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};
+            const float sn = sinf(phi), cs = cosf(phi);
+            for (size_t k = 0; k + 2 < d.tiltHull.size(); k += 3) {
+                const float u = d.tiltHull[k], f = d.tiltHull[k + 1], sa = d.tiltHull[k + 2];
+                const float y = d.tiltPivot.y + u * cs - f * sn;
+                const float h = u * sn + f * cs;
+                const float x = d.tiltPivot.x + fall.x * h + d.tipAxis.x * sa;
+                const float z = d.tiltPivot.z + fall.z * h + d.tipAxis.z * sa;
+                if (y <= terrainAt(x, z)) return true;
+            }
+            return false;
+        }
+        const float s = sinf(0.5f * phi), c = cosf(0.5f * phi);
+        const float qr[4] = {d.tipAxis.x * s, d.tipAxis.y * s, d.tipAxis.z * s, c};
+        const Vec3 up = quatRot(qr, Vec3{0.0f, 1.0f, 0.0f});
+        for (float a = 1.5f; a <= d.tiltH; a += 0.75f) {
+            const Vec3 pt = d.tiltPivot + up * a;
+            // 0.9 of the crown's half-width: 0.6 let an oak's branches sink 2.3 m into the hill
+            const float reach = a > 0.4f * d.tiltH ? 0.9f * d.tiltCrown * minf(1.0f, (a - 0.4f * d.tiltH) / (0.3f * d.tiltH)) : 0.4f;
+            if (pt.y - maxf(0.4f, reach) <= terrainAt(pt.x, pt.z)) return true;
+        }
+        return false;
+    }
+    // THE UNDERSIDE AHEAD OF THE HINGE, INTO THE STUMP OR THE GROUND at lean
+    // phi: the point furthest along the fall that has met something, or false.
+    // That is the notch closing -- the top's face coming down on the stump's --
+    // and after it the stump's front edge.
+    template <class D>
+    bool tiltFootHits(const D &d, const Vec3 &fall, float phi, float *hu, float *hf) const {
+        const float sn = sinf(phi), cs = cosf(phi);
+        float bf = kTiltContactM;
+        bool hit = false;
+        for (size_t k = 0; k + 2 < d.tiltFoot.size(); k += 3) {
+            const float u = d.tiltFoot[k], f = d.tiltFoot[k + 1], sa = d.tiltFoot[k + 2];
+            if (f <= bf) continue;
+            const float y = d.tiltPivot.y + u * cs - f * sn;
+            const float h = u * sn + f * cs;
+            const float x = d.tiltPivot.x + fall.x * h + d.tipAxis.x * sa;
+            const float z = d.tiltPivot.z + fall.z * h + d.tipAxis.z * sa;
+            if (y < tiltSupport(d, fall, x, z) - 0.01f) bf = f, *hu = u, *hf = f, hit = true;
+        }
+        return hit;
+    }
+    template <class D>
+    void tiltTick(Physics &ph, D &d, const std::function<float(float, float)> &terrainAt) {
+        // THE DROP ONTO THE STUMP -- see startTilt. Straight down at the one
+        // gravity, the pivot and the pose going with it; the hinge starts on
+        // the frame it lands, with the cut's own push.
+        if (d.tiltDrop > 0.0f) {
+            d.tiltDropV += kGravity * debrisDt_;
+            const float step = minf(d.tiltDrop, d.tiltDropV * debrisDt_);
+            d.tiltDrop -= step;
+            d.tiltPivot.y -= step;
+            d.tiltP0.y -= step;
+            if (d.tiltDrop <= 1e-4f) {
+                d.tiltDrop = 0.0f;
+                if (fellWhy())
+                    std::printf("  fellwhy  the top hit its stump at %.1f m/s -- now it goes over\n",
+                                double(d.tiltDropV));
+            }
+            ph.setPose(d.phys, d.tiltP0, d.tiltQ0);
+            d.pos = d.tiltP0;
+            for (int k = 0; k < 4; ++k) d.quat[k] = d.tiltQ0[k];
+            return;
+        }
+        const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};
+        const int sub = 4;
+        const float h = debrisDt_ / float(sub);
+        for (int i = 0; i < sub && d.tilt == 1; ++i) {
+            const float acc = 1.5f * kGravity / d.tiltH * sinf(maxf(d.tiltPhiBase + d.tiltPhi, 0.02f));
+            const float w = d.tiltW + acc * h;
+            const float phi = d.tiltPhi + w * h;
+            // THE NOTCH CLOSES: the underside ahead of the hinge comes down on
+            // the stump (or the ground), and the hinge moves forward to it --
+            // the top rolls over the stump's face instead of turning in the air
+            // above it. A little of the swing goes into the knock.
+            float hu = 0.0f, hf = 0.0f;
+            if (w > 0.0f && tiltFootHits(d, fall, phi, &hu, &hf)) {
+                tiltRebase(d, fall, hu, hf, d.tiltPhi);
+                d.tiltW = w * 0.85f;
+                if (fellWhy())
+                    std::printf("  fellwhy  the underside met the stump at %.1f degrees -- the hinge moves %.2f m forward\n",
+                                double(d.tiltPhiBase * 57.29578f), double(hf));
+                continue;
+            }
+            if (tiltTouches(d, phi, terrainAt) || d.tiltPhiBase + phi >= kTiltMaxPhi) {
+                // IT HITS THE GROUND: held where it met it, a little of the spin
+                // coming back as a rebound off a hard landing, then down
+                if (w > 0.6f && d.tiltBounces < 2) {
+                    d.tiltW = -kTiltRebound * w;
+                    ++d.tiltBounces;
+                } else {
+                    d.tiltLandW = maxf(0.0f, w);
+                    d.tiltW = 0.0f;
+                    d.tilt = 2;
+                }
+                continue;
+            }
+            d.tiltW = w;
+            // (never back past the upright it started this hinge from)
+            d.tiltPhi = maxf(0.0f, phi);
+        }
+        const float s = sinf(0.5f * d.tiltPhi), c = cosf(0.5f * d.tiltPhi);
+        const float qr[4] = {d.tipAxis.x * s, d.tipAxis.y * s, d.tipAxis.z * s, c};
+        float q[4];
+        quatMul(qr, d.tiltQ0, q);
+        const Vec3 p = d.tiltPivot + quatRot(qr, d.tiltP0 - d.tiltPivot);
+        ph.setPose(d.phys, p, q);
+        d.pos = p;
+        for (int k = 0; k < 4; ++k) d.quat[k] = q[k];
+        if (d.tilt == 2) {
+            // DOWN: back to the solver for the break and the axe -- WITH THE
+            // SWING IT STILL HAS, about the same hinge. Stopped dead here, a
+            // tree whose needles had met the ground before its wood hung
+            // still for a beat and then started down again from nothing.
+            ph.setKinematic(d.phys, false);
+            ph.stopBody(d.phys);
+            if (d.tiltLandW > 0.0f) {
+                const Vec3 ang = d.tipAxis * d.tiltLandW;
+                ph.setVelocity(d.phys, cross(ang, d.pos - d.tiltPivot), ang);
+            }
+            d.tiltHull.clear();
+            d.tiltHull.shrink_to_fit();
+            d.tiltFoot.clear();
+            d.tiltFoot.shrink_to_fit();
+            d.tiltStump.clear();
+            const float lean = d.tiltPhiBase + d.tiltPhi;
+            // -- PROPPED ON ITS OWN BRANCHES, IT BREAKS ON THE IMPACT ---------
+            //
+            // A big pine's lowest limbs reach 9 m out on the side it falls to,
+            // and they meet the hillside with the trunk still at ~60 degrees:
+            // real geometry, and the solver props it there -- and there it
+            // stood, still, until the 5 s clock (the freeze, measured: landed
+            // at 3.0 s, broke at 5.0). A real one smashes its crown on that
+            // impact and the trunk comes on down, so a tree that lands short
+            // of lying down breaks NOW and its pieces carry on falling. One
+            // that lands flat keeps the clock (see kBreakAfterMs).
+            if (lean < kTiltFlatPhi) d.breakNow = true;
+            if (fellWhy())
+                std::printf("  fellwhy  tilt landed at %.1f degrees after %d rebound(s)\n",
+                            double(lean * 57.29578f), d.tiltBounces);
+        }
+    }
+
     static Vec3 fellFoot(const Physics &ph, int phys, const Vec3 &fallback) {
         Vec3 c{0, 0, 0}, lo{0, 0, 0}, hi{0, 0, 0};
         if (!ph.centreOfMass(phys, &c)) return fallback;
@@ -10308,7 +11043,17 @@ class World {
                     winBoxes_.push_back(w);
                 continue;
             }
-            if (skipTrees && sl.modelKind == 0) { ++winTreesCut_; continue; }
+            // -- ...AND THE NEIGHBOURS' TRUNKS STAY IN (user 2026-09-29: "when the
+            //    tree fells, dont let it clip through other trees. make them have
+            //    hitboxes in relation to each other") ---------------------------
+            // A standing tree's boxes are its TRUNK column only (see modelBoxes:
+            // "what stops a falling log is another trunk"), so keeping them costs
+            // none of the crown snags that took the trees out of this window: the
+            // falling tree meets the other trunks and leans on or rolls off them,
+            // and passes through their needles. V2_FELL_SKIPTREES=1 is the old
+            // "every other tree out", for an A/B.
+            static const bool kSkipAllTrees = std::getenv("V2_FELL_SKIPTREES") != nullptr;
+            if (skipTrees && sl.modelKind == 0 && kSkipAllTrees) { ++winTreesCut_; continue; }
             static const char *skipK = std::getenv("V2_FELL_SKIPKIND");   // test: "89" leaves kinds 8 and 9 out
             if (skipTrees && skipK && sl.modelKind >= 0 && sl.modelKind <= 9 &&
                 std::strchr(skipK, char('0' + sl.modelKind)))
@@ -11852,14 +12597,24 @@ class World {
                 // The 100 ms floor is so the very first frame, before gravity
                 // has moved it at all, is not read as a landing; a tree cut at
                 // the base has nothing to fall and arms on the next one.
-                if (d.felled && d.tipArmed && nowMs - d.bornMs > 100.0) {
+                // THE CLASSIC FALL HINGES AT THE CUT ITSELF, at once: waiting to
+                // "land" first dropped a trunk cut at chest height 1.3 m onto
+                // the ground before it tipped (--fell-test: y 251.40 -> 250.05
+                // in the first half second), which is not how a tree goes.
+                const bool atOnce = classicFell() && d.topples;
+                if (d.felled && d.tipArmed && (atOnce || nowMs - d.bornMs > 100.0)) {
                     Vec3 lin{0, 0, 0}, ang{0, 0, 0};
-                    if (ph.velocityOf(d.phys, &lin, &ang) && lin.y > -0.35f) {
-                        // ABOUT ITS FOOT -- see Physics::spinAbout
-                        ph.spinAbout(d.phys, d.tipAxis, kFellNudge, fellFoot(ph, d.phys, d.pos), false);
+                    if (ph.velocityOf(d.phys, &lin, &ang) && (atOnce || lin.y > -0.35f)) {
+                        if (classicFell() && d.topples) {
+                            startTilt(ph, d);   // THE CLASSIC TILT AND FALL -- see tiltTick
+                        } else {
+                            // ABOUT ITS FOOT -- see Physics::spinAbout
+                            ph.spinAbout(d.phys, d.tipAxis, kFellNudge, fellFoot(ph, d.phys, d.pos), false);
+                        }
                         d.tipArmed = false;
                     }
                 }
+                if (d.felled && d.tilt == 1 && debrisDt_ > 0.0f) tiltTick(ph, d, terrainAt);
                 // ...AND IT KEEPS LEANING UNTIL IT IS COMMITTED -- see
                 // kFellLeanAcc for why the opening of the fall needs help and
                 // the rest of it does not.
@@ -11875,7 +12630,7 @@ class World {
                 // DEFAULT axis when it had none of its own: a cut cactus could
                 // not turn against its stump, read as stuck, and the branch
                 // below lifted it 0.3 m every second -- the jitter.
-                if (d.felled && d.topples && debrisDt_ > 0.0f) {
+                if (d.felled && d.topples && debrisDt_ > 0.0f && !classicFell()) {
                     const float uyNow =
                         1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
                     static const float leanAcc = [] {
@@ -13025,9 +13780,10 @@ class World {
                 continue;
             }
             const auto a0 = std::chrono::steady_clock::now();
-            FellMeshes r = jb.fut.get();
-            bool bodyIn = false, stumpIn = false;
-            if (jb.slot >= 0 && jb.slot < kDebrisInstances) {
+            if (!jb.got) jb.res = jb.fut.get(), jb.got = true;
+            const FellMeshes &r = jb.res;
+            bool bodyIn = false, stumpIn = false, bodyLate = false, stumpLate = false;
+            if (!jb.bodyDone && jb.slot >= 0 && jb.slot < kDebrisInstances) {
                 Debris &bd = debris_[jb.slot];
                 if (bd.live && bd.bornMs == jb.bornMs && !bd.blas.valid() && !bd.borrowAs &&
                     r.fall.triCount() > 0) {
@@ -13036,37 +13792,67 @@ class World {
                         bd.blas = std::move(fb);
                         bd.triOffset = pool_.upload(ctx_, r.fall.tri);
                         bd.tris = r.fall.tri.size();
+                        setDebrisInstance(jb.slot, bd.pos, bd.quat);   // with the stump, this frame
                         debrisDirty_ = true;
                         bodyIn = true;
-                    }
+                    } else
+                        bodyLate = true;
                 }
             }
+            if (!bodyLate) jb.bodyDone = true;
+            // -- THE STANDING TREE GOES, WHATEVER HAS HAPPENED SINCE --------
+            //
+            // (user 2026-09-30: "I saw a tree fall, break into pieces, but
+            //  there was a duplicate that stayed behind. I thought we fixed
+            //  this.") Until this lands the instance IS the tree -- whole,
+            //  notch and all -- and everything that stopped it landing left
+            //  that tree standing beside the one coming down: the edit's seq
+            //  moved on, the chunk was evicted and came back with the old
+            //  mesh, the structure could not be built. So a slot that is down
+            //  for good is hidden here unconditionally; a stump is taken into
+            //  its record even with its chunk gone (reapplyDamage draws it
+            //  from there); and a structure that could not be built is tried
+            //  again next frame rather than dropped.
             const auto ch = chunks_.find(jb.key.first);
+            Chunk *sc = ch != chunks_.end() && jb.key.second >= 0 &&
+                                size_t(jb.key.second) < ch->second.decorDesc.size()
+                            ? &ch->second
+                            : nullptr;
             const auto dit = damaged_.find(jb.key);
-            if (ch != chunks_.end() && dit != damaged_.end() && dit->second.seq == jb.seq &&
-                size_t(jb.key.second) < ch->second.decorDesc.size()) {
-                Chunk &sc = ch->second;
-                Damaged &sdm = dit->second;
-                if (jb.hide) {
-                    sc.decorDesc[size_t(jb.key.second)].instanceMask = 0;
+            // THE STUMP WAITS FOR THE BODY: swapped in while the body could
+            // not be drawn, the tree would be gone for as long as that lasts
+            // (on the last try it goes in regardless -- never a standing duplicate)
+            const bool stumpWaits = bodyLate && jb.tries < 119;
+            if (!jb.stumpDone && !stumpWaits) {
+                if (jb.hide || fellSlots_.count(jb.key)) {
+                    if (sc) sc->decorDesc[size_t(jb.key.second)].instanceMask = 0;
                     stumpIn = true;
-                } else if (r.stump.triCount() > 0) {
-                    if (Blas sb = recordLooseBuild(r.stump); sb.valid()) {
-                        retireLoose(std::move(sdm.blas), sdm.triOffset, sdm.tris);
-                        sdm.triOffset = pool_.upload(ctx_, r.stump.tri);
-                        sdm.tris = r.stump.tri.size();
-                        sdm.blas = std::move(sb);
-                        sc.decorDesc[size_t(jb.key.second)].accelerationStructure = sdm.blas.as->getGpuAddress();
-                        sc.decorInfo[size_t(jb.key.second)].triOffset = sdm.triOffset;
-                        stumpIn = true;
-                    }
+                } else if (dit != damaged_.end() && dit->second.seq == jb.seq) {
+                    // (a stump that meshed to nothing is down for good -- adoptMesh)
+                    if (adoptMesh(sc, jb.key, dit->second, r.stump)) stumpIn = true;
+                    else stumpLate = true;
                 }
+                // ...else it was hit again since: that blow's own remesh, of
+                // the stump as it is now, is in flight and draws it (pumpRemesh)
             }
+            if (!stumpLate && !stumpWaits) jb.stumpDone = true;
             if (bodyIn || stumpIn) rebuildTlas();
-            if (hitTiming())
+            if (hitTiming() || ((bodyLate || stumpLate) && fellWhy()))
                 std::printf("  fellmesh in: body %s (%zu tris), stump %s (%zu tris), %.1f ms\n",
-                            bodyIn ? "yes" : "no", r.fall.triCount(), stumpIn ? "yes" : "no",
-                            r.stump.triCount(), msSince(a0));
+                            bodyIn ? "yes" : bodyLate ? "LATE" : "no", r.fall.triCount(),
+                            stumpIn ? "yes" : stumpLate ? "LATE" : "no", r.stump.triCount(), msSince(a0));
+            // NO STRUCTURE THIS FRAME: once more next frame, for two seconds of
+            // them. Past that the tree is HIDDEN, never left standing -- a
+            // stump you walk into and cannot see is the lesser wrong.
+            if ((bodyLate || stumpLate) && ++jb.tries < 120) {
+                ++n;
+                continue;
+            }
+            if (stumpLate && sc) {
+                sc->decorDesc[size_t(jb.key.second)].instanceMask = 0;
+                rebuildTlas();
+                std::printf("v2: a felled tree's stump could not be drawn -- hidden\n");
+            }
             fellMeshJobs_.erase(fellMeshJobs_.begin() + std::ptrdiff_t(n));
         }
     }
@@ -13187,7 +13973,7 @@ class World {
             return false;
         }
         const float yawRad = float(bodyYaw) * 1.57079633f;
-        const float density = takes == kDebrisStone ? kStoneDensity : kTimberDensity;
+        const float density = takes == kDebrisWood ? kTimberDensity : densityOfTakes(takes);
         const int phys = ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()),
                                             Vec3{bodyTx, so.baseY, bodyTz}, yawRad, density);
         if (phys < 0) {
@@ -13267,6 +14053,17 @@ class World {
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
                                                               fw0).count());
         std::fflush(stdout);
+        // -- AND THE BODY IS DRAWN ON THIS FRAME, NOT THE NEXT --------------
+        //
+        // (user 2026-09-30: "right when the tree falls from being felled it
+        //  dissapears very briefly".) The standing instance was just hidden
+        //  or swapped for its stump, and the TLAS rebuilt below -- but the
+        //  body's own slot was only written by the next updateDebris, so a
+        //  fell that landed after it this frame drew NEITHER: one frame with
+        //  no tree, which Ray Reconstruction then smears. Written here, both
+        //  go in together. (A big one with its mesh still on the worker is
+        //  hidden by this, as it should be: the instance still shows it.)
+        setDebrisInstance(slot, d.pos, d.quat);
         debrisDirty_ = true;
         rebuildTlas();
         return true;
@@ -13808,7 +14605,7 @@ class World {
         // the same object with the same numbers, and the tree does not jump on
         // the frame it is cut.
         const float yawRad = float(bodyYaw) * 1.57079633f;
-        const float density = takes == kDebrisStone ? kStoneDensity : kTimberDensity;
+        const float density = takes == kDebrisWood ? kTimberDensity : densityOfTakes(takes);
         const int phys = ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()),
                                             Vec3{bodyTx, so.baseY, bodyTz}, yawRad, density);
         if (phys < 0) { if (fellWhy()) std::printf("  fellwhy  the solver refused the body\n"); return false; }
@@ -14184,6 +14981,17 @@ class World {
         std::fflush(stdout);
 
         fl(9);
+        // -- AND THE BODY IS DRAWN ON THIS FRAME, NOT THE NEXT --------------
+        //
+        // (user 2026-09-30: "right when the tree falls from being felled it
+        //  dissapears very briefly".) The standing instance was just hidden
+        //  or swapped for its stump, and the TLAS rebuilt below -- but the
+        //  body's own slot was only written by the next updateDebris, so a
+        //  fell that landed after it this frame drew NEITHER: one frame with
+        //  no tree, which Ray Reconstruction then smears. Written here, both
+        //  go in together. (A big one with its mesh still on the worker is
+        //  hidden by this, as it should be: the instance still shows it.)
+        setDebrisInstance(slot, d.pos, d.quat);
         debrisDirty_ = true;
         rebuildTlas();
         fl(10);
@@ -16018,7 +16826,7 @@ class World {
         // frame of latency to the one case that never needed it.
         if (size_t(t.sx) * size_t(t.sy) * size_t(t.sz) <= kInlineMeshVox) {
             const VoxMesh mesh = meshVolume(d.vol, t.sx, t.sy, t.sz, VOXEL_M);
-            adoptMesh(c, so.decorSlot, d, mesh);
+            adoptMesh(&c, key, d, mesh);
         } else {
             Remesher::Job j;
             j.key = key;
@@ -16464,6 +17272,15 @@ class World {
     }
     size_t residentTris() const { return residentTris_; }
     size_t farChunkCount() const { return far_.size(); }
+    // THE BUILD POOLS' MISSES -- a miss is a committed-resource create on the
+    // frame, the "acquire" spikes in --hitch. For --stats.
+    void poolMisses(size_t *hits, size_t *misses, double *allocMs, double *mb) const {
+        const TransientPool *ps[4] = {&vertPool_, &idxPool_, &scratchPool_, &rawPool_};
+        *hits = *misses = 0;
+        *allocMs = *mb = 0.0;
+        for (const TransientPool *q : ps)
+            *hits += q->hits_, *misses += q->misses_, *allocMs += q->allocMs_, *mb += double(q->bytes()) / 1048576.0;
+    }
     // How many of the pine models, from index 0, are YOUNG trees -- pinegen
     // grows kPgYoungCount of them first, and they load as pines_ 0.. in that
     // order (loadPines). Zero when the pine set is not pinegen's.
@@ -17881,6 +18698,10 @@ class World {
         double blasMs = 0.0;   // structure builds, including any device wait
         double poolMs = 0.0;   // triangle-attribute uploads
         double tlasMs = 0.0;   // top-level rebuilds
+        // ...split: the instance list, its two uploads, and the build record
+        double tlasAsmMs = 0.0, tlasUpMs = 0.0, tlasBuildMs = 0.0;
+        double tlasBandMs = 0.0, tlasPlanMs = 0.0, tlasCopyMs = 0.0;   // ...of the list
+        size_t tlasInstances = 0;   // at the last rebuild
         double meshMs = 0.0;   // worker time, for context only
         size_t blasCalls = 0, tlasCalls = 0, adopted = 0, meshed = 0;
         double uncompactedMb = 0.0, compactedMb = 0.0;
@@ -19425,6 +20246,17 @@ class World {
     // a straight line for a minute is the case that pays, and it pays in memory
     // instead of in frames.
     static constexpr size_t kUncompactedBudget = size_t(320) << 20;
+    // -- ...AND THE VALVE DRAINS A BOUNDED AMOUNT --------------------------
+    //
+    // (user 2026-09-30: "the hitching is currently really bad".) Its plain
+    // drain had no cap: on a 25 m/s walk it compacted every finished group
+    // on one frame -- 53 ms and 38 ms frames, "drain" all of them, with the
+    // forced count unchanged (so not a GPU wait at all). It now compacts
+    // kValveDrainItems a call, the way the per-frame drain always has, and
+    // blocks only once the uncompacted memory is kValveHardOver past the
+    // budget -- sustained flight, where the old valve would have blocked too.
+    static constexpr int kValveDrainItems = 8;
+    static constexpr size_t kValveHardOver = size_t(256) << 20;
     static constexpr size_t kRawPoolCap = size_t(512) << 20;   // see rawPool_.trimToBytes in update
 
     // How many epochs a pooled buffer may sit unwanted before it is released.
@@ -20013,6 +20845,20 @@ class World {
         // of rotating through the wood underneath it. See fellTree.
         bool tipArmed = false;
         Vec3 tipAxis{1, 0, 0};
+        // -- THE CLASSIC TILT AND FALL -- see tiltTick. 0 not begun, 1 going
+        //    over on the hinge, 2 down (handed back to the solver).
+        int tilt = 0;
+        float tiltPhi = 0.0f, tiltW = 0.0f, tiltH = 0.0f, tiltCrown = 0.0f;
+        int tiltBounces = 0;
+        float tiltLandW = 0.0f;          // the swing at the last touch -- handed to the solver
+        float tiltFootY = 0.0f;          // its lowest voxel's underside, world y -- see buildTiltHull
+        std::vector<float> tiltFoot;     // (u, f, s) of its underside -- see buildTiltHull
+        std::unordered_map<long long, float> tiltStump;   // the stump's top by (F, S) -- see buildTiltStump
+        float tiltPhiBase = 0.0f;        // the lean before the hinge last moved -- see tiltRebase
+        float tiltDrop = 0.0f, tiltDropV = 0.0f;   // the gap under a notched top, and its fall -- see startTilt
+        std::vector<float> tiltHull;     // (u, f, s) triples -- see buildTiltHull
+        Vec3 tiltPivot{0, 0, 0}, tiltP0{0, 0, 0};
+        float tiltQ0[4] = {0.0f, 0.0f, 0.0f, 1.0f};
         // -- IT IS LEFT STANDING ON ITS OWN CUT, SO IT GOES OVER ----------
         //
         // (user 2026-09-23: "EVERYTHING that breaks from the static
@@ -20131,24 +20977,34 @@ class World {
     // a `Damaged &`. Declared above the struct they do not parse, and the error
     // says "'d': undeclared identifier" pointing at the body.
     // Put a freshly built mesh onto an instance, whoever built it.
-    void adoptMesh(Chunk &c, int slot, Damaged &d, const VoxMesh &mesh) {
-        if (slot < 0 || size_t(slot) >= c.decorDesc.size()) return;
+    // `c` is null for a chunk that has been evicted: the mesh is still TAKEN
+    // into `d`, because reapplyDamage draws d.blas when the chunk comes back,
+    // and a mesh dropped here left it drawing the one from before -- for a
+    // felled tree, the whole tree standing next to the one on the ground.
+    // False only when no structure could be built; nothing changed then.
+    bool adoptMesh(Chunk *c, const std::pair<long long, int> &key, Damaged &d, const VoxMesh &mesh) {
+        const int slot = key.second;
+        if (slot < 0 || (c && size_t(slot) >= c->decorDesc.size())) return true;
         if (mesh.triCount() == 0) {
             // BROKEN TO NOTHING. Not an error and not a special case: an empty
             // mask is how this engine already hides an instance, and building a
             // structure for no triangles is what would be the special case.
-            c.decorDesc[size_t(slot)].instanceMask = 0;
-            for (Solid &sl : c.solids)
+            // ...AND FOR GOOD: decor is regenerated from the scatter on every
+            // adopt, and reapplyDamage would put the last mesh back on it.
+            fellSlots_.insert(key);
+            if (!c) return true;
+            c->decorDesc[size_t(slot)].instanceMask = 0;
+            for (Solid &sl : c->solids)
                 if (sl.decorSlot == slot) {
                     sl.hx = 0.0f;
                     sl.hz = 0.0f;
                     sl.col = nullptr;
                     sl.vol = nullptr;
                 }
-            return;
+            return true;
         }
         Blas nb = recordLooseBuild(mesh);   // NOT buildBlas: see the note there
-        if (!nb.valid()) return;
+        if (!nb.valid()) return false;
         // The structure this instance was drawn with a moment ago is still
         // being read by whatever frame is in flight -- see retireLoose. It is
         // handed over to be freed later, NOT dropped here.
@@ -20156,8 +21012,11 @@ class World {
         d.triOffset = pool_.upload(ctx_, mesh.tri);
         d.tris = mesh.tri.size();
         d.blas = std::move(nb);
-        c.decorDesc[size_t(slot)].accelerationStructure = d.blas.as->getGpuAddress();
-        c.decorInfo[size_t(slot)].triOffset = d.triOffset;
+        if (c) {
+            c->decorDesc[size_t(slot)].accelerationStructure = d.blas.as->getGpuAddress();
+            c->decorInfo[size_t(slot)].triOffset = d.triOffset;
+        }
+        return true;
     }
 
     // ...AND THE ONES THE WORKER FINISHED. Once a frame, from updateDebris.
@@ -20172,11 +21031,11 @@ class World {
             // job is already in flight for the newer state, and drawing this
             // one would put a hole back that a later blow had widened.
             if (done.seq != d.seq || done.seq <= d.meshed) continue;
+            // AN EVICTED CHUNK STILL TAKES IT -- see adoptMesh
             const auto ch = chunks_.find(done.key.first);
-            if (ch == chunks_.end()) continue;   // the chunk was evicted
             d.meshed = done.seq;
             const auto hA = std::chrono::steady_clock::now();
-            adoptMesh(ch->second, done.key.second, d, done.mesh);
+            adoptMesh(ch != chunks_.end() ? &ch->second : nullptr, done.key, d, done.mesh);
             ++adopted;
             rebuildTlas();
             if (hitTiming())
@@ -20231,6 +21090,10 @@ class World {
         uint32_t seq = 0;          // ...while it is still that edit
         bool hide = false;         // no stump: the instance goes when the body shows
         std::future<FellMeshes> fut;
+        // A structure that could not be built is tried again -- see pumpFellMeshes
+        FellMeshes res;
+        bool got = false, bodyDone = false, stumpDone = false;
+        int tries = 0;
     };
     std::vector<FellMeshJob> fellMeshJobs_;
     bool fallZero_ = false, stumpZero_ = false;   // all AIR, made so by prepareCarve
@@ -20326,7 +21189,7 @@ class World {
 
     ref<Buffer> materials_, instanceInfo_, instanceDescBuf_, tlasBuffer_, tlasScratch_;
     ref<RtAccelerationStructure> tlas_;
-    std::vector<RtInstanceDesc> instanceDescs_;
+    std::vector<RtInstanceDesc, DefaultInitAlloc<RtInstanceDesc>> instanceDescs_;   // see DefaultInitAlloc
     // EVERY tool that can be in the hand: one bottom-level structure each, its
     // slice of the triangle pool, and the grid it was meshed from. They share a
     // single top-level slot -- see setHeldInstance -- because only one of them
@@ -20383,6 +21246,9 @@ class World {
     std::vector<float3> wasAt_;
     std::vector<uint8_t> wasShown_;
     int dynEnd_ = 0;  // one past the last instance place() may be called for
+    bool tlasWanted_ = false;   // a rebuild has been asked for -- see rebuildTlas
+    int bandSig_ = -1;          // the moving bands' layout at the last rebuild -- see keepPrefix
+
 
     std::vector<HeldModel> flyers_;
     double lastDebrisMs_ = 0.0;   // see corpseFade
@@ -20491,7 +21357,7 @@ class World {
     int privateModels_ = 0;
     // ...and how many voxels wear a private id, across the whole load.
     long long privateVoxels_ = 0;
-    std::vector<V6Instance> instanceInfos_;
+    std::vector<V6Instance, DefaultInitAlloc<V6Instance>> instanceInfos_;
 
     size_t residentTris_ = 0;
     double buildMs_ = 0.0;
@@ -21177,7 +22043,10 @@ class World {
         // The gate. Reading a size drains the device, so it waits for a moment
         // when that costs nothing -- the streamer being idle -- unless the
         // structures being held have grown past what the memory is worth.
-        if (!force && !streamIdle_ && uncompactedBytes() < kUncompactedBudget) return false;
+        // (from HALF the budget while streaming, not the whole of it: waiting
+        // for the valve piled a whole flight's worth of groups onto the frame
+        // it closed on -- see kValveDrainItems. Each call is still bounded.)
+        if (!force && !streamIdle_ && uncompactedBytes() < kUncompactedBudget / 2) return false;
         if (force) syncPoint();  // every outstanding build has now certainly run
 
         bool any = false;
@@ -25858,8 +26727,8 @@ private:
             far_.insert_or_assign(key, std::move(c));
             // The same valve adoptMany closes -- see the note there.
             if (uncompactedBytes() >= kUncompactedBudget) {
-                drainCompactions(false);
-                if (uncompactedBytes() >= kUncompactedBudget) drainCompactions(true);
+                drainCompactions(false, kValveDrainItems);   // bounded -- see kValveDrainItems
+                if (uncompactedBytes() >= kUncompactedBudget + kValveHardOver) drainCompactions(true);
             }
         }
     }
@@ -26063,8 +26932,8 @@ private:
             // stall one line later; with it, the stall becomes the rare case it
             // was always described as.
             if (uncompactedBytes() >= kUncompactedBudget) {
-                drainCompactions(false);
-                if (uncompactedBytes() >= kUncompactedBudget) drainCompactions(true);
+                drainCompactions(false, kValveDrainItems);   // bounded -- see kValveDrainItems
+                if (uncompactedBytes() >= kUncompactedBudget + kValveHardOver) drainCompactions(true);
             }
         }
     }
@@ -26571,7 +27440,21 @@ private:
     static float halfOf(int voxels) { return float(voxels) * VOXEL_M * 0.5f; }
 
     // ------------------------------------------------------------------ TLAS
-    void rebuildTlas() {
+    // -- ASKED FOR MANY TIMES, BUILT ONCE A FRAME ----------------------------
+    //
+    // (user 2026-09-30: "the hitching is currently really bad".) Measured on a
+    // 25 m/s walk: 1391 rebuilds in 1770 frames at 3.6 ms each -- 2.6 of it
+    // assembling 57,831 instances -- and up to three on one frame (9.4 ms of
+    // tlas in a 40 ms frame): every adopt, every remesh, every fell asked for
+    // its own. Now a call only asks; the rebuild happens once, when the TLAS
+    // is next needed -- refitTlas, or anything that reads tlasRef -- so a frame
+    // pays for one however many things changed in it.
+    void rebuildTlas() { tlasWanted_ = true; }
+    void flushTlas() {
+        if (tlasWanted_) rebuildTlasNow();
+    }
+    void rebuildTlasNow() {
+        tlasWanted_ = false;
         const auto tt0 = std::chrono::steady_clock::now();
         static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         // -- WHAT IS ON SCREEN IN THE MOVING BANDS SURVIVES THE REBUILD ---------
@@ -26616,7 +27499,35 @@ private:
         // The drop band points at HELD models, whose compaction replaces the
         // structure asynchronously -- restoring a stale address there would be
         // a device fault, not a flicker, so it keeps the reservation.
-        const KeptBand keptDebris = keepBand(debrisBase_, kDebrisInstances);
+        // -- THE MOVING BANDS STAY WHERE THEY ARE ---------------------------
+        //
+        // Their layout -- the held slot, the arrows, the drops, the flyers,
+        // the debris -- depends on nothing but whether those models exist,
+        // and every slot in them is rewritten by its owner every frame
+        // (setHeldInstance, the populations' publish, updateDebris). Reserving
+        // them blank and copying the live ones back cost 0.8 ms a rebuild on
+        // the 25 m/s walk, a rebuild nearly every frame. So while the layout
+        // is the one already in the array, the prefix is simply kept.
+        const Blas *bandAny = nullptr;
+        if (!rocks_.empty() && rocks_[0].blas.valid()) bandAny = &rocks_[0].blas;
+        else if (!pines_.empty() && pines_[0].blas.valid()) bandAny = &pines_[0].blas;
+        else if (!flyers_.empty() && flyers_[0].blas.valid()) bandAny = &flyers_[0].blas;
+        const int bandSig = (held_.empty() ? 0 : 1) | (flyers_.empty() ? 0 : 2) | (bandAny ? 4 : 0) |
+                            (bandAny ? 0 : 0);
+        const bool keepPrefix = bandSig == bandSig_ && dynEnd_ > 0 &&
+                                instanceDescs_.size() >= size_t(dynEnd_) &&
+                                instanceInfos_.size() >= size_t(dynEnd_) &&
+                                (!bandAny || debrisSafeAs_ == bandAny->as->getGpuAddress());
+        bandSig_ = bandSig;
+        const KeptBand keptDebris = keepPrefix ? KeptBand{} : keepBand(debrisBase_, kDebrisInstances);
+        // ...AND EVERY MOVING BAND, now that the rebuild lands at the END of
+        // the frame (see rebuildTlas), after the flyers, drops and arrows have
+        // been written for it: reserved blank, they would be missing from the
+        // frame drawn. Their layout does not move between rebuilds -- it is
+        // fixed by the model counts -- so the prefix comes back slot for slot
+        // when the bases match (checked below).
+        const KeptBand keptDyn = keepPrefix ? KeptBand{} : keepBand(0, dynEnd_);
+        const int oldDrop = dropBase_, oldFlyer = flyerBase_, oldDebris = debrisBase_, oldDyn = dynEnd_;
         auto restoreBand = [&](const KeptBand &k, int base) {
             if (base < 0 || k.d.empty()) return;
             for (size_t sl = 0; sl < k.d.size(); ++sl) {
@@ -26629,8 +27540,13 @@ private:
                 instanceInfos_[idx] = k.i[sl];
             }
         };
-        instanceDescs_.clear();
-        instanceInfos_.clear();
+        if (keepPrefix) {
+            instanceDescs_.resize(size_t(dynEnd_));
+            instanceInfos_.resize(size_t(dynEnd_));
+        } else {
+            instanceDescs_.clear();
+            instanceInfos_.clear();
+        }
 
         tlasTreeFlagged_ = 0;
         auto push = [&](RtInstanceDesc d, V6Instance info) {
@@ -26662,6 +27578,10 @@ private:
         // The transform is identity here and is overwritten before the first
         // trace that could see it. The mask is 0 so it cannot be hit in the
         // meantime.
+        if (keepPrefix) {
+            // (their owners re-upload them as ever; the whole array goes up below anyway)
+            dropsDirty_ = flyersDirty_ = debrisDirty_ = true;
+        } else {
         if (!held_.empty()) {
             const size_t m = size_t(heldModel_ >= 0 && heldModel_ < int(held_.size()) ? heldModel_
                                                                                       : 0);
@@ -26862,6 +27782,9 @@ private:
         // then starts again with no history, which is true, because the
         // instances it would have described are not the same instances.
         dynEnd_ = int(instanceDescs_.size());
+        if (dynEnd_ == oldDyn && dropBase_ == oldDrop && flyerBase_ == oldFlyer && debrisBase_ == oldDebris)
+            restoreBand(keptDyn, 0);
+        }  // ...the moving bands, laid out afresh -- see keepPrefix
         if (wasAt_.size() != size_t(dynEnd_)) {
             wasAt_.assign(size_t(dynEnd_), float3(0.0f, 0.0f, 0.0f));
             wasShown_.assign(size_t(dynEnd_), uint8_t(0));
@@ -26956,30 +27879,78 @@ private:
             const int dx = c.cx - lastCx_, dz = c.cz - lastCz_;
             return dx * dx + dz * dz > kConeChunks * kConeChunks;
         };
+        // -- THE WORLD'S INSTANCES: PLANNED ON ONE THREAD, COPIED ON MANY ------
+        //
+        // (user 2026-09-30: "the hitching is currently really bad".) Measured
+        // on a 25 m/s walk: 57,831 instances took 2.6-2.9 ms to assemble, a
+        // rebuild nearly every frame -- 50 ns an instance, 2.5 GB/s, which is
+        // not the memory's limit but one core walking two arrays. So the walk
+        // is split: this thread lays out where every chunk's block goes (a few
+        // thousand entries, and the terrain instances written in place), the
+        // arrays are sized once, and the blocks are copied -- and their ids
+        // written -- side by side on the pool. The result is the array the
+        // serial loop built, instance for instance, in the same order.
+        //
         // A WHOLE CHUNK'S DECOR IN TWO COPIES, not one push per instance: the
         // per-instance lambda measured ~47 ns an instance -- 1.5 ms of a 1.9 ms
         // rebuild at 32k -- for what is a memcpy and an index. The id has to
         // be the array position (gInstances is indexed by it), so the new
         // range is walked once to write it.
-        auto pushBlock = [&](const std::vector<RtInstanceDesc> &d, const std::vector<V6Instance> &in) {
-            const size_t base = instanceDescs_.size();
-            instanceDescs_.insert(instanceDescs_.end(), d.begin(), d.end());
-            instanceInfos_.insert(instanceInfos_.end(), in.begin(), in.end());
-            for (size_t k = base; k < instanceDescs_.size(); ++k) {
-                instanceDescs_[k].instanceID = uint32_t(k);
-                if (instanceInfos_[k].treeFlags & 1u) ++tlasTreeFlagged_;
-            }
+        struct TlasJob {
+            const RtInstanceDesc *d = nullptr;
+            const V6Instance *in = nullptr;
+            const Chunk *filter = nullptr;   // non-null: skip its cones (kind 4) -- see conesOut
+            size_t n = 0;                    // instances written
+            size_t dst = 0;
         };
-        auto pushDecor = [&](const Chunk &c) {
-            if (!conesOut(c) || c.decorAt.size() != c.decorDesc.size() ||
-                c.decorKind[4] == 0) {
-                pushBlock(c.decorDesc, c.decorInfo);
-                return;
+        struct TlasOne {
+            RtInstanceDesc d;
+            V6Instance in;
+            size_t dst;
+        };
+        const auto ttP = std::chrono::steady_clock::now();
+        prof_.tlasBandMs += std::chrono::duration<double, std::milli>(ttP - tt0).count();
+        std::vector<TlasJob> jobs;
+        std::vector<TlasOne> ones;
+        jobs.reserve(chunks_.size() + far_.size());
+        ones.reserve(chunks_.size() + far_.size());
+        size_t at = instanceDescs_.size();
+        auto planDecor = [&](const Chunk &c) {
+            TlasJob j;
+            j.d = c.decorDesc.data();
+            j.in = c.decorInfo.data();
+            j.dst = at;
+            if (!conesOut(c) || c.decorAt.size() != c.decorDesc.size() || c.decorKind[4] == 0) {
+                j.n = c.decorDesc.size();
+            } else {
+                j.filter = &c;
+                if (c.nonConeOf != c.decorDesc.size()) {   // counted once per decor set
+                    c.nonCone = 0;
+                    for (size_t i = 0; i < c.decorDesc.size(); ++i) c.nonCone += c.decorAt[i].kind != 4;
+                    c.nonConeOf = c.decorDesc.size();
+                }
+                j.n = c.nonCone;
             }
-            for (size_t i = 0; i < c.decorDesc.size(); ++i) {
-                if (c.decorAt[i].kind == 4) continue;
-                push(c.decorDesc[i], c.decorInfo[i]);
-            }
+            at += j.n;
+            if (j.n) jobs.push_back(j);
+        };
+        auto planTerrain = [&](const auto &c) {
+            TlasOne o{};
+            // Chunk meshes are already in world space, so the transform is
+            // identity -- the instance exists to carry the triangle offset, not
+            // to place anything.
+            writeTransform(o.d, kI, 0.0f, 0.0f, 0.0f);
+            o.d.instanceMask = kMaskWorld;
+            o.d.accelerationStructure = c.blas.as->getGpuAddress();
+            o.in.triOffset = c.triOffset;
+            o.in.kind = KIND_TERRAIN;
+            o.in.tint = float3(1.0f, 1.0f, 1.0f);
+            // a map read, once a chunk -- again only if the tables were laid since
+            const uint32_t tk = desertTable_ * 65537u + arcticTable_ + 1u;
+            if (c.tableAt == 0xFFFFFFFFu || c.tableKey != tk) c.tableAt = terrainTableAt(c.cx, c.cz), c.tableKey = tk;
+            o.in.matBase = c.tableAt;
+            o.dst = at++;
+            ones.push_back(o);
         };
         for (const auto &kv : chunks_) {
             const Chunk &c = kv.second;
@@ -26988,49 +27959,63 @@ private:
             // a null one is not an empty instance, it is a fault. Its decor
             // below is still placed: a tree stands in the air above a chunk
             // with no ground in it perfectly well.
-            if (!c.blas.as) {
-                pushDecor(c);
-                continue;
-            }
-            RtInstanceDesc ci = {};
-            // Chunk meshes are already in world space, so the transform is
-            // identity -- the instance exists to carry the triangle offset, not
-            // to place anything.
-            writeTransform(ci, kI, 0.0f, 0.0f, 0.0f);
-            ci.instanceMask = kMaskWorld;
-            ci.accelerationStructure = c.blas.as->getGpuAddress();
-            V6Instance info{};
-            info.triOffset = c.triOffset;
-            info.kind = KIND_TERRAIN;
-            info.tint = float3(1.0f, 1.0f, 1.0f);
-            info.matBase = terrainTableAt(c.cx, c.cz);
-            push(ci, info);
-
-            pushDecor(c);
+            if (c.blas.as) planTerrain(c);
+            planDecor(c);
         }
-
         // THE FAR RING, wherever the near ring is not. A key resident in both
         // is the band kFarMargin keeps overlapped, or a near chunk that has
         // just arrived over its far form -- either way the near one is drawn.
         for (const auto &kv : far_) {
             if (chunks_.count(kv.first)) continue;
             const FarChunk &c = kv.second;
-            if (c.blas.as) {
-                RtInstanceDesc ci = {};
-                writeTransform(ci, kI, 0.0f, 0.0f, 0.0f);
-                ci.instanceMask = kMaskWorld;
-                ci.accelerationStructure = c.blas.as->getGpuAddress();
-                V6Instance info{};
-                info.triOffset = c.triOffset;
-                info.kind = KIND_TERRAIN;
-                info.tint = float3(1.0f, 1.0f, 1.0f);
-                info.matBase = terrainTableAt(c.cx, c.cz);
-                push(ci, info);
-            }
-            pushBlock(c.decorDesc, c.decorInfo);
+            if (c.blas.as) planTerrain(c);
+            TlasJob j;
+            j.d = c.decorDesc.data();
+            j.in = c.decorInfo.data();
+            j.n = c.decorDesc.size();
+            j.dst = at;
+            at += j.n;
+            if (j.n) jobs.push_back(j);
         }
+        const auto ttC = std::chrono::steady_clock::now();
+        prof_.tlasPlanMs += std::chrono::duration<double, std::milli>(ttC - ttP).count();
+        instanceDescs_.resize(at);
+        instanceInfos_.resize(at);
+        for (const TlasOne &o : ones) {
+            instanceDescs_[o.dst] = o.d;
+            instanceDescs_[o.dst].instanceID = uint32_t(o.dst);
+            instanceInfos_[o.dst] = o.in;
+        }
+        std::atomic<int> flagged{0};
+        RtInstanceDesc *const outD = instanceDescs_.data();
+        V6Instance *const outI = instanceInfos_.data();
+        std::for_each(std::execution::par, jobs.begin(), jobs.end(), [&](const TlasJob &j) {
+            int f = 0;
+            if (!j.filter) {
+                std::memcpy(outD + j.dst, j.d, j.n * sizeof(RtInstanceDesc));
+                std::memcpy(outI + j.dst, j.in, j.n * sizeof(V6Instance));
+                for (size_t k = 0; k < j.n; ++k) {
+                    outD[j.dst + k].instanceID = uint32_t(j.dst + k);
+                    f += (outI[j.dst + k].treeFlags & 1u) != 0;
+                }
+            } else {
+                size_t w = j.dst;
+                for (size_t i = 0; i < j.filter->decorDesc.size(); ++i) {
+                    if (j.filter->decorAt[i].kind == 4) continue;
+                    outD[w] = j.d[i];
+                    outD[w].instanceID = uint32_t(w);
+                    outI[w] = j.in[i];
+                    f += (outI[w].treeFlags & 1u) != 0;
+                    ++w;
+                }
+            }
+            if (f) flagged.fetch_add(f, std::memory_order_relaxed);
+        });
+        tlasTreeFlagged_ += flagged.load();
+        prof_.tlasCopyMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ttC).count();
         }  // ...and the end of the "not on the stage" branch above.
 
+        const auto tt1 = std::chrono::steady_clock::now();
         const uint32_t n = uint32_t(instanceDescs_.size());
         ensureBuffer(instanceDescBuf_, n * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
                      "v2::instanceDescs");
@@ -27038,8 +28023,11 @@ private:
                            n * sizeof(RtInstanceDesc));
 
         if (!instanceInfo_ || instanceInfo_->getElementCount() < n) {
+            // HALF AGAIN, so a ring that grows by a chunk does not reallocate
+            // on every rebuild -- a committed-resource create under ~7 GB of
+            // VRAM was a 10-30 ms frame (see ensureBuffer)
             instanceInfo_ = device_->createStructuredBuffer(
-                sizeof(V6Instance), std::max(n, 1u), ResourceBindFlags::ShaderResource,
+                sizeof(V6Instance), std::max(n + n / 2, 1u), ResourceBindFlags::ShaderResource,
                 Falcor::MemoryType::DeviceLocal);
             instanceInfo_->setName("v2::instances");
         }
@@ -27047,6 +28035,7 @@ private:
             ctx_->updateBuffer(instanceInfo_.get(), instanceInfos_.data(), 0,
                                n * sizeof(V6Instance));
 
+        const auto tt2 = std::chrono::steady_clock::now();
         RtAccelerationStructureBuildInputs inputs = {};
         inputs.kind = RtAccelerationStructureKind::TopLevel;
         // No compaction here, unlike the bottom-level structures: this is
@@ -27096,7 +28085,7 @@ private:
         // The structure object wraps a buffer and does not own it, so a grown
         // buffer means a new object as well.
         if (!tlasBuffer_ || tlasBuffer_->getSize() < pre.resultDataMaxSize) {
-            tlasBuffer_ = device_->createBuffer(pre.resultDataMaxSize,
+            tlasBuffer_ = device_->createBuffer(pre.resultDataMaxSize + pre.resultDataMaxSize / 2,   // headroom -- see instanceInfo_
                                                 ResourceBindFlags::AccelerationStructure,
                                                 Falcor::MemoryType::DeviceLocal);
             tlasBuffer_->setName("v2::tlas");
@@ -27119,6 +28108,13 @@ private:
         bd.scratchData = tlasScratch_->getGpuAddress();
         ctx_->buildAccelerationStructure(bd, 0, nullptr);
         ctx_->uavBarrier(tlasBuffer_.get());
+        {
+            const auto tt3 = std::chrono::steady_clock::now();
+            prof_.tlasAsmMs += std::chrono::duration<double, std::milli>(tt1 - tt0).count();
+            prof_.tlasUpMs += std::chrono::duration<double, std::milli>(tt2 - tt1).count();
+            prof_.tlasBuildMs += std::chrono::duration<double, std::milli>(tt3 - tt2).count();
+            prof_.tlasInstances = n;
+        }
         prof_.tlasMs +=
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tt0)
                 .count();
@@ -27128,6 +28124,12 @@ private:
     void ensureBuffer(ref<Buffer> &b, size_t bytes, ResourceBindFlags flags, const char *name) {
         bytes = std::max<size_t>(bytes, 256);
         if (b && b->getSize() >= bytes) return;
+        // GROWN BY HALF AGAIN AGAIN, not to the byte: the instance list and the
+        // TLAS scratch grow a chunk at a time as the ring fills, and a buffer
+        // exactly the size asked for was re-created on nearly every rebuild --
+        // a committed resource, 10-30 ms under ~7 GB of VRAM (measured as the
+        // "publish + refit" spikes once the rebuild moved there).
+        if (b) bytes += bytes / 2;
         b = device_->createBuffer(bytes, flags, Falcor::MemoryType::DeviceLocal);
         b->setName(name);
     }

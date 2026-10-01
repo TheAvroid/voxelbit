@@ -531,6 +531,10 @@
         float across = 0.100f;  // clear of the model's right edge
         float up = 0.060f;      // ...and up from its middle
         float tilt = 0.000f;    // a roll about the view axis, radians
+        // ...AND ALONG THE GUN'S LENGTH, forward (+) or back toward you (user
+        // 2026-09-29: "let me adjust the ammo count position up and down the gun
+        // length wise"). Last, so every four-number bake still reads the same.
+        float along = 0.000f;
     };
     std::vector<StackCfg> stackCfg_;
 

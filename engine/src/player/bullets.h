@@ -54,14 +54,26 @@ namespace v2 {
 // under a second and would never be seen. This is fast enough to read as a
 // bullet and slow enough to watch, which is the same trade v1 made for its
 // arrow at 40.
-inline constexpr float kBulletSpeed = 120.0f;
+inline constexpr float kBulletSpeed = 120.0f;   // (the old game speed -- see kMuzzleHunt)
+// THE GAME SPEED AGAIN (user 2026-09-30, later: "restore the bullet
+// velocity"). Real muzzle speeds (853 / 940 m/s) were tried the same day and
+// taken back. Both guns fire at kBulletSpeed; the names stay so fireGun reads
+// one per gun.
+inline constexpr float kMuzzleHunt = kBulletSpeed;
+inline constexpr float kMuzzleRifle = kBulletSpeed;
+// how far a round is followed -- the solids gather does not reach further
+inline constexpr float kBulletRangeM = 150.0f;
+inline constexpr float kTracerGapM = 0.6f;   // the streak's spacing -- kTracerVox of them, 3 m
 
 // A ROUND DOES NOT DROP. "travel straight", and at this range it is also true:
 // 50 m at 120 m/s is 0.4 s, which is 80 cm of real drop -- but the ask is a
 // straight line and a straight line is cheaper to be sure of. Kept as a named
 // zero rather than deleted so the day somebody wants ballistics there is one
 // place to put them.
-inline constexpr float kBulletDrop = 0.0f;
+// ...AND NOW IT HAS SOME (user 2026-09-30: every object under one gravity).
+// The gun ZEROES on what is under the crosshair instead -- see fireGun -- so
+// the arc still lands where you point.
+inline constexpr float kBulletDrop = kGravity;
 
 // Long enough to cross the map, short enough that a shot into the sky does not
 // sit in a slot for ever. 120 m/s for 1.2 s is 144 m; nuketown is 98 m on its
@@ -126,6 +138,8 @@ class Bullets {
         Vec3 vel{0, 0, 0};
         float age = 0.0f;
         bool live = false;
+        int chip = 1;   // the crater's radius, voxels -- the gun's; see launch
+        float dist = 0.0f;   // metres flown -- the arming distance and the range
         // -- HAS IT BEEN DRAWN WHERE IT WAS BORN ---------------------------
         //
         // (user 2026-09-17, twice: "the bullet doesnt seem to be coming from
@@ -151,6 +165,7 @@ class Bullets {
     struct Impact {
         Vec3 at{0, 0, 0};
         Vec3 dir{0, 0, 1};
+        int chip = 1;   // the round's own crater -- see Round::chip
     };
 
     // The spark's one-voxel model, borrowed rather than loaded. -1 until
@@ -159,11 +174,15 @@ class Bullets {
     void useModel(int model) { model_ = model; }
     bool ready() const { return model_ >= 0; }
 
-    void launch(const Vec3 &from, const Vec3 &dir) {
-        if (!ready()) return;
+    // `chip` IS THE GUN'S CRATER, carried by the round to wherever it lands
+    // (user 2026-09-29: "double the size of the sphere of the chunk the hunting
+    // rifle bullet takes out of the terrain").
+    // Which round it is, or -1 -- see steer.
+    int launch(const Vec3 &from, const Vec3 &dir, int chip = 1, float speed = kMuzzleRifle) {
+        if (!ready()) return -1;
         int slot = -1;
         float oldest = -1.0f;
-        for (int i = 0; i < kBulletSlots; ++i) {
+        for (int i = 0; i < kBulletRounds; ++i) {
             if (!r_[size_t(i)].live) {
                 slot = i;
                 break;
@@ -173,14 +192,37 @@ class Bullets {
                 slot = i;
             }
         }
-        if (slot < 0) return;
+        if (slot < 0) return -1;
         const float l = sqrtf(maxf(1e-8f, lengthSq(dir)));
         Round &b = r_[size_t(slot)];
         b = Round{};
         b.pos = from;
-        b.vel = dir * (kBulletSpeed / l);
+        b.vel = dir * (speed / l);
         b.live = true;
+        b.chip = chip;
         b.born = true;   // drawn at the barrel before it is allowed to travel
+        return slot;
+    }
+
+    // -- A ROUND FOLLOWS WHAT IT WAS FIRED AT (user 2026-09-30: "im clearly
+    //    hitting the camel with my bullet but its not registering") ----------
+    // At 120 m/s a round takes a third of a second to cross 40 m, and a running
+    // camel is 1.5 m on by then: the round arrived where the crosshair had been.
+    // The app keeps the point of the animal the crosshair was on and calls this
+    // each frame; the round turns onto it at its own speed, so the shot lands
+    // where it was seen to land. False (and nothing changed) if it is gone,
+    // still at the barrel, or would have to turn more than kSteerMaxRad.
+    static constexpr float kSteerMaxRad = 0.6f;
+    bool steer(int i, const Vec3 &to) {
+        if (i < 0 || i >= kBulletRounds) return false;
+        Round &b = r_[size_t(i)];
+        if (!b.live) return false;
+        const Vec3 d = to - b.pos;
+        const float dl = sqrtf(maxf(1e-8f, lengthSq(d))), sp = sqrtf(maxf(1e-8f, lengthSq(b.vel)));
+        const float cosA = (d.x * b.vel.x + d.y * b.vel.y + d.z * b.vel.z) / (dl * sp);
+        if (cosA < cosf(kSteerMaxRad)) return false;
+        b.vel = d * (sp / dl);
+        return true;
     }
 
     // WHERE THE ROUND WAS AND WHERE IT IS GOING -- see Arrows::LifeF, which
@@ -201,10 +243,15 @@ class Bullets {
     // arms on distance rather than on open air because a bullet is not slow
     // enough for the difference to matter.
     // -----------------------------------------------------------------------
-    void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr) {
+    // `hitLife` ends a round WITHOUT an impact -- a round that killed a deer
+    // must not also dig a crater in the ground behind it. `hitBody` is the
+    // loose bodies (felled trees, their pieces, chips), which the WalkWorld
+    // does not hold, and ends it WITH one (user 2026-09-29: "make sure the
+    // bullet can damage everything").
+    void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr, const LifeF &hitBody = nullptr) {
         impacts_.clear();
         if (!ready() || dt <= 0.0f) return;
-        for (int i = 0; i < kBulletSlots; ++i) {
+        for (int i = 0; i < kBulletRounds; ++i) {
             Round &b = r_[size_t(i)];
             if (!b.live) continue;
             // ONE FRAME AT THE MUZZLE. See Round::born.
@@ -213,7 +260,7 @@ class Bullets {
                 continue;
             }
             b.age += dt;
-            if (b.age >= kBulletLifeS) {
+            if (b.age >= kBulletLifeS || b.dist >= kBulletRangeM) {
                 b.live = false;
                 continue;
             }
@@ -224,11 +271,16 @@ class Bullets {
             for (int s = 0; s < steps && b.live; ++s) {
                 b.vel.y -= kBulletDrop * h;
                 const Vec3 next = b.pos + b.vel * h;
-                const float travelled = float(b.age - dt) * kBulletSpeed + float(s) * kBulletStepM;
+                b.dist += sqrtf(lengthSq(next - b.pos));
+                const float travelled = b.dist;
                 if (travelled > kBulletArmM) {
                     if (hitLife && hitLife(b.pos, next)) {
+                        b.live = false;   // a kill digs nothing -- see update's note
+                        break;
+                    }
+                    if (hitBody && hitBody(b.pos, next)) {
                         b.live = false;
-                        impacts_.push_back({next, dir});
+                        impacts_.push_back({next, dir, b.chip});
                         break;
                     }
                     // insideWorld is the SAME test the arrow and the walk
@@ -239,7 +291,11 @@ class Bullets {
                     // from.
                     if (insideWorld(w, next)) {
                         b.live = false;
-                        impacts_.push_back({next, dir});
+                        impacts_.push_back({next, dir, b.chip});
+                        static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // where a miss went
+                        if (kSay)
+                            std::printf("v2: round %d stopped in the world after %.1f m at (%.1f %.1f %.1f)\n", i,
+                                        double(b.dist), double(next.x), double(next.y), double(next.z));
                         break;
                     }
                 }
@@ -254,11 +310,12 @@ class Bullets {
     // translation and nothing else. A bullet does not turn, so it is the
     // identity and a translation.
     void publish(World &world) const {
-        for (int i = 0; i < kBulletSlots; ++i) {
+        for (int i = 0; i < kBulletRounds; ++i) {
             const Round &b = r_[size_t(i)];
             if (!b.live || model_ < 0) {
-                world.setFlyerInstance(kBulletSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr,
-                                       false);
+                for (int j = 0; j < kTracerVox; ++j)
+                    world.setFlyerInstance(kBulletSlot0 + i * kTracerVox + j, -1, nullptr, 0.0f, 0.0f,
+                                           0.0f, nullptr, false);
                 continue;
             }
             const float m[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -276,8 +333,20 @@ class Bullets {
             // one is the live path. The user's report was "I dont see the spark
             // voxel coming out of the gun", and the log said the rounds were
             // there -- both were true at once.
-            world.setFlyerInstance(kBulletSlot0 + i, model_, m, b.pos.x - h, b.pos.y - h,
-                                   b.pos.z - h, nullptr, true);
+            // THE STREAK: the round and kTracerVox - 1 voxels back along its
+            // line, kTracerGapM apart, never further back than the barrel.
+            const float sp = sqrtf(maxf(1e-8f, lengthSq(b.vel)));
+            const Vec3 back = b.vel * (-1.0f / sp);
+            for (int j = 0; j < kTracerVox; ++j) {
+                const float d = float(j) * kTracerGapM;
+                const int slot = kBulletSlot0 + i * kTracerVox + j;
+                if (j > 0 && d > b.dist) {
+                    world.setFlyerInstance(slot, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+                    continue;
+                }
+                const Vec3 p = b.pos + back * d;
+                world.setFlyerInstance(slot, model_, m, p.x - h, p.y - h, p.z - h, nullptr, true);
+            }
         }
     }
 
@@ -300,14 +369,14 @@ class Bullets {
     // an ember and lights the air around it -- see App::publishSparkLights)
     // and for the headless tests.
     bool at(int i, Vec3 *out) const {
-        if (i < 0 || i >= kBulletSlots || !r_[size_t(i)].live) return false;
+        if (i < 0 || i >= kBulletRounds || !r_[size_t(i)].live) return false;
         if (out) *out = r_[size_t(i)].pos;
         return true;
     }
 
     int inFlight() const {
         int n = 0;
-        for (int i = 0; i < kBulletSlots; ++i)
+        for (int i = 0; i < kBulletRounds; ++i)
             if (r_[size_t(i)].live) ++n;
         return n;
     }
@@ -337,7 +406,7 @@ class Bullets {
     static constexpr float kBulletArmM = kBulletStepM;
 
     int model_ = -1;
-    Round r_[kBulletSlots];
+    Round r_[kBulletRounds];
     std::vector<Impact> impacts_;
 };
 

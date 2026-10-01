@@ -1,0 +1,227 @@
+// ===========================================================================
+// platform/lifesound.h -- THE LIFE CALLS
+// ===========================================================================
+//
+// (user 2026-09-30: "sound tied to each creature, so a quiet-looking place
+//  still sounds alive" and "calls heard before the animal is seen", then "can
+//  you get real creature sounds from the internet?")
+//
+// REAL RECORDINGS: game/sound/life/*.mp3, each trimmed to one call and
+// levelled. The songbirds, owl, woodpecker, raven, tree frog, alligator,
+// squirrel, fox, bee and crickets are Wikimedia Commons recordings (mostly
+// xeno-canto; CC BY / CC BY-SA / public domain -- user 2026-09-30: "can you get
+// higher quality life sounds"); the rest are the U.S. National Park Service
+// Sound Gallery's (public domain). Who made each one is in CREDITS.txt there,
+// and CC BY-SA needs that file to ship with them.
+//
+// HOW A CALL HAPPENS. Every quarter second the app hands over what is alive
+// round the player (the same census --shot's V2_SHOT_LIFE prints). For each
+// species with a voice, the ones inside its hearing range give it a chance to
+// call -- per individual per minute, times its hour (lifeclock) -- and when it
+// does, one of them is picked and the call plays at a level that falls off
+// with its distance. A call heard at 60 m from an animal behind the trees is
+// the "heard before it is seen". A species never talks over itself: a short
+// gap follows each call.
+//
+// AND SOME CALLS BELONG TO THE PLACE, NOT TO A DRAWN ANIMAL: an owl in the
+// dark woods, a woodpecker drumming by day, a raven over, an anhinga in the
+// swamp, grasshoppers in the midday heat, the dawn chorus -- and crickets, a
+// bed that rises with the night (one Ambience, like the desert's wind).
+//
+// AND THE SONNISS CALLS (user 2026-09-30, "implement the nature sounds into
+// the environment"): coyotes at night, a goshawk over the woods, trees creaking,
+// geese over water, nighthawks at dusk and a barn owl over the open, plus a
+// second fox (a red fox's scream) and a Douglas squirrel. Those files live in
+// game/sound/nature/ -- a `file` beginning "nature/" is read from there -- and
+// that folder is not in git (see platform/soundscape.h). Missing = silent.
+// The crickets bed hands over to the soundscape's own night when it has one.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "ai/lifeclock.h"
+#include "platform/audio.h"
+#include "player/collide.h"
+
+namespace v2 {
+
+class LifeVoices {
+  public:
+    enum When : uint8_t { kAny, kDay, kNight, kDawnDusk, kDawn };
+    struct Voice {
+        const char *what[4];   // census names that speak with it
+        const char *file[4];   // takes, under game/sound/life
+        int cue[4] = {-1, -1, -1, -1};
+        int takes = 0;
+        float perMin;          // per individual in range, per minute, at full activity
+        float rangeM;
+        When when;
+        float gain;
+        float gap;             // seconds of quiet after a call
+        uint8_t place;         // 0 anywhere, 1 not the swamp, 2 the swamp only
+        float quietUntil = 0.0f;
+    };
+    struct Ambient {
+        const char *file[3];   // takes
+        int cue[3] = {-1, -1, -1};
+        int takes = 0;
+        float perMin;
+        When when;
+        float gain;
+        uint8_t where;         // 0 woods, 1 swamp, 2 desert, 3 anywhere, 4 open (not woods/swamp), 5 by water
+        float quietUntil = 0.0f;
+    };
+    // "nature/x" is a Sonniss call under sound/nature; anything else is sound/life.
+    static std::string path(const std::string &dir, const char *file) {
+        return std::strncmp(file, "nature/", 7) == 0 ? dir + "/" + file + ".mp3" : dir + "/life/" + file + ".mp3";
+    }
+
+    bool open(vb::AudioDevice &dev, const std::string &dir) {
+        if (!sfx_.open(dev)) return false;
+        int n = 0;
+        for (Voice &v : voices_)
+            for (int k = 0; k < 4 && v.file[k]; ++k) {
+                const int c = sfx_.load(path(dir, v.file[k]), v.gain, 3, /*optional=*/true);
+                if (c >= 0) v.cue[v.takes++] = c, ++n;
+            }
+        for (Ambient &a : ambient_)
+            for (int k = 0; k < 3 && a.file[k]; ++k) {
+                const int c = sfx_.load(path(dir, a.file[k]), a.gain, 2, /*optional=*/true);
+                if (c >= 0) a.cue[a.takes++] = c, ++n;
+            }
+        crickets_.open(dev, dir + "/life/crickets.mp3", kCricketGain, /*palindrome=*/true);
+        std::printf("  life     %d call(s) from the NPS sound gallery -- see sound/life/CREDITS.txt\n", n);
+        return n > 0;
+    }
+    // The soundscape has its own night (platform/soundscape.h) -- two cricket
+    // beds over each other would only be a louder, muddier one.
+    void dropCrickets() { crickets_.stop(); }
+    // Under water (platform/soundscape.h's muffleHz) -- 0 = open.
+    void setMuffle(float hz) {
+        sfx_.setMuffle(hz);
+        crickets_.setMuffle(hz);
+    }
+    void setGain(float g) {
+        sfx_.gain = g;
+        crickets_.setMasterGain(kCricketGain * g);
+    }
+    // BEFORE THE DEVICE: every voice is made from the engine and must go first.
+    void close() { crickets_.stop(); sfx_.close(); }
+
+    // `woods` 0..1 how wooded it is where you stand, `swamp` / `desert` their mixes,
+    // `water` how near open water is (the soundscape's probe).
+    void tick(float dt, const Vec3 &eye, float hour, const std::vector<LifeAt> &who, float woods, float swamp,
+              float desert, float water = 0.0f) {
+        t_ += dt;
+        crickets_.update(dt, lifeclock::night(hour) * (1.0f - 0.7f * desert) * (1.0f - 0.5f * swamp));
+        if (!sfx_.ready()) return;
+        acc_ += dt;
+        if (acc_ < kTickSec) return;
+        const float step = acc_;
+        acc_ = 0.0f;
+        uint32_t seed = uint32_t(t_ * 1000.0f) * 2654435761u;
+        auto u = [&]() {
+            seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+            return float(seed & 0xFFFFFFu) / 16777216.0f;
+        };
+        for (Voice &v : voices_) {
+            if (v.takes == 0 || t_ < v.quietUntil) continue;
+            if (v.place == 1 && swamp > 0.5f) continue;
+            if (v.place == 2 && swamp < 0.5f) continue;
+            const float act = activity(v.when, hour);
+            if (act <= 0.02f) continue;
+            int inRange = 0;
+            const LifeAt *pick = nullptr;
+            float pickD = 0.0f;
+            for (const LifeAt &a : who) {
+                if (!named(v, a.what)) continue;
+                const float dx = a.p.x - eye.x, dy = a.p.y - eye.y, dz = a.p.z - eye.z;
+                const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d > v.rangeM) continue;
+                ++inRange;
+                if (!pick || u() < 1.0f / float(inRange)) pick = &a, pickD = d;   // one of them, evenly
+            }
+            if (!pick) continue;
+            const float n = float(inRange < 10 ? inRange : 10);
+            if (u() > n * v.perMin / 60.0f * step * act) continue;
+            const float fall = 1.0f - pickD / v.rangeM;
+            sfx_.play(v.cue[int(u() * float(v.takes)) % v.takes], fall * fall);
+            v.quietUntil = t_ + v.gap * (0.7f + 0.6f * u());
+        }
+        for (Ambient &a : ambient_) {
+            if (a.takes == 0 || t_ < a.quietUntil) continue;
+            const float place = a.where == 0 ? woods * (1.0f - desert) : a.where == 1 ? swamp
+                              : a.where == 2 ? desert : a.where == 4 ? (1.0f - woods) * (1.0f - swamp)
+                              : a.where == 5 ? water : 1.0f;
+            const float act = activity(a.when, hour) * place;
+            if (act <= 0.02f || u() > a.perMin / 60.0f * step * act) continue;
+            sfx_.play(a.cue[int(u() * float(a.takes)) % a.takes], 0.35f + 0.45f * u());   // somewhere off in the trees
+            a.quietUntil = t_ + 8.0f;
+        }
+    }
+
+  private:
+    static bool named(const Voice &v, const char *what) {
+        for (int k = 0; k < 4 && v.what[k]; ++k)
+            if (std::strcmp(v.what[k], what) == 0) return true;
+        return false;
+    }
+    static float activity(When w, float h) {
+        switch (w) {
+        case kDay: return lifeclock::diurnal(h) * lifeclock::chorus(h) * 1.4f;
+        case kNight: return lifeclock::night(h);
+        case kDawnDusk: return lifeclock::crepuscular(h);
+        case kDawn: return lifeclock::bump(h, 6.0f, 2.5f);
+        default: return 1.0f;
+        }
+    }
+    static constexpr float kTickSec = 0.25f;
+    static constexpr float kCricketGain = 0.35f;
+
+    vb::Sfx sfx_;
+    vb::Ambience crickets_;
+    float t_ = 0.0f, acc_ = 0.0f;
+    Voice voices_[12] = {
+        {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
+        {{"frog", nullptr, nullptr, nullptr}, {"frog_tree", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
+        {{"frog", nullptr, nullptr, nullptr}, {"frog_pig", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
+        {{"alligator", nullptr, nullptr, nullptr}, {"alligator", nullptr, nullptr, nullptr}, {}, 0, 0.5f, 80.0f, kAny, 0.9f, 20.0f, 0},
+        // THE DEER'S OWN (user 2026-09-30: "find a high quality deer sound ... isolate
+        // the deer sound from the background"): a white-tailed buck's alarm SNORT,
+        // the whitetail's best-known call (kvgarlic, Freesound, CC0 -- see
+        // CREDITS.txt). The elk's bugle stays for the moose only.
+        {{"deer", "buck", nullptr, nullptr}, {"deer_1", "deer_2", nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        {{"moose", nullptr, nullptr, nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        {{"bear", "cub", nullptr, nullptr}, {"bear", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 50.0f, kAny, 0.8f, 12.0f, 0},
+        {{"squirrel", nullptr, nullptr, nullptr}, {"squirrel", "nature/squirrel_douglas_1", nullptr, nullptr}, {}, 0, 1.2f, 35.0f, kDay, 0.5f, 6.0f, 0},
+        {{"red fox", nullptr, nullptr, nullptr}, {"fox", "nature/fox_scream_1", "nature/fox_scream_2", nullptr}, {}, 0, 0.4f, 90.0f, kNight, 0.6f, 25.0f, 0},
+        {{"bee", nullptr, nullptr, nullptr}, {"bee", nullptr, nullptr, nullptr}, {}, 0, 8.0f, 8.0f, kDay, 0.35f, 2.5f, 0},
+        // THE BOUNDARY WATERS' TWO (2026-09-30): the loon's wail and tremolo
+        // carry across a lake -- most at dusk and dawn -- and a wolf pack's
+        // chorus carries further still, at night. US FWS / NPS, public domain.
+        {{"loon", nullptr, nullptr, nullptr}, {"loon_1", "loon_2", "loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
+        {{"wolf", nullptr, nullptr, nullptr}, {"wolf_1", "wolf_2", nullptr, nullptr}, {}, 0, 0.25f, 320.0f, kNight, 0.55f, 45.0f, 0},
+    };
+    Ambient ambient_[12] = {
+        {{"owl"}, {}, 0, 1.5f, kNight, 0.55f, 0},
+        {{"woodpecker"}, {}, 0, 1.0f, kDay, 0.5f, 0},
+        {{"raven"}, {}, 0, 0.4f, kDay, 0.45f, 3},
+        {{"anhinga"}, {}, 0, 1.0f, kDay, 0.5f, 1},
+        {{"grasshopper"}, {}, 0, 1.5f, kDay, 0.35f, 2},
+        {{"dawn_chorus"}, {}, 0, 1.2f, kDawn, 0.5f, 0},
+        // -- Sonniss (sound/nature) --
+        {{"nature/coyote_1", "nature/coyote_2", "nature/coyote_3"}, {}, 0, 0.5f, kNight, 0.5f, 3},
+        {{"nature/goshawk_1", "nature/goshawk_2"}, {}, 0, 0.25f, kDay, 0.4f, 0},
+        {{"nature/creak_1", "nature/creak_2", "nature/creak_3"}, {}, 0, 0.8f, kAny, 0.45f, 0},
+        {{"nature/geese_1", "nature/geese_2"}, {}, 0, 0.5f, kDay, 0.5f, 5},
+        {{"nature/nighthawk_1", "nature/nighthawk_2", "nature/nighthawk_3"}, {}, 0, 1.2f, kDawnDusk, 0.4f, 4},
+        {{"nature/barn_owl_1", "nature/barn_owl_2"}, {}, 0, 0.6f, kNight, 0.45f, 4},
+    };
+};
+
+}  // namespace v2

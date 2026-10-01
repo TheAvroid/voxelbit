@@ -248,6 +248,20 @@ struct Tool {
     // reload directory, so dropping two more frames in between 36 and 37 makes
     // the cycle smoother and needs no code. That is why this is not a constant.
     int reloadFrames = 0;
+    // -- ...AND THE STRIP A SHOT PLAYS (user 2026-09-29, the hunting rifle:
+    //    "the 2 silver voxels on the hunting rifle need to come backwards after
+    //    the fire has shot") -- the bolt worked back and home. models[1 +
+    //    reloadFrames .. + fireFrames], played ONCE over fireMs from kick().
+    //    Zero for a gun with no fire strip, which is every gun but that one.
+    int fireFrames = 0;
+    float fireMs = 0.0f;
+    // -- WHAT POINT OF THE BOX THE POSE NAMES, in the strip's own voxels. -1
+    //    is "the middle of the box", which is every tool but one. A fire strip
+    //    that reaches past the rest pose (the hunting rifle's bolt, drawn back)
+    //    GROWS the shared box, and a pose that names the middle of the grown box
+    //    would move the gun off the bake it was tuned at -- so for that gun this
+    //    is where the middle of the box WITHOUT the fire strip now falls.
+    float anchor[3] = {-1.0f, -1.0f, -1.0f};
     // -- HOW LONG ONE TURN OF THAT STRIP TAKES, AND WHAT IT LOADS ----------
     //
     // (user 2026-09-18: "the pistol animation is way too slow. increase it by
@@ -934,6 +948,26 @@ class HeldItem {
     // goes in first so slot one is what the player holds when the world
     // appears.
     // -----------------------------------------------------------------------
+    // A MODEL THAT WAS GROWN, NOT READ -- the wheat (see plantgen's plWheat).
+    // Everything add() does, off a VoxModel in hand; `label` names it in logs.
+    bool addVox(World &world, const char *name, const VoxModel &mo, const std::string &label,
+                const HeldPose &pose, Takes takes = Takes::Nothing) {
+        Tool t;
+        t.name = name;
+        t.takes = takes;
+        t.pose = pose;
+        t.path = label;
+        const int m = world.addHeldVox(mo, label, &t.sx, &t.sy, &t.sz, 0);
+        if (m < 0) return false;
+        t.tipLo[0] = t.tipHi[0] = 0.5f * float(t.sx);
+        t.tipLo[1] = t.tipHi[1] = 0.5f * float(t.sy);
+        t.tipLo[2] = 0.0f;
+        t.tipHi[2] = float(t.sz);
+        t.models.push_back(m);
+        tools_.push_back(t);
+        return true;
+    }
+
     bool add(World &world, const char *name, const std::string &voxPath, const HeldPose &pose,
              Takes takes = Takes::Nothing, int selfMergeTol = 0,
              const HeldPose *adsPose = nullptr) {
@@ -1679,7 +1713,8 @@ class HeldItem {
     bool addGun(World &world, const char *name, const std::string &voxPath,
                 const std::string &reloadDir, const HeldPose &pose, int selfMergeTol = 0,
                 const HeldPose *adsPose = nullptr, float reloadMs = kReloadMs,
-                int reloadRounds = 0) {
+                int reloadRounds = 0, const std::string &fireDir = std::string(),
+                float fireMs = 0.0f) {
         std::string err;
         std::vector<VoxModel> frames(1);
         if (!voxLoad(voxPath, &frames[0], &err)) {
@@ -1687,6 +1722,9 @@ class HeldItem {
             return false;
         }
         for (const std::string &p : stripFiles(reloadDir)) {
+            // base.vox is the MagicaVoxel SCENE the frames were cut from (the
+            // hunting rifle's folders carry one) -- not a frame of the strip
+            if (std::filesystem::path(p).stem() == "base") continue;
             VoxModel m;
             if (!voxLoad(p, &m, &err)) {
                 std::fprintf(stderr, "v2: gun reload frame %s: %s -- skipped\n", p.c_str(),
@@ -1708,6 +1746,43 @@ class HeldItem {
             }
             frames.push_back(std::move(m));
         }
+        // -- THE FIRE STRIP, AFTER THE RELOAD, IN THE SAME GRID AND PALETTE --
+        // Folded and fitted with the rest so the bolt lines up with the gun
+        // it is part of; counted separately so reloadFrames still means the
+        // reload.
+        const int nReload = int(frames.size()) - 1;
+        if (!fireDir.empty())
+            for (const std::string &p : stripFiles(fireDir)) {
+                if (std::filesystem::path(p).stem() == "base") continue;   // the scene, not a frame
+                VoxModel m;
+                int fx = 0, fy = 0, fz = 0;
+                if (!voxLoad(p, &m, &err) || fitFrame(frames[0], m, &fx, &fy, &fz) <= 0) {
+                    std::fprintf(stderr, "v2: gun fire frame %s -- skipped\n", p.c_str());
+                    continue;
+                }
+                frames.push_back(std::move(m));
+            }
+        const int nFire = int(frames.size()) - 1 - nReload;
+        // THE BOX WITHOUT THE FIRE STRIP, fitted on its own first -- where its
+        // middle lands in the full box is the pose's anchor (see Tool::anchor),
+        // found from where the rest pose's lowest solid corner sits in each.
+        auto restMin = [](const VoxModel &m, int out[3]) {
+            out[0] = out[1] = out[2] = 1 << 20;
+            for (int z = 0; z < m.sz; ++z)
+                for (int y = 0; y < m.sy; ++y)
+                    for (int x = 0; x < m.sx; ++x)
+                        if (m.at(x, y, z))
+                            out[0] = mini(out[0], x), out[1] = mini(out[1], y), out[2] = mini(out[2], z);
+        };
+        float anchorA[3] = {-1.0f, -1.0f, -1.0f};
+        int minA[3] = {0, 0, 0};
+        if (nFire > 0) {
+            std::vector<VoxModel> base(frames.begin(), frames.begin() + 1 + nReload);
+            fitStrip(&base);
+            anchorA[0] = 0.5f * float(base[0].sx), anchorA[1] = 0.5f * float(base[0].sy),
+            anchorA[2] = 0.5f * float(base[0].sz);
+            restMin(base[0], minA);
+        }
         foldStrip(frames, selfMergeTol);
         // ONE GRID FOR THE WHOLE STRIP, with every frame laid where it lines up
         // with the rest pose. After this they are all the same size, which is
@@ -1715,6 +1790,14 @@ class HeldItem {
         fitStrip(&frames);
 
         Tool t;
+        if (nFire > 0) {
+            int minB[3] = {0, 0, 0};
+            restMin(frames[0], minB);
+            for (int k = 0; k < 3; ++k) t.anchor[k] = anchorA[k] + float(minB[k] - minA[k]);
+            std::printf("v2: gun %s anchor %.1f %.1f %.1f (rest at %d %d %d without the fire strip, %d %d %d with; box %dx%dx%d)\n",
+                        name, t.anchor[0], t.anchor[1], t.anchor[2], minA[0], minA[1], minA[2], minB[0], minB[1],
+                        minB[2], frames[0].sx, frames[0].sy, frames[0].sz);
+        }
         t.name = name;
         t.takes = Takes::Nothing;
         t.pose = pose;
@@ -1738,14 +1821,16 @@ class HeldItem {
             if (i < 0) return false;
             t.models.push_back(i);
         }
-        t.reloadFrames = int(frames.size()) - 1;
+        t.reloadFrames = nReload;
+        t.fireFrames = nFire;
+        t.fireMs = nFire > 0 ? fireMs : 0.0f;
         // WHERE THE OPENING STOPS AND THE ROUND STARTS -- see Tool::reloadLead
         // for why this is measured off the art rather than written down, and
         // why only a gun that loads round by round is split at all.
         t.reloadLead = reloadRounds > 0 ? measureLead(frames) : 0;
         tools_.push_back(t);
-        std::printf("v2: gun %s  %d reload frames (%d opening), %dx%dx%d\n",
-                    voxPath.c_str(), t.reloadFrames, t.reloadLead, t.sx, t.sy, t.sz);
+        std::printf("v2: gun %s  %d reload frames (%d opening), %d fire frames, %dx%dx%d\n",
+                    voxPath.c_str(), t.reloadFrames, t.reloadLead, t.fireFrames, t.sx, t.sy, t.sz);
         std::fflush(stdout);
         return true;
     }
@@ -1937,13 +2022,16 @@ class HeldItem {
         nowMs_ = nowMs;
         const bool pressed = down && !eatWasDown_;
         eatWasDown_ = down;
+        if (!down) eatChain_ = false;
         if (!holdingFood()) {
             eating_ = false;
+            eatChain_ = false;
             return false;
         }
         if (!eating_) {
-            // A FRESH PRESS STARTS ONE, and nothing else does.
-            if (!pressed) return false;
+            // A FRESH PRESS STARTS ONE -- or, with the button still held after
+            // a swallow, the next mouthful (see eatChain_).
+            if (!pressed && !eatChain_) return false;
             eating_ = true;
             eatT0_ = nowMs;
             bitNow_ = true;   // the caller's cue to play the chew -- see bitNow
@@ -1954,6 +2042,7 @@ class HeldItem {
         // rather than left finished, or holding the button would eat the whole
         // stack in one press.
         eating_ = false;
+        eatChain_ = true;   // still held: the next bite follows -- see eatChain_
         consumeSelected();
         return true;
     }
@@ -2129,7 +2218,10 @@ class HeldItem {
     // frame, and for the reason the swap's note gives: a curve is the same
     // shape at any frame rate and cannot drift. Re-arming it mid-recoil simply
     // restarts the curve, which is what automatic fire should look like.
-    void kick() { recoilT0_ = nowMs_; }
+    void kick() {
+        recoilT0_ = nowMs_;
+        fireTool_ = sel_;   // ...and the fire strip starts, on this gun -- see Tool::fireFrames
+    }
 
     // -----------------------------------------------------------------------
     // THE RELOAD CYCLE -- ARM IT, ASK ABOUT IT, AND CATCH ITS END.
@@ -2431,6 +2523,13 @@ class HeldItem {
             // that is running -- so this line never has to know how many rounds
             // are left, only which third of the strip it is in.
             const size_t i = size_t(1 + reloadStrip());
+            return t.models[i < t.models.size() ? i : 0];
+        }
+        // -- ...AND AFTER A SHOT, THE BOLT -- stepped off the recoil's clock,
+        //    once, like the reload: see Tool::fireFrames --------------------
+        if (t.fireFrames > 0 && fireTool_ == sel_ && nowMs_ - recoilT0_ < double(t.fireMs)) {
+            const float k = clampf(float((nowMs_ - recoilT0_) / double(t.fireMs)), 0.0f, 0.999f);
+            const size_t i = size_t(1 + t.reloadFrames + mini(t.fireFrames - 1, int(k * float(t.fireFrames))));
             return t.models[i < t.models.size() ? i : 0];
         }
         if (!t.bow || bowFrames_ <= 0) return t.models[0];
@@ -2839,9 +2938,11 @@ class HeldItem {
         out.cam = anchor;
         const Vec3 eye(cam.pos.x, cam.pos.y, cam.pos.z);
         const Vec3 centre = eye + toWorldDir(anchor);
-        const Vec3 corner = centre - (colX * (0.5f * float(tool.sx)) +
-                                      colY * (0.5f * float(tool.sy)) +
-                                      colZ * (0.5f * float(tool.sz)));
+        // (the ANCHOR, not always the box's middle -- see Tool::anchor)
+        const float ax0 = tool.anchor[0] >= 0.0f ? tool.anchor[0] : 0.5f * float(tool.sx);
+        const float ay0 = tool.anchor[1] >= 0.0f ? tool.anchor[1] : 0.5f * float(tool.sy);
+        const float az0 = tool.anchor[2] >= 0.0f ? tool.anchor[2] : 0.5f * float(tool.sz);
+        const Vec3 corner = centre - (colX * ax0 + colY * ay0 + colZ * az0);
         out.tx = corner.x;
         out.ty = corner.y;
         out.tz = corner.z;
@@ -2875,6 +2976,7 @@ class HeldItem {
     // WHEN THE LAST ROUND WENT OFF. Far enough in the past that nothing is
     // recoiling on the first frame. See kick() and the recoil block in xform().
     double recoilT0_ = -1.0e9;
+    int fireTool_ = -1;   // the gun the last kick() fired, whose fire strip runs off recoilT0_
     // THE RELOAD, and unlike every other clock in this file it has a FLAG
     // beside it. The swing, the swap and the recoil all run once off a
     // timestamp and are over when their curve is; the reload has to be
@@ -2911,6 +3013,13 @@ class HeldItem {
     // The right button's state LAST frame, so a bite starts on the press
     // rather than on the hold -- see wantEat.
     bool eatWasDown_ = false;
+    // HOLD TO KEEP EATING (user 2026-09-30: "have it where the user can hold
+    // down left click to continously eat food until there are no ill effects
+    // left"): set by a swallow, cleared by letting go. While it is set the next
+    // bite starts with no fresh press. The caller stops it by passing down =
+    // false once there is nothing left to mend (canEat), and running out of
+    // food stops it here.
+    bool eatChain_ = false;
     bool bitNow_ = false;
     double eatT0_ = -1.0e9;
 

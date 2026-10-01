@@ -363,23 +363,8 @@ inline VoxModel egGenerateOne(int k, uint32_t seed) {
             }
     });
     // -- 2. below the ground line: the footprint, straight down (see stonegen)
-    {
-        std::vector<uint8_t> foot(size_t(g.X) * size_t(g.Y), 0), fown(size_t(g.X) * size_t(g.Y), 0);
-        for (int z = g.Z - 1; z >= G; --z)
-            for (int y = 0; y < g.Y; ++y)
-                for (int x = 0; x < g.X; ++x)
-                    if (g.v[g.id(x, y, z)]) {
-                        foot[size_t(x) + size_t(y) * size_t(g.X)] = 1;
-                        fown[size_t(x) + size_t(y) * size_t(g.X)] = owner[g.id(x, y, z)];
-                    }
-        for (int z = 0; z < G; ++z)
-            for (int y = 0; y < g.Y; ++y)
-                for (int x = 0; x < g.X; ++x)
-                    if (foot[size_t(x) + size_t(y) * size_t(g.X)]) {
-                        g.v[g.id(x, y, z)] = 1;
-                        owner[g.id(x, y, z)] = fown[size_t(x) + size_t(y) * size_t(g.X)];
-                    }
-    }
+    // ...NARROWING WITH DEPTH, from the ground-line outline -- see stonegen::sgBuryTapered.
+    stonegen::sgBuryTapered(g, G, [&](size_t from, size_t to) { owner[to] = owner[from]; });
     // -- 3. a few shallow pits: ice-polished stone is not pocked like granite
     //    weathered in place, but frost and lichen take small bites
     {

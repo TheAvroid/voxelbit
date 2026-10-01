@@ -81,6 +81,68 @@ inline int sgClass(int k) { return k < 5 ? 0 : (k < 11 ? 1 : 2); }
 // ground. Model z = sgSink is the ground line.
 inline int sgSink(int k) { return k < 5 ? 40 : (k < 11 ? 20 : 5); }
 
+// -- WHAT IS BURIED: THE GROUND-LINE OUTLINE, NARROWING WITH DEPTH --------------
+//
+// (user 2026-09-30: "you seem to be putting a slab undneath desert rocks, remove
+// the slabs under all large rocks".) Below the ground line every generator used
+// to fill the stone's WIDEST outline -- every column with stone anywhere above
+// the line, overhangs included -- straight down, 4 m deep for a big one. Buried
+// on flat ground that is invisible; on a slope the downhill side exposes it, and
+// it reads as exactly what was reported: a flat-walled slab under the rock.
+//
+// Now the buried part is the stone's outline AT the ground line (or within
+// kSgBuryRoot voxels above it -- a shallow undercut still roots), carried down
+// and eroded one voxel every kSgBuryTaper of depth, never to nothing. Exposed on
+// a slope it is the boulder's own flank turning under into the soil. `carry`
+// copies whatever per-voxel data the generator keeps (a block id, an owner) from
+// the ground-line voxel a buried column descends from.
+inline constexpr int kSgBuryTaper = 3;
+inline constexpr int kSgBuryRoot = 2;
+template <typename Grid, typename CarryF>
+inline void sgBuryTapered(Grid &g, int G, CarryF carry) {
+    const size_t plane = size_t(g.X) * size_t(g.Y);
+    std::vector<long long> src(plane, -1);
+    bool any = false;
+    for (int y = 0; y < g.Y; ++y)
+        for (int x = 0; x < g.X; ++x)
+            for (int z = G; z < std::min(g.Z, G + kSgBuryRoot); ++z)
+                if (g.v[g.id(x, y, z)]) {
+                    src[size_t(x) + size_t(y) * size_t(g.X)] = (long long)g.id(x, y, z);
+                    any = true;
+                    break;
+                }
+    if (!any)   // nothing near the line at all: the old outline, so the stone still stands
+        for (int y = 0; y < g.Y; ++y)
+            for (int x = 0; x < g.X; ++x)
+                for (int z = G; z < g.Z; ++z)
+                    if (g.v[g.id(x, y, z)]) { src[size_t(x) + size_t(y) * size_t(g.X)] = (long long)g.id(x, y, z); break; }
+    std::vector<long long> cur = src, nxt(plane, -1);
+    for (int z = G - 1, d = 1; z >= 0; --z, ++d) {
+        if (d % kSgBuryTaper == 0) {
+            size_t left = 0;
+            for (int y = 0; y < g.Y; ++y)
+                for (int x = 0; x < g.X; ++x) {
+                    const size_t c = size_t(x) + size_t(y) * size_t(g.X);
+                    nxt[c] = -1;
+                    if (cur[c] < 0) continue;
+                    const bool edge = x == 0 || y == 0 || x == g.X - 1 || y == g.Y - 1 ||
+                                      cur[c - 1] < 0 || cur[c + 1] < 0 || cur[c - size_t(g.X)] < 0 ||
+                                      cur[c + size_t(g.X)] < 0;
+                    if (!edge) nxt[c] = cur[c], ++left;
+                }
+            if (left > 0) cur.swap(nxt);   // never eroded away to nothing
+        }
+        for (int y = 0; y < g.Y; ++y)
+            for (int x = 0; x < g.X; ++x) {
+                const long long s = cur[size_t(x) + size_t(y) * size_t(g.X)];
+                if (s < 0) continue;
+                const size_t i = g.id(x, y, z);
+                g.v[i] = 1;
+                carry(size_t(s), i);
+            }
+    }
+}
+
 // -- the palette ---------------------------------------------------------------
 constexpr uint8_t SG_BUFF = 1;       // warm salmon-buff granite, light
 constexpr uint8_t SG_WARM = 2;       // warm granite, mid
@@ -522,17 +584,8 @@ inline VoxModel sgGenerateOne(int k, uint32_t seed) {
     // Invisible under the soil; it is what the base-footprint rule measures,
     // and it joins each body only through the columns that touch the line --
     // so an undercut keeps its gap.
-    {
-        std::vector<uint8_t> foot(size_t(g.X) * size_t(g.Y), 0);
-        for (int z = G; z < g.Z; ++z)
-            for (int y = 0; y < g.Y; ++y)
-                for (int x = 0; x < g.X; ++x)
-                    if (g.v[g.id(x, y, z)]) foot[size_t(x) + size_t(y) * size_t(g.X)] = 1;
-        for (int z = 0; z < G; ++z)
-            for (int y = 0; y < g.Y; ++y)
-                for (int x = 0; x < g.X; ++x)
-                    if (foot[size_t(x) + size_t(y) * size_t(g.X)]) g.v[g.id(x, y, z)] = 1;
-    }
+    // ...NARROWING WITH DEPTH, from the ground-line outline -- see sgBuryTapered.
+    sgBuryTapered(g, G, [](size_t, size_t) {});
     // -- 3. Pits: pockets bitten out of the exposed skin (above the line).
     {
         SgRng r(P.seed ^ 0x5157u);
@@ -685,11 +738,11 @@ inline bool stoneGenSelfCheck(const VoxModel &m, std::string *why) {
         maxLayer = std::max(maxLayer, c);
     }
     if (!base) return fail("nothing at z = 0");
-    if (double(base) < 0.45 * double(maxLayer)) {
-        char b[96];
-        std::snprintf(b, sizeof b, "base footprint %.2f of the widest slice (< 0.45)", double(base) / double(maxLayer));
-        return fail(b);
-    }
+    // (THE 0.45 BASE-FOOTPRINT RULE IS RETIRED, 2026-09-30: it demanded a buried
+    //  base as wide as the stone -- the slab the user asked to be rid of. The
+    //  buried part now narrows with depth; see sgBuryTapered. It only has to
+    //  exist, and be joined to the stone, which the flood below checks.)
+    (void)maxLayer;
     const size_t N = m.m.size(), sxy = size_t(m.sx) * m.sy;
     auto flood = [&](std::vector<uint8_t> &seen, std::vector<size_t> &stack, bool isSolid) {
         size_t n = 0;

@@ -70,6 +70,7 @@
 // v1's arrow and knife counts (1 and 2) are left out: v2's bow does not shoot
 // at life yet and it has no knife. Adding either is one line here.
 // ---------------------------------------------------------------------------
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -239,11 +240,27 @@ inline LifeKind lifeAtSlot(int slot) {
         // THE COD, which IS a meal -- it is most of the fish anybody eats.
         if (s < kCodCount) return {"cod", true, false};
         s -= kCodCount;
+        // THE GOLDFISH, straight after the cod as fish_ holds it; no steak.
+        if (s < kGoldfishCount) return {"goldfish", false, false};
+        s -= kGoldfishCount;
+        // THE BOUNDARY WATERS' FOUR (2026-09-30), straight after the goldfish as
+        // fish_ holds them -- every one of them a meal.
+        if (s < kPikeCount) return {"northern pike", true, false};
+        s -= kPikeCount;
+        if (s < kWalleyeCount) return {"walleye", true, false};
+        s -= kWalleyeCount;
+        if (s < kLakeTroutCount) return {"lake trout", true, false};
+        s -= kLakeTroutCount;
+        if (s < kPerchCount) return {"yellow perch", true, false};
+        s -= kPerchCount;
         if (s < kLilyCount) return {};                // a lily pad is not alive
         s -= kLilyCount;
         if (s < kDflyCount) return {"dragonfly", false, true};
         s -= kDflyCount;
-        return {"duck", false, false};                // ...and its ducklings
+        if (s < kDuckCount + kBabyCount) return {"duck", false, false};   // ...and its ducklings
+        s -= kDuckCount + kBabyCount;
+        if (s < kLoonCount) return {"loon", true, false};   // the Boundary Waters' (2026-09-30)
+        return {};                                    // a still far lily pad -- see LakeLife::farPadTick
     }
     s -= kLakeSlots;
     // -- the songbirds in the air (render/birdflock.h) ----------------------
@@ -287,9 +304,15 @@ inline LifeKind lifeAtSlot(int slot) {
         // V2_AIM_DYN: 100% still and mid-leap), but three were needed off the
         // axe, and a frog leaps a metre between them -- the second and third
         // blow went where it had been.
-        if (s < kFrogCount) return {"frog", true, true};
+        // the swamp's red-eyed tree frogs too; NO MEAT (user 2026-09-30: "dont let
+        // the frog drop any meat")
+        if (s < kFrogCount + kSwampFrogCount) return {"frog", false, true};
         return {};                                          // the spare margin
     }
+    // -- THE BALD EAGLES, last in the band after the gas (user 2026-09-30: "let
+    //    the eagles be hit") -- a meal, on the ordinary rules. Everything else
+    //    back here -- particles, rounds, gas -- is not alive.
+    if (slot >= kEagleSlot0 && slot < kEagleSlot0 + kEagleSlots) return {"eagle", true, false};
     // -- and the particles, which are not alive either ----------------------
     return {};
 }
@@ -581,6 +604,28 @@ class LifeHits {
     int along(const World &w, const Vec3 &from, const Vec3 &to) const {
         int best = -1;
         float bestT = 1e30f;
+        const bool still = (to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y) +
+                               (to.z - from.z) * (to.z - from.z) < 1e-8f;
+        // -- FIRST, EXACTLY: THE NEAREST ANIMAL WHOSE OWN VOXELS IT CROSSES ----
+        //
+        // (user 2026-09-30: "make sure all of the lifes hitboxes are accurate".)
+        // The forgiving box below is what makes a fly or an ant hittable at all,
+        // but where two creatures stand together it steals shots: V2_HITBOX_AUDIT
+        // found a gecko whose every voxel answered as its neighbour, whose grown
+        // box was nearer the eye. So a real hit on a body wins first, whatever
+        // box is in front of it; the forgiveness is only for a shot that touched
+        // no body at all.
+        for (int i = 0; i < kFlyerInstances; ++i) {
+            if (!lifeAtSlot(i).alive()) continue;
+            Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
+            if (!w.flyerBox(i, &mid, &half)) continue;
+            const float t0 = hitBox(from, to, mid, half);
+            if (t0 < 0.0f || t0 >= bestT) continue;
+            float t = 0.0f;
+            if (still ? w.flyerSolidAt(i, from) : w.flyerRayBody(i, from, to, &t))
+                if (t < bestT) bestT = t, best = i;
+        }
+        if (best >= 0) return best;
         for (int i = 0; i < kFlyerInstances; ++i) {
             if (!lifeAtSlot(i).alive()) continue;
             Vec3 mid{0.0f, 0.0f, 0.0f}, half{0.0f, 0.0f, 0.0f};
@@ -597,8 +642,6 @@ class LifeHits {
                 const float t0 = hitBox(from, to, mid, half);
                 if (t0 < 0.0f || t0 >= bestT) continue;
                 float t = 0.0f;
-                const bool still = (to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y) +
-                                       (to.z - from.z) * (to.z - from.z) < 1e-8f;
                 if (still ? w.flyerSolidAt(i, from) : w.flyerRayBody(i, from, to, &t))
                     if (t < bestT) bestT = t, best = i;
                 continue;
@@ -652,7 +695,17 @@ class LifeHits {
         int needed = 0;
     };
 
-    Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow = false) {
+    // HOW MANY RIFLE ROUNDS a kind takes -- one for everything but the big game.
+    static int roundsToKill(const char *name) {
+        if (!name) return 1;
+        auto is = [name](const char *n) { return std::strcmp(name, n) == 0; };
+        if (is("moose") || is("bear") || is("polar bear")) return 3;
+        if (is("deer") || is("buck")) return 2;
+        return 1;
+    }
+
+    Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow = false,
+                bool certain = false) {
         Blow b;
         b.slot = slot;
         b.kind = kind;
@@ -669,7 +722,12 @@ class LifeHits {
         // the first one made hits two and three look like misses."
         q.flashT0 = nowMs;
         // (oneBlow without `arrow` is the axe -- see App::strikeLife)
-        const int need = (arrow && kind.arrows > 0)   ? kind.arrows
+        // A RIFLE ROUND KILLS IN ONE -- see App::arrowKill -- EXCEPT THE BIG GAME
+        // (user 2026-09-30: "make the moose 3 shot to kill. not 1. make a bear 3
+        // shot to kill. make a deer 2 shot to kill"; the bear was 2 since
+        // 2026-09-29). A buck is a deer; the cub is still one. See roundsToKill.
+        const int need = certain ? roundsToKill(kind.name)
+                         : (arrow && kind.arrows > 0)   ? kind.arrows
                          : (oneBlow && !arrow && kind.axe > 0) ? kind.axe
                          : kind.tough > 0 ? (oneBlow ? (kind.tough + 1) / 2 : kind.tough)
                          : (oneBlow || kind.frail) ? 1 : kHitsToKill;

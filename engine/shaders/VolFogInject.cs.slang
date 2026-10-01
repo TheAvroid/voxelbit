@@ -106,7 +106,8 @@ void main(uint3 tid: SV_DispatchThreadID)
     //    400 m at the swamp's seam as its blackwater is. The haze above is a
     //    datum at y = 0 and is nothing up here; this sits on the swamp itself.
     if (gMistX > -1.0e29f) {
-        const float kMist = 0.010f, kMistH = 3.0f;
+        // 25% thinner (user 2026-09-29: "lower the the fog in the swamp by 25%"): 0.010 -> 0.0075
+        const float kMist = 0.0075f, kMistH = 3.0f;
         const float w = saturate((gMistX + 200.0f - p.x) / 400.0f);
         density += w * kMist * exp(-max(0.0f, p.y - gMistY) / kMistH);
     }

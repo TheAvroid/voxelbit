@@ -35,7 +35,13 @@
 namespace v2 {
 namespace duckgen {
 
-enum Species : int { kHen = 0, kDuckling, kSpeciesCount };
+// ...AND THE COMMON LOON (user 2026-09-30, the birch overhaul) -- the Boundary
+// Waters' own bird. Wikipedia: 66-91 cm, breeding adults "a broad black head
+// and neck with a greenish ... sheen, blackish upperparts" -- the back
+// CHECKERED white -- "pure white underparts", a white NECKLACE of stripes, a
+// dagger of a black bill and a red eye. It rides LOW, and it does not dabble,
+// it DIVES: the kDabble clip is its dive (see diveOf), slipping forward and under.
+enum Species : int { kHen = 0, kDuckling, kLoon, kSpeciesCount };
 enum Clip : int { kSwim = 0, kDabble, kPreen, kLook, kClipCount };
 
 // frames and rate of each clip -- see the note above
@@ -51,6 +57,8 @@ struct Body {
 };
 inline Body bodyOf(Species sp) {
     if (sp == kDuckling) return {0.46f, 0.28f, 0.22f, 0.10f, 0.10f, 0.07f, 0.02f, 1.0f};
+    // the loon: long, low, a thick neck, the dagger bill, the tail flat
+    if (sp == kLoon) return {1.05f, 0.46f, 0.36f, 0.17f, 0.11f, 0.20f, 0.0f, 1.0f};
     return {0.72f, 0.36f, 0.26f, 0.20f, 0.09f, 0.13f, 0.06f, 1.0f};
 }
 
@@ -100,6 +108,19 @@ inline Pose poseOf(int clip, int f) {
     return p;
 }
 
+// THE LOON'S DIVE, on the dabble's sixteen frames: the head goes forward and
+// down, the body tips a little after it, and it slides under -- nearly gone by
+// the last frame (the population stops drawing it there, see LakeLife::putLoon).
+inline Pose diveOf(int f) {
+    Pose p;
+    const float u = float(std::clamp(f, 0, 15)) / 15.0f;
+    p.hFwd = 0.06f * std::min(1.0f, u * 3.0f);
+    p.hPitch = -0.45f * std::min(1.0f, u * 2.5f);
+    p.pitch = 0.35f * std::min(1.0f, u * 1.6f);
+    p.bob = -0.34f * u * u;
+    return p;
+}
+
 inline float sdEll(float x, float y, float z, float rx, float ry, float rz) {
     const float q = std::sqrt((x / rx) * (x / rx) + (y / ry) * (y / ry) + (z / rz) * (z / rz));
     return (q - 1.0f) * std::min(rx, std::min(ry, rz));
@@ -115,7 +136,8 @@ inline float hashf(int a, int b, int c, uint32_t salt) {
 inline VoxModel render(Species sp, const Pose &ps) {
     const Body b = bodyOf(sp);
     constexpr float V = 0.1f;
-    const bool hen = sp == kHen;
+    const bool loon = sp == kLoon;
+    const bool hen = sp == kHen || loon;   // (the adult's grid, neck and patterning)
     const float span = b.len + 0.25f;
     const int SX = hen ? 5 : 3, SY = int(std::ceil(span / V)) + 1, SZ = hen ? 12 : 9;
     const float cx = 0.5f * float(SX) * V, cy = 0.5f * float(SY) * V, wz = 0.5f * float(SZ) * V;   // the waterline
@@ -154,7 +176,14 @@ inline VoxModel render(Species sp, const Pose &ps) {
         return uint8_t(++np);
     };
     uint8_t body[3], back, head, tail, bill, eye, feet, speculum, stripe;
-    if (hen) {
+    if (loon) {
+        // black, the back checkered white, white below, the black-green head,
+        // the white necklace (`stripe`), the black bill and the RED eye
+        body[0] = add(26, 28, 30), body[1] = add(20, 22, 24), body[2] = add(34, 36, 38);
+        back = add(236, 236, 232), head = add(18, 26, 24), tail = body[1];
+        bill = add(30, 32, 34), eye = add(128, 24, 24), feet = add(40, 40, 44);   // a dark red: one voxel of it is the whole face
+        speculum = add(232, 232, 228), stripe = add(240, 240, 236);
+    } else if (hen) {
         body[0] = add(163, 95, 69), body[1] = add(153, 90, 65), body[2] = add(143, 84, 61);
         back = add(134, 78, 58), head = add(157, 126, 100), tail = add(68, 67, 62);
         bill = add(173, 101, 73), eye = add(20, 18, 16), feet = add(236, 132, 40);
@@ -198,12 +227,28 @@ inline VoxModel render(Species sp, const Pose &ps) {
                     const float wx = lx - ax, wy = ly - ay, wz2 = lz - az;
                     const float tt = std::clamp((wx * vx + wy * vy + wz2 * vz) / std::max(1e-6f, vx * vx + vy * vy + vz * vz), 0.0f, 1.0f);
                     const float qx = wx - vx * tt, qy = wy - vy * tt, qz = wz2 - vz * tt;
-                    dNeck = std::sqrt(qx * qx + qy * qy + qz * qz) - (hen ? 0.055f : 0.06f);
+                    dNeck = std::sqrt(qx * qx + qy * qy + qz * qz) - (loon ? 0.065f : hen ? 0.055f : 0.06f);
                 }
                 const float dd = std::min(d, std::min(dHead, dNeck));
                 if (dd > 0.0f) continue;
                 const float h = hashf(x, y, z, hen ? 0xD0CEu : 0xD0C1u);
                 uint8_t c = body[h < 0.4f ? 0 : h < 0.75f ? 1 : 2];
+                if (loon) {
+                    if (dHead <= std::min(d, dNeck) || (dNeck < d && lz > neckZ + 0.03f)) {
+                        // the necklace: a band of white stripes round the neck
+                        const float nb = lz - (neckZ + 0.07f);
+                        c = (dNeck < dHead && nb > 0.0f && nb < 0.035f && h < 0.65f) ? stripe : head;
+                    } else if (lz < -0.02f) {
+                        c = speculum;   // the white underparts
+                    } else {
+                        // THE CHECKERBOARD: white squares on the black back, finer
+                        // spots down the flanks
+                        const bool sq = ((int(std::floor((lx + 1.0f) / 0.09f)) + int(std::floor((ly + 2.0f) / 0.09f))) & 1) != 0;
+                        c = (lz > 0.02f) ? (sq ? back : body[h < 0.5f ? 0 : 1]) : (h < 0.14f ? back : body[h < 0.6f ? 1 : 2]);
+                    }
+                    at(x, y, z) = c;
+                    continue;
+                }
                 if (dHead <= std::min(d, dNeck) || (dNeck < d && lz > neckZ + 0.03f)) {
                     c = head;
                 } else {
@@ -215,10 +260,10 @@ inline VoxModel render(Species sp, const Pose &ps) {
             }
     // -- THE THIN PARTS, RASTERISED -----------------------------------------
     {
-        // the bill: flat, out from the face
-        for (float t = 0.0f; t <= 1.0f; t += 0.25f) {
+        // the bill: flat, out from the face (the loon's a straight dagger)
+        for (float t = 0.0f; t <= 1.0f; t += loon ? 0.125f : 0.25f) {
             float bx, by, bz;
-            headPt(0.0f, b.headR * 0.6f + t * b.billLen, -0.02f - 0.02f * t, &bx, &by, &bz);
+            headPt(0.0f, b.headR * 0.6f + t * b.billLen, loon ? -0.015f - 0.01f * t : -0.02f - 0.02f * t, &bx, &by, &bz);
             put(bx, by, bz, bill, true);
         }
         // the eye, each side, and the dark eye-stripe through it
@@ -226,8 +271,10 @@ inline VoxModel render(Species sp, const Pose &ps) {
             float ex, ey, ez;
             headPt(float(e) * b.headR * 0.95f, b.headR * 0.25f, 0.02f, &ex, &ey, &ez);
             put(ex, ey, ez, eye, true);
-            headPt(float(e) * b.headR * 0.95f, -b.headR * 0.2f, 0.02f, &ex, &ey, &ez);
-            put(ex, ey, ez, stripe, false);
+            if (!loon) {
+                headPt(float(e) * b.headR * 0.95f, -b.headR * 0.2f, 0.02f, &ex, &ey, &ez);
+                put(ex, ey, ez, stripe, false);
+            }
         }
         // the crown of a duckling is dark
         if (!hen) {
@@ -246,7 +293,9 @@ inline VoxModel render(Species sp, const Pose &ps) {
     return m;
 }
 
-inline VoxModel frame(Species sp, int clip, int f) { return render(sp, poseOf(clip, f)); }
+inline VoxModel frame(Species sp, int clip, int f) {
+    return render(sp, (sp == kLoon && clip == kDabble) ? diveOf(f) : poseOf(clip, f));
+}
 
 }  // namespace duckgen
 }  // namespace v2

@@ -54,9 +54,12 @@
         case Input::Key::Right: videoEdit_.step(1); break;
         case Input::Key::Del:
         case Input::Key::Backspace: videoEdit_.deleteSelected(); break;
-        // R STILL RECORDS. The panel goes and the next take starts, so the
-        // key that made this take is the key that makes the next one.
+        // TAB+R STILL RECORDS. The panel goes and the next take starts,
+        // so the key that made this take is the key that makes the next one.
+        // (Plain R is the reload now -- see onKeyEvent.)
         case Input::Key::R:
+            if (!tabHeld() && !e.hasModifier(Input::Modifier::Ctrl)) break;
+            [[fallthrough]];
         case Input::Key::F9:
             closeVideoEditor();
             toggleRecording();
@@ -92,6 +95,45 @@
     // why there is no first-move special case here -- the cursor is always
     // already where the last warp put it.
     // -----------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // A CROSS, NOT AN ARROW, WHILE A MENU HAS THE MOUSE (user 2026-09-29:
+    // "make the cursor when holding g a cross. same thing for the settings
+    // menu").
+    //
+    // GLFW answers every WM_SETCURSOR itself -- the arrow, on each mouse move
+    // -- so a SetCursor from here would be undone the next time the pointer
+    // moved. Falcor keeps the GLFW handle (and so glfwSetCursor) private; the
+    // HWND is what it gives us, so the window's procedure is SUBCLASSED, once,
+    // and a client-area WM_SETCURSOR is answered with the cross while
+    // gMenuCross is set. Everything else goes straight through to GLFW.
+    // -----------------------------------------------------------------------
+    static inline std::atomic<bool> gMenuCross{false};
+    static inline WNDPROC gGlfwProc = nullptr;
+    static LRESULT CALLBACK crossProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gMenuCross.load()) {
+            ::SetCursor(::LoadCursor(nullptr, IDC_CROSS));
+            return TRUE;
+        }
+        return ::CallWindowProcW(gGlfwProc, h, msg, wp, lp);
+    }
+    // Once a frame: is a menu up with the mouse free? The first call hooks the
+    // window; a change is applied at once, not on the next mouse move.
+    void updateMenuCursor() {
+        if (!getWindow() || opt_.background) return;
+        HWND hwnd = (HWND)getWindow()->getApiHandle();
+        if (!hwnd) return;
+        if (!gGlfwProc)
+            gGlfwProc = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
+                                                                     reinterpret_cast<LONG_PTR>(&crossProc)));
+        const bool want = !looking_ && (biomeMenu_ || menuOpen_);
+        if (want == gMenuCross.load()) return;
+        gMenuCross = want;
+        POINT p{};
+        RECT rc{};
+        if (::GetCursorPos(&p) && ::ScreenToClient(hwnd, &p) && ::GetClientRect(hwnd, &rc) && ::PtInRect(&rc, p))
+            ::SetCursor(::LoadCursor(nullptr, want ? IDC_CROSS : IDC_ARROW));
+    }
+
     void setCapture(bool on) {
         // BACK IN THE WORLD IS BACK AT THE BOTTOM OF THE LADDER. Without
         // this, clicking in after two presses would leave the NEXT ESC on
@@ -334,6 +376,7 @@
         // BEFORE THE LOOK. applyMouseLook is what warps the cursor, so asking
         // afterwards would still spend one frame with the pointer in our fist.
         releaseMouseOffFocus();
+        updateMenuCursor();   // the cross over the [G] and settings menus
         bool turned = applyMouseLook();
 
         // The arrows scrub the CLOCK, not the sun directly: with a cycle
@@ -521,6 +564,80 @@
             steps_.update(dt, (afoot && grass) ? 1.0f : 0.0f);
         }
 
+        // -- ...OR A FOOTFALL PER STEP (player/footsteps.h) -----------------
+        //
+        // THE STRIDE FOLLOWS THE SPEED, the way legs do: stride = 0.35 v + 0.45
+        // metres, so a 1.4 m/s stroll is ~1.5 steps a second, the 4.97 walk
+        // ~2.2, a sprint ~2.4 with a far longer stride. Distance, not time:
+        // like the loop above it is measured from the ground covered, so a
+        // shove or a slide reads honestly, and stopping mid-stride holds the
+        // phase at 0.6 -- the next walk's first foot lands after 40 % of a
+        // stride, promptly but not on the key press.
+        //
+        // A LANDING is the step the loop could never make: the vertical speed
+        // on the frame before touching down picks its weight, from a hop (4 m/s,
+        // silent -- a normal step covers it) to a 14 m/s drop.
+        if (feet_.ready()) {
+            const Vec3 at = player_.pos;
+            const float dx = at.x - stepLastX_, dz = at.z - stepLastZ_;
+            const float moved = std::sqrt(dx * dx + dz * dz);
+            stepLastX_ = at.x;
+            stepLastZ_ = at.z;
+            const float speed = moved / maxf(dt, 1e-4f);
+            const bool grounded = player_.onGround && !player_.fly && !player_.swimming();
+            const bool afoot = grounded && speed > kStepMoveMs && moved < kVitTeleportM;
+
+            // THE GROUND UNDERFOOT, asked only when a foot is about to land
+            auto underfoot = [&]() -> Footsteps::Ground {
+                VoxelTerrain &t = world_.terrain;
+                const float wt = waterTopAt(at.x, at.z);
+                if (wt > -1.0e29f && wt > at.y + 0.03f) return Footsteps::kWater;   // wading
+                if (world_.levelOn()) return Footsteps::kStone;
+                if (t.desertMix(at.x, at.z) >= 0.5f) return Footsteps::kSand;
+                if (t.snowDepthM(at.x, at.z) >= 0.05f) return Footsteps::kSnow;
+                const int ci = int(std::floor(at.x / VOXEL_M)), cj = int(std::floor(at.z / VOXEL_M));
+                TerrainMemo memo;
+                const uint8_t m = t.topMaterial(ci, cj, t.heightVox(ci, cj, memo), memo);
+                if (isSnow(m)) return Footsteps::kSnow;
+                if (isIce(m)) return Footsteps::kIce;
+                if (isSand(m)) return Footsteps::kSand;
+                if (m == mat::ROCK || m == mat::BEDROCK || (m >= mat::STONE_0 && m < mat::STONE_0 + mat::STONE_COUNT))
+                    return Footsteps::kStone;
+                if (isLitter(m)) return Footsteps::kLeaves;
+                if (m == mat::DIRT || m == mat::SILT || m == mat::TILLED || isSoil(m) || isSeed(m))
+                    return Footsteps::kDirt;
+                // THE FOREST FLOOR: under a wood the imagery's ground ramp is
+                // needles under pine and leaf litter under broadleaf
+                if (forestGain() > 0.4f)
+                    return (t.woodBit(at.x, at.z) & (kWoodPine | kWoodSwamp)) ? Footsteps::kNeedles
+                                                                              : Footsteps::kLeaves;
+                return Footsteps::kGrass;
+            };
+
+            // A MUSHROOM: the player never touches down on one -- the landing
+            // IS the launch -- so it is its own event, not a landing.
+            if (player_.bounceCount() != feetBounces_) {
+                feetBounces_ = player_.bounceCount();
+                feet_.bounce(player_.bounceChain());
+            }
+            if (grounded && !feetWasGround_ && feetAirVy_ < -4.0f) {
+                feet_.land(underfoot(), (-feetAirVy_ - 4.0f) / 10.0f);
+                stepPhase_ = 0.3f;   // the landing WAS a footfall
+            } else if (afoot) {
+                const bool run = speed > player_.walk * 1.35f;
+                stepPhase_ += moved / (0.35f * speed + 0.45f);
+                if (stepPhase_ >= 1.0f) {
+                    stepPhase_ -= std::floor(stepPhase_);
+                    feet_.step(underfoot(), run);
+                }
+            } else if (grounded) {
+                stepPhase_ = 0.6f;
+            }
+            if (!grounded) feetAirVy_ = player_.vy;
+            feetWasGround_ = grounded;
+            feet_.tick(dt);
+        }
+
         // -- the swing -------------------------------------------------------
         //
         // POLLED, NOT LATCHED FROM THE EVENT, for the reason the X modifier on
@@ -594,7 +711,9 @@
             } else {
                 bulbArmed_ = true;
             }
-            const bool swinging = !gunInHand && !bulbInHand &&
+            // FOOD IS EATEN WITH THE LEFT BUTTON, not swung -- see the bite below.
+            const bool foodInHand = held_.holdingFood();
+            const bool swinging = !gunInHand && !bulbInHand && !foodInHand &&
                 (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_));
             // THE WIND-UP DOES THE FIRST BLOW'S HOMEWORK -- see
             // World::prepareCarve. Asked on the press, 250 ms before impact.
@@ -682,7 +801,15 @@
             // used to run and use the food up, and only then report "nothing
             // to gain"; now it does not start.
             const bool canEat = vitals_.hp < kVitHpMax || vitals_.food < kVitFoodMax;
-            const bool swallowed = held_.wantEat(drawing && canEat, simMs_);
+            // -- ...AND THE LEFT BUTTON, HELD, KEEPS EATING (user 2026-09-30:
+            //    "hold down left click to continously eat food until there are
+            //    no ill effects left") -- bite after bite while it is down, and
+            //    it stops by itself the moment health and hunger are both full
+            //    (canEat) or the stack runs out. The right button still takes
+            //    one bite a press, as it did.
+            const bool eatLmb = (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Left)) &&
+                                looking_ && !menuOpen_ && swingArmed_;   // not the click that took the mouse
+            const bool swallowed = held_.wantEat((drawing || eatLmb) && canEat, simMs_);
             // THE CHEW GOES WITH THE BITE STARTING, not with it finishing --
             // see ToolSounds::eat. AFTER wantEat, because that is what raises
             // the edge; reading it first would play last frame's bite.
@@ -1155,9 +1282,11 @@
                         // what is still connected to the model's bottom rather
                         // than by what kind of thing it is.
                         if (dug && physics_.available() &&
-                            (lastSwing_.kind == Swing::Trunk || lastSwing_.kind == Swing::Rock))
+                            (lastSwing_.kind == Swing::Trunk || lastSwing_.kind == Swing::Rock)) {
                             felled_ = world_.fellTree(physics_, lastSwing_.solid, lastSwing_.dir,
                                                       simMs_);
+                            if (felled_) birds_.startle(lastSwing_.point, 30.0f);
+                        }
 
                         // ...AND SO DOES WHATEVER WAS STANDING ON THE GROUND
                         // THAT JUST LEFT. The rule above is about one model's

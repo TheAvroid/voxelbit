@@ -117,10 +117,15 @@
             // slot is stowed as it spills (stowPile keeps a stack's count for
             // the one drop that stands for it): what you carry after the
             // respawn is what you go back for.
+            // -- ...EXCEPT THE KIT (user 2026-09-30: "when you die have the
+            //    player spawn back with the axe and rifle again") -----------
+            // The stone axe and the hunting rifle are what the wood hands you
+            // at the start, so they are what you get up holding: they never
+            // spill, and nothing on the ground can stack a second set onto them.
             int spilled = 0;
             for (int i = 0; i < held_.count(); ++i) {
                 const Tool &t = held_.tool(i);
-                if (!t.carried || t.models.empty()) continue;
+                if (!t.carried || t.models.empty() || kitTool(i)) continue;
                 // THE POOL HOLDS kDropSlots: past that a spill would recycle
                 // one already on the ground and the item would be gone for
                 // good, so the rest of the pack stays in it.
@@ -131,7 +136,7 @@
                 held_.stowPile(i);
                 ++spilled;
             }
-            held_.shown = false;   // an empty hand until something is picked up
+            held_.shown = false;   // nothing in the hand while the body drifts up
             if (spilled)
                 std::printf("v2: dropped %d item(s) where you fell\n", spilled);
         }
@@ -145,12 +150,32 @@
             pos_ = player_.eyePosition();
             vitals_.reset(player_.pos);
             vitLastHp_ = kVitHpMax;
+            // THE KIT, BACK IN THE HAND: the axe and the hunting rifle, the
+            // rifle's magazine full, the axe up -- see kitTool.
+            int axe = -1;
+            for (int i = 0; i < held_.count(); ++i)
+                if (kitTool(i)) {
+                    held_.give(i);
+                    if (i != huntTool_) axe = i;
+                }
+            if (!world_.levelOn()) {
+                if (huntTool_ >= 0) setGunAmmo(huntTool_, gunMagOf(huntTool_));
+                if (axe >= 0) held_.select(axe);
+                held_.shown = true;
+            }
             int carried = 0;
             for (int i = 0; i < held_.count(); ++i)
                 if (held_.tool(i).carried && !held_.tool(i).models.empty()) ++carried;
             std::printf("v2: respawned -- %d item(s) carried; the rest wait where you fell\n", carried);
             std::fflush(stdout);
         }
+    }
+
+    // THE WOOD'S STARTING KIT -- the stone axe and the hunting rifle; what a
+    // death keeps and a respawn hands back.
+    bool kitTool(int i) const {
+        if (i < 0 || i >= held_.count() || world_.levelOn()) return false;   // the arcade has its own
+        return i == huntTool_ || std::string(held_.tool(i).name) == "stone axe";
     }
 
     void publishLife() {
@@ -279,14 +304,17 @@
     // and the note over Arrows::LifeF.
     // -----------------------------------------------------------------------
     // -1 missed; -2 hit and killed (the shaft drops); else the slot it now stands in.
-    int arrowKill(const Vec3 &from, const Vec3 &p) {
+    // `certain`: a round, not a shaft -- it kills whatever it hits, however
+    // many arrows or blows that animal would take (user 2026-09-29: "make the
+    // rifle kill all of life in 1 hit").
+    int arrowKill(const Vec3 &from, const Vec3 &p, bool certain = false) {
         if (!world_.flyersLoaded()) return -1;
         const int slot = lifeHits_.along(world_, from, p);
         if (slot < 0) return -1;
         const LifeKind kind = lifeKindAt(slot);
         if (!kind.alive()) return -1;
         // ONE SHOT, WHATEVER IT IS. v1's arrow count is 1 for everything.
-        const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true);
+        const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true, certain);
         if (!b.landed) return -1;
         if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots) bunnies_.provoke(slot - kMarchSlot0);
         particles_.hitSparks(b.at, simMs_, /*red=*/true);
@@ -295,17 +323,22 @@
         vitals_.onAttack();
         if (!b.killed) {
             toolSfx_.lifeHit();
+            static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // the hunt test counts wounds too
+            if (kSay) {
+                std::printf("v2: %s hit the %s -- %d of %d\n", certain ? "a round" : "an arrow", kind.name, b.hits, b.needed);
+                std::fflush(stdout);
+            }
             return slot;
         }
         toolSfx_.lifeKilled();
-        v2::crumbAction("killing the %s (arrow) at (%.1f, %.1f, %.1f)", kind.name, p.x,
-                        p.y, p.z);
+        v2::crumbAction("killing the %s (%s) at (%.1f, %.1f, %.1f)", kind.name, certain ? "round" : "arrow",
+                        p.x, p.y, p.z);
         lastPieces_ = world_.shatterFlyer(physics_, slot, p, simMs_);
         particles_.deathBurst(b.at, simMs_);
         if (kind.meat) dropMeatAt(b.at, kind.steaks);
         killLifeAt(slot);
         lifeHits_.clear(slot);
-        std::printf("v2: an arrow killed the %s -- %d pieces%s\n", kind.name, lastPieces_,
+        std::printf("v2: %s killed the %s -- %d pieces%s\n", certain ? "a round" : "an arrow", kind.name, lastPieces_,
                     kind.meat ? ", left a steak" : "");
         std::fflush(stdout);
         return -2;
@@ -442,21 +475,28 @@
     int heldGun() const {
         if (rifleInHand()) return rifleTool_;
         if (pistolInHand()) return pistolTool_;
+        if (huntTool_ >= 0 && held_.ready() && held_.selected() == huntTool_ && held_.carrying())
+            return huntTool_;
         return -1;
     }
     bool holdingGun() const { return heldGun() >= 0; }
     bool isGun(int tool) const {
-        return tool >= 0 && (tool == rifleTool_ || tool == pistolTool_);
+        return tool >= 0 && (tool == rifleTool_ || tool == pistolTool_ || tool == huntTool_);
     }
-    int gunMagOf(int tool) const { return tool == pistolTool_ ? kPistolMag : kRifleMag; }
-    int gunAmmoOf(int tool) const { return tool == pistolTool_ ? pistolAmmo_ : rifleAmmo_; }
+    int gunMagOf(int tool) const {
+        return tool == pistolTool_ ? kPistolMag : tool == huntTool_ ? kHuntMag : kRifleMag;
+    }
+    int gunAmmoOf(int tool) const {
+        return tool == pistolTool_ ? pistolAmmo_ : tool == huntTool_ ? huntAmmo_ : rifleAmmo_;
+    }
     void setGunAmmo(int tool, int n) {
         if (tool == pistolTool_) pistolAmmo_ = n;
+        else if (tool == huntTool_) huntAmmo_ = n;
         else if (tool == rifleTool_) rifleAmmo_ = n;
     }
     // HOW OFTEN IT MAY GO OFF. See kPistolIntervalMs for why they differ.
     double gunIntervalOf(int tool) const {
-        return tool == pistolTool_ ? kPistolIntervalMs : kBulletIntervalMs;
+        return tool == pistolTool_ ? kPistolIntervalMs : tool == huntTool_ ? kHuntIntervalMs : kBulletIntervalMs;
     }
 
     // -----------------------------------------------------------------------
@@ -566,10 +606,87 @@
         // So it is aimed at a point ON the view axis, kBulletConvergeM away.
         // The line now starts at the barrel and passes through the crosshair,
         // which is what a sighted-in weapon does and what the eye expects.
-        const Vec3 converge = pos_ + aim * kBulletConvergeM;
+        // -- ...AT THE ANIMAL UNDER THE CROSSHAIR, IF THERE IS ONE (user
+        //    2026-09-29, the hunting rifle: "make the rifle kill all of life in
+        //    1 hit") -----------------------------------------------------------
+        // A fixed 60 m point is right for a wall across a map and wrong for a
+        // porcupine at 8: the round is still 87% of the muzzle's offset off the
+        // view axis there, and --hunt-test put five rounds past one without a
+        // hit. So the view ray is asked first; if it meets a living thing, the
+        // round converges ON it, and it goes where the crosshair is.
+        float convergeM = kBulletConvergeM;
+        int aimSlot = -1;
+        float aimLocal[3] = {0, 0, 0};
+        if (world_.flyersLoaded()) {
+            const int s = lifeHits_.along(world_, pos_, pos_ + aim * kBulletRangeM);
+            Vec3 at{0, 0, 0};
+            float r = 0.0f;
+            if (s >= 0 && world_.flyerAt(s, &at, &r)) {
+                // THE POINT OF THE BODY THE CROSSHAIR IS ON, not its middle: a
+                // big animal's own voxels where it has them, else its centre
+                Vec3 hit = at;
+                float t = 0.0f;
+                if (world_.flyerRayBody(s, pos_, pos_ + aim * kBulletRangeM, &t)) hit = pos_ + aim * (kBulletRangeM * t);
+                convergeM = maxf(1.0f, length(hit - pos_));
+                if (world_.flyerLocalVox(s, hit, aimLocal, nullptr)) aimSlot = s;
+            }
+        }
+        // -- ...OR THE GROUND UNDER IT, AND ZEROED FOR THE DROP (user
+        //    2026-09-30: every object under one gravity -- core/physrules.h) --
+        // A round falls now, so the gun is sighted in on what the crosshair is
+        // actually on: the view ray is marched against the ground (every 0.5 m
+        // out to where it would already have met the animal or the fixed
+        // point), and the launch is tipped up by the drop over that flight,
+        // 1/2 g t^2, so the arc lands where you point.
+        if (!world_.levelOn()) {   // (the arcade is a level, not the terrain)
+            for (float d = 1.0f; d < convergeM; d += 0.5f) {
+                const Vec3 p = pos_ + aim * d;
+                const float gy = float(world_.terrain.heightVox(int(std::floor(p.x / VOXEL_M)),
+                                                                int(std::floor(p.z / VOXEL_M))) + 1) * VOXEL_M;
+                if (p.y <= gy) { convergeM = d; break; }
+            }
+        }
+        Vec3 converge = pos_ + aim * convergeM;
+        const bool hunt = tool == huntTool_;
+        const float muzzle = hunt ? kMuzzleHunt : kMuzzleRifle;
+        {
+            const float t = length(converge - from) / muzzle;
+            converge.y += 0.5f * kBulletDrop * t * t;
+        }
         Vec3 dir = converge - from;
         if (lengthSq(dir) < 1e-6f) dir = aim;
-        bullets_.launch(from, dir);
+        // THE HUNTING RIFLE'S CRATER IS TWICE THE ASSAULT RIFLE'S (user
+        // 2026-09-29: "double the size of the sphere of the chunk the hunting
+        // rifle bullet takes out of the terrain").
+        const int round = bullets_.launch(from, dir, hunt ? 2 * kBulletChipVox : kBulletChipVox, muzzle);
+        // ...AND IT FOLLOWS THAT ANIMAL -- see Bullets::steer and steerRounds
+        if (round >= 0 && round < kBulletRounds) {
+            RoundAim &ra = roundAim_[size_t(round)];
+            ra.slot = aimSlot;
+            for (int k = 0; k < 3; ++k) ra.local[k] = aimLocal[k];
+            ra.kind = aimSlot >= 0 ? lifeKindAt(aimSlot).name : nullptr;
+            static const bool kSayAim = std::getenv("V2_HUNT_TEST") != nullptr;
+            if (kSayAim) {
+                std::printf("v2: aim -- %s%s, converging at %.1f m\n", aimSlot >= 0 ? "on the " : "on nothing",
+                            aimSlot >= 0 ? ra.kind : "", double(convergeM));
+                std::fflush(stdout);
+            }
+        }
+        // -- THE MUZZLE FLASH (user 2026-09-30: "also add muzzleflash to the
+        //    guns") -- a cone of glowing embers out of the barrel for a few
+        //    frames, lighting what is round it -- see Particles::muzzleFlash.
+        particles_.muzzleFlash(from, normalize(dir), simMs_, hunt);
+        // ...AND EVERY DEER IN EARSHOT HEARS IT -- a miss sends them running
+        // (see Bunnies::hearShot). Not in the arcade, which has no life.
+        if (!world_.levelOn()) {
+            const int heard = bunnies_.hearShot(pos_, kShotHeardM);
+            birds_.startle(pos_, 45.0f);   // ...and the perched birds flush (user 2026-09-30, point 4)
+            static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;
+            if (heard > 0 && (opt_.swingLog || kSay)) {
+                std::printf("v2: the shot sent %d animal(s) running\n", heard);
+                std::fflush(stdout);
+            }
+        }
         held_.kick();
         // THE BANG GOES WITH THE ROUND, on the frame it leaves the barrel and
         // not with the click -- everything above this line can still refuse the
@@ -694,7 +811,7 @@
         for (int i = 0; i < kParticleSlots; ++i)
             if (particles_.at(i, &sp, &smoke, simMs_) && !smoke) offer(sp);
         // ...AND THE ROUNDS IN FLIGHT, which are the same voxel travelling.
-        for (int i = 0; i < kBulletSlots; ++i)
+        for (int i = 0; i < kBulletRounds; ++i)
             if (bullets_.at(i, &sp)) offer(sp);
         // ...AND THE FIREFLIES, once they wear that voxel too (user 2026-09-17:
         // "have the lightning bug at night share the same lit voxel as the
@@ -944,8 +1061,24 @@
         // eventually; a hole never did.
         if (wetColumnAt(at.x, at.z) && at.y < waterTopAt(at.x, at.z)) return;
         const Vec3 from = at - dir * 0.4f;
-        const Swing sw = swingRay(wideWalkWorld(kArrowSolidsM), from, dir);
+        Swing sw = swingRay(wideWalkWorld(kArrowSolidsM), from, dir);
+        // -- ...OR A LOOSE BODY, which swingRay cannot see (user 2026-09-29:
+        //    "make sure the bullet can damage everything") -- a felled trunk,
+        //    its pieces, a chip. Asked the way the axe asks, nearer wins.
+        {
+            DebrisHit dh;
+            if (world_.debrisRay(from, dir, 1.2f, &dh)) {
+                const Swing ls = looseSwing(dh, from, dir);
+                if (!sw.hit || ls.dist < sw.dist) {
+                    sw = ls;
+                    lastDebris_ = dh;
+                }
+            }
+        }
         if (!sw.hit) return;
+        // A HIVE SHOT IS A HIVE STRUCK -- the axe's own rule
+        if ((sw.kind == Swing::Rock || sw.kind == Swing::Trunk) && sw.solid.modelKind == 5)
+            bees_.anger(sw.point, kBeeAngerM);
 
         // The swing's own three arms, at the chip's radius. Braced exactly as
         // they are there, and for the reason written over them: an else that
@@ -986,9 +1119,10 @@
         // returning early on an empty chip would skip the one case that
         // matters. The swing guards on `dug` alone for the same reason.
         if (dug && physics_.available()) {
-            if (sw.kind == Swing::Trunk || sw.kind == Swing::Rock)
+            if (sw.kind == Swing::Trunk || sw.kind == Swing::Rock) {
                 felled_ = world_.fellTree(physics_, sw.solid, sw.dir, simMs_);
-            else if (sw.kind == Swing::Ground)
+                if (felled_) birds_.startle(sw.point, 30.0f);   // the crash flushes the wood round it
+            } else if (sw.kind == Swing::Ground)
                 world_.dropUndermined(physics_, sw.point, simMs_);
         }
         if (!dug || n <= 0) return;
@@ -1110,7 +1244,11 @@
             // NOT FRAIL. `frail` is v1's one-hit rule and it belongs to the
             // WORM, which is the row above and the only thing here small
             // enough for it.
-            case kMarchGecko:      return {"gecko", true, false};
+            // NO MEAT FROM A GECKO, either of them (user 2026-09-30: "dont let
+            // the gecko drop any meat") -- the green one is named here too,
+            // or the default below would hand it a steak.
+            case kMarchGecko:      return {"gecko", false, false};
+            case kMarchGreenGecko: return {"gecko", false, false};
             case kMarchCobra:      return {"cobra", true, false};
             case kMarchScorpion:   return {"scorpion", true, false};
             case kMarchFlamingo:   return {"flamingo", true, false};
@@ -1144,6 +1282,16 @@
             // THE MOOSE (user 2026-09-29: "make the moose 3 hits to kill. 10 hits
             // if its not the axe or arrow") -- the big three's rules exactly.
             case kMarchMoose:      return {"moose", true, false, 10, 3, 3, 2};
+            // THE BOUNDARY WATERS' (2026-09-30): the whitetail is a deer by the
+            // deer's rules; the wolf is big enough for them too; the beaver,
+            // hare and grouse are a meal each; a chipmunk is a mouthful.
+            case kMarchWhitetail:     return {"deer", true, false, 10, 3, 3, 2};
+            case kMarchWhitetailBuck: return {"buck", true, false, 10, 3, 3, 2};
+            case kMarchWolf:          return {"wolf", true, false, 10, 3, 3, 2};
+            case kMarchBeaver:        return {"beaver", true, false};
+            case kMarchHare:          return {"hare", true, false};
+            case kMarchGrouse:        return {"grouse", true, false};
+            case kMarchChipmunk:      return {"chipmunk", false, false};
             // ...AND THE TRAP IS CLOSED. A row that exists in kMarchSpec is an
             // animal: it is alive and it leaves meat unless a case above says
             // otherwise. Only an index past the table is "not life".
@@ -1182,6 +1330,8 @@
         if (s < kButtonSlots) return false;   // a button is not alive
         s -= kButtonSlots;
         if (s < kCritterSlots) return critters_.killSlot(s);
+        // ...and the eagles, at the very end of the band (ai/eagles.h)
+        if (slot >= kEagleSlot0 && slot < kEagleSlot0 + kEagleSlots) return eagles_.killSlot(slot - kEagleSlot0);
         return false;   // the particles
     }
 

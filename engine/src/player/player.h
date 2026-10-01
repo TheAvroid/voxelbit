@@ -205,8 +205,15 @@ class Player {
     // notch feels like the same change. It survives landing: the next take-off
     // is at the speed you chose.
     float flySpeedMul = 1.0f;
-    static constexpr float kFlySpeedMin = 0.25f, kFlySpeedMax = 8.0f, kFlySpeedStep = 1.25f;
+    // DOWN TO A STOP (user 2026-09-30: "let me scroll down the flight speed
+    // untill it stops. then I can scroll up again"): the notches run down to
+    // kFlySpeedMin and the next one is ZERO -- hovering, not moving -- and the
+    // first notch up from zero lands back on kFlySpeedMin.
+    static constexpr float kFlySpeedMin = 0.05f, kFlySpeedMax = 8.0f, kFlySpeedStep = 1.25f;
     void nudgeFlySpeed(float notches) {
+        if (notches < 0.0f && flySpeedMul <= kFlySpeedMin * 1.001f) { flySpeedMul = 0.0f; return; }   // the stop
+        if (notches > 0.0f && flySpeedMul <= 0.0f) { flySpeedMul = kFlySpeedMin; return; }          // and off it
+        if (flySpeedMul <= 0.0f) return;
         flySpeedMul = clampf(flySpeedMul * powf(kFlySpeedStep, notches), kFlySpeedMin, kFlySpeedMax);
         if (fabsf(flySpeedMul - 1.0f) < 0.03f) flySpeedMul = 1.0f;   // the default is reachable again
     }
@@ -216,6 +223,12 @@ class Player {
     // The EYE is under the surface -- see the note where it is set. Not the
     // same question as swimming().
     bool submerged() const { return submerged_; }
+    // MUSHROOM BOUNCES (user 2026-09-30: "a high quality mushroom bounce sound").
+    // A count rather than a flag, so the app cannot miss one between frames or
+    // hear one twice; and how far up the compounding chain this one is, 0 on
+    // the first mushroom to 1 at kBounceMax -- the sound climbs with it.
+    int bounceCount() const { return bounces_; }
+    float bounceChain() const { return (bounceMul_ - kBounceGain) / (kBounceMax - kBounceGain); }
 
     // THE WHOLE GAIT MOVED DOWN ONE STEP: what used to be a walk is now a run.
     //
@@ -256,6 +269,10 @@ class Player {
     // sqrt(1.5) on the velocity, not 1.5. 1.09 m -> 1.63 m, while the hang
     // time only lengthens by 22%, which is the point of taking it this way:
     // 1.5x the velocity would have been a 2.45 m moon jump.
+    // RESTORED (user 2026-09-30: "restore the jumping velocity/gravity to how
+    // it was"): the player's own 20 m/s^2 and the 8.08 jump, and the fall that
+    // winds up exponentially -- the user's named exception to the one-gravity
+    // rule (core/physrules.h), which everything else still follows.
     float jumpVel = 8.08f;    // m/s up at the moment of the jump; apex 1.63 m
     float gravity = 20.0f;    // m/s^2
 
@@ -805,6 +822,13 @@ class Player {
                 // (The exponent is held under 40 -- e^40 is already 2e17 --
                 // only so a fall through a hole in the world cannot overflow a
                 // float into a NaN position.)
+                // ONE RULE NOW (user 2026-09-30: "all objects in the game all
+                // follow the same rules of gravity" / "all things carry
+                // momentum as the object falls"): constant kGravity, no cap, so
+                // the fall still winds up every second it lasts -- the way every
+                // other body's does -- rather than on a curve of its own.
+                // ...AND BACK TO THE EXPONENTIAL WIND-UP (user 2026-09-30: "restore
+                // the jumping velocity/gravity to how it was") -- see above.
                 const float gK = expf(minf(fallT_ * fallRamp, 40.0f));
                 vy -= gravity * gK * dt;
                 pos.y += vy * dt;
@@ -822,6 +846,7 @@ class Player {
                         bounceMul_ = minf(bounceMul_ * kBounceGain, kBounceMax);
                         vy = jumpVel * bounceMul_ * kBounceBoost;
                         onGround = false;
+                        ++bounces_;   // the sound's cue -- see bounceCount()
                     } else {
                         vy = 0.0f;
                         onGround = true;
@@ -1274,6 +1299,7 @@ private:
     // 1.0 until the first mushroom; multiplied by every one after it, and spent
     // the moment the feet find ordinary ground.
     float bounceMul_ = 1.0f;
+    int bounces_ = 0;
 
     void moveAxis(const WalkWorld &w, int axis, float d) {
         if (d == 0.0f) return;

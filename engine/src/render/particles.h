@@ -284,6 +284,13 @@ inline constexpr float kSmokeSpread = 0.35f;   // m/s outward -- the plume opens
 inline constexpr float kTearOut = 0.16f;                    // v1's 1.6 vox/s
 inline constexpr float kTearUpLo = 0.15f, kTearUpHi = 0.40f;   // 1.5 + rand*2.5
 inline constexpr float kTearLife = 0.70f;                   // TEAR_LIFE, fixed
+// a leaping fish's spray -- see Particles::splash
+inline constexpr float kSplashOut = 1.1f, kSplashUpLo = 1.6f, kSplashUpHi = 2.6f;
+// ...AND IT STAYS (user 2026-09-30: "make the spray last longer, it dissapears
+// too quickly"): a droplet that falls back to the water line lies there as
+// foam for this long, spread over the drops, before it goes. The flight is
+// unchanged -- the one gravity -- it simply is not deleted on landing.
+inline constexpr float kSplashFoamLo = 0.9f, kSplashFoamHi = 1.8f;
 // PALE, NOT BLUE. A tear read against a lake has to be lighter than the water
 // or it is a hole in the duckling's head; these are the candidates, lightest
 // first, and one of them gets an entry nothing else wears -- see one().
@@ -296,7 +303,7 @@ inline constexpr uint8_t kTearCand[][3] = {
 // thing in the game. Low, because a tear catches light -- it does not cast it.
 inline constexpr float kTearEmit[3] = {1.15f, 1.35f, 1.5f};
 
-inline constexpr float kSparkG = 8.5f;
+inline constexpr float kSparkG = kGravity;   // the one rule (was 8.5) -- core/physrules.h
 inline constexpr float kSmokeG = 0.15f;
 inline constexpr float kSparkSpin = 7.0f;
 // The three lifts v1 uses, kept apart because they are what its three call
@@ -452,6 +459,68 @@ class Particles {
     void toolSparks(const Vec3 &at, double nowMs) { burst(at, nowMs, false, kSparkUpClash); }
 
     // -----------------------------------------------------------------------
+    // THE MUZZLE FLASH (user 2026-09-30: "add muzzleflash to the guns").
+    //
+    // kParticleFlash embers thrown forward out of the barrel in a tight cone,
+    // alive for a few frames -- the spark voxel is already an emitter, and
+    // App::publishSparkLights lights the air round the nearest, so the flash
+    // throws light on the gun, the hand and whatever is in front. The hunting
+    // rifle's is bigger and lasts longer than the assault rifle's.
+    // -----------------------------------------------------------------------
+    void muzzleFlash(const Vec3 &at, const Vec3 &dir, double nowMs, bool big) {
+        const int f0 = kParticleSparks + kParticleSmoke + kParticleTears;
+        // a basis round the barrel
+        const Vec3 up = fabsf(dir.y) < 0.9f ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
+        Vec3 sx = cross(dir, up);
+        sx = sx * (1.0f / sqrtf(maxf(1e-8f, lengthSq(sx))));
+        const Vec3 sy = cross(sx, dir);
+        for (int k = 0; k < kParticleFlash; ++k) {
+            P &q = p_[size_t(f0 + k)];
+            const float a = rnd() * 2.0f * PI, r = rnd() * (big ? 0.45f : 0.3f);
+            const float fwd = (big ? 7.0f : 5.0f) + rnd() * 5.0f;
+            q.live = true;
+            q.smoke = false;
+            q.tear = false;
+            q.red = false;
+            q.p0 = at + dir * 0.05f;
+            q.v = dir * fwd + sx * (cosf(a) * r * fwd) + sy * (sinf(a) * r * fwd);
+            q.born = nowMs;
+            q.life = (big ? 0.07f : 0.045f) + rnd() * 0.03f;
+            q.ph = rnd() * 2.0f * PI;
+            q.spin = kSparkSpin;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // A FISH BROKE THE SURFACE (user 2026-09-30, point 5: "signs of life --
+    // ripples"): a ring of kParticleSplash droplets thrown out and up from
+    // the water line, the tear's white voxel (v1's foam voxel -- see the note
+    // over tear_), falling back under the one gravity.
+    // -----------------------------------------------------------------------
+    void splash(const Vec3 &at, double nowMs) {
+        if (tear_ < 0) return;
+        const int s0 = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash;
+        const float a0 = rnd() * 2.0f * PI;
+        for (int k = 0; k < kParticleSplash; ++k) {
+            P &q = p_[size_t(s0 + k)];
+            const float a = a0 + float(k) * (2.0f * PI / float(kParticleSplash)) + (rnd() - 0.5f) * 0.4f;
+            const float out = kSplashOut * (0.7f + 0.6f * rnd());
+            q = P{};
+            q.live = true;
+            q.tear = true;
+            q.p0 = Vec3(at.x + cosf(a) * 0.15f, at.y, at.z + sinf(a) * 0.15f);
+            q.v = Vec3(cosf(a) * out, kSplashUpLo + rnd() * (kSplashUpHi - kSplashUpLo), sinf(a) * out);
+            q.born = nowMs;
+            // back to the water line: v / (g/2), a little short so it never shows
+            // under it -- and there it stops and floats (see kSplashFoamLo)
+            q.stopT = 0.9f * q.v.y / (0.5f * kSparkG);
+            q.life = q.stopT + kSplashFoamLo + rnd() * (kSplashFoamHi - kSplashFoamLo);
+            q.ph = rnd() * 2.0f * PI;
+            q.spin = kSparkSpin;
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // ONE TEAR, AT A DUCKLING'S EYE -- v1's spawnTear.
     //
     // SKIPPED RATHER THAN STOLEN when the four are busy, which is the smoke's
@@ -461,7 +530,7 @@ class Particles {
     void tear(const Vec3 &at, double nowMs) {
         if (tear_ < 0) return;
         int slot = -1;
-        for (int i = kParticleSparks + kParticleSmoke; i < kParticleSlots; ++i)
+        for (int i = kParticleSparks + kParticleSmoke; i < kParticleSparks + kParticleSmoke + kParticleTears; ++i)
             if (!p_[size_t(i)].live) { slot = i; break; }
         if (slot < 0) return;
         const float a = rnd() * 2.0f * PI;
@@ -562,7 +631,7 @@ class Particles {
         if (i < 0 || i >= kParticleSlots || !p_[size_t(i)].live) return false;
         const P &q = p_[size_t(i)];
         if (out) *out = pos(q, float((nowMs - q.born) * 0.001));
-        if (smoke) *smoke = q.smoke;
+        if (smoke) *smoke = q.smoke || q.tear;   // a tear or spray wears the smoke's white voxel: no light
         return true;
     }
 
@@ -603,7 +672,8 @@ class Particles {
             }
             const float t = float((nowMs - q.born) * 0.001);
             const Vec3 w = pos(q, t);
-            const float a = q.ph + t * (q.smoke ? q.spin : kSparkSpin);
+            const bool rest = t >= q.stopT;   // landed spray: no more turning either
+            const float a = q.ph + (rest ? q.stopT : t) * (q.smoke ? q.spin : kSparkSpin);
             // -- A PURE ROTATION, AND THE SCALE IS NOT THIS MATRIX'S JOB ----
             //
             // (user 2026-09-15: "make the sparks 10cm voxels, not very tiny".)
@@ -650,7 +720,7 @@ class Particles {
             // is the proof it was never the lighting, the material or the
             // spacing: a cube that lies to the reprojector gets someone else's
             // pixels back, and no amount of separating them fixes that.
-            const float rate = q.smoke ? q.spin : kSparkSpin;
+            const float rate = rest ? 0.0f : (q.smoke ? q.spin : kSparkSpin);
             const float spin[4] = {w.x, w.y, w.z, rate * turnDt};
             world.setFlyerInstance(kParticleSlot0 + i, model, m, w.x - ox, w.y - oy, w.z - oz,
                                    nullptr, true, spin);
@@ -669,6 +739,7 @@ class Particles {
         float life = 0.0f;
         float ph = 0.0f;
         float spin = 0.0f;
+        float stopT = 1.0e9f;   // it comes to rest here (seconds) -- see kSplashFoamLo
     };
 
     // v1's own integration, written the way v1 writes it: a closed form off the
@@ -677,7 +748,10 @@ class Particles {
     static Vec3 pos(const P &q, float t) {
         // A TEAR FALLS LIKE A SPARK, which is v1's own table: `grav = smoke ?
         // 1.5 : (petal ? 0 : 85)` and a tear is neither smoke nor petal.
-        const float g = q.smoke ? kSmokeG : kSparkG;
+        // THE HALF IS NEWTON'S: y = v t - g t^2 / 2. Without it every spark and
+        // tear fell at twice kGravity (the one rule -- core/physrules.h).
+        const float g = q.smoke ? kSmokeG : 0.5f * kSparkG;
+        t = t < q.stopT ? t : q.stopT;   // landed spray lies where it fell
         // A STRAIGHT LINE AND A TWIRL, which is the whole of v1's -- see the
         // note where kSmokeWob used to be.
         const Vec3 w(q.p0.x + q.v.x * t, q.p0.y + q.v.y * t - g * t * t,
