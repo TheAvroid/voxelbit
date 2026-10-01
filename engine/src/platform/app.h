@@ -171,6 +171,14 @@ struct Options {
     // from run.bat, opens windowed. --fullscreen / --windowed override both.
     bool fullscreen = false;
     bool fullscreenGiven = false;
+    // -- THE PLAYERS' BUILD (user 2026-10-01: "remove certain things out of the
+    //    .exe build. these are things I want as a developer but players cant
+    //    have") -- flight [F], the console [T], the day speed [X]+wheel and the
+    //    arcade [O] do nothing, and the controls list does not show them. Told
+    //    apart the way fullscreen is: the installed exe is voxelbit.exe, the
+    //    dev build's is v1.exe. --player / --dev override.
+    bool playerBuild = false;
+    bool playerBuildGiven = false;
 
     // -- THE MARK IN THE MIDDLE OF THE SCREEN -------------------------------
     //

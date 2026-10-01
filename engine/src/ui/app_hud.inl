@@ -1238,7 +1238,20 @@
     // The two lists are the same keys in the same order, which is the only
     // thing about them that has to be kept in step by hand.
     // -----------------------------------------------------------------------
-    static const char *keyBriefText() {
+    // THE PLAYERS' LIST leaves out the developer's keys -- see Options::playerBuild.
+    const char *keyBriefText() const {
+        static const std::string player = [] {
+            std::string s = keyBriefAll();
+            for (const char *dev : {"f            = fly\n", "x + wheel    = day speed\n",
+                                    "t            = console\n", "o            = arcade\n"}) {
+                const size_t at = s.find(dev);
+                if (at != std::string::npos) s.erase(at, std::strlen(dev));
+            }
+            return s;
+        }();
+        return opt_.playerBuild ? player.c_str() : keyBriefAll();
+    }
+    static const char *keyBriefAll() {
         return
             "left click   = look\n"
             "right-drag   = look, free\n"
@@ -1254,7 +1267,7 @@
             "i            = asset editor\n"
             "tab (hold)   = teleport\n"
             "ctrl+g       = refresh\n"
-            "r            = record\n"
+            "enter        = record\n"
             "f1           = help\n"
             "f3           = coordinates\n"
             "o            = arcade\n"
@@ -1298,7 +1311,7 @@
             "                        pit filled in, every tilled bed turned back,\n"
             "                        the life re-scattered. Not a rebuild -- a\n"
             "                        changed constant still wants one of those\n"
-            "  F9                    RECORD -- press again to stop and save. Always\n"
+            "  ENTER / F9            RECORD -- press again to stop and save. Always\n"
             "                        the recorder, in every mode and with anything\n"
             "                        in your hands\n"
             "  tab+R                 the same recorder (ctrl+R works too)\n"

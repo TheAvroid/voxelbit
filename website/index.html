@@ -614,7 +614,11 @@ h1 .tver {
          under its name, so there is nothing to fall back to and nothing that
          needs a codecs string -- declaring hvc1 on an H.264 file makes a
          browser skip the only source there is. -->
-    <source src="cover.mp4" type="video/mp4">
+    <!-- ?v=3: a fresh URL for Cloudflare. The 2026-10-01 upload was an HEVC
+         export again (54 Mbps, 211 MB) -- re-encoded to H.264 at 2560 wide,
+         8 Mbps, faststart, no audio; the cached copy of the old file would
+         otherwise go on being served under the plain name. -->
+    <source src="cover.mp4?v=4" type="video/mp4">
   </video>
 </div>
 
@@ -649,7 +653,7 @@ h1 .tver {
          query string is a new copy, so bumping it is the purge. Upload the exe
          FIRST, then this page -- a link opened before its file exists gets the
          404 cached for four hours. -->
-    <a class="btn dl" href="voxelbit.exe?v=8" download="voxelbit.exe">download</a>
+    <a class="btn dl" href="voxelbit.exe?v=9" download="voxelbit.exe">download</a>
 
   </div>
 

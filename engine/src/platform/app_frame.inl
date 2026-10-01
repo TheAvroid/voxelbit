@@ -2349,6 +2349,7 @@
         tickCinemaTest(ctx);                    // V2_CINEMA_TEST only; ui/app_cinema.inl
         tickWheelTest();                        // V2_WHEEL_TEST only; ui/app_cinema.inl
         tickSpikeScan();                        // V2_SPIKE_SCAN only; ui/app_cinema.inl
+        tickShoreProbe();                       // V2_SHORE_PROBE only; same file
         tickHuntTest();                         // V2_HUNT_TEST only; ui/app_cinema.inl
         tickCubCryTest();                       // V2_CUB_CRY_TEST only; ui/app_cinema.inl
         tickHitboxAudit();                      // V2_HITBOX_AUDIT only; ui/app_cinema.inl

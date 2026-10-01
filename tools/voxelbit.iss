@@ -47,7 +47,7 @@
 ; ---------------------------------------------------------------------------
 
 #define AppName      "voxelbit"
-#define AppVersion   "1.4"
+#define AppVersion   "1.5"
 #define AppPublisher "voxelbit"
 #define AppExe       "voxelbit.exe"
 
@@ -152,14 +152,18 @@ Source: "..\dist\stage\data\*"; DestDir: "{app}\data"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
+; --tahoe IS THE WORLD (2026-10-01): with no arguments the engine opens on the
+; blank plane (VoxelTerrain::flatWorld); run.bat passes --tahoe, and so must
+; every way into the installed game. The pines and decor default to the same
+; folders run.bat names, under {app}\data.
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--tahoe --loading-window"; WorkingDir: "{app}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--tahoe --loading-window"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 ; WorkingDir IS {app} AND HAS TO BE. The engine writes screenshots and
 ; recordings relative to where it is started from.
-Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; \
+Filename: "{app}\{#AppExe}"; Parameters: "--tahoe --loading-window"; WorkingDir: "{app}"; \
     Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]

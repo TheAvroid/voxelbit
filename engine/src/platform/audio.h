@@ -451,6 +451,12 @@ class Sfx {
             if (l.id == id)
                 for (int k = 0; k < 3; ++k) l.at[k] = at[k];
     }
+    // Fade a tracked call out over kLiveFadeSteps updates and stop it -- its
+    // source is gone (see LifeVoices: the animal that made it died).
+    void stopLive(int id) {
+        for (Live &l : live_)
+            if (l.id == id && l.fade < 0) l.fade = kLiveFadeSteps;
+    }
     bool liveAlive(int id) const {
         for (const Live &l : live_)
             if (l.id == id) return true;
@@ -468,7 +474,19 @@ class Sfx {
                 live_.pop_back();
                 continue;
             }
-            l.v->SetVolume(level(l.cue, l.g * falloff(distTo(l.at), l.rangeM, l.floor)));
+            float lv = level(l.cue, l.g * falloff(distTo(l.at), l.rangeM, l.floor));
+            if (l.fade >= 0) {   // stopLive: down to silence, then stopped and dropped
+                if (l.fade == 0) {
+                    l.v->Stop(0);
+                    l.v->FlushSourceBuffers();
+                    live_[i] = live_.back();
+                    live_.pop_back();
+                    continue;
+                }
+                lv *= float(l.fade) / float(kLiveFadeSteps + 1);
+                --l.fade;
+            }
+            l.v->SetVolume(lv);
             if (dev_ && dev_->spatial() && haveListener_) place(l.v, l.at);
             ++i;
         }
@@ -479,7 +497,9 @@ class Sfx {
         int cue = -1, id = 0;
         float g = 1.0f, rangeM = 0.0f, floor = 0.0f;
         float at[3] = {0, 0, 0};
+        int fade = -1;   // updates left of a stopLive fade; -1 = playing on
     };
+    static constexpr int kLiveFadeSteps = 8;   // ~0.13 s at 60 fps
     std::vector<Live> live_;
     int liveNext_ = 0;
     float distTo(const float at[3]) const {

@@ -325,10 +325,21 @@
             // DISARMED FIRST, or the hook rewrites the restore straight back to
             // the monitor and nothing happens.
             k.on = false;
-            ::SetWindowLongPtrW(hwnd, GWL_STYLE, fsStyle_);
+            // -- ...BUT NOT THE VISIBILITY IT HAD THEN (user 2026-10-01: "when I
+            //    went from full screen mode to windowed mode, my screen turned
+            //    black ... the sound was still playing") ---------------------
+            // The installed game goes fullscreen on its FIRST frame (see
+            // app_frame.inl), while the window is still hidden behind the
+            // loading screen -- so fsStyle_ was a style WITHOUT WS_VISIBLE, and
+            // writing it back made the window invisible: the game ran on (the
+            // sound is its own thread) and nothing was drawn. The visibility is
+            // the window's NOW; only the frame bits come from what it was.
+            const LONG_PTR now = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+            ::SetWindowLongPtrW(hwnd, GWL_STYLE, (fsStyle_ & ~LONG_PTR(WS_VISIBLE)) | (now & LONG_PTR(WS_VISIBLE)));
             ::SetWindowPos(hwnd, nullptr, fsWas_.left, fsWas_.top, fsWas_.right - fsWas_.left,
                            fsWas_.bottom - fsWas_.top,
-                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED |
+                               ((now & LONG_PTR(WS_VISIBLE)) ? SWP_SHOWWINDOW : 0u));
             fsOn_ = false;
         }
     }
@@ -1035,6 +1046,7 @@
     // Seconds of wall time since launch, for the wave field only.
     float waveClock_ = 0.0f;
     bool consoleOpen_ = false;
+    std::chrono::steady_clock::time_point consoleClosedAt_{};   // the Enter that ran a command -- see app_input
     bool consoleFocus_ = false;          // grab the caret on the frame it opens
     bool consoleCapture_ = false;        // was the mouse captured before it opened
     char consoleBuf_[160] = {0};

@@ -8974,9 +8974,24 @@ class VoxelTerrain {
                 // looking for smooth terrain without noise" (user, same day) is
                 // about all terrain, and a sea bed is terrain.
                 const float knee = kLakeDepthM / 0.45f;   // where the ramp used to stop
+                // -- A SHELF, THEN THE DROP (user 2026-10-01: "the bank underwater
+                //    looks terrible. smooth out the underwater bank") ----------
+                // The inshore ramp was 0.45 from the waterline: 24 degrees, 4.5 m
+                // deep ten metres out, and quantised into 22 cm voxel stairs that
+                // read through the water as a checker. Now the grade starts at
+                // kShelfGrade (1 m treads) and eases up to 0.45 by the knee --
+                // t * G(t) with G a smoothstep, so the depth and its slope both
+                // arrive at the knee exactly as the old ramp had them and nothing
+                // past it moves. V2_SHELF_OFF=1 is the old ramp, for the A/B.
+                // OFF BY DEFAULT (2026-10-01): with the bank ease it put a flat
+                // dark sheet over a small pond's water ("what is this"). Kept
+                // behind V2_SHELF_ON=1 until it is fixed and checked there.
+                static const bool shelfOff = std::getenv("V2_SHELF_ON") == nullptr;
+                const float shelfG = shelfOff ? 0.45f
+                                              : lerpf(kShelfGrade, 0.45f, sstep(clampf(toShoreW / knee, 0.0f, 1.0f)));
                 const float depth =
                     toShoreW <= knee
-                        ? 0.45f * toShoreW
+                        ? shelfG * toShoreW
                         : minf(kSeaDepthM, kLakeDepthM + kSeaGradeW * (toShoreW - knee));
                 // -- AND THE BED TERRACES LIKE ANY OTHER SMOOTH RAMP --------
                 //
@@ -9041,7 +9056,17 @@ class VoxelTerrain {
             // exactly where it had always been. Snow that is on something has
             // to raise it, so the column grows by the depth and materialAt
             // fills what it grew by. Passing `g` keeps it one DEM lookup.
-            const float snow = snowDepthAt(x, z, g);
+            // -- THE BEACH RUNS INTO THE WATER (user 2026-10-01: "smooth out the
+            //    sandy bank to the underwater bank, theres a steep drop off") ---
+            // The DEM's land pixels at a lake's edge stand up to a metre over its
+            // flattened surface, and the bed starts 20 cm under it: a lip, and a
+            // drop off it. Land within kShoreEaseM of the water now eases down to
+            // just above the water's own level (shoreEase) -- a LOW bank only, a
+            // cliff keeps its face -- so the sand slopes into the lake. Never
+            // below the waterline: a dry column under it would stand a wall of
+            // water at the edge (see the birch lake's wall).
+            const float gs = shoreEase(x, z, g);
+            const float snow = snowDepthAt(x, z, gs);
             // ---------------------------- THE STEPS ARE WARPED, NOT SMOOTHED
             //
             // (user 2026-09-18, with a picture of stepped ground: "can you
@@ -9082,7 +9107,7 @@ class VoxelTerrain {
             const float insetM = inset.ok() ? inset.deviationM(x, z) : 0.0f;
             const float rough = demRoughnessM(x, z, memo, grade);
             if (demDetailM <= 0.0f)
-                return g + snow + terraceBreakM(x, z, grade) + rough + insetM +
+                return gs + snow + terraceBreakM(x, z, grade) + rough + insetM +
                        (dem_.outFraction(x, z) > 0.0f
                             ? dem_.outFraction(x, z) * exteriorRelief(x, z, memo)
                             : 0.0f);
@@ -9092,7 +9117,7 @@ class VoxelTerrain {
             // PLAIN -- see exteriorRelief. Zero everywhere inside it.
             const float outT = dem_.outFraction(x, z);
             const float ext = outT > 0.0f ? outT * exteriorRelief(x, z, memo) : 0.0f;
-            return g + snow + fine * (demDetailM * (1.0f / 0.45f)) + det + rough + insetM + ext;
+            return gs + snow + fine * (demDetailM * (1.0f / 0.45f)) + det + rough + insetM + ext;
         }
         // -------------------------------------------------------------------
 
@@ -9758,6 +9783,46 @@ class VoxelTerrain {
     // (channelSandAt) at a lake's scale: 5-23 m wide, 0.4-2.5 m up, none on a
     // steep bank.
     static constexpr float kShoreSandReachM = 24.0f;
+    // The lake level a land point at shoreline distance `landM` looks onto --
+    // shoreSandAt's walk, a few metres INTO the water down the shore field's
+    // gradient. False when the water there is not a mapped lake.
+    bool shoreLakeLevel(float x, float z, float landM, float *level) const {
+        if (!dem_.ok() || !cover_.ok()) return false;
+        const float e = 1.5f;
+        float gx = cover_.shoreDistance(x + e, z) - cover_.shoreDistance(x - e, z);
+        float gz = cover_.shoreDistance(x, z + e) - cover_.shoreDistance(x, z - e);
+        const float gl = std::sqrt(gx * gx + gz * gz);
+        if (gl < 1e-4f) return false;
+        gx /= gl, gz /= gl;
+        const float step = landM + 3.0f;
+        float qx = x + gx * step, qz = z + gz * step;
+        if (!mappedWater(qx, qz)) return false;
+        const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
+        qx = clampf(qx, -hx, hx), qz = clampf(qz, -hz, hz);
+        *level = dem_.heightM(qx, qz);
+        return true;
+    }
+    // See the call in heightM. `g` is the land's DEM height; the bank eases to
+    // kShoreLipM over the water at the waterline, full height by kShoreEaseM in,
+    // and only where it stands less than kShoreEaseUpM over the water (a bank,
+    // not a bluff -- that fades out by kShoreEaseUpM + 2 m).
+    static constexpr float kShoreEaseM = 8.0f, kShoreLipM = 0.05f, kShoreEaseUpM = 1.5f;
+    static constexpr float kShelfGrade = 0.10f;   // the bed's grade at the waterline -- see heightM
+    float shoreEase(float x, float z, float g) const {
+        // OFF BY DEFAULT -- see the shelf's note in heightM. V2_SHORE_EASE_ON=1.
+        static const bool off = std::getenv("V2_SHORE_EASE_ON") == nullptr;
+        if (off || !cover_.ok() || swampMap_) return g;
+        const float sd = cover_.shoreDistance(x, z);   // negative on land
+        if (sd >= 0.0f || sd <= -kShoreEaseM) return g;
+        float lake = 0.0f;
+        if (!shoreLakeLevel(x, z, -sd, &lake)) return g;
+        const float above = g - lake;
+        if (above <= kShoreLipM) return g;
+        const float bank = 1.0f - saturate((above - kShoreEaseUpM) / 2.0f);   // a bluff keeps its face
+        const float t = sstep(saturate(-sd / kShoreEaseM));                   // 0 at the water, 1 inland
+        const float eased = lake + kShoreLipM + (above - kShoreLipM) * t;
+        return lerpf(g, eased, bank);
+    }
     float shoreSandAt(float x, float z, int h, int slope, float landM) const {
         if (!dem_.ok()) return 0.0f;
         const float e = 1.5f;
@@ -10169,6 +10234,87 @@ class VoxelTerrain {
             return mat::BGRASS_0;
         }
 
+        // -- THE FLOOR FOLLOWS THE STAND (user 2026-10-01: "ground cover that
+        //    follows the stand") ----------------------------------------------
+        // Where the vegetation map has a Sierra stand (its own conifers, not
+        // the birch side's look-alikes), the floor is that stand's: under the
+        // pines -- Jeffrey, sugar, white -- a carpet of needles, thicker the
+        // closer the canopy; under red fir and hemlock, the shaded moss in
+        // patches a few metres across, where no grass grows (grassDensityAt
+        // plants none on moss). Lodgepole flats and everything else keep the
+        // soil-and-litter below. V2_STAND_FLOOR_OFF=1 for the A/B.
+        static const bool standFloorOff = std::getenv("V2_STAND_FLOOR_OFF") != nullptr;
+        if (!standFloorOff && hasVeg()) {
+            // -- THE MOSS IS THE ROCKS' MOSS (user 2026-10-01: "make the moss
+            //    floor look organic, it looks to square on its edges. also dont
+            //    let it be solid. let it share the same attributes as the moss
+            //    on the rocks") -------------------------------------------------
+            // growMoss's rules, on the ground: the wood's own green ramp
+            // (GRASS_0.., a shade per voxel at random), patchy at two scales --
+            // ~40 cm clumps and single-voxel holes -- so it is never a solid
+            // fill, and its outline wanders on a warped noise.
+            //
+            // -- ...AND NO STRAIGHT EDGES FROM THE MAPS UNDER IT ("moss on the
+            //    ground is still showing up as square patches") ----------------
+            // The patches were cut by WHERE moss may grow, and that was two
+            // nearest-cell lookups: the vegetation map (10 m cells, fir or not)
+            // and the canopy raster. Wherever a cell flipped, the moss stopped
+            // dead along the cell's edge -- the rectangles. Both are now
+            // BILINEAR over their cells, sampled at a point jittered a few metres
+            // by noise, and they lower the moss's threshold GRADUALLY (mossW)
+            // instead of switching it: the cover thins out across a boundary
+            // and there is no line anywhere for it to stop on.
+            auto firAt = [&](float px, float pz) -> float {
+                const VegGroup *q = vegAt(px, pz);
+                if (!q || !q->hasConifers() || q->has(VegGroup::kStandIn) || q->has(VegGroup::kOak) ||
+                    q->has(VegGroup::kSwamp) || q->has(VegGroup::kDesert))
+                    return 0.0f;
+                return q->conifer[VegGroup::kRedFir] + q->conifer[VegGroup::kHemlock];
+            };
+            auto canAt = [&](float px, float pz) -> float {
+                const float c = lidarCanopy(px, pz);
+                return c >= 0.0f ? c : 0.5f;
+            };
+            auto bilinear = [](float px, float pz, float cellM, const auto &f) -> float {
+                const float fx = px / cellM - 0.5f, fz = pz / cellM - 0.5f;
+                const float bx = std::floor(fx), bz = std::floor(fz), tx = fx - bx, tz = fz - bz;
+                const float x0 = (bx + 0.5f) * cellM, x1 = x0 + cellM, z0 = (bz + 0.5f) * cellM, z1 = z0 + cellM;
+                return (f(x0, z0) * (1.0f - tx) + f(x1, z0) * tx) * (1.0f - tz) +
+                       (f(x0, z1) * (1.0f - tx) + f(x1, z1) * tx) * tz;
+            };
+            const float jx = x + 7.0f * (vnoise(x * 0.045f + 1.3f, z * 0.045f - 2.1f) - 0.5f);
+            const float jz = z + 7.0f * (vnoise(x * 0.045f - 4.7f, z * 0.045f + 3.3f) - 0.5f);
+            const float fir = bilinear(jx, jz, veg_->cellM(), firAt);
+            const float under = bilinear(jx, jz, LidarForest::kCanopyCell, canAt);
+            const float mossW = sstep(clampf((fir - 0.35f) / 0.3f, 0.0f, 1.0f)) *
+                                sstep(clampf((under - 0.15f) / 0.3f, 0.0f, 1.0f));
+            if (mossW > 0.0f) {
+                const float wpx = x + 5.0f * (vnoise(x * 0.07f + 5.0f, z * 0.07f - 3.0f) - 0.5f);
+                const float wpz = z + 5.0f * (vnoise(x * 0.07f - 9.0f, z * 0.07f + 2.0f) - 0.5f);
+                const float patch = 0.6f * vnoise(wpx * 0.22f + 11.0f, wpz * 0.22f - 7.0f) +
+                                    0.4f * vnoise(wpx * 0.7f - 3.0f, wpz * 0.7f + 5.0f);
+                const float line = 0.6f - 0.22f * under + 0.6f * (1.0f - mossW);   // past 1 at mossW 0: none
+                const float inside = clampf((patch - line) / 0.12f, 0.0f, 1.0f);
+                if (inside > 0.0f) {
+                    const uint32_t hm = hashU32(uint32_t(i) * 73856093u ^ 0x3055u, uint32_t(j));
+                    const float clump = vnoise(x * 2.5f + 31.0f, z * 2.5f - 17.0f);   // ~40 cm blobs
+                    const float fine = hashUnit(0x3057u, hm);                           // the holes
+                    if (clump < 0.45f + 0.35f * inside && fine < 0.82f * inside + 0.05f)
+                        return uint8_t(mat::GRASS_0 + (hm >> 8) % mat::GRASS_COUNT);
+                }
+            }
+            // Under the pines, the needle carpet -- brown on brown, so the cell
+            // it is decided on does not show.
+            if (const VegGroup *g = vegAt(x, z))
+                if (g->hasConifers() && !g->has(VegGroup::kStandIn) && !g->has(VegGroup::kOak) &&
+                    !g->has(VegGroup::kSwamp) && !g->has(VegGroup::kDesert)) {
+                    const float pine = g->conifer[VegGroup::kJeffrey] + g->conifer[VegGroup::kSugarPine] +
+                                       g->conifer[VegGroup::kWhitePine];
+                    const uint32_t hs = hashU32(uint32_t(i) ^ 0xF100u, uint32_t(j));
+                    if (pine >= 0.5f)
+                        return hashUnit(0xF101u, hs) < lerpf(0.45f, 0.92f, under) ? mat::LITTER_0 : mat::SOIL_0;
+                }
+        }
         if (standDensity(x, z, memo.stand) > 0.44f &&
             fbm(memo.litter, x * 3.1f + 63.0f, z * 3.1f + 88.0f, 2) > 0.36f)
             return mat::LITTER_0;
@@ -10850,6 +10996,7 @@ class VoxelTerrain {
     // are grown by; two copies of this is how the grass would come out in two
     // different places.
     static constexpr float kBorealForestGrass = 0.35f;   // grass under a full birch-aspen canopy
+    static constexpr float kMeadowGrass = 1.8f;   // see grassDensityAt
     float grassDensityAt(int i, int j, uint8_t top, TerrainMemo &memo, float *loOut,
                          float *hiOut) const {
         const float x = wx(i), z = wx(j);
@@ -10889,6 +11036,12 @@ class VoxelTerrain {
             if (can >= 0.0f) pineP *= lerpf(1.0f, kSierraForestGrass, can);
             else if (cls == CoverField::Forest) pineP *= kSierraForestGrass;
             if (cls == CoverField::Rock) pineP *= kSierraRockGrass;
+            // ...AND A MAPPED MEADOW IS LUSH (user 2026-10-01: "clearings and
+            // meadows") -- its trees are mostly gone (see lidarTreeStands), and
+            // the grass has the ground.
+            if (hasVeg())
+                if (const VegGroup *g = vegAt(x, z))
+                    if (g->has(VegGroup::kHerb) && !g->forest()) pineP *= kMeadowGrass;
         }
         // THE BIRCH WOOD'S FLOOR IS NOT A LAWN EITHER, under its canopy (user
         // 2026-09-27: the boreal understory -- borealgen.h). Beneath a closed

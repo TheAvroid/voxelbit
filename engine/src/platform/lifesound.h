@@ -170,6 +170,18 @@ class LifeVoices {
                 f.at = best->p;
                 const float p[3] = {f.at.x, f.at.y, f.at.z};
                 sfx_.moveLive(f.id, p);
+            } else {
+                // -- ITS ANIMAL IS GONE, SO IS ITS CALL (user 2026-10-01: "the
+                //    moose soundtrack keeps playing even after it dies. make sure
+                //    that lifes sound effects stop playing if they die") --------
+                // The census holds every live animal of the population, near or
+                // far, and a kill empties the slot at once -- so a caller that is
+                // no longer in it was killed (or despawned). Its call fades out
+                // over a few frames rather than cutting with a click.
+                sfx_.stopLive(f.id);
+                follow_[i] = follow_.back();
+                follow_.pop_back();
+                continue;
             }
             ++i;
         }

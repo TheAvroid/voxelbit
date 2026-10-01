@@ -35,7 +35,7 @@
             screenshotAsk_ = true;
             return true;
         }
-        if (e.key == Input::Key::F) {
+        if (e.key == Input::Key::F && !opt_.playerBuild) {   // a developer's key -- see Options::playerBuild
             // OFF KEEPS THE MOMENTUM -- see Player::leaveFlight.
             if (player_.fly) player_.leaveFlight();
             else player_.enterFlight();
@@ -180,7 +180,7 @@
         // building you float through is not a building. Solid::interior is
         // what makes the walk read the level's voxels instead; see collide.h.
         // -----------------------------------------------------------------
-        if (e.key == Input::Key::O && !consoleOpen_) {
+        if (e.key == Input::Key::O && !consoleOpen_ && !opt_.playerBuild) {   // the arcade stays in code
             if (pauseOpen_) setRoomOpen(false);
             if (world_.staged()) leaveStage();
             const bool on = !world_.levelOn();
@@ -208,7 +208,7 @@
         }
         // T OPENS THE CONSOLE, and only when it is shut -- while it is open the
         // key belongs to whatever is being typed, and ImGui has the keyboard.
-        if (e.key == Input::Key::T && !consoleOpen_ && !menuOpen_) {
+        if (e.key == Input::Key::T && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
             setConsoleOpen(true);
             return true;
         }
@@ -528,6 +528,19 @@
             toggleRecording();
             return true;
         }
+        // -- [ENTER] RECORDS TOO (user 2026-10-01: "let the keybind enter be the
+        //    record button") --------------------------------------------------
+        // Both Enters. Not while the console, a menu or the video editor has
+        // the keyboard -- and NOT FOR A MOMENT AFTER THE CONSOLE SHUTS: Enter
+        // is what runs a command and closes the box, inside the GUI pass, so
+        // the same press can arrive here with the console already closed and
+        // would start a take nobody asked for.
+        if ((e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter) && !consoleOpen_ && !menuOpen_ &&
+            !videoEdit_.isOpen() &&
+            std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
+            toggleRecording();
+            return true;
+        }
         // [K] -- THE STACK BADGE'S FOUR NUMBERS. Free at the time of writing
         // and next to nothing else; see the panel for what it holds. The water
         // panel deliberately has NO key any more ("a key that keeps moving is
@@ -615,7 +628,7 @@
             // release would silently turn every later scroll into a time change.
             // The input state reports the key's state now, and a window without
             // focus reports it released.
-            if (getInputState().isKeyDown(Input::Key::X)) {
+            if (getInputState().isKeyDown(Input::Key::X) && !opt_.playerBuild) {
                 clock_.nudgeSpeed(e.wheelDelta.y > 0.0f);
                 char lbl[24];
                 clock_.speedLabel(lbl, sizeof(lbl));

@@ -114,14 +114,17 @@ ISS = os.path.join(ROOT, 'tools', 'voxelbit.iss')
 # windows, which together are another gigabyte the game never opens. The names
 # below are exactly the ones engine/src/platform/main.cpp and app.h ask for.
 # ---------------------------------------------------------------------------
+# THE WORLD THE GAME PLAYS IN (2026-10-01). run.bat has launched --tahoe -- the
+# joined forest.* world -- since 2026-09-26, and this list still shipped the old
+# DEM worlds (rmnp50, front60, deathvalley ...: ~440 MB nothing opens by default)
+# and NOT the forest, so the installed game came up on the blank plane. The
+# forest's siblings (.vbtrees, .vbveg, .vbjoin) are found off the .vbdem's name
+# -- see app_load.inl -- so all five ship. The installer's shortcut passes
+# --tahoe (tools/voxelbit.iss).
 DEM = [
-    'rmnp50.vbdem', 'rmnp50.vbcov',            # the default world
-    'acadia10.vbdem', 'acadia10.vbcov',        # --acadia, the birch wood
-    'ouachita12.vbdem', 'ouachita12.vbcov',    # --ouachita, the oak wood
-    'front60.vbdem', 'front60.vbcov',          # --front
-    'deathvalley50.vbdem',                     # the desert
-    'deception17.vbdem',                       # the arctic: Deception Island, set into
-                                               # every arctic piece at load
+    'forest.vbdem', 'forest.vbcov',            # --tahoe: the joined world
+    'forest.vbtrees', 'forest.vbveg',          # its lidar crowns and LANDFIRE groups
+    'forest.vbjoin',                           # where its blocks are
 ]
 
 CONTENT = [
