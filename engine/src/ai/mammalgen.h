@@ -1725,6 +1725,10 @@ inline GrousePose grousePose(int clip, int f, int frames) {
         }
         default: break;
     }
+    // THE FAN IS ALWAYS OPEN (user 2026-09-30: "have the ruffed grouse open
+    // its feathers contantly"): every clip wears the full display -- fan up
+    // and spread, ruff flared -- shivering a little frame to frame
+    p.display = 0.95f + 0.05f * float(f & 1);
     return p;
 }
 
@@ -2137,7 +2141,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         dark = add(30, 28, 27);
         muzzle = add(200, 190, 172);
         nose = add(16, 14, 14);
-        eye = add(176, 132, 52);   // amber
+        eye = add(10, 9, 9);   // black (user 2026-09-30: "make the eyes of the eagle and wolfs black")
         earC = add(150, 122, 94), earRim = back[0];
         hoof = dark, legC = add(168, 144, 112);
         antler = antlerTip = coat[0];

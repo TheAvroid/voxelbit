@@ -35,7 +35,7 @@
             screenshotAsk_ = true;
             return true;
         }
-        if (e.key == Input::Key::F) {
+        if (e.key == Input::Key::F && !opt_.playerBuild) {   // a developer's key -- see Options::playerBuild
             // OFF KEEPS THE MOMENTUM -- see Player::leaveFlight.
             if (player_.fly) player_.leaveFlight();
             else player_.enterFlight();
@@ -180,7 +180,7 @@
         // building you float through is not a building. Solid::interior is
         // what makes the walk read the level's voxels instead; see collide.h.
         // -----------------------------------------------------------------
-        if (e.key == Input::Key::O && !consoleOpen_) {
+        if (e.key == Input::Key::O && !consoleOpen_ && !opt_.playerBuild) {   // the arcade stays in code
             if (pauseOpen_) setRoomOpen(false);
             if (world_.staged()) leaveStage();
             const bool on = !world_.levelOn();
@@ -208,7 +208,7 @@
         }
         // T OPENS THE CONSOLE, and only when it is shut -- while it is open the
         // key belongs to whatever is being typed, and ImGui has the keyboard.
-        if (e.key == Input::Key::T && !consoleOpen_ && !menuOpen_) {
+        if (e.key == Input::Key::T && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
             setConsoleOpen(true);
             return true;
         }
@@ -421,16 +421,24 @@
                 respawnUsed_ = true;
                 resetLevel();
             }
-            else {
-                // FOUND WITHOUT BEING TOLD, so the hint that would have taught
-                // it ten seconds in never runs. See App::drawNotice.
-                respawnUsed_ = true;
-                // HELD, IT IS A MENU -- see biomeMenu_. The cursor is freed so
-                // the names can be clicked; letting go of G closes it.
-                if (!hopPending() && !biomeMenu_) {
-                    biomeMenu_ = true;
-                    setCapture(false);
-                }
+            // (plain G in the wood did the teleport menu -- it is TAB now, below)
+            return true;
+        }
+        // -- [TAB] HELD IS THE TELEPORT MENU (user 2026-09-30: "instead of g
+        //    to teleport, press tab") ------------------------------------------
+        // Everything [G] did in the wood, moved: held, the biome menu is up
+        // and the cursor free to click a name; letting go closes it (see the
+        // menu in app_gui.inl, which asks tabHeld). Tab+R still records -- R
+        // shuts the menu first (see the record chord). In the level [G] still
+        // resets the map and ctrl+G still refreshes.
+        if (e.key == Input::Key::Tab && !consoleOpen_ && !menuOpen_ && !world_.levelOn()) {
+            // FOUND WITHOUT BEING TOLD, so the hint that would have taught
+            // it ten seconds in never runs. See App::drawNotice.
+            respawnUsed_ = true;
+            tabUsed_ = true;   // ...the first-boot tab hint, specifically
+            if (!hopPending() && !biomeMenu_) {
+                biomeMenu_ = true;
+                setCapture(false);
             }
             return true;
         }
@@ -490,7 +498,15 @@
             std::fflush(stdout);
             return true;
         }
-        if (e.key == Input::Key::R && recChord) toggleRecording();
+        if (e.key == Input::Key::R && recChord) {
+            // TAB+R: the Tab that began the chord opened the teleport menu --
+            // the recording is what was meant, so the menu goes first
+            if (biomeMenu_) {
+                biomeMenu_ = false;
+                setCapture(true);
+            }
+            toggleRecording();
+        }
         // -- [F9] RECORDS, AND NO MODE CAN TAKE IT --------------------------
         //
         // (user 2026-09-21: "the recording function doesnt work in the fps
@@ -509,6 +525,19 @@
         // meaning they had; this only adds a way in that no level, no weapon
         // and no future binding can take away.
         if (e.key == Input::Key::F9 && !consoleOpen_) {
+            toggleRecording();
+            return true;
+        }
+        // -- [ENTER] RECORDS TOO (user 2026-10-01: "let the keybind enter be the
+        //    record button") --------------------------------------------------
+        // Both Enters. Not while the console, a menu or the video editor has
+        // the keyboard -- and NOT FOR A MOMENT AFTER THE CONSOLE SHUTS: Enter
+        // is what runs a command and closes the box, inside the GUI pass, so
+        // the same press can arrive here with the console already closed and
+        // would start a take nobody asked for.
+        if ((e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter) && !consoleOpen_ && !menuOpen_ &&
+            !videoEdit_.isOpen() &&
+            std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
             toggleRecording();
             return true;
         }
@@ -599,7 +628,7 @@
             // release would silently turn every later scroll into a time change.
             // The input state reports the key's state now, and a window without
             // focus reports it released.
-            if (getInputState().isKeyDown(Input::Key::X)) {
+            if (getInputState().isKeyDown(Input::Key::X) && !opt_.playerBuild) {
                 clock_.nudgeSpeed(e.wheelDelta.y > 0.0f);
                 char lbl[24];
                 clock_.speedLabel(lbl, sizeof(lbl));

@@ -407,7 +407,7 @@ inline VoxModel eagleFrame(int f) {
     };
     const uint8_t brown0 = add(74, 50, 34), brown1 = add(62, 42, 28), brown2 = add(88, 60, 40);
     const uint8_t white0 = add(242, 240, 234), white1 = add(228, 226, 220), yellow = add(234, 186, 44);
-    const uint8_t eyeC = add(236, 206, 70), tip = add(40, 28, 20);
+    const uint8_t eyeC = add(10, 9, 9), tip = add(40, 28, 20);   // black eyes (user 2026-09-30)
     auto put = [&](CV b, uint8_t c, bool over) {
         const CV g = toGrid(b);
         const int x = int(std::floor(g.x / vox)), y = int(std::floor(g.y / vox)), z = int(std::floor(g.z / vox));

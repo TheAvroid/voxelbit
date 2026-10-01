@@ -1224,6 +1224,27 @@
         } else {
           if (!arcadeLife) {   // see arcadeLife -- the populations through the critters
             { const Vec3 f = forward(); bunnies_.setFacing(f.x, f.z); }   // see colonyOrder
+            // THE SURFACE A SWIMMER FLOATS ON -- see Bunnies::swims. The lake
+            // line WaterField tops its water at, (line + 1) voxels; only ever
+            // asked where lifeWet already said there is water.
+            // CACHED PER METRE, because it is asked a LOT -- every body sample of
+            // every swimmer every frame, and a whole chase grid at once -- and
+            // lakeColumn is the terrain's noise, uncached. A lake's line is flat,
+            // so a metre cell is exact enough; the cache is dropped every few
+            // seconds so an edit or a far move cannot leave it stale.
+            if (simMs_ - waterTopAtMs_ > 3000.0) waterTopCache_.clear(), waterTopAtMs_ = simMs_;
+            if (!bunnies_.waterTop)
+                bunnies_.waterTop = [this](float x, float z) {
+                    const long long k = (long long)std::floor(x) * 1000003LL + (long long)std::floor(z);
+                    if (const auto it = waterTopCache_.find(k); it != waterTopCache_.end()) return it->second;
+                    TerrainMemo memo;
+                    int wl = 0;
+                    const int ci = int(std::floor(x / VOXEL_M)), cj = int(std::floor(z / VOXEL_M));
+                    const float top = world_.terrain.lakeColumn(ci, cj, memo, &wl) ? float(wl + 1) * VOXEL_M
+                                                                                  : lifeGroundM(x, z);
+                    waterTopCache_.emplace(k, top);
+                    return top;
+                };
             bunnies_.update(dt, player_.pos,
                             // ...AND THE SAME FLOOR THE CRITTERS TAKE, for
                             // the same reason -- see the block over
@@ -1284,7 +1305,12 @@
                                               : by == "scorpion" ? std::string("a scorpion stung you")
                                               : by == "bear"     ? std::string("a bear mauled you")
                                                                  : "a " + by + " bit you").first;
-                vitals_.hurt(bit, it->second.c_str());
+                // V2_NO_BITE: a TEST knob -- bites are logged, not taken, so a
+                // headless run can watch a chase at contact for longer than
+                // two bites (see V2_PROVOKE_KIND)
+                static const bool kNoBite = std::getenv("V2_NO_BITE") != nullptr;
+                if (kNoBite) std::printf("[bite] %s for %d (V2_NO_BITE: not taken)\n", by.c_str(), bit);
+                else vitals_.hurt(bit, it->second.c_str());
                 std::printf("v2: %s (-%d of 20)\n", it->second.c_str(), bit);
             }
             bunnies_.publish(world_, kBunnySlot0);
@@ -1414,7 +1440,11 @@
                 const Vec3 eye = player_.eyePosition();
                 const Vec3 chest = (eye + player_.pos) * 0.5f;
                 const bool inGas = gas_.inCloud(eye, simMs_) || gas_.inCloud(chest, simMs_);
-                if (inGas && simMs_ - skunkedAtMs_ > 6000.0) {
+                // ONCE A GAME (user 2026-09-30: "only have the 'you got
+                // skunked' text only happen once per game") -- it was once
+                // every 6 s spell; the gas still hurts every time
+                if (inGas && !skunkedShown_) {
+                    skunkedShown_ = true;
                     skunkedAtMs_ = simMs_;
                     std::printf("v2: skunked\n");
                     std::fflush(stdout);
@@ -1602,6 +1632,7 @@
             }
             const VoxelTerrain &tt = world_.terrain;
             const float woods = clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
+            lifeVoices_.setListener(pos_, forward());   // every call placed against the eye -- see Sfx::playAt
             lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f),
                              clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f), scapeAt_.water);
         }
@@ -2318,6 +2349,7 @@
         tickCinemaTest(ctx);                    // V2_CINEMA_TEST only; ui/app_cinema.inl
         tickWheelTest();                        // V2_WHEEL_TEST only; ui/app_cinema.inl
         tickSpikeScan();                        // V2_SPIKE_SCAN only; ui/app_cinema.inl
+        tickShoreProbe();                       // V2_SHORE_PROBE only; same file
         tickHuntTest();                         // V2_HUNT_TEST only; ui/app_cinema.inl
         tickCubCryTest();                       // V2_CUB_CRY_TEST only; ui/app_cinema.inl
         tickHitboxAudit();                      // V2_HITBOX_AUDIT only; ui/app_cinema.inl

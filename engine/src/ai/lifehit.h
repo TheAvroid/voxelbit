@@ -253,6 +253,11 @@ inline LifeKind lifeAtSlot(int slot) {
         s -= kLakeTroutCount;
         if (s < kPerchCount) return {"yellow perch", true, false};
         s -= kPerchCount;
+        // ...AND THE SWAMP'S TWO (2026-09-30), straight after the perch
+        if (s < kBowfinCount) return {"bowfin", true, false};
+        s -= kBowfinCount;
+        if (s < kGarCount) return {"longnose gar", true, false};
+        s -= kGarCount;
         if (s < kLilyCount) return {};                // a lily pad is not alive
         s -= kLilyCount;
         if (s < kDflyCount) return {"dragonfly", false, true};
@@ -700,7 +705,7 @@ class LifeHits {
         if (!name) return 1;
         auto is = [name](const char *n) { return std::strcmp(name, n) == 0; };
         if (is("moose") || is("bear") || is("polar bear")) return 3;
-        if (is("deer") || is("buck")) return 2;
+        if (is("deer") || is("buck") || is("camel")) return 2;   // (the camel: user 2026-09-30, "2 shots to kill")
         return 1;
     }
 

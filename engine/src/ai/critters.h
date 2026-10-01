@@ -103,7 +103,11 @@ inline constexpr int kFrogCount = 3;
 //    the three hand-made frogs in frogs_ and in the band, and take ONLY swamp
 //    banks; the hand-made frog now takes only birch and oak ones. Five, not
 //    three: the swamp is mostly shore.
-inline constexpr int kSwampFrogCount = 5;
+// FOURTEEN (user 2026-09-30: "im having a hard time spotting life in the
+// swamp" ... "just increase the frequency of the frogs and alligators") --
+// the critter band's 40 slots, exactly: 6 ants, 8 flies, 3 ladybugs, 3 frogs,
+// these, 6 fireflies. Was five.
+inline constexpr int kSwampFrogCount = 14;
 // HALF THE BUTTERFLIES, WHICH IS v1's RULE. Its flyer band carries butterflies
 // by day and fireflies after dark, and the night target is `nActD >> 1` against
 // the day's `nActD * 3.125` -- so the night sky is deliberately thinner than
@@ -1766,7 +1770,13 @@ class Critters {
         for (size_t i = 0; i < frogs_.size(); ++i) {
             Frog &f = frogs_[i];
             if (f.live || frogHold_.held(int(i))) continue;   // see KillHold
-            const bool gen = i >= size_t(kFrogCount);   // a swamp slot -- see kSwampFrogCount
+            const bool swampSlot = i >= size_t(kFrogCount);   // a swamp slot -- see kSwampFrogCount
+            // EVERY FROG IS THE GROWN ONE (user 2026-09-30: "replace all frogs in
+            // the world with the procedurally generated frog found in the
+            // swamp") -- the birch and oak slots keep their own banks, and wear
+            // froggen's frog and its hop, ribbet and tongue. The hand-made frog
+            // only if the grown one failed to load.
+            const bool gen = !genHop_.empty();
             if (gen ? genHop_.empty() : frogHop_.empty()) continue;
             for (const Vec3 &b : banks) {
                 const float ex = b.x - player.x, ez = b.z - player.z;
@@ -1790,7 +1800,7 @@ class Critters {
                 // banks and nothing else, and this frog no longer takes those.
                 if (birch_) {
                     const uint8_t w = birch_(b.x, b.z);
-                    if (gen ? !(w & kWoodSwamp) : !(w & (kWoodBirch | kWoodOak))) continue;
+                    if (swampSlot ? !(w & kWoodSwamp) : !(w & (kWoodBirch | kWoodOak))) continue;
                 }
                 // ...AND NOT UP AGAINST A TRUNK. A bank spot is chosen from
                 // the shoreline and the shoreline runs right past the trees on

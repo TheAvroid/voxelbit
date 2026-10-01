@@ -499,11 +499,34 @@ class Particles {
     // -----------------------------------------------------------------------
     void splash(const Vec3 &at, double nowMs) {
         if (tear_ < 0) return;
-        const int s0 = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash;
+        const int base = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash;
+        // -- A RING NOBODY IS STILL WATCHING FALL ---------------------------
+        // A free ring first; else the one whose droplets all landed longest
+        // ago (floating foam, the least missed); and a ring with a droplet
+        // still in the air is never taken -- the new splash is skipped
+        // instead, the tear's own rule.
+        int ring = -1;
+        double oldest = 1e300;
+        for (int r = 0; r < kParticleSplash / kSplashRing; ++r) {
+            bool airborne = false, any = false;
+            double landed = -1e300;
+            for (int k = 0; k < kSplashRing; ++k) {
+                const P &q = p_[size_t(base + r * kSplashRing + k)];
+                if (!q.live) continue;
+                any = true;
+                const double tl = q.born + double(q.stopT) * 1000.0;   // when it reached the water
+                if (nowMs < tl) airborne = true;
+                landed = std::max(landed, tl);
+            }
+            if (!any) { ring = r; break; }
+            if (!airborne && landed < oldest) oldest = landed, ring = r;
+        }
+        if (ring < 0) return;
+        const int s0 = base + ring * kSplashRing;
         const float a0 = rnd() * 2.0f * PI;
-        for (int k = 0; k < kParticleSplash; ++k) {
+        for (int k = 0; k < kSplashRing; ++k) {
             P &q = p_[size_t(s0 + k)];
-            const float a = a0 + float(k) * (2.0f * PI / float(kParticleSplash)) + (rnd() - 0.5f) * 0.4f;
+            const float a = a0 + float(k) * (2.0f * PI / float(kSplashRing)) + (rnd() - 0.5f) * 0.4f;
             const float out = kSplashOut * (0.7f + 0.6f * rnd());
             q = P{};
             q.live = true;
@@ -513,7 +536,9 @@ class Particles {
             q.born = nowMs;
             // back to the water line: v / (g/2), a little short so it never shows
             // under it -- and there it stops and floats (see kSplashFoamLo)
-            q.stopT = 0.9f * q.v.y / (0.5f * kSparkG);
+            // ...ALL THE WAY DOWN: 0.9 of the flight left it hanging ~10 cm
+            // over the water, where it sat and then vanished
+            q.stopT = 0.98f * q.v.y / (0.5f * kSparkG);
             q.life = q.stopT + kSplashFoamLo + rnd() * (kSplashFoamHi - kSplashFoamLo);
             q.ph = rnd() * 2.0f * PI;
             q.spin = kSparkSpin;

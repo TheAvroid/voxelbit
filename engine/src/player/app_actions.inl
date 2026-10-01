@@ -108,6 +108,9 @@
             // to rest. Every carried tool is spilled on a bearing of its own
             // so the pack opens in a ring rather than stacking into one pile.
             player_.dead = true;
+            // ...AND NOTHING KEEPS CHASING A BODY: the provoked bear (or moose,
+            // musk ox) stands down -- see Bunnies::provoke
+            bunnies_.calmAll();
             // -- ...AND WHAT FELL IS NO LONGER CARRIED (user 2026-09-28: "on
             //    death and I respawn, I seem to respawn with another set of
             //    tools in inventory") ------------------------------------------
@@ -167,6 +170,9 @@
             for (int i = 0; i < held_.count(); ++i)
                 if (held_.tool(i).carried && !held_.tool(i).models.empty()) ++carried;
             std::printf("v2: respawned -- %d item(s) carried; the rest wait where you fell\n", carried);
+            for (int i = 0; i < held_.count(); ++i)   // one of each -- see Held::stacks
+                if (held_.tool(i).carried && !held_.tool(i).models.empty())
+                    std::printf("v2:   carried %-14s x%d\n", held_.tool(i).name, held_.tool(i).stack);
             std::fflush(stdout);
         }
     }
@@ -316,7 +322,12 @@
         // ONE SHOT, WHATEVER IT IS. v1's arrow count is 1 for everything.
         const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true, certain);
         if (!b.landed) return -1;
-        if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots) bunnies_.provoke(slot - kMarchSlot0);
+        if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.provoke(slot - kMarchSlot0)) {
+            // ...AND IT ROARS AT YOU as it rears -- see LifeVoices::roar
+            Vec3 at{0, 0, 0};
+            float rr = 0.0f;
+            if (world_.flyerAt(slot, &at, &rr)) lifeVoices_.roar(at, length(at - pos_));
+        }
         particles_.hitSparks(b.at, simMs_, /*red=*/true);
         // SWINGING IS HOW AN ACTIVE PLAYER GETS HUNGRY -- v1's vitOnAttack, on
         // every landed blow. See player/vitals.h.
@@ -1263,10 +1274,11 @@
             // describes, a third time: the alligator landed on `default`.
             case kMarchAlligator:  return {"alligator", true, false};
             case kMarchTurtle:     return {"turtle", true, false};
+            case kMarchCottonmouth: return {"cottonmouth", true, false};
             // THE BIG THREE (user 2026-09-28): three arrows, three axe blows,
             // TEN of anything else -- see LifeKind::arrows / axe / tough.
             // ...and each leaves TWO steaks, as one stack (user 2026-09-28).
-            case kMarchCamel:      return {"camel", true, false, 10, 3, 3, 2};
+            case kMarchCamel:      return {"camel", true, false, 10, 3, 2, 2};   // two axe blows (user 2026-09-30)
             case kMarchDeer:       return {"deer", true, false, 10, 3, 3, 2};
             case kMarchBuck:       return {"buck", true, false, 10, 3, 3, 2};
             case kMarchBear:       return {"bear", true, false, 10, 3, 3, 2};
@@ -1362,7 +1374,12 @@
         lastKilled_ = b.killed;
         if (!b.landed) return false;
         // ...AND A BEAR ANSWERS IT -- see Bunnies::provoke.
-        if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots) bunnies_.provoke(slot - kMarchSlot0);
+        if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.provoke(slot - kMarchSlot0)) {
+            // ...AND IT ROARS AT YOU as it rears -- see LifeVoices::roar
+            Vec3 at{0, 0, 0};
+            float rr = 0.0f;
+            if (world_.flyerAt(slot, &at, &rr)) lifeVoices_.roar(at, length(at - pos_));
+        }
 
         // ---- every blow: the red embers ----------------------------------
         //

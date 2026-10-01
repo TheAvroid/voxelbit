@@ -1530,7 +1530,7 @@
         static const bool kMenuTest = std::getenv("V2_BIOME_MENU_TEST") != nullptr;
         if (kMenuTest && !hopPending()) biomeMenu_ = true;
         if (biomeMenu_) {
-            bool close = !kMenuTest && !getInputState().isKeyDown(Input::Key::G);
+            bool close = !kMenuTest && !tabHeld();   // [TAB] held -- see the key in app_input.inl
             int pick = -1;
             if (!close) {
                 const std::vector<BiomeItem> items = biomeMenuItems();

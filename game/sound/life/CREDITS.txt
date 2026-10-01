@@ -123,3 +123,6 @@ loon_3.mp3  <-  "Yellowstone sound library - Common Loon - 001.mp3" (Jennifer
   -- a common loon's tremolo on Yellowstone Lake
 
 hit.wav, kill.wav -- the engine's own (not part of this set).
+bear_growl_1.mp3, bear_growl_2.mp3  <-  U.S. Fish & Wildlife Service bear growls (public domain; CC0 repost https://opengameart.org/node/132772), trimmed and levelled
+bear_huff_1.mp3, bear_huff_2.mp3  <-  National Park Service, Yosemite NP, Sentinel Rock 2006-07-06, "American Black Bear inspecting recording equipment, sniffing and huffing" (https://acousticatlas.org/item/657, courtesy of the NPS; a federal work), cut, de-hissed and levelled
+bear_roar_1.mp3, bear_roar_2.mp3, bear_roar_3.mp3  <-  National Park Service, Yellowstone NP sound library, "Grizzly Bear's Roar" (NPS & MSU Acoustic Atlas / Jennifer Jerrett, 2016-06-26), https://www.nps.gov/yell/learn/photosmultimedia/grizzlysounds.htm -- public domain; cut, high-passed, de-hissed and levelled

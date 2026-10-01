@@ -325,10 +325,21 @@
             // DISARMED FIRST, or the hook rewrites the restore straight back to
             // the monitor and nothing happens.
             k.on = false;
-            ::SetWindowLongPtrW(hwnd, GWL_STYLE, fsStyle_);
+            // -- ...BUT NOT THE VISIBILITY IT HAD THEN (user 2026-10-01: "when I
+            //    went from full screen mode to windowed mode, my screen turned
+            //    black ... the sound was still playing") ---------------------
+            // The installed game goes fullscreen on its FIRST frame (see
+            // app_frame.inl), while the window is still hidden behind the
+            // loading screen -- so fsStyle_ was a style WITHOUT WS_VISIBLE, and
+            // writing it back made the window invisible: the game ran on (the
+            // sound is its own thread) and nothing was drawn. The visibility is
+            // the window's NOW; only the frame bits come from what it was.
+            const LONG_PTR now = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+            ::SetWindowLongPtrW(hwnd, GWL_STYLE, (fsStyle_ & ~LONG_PTR(WS_VISIBLE)) | (now & LONG_PTR(WS_VISIBLE)));
             ::SetWindowPos(hwnd, nullptr, fsWas_.left, fsWas_.top, fsWas_.right - fsWas_.left,
                            fsWas_.bottom - fsWas_.top,
-                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED |
+                               ((now & LONG_PTR(WS_VISIBLE)) ? SWP_SHOWWINDOW : 0u));
             fsOn_ = false;
         }
     }
@@ -557,12 +568,14 @@
     float stepPhase_ = 0.6f;
     bool feetWasGround_ = true;
     float feetAirVy_ = 0.0f;
+    int mushBounces_ = 0;   // ...and last seen by the mushroom's squash -- see World::bounceMushroom
     int feetBounces_ = 0;   // Player::bounceCount last heard -- see the mushroom in footsteps.h
     // Where a footfall sits on the SFX bus: the takes are levelled to -20 dBFS
     // RMS on their loudest 100 ms, and 0.42 puts a walk a little under the axe.
     static constexpr float kFootGain = 0.42f;
     float stepLastX_ = 0.0f, stepLastZ_ = 0.0f;
     ToolSounds toolSfx_;
+    int btnOverLast_ = -1;   // the pause button the crosshair was on last frame -- the hover tick
 
     // -- THE MIX, PUSHED DOWN TO THE VOICES ---------------------------------
     //
@@ -1033,6 +1046,7 @@
     // Seconds of wall time since launch, for the wave field only.
     float waveClock_ = 0.0f;
     bool consoleOpen_ = false;
+    std::chrono::steady_clock::time_point consoleClosedAt_{};   // the Enter that ran a command -- see app_input
     bool consoleFocus_ = false;          // grab the caret on the frame it opens
     bool consoleCapture_ = false;        // was the mouse captured before it opened
     char consoleBuf_[160] = {0};
@@ -1120,6 +1134,9 @@
         return colCacheOn() ? colCache_.groundM(world_.terrain, &world_.editStore(), x, z)
                             : walkGroundM(groundWorld(), x, z);
     }
+    // The swimmers' water surface, per metre cell -- see bunnies_.waterTop.
+    std::unordered_map<long long, float> waterTopCache_;
+    double waterTopAtMs_ = 0.0;
     bool lifeWet(float x, float z) { return colCacheOn() ? colCache_.wet(world_.terrain, x, z) : wetColumnAt(x, z); }
     bool lifeSand(float x, float z) { return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z); }
     bool captureBeforeEdit_ = false;
@@ -1184,6 +1201,7 @@
     SkunkGas gas_;                 // the skunks' puffs and sprays -- see render/gas.h
     double gasHurtAtMs_ = -1e12;   // the gas's last heart of damage -- one per 2 s
     double skunkedAtMs_ = -1e12;   // when the player last walked into the gas -- see drawNoticeGui
+    bool skunkedShown_ = false;    // the notice has had its one showing this game
     // ...and what a blow does to a living thing. See render/lifehit.h.
     LifeHits lifeHits_;
     // Whether the last blow on a living thing KILLED it, as against merely

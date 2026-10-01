@@ -157,6 +157,12 @@ inline constexpr float kSfxBulletBase = 0.6310f;
 // at the user's asking), and it is carried over rather than re-picked: this
 // plays over whatever the wood is doing and it was tuned to sit under it.
 inline constexpr float kSfxDiscoveryBase = 0.09f;
+// ui.mp4 -- the pause menu's hover tick (user 2026-09-30: "make it the sound
+// when the user hovers over one of the icons under the 2x esc menu. lower the
+// volume by 50%"). Converted from sound/ui.wav (96 kHz 24-bit) as `-map 0:a
+// -ac 2 -ar 48000 -c:a aac -b:a 192k`. The levelling pass's formula,
+// 10^((-34 - LUFS)/20), on its -22.3 LUFS is 0.260 -- and HALF of that.
+inline constexpr float kSfxUiHoverBase = 0.130f;
 // -- THE LIFE: A BLOW THAT WOUNDS, AND THE ONE THAT KILLS -----------------
 //
 // (user 2026-09-24: "take the sound Ui Retro 8 Bit Close Back Quit 13 ... and
@@ -237,6 +243,8 @@ class ToolSounds {
         // ONE VOICE. A discovery retitles the banner rather than queueing, so
         // a second one cuts the first off -- which is what one voice does.
         discovery_ = sfx_.load(dir + "/high_score.mp4", kSfxDiscoveryBase, 1);
+        // TWO VOICES: a sweep across the row passes a button every few frames
+        uiHover_ = sfx_.load(dir + "/ui.mp4", kSfxUiHoverBase, 2);
         // TWO VOICES EACH: a held swing lands every 570 ms and arrows land in
         // twos and threes, so one voice would cut its own tail off.
         lifeHit_ = sfx_.load(dir + "/life/hit.wav", kSfxLifeHitBase, 2);
@@ -250,6 +258,7 @@ class ToolSounds {
         if (bullet_ >= 0) ++loaded;
 
         if (discovery_ >= 0) ++loaded;
+        if (uiHover_ >= 0) ++loaded;
         if (lifeHit_ >= 0) ++loaded;
         if (lifeKill_ >= 0) ++loaded;
         std::printf("v2: tool sounds %d cues from %s%s\n", loaded, dir.c_str(),
@@ -401,6 +410,8 @@ class ToolSounds {
 
     // THE DISCOVERY JINGLE, under v1's banner. See App::unlockAch.
     void discovered() { sfx_.play(discovery_); }
+    // The crosshair came onto a pause-menu button -- see App::tickButtons.
+    void uiHover() { sfx_.play(uiHover_); }
 
     // A BLOW ON AN ANIMAL: the hit for one that wounds, the kill for the one
     // that finishes it -- never both on the same blow.
@@ -443,7 +454,7 @@ class ToolSounds {
     int rock_[kSfxTakes] = {-1, -1, -1, -1, -1};
     int soil_[kSfxSoilTakes] = {-1, -1, -1, -1, -1};
     int block_ = -1, stretch_ = -1, swish_ = -1, impact_ = -1, reload_ = -1, pickUp_ = -1;
-    int eat_ = -1, bullet_ = -1, discovery_ = -1;
+    int eat_ = -1, bullet_ = -1, discovery_ = -1, uiHover_ = -1;
     int lifeHit_ = -1, lifeKill_ = -1;
     // Seeded apart, or the two sets would walk the same permutation and a
     // chop-then-mine would repeat the same index in both.

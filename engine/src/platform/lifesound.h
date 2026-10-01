@@ -94,6 +94,14 @@ class LifeVoices {
                 const int c = sfx_.load(path(dir, a.file[k]), a.gain, 2, /*optional=*/true);
                 if (c >= 0) a.cue[a.takes++] = c, ++n;
             }
+        // THE GRIZZLY'S ROAR -- not a call it makes on its own: roar() plays it
+        // when a bear is provoked (see App's provoke path)
+        for (int k = 0; k < 3; ++k) {
+            char nm[32];
+            std::snprintf(nm, sizeof(nm), "bear_roar_%d", k + 1);
+            const int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
+            if (c >= 0) roar_[roars_++] = c, ++n;
+        }
         crickets_.open(dev, dir + "/life/crickets.mp3", kCricketGain, /*palindrome=*/true);
         std::printf("  life     %d call(s) from the NPS sound gallery -- see sound/life/CREDITS.txt\n", n);
         return n > 0;
@@ -110,6 +118,24 @@ class LifeVoices {
         sfx_.gain = g;
         crickets_.setMasterGain(kCricketGain * g);
     }
+    // -- A BEAR ROARS AT YOU (user 2026-09-30: "find me a bear sound where the
+    //    bear roars ... high quality") -- NPS Yellowstone's grizzlies on a
+    //    bison carcass, see CREDITS.txt. Played when one is provoked, `distM`
+    //    away: loud up close, gone by kRoarRangeM.
+    void roar(const Vec3 &at, float distM) {
+        if (roars_ == 0 || distM > kRoarRangeM) return;
+        roarNext_ = (roarNext_ + 1) % roars_;   // each provocation the next take
+        const float p[3] = {at.x, at.y, at.z};
+        // from the bear, and WITH it as it comes at you -- see follow_
+        const int id = sfx_.playAt(roar_[roarNext_], 1.0f, p, kRoarRangeM, /*floor=*/0.25f);
+        if (id) follow_.push_back({id, &kRoarVoice, at});
+    }
+    // WHERE YOU ARE LISTENING FROM -- the eye and the way it looks; every call
+    // below is placed against it (user 2026-09-30: "make it surround sound")
+    void setListener(const Vec3 &eye, const Vec3 &front) {
+        const float p[3] = {eye.x, eye.y, eye.z}, f[3] = {front.x, front.y, front.z};
+        sfx_.setListener(p, f);
+    }
     // BEFORE THE DEVICE: every voice is made from the engine and must go first.
     void close() { crickets_.stop(); sfx_.close(); }
 
@@ -118,6 +144,48 @@ class LifeVoices {
     void tick(float dt, const Vec3 &eye, float hour, const std::vector<LifeAt> &who, float woods, float swamp,
               float desert, float water = 0.0f) {
         t_ += dt;
+        // -- EVERY CALL STILL SOUNDING, FROM WHERE ITS ANIMAL IS NOW -----------
+        // (user 2026-10-01: "make the sound louder or quiter depending on the
+        //  distance of the life from the player".) A call used to be levelled
+        // once, when it started; now Sfx re-levels it every frame (see
+        // Sfx::updateLive), and the source moves with the animal: the nearest
+        // of its kind within kFollowM of where it last was. One that cannot be
+        // found -- out of the census, gone -- stays where it was heard last.
+        for (size_t i = 0; i < follow_.size();) {
+            Follow &f = follow_[i];
+            if (!sfx_.liveAlive(f.id)) {
+                follow_[i] = follow_.back();
+                follow_.pop_back();
+                continue;
+            }
+            const LifeAt *best = nullptr;
+            float bestD2 = kFollowM * kFollowM;
+            for (const LifeAt &a : who) {
+                if (!named(*f.voice, a.what)) continue;
+                const float dx = a.p.x - f.at.x, dy = a.p.y - f.at.y, dz = a.p.z - f.at.z;
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bestD2) bestD2 = d2, best = &a;
+            }
+            if (best) {
+                f.at = best->p;
+                const float p[3] = {f.at.x, f.at.y, f.at.z};
+                sfx_.moveLive(f.id, p);
+            } else {
+                // -- ITS ANIMAL IS GONE, SO IS ITS CALL (user 2026-10-01: "the
+                //    moose soundtrack keeps playing even after it dies. make sure
+                //    that lifes sound effects stop playing if they die") --------
+                // The census holds every live animal of the population, near or
+                // far, and a kill empties the slot at once -- so a caller that is
+                // no longer in it was killed (or despawned). Its call fades out
+                // over a few frames rather than cutting with a click.
+                sfx_.stopLive(f.id);
+                follow_[i] = follow_.back();
+                follow_.pop_back();
+                continue;
+            }
+            ++i;
+        }
+        sfx_.updateLive();
         crickets_.update(dt, lifeclock::night(hour) * (1.0f - 0.7f * desert) * (1.0f - 0.5f * swamp));
         if (!sfx_.ready()) return;
         acc_ += dt;
@@ -149,8 +217,11 @@ class LifeVoices {
             if (!pick) continue;
             const float n = float(inRange < 10 ? inRange : 10);
             if (u() > n * v.perMin / 60.0f * step * act) continue;
-            const float fall = 1.0f - pickD / v.rangeM;
-            sfx_.play(v.cue[int(u() * float(v.takes)) % v.takes], fall * fall);
+            (void)pickD;   // the level is Sfx's now, from the distance every frame
+            // FROM THE ANIMAL THAT MADE IT, and with it -- see Sfx::playAt, follow_
+            const float at[3] = {pick->p.x, pick->p.y, pick->p.z};
+            const int id = sfx_.playAt(v.cue[int(u() * float(v.takes)) % v.takes], 1.0f, at, v.rangeM);
+            if (id) follow_.push_back({id, &v, pick->p});
             v.quietUntil = t_ + v.gap * (0.7f + 0.6f * u());
         }
         for (Ambient &a : ambient_) {
@@ -160,7 +231,15 @@ class LifeVoices {
                               : a.where == 5 ? water : 1.0f;
             const float act = activity(a.when, hour) * place;
             if (act <= 0.02f || u() > a.perMin / 60.0f * step * act) continue;
-            sfx_.play(a.cue[int(u() * float(a.takes)) % a.takes], 0.35f + 0.45f * u());   // somewhere off in the trees
+            // somewhere off in the trees -- and now from SOMEWHERE: a bearing
+            // of its own, 30-70 m out, a little above the eye
+            const float ang = 6.2831853f * u(), dist = 30.0f + 40.0f * u();
+            const float at[3] = {eye.x + std::sin(ang) * dist, eye.y + 2.0f + 6.0f * u(), eye.z + std::cos(ang) * dist};
+            // ...AND AS LOUD AS THAT IS FAR (it was a random 0.35-0.8): the
+            // place stays put, so walking toward it brings it up. Over
+            // kAmbientRangeM, 30-70 m comes out 0.64-0.28 of `kAmbientG`.
+            sfx_.playAt(a.cue[int(u() * float(a.takes)) % a.takes], kAmbientG * (0.85f + 0.3f * u()), at,
+                        kAmbientRangeM);
             a.quietUntil = t_ + 8.0f;
         }
     }
@@ -182,11 +261,25 @@ class LifeVoices {
     }
     static constexpr float kTickSec = 0.25f;
     static constexpr float kCricketGain = 0.35f;
+    static constexpr float kRoarGain = 1.0f, kRoarRangeM = 140.0f;
+    static constexpr float kAmbientRangeM = 150.0f, kAmbientG = 1.1f;
+    // How far a calling animal may have moved between two frames and still be
+    // taken for the same one -- a charging bear is ~10 m/s, so this is ample.
+    static constexpr float kFollowM = 6.0f;
+    struct Follow {
+        int id;
+        const Voice *voice;   // whose names it answers to
+        Vec3 at;
+    };
+    std::vector<Follow> follow_;
+    static inline const Voice kRoarVoice{{"bear", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
+    int roar_[3] = {-1, -1, -1};
+    int roars_ = 0, roarNext_ = 0;
 
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[12] = {
+    Voice voices_[13] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_tree", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_pig", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
@@ -197,7 +290,11 @@ class LifeVoices {
         // CREDITS.txt). The elk's bugle stays for the moose only.
         {{"deer", "buck", nullptr, nullptr}, {"deer_1", "deer_2", nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
         {{"moose", nullptr, nullptr, nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
-        {{"bear", "cub", nullptr, nullptr}, {"bear", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 50.0f, kAny, 0.8f, 12.0f, 0},
+        // THE ADULT BEAR (user 2026-09-30: "higher quality bear sounds") -- two
+        // USFWS growls and two NPS Yosemite huffing runs, see CREDITS.txt; the
+        // cub keeps the NPS cub recording it always had, on a row of its own.
+        {{"bear", nullptr, nullptr, nullptr}, {"bear_growl_1", "bear_growl_2", "bear_huff_1", "bear_huff_2"}, {}, 0, 0.6f, 60.0f, kAny, 0.85f, 12.0f, 0},
+        {{"cub", "bear cub", nullptr, nullptr}, {"bear", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 50.0f, kAny, 0.8f, 12.0f, 0},
         {{"squirrel", nullptr, nullptr, nullptr}, {"squirrel", "nature/squirrel_douglas_1", nullptr, nullptr}, {}, 0, 1.2f, 35.0f, kDay, 0.5f, 6.0f, 0},
         {{"red fox", nullptr, nullptr, nullptr}, {"fox", "nature/fox_scream_1", "nature/fox_scream_2", nullptr}, {}, 0, 0.4f, 90.0f, kNight, 0.6f, 25.0f, 0},
         {{"bee", nullptr, nullptr, nullptr}, {"bee", nullptr, nullptr, nullptr}, {}, 0, 8.0f, 8.0f, kDay, 0.35f, 2.5f, 0},

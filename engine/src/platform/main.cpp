@@ -831,6 +831,8 @@ bool parse(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer) {
         if (a == "--sl") { o->streamline = 1; continue; }
         if (a == "--fullscreen") { o->fullscreen = true; o->fullscreenGiven = true; continue; }
         if (a == "--windowed") { o->fullscreen = false; o->fullscreenGiven = true; continue; }
+        if (a == "--player") { o->playerBuild = true; o->playerBuildGiven = true; continue; }
+        if (a == "--dev") { o->playerBuild = false; o->playerBuildGiven = true; continue; }
         if (a == "--desert") { o->desertOnly = true; continue; }
         // Out here with the other pins, for the C1061 reason above.
         if (a == "--arctic") { o->arcticOnly = true; continue; }
@@ -1190,6 +1192,15 @@ int main(int argc, char **argv) {
         base = base ? base + 1 : self;
         o.fullscreen = _stricmp(base, "voxelbit.exe") == 0;
     }
+    // ...AND THE SAME NAME DECIDES WHICH TOOLS THERE ARE -- see Options::playerBuild.
+    if (!o.playerBuildGiven) {
+        char self[MAX_PATH] = {};
+        ::GetModuleFileNameA(nullptr, self, MAX_PATH);
+        const char *base = std::strrchr(self, '\\');
+        base = base ? base + 1 : self;
+        o.playerBuild = _stricmp(base, "voxelbit.exe") == 0;
+    }
+    if (o.playerBuild) std::printf("v2: the players' build -- no flight, console, day speed or arcade key\n");
     std::printf("v2: %s%s\n", o.fullscreen ? "fullscreen" : "windowed",
                 o.fullscreenGiven ? "" : o.fullscreen ? " (installed game)" : " (dev build)");
 

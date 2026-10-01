@@ -479,7 +479,7 @@ class ChunkMesher {
         float tot = 0.0f;
         for (float v : w) tot += v;
         if (tot <= 1e-4f) return -1;
-        float u = hashUnit(seed + 0x5A41u, cell) * tot;
+        float u = standU(x, z, cell, 0x5A41u) * tot;   // cypress sloughs, oak ridges -- see standU
         int col = 0;
         for (; col < 4; ++col)
             if ((u -= w[col]) < 0.0f) break;
@@ -1066,6 +1066,37 @@ class ChunkMesher {
     };
     BirchClasses birchClasses;
     // Smooth value noise, 0..1, for the groves -- a lattice of `cell` metres.
+    // -- A STAND'S ONE DRAW (user 2026-10-01: "let each stand look like its
+    //    stand") ----------------------------------------------------------
+    // The species of a measured tree used to be one die roll per TREE, so a
+    // group's mix (75% Jeffrey, 10% red fir ...) came out salt-and-pepper and
+    // every stand read as the same even blend. Now the roll is per PATCH: the
+    // nearest point of a jittered kStandPatchM lattice owns a uniform number,
+    // and the trees round it share it -- a Jeffrey grove, then a red-fir belt,
+    // then lodgepole. kStandOddShare of trees still roll their own (the odd
+    // fir among the pines). The SHARES ARE UNCHANGED: a uniform draw per
+    // patch over many patches is the same distribution as one per tree.
+    // V2_STAND_MIX=1 is the old per-tree roll, for an A/B.
+    static constexpr float kStandPatchM = 45.0f;
+    static constexpr float kStandOddShare = 0.2f;
+    float standU(float x, float z, uint32_t cell, uint32_t salt) const {
+        static const bool perTree = std::getenv("V2_STAND_MIX") != nullptr;
+        const float own = hashUnit(seed + salt, cell);
+        if (perTree || hashUnit(seed + salt + 0x0DDu, cell) < kStandOddShare) return own;
+        const float c = kStandPatchM;
+        const int ix = int(std::floor(x / c)), iz = int(std::floor(z / c));
+        float best = 1e30f;
+        uint32_t owner = 0;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const uint32_t k = hashU32(uint32_t(ix + dx) * 0x9E37u + 0x51u, uint32_t(iz + dz) * 0x85EBu + 0x33u);
+                const float px = (float(ix + dx) + 0.15f + 0.7f * hashUnit(0x57A1u, k)) * c;
+                const float pz = (float(iz + dz) + 0.15f + 0.7f * hashUnit(0x57A2u, k)) * c;
+                const float d2 = (px - x) * (px - x) + (pz - z) * (pz - z);
+                if (d2 < best) best = d2, owner = k;
+            }
+        return hashUnit(seed + salt + 0x57A3u, owner);
+    }
     static float groveNoise(float x, float z, float cell, uint32_t salt) {
         const float fx = x / cell, fz = z / cell;
         const float x0 = std::floor(fx), z0 = std::floor(fz);
@@ -1169,8 +1200,28 @@ class ChunkMesher {
         const float g = inOakWood(x, z) ? oakGrow
                         : (terrain_.hasBirchMap() && terrain_.birchMix(x, z) >= 0.5f) ? birchGrow
                                                                                        : pineGrow;
+        // -- ...AND THE OPEN GROUND STAYS OPEN (user 2026-10-01: "clearings
+        //    and meadows") -------------------------------------------------
+        // A lidar crown is real wherever it stands, but drawn at forest density
+        // a mapped meadow came out as more forest. Where LANDFIRE says the
+        // ground is meadow, rock or brush, only some of its crowns stand -- the
+        // lone pines at a meadow's edge, a few in the chaparral, the odd tree in
+        // a granite crack -- and the grass, flowers and shrubs have the rest.
+        // Here, in the ONE gate, so the far ring and the colliders agree.
+        // V2_OPEN_KEEP_ALL=1 keeps every crown (the A/B).
+        static const bool keepAll = std::getenv("V2_OPEN_KEEP_ALL") != nullptr;
+        if (!keepAll && terrain_.hasVeg())
+            if (const VegGroup *vg = terrain_.vegAt(x, z)) {
+                const float keep = vg->forest()                 ? 1.0f   // a stand is a stand
+                                   : vg->has(VegGroup::kHerb)   ? kMeadowKeep   // dry meadow or fen alike
+                                   : vg->has(VegGroup::kBare)   ? kRockKeep
+                                   : vg->has(VegGroup::kShrub)  ? kBrushKeep
+                                                                : 1.0f;
+                if (keep < 1.0f && hashUnit(seed + 0x0E2Eu, hashU32(t, 0x0E2Fu)) >= keep) return false;
+            }
         return g <= 1.0f || hashUnit(seed + 0x7417u, hashU32(t, 0x7A34u)) < 1.0f / (g * g);
     }
+    static constexpr float kMeadowKeep = 0.15f, kRockKeep = 0.4f, kBrushKeep = 0.55f;
     // The oak of this species nearest a measured height AND CROWN (30% jitter,
     // as the pines take theirs), or any species' nearest when that one has no
     // model.
@@ -1228,13 +1279,13 @@ class ChunkMesher {
         // to the whole tree, since `oak[]` sums to the broadleaf share only --
         // or any oak where the group lists none (a pure pine stand).
         (void)pineLiveEnd;
-        if (g->aspen > 0.0f && hashUnit(seed + 0x0A1Eu, cell) < g->aspen) {
+        if (g->aspen > 0.0f && standU(x, z, cell, 0x0A1Eu) < g->aspen) {   // aspen in clones -- see standU
             const int ka = aspenNearest(hM, cell);
             if (ka >= 0) return ka;
         }
         float oakSum = 0.0f;
         for (int q = 0; q < VegGroup::kOakCount; ++q) oakSum += maxf(0.0f, g->oak[q]);
-        const int kind = oakSum > 0.0f ? g->pickOak(hashUnit(seed + 0x0A1Fu, cell) * oakSum)
+        const int kind = oakSum > 0.0f ? g->pickOak(standU(x, z, cell, 0x0A1Fu) * oakSum)   // oak, poplar coves -- see standU
                                        : int(hashU32(seed + 0x0A1Bu, cell) % 6u);
         return oakNearest(kind, hM, cell, crownM);
     }
@@ -2490,7 +2541,7 @@ class ChunkMesher {
                     const bool bySpecies = pineEnd == pinegen::kPgPineCount;
                     // the LIVE slots: a snag is chosen by snagFor below, never by height
                     const int liveEnd = (bySpecies && snagCount_ > 0) ? snagBase_ : pineEnd;
-                    const int want = bySpecies ? lidarSpecies(h, hashUnit(seed + 0x5BEC1u, cell), lt.x, lt.z) : -1;
+                    const int want = bySpecies ? lidarSpecies(h, standU(lt.x, lt.z, cell, 0x5BEC1u), lt.x, lt.z) : -1;   // see standU
                     // THE JITTER IS 30%, NOT 5% (user 2026-09-27: harder-to-spot
                     // repeats). At 5% the nearest slot always won, so every tree
                     // of a height in a species was the same model; at 30% two
@@ -3046,6 +3097,21 @@ class ChunkMesher {
         // Not spaced against itself: a thicket's shrubs do grow into each
         // other. Kept out of the rocks and the trunks like everything small.
         scatterSmall(b, 9, chaparralFoot, chaparralDensity, kChaparralStride, false, &solid);
+        // -- WINDFALL APPLES ON THE OAK WOOD'S FLOOR ----------------------
+        //
+        // (user 2026-09-30: "put apples in the oak forest. make them somewhat
+        //  rare. let the apple be able to be picked up and eaten. put the
+        //  apples on the ground, not in the trees.")
+        //
+        // The orchard's own apple model (kind 6, index 0), so picking and
+        // eating are the crop's: takeFruitAlong finds any kind-6 placement,
+        // wherever it lies, and the kit slot it becomes is food. ON THE
+        // GROUND: no yOff, sunk a voxel like any small thing. Not grassOnly
+        // -- the floor under the oaks is litter, not blades. Somewhat rare:
+        // one 3 m cell in about 67 (kAppleGroundDensity), about one apple per
+        // 600 m2 of oak floor, kept off trunks and stones.
+        if (!fruitFoot.empty())
+            scatterSmall(b, 6, fruitFoot, kAppleGroundDensity, kAppleGroundStride, false, &solid);
         scatterPads(b);
     }
 
@@ -4068,6 +4134,8 @@ class ChunkMesher {
     // `avoid`, when given, is ground already taken by something of another
     // kind -- in practice the boulders. Nothing in this pass may stand inside
     // one. See collectRocks.
+    static constexpr float kAppleGroundStride = 3.0f, kAppleGroundDensity = 0.015f;
+
     void scatterSmall(ChunkBuild *b, int kind, const std::vector<Footprint> &foot, float density,
                       float stride, bool grassOnly, const std::vector<Disc> *avoid = nullptr) {
         if (foot.empty() || density <= 0.0f) return;
@@ -4086,6 +4154,7 @@ class ChunkMesher {
                               : (kind == 9) ? 0x6C0FFEE5u
                               : (kind == 1) ? kRockSalt
                               : (kind == 3) ? 0x9E3779B1u
+                              : (kind == 6) ? 0xA9917E5Du
                                             : 0x27D4EB2Fu;
 
         // ── NOTHING GROWS THROUGH ANYTHING ELSE OF ITS OWN KIND ────────────
@@ -4132,7 +4201,10 @@ class ChunkMesher {
         // THE FIRST COPY IS THE CEILING, whichever it is: a pinned world may
         // load the bare set without the pink one, so this cannot assume the
         // cherry base is the boundary.
+        // (kind 6, the windfall apples: the apple alone -- fruitFoot is
+        // apple then orange, and no orange falls in an oak wood)
         const int ordinary =
+            (kind == 6) ? mini(1, int(foot.size())) :
             (kind == 8 && shrubCherry0 > 0 && shrubCherry0 < int(foot.size())) ? shrubCherry0
             : (kind == 1) ? rockOrdinary()
                              : (kind == 2 && flowerCherry0 > 0 && flowerCherry0 < int(foot.size()))
@@ -4313,6 +4385,9 @@ class ChunkMesher {
                 // SAME expression rockAtBase uses, so the disc collectRocks
                 // reserves and the stone placed here cannot disagree.
                 if (kind == 1) w *= arcticRockKeep(bx, bz);
+                // WINDFALL APPLES ARE THE OAK WOOD'S, AND ONLY ITS -- see the
+                // kind-6 pass in scatter()
+                if (kind == 6) w *= (terrain_.woodBit(bx, bz) & kWoodOak) ? 1.0f : 0.0f;
                 if (hashUnit(seed + 41u, cell) >= density * w) continue;
 
                 const float x = bx + (hashUnit(seed + 42u, cell) - 0.5f) * stride;

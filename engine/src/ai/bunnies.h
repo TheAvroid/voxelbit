@@ -35,6 +35,7 @@
 #include <functional>
 #include <future>
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 #include <string>
 #include <unordered_map>
@@ -235,6 +236,10 @@ enum MarchKind {
     kMarchHare,
     kMarchChipmunk,
     kMarchGrouse,
+    // ...and the swamp's pit viper (user 2026-09-30: "add procedural
+    // cottonmouth snake") -- reptilegen::cottonmouthFrame. LAST, as every new
+    // row must be: the table is indexed by this enum.
+    kMarchCottonmouth,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -732,10 +737,15 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // bake_animals.py from Muhammad's CC-BY "Alligator Animated", painted as
     // an American alligator. The hand-made frames in alligator/NN.vox are the
     // fallback.
-    {"alligator/walk", "alligator", 16,  6, 30.0f, 0xA11Au, 0.40f, 3.5f,  8.0f, 18.0f, 8.0f, 11.0f, kWoodSwamp, 44,
+    // TWELVE ON AN 18 M LATTICE (user 2026-09-30: "just increase the frequency
+    // of the frogs and alligators") -- was six on 30 m.
+    {"alligator/walk", "alligator", 16, 12, 18.0f, 0xA11Au, 0.40f, 3.5f,  8.0f, 18.0f, 8.0f, 11.0f, kWoodSwamp, 44,
      true, 8, 0.60f},
-    {"gen_turtle",    "turtle",      6,  0, 16.0f, 0x7E27u, 0.12f, 0.35f, 4.0f,  8.0f, 4.0f, 5.6f, kWoodSwamp, 44,
-     false, 0, 0.50f},
+    // BACK IN THE FIELD (user 2026-09-30: "add procedurally generated turtles to
+    // the swamp") -- the yellow-bellied slider, eight on a 12 m lattice, born
+    // only within 6 m of water (see the site rules) and basking most of the day.
+    {"gen_turtle",    "turtle",      6,  8, 12.0f, 0x7E27u, 0.12f, 0.35f, 4.0f,  8.0f, 4.0f, 5.6f, kWoodSwamp, 44,
+     false, 0, 0.70f},
     // AFTER THE TURTLE, as the enum has it -- the table is indexed by MarchKind
     // (a camel row put before the turtle made /tp camel search the turtle's slots).
     // THE CAMEL (user 2026-09-28: "procedurally generate me a camel in the
@@ -864,6 +874,12 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
      false, 0, 0.40f},
     {"grouse_gen/walk",    "grouse",   16, 5, 25.0f, 0x6A05u, 0.31f, 2.5f, 14.0f, 35.0f, 6.0f, 9.0f, kWoodBirch, 1,
      false, 0, 0.45f},
+    // THE COTTONMOUTH: six on a 14 m lattice, born within 12 m of water. It
+    // holds its ground -- comes at you only inside 2.5 m (a strike, three
+    // hearts) and lets go past 4 m; otherwise it suns and slides along the
+    // bank at the grass snake's pace.
+    {"gen_cottonmouth", "cottonmouth", 12, 6, 14.0f, 0xC077u, 0.45f, 1.6f, 12.0f, 24.0f, 2.5f, 4.0f, kWoodSwamp, 44,
+     true, 3, 0.55f},
 };
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
@@ -906,6 +922,8 @@ inline float marchActivity(int k, float h) {
     case kMarchChipmunk: case kMarchGrouse: return lifeclock::diurnal(h);
     case kMarchSkunk: case kMarchArmadillo: case kMarchPorcupine: case kMarchMouse: return lifeclock::nocturnal(h);
     case kMarchAlligator: return 1.25f - 0.8f * lifeclock::bump(h, 13.0f, 6.0f);   // basks at midday
+    case kMarchTurtle: return 1.25f - 0.8f * lifeclock::bump(h, 12.0f, 7.0f);      // basks through the day
+    case kMarchCottonmouth: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
     case kMarchBear: case kMarchBearCub: case kMarchSquirrel: case kMarchCamel: case kMarchSnake:
         return lifeclock::diurnal(h);
     default: return 1.0f;
@@ -913,7 +931,7 @@ inline float marchActivity(int k, float h) {
 }
 
 inline constexpr bool swampMarcher(int k) {
-    return k == kMarchWorm || k == kMarchSnake || k == kMarchAlligator || k == kMarchTurtle;
+    return k == kMarchWorm || k == kMarchSnake || k == kMarchAlligator || k == kMarchTurtle || k == kMarchCottonmouth;
 }
 inline constexpr uint8_t marchSiteWoods(int k) {
     return swampMarcher(k) ? kMarchSpec[k].woods : uint8_t(kMarchSpec[k].woods & ~kWoodSwamp);
@@ -1010,6 +1028,10 @@ inline constexpr float kDeerWoundSec = 12.0f;
 // the note over `open` in stepSkunk. Under kMarchStuckSec, so it never loses
 // its slot for a thicket.
 inline constexpr float kMarchGhostAfter = 1.5f, kMarchGhostSec = 2.0f;
+// THE CHASE (see the pursuit in stepSkunk): how long a chosen side round an
+// obstacle is kept, how long without gaining a metre is stuck, and how soon a
+// stuck pursuer wades on through
+inline constexpr float kDetourHoldSec = 1.2f, kChaseStallSec = 1.2f, kChaseWadeAfter = 0.6f;
 // A deer that bolts takes every deer this close with it.
 inline constexpr float kHerdAlarmM = 25.0f;
 // How long, give or take 30%, the deer and the bear go between drinks.
@@ -1019,6 +1041,9 @@ inline constexpr float kThirstSec = 45.0f;
 // how long it spends up on its hind legs (the rise and the drop, each 7 frames
 // at 8/sqrt(2) fps, with a moment held between).
 inline constexpr float kBearAngerSec = 30.0f, kBearChaseM = 45.0f, kBearRearSec = 3.0f;
+// ...and since 2026-09-30 provoked is provoked until you escape or die, not for
+// kBearAngerSec -- see provoke. A clock no game can reach.
+inline constexpr float kAngerUntilCaught = 1.0e30f;
 inline constexpr float kBearSeeM = 20.0f;   // how far a bear sees you -- it stands up (user 2026-09-29)
 
 // -- WHICH STRIP ------------------------------------------------------------
@@ -1800,15 +1825,42 @@ class Bunnies {
         lap(5);
         collectBodies();
         lap(6);
+        // -- THE ALLIGATOR SWIMS (user 2026-10-01: "can you let alligators swim
+        //    in the swamp water") -------------------------------------------
+        // Water is no obstacle to a swimmer (wetOk_, held for its step), and
+        // over water its FLOOR is the surface, less kSwimSinkM -- so the body
+        // rides with its back and head just out, the way a gator lies in a
+        // slough, instead of walking the bed. Every height the step takes
+        // (the lookahead, the servo, the bite's reach) comes off this one floor.
+        const auto swimGround = [&](float x, float z) {
+            const float g = ground(x, z);
+            if (!wet_ || !waterTop || !wet_(x, z)) return g;
+            return maxf(g, waterTop(x, z) - kSwimSinkM);
+        };
         for (size_t i = 0; i < marchers_.size(); ++i)
             if (marchers_[i].live) {
-                stepSkunk(&marchers_[i], uint32_t(i), dt, player, ground);
+                if (swims(marchers_[i].kind))
+                    stepSkunk(&marchers_[i], uint32_t(i), dt, player, swimGround);
+                else
+                    stepSkunk(&marchers_[i], uint32_t(i), dt, player, ground);
                 // this body's new place, for the ones stepped after it
                 for (Body &b : bodies_)
                     if (b.who == int(i)) { b = marchBody(marchers_[i], int(i)); break; }
             }
         lap(7);
         separateBodies(ground);
+        // V2_SWIM_WATCH=1: every two seconds, each alligator and camel -- its
+        // group's cell, where it is, whether it is in the water, and how high
+        // it rides over the bed there (see swims, groupKind).
+        static const bool swimWatch = std::getenv("V2_SWIM_WATCH") != nullptr;
+        if (swimWatch && clock_ - swimWatchAt_ > 2.0f) {
+            swimWatchAt_ = clock_;
+            for (const March &m : marchers_)
+                if (m.live && (m.kind == kMarchAlligator || m.kind == kMarchCamel))
+                    std::printf("[swim] %-9s cell %4d,%4d  (%8.1f,%8.1f)  y %7.2f  bed %7.2f  %s\n",
+                                kMarchSpec[m.kind].name, m.cx, m.cz, m.x, m.z, m.y, ground(m.x, m.z),
+                                (wet_ && wet_(m.x, m.z)) ? "IN WATER" : "ashore");
+        }
         lap(8);
         if (kProf && ++profN_ >= 300) {
             static const char *kName[9] = {"index solids", "recycle", "fill (buns)", "step buns",
@@ -1848,8 +1900,12 @@ class Bunnies {
                 for (size_t i = 0; i < marchers_.size(); ++i) {
                     const March &m = marchers_[i];
                     const float dx = m.x - player.x, dz = m.z - player.z;
-                    if (m.live && m.kind == kMarchBear && dx * dx + dz * dz < 60.0f * 60.0f) {
-                        std::printf("[provoke] the bear at %.0f m\n", std::sqrt(dx * dx + dz * dz));
+                    // V2_PROVOKE_KIND=<kMarchSpec name> provokes that kind instead
+                    static const char *kProvokeKind = std::getenv("V2_PROVOKE_KIND");
+                    const bool kindOk = kProvokeKind ? std::strcmp(kMarchSpec[m.kind].name, kProvokeKind) == 0
+                                                     : m.kind == kMarchBear;
+                    if (m.live && kindOk && dx * dx + dz * dz < 60.0f * 60.0f) {
+                        std::printf("[provoke] the %s at %.0f m\n", kMarchSpec[m.kind].name, std::sqrt(dx * dx + dz * dz));
                         provoke(int(i));
                     }
                 }
@@ -2569,6 +2625,13 @@ class Bunnies {
         bool seek = false;           // walking to water
         float goalX = 0.0f, goalZ = 0.0f, seekUntil = 0.0f;
         float ghostT = 0.0f;         // wading out of a wedge -- see kMarchGhostAfter
+        // THE CHASE'S MEMORY -- see the pursuit in stepSkunk: which side of the
+        // obstacle it is going round (and until when it keeps to it), and the
+        // nearest it has come to you and when, which is what "stuck" means now
+        int detourSide = 0;
+        bool atBite = false;         // stopped at the jaws' reach -- see the pace below
+        float chaseWant = 0.0f;      // this frame's chase heading -- see chaseHeading
+        float detourUntil = 0.0f, chaseBest = 1e9f, chaseT = 0.0f;
         float tiltP = 0.0f, tiltR = 0.0f;   // a big body laid along the slope -- see the floor
         float angryUntil = 0.0f;     // provoked: it hunts you until then -- see provoke()
         float woundedUntil = 0.0f;   // hit: a deer runs until then -- see provoke()
@@ -2625,7 +2688,7 @@ class Bunnies {
         // each caller is what makes it apply to all of them at once: the
         // whisker fan will not point at a lake, a hop will not be taken into
         // one, and a site on one is never claimed.
-        if (wet_ && wet_(x, z)) return true;
+        if (wet_ && !wetOk_ && wet_(x, z)) return true;   // (not to a swimmer -- see swims)
         // -- ...AND SO IS THE BEACH (user 2026-09-14: "avoid putting
         //    landmammals on the sand banks") -----------------------------
         //
@@ -2639,7 +2702,7 @@ class Bunnies {
         // DESTINATION, never of where the animal is, so a marcher that somehow
         // finds itself on a bank has every inland heading open to it -- and
         // stepSkunk's `boxed` counter is the backstop if it does not.
-        if (sand_ && sand_(x, z)) return true;
+        if (sand_ && !sandOk_ && sand_(x, z)) return true;
         const float probeY = feetY + 0.2f;   // knee height: what a body would meet
         const float qr = maxf(hx, hz) + 0.5f;
         const std::vector<Solid> &all = solidList();
@@ -2832,6 +2895,7 @@ class Bunnies {
         if (std::strcmp(sp.name, "deer") == 0) return 18.0f;
         if (std::strcmp(sp.name, "buck") == 0) return 22.0f;
         if (std::strcmp(sp.name, "bear") == 0) return 30.0f;
+        if (std::strcmp(sp.name, "alligator") == 0) return 15.0f;   // bank and water both -- see swims
         if (std::strcmp(sp.name, "cub") == 0) return 1e6f;   // it follows its mother, not a site
         return (std::strcmp(sp.name, "penguin") == 0 || std::strcmp(sp.name, "chick") == 0)
                    ? 3.5f   // 2.5 for five birds; ten need the room
@@ -2862,14 +2926,47 @@ class Bunnies {
     // so a herd is the same herd whenever you come back to it. Every member
     // after the first is born a body or two off one already there (the mate
     // placement below), and keeps to the group's eldest as it walks (behave).
+    // -- WHO SWIMS (user 2026-10-01: "can you let alligators swim in the
+    //    swamp water") -- water is open ground to it (wetOk_), its floor over
+    //    water is the surface less kSwimSinkM (the step loop's swimGround), the
+    //    bank is a step it takes (kSwimBankM), it is born within kSwimHomeM of
+    //    water, and ashore it makes for water within kSwimSeekM.
+    static bool swims(int kind) { return kind == kMarchAlligator; }
+    static constexpr float kSwimSinkM = 0.45f;   // of a 0.6 m-deep body: the back and eyes out
+    static constexpr float kSwimBankM = 1.4f;
+    static constexpr float kSwimHomeM = 8.0f;
+    static constexpr float kSwimSeekM = 15.0f;
+    // The bearing to the nearest water within r, in the heading convention
+    // (atan2(dx, dz)) -- rings of sixteen, nearest first.
+    bool waterBearing(float x, float z, float r, float *th) const {
+        if (!wet_) return false;
+        for (float d = 1.5f; d <= r; d += 1.5f)
+            for (int k = 0; k < 16; ++k) {
+                const float a = float(k) * (6.2831853f / 16.0f);
+                const float dx = sinf(a) * d, dz = cosf(a) * d;
+                if (wet_(x + dx, z + dz)) {
+                    *th = atan2f(dx, dz);
+                    return true;
+                }
+            }
+        return false;
+    }
     static bool groupKind(int kind) {
         return kind == kMarchCaribou || kind == kMarchMuskOx || kind == kMarchFox || kind == kMarchWalrus ||
-               kind == kMarchWolf;   // (a wolf pack of one to four, 2026-09-30)
+               kind == kMarchWolf ||        // (a wolf pack of one to four, 2026-09-30)
+               kind == kMarchAlligator ||   // (one to three -- see groupSize, 2026-10-01)
+               kind == kMarchCamel;         // (one to three, likewise)
     }
     static int groupSize(int kind, int cx, int cz) {
         // a pure hash of the cell -- rnd() mixes in the clock, and a size that
         // changed between two asks would let a claim and a count disagree
         const float u = hashUnit(0x6A0Bu + uint32_t(kind) * 97u, hashU32(uint32_t(cx) * 733u + 41u, uint32_t(cz) * 739u + 43u));
+        // THE ALLIGATORS LIE TOGETHER (user 2026-10-01: "group alligator
+        // together, in groups anywhere between 1-3 alligators"): one 35% of
+        // the time, two 40%, three 25%.
+        // ...AND THE CAMELS LIKEWISE (user 2026-10-01: "group camels together.
+        // anywhere from 1-3 camels"), on the same odds.
+        if (kind == kMarchAlligator || kind == kMarchCamel) return u < 0.35f ? 1 : u < 0.75f ? 2 : 3;
         return u < 0.15f ? 1 : u < 0.45f ? 2 : u < 0.75f ? 3 : 4;
     }
     // -- ...AND THE FOX AND THE SQUIRREL, ALONE, OR ONE TIME IN TWENTY A PAIR
@@ -3139,6 +3236,11 @@ class Bunnies {
                     if (marchSiteWoods(s.kind) != kWoodAll && wood_ && !(wood_(sx, sz) & marchSiteWoods(s.kind))) continue;
                     // A WALRUS HAULS OUT: only within ~30 m of the water.
                     if (s.kind == kMarchWalrus && !nearWater(sx, sz, 30.0f)) continue;
+                    // ...AND THE SWAMP'S TURTLE BASKS AT IT, the cottonmouth
+                    // hunts along it (2026-09-30)
+                    if (s.kind == kMarchTurtle && !nearWater(sx, sz, 6.0f)) continue;
+                    if (s.kind == kMarchCottonmouth && !nearWater(sx, sz, 12.0f)) continue;
+                    if (s.kind == kMarchAlligator && !nearWater(sx, sz, kSwimHomeM)) continue;   // see swims
                     // ...AND A BEAVER NEVER LEAVES IT: within 15 m of a lake or a stream.
                     if (s.kind == kMarchBeaver && !nearWater(sx, sz, 15.0f)) continue;
                     const float g0 = ground(sx, sz);
@@ -3327,6 +3429,16 @@ class Bunnies {
     template <typename GroundF>
     void stepSkunk(March *s, uint32_t i, float dt, const Vec3 &player, const GroundF &ground) {
         const MarchSpec &sp = kMarchSpec[s->kind];
+        // A PROVOKED ANIMAL FOLLOWS YOU ONTO THE SAND -- see sandOk_. Held for
+        // this step only, and put back however the step leaves.
+        sandOk_ = s->angryUntil > clock_;
+        struct SandBack {
+            bool &b;
+            ~SandBack() { b = false; }
+        } sandBack{sandOk_};
+        // ...AND A SWIMMER INTO THE WATER -- see swims(). Same hold, same reset.
+        wetOk_ = swims(s->kind);
+        SandBack wetBack{wetOk_};
         const float hx = marchHX_[s->kind], hz = marchHZ_[s->kind];
         // -- AND IF IT IS A HUNTER, HAS IT REACHED YOU -------------------
         //
@@ -3569,6 +3681,13 @@ class Bunnies {
                 want = atan2f(-lx, -lz) + (rnd(i, 0x5A5u) - 0.5f) * 0.7f;
             } else {
                 want = s->th + (rnd(i, 0x5A6u) - 0.5f) * kMarchWhimRad;
+                // A SWIMMER ASHORE MAKES FOR THE WATER on half its whims, so
+                // a gator goes between the bank it basks on and the slough
+                // it lies in, instead of finding the water only by chance.
+                float wth = 0.0f;
+                if (swims(s->kind) && wet_ && !wet_(s->x, s->z) && rnd(i, 0x5ABu) < 0.5f &&
+                    waterBearing(s->x, s->z, kSwimSeekM, &wth))
+                    want = wth;
             }
             // A CUB GOES TO ITS MOTHER -- see behave().
             if (!s->flee && s->follow) want = atan2f(s->fx - s->x, s->fz - s->z);
@@ -3645,17 +3764,82 @@ class Bunnies {
         //    wander's, and at contact range they had it orbiting you instead of
         //    closing. Through the same fan, so it still goes round a trunk.
         const bool pursuing = hunting && s->flee;
+        // -- THE CHASE: STRAIGHT AT YOU, OR ROUND ONE SIDE, NEVER BOTH -------
+        //
+        // (user 2026-09-30: "when I attacked the bear, it started to stutter in
+        //  one spot while trying to chase me ... improve the ai pathfinding
+        //  when a predator is trying to attack the player".) It scored seven
+        //  bearings round the line to you EVERY FRAME and took the best, so
+        //  with a trunk in the way the best flipped left, right, left as it
+        //  turned -- and `boxed` was forced false, so it was never stuck, never
+        //  waded, and stood there turning for ever. Now:
+        //    * a clear line to you (as far as it can see) is taken straight;
+        //    * blocked, both sides are searched out to ~95 degrees and the
+        //      NEARER clear side is COMMITTED to for kDetourHoldSec -- it only
+        //      swaps if that side closes;
+        //    * STUCK IS PROGRESS, not sensors: no metre gained on you in
+        //      kChaseStallSec is boxed, and a pursuer wades through (ghostT)
+        //      straight at you after kChaseWadeAfter of that.
         if (pursuing) {
-            const float want = atan2f(-px, -pz);
-            float best = -1e9f, bestTh = want;
-            for (int k = -3; k <= 3; ++k) {
-                const float o = float(k) * 0.35f;
-                const float sc = reach(want + o) - fabsf(o) * 0.6f;
-                if (sc > best) best = sc, bestTh = want + o;
+            // AT YOU, or along the way round the water or the slope between
+            // -- see chaseHeading
+            const float want = chaseHeading(*s, i, player, ground, hx, hz);
+            s->chaseWant = want;
+            const float distP = std::sqrt(px * px + pz * pz);
+            // UP CLOSE IS AT THE JAWS, not "inside two body lengths": a moose
+            // is 3.7 m long, so that was 5.7 m -- and the moose stood there
+            // for good with a trunk at its nose, never going round and never
+            // called stuck (V2_PROVOKE_KIND=moose, 2026-09-30)
+            const bool close = mouthD2 < 2.25f * jaw * jaw;   // face it exactly
+            const float need = minf(maxf(distP - hz, 0.6f), kMarchLookM) - 0.3f;
+            bool blocked = false;
+            float th = want;
+            // (wading -- see below -- it goes straight at you through the trunks)
+            if (!close && s->ghostT <= 0.0f && reach(want) < need) {
+                // A WAY ROUND IS ONE CLEAR FOR THE WHOLE LOOK, within ~50 degrees
+                // of you. Accepting 0.75 m of clear at up to 95 degrees had the
+                // moose run a stride, find the next trunk, brake to a walk,
+                // swing half round and run again -- the stutter, once a second
+                // through the pines. Past that it is blocked: stuck, then a
+                // wade straight at you (kChaseWadeAfter).
+                auto firstClear = [&](int side) {
+                    for (int k = 1; k <= 5; ++k) {
+                        const float o = float(k) * 0.18f;
+                        if (reach(want + float(side) * o) >= kMarchLookM * 0.9f) return o;
+                    }
+                    return -1.0f;
+                };
+                const float oL = firstClear(-1), oR = firstClear(1);
+                if (s->detourSide == 0 || clock_ > s->detourUntil ||
+                    (s->detourSide < 0 ? oL : oR) < 0.0f) {
+                    if (oL < 0.0f && oR < 0.0f) s->detourSide = 0;
+                    else if (oL < 0.0f) s->detourSide = 1;
+                    else if (oR < 0.0f) s->detourSide = -1;
+                    else if (std::fabs(oL - oR) > 0.2f) s->detourSide = oL < oR ? -1 : 1;
+                    else s->detourSide = angleTo(s->th - want) < 0.0f ? -1 : 1;   // the way it already leans
+                    s->detourUntil = clock_ + kDetourHoldSec;
+                }
+                if (s->detourSide != 0) th = want + float(s->detourSide) * (s->detourSide < 0 ? oL : oR);
+                else blocked = true;
+            } else {
+                s->detourSide = 0;
             }
-            // up close there is nothing to go round -- face the player exactly
-            s->thWant = (px * px + pz * pz < 4.0f * (hz + 1.0f) * (hz + 1.0f)) ? want : bestTh;
-            s->boxed = false;
+            s->thWant = th;
+            // NOT UP CLOSE, AND NOT WHILE WADING (user 2026-09-30: "the moose
+            // was stuttering after the player hit it"): a blow is struck from
+            // arm's length, where an animal already at your chest cannot gain
+            // the metre this asks for -- so it was called stuck, waded,
+            // turned, stopped, and was called stuck again, round and round
+            // in one spot. In close, and through a wade, the clock restarts.
+            // (and not while it rears: standing up at you is not being stuck)
+            if (close || s->ghostT > 0.0f || s->alertT > 0.0f || distP < s->chaseBest - 1.0f)
+                s->chaseBest = distP, s->chaseT = clock_;
+            else if (clock_ - s->chaseT > kChaseStallSec) blocked = true;
+            s->boxed = blocked;
+        } else {
+            s->detourSide = 0;
+            s->chaseBest = 1e9f;
+            s->chaseT = clock_;
         }
         // ...and a marcher that stays wedged gives its slot back rather than
         // treading the same voxel for the rest of the session. COUNTED IN
@@ -3710,7 +3894,7 @@ class Bunnies {
         // kMarchGhostSec the solids stop counting (water and cliffs still do),
         // so a camel caught in a thicket pushes through it instead of standing
         // there until its slot is given away.
-        if (big && s->stuck > kMarchGhostAfter && s->ghostT <= 0.0f) {
+        if ((big || pursuing) && s->stuck > (pursuing ? kChaseWadeAfter : kMarchGhostAfter) && s->ghostT <= 0.0f) {
             s->ghostT = kMarchGhostSec;
             s->stuck = 0.0f;
             // ...AND IT WADES THE WAY THE WADE CAN GO: the most open bearing
@@ -3727,6 +3911,7 @@ class Bunnies {
                 }
                 s->thWant = bestTh;
             }
+            if (pursuing) s->thWant = s->chaseWant;   // a chaser wades AT you (or its way round), not anywhere open
         }
         if (s->ghostT > 0.0f) s->ghostT -= dt;
         const bool open = s->ghostT > 0.0f
@@ -3735,7 +3920,11 @@ class Bunnies {
         // ...AND AT THE JAWS' REACH IT STOPS, facing you, instead of running on
         // past and coming round again -- so the next bite is there when the
         // cooldown is, and the one after that.
-        const bool atBite = pursuing && mouthD2 < 0.6f * jaw * jaw;
+        // TWO RADII, the flee sphere's trick: it stops inside 0.6 of the
+        // reach and sets off again only once you are past the whole of it --
+        // one line had it stopping and starting on every shuffle you made
+        s->atBite = pursuing && mouthD2 < (s->atBite ? 1.0f : 0.6f) * jaw * jaw;
+        const bool atBite = s->atBite;
         bool resting = s->restT > 0.0f || s->alertT > 0.0f || !open || atBite;
         // -- ...UNLESS IT STOPS ON BOTH FEET --------------------------------
         //
@@ -3938,7 +4127,7 @@ class Bunnies {
             kind == kMarchGrouse)
             return false;
         return (kind >= 0 && kind < kMarchKinds && marchHZ_[kind] > kMarchBigHZ) || mammalMarcher(kind) ||
-               kind == kMarchCamel || kind == kMarchAlligator || kind == kMarchTurtle;
+               kind == kMarchCamel || kind == kMarchAlligator;   // (the turtle is small: born near, like the rest)
     }
     // Kinds that come for you when struck: the bear, and the muskox's herd.
     static bool fights(int kind) {
@@ -3986,8 +4175,11 @@ class Bunnies {
         return n;
     }
 
-    void provoke(int i) {
-        if (i < 0 || i >= int(marchers_.size()) || !marchers_[size_t(i)].live) return;
+    // True if it ROUSED something -- a calm bear (or moose, musk ox) turned on
+    // you by this blow: the app's cue for the roar (LifeVoices::roar).
+    bool provoke(int i) {
+        if (i < 0 || i >= int(marchers_.size()) || !marchers_[size_t(i)].live) return false;
+        bool roused = false;
         // A HIT DEER BOLTS -- at once, no freeze and stare first: it has
         // already found out what is there.
         {
@@ -4015,9 +4207,22 @@ class Bunnies {
                 m.alertT = kBearRearSec;   // up on its hind legs first -- then it comes
                 m.restT = 0.0f;
                 m.seek = false;
+                roused = true;
             }
-            m.angryUntil = clock_ + kBearAngerSec;
+            // -- ...AND IT DOES NOT GIVE UP ON A CLOCK (user 2026-09-30: "when I
+            //    shot the bear, it started to chase me, then it stopped ... it
+            //    should continously chase the player until the player is either
+            //    dead or out of range") -- the 30 s anger ran out mid-chase and
+            //    the bear simply stood down with you in front of it. Now it
+            //    lasts until you are kBearChaseM away (stepSkunk: "you got
+            //    away") or dead (calmAll, from the app's death).
+            m.angryUntil = kAngerUntilCaught;
         }
+        return roused;
+    }
+    // THE PLAYER DIED: every provoked animal stands down -- see provoke
+    void calmAll() {
+        for (March &m : marchers_) m.angryUntil = 0.0f;
     }
     // -----------------------------------------------------------------------
     // THE FRAME AN ARROW STANDING IN MARCHER i RIDES IN -- its place, its
@@ -4234,17 +4439,151 @@ class Bunnies {
     // is the same either way round, so this one is right at every heading;
     // the length is carried by where the square starts. `solids` false asks
     // only the water, the sand and the ground -- see kMarchGhostAfter.
+    // -- THE WAY ROUND THE WATER AND THE SLOPE ------------------------------
+    //
+    // (user 2026-09-30: "the moose was stuttering after the player hit it".)
+    // The chase steered at YOU and went round what it met within a stride --
+    // fine for a trunk, useless for a cove or a bank too steep to climb: the
+    // straight line stayed shut, the wade (which ignores trees, not water or
+    // cliffs) could not help, and the moose stood at the edge for good.
+    //
+    // So when the straight line to you is shut by the GROUND (clearNose
+    // without solids), a breadth-first search is run out FROM you over a
+    // kChaseN x kChaseN grid of 1 m cells: a cell is open unless it is water,
+    // and a step is allowed where the ground changes by no more than a
+    // marcher may climb (kBunnyStepM). The animal then heads for the cell
+    // kChaseAheadCells down that search from where it stands. Trunks are left
+    // to the steering and the wade, as before. Rebuilt at most once a second,
+    // or when you have moved kChaseRebuildM, and only while the line is shut.
+    struct ChaseField {
+        float ox = 0.0f, oz = 0.0f, px = 1e9f, pz = 1e9f, at = -1e9f;
+        std::vector<uint16_t> d;
+    };
+    std::unordered_map<uint32_t, ChaseField> chaseFields_;
+    static constexpr int kChaseN = 61;              // +-30 m round you
+    static constexpr int kChaseAheadCells = 5;
+    static constexpr float kChaseRebuildM = 3.0f;
+    // A METRE'S CLIMB, kept under what clearNose allows over its 1.2 m look
+    // (kBunnyStepM 0.55) -- a path the step then refuses is no path
+    static constexpr float kChaseRiseM = 0.4f;
+
+    template <typename GroundF>
+    float chaseHeading(const March &s, uint32_t i, const Vec3 &player, const GroundF &ground, float hx, float hz) {
+        const float dx = player.x - s.x, dz = player.z - s.z;
+        const float direct = atan2f(dx, dz);
+        const float distP = sqrtf(dx * dx + dz * dz);
+        const float look = minf(distP - hz, 8.0f);
+        if (look <= 0.6f || clearNose(s, direct, hx, hz, look, ground, false) >= look - 0.3f) return direct;
+        ChaseField &f = chaseFields_[i];
+        constexpr int N = kChaseN;
+        if (clock_ - f.at > 1.0f || fabsf(player.x - f.px) + fabsf(player.z - f.pz) > kChaseRebuildM) {
+            const auto tb = std::chrono::steady_clock::now();
+            f.at = clock_;
+            f.px = player.x, f.pz = player.z;
+            f.ox = player.x - float(N / 2), f.oz = player.z - float(N / 2);
+            std::vector<float> h(size_t(N) * N);
+            std::vector<char> open(size_t(N) * N);
+            for (int z = 0; z < N; ++z)
+                for (int x = 0; x < N; ++x) {
+                    const float wx = f.ox + float(x) + 0.5f, wz = f.oz + float(z) + 0.5f;
+                    h[size_t(z) * N + x] = ground(wx, wz);
+                    open[size_t(z) * N + x] = !(wet_ && !wetOk_ && wet_(wx, wz));
+                }
+            f.d.assign(size_t(N) * N, uint16_t(0xFFFF));
+            std::vector<int> q;
+            q.reserve(size_t(N) * N);
+            const int c0 = (N / 2) * N + N / 2;
+            f.d[size_t(c0)] = 0;
+            q.push_back(c0);
+            for (size_t qi = 0; qi < q.size(); ++qi) {
+                const int c = q[qi], cx = c % N, cz = c / N;
+                for (int oz = -1; oz <= 1; ++oz)
+                    for (int ox = -1; ox <= 1; ++ox) {
+                        if (!ox && !oz) continue;
+                        const int nx = cx + ox, nz = cz + oz;
+                        if (nx < 0 || nz < 0 || nx >= N || nz >= N) continue;
+                        const int n = nz * N + nx;
+                        if (f.d[size_t(n)] != 0xFFFF || !open[size_t(n)]) continue;
+                        // (a swimmer's bank -- see clearNose -- is a step it takes)
+                        const float rise = wetOk_ ? kSwimBankM : (ox && oz) ? kChaseRiseM * 1.41f : kChaseRiseM;
+                        if (fabsf(h[size_t(n)] - h[size_t(c)]) > rise) continue;
+                        f.d[size_t(n)] = uint16_t(f.d[size_t(c)] + 1);
+                        q.push_back(n);
+                    }
+            }
+            static const bool why = std::getenv("V2_CHASE_WHY") != nullptr;
+            if (why)
+                std::printf("[chase] %s: the straight line is shut -- searched %zu cells in %.2f ms\n",
+                            kMarchSpec[s.kind].name, q.size(),
+                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb).count());
+        }
+        // where it stands, then down the search
+        int cx = int(floorf(s.x - f.ox)), cz = int(floorf(s.z - f.oz));
+        {
+            static const bool why = std::getenv("V2_CHASE_WHY") != nullptr;
+            static float lastWhy = -1e9f;
+            if (why && clock_ - lastWhy > 1.0f) {
+                lastWhy = clock_;
+                // the first thing that shuts the straight line, and what
+                const float sn = sinf(direct), c = cosf(direct), lead = maxf(0.0f, hz - hx);
+                const char *what = "nothing";
+                float at = -1.0f, gh = 0.0f;
+                for (float d = kBunnySenseStep; d <= look; d += kBunnySenseStep) {
+                    const float x = s.x + sn * (lead + d), z = s.z + c * (lead + d);
+                    if (wet_ && wet_(x, z)) { what = "water"; at = d; break; }
+                    if (sand_ && !sandOk_ && sand_(x, z)) { what = "sand"; at = d; break; }
+                    if (fabsf(ground(x, z) - ground(s.x + sn * lead, s.z + c * lead)) > kBunnyStepM) { what = "step"; at = d; gh = ground(x, z); break; }
+                }
+                const bool inGrid = cx >= 0 && cz >= 0 && cx < N && cz < N;
+                std::printf("[chase] shut by %s at %.2f m (ground %.2f vs g %.2f, y %.2f); its cell %s%s, d %d\n", what, at,
+                            gh, s.g, s.y, inGrid ? "in the grid" : "OUTSIDE",
+                            inGrid && wet_ && wet_(f.ox + cx + 0.5f, f.oz + cz + 0.5f) ? " WET" : "",
+                            inGrid ? int(f.d[size_t(cz) * N + cx]) : -1);
+            }
+        }
+        if (cx < 0 || cz < 0 || cx >= N || cz >= N || f.d.empty() || f.d[size_t(cz) * N + cx] == 0xFFFF)
+            return direct;   // outside the grid, or nowhere it can reach you from: as before
+        for (int k = 0; k < kChaseAheadCells; ++k) {
+            int bx = cx, bz = cz;
+            uint16_t best = f.d[size_t(cz) * N + cx];
+            for (int oz = -1; oz <= 1; ++oz)
+                for (int ox = -1; ox <= 1; ++ox) {
+                    const int nx = cx + ox, nz = cz + oz;
+                    if (nx < 0 || nz < 0 || nx >= N || nz >= N) continue;
+                    const uint16_t v = f.d[size_t(nz) * N + nx];
+                    if (v < best) best = v, bx = nx, bz = nz;
+                }
+            if (bx == cx && bz == cz) break;
+            cx = bx, cz = bz;
+        }
+        const float wx = f.ox + float(cx) + 0.5f - s.x, wz = f.oz + float(cz) + 0.5f - s.z;
+        return (wx * wx + wz * wz > 1e-4f) ? atan2f(wx, wz) : direct;
+    }
+
     template <typename GroundF>
     float clearNose(const March &s, float th, float hx, float hz, float reachM, const GroundF &ground,
                     bool solids) const {
         const float sn = sinf(th), c = cosf(th);
         const float lead = maxf(0.0f, hz - hx);
+        // THE STEP IS MEASURED FROM THE GROUND AT THE NOSE, where it is taken
+        // -- not from s.g, the highest ground under the whole body. A moose is
+        // 3.7 m long: across a hillside its g is the uphill end, so every way
+        // downhill read as a cliff (1.5 m below g at 0.28 m out, V2_CHASE_WHY)
+        // and it stood frozen with nowhere it could go (user 2026-09-30: "the
+        // moose was stuttering after the player hit it").
+        const float g0 = ground(s.x + sn * lead, s.z + c * lead);
         for (float d = kBunnySenseStep; d <= reachM; d += kBunnySenseStep) {
             const float x = s.x + sn * (lead + d), z = s.z + c * (lead + d);
             const bool shut = solids ? blocked(x, z, s.g, hx, hx)
-                                     : ((wet_ && wet_(x, z)) || (sand_ && sand_(x, z)));
+                                     : ((wet_ && !wetOk_ && wet_(x, z)) || (sand_ && !sandOk_ && sand_(x, z)));
             if (shut) return d - kBunnySenseStep;
-            if (fabsf(ground(x, z) - s.g) > kBunnyStepM) return d - kBunnySenseStep;
+            // A SWIMMER SLIDES OFF THE BANK AND HAULS OUT ONTO IT: the drop
+            // between the bank and the floating floor is not a cliff to it
+            // (it is ~0.5-0.9 m, past a step) -- a real cliff on land still is.
+            if (wetOk_ && wet_ && (wet_(x, z) || wet_(s.x + sn * lead, s.z + c * lead)) &&
+                fabsf(ground(x, z) - g0) <= kSwimBankM)
+                continue;
+            if (fabsf(ground(x, z) - g0) > kBunnyStepM) return d - kBunnySenseStep;
         }
         return reachM;
     }
@@ -4368,7 +4707,13 @@ class Bunnies {
                         Bunny &r = buns_[size_t(-1 - b.who)];
                         X = &r.x, Z = &r.z, G = &r.g, hx = hx_, hz = hz_;
                     }
-                    if (blocked(mx, mz, *G, hx, hz) || fabsf(ground(mx, mz) - *G) > kBunnyStepM) return false;
+                    // A SWIMMER IS PUSHED THROUGH WATER LIKE GROUND -- see swims()
+                    const bool sw = b.who >= 0 && swims(marchers_[size_t(b.who)].kind);
+                    wetOk_ = sw;
+                    const bool shut = blocked(mx, mz, *G, hx, hz);
+                    wetOk_ = false;
+                    if (shut || (!(sw && wet_ && wet_(mx, mz)) && fabsf(ground(mx, mz) - *G) > kBunnyStepM))
+                        return false;
                     *X = mx, *Z = mz;
                     b.x = mx, b.z = mz;
                     return true;
@@ -4548,7 +4893,8 @@ class Bunnies {
                     lead = &o;
             if (lead && lead != s) {
                 const float fm = s->kind == kMarchCaribou ? 9.0f : s->kind == kMarchMuskOx ? 8.0f
-                                 : s->kind == kMarchWalrus ? 7.0f : 5.0f;
+                                 : s->kind == kMarchWalrus ? 7.0f : s->kind == kMarchAlligator ? 6.0f
+                                 : s->kind == kMarchCamel ? 10.0f : 5.0f;   // a camel is ~3 m long
                 const float dx = lead->x - s->x, dz = lead->z - s->z, d = sqrtf(dx * dx + dz * dz);
                 s->fx = lead->x, s->fz = lead->z;
                 s->follow = d > fm;
@@ -5387,9 +5733,21 @@ class Bunnies {
     // Is the ground here a beach? See blocked(). Optional -- an empty one means
     // "no beaches anywhere", which is what the offline report and the deck want.
     std::function<bool(float, float)> sand_;
+    // THE BEACH IS NO REFUGE (user 2026-09-30, the moose that "stuttered"
+    // after a hit: /tp moose had put the player on Tahoe's sand, which every
+    // land mammal refuses, and the angry moose stood at its edge for good).
+    // True only inside the step of a marcher that is angry with you.
+    bool sandOk_ = false;
     // Not owned in spirit -- rebound every tick from update(). Empty until the
     // first one, and blocked() checks it before calling.
     std::function<bool(float, float)> wet_;
+    bool wetOk_ = false;   // this step's marcher swims -- see swims()
+    float swimWatchAt_ = -10.0f;   // V2_SWIM_WATCH's clock
+  public:
+    // THE WATER'S SURFACE in metres at a point (only asked where wet_ says
+    // there is water) -- the floor a swimmer floats on. Set by the app.
+    std::function<float(float, float)> waterTop;
+  private:
     const std::vector<Solid> &solidList() const {
         static const std::vector<Solid> kNone;
         return solids_ ? *solids_ : kNone;

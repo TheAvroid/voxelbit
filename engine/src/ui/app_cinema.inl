@@ -579,6 +579,32 @@ void tickHuntTest() {
     std::fflush(stdout);
 }
 
+// -- V2_SHORE_PROBE=<x>,<z>,<metres> -- A LINE OF COLUMNS ACROSS A SHORE --------
+// Once, at frame 5: every half metre east from (x, z), the ground height, the
+// lake line, whether the column is mapped water, the shore distance (warped and
+// raw) and the top material -- what a bank is actually made of, column by
+// column. A TEST knob (user 2026-10-01: the bank at 13058 -1020).
+void tickShoreProbe() {
+    static const char *e = std::getenv("V2_SHORE_PROBE");
+    static int frame = 0;
+    if (!e || ++frame != 5) return;
+    float x = 0, z = 0, len = 20;
+    if (std::sscanf(e, "%f,%f,%f", &x, &z, &len) < 2) return;
+    const VoxelTerrain &t = world_.terrain;
+    TerrainMemo memo;
+    for (float d = 0.0f; d <= len; d += 0.5f) {
+        const float px = x + d;
+        const int i = int(std::floor(px / VOXEL_M)), j = int(std::floor(z / VOXEL_M));
+        const int hv = t.heightVox(i, j, memo);
+        const int wl = t.lakeLineAt(px, z, memo);
+        std::printf("[shore] x %8.1f  height %7.2f  line %7.2f  water %d  sd %6.1f  raw %6.1f  top %u\n", double(px),
+                    double(hv) * VOXEL_M, wl == VoxelTerrain::kNoWaterVox ? -1.0 : double(wl) * VOXEL_M,
+                    int(t.mappedWater(px, z)), double(t.cover().ok() ? t.cover().shoreDistance(px, z) : 0.0f),
+                    double(t.cover().ok() ? t.cover().shoreDistanceRaw(px, z) : 0.0f), unsigned(t.topMaterial(i, j, hv, 0, memo)));
+    }
+    std::fflush(stdout);
+}
+
 // -- V2_SPIKE_SCAN=<half-width m> -- A GROUND COLUMN FAR ABOVE ITS NEIGHBOURS --
 // At frame 60 (after a --cmd-at /tp), every 10 cm column in the square around
 // the player is asked heightM, and one more than 3 m above all four of its
