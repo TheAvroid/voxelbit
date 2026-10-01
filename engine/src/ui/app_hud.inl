@@ -647,6 +647,83 @@
         // THE "press g to respawn" HINT IS GONE (user 2026-09-26: "remove the
         // press g to respawn text"). [G] itself still respawns; noticeKeyLine
         // is kept for any later key prompt.
+        //
+        // -- "hold tab to teleport", ON THIS MACHINE'S FIRST BOOT ONLY --------
+        //
+        // (user 2026-10-01: "add the 'hold tab to teleport' text when the player
+        //  first boots up the game on their machine. dont let it say it again
+        //  if they launch the game a second time".) The old hint's clock and
+        // blinks -- kHintDelayMs after the first spawn, kHintBlinks of them --
+        // with "tab" in the gold. ONCE PER MACHINE, not per launch: a marker
+        // in %LOCALAPPDATA% (beside the window placement) is written the moment
+        // it shows, and a launch that finds it never shows it. Pressing Tab
+        // first counts as having seen it (tabUsed_). --background never
+        // writes the marker, so a test run cannot use up a player's first boot.
+        if (!hintSpent_ && !world_.levelOn() && deathAtMs_ < 0.0) {
+            if (!tabHintChecked_) {
+                tabHintChecked_ = true;
+                if (tabHintSeen()) hintSpent_ = true;
+            }
+            if (tabUsed_) {   // found it unaided: nothing to teach, now or next launch
+                hintSpent_ = true;
+                if (!opt_.background) markTabHintSeen();
+            }
+            // V2_HINT_HOLD=1: up from the first frame and held steady, for a
+            // --shot-ui to look at (headless frames cannot be aimed at a blink).
+            static const bool hold = std::getenv("V2_HINT_HOLD") != nullptr;
+            if (hold) {
+                noticeKeyLine(pGui, cw * 0.5f, ch * 0.5f + 60.0f * noticeUi_, 1.0f, "hold tab to teleport", "tab");
+                return;
+            }
+            const double age = simMs_ - spawnAtMs_ - kHintDelayMs;
+            if (!hintSpent_ && age >= 0.0) {
+                if (!hintSaid_) {
+                    hintSaid_ = true;
+                    if (!opt_.background) markTabHintSeen();
+                    std::printf("v2: hint -- hold tab to teleport (first boot)\n");
+                    std::fflush(stdout);
+                }
+                if (age >= kHintShowMs) {
+                    hintSpent_ = true;
+                } else {
+                    const double ph = std::fmod(age, kHintBlinkMs);
+                    float a = 0.0f;
+                    if (ph < kHintBlinkOnMs)
+                        a = float(std::min(1.0, std::min(ph / kHintRampMs, (kHintBlinkOnMs - ph) / kHintRampMs)));
+                    if (a > 0.0f)
+                        noticeKeyLine(pGui, cw * 0.5f, ch * 0.5f + 60.0f * noticeUi_, a, "hold tab to teleport",
+                                      "tab");
+                }
+            }
+        }
+    }
+
+    // The first-boot marker for the tab hint -- see above. Empty path (no
+    // %LOCALAPPDATA%) reads as seen, so a machine we cannot write to is never
+    // shown it on every launch.
+    bool tabHintChecked_ = false;
+    bool tabUsed_ = false;   // Tab pressed before the hint showed -- see app_input.inl
+    static std::string tabHintFile() {
+        const char *base = std::getenv("LOCALAPPDATA");
+        if (!base || !*base) return std::string();
+        return std::string(base) + "\\voxelbit-tab-hint.txt";
+    }
+    static bool tabHintSeen() {
+        const std::string path = tabHintFile();
+        if (path.empty()) return true;
+        if (FILE *f = std::fopen(path.c_str(), "rb")) {
+            std::fclose(f);
+            return true;
+        }
+        return false;
+    }
+    static void markTabHintSeen() {
+        const std::string path = tabHintFile();
+        if (path.empty()) return;
+        if (FILE *f = std::fopen(path.c_str(), "wb")) {
+            std::fprintf(f, "seen\n");
+            std::fclose(f);
+        }
     }
 
     // The interface's own scale, so the notice grows with the rest of it.
@@ -694,8 +771,10 @@
         if (px3_) ImGui::PopFont();
     }
 
-    // "press g to respawn", with the g in the banner's gold.
-    void noticeKeyLine(Gui *pGui, float cx, float topY, float alpha) {
+    // "press g to respawn", with the g in the banner's gold -- or any prompt,
+    // with its KEY word in the gold (the tab hint: "hold tab to teleport").
+    void noticeKeyLine(Gui *pGui, float cx, float topY, float alpha, const char *kText = "press g to respawn",
+                       const char *key = "g") {
         (void)pGui;
         if (px3_) ImGui::PushFont(px3_);
         // 1.25 ONCE, AND A QUARTER OFF IT (user 2026-09-20: "shrink the press
@@ -703,12 +782,13 @@
         // so the number that was tuned and the cut that was asked for stay
         // legible as two separate decisions.
         const float s = 1.25f * 0.75f * noticeUi_;
-        const char *kText = "press g to respawn";
-        // WHICH LETTER IS THE KEY, found rather than counted -- the accent
+        // WHICH LETTERS ARE THE KEY, found rather than counted -- the accent
         // cannot drift onto the wrong letter if the wording is ever reworded.
         const std::string t(kText);
-        const size_t g = t.find(" g ");
+        const std::string k = std::string(" ") + key + " ";
+        const size_t g = t.find(k);
         const size_t gi = (g == std::string::npos) ? t.size() : g + 1;
+        const size_t ge = (g == std::string::npos) ? t.size() : gi + k.size() - 2;
         float wide = 0.0f;
         for (size_t i = 0; i < t.size(); ++i) {
             char one[2] = {t[i], 0};
@@ -721,7 +801,7 @@
         float x = cx - wide * 0.5f;
         for (size_t i = 0; i < t.size(); ++i) {
             char one[2] = {t[i], 0};
-            const ImVec4 c = (i == gi) ? kBadgeGold : ImVec4(0.94f, 0.94f, 0.92f, 1.0f);
+            const ImVec4 c = (i >= gi && i < ge) ? kBadgeGold : ImVec4(0.94f, 0.94f, 0.92f, 1.0f);
             dl->AddText(face, px, ImVec2(x + shadow, topY + shadow),
                         IM_COL32(0, 0, 0, int(alpha * 184.0f)), one);
             dl->AddText(face, px, ImVec2(x, topY),

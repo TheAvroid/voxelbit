@@ -1122,6 +1122,9 @@
         return colCacheOn() ? colCache_.groundM(world_.terrain, &world_.editStore(), x, z)
                             : walkGroundM(groundWorld(), x, z);
     }
+    // The swimmers' water surface, per metre cell -- see bunnies_.waterTop.
+    std::unordered_map<long long, float> waterTopCache_;
+    double waterTopAtMs_ = 0.0;
     bool lifeWet(float x, float z) { return colCacheOn() ? colCache_.wet(world_.terrain, x, z) : wetColumnAt(x, z); }
     bool lifeSand(float x, float z) { return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z); }
     bool captureBeforeEdit_ = false;

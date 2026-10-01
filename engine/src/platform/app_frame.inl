@@ -1224,6 +1224,27 @@
         } else {
           if (!arcadeLife) {   // see arcadeLife -- the populations through the critters
             { const Vec3 f = forward(); bunnies_.setFacing(f.x, f.z); }   // see colonyOrder
+            // THE SURFACE A SWIMMER FLOATS ON -- see Bunnies::swims. The lake
+            // line WaterField tops its water at, (line + 1) voxels; only ever
+            // asked where lifeWet already said there is water.
+            // CACHED PER METRE, because it is asked a LOT -- every body sample of
+            // every swimmer every frame, and a whole chase grid at once -- and
+            // lakeColumn is the terrain's noise, uncached. A lake's line is flat,
+            // so a metre cell is exact enough; the cache is dropped every few
+            // seconds so an edit or a far move cannot leave it stale.
+            if (simMs_ - waterTopAtMs_ > 3000.0) waterTopCache_.clear(), waterTopAtMs_ = simMs_;
+            if (!bunnies_.waterTop)
+                bunnies_.waterTop = [this](float x, float z) {
+                    const long long k = (long long)std::floor(x) * 1000003LL + (long long)std::floor(z);
+                    if (const auto it = waterTopCache_.find(k); it != waterTopCache_.end()) return it->second;
+                    TerrainMemo memo;
+                    int wl = 0;
+                    const int ci = int(std::floor(x / VOXEL_M)), cj = int(std::floor(z / VOXEL_M));
+                    const float top = world_.terrain.lakeColumn(ci, cj, memo, &wl) ? float(wl + 1) * VOXEL_M
+                                                                                  : lifeGroundM(x, z);
+                    waterTopCache_.emplace(k, top);
+                    return top;
+                };
             bunnies_.update(dt, player_.pos,
                             // ...AND THE SAME FLOOR THE CRITTERS TAKE, for
                             // the same reason -- see the block over

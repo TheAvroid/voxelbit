@@ -1825,15 +1825,42 @@ class Bunnies {
         lap(5);
         collectBodies();
         lap(6);
+        // -- THE ALLIGATOR SWIMS (user 2026-10-01: "can you let alligators swim
+        //    in the swamp water") -------------------------------------------
+        // Water is no obstacle to a swimmer (wetOk_, held for its step), and
+        // over water its FLOOR is the surface, less kSwimSinkM -- so the body
+        // rides with its back and head just out, the way a gator lies in a
+        // slough, instead of walking the bed. Every height the step takes
+        // (the lookahead, the servo, the bite's reach) comes off this one floor.
+        const auto swimGround = [&](float x, float z) {
+            const float g = ground(x, z);
+            if (!wet_ || !waterTop || !wet_(x, z)) return g;
+            return maxf(g, waterTop(x, z) - kSwimSinkM);
+        };
         for (size_t i = 0; i < marchers_.size(); ++i)
             if (marchers_[i].live) {
-                stepSkunk(&marchers_[i], uint32_t(i), dt, player, ground);
+                if (swims(marchers_[i].kind))
+                    stepSkunk(&marchers_[i], uint32_t(i), dt, player, swimGround);
+                else
+                    stepSkunk(&marchers_[i], uint32_t(i), dt, player, ground);
                 // this body's new place, for the ones stepped after it
                 for (Body &b : bodies_)
                     if (b.who == int(i)) { b = marchBody(marchers_[i], int(i)); break; }
             }
         lap(7);
         separateBodies(ground);
+        // V2_SWIM_WATCH=1: every two seconds, each alligator and camel -- its
+        // group's cell, where it is, whether it is in the water, and how high
+        // it rides over the bed there (see swims, groupKind).
+        static const bool swimWatch = std::getenv("V2_SWIM_WATCH") != nullptr;
+        if (swimWatch && clock_ - swimWatchAt_ > 2.0f) {
+            swimWatchAt_ = clock_;
+            for (const March &m : marchers_)
+                if (m.live && (m.kind == kMarchAlligator || m.kind == kMarchCamel))
+                    std::printf("[swim] %-9s cell %4d,%4d  (%8.1f,%8.1f)  y %7.2f  bed %7.2f  %s\n",
+                                kMarchSpec[m.kind].name, m.cx, m.cz, m.x, m.z, m.y, ground(m.x, m.z),
+                                (wet_ && wet_(m.x, m.z)) ? "IN WATER" : "ashore");
+        }
         lap(8);
         if (kProf && ++profN_ >= 300) {
             static const char *kName[9] = {"index solids", "recycle", "fill (buns)", "step buns",
@@ -2661,7 +2688,7 @@ class Bunnies {
         // each caller is what makes it apply to all of them at once: the
         // whisker fan will not point at a lake, a hop will not be taken into
         // one, and a site on one is never claimed.
-        if (wet_ && wet_(x, z)) return true;
+        if (wet_ && !wetOk_ && wet_(x, z)) return true;   // (not to a swimmer -- see swims)
         // -- ...AND SO IS THE BEACH (user 2026-09-14: "avoid putting
         //    landmammals on the sand banks") -----------------------------
         //
@@ -2868,6 +2895,7 @@ class Bunnies {
         if (std::strcmp(sp.name, "deer") == 0) return 18.0f;
         if (std::strcmp(sp.name, "buck") == 0) return 22.0f;
         if (std::strcmp(sp.name, "bear") == 0) return 30.0f;
+        if (std::strcmp(sp.name, "alligator") == 0) return 15.0f;   // bank and water both -- see swims
         if (std::strcmp(sp.name, "cub") == 0) return 1e6f;   // it follows its mother, not a site
         return (std::strcmp(sp.name, "penguin") == 0 || std::strcmp(sp.name, "chick") == 0)
                    ? 3.5f   // 2.5 for five birds; ten need the room
@@ -2898,14 +2926,47 @@ class Bunnies {
     // so a herd is the same herd whenever you come back to it. Every member
     // after the first is born a body or two off one already there (the mate
     // placement below), and keeps to the group's eldest as it walks (behave).
+    // -- WHO SWIMS (user 2026-10-01: "can you let alligators swim in the
+    //    swamp water") -- water is open ground to it (wetOk_), its floor over
+    //    water is the surface less kSwimSinkM (the step loop's swimGround), the
+    //    bank is a step it takes (kSwimBankM), it is born within kSwimHomeM of
+    //    water, and ashore it makes for water within kSwimSeekM.
+    static bool swims(int kind) { return kind == kMarchAlligator; }
+    static constexpr float kSwimSinkM = 0.45f;   // of a 0.6 m-deep body: the back and eyes out
+    static constexpr float kSwimBankM = 1.4f;
+    static constexpr float kSwimHomeM = 8.0f;
+    static constexpr float kSwimSeekM = 15.0f;
+    // The bearing to the nearest water within r, in the heading convention
+    // (atan2(dx, dz)) -- rings of sixteen, nearest first.
+    bool waterBearing(float x, float z, float r, float *th) const {
+        if (!wet_) return false;
+        for (float d = 1.5f; d <= r; d += 1.5f)
+            for (int k = 0; k < 16; ++k) {
+                const float a = float(k) * (6.2831853f / 16.0f);
+                const float dx = sinf(a) * d, dz = cosf(a) * d;
+                if (wet_(x + dx, z + dz)) {
+                    *th = atan2f(dx, dz);
+                    return true;
+                }
+            }
+        return false;
+    }
     static bool groupKind(int kind) {
         return kind == kMarchCaribou || kind == kMarchMuskOx || kind == kMarchFox || kind == kMarchWalrus ||
-               kind == kMarchWolf;   // (a wolf pack of one to four, 2026-09-30)
+               kind == kMarchWolf ||        // (a wolf pack of one to four, 2026-09-30)
+               kind == kMarchAlligator ||   // (one to three -- see groupSize, 2026-10-01)
+               kind == kMarchCamel;         // (one to three, likewise)
     }
     static int groupSize(int kind, int cx, int cz) {
         // a pure hash of the cell -- rnd() mixes in the clock, and a size that
         // changed between two asks would let a claim and a count disagree
         const float u = hashUnit(0x6A0Bu + uint32_t(kind) * 97u, hashU32(uint32_t(cx) * 733u + 41u, uint32_t(cz) * 739u + 43u));
+        // THE ALLIGATORS LIE TOGETHER (user 2026-10-01: "group alligator
+        // together, in groups anywhere between 1-3 alligators"): one 35% of
+        // the time, two 40%, three 25%.
+        // ...AND THE CAMELS LIKEWISE (user 2026-10-01: "group camels together.
+        // anywhere from 1-3 camels"), on the same odds.
+        if (kind == kMarchAlligator || kind == kMarchCamel) return u < 0.35f ? 1 : u < 0.75f ? 2 : 3;
         return u < 0.15f ? 1 : u < 0.45f ? 2 : u < 0.75f ? 3 : 4;
     }
     // -- ...AND THE FOX AND THE SQUIRREL, ALONE, OR ONE TIME IN TWENTY A PAIR
@@ -3179,6 +3240,7 @@ class Bunnies {
                     // hunts along it (2026-09-30)
                     if (s.kind == kMarchTurtle && !nearWater(sx, sz, 6.0f)) continue;
                     if (s.kind == kMarchCottonmouth && !nearWater(sx, sz, 12.0f)) continue;
+                    if (s.kind == kMarchAlligator && !nearWater(sx, sz, kSwimHomeM)) continue;   // see swims
                     // ...AND A BEAVER NEVER LEAVES IT: within 15 m of a lake or a stream.
                     if (s.kind == kMarchBeaver && !nearWater(sx, sz, 15.0f)) continue;
                     const float g0 = ground(sx, sz);
@@ -3374,6 +3436,9 @@ class Bunnies {
             bool &b;
             ~SandBack() { b = false; }
         } sandBack{sandOk_};
+        // ...AND A SWIMMER INTO THE WATER -- see swims(). Same hold, same reset.
+        wetOk_ = swims(s->kind);
+        SandBack wetBack{wetOk_};
         const float hx = marchHX_[s->kind], hz = marchHZ_[s->kind];
         // -- AND IF IT IS A HUNTER, HAS IT REACHED YOU -------------------
         //
@@ -3616,6 +3681,13 @@ class Bunnies {
                 want = atan2f(-lx, -lz) + (rnd(i, 0x5A5u) - 0.5f) * 0.7f;
             } else {
                 want = s->th + (rnd(i, 0x5A6u) - 0.5f) * kMarchWhimRad;
+                // A SWIMMER ASHORE MAKES FOR THE WATER on half its whims, so
+                // a gator goes between the bank it basks on and the slough
+                // it lies in, instead of finding the water only by chance.
+                float wth = 0.0f;
+                if (swims(s->kind) && wet_ && !wet_(s->x, s->z) && rnd(i, 0x5ABu) < 0.5f &&
+                    waterBearing(s->x, s->z, kSwimSeekM, &wth))
+                    want = wth;
             }
             // A CUB GOES TO ITS MOTHER -- see behave().
             if (!s->flee && s->follow) want = atan2f(s->fx - s->x, s->fz - s->z);
@@ -4415,7 +4487,7 @@ class Bunnies {
                 for (int x = 0; x < N; ++x) {
                     const float wx = f.ox + float(x) + 0.5f, wz = f.oz + float(z) + 0.5f;
                     h[size_t(z) * N + x] = ground(wx, wz);
-                    open[size_t(z) * N + x] = !(wet_ && wet_(wx, wz));
+                    open[size_t(z) * N + x] = !(wet_ && !wetOk_ && wet_(wx, wz));
                 }
             f.d.assign(size_t(N) * N, uint16_t(0xFFFF));
             std::vector<int> q;
@@ -4432,7 +4504,8 @@ class Bunnies {
                         if (nx < 0 || nz < 0 || nx >= N || nz >= N) continue;
                         const int n = nz * N + nx;
                         if (f.d[size_t(n)] != 0xFFFF || !open[size_t(n)]) continue;
-                        const float rise = (ox && oz) ? kChaseRiseM * 1.41f : kChaseRiseM;
+                        // (a swimmer's bank -- see clearNose -- is a step it takes)
+                        const float rise = wetOk_ ? kSwimBankM : (ox && oz) ? kChaseRiseM * 1.41f : kChaseRiseM;
                         if (fabsf(h[size_t(n)] - h[size_t(c)]) > rise) continue;
                         f.d[size_t(n)] = uint16_t(f.d[size_t(c)] + 1);
                         q.push_back(n);
@@ -4502,8 +4575,14 @@ class Bunnies {
         for (float d = kBunnySenseStep; d <= reachM; d += kBunnySenseStep) {
             const float x = s.x + sn * (lead + d), z = s.z + c * (lead + d);
             const bool shut = solids ? blocked(x, z, s.g, hx, hx)
-                                     : ((wet_ && wet_(x, z)) || (sand_ && !sandOk_ && sand_(x, z)));
+                                     : ((wet_ && !wetOk_ && wet_(x, z)) || (sand_ && !sandOk_ && sand_(x, z)));
             if (shut) return d - kBunnySenseStep;
+            // A SWIMMER SLIDES OFF THE BANK AND HAULS OUT ONTO IT: the drop
+            // between the bank and the floating floor is not a cliff to it
+            // (it is ~0.5-0.9 m, past a step) -- a real cliff on land still is.
+            if (wetOk_ && wet_ && (wet_(x, z) || wet_(s.x + sn * lead, s.z + c * lead)) &&
+                fabsf(ground(x, z) - g0) <= kSwimBankM)
+                continue;
             if (fabsf(ground(x, z) - g0) > kBunnyStepM) return d - kBunnySenseStep;
         }
         return reachM;
@@ -4628,7 +4707,13 @@ class Bunnies {
                         Bunny &r = buns_[size_t(-1 - b.who)];
                         X = &r.x, Z = &r.z, G = &r.g, hx = hx_, hz = hz_;
                     }
-                    if (blocked(mx, mz, *G, hx, hz) || fabsf(ground(mx, mz) - *G) > kBunnyStepM) return false;
+                    // A SWIMMER IS PUSHED THROUGH WATER LIKE GROUND -- see swims()
+                    const bool sw = b.who >= 0 && swims(marchers_[size_t(b.who)].kind);
+                    wetOk_ = sw;
+                    const bool shut = blocked(mx, mz, *G, hx, hz);
+                    wetOk_ = false;
+                    if (shut || (!(sw && wet_ && wet_(mx, mz)) && fabsf(ground(mx, mz) - *G) > kBunnyStepM))
+                        return false;
                     *X = mx, *Z = mz;
                     b.x = mx, b.z = mz;
                     return true;
@@ -4808,7 +4893,8 @@ class Bunnies {
                     lead = &o;
             if (lead && lead != s) {
                 const float fm = s->kind == kMarchCaribou ? 9.0f : s->kind == kMarchMuskOx ? 8.0f
-                                 : s->kind == kMarchWalrus ? 7.0f : 5.0f;
+                                 : s->kind == kMarchWalrus ? 7.0f : s->kind == kMarchAlligator ? 6.0f
+                                 : s->kind == kMarchCamel ? 10.0f : 5.0f;   // a camel is ~3 m long
                 const float dx = lead->x - s->x, dz = lead->z - s->z, d = sqrtf(dx * dx + dz * dz);
                 s->fx = lead->x, s->fz = lead->z;
                 s->follow = d > fm;
@@ -5655,6 +5741,13 @@ class Bunnies {
     // Not owned in spirit -- rebound every tick from update(). Empty until the
     // first one, and blocked() checks it before calling.
     std::function<bool(float, float)> wet_;
+    bool wetOk_ = false;   // this step's marcher swims -- see swims()
+    float swimWatchAt_ = -10.0f;   // V2_SWIM_WATCH's clock
+  public:
+    // THE WATER'S SURFACE in metres at a point (only asked where wet_ says
+    // there is water) -- the floor a swimmer floats on. Set by the app.
+    std::function<float(float, float)> waterTop;
+  private:
     const std::vector<Solid> &solidList() const {
         static const std::vector<Solid> kNone;
         return solids_ ? *solids_ : kNone;

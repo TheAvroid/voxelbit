@@ -435,6 +435,7 @@
             // FOUND WITHOUT BEING TOLD, so the hint that would have taught
             // it ten seconds in never runs. See App::drawNotice.
             respawnUsed_ = true;
+            tabUsed_ = true;   // ...the first-boot tab hint, specifically
             if (!hopPending() && !biomeMenu_) {
                 biomeMenu_ = true;
                 setCapture(false);

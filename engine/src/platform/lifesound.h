@@ -124,10 +124,11 @@ class LifeVoices {
     //    away: loud up close, gone by kRoarRangeM.
     void roar(const Vec3 &at, float distM) {
         if (roars_ == 0 || distM > kRoarRangeM) return;
-        const float fall = 1.0f - distM / kRoarRangeM;
         roarNext_ = (roarNext_ + 1) % roars_;   // each provocation the next take
         const float p[3] = {at.x, at.y, at.z};
-        sfx_.playAt(roar_[roarNext_], 0.25f + 0.75f * fall * fall, p);   // from the bear -- see Sfx::playAt
+        // from the bear, and WITH it as it comes at you -- see follow_
+        const int id = sfx_.playAt(roar_[roarNext_], 1.0f, p, kRoarRangeM, /*floor=*/0.25f);
+        if (id) follow_.push_back({id, &kRoarVoice, at});
     }
     // WHERE YOU ARE LISTENING FROM -- the eye and the way it looks; every call
     // below is placed against it (user 2026-09-30: "make it surround sound")
@@ -143,6 +144,36 @@ class LifeVoices {
     void tick(float dt, const Vec3 &eye, float hour, const std::vector<LifeAt> &who, float woods, float swamp,
               float desert, float water = 0.0f) {
         t_ += dt;
+        // -- EVERY CALL STILL SOUNDING, FROM WHERE ITS ANIMAL IS NOW -----------
+        // (user 2026-10-01: "make the sound louder or quiter depending on the
+        //  distance of the life from the player".) A call used to be levelled
+        // once, when it started; now Sfx re-levels it every frame (see
+        // Sfx::updateLive), and the source moves with the animal: the nearest
+        // of its kind within kFollowM of where it last was. One that cannot be
+        // found -- out of the census, gone -- stays where it was heard last.
+        for (size_t i = 0; i < follow_.size();) {
+            Follow &f = follow_[i];
+            if (!sfx_.liveAlive(f.id)) {
+                follow_[i] = follow_.back();
+                follow_.pop_back();
+                continue;
+            }
+            const LifeAt *best = nullptr;
+            float bestD2 = kFollowM * kFollowM;
+            for (const LifeAt &a : who) {
+                if (!named(*f.voice, a.what)) continue;
+                const float dx = a.p.x - f.at.x, dy = a.p.y - f.at.y, dz = a.p.z - f.at.z;
+                const float d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < bestD2) bestD2 = d2, best = &a;
+            }
+            if (best) {
+                f.at = best->p;
+                const float p[3] = {f.at.x, f.at.y, f.at.z};
+                sfx_.moveLive(f.id, p);
+            }
+            ++i;
+        }
+        sfx_.updateLive();
         crickets_.update(dt, lifeclock::night(hour) * (1.0f - 0.7f * desert) * (1.0f - 0.5f * swamp));
         if (!sfx_.ready()) return;
         acc_ += dt;
@@ -174,10 +205,11 @@ class LifeVoices {
             if (!pick) continue;
             const float n = float(inRange < 10 ? inRange : 10);
             if (u() > n * v.perMin / 60.0f * step * act) continue;
-            const float fall = 1.0f - pickD / v.rangeM;
-            // FROM THE ANIMAL THAT MADE IT -- see Sfx::playAt
+            (void)pickD;   // the level is Sfx's now, from the distance every frame
+            // FROM THE ANIMAL THAT MADE IT, and with it -- see Sfx::playAt, follow_
             const float at[3] = {pick->p.x, pick->p.y, pick->p.z};
-            sfx_.playAt(v.cue[int(u() * float(v.takes)) % v.takes], fall * fall, at);
+            const int id = sfx_.playAt(v.cue[int(u() * float(v.takes)) % v.takes], 1.0f, at, v.rangeM);
+            if (id) follow_.push_back({id, &v, pick->p});
             v.quietUntil = t_ + v.gap * (0.7f + 0.6f * u());
         }
         for (Ambient &a : ambient_) {
@@ -191,7 +223,11 @@ class LifeVoices {
             // of its own, 30-70 m out, a little above the eye
             const float ang = 6.2831853f * u(), dist = 30.0f + 40.0f * u();
             const float at[3] = {eye.x + std::sin(ang) * dist, eye.y + 2.0f + 6.0f * u(), eye.z + std::cos(ang) * dist};
-            sfx_.playAt(a.cue[int(u() * float(a.takes)) % a.takes], 0.35f + 0.45f * u(), at);
+            // ...AND AS LOUD AS THAT IS FAR (it was a random 0.35-0.8): the
+            // place stays put, so walking toward it brings it up. Over
+            // kAmbientRangeM, 30-70 m comes out 0.64-0.28 of `kAmbientG`.
+            sfx_.playAt(a.cue[int(u() * float(a.takes)) % a.takes], kAmbientG * (0.85f + 0.3f * u()), at,
+                        kAmbientRangeM);
             a.quietUntil = t_ + 8.0f;
         }
     }
@@ -214,6 +250,17 @@ class LifeVoices {
     static constexpr float kTickSec = 0.25f;
     static constexpr float kCricketGain = 0.35f;
     static constexpr float kRoarGain = 1.0f, kRoarRangeM = 140.0f;
+    static constexpr float kAmbientRangeM = 150.0f, kAmbientG = 1.1f;
+    // How far a calling animal may have moved between two frames and still be
+    // taken for the same one -- a charging bear is ~10 m/s, so this is ample.
+    static constexpr float kFollowM = 6.0f;
+    struct Follow {
+        int id;
+        const Voice *voice;   // whose names it answers to
+        Vec3 at;
+    };
+    std::vector<Follow> follow_;
+    static inline const Voice kRoarVoice{{"bear", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
     int roar_[3] = {-1, -1, -1};
     int roars_ = 0, roarNext_ = 0;
 

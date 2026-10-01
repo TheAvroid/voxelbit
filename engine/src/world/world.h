@@ -7650,6 +7650,11 @@ class World {
     // (see kShatterLeadMs) it is only reached when a tree's batch had to queue
     // behind another's, or the game is running very slowly.
     static constexpr double kShatterBudgetMaxMs = 14.0;
+    // Pieces past a batch's first frame before its cost may raise the budget
+    // -- see the late-rate block in drainShatterQueue.
+    static constexpr int kDrainJudgeN = 32;
+    double drainFirstMs_ = 0.0;
+    int drainFirstN_ = 0;
     double drainPrevNowMs_ = 0.0;
     // HOW LONG A BATCH MAY GO WITHOUT BUILDING ANYTHING before it is
     // abandoned -- see the give-up in drainShatterQueue.
@@ -7908,12 +7913,27 @@ class World {
         double budget = kShatterBudgetMs;
         const double frameGameMs = nowMs - drainPrevNowMs_;
         drainPrevNowMs_ = nowMs;
-        if (!byCount && !shatterQueue_.empty() && drainBuilt_ > 0 && frameGameMs > 0.0 &&
-            shatterParent_ >= 0 && shatterParent_ < kDebrisInstances &&
+        // -- ...JUDGED ON WHAT A PIECE COSTS ONCE THE BATCH IS UNDER WAY ------
+        //
+        // (user 2026-10-01: "pursue some smaller stutters ... when trees break
+        //  apart".) The first frame of a batch pays one-offs -- the loose
+        // ring's buffers on the session's first tree, a slab -- and one piece
+        // measured 5.7 ms. Averaged in from the start, that read as 5.7 ms a
+        // piece, the rate "needed" came out past the ceiling, and a tree with
+        // five seconds in hand spent 13-15 ms of each of its next frames: the
+        // drain's own stutter. So the first frame is left out, and nothing is
+        // raised until there are kDrainJudgeN pieces past it to judge by.
+        // Measured on one ~890-piece oak, three pairs: worst drain frame
+        // 15.5/5.5/15.1 -> 7.8/6.5/7.3 ms. V2_DRAIN_OLD=1 is the old average.
+        static const bool drainOld = std::getenv("V2_DRAIN_OLD") != nullptr;
+        const int judgedN = drainOld ? drainBuilt_ : drainBuilt_ - drainFirstN_;
+        const double judgedMs = drainOld ? drainMs_ : drainMs_ - drainFirstMs_;
+        if (!byCount && !shatterQueue_.empty() && judgedN >= (drainOld ? 1 : kDrainJudgeN) &&
+            frameGameMs > 0.0 && shatterParent_ >= 0 && shatterParent_ < kDebrisInstances &&
             debris_[shatterParent_].live && !debris_[shatterParent_].breakNow) {
             const double left = debris_[shatterParent_].bornMs + kBreakAfterMs - nowMs;
             const double framesLeft = std::max(1.0, left / frameGameMs);
-            const double perPiece = drainMs_ / double(drainBuilt_);
+            const double perPiece = judgedMs / double(judgedN);
             const double need = double(shatterQueue_.size()) / framesLeft * perPiece * 1.25;
             budget = std::min(kShatterBudgetMaxMs, std::max(kShatterBudgetMs, need));
         }
@@ -8060,6 +8080,7 @@ class World {
             drainMs_ += ms;
             drainSlotMs_ += slotMs;
             drainFrames_ += 1;
+            if (drainFrames_ == 1) drainFirstMs_ = ms, drainFirstN_ = built;   // see kDrainJudgeN
             if (ms > drainWorstMs_) drainWorstMs_ = ms;
         }
         // -- THE PIECES MAY BE READY EARLY; THE SWAP IS NOT -----------------

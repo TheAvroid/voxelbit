@@ -401,13 +401,100 @@ class Sfx {
     // is trimmed by 1/sqrt2 for the sum. Within kNearM it fades back toward
     // the plain stereo mix, so a bird on your shoulder does not snap from ear
     // to ear.
-    void playAt(int cue, float g, const float at[3]) {
+    //
+    // -- ...AND LOUDER OR QUIETER AS THE DISTANCE CHANGES (user 2026-10-01:
+    //    "make the sound louder or quiter depending on the distance of the
+    //    life from the player") ----------------------------------------------
+    // With `rangeM` > 0 the level is no longer fixed when the call starts: the
+    // voice goes on a live list and updateLive() re-levels and re-pans it every
+    // frame from where the listener is NOW -- (1 - d/rangeM)^2 above `floor`,
+    // the curve the calls were already tuned to -- so walking toward a howl
+    // brings it up and a call behind you swings round as you turn. moveLive()
+    // lets the caller carry the source with the animal. Returns a handle for
+    // that, or 0 when nothing is tracked.
+    int playAt(int cue, float g, const float at[3], float rangeM = 0.0f, float floor = 0.0f) {
+        if (rangeM > 0.0f) {
+            const float d = distTo(at);
+            IXAudio2SourceVoice *v = start(cue, g * falloff(d, rangeM, floor));
+            if (!v) return 0;
+            Live l;
+            l.v = v;
+            l.cue = cue;
+            l.g = g;
+            l.rangeM = rangeM;
+            l.floor = floor;
+            for (int k = 0; k < 3; ++k) l.at[k] = at[k];
+            l.id = ++liveNext_;
+            const bool spatial = dev_ && dev_->spatial() && haveListener_;
+            if (spatial) {
+                place(v, at);
+            } else if (placed_.erase(v) && dev_) {
+                restoreMix(v);
+            }
+            live_.push_back(l);
+            v->Start(0);
+            return l.id;
+        }
         if (!dev_ || !dev_->spatial() || !haveListener_) {
             play(cue, g);
-            return;
+            return 0;
         }
         IXAudio2SourceVoice *v = start(cue, g);
-        if (!v) return;
+        if (!v) return 0;
+        place(v, at);
+        v->Start(0);
+        return 0;
+    }
+    // A tracked call's source has moved -- the animal walked on.
+    void moveLive(int id, const float at[3]) {
+        for (Live &l : live_)
+            if (l.id == id)
+                for (int k = 0; k < 3; ++k) l.at[k] = at[k];
+    }
+    bool liveAlive(int id) const {
+        for (const Live &l : live_)
+            if (l.id == id) return true;
+        return false;
+    }
+    // Once a frame, after setListener: every tracked call still playing gets
+    // the level and the direction of where it is from where you are now.
+    void updateLive() {
+        for (size_t i = 0; i < live_.size();) {
+            Live &l = live_[i];
+            XAUDIO2_VOICE_STATE st{};
+            l.v->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+            if (st.BuffersQueued == 0) {   // finished
+                live_[i] = live_.back();
+                live_.pop_back();
+                continue;
+            }
+            l.v->SetVolume(level(l.cue, l.g * falloff(distTo(l.at), l.rangeM, l.floor)));
+            if (dev_ && dev_->spatial() && haveListener_) place(l.v, l.at);
+            ++i;
+        }
+    }
+  private:
+    struct Live {
+        IXAudio2SourceVoice *v = nullptr;
+        int cue = -1, id = 0;
+        float g = 1.0f, rangeM = 0.0f, floor = 0.0f;
+        float at[3] = {0, 0, 0};
+    };
+    std::vector<Live> live_;
+    int liveNext_ = 0;
+    float distTo(const float at[3]) const {
+        if (!haveListener_) return 0.0f;
+        const float dx = at[0] - lPos_[0], dy = at[1] - lPos_[1], dz = at[2] - lPos_[2];
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    static float falloff(float d, float rangeM, float floor) {
+        if (rangeM <= 0.0f) return 1.0f;
+        float f = 1.0f - d / rangeM;
+        f = f < 0.0f ? 0.0f : f;
+        return floor + (1.0f - floor) * f * f;
+    }
+    // The speaker mix for a source at `at` -- see the note over playAt.
+    void place(IXAudio2SourceVoice *v, const float at[3]) {
         const int out = dev_->outChannels();
         X3DAUDIO_LISTENER L{};
         L.OrientFront = {lFront_[0], lFront_[1], lFront_[2]};
@@ -438,8 +525,9 @@ class Sfx {
         for (UINT32 k = 0; k < 2 * dsp.DstChannelCount; ++k) mtx[k] *= 0.7071f;
         v->SetOutputMatrix(nullptr, 2, dsp.DstChannelCount, mtx);
         placed_.insert(v);
-        v->Start(0);
     }
+
+  public:
     bool ready() const { return xa_ != nullptr; }
 
     // -----------------------------------------------------------------------
@@ -519,6 +607,7 @@ class Sfx {
 
     // Every voice, before the device closes. See Ambience::stop.
     void close() {
+        live_.clear();
         for (Cue &c : cues_) {
             for (IXAudio2SourceVoice *v : c.voices) {
                 v->Stop(0);
@@ -548,6 +637,14 @@ class Sfx {
         if (cue < 0 || cue >= int(cues_.size())) return nullptr;
         Cue &c = cues_[size_t(cue)];
         IXAudio2SourceVoice *v = c.voices[c.next++ % c.voices.size()];
+        // A VOICE STILL ON THE LIVE LIST is being taken for a new sound: it
+        // stops being the old call's, or updateLive would re-level it as that.
+        for (size_t i = 0; i < live_.size(); ++i)
+            if (live_[i].v == v) {
+                live_[i] = live_.back();
+                live_.pop_back();
+                break;
+            }
         v->Stop(0);
         v->FlushSourceBuffers();
         XAUDIO2_BUFFER b{};
@@ -555,11 +652,15 @@ class Sfx {
         b.pAudioData = reinterpret_cast<const BYTE *>(c.pcm.data());
         b.Flags = XAUDIO2_END_OF_STREAM;
         if (FAILED(v->SubmitSourceBuffer(&b))) return nullptr;
-        float lv = c.base * kSndGain * gain * g;
+        v->SetVolume(level(cue, g));
+        return v;
+    }
+    // A cue's level at per-play gain `g`, through the bus and the master trim.
+    float level(int cue, float g) const {
+        float lv = cues_[size_t(cue)].base * kSndGain * gain * g;
         if (!(lv > 0.0f)) lv = 0.0f;
         if (lv > 1.0f) lv = 1.0f;
-        v->SetVolume(lv);
-        return v;
+        return lv;
     }
     // XAudio2's own stereo-to-output mix: L to the left speakers, R to the right
     void restoreMix(IXAudio2SourceVoice *v) {
