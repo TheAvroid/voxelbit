@@ -85,6 +85,7 @@
 #include "render/tracer.h"
 #include "world/poi.h"
 #include "world/world.h"
+#include "world/colcache.h"
 #include "platform/audio.h"
 #include "render/camera.h"
 #include "player/arrows.h"

@@ -1109,6 +1109,19 @@
     // Opens on its own when a take finishes (see onTakeSaved). It frees the
     // mouse while it is up and gives it back on close if it took it.
     vb::VideoEditor videoEdit_;
+    // THE LIFE'S COLUMN QUESTIONS, ASKED ONCE -- see world/colcache.h. Ticked
+    // in onFrameRender; V2_NO_COLCACHE=1 asks the terrain every time (A/B).
+    ColumnCache colCache_;
+    static bool colCacheOn() {
+        static const bool on = std::getenv("V2_NO_COLCACHE") == nullptr;
+        return on;
+    }
+    float lifeGroundM(float x, float z) {
+        return colCacheOn() ? colCache_.groundM(world_.terrain, &world_.editStore(), x, z)
+                            : walkGroundM(groundWorld(), x, z);
+    }
+    bool lifeWet(float x, float z) { return colCacheOn() ? colCache_.wet(world_.terrain, x, z) : wetColumnAt(x, z); }
+    bool lifeSand(float x, float z) { return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z); }
     bool captureBeforeEdit_ = false;
     int editStage_ = 0;          // --edit / --edit-test: 0 waiting, 1 open, 2 done
     int editIndex_ = 0;          // v2_edit_NNN.mp4

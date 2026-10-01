@@ -1155,10 +1155,11 @@
         if ((frameTick_ % 30) == 0)
             world_.collidersNear(player_.pos, kLifeGatherM, &perches_);   // the animals' far ring -- see kBigSpawnM
         lap(kLapPerchGather);
+        colCache_.tick(nowSeconds());   // the life's column answers expire on this clock -- see colcache.h
         // THE FLOOR AND THE WATER, for the ones that forage on the ground -- see Birds::ground
         if (!birds_.ground) {
-            birds_.ground = [this](float x, float z) { return walkGroundM(groundWorld(), x, z); };
-            birds_.wet = [this](float x, float z) { return wetColumnAt(x, z); };
+            birds_.ground = [this](float x, float z) { return lifeGroundM(x, z); };
+            birds_.wet = [this](float x, float z) { return lifeWet(x, z); };
         }
         if (!arcadeLife) birds_.update(dt, perches_, player_.pos);
         lap(kLapBirds);
@@ -1195,9 +1196,9 @@
         // lookahead sample per bird per frame.
         if (!arcadeLife) flock2_.update(dt, player_.pos,
                        [this](float x, float z) {
-                           return float(world_.terrain.heightVox(
-                                            int(std::floor(x / VOXEL_M)),
-                                            int(std::floor(z / VOXEL_M))) + 1) * VOXEL_M;
+                           const int i = int(std::floor(x / VOXEL_M)), j = int(std::floor(z / VOXEL_M));
+                           return float((colCacheOn() ? colCache_.heightVox(world_.terrain, i, j)
+                                                      : world_.terrain.heightVox(i, j)) + 1) * VOXEL_M;
                        },
                        // ...AND THE WOOD, which a bird thirty metres up was
                        // argued not to need -- see the note over its update.
@@ -1222,7 +1223,6 @@
             edit_.publish(world_, kBunnySlot0);
         } else {
           if (!arcadeLife) {   // see arcadeLife -- the populations through the critters
-            const WalkWorld bgw = groundWorld();
             { const Vec3 f = forward(); bunnies_.setFacing(f.x, f.z); }   // see colonyOrder
             bunnies_.update(dt, player_.pos,
                             // ...AND THE SAME FLOOR THE CRITTERS TAKE, for
@@ -1233,19 +1233,19 @@
                             // over one is the same sight the ants were
                             // reported for. These are ground animals inside
                             // the reach anybody digs in.
-                            [&bgw](float x, float z) { return walkGroundM(bgw, x, z); },
+                            [this](float x, float z) { return lifeGroundM(x, z); },   // see colcache.h
                             // IS THIS COLUMN UNDER WATER -- the same three calls
                             // WaterField::rebuild makes, which is this engine's
                             // one definition of wet. A bunny and a lily pad
                             // therefore agree about where the lake is.
-                            [this](float x, float z) { return wetColumnAt(x, z); }, perches_,
+                            [this](float x, float z) { return lifeWet(x, z); }, perches_,
                             // WHICH WOOD, for the species that belong to one.
                             // The generator's own band weight, not a threshold:
                             // the fill is the only caller and it makes its own
                             // decision about where the seam is.
                             [this](float x, float z) { return world_.terrain.woodBit(x, z); },
                             // ...AND NOT ON THE BEACH -- see Bunnies::blocked.
-                            [this](float x, float z) { return sandAt(x, z); });
+                            [this](float x, float z) { return lifeSand(x, z); });
             // ...AND AN ORPHANED CUB'S TEARS, the ducklings' droplet -- see Bunnies::cubCryTick
             for (const Vec3 &t : bunnies_.cubTearsThisTick()) particles_.tear(t, simMs_);
             // ...AND WHATEVER GAS THE SKUNKS LET GO -- see render/gas.h
@@ -1377,10 +1377,9 @@
             // measurement taken with the instrument under test.
             // HOISTED, and it has to be: see groundWorld. Two pointers, no
             // query, shared by every probe this tick.
-            const WalkWorld gw = groundWorld();
             critters_.update(dt, player_.pos,
-                             [&gw](float x, float z) { return walkGroundM(gw, x, z); },
-                             [this](float x, float z) { return wetColumnAt(x, z); },
+                             [this](float x, float z) { return lifeGroundM(x, z); },   // see colcache.h
+                             [this](float x, float z) { return lifeWet(x, z); },
                              [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_,
                              perches_,
                              // AFTER DARK. v1 swaps its flyer band on the sun's
@@ -1392,7 +1391,7 @@
                              // ...AND THE LAKE'S OWN TOP, which the ground
                              // query cannot give -- see waterTopAt.
                              [this](float x, float z) { return waterTopAt(x, z); },
-                             [this](float x, float z) { return sandAt(x, z); });
+                             [this](float x, float z) { return lifeSand(x, z); });
             critters_.publish(world_, kCritterSlot0);
           }   // !arcadeLife
             lap(kLapCritters);

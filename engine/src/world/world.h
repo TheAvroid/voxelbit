@@ -78,6 +78,7 @@
 #include <map>
 #include <mutex>
 #include <atomic>
+#include <execution>   // the TLAS assembly's parallel copy -- see rebuildTlasNow
 #include <thread>
 #include <filesystem>   // the generated-model cache -- see generateModels
 #include <set>
@@ -2572,11 +2573,21 @@ class TransientPool {
             slots_.erase(slots_.begin() + ptrdiff_t(best));
         }
     }
+    // -- A FLOOR THE TRIMS DO NOT GO UNDER ---------------------------------
+    //
+    // (user 2026-09-30: "the hitching is currently really bad".) Measured on
+    // a 25 m/s walk: the load handed back all but 220 MB of these, and the walk
+    // then created 1,299 buffers -- 600 ms of committed-resource creates, the
+    // "acquire" spikes of 7-22 ms -- growing them back to 900 MB. The trims
+    // now keep kFloor of idle buffers per pool: the walking working set is
+    // ready the moment you move, after the load and after standing still.
+    static constexpr size_t kFloor = size_t(128) << 20;
     size_t trimIdle(uint64_t deviceDone) {
         const size_t before = bytes_;
         for (size_t i = slots_.size(); i-- > 0;) {
             const Slot &s = slots_[i];
             if (s.busy || s.freeAt > deviceDone) continue;
+            if (bytes_ - s.size < kFloor) continue;   // see kFloor
             bytes_ -= s.size;
             slots_.erase(slots_.begin() + ptrdiff_t(i));
         }
@@ -2586,6 +2597,7 @@ class TransientPool {
         for (size_t i = slots_.size(); i-- > 0;) {
             const Slot &s = slots_[i];
             if (s.busy || s.freeFrame == 0 || s.freeFrame > beforeFrame) continue;
+            if (bytes_ - s.size < kFloor) continue;   // see kFloor
             bytes_ -= s.size;
             slots_.erase(slots_.begin() + ptrdiff_t(i));
         }
@@ -2632,6 +2644,33 @@ struct DecorAt {
     float midZ() const { return z + hz; }
 };
 
+// -- AN ALLOCATOR THAT DOES NOT ZERO WHAT IS ABOUT TO BE WRITTEN ------------
+//
+// The TLAS instance arrays are resized to the world's instance count on every
+// rebuild and then written end to end (see rebuildTlasNow): a std::vector
+// value-initialises the new range first, which for 50k instances was 6.7 MB of
+// zeros laid down only to be overwritten. Default-initialising leaves them as
+// the struct's own constructor does -- RtInstanceDesc and V6Instance are plain
+// data, so that is nothing at all.
+template <class T>
+struct DefaultInitAlloc : std::allocator<T> {
+    template <class U>
+    struct rebind {
+        using other = DefaultInitAlloc<U>;
+    };
+    DefaultInitAlloc() noexcept = default;
+    template <class U>
+    DefaultInitAlloc(const DefaultInitAlloc<U> &) noexcept {}
+    template <class U>
+    void construct(U *p) noexcept(std::is_nothrow_default_constructible<U>::value) {
+        ::new (static_cast<void *>(p)) U;
+    }
+    template <class U, class... A>
+    void construct(U *p, A &&...a) {
+        ::new (static_cast<void *>(p)) U(std::forward<A>(a)...);
+    }
+};
+
 struct Chunk {
     int cx = 0, cz = 0;
     Blas blas;
@@ -2655,6 +2694,10 @@ struct Chunk {
     // keeps the totals honest without anything having to be searched.
     // pine, rock, flower, mushroom, cone, hive, fruit
     int decorKind[7] = {0, 0, 0, 0, 0, 0, 0};
+    // World::terrainTableAt for this chunk, kept -- see rebuildTlasNow's plan
+    mutable uint32_t tableAt = 0xFFFFFFFFu, tableKey = 0;   // ...and the table ids it was asked against
+    // how many of its decor are not cones, for decor of this size -- see the plan
+    mutable size_t nonCone = 0, nonConeOf = size_t(-1);
     // Whether this chunk drew water. The wave scheduler walks only these, and
     // on this world under one chunk in a hundred is wet.
     bool hasWater = false;
@@ -2677,6 +2720,7 @@ struct FarChunk {
     std::vector<RtInstanceDesc> decorDesc;
     std::vector<V6Instance> decorInfo;
     int decorKind[10] = {};  // placements by kind, for the load report
+    mutable uint32_t tableAt = 0xFFFFFFFFu, tableKey = 0;   // see Chunk::tableAt
 };
 
 inline long long chunkKey(int cx, int cz) {
@@ -2784,7 +2828,11 @@ class World {
 
     // A ref rather than a raw pointer: ShaderVar::setAccelerationStructure
     // takes one, and it is the only thing the tracer needs from here.
-    const ref<RtAccelerationStructure> &tlasRef() const { return tlas_; }
+    // (flushes a rebuild that has been asked for -- see rebuildTlas)
+    const ref<RtAccelerationStructure> &tlasRef() const {
+        if (tlasWanted_) const_cast<World *>(this)->rebuildTlasNow();
+        return tlas_;
+    }
     const ref<Buffer> &triPool() const { return pool_.buffer(); }
     const ref<Buffer> &instanceBuffer() const { return instanceInfo_; }
     const ref<Buffer> &materialBuffer() const { return materials_; }
@@ -3766,6 +3814,13 @@ class World {
         const size_t freed = vertPool_.trimIdle(deviceDone_) + idxPool_.trimIdle(deviceDone_) +
                              scratchPool_.trimIdle(deviceDone_) + rawPool_.trimIdle(deviceDone_);
         std::printf("  blas     %.0f MB of the prime's build buffers handed back\n", double(freed) / (1024.0 * 1024.0));
+        {
+            size_t ph = 0, pm = 0;
+            double pms = 0.0, pmb = 0.0;
+            poolMisses(&ph, &pm, &pms, &pmb);
+            std::printf("  bpools   at the prime's end: %zu hits, %zu misses (%.1f ms creating buffers), %.0f MB held\n",
+                        ph, pm, pms, pmb);
+        }
         const int n = asHeap_->reserveFree(bytes);
         if (n) std::printf("  blas     %d slab(s) of headroom for the ring\n", n);
     }
@@ -5652,6 +5707,13 @@ class World {
     // the traversal thirteen times for the same frame.
     // -----------------------------------------------------------------------
     void refitTlas() {
+        // A REBUILD ASKED FOR THIS FRAME IS DONE HERE, after every band has
+        // been published -- and it uploads all of them, so there is nothing
+        // left for a refit to do. See rebuildTlas.
+        if (tlasWanted_) {
+            rebuildTlasNow();
+            return;
+        }
         // EITHER MOVER IS ENOUGH. This used to ask only whether a tool was
         // loaded, which was the whole truth while the tool was the only thing
         // in this world that moved. `--noaxe` with a flock in the air is now a
@@ -17210,6 +17272,15 @@ class World {
     }
     size_t residentTris() const { return residentTris_; }
     size_t farChunkCount() const { return far_.size(); }
+    // THE BUILD POOLS' MISSES -- a miss is a committed-resource create on the
+    // frame, the "acquire" spikes in --hitch. For --stats.
+    void poolMisses(size_t *hits, size_t *misses, double *allocMs, double *mb) const {
+        const TransientPool *ps[4] = {&vertPool_, &idxPool_, &scratchPool_, &rawPool_};
+        *hits = *misses = 0;
+        *allocMs = *mb = 0.0;
+        for (const TransientPool *q : ps)
+            *hits += q->hits_, *misses += q->misses_, *allocMs += q->allocMs_, *mb += double(q->bytes()) / 1048576.0;
+    }
     // How many of the pine models, from index 0, are YOUNG trees -- pinegen
     // grows kPgYoungCount of them first, and they load as pines_ 0.. in that
     // order (loadPines). Zero when the pine set is not pinegen's.
@@ -18627,6 +18698,10 @@ class World {
         double blasMs = 0.0;   // structure builds, including any device wait
         double poolMs = 0.0;   // triangle-attribute uploads
         double tlasMs = 0.0;   // top-level rebuilds
+        // ...split: the instance list, its two uploads, and the build record
+        double tlasAsmMs = 0.0, tlasUpMs = 0.0, tlasBuildMs = 0.0;
+        double tlasBandMs = 0.0, tlasPlanMs = 0.0, tlasCopyMs = 0.0;   // ...of the list
+        size_t tlasInstances = 0;   // at the last rebuild
         double meshMs = 0.0;   // worker time, for context only
         size_t blasCalls = 0, tlasCalls = 0, adopted = 0, meshed = 0;
         double uncompactedMb = 0.0, compactedMb = 0.0;
@@ -20171,6 +20246,17 @@ class World {
     // a straight line for a minute is the case that pays, and it pays in memory
     // instead of in frames.
     static constexpr size_t kUncompactedBudget = size_t(320) << 20;
+    // -- ...AND THE VALVE DRAINS A BOUNDED AMOUNT --------------------------
+    //
+    // (user 2026-09-30: "the hitching is currently really bad".) Its plain
+    // drain had no cap: on a 25 m/s walk it compacted every finished group
+    // on one frame -- 53 ms and 38 ms frames, "drain" all of them, with the
+    // forced count unchanged (so not a GPU wait at all). It now compacts
+    // kValveDrainItems a call, the way the per-frame drain always has, and
+    // blocks only once the uncompacted memory is kValveHardOver past the
+    // budget -- sustained flight, where the old valve would have blocked too.
+    static constexpr int kValveDrainItems = 8;
+    static constexpr size_t kValveHardOver = size_t(256) << 20;
     static constexpr size_t kRawPoolCap = size_t(512) << 20;   // see rawPool_.trimToBytes in update
 
     // How many epochs a pooled buffer may sit unwanted before it is released.
@@ -21103,7 +21189,7 @@ class World {
 
     ref<Buffer> materials_, instanceInfo_, instanceDescBuf_, tlasBuffer_, tlasScratch_;
     ref<RtAccelerationStructure> tlas_;
-    std::vector<RtInstanceDesc> instanceDescs_;
+    std::vector<RtInstanceDesc, DefaultInitAlloc<RtInstanceDesc>> instanceDescs_;   // see DefaultInitAlloc
     // EVERY tool that can be in the hand: one bottom-level structure each, its
     // slice of the triangle pool, and the grid it was meshed from. They share a
     // single top-level slot -- see setHeldInstance -- because only one of them
@@ -21160,6 +21246,9 @@ class World {
     std::vector<float3> wasAt_;
     std::vector<uint8_t> wasShown_;
     int dynEnd_ = 0;  // one past the last instance place() may be called for
+    bool tlasWanted_ = false;   // a rebuild has been asked for -- see rebuildTlas
+    int bandSig_ = -1;          // the moving bands' layout at the last rebuild -- see keepPrefix
+
 
     std::vector<HeldModel> flyers_;
     double lastDebrisMs_ = 0.0;   // see corpseFade
@@ -21268,7 +21357,7 @@ class World {
     int privateModels_ = 0;
     // ...and how many voxels wear a private id, across the whole load.
     long long privateVoxels_ = 0;
-    std::vector<V6Instance> instanceInfos_;
+    std::vector<V6Instance, DefaultInitAlloc<V6Instance>> instanceInfos_;
 
     size_t residentTris_ = 0;
     double buildMs_ = 0.0;
@@ -21954,7 +22043,10 @@ class World {
         // The gate. Reading a size drains the device, so it waits for a moment
         // when that costs nothing -- the streamer being idle -- unless the
         // structures being held have grown past what the memory is worth.
-        if (!force && !streamIdle_ && uncompactedBytes() < kUncompactedBudget) return false;
+        // (from HALF the budget while streaming, not the whole of it: waiting
+        // for the valve piled a whole flight's worth of groups onto the frame
+        // it closed on -- see kValveDrainItems. Each call is still bounded.)
+        if (!force && !streamIdle_ && uncompactedBytes() < kUncompactedBudget / 2) return false;
         if (force) syncPoint();  // every outstanding build has now certainly run
 
         bool any = false;
@@ -26635,8 +26727,8 @@ private:
             far_.insert_or_assign(key, std::move(c));
             // The same valve adoptMany closes -- see the note there.
             if (uncompactedBytes() >= kUncompactedBudget) {
-                drainCompactions(false);
-                if (uncompactedBytes() >= kUncompactedBudget) drainCompactions(true);
+                drainCompactions(false, kValveDrainItems);   // bounded -- see kValveDrainItems
+                if (uncompactedBytes() >= kUncompactedBudget + kValveHardOver) drainCompactions(true);
             }
         }
     }
@@ -26840,8 +26932,8 @@ private:
             // stall one line later; with it, the stall becomes the rare case it
             // was always described as.
             if (uncompactedBytes() >= kUncompactedBudget) {
-                drainCompactions(false);
-                if (uncompactedBytes() >= kUncompactedBudget) drainCompactions(true);
+                drainCompactions(false, kValveDrainItems);   // bounded -- see kValveDrainItems
+                if (uncompactedBytes() >= kUncompactedBudget + kValveHardOver) drainCompactions(true);
             }
         }
     }
@@ -27348,7 +27440,21 @@ private:
     static float halfOf(int voxels) { return float(voxels) * VOXEL_M * 0.5f; }
 
     // ------------------------------------------------------------------ TLAS
-    void rebuildTlas() {
+    // -- ASKED FOR MANY TIMES, BUILT ONCE A FRAME ----------------------------
+    //
+    // (user 2026-09-30: "the hitching is currently really bad".) Measured on a
+    // 25 m/s walk: 1391 rebuilds in 1770 frames at 3.6 ms each -- 2.6 of it
+    // assembling 57,831 instances -- and up to three on one frame (9.4 ms of
+    // tlas in a 40 ms frame): every adopt, every remesh, every fell asked for
+    // its own. Now a call only asks; the rebuild happens once, when the TLAS
+    // is next needed -- refitTlas, or anything that reads tlasRef -- so a frame
+    // pays for one however many things changed in it.
+    void rebuildTlas() { tlasWanted_ = true; }
+    void flushTlas() {
+        if (tlasWanted_) rebuildTlasNow();
+    }
+    void rebuildTlasNow() {
+        tlasWanted_ = false;
         const auto tt0 = std::chrono::steady_clock::now();
         static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         // -- WHAT IS ON SCREEN IN THE MOVING BANDS SURVIVES THE REBUILD ---------
@@ -27393,7 +27499,35 @@ private:
         // The drop band points at HELD models, whose compaction replaces the
         // structure asynchronously -- restoring a stale address there would be
         // a device fault, not a flicker, so it keeps the reservation.
-        const KeptBand keptDebris = keepBand(debrisBase_, kDebrisInstances);
+        // -- THE MOVING BANDS STAY WHERE THEY ARE ---------------------------
+        //
+        // Their layout -- the held slot, the arrows, the drops, the flyers,
+        // the debris -- depends on nothing but whether those models exist,
+        // and every slot in them is rewritten by its owner every frame
+        // (setHeldInstance, the populations' publish, updateDebris). Reserving
+        // them blank and copying the live ones back cost 0.8 ms a rebuild on
+        // the 25 m/s walk, a rebuild nearly every frame. So while the layout
+        // is the one already in the array, the prefix is simply kept.
+        const Blas *bandAny = nullptr;
+        if (!rocks_.empty() && rocks_[0].blas.valid()) bandAny = &rocks_[0].blas;
+        else if (!pines_.empty() && pines_[0].blas.valid()) bandAny = &pines_[0].blas;
+        else if (!flyers_.empty() && flyers_[0].blas.valid()) bandAny = &flyers_[0].blas;
+        const int bandSig = (held_.empty() ? 0 : 1) | (flyers_.empty() ? 0 : 2) | (bandAny ? 4 : 0) |
+                            (bandAny ? 0 : 0);
+        const bool keepPrefix = bandSig == bandSig_ && dynEnd_ > 0 &&
+                                instanceDescs_.size() >= size_t(dynEnd_) &&
+                                instanceInfos_.size() >= size_t(dynEnd_) &&
+                                (!bandAny || debrisSafeAs_ == bandAny->as->getGpuAddress());
+        bandSig_ = bandSig;
+        const KeptBand keptDebris = keepPrefix ? KeptBand{} : keepBand(debrisBase_, kDebrisInstances);
+        // ...AND EVERY MOVING BAND, now that the rebuild lands at the END of
+        // the frame (see rebuildTlas), after the flyers, drops and arrows have
+        // been written for it: reserved blank, they would be missing from the
+        // frame drawn. Their layout does not move between rebuilds -- it is
+        // fixed by the model counts -- so the prefix comes back slot for slot
+        // when the bases match (checked below).
+        const KeptBand keptDyn = keepPrefix ? KeptBand{} : keepBand(0, dynEnd_);
+        const int oldDrop = dropBase_, oldFlyer = flyerBase_, oldDebris = debrisBase_, oldDyn = dynEnd_;
         auto restoreBand = [&](const KeptBand &k, int base) {
             if (base < 0 || k.d.empty()) return;
             for (size_t sl = 0; sl < k.d.size(); ++sl) {
@@ -27406,8 +27540,13 @@ private:
                 instanceInfos_[idx] = k.i[sl];
             }
         };
-        instanceDescs_.clear();
-        instanceInfos_.clear();
+        if (keepPrefix) {
+            instanceDescs_.resize(size_t(dynEnd_));
+            instanceInfos_.resize(size_t(dynEnd_));
+        } else {
+            instanceDescs_.clear();
+            instanceInfos_.clear();
+        }
 
         tlasTreeFlagged_ = 0;
         auto push = [&](RtInstanceDesc d, V6Instance info) {
@@ -27439,6 +27578,10 @@ private:
         // The transform is identity here and is overwritten before the first
         // trace that could see it. The mask is 0 so it cannot be hit in the
         // meantime.
+        if (keepPrefix) {
+            // (their owners re-upload them as ever; the whole array goes up below anyway)
+            dropsDirty_ = flyersDirty_ = debrisDirty_ = true;
+        } else {
         if (!held_.empty()) {
             const size_t m = size_t(heldModel_ >= 0 && heldModel_ < int(held_.size()) ? heldModel_
                                                                                       : 0);
@@ -27639,6 +27782,9 @@ private:
         // then starts again with no history, which is true, because the
         // instances it would have described are not the same instances.
         dynEnd_ = int(instanceDescs_.size());
+        if (dynEnd_ == oldDyn && dropBase_ == oldDrop && flyerBase_ == oldFlyer && debrisBase_ == oldDebris)
+            restoreBand(keptDyn, 0);
+        }  // ...the moving bands, laid out afresh -- see keepPrefix
         if (wasAt_.size() != size_t(dynEnd_)) {
             wasAt_.assign(size_t(dynEnd_), float3(0.0f, 0.0f, 0.0f));
             wasShown_.assign(size_t(dynEnd_), uint8_t(0));
@@ -27733,30 +27879,78 @@ private:
             const int dx = c.cx - lastCx_, dz = c.cz - lastCz_;
             return dx * dx + dz * dz > kConeChunks * kConeChunks;
         };
+        // -- THE WORLD'S INSTANCES: PLANNED ON ONE THREAD, COPIED ON MANY ------
+        //
+        // (user 2026-09-30: "the hitching is currently really bad".) Measured
+        // on a 25 m/s walk: 57,831 instances took 2.6-2.9 ms to assemble, a
+        // rebuild nearly every frame -- 50 ns an instance, 2.5 GB/s, which is
+        // not the memory's limit but one core walking two arrays. So the walk
+        // is split: this thread lays out where every chunk's block goes (a few
+        // thousand entries, and the terrain instances written in place), the
+        // arrays are sized once, and the blocks are copied -- and their ids
+        // written -- side by side on the pool. The result is the array the
+        // serial loop built, instance for instance, in the same order.
+        //
         // A WHOLE CHUNK'S DECOR IN TWO COPIES, not one push per instance: the
         // per-instance lambda measured ~47 ns an instance -- 1.5 ms of a 1.9 ms
         // rebuild at 32k -- for what is a memcpy and an index. The id has to
         // be the array position (gInstances is indexed by it), so the new
         // range is walked once to write it.
-        auto pushBlock = [&](const std::vector<RtInstanceDesc> &d, const std::vector<V6Instance> &in) {
-            const size_t base = instanceDescs_.size();
-            instanceDescs_.insert(instanceDescs_.end(), d.begin(), d.end());
-            instanceInfos_.insert(instanceInfos_.end(), in.begin(), in.end());
-            for (size_t k = base; k < instanceDescs_.size(); ++k) {
-                instanceDescs_[k].instanceID = uint32_t(k);
-                if (instanceInfos_[k].treeFlags & 1u) ++tlasTreeFlagged_;
-            }
+        struct TlasJob {
+            const RtInstanceDesc *d = nullptr;
+            const V6Instance *in = nullptr;
+            const Chunk *filter = nullptr;   // non-null: skip its cones (kind 4) -- see conesOut
+            size_t n = 0;                    // instances written
+            size_t dst = 0;
         };
-        auto pushDecor = [&](const Chunk &c) {
-            if (!conesOut(c) || c.decorAt.size() != c.decorDesc.size() ||
-                c.decorKind[4] == 0) {
-                pushBlock(c.decorDesc, c.decorInfo);
-                return;
+        struct TlasOne {
+            RtInstanceDesc d;
+            V6Instance in;
+            size_t dst;
+        };
+        const auto ttP = std::chrono::steady_clock::now();
+        prof_.tlasBandMs += std::chrono::duration<double, std::milli>(ttP - tt0).count();
+        std::vector<TlasJob> jobs;
+        std::vector<TlasOne> ones;
+        jobs.reserve(chunks_.size() + far_.size());
+        ones.reserve(chunks_.size() + far_.size());
+        size_t at = instanceDescs_.size();
+        auto planDecor = [&](const Chunk &c) {
+            TlasJob j;
+            j.d = c.decorDesc.data();
+            j.in = c.decorInfo.data();
+            j.dst = at;
+            if (!conesOut(c) || c.decorAt.size() != c.decorDesc.size() || c.decorKind[4] == 0) {
+                j.n = c.decorDesc.size();
+            } else {
+                j.filter = &c;
+                if (c.nonConeOf != c.decorDesc.size()) {   // counted once per decor set
+                    c.nonCone = 0;
+                    for (size_t i = 0; i < c.decorDesc.size(); ++i) c.nonCone += c.decorAt[i].kind != 4;
+                    c.nonConeOf = c.decorDesc.size();
+                }
+                j.n = c.nonCone;
             }
-            for (size_t i = 0; i < c.decorDesc.size(); ++i) {
-                if (c.decorAt[i].kind == 4) continue;
-                push(c.decorDesc[i], c.decorInfo[i]);
-            }
+            at += j.n;
+            if (j.n) jobs.push_back(j);
+        };
+        auto planTerrain = [&](const auto &c) {
+            TlasOne o{};
+            // Chunk meshes are already in world space, so the transform is
+            // identity -- the instance exists to carry the triangle offset, not
+            // to place anything.
+            writeTransform(o.d, kI, 0.0f, 0.0f, 0.0f);
+            o.d.instanceMask = kMaskWorld;
+            o.d.accelerationStructure = c.blas.as->getGpuAddress();
+            o.in.triOffset = c.triOffset;
+            o.in.kind = KIND_TERRAIN;
+            o.in.tint = float3(1.0f, 1.0f, 1.0f);
+            // a map read, once a chunk -- again only if the tables were laid since
+            const uint32_t tk = desertTable_ * 65537u + arcticTable_ + 1u;
+            if (c.tableAt == 0xFFFFFFFFu || c.tableKey != tk) c.tableAt = terrainTableAt(c.cx, c.cz), c.tableKey = tk;
+            o.in.matBase = c.tableAt;
+            o.dst = at++;
+            ones.push_back(o);
         };
         for (const auto &kv : chunks_) {
             const Chunk &c = kv.second;
@@ -27765,49 +27959,63 @@ private:
             // a null one is not an empty instance, it is a fault. Its decor
             // below is still placed: a tree stands in the air above a chunk
             // with no ground in it perfectly well.
-            if (!c.blas.as) {
-                pushDecor(c);
-                continue;
-            }
-            RtInstanceDesc ci = {};
-            // Chunk meshes are already in world space, so the transform is
-            // identity -- the instance exists to carry the triangle offset, not
-            // to place anything.
-            writeTransform(ci, kI, 0.0f, 0.0f, 0.0f);
-            ci.instanceMask = kMaskWorld;
-            ci.accelerationStructure = c.blas.as->getGpuAddress();
-            V6Instance info{};
-            info.triOffset = c.triOffset;
-            info.kind = KIND_TERRAIN;
-            info.tint = float3(1.0f, 1.0f, 1.0f);
-            info.matBase = terrainTableAt(c.cx, c.cz);
-            push(ci, info);
-
-            pushDecor(c);
+            if (c.blas.as) planTerrain(c);
+            planDecor(c);
         }
-
         // THE FAR RING, wherever the near ring is not. A key resident in both
         // is the band kFarMargin keeps overlapped, or a near chunk that has
         // just arrived over its far form -- either way the near one is drawn.
         for (const auto &kv : far_) {
             if (chunks_.count(kv.first)) continue;
             const FarChunk &c = kv.second;
-            if (c.blas.as) {
-                RtInstanceDesc ci = {};
-                writeTransform(ci, kI, 0.0f, 0.0f, 0.0f);
-                ci.instanceMask = kMaskWorld;
-                ci.accelerationStructure = c.blas.as->getGpuAddress();
-                V6Instance info{};
-                info.triOffset = c.triOffset;
-                info.kind = KIND_TERRAIN;
-                info.tint = float3(1.0f, 1.0f, 1.0f);
-                info.matBase = terrainTableAt(c.cx, c.cz);
-                push(ci, info);
-            }
-            pushBlock(c.decorDesc, c.decorInfo);
+            if (c.blas.as) planTerrain(c);
+            TlasJob j;
+            j.d = c.decorDesc.data();
+            j.in = c.decorInfo.data();
+            j.n = c.decorDesc.size();
+            j.dst = at;
+            at += j.n;
+            if (j.n) jobs.push_back(j);
         }
+        const auto ttC = std::chrono::steady_clock::now();
+        prof_.tlasPlanMs += std::chrono::duration<double, std::milli>(ttC - ttP).count();
+        instanceDescs_.resize(at);
+        instanceInfos_.resize(at);
+        for (const TlasOne &o : ones) {
+            instanceDescs_[o.dst] = o.d;
+            instanceDescs_[o.dst].instanceID = uint32_t(o.dst);
+            instanceInfos_[o.dst] = o.in;
+        }
+        std::atomic<int> flagged{0};
+        RtInstanceDesc *const outD = instanceDescs_.data();
+        V6Instance *const outI = instanceInfos_.data();
+        std::for_each(std::execution::par, jobs.begin(), jobs.end(), [&](const TlasJob &j) {
+            int f = 0;
+            if (!j.filter) {
+                std::memcpy(outD + j.dst, j.d, j.n * sizeof(RtInstanceDesc));
+                std::memcpy(outI + j.dst, j.in, j.n * sizeof(V6Instance));
+                for (size_t k = 0; k < j.n; ++k) {
+                    outD[j.dst + k].instanceID = uint32_t(j.dst + k);
+                    f += (outI[j.dst + k].treeFlags & 1u) != 0;
+                }
+            } else {
+                size_t w = j.dst;
+                for (size_t i = 0; i < j.filter->decorDesc.size(); ++i) {
+                    if (j.filter->decorAt[i].kind == 4) continue;
+                    outD[w] = j.d[i];
+                    outD[w].instanceID = uint32_t(w);
+                    outI[w] = j.in[i];
+                    f += (outI[w].treeFlags & 1u) != 0;
+                    ++w;
+                }
+            }
+            if (f) flagged.fetch_add(f, std::memory_order_relaxed);
+        });
+        tlasTreeFlagged_ += flagged.load();
+        prof_.tlasCopyMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ttC).count();
         }  // ...and the end of the "not on the stage" branch above.
 
+        const auto tt1 = std::chrono::steady_clock::now();
         const uint32_t n = uint32_t(instanceDescs_.size());
         ensureBuffer(instanceDescBuf_, n * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
                      "v2::instanceDescs");
@@ -27815,8 +28023,11 @@ private:
                            n * sizeof(RtInstanceDesc));
 
         if (!instanceInfo_ || instanceInfo_->getElementCount() < n) {
+            // HALF AGAIN, so a ring that grows by a chunk does not reallocate
+            // on every rebuild -- a committed-resource create under ~7 GB of
+            // VRAM was a 10-30 ms frame (see ensureBuffer)
             instanceInfo_ = device_->createStructuredBuffer(
-                sizeof(V6Instance), std::max(n, 1u), ResourceBindFlags::ShaderResource,
+                sizeof(V6Instance), std::max(n + n / 2, 1u), ResourceBindFlags::ShaderResource,
                 Falcor::MemoryType::DeviceLocal);
             instanceInfo_->setName("v2::instances");
         }
@@ -27824,6 +28035,7 @@ private:
             ctx_->updateBuffer(instanceInfo_.get(), instanceInfos_.data(), 0,
                                n * sizeof(V6Instance));
 
+        const auto tt2 = std::chrono::steady_clock::now();
         RtAccelerationStructureBuildInputs inputs = {};
         inputs.kind = RtAccelerationStructureKind::TopLevel;
         // No compaction here, unlike the bottom-level structures: this is
@@ -27873,7 +28085,7 @@ private:
         // The structure object wraps a buffer and does not own it, so a grown
         // buffer means a new object as well.
         if (!tlasBuffer_ || tlasBuffer_->getSize() < pre.resultDataMaxSize) {
-            tlasBuffer_ = device_->createBuffer(pre.resultDataMaxSize,
+            tlasBuffer_ = device_->createBuffer(pre.resultDataMaxSize + pre.resultDataMaxSize / 2,   // headroom -- see instanceInfo_
                                                 ResourceBindFlags::AccelerationStructure,
                                                 Falcor::MemoryType::DeviceLocal);
             tlasBuffer_->setName("v2::tlas");
@@ -27896,6 +28108,13 @@ private:
         bd.scratchData = tlasScratch_->getGpuAddress();
         ctx_->buildAccelerationStructure(bd, 0, nullptr);
         ctx_->uavBarrier(tlasBuffer_.get());
+        {
+            const auto tt3 = std::chrono::steady_clock::now();
+            prof_.tlasAsmMs += std::chrono::duration<double, std::milli>(tt1 - tt0).count();
+            prof_.tlasUpMs += std::chrono::duration<double, std::milli>(tt2 - tt1).count();
+            prof_.tlasBuildMs += std::chrono::duration<double, std::milli>(tt3 - tt2).count();
+            prof_.tlasInstances = n;
+        }
         prof_.tlasMs +=
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tt0)
                 .count();
@@ -27905,6 +28124,12 @@ private:
     void ensureBuffer(ref<Buffer> &b, size_t bytes, ResourceBindFlags flags, const char *name) {
         bytes = std::max<size_t>(bytes, 256);
         if (b && b->getSize() >= bytes) return;
+        // GROWN BY HALF AGAIN AGAIN, not to the byte: the instance list and the
+        // TLAS scratch grow a chunk at a time as the ring fills, and a buffer
+        // exactly the size asked for was re-created on nearly every rebuild --
+        // a committed resource, 10-30 ms under ~7 GB of VRAM (measured as the
+        // "publish + refit" spikes once the rebuild moved there).
+        if (b) bytes += bytes / 2;
         b = device_->createBuffer(bytes, flags, Falcor::MemoryType::DeviceLocal);
         b->setName(name);
     }

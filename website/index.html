@@ -430,33 +430,25 @@ h1 .tver {
   .nv::after { display: none; }
 }
 
-/* ---- the social stack, pinned bottom-right ------------------------------ */
+/* ---- the social row, under the nvidia line ------------------------------ */
 
-/* FIXED TO THE VIEWPORT rather than sitting in the middle stack. These are
-   standing ways through to us, not things the page is offering you, and the
-   bottom-right corner is where that convention lives.
-   z-index 12 puts it over the watermark's 11 -- they never touch on desktop,
-   but the watermark is centred and a narrow phone brings them close.
+/* IN THE MIDDLE STACK, NOT PINNED (user 2026-09-30: "put the 3 social icons
+   aligned horizontally beside each other underneath the nvidia text"). It was
+   a fixed column in the bottom-right corner; now it is the last item in
+   <main>, so main's centring and gap place it and nothing here positions it.
+   Source order is left-to-right.
 
-   THE COLUMN OWNS THE CORNER, NOT THE BUTTONS. Each badge used to be fixed in
-   its own right; several of them fixed to the same corner would stack on top of
-   one another, and pinning each to its own `bottom` would hard-code the
-   spacing in a box whose height is a clamp. One fixed flex column and the
-   buttons are laid out by the flow, so the gap survives every viewport width
-   the clamp passes through. `column-reverse` puts the FIRST child at the
-   BOTTOM: discord is written first because it is the one that was here, and
-   the two added above it read top-to-bottom in source order after it. */
+   ONE FLEX ROW OWNS THE SPACING, NOT THE BUTTONS: the badges are sized by a
+   clamp, so the gap is laid out by the flow and survives every viewport width
+   the clamp passes through. */
 .social {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 12;
   display: flex;
-  flex-direction: column-reverse;
+  flex-direction: row;
+  justify-content: center;
   align-items: center;
   /* SCALED WITH THE BADGE, not a fixed px: at the clamp's floor a 12px gap is
-     38% of a button and the column reads as loose dots. 30% of the badge
-     holds the grouping at both ends of the range. */
+     38% of a button and the row reads as loose dots. 30% of the badge holds
+     the grouping at both ends of the range. */
   gap: clamp(9.5px, 0.95vw, 12px);
 }
 
@@ -507,6 +499,40 @@ h1 .tver {
    inside it. Optical size, not geometric -- the number that matters is how
    much ring is left, and the note needs a smaller box to leave the same amount. */
 .dc-tiktok svg { width: 48%; height: 48%; }
+
+/* THE IDLE BOB (user 2026-09-30: "make the social icons hover up and down").
+   ON `translate`, NOT `transform`: the hover lift below owns `transform`, and
+   an animation on the same property would override it for as long as it runs,
+   which is always. The two properties compose, so the badge still lifts 3px
+   off wherever the bob has it.
+
+   A SNAKE, NOT A BOB (same day: "in a snake pattern"). The row is one sine
+   wave travelling left to right: each badge runs the same up-and-down 0.3 s
+   behind the one on its left (67.5 degrees of a 1.6 s cycle), so the crest
+   visibly slides along the row. Evenly spaced thirds of the cycle, which is
+   what this had, wrap round on three badges and read as random bobbing.
+   ease-in-out between the two extremes is close enough to a sine.
+
+   AND EACH BADGE TILTS TO THE SLOPE, on `rotate` (again composing with the
+   hover's `transform`). Tilt is the curve's gradient, which is a quarter
+   cycle behind the height -- level at a crest or trough, steepest crossing
+   the middle -- so dc-tilt runs 0.4 s after dc-bob. Clockwise when the curve
+   falls to the right. Every delay is negative (a full cycle taken off) so the
+   wave is already running on the first frame instead of starting in steps. */
+@keyframes dc-bob {
+  0%, 100% { translate: 0 -4px; }
+  50%      { translate: 0  4px; }
+}
+@keyframes dc-tilt {
+  0%, 100% { rotate: -9deg; }
+  50%      { rotate:  9deg; }
+}
+.dc {
+  animation: dc-bob 1.6s ease-in-out infinite, dc-tilt 1.6s ease-in-out infinite;
+  animation-delay: -2.2s, -1.8s;
+}
+.dc:nth-child(2) { animation-delay: -1.9s, -1.5s; }
+.dc:nth-child(3) { animation-delay: -1.6s, -1.2s; }
 
 .dc:hover  { transform: translateY(-3px); box-shadow: 0 7.5px 19.5px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.34); }
 .dc:active { transform: translateY(0); }
@@ -570,6 +596,7 @@ h1 .tver {
 
 @media (prefers-reduced-motion: reduce) {
   .btn, .dc, #curs i { transition: none; }
+  .dc { animation: none; }
 }
 </style>
 </head>
@@ -636,10 +663,8 @@ h1 .tver {
        its notes still hold -- the tail correction on the span is per LINE, not
        per word, so it is right for any text. -->
   <p class="nv"><span>requires an nvidia 4000 series or higher</span></p>
-</main>
 
-<!-- Pinned to the corner, so it sits outside <main> with the watermark
-     rather than inside the centred stack.
+<!-- The last item in the centred stack, under the nvidia line.
 
      EVERY MARK IS AN INLINE PATH, NOT AN ICON FONT OR AN <img>. The page ships
      four files and adding a sprite sheet or a webfont for four glyphs would be
@@ -651,8 +676,7 @@ h1 .tver {
      it is the button's face, and a screen reader that reads both says the name
      twice.
 
-     SOURCE ORDER IS BOTTOM-UP -- .social is column-reverse, so discord is first
-     here and lowest on screen. See the note on .social for why. -->
+     SOURCE ORDER IS LEFT-TO-RIGHT on screen. -->
 <nav class="social" aria-label="voxelbit elsewhere">
 
   <a class="dc dc-discord" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord">
@@ -671,6 +695,7 @@ h1 .tver {
   </a>
 
 </nav>
+</main>
 
 <div id="copyr"><span class="cmark">c</span>2026 voxelbit - all rights reserved</div>
 

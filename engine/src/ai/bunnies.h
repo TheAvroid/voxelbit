@@ -30,6 +30,7 @@
 // bunny is lit by exactly the shader that lights a pine.
 // ---------------------------------------------------------------------------
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <future>
@@ -1731,6 +1732,8 @@ class Bunnies {
         const float ahead = d > 1e-3f ? (ex * faceX_ + ez * faceZ_) / d : 0.0f;
         return (d / kColonySpawnM) * (ahead > 0.5f ? 0.5f : 1.0f);
     }
+    double profSum_[9] = {}, profWorst_[9] = {};   // V2_MARCH_PROF -- see update
+    int profN_ = 0;
     template <typename GroundF, typename WetF>
     void update(float dt, const Vec3 &player, const GroundF &ground, const WetF &wet,
                 const std::vector<Solid> &solids,
@@ -1746,7 +1749,21 @@ class Bunnies {
         // frame is the wide query this engine already went out of its way to
         // avoid paying twice.
         solids_ = &solids;
+        // V2_MARCH_PROF=1: where this update's milliseconds go, per phase,
+        // every ~5 s (mean and worst per frame)
+        static const bool kProf = std::getenv("V2_MARCH_PROF") != nullptr;
+        using PClk = std::chrono::steady_clock;
+        PClk::time_point pt = PClk::now();
+        auto lap = [&](int k) {
+            if (!kProf) return;
+            const PClk::time_point t = PClk::now();
+            const double ms = std::chrono::duration<double, std::milli>(t - pt).count();
+            profSum_[k] += ms;
+            profWorst_[k] = std::max(profWorst_[k], ms);
+            pt = t;
+        };
         indexSolids();
+        lap(0);
         clock_ += dt;
         // BEFORE fill, which asks it -- see kBirthMinM.
         birth_.tick(dt, player.x, player.z, faceX_, faceZ_);   // the cone is only asked by mayAt
@@ -1754,7 +1771,9 @@ class Bunnies {
         // ...AND A KILL IS GIVEN BACK ON THE SAME RADIUS -- see KillHold.
         bunHold_.release(player.x, player.z, kBunnyKeepM);
         marchHold_.release(player.x, player.z, kBunnyKeepM);
+        lap(1);
         fill(player, ground);
+        lap(2);
         for (size_t i = 0; i < buns_.size(); ++i)
             if (buns_[i].live) {
                 // A FOX ON ITS HEELS is the threat it runs from, not you -- see huntRabbit
@@ -1765,6 +1784,7 @@ class Bunnies {
                 }
                 step(&buns_[i], uint32_t(i), dt, from, ground);
             }
+        lap(3);
         // ...AND THE OTHER GAIT, on the same sensors, the same lattice rule and
         // the same fade. Everything that differs between the two animals is in
         // stepSkunk; everything they share is shared rather than copied.
@@ -1775,8 +1795,11 @@ class Bunnies {
         gasEv_.clear();   // this frame's gas -- see gasEvents
         recycleSkunks(player, dt);
         cubCryTick();   // an orphaned cub's tears -- see orphanCubs
+        lap(4);
         fillSkunks(player, ground);
+        lap(5);
         collectBodies();
+        lap(6);
         for (size_t i = 0; i < marchers_.size(); ++i)
             if (marchers_[i].live) {
                 stepSkunk(&marchers_[i], uint32_t(i), dt, player, ground);
@@ -1784,7 +1807,24 @@ class Bunnies {
                 for (Body &b : bodies_)
                     if (b.who == int(i)) { b = marchBody(marchers_[i], int(i)); break; }
             }
+        lap(7);
         separateBodies(ground);
+        lap(8);
+        if (kProf && ++profN_ >= 300) {
+            static const char *kName[9] = {"index solids", "recycle", "fill (buns)", "step buns",
+                                           "recycle marchers", "fill marchers", "collect bodies",
+                                           "step marchers", "separate"};
+            int live = 0;
+            for (const March &m : marchers_) live += m.live;
+            std::printf("[marchprof] %d frames, %d marchers live, %zu solids:", profN_, live,
+                        solids.size());
+            for (int k = 0; k < 9; ++k)
+                std::printf("  %s %.3f/%.2f", kName[k], profSum_[k] / double(profN_), profWorst_[k]);
+            std::printf("\n");
+            std::fflush(stdout);
+            profN_ = 0;
+            for (int k = 0; k < 9; ++k) profSum_[k] = profWorst_[k] = 0.0;
+        }
         // V2_CHASE_STATS: the chasing pairs at play, once a second -- a TEST knob.
         {
             static const bool kChaseStats = std::getenv("V2_CHASE_STATS") != nullptr;

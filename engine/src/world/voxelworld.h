@@ -3689,7 +3689,12 @@ class EditStore {
     void clear() {
         std::lock_guard<std::mutex> lk(mx_);
         byChunk_.clear();
+        rev_.fetch_add(1, std::memory_order_release);
     }
+    // BUMPED ON EVERY WRITE, so a reader can remember "this chunk has no
+    // edits" without taking the lock per question -- see ColumnCache. Read
+    // without the lock: a stale value only means one more trip to get().
+    uint64_t revision() const { return rev_.load(std::memory_order_acquire); }
 
     std::shared_ptr<const ChunkEdits> get(int cx, int cz) const {
         std::lock_guard<std::mutex> lk(mx_);
@@ -3896,9 +3901,11 @@ class EditStore {
             byChunk_[ChunkEdits::ckey(kv.first.first, kv.first.second)] = kv.second;
             out.push_back(kv.first);
         }
+        rev_.fetch_add(1, std::memory_order_release);
         return out;
     }
 
+    std::atomic<uint64_t> rev_{0};
     mutable std::mutex mx_;
     std::unordered_map<uint64_t, std::shared_ptr<const ChunkEdits>> byChunk_;
 };

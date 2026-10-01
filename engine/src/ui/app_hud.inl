@@ -1077,6 +1077,14 @@
             w.blasCalls ? w.blasMs / double(w.blasCalls) : 0.0, w.blasCalls, w.blasMs,
             w.adopted ? w.poolMs / double(w.adopted) : 0.0, w.poolMs,
             w.tlasCalls ? w.tlasMs / double(w.tlasCalls) : 0.0, w.tlasCalls, w.tlasMs);
+        if (w.tlasCalls)
+            std::printf("  tlas      split: list %.2f  upload %.2f  build %.2f ms/rebuild, %zu instances at the last\n",
+                        w.tlasAsmMs / double(w.tlasCalls), w.tlasUpMs / double(w.tlasCalls),
+                        w.tlasBuildMs / double(w.tlasCalls), w.tlasInstances);
+        if (w.tlasCalls)
+            std::printf("  tlas      list: bands %.2f  plan %.2f  copy %.2f ms/rebuild%s",
+                        w.tlasBandMs / double(w.tlasCalls), w.tlasPlanMs / double(w.tlasCalls),
+                        w.tlasCopyMs / double(w.tlasCalls), "\n");
         if (opt_.sharcStats && sharc_.available()) {
             const Sharc::Stats st = sharc_.readStats();
             const double cap = double(sharc_.capacity());
@@ -1090,6 +1098,13 @@
         }
         std::printf("  drain     %.1f ms over %zu drains (%zu forced)   take %.1f   rering %.1f\n",
                     w.drainMs, w.drains, w.forcedDrains, w.takeMs, w.reringMs);
+        {
+            size_t ph = 0, pm = 0;
+            double pms = 0.0, pmb = 0.0;
+            world_.poolMisses(&ph, &pm, &pms, &pmb);
+            std::printf("  bpools    %zu hits, %zu misses (%.1f ms creating buffers), %.0f MB held now\n", ph, pm, pms,
+                        pmb);
+        }
         std::printf("  read      %.1f ms over %zu compacted-size reads, worst %.2f ms\n",
                     w.compactReadMs, w.compactReads, w.compactReadWorst);
         std::printf("  rering    worst evict %.2f ms (%zu chunks evicted in all), worst ask %.2f ms\n",
