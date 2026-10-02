@@ -817,11 +817,23 @@ float swampStillAt(float x)
     return saturate((gParams.swampWaterX + 200.0f - x) / 400.0f);
 }
 
+// THE ISLAND'S GULF (2026-10-01): 1 east of its seam, 0 west, over 400 m.
+float tropicsSeaAt(float x)
+{
+    return saturate((x - gParams.tropicsWaterX + 200.0f) / 400.0f);
+}
+
 void waterMediumAt(float x, inout float3 sigma, inout float3 scat)
 {
     const float t = swampStillAt(x);
     sigma = lerp(float3(1.20f, 0.46f, 0.208f), float3(2.4f, 3.3f, 5.2f), t);
     scat = lerp(float3(0.018f, 0.070f, 0.092f), float3(0.030f, 0.026f, 0.010f), t);
+    // ...the Gulf off Sanibel: red gone in a couple of metres, green and blue
+    // kept, and more scattering -- the milky green-turquoise of shallow water
+    // over shell sand
+    const float g = tropicsSeaAt(x);
+    sigma = lerp(sigma, float3(0.95f, 0.20f, 0.30f), g);
+    scat = lerp(scat, float3(0.040f, 0.120f, 0.095f), g);
 }
 
 bool marchWaterVoxels(float3 ro, float3 rd, float tHit, float baseTop, float t,

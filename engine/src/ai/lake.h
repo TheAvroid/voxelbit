@@ -202,6 +202,80 @@ inline constexpr int kBwcaFishCount = kPikeCount + kWalleyeCount + kLakeTroutCou
 inline constexpr int kBowfinCount = 6;
 inline constexpr int kGarCount = 6;
 inline constexpr int kSwampFishCount = kBowfinCount + kGarCount;
+// -- ...AND THE TROPICS' SEA (user 2026-10-02: "generate the sea turtles,
+//    dolphins, reef fish ... add sting rays. add octopus. add sharks") ----------
+// SPECIES 15-23, fishgen's, SALT WATER ONLY (see seaColumn: the tropics, at the
+// Pacific's level), after the swamp's two in fish_ and in the band. The yellow
+// tang in schools of three to eight over the reef, the Moorish idol in ones to
+// threes, the bullethead parrotfish in small grazing schools, the humuhumu and
+// the blacktip reef shark alone, the green sea turtle alone, the spinner dolphin
+// in pods of three to eight, the stingray and the day octopus alone on the bed.
+// The freshwater fish are kept OUT of it (notIn kWoodTropics) -- none of them
+// swims off Kualoa.
+inline constexpr int kYellowTangCount = 14, kIdolCount = 6, kParrotfishCount = 8, kTriggerCount = 5;
+inline constexpr int kSharkCount = 3, kSeaTurtleCount = 5, kDolphinCount = 8, kStingrayCount = 4, kOctopusCount = 4;
+inline constexpr int kSeaFishCount = kYellowTangCount + kIdolCount + kParrotfishCount + kTriggerCount + kSharkCount +
+                                     kSeaTurtleCount + kDolphinCount + kStingrayCount + kOctopusCount;
+inline constexpr int kSeaSpecies0 = 15;   // fish_ species 15.. are the sea's
+inline constexpr bool seaSpecies(int s) { return s >= kSeaSpecies0; }
+// HOW DEEP ITS WATER MUST BE, metres: a dolphin is a metre deep drawn, a turtle's
+// beat sweeps half a metre each side; every other fish the old kFishShallowM
+inline float fishMinDepthM(int s) {
+    switch (s) {
+        case 15: case 16: case 18: return 0.6f;   // tang, idol, humuhumu
+        case 17: return 0.7f;                     // parrotfish
+        case 19: return 1.3f;                     // reef shark
+        case 20: return 1.2f;                     // turtle
+        case 21: return 1.8f;                     // dolphin
+        case 22: return 0.7f;                     // stingray
+        case 23: return 0.8f;                     // octopus
+        default: return 0.45f;                    // kFishShallowM
+    }
+}
+// THE DEPTH IT KEEPS, as a band of the column (0 the bed, 1 the top): the ray and
+// the octopus ON the bed, the dolphin under the surface, the turtle in the upper
+// water; the parrotfish low over the reef it grazes
+inline void fishHoldBand(int s, float *lo, float *hi) {
+    switch (s) {
+        case 17: *lo = 0.10f, *hi = 0.45f; break;
+        case 19: *lo = 0.20f, *hi = 0.70f; break;
+        case 20: *lo = 0.35f, *hi = 0.90f; break;
+        case 21: *lo = 0.70f, *hi = 0.95f; break;
+        case 22: case 23: *lo = 0.0f, *hi = 0.0f; break;
+        default: *lo = 0.25f, *hi = 0.85f; break;
+    }
+}
+// ...ITS PACE against kFishCruise's 2.2 m/s (a spinner dolphin cruises at 4-5,
+// a green turtle at about one, an octopus walks), and how fast its strip plays
+// against that pace (a turtle's beat is slow and long, as a ray's wave is)
+inline float fishSpeedMul(int s) {
+    switch (s) {
+        case 15: case 16: case 18: return 0.6f;
+        case 17: return 0.7f;
+        case 19: return 1.2f;
+        case 20: return 0.45f;
+        case 21: return 2.0f;
+        case 22: return 0.5f;
+        case 23: return 0.18f;
+        default: return 1.0f;
+    }
+}
+inline float fishAnimMul(int s) {
+    switch (s) {
+        case 19: return 0.6f;
+        case 20: return 0.35f;
+        case 21: return 0.55f;
+        case 22: return 0.45f;
+        case 23: return 0.5f;
+        default: return 1.0f;
+    }
+}
+// ...AND HOW FAR OFF THE BED it sits: the octopus's arms hang 0.36 m under its
+// box's middle, so that is where its middle rides
+inline float fishBedClearM(int s) { return s == 23 ? 0.36f : s == 22 ? 0.22f : 0.25f; }
+// ...AND WHO LEAPS: every fish here did, every 9-31 s. In the sea only the
+// spinner dolphin -- it is named for its leaps.
+inline bool fishLeaps(int s) { return !seaSpecies(s) || s == 21; }
 
 // ---------------------------------------------------------------------------
 // THE DUCKS, PORTED FROM v1: FOUR MOTHERS AND THREE DUCKLINGS EACH.
@@ -577,6 +651,10 @@ inline void schoolRange(int species, int *lo, int *hi) {
         case 10: *lo = 2, *hi = 5; break;   // walleye
         case 12: *lo = 4, *hi = 10; break;  // yellow perch
         case 14: *lo = 2, *hi = 3; break;   // longnose gar
+        case 15: *lo = 3, *hi = 8; break;   // yellow tang
+        case 16: *lo = 1, *hi = 3; break;   // Moorish idol
+        case 17: *lo = 2, *hi = 5; break;   // parrotfish
+        case 21: *lo = 3, *hi = 8; break;   // spinner dolphins, a pod
         default: *lo = kSchoolMin, *hi = kSchoolMax; break;
     }
 }
@@ -832,6 +910,13 @@ inline constexpr float kBowfinCellM = 26.0f, kGarCellM = 30.0f;
 inline constexpr uint32_t kBowfinSalt = 0xB0F1u, kGarSalt = 0x6A72u;
 inline constexpr uint32_t kPikeSalt = 0x91CEu, kWalleyeSalt = 0x3A11u, kLakeTroutSalt = 0x7120u, kPerchSalt = 0xAE8Cu;
 inline constexpr uint32_t kCodSalt = 0xC0D5u;
+// the sea's (2026-10-02)
+inline constexpr float kYellowTangCellM = 30.0f, kIdolCellM = 34.0f, kParrotfishCellM = 32.0f, kTriggerCellM = 36.0f;
+inline constexpr float kSharkCellM = 90.0f, kSeaTurtleCellM = 60.0f, kDolphinCellM = 140.0f, kStingrayCellM = 44.0f,
+                       kOctopusCellM = 40.0f;
+inline constexpr uint32_t kYellowTangSalt = 0x7A46u, kIdolSalt = 0x1D01u, kParrotfishSalt = 0x9A70u, kTriggerSalt = 0x7216u;
+inline constexpr uint32_t kSharkSalt = 0x5A4Bu, kSeaTurtleSalt = 0x7E57u, kDolphinSalt = 0xD01Fu, kStingraySalt = 0x5A7Eu,
+                          kOctopusSalt = 0x0C7Au;
 // A lily pad is leashed to its site for the reason a butterfly is leashed to
 // its home: the slot is given up when the SITE leaves range, so a pad that had
 // drifted a hundred metres from it would be recycled somewhere it is plainly
@@ -978,7 +1063,7 @@ inline constexpr float kDflyOnPadFrac = 0.55f;
 // because setFlyerInstance's bounds check is against the BAND, which was still
 // the right size; it was the tenancy inside it that was wrong.
 static_assert(kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-                      kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount + kSwampFishCount +
+                      kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount + kSwampFishCount + kSeaFishCount +
                       kLilyCount + kDflyCount + kDuckCount + kBabyCount + kLoonCount + kFarPadSlots ==
                   kLakeSlots,
               "LakeLife publishes kSalmonCount + kBassCount + kLilyCount + kDflyCount slots; "
@@ -1359,6 +1444,16 @@ class LakeLife {
         loadGen(world, fishgen::kPerch, &perch_, "yellow perch");
         loadGen(world, fishgen::kBowfin, &bowfin_, "bowfin");
         loadGen(world, fishgen::kGar, &gar_, "longnose gar");
+        // the sea's nine (2026-10-02), grown whichever set the others use
+        loadGen(world, fishgen::kYellowTang, &tang_, "yellow tang");
+        loadGen(world, fishgen::kMoorishIdol, &idol_, "moorish idol");
+        loadGen(world, fishgen::kParrotfish, &parrotfish_, "parrotfish");
+        loadGen(world, fishgen::kTriggerfish, &trigger_, "reef triggerfish");
+        loadGen(world, fishgen::kReefShark, &shark_, "blacktip reef shark");
+        loadGen(world, fishgen::kSeaTurtle, &seaturtle_, "green sea turtle");
+        loadGen(world, fishgen::kDolphin, &dolphin_, "spinner dolphin");
+        loadGen(world, fishgen::kStingray, &stingray_, "stingray");
+        loadGen(world, fishgen::kOctopus, &octopus_, "day octopus");
         if (!oldFish()) {
             loadGen(world, fishgen::kSalmon, &salmon_, "salmon");
             loadGen(world, fishgen::kBass, &bass_, "bass");
@@ -1506,7 +1601,7 @@ class LakeLife {
 
         fish_.resize(size_t(kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
                             kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount +
-                            kSwampFishCount));
+                            kSwampFishCount + kSeaFishCount));
         pads_.resize(kLilyCount);
         flies_.resize(kDflyCount);
         fishHold_.clear();
@@ -2285,7 +2380,7 @@ class LakeLife {
     // fish, pads, dragonflies, then ducks. The caller adds the band's base.
     static int duckLocalSlot(int i) {
         return kSalmonCount + kBassCount + kKoiCount + kMinnowCount + kCatfishCount +
-               kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount + kSwampFishCount +
+               kBluegillCount + kBettaCount + kCodCount + kGoldfishCount + kBwcaFishCount + kSwampFishCount + kSeaFishCount +
                kLilyCount + kDflyCount + i;
     }
 
@@ -2856,15 +2951,17 @@ class LakeLife {
         // asked for; everything else swims at cruise. Fleeing overrides both,
         // because a scattering school is not a school.
         const float spdT = (lead && !fleeing) ? f->schoolSpd
-                                              : kFishCruise * (fleeing ? kFishFleeMul : 1.0f);
+                                              : kFishCruise * fishSpeedMul(f->species) * (fleeing ? kFishFleeMul : 1.0f);
         f->spd += (spdT - f->spd) * (1.0f - expf(-(spdT > f->spd ? 6.0f : 1.4f) * dt));
 
         // -- DEPTH WANDER ---------------------------------------------------
         if (clock_ > f->holdAt) {
             f->holdAt = clock_ + 2.0f + hashUnit(0x5A1u, hashU32(uint32_t(clock_ * 97.0f),
                                                                  uint32_t(f->x * 13.0f))) * 4.0f;
-            f->hold = 0.25f + hashUnit(0x5A2u, hashU32(uint32_t(clock_ * 131.0f),
-                                                      uint32_t(f->z * 17.0f))) * 0.6f;
+            float bLo = 0.25f, bHi = 0.85f;
+            fishHoldBand(f->species, &bLo, &bHi);
+            f->hold = bLo + hashUnit(0x5A2u, hashU32(uint32_t(clock_ * 131.0f),
+                                                     uint32_t(f->z * 17.0f))) * (bHi - bLo);
         }
 
         // -- AND THE STEP, WHICH IS REFUSED IF IT LEAVES THE WATER ----------
@@ -2886,10 +2983,14 @@ class LakeLife {
         const std::vector<FishFrame> &body = stripFor(f->species);
         const float halfLen = body.empty() ? 0.4f : maxf(body[0].hx, body[0].hz);
         const float halfWide = body.empty() ? 0.15f : minf(body[0].hx, body[0].hz);
+        // (each its own depth, and the sea's kept to the sea -- 2026-10-02)
+        const float minD = fishMinDepthM(f->species);
+        const bool salt = seaSpecies(f->species);
         auto swimmable = [&](float ax, float az, float th, float *t, float *b) {
-            if (!field_.at(ax, az, t, b) || (*t - *b) < kFishShallowM) return false;
+            if (!field_.at(ax, az, t, b) || (*t - *b) < minD) return false;
+            if (salt && !seaColumn(*t)) return false;
             const float reach = halfLen + kFishBankM;
-            if (!field_.nearBank(ax, az, reach, kFishShallowM + 1.0f)) return true;
+            if (!field_.nearBank(ax, az, reach, minD + 1.0f)) return true;
             const float fx = sinf(th), fz = cosf(th);   // forward; the side is (fz, -fx)
             const float wide = halfWide + 0.5f * kFishBankM;
             const float px[5] = {ax, ax + fx * reach, ax - fx * reach, ax + fz * wide, ax - fz * wide};
@@ -2897,7 +2998,7 @@ class LakeLife {
             float bedHi = -1e9f, topLo = 1e9f;
             for (int k = 0; k < 5; ++k) {
                 float tt = 0.0f, bb = 0.0f;
-                if (!field_.exact(px[k], pz[k], &tt, &bb) || (tt - bb) < kFishShallowM) return false;
+                if (!field_.exact(px[k], pz[k], &tt, &bb) || (tt - bb) < minD) return false;
                 bedHi = maxf(bedHi, bb);
                 topLo = minf(topLo, tt);
             }
@@ -2910,7 +3011,8 @@ class LakeLife {
         // is. So while it touches, the old centre test lets it swim OUT.
         float t0 = 0.0f, b0 = 0.0f;
         const bool touching = !swimmable(f->x, f->z, f->th, &t0, &b0);
-        const bool stepOk = touching ? (field_.at(nx, nz, &topM, &bedM) && (topM - bedM) >= kFishShallowM)
+        const bool stepOk = touching ? (field_.at(nx, nz, &topM, &bedM) && (topM - bedM) >= minD &&
+                                        (!salt || seaColumn(topM)))
                                      : swimmable(nx, nz, f->th, &topM, &bedM);
         if (stepOk) {
             f->x = nx;
@@ -2952,7 +3054,7 @@ class LakeLife {
 
         // THE BODY STAYS UNDER THE SURFACE AND OFF THE BED. See kFishBedClearM
         // for why the clearance below is twice what it was.
-        const float lo = bedM + kFishBedClearM, hi = topM - 0.14f;
+        const float lo = bedM + fishBedClearM(f->species), hi = topM - 0.14f;
         const float prevY = f->y;
         if (hi > lo) {
             f->y += (lo + (hi - lo) * f->hold - f->y) * (1.0f - expf(-1.8f * dt));
@@ -2968,7 +3070,7 @@ class LakeLife {
             // sits on top of the bed rather than inside it and the bank turn
             // above takes it off. Never the midpoint: on a 20 cm column the
             // midpoint is 10 cm inside the sand.
-            f->y = bedM + kFishBedClearM;
+            f->y = bedM + fishBedClearM(f->species);
         }
         f->vy = (dt > 1e-5f) ? (f->y - prevY) / dt : 0.0f;
 
@@ -2981,7 +3083,7 @@ class LakeLife {
         // "baseSpeed -> animFps, double speed -> EXACTLY 2x animFps. Render fps
         // never enters the equation." This is what makes the flee read as
         // effort rather than as the same fish moved faster.
-        f->animClk += dt * (f->spd / kFishCruise) * kFishAnimFps;
+        f->animClk += dt * (f->spd / (kFishCruise * fishSpeedMul(f->species))) * kFishAnimFps * fishAnimMul(f->species);
 
         // -- ...AND EVERY SO OFTEN IT COMES OUT OF THE WATER ----------------
         //
@@ -2993,8 +3095,8 @@ class LakeLife {
         // DEEP WATER ONLY -- v1: "never from a shelf it could land back onto".
         // The check is the depth HERE, so a fish that has wandered into the
         // shallows simply does not leap until it is back out.
-        if (clock_ > f->jumpAt) {
-            const bool deep = (topM - bedM) >= kJumpMinDepthM;
+        if (clock_ > f->jumpAt && fishLeaps(f->species)) {
+            const bool deep = (topM - bedM) >= maxf(kJumpMinDepthM, minD);
             // -- ...AND THE WHOLE ARC IS OVER WATER, OR IT IS NOT TAKEN ----
             //
             // Reported as "a fish tried to jump out of water bounds and got
@@ -3972,6 +4074,12 @@ class LakeLife {
     // gatherSites -- and for the far lily pads, which must be refused exactly
     // where the live ones are (see farPadTick). `woods` names the bands this
     // population belongs to anyway (the betta's cherry, the swamp's pads).
+    // THE SEA (2026-10-02): the tropics' water at the Pacific's level -- a stream
+    // or a pond up the valley stands higher, and none of the sea's nine goes there
+    bool seaColumn(float top) const {
+        return terrain_ && terrain_->hasTropicsMap() && std::fabs(top - terrain_->tropicsSeaM()) < 0.6f;
+    }
+    bool seaOnly_ = false;   // gatherSites asked for the sea's own (see fillFish)
     bool columnOpen(float x, float z, uint8_t woods) const {
         if (terrain_ && !(woods & kWoodCherry) &&
             terrain_->cherryMix(x, z) >= 0.5f)
@@ -4064,6 +4172,7 @@ class LakeLife {
                 if (!columnOpen(st.x, st.z, woods)) continue;   // the cherry, arctic and swamp gates
                 if (!field_.at(st.x, st.z, &st.top, &st.bed)) continue;
                 if (st.top - st.bed < minDepthM) continue;
+                if (seaOnly_ && !seaColumn(st.top)) continue;   // the sea's own, its water only
                 sites_.push_back(st);
             }
         // -- IN HASH ORDER, NOT NEAREST FIRST ----------------------------
@@ -4189,6 +4298,8 @@ class LakeLife {
                   const std::vector<FishFrame> &strip, float cellM, uint32_t salt, bool schools,
                   uint8_t woods = 0, uint8_t notIn = 0) {
         if (strip.empty()) return;
+        const bool sea = seaSpecies(species);
+        const float minD = fishMinDepthM(species);
         // A BAND THIS WORLD DOES NOT HAVE IS NOT AN EMPTY POPULATION, it is a
         // sweep of the site lattice every frame for nothing. Asked once here
         // rather than per candidate.
@@ -4214,7 +4325,8 @@ class LakeLife {
                     const float z = L.z - n.slotR * sn + n.slotF * c;
                     float topM = 0, bedM = 0;
                     if (!field_.at(x, z, &topM, &bedM)) continue;   // station on a bank
-                    if (topM - bedM < kFishShallowM) continue;
+                    if (topM - bedM < minD) continue;
+                    if (sea && !seaColumn(topM)) continue;
                     if (crowdedFish(x, z, kSchoolApartM)) continue;
                     // ...AND STILL IN ITS OWN WOOD. A school stations off its
                     // LEADER, so without this a betta whose leader swam to the
@@ -4227,7 +4339,7 @@ class LakeLife {
                     f.lead = li;
                     f.x = x;
                     f.z = z;
-                    f.y = clampf(L.y, bedM + kFishBedClearM, topM - 0.14f);
+                    f.y = clampf(L.y, bedM + fishBedClearM(species), topM - 0.14f);
                     f.th = L.smTh;
                     f.navTh = L.smTh;
                     f.smTh = L.smTh;
@@ -4238,8 +4350,10 @@ class LakeLife {
             }
 
             if (!gathered) {
-                gatherSites(player, cellM, salt, kFishShallowM, kFishBirthMinM,
+                seaOnly_ = sea;
+                gatherSites(player, cellM, salt, minD, kFishBirthMinM,
                             kBirthFarM, kLakePlaceM, woods);
+                seaOnly_ = false;
                 gathered = true;
             }
             const Site *st = freeSite([&](int cx, int cz) {
@@ -4320,19 +4434,21 @@ class LakeLife {
         size_t at = 0;
         // (NOT THE BIRCH's water for the salmon, bass, koi, catfish or goldfish --
         //  the Boundary Waters has its own four, below)
-        fillFish(player, at, at + kSalmonCount, 0, salmon_, kSchoolCellM, kSchoolSalt, true, 0, kWoodBirch);
+        // (...NOR THE TROPICS', 2026-10-02: its water is the Pacific's -- see the sea's nine below)
+        constexpr uint8_t kNotFresh = uint8_t(kWoodBirch | kWoodTropics);
+        fillFish(player, at, at + kSalmonCount, 0, salmon_, kSchoolCellM, kSchoolSalt, true, 0, kNotFresh);
         at += kSalmonCount;
-        fillFish(player, at, at + kBassCount, 1, bass_, kBassCellM, kBassSalt, false, 0, kWoodBirch);
+        fillFish(player, at, at + kBassCount, 1, bass_, kBassCellM, kBassSalt, false, 0, kNotFresh);
         at += kBassCount;
-        fillFish(player, at, at + kKoiCount, 2, koi_, kKoiCellM, kKoiSalt, false, 0, kWoodBirch);
+        fillFish(player, at, at + kKoiCount, 2, koi_, kKoiCellM, kKoiSalt, false, 0, kNotFresh);
         at += kKoiCount;
-        fillFish(player, at, at + kMinnowCount, 3, minnow_, kMinnowCellM, kMinnowSalt, true);
+        fillFish(player, at, at + kMinnowCount, 3, minnow_, kMinnowCellM, kMinnowSalt, true, 0, kWoodTropics);
         at += kMinnowCount;
         fillFish(player, at, at + kCatfishCount, 4, catfish_, kCatfishCellM, kCatfishSalt,
-                 false, 0, kWoodBirch);
+                 false, 0, kNotFresh);
         at += kCatfishCount;
         fillFish(player, at, at + kBluegillCount, 5, bluegill_, kBluegillCellM, kBluegillSalt,
-                 false);
+                 false, 0, kWoodTropics);
         at += kBluegillCount;
         // ...AND THE CHERRY WOOD'S OWN, which schools like the salmon and is
         // the only fish here that belongs to a band -- see kBettaCount.
@@ -4343,7 +4459,7 @@ class LakeLife {
         fillFish(player, at, at + kCodCount, 7, cod_, kCodCellM, kCodSalt, true, kWoodArctic);
         at += kCodCount;
         // ...AND THE GOLDFISH, in any wood's water, in schools of 1 to 4 -- see kGoldfishCount.
-        fillFish(player, at, at + kGoldfishCount, 8, goldfish_, kGoldfishCellM, kGoldfishSalt, true, 0, kWoodBirch);
+        fillFish(player, at, at + kGoldfishCount, 8, goldfish_, kGoldfishCellM, kGoldfishSalt, true, 0, kNotFresh);
         at += kGoldfishCount;
         // ...AND THE BOUNDARY WATERS' OWN, its water only
         fillFish(player, at, at + kPikeCount, 9, pike_, kPikeCellM, kPikeSalt, false, kWoodBirch);
@@ -4358,6 +4474,25 @@ class LakeLife {
         fillFish(player, at, at + kBowfinCount, 13, bowfin_, kBowfinCellM, kBowfinSalt, false, kWoodSwamp);
         at += kBowfinCount;
         fillFish(player, at, at + kGarCount, 14, gar_, kGarCellM, kGarSalt, true, kWoodSwamp);
+        at += kGarCount;
+        // ...AND THE TROPICS' SEA, its salt water only -- see kSeaFishCount
+        fillFish(player, at, at + kYellowTangCount, 15, tang_, kYellowTangCellM, kYellowTangSalt, true, kWoodTropics);
+        at += kYellowTangCount;
+        fillFish(player, at, at + kIdolCount, 16, idol_, kIdolCellM, kIdolSalt, true, kWoodTropics);
+        at += kIdolCount;
+        fillFish(player, at, at + kParrotfishCount, 17, parrotfish_, kParrotfishCellM, kParrotfishSalt, true, kWoodTropics);
+        at += kParrotfishCount;
+        fillFish(player, at, at + kTriggerCount, 18, trigger_, kTriggerCellM, kTriggerSalt, false, kWoodTropics);
+        at += kTriggerCount;
+        fillFish(player, at, at + kSharkCount, 19, shark_, kSharkCellM, kSharkSalt, false, kWoodTropics);
+        at += kSharkCount;
+        fillFish(player, at, at + kSeaTurtleCount, 20, seaturtle_, kSeaTurtleCellM, kSeaTurtleSalt, false, kWoodTropics);
+        at += kSeaTurtleCount;
+        fillFish(player, at, at + kDolphinCount, 21, dolphin_, kDolphinCellM, kDolphinSalt, true, kWoodTropics);
+        at += kDolphinCount;
+        fillFish(player, at, at + kStingrayCount, 22, stingray_, kStingrayCellM, kStingraySalt, false, kWoodTropics);
+        at += kStingrayCount;
+        fillFish(player, at, at + kOctopusCount, 23, octopus_, kOctopusCellM, kOctopusSalt, false, kWoodTropics);
         fillLoons(player);
 
         // ---- the ducks, a family at a time --------------------------------
@@ -4670,6 +4805,11 @@ class LakeLife {
         f->navTh = f->th;
         f->smTh = f->th;
         f->hold = 0.4f;
+        if (seaSpecies(species)) {   // (the sea's: the middle of its own band)
+            float bLo = 0.25f, bHi = 0.85f;
+            fishHoldBand(species, &bLo, &bHi);
+            f->hold = 0.5f * (bLo + bHi);
+        }
         f->animClk = hashUnit(0x12u, h) * float(kSalmonFrames);
         // The strip length differs per species -- putFish takes the modulus, so
         // a koi with one frame is fine either way; this only spreads the phase.
@@ -4752,8 +4892,14 @@ class LakeLife {
         m[6] = -s; m[7] = 0; m[8] = c;
     }
 
+    const std::vector<FishFrame> &seaStrip(int species) const {
+        return species == 15 ? tang_ : species == 16 ? idol_ : species == 17 ? parrotfish_ : species == 18 ? trigger_
+             : species == 19 ? shark_ : species == 20 ? seaturtle_ : species == 21 ? dolphin_ : species == 22 ? stingray_
+             : octopus_;
+    }
     const std::vector<FishFrame> &stripFor(int species) const {
-        return species == 14  ? gar_
+        return seaSpecies(species) ? seaStrip(species)
+             : species == 14  ? gar_
              : species == 13  ? bowfin_
              : species == 12  ? perch_
              : species == 11 ? laketrout_
@@ -4774,7 +4920,8 @@ class LakeLife {
         // ONE FUNCTION, TWO SPECIES. The only thing a bass does differently is
         // wear a different strip -- everything else about it, down to the basis
         // built from its swim direction, is the salmon's.
-        const std::vector<FishFrame> &strip = f.species == 14  ? gar_
+        const std::vector<FishFrame> &strip = seaSpecies(f.species) ? seaStrip(f.species)
+                                             : f.species == 14  ? gar_
                                              : f.species == 13  ? bowfin_
                                              : f.species == 12  ? perch_
                                              : f.species == 11 ? laketrout_
@@ -5134,6 +5281,8 @@ class LakeLife {
     std::vector<FishFrame> salmon_, bass_, koi_, minnow_, catfish_, bluegill_, betta_, cod_, goldfish_, dfly_;
     std::vector<FishFrame> pike_, walleye_, laketrout_, perch_;   // the Boundary Waters' (2026-09-30)
     std::vector<FishFrame> bowfin_, gar_;                           // ...and the swamp's (2026-09-30)
+    std::vector<FishFrame> tang_, idol_, parrotfish_, trigger_, shark_,   // ...and the tropics' sea (2026-10-02)
+        seaturtle_, dolphin_, stingray_, octopus_;
     std::vector<Loon> loons_;
     std::vector<int> loonM_;
     float loonHX_ = 0.0f, loonHY_ = 0.0f, loonHZ_ = 0.0f;
@@ -5160,7 +5309,7 @@ class LakeLife {
     // That table is gone -- the half-box belongs to the FRAME now, and the
     // frame carries it (see FishFrame) -- so a new fish cannot be mis-sized by
     // forgetting to widen anything.
-    static constexpr int kFishSpecies = 16;   // a POWER OF TWO -- census masks with it (9 in use: + the goldfish)
+    static constexpr int kFishSpecies = 32;   // a POWER OF TWO -- census masks with it (24 in use: + the sea's nine, 2026-10-02)
     std::vector<Fish> fish_;
     std::vector<Duck> ducks_;
     std::vector<int> duckM_, duckB_;   // the two models: mother, duckling (grown: every clip's frames)

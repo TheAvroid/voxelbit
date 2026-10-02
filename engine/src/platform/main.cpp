@@ -756,6 +756,7 @@ bool parse(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer) {
         // BEFORE THE CHAIN (C1061). The far ring -- see Options::farView.
         if (a == "--far") { argInt(argc, argv, i, &o->farView); continue; }
         if (a == "--far-step") { argInt(argc, argv, i, &o->farStep); continue; }
+        if (a == "--horizon") { argFloat(argc, argv, i, &o->horizonM); continue; }
         if (a == "--cmd-at") {
             argInt(argc, argv, i, &o->cmdAtFrame);
             if (i + 1 < argc) o->cmdAt = argv[++i];

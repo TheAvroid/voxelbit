@@ -1270,6 +1270,9 @@
             // ...AND AN ORPHANED CUB'S TEARS, the ducklings' droplet -- see Bunnies::cubCryTick
             for (const Vec3 &t : bunnies_.cubTearsThisTick()) particles_.tear(t, simMs_);
             // ...AND WHATEVER GAS THE SKUNKS LET GO -- see render/gas.h
+            // ...AND A SILVERBACK'S CHEST BEAT, from him -- see LifeVoices::display
+            for (const Bunnies::DisplayEvent &dv : bunnies_.displayEvents())
+                lifeVoices_.display(dv.at, length(dv.at - player_.pos));
             for (const Bunnies::GasEvent &g : bunnies_.gasEvents()) {
                 gas_.emit(g.at, g.bx, g.bz, g.n, g.power, simMs_);
                 static const bool gasLog = std::getenv("V2_GAS_LOG") != nullptr;   // a TEST knob
@@ -1535,8 +1538,12 @@
         // THE DAWN CHORUS (user 2026-09-30, point 3): the bird bed swells at
         // dawn, holds through the day and thins out at night -- ai/lifeclock.h.
         // ...and a snowy wood takes the birds over with its own (soundscape.h).
+        // ...AND NOT IN THE TROPICS (user 2026-10-02: "get rid of the songbirds from
+        // the tropics"): the bed is a temperate wood's songbirds; the tropics' birds
+        // are its toucans and parrots, heard from where they sit (LifeVoices)
         ambience_.update(dt, forestGain() * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
-                                 (1.0f - 0.8f * scape_.winter()));
+                                 (1.0f - 0.8f * scape_.winter()) *
+                                 (1.0f - clampf(world_.terrain.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f)));
         // -- THE PLACE, MEASURED FOR THE SOUNDSCAPE ----------------------------
         //
         // Four times a second, and the beds ease between readings (each is a
@@ -1634,7 +1641,8 @@
             const float woods = clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
             lifeVoices_.setListener(pos_, forward());   // every call placed against the eye -- see Sfx::playAt
             lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f),
-                             clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f), scapeAt_.water);
+                             clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f), scapeAt_.water,
+                             clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f));
         }
         desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f));
 
@@ -1811,6 +1819,7 @@
             // point it hangs off moves whether or not the COUNT does.
             setStackBadge();
             setDropBadges();   // the x2 over a stack of steak -- see ui/app_room.inl
+            setCineName(camPos, camDir, dt);   // Right Shift in cinema -- see ui/app_cinema.inl
             // V2_TEST_STACK: a TEST knob -- at frame 40 a stack of two steaks is
             // spilled three metres ahead, so a headless shot can see the x2.
             if (std::getenv("V2_TEST_STACK") && shotFrames_ == 40) {

@@ -258,6 +258,26 @@ inline LifeKind lifeAtSlot(int slot) {
         s -= kBowfinCount;
         if (s < kGarCount) return {"longnose gar", true, false};
         s -= kGarCount;
+        // ...AND THE TROPICS' SEA (2026-10-02), straight after the gar: the fish and
+        // the octopus a meal; the turtle and the dolphin not
+        if (s < kYellowTangCount) return {"yellow tang", true, false};
+        s -= kYellowTangCount;
+        if (s < kIdolCount) return {"moorish idol", true, false};
+        s -= kIdolCount;
+        if (s < kParrotfishCount) return {"parrotfish", true, false};
+        s -= kParrotfishCount;
+        if (s < kTriggerCount) return {"humuhumu", true, false};
+        s -= kTriggerCount;
+        if (s < kSharkCount) return {"reef shark", true, false};
+        s -= kSharkCount;
+        if (s < kSeaTurtleCount) return {"sea turtle", false, false};
+        s -= kSeaTurtleCount;
+        if (s < kDolphinCount) return {"dolphin", false, false};
+        s -= kDolphinCount;
+        if (s < kStingrayCount) return {"stingray", true, false};
+        s -= kStingrayCount;
+        if (s < kOctopusCount) return {"octopus", true, false};
+        s -= kOctopusCount;
         if (s < kLilyCount) return {};                // a lily pad is not alive
         s -= kLilyCount;
         if (s < kDflyCount) return {"dragonfly", false, true};
@@ -705,7 +725,7 @@ class LifeHits {
         if (!name) return 1;
         auto is = [name](const char *n) { return std::strcmp(name, n) == 0; };
         if (is("moose") || is("bear") || is("polar bear")) return 3;
-        if (is("deer") || is("buck") || is("camel")) return 2;   // (the camel: user 2026-09-30, "2 shots to kill")
+        if (is("deer") || is("buck") || is("camel") || is("elk")) return 2;   // (the camel: user 2026-09-30, "2 shots to kill")
         return 1;
     }
 

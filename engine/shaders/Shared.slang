@@ -726,10 +726,12 @@ static const float3 kHurtRed = float3(1.0f, 0.07f, 0.055f);
 // an animal is a few hundred, so the same radiance would be a flare.
 static const float kHurtNits = 6.0f;
 
-static const int kHoloSlots = 9;      // four pause-room buttons + the hand + four dropped stacks
+static const int kHoloSlots = 11;     // four pause-room buttons + the hand + four dropped stacks + the cinema name
 static const int kHoloHand = 4;       // ...and which one the hand's is
 static const int kHoloDrop0 = 5;      // the x-number over a stack on the ground (2026-09-28)
 static const int kHoloDrops = 4;      // ...and how many can show at once -- the nearest
+static const int kHoloName0 = 9;      // the followed animal's name in cinema, on Right Shift (2026-10-01)
+static const int kHoloNames = 2;      // ...two slots end to end: "northern pike" is 13 glyphs, a slot 12
 static const int kHoloCols = 5;       // a glyph's own grid
 static const int kHoloRows = 6;       // five for the letter, a sixth for the tail of a g
 static const int kHoloAdvance = 6;    // ...and the sixth column is the gap between them
@@ -982,6 +984,13 @@ struct V6Params
     // brown, opaque at a metre -- rather than the lakes' clear blue-green; see
     // waterMediumAt in Trace.cs.slang. -1e30 = no swamp.
     float swampWaterX;
+
+    // THE ISLAND'S GULF (Sanibel, 2026-10-01): world x of the island's seam.
+    // Water EAST of it is the Gulf of Mexico's -- green-turquoise, a little milky
+    // over a sand bottom -- rather than the lakes' clear blue-green; see
+    // waterMediumAt in Trace.cs.slang. 1e30 = no island. Its own row.
+    float tropicsWaterX;
+    float3 tropicsPad;
 
     // Each cascade's min corner in world metres, and its cell size. Snapped to
     // a whole number of cells host-side; the shader only ever reads them.
@@ -1363,7 +1372,8 @@ static_assert(sizeof(V2Holo) == 112, "V2Holo must fill whole 16-byte rows");
 // needed a person to notice. kHoloSlots is the one place that decides.
 // ...AND THE EMITTER TABLE IS COUNTED THE SAME WAY, for the same reason: it is
 // four float4s today and the number lives in exactly one place.
-static_assert(sizeof(V6Params) == 688 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
+// 704, UP FROM 688: tropicsWaterX and its pad, one row (2026-10-01).
+static_assert(sizeof(V6Params) == 704 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
               "V6Params must fill whole 16-byte rows");
 static_assert(sizeof(V6DdgiConsts) == 112, "V6DdgiConsts must fill whole 16-byte rows");
 } // namespace v2

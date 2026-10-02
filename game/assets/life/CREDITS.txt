@@ -5,7 +5,7 @@ The animals below were voxelised at 10 cm from these sources
 (tools/bake_animals.py). The sources are kept in source/animals.
 
 ANIMALS (Sketchfab, Creative Commons Attribution 4.0 -- CC BY 4.0)
-  Deer (the deer and the buck)
+  Deer (the doe)
     "Deer Animated Cel Shading 3D Model" by WildMesh 3D
     https://sketchfab.com/3d-models/f798cc7ee1214ddcb3417329636c4433
   Black bear (the bear and its cub)
@@ -18,8 +18,36 @@ ANIMALS (Sketchfab, Creative Commons Attribution 4.0 -- CC BY 4.0)
     "Alligator Animated" by Muhammad
     https://sketchfab.com/3d-models/27e81ddf2910456d8f2e5474d006ca6c
     (untextured; its colours are generated -- an American alligator's)
+  Red fox
+    "Animated Red Fox - 3D Animal Model" by AnimalMesh 3D
+    https://sketchfab.com/3d-models/eab32d36b86e4ee78633fd69d2bec6a5
+  Parrots (the scarlet, blue-and-yellow and great green macaws, the
+  sulphur-crested cockatoo -- one model, recoloured)
+    "Scarlet Macaw" by Mateus Schwaab
+    https://sketchfab.com/3d-models/0bb61160866b4811bd79b6d11e3d8907
+  Parrots, each species its own model (life/<parrot>/scan)
+    "Blue and Yellow Macaw (Ara ararauna)" by The Watt Institution
+    https://sketchfab.com/3d-models/027e6f37b2124bcab6a41635f6b5c699
+    "Parrot" by SDPM Esare (the scarlet macaw; recoloured, the great green)
+    https://sketchfab.com/3d-models/eedf3a271ae742129282ff74ab8603f9
+    "Sulphur-Crested Cockatoo" by AlexGiardiniere
+    https://sketchfab.com/3d-models/18fca4e421094c789c63cd78565e38b6
+    "Scarlet Macaw in Flight - Rigged Bird" by Pigcraft (the flight, all four)
+    https://sketchfab.com/3d-models/ef6095c4e529416a996d3985fb212499
   License: https://creativecommons.org/licenses/by/4.0/
+
+PURCHASED (WildMesh 3D, "Animated Animals 1.0" -- the Patreon standard licence)
+  Moose -- "Moose Animated" by WildMesh 3D
+  Buck (mule deer) -- "Deer Animated" by WildMesh 3D
+  Doe -- WildMesh 3D's doe from the same pack, driven by the deer's animations
+  Elk -- "Elk Animated" by WildMesh 3D
+  (posed from their animations and voxelised at 10 cm, as the others below)
+
   Changes: posed from their animations, rescaled, re-oriented and voxelised
   at 10 cm; the colours were sampled from the textures and reduced to a
-  palette; the camel's blanket and hair cards were left out; the doe is the
-  deer model without its antlers.
+  palette; the camel's blanket and hair cards and the fox's fur cards were
+  left out; the parrots were recoloured per species, their wings drawn in
+  for the perched poses and the cockatoo given a crest; the Watt macaw's
+  display stand was cut away, Pigcraft's macaw levelled and its wings beaten
+  by turning them at the shoulders; the doe is the deer model without its
+  antlers.

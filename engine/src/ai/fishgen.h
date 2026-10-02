@@ -59,9 +59,42 @@ enum Species : int { kSalmon = 0, kBass, kKoi, kMinnow, kCatfish, kBluegill, kBe
                      kPike, kWalleye, kLakeTrout, kPerch,
                      // ...and Congaree's swamp water (user 2026-09-30: "add the bowfin and
                      // gar fish. procedural of course.")
-                     kBowfin, kGar, kSpeciesCount };
+                     kBowfin, kGar,
+                     // ...and the tropics' sea (user 2026-10-02: "generate the sea turtles,
+                     // dolphins, reef fish ... add sting rays. add octopus. add sharks") --
+                     // five on the fish's own rig (see the rows), four on their own render
+                     // (turtleFrame, dolphinFrame, rayFrame, octopusFrame):
+                     //   YELLOW TANG (Zebrasoma flavescens): to 20 cm, "bright yellow", a
+                     //     deep laterally compressed oval, the white SCALPEL spine at the
+                     //     tail's root; schools over the reef.
+                     //   MOORISH IDOL (Zanclus cornutus): to 23 cm; deep, the snout
+                     //     drawn out, "the long curved dorsal fin" whose spines run out
+                     //     into "a long filament which resembles a whip"; white and yellow
+                     //     under two broad BLACK bands, an orange saddle on the snout.
+                     //   BULLETHEAD PARROTFISH (Chlorurus spilurus/sordidus): to 40 cm; the
+                     //     blunt bullet head and the fused BEAK; the terminal male here,
+                     //     blue-green with the salmon-orange cheek, in small schools grazing
+                     //     the reef.
+                     //   REEF TRIGGERFISH, humuhumunukunukuapua'a (Rhinecanthus
+                     //     rectangulus): "about 30 cm"; "an orange-brown coloration and a
+                     //     white belly" along the back; the BLACK wedge from the eye back to
+                     //     the anal fin, the gold-edged black wedge at the tail's root, blue
+                     //     lines across the eye, orange at the lips; pale white fins.
+                     //   BLACKTIP REEF SHARK (Carcharhinus melanopterus): typically 1.6 m;
+                     //     "prominent black tips on its fins (especially on the first dorsal
+                     //     fin and its caudal fin)"; grey-brown above, white beneath; the
+                     //     shark's long upper tail lobe. Drawn at 1.6x.
+                     kYellowTang, kMoorishIdol, kParrotfish, kTriggerfish, kReefShark,
+                     kSeaTurtle, kDolphin, kStingray, kOctopus, kSpeciesCount };
 
-inline int framesOf(Species sp) { return (sp == kBetta || sp == kCod) ? 8 : 12; }
+inline constexpr int kTurtleFramesN = 16, kOctopusFramesN = 16;
+inline int framesOf(Species sp) {
+    if (sp == kSeaTurtle) return kTurtleFramesN;
+    if (sp == kOctopus) return kOctopusFramesN;
+    return (sp == kBetta || sp == kCod) ? 8 : 12;
+}
+// the sea's own-render four (see seagen below)
+inline bool ownRender(Species sp) { return sp == kSeaTurtle || sp == kDolphin || sp == kStingray || sp == kOctopus; }
 
 // THE BODY, world metres (a fish is drawn at size 1 -- see the note above).
 struct Body {
@@ -100,6 +133,17 @@ inline Body bodyOf(Species sp) {
         // dorsal and anal fins set far back opposite each other, a rounded
         // tail, and the beak -- see profileFor
         case kGar:       return {1.30f, 0.15f, 0.12f, 0.16f, 0.10f, 0.00f, 0.80f, 0.92f, 0.07f, 0.79f, 0.91f, 0.06f, 0.07f, 0};
+        // THE SEA'S FIVE (2026-10-02) -- the reef fish deep and thin, the shark long.
+        // THE REEF FISH AT THREE TIMES LIFE, not two: at twice a 20 cm tang is four
+        // cells and its marks -- the idol's two bands, the humuhumu's wedges -- have
+        // nowhere to go (measured on the probe sheet: the idol came out a black bar).
+        // The crab's exception (drawn 7x), for the same reason.
+        //               len    depth  width  tail   spread notch  d0     d1     dh     a0     a1     ah     amp
+        case kYellowTang:  return {0.54f, 0.50f, 0.08f, 0.14f, 0.17f, 0.03f, 0.16f, 0.92f, 0.09f, 0.50f, 0.92f, 0.09f, 0.09f, 0};
+        case kMoorishIdol: return {0.50f, 0.52f, 0.07f, 0.14f, 0.16f, 0.05f, 0.14f, 0.60f, 0.42f, 0.45f, 0.82f, 0.26f, 0.08f, 0};
+        case kParrotfish:  return {0.96f, 0.40f, 0.15f, 0.20f, 0.19f, 0.03f, 0.18f, 0.86f, 0.07f, 0.62f, 0.88f, 0.07f, 0.09f, 0};
+        case kTriggerfish: return {0.70f, 0.48f, 0.12f, 0.15f, 0.16f, 0.00f, 0.55f, 0.86f, 0.11f, 0.55f, 0.86f, 0.11f, 0.09f, 0};
+        case kReefShark:   return {2.50f, 0.44f, 0.40f, 0.78f, 0.62f, 0.30f, 0.32f, 0.46f, 0.42f, 0.74f, 0.80f, 0.10f, 0.07f, 0};
         case kCod:
         default:        return {0.70f, 0.26f, 0.10f, 0.15f, 0.10f, 0.01f, 0.30f, 0.80f, 0.05f, 0.52f, 0.82f, 0.04f, 0.11f, 1};
     }
@@ -172,6 +216,7 @@ inline VoxModel render(Species sp, const Pose &ps) {
     };
     // THE ORIGINALS' PALETTES
     uint8_t body[3], back, belly, stripe, fin, finEdge, eye, extra;
+    uint8_t extra2 = 0;   // a second accent, for the sea's patterned ones
     switch (sp) {
         case kSalmon:   // the spawning sockeye: a red body under an olive-green head
             body[0] = add(176, 72, 48), body[1] = add(173, 67, 47), body[2] = add(168, 57, 44);
@@ -243,6 +288,33 @@ inline VoxModel render(Species sp, const Pose &ps) {
             body[0] = add(208, 176, 70), body[1] = add(218, 188, 80), body[2] = add(196, 164, 64);
             back = add(120, 120, 56), belly = add(232, 226, 200), stripe = add(70, 80, 40);
             fin = add(222, 120, 50), finEdge = add(236, 146, 64), eye = add(0, 0, 0), extra = stripe;
+            break;
+        case kYellowTang:   // yellow all over; the white scalpel
+            body[0] = add(250, 212, 28), body[1] = add(244, 202, 22), body[2] = add(252, 222, 50);
+            back = add(236, 192, 18), belly = add(252, 228, 84), stripe = body[1];
+            fin = add(246, 206, 30), finEdge = add(250, 220, 70), eye = add(0, 0, 0), extra = add(244, 244, 238);
+            break;
+        case kMoorishIdol:  // white and yellow, two black bands, the orange snout
+            body[0] = add(240, 238, 226), body[1] = add(232, 230, 218), body[2] = add(246, 244, 234);
+            back = add(250, 212, 58), belly = body[0], stripe = add(22, 22, 24);
+            fin = body[0], finEdge = body[1], eye = add(0, 0, 0), extra = add(238, 140, 44);
+            break;
+        case kParrotfish:   // blue-green, the scales edged pink, the salmon cheek, the pale beak
+            body[0] = add(64, 164, 140), body[1] = add(56, 150, 128), body[2] = add(76, 176, 150);
+            back = add(46, 128, 112), belly = add(120, 196, 170), stripe = add(216, 150, 150);
+            fin = add(62, 130, 170), finEdge = add(232, 142, 110), eye = add(0, 0, 0), extra = add(236, 150, 92);
+            extra2 = add(214, 232, 222);
+            break;
+        case kTriggerfish:  // orange-brown over white; black wedges, gold edge, blue lines
+            body[0] = add(196, 150, 96), body[1] = add(186, 140, 88), body[2] = add(206, 160, 104);
+            back = add(168, 120, 72), belly = add(244, 240, 232), stripe = add(24, 22, 24);
+            fin = add(236, 232, 220), finEdge = add(220, 214, 200), eye = add(0, 0, 0), extra = add(232, 180, 60);
+            extra2 = add(70, 130, 210);
+            break;
+        case kReefShark:    // grey-brown above, white below, the black tips
+            body[0] = add(128, 122, 108), body[1] = add(120, 114, 100), body[2] = add(136, 130, 116);
+            back = add(104, 100, 90), belly = add(236, 234, 228), stripe = add(22, 22, 24);
+            fin = body[1], finEdge = stripe, eye = add(0, 0, 0), extra = belly;
             break;
         case kCod:
         default:        // mottled brown, a pale lateral line and belly, a chin barbel
@@ -340,6 +412,43 @@ inline VoxModel render(Species sp, const Pose &ps) {
                                 else if (u > 0.2f && u < 0.95f && (u * 7.0f - std::floor(u * 7.0f)) < 0.32f) c = stripe;
                                 else if (rz > 0.6f) c = back;
                                 break;
+                            case kYellowTang:
+                                if (u > 0.90f && std::fabs(rz) < 0.35f) c = extra;   // the scalpel
+                                else if (rz > 0.6f) c = back;
+                                else if (rz < -0.6f) c = belly;
+                                break;
+                            case kMoorishIdol:
+                                if (u < 0.14f) c = rz > 0.0f ? extra : body[0];                     // the snout's saddle
+                                else if (u < 0.34f) c = (u > 0.16f) ? stripe : body[0];            // the first black band
+                                else if (u > 0.74f && u < 0.92f) c = stripe;                       // the second
+                                else if (u > 0.50f) c = back;                                      // yellow behind
+                                break;
+                            case kParrotfish:
+                                if (u < 0.07f) c = extra2;                                         // the beak
+                                else if (u < 0.24f && rz < 0.25f && rz > -0.6f) c = extra;         // the cheek
+                                else if (rz > 0.55f) c = back;
+                                else if (rz < -0.55f) c = belly;
+                                else if (h < 0.18f) c = stripe;                                    // pink scale edges
+                                break;
+                            case kTriggerfish: {
+                                if (u < 0.06f) { c = extra; break; }                               // the orange lips
+                                if (u > 0.08f && u < 0.22f && rz > -0.2f && rz < 0.5f &&
+                                    (u * 40.0f - std::floor(u * 40.0f)) < 0.45f) { c = extra2; break; }   // blue lines over the eye
+                                if (u > 0.82f && std::fabs(rz) < 0.55f - 2.0f * (1.0f - u)) {      // the tail's black wedge...
+                                    c = std::fabs(rz) > 0.40f - 2.0f * (1.0f - u) ? extra : stripe;   // ...edged gold
+                                    break;
+                                }
+                                const float wedge = 0.15f - 1.1f * (u - 0.22f);   // the eye-to-anal-fin wedge's top
+                                if (u > 0.22f && u < 0.72f && rz < wedge && rz > wedge - 0.45f) c = stripe;
+                                else if (rz < -0.15f) c = belly;
+                                else if (rz > 0.55f) c = back;
+                                break;
+                            }
+                            case kReefShark:
+                                if (rz < -0.30f) c = belly;
+                                else if (rz > 0.35f) c = back;
+                                else if (rz < -0.15f && u > 0.45f && u < 0.75f) c = belly;   // the pale flank band
+                                break;
                             case kCod:
                                 if (std::fabs(rz - 0.15f) < 0.12f) c = stripe;   // the lateral line
                                 else if (rz < -0.4f) c = belly;
@@ -353,15 +462,28 @@ inline VoxModel render(Species sp, const Pose &ps) {
                 if (!c && u > 1.0f && yy <= b.len + b.tailLen && std::fabs(dx) <= halfV) {
                     const float tu = (yy - b.len) / b.tailLen;
                     const float half = D(1.0f) + (b.spread - D(1.0f)) * tu;
-                    if (std::fabs(dz) <= half && std::fabs(dz) >= b.notch * tu * tu)
+                    if (sp == kReefShark) {
+                        // THE SHARK'S TAIL: the upper lobe long and swept up, the lower short
+                        const float up = dz - 0.55f * b.spread * tu;
+                        const bool upper = dz >= 0.0f && std::fabs(up) <= D(1.0f) * (1.0f - 0.7f * tu) + 0.05f;
+                        const bool lower = dz < 0.0f && tu < 0.6f && -dz <= D(1.0f) + 0.9f * b.spread * tu && -dz >= 0.4f * b.spread * tu * tu;
+                        if (upper || lower) c = (tu > 0.75f || (lower && tu > 0.42f)) ? finEdge : fin;
+                    } else if (std::fabs(dz) <= half && std::fabs(dz) >= b.notch * tu * tu)
                         c = tu > 0.7f ? finEdge : fin;
+                    if (c && sp == kMoorishIdol) c = stripe;   // the idol's black tail
                 }
                 // THE DORSAL AND ANAL FINS, standing off the back and belly
                 if (!c && u > 0.0f && u <= 1.0f && std::fabs(dx) <= halfV) {
                     const float Dd = D(u);
                     if (u >= b.d0 && u <= b.d1) {
-                        const float hh = b.dh * std::sin(3.14159265f * (u - b.d0) / std::max(1e-3f, b.d1 - b.d0));
+                        // (the idol's sickle and the shark's first dorsal rise at the front
+                        // and fall away behind: a raked triangle, not a hump)
+                        const float t = (u - b.d0) / std::max(1e-3f, b.d1 - b.d0);
+                        const bool raked = sp == kMoorishIdol || sp == kReefShark;
+                        const float hh = b.dh * (raked ? (t < 0.35f ? t / 0.35f : 1.0f - (t - 0.35f) / 0.65f)
+                                                       : std::sin(3.14159265f * t));
                         if (dz > Dd && dz <= Dd + hh) c = (dz > Dd + 0.6f * hh) ? finEdge : fin;
+                        if (c && sp == kMoorishIdol) c = (u > 0.16f && u < 0.34f) ? stripe : fin;
                     }
                     if (u >= b.a0 && u <= b.a1) {
                         const float hh = b.ah * std::sin(3.14159265f * (u - b.a0) / std::max(1e-3f, b.a1 - b.a0));
@@ -379,6 +501,35 @@ inline VoxModel render(Species sp, const Pose &ps) {
     }
     // the eye, on the midline just behind the mouth
     put(cx + bend(0.12f), y0 + 0.12f * b.len, zA + 0.3f * D(0.12f), eye, true);
+    // THE IDOL'S WHIP: the dorsal spines run out into a white filament, trailing back
+    if (sp == kMoorishIdol) {
+        const float u0 = b.d0 + 0.35f * (b.d1 - b.d0);
+        float px = cx + bend(u0), py = y0 + u0 * b.len, pz = zA + D(u0) + b.dh;
+        for (int k = 1; k <= 12; ++k) {
+            const float t = float(k) / 12.0f, u = u0 + t * 1.0f;
+            const float nx = cx + bend(std::min(u, 1.3f)), ny = y0 + u * b.len, nz = zA + D(u0) + b.dh * (1.0f - 0.55f * t * t);
+            for (int q = 0; q <= 3; ++q) {
+                const float w = float(q) / 3.0f;
+                put(px + (nx - px) * w, py + (ny - py) * w, pz + (nz - pz) * w, body[0], false);
+            }
+            px = nx, py = ny, pz = nz;
+        }
+    }
+    // THE SHARK'S PECTORALS: wide wings out from under the gills, swept back, black-tipped
+    if (sp == kReefShark) {
+        for (int s2 = -1; s2 <= 1; s2 += 2) {
+            const float u0 = 0.26f;
+            const float rx = cx + bend(u0), ry = y0 + u0 * b.len, rzz = zA - 0.45f * D(u0);
+            for (int k = 0; k <= 14; ++k) {
+                const float t = float(k) / 14.0f;
+                for (int w = 0; w <= 3; ++w) {   // the fin's chord, front edge to back
+                    const float ch = (0.30f - 0.20f * t) * float(w) / 3.0f;
+                    put(rx + float(s2) * (0.5f * b.width + 0.55f * t), ry + 0.40f * t + ch, rzz - 0.22f * t,
+                        t > 0.78f ? finEdge : fin, false);
+                }
+            }
+        }
+    }
     // the whiskers
     if (b.barbels == 4) {
         for (int k = 0; k < 4; ++k) {
@@ -393,7 +544,360 @@ inline VoxModel render(Species sp, const Pose &ps) {
     return m;
 }
 
-inline VoxModel frame(Species sp, int f) { return render(sp, poseOf(f, framesOf(sp))); }
+// ---------------------------------------------------------------------------
+// THE TROPICS' SEA (user 2026-10-02: "generate the sea turtles, dolphins, reef
+// fish ... add sting rays. add octopus. add sharks"). Kualoa's reef and the
+// channel off it, species 15-23, SALT WATER ONLY (LakeLife's sea gate).
+//
+// FOUR OF THEM ARE NOT A FISH'S SHAPE and get their own render here, as the
+// crab and the iguana get theirs beside mammalgen's rig: the green sea turtle
+// (a shell and four flippers, the front pair beating as wings -- "underwater
+// flight"), the spinner dolphin (its stroke is UP AND DOWN, flukes level), the
+// stingray (a disc that swims by a wave down its margins, "undulatory"
+// locomotion) and the day octopus (eight arms and a mantle, crawling the bed).
+// The same size rule as the fish: drawn at about twice life -- the big three
+// (turtle, dolphin, shark) at a little under (1.6-1.8x), so a dolphin is not a
+// four-metre whale beside the reef fish.
+// ---------------------------------------------------------------------------
+struct F3 {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+};
+inline F3 operator+(F3 a, F3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline F3 operator-(F3 a, F3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline F3 operator*(F3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+inline float fdot(F3 a, F3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline float flen(F3 a) { return std::sqrt(fdot(a, a)); }
+inline F3 fnorm(F3 a) {
+    const float l = flen(a);
+    return l > 1e-6f ? a * (1.0f / l) : F3{0.0f, 0.0f, 1.0f};
+}
+inline F3 fcross(F3 a, F3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+// an ellipsoid (centre c, radii r) as an inside test: <= 1 inside
+inline float inEll(F3 p, F3 c, F3 r) {
+    const F3 d = p - c;
+    return (d.x / r.x) * (d.x / r.x) + (d.y / r.y) * (d.y / r.y) + (d.z / r.z) * (d.z / r.z);
+}
+// a flat paddle from a to b: width w0 at a narrowing to w1 at b in the plane of
+// (b - a) and `side`, half-thickness t -- an inside test, true inside
+inline bool inPaddle(F3 p, F3 a, F3 b, F3 side, float w0, float w1, float t) {
+    const F3 ax = b - a;
+    const float L = flen(ax);
+    if (L < 1e-5f) return false;
+    const F3 u = ax * (1.0f / L);
+    const F3 s = fnorm(side - u * fdot(side, u));
+    const F3 n = fcross(u, s);
+    const F3 d = p - a;
+    const float along = fdot(d, u) / L;
+    if (along < 0.0f || along > 1.0f) return false;
+    const float w = w0 + (w1 - w0) * along;
+    // rounded at the tip: the width falls off over the last fifth
+    const float tip = along > 0.8f ? std::sqrt(std::max(0.0f, 1.0f - (along - 0.8f) / 0.2f * (along - 0.8f) / 0.2f)) : 1.0f;
+    return std::fabs(fdot(d, s)) <= 0.5f * w * tip && std::fabs(fdot(d, n)) <= t;
+}
+
+// A grid in the fish convention: nose at y = 0, the body on the x midline, z up.
+struct SeaGrid {
+    VoxModel m;
+    int SX = 0, SY = 0, SZ = 0;
+    float V = 0.1f;
+    int np = 0;
+    SeaGrid(float wx, float ly, float hz) {
+        SX = 2 * int(std::ceil(0.5f * wx / V)) + 1;
+        SY = int(std::ceil(ly / V));
+        SZ = 2 * int(std::ceil(0.5f * hz / V)) + 1;
+        m.sx = SX, m.sy = SY, m.sz = SZ;
+        m.m.assign(size_t(SX) * SY * SZ, 0);
+    }
+    uint8_t add(int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    }
+    // body point (x across from the midline, y from the nose, z from the mid-height)
+    // -> the cell's centre test; `cell` gives a cell's body point
+    F3 cell(int x, int y, int z) const {
+        return {(float(x) + 0.5f) * V - 0.5f * float(SX) * V, (float(y) + 0.5f) * V, (float(z) + 0.5f) * V - 0.5f * float(SZ) * V};
+    }
+    uint8_t &at(int x, int y, int z) { return m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY]; }
+    void put(F3 b, uint8_t c, bool over) {
+        const int x = int(std::floor((b.x + 0.5f * float(SX) * V) / V)), y = int(std::floor(b.y / V)),
+                  z = int(std::floor((b.z + 0.5f * float(SZ) * V) / V));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        uint8_t &v = at(x, y, z);
+        if (over || !v) v = c;
+    }
+    void line(F3 a, F3 b, uint8_t c, bool over) {
+        const int n = std::max(2, int(flen(b - a) / (V * 0.4f)) + 1);
+        for (int i = 0; i <= n; ++i) put(a + (b - a) * (float(i) / float(n)), c, over);
+    }
+};
+
+// -- THE GREEN SEA TURTLE (Chelonia mydas; Wikipedia, fetched 2026-10-02) ----
+// "average carapace length is 78-112 cm"; the carapace "olive to black",
+// TEARDROP-shaped, smooth, its scutes streaked; the plastron pale yellow; "a
+// pair of paddle-like flippers" -- the front ones long, the hind short and
+// rounded; a short blunt head of large dark scales edged pale. Drawn here at
+// 1.6x a 0.95 m shell. THE STROKE is the wing-beat of a sea turtle's
+// "underwater flight": both front flippers sweep together, up over the shell
+// and down and back, the hind pair steering.
+inline constexpr int kTurtleFrames = kTurtleFramesN;
+inline VoxModel turtleFrame(int f) {
+    const float ph = 6.2831853f * float(f) / float(kTurtleFrames);
+    const float L = 1.52f, W = 1.22f, Hc = 0.40f;   // the shell
+    SeaGrid g(W + 2.0f * 0.95f, 0.30f + L + 0.30f, 1.40f);
+    const uint8_t sh0 = g.add(96, 90, 54), sh1 = g.add(80, 72, 44), sh2 = g.add(118, 100, 58), seam = g.add(56, 48, 32);
+    const uint8_t plast = g.add(214, 196, 132), skin0 = g.add(84, 80, 66), skin1 = g.add(150, 138, 104), eye = g.add(12, 10, 10);
+    const float y0 = 0.30f;              // the shell's front edge, behind the head
+    // the beat: up (+) and forward over the top, down and back through the power stroke
+    const float beat = std::sin(ph), sweep = std::cos(ph);
+    for (int z = 0; z < g.SZ; ++z)
+        for (int y = 0; y < g.SY; ++y)
+            for (int x = 0; x < g.SX; ++x) {
+                const F3 p = g.cell(x, y, z);
+                uint8_t c = 0;
+                // THE SHELL: a teardrop in plan (wide in front, tapering behind), a low dome
+                const float v = (p.y - y0) / L;   // 0 front .. 1 back
+                if (v >= 0.0f && v <= 1.0f) {
+                    const float halfW = 0.5f * W * std::sqrt(std::max(0.0f, 1.0f - std::pow(std::fabs(v - 0.38f) / (v < 0.38f ? 0.40f : 0.62f), 2.0f)));
+                    if (halfW > 0.0f && std::fabs(p.x) <= halfW) {
+                        const float e = std::fabs(p.x) / halfW;
+                        const float top = 0.5f * Hc * std::sqrt(std::max(0.0f, 1.0f - e * e)) * std::sqrt(std::max(0.0f, 1.0f - std::pow((v - 0.45f) / 0.62f, 2.0f)));
+                        const float bot = -0.30f * Hc * std::sqrt(std::max(0.0f, 1.0f - e * e * e * e));
+                        if (p.z <= top && p.z >= bot) {
+                            if (p.z < 0.0f) c = plast;
+                            else {
+                                // THE SCUTES: five down the middle, four each side; seams dark, each
+                                // streaked from its own corner
+                                const float sv = v * 5.0f, sx = (p.x / halfW) * 1.5f + 1.5f;
+                                const float fy = sv - std::floor(sv), fx = sx - std::floor(sx);
+                                const bool edge = fy < 0.10f || (std::fabs(p.x) > 0.18f * W && fx < 0.10f);
+                                const float h = hashf(int(sv), int(sx), 7, 0x7E57u), st = hashf(x, y, z, 0x7E58u);
+                                c = edge ? seam : (fy + fx * 0.6f + 0.3f * st > 0.95f + 0.3f * h) ? sh2 : (st < 0.45f ? sh0 : sh1);
+                                if (e > 0.94f) c = sh1;   // the marginal scutes' rim
+                            }
+                        }
+                    }
+                }
+                // THE HEAD AND NECK, out in front of the shell
+                if (!c && inEll(p, F3{0.0f, 0.17f, 0.02f}, F3{0.13f, 0.18f, 0.11f}) <= 1.0f) {
+                    c = (hashf(x, y, z, 0x7E59u) < 0.3f) ? skin1 : skin0;
+                    if (p.z < -0.04f) c = skin1;   // the pale jaw
+                }
+                if (!c && inEll(p, F3{0.0f, 0.34f, 0.0f}, F3{0.12f, 0.12f, 0.09f}) <= 1.0f) c = skin0;
+                // THE FRONT FLIPPERS: long blades from the shoulders, beating
+                for (int s = -1; s <= 1 && !c; s += 2) {
+                    const F3 root{float(s) * 0.40f * W, y0 + 0.22f * L, 0.02f};
+                    const F3 tip = root + F3{float(s) * 0.78f, 0.22f + 0.22f * sweep, 0.42f * beat};
+                    if (inPaddle(p, root, tip, F3{0.0f, 1.0f, 0.0f}, 0.34f, 0.12f, 0.06f))
+                        c = (hashf(x, y, z, 0x7E5Au + uint32_t(s + 1)) < 0.3f) ? skin1 : skin0;
+                }
+                // ...AND THE HIND: short, rounded, trailing
+                for (int s = -1; s <= 1 && !c; s += 2) {
+                    const F3 root{float(s) * 0.30f * W, y0 + 0.86f * L, -0.02f};
+                    const F3 tip = root + F3{float(s) * 0.22f, 0.26f, -0.04f + 0.06f * std::sin(ph + 1.5f)};
+                    if (inPaddle(p, root, tip, F3{0.0f, 1.0f, 0.0f}, 0.22f, 0.16f, 0.05f)) c = skin0;
+                }
+                // the short tail
+                if (!c && inEll(p, F3{0.0f, y0 + L + 0.06f, -0.04f}, F3{0.06f, 0.12f, 0.05f}) <= 1.0f) c = skin0;
+                if (c) g.at(x, y, z) = c;
+            }
+    // the flippers' bones, so a blade a cell thick never breaks
+    for (int s = -1; s <= 1; s += 2) {
+        const F3 root{float(s) * 0.40f * W, y0 + 0.22f * L, 0.02f};
+        g.line(root, root + F3{float(s) * 0.74f, 0.22f + 0.22f * sweep, 0.40f * beat}, skin0, false);
+    }
+    for (int s = -1; s <= 1; s += 2) g.put(F3{float(s) * 0.12f, 0.12f, 0.06f}, eye, true);
+    return g.m;
+}
+
+// -- THE SPINNER DOLPHIN (Stenella longirostris; Wikipedia, fetched 2026-10-02)
+// "129-235 cm long"; "an elongated rostrum and a triangular or subtriangular
+// dorsal fin"; "tripartite color patterns" -- the dark dorsal CAPE, the grey
+// flanks, the pale belly -- and "a dark band runs from the eye to the flipper,
+// bordered above by a thin, light line". Drawn at 1.7x a 1.95 m animal. THE
+// STROKE is a cetacean's: the flukes are level and beat UP AND DOWN, the wave
+// growing down the tail stock.
+inline constexpr int kDolphinFrames = 12;
+inline VoxModel dolphinFrame(int f) {
+    const float ph = 6.2831853f * float(f) / float(kDolphinFrames);
+    const float L = 3.30f;   // rostrum tip to the flukes' notch
+    SeaGrid g(1.30f, L + 0.30f, 1.70f);
+    const uint8_t cape = g.add(70, 78, 90), cape1 = g.add(62, 70, 82), flank = g.add(136, 144, 154), flank1 = g.add(124, 132, 142);
+    const uint8_t belly = g.add(226, 226, 222), band = g.add(56, 62, 72), eye = g.add(10, 10, 12);
+    // the body's centre line rises and falls with the stroke, from nothing at the head
+    auto bendZ = [&](float u) {   // u = y / L
+        const float w = std::clamp((u - 0.30f) / 0.70f, 0.0f, 1.0f);
+        return 0.20f * w * w * std::sin(ph - 6.2831853f * 0.55f * u);
+    };
+    // girth along it: the rostrum, the melon, the full body, the narrowing stock
+    auto radius = [&](float u) {
+        if (u < 0.07f) return 0.045f + 0.02f * u / 0.07f;                       // the long thin beak
+        if (u < 0.16f) return 0.065f + 0.20f * smooth01((u - 0.07f) / 0.09f);   // the melon
+        if (u < 0.45f) return 0.265f + 0.025f * std::sin(3.14159265f * (u - 0.16f) / 0.29f);
+        return 0.27f * (1.0f - 0.82f * smooth01((u - 0.45f) / 0.53f));            // the tail stock
+    };
+    const float zc = 0.08f;   // the body axis a little above the grid's middle (the fin is above)
+    for (int z = 0; z < g.SZ; ++z)
+        for (int y = 0; y < g.SY; ++y)
+            for (int x = 0; x < g.SX; ++x) {
+                const F3 p = g.cell(x, y, z);
+                const float u = p.y / L;
+                if (u < 0.0f) continue;
+                uint8_t c = 0;
+                const float cz = zc + bendZ(u);
+                if (u <= 1.0f) {
+                    const float r = radius(u), rx = r * 0.86f;
+                    const float e = (p.x / rx) * (p.x / rx) + ((p.z - cz) / r) * ((p.z - cz) / r);
+                    if (e <= 1.0f) {
+                        const float rz = (p.z - cz) / r;   // -1 belly .. +1 back
+                        const float h = hashf(x, y, z, 0xD01Fu);
+                        // THE CAPE dips lowest at the dorsal fin; the belly white
+                        const float capeLo = 0.25f - 0.25f * std::sin(3.14159265f * std::clamp((u - 0.15f) / 0.6f, 0.0f, 1.0f));
+                        c = rz > capeLo ? (h < 0.5f ? cape : cape1) : rz < -0.45f ? belly : (h < 0.5f ? flank : flank1);
+                        // the eye-to-flipper band, under its thin light line
+                        if (u > 0.12f && u < 0.27f && rz > -0.40f && rz < -0.10f && std::fabs(rz + 0.25f - (u - 0.12f) * 1.2f) < 0.14f) c = band;
+                    }
+                }
+                // THE DORSAL FIN: a falcate triangle at the middle of the back
+                if (!c && u > 0.40f && u < 0.60f && std::fabs(p.x) <= 0.055f) {
+                    const float base = cz + radius(u) * 0.9f;
+                    const float t = (u - 0.40f) / 0.20f;            // 0 front .. 1 back
+                    const float hgt = 0.38f * (t < 0.65f ? t / 0.65f : 1.0f - (t - 0.65f) / 0.35f);
+                    if (p.z >= base && p.z <= base + hgt) c = cape1;
+                }
+                // THE FLUKES: level, swept, beating with the stock's end
+                if (!c && u > 0.93f && u <= 1.08f) {
+                    const float fz = zc + bendZ(1.0f) + (bendZ(1.0f) - bendZ(0.97f)) * 4.0f * (u - 1.0f);
+                    const float span = 0.60f * std::sin(3.14159265f * std::clamp((u - 0.93f) / 0.15f, 0.0f, 1.0f) * 0.85f + 0.3f);
+                    if (std::fabs(p.z - fz) <= 0.055f && std::fabs(p.x) <= span && !(u > 1.04f && std::fabs(p.x) < 0.10f)) c = cape1;
+                }
+                // THE FLIPPERS, under the front, angled down and back
+                for (int s = -1; s <= 1 && !c; s += 2) {
+                    const F3 root{float(s) * 0.17f, 0.24f * L, zc - 0.14f};
+                    if (inPaddle(p, root, root + F3{float(s) * 0.30f, 0.20f, -0.14f}, F3{0.0f, 1.0f, 0.0f}, 0.16f, 0.05f, 0.05f)) c = band;
+                }
+                if (c) g.at(x, y, z) = c;
+            }
+    // the spine, so the stock and flukes are never cut off by where the grid falls
+    for (float u = 0.0f; u <= 1.04f; u += 0.01f) g.put(F3{0.0f, u * L, zc + bendZ(u)}, u < 0.95f ? flank : cape1, false);
+    for (int s = -1; s <= 1; s += 2) g.put(F3{float(s) * 0.19f, 0.15f * L, zc + 0.02f}, eye, true);
+    return g.m;
+}
+
+// -- THE STINGRAY (Wikipedia "Stingray", fetched 2026-10-02) -----------------
+// "The stingray uses its paired pectoral fins for moving around" -- the bottom
+// dwellers by UNDULATION, "shorter thicker fins for slower motile movements in
+// benthic areas": a wave runs nose to tail down both margins of the disc. The
+// broad DISC (a rounded diamond), the eyes and spiracles raised on top, the
+// whip TAIL longer than the disc with the barb a third of the way down it; dark
+// grey-brown above, white below. Drawn at twice a 0.8 m disc.
+inline constexpr int kRayFrames = 12;
+inline VoxModel rayFrame(int f) {
+    const float ph = 6.2831853f * float(f) / float(kRayFrames);
+    const float DL = 1.40f, DW = 1.66f, tail = 2.20f;
+    SeaGrid g(DW + 0.2f, DL + tail + 0.1f, 0.90f);
+    const uint8_t top0 = g.add(96, 86, 72), top1 = g.add(84, 76, 64), top2 = g.add(108, 98, 82);
+    const uint8_t under = g.add(226, 222, 212), eye = g.add(20, 18, 16), whip = g.add(60, 54, 46), barb = g.add(170, 160, 140);
+    auto margin = [&](float v, float e) {   // the wave's lift at the disc's edge
+        return 0.16f * e * e * std::sin(ph - 6.2831853f * 0.9f * v);
+    };
+    for (int z = 0; z < g.SZ; ++z)
+        for (int y = 0; y < g.SY; ++y)
+            for (int x = 0; x < g.SX; ++x) {
+                const F3 p = g.cell(x, y, z);
+                const float v = p.y / DL;   // 0 snout .. 1 the disc's back
+                if (v < 0.0f || v > 1.0f) continue;
+                // the half-width: widest at 0.42, rounded corners
+                const float hw = 0.5f * DW * (v < 0.42f ? std::sqrt(v / 0.42f) : std::sqrt(std::max(0.0f, 1.0f - (v - 0.42f) / 0.58f)));
+                if (hw <= 0.0f || std::fabs(p.x) > hw) continue;
+                const float e = std::fabs(p.x) / hw;
+                const float mid = margin(v, e);
+                const float th = 0.11f * (1.0f - e * e) * (1.0f - 0.6f * std::fabs(v - 0.45f)) + 0.04f;
+                if (std::fabs(p.z - mid) > th) continue;
+                const float h = hashf(x, y, z, 0x5A7Eu);
+                g.at(x, y, z) = p.z < mid ? under : (h < 0.4f ? top0 : h < 0.75f ? top1 : top2);
+            }
+    // the eyes, raised on top behind the snout
+    for (int s = -1; s <= 1; s += 2) g.put(F3{float(s) * 0.16f, 0.36f, 0.14f}, eye, true);
+    // THE WHIP: from the disc's back, trailing and waving a little; the barb on it
+    F3 prev{0.0f, DL - 0.05f, 0.0f};
+    for (int k = 1; k <= 24; ++k) {
+        const float t = float(k) / 24.0f;
+        const F3 q{0.10f * t * std::sin(ph - 4.0f * t), DL - 0.05f + tail * t, margin(1.0f, 0.0f) + 0.04f * t * std::sin(ph * 2.0f - 3.0f * t)};
+        g.line(prev, q, (t > 0.28f && t < 0.36f) ? barb : whip, true);
+        prev = q;
+    }
+    return g.m;
+}
+
+// -- THE DAY OCTOPUS (Octopus cyanea; Wikipedia, fetched 2026-10-02) --------
+// "grows to 16 cm in mantle length with arms to at least 80 cm"; "adept at
+// camouflage ... can change colour frequently, but also can change the patterns
+// on and texture of its skin. As it moves across the seabed it makes changes in
+// its colouring and appearance to match the substrate". Here the mottled red-
+// brown and cream it wears hunting the reef by day, the dark EYE-SPOT ringed
+// pale at the base of each side (its ocellus), the mantle raised behind the
+// eyes, and the eight arms spread on the bed -- curling, a wave passing round
+// them as it crawls. Drawn at twice life: a 0.32 m mantle, 1.5 m arms. Nose at
+// y = 0 is its leading arms; the mantle trails, as a crawling octopus's does.
+inline constexpr int kOctopusFrames = kOctopusFramesN;
+inline VoxModel octopusFrame(int f) {
+    const float ph = 6.2831853f * float(f) / float(kOctopusFrames);
+    const float armL = 1.30f;
+    SeaGrid g(2.0f * armL + 0.3f, 2.0f * armL + 0.5f, 0.90f);
+    const uint8_t red0 = g.add(150, 74, 56), red1 = g.add(128, 62, 48), cream = g.add(214, 186, 150), dark = g.add(62, 34, 30);
+    const uint8_t suck = g.add(230, 206, 180), eye = g.add(16, 12, 10), ring = g.add(220, 200, 150);
+    const F3 hub{0.0f, armL + 0.05f, -0.30f};   // where the arms meet, on the bed
+    // THE MANTLE AND HEAD: a bag raised behind the eyes, swelling with its breath
+    const float breath = 1.0f + 0.05f * std::sin(ph * 2.0f);
+    const F3 mantleC = hub + F3{0.0f, 0.24f, 0.22f};
+    for (int z = 0; z < g.SZ; ++z)
+        for (int y = 0; y < g.SY; ++y)
+            for (int x = 0; x < g.SX; ++x) {
+                const F3 p = g.cell(x, y, z);
+                const bool inM = inEll(p, mantleC, F3{0.17f * breath, 0.26f, 0.17f * breath}) <= 1.0f;
+                const bool inH = inEll(p, hub + F3{0.0f, -0.02f, 0.06f}, F3{0.19f, 0.17f, 0.12f}) <= 1.0f;
+                if (!inM && !inH) continue;
+                const float h = hashf(int(p.x * 12.0f), int(p.y * 12.0f), int(p.z * 12.0f), 0x0C7Au);
+                g.at(x, y, z) = h < 0.22f ? cream : h < 0.30f ? dark : (h < 0.65f ? red0 : red1);
+            }
+    // THE ARMS: eight, spread round the hub, each a curling line tapering from
+    // two cells to one; the wave goes round them in turn (the crawl)
+    for (int a = 0; a < 8; ++a) {
+        // spread mostly forward and to the sides; the back pair hug the mantle
+        const float base = -3.14159265f * 0.5f + (float(a) + 0.5f) * (6.2831853f / 8.0f);
+        const float ang0 = base + 0.12f * std::sin(ph + float(a) * 0.785f);
+        const float curl = 0.45f * std::sin(ph + float(a) * 1.3f);
+        const float reach = armL * (a == 3 || a == 4 ? 0.78f : 1.0f) * (0.88f + 0.12f * std::cos(ph + float(a) * 0.785f));
+        F3 prev = hub;
+        float ang = ang0;
+        for (int k = 1; k <= 20; ++k) {
+            const float t = float(k) / 20.0f;
+            ang += curl * 0.06f * t * 2.0f;   // the curl grows toward the tip
+            const float lift = 0.10f * std::sin(3.14159265f * t) * (0.6f + 0.4f * std::sin(ph + float(a)));
+            const F3 q = hub + F3{std::sin(ang) * reach * t, -std::cos(ang) * reach * t, lift + (t > 0.85f ? 0.06f * curl : 0.0f)};
+            const float hh = hashf(a, k, 3, 0x0C7Bu);
+            const uint8_t c = hh < 0.25f ? cream : (hh < 0.6f ? red0 : red1);
+            g.line(prev, q, c, true);
+            if (t < 0.45f) g.line(prev + F3{0.0f, 0.0f, -0.06f}, q + F3{0.0f, 0.0f, -0.06f}, suck, false);   // the suckers beneath, thick near the hub
+            prev = q;
+        }
+    }
+    // THE EYES, raised either side of the head, and the ringed eye-spot below each
+    for (int s = -1; s <= 1; s += 2) {
+        g.put(hub + F3{float(s) * 0.17f, 0.02f, 0.14f}, eye, true);
+        g.put(hub + F3{float(s) * 0.20f, -0.06f, 0.0f}, dark, true);
+        g.put(hub + F3{float(s) * 0.20f, -0.16f, 0.0f}, ring, true);
+    }
+    return g.m;
+}
+
+inline VoxModel frame(Species sp, int f) {
+    if (sp == kSeaTurtle) return turtleFrame(f);
+    if (sp == kDolphin) return dolphinFrame(f);
+    if (sp == kStingray) return rayFrame(f);
+    if (sp == kOctopus) return octopusFrame(f);
+    return render(sp, poseOf(f, framesOf(sp)));
+}
 
 // "gen_salmon" / "gen_bass" / ... -> the species, or -1.
 inline int speciesOfDir(const std::string &dir) {
@@ -402,7 +906,10 @@ inline int speciesOfDir(const std::string &dir) {
     static const char *kN[kSpeciesCount] = {"gen_salmon", "gen_bass", "gen_koi", "gen_minnow",
                                             "gen_catfish", "gen_bluegill", "gen_betta", "gen_cod",
                                             "gen_goldfish", "gen_pike", "gen_walleye", "gen_laketrout",
-                                            "gen_perch"};
+                                            "gen_perch", "gen_bowfin", "gen_gar", "gen_yellowtang",
+                                            "gen_moorishidol", "gen_parrotfish", "gen_triggerfish",
+                                            "gen_reefshark", "gen_seaturtle", "gen_dolphin", "gen_stingray",
+                                            "gen_octopus"};
     for (int k = 0; k < kSpeciesCount; ++k)
         if (leaf == kN[k]) return k;
     return -1;

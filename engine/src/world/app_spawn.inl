@@ -262,7 +262,8 @@
                 // first one's points in the same order and its first keeper is
                 // whatever the water gate rejected first -- which is a spot
                 // chosen by the gate it just stopped applying.
-                const float x = -halfX + 2.0f * halfX * hashUnit(seed + 11u + uint32_t(pass) * 4u, i);
+                const float x = (t.usingDem() ? t.dem().originX() : 0.0f) - halfX +
+                                2.0f * halfX * hashUnit(seed + 11u + uint32_t(pass) * 4u, i);
                 const float z = -halfZ + 2.0f * halfZ * hashUnit(seed + 13u + uint32_t(pass) * 4u, i);
                 if (!(t.woodBit(x, z) & want)) continue;
                 // The same two hard gates the scoring loop opens with -- well
@@ -381,12 +382,18 @@
             const DemField &d = t.dem();
             const float hx = std::max(10.0f, 0.5f * d.spanX() - 300.0f);
             const float hz = std::max(10.0f, 0.5f * d.spanZ() - 300.0f);
-            auto pine = [&](float x, float z) { return (t.woodBit(x, z) & kWoodPine) != 0; };
+            // ...IN THE TROPICS NOW (user 2026-10-02: "make the player spawn in the tropics
+            // automatically") -- the same roll, its wood the tropics' where the world has
+            // them, and never on the beach
+            const bool trop = t.hasTropicsMap();
+            auto pine = [&](float x, float z) {
+                return trop ? (t.tropicsAt(x, z) && !t.tropicsBeach(x, z)) : (t.woodBit(x, z) & kWoodPine) != 0;
+            };
             float bx = opt_.camX, bz = opt_.camZ;
             int best = -1;
             for (uint32_t k = 0; k < 800 && best < 3; ++k) {
                 const uint32_t h = seed * 2654435761u + k * 40503u;
-                const float x = (hashUnit(0x51A7u + h, 1u) * 2.0f - 1.0f) * hx;
+                const float x = d.originX() + (hashUnit(0x51A7u + h, 1u) * 2.0f - 1.0f) * hx;
                 const float z = (hashUnit(0x9E3Bu + h, 2u) * 2.0f - 1.0f) * hz;
                 if (!pine(x, z) || !pine(x + 150.0f, z) || !pine(x - 150.0f, z) || !pine(x, z + 150.0f) ||
                     !pine(x, z - 150.0f))
@@ -409,8 +416,8 @@
             if (best > 0) {
                 opt_.camX = bx;
                 opt_.camZ = bz;
-                std::printf("  spawn    rolled a place in the pine wood: %.0f, %.0f (--spawn %u to come back)\n",
-                            double(bx), double(bz), unsigned(seed));
+                std::printf("  spawn    rolled a place in the %s: %.0f, %.0f (--spawn %u to come back)\n",
+                            trop ? "tropics" : "pine wood", double(bx), double(bz), unsigned(seed));
                 std::fflush(stdout);
             }
         }

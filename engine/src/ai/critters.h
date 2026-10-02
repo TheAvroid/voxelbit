@@ -660,7 +660,7 @@ class Critters {
                         frogHop_.size(), frogRib_.size(), frogTon_.size(), kFrogCount,
                         double(kFrogShoreM));
         if (!genHop_.empty())
-            std::printf("  red-eyed tree frog %zu hop + %zu ribbet + %zu tongue frames (grown), %d slots, the swamp only\n",
+            std::printf("  red-eyed tree frog %zu hop + %zu ribbet + %zu tongue frames (grown), %d slots, the swamp and the tropics\n",
                         genHop_.size(), genRib_.size(), genTon_.size(), kSwampFrogCount);
         return ready_;
     }
@@ -1800,7 +1800,10 @@ class Critters {
                 // banks and nothing else, and this frog no longer takes those.
                 if (birch_) {
                     const uint8_t w = birch_(b.x, b.z);
-                    if (swampSlot ? !(w & kWoodSwamp) : !(w & (kWoodBirch | kWoodOak))) continue;
+                    // ...AND THE TROPICS (user 2026-10-01: "add the green frog to the tropics
+                    // from the swamp") -- the red-eyed tree frog is a rainforest frog: its
+                    // slots take the tropics' banks (streams, the fishpond) as well
+                    if (swampSlot ? !(w & (kWoodSwamp | kWoodTropics)) : !(w & (kWoodBirch | kWoodOak))) continue;
                 }
                 // ...AND NOT UP AGAINST A TRUNK. A bank spot is chosen from
                 // the shoreline and the shoreline runs right past the trees on

@@ -104,6 +104,7 @@
 #include "world/borealgen.h"
 #include "world/erraticgen.h"
 #include "world/oakfloorgen.h"
+#include "world/islandfloorgen.h"
 #include "world/oakgen.h"
 #include "world/shrubgen.h"
 #include "world/plantgen.h"
@@ -111,6 +112,8 @@
 #include "world/desertgen.h"
 #include "world/desertstone.h"
 #include "world/swampgen.h"
+#include "world/palmgen.h"
+#include "world/islandgen.h"
 #include "world/arcticgen.h"
 #include "voxel/vox.h"
 #include "world/voxelworld.h"
@@ -397,7 +400,9 @@ constexpr int kBirdSlots = 96;
 // 144: +54 for the lily pads, which reach the chunk ring now and needed the
 // count to follow the area -- see kLilyCount. lake.h static_asserts the exact
 // sum, so this number and that one move together or nothing builds.
-constexpr int kLakeSlots = 441;   // + 12, the swamp's bowfin 6 and gar 6 (2026-09-30)
+constexpr int kLakeSlots = 498;   // + 57, the tropics' sea: tang 14, idol 6, parrotfish 8, humuhumu 5, shark 3,
+                                  //   turtle 5, dolphin 8, stingray 4, octopus 4 (2026-10-02)
+// was: constexpr int kLakeSlots = 441;   // + 12, the swamp's bowfin 6 and gar 6 (2026-09-30)
 // was: constexpr int kLakeSlots = 429;   // + 256 still far lily pads (2026-09-30) -- see LakeLife::farPadTick
 // was: constexpr int kLakeSlots = 173;   // + 4 loons (2026-09-30)
 // was: constexpr int kLakeSlots = 169;   // + 32, the Boundary Waters' pike 6, walleye 8, lake trout 6, perch 12 (2026-09-30)
@@ -467,7 +472,12 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 324;   // + 8 turtles and 6 cottonmouths, the swamp's (2026-09-30)
+constexpr int kMarchSlots = 391;   // + 8 elk (2026-10-02)
+// was: constexpr int kMarchSlots = 383;   // + 8 iguanas and 9 wild boar (2026-10-02)
+// was: constexpr int kMarchSlots = 366;   // + 5 gorilla infants and 10 ghost crabs (2026-10-02)
+// was: constexpr int kMarchSlots = 351;   // + 18: the tropics' gorillas 8 + 3 silverbacks, 4 orangutans, 2 jaguars, 1 panther (2026-10-02)
+// was: constexpr int kMarchSlots = 333;   // + 9 spider monkeys, the tropics' (2026-10-01)
+// was: constexpr int kMarchSlots = 324;   // + 8 turtles and 6 cottonmouths, the swamp's (2026-09-30)
 // was: constexpr int kMarchSlots = 310;   // + 6 alligators, the swamp's twelve (2026-09-30)
 // was: constexpr int kMarchSlots = 304;   // + 41, the Boundary Waters' (whitetail 8 + 4, wolf 6, beaver 4, hare 6,
                                    //   chipmunk 8, grouse 5 -- the birch overhaul, user 2026-09-30)
@@ -2768,6 +2778,9 @@ class World {
     // drawn at farStep voxels a cell -- see world/lodmesh.h. farChunks <=
     // viewChunks turns it off. app_load.inl sets both.
     int farChunks = 30;
+    // THE HORIZON (2026-10-01): coarse tiles past the far ring out to this many
+    // metres -- see lodmesh.h meshHorizonTile and updateHorizon. 0 = off.
+    float horizonM = 0.0f;   // set from Options::horizonM at load; off by default
     int farStep = 4;
     // The far ring starts this many chunks INSIDE the near disc's edge, so a
     // chunk leaving the near disc already has its far form resident and never
@@ -5984,6 +5997,19 @@ class World {
                     m.albedo = Vec3{srgbToLinearF(c[0] / 255.0f), srgbToLinearF(c[1] / 255.0f),
                                     srgbToLinearF(c[2] / 255.0f)};
                     put(size_t(arcticTable_) + size_t(mat::GROUND_0 + k), m);
+                }
+            }
+        }
+        // THE ISLAND'S OWN GROUND RAMP over its copy -- see tropicsTable_. The
+        // sidecar's `ramp island` line is already the floor (seven leaf-litter to
+        // sandy-soil tones, three of beach sand), so it goes in as it is.
+        if (tropicsTable_ != 0u) {
+            if (const VoxelTerrain::JoinRamp *r = terrain.joinRamp("tropics")) {
+                for (int k = 0; k < int(mat::GROUND_COUNT); ++k) {
+                    MaterialLook m = wood[size_t(mat::GROUND_0 + k)];
+                    m.albedo = Vec3{srgbToLinearF(float(r->rgb[k * 3]) / 255.0f), srgbToLinearF(float(r->rgb[k * 3 + 1]) / 255.0f),
+                                    srgbToLinearF(float(r->rgb[k * 3 + 2]) / 255.0f)};
+                    put(size_t(tropicsTable_) + size_t(mat::GROUND_0 + k), m);
                 }
             }
         }
@@ -18683,6 +18709,8 @@ class World {
         if (terrain.hasDesertMap() && terrain.joinRamp("desert")) take(desertTable_);
         // ...AND THE ARCTIC'S, the same way (its block kept its own ramp: vbjoin --append-east).
         if (terrain.hasArcticMap() && terrain.joinRamp("arctic")) take(arcticTable_);
+        // ...AND THE ISLAND'S SAND AND LITTER (2026-10-01).
+        if (terrain.hasTropicsMap() && terrain.joinRamp("tropics")) take(tropicsTable_);
         if (slot == modelTables_) return modelTables_;   // nothing new to do
         modelTables_ = slot;
         // THE CAPACITY CHANGES HERE AND ONLY HERE, which is what lets
@@ -19486,6 +19514,7 @@ class World {
             adoptFar(std::move(farBatch));
             changed = true;
         }
+        changed |= updateHorizon(cx, cz, changed);
         ul(4);
         // Only worth a pass when something could have changed what lingers.
         if (lastAdopted_ > 0 || !farBatch.empty() || lingerCheck_) {
@@ -20532,6 +20561,7 @@ class World {
         Staged staged;
         long long key = 0;       // the chunk to hand the compacted structure to
         bool farRing = false;    // ...in far_ rather than chunks_
+        int horizonSub = -1;     // ...or sub-mesh `horizonSub` of horizon_[key]
         Blas *direct = nullptr;  // ...or, at load time, this Blas
         // ...or a held model, by index, REBUILT WHILE THE GAME RAN. See
         // recordHeldBuild. The generation is what makes that safe: the same
@@ -20647,6 +20677,7 @@ class World {
     // counts generateModels records so loadChaparral can lay out the ranges.
     std::vector<ModelTemplate> chaparral_;
     int chapBoreal_ = 0, chapLily_ = 0, chapOak_ = 0;
+    int chapTropics_ = 0;   // the island's ground plants, last in the kind-9 set (islandfloorgen.h)
     // While true, loadModelSet mints nothing in the wood's shared table -- see
     // loadChaparral.
     bool privateOnly_ = false;
@@ -21533,6 +21564,53 @@ class World {
     // same chunkKey as the near ring -- a key can be in both at once, which is
     // what lets the far form stay until the near one arrives.
     std::map<long long, FarChunk> far_;
+    // -- THE HORIZON (2026-10-01) -- see updateHorizon --------------------------
+    struct HorizonSub {
+        Blas blas;
+        uint32_t triOffset = TriPool::kInvalid;
+        size_t tris = 0;
+    };
+    struct HorizonTile {
+        int level = 0, tx = 0, tz = 0, step = 0;
+        HorizonSub sub[4];
+    };
+    struct HorizonJob {
+        long long key = 0;
+        int level = 0, tx = 0, tz = 0, step = 0;
+        float d2 = 0.0f;
+    };
+    struct HorizonDone {
+        HorizonJob job;
+        HorizonMesh mesh;
+    };
+    // Two threads of its own: a tile is 4-17k height samples, and the chunk
+    // mesher's workers are the near ring's -- the horizon never waits on them
+    // or makes them wait.
+    struct HorizonWorker {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::vector<HorizonJob> jobs;
+        std::vector<HorizonDone> done;
+        bool quit = false;
+        std::vector<std::thread> th;
+        ~HorizonWorker() {
+            {
+                std::lock_guard<std::mutex> l(mu);
+                quit = true;
+            }
+            cv.notify_all();
+            for (std::thread &t : th)
+                if (t.joinable()) t.join();
+        }
+    };
+    std::unordered_map<long long, HorizonTile> horizon_;
+    std::unordered_map<long long, int> horizonWant_;     // key -> the step it should be at
+    std::unordered_map<long long, int> horizonAsked_;    // key -> the step asked for
+    std::vector<std::pair<long long, int>> horizonDraw_; // (key, sub) planned into the TLAS
+    int horizonCx_ = INT_MIN, horizonCz_ = INT_MIN;
+    size_t horizonTris_ = 0;
+    float horizonX0_ = -1e30f, horizonX1_ = 1e30f, horizonZ0_ = -1e30f, horizonZ1_ = 1e30f;   // the measured world
+    HorizonWorker horizonWork_;   // declared after `terrain`: joined before it dies
     std::unordered_map<long long, int> farWanted_;
     std::unordered_map<long long, int> farRequested_;
     // The subset of farWanted_ that is a placeholder inside the detail disc --
@@ -21695,10 +21773,12 @@ class World {
     // its model tables; only the ground band differs.
     uint32_t desertTable_ = 0;
     uint32_t arcticTable_ = 0;   // the Lyngen block's own ramp, the same way (2026-09-29)
+    uint32_t tropicsTable_ = 0;   // Sanibel's sand and leaf litter, the same way (2026-10-01)
     uint32_t terrainTableAt(int cx, int cz) const {
-        if (desertTable_ == 0u && arcticTable_ == 0u) return 0u;
+        if (desertTable_ == 0u && arcticTable_ == 0u && tropicsTable_ == 0u) return 0u;
         const float x = (float(cx) + 0.5f) * CHUNK_M, z = (float(cz) + 0.5f) * CHUNK_M;
         if (arcticTable_ != 0u && terrain.arcticMapAt(x, z) >= 0.5f) return arcticTable_;
+        if (tropicsTable_ != 0u && terrain.tropicsAt(x, z)) return tropicsTable_;
         return (desertTable_ != 0u && terrain.desertMapAt(x, z) >= 0.5f) ? desertTable_ : 0u;
     }
     // A PALETTE NOTHING RENDERS. It exists only so privateModelEntry can ask
@@ -22217,6 +22297,9 @@ class World {
             // been rebuilt. Dropping it costs a buffer and a descriptor and
             // nothing else ever knew about it -- the same argument the chunk
             // branch below makes for an evicted chunk.
+        } else if (p.horizonSub >= 0) {
+            auto it = horizon_.find(p.key);
+            if (it != horizon_.end()) it->second.sub[p.horizonSub].blas = std::move(b);
         } else {
             // The chunk may have been evicted while this was in flight, in
             // which case the compacted structure is simply dropped -- it is a
@@ -22508,6 +22591,10 @@ class World {
     // loose builds answer false and keep their own rules.
     bool staleChunkBuild(const PendingCompact &p) const {
         if (p.direct || p.held >= 0 || p.flyer >= 0 || p.key == kNoOwner) return false;
+        if (p.horizonSub >= 0) {
+            const auto it = horizon_.find(p.key);
+            return it == horizon_.end() || it->second.sub[p.horizonSub].blas.as.get() != p.staged.as.get();
+        }
         if (p.farRing) {
             const auto it = far_.find(p.key);
             return it == far_.end() || it->second.blas.as.get() != p.staged.as.get();
@@ -22521,6 +22608,26 @@ class World {
     // structures, which are perfectly good structures -- they are simply bigger
     // than they need to be, and that is a problem for three frames from now.
     // -----------------------------------------------------------------------
+    Blas recordHorizonBuild(const VoxMesh &m, long long key, int sub) {
+        const auto t0 = std::chrono::steady_clock::now();
+        CompactGroup &grp = openGroup();
+        Staged g = recordBuild(m, &grp);
+        Blas raw;
+        raw.buffer = g.uncompacted;
+        raw.as = g.as;
+        PendingCompact p;
+        p.staged = std::move(g);
+        p.key = key;
+        p.horizonSub = sub;
+        grp.epoch = epoch_;
+        grp.items.push_back(std::move(p));
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        buildMs_ += ms;
+        prof_.blasMs += ms;
+        ++prof_.blasCalls;
+        return raw;
+    }
+
     Blas recordChunkBuild(const VoxMesh &m, long long key, bool farRing = false) {
         const auto t0 = std::chrono::steady_clock::now();
         CompactGroup &grp = openGroup();
@@ -23806,6 +23913,29 @@ class World {
                         mesher_.swampTreeCount);
             loadMark("    trees: swamp");
         }
+        // -- ...AND THE ISLAND'S (2026-10-01) -----------------------------------------
+        // [tropicsPalmBase, + tropicsPalmCount) palmgen's slots, then [tropicsTreeBase,
+        // + tropicsTreeCount) islandgen's; their own colour tables, the oaks' foliage.
+        mesher_.tropicsPalmBase = mesher_.tropicsTreeBase = int(pines_.size());
+        mesher_.tropicsPalmCount = mesher_.tropicsTreeCount = 0;
+        if (terrain.hasTropicsMap() && genModels_.count(tropicsPalmPath(0))) {
+            std::vector<std::string> pp, tp;
+            for (int i = 0; i < palmgen::kCount; ++i) pp.push_back(tropicsPalmPath(i));
+            for (int i = 0; i < islandgen::kCount; ++i) tp.push_back(tropicsTreePath(i));
+            privateOnly_ = true;
+            loadModelSet(pp, &pines_, false, false, 0u, /*perches=*/true, /*upscale=*/0,
+                         /*colourSink=*/nullptr, /*stemId=*/mat::AIR, /*solidify=*/true, /*matchTol=*/30);
+            if (int(pines_.size()) - mesher_.tropicsPalmBase == palmgen::kCount) mesher_.tropicsPalmCount = palmgen::kCount;
+            mesher_.tropicsTreeBase = int(pines_.size());
+            loadModelSet(tp, &pines_, false, false, 0u, /*perches=*/true, /*upscale=*/0,
+                         /*colourSink=*/nullptr, /*stemId=*/mat::AIR, /*solidify=*/true, /*matchTol=*/30);
+            if (int(pines_.size()) - mesher_.tropicsTreeBase == islandgen::kCount) mesher_.tropicsTreeCount = islandgen::kCount;
+            privateOnly_ = false;
+            std::printf("  island   %d palms (coconut, silver, thatch, cabbage), %d broadleaves (red and black mangrove, "
+                        "sea grape, gumbo limbo, buttonwood)\n",
+                        mesher_.tropicsPalmCount, mesher_.tropicsTreeCount);
+            loadMark("    trees: island");
+        }
         // -- ...AND A DESERT HAS NO TREES, WHICH IS NOT A FAILURE ---------
         //
         // Every other pinned world loads one set and this one loads none, so
@@ -24197,16 +24327,20 @@ class World {
         mesher_.padBase_ = 0, mesher_.padCount_ = 0;
         const int nSg = shrubgen::kSgShrubCount;
         const int oakFloor0 = nSg + chapBoreal_ + chapLily_;
-        const bool laidOut = int(chaparral_.size()) == oakFloor0 + chapOak_;
+        const int tropicsFloor0 = oakFloor0 + chapOak_;
+        const bool laidOut = int(chaparral_.size()) == tropicsFloor0 + chapTropics_;
         for (size_t i = 0; i < chaparral_.size(); ++i) {
             const int k = int(i);
             mesher_.chaparralSpecies.push_back(k < nSg                         ? shrubgen::sgSpeciesOf(k)
                                                : k < nSg + chapBoreal_        ? borealgen::bgSpeciesOf(k - nSg)
                                                : k < oakFloor0                 ? ChunkMesher::kPadSpecies
-                                                                               : oakfloorgen::ofSpeciesOf(k - oakFloor0));
+                                               : k < tropicsFloor0              ? oakfloorgen::ofSpeciesOf(k - oakFloor0)
+                                                                               : islandfloorgen::ifSpeciesOf(k - tropicsFloor0));
         }
         mesher_.oakFloorBase_ = (laidOut && chapOak_ > 0) ? oakFloor0 : 0;
         mesher_.oakFloorCount_ = (laidOut && chapOak_ > 0) ? chapOak_ : 0;
+        mesher_.tropicsFloorBase_ = (laidOut && chapTropics_ > 0) ? tropicsFloor0 : 0;
+        mesher_.tropicsFloorCount_ = (laidOut && chapTropics_ > 0) ? chapTropics_ : 0;
         if (laidOut && chapBoreal_ > 0) mesher_.borealBase_ = nSg;
         mesher_.sierraDeadSlots_.clear();
         if (laidOut && chapBoreal_ > 0)
@@ -24472,6 +24606,8 @@ class World {
     std::string desertTreePath(int i) const { return decorDir + "/desert/tree_gen_" + std::to_string(i + 1) + ".vox"; }
     std::string desertStonePath(int i) const { return decorDir + "/rocks/desert_gen_" + std::to_string(i + 1) + ".vox"; }
     std::string swampTreePath(int i) const { return decorDir + "/swamp/tree_gen_" + std::to_string(i + 1) + ".vox"; }
+    std::string tropicsPalmPath(int i) const { return decorDir + "/island/palm_gen_" + std::to_string(i + 1) + ".vox"; }
+    std::string tropicsTreePath(int i) const { return decorDir + "/island/tree_gen_" + std::to_string(i + 1) + ".vox"; }
     std::string swampShrubPath(int i) const { return decorDir + "/swamp/shrub_gen_" + std::to_string(i + 1) + ".vox"; }
     std::string arcticShrubPath(int i) const { return decorDir + "/arctic/shrub_gen_" + std::to_string(i + 1) + ".vox"; }
     // -- THE GENERATED MODELS, CACHED ON DISK (user 2026-09-28: "make the game
@@ -24520,6 +24656,9 @@ class World {
                                           {"engine/src/world/desertgen.h", "", ""},
                                           {"engine/src/world/desertstone.h", "", ""},
                                           {"engine/src/world/swampgen.h", "", ""},
+                                          {"engine/src/world/palmgen.h", "", ""},
+                                          {"engine/src/world/islandgen.h", "", ""},
+                                          {"engine/src/world/islandfloorgen.h", "", ""},
                                           {"engine/src/world/arcticgen.h", "", ""},
                                           {"engine/src/voxel/vox.h", "", ""},
                                           {"engine/src/core/noise.h", "", ""},
@@ -24540,9 +24679,10 @@ class World {
     }
     std::string genCacheKey() const {
         char buf[200];
-        std::snprintf(buf, sizeof buf, "GENMODELS4|%s|%d%d%d%d%d%d", genCodeStamp().c_str(), int(treeSnowWanted()),
+        std::snprintf(buf, sizeof buf, "GENMODELS5|%s|%d%d%d%d%d%d", genCodeStamp().c_str(), int(treeSnowWanted()),
                       int(terrain.sierraShrubs), int(terrain.hasOakMap()), int(terrain.birch()),
-                      int(terrain.hasDesertMap()), int(terrain.hasSwampMap()) + 2 * int(terrain.hasArcticMap()));
+                      int(terrain.hasDesertMap()),
+                      int(terrain.hasSwampMap()) + 2 * int(terrain.hasArcticMap()) + 4 * int(terrain.hasTropicsMap()));
         return std::string(buf) + "|" + pineDir + "|" + decorDir + "|" + birchDir + "|" + oakDir + "|" +
                cactusDir + "|" + shrubDir;
     }
@@ -24569,6 +24709,7 @@ class World {
         genPut32(b, uint32_t(key.size()));
         b.insert(b.end(), key.begin(), key.end());
         genPut32(b, uint32_t(chapBoreal_)), genPut32(b, uint32_t(chapLily_)), genPut32(b, uint32_t(chapOak_));
+        genPut32(b, uint32_t(chapTropics_));
         genPut32(b, uint32_t(genModels_.size()));
         for (const auto &kv : genModels_) {
             genPut32(b, uint32_t(kv.first.size()));
@@ -24639,8 +24780,10 @@ class World {
         if (!genGet32(b, o, &n) || o + n > b.size()) return false;
         if (std::string(reinterpret_cast<const char *>(&b[o]), n) != genCacheKey()) return false;
         o += n;
-        uint32_t cb = 0, cl = 0, co = 0, entries = 0;
-        if (!genGet32(b, o, &cb) || !genGet32(b, o, &cl) || !genGet32(b, o, &co) || !genGet32(b, o, &entries)) return false;
+        uint32_t cb = 0, cl = 0, co = 0, ci = 0, entries = 0;
+        if (!genGet32(b, o, &cb) || !genGet32(b, o, &cl) || !genGet32(b, o, &co) || !genGet32(b, o, &ci) ||
+            !genGet32(b, o, &entries))
+            return false;
         std::unordered_map<std::string, std::vector<VoxModel>> out;
         for (uint32_t e = 0; e < entries; ++e) {
             uint32_t kl = 0, nm = 0;
@@ -24674,7 +24817,7 @@ class World {
             out[key] = std::move(ms);
         }
         genModels_ = std::move(out);
-        chapBoreal_ = int(cb), chapLily_ = int(cl), chapOak_ = int(co);
+        chapBoreal_ = int(cb), chapLily_ = int(cl), chapOak_ = int(co), chapTropics_ = int(ci);
         return true;
     }
 
@@ -24729,6 +24872,10 @@ class World {
         auto fShrubs = run([shrubs] { return shrubs ? generateSierraShrubs(0x5C4A5EEDu) : std::vector<VoxModel>{}; });
         auto fBoreal = run([shrubs] { return shrubs ? generateBorealUnderstory(0xB0E45EEDu) : std::vector<VoxModel>{}; });
         auto fPads = run([shrubs] { return shrubs ? generateLilyPads(0x11E5EEDu) : std::vector<VoxModel>{}; });
+        // THE ISLAND'S GROUND PLANTS (islandfloorgen.h): kind 9, last in the set.
+        auto fTropicsFloor = run([shrubs, this] {
+            return shrubs && terrain.hasTropicsMap() ? generateIslandFloor(0x15F1005Eu) : std::vector<VoxModel>{};
+        });
         auto fOakFloor =
             run([shrubs, oakWood] { return shrubs && oakWood ? generateOakFloor(0x0F1005EDu) : std::vector<VoxModel>{}; });
         auto fOaks = run([oakWood] { return oakWood ? oakgen::generateOakSet(0x0A4E5EEDu) : std::vector<VoxModel>{}; });
@@ -24763,6 +24910,10 @@ class World {
             return desertgen::dgGrow(desertgen::kTreeSlots[k], desertgen::dgSlotSeed(0xDE5E27EDu, 3, k));
         });
         auto fDStones = perSlot(desertWood, stonegen::kSgSlots, [](int k) { return desertstone::dsGenerateOne(k, 0xDE5E57EDu); });
+        // THE ISLAND'S PALMS (palmgen.h) AND BROADLEAVES (islandgen.h, grown by pgTree).
+        const bool tropicsWood = terrain.hasTropicsMap();
+        auto fPalms = perSlot(tropicsWood, palmgen::kCount, [](int k) { return palmgen::grow(0x9A1A5EEDu, k); });
+        auto fIsTrees = perSlot(tropicsWood, islandgen::kCount, [](int k) { return islandgen::grow(0x15A7DEEDu, k); });
         // THE CYPRESS SWAMP'S TREES AND UNDERSTORY (swampgen.h).
         const bool swampWood = terrain.hasSwampMap();
         auto fSTrees = perSlot(swampWood, swampgen::kTreeCount, [](int k) {
@@ -24793,15 +24944,17 @@ class World {
         // Sierra's shrubs, then the Boundary Waters' understory (whose last slots
         // are the Sierra's logs and stumps), the lily pads, the oak wood's floor.
         {
-            std::vector<VoxModel> sh = fShrubs.get(), bo = fBoreal.get(), pads = fPads.get(), of = fOakFloor.get();
+            std::vector<VoxModel> sh = fShrubs.get(), bo = fBoreal.get(), pads = fPads.get(), of = fOakFloor.get(),
+                                  isf = fTropicsFloor.get();
             if (shrubs) {
                 std::vector<VoxModel> &set = genModels_[decorDir + "/chaparral.vox"];
                 set = std::move(sh);
-                chapBoreal_ = 0, chapLily_ = 0, chapOak_ = 0;
+                chapBoreal_ = 0, chapLily_ = 0, chapOak_ = 0, chapTropics_ = 0;
                 for (VoxModel &m : bo) set.push_back(std::move(m));
                 chapBoreal_ = borealgen::kBgCount;
                 for (VoxModel &m : pads) set.push_back(std::move(m)), ++chapLily_;
                 for (VoxModel &m : of) set.push_back(std::move(m)), ++chapOak_;
+                for (VoxModel &m : isf) set.push_back(std::move(m)), ++chapTropics_;
             }
         }
         // THE MEASURED OAK WOOD'S TREES AND STONES -- see loadPines and loadRocks.
@@ -24844,6 +24997,10 @@ class World {
             for (size_t i = 0; i < swt.size(); ++i) genModels_[swampTreePath(int(i))] = {std::move(swt[i])};
             for (size_t i = 0; i < sws.size(); ++i) genModels_[swampShrubPath(int(i))] = {std::move(sws[i])};
             if (!swt.empty()) std::printf("  generated the swamp: %zu trees, %zu understory\n", swt.size(), sws.size());
+            std::vector<VoxModel> ipm = collect(fPalms), itr = collect(fIsTrees);
+            for (size_t i = 0; i < ipm.size(); ++i) genModels_[tropicsPalmPath(int(i))] = {std::move(ipm[i])};
+            for (size_t i = 0; i < itr.size(); ++i) genModels_[tropicsTreePath(int(i))] = {std::move(itr[i])};
+            if (!ipm.empty()) std::printf("  generated the island: %zu palms, %zu broadleaves\n", ipm.size(), itr.size());
             std::vector<VoxModel> ash = collect(fAShrubs);
             for (size_t i = 0; i < ash.size(); ++i) genModels_[arcticShrubPath(int(i))] = {std::move(ash[i])};
             if (!ash.empty()) std::printf("  generated the arctic: %zu winter shrubs\n", ash.size());
@@ -27015,6 +27172,254 @@ private:
         return f == far_.end();
     }
 
+    // -----------------------------------------------------------------------
+    // THE HORIZON (2026-10-01) -- land past the far ring, kilometres of it.
+    //
+    // (user, at Kualoa: "I want to see mountains and cliffs".) Two levels of
+    // world-fixed tile: 819.2 m TILES (8192 voxels) meshed whole at 12.8 m
+    // cells within 3.5 km and 25.6 m past it, and, within kHorizonSplitM of the
+    // camera, each tile SPLIT into sixteen 204.8 m SUBTILES at 6.4 m. A subtile
+    // that lies wholly inside the far ring is not drawn (the ring is the ground
+    // there); one that reaches past it is, and where it overlaps the ring it is
+    // buried -- meshHorizonTile puts it under the true ground. Subtiles keep the
+    // overlap within ~290 m of the ring's edge, never near the player's water.
+    //
+    // Tiles are meshed once on two threads of their own and kept while in
+    // range; walking only changes which are DRAWN. A tile that is waiting for
+    // its replacement (whole -> split, or the other way) keeps drawing.
+    // -----------------------------------------------------------------------
+    static constexpr int kHorizonTileVox = 8192, kHorizonSubVox = 2048;
+    static constexpr float kHorizonSplitM = 1600.0f, kHorizonMidM = 3500.0f;
+    static long long horizonKey(int level, int tx, int tz) {
+        return ((long long)level << 56) ^ ((long long)(uint32_t(tx) & 0xFFFFFFu) << 28) ^ (long long)(uint32_t(tz) & 0xFFFFFFFu);
+    }
+    size_t horizonTris() const { return horizonTris_; }
+    size_t horizonTiles() const { return horizon_.size(); }
+
+    void horizonThread() {
+        LodScratch sc;
+        for (;;) {
+            HorizonJob job;
+            {
+                std::unique_lock<std::mutex> l(horizonWork_.mu);
+                horizonWork_.cv.wait(l, [&] { return horizonWork_.quit || !horizonWork_.jobs.empty(); });
+                if (horizonWork_.quit) return;
+                // nearest first: the list is short (hundreds), a scan is nothing
+                size_t best = 0;
+                for (size_t k = 1; k < horizonWork_.jobs.size(); ++k)
+                    if (horizonWork_.jobs[k].d2 < horizonWork_.jobs[best].d2) best = k;
+                job = horizonWork_.jobs[best];
+                horizonWork_.jobs[best] = horizonWork_.jobs.back();
+                horizonWork_.jobs.pop_back();
+            }
+            HorizonDone d;
+            d.job = job;
+            const int span = job.level == 1 ? kHorizonTileVox : kHorizonSubVox;
+            const VoxelTerrain &t = terrain;
+            meshHorizonTile(t, job.tx * span, job.tz * span, span / job.step, job.step, sc, d.mesh,
+                            [&t, this](float x, float z) {
+                                if (x < horizonX0_ || x > horizonX1_ || z < horizonZ0_ || z > horizonZ1_) return -1;
+                                if (t.arcticMapAt(x, z) >= 0.5f) return 2;
+                                if (t.tropicsAt(x, z)) return 3;
+                                if (t.desertMapAt(x, z) >= 0.5f) return 1;
+                                return 0;
+                            });
+            std::lock_guard<std::mutex> l(horizonWork_.mu);
+            horizonWork_.done.push_back(std::move(d));
+        }
+    }
+
+    // `rebuilding`: the TLAS is being rebuilt this frame anyway. A horizon tile
+    // is adopted ONLY then (or every eighth frame, so a still camera fills),
+    // three at a time -- measured 2026-10-01 at Tahoe, adopting one a frame on
+    // its own rebuild took the walk from 474 TLAS rebuilds to 1,280 and cost
+    // 2.3 ms a frame; the GPU never noticed the horizon at all.
+    bool updateHorizon(int cx, int cz, bool rebuilding) {
+        if (horizonM <= 0.0f || !terrain.dem().ok()) return false;
+        bool changed = false;
+        horizonAdopted_ = false;
+        const float camX = (float(cx) + 0.5f) * CHUNK_M, camZ = (float(cz) + 0.5f) * CHUNK_M;
+        const float tileM = float(kHorizonTileVox) * VOXEL_M, subM = float(kHorizonSubVox) * VOXEL_M;
+        // where the nearer rings stop: a subtile wholly inside this is not drawn
+        const int ring = maxi(viewChunks, farChunks);
+        const float innerM = (float(ring) - 1.5f) * CHUNK_M;
+        auto nearest = [&](float x0, float z0, float w) {
+            const float dx = maxf(0.0f, maxf(x0 - camX, camX - (x0 + w)));
+            const float dz = maxf(0.0f, maxf(z0 - camZ, camZ - (z0 + w)));
+            return sqrtf(dx * dx + dz * dz);
+        };
+        auto farthest = [&](float x0, float z0, float w) {
+            const float dx = maxf(fabsf(x0 - camX), fabsf(x0 + w - camX));
+            const float dz = maxf(fabsf(z0 - camZ), fabsf(z0 + w - camZ));
+            return sqrtf(dx * dx + dz * dz);
+        };
+        // the measured world only: past it the exterior is a blur of the border
+        // (DemField::exteriorBase), fine for the far ring's last few hundred
+        // metres and a false coastline of brown hills at kilometres
+        const DemField &dem = terrain.dem();
+        const float wx0 = dem.originX() - 0.5f * dem.spanX(), wx1 = dem.originX() + 0.5f * dem.spanX();
+        const float wz0 = -0.5f * dem.spanZ(), wz1 = 0.5f * dem.spanZ();
+        horizonX0_ = wx0, horizonX1_ = wx1, horizonZ0_ = wz0, horizonZ1_ = wz1;
+
+        const bool moved = cx != horizonCx_ || cz != horizonCz_;
+        if (moved) {
+            horizonCx_ = cx;
+            horizonCz_ = cz;
+            horizonWant_.clear();
+            const int t0x = int(floorf((maxf(wx0, camX - horizonM)) / tileM)), t1x = int(floorf(minf(wx1, camX + horizonM) / tileM));
+            const int t0z = int(floorf((maxf(wz0, camZ - horizonM)) / tileM)), t1z = int(floorf(minf(wz1, camZ + horizonM) / tileM));
+            for (int tz = t0z; tz <= t1z; ++tz)
+                for (int tx = t0x; tx <= t1x; ++tx) {
+                    const float x0 = float(tx) * tileM, z0 = float(tz) * tileM;
+                    const float dn = nearest(x0, z0, tileM);
+                    if (dn > horizonM) continue;
+                    if (dn >= kHorizonSplitM) {
+                        horizonWant_[horizonKey(1, tx, tz)] = dn < kHorizonMidM ? 128 : 256;
+                        continue;
+                    }
+                    for (int sz = 0; sz < 4; ++sz)
+                        for (int sx = 0; sx < 4; ++sx) {
+                            const float sx0 = x0 + float(sx) * subM, sz0 = z0 + float(sz) * subM;
+                            if (farthest(sx0, sz0, subM) < innerM) continue;
+                            horizonWant_[horizonKey(0, tx * 4 + sx, tz * 4 + sz)] = 64;
+                        }
+                }
+            // ask for what is missing, and forget queued asks that are no longer wanted
+            {
+                std::lock_guard<std::mutex> l(horizonWork_.mu);
+                horizonWork_.jobs.clear();
+            }
+            horizonAsked_.clear();
+            std::vector<HorizonJob> ask;
+            for (const auto &[k, step] : horizonWant_) {
+                const auto have = horizon_.find(k);
+                if (have != horizon_.end() && have->second.step == step) continue;
+                HorizonJob j;
+                j.key = k;
+                j.level = int(k >> 56);
+                j.tx = int(int32_t(uint32_t((k >> 28) & 0xFFFFFFu) << 8) >> 8);
+                j.tz = int(int32_t(uint32_t(k & 0xFFFFFFFu) << 4) >> 4);
+                j.step = step;
+                const float w = j.level == 1 ? tileM : subM;
+                const float dn = nearest(float(j.tx) * w, float(j.tz) * w, w);
+                j.d2 = dn * dn;
+                ask.push_back(j);
+                horizonAsked_[k] = step;
+            }
+            if (!ask.empty()) {
+                std::lock_guard<std::mutex> l(horizonWork_.mu);
+                horizonWork_.jobs.insert(horizonWork_.jobs.end(), ask.begin(), ask.end());
+            }
+            if (horizonWork_.th.empty())
+                for (int k = 0; k < 2; ++k) horizonWork_.th.emplace_back([this] { horizonThread(); });
+            horizonWork_.cv.notify_all();
+            changed = true;   // the draw set is re-planned below; whether it CHANGED decides the rebuild
+        }
+
+        // ADOPT up to three finished tiles, on a frame that rebuilds anyway.
+        const bool adoptDue = rebuilding || (frameNo_ & 7u) == 0u;
+        for (int adopt = 0; adoptDue && adopt < 3; ++adopt) {
+        HorizonDone d;
+        bool got = false;
+        {
+            std::lock_guard<std::mutex> l(horizonWork_.mu);
+            while (!horizonWork_.done.empty() && !got) {
+                d = std::move(horizonWork_.done.back());
+                horizonWork_.done.pop_back();
+                const auto w = horizonWant_.find(d.job.key);
+                got = w != horizonWant_.end() && w->second == d.job.step;
+            }
+        }
+        if (!got) break;
+        {
+            horizonAsked_.erase(d.job.key);
+            HorizonTile &tile = horizon_[d.job.key];
+            for (HorizonSub &sb : tile.sub) {
+                if (sb.triOffset != TriPool::kInvalid) pool_.release(sb.triOffset, sb.tris);
+                horizonTris_ -= sb.tris;
+                sb = HorizonSub{};
+            }
+            horizonAdopted_ = true;
+            tile.level = d.job.level;
+            tile.tx = d.job.tx;
+            tile.tz = d.job.tz;
+            tile.step = d.job.step;
+            for (int s = 0; s < 4; ++s) {
+                VoxMesh &m = d.mesh.m[s];
+                if (m.triCount() == 0) continue;
+                HorizonSub &sb = tile.sub[s];
+                sb.blas = recordHorizonBuild(m, d.job.key, s);
+                sb.triOffset = pool_.upload(ctx_, m.tri);
+                if (sb.triOffset == TriPool::kInvalid) {
+                    sb = HorizonSub{};
+                    continue;
+                }
+                sb.tris = m.triCount();
+                horizonTris_ += sb.tris;
+            }
+            changed = true;
+        }
+        }
+        if (!changed) return false;
+
+        // WHAT IS DRAWN, AND WHAT IS LET GO.
+        auto resident = [&](long long k) { return horizon_.count(k) != 0; };
+        std::unordered_set<long long> draw;
+        std::unordered_set<long long> keep;
+        const int t0x = int(floorf((camX - horizonM - tileM) / tileM)), t1x = int(floorf((camX + horizonM + tileM) / tileM));
+        const int t0z = int(floorf((camZ - horizonM - tileM) / tileM)), t1z = int(floorf((camZ + horizonM + tileM) / tileM));
+        for (int tz = t0z; tz <= t1z; ++tz)
+            for (int tx = t0x; tx <= t1x; ++tx) {
+                const long long tk = horizonKey(1, tx, tz);
+                const float x0 = float(tx) * tileM, z0 = float(tz) * tileM;
+                const bool split = nearest(x0, z0, tileM) < kHorizonSplitM;
+                std::vector<long long> subs, have;
+                for (int sz = 0; sz < 4; ++sz)
+                    for (int sx = 0; sx < 4; ++sx) {
+                        const long long sk = horizonKey(0, tx * 4 + sx, tz * 4 + sz);
+                        if (resident(sk)) keep.insert(sk);
+                        if (farthest(x0 + float(sx) * subM, z0 + float(sz) * subM, subM) < innerM) continue;
+                        subs.push_back(sk);
+                        if (resident(sk)) have.push_back(sk);
+                    }
+                if (resident(tk)) keep.insert(tk);
+                if (split) {
+                    if (have.size() == subs.size()) draw.insert(have.begin(), have.end());
+                    else if (resident(tk)) draw.insert(tk);
+                    else draw.insert(have.begin(), have.end());
+                    if (have.size() == subs.size()) keep.erase(tk);   // its replacement is whole
+                } else if (resident(tk)) {
+                    draw.insert(tk);
+                    for (int sz = 0; sz < 4; ++sz)
+                        for (int sx = 0; sx < 4; ++sx) keep.erase(horizonKey(0, tx * 4 + sx, tz * 4 + sz));
+                } else {
+                    draw.insert(have.begin(), have.end());
+                }
+            }
+        for (auto it = horizon_.begin(); it != horizon_.end();) {
+            if (keep.count(it->first) || horizonWant_.count(it->first)) {
+                ++it;
+                continue;
+            }
+            for (HorizonSub &sb : it->second.sub) {
+                if (sb.triOffset != TriPool::kInvalid) pool_.release(sb.triOffset, sb.tris);
+                horizonTris_ -= sb.tris;
+            }
+            it = horizon_.erase(it);
+        }
+        std::vector<std::pair<long long, int>> next;
+        next.reserve(draw.size() * 4);
+        for (long long k : draw)
+            for (int s = 0; s < 4; ++s) next.push_back({k, s});
+        std::sort(next.begin(), next.end());
+        // a re-plan that draws what was drawn asks for no rebuild -- unless a
+        // tile was adopted, whose structure is new even under the same key
+        const bool same = next == horizonDraw_;
+        horizonDraw_.swap(next);
+        return !same || horizonAdopted_;
+    }
+    bool horizonAdopted_ = false;   // set by updateHorizon's adopt loop for its own return
+
     // THE LINGERERS, re-asked every frame -- rering runs only on a chunk
     // crossing, and the far form they wait for lands between crossings.
     bool settleLingering() {
@@ -27329,7 +27734,7 @@ private:
     bool chaparralSolid(int index) const {
         if (index < 0 || size_t(index) >= mesher_.chaparralSpecies.size()) return false;
         const int sp = mesher_.chaparralSpecies[size_t(index)];
-        return borealgen::bgSolid(sp) || oakfloorgen::ofSolid(sp);
+        return borealgen::bgSolid(sp) || oakfloorgen::ofSolid(sp) || islandfloorgen::ifSolid(sp);
     }
     RtInstanceDesc makeInstance(const Placement &p, V6Instance *info, Solid *solidOut) {
         static const float kRot[4][9] = {
@@ -28304,7 +28709,7 @@ private:
             o.in.kind = KIND_TERRAIN;
             o.in.tint = float3(1.0f, 1.0f, 1.0f);
             // a map read, once a chunk -- again only if the tables were laid since
-            const uint32_t tk = desertTable_ * 65537u + arcticTable_ + 1u;
+            const uint32_t tk = desertTable_ * 65537u + arcticTable_ + tropicsTable_ * 257u + 1u;
             if (c.tableAt == 0xFFFFFFFFu || c.tableKey != tk) c.tableAt = terrainTableAt(c.cx, c.cz), c.tableKey = tk;
             o.in.matBase = c.tableAt;
             o.dst = at++;
@@ -28334,6 +28739,23 @@ private:
             j.dst = at;
             at += j.n;
             if (j.n) jobs.push_back(j);
+        }
+        // THE HORIZON, as updateHorizon planned it -- terrain only, no decor.
+        for (const auto &[hk, hs] : horizonDraw_) {
+            const auto it = horizon_.find(hk);
+            if (it == horizon_.end()) continue;
+            const HorizonSub &sb = it->second.sub[hs];
+            if (!sb.blas.as || sb.tris == 0) continue;
+            TlasOne o{};
+            writeTransform(o.d, kI, 0.0f, 0.0f, 0.0f);
+            o.d.instanceMask = kMaskWorld;
+            o.d.accelerationStructure = sb.blas.as->getGpuAddress();
+            o.in.triOffset = sb.triOffset;
+            o.in.kind = KIND_TERRAIN;
+            o.in.tint = float3(1.0f, 1.0f, 1.0f);
+            o.in.matBase = hs == 1 ? desertTable_ : hs == 2 ? arcticTable_ : hs == 3 ? tropicsTable_ : 0u;
+            o.dst = at++;
+            ones.push_back(o);
         }
         const auto ttC = std::chrono::steady_clock::now();
         prof_.tlasPlanMs += std::chrono::duration<double, std::milli>(ttC - ttP).count();

@@ -3,7 +3,7 @@
 //   g++ -std=c++20 -O2 tools/vbjoin.cpp -o tools/vbjoin.exe
 //   tools/vbjoin.exe WEST_PREFIX EAST_PREFIX BLEND_M OUT_PREFIX [--west NAME:ROLE] [--east NAME:ROLE]
 //                    [--keep-west-ramp] [--bend-east] [--snap-water] [--append-east]
-//                    [--strait WATER_M BANK_M]
+//                    [--strait WATER_M BANK_M] [--east-level M]
 //
 // --strait (2026-09-29, the Arctic at Jaegervatnet: "I want the arctic to be
 // seperated from the mainland. I want it to be seperated by water"): no bend.
@@ -15,6 +15,12 @@
 // lowest point in the cut at L: Jaegervatnet, which the strait opens into on
 // the other side. Water in the cut at L joins it; any other water there keeps
 // its level behind a lip of land. The shore plane is recomputed for the grid.
+//
+// --east-level M (2026-10-01, Kualoa, windward Oahu): EAST's level is its water
+// at M metres, whatever is in the cut. The Hawaii block meets the strait with the
+// Ko'olau's back -- no water in the cut at all -- and its sea (0 m) lies on the
+// far side; without this the lowest MOUNTAIN cell would be put at the level and
+// the Pacific would sit 60 m under Lake Tahoe's channel.
 //
 // --append-east (2026-09-29, the Arctic at Lyngen, joined EAST of Tahoe): the
 // world grows the other way. WEST is the existing joined world and must not
@@ -132,14 +138,23 @@ int main(int argc, char **argv) {
     }
     std::string westTag = "west:unknown", eastTag = "east:unknown";
     bool keepWestRamp = false, bendEast = false, snapWater = false, appendEast = false, bendWestForced = false;
+    // --keep-origin (2026-10-01, "fixed origin"), with --append-east:
+    // the world does NOT re-centre. WEST's blocks keep their x, EAST lands on
+    // WEST's east edge, and the sidecar gets "origin X" -- the world x of the
+    // joined grid's centre -- which the engine applies to every world<->grid
+    // conversion (DemField::setOrigin). Existing places stay where they are.
+    bool keepOrigin = false;
     double straitM = 0.0, bankM = 0.0;
+    double eastLevel = std::nan("");
     for (int a = 5; a < argc; ++a) {
         if (std::string(argv[a]) == "--keep-west-ramp") keepWestRamp = true;
         else if (std::string(argv[a]) == "--bend-east") bendEast = true;
         else if (std::string(argv[a]) == "--snap-water") snapWater = true;
         else if (std::string(argv[a]) == "--append-east") appendEast = bendEast = true;
+        else if (std::string(argv[a]) == "--keep-origin") keepOrigin = true;
         else if (std::string(argv[a]) == "--bend-west") bendWestForced = true;   // after --append-east: bend WEST's edge instead
         else if (a + 2 < argc && std::string(argv[a]) == "--strait") straitM = std::atof(argv[++a]), bankM = std::atof(argv[++a]);
+        else if (a + 1 < argc && std::string(argv[a]) == "--east-level") eastLevel = std::atof(argv[++a]);
         else if (a + 1 < argc && std::string(argv[a]) == "--west") westTag = argv[++a];
         else if (a + 1 < argc && std::string(argv[a]) == "--east") eastTag = argv[++a];
     }
@@ -210,6 +225,7 @@ int main(int argc, char **argv) {
             eMin = (float(std::max_element(bins.begin(), bins.end()) - bins.begin()) + 0.5f) / 20.0f - 100.0f;
             eMinWet = true;
         }
+        if (!std::isnan(eastLevel)) eMin = float(eastLevel), eMinWet = true;
         L = std::floor(wMin * 10.0f) * 0.1f + 0.05f;
         eastOffset = L - eMin + (eMinWet ? 0.0f : 0.4f);
         std::printf("strait: %.0f m of water, %.0f m banks; level %.2f m (WEST's lowest in the cut %.2f); EAST's lowest "
@@ -489,7 +505,8 @@ int main(int argc, char **argv) {
     std::fwrite(shore.data(), 1, N, f);
     std::fclose(f);
     // World x is centred on the joined grid: the seam sits at -W/2 + WW.
-    std::printf("seam at world x %.1f (west block is x < this); east block's old x maps to old + %.1f\n",
+    if (!keepOrigin)   // under --keep-origin the block list below gives the real x
+        std::printf("seam at world x %.1f (west block is x < this); east block's old x maps to old + %.1f\n",
                 (double(WW) - double(W) * 0.5) * post, double(WW) * 0.5 * post);
     std::printf("wrote %s.vbdem / .vbcov\n", out.c_str());
 
@@ -505,13 +522,20 @@ int main(int argc, char **argv) {
         *role = c == std::string::npos ? "unknown" : tag.substr(c + 1);
     };
     std::vector<std::string> ramps;   // "ramp <name> ..." lines, carried and new
+    double westOrigin = 0.0;
     if (appendEast) {
         // WEST's own blocks, moved by the re-centring: its grid was centred on
         // itself, and now sits at [-W/2, -W/2 + WW].
-        const double wMoved = -double(WE) * 0.5 * post;
         FILE *wf = std::fopen((std::string(argv[1]) + ".vbjoin").c_str(), "r");
         if (!wf) { std::fprintf(stderr, "vbjoin: --append-east needs WEST's sidecar (%s.vbjoin)\n", argv[1]); return 1; }
         char line[512];
+        // WEST's own origin, if it already had one (0: it was centred)
+        while (std::fgets(line, sizeof line, wf)) {
+            double o = 0.0;
+            if (std::sscanf(line, "origin %lf", &o) == 1) westOrigin = o;
+        }
+        std::rewind(wf);
+        const double wMoved = keepOrigin ? 0.0 : -double(WE) * 0.5 * post;
         while (std::fgets(line, sizeof line, wf)) {
             char nm[128], rl[64];
             double a = 0, b = 0;
@@ -568,15 +592,19 @@ int main(int argc, char **argv) {
         }
         std::fclose(sf);
     }
+    // THE ORIGIN: the old world's west edge stays put, so the grid's centre
+    // moves east by half of what was added: WEST's old origin + WE/2.
+    const double newOrigin = (appendEast && keepOrigin) ? westOrigin + double(WE) * 0.5 * post : 0.0;
     if (!carried) {
         Entry e;
         split(eastTag, &e.name, &e.role);
-        e.x0 = -double(W) * 0.5 * post + double(WW) * post;
-        e.x1 = double(W) * 0.5 * post;
+        e.x0 = newOrigin - double(W) * 0.5 * post + double(WW) * post;
+        e.x1 = newOrigin + double(W) * 0.5 * post;
         blocks.push_back(e);
     }
     if (FILE *sf = std::fopen((out + ".vbjoin").c_str(), "w")) {
         std::fprintf(sf, "VBJOIN1 %.1f %.1f\n", double(W) * post, double(H) * post);
+        if (newOrigin != 0.0) std::fprintf(sf, "origin %.1f\n", newOrigin);
         for (const Entry &e : blocks) std::fprintf(sf, "block %s %s %.1f %.1f\n", e.name.c_str(), e.role.c_str(), e.x0, e.x1);
         for (const std::string &r : ramps) std::fprintf(sf, "%s\n", r.c_str());
         std::fclose(sf);

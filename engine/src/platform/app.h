@@ -571,6 +571,7 @@ struct Options {
     // --far 0 turns it off. See world/lodmesh.h for why this is not a loss of
     // anything the screen can show.
     int farView = 30;
+    float horizonM = 0.0f;   // --horizon M: coarse land past the far ring (0 = off; OFF by default since 2026-10-01: "the LODS broke")
     int farStep = 4;
     // HALVED (user 2026-09-18: "can you reduce the pine tree density by 50%").
     // 0.3210 -> 0.1605. This is the knob app_load pushes into World::treeDensity

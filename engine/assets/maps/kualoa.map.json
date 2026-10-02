@@ -1,0 +1,52 @@
+{
+    "map": {
+        "name": "voxelbit tropics: Kualoa and Ka'a'awa, windward Oahu, Hawaii",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m HI NOAA Maui Oahu 2020 x61y238",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kualoa/dem/USGS_1M_4_x61y238_HI_NOAAMauiOahu_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP / NOAA (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m HI NOAA Maui Oahu 2020 x61y239",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kualoa/dem/USGS_1M_4_x61y239_HI_NOAAMauiOahu_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP / NOAA (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m HI NOAA Maui Oahu 2020 x62y238",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kualoa/dem/USGS_1M_4_x62y238_HI_NOAAMauiOahu_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP / NOAA (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m HI NOAA Maui Oahu 2020 x62y239",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/kualoa/dem/USGS_1M_4_x62y239_HI_NOAAMauiOahu_2020_B20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP / NOAA (public domain)"
+                }
+            }
+        ]
+    }
+}

@@ -326,7 +326,7 @@
             // ...AND IT ROARS AT YOU as it rears -- see LifeVoices::roar
             Vec3 at{0, 0, 0};
             float rr = 0.0f;
-            if (world_.flyerAt(slot, &at, &rr)) lifeVoices_.roar(at, length(at - pos_));
+            if (world_.flyerAt(slot, &at, &rr)) lifeVoices_.roar(at, length(at - pos_), kind.name);
         }
         particles_.hitSparks(b.at, simMs_, /*red=*/true);
         // SWINGING IS HOW AN ACTIVE PLAYER GETS HUNGRY -- v1's vitOnAttack, on
@@ -1225,6 +1225,12 @@
     // -----------------------------------------------------------------------
     LifeKind lifeKindAt(int slot) const {
         LifeKind k = lifeAtSlot(slot);
+        // A PERCHED BIRD BY ITS SPECIES (2026-10-02): the tropics' toucans and
+        // parrots are not songbirds -- the hit message, /cinema's follow, the name
+        if (k.alive() && slot >= kButterflySlots && slot < kButterflySlots + kBirdSlots) {
+            k.name = birdCensusName(birds_.speciesAt(slot - kButterflySlots));
+            return k;
+        }
         if (!k.alive() || slot < kMarchSlot0 || slot >= kMarchSlot0 + kMarchSlots) return k;
         switch (bunnies_.marchKindAt(slot - kMarchSlot0)) {
             case kMarchSkunk:      return {"skunk", true, false};
@@ -1294,6 +1300,8 @@
             // THE MOOSE (user 2026-09-29: "make the moose 3 hits to kill. 10 hits
             // if its not the axe or arrow") -- the big three's rules exactly.
             case kMarchMoose:      return {"moose", true, false, 10, 3, 3, 2};
+            // THE ELK (2026-10-02): the big game's rules, as the moose
+            case kMarchElk:        return {"elk", true, false, 10, 3, 3, 2};
             // THE BOUNDARY WATERS' (2026-09-30): the whitetail is a deer by the
             // deer's rules; the wolf is big enough for them too; the beaver,
             // hare and grouse are a meal each; a chipmunk is a mouthful.
@@ -1304,6 +1312,22 @@
             case kMarchHare:          return {"hare", true, false};
             case kMarchGrouse:        return {"grouse", true, false};
             case kMarchChipmunk:      return {"chipmunk", false, false};
+            case kMarchMonkey:        return {"monkey", false, false};   // (the tropics', 2026-10-01: no meat)
+            // THE TROPICS' APES AND CATS (2026-10-02): ONE STEAK each (user: "make all
+            // of the life you just added drop 1 steak. no steak for the parrots. the
+            // baby gorillas dont drop anything"); the silverback and the cats take a
+            // bear's blows
+            case kMarchSilverback:    return {"silverback", true, false, 10, 3, 3, 1};
+            case kMarchGorilla:       return {"gorilla", true, false, 8, 2, 2, 1};
+            case kMarchGorillaBaby:   return {"baby gorilla", false, false};
+            case kMarchOrangutan:     return {"orangutan", true, false, 6, 2, 2, 1};
+            case kMarchJaguar:        return {"jaguar", true, false, 10, 3, 3, 1};
+            case kMarchPanther:       return {"panther", true, false, 10, 3, 3, 1};
+            case kMarchCrab:          return {"crab", true, false, 0, 0, 0, 1};
+            // THE IGUANA AND THE WILD BOAR (2026-10-02): a steak each; the boar,
+            // the deer's size, takes the deer's blows
+            case kMarchIguana:        return {"iguana", true, false, 0, 0, 0, 1};
+            case kMarchWildBoar:      return {"wild boar", true, false, 8, 2, 2, 1};
             // ...AND THE TRAP IS CLOSED. A row that exists in kMarchSpec is an
             // animal: it is alive and it leaves meat unless a case above says
             // otherwise. Only an index past the table is "not life".
@@ -1378,7 +1402,7 @@
             // ...AND IT ROARS AT YOU as it rears -- see LifeVoices::roar
             Vec3 at{0, 0, 0};
             float rr = 0.0f;
-            if (world_.flyerAt(slot, &at, &rr)) lifeVoices_.roar(at, length(at - pos_));
+            if (world_.flyerAt(slot, &at, &rr)) lifeVoices_.roar(at, length(at - pos_), kind.name);
         }
 
         // ---- every blow: the red embers ----------------------------------

@@ -1,0 +1,97 @@
+{
+ "exclude": [
+  "Icosphere",
+  "Object_98"
+ ],
+ "clips": {
+  "walk": {
+   "action": "Redfox|red_fox_walk_fwd_01",
+   "frames": 16
+  },
+  "run": {
+   "action": "Redfox|red_fox_sprint_fwd_01",
+   "frames": 10,
+   "speedup": 1.556
+  },
+  "idle": {
+   "action": "Redfox|red_fox_idle_alerted_look_01",
+   "frames": 32
+  },
+  "graze": {
+   "parts": [
+    {
+     "action": "Redfox|red_fox_idle_pose_01_to_idle_eat_pose_01",
+     "frames": 10,
+     "loop": false
+    },
+    {
+     "action": "Redfox|red_fox_idle_eat_pose_01_to_idle_pose_01",
+     "range": [
+      0,
+      8
+     ],
+     "frames": 5,
+     "loop": false,
+     "pingpong": true
+    },
+    {
+     "action": "Redfox|red_fox_idle_eat_pose_01_to_idle_pose_01",
+     "frames": 12,
+     "loop": false
+    }
+   ]
+  },
+  "drink": {
+   "parts": [
+    {
+     "action": "Redfox|red_fox_idle_drink_pose_01_to_idle_pose_01",
+     "range": [
+      27.2,
+      0
+     ],
+     "frames": 10,
+     "loop": false
+    },
+    {
+     "action": "Redfox|red_fox_idle_drink_01",
+     "frames": 8
+    },
+    {
+     "action": "Redfox|red_fox_idle_drink_pose_01_to_idle_pose_01",
+     "range": [
+      0,
+      27.2
+     ],
+     "frames": 10,
+     "loop": false
+    }
+   ]
+  },
+  "alert": {
+   "action": "Redfox|red_fox_idle_alerted_hear_01",
+   "frames": 16,
+   "range": [
+    0,
+    60
+   ],
+   "loop": false
+  }
+ },
+ "legCoverage": 0.04,
+ "marks": {
+  "eyeL": "fLeftEye_040",
+  "eyeR": "fRightEye_041"
+ },
+ "markColour": {
+  "eyeL": [
+   14,
+   12,
+   12
+  ],
+  "eyeR": [
+   14,
+   12,
+   12
+  ]
+ }
+}

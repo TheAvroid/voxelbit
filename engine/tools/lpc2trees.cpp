@@ -59,7 +59,9 @@
 //     the block, the mean of class-2 returns a 1 m cell.
 //  3. CHM = top - ground. Over 60 m is a cliff-face artefact (swiss2raw found
 //     341 m "trees") -> 0; the tallest Sierra conifers are ~60-80 m but none
-//     grow in this block's 1,900-2,840 m. Empty cells with >= 5 of 8 canopy
+//     grow in this block's 1,900-2,840 m. --max-chm M moves the cut (the Hoh
+//     rain forest, 2026-10-01: its Sitka spruce and Douglas-fir reach 80-90 m,
+//     so --max-chm 95 there). Empty cells with >= 5 of 8 canopy
 //     neighbours take their mean; then a 3x3 binomial smooth.
 //  4. TOPS: local maxima of the smoothed CHM >= 2 m inside a circular window of
 //     radius 0.8 + 0.12 h m (a variable window after Popescu & Wynne 2004;
@@ -192,24 +194,30 @@ struct LCC {
 // fwd/inv work in the SOURCE's units; `unit` is metres per source unit, which
 // also scales every z (NAVD88 heights in US survey feet on CT/RI).
 struct SrcProj {
-    int kind = 0;   // 0 TM, 1 LCC
+    int kind = 0;   // 0 TM, 1 LCC, 2 Web Mercator (EPSG 3857, the USGS Entwine tiles)
     TM tm;
     LCC lcc;
     double unit = 1.0;
     void fwd(double lonDeg, double latDeg, double *x, double *y) const {
         double mx, my;
-        if (kind == 1) lcc.fwd(lonDeg, latDeg, &mx, &my);
+        if (kind == 2) {
+            constexpr double R = 6378137.0, D = 3.14159265358979323846 / 180.0;
+            mx = R * lonDeg * D, my = R * std::log(std::tan(0.25 * 3.14159265358979323846 + 0.5 * latDeg * D));
+        } else if (kind == 1) lcc.fwd(lonDeg, latDeg, &mx, &my);
         else tm.fwd(lonDeg, latDeg, &mx, &my);
         *x = mx / unit, *y = my / unit;
     }
     void inv(double x, double y, double *lonDeg, double *latDeg) const {
-        if (kind == 1) lcc.inv(x * unit, y * unit, lonDeg, latDeg);
+        if (kind == 2) {
+            constexpr double R = 6378137.0, Rd = 180.0 / 3.14159265358979323846;
+            *lonDeg = x * unit / R * Rd, *latDeg = 90.0 - 2.0 * std::atan(std::exp(-y * unit / R)) * Rd;
+        } else if (kind == 1) lcc.inv(x * unit, y * unit, lonDeg, latDeg);
         else tm.inv(x * unit, y * unit, lonDeg, latDeg);
     }
 };
 constexpr double kFtUS = 1200.0 / 3937.0;
 // --src: utm (default, the zone from the block's centre), ct-ftus, ri-ftus, nc-ftus, sc-ft.
-std::string gSrc = "utm";
+std::string gSrc = "utm";   // ...or merc
 // --min-h: the lowest crown kept, metres (2 = a tree; the arctic's shrubs want 0.5).
 float gMinH = 2.0f;
 bool gAssumeUtm = false;   // see the zone check where a tile is read
@@ -563,7 +571,8 @@ bool readLas(const fs::path &p, const Lattice &lat, Grid &G, const bool canopy[2
     const bool spOk = (gSrc == "ct-ftus" && L.wkt.find("Connecticut") != std::string::npos) ||
                       (gSrc == "ri-ftus" && L.wkt.find("Rhode Island") != std::string::npos) ||
                       (gSrc == "nc-ftus" && L.wkt.find("North Carolina") != std::string::npos) ||
-                      (gSrc == "sc-ft" && L.wkt.find("South Carolina") != std::string::npos);
+                      (gSrc == "sc-ft" && L.wkt.find("South Carolina") != std::string::npos) ||
+                      gSrc == "merc";   // an EPT node carries no WKT; ept.json says 3857
     // --assume-utm: a source that names its CRS in GeoTIFF keys (NEON AOP:
     // ProjectedCSTypeGeoKey 32606), not a WKT, reads as zone 0; the flag vouches.
     const int zone = (spOk || gAssumeUtm) ? wantZone : utmZoneFromWkt(L.wkt);
@@ -688,7 +697,7 @@ int main(int argc, char **argv) {
     double sizeX = std::atof(argv[5]), sizeZ = sizeX;
     if (const char *xp = std::strchr(argv[5], 'x')) sizeZ = std::atof(xp + 1);
     const std::string outPath = argv[6];
-    double joinDx = 0, shiftX = 0, shiftZ = 0, minMulti = 0.10, minMultiSteep = 0.20, maxDz = 0.5;
+    double joinDx = 0, shiftX = 0, shiftZ = 0, minMulti = 0.10, minMultiSteep = 0.20, maxDz = 0.5, maxChm = 60.0;
     std::string joined, csvPath;
     std::vector<std::string> demTifs;
     fs::path work = lazDir.parent_path();
@@ -708,6 +717,7 @@ int main(int argc, char **argv) {
         else if (s == "--wet-crowns") wetCrowns = true;
         else if (s == "--shift" && a + 2 < argc) { shiftX = std::atof(argv[++a]); shiftZ = std::atof(argv[++a]); }
         else if (s == "--min-multi" && a + 1 < argc) minMulti = std::atof(argv[++a]);
+        else if (s == "--max-chm" && a + 1 < argc) maxChm = std::atof(argv[++a]);
         else if (s == "--min-multi-steep" && a + 1 < argc) minMultiSteep = std::atof(argv[++a]);
         else if (s == "--max-dz" && a + 1 < argc) maxDz = std::atof(argv[++a]);
         else if (s == "--threads" && a + 1 < argc) threads = unsigned(std::atoi(argv[++a]));
@@ -776,6 +786,8 @@ int main(int argc, char **argv) {
         X.utm.kind = 1, X.utm.unit = 0.3048;
         X.utm.lcc = LCC(34.0 + 50.0 / 60.0, 32.5, 31.0 + 50.0 / 60.0, -81.0, 2000000.0 * 0.3048, 0.0);
         gZUnit = kFtUS;
+    } else if (gSrc == "merc") {   // EPSG 3857 (2026-10-01, Kualoa: the USGS Entwine set on AWS)
+        X.utm.kind = 2;
     } else if (gSrc == "ri-ftus") {   // EPSG 6568: TM origin 41 05' -71 30', k 0.99999375, FE 328,083.333 ftUS
         X.utm.kind = 0, X.utm.unit = kFtUS;
         X.utm.tm = TM(41.0 + 5.0 / 60.0, -71.5, 0.99999375, 100000.0, 0.0);
@@ -1098,7 +1110,7 @@ int main(int argc, char **argv) {
             const size_t k = size_t(j) * size_t(W5) + size_t(i);
             if (G.top[k] < -1e29f) continue;
             const float h = G.top[k] - ground((i + 0.5) * kCell - kPad, (j + 0.5) * kCell - kPad);
-            if (h > 60.0f) { ++tall; continue; }
+            if (h > float(maxChm)) { ++tall; continue; }
             chm[k] = std::max(0.0f, h);
         }
         tooTall += tall;

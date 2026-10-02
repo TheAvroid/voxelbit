@@ -58,7 +58,22 @@ using camelgen::sdCapsule;
 using camelgen::sdEllipsoid;
 using camelgen::smin;
 
-enum Kind : int { kBlueJay = 0, kRobin, kCardinal, kPinkRobin, kKindCount };
+// kToucan (2026-10-01) is the tropics' -- see the note in bird(); always grown,
+// whatever grown() says: it has no hand-made strip to fall back to.
+// The PARROTS (2026-10-02) are the tropics' too, and grown the same way -- see the
+// note in bird(): the scarlet macaw (the red), the blue-and-yellow (the blue), the
+// great green (the green), and the sulphur-crested cockatoo.
+// ...AND THE RUFOUS-TAILED HUMMINGBIRD (2026-10-02, "add a hummingbird"), last.
+enum Kind : int { kBlueJay = 0, kRobin, kCardinal, kPinkRobin, kToucan, kScarletMacaw, kBlueMacaw, kGreenMacaw, kCockatoo,
+                  kHummingbird, kKindCount };
+inline bool parrotKind(int k) { return k >= kScarletMacaw && k <= kCockatoo; }
+// HOW FAR BELOW ITS FEET A PERCHED BIRD HANGS, metres: a macaw's tail is half its
+// length and hangs under the branch, so its grid reaches below the perch and the
+// perched bird is placed this much lower (Birds::publish).
+inline float perchDrop(Kind k) {
+    // (the cockatoo's shorter tail too: without the room it was cut off at the feet)
+    return (k == kScarletMacaw || k == kBlueMacaw || k == kGreenMacaw) ? 1.1f : k == kCockatoo ? 0.5f : 0.0f;
+}
 inline constexpr int kPerchFrames = 11, kFlightFrames = 7;
 
 // THE VOXEL, metres: 10 cm, the game's rule (user 2026-09-29, the last word
@@ -102,10 +117,65 @@ struct Look {
 // bounding flight. `legsDown` (flight only): the feet let down to land.
 inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, bool fold = false,
                      bool legsDown = false) {
+    // -- THE KEEL-BILLED TOUCAN (user 2026-10-01: "also procedurally generate a
+    //    toucan") ---------------------------------------------------------------
+    // Ramphastos sulfuratus, Wikipedia, fetched 2026-10-01: 42-55 cm with the
+    // bill, the BILL 12-15 cm -- a third of the bird -- "green coloring with a
+    // red tip and orange sides"; "mainly black plumage with a yellow neck and
+    // chest, red under-tail coverts, and a narrow red band at the base of the
+    // yellow on the chest", blue feet, red at the tip of the tail; flies "slow
+    // and undulating", six to ten quick beats and a glide; calls a croaking
+    // "rrrk". Here: the songbird's body grown 2x about its feet (the game's
+    // birds are drawn about twice life), a bill 0.29 m deep-keeled and slightly
+    // decurved, the lime-green bare skin round the eye.
+    const bool tou = k == kToucan;
+    // -- THE PARROTS (user 2026-10-02: "procedurally generate me parrots. a red
+    //    macaw, a blue macaw, and a green macaw, and a cockatoo") -------------
+    // Wikipedia, fetched 2026-10-02:
+    //   SCARLET MACAW (Ara macao): ~84 cm, "more than half ... the pointed,
+    //     graduated tail"; mostly scarlet, the RUMP and tail coverts LIGHT BLUE,
+    //     the greater upper wing coverts YELLOW, the flight feathers DARK BLUE as
+    //     are the tail's ends; BARE WHITE SKIN round the eye to the bill; the
+    //     upper mandible pale horn, the lower black; light yellow eyes.
+    //   BLUE-AND-YELLOW MACAW (Ara ararauna): 81-91 cm; "bright aqua blue ... on
+    //     the top", the forehead LIME green, "the bottom ... a rich, deep
+    //     yellow/light orange"; a black bill and a black band under the chin; the
+    //     white face "nearly no feathers besides a few black ones ... forming a
+    //     striped pattern around the eyes"; grey feet.
+    //   GREAT GREEN MACAW (Ara ambiguus): 85-90 cm, shorter-tailed; "mainly green
+    //     ... a reddish forehead and pale blue lower back, rump and upper tail";
+    //     the tail "brownish-red tipped with very pale blue"; the bare face lined
+    //     with small dark feathers.
+    //   SULPHUR-CRESTED COCKATOO (Cacatua galerita): 44-55 cm; "overall white",
+    //     the underwing and -tail "tinged yellow", "the expressive crest is
+    //     yellow"; black bill, grey legs, a whitish eye-ring.
+    // A parrot sits UPRIGHT on a branch (not a songbird's lean), with a big head
+    // and the HOOKED bill: a deep upper mandible curving down over a smaller
+    // lower one. Grown like the toucan, the songbird's body at S about its feet:
+    // 2.0 for the macaws (the tail hanging below the perch -- see perchDrop) and
+    // 1.7 for the cockatoo, which is two-thirds of a macaw's length.
+    const bool par = parrotKind(k), mac = par && k != kCockatoo, cock = k == kCockatoo;
+    // -- THE RUFOUS-TAILED HUMMINGBIRD (user 2026-10-02: "add a hummingbird") --
+    // Amazilia tzacatl, Wikipedia, fetched 2026-10-02: 9-11 cm, ~5 g; "a green head
+    // and upperparts", "the tail is also mostly CHESTNUT-BROWN, giving the species
+    // its English name", "the throat, upper breast, and sides are green ... the
+    // lower breast is gray, the belly white, and the undertail coverts chestnut";
+    // the bill RED, its outer half black above and its tip black below. Open
+    // country, clearings, garden edges -- Kualoa's pasture edges. Long narrow
+    // wings, a long straight bill, tiny feet. The smallest bird here: the
+    // songbird's frame at S 0.78 (a songbird's two-and-a-half times as long in
+    // life, drawn not quite twice -- below that it is a cell and a bill), the bill
+    // a third of its length, never a glide (see Birds' beat).
+    const bool hum = k == kHummingbird;
+    const float S = tou ? 2.0f : mac ? 2.0f : cock ? 1.7f : hum ? 0.78f : 1.0f;   // the scale, about the feet
+    const float drop = flight ? 0.0f : perchDrop(k);                 // the hanging tail's room, metres
     // -- the grid ---------------------------------------------------------
-    const float half = flight ? 0.46f : 0.36f;          // x half-width (perched: square, for the turn)
+    const float half = tou ? (flight ? 0.46f : 0.36f) * 2.3f
+                     : mac ? (flight ? 0.82f : 0.40f) * S
+                     : cock ? (flight ? 0.52f : 0.36f) * S
+                            : (flight ? 0.46f : 0.36f);   // x half-width (perched: square, for the turn)
     const float lenY = flight ? 0.70f : 0.72f;
-    const float H = flight ? 0.62f : 0.60f;
+    const float H = (flight ? 0.62f : (par ? 0.66f : 0.60f)) * S + drop;
     const int SX = std::max(3, int(2.0f * half / vox + 0.5f));
     // SQUARE in plan, flight too: a bird re-voxelised at 45 degrees must fit
     // (see gridLock -- the 1 cm build turns by re-sampling, never by rotating)
@@ -115,40 +185,66 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
     // where the model's own (0, 0.30, 0) -- the feet -- sits in the grid
     const float fx = 0.5f * float(SX) * vox;
     const float fy = 0.5f * float(SY) * vox;
-    const float fz = flight ? 0.30f - 0.22f : 0.0f;
+    const float fz = flight ? 0.30f - 0.22f : drop;
     const float ca = std::cos(yawRad), sa = std::sin(yawRad);
     // grid point -> bird point: undo the turn about the feet (facing -y at 0,
     // +x at a quarter turn)
+    // (the toucan's 2x is undone here, about the feet: everything below is the
+    //  songbird's own metres, and the grid is S times larger)
     auto toBird = [&](CV g) {
         const float dx = g.x - fx, dy = g.y - fy;
-        return CV{dx * ca + dy * sa, 0.30f + (-dx * sa + dy * ca), g.z - fz};
+        const CV b{dx * ca + dy * sa, 0.30f + (-dx * sa + dy * ca), g.z - fz};
+        return CV{b.x / S, 0.30f + (b.y - 0.30f) / S, b.z / S};
     };
-    auto toGrid = [&](CV b) {
+    auto toGrid = [&](CV b0) {
+        const CV b{b0.x * S, 0.30f + (b0.y - 0.30f) * S, b0.z * S};
         const float dx = b.x, dy = b.y - 0.30f;
         return CV{fx + dx * ca - dy * sa, fy + dx * sa + dy * ca, b.z + fz};
     };
 
     // -- the shape --------------------------------------------------------
-    const float tilt = flight ? 0.0f : 0.45f;           // body axis up from level, toward the head
+    // (the hummingbird in the air HANGS, body raised: the hover's posture)
+    // (the toucan sits up too -- the user's toucan.vox stands 10 cells tall, its
+    // bill 5 long and 2-3 deep: see the palette, billLen and billR)
+    const float tilt = flight ? (hum ? 0.55f : 0.0f) : par ? 0.95f : tou ? 0.92f : hum ? 0.70f : 0.45f;   // body axis up from level, toward the head (a parrot sits up)
     const CV bodyC{0.0f, 0.30f, flight ? 0.22f : 0.20f};
     const CV ax = cnorm(CV{0.0f, -std::cos(tilt), std::sin(tilt)});   // toward the head
     const CV up = cnorm(ccross(CV{1.0f, 0.0f, 0.0f}, ax) * -1.0f);
-    const float fat = k == kCardinal ? 1.05f : k == kPinkRobin ? 0.92f : 1.0f;
-    const CV headC = bodyC + ax * 0.15f + up * 0.06f;
-    const float headR = (k == kPinkRobin ? 0.078f : 0.085f);
+    const float fat = k == kCardinal ? 1.05f : k == kPinkRobin ? 0.92f : tou ? 1.08f : mac ? 1.14f : cock ? 1.12f : hum ? 0.92f : 1.0f;
+    // A PARROT IS NARROW ACROSS (user 2026-10-02: "make that parrot skinnier on
+    // the sides. its too fat"): the body, the folded wings' set and the head
+    // drawn in side to side only -- the depth and the height are as they were.
+    // The macaws went from 6 cells across to 4.
+    // ...AND THE TOUCAN, to the user's toucan.vox: 3 cells across (it was 5)
+    const float sideK = par ? 0.72f : tou ? 0.62f : 1.0f, headSq = par ? 0.80f : tou ? 0.75f : 1.0f;
+    const CV headC = bodyC + ax * (par ? 0.17f : 0.15f) + up * (par ? 0.02f : 0.06f) + CV{0.0f, par && !flight ? -0.03f : 0.0f, 0.0f};
+    const float headR = k == kPinkRobin ? 0.078f : par ? 0.094f : 0.085f;
     // the bill: along the facing, level
     const CV fwd{0.0f, -1.0f, 0.0f};
-    const float billLen = k == kRobin ? 0.085f : k == kCardinal ? 0.06f : k == kBlueJay ? 0.07f : 0.045f;
-    const float billR = k == kCardinal ? 0.036f : k == kBlueJay ? 0.026f : k == kRobin ? 0.018f : 0.016f;
+    const float billLen = k == kRobin ? 0.085f : k == kCardinal ? 0.06f : k == kBlueJay ? 0.07f : tou ? 0.22f : hum ? 0.26f : 0.045f;
+    const float billR = k == kCardinal ? 0.036f : k == kBlueJay ? 0.026f : k == kRobin ? 0.018f : tou ? 0.064f : hum ? 0.012f : 0.016f;
     const CV bill0 = headC + fwd * (headR * 0.75f) + CV{0.0f, 0.0f, -0.012f};
-    const CV bill1 = bill0 + fwd * billLen + CV{0.0f, 0.0f, -0.012f};
-    const bool crest = k == kCardinal || k == kBlueJay;
-    const CV crest0 = headC + CV{0.0f, 0.01f, headR * 0.8f};
-    const CV crest1 = headC + CV{0.0f, 0.085f, headR * 0.8f + (k == kCardinal ? 0.085f : 0.065f)};
+    const CV bill1 = bill0 + fwd * billLen + CV{0.0f, 0.0f, tou ? -0.03f : hum ? -0.02f : -0.012f};
+    // the toucan's bill is a KEEL: deep and narrow, an ellipsoid along the facing
+    const CV tbC = (bill0 + bill1) * 0.5f + CV{0.0f, 0.0f, 0.004f};
+    const CV tbA = cnorm(bill1 - bill0), tbUp = cnorm(ccross(CV{1.0f, 0.0f, 0.0f}, tbA) * -1.0f);
+    const bool crest = k == kCardinal || k == kBlueJay || cock;
+    const CV crest0 = headC + CV{0.0f, cock ? 0.03f : 0.01f, headR * 0.8f};
+    // the cockatoo's crest sweeps up and back, its tip curling forward (see the line below)
+    const CV crest1 = headC + CV{0.0f, cock ? 0.10f : 0.085f, headR * 0.8f + (cock ? 0.14f : k == kCardinal ? 0.085f : 0.065f)};
+    // THE PARROT'S HOOKED BILL: the upper mandible a deep ellipsoid along the
+    // facing, the lower a smaller one under it, the hook drawn as a line
+    const CV pb = headC + fwd * (headR * 0.86f) + CV{0.0f, 0.0f, -0.018f};
+    const CV pbLow = pb + CV{0.0f, 0.012f, -0.030f};
+    const CV pbHook0 = pb + fwd * 0.040f + CV{0.0f, 0.0f, 0.020f}, pbHook1 = pb + fwd * 0.052f + CV{0.0f, 0.0f, -0.045f};
     // the tail: back and down from the rump (perched), straight back (flight)
     const CV rump = bodyC - ax * 0.14f;
-    const CV tailDir = flight ? cnorm(CV{0.0f, 1.0f, 0.05f}) : cnorm(CV{0.0f, 0.75f, -0.66f});
-    const float tailLen = k == kBlueJay ? 0.26f : k == kRobin ? 0.21f : k == kCardinal ? 0.24f : 0.17f;
+    // (a parrot's tail hangs nearly straight down from its upright body)
+    const CV tailDir = flight ? cnorm(CV{0.0f, 1.0f, 0.05f}) : par ? cnorm(CV{0.0f, 0.32f, -0.95f}) : cnorm(CV{0.0f, 0.75f, -0.66f});
+    // THE MACAW'S TAIL is over half of it: long, graduated, pointed
+    const float tailLen = k == kBlueJay ? 0.26f : k == kRobin ? 0.21f : k == kCardinal ? 0.24f : tou ? 0.22f
+                        : k == kScarletMacaw ? 0.64f : k == kBlueMacaw ? 0.60f : k == kGreenMacaw ? 0.52f : cock ? 0.30f
+                        : hum ? 0.20f : 0.17f;
     const CV tailC = rump + tailDir * (tailLen * 0.5f);
     const CV tailN = cnorm(ccross(tailDir, CV{1.0f, 0.0f, 0.0f}));
     // wings
@@ -160,12 +256,13 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
             // rooted at the shoulder, spread along x, beaten about the body axis
             const CV root{sx * 0.07f, 0.26f, bodyC.z + 0.03f};
             const CV span = cnorm(CV{sx * std::cos(flap), 0.08f, std::sin(flap)});
-            wing[s] = {root + span * 0.19f, span, cnorm(CV{0.0f, 1.0f, 0.0f}), cnorm(ccross(span, CV{0.0f, 1.0f, 0.0f})),
-                       0.20f, 0.075f, 0.016f};
+            const float wl = mac ? 1.25f : cock ? 1.10f : hum ? 1.35f : 1.0f;   // a macaw's long pointed wing (a hummingbird's longer yet)
+            wing[s] = {root + span * (0.19f * wl), span, cnorm(CV{0.0f, 1.0f, 0.0f}), cnorm(ccross(span, CV{0.0f, 1.0f, 0.0f})),
+                       0.20f * wl, 0.075f, 0.016f};
         } else {
             // folded along the side, tips over the tail
-            const CV c = bodyC + CV{sx * 0.088f * fat, 0.0f, 0.0f} - ax * 0.04f + up * 0.02f;
-            wing[s] = {c, ax * -1.0f, up, CV{1.0f, 0.0f, 0.0f}, 0.17f, 0.075f, 0.028f};
+            const CV c = bodyC + CV{sx * 0.088f * fat * sideK, 0.0f, 0.0f} - ax * (par ? 0.06f : 0.04f) + up * 0.02f;
+            wing[s] = {c, ax * -1.0f, up, CV{1.0f, 0.0f, 0.0f}, par ? 0.20f : 0.17f, 0.075f, 0.028f};
         }
     }
 
@@ -203,6 +300,60 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
             tri(232, 108, 64, billC); tri(150, 92, 80, legC); tri(12, 10, 10, eyeC); tri(20, 16, 16, mask);
             tri(224, 60, 52, accent);
             break;
+        case kToucan:
+            // THE USER'S TOUCAN (user 2026-10-02: "create me a procedurally generated
+            // toucan based off of this one located here: C:/voxelbit/source/wip/life/
+            // birds ... replace it with the current one"): toucan.vox, a toco-style
+            // bird 3 x 12 x 10 cells -- black, a WHITE bib, a great ORANGE bill
+            // tipped black, pink bare skin by the eye, blue feet; no red anywhere.
+            // Its colours, from the file. (Was the keel-billed toucan: a green
+            // bill tipped red, a yellow bib with a red band, red under the tail.)
+            // (white[] still carries the bib's band -- now the bib's own white --
+            // and accent the tail tip and the bill's tip, both black)
+            tri(38, 38, 38, main_); tri(28, 28, 28, back); tri(33, 33, 33, belly);
+            tri(248, 248, 248, face); tri(23, 23, 23, bar); tri(242, 242, 242, white);
+            tri(255, 145, 0, billC); tri(103, 165, 227, legC); tri(0, 0, 0, eyeC); tri(243, 154, 174, mask);
+            tri(42, 42, 42, accent);
+            break;
+        // THE PARROTS. The slots mean: main_ the body, back the back and wing
+        // coverts, belly beneath, face the bare face, bar a band (the scarlet's
+        // yellow coverts, the lines on a blue's and a green's face, the
+        // cockatoo's crest), white the light blue rump (the macaws), billC the
+        // upper mandible, mask the lower one / the throat band, accent the
+        // flight feathers and the tail's end
+        case kScarletMacaw:
+            tri(214, 34, 32, main_); tri(200, 28, 30, back); tri(206, 32, 34, belly);
+            tri(238, 234, 230, face); tri(250, 204, 46, bar); tri(104, 176, 228, white);
+            tri(232, 220, 192, billC); tri(96, 90, 88, legC); tri(14, 12, 12, eyeC); tri(34, 34, 38, mask);
+            tri(36, 74, 176, accent);
+            break;
+        case kBlueMacaw:
+            tri(36, 122, 204, main_); tri(30, 106, 194, back); tri(248, 194, 44, belly);
+            tri(238, 236, 232, face); tri(28, 28, 32, bar); tri(124, 194, 64, white);
+            tri(30, 30, 32, billC); tri(116, 116, 118, legC); tri(14, 12, 12, eyeC); tri(22, 22, 24, mask);
+            tri(26, 72, 156, accent);
+            break;
+        case kGreenMacaw:
+            tri(72, 152, 62, main_); tri(60, 138, 52, back); tri(88, 164, 72, belly);
+            tri(232, 210, 204, face); tri(212, 44, 40, bar); tri(132, 192, 222, white);
+            tri(58, 56, 54, billC); tri(104, 100, 98, legC); tri(14, 12, 12, eyeC); tri(110, 44, 44, mask);
+            tri(44, 84, 176, accent);
+            break;
+        // THE HUMMINGBIRD: main_ the green, back the bronze-green back and wings, belly
+        // the grey lower breast, face the green head, white the white belly, billC the
+        // red bill (mask its black outer half), accent the chestnut tail and vent
+        case kHummingbird:
+            tri(70, 150, 76, main_); tri(86, 132, 62, back); tri(150, 154, 150, belly);
+            tri(64, 146, 80, face); tri(52, 46, 50, bar); tri(232, 232, 228, white);
+            tri(206, 52, 48, billC); tri(34, 30, 30, legC); tri(10, 10, 10, eyeC); tri(24, 20, 20, mask);
+            tri(156, 78, 40, accent);
+            break;
+        case kCockatoo:
+            tri(244, 244, 238, main_); tri(236, 236, 230, back); tri(246, 246, 240, belly);
+            tri(244, 244, 238, face); tri(250, 218, 58, bar); tri(240, 230, 168, white);
+            tri(36, 36, 38, billC); tri(112, 112, 114, legC); tri(22, 16, 16, eyeC); tri(226, 234, 240, mask);
+            tri(242, 232, 160, accent);
+            break;
         default:   // pink robin
             tri(70, 66, 70, main_); tri(62, 58, 64, back); tri(214, 96, 154, belly);
             tri(66, 62, 66, face); tri(50, 46, 52, bar); tri(206, 204, 208, white);
@@ -211,6 +362,10 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
             break;
     }
 
+    // the toucan's bill flash (only it pays for the entries)
+    uint8_t orange[3] = {billC[0], billC[1], billC[2]};
+    if (tou) tri(255, 125, 0, orange);   // the bill's deeper orange
+    if (k == kGreenMacaw) tri(176, 72, 52, orange);   // the great green's brownish-red tail
     // -- the fill -----------------------------------------------------------
     const float blend = std::max(0.02f, vox * 1.5f);
     for (int z = 0; z < SZ; ++z)
@@ -218,16 +373,20 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
             for (int x = 0; x < SX; ++x) {
                 const CV g{(float(x) + 0.5f) * vox, (float(y) + 0.5f) * vox, (float(z) + 0.5f) * vox};
                 const CV p = toBird(g);
-                float dB = sdFrame(p, bodyC, ax, up, CV{1.0f, 0.0f, 0.0f}, 0.19f, 0.12f * fat, 0.105f * fat);
-                const float dH = clen(p - headC) - headR;
+                float dB = sdFrame(p, bodyC, ax, up, CV{1.0f, 0.0f, 0.0f}, 0.19f, 0.12f * fat, 0.105f * fat * sideK);
+                const float dH = (par || tou) ? sdEllipsoid(p, headC, CV{headR * headSq, headR, headR}) : clen(p - headC) - headR;
                 dB = smin(dB, dH, 0.05f);
                 const float dW = std::min(sdFrame(p, wing[0].c, wing[0].a, wing[0].b, wing[0].n, wing[0].ra, wing[0].rb, wing[0].rn),
                                           sdFrame(p, wing[1].c, wing[1].a, wing[1].b, wing[1].n, wing[1].ra, wing[1].rb, wing[1].rn));
                 const float spread = (flight && !fold) ? 1.6f : 1.0f;
-                const float dT = sdFrame(p, tailC, tailDir, tailN, CV{1.0f, 0.0f, 0.0f}, tailLen * 0.5f, 0.012f,
-                                         0.045f * spread);
-                const float dBill = sdCapsule(p, bill0, bill1, billR, std::max(0.004f, billR * 0.15f));
-                const float dC = crest ? sdCapsule(p, crest0, crest1, 0.04f, 0.006f) : 1e9f;
+                // A PARROT'S TAIL is a long taper from the rump to a point -- an
+                // ellipsoid that long is a hair's width at its root, so a capsule
+                const float dT = par ? sdCapsule(p, rump - tailDir * 0.02f, rump + tailDir * tailLen, (mac ? 0.055f : 0.048f) * (flight ? spread * 0.8f : 1.0f), 0.014f)
+                                     : sdFrame(p, tailC, tailDir, tailN, CV{1.0f, 0.0f, 0.0f}, tailLen * 0.5f, 0.012f, 0.045f * spread);
+                const float dBill = tou ? sdFrame(p, tbC, tbA, tbUp, CV{1.0f, 0.0f, 0.0f}, 0.5f * billLen + 0.012f, billR, billR * 0.62f)
+                                  : par ? std::min(sdEllipsoid(p, pb, CV{0.034f, 0.042f, 0.046f}), sdEllipsoid(p, pbLow, CV{0.030f, 0.030f, 0.024f}))
+                                        : sdCapsule(p, bill0, bill1, billR, std::max(0.004f, billR * 0.15f));
+                const float dC = crest ? sdCapsule(p, crest0, crest1, cock ? 0.05f : 0.04f, cock ? 0.012f : 0.006f) : 1e9f;
                 float d = std::min(dB, dW);
                 d = smin(d, dT, 0.015f);
                 d = std::min(d, dBill);
@@ -250,10 +409,28 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
                         const CV hr = p - headC;
                         c = face[t];
                         // the eye, and a ring round it for the robin
-                        const float ex = std::fabs(hr.x) - headR * 0.78f;
+                        const float ex = std::fabs(hr.x) - headR * headSq * 0.78f;   // (on the narrowed head's side)
                         const float ed = std::sqrt(ex * ex + (hr.y + headR * 0.35f) * (hr.y + headR * 0.35f) +
                                                    (hr.z - 0.012f) * (hr.z - 0.012f));
                         if (ed < 0.016f) c = eyeC[0];
+                        else if (par) {
+                            // THE BARE FACE: round the eye forward to the bill (a macaw's,
+                            // white -- striped black on the blue, lined red-dark on the
+                            // green); the cockatoo's only a ring
+                            const bool faceP = mac ? (hr.y < headR * 0.25f && hr.z < headR * 0.45f && hr.z > -headR * 0.55f &&
+                                                      std::fabs(hr.x) > headR * 0.35f)
+                                                   : ed < 0.030f;
+                            if (faceP) {
+                                c = cock ? mask[0] : face[t];
+                                if ((k == kBlueMacaw || k == kGreenMacaw) && std::fmod(std::fabs(hr.z) * 90.0f + 0.3f, 2.0f) < 0.55f)
+                                    c = k == kBlueMacaw ? bar[0] : mask[0];
+                            } else if (k == kBlueMacaw && hr.z > headR * 0.35f && hr.y < headR * 0.2f) c = white[t];   // the lime forehead
+                            else if (k == kGreenMacaw && hr.z > headR * 0.30f && hr.y < -headR * 0.15f) c = bar[t];   // the red forehead
+                            else if (k == kBlueMacaw && hr.z < -headR * 0.45f && hr.y < headR * 0.3f) c = mask[t];    // the black chin band
+                            else c = k == kBlueMacaw ? main_[t] : main_[t];
+                        }
+                        else if (tou && ed < 0.034f) c = mask[t];                              // the pink bare skin by the eye
+                        else if (tou) c = (hr.z < headR * 0.25f && hr.y < headR * 0.45f) ? face[t] : main_[t];   // the white cheeks and throat
                         else if (k == kRobin && ed < 0.027f && hr.z > 0.0f) c = white[0];
                         else if (k == kCardinal && hr.y < -headR * 0.35f && hr.z < 0.02f) c = mask[t];   // the mask
                         else if (k == kBlueJay) {
@@ -267,6 +444,23 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
                         if (k == kRobin && along < -0.08f && vert < -0.02f) c = white[t];   // white under the tail
                         if (k == kPinkRobin && vert < 0.01f) c = belly[t];
                         if (k == kCardinal && vert > 0.04f) c = back[t];
+                        if (par) {
+                            c = vert > 0.03f ? back[t] : belly[t];
+                            // the macaws' LIGHT BLUE lower back and rump
+                            if (mac && k != kBlueMacaw && along < -0.08f && vert > -0.02f) c = white[t];
+                            if (k == kBlueMacaw && vert > -0.01f) c = main_[t];
+                        }
+                        if (hum) {
+                            // green over the back, the throat and upper breast; the lower
+                            // breast grey, the belly white, the vent chestnut
+                            c = (vert > 0.0f || along > 0.06f) ? (vert > 0.03f ? back[t] : main_[t])
+                              : along < -0.10f ? accent[t] : along < -0.02f ? white[t] : belly[t];
+                        }
+                        if (tou) {
+                            c = main_[t];
+                            if (along > 0.07f && vert < 0.07f) c = face[t];                     // the white bib
+                            else if (along > 0.035f && vert < 0.05f) c = white[t];              // ...its lower edge
+                        }
                     }
                 } else if (part == 1) {   // wings
                     c = back[t];
@@ -277,17 +471,41 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
                     }
                     if (k == kCardinal) c = bar[t];
                     if (k == kRobin) c = bar[t];
+                    if (par) {
+                        // shoulder to tip: the coverts, (the scarlet's yellow band), the
+                        // flight feathers -- folded or spread, the wing's own axis runs that way
+                        const int wi = std::fabs(p.x - wing[0].c.x) < std::fabs(p.x - wing[1].c.x) ? 0 : 1;
+                        const float u = cdot(p - wing[wi].c, wing[wi].a) / wing[wi].ra;   // -1 root .. +1 tip
+                        c = cock ? (u > 0.3f && h < 0.5f ? white[t] : back[t])
+                            : u > 0.05f ? accent[t]
+                            : (k == kScarletMacaw && u > -0.35f) ? bar[t] : back[t];
+                    }
                 } else if (part == 2) {   // tail
                     const float tu = cdot(p - rump, tailDir) / tailLen;   // 0 at the rump .. 1 at the tip
                     c = k == kCardinal ? bar[t] : k == kRobin ? mask[t] : back[t];
+                    if (tou) c = bar[t];   // black
+                    if (k == kScarletMacaw) c = tu > 0.72f ? accent[t] : main_[t];          // red, the end blue
+                    if (k == kBlueMacaw) c = main_[t];                                      // blue above
+                    if (k == kGreenMacaw) c = tu > 0.80f ? white[t] : orange[t];            // brownish-red, tipped pale blue
+                    if (cock) c = tu > 0.5f && h < 0.6f ? white[t] : main_[t];              // white, washed yellow beneath
+                    if (hum) c = tu > 0.85f && h < 0.4f ? back[t] : accent[t];               // chestnut, bronze-green at the tips
                     if (k == kBlueJay) {
                         if (std::fmod(tu * 12.0f, 2.0f) < 0.45f) c = bar[0];
                         if (tu > 0.88f) c = white[0];
                     }
                 } else if (part == 3) {
                     c = billC[t];
+                    if (par && cdot(p - pbLow, CV{0.0f, 0.0f, 1.0f}) < 0.004f && sdEllipsoid(p, pbLow, CV{0.030f, 0.030f, 0.024f}) < 0.0f)
+                        c = mask[0];   // the lower mandible
+                    if (tou) {
+                        // orange, deeper along the lower edge, the TIP BLACK (the user's toucan)
+                        const float u = cdot(p - bill0, tbA) / std::max(1e-3f, billLen);
+                        const float v = cdot(p - tbC, tbUp) / billR;
+                        if (u > 0.78f) c = accent[0];
+                        else if (v < -0.30f) c = orange[1];
+                    }
                 } else {
-                    c = k == kCardinal ? main_[t] : main_[t];   // crest
+                    c = cock ? bar[t] : main_[t];   // crest (the cockatoo's sulphur yellow)
                 }
                 m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
             }
@@ -304,7 +522,38 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
         const int n = std::max(2, int(clen(b - a) / (vox * 0.5f)) + 1);
         for (int i = 0; i <= n; ++i) put(a + (b - a) * (float(i) / float(n)), c, over);
     };
-    line(bill0, bill1, billC[1], false);
+    if (par) {
+        line(pbHook0, pbHook1, billC[1], true);   // THE HOOK, over the lower mandible
+        // THE EYES, black, one voxel each side set into the face -- drawn, not left to the
+        // fill: an eye smaller than a voxel came and went with where the grid fell (the
+        // scarlet macaw's pale eye in its white face had none at all)
+        // (on the narrowed head's side -- see sideK)
+        for (int e = -1; e <= 1; e += 2)
+            put(headC + CV{float(e) * headR * headSq * 0.93f, -headR * 0.35f, 0.012f}, eyeC[0], true);
+        // the tail's spine, so its point is never lost between voxels
+        line(rump, rump + tailDir * tailLen, mac ? (k == kGreenMacaw ? orange[1] : k == kBlueMacaw ? main_[1] : main_[1]) : main_[1], false);
+        if (cock) {
+            line(crest0, crest1, bar[0], false);
+            line(crest1, crest1 + CV{0.0f, -0.05f, 0.03f}, bar[0], false);   // the crest's tip curls forward
+        }
+    } else if (hum) {
+        // THE LONG BILL: red, its outer half black; the eyes set in as the parrots' are
+        // (the black tip first, then the red over the cells they share: from the side
+        // it reads red at the base and black at the end, as the mandible is)
+        line(bill0 + (bill1 - bill0) * 0.6f, bill1, mask[0], true);
+        line(bill0, bill0 + (bill1 - bill0) * 0.6f, billC[1], true);
+        for (int e = -1; e <= 1; e += 2)
+            put(headC + CV{float(e) * headR * 0.93f, -headR * 0.35f, 0.012f}, eyeC[0], true);
+        line(rump, rump + tailDir * tailLen, accent[1], false);
+    } else if (tou) {
+        // the centre line too, its last fifth BLACK -- in orange it stood a cell
+        // proud of the black tip
+        const CV tip0 = bill0 + (bill1 - bill0) * 0.78f;
+        line(bill0, tip0, billC[1], false);
+        line(tip0, bill1, accent[0], true);
+    } else {
+        line(bill0, bill1, billC[1], false);
+    }
     // AT 10 cm A SPREAD WING IS THINNER THAN A CELL: drawn as a line root to tip
     if (flight && vox >= 0.05f)
         for (int s = 0; s < 2; ++s) line(wing[s].c - wing[s].a * wing[s].ra, wing[s].c + wing[s].a * wing[s].ra, back[1], false);

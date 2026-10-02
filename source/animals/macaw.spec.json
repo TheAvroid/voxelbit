@@ -1,0 +1,60 @@
+{
+ "exclude": [
+  "Icosphere"
+ ],
+ "marks": {
+  "claws": [
+   "Claw2A.l_021",
+   "Claw2B.l_022",
+   "Claw2C.l_023",
+   "ClawA1.l_024",
+   "Claw1B.l_025",
+   "Claw1C.l_026",
+   "Claw3A.l_027",
+   "Claw3B.l_028",
+   "Claw3C.l_029",
+   "Claw4A.l_030",
+   "Claw4B.l_031",
+   "Claw4C.l_032",
+   "Claw2A.r_036",
+   "Claw2B.r_037",
+   "Claw2C.r_038",
+   "ClawA1.r_039",
+   "Claw1B.r_040",
+   "Claw1C.r_041",
+   "Claw3A.r_042",
+   "Claw3B.r_043",
+   "Claw3C.r_044",
+   "Claw4A.r_045",
+   "Claw4B.r_046",
+   "Claw4C.r_047"
+  ],
+  "head": "Head_04",
+  "feet": [
+   "Feet.l_020",
+   "Feet.r_035"
+  ],
+  "wings": [
+   "Wing1.l_012",
+   "Wing2.l_013",
+   "Wing3.l_014",
+   "Wing1.r_015",
+   "Wing2.r_016",
+   "Wing3.r_017"
+  ],
+  "tips": [
+   "Wing3.l_014",
+   "Wing3.r_017"
+  ]
+ },
+ "clips": {
+  "idle": {
+   "action": "Armature|Iddle",
+   "frames": 11
+  },
+  "fly": {
+   "action": "Armature|Fly01",
+   "frames": 20
+  }
+ }
+}

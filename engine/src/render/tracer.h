@@ -125,6 +125,8 @@ struct RenderSettings {
     float farEdge = 0.0f;
     // The cypress swamp's seam, world x -- see V6Params::swampWaterX.
     float swampWaterX = -1.0e30f;
+    // The island's seam, world x -- see V6Params::tropicsWaterX (east of it, the Gulf).
+    float tropicsWaterX = 1.0e30f;
     uint32_t seed = 20260904u;
     // 0 = accumulate without limit. Set while the day/night clock is running,
     // so the film tracks the moving sun instead of being reset by it.
@@ -927,6 +929,7 @@ class Tracer {
         p.aerialSigma = cfg.aerialSigma;
         p.farEdge = cfg.farEdge;
         p.swampWaterX = cfg.swampWaterX;
+        p.tropicsWaterX = cfg.tropicsWaterX;
         if (volfog_) {
             p.fogOrigin0 = volfog_->originWs(0);
             p.fogCell0 = volfog_->cellSize(0);

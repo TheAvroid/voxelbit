@@ -926,7 +926,10 @@ class Butterflies {
     // -----------------------------------------------------------------------
     void fill(World &world, const Vec3 &player) {
         int free = 0;
-        const int want = mini(wanted, int(flies_.size()));
+        // A QUARTER FEWER IN THE TROPICS (user 2026-10-02: "cut the butterflies by 25%
+        // in the tropics") -- the population's own target, where you are standing
+        int want = mini(wanted, int(flies_.size()));
+        if (world.terrain.hasTropicsMap() && world.terrain.tropicsAt(player.x, player.z)) want = (want * 3) / 4;
         int living = 0;
         for (const Fly &b : flies_)
             if (b.live) ++living;

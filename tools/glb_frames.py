@@ -4,6 +4,7 @@ meshes, for tools/bake_animals.py.
   blender -b --factory-startup -P tools/glb_frames.py -- IN.glb OUT.npz SPEC.json
 
 SPEC.json: {"exclude": ["Icosphere", ...],                 # object names left out
+            "marks": {"eyeL": "fLeftEye_040"},             # vertex groups -> mark_<name>
             "clips": {"walk": {"action": "Walk", "frames": 16},
                       "graze": {"action": "Stand_Eating_01", "frames": 12,
                                 "range": [40, 100]}, ...}}
@@ -26,8 +27,44 @@ argv = sys.argv[sys.argv.index('--') + 1:]
 src, out, specp = argv[0], argv[1], argv[2]
 spec = json.load(open(specp))
 bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.import_scene.gltf(filepath=src)
+# (an FBX too -- WildMesh's paid models come as .fbx/.blend, the animations inside)
+if src.lower().endswith('.fbx'):
+    bpy.ops.import_scene.fbx(filepath=src)
+else:
+    bpy.ops.import_scene.gltf(filepath=src)
 scene = bpy.context.scene
+# "actions_from": another FBX whose ANIMATIONS drive this model -- the same
+# rig's bone names (WildMesh's purchased doe ships rigged but with no actions in
+# its FBX; its deer's 58 are on the same Rig* skeleton). Its objects are
+# imported and removed; its actions stay. Pair with "armature" (this model's).
+if spec.get('actions_from'):
+    before = set(bpy.data.objects)
+    acts0 = set(bpy.data.actions)
+    tgt = [o for o in bpy.data.objects if o.type == 'ARMATURE']
+    bpy.ops.import_scene.fbx(filepath=spec['actions_from'])
+    srcArm = [o for o in bpy.data.objects if o not in before and o.type == 'ARMATURE']
+    # THE TWO RIGS' UNITS DIFFER (the deer's is in centimetres, the doe's in
+    # metres: every bone exactly 100x): the borrowed BONE locations are scaled by
+    # the bones' length ratio, and the OBJECT-level channels (the source rig's
+    # own placement, up to 168 units) dropped -- the doe flew hundreds of units.
+    ratio = 1.0
+    if tgt and srcArm:
+        rs = [tb.length / sb.length for tb in tgt[0].data.bones for sb in [srcArm[0].data.bones.get(tb.name)]
+              if sb is not None and sb.length > 1e-9 and tb.length > 1e-9]
+        if rs:
+            ratio = float(np.median(rs))
+    for act in [a for a in bpy.data.actions if a not in acts0]:
+        for fc in list(act.fcurves):
+            if fc.data_path in ('location', 'rotation_euler', 'rotation_quaternion', 'scale'):
+                act.fcurves.remove(fc)
+            elif fc.data_path.endswith('.location') and abs(ratio - 1.0) > 1e-6:
+                for kp in fc.keyframe_points:
+                    kp.co[1] *= ratio
+                    kp.handle_left[1] *= ratio
+                    kp.handle_right[1] *= ratio
+    for o in [o for o in bpy.data.objects if o not in before]:
+        bpy.data.objects.remove(o, do_unlink=True)
+    print('ACTIONS FROM', spec['actions_from'], len(bpy.data.actions), 'bone length ratio %.4f' % ratio)
 excl = set(spec.get('exclude', []))
 # "include": name PREFIXES -- for a model that comes as a whole scene (the
 # alligator's river, floor and backdrop), only the animal's own meshes
@@ -69,6 +106,12 @@ def base_image(mat):
                     node = nxt[0]
             c = inp.default_value
             return None, (c[0], c[1], c[2])
+    # AN UNLIT MATERIAL (the macaw's: an image into an Emission, mixed with a
+    # Transparent BSDF on its alpha) has no Principled node -- its image is
+    # the colour all the same
+    for n in mat.node_tree.nodes:
+        if n.type == 'TEX_IMAGE' and n.image is not None:
+            return n.image, None
     return None, (0.6, 0.6, 0.6)
 
 
@@ -118,6 +161,24 @@ for oi, o in enumerate(meshes):
 
 result = {'tris': np.array(tris, np.int32), 'tri_rgb': np.array(rgb, np.uint8),
           'tri_obj': np.array(tobj, np.int32), 'objs': np.array([o.name for o in meshes])}
+
+# "marks": {"eyeL": "fLeftEye_040", ...} -- the vertices weighted (>= 0.5) to a
+# vertex group, as mark_<name>, so the bake can find a feature far smaller than
+# a voxel in every posed frame (the fox's eyes, 2 cm across). Not with
+# "decimate": its vertices are not the source's.
+# (a LIST of groups marks the vertices of any of them -- the macaw's claws)
+for mname, group in spec.get('marks', {}).items():
+    groups = group if isinstance(group, list) else [group]
+    idx = []
+    for o, off in zip(meshes, offsets):
+        gi = {o.vertex_groups[g].index for g in groups if o.vertex_groups.get(g) is not None}
+        if not gi:
+            continue
+        for v in o.data.vertices:
+            if any(ge.group in gi and ge.weight >= 0.5 for ge in v.groups):
+                idx.append(off + v.index)
+    result['mark_' + mname] = np.array(idx, np.int32)
+    print('MARK', mname, group, len(idx), 'vertices')
 
 
 def posed():
@@ -220,7 +281,15 @@ def sample_action(c):
         reach_apply(r, 0.0)
     print('CLIP', c['action'], a0, a1, n)
     fps = scene.render.fps / scene.render.fps_base
-    return frames, (a1 - a0) / fps
+    # "pingpong": there and back, ends not repeated -- a loop made from a
+    # stretch that does not loop (the fox has no eating cycle, only the way
+    # down to its eating pose and the way back up)
+    if c.get('pingpong'):
+        frames = frames + frames[-2:0:-1]
+        return frames, 2.0 * abs(a1 - a0) / fps
+    # (abs: a part may run its range BACKWARDS -- the fox's way down to drink
+    # is the artist's way up, reversed)
+    return frames, abs(a1 - a0) / fps
 
 
 # A clip is one action, or PARTS played one after another (the bear's rise

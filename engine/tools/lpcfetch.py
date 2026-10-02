@@ -51,6 +51,20 @@ def fetch(url, dst, want):
     return True
 
 
+def true_length(url, want):
+    """TNM'S sizeInBytes GOES STALE (Cochise 2026-10-01: 7 tiles; Olympic
+    Peninsula the same day: every tile) -- the server's file is shorter, the
+    last segments ask past its end and get HTTP 416 forever. Ask the server."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=120) as r:
+            n = int(r.headers.get("Content-Length") or 0)
+    except Exception:
+        return want
+    if n and want and n != want:
+        print("  %s: TNM says %d bytes, the server %d -- using the server's" % (os.path.basename(url), want, n), flush=True)
+    return n or want
+
+
 def fetch_split(url, dst, want, k):
     """--split K (2026-09-28, the swamp's 17 GB): the throttle is per
     CONNECTION, so one tile is fetched as K byte ranges at once -- 20 jobs x
@@ -60,12 +74,22 @@ def fetch_split(url, dst, want, k):
     in dst.segs so a resume cuts the same way."""
     if os.path.exists(dst) and os.path.getsize(dst) == want:
         return False
+    want = true_length(url, want)
+    if os.path.exists(dst) and os.path.getsize(dst) == want:
+        return False
     tmp, plan = dst + ".part", dst + ".segs"
     if os.path.exists(plan):
-        have, k = json.load(open(plan))
+        pl = json.load(open(plan))
+        if len(pl) < 3 or pl[2] != want:   # a plan cut for a stale length: start the cut again
+            for i in range(pl[1]):
+                if os.path.exists("%s.seg%d" % (dst, i)):
+                    os.remove("%s.seg%d" % (dst, i))
+            os.remove(plan)
+    if os.path.exists(plan):
+        have, k, _ = json.load(open(plan))
     else:
         have = os.path.getsize(tmp) if os.path.exists(tmp) else 0
-        json.dump([have, k], open(plan, "w"))
+        json.dump([have, k, want], open(plan, "w"))
     cuts = [have + (want - have) * i // k for i in range(k + 1)]
 
     def seg(i):
@@ -101,7 +125,7 @@ def fetch_split(url, dst, want, k):
                         break
                     f.write(blk)
     if os.path.getsize(tmp) != want:
-        raise IOError("%s: %d bytes, TNM says %d" % (dst, os.path.getsize(tmp), want))
+        raise IOError("%s: %d bytes, the server says %d" % (dst, os.path.getsize(tmp), want))
     os.replace(tmp, dst)
     for i in range(k):
         os.remove("%s.seg%d" % (dst, i))

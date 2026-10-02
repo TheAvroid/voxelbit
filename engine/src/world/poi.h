@@ -528,7 +528,7 @@ class PoiIndex {
     // DemField exposes heightM in WORLD metres with the datum removed; these
     // helpers go the other way for reporting, and index the grid directly.
     static void worldOf(const DemField &d, int i, int j, float *x, float *z) {
-        *x = float((double(i) - d.w() * 0.5 + 0.5) * d.metresPerSampleX() / d.shrink());
+        *x = float((double(i) - d.w() * 0.5 + 0.5) * d.metresPerSampleX() / d.shrink() + d.originX());
         *z = float((double(j) - d.h() * 0.5 + 0.5) * d.metresPerSampleX() / d.shrink());
     }
     // Is (i,j) the high point of its own neighbourhood? Sampled on a coarse

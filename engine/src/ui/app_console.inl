@@ -41,6 +41,7 @@
             // how you end up Tab-completing to something you cannot reach.
             for (const World::LevelMap &m : world_.levelMaps()) pool.push_back(m.name);
             for (const BiomeName &bn : biomeNames()) pool.push_back(bn.name);
+            if (world_.terrain.hasTropicsMap()) pool.push_back("tropics");
             for (const PoiIndex::Poi &p : poi_.all()) pool.push_back(p.name);
             for (const LifeName &ln : lifeNames()) pool.push_back(ln.name);
         }
@@ -236,6 +237,13 @@
                                   p->name.c_str(), p->m);
                 return std::string(buf);
             }
+            // THE TROPICS (2026-10-01) is a join block with no Biome of its own:
+            // /tp tropics lands where the [G] menu's "tropics" does.
+            if ((arg == "tropics" || arg == "tropic" || arg == "hawaii" || arg == "kualoa" || arg == "oahu") &&
+                world_.terrain.hasTropicsMap() && measuredHop()) {
+                respawnToBiome(int(kWoodTropics));
+                return std::string("tropics -- Kualoa, windward Oahu, Hawaii");
+            }
             for (const BiomeName &bn : biomeNames()) {
                 if (arg != bn.name && arg != bn.alias) continue;
                 // -- A PINNED WORLD STILL HAS THE WOOD IT IS PINNED TO -------
@@ -334,7 +342,8 @@
                 if (world_.terrain.usingDem() && !stand) {
                     const float half = maxf(0.0f, 0.5f * world_.terrain.dem().spanX() - 200.0f);
                     const float halfZ = maxf(0.0f, 0.5f * world_.terrain.dem().spanZ() - 200.0f);
-                    tx = clampf(tx, -half, half);
+                    const float ox = world_.terrain.dem().originX();
+                    tx = clampf(tx, ox - half, ox + half);
                     tz = clampf(tz, -halfZ, halfZ);
                 }
                 const float was[2] = {pos_.x, pos_.z};

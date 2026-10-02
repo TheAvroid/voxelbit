@@ -1,0 +1,41 @@
+{
+ "exclude": [],
+ "clips": {
+  "walk": {
+   "action": "RigRoot|Walk|Animation Base Layer",
+   "frames": 16
+  },
+  "run": {
+   "action": "RigRoot|Run|Animation Base Layer",
+   "frames": 13
+  },
+  "idle": {
+   "action": "RigRoot|Stand_Idle_02|Animation Base Layer",
+   "frames": 40
+  },
+  "graze": {
+   "action": "RigRoot|Stand_Eating_01|Animation Base Layer",
+   "frames": 48
+  },
+  "drink": {
+   "action": "RigRoot|Stand_Eating_01|Animation Base Layer",
+   "frames": 40,
+   "range": [
+    90,
+    230
+   ]
+  },
+  "alert": {
+   "action": "RigRoot|Stand_Breathing_01|Animation Base Layer",
+   "frames": 16,
+   "range": [
+    1,
+    64
+   ],
+   "loop": false,
+   "speedup": 2.0
+  }
+ },
+ "actions_from": "C:/voxelbit/source/animals/wildmesh/Deer 1.0/Deer Animated.fbx",
+ "armature": "Armature"
+}

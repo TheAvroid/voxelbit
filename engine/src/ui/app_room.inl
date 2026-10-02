@@ -1011,6 +1011,8 @@
         const int ci = int(std::floor(x / VOXEL_M)), cj = int(std::floor(z / VOXEL_M));
         TerrainMemo memo;
         const int h = world_.terrain.heightVox(ci, cj, memo);
+        // ...and the tropics' beach, which is a ramp entry, not mat::SAND -- see colcache
+        if (world_.terrain.hasTropicsMap() && world_.terrain.tropicsAt(x, z) && world_.terrain.tropicsBeach(x, z)) return true;
         return isSand(world_.terrain.topMaterial(ci, cj, h, memo));
     }
 

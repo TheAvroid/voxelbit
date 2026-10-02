@@ -66,8 +66,8 @@ float cineLookUp_ = 0.0f;                 // ...and how far above its middle to 
 Vec3 cineAnchor_{0, 0, 0}, cineAnchorVel_{0, 0, 0};
 float cineZoomSm_ = 1.0f, cineZoomVel_ = 0.0f;
 float cineLift_ = 0.0f, cineLiftVel_ = 0.0f;
-float cineOccl_ = 1.0f, cineOcclVel_ = 0.0f;   // the part of the distance a trunk or rock leaves clear
 bool cineArrived_ = false;
+Vec3 cineCamOff_{0, 0, 0};   // what was left of the swoop's gap at arrival
 // -- ...AND WASD PUTS IT WHERE YOU WANT IT (user 2026-09-23: "let me adjust
 // where the camera is in cinema mode using the wasds. for example being able to
 // move right and left with the a and d keys. but also up and down.") --
@@ -162,7 +162,8 @@ void toggleCinema() {
 // -- THE CLICK --------------------------------------------------------------
 // The ray is the view's, from the eye: the crosshair is hidden in cinema, but
 // the centre of the screen is still where you are looking.
-bool cinemaPick() {
+// The slot the centre of the view is on, or -1 -- the click's test.
+int cinemaAimSlot() {
     const Vec3 eye = pos_, dir = forward();
     const Vec3 tip = eye + dir * kCinePickM;
     int best = -1;
@@ -182,7 +183,55 @@ bool cinemaPick() {
         bestT = t;
         best = i;
     }
+    return best;
+}
+
+bool cinemaPick() {
+    const int best = cinemaAimSlot();
     if (best < 0) return false;
+    return cinemaFollow(best);
+}
+
+// -- /tp IN CINEMA FOLLOWS WHAT IT FINDS (user 2026-10-02: "when Im in cinema
+//    mode hovering over a life form, when I type /tp (animal) it teleports me
+//    to the nearest animal in cinema mode still while hovering. so I can go from
+//    animal to animal") -----------------------------------------------------------
+// teleportToLife arms this with where the animal stood; for a couple of seconds
+// the frame looks for the drawn life nearest that point (it walks on as the
+// world settles round the arrival) and follows it -- from the NEW eye, a cut,
+// not a swoop across the map from the last one.
+Vec3 cineRetargetAt_{0, 0, 0};
+int cineRetargetFrames_ = 0;
+void armCinemaRetarget(const Vec3 &at) {
+    if (!cinema_) return;
+    cinemaRelease();
+    cineRig_ = false;
+    cineRetargetAt_ = at;
+    cineRetargetFrames_ = 120;
+}
+void tickCinemaRetarget() {
+    if (cineRetargetFrames_ <= 0) return;
+    if (!cinema_) { cineRetargetFrames_ = 0; return; }
+    --cineRetargetFrames_;
+    int best = -1;
+    float bestD = 8.0f;   // (it has walked a few metres since, at most)
+    for (int i = 0; i < kFlyerInstances; ++i) {
+        if (!lifeAtSlot(i).alive()) continue;
+        Vec3 mid{0, 0, 0}, half{0, 0, 0};
+        if (!world_.flyerBox(i, &mid, &half)) continue;
+        const float dx = mid.x - cineRetargetAt_.x, dz = mid.z - cineRetargetAt_.z;
+        const float d = sqrtf(dx * dx + dz * dz);
+        if (d < bestD) bestD = d, best = i;
+    }
+    if (best >= 0 && cinemaFollow(best)) {
+        std::printf("v2: cinema -- /tp, now following %s\n", lifeKindAt(best).name);
+        std::fflush(stdout);
+        cineRetargetFrames_ = 0;
+    }
+}
+
+// Follow band slot `best` (the click, or /tp's retarget).
+bool cinemaFollow(int best) {
     Vec3 mid{0, 0, 0}, half{0, 0, 0};
     world_.flyerBox(best, &mid, &half);
     if (!cineRig_) {
@@ -209,8 +258,7 @@ bool cinemaPick() {
     cineAnchorVel_ = Vec3(0, 0, 0);
     cineZoomSm_ = cineZoom_;
     cineZoomVel_ = 0.0f;
-    cineOccl_ = 1.0f;
-    cineOcclVel_ = cineLift_ = cineLiftVel_ = 0.0f;
+    cineLift_ = cineLiftVel_ = 0.0f;
     cineArrived_ = false;
     cineSteered_ = false;
     cineVel_ = Vec3(0, 0, 0);
@@ -234,10 +282,90 @@ void cinemaRelease() {
     cineSlot_ = -1;
 }
 
+// -- THE NAME OVER IT, ON RIGHT SHIFT ------------------------------------------
+//
+// (user 2026-10-01: "if I am in cinema with a life selected.. if the user
+//  presses right shift, the name of the life pops up above the life in the game
+//  itself. similar to the stack count does")
+//
+// THE STACK COUNT'S OWN MACHINERY: the same holo glyphs in the traced scene,
+// the same white, the same sin(pi*u) pop as the badge (kStackPopSec,
+// kStackPopSwell), so it is IN the world -- behind a trunk it is behind the
+// trunk -- and never in a take's interface layer, because there is none.
+//
+// A TOGGLE, kept for the session like the zoom: on, every animal you follow
+// wears its name, and each new one pops it up; Right Shift again takes it
+// down. Only while following -- with nothing picked the key does nothing.
+//
+// FACING THE RIG'S CAMERA, not the player's: camRight()/camUp() are the body's
+// look, which in cinema is pointed somewhere else entirely. And sized to the
+// distance from that camera, so it reads the same at the zoom's near stop and
+// its far one -- a fixed cell is a smudge at 20 m and a billboard at 1.4.
+static constexpr float kCineNameCellPerM = 0.0055f;   // ~6 px a glyph cell at 1080p
+static constexpr float kCineNameGapM = 0.12f;         // over the top of the box
+bool cineNameOn_ = false;
+int cineNameSlot_ = -1;          // the slot last labelled -- a new one pops
+double cineNamePopT0_ = -1e9;
+float cineNameTop_ = 0.0f, cineNameTopVel_ = 0.0f;
+
+void toggleCineName() {
+    cineNameOn_ = !cineNameOn_;
+    cineNameSlot_ = -1;          // so turning it on pops, like a new animal
+    std::printf("v2: cinema -- name label %s\n", cineNameOn_ ? "on" : "off");
+    std::fflush(stdout);
+}
+
+void setCineName(const Vec3 &camPos, const Vec3 &camDir, float dt) {
+    for (int i = 0; i < kHoloNames; ++i) tracer_.holo[kHoloName0 + i] = V2Holo{};
+    if (!cinema_ || !cineNameOn_ || cineSlot_ < 0 || pauseOpen_ || menuOpen_) {
+        cineNameSlot_ = -1;
+        return;
+    }
+    Vec3 mid{0, 0, 0}, half{0, 0, 0};
+    if (!world_.flyerBox(cineSlot_, &mid, &half)) return;
+    const LifeKind lk = lifeKindAt(cineSlot_);
+    if (!lk.alive()) return;
+    const std::string name = lk.name;
+    // THE BOX BREATHES WITH THE POSE -- see "NOTHING HERE CHANGES THE DISTANCE
+    // BUT YOU" -- so its top is sprung, or the word bobs on every hop.
+    if (cineNameSlot_ != cineSlot_) {
+        cineNameSlot_ = cineSlot_;
+        cineNamePopT0_ = simMs_;
+        cineNameTop_ = half.y;
+        cineNameTopVel_ = 0.0f;
+    }
+    cineNameTop_ = cineDamp(cineNameTop_, half.y, &cineNameTopVel_, 0.4f, clampf(dt, 1e-4f, 0.1f));
+    const Vec3 at = mid + Vec3(0.0f, cineNameTop_ + kCineNameGapM, 0.0f);
+    const Vec3 side = cross(camDir, Vec3(0.0f, 1.0f, 0.0f));
+    if (lengthSq(side) < 1e-6f) return;   // straight down: no "right" to read along
+    const Vec3 rt = normalize(side);
+    const Vec3 up = cross(rt, camDir);
+    float cellM = maxf(0.006f, kCineNameCellPerM * length(at - camPos));
+    {
+        const float u = float((simMs_ - cineNamePopT0_) * 0.001) / kStackPopSec;
+        if (u >= 0.0f && u < 1.0f) cellM *= 1.0f + kStackPopSwell * sinf(PI * u);
+    }
+    // ONE LINE OVER TWO SLOTS, end to end: the first twelve glyphs in one and
+    // the rest in the next, each centred where it falls in the whole word.
+    const int n = int(name.size());
+    const float wholeW = float(maxi(0, n * kHoloAdvance - (kHoloAdvance - kHoloCols))) * cellM;
+    const Vec3 left = at - rt * (0.5f * wholeW);
+    const float3 tint(kLabelNits, kLabelNits, kLabelNits);
+    for (int k = 0; k < kHoloNames; ++k) {
+        const int from = k * kHoloMaxGlyphs;
+        if (from >= n) break;
+        const std::string part = name.substr(size_t(from), size_t(kHoloMaxGlyphs));
+        const Vec3 m = left + rt * ((float(from * kHoloAdvance) + 0.5f * float(holoWidthCells(part))) * cellM);
+        holoSetWord(tracer_.holo[kHoloName0 + k], part, float3(m.x, m.y, m.z), float3(rt.x, rt.y, rt.z),
+                    float3(up.x, up.y, up.z), cellM, tint);
+    }
+}
+
 // -- ONE FRAME OF THE RIG ------------------------------------------------------
 // Called after life has published this frame's boxes and before the camera is
 // built. Writes the frame camera through *camPos / *camDir when the rig owns it.
 void tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
+    tickCinemaRetarget();
     if (!cineRig_) return;
     dt = clampf(dt, 1e-4f, 0.1f);
     if (cineSlot_ >= 0) {
@@ -270,9 +398,22 @@ void tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             //   * THE GROUND. A line from the animal to the camera clips every
             //     rise it crosses, and each clip pulled the camera in and let it
             //     back out: a pump. The ground is now answered by going UP (see
-            //     cineLift_), which keeps the distance; only a trunk or a rock
-            //     still pulls it in, and it eases back out slowly (cineOccl_).
-            cineAnchor_ = cineDamp(cineAnchor_, mid, &cineAnchorVel_, 0.3f, dt);
+            //     cineLift_), which keeps the distance.
+            //
+            // (user 2026-10-02: "stop zooming in and out of the camera when in
+            //  cinema mode. keep the camera at a steady distance. no matter if
+            //  they are objects obstructing or not.") Three more, gone:
+            //
+            //   * TRUNKS AND ROCKS pulled the camera in and let it back out
+            //     over 1.5 s. Nothing pulls it in now; it films through them.
+            //   * THE ANCHOR'S LAG. A 0.3 s spring trails a running deer by a
+            //     couple of metres, so every start and stop was a zoom. It is
+            //     led by the animal's eased velocity now, so the spring only
+            //     takes the hop and pose jitter out, not the run.
+            //   * THE CAMERA'S SPRING. Once it has arrived the camera sits
+            //     exactly at the set distance from the anchor; every input to
+            //     that point is already sprung on its own.
+            cineAnchor_ = cineDamp(cineAnchor_ + cineVel_ * dt, mid, &cineAnchorVel_, 0.3f, dt);
             cineZoomSm_ = cineDamp(cineZoomSm_, cineZoom_, &cineZoomVel_, 0.3f, dt);
             const float dist = cineBaseDist_ * cineZoomSm_;
             const float speedH = sqrtf(cineVel_.x * cineVel_.x + cineVel_.z * cineVel_.z);
@@ -331,43 +472,28 @@ void tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             while (need < 0.96f && groundBlocks(cineElev_ + need)) need += 0.08f;
             cineLift_ = cineDamp(cineLift_, need, &cineLiftVel_, need > cineLift_ ? 0.2f : 1.2f, dt);
             const Vec3 dir = dirOf(minf(cineElev_ + cineLift_, 1.5f));
-            // -- A TRUNK OR A ROCK: IN, QUICKLY, AND BACK OUT SLOWLY ---------
-            // The solids the walk collides with (canopies are not solids, and a
-            // camera in a crown of needles is a camera in a tree, which is fair).
-            float reach = dist;
-            {
-                const float step = maxf(0.15f, dist / 200.0f);
-                for (float t = 0.3f; t < dist && reach == dist; t += step) {
-                    const Vec3 p = look + dir * t;
-                    for (int k = 0; k < ww.solidCount; ++k) {
-                        const Solid &sd = ww.solids[k];
-                        if (fabsf(p.x - sd.cx) < sd.hx + 0.25f && fabsf(p.z - sd.cz) < sd.hz + 0.25f &&
-                            p.y < sd.top + 0.2f) {
-                            reach = maxf(0.8f, t - 0.3f);
-                            break;
-                        }
-                    }
-                }
-            }
-            // AS A FRACTION OF THE DISTANCE, so the slow way back out belongs
-            // to the obstacle alone: a notch of the wheel is answered on the
-            // zoom's own spring, not held back by a rock that is no longer there.
-            const float occl = reach / maxf(1e-3f, dist);
-            cineOccl_ = cineDamp(cineOccl_, occl, &cineOcclVel_, occl < cineOccl_ ? 0.12f : 1.5f, dt);
-            const Vec3 want = look + dir * (dist * minf(1.0f, cineOccl_));
+            const Vec3 want = look + dir * dist;
             // THE SWOOP OUT, and then held: on the way to it, a spring that
             // lengthens with the gap so a creature 50 m off is a flight of two
-            // or three seconds rather than a jump; once there, a light one that
-            // only takes the edge off, because everything it would smooth has
-            // already been smoothed upstream.
+            // or three seconds rather than a jump; once there, the camera RIDES
+            // the anchor at the set distance and only what was left of the gap
+            // at arrival eases away (cineCamOff_), so it never trails a run.
             const float gap = length(cineCam_ - want);
             // ARRIVED once it is within a quarter of the distance: a moving
             // animal keeps any fixed gap from closing, and the swoop's long
             // spring would otherwise stay on for as long as it walks.
-            if (gap < maxf(0.3f, 0.25f * dist)) cineArrived_ = true;
-            const float smooth =
-                cineArrived_ ? 0.1f : clampf(kCineCamSmooth + gap * 0.008f, kCineCamSmooth, 0.7f);
-            cineCam_ = cineDamp(cineCam_, want, &cineCamVel_, smooth, dt);
+            if (!cineArrived_ && gap < maxf(0.3f, 0.25f * dist)) {
+                cineArrived_ = true;
+                cineCamOff_ = cineCam_ - want;
+                cineCamVel_ = Vec3(0, 0, 0);
+            }
+            if (cineArrived_) {
+                cineCamOff_ = cineDamp(cineCamOff_, Vec3(0, 0, 0), &cineCamVel_, 0.4f, dt);
+                cineCam_ = want + cineCamOff_;
+            } else {
+                cineCam_ = cineDamp(cineCam_, want, &cineCamVel_,
+                                    clampf(kCineCamSmooth + gap * 0.008f, kCineCamSmooth, 0.7f), dt);
+            }
             cineLook_ = cineDamp(cineLook_, look, &cineLookVel_, kCineLookSmooth, dt);
         }
     }
@@ -455,9 +581,11 @@ void tickCubCryTest() {
     if (!on) return;
     ++frame;
     if (frame == 600) {
-        const int i = bunnies_.nearestMotherBear(player_.pos);
+        // V2_CUB_CRY_TEST=gorilla: a gorilla mother, her infant's tears (2026-10-02)
+        const bool ape = std::getenv("V2_CUB_CRY_TEST")[0] == 'g';
+        const int i = bunnies_.nearestMotherBear(player_.pos, ape);
         const bool ok = i >= 0 && killLifeAt(kMarchSlot0 + i);
-        std::printf("v2: cub cry test -- killed mother bear %d: %s\n", i, ok ? "yes" : "NO BEAR");
+        std::printf("v2: cub cry test -- killed mother %s %d: %s\n", ape ? "gorilla" : "bear", i, ok ? "yes" : "NO MOTHER");
     }
     if (frame > 600 && frame <= 600 + 360) {
         tears += int(bunnies_.cubTearsThisTick().size());
@@ -664,9 +792,14 @@ void tickCinemaTest(Falcor::RenderContext *ctx) {
         return std::string(e ? e : "");
     }();
     if (dir.empty()) return;
+    // V2_CINEMA_AT=<frame>: start later than 200 (2026-10-01: to catch a monkey up a tree)
+    static const int at0 = [] {
+        const char *e = std::getenv("V2_CINEMA_AT");
+        return e ? std::max(1, std::atoi(e)) : 200;
+    }();
     const int f = ++cineTestFrame_;
-    if (f == 200 && !cinema_) toggleCinema();
-    if (f == 260) {
+    if (f == at0 && !cinema_) toggleCinema();
+    if (f == at0 + 60) {
         // V2_CINEMA_KIND=<name> (as lifehit.h names it: bunny, skunk, fish...)
         // follows the nearest of that species instead of the nearest anything.
         static const std::string kind = [] {
@@ -707,6 +840,10 @@ void tickCinemaTest(Falcor::RenderContext *ctx) {
         std::printf("v2: cinema test -- arrived at f%d\n", f);
     }
     const int a = cineTestArrive_ < 0 ? -1 : f - cineTestArrive_;
+    // V2_CINEMA_NAME=1: Right Shift on arrival, so every follow_A*.png wears
+    // the name label (setCineName).
+    static const bool kName = std::getenv("V2_CINEMA_NAME") != nullptr;
+    if (kName && a == 0 && !cineNameOn_) toggleCineName();
     cineTestKeys_ = (a >= 40 && a < 80) ? 2u : (a >= 80 && a < 120) ? 4u : 0u;
     // V2_CINEMA_FAR=1 follows from the zoom's far stop (~20 m on a rabbit) and
     // holds it -- the creature ghost is worst at a distance (user 2026-09-24).
@@ -721,9 +858,9 @@ void tickCinemaTest(Falcor::RenderContext *ctx) {
         Vec3 mid{0, 0, 0};
         world_.flyerBox(cineSlot_, &mid, nullptr);
         const Vec3 off = cineCam_ - cineAnchor_;
-        std::printf("v2: cinema test A+%d  to anchor %.2f m (wants %.2f, reach %.2f), to it %.2f m, "
+        std::printf("v2: cinema test A+%d  to anchor %.2f m (wants %.2f), to it %.2f m, "
                     "az %+.0f, elev %.0f%s\n",
-                    a, double(length(off)), double(cineBaseDist_ * cineZoomSm_), double(cineBaseDist_ * cineZoomSm_ * minf(1.0f, cineOccl_)),
+                    a, double(length(off)), double(cineBaseDist_ * cineZoomSm_),
                     double(length(cineCam_ - mid)), double(atan2f(off.x, off.z) * 180.0f / PI),
                     double(asinf(off.y / maxf(1e-3f, length(off))) * 180.0f / PI),
                     cineTestKeys_ == 2u ? "  [D]" : cineTestKeys_ == 4u ? "  [W]" : "");
@@ -740,6 +877,16 @@ void tickCinemaTest(Falcor::RenderContext *ctx) {
                 tracer_.writePfm(ctx, name);
             }
         }
+    }
+    // V2_CINEMA_SWAP=1: the backslash through the REAL onKeyEvent at A+20 and
+    // A+100 (the parrots' look -- see Birds::toggleParrots), so follow_A000
+    // wears the first look, A040 and A080 the other, A120 the first again.
+    static const bool kSwap = std::getenv("V2_CINEMA_SWAP") != nullptr;
+    if (kSwap && (a == 20 || a == 100)) {
+        KeyboardEvent e{};
+        e.type = KeyboardEvent::Type::KeyPressed;
+        e.key = Input::Key::Backslash;
+        onKeyEvent(e);
     }
     if (a == 220) cinemaRelease();
     // V2_CINEMA_KIT: the whole kit before cinema and after it, to catch a

@@ -25,6 +25,44 @@
             toggleCinema();
             return true;
         }
+        // -- BACKSLASH SWAPS THE PARROTS (user 2026-10-02: "I want to be able
+        //    to type [backslash] to switch between the models. so bring back
+        //    the [backslash] keybind briefly") -- the user's own parrots, the
+        //    Sketchfab ones and the grown ones in turn, all four species at
+        //    once, anywhere. See Birds::toggleParrots.
+        if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !pauseOpen_) {
+            // THE ANIMAL YOU ARE ON FIRST (user 2026-10-02: "hitting slash only
+            // changes the life for the parrots even though Im in cinema on the new
+            // buck"): followed in cinema, or under the middle of the view -- a
+            // species with a second model (Bunnies::altLookDirOf) swaps it. Any
+            // other life, or none, cycles the parrots as before.
+            {
+                const int slot = (cinema_ && cineSlot_ >= 0) ? cineSlot_ : cinemaAimSlot();
+                if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots) {
+                    const int k = bunnies_.marchKindAt(slot - kMarchSlot0);
+                    if (bunnies_.toggleLook(k)) {
+                        const int n = bunnies_.lookNumber(k);
+                        std::printf("v2: %s -- model %d\n", kMarchSpec[k].name, n);
+                        parrotNote_ = std::string(kMarchSpec[k].name) + ": model " + std::to_string(n);
+                        parrotNoteAtMs_ = simMs_;
+                        std::fflush(stdout);
+                        return true;
+                    }
+                }
+            }
+            const char *look = birds_.toggleParrots();
+            std::printf("v2: parrots -- model %d, %s\n", birds_.parrotModelNumber(), look ? look : "no other look");
+            parrotNote_ = "parrots: model " + std::to_string(birds_.parrotModelNumber());
+            parrotNoteAtMs_ = simMs_;
+            std::fflush(stdout);
+            return true;
+        }
+        // ...AND RIGHT SHIFT NAMES WHAT IT IS FOLLOWING -- see setCineName.
+        // Only then: anywhere else Right Shift is still the sprint it always was.
+        if (e.key == Input::Key::RightShift && cinema_ && cineSlot_ >= 0 && !consoleOpen_ && !menuOpen_) {
+            toggleCineName();
+            return true;
+        }
         // 6 -- A SCREENSHOT OF THE GAME ALONE (user 2026-09-27: "by pressing 6,
         // let me take a screenshot of the game. store it in the recording
         // folder. dont include any ui or the crosshair, just the game"). The

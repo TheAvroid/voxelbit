@@ -113,6 +113,17 @@
         RedFox, Moose,
         // ...and the Boundary Waters' own, 2026-09-30 (the birch overhaul).
         Wolf, Beaver, Hare, Chipmunk, Grouse,
+        // ...and the tropics' spider monkey and keel-billed toucan, 2026-10-01.
+        Monkey, Toucan,
+        // ...its apes, cats and parrots, 2026-10-02.
+        Gorilla, Silverback, Orangutan, Jaguar, Panther, Macaw, RedMacaw, BlueMacaw, GreenMacaw, Cockatoo,
+        GorillaBaby, Crab,
+        // ...its iguana and wild boar, 2026-10-02.
+        Iguana, WildBoar, Hummingbird,
+        // ...and the woods' elk, 2026-10-02.
+        Elk,
+        // ...and its sea, 2026-10-02.
+        YellowTang, MoorishIdol, Parrotfish, Humuhumu, ReefShark, SeaTurtle, Dolphin, Stingray, Octopus,
         Ant, Fly, Ladybug, Frog, Firefly,
         Bee, Hive, Butterfly, Songbird, Flock,
         Salmon, Bass, Koi, Minnow, Catfish, Bluegill, Betta, Cod, Goldfish, Duck, Dragonfly, LilyPad,
@@ -252,6 +263,8 @@
             // outside the 10-14 m where it lifts its head to watch you.
             {"fox",       "redfox",    Life::RedFox,    17.0f, uint8_t(kWoodPine | kWoodBirch), false},
             {"moose",     "bullmoose", Life::Moose,     16.0f, uint8_t(kWoodPine | kWoodBirch), false},
+            // THE ELK: 20 m, outside its 18-26 m flight -- pine, birch and oak
+            {"elk",       "wapiti",    Life::Elk,       20.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
             // THE BOUNDARY WATERS' (2026-09-30), each stood off outside its flight:
             // the wolf breaks at 25 m, the others far closer. The BEAVER is a
             // waterside row -- it is only ever born within 15 m of the water.
@@ -260,6 +273,27 @@
             {"hare",      "snowshoe",  Life::Hare,      10.0f, kWoodBirch, false},
             {"chipmunk",  "chipmunks", Life::Chipmunk,   8.0f, kWoodBirch, false},
             {"grouse",    "ruffedgrouse", Life::Grouse,  7.0f, kWoodBirch, false},
+            // THE TROPICS' (2026-10-01): the monkey is stood off 14 m, outside the
+            // 10 m that sends it up a tree; the toucan sits in a crown, like the songbird.
+            {"monkey",    "monkeys",   Life::Monkey,    14.0f, kWoodTropics, false},
+            {"toucan",    "toucans",   Life::Toucan,     8.0f, kWoodTropics, false},
+            // THE TROPICS' APES, CATS AND PARROTS (2026-10-02): stood off outside the
+            // silverback's 14 m display and the cats' 25 m watch, so you arrive and see it
+            {"gorilla",   "gorillas",  Life::Gorilla,   16.0f, kWoodTropics, false},
+            {"silverback", "",         Life::Silverback, 18.0f, kWoodTropics, false},
+            {"orangutan", "orangutans", Life::Orangutan, 14.0f, kWoodTropics, false},
+            {"jaguar",    "jaguars",   Life::Jaguar,    26.0f, kWoodTropics, false},
+            {"panther",   "blackpanther", Life::Panther, 26.0f, kWoodTropics, false},
+            {"macaw",     "macaws",    Life::Macaw,      8.0f, kWoodTropics, false},
+            {"redmacaw",  "scarletmacaw", Life::RedMacaw, 8.0f, kWoodTropics, false},
+            {"bluemacaw", "blueandyellowmacaw", Life::BlueMacaw, 8.0f, kWoodTropics, false},
+            {"greenmacaw", "greatgreenmacaw", Life::GreenMacaw, 8.0f, kWoodTropics, false},
+            {"cockatoo",  "cockatoos", Life::Cockatoo,   8.0f, kWoodTropics, false},
+            {"hummingbird", "hummingbirds", Life::Hummingbird, 6.0f, kWoodTropics, false},
+            {"babygorilla", "infantgorilla", Life::GorillaBaby, 16.0f, kWoodTropics, false},
+            {"crab",      "crabs",     Life::Crab,       5.0f, kWoodTropics, false},
+            {"iguana",    "iguanas",   Life::Iguana,     8.0f, kWoodTropics, false},
+            {"boar",      "wildboar",  Life::WildBoar,   14.0f, kWoodTropics, false},
             // -- A WATERSIDE ROW, AND THAT IS THE FIX (user 2026-09-14: "I
             //    dont see any frogs even when doing /locate frog") -----------
             //
@@ -280,7 +314,7 @@
             // the birch band, past the water they were standing next to.
             // kWoodBroadGREEN: fillFrogs asks `birch_(x) & kWoodBroadGreen`, and
             // kWoodBroad would add the blossom, whose roster has no frog in it.
-            {"frog",      "",          Life::Frog,       4.0f, kWoodBroadGreen, true},
+            {"frog",      "",          Life::Frog,       4.0f, uint8_t(kWoodBroadGreen | kWoodTropics), true},   // + the tropics (2026-10-01)
             // -- A HIVE HANGS IN AN OAK TOO, WHICH NOBODY MEANT ---------------
             //
             // hangHive's only wood test is `if (treeIndex < birchBase) return;`
@@ -345,6 +379,15 @@
             // the swamp's two -- swamp water only
             {"bowfin",    "dogfish",   Life::Bowfin,     2.0f, kWoodSwamp, true},
             {"gar",       "longnosegar", Life::Gar,      2.0f, kWoodSwamp, true},
+            {"yellowtang", "tang",     Life::YellowTang, 2.0f, kWoodTropics, true},
+            {"moorishidol", "idol",    Life::MoorishIdol, 2.0f, kWoodTropics, true},
+            {"parrotfish", "parrot_fish", Life::Parrotfish, 2.0f, kWoodTropics, true},
+            {"humuhumu",  "triggerfish", Life::Humuhumu, 2.0f, kWoodTropics, true},
+            {"shark",     "reefshark", Life::ReefShark,  4.0f, kWoodTropics, true},
+            {"seaturtle", "greenseaturtle", Life::SeaTurtle, 4.0f, kWoodTropics, true},
+            {"dolphin",   "dolphins",  Life::Dolphin,    5.0f, kWoodTropics, true},
+            {"stingray",  "ray",       Life::Stingray,   3.0f, kWoodTropics, true},
+            {"octopus",   "octopi",    Life::Octopus,    3.0f, kWoodTropics, true},
             // the eagle circles 45-80 m up: /tp puts you under it
             {"eagle",     "baldeagle", Life::Eagle,     20.0f, kWoodBirch, false},
             {"duck",      "",          Life::Duck,       2.0f, kWoodAll,  true},
@@ -391,6 +434,7 @@
                : (bit & kWoodDesert) ? "desert"
                : (bit & kWoodSwamp)  ? "swamp"
                : (bit & kWoodArctic) ? "arctic"
+               : (bit & kWoodTropics) ? "tropics"
                                      : "pine";
     }
 
@@ -424,6 +468,7 @@
                                     : jb.role == "swamp"  ? kWoodSwamp
                                     : jb.role == "cherry" ? kWoodCherry
                                     : jb.role == "arctic" ? kWoodArctic
+                                    : jb.role == "tropics" ? kWoodTropics
                                                           : uint8_t(0);
                 if (!(woods & bit)) continue;
                 const float x = 0.5f * (jb.x0 + jb.x1), z = 0.0f;
@@ -574,6 +619,32 @@
             case Life::Hare:      return bunnies_.nearestSkunk(kMarchHare, pos_, at, &d);
             case Life::Chipmunk:  return bunnies_.nearestSkunk(kMarchChipmunk, pos_, at, &d);
             case Life::Grouse:    return bunnies_.nearestSkunk(kMarchGrouse, pos_, at, &d);
+            case Life::Monkey:    return bunnies_.nearestSkunk(kMarchMonkey, pos_, at, &d);
+            case Life::Toucan:    return birds_.nearestOf(kBirdToucan, pos_, at, &d);
+            case Life::Gorilla: {
+                // the troop: a female or the silverback, whichever is nearer
+                Vec3 a2;
+                float d2 = 1e30f;
+                const bool f = bunnies_.nearestSkunk(kMarchGorilla, pos_, at, &d);
+                const bool m = bunnies_.nearestSkunk(kMarchSilverback, pos_, &a2, &d2);
+                if (m && (!f || d2 < d)) *at = a2, d = d2;
+                return f || m;
+            }
+            case Life::Silverback: return bunnies_.nearestSkunk(kMarchSilverback, pos_, at, &d);
+            case Life::GorillaBaby: return bunnies_.nearestSkunk(kMarchGorillaBaby, pos_, at, &d);
+            case Life::Crab:      return bunnies_.nearestSkunk(kMarchCrab, pos_, at, &d);
+            case Life::Iguana:    return bunnies_.nearestSkunk(kMarchIguana, pos_, at, &d);
+            case Life::WildBoar:  return bunnies_.nearestSkunk(kMarchWildBoar, pos_, at, &d);
+            case Life::Elk:       return bunnies_.nearestSkunk(kMarchElk, pos_, at, &d);
+            case Life::Orangutan: return bunnies_.nearestSkunk(kMarchOrangutan, pos_, at, &d);
+            case Life::Jaguar:    return bunnies_.nearestSkunk(kMarchJaguar, pos_, at, &d);
+            case Life::Panther:   return bunnies_.nearestSkunk(kMarchPanther, pos_, at, &d);
+            case Life::Macaw:     return birds_.nearestIn(kBirdScarletMacaw, kBirdGreenMacaw, pos_, at, &d);
+            case Life::RedMacaw:  return birds_.nearestOf(kBirdScarletMacaw, pos_, at, &d);
+            case Life::BlueMacaw: return birds_.nearestOf(kBirdBlueMacaw, pos_, at, &d);
+            case Life::GreenMacaw: return birds_.nearestOf(kBirdGreenMacaw, pos_, at, &d);
+            case Life::Cockatoo:  return birds_.nearestOf(kBirdCockatoo, pos_, at, &d);
+            case Life::Hummingbird: return birds_.nearestOf(kBirdHummingbird, pos_, at, &d);
             case Life::Firefly:   return critters_.nearestFirefly(pos_, at, &d);
             case Life::Ant:       return critters_.nearestAnt(pos_, at, &d);
             case Life::Fly:       return critters_.nearestFly(pos_, at, &d);
@@ -599,6 +670,15 @@
             case Life::Perch:     return lake_.nearestFish(pos_, 12, at, &d);
             case Life::Bowfin:    return lake_.nearestFish(pos_, 13, at, &d);
             case Life::Gar:       return lake_.nearestFish(pos_, 14, at, &d);
+            case Life::YellowTang:  return lake_.nearestFish(pos_, 15, at, &d);
+            case Life::MoorishIdol: return lake_.nearestFish(pos_, 16, at, &d);
+            case Life::Parrotfish:  return lake_.nearestFish(pos_, 17, at, &d);
+            case Life::Humuhumu:    return lake_.nearestFish(pos_, 18, at, &d);
+            case Life::ReefShark:   return lake_.nearestFish(pos_, 19, at, &d);
+            case Life::SeaTurtle:   return lake_.nearestFish(pos_, 20, at, &d);
+            case Life::Dolphin:     return lake_.nearestFish(pos_, 21, at, &d);
+            case Life::Stingray:    return lake_.nearestFish(pos_, 22, at, &d);
+            case Life::Octopus:     return lake_.nearestFish(pos_, 23, at, &d);
             case Life::Loon:      return lake_.nearestLoon(pos_, at, &d);
             case Life::Eagle:     return eagles_.nearest(pos_, at, &d);
             case Life::Duck:      return lake_.nearestDuck(pos_, at, &d);
@@ -957,6 +1037,7 @@
             if (world_.terrain.hasOakMap()) add(kWoodOak, "oak forest");   // Hazel Creek, the Smokies
             if (world_.terrain.hasBirchMap()) add(kWoodBirch, "birch forest");
             add(kWoodPine, "pine forest");
+            if (world_.terrain.hasTropicsMap()) add(kWoodTropics, "tropics");   // Kualoa, windward Oahu (2026-10-01)
             if (world_.terrain.hasArcticMap()) add(kWoodArctic, "arctic");   // Jiehkkevarri, Lyngen Alps (2026-09-29)
             return out;
         }
@@ -1102,6 +1183,7 @@
             if (world_.terrain.hasOakMap()) order.push_back(uint8_t(kWoodOak));
             if (world_.terrain.hasBirchMap()) order.push_back(uint8_t(kWoodBirch));
             order.push_back(uint8_t(kWoodPine));
+            if (world_.terrain.hasTropicsMap()) order.push_back(uint8_t(kWoodTropics));   // east of the pines
             if (world_.terrain.hasArcticMap()) order.push_back(uint8_t(kWoodArctic));   // east of the pines
             uint8_t target = 0;
             for (size_t k = 0; k < order.size(); ++k)
@@ -1127,7 +1209,7 @@
             int bestScore = -1;
             for (int tryN = 0; tryN < 1200 && bestScore < 7; ++tryN) {
                 const uint32_t h = sessionSalt * 2654435761u + respawnHops_ * 40503u + uint32_t(tryN) * 97u;
-                const float x = (hashUnit(0x5A17u + h, 1u) * 2.0f - 1.0f) * hx;
+                const float x = d.originX() + (hashUnit(0x5A17u + h, 1u) * 2.0f - 1.0f) * hx;   // about the fixed origin
                 const float z = (hashUnit(0x9E37u + h, 0u) * 2.0f - 1.0f) * hz;
                 if (wetColumnAt(x, z)) continue;
                 const float s = 2.0f;
@@ -1150,6 +1232,7 @@
                 // x +2500 for the desert and +2500 again for the swamp (2026-09-28)
                 {uint8_t(kWoodOak), 811.0f, -633.0f},   // the river in the Smokies block
                 {uint8_t(kWoodOak), -799.0f, -608.0f},  // saved by the user 2026-09-30 (-799 451 -608)
+                {uint8_t(kWoodTropics), 17884.0f, -2083.0f},   // saved by the user 2026-10-01 (17884 24 -2083)
             };
             for (const SavedSpot &sp : kSavedSpots) {
                 if (!(target & sp.wood)) continue;
@@ -1163,6 +1246,7 @@
                 const std::string place =
                     std::strcmp(wn, "desert") == 0  ? std::string("desert")
                     : std::strcmp(wn, "swamp") == 0 ? std::string("swamp")
+                    : std::strcmp(wn, "tropics") == 0 ? std::string("tropics")
                                                     : std::string(wn) + " forest";
                 std::printf("v2: respawned at random in the %s at %.0f, %.0f\n", place.c_str(), double(pos_.x),
                             double(pos_.z));
@@ -1239,7 +1323,8 @@
         if (world_.terrain.usingDem() && !stand) {
             const float half = maxf(0.0f, 0.5f * world_.terrain.dem().spanX() - 200.0f);
             const float halfZ = maxf(0.0f, 0.5f * world_.terrain.dem().spanZ() - 200.0f);
-            tx = clampf(tx, -half, half);
+            const float ox = world_.terrain.dem().originX();
+            tx = clampf(tx, ox - half, ox + half);
             tz = clampf(tz, -halfZ, halfZ);
         }
         const bool onlyOne = reachable.size() == 1;
@@ -1372,7 +1457,8 @@
             const float r =
                 kStandMinM + (kStandMaxM - kStandMinM) * sqrtf(hashUnit(0x51ed270bu, i));
             const float a = hashUnit(0x9e3779b9u, i) * 6.2831853f;
-            const float x = clampf(pos_.x + r * cosf(a), -half, half);
+            const float x = clampf(pos_.x + r * cosf(a), (t.usingDem() ? t.dem().originX() : 0.0f) - half,
+                                   (t.usingDem() ? t.dem().originX() : 0.0f) + half);
             const float z = clampf(pos_.z + r * sinf(a), -half, half);
             if (std::hypot(x - pos_.x, z - pos_.z) < kStandMinM) continue;
             if (!t.coverAllowsTree(x, z)) continue;
@@ -1650,6 +1736,7 @@
         if (!standNear(at.x, at.z, stand, &sx, &sz)) { sx = at.x; sz = at.z; }
         teleportTo(sx, sz);
         lookAt(at);
+        armCinemaRetarget(at);   // in cinema, follow it there (see app_cinema.inl)
         const float dx = at.x - pos_.x, dz = at.z - pos_.z;
         return sqrtf(dx * dx + dz * dz);
     }

@@ -77,7 +77,9 @@ namespace v2 {
 // The behaviours a generated marcher can be drawn doing. kClipWalk is the
 // strip every marcher has (MarchSpec::frames); the rest exist only for a
 // species that ships them -- see mammalgen::clipSpec.
-enum MarchClip : int { kClipWalk = 0, kClipRun, kClipIdle, kClipGraze, kClipDrink, kClipAlert, kClipCount };
+// kClipClimb and kClipSwing (2026-10-01) are the spider monkey's: up a trunk, and
+// brachiating from hold to hold -- see monkeyFrame.
+enum MarchClip : int { kClipWalk = 0, kClipRun, kClipIdle, kClipGraze, kClipDrink, kClipAlert, kClipClimb, kClipSwing, kClipCount };
 
 namespace mammalgen {
 
@@ -123,6 +125,32 @@ enum Species : int {
     //   RUFFED GROUSE      40-50 cm; mottled grey-brown, a black RUFF on the neck,
     //                      a barred fan tail with a broad black band near the end.
     kWhitetail, kWhitetailBuck, kWolf, kBeaver, kHare, kChipmunk, kGrouse,
+    // THE TROPICS' SPIDER MONKEY (2026-10-01) -- see monkeyFrame
+    kSpiderMonkey,
+    // ...ITS GREAT APES (2026-10-02) -- see apeFrame: the gorilla (the female),
+    // the silverback (the male, his saddle and crest), and the orangutan
+    kGorilla, kSilverback, kOrangutan,
+    // ...AND ITS CATS (2026-10-02): the jaguar and the black panther -- a
+    // melanistic jaguar, as the Americas' "black panther" is (Wikipedia, Black
+    // panther: "melanistic jaguars are also known as black panthers"). The
+    // wolf's digitigrade rig and gallop; their own body and coat -- see catMark.
+    kJaguar, kPanther,
+    // ...THE GORILLA'S INFANT (2026-10-02: "when the player kills the mom gorilla, the
+    // baby gorillas should cry") and THE BEACH'S GHOST CRAB (see crabFrame)
+    kGorillaBaby, kCrab,
+    // ...AND (2026-10-02, "add an iguana and the wild boar") the green iguana (its own
+    // pose and render -- see iguanaFrame) and the wild boar (the four-leg rig):
+    //   WILD BOAR (Sus scrofa; Wikipedia, fetched 2026-10-02): "bulky, massively
+    //     built ... short and relatively thin legs. The trunk is short and robust,
+    //     while the hindquarters are comparatively underdeveloped. The region behind
+    //     the shoulder blades rises into a HUMP and the neck is short and thick";
+    //     "the head is very large, taking up to one-third of the body's entire
+    //     length ... a plough"; "the eyes are small and deep-set and the ears long
+    //     and broad"; TUSKS protruding in males; 75-80 cm at the shoulder, 150 cm
+    //     long; "long, coarse BRISTLES ... the longest running along the back. These
+    //     back bristles form the aforementioned MANE"; colour highly variable --
+    //     here the dark grizzled grey-brown of Hawaii's feral pigs.
+    kIguana, kWildBoar,
     kSpeciesCount
 };
 // THE WOOD'S TWO SMALL ONES (user 2026-09-29: "procedurally generate the
@@ -168,6 +196,22 @@ inline float sizeOf(Species sp) {
     // THE GROUSE is modelled in its own metres, like the penguin, and drawn
     // at 2.5 -- a bird 45 cm long is eleven voxels at 2.5 and five at 1.
     if (sp == kGrouse) return 2.5f;
+    // ...AND THE SPIDER MONKEY, the same way: 45 cm of body (and 75 of tail) at
+    // 2.5, so its face keeps a mask and two eyes -- see monkeyFrame
+    if (sp == kSpiderMonkey) return 2.5f;
+    // THE APES, in their own (life) metres -- see apeFrame -- drawn at 1.75: the
+    // silverback 2.9 m stood up and 1.55 m at the shoulder on his knuckles, a
+    // head under the 2x bear; the female his body at 0.85 (1.4 m in life against
+    // 1.67); the orangutan at 1.75 too (1.37 m stood, its arms 2.1 m across)
+    if (sp == kSilverback || sp == kOrangutan) return 1.75f;
+    if (sp == kGorilla) return 1.75f * 0.85f;
+    // THE INFANT on the female's own-metre grid at half her drawing: ~1.3 m stood
+    // up beside her 2.5, an infant's proportions (see apeDims) -- a year-old gorilla
+    if (sp == kGorillaBaby) return 1.75f * 0.85f * 0.50f;
+    // THE GHOST CRAB at 7 -- see crabFrame
+    if (sp == kCrab) return 7.0f;
+    // THE IGUANA at 2.5 (see iguanaFrame), THE BOAR at the deer's 2
+    if (sp == kIguana) return 2.5f;
     // THE WOLF is modelled in its own metres (0.82 m at the withers) and drawn
     // at 2, the deer's own scale, so the pair stand in their true proportion.
     // THE MOOSE IS MODELLED IN ITS OWN METRES (1.95 m at the hump, a bull) and
@@ -317,6 +361,65 @@ inline ClipSpec clipSpecAtSize1(Species sp, int clip) {
             default:         return ClipSpec{};
         }
     }
+    if (sp == kSpiderMonkey) {   // see monkeyFrame
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 45.0f, 0};   // on all fours, the shoulders high (28.5 fps at 2.5)
+            case kClipRun:   return ClipSpec{12, 95.0f, 0};   // the bound (60 fps at 2.5: five a second)
+            case kClipIdle:  return ClipSpec{16, 5.0f, 0};    // sat up, looking about
+            case kClipGraze: return ClipSpec{16, 6.0f, 0};    // EATING A BANANA, bite after bite
+            case kClipDrink: return ClipSpec{12, 7.0f, 0};
+            case kClipAlert: return ClipSpec{12, 10.0f, 4};   // up on its legs, arms raised, shaking
+            case kClipClimb: return ClipSpec{16, 22.0f, 0};   // hand over hand up a trunk (1.2 m/s -- see kMonkeyClimbPerCycle)
+            case kClipSwing: return ClipSpec{16, 30.0f, 0};   // brachiation: two holds a cycle
+            default:         return ClipSpec{};
+        }
+    }
+    if (sp == kIguana) {   // see iguanaFrame: 0.09 own a walk cycle, 0.16 a run
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 35.0f, 0};   // 0.5 m/s drawn
+            case kClipRun:   return ClipSpec{12, 95.0f, 0};   // 3.0 m/s drawn: the dash for cover
+            case kClipIdle:  return ClipSpec{16, 4.0f, 0};    // basking, a head bob now and then
+            case kClipGraze: return ClipSpec{12, 6.0f, 0};    // eating leaves
+            case kClipDrink: return ClipSpec{12, 6.0f, 0};
+            case kClipAlert: return ClipSpec{12, 9.0f, 4};    // the display: up, dewlap out, bobbing
+            default:         return ClipSpec{};
+        }
+    }
+    if (sp == kCrab) {   // see crabFrame: 0.04 own a walk cycle (0.24 m drawn), 0.07 a run
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 81.0f, 0};    // 0.5 m/s drawn, sideways
+            case kClipRun:   return ClipSpec{12, 210.0f, 0};   // 3 m/s drawn: the ghost crab's dash
+            case kClipIdle:  return ClipSpec{16, 6.0f, 0};
+            case kClipGraze: return ClipSpec{12, 12.0f, 0};   // claws to the mouth, one then the other
+            case kClipDrink: return ClipSpec{12, 8.0f, 0};    // down on the wet sand, wetting its gills
+            case kClipAlert: return ClipSpec{8, 12.0f, 4};    // up, claws raised and spread
+            default:         return ClipSpec{};
+        }
+    }
+    if (sp == kGorilla || sp == kSilverback || sp == kGorillaBaby) {   // see apeFrame
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 31.4f, 0};   // knuckle-walking: 0.5 own a cycle, 1.3 m/s drawn (the silverback)
+            case kClipRun:   return ClipSpec{12, 64.8f, 0};   // the gallop: 0.7 own a cycle, 5 m/s drawn
+            case kClipIdle:  return ClipSpec{16, 5.0f, 0};    // sat, looking about
+            case kClipGraze: return ClipSpec{16, 6.0f, 0};    // EATING a stalk of wild celery
+            case kClipDrink: return ClipSpec{12, 6.0f, 0};
+            case kClipAlert: return ClipSpec{16, 11.0f, 6};   // up, then the CHEST BEAT looping
+            default:         return ClipSpec{};
+        }
+    }
+    if (sp == kOrangutan) {   // see apeFrame
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 24.2f, 0};   // on its fists: 0.4 own a cycle, 0.8 m/s drawn
+            case kClipRun:   return ClipSpec{12, 54.6f, 0};   // a clumsy bound: 3 m/s drawn
+            case kClipIdle:  return ClipSpec{16, 5.0f, 0};
+            case kClipGraze: return ClipSpec{16, 6.0f, 0};    // EATING a fruit
+            case kClipDrink: return ClipSpec{12, 6.0f, 0};
+            case kClipAlert: return ClipSpec{16, 9.0f, 6};    // up, arms out, the kiss-squeak
+            case kClipClimb: return ClipSpec{16, 14.0f, 0};   // hand over hand: 0.72 own a cycle, 0.8 m/s drawn
+            case kClipSwing: return ClipSpec{16, 16.0f, 0};   // brachiation: two holds a cycle, 1.3 m/s drawn
+            default:         return ClipSpec{};
+        }
+    }
     if (sp == kPenguin || sp == kPenguinChick) {   // see penguinFrame
         switch (clip) {
             case kClipWalk:  return ClipSpec{16, 16.0f, 0};
@@ -333,7 +436,8 @@ inline ClipSpec clipSpecAtSize1(Species sp, int clip) {
         // the fox runs the bear's gallop (a fox does not stot) -- see foxPose;
         // so do the wolf and the WHITE-TAILED deer, which gallops, flag up
         case kClipRun:   return (bear || sp == kFox || sp == kRedFox || sp == kWolf || sp == kWhitetail ||
-                                 sp == kWhitetailBuck) ? ClipSpec{12, 30.0f, 0} : ClipSpec{12, 24.0f, 0};
+                                 sp == kWhitetailBuck || sp == kJaguar || sp == kPanther || sp == kWildBoar) ? ClipSpec{12, 30.0f, 0}
+                                                                                          : ClipSpec{12, 24.0f, 0};
         case kClipIdle:  return ClipSpec{16, 5.0f, 0};
         case kClipGraze: return bear ? ClipSpec{12, 6.0f, 0} : ClipSpec{12, 7.0f, 0};
         case kClipDrink: return ClipSpec{12, 7.0f, 0};
@@ -739,6 +843,56 @@ inline Body bodyOf(Species sp) {
         b.skullR = {0.095f, 0.12f, 0.09f};
         b.snoutLen = 0.20f, b.snoutR0 = 0.06f, b.snoutR1 = 0.04f;
         b.tailBase = {0.0f, 1.22f, 0.64f}, b.tailLen = 0.46f;
+        return b;
+    }
+    if (sp == kWildBoar) {
+        // THE WILD BOAR, in its own metres: 0.80 m at the hump, 1.45 m nose to
+        // rump; the hindquarters lower than the shoulders, the thin short legs, the
+        // big low head a third of its length on a neck too thick to turn.
+        b = bodyOf(kDoe);
+        b.SX = 9, b.SY = 17, b.SZ = 10;
+        b.sc = 1.0f;
+        b.chest = {0.0f, 0.62f, 0.55f}, b.chestR = {0.20f, 0.24f, 0.26f};
+        b.barrel = {0.0f, 0.92f, 0.52f}, b.barrelR = {0.21f, 0.36f, 0.24f};
+        b.rump = {0.0f, 1.22f, 0.50f}, b.rumpR = {0.17f, 0.18f, 0.20f};
+        b.thigh = {0.09f, 1.22f, 0.44f}, b.thighR = {0.07f, 0.13f, 0.15f};
+        b.shoulder = {0.11f, 0.60f, 0.62f};
+        b.topF = {0.11f, 0.62f, 0.36f}, b.footF = {0.11f, 0.60f, 0.03f};
+        b.topH = {0.10f, 1.24f, 0.38f}, b.footH = {0.10f, 1.30f, 0.03f};
+        b.l1F = 0.17f, b.l2F = 0.20f, b.l1H = 0.19f, b.l2H = 0.21f;
+        b.rUpF = 0.07f, b.rLoF = 0.035f, b.rUpH = 0.075f, b.rLoH = 0.035f;
+        b.neckBase = {0.0f, 0.50f, 0.64f}, b.head = {0.0f, 0.30f, 0.52f};
+        b.neckR0 = 0.20f, b.neckR1 = 0.16f;
+        b.skullR = {0.12f, 0.17f, 0.13f};
+        b.snoutLen = 0.25f, b.snoutR0 = 0.09f, b.snoutR1 = 0.075f;
+        b.tailBase = {0.0f, 1.38f, 0.58f}, b.tailLen = 0.25f;
+        return b;
+    }
+    if (sp == kJaguar || sp == kPanther) {
+        // JAGUAR (Panthera onca; Wikipedia, fetched 2026-10-02), in its own
+        // metres on the wolf's frame: "compact and muscular", 0.57-0.81 m at the
+        // shoulder -- this one 0.70 -- 1.12-1.85 m nose to the root of the tail
+        // (1.30 here), the tail 45-75 cm, "the shortest of any big cat" (0.62);
+        // legs "shorter than the legs of other Panthera species with similar body
+        // weight", stockier than a leopard's, and "a more square head" on
+        // powerful jaws. The hips a shade over the shoulders, big round paws,
+        // short rounded ears set wide. Drawn at 2, the wolf's own scale.
+        b = bodyOf(kWolf);
+        b.SX = 9, b.SY = 21, b.SZ = 11;
+        b.chest = {0.0f, 0.48f, 0.50f}, b.chestR = {0.17f, 0.22f, 0.19f};
+        b.barrel = {0.0f, 0.84f, 0.52f}, b.barrelR = {0.16f, 0.36f, 0.17f};
+        b.rump = {0.0f, 1.16f, 0.55f}, b.rumpR = {0.15f, 0.17f, 0.17f};
+        b.thigh = {0.10f, 1.16f, 0.45f}, b.thighR = {0.08f, 0.15f, 0.16f};
+        b.shoulder = {0.10f, 0.50f, 0.52f};
+        b.topF = {0.10f, 0.50f, 0.40f}, b.footF = {0.10f, 0.47f, 0.03f};
+        b.topH = {0.10f, 1.18f, 0.44f}, b.footH = {0.10f, 1.24f, 0.03f};
+        b.l1F = 0.19f, b.l2F = 0.21f, b.l1H = 0.21f, b.l2H = 0.26f;
+        b.rUpF = 0.075f, b.rLoF = 0.052f, b.rUpH = 0.09f, b.rLoH = 0.052f;
+        b.neckBase = {0.0f, 0.36f, 0.58f}, b.head = {0.0f, 0.18f, 0.62f};
+        b.neckR0 = 0.14f, b.neckR1 = 0.11f;
+        b.skullR = {0.12f, 0.115f, 0.10f};
+        b.snoutLen = 0.10f, b.snoutR0 = 0.075f, b.snoutR1 = 0.066f;
+        b.tailBase = {0.0f, 1.28f, 0.58f}, b.tailLen = 0.62f;
         return b;
     }
     if (sp == kBeaver) {
@@ -1577,6 +1731,29 @@ inline Pose wolfPose(const Body &b, int clip, int f) {
     return p;
 }
 
+// THE WILD BOAR: the deer's walk and the bear's gallop at two-thirds of the stride
+// (its legs are short), the big head carried LOW -- a plough, not a lookout -- and the
+// thin tail swinging; the graze is ROOTING, the snout down in the earth.
+inline Pose boarPose(const Body &b, int clip, int f) {
+    Pose p = clip == kClipRun ? bearPose(b, clip, f) : deerPose(b, clip, f);
+    Pose st;
+    standFeet(b, &st);
+    constexpr float kStride = 0.65f;
+    for (int k = 0; k < 4; ++k) {
+        p.foot[k] = st.foot[k] + (p.foot[k] - st.foot[k]) * kStride;
+        p.shift[k] *= kStride;
+    }
+    p.off = p.off * 0.6f;
+    if (clip == kClipRun) p.pivot = {0.0f, 0.92f, 0.52f};
+    if (clip == kClipWalk || clip == kClipRun || clip == kClipIdle) {
+        p.head = p.head + CV{0.0f, 0.0f, -0.05f};
+        p.hPitch -= 0.15f;
+    }
+    if (clip == kClipAlert) p.foot[0].z = st.foot[0].z, p.foot[0].y = st.foot[0].y;   // no deer's stamp: it stands its ground
+    p.tail = clip == kClipRun ? 0.6f : 0.1f + 0.15f * std::fabs(std::sin(float(f) * 0.8f));
+    return p;
+}
+
 // THE BEAVER: the skunk's amble, low and humped, the paddle trailing flat on
 // the ground; it sits up on its haunches to groom, gnaws with its head up at a
 // stem, and its alarm is the famous TAIL SLAP -- the paddle up over the back,
@@ -1876,6 +2053,1588 @@ inline VoxModel grouseFrame(int clip, int f, int frames) {
 }
 
 // ---------------------------------------------------------------------------
+// THE TROPICS' SPIDER MONKEY (user 2026-10-01: "procedurally generate a high
+// quality monkey in the tropics. have this monkey have eating banana
+// animations, swinging from tree to tree animations. climbing tree
+// animations. have the group together in 1-3").
+//
+// GEOFFROY'S SPIDER MONKEY (Ateles geoffroyi), Wikipedia, fetched 2026-10-01:
+// head and body 30-63 cm, TAIL LONGER at 63-85 cm and PREHENSILE ("can support
+// the entire weight of the monkey and is used as an extra limb"), 6-9 kg, ARMS
+// ABOUT 25% LONGER THAN THE LEGS; coat buff to reddish-brown, DARK OR BLACK
+// HANDS AND FEET, "a pale mask and bare skin around the eyes and muzzle";
+// moves by BRACHIATION -- "swinging from the arms with assistance from the
+// prehensile tail"; 70-80% of its feeding is ripe fruit; forages in subgroups
+// of two to six; calls with WHINNIES (two to twelve quick rises and falls).
+//
+// This one: 0.45 m head and body, a 0.75 m tail, arms 0.56 m to the fingertip
+// against 0.46 m of leg -- the golden-brown Central American form, darker on
+// the back and down the limbs to black hands and feet, a dark crown, the pale
+// mask round eyes and muzzle. Modelled in its own metres and drawn at
+// sizeOf(kSpiderMonkey) = 2.5 (the game's small animals are drawn at about
+// twice life; 2.5 is the grouse's, which is what a 45 cm body needs to keep a
+// face). Its own pose and render, like the grouse and the penguin: a monkey is
+// not a quadruped on mammalgen's four-leg rig.
+//
+// ITS CLIPS: walk and run on all fours (the long arms carry the shoulders
+// high), idle SAT UP looking about, graze = EATING A BANANA (sat, peeled, bite
+// after bite), drink (crouched to the water), alert (up on its hind legs, arms
+// raised, shaking -- the spider monkey's threat), and two of its own:
+// kClipClimb -- hand over hand up a trunk, drawn UPRIGHT with its face to the
+// bark at y = kMonkeyContactY, so the engine stands it against a trunk without
+// a tilt -- and kClipSwing -- BRACHIATION, hanging under a hand at z =
+// kMonkeyGripZ, the body swinging forward under the hold while the free hand
+// reaches the next; the holding hand slides back kMonkeySwingReach in the grid
+// each half cycle, which is the world standing still under it while the model
+// travels forward at kMonkeySwingReach x size x fps / 8.
+// ---------------------------------------------------------------------------
+inline constexpr float kMonkeyGX = 0.56f, kMonkeyGY = 1.10f, kMonkeyGZ = 1.06f;   // own metres
+inline constexpr float kMonkeyContactY = 0.10f;   // climb: the bark plane, grid y (own metres)
+inline constexpr float kMonkeyGripZ = 1.02f;      // swing: the hold, grid z (own metres)
+inline constexpr float kMonkeySwingReach = 0.40f; // swing: one hand to the next (own metres)
+inline constexpr float kMonkeySwingY = 0.40f;     // swing: the body's place along the grid (own metres)
+inline constexpr float kMonkeyClimbPerCycle = 0.56f;   // climb: how far up one clip cycle carries it (own metres)
+// swing: where in the grid (y, own metres) a NEW hold is taken -- the arm hanging
+// back at 0.45 rad from a shoulder at kMonkeySwingY; the hold then slides back
+// kMonkeySwingReach over the half cycle (see monkeyPose's kClipSwing)
+inline constexpr float kMonkeySwingArm = 0.48f;
+inline float monkeySwingHoldY(float half) { return kMonkeySwingY - kMonkeySwingArm * 0.43496553f + kMonkeySwingReach * half; }
+inline constexpr float kMonkeySitY = 0.46f;       // idle / eat: the body's place along the grid (own metres)
+
+struct MonkeyPose {
+    CV pelvis, chest, head;      // torso line and the head's centre
+    CV face{0.0f, -1.0f, 0.0f};  // where the face looks
+    CV back{0.0f, 0.0f, 1.0f};   // the back's outward normal (for the darker saddle)
+    CV hand[2], foot[2];         // targets, [0] left (-x), [1] right (+x)
+    CV elbowBend[2], kneeBend[2];
+    CV tail[5];                  // the tail's centre line, base to tip
+    bool banana = false;         // eating: the banana in the right hand
+    CV bananaTip{0, 0, 0};
+    float peel = 0.0f;           // how much of it is gone, 0..1
+    float mouth = 0.0f;          // open (the alert's scream, a bite)
+};
+
+inline MonkeyPose monkeyPose(int clip, int f, int frames) {
+    MonkeyPose p;
+    const float cx = 0.5f * kMonkeyGX;
+    const float t = float(f) / float(std::max(1, frames));
+    const float ph = 2.0f * kPi * t;
+    auto set = [&](CV pel, CV ch, CV hd) { p.pelvis = pel, p.chest = ch, p.head = hd; };
+    for (int k = 0; k < 2; ++k) {
+        const float s = k ? 1.0f : -1.0f;
+        p.elbowBend[k] = CV{s * 0.6f, 0.6f, 0.0f};   // elbows back and out
+        p.kneeBend[k] = CV{s * 0.3f, -1.0f, 0.2f};   // knees forward
+    }
+    switch (clip) {
+        case kClipWalk:
+        case kClipRun: {
+            const bool run = clip == kClipRun;
+            const float bob = run ? 0.035f * std::fabs(std::sin(ph)) : 0.012f * std::fabs(std::sin(2.0f * ph));
+            set(CV{cx, 0.53f, 0.32f + bob}, CV{cx, 0.25f, 0.40f + bob}, CV{cx, 0.10f, 0.47f + bob});
+            // strides that carry the row's speeds without skating: 0.20 x 2.5 = 0.5 m a
+            // walk cycle (0.9 m/s), 0.32 x 2.5 = 0.8 m a bound (4 m/s) -- see the monkey row
+            const float stride = run ? 0.32f : 0.20f, lift = run ? 0.09f : 0.05f;
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                // the walk is a diagonal sequence; the run a bound (both hands, then both feet)
+                const float hPh = ph + (run ? 0.0f : (k ? kPi : 0.0f));
+                const float fPh = ph + (run ? kPi * 0.9f : (k ? 0.0f : kPi)) + (run ? float(k) * 0.25f : 0.0f);
+                float dy = 0.0f, dz = 0.0f;
+                gaitFoot(std::fmod(hPh / (2.0f * kPi) + 1.0f, 1.0f), 0.6f, stride, lift, &dy, &dz);
+                p.hand[k] = CV{cx + s * 0.075f, 0.18f + dy, dz};
+                gaitFoot(std::fmod(fPh / (2.0f * kPi) + 1.0f, 1.0f), 0.6f, stride, lift, &dy, &dz);
+                p.foot[k] = CV{cx + s * 0.07f, 0.56f + dy, dz};
+            }
+            // the tail ARCHES up over the back and curls at the tip -- swaying with the step
+            const float sw = (run ? 0.03f : 0.05f) * std::sin(ph);
+            p.tail[0] = CV{cx, 0.60f, 0.35f + bob};
+            p.tail[1] = CV{cx + sw * 0.4f, 0.74f, run ? 0.42f : 0.52f};
+            p.tail[2] = CV{cx + sw, 0.88f, run ? 0.46f : 0.62f};
+            p.tail[3] = CV{cx + sw * 1.4f, 1.00f, run ? 0.44f : 0.62f};
+            p.tail[4] = CV{cx + sw * 1.6f, 1.04f, run ? 0.38f : 0.55f};
+            p.back = CV{0.0f, 0.15f, 1.0f};
+            break;
+        }
+        case kClipIdle:
+        case kClipGraze: {
+            // SAT UP: haunches on the ground, knees up, the back upright
+            const bool eat = clip == kClipGraze;
+            const float breathe = 0.004f * std::sin(ph * 2.0f);
+            set(CV{cx, 0.48f, 0.11f}, CV{cx, 0.44f, 0.37f + breathe}, CV{cx, 0.41f, 0.50f + breathe});
+            float look = eat ? 0.15f * std::sin(ph) : 0.75f * std::clamp(1.6f * std::sin(ph), -1.0f, 1.0f);
+            float nod = 0.0f;
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                p.foot[k] = CV{cx + s * 0.075f, 0.30f, 0.0f};
+                p.hand[k] = CV{cx + s * 0.09f, 0.30f, 0.17f};   // forearms on the knees
+                p.elbowBend[k] = CV{s * 1.0f, 0.2f, -0.3f};
+                p.kneeBend[k] = CV{s * 0.4f, -0.6f, 1.0f};
+            }
+            if (eat) {
+                // THE BANANA: up to the mouth, a bite, down to the lap to chew -- twice a cycle;
+                // the left hand steadies it, the peel hanging back over the fist
+                const float u = 0.5f - 0.5f * std::cos(2.0f * ph);   // 0 lap .. 1 mouth
+                const CV lap{cx + 0.05f, 0.31f, 0.24f}, mouth{cx + 0.015f, 0.33f, 0.46f};
+                p.hand[1] = lap + (mouth - lap) * u;
+                p.hand[0] = p.hand[1] + CV{-0.07f, 0.03f, -0.06f};
+                p.elbowBend[1] = CV{1.0f, 0.3f, -0.4f};
+                p.elbowBend[0] = CV{-1.0f, 0.3f, -0.4f};
+                p.banana = true;
+                p.bananaTip = p.hand[1] + CV{-0.02f, -0.06f, 0.10f};
+                p.peel = 0.15f + 0.55f * t;                   // eaten down through the cycle
+                nod = -0.22f * u;                             // the head comes to meet it
+                p.mouth = u > 0.85f ? 1.0f : 0.0f;
+            } else if (f >= 11 && f <= 13) {
+                p.hand[1] = CV{cx + 0.10f, 0.40f, 0.42f};     // a scratch behind the ear
+                p.elbowBend[1] = CV{1.0f, 0.0f, 0.5f};
+            }
+            // the head turned and tipped about the neck
+            const CV neck{cx, 0.43f, 0.45f};
+            const float cy = std::cos(look), sy = std::sin(look);
+            p.face = CV{-sy, -cy, nod};
+            p.face = p.face * (1.0f / clen(p.face));
+            p.head = neck + CV{-sy * 0.03f, -cy * 0.03f, 0.05f + nod * 0.08f};
+            p.back = CV{0.0f, 1.0f, 0.05f};
+            // the tail lies coiled on the ground behind and to one side
+            p.tail[0] = CV{cx, 0.55f, 0.08f};
+            p.tail[1] = CV{cx + 0.05f, 0.70f, 0.03f};
+            p.tail[2] = CV{cx + 0.16f, 0.82f, 0.03f};
+            p.tail[3] = CV{cx + 0.20f, 0.96f, 0.04f};
+            p.tail[4] = CV{cx + 0.12f, 1.03f, 0.06f + 0.02f * std::sin(ph)};   // the tip flicks
+            break;
+        }
+        case kClipDrink: {
+            // crouched on all fours at the water, the face down to it, lapping
+            const float lap = 0.012f * std::sin(ph * 2.0f);
+            set(CV{cx, 0.50f, 0.22f}, CV{cx, 0.27f, 0.22f}, CV{cx, 0.12f, 0.10f + lap});
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                p.hand[k] = CV{cx + s * 0.10f, 0.16f, 0.0f};
+                p.foot[k] = CV{cx + s * 0.08f, 0.44f, 0.0f};
+                p.kneeBend[k] = CV{s * 0.5f, -0.4f, 1.0f};
+                p.elbowBend[k] = CV{s * 1.0f, 0.4f, 0.4f};
+            }
+            p.face = CV{0.0f, -0.55f, -0.83f};
+            p.mouth = (f & 2) ? 1.0f : 0.0f;
+            p.tail[0] = CV{cx, 0.57f, 0.24f};
+            p.tail[1] = CV{cx, 0.70f, 0.36f};
+            p.tail[2] = CV{cx + 0.04f, 0.84f, 0.40f};
+            p.tail[3] = CV{cx + 0.06f, 0.96f, 0.34f};
+            p.tail[4] = CV{cx + 0.05f, 1.02f, 0.26f};
+            p.back = CV{0.0f, 0.0f, 1.0f};
+            break;
+        }
+        case kClipAlert: {
+            // UP ON ITS HIND LEGS, arms raised, shaking -- and screaming at you
+            const float rise = smooth01(std::min(1.0f, float(f) / 4.0f));
+            const float shake = f >= 4 ? 0.05f * std::sin(float(f - 4) * kPi * 0.75f) : 0.0f;
+            const CV sitP{cx, 0.48f, 0.11f}, upP{cx, 0.50f, 0.36f};
+            const CV sitC{cx, 0.44f, 0.37f}, upC{cx, 0.47f, 0.64f};
+            set(sitP + (upP - sitP) * rise, sitC + (upC - sitC) * rise + CV{shake * 0.3f, 0.0f, 0.0f},
+                CV{cx, 0.44f, 0.50f} + (CV{cx, 0.45f, 0.77f} - CV{cx, 0.44f, 0.50f}) * rise);
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                p.foot[k] = CV{cx + s * 0.08f, 0.44f + 0.04f * s * rise, 0.0f};
+                p.kneeBend[k] = CV{s * 0.4f, -1.0f, 0.3f};
+                const CV down{cx + s * 0.09f, 0.30f, 0.17f}, up{cx + s * 0.17f, 0.40f + shake, 0.98f + s * shake};
+                p.hand[k] = down + (up - down) * rise;
+                p.elbowBend[k] = CV{s * 1.0f, 0.3f, 0.0f};
+            }
+            p.mouth = f >= 3 ? 1.0f : 0.0f;
+            p.face = CV{0.0f, -1.0f, 0.15f * rise};
+            p.face = p.face * (1.0f / clen(p.face));
+            p.back = CV{0.0f, 1.0f, 0.0f};
+            // the tail up behind it as a third leg, the tip curled
+            p.tail[0] = CV{cx, 0.55f, 0.30f * rise + 0.08f};
+            p.tail[1] = CV{cx, 0.68f, 0.18f * rise + 0.04f};
+            p.tail[2] = CV{cx + 0.03f, 0.82f, 0.05f};
+            p.tail[3] = CV{cx + 0.08f, 0.95f, 0.04f};
+            p.tail[4] = CV{cx + 0.04f, 1.03f, 0.08f};
+            break;
+        }
+        case kClipClimb: {
+            // HAND OVER HAND UP THE TRUNK: upright, face to the bark at kMonkeyContactY,
+            // the body pulled up 0.12 m each half cycle as the hold moves down past it
+            const float yc = kMonkeyContactY;
+            const float half = std::fmod(t * 2.0f, 1.0f);    // 0..1 within a half cycle
+            const int lead = t < 0.5f ? 0 : 1;               // which hand reaches
+            const float pull = 0.03f * std::sin(half * kPi);
+            set(CV{cx, yc + 0.13f, 0.30f + pull}, CV{cx, yc + 0.11f, 0.62f + pull}, CV{cx, yc + 0.13f, 0.76f + pull});
+            p.face = CV{0.0f, -0.55f, 0.83f};                // looking up the trunk
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                // the reaching hand rises 0.95 -> high; the holding hand slides down as the body climbs
+                const float z = (k == lead) ? 0.70f + 0.28f * smooth01(half) : 0.98f - 0.28f * smooth01(half);
+                p.hand[k] = CV{cx + s * 0.085f, yc, z};
+                const float fz = (k != lead) ? 0.12f + 0.20f * smooth01(half) : 0.32f - 0.20f * smooth01(half);
+                p.foot[k] = CV{cx + s * 0.08f, yc, fz};
+                p.elbowBend[k] = CV{s * 1.0f, 0.5f, -0.4f};
+                p.kneeBend[k] = CV{s * 0.8f, 0.6f, 0.2f};    // knees out and back from the bark
+            }
+            p.back = CV{0.0f, 1.0f, 0.0f};
+            // the tail hangs down the trunk and hooks round it
+            p.tail[0] = CV{cx, yc + 0.17f, 0.26f + pull};
+            p.tail[1] = CV{cx + 0.02f, yc + 0.20f, 0.10f};
+            p.tail[2] = CV{cx + 0.06f, yc + 0.18f, 0.02f};
+            p.tail[3] = CV{cx + 0.10f, yc + 0.08f, 0.02f};
+            p.tail[4] = CV{cx + 0.08f, yc + 0.02f, 0.06f};
+            break;
+        }
+        case kClipSwing: {
+            // BRACHIATION: hanging under one hand, the body swinging forward beneath the
+            // hold; the free hand reaches the next hold; the tail curls up behind to the branch
+            const float half = std::fmod(t * 2.0f, 1.0f);
+            const int hold = t < 0.5f ? 0 : 1, freeH = 1 - hold;
+            const float arm = 0.48f;
+            const float yA = kMonkeySwingY - arm * std::sin(0.45f);   // where a new hold is taken
+            const float gy = yA + kMonkeySwingReach * half;            // the hold, sliding back in the grid
+            const float th = 0.45f - 0.90f * half;                    // the pendulum: behind -> ahead
+            const CV grip{cx + (hold ? 0.06f : -0.06f), gy, kMonkeyGripZ};
+            const CV shoulder = grip + CV{(hold ? -0.03f : 0.03f), arm * std::sin(th), -arm * std::cos(th)};
+            // the torso hangs on from the shoulder, swinging a little behind the arm
+            const CV down{0.0f, 0.35f * std::sin(th * 0.8f), -1.0f};
+            const CV dn = down * (1.0f / clen(down));
+            const CV chest = CV{cx, shoulder.y, shoulder.z - 0.04f};
+            set(chest + dn * 0.30f, chest, chest + CV{0.0f, -0.04f, 0.10f});
+            p.face = CV{0.0f, -0.9f, 0.4f};
+            p.hand[hold] = grip;
+            p.elbowBend[hold] = CV{hold ? 1.0f : -1.0f, 0.0f, 0.0f};
+            // the free hand: low and back at the start, up to the next hold at the end
+            const CV nextHold{cx + (freeH ? 0.06f : -0.06f), yA, kMonkeyGripZ};
+            const CV low{cx + (freeH ? 0.10f : -0.10f), chest.y + 0.05f, chest.z - 0.10f};
+            p.hand[freeH] = low + (nextHold - low) * smooth01(std::clamp((half - 0.25f) / 0.75f, 0.0f, 1.0f));
+            p.elbowBend[freeH] = CV{freeH ? 1.0f : -1.0f, 0.4f, -0.3f};
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                const float kick = 0.10f * std::sin(th + float(k));
+                p.foot[k] = p.pelvis + CV{s * 0.07f, 0.06f + kick, -0.36f};
+                p.kneeBend[k] = CV{s * 0.3f, -1.0f, 0.3f};
+            }
+            p.back = CV{0.0f, 1.0f, 0.0f};
+            // the tail: back and up, the tip hooked over the branch behind the hold
+            p.tail[0] = p.pelvis + CV{0.0f, 0.06f, 0.02f};
+            p.tail[1] = p.pelvis + CV{0.02f, 0.20f, 0.18f};
+            p.tail[2] = CV{cx + 0.03f, std::min(1.02f, gy + 0.38f), 0.80f};
+            p.tail[3] = CV{cx + 0.03f, std::min(1.04f, gy + 0.48f), 0.96f};
+            p.tail[4] = CV{cx + 0.02f, std::min(1.05f, gy + 0.44f), kMonkeyGripZ};
+            break;
+        }
+        default: break;
+    }
+    return p;
+}
+
+inline VoxModel monkeyFrame(int clip, int f, int frames) {
+    const MonkeyPose ps = monkeyPose(clip, f, frames);
+    const float size = sizeOf(kSpiderMonkey), V = 0.1f / size;
+    const int SX = int(kMonkeyGX / V + 0.5f), SY = int(kMonkeyGY / V + 0.5f), SZ = int(kMonkeyGZ / V + 0.5f);
+    // the skeleton: shoulders and hips off the torso line, limbs by two-bone IK
+    const CV up = ps.chest - ps.pelvis;
+    const CV upN = up * (1.0f / std::max(1e-4f, clen(up)));
+    const CV sideN{1.0f, 0.0f, 0.0f};
+    const float uA = 0.25f, lA = 0.24f, uL = 0.21f, lL = 0.20f;   // upper/fore arm, thigh/shin (+hands, feet)
+    CV sh[2], el[2], hp[2], kn[2];
+    for (int k = 0; k < 2; ++k) {
+        const float s = k ? 1.0f : -1.0f;
+        sh[k] = ps.chest + sideN * (s * 0.075f) + upN * 0.04f;
+        hp[k] = ps.pelvis + sideN * (s * 0.055f);
+        el[k] = ik(sh[k], ps.hand[k], uA, lA, ps.elbowBend[k]);
+        kn[k] = ik(hp[k], ps.foot[k], uL, lL, ps.kneeBend[k]);
+    }
+    const CV neck = ps.chest + upN * 0.07f;
+    const CV muzzle = ps.head + ps.face * 0.045f + CV{0.0f, 0.0f, -0.018f};
+
+    VoxModel m;
+    m.sx = SX, m.sy = SY, m.sz = SZ;
+    m.m.assign(size_t(SX) * SY * SZ, 0);
+    int np = 0;
+    auto add = [&](int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    };
+    // GEOFFROY'S: golden-brown, a darker saddle and limbs, black hands and feet,
+    // a dark crown, the pale bare mask round eyes and muzzle
+    const uint8_t coat0 = add(184, 128, 74), coat1 = add(168, 114, 64), coat2 = add(198, 142, 86);
+    const uint8_t saddle0 = add(134, 88, 52), saddle1 = add(118, 76, 46), belly = add(206, 164, 112);
+    const uint8_t limb = add(92, 64, 44), black = add(40, 32, 30), crown = add(56, 42, 36);
+    const uint8_t mask = add(222, 188, 162), eye = add(24, 16, 14), mouthC = add(96, 46, 44);
+    const uint8_t ban0 = add(238, 202, 56), ban1 = add(210, 172, 40), banTip = add(92, 66, 38), banFlesh = add(244, 234, 194);
+
+    auto sdLimb = [&](CV q, CV a, CV b, float ra, float rb) { return sdCapsule(q, a, b, ra, rb); };
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const CV q{(float(x) + 0.5f) * V, (float(y) + 0.5f) * V, (float(z) + 0.5f) * V};
+                // the torso: a ribcage and a narrower belly down to the pelvis
+                float dT = sdCapsule(q, ps.chest, ps.pelvis, 0.085f, 0.068f);
+                dT = smin(dT, clen(q - (ps.pelvis + (ps.chest - ps.pelvis) * 0.45f)) - 0.078f, 0.03f);
+                const float dN = sdCapsule(q, ps.chest, ps.head + (neck - ps.head) * 0.2f, 0.05f, 0.040f);   // chest to head: always joined
+                const float dH = clen(q - ps.head) - 0.064f;
+                const float dM = sdEllipsoid(q, muzzle, CV{0.032f, 0.030f, 0.026f});
+                float dE = 1e9f;   // the small round ears, low on the sides of the head
+                for (int s = -1; s <= 1; s += 2) dE = std::min(dE, clen(q - (ps.head + sideN * (float(s) * 0.062f) + CV{0.0f, 0.012f, 0.0f})) - 0.018f);
+                float dA = 1e9f, dL = 1e9f, dHand = 1e9f, dFoot = 1e9f;
+                for (int k = 0; k < 2; ++k) {
+                    dA = std::min(dA, std::min(sdLimb(q, sh[k], el[k], 0.034f, 0.028f), sdLimb(q, el[k], ps.hand[k], 0.026f, 0.020f)));
+                    dL = std::min(dL, std::min(sdLimb(q, hp[k], kn[k], 0.042f, 0.032f), sdLimb(q, kn[k], ps.foot[k], 0.028f, 0.022f)));
+                    const CV fa = ps.hand[k] - el[k], fl = ps.foot[k] - kn[k];
+                    dHand = std::min(dHand, sdCapsule(q, ps.hand[k], ps.hand[k] + fa * (0.07f / std::max(1e-3f, clen(fa))), 0.022f, 0.016f));
+                    dFoot = std::min(dFoot, sdCapsule(q, ps.foot[k], ps.foot[k] + CV{0.0f, -0.045f, 0.0f} + fl * (0.02f / std::max(1e-3f, clen(fl))), 0.024f, 0.020f));
+                }
+                float dTail = 1e9f;
+                for (int i = 0; i < 4; ++i) {
+                    const float r0 = 0.024f - 0.003f * float(i), r1 = 0.024f - 0.003f * float(i + 1);
+                    dTail = std::min(dTail, sdCapsule(q, ps.tail[i], ps.tail[i + 1], r0, r1));
+                }
+                float d = smin(dT, dN, 0.025f);
+                d = smin(d, dH, 0.02f);
+                d = std::min(d, dM);
+                d = std::min(d, dE);
+                d = smin(d, dA, 0.02f);
+                d = smin(d, dL, 0.025f);
+                d = std::min(d, std::min(dHand, dFoot));
+                d = smin(d, dTail, 0.015f);
+                if (d > 0.0f) continue;
+                const float own[9] = {dT, dN, dH, dM, dE, dA, dL, dHand < dFoot ? dHand : dFoot, dTail};
+                int part = 0;
+                for (int i = 1; i < 9; ++i)
+                    if (own[i] < own[part]) part = i;
+                const float h = chash(x, y, z, 0xA7E1u);
+                uint8_t c = h < 0.4f ? coat0 : h < 0.75f ? coat1 : coat2;
+                switch (part) {
+                    case 0: {   // the torso: the darker saddle along the back, the pale belly
+                        const CV r = q - (ps.pelvis + (ps.chest - ps.pelvis) * 0.5f);
+                        const float b = cdot(r, ps.back);
+                        if (b > 0.03f) c = h < 0.5f ? saddle0 : saddle1;
+                        else if (b < -0.04f) c = belly;
+                        break;
+                    }
+                    case 1: c = coat1; break;
+                    case 2: {   // the head: dark crown, the pale mask, the eyes
+                        const CV r = q - ps.head;
+                        const float fwd = cdot(r, ps.face) / 0.064f, upw = r.z / 0.064f;
+                        if (fwd > 0.35f && upw < 0.45f) c = mask;
+                        else if (upw > 0.25f || fwd < -0.2f) c = crown;
+                        else c = saddle1;
+                        break;
+                    }
+                    case 3: c = (ps.mouth > 0.5f && q.z < muzzle.z - 0.006f) ? mouthC : mask; break;
+                    case 4: c = black; break;
+                    case 5: {   // arms: coat at the shoulder, darkening to black below the elbow
+                        float best = 1e9f;
+                        bool fore = false;
+                        for (int k = 0; k < 2; ++k) {
+                            const float a = sdCapsule(q, sh[k], el[k], 0.034f, 0.028f), b = sdCapsule(q, el[k], ps.hand[k], 0.026f, 0.020f);
+                            if (a < best) best = a, fore = false;
+                            if (b < best) best = b, fore = true;
+                        }
+                        c = fore ? black : limb;
+                        break;
+                    }
+                    case 6: {   // legs: the same, black from the knee
+                        float best = 1e9f;
+                        bool shin = false;
+                        for (int k = 0; k < 2; ++k) {
+                            const float a = sdCapsule(q, hp[k], kn[k], 0.042f, 0.032f), b = sdCapsule(q, kn[k], ps.foot[k], 0.028f, 0.022f);
+                            if (a < best) best = a, shin = false;
+                            if (b < best) best = b, shin = true;
+                        }
+                        c = shin ? black : limb;
+                        break;
+                    }
+                    case 7: c = black; break;
+                    case 8: c = h < 0.5f ? saddle0 : coat1; break;   // the tail: the back's brown
+                    default: break;
+                }
+                m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+            }
+    // -- THE THIN PARTS, RASTERISED, so no limb or the tail breaks where the grid falls --
+    auto put = [&](CV b, uint8_t c, bool over) {
+        const int x = int(std::floor(b.x / V)), y = int(std::floor(b.y / V)), z = int(std::floor(b.z / V));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        uint8_t &v = m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY];
+        if (over || !v) v = c;
+    };
+    auto line = [&](CV a, CV b, uint8_t c, bool over) {
+        const int n = std::max(2, int(clen(b - a) / (V * 0.5f)) + 1);
+        for (int i = 0; i <= n; ++i) put(a + (b - a) * (float(i) / float(n)), c, over);
+    };
+    for (int k = 0; k < 2; ++k) {
+        line(sh[k], el[k], limb, false);
+        line(el[k], ps.hand[k], black, false);
+        line(hp[k], kn[k], limb, false);
+        line(kn[k], ps.foot[k], black, false);
+        put(ps.hand[k], black, true);
+        put(ps.foot[k], black, true);
+    }
+    for (int i = 0; i < 4; ++i) line(ps.tail[i], ps.tail[i + 1], saddle0, false);
+    // the eyes in the mask, and the dark nostrils of the muzzle
+    {
+        const CV r = ps.face;
+        CV sd{r.y, -r.x, 0.0f};
+        const float sl = clen(sd);
+        sd = sl > 1e-4f ? sd * (1.0f / sl) : sideN;
+        for (int s = -1; s <= 1; s += 2) put(ps.head + r * 0.048f + sd * (float(s) * 0.022f) + CV{0.0f, 0.0f, 0.012f}, eye, true);
+        if (ps.mouth > 0.5f) put(muzzle + r * 0.012f + CV{0.0f, 0.0f, -0.008f}, mouthC, true);
+    }
+    // THE BANANA: a curved yellow fruit from the fist to its tip, the eaten end pale
+    // flesh, the peel in three strips hanging back over the hand
+    if (ps.banana) {
+        const CV a = ps.hand[1], b = ps.bananaTip;
+        const CV mid = (a + b) * 0.5f + CV{0.0f, -0.02f, -0.01f};
+        const int n = 16;
+        const float keep = 1.0f - ps.peel;
+        for (int i = 0; i <= n; ++i) {
+            const float u = float(i) / float(n);
+            if (u > keep) break;
+            const CV pnt = a * ((1 - u) * (1 - u)) + mid * (2 * u * (1 - u)) + b * (u * u);
+            const bool flesh = u > keep - 0.22f;
+            put(pnt, flesh ? banFlesh : (u < 0.08f ? banTip : (i & 1) ? ban0 : ban1), true);
+            if (!flesh && u > 0.2f) put(pnt + CV{V * 0.5f, 0.0f, 0.0f}, ban1, false);   // a little girth
+        }
+        for (int s = 0; s < 3; ++s) {   // the peel strips, hanging back down over the fist
+            const float ang = float(s) * 2.094f;
+            const CV top = a + (b - a) * (keep - 0.22f);
+            const CV dir{0.03f * std::cos(ang), 0.03f * std::sin(ang) + 0.01f, -0.07f};
+            line(top, top + dir, s == 1 ? ban1 : ban0, false);
+        }
+    }
+    return m;
+}
+
+// ---------------------------------------------------------------------------
+// THE TROPICS' GREAT APES (user 2026-10-02: "procedurally generate me a gorilla
+// using the highest methods possible. use the same data as you did the
+// buck/doe" ... "add an orangutan to the tropics. best methods possible").
+//
+// MEASURED (Wikipedia "Gorilla", "Western gorilla", "Orangutan", "Bornean
+// orangutan", fetched 2026-10-02):
+//   WESTERN GORILLA (Gorilla gorilla): males 1.4-1.8 m tall -- western males
+//     average 1.67 m -- with an ARM SPAN of 2.3-2.6 m, 145-191 kg; females
+//     1.25-1.5 m and about half the weight. "Black, dark grey or dark brown-grey
+//     hair with a BROWNISH FOREHEAD" (the western lowland's red-brown crown).
+//     Adult males are SILVERBACKS -- "silver hair on their backs, reaching to the
+//     hips" -- with a prominent SAGITTAL CREST; the mandible juts past the upper
+//     jaw (mandibular prognathism); dark brown eyes in a black ring. It
+//     KNUCKLE-WALKS, and stands "while carrying food or in defensive situations"
+//     -- the chest-beating display. A silverback leads several females.
+//   BORNEAN ORANGUTAN (Pongo pygmaeus): males 1.2-1.7 m long (standing ~1.37 m),
+//     75 kg; arms "up to 1.5 m", a span of ~2 m over short legs; "a coarse,
+//     shaggy, REDDISH coat" over GREY skin, bright orange darkening to maroon
+//     with age; the face bare but for a beard and moustache; mature males carry
+//     large fatty CHEEK PADS (flanges) and a pendulous THROAT SAC. Hook-fingered
+//     hands, hand-like feet. "The largest truly arboreal ape": it climbs and
+//     moves by SUSPENSION and rarely comes down; on the ground it walks on its
+//     fists. Mostly alone.
+//
+// THE SPIDER MONKEY'S RIG, GROWN TO THE APES: the same torso line (pelvis ->
+// chest -> head), two-bone IK arms and legs to hand and foot targets, the
+// torso and head as signed distances, the limbs also rasterised as lines.
+// What the apes add: proportions per species (ApeDims), a HAND that is a
+// knuckle or a fist on the ground and a hook on a branch, a FOOT laid along the
+// ground, the head's own architecture (crest, brow, jutting jaw; flanges and
+// throat sac), and the coat drawn in strands (the orangutan's shag hangs off
+// its arms as vertical runs of voxels, each run starting at the limb, so no
+// strand can come loose). Modelled in their own (life) metres and drawn at
+// sizeOf -- 1.75 for the silverback and the orangutan, 1.49 for the female
+// (the silverback's body at 0.85) -- between the moose's 1.5 and the deer's 2.
+//
+// THE CLIPS: walk and run on all fours (the gorilla on its KNUCKLES, the
+// orangutan on its FISTS), idle SAT, graze = EATING (the gorilla a stalk of
+// wild celery with its leaves, the orangutan a fruit), drink (crouched to the
+// water), alert -- the gorilla STANDS AND BEATS ITS CHEST, cupped hands
+// alternating, hooting; the orangutan stands with its long arms out, lips
+// pursed in the kiss-squeak. The orangutan also climbs (kClipClimb) and
+// brachiates (kClipSwing) exactly as the monkey does, so Bunnies' tree layer
+// runs it with its own numbers (see Climber).
+// ---------------------------------------------------------------------------
+struct ApeDims {
+    float GX, GY, GZ;                       // the grid, own metres
+    float uA, lA, hand;                     // upper arm, forearm, wrist to knuckle
+    float uL, lL, foot;                     // thigh, shin, heel to toe
+    float torso, shW, hipW;                 // pelvis to the shoulders; half-widths
+    float chestR, bellyR, pelvisR, headR;   // the trunk's girth, the cranium
+    float rA, rF, rT, rS;                   // upper arm, forearm, thigh, shin radii
+};
+inline bool apeSp(int sp) { return sp == kGorilla || sp == kSilverback || sp == kOrangutan || sp == kGorillaBaby; }
+inline ApeDims apeDims(Species sp) {
+    if (sp == kOrangutan)
+        return ApeDims{1.10f, 1.10f, 1.95f, 0.36f, 0.34f, 0.17f, 0.27f, 0.25f, 0.18f, 0.52f, 0.20f, 0.13f,
+                       0.19f, 0.21f, 0.15f, 0.10f, 0.060f, 0.052f, 0.066f, 0.050f};
+    // THE SILVERBACK: 1.67 m stood up, arms 0.90 m shoulder to knuckle (a 2.4 m
+    // span across the 0.54 m shoulders), legs 0.63 m -- short, as a gorilla's are
+    ApeDims d{1.15f, 1.30f, 1.80f, 0.40f, 0.37f, 0.13f, 0.33f, 0.30f, 0.24f, 0.60f, 0.27f, 0.15f,
+              0.27f, 0.25f, 0.19f, 0.140f, 0.085f, 0.078f, 0.095f, 0.070f};
+    // ...the female, slighter in the chest and arms (and drawn at 0.85 -- see sizeOf)
+    if (sp == kGorilla) d.chestR = 0.235f, d.bellyR = 0.23f, d.rA = 0.074f, d.rF = 0.066f, d.headR = 0.13f;
+    // THE INFANT: the female's frame with a baby's proportions -- the head half again
+    // as big against the body, the limbs and trunk slighter, the chest no barrel
+    if (sp == kGorillaBaby) {
+        d.chestR = 0.20f, d.bellyR = 0.21f, d.pelvisR = 0.17f, d.headR = 0.19f;
+        d.rA = 0.070f, d.rF = 0.062f, d.rT = 0.085f, d.rS = 0.066f;
+    }
+    return d;
+}
+// THE ORANGUTAN IN THE TREES -- the monkey's numbers, for its frame (see Climber)
+inline constexpr float kApeContactY = 0.16f;      // climb: the bark plane, grid y
+inline constexpr float kApeSitY = 0.56f;          // idle / eat: the pelvis's place along the grid
+inline constexpr float kApeGripZ = 1.86f;         // swing: the hold, grid z
+inline constexpr float kApeReach = 0.50f;         // swing: one hand to the next
+inline constexpr float kApeSwingY = 0.55f;        // swing: the shoulders' place along the grid
+inline constexpr float kApeSwingArm = 0.74f;      // swing: grip to shoulder
+inline constexpr float kApeClimbPerCycle = 0.72f; // climb: up one clip cycle
+
+// A CLIMBER'S NUMBERS: everything Bunnies' tree layer needs to stand a climbing
+// animal against a trunk, sit it on a branch and hang it from a hold -- in its
+// own metres; the layer multiplies by sizeOf.
+struct Climber {
+    float gy, contactY, sitY, gripZ, reach, swingY, swingArm, climbPerCycle;
+    // where in the grid (y) a NEW hold is taken: the arm hanging back at 0.45 rad
+    float holdY(float half) const { return swingY - swingArm * 0.43496553f + reach * half; }
+};
+
+struct ApePose {
+    CV pelvis, chest, head;           // the torso line and the cranium's centre
+    CV face{0.0f, -1.0f, 0.0f};       // where the face looks
+    CV back{0.0f, 0.0f, 1.0f};        // the back's outward normal (the silver saddle)
+    CV hand[2], foot[2];              // the WRISTS' and ANKLES' targets, [0] left (-x)
+    CV tip[2];                        // where each hand ends: knuckles, fist, or a hook
+    CV toe[2];                        // where each foot ends
+    CV elbowBend[2], kneeBend[2];
+    int food = 0;                     // 1 a stalk of wild celery, 2 a fruit
+    CV foodA{0, 0, 0}, foodB{0, 0, 0};   // the stalk's foot and its leaves / the fruit and its stem
+    float bite = 0.0f;                // how much of it is gone
+    float mouth = 0.0f;               // open: the hoot, the roar
+    float purse = 0.0f;               // the orangutan's kiss-squeak
+};
+
+inline ApePose apePose(Species sp, int clip, int f, int frames) {
+    const ApeDims d = apeDims(sp);
+    const bool oran = sp == kOrangutan;
+    ApePose p;
+    const float cx = 0.5f * d.GX;
+    const float t = float(f) / float(std::max(1, frames));
+    const float ph = 2.0f * kPi * t;
+    auto nrm = [](CV v) { const float l = clen(v); return l > 1e-5f ? v * (1.0f / l) : CV{0.0f, 0.0f, 1.0f}; };
+    // ON ALL FOURS: the shoulders on near-straight arms over the knuckles, the hips
+    // on bent legs, the torso's length between them -- worked out, not guessed
+    const float handV = oran ? 0.09f : d.hand;                       // wrist over the knuckle / fist
+    const float Cz = 0.94f * (d.uA + d.lA) + handV + 0.03f;          // the shoulders' height
+    const float Pz = 0.86f * (d.uL + d.lL) + 0.06f;                  // the hips'
+    const float Cy = oran ? 0.26f : 0.34f;
+    const float Py = Cy + std::sqrt(std::max(0.01f, d.torso * d.torso - (Cz - Pz) * (Cz - Pz)));
+    const CV headQ = oran ? CV{0.0f, -0.11f, 0.12f} : CV{0.0f, -0.13f, 0.10f};   // head off the chest, on all fours
+    for (int k = 0; k < 2; ++k) {
+        const float s = k ? 1.0f : -1.0f;
+        p.elbowBend[k] = CV{s * 0.45f, 1.0f, 0.0f};    // elbows back and out
+        p.kneeBend[k] = CV{s * 0.35f, -1.0f, 0.15f};   // knees forward and out
+    }
+    // a hand down on its knuckles (the gorilla) or its fist (the orangutan): the
+    // wrist straight over it
+    auto plantHand = [&](int k, CV knuckle) {
+        p.tip[k] = knuckle;
+        p.hand[k] = knuckle + CV{0.0f, 0.02f, handV};
+    };
+    // a foot flat on the ground, the toes forward (and a little out)
+    auto plantFoot = [&](int k, CV ankle, float out) {
+        p.foot[k] = ankle;
+        p.toe[k] = ankle + CV{(k ? 1.0f : -1.0f) * out, -d.foot * 0.78f, -0.045f};
+    };
+    // a hand hanging relaxed / curled at the end of the forearm
+    auto hangHand = [&](int k, CV wrist, CV dir) {
+        p.hand[k] = wrist;
+        p.tip[k] = wrist + nrm(dir) * (oran ? d.hand : d.hand * 1.1f);
+    };
+    switch (clip) {
+        case kClipWalk:
+        case kClipRun: {
+            const bool run = clip == kClipRun;
+            // strides that carry the rows' speeds (see the gorilla and orangutan rows)
+            // (the bound's reach kept inside the grid: the hands land ahead of the head)
+            const float L = run ? (oran ? 0.50f : 0.70f) : (oran ? 0.40f : 0.50f);
+            const float lift = run ? 0.14f : 0.07f;
+            const float bob = run ? 0.06f * std::fabs(std::sin(ph)) : 0.015f * std::fabs(std::sin(2.0f * ph));
+            // THE ROLL OF A HEAVY BODY: the shoulders sway over the planted arm
+            const float sway = run ? 0.0f : 0.025f * std::sin(ph);
+            const float heave = run ? 0.05f * std::sin(ph + 0.5f) : 0.0f;   // the bound rocks fore and aft
+            p.pelvis = CV{cx - sway * 0.4f, Py, Pz + bob - heave};
+            p.chest = CV{cx + sway, Cy, Cz + bob + heave};
+            p.head = p.chest + headQ + CV{0.0f, 0.0f, -0.015f * std::sin(2.0f * ph)};
+            p.face = nrm(CV{sway * 0.6f, -1.0f, run ? -0.05f : -0.18f});
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                // the walk a diagonal sequence (hands half a cycle apart, each foot a
+                // quarter behind the opposite hand); the run a bound
+                const float hPh = run ? ph + float(k) * 0.35f : ph + (k ? kPi : 0.0f);
+                const float fPh = run ? ph + kPi * 0.95f + float(k) * 0.3f : ph + (k ? 0.0f : kPi) + 0.5f * kPi;
+                float dy = 0.0f, dz = 0.0f;
+                gaitFoot(std::fmod(hPh / (2.0f * kPi) + 4.0f, 1.0f), run ? 0.45f : 0.62f, L, lift, &dy, &dz);
+                plantHand(k, CV{cx + s * (d.shW - 0.03f) + sway * 0.5f, Cy + (run ? 0.06f : -0.03f) + dy, 0.03f + dz});
+                gaitFoot(std::fmod(fPh / (2.0f * kPi) + 4.0f, 1.0f), run ? 0.45f : 0.62f, L, lift, &dy, &dz);
+                plantFoot(k, CV{cx + s * d.hipW, Py + 0.06f + dy, 0.075f + dz}, 0.04f);
+            }
+            p.back = CV{0.0f, (Cz - Pz) / d.torso, (Py - Cy) / d.torso};   // square to the torso, upward
+            break;
+        }
+        case kClipIdle:
+        case kClipGraze: {
+            // SAT ON ITS RUMP, knees up, the back upright and a little forward
+            const bool eat = clip == kClipGraze;
+            const float breathe = 0.006f * std::sin(ph * 2.0f);
+            const float sy = oran ? kApeSitY : 0.70f;
+            p.pelvis = CV{cx, sy, d.pelvisR + 0.02f};
+            p.chest = p.pelvis + CV{0.0f, oran ? -0.10f : -0.13f, d.torso * 0.96f + breathe};
+            float look = eat ? 0.18f * std::sin(ph) : 0.8f * std::clamp(1.5f * std::sin(ph), -1.0f, 1.0f);
+            float nod = 0.0f;
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                plantFoot(k, CV{cx + s * (d.hipW + 0.07f), sy - (oran ? 0.36f : 0.44f), 0.07f}, 0.08f);
+                p.kneeBend[k] = CV{s * 0.5f, -0.3f, 1.0f};
+                // forearms across the knees, the hands hanging over them
+                hangHand(k, CV{cx + s * (d.hipW + 0.04f), sy - (oran ? 0.30f : 0.36f), oran ? 0.36f : 0.42f},
+                         CV{s * 0.2f, -0.3f, -1.0f});
+                p.elbowBend[k] = CV{s * 0.4f, 0.6f, -0.6f};   // elbows back and down, relaxed
+            }
+            if (eat) {
+                // TO THE MOUTH, A BITE, BACK TO THE LAP TO CHEW -- twice a cycle; the
+                // other hand holds the rest of it ready
+                const float u = 0.5f - 0.5f * std::cos(2.0f * ph);   // 0 lap .. 1 mouth
+                const CV mouthAt = p.chest + CV{0.04f, -(oran ? 0.17f : 0.24f), oran ? 0.14f : 0.12f};
+                const CV lap{cx + 0.10f, sy - 0.30f, oran ? 0.40f : 0.48f};
+                p.hand[1] = lap + (mouthAt - lap) * u;
+                p.tip[1] = p.hand[1] + CV{-0.04f, -0.05f, 0.04f};
+                p.elbowBend[1] = CV{1.0f, 0.5f, -0.3f};
+                p.hand[0] = CV{cx - 0.10f, sy - 0.30f, oran ? 0.38f : 0.44f};
+                p.tip[0] = p.hand[0] + CV{0.05f, -0.06f, 0.0f};
+                p.elbowBend[0] = CV{-1.0f, 0.5f, -0.3f};
+                if (oran) {
+                    p.food = 2;   // a ripe fruit in both hands, turned and bitten
+                    p.foodA = p.tip[1] + CV{0.0f, -0.02f, 0.03f};
+                    p.foodB = p.foodA + CV{0.0f, 0.0f, 0.08f};
+                } else {
+                    p.food = 1;   // a stalk of wild celery, leaves up
+                    p.foodA = p.tip[1] + CV{0.0f, 0.04f, -0.06f};
+                    p.foodB = p.tip[1] + CV{0.02f, -0.10f, 0.20f};
+                }
+                p.bite = 0.2f + 0.5f * t;
+                nod = -0.25f * u;
+                p.mouth = u > 0.8f ? 1.0f : 0.0f;
+            } else if (f >= 10 && f <= 13) {
+                // a scratch -- the crown for the gorilla, the arm for the orangutan
+                p.hand[1] = oran ? CV{cx - 0.12f, sy - 0.20f, 0.62f} : p.chest + CV{0.10f, -0.02f, 0.30f};
+                p.tip[1] = p.hand[1] + CV{-0.04f, 0.0f, oran ? -0.05f : 0.06f};
+                p.elbowBend[1] = CV{1.0f, 0.0f, 0.6f};
+            }
+            const float cy = std::cos(look), syw = std::sin(look);
+            p.face = nrm(CV{-syw, -cy, nod - 0.05f});
+            p.head = p.chest + CV{-syw * 0.03f, -0.07f - cy * 0.02f, (oran ? 0.15f : 0.14f) + nod * 0.08f};
+            p.back = CV{0.0f, 1.0f, 0.08f};
+            break;
+        }
+        case kClipDrink: {
+            // DOWN ON ITS FOREARMS AT THE WATER, the mouth to it
+            const float lap = 0.012f * std::sin(ph * 2.0f);
+            p.pelvis = CV{cx, Py - 0.06f, Pz - 0.06f};
+            p.chest = CV{cx, Cy + 0.02f, oran ? 0.42f : 0.52f};
+            p.head = CV{cx, Cy - 0.16f, (oran ? 0.18f : 0.22f) + lap};
+            p.face = nrm(CV{0.0f, -0.45f, -0.9f});
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                plantHand(k, CV{cx + s * (d.shW + 0.06f), Cy - 0.12f, 0.03f});
+                p.elbowBend[k] = CV{s * 1.0f, 0.5f, 0.3f};
+                plantFoot(k, CV{cx + s * d.hipW, Py + 0.04f, 0.075f}, 0.04f);
+            }
+            p.mouth = (f & 2) ? 0.6f : 0.0f;
+            p.back = CV{0.0f, 0.2f, 1.0f};
+            break;
+        }
+        case kClipAlert: {
+            // UP ON ITS LEGS: the gorilla to BEAT ITS CHEST, the orangutan with its
+            // arms out and its lips pursed. The rise over frames 0..5, the display
+            // looping after (ClipSpec loopFrom 6) -- and the bear's rule plays the
+            // rise backwards to bring it down (Bunnies::advanceClip).
+            const float rise = smooth01(std::min(1.0f, float(f) / 5.0f));
+            const CV p0{cx, Py, Pz}, c0{cx, Cy, Cz};
+            const float standZ = 0.92f * (d.uL + d.lL) + 0.07f;
+            const CV p1{cx, 0.5f * d.GY + 0.02f, standZ}, c1{cx, 0.5f * d.GY - 0.06f, standZ + d.torso * 0.98f};
+            p.pelvis = p0 + (p1 - p0) * rise;
+            p.chest = c0 + (c1 - c0) * rise;
+            const int k6 = std::max(0, f - 6);
+            const float shake = f >= 6 ? 0.02f * std::sin(float(k6) * kPi * 0.5f) : 0.0f;
+            p.chest = p.chest + CV{shake, 0.0f, 0.0f};
+            p.head = p.chest + headQ * (1.0f - rise) + CV{0.0f, -0.05f, d.headR + 0.05f} * rise;
+            p.face = nrm(CV{0.0f, -1.0f, -0.18f + 0.40f * rise});
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                plantFoot(k, CV{cx + s * (d.hipW + 0.04f * rise), p.pelvis.y + 0.06f - 0.04f * rise, 0.075f}, 0.06f);
+                p.kneeBend[k] = CV{s * 0.4f, -1.0f, 0.1f};
+                const CV walkHand{cx + s * (d.shW - 0.03f), Cy - 0.03f, 0.03f + handV};
+                CV up;
+                if (!oran) {
+                    // CUPPED HANDS ON THE CHEST, one then the other, four beats a cycle
+                    const bool strike = f >= 6 && ((k6 & 1) == k);
+                    const CV chestFront = p.chest + CV{s * 0.11f, -(d.chestR + 0.04f), -0.10f};
+                    up = strike ? chestFront : chestFront + CV{s * 0.10f, -0.10f, 0.03f};
+                    if (f < 6) up = chestFront + CV{s * 0.10f, -0.12f, 0.0f};
+                    p.elbowBend[k] = CV{s * 0.8f, 0.2f, -0.6f};   // the elbows out and down
+                } else {
+                    // THE LONG ARMS OUT AND UP, swaying -- a big ape making itself bigger
+                    up = p.chest + CV{s * 0.42f, -0.08f + 0.04f * std::sin(ph * 2.0f + float(k)), 0.45f + shake * 2.0f};
+                    p.elbowBend[k] = CV{s * 0.6f, 0.3f, -0.4f};
+                }
+                const CV w = walkHand + (up - walkHand) * rise;
+                p.hand[k] = w;
+                p.tip[k] = rise < 0.5f ? w + CV{0.0f, -0.02f, -handV}
+                                       : w + (oran ? CV{s * 0.04f, -0.04f, 0.12f} : CV{-s * 0.03f, -0.07f, 0.0f});
+            }
+            p.mouth = oran ? 0.0f : (f >= 4 ? 1.0f : 0.0f);
+            p.purse = oran && f >= 4 ? 1.0f : 0.0f;
+            p.back = CV{0.0f, 1.0f, 0.0f};
+            break;
+        }
+        case kClipClimb: {
+            // HAND OVER HAND UP THE TRUNK, the face to the bark at kApeContactY,
+            // the feet gripping it too (an orangutan's feet are hands)
+            const float yc = kApeContactY;
+            const float half = std::fmod(t * 2.0f, 1.0f);
+            const int lead = t < 0.5f ? 0 : 1;
+            const float pull = 0.04f * std::sin(half * kPi);
+            const float hs = 0.5f * kApeClimbPerCycle;   // one half cycle's rise
+            p.pelvis = CV{cx, yc + 0.20f, 0.62f + pull};
+            p.chest = CV{cx, yc + 0.17f, 1.13f + pull};
+            p.head = CV{cx, yc + 0.18f, 1.32f + pull};
+            p.face = nrm(CV{0.0f, -0.55f, 0.83f});
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                const float z = (k == lead) ? 1.30f + hs * smooth01(half) : 1.30f + hs - hs * smooth01(half);
+                p.hand[k] = CV{cx + s * 0.17f, yc + 0.07f, z};
+                p.tip[k] = CV{cx + s * 0.14f, yc, z + 0.10f};            // hooked round the bark
+                const float fz = (k != lead) ? 0.14f + hs * smooth01(half) : 0.14f + hs - hs * smooth01(half);
+                p.foot[k] = CV{cx + s * 0.16f, yc + 0.08f, fz};
+                p.toe[k] = CV{cx + s * 0.12f, yc, fz + 0.10f};
+                p.elbowBend[k] = CV{s * 1.0f, 0.6f, -0.3f};
+                p.kneeBend[k] = CV{s * 1.0f, 0.5f, 0.1f};                 // the frog's knees, out from the trunk
+            }
+            p.back = CV{0.0f, 1.0f, 0.0f};
+            break;
+        }
+        case kClipSwing: {
+            // BRACHIATION, slow and deliberate: hanging under one hand, the body
+            // swinging forward beneath the hold; the free hand reaches the next
+            const float half = std::fmod(t * 2.0f, 1.0f);
+            const int hold = t < 0.5f ? 0 : 1, freeH = 1 - hold;
+            const float arm = kApeSwingArm;
+            const float yA = kApeSwingY - arm * std::sin(0.45f);
+            const float gy = yA + kApeReach * half;
+            const float th = 0.45f - 0.90f * half;
+            const CV grip{cx + (hold ? 0.08f : -0.08f), gy, kApeGripZ};
+            const CV shoulder = grip + CV{hold ? -0.10f : 0.10f, arm * std::sin(th), -arm * std::cos(th)};
+            const CV dn = nrm(CV{0.0f, 0.30f * std::sin(th * 0.8f), -1.0f});
+            p.chest = CV{cx, shoulder.y, shoulder.z - 0.02f};
+            p.pelvis = p.chest + dn * d.torso;
+            p.head = p.chest + CV{0.0f, -0.05f, 0.13f};
+            p.face = nrm(CV{0.0f, -0.9f, 0.35f});
+            p.hand[hold] = grip + CV{0.0f, 0.0f, -0.12f};
+            p.tip[hold] = grip;
+            p.elbowBend[hold] = CV{hold ? 1.0f : -1.0f, 0.0f, 0.0f};
+            const CV nextHold{cx + (freeH ? 0.08f : -0.08f), yA, kApeGripZ};
+            const CV low{cx + (freeH ? 0.22f : -0.22f), p.chest.y + 0.06f, p.chest.z - 0.30f};
+            const CV fh = low + (nextHold - low) * smooth01(std::clamp((half - 0.2f) / 0.8f, 0.0f, 1.0f));
+            p.hand[freeH] = fh + CV{0.0f, 0.0f, -0.12f};
+            p.tip[freeH] = fh;
+            p.elbowBend[freeH] = CV{freeH ? 1.0f : -1.0f, 0.4f, -0.3f};
+            for (int k = 0; k < 2; ++k) {
+                const float s = k ? 1.0f : -1.0f;
+                // the legs drawn up a little under it, swinging with the body
+                const float kick = 0.06f * std::sin(th + float(k));
+                p.foot[k] = p.pelvis + CV{s * 0.10f, -0.10f + kick, -0.40f};
+                p.toe[k] = p.foot[k] + CV{0.0f, -0.10f, -0.06f};
+                p.kneeBend[k] = CV{s * 0.3f, -1.0f, 0.4f};
+            }
+            p.back = CV{0.0f, 1.0f, 0.0f};
+            break;
+        }
+        default: break;
+    }
+    return p;
+}
+
+inline VoxModel apeFrame(Species sp, int clip, int f, int frames) {
+    const ApeDims d = apeDims(sp);
+    const ApePose ps = apePose(sp, clip, f, frames);
+    const bool oran = sp == kOrangutan, male = sp == kSilverback;
+    const float size = sizeOf(sp), V = 0.1f / size;
+    const int SX = int(d.GX / V + 0.5f), SY = int(d.GY / V + 0.5f), SZ = int(d.GZ / V + 0.5f);
+    auto nrm = [](CV v) { const float l = clen(v); return l > 1e-5f ? v * (1.0f / l) : CV{0.0f, 0.0f, 1.0f}; };
+    auto cross = [](CV a, CV b) { return CV{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; };
+    // the skeleton: shoulders and hips off the torso line, limbs by two-bone IK
+    const CV upN = nrm(ps.chest - ps.pelvis);
+    const CV sideN{1.0f, 0.0f, 0.0f};
+    const CV depN = nrm(cross(upN, sideN));   // the torso's front-back axis (+ = toward the back's side)
+    CV sh[2], el[2], hp[2], kn[2];
+    for (int k = 0; k < 2; ++k) {
+        const float s = k ? 1.0f : -1.0f;
+        sh[k] = ps.chest + sideN * (s * d.shW) - upN * 0.04f;
+        hp[k] = ps.pelvis + sideN * (s * d.hipW);
+        el[k] = ik(sh[k], ps.hand[k], d.uA, d.lA, ps.elbowBend[k]);
+        kn[k] = ik(hp[k], ps.foot[k], d.uL, d.lL, ps.kneeBend[k]);
+    }
+    // THE HEAD'S FRAME: forward (the face), up, and across
+    const CV fw = nrm(ps.face);
+    const CV hside = clen(cross(CV{0.0f, 0.0f, 1.0f}, fw)) > 1e-3f ? nrm(cross(CV{0.0f, 0.0f, 1.0f}, fw)) : sideN;
+    const CV hup = nrm(cross(fw, hside));
+    const CV H = ps.head;
+    auto HL = [&](float lx, float ly, float lz) { return H + hside * lx + fw * ly + hup * lz; };
+    const float hr = d.headR;
+    // the muzzle: the gorilla's jutting jaw, the orangutan's shorter one
+    const CV muzzleC = oran ? HL(0.0f, hr * 0.62f, -hr * 0.55f) : HL(0.0f, hr * 0.70f, -hr * 0.52f);
+    const CV muzzleR = oran ? CV{hr * 0.62f, hr * 0.55f, hr * 0.55f} : CV{hr * 0.72f, hr * 0.62f, hr * 0.60f};
+
+    VoxModel m;
+    m.sx = SX, m.sy = SY, m.sz = SZ;
+    m.m.assign(size_t(SX) * SY * SZ, 0);
+    int np = 0;
+    auto add = [&](int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    };
+    // -- THE COAT ------------------------------------------------------------
+    uint8_t hair[3], hairD, saddle[3], crown, skin, skin2, eye, mouthC, tooth, lip, beard, flange, sac;
+    if (oran) {
+        // BRIGHT ORANGE, MAROON WITH AGE; GREY SKIN
+        hair[0] = add(178, 78, 34), hair[1] = add(154, 62, 28), hair[2] = add(198, 98, 42);
+        hairD = add(122, 46, 24);
+        saddle[0] = hair[1], saddle[1] = hairD, saddle[2] = hair[0];
+        crown = add(140, 56, 26);
+        skin = add(74, 70, 70), skin2 = add(56, 52, 52);
+        eye = add(26, 16, 12), mouthC = add(96, 60, 58), tooth = add(206, 196, 176);
+        lip = add(128, 104, 98);
+        beard = add(132, 52, 26);
+        flange = add(92, 86, 84);
+        sac = add(66, 60, 60);
+    } else {
+        // BLACK TO DARK BROWN-GREY; the western lowland's red-brown crown; the
+        // silverback's saddle; black skin
+        hair[0] = add(54, 50, 50), hair[1] = add(44, 41, 42), hair[2] = add(66, 60, 58);
+        hairD = add(32, 30, 31);
+        if (male) saddle[0] = add(150, 148, 146), saddle[1] = add(124, 122, 121), saddle[2] = add(172, 170, 167);
+        else saddle[0] = add(52, 46, 44), saddle[1] = add(44, 39, 38), saddle[2] = add(60, 52, 48);
+        crown = add(112, 64, 40);
+        skin = add(20, 19, 21), skin2 = add(36, 33, 35);
+        if (sp == kGorillaBaby) {   // an infant's coat is browner and softer
+            hair[0] = add(70, 56, 48), hair[1] = add(58, 46, 40), hair[2] = add(82, 66, 56);
+            saddle[0] = hair[1], saddle[1] = hair[0], saddle[2] = hair[2];
+        }
+        eye = add(46, 26, 16), mouthC = add(112, 56, 60), tooth = add(224, 214, 192);
+        lip = skin;
+        beard = hair[1];
+        flange = skin;
+        sac = skin;
+    }
+    const uint8_t celery = add(156, 190, 96), celery2 = add(132, 170, 80), leaf = add(76, 138, 50), leaf2 = add(58, 110, 40);
+    const uint8_t fruit0 = add(236, 156, 44), fruit1 = add(220, 112, 36), fruitIn = add(250, 204, 92), stem = add(84, 92, 40);
+
+    // -- THE SHAG: the orangutan's long hair hangs off its arms, flanks and
+    //    thighs in vertical strands; each strand's length is its own (a hash of
+    //    its column), and it starts AT the limb, so it can never float.
+    auto strandLen = [&](int x, int y) {
+        const float h = chash(x, y, 0, 0x5A66u);
+        return oran ? 0.04f + 0.10f * h : 0.015f + 0.03f * h;
+    };
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const CV q{(float(x) + 0.5f) * V, (float(y) + 0.5f) * V, (float(z) + 0.5f) * V};
+                // THE TORSO: the barrel of the chest high and wide, the belly under it,
+                // the pelvis; and the gorilla's great shoulders and neck
+                const CV chestC = ps.chest - upN * (d.torso * 0.22f);
+                float dT = sdOriented(q, chestC, upN, sideN, depN, d.torso * 0.36f, d.chestR * 1.10f, d.chestR * 0.86f);
+                const CV bellyC = ps.pelvis + upN * (d.torso * 0.36f) - depN * 0.03f;
+                dT = smin(dT, sdOriented(q, bellyC, upN, sideN, depN, d.torso * 0.32f, d.bellyR, d.bellyR * 0.92f), 0.06f);
+                dT = smin(dT, clen(q - ps.pelvis) - d.pelvisR, 0.06f);
+                const float dSh = sdCapsule(q, sh[0], sh[1], oran ? 0.075f : 0.115f, oran ? 0.075f : 0.115f);
+                dT = smin(dT, dSh, 0.06f);
+                // the neck: short and thick (the gorilla's barely there)
+                const float dN = sdCapsule(q, ps.chest, H + (ps.chest - H) * 0.3f, oran ? 0.085f : 0.12f, oran ? 0.07f : 0.10f);
+                // THE HEAD: the cranium; the gorilla's crest and heavy brow; the jaw
+                float dH = sdEllipsoid(q, H, CV{hr * 0.95f, hr, hr * 1.02f});
+                if (!oran) {
+                    const CV brow0 = HL(-hr * 0.62f, hr * 0.62f, hr * 0.30f), brow1 = HL(hr * 0.62f, hr * 0.62f, hr * 0.30f);
+                    dH = smin(dH, sdCapsule(q, brow0, brow1, hr * 0.26f, hr * 0.26f), 0.03f);
+                    if (male)   // THE SAGITTAL CREST: a keel of muscle along the top, peaked behind
+                        dH = smin(dH, sdOriented(q, HL(0.0f, -hr * 0.15f, hr * 0.78f), fw, hside, hup, hr * 0.72f, hr * 0.22f, hr * 0.55f), 0.03f);
+                }
+                const float dM = sdEllipsoid(q, muzzleC, muzzleR);
+                // the ears: small and close to the head
+                float dE = 1e9f;
+                for (int s = -1; s <= 1; s += 2) dE = std::min(dE, clen(q - HL(float(s) * hr * 0.95f, -hr * 0.05f, hr * 0.05f)) - hr * 0.22f);
+                // THE ORANGUTAN'S FLANGES and THROAT SAC
+                float dF = 1e9f, dS = 1e9f;
+                if (oran) {
+                    for (int s = -1; s <= 1; s += 2)
+                        dF = std::min(dF, sdOriented(q, HL(float(s) * hr * 1.05f, hr * 0.35f, -hr * 0.05f), fw, hside, hup, hr * 0.28f, hr * 0.85f, hr * 1.15f));
+                    dS = sdEllipsoid(q, HL(0.0f, hr * 0.25f, -hr * 1.55f), CV{hr * 0.85f, hr * 0.70f, hr * 0.80f});
+                }
+                // THE LIMBS
+                float dA = 1e9f, dL = 1e9f, dHand = 1e9f, dFoot = 1e9f;
+                for (int k = 0; k < 2; ++k) {
+                    dA = std::min(dA, std::min(sdCapsule(q, sh[k], el[k], d.rA, d.rA * 0.88f), sdCapsule(q, el[k], ps.hand[k], d.rF, d.rF * 0.80f)));
+                    dL = std::min(dL, std::min(sdCapsule(q, hp[k], kn[k], d.rT, d.rT * 0.82f), sdCapsule(q, kn[k], ps.foot[k], d.rS, d.rS * 0.85f)));
+                    dHand = std::min(dHand, sdCapsule(q, ps.hand[k], ps.tip[k], oran ? 0.040f : 0.058f, oran ? 0.030f : 0.050f));
+                    dFoot = std::min(dFoot, sdCapsule(q, ps.foot[k], ps.toe[k], oran ? 0.040f : 0.055f, oran ? 0.032f : 0.048f));
+                }
+                // THE SHAG: hair hanging under each limb segment and the torso's sides
+                float dHair = 1e9f;
+                {
+                    const float len = strandLen(x, y);
+                    auto drape = [&](CV a, CV b, float r) {
+                        // below the segment's axis only, out to its radius plus the strand
+                        const CV ab = b - a;
+                        const float tt = std::clamp(cdot(q - a, ab) / std::max(1e-5f, cdot(ab, ab)), 0.0f, 1.0f);
+                        const CV c = a + ab * tt;
+                        const CV r3 = q - c;
+                        if (r3.z > 0.0f) return 1e9f;
+                        const float horiz = std::sqrt(r3.x * r3.x + r3.y * r3.y);
+                        if (horiz > r * 0.95f) return 1e9f;
+                        return -r3.z - (r + len);   // <0 within the strand's length under the limb
+                    };
+                    for (int k = 0; k < 2; ++k) {
+                        dHair = std::min(dHair, drape(sh[k], el[k], d.rA));
+                        dHair = std::min(dHair, drape(el[k], ps.hand[k], d.rF));
+                        if (oran) dHair = std::min(dHair, drape(hp[k], kn[k], d.rT));
+                    }
+                    if (oran) dHair = std::min(dHair, drape(ps.pelvis, ps.chest, d.bellyR * 0.9f));
+                }
+                float dFood = 1e9f;
+                if (ps.food == 2) dFood = clen(q - ps.foodA) - 0.065f;
+                float dd = smin(dT, dN, 0.05f);
+                dd = smin(dd, dH, 0.04f);
+                dd = std::min(dd, dM);
+                dd = std::min(dd, dE);
+                dd = std::min(dd, std::min(dF, dS));
+                dd = smin(dd, dA, 0.04f);
+                dd = smin(dd, dL, 0.04f);
+                dd = std::min(dd, std::min(dHand, dFoot));
+                dd = std::min(dd, dHair);
+                dd = std::min(dd, dFood);
+                if (dd > 0.0f) continue;
+                const float own[12] = {dT, dN, dH, dM, dE, dF, dS, dA, dL, std::min(dHand, dFoot), dHair, dFood};
+                int part = 0;
+                for (int i = 1; i < 12; ++i)
+                    if (own[i] < own[part]) part = i;
+                const float h = chash(x, y, z, oran ? 0x0A47u : 0x6081u);
+                const int tone = h < 0.40f ? 0 : h < 0.78f ? 1 : 2;
+                uint8_t c = hair[tone];
+                switch (part) {
+                    case 0: {   // THE TORSO
+                        const CV r = q - (ps.pelvis + (ps.chest - ps.pelvis) * 0.5f);
+                        const float b = cdot(r, ps.back);
+                        const float u = cdot(q - ps.pelvis, upN) / d.torso;   // 0 pelvis .. 1 shoulders
+                        if (!oran) {
+                            // the silverback's SADDLE, shoulders to hips; the bare chest
+                            if (b > 0.06f && u > -0.25f && u < 0.92f) c = saddle[tone];
+                            else if (male && b < -0.10f && u > 0.45f && u < 0.95f && std::fabs(r.x) < d.chestR * 0.75f) c = h < 0.6f ? skin2 : skin;
+                        } else {
+                            if (b < -0.06f && u > 0.2f && u < 0.85f) c = h < 0.5f ? skin2 : hairD;   // thin hair over the grey chest
+                            else if (b > 0.04f) c = h < 0.5f ? hair[1] : hairD;                       // darker down the back
+                        }
+                        break;
+                    }
+                    case 1: c = oran ? hair[1] : (male && cdot(q - ps.chest, ps.back) > 0.03f ? saddle[1] : hair[1]); break;
+                    case 2: {   // THE HEAD: the bare face, the crown
+                        const CV r = q - H;
+                        const float fwd = cdot(r, fw) / hr, upw = cdot(r, hup) / hr;
+                        if (fwd > 0.35f && upw < 0.35f) c = h < 0.7f ? skin : skin2;   // the face
+                        else if (!oran && upw > 0.15f && fwd > -0.6f) c = crown;       // the red-brown crown
+                        else if (oran && upw > 0.2f) c = h < 0.6f ? crown : hair[1];
+                        else c = hair[tone];
+                        if (!oran && fwd > 0.45f && upw > 0.10f && upw < 0.55f) c = skin;   // the brow ridge, bare
+                        break;
+                    }
+                    case 3: {   // THE MUZZLE: skin; the mouth when it is open; the beard
+                        const CV r = q - muzzleC;
+                        const float lz = cdot(r, hup), ly = cdot(r, fw);
+                        c = h < 0.75f ? skin : skin2;
+                        if (oran) c = lz < -hr * 0.18f ? beard : (h < 0.7f ? lip : skin);
+                        if (ps.mouth > 0.5f && ly > muzzleR.y * 0.25f && lz < -hr * 0.02f && lz > -hr * 0.32f) c = mouthC;
+                        if (ps.mouth > 0.5f && ly > muzzleR.y * 0.55f && lz < -hr * 0.02f && lz > -hr * 0.10f) c = tooth;
+                        if (oran && ps.purse > 0.5f && ly > muzzleR.y * 0.55f && std::fabs(lz + hr * 0.05f) < hr * 0.12f) c = lip;
+                        break;
+                    }
+                    case 4: c = skin2; break;
+                    case 5: c = h < 0.8f ? flange : skin; break;
+                    case 6: c = h < 0.7f ? sac : beard; break;
+                    case 7: {   // ARMS: the gorilla's black, the silverback's grey above the elbow
+                        c = oran ? (h < 0.5f ? hair[1] : hair[0]) : hair[tone];
+                        break;
+                    }
+                    case 8: {   // LEGS
+                        c = oran ? (h < 0.5f ? hair[1] : hairD) : hair[tone];
+                        if (male && q.z > ps.pelvis.z - 0.10f && cdot(q - ps.pelvis, ps.back) > 0.0f) c = saddle[tone];   // silver to the hips
+                        break;
+                    }
+                    case 9: c = h < 0.8f ? skin : skin2; break;   // hands and feet: bare skin
+                    case 10: c = oran ? (h < 0.35f ? hairD : h < 0.75f ? hair[1] : hair[0]) : hairD; break;
+                    case 11: {   // the fruit: its bitten side pale
+                        c = cdot(q - ps.foodA, fw) > 0.02f && ps.bite > 0.4f ? fruitIn : (h < 0.6f ? fruit0 : fruit1);
+                        break;
+                    }
+                    default: break;
+                }
+                m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+            }
+    // -- THE THIN PARTS, RASTERISED, so no limb breaks where the grid falls --
+    auto put = [&](CV b, uint8_t c, bool over) {
+        const int x = int(std::floor(b.x / V)), y = int(std::floor(b.y / V)), z = int(std::floor(b.z / V));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        uint8_t &v = m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY];
+        if (over || !v) v = c;
+    };
+    auto line = [&](CV a, CV b, uint8_t c, bool over) {
+        const int n = std::max(2, int(clen(b - a) / (V * 0.5f)) + 1);
+        for (int i = 0; i <= n; ++i) put(a + (b - a) * (float(i) / float(n)), c, over);
+    };
+    for (int k = 0; k < 2; ++k) {
+        line(sh[k], el[k], hair[1], false);
+        line(el[k], ps.hand[k], hair[1], false);
+        line(ps.hand[k], ps.tip[k], skin, false);
+        line(hp[k], kn[k], hair[1], false);
+        line(kn[k], ps.foot[k], hair[1], false);
+        line(ps.foot[k], ps.toe[k], skin, false);
+        line(ps.chest, H, hair[1], false);
+    }
+    // THE EYES, deep under the brow; the gorilla's broad nostrils
+    for (int s = -1; s <= 1; s += 2) {
+        put(HL(float(s) * hr * 0.36f, hr * 0.90f, hr * (oran ? 0.18f : 0.10f)), eye, true);
+        if (!oran) put(muzzleC + fw * (muzzleR.y * 0.92f) + hup * (muzzleR.z * 0.35f) + hside * (float(s) * hr * 0.16f), skin2, true);
+    }
+    // THE FOOD: the celery's stalk and its fan of leaves, eaten down from the top
+    if (ps.food == 1) {
+        const CV a = ps.foodA, b = ps.foodB;
+        const float keep = 1.0f - 0.45f * ps.bite;
+        const CV e = a + (b - a) * keep;
+        line(a, e, celery, true);
+        put(a + (e - a) * 0.5f + CV{V * 0.5f, 0.0f, 0.0f}, celery2, false);
+        for (int s = 0; s < 4; ++s) {
+            const float ang = float(s) * 1.5708f + 0.4f;
+            line(e, e + CV{0.07f * std::cos(ang), 0.05f * std::sin(ang) - 0.03f, 0.05f + 0.02f * float(s & 1)}, (s & 1) ? leaf : leaf2, false);
+        }
+    }
+    if (ps.food == 2) line(ps.foodA + CV{0.0f, 0.0f, 0.05f}, ps.foodB, stem, false);
+    // THE INFANT'S WHITE TUFT, at the rump -- young gorillas carry one until weaned
+    if (sp == kGorillaBaby) {
+        const uint8_t tuft = add(232, 228, 220);
+        const CV rump = ps.pelvis + ps.back * (d.pelvisR * 0.7f) - upN * (d.pelvisR * 0.6f);
+        put(rump, tuft, true);
+        put(rump + ps.back * (V * 0.8f), tuft, true);
+    }
+    return m;
+}
+
+// The climber's numbers for a species that climbs (the monkey and the orangutan).
+inline Climber climberOf(Species sp) {
+    if (sp == kOrangutan)
+        return Climber{apeDims(kOrangutan).GY, kApeContactY, kApeSitY, kApeGripZ, kApeReach, kApeSwingY, kApeSwingArm, kApeClimbPerCycle};
+    return Climber{kMonkeyGY, kMonkeyContactY, kMonkeySitY, kMonkeyGripZ, kMonkeySwingReach, kMonkeySwingY, kMonkeySwingArm,
+                   kMonkeyClimbPerCycle};
+}
+
+// ---------------------------------------------------------------------------
+// THE JAGUAR'S COAT (Wikipedia, Jaguar, fetched 2026-10-02): "pale yellow to tan
+// or reddish-yellow, with a whitish underside and covered in black spots ... on
+// the sides, they become ROSETTES which may include one or several dots. The
+// spots on the head and neck are generally SOLID, as are those on the tail where
+// they may merge to form BANDS near the end and create a BLACK TIP. They are
+// ELONGATED on the middle of the back, often connecting to create a median
+// stripe, and BLOTCHY on the belly" -- its rosettes "larger, darker, fewer in
+// number and have thicker lines, with a small spot in the middle" than a
+// leopard's. A 3-D cellular field (one jittered feature point a cell) fixed to
+// the standing body -- render's `l` -- so the coat stays on the animal through
+// every frame; sized to read at 10 cm: a rosette about four voxels across, its
+// ring one voxel thick, BROKEN into three or four blotches as a real one is.
+// The black panther is the same jaguar, melanistic: the field is drawn black on
+// black, the rosettes showing only as a sheen ("ghost" rosettes).
+// ---------------------------------------------------------------------------
+enum CatMark : int { kCatBase = 0, kCatRing, kCatInside, kCatSpot };
+inline int catMark(CV l, float cell, bool rosette, uint32_t salt) {
+    const float qx = l.x / cell, qy = l.y / cell, qz = l.z / cell;
+    const int ix = int(std::floor(qx)), iy = int(std::floor(qy)), iz = int(std::floor(qz));
+    float best = 1e9f, fh = 0.0f;
+    CV off{0.0f, 0.0f, 0.0f};
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int cx = ix + dx, cy = iy + dy, cz = iz + dz;
+                const CV fp{float(cx) + 0.15f + 0.7f * chash(cx, cy, cz, salt), float(cy) + 0.15f + 0.7f * chash(cx, cy, cz, salt ^ 0x9E37u),
+                            float(cz) + 0.15f + 0.7f * chash(cx, cy, cz, salt ^ 0x7F4Au)};
+                const CV r{qx - fp.x, qy - fp.y, qz - fp.z};
+                const float dd = clen(r);
+                if (dd < best) best = dd, off = r, fh = chash(cx, cy, cz, salt ^ 0x51EDu);
+            }
+    if (!rosette) return best < 0.26f + 0.12f * fh ? kCatSpot : kCatBase;
+    const float in = 0.19f + 0.05f * fh, out = in + 0.18f;
+    if (best < 0.11f && fh < 0.6f) return kCatSpot;   // the dot in the middle
+    if (best < in) return kCatInside;
+    if (best < out) {
+        const float ang = std::atan2(off.z + 0.5f * off.x, off.y);
+        return std::sin(3.0f * ang + 6.2831853f * fh) > 0.70f ? kCatInside : kCatRing;
+    }
+    return kCatBase;
+}
+
+// ---------------------------------------------------------------------------
+// THE TROPICS' BEACH CRAB (user 2026-10-02: "procedurally generate me crabs and put
+// them on the beach").
+//
+// HORNED GHOST CRAB, 'ohiki (Ocypode ceratophthalmus; Wikipedia "Ocypode
+// ceratophthalmus" and "Ghost crab", fetched 2026-10-02): the ghost crab of Hawaii's
+// sand beaches. "A box-shaped body, 6-8 centimetres across the carapace, with darker
+// markings towards the rear in the shape of an H"; "pale-colored bodies that blend in
+// well with the sand"; eyestalks "elongated and swollen ... with very large corneas on
+// the bottom half", and in this species "extending beyond the eyes into long points"
+// (the horns); "one claw being larger than the other"; it runs at "up to 2.1 metres
+// per second" -- sideways, on all four pairs of walking legs, and "at higher speeds,
+// the fourth pair of legs is raised off the ground". It digs deep burrows and wets
+// its gills in the surf.
+//
+// This one: a 7 cm carapace, modelled in its own (life) metres and drawn at sizeOf
+// 7 -- at the grouse's 2.5 a crab is a voxel and a half across, and at 7 it keeps
+// two eyestalks, two claws and eight legs at 10 cm. Its own pose and render, like
+// the grouse and the monkey. THE GRID IS TURNED A QUARTER: the crab faces +x and its
+// side faces the marcher's "forward" (-y), so every march the layer gives it is a
+// scuttle sideways, as a crab goes.
+// ---------------------------------------------------------------------------
+// ...AT THE USER'S CRAB'S SIZE (user 2026-10-02: "create a procedurally generated
+// crab based off of this ones dimensions: C:/voxelbit/source/wip/tropical" -- the
+// hand-made crab/base.vox, 7 across x 9 nose to tail (its claws reaching forward)
+// x 3-4 tall at 10 cm, eyes on top, a cream belly). The carapace was already its
+// size (5 across, 4 deep at sizeOf 7); the legs splayed to 12 cells and the
+// eyestalks and horns stood 5-6 tall. Now: the legs tucked in to 7 across, the
+// claws reaching forward to 9, short stalks with the eyes on top and no horns, the
+// grid 9 x 7 x 4 (front-back, across, tall -- turned a quarter, as before).
+inline constexpr float kCrabGX = 0.1286f, kCrabGY = 0.10f, kCrabGZ = 0.058f;   // own metres
+inline constexpr float kCrabCX = 0.040f;   // the carapace's centre, front-back: room for the claws ahead
+
+struct CrabPose {
+    float bodyZ = 0.012f;      // the carapace's underside over the sand
+    float bodyX = 0.0f;        // fore-aft sway
+    float pitch = 0.0f;        // nose up (+)
+    CV legTip[8];              // [0..3] the -y side front to back, [4..7] the +y side
+    CV clawTip[2];             // [0] the small claw (-y), [1] the big one (+y)
+    float clawOpen[2] = {0.2f, 0.2f};
+    float stalk = 1.0f;        // the eyestalks, 0 folded down .. 1 up
+};
+
+inline CrabPose crabPose(int clip, int f, int frames) {
+    CrabPose p;
+    const float cx = kCrabCX, cy = 0.5f * kCrabGY;
+    const float t = float(f) / float(std::max(1, frames));
+    const float ph = 2.0f * kPi * t;
+    // where each leg's tip rests: out to the side, spread fore and aft
+    static const float kLegX[4] = {0.020f, 0.006f, -0.008f, -0.022f};
+    auto rest = [&](int k) {
+        const int side = k < 4 ? -1 : 1, n = k & 3;
+        // (tucked in: 0.046 out, the user's crab is 7 cells across, legs and all;
+        // and FANNED fore and aft, 1.5 cells apart -- a cell apart, the four legs
+        // of a side drew one solid block with the shell)
+        return CV{cx + kLegX[n] * 1.6f, cy + float(side) * (0.044f + 0.003f * float(n == 1 || n == 2)), 0.0f};
+    };
+    for (int k = 0; k < 8; ++k) p.legTip[k] = rest(k);
+    // (the claws reach FORWARD, as the user's crab's do, out to its 9 cells)
+    p.clawTip[0] = CV{cx + 0.062f, cy - 0.028f, 0.010f};
+    p.clawTip[1] = CV{cx + 0.066f, cy + 0.030f, 0.011f};
+    switch (clip) {
+        case kClipWalk:
+        case kClipRun: {
+            // SIDEWAYS: the travel is -y. The legs in two alternating sets (1 and 3
+            // of one side with 2 and 4 of the other), each tip planted and dragged
+            // back along +y under the body, then lifted and carried forward
+            const bool run = clip == kClipRun;
+            const float L = run ? 0.070f : 0.040f, lift = run ? 0.020f : 0.012f;
+            for (int k = 0; k < 8; ++k) {
+                const int side = k < 4 ? 0 : 1, n = k & 3;
+                if (run && n == 3) {   // the fourth pair held up off the sand at speed
+                    p.legTip[k] = rest(k) + CV{-0.006f, 0.0f, 0.024f};
+                    continue;
+                }
+                const bool setA = ((n & 1) == 0) == (side == 0);
+                float dy = 0.0f, dz = 0.0f;
+                gaitFoot(std::fmod(t + (setA ? 0.0f : 0.5f), 1.0f), 0.55f, L, lift, &dy, &dz);
+                p.legTip[k] = rest(k) + CV{0.0f, dy, dz};
+            }
+            p.bodyZ = run ? 0.017f + 0.003f * std::fabs(std::sin(2.0f * ph)) : 0.013f + 0.002f * std::fabs(std::sin(2.0f * ph));
+            p.pitch = run ? 0.10f : 0.04f;
+            p.clawTip[0] = p.clawTip[0] + CV{-0.010f, 0.0f, 0.006f};   // claws tucked in to run
+            p.clawTip[1] = p.clawTip[1] + CV{-0.012f, 0.0f, 0.006f};
+            break;
+        }
+        case kClipIdle: {
+            // standing, the eyestalks tipping, a claw flicking now and then
+            p.stalk = 0.85f + 0.15f * std::sin(ph);
+            p.bodyX = 0.002f * std::sin(ph);
+            if (f >= 10 && f <= 12) p.clawTip[0] = p.clawTip[0] + CV{0.004f, -0.006f, 0.010f}, p.clawOpen[0] = 0.8f;
+            break;
+        }
+        case kClipGraze: {
+            // FEEDING: the small claws scoop at the sand and come to the mouth,
+            // one then the other (ghost crabs scavenge the drift line)
+            const int hand = (f / 6) & 1;
+            const float u = 0.5f - 0.5f * std::cos(2.0f * kPi * std::fmod(t * 2.0f, 1.0f));   // 0 sand .. 1 mouth
+            const CV sand = CV{cx + 0.060f, cy + (hand ? 0.020f : -0.020f), 0.001f};
+            const CV mouth = CV{cx + 0.034f, cy + (hand ? 0.006f : -0.006f), 0.030f};
+            p.clawTip[hand] = sand + (mouth - sand) * u;
+            p.clawOpen[hand] = u < 0.2f ? 0.9f : 0.1f;
+            p.pitch = -0.08f;
+            p.bodyZ = 0.010f;
+            break;
+        }
+        case kClipDrink: {
+            // WETTING ITS GILLS: down on the wet sand, legs splayed, the body pressed low
+            const float d = 0.5f - 0.5f * std::cos(ph);
+            p.bodyZ = 0.012f - 0.008f * d;
+            for (int k = 0; k < 8; ++k) p.legTip[k] = rest(k) + CV{0.0f, (k < 4 ? -0.010f : 0.010f) * d, 0.0f};
+            p.stalk = 0.6f;
+            break;
+        }
+        case kClipAlert: {
+            // THE THREAT: up high on its legs, the claws raised and spread
+            const float rise = smooth01(std::min(1.0f, float(f) / 3.0f));
+            // (inside the 4-cell grid now: the rise and the raised claws are lower)
+            p.bodyZ = 0.012f + 0.010f * rise;
+            p.pitch = 0.18f * rise;
+            const float shake = f >= 4 ? 0.003f * std::sin(float(f) * 2.4f) : 0.0f;
+            p.clawTip[0] = p.clawTip[0] + (CV{0.002f, -0.010f, 0.026f} + CV{0.0f, 0.0f, shake}) * rise;
+            p.clawTip[1] = p.clawTip[1] + (CV{0.002f, 0.010f, 0.030f} + CV{0.0f, 0.0f, -shake}) * rise;
+            p.clawOpen[0] = p.clawOpen[1] = 0.2f + 0.7f * rise;
+            for (int k = 0; k < 8; ++k) p.legTip[k] = rest(k) + CV{0.0f, (k < 4 ? -0.003f : 0.003f) * rise, 0.0f};
+            break;
+        }
+        default: break;
+    }
+    return p;
+}
+
+inline VoxModel crabFrame(int clip, int f, int frames) {
+    const CrabPose ps = crabPose(clip, f, frames);
+    const float size = sizeOf(kCrab), V = 0.1f / size;
+    const int SX = int(kCrabGX / V + 0.5f), SY = int(kCrabGY / V + 0.5f), SZ = int(kCrabGZ / V + 0.5f);
+    const float cx = kCrabCX + ps.bodyX, cy = 0.5f * kCrabGY;
+    // the carapace: half-sizes front-back (x), across (y), deep (z)
+    const float hx = 0.028f, hy = 0.036f, hz = 0.013f;
+    const float cz = ps.bodyZ + hz;
+    const float cp = std::cos(ps.pitch), sp = std::sin(ps.pitch);
+    auto toBody = [&](CV q) {   // grid -> the carapace's own frame (pitched about its centre)
+        const float x = q.x - cx, z = q.z - cz;
+        return CV{x * cp + z * sp, q.y - cy, z * cp - x * sp};
+    };
+    auto fromBody = [&](CV b) { return CV{cx + b.x * cp - b.z * sp, cy + b.y, cz + b.z * cp + b.x * sp}; };
+    VoxModel m;
+    m.sx = SX, m.sy = SY, m.sz = SZ;
+    m.m.assign(size_t(SX) * SY * SZ, 0);
+    int np = 0;
+    auto add = [&](int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    };
+    // RED (user 2026-10-02: "make the crab red") -- a deep red shell, the H darker
+    // at the rear, a paler belly; the claws red with pale tips; dark corneas
+    const uint8_t shell0 = add(196, 46, 34), shell1 = add(178, 38, 28), shell2 = add(214, 64, 44);
+    // (the belly CREAM, as the user's crab's is)
+    const uint8_t hMark = add(118, 22, 18), under = add(250, 238, 168);
+    const uint8_t claw = add(222, 72, 50), clawTip = add(248, 226, 206), leg = add(190, 54, 38), joint = add(132, 30, 24);
+    const uint8_t stalkC = add(204, 66, 44), cornea = add(30, 24, 22), horn = add(150, 40, 30);
+    auto put = [&](CV b, uint8_t c, bool over) {
+        const int x = int(std::floor(b.x / V)), y = int(std::floor(b.y / V)), z = int(std::floor(b.z / V));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        uint8_t &v = m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY];
+        if (over || !v) v = c;
+    };
+    auto line = [&](CV a, CV b, uint8_t c, bool over) {
+        const int n = std::max(2, int(clen(b - a) / (V * 0.4f)) + 1);
+        for (int i = 0; i <= n; ++i) put(a + (b - a) * (float(i) / float(n)), c, over);
+    };
+    // THE CARAPACE: a box with rounded edges, domed a little, sampled at the voxel centres
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const CV q{(float(x) + 0.5f) * V, (float(y) + 0.5f) * V, (float(z) + 0.5f) * V};
+                const CV b = toBody(q);
+                const float dome = 0.004f * (1.0f - (b.y * b.y) / (hy * hy));
+                const CV d{std::fabs(b.x) - hx, std::fabs(b.y) - hy, std::fabs(b.z - 0.5f * dome) - hz - 0.5f * dome};
+                const float rr = 0.006f;
+                const CV dd{std::max(d.x + rr, 0.0f), std::max(d.y + rr, 0.0f), std::max(d.z + rr, 0.0f)};
+                const float sd = clen(dd) + std::min(std::max(d.x + rr, std::max(d.y + rr, d.z + rr)), 0.0f) - rr;
+                if (sd > 0.0f) continue;
+                const float h = chash(x, y, z, 0xC4ABu);
+                uint8_t c = h < 0.4f ? shell0 : h < 0.8f ? shell1 : shell2;
+                if (b.z < -hz * 0.4f) c = under;
+                // THE H at the rear: two bars fore-aft and the cross between them
+                const bool rearHalf = b.x < -hx * 0.05f && b.z > 0.0f;
+                if (rearHalf && ((std::fabs(std::fabs(b.y) - hy * 0.45f) < 0.004f) || (std::fabs(b.x + hx * 0.55f) < 0.003f && std::fabs(b.y) < hy * 0.45f)))
+                    c = hMark;
+                m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+            }
+    // THE LEGS: a coxa at the carapace's side, up and out to the knee, down to the tip
+    static const float kLegX[4] = {0.020f, 0.006f, -0.008f, -0.022f};
+    for (int k = 0; k < 8; ++k) {
+        const int side = k < 4 ? -1 : 1, n = k & 3;
+        const CV root = fromBody(CV{kLegX[n], float(side) * (hy - 0.003f), -0.004f});
+        const CV tip = ps.legTip[k];
+        const CV mid = (root + tip) * 0.5f;
+        const CV knee{mid.x, mid.y + float(side) * 0.004f, std::max(root.z, tip.z) + 0.010f};
+        line(root, knee, leg, false);
+        line(knee, tip, leg, false);
+        put(knee, joint, true);
+    }
+    // THE CLAWS: an arm from the front corners to the hand, the hand a block, two fingers
+    for (int k = 0; k < 2; ++k) {
+        const int side = k ? 1 : -1;
+        const bool big = k == 1;
+        const CV root = fromBody(CV{hx - 0.004f, float(side) * (hy * 0.55f), -0.002f});
+        const CV hand = ps.clawTip[k];
+        const CV elbow{(root.x + hand.x) * 0.5f + 0.004f, (root.y + hand.y) * 0.5f + float(side) * 0.008f, std::max(root.z, hand.z) + 0.006f};
+        line(root, elbow, claw, false);
+        line(elbow, hand, claw, false);
+        const float hs = big ? 0.011f : 0.007f;   // the hand (propodus): the big one twice the small
+        for (float a = -hs; a <= hs; a += V * 0.5f)
+            for (float c = -hs * 0.6f; c <= hs * 0.6f; c += V * 0.5f) put(hand + CV{a * 0.6f, c, a * 0.5f}, claw, false);
+        const float open = ps.clawOpen[k];
+        line(hand, hand + CV{0.016f + (big ? 0.006f : 0.0f), 0.0f, 0.004f + 0.008f * open}, clawTip, false);
+        line(hand, hand + CV{0.014f + (big ? 0.006f : 0.0f), 0.0f, -0.004f - 0.006f * open}, clawTip, false);
+    }
+    // THE EYES on top at the front, on short stalks -- the user's crab's, a black
+    // cell each side of the middle (the horns that ran on past them are gone: they
+    // stood two cells over the 3-4 cell crab)
+    (void)horn;
+    for (int k = 0; k < 2; ++k) {
+        const int side = k ? 1 : -1;
+        const CV base = fromBody(CV{hx - 0.004f, float(side) * 0.016f, hz * 0.6f});
+        const CV upd{0.002f, 0.0f, 0.006f * ps.stalk + 0.004f};
+        line(base, base + upd * 0.5f, stalkC, false);
+        put(base + upd, cornea, true);
+    }
+    return m;
+}
+
+// ---------------------------------------------------------------------------
+// THE TROPICS' GREEN IGUANA (user 2026-10-02: "add an iguana and the wild boar").
+//
+// GREEN IGUANA (Iguana iguana; Wikipedia, fetched 2026-10-02): "1.2 to 1.7 m in
+// length from head to tail ... the tail comprises much of this length, and the
+// snout-to-vent length of most green iguanas is 30 to 42 cm"; "a row of SPINES
+// along their backs and tails"; "a well-developed DEWLAP"; the large round
+// SUBTYMPANIC SHIELD (the pale cheek scale) below the ear; green, the tail
+// ringed with dark BANDS; it basks, and its display is the dewlap extended and
+// the HEAD BOBBING.
+//
+// This one: 0.38 m snout to vent, a 0.98 m tail. Modelled in its own (life)
+// metres and drawn at sizeOf 2.5 (a lizard's body is a few centimetres deep: at 2
+// it is a voxel and a half). Its own pose and render, like the crab: a lizard is
+// not a four-leg rig with its legs UNDER it -- they sprawl out to the sides, and
+// the walk is the trunk's S-wave with the diagonal legs stepping on its bends.
+// Nose at y = 0, the body on the grid's x midline.
+// ---------------------------------------------------------------------------
+inline constexpr float kIguanaGX = 0.42f, kIguanaGY = 1.42f, kIguanaGZ = 0.30f;   // own metres
+inline constexpr float kIguanaSVL = 0.38f, kIguanaTail = 0.98f;
+
+struct IguanaPose {
+    float lift = 0.0f;         // the body raised on straightened legs (the display)
+    float wave = 0.0f;         // the trunk's S-wave phase
+    float waveAmp = 0.0f;      // ...and its sweep, metres at the tail's root
+    float headUp = 0.0f;       // the head raised (+) or lowered (-), metres
+    float headDown = 0.0f;     // the snout to the ground (eating, drinking), 0..1
+    float dewlap = 0.0f;       // 0 folded .. 1 fanned out
+    float tailRaise = 0.0f;    // the tail held up off the ground at the run
+    CV foot[4];                // LF, RF, LH, RH -- grid metres
+};
+
+inline IguanaPose iguanaPose(int clip, int f, int frames) {
+    IguanaPose p;
+    const float cx = 0.5f * kIguanaGX;
+    const float t = float(f) / float(std::max(1, frames));
+    const float ph = 2.0f * kPi * t;
+    // where the feet rest: sprawled well out to the sides
+    const float yF = 0.13f, yH = 0.36f;
+    auto rest = [&](int k) {
+        const bool front = k < 2, left = (k & 1) == 0;
+        return CV{cx + (left ? -1.0f : 1.0f) * (front ? 0.115f : 0.125f), front ? yF - 0.02f : yH + 0.04f, 0.0f};
+    };
+    for (int k = 0; k < 4; ++k) p.foot[k] = rest(k);
+    switch (clip) {
+        case kClipWalk:
+        case kClipRun: {
+            // THE LIZARD'S TROT: diagonal pairs (LF with RH), each foot planted
+            // and dragged back as the trunk bends toward it
+            const bool run = clip == kClipRun;
+            const float L = run ? 0.24f : 0.09f, lift = run ? 0.035f : 0.022f;
+            p.wave = ph;
+            p.waveAmp = run ? 0.035f : 0.028f;
+            p.lift = run ? 0.012f : 0.004f;
+            p.tailRaise = run ? 0.05f : 0.0f;
+            p.headUp = run ? 0.01f : 0.0f;
+            for (int k = 0; k < 4; ++k) {
+                const bool pairA = (k == 0 || k == 3);
+                float dy = 0.0f, dz = 0.0f;
+                gaitFoot(std::fmod(t + (pairA ? 0.0f : 0.5f), 1.0f), 0.55f, L, lift, &dy, &dz);
+                p.foot[k] = rest(k) + CV{0.0f, dy, dz};
+            }
+            break;
+        }
+        case kClipIdle: {
+            // BASKING, flat to the ground; now and then a slow head bob
+            p.lift = -0.008f;
+            if (f >= 9 && f <= 13) p.headUp = 0.025f * std::sin(float(f - 9) * kPi / 2.0f);
+            break;
+        }
+        case kClipGraze: {
+            // EATING LEAVES off the ground: the head down, a bite, up to swallow
+            const float u = 0.5f - 0.5f * std::cos(2.0f * ph);
+            p.headDown = 0.85f * u;
+            break;
+        }
+        case kClipDrink: {
+            p.headDown = 0.9f;
+            p.headUp = -0.004f * std::sin(ph * 4.0f);
+            break;
+        }
+        case kClipAlert: {
+            // THE DISPLAY: up on straight legs, the dewlap fanned, the head bobbing
+            const float rise = smooth01(std::min(1.0f, float(f) / 3.0f));
+            p.lift = 0.045f * rise;
+            p.dewlap = rise;
+            p.headUp = rise * (0.03f + (f >= 4 ? 0.03f * std::fabs(std::sin(float(f - 4) * kPi / 2.0f)) : 0.0f));
+            p.tailRaise = 0.02f * rise;
+            for (int k = 0; k < 4; ++k) p.foot[k] = rest(k) + CV{(k & 1) ? -0.02f : 0.02f, 0.0f, 0.0f} * rise;
+            break;
+        }
+        default: break;
+    }
+    return p;
+}
+
+inline VoxModel iguanaFrame(int clip, int f, int frames) {
+    const IguanaPose ps = iguanaPose(clip, f, frames);
+    const float size = sizeOf(kIguana), V = 0.1f / size;
+    const int SX = int(kIguanaGX / V + 0.5f), SY = int(kIguanaGY / V + 0.5f), SZ = int(kIguanaGZ / V + 0.5f);
+    const float cx = 0.5f * kIguanaGX;
+    // THE SPINE: snout to tail tip, along y; its height and its sideways wave
+    const float yHead0 = 0.01f, yNeck = 0.085f, yVent = kIguanaSVL + 0.01f, yEnd = yVent + kIguanaTail;
+    const float bodyZ = 0.050f + ps.lift;   // the belly's centre line over the ground
+    auto spineX = [&](float y) {
+        // the S-wave runs down the trunk and grows into the tail; the head steadies
+        const float w = std::clamp((y - yNeck) / (yEnd - yNeck), 0.0f, 1.0f);
+        return cx + ps.waveAmp * (0.3f + 1.4f * w) * std::sin(ps.wave - 5.0f * w) * std::min(1.0f, (y - yNeck) / 0.08f + 0.2f);
+    };
+    auto spineZ = [&](float y) {
+        if (y < yNeck) {   // the head: raised, or down to the ground
+            const float hz = bodyZ + 0.025f + ps.headUp;
+            const float u = (yNeck - y) / (yNeck - yHead0);
+            return hz - ps.headDown * u * (bodyZ + 0.02f);
+        }
+        if (y > yVent) {   // the tail settles to the ground, or is held up
+            const float u = std::clamp((y - yVent) / 0.35f, 0.0f, 1.0f);
+            return bodyZ + (0.010f - bodyZ + 0.012f) * u + ps.tailRaise * (y - yVent) / kIguanaTail;
+        }
+        return bodyZ;
+    };
+    // the radius along it: a wedge head, the neck, the round trunk, the long taper
+    auto radiusAt = [&](float y, float *rz) {
+        float r;
+        if (y < yNeck) r = 0.012f + 0.022f * smooth01((y - yHead0) / (yNeck - yHead0));
+        else if (y < 0.13f) r = 0.032f;
+        else if (y < yVent) r = 0.032f + 0.016f * std::sin(kPi * (y - 0.13f) / (yVent - 0.13f));
+        else r = 0.026f * (1.0f - 0.92f * smooth01((y - yVent) / kIguanaTail));
+        *rz = r * (y < yNeck ? 0.85f : 0.8f);
+        return r;
+    };
+    VoxModel m;
+    m.sx = SX, m.sy = SY, m.sz = SZ;
+    m.m.assign(size_t(SX) * SY * SZ, 0);
+    int np = 0;
+    auto add = [&](int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    };
+    const uint8_t green0 = add(104, 150, 62), green1 = add(90, 134, 54), green2 = add(120, 166, 74);
+    const uint8_t band = add(48, 62, 36), belly = add(166, 184, 112), crest = add(150, 170, 92);
+    const uint8_t shield = add(204, 206, 160), eye = add(24, 18, 14), dewlapC = add(140, 170, 84), claw = add(52, 46, 40);
+    auto put = [&](CV b, uint8_t c, bool over) {
+        const int x = int(std::floor(b.x / V)), y = int(std::floor(b.y / V)), z = int(std::floor(b.z / V));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        uint8_t &v = m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY];
+        if (over || !v) v = c;
+    };
+    auto line = [&](CV a, CV b, uint8_t c, bool over) {
+        const int n = std::max(2, int(clen(b - a) / (V * 0.4f)) + 1);
+        for (int i = 0; i <= n; ++i) put(a + (b - a) * (float(i) / float(n)), c, over);
+    };
+    // THE BODY: an ellipse section swept along the spine, sampled at the voxel centres
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const CV q{(float(x) + 0.5f) * V, (float(y) + 0.5f) * V, (float(z) + 0.5f) * V};
+                if (q.y < yHead0 || q.y > yEnd) continue;
+                float rz = 0.0f;
+                const float r = radiusAt(q.y, &rz);
+                const float dx = (q.x - spineX(q.y)) / r, dz = (q.z - spineZ(q.y)) / rz;
+                if (dx * dx + dz * dz > 1.0f) continue;
+                const float h = chash(x, y, z, 0x16A7u);
+                uint8_t c = h < 0.4f ? green0 : h < 0.75f ? green1 : green2;
+                if (dz < -0.45f && q.y < yVent) c = belly;
+                // THE TAIL'S BANDS, dark rings down its length
+                if (q.y > yVent + 0.08f && std::fmod((q.y - yVent) / 0.085f, 1.0f) < 0.32f) c = band;
+                // THE CHEEK'S SHIELD, pale and round, low behind the jaw
+                if (q.y > yNeck - 0.030f && q.y < yNeck - 0.005f && dz < 0.1f && dz > -0.6f && std::fabs(dx) > 0.55f) c = shield;
+                m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+            }
+    // THE TAIL'S CORE: where the thin end swings faster than a voxel per voxel, the
+    // swept section skips a cell -- a line down the spine keeps it whole
+    for (float y = yVent; y < yEnd - V * 0.5f; y += V * 0.3f) {
+        const float h = chash(int(y * 300.0f), 3, 5, 0x7A11u);
+        put(CV{spineX(y), y, spineZ(y)}, h < 0.5f ? green0 : green1, false);
+    }
+    // THE LEGS: out from the shoulders and hips, the elbow/knee up, down to the toes
+    for (int k = 0; k < 4; ++k) {
+        const bool front = k < 2, left = (k & 1) == 0;
+        const float ry = front ? 0.12f : yVent - 0.03f;
+        const CV root{spineX(ry) + (left ? -1.0f : 1.0f) * 0.028f, ry, spineZ(ry) - 0.005f};
+        const CV foot = ps.foot[k];
+        const CV knee{(root.x + foot.x) * 0.5f + (left ? -0.02f : 0.02f), (root.y + foot.y) * 0.5f + (front ? -0.01f : 0.02f),
+                      std::max(root.z, foot.z) + 0.03f + ps.lift * 0.5f};
+        line(root, knee, green1, false);
+        line(knee, foot, green1, false);
+        line(foot, foot + CV{(left ? -1.0f : 1.0f) * 0.010f, front ? -0.020f : 0.015f, 0.0f}, claw, false);   // the long toes
+    }
+    // THE CREST: spines along the neck, the back and the tail's first half, tallest at the neck
+    for (float y = yNeck - 0.01f; y < yVent + 0.45f; y += V * 0.8f) {
+        float rz = 0.0f;
+        radiusAt(y, &rz);
+        const float top = spineZ(y) + rz;
+        const float hgt = (y < 0.20f ? 0.024f : y < yVent ? 0.016f : 0.010f) * (0.6f + 0.4f * chash(int(y * 200.0f), 1, 2, 0xC2E5u));
+        line(CV{spineX(y), y, top}, CV{spineX(y), y + 0.004f, top + hgt}, crest, false);
+    }
+    // THE DEWLAP: a flap under the jaw and throat, fanned out in the display
+    {
+        const float yd0 = yNeck - 0.035f, yd1 = yNeck + 0.040f;
+        for (float y = yd0; y <= yd1; y += V * 0.5f) {
+            const float u = (y - yd0) / (yd1 - yd0);
+            float rz = 0.0f;
+            radiusAt(y, &rz);
+            const float depth = (0.012f + 0.040f * ps.dewlap) * std::sin(kPi * u);
+            line(CV{spineX(y), y, spineZ(y) - rz}, CV{spineX(y), y + 0.004f * ps.dewlap, spineZ(y) - rz - depth}, dewlapC, false);
+        }
+    }
+    // THE EYES, either side of the head
+    for (int s = -1; s <= 1; s += 2) {
+        float rz = 0.0f;
+        const float y = yNeck - 0.040f;
+        const float r = radiusAt(y, &rz);
+        put(CV{spineX(y) + float(s) * r * 0.85f, y, spineZ(y) + rz * 0.35f}, eye, true);
+    }
+    return m;
+}
+
+// ---------------------------------------------------------------------------
 // THE RENDER: a pose into a voxel model.
 // ---------------------------------------------------------------------------
 enum Part : int {
@@ -1896,6 +3655,9 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
     // cottontail's and the squirrel's shapes -- their own colours below.
     const bool wt = sp == kWhitetail || sp == kWhitetailBuck, wolf = sp == kWolf, beav = sp == kBeaver;
     const bool hare = sp == kHare, chip = sp == kChipmunk;
+    // THE TROPICS' CATS (2026-10-02): the jaguar and the black panther -- see catMark
+    const bool cat = sp == kJaguar || sp == kPanther, pan = sp == kPanther;
+    const bool boar = sp == kWildBoar;   // the tropics' wild boar (2026-10-02)
     const bool ox = sp == kMuskOx, fox = sp == kFox || sp == kRedFox || wolf, cari = sp == kCaribou;
     const bool deer = sp == kDoe || sp == kBuck;   // the mule deer's own markings
     const bool heavy = bear || ox;                  // the heavy neck, the round ears
@@ -1926,7 +3688,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         const float x = q.x - cbx, y = q.y - cby;
         return CV{cnx + x * cyaw + y * syaw, cny - x * syaw + y * cyaw, q.z};
     };
-    const float y0 = polar ? 0.08f : little ? 0.04f : (heavy || fox) ? 0.02f : 0.08f;   // the grid's front margin
+    const float y0 = polar ? 0.08f : little ? 0.04f : (heavy || fox || cat) ? 0.02f : 0.08f;   // the grid's front margin
     const float ca = std::cos(ps.pitch), sa = std::sin(ps.pitch);
 
     // body-local -> grid: scale (the doe), pitch about the pivot, translate
@@ -1999,7 +3761,15 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
     CV earBase[2], earTip[2];
     for (int e = 0; e < 2; ++e) {
         const float s = e == 0 ? -1.0f : 1.0f;
-        if (walrus) {
+        if (boar) {
+            // LONG AND BROAD, upright, a little forward
+            earBase[e] = HL(s * 0.08f, -0.10f, 0.10f);
+            earTip[e] = HL(s * 0.13f, -0.08f - 0.03f * ps.earBack, 0.23f);
+        } else if (cat) {
+            // SHORT AND ROUNDED, set wide on the square head
+            earBase[e] = HL(s * 0.080f, -0.04f, 0.06f);
+            earTip[e] = HL(s * 0.095f, -0.06f - 0.03f * ps.earBack, 0.115f);
+        } else if (walrus) {
             // no ear flap at all: a pinhole, lost inside the skull
             earBase[e] = HL(s * 0.10f, -0.06f, 0.04f);
             earTip[e] = HL(s * 0.10f, -0.06f, 0.05f);
@@ -2083,7 +3853,51 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         return uint8_t(++np);
     };
     uint8_t coat[3], back[2], pale[2], white, dark, muzzle, nose, eye, earC, earRim, hoof, legC, antler, antlerTip;
-    if (polar) {
+    if (boar) {
+        // GRIZZLED DARK GREY-BROWN, the mane along the back near-black, the legs and
+        // snout darker, the snout's disc a dull pink-grey; the tusks ivory (antler)
+        coat[0] = add(78, 66, 58), coat[1] = add(64, 54, 48), coat[2] = add(92, 78, 66);
+        back[0] = add(42, 36, 32), back[1] = add(34, 30, 28);
+        pale[0] = add(104, 90, 78), pale[1] = add(96, 84, 72);
+        white = add(120, 104, 90);
+        dark = add(30, 26, 24);
+        muzzle = add(56, 48, 44);
+        nose = add(126, 100, 96);
+        eye = add(14, 10, 8);
+        earC = coat[1], earRim = back[0];
+        hoof = dark, legC = add(48, 40, 36);
+        antler = add(232, 224, 204), antlerTip = add(206, 196, 172);
+    } else if (cat && !pan) {
+        // THE JAGUAR: golden tawny, paler down the flanks, whitish beneath; the
+        // spots and rosette rings black (back[0]), a rosette's middle a deeper
+        // tawny (back[1]); amber eyes; the backs of the ears black
+        coat[0] = add(206, 154, 74), coat[1] = add(192, 140, 64), coat[2] = add(216, 166, 86);
+        back[0] = add(30, 24, 20), back[1] = add(160, 108, 50);
+        pale[0] = add(236, 224, 198), pale[1] = add(224, 210, 182);
+        white = add(242, 236, 222);
+        dark = add(26, 22, 20);
+        muzzle = add(234, 226, 208);
+        nose = add(170, 108, 98);
+        eye = add(200, 150, 40);
+        earC = coat[1], earRim = add(34, 28, 24);
+        hoof = coat[1], legC = coat[1];
+        antler = antlerTip = coat[0];
+    } else if (pan) {
+        // THE BLACK PANTHER: black, the rosettes a darker black over a coat with a
+        // brown cast where the light falls -- seen as a sheen, not a pattern; the
+        // eyes yellow-green
+        coat[0] = add(36, 32, 31), coat[1] = add(28, 25, 25), coat[2] = add(44, 39, 37);
+        back[0] = add(12, 11, 11), back[1] = add(48, 38, 33);
+        pale[0] = add(42, 38, 36), pale[1] = add(36, 33, 31);
+        white = add(50, 45, 43);
+        dark = add(10, 10, 10);
+        muzzle = add(42, 38, 37);
+        nose = add(30, 26, 26);
+        eye = add(180, 176, 56);
+        earC = coat[1], earRim = dark;
+        hoof = coat[1], legC = coat[1];
+        antler = antlerTip = coat[0];
+    } else if (polar) {
         coat[0] = add(236, 230, 212), coat[1] = add(224, 217, 197), coat[2] = add(244, 240, 226);
         back[0] = add(230, 224, 204), back[1] = add(220, 212, 190);
         pale[0] = add(214, 206, 184), pale[1] = pale[0];
@@ -2391,6 +4205,13 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                             : Bd(CV{0.0f, 0.25f + 0.55f * ps.tail, -1.0f + 1.1f * ps.tail});
     const float tdl = clen(tailDir);
     CV tail1 = tail0 + tailDir * (b.tailLen * b.sc / std::max(1e-3f, tdl));
+    // THE CAT'S TAIL hangs and curls up at the end -- two bones, not one
+    CV catMid = tail1;
+    if (cat) {
+        catMid = tail0 + tailDir * (0.72f * b.tailLen * b.sc / std::max(1e-3f, tdl));
+        const CV curl = Bd(CV{0.0f, 0.75f, 0.60f + 0.4f * ps.tail});
+        tail1 = catMid + curl * (0.30f * b.tailLen * b.sc / std::max(1e-3f, clen(curl)));
+    }
     // -- THE SMALL ONES' TAILS ARE THEIR SHAPES, so a polyline, not one bone ---
     // The squirrel's: an S carried up the back at `tail` 1, streaming out
     // behind at 0, flicked sideways by tailFlick. The skunk's: a plume trailing
@@ -2467,9 +4288,9 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         // a tapering capsule: the fox's point, the rabbit's length
                         dE = std::min(dE, sdCapsule(p, earBase[e], earTip[e], (rab ? 0.07f : wolf ? 0.055f : rfox ? 0.05f : 0.04f) * rs,
                                                     (rab ? 0.05f : wolf ? 0.015f : rfox ? 0.012f : 0.03f) * rs));
-                    } else if (heavy || fox || little) {
+                    } else if (heavy || fox || little || cat) {
                         dE = std::min(dE, clen(p - (earBase[e] + earTip[e]) * 0.5f) -
-                                              (ox ? 0.04f : skunk ? 0.035f : squir ? 0.04f : porc || beav ? 0.03f : mouse ? 0.06f : fox ? 0.05f : 0.055f));
+                                              (cat ? 0.045f : ox ? 0.04f : skunk ? 0.035f : squir ? 0.04f : porc || beav ? 0.03f : mouse ? 0.06f : fox ? 0.05f : 0.055f));
                     } else {
                         const CV ax = earTip[e] - earBase[e];
                         const float al = clen(ax);
@@ -2502,7 +4323,10 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         dF = std::min(dF, sdEllipsoid(p, c, r));
                     }
                 }
-                float dTail = wolf ? sdCapsule(p, tail0, tail1, 0.075f * rs, 0.06f * rs)    // straight and bushy
+                float dTail = cat ? std::min(sdCapsule(p, tail0, catMid, 0.050f * rs, 0.043f * rs),    // hanging...
+                                             sdCapsule(p, catMid, tail1, 0.043f * rs, 0.036f * rs))   // ...the tip curled up
+                            : boar ? sdCapsule(p, tail0, tail1, 0.03f * rs, 0.025f * rs)    // thin, a tuft at the end
+                            : wolf ? sdCapsule(p, tail0, tail1, 0.075f * rs, 0.06f * rs)    // straight and bushy
                             : wt ? sdCapsule(p, tail0, tail1, 0.055f * rs, 0.045f * rs)    // the flag
                             : fox ? sdCapsule(p, tail0, tail1, 0.07f * rs, 0.09f * rs)   // the brush
                                   : sdCapsule(p, tail0, tail1, (heavy ? 0.06f : 0.04f) * rs, 0.035f * rs);
@@ -2565,6 +4389,31 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                                 if (ax < 0.018f || (ax > 0.045f && ax < 0.063f) || (ax > 0.090f && ax < 0.108f))
                                     c = back[tone == 2 ? 1 : 0];
                                 else if (ax > 0.066f && ax < 0.087f) c = white;
+                            }
+                            break;
+                        }
+                        if (boar) {
+                            // THE MANE: the near-black bristles along the spine, longest
+                            // over the hump; a little paler beneath
+                            if (l.z > 0.70f && std::fabs(l.x) < 0.07f) c = back[tone == 2 ? 1 : 0];
+                            else if (l.z < 0.36f && std::fabs(l.x) < 0.14f) c = pale[h < 0.6f ? 0 : 1];
+                            else if (h < 0.18f) c = back[0];   // grizzled
+                            break;
+                        }
+                        if (cat) {
+                            // WHITISH BENEATH with blotches; the median stripe of long
+                            // spots down the back; rosettes everywhere else
+                            const float ax = std::fabs(l.x);
+                            if (l.z < 0.38f && ax < 0.13f) {
+                                c = pale[h < 0.6f ? 0 : 1];
+                                if (catMark(l, 0.22f, false, 0x7A60u) == kCatSpot) c = back[0];
+                            } else if (l.z > 0.66f && ax < 0.06f && l.y > 0.45f) {
+                                if (catMark(CV{l.x, l.y * 0.45f, l.z}, 0.14f, false, 0x7A61u) == kCatSpot) c = back[0];
+                            } else {
+                                if (l.z < 0.46f && !pan) c = coat[2];   // paler toward the belly
+                                const int mk = catMark(l, 0.30f, true, 0x7A62u);
+                                if (mk == kCatRing || mk == kCatSpot) c = back[0];
+                                else if (mk == kCatInside) c = back[1];
                             }
                             break;
                         }
@@ -2649,6 +4498,8 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         if (cari) c = (clen(p - thr) < 0.16f * rs || h < 0.7f) ? mane : white;
                         else if ((deer || wt) && clen(p - thr) < 0.12f * rs) c = white;
                         else if (wolf && cdot(p - NB, CV{0.0f, 0.0f, 1.0f}) < -0.01f) c = pale[0];   // the pale throat
+                        else if (cat) c = cdot(p - NB, CV{0.0f, 0.0f, 1.0f}) < -0.03f ? white   // the white throat
+                                        : catMark(l, 0.12f, false, 0x7A63u) == kCatSpot ? back[0] : coat[tone];   // solid spots
                         else if (deer && l.z > 0.0f && cdot(p - NB, up) > 0.04f) c = back[0];
                         else if (rfox && cdot(p - NB, CV{0.0f, 0.0f, 1.0f}) < -0.02f) c = pale[0];   // the white throat
                         break;
@@ -2658,6 +4509,12 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         const float ly = cdot(r, fw), lz = cdot(r, up);
                         if ((deer || cari || wt) && lz > 0.02f && ly > -0.04f) c = forehead;
                         if (wolf && lz < -0.02f) c = pale[0];    // pale cheeks
+                        if (cat) {
+                            // SOLID SPOTS over the crown and cheeks, fixed to the head; the white chin
+                            const CV hloc{cdot(r, sd), ly, lz};
+                            if (lz < -0.05f) c = white;
+                            else if (catMark(hloc, 0.075f, false, 0x7A64u) == kCatSpot) c = back[0];
+                        }
                         if (chip && std::fabs(cdot(r, sd)) > 0.05f && lz > -0.01f && lz < 0.03f)
                             c = (lz > 0.012f) ? white : back[0];   // the pale brow stripe over the dark eye stripe
                         // the skunk's white cap, running back onto the nape
@@ -2679,6 +4536,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         // the whitetail's white band behind the black nose
                         if (wt && ly > b.snoutLen - 0.075f && ly <= b.snoutLen - 0.035f) c = white;
                         if (wolf && cdot(r, up) > 0.01f) c = coat[1];   // grey over the bridge
+                        if (cat && cdot(r, up) > 0.015f && ly < b.snoutLen - 0.035f) c = coat[0];   // tawny over the bridge
                         break;
                     }
                     case kPEar: {
@@ -2688,11 +4546,12 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         break;
                     }
                     case kPUpLeg:
-                        if ((deer || cari) && l.z < 0.5f) c = legC;
+                        if (cat) c = catMark(l, 0.11f, false, 0x7A65u) == kCatSpot ? back[0] : coat[tone];
+                        else if ((deer || cari) && l.z < 0.5f) c = legC;
                         else if (ox) c = coat[1];
                         else if (moose && l.z < 0.9f) c = legC;
                         break;
-                    case kPLoLeg: c = legC; break;
+                    case kPLoLeg: c = cat ? (catMark(l, 0.10f, false, 0x7A66u) == kCatSpot ? back[0] : (pan ? coat[tone] : coat[2])) : legC; break;
                     case kPFoot: c = dark; break;
                     case kPTail: {
                         c = heavy ? coat[1] : white;
@@ -2719,6 +4578,16 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                             c = (rear == (ps.tail < 0.5f)) ? coat[tone] : white;
                         }
                         if (wolf) c = clen(p - tail1) < 0.12f * rs ? back[1] : (h < 0.5f ? coat[tone] : back[0]);   // the black tip
+                        if (cat) {
+                            // SPOTS, then BANDS toward the end, and the BLACK TIP
+                            const float t0 = clen(catMid - tail0), t1 = clen(tail1 - catMid);
+                            const float along = sdCapsule(p, tail0, catMid, 1.0f, 1.0f) < sdCapsule(p, catMid, tail1, 1.0f, 1.0f)
+                                                    ? clen(p - tail0) : t0 + clen(p - catMid);
+                            const float tt = along / std::max(1e-3f, t0 + t1);
+                            c = tt > 0.88f ? back[0]
+                                : tt > 0.55f ? ((int(tt * 14.0f) & 1) ? back[0] : coat[tone])
+                                             : (catMark(l, 0.11f, false, 0x7A67u) == kCatSpot ? back[0] : coat[tone]);
+                        }
                         if (beav) c = (chash(x / 2, y / 2, z, 0x5CA1u) < 0.5f) ? antler : antlerTip;   // the scales
                         if (squir) {
                             // grey at the core, a silver fringe outside it
@@ -2821,7 +4690,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
     for (const Leg &L : legs) {
         line(L.knee, L.foot, legC, false);
         line(L.top, L.knee, heavy ? coat[1] : coat[0], false);
-        if (!bear && !fox && !little) {
+        if (!bear && !fox && !little && !cat) {   // (the boar's cloven hoof too)
             // the cloven hoof, dark, and the dewclaw line just above it
             const CV d = L.foot - L.knee;
             const CV u = d * (1.0f / std::max(1e-3f, clen(d)));
@@ -2840,6 +4709,11 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         // the squirrel's big dark eye, in its pale ring
         if (squir) put(HL(s * (b.skullR.x + 0.005f), 0.035f, 0.045f), pale[0], true);
         if (wt) put(HL(s * (b.skullR.x + 0.005f), 0.02f, 0.045f), white, true);   // the white eye ring
+        if (cat) {
+            // a cat's eyes look FORWARD, set into the face over the muzzle
+            put(HL(s * 0.055f, b.skullR.y * 0.80f, 0.035f), eye, true);
+            continue;
+        }
         put(HL(s * (b.skullR.x + 0.01f), bear ? 0.07f : 0.03f, bear ? 0.04f : 0.03f), eye, true);
     }
     put(HL(0.0f, b.snoutLen - 0.01f, bear ? -0.03f : -0.045f), nose, true);
@@ -2891,6 +4765,23 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                 }
             }
         }
+    }
+    // -- THE BOAR'S MANE AND TUSKS: a ridge of bristles stood along the spine from
+    //    the poll over the hump, and the tusks curving up out of the jaw's sides --
+    if (boar) {
+        for (int k = 0; k < 14; ++k) {
+            const float u = float(k) / 13.0f;
+            const CV a = Bp(CV{0.0f, 0.46f + 0.62f * u, 0.80f - 0.16f * u});
+            const float hgt = (0.09f - 0.05f * u) * rs;
+            line(a, a + CV{0.0f, 0.02f, hgt}, back[1], false);
+        }
+        for (int e = 0; e < 2; ++e) {
+            const float s = e == 0 ? -1.0f : 1.0f;
+            line(HL(s * 0.06f, b.snoutLen * 0.72f, -0.06f), HL(s * 0.085f, b.snoutLen * 0.80f, 0.03f), antler, true);
+            put(HL(s * 0.09f, b.snoutLen * 0.78f, 0.05f), antlerTip, true);
+        }
+        line(tail0, tail1, back[0], false);   // too thin for the sweep at 10 cm: a line
+        line(tail1, tail1 + (tail1 - tail0) * 0.18f, dark, false);   // the tuft
     }
     // -- THE WALRUS'S TUSKS: two long ivory lines down from the upper jaw,
     //    and the whiskers as a pale band on the muzzle --------------------------
@@ -3184,6 +5075,10 @@ inline VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, float yawRa
     if (sp == kPenguin || sp == kPenguinChick)
         return penguinFrame(sp == kPenguinChick, clip, f, clipSpec(sp, clip).frames);
     if (sp == kGrouse) return grouseFrame(clip, f, clipSpec(sp, clip).frames);
+    if (sp == kSpiderMonkey) return monkeyFrame(clip, f, clipSpec(sp, clip).frames);
+    if (apeSp(sp)) return apeFrame(sp, clip, f, clipSpec(sp, clip).frames);
+    if (sp == kCrab) return crabFrame(clip, f, clipSpec(sp, clip).frames);
+    if (sp == kIguana) return iguanaFrame(clip, f, clipSpec(sp, clip).frames);
     const Body b = bodyOf(sp);
     const Pose p = sp == kMuskOx ? oxPose(b, clip, f)
                    : sp == kFox  ? foxPose(b, clip, f)
@@ -3197,7 +5092,8 @@ inline VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, float yawRa
                    : sp == kSquirrel ? squirrelPose(b, clip, f)
                    : sp == kWalrus ? walrusPose(b, clip, f)
                    : (sp == kWhitetail || sp == kWhitetailBuck) ? whitetailPose(b, clip, f)
-                   : sp == kWolf ? wolfPose(b, clip, f)
+                   : (sp == kWolf || sp == kJaguar || sp == kPanther) ? wolfPose(b, clip, f)
+                   : sp == kWildBoar ? boarPose(b, clip, f)
                    : sp == kBeaver ? beaverPose(b, clip, f)
                    : sp == kHare ? harePose(b, clip, f)
                    : sp == kChipmunk ? chipPose(b, clip, f)
@@ -3235,6 +5131,16 @@ inline int speciesOfDir(const std::string &dir) {
     if (leaf == "gen_hare") return kHare;
     if (leaf == "gen_chipmunk") return kChipmunk;
     if (leaf == "gen_grouse") return kGrouse;
+    if (leaf == "gen_monkey") return kSpiderMonkey;
+    if (leaf == "gen_gorilla") return kGorilla;
+    if (leaf == "gen_silverback") return kSilverback;
+    if (leaf == "gen_orangutan") return kOrangutan;
+    if (leaf == "gen_jaguar") return kJaguar;
+    if (leaf == "gen_panther") return kPanther;
+    if (leaf == "gen_gorillababy") return kGorillaBaby;
+    if (leaf == "gen_crab") return kCrab;
+    if (leaf == "gen_iguana") return kIguana;
+    if (leaf == "gen_wildboar") return kWildBoar;
     return -1;
 }
 

@@ -634,6 +634,7 @@
                        /*tracking=*/1.5f);
         }
 
+        drawParrotNote(pGui, cw, ch);
         // -- "you got skunked" UNDER THE CROSSHAIR, in the gas's own green,
         //    for two and a half seconds after you walk into a skunk's cloud --
         {
@@ -842,6 +843,19 @@
     // editor open), and a discovery that fires on a swallowed shot is a
     // discovery for pressing a button."
     void unlockProjectile() { unlockAch("projectile", "projectile"); }
+
+    // -- "parrots: model N" UNDER THE CROSSHAIR, two seconds after the
+    //    backslash (see app_input) -- here and in cinema, which draws nothing
+    //    else (app_gui's cinema branch calls this beside its label) --
+    std::string parrotNote_;
+    double parrotNoteAtMs_ = -1e12;
+    void drawParrotNote(Gui *pGui, float cw, float ch) {
+        const double age = simMs_ - parrotNoteAtMs_;
+        if (age < 0.0 || age >= 2000.0 || parrotNote_.empty()) return;
+        const float a = age < 150.0 ? float(age / 150.0) : age > 1400.0 ? float((2000.0 - age) / 600.0) : 1.0f;
+        noticeText(pGui, parrotNote_.c_str(), cw * 0.5f, ch * 0.5f + 40.0f * noticeUi_, 0.6f, a,
+                   ImVec4(1.0f, 1.0f, 1.0f, 1.0f), /*tracking=*/1.5f);
+    }
 
     double spawnAtMs_ = -1.0;    // the first frame the player was shown
     bool hintSpent_ = false;     // ...and the hint runs once per launch

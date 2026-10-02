@@ -53,6 +53,13 @@ inline float vnoise2(float x, float z) {
 
 class CoverField {
   public:
+    // THE WORLD X OF THE GRID'S CENTRE (2026-10-01, "fixed origin").
+    // Every world<->grid conversion here subtracts it on the way in and adds it
+    // on the way out, so a join that grows the grid east keeps every existing
+    // place at the world x it always had -- the sidecar's "origin" line (see
+    // VoxelTerrain::loadDem). 0 is the old centred world, bit for bit.
+    void setOrigin(float x) { ox_ = double(x); }
+    float originX() const { return float(ox_); }
     enum Class : uint8_t {
         Unknown = 0, Forest = 1, Meadow = 2, Rock = 3, Snow = 4, Water = 5
     };
@@ -151,7 +158,7 @@ class CoverField {
     // posting from showing as squares.
     uint8_t atPoint(float x, float z) const {
         if (!ok_) return Unknown;
-        return atGrid(int(std::lround(double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5)),
+        return atGrid(int(std::lround((double(x) - ox_) * shrink_ / mx_ + w_ * 0.5 - 0.5)),
                       int(std::lround(double(z) * shrink_ / my_ + h_ * 0.5 - 0.5)));
     }
 
@@ -200,7 +207,7 @@ class CoverField {
         const float jx = (float(hv & 0xFFFFu) * (1.0f / 65535.0f) - 0.5f) * cellX * 1.4f;
         const float jz = (float((hv >> 16) & 0xFFFFu) * (1.0f / 65535.0f) - 0.5f) * cellZ * 1.4f;
         x += jx; z += jz;
-        int i = int(std::lround(double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5));
+        int i = int(std::lround((double(x) - ox_) * shrink_ / mx_ + w_ * 0.5 - 0.5));
         int j = int(std::lround(double(z) * shrink_ / my_ + h_ * 0.5 - 0.5));
         // -- OUTSIDE THE WINDOW IT IS ONE CLASS, NOT A ROW OF THEM --------
         //
@@ -329,7 +336,7 @@ class CoverField {
     // in a way it never is for a class.
     float shoreDistanceRaw(float x, float z) const {
         if (!ok_ || shore_.empty()) return 0.0f;
-        const double gx = double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5;
+        const double gx = (double(x) - ox_) * shrink_ / mx_ + w_ * 0.5 - 0.5;
         const double gy = double(z) * shrink_ / my_ + h_ * 0.5 - 0.5;
         // OUTSIDE THE WINDOW IT IS THE EXTERIOR'S ANSWER, NOT A ROW'S -- the
         // same fault raw() fixed for the class. Clamped per row, a lake that
@@ -478,7 +485,7 @@ class CoverField {
     // this is about to change.
     uint8_t cellRaw(int i, int j) const { return g_[size_t(j) * size_t(w_) + size_t(i)]; }
     void setCellRaw(int i, int j, uint8_t v) { g_[size_t(j) * size_t(w_) + size_t(i)] = v; }
-    float cellWorldX(int i) const { return float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_); }
+    float cellWorldX(int i) const { return float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_ + ox_); }
     // -----------------------------------------------------------------------
     // TAKE A WHOLE LAKE AWAY IF ANY OF IT WAS RESHAPED.
     //
@@ -563,7 +570,7 @@ class CoverField {
     // where the caller should be using the precise field anyway.
     float shoreDistanceFar(float x, float z) const {
         if (!ok_ || deep_.empty()) return 0.0f;
-        const double gx = (double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5) / double(kDeepShift);
+        const double gx = ((double(x) - ox_) * shrink_ / mx_ + w_ * 0.5 - 0.5) / double(kDeepShift);
         const double gy = (double(z) * shrink_ / my_ + h_ * 0.5 - 0.5) / double(kDeepShift);
         int x0 = int(std::floor(gx)), y0 = int(std::floor(gy));
         float tx = float(gx - x0), ty = float(gy - y0);
@@ -753,6 +760,7 @@ class CoverField {
     }
 
   private:
+    double ox_ = 0.0;   // see setOrigin
     // -----------------------------------------------------------------------
     // THE WATER MASK IS SPECKLED, AND IT COMES THAT WAY.
     //
@@ -994,7 +1002,7 @@ class CoverField {
             float lo = 1e30f, hi = -1e30f;
             for (uint32_t k : cells) {
                 const int i = int(k % uint32_t(w_)), j = int(k / uint32_t(w_));
-                const float x = float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_);
+                const float x = float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_ + ox_);
                 const float z = float((double(j) - h_ * 0.5 + 0.5) * my_ / shrink_);
                 const float h = heightAt(x, z);
                 lo = std::min(lo, h);

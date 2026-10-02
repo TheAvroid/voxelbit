@@ -668,6 +668,7 @@
         // thing you cannot see.
         if (cinema_ && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
             drawCinemaLabel(pGui, fbW, fbH);
+            drawParrotNote(pGui, fbW > 0 ? float(fbW) : 1280.0f, fbH > 0 ? float(fbH) : 720.0f);
             return;
         }
 
@@ -1206,6 +1207,7 @@
                                 : !std::strcmp(w, "birch")  ? "birch forest"
                                 : !std::strcmp(w, "oak")    ? "oak forest"   // the Smokies' (user 2026-09-27: "just oak forest")
                                 : !std::strcmp(w, "cherry") ? "cherry forest"
+                                : !std::strcmp(w, "tropics") ? "tropics"   // Kualoa, Oahu (2026-10-01)
                                                             : w;   // desert, arctic
             // AS BIG AS "loading..." (user 2026-09-27: "making the loading text
             // as big as the biome text") -- the same call, noticeText at scale

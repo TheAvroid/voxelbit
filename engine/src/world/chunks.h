@@ -64,9 +64,12 @@
 #include "world/pinegen.h"
 #include "world/borealgen.h"
 #include "world/oakfloorgen.h"
+#include "world/islandfloorgen.h"
 #include "world/oakgen.h"
 #include "world/desertgen.h"
 #include "world/swampgen.h"
+#include "world/palmgen.h"
+#include "world/islandgen.h"
 #include "world/arcticgen.h"
 
 namespace v2 {
@@ -459,6 +462,87 @@ class ChunkMesher {
     // vegetation map (LANDFIRE through evt2veg, flag SWAMP) says which species.
     int swampTreeBase = 0, swampTreeCount = 0;
     int swampShrubBase = 0, swampShrubCount = 0;
+    // -- THE ISLAND (Sanibel, 2026-10-01) ------------------------------------------
+    // palmgen's palms at pines_[tropicsPalmBase, + tropicsPalmCount) and islandgen's
+    // broadleaves at [tropicsTreeBase, + tropicsTreeCount). A crown takes a species
+    // by WHERE it stands -- the Gulf beach, the bay's edge, the interior -- and
+    // that species' slot nearest its height.
+    int tropicsPalmBase = 0, tropicsPalmCount = 0, tropicsTreeBase = 0, tropicsTreeCount = 0;
+    bool inTropics(float x, float z) const { return tropicsPalmCount > 0 && terrain_.tropicsAt(x, z); }
+    // On or within `r` of the beach sand (the tropics cover's Rock class, sand entries)?
+    bool nearBeach(float x, float z, float r) const {
+        if (terrain_.tropicsBeach(x, z)) return true;
+        for (int k = 0; k < 8; ++k) {
+            const float a = float(k) * 0.7853982f;
+            for (float d = r * 0.5f; d <= r + 0.01f; d += r * 0.5f)
+                if (terrain_.tropicsBeach(x + cosf(a) * d, z + sinf(a) * d)) return true;
+        }
+        return false;
+    }
+    int tropicsModel(float x, float z, float hM, uint32_t cell) const {
+        if (tropicsPalmCount != palmgen::kCount) return -1;
+        const float u = hashUnit(seed + 0x15A1u, cell), u2 = hashUnit(seed + 0x15A2u, cell), u3 = hashUnit(seed + 0x15A3u, cell);
+        const CoverField &cv = terrain_.cover();
+        const float sd = cv.ok() ? cv.shoreDistance(x, z) : -1e9f;   // negative on land
+        const bool trees = tropicsTreeCount == islandgen::kCount;
+        auto palm = [&](int sp) {
+            const int k = palmgen::nearest(sp, hM, u3);
+            return k >= 0 ? tropicsPalmBase + k : -1;
+        };
+        auto tree = [&](int kind) {
+            if (!trees) return palm(palmgen::kCoconut);
+            const int k = islandgen::nearest(kind, hM, u3);
+            return k >= 0 ? tropicsTreeBase + k : -1;
+        };
+        // the odd dead palm on the shore
+        if (hM > 7.0f && u2 < 0.015f && sd > -120.0f) {
+            const int ns = palmgen::kCount - palmgen::kLive;
+            return tropicsPalmBase + palmgen::kLive + int(u3 * float(ns)) % ns;
+        }
+        // THE BEACH: coconuts, hala on the sand's edge, an ironwood or a hau behind
+        if (nearBeach(x, z, 45.0f)) {
+            if (u < 0.62f) return palm(palmgen::kCoconut);
+            if (u < 0.86f || hM < 8.0f) return palm(palmgen::kHala);
+            return tree(u < 0.93f ? islandgen::kIronwood : islandgen::kHau);
+        }
+        // THE SHORE (and the fishpond's banks): hala, hau, coconuts, ironwood windbreaks
+        if (sd > -150.0f) {
+            if (u < 0.28f) return palm(palmgen::kCoconut);
+            if (u < 0.48f && hM < 10.0f) return palm(palmgen::kHala);
+            if (u < 0.68f) return tree(islandgen::kHau);
+            if (u < 0.86f) return tree(islandgen::kIronwood);
+            return tree(islandgen::kMonkeypod);
+        }
+        // HIGH AND STEEP: the Ko'olau's native forest -- 'ohi'a, loulu on the cliffs, kukui in the gulches
+        const float elev = terrain_.heightM(x, z) - terrain_.tropicsSeaM();
+        if (elev > 260.0f) {
+            if (u < 0.45f) return tree(islandgen::kOhia);
+            if (u < 0.62f && hM < 13.0f) return palm(palmgen::kLoulu);
+            return tree(islandgen::kKukui);
+        }
+        // THE VALLEYS: kukui down every gulch, monkeypods over the ranch's pasture,
+        // planted coconuts and the odd royal palm on the flat, hau along the streams
+        const bool pasture = cv.ok() && cv.at(x, z) == CoverField::Meadow;
+        if (pasture) {
+            if (u < 0.45f) return tree(islandgen::kMonkeypod);
+            if (u < 0.60f) return palm(palmgen::kCoconut);
+            if (u < 0.66f && elev < 40.0f) return palm(palmgen::kRoyal);
+            if (u < 0.82f) return tree(islandgen::kKukui);
+            return tree(islandgen::kHau);
+        }
+        if (u < 0.42f) return tree(islandgen::kKukui);
+        if (u < 0.58f) return tree(islandgen::kMonkeypod);
+        if (u < 0.72f) return tree(islandgen::kHau);
+        if (u < 0.80f && elev < 60.0f) return palm(palmgen::kCoconut);
+        if (u < 0.86f && hM < 13.0f) return palm(palmgen::kLoulu);
+        if (u < 0.94f) return tree(islandgen::kOhia);
+        return tree(islandgen::kIronwood);
+    }
+    // An invented (unmeasured) crown's height on the island: mostly 4-12 m, a few to 18
+    float tropicsInventedH(uint32_t cell) const {
+        const float u = hashUnit(seed + 0x15A4u, cell);
+        return 3.5f + 14.0f * u * u;
+    }
     // THE ARCTIC'S WINTER SHRUBS in shrubs_ (kind 8): [arcticShrubBase, + arcticShrubCount),
     // slot k is arcticgen::kShrubH[k] metres tall. See arcticShrubPlant.
     int arcticShrubBase = 0, arcticShrubCount = 0;
@@ -714,6 +798,9 @@ class ChunkMesher {
     // and none in the birch region (the Boundary Waters are not the Sierra).
     float chaparralWeight(float x, float z, FbmMemo &m) const {
         if (chaparralFoot.empty() || !terrain_.sierraShrubs) return 0.0f;
+        // THE ISLAND'S GROUND IS ITS OWN (islandfloorgen.h) -- see tropicsFloorWeight
+        if (terrain_.hasTropicsMap() && terrain_.tropicsAt(x, z))
+            return tropicsFloorCount_ > 0 ? tropicsFloorWeight(x, z, m) : 0.0f;
         const uint8_t wood = terrain_.woodBit(x, z);
         if (wood & (kWoodDesert | kWoodArctic)) return 0.0f;
         const float birchW = clampf(terrain_.birchMix(x, z), 0.0f, 1.0f);
@@ -815,6 +902,107 @@ class ChunkMesher {
     // World::loadChaparral from the species table. 0 when none were loaded.
     std::vector<int> sierraDeadSlots_;
     int sierraDeadCount_ = 0;
+    // -- THE ISLAND'S GROUND (Sanibel, 2026-10-01): islandfloorgen's plants at
+    // [tropicsFloorBase_, + tropicsFloorCount_) of the kind-9 set, by ZONE --
+    //   the upper beach (on the sand, within 15 m of the Gulf): the wrack line,
+    //     sea purslane, fallen coconuts and fronds, driftwood;
+    //   the dune (the sand further up): sea oats, railroad vine, Spanish bayonet,
+    //     sea oxeye, sea grape;
+    //   the interior (under and between the palms): saw palmetto thickets, coontie,
+    //     sea grape, the odd yucca;
+    //   the wet edge (by the bay or a slough, off the beach): leather fern,
+    //     cordgrass, sea oxeye.
+    int tropicsFloorBase_ = 0, tropicsFloorCount_ = 0;
+    enum TropicsZone : int { kIzStrand, kIzDune, kIzInterior, kIzWet, kIzRocky };
+    // WHERE THE SHORE IS ROCK (2026-10-01, Kualoa: "I want to see procedurally
+    // generated rocks on the shore"): the photo's own basalt, and, along the
+    // waterline, stretches of coast a smooth 160 m noise field calls rocky --
+    // about two fifths of it, in reaches a few hundred metres long, as the
+    // windward coast runs: sand, a rocky point, sand.
+    float rockyCoast(float x, float z) const {
+        const float fx = x / 160.0f, fz = z / 160.0f;
+        const int ix = int(floorf(fx)), iz = int(floorf(fz));
+        const float tx = fx - float(ix), tz = fz - float(iz);
+        auto h = [&](int a, int b) { return hashUnit(seed + 0xB45Au, hashU32(uint32_t(a), uint32_t(b))); };
+        const float sx = tx * tx * (3.0f - 2.0f * tx), sz = tz * tz * (3.0f - 2.0f * tz);
+        const float a = h(ix, iz) + (h(ix + 1, iz) - h(ix, iz)) * sx, b = h(ix, iz + 1) + (h(ix + 1, iz + 1) - h(ix, iz + 1)) * sx;
+        return a + (b - a) * sz;
+    }
+    TropicsZone tropicsZone(float x, float z) const {
+        const CoverField &cv = terrain_.cover();
+        if (!cv.ok()) return kIzInterior;
+        const float sd = cv.shoreDistance(x, z);   // negative on land
+        if (terrain_.tropicsBasalt(x, z) && sd > -60.0f) return kIzRocky;
+        if (sd > -14.0f && rockyCoast(x, z) > 0.58f) return kIzRocky;
+        const bool sand = terrain_.tropicsBeach(x, z);
+        if (sand) return sd > -15.0f ? kIzStrand : kIzDune;
+        if (sd > -25.0f) return kIzWet;
+        return kIzInterior;
+    }
+    float tropicsFloorWeight(float x, float z, FbmMemo &m) const {
+        const CoverField &cv = terrain_.cover();
+        if (cv.ok() && cv.at(x, z) == CoverField::Water) return 0.0f;
+        if (terrain_.tropicsBasalt(x, z)) return 0.0f;   // bare lava and the cliffs' rock
+        // drifts and thickets, not a carpet
+        const float p = fbm(m, x * 0.035f + 51.3f, z * 0.035f - 7.9f, 3);
+        const float patch = sstep(clampf((p - 0.38f) / 0.3f, 0.0f, 1.0f));
+        switch (tropicsZone(x, z)) {
+            case kIzRocky: return 0.9f + 1.4f * patch;      // the rocks lie thick where the coast is rock
+            case kIzStrand: return 0.10f + 0.25f * patch;   // the wrack is a line, the rest scattered
+            case kIzDune: return 0.35f + 1.2f * patch;      // sea oats and vine over the dune
+            case kIzWet: return 0.4f + 1.1f * patch;        // fern and cordgrass fringe
+            default: {
+                const float can = terrain_.lidarCanopy(x, z);
+                const float c = can >= 0.0f ? lerpf(0.9f, 0.6f, can) : 0.8f;
+                return c * (0.3f + 1.4f * patch);           // saw palmetto in thickets
+            }
+        }
+    }
+    int tropicsFloorSlot(float x, float z, uint32_t cell) const {
+        using namespace islandfloorgen;
+        float w[kIfSpeciesCount] = {};
+        auto W = [&](int sp) -> float & { return w[sp - kIfFirstSpecies]; };
+        switch (tropicsZone(x, z)) {
+            case kIzRocky:
+                W(kIfBasalt) = 0.86f, W(kIfPurslane) = 0.06f, W(kIfWrack) = 0.05f, W(kIfCoconutDrift) = 0.03f;
+                break;
+            case kIzStrand:
+                W(kIfWrack) = 0.40f, W(kIfPurslane) = 0.25f, W(kIfCoconutDrift) = 0.12f, W(kIfDriftwood) = 0.08f,
+                W(kIfRailroadVine) = 0.10f, W(kIfSeaOats) = 0.05f;
+                break;
+            case kIzDune:
+                W(kIfSeaOats) = 0.42f, W(kIfRailroadVine) = 0.22f, W(kIfSeaGrape) = 0.12f, W(kIfYucca) = 0.07f,
+                W(kIfOxeye) = 0.08f, W(kIfPurslane) = 0.05f, W(kIfCoconutDrift) = 0.04f;
+                break;
+            case kIzWet:
+                W(kIfLeatherFern) = 0.35f, W(kIfCordgrass) = 0.35f, W(kIfOxeye) = 0.15f, W(kIfSawPalmetto) = 0.10f,
+                W(kIfDriftwood) = 0.05f;
+                break;
+            default:
+                W(kIfSawPalmetto) = 0.62f, W(kIfCoontie) = 0.10f, W(kIfSeaGrape) = 0.12f, W(kIfYucca) = 0.04f,
+                W(kIfLeatherFern) = 0.04f, W(kIfCoconutDrift) = 0.05f, W(kIfOxeye) = 0.03f;
+                break;
+        }
+        // ONE SPECIES TO A COLONY four times in five, on an 8 m cell
+        const uint32_t patchCell = hashU32(uint32_t(int(floorf(x / 8.0f))) ^ 0x15F10A7Bu, uint32_t(int(floorf(z / 8.0f))));
+        const float u = hashUnit(seed + 0x15F2u, cell) < 0.8f ? hashUnit(seed + 0x15F3u, patchCell) : hashUnit(seed + 0x15F4u, cell);
+        float sum = 0.0f;
+        for (float v : w) sum += v;
+        float acc = 0.0f;
+        int species = kIfSawPalmetto;
+        for (int s = 0; s < kIfSpeciesCount; ++s) {
+            acc += w[s] / sum;
+            if (u < acc) { species = kIfFirstSpecies + s; break; }
+        }
+        const int b0 = tropicsFloorBase_, b1 = tropicsFloorBase_ + tropicsFloorCount_;
+        int count = 0;
+        for (int i = b0; i < b1; ++i) count += chaparralSpecies[size_t(i)] == species;
+        if (count == 0) return b0;
+        int pick = int(hashUnit(seed + 0x15F5u, cell) * float(count)) % count;
+        for (int i = b0; i < b1; ++i)
+            if (chaparralSpecies[size_t(i)] == species && pick-- == 0) return i;
+        return b0;
+    }
     // Where the boreal slots begin in the kind-9 set (the Sierra's are first);
     // 0 when none were loaded. See World::loadChaparral.
     int borealBase_ = 0;
@@ -836,6 +1024,7 @@ class ChunkMesher {
     int chaparralSlot(float x, float z, int hVox, uint32_t cell) const {
         const int n = int(chaparralFoot.size());
         if (n <= 0 || int(chaparralSpecies.size()) != n) return -1;
+        if (tropicsFloorCount_ > 0 && terrain_.hasTropicsMap() && terrain_.tropicsAt(x, z)) return tropicsFloorSlot(x, z, cell);
         // THE BIRCH SIDE TAKES THE BOREAL SET, dithered across the ecotone on
         // the cell's own hash so the change is a drift and not a line.
         if (borealBase_ > 0 && hashUnit(seed + 0xB0E1u, cell) < terrain_.birchMix(x, z))
@@ -2530,6 +2719,24 @@ class ChunkMesher {
                         if (desertLidarPlant(b, lt, ci, cj, h, cell, memo, &keepR)) placed.push_back({lt.x, lt.z, keepR});
                         continue;
                     }
+                    // THE ISLAND'S MEASURED CROWNS -- see tropicsModel.
+                    if (inTropics(lt.x, lt.z)) {
+                        const int k = tropicsModel(lt.x, lt.z, lt.h, cell);
+                        if (k < 0) continue;
+                        const int yaw = treeYaw(cell);
+                        const Footprint &f = pineFoot[size_t(k)];
+                        int extraSink = 0;
+                        const int bX = (yaw & 1) ? f.baseZ : f.baseX, bZ = (yaw & 1) ? f.baseX : f.baseZ;
+                        if (bX > 0 && bZ > 0) {
+                            const int base = decorSink(0, k, f.sy, seed, cell);
+                            int oi = 0, oj = 0;
+                            baseOffsetVox(f, yaw, &oi, &oj);
+                            extraSink = maxi(0, groundDrop(ci, cj, h, bX, bZ, memo, oi, oj) - base);
+                        }
+                        placed.push_back({lt.x, lt.z, kTrunkKeepM});
+                        b->decor.push_back({0, k, ci, cj, h, yaw, cell, 0, extraSink});
+                        continue;
+                    }
                     // THE SPECIES FROM THE ELEVATION, THEN THE HEIGHT. With
                     // fifty slots nearest-height alone makes species an
                     // accident of the slot table; the lidar says where and how
@@ -2913,6 +3120,12 @@ class ChunkMesher {
                                 cherryLightBase < int(pineFoot.size()) &&
                                 VoxelTerrain::cherryPale(x, z))
                                 k += cherryLightBase - cherryBase;
+                        }
+                        // THE ISLAND'S, where nothing was measured: the same rule as a measured crown
+                        if (inTropics(x, z)) {
+                            const int ki = tropicsModel(x, z, tropicsInventedH(cell), cell);
+                            if (ki < 0) continue;
+                            k = ki;
                         }
                         const int yaw = treeYaw(cell);
                         const Footprint &f = pineFoot[size_t(k)];
@@ -3561,6 +3774,12 @@ class ChunkMesher {
                                     VoxelTerrain::cherryPale(x, z))
                                     k += cherryLightBase - cherryBase;
                             }
+                            // THE ISLAND'S, where nothing was measured: the same rule as a measured crown
+                            if (inTropics(x, z)) {
+                                const int ki = tropicsModel(x, z, tropicsInventedH(cell), cell);
+                                if (ki < 0) continue;
+                                k = ki;
+                            }
                             const int yaw = treeYaw(cell);
                             const Footprint &f = pineFoot[size_t(k)];
                             // THE TRUNK, not the crown. baseX/baseZ is what meets
@@ -3668,7 +3887,11 @@ class ChunkMesher {
     // thinning across the seam. One function so the placer and its mirror in
     // rockAtBase ask the identical question.
     float arcticRockKeep(float bx, float bz) const {
-        return (terrain_.woodBit(bx, bz) & kWoodArctic) ? 0.0f : 1.0f - terrain_.arcticMix(bx, bz);
+        if (terrain_.woodBit(bx, bz) & kWoodArctic) return 0.0f;
+        // ...AND NO SIERRA GRANITE ON THE ISLAND (2026-10-01): Sanibel is sand and
+        // shell on a barrier island -- there is no bedrock to break into boulders
+        if (terrain_.hasTropicsMap() && terrain_.tropicsAt(bx, bz)) return 0.0f;
+        return 1.0f - terrain_.arcticMix(bx, bz);
     }
     RockAt rockAtBase(float bx, float bz, int ordinary) const {
         RockAt r;
@@ -4291,6 +4514,8 @@ class ChunkMesher {
                 if (kind == 2 || kind == 3)
                     w *= (terrain_.woodBit(bx, bz) & kWoodArctic) ? 0.0f
                                                               : 1.0f - terrain_.arcticMix(bx, bz);
+                // ...and no Sierra toadstools in the island's sand (2026-10-01)
+                if (kind == 3 && terrain_.hasTropicsMap() && terrain_.tropicsAt(bx, bz)) w = 0.0f;
                 // THE DESERT'S TWO EXIST ONLY IN THE SAND. Multiplying by the
                 // weight rather than testing it is what gives the rim its
                 // fade: a cactus at the treeline is rare, one a hundred metres
@@ -4356,6 +4581,9 @@ class ChunkMesher {
                 // trillium, lady's slipper, mayflower, jack-in-the-pulpit,
                 // columbine...), so the Sierra meadow set stays out of it.
                 if (kind == 2 && terrain_.hasOakMap()) w *= 1.0f - clampf(terrain_.oakMapAt(bx, bz), 0.0f, 1.0f);
+                // ...AND NO SIERRA CHAPARRAL OR MEADOW FLOWERS ON THE ISLAND (2026-10-01)
+                if ((kind == 2 || (kind == 9 && tropicsFloorCount_ == 0)) && terrain_.hasTropicsMap())
+                    w *= 1.0f - clampf(terrain_.tropicsMapAt(bx, bz), 0.0f, 1.0f);
                 // -- HALF THE STONE IN THREE OF THE FIVE BANDS -------------
                 //
                 // (user 2026-09-19: "reduce the rock density in the desert by

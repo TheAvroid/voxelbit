@@ -3466,9 +3466,13 @@ inline constexpr uint8_t kWoodArctic = 32u;
 // broadleaf one -- the frog, the snake, the armadillo and the mouse live in
 // the Atchafalaya -- so it joins the forest masks below.
 inline constexpr uint8_t kWoodSwamp = 64u;
+// ...AND THE ISLAND (Sanibel, Florida, 2026-10-01): palms, mangroves and the
+// Gulf beach, in NO forest mask -- its roster is named by this bit, so no
+// Sierra or Minnesota creature turns up on it by default. The LAST bit.
+inline constexpr uint8_t kWoodTropics = 128u;
 inline constexpr uint8_t kWoodBroad = kWoodBirch | kWoodOak | kWoodCherry | kWoodSwamp;
 inline constexpr uint8_t kWoodAll =
-    kWoodPine | kWoodBirch | kWoodOak | kWoodCherry | kWoodDesert | kWoodArctic | kWoodSwamp;
+    kWoodPine | kWoodBirch | kWoodOak | kWoodCherry | kWoodDesert | kWoodArctic | kWoodSwamp | kWoodTropics;
 // -- ...AND "EVERY WOOD", WHICH IS NO LONGER THE SAME SET -------------------
 //
 // kWoodAll does double duty: it is the full mask AND the sentinel every life
@@ -4017,6 +4021,26 @@ class VoxelTerrain {
     bool loadDem(const std::string &path, float baseM = 20.0f,
                  float shrink = 1.0f, float exag = 1.0f) {
         if (!dem_.load(path, baseM, shrink, exag)) return false;
+        // THE FIXED ORIGIN (2026-10-01): the join sidecar's "origin X" line --
+        // tools/vbjoin.cpp --keep-origin writes it when a block is added east,
+        // so the grid grows without moving the world. No line: 0, the centred
+        // world as it always was.
+        {
+            std::string jp = path;
+            const size_t dot = jp.rfind(".vbdem");
+            float ox = 0.0f;
+            if (dot != std::string::npos) {
+                jp.replace(dot, 6, ".vbjoin");
+                if (FILE *f = fopen(jp.c_str(), "r")) {
+                    char line[512];
+                    while (fgets(line, sizeof line, f))
+                        if (sscanf(line, "origin %f", &ox) == 1) break;
+                    fclose(f);
+                }
+            }
+            dem_.setOrigin(ox / dem_.shrink());
+            if (ox != 0.0f) std::printf("[dem] origin: the grid's centre is world x %.1f\n", double(ox));
+        }
         // THE TIMBERLINE IS AN ALTITUDE, so it only exists once there is a real
         // altitude to compare against. The datum has already been subtracted
         // from the ground, so it has to come off the treeline too or the line
@@ -4789,6 +4813,10 @@ class VoxelTerrain {
         }
         const float sh = dem_.ok() ? dem_.shrink() : 1.0f;
         mix(&sh, sizeof sh);
+        // ...and the origin: the processed field's shore planes are found through it
+        const float ox = dem_.ok() ? dem_.originX() : 0.0f;
+        mix(&ox, sizeof ox);
+        cover_.setOrigin(ox);
         // THE CODE'S SHARE OF THE KEY: a hash of the source this depends on
         // when the app could vouch for it (see core/srcstamp.h and
         // coverCodeStamp), the build stamp otherwise -- which throws the cache
@@ -4873,7 +4901,7 @@ class VoxelTerrain {
         const float hx = dem_.ok() ? dem_.spanX() * 0.5f : 0.0f, hz = dem_.ok() ? dem_.spanZ() * 0.5f : 0.0f;
         for (uint32_t i = 0; i < uint32_t(n); ++i) {
             LidarTree &t = forest->trees[i];
-            t.x = t.x / s - hx;
+            t.x = t.x / s - hx + (dem_.ok() ? dem_.originX() : 0.0f);   // see DemField::setOrigin
             t.z = t.z / s - hz;
         }
         finishForest(*forest);
@@ -5067,11 +5095,11 @@ class VoxelTerrain {
     }
     int assignBiomesByGround() {
         if (!dem_.ok() || forced) return 0;
-        const float hx = 0.5f * dem_.spanX(), hz = 0.5f * dem_.spanZ();
+        const float hx = 0.5f * dem_.spanX(), hz = 0.5f * dem_.spanZ(), ox = dem_.originX();
         const float reach = kWarpBroadM + kWarpKnobM + kPieceM;
-        sgCx0_ = int(floorf((-hx - reach) / kPieceM));
+        sgCx0_ = int(floorf((ox - hx - reach) / kPieceM));
         sgCz0_ = int(floorf((-hz - reach) / kPieceM));
-        sgW_ = int(ceilf((hx + reach) / kPieceM)) - sgCx0_ + 1;
+        sgW_ = int(ceilf((ox + hx + reach) / kPieceM)) - sgCx0_ + 1;
         sgH_ = int(ceilf((hz + reach) / kPieceM)) - sgCz0_ + 1;
         siteGrid_.assign(size_t(sgW_) * size_t(sgH_), kSiteUndecided);
         struct Site { int k; float rank, grade; };
@@ -5081,7 +5109,7 @@ class VoxelTerrain {
             for (int i = 0; i < sgW_; ++i) {
                 float x, z;
                 pieceCentre(sgCx0_ + i, sgCz0_ + j, &x, &z);
-                if (fabsf(x) > hx - 100.0f || fabsf(z) > hz - 100.0f) continue;
+                if (fabsf(x - ox) > hx - 100.0f || fabsf(z) > hz - 100.0f) continue;
                 const float d = 100.0f;
                 const float gx = (dem_.heightM(x + d, z) - dem_.heightM(x - d, z)) / (2.0f * d);
                 const float gz = (dem_.heightM(x, z + d) - dem_.heightM(x, z - d)) / (2.0f * d);
@@ -5144,7 +5172,7 @@ class VoxelTerrain {
         const float sx = dem_.spanX(), sz = dem_.spanZ();
         lgW_ = int(sx / kLevelCellM) + 2;
         lgH_ = int(sz / kLevelCellM) + 2;
-        lgX0_ = -0.5f * sx;
+        lgX0_ = dem_.originX() - 0.5f * sx;
         lgZ0_ = -0.5f * sz;
         std::vector<float> g(size_t(lgW_) * size_t(lgH_)), t(g.size());
         for (int j = 0; j < lgH_; ++j)
@@ -5527,7 +5555,7 @@ class VoxelTerrain {
                     const float x = dem_.cellWorldX(i), z = dem_.cellWorldZ(j);
                     // Not in the last 250 m of the window, where the data fades
                     // to its exterior plain and nobody is ever spawned.
-                    if (fabsf(x) > 0.5f * dem_.spanX() - 250.0f ||
+                    if (fabsf(x - dem_.originX()) > 0.5f * dem_.spanX() - 250.0f ||
                         fabsf(z) > 0.5f * dem_.spanZ() - 250.0f)
                         continue;
                     // V2_CARVE_PROBE_BOX="x0 z0 x1 z1" narrows it to one area.
@@ -5565,7 +5593,7 @@ class VoxelTerrain {
                         const float gx = (waterLevelAsl(x + 5.0f, z) - waterLevelAsl(x - 5.0f, z)) / 10.0f;
                         const float gz = (waterLevelAsl(x, z + 5.0f) - waterLevelAsl(x, z - 5.0f)) / 10.0f;
                         tilt.push_back(sqrtf(gx * gx + gz * gz) * vy * 2.0f * kChannelHalfM);
-                        if (tilt.back() > worstTilt && fabsf(x) < 0.5f * dem_.spanX() - 250.0f &&
+                        if (tilt.back() > worstTilt && fabsf(x - dem_.originX()) < 0.5f * dem_.spanX() - 250.0f &&
                             fabsf(z) < 0.5f * dem_.spanZ() - 250.0f) {
                             worstTilt = tilt.back();
                             worstX = x;
@@ -6544,7 +6572,7 @@ class VoxelTerrain {
         B->cell = 4.0f;
         B->w = maxi(8, int(dem_.spanX() / B->cell));
         B->h = maxi(8, int(dem_.spanZ() / B->cell));
-        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->x0 = dem_.originX() - 0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         const int W = B->w, H = B->h;
         const size_t N = size_t(W) * size_t(H);
@@ -6721,7 +6749,7 @@ class VoxelTerrain {
         B->cell = 4.0f;
         B->w = maxi(8, int(dem_.spanX() / B->cell));
         B->h = maxi(8, int(dem_.spanZ() / B->cell));
-        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->x0 = dem_.originX() - 0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
         const size_t birchCells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
@@ -6801,7 +6829,7 @@ class VoxelTerrain {
         B->cell = 4.0f;
         B->w = maxi(8, int(dem_.spanX() / B->cell));
         B->h = maxi(8, int(dem_.spanZ() / B->cell));
-        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->x0 = dem_.originX() - 0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
         const size_t cells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
@@ -6854,7 +6882,7 @@ class VoxelTerrain {
         B->cell = 4.0f;
         B->w = maxi(8, int(dem_.spanX() / B->cell));
         B->h = maxi(8, int(dem_.spanZ() / B->cell));
-        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->x0 = dem_.originX() - 0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
         const size_t cells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
@@ -6905,7 +6933,7 @@ class VoxelTerrain {
         B->cell = 4.0f;
         B->w = maxi(8, int(dem_.spanX() / B->cell));
         B->h = maxi(8, int(dem_.spanZ() / B->cell));
-        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->x0 = dem_.originX() - 0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
         const size_t cells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
@@ -6928,7 +6956,7 @@ class VoxelTerrain {
         {
             std::vector<float> w;
             for (float z = -0.5f * dem_.spanZ() + 10.0f; z < 0.5f * dem_.spanZ(); z += 20.0f)
-                for (float x = seamX + 900.0f; x < 0.5f * dem_.spanX(); x += 20.0f)
+                for (float x = seamX + 900.0f; x < dem_.originX() + 0.5f * dem_.spanX(); x += 20.0f)
                     if (cover_.ok() && cover_.at(x, z) == CoverField::Water) w.push_back(dem_.heightM(x, z));
             if (!w.empty()) {
                 std::nth_element(w.begin(), w.begin() + long(w.size() / 2), w.end());
@@ -6937,6 +6965,76 @@ class VoxelTerrain {
             std::printf("[arctic] sea level %.1f m (%zu samples)\n", double(arcticSeaM_), w.size());
         }
         arcticMap_ = std::move(B);
+    }
+
+    // -- ...AND THE TROPICS, EAST OF THE PINES ACROSS A STRAIT (2026-10-01) ----
+    //
+    // (user: "can we try hawaii? I want to see mountains and cliffs ... call it
+    // the biome tropics".) Kualoa and Ka'a'awa, windward Oahu, 8 x 6 km: the
+    // Ko'olau's fluted cliffs, Kualoa Ranch's valleys, Moli'i fishpond, the
+    // golden beaches and Mokoli'i islet. 3DEP 1 m (HI NOAA Maui-Oahu 2020; the
+    // Ko'olau interior from the 2025 1/3 arc-second) + Sentinel-2 L2A 2020-12-01
+    // (NAIP never flew Hawaii), joined with vbjoin --append-east --keep-origin
+    // --strait --east-level 0 (the Pacific opens into Lake Tahoe's level across a
+    // 400 m channel), role "tropics". It lies EAST of its seam. Before it, the
+    // same block was Sanibel Island ("palm island") -- replaced the same day.
+    //   hasTropicsMap()     a tropics region was built
+    //   tropicsMapAt(x, z)  0..1, 1 = the tropics
+    std::shared_ptr<const BirchMap> tropicsMap_;
+    float tropicsSeamX_ = 0.0f;
+    bool hasTropicsMap() const { return tropicsMap_ != nullptr; }
+    float tropicsMapAt(float x, float z) const { return tropicsMap_ ? regionMapAt(*tropicsMap_, x, z) : 0.0f; }
+    bool tropicsAt(float x, float z) const { return tropicsMap_ && tropicsMapAt(x, z) >= 0.5f; }
+    // The tropics' cover reads Rock as two things by its ramp entry (see topMaterial):
+    // 8/9 the beach's sand, 0..2 bare basalt (the shore's lava, the cliffs).
+    bool tropicsBeach(float x, float z) const {
+        return cover_.ok() && cover_.at(x, z) == CoverField::Rock && cover_.colourIndex(x, z) >= 8;
+    }
+    bool tropicsBasalt(float x, float z) const {
+        return cover_.ok() && cover_.at(x, z) == CoverField::Rock && cover_.colourIndex(x, z) < 8;
+    }
+    float tropicsSeamX() const { return tropicsSeamX_; }
+    // The Pacific's level in world metres (the strait's, which the join levelled
+    // it onto): set when the region is built, from open water at the block's east.
+    float tropicsSeaM() const { return tropicsSeaM_; }
+    float tropicsSeaM_ = 0.0f;
+    void buildTropicsRegion(float seamX, float ecotoneM = 120.0f) {
+        tropicsMap_.reset();
+        tropicsSeamX_ = seamX;
+        if (!dem_.ok()) return;
+        auto B = std::make_shared<BirchMap>();
+        B->cell = 4.0f;
+        B->w = maxi(8, int(dem_.spanX() / B->cell));
+        B->h = maxi(8, int(dem_.spanZ() / B->cell));
+        B->x0 = dem_.originX() - 0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
+        B->v.assign(size_t(B->w) * size_t(B->h), 0);
+        // A HARD LINE IN THE STRAIT: the channel is the seam, so the tropics is
+        // everything east of it -- no wandering ecotone, the water is the edge.
+        const size_t cells = regionRows(B->h, [&](int j, TerrainMemo &) {
+            size_t c = 0;
+            for (int i = 0; i < B->w; ++i) {
+                const float x = B->x0 + float(i) * B->cell;
+                float t = clampf(0.5f + (x - seamX) / ecotoneM, 0.0f, 1.0f);
+                t = t * t * (3.0f - 2.0f * t);
+                B->v[size_t(j) * size_t(B->w) + size_t(i)] = uint8_t(std::lround(t * 255.0f));
+                if (t >= 0.5f) ++c;
+            }
+            return c;
+        });
+        std::printf("[tropics] Kualoa, Oahu: east of x %.0f, %.1f%% of the world\n", double(seamX),
+                    100.0 * double(cells) / double(B->v.size()));
+        tropicsMap_ = std::move(B);
+        // the sea: open water well out to the east of the seam
+        TerrainMemo memo;
+        for (float dx = 7500.0f; dx > 3000.0f; dx -= 500.0f) {
+            const int ln = lakeLineAt(seamX + dx, 0.0f, memo);
+            if (ln != kNoWaterVox) {
+                tropicsSeaM_ = float(ln + 1) * VOXEL_M;
+                break;
+            }
+        }
+        std::printf("[tropics] sea level %.2f m\n", double(tropicsSeaM_));
     }
 
     std::shared_ptr<const BirchMap> oakMap_;
@@ -6952,7 +7050,7 @@ class VoxelTerrain {
         B->cell = 4.0f;
         B->w = maxi(8, int(dem_.spanX() / B->cell));
         B->h = maxi(8, int(dem_.spanZ() / B->cell));
-        B->x0 = -0.5f * dem_.spanX() + 0.5f * B->cell;
+        B->x0 = dem_.originX() - 0.5f * dem_.spanX() + 0.5f * B->cell;
         B->z0 = -0.5f * dem_.spanZ() + 0.5f * B->cell;
         B->v.assign(size_t(B->w) * size_t(B->h), 0);
         const size_t oakCells = regionRows(B->h, [&](int j, TerrainMemo &memo) {
@@ -7089,6 +7187,7 @@ class VoxelTerrain {
     // mis-named at five call sites.
     const char *woodName(float x, float z) const {
         return swampAt(x, z)    ? "swamp"
+               : tropicsAt(x, z) ? "tropics"
                : (arcticAt(x, z) || arcticMapAt(x, z) >= 0.5f) ? "arctic"
                : desertAt(x, z) ? "desert"
                : cherryAt(x, z) ? "cherry"
@@ -7105,6 +7204,7 @@ class VoxelTerrain {
     // -----------------------------------------------------------------------
     uint8_t woodBit(float x, float z) const {
         if (forced && swampMap_ && biome == Biome::Pine && swampMapAt(x, z) >= 0.5f) return kWoodSwamp;
+        if (forced && tropicsMap_ && biome == Biome::Pine && tropicsMapAt(x, z) >= 0.5f) return kWoodTropics;
         Biome b = biome;
         if (!forced) {
             const RegionHit h = regionAt(x, z);
@@ -9798,7 +9898,7 @@ class VoxelTerrain {
         float qx = x + gx * step, qz = z + gz * step;
         if (!mappedWater(qx, qz)) return false;
         const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
-        qx = clampf(qx, -hx, hx), qz = clampf(qz, -hz, hz);
+        qx = clampf(qx, dem_.originX() - hx, dem_.originX() + hx), qz = clampf(qz, -hz, hz);
         *level = dem_.heightM(qx, qz);
         return true;
     }
@@ -9835,7 +9935,7 @@ class VoxelTerrain {
         float qx = x + gx * step, qz = z + gz * step;
         if (!mappedWater(qx, qz)) return 0.0f;   // not a lake's shore
         const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
-        qx = clampf(qx, -hx, hx), qz = clampf(qz, -hz, hz);   // as lakeLineAt: past the border it keeps its level
+        qx = clampf(qx, dem_.originX() - hx, dem_.originX() + hx), qz = clampf(qz, -hz, hz);   // as lakeLineAt: past the border it keeps its level
         const float above = float(h) * VOXEL_M - dem_.heightM(qx, qz);
         if (above < -0.5f) return 0.0f;
         const float n1 = regionNoise(x * (1.0f / 60.0f), z * (1.0f / 60.0f), 0x5A33u);
@@ -9997,6 +10097,37 @@ class VoxelTerrain {
                 const float dm = desertMapAt(wxm, wzm);
                 if (dm > 0.0f && hashUnit(0xDE5E7u, hashU32(uint32_t(i), uint32_t(j))) < dm)
                     return uint8_t(mat::GROUND_0 + mini(int(mat::GROUND_COUNT) - 1, cover_.colourIndex(wxm, wzm)));
+            }
+            // -- ...AND THE TROPICS' IS ITS OWN RAMP, EVERY CLASS (2026-10-01) -------
+            // Kualoa's reclassification (source/kualoa) gives every land cell a
+            // ramp entry, read through World::tropicsTable_: 0/1 basalt (the
+            // shore's lava and the cliffs), 2 weathered red rock, 3 red earth,
+            // 4/5 wet leaf litter, 6/7 pasture ground, 8/9 the beach's gold sand
+            // (dry, wet). See tropicsBeach / tropicsBasalt.
+            if (tropicsMap_ && forced && tropicsMapAt(wxm, wzm) >= 0.5f) {
+                int ci = mini(int(mat::GROUND_COUNT) - 1, cover_.colourIndex(wxm, wzm));
+                // -- THE GRASS GROUND IS NOT ONE COLOUR (user 2026-10-02: "the contrast
+                //    between the grass strands and the grass terrain is too much ... Maybe
+                //    sprinkle dirt in the grass terrain ... the grass terrain needs to have
+                //    much more variety in color") -- under the pasture and the leaf litter
+                //    the ramp entry was the whole answer, one flat green per class. Now:
+                //    PATCHES a few metres across move it between the pasture's two greens
+                //    and the litter's lighter one, a finer MOTTLE lays darker turf through
+                //    them, and the red earth Kualoa's tracks show comes up as DIRT -- specks
+                //    one column wide and small bare patches where the patch noise runs low.
+                // ...AN EVEN SCATTER OF A GREEN GRADIENT, column by column, the way the
+                // pine wood's dirt is drawn (user 2026-10-02: "an even scatter of a green
+                // gradient. vs the patches of the same color ... notice how the dirt is
+                // done in the pine forest ... just make it green instead of brown"). The
+                // pine floor's SOIL is four shades of one brown, 0.74x to 1.22x, one
+                // picked per voxel by a hash; here the ramp's own greens are that
+                // gradient (dark litter green to the pasture's light one): the pasture
+                // scatters over the lighter three, the forest floor over the darker three.
+                if (ci >= 4 && ci <= 7) {
+                    const int g3 = int(hashUnit(0x6D17u, hashU32(uint32_t(i), uint32_t(j))) * 3.0f);   // 0..2, even
+                    ci = (ci >= 6 ? 5 : 4) + mini(2, g3);
+                }
+                return uint8_t(mat::GROUND_0 + ci);
             }
             // ...AND THE GROUND ITSELF IS ONLY THE PICTURE'S WHERE THE PICTURE
             // IS TRUSTED FOR IT -- see coverGround. The water above this line
@@ -10615,10 +10746,11 @@ class VoxelTerrain {
     float exteriorLakeGround(float x, float z, float g) const {
         if (!dem_.ok() || !cover_.ok()) return g;
         const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
-        if (x >= -hx && x <= hx && z >= -hz && z <= hz) return g;
+        const float ox = dem_.originX();
+        if (x >= ox - hx && x <= ox + hx && z >= -hz && z <= hz) return g;
         const float sd = cover_.shoreDistanceRaw(x, z);
         if (sd <= -kExtBankM) return g;
-        const float line = dem_.heightM(clampf(x, -hx, hx), clampf(z, -hz, hz));
+        const float line = dem_.heightM(clampf(x, ox - hx, ox + hx), clampf(z, -hz, hz));
         if (sd >= 0.0f) return line;
         const float t = -sd / kExtBankM;
         return line + (g - line) * (t * t * (3.0f - 2.0f * t));
@@ -10717,7 +10849,7 @@ class VoxelTerrain {
             float qx = x, qz = z;
             if (dem_.ok()) {
                 const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
-                qx = clampf(x, -hx, hx), qz = clampf(z, -hz, hz);
+                qx = clampf(x, dem_.originX() - hx, dem_.originX() + hx), qz = clampf(z, -hz, hz);
             }
             return int(dem_.heightM(qx, qz) / VOXEL_M);
         }
@@ -11003,7 +11135,9 @@ class VoxelTerrain {
         // THE ARCTIC'S FLOOR IS THE PHOTO'S GROUND RAMP (see topMaterial), and
         // its low heath grows on it; everywhere else only soil and litter do.
         const bool arcticGround = arcticMap_ && (isGround(top) || isSnow(top)) && arcticMapAt(x, z) >= 0.5f;
-        if (!isSoil(top) && !isLitter(top) && !isBGrass(top) && !arcticGround) return 0.0f;
+        // ...and the island's sparse green over its sandy ground (see topMaterial)
+        const bool tropicsGround = tropicsMap_ && isGround(top) && tropicsMapAt(x, z) >= 0.5f;
+        if (!isSoil(top) && !isLitter(top) && !isBGrass(top) && !arcticGround && !tropicsGround) return 0.0f;
         // HOW MUCH BIRCH THIS COLUMN IS. That wood is a meadow, so its floor
         // gets no clearings at all -- the patch field is faded out of the
         // density as the birch takes over, and the blades grow taller with it.
@@ -11143,8 +11277,25 @@ class VoxelTerrain {
                 *hiOut = lerpf(*hiOut, 2.0f, am);
             }
         }
+        // -- THE TROPICS' FLOOR (2026-10-01): kikuyu pasture on the ranch's
+        // valley floors and the grassy slopes (the cover's Meadow), a sparse low
+        // green on the forest's leaf litter, nothing on sand, basalt or the
+        // cliffs. Inside the blade budget (grass-geometry-budget): the pasture is
+        // 0.24 x 2-5 rows, under one blade voxel a column; its green is the
+        // ground ramp's.
+        if (tropicsMap_ && forced && tropicsMapAt(x, z) >= 0.5f) {
+            const uint8_t cc = cover_.ok() ? cover_.at(x, z) : uint8_t(CoverField::Forest);
+            float layer = cc == CoverField::Meadow ? kTropicsPasture : cc == CoverField::Forest ? kTropicsFloor : 0.0f;
+            const float can = lidarCanopy(x, z);
+            if (can > 0.0f) layer = lerpf(layer, kTropicsFloor * 0.6f, clampf(can, 0.0f, 1.0f));
+            p = layer;
+            *loOut = cc == CoverField::Meadow ? 2.0f : 1.0f;
+            *hiOut = cc == CoverField::Meadow ? 5.0f : 3.0f;
+        }
         return p;
     }
+    static constexpr float kTropicsFloor = 0.06f;     // leaf litter: a sparse low green, no sward
+    static constexpr float kTropicsPasture = 0.24f;   // the ranch's kikuyu: a short sward, in budget
 
     uint8_t strandRows(int i, int j, uint8_t top, TerrainMemo &memo) const {
         // A PETAL IS A ONE-ROW STRAND. Before the grass, because this column

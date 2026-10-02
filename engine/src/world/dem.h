@@ -112,6 +112,13 @@ public:
     float maxM() const { return maxM_; }
     float datum() const { return datum_; }
     // World extent of the data, in metres, centred on the origin.
+    // THE WORLD X OF THE GRID'S CENTRE (2026-10-01, "fixed origin").
+    // Every world<->grid conversion here subtracts it on the way in and adds it
+    // on the way out, so a join that grows the grid east keeps every existing
+    // place at the world x it always had -- the sidecar's "origin" line (see
+    // VoxelTerrain::loadDem). 0 is the old centred world, bit for bit.
+    void setOrigin(float x) { ox_ = double(x); }
+    float originX() const { return float(ox_); }
     float spanX() const { return float(w_ * mx_ / shrink_); }
     float spanZ() const { return float(h_ * my_ / shrink_); }
     double metresPerSampleX() const { return mx_; }
@@ -131,7 +138,7 @@ public:
     // own relief back on top of the plain. See VoxelTerrain::heightM.
     float outFraction(float x, float z) const {
         if (!ok_) return 0.0f;
-        const double gx = double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5;
+        const double gx = (double(x) - ox_) * shrink_ / mx_ + w_ * 0.5 - 0.5;
         const double gy = double(z) * shrink_ / my_ + h_ * 0.5 - 0.5;
         const float out =
             v2::maxf(v2::maxf(0.0f, v2::maxf(float(-gx), float(gx - double(w_ - 1)))),
@@ -147,7 +154,7 @@ public:
         // the only way to get more of the dataset into a 300 m view disc: at
         // true scale that disc spans 29 postings of a 10 km mountain, which is
         // a smooth ramp with no shape in it. At shrink 6 it spans 175.
-        const double gx = double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5;
+        const double gx = (double(x) - ox_) * shrink_ / mx_ + w_ * 0.5 - 0.5;
         const double gy = double(z) * shrink_ / my_ + h_ * 0.5 - 0.5;
         int x0 = int(std::floor(gx)), y0 = int(std::floor(gy));
         float tx = float(gx - x0), ty = float(gy - y0);
@@ -251,7 +258,7 @@ public:
     // shrink and the exaggeration already folded in.
     float heightAndGrade(float x, float z, float *grade) const {
         if (!ok_) { *grade = 0.0f; return 0.0f; }
-        const double gx = double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5;
+        const double gx = (double(x) - ox_) * shrink_ / mx_ + w_ * 0.5 - 0.5;
         const double gy = double(z) * shrink_ / my_ + h_ * 0.5 - 0.5;
         int x0 = int(std::floor(gx)), y0 = int(std::floor(gy));
         float tx = float(gx - x0), ty = float(gy - y0);
@@ -297,7 +304,7 @@ public:
     void worldOf(double lon, double lat, float *x, float *z) const {
         const double gx = (lon - originLon_) / stepLon_;
         const double gy = (originLat_ - lat) / stepLat_;
-        *x = float((gx - w_ * 0.5 + 0.5) * mx_ / shrink_);
+        *x = float((gx - w_ * 0.5 + 0.5) * mx_ / shrink_ + ox_);
         *z = float((gy - h_ * 0.5 + 0.5) * my_ / shrink_);
     }
 
@@ -307,7 +314,7 @@ public:
     // the DEM says is there, read off its real position, and check it against a
     // published one -- and it cannot be asked without the inverse.
     void lonLatOf(float x, float z, double *lon, double *lat) const {
-        const double gx = double(x) * shrink_ / mx_ + w_ * 0.5 - 0.5;
+        const double gx = (double(x) - ox_) * shrink_ / mx_ + w_ * 0.5 - 0.5;
         const double gy = double(z) * shrink_ / my_ + h_ * 0.5 - 0.5;
         if (lon) *lon = originLon_ + gx * stepLon_;
         if (lat) *lat = originLat_ - gy * stepLat_;
@@ -340,7 +347,7 @@ public:
     // the postings the ground is built from.
     float cellAsl(int i, int j) const { return g_[size_t(j) * size_t(w_) + size_t(i)]; }
     void setCellAsl(int i, int j, float asl) { g_[size_t(j) * size_t(w_) + size_t(i)] = asl; }
-    float cellWorldX(int i) const { return float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_); }
+    float cellWorldX(int i) const { return float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_ + ox_); }
     float cellWorldZ(int j) const { return float((double(j) - h_ * 0.5 + 0.5) * my_ / shrink_); }
     // ...AND WHAT THE EDIT MOVED. maxM_ and the exterior plain follow the new
     // grid; minM_ does NOT, because it is the DATUM -- aslToWorld hangs every
@@ -370,6 +377,7 @@ public:
     float aslAt(float x, float z) const { return ok_ ? worldToAsl(heightM(x, z)) : 0.0f; }
 
 private:
+    double ox_ = 0.0;   // see setOrigin
     // -- THE BORDER, BLURRED WIDER THE FURTHER OUT YOU ARE (2026-09-27) --------
     //
     // (user, standing at -5500 603 -1681: "the terrain is a straight line.

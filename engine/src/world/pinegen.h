@@ -513,9 +513,21 @@ enum PgKind : int {
     kPgBlackOak = 12,  // Quercus velutina
     kPgHickory = 13,   // Carya ovata, shagbark hickory
     kPgHardwood = 14,  // the mesic associates: red maple, blackgum, sourwood
-    kPgTulip = 15      // Liriodendron tulipifera, tulip poplar: the cove giant
+    kPgTulip = 15,     // Liriodendron tulipifera, tulip poplar: the cove giant
+    // THE TROPICS (user 2026-10-01, at Kualoa, windward Oahu: "I want the highest
+    // quality procedurally generated assets in hawaii"). The palms and hala are
+    // palmgen.h's; these are the valleys' and the shore's broadleaves, grown on
+    // the oak crown (pgIsOak) -- islandgen.h's slot table -- each difference a
+    // branch on the kind. (The same five slots were Sanibel's mangroves, sea grape,
+    // gumbo limbo and buttonwood until the island became Hawaii the same day.)
+    kPgKukui = 16,       // Aleurites moluccanus, candlenut: the PALE silver-green crowns down every Ko'olau gulch
+    kPgHau = 17,         // Hibiscus tiliaceus: low, sprawling, tangled, big glossy heart leaves
+    kPgMonkeypod = 18,   // Samanea saman: the great umbrella, far wider than tall
+    kPgIronwood = 19,    // Casuarina equisetifolia: the shore's weeping grey-green "needles"
+    kPgOhia = 20         // Metrosideros polymorpha, 'ohi'a lehua: gnarled, small grey-green leaves
 };
-inline bool pgIsOak(int k) { return k >= kPgWhiteOak && k <= kPgTulip; }
+inline bool pgIsOak(int k) { return k >= kPgWhiteOak && k <= kPgOhia; }
+inline bool pgIsTropics(int k) { return k >= kPgKukui && k <= kPgOhia; }
 
 inline const char *pgKindName(int k) {
     switch (k) {
@@ -535,6 +547,11 @@ inline const char *pgKindName(int k) {
         case kPgHickory: return "shagbark hickory";
         case kPgHardwood: return "red maple / blackgum / sourwood";
         case kPgTulip: return "tulip poplar";
+        case kPgKukui: return "kukui";
+        case kPgHau: return "hau";
+        case kPgMonkeypod: return "monkeypod";
+        case kPgIronwood: return "ironwood";
+        case kPgOhia: return "'ohi'a lehua";
         default: return "?";
     }
 }
@@ -593,6 +610,9 @@ enum : uint32_t {
     // ...and two the oaks bring (oakgen.h's archetypes):
     kPgDeadLimb = 1u << 28,   // a whole scaffold limb dead, grey and broken off short
     kPgLowLimb = 1u << 29,    // the savanna oak's huge low limb, sweeping out near level to the crown's rim
+    // ...and the mangroves' (the island, 2026-10-01): drawn after the ground rule
+    kPgPropRoots = 1u << 30,  // a red mangrove's arching prop roots, trunk down into the mud
+    kPgPencilRoots = 1u << 31,// a black mangrove's field of pencil roots round its foot
 };
 
 struct PgSp {
@@ -698,6 +718,24 @@ inline PgSp pgSp(int kind) {
         case kPgTulip:
             return {0.10f, kPgBrOak, 0.52f, 0.64f, 5.5f, 8.5f, 1, 2, 0.15f, 0.4f, 0.75f, 0.7f, 1.5f,
                     0.1f, 0.3f, 0.45f, 3.4f, 2.3f, 2.6f, 12, 0.3f, 0.05f, 0.15f, 0.3f, 0, 2};
+        // THE TROPICS' BROADLEAVES. Monkeypod: a dense flat-topped dome on a short
+        // bole (its slots' form spreads it); ironwood: fine and open; hau:
+        // sprawling; kukui: thick smooth limbs, an open crown; 'ohi'a: gnarled.
+        case kPgMonkeypod:
+            return {0.12f, kPgBrOak, 0.25f, 0.38f, 4.0f, 6.0f, 1, 3, 0.15f, 0.5f, 0.9f, 0.2f, 0.9f,
+                    0.2f, 0.25f, 0.2f, 3.0f, 2.0f, 2.2f, 12, 0.3f, 0.07f, 0.1f, 0.2f, 0, 1};
+        case kPgIronwood:
+            return {0.12f, kPgBrOak, 0.28f, 0.42f, 4.5f, 7.0f, 1, 3, 0.2f, 0.5f, 0.9f, 0.4f, 1.1f,
+                    0.15f, 0.25f, 0.25f, 3.0f, 2.2f, 2.4f, 12, 0.3f, 0.06f, 0.15f, 0.3f, 0, 2};
+        case kPgHau:        // sprawling, the leaves big and round: big sprays
+            return {0.12f, kPgBrOak, 0.10f, 0.22f, 3.5f, 5.5f, 1, 3, 0.2f, 0.5f, 0.9f, 0.1f, 0.7f,
+                    0.25f, 0.2f, 0.3f, 3.0f, 2.4f, 3.4f, 14, 0.3f, 0.09f, 0.1f, 0.2f, 0, 1};
+        case kPgKukui:      // thick smooth limbs, an open crown
+            return {0.12f, kPgBrOak, 0.30f, 0.42f, 5.5f, 8.0f, 1, 2, 0.25f, 0.5f, 0.9f, 0.3f, 1.1f,
+                    0.1f, 0.25f, 0.3f, 3.2f, 2.4f, 2.6f, 12, 0.3f, 0.09f, 0.1f, 0.2f, 0, 1};
+        case kPgOhia:       // gnarled, twisting, the crown irregular
+            return {0.12f, kPgBrOak, 0.22f, 0.36f, 4.0f, 6.5f, 1, 3, 0.25f, 0.4f, 0.9f, 0.2f, 1.0f,
+                    0.25f, 0.2f, 0.25f, 2.8f, 2.2f, 2.2f, 12, 0.3f, 0.07f, 0.25f, 0.45f, 1, 3};
         default:  // mountain hemlock
             return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
                     0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
@@ -849,6 +887,12 @@ inline float pgMatureM(int kind) {
         case kPgHickory: return 23.0f;
         case kPgHardwood: return 22.0f;
         case kPgTulip: return 40.0f;
+        // the tropics', mature on windward Oahu
+        case kPgKukui: return 16.0f;
+        case kPgHau: return 7.0f;
+        case kPgMonkeypod: return 18.0f;
+        case kPgIronwood: return 20.0f;
+        case kPgOhia: return 12.0f;
         default: return 28.0f;
     }
 }
@@ -928,6 +972,13 @@ inline float pgDbhM(int kind, float hM) {
     // of DBH per metre of height (a 40 m tree ~75 cm) -- the Lake States oak
     // fits above have no row for it.
     if (kind == kPgTulip) return 0.019f * hM;
+    // THE TROPICS': a monkeypod's bole is massive for its height (an 18 m tree
+    // ~1.1 m), an ironwood's slender, hau's stems thin and many
+    if (kind == kPgKukui) return 0.035f * hM;
+    if (kind == kPgHau) return 0.035f * hM;
+    if (kind == kPgMonkeypod) return 0.06f * hM;
+    if (kind == kPgIronwood) return 0.028f * hM;
+    if (kind == kPgOhia) return 0.045f * hM;
     if (pgIsOak(kind)) {
         const PgCurtisArney c = pgOakHd(kind);
         const float hft = std::min(hM * 3.2808f - 4.5f, c.p2 * 0.97f);
@@ -1215,6 +1266,32 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             cA = pal.add(kPgPaleBark), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
             cLimb = cB, cDead = cA;
             break;
+        // THE TROPICS' BARKS (their own colour tables, World::privateOnly_)
+        case kPgKukui:         // smooth grey-brown, faintly streaked
+            cA = pal.add(PgCol{130, 120, 110}), cB = pal.add(PgCol{110, 100, 92}), cC = pal.add(PgCol{148, 138, 126});
+            cFis = pal.add(PgCol{86, 76, 70});
+            cLimb = cA, cDead = cC;
+            break;
+        case kPgHau:           // grey-brown, smooth on the many thin stems
+            cA = pal.add(PgCol{112, 100, 88}), cB = pal.add(PgCol{92, 82, 74}), cC = pal.add(PgCol{130, 118, 104});
+            cFis = pal.add(PgCol{66, 58, 52});
+            cLimb = cA, cDead = cC;
+            break;
+        case kPgMonkeypod:     // dark, deeply furrowed, ferns and moss in the forks
+            cA = pal.add(PgCol{88, 76, 66}), cB = pal.add(PgCol{70, 60, 54}), cC = pal.add(PgCol{106, 94, 82});
+            cFis = pal.add(PgCol{48, 40, 36});
+            cLimb = cA, cDead = cC;
+            break;
+        case kPgIronwood:      // rough, red-brown, flaking in long strips
+            cA = pal.add(PgCol{106, 86, 72}), cB = pal.add(PgCol{86, 70, 60}), cC = pal.add(PgCol{126, 104, 88});
+            cFis = pal.add(PgCol{60, 48, 42});
+            cLimb = cA, cDead = cC;
+            break;
+        case kPgOhia:          // grey, shaggy, papery on the old
+            cA = pal.add(PgCol{122, 112, 104}), cB = pal.add(PgCol{100, 90, 84}), cC = pal.add(PgCol{142, 130, 120});
+            cFis = pal.add(PgCol{76, 66, 62});
+            cLimb = cA, cDead = cC;
+            break;
         default:  // hemlock
             cA = pal.add(kPgHemBark), cB = pal.add(kPgW0), cFis = pal.add(kPgFissure), cDead = pal.add(kPgGrey);
             cCone = pal.add(kPgW1);
@@ -1271,6 +1348,22 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
             break;
         case kPgHardwood:
             greens = {pal.add(kPgB4), pal.add(PgCol{105, 143, 51}), pal.add(kPgB2), pal.add(PgCol{134, 167, 89})};
+            break;
+        // the tropics', dark to light
+        case kPgKukui:         // the candlenut's pale, silvery, floury green -- it marks every gulch
+            greens = {pal.add(PgCol{104, 134, 92}), pal.add(PgCol{124, 152, 106}), pal.add(PgCol{144, 170, 122}), pal.add(PgCol{166, 186, 140})};
+            break;
+        case kPgHau:           // glossy dark hearts
+            greens = {pal.add(PgCol{38, 80, 34}), pal.add(PgCol{50, 96, 40}), pal.add(PgCol{68, 114, 48}), pal.add(PgCol{90, 132, 58})};
+            break;
+        case kPgMonkeypod:     // fine bipinnate leaves, a deep even green
+            greens = {pal.add(PgCol{46, 86, 36}), pal.add(PgCol{60, 102, 42}), pal.add(PgCol{78, 118, 50}), pal.add(PgCol{98, 134, 60})};
+            break;
+        case kPgIronwood:      // dull grey-green, drooping
+            greens = {pal.add(PgCol{60, 82, 56}), pal.add(PgCol{72, 94, 64}), pal.add(PgCol{86, 106, 74}), pal.add(PgCol{100, 118, 86})};
+            break;
+        case kPgOhia:          // small grey-green leaves, the new growth red-tinged
+            greens = {pal.add(PgCol{72, 98, 64}), pal.add(PgCol{86, 112, 74}), pal.add(PgCol{102, 126, 86}), pal.add(PgCol{118, 138, 98})};
             break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
@@ -1674,6 +1767,11 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
         case kPgHickory: ps = {2.4f, 26.0f, 0.22f, 0.05f}; break;           // long loose strips
         case kPgHardwood: ps = {3.0f, 9.0f, 0.26f, 0.12f}; break;           // furrowed grey plates
         case kPgTulip: ps = {2.6f, 7.0f, 0.3f, 0.14f}; break;               // interlacing diamond furrows
+        case kPgKukui: ps = {5.0f, 12.0f, 0.06f, 0.05f}; break;             // smooth, faint streaks
+        case kPgHau: ps = {3.0f, 6.0f, 0.18f, 0.12f}; break;                // smooth, a few cracks
+        case kPgMonkeypod: ps = {2.6f, 9.0f, 0.34f, 0.12f}; break;          // deep furrows
+        case kPgIronwood: ps = {2.2f, 14.0f, 0.24f, 0.08f}; break;          // long flaking strips
+        case kPgOhia: ps = {2.4f, 20.0f, 0.22f, 0.06f}; break;              // shaggy, papery
         default: plates = false; break;                                      // lodgepole scales, whitebark smooth
     }
     // The birch's eyes -- shed-branch scars on each bole below its crown --
@@ -2392,6 +2490,11 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
                 case kPgHickory:
                 case kPgHardwood:
                 case kPgTulip:
+                case kPgKukui:
+                case kPgHau:
+                case kPgMonkeypod:
+                case kPgIronwood:
+                case kPgOhia:
                     break;   // no cones on a broadleaf
                 case kPgSugarPine:
                     if (u > 0.45f && cr < (many ? 0.35f : 0.12f)) hangCone(B, r.irange(3, 5), true);
@@ -3209,6 +3312,59 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
                     }
                 if (!keep) v = 0;
             }
+
+    // -- THE MANGROVES' ROOTS (the island, 2026-10-01) ----------------------------------
+    // Drawn AFTER the ground rule above, which would have cut them: they are
+    // meant to reach the mud. A red mangrove's PROP ROOTS leave the bole (and
+    // the low limbs) and arch out and down into the ground, 1-3 m from the foot;
+    // a black mangrove's PENCIL ROOTS stand up out of the mud all round it, a
+    // hand high, off cable roots running out just under the surface. By hash,
+    // never from `r`, so nothing above moves.
+    if ((tr & (kPgPropRoots | kPgPencilRoots)) && !ax.empty()) {
+        const PgAxis &bole = ax[0];
+        const uint32_t rs = pgHash(seed ^ 0x2007u);
+        const float lim = float(std::min(hx, hy)) - 1.0f;
+        if (tr & kPgPropRoots) {
+            const int nr = 10 + int(pgHash(rs) % 9u);
+            for (int k = 0; k < nr; ++k) {
+                const uint32_t q = pgHash(rs + uint32_t(k) * 0x9E3779B1u);
+                const float a = pgHashF(q) * twoPi;
+                const PgV3 d{std::cos(a), std::sin(a), 0.0f};
+                const float z0 = float(H) * (0.06f + 0.24f * pgHashF(pgHash(q ^ 1u)));
+                const PgV3 c0 = bole.at(z0);
+                const float reach = std::min(lim, float(H) * (0.14f + 0.22f * pgHashF(pgHash(q ^ 2u))) + z0 * 0.3f);
+                const PgV3 s0 = PgV3{c0.x, c0.y, z0} + d * (bole.rad(z0) * 0.8f);
+                const PgV3 s2 = PgV3{c0.x, c0.y, 0.0f} + d * reach;
+                const PgV3 s1 = s0 + d * (reach * 0.55f) + PgV3{0.0f, 0.0f, z0 * 0.15f};
+                const float rr = std::max(0.6f, bole.rad(z0) * 0.3f);
+                PgV3 prev = s0;
+                for (int t8 = 1; t8 <= 10; ++t8) {   // a quadratic arch
+                    const float t = float(t8) / 10.0f;
+                    const PgV3 pt = s0 * ((1 - t) * (1 - t)) + s1 * (2 * t * (1 - t)) + s2 * (t * t);
+                    pgLimb(g, prev, pt, rr, rr, t8 & 1 ? cA : cB);
+                    prev = pt;
+                }
+            }
+        }
+        if (tr & kPgPencilRoots) {
+            const PgV3 c0 = bole.at(0.0f);
+            for (int k = 0; k < 8; ++k) {   // the cable roots, along the ground
+                const float a = twoPi * float(k) / 8.0f + pgHashF(pgHash(rs ^ uint32_t(k))) * 0.5f;
+                pgLimb(g, c0, c0 + PgV3{std::cos(a) * lim * 0.85f, std::sin(a) * lim * 0.85f, 0.0f}, 0.6f, 0.5f, cB);
+            }
+            const int np = 90 + int(pgHash(rs ^ 0x9u) % 60u);
+            for (int k = 0; k < np; ++k) {
+                const uint32_t q = pgHash(rs + 0x51u + uint32_t(k) * 0x85EBCA6Bu);
+                const int ray = int(q % 8u);
+                const float a = twoPi * float(ray) / 8.0f + pgHashF(pgHash(rs ^ uint32_t(ray))) * 0.5f;
+                const float d = (bole.rad(0.0f) + 2.0f) + (lim * 0.85f - bole.rad(0.0f) - 2.0f) * pgHashF(pgHash(q ^ 3u));
+                const PgV3 p{c0.x + std::cos(a) * d + (pgHashF(pgHash(q ^ 4u)) - 0.5f) * 3.0f,
+                             c0.y + std::sin(a) * d + (pgHashF(pgHash(q ^ 5u)) - 0.5f) * 3.0f, 0.0f};
+                const int hgt = 1 + int(pgHash(q ^ 6u) % 3u);
+                for (int z = 0; z <= hgt; ++z) g.put(int(std::lround(p.x)), int(std::lround(p.y)), z, cB);
+            }
+        }
+    }
     return pgFinish(g, pal);
 }
 

@@ -38,6 +38,11 @@ source/audio/
 # comment at the START of a line, so `source/fbx/  # note` is a literal pattern that matches nothing.)
 source/fbx/
 *.glb
+# 2026-10-02: PURCHASED animals (WildMesh "Animated Animals 1.0", standard licence) --
+# never into the repo; and the bakes' Blender exports (*_frames.npz, *_static.npz), caches.
+source/animals/wildmesh/
+source/animals/*_wm/
+source/animals/*.npz
 
 # NOTE: source/wip/ is deliberately NOT ignored. It is work-in-progress voxel art
 # kept out of game/ so it never deploys, but still tracked so it has a backup.

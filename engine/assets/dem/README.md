@@ -916,3 +916,63 @@ kBur slot), red, SCARLET (drawn as black oak), hickory, other (tulip poplar, red
 maple, blackgum, sourwood); conifers are stand-ins (eastern white pine -> western
 white, Virginia / pitch / Table Mountain pine -> Jeffrey, eastern hemlock -> mountain
 hemlock).
+
+## The tropics: Kualoa and Ka'a'awa, windward Oahu (2026-10-01)
+
+(user: "can we try hawaii? I want to see mountains and cliffs ... sandy beaches ...
+call it the biome tropics ... using the same data you used to create the pine forest
+and the desert".) Joined EAST of Tahoe, world x 13000..21000, across a 400 m strait.
+It replaced Sanibel Island ("palm island") the same day. The scripts are in
+tools/tropics/ (they were run from the scratchpad; paths inside are absolute).
+
+    # 1 m DEM (4 tiles of HI_NOAAMauiOahu_2020_B20 from the TNM API, prd-tnm S3) + the
+    # 2025 1/3 arc-second tile n22w158 for the Ko'olau interior the coastal lidar missed
+    tools\rockybridge\rocky2vb.bat assets\maps\kualoa.map.json 21.53 -157.855 8000x6000 1.0 assets\dem\kualoa
+    python tools/tropics/s2_bands.py        # Sentinel-2 L2A 2020-12-01 B02/B03/B04/B08 onto the grid
+    python tools/tropics/dem_valid.py       # where the 1 m tiles have data, on the grid
+    python tools/tropics/kualoa_cover.py    # sea, gap fill, rim clamp, classes, ramp (reads kualoa_rocky.*)
+    tools/vbflatwater.exe assets/dem/kualoa --min-m2 2000      # Moli'i fishpond, 44.6 ha at 0.84 m
+    tools/vbjoin.exe C:/voxelbit/source/backup-forest-pre-island-2026-10-01/forest assets/dem/kualoa 1000 \
+        assets/dem/forest_tr --east tropics:tropics --append-east --keep-origin --strait 400 250 \
+        --snap-water --east-level 0
+    # lidar: the USGS Entwine set on AWS (rockyweb was unreachable)
+    python tools/tropics/ept_fetch.py       # 24,022 nodes, 7.6 GB of LAZ
+    python tools/tropics/ept2las.py         # -> 64 plain LAS, 1.255 G points, 34 GB
+    tools/lpc2trees.exe C:/voxelbit/source/kualoa/lpc/las assets/dem/kualoa 21.53 -157.855 8000x6000 \
+        C:/voxelbit/source/kualoa/lpc/kualoa.vbtrees --work C:/voxelbit/source/kualoa/lpc/work --src merc --threads 16
+    python tools/vbtrees_join.py assets/dem/forest_tr.vbtrees \
+        --shift C:/voxelbit/source/backup-forest-pre-island-2026-10-01/forest.vbtrees 0 \
+        --add C:/voxelbit/source/kualoa/lpc/kualoa.vbtrees 26000
+
+579,116 crowns: p10 4.5 m, median 10.4, p90 17.3, p99 27.1; crown r median 2.4 m; canopy
+over 2 m on 45.8% of the block. Ground returns vs kualoa.vbdem: |dz| median 0.106 m, no shift.
+
+TRAPS, each met once:
+  * NAIP NEVER FLEW HAWAII (Planetary Computer and TNM both have none). The USGS HRO
+    2011 Oahu and USDA Maxar imagery are DigitalGlobe-licensed (non-commercial) -- not
+    used. Sentinel-2 L2A (ESA Copernicus, free for any use, 10 m) instead; its SAS token
+    is /api/sas/v1/token/sentinel2l2a01/sentinel2-l2 (the collection-name URL 404s).
+    The TCI is far too dark for ground colours: the ramp is hand-set against photographs.
+  * THE COASTAL LIDAR STOPS AT THE WATERLINE AND SHORT OF THE KO'OLAU CREST. rocky2vb
+    fills both gaps from ReadyMap's 90 m elevation -- a reef flat ramping from 34 m down
+    to the sea, and a blocky SW corner. kualoa_cover.py takes the sea from the gap's own
+    components (dark in NIR) and fills the land gap from the 1/3" DEM, its offset to
+    the 1 m edge feathered over 300 m.
+  * THE RIM: one cell of 10-60 m spikes along every coast where rocky2vb resampled the
+    last valid posting against no-data -- a palisade round Mokoli'i in the first
+    render. Cells within 4 m of the sea are held to the cell 5-8 m inland.
+  * vbjoin --strait keys EAST's level on its water IN THE CUT, and the Hawaii block meets
+    the strait with mountains: --east-level 0 (new) puts its sea at the strait's level.
+  * The EPT nodes are LAS 1.2 point format 1 + one extra byte (29-byte records):
+    laz2las.exe dies on them (0xC0000374). ept2las.py copies the raw records into plain
+    LAS (format 1, record length 29), which lpc2trees reads as they are. lpc2trees
+    --src merc (new) is EPSG 3857; the nodes carry no WKT.
+  * THE BARE KO'OLAU (user at 13853 1195: "the land is bare. no trees at all"). The
+    lidar's gap is the DEM's gap: 3.9 km2 with 23 crowns, and the engine invents none
+    (the scan's extent covers the world). kualoa_cover.py now GROWS crowns there from
+    the measured forest -- its density per 100 m elevation band (210-273 /ha), heights
+    drawn from that band, radius from the measured h->r -- 90,009 of them, written to
+    source/kualoa/lpc/kualoa_gap.vbtrees and appended with vbtrees_join (+26000).
+  * Sentinel-2's dark/bright split called sunlit forest "meadow" (the lidar finds 220
+    crowns/ha on it): cover is reclassified FOREST wherever the crowns >= 4 m reach
+    90 /ha (30 m smoothing) -- 11.4 km2 moved. That was the camo blotching.

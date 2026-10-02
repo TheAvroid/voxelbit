@@ -60,6 +60,7 @@ namespace v2 {
 // density says: the near blades are seen edge-on and stack. See the grass note
 // in meshChunkLod.
 constexpr float kFarGrassSeen = 3.5f;
+constexpr float kFarGrassSeenTropics = 1.6f;   // see the tropics' far grass, below
 
 struct LodScratch {
     TerrainMemo memo;
@@ -70,6 +71,7 @@ struct LodScratch {
     std::vector<uint8_t> top;   // what the top face wears, padded by one
     std::vector<uint8_t> wall;  // what the wall's top band wears, padded by one
     std::vector<uint8_t> blade; // the turf on the cell, in voxels, 0 = bare
+    std::vector<uint8_t> mid;   // its top shaded as mid-blade (the tropics' far turf), padded by one
 };
 
 // `step` is the cell in voxels: 2, 4, 8 or 16 (CHUNK_VOX must divide by it).
@@ -94,6 +96,7 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
     sc.top.resize(size_t(P1) * P1);
     sc.wall.resize(size_t(P1) * P1);
     sc.blade.resize(size_t(P1) * P1);
+    sc.mid.resize(size_t(P1) * P1);
     auto I2 = [&](int a, int b) { return size_t(b + 2) * P2 + size_t(a + 2); };
     auto I1 = [&](int a, int b) { return size_t(b + 1) * P1 + size_t(a + 1); };
     // The world voxel column a cell is sampled at: its middle.
@@ -186,18 +189,28 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
             const uint8_t tm = t.topMaterial(ci, cj, hc, slope, memo);
             uint8_t surf = tm;
             uint8_t rows = 0;
+            bool midBlade = false;
             if (!sc.wet[I1(a, b)]) {
                 float lo = 0.0f, hi = 0.0f;
                 const float p = t.grassDensityAt(ci, cj, tm, memo, &lo, &hi);
+                // THE TROPICS' FAR GRASS (user 2026-10-02: "the grass is not loading at a
+                // distance properly in the tropics"): its blades are pale to the tip, so a
+                // turf over 84% of the pasture's far cells, its top shaded as the tip,
+                // drew the far pasture nearly white and striped. Near, the same field
+                // from above is tips AMONG green ground -- so the far turf is rolled at
+                // 1.6x the density (not 3.5x) and its top shaded as the middle of the blade.
+                const bool trop = t.hasTropicsMap() && t.tropicsMapAt(t.wx(ci), t.wx(cj)) >= 0.5f;
                 if (p > 0.0f &&
-                    hashUnit(0x6A7Fu, hashU32(uint32_t(ci), uint32_t(cj))) < std::min(1.0f, p * kFarGrassSeen)) {
+                    hashUnit(0x6A7Fu, hashU32(uint32_t(ci), uint32_t(cj))) < std::min(1.0f, p * (trop ? kFarGrassSeenTropics : kFarGrassSeen))) {
                     rows = uint8_t(std::max(1, std::min(24, int(0.5f * (lo + hi) + 0.5f))));
                     surf = t.bladeMaterial(ci, cj, rows, tm, memo);
+                    if (trop) midBlade = true;
                 }
             }
             sc.top[I1(a, b)] = surf;
             sc.wall[I1(a, b)] = tm;
             sc.blade[I1(a, b)] = rows;
+            sc.mid[I1(a, b)] = midBlade ? 1u : 0u;
         }
 
     auto Q = [&](int a, int b) { return sc.q[I2(a, b)]; };
@@ -224,7 +237,8 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
             const float y = float(top + 1) * s;
             // The blade's base is the first row above the soil; the top face is
             // shaded by the voxel under it, row `top`, so it reads as the tip.
-            const uint8_t code = g ? strandCodeFor(top - g + 1) : uint8_t(0);
+            // (the tropics' far turf reads as the middle of its blade -- see above)
+            const uint8_t code = g ? strandCodeFor(top - (sc.mid[I1(a, b)] ? std::max(0, g / 2 - 1) : g - 1)) : uint8_t(0);
             m.addQuad({x0, y, z0}, {x0, y, z1}, {x1, y, z1}, {x1, y, z0}, tm, face::POS_Y, code);
             a = k;
         }
@@ -349,6 +363,210 @@ inline VoxMesh meshChunkLod(const VoxelTerrain &t, int cx, int cz, int step, Lod
         }
     }
     return m;
+}
+
+// ---------------------------------------------------------------------------
+// THE HORIZON -- the land past the far ring, out to kilometres.
+//
+// (user 2026-10-01, at Kualoa: "I want to see mountains and cliffs".) The far
+// ring ends at 768 m, and past it the world was haze over a sea-level line:
+// the Ko'olau's 600 m ridges 1-3 km behind the beach were simply not drawn. So
+// big TILES (205 m and 819 m), meshed once at 6.4-25.6 m cells and kept, fill
+// everything from the far ring's edge out (World::updateHorizon picks them).
+//
+// IT LIES UNDER THE TRUE GROUND, so nowhere it overlaps a nearer ring can it
+// show: a cell's top is the LOWEST of its four corners and its middle, sunk
+// kHorizonSinkVox and floored to the quantum. The water's lid sits
+// kHorizonLidVox under the line, beneath the far ring's own lid. Past the far
+// ring a metre is nothing; inside it, everything here is buried.
+//
+// FOREST IS A CANOPY (user 2026-10-01, at Tahoe, of the first cut: "the LODS
+// broke" -- every wooded ridge past 768 m was bare painted ground, a lime and
+// dark checkerboard where the far ring's trees stopped). The measured crowns
+// (the lidar's .vbtrees) are laid over the tile as DOMES -- each tree its height
+// at its centre, falling off across its crown radius -- and a cell's top is the
+// highest crown over it, in ONE dark foliage tone (the blade ramp's darkest,
+// which is the pines' own foliage; the tropics' forest greens there). Where the
+// tile overlaps the far ring (at most ~290 m of it) the canopy stands among the
+// ring's real trees, at their own height -- a forest seen from that far is that.
+// Cells with no crown keep the ground, never a bright blade tip.
+//
+// ONE MESH PER MATERIAL TABLE (slotOf: 0 the wood's, 1 desert, 2 arctic, 3
+// tropics): a tile can cross a seam, and a table is per instance.
+// ---------------------------------------------------------------------------
+constexpr int kHorizonSinkVox = 10;   // 1 m under the lowest corner
+constexpr int kHorizonLidVox = 3;     // the water's lid 0.3 m under its line
+
+struct HorizonMesh {
+    VoxMesh m[4];
+    bool any() const { return m[0].triCount() + m[1].triCount() + m[2].triCount() + m[3].triCount() > 0; }
+};
+
+template <typename SlotOf>
+inline void meshHorizonTile(const VoxelTerrain &t, int I0, int J0, int n, int S, LodScratch &sc, HorizonMesh &out,
+                            const SlotOf &slotOf) {
+    const float s = VOXEL_M;
+    const int Q = std::max(2, S / 4);        // the height quantum: a quarter cell
+    const int PC = n + 3;                    // corners -1..n+1
+    const int P1 = n + 2;                    // cells -1..n
+    TerrainMemo &memo = sc.memo;
+    sc.raw.resize(size_t(PC) * PC);          // corner heights
+    sc.q.resize(size_t(P1) * P1);            // the cell's top
+    sc.line.resize(size_t(P1) * P1);         // the cell's lake line
+    sc.wet.resize(size_t(P1) * P1);
+    sc.top.resize(size_t(P1) * P1);          // top face material
+    sc.wall.resize(size_t(P1) * P1);         // wall material
+    sc.blade.resize(size_t(P1) * P1);        // the strand code of the top, 0 = none
+    std::vector<uint8_t> slot(size_t(P1) * P1);
+    // THE CANOPY: the highest measured crown over each cell, metres above its ground
+    std::vector<float> crown(size_t(P1) * P1, 0.0f);
+    std::vector<uint8_t> leafy(size_t(P1) * P1, 0);   // the cell is a block of canopy: its walls are foliage too
+    {
+        const float cellM = float(S) * VOXEL_M;
+        const float X0 = float(I0 - S) * VOXEL_M, Z0 = float(J0 - S) * VOXEL_M;   // cell -1's corner
+        const float X1 = X0 + float(P1) * cellM, Z1 = Z0 + float(P1) * cellM;
+        const float pad = 8.0f;
+        const int c0x = int(std::floor((X0 - pad) / CHUNK_M)), c1x = int(std::floor((X1 + pad) / CHUNK_M));
+        const int c0z = int(std::floor((Z0 - pad) / CHUNK_M)), c1z = int(std::floor((Z1 + pad) / CHUNK_M));
+        for (int cz = c0z; cz <= c1z; ++cz)
+            for (int cx = c0x; cx <= c1x; ++cx) {
+                const std::vector<uint32_t> *in = t.lidarTreesIn(cx, cz);
+                if (!in) continue;
+                for (uint32_t ti : *in) {
+                    const auto &tr = t.lidarTree(ti);
+                    if (tr.h < 4.0f) continue;   // shrubs are ground at this range
+                    const float reach = std::max(tr.r, 0.5f * cellM);
+                    const int a0 = std::max(0, int(std::floor((tr.x - reach - X0) / cellM)));
+                    const int a1 = std::min(P1 - 1, int(std::floor((tr.x + reach - X0) / cellM)));
+                    const int b0 = std::max(0, int(std::floor((tr.z - reach - Z0) / cellM)));
+                    const int b1 = std::min(P1 - 1, int(std::floor((tr.z + reach - Z0) / cellM)));
+                    for (int b = b0; b <= b1; ++b)
+                        for (int a = a0; a <= a1; ++a) {
+                            const float dx = X0 + (float(a) + 0.5f) * cellM - tr.x, dz = Z0 + (float(b) + 0.5f) * cellM - tr.z;
+                            const float d = std::sqrt(dx * dx + dz * dz) / (reach + 0.35f * cellM);
+                            if (d > 1.0f) continue;
+                            float &c = crown[size_t(b) * P1 + size_t(a)];
+                            c = std::max(c, tr.h * (1.0f - 0.35f * d * d));
+                        }
+                }
+            }
+    }
+    auto IC = [&](int a, int b) { return size_t(b + 1) * PC + size_t(a + 1); };
+    auto I1 = [&](int a, int b) { return size_t(b + 1) * P1 + size_t(a + 1); };
+
+    for (int b = -1; b <= n + 1; ++b)
+        for (int a = -1; a <= n + 1; ++a) sc.raw[IC(a, b)] = t.heightVox(I0 + a * S, J0 + b * S, memo);
+
+    const CoverField &cv = t.cover();
+    for (int b = -1; b <= n; ++b)
+        for (int a = -1; a <= n; ++a) {
+            const int ci = I0 + a * S + S / 2, cj = J0 + b * S + S / 2;
+            const float x = t.wx(ci), z = t.wx(cj);
+            const int hc = t.heightVox(ci, cj, memo);
+            const int ln = t.lakeLineAt(x, z, memo);
+            const int c00 = sc.raw[IC(a, b)], c10 = sc.raw[IC(a + 1, b)], c01 = sc.raw[IC(a, b + 1)],
+                      c11 = sc.raw[IC(a + 1, b + 1)];
+            const int lo = std::min(std::min(std::min(c00, c10), std::min(c01, c11)), hc);
+            const bool w = t.deepWet(hc, ln);
+            int q;
+            if (w) {
+                q = std::min(lo, ln - kHorizonLidVox - 1);
+            } else {
+                q = floorDiv(lo - kHorizonSinkVox + 1, Q) * Q - 1;
+                // a dry shore cell never sinks under its water's lid: no dark notch at a beach
+                if (ln != VoxelTerrain::kNoWaterVox && q < ln - kHorizonLidVox) q = ln - kHorizonLidVox;
+            }
+            const int slope = std::max(std::abs(c10 - c00) + std::abs(c11 - c01), std::abs(c01 - c00) + std::abs(c11 - c10)) /
+                              (2 * S);
+            const uint8_t tm = t.topMaterial(ci, cj, hc, slope, memo);
+            uint8_t surf = tm, code = 0;
+            const float crownM = w ? 0.0f : crown[I1(a, b)];
+            if (crownM > 0.0f) {
+                // the canopy's top: the crowns over this cell, on its TRUE ground (not the
+                // sunk one), quantised; the cell becomes a block of foliage
+                q = std::max(q, floorDiv(lo + int(crownM * 10.0f) + 1, Q) * Q - 1);
+                leafy[I1(a, b)] = 1;
+            }
+            if (!w) {
+                const float can = t.lidarCanopy(x, z);
+                const bool forest = crownM > 0.0f ||
+                    (can < 0.0f && cv.ok() && cv.at(x, z) == CoverField::Forest && slope < 2);
+                if (forest && t.tropicsAt(x, z)) {
+                    // the tropics' ramp has its own wet-forest greens (entries 4/5)
+                    surf = uint8_t(mat::GROUND_0 + 4 + (hashUnit(0xC40Bu, hashU32(uint32_t(ci), uint32_t(cj))) < 0.4f ? 1 : 0));
+                } else if (forest) {
+                    // THE CODE IS THE ROW THE SHADE IS READ AT (Trace groundShade:
+                    // row = face row - base). Base at the face's own row is the
+                    // ramp's darkest -- a crown in shade -- one under it the next.
+                    surf = t.bladeMaterial(ci, cj);
+                    code = strandCodeFor(q - (hashUnit(0xC40Bu, hashU32(uint32_t(ci), uint32_t(cj))) < 0.35f ? 1 : 0));
+                } else if (can >= 0.0f && can > 0.25f) {
+                    // crowns too small to raise, or the gaps between them: the ground in shade
+                    surf = tm;
+                } else {
+                    float glo = 0.0f, ghi = 0.0f;
+                    const float p = t.grassDensityAt(ci, cj, tm, memo, &glo, &ghi);
+                    if (p > 0.0f &&
+                        hashUnit(0x6A7Fu, hashU32(uint32_t(ci), uint32_t(cj))) < std::min(1.0f, p * kFarGrassSeen)) {
+                        const int rows = std::max(1, std::min(24, int(0.5f * (glo + ghi) + 0.5f)));
+                        surf = t.bladeMaterial(ci, cj, rows, tm, memo);
+                        code = strandCodeFor(q - 1);   // a blade's lower third: a sward from afar, never its lit tip
+                    }
+                }
+            }
+            sc.q[I1(a, b)] = q;
+            sc.line[I1(a, b)] = ln;
+            sc.wet[I1(a, b)] = w ? 1u : 0u;
+            sc.top[I1(a, b)] = surf;
+            sc.wall[I1(a, b)] = tm;
+            sc.blade[I1(a, b)] = code;
+            const int sl = slotOf(x, z);   // < 0: outside the measured world, not drawn
+            slot[I1(a, b)] = uint8_t(sl < 0 ? 255 : std::min(3, sl));
+        }
+
+    auto Q_ = [&](int a, int b) { return sc.q[I1(a, b)]; };
+    for (int b = 0; b < n; ++b)
+        for (int a = 0; a < n; ++a) {
+            if (slot[I1(a, b)] == 255) continue;
+            VoxMesh &m = out.m[slot[I1(a, b)]];
+            const int top = Q_(a, b);
+            const float x0 = float(I0 + a * S) * s, x1 = float(I0 + (a + 1) * S) * s;
+            const float z0 = float(J0 + b * S) * s, z1 = float(J0 + (b + 1) * S) * s;
+            const float y = float(top + 1) * s;
+            m.addQuad({x0, y, z0}, {x0, y, z1}, {x1, y, z1}, {x1, y, z0}, sc.top[I1(a, b)], face::POS_Y, sc.blade[I1(a, b)]);
+            if (sc.wet[I1(a, b)]) {
+                const float yw = float(sc.line[I1(a, b)] + 1 - kHorizonLidVox) * s;
+                m.addQuad({x0, yw, z0}, {x0, yw, z1}, {x1, yw, z1}, {x1, yw, z0}, mat::WATER, face::POS_Y);
+            }
+            // walls down to each lower neighbour (a tile's border walls down a skirt)
+            static const int kDa[4] = {1, -1, 0, 0};
+            static const int kDb[4] = {0, 0, 1, -1};
+            for (int d = 0; d < 4; ++d) {
+                const int an = a + kDa[d], bn = b + kDb[d];
+                const bool inside = an >= 0 && an < n && bn >= 0 && bn < n && slot[I1(an, bn)] != 255;
+                const int nb = inside ? Q_(an, bn) : std::min(Q_(an, bn), top) - 2 * Q - 8;
+                if (top <= nb) continue;
+                // A WOODED SLOPE IS GREEN FROM THE SIDE TOO: the crown colour
+                // runs down the wall (code and all); bare ground shows its own
+                // material for two cells, then rock -- only a real cliff is grey.
+                const bool foliage = leafy[I1(a, b)] != 0 || (sc.blade[I1(a, b)] != 0 && !sc.wet[I1(a, b)]);
+                const uint8_t tm = foliage ? sc.top[I1(a, b)] : sc.wall[I1(a, b)];
+                const float y0 = float(nb + 1) * s, y1 = float(top + 1) * s;
+                const float ym = foliage ? y0 : std::max(y0, y1 - float(2 * S) * s);
+                const uint8_t wc = 0;   // a wall reads the floor's scatter, never a blade row
+                auto wall = [&](float lo, float hi, uint8_t mtl, uint8_t code) {
+                    if (hi <= lo) return;
+                    switch (d) {
+                        case 0: m.addQuad({x1, lo, z0}, {x1, hi, z0}, {x1, hi, z1}, {x1, lo, z1}, mtl, face::POS_X, code); break;
+                        case 1: m.addQuad({x0, lo, z0}, {x0, lo, z1}, {x0, hi, z1}, {x0, hi, z0}, mtl, face::NEG_X, code); break;
+                        case 2: m.addQuad({x0, lo, z1}, {x1, lo, z1}, {x1, hi, z1}, {x0, hi, z1}, mtl, face::POS_Z, code); break;
+                        default: m.addQuad({x0, lo, z0}, {x0, hi, z0}, {x1, hi, z0}, {x1, lo, z0}, mtl, face::NEG_Z, code); break;
+                    }
+                };
+                wall(ym, y1, tm, wc);
+                wall(y0, ym, mat::ROCK, 0);
+            }
+        }
 }
 
 }  // namespace v2

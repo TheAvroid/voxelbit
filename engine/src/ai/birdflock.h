@@ -509,8 +509,9 @@ class BirdFlock {
             // properly out.
             // ...AND OVER THE ICE, on the same line: a songbird over a glacier
             // is as far from its trees as one over the dunes.
-            if (terrain_ && maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticAny(b->x, b->z)) >=
-                                kSongDesertOut)
+            // ...AND OVER THE TROPICS (2026-10-01): its perched toucans are its birds
+            if (terrain_ && maxf(maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticAny(b->x, b->z)),
+                                 terrain_->tropicsMapAt(b->x, b->z)) >= kSongDesertOut)
                 b->live = false;
             // A PINK BIRD OUT OVER THE PINES IS THE SAME MISTAKE REVERSED, and
             // the same 0.85 line handles it: once it is properly out of the
@@ -583,8 +584,8 @@ class BirdFlock {
             // one, which is the same species the PERCHED birds already deal
             // there. Without the split the blossom got the desert's answer and
             // had no flyers of any colour.
-            if (terrain_ && maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticAny(b->x, b->z)) >=
-                                kSongDesertIn) {
+            if (terrain_ && maxf(maxf(terrain_->desertMix(b->x, b->z), terrain_->arcticAny(b->x, b->z)),
+                                 terrain_->tropicsMapAt(b->x, b->z)) >= kSongDesertIn) {
                 b->live = false;
                 return;
             }

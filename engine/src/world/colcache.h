@@ -119,7 +119,11 @@ class ColumnCache {
             } else {
                 TerrainMemo memo;
                 if (e.h == kUnset) e.h = t.heightVox(i, j, memo);
-                e.sand = isSand(t.topMaterial(i, j, e.h, memo)) ? 1 : 0;
+                // ...AND THE TROPICS' BEACH (2026-10-02, user: "keep all of the life
+                // off the beach of the tropics"): its gold sand is the block's ramp
+                // entry 8/9, not mat::SAND, so the material test called it ground
+                e.sand = (isSand(t.topMaterial(i, j, e.h, memo)) ||
+                          (t.hasTropicsMap() && t.tropicsAt(x, z) && t.tropicsBeach(x, z))) ? 1 : 0;
             }
         }
         return e.sand != 0;

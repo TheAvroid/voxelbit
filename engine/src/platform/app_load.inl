@@ -128,6 +128,9 @@
         // radius every direction is guaranteed to reach is about a chunk and
         // a bit short of R chunks: the haze has to be complete by there.
         opt_.r.farEdge = (float(maxi(world_.viewChunks, world_.farChunks)) - 1.2f) * CHUNK_M;
+        // ...or the horizon's, which goes on for kilometres past it (2026-10-01)
+        world_.horizonM = opt_.horizonM;
+        if (world_.horizonM > 0.0f) opt_.r.farEdge = maxf(opt_.r.farEdge, world_.horizonM);
         if (opt_.r.aerialSigma <= 0.0f) opt_.r.farEdge = 0.0f;   // --haze 0: see the world bare
         world_.terrain.grassMinRows = maxi(1, opt_.grassMin);
         world_.terrain.grassMaxRows = maxi(opt_.grassMin, opt_.grassMax);
@@ -265,6 +268,11 @@
                                 if (const auto *db = world_.terrain.joinBlock("desert")) world_.terrain.buildDesertRegion(db->x1);
                                 // ...AND THE ARCTIC, EAST OF EVERYTHING (2026-09-29) -- its seam is its WEST edge.
                                 if (const auto *ab = world_.terrain.joinBlock("arctic")) world_.terrain.buildArcticRegion(ab->x0);
+                                // ...AND THE ISLAND, east of the pines across its strait (2026-10-01).
+                                if (const auto *ib = world_.terrain.joinBlock("tropics")) {
+                                    world_.terrain.buildTropicsRegion(ib->x0);
+                                    opt_.r.tropicsWaterX = ib->x0;   // its Gulf water, see V6Params
+                                }
                                 if (const auto *ob = world_.terrain.joinBlock("oak")) world_.terrain.buildOakRegion(ob->x1);
                             }
                             world_.terrain.buildBirchRegion(birchSeam);

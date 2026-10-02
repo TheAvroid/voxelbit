@@ -126,3 +126,51 @@ hit.wav, kill.wav -- the engine's own (not part of this set).
 bear_growl_1.mp3, bear_growl_2.mp3  <-  U.S. Fish & Wildlife Service bear growls (public domain; CC0 repost https://opengameart.org/node/132772), trimmed and levelled
 bear_huff_1.mp3, bear_huff_2.mp3  <-  National Park Service, Yosemite NP, Sentinel Rock 2006-07-06, "American Black Bear inspecting recording equipment, sniffing and huffing" (https://acousticatlas.org/item/657, courtesy of the NPS; a federal work), cut, de-hissed and levelled
 bear_roar_1.mp3, bear_roar_2.mp3, bear_roar_3.mp3  <-  National Park Service, Yellowstone NP sound library, "Grizzly Bear's Roar" (NPS & MSU Acoustic Atlas / Jennifer Jerrett, 2016-06-26), https://www.nps.gov/yell/learn/photosmultimedia/grizzlysounds.htm -- public domain; cut, high-passed, de-hissed and levelled
+
+-- The tropics (2026-10-01): Freesound, CC0 (public domain dedication) --
+monkey_1.mp3, monkey_2.mp3, monkey_3.mp3  <-  "Mona Aranya Negra" by museuciencies (Museu de
+  Ciencies Naturals de Barcelona), https://freesound.org/s/505993/ -- a Guiana spider
+  monkey's repertoire of vocalisations, Barcelona Zoo, 1985: whinnies and squeaks at
+  0.3, 4.5 and 19.3 s.
+monkey_4.mp3  <-  "Primates - Geoffroy's Spider Monkey; Drawn-out Squeak" by TheKingOfGeeks360,
+  https://freesound.org/s/850013/
+toucan_1.mp3, toucan_2.mp3, toucan_3.mp3  <-  "Toucans calling" by zachrau,
+  https://freesound.org/s/812935/ -- two toucans calling, La Fortuna, Costa Rica
+  (Olympus LS-14): croak series at 0.5, 4.9 and 19.9 s.
+toucan_4.mp3  <-  "Toucans - Keel-billed Toucan" by TheKingOfGeeks360, https://freesound.org/s/845715/
+  Each take: high-passed, the recording's own floor (its quietest fifth) subtracted
+  (noisereduce), band-limited, cut, faded and levelled to -18 LUFS. (The 128 kbps
+  previews were the source.)
+
+-- The tropics' parrots, apes and cats (2026-10-02) --
+macaw_1, macaw_2, macaw_3.mp3  <-  "Macaw Parrot screaming in a park" by felix.blume, https://freesound.org/s/504988/
+  (CC0) -- two macaws (Ara) flying over the Parque da Aclimacao, Sao Paulo: screams at 5.8, 8.5 and 11.9 s.
+macaw_4.mp3  <-  "Macaws at Dawn, Fazenda in Goias, Brazil" by marc.o, https://freesound.org/s/426274/ (CC0) --
+  wild macaws at dawn: the call at 2.6 s.
+cockatoo_1, cockatoo_2, cockatoo_3.mp3  <-  "Sulphur Crested Cockatoo" by jacques.devosmalan,
+  https://freesound.org/s/783046/ (CC0) -- recorded in the Adelaide Hills: screeches at 19.2, 10.5 and 13.0 s.
+cockatoo_4.mp3  <-  "COCKATOO CALLS.wav" by Alex_hears_things (needle media / A. Fitzwater),
+  https://freesound.org/s/376812/ (CC0) -- Brisbane, Sennheiser MKH815: the call at 7.0 s.
+gorilla_1.mp3, gorilla_roar_1.mp3  <-  "Gorillaschrei.wav" by J0ck0, https://freesound.org/s/397054/ (CC0) --
+  "the roar of an alpha gorilla, recorded in a zoo in middle Germany".
+gorilla_2.mp3, gorilla_roar_2.mp3  <-  the same roar, resampled to 0.80 (a fifth deeper).
+gorilla_beat_1, gorilla_beat_2.mp3  <-  built from "Chest banging.wav" by shutup_outcast,
+  https://freesound.org/s/367821/ (CC0): five real chest thumps cut one by one and laid out as a silverback's
+  drumming bout (12 and 10 beats, quickening), band-lifted at 0.4-1.1 kHz for the cupped hands' hollow
+  "pok", with a short forest tail. (No CC0/CC-BY recording of a gorilla's own chest beat was found.)
+orangutan_1, orangutan_2.mp3  <-  "'Raspberry' nest call from Sabangau" (S2 Audio), orangutan_3.mp3 <- "'Throat
+  scrape' mother-infant call from Tuanan" (S4 Audio), orangutan_4.mp3 <- "'Nest-smack' nest call from Tuanan"
+  (S1 Audio), from Wich SA, Krutzen M, Lameira AR, et al. (2012) "Call Cultures in Orang-Utans?" PLoS ONE 7(5):
+  e36180, https://doi.org/10.1371/journal.pone.0036180 -- CC BY 2.5, via Wikimedia Commons. Wild orangutans.
+jaguar_1.mp3  <-  "Jaguar saw.flac", the "saw" call of a jaguar, extracted by Wikimedia Commons from a video by
+  About Zoos at Attica Zoological Park, Greece -- CC BY 4.0,
+  https://commons.wikimedia.org/wiki/File:Jaguar_saw.flac
+jaguar_2.mp3  <-  the same two grunts laid out as the call's full series of six, each quieter.
+jaguar_3.mp3, jaguar_snarl_2.mp3  <-  "G12-45-Tiger Hiss and Growl.wav" by craigsmith,
+  https://freesound.org/s/437978/ (CC0) -- Hollywood optical/mag effects of the 1930s-60s, transferred by
+  USC Cinema; growls at 13.6 and 1.3 s, resampled to 0.85 and 0.88.
+jaguar_snarl_1.mp3  <-  "S27-06 Panther and wild boar fight.wav" by craigsmith, https://freesound.org/s/675428/
+  (CC0) -- the same archive: the snarl at 13.1 s.
+  Each take: high-passed, the recording's own floor subtracted (noisereduce), band-limited, cut, faded and
+  levelled to -18 LUFS. (Freesound's 128 kbps previews were the source.) The panther, a melanistic jaguar,
+  speaks with the jaguar's voice.

@@ -2898,8 +2898,9 @@
         }
         player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
         pos_ = player_.eyePosition();
-        if (!world_.terrain.desert()) {
-            std::printf("  SKIPPED -- the hunters are desert only; run with --desert\n");
+        // (the tropics' jaguar and panther hunt too, 2026-10-02)
+        if (!world_.terrain.desert() && !world_.terrain.hasTropicsMap()) {
+            std::printf("  SKIPPED -- the hunters are the desert's and the tropics'; run with --desert or --tahoe\n");
             return;
         }
         warmLife(player_.pos, 3);
@@ -3683,7 +3684,7 @@
         // the same integer. If a row has the wrong one, two names return the
         // same animal and a name with fish in the lake returns nothing.
         {
-            int byFish[16] = {};
+            int byFish[32] = {};
             int pads = 0, flies = 0;
             lake_.census(byFish, &pads, &flies);
             std::printf("\n  -- the lake's own census, against the table --\n");

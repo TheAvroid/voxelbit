@@ -102,6 +102,20 @@ class LifeVoices {
             const int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
             if (c >= 0) roar_[roars_++] = c, ++n;
         }
+        // ...AND THE TROPICS' (2026-10-02): the silverback's roar when he charges, the
+        // jaguar's snarl (the panther's too), and the silverback's CHEST BEAT
+        for (int k = 0; k < 2; ++k) {
+            char nm[32];
+            std::snprintf(nm, sizeof(nm), "gorilla_roar_%d", k + 1);
+            int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
+            if (c >= 0) apeRoar_[apeRoars_++] = c, ++n;
+            std::snprintf(nm, sizeof(nm), "jaguar_snarl_%d", k + 1);
+            c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
+            if (c >= 0) catRoar_[catRoars_++] = c, ++n;
+            std::snprintf(nm, sizeof(nm), "gorilla_beat_%d", k + 1);
+            c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
+            if (c >= 0) beat_[beats_++] = c, ++n;
+        }
         crickets_.open(dev, dir + "/life/crickets.mp3", kCricketGain, /*palindrome=*/true);
         std::printf("  life     %d call(s) from the NPS sound gallery -- see sound/life/CREDITS.txt\n", n);
         return n > 0;
@@ -122,13 +136,30 @@ class LifeVoices {
     //    bear roars ... high quality") -- NPS Yellowstone's grizzlies on a
     //    bison carcass, see CREDITS.txt. Played when one is provoked, `distM`
     //    away: loud up close, gone by kRoarRangeM.
-    void roar(const Vec3 &at, float distM) {
-        if (roars_ == 0 || distM > kRoarRangeM) return;
-        roarNext_ = (roarNext_ + 1) % roars_;   // each provocation the next take
+    // ...WHOSE roar: `what` is the struck animal's name -- a gorilla roars as
+    // its silverback comes, a jaguar or panther snarls; the rest are bears.
+    void roar(const Vec3 &at, float distM, const char *what = "bear") {
+        if (distM > kRoarRangeM) return;
+        const std::string w = what ? what : "bear";
+        if (w == "jaguar") return;   // silent (see the panther's voice row)
+        const bool ape = w == "silverback" || w == "gorilla", cat = w == "panther";
+        const int *set = ape ? apeRoar_ : cat ? catRoar_ : roar_;
+        const int count = ape ? apeRoars_ : cat ? catRoars_ : roars_;
+        if (count == 0) return;
+        roarNext_ = (roarNext_ + 1) % count;   // each provocation the next take
         const float p[3] = {at.x, at.y, at.z};
-        // from the bear, and WITH it as it comes at you -- see follow_
-        const int id = sfx_.playAt(roar_[roarNext_], 1.0f, p, kRoarRangeM, /*floor=*/0.25f);
-        if (id) follow_.push_back({id, &kRoarVoice, at});
+        // from the animal, and WITH it as it comes at you -- see follow_
+        const int id = sfx_.playAt(set[roarNext_ % count], 1.0f, p, kRoarRangeM, /*floor=*/0.25f);
+        if (id) follow_.push_back({id, ape ? &kApeVoice : cat ? &kCatVoice : &kRoarVoice, at});
+    }
+    // THE SILVERBACK'S DISPLAY: the cupped hands on his chest -- the hollow
+    // drumming carries a kilometre in a forest (Wikipedia), so a long range
+    void display(const Vec3 &at, float distM) {
+        if (beats_ == 0 || distM > kBeatRangeM) return;
+        beatNext_ = (beatNext_ + 1) % beats_;
+        const float p[3] = {at.x, at.y, at.z};
+        const int id = sfx_.playAt(beat_[beatNext_], 1.0f, p, kBeatRangeM, /*floor=*/0.2f);
+        if (id) follow_.push_back({id, &kApeVoice, at});
     }
     // WHERE YOU ARE LISTENING FROM -- the eye and the way it looks; every call
     // below is placed against it (user 2026-09-30: "make it surround sound")
@@ -142,7 +173,7 @@ class LifeVoices {
     // `woods` 0..1 how wooded it is where you stand, `swamp` / `desert` their mixes,
     // `water` how near open water is (the soundscape's probe).
     void tick(float dt, const Vec3 &eye, float hour, const std::vector<LifeAt> &who, float woods, float swamp,
-              float desert, float water = 0.0f) {
+              float desert, float water = 0.0f, float tropics = 0.0f) {
         t_ += dt;
         // -- EVERY CALL STILL SOUNDING, FROM WHERE ITS ANIMAL IS NOW -----------
         // (user 2026-10-01: "make the sound louder or quiter depending on the
@@ -229,7 +260,10 @@ class LifeVoices {
             const float place = a.where == 0 ? woods * (1.0f - desert) : a.where == 1 ? swamp
                               : a.where == 2 ? desert : a.where == 4 ? (1.0f - woods) * (1.0f - swamp)
                               : a.where == 5 ? water : 1.0f;
-            const float act = activity(a.when, hour) * place;
+            // ...NONE OF THEM IN THE TROPICS (user 2026-10-02: "get rid of the
+            // songbirds from the tropics"): the dawn chorus, the woodpecker and the
+            // rest are a temperate wood's -- an owl or a coyote over Kualoa likewise
+            const float act = activity(a.when, hour) * place * (1.0f - tropics);
             if (act <= 0.02f || u() > a.perMin / 60.0f * step * act) continue;
             // somewhere off in the trees -- and now from SOMEWHERE: a bearing
             // of its own, 30-70 m out, a little above the eye
@@ -261,7 +295,7 @@ class LifeVoices {
     }
     static constexpr float kTickSec = 0.25f;
     static constexpr float kCricketGain = 0.35f;
-    static constexpr float kRoarGain = 1.0f, kRoarRangeM = 140.0f;
+    static constexpr float kRoarGain = 1.0f, kRoarRangeM = 140.0f, kBeatRangeM = 180.0f;
     static constexpr float kAmbientRangeM = 150.0f, kAmbientG = 1.1f;
     // How far a calling animal may have moved between two frames and still be
     // taken for the same one -- a charging bear is ~10 m/s, so this is ample.
@@ -275,11 +309,15 @@ class LifeVoices {
     static inline const Voice kRoarVoice{{"bear", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
     int roar_[3] = {-1, -1, -1};
     int roars_ = 0, roarNext_ = 0;
+    static inline const Voice kApeVoice{{"silverback", "gorilla", nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
+    static inline const Voice kCatVoice{{"panther", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
+    int apeRoar_[2] = {-1, -1}, catRoar_[2] = {-1, -1}, beat_[2] = {-1, -1};
+    int apeRoars_ = 0, catRoars_ = 0, beats_ = 0, beatNext_ = 0;
 
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[13] = {
+    Voice voices_[20] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_tree", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_pig", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
@@ -289,7 +327,8 @@ class LifeVoices {
         // the whitetail's best-known call (kvgarlic, Freesound, CC0 -- see
         // CREDITS.txt). The elk's bugle stays for the moose only.
         {{"deer", "buck", nullptr, nullptr}, {"deer_1", "deer_2", nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
-        {{"moose", nullptr, nullptr, nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        // (and the ELK itself, 2026-10-02 -- the bugle is its own call)
+        {{"moose", "elk", nullptr, nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
         // THE ADULT BEAR (user 2026-09-30: "higher quality bear sounds") -- two
         // USFWS growls and two NPS Yosemite huffing runs, see CREDITS.txt; the
         // cub keeps the NPS cub recording it always had, on a row of its own.
@@ -303,6 +342,24 @@ class LifeVoices {
         // chorus carries further still, at night. US FWS / NPS, public domain.
         {{"loon", nullptr, nullptr, nullptr}, {"loon_1", "loon_2", "loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
         {{"wolf", nullptr, nullptr, nullptr}, {"wolf_1", "wolf_2", nullptr, nullptr}, {}, 0, 0.25f, 320.0f, kNight, 0.55f, 45.0f, 0},
+        // THE TROPICS' TWO (2026-10-01): the spider monkey's whinnies and squeaks
+        // (a troop calling its members to fruit) and the keel-billed toucan's
+        // croaking "rrrk" series, by day. Freesound CC0 -- see CREDITS.txt.
+        {{"monkey", nullptr, nullptr, nullptr}, {"monkey_1", "monkey_2", "monkey_3", "monkey_4"}, {}, 0, 0.9f, 110.0f, kDay, 0.75f, 7.0f, 0},
+        {{"toucan", nullptr, nullptr, nullptr}, {"toucan_1", "toucan_2", "toucan_3", "toucan_4"}, {}, 0, 0.7f, 140.0f, kDay, 0.65f, 9.0f, 0},
+        // ...AND ITS PARROTS, APES AND CATS (2026-10-02) -- CREDITS.txt: the macaws'
+        // screams (wild ones at dawn in Goias, a pair over a Sao Paulo park), the
+        // sulphur-crested cockatoo's screech (the Adelaide Hills, Brisbane), a zoo
+        // silverback's roar, wild orangutans' calls (a field study's recordings),
+        // and the jaguar's "saw" (the panther is a jaguar: the same voice)
+        // ...THE PANTHER'S ONLY NOW (user 2026-10-02: "remove the cheetah sound
+        // effect" -- the spotted cat, the jaguar, which the user calls the
+        // cheetah): the jaguar neither calls nor snarls. See roar().
+        {{"macaw", nullptr, nullptr, nullptr}, {"macaw_1", "macaw_2", "macaw_3", "macaw_4"}, {}, 0, 0.8f, 160.0f, kDay, 0.70f, 8.0f, 0},
+        {{"cockatoo", nullptr, nullptr, nullptr}, {"cockatoo_1", "cockatoo_2", "cockatoo_3", "cockatoo_4"}, {}, 0, 0.7f, 160.0f, kDay, 0.65f, 9.0f, 0},
+        {{"silverback", "gorilla", nullptr, nullptr}, {"gorilla_1", "gorilla_2", nullptr, nullptr}, {}, 0, 0.35f, 120.0f, kDay, 0.75f, 14.0f, 0},
+        {{"orangutan", nullptr, nullptr, nullptr}, {"orangutan_1", "orangutan_2", "orangutan_3", "orangutan_4"}, {}, 0, 0.5f, 80.0f, kDay, 0.70f, 10.0f, 0},
+        {{"panther", nullptr, nullptr, nullptr}, {"jaguar_1", "jaguar_2", "jaguar_3", nullptr}, {}, 0, 0.3f, 220.0f, kAny, 0.80f, 20.0f, 0},
     };
     Ambient ambient_[12] = {
         {{"owl"}, {}, 0, 1.5f, kNight, 0.55f, 0},
