@@ -214,6 +214,7 @@
 #pragma once
 
 #include "voxel/vox.h"
+#include "core/gensplit.h"   // V2_GEN_DECL_ONLY / V2_GEN_INLINE -- the generators' own translation unit
 
 #include <algorithm>
 #include <array>
@@ -1120,7 +1121,7 @@ inline void pgColonize(std::vector<PgNode> &nodes, const std::vector<PgV3> &attr
     }
 }
 
-inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &sl, bool youngSlot);
+V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &sl, bool youngSlot);
 // One tree: slot `slot` of kPgSlotSpecs, grown in its kPgSlots box.
 inline VoxModel pgTree(uint32_t seed, int slot) {
     return pgTreeFrom(seed, kPgSlotSpecs[size_t(slot)], kPgSlots[size_t(slot)], slot < kPgYoungCount);
@@ -1132,7 +1133,10 @@ inline VoxModel pgTree(uint32_t seed, int slot) {
 // spray where a needle tuft would be, the clumps, the crown's cap. Stems,
 // whorls, limbs, twigs, clumps by space colonisation, the crown cap, the
 // width promise and the ground rule are the pines' own code.
-inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &sl, bool youngSlot) {
+#if V2_GEN_DECL_ONLY
+VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &sl, bool youngSlot);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &sl, bool youngSlot) {
     const int kind = spec.kind, form = spec.form;
     const uint32_t tr = spec.tr;
     auto has = [tr](uint32_t b) { return (tr & b) != 0u; };
@@ -1492,7 +1496,19 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     if (young && form != kPgHigh) baseF *= std::clamp(age * 0.9f, 0.15f, 0.8f);
     if (has(kPgGappy) && !young) baseF += 0.05f;
     if (has(kPgFlag)) baseF = std::min(baseF, r.range(0.14f, 0.28f));
-    const float crownBase = std::max(7.0f, float(H) * baseF);
+    float crownBaseV = std::max(7.0f, float(H) * baseF);
+    // THE TROPICS' LIMBS GO OVER YOUR HEAD (user 2026-10-02: "its very hard to
+    // traverse through dense forest in the tropics ... maybe make the canopies
+    // higher?"). Grown as oaks, they forked and limbed from 0.7-2 m up -- chest
+    // height, and the lidar puts a tree every few metres. Now the first limbs are
+    // at 2.6 m or more (a shrub's at 60% of it, so it keeps a crown): a rain
+    // forest's trees run up clear boles toward the light. NOT THE HAU, the shore
+    // and stream thicket, which is meant to be tangled and grows nowhere else.
+    // V2_TROPICS_LOW_LIMBS=1: the old low limbs, for an A/B.
+    static const bool lowLimbs = std::getenv("V2_TROPICS_LOW_LIMBS") != nullptr;
+    if (pgIsTropics(kind) && kind != kPgHau && !lowLimbs)
+        crownBaseV = std::max(crownBaseV, std::min(26.0f, float(H) * 0.6f));
+    const float crownBase = crownBaseV;
 
     if (has(kPgMulti)) {
         // THE WHITEBARK CLUMP: several stems from one root crown -- often
@@ -3367,6 +3383,7 @@ inline VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &
     }
     return pgFinish(g, pal);
 }
+#endif
 
 // ============================================================================
 // BIRCHES -- paper birch and quaking aspen, for the wet basins and lake shores
@@ -3831,7 +3848,10 @@ inline VoxModel pgBirch(uint32_t seed, const PgBirchSlot &sl) {
 // Fifty pines, in slot order (see kPgSlots). Grown on every hardware thread:
 // each tree has its own seed and its own grid, so the order they finish in
 // changes nothing and the set is as deterministic as it was single-threaded.
-inline std::vector<VoxModel> generatePines(uint32_t seed) {
+#if V2_GEN_DECL_ONLY
+std::vector<VoxModel> generatePines(uint32_t seed);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed) {
     using namespace pinegen;
     std::vector<VoxModel> out(kPgSlots.size());
     std::atomic<size_t> next{0};
@@ -3847,6 +3867,7 @@ inline std::vector<VoxModel> generatePines(uint32_t seed) {
     for (std::thread &t : pool) t.join();
     return out;
 }
+#endif
 
 // Sixteen birches and aspens, in slot order: slot k replaces
 // game/assets/foilage/birch_trees/(k+1).vox (see kPgBirchSlots).
@@ -3866,7 +3887,10 @@ inline std::vector<VoxModel> generatePines(uint32_t seed) {
 // it, the birches then share it, so the full palette pays nothing. The model
 // grows three voxels taller to hold the cap; its base is untouched, so it stands
 // exactly where the bare tree would.
-inline VoxModel pgSnowDressed(const VoxModel &m, uint32_t seed) {
+#if V2_GEN_DECL_ONLY
+VoxModel pgSnowDressed(const VoxModel &m, uint32_t seed);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel pgSnowDressed(const VoxModel &m, uint32_t seed) {
     VoxModel s;
     s.sx = m.sx, s.sy = m.sy, s.sz = m.sz + 3;
     s.pal = m.pal;
@@ -3902,6 +3926,7 @@ inline VoxModel pgSnowDressed(const VoxModel &m, uint32_t seed) {
         }
     return s;
 }
+#endif
 
 inline std::vector<VoxModel> generateBirches(uint32_t seed) {
     using namespace pinegen;
@@ -3915,7 +3940,10 @@ inline std::vector<VoxModel> generateBirches(uint32_t seed) {
 // One small cone, 3 x 3 x 5: the tip at z=0 on the centre column, rings of
 // scales at z=1..3, the stalk at z=4 -- the pinecone.vox layout, which is hung
 // by its TOP from a perch. Uses pinecone.vox's own seven browns.
-inline VoxModel generatePinecone(uint32_t seed) {
+#if V2_GEN_DECL_ONLY
+VoxModel generatePinecone(uint32_t seed);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel generatePinecone(uint32_t seed) {
     using namespace pinegen;
     PgRng r(pgHash(seed ^ 0xc0e5eedu));
     const PgCol browns[7] = {{96, 68, 43},  {102, 73, 47}, {109, 78, 50}, {121, 89, 57},
@@ -3947,12 +3975,16 @@ inline VoxModel generatePinecone(uint32_t seed) {
     }
     return m;
 }
+#endif
 
 // The contract, checked: one 26-connected component reached from z=0; a
 // non-empty z=0 layer of bark near the x/y centre; every colour clearly needle
 // (g >= max(r,b)+8) or clearly bark (g+5 <= max(r,b)), at least one bark and --
 // for anything tree-sized -- at least one needle colour; at most 12 colours.
-inline bool pineGenSelfCheck(const VoxModel &m, std::string *why) {
+#if V2_GEN_DECL_ONLY
+bool pineGenSelfCheck(const VoxModel &m, std::string *why);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE bool pineGenSelfCheck(const VoxModel &m, std::string *why) {
     auto fail = [&](const std::string &s) {
         if (why) *why = s;
         return false;
@@ -4017,5 +4049,6 @@ inline bool pineGenSelfCheck(const VoxModel &m, std::string *why) {
     if (why) why->clear();
     return true;
 }
+#endif
 
 }  // namespace v2

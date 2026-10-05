@@ -1,5 +1,6 @@
 {
- "drop": 0.3,
- "length": 1.0,
- "source": "macaw.glb (Mateus Schwaab, CC-BY)"
+ "drop": 0.1,
+ "source": "source/wip/life/birds/parrot.vox: perched \"cockatoo\" model 0, flight \"cockatoo\" (the user); motion by tools/import_parrots.py",
+ "turn_at": 6,
+ "flight": "the user's models [0, 1, 2, 2, 1, 0, 0], glide 1, flare 2"
 }

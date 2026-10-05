@@ -128,6 +128,8 @@ class Streamline {
     bool hasFrameGeneration() const { return false; }
     static bool swapchainIsProxied() { return false; }
     bool hasReflex() const { return false; }
+    bool reflexLowLatency() const { return false; }
+    void setReflexLowLatency(bool) {}
     const std::string &status() const { return s_status; }
     const std::string &featureReport() const { return s_status; }
     bool setFrameGeneration(FrameGen, Falcor::uint2, Falcor::uint2) { return false; }
@@ -1019,10 +1021,35 @@ class Streamline {
     // Reflex in its low-latency mode. Switched on rather than left to the
     // driver because frame generation depends on it -- and because it is the
     // one setting in this engine that makes the mouse feel different.
+    // -- ...AND A SWITCH FOR IT (2026-10-04 pass, user: "find lossless fps",
+    //    "we're looking for smooth experience") ------------------------------
+    // Headless, on the same GPU work, the low-latency sleep measured 59 fps
+    // with a 31 ms frame every 13-16 (p95 30.8 ms) against 63 fps and none
+    // (p95 21.6 ms) with Reflex off: its pacing leaves the GPU idle. A hidden
+    // window never runs frame generation, which needs Reflex, so the trade is
+    // the player's to judge -- Settings > Reflex, or V2_REFLEX=off|boost to
+    // start that way.
+    // ON BY DEFAULT AGAIN (user 2026-10-04, the same evening: "2x fg with low
+    // latency feels the best" / "with low latency on by default") -- frame
+    // generation paces its frames on it and it takes back the frame of input
+    // lag generation adds. V2_REFLEX=off starts without it; Settings > Reflex.
+    bool reflexOn_ = [] {
+        const char *rm = std::getenv("V2_REFLEX");
+        return !(rm && std::strcmp(rm, "off") == 0);
+    }();
+  public:
+    bool reflexLowLatency() const { return reflexOn_; }
+    void setReflexLowLatency(bool on) {
+        reflexOn_ = on;
+        enableReflex();
+    }
+  private:
     void enableReflex() {
         if (!slReflexSetOptions_) return;
         sl::ReflexOptions o{};
-        o.mode = sl::ReflexMode::eLowLatency;
+        o.mode = reflexOn_ ? sl::ReflexMode::eLowLatency : sl::ReflexMode::eOff;
+        if (const char *rm = std::getenv("V2_REFLEX"))
+            if (reflexOn_ && std::strcmp(rm, "boost") == 0) o.mode = sl::ReflexMode::eLowLatencyWithBoost;
         o.useMarkersToOptimize = true;
         o.virtualKey = 0;
         o.frameLimitUs = 0;

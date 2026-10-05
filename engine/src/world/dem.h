@@ -347,6 +347,34 @@ public:
     // the postings the ground is built from.
     float cellAsl(int i, int j) const { return g_[size_t(j) * size_t(w_) + size_t(i)]; }
     void setCellAsl(int i, int j, float asl) { g_[size_t(j) * size_t(w_) + size_t(i)] = asl; }
+
+    // -- THE SAMPLES AGAIN, FROM THE FILE, IN PLACE (live.bat's /reloadterrain) --
+    //
+    // (user 2026-10-04: "but you should be able to write in real time? right?")
+    // The file is read once at load and closed, so a tool that edits it
+    // (tools/tropics/*.py) changes nothing in a running game. This re-reads the
+    // samples into the SAME buffer -- same size, or it refuses -- so no pointer
+    // to them moves; everything derived at load (the border mean, min/max from
+    // the header, the origin) is left as it was, which is right for an edit
+    // INSIDE the grid. Readers on other threads may see a mix of old and new
+    // heights for the moment it takes; the re-mesh that follows settles it.
+    // The raw samples and one setter by flat index -- for the live build's
+    // file watcher (platform/livereload.h), which diffs the file on its own
+    // thread and hands the main thread only the cells that changed.
+    const float *samples() const { return g_.data(); }
+    size_t sampleCount() const { return g_.size(); }
+    void setSample(size_t k, float asl) { g_[k] = asl; }
+
+    bool reloadSamples(const std::string &path) {
+        FILE *f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        Header hd{};
+        const bool same = fread(&hd, sizeof hd, 1, f) == 1 && memcmp(hd.magic, "VBDEM01", 7) == 0 && hd.w == w_ &&
+                          hd.h == h_ && g_.size() == size_t(hd.w) * size_t(hd.h);
+        const bool ok = same && fread(g_.data(), 4, g_.size(), f) == g_.size();
+        fclose(f);
+        return ok;
+    }
     float cellWorldX(int i) const { return float((double(i) - w_ * 0.5 + 0.5) * mx_ / shrink_ + ox_); }
     float cellWorldZ(int j) const { return float((double(j) - h_ * 0.5 + 0.5) * my_ / shrink_); }
     // ...AND WHAT THE EDIT MOVED. maxM_ and the exterior plain follow the new

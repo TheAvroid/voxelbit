@@ -1,0 +1,70 @@
+{
+ "exclude": [],
+ "clips": {
+  "walk": {
+   "action": "SKM_Chicken|SKM_Chicken|Walk",
+   "frames": 16
+  },
+  "run": {
+   "action": "SKM_Chicken|SKM_Chicken|Run",
+   "frames": 12,
+   "speedup": 2.5
+  },
+  "idle": {
+   "action": "SKM_Chicken|SKM_Chicken|Idle",
+   "frames": 24
+  },
+  "graze": {
+   "action": "SKM_Chicken|SKM_Chicken|Idle2",
+   "frames": 32
+  },
+  "drink": {
+   "action": "SKM_Chicken|SKM_Chicken|Idle2",
+   "frames": 24,
+   "range": [
+    40,
+    110
+   ]
+  },
+  "alert": {
+   "action": "SKM_Chicken|SKM_Chicken|Idle",
+   "frames": 16,
+   "range": [
+    1,
+    40
+   ],
+   "loop": false
+  }
+ },
+ "legCoverage": 0.04,
+ "marks": {
+  "head": "CHICKEN_-Head",
+  "comb": "CHICKEN_-Queue-de-cheval-1",
+  "legs": [
+   "CHICKEN_-L-HorseLink",
+   "CHICKEN_-L-Foot",
+   "CHICKEN_-L-Toe0",
+   "CHICKEN_-L-Toe01",
+   "CHICKEN_-L-Toe1",
+   "CHICKEN_-L-Toe11",
+   "CHICKEN_-L-Toe2",
+   "CHICKEN_-L-Toe21",
+   "CHICKEN_-L-Toe3",
+   "CHICKEN_-L-Toe31",
+   "CHICKEN_-R-HorseLink",
+   "CHICKEN_-R-Foot",
+   "CHICKEN_-R-Toe0",
+   "CHICKEN_-R-Toe01",
+   "CHICKEN_-R-Toe1",
+   "CHICKEN_-R-Toe11",
+   "CHICKEN_-R-Toe2",
+   "CHICKEN_-R-Toe21",
+   "CHICKEN_-R-Toe3",
+   "CHICKEN_-R-Toe31"
+  ]
+ },
+ "eyesFromHead": [
+  0.62,
+  0.5
+ ]
+}

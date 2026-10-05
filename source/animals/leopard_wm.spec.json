@@ -1,0 +1,134 @@
+{
+ "exclude": [],
+ "exclude_materials": [
+  "MI_Leopard_M_Body_01_Fur"
+ ],
+ "clips": {
+  "walk": {
+   "action": "Leopard_M|Leopard_M|Walk-IP",
+   "frames": 24
+  },
+  "run": {
+   "action": "Leopard_M|Leopard_M|Sprint-IP",
+   "frames": 13,
+   "speedup": 0.803
+  },
+  "idle": {
+   "action": "Leopard_M|Leopard_M|Idle_3",
+   "frames": 24
+  },
+  "graze": {
+   "action": "Leopard_M|Leopard_M|Eating_01-IP",
+   "frames": 40
+  },
+  "drink": {
+   "action": "Leopard_M|Leopard_M|Eating_01-IP",
+   "frames": 32,
+   "range": [
+    40,
+    140
+   ]
+  },
+  "alert": {
+   "action": "Leopard_M|Leopard_M|Sneak-IP",
+   "frames": 24
+  }
+ },
+ "marks": {
+  "head": [
+   "RigHead",
+   "RigJaw1",
+   "RigLEye1",
+   "RigREye1",
+   "RigLEyelid1",
+   "RigREyelid1"
+  ],
+  "tail": [
+   "RigTail1",
+   "RigTail2",
+   "RigTail3",
+   "RigTail4",
+   "RigTail5",
+   "RigTail6"
+  ],
+  "tailtip": [
+   "RigTail6"
+  ],
+  "legs": [
+   "RigLFLeg2",
+   "RigLFLeg3",
+   "RigLFLegAnkle",
+   "RigLBLeg2",
+   "RigLBLeg3",
+   "RigLBLegAnkle",
+   "RigRFLeg2",
+   "RigRFLeg3",
+   "RigRFLegAnkle",
+   "RigRBLeg2",
+   "RigRBLeg3",
+   "RigRBLegAnkle",
+   "RigLFLegDigit11",
+   "RigLFLegDigit12",
+   "RigLFLegDigit1Claw",
+   "RigLFLegDigit21",
+   "RigLFLegDigit22",
+   "RigLFLegDigit2Claw",
+   "RigLFLegDigit31",
+   "RigLFLegDigit32",
+   "RigLFLegDigit3Claw",
+   "RigLFLegDigit41",
+   "RigLFLegDigit42",
+   "RigLFLegDigit4Claw",
+   "RigLFLegDigit51",
+   "RigLFLegDigit52",
+   "RigLFLegDigit5Claw",
+   "RigLBLegDigit11",
+   "RigLBLegDigit12",
+   "RigLBLegDigit1Claw",
+   "RigLBLegDigit21",
+   "RigLBLegDigit22",
+   "RigLBLegDigit2Claw",
+   "RigLBLegDigit31",
+   "RigLBLegDigit32",
+   "RigLBLegDigit3Claw",
+   "RigLBLegDigit41",
+   "RigLBLegDigit42",
+   "RigLBLegDigit4Claw",
+   "RigLBLegDigit51",
+   "RigLBLegDigit52",
+   "RigLBLegDigit5Claw",
+   "RigRFLegDigit11",
+   "RigRFLegDigit12",
+   "RigRFLegDigit1Claw",
+   "RigRFLegDigit21",
+   "RigRFLegDigit22",
+   "RigRFLegDigit2Claw",
+   "RigRFLegDigit31",
+   "RigRFLegDigit32",
+   "RigRFLegDigit3Claw",
+   "RigRFLegDigit41",
+   "RigRFLegDigit42",
+   "RigRFLegDigit4Claw",
+   "RigRFLegDigit51",
+   "RigRFLegDigit52",
+   "RigRFLegDigit5Claw",
+   "RigRBLegDigit11",
+   "RigRBLegDigit12",
+   "RigRBLegDigit1Claw",
+   "RigRBLegDigit21",
+   "RigRBLegDigit22",
+   "RigRBLegDigit2Claw",
+   "RigRBLegDigit31",
+   "RigRBLegDigit32",
+   "RigRBLegDigit3Claw",
+   "RigRBLegDigit41",
+   "RigRBLegDigit42",
+   "RigRBLegDigit4Claw",
+   "RigRBLegDigit51",
+   "RigRBLegDigit52",
+   "RigRBLegDigit5Claw"
+  ],
+  "eyeL": "RigLEye1",
+  "eyeR": "RigREye1"
+ }
+}

@@ -35,6 +35,7 @@
 #include <string>
 
 #include "voxel/vox.h"
+#include "core/gensplit.h"   // V2_GEN_DECL_ONLY / V2_GEN_INLINE -- the generators' own translation unit
 
 namespace v2 {
 namespace fishgen {
@@ -891,13 +892,17 @@ inline VoxModel octopusFrame(int f) {
     return g.m;
 }
 
-inline VoxModel frame(Species sp, int f) {
+#if V2_GEN_DECL_ONLY
+VoxModel frame(Species sp, int f);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel frame(Species sp, int f) {
     if (sp == kSeaTurtle) return turtleFrame(f);
     if (sp == kDolphin) return dolphinFrame(f);
     if (sp == kStingray) return rayFrame(f);
     if (sp == kOctopus) return octopusFrame(f);
     return render(sp, poseOf(f, framesOf(sp)));
 }
+#endif
 
 // "gen_salmon" / "gen_bass" / ... -> the species, or -1.
 inline int speciesOfDir(const std::string &dir) {

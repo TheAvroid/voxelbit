@@ -1,0 +1,71 @@
+{
+ "exclude": [],
+ "legCoverage": 0.04,
+ "marks": {
+  "head": "Bip001-Head",
+  "comb": [
+   "RigHeadComb1",
+   "RigHeadComb2"
+  ],
+  "legs": [
+   "Bip001-L-HorseLink",
+   "Bip001-L-Foot",
+   "Bip001-L-Toe0",
+   "Bip001-L-Toe01",
+   "Bip001-L-Toe02",
+   "Bip001-L-Toe1",
+   "Bip001-L-Toe11",
+   "Bip001-L-Toe12",
+   "Bip001-L-Toe2",
+   "Bip001-L-Toe21",
+   "Bip001-L-Toe22",
+   "Bip001-R-HorseLink",
+   "Bip001-R-Foot",
+   "Bip001-R-Toe0",
+   "Bip001-R-Toe01",
+   "Bip001-R-Toe02",
+   "Bip001-R-Toe1",
+   "Bip001-R-Toe11",
+   "Bip001-R-Toe12",
+   "Bip001-R-Toe2",
+   "Bip001-R-Toe21",
+   "Bip001-R-Toe22",
+   "RigLLegDigit41",
+   "RigLLegDigit42",
+   "RigRLegDigit41",
+   "RigRLegDigit42"
+  ]
+ },
+ "eyesFromHead": [
+  0.62,
+  0.35
+ ],
+ "clips": {
+  "walk": {
+   "action": "SKM_Chicken_M|SKM_Chicken_M|Walk",
+   "frames": 16
+  },
+  "run": {
+   "action": "SKM_Chicken_M|SKM_Chicken_M|Run",
+   "frames": 12,
+   "speedup": 1.49
+  },
+  "idle": {
+   "action": "SKM_Chicken_M|SKM_Chicken_M|Idle",
+   "frames": 24
+  },
+  "graze": {
+   "action": "SKM_Chicken_M|SKM_Chicken_M|Idle_2",
+   "frames": 48
+  },
+  "drink": {
+   "action": "SKM_Chicken_M|SKM_Chicken_M|Idle_6",
+   "frames": 32
+  },
+  "alert": {
+   "action": "SKM_Chicken_M|SKM_Chicken_M|Alert",
+   "frames": 16,
+   "loop": false
+  }
+ }
+}

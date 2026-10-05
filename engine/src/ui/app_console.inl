@@ -98,6 +98,27 @@
             return "screenshot -- the next frame";
         }
 
+        // /remesh -- every resident chunk, near and far, meshed again by the
+        // code that is running NOW (user 2026-10-04, live reload). A live
+        // reload of world\ or voxel\ does this by itself (platform/
+        // livereload.h); this is for a terrain change made from anywhere else.
+#if V2_LIVE
+        if (verb == "remesh") {
+            world_.retargetTerrain();
+            return "re-meshing the ground";
+        }
+        // /reloadterrain -- the HEIGHTS re-read from the .vbdem on disk, then
+        // re-meshed: a terrain tool (tools/tropics/*.py) run while the game is
+        // up shows without a restart. Heights only -- the cover (.vbcov) is
+        // processed and cached at load, and a change to it still needs one.
+        if (verb == "reloadterrain") {
+            if (!world_.terrain.reloadDemSamples(opt_.demPath))
+                return "could not re-read the heights (not a pinned world, or the file changed size)";
+            world_.retargetTerrain();
+            return "heights re-read from disk -- re-meshing the ground";
+        }
+#endif
+
         // /respawn IS [G], typed -- the same deferred hop (load there, then go;
         // see hopTo), so a headless run can drive it with --cmd-at.
         if (verb == "respawn") {

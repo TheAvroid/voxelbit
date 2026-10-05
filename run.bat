@@ -1,191 +1,201 @@
 @echo off
 REM ---------------------------------------------------------------------------
-REM run.bat -- run voxelbit: the wood, path traced, with RTX neural shading
-REM
-REM Same wood as v2, v4 and v6 -- same seed, same terrain, same nine pines. What
-REM is new is that the shaders can run a NEURAL NETWORK, on the tensor path,
-REM inside the trace.
-REM
-REM   NEURAL SHADERS   cooperative vectors: a matrix multiply issued as one
-REM                    instruction across a subgroup. v2 ships its own Slang
-REM                    2026.13 to get them -- Falcor's 2024.1.34 has no such
-REM                    type -- and its own Falcor fork so that v6, which shares
-REM                    the checkout, is untouched.
-REM   RADIANCE CACHE   a small MLP that learns this wood's indirect light and
-REM                    lets a path stop early and ask instead of tracing on.
-REM                    Trained ONLINE, while you walk, from the renderer it is
-REM                    accelerating. --nrc
-REM   GOVERNOR         states a frame rate as a SETTING and spends quality to
-REM                    hold it. In the settings menu, off by default.
-REM
+REM run.bat IS THE LIVE LAUNCHER since 2026-10-04 (it was live.bat; user: "remove
+REM run.bat ... just name live.bat to run.bat. but make an option to restore").
+REM The old plain launcher (runs engine\build\ as it is: no build, no blink) is
+REM kept at tools\run-plain.bat; tools\restore-plain-run.bat puts it back as
+REM run.bat and this one back as live.bat.
 REM ---------------------------------------------------------------------------
-REM YOU HAVE TO CHOOSE A BACKEND, AND IT IS A REAL TRADE. Read this once.
+REM run.bat -- run voxelbit with LIVE CODE RELOAD: edit, save, and the running
+REM game picks the change up. No quit, no rebuild, no 17 s boot, no walking back.
 REM
-REM   run.bat              D3D12.  DLSS Ray Reconstruction, Frame Generation,
-REM                       Reflex and the DDGI probes all work. NO neural
-REM                       shaders: cooperative vectors need Shader Model 6.10
-REM                       and this stack reports 6.8.
+REM   1. builds the live dev build (engine\build.bat live -> engine\build-live\);
+REM      the first time that also builds Falcor into it and takes a few minutes
+REM   2. starts the game under blink, the hot-patcher, with the plain launcher's defaults
+REM   3. hides every console: the build and reload log go to engine\build-live\run.log
 REM
-REM   run.bat --vulkan     Vulkan. Neural shaders and the radiance cache work --
-REM                       the driver exposes VK_NV_cooperative_vector and slang
-REM                       compiles straight to it. NO DLSS: the Ray
-REM                       Reconstruction, Streamline and RTXGI integrations in
-REM                       this engine are all written against D3D12.
+REM Then edit anything under engine\src and save. This window prints
+REM "Building ...", then "Linked in N ms" ~25 s later, and the game is running
+REM the new code from its next call of whatever you changed -- same spot, same
+REM world, same state. A compile error prints here and changes nothing.
 REM
-REM Without Ray Reconstruction the Vulkan picture is a ONE-SAMPLE PATH TRACE and
-REM looks like it -- that is the missing denoiser, not a broken cache.
+REM WHAT NEEDS A RESTART (quit, run this again):
+REM   * changing what a class or struct STORES (adding/removing/reordering
+REM     members) -- objects already in memory still have the old layout
+REM   * a new global or static that needs a constructor -- it is never run
+REM   * throwing an exception type the game never threw before (blink refuses)
+REM   * the .cu CUDA kernels and anything in Falcor
+REM   * code that is only ever reached from a loop that never returns
+REM Shaders (engine\shaders) are not reloaded by this.
 REM
-REM BOTH AT ONCE is possible and is not the default. It needs the preview D3D12
-REM stack -- Agility 1.721.2-preview and DXC 1.10 -- which v2 has staged but
-REM does not use unless asked:
+REM WHAT YOU GET IS NOT THE SHIPPED EXE. This runs engine\build-live\, built
+REM with three extra flags blink needs (see V2_LIVE in engine\CMakeLists.txt).
+REM build.bat, the plain build (engine\build\) and the packaged game are untouched.
 REM
-REM     engine\build.bat preview
+REM Arguments pass straight through to the game, exactly like the plain launcher:
+REM   run.bat                       the Tahoe pine forest
+REM   run.bat --terrain-classic     the old world
 REM
-REM That requires Windows Developer Mode AND A REBOOT AFTER TURNING IT ON: the
-REM D3D12 runtime latches the setting at boot, and without it no D3D12 device
-REM can be created at all. Plain "engine\build.bat" goes back to the stock runtime.
-REM
-REM ---------------------------------------------------------------------------
-REM Double-click this, or run it from a prompt. Any arguments are passed
-REM straight through to v1.exe:
-REM
-REM   run.bat                              walk the Tahoe pine forest, mapped by Rocky
-REM   run.bat --vulkan --nrc               neural shading, with the radiance cache
-REM   run.bat --seed 7 --density 0.8       a different, thicker wood
-REM   run.bat --vulkan --nrc --rr 16 --depth 16
-REM                                       where the cache actually PAYS -- see
-REM                                       the note below
-REM   run.bat --out shot.png --spp 256     render one frame offline and exit
-REM   run.bat --background                 open minimised, never take focus
-REM   run.bat --help                       every option
-REM
-REM WHAT THE CACHE IS AND IS NOT WORTH, measured on this machine rather than
-REM assumed. At the engine's defaults it is about 5% SLOWER: Russian roulette
-REM already terminates most paths after two or three bounces, so there is no
-REM tail left to replace and only the query cost remains. Give it paths that
-REM genuinely run long -- "--rr 16 --depth 16" -- and it is 28% FASTER
-REM (59.7 fps against 46.5). It is a real capability with a real precondition,
-REM not a free speedup, and on this card the matmuls run the DP4a path rather
-REM than Blackwell's in-shader tensor cores.
-REM
-REM controls:  W A S D walk, shift sprints, space jumps, F toggles fly.
-REM            Y opens the SETTINGS MENU -- the cache, the governor and every
-REM            other trade can be switched while you watch. Its last row bakes
-REM            the current settings as the new defaults; engine\rebuild.bat applies
-REM            them.
-REM            left click captures the mouse, right-drag looks, scroll zooms,
-REM            P screenshots, F1 prints the controls,
-REM            arrow keys scrub the day/night clock (up/down = fast),
-REM            X + scroll wheel sets the cycle speed -- scroll DOWN past the
-REM            slowest notch to run time BACKWARDS,
-REM            ESC releases the mouse -- ESC again quits.
-REM
-REM EVERYTHING FAILS SOFT. Every optional piece asks the device whether it can
-REM actually run before it runs, and any that cannot is skipped with a line at
-REM startup saying why. The engine still opens, still walks, still draws.
-REM
-REM The engine lives in this repo, so the path is relative to this file rather
-REM than hardcoded. Override it by setting ENGINE_HOME first.
+REM blink: C:\Users\mrwbh\blink-hotreload (crosire/blink, BSD-2, patched for
+REM this engine: header edits, ninja builds, safe patching of a multithreaded
+REM game). Set BLINK to use another copy.
 REM ---------------------------------------------------------------------------
 setlocal
+REM The hidden copy runs from %TEMP% (see VOXELBIT_SELF below), so it is told
+REM where the repo is rather than working it out from where it sits.
+set "ROOT=%~dp0"
+if defined VOXELBIT_ROOT set "ROOT=%VOXELBIT_ROOT%"
+if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
+set "ENGINE=%ROOT%\engine"
+set "OUT=%ENGINE%\build-live"
+set "EXE=%OUT%\bin\Release\v1.exe"
+if "%BLINK%"=="" set "BLINK=C:\Users\mrwbh\blink-hotreload\bin\blink.exe"
+set "LOG=%OUT%\run.log"
+set "GAMELOG=%OUT%\game.log"
 
-REM ---------------------------------------------------------------------------
-REM KEEP THE CONSOLE OUT OF THE WAY.
+REM -- NO TERMINALS (user 2026-10-04: "when I launch the game with the new
+REM    run.bat hide the terminals that open") ---------------------------------
+REM This copy restarts the script HIDDEN and closes (a double-clicked .bat
+REM still flashes for a moment -- Windows draws that window before any line
+REM of it runs). The hidden copy writes everything to engine\build-live\run.log
+REM -- the build, and blink's reload log -- and blink starts the game with NO
+REM console of its own (--game-log), its output in engine\build-live\game.log.
+REM A failure is written to run.log and nothing pops up; reloads say so on
+REM screen (see engine\src\platform\livereload.h).
 REM
-REM Double-clicking a .bat ALWAYS creates a console -- Windows makes the window
-REM before cmd has read a single line of this file -- so it cannot be prevented,
-REM only put somewhere. This relaunches the script once, minimised, and lets the
-REM original window exit: what is left is one minimised console holding the
-REM engine's log, sitting in the taskbar instead of on top of the game.
+REM The arguments ride in VOXELBIT_ARGS rather than on a command line, so no
+REM path or quote has to survive cmd -> PowerShell -> cmd.
 REM
-REM START, AND NOT A BARE CALL. A child process that inherits this console is
-REM killed when the console closes, which is exactly what the next line does.
-REM
-REM Set VOXELBIT_CONSOLE=1 before running to keep the old visible window. The
-REM relaunched copy sets it for itself, and that is what stops this recursing.
-REM
-REM ON FAILURE THE WINDOW IS STILL THERE -- minimised, holding the pause at the
-REM bottom of this file. A launch that dies is a taskbar button to click, not a
-REM window that vanished.
-REM
-REM KEEP THIS FILE ASCII AND LF. cmd re-seeks a batch file by BYTE offset
-REM between commands, so a non-ASCII character anywhere above desynchronises the
-REM parser and it starts executing fragments of these comments as commands.
-REM ---------------------------------------------------------------------------
-if "%VOXELBIT_CONSOLE%"=="" (
-  set "VOXELBIT_CONSOLE=1"
-  start "voxelbit" /min cmd /c ""%~f0" %*"
-  exit /b 0
-)
+REM   set VOXELBIT_SHOW=1 & run.bat     the old way: a visible console, no logs
+if "%VOXELBIT_SHOW%"=="1" goto :visible
+if "%VOXELBIT_HIDDEN%"=="1" goto :hidden
+set "VOXELBIT_HIDDEN=1"
+REM ...AND IT RUNS A COPY OF THIS FILE, NOT THIS FILE (user 2026-10-04: "the game
+REM keeps opening when I close it down"). cmd reads a .bat a line at a time from
+REM a byte offset, so editing run.bat while a launch was still in it (the hidden
+REM copy lives as long as the game) made cmd resume mid-line in the new text when
+REM the game closed -- "'which' is not recognized" -- and run the launch lines
+REM AGAIN, reopening the OLD exe without a build. A private copy in %TEMP% cannot
+REM change under it. Copies older than a day are swept here.
+set "VOXELBIT_ROOT=%ROOT%"
+set "VOXELBIT_SELF=%TEMP%\voxelbit-run-%RANDOM%%RANDOM%.bat"
+copy /y "%~f0" "%VOXELBIT_SELF%" >nul
+powershell -NoProfile -WindowStyle Hidden -Command "Get-ChildItem $env:TEMP -Filter 'voxelbit-run-*.bat' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -ErrorAction SilentlyContinue"
+set "VOXELBIT_ARGS=%*"
+REM ...AND A SMALL "voxelbit is starting" NOTE while the hidden copy builds
+REM (user 2026-10-04: "the run.bat doesnt work from the taskbar" -- it did, after
+REM 40 silent seconds of building). tools\starting.ps1 closes itself when the
+REM game starts or the build fails. set VOXELBIT_NONOTE=1 to go without it.
+set "VOXELBIT_NOTE=%ROOT%\tools\starting.ps1"
+if "%VOXELBIT_NONOTE%"=="1" set "VOXELBIT_NOTE="
+REM ...AND ONE AT A TIME (user 2026-10-04: "the game keeps opening when I close it down"): the
+REM silent build made a second click look necessary, and each click queued a game. A click while
+REM blink runs (the game is up) or while a copy is building (run.starting, under 15 min old) does nothing.
+set "VOXELBIT_MARK=%OUT%\run.starting"
+REM ...AND NO BUILD AT ALL WHEN NOTHING CHANGED (user 2026-10-04: "we didnt need that before these
+REM new real time editing changes"). The newest file under engine\src and engine\shaders (and
+REM CMakeLists.txt, build.bat) against the built exe: older means the exe is current, so the
+REM hidden copy skips build.bat (whose deploy steps re-copy Falcor's folders on every run) and the
+REM compile-command regeneration, and no "starting" note is shown -- a launch is as quick as the
+REM plain one was. VOXELBIT_STALE carries the answer; VOXELBIT_BUILD=1 forces the build.
+set "VOXELBIT_ENGINE=%ROOT%\engine"
+powershell -NoProfile -WindowStyle Hidden -Command "if ((Get-Process blink -ErrorAction SilentlyContinue) -or ((Test-Path $env:VOXELBIT_MARK) -and ((Get-Date) - (Get-Item $env:VOXELBIT_MARK).LastWriteTime).TotalMinutes -lt 15)) { exit }; $e = $env:VOXELBIT_ENGINE; $exe = Join-Path $e 'build-live\bin\Release\v1.exe'; $stale = '1'; if ((Test-Path $exe) -and $env:VOXELBIT_BUILD -ne '1') { $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if (-not ($src | Where-Object { $_.LastWriteTime -gt $t })) { $stale = '0' } }; $env:VOXELBIT_STALE = $stale; Start-Process -WindowStyle Hidden -FilePath $env:VOXELBIT_SELF; if ($stale -eq '1' -and $env:VOXELBIT_NOTE -and (Test-Path $env:VOXELBIT_NOTE)) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$env:VOXELBIT_NOTE }"
+exit /b 0
 
-if "%ENGINE_HOME%"=="" set "ENGINE_HOME=%~dp0engine"
-set "EXE=%ENGINE_HOME%\build\bin\Release\v1.exe"
+:hidden
+set "ARGS=%VOXELBIT_ARGS%"
+if not exist "%OUT%" mkdir "%OUT%"
+REM the "already starting" mark -- see VOXELBIT_MARK above; gone once the game runs or the build fails
+echo starting> "%OUT%\run.starting"
+REM Nothing pops up on a failure either (user 2026-10-04: "stop opening up note
+REM pad"): the reason is in run.log, and that is all.
+call :main > "%LOG%" 2>&1
+del "%OUT%\run.starting" 2>nul
+exit /b 0
 
-if not exist "%EXE%" (
-  echo voxelbit: %EXE% not found.
-  echo.
-  echo     Build it first:  double-click %ENGINE_HOME%\rebuild.bat
-  echo     ^(needs Visual Studio with "Desktop development with C++"; the
-  echo      Falcor fork and Slang are already inside %ENGINE_HOME%\external^)
-  echo.
-  pause
+:visible
+set "ARGS=%*"
+call :main
+if errorlevel 1 pause
+exit /b 0
+
+:main
+if not exist "%BLINK%" (
+  echo live: blink not found at %BLINK%
+  echo     Build it with C:\Users\mrwbh\blink-hotreload\build_blink.bat, or set BLINK.
   exit /b 1
 )
 
-REM Falcor loads its shaders from disk beside the exe rather than embedding
-REM them, so v2's have to be there. Missing them is the one failure that would
-REM otherwise surface as an unhelpful error deep in startup.
-if not exist "%ENGINE_HOME%\build\bin\Release\shaders\v1\shaders\Trace.cs.slang" (
-  echo voxelbit: the shaders are missing from build\bin\Release\shaders\v1.
-  echo     Rebuild with %ENGINE_HOME%\rebuild.bat
+if "%VOXELBIT_STALE%"=="0" if exist "%EXE%" (
+  echo live: nothing changed since the last build -- starting it as it is
+  goto :built
+)
+echo live: building the live dev build ^(engine\build-live^) ...
+call "%ENGINE%\build.bat" live
+if errorlevel 1 (
   echo.
-  pause
+  echo live: the build failed -- fix it and run this again.
+  exit /b 1
+)
+:built
+
+REM blink compiles from THIS environment, and cl.exe needs MSVC's INCLUDE/LIB.
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+for /f "usebackq tokens=*" %%i in (`call "%VSWHERE%" -latest -products * -property installationPath`) do set "VS=%%i"
+call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul
+if errorlevel 1 (
+  echo live: could not enter the MSVC environment ^(vcvars64.bat^).
   exit /b 1
 )
 
-REM The pine and decoration models -- the SAME assets v2, v4 and v6 draw, read
-REM from the same folder, so a seed means the same wood in every engine. The
-REM engine defaults to these paths already; passing them explicitly means a
-REM v1.exe built elsewhere still finds them.
-set "PINES=%~dp0game\assets\foilage\pine9"
-set "DECOR=%~dp0game\assets\decoration"
-if not exist "%PINES%\pine_1.vox" (
-  echo voxelbit: no pine_1.vox under %PINES% -- falling back to the engine default.
-  set "PINES="
-)
-
-REM Nothing has to be added to PATH: Falcor.dll, v2's own slang, the D3D12
-REM Agility runtime, dxcompiler and nvngx_dlssd.dll all sit beside the exe, and
-REM the exe is launched by full path.
-
-REM Run from THIS folder, not the build folder, so screenshots (v2_shot_NNN.png)
-REM and any --out image land next to the launcher where they can be found.
-REM THE WORLD IS TWO REAL FORESTS: --tahoe -- the Sierra pine of Emerald Bay and
-REM the Desolation Wilderness edge (6 x 6 km, granite cliffs, a dozen lakes)
-REM and, joined on its west, the birch lake country of the Boundary Waters,
-REM Minnesota (5 x 6 km, hundreds of ponds). Lidar ground at 1 m, true scale,
-REM mapped by the Rocky SDK (engine\tools\rockybridge, engine\tools\vbjoin.cpp). The
-REM trees, rocks and plants are grown at load, not read from the assets. It
-REM goes BEFORE the passed-through arguments, so anything typed after run.bat
-REM still wins -- "run.bat --rocky" or "--lauterbrunnen" are the Swiss valley,
-REM "run.bat --terrain-classic" the old Colorado world. Plain v1.exe with no
-REM arguments is the blank plane.
+REM The same defaults as the plain launcher (tools\run-plain.bat).
+set "PINES=%ROOT%\game\assets\foilage\pine9"
+set "DECOR=%ROOT%\game\assets\decoration"
+if not exist "%PINES%\pine_1.vox" set "PINES="
 set "WORLD=--tahoe"
-echo(%* | findstr /i /c:"--terrain-classic" /c:"--dem " /c:"--acadia" /c:"--ouachita" /c:"--colorado" /c:"--lauterbrunnen" /c:"--rocky" /c:"--tahoe" >nul && set "WORLD="
-REM THE LOADING SCREEN IN THE GAME'S WINDOW, not over the whole monitor
-REM (--loading-window). This launcher is the one on the dev machine; the
-REM installed game keeps the fullscreen one.
-if "%PINES%"=="" (
-  "%EXE%" --loading-window %WORLD% %*
-) else (
-  "%EXE%" --pines "%PINES%" --decor "%DECOR%" --loading-window %WORLD% %*
-)
-set "RC=%ERRORLEVEL%"
+echo(%ARGS% | findstr /i /c:"--terrain-classic" /c:"--dem " /c:"--acadia" /c:"--ouachita" /c:"--colorado" /c:"--lauterbrunnen" /c:"--rocky" /c:"--tahoe" >nul && set "WORLD="
+set "GAMEARGS=--loading-window %WORLD% %ARGS%"
+if not "%PINES%"=="" set "GAMEARGS=--pines "%PINES%" --decor "%DECOR%" %GAMEARGS%"
 
-REM Only hold the window open on failure -- a clean exit should just close.
-if not "%RC%"=="0" (
-  echo.
-  echo v1 exited with code %RC%.
-  pause
+REM What blink runs when a file under engine\src changes: the compile of the
+REM object file(s) that file went into, with the build's own flags. It never
+REM links -- the running exe is locked -- and the next run.bat relinks.
+REM
+REM TWO OBJECTS: main.cpp, and gen.cpp, where the model generators compile on
+REM their own (src\core\gensplit.h). blink reads from the PDB which files each
+REM was compiled from and rebuilds only the affected one(s), in parallel.
+REM
+REM THE COMPILER DIRECTLY, NOT NINJA (user 2026-10-04: "can we make this
+REM faster?") -- see engine\tools\live-compile.ps1, which asks ninja once, here,
+REM for the exact commands. Regenerated on every start, so a changed flag in
+REM CMakeLists.txt is picked up by the next run.bat; if anything goes wrong,
+REM blink falls back to running ninja on both objects.
+set "NINJA=%ENGINE%\external\falcor\tools\.packman\ninja\ninja.exe"
+set "OBJ_MAIN=external_app\CMakeFiles\v1.dir\Release\src\platform\main.cpp.obj"
+set "OBJ_GEN=external_app\CMakeFiles\v1.dir\Release\src\platform\gen.cpp.obj"
+set "LCFAIL=0"
+if "%VOXELBIT_STALE%"=="0" if exist "%OUT%\live-compile-main.bat" if exist "%OUT%\live-compile-gen.bat" goto :lcdone
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -Objects "%OBJ_MAIN%;%OBJ_GEN%"
+if errorlevel 1 set "LCFAIL=1"
+:lcdone
+if "%LCFAIL%"=="1" (
+  set BLINKBUILD=--build "%NINJA% -C %OUT% -f build-Release.ninja %OBJ_MAIN% %OBJ_GEN%"
+) else (
+  set BLINKBUILD=--object-build "%OUT%\%OBJ_MAIN%" "call %OUT%\live-compile-main.bat" --object-build "%OUT%\%OBJ_GEN%" "call %OUT%\live-compile-gen.bat"
 )
-exit /b %RC%
+
+REM Hidden: no console for the game either -- see the note at the top.
+set "BLINKHIDE="
+if "%VOXELBIT_HIDDEN%"=="1" set BLINKHIDE=--game-log "%GAMELOG%"
+
+title voxelbit live reload
+echo.
+del "%OUT%\run.starting" 2>nul
+echo live: starting the game under blink. Edit engine\src and save; reloads print here.
+echo.
+"%BLINK%" --watch "%ENGINE%\src" %BLINKHIDE% %BLINKBUILD% "%EXE%" %GAMEARGS%
+REM THE WINDOW GOES WITH THE GAME (user 2026-10-04: "make the voxelbit live
+REM reload terminal close automatically when I exit the game"). A crash still
+REM leaves engine\build-live\bin\Release\v2-crash.log; only a failed BUILD,
+REM above, holds the window open -- and only when VOXELBIT_SHOW=1 made one.
+exit /b 0

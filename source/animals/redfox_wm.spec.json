@@ -1,0 +1,37 @@
+{
+ "exclude": [],
+ "exclude_materials": [
+  "MI_MAT_Fox_01_Fur"
+ ],
+ "legCoverage": 0.04,
+ "marks": {
+  "eyeL": "RigLEyelid",
+  "eyeR": "RigREyelid"
+ },
+ "clips": {
+  "walk": {
+   "action": "SK-Fox|SK-Fox|Walk",
+   "frames": 16
+  },
+  "run": {
+   "action": "SK-Fox|SK-Fox|Sprint",
+   "frames": 10
+  },
+  "idle": {
+   "action": "SK-Fox|SK-Fox|Idle",
+   "frames": 24
+  },
+  "graze": {
+   "action": "SK-Fox|SK-Fox|Idle_4",
+   "frames": 32
+  },
+  "drink": {
+   "action": "SK-Fox|SK-Fox|Idle_4",
+   "frames": 24
+  },
+  "alert": {
+   "action": "SK-Fox|SK-Fox|Idle_2",
+   "frames": 24
+  }
+ }
+}

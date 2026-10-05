@@ -1,26 +1,44 @@
 {
  "walk": {
   "frames": 16,
-  "fps": 19.2,
+  "fps": 18.462,
   "loopFrom": 0,
-  "speed": 0.303
+  "speed": 1.971
  },
  "run": {
   "frames": 12,
-  "fps": 36.0,
+  "fps": 21.176,
+  "loopFrom": 0,
+  "speed": 3.7
+ },
+ "idle": {
+  "frames": 24,
+  "fps": 7.912,
   "loopFrom": 0,
   "speed": 0.0
  },
- "idle": {
-  "frames": 1,
-  "fps": 1.0,
+ "graze": {
+  "frames": 32,
+  "fps": 4.364,
   "loopFrom": 0,
+  "speed": 0.0
+ },
+ "drink": {
+  "frames": 24,
+  "fps": 12.203,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "alert": {
+  "frames": 16,
+  "fps": 11.707,
+  "loopFrom": 8,
   "speed": 0.0
  },
  "body": {
-  "hx": 0.469,
+  "hx": 0.433,
   "hz": 1.85,
   "withers": 3.7,
-  "scale": 5.8511
+  "scale": 0.8578
  }
 }

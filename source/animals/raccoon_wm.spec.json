@@ -1,0 +1,38 @@
+{
+ "exclude": [],
+ "exclude_materials": [
+  "M_Mexican_Bobcat_Cards"
+ ],
+ "legCoverage": 0.04,
+ "marks": {
+  "eyeL": "fLeftEye",
+  "eyeR": "fRightEye"
+ },
+ "clips": {
+  "walk": {
+   "action": "racoon|racoon|trot fwd",
+   "frames": 16,
+   "speedup": 0.5
+  },
+  "run": {
+   "action": "racoon|racoon|sprint fwd",
+   "frames": 10
+  },
+  "idle": {
+   "action": "racoon|racoon|Idle",
+   "frames": 24
+  },
+  "graze": {
+   "action": "racoon|racoon|idle eat",
+   "frames": 48
+  },
+  "drink": {
+   "action": "racoon|racoon|idle eat 2",
+   "frames": 32
+  },
+  "alert": {
+   "action": "racoon|racoon|idle alerted shared bark",
+   "frames": 24
+  }
+ }
+}

@@ -100,6 +100,7 @@
 #include <vector>
 
 #include "world/pinegen.h"
+#include "core/gensplit.h"   // V2_GEN_DECL_ONLY / V2_GEN_INLINE -- the generators' own translation unit
 
 namespace v2 {
 namespace oakfloorgen {
@@ -1583,11 +1584,15 @@ inline VoxModel ofGrow(uint32_t seed, int slot) {
 }  // namespace oakfloorgen
 
 // The eighty-five, in slot order (see oakfloorgen::kOfSlots).
-inline std::vector<VoxModel> generateOakFloor(uint32_t seed) {
+#if V2_GEN_DECL_ONLY
+std::vector<VoxModel> generateOakFloor(uint32_t seed);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE std::vector<VoxModel> generateOakFloor(uint32_t seed) {
     std::vector<VoxModel> out;
     out.reserve(size_t(oakfloorgen::kOfCount));
     for (int i = 0; i < oakfloorgen::kOfCount; ++i) out.push_back(oakfloorgen::ofGrow(seed, i));
     return out;
 }
+#endif
 
 }  // namespace v2

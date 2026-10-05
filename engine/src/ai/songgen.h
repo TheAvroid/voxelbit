@@ -46,6 +46,7 @@
 
 #include "ai/camelgen.h"
 #include "voxel/vox.h"
+#include "core/gensplit.h"   // V2_GEN_DECL_ONLY / V2_GEN_INLINE -- the generators' own translation unit
 
 namespace v2 {
 namespace songgen {
@@ -580,17 +581,25 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
 }
 
 // Frame f of the perched turn: 0..5 a smooth quarter turn, 6..10 holding.
-inline VoxModel perchFrame(Kind k, int f) {
+#if V2_GEN_DECL_ONLY
+VoxModel perchFrame(Kind k, int f);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel perchFrame(Kind k, int f) {
     const float u = std::min(1.0f, float(f) / 5.0f);
     const float s = u * u * (3.0f - 2.0f * u);
     return bird(k, false, 0.0f, 1.5707963f * s, voxelM());
 }
+#endif
 // Frame f of the wing beat: down fast, up slower -- at a heading `yawRad`
 // turned from facing -y toward +x, RE-SAMPLED at that heading (see gridLock).
-inline VoxModel flightFrame(Kind k, int f, float yawRad = 0.0f) {
+#if V2_GEN_DECL_ONLY
+VoxModel flightFrame(Kind k, int f, float yawRad = 0.0f);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel flightFrame(Kind k, int f, float yawRad = 0.0f) {
     static const float kFlap[kFlightFrames] = {1.05f, 0.55f, -0.10f, -0.65f, -0.35f, 0.25f, 0.75f};
     return bird(k, true, kFlap[f % kFlightFrames], yawRad, voxelM());
 }
+#endif
 
 // -- THE 1 cm BIRDS STAY ON THE GRID (user 2026-09-29: "I want all of the
 //    voxels that make up the birds stick to the grid AT ALL times. they CAN NOT
@@ -611,11 +620,15 @@ inline bool gridLock() { return grown() && voxelM() < 0.05f; }
 // dip of a songbird's bounding flight), 8 the FLARE (wings high, feet down --
 // the last metre of a landing).
 inline constexpr int kAirFrames = 9, kAirGlide = 7, kAirFlare = 8;
-inline VoxModel airFrame(Kind k, int f, float yawRad = 0.0f) {
+#if V2_GEN_DECL_ONLY
+VoxModel airFrame(Kind k, int f, float yawRad = 0.0f);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel airFrame(Kind k, int f, float yawRad = 0.0f) {
     if (f == kAirGlide) return bird(k, true, 0.0f, yawRad, voxelM(), /*fold=*/true);
     if (f == kAirFlare) return bird(k, true, 1.25f, yawRad, voxelM(), false, /*legsDown=*/true);
     return flightFrame(k, f, yawRad);
 }
+#endif
 // ---------------------------------------------------------------------------
 // THE BALD EAGLE (user 2026-09-30, the birch overhaul: "procedurally generate
 // any life that does [naturally go there]") -- the Boundary Waters' raptor.
@@ -638,7 +651,10 @@ inline float eagleFlapOf(int f) {
     // level plus a little dihedral at rest; a beat of 0.36 rad each way from it
     return 0.08f + 0.36f * std::sin(6.2831853f * float(f % kEagleFrames) / float(kEagleFrames));
 }
-inline VoxModel eagleFrame(int f) {
+#if V2_GEN_DECL_ONLY
+VoxModel eagleFrame(int f);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel eagleFrame(int f) {
     const float flap = eagleFlapOf(f);
     constexpr float vox = 0.05f;
     const float half = 1.08f, lenY = 1.00f, H = 1.90f;
@@ -754,6 +770,7 @@ inline VoxModel eagleFrame(int f) {
             }
     return m;
 }
+#endif
 
 inline constexpr int kGridYaws = 4;
 inline float snapGrid(float v) {

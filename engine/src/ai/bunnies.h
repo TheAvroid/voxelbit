@@ -265,6 +265,19 @@ enum MarchKind {
     // ...THE ELK (user 2026-10-02: "add the elk to the game. the birch forest and
     // the pine forest. and the oak forest") -- WildMesh's purchased elk, baked.
     kMarchElk,
+    // ...THE TROPICS' CHICKENS (user 2026-10-04: "add the chicken to the tropics.
+    // using the wildmesh chicken. spawn 1-4 chickens together. they should move
+    // together similar to other animal behavior") -- WildMesh's chicken, baked.
+    kMarchChicken,
+    // ...AND ONE ROOSTER TO A FLOCK (user 2026-10-04: "add the rooster from
+    // wildmesh as well. always put one rooster with the chickens. not more then 1")
+    kMarchRooster,
+    // ...AND THE GREEN WOODS' RACCOON (user 2026-10-04) -- WildMesh's, baked
+    kMarchRaccoon,
+    kMarchCow,
+    // ...AND THE HEN'S CHICKS (user 2026-10-04: "procedurally generate me a chick
+    // that follow the chickens") -- mammalgen's kChick, grown
+    kMarchChick,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -276,7 +289,8 @@ inline constexpr bool mammalMarcher(int k) {
            k == kMarchBeaver || k == kMarchHare || k == kMarchChipmunk || k == kMarchGrouse ||
            k == kMarchMonkey || k == kMarchGorilla || k == kMarchSilverback || k == kMarchOrangutan || k == kMarchJaguar ||
            k == kMarchPanther || k == kMarchGorillaBaby || k == kMarchCrab || k == kMarchIguana || k == kMarchWildBoar ||
-           k == kMarchElk;
+           k == kMarchElk || k == kMarchChicken || k == kMarchRooster || k == kMarchRaccoon ||
+           k == kMarchCow || k == kMarchChick;
 }
 
 struct MarchSpec {
@@ -767,7 +781,9 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // fallback.
     // TWELVE ON AN 18 M LATTICE (user 2026-09-30: "just increase the frequency
     // of the frogs and alligators") -- was six on 30 m.
-    {"alligator/walk", "alligator", 16, 12, 18.0f, 0xA11Au, 0.40f, 3.5f,  8.0f, 18.0f, 8.0f, 11.0f, kWoodSwamp, 44,
+    // ...MATCHED EXACTLY NOW (matchTol 1, was 44): WildMesh's textured gator
+    // (2026-10-04) snapped onto the swamp's table at 44 would lose its coat
+    {"alligator/walk", "alligator", 16, 12, 18.0f, 0xA11Au, 0.40f, 3.5f,  8.0f, 18.0f, 8.0f, 11.0f, kWoodSwamp, 1,
      true, 8, 0.60f},
     // BACK IN THE FIELD (user 2026-09-30: "add procedurally generated turtles to
     // the swamp") -- the yellow-bellied slider, eight on a 12 m lattice, born
@@ -901,11 +917,20 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     //   CHIPMUNK           quick and everywhere on the floor; 0.63 / 5.0.
     //   RUFFED GROUSE      walks 0.31 m/s head bobbing (at 0.2 it read as standing); displays when you close in.
     // dir                  name       fr  n  cell  salt      spd    flee  fps   ffps  in     out    woods
-    {"whitetail_gen/walk", "deer",     16, 8, 45.0f, 0xD7E1u, 1.30f, 9.0f, 11.3f, 21.2f, 14.0f, 20.0f, kWoodBirch, 1,
+    // ...WILDMESH'S NOW (user 2026-10-04: "replace the birch deer with wild mesh
+    // deer"): the DOE wears the pine's WildMesh doe strip (deer_doe -- the 100
+    // MODELS pack's Doe is that same mesh); the BUCK is the pack's realistic Deer
+    // (life/whitetail_buck, tools/bake_animals.py whitetail_buck), a grey-brown
+    // buck in the whitetail's winter coat. The grown pair (gen_whitetail,
+    // gen_whitetailbuck) load only if those files are missing.
+    {"deer_doe/walk",      "deer",     16, 8, 45.0f, 0xD7E1u, 1.30f, 9.0f, 11.3f, 21.2f, 14.0f, 20.0f, kWoodBirch, 1,
      false, 0, 0.40f},
-    {"whitetail_gen/buck", "buck",     16, 4, 55.0f, 0xB7C5u, 1.45f, 9.0f, 11.3f, 21.2f, 16.0f, 22.0f, kWoodBirch, 1,
+    {"whitetail_buck/walk", "buck",    16, 4, 55.0f, 0xB7C5u, 1.45f, 9.0f, 11.3f, 21.2f, 16.0f, 22.0f, kWoodBirch, 1,
      false, 0, 0.40f},
-    {"wolf_gen/walk",      "wolf",     16, 6, 90.0f, 0x3017u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodBirch, 1,
+    // THE WOLF BAKED (user 2026-10-04: "do the wolf"): WildMesh 3D's realistic
+    // grey "Wolf_1" (tools/bake_animals.py wolf) at the grown wolf's size; its run
+    // quickened to keep this row's 9.8. The only wolf (no model 2 on the backslash).
+    {"wolf/walk",          "wolf",     24, 6, 90.0f, 0x3017u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodBirch, 1,
      false, 0, 0.35f},
     {"beaver_gen/walk",    "beaver",   16, 4, 40.0f, 0xBEA7u, 0.50f, 2.5f, 16.0f, 24.0f, 7.0f, 10.0f, kWoodBirch, 1,
      false, 0, 0.45f},
@@ -950,9 +975,17 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // past 32) the flee sphere runs the other way, a charge at the 9.8 m/s gallop
     // (a sprinting player makes 9.2), and a bite of 2 -- one heart -- at the jaws,
     // once a second (kMarchBiteCool).
-    {"jaguar_gen/walk", "jaguar", 16, 2, 140.0f, 0x7A60u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodTropics, 1,
+    // ...BAKED (user 2026-10-04: "go ahead and implement the leopard", "replace
+    // the jaguar and panther"): WildMesh 3D's realistic Leopard (the purchased
+    // 100 MODELS pack) by tools/bake_animals.py jaguar / panther, at the grown
+    // jaguar's size and in the grown coats (paint_cat: mammalgen's catMark laid on
+    // the model). Walk, sprint (slowed to keep this row's 9.8 m/s charge), idle,
+    // eating (graze, drink) and the sneak (alert). THE GROWN CATS ARE KEPT:
+    // gen_jaguar / gen_panther when these files are missing, and V2_CAT_GEN=1
+    // wears them anyway (see grownCats).
+    {"jaguar/walk", "jaguar", 24, 2, 140.0f, 0x7A60u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodTropics, 1,
      true, 2, 0.40f},
-    {"panther_gen/walk", "panther", 16, 1, 200.0f, 0xB1ACu, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodTropics, 1,
+    {"panther/walk", "panther", 24, 1, 200.0f, 0xB1ACu, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodTropics, 1,
      true, 2, 0.40f},
     // THE INFANTS: one or two to a troop (babyCount), each born by and keeping to a
     // female (parentOf) -- the troop's lattice and salt. Half her size: 0.85 m/s at a
@@ -975,7 +1008,13 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // thirds of the stride (boarPose): 0.95 m/s at a walk, a 6 m/s gallop away from
     // you inside 14 m. Struck, it and its sounder COME FOR YOU (fights, as the musk
     // ox's herd) -- the tusks, `bite` 4: two hearts.
-    {"wildboar_gen/walk", "wild boar", 16, 9, 120.0f, 0xB0A2u, 0.95f, 6.0f, 11.3f, 21.2f, 14.0f, 22.0f, kWoodTropics, 1,
+    // ...BAKED (user 2026-10-04: "upgrade the wild boar ... make sure to add the
+    // \\ keybind to switch"): WildMesh 3D's realistic "Wild Boar" (the purchased
+    // 100 MODELS pack) by tools/bake_animals.py wildboar, at the grown boar's size
+    // -- its own walk, run, idle, grazing, eat-and-look-round (drink) and alerted
+    // bark (alert); the clips' measured paces stand over this row's. MODEL 2 is the
+    // grown boar, held beside it (altLookDirOf): backslash on one swaps them.
+    {"wildboar/walk", "wild boar", 24, 9, 120.0f, 0xB0A2u, 0.95f, 6.0f, 11.3f, 21.2f, 14.0f, 22.0f, kWoodTropics, 1,
      false, 4, 0.45f},
     // THE ELK (user 2026-10-02: "add the elk to the game. the birch forest and the
     // pine forest. and the oak forest"): WildMesh's purchased "Elk Animated", baked
@@ -986,6 +1025,57 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // and dusk. Its bugle is the moose's elk call.
     {"elk/walk",        "elk",       16, 8, 70.0f, 0xE1C7u, 1.6f, 9.5f, 11.3f, 21.2f, 18.0f, 26.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
+    // THE CHICKENS (user 2026-10-04: "add the chicken to the tropics. using the
+    // wildmesh chicken. spawn 1-4 chickens together. they should move together
+    // similar to other animal behavior"): WildMesh's realistic chicken (tools/
+    // bake_animals.py chicken, 1.0 m beak to tail -- twice life, as the small
+    // animals are drawn). Hawaii's feral moa: twelve at once in FLOCKS OF ONE TO
+    // FOUR (groupKind, the default groupSize) on a 40 m lattice; a flock keeps
+    // together and bolts together (herdOf). By day; pecks the ground (graze) a
+    // good half of it; scurries off at 2.2 m/s when you come within 6 m.
+    {"chicken/walk",    "chicken",   16, 12, 40.0f, 0xC41Cu, 0.26f, 2.2f, 9.1f, 42.4f, 6.0f, 9.0f, kWoodTropics, 1,
+     false, 0, 0.55f},
+    // THE ROOSTER (user 2026-10-04: "add the rooster from wildmesh as well. always
+    // put one rooster with the chickens. not more then 1"): WildMesh's realistic
+    // rooster in his own plumage (tools/bake_animals.py rooster, 1.1 m), ON THE
+    // CHICKENS' LATTICE AND SALT, so his cell is a flock's -- born with its first
+    // hen (bornLitter), one to a flock (cellCap), kept to it (parentOf) and
+    // bolting with it (herdOf).
+    // ...AND OUT AGAIN, THE SAME DAY (user: "take the rooster out") -- count 0,
+    // so none is born and no flock asks for one; the bake and the code stay, and
+    // 8 here brings him back.
+    {"rooster/walk",    "rooster",   16, 0, 40.0f, 0xC41Cu, 0.19f, 2.2f, 5.5f, 23.3f, 6.0f, 9.0f, kWoodTropics, 1,
+     false, 0, 0.45f},
+    // THE RACCOON (user 2026-10-04: "add the raccoon from wildmesh into the pine
+    // and birch and oak forest"): WildMesh's realistic raccoon (tools/
+    // bake_animals.py raccoon, 1.6 m with the tail -- twice life, as the woods'
+    // small animals). SOLITARY, six at once on a 60 m lattice in all three green
+    // woods; by night (lifeclock::nocturnal). Its trot, halved, is the amble
+    // (0.87 m/s); it breaks at 8 m and sprints off at 4.2.
+    {"raccoon/walk",    "raccoon",   16, 6, 60.0f, 0x2ACCu, 0.87f, 4.24f, 7.1f, 17.7f, 8.0f, 12.0f,
+     uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
+    // THE COWS (user 2026-10-04: "use wildmesh's cow model and put it in the
+    // tropics. put them in groups of 2-4") -- Kualoa is a working cattle ranch.
+    // WildMesh's realistic cow (tools/bake_animals.py cow, 2.5 m at the shoulder
+    // -- the elk's size, as the buck and doe are drawn at twice life), eight at
+    // once in herds of two to four (groupKind/groupSize) on a 90 m lattice; calm
+    // -- it only breaks at 10 m. By day.
+    // ...AND OUT AGAIN, THE SAME DAY (user: "remove the cows from the game") --
+    // count 0, as the rooster: none is born and no herd asks for one; the bake,
+    // the code and the 8 slots stay, and 8 here brings them back.
+    {"cow/walk",        "cow",       16, 0, 90.0f, 0xC0A5u, 0.89f, 8.48f, 6.0f, 14.5f, 10.0f, 16.0f,
+     kWoodTropics, 1, false, 0, 0.45f},
+    // THE CHICKS (user 2026-10-04: "procedurally generate me a chick that follow
+    // the chickens"): mammalgen's kChick, grown (no strip on disk -- gen_chick).
+    // Wikipedia (Chicken): "The chicks imprint on the hen and subsequently follow
+    // her continually." ON THE CHICKENS' LATTICE AND SALT, as the rooster, so a
+    // chick's cell is a flock's: two to four to a flock (broodSize), born with its
+    // first hen (bornLitter), never without one (fill skips a child whose parent
+    // is not in its cell), kept at a hen's feet (parentOf, the follow in stepSkunk)
+    // and scurrying off with the flock (herdOf). A little quicker than the hen at
+    // a walk and at a run, so it keeps up; pecks as much as she does.
+    {"chick_gen/walk",  "baby chick", 16, 24, 40.0f, 0xC41Cu, 0.30f, 2.4f, 20.0f, 30.0f, 6.0f, 9.0f, kWoodTropics, 1,
+     false, 0, 0.55f},
 };
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
@@ -1009,7 +1099,9 @@ static_assert(kMarchSpec[kMarchAlligator].name[0] == 'a' && kMarchSpec[kMarchTur
                   kMarchSpec[kMarchJaguar].name[0] == 'j' && kMarchSpec[kMarchPanther].name[1] == 'a' &&
                   kMarchSpec[kMarchGorillaBaby].name[0] == 'b' && kMarchSpec[kMarchCrab].name[0] == 'c' &&
                   kMarchSpec[kMarchIguana].name[0] == 'i' && kMarchSpec[kMarchWildBoar].name[0] == 'w' &&
-                  kMarchSpec[kMarchElk].name[0] == 'e',
+                  kMarchSpec[kMarchElk].name[0] == 'e' && kMarchSpec[kMarchChicken].name[1] == 'h' &&
+                  kMarchSpec[kMarchRooster].name[1] == 'o' && kMarchSpec[kMarchRaccoon].name[1] == 'a' &&
+                  kMarchSpec[kMarchCow].salt == 0xC0A5u && kMarchSpec[kMarchChick].name[5] == 'c',
               "kMarchSpec rows must follow the MarchKind enum's order");
 
 // -- THE SWAMP'S ROSTER IS BY NAME (user 2026-09-28: "rmeove all the other
@@ -1035,8 +1127,9 @@ inline float marchActivity(int k, float h) {
     case kMarchGorilla: case kMarchSilverback: case kMarchOrangutan: case kMarchGorillaBaby: return lifeclock::diurnal(h);
     case kMarchJaguar: case kMarchPanther: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
     case kMarchWildBoar: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
-    case kMarchIguana: return lifeclock::diurnal(h);
-    case kMarchSkunk: case kMarchArmadillo: case kMarchPorcupine: case kMarchMouse: return lifeclock::nocturnal(h);
+    case kMarchIguana: case kMarchChicken: case kMarchRooster: case kMarchCow: case kMarchChick: return lifeclock::diurnal(h);
+    case kMarchSkunk: case kMarchArmadillo: case kMarchPorcupine: case kMarchMouse: case kMarchRaccoon:
+        return lifeclock::nocturnal(h);
     case kMarchAlligator: return 1.25f - 0.8f * lifeclock::bump(h, 13.0f, 6.0f);   // basks at midday
     case kMarchTurtle: return 1.25f - 0.8f * lifeclock::bump(h, 12.0f, 7.0f);      // basks through the day
     case kMarchCottonmouth: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
@@ -1186,7 +1279,12 @@ inline constexpr float kBearSeeM = 20.0f;   // how far a bear sees you -- it sta
 // so it lives in source/bonsai/ (gitignored, never packaged) and a build
 // without it simply has no bonsai on the deck -- loadBonsai's missing-strip
 // contract, the same as every other strip here.
-inline constexpr int kBunnyStrips = 6;
+// ...AND THE SEVENTH IS THE USER'S TOUCAN PERCHED (user 2026-10-04: "put the
+// jumping toucan in the voxel editor, Ill edit it from there, make sure to
+// remove everything else from the editor"): its eleven perched frames, handed
+// over from Birds after load (setToucanStrip) -- the frames every wild toucan
+// plays -- and kToucanPerchBake, which Birds reads back (setToucanBake).
+inline constexpr int kBunnyStrips = 7;
 enum BunnyStrip {
     kStripHop = 0,
     kStripTurnL = 1,
@@ -1194,9 +1292,10 @@ enum BunnyStrip {
     kStripPorcupine = 3,
     kStripFrog = 4,
     kStripBonsai = 5,
+    kStripToucan = 6,
 };
 inline const char *bunnyStripName(int s) {
-    static const char *kN[kBunnyStrips] = {"jump", "rotate/left", "rotate/right", "porcupine", "frog", "bonsai"};
+    static const char *kN[kBunnyStrips] = {"jump", "rotate/left", "rotate/right", "porcupine", "frog", "bonsai", "toucan"};
     return kN[(s < 0 || s >= kBunnyStrips) ? 0 : s];
 }
 
@@ -1295,6 +1394,19 @@ inline constexpr int kBonsaiFrames = 1;
 inline constexpr BunnyBake kBonsaiBake[kBonsaiFrames] = {
     {0, 0, 0, 0, 0, 0},
 };
+// -- THE TOUCAN PERCHED (2026-10-04) -- the user's toucan.vox "jump", all
+// fifteen frames 0..14 (ai/birds.h kBirdMaxFrames), the quarter turn in the art
+// from frame 6.
+// Identity until edited on the deck; EVERY WILD TOUCAN READS IT (Birds::
+// setToucanBake): src plays, ox/oy/oz move (right, up, back -- voxels, the
+// bird's own frame) and yaw/pitch turn it, as the deck draws it.
+inline constexpr int kToucanPerchFrames = 15;
+inline constexpr BunnyBake kToucanPerchBake[kToucanPerchFrames] = {
+    {0, 0, 0, 0, 0, 0},  {1, 0, 0, 0, 0, 0},  {2, 0, 0, 0, 0, 0},  {3, 0, 0, 0, 0, 0},
+    {4, 0, 0, 0, 0, 0},  {5, 0, 0, 0, 0, 0},  {6, 0, 0, 0, 0, 0},  {7, 0, 0, 0, 0, 0},
+    {8, 0, 0, 0, 0, 0},  {9, 0, 0, 0, 0, 0},  {10, 0, 0, 0, 0, 0},  {11, 0, 0, 0, 0, 0},
+    {12, 0, 0, 0, 0, 0},  {13, 0, 0, 0, 0, 0},  {14, 0, 0, 0, 0, 0},
+};
 // -- ...AND HERE -----------------------------------------------------------
 
 inline const BunnyBake *bunnyBake(int strip) {
@@ -1303,6 +1415,7 @@ inline const BunnyBake *bunnyBake(int strip) {
          : strip == kStripPorcupine ? kPorcupineWalkBake
          : strip == kStripFrog ? kFrogHopBake
          : strip == kStripBonsai ? kBonsaiBake
+         : strip == kStripToucan ? kToucanPerchBake
                                 : kBunnyHopBake;
 }
 // How many rows that table actually has. The strips and the tables agree
@@ -1313,6 +1426,7 @@ inline constexpr int bunnyBakeCount(int strip) {
          : strip == kStripPorcupine  ? kPorcupineFrames
          : strip == kStripFrog       ? kFrogHopFrames
          : strip == kStripBonsai     ? kBonsaiFrames
+         : strip == kStripToucan     ? kToucanPerchFrames
                                      : kBunnyTurnFrames;
 }
 
@@ -1691,6 +1805,7 @@ class Bunnies {
                 // ...AND THE GROWN RED FOX (see its row): no baked strip, so the
                 // fallback below grows gen_redfox
                 if (k == kMarchRedFox && grownRedFox()) continue;
+                if ((k == kMarchJaguar || k == kMarchPanther) && grownCats()) continue;   // ...and the grown cats
                 loadStrip(world, life + "/" + sp.dir, sp.frames, &march_[k], sp.name,
                           &marchHX_[k], &marchHZ_[k], sp.matchTol);
             }
@@ -1782,36 +1897,29 @@ class Bunnies {
             if (!baked_[kMarchJaguar]) body(kMarchJaguar, 0.30f, 1.30f);
             if (!baked_[kMarchPanther]) body(kMarchPanther, 0.30f, 1.30f);
             if (!baked_[kMarchGorillaBaby]) body(kMarchGorillaBaby, 0.22f, 0.48f);
+            if (!baked_[kMarchChick]) body(kMarchChick, 0.15f, 0.27f);   // three voxels of down by six (see kChick)
             if (!baked_[kMarchCrab]) body(kMarchCrab, 0.25f, 0.30f);   // the user's crab's size (see crabFrame)
             if (!baked_[kMarchIguana]) body(kMarchIguana, 0.25f, 0.95f);
             if (!baked_[kMarchWildBoar]) body(kMarchWildBoar, 0.34f, 1.20f);
             if (!baked_[kMarchElk]) body(kMarchElk, 0.46f, 1.90f);   // (the caribou's, its fallback)
             for (int k = 0; k < kMarchKinds; ++k)
                 if (baked_[k] && manBodyHX_[k] > 0.0f) marchHX_[k] = manBodyHX_[k], marchHZ_[k] = manBodyHZ_[k];
-            // -- THE OTHER BAKED LOOK, HELD IN MEMORY (see altLookDirOf) -------
-            // Loaded INTO the live arrays with the worn look swapped out of the
-            // way, by the very calls a baked row makes above, then swapped back.
+            // -- THE OTHER LOOK, LOADED ONLY WHEN ASKED FOR (see altLookDirOf) --
+            // (user 2026-10-04: "Load a model 2 only when you press backslash" --
+            // every model 2 was held in VRAM for the whole session.) Here it is
+            // only looked for on disk; toggleLook loads it on the first press.
+            lifeDir_ = life;
             for (int k = 0; k < kMarchKinds; ++k) {
                 const char *alt = altLookDirOf(k);
                 if (!alt || march_[k].empty()) continue;
-                swapLook(k);
-                speed_[k] = kMarchSpec[k].speed, fleeSpeed_[k] = kMarchSpec[k].fleeSpeed;
-                fps_[k] = kMarchSpec[k].fps, fleeFps_[k] = kMarchSpec[k].fleeFps;
-                manBodyHX_[k] = manBodyHZ_[k] = 0.0f;
-                const std::string base = life + "/" + alt;
-                loadStrip(world, base + "/walk", kMarchSpec[k].frames, &march_[k], kMarchSpec[k].name, &marchHX_[k],
-                          &marchHZ_[k], kMarchSpec[k].matchTol);
-                if (!march_[k].empty()) {
-                    baked_[k] = true;
-                    for (int c = 0; c < kClipCount; ++c)
-                        clipSpec_[k][c] = mammalMarcher(k) ? mammalgen::clipSpec(speciesOf(k), c) : mammalgen::ClipSpec{};
-                    readManifest(k, base + "/clips.json");
-                    for (int c = kClipRun; c < kClipCount; ++c) loadBakedClip(world, base, c, &clips_[k][c], kMarchSpec[k].name);
-                    if (manBodyHX_[k] > 0.0f) marchHX_[k] = manBodyHX_[k], marchHZ_[k] = manBodyHZ_[k];
+                bool there = std::strncmp(alt, "gen_", 4) == 0;   // a grown one is always there
+                if (!there) {
+                    if (FILE *fp = std::fopen((life + "/" + alt + "/walk/00.vox").c_str(), "rb")) there = true, std::fclose(fp);
                 }
-                swapLook(k);
-                hasAlt_[k] = !alt_[k].march.empty();
-                std::printf("  %-8s model 2 (%s): %s\n", kMarchSpec[k].name, alt, hasAlt_[k] ? "held (backslash)" : "missing");
+                hasAlt_[k] = there;
+                altPending_[k] = there;
+                std::printf("  %-8s model 2 (%s): %s\n", kMarchSpec[k].name, alt,
+                            there ? "on disk -- loads on the first backslash" : "missing");
             }
         }
         marchers_.assign(size_t(kMarchCount), March{});
@@ -2407,6 +2515,18 @@ class Bunnies {
         }
     }
 
+    // THE USER'S TOUCAN PERCHED, handed over by the app once Birds has loaded
+    // it -- see kStripToucan. The same frames the wild toucans play.
+    template <class F>
+    void setToucanStrip(const std::vector<F> &src) {
+        toucan_.clear();
+        for (const F &s : src) {
+            Frame fr;
+            fr.model = s.model, fr.sx = s.sx, fr.sy = s.sy, fr.sz = s.sz;
+            toucan_.push_back(fr);
+        }
+    }
+
     // THE BONSAI, for the deck -- see kStripBonsai. `dir` is source/bonsai;
     // a missing 00.vox is the usual one-line warning and an empty strip.
     void loadBonsai(World &world, const std::string &dir) {
@@ -2643,7 +2763,15 @@ class Bunnies {
         // (user 2026-09-30: "the tears are not coming out of the cubs eyes, but
         // way above it").
         const float len = strip.empty() ? 1.9f : float(strip[0].sz) * VOXEL_M;   // engine z = its length
-        const float eyeUp0 = 6.5f * VOXEL_M, eyeFwd0 = 0.5f * len - 2.5f * VOXEL_M, eyeSide0 = 1.2f * VOXEL_M;
+        // ...AND MEASURED AGAIN ON WILDMESH'S BLACK BEAR CUB (user 2026-10-04:
+        // "adjust the tears on the new bear cubs"): its EyeL/EyeR bones in the
+        // baked walk's first frame (tools/bake_animals.py prints them) -- 7.2
+        // voxels up, 10.4 back from the grid's front, half a voxel either side.
+        // The old numbers stay for the old cub, the backslash's model 2.
+        const bool oldCub = altWorn_[kMarchBearCub];
+        const float eyeUp0 = (oldCub ? 6.5f : 7.2f) * VOXEL_M,
+                    eyeFwd0 = 0.5f * len - (oldCub ? 2.5f : 10.4f) * VOXEL_M,
+                    eyeSide0 = (oldCub ? 1.2f : 0.5f) * VOXEL_M;
         // THE GORILLA INFANT'S EYES (2026-10-02), sat crying: the apeFrame sit pose's
         // head, 0.98 of its own metres up and 0.17 ahead of the grid's middle, x 0.74
         const float bsz = mammalgen::sizeOf(mammalgen::kGorillaBaby);
@@ -2738,6 +2866,7 @@ class Bunnies {
              : si == kStripPorcupine ? march_[kMarchPorcupine]
              : si == kStripFrog      ? frog_
              : si == kStripBonsai    ? bonsai_
+             : si == kStripToucan    ? toucan_
                                      : hop_;
     }
 
@@ -2914,6 +3043,9 @@ class Bunnies {
         } else if (sand_ && !sandOk_ && sand_(x, z)) {
             return true;
         }
+        // ...AND THE COWS AND CHICKENS KEEP TO OPEN PASTURE (2026-10-04) the same way:
+        // the forest is shut to them -- at the site, in the whisker fan, every step
+        if (grazer(curKind_) && pasture && !pasture(x, z)) return true;
         const float probeY = feetY + 0.2f;   // knee height: what a body would meet
         const float qr = maxf(hx, hz) + 0.5f;
         const std::vector<Solid> &all = solidList();
@@ -3110,6 +3242,9 @@ class Bunnies {
         if (std::strcmp(sp.name, "cub") == 0) return 1e6f;   // it follows its mother, not a site
         if (std::strcmp(sp.name, "gorilla") == 0) return 1e6f;   // ...and a female her silverback
         if (std::strcmp(sp.name, "baby gorilla") == 0) return 1e6f;   // ...and an infant its mother
+        // ...and a chick its hen, wherever she goes. NOT "chick": that name is the
+        // penguin chick's, and the huddle's 3.5 m below would hold it at home.
+        if (std::strcmp(sp.name, "baby chick") == 0) return 1e6f;
         if (std::strcmp(sp.name, "crab") == 0) return 14.0f;
         if (std::strcmp(sp.name, "iguana") == 0) return 14.0f;
         if (std::strcmp(sp.name, "wild boar") == 0) return 30.0f;
@@ -3177,6 +3312,8 @@ class Bunnies {
                kind == kMarchMonkey ||      // (a troop of one to three, 2026-10-01)
                kind == kMarchWildBoar ||    // (a sounder of two to four, 2026-10-02)
                kind == kMarchElk ||         // (a herd of one to four, 2026-10-02)
+               kind == kMarchChicken ||     // (a flock of one to four, 2026-10-04)
+               kind == kMarchCow ||         // (a herd of two to four, 2026-10-04)
                kind == kMarchCamel;         // (one to three, likewise)
     }
     static int groupSize(int kind, int cx, int cz) {
@@ -3190,6 +3327,7 @@ class Bunnies {
         // anywhere from 1-3 camels"), on the same odds.
         if (kind == kMarchAlligator || kind == kMarchCamel || kind == kMarchMonkey) return u < 0.35f ? 1 : u < 0.75f ? 2 : 3;
         if (kind == kMarchWildBoar) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // a sow and her young
+        if (kind == kMarchCow) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // (user: "groups of 2-4")
         return u < 0.15f ? 1 : u < 0.45f ? 2 : u < 0.75f ? 3 : 4;
     }
     // -- ...AND THE FOX AND THE SQUIRREL, ALONE, OR ONE TIME IN TWENTY A PAIR
@@ -3222,6 +3360,11 @@ class Bunnies {
         const float u = hashUnit(0x601Bu, hashU32(uint32_t(cx) * 787u + 23u, uint32_t(cz) * 797u + 29u));
         return u < 0.30f ? 1 : u < 0.70f ? 2 : 3;
     }
+    // A FLOCK'S BROOD: two to four chicks (see the chick's row)
+    static int broodSize(int cx, int cz) {
+        const float u = hashUnit(0xC41Du, hashU32(uint32_t(cx) * 821u + 41u, uint32_t(cz) * 823u + 43u));
+        return u < 0.30f ? 2 : u < 0.70f ? 3 : 4;
+    }
     // ...AND ITS INFANTS: one, or two when there are two mothers or more
     static int babyCount(int cx, int cz) {
         const float u = hashUnit(0x601Cu, hashU32(uint32_t(cx) * 809u + 31u, uint32_t(cz) * 811u + 37u));
@@ -3229,8 +3372,10 @@ class Bunnies {
     }
     int cellCap(int kind, int cx, int cz) const {
         if (kind == kMarchBearCub) return litterSize(cx, cz);
+        if (kind == kMarchRooster) return 1;   // one rooster to a flock, never more
         if (kind == kMarchGorilla) return troopSize(cx, cz);
         if (kind == kMarchGorillaBaby) return babyCount(cx, cz);
+        if (kind == kMarchChick) return broodSize(cx, cz);
         if (chaseKind(kind)) return chaseSize(kind, cx, cz);
         return groupKind(kind) ? groupSize(kind, cx, cz) : marchPerCell(kMarchSpec[kind]);
     }
@@ -3428,7 +3573,7 @@ class Bunnies {
                         if (ex0 * ex0 + ez0 * ez0 > reachM * reachM) continue;
                         if (bigOrd >= best) continue;
                     }
-                    if (colony || bigKind || s.kind == kMarchCrab) {   // (a beach is a narrow strip: the crab tries nine)
+                    if (colony || bigKind || s.kind == kMarchCrab || grazer(s.kind)) {   // (a beach is a narrow strip: the crab tries nine; a pasture is patchy)
                         static const float kTry[5][2] = {{0, 0}, {14, 0}, {-14, 0}, {0, 14}, {0, -14}};
                         const float q = 0.25f * sp.cellM;
                         const float kBigTry[9][2] = {{0, 0},  {q, 0},  {-q, 0}, {0, q},  {0, -q},
@@ -3661,7 +3806,71 @@ class Bunnies {
             s.frame = rnd(uint32_t(i), 0x5A2u) * float(sp.frames);
             s.whimAt = clock_ + kMarchWhimMin;
             ++born;
+            // HER LITTER IS BORN WITH HER (user 2026-10-04: "make sure all bears
+            // spawn with atleast 1-3 cubs. never 0") -- see bornLitter
+            if (kind == kMarchBear) bornLitter(int(i), ground);
+            // ...AND A FLOCK'S ONE ROOSTER IS BORN WITH ITS FIRST HEN (user
+            // 2026-10-04: "always put one rooster with the chickens. not more
+            // then 1") -- cellCap keeps it to one a flock
+            if (kind == kMarchChicken && kMarchSpec[kMarchRooster].count > 0)   // (out: count 0, 2026-10-04)
+                bornLitter(int(i), ground, kMarchRooster, 1, 1.4f);
+            // ...AND ITS BROOD, at her feet (user 2026-10-04: "a chick that follow
+            // the chickens") -- broodSize to a flock, however many hens it has
+            if (kind == kMarchChicken && kMarchSpec[kMarchChick].count > 0)
+                bornLitter(int(i), ground, kMarchChick, broodSize(s.cx, s.cz), 0.6f);
         }
+    }
+
+    // -- A MOTHER BEAR'S 1-3 CUBS, BORN IN THE SAME BREATH AS HER -------------
+    // The cubs used to fill on their own passes, each asking bigUnseen of the
+    // spot beside her -- and with her in view that failed every time, so a bear
+    // you were watching stayed alone, and a cub whose spot was blocked fell back
+    // to the cell's far site. Her spot has just passed the unseen test, so hers
+    // are put down beside her now: litterSize of them (1-3, never 0), a body off
+    // her flank, eight bearings tried before the last stands at her heel.
+    template <typename GroundF>
+    void bornLitter(int momIdx, const GroundF &ground, int k = kMarchBearCub, int want = -1, float nearM = 2.7f) {
+        const March mom = marchers_[size_t(momIdx)];
+        if (want < 0) want = litterSize(mom.cx, mom.cz);
+        if (march_[k].empty()) return;
+        const int lo = marchBase(k), hi = lo + kMarchSpec[k].count;
+        const int prevKind = curKind_;
+        curKind_ = k;
+        for (int j = lo; j < hi; ++j) {
+            const int nth = skunkCount(k, mom.cx, mom.cz);
+            if (nth >= want) break;
+            March &c = marchers_[size_t(j)];
+            if (c.live || marchHold_.held(j)) continue;
+            float bx = mom.x - sinf(mom.th) * 1.6f, bz = mom.z - cosf(mom.th) * 1.6f;   // at her heel, if nothing else fits
+            for (int t = 0; t < 8; ++t) {
+                const float a = rnd(uint32_t(mom.cx * 419 + 7), uint32_t(mom.cz * 421 + 11)) * 6.2831853f +
+                                float(nth) * 2.4f + float(t) * 0.785398f;
+                const float rr = nearM + 0.5f * rnd(uint32_t(mom.cx * 431 + 3), uint32_t(mom.cz + nth));
+                const float x = mom.x + cosf(a) * rr, z = mom.z + sinf(a) * rr;
+                if (!blocked(x, z, ground(x, z), marchHX_[k], marchHZ_[k])) {
+                    bx = x, bz = z;
+                    break;
+                }
+            }
+            c = March{};
+            c.kind = k;
+            c.live = true;
+            c.cx = mom.cx;
+            c.cz = mom.cz;
+            c.sx = mom.sx;
+            c.sz = mom.sz;
+            c.x = bx;
+            c.z = bz;
+            c.th = mom.th;
+            c.thWant = c.th;
+            c.g = groundUnder(c.x, c.z, c.th, marchHX_[k], marchHZ_[k], ground);
+            c.y = c.g;
+            c.spd = speed_[k];
+            c.fps = fps_[k];
+            c.frame = rnd(uint32_t(j), 0x5A2u) * float(kMarchSpec[k].frames);
+            c.whimAt = clock_ + kMarchWhimMin;
+        }
+        curKind_ = prevKind;
     }
 
     // -----------------------------------------------------------------------
@@ -4812,10 +5021,15 @@ class Bunnies {
                : kind == kMarchJaguar ? mammalgen::kJaguar
                : kind == kMarchPanther ? mammalgen::kPanther
                : kind == kMarchGorillaBaby ? mammalgen::kGorillaBaby
+               : kind == kMarchChick ? mammalgen::kChick
                : kind == kMarchCrab ? mammalgen::kCrab
                : kind == kMarchIguana ? mammalgen::kIguana
                : kind == kMarchWildBoar ? mammalgen::kWildBoar
                : kind == kMarchElk ? mammalgen::kCaribou   // (no grown elk: the caribou, if the bake is missing)
+               : kind == kMarchChicken ? mammalgen::kGrouse   // (no grown chicken: the grouse, likewise)
+               : kind == kMarchRooster ? mammalgen::kGrouse
+               : kind == kMarchRaccoon ? mammalgen::kSkunk   // (no grown raccoon: the skunk, if the bake is missing)
+               : kind == kMarchCow ? mammalgen::kCaribou     // (no grown cow: the caribou, likewise)
                                        : mammalgen::kDoe;
     }
     // Kinds that NOTICE you and do not run -- see the note over the bear row.
@@ -4847,11 +5061,14 @@ class Bunnies {
     static int herdOf(int kind) {
         return (kind == kMarchDeer || kind == kMarchBuck || kind == kMarchWhitetail || kind == kMarchWhitetailBuck) ? 1
                : kind == kMarchCaribou ? 2 : kind == kMarchFox ? 3 : kind == kMarchWalrus ? 4 : kind == kMarchWolf ? 5
-               : kind == kMarchElk ? 6 : 0;
+               : kind == kMarchElk ? 6 : (kind == kMarchChicken || kind == kMarchRooster || kind == kMarchChick) ? 7
+               : kind == kMarchCow ? 8 : 0;
     }
     // A kind born beside another and kept to it: the chick, and the cub.
     static int parentOf(int kind) {
         return kind == kMarchPenguinChick ? int(kMarchPenguin) : kind == kMarchBearCub ? int(kMarchBear)
+               : kind == kMarchRooster ? int(kMarchChicken)   // (his flock's, 2026-10-04)
+               : kind == kMarchChick ? int(kMarchChicken)     // (a hen's, 2026-10-04)
                : kind == kMarchGorilla ? int(kMarchSilverback) : kind == kMarchGorillaBaby ? int(kMarchGorilla) : -1;
     }
 
@@ -4981,6 +5198,21 @@ class Bunnies {
             // (the buck had its Sketchfab one here -- discarded, user 2026-10-02:
             //  "keep model 1, discard model 2 buck")
             case kMarchDeer: return "deer_doe_old";    // the Sketchfab doe (user: "keep the old doe and let me switch")
+            // a gen_ dir is a GROWN second model (mammalgen), not a baked strip
+            case kMarchWildBoar: return "gen_wildboar";   // the grown boar (2026-10-04)
+            // THE OLD BEAR, CUB AND ALLIGATOR (user 2026-10-04: "swap out the
+            // alligator model for the new one, make sure to use \ to swap" / "do
+            // the same for the bear"): WildMesh's Black Bear and American Alligator
+            // are worn; the frames they replaced were kept under *_old.
+            case kMarchAlligator: return "alligator_old";   // Muhammad's, painted
+            case kMarchBear: return "bear_old";             // the brown-bear mesh painted black
+            case kMarchBearCub: return "bear_cub_old";
+            // THE OLD RED FOX (user 2026-10-04: "can you use wildmesh's realisitic
+            // fox"): WildMesh's Fox_1 is worn, the Sketchfab fox kept here
+            case kMarchRedFox: return "redfox_old";
+            // (the wolf's grown model 2 was here -- removed, user 2026-10-04: "also
+            //  remove the wolfs model 2 from the keybind"; gen_wolf stays the
+            //  missing-files fallback)
             default: return nullptr;
         }
     }
@@ -4995,8 +5227,8 @@ class Bunnies {
     Look alt_[kMarchKinds];
     bool hasAlt_[kMarchKinds] = {};
     bool altWorn_[kMarchKinds] = {};
-    void swapLook(int k) {
-        Look &a = alt_[k];
+    void swapLook(int k) { swapLook(k, alt_[k]); }
+    void swapLook(int k, Look &a) {
         std::swap(march_[k], a.march);
         for (int c = 0; c < kClipCount; ++c) {
             std::swap(clips_[k][c], a.clips[c]);
@@ -5014,7 +5246,111 @@ class Bunnies {
     int lookNumber(int k) const { return (k >= 0 && k < kMarchKinds && altWorn_[k]) ? 2 : 1; }
     // Swap a species' model; true if it took. Each animal's place in its walk
     // and clip carries over as a FRACTION of the cycle (the strips differ).
-    bool toggleLook(int k) {
+    // -- MODEL 2, LOADED ON THE FIRST BACKSLASH (2026-10-04) -- see init. Loaded
+    // INTO the live arrays with the worn look swapped out of the way, by the very
+    // calls a baked (or grown) row makes at load, then swapped back.
+    void loadAltLook(World &world, int k) {
+        const char *alt = altLookDirOf(k);
+        if (!alt) return;
+        const std::string life = lifeDir_;
+        swapLook(k);
+        speed_[k] = kMarchSpec[k].speed, fleeSpeed_[k] = kMarchSpec[k].fleeSpeed;
+        fps_[k] = kMarchSpec[k].fps, fleeFps_[k] = kMarchSpec[k].fleeFps;
+        manBodyHX_[k] = manBodyHZ_[k] = 0.0f;
+        const std::string base = life + "/" + alt;
+        // A GROWN SECOND MODEL (a gen_ dir -- the boar's, 2026-10-04): the
+        // generator's walk and clips, as a row with no baked strip loads them
+        if (std::strncmp(alt, "gen_", 4) == 0 && mammalMarcher(k)) {
+            loadStrip(world, base, 16, &march_[k], kMarchSpec[k].name, &marchHX_[k], &marchHZ_[k],
+                      kMarchSpec[k].matchTol);
+            baked_[k] = false;
+            for (int c = 0; c < kClipCount; ++c) clipSpec_[k][c] = mammalgen::clipSpec(speciesOf(k), c);
+            for (int c = kClipRun; c < kClipCount; ++c)
+                loadGenClip(world, speciesOf(k), c, &clips_[k][c], kMarchSpec[k].name, kMarchSpec[k].matchTol);
+            if (k == kMarchWildBoar && !march_[k].empty()) marchHX_[k] = 0.34f, marchHZ_[k] = 1.20f;   // its grown body
+        } else
+            loadStrip(world, base + "/walk", kMarchSpec[k].frames, &march_[k], kMarchSpec[k].name, &marchHX_[k],
+                      &marchHZ_[k], kMarchSpec[k].matchTol);
+        if (!march_[k].empty() && std::strncmp(alt, "gen_", 4) != 0) {
+            baked_[k] = true;
+            for (int c = 0; c < kClipCount; ++c)
+                clipSpec_[k][c] = mammalMarcher(k) ? mammalgen::clipSpec(speciesOf(k), c) : mammalgen::ClipSpec{};
+            readManifest(k, base + "/clips.json");
+            for (int c = kClipRun; c < kClipCount; ++c) loadBakedClip(world, base, c, &clips_[k][c], kMarchSpec[k].name);
+            if (manBodyHX_[k] > 0.0f) marchHX_[k] = manBodyHX_[k], marchHZ_[k] = manBodyHZ_[k];
+        }
+        swapLook(k);
+        hasAlt_[k] = !alt_[k].march.empty();
+        std::printf("  %-8s model 2 (%s): %s%c", kMarchSpec[k].name, alt, hasAlt_[k] ? "loaded" : "FAILED", 10);
+        std::fflush(stdout);
+    }
+    // -- A SPECIES' FRAMES, RE-READ IN A RUNNING GAME (user 2026-10-04: "make it
+    //    live", after the black eyes came out of 2,271 frames on disk and the
+    //    game showed none of it until a restart). The live build watches
+    //    game/assets/life (platform/livereload.h) and hands over the folder that
+    //    changed, "bear" for bear/walk/07.vox. Every baked row worn from that
+    //    folder is loaded again by init's own calls, and a model 2 already
+    //    loaded from it the same way (loadAltLook). A strip that will not load
+    //    keeps the old one. The old frames' models stay in the World -- nothing
+    //    frees a flyer model -- which only the live build ever pays.
+    // Returns how many looks were reloaded.
+    int reloadLifeDir(World &world, const std::string &dir) {
+        int done = 0;
+        for (int k = 0; k < kMarchKinds; ++k) {
+            const char *alt = altLookDirOf(k);
+            const bool two = alt && dir == alt && hasAlt_[k] && !altPending_[k];
+            if (baseOf(kMarchSpec[k].dir) != dir && !two) continue;
+            const bool swapped = altWorn_[k];
+            if (swapped) swapLook(k);   // model 1 back in the live arrays while both are touched
+            const bool worn = baked_[k] && !march_[k].empty() && baseOf(kMarchSpec[k].dir) == dir;
+            if (worn && reloadWornLook(world, k)) ++done;
+            if (two) {
+                Look keep;
+                std::swap(keep, alt_[k]);
+                loadAltLook(world, k);
+                if (alt_[k].march.empty()) std::swap(keep, alt_[k]), hasAlt_[k] = true;
+                else ++done;
+            }
+            if (swapped) swapLook(k);
+        }
+        return done;
+    }
+    bool reloadWornLook(World &world, int k) {
+        const MarchSpec &sp = kMarchSpec[k];
+        const std::string base = lifeDir_ + "/" + baseOf(sp.dir);
+        Look old;
+        swapLook(k, old);
+        speed_[k] = sp.speed, fleeSpeed_[k] = sp.fleeSpeed;
+        fps_[k] = sp.fps, fleeFps_[k] = sp.fleeFps;
+        manBodyHX_[k] = manBodyHZ_[k] = 0.0f;
+        loadStrip(world, lifeDir_ + "/" + sp.dir, sp.frames, &march_[k], sp.name, &marchHX_[k], &marchHZ_[k],
+                  sp.matchTol);
+        if (march_[k].empty()) {   // a half-written or broken strip: keep what was worn
+            swapLook(k, old);
+            std::printf("live: %s -- %s will not load, the old frames kept%c", sp.name, base.c_str(), 10);
+            return false;
+        }
+        baked_[k] = true;
+        const bool mammal = mammalMarcher(k);
+        for (int c = 0; c < kClipCount; ++c)
+            clipSpec_[k][c] = mammal ? mammalgen::clipSpec(speciesOf(k), c) : mammalgen::ClipSpec{};
+        readManifest(k, base + "/clips.json");
+        for (int c = kClipRun; c < kClipCount; ++c) {
+            loadBakedClip(world, base, c, &clips_[k][c], sp.name);
+            if (clips_[k][c].empty()) std::swap(clips_[k][c], old.clips[c]);   // a clip not on disk keeps its old frames
+        }
+        if (manBodyHX_[k] > 0.0f) marchHX_[k] = manBodyHX_[k], marchHZ_[k] = manBodyHZ_[k];
+        else marchHX_[k] = old.hx, marchHZ_[k] = old.hz;
+        std::printf("live: %s -- %zu walk frames reloaded from %s%c", sp.name, march_[k].size(), base.c_str(), 10);
+        return true;
+    }
+    std::string lifeDir_;                 // see loadAltLook
+    bool altPending_[kMarchKinds] = {};   // model 2 on disk, not loaded yet
+    bool toggleLook(World &world, int k) {
+        if (hasAltLook(k) && altPending_[k]) {   // the first press: load it now
+            altPending_[k] = false;
+            loadAltLook(world, k);
+        }
         if (!hasAltLook(k)) return false;
         const float w0 = float(maxi(1, int(march_[k].size())));
         float c0[kClipCount];
@@ -5072,10 +5408,15 @@ class Bunnies {
             case kMarchJaguar: return "gen_jaguar";
             case kMarchPanther: return "gen_panther";
             case kMarchGorillaBaby: return "gen_gorillababy";
+            case kMarchChick: return "gen_chick";
             case kMarchCrab: return "gen_crab";
             case kMarchIguana: return "gen_iguana";
             case kMarchWildBoar: return "gen_wildboar";
             case kMarchElk: return "gen_caribou";   // (the fallback only -- the elk is baked)
+            case kMarchChicken: return "gen_grouse";   // (the fallback only -- the chicken is baked)
+            case kMarchCow: return "gen_caribou";      // (the fallback only -- the cow is baked)
+            case kMarchRooster: return "gen_grouse";
+            case kMarchRaccoon: return "gen_skunk";   // (the fallback only -- the raccoon is baked)
             case kMarchAlligator: return "alligator";   // the hand-made strip
             default: return nullptr;
         }
@@ -5088,6 +5429,11 @@ class Bunnies {
     // V2_REDFOX_GEN=1: the grown red fox instead of the baked one
     static bool grownRedFox() {
         static const bool v = std::getenv("V2_REDFOX_GEN") != nullptr;
+        return v;
+    }
+    // V2_CAT_GEN=1: the grown jaguar and panther instead of the baked leopard
+    static bool grownCats() {
+        static const bool v = std::getenv("V2_CAT_GEN") != nullptr;
         return v;
     }
     // ...and the others the generator replaced, the same way
@@ -5701,7 +6047,8 @@ class Bunnies {
                 if (s->follow) s->restT = 0.0f;
             }
         }
-        if (s->kind == kMarchBearCub || s->kind == kMarchGorilla || s->kind == kMarchGorillaBaby) {
+        if (s->kind == kMarchBearCub || s->kind == kMarchGorilla || s->kind == kMarchGorillaBaby ||
+            s->kind == kMarchChick) {
             const March *mom = nullptr;
             float best = 1e30f;
             const int pk = parentOf(s->kind);
@@ -5714,9 +6061,10 @@ class Bunnies {
                 const float d = std::sqrt(best);
                 const bool troop = s->kind == kMarchGorilla;   // a female a little further off her silverback
                 const bool baby = s->kind == kMarchGorillaBaby;   // an infant close at its mother's side
+                const bool chick = s->kind == kMarchChick;   // a chick at the hen's feet, running to catch her up
                 s->fx = mom->x, s->fz = mom->z;
-                s->follow = d > (baby ? 2.5f : troop ? 6.0f : 4.0f);
-                s->hurry = d > (baby ? 6.0f : troop ? 14.0f : 9.0f);
+                s->follow = d > (chick ? 0.9f : baby ? 2.5f : troop ? 6.0f : 4.0f);
+                s->hurry = d > (chick ? 2.2f : baby ? 6.0f : troop ? 14.0f : 9.0f);
                 if (s->follow) s->restT = 0.0f;
             }
         }
@@ -6550,6 +6898,11 @@ class Bunnies {
     // THE WATER'S SURFACE in metres at a point (only asked where wet_ says
     // there is water) -- the floor a swimmer floats on. Set by the app.
     std::function<float(float, float)> waterTop;
+    // OPEN PASTURE at a point -- the grazers' ground (user 2026-10-04: "keep the
+    // cows in open pasture. same thing with chickens"). Set by the app; see
+    // grazer() and blocked().
+    std::function<bool(float, float)> pasture;
+    static bool grazer(int k) { return k == kMarchCow || k == kMarchChicken || k == kMarchRooster || k == kMarchChick; }
   private:
     const std::vector<Solid> &solidList() const {
         static const std::vector<Solid> kNone;
@@ -6612,6 +6965,7 @@ class Bunnies {
     std::vector<Frame> sitIdle_, sitGraze_, sitGroom_;   // what a sitting rabbit does -- see put()
     std::vector<Frame> frog_;   // borrowed from Critters -- see setFrogStrip
     std::vector<Frame> bonsai_; // the deck's bonsai -- see kStripBonsai and loadBonsai
+    std::vector<Frame> toucan_; // borrowed from Birds -- see setToucanStrip
     std::vector<Bunny> buns_;
     // ...AND THE MARCHER'S OWN STRIP AND BODY. Kept apart from the rabbit's for
     // the reason loadStrip's out-params exist: two animals, two footprints, and

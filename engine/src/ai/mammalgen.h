@@ -71,6 +71,7 @@
 
 #include "ai/camelgen.h"
 #include "voxel/vox.h"
+#include "core/gensplit.h"   // V2_GEN_DECL_ONLY / V2_GEN_INLINE -- the generators' own translation unit
 
 namespace v2 {
 
@@ -151,6 +152,17 @@ enum Species : int {
     //     back bristles form the aforementioned MANE"; colour highly variable --
     //     here the dark grizzled grey-brown of Hawaii's feral pigs.
     kIguana, kWildBoar,
+    // ...AND THE HEN'S CHICK (user 2026-10-04: "procedurally generate me a chick
+    // that follow the chickens"). Chicken (Wikipedia, fetched 2026-10-04): "Newly
+    // hatched chicks ... weigh ... about 37 g"; "The hen guards her chicks and
+    // broods them ... She leads them to food and water and calls them towards
+    // food. The chicks imprint on the hen and subsequently follow her
+    // continually" -- "until they are several weeks old". Hatchery measurements
+    // (thepoultrysite / Lohmann chick-quality reviews): 17-20 cm laid out from
+    // the bill to the longest toe, so a body of about 10 cm; YELLOW DOWN, deep or
+    // light. Red junglefowl (Wikipedia): chicks fledge at 4-5 weeks and stay with
+    // the hen to about 12. The grouse's family -- see grouseFrame(chick).
+    kChick,
     kSpeciesCount
 };
 // THE WOOD'S TWO SMALL ONES (user 2026-09-29: "procedurally generate the
@@ -196,6 +208,11 @@ inline float sizeOf(Species sp) {
     // THE GROUSE is modelled in its own metres, like the penguin, and drawn
     // at 2.5 -- a bird 45 cm long is eleven voxels at 2.5 and five at 1.
     if (sp == kGrouse) return 2.5f;
+    // ...and its chick at 4: ten centimetres of down is three voxels across and
+    // six long, 40 cm against the hen's metre (she is baked at 1.8x life). At
+    // the grouse's 2.5 it was seven voxels and read as a crumb; at 3, four
+    // voxels tall, the tropics' pasture grass hid it whole.
+    if (sp == kChick) return 4.0f;
     // ...AND THE SPIDER MONKEY, the same way: 45 cm of body (and 75 of tail) at
     // 2.5, so its face keeps a mask and two eyes -- see monkeyFrame
     if (sp == kSpiderMonkey) return 2.5f;
@@ -347,6 +364,17 @@ inline ClipSpec clipSpecAtSize1(Species sp, int clip) {
             case kClipGraze: return ClipSpec{12, 10.0f, 0};
             case kClipDrink: return ClipSpec{12, 7.0f, 0};
             case kClipAlert: return ClipSpec{10, 16.0f, 2};
+            default:         return ClipSpec{};
+        }
+    }
+    if (sp == kChick) {   // see grouseFrame(chick): quicker little steps, pecking
+        switch (clip) {
+            case kClipWalk:  return ClipSpec{16, 20.0f, 0};
+            case kClipRun:   return ClipSpec{12, 30.0f, 0};
+            case kClipIdle:  return ClipSpec{16, 6.0f, 0};
+            case kClipGraze: return ClipSpec{12, 10.0f, 0};
+            case kClipDrink: return ClipSpec{12, 8.0f, 0};
+            case kClipAlert: return ClipSpec{12, 12.0f, 6};
             default:         return ClipSpec{};
         }
     }
@@ -1909,7 +1937,9 @@ inline GrousePose grousePose(int clip, int f, int frames) {
     return p;
 }
 
-inline VoxModel grouseFrame(int clip, int f, int frames) {
+inline VoxModel chickFrame(int clip, int f, int frames);
+inline VoxModel grouseFrame(int clip, int f, int frames, bool chick = false) {
+    if (chick) return chickFrame(clip, f, frames);
     const GrousePose ps = grousePose(clip, f, frames);
     const float size = sizeOf(kGrouse), V = 0.1f / size;
     const float GX = 0.40f, GY = 0.68f, GZ = 0.52f;   // own metres: bill at y ~0.04, the fan back to 0.64
@@ -2049,6 +2079,95 @@ inline VoxModel grouseFrame(int clip, int f, int frames) {
         put(toGrid(headW(e)), eyeC);
         if (disp > 0.5f) put(toGrid(headW(e + CV{0.0f, 0.004f, 0.012f})), comb);   // swollen only in the display
     }
+    return m;
+}
+
+// -- THE CHICK, the grouse's family drawn small (see kChick) ----------------
+// The grouse's own pose (grousePose -- the head-bobbing walk, the peck, the
+// look about) scaled to a body a third the size, and the same render: a body
+// of smooth-min ellipsoids, a round head, a bill, the legs rasterised as lines
+// so they never break. Down all over, deep and light yellow, an orange-pink
+// bill and legs. No fan, ruff, crest or comb -- a chick has none -- and no
+// painted eyes (user 2026-10-04: no eye marks on the life). Own metres, life
+// size; sizeOf(kChick) draws it at 2.5.
+inline VoxModel chickFrame(int clip, int f, int frames) {
+    GrousePose ps = grousePose(clip, f, frames);
+    constexpr float k = 0.35f;   // the grouse's offsets, at a chick's size
+    ps.bob *= k, ps.headY *= k, ps.headZ *= k;
+    for (int i = 0; i < 2; ++i) ps.footY[i] *= k, ps.footZ[i] *= k;
+    const float size = sizeOf(kChick), V = 0.1f / size;
+    // own metres: the bill at y ~0, the tail to 0.15. THREE voxels across with
+    // the body on the middle one, so it is symmetric.
+    const float GX = 0.075f, GY = 0.16f, GZ = 0.15f;   // three across at 4: odd, so centred
+    const int SX = int(GX / V + 0.5f), SY = int(GY / V + 0.5f), SZ = int(GZ / V + 0.5f);
+    const float cx = 0.5f * GX;
+    const CV P0{cx, 0.09f, 0.0f};   // between the feet
+
+    auto rotX = [](CV v, float a) { const float c = std::cos(a), s = std::sin(a); return CV{v.x, v.y * c - v.z * s, v.y * s + v.z * c}; };
+    auto rotZ = [](CV v, float a) { const float c = std::cos(a), s = std::sin(a); return CV{v.x * c - v.y * s, v.x * s + v.y * c, v.z}; };
+    auto toBody = [&](CV p) { return rotX(p - P0 - CV{0.0f, 0.0f, ps.bob}, -ps.lean) + P0; };
+
+    const CV bodyC{cx, 0.092f, 0.060f}, bodyR{0.042f, 0.056f, 0.044f};   // a ball of down, longer than wide
+    const CV neckRoot{cx, 0.055f, 0.085f};
+    const CV headC{cx, 0.040f + ps.headY, 0.112f + ps.headZ};
+    const float headR = 0.030f;
+    auto headL = [&](CV q) {
+        CV r = q - neckRoot;
+        r = rotZ(r, -ps.hYaw);
+        r = rotX(r, ps.hPitch);
+        return r + neckRoot;
+    };
+    auto headW = [&](CV q) {
+        CV r = q - neckRoot;
+        r = rotX(r, -ps.hPitch);
+        r = rotZ(r, ps.hYaw);
+        return r + neckRoot;
+    };
+    const CV headAt = headW(headC);
+    const CV billAt{cx, 0.016f + ps.headY, 0.108f + ps.headZ};   // the tip (inside the grid at the bob's furthest)
+
+    VoxModel m;
+    m.sx = SX, m.sy = SY, m.sz = SZ;
+    m.m.assign(size_t(SX) * SY * SZ, 0);
+    int np = 0;
+    auto add = [&](int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    };
+    const uint8_t down0 = add(244, 212, 86), down1 = add(250, 228, 128), down2 = add(228, 190, 66);
+    const uint8_t billC = add(236, 150, 84), legC = add(232, 160, 96);
+
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const CV g{(float(x) + 0.5f) * V, (float(y) + 0.5f) * V, (float(z) + 0.5f) * V};
+                const CV q = toBody(g);
+                const float dB = sdEllipsoid(q, bodyC, bodyR);
+                const CV hq = headL(q);
+                const float dN = sdCapsule(q, neckRoot, headAt, 0.022f, 0.020f);
+                const float dH = clen(hq - headC) - headR;
+                float d = smin(dB, dN, 0.015f);
+                d = smin(d, dH, 0.012f);
+                if (d > 0.0f) continue;
+                const float h = chash(x, y, z, 0xC41Cu);
+                m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = h < 0.5f ? down0 : h < 0.8f ? down1 : down2;
+            }
+    // the legs and feet -- lines, so they never break
+    auto put = [&](CV pb, uint8_t c) {
+        const int x = int(std::floor(pb.x / V)), y = int(std::floor(pb.y / V)), z = int(std::floor(pb.z / V));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+    };
+    auto toGrid = [&](CV b) { return rotX(b - P0, ps.lean) + P0 + CV{0.0f, 0.0f, ps.bob}; };
+    for (int i = 0; i < 2; ++i) {
+        const float sx = i ? 1.0f : -1.0f;
+        const CV hip = toGrid(CV{cx + sx * 0.030f, 0.092f, 0.024f});
+        const CV foot{cx + sx * 0.030f, 0.088f + ps.footY[i], 0.002f + ps.footZ[i]};
+        for (int j = 0; j <= 8; ++j) put(hip + (foot - hip) * (float(j) / 8.0f), legC);
+    }
+    // THE BILL, A POINT: thinner than a voxel, so it is put, not rendered --
+    // the one orange voxel at the front of the head
+    put(toGrid(headW(billAt)), billC);
     return m;
 }
 
@@ -5071,10 +5190,14 @@ inline VoxModel penguinFrame(bool chick, int clip, int f, int frames) {
     return m;
 }
 
-inline VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, float yawRad = 0.0f, bool square = false) {
+#if V2_GEN_DECL_ONLY
+VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, float yawRad = 0.0f, bool square = false);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, float yawRad = 0.0f, bool square = false) {
     if (sp == kPenguin || sp == kPenguinChick)
         return penguinFrame(sp == kPenguinChick, clip, f, clipSpec(sp, clip).frames);
     if (sp == kGrouse) return grouseFrame(clip, f, clipSpec(sp, clip).frames);
+    if (sp == kChick) return grouseFrame(clip, f, clipSpec(sp, clip).frames, /*chick=*/true);
     if (sp == kSpiderMonkey) return monkeyFrame(clip, f, clipSpec(sp, clip).frames);
     if (apeSp(sp)) return apeFrame(sp, clip, f, clipSpec(sp, clip).frames);
     if (sp == kCrab) return crabFrame(clip, f, clipSpec(sp, clip).frames);
@@ -5100,6 +5223,7 @@ inline VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, float yawRa
                    : (sp == kBear || sp == kCub || sp == kPolarBear) ? bearPose(b, clip, f) : deerPose(b, clip, f);
     return render(sp, p, vox, yawRad, square);
 }
+#endif
 
 // "gen_deer" / "gen_buck" / "gen_bear" -> the species, or -1.
 inline int speciesOfDir(const std::string &dir) {
@@ -5141,11 +5265,15 @@ inline int speciesOfDir(const std::string &dir) {
     if (leaf == "gen_crab") return kCrab;
     if (leaf == "gen_iguana") return kIguana;
     if (leaf == "gen_wildboar") return kWildBoar;
+    if (leaf == "gen_chick") return kChick;
     return -1;
 }
 
 // The hook Bunnies::loadStrip asks for the WALK strip.
-inline bool walkFrameFor(const std::string &dir, int f, VoxModel *out) {
+#if V2_GEN_DECL_ONLY
+bool walkFrameFor(const std::string &dir, int f, VoxModel *out);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE bool walkFrameFor(const std::string &dir, int f, VoxModel *out) {
     // THE 1 cm RABBIT TEST (see Bunnies::load): "gen_rabbit1cm_yN" is the hop at
     // 1 cm, turned N x 22.5 degrees in its voxels, on a square plan
     {
@@ -5168,6 +5296,7 @@ inline bool walkFrameFor(const std::string &dir, int f, VoxModel *out) {
     *out = frame(Species(s), kClipWalk, f);
     return true;
 }
+#endif
 
 }  // namespace mammalgen
 }  // namespace v2

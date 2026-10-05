@@ -626,6 +626,9 @@ inline Swing swingRayModels(const WalkWorld &w, const Vec3 &eye, const Vec3 &dir
     for (int i = 0; i < w.solidCount; ++i) {
         const Solid &s = w.solids[i];
         if (s.hx <= 0.0f || s.hz <= 0.0f) continue;
+        // A PLACED STRUCTURE IS NOT CHOPPED OR CHIPPED: "standable", it would
+        // file as Rock and lose voxels, keyed by a slot it does not keep.
+        if (s.modelKind == kStructureKind) continue;
 
         float t = 0.0f;
         if (s.vol) {

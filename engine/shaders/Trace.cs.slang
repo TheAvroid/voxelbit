@@ -196,6 +196,71 @@ RWTexture2D<float> gGuideDepth;      // NDC depth, matching the projection below
 RWTexture2D<float2> gGuideMotion;    // render pixels, this frame -> last frame
 
 // ---------------------------------------------------------------------------
+// THE BUILD HOLOGRAM ([B] -- see V6Params::buildOn). gBuildVol is the model to
+// be placed, one material id per voxel (0 empty), texel (x, z, y) because that
+// is the engine's VoxAsset order. gHolo is what the camera sees of it --
+// colour and coverage, written for EVERY pixel every frame (zero where there is
+// none) and blended in by the tone map, after the denoiser.
+// ---------------------------------------------------------------------------
+Texture3D<uint> gBuildVol;
+RWTexture2D<float4> gHolo;
+
+// The first solid voxel of the build model along a WORLD ray, nearer than tMax.
+// A 3-D DDA in the model's own voxel grid: the rows take a world point to voxel
+// coordinates (rotation, scale 1/VOXEL_M, translation), so t stays a world
+// distance and the face normal comes back through the transpose.
+bool buildMarch(float3 o, float3 d, float tMax, out float tHit, out float3 nWorld, out uint id)
+{
+    tHit = 0.0f;
+    nWorld = float3(0.0f, 1.0f, 0.0f);
+    id = 0u;
+    uint3 dims;
+    gBuildVol.GetDimensions(dims.x, dims.y, dims.z);   // (sx, sz, sy)
+    const float3 size = float3(float(dims.x), float(dims.z), float(dims.y));   // model x, y, z
+    const float3 r0 = gParams.buildRow0.xyz, r1 = gParams.buildRow1.xyz, r2 = gParams.buildRow2.xyz;
+    const float3 lo = float3(dot(r0, o) + gParams.buildRow0.w, dot(r1, o) + gParams.buildRow1.w,
+                             dot(r2, o) + gParams.buildRow2.w);
+    const float3 ld = float3(dot(r0, d), dot(r1, d), dot(r2, d));
+    // the box [0, size)
+    const float3 inv = 1.0f / select(abs(ld) > 1e-8f, ld, float3(1e-8f));
+    const float3 ta = (0.0f - lo) * inv, tb = (size - lo) * inv;
+    const float t0 = max(max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z)), 0.0f);
+    const float t1 = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
+    if (t1 <= t0 || t0 >= tMax) return false;
+
+    const float3 p = lo + ld * (t0 + 1e-4f);
+    int3 v = int3(clamp(floor(p), float3(0.0f), size - 1.0f));
+    const int3 stp = int3(sign(ld));
+    const float3 next = (float3(v) + max(float3(stp), 0.0f) - lo) * inv;   // t to the next boundary
+    float3 tNext = select(stp != 0, next, float3(1e30f));
+    const float3 tDelta = select(stp != 0, abs(inv), float3(1e30f));
+    int axis = (ta.x > ta.y && ta.x > ta.z) ? 0 : ((ta.y > ta.z) ? 1 : 2);
+    if (t0 > 0.0f) axis = (min(ta.x, tb.x) >= min(ta.y, tb.y) && min(ta.x, tb.x) >= min(ta.z, tb.z)) ? 0
+                       : (min(ta.y, tb.y) >= min(ta.z, tb.z)) ? 1 : 2;
+    float t = t0;
+    const int maxSteps = int(size.x + size.y + size.z) + 3;
+    for (int s = 0; s < maxSteps; ++s)
+    {
+        if (any(v < 0) || any(v >= int3(size))) return false;
+        if (t >= tMax) return false;
+        const uint m = gBuildVol.Load(int4(v.x, v.z, v.y, 0));
+        if (m != 0u)
+        {
+            float3 nl = float3(0.0f);
+            nl[axis] = -float(stp[axis]);
+            nWorld = normalize(r0 * nl.x + r1 * nl.y + r2 * nl.z);
+            tHit = t;
+            id = m;
+            return true;
+        }
+        if (tNext.x < tNext.y && tNext.x < tNext.z) { v.x += stp.x; t = tNext.x; tNext.x += tDelta.x; axis = 0; }
+        else if (tNext.y < tNext.z)                 { v.y += stp.y; t = tNext.y; tNext.y += tDelta.y; axis = 1; }
+        else                                        { v.z += stp.z; t = tNext.z; tNext.z += tDelta.z; axis = 2; }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // PHASE B -- the demodulated channels.
 //
 // The guides above are what DLSS Ray Reconstruction reads, and RR does its own
@@ -570,6 +635,22 @@ struct Hit
     // Which material this face actually wears, after groundShade. Zero when
     // the ray hit nothing.
     uint mtl;
+    // TRUE WHEN mtl IS ONE OF A MODEL'S OWN COLOURS (its V6Instance::matBase
+    // table's entry differs from the place's at that slot). The emitter tests --
+    // glowMtl, emitters[], bulbMtl -- name ids in the PLACE table (the sparks,
+    // the fireflies, a level's bulb), and a model's own colour that only happens
+    // to share the number is not a lamp: the cottage's foundation lit up yellow
+    // and red, the sparks' two colours (user 2026-10-04: "theres still emitted
+    // voxels on the blue cottage"). A model's own table is a COPY of the place's,
+    // so a slot it did not overwrite still means what the place's does.
+    bool privateColour;
+    // ...AND NOTHING BUT THE FLYER BAND GLOWS AS A SPARK OR A FIREFLY. Keying on
+    // the colour alone failed both ways the same evening: "any own table" put out
+    // the SPARK ("it looks more orange now"), and "a differing entry" lit pale
+    // yellow FLOWERS whose petals share the spark's entry ("now you have flowers
+    // that are emmisive"). Sparks, embers and fireflies are flyers; scenery --
+    // terrain, trees, flowers, rocks, structures, water -- never is.
+    bool noEmit;
     // -----------------------------------------------------------------------
     // THE STILL SURFACE THIS WATER HIT BELONGS TO, in world y. Only meaningful
     // when the hit IS water.
@@ -1149,6 +1230,8 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
     h.ns = float3(0.0f, 1.0f, 0.0f);
     h.held = false;
     h.mtl = 0u;
+    h.privateColour = false;
+    h.noEmit = true;
     h.foam = 0.0f;
     h.waterTop = 0.0f;
     h.mat.type = MAT_OPAQUE;
@@ -1555,6 +1638,20 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
     // -- which is every instance in the program today -- falls through to the
     // place's offset, so this line is byte-for-byte what it was.
     const uint matBase = (inst.matBase != 0u) ? inst.matBase : gParams.matBase;
+    // PRIVATE ONLY WHERE THE COLOUR IS (2026-10-04, user: "double check the spark
+    // voxel ... it looks more orange now"): a model's own table is a COPY of the
+    // place's with its private colours written over some slots, and the spark's
+    // copy still holds the spark at the spark's slot -- "any own table" turned
+    // its glow off along with the cottage's. Only a slot whose entry differs from
+    // the place's is the model's own colour; there the emitter ids mean nothing.
+    h.privateColour = inst.matBase != 0u &&
+                      any(gMaterials[inst.matBase + shade].albedo != gMaterials[gParams.matBase + shade].albedo);
+    // FLYERS AS THEY ALWAYS WERE (user, the same evening: "the flowers are ok
+    // now, but the spark voxel is still wrong"): the spark model's own table
+    // holds its own shade (255,202,96) at the spark's slot, which differs from
+    // the place's entry, so a colour test put the spark out as well. The flyer
+    // band keeps the id test it had before 2026-10-04; scenery never glows.
+    h.noEmit = inst.kind != KIND_FLYER;
     const V6Material L = gMaterials[matBase + shade];
     h.mtl = shade;
     h.mat.type = MAT_OPAQUE;
@@ -2823,6 +2920,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         return;
     const uint2 pix = tid.xy;
     const uint pixIndex = pix.y * gParams.dim.x + pix.x;
+    gHolo[pix] = float4(0.0f);   // every pixel, every frame -- see buildMarch
 
     // One PCG stream per pixel, advanced by the frame index. Seeded from the
     // monotonic tick, not the accumulation index: while the camera moves the
@@ -3052,6 +3150,22 @@ void main(uint3 tid: SV_DispatchThreadID)
         else
         {
             h = traceRadiance(o, d);
+        }
+
+        // THE BUILD HOLOGRAM, for the camera ray only: what the model would
+        // look like standing there, lit by the sun but casting nothing. Its own
+        // image, not this path's radiance -- see gHolo.
+        if (depth == 0 && gParams.buildOn != 0u)
+        {
+            float tb;
+            float3 nb;
+            uint idb;
+            if (buildMarch(o, d, h.hit ? h.t : 1e30f, tb, nb, idb))
+            {
+                const float3 alb = gMaterials[gParams.buildMatBase + idb].albedo;
+                const float lit = 0.45f + 0.55f * saturate(dot(nb, gParams.sky.sunDir));
+                gHolo[pix] = float4(alb * lit * gParams.buildAlpha, gParams.buildAlpha);   // premultiplied
+            }
         }
 
         // -- ...AND A SNOWFLAKE IN FRONT OF IT ---------------------------
@@ -3644,7 +3758,7 @@ void main(uint3 tid: SV_DispatchThreadID)
             L += beta * he;
             Lemit += beta * he;
         }
-        if (h.mtl == gParams.glowMtl && gParams.glowMtl != kNoBulb)
+        if (!h.noEmit && h.mtl == gParams.glowMtl && gParams.glowMtl != kNoBulb)
         {
             if (emissiveHere)
             {
@@ -3662,7 +3776,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         for (int em = 0; em < kEmitSlots; ++em)
         {
             if (gParams.emitters[em].w < 0.0f) break;
-            if (h.mtl != (uint)(gParams.emitters[em].w + 0.5f)) continue;
+            if (h.noEmit || h.mtl != (uint)(gParams.emitters[em].w + 0.5f)) continue;
             if (emissiveHere)
             {
                 L += beta * gParams.emitters[em].xyz;
@@ -3672,7 +3786,7 @@ void main(uint3 tid: SV_DispatchThreadID)
             break;
         }
         if (emitHit) break;
-        if (h.mtl == gParams.bulbMtl && gParams.bulbMtl != kNoBulb)
+        if (!h.privateColour && h.mtl == gParams.bulbMtl && gParams.bulbMtl != kNoBulb)
         {
             if (emissiveHere)
             {

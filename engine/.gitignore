@@ -1,5 +1,7 @@
 # Build output. 3.4 GB, entirely reproducible from build.bat.
 build/
+# The live-reload dev build (build.bat live) -- same size again, never shipped.
+build-live/
 
 # The Falcor 8.0 fork and its packman dependencies -- 678 MB, and 18 of the
 # directories under it are NTFS junctions into C:\packman-repo rather than real

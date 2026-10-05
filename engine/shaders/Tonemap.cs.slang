@@ -35,6 +35,14 @@ SamplerState gFlareSamp;
 // declared resource must be bound whether or not the branch that reads it runs.
 Texture2D<float4> gBloom;
 
+// THE BUILD HOLOGRAM ([B]), as the trace saw it: colour in rgb, coverage in a
+// (V6Params::buildAlpha where the model is, 0 elsewhere). At RENDER resolution,
+// so it is sampled through gFlareSamp like the depth above. Blended here, after
+// the denoiser and after exposure: a hologram that follows the aim would smear
+// through Ray Reconstruction's history, and one at a fixed brightness reads as
+// light at noon and at midnight alike.
+Texture2D<float4> gHolo;
+
 // [1] is the auto-exposure multiplier. Read only when gUseAuto says the
 // measuring pass actually ran this frame; stale otherwise, by design.
 StructuredBuffer<float> gExposureState;
@@ -450,6 +458,10 @@ void main(uint3 tid: SV_DispatchThreadID)
     }
 
     float3 c = gSrc[at].rgb * exposure;
+    {
+        const float4 hg = gHolo.SampleLevel(gFlareSamp, (float2(at) + 0.5f) / float2(gDim), 0.0f);
+        c = c * (1.0f - hg.a) + hg.rgb;   // premultiplied, so a filtered edge fades instead of darkening
+    }
 
     // -- BLOOM, BEFORE THE CURVE AND NOT AFTER ------------------------------
     //

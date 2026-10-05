@@ -1,0 +1,38 @@
+{
+ "exclude": [],
+ "clips": {
+  "walk": {
+   "action": "AmericanAligator|AmericanAligator|Trot fwd",
+   "frames": 16
+  },
+  "run": {
+   "action": "AmericanAligator|AmericanAligator|Sprint fwd",
+   "frames": 12
+  },
+  "idle": {
+   "action": "AmericanAligator|AmericanAligator|Idle",
+   "frames": 24
+  },
+  "graze": {
+   "action": "AmericanAligator|AmericanAligator|Idle rest stretching",
+   "frames": 32
+  },
+  "drink": {
+   "action": "AmericanAligator|AmericanAligator|Idle",
+   "frames": 24,
+   "range": [
+    1,
+    60
+   ]
+  },
+  "alert": {
+   "action": "AmericanAligator|AmericanAligator|Idle pose to aggressive idle",
+   "frames": 16,
+   "loop": false
+  }
+ },
+ "marks": {
+  "eyeL": "fLeftEye",
+  "eyeR": "fRightEye"
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "exclude": [
+  "Deer_Antler.001"
+ ],
+ "marks": {
+  "eyeL": "EyeL",
+  "eyeR": "EyeR"
+ },
+ "clips": {
+  "walk": {
+   "action": "Deer|Deer|WalkMedium_F",
+   "frames": 16
+  },
+  "run": {
+   "action": "Deer|Deer|RunFast_F",
+   "frames": 12,
+   "speedup": 0.628
+  },
+  "idle": {
+   "action": "Deer|Deer|Idle_Breathing",
+   "frames": 24
+  },
+  "graze": {
+   "action": "Deer|Deer|GrazingOnSpotB_1",
+   "frames": 48
+  },
+  "drink": {
+   "action": "Deer|Deer|GrazingOnSpotB_2",
+   "frames": 40
+  },
+  "alert": {
+   "action": "Deer|Deer|Idle",
+   "frames": 24,
+   "range": [
+    1,
+    120
+   ],
+   "loop": false
+  }
+ }
+}

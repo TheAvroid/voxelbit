@@ -35,7 +35,10 @@ Two reasons it matters here, both observed:
 ```
 engine/src/        the engine: C++ headers and .inl, compiled as one TU
 engine/shaders/    Slang. Deployed to build/bin/Release/shaders/v1/
-engine/build.bat   build it            run.bat   run it (--help for every option)
+engine/build.bat   build it            run.bat   run it with live code reload (builds
+                                       build-live/ first; was live.bat until 2026-10-04 --
+                                       the plain launcher is tools/run-plain.bat, put back
+                                       by tools/restore-plain-run.bat)
 game/assets/       the art the engine loads -- .vox, sound, the pixel font
 tools/             the voxelisers and bakers that produced the art
 launcher/          the OLD self-extracting launcher -- superseded, still builds

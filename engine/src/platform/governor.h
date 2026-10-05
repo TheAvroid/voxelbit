@@ -83,7 +83,7 @@ struct GovernorLimits {
     int minDepth = 3, maxDepth = 16;
     int minShadowRays = 1, maxShadowRays = 4;
     float minScale = 0.50f, maxScale = 1.00f;
-    int minDlss = 0, maxDlss = 4;  // UltraPerformance .. DLAA
+    int minDlss = 1, maxDlss = 4;  // Performance .. DLAA (Ultra Performance removed, 2026-10-04)
 };
 
 class QualityGovernor {

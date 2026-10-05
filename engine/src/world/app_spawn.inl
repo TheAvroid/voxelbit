@@ -357,6 +357,37 @@
     static constexpr float kWoodDiagAtZ = 224.0f;
     static constexpr float kWoodDiagYaw = 225.0f;
 
+    // -- A RANDOM TROPICS BEACH (user 2026-10-04: "always spawn the player on a
+    //    beach in the tropics" -- "a random beach") ------------------------------
+    // Rolled over the tropics until a point is the beach's sand (Rock on ramp
+    // 8/9 -- VoxelTerrain::tropicsBeach) with sand 3 m round it on all four sides,
+    // so a real stretch of beach and not a speck, and dry. The beach is ~0.7% of
+    // the block, hence the long roll; each try is one cover lookup. Faces the
+    // nearest water. False with no tropics (or no beach found).
+    bool randomTropicsBeach(uint32_t seed, float *ox, float *oz, float *yawDeg) {
+        const VoxelTerrain &t = world_.terrain;
+        if (!t.hasTropicsMap() || !t.usingDem()) return false;
+        const DemField &d = t.dem();
+        const float x0 = t.tropicsSeamX() + 200.0f, x1 = d.originX() + 0.5f * d.spanX() - 50.0f;
+        const float hz = std::max(10.0f, 0.5f * d.spanZ() - 50.0f);
+        if (x1 <= x0) return false;
+        auto sand = [&](float x, float z) { return t.tropicsAt(x, z) && t.tropicsBeach(x, z); };
+        for (uint32_t k = 0; k < 400000u; ++k) {
+            const uint32_t h = seed * 2654435761u + k * 40503u;
+            const float x = x0 + hashUnit(0xBEA1u + h, 1u) * (x1 - x0);
+            const float z = (hashUnit(0xBEA2u + h, 2u) * 2.0f - 1.0f) * hz;
+            if (!sand(x, z) || !sand(x + 3.0f, z) || !sand(x - 3.0f, z) || !sand(x, z + 3.0f) || !sand(x, z - 3.0f))
+                continue;
+            if (wetColumnAt(x, z)) continue;
+            *ox = x, *oz = z;
+            float wx = 0.0f, wz = 0.0f;
+            if (yawDeg && t.usingCover() && t.cover().nearestWater(x, z, 400.0f, &wx, &wz))
+                *yawDeg = std::atan2(wx - x, -(wz - z)) * 57.29578f;   // Camera::direction: (sin y, -cos y)
+            return true;
+        }
+        return false;
+    }
+
     void chooseSpawn() {
         uint32_t seed = opt_.spawnSeed;
         if (seed == 0) {
@@ -386,6 +417,22 @@
             // automatically") -- the same roll, its wood the tropics' where the world has
             // them, and never on the beach
             const bool trop = t.hasTropicsMap();
+            // ...ON A RANDOM BEACH THERE NOW (user 2026-10-04: "always spawn the
+            // player on a beach in the tropics" -- "a random beach"): put down on
+            // the sand itself, facing the sea, and NOT handed to the openness
+            // search below, which walked a rolled spot hundreds of metres inland
+            if (trop) {
+                float bx = 0.0f, bz = 0.0f, yaw = opt_.yaw;
+                if (randomTropicsBeach(seed, &bx, &bz, &yaw)) {
+                    opt_.camX = bx;
+                    opt_.camZ = bz;
+                    if (!opt_.yawGiven) opt_.yaw = yaw;
+                    std::printf("  spawn    a random beach in the tropics: %.0f, %.0f, facing %.0f (--spawn %u to come back)\n",
+                                double(bx), double(bz), double(opt_.yaw), unsigned(seed));
+                    std::fflush(stdout);
+                    return;
+                }
+            }
             auto pine = [&](float x, float z) {
                 return trop ? (t.tropicsAt(x, z) && !t.tropicsBeach(x, z)) : (t.woodBit(x, z) & kWoodPine) != 0;
             };

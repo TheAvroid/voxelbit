@@ -1,4 +1,6 @@
-// toucan_probe.cpp -- the tropics' keel-billed toucan (ai/songgen.h, kToucan):
+// toucan_probe.cpp -- the tropics' birds (ai/songgen.h): the keel-billed toucan, and
+// (2026-10-02) the scarlet, blue-and-yellow and great green macaws and the
+// sulphur-crested cockatoo -- build/toucan_probe.exe OUT.ppm [toucan|scarlet|blue|green|cockatoo]:
 // the perched turn and the flight poses as a contact sheet, side view above and
 // top view below. GPU-free.
 //
@@ -14,9 +16,13 @@ using namespace v2;
 
 int main(int argc, char **argv) {
     const std::string out = argc > 1 ? argv[1] : "toucan.ppm";
+    const std::string who = argc > 2 ? argv[2] : "toucan";
+    const songgen::Kind k = who == "scarlet" ? songgen::kScarletMacaw : who == "blue" ? songgen::kBlueMacaw
+                          : who == "green" ? songgen::kGreenMacaw : who == "cockatoo" ? songgen::kCockatoo : who == "hummingbird" ? songgen::kHummingbird : songgen::kToucan;
     std::vector<VoxModel> ms;
-    for (int f : {0, 5, 10}) ms.push_back(songgen::perchFrame(songgen::kToucan, f));
-    for (int f = 0; f < songgen::kAirFrames; f += 2) ms.push_back(songgen::airFrame(songgen::kToucan, f));
+    for (int f : {0, 5, 10}) ms.push_back(songgen::perchFrame(k, f));
+    for (int f = 0; f < songgen::kAirFrames; f += 2) ms.push_back(songgen::airFrame(k, f));
+    ms.push_back(songgen::perchFrame(songgen::kToucan, 0));   // the toucan, for scale
     ms.push_back(songgen::perchFrame(songgen::kCardinal, 0));   // for scale
     const int sc = 6;
     int W = 0, H = 0;

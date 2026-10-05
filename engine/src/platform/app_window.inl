@@ -1245,6 +1245,17 @@
     // The two kit slots a broken wheat plant pays into, or -1 if the art did
     // not load. See the kit block and breakWheat.
     int wheatTool_ = -1, seedsTool_ = -1, steakTool_ = -1;
+    // [B] BUILD MODE (2026-10-04) -- see updateBuildHolo and the [B] / Enter /
+    // Ctrl+Z keys in onKeyEvent. buildPlacement_ is where the house WOULD
+    // stand this frame, the same Placement Enter puts down.
+    bool buildMode_ = false;
+    bool buildModelSent_ = false;   // the hologram's voxels are on the GPU
+    Placement buildPlacement_{};
+    // How far the wheel has raised (or lowered) the house off its ground, in
+    // voxels (user 2026-10-04: "when Im using the scroll wheel, I want to have
+    // the vox model go up and down the y axis"). STATIC, so adding it did not
+    // change ForestApp's layout -- it went into a running game by live reload.
+    static inline int buildLiftVox_ = 0;
     // WHICH RUNG OF THE ESC LADDER THE NEXT PRESS IS. 0 = free the
     // mouse, 1 = the three balls, 2+ = quit. Counted rather than read
     // off the state, so the presses-to-exit do not depend on where the

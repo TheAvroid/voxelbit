@@ -564,6 +564,41 @@
         const float ch = fbH > 0.0f ? fbH : 720.0f;
         noticeUi_ = maxf(1.0f, ch / 1080.0f);
 
+#if V2_LIVE
+        // A LIVE RELOAD SAYS SO ON SCREEN -- the consoles that used to show it
+        // are hidden (see platform/livereload.h): "code reloaded" for a
+        // moment, or a failure for long enough to read, pointing at the log.
+        {
+            const unsigned seq = v2::gLiveReloadSeq.load(std::memory_order_acquire);
+            if (seq != v2::gLiveReloadShown) {
+                v2::gLiveReloadShown = seq;
+                v2::gLiveReloadShownAt = nowSeconds();
+                // the chime -- on a reload that WORKED (code, shaders, life); a
+                // failure is the red notice alone
+                if (v2::gLiveReloadOk.load(std::memory_order_relaxed)) {
+                    if (v2::gLiveReloadCue == -2)
+                        v2::gLiveReloadCue = toolSfx_.loadCue(opt_.soundDir + "/reload.wav", kSfxCodeReloadBase);
+                    toolSfx_.playCue(v2::gLiveReloadCue);
+                }
+            }
+            const bool ok = v2::gLiveReloadOk.load(std::memory_order_relaxed);
+            const double hold = ok ? 2.5 : 7.0, age = nowSeconds() - v2::gLiveReloadShownAt;
+            if (age >= 0.0 && age < hold)
+                noticeText(pGui, v2::gLiveNoticeText[0] ? v2::gLiveNoticeText
+                                 : ok ? "code reloaded" : "reload failed - see build-live run.log", cw * 0.5f, ch * 0.12f,
+                           0.9f, float(age < hold - 0.5 ? 1.0 : (hold - age) / 0.5),
+                           ok ? ImVec4(0.55f, 0.95f, 0.60f, 1.0f) : ImVec4(0.95f, 0.42f, 0.36f, 1.0f), /*tracking=*/4.0f);
+        }
+#endif
+        // [B] BUILD MODE: the three keys, for as long as the hologram is up.
+        if (buildMode_) {
+            char line[128];
+            std::snprintf(line, sizeof(line), "scroll height %+d    enter to place    b to cancel    ctrl z to undo",
+                          buildLiftVox_);
+            noticeText(pGui, line, cw * 0.5f, ch * 0.80f, 1.0f, 0.9f, ImVec4(0.92f, 0.92f, 0.90f, 1.0f),
+                       /*tracking=*/4.0f);
+        }
+
         // -- v1's BANNER ----------------------------------------------------
         float achA = 0.0f;
         if (achAtMs_ >= 0.0) {
@@ -949,6 +984,40 @@
         // load as though it were something you feel while strolling.
         const size_t skip = std::min<size_t>(hitch_.size() / 4, 120);
         std::vector<HitchFrame> f(hitch_.begin() + long(skip), hitch_.end());
+        // V2_HITCH_CSV=<path>: every frame as a row, for a distribution the
+        // percentiles cannot show (2026-10-04 pass: p95 sat at twice the median).
+        if (const char *csv = std::getenv("V2_HITCH_CSV"))
+            if (FILE *fp = std::fopen(csv, "w")) {
+                std::fprintf(fp, "frame,total,pre,stream,life,phys,tlas,gpu,vram,budget,bigtris,bigcx,bigcz,bigfar,passes%c", 10);
+                for (size_t i = 0; i < f.size(); ++i) {
+                    const HitchFrame &h = f[i];
+                    float gpuAll = 0.0f;
+                    for (const auto &g : h.gpu)
+                        if (size_t(g.first) < hitchEvName_.size() &&
+                            hitchEvName_[size_t(g.first)].find("onFrameRender") != std::string::npos &&
+                            hitchEvName_[size_t(g.first)].find('/', 1) == std::string::npos)
+                            gpuAll = std::max(gpuAll, g.second);
+                    std::fprintf(fp, "%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%d,%d,%d%c", i + skip, double(h.total),
+                                 double(h.seg[0]), double(h.stream), double(h.life), double(h.phys), double(h.tlas),
+                                 double(gpuAll), double(h.vramUse), double(h.vramBudget), h.bigTris, h.bigCx, h.bigCz,
+                                 h.bigFar, 32);
+                    // ...and every GPU pass over 2 ms, by its leaf name
+                    for (const auto &g : h.gpu) {
+                        if (g.second < 2.0f || size_t(g.first) >= hitchEvName_.size()) continue;
+                        const std::string &nm = hitchEvName_[size_t(g.first)];
+                        const size_t sl = nm.find_last_of('/');
+                        std::fprintf(fp, "%s=%.1f ", sl == std::string::npos ? nm.c_str() : nm.c_str() + sl + 1, double(g.second));
+                    }
+                    std::fprintf(fp, "%c", 10);
+                }
+                std::fclose(fp);
+                // ...and the wall-clock periods (frameMs_), which are what a
+                // player sees; the totals above include the Reflex sleep.
+                if (FILE *pp = std::fopen((std::string(csv) + ".period").c_str(), "w")) {
+                    for (float ms : frameMs_) std::fprintf(pp, "%.3f%c", double(ms), 10);
+                    std::fclose(pp);
+                }
+            }
         std::vector<float> t;
         t.reserve(f.size());
         for (const HitchFrame &h : f) t.push_back(h.total);
@@ -995,7 +1064,8 @@
                             double(h->bAcq), double(h->bUpd), double(h->bPre), double(h->bRes),
                             double(h->bCre));
             // ...and where the rest of it went, by block of onFrameRender.
-            std::printf("          frame #%zu  cpu:", size_t(h - f.data()) + skip);
+            std::printf("          frame #%zu  vram %.2f of %.2f GB  cpu:", size_t(h - f.data()) + skip,
+                        double(h->vramUse), double(h->vramBudget));
             for (int s = 0; s < int(kSegCount); ++s)
                 if (h->seg[s] >= 2.0f) std::printf("  %s %.1f", kSegName[s], double(h->seg[s]));
             std::printf("\n");
@@ -1171,6 +1241,22 @@
             w.blasCalls ? w.blasMs / double(w.blasCalls) : 0.0, w.blasCalls, w.blasMs,
             w.adopted ? w.poolMs / double(w.adopted) : 0.0, w.poolMs,
             w.tlasCalls ? w.tlasMs / double(w.tlasCalls) : 0.0, w.tlasCalls, w.tlasMs);
+        {
+            const size_t nearMeshed = w.meshed - w.meshedFar;
+            std::printf("  meshsplit near %zu (%.1f ms each, %zu dropped)   far %zu (%.1f ms each, %zu adopted, %zu dropped)\n",
+                        nearMeshed, nearMeshed ? (w.meshMs - w.meshMsFar) / double(nearMeshed) : 0.0,
+                        w.nearDropped, w.meshedFar, w.meshedFar ? w.meshMsFar / double(w.meshedFar) : 0.0,
+                        w.farAdopted, w.farDropped);
+            if (nearMeshed)
+                std::printf("  meshstage near: bricks %.1f  expand %.1f  scatter %.1f ms each\n",
+                            w.stageMs[0] / double(nearMeshed), w.stageMs[1] / double(nearMeshed),
+                            w.stageMs[2] / double(nearMeshed));
+            if (nearMeshed)
+                std::printf("  meshstage bricks: gather %.1f  ground %.1f  water %.1f  grass %.1f ms each\n",
+                            w.brickMs[0] / double(nearMeshed), w.brickMs[1] / double(nearMeshed),
+                            w.brickMs[2] / double(nearMeshed), w.brickMs[3] / double(nearMeshed));
+            sampleprof::report();
+        }
         if (w.tlasCalls)
             std::printf("  tlas      split: list %.2f  upload %.2f  build %.2f ms/rebuild, %zu instances at the last\n",
                         w.tlasAsmMs / double(w.tlasCalls), w.tlasUpMs / double(w.tlasCalls),
@@ -1198,6 +1284,7 @@
             world_.poolMisses(&ph, &pm, &pms, &pmb);
             std::printf("  bpools    %zu hits, %zu misses (%.1f ms creating buffers), %.0f MB held now\n", ph, pm, pms,
                         pmb);
+            world_.poolBreakdown();
         }
         std::printf("  read      %.1f ms over %zu compacted-size reads, worst %.2f ms\n",
                     w.compactReadMs, w.compactReads, w.compactReadWorst);
@@ -1215,6 +1302,13 @@
                     w.uncompactedMb, w.compactedMb,
                     w.uncompactedMb > 0.0 ? 100.0 * w.compactedMb / w.uncompactedMb : 0.0,
                     w.pendingCompactions, w.poolMb, w.poolBuffers);
+        if (const AsSlabHeap *ah = world_.asHeap()) {
+            const AsSlabHeap::Cost &c = ah->cost;
+            std::printf("  asheap    %zu slabs (%.0f MB live); %zu allocs, scan %.1f ms (worst %.2f); "
+                        "%zu slabs made in-frame, %.1f ms (worst %.1f); %zu taken ready-made%c",
+                        ah->slabs.size(), double(ah->live) / (1024.0 * 1024.0), c.allocs, c.scanMs, c.scanWorstMs,
+                        c.creates, c.createMs, c.createWorstMs, c.spares, 10);
+        }
         std::fflush(stdout);
     }
 
@@ -1256,7 +1350,7 @@
     const char *keyBriefText() const {
         static const std::string player = [] {
             std::string s = keyBriefAll();
-            for (const char *dev : {"f            = fly\n", "x + wheel    = day speed\n",
+            for (const char *dev : {"f            = fly\n", "shift+wheel  = fly speed\n", "x + wheel    = day speed\n",
                                     "t            = console\n", "o            = arcade\n"}) {
                 const size_t at = s.find(dev);
                 if (at != std::string::npos) s.erase(at, std::strlen(dev));
@@ -1274,6 +1368,7 @@
             "space        = jump\n"
             "caps lock    = crouch\n"
             "f            = fly\n"
+            "shift+wheel  = fly speed\n"
             "x + wheel    = day speed\n"
             "y            = settings\n"
             "k            = stack count\n"
@@ -1301,6 +1396,8 @@
             "                        KEEP HOLDING IT to go PRONE; release and you rise\n"
             "                        back through the crouch to standing in one go\n"
             "  F                     toggle fly mode\n"
+            "  shift + scroll wheel  flight speed, while flying (the bare wheel\n"
+            "                        still changes the item in your hand)\n"
             "  C                     CINEMA -- no interface, no hand; left click a\n"
             "                        creature to follow it, right click to let go,\n"
             "                        scroll wheel to pull the camera back or in,\n"

@@ -741,28 +741,37 @@ void tickSpikeScan() {
     static const float half = std::getenv("V2_SPIKE_SCAN") ? float(std::atof(std::getenv("V2_SPIKE_SCAN"))) : 0.0f;
     static int frame = 0;
     if (half <= 0.0f || ++frame != 60) return;
+    // V2_SPIKE_STEP (m, default one voxel) and V2_SPIKE_REACH (neighbours that
+    // many steps away, default 1): a TAPERED spike several metres across climbs
+    // under 3 m per voxel and passes the one-voxel test -- the tropics' sand
+    // cones of 2026-10-04 did. Step 0.5, reach 4 asks "3 m over everything 2 m off".
+    static const float step = std::getenv("V2_SPIKE_STEP") ? float(std::atof(std::getenv("V2_SPIKE_STEP"))) : VOXEL_M;
+    static const int reach = std::getenv("V2_SPIKE_REACH") ? std::atoi(std::getenv("V2_SPIKE_REACH")) : 1;
     const float x0 = player_.pos.x - half, z0 = player_.pos.z - half;
-    const int n = int(2.0f * half / VOXEL_M);
+    const int n = int(2.0f * half / step);
     std::vector<float> rows[3];
     auto row = [&](int j, std::vector<float> &out) {
         TerrainMemo memo;
         out.resize(size_t(n));
-        for (int i = 0; i < n; ++i) out[size_t(i)] = world_.terrain.heightM(x0 + float(i) * VOXEL_M, z0 + float(j) * VOXEL_M, memo);
+        for (int i = 0; i < n; ++i) out[size_t(i)] = world_.terrain.heightM(x0 + float(i) * step, z0 + float(j) * step, memo);
     };
-    row(0, rows[0]);
-    row(1, rows[1]);
+    const int rr = maxi(1, reach), span = 2 * rr + 1;
+    std::vector<std::vector<float>> rowsAt(static_cast<size_t>(span));
+    for (int j = 0; j < span - 1; ++j) row(j, rowsAt[size_t(j)]);
     int found = 0;
     float hmin = 1e9f, hmax = -1e9f;
-    for (int j = 1; j + 1 < n; ++j) {
-        row(j + 1, rows[(j + 1) % 3]);
-        const std::vector<float> &up = rows[(j - 1) % 3], &mid = rows[j % 3], &dn = rows[(j + 1) % 3];
-        for (int i = 1; i + 1 < n; ++i) {
-            const float v = mid[size_t(i)];
+    for (int j = rr; j + rr < n; ++j) {
+        row(j + rr, rowsAt[size_t((j + rr) % span)]);
+        const std::vector<float> &rowUp = rowsAt[size_t((j - rr) % span)];
+        const std::vector<float> &rowMid = rowsAt[size_t(j % span)];
+        const std::vector<float> &rowDn = rowsAt[size_t((j + rr) % span)];
+        for (int i = rr; i + rr < n; ++i) {
+            const float v = rowMid[size_t(i)];
             hmin = minf(hmin, v), hmax = maxf(hmax, v);
-            const float nb = maxf(maxf(mid[size_t(i - 1)], mid[size_t(i + 1)]), maxf(up[size_t(i)], dn[size_t(i)]));
+            const float nb = maxf(maxf(rowMid[size_t(i - rr)], rowMid[size_t(i + rr)]), maxf(rowUp[size_t(i)], rowDn[size_t(i)]));
             if (!(v - nb <= 3.0f)) {
                 if (found < 12) {
-                    const float px = x0 + float(i) * VOXEL_M, pz = z0 + float(j) * VOXEL_M;
+                    const float px = x0 + float(i) * step, pz = z0 + float(j) * step;
                     float p[8];
                     world_.terrain.heightParts(px, pz, p);
                     std::printf("v2: spike at %.1f %.1f -- %.2f m, neighbours up to %.2f | dem %.2f ground %.2f sdRaw %.1f "
@@ -879,8 +888,8 @@ void tickCinemaTest(Falcor::RenderContext *ctx) {
         }
     }
     // V2_CINEMA_SWAP=1: the backslash through the REAL onKeyEvent at A+20 and
-    // A+100 (the parrots' look -- see Birds::toggleParrots), so follow_A000
-    // wears the first look, A040 and A080 the other, A120 the first again.
+    // A+100 (the followed animal's model 2 -- see Bunnies::toggleLook), so
+    // follow_A000 wears the first look, A040 and A080 the other, A120 the first.
     static const bool kSwap = std::getenv("V2_CINEMA_SWAP") != nullptr;
     if (kSwap && (a == 20 || a == 100)) {
         KeyboardEvent e{};

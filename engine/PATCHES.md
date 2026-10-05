@@ -70,6 +70,30 @@ moment later handed the focus to whatever program was next, which came up over
 the loading screen. Closing it early (`getProgressBar().close()` in the app's
 constructor, still there) was not enough -- it had to never be made.
 
+## 9. A safe `reloadAllPrograms(false)` — `Core/Program/ProgramManager.cpp`
+
+Upstream `reset()` every program whose files changed and let the next frame
+link it, so a shader with a typo threw (or raised a message box) in the middle of
+a frame and took the game down. Now each changed program is compiled right away,
+its kernels are built right away (`ProgramVars` from the new reflector, then
+`getKernels`), and its bindings are compared with the running version: a
+recursive signature of the default parameter block, covering member names,
+offsets and sizes plus every resource range's type, count, flavour and register.
+Only a program that passes all three checks is swapped in. Anything else keeps
+the old version, and its file times are re-stamped so the same broken save is
+not recompiled every frame. `forceReload = true` still behaves as upstream.
+`#include "ProgramVars.h"` added.
+
+Also new: `extern "C" FALCOR_API const char* falcorShaderReloadError()`, the
+reason the last reload kept something ("" when everything went in). It is plain
+C on purpose: the engine declares it itself (`src/platform/livereload.h`), so no
+Falcor header changed and nothing else rebuilt.
+
+Why (user 2026-10-04: "make it live"): the live build copies a saved
+`engine/shaders/*.slang` over the deployed one and calls this. Tested headless:
+Tonemap recompiled in 63 ms, Trace in 587 ms, and a deliberate syntax error kept
+the old shader with Slang's error in the log.
+
 ## Slang
 
 The build uses a **local Slang 2026.13.1**, not the packman one, via

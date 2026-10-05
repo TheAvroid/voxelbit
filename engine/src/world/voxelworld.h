@@ -4018,6 +4018,13 @@ class VoxelTerrain {
     // One branch, in one place, because heightM is already the single point
     // every other system goes through for "how high is it here".
     // -----------------------------------------------------------------------
+    // The heights again from the .vbdem, in place -- live.bat's /reloadterrain,
+    // see DemField::reloadSamples. Only on a pinned world: the puzzle's carve
+    // (carveWorld) rewrites the heights at load, and a raw re-read would undo it.
+    bool reloadDemSamples(const std::string &path) { return forced && dem_.ok() && dem_.reloadSamples(path); }
+    // ...and the same grid for the live build's watcher to diff and patch in place.
+    DemField &demForLiveEdit() { return dem_; }
+
     bool loadDem(const std::string &path, float baseM = 20.0f,
                  float shrink = 1.0f, float exag = 1.0f) {
         if (!dem_.load(path, baseM, shrink, exag)) return false;
@@ -6555,6 +6562,22 @@ class VoxelTerrain {
     // Bilinear read of a region weight map (BirchMap's layout; the oak region
     // uses it too), 0 outside it.
     static float regionMapAt(const BirchMap &B, float x, float z) {
+        // ONE ENTRY PER MAP PER THREAD (2026-10-02). heightM, topMaterial,
+        // strandRows and bladeMaterial each ask the wood mixes at the same
+        // column, and every mix reads every region map -- the profile put this
+        // read at a tenth of a mesh worker's busy time. A pure function of
+        // (map, x, z), so a hit is the same float bit for bit. Four slots by
+        // the map's address: there are six maps and a column asks two or three.
+        struct Hit { const BirchMap *b; float x, z, v; };
+        thread_local Hit memo[4] = {};
+        static const bool genOld = std::getenv("V2_GEN_OLD") != nullptr;   // A/B: no memo
+        if (genOld) return regionMapRead(B, x, z);
+        Hit &e = memo[(reinterpret_cast<uintptr_t>(&B) >> 6) & 3u];
+        if (e.b == &B && e.x == x && e.z == z) return e.v;
+        e.b = &B, e.x = x, e.z = z;
+        return e.v = regionMapRead(B, x, z);
+    }
+    static float regionMapRead(const BirchMap &B, float x, float z) {
         const float fx = (x - B.x0) / B.cell, fz = (z - B.z0) / B.cell;
         if (fx < 0.0f || fz < 0.0f || fx > float(B.w - 1) || fz > float(B.h - 1)) return 0.0f;
         const int i = mini(B.w - 2, int(fx)), j = mini(B.h - 2, int(fz));
@@ -6990,6 +7013,9 @@ class VoxelTerrain {
     bool tropicsBeach(float x, float z) const {
         return cover_.ok() && cover_.at(x, z) == CoverField::Rock && cover_.colourIndex(x, z) >= 8;
     }
+    // ...and its OPEN PASTURE: the Meadow class, Kualoa's ranch grass (the cows'
+    // and the chickens' ground -- see Bunnies::pasture)
+    bool tropicsPasture(float x, float z) const { return cover_.ok() && cover_.at(x, z) == CoverField::Meadow; }
     bool tropicsBasalt(float x, float z) const {
         return cover_.ok() && cover_.at(x, z) == CoverField::Rock && cover_.colourIndex(x, z) < 8;
     }
@@ -8974,7 +9000,15 @@ class VoxelTerrain {
         // plateaus and the small stuff is what breaks the steps up -- and
         // asking it twice inside the blend would be a second evaluation of the
         // most expensive thing here for no difference in the answer.
-        const float fine = (fbm(memo.fine, x * 0.090f + 3.7f, z * 0.090f + 9.1f, 3) - 0.5f) * 1.2f;
+        // ...AND ONLY WHERE IT IS USED (2026-10-02, "optimize the terrain
+        // generation"). With a DEM loaded and demDetailM at its default 0 --
+        // every measured world -- nothing below reads it, and it was three
+        // octaves of noise per column thrown away. A lambda, so the two paths
+        // that do want it (the DEM's detail return, the invented landform's
+        // bank) ask for exactly what they asked for before.
+        const auto fineAt = [&] { return (fbm(memo.fine, x * 0.090f + 3.7f, z * 0.090f + 9.1f, 3) - 0.5f) * 1.2f; };
+        static const bool genOld = std::getenv("V2_GEN_OLD") != nullptr;   // A/B: pay for it anyway
+        if (genOld) (void)fineAt();
 
         // ------------------------------------------------- REAL GROUND
         // WITH A DEM LOADED THE LANDFORM BELOW IS NOT ASKED AT ALL. Everything
@@ -9217,7 +9251,7 @@ class VoxelTerrain {
             // PLAIN -- see exteriorRelief. Zero everywhere inside it.
             const float outT = dem_.outFraction(x, z);
             const float ext = outT > 0.0f ? outT * exteriorRelief(x, z, memo) : 0.0f;
-            return gs + snow + fine * (demDetailM * (1.0f / 0.45f)) + det + rough + insetM + ext;
+            return gs + snow + fineAt() * (demDetailM * (1.0f / 0.45f)) + det + rough + insetM + ext;
         }
         // -------------------------------------------------------------------
 
@@ -9474,7 +9508,7 @@ class VoxelTerrain {
         // path, so there is no threshold left for the carve or the bank to step
         // across. Both woods have water, both want a shore, and the shore is
         // shaped from the height the column actually has.
-        return puddleFilled(bankShaped(h, wlm, b, x, z, fine, memo), wlm, b);
+        return puddleFilled(bankShaped(h, wlm, b, x, z, fineAt(), memo), wlm, b);
     }
 
     // -----------------------------------------------------------------------
@@ -10127,6 +10161,16 @@ class VoxelTerrain {
                     const int g3 = int(hashUnit(0x6D17u, hashU32(uint32_t(i), uint32_t(j))) * 3.0f);   // 0..2, even
                     ci = (ci >= 6 ? 5 : 4) + mini(2, g3);
                 }
+                // -- THE BEACH, TEXTURED LIKE THE DIRT (user 2026-10-04: "on the sand
+                //    beaches in hawaii, can you add texture like you did with the
+                //    dirt") -- it was one flat gold (8) and one flat damp brown (9).
+                //    The dry beach is now the sand FAMILY, which the device spreads
+                //    per voxel over four grains -- World::tropicsTable_ makes them
+                //    Kualoa's gold at the pine dirt's 0.78x-1.22x. The wet beach
+                //    scatters per column over two damp shades the table lays on 8/9.
+                if (ci == 8) return mat::SAND;
+                if (ci == 9)
+                    return uint8_t(mat::GROUND_0 + (hashUnit(0x5A4D9u, hashU32(uint32_t(i), uint32_t(j))) < 0.5f ? 8 : 9));
                 return uint8_t(mat::GROUND_0 + ci);
             }
             // ...AND THE GROUND ITSELF IS ONLY THE PICTURE'S WHERE THE PICTURE

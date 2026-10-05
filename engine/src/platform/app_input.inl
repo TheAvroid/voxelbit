@@ -25,23 +25,25 @@
             toggleCinema();
             return true;
         }
-        // -- BACKSLASH SWAPS THE PARROTS (user 2026-10-02: "I want to be able
+        // -- BACKSLASH SWAPS A MODEL (user 2026-10-02: "I want to be able
         //    to type [backslash] to switch between the models. so bring back
-        //    the [backslash] keybind briefly") -- the user's own parrots, the
-        //    Sketchfab ones and the grown ones in turn, all four species at
-        //    once, anywhere. See Birds::toggleParrots.
+        //    the [backslash] keybind briefly") -- once the parrots' looks; since
+        //    2026-10-04 only an animal's model 2 (the parrots have one look).
         if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !pauseOpen_) {
             // THE ANIMAL YOU ARE ON FIRST (user 2026-10-02: "hitting slash only
             // changes the life for the parrots even though Im in cinema on the new
             // buck"): followed in cinema, or under the middle of the view -- a
-            // species with a second model (Bunnies::altLookDirOf) swaps it. Any
-            // other life, or none, cycles the parrots as before.
+            // species with a second model (Bunnies::altLookDirOf) swaps it.
             {
                 const int slot = (cinema_ && cineSlot_ >= 0) ? cineSlot_ : cinemaAimSlot();
                 if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots) {
                     const int k = bunnies_.marchKindAt(slot - kMarchSlot0);
-                    if (bunnies_.toggleLook(k)) {
+                    if (bunnies_.toggleLook(world_, k)) {
                         const int n = bunnies_.lookNumber(k);
+                        // THE BEAR AND HER CUB SWAP TOGETHER (2026-10-04) -- a black
+                        // mother beside an old-model cub would read as two species
+                        const int twin = k == kMarchBear ? kMarchBearCub : k == kMarchBearCub ? kMarchBear : -1;
+                        if (twin >= 0 && bunnies_.lookNumber(twin) != n) bunnies_.toggleLook(world_, twin);
                         std::printf("v2: %s -- model %d\n", kMarchSpec[k].name, n);
                         parrotNote_ = std::string(kMarchSpec[k].name) + ": model " + std::to_string(n);
                         parrotNoteAtMs_ = simMs_;
@@ -50,11 +52,9 @@
                     }
                 }
             }
-            const char *look = birds_.toggleParrots();
-            std::printf("v2: parrots -- model %d, %s\n", birds_.parrotModelNumber(), look ? look : "no other look");
-            parrotNote_ = "parrots: model " + std::to_string(birds_.parrotModelNumber());
-            parrotNoteAtMs_ = simMs_;
-            std::fflush(stdout);
+            // ...AND THE PARROTS NO LONGER CYCLE (user 2026-10-04: "remove all of the
+            // parrot variants completely") -- each parrot has one look now, the
+            // user's own (tools/import_parrots.py), nothing to step to
             return true;
         }
         // ...AND RIGHT SHIFT NAMES WHAT IT IS FOLLOWING -- see setCineName.
@@ -573,6 +573,40 @@
         // is what runs a command and closes the box, inside the GUI pass, so
         // the same press can arrive here with the console already closed and
         // would start a take nobody asked for.
+        // -- [B] BUILD MODE (user 2026-10-04: "let me put it in the game with
+        //    the b keybind. when pressing b, I can see a hologram of the house
+        //    in front of me ... pressing enter to put the house in its place. I
+        //    can do ctrl + z to undo an action") ------------------------------
+        // B shows the hologram where the crosshair meets the ground (see
+        // updateBuildHolo) and hides it again; ENTER, while it is up, puts the
+        // house there and closes the mode -- and takes Enter from the recorder
+        // for exactly that long; CTRL+Z takes the newest one away, any time.
+        if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_) {
+            if (world_.structureCount() == 0) {
+                std::printf("build: no structures loaded (game/assets/build/cottage.vox)\n");
+                return true;
+            }
+            buildMode_ = !buildMode_;
+            if (buildMode_) buildLiftVox_ = 0;   // each house starts on its ground
+            std::printf("build: %s\n", buildMode_ ? "hologram up -- enter to place, b to cancel" : "cancelled");
+            std::fflush(stdout);
+            return true;
+        }
+        if (buildMode_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter) && !consoleOpen_ &&
+            !menuOpen_ && std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
+            world_.placeStructure(buildPlacement_);
+            buildMode_ = false;
+            std::printf("build: placed at %.1f %.1f (%d standing; ctrl z undoes)\n", double(buildPlacement_.ci) * VOXEL_M,
+                        double(buildPlacement_.cj) * VOXEL_M, world_.placedCount());
+            std::fflush(stdout);
+            return true;
+        }
+        if (e.key == Input::Key::Z && e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_) {
+            const bool undone = world_.undoStructure();
+            std::printf("build: %s\n", undone ? "undid the last placement" : "nothing to undo");
+            std::fflush(stdout);
+            return true;
+        }
         if ((e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter) && !consoleOpen_ && !menuOpen_ &&
             !videoEdit_.isOpen() &&
             std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
@@ -674,6 +708,20 @@
                 std::fflush(stdout);
                 return true;
             }
+            // [B] BUILD MODE: THE WHEEL RAISES AND LOWERS THE HOUSE (user
+            // 2026-10-04: "when Im in build mode, when Im using the scroll
+            // wheel, I want to have the vox model go up and down the y axis
+            // accordingly") -- a voxel a notch, ten with Shift. The hologram
+            // and the house Enter puts down both read it (updateBuildHolo).
+            if (buildMode_ && !menuOpen_) {
+                const int notch = e.wheelDelta.y > 0.0f ? 1 : e.wheelDelta.y < 0.0f ? -1 : 0;
+                const bool shiftBuild = getInputState().isKeyDown(Input::Key::LeftShift) ||
+                                        getInputState().isKeyDown(Input::Key::RightShift);
+                buildLiftVox_ += notch * (shiftBuild ? 10 : 1);
+                std::printf("build: height %+d voxels (%+.1f m)\n", buildLiftVox_, double(buildLiftVox_) * VOXEL_M);
+                std::fflush(stdout);
+                return true;
+            }
             // THE BARE WHEEL CHANGES TOOLS, which is what it does in the
             // engine this hand was ported from. It used to ZOOM, and every
             // stray scroll threw the accumulated film away and left the view at
@@ -690,9 +738,15 @@
                 cinemaZoom(e.wheelDelta.y);
                 return true;
             }
-            // FLYING: the wheel is the flight speed -- see Player::nudgeFlySpeed.
-            // The hotbar waits until you land.
-            if (player_.fly && (!menuOpen_ || cinema_)) {
+            // FLYING: SHIFT + the wheel is the flight speed -- see
+            // Player::nudgeFlySpeed. The BARE wheel changes tools in flight as
+            // on the ground (user 2026-10-02: "I cant scroll to a new item in my
+            // hand when in flight. fix"); it used to be the speed, and the
+            // hotbar waited until you landed. In cinema (no hand) it is still
+            // the speed, modifier or not.
+            const bool shiftHeld = getInputState().isKeyDown(Input::Key::LeftShift) ||
+                                   getInputState().isKeyDown(Input::Key::RightShift);
+            if (player_.fly && (cinema_ || (shiftHeld && !menuOpen_))) {
                 player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
                 std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
                 std::fflush(stdout);

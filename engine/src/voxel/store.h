@@ -53,6 +53,7 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <list>
 #include <memory>
@@ -280,6 +281,9 @@ class BrickStore {
         return n;
     }
     size_t gathers() const { return gathers_; }
+    // Where a build's time went, cumulative ms: the gather, the ground pass,
+    // the water pass, the grass pass. The mesher's profile reads and zeroes it.
+    double prof[4] = {0, 0, 0, 0};
 
     // 21-bit signed unpack, the inverse of brickKey.
     static void unpackBrick(uint64_t k, int *bx, int *by, int *bz) {
@@ -293,10 +297,17 @@ class BrickStore {
 
     void meshInto(const ColumnStack &st, int bx, int by, int bz, bool surf) {
         const ChunkEdits *ce = chunkEditsFor(bx, bz);
+        using clk = std::chrono::steady_clock;
+        const auto ms = [](clk::time_point a, clk::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        const auto t0 = clk::now();
         TerrainColumns tc(*t_, st, ce, by);
         Brick &b = bricks_[brickKey(bx, by, bz)];
         b.quads.clear();
         meshBrick(tc, scratch_, &b.quads);
+        const auto t1 = clk::now();
+        prof[1] += ms(t0, t1);
 
         // THE WATER, AS A SECOND PASS INTO THE SAME QUAD LIST. It is one
         // material among the brick's others from here on -- no second BLAS, no
@@ -309,6 +320,8 @@ class BrickStore {
         b.water = b.quads.size();
         WaterColumns wc(*t_, tc, st, by);
         if (wc.any()) meshBrick(wc, scratch_, &b.quads);
+        const auto t2 = clk::now();
+        prof[2] += ms(t1, t2);
 
         // THE GRASS, AS A THIRD PASS. Same shape as the water and for the same
         // reason -- a blade is solid but must not hide the soil it stands on.
@@ -316,6 +329,7 @@ class BrickStore {
         b.strands = b.quads.size();
         StrandColumns sc(tc, st, ce, by);
         if (sc.any()) meshBrick(sc, scratch_, &b.quads);
+        prof[3] += ms(t2, clk::now());
         b.surface = surf;
         ++b.rev;
 
@@ -370,8 +384,10 @@ class BrickStore {
             it->second->second.refreshCrest(*t_);
             return it->second->second;
         }
+        const auto tg = std::chrono::steady_clock::now();
         lru_.emplace_front(k, ColumnStack{});
         lru_.front().second.gather(*t_, memo_, bx, bz);
+        prof[0] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tg).count();
         ++gathers_;
         stacks_[k] = lru_.begin();
         if (stacks_.size() > stackCap_) {

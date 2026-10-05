@@ -67,9 +67,13 @@ is on; the game starts windowed every time, whatever you left it as.
 
 ```
 engine\build.bat        # build the engine  (Visual Studio, "Desktop development with C++")
-run.bat              # run it, --help for every option
+run.bat              # build the live dev build and run it with live code reload (needs blink)
 run.bat --vulkan     # the Vulkan path: neural shaders, no DLSS
 ```
+
+`run.bat` was the plain launcher until 2026-10-04; that one (no build, no blink, runs
+`engine\build\` as it is) is kept at `tools\run-plain.bat`, and
+`tools\restore-plain-run.bat` swaps it back.
 
 The engine lives in [`engine/`](engine/). It needs the NVIDIA SDKs it links — `engine/CMakeLists.txt`
 says which, and every one of them degrades to "unavailable" at startup rather than

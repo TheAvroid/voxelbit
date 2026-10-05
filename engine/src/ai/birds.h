@@ -113,6 +113,11 @@ inline constexpr float kBirdOneTreeM = 3.0f;
 inline constexpr int kBirdPink = 3;
 // rotate/00..10. Eleven, and they are a QUARTER turn -- see the header.
 inline constexpr int kBirdFrames = 11;
+// ...THE MOST A SPECIES MAY HAVE (user 2026-10-04: "theres 14 total frames on
+// the toucan rotating and you only playing 11"): a baked bird plays as many
+// rotate/NN.vox as it has (Species::frames, at least kBirdFrames); the eleven
+// stay every other bird's.
+inline constexpr int kBirdMaxFrames = 16;
 
 // 24 fps as authored, plus a rest on every frame. Both numbers are the JS
 // engine's, and the rest is the difference between a bird that steps round and
@@ -340,38 +345,43 @@ class Birds {
                         sp.model[kBirdFrames - 1]);
         }
 
-        // -- THE PARROTS' THREE LOOKS ------------------------------------------
-        // THE USER'S OWN, WORN (user 2026-10-02: "locate the parrot file here:
-        // C:/voxelbit/source/wip/life/birds -- import these parrots instead of
-        // the current ones"): life/<name>/hand, from source/wip/life/birds/
-        // parrot.vox by tools/import_parrots.py -- the user's perched models,
-        // and a flight baked at their size in their colours.
-        // THE SKETCHFAB ONES (the same day, "find the highest quality parrot
-        // models on sketchfab"): life/<name>, Mateus Schwaab's CC-BY "Scarlet
-        // Macaw" recoloured four ways by tools/bake_parrots.py.
-        // THE GROWN ONES above (songgen). All three are registered; the
-        // backslash steps through them (toggleParrots).
-        // THE GROWN ONES were worn again (user 2026-10-02: "reverth the parrots
-        // to the original one" -- and narrowed, see songgen sideK) -- and then
-        // THE SCANS, worn now (the same day: "find new parrot models" -> "follow
-        // through with your recommendations"): life/<name>/scan by
-        // tools/bake_parrot_scans.py, each species its own real body perched
-        // (the Watt Institution's blue-and-yellow scan, SDPM's scarlet -- and
-        // recoloured, the great green -- AlexGiardiniere's cockatoo) and
-        // Pigcraft's macaw flapping. V2_PARROT_GEN=1 / V2_PARROT_OWN=1 /
-        // V2_PARROT_SKETCHFAB=1 start on the others.
+        // -- THE USER'S FOUR PARROTS (user 2026-10-04: "redo the red macaw ...
+        //    just use the raw files ... there are 4 parrots, all of them have
+        //    their respective flying animations. I create another red macaw
+        //    thats labeled base. this is the model that is used to perch and
+        //    rotate on trees. create the other 3 parrots based off the red macaw.
+        //    have them all on the field"): life/<name>, from source/wip/life/
+        //    birds/parrot.vox by tools/import_parrots.py -- each one's own
+        //    3-model wing cycle as its flight, and perched the "base" red
+        //    macaw's way (15 frames, the hop's quarter turn in the art at 06 --
+        //    ownHop), colours exact. Every earlier look -- Sketchfab, the scans,
+        //    WildMesh's, a drawn one, the grown one on the backslash -- is gone;
+        //    the grown parrots stay only as the fallback if the files are missing.
         for (int s = kBirdScarletMacaw; s <= kBirdCockatoo; ++s) {
             if (!species_[s].ok) continue;
-            looks_[s][kLookGrown] = species_[s];
-            const bool okH = loadBakedBird(world, dir + "/" + kNames[s] + "/hand", kNames[s], &looks_[s][kLookHand]);
-            const bool okB = loadBakedBird(world, dir + "/" + kNames[s], kNames[s], &looks_[s][kLookBaked]);
-            const bool okS = loadBakedBird(world, dir + "/" + kNames[s] + "/scan", kNames[s], &looks_[s][kLookScan]);
-            std::printf("  bird     %-13s looks: scans %s, own %s, sketchfab %s, grown\n", kNames[s],
-                        okS ? "yes" : "MISSING", okH ? "yes" : "MISSING", okB ? "yes" : "MISSING");
+            static const char *kDir[] = {"scarlet_macaw", "blue_macaw", "green_macaw", "cockatoo"};
+            const char *nm = kDir[s - kBirdScarletMacaw];
+            Species own;
+            const bool okP = loadBakedBird(world, dir + "/" + nm, nm, &own, /*matchTol=*/1);
+            if (okP) own.ownHop = true, species_[s] = own;
+            std::printf("  bird     %-13s the user's own: %s\n", nm, okP ? "yes" : "MISSING -- the grown one");
         }
-        parrotLook_ = std::getenv("V2_PARROT_OWN") ? kLookHand : std::getenv("V2_PARROT_SKETCHFAB") ? kLookBaked
-                    : std::getenv("V2_PARROT_GEN") ? kLookGrown : kLookScan;
-        wearParrots();
+        world_ = &world;
+        birdDir_ = dir;
+        // -- THE USER'S OWN TOUCAN, THE ONLY ONE (user 2026-10-04: "load in the
+        //    toucan model located C:/voxelbit/source/wip/life/birds ... replace
+        //    the current toucan model with this, remove all the toucans off the
+        //    [backslash] keybind. I only want this one now."): life/toucan/hand, from
+        //    toucan.vox's "jump" (perched, turned a quarter at frame 6) and "fly"
+        //    by tools/import_toucan.py. Its hop is in the art (ownHop). The grown
+        //    one above is only the fallback if the files are missing; WildMesh's
+        //    (life/toucan/wildmesh) is no longer loaded.
+        if (species_[kBirdToucan].ok) {
+            Species own;
+            const bool okT = loadBakedBird(world, dir + "/toucan/hand", "toucan", &own, /*matchTol=*/1);
+            if (okT) own.ownHop = true, species_[kBirdToucan] = own;
+            std::printf("  bird     toucan        the user's own: %s\n", okT ? "yes" : "MISSING -- the grown one");
+        }
         birds_.assign(size_t(kBirdSlots), Bird{});
         hold_.clear();
         ready_ = loaded_ > 0;
@@ -381,28 +391,23 @@ class Birds {
         return ready_;
     }
 
-    // THE PARROTS' NEXT LOOK -- the user's own, the Sketchfab one, the grown
-    // one, round again; all four species at once (see init). A look no parrot
-    // has is passed over. Every look's frame sets are the same length (11
-    // perched, 9 in the air) and publish reads the species each frame, so
-    // perched and flying birds simply wear the new models from the next frame.
-    // Returns the look's name, or nullptr with nothing to step to.
-    // THE LOOK'S NUMBER, 1.. in the order the backslash steps from the worn
-    // one (user 2026-10-02: "name each different model as 1, 2, 3 when
-    // pressing \\ to switch"): 1 the scans, 2 the user's own, 3 the Sketchfab
-    // bake, 4 the grown.
-    int parrotModelNumber() const { return (parrotLook_ - kLookScan + kParrotLooks) % kParrotLooks + 1; }
-    const char *toggleParrots() {
-        for (int step = 1; step <= kParrotLooks; ++step) {
-            const int look = (parrotLook_ + step) % kParrotLooks;
-            bool any = false;
-            for (int s = kBirdScarletMacaw; s <= kBirdCockatoo; ++s) any = any || looks_[s][look].ok;
-            if (!any || look == parrotLook_) continue;
-            parrotLook_ = look;
-            wearParrots();
-            return kParrotLookName[look];
-        }
-        return nullptr;
+    // -- THE TOUCAN ON THE ASSET EDITOR'S DECK (user 2026-10-04) -------------
+    // Its eleven perched frames, for Bunnies::setToucanStrip -- the deck draws
+    // the very models the wild ones play.
+    struct PerchFrame { int model, sx, sy, sz; };
+    std::vector<PerchFrame> toucanPerchFrames() const {
+        std::vector<PerchFrame> out;
+        const Species &sp = species_[kBirdToucan];
+        if (!sp.ok) return out;
+        for (int f = 0; f < sp.frames; ++f) out.push_back({sp.model[f], sp.bx[f], sp.by[f], sp.bz[f]});
+        return out;
+    }
+    // ...and the bake the deck exports (bunnies.h kToucanPerchBake), read back
+    // by every perched toucan: rows {src, ox, oy, oz, yaw, pitch}, as BunnyBake
+    void setToucanBake(const int (*rows)[6], int n) {
+        toucanBakeN_ = mini(n, kBirdMaxFrames);
+        for (int i = 0; i < toucanBakeN_; ++i)
+            for (int j = 0; j < 6; ++j) toucanBake_[i][j] = rows[i][j];
     }
 
     // -----------------------------------------------------------------------
@@ -613,8 +618,16 @@ class Birds {
             // BETWEEN frames is measured -- see there. They moved out of this
             // function because publish is const and the step needs to remember
             // which frame was shown last.
-            const int fi = b.fi;
+            const int fiClock = b.fi;
             const int q = b.q;
+            // THE TOUCAN READS THE DECK'S BAKE (bunnies.h kToucanPerchBake, see
+            // setToucanBake): the slot's src plays, ox/oy/oz move it in the
+            // bird's own frame and yaw/pitch turn it -- the deck's arithmetic
+            // (Bunnies::poseOf: the heading, then yaw after pitch; the offsets
+            // through the heading alone).
+            const int *bk = (b.species == kBirdToucan && toucanBakeN_ == sp.frames && fiClock < toucanBakeN_)
+                                ? toucanBake_[fiClock] : nullptr;
+            const int fi = bk ? mini(sp.frames - 1, maxi(0, bk[0])) : mini(sp.frames - 1, fiClock);
 
             // -- TRIED AND REVERTED: A SWEPT TURN (2026-09-14) ---------------
             //
@@ -677,7 +690,29 @@ class Birds {
             // copying one of those is how the scale got applied twice.
             // setFlyerInstance says so over itself; the butterflies build the
             // same rotation with a fade in place of this 1.
-            const float m[9] = {c, 0.0f, s, 0.0f, k, 0.0f, -s, 0.0f, c};
+            float m[9] = {c, 0.0f, s, 0.0f, k, 0.0f, -s, 0.0f, c};
+            float bkD[3] = {0.0f, 0.0f, 0.0f};   // the bake's offset, world metres
+            if (bk) {
+                const float H[9] = {m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]};
+                const auto quarter = [](int qq, bool yaw, float *r) {
+                    const int kq = ((qq % 4) + 4) % 4;
+                    const float qc = kq == 0 ? 1.0f : kq == 2 ? -1.0f : 0.0f, qs = kq == 1 ? 1.0f : kq == 3 ? -1.0f : 0.0f;
+                    const float y[9] = {qc, 0, qs, 0, 1, 0, -qs, 0, qc}, x[9] = {1, 0, 0, 0, qc, -qs, 0, qs, qc};
+                    for (int i = 0; i < 9; ++i) r[i] = yaw ? y[i] : x[i];
+                };
+                const auto mul = [](const float *a, const float *bb, float *o) {
+                    for (int r = 0; r < 3; ++r)
+                        for (int cc = 0; cc < 3; ++cc)
+                            o[r * 3 + cc] = a[r * 3] * bb[cc] + a[r * 3 + 1] * bb[3 + cc] + a[r * 3 + 2] * bb[6 + cc];
+                };
+                float qy[9], qp[9], qq[9];
+                quarter(bk[4], true, qy);
+                quarter(bk[5], false, qp);
+                mul(qy, qp, qq);   // pitch first, then yaw
+                mul(H, qq, m);
+                const float d[3] = {float(bk[1]) * VOXEL_M, float(bk[2]) * VOXEL_M, float(bk[3]) * VOXEL_M};
+                for (int r = 0; r < 3; ++r) bkD[r] = H[r * 3] * d[0] + H[r * 3 + 1] * d[1] + H[r * 3 + 2] * d[2];
+            }
 
             // The mesh runs from its own corner and `p` is the middle of the
             // bird, so the translation is the centre less the half-box carried
@@ -691,9 +726,19 @@ class Birds {
             // ON THE LATTICE for every frame, odd dimensions included, which
             // the float half could not -- a 3-wide box has its float centre on
             // a half voxel and put the model half a voxel off the grid.
-            const float cx = float(sp.bx[fi] >> 1) * VOXEL_M;
+            // ...EXCEPT A BIRD WHOSE TURN IS IN ITS OWN ART (ownHop, the user's
+            // toucan, 2026-10-04: "keep the blue feet steady between the last
+            // frame and the first frame"). Its frames share one ODD grid with the
+            // feet in the middle voxel, and the art turns about that voxel's
+            // CENTRE; each new cycle the instance turns a quarter more, and about
+            // the integer half-box -- a voxel CORNER -- that put the feet a voxel
+            // off at every wrap from frame 14 to frame 0. So it turns about the
+            // exact centre, and its perch moves half a voxel (pc below) to keep
+            // the model's corner on the lattice.
+            const float pc = sp.ownHop ? 0.5f * VOXEL_M : 0.0f;
+            const float cx = sp.ownHop ? 0.5f * float(sp.bx[fi]) * VOXEL_M : float(sp.bx[fi] >> 1) * VOXEL_M;
             const float cy = float(sp.by[fi] >> 1) * VOXEL_M;
-            const float cz = float(sp.bz[fi] >> 1) * VOXEL_M;
+            const float cz = sp.ownHop ? 0.5f * float(sp.bz[fi]) * VOXEL_M : float(sp.bz[fi] >> 1) * VOXEL_M;
             const float ox = m[0] * cx + m[1] * cy + m[2] * cz;
             const float oy = m[3] * cx + m[4] * cy + m[5] * cz;
             const float oz = m[6] * cx + m[7] * cy + m[8] * cz;
@@ -762,8 +807,9 @@ class Birds {
             // It did not, once, and three frames in four of every perched bird
             // reported a vertical motion vector the size of its own altitude --
             // see the note there before changing either side of this.
-            const float spin[4] = {b.p.x, b.p.y, b.p.z, b.dth};
-            const float lift = float(kBirdLift[fi]) * VOXEL_M;
+            const float spin[4] = {b.p.x + pc, b.p.y, b.p.z + pc, b.dth};
+            // (a bird whose hop is in its own art -- the user's toucan -- takes none)
+            const float lift = (sp.ownHop || fi >= kBirdFrames) ? 0.0f : float(kBirdLift[fi]) * VOXEL_M;
             // -- AND THE MOTION VECTOR IS MEASURED AT THE PERCH ---------------
             //
             // THE FLICKER THAT SURVIVED ROUND 2, and it was never in this file:
@@ -800,13 +846,13 @@ class Birds {
             // bare perch would report zero for it and smear the hop instead.
             // The perch plus this frame's lift is the bird's own foot, which is
             // exactly what moves and all that moves.
-            const float anchor[3] = {b.p.x, b.p.y + lift, b.p.z};
+            const float anchor[3] = {b.p.x + pc + bkD[0], b.p.y + lift + bkD[1], b.p.z + pc + bkD[2]};
             // THE 1 cm BIRD ON THE GRID: a quarter turn already, and the
             // translation snapped to whole cells -- see songgen::gridLock
             const bool lock = songgen::gridLock();
-            const float tx = lock ? songgen::snapGrid(b.p.x - ox) : b.p.x - ox;
-            const float ty = lock ? songgen::snapGrid(b.p.y + lift - sp.drop) : b.p.y + lift - sp.drop;
-            const float tz = lock ? songgen::snapGrid(b.p.z - oz) : b.p.z - oz;
+            const float tx = lock ? songgen::snapGrid(b.p.x - ox) : b.p.x + pc - ox + bkD[0];
+            const float ty = lock ? songgen::snapGrid(b.p.y + lift - sp.drop) : b.p.y + lift - sp.drop + bkD[1];
+            const float tz = lock ? songgen::snapGrid(b.p.z - oz) : b.p.z + pc - oz + bkD[2];
             world.setFlyerInstance(slot, sp.model[fi], m, tx, ty, tz, nullptr, true, spin, anchor);
         }
         // AND THE BAND IS FLUSHED AFTER THIS HALF OF IT IS WRITTEN, not before.
@@ -941,16 +987,20 @@ class Birds {
 
     struct Species {
         bool ok = false;
-        int model[kBirdFrames] = {-1};
+        int model[kBirdMaxFrames] = {-1};
+        int frames = kBirdFrames;   // the perched cycle's length -- see kBirdMaxFrames
         // the flight poses, [heading][pose] -- see songgen::airFrame: four
         // re-sampled headings in the 1 cm build, one otherwise
         int air[songgen::kGridYaws][songgen::kAirFrames] = {};
         int abx[songgen::kGridYaws] = {}, aby[songgen::kGridYaws] = {}, abz[songgen::kGridYaws] = {};
         int airYaws = 0;
         // PER FRAME, because a quarter turn turns the footprint with it.
-        int bx[kBirdFrames] = {0}, by[kBirdFrames] = {0}, bz[kBirdFrames] = {0};
+        int bx[kBirdMaxFrames] = {0}, by[kBirdMaxFrames] = {0}, bz[kBirdMaxFrames] = {0};
         // how far below its feet the perched grid begins, metres (songgen::perchDrop)
         float drop = 0.0f;
+        // THE HOP IS IN THE ART: its frames share one grid and rise in it (the
+        // user's toucan, tools/import_toucan.py) -- kBirdLift is not added
+        bool ownHop = false;
     };
     struct Bird {
         bool live = false;
@@ -1246,14 +1296,15 @@ class Birds {
     }
 
     void tick(Bird *b) {
-        const double cyc = double(kBirdFrames) * double(kBirdStepMs);
+        const int nf = maxi(1, species_[size_t(b->species)].frames);
+        const double cyc = double(nf) * double(kBirdStepMs);
         const double t = fmod(nowMs_ + b->phase, cyc);
-        const int fi = mini(kBirdFrames - 1, int(t / double(kBirdStepMs)));
+        const int fi = mini(nf - 1, int(t / double(kBirdStepMs)));
         const int q = (-(int(floor((nowMs_ + b->phase) / cyc)) % 4)) & 3;
         int steps = fi - b->fiWas;
-        if (steps < 0) steps += kBirdFrames;   // it wrapped
+        if (steps < 0) steps += nf;   // it wrapped
         b->dth = (b->started && steps > 0)
-                     ? -float(steps) * 1.5707963f / float(kBirdFrames)
+                     ? -float(steps) * 1.5707963f / float(nf)
                      : 0.0f;
         b->fi = fi;
         b->q = q;
@@ -1579,31 +1630,32 @@ class Birds {
 
     std::vector<Bird> birds_;
     Species species_[kBirdSpecies];
-    // THE PARROTS' LOOKS (see init and toggleParrots): [species][look], a
-    // look's .ok false where it did not load
-    static constexpr int kLookHand = 0, kLookBaked = 1, kLookGrown = 2, kLookScan = 3, kParrotLooks = 4;
-    static constexpr const char *kParrotLookName[kParrotLooks] = {"own (parrot.vox)", "sketchfab", "grown (songgen)",
-                                                                  "scans"};
-    Species looks_[kBirdSpecies][kParrotLooks];
-    int parrotLook_ = kLookScan;
-    void wearParrots() {
-        for (int s = kBirdScarletMacaw; s <= kBirdCockatoo; ++s)
-            if (looks_[s][parrotLook_].ok) species_[s] = looks_[s][parrotLook_];
-    }
+    int toucanBake_[kBirdMaxFrames][6] = {};   // see setToucanBake
+    int toucanBakeN_ = 0;
+    World *world_ = nullptr;   // World outlives every population in it -- see init
+    std::string birdDir_;
 
     // A baked bird: rotate/00..10, flight/00..08, bird.json -- registered as the
     // hand-made strips are (each perched frame on its own box), the flight at
     // one heading. False, and nothing kept, if any piece is missing.
-    static bool loadBakedBird(World &world, const std::string &base, const char *name, Species *out) {
+    // `matchTol` 1 keeps the art's colours EXACT (the user's toucan: at the
+    // default 28 its black eye snapped onto the plumage's dark grey 23,23,23).
+    static bool loadBakedBird(World &world, const std::string &base, const char *name, Species *out,
+                              int matchTol = World::kLifeMatch) {
         Species sp;
-        for (int f = 0; f < kBirdFrames; ++f) {
+        sp.frames = 0;
+        for (int f = 0; f < kBirdMaxFrames; ++f) {
             char path[32];
             std::snprintf(path, sizeof(path), "/rotate/%02d.vox", f);
             VoxModel mo;
             std::string err;
-            if (!voxLoad(base + path, &mo, &err)) return false;
+            if (!voxLoad(base + path, &mo, &err)) {
+                if (f < kBirdFrames) return false;   // fewer than the eleven: not a bird
+                break;                               // ...more is the species' own length
+            }
+            sp.frames = f + 1;
             int sx = 0, sy = 0, sz = 0;
-            const int m = world.addFlyerModel(mo, std::string(name), &sx, &sy, &sz, true);
+            const int m = world.addFlyerModel(mo, std::string(name), &sx, &sy, &sz, true, matchTol);
             if (m < 0) return false;
             sp.model[f] = m, sp.bx[f] = sx, sp.by[f] = sy, sp.bz[f] = sz;
         }
@@ -1614,7 +1666,7 @@ class Birds {
             std::string err;
             if (!voxLoad(base + path, &mo, &err)) return false;
             int ax = 0, ay = 0, az = 0;
-            const int m = world.addFlyerModel(mo, std::string(name), &ax, &ay, &az, true);
+            const int m = world.addFlyerModel(mo, std::string(name), &ax, &ay, &az, true, matchTol);
             if (m < 0) return false;
             sp.air[0][f] = m, sp.abx[0] = ax, sp.aby[0] = ay, sp.abz[0] = az;
         }

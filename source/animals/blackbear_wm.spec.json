@@ -1,0 +1,43 @@
+{
+ "exclude": [],
+ "marks": {
+  "eyeL": "EyeL",
+  "eyeR": "EyeR"
+ },
+ "clips": {
+  "walk": {
+   "action": "Bear|Bear|WalkMedium_F",
+   "frames": 24
+  },
+  "run": {
+   "action": "Bear|Bear|RunFast_F",
+   "frames": 12
+  },
+  "idle": {
+   "action": "Bear|Bear|Idle_Breathing",
+   "frames": 32
+  },
+  "graze": {
+   "action": "Bear|Bear|GrazingOnSpotA_1",
+   "frames": 32,
+   "range": [
+    1,
+    120
+   ]
+  },
+  "drink": {
+   "action": "Bear|Bear|GrazingOnSpotB_1",
+   "frames": 32,
+   "range": [
+    1,
+    120
+   ]
+  },
+  "alert": {
+   "action": "Bear|Bear|ClackTeeth_x3",
+   "frames": 24,
+   "loop": false
+  }
+ },
+ "texture": "Textures/T_BlackBear.png"
+}

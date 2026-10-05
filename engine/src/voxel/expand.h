@@ -115,9 +115,23 @@ inline VoxMesh expandChunk(const BrickStore &store, int cx, int cz) {
     // Measured at roughly 1.5 quads a column on this terrain before the merge;
     // after it a chunk is about 34k quads, so this is the observed size rather
     // than a doubling guess.
-    m.position.reserve(size_t(34000) * 4);
-    m.index.reserve(size_t(34000) * 6);
-    m.tri.reserve(size_t(34000) * 2);
+    // EXACTLY WHAT IT WILL HOLD (2026-10-02). This reserved a flat 34,000
+    // quads, and a wood's chunk with its grass strands is often past that --
+    // so the three arrays regrew partway through, copying everything so far
+    // (memmove was 5% of a mesh worker's time). Counting first is one pass
+    // over the brick headers.
+    size_t quads = 0;
+    static const bool genOld = std::getenv("V2_GEN_OLD") != nullptr;   // A/B: the flat 34,000
+    if (genOld) quads = 34000;
+    else
+    for (int sz = 0; sz < CHUNK_BRICKS; ++sz)
+        for (int sx = 0; sx < CHUNK_BRICKS; ++sx)
+            for (int by = byLo; by <= byHi; ++by)
+                if (const Brick *b = store.find(cx * CHUNK_BRICKS + sx, by, cz * CHUNK_BRICKS + sz))
+                    quads += b->quads.size();
+    m.position.reserve(quads * 4);
+    m.index.reserve(quads * 6);
+    m.tri.reserve(quads * 2);
 
     for (int sz = 0; sz < CHUNK_BRICKS; ++sz)
         for (int sx = 0; sx < CHUNK_BRICKS; ++sx)

@@ -644,6 +644,15 @@
         // The sizes are a guess at this point -- the tracer has not been sized,
         // and under DLSS the traced size is the SDK's choice -- so the frame
         // loop re-applies them the first time the real ones are known.
+        // 4x WHERE THE CARD CAN (user 2026-10-04: "4x on 5000 series cards"):
+        // asked of DLSS-G, not of the adapter's name -- maxGeneratedFrames is 3
+        // on an RTX 50 (multi-frame generation) and 1 on an RTX 40. Only the
+        // default is raised; an --fg on the command line is left as given.
+        if (!opt_.frameGenGiven && opt_.frameGen == FrameGen::On2x && sl_.hasFrameGeneration() &&
+            sl_.maxGeneratedFrames() >= 3) {
+            opt_.frameGen = FrameGen::On4x;
+            std::printf("  sl       multi-frame generation available: 4x by default\n");
+        }
         if (opt_.frameGen != FrameGen::Off) {
             if (sl_.hasFrameGeneration()) {
                 const uint2 out{uint32_t(opt_.r.width), uint32_t(opt_.r.height)};
@@ -1113,7 +1122,14 @@
             bunnies_.setFrogStrip(critters_.frogHopFrames());
             // ...AND THE BONSAI BESIDE IT -- see kStripBonsai for why it is
             // read out of source/ and not game/assets.
-            bunnies_.loadBonsai(world_, asset("source/bonsai"));
+            // NO LONGER LOADED (2026-10-04): the deck holds the toucan alone
+            // (assetedit.h kEditSubjects), so the bonsai was registered for
+            // nothing -- bunnies_.loadBonsai(world_, asset("source/bonsai"));
+            // THE USER'S TOUCAN ON THE DECK -- see Bunnies::setToucanStrip -- and
+            // the bake the deck exports, which every perched toucan reads.
+            bunnies_.setToucanStrip(birds_.toucanPerchFrames());
+            static_assert(sizeof(BunnyBake) == 6 * sizeof(int), "the toucan's bake rows are six ints");
+            birds_.setToucanBake(reinterpret_cast<const int(*)[6]>(kToucanPerchBake), kToucanPerchFrames);
             bunnies_.setNoPenguins(false)   /* Svalbard has them now -- by request, not by nature (2026-09-29) */;   // Lyngen is the Arctic: no penguins there
             bullets_.useModel(particles_.sparkModel());
             // ...and the override, if one was given. After load(), which is
@@ -2494,8 +2510,35 @@
         // profiled pass over 0.5 ms. A spike that lands in "pre" is Reflex
         // waiting for the device, so its cause is in here, one frame back.
         std::vector<std::pair<int, float>> gpu;
+        // ...AND VIDEO MEMORY, in use against the OS's budget, GB (2026-10-04
+        // pass: a 75-80 ms GPU build at the same spot of every flight)
+        float vramUse = 0.0f, vramBudget = 0.0f;
+        int bigTris = 0, bigCx = 0, bigCz = 0, bigFar = 0;   // the frame's biggest chunk build
     };
-    std::vector<std::string> hitchEvName_;   // HitchFrame::gpu's event index -> name
+    // The adapter, kept, so a per-frame memory read is one call -- vramGB makes
+    // a factory each time, which is fine for a report and not for every frame.
+    IDXGIAdapter3 *vramAd_ = nullptr;
+    bool vramNow(float *use, float *budget) {
+        if (!vramAd_) {
+            ID3D12Device *d3d = getDevice()->getNativeHandle().as<ID3D12Device *>();
+            IDXGIFactory4 *fac = nullptr;
+            if (!d3d || FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), (void **)&fac))) return false;
+            IDXGIAdapter1 *ad1 = nullptr;
+            if (SUCCEEDED(fac->EnumAdapterByLuid(d3d->GetAdapterLuid(), __uuidof(IDXGIAdapter1), (void **)&ad1)) && ad1) {
+                ad1->QueryInterface(__uuidof(IDXGIAdapter3), (void **)&vramAd_);
+                ad1->Release();
+            }
+            fac->Release();
+            if (!vramAd_) return false;
+        }
+        DXGI_QUERY_VIDEO_MEMORY_INFO vm{};
+        if (FAILED(vramAd_->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vm))) return false;
+        *use = float(double(vm.CurrentUsage) / (1024.0 * 1024.0 * 1024.0));
+        *budget = float(double(vm.Budget) / (1024.0 * 1024.0 * 1024.0));
+        return true;
+    }
+    std::vector<std::string> hitchEvName_;   // HitchFrame::gpu's name id -> name
+    std::unordered_map<std::string, int> hitchNameId_;   // ...and back
     std::vector<HitchFrame> hitch_;
     World::Profile hitchWas_{};
     // -- AND THE SAME, FOR THE LOUD-FRAME WARNING -------------------------

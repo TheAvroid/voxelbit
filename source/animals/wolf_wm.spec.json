@@ -1,0 +1,45 @@
+{
+ "exclude": [],
+ "exclude_materials": [
+  "MI_M_Wolf_01_Fur"
+ ],
+ "marks": {
+  "eyeL": "RigLEyelid",
+  "eyeR": "RigREyelid"
+ },
+ "clips": {
+  "walk": {
+   "action": "SK-Wolf|SK-Wolf|Walk",
+   "frames": 24
+  },
+  "run": {
+   "action": "SK-Wolf|SK-Wolf|Run",
+   "frames": 12,
+   "speedup": 1.119
+  },
+  "idle": {
+   "action": "SK-Wolf|SK-Wolf|Idle_3",
+   "frames": 24
+  },
+  "graze": {
+   "action": "SK-Wolf|SK-Wolf|Idle_Eating",
+   "frames": 48,
+   "range": [
+    1,
+    200
+   ]
+  },
+  "drink": {
+   "action": "SK-Wolf|SK-Wolf|Idle_Eating",
+   "frames": 40,
+   "range": [
+    200,
+    400
+   ]
+  },
+  "alert": {
+   "action": "SK-Wolf|SK-Wolf|Idle_2",
+   "frames": 32
+  }
+ }
+}

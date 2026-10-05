@@ -1,0 +1,303 @@
+// livereload.h -- what the LIVE build does after blink patches new code in.
+//
+// (user 2026-10-04: "so how can we make it where make the edit live?", after
+// a hot-reloaded change to the wheat never showed: the ground on screen had
+// been meshed before the reload, and nothing ever meshes it again.)
+//
+// blink (live.bat, see V2_LIVE in CMakeLists.txt) calls __blink_release after
+// every link, on ITS OWN THREAD, with the source files that changed, one per
+// line. This only counts the reloads that touched TERRAIN code -- world\ and
+// voxel\, where the generator, the meshers and the far ring live -- and the
+// frame loop answers the count with World::retargetTerrain: every resident
+// chunk, near and far, re-meshed in place by the new code, the old mesh drawn
+// until its replacement lands. The snow's rebuild, so known safe mid-game.
+//
+// A reload of anything else (life, UI, the frame loop) costs no rebuild; for
+// one that changes the terrain from outside those folders, /remesh.
+//
+// NOT IN THE SHIPPED BUILD: V2_LIVE is only ever defined in build-live\.
+#pragma once
+
+#if V2_LIVE
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <set>
+#include <cstring>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <thread>
+#include <vector>
+#include "Core/Program/ProgramManager.h"   // reloadAllPrograms, for the shader watcher
+
+// Falcor's, from our patch 9 (ProgramManager.cpp): why the last reload kept a
+// shader's old version, "" when all went in. Declared here, not in a Falcor
+// header, so that header change does not rebuild every file.
+extern "C" __declspec(dllimport) const char *falcorShaderReloadError();
+
+namespace v2 {
+
+// Constant-initialized, so it needs no constructor -- which is also what makes
+// this header safe to add to a game that is already running under blink.
+inline std::atomic<unsigned> gLiveTerrainReloads{0};
+// -- WHAT THE PLAYER SEES OF A RELOAD -------------------------------------------
+// (user 2026-10-04: "hide the terminals that open") With run.bat's console and
+// the game's own hidden, the reload log lives in engine\build-live\run.log --
+// so every reload, good or failed, also says so on screen for a moment (see
+// the HUD). blink calls __blink_release with success=false for a failed BUILD
+// too, not only a failed link.
+inline std::atomic<unsigned> gLiveReloadSeq{0};   // bumped by every reload, on blink's thread
+inline std::atomic<bool> gLiveReloadOk{true};     // ...and how the newest one went
+inline unsigned gLiveReloadShown = 0;              // the HUD's copy (main thread)
+inline double gLiveReloadShownAt = -1.0e9;         // when the HUD began showing it
+// ...OR WHAT ELSE RELOADED (shaders, life frames): the frame loop writes the
+// words here and bumps the same sequence; blink's own reloads clear it.
+inline char gLiveNoticeText[200] = {};
+// ...AND ITS CHIME (user 2026-10-04: "can you play a sound when the code is
+// reloaded"): game/sound/reload.wav, a ToolSounds cue loaded the first time a
+// reload lands. -2 not tried yet, -1 failed to load. Constant-initialised.
+inline int gLiveReloadCue = -2;
+// -- THE SLOW-FRAME LOG (user 2026-10-04: "when killing life and the red emmisive
+//    voxels show up and break apart, there is really bad hitching") -----------
+// Measured IN the player's game rather than beside it: any frame over 25 ms
+// writes its CPU blocks, the streamer's work and the GPU's passes to the game
+// log (build-live\game.log). The cumulative world counters it diffs, as plain
+// doubles so this costs nothing to add to a running game.
+inline double gSlowBlas = 0.0, gSlowTlas = 0.0, gSlowDrain = 0.0;
+inline int gSlowPrinted = 0;
+inline void liveNotice(const char *text, bool ok) {
+    std::snprintf(gLiveNoticeText, sizeof gLiveNoticeText, "%s", text);
+    gLiveReloadOk.store(ok, std::memory_order_relaxed);
+    gLiveReloadSeq.fetch_add(1, std::memory_order_release);
+}
+
+// The count the frame loop last answered. A global rather than a ForestApp
+// member on purpose: adding a member changes the class layout, which is the
+// one kind of edit blink cannot apply to a running game.
+inline unsigned gLiveTerrainSeen = 0;
+
+// -- THE HEIGHT FILE, WATCHED -------------------------------------------------
+// (user 2026-10-04: "why cant it update on its own" / "you havent built it
+// yet?") The .vbdem is read once at load, so a terrain tool that rewrites it
+// (tools/tropics/*.py) changed nothing in a running game until /reloadterrain.
+// Now the frame loop asks liveDemChanged once a second; it says yes when the
+// file is newer than what this game loaded AND has sat still for a full check
+// (an 816 MB write is not instant, and a half-written file must not be read).
+//
+// THE FIRST CHECK ALWAYS DIFFS: it compares the file with what the game holds,
+// so a file written before this code arrived (by a live reload, say) still
+// shows. After that, only a newer modification time does.
+// (It once asked GetProcessTimes for the process's start instead -- a function
+// the exe had never imported, so blink could not link it and EVERY reload
+// after it failed. A live-reloaded edit cannot add an import; see blink.)
+// All constant-initialised: safe to add to a running game.
+inline std::filesystem::file_time_type gLiveDemSeen{};
+inline std::filesystem::file_time_type gLiveDemPending{};
+inline double gLiveDemNextCheck = 0.0;
+
+inline bool liveDemChanged(const std::string &path, double now) {
+    if (now < gLiveDemNextCheck) return false;
+    gLiveDemNextCheck = now + 1.0;
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(path, ec);
+    if (ec) return false;
+    if (gLiveDemSeen == std::filesystem::file_time_type{}) {
+        gLiveDemSeen = t;   // the first look: diff once, whatever the time says
+        return true;
+    }
+    if (t <= gLiveDemSeen) return false;
+    if (t != gLiveDemPending) {   // newer, but maybe still being written: look again next second
+        gLiveDemPending = t;
+        return false;
+    }
+    gLiveDemSeen = t;
+    return true;
+}
+
+// -- ...READ ON ITS OWN THREAD, APPLIED AS A DIFF ------------------------------
+// (user 2026-10-04: "this is to capture live editing") Re-reading 816 MB on the
+// main thread froze the game for a second at the very moment worth recording.
+// So a worker reads the file a row at a time, compares it with the samples the
+// game holds, and keeps only the cells that differ; the frame loop then writes
+// those few hundred thousand floats and re-meshes -- no visible stall.
+// The buffer it compares against never moves (DemField::reloadSamples refuses
+// a size change, and nothing else reallocates it), so reading it from here is
+// safe; the frame loop is the only writer, and only after this has finished.
+struct LiveDemDiff {
+    std::vector<size_t> at;
+    std::vector<float> asl;
+    bool ok = false;
+};
+inline std::atomic<LiveDemDiff *> gLiveDemDiff{nullptr};   // a finished diff, for the frame loop to apply
+inline std::atomic<bool> gLiveDemBusy{false};              // a diff is being read or waits to be applied
+
+inline void liveDemDiffAsync(const std::string &path, const DemField &dem) {
+    if (gLiveDemBusy.exchange(true)) return;
+    std::thread([path, base = dem.samples(), n = dem.sampleCount(), w = dem.w(), h = dem.h()] {
+        auto *d = new LiveDemDiff;
+        if (FILE *f = std::fopen(path.c_str(), "rb")) {
+            char hd[104] = {};   // DemField::Header: "VBDEM01\0", int32 w, int32 h, ...
+            int32_t fw = 0, fh = 0;
+            if (std::fread(hd, sizeof hd, 1, f) == 1 && std::memcmp(hd, "VBDEM01", 7) == 0) {
+                std::memcpy(&fw, hd + 8, 4);
+                std::memcpy(&fh, hd + 12, 4);
+            }
+            if (fw == w && fh == h && size_t(w) * size_t(h) == n) {
+                std::vector<float> row(static_cast<size_t>(w));   // not size_t(w): that parses as a function declaration
+                d->ok = true;
+                for (int j = 0; j < h && d->ok; ++j) {
+                    d->ok = std::fread(row.data(), 4, row.size(), f) == row.size();
+                    const float *cur = base + size_t(j) * size_t(w);
+                    for (int i = 0; d->ok && i < w; ++i)
+                        if (row[size_t(i)] != cur[i]) {
+                            d->at.push_back(size_t(j) * size_t(w) + size_t(i));
+                            d->asl.push_back(row[size_t(i)]);
+                        }
+                }
+            }
+            std::fclose(f);
+        }
+        gLiveDemDiff.store(d, std::memory_order_release);
+    }).detach();
+}
+
+// -- THE SHADERS, WATCHED (user 2026-10-04: "make it live") -------------------
+// Falcor compiles every shader from build-live\bin\Release\shaders\v1\shaders
+// at load -- a COPY of engine\shaders that only a full build refreshes, and
+// blink cannot patch GPU code at all. So twice a second this compares
+// engine\shaders\*.slang with the deployed copies; a newer source that has sat
+// still for one check is copied over (its time kept, so it is copied once),
+// and the frame loop then asks Falcor to recompile what changed. Falcor's
+// reload is OUR patch 9 (engine/PATCHES.md): a shader that does not compile,
+// or that moved a binding, leaves the running one in place and says why.
+// Returns how many files were copied.
+inline double gLiveShaderNextCheck = 0.0;
+inline int liveShadersSync(double now) {
+    if (now < gLiveShaderNextCheck) return 0;
+    gLiveShaderNextCheck = now + 0.5;
+    namespace fs = std::filesystem;
+    static const fs::path dst = Falcor::getRuntimeDirectory() / "shaders" / "v1" / "shaders";
+    static const fs::path src = Falcor::getRuntimeDirectory() / ".." / ".." / ".." / "shaders";
+    static const bool ok = fs::is_directory(dst) && fs::is_directory(src);
+    static std::map<std::string, fs::file_time_type> pending;   // newer than deployed, waiting one check
+    if (!ok) return 0;
+    int copied = 0;
+    std::error_code ec;
+    for (const auto &e : fs::directory_iterator(src, ec)) {
+        if (e.path().extension() != ".slang") continue;
+        const fs::file_time_type t = e.last_write_time(ec);
+        if (ec) continue;
+        const fs::path to = dst / e.path().filename();
+        std::error_code ec2;
+        const fs::file_time_type d = fs::last_write_time(to, ec2);
+        const std::string key = e.path().filename().string();
+        if (!ec2 && t <= d) {
+            pending.erase(key);
+            continue;
+        }
+        auto it = pending.find(key);
+        if (it == pending.end() || it->second != t) {   // still being written, maybe: next check
+            pending[key] = t;
+            continue;
+        }
+        pending.erase(it);
+        if (fs::copy_file(e.path(), to, fs::copy_options::overwrite_existing, ec2)) {
+            fs::last_write_time(to, t, ec2);
+            std::printf("live: shader %s changed -- recompiling%c", key.c_str(), 10);
+            ++copied;
+        }
+    }
+    return copied;
+}
+
+// -- THE LIFE FRAMES, WATCHED (same day) ----------------------------------------
+// game\assets\life is 4,400 .vox in folders, too many to stat every second, so
+// a thread waits on Windows' change notifications instead and records the
+// FOLDER each change was in ("bear" for bear\walk\07.vox). The frame loop takes
+// the set once nothing has changed for a moment (a re-bake writes hundreds of
+// frames) and has Bunnies::reloadLifeDir load those species again.
+inline std::mutex gLiveLifeMu;
+inline std::set<std::string> gLiveLifeDirs;           // under gLiveLifeMu
+inline std::atomic<unsigned long long> gLiveLifeAt{0};   // GetTickCount64 of the newest change
+inline std::atomic<bool> gLiveLifeWatching{false};
+
+inline void liveLifeWatchStart(const std::string &lifeDir) {
+    if (gLiveLifeWatching.exchange(true)) return;
+    std::thread([lifeDir] {
+        HANDLE h = CreateFileA(lifeDir.c_str(), FILE_LIST_DIRECTORY,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        std::vector<DWORD> buf(16384);   // DWORD-aligned, as the call demands
+        for (;;) {
+            DWORD got = 0;
+            if (!ReadDirectoryChangesW(h, buf.data(), DWORD(buf.size() * sizeof(DWORD)), TRUE,
+                                       FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME |
+                                           FILE_NOTIFY_CHANGE_SIZE,
+                                       &got, nullptr, nullptr))
+                break;
+            if (got == 0) continue;   // the buffer overflowed: those changes are lost
+            const char *p = reinterpret_cast<const char *>(buf.data());
+            std::lock_guard<std::mutex> lk(gLiveLifeMu);
+            for (;;) {
+                const auto *fi = reinterpret_cast<const FILE_NOTIFY_INFORMATION *>(p);
+                std::string dir;
+                bool sub = false;
+                for (DWORD i = 0; i < fi->FileNameLength / sizeof(WCHAR); ++i) {
+                    const WCHAR c = fi->FileName[i];
+                    if (c == L'\\' || c == L'/') { sub = true; break; }
+                    dir.push_back(c < 128 ? char(c) : '?');
+                }
+                if (sub && !dir.empty()) gLiveLifeDirs.insert(dir);
+                if (!fi->NextEntryOffset) break;
+                p += fi->NextEntryOffset;
+            }
+            gLiveLifeAt.store(GetTickCount64(), std::memory_order_release);
+        }
+        CloseHandle(h);
+    }).detach();
+}
+
+// The folders changed, once nothing has changed for `quietMs`; empty otherwise.
+inline std::vector<std::string> liveLifeTake(unsigned long long quietMs) {
+    std::vector<std::string> out;
+    const unsigned long long at = gLiveLifeAt.load(std::memory_order_acquire);
+    if (!at || GetTickCount64() - at < quietMs) return out;
+    std::lock_guard<std::mutex> lk(gLiveLifeMu);
+    out.assign(gLiveLifeDirs.begin(), gLiveLifeDirs.end());
+    gLiveLifeDirs.clear();
+    gLiveLifeAt.store(0, std::memory_order_relaxed);
+    return out;
+}
+
+inline bool liveReloadTouchesTerrain(const char *changed) {
+    if (!changed) return false;
+    for (const char *p = changed; *p; ++p) {
+        if (*p != '\\' && *p != '/') continue;
+        // "\world\" or "\voxel\", either slash, either case
+        for (const char *dir : {"world", "voxel"}) {
+            const size_t n = std::strlen(dir);
+            bool same = true;
+            for (size_t k = 0; k < n && same; ++k) {
+                const char c = p[1 + k];
+                same = c != 0 && (c | 0x20) == dir[k];
+            }
+            if (same && (p[1 + n] == '\\' || p[1 + n] == '/')) return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace v2
+
+// Found by NAME in the PDB and called by blink -- so extern "C", never inline,
+// and kept by the live build's /OPT:NOREF even though nothing here calls it.
+extern "C" __declspec(noinline) void __blink_release(const char *changed, bool success) {
+    if (success && v2::liveReloadTouchesTerrain(changed))
+        v2::gLiveTerrainReloads.fetch_add(1, std::memory_order_release);
+    v2::gLiveNoticeText[0] = 0;
+    v2::gLiveReloadOk.store(success, std::memory_order_relaxed);
+    v2::gLiveReloadSeq.fetch_add(1, std::memory_order_release);
+}
+#endif

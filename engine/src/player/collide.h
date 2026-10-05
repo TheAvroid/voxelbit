@@ -98,6 +98,14 @@ constexpr int kRockBigEnd = 5;      // one past Big_5_BiG_0, where Mid_1 begins
 constexpr int kRockBigMidEnd = 11;  // one past Mid_5_MID_0, where Runic_1 begins
 constexpr int kRockSetSize = 26;    // one rock set; every copy repeats it in order
 
+// A PLACED STRUCTURE ([B] build mode, 2026-10-04): a decor kind no scatter ever
+// grows. World::structures_ holds the models, World::placed_ the ones put down;
+// they come back on every adopt (reapplyDamage) and tools pass them by.
+constexpr int kStructureKind = 10;
+// ...and how far its bottom goes INTO the ground, in voxels: the foundation
+// stands whole, with just its foot buried (World::structurePlacement).
+constexpr int kStructureFootVox = 5;
+
 inline int decorSink(int kind, int model, int sy, uint32_t seed, uint32_t cell) {
     // FIVE VOXELS, HALF A METRE, for both trees and rocks.
     //

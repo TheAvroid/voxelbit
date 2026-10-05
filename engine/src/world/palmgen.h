@@ -45,6 +45,7 @@
 #pragma once
 
 #include "world/desertgen.h"
+#include "core/gensplit.h"   // V2_GEN_DECL_ONLY / V2_GEN_INLINE -- the generators' own translation unit
 
 namespace v2 {
 namespace palmgen {
@@ -746,7 +747,11 @@ inline VoxModel pmGrow(const PmSlot &s, uint32_t seed) {
 }
 
 inline uint32_t slotSeed(uint32_t seed, int k) { return dgHash(seed ^ uint32_t(k + 1) * 0x27d4eb2du); }
-inline VoxModel grow(uint32_t seed, int k) { return pmGrow(kSlots[k], slotSeed(seed, k)); }
+#if V2_GEN_DECL_ONLY
+VoxModel grow(uint32_t seed, int k);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel grow(uint32_t seed, int k) { return pmGrow(kSlots[k], slotSeed(seed, k)); }
+#endif
 
 // The scatter's pick: the live slot of `species` nearest `hM`, jittered by `u`.
 inline int nearest(int species, float hM, float u) {

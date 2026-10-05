@@ -66,8 +66,14 @@ ANIMALS = {
     # shoulder it came out 2.7 m long where a doubled black bear is 3.3-3.6
     # (head and body 1.5-1.8 m). Now 3.3 m long, the shoulder ~2.3 m; the cub
     # is the real animal, 1.65 m.
-    'bear':      ('bear', 'bear.spec.json', ('length', 3.30), [], 2.0),
-    'bear_cub':  ('bear', 'bear.spec.json', ('length', 1.65), [], 1.0),
+    # ...UPGRADED (user 2026-10-04: "do the same for the bear", "make sure to use
+    # \ to swap"): WildMesh 3D's realistic "Black Bear" (the 100 MODELS pack,
+    # 136 actions) -- a true black bear, not the brown bear painted black. The
+    # old pair re-bake to *_old, the backslash's model 2 (Bunnies::altLookDirOf).
+    'bear':      ('wildmesh100/WildMesh3D/Realistic Animals/BlackBear/SK_BlackBear.fbx', 'blackbear_wm.spec.json', ('length', 3.30), [], 2.0),
+    'bear_cub':  ('wildmesh100/WildMesh3D/Realistic Animals/BlackBear/SK_BlackBear.fbx', 'blackbear_wm.spec.json', ('length', 1.65), [], 1.0),
+    'bear_old':      ('bear', 'bear.spec.json', ('length', 3.30), [], 2.0),
+    'bear_cub_old':  ('bear', 'bear.spec.json', ('length', 1.65), [], 1.0),
     # dromedary, twice size: the band measured is the HUMP on a camel, so its
     # target is the hump's -- 2.2 m real, 4.3 m doubled (withers ~3.7)
     # ...BACK TO REAL SIZE (user 2026-09-28: "restore the camel to the correct
@@ -78,7 +84,12 @@ ANIMALS = {
     # adult male, 3.7 m nose to tail -- a LENGTH, the one measure a reptile
     # lying on its belly has. "Alligator Animated" by Muhammad (CC-BY): its one
     # action is an in-place crawl that loops exactly every 20 frames from 20.
-    'alligator': ('gator_b', 'gator.spec.json', ('length', 3.70), [], 1.0),
+    # ...UPGRADED (user 2026-10-04: "swap out the alligator model for the new one,
+    # make sure to use \ to swap"): WildMesh 3D's realistic "American Alligator"
+    # (54 actions, its own texture -- no painted coat). Muhammad's re-bakes to
+    # alligator_old, the backslash's model 2.
+    'alligator': ('wildmesh100/WildMesh3D/Realistic Animals/AmericanAligator/SK_AmericanAligator.fbx', 'alligator_wm.spec.json', ('length', 3.70), [], 1.0),
+    'alligator_old': ('gator_b', 'gator.spec.json', ('length', 3.70), [], 1.0),
     # MOOSE (user 2026-10-02: "replace our moose with wildmeshes moose and put
     # the toggle on the \ keybind", "make sure the moose comes with all the
     # animations"): WildMesh 3D's "Moose Animated" (bought: Animated Animals
@@ -94,12 +105,58 @@ ANIMALS = {
     # ~1.85, and its legs fell under a voxel. 1.8 m is twice a real red fox
     # (Wikipedia: head and body 0.45-0.90 m, tail 0.30-0.50) -- the adults'
     # "2x", as the deer and the bear.
-    'redfox':    ('fox', 'fox.spec.json', ('length', 1.80), [], 2.0),
+    # WildMesh's realistic fox (Fox_1) is the red fox now (user 2026-10-04: "can you use
+    # wildmesh's realisitic fox"); the Sketchfab one baked before it is redfox_old
+    'redfox':    ('wildmesh100/WildMesh3D/Realistic Animals/Fox_1/SK_Fox 1.fbx', 'redfox_wm.spec.json', ('length', 1.80), [], 2.0),
+    'redfox_old': ('fox', 'fox.spec.json', ('length', 1.80), [], 2.0),
+    # THE JAGUAR AND THE BLACK PANTHER (user 2026-10-04: "go ahead and implement
+    # the leopard", "replace the jaguar and panther"): WildMesh 3D's realistic
+    # "Leopard" (purchased, the 100 MODELS pack; 29 actions) -- the one big
+    # spotted cat in it. At the grown jaguar's size: 0.70 m at the shoulder,
+    # drawn at 2 (Wikipedia: 0.57-0.81 m). The panther is the same bake laid
+    # onto a near-black ramp, its rosettes left faintly in it as a black
+    # jaguar's are.
+    'jaguar':    ('wildmesh100/WildMesh3D/Realistic Animals/Leopard/SK_Leopard.fbx', 'leopard_wm.spec.json', 1.40, [], 2.0),
+    'panther':   ('wildmesh100/WildMesh3D/Realistic Animals/Leopard/SK_Leopard.fbx', 'leopard_wm.spec.json', 1.40, [], 2.0),
+    # THE TROPICS' WILD BOAR (user 2026-10-04: "upgrade the wild boar"): WildMesh
+    # 3D's realistic "Wild Boar" (the 100 MODELS pack; 84 takes -- their names
+    # lost on import, so the spec's actions are the take NUMBERS, see the spec).
+    # At the grown boar's size: 0.80 m at the hump (Wikipedia 0.75-0.80), at 2.
+    'wildboar':  ('wildmesh100/WildMesh3D/Realistic Animals/WildBoar/SK_WildBoar.fbx', 'wildboar_wm.spec.json', 1.60, [], 2.0),
+    # THE BOUNDARY WATERS' WOLF (user 2026-10-04: "do the wolf"): WildMesh 3D's
+    # realistic "Wolf_1" -- the grey timber wolf of the pack's two (the other is a
+    # tan, coyote-coloured one); its fur cards' texture is not shipped. At the
+    # grown wolf's size: 0.82 m at the withers, drawn at 2.
+    'wolf':      ('wildmesh100/WildMesh3D/Realistic Animals/Wolf_1/SK_Wolf 1.fbx', 'wolf_wm.spec.json', 1.64, [], 2.0),
+    # THE TROPICS' CHICKENS (user 2026-10-04: "add the chicken to the tropics.
+    # using the wildmesh chicken. spawn 1-4 chickens together"): WildMesh 3D's
+    # realistic "Chicken" (11 actions) -- Hawaii's feral moa. 1.0 m beak to
+    # tail, twice life as the game's small animals are drawn.
+    # THE BIRCH'S WHITE-TAILED BUCK (user 2026-10-04: "replace the birch deer with
+    # wild mesh deer"): WildMesh 3D's realistic "Deer" (100 MODELS, 113 actions) --
+    # a grey-brown buck with a white throat and belly, the whitetail's winter coat;
+    # its second, smaller antler set left out. The grown one's size: 2.0 m at the
+    # withers (drawn at 2, as the pine's mule deer). The DOE is the pine's own
+    # WildMesh doe strip (deer_doe) -- the pack's Doe is that same mesh.
+    'whitetail_buck': ('wildmesh100/WildMesh3D/Realistic Animals/Deer/SK_Deer.fbx', 'whitetail_wm.spec.json', 2.00, [], 2.0),
+    # THE RACCOON (user 2026-10-04: "add the raccoon from wildmesh into the pine
+    # and birch and oak forest"): WildMesh 3D's realistic "Racoon" (30 actions; no
+    # plain walk -- its trot is the amble), 1.6 m nose to ringed tail, twice life
+    # as the woods' small animals are drawn; its fur cards left out.
+    'raccoon':   ('wildmesh100/WildMesh3D/Realistic Animals/Racoon/SK_Racoon.fbx', 'raccoon_wm.spec.json', ('length', 1.60), [], 2.0),
+    # THE COW (user 2026-10-04: "use wildmesh's cow model and put it in the tropics. put
+    # them in groups of 2-4") -- Kualoa is a working cattle ranch
+    'cow':       ('wildmesh100/WildMesh3D/Realistic Animals/Cow/SK_Cow.fbx', 'cow_wm.spec.json', 2.50, [], 2.0),
+    'chicken':   ('wildmesh100/WildMesh3D/Realistic Animals/Chicken/SK_Chicken.fbx', 'chicken_wm.spec.json', ('length', 1.00), [], 2.0),
+    # ...AND ONE ROOSTER TO EACH FLOCK (user 2026-10-04: "add the rooster from
+    # wildmesh as well. always put one rooster with the chickens. not more then
+    # 1"): WildMesh 3D's realistic "Rooster", in his own colours, a shade bigger.
+    'rooster':   ('wildmesh100/WildMesh3D/Realistic Animals/Rooster/SK_Rooster.fbx', 'rooster_wm.spec.json', ('length', 1.10), [], 2.0),
 }
 
 
 # animals whose head is NOT the higher end of the body -- see the orientation
-FLIP = {'alligator'}
+FLIP = {'gator_b'}   # by SOURCE: Muhammad's gator (the WildMesh one's head is the higher end)
 
 
 def export_frames(src, spec):
@@ -164,6 +221,65 @@ def coverage(Vp, F, dims):
     votes = sum(parity_inside(T, Q, ax).astype(int) for ax in range(3))
     ins[near] = votes >= 2
     return ins.reshape(SX, SUB, SY, SUB, SZ, SUB).sum((1, 3, 5)) / float(SUB ** 3)
+
+
+def surface_mask(Vp, F, dims):
+    """every voxel the mesh's surface passes through -- each triangle sampled on
+    a barycentric grid finer than half a voxel"""
+    m = np.zeros(dims, bool)
+    T = Vp[F]
+    L = np.max(np.linalg.norm(T - np.roll(T, 1, axis=1), axis=2), axis=1)
+    ks = np.clip(np.ceil(L / (0.4 * V)).astype(int), 1, 60)
+    for k in np.unique(ks):
+        tri = T[ks == k]
+        i, j = np.meshgrid(np.arange(k + 1), np.arange(k + 1), indexing='ij')
+        ok = (i + j) <= k
+        a, b = (i[ok] / k)[None, :, None], (j[ok] / k)[None, :, None]
+        pts = tri[:, 0:1] * (1 - a - b) + tri[:, 1:2] * a + tri[:, 2:3] * b
+        q = np.floor(pts.reshape(-1, 3) / V).astype(int)
+        q = q[np.all((q >= 0) & (q < np.array(dims)), 1)]
+        m[q[:, 0], q[:, 1], q[:, 2]] = True
+    return m
+
+
+def solidify(m):
+    """spec "solidify" (user 2026-10-04: "clean up the cow. the tail is messed up
+    along with the underside of the cows head"): a frame's voxel mask made one
+    solid animal. A thin fold of mesh -- the cow's dewlap and throat -- fills a
+    few voxels a little and came out a holey lattice with loose dots; the tail's
+    upper half is thinner than the keep bar, so its switch floated free behind
+    the rump. 1) a CLOSING with the 6-neighbour cross fills the pinholes and
+    one-voxel gaps without fattening the body; 2) every loose piece of 4+
+    voxels is BRIDGED to the body by a voxel line between their nearest points
+    -- the tail hangs from the rump again; 3) specks of 3 or fewer go."""
+    from scipy.ndimage import binary_closing, binary_fill_holes, generate_binary_structure
+    from scipy.ndimage import label as ndlabel
+    cross = generate_binary_structure(3, 1)
+    p = np.pad(m, 2)
+    p = binary_closing(p, structure=cross)[2:-2, 2:-2, 2:-2] | m
+    p = binary_fill_holes(p)
+    lab, n = ndlabel(p, structure=np.ones((3, 3, 3)))
+    if n <= 1:
+        return p
+    sz = np.bincount(lab.ravel())
+    sz[0] = 0
+    main = int(sz.argmax())
+    body = np.argwhere(lab == main)
+    tree = cKDTree(body)
+    for k in range(1, n + 1):
+        if k == main:
+            continue
+        pts = np.argwhere(lab == k)
+        if len(pts) <= 3:
+            p[tuple(pts.T)] = False
+            continue
+        d, j = tree.query(pts)
+        a, b = pts[int(np.argmin(d))], body[j[int(np.argmin(d))]]
+        steps = int(np.abs(b - a).max())
+        for t in range(1, steps):
+            q = np.rint(a + (b - a) * (t / steps)).astype(int)
+            p[q[0], q[1], q[2]] = True
+    return p
 
 
 def write_vox(path, dims, vox, pal):
@@ -257,6 +373,215 @@ def paint_spots(Pm, F, Frgb, wh):
     print('           white spots: %d spots, %d triangles' % (len(S), int(hit.sum())))
 
 
+def _chash(ix, iy, iz, salt):
+    """0..1 per integer cell, a cheap integer hash (numpy, vectorised)."""
+    h = (ix.astype(np.int64) * 73856093) ^ (iy.astype(np.int64) * 19349663) ^ (iz.astype(np.int64) * 83492791) ^ salt
+    h = (h ^ (h >> 13)) * 1274126177
+    h = h ^ (h >> 16)
+    return (h & 0xFFFF).astype(np.float64) / 65535.0
+
+
+def cat_mark(L, cell, rosette, salt):
+    """mammalgen.h catMark, vectorised: a 3-D cellular field fixed to the body,
+    0 coat, 1 ring, 2 inside, 3 spot. `L` in the animal's own metres."""
+    q = L / cell
+    i0 = np.floor(q).astype(np.int64)
+    best = np.full(len(L), 1e9)
+    fh = np.zeros(len(L))
+    off = np.zeros_like(L)
+    for dz in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                c = i0 + np.array([dx, dy, dz])
+                fp = c + 0.15 + 0.7 * np.stack([_chash(c[:, 0], c[:, 1], c[:, 2], salt),
+                                                _chash(c[:, 0], c[:, 1], c[:, 2], salt ^ 0x9E37),
+                                                _chash(c[:, 0], c[:, 1], c[:, 2], salt ^ 0x7F4A)], 1)
+                r = q - fp
+                dd = np.linalg.norm(r, axis=1)
+                w = dd < best
+                best[w], off[w] = dd[w], r[w]
+                fh[w] = _chash(c[w, 0], c[w, 1], c[w, 2], salt ^ 0x51ED)
+    if not rosette:
+        return np.where(best < 0.26 + 0.12 * fh, 3, 0)
+    inner = 0.19 + 0.05 * fh
+    out = np.zeros(len(L), np.int64)
+    ring = (best >= inner) & (best < inner + 0.18)
+    ang = np.arctan2(off[:, 2] + 0.5 * off[:, 0], off[:, 1])
+    out[ring] = np.where(np.sin(3.0 * ang[ring] + 6.2831853 * fh[ring]) > 0.70, 2, 1)
+    out[best < inner] = 2
+    out[(best < 0.11) & (fh < 0.6)] = 3
+    return out
+
+
+# the grown cats' colours (mammalgen.h): coat x3, rosette black, rosette middle,
+# pale belly x2, white
+CAT_COLOURS = {
+    'jaguar': dict(coat=[(206, 154, 74), (192, 140, 64), (216, 166, 86)], spot=(30, 24, 20), inside=(160, 108, 50),
+                   pale=[(236, 224, 198), (224, 210, 182)], white=(242, 236, 222)),
+    'panther': dict(coat=[(36, 32, 31), (28, 25, 25), (44, 39, 37)], spot=(12, 11, 11), inside=(48, 38, 33),
+                    pale=[(42, 38, 36), (36, 33, 31)], white=(50, 45, 43)),
+}
+
+
+def _hex(h):
+    return tuple(int(h[i:i + 2], 16) for i in (1, 3, 5))
+
+
+# THE ALLIGATOR'S COLOURS (user 2026-10-04: "recolor the alligator to be a more
+# green color #aec1ac -- use that hex code to create a nice color pallete", "make
+# the belly of the alligator a tan peach color. #c5b898"). Each ramp runs from
+# deep shade to highlight on the given colour's own hue.
+GATOR_BACK = [_hex(h) for h in ('#28322a', '#3c4a3b', '#55654f', '#6f8169', '#8ea38b', '#aec1ac', '#c4d3c2')]
+GATOR_BELLY = [_hex(h) for h in ('#8f8466', '#a99c7c', '#c5b898', '#d6cbb0')]
+
+
+# THE CHICKEN'S COLOURS (user 2026-10-04: "make them white. with red on their
+# head as you would expect with orange/yellow beak and feet/legs")
+HEN_WHITE = [_hex(h) for h in ('#cfccc4', '#e2dfd8', '#efede8', '#f8f7f3', '#fdfdfb')]
+HEN_RED = [_hex(h) for h in ('#a8161a', '#c8202a', '#de3a34')]
+HEN_YELLOW = [_hex(h) for h in ('#d98a28', '#eba43a', '#f4bd4e')]
+
+
+def _ramp(Frgb, sel, cols, lum):
+    ix = np.nonzero(sel)[0]
+    if not len(ix):
+        return
+    r = np.argsort(np.argsort(lum[ix])) / max(1, len(ix) - 1)
+    cols = np.array(cols, np.float64)
+    st = np.linspace(0.0, 1.0, len(cols))
+    Frgb[ix] = np.stack([np.interp(r, st, cols[:, q]) for q in range(3)], 1)
+
+
+def paint_chicken(Pm, F, Frgb, d, white_body=True):
+    """WildMesh's brown hen as a white one, on the rest-pose TRIANGLES: the comb
+    (its Queue-de-cheval bone) and whatever on the head the texture already has
+    red (the wattles) red; the front of the head that is not red -- the beak --
+    and the scaly shanks and feet (HorseLink, Foot, the toes) orange-yellow; the
+    rest white, the texture's own shading kept as soft greys by rank."""
+    def has(key):
+        if ('mark_' + key) not in d or not len(d['mark_' + key]):
+            return np.zeros(len(F), bool)
+        m = np.zeros(max(F.max(), d['mark_' + key].max()) + 1, bool)
+        m[d['mark_' + key]] = True
+        return m[F].any(1)
+    head, comb, legs = has('head'), has('comb'), has('legs')
+    rgb = Frgb.copy()
+    lum = rgb @ np.array([0.299, 0.587, 0.114])
+    mx, mn = rgb.max(1), rgb.min(1)
+    sat = (mx - mn) / np.maximum(mx, 1.0)
+    reddish = (rgb[:, 0] > rgb[:, 1] * 1.35) & (rgb[:, 0] > rgb[:, 2] * 1.35) & (sat > 0.35)
+    cy = Pm[F][:, :, 1].mean(1)            # the bird faces -y
+    cz = Pm[F][:, :, 2].mean(1)
+    hy, hz = cy[head], cz[head]
+    front = head & (cy < hy.min() + 0.35 * (hy.max() - hy.min())) if head.any() else head
+    low = head & (cz < hz.min() + 0.35 * (hz.max() - hz.min())) if head.any() else head
+    top = head & (cz > hz.min() + 0.62 * (hz.max() - hz.min())) if head.any() else head
+    # THE COMB ON TOP AND THE WATTLES HANGING UNDER, nothing else red: the
+    # texture's whole face is reddish, and taken as red it hid the beak (the
+    # first bake was a red head on a white bird). (The "Queue-de-cheval" bone is
+    # NOT the comb -- red on it alone left the crown white.)
+    red = ((top | low) & reddish & ~front) | (low & reddish) | comb   # (the rooster's comb has its own bones)
+    beak = front & ~red & ~low
+    yellow = beak | (legs & ~head)
+    white = ~(red | yellow)
+    if white_body:   # (the rooster keeps his own plumage)
+        _ramp(Frgb, white, HEN_WHITE, lum)
+    _ramp(Frgb, red, HEN_RED, lum)
+    _ramp(Frgb, yellow, HEN_YELLOW, lum)
+    print('           chicken coat: %d tris -- red %d, beak %d, legs %d, white %d' % (
+        len(F), int(red.sum()), int(beak.sum()), int((legs & ~head).sum()), int(white.sum())))
+
+
+def paint_gator(Pm, F, Frgb):
+    """WildMesh's American alligator in the user's colours, laid on the
+    TRIANGLES in the rest pose (so it rides the body through every clip): the
+    underside -- belly, throat, the tail's underside, faces turned to the
+    ground -- on the tan ramp, the rest on the green one. Where a triangle falls
+    on its ramp is the texture's own brightness, ranked, so the scutes, the
+    spots and the shading keep their pattern in the new colours."""
+    T = Pm[F]
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
+    cz = T[:, :, 2].mean(1)
+    zmin, zmax = cz.min(), cz.max()
+    # place() MIRRORS (it turns the model to face -y by negating y), which turns
+    # every triangle's winding and so its normal: the first bake painted the
+    # BACK tan. Whichever way the normals point, "down" is the side lower down.
+    if cz[n[:, 2] < -0.5].mean() > cz[n[:, 2] > 0.5].mean():
+        n = -n
+    # the TRUE underside only: a gator is so flat that "a side face in its lowest
+    # fifth" took its whole flank, seen from above, as belly (first bake)
+    belly = (n[:, 2] < -0.35) | ((n[:, 2] < 0.0) & (cz < zmin + 0.08 * (zmax - zmin)))
+    lum = Frgb @ np.array([0.299, 0.587, 0.114])
+
+    def ramp(sel, cols):
+        ix = np.nonzero(sel)[0]
+        if not len(ix):
+            return
+        r = np.argsort(np.argsort(lum[ix])) / max(1, len(ix) - 1)
+        cols = np.array(cols, np.float64)
+        st = np.linspace(0.0, 1.0, len(cols))
+        Frgb[ix] = np.stack([np.interp(r, st, cols[:, q]) for q in range(3)], 1)
+    ramp(~belly, GATOR_BACK)
+    ramp(belly, GATOR_BELLY)
+    print('           alligator coat: %d tris, belly %d' % (len(F), int(belly.sum())))
+
+
+def paint_cat(name, Pm, F, Frgb, d, size):
+    """THE JAGUAR'S COAT on the leopard (user 2026-10-04): the texture's
+    rosettes are a quarter of a voxel and average to mud at 10 cm, so the coat
+    is the grown jaguar's -- mammalgen's catMark field at its cell sizes -- laid
+    on the TRIANGLES in the rest pose, so it rides the body through every clip.
+    The texture still decides where the cat is pale (the belly, chest, inner
+    legs, chin) and how dark its coat runs. Regions from the rig's bones: the
+    head's solid spots, the tail's spots to a black tip, the legs' spots, the
+    back's elongated ones, rosettes on the flanks, blotches on the belly."""
+    col = CAT_COLOURS[name]
+    L = Pm[F].mean(1) / size                       # the cat's own metres
+    rgb = Frgb.copy()
+    lum = rgb @ np.array([0.299, 0.587, 0.114])
+    mx, mn = rgb.max(1), rgb.min(1)
+    sat = (mx - mn) / np.maximum(mx, 1.0)
+    pale = (lum >= 150) & (sat < 0.30)
+
+    def has(key):
+        if ('mark_' + key) not in d or not len(d['mark_' + key]):
+            return np.zeros(len(F), bool)
+        m = np.zeros(max(F.max(), d['mark_' + key].max()) + 1, bool)
+        m[d['mark_' + key]] = True
+        return m[F].any(1)
+    head, tail, tip, legs = has('head'), has('tail'), has('tailtip'), has('legs')
+    # coat tone from the texture's own shading, by rank (darker over the back)
+    r = np.argsort(np.argsort(lum)) / max(1, len(lum) - 1)
+    tone = np.where(r < 0.33, 1, np.where(r < 0.75, 0, 2))
+    out = np.array([col['coat'][t] for t in tone], np.float64)
+    out[pale] = [col['pale'][0] if v > 0.5 else col['pale'][1] for v in r[pale]]
+    spot = np.array(col['spot'], np.float64)
+    zmax = L[:, 2].max()
+    body = ~(head | tail | legs)
+    # flanks: rosettes (cell 0.30), the middle a deeper tawny
+    mk = cat_mark(L, 0.30, True, 0x7A62)
+    fl = body & ~pale
+    out[fl & ((mk == 1) | (mk == 3))] = spot
+    out[fl & (mk == 2)] = col['inside']
+    # along the spine: spots drawn out along it, often into a stripe
+    spine = body & (L[:, 2] > 0.86 * zmax) & (np.abs(L[:, 0] - np.median(L[:, 0])) < 0.06)
+    m2 = cat_mark(L * np.array([1.0, 0.45, 1.0]), 0.14, False, 0x7A61)
+    out[spine & (m2 == 3)] = spot
+    # the belly: blotches
+    out[body & pale & (cat_mark(L, 0.12, False, 0x7A63) == 3)] = spot
+    # the head: small solid spots, the chin white
+    out[head & ~pale & (cat_mark(L, 0.075, False, 0x7A64) == 3)] = spot
+    out[head & pale] = col['white']
+    # the legs and the tail: solid spots; the tail's end black
+    out[legs & ~pale & (cat_mark(L, 0.11, False, 0x7A65) == 3)] = spot
+    out[tail & (cat_mark(L, 0.11, False, 0x7A67) == 3)] = spot
+    out[tip] = spot
+    Frgb[:] = out
+    print('           %s coat: %d tris, rosette %d, pale %d, head %d, tail %d, legs %d' % (
+        name, len(F), int((fl & (mk > 0)).sum()), int(pale.sum()), int(head.sum()), int(tail.sum()), int(legs.sum())))
+
+
 def bake(name, only_clip=None, meta_only=False):
     src, spec, withers, drop, size = ANIMALS[name]
     d = export_frames(src, spec)
@@ -271,7 +596,7 @@ def bake(name, only_clip=None, meta_only=False):
     used = np.unique(F)
     # MEASURED WITHOUT THE ANTLERS: they sweep back over the shoulders, and a
     # buck measured with them came out a quarter too small beside his doe
-    mF = tris[np.array([not objs[o].startswith('Chifre') for o in tobj])]
+    mF = tris[np.array([not (objs[o].startswith('Chifre') or 'Antler' in objs[o]) for o in tobj])]   # (+ WildMesh's Deer_Antler, 2026-10-04)
     R = ref[np.unique(mF)]
     # the long horizontal axis is the body; the HEAD end is the higher one
     xy = R[:, :2] - R[:, :2].mean(0)
@@ -283,7 +608,7 @@ def bake(name, only_clip=None, meta_only=False):
     fwd = ax if headHigh else -ax
     # ...EXCEPT THE ALLIGATOR, whose tail rides higher than its flat head: the
     # rule put its tail tip in front and walked it backwards
-    if name in FLIP:
+    if src in FLIP:
         fwd = -fwd
     yaw = math.atan2(fwd[0], fwd[1])   # turn fwd onto +y, then flip to -y
 
@@ -317,6 +642,37 @@ def bake(name, only_clip=None, meta_only=False):
     #    through every clip (spots stamped on the voxels would slide about).
     if name == 'deer_doe':
         paint_spots(place(ref), F, Frgb, withers if not isinstance(withers, tuple) else 1.8)
+    # -- THE JAGUAR'S AND THE PANTHER'S COATS (see paint_cat) ---------------
+    if name in CAT_COLOURS:
+        paint_cat(name, place(ref), F, Frgb, d, size)
+    # -- THE ALLIGATOR'S GREEN AND ITS TAN BELLY (see paint_gator) -----------
+    if name == 'alligator' and src != 'gator_b':
+        paint_gator(place(ref), F, Frgb)
+    # -- THE CHICKEN'S WHITE HEN (see paint_chicken) ----------------------
+    if name == 'chicken':
+        paint_chicken(place(ref), F, Frgb, d)
+    # ...AND THE ROOSTER'S comb, wattles, beak and legs, on his own plumage
+    if name == 'rooster':
+        paint_chicken(place(ref), F, Frgb, d, white_body=False)
+    # -- EYES FOUND ON THE HEAD, for a rig with no eye bones (the chicken) ----
+    # spec "eyesFromHead": [back, up] -- the eye stands `back` of the head's
+    # length behind its front (the beak's tip) and `up` of its height up; each
+    # eye is the few head vertices nearest that point on the head's own side,
+    # in the rest pose, so it rides the head through every clip.
+    eyeMarks = {}
+    if specj.get('eyesFromHead') and ('mark_head' in d) and len(d['mark_head']):
+        back, up = specj['eyesFromHead']
+        Pr = place(ref)
+        hv = d['mark_head']
+        H = Pr[hv]
+        y = H[:, 1].min() + back * (H[:, 1].max() - H[:, 1].min())
+        z = H[:, 2].min() + up * (H[:, 2].max() - H[:, 2].min())
+        for mk, xs in (('eyeL', H[:, 0].max()), ('eyeR', H[:, 0].min())):
+            dd = ((H - np.array([xs, y, z])) ** 2).sum(1)
+            eyeMarks[mk] = hv[np.argsort(dd)[:3]]
+        print('           eyes from the head at %.0f%% back, %.0f%% up' % (back * 100, up * 100))
+    markIdx = lambda mk: eyeMarks[mk] if mk in eyeMarks else d['mark_' + mk]
+    hasMark = lambda mk: mk in eyeMarks or (('mark_' + mk) in d and len(d['mark_' + mk]) > 0)
     # -- ONE GRID FOR EVERY CLIP, centred on the idle body ------------------
     allP = np.concatenate([place(fr) for c in clips for fr in d['clip_' + c]], 0)
     cx, cy = place(R)[:, 0].mean(), place(R)[:, 1].mean()
@@ -324,6 +680,15 @@ def bake(name, only_clip=None, meta_only=False):
     dims = (int(math.ceil(2 * half[0] / V)) | 1, int(math.ceil(2 * half[1] / V)), int(math.ceil(allP[:, 2].max() / V)) + 1)
     off = np.array([dims[0] * V * 0.5 - cx, dims[1] * V * 0.5 - cy, 0.0])
     print('           grid %s' % (dims,))
+    # WHERE THE EYES ARE, in the grid's voxels, for code that places things at
+    # them (the cub's tears -- Bunnies::cubCryTick): up from the feet, back from
+    # the grid's front (the nose end, y = 0), out from the middle
+    if all(('mark_' + e) in d and len(d['mark_' + e]) for e in ('eyeL', 'eyeR')):
+        P0 = place(d['clip_' + clips[0]][0]) + off
+        for e in ('eyeL', 'eyeR'):
+            q = P0[d['mark_' + e]].mean(0) / V
+            print('           %s at %.1f up, %.1f back from the front, %+.1f across (grid %s)' % (
+                e, q[2], q[1], q[0] - dims[0] * 0.5, dims))
     # -- THE MANIFEST: timing, ground speed, body --------------------------
     # The clip plays at the artist's timing, slowed by sqrt(size) for a body
     # grown `size` times (dynamic similarity; the spec's "speedup" scales it on
@@ -407,12 +772,31 @@ def bake(name, only_clip=None, meta_only=False):
             if 'legCoverage' in specj:
                 zlim = int(round(legZ / V))
                 keepm[:, :, :zlim] |= cov[:, :, :zlim] >= float(specj['legCoverage'])
+            if specj.get('solidify'):
+                # ...and where the mesh is OPEN -- the cow's head and throat, its
+                # tail -- the inside vote fails however much mesh there is: the
+                # SURFACE is drawn in too, in the front quarter and the last tenth
+                # only (everywhere would fatten the body by a layer)
+                surf = surface_mask(P, F, dims)
+                y0, y1 = P[:, 1].min(), P[:, 1].max()
+                yc = (np.arange(dims[1]) + 0.5) * V
+                region = (yc < y0 + 0.25 * (y1 - y0)) | (yc > y1 - 0.10 * (y1 - y0))
+                keepm |= surf & region[None, :, None]
+                # the DEWLAP hangs under the neck as a picket of strips one or two
+                # voxels apart: closed in its own plane (across y and z, not x),
+                # in the front quarter only, it is one hanging flap
+                from scipy.ndimage import binary_closing as _bc
+                front = np.zeros_like(keepm)
+                front[:, yc < y0 + 0.25 * (y1 - y0), :] = True
+                pad = np.pad(keepm & front, 3)
+                keepm |= _bc(pad, structure=np.ones((1, 5, 5), bool))[3:-3, 3:-3, 3:-3] & front
+                keepm = solidify(keepm)
             for x, y, z in zip(*np.nonzero(keepm)):
                 q = np.array([(x + 0.5) * V, (y + 0.5) * V, (z + 0.5) * V])
                 _, idx = tree.query(q, k=6)
                 col = Frgb[idx].mean(0)
                 vox[(int(x), int(y), int(z))] = col
-            if name == 'alligator':
+            if src == 'gator_b':   # the untextured model's painted coat
                 paint_alligator(vox)
             # MARKS (spec "markColour", user 2026-10-02: "add black eyes to this
             # recently generated fox"): a feature far under a voxel -- the fox's
@@ -427,9 +811,62 @@ def bake(name, only_clip=None, meta_only=False):
             # not be seen from the right.
             taken = set()
             mcs = specj.get('markColour', {})
-            mpts = {mk: P[d['mark_' + mk]].mean(0) for mk in mcs
-                    if ('mark_' + mk) in d and len(d['mark_' + mk])}
+            # (user 2026-10-04: "remove the black eyes" -- the specs carry no eye
+            # colour any more; only the panther keeps its own yellow-green eyes)
+            if name == 'panther':
+                mcs = {'eyeL': (180, 176, 56), 'eyeR': (180, 176, 56)}
+            mpts = {mk: P[markIdx(mk)].mean(0) for mk in mcs if hasMark(mk)}
             midx = np.mean([p[0] for p in mpts.values()]) if mpts else 0.0
+            # -- spec "eyesRow": THE TWO EYES ON ONE ROW OF THE HEAD (user
+            #    2026-10-04: "keep the eyes stead on the chicken. the black voxel
+            #    goes ontop of the head sometimes"). On a head two voxels wide the
+            #    nearest-exposed search below wandered: side by side one frame,
+            #    STACKED the next (one on the crown), on the head's top row in
+            #    124 of 129 frames. Here the eyes' midpoint picks the head's row
+            #    (y, z); the eyes are that row's two OUTER ends, level, one a
+            #    side -- and a row with nothing over it (the top of the head)
+            #    gives way to the row under it.
+            if specj.get('eyesRow') and 'eyeL' in mpts and 'eyeR' in mpts:
+                m = 0.5 * (mpts['eyeL'] + mpts['eyeR'])
+                ky, kz = int(m[1] // V), int(m[2] // V)
+                kx = int(m[0] // V)
+
+                def run(yy, zz):
+                    xs = sorted(k[0] for k in vox if k[1] == yy and k[2] == zz)
+                    if not xs:
+                        return []
+                    # the contiguous stretch nearest the head's middle, not a wing
+                    segs, cur = [], [xs[0]]
+                    for x in xs[1:]:
+                        if x == cur[-1] + 1:
+                            cur.append(x)
+                        else:
+                            segs.append(cur)
+                            cur = [x]
+                    segs.append(cur)
+                    return min(segs, key=lambda sg: min(abs(x - kx) for x in sg))
+                pickrow = None
+                # the first row whose BOTH ends have head over them (an end past a
+                # narrower top shows black from above); else the first row at all.
+                # The eyes are always the row's two ends -- a middle voxel of a
+                # 3-wide head is inside it and seen from nowhere (the WildMesh fox)
+                for yy, zz in ((ky, kz), (ky, kz - 1), (ky - 1, kz), (ky + 1, kz), (ky - 1, kz - 1),
+                               (ky + 1, kz - 1), (ky, kz - 2), (ky, kz + 1)):
+                    xs = run(yy, zz)
+                    if not xs:
+                        continue
+                    if pickrow is None:
+                        pickrow = (yy, zz, xs)
+                    if (xs[0], yy, zz + 1) in vox and (xs[-1], yy, zz + 1) in vox:
+                        pickrow = (yy, zz, xs)
+                        break
+                if pickrow:
+                    yy, zz, xs = pickrow
+                    marks.setdefault(c, {}).setdefault(f, {})[(xs[-1], yy, zz)] = tuple(mcs['eyeL'])
+                    marks[c][f][(xs[0], yy, zz)] = tuple(mcs['eyeR'])
+                    taken.update({(xs[-1], yy, zz), (xs[0], yy, zz)})
+                    mpts.pop('eyeL')
+                    mpts.pop('eyeR')
             keys = np.array(list(vox.keys()), np.float64) if vox else np.zeros((0, 3))
             cen = (keys + 0.5) * V
             for mk, mp in mpts.items():
@@ -478,7 +915,7 @@ def bake(name, only_clip=None, meta_only=False):
     #    brightness rank onto mammalgen's kRedFox colours (coat, back, pale,
     #    dark), so the texture's pattern stays and only the hue is the grown
     #    one's. The tongue (a red entry) and the eye marks are left alone.
-    if name == 'redfox':
+    if name in ('redfox', 'redfox_old'):
         lum = pal @ np.array([0.299, 0.587, 0.114])
         mx, mn = pal.max(1), pal.min(1)
         sat = (mx - mn) / np.maximum(mx, 1.0)

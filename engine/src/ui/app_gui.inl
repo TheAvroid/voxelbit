@@ -2190,7 +2190,10 @@
             //    counted mouse pixel -- and true is not the same as wanted on a
             //    row nobody reads as a measurement. The value is unchanged; only
             //    the format string lost its suffix.
-            hoverSlider(w, "Sensitivity", opt_.sensitivity, 0.02f, 0.50f, false, "%.3f");
+            // ...AND THE DEFAULT AT THE TROUGH'S MIDDLE (user 2026-10-04: "make 0.087
+            // sensitivty the default and put the slider half way"): 0.02 .. 0.154 has
+            // 0.087 at its centre (it was 0.02 .. 0.50); --sensitivity can still go past.
+            hoverSlider(w, "Sensitivity", opt_.sensitivity, 0.02f, 0.154f, false, "%.3f");
             // AND NOTHING ELSE ABOUT THE MOUSE. There were two more rows here --
             // acceleration and weight -- and they are gone at the user's word; the
             // note in Options says why they were removed rather than zeroed.
@@ -2329,6 +2332,15 @@
             // ultra-performance still reaches it, and if the live mode is one
             // this list does not offer it is shown anyway (see below). Lowest
             // to highest, so the list reads as the dial it is.
+            // ...AND ULTRA PERFORMANCE IS BACK (user 2026-10-04: "can you add
+            // ultra performance to the modes", on the way to 120 fps -- Ray
+            // Reconstruction is the biggest GPU pass, ~5.5 ms, and it scales
+            // with the pixels it is given). The canopy caveat above still holds;
+            // it is a choice now, not a default.
+            // ...AND OFF THE LIST AGAIN (user 2026-10-04, the same day: "go ahead
+            // and remove the ultra performance mode"). --dlss ultra-performance
+            // still reaches it, shown by the rule below; the governor no longer
+            // steps down into it (GovernorLimits::minDlss).
             if (dlss_.available() && opt_.dlss) {
                 Falcor::Gui::DropdownList modes = {
                     {uint32_t(DlssQuality::Performance), "Performance"},
@@ -2396,6 +2408,10 @@
                 w.text(sl_.available() ? "Frame generation: not supported on this GPU"
                                        : "Frame generation: unavailable on this machine");
             }
+            // (The Reflex row that stood here is gone -- user 2026-10-04: "remove
+            // reflex from the ui screen" / "keep it low latency by default".
+            // Low latency is always on; V2_REFLEX=off at launch is the one way
+            // round it. See Streamline::reflexOn_.)
             cardRule();
 
             // -- AND NOTHING ELSE IN THIS CARD (user 2026-09-21: "remove all of
@@ -2482,6 +2498,16 @@
             // TO PUT IT BACK: three lines, a w.checkbox on snowOn plus the
             // opt_ mirror. Nothing else has to be rebuilt or rewired.
             w.checkbox("Coordinates", showCoords_);
+            // ...AND A COPY BUTTON BESIDE IT (user 2026-10-04: "next to the
+            // coordinated text in the settings menu, add a copy button to copy the
+            // coords") -- "x y z" in whole metres, the readout's own numbers,
+            // ready to paste into a message or after /tp
+            if (w.button("copy", true)) {
+                const std::string where = fmt("%.0f %.0f %.0f", pos_.x, pos_.y, pos_.z);
+                ImGui::SetClipboardText(where.c_str());
+                std::printf("v2: coordinates copied -- %s\n", where.c_str());
+                std::fflush(stdout);
+            }
             cardRule();
 
             // -- THE VOLUME ROW LEFT THIS CARD (user 2026-09-22: "can you

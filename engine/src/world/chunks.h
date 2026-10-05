@@ -56,6 +56,7 @@
 #endif
 #include <windows.h>   // SetThreadPriority -- see ChunkMesher::run
 #endif
+#include "platform/sampleprof.h"   // V2_SAMPLE_PROF -- the workers register
 
 #include "voxel/expand.h"
 #include "player/collide.h"
@@ -336,6 +337,17 @@ class ChunkMesher {
     // profile counter must never be able to serialise the thing it measures.
     std::atomic<double> meshMs{0.0};
     std::atomic<size_t> meshCount{0};
+    // ...of which the far ring's, and its share of meshMs (the profile splits them)
+    std::atomic<size_t> meshCountFar{0};
+    std::atomic<double> meshMsFar{0.0};
+    // ...and a near chunk's three stages: the bricks, the expand, the scatter
+    std::atomic<double> stageMs[3] = {0.0, 0.0, 0.0};
+    std::atomic<double> brickMs[4] = {0.0, 0.0, 0.0, 0.0};   // gather, ground, water, grass
+    static void addMs(std::atomic<double> &a, double ms) {
+        for (double cur = a.load(std::memory_order_relaxed);
+             !a.compare_exchange_weak(cur, cur + ms, std::memory_order_relaxed);)
+            ;
+    }
 
     // Footprints of the decor models, so a worker can space them without
     // reaching into the GPU-side templates.
@@ -2445,10 +2457,16 @@ class ChunkMesher {
     // the 14 ms of noise, and the next chunk this worker takes is usually
     // adjacent.
     VoxMesh meshChunkFromBricks(vox::BrickStore &store, int cx, int cz, bool *hasWater) {
+        const auto t0 = std::chrono::steady_clock::now();
         store.buildChunk(cx, cz);
         *hasWater = store.chunkHasWater(cx, cz);
+        const auto t1 = std::chrono::steady_clock::now();
         VoxMesh m = vox::expandChunk(store, cx, cz);
         store.evictChunk(cx, cz);
+        const auto t2 = std::chrono::steady_clock::now();
+        addMs(stageMs[0], std::chrono::duration<double, std::milli>(t1 - t0).count());
+        addMs(stageMs[1], std::chrono::duration<double, std::milli>(t2 - t1).count());
+        for (int i = 0; i < 4; ++i) addMs(brickMs[i], store.prof[i]), store.prof[i] = 0.0;
         return m;
     }
 
@@ -2474,6 +2492,7 @@ class ChunkMesher {
         // segment's worst 15.3 -> 8.2 ms. Chunks meshed per second unchanged.
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 #endif
+        sampleprof::registerThisThread();
         // ONE PER WORKER, for the life of the thread -- the grids and the noise
         // memo inside it are pure working storage, and rebuilding them per
         // chunk was several hundred kilobytes of allocate-and-zero per job.
@@ -2487,11 +2506,27 @@ class ChunkMesher {
         // thread-safe by design -- the LRU, the noise memo and the mesh
         // scratch are all mutable, and a mutex around them would serialise
         // precisely the work the threads exist to spread.
-        // A WORKER-LOCAL COPY OF THE TERRAIN, so the wave phase can be stamped
-        // per job. It is a handful of floats; the alternative is the main
-        // thread writing waveTime into a generator four workers are reading.
-        VoxelTerrain terr = terrain_;
-        vox::BrickStore bricks(&terr, &edits);
+        // -- THE WORKERS SHARE THE MESHER'S TERRAIN, READ-ONLY (2026-10-02) ----
+        //
+        // This was `VoxelTerrain terr = terrain_;` -- a worker-local copy "so
+        // the wave phase can be stamped per job", on the note that the terrain
+        // "is a handful of floats". It stopped being a handful of floats when
+        // the DEM and the cover field moved in: the Tahoe join is a 34000x6000
+        // float DEM plus three byte grids, ~1.8 GB a copy, and there are
+        // twenty-six workers. MEASURED: the boot committed 50 GB on a 32 GB
+        // machine, the first four copies took 0.38 s and the rest up to 15 s
+        // each because by then the copies were being paged out, and the
+        // sample profile put the copy at more than half the workers' busy
+        // time over a whole flight (user: "optimize the terrain generation").
+        //
+        // AND THE STAMP IT EXISTED FOR DOES NOTHING. waveVox -- the only reader
+        // of waveTime that changed geometry -- has no callers; the crest is
+        // the flat waveCeilVox lid, and ColumnStack only uses the phase to
+        // decide whether to rewrite that same constant. So the stores read
+        // terrain_, the one copy start() and restart() take while no worker
+        // runs -- the same object meshChunkLod and scatter were already
+        // reading from every worker at once.
+        vox::BrickStore bricks(&terrain_, &edits);
 
         for (;;) {
             Job job;
@@ -2556,12 +2591,13 @@ class ChunkMesher {
                 // ordinary case and costs one hash lookup per chunk.
                 const std::shared_ptr<const ChunkEdits> ce = edits.get(b.cx, b.cz);
                 if (useBricks) {
-                    terr.waveTime = waveTime.load(std::memory_order_relaxed);
                     b.mesh = meshChunkFromBricks(bricks, b.cx, b.cz, &b.hasWater);
                 } else {
                     b.mesh = terrain_.meshChunk(b.cx, b.cz, scratch, ce.get());
                 }
+                const auto ts = std::chrono::steady_clock::now();
                 scatter(&b);
+                addMs(stageMs[2], std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count());
             }
             const double ms =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
@@ -2570,6 +2606,12 @@ class ChunkMesher {
                  !meshMs.compare_exchange_weak(cur, cur + ms, std::memory_order_relaxed);)
                 ;
             meshCount.fetch_add(1, std::memory_order_relaxed);
+            if (job.lodStep > 0) {
+                meshCountFar.fetch_add(1, std::memory_order_relaxed);
+                for (double cur = meshMsFar.load(std::memory_order_relaxed);
+                     !meshMsFar.compare_exchange_weak(cur, cur + ms, std::memory_order_relaxed);)
+                    ;
+            }
 
             {
                 std::lock_guard<std::mutex> lk(outMx_);

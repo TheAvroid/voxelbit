@@ -1238,6 +1238,20 @@ struct V6Params
     // V2Holo, and V2Tracer::clearHolos.
     // -----------------------------------------------------------------------
     V2Holo holo[kHoloSlots];
+
+    // -----------------------------------------------------------------------
+    // THE BUILD HOLOGRAM ([B], 2026-10-04 -- see V2Tracer::setBuildHolo). The
+    // model to be placed, drawn see-through where it would stand: a 3x4 from
+    // WORLD to the model's VOXEL grid (gBuildVol, texel (x, z, y)), its own
+    // material table at buildMatBase, and buildOn. Traced only for the camera
+    // ray and written to gHolo, which the tone map blends in AFTER the denoiser
+    // -- a hologram that follows the aim would smear through its history.
+    // -----------------------------------------------------------------------
+    float4 buildRow0, buildRow1, buildRow2;
+    uint buildOn;
+    uint buildMatBase;
+    float buildAlpha;
+    uint buildPad0;
 };
 
 // No bulb. See V6Params::bulbMtl.
@@ -1373,7 +1387,8 @@ static_assert(sizeof(V2Holo) == 112, "V2Holo must fill whole 16-byte rows");
 // ...AND THE EMITTER TABLE IS COUNTED THE SAME WAY, for the same reason: it is
 // four float4s today and the number lives in exactly one place.
 // 704, UP FROM 688: tropicsWaterX and its pad, one row (2026-10-01).
-static_assert(sizeof(V6Params) == 704 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
+// + 64: the build hologram's three rows and its row of words (2026-10-04).
+static_assert(sizeof(V6Params) == 704 + 64 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
               "V6Params must fill whole 16-byte rows");
 static_assert(sizeof(V6DdgiConsts) == 112, "V6DdgiConsts must fill whole 16-byte rows");
 } // namespace v2

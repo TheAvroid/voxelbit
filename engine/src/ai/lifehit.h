@@ -726,6 +726,11 @@ class LifeHits {
         auto is = [name](const char *n) { return std::strcmp(name, n) == 0; };
         if (is("moose") || is("bear") || is("polar bear")) return 3;
         if (is("deer") || is("buck") || is("camel") || is("elk")) return 2;   // (the camel: user 2026-09-30, "2 shots to kill")
+        // the tropics' fighters (user 2026-10-04: "make the wild boars, make the
+        // panther and jaguar all 2 shot")
+        if (is("wild boar") || is("jaguar") || is("panther")) return 2;
+        // ...and the gorillas (user 2026-10-04: "make the gorillas take 2 shots to kill")
+        if (is("gorilla") || is("silverback")) return 2;
         return 1;
     }
 

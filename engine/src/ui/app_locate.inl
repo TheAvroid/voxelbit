@@ -122,6 +122,8 @@
         Iguana, WildBoar, Hummingbird,
         // ...and the woods' elk, 2026-10-02.
         Elk,
+        // ...and the tropics' chickens, 2026-10-04.
+        Chicken, Rooster, Raccoon, Cow, Chick,
         // ...and its sea, 2026-10-02.
         YellowTang, MoorishIdol, Parrotfish, Humuhumu, ReefShark, SeaTurtle, Dolphin, Stingray, Octopus,
         Ant, Fly, Ladybug, Frog, Firefly,
@@ -229,7 +231,7 @@
             {"scorpion",  "",          Life::Scorpion,   4.0f, kWoodDesert, false},
             // THE ARCTIC'S ONE ANIMAL. See kMarchPenguin.
             {"penguin",   "penguins",  Life::Penguin,    5.0f, kWoodArctic, false},
-            {"chick",     "babypenguin", Life::PenguinChick, 4.0f, kWoodArctic, false},
+            {"babypenguin", "penguinchick", Life::PenguinChick, 4.0f, kWoodArctic, false},
             // THE ALLIGATOR IS STOOD OFF AT 12 m, outside its 8 m sphere --
             // arriving at 6 like the rest would land you in the charge.
             {"alligator", "gator",     Life::Alligator,  12.0f, kWoodSwamp, false},
@@ -265,6 +267,13 @@
             {"moose",     "bullmoose", Life::Moose,     16.0f, uint8_t(kWoodPine | kWoodBirch), false},
             // THE ELK: 20 m, outside its 18-26 m flight -- pine, birch and oak
             {"elk",       "wapiti",    Life::Elk,       20.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
+            // THE CHICKENS: 10 m, outside the 6-9 m where a flock scurries off (the tropics)
+            {"chicken",   "hen",       Life::Chicken,   10.0f, uint8_t(kWoodTropics), false},
+            {"rooster",   "cock",      Life::Rooster,   10.0f, uint8_t(kWoodTropics), false},
+            {"chick",     "babychick", Life::Chick,     10.0f, uint8_t(kWoodTropics), false},
+            // THE RACCOON: 13 m, outside its 8-12 m flight (pine, birch and oak)
+            {"raccoon",   "racoon",    Life::Raccoon,   13.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
+            {"cow",       "cows",      Life::Cow,       20.0f, kWoodTropics, false},
             // THE BOUNDARY WATERS' (2026-09-30), each stood off outside its flight:
             // the wolf breaks at 25 m, the others far closer. The BEAVER is a
             // waterside row -- it is only ever born within 15 m of the water.
@@ -636,6 +645,11 @@
             case Life::Iguana:    return bunnies_.nearestSkunk(kMarchIguana, pos_, at, &d);
             case Life::WildBoar:  return bunnies_.nearestSkunk(kMarchWildBoar, pos_, at, &d);
             case Life::Elk:       return bunnies_.nearestSkunk(kMarchElk, pos_, at, &d);
+            case Life::Chicken:   return bunnies_.nearestSkunk(kMarchChicken, pos_, at, &d);
+            case Life::Rooster:   return bunnies_.nearestSkunk(kMarchRooster, pos_, at, &d);
+            case Life::Chick:     return bunnies_.nearestSkunk(kMarchChick, pos_, at, &d);
+            case Life::Raccoon:   return bunnies_.nearestSkunk(kMarchRaccoon, pos_, at, &d);
+            case Life::Cow:       return bunnies_.nearestSkunk(kMarchCow, pos_, at, &d);
             case Life::Orangutan: return bunnies_.nearestSkunk(kMarchOrangutan, pos_, at, &d);
             case Life::Jaguar:    return bunnies_.nearestSkunk(kMarchJaguar, pos_, at, &d);
             case Life::Panther:   return bunnies_.nearestSkunk(kMarchPanther, pos_, at, &d);
@@ -1233,12 +1247,20 @@
                 {uint8_t(kWoodOak), 811.0f, -633.0f},   // the river in the Smokies block
                 {uint8_t(kWoodOak), -799.0f, -608.0f},  // saved by the user 2026-09-30 (-799 451 -608)
                 {uint8_t(kWoodTropics), 17884.0f, -2083.0f},   // saved by the user 2026-10-01 (17884 24 -2083)
+                {uint8_t(kWoodTropics), 14961.0f, -2777.0f},   // saved by the user 2026-10-04 (14961 23 -2777)
             };
             for (const SavedSpot &sp : kSavedSpots) {
                 if (!(target & sp.wood)) continue;
                 const float ax = sp.x - pos_.x, az = sp.z - pos_.z;
                 if (ax * ax + az * az < kHopAwayM * kHopAwayM) continue;
                 if (hashUnit(0x5A7Eu + respawnHops_ * 2654435761u, sessionSalt) < 0.34f) bx = sp.x, bz = sp.z;
+            }
+            // THE TROPICS ARE ALWAYS A RANDOM BEACH (user 2026-10-04: "always spawn
+            // the player on a beach in the tropics" -- "a random beach") -- see
+            // randomTropicsBeach; over the roll and the saved spots alike
+            if (target == uint8_t(kWoodTropics)) {
+                float sx = 0.0f, sz = 0.0f, syaw = 0.0f;
+                if (randomTropicsBeach(sessionSalt * 977u + respawnHops_ * 2654435761u, &sx, &sz, &syaw)) bx = sx, bz = sz;
             }
             hopTo(bx, bz, deferred, [this]() {
                 // "the desert", not "the desert forest"

@@ -109,9 +109,7 @@ class LifeVoices {
             std::snprintf(nm, sizeof(nm), "gorilla_roar_%d", k + 1);
             int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
             if (c >= 0) apeRoar_[apeRoars_++] = c, ++n;
-            std::snprintf(nm, sizeof(nm), "jaguar_snarl_%d", k + 1);
-            c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
-            if (c >= 0) catRoar_[catRoars_++] = c, ++n;
+            // (the jaguar's snarl is no longer loaded -- the cats are silent, 2026-10-04)
             std::snprintf(nm, sizeof(nm), "gorilla_beat_%d", k + 1);
             c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
             if (c >= 0) beat_[beats_++] = c, ++n;
@@ -141,16 +139,16 @@ class LifeVoices {
     void roar(const Vec3 &at, float distM, const char *what = "bear") {
         if (distM > kRoarRangeM) return;
         const std::string w = what ? what : "bear";
-        if (w == "jaguar") return;   // silent (see the panther's voice row)
-        const bool ape = w == "silverback" || w == "gorilla", cat = w == "panther";
-        const int *set = ape ? apeRoar_ : cat ? catRoar_ : roar_;
-        const int count = ape ? apeRoars_ : cat ? catRoars_ : roars_;
+        if (w == "jaguar" || w == "panther") return;   // the cats are silent (2026-10-04)
+        const bool ape = w == "silverback" || w == "gorilla";
+        const int *set = ape ? apeRoar_ : roar_;
+        const int count = ape ? apeRoars_ : roars_;
         if (count == 0) return;
         roarNext_ = (roarNext_ + 1) % count;   // each provocation the next take
         const float p[3] = {at.x, at.y, at.z};
         // from the animal, and WITH it as it comes at you -- see follow_
         const int id = sfx_.playAt(set[roarNext_ % count], 1.0f, p, kRoarRangeM, /*floor=*/0.25f);
-        if (id) follow_.push_back({id, ape ? &kApeVoice : cat ? &kCatVoice : &kRoarVoice, at});
+        if (id) follow_.push_back({id, ape ? &kApeVoice : &kRoarVoice, at});
     }
     // THE SILVERBACK'S DISPLAY: the cupped hands on his chest -- the hollow
     // drumming carries a kilometre in a forest (Wikipedia), so a long range
@@ -310,14 +308,13 @@ class LifeVoices {
     int roar_[3] = {-1, -1, -1};
     int roars_ = 0, roarNext_ = 0;
     static inline const Voice kApeVoice{{"silverback", "gorilla", nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
-    static inline const Voice kCatVoice{{"panther", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
-    int apeRoar_[2] = {-1, -1}, catRoar_[2] = {-1, -1}, beat_[2] = {-1, -1};
-    int apeRoars_ = 0, catRoars_ = 0, beats_ = 0, beatNext_ = 0;
+    int apeRoar_[2] = {-1, -1}, beat_[2] = {-1, -1};
+    int apeRoars_ = 0, beats_ = 0, beatNext_ = 0;
 
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[20] = {
+    Voice voices_[19] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_tree", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_pig", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
@@ -359,7 +356,10 @@ class LifeVoices {
         {{"cockatoo", nullptr, nullptr, nullptr}, {"cockatoo_1", "cockatoo_2", "cockatoo_3", "cockatoo_4"}, {}, 0, 0.7f, 160.0f, kDay, 0.65f, 9.0f, 0},
         {{"silverback", "gorilla", nullptr, nullptr}, {"gorilla_1", "gorilla_2", nullptr, nullptr}, {}, 0, 0.35f, 120.0f, kDay, 0.75f, 14.0f, 0},
         {{"orangutan", nullptr, nullptr, nullptr}, {"orangutan_1", "orangutan_2", "orangutan_3", "orangutan_4"}, {}, 0, 0.5f, 80.0f, kDay, 0.70f, 10.0f, 0},
-        {{"panther", nullptr, nullptr, nullptr}, {"jaguar_1", "jaguar_2", "jaguar_3", nullptr}, {}, 0, 0.3f, 220.0f, kAny, 0.80f, 20.0f, 0},
+        // ...AND THE PANTHER'S GONE TOO (user 2026-10-04: "remove the sound file
+        // from the panther and jaguar"): both cats are silent -- no call, no snarl.
+        // The row was
+        //   {{"panther", ...}, {"jaguar_1", "jaguar_2", "jaguar_3", nullptr}, {}, 0, 0.3f, 220.0f, kAny, 0.80f, 20.0f, 0}
     };
     Ambient ambient_[12] = {
         {{"owl"}, {}, 0, 1.5f, kNight, 0.55f, 0},

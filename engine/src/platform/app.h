@@ -110,6 +110,7 @@
 #include "platform/soundscape.h"
 #include "player/footsteps.h"
 #include "core/loadtrace.h"
+#include "platform/livereload.h"   // live.bat only (V2_LIVE): re-mesh after a terrain reload
 #include "player/vitals.h"
 #include "player/player.h"
 #include "core/assetroot.h"
@@ -296,6 +297,11 @@ struct Options {
     // more would be asking for something that cannot happen.
     //
     // --fg off turns it back off.
+    // ...AND SETTLED THE SAME EVENING (user 2026-10-04: "make sure frame gen is
+    // 2x by default, (4x on 5000 series cards) with low latency on by default",
+    // after "2x fg with low latency feels the best"): 2x here, raised to 4x at
+    // load when DLSS-G reports multi-frame generation (see app_load.inl), with
+    // Reflex low latency on (Streamline::reflexOn_). --fg off|2x|4x overrides.
     FrameGen frameGen = FrameGen::On2x;
     // --fg was given: main() then leaves frameGen alone on a hybrid laptop.
     bool frameGenGiven = false;

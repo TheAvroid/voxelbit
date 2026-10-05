@@ -1,0 +1,41 @@
+{
+ "marks": {
+  "claws": [
+   "R_momo",
+   "L_momo"
+  ],
+  "feet": [
+   "R_momo",
+   "L_momo"
+  ],
+  "head": "kao",
+  "jaw": "ago",
+  "tail": [
+   "o"
+  ],
+  "wings": [
+   "R_kata",
+   "R_hiji",
+   "L_kata",
+   "L_hiji"
+  ],
+  "crest": [],
+  "eyeL": [],
+  "eyeR": []
+ },
+ "clips": {
+  "idle": {
+   "action": "Armature|Armature|IdleLook",
+   "frames": 6,
+   "range": [
+    1,
+    108
+   ],
+   "loop": false
+  },
+  "fly": {
+   "action": "Armature|Armature|FlyLoop",
+   "frames": 20
+  }
+ }
+}

@@ -163,6 +163,10 @@ inline constexpr float kSfxDiscoveryBase = 0.09f;
 // -ac 2 -ar 48000 -c:a aac -b:a 192k`. The levelling pass's formula,
 // 10^((-34 - LUFS)/20), on its -22.3 LUFS is 0.260 -- and HALF of that.
 inline constexpr float kSfxUiHoverBase = 0.130f;
+// reload.wav -- the live build's "code reloaded" chime (user 2026-10-04: "can you
+// play a sound when the code is reloaded ... UI Retro 8 Bit Reverb Game Power Up
+// 01"), copied out of source/audio/8bit/. -22.2 LUFS, so 10^((-34 + 22.2)/20).
+inline constexpr float kSfxCodeReloadBase = 0.257f;
 // -- THE LIFE: A BLOW THAT WOUNDS, AND THE ONE THAT KILLS -----------------
 //
 // (user 2026-09-24: "take the sound Ui Retro 8 Bit Close Back Quit 13 ... and
@@ -412,6 +416,14 @@ class ToolSounds {
     void discovered() { sfx_.play(discovery_); }
     // The crosshair came onto a pause-menu button -- see App::tickButtons.
     void uiHover() { sfx_.play(uiHover_); }
+    // A CUE OUTSIDE THE KIT, held by its caller (the live build's reload chime --
+    // see platform/livereload.h): loaded on first use, played by number. Two
+    // calls rather than a member so adding them did not change this class's
+    // layout under a running game.
+    int loadCue(const std::string &path, float base, int voices = 1) { return sfx_.load(path, base, voices); }
+    void playCue(int cue) {
+        if (cue >= 0) sfx_.play(cue);
+    }
 
     // A BLOW ON AN ANIMAL: the hit for one that wounds, the kill for the one
     // that finishes it -- never both on the same blow.

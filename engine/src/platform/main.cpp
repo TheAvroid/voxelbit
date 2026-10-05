@@ -136,7 +136,7 @@ void usage() {
         "  --rec-fps N               recorder capture rate, frames/s                 (60)\n"
         "  --rec-width N             cap the recording width; H.264 stops at 4096  (3840)\n"
         "  --speed F                 walk speed, m/s; sprint is 1.85x it           (4.97)\n"
-        "  --sensitivity F           mouse look, degrees of turn per pixel         (0.12)\n"
+        "  --sensitivity F           mouse look, degrees of turn per pixel         (0.087)\n"
         "  --eye F                   eye height, metres -- 20 voxels               (2.00)\n"
         "  --seed N                  world seed            (default 20260904)\n"
         "  --view N                  chunks of 25.6 m kept resident, radius, max 24  (15)\n"
@@ -1154,6 +1154,68 @@ static bool isHybridLaptop() {
     return nvidia && other;
 }
 
+// -- THE FRAME THREAD ON A FAST CORE, AND NEVER THROTTLED (2026-10-04 pass) --
+//
+// (user: "keep optimizing the hitches ... we're looking for smooth experience")
+// The dev machine's 14700K is hybrid: 8 P-cores (16 threads) and 12 E-cores at
+// roughly half the speed. Windows' power throttling (EcoQoS) moves a process
+// it judges to be in the background -- minimised, occluded, or simply not the
+// one with focus a moment -- onto the E-cores, and the scheduler may park the
+// frame thread there anyway while 26 mesh workers fill the machine. Either way
+// a frame's CPU half runs at half speed, and with Reflex timing the GPU to the
+// CPU that is a bubble the GPU sits in: the "life 15 ms" frames that are
+// 0.7 ms on every other frame. Three settings every engine makes:
+//   * the process opts OUT of execution-speed throttling (HighQoS always);
+//   * the frame thread is asked to run on the most performant cores only
+//     (SetThreadSelectedCpuSets -- a preference the scheduler keeps, not a
+//     hard affinity, and only on a hybrid part);
+//   * the frame thread runs one step above normal, so a worker never holds
+//     its core for a quantum (the workers are already below normal).
+// Threads made later do not inherit the core set or the priority.
+// V2_CPU_OLD=1 skips all three, for A/B.
+static void tuneFrameThreadCpu() {
+    if (std::getenv("V2_CPU_OLD")) return;
+    PROCESS_POWER_THROTTLING_STATE pt{};
+    pt.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+    pt.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    pt.StateMask = 0;
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pt, sizeof pt);
+    THREAD_POWER_THROTTLING_STATE tt{};
+    tt.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+    tt.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+    tt.StateMask = 0;
+    SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &tt, sizeof tt);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+
+    ULONG len = 0;
+    GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+    if (!len) return;
+    std::vector<uint8_t> buf(len);
+    auto *first = reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buf.data());
+    if (!GetSystemCpuSetInformation(first, len, &len, GetCurrentProcess(), 0)) return;
+    BYTE top = 0, low = 255;
+    for (ULONG o = 0; o < len;) {
+        const auto *e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION *>(buf.data() + o);
+        if (e->Type == CpuSetInformation) {
+            top = (std::max)(top, e->CpuSet.EfficiencyClass);
+            low = (std::min)(low, e->CpuSet.EfficiencyClass);
+        }
+        o += e->Size;
+    }
+    if (top == low) {   // not a hybrid part: every core is a fast one
+        std::printf("v2: frame thread above normal, never throttled\n");
+        return;
+    }
+    std::vector<ULONG> ids;
+    for (ULONG o = 0; o < len;) {
+        const auto *e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION *>(buf.data() + o);
+        if (e->Type == CpuSetInformation && e->CpuSet.EfficiencyClass == top) ids.push_back(e->CpuSet.Id);
+        o += e->Size;
+    }
+    if (!ids.empty() && SetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), ULONG(ids.size())))
+        std::printf("v2: frame thread on the %zu fastest logical cores, above normal, never throttled\n", ids.size());
+}
+
 int main(int argc, char **argv) {
     // -- BEFORE ANYTHING ELSE, INCLUDING THE STOPWATCH ------------------
     //
@@ -1174,6 +1236,7 @@ int main(int argc, char **argv) {
             *p = 1;
         }
     v2::loadT0();   // start the stopwatch before anything else -- see loadtrace.h
+    tuneFrameThreadCpu();
     Options o;
     bool vulkan = false, debugLayer = false;
     if (!parse(argc, argv, &o, &vulkan, &debugLayer)) return 0;

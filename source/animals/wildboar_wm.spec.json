@@ -1,0 +1,34 @@
+{
+ "exclude": [],
+ "marks": {
+  "eyeL": "LeftEye",
+  "eyeR": "RightEye"
+ },
+ "clips": {
+  "walk": {
+   "action": "wild_boar_walk_fwd_bank_rgt.001|wild_boar_walk_fwd_bank_rgt.065",
+   "frames": 24
+  },
+  "run": {
+   "action": "wild_boar_walk_fwd_bank_rgt.001|wild_boar_walk_fwd_bank_rgt.042",
+   "frames": 12
+  },
+  "idle": {
+   "action": "wild_boar_walk_fwd_bank_rgt.001|wild_boar_walk_fwd_bank_rgt.007",
+   "frames": 32
+  },
+  "graze": {
+   "action": "wild_boar_walk_fwd_bank_rgt.001|wild_boar_walk_fwd_bank_rgt.011",
+   "frames": 48
+  },
+  "drink": {
+   "action": "wild_boar_walk_fwd_bank_rgt.001|wild_boar_walk_fwd_bank_rgt.012",
+   "frames": 32
+  },
+  "alert": {
+   "action": "wild_boar_walk_fwd_bank_rgt.001|wild_boar_walk_fwd_bank_rgt.008",
+   "frames": 16,
+   "loop": false
+  }
+ }
+}

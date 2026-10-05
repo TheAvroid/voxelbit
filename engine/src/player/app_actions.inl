@@ -1302,6 +1302,11 @@
             case kMarchMoose:      return {"moose", true, false, 10, 3, 3, 2};
             // THE ELK (2026-10-02): the big game's rules, as the moose
             case kMarchElk:        return {"elk", true, false, 10, 3, 3, 2};
+            case kMarchChicken:    return {"chicken", true, true};   // one blow, one steak (2026-10-04)
+            case kMarchRooster:    return {"rooster", true, true};
+            case kMarchChick:      return {"chick", false, true};   // one blow; no meat on it
+            case kMarchRaccoon:    return {"raccoon", true, false};
+            case kMarchCow:        return {"cow", true, false};
             // THE BOUNDARY WATERS' (2026-09-30): the whitetail is a deer by the
             // deer's rules; the wolf is big enough for them too; the beaver,
             // hare and grouse are a meal each; a chipmunk is a mouthful.
@@ -1662,6 +1667,78 @@
         std::printf("v2: %s picked at (%.1f, %.1f, %.1f) -- in hand\n", t.name, at.x, at.y, at.z);
         std::fflush(stdout);
         return true;
+    }
+
+    // -- [B] BUILD MODE: WHERE THE HOLOGRAM STANDS THIS FRAME ------------------
+    //
+    // Where the crosshair meets the GROUND, out to 80 m (the terrain's own
+    // height, so trees and grass do not catch it), and never so near that the
+    // player would be standing inside it -- its middle stays half a footprint
+    // and two metres out along the view. Looking at the sky it sits 15 m ahead.
+    // buildPlacement_ is then exactly what Enter puts down (World::
+    // structurePlacement), and the tracer draws the model there, see-through.
+    void updateBuildHolo() {
+        // HEADLESS CHECK: V2_BUILD_TEST=holo keeps the hologram up from the
+        // first frame; =place also puts the house down at frame 40, so a --shot
+        // after that shows the placed one. No keyboard needed.
+        static const char *buildTest = std::getenv("V2_BUILD_TEST");
+        static bool buildTestPlaced = false, buildTestUndone = false;
+        // =undo: placed at 40 as above, then Ctrl+Z's undo at frame 80
+        if (buildTest && buildTestPlaced && !buildTestUndone && std::strcmp(buildTest, "undo") == 0 && shotFrames_ >= 80) {
+            buildTestUndone = true;
+            const bool undone = world_.undoStructure();
+            std::printf("build test: undo -> %s, %d standing\n", undone ? "undone" : "nothing", world_.placedCount());
+        }
+        if (buildTest && !buildTestPlaced && world_.structureCount() > 0) {
+            buildMode_ = true;
+            if ((std::strcmp(buildTest, "place") == 0 || std::strcmp(buildTest, "undo") == 0) && shotFrames_ >= 40) {
+                world_.placeStructure(buildPlacement_);
+                buildMode_ = false;
+                buildTestPlaced = true;
+                std::printf("build test: placed at column %d %d, ground %d voxels, sink %d\n", buildPlacement_.ci,
+                            buildPlacement_.cj, buildPlacement_.h, buildPlacement_.extraSink);
+            }
+        }
+        if (!buildMode_ || world_.structureCount() == 0) {
+            tracer_.setBuildHolo(false, nullptr);
+            return;
+        }
+        const ModelTemplate &t = world_.structureTemplate(0);
+        if (!buildModelSent_) {
+            tracer_.setBuildModel(t.sx, t.sy, t.sz, t.volume, t.matBase);
+            buildModelSent_ = true;
+        }
+        const Vec3 eye = player_.eyePosition(), dir = forward();
+        float hx = eye.x + dir.x * 15.0f, hz = eye.z + dir.z * 15.0f;
+        for (float s = 0.5f; s <= 80.0f; s += 0.25f) {
+            const float x = eye.x + dir.x * s, y = eye.y + dir.y * s, z = eye.z + dir.z * s;
+            const int gv = world_.terrain.heightVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M)));
+            if (y <= float(gv + 1) * VOXEL_M) {
+                hx = x;
+                hz = z;
+                break;
+            }
+        }
+        float fx = dir.x, fz = dir.z;
+        const float fl = std::sqrt(fx * fx + fz * fz);
+        if (fl > 1e-4f) {
+            fx /= fl;
+            fz /= fl;
+        } else {
+            fx = 0.0f;
+            fz = 1.0f;
+        }
+        const float keep = 0.5f * float(std::max(t.sx, t.sz)) * VOXEL_M + 2.0f;
+        const float ox = hx - eye.x, oz = hz - eye.z;
+        if (ox * ox + oz * oz < keep * keep) {
+            hx = eye.x + fx * keep;
+            hz = eye.z + fz * keep;
+        }
+        buildPlacement_ = world_.structurePlacement(0, hx, hz, 0);
+        buildPlacement_.yOff = buildLiftVox_;   // the wheel's height -- makeInstance adds it to the base
+        float rows[12];
+        world_.structureHoloRows(buildPlacement_, rows);
+        tracer_.setBuildHolo(true, rows);
     }
 
     bool breakWheat() {

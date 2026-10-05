@@ -190,7 +190,10 @@ struct GizBox {
 // editor and place the frog there"). The porcupine's bake stays compiled --
 // the wild porcupines still read it -- it is simply not on the deck.
 // ...AND THE BONSAI BESIDE IT, second, so [B] reaches it (2026-09-29).
-inline constexpr int kEditSubjects[] = {kStripFrog, kStripBonsai};
+// THE TOUCAN ALONE (user 2026-10-04: "put the jumping toucan in the voxel
+// editor ... make sure to remove everything else from the editor") -- the frog
+// and the bonsai were {kStripFrog, kStripBonsai}
+inline constexpr int kEditSubjects[] = {kStripToucan};
 inline constexpr int kEditSubjectCount =
     int(sizeof(kEditSubjects) / sizeof(kEditSubjects[0]));
 
@@ -613,9 +616,9 @@ class AssetEdit {
         if (frameCount() <= 0) return;
         const BunnyBake &b = bake_[strip_][size_t(sel_)];
         if (moved)
-            say("frame %d at %+d %+d %+d vox", sel_ + 1, b.ox, b.oy, b.oz);
+            say("frame %d at %+d %+d %+d vox", sel_, b.ox, b.oy, b.oz);
         else
-            say("frame %d at yaw %d  pitch %d", sel_ + 1, ((b.yaw % 4) + 4) % 4,
+            say("frame %d at yaw %d  pitch %d", sel_, ((b.yaw % 4) + 4) % 4,
                 ((b.pitch % 4) + 4) % 4);
     }
 
@@ -640,10 +643,10 @@ class AssetEdit {
         // is a paste that compiles and silently re-bakes a different animal.
         static const char *kVar[kBunnyStrips] = {"kBunnyHopBake", "kBunnyTurnLBake",
                                                  "kBunnyTurnRBake", "kPorcupineWalkBake", "kFrogHopBake",
-                                                 "kBonsaiBake"};
+                                                 "kBonsaiBake", "kToucanPerchBake"};
         static const char *kCount[kBunnyStrips] = {"kBunnyJumpFrames", "kBunnyTurnFrames",
                                                    "kBunnyTurnFrames", "kPorcupineFrames", "kFrogHopFrames",
-                                                   "kBonsaiFrames"};
+                                                   "kBonsaiFrames", "kToucanPerchFrames"};
         std::string s;
         // ONLY WHAT THE DECK EDITS. Exporting the rabbit's three as well would
         // hand you a paste that reverts any bake committed since this build --
@@ -704,8 +707,10 @@ class AssetEdit {
         if (!on_ || !buns_) return;
         const int n = frameCount();
         char buf[200];
+        // COUNTED FROM 0, as the files are (user 2026-10-04: "start off every
+        // frame on 0, not 1 in the editor") -- frame 0..n-1 of n
         std::snprintf(buf, sizeof(buf), "%s   frame %d/%d%s", bunnyStripName(strip_),
-                      n ? sel_ + 1 : 0, n, playing_ ? "" : "   PAUSED");
+                      n ? sel_ : 0, n ? n - 1 : 0, playing_ ? "" : "   PAUSED");
         out->push_back(buf);
         if (n <= 0) {
             out->push_back("no frames loaded");
@@ -729,7 +734,7 @@ class AssetEdit {
     // cannot go on describing a binding after it has moved.
     static const char *const *help(int *n) {
         static const char *const kRows[] = {
-            "  LEFT CLICK IT         select the frog -- the move arrows come up",
+            "  LEFT CLICK IT         select the toucan -- the move arrows come up",
             "  drag an arrow         slide this frame along that axis",
             "  R                     swap to the rotation rings; drag one to turn it",
             "  E                     back to the move arrows / put them away",
@@ -738,7 +743,7 @@ class AssetEdit {
             "  left / right          reorder: this frame earlier / later",
             "  up / down             nudge one voxel -- G picks the axis",
             "  V / SHIFT+V           one quarter turn: yaw / pitch",
-            "  B                     next subject -- the frog is the only one",
+            "  B                     next subject -- the toucan is the only one",
             "  C                     COPY THE BAKE to the clipboard, as C++",
             "  N                     throw this strip's edits away",
         };
@@ -930,7 +935,7 @@ class AssetEdit {
         b[size_t(j)] = t;
         sel_ = j;
         clock_ = float(sel_);
-        say("frame %d now plays %02d.vox", sel_ + 1, b[size_t(sel_)].src);
+        say("frame %d now plays %02d.vox", sel_, b[size_t(sel_)].src);
     }
 
     // -- NUDGE, AND THE TAIL OF THE STRIP COMES WITH IT --------------------

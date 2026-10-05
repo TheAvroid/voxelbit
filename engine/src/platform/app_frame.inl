@@ -218,6 +218,87 @@
                 world_.retargetTerrain();
             }
         }
+#if V2_LIVE
+        // -- A LIVE RELOAD OF TERRAIN CODE RE-MESHES THE GROUND -------------
+        // (user 2026-10-04: "so how can we make it where make the edit live?")
+        // blink counts the reloads that touched world\ or voxel\ -- see
+        // platform/livereload.h -- and the ground already on screen was meshed
+        // by the OLD code, so without this a generator change only ever shows
+        // on ground you have not been to yet. The snow's call, above.
+        if (const unsigned n = v2::gLiveTerrainReloads.load(std::memory_order_acquire); n != v2::gLiveTerrainSeen) {
+            v2::gLiveTerrainSeen = n;
+            std::printf("live: terrain code reloaded -- re-meshing the ground with it\n");
+            std::fflush(stdout);
+            world_.retargetTerrain();
+            // ...and the colour tables, which are laid once at load: a reload that
+            // changes a biome's ground colours (the tropics' sand grains, 10-04)
+            // otherwise re-meshes onto the OLD colours until a restart.
+            world_.uploadMaterials();
+        }
+        // ...AND A TERRAIN TOOL'S NEW HEIGHTS, the same way: the .vbdem on disk
+        // is watched (platform/livereload.h, once a second) and re-read in
+        // place when a tool rewrites it -- /reloadterrain, without the typing.
+        // Read and diffed on a worker (liveDemDiffAsync), so the frame never
+        // waits on 816 MB; this applies the finished diff.
+        if (world_.terrain.forced && !v2::gLiveDemBusy.load() && v2::liveDemChanged(opt_.demPath, nowSeconds()))
+            v2::liveDemDiffAsync(opt_.demPath, world_.terrain.dem());
+        if (v2::LiveDemDiff *d = v2::gLiveDemDiff.exchange(nullptr, std::memory_order_acquire)) {
+            if (d->ok) {
+                DemField &dem = world_.terrain.demForLiveEdit();
+                for (size_t k = 0; k < d->at.size(); ++k) dem.setSample(d->at[k], d->asl[k]);
+                std::printf("live: %s changed on disk -- %zu heights patched in, re-meshing the ground\n",
+                            opt_.demPath.c_str(), d->at.size());
+                if (!d->at.empty()) world_.retargetTerrain();
+            } else {
+                std::printf("live: %s changed on disk but could not be read in place -- restart to see it\n",
+                            opt_.demPath.c_str());
+            }
+            std::fflush(stdout);
+            delete d;
+            v2::gLiveDemBusy.store(false);
+        }
+        // -- A SAVED SHADER, RECOMPILED IN PLACE (user 2026-10-04: "make it
+        // live") -- see liveShadersSync. Falcor's reload (our patch 9) keeps the
+        // running shader when the new one fails, and says why.
+        if (v2::liveShadersSync(nowSeconds()) > 0) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool any = getDevice()->getProgramManager()->reloadAllPrograms(false);
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const std::string err = falcorShaderReloadError();
+            char line[200];
+            if (!err.empty()) {
+                const size_t cut = err.find(char(10));
+                std::printf("live: shader reload kept the old shader --%c%s%c", 10, err.c_str(), 10);
+                std::snprintf(line, sizeof line, "shader error - old shader kept (%s)",
+                              err.substr(0, (cut == std::string::npos || cut > 90) ? 90 : cut).c_str());
+                v2::liveNotice(line, false);
+            } else {
+                std::printf("live: shaders recompiled in %.0f ms%c", ms, 10);
+                std::snprintf(line, sizeof line, any ? "shaders reloaded" : "shader saved (nothing uses it)");
+                v2::liveNotice(line, true);
+            }
+            std::fflush(stdout);
+        }
+        // -- A RE-BAKED OR RECOLOURED ANIMAL, LOADED AGAIN (same day) -- the
+        // life folder is watched on its own thread (liveLifeWatchStart); once
+        // it has been quiet for 1.5 s, every species in a changed folder is
+        // re-read by Bunnies::reloadLifeDir.
+        v2::liveLifeWatchStart(opt_.birdDir);
+        for (const std::string &dir : v2::liveLifeTake(1500)) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const int n = bunnies_.reloadLifeDir(world_, dir);
+            if (n > 0) {
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                char line[200];
+                std::snprintf(line, sizeof line, "life reloaded: %s", dir.c_str());
+                std::printf("live: %s reloaded in %.0f ms%c", dir.c_str(), ms, 10);
+                v2::liveNotice(line, true);
+                std::fflush(stdout);
+            }
+        }
+#endif
+        // [B] BUILD MODE -- the hologram follows the crosshair (or is put away)
+        updateBuildHolo();
 
         clock_.advance(dt);
         // THE DECK DRIFTS ON THE DAY CYCLE CLOCK, NOT ON THE WALL CLOCK.
@@ -1233,6 +1314,10 @@
             // so a metre cell is exact enough; the cache is dropped every few
             // seconds so an edit or a far move cannot leave it stale.
             if (simMs_ - waterTopAtMs_ > 3000.0) waterTopCache_.clear(), waterTopAtMs_ = simMs_;
+            if (!bunnies_.pasture)
+                bunnies_.pasture = [this](float x, float z) {
+                    return world_.terrain.hasTropicsMap() && world_.terrain.tropicsAt(x, z) && world_.terrain.tropicsPasture(x, z);
+                };
             if (!bunnies_.waterTop)
                 bunnies_.waterTop = [this](float x, float z) {
                     const long long k = (long long)std::floor(x) * 1000003LL + (long long)std::floor(z);
@@ -1478,7 +1563,13 @@
             // shader tests first decides how bright every ember in the world is
             // -- the glow branch runs before the emitter loop, so a firefly's
             // 26 nits would be handed to every spark a blow throws.
-            const bool fireflyIsEmber = critters_.sharesSpark();
+            // ...OR WHEN A FULL PALETTE PUT BOTH ON ONE ID (user 2026-10-04: "the
+            // spark voxel still isnt correct" -- the reservation fell back to the
+            // nearest entry and printed "spark 147 ... glow 147"): the same rule,
+            // the spark's emitter wins, the fireflies go unlit until a launch
+            // that can mint them apart (World::loadStructures now leaves room).
+            const bool fireflyIsEmber = critters_.sharesSpark() ||
+                                        (particles_.ready() && critters_.glowMtl() == particles_.sparkMtl());
             tracer_.glowMtl = (!fireflyIsEmber && critters_.glowMtl())
                                   ? uint32_t(critters_.glowMtl())
                                   : 0xFFFFFFFFu;
@@ -1891,6 +1982,8 @@
                 birds_.publish(world_);
             }
             hPub_ += hStop();
+            // the top level's device cost, rebuild or refit (2026-10-04 pass)
+            FALCOR_PROFILE(ctx, "tlas");
             world_.refitTlas();
         }
         segEnd(kSegPublish);
@@ -2199,6 +2292,8 @@
                 slFgDim_ = renderDim;
                 slFgOut_ = outDim;
                 slFgAsked_ = opt_.frameGen;
+                // (Reflex is NOT switched on with it: the user asked for 2x with
+                // Reflex off, 2026-10-04 -- the two are independent settings.)
                 sl_.setFrameGeneration(opt_.frameGen, renderDim, outDim);
             }
             slReset_ = false;
@@ -2277,6 +2372,39 @@
         drainInfoQueue();
         segEnd(kSegTail);
         ++segFrames_;
+#if V2_LIVE
+        // -- THE SLOW-FRAME LOG -- see platform/livereload.h ------------------
+        {
+            if (Falcor::Profiler *pr = getDevice()->getProfiler())
+                if (!pr->isEnabled()) pr->setEnabled(true);   // the GPU's passes, for the line below
+            const World::Profile wp = world_.profile();
+            double cpu = 0.0;
+            for (int s = 0; s < int(kSegCount); ++s) cpu += segFrame_[s];
+            const double wallMs = double(wallDt) * 1000.0;
+            if ((wallMs > 25.0 || cpu - segFrame_[kSegPre] > 20.0) && v2::gSlowPrinted < 400) {
+                ++v2::gSlowPrinted;
+                std::printf("slow  t %.1f s  period %.1f ms  cpu %.1f |", simMs_ * 0.001, wallMs, cpu);
+                for (int s = 0; s < int(kSegCount); ++s)
+                    if (segFrame_[s] >= 1.5) std::printf("  %s %.1f", kSegName[s], segFrame_[s]);
+                std::printf(" | life %.1f phys %.1f debris %.1f | blas %.1f tlas %.1f drain %.1f | particles %d lights %zu",
+                            hLife_, hPhys_, hDebris_, wp.blasMs - v2::gSlowBlas, wp.tlasMs - v2::gSlowTlas,
+                            wp.drainMs - v2::gSlowDrain, particles_.live(), tracer_.bulbs.size());
+                if (Falcor::Profiler *pr = getDevice()->getProfiler()) {
+                    std::printf(" | gpu");
+                    for (const auto &ev : pr->getEvents())
+                        if (ev && ev->getGpuTime() >= 2.0f) {
+                            const std::string &nm = ev->getName();
+                            const size_t sl = nm.find_last_of('/');
+                            std::printf(" %s %.1f", sl == std::string::npos ? nm.c_str() : nm.c_str() + sl + 1,
+                                        double(ev->getGpuTime()));
+                        }
+                }
+                std::printf("%c", 10);
+                std::fflush(stdout);
+            }
+            v2::gSlowBlas = wp.blasMs, v2::gSlowTlas = wp.tlasMs, v2::gSlowDrain = wp.drainMs;
+        }
+#endif
 
         // -- the scripted capture, if one was asked for -----------------------
         // --profile shares the frame counter, so a run can be measured with or
@@ -2342,14 +2470,26 @@
             if (opt_.profile)
                 if (Falcor::Profiler *pr = getDevice()->getProfiler()) {
                     const auto &evs = pr->getEvents();
-                    if (hitchEvName_.size() < evs.size()) hitchEvName_.resize(evs.size());
                     for (size_t i = 0; i < evs.size(); ++i) {
                         if (!evs[i]) continue;
-                        if (hitchEvName_[i].empty()) hitchEvName_[i] = evs[i]->getName();
                         const float g = evs[i]->getGpuTime();
-                        if (g > 0.5f) h.gpu.push_back({int(i), g});
+                        if (g <= 0.5f) continue;
+                        // BY NAME, NOT BY INDEX (2026-10-04 pass): the profiler's event
+                        // list is not append-only, so a name cached by index went stale
+                        // when the streamer's scopes appeared -- every pass after them
+                        // was reported under its neighbour's name ("restir" was DLSS-RR).
+                        const std::string &nm = evs[i]->getName();
+                        auto it = hitchNameId_.find(nm);
+                        if (it == hitchNameId_.end()) {
+                            it = hitchNameId_.emplace(nm, int(hitchEvName_.size())).first;
+                            hitchEvName_.push_back(nm);
+                        }
+                        h.gpu.push_back({it->second, g});
                     }
                 }
+            vramNow(&h.vramUse, &h.vramBudget);
+            h.bigTris = int(wp.bigTris), h.bigCx = wp.bigCx, h.bigCz = wp.bigCz, h.bigFar = wp.bigFar ? 1 : 0;
+            world_.takeBiggestBuild();
             hitchWas_ = wp;
             hitch_.push_back(h);
         }

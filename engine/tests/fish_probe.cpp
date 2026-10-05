@@ -6,16 +6,18 @@
 #include "ai/fishgen.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 using namespace v2;
 using namespace v2::fishgen;
 
 int main(int argc, char **argv) {
-    const char *names[] = {"salmon", "bass", "koi", "minnow", "catfish", "bluegill", "betta", "cod", "goldfish", "pike", "walleye", "laketrout", "perch", "bowfin", "gar"};
+    const char *names[] = {"salmon", "bass", "koi", "minnow", "catfish", "bluegill", "betta", "cod", "goldfish", "pike", "walleye", "laketrout", "perch", "bowfin", "gar", "yellowtang", "idol", "parrot", "trigger", "shark", "turtle", "dolphin", "stingray", "octopus"};
+    const int s0 = argc > 2 ? std::atoi(argv[2]) : 0;   // the first species to draw (15: the sea)
     std::vector<std::vector<VoxModel>> rows;
     int maxF = 0, cw = 0, ch = 0;
-    for (int s = 0; s < kSpeciesCount; ++s) {
+    for (int s = s0; s < kSpeciesCount; ++s) {
         std::vector<VoxModel> row;
         for (int f = 0; f < framesOf(Species(s)); ++f) row.push_back(frame(Species(s), f));
         size_t n = 0;

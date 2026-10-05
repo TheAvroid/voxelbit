@@ -41,6 +41,7 @@ source/fbx/
 # 2026-10-02: PURCHASED animals (WildMesh "Animated Animals 1.0", standard licence) --
 # never into the repo; and the bakes' Blender exports (*_frames.npz, *_static.npz), caches.
 source/animals/wildmesh/
+source/animals/wildmesh100/
 source/animals/*_wm/
 source/animals/*.npz
 

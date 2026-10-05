@@ -81,17 +81,5 @@
  "marks": {
   "eyeL": "fLeftEye_040",
   "eyeR": "fRightEye_041"
- },
- "markColour": {
-  "eyeL": [
-   14,
-   12,
-   12
-  ],
-  "eyeR": [
-   14,
-   12,
-   12
-  ]
  }
 }

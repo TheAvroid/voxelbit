@@ -43,6 +43,16 @@ PURCHASED (WildMesh 3D, "Animated Animals 1.0" -- the Patreon standard licence)
   Elk -- "Elk Animated" by WildMesh 3D
   (posed from their animations and voxelised at 10 cm, as the others below)
 
+PURCHASED (WildMesh 3D, "100 MODELS" pack)
+  Parrots (model 5 on the backslash) -- "Parrot" (a scarlet macaw) and
+  "Parrot2" (a blue-and-yellow macaw) by WildMesh 3D; the green macaw and the
+  cockatoo are the scarlet recoloured, the blue flies on the scarlet's Fly
+  Jaguar and black panther -- "Leopard" by WildMesh 3D, repainted in a
+  jaguar's coat (and a black panther's) at 10 cm
+  Wild boar -- "Wild Boar" by WildMesh 3D
+  Toucan (model 1 on the backslash) -- "Tukan" by WildMesh 3D, its colours
+  brightened
+
   Changes: posed from their animations, rescaled, re-oriented and voxelised
   at 10 cm; the colours were sampled from the textures and reduced to a
   palette; the camel's blanket and hair cards and the fox's fur cards were

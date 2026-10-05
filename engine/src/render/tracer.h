@@ -679,6 +679,17 @@ class Tracer {
         guideNormRough_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::guideNormRough");
         guideDepth_ = tex(ResourceFormat::R32Float, w_, h_, "v2::guideDepth");
         guideMotion_ = tex(ResourceFormat::RG16Float, w_, h_, "v2::guideMotion");
+        // THE BUILD HOLOGRAM, as the camera sees it -- premultiplied colour and
+        // coverage, written for every pixel by the trace and blended in by the
+        // tone map. See setBuildHolo.
+        holo_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::holo");
+        if (!buildVol_) {
+            // nothing to show yet: one empty voxel keeps the binding valid
+            const uint8_t empty = 0;
+            buildVol_ = device_->createTexture3D(1, 1, 1, ResourceFormat::R8Uint, 1, &empty,
+                                                 Falcor::ResourceBindFlags::ShaderResource);
+            buildVol_->setName("v2::buildVol");
+        }
 
         // -- PHASE B: the split, and what the division makes of it ----------
         //
@@ -869,6 +880,14 @@ class Tracer {
         p.blueNoise = blueNoise ? 1 : 0;
         p.skyTime = skyTime;
         p.skyPad0 = p.skyPad1 = p.skyPad2 = 0.0f;
+        // THE BUILD HOLOGRAM -- see setBuildHolo
+        p.buildRow0 = float4(buildRows_[0], buildRows_[1], buildRows_[2], buildRows_[3]);
+        p.buildRow1 = float4(buildRows_[4], buildRows_[5], buildRows_[6], buildRows_[7]);
+        p.buildRow2 = float4(buildRows_[8], buildRows_[9], buildRows_[10], buildRows_[11]);
+        p.buildOn = buildOn_ ? 1u : 0u;
+        p.buildMatBase = buildMatBase_;
+        p.buildAlpha = 0.5f;   // (user: "make the hologram voxel 50% opacity")
+        p.buildPad0 = 0u;
         // THE GUIDES ARE NOT ONLY FOR THE DENOISER any more. Demodulation
         // divides the specular channel by gGuideSpecular, and NRD reads the
         // normal, depth and motion guides directly -- so the guide block has to
@@ -981,6 +1000,8 @@ class Tracer {
         var["gGuideNormRough"] = guideNormRough_;
         var["gGuideDepth"] = guideDepth_;
         var["gGuideMotion"] = guideMotion_;
+        var["gHolo"] = holo_;
+        var["gBuildVol"] = buildVol_;
         var["gBlueNoise"] = blueNoiseTex_;
         // Bound every frame even when demodulation is off. Slang reflects the
         // bindings from the SHADER, not from what the host happens to use, and
@@ -1306,6 +1327,25 @@ class Tracer {
     const Falcor::ref<Texture> &guideSpecular() const { return guideSpecular_; }
     const Falcor::ref<Texture> &guideNormRough() const { return guideNormRough_; }
     const Falcor::ref<Texture> &guideDepth() const { return guideDepth_; }
+
+    // -- THE BUILD HOLOGRAM ([B], 2026-10-04) ------------------------------
+    // The model to be placed, as a 3-D texture of material ids in the
+    // engine's VoxAsset order (x fastest, then z, then y -- so texel (x, z, y)),
+    // with its own material table. Uploaded once per model shown.
+    void setBuildModel(int sx, int sy, int sz, const std::vector<uint8_t> &volume, uint32_t matBase) {
+        if (sx <= 0 || sy <= 0 || sz <= 0 || volume.size() != size_t(sx) * size_t(sy) * size_t(sz)) return;
+        buildVol_ = device_->createTexture3D(uint32_t(sx), uint32_t(sz), uint32_t(sy), ResourceFormat::R8Uint, 1,
+                                             volume.data(), Falcor::ResourceBindFlags::ShaderResource);
+        buildVol_->setName("v2::buildVol");
+        buildMatBase_ = matBase;
+    }
+    // Where it is, as three rows from WORLD to the model's VOXEL coordinates
+    // (World::structureHoloRows), and whether to draw it at all.
+    void setBuildHolo(bool on, const float rows[12]) {
+        buildOn_ = on;
+        if (rows)
+            for (int i = 0; i < 12; ++i) buildRows_[i] = rows[i];
+    }
     const Falcor::ref<Texture> &guideMotion() const { return guideMotion_; }
 
     // -----------------------------------------------------------------------
@@ -1540,6 +1580,7 @@ class Tracer {
 
         // The flare. gFlare 0 disables the whole block in the shader.
         var["gFlareDepth"].setTexture(guideDepth_);
+        var["gHolo"].setTexture(holo_);   // the build hologram -- see setBuildHolo
         var["gFlareSamp"] = ddgiSampler_;
         const V6Sky sky = world_ ? world_->sky.gpu() : V6Sky{};
         var["gTonemapCB"]["gSunDir"] = sky.sunDir;
@@ -1705,6 +1746,11 @@ class Tracer {
     Falcor::ref<Texture> shot_;   // the screenshot's own copy -- see captureDisplay
     int shotW_ = 0, shotH_ = 0, shotStride_ = 0, shotRows_ = 0;
     Falcor::ref<Texture> guideAlbedo_, guideSpecular_, guideNormRough_, guideDepth_, guideMotion_;
+    // The build hologram -- see setBuildHolo / setBuildModel.
+    Falcor::ref<Texture> holo_, buildVol_;
+    float buildRows_[12] = {};
+    bool buildOn_ = false;
+    uint32_t buildMatBase_ = 0;
     Falcor::ref<Texture> diffRadiance_, specRadiance_, emission_, demodAlbedo_;
     Falcor::ref<Texture> demodDiff_, demodSpec_, remodOut_;
 

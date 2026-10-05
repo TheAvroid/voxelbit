@@ -1,0 +1,89 @@
+{
+ "marks": {
+  "claws": [
+   "Bip01_L_Toe0",
+   "Bip01_L_Toe01",
+   "Bip01_L_Toe1",
+   "Bip01_L_Toe11",
+   "Bip01_L_Toe2",
+   "Bip01_L_Toe21",
+   "Bip01_L_Toe3",
+   "Bip01_L_Toe31",
+   "Bip01_R_Toe0",
+   "Bip01_R_Toe01",
+   "Bip01_R_Toe1",
+   "Bip01_R_Toe11",
+   "Bip01_R_Toe2",
+   "Bip01_R_Toe21",
+   "Bip01_R_Toe3",
+   "Bip01_R_Toe31"
+  ],
+  "head": "Bip01_Head",
+  "feet": [
+   "Bip01_L_Foot",
+   "Bip01_R_Foot"
+  ],
+  "wings": [
+   "BN_Wing_L_01",
+   "BN_Wing_L_02",
+   "BN_Wing_L_03",
+   "BN_Wing_L_04",
+   "BN_Wing_L_05",
+   "BN_Wing_L_06",
+   "BN_Wing_L_07",
+   "BN_Wing_R_01",
+   "BN_Wing_R_02",
+   "BN_Wing_R_03",
+   "BN_Wing_R_04",
+   "BN_Wing_R_05",
+   "BN_Wing_R_06",
+   "BN_Wing_R_07"
+  ],
+  "tipL": [
+   "BN_Wing_L_07"
+  ],
+  "tipR": [
+   "BN_Wing_R_07"
+  ],
+  "eyeL": [
+   "BN_Eye_L_01",
+   "BN_Eye_L_02"
+  ],
+  "eyeR": [
+   "BN_Eye_R_01",
+   "BN_Eye_R_02"
+  ],
+  "jaw": "BN_Jaw",
+  "tail": [
+   "BN_Tail_01",
+   "BN_Tail_02",
+   "BN_Tail_03",
+   "BN_Tail_04",
+   "BN_Tail_05",
+   "BN_Tail_06",
+   "BN_Tail_07"
+  ],
+  "crest": [
+   "BN_Fur_01",
+   "BN_Fur_02",
+   "BN_Fur_03",
+   "BN_Fur_04",
+   "BN_Fur_05"
+  ]
+ },
+ "clips": {
+  "idle": {
+   "action": "Armature|Armature|Idle",
+   "frames": 6,
+   "range": [
+    1,
+    100
+   ],
+   "loop": false
+  },
+  "fly": {
+   "action": "Armature|Armature|Fly",
+   "frames": 20
+  }
+ }
+}

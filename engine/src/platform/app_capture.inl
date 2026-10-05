@@ -612,6 +612,8 @@
                 if (isSnow(m)) return Footsteps::kSnow;
                 if (isIce(m)) return Footsteps::kIce;
                 if (isSand(m)) return Footsteps::kSand;
+                // the tropics' WET beach is ground ids, not the sand family (see topMaterial)
+                if (t.hasTropicsMap() && t.tropicsAt(at.x, at.z) && t.tropicsBeach(at.x, at.z)) return Footsteps::kSand;
                 if (m == mat::ROCK || m == mat::BEDROCK || (m >= mat::STONE_0 && m < mat::STONE_0 + mat::STONE_COUNT))
                     return Footsteps::kStone;
                 if (isLitter(m)) return Footsteps::kLeaves;

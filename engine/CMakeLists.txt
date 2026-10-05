@@ -22,6 +22,11 @@ target_sources(v1 PRIVATE
     # this engine is Windows-only.
     src/platform/voxelbit.rc
     src/platform/main.cpp
+    # THE MODEL GENERATORS, COMPILED ON THEIR OWN (2026-10-04) -- see
+    # src/core/gensplit.h. Their boundary functions are defined here and only
+    # declared in main.cpp, which took ~13 s of code generation out of every
+    # edit that does not touch a generator.
+    src/platform/gen.cpp
     src/platform/app.h
 
     # app.h's body, split by topic. These are #included INSIDE ForestApp,
@@ -273,6 +278,11 @@ target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/fp:fast /arch:AVX2 
 # the wrong tree and report success having written nothing anyone compiles.
 target_compile_definitions(v1 PRIVATE V2_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/src")
 
+# The generators in their own translation unit -- src/platform/gen.cpp and
+# src/core/gensplit.h. Without this the headers are header-only, as the
+# probes and tests that include them on their own still need them to be.
+target_compile_definitions(v1 PRIVATE V2_GEN_SPLIT=1)
+
 # Shared.slang is included by BOTH the shaders and the C++, which is what keeps
 # the two sides of every struct in one place. MSVC will not preprocess a .slang
 # file as a header on its own, so nothing here needs a flag -- but the include
@@ -411,6 +421,40 @@ endif()
 #   build.bat preview    preview runtime, SM 6.10, cooperative vectors
 option(V2_D3D12_PREVIEW "Ask for the preview Agility SDK (needs Developer Mode + a reboot)" OFF)
 target_compile_definitions(v1 PRIVATE V2_D3D12_PREVIEW=$<BOOL:${V2_D3D12_PREVIEW}>)
+
+# ---------------------------------------------------------------------------
+# LIVE CODE RELOAD -- a DEV build that blink can patch while the game runs.
+#
+# Never the shipped build: "build.bat live" configures this ON in its own tree,
+# build-live\, and live.bat at the repository root runs that exe under blink
+# (C:\Users\mrwbh\blink-hotreload, patched for this engine). Save a .h/.inl and
+# ninja recompiles main.cpp.obj (~25 s, the game keeps running); blink then
+# links the new object INTO the running process and points every old function
+# at its new version. State survives because globals keep their old addresses.
+#
+# Each flag is load-bearing:
+#   /Gy                 one COMDAT per function. Without it the non-inline
+#                       functions share one section and get no padding below.
+#   /FUNCTIONPADMIN:16  blink writes a 12-byte jump over the START of each old
+#                       function. A 3-byte getter would have its neighbour's
+#                       first bytes overwritten too; the padding is what the
+#                       jump spills into instead.
+#   /OPT:NOICF          identical-code folding merges functions, and patching
+#                       one would silently redirect every other folded copy.
+#   /OPT:NOREF          new code may call a function the old code never did;
+#                       it has to still be in the exe to be found.
+# /DEBUG already defaults NOREF/NOICF; they are stated so a later /OPT:REF in
+# Falcor's flags cannot quietly undo them. Cost: a slightly bigger exe, nothing
+# measurable at run time -- but it is still not what ships.
+option(V2_LIVE "Build for live code reload under blink (dev only, never shipped)" OFF)
+if(V2_LIVE)
+    target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/Gy>)
+    target_link_options(v1 PRIVATE /FUNCTIONPADMIN:16 /OPT:NOREF /OPT:NOICF)
+    # ...and the game's half of it: platform/livereload.h, which rebuilds the
+    # terrain after a reload that changed terrain code.
+    target_compile_definitions(v1 PRIVATE V2_LIVE=1)
+    message(STATUS "v1: LIVE build -- /Gy + /FUNCTIONPADMIN for blink; not for shipping")
+endif()
 
 set(V2_AGILITY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/agility-sdk)
 set(V2_DXC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/dxcompiler)

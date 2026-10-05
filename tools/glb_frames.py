@@ -65,6 +65,33 @@ if spec.get('actions_from'):
     for o in [o for o in bpy.data.objects if o not in before]:
         bpy.data.objects.remove(o, do_unlink=True)
     print('ACTIONS FROM', spec['actions_from'], len(bpy.data.actions), 'bone length ratio %.4f' % ratio)
+# "pose_from": another FBX on the SAME skeleton (bone names and lengths) whose
+# actions are played on ITS armature, this model's bones copying each bone's
+# WORLD transform (a clip with "source": true). WildMesh's blue-and-yellow
+# macaw rests upright where the scarlet rests level: its Fly copied as keys
+# ("actions_from") kept each bone's turn from the wrong rest, the tail hanging
+# straight down in the air; copied as world poses it flies as the scarlet does.
+POSE_SRC = None
+if spec.get('pose_from'):
+    before = set(bpy.data.objects)
+    acts0 = set(bpy.data.actions)
+    tgtArm = [o for o in bpy.data.objects if o.type == 'ARMATURE'][0]
+    bpy.ops.import_scene.fbx(filepath=spec['pose_from'])
+    POSE_SRC = [o for o in bpy.data.objects if o not in before and o.type == 'ARMATURE'][0]
+    for o in [o for o in bpy.data.objects if o not in before and o.type != 'ARMATURE']:
+        bpy.data.objects.remove(o, do_unlink=True)
+    n = 0
+    for pb in tgtArm.pose.bones:
+        if POSE_SRC.pose.bones.get(pb.name) is None:
+            continue
+        c = pb.constraints.new('COPY_TRANSFORMS')
+        c.name = 'pose_from'
+        c.target = POSE_SRC
+        c.subtarget = pb.name
+        c.owner_space = c.target_space = 'WORLD'
+        c.influence = 0.0
+        n += 1
+    print('POSE FROM', spec['pose_from'], n, 'bones;', [a.name for a in bpy.data.actions if a not in acts0])
 excl = set(spec.get('exclude', []))
 # "include": name PREFIXES -- for a model that comes as a whole scene (the
 # alligator's river, floor and backdrop), only the animal's own meshes
@@ -129,7 +156,19 @@ def sample(img, uv):
     return a[y, x, :3]
 
 
+# "texture": an image file for every image the model asks for and cannot find
+# (WildMesh's black bear's FBX names T_Bear.png; the pack ships T_BlackBear.png).
+# A path relative to the model's own folder.
+if spec.get('texture'):
+    import os
+    tex = os.path.join(os.path.dirname(src), spec['texture'])
+    for img in bpy.data.images:
+        if img.size[0] == 0:
+            img.filepath = tex
+            img.reload()
+            print('TEXTURE', img.name, '->', tex, tuple(img.size))
 # -- the static topology and the colours, from the rest pose -----------------
+EXCL_MATS = set(spec.get('exclude_materials', []))
 dg = bpy.context.evaluated_depsgraph_get()
 tris, rgb, tobj, offsets = [], [], [], []
 voff = 0
@@ -141,8 +180,13 @@ for oi, o in enumerate(meshes):
     me.calc_loop_triangles()
     uvl = me.uv_layers.active.data if me.uv_layers.active else None
     for lt in me.loop_triangles:
-        tris.append([voff + v for v in lt.vertices])
         mat = me.materials[lt.material_index] if len(me.materials) else None
+        # "exclude_materials": triangles of these materials left out -- the
+        # WildMesh leopard's fur cards are one mesh with its body, on a texture
+        # the pack does not ship
+        if mat is not None and mat.name in EXCL_MATS:
+            continue
+        tris.append([voff + v for v in lt.vertices])
         img, flat = base_image(mat)
         if img is not None and uvl is not None:
             uv = np.mean([uvl[l].uv[:] for l in lt.loops], axis=0)
@@ -247,14 +291,30 @@ def reach_apply(r, w):
 def sample_action(c):
     act = bpy.data.actions.get(c['action'])
     if act is None:
+        # BLENDER CUTS ACTION NAMES AT 63 CHARACTERS (the WildMesh alligator's
+        # "...|Idle pose to aggressive idle pose" arrives as "...idle "): the
+        # shortest action the asked-for name is a prefix of, or that is a
+        # prefix of it
+        want = c['action'].rstrip()
+        cands = [a for a in bpy.data.actions if a.name.rstrip().startswith(want) or want.startswith(a.name.rstrip())]
+        if cands:
+            act = min(cands, key=lambda a: abs(len(a.name.rstrip()) - len(want)))
+            print('ACTION', c['action'], '->', act.name)
+    if act is None:
         print('MISSING ACTION', c['action'])
         return []
-    if arm.animation_data is None:
-        arm.animation_data_create()
-    arm.animation_data.action = act
+    # (a "source" clip plays on the pose_from rig, this one copying it)
+    rig = POSE_SRC if (c.get('source') and POSE_SRC is not None) else arm
+    for pb in arm.pose.bones:
+        for cn in pb.constraints:
+            if cn.name.startswith('pose_from'):
+                cn.influence = 1.0 if rig is not arm else 0.0
+    if rig.animation_data is None:
+        rig.animation_data_create()
+    rig.animation_data.action = act
     try:
-        if act.slots and arm.animation_data.action_slot is None:
-            arm.animation_data.action_slot = act.slots[0]
+        if act.slots and rig.animation_data.action_slot is None:
+            rig.animation_data.action_slot = act.slots[0]
     except AttributeError:
         pass
     a0, a1 = c.get('range') or list(act.frame_range)
