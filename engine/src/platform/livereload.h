@@ -271,6 +271,14 @@ inline std::vector<std::string> liveLifeTake(unsigned long long quietMs) {
     return out;
 }
 
+// -- ONLY THE FILES THE MESHER READS (user 2026-10-05: "now my game is very
+//    laggy after making those edits") ----------------------------------------
+// Every world\ reload used to re-mesh ALL the ground, and each re-mesh holds the
+// old and the new geometry at once -- four in one session took the card to 11.7
+// of 12 GB. Most of world\ is not terrain at all: World's own runtime
+// (world_*.cpp, world.h -- debris, life bands, the accel structures) and the
+// app_*.cpp that live there. Those reload WITHOUT a re-mesh now; voxel\ and the
+// generators, cover, heights and meshers in world\ still re-mesh.
 inline bool liveReloadTouchesTerrain(const char *changed) {
     if (!changed) return false;
     for (const char *p = changed; *p; ++p) {
@@ -283,7 +291,19 @@ inline bool liveReloadTouchesTerrain(const char *changed) {
                 const char c = p[1 + k];
                 same = c != 0 && (c | 0x20) == dir[k];
             }
-            if (same && (p[1 + n] == '\\' || p[1 + n] == '/')) return true;
+            if (!same || (p[1 + n] != '\\' && p[1 + n] != '/')) continue;
+            if (dir[0] == 'v') return true;   // all of voxel\ is meshing
+            // world\: not World's runtime, not the app's files
+            const char *f = p + 2 + n;
+            // letters folded to lower case, nothing else: '_' | 0x20 is not '_'
+            auto starts = [&](const char *s) {
+                for (size_t k = 0; s[k]; ++k) {
+                    const char c = (f[k] >= 'A' && f[k] <= 'Z') ? char(f[k] | 0x20) : f[k];
+                    if (c != s[k]) return false;
+                }
+                return true;
+            };
+            return !(starts("world_") || starts("world.") || starts("app_"));
         }
     }
     return false;
@@ -293,6 +313,9 @@ inline bool liveReloadTouchesTerrain(const char *changed) {
 
 // Found by NAME in the PDB and called by blink -- so extern "C", never inline,
 // and kept by the live build's /OPT:NOREF even though nothing here calls it.
+// DEFINED IN main.cpp ONLY (V2_MAIN_UNIT): this header is in every
+// ForestApp translation unit now, and a second definition is a link error.
+#if defined(V2_MAIN_UNIT)
 extern "C" __declspec(noinline) void __blink_release(const char *changed, bool success) {
     if (success && v2::liveReloadTouchesTerrain(changed))
         v2::gLiveTerrainReloads.fetch_add(1, std::memory_order_release);
@@ -300,4 +323,5 @@ extern "C" __declspec(noinline) void __blink_release(const char *changed, bool s
     v2::gLiveReloadOk.store(success, std::memory_order_relaxed);
     v2::gLiveReloadSeq.fetch_add(1, std::memory_order_release);
 }
+#endif
 #endif

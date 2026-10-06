@@ -1,0 +1,220 @@
+// ---------------------------------------------------------------------------
+// app_sun.cpp -- the BODIES of the ForestApp methods declared in world/app_sun.inl.
+//
+// The class is still declared in platform/app.h with world/app_sun.inl included inside
+// it, exactly as before; only the long method bodies moved here, so an edit to
+// one of them recompiles this file and nothing else (tools/outline.py did the
+// move, 2026-10-04). Declarations, comments and default arguments stayed in
+// the .inl -- read that first.
+// ---------------------------------------------------------------------------
+#include "platform/app_unit.h"
+
+namespace v2 {
+
+bool ForestApp::syncSunToSky() {
+    const Vec3 want = (atmo_.enabled && atmo_.available())
+                          ? atmo_.sunTransmittance(world_.sky.sunDir())
+                          : Vec3(-1.0f, -1.0f, -1.0f);
+    const Vec3 had = world_.sky.sunTransOverride;
+    if (fabsf(want.x - had.x) + fabsf(want.y - had.y) + fabsf(want.z - had.z) < 1e-6f)
+        return false;
+    world_.sky.sunTransOverride = want;
+    return true;
+}
+
+bool ForestApp::applySun(bool force) {
+    const float el = clock_.elevationDeg();
+    const float az = clock_.azimuthDeg();
+    // THE PHASE IS PART OF THE "HAS ANYTHING CHANGED" TEST. It runs on its
+    // own clock, hundreds of times slower than the sun.s elevation, so
+    // leaving it out meant the moon only ever changed face when the sun
+    // happened to move enough -- and never at all on a paused night.
+    // Scaled up because a phase delta is tiny in absolute terms.
+    const float ph = opt_.moonPhaseGiven
+                         ? opt_.moonPhase
+                         : (clock_.days + clock_.tday) / Sky::MOON_PERIOD_DAYS;
+    const float moved =
+        fabsf(el - sunEl_) + fabsf(az - sunAz_) + fabsf(ph - moonPh_) * 720.0f;
+    if (!force && moved < 0.02f) return false;
+    sunEl_ = el;
+    sunAz_ = az;
+    moonPh_ = ph;
+    world_.sky.setMoonPhase(ph * Sky::MOON_PERIOD_DAYS);
+    world_.sky.setSun(az, el);
+    // AFTER setSun, because it needs the direction setSun just computed --
+    // and then setSun again, because the colour it produces is baked by the
+    // fit rather than read per frame. Two rebuilds only on the frames the
+    // sun actually moved, which applySun has already established.
+    if (syncSunToSky()) world_.sky.setSun(az, el);
+    return true;
+}
+
+std::string ForestApp::recordingsDir() {
+    std::error_code ec;
+    if (const char *home = std::getenv("VOXELBIT_HOME")) {
+        if (*home) {
+            const std::string want = std::string(home) + "/recordings";
+            if (std::filesystem::exists(want, ec) ||
+                std::filesystem::create_directories(want, ec))
+                return want;
+        }
+    }
+    if (std::filesystem::exists("recordings", ec) ||
+        std::filesystem::create_directories("recordings", ec))
+        return "recordings";
+    return std::string();
+}
+
+std::string ForestApp::scratchTakeDir() {
+    std::error_code ec;
+    const std::filesystem::path tmp = std::filesystem::temp_directory_path(ec);
+    if (ec || tmp.empty()) return std::string();
+    const std::filesystem::path dir = tmp / "voxelbit" / "takes";
+    if (!std::filesystem::exists(dir, ec) && !std::filesystem::create_directories(dir, ec)) return std::string();
+    static bool swept = false;
+    if (!swept) {
+        swept = true;
+        const auto now = std::filesystem::file_time_type::clock::now();
+        for (const auto &e : std::filesystem::directory_iterator(dir, ec)) {
+            std::error_code ec2;
+            const auto t = std::filesystem::last_write_time(e.path(), ec2);
+            if (!ec2 && now - t > std::chrono::hours(24)) std::filesystem::remove(e.path(), ec2);
+        }
+    }
+    return dir.generic_string();
+}
+
+std::string ForestApp::outputPath(const char *fmt, int *counter) {
+    std::error_code ec;
+    const std::string into = recordingsDir();
+    const bool dir = !into.empty();
+    char name[64];
+    for (int guard = 0; guard < 10000; ++guard) {
+        std::snprintf(name, sizeof(name), fmt, *counter);
+        ++*counter;
+        std::string path = dir ? (into + "/" + name) : std::string(name);
+        if (!std::filesystem::exists(path, ec)) return path;
+    }
+    return dir ? (into + "/" + name) : std::string(name);
+}
+
+void ForestApp::tickScreenshot(Falcor::RenderContext *ctx) {
+    if (screenshotWait_ <= 0 || --screenshotWait_ > 0) return;
+    const std::string path = outputPath("v2_screenshot_%03d.png", &screenshotIndex_);
+    if (tracer_.takeCapture(ctx, path)) {
+        std::printf("v2: screenshot %s (%dx%d)\n", path.c_str(), tracer_.shotWidth(), tracer_.shotHeight());
+        const size_t slash = path.find_last_of("/\\");
+        consoleMsg_ = "screenshot saved -- " + (slash == std::string::npos ? path : path.substr(slash + 1));
+    } else {
+        std::printf("v2: could not write the screenshot %s\n", path.c_str());
+        consoleMsg_ = "screenshot failed";
+    }
+    std::fflush(stdout);
+    consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+}
+
+void ForestApp::toggleRecording() {
+    ++recAsks_;
+    if (recorder_.recording()) {
+        recorder_.stop();
+        std::printf("v2: recording stopped -- encoding\n");
+        std::fflush(stdout);
+        return;
+    }
+    // Still writing the last one. Refuse rather than queue: two sink
+    // writers and two encoder threads for one hardware encoder is a way to
+    // make both takes worse.
+    if (recorder_.busy()) {
+        std::printf("v2: still finishing the last take\n");
+        std::fflush(stdout);
+        return;
+    }
+
+    if (tracer_.displayWidth() <= 0) return;
+
+    // A TAKE FOR THE EDITOR IS SCRATCH -- see scratchTakeDir. A scripted
+    // one (--rec, --rec-test) has no editor and is the product, so it is
+    // filed in recordings as before.
+    std::string take;
+    const std::string scratch =
+        opt_.recSeconds > 0.0f || opt_.recTest ? std::string() : scratchTakeDir();
+    if (!scratch.empty()) {
+        videoEdit_.setScratchDir(scratch);
+        char nm[64];
+        std::error_code ec;
+        do {
+            std::snprintf(nm, sizeof(nm), "/v2_take_%03d.mp4", takeIndex_++);
+            take = scratch + nm;
+        } while (std::filesystem::exists(take, ec) && takeIndex_ < 100000);
+    } else
+        take = outputPath("v2_take_%03d.mp4", &takeIndex_);
+    const char *name = take.c_str();
+    const double nowSec =
+        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    if (!recorder_.start(name, tracer_.displayWidth(), tracer_.displayHeight(),
+                         opt_.recMaxWidth, opt_.recFps, 1, nowSec)) {
+        std::fprintf(stderr, "v2: could not start recording\n");
+        return;
+    }
+    std::printf("v2: recording to %s -- %dx%d @ %d fps (F9 again to stop)\n", name,
+                recorder_.captureWidth(), recorder_.captureHeight(), opt_.recFps);
+    std::fflush(stdout);
+}
+
+void ForestApp::onTakeSaved(const vb::Take &take, double nowSec) {
+    savedTake_ = take;
+    savedAt_ = nowSec;
+    if (opt_.recSeconds > 0.0f || opt_.recTest) return;
+    openVideoEditor(take);
+    // The editor names the take in its own header; the fading line would
+    // only be waiting underneath it for when it closes.
+    if (videoEdit_.isOpen()) {
+        savedTake_ = vb::Take{};
+    } else if (videoEdit_.isScratch(take.path)) {
+        // NO EDITOR TO OWN IT, so it is filed after all: a take nobody can
+        // export is still a take nobody should lose.
+        std::error_code ec;
+        const std::string to = outputPath("v2_take_%03d.mp4", &takeIndex_);
+        std::filesystem::rename(take.path, to, ec);
+        if (ec) {
+            std::filesystem::copy_file(take.path, to, ec);
+            if (!ec) std::filesystem::remove(take.path, ec);
+        }
+        if (!ec) savedTake_.path = to;
+    }
+}
+
+void ForestApp::tickEditArgs() {
+    if (opt_.editPath.empty() || tracer_.displayWidth() <= 0) return;
+    if (editStage_ == 0) {
+        editStage_ = 1;
+        vb::Take t;
+        t.path = opt_.editPath;
+        openVideoEditor(t);
+        if (!videoEdit_.isOpen()) {
+            if (opt_.editTest) askShutdown(1);
+            editStage_ = 2;
+            return;
+        }
+        if (opt_.editTest) {
+            // Two separated quarters, so the export has to jump a gap and
+            // butt two clips together -- the one thing a single range
+            // would never exercise.
+            const int64_t n = videoEdit_.frameCount();
+            videoEdit_.setClips({{n / 8, 3 * n / 8}, {5 * n / 8, 7 * n / 8}});
+            videoEdit_.startExportNow();
+        }
+        return;
+    }
+    if (editStage_ == 1 && opt_.editTest && !videoEdit_.exporting()) {
+        editStage_ = 2;
+        const bool ok = !videoEdit_.lastSaved().empty();
+        std::printf("v2: edit-test %s %s\n", ok ? "wrote" : "FAILED",
+                    videoEdit_.lastSaved().c_str());
+        std::fflush(stdout);
+        askShutdown(ok ? 0 : 1);
+    }
+}
+
+}  // namespace v2

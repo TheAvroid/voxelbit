@@ -1,0 +1,813 @@
+// ---------------------------------------------------------------------------
+// world_arcade.cpp -- World's the arcade: its buttons, its maps, lamps by hand, the pause menu.
+//
+// The BODIES only. World is declared in world/world.h, which keeps every
+// member, every comment and every default argument -- read that first.
+// tools/outline.py moved the long bodies here on 2026-10-04, so an edit to one
+// of them recompiles this file instead of the whole engine.
+// ---------------------------------------------------------------------------
+#include "world/world.h"
+
+namespace v2 {
+
+void World::publishButtons(bool show, const Vec3 *centre, const Vec3 &right, const Vec3 &up,
+                        const Vec3 &into) {
+    if (btnModel_[0] < 0) return;
+    // THE TRANSLATION IS THE MODEL'S CORNER, NOT ITS CENTRE. place() writes
+    // tx/ty/tz straight into the transform and uses the half-box only to
+    // work out where the middle ended up for the motion vector -- so a
+    // caller that hands it a centre gets a model displaced by half its own
+    // size, which is exactly what the first render showed: three buttons
+    // sitting up and to the right of the bezels they belong in. The
+    // butterflies' own note says the same thing from the other side.
+    // COLUMNS ARE WHERE THE MODEL'S OWN AXES GO, because place() reads the
+    // matrix by ROWS -- the same note birds.h and birdflock.h carry.
+    const float m[9] = {right.x, up.x, into.x,
+                        right.y, up.y, into.y,
+                        right.z, up.z, into.z};
+    for (int b = 0; b < kButtonSlots; ++b) {
+        // A HALF-BOX PER TOOL: a pencil is one voxel wide and a hammer
+        // five, so one shared box would hang three of them off centre.
+        const float hx = 0.5f * float(btnSx_[b]) * VOXEL_M;
+        const float hy = 0.5f * float(btnSy_[b]) * VOXEL_M;
+        const float hz = 0.5f * float(btnSz_[b]) * VOXEL_M;
+        const float ox = m[0] * hx + m[1] * hy + m[2] * hz;
+        const float oy = m[3] * hx + m[4] * hy + m[5] * hz;
+        const float oz = m[6] * hx + m[7] * hy + m[8] * hz;
+        const Vec3 c = centre[b];
+        // THE ANIMAL, NOT ITS BOX -- the button's own centre, so a press is
+        // its own few cm of motion vector and the rotated half-box is not in it.
+        const float anchor[3] = {c.x, c.y, c.z};
+        setFlyerInstance(kButtonSlot0 + b, btnModel_[b], m, c.x - ox, c.y - oy, c.z - oz,
+                         nullptr, show && btnModel_[b] >= 0, nullptr, anchor);
+    }
+    flushFlyerInstances();
+}
+
+bool World::setLevel(bool on) {
+    if (on == level_) return level_;
+    if (on) {
+        buildLevelBlas();
+        if (levelBlocks_.empty()) return false;   // nothing to travel to
+    }
+    level_ = on;
+    // -- THE PER-PLACE MATERIAL TABLE IS LIVE, AND THIS IS NOT WHERE IT --
+    //
+    // (user 2026-09-17: "surely we can have multiple color paletes for
+    // multiple worlds?", then 2026-09-18: "cant you give me seperate
+    // tables? one palete table for the sandbox world and one for the
+    // arcade with the fps maps".)
+    //
+    // TWO ATTEMPTS BEFORE THIS ONE SWAPPED THE DEVICE'S TABLE HERE, at the
+    // door, and neither ever reached the screen -- see uploadMaterials,
+    // which carries what was measured. The third does not swap anything:
+    // the buffer holds BOTH tables at once and `World::matBase()` picks a
+    // half. So there is nothing to do here, and that is the fix.
+    //
+    // What DOES still have to happen at the door is the TLAS rebuild, and
+    // matBase is read from `level_` by the tracer every frame -- so this
+    // assignment above is the whole of the switch.
+    //
+    rebuildTlas();
+    return level_;
+}
+
+auto World::levelSpawn() const -> Vec3 {
+    const float spanX = float(levelAsset_.sx) * VOXEL_M;
+    const float spanZ = float(levelAsset_.sz) * VOXEL_M;
+    const float idealX = kLevelAtX + spanX * 0.5f;
+    const float idealZ = kLevelAtZ + spanZ - 4.0f;
+    if (levelColTop_.empty())
+        return Vec3(idealX, kLevelAtY, idealZ);
+
+    // -- WHAT COUNTS AS OPEN GROUND IS MEASURED, NOT NAMED ---------------
+    //
+    // (user 2026-09-17: "when the player spawns into nuketown, he spawns in
+    // the ground".)
+    //
+    // THIS WAS AN ABSOLUTE HEIGHT AND IT STOPPED BEING TRUE. It read "a
+    // column with more than one metre in it is something you would be
+    // standing inside" -- ten voxels -- which was right when the map sat
+    // on a 7-row foundation. The 3x rebuild put the ground at row 11 and
+    // every open column on the map now answers TWELVE, so the test rejected
+    // all of them, the ring search ran to its radius and fell out of the
+    // bottom, and the fallback below returned kLevelAtY: the BASE of the
+    // grid, which is half a metre under the concrete. The player spawned
+    // inside the foundation.
+    //
+    // So the ground is read off the asset the way the voxelizer reads it --
+    // the most common column top is the floor of the place, because a map
+    // is mostly floor -- and "open" is that plus a metre of clutter. It is
+    // right at any scale because it is not a height.
+    const int ground = levelGroundRow();
+    constexpr float kOpenM = 1.0f;
+    const int top = ground + int(kOpenM / VOXEL_M);
+    const int cx = int((idealX - kLevelAtX) / VOXEL_M);
+    const int cz = int((idealZ - kLevelAtZ) / VOXEL_M);
+    auto colAt = [&](int x, int z) {
+        return int(levelColTop_[size_t(x) + size_t(z) * size_t(levelAsset_.sx)]);
+    };
+    // Rings outward from the ideal, so the nearest open ground to it wins
+    // and the search is over as soon as it starts on an ordinary map. The
+    // radius is half the map: past that there is nowhere left to look.
+    const int maxR = std::max(levelAsset_.sx, levelAsset_.sz) / 2;
+    for (int r = 0; r <= maxR; ++r)
+        for (int dz = -r; dz <= r; ++dz)
+            for (int dx = -r; dx <= r; ++dx) {
+                // The ring, not the disc -- the inside of it was tested on
+                // an earlier pass and testing it again would make this
+                // quadratic in the radius for no new answers.
+                if (r > 0 && std::abs(dx) != r && std::abs(dz) != r) continue;
+                const int x = cx + dx, z = cz + dz;
+                // TWO VOXELS IN FROM THE EDGE, so App::clampToLevel's fence
+                // is not already pressing on the body when it lands.
+                if (x < 2 || z < 2 || x >= levelAsset_.sx - 2 || z >= levelAsset_.sz - 2)
+                    continue;
+                const int t = colAt(x, z);
+                // BELOW the ground is a pit or a lake bed and is not
+                // somewhere to arrive either; above it by more than a metre
+                // is standing on something.
+                if (t < ground || t > top) continue;
+                return Vec3(kLevelAtX + (float(x) + 0.5f) * VOXEL_M,
+                            kLevelAtY + float(t) * VOXEL_M,
+                            kLevelAtZ + (float(z) + 0.5f) * VOXEL_M);
+            }
+    // ...AND EVEN THE FALLBACK STANDS ON THE FLOOR. It used to return
+    // kLevelAtY, which is the bottom of the GRID and not the bottom of the
+    // map -- see above for what that did.
+    return Vec3(idealX, kLevelAtY + float(maxi(ground, 1)) * VOXEL_M, idealZ);
+}
+
+auto World::levelMapSpawn(const LevelMap &m) const -> Vec3 {
+    const int cx = (m.x0 + m.x1) / 2, cz = (m.z0 + m.z1) / 2;
+    const float fx = kLevelAtX + (float(cx) + 0.5f) * VOXEL_M;
+    const float fz = kLevelAtZ + (float(cz) + 0.5f) * VOXEL_M;
+    if (levelColTop_.empty()) return Vec3(fx, kLevelAtY, fz);
+    const int ground = levelGroundRow();
+    const int top = ground + int(1.0f / VOXEL_M);
+    auto colAt = [&](int x, int z) {
+        return int(levelColTop_[size_t(x) + size_t(z) * size_t(levelAsset_.sx)]);
+    };
+    const int maxR = std::max(m.x1 - m.x0, m.z1 - m.z0) / 2;
+    for (int r = 0; r <= maxR; ++r)
+        for (int dz = -r; dz <= r; ++dz)
+            for (int dx = -r; dx <= r; ++dx) {
+                if (r > 0 && std::abs(dx) != r && std::abs(dz) != r) continue;
+                const int x = cx + dx, z = cz + dz;
+                // INSIDE THIS MAP and two voxels off the grid's own edge --
+                // the second is App::clampToLevel's fence, the first is
+                // what makes this "locate the canyon" and not "locate
+                // somewhere near the canyon".
+                if (x < m.x0 + 1 || z < m.z0 + 1 || x >= m.x1 - 1 || z >= m.z1 - 1) continue;
+                if (x < 2 || z < 2 || x >= levelAsset_.sx - 2 || z >= levelAsset_.sz - 2)
+                    continue;
+                const int t = colAt(x, z);
+                if (t < ground || t > top) continue;
+                // -- AND A CLEAR YARD ROUND IT (user 2026-09-29: "I spawned on
+                //    an invisible ceiling ... spawn the player on the ground").
+                // The old Nuketown's centre column was bare ground in a
+                // one-metre slot between a house wall and a slab 4.8 m up:
+                // arriving there wedged the player under the overhang. Every
+                // column within 8 m must be open ground as well, so nothing
+                // stands or hangs over where you arrive.
+                bool clear = true;
+                for (int qz = -80; qz <= 80 && clear; qz += 4)
+                    for (int qx = -80; qx <= 80 && clear; qx += 4) {
+                        if (qx * qx + qz * qz > 6400) continue;   // 8 m: the old map is at 3x
+                        const int ax = x + qx, az = z + qz;
+                        if (ax < 0 || az < 0 || ax >= levelAsset_.sx || az >= levelAsset_.sz) { clear = false; break; }
+                        const int u = colAt(ax, az);
+                        if (u > top || u < ground - 2) clear = false;
+                    }
+                if (!clear) continue;
+                return Vec3(kLevelAtX + (float(x) + 0.5f) * VOXEL_M,
+                            kLevelAtY + float(t) * VOXEL_M,
+                            kLevelAtZ + (float(z) + 0.5f) * VOXEL_M);
+            }
+    return Vec3(fx, kLevelAtY + float(maxi(ground, 1)) * VOXEL_M, fz);
+}
+
+bool World::placeLevelBulb(const Vec3 &at) {
+    if (!levelPaletteReady_ || levelGlassMtl_ == mat::AIR) return false;
+    if (int(levelBulbs_.size()) >= kLevelBulbMax) return false;
+    const int bx = int((at.x - kLevelAtX) / VOXEL_M);
+    const int bz = int((at.z - kLevelAtZ) / VOXEL_M);
+    int y = int((at.y - kLevelAtY) / VOXEL_M);
+    if (bx < 2 || bz < 2 || bx >= levelAsset_.sx - 2 || bz >= levelAsset_.sz - 2) return false;
+    if (y < 0) y = 0;
+    if (y >= levelAsset_.sy) y = levelAsset_.sy - 1;
+    auto solidAt = [&](int py) {
+        return levelVol_[size_t(bx) + size_t(bz) * size_t(levelAsset_.sx) +
+                         size_t(py) * size_t(levelAsset_.sx) * size_t(levelAsset_.sz)] !=
+               mat::AIR;
+    };
+    // UP TO THE FIRST THING OVERHEAD. If the aim landed inside solid, climb
+    // out of it first -- pointing at a wall should hang the lamp off the
+    // ceiling above that wall rather than refusing.
+    while (y < levelAsset_.sy - 1 && solidAt(y)) ++y;
+    int roof = y;
+    while (roof + 1 < levelAsset_.sy && !solidAt(roof + 1)) ++roof;
+    noteBulb(bx, bz, roof, levelAsset_.sx, levelAsset_.sz, levelAsset_.sy);
+    rebuildLevelBlas();
+    return true;
+}
+
+bool World::takeLevelBulbNear(Physics *ph, const Vec3 &at, float reach, double nowMs,
+                           bool shatter) {
+    int best = -1;
+    float bd = reach * reach;
+    for (size_t i = 0; i < levelBulbs_.size(); ++i) {
+        const Vec3 d = levelBulbs_[i] - at;
+        const float q = lengthSq(d);
+        if (q < bd) {
+            bd = q;
+            best = int(i);
+        }
+    }
+    if (best < 0) return false;
+    const Vec3 bulb = levelBulbs_[size_t(best)];
+    levelBulbs_.erase(levelBulbs_.begin() + best);
+
+    // ---- the glass, out of the display grid --------------------------
+    const int SX = levelAsset_.sx, SY = levelAsset_.sy, SZ = levelAsset_.sz;
+    if (levelDisplay_.a.empty() || levelGlassMtl_ == mat::AIR) {
+        rebuildTlas();
+        return true;
+    }
+    const int cx = int((bulb.x - kLevelAtX) / VOXEL_M);
+    const int cy = int((bulb.y - kLevelAtY) / VOXEL_M);
+    const int cz = int((bulb.z - kLevelAtZ) / VOXEL_M);
+    // The model's own size plus a voxel, which is the honest bound on how
+    // far its glass can reach from the position that was recorded for it.
+    const int r = maxi(2, maxi(levelBulbAsset_.sx, maxi(levelBulbAsset_.sy,
+                                                        levelBulbAsset_.sz)));
+    const int n = r * 2 + 1;
+    std::vector<uint8_t> vol(size_t(n) * size_t(n) * size_t(n), mat::AIR);
+    int got = 0;
+    int b0x = levelBX_, b1x = -1, b0z = levelBZ_, b1z = -1;
+    for (int y = maxi(0, cy - r); y <= mini(SY - 1, cy + r); ++y)
+        for (int z = maxi(0, cz - r); z <= mini(SZ - 1, cz + r); ++z)
+            for (int x = maxi(0, cx - r); x <= mini(SX - 1, cx + r); ++x) {
+                const size_t k = size_t(x) + size_t(z) * size_t(SX) +
+                                 size_t(y) * size_t(SX) * size_t(SZ);
+                if (levelDisplay_.a[k] != levelGlassMtl_) continue;
+                vol[size_t(x - cx + r) + size_t(z - cz + r) * size_t(n) +
+                    size_t(y - cy + r) * size_t(n) * size_t(n)] = levelDisplay_.a[k];
+                levelDisplay_.a[k] = mat::AIR;
+                ++got;
+                const int bx = x / kLevelBlockVox, bz = z / kLevelBlockVox;
+                b0x = mini(b0x, bx);
+                b1x = maxi(b1x, bx);
+                b0z = mini(b0z, bz);
+                b1z = maxi(b1z, bz);
+            }
+    if (got) {
+        const auto t0 = std::chrono::steady_clock::now();
+        int blocks = 0;
+        for (int bz = maxi(0, b0z); bz <= mini(levelBZ_ - 1, b1z); ++bz)
+            for (int bx = maxi(0, b0x); bx <= mini(levelBX_ - 1, b1x); ++bx) {
+                meshLevelBlock(bz * levelBX_ + bx);
+                ++blocks;
+            }
+        size_t total = 0;
+        for (size_t t : levelBlockTris_) total += t;
+        levelTris_ = total;
+        if (carveLog) {
+            std::printf("v2: bulb out -- %d glass voxels, %d block(s) re-meshed in "
+                        "%.1f ms\n", got, blocks,
+                        std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count());
+            std::fflush(stdout);
+        }
+    }
+
+    // ---- ...AND IT FALLS, IN PIECES ----------------------------------
+    //
+    // SPLIT INTO OCTANTS about the glass's own middle, which is v1's
+    // phShatter and the same split shatterFlyer uses on a corpse -- each
+    // piece is a contiguous corner of the thing rather than confetti. A
+    // bulb is small, so most octants are a voxel or two and kMinBodyVoxels
+    // being 1 is what lets them all be real.
+    //
+    // A LITTLE OUTWARD, NOT A LAUNCH. Glass that drops straight down in
+    // eight touching pieces reads as one object falling; a metre a second
+    // apart is enough to read as breaking, and small enough that nothing
+    // is thrown across the room.
+    if (shatter && ph && got > 0) {
+        for (int oct = 0; oct < 8; ++oct) {
+            std::vector<uint8_t> part(vol.size(), mat::AIR);
+            int pn = 0;
+            for (int y = 0; y < n; ++y)
+                for (int z = 0; z < n; ++z)
+                    for (int x = 0; x < n; ++x) {
+                        const size_t k = size_t(x) + size_t(z) * size_t(n) +
+                                         size_t(y) * size_t(n) * size_t(n);
+                        if (vol[k] == mat::AIR) continue;
+                        const int o = ((x >= r) ? 1 : 0) | ((y >= r) ? 2 : 0) |
+                                      ((z >= r) ? 4 : 0);
+                        if (o != oct) continue;
+                        part[k] = vol[k];
+                        ++pn;
+                    }
+            if (!pn) continue;
+            const Vec3 centre{kLevelAtX + (float(cx) + 0.5f) * VOXEL_M,
+                              kLevelAtY + (float(cy) + 0.5f) * VOXEL_M,
+                              kLevelAtZ + (float(cz) + 0.5f) * VOXEL_M};
+            const Vec3 away{((oct & 1) ? 1.0f : -1.0f) * kBulbBurstMs,
+                            ((oct & 2) ? 0.6f : -0.2f) * kBulbBurstMs,
+                            ((oct & 4) ? 1.0f : -1.0f) * kBulbBurstMs};
+            const Vec3 spin{0.0f, 0.0f, 0.0f};
+            // severed=false: an octant is already a piece -- see Debris::severed.
+            markLeftLying(spawnDebris(*ph, part, n, centre, away, spin, nowMs, 0.0f,
+                                      nullptr, uint8_t(kDebrisStone), kArrowAbsorbM, 0,
+                                      /*severed=*/false),
+                          kLevelChipLifeMs);   // see carveLevelToBody
+        }
+    }
+    rebuildTlas();
+    return true;
+}
+
+uint32_t World::assignModelTables() {
+    // THE STRIDE IS READ OFF THE TABLE, NOT RESTATED AS mat::COUNT. They
+    // are the same number today (Palette::look_ is built mat::COUNT long
+    // and never resized) and uploadMaterials calls it `half`. Written out
+    // twice, a resize of one would move every model's table out from under
+    // a base computed with the other, and what that renders is not an
+    // error -- it is the neighbouring model's colours.
+    const uint32_t stride = uint32_t(palette.table().size());
+    uint32_t slot = modelTables_;
+    auto take = [&](uint32_t &dst) {
+        if (dst != 0u) return;              // already has one
+        dst = (2u + slot) * stride;
+        ++slot;
+    };
+    for (std::vector<ModelTemplate> *v : {&pines_, &rocks_, &flowers_, &mushrooms_,
+                                          &pinecones_, &cacti_, &shrubs_, &hives_, &fruit_,
+                                          &chaparral_, &structures_})
+        for (ModelTemplate &t : *v) take(t.matBase);
+    for (HeldModel &h : held_) take(h.matBase);
+    for (HeldModel &h : flyers_) take(h.matBase);
+    // THE DESERT'S GROUND, a table like a model's: see desertTable_.
+    if (terrain.hasDesertMap() && terrain.joinRamp("desert")) take(desertTable_);
+    // ...AND THE ARCTIC'S, the same way (its block kept its own ramp: vbjoin --append-east).
+    if (terrain.hasArcticMap() && terrain.joinRamp("arctic")) take(arcticTable_);
+    // ...AND THE ISLAND'S SAND AND LITTER (2026-10-01).
+    if (terrain.hasTropicsMap() && terrain.joinRamp("tropics")) take(tropicsTable_);
+    if (slot == modelTables_) return modelTables_;   // nothing new to do
+    modelTables_ = slot;
+    // THE CAPACITY CHANGES HERE AND ONLY HERE, which is what lets
+    // uploadMaterials keep its in-place fast path for every later caller.
+    // Both calls happen during the load, before a frame is drawn, and the
+    // three shader binds all re-read materialBuffer() at dispatch.
+    uploadMaterials();
+    return modelTables_;
+}
+
+uint8_t World::privateModelEntry(const std::array<uint8_t, 4> &c, bool conifer, bool exact,
+                              const std::vector<uint8_t> &used,
+                              std::vector<std::pair<uint8_t, MaterialLook>> *priv) {
+    // -- THE SIDE POOL FILLS TOO, AND WHEN IT DID IT WENT BLACK ---------
+    //
+    // (user 2026-09-20: "the cactus shrub pallete is rendering the wrong
+    //  color/missing color (black)".)
+    //
+    // overflowPal_ IS A PALETTE, so it has the same 255 entries everything
+    // else here does -- 174 usable above TREE_BASE. That was ample when
+    // only the colours the wood REFUSED reached it: there were 54. Exact
+    // minting made it 3998, the pool filled after ~174, and every call past
+    // that took ITS OWN overflow path -- `nearestModelColor` against a bag
+    // of colours accumulated from every model in the game. The entry handed
+    // back was then some other model's shade, which is what put BLACK
+    // voxels through the shrubs.
+    //
+    // IT IS RESET INSTEAD OF GROWN, because the id it returns is never used
+    // for anything: it is read back on the very next line and thrown away.
+    // Nothing points into this table, so emptying it costs nothing and
+    // guarantees the mint is exact and classified correctly every time.
+    if (overflowPal_.used() >= int(mat::COUNT) - 4) overflowPal_ = Palette();
+    const uint8_t oid = overflowPal_.forModelColor(c, conifer, exact);
+    if (oid == mat::AIR) return mat::AIR;
+    // -- THE SLOT MUST AGREE WITH THE WOOD ABOUT WHAT THIS *IS* ---------
+    //
+    // `foliage_` and `blossomId_` are set as forModelColor MINTS, and this
+    // colour was minted in overflowPal_, so the wood's bits at whatever id
+    // we choose belong to an unrelated colour. Every reader of those bits
+    // holds a BARE id and cannot know which table is in force:
+    // World::fellTree builds a felled trunk's collider from the wood and
+    // not the crown by asking `palette.isFoliage(mv)` (world.h:4426, 8162).
+    //
+    // So do not fight it -- LAND ON AN ID THAT ALREADY AGREES. The wood's
+    // bit at the chosen slot then happens to be the right answer for this
+    // voxel, by construction, and every existing reader keeps working with
+    // no idea any of this happened. If no slot agrees we return AIR and the
+    // caller keeps the snap, which is the safe direction.
+    const bool wantFoliage = overflowPal_.isFoliage(oid);
+    const bool wantBlossom = overflowPal_.isBlossom(oid);
+    for (int id = 251; id >= int(mat::TREE_BASE); --id) {
+        if (used[size_t(id)]) continue;
+        if (palette.isFoliage(uint8_t(id)) != wantFoliage) continue;
+        if (palette.isBlossom(uint8_t(id)) != wantBlossom) continue;
+        bool taken = false;
+        for (const auto &p : *priv)
+            if (p.first == uint8_t(id)) { taken = true; break; }
+        if (taken) continue;
+        MaterialLook look = overflowPal_[oid];
+        // -- A PROBE, AND THE ONLY WAY TO SEE THIS PATH AT ALL ----------
+        //
+        // A private entry is by construction a colour the wood had no room
+        // for, so the voxels wearing it are a handful on one animal and a
+        // frame that does not happen to contain that animal is BIT-FOR-BIT
+        // identical whether this function works or does nothing. That is
+        // what the first step-3 render was, and it proves nothing either
+        // way.
+        //
+        // With V2_PRIVATE_MAGENTA set, every private entry is forced to
+        // pure magenta: if the path reaches the GPU the life wears it, and
+        // if it does not the frame is unchanged. An env var rather than a
+        // flag because main.cpp's argument chain is at MSVC's nesting
+        // limit -- see [[v2-water-panel]].
+        static const bool kMagenta = std::getenv("V2_PRIVATE_MAGENTA") != nullptr;   // read once -- see exactModels
+        if (kMagenta) look.albedo = Vec3(1.0f, 0.0f, 1.0f);
+        priv->emplace_back(uint8_t(id), look);
+        ++privateEntries_;
+        static const bool kReport = std::getenv("V2_PRIVATE_REPORT") != nullptr;   // read once
+        if (kReport)
+            std::printf("  private  local id %3u  authored (%3u,%3u,%3u)\n",
+                        unsigned(id), unsigned(c[0]), unsigned(c[1]),
+                        unsigned(c[2]));
+        return uint8_t(id);
+    }
+    return mat::AIR;
+}
+
+int World::carveLevelToBody(Physics &ph, const Vec3 &at, int radiusVox, double nowMs,
+                         float absorbR, int *nVox, Vec3 *atOut) {
+    if (nVox) *nVox = 0;
+    // NOT clearHangReport() -- see lastHangVox_. Clearing per carve is
+    // how the first shot's 2 x 2 x 25 rod hid behind the second shot's
+    // four specks for three builds. The caller clears it when it wants
+    // a fresh count; a carve only adds to it.
+    std::vector<uint8_t> vol;
+    int n = 0;
+    Vec3 spoilAt{0.0f, 0.0f, 0.0f};
+    // -- THE CHIP WANTS A SLOT TOO --------------------------------------
+    //
+    // (user 2026-09-18: "the pole just deleted itself".)
+    //
+    // Same reason the hanger sweep reserves one -- see the block in
+    // dropLevelHangers. A full pool is the ordinary state of this map after
+    // a magazine and a half, and every round after that was cutting a hole
+    // that nothing came out of. Retiring the oldest settled chip to make
+    // room is what the player would expect anyway: the litter of a firefight
+    // is a rolling window, not the first sixty-four holes for ever.
+    //
+    // IT STILL CARVES IF THERE IS NO ROOM, which is the one place this
+    // differs from the hanger. A hanger refused a slot is left standing and
+    // the map is unchanged; a round refused one has to leave its mark or
+    // the weapon stops marking walls -- reported three times -- and the
+    // seven voxels it costs are the bite itself rather than a piece of
+    // architecture.
+    if (!carveLevel(at, radiusVox, &vol, &n, &spoilAt) || n <= 0) return -1;
+    int solid = 0;
+    for (uint8_t v : vol)
+        if (v != mat::AIR) ++solid;
+    // ASKED AFTER THE CARVE BECAUSE THE SIZE IS THE ARGUMENT. What a piece
+    // may evict is anything no bigger than itself (see makeRoomForBodies),
+    // and how big this chip is is not known until the bite has been taken.
+    // Unlike the hanger, the carve above is not conditional on finding a
+    // slot -- see the note at the top of this function.
+    if (debrisFree() < 1) makeRoomForBodies(ph, 1, solid);
+    if (nVox) *nVox = solid;
+    if (atOut) *atOut = spoilAt;
+    // Dropped where it came from with no throw and no spin, stopped by the
+    // map it was cut out of, and collected by walking up to it.
+    const Vec3 kNoVel{0.0f, 0.0f, 0.0f};
+    const int slot = spawnDebris(ph, vol, n, spoilAt, kNoVel, kNoVel, nowMs, 0.0f, nullptr,
+                                 uint8_t(kDebrisStone), absorbR);
+    // -- NOBODY PICKS ANYTHING UP IN HERE ----------------------------
+    //
+    // (user 2026-09-17: "in the fps map, dont have the player absorb the
+    //  chunks caused by the bullet. just leave them there. have them be
+    //  removed after 100 seconds.")
+    //
+    // APPLIED AT THE SPAWN, NOT AT THE CALL SITE, and for the reason the
+    // carve and the spawn were fused in the first place: a rule that
+    // depends on every caller remembering a second line is a rule that has
+    // already been deleted once here. Every body the LEVEL makes gets this
+    // -- the chips, the hangers and the bulb glass -- because the level has
+    // no gathering mechanic at all: the kit is stowed on the way in and
+    // only the rifle is in the hand, so a chunk flying into the player was
+    // never collecting anything, it was just disappearing.
+    //
+    // `absorbR` stays on the signature because the argument is what the
+    // WOOD's callers use, and this function is shared.
+    markLeftLying(slot, kLevelChipLifeMs);
+    // ON THE FRAME IT IS CUT, beside the hole it came out of. The band is
+    // otherwise written by updateDebris, which has already run by the time
+    // the bullet drain gets here, so the hole was drawn one frame before
+    // its chip -- V2_FIRE_LIVE counted it on every round.
+    if (slot >= 0)
+        setDebrisInstance(slot, debris_[size_t(slot)].pos, debris_[size_t(slot)].quat);
+    // -- ...AND WHATEVER THE CUT LEFT STANDING ON AIR -------------------
+    //
+    // THE OTHER HALF OF THE RULE. kMinBodyVoxels' note says voxels that
+    // leave the static world become a body; this is the case where the
+    // voxels that have to become a body are the ones the carve did NOT
+    // touch. Cut a light pole at the ankle and every voxel above the cut
+    // is still in the grid, still drawn, and no longer attached to
+    // anything -- which is the NOTHING FLOATS rule, broken by the one
+    // static thing that had no sweep to catch it.
+    //
+    // INSIDE carveLevelToBody, so it cannot be forgotten by a caller for
+    // the same reason the spawn above cannot be: they are one act.
+    dropLevelHangers(ph, at, radiusVox, nowMs);
+    return slot;
+}
+
+bool World::levelSolid(Solid *out) const {
+    if (!levelLoaded_ || levelVol_.empty()) return false;
+    Solid s;
+    s.interior = true;
+    s.standable = true;
+    s.cx = kLevelAtX + float(levelAsset_.sx) * VOXEL_M * 0.5f;
+    s.cz = kLevelAtZ + float(levelAsset_.sz) * VOXEL_M * 0.5f;
+    s.hx = float(levelAsset_.sx) * VOXEL_M * 0.5f;
+    s.hz = float(levelAsset_.sz) * VOXEL_M * 0.5f;
+    s.top = kLevelAtY + float(levelAsset_.sy) * VOXEL_M;
+    s.col = levelColTop_.data();
+    s.msx = int16_t(levelAsset_.sx);
+    s.msz = int16_t(levelAsset_.sz);
+    s.vol = levelVol_.data();
+    s.vsy = int16_t(levelAsset_.sy);
+    s.yaw = 0;
+    s.tx = kLevelAtX;
+    s.tz = kLevelAtZ;
+    s.baseY = kLevelAtY;
+    *out = s;
+    return true;
+}
+
+auto World::profile() const -> Profile {
+    Profile p = prof_;
+    p.meshMs = const_cast<ChunkMesher &>(mesher_).meshMs.load(std::memory_order_relaxed);
+    p.meshed = const_cast<ChunkMesher &>(mesher_).meshCount.load(std::memory_order_relaxed);
+    p.meshedFar = const_cast<ChunkMesher &>(mesher_).meshCountFar.load(std::memory_order_relaxed);
+    p.meshMsFar = const_cast<ChunkMesher &>(mesher_).meshMsFar.load(std::memory_order_relaxed);
+    for (int i = 0; i < 3; ++i)
+        p.stageMs[i] = const_cast<ChunkMesher &>(mesher_).stageMs[i].load(std::memory_order_relaxed);
+    for (int i = 0; i < 4; ++i)
+        p.brickMs[i] = const_cast<ChunkMesher &>(mesher_).brickMs[i].load(std::memory_order_relaxed);
+    p.poolMb = double(vertPool_.bytes() + idxPool_.bytes() + scratchPool_.bytes() +
+                      rawPool_.bytes()) /
+               (1024.0 * 1024.0);
+    p.poolBuffers =
+        vertPool_.count() + idxPool_.count() + scratchPool_.count() + rawPool_.count();
+    p.pendingCompactions = pendingItems();
+    p.bAcq = blasAcquireMs_;
+    p.bUpd = blasUpdateMs_;
+    p.bPre = blasPrebuildMs_;
+    p.bRes = blasResultMs_;
+    p.bigTris = bigTris_, p.bigCx = bigCx_, p.bigCz = bigCz_, p.bigFar = bigFar_;
+    p.bCre = blasCreateMs_;
+    return p;
+}
+
+bool World::build(const ref<Device> &device, RenderContext *ctx) {
+    device_ = device;
+    ctx_ = ctx;
+    blasSnap(blasSnapBuild_);
+    // THE LEVEL'S FILE, READ BESIDE THE MODELS (user 2026-09-29, the
+    // boot-time pass). The arcade map is 470 M voxels; reading it and
+    // turning it the world's way up was 1.2 s of the main thread, and none
+    // of it touches the palette (loadLevel defers the colours). So it is
+    // read on a thread from here and collected where loadLevel always ran.
+    if (!levelLoaded_ && !levelPrefetch_.valid())
+        levelPrefetch_ = std::async(std::launch::async, [path = std::string(kLevelVox())] {
+            LevelPrefetch r;
+            r.ok = voxLoad(path, &r.mo, &r.err);
+            if (r.ok) {
+                r.asset = toWorldWhole(r.mo);
+                r.mo.m.clear();   // the palette is all loadLevel keeps of the file
+                r.mo.m.shrink_to_fit();
+            }
+            return r;
+        });
+
+    // The pool has to hold the resident ring plus the models. A chunk over
+    // this terrain meshes to roughly 200k triangles; kChunkUnits is that
+    // with a margin, and the pool grows if the ground turns out to be
+    // rougher than that. Models are a rounding error beside it.
+    //
+    // THE DISC'S AREA, NOT THE SQUARE'S -- and until 2026-09-18 this said
+    // so in a comment while the code below multiplied (2R+1)^2. It was
+    // over-allocating by 21%, which is 81 MB at the default and 250 MB at
+    // --view 24, none of which could ever be reached because rering will
+    // not make those chunks resident.
+    //
+    // THE OVER-ALLOCATION WAS ALSO THE ONLY SLACK, so replacing it with an
+    // exact count needs the slack put back explicitly. kPoolSlack is that,
+    // and it is a real margin rather than an artefact of a wrong formula:
+    // the pool grows by copying itself device-side, so the size is chosen
+    // to make that rare, not impossible.
+    const size_t chunks = discChunks(viewChunks);
+    // ...and the far ring's annulus, at its own much smaller budget.
+    const int farInner = maxi(1, viewChunks - kFarMargin);
+    const size_t farN = farChunks > viewChunks ? discChunks(farChunks) - discChunks(farInner) : 0;
+    poolStreamUnits_ = size_t(double(chunks * kChunkUnits + farN * kFarUnits) * kPoolSlack) + (8u << 20);
+    pool_.init(device_, poolStreamUnits_);
+    // The worker that re-meshes broken models -- see Remesher.
+    remesh_.start();
+    // ...and the one that partitions a felled tree -- see shatterFelled.
+    shatterer_.start();
+
+    fence_ = device_->createFence();
+    vertPool_.init(device_, ResourceBindFlags::ShaderResource, "v2::blasVerts");
+    idxPool_.init(device_, ResourceBindFlags::ShaderResource, "v2::blasIndices");
+    scratchPool_.init(device_, ResourceBindFlags::UnorderedAccess, "v2::blasScratch");
+    rawPool_.init(device_, ResourceBindFlags::AccelerationStructure, "v2::blasRaw");
+    looseRawPool_.init(device_, ResourceBindFlags::AccelerationStructure, "v2::looseRaw");
+
+    // Templates first: the terrain's grass and soil colours are sampled
+    // from the palette the models bring with them.
+    // Started beside the spawn search if the app asked -- see
+    // prefetchGenerated -- and collected here; otherwise run here.
+    if (genPrefetch_.valid())
+        genPrefetch_.get();
+    else
+        generateModels();
+    loadMark("  build: generated models");
+    if (!loadPines()) return false;
+    loadMark("  build: trees loaded (pines, birches, oaks)");
+    // The ground's colours come from the PINES; everything after this line
+    // is rock and flower, and neither is a soil.
+    palette.markPinesLoaded();
+    loadRocks();
+    loadFlowers();
+    loadMushrooms();
+    loadDesert();
+    // AFTER loadDesert, which is what puts the red set in front of it --
+    // see loadCherryBush. In a world with no desert the pink set simply
+    // starts at zero and is the whole array, which the scatter's
+    // `shrubCherry0 > 0` guard reads correctly.
+    loadCherryBush();
+    loadSwampUnderstory();
+    loadArcticShrubs();
+    loadChaparral();
+    loadMark("  build: rocks, flowers, mushrooms, ground layer");
+    loadPinecones();
+    loadHives();
+    loadFruit();
+    loadStructures();
+    palette.deriveGroundFromTrees();
+    // AFTER deriveGroundFromTrees, which reads the TREES' greens and browns
+    // off the table and would otherwise have a building's stucco in the
+    // sample -- the same ordering hazard HeldItem::prewarmColors is placed
+    // around. Before uploadMaterials, because these are entries.
+    loadMark("  build: cones, hives, fruit, ground colours");
+    loadLevel();
+    loadMark("  build: the level");
+    buildWater();
+    loadMark("  build: water");
+
+    // BEFORE THE FIRST CHUNK IS ADOPTED. Every decor model is loaded by
+    // now and a decor instance takes its table offset ONCE, at adopt --
+    // see assignModelTables for why that cannot wait for the flyer band.
+    assignModelTables();
+
+    uploadMaterials();
+    loadMark("  build: model tables, materials");
+
+    mesher_.seed = seed;
+    mesher_.treeDensity = treeDensity;
+    mesher_.oakDensity = oakDensity;
+    mesher_.rockDensity = rockDensity;
+    mesher_.flowerDensity = flowerDensity;
+    mesher_.mushroomDensity = mushroomDensity;
+    for (const ModelTemplate &t : pines_)
+        mesher_.pineFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : rocks_)
+        mesher_.rockFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : flowers_)
+        mesher_.flowerFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : mushrooms_)
+        mesher_.mushroomFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : pinecones_)
+        mesher_.pineconeFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : cacti_)
+        mesher_.cactusFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : shrubs_)
+        mesher_.shrubFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : chaparral_)
+        mesher_.chaparralFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : hives_)
+        mesher_.hiveFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : fruit_)
+        mesher_.fruitFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
+    for (const ModelTemplate &t : pines_) mesher_.pinePerch.push_back(t.perches);
+    for (const ModelTemplate &t : pines_) mesher_.pineHivePerch.push_back(t.hivePerches);
+    // THE CONES' ANCHORS, RE-SORTED BY ANGLE -- see fruitAnchors for why
+    // a crop wants an order the cones do not, and why it gets its own
+    // list instead of permuting theirs. Built for every tree so the
+    // index stays positional into one array; only the oaks ever read it.
+    for (const ModelTemplate &t : pines_)
+        mesher_.oakFruitPerch.push_back(fruitAnchors(t.perches, t.sx, t.sz));
+    mesher_.pineconesPerTree = pineconesPerTree;
+    mesher_.mushroomBig0 = mushroomBig0;
+
+    // -- ...AND WHERE THOSE TREES WILL STAND, FOR THE PETALS ----------
+    //
+    // (user 2026-09-19: "make sure the pink petals are only located
+    //  underneath the tree".)
+    //
+    // The terrain decides where a fallen petal lies and is built before
+    // any tree exists, so the mesher hands it the lattice it is about to
+    // plant on. See VoxelTerrain::CanopyLattice, which replays it, and
+    // collectTrees, which is the other mirror of the same grid.
+    //
+    // PUBLISHED BEFORE start(), because start COPIES the terrain into the
+    // worker threads -- a field set after it would be live on World's own
+    // copy and absent from every chunk the mesher builds, which is the
+    // kind of split-brain that looks like a random half of the wood being
+    // wrong.
+    terrain.canopy.ok = true;
+    terrain.canopy.strideM = (mesher_.birchBase < int(mesher_.pineFoot.size()))
+                                 ? mesher_.birchStride
+                                 : mesher_.treeStride;
+    terrain.canopy.seed = mesher_.seed;
+    terrain.canopy.density = mesher_.oakDensity;   // the cherry IS the oak
+    terrain.canopy.knee = mesher_.standKnee;
+    terrain.canopy.span = mesher_.standSpan;
+    terrain.canopy.gain = mesher_.standGain;
+    terrain.canopy.floorV = mesher_.standFloor;
+
+    loadMark("  build: footprints and perches");
+    const int hw = int(std::thread::hardware_concurrency());
+    mesher_.start(terrain, meshThreads > 0 ? meshThreads : maxi(2, hw - 2));
+    loadMark("  build: mesher started");
+    return true;
+}
+
+bool World::adoptMesh(Chunk *c, const std::pair<long long, int> &key, Damaged &d, const VoxMesh &mesh) {
+    const int slot = key.second;
+    if (slot < 0 || (c && size_t(slot) >= c->decorDesc.size())) return true;
+    if (mesh.triCount() == 0) {
+        // BROKEN TO NOTHING. Not an error and not a special case: an empty
+        // mask is how this engine already hides an instance, and building a
+        // structure for no triangles is what would be the special case.
+        // ...AND FOR GOOD: decor is regenerated from the scatter on every
+        // adopt, and reapplyDamage would put the last mesh back on it.
+        fellSlots_.insert(key);
+        if (!c) return true;
+        c->decorDesc[size_t(slot)].instanceMask = 0;
+        for (Solid &sl : c->solids)
+            if (sl.decorSlot == slot) {
+                sl.hx = 0.0f;
+                sl.hz = 0.0f;
+                sl.col = nullptr;
+                sl.vol = nullptr;
+            }
+        return true;
+    }
+    Blas nb = recordLooseBuild(mesh);   // NOT buildBlas: see the note there
+    if (!nb.valid()) return false;
+    // The structure this instance was drawn with a moment ago is still
+    // being read by whatever frame is in flight -- see retireLoose. It is
+    // handed over to be freed later, NOT dropped here.
+    retireLoose(std::move(d.blas), d.triOffset, d.tris);
+    d.triOffset = pool_.upload(ctx_, mesh.tri);
+    d.tris = mesh.tri.size();
+    d.blas = std::move(nb);
+    if (c) {
+        c->decorDesc[size_t(slot)].accelerationStructure = d.blas.as->getGpuAddress();
+        c->decorInfo[size_t(slot)].triOffset = d.triOffset;
+    }
+    return true;
+}
+
+void World::pumpRemesh() {
+    Remesher::Done done;
+    int adopted = 0;
+    while (adopted < 2 && remesh_.take(&done)) {
+        const auto dit = damaged_.find(done.key);
+        if (dit == damaged_.end()) continue;   // the rock is gone
+        Damaged &d = dit->second;
+        // A MESH OF A ROCK THAT HAS BEEN HIT AGAIN SINCE. Dropped: another
+        // job is already in flight for the newer state, and drawing this
+        // one would put a hole back that a later blow had widened.
+        if (done.seq != d.seq || done.seq <= d.meshed) continue;
+        // AN EVICTED CHUNK STILL TAKES IT -- see adoptMesh
+        const auto ch = chunks_.find(done.key.first);
+        d.meshed = done.seq;
+        const auto hA = std::chrono::steady_clock::now();
+        adoptMesh(ch != chunks_.end() ? &ch->second : nullptr, done.key, d, done.mesh);
+        ++adopted;
+        rebuildTlas();
+        if (hitTiming())
+            std::printf("  hit      remesh adopted: %zu tris, BLAS + upload + tlas %.1f ms\n", done.mesh.triCount(),
+                        msSince(hA));
+    }
+}
+
+}  // namespace v2

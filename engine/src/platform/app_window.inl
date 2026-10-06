@@ -26,21 +26,7 @@
     // SWP_NOACTIVATE, because moving a window must never be the thing that
     // takes focus off whatever the person is actually doing -- and --background
     // exists precisely so v2 can be launched without stealing it.
-    std::string windowStateFile() const {
-        const char *base = std::getenv("LOCALAPPDATA");
-        if (!base || !*base) return std::string();
-        // THE SEPARATOR NEEDS A DOUBLED BACKSLASH, and for a long time it did
-        // not have one. A single backslash followed by a v is the VERTICAL TAB
-        // escape, 0x0B -- so this built a path with a control character where
-        // the separator should be, and fopen refused it every time. Silently,
-        // because neither the save nor the load has anywhere to report to.
-        //
-        // The effect was that window placement NEVER PERSISTED. Every launch
-        // failed to read a file that had never been written, fell through to
-        // the centred default, and looked like it was working -- because
-        // centring a window is a reasonable-looking answer.
-        return std::string(base) + "\\voxelbit-window.txt";
-    }
+    std::string windowStateFile() const;
 
     // -----------------------------------------------------------------------
     // THE VISIBLE EDGES, NOT THE WINDOW RECT. This is the whole reason the
@@ -60,18 +46,7 @@
         long l = 0, t = 0, r = 0, b = 0;
     };
 
-    static FrameMargin frameMargin(HWND hwnd) {
-        FrameMargin m;
-        RECT wr{}, fr{};
-        if (!::GetWindowRect(hwnd, &wr)) return m;
-        if (::DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &fr, sizeof(fr)) != S_OK)
-            return m;
-        m.l = fr.left - wr.left;
-        m.t = fr.top - wr.top;
-        m.r = wr.right - fr.right;
-        m.b = wr.bottom - fr.bottom;
-        return m;
-    }
+    static FrameMargin frameMargin(HWND hwnd);
 
     static bool visibleFrame(HWND hwnd, RECT *out) {
         if (::DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out, sizeof(RECT)) == S_OK)
@@ -89,88 +64,9 @@
     // area -- the window then fills the screen, still a window, title bar and
     // all. Otherwise it keeps its size and is only slid back on-screen if an
     // edge hangs off it (the launch nudge, or a rect saved on another layout).
-    static RECT fitToWorkArea(RECT want, const RECT &work) {
-        const long ww = work.right - work.left, wh = work.bottom - work.top;
-        const long w = want.right - want.left, h = want.bottom - want.top;
-        if (w > ww || h > wh) return work;
-        long dx = 0, dy = 0;
-        if (want.left < work.left) dx = work.left - want.left;
-        if (want.right + dx > work.right) dx = work.right - want.right;
-        if (want.top < work.top) dy = work.top - want.top;
-        if (want.bottom + dy > work.bottom) dy = work.bottom - want.bottom;
-        return RECT{want.left + dx, want.top + dy, want.right + dx, want.bottom + dy};
-    }
+    static RECT fitToWorkArea(RECT want, const RECT &work);
 
-    void restoreWindowPlacement() {
-        // NO WINDOW, NO WINDOW WORK. --out renders offline and there is no
-        // window to ask; without this the null deref took the whole flag out.
-        if (!getWindow()) return;
-        HWND hwnd = (HWND)getWindow()->getApiHandle();
-        if (!hwnd) return;
-
-        RECT want{};
-        bool have = false;
-        const std::string path = windowStateFile();
-        if (!path.empty()) {
-            if (FILE *f = std::fopen(path.c_str(), "rb")) {
-                // VERSIONED, because the numbers used to mean the window rect
-                // and now mean the visible frame. Reading an old file as a new
-                // one would reintroduce the very offset this fixes, so anything
-                // without the marker is ignored and the window is centred once.
-                int ver = 0;
-                long l = 0, t = 0, w = 0, h = 0;
-                if (std::fscanf(f, "v%d %ld %ld %ld %ld", &ver, &l, &t, &w, &h) == 5 && ver == 2 &&
-                    w > 120 && h > 120) {
-                    want = RECT{l, t, l + w, t + h};
-                    have = ::MonitorFromRect(&want, MONITOR_DEFAULTTONULL) != nullptr;
-                }
-                std::fclose(f);
-            }
-        }
-
-        if (!have) {
-            RECT cur{};
-            if (!visibleFrame(hwnd, &cur)) return;
-            const long w = cur.right - cur.left, h = cur.bottom - cur.top;
-            const long sw = ::GetSystemMetrics(SM_CXSCREEN), sh = ::GetSystemMetrics(SM_CYSCREEN);
-            want = RECT{(sw - w) / 2, (sh - h) / 2, 0, 0};
-            want.right = want.left + w;
-            want.bottom = want.top + h;
-
-            // TEN PIXELS ABOVE DEAD CENTRE.
-            //
-            // ONLY ON THE CENTRED DEFAULT, and that restriction is the whole
-            // of the design. This function runs on EVERY launch and
-            // saveWindowPlacement writes the result back on every shutdown, so
-            // a nudge applied to the restored rect would be saved, restored,
-            // and nudged again -- the window would walk ten pixels up the
-            // screen per run until it went off the top. Applied here it moves
-            // a window that has no remembered position, once, and the moment
-            // the window is moved by hand that placement is what comes back.
-            want.top -= kLaunchNudgeUpPx;
-            want.bottom -= kLaunchNudgeUpPx;
-        }
-
-        // -- FIT THE SCREEN IT IS ON ---------------------------------------
-        //
-        // (user 2026-09-24, a friend's laptop: "the window of the game is too
-        // big when it appears" -- "make the game recognize the size of the
-        // screen the player is using and autoadjust".) The default size is
-        // defaults::kWidth x kHeight, 3820 x 1990, picked on a 7680 x 2160
-        // monitor; on a 1080p laptop that is bigger than the screen. A saved
-        // placement from a bigger monitor has the same problem.
-        {
-            MONITORINFO mi{};
-            mi.cbSize = sizeof(mi);
-            if (::GetMonitorInfoA(::MonitorFromRect(&want, MONITOR_DEFAULTTOPRIMARY), &mi))
-                want = fitToWorkArea(want, mi.rcWork);
-        }
-
-        const FrameMargin m = frameMargin(hwnd);
-        ::SetWindowPos(hwnd, nullptr, want.left - m.l, want.top - m.t,
-                       (want.right - want.left) + m.l + m.r,
-                       (want.bottom - want.top) + m.t + m.b, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    void restoreWindowPlacement();
 
     // -----------------------------------------------------------------------
     // WHOLE SCREEN, AND BACK AGAIN.
@@ -249,25 +145,7 @@
         return h;
     }
 
-    static LRESULT CALLBACK fsWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-        FsHook &k = fsHook();
-        // NOT WHILE MINIMISED. --background lives its whole life iconic and
-        // alt-tab does the same by hand; forcing the rect there would leave a
-        // window that refuses to minimise.
-        if (k.on && msg == WM_WINDOWPOSCHANGING && !::IsIconic(h)) {
-            WINDOWPOS *p = (WINDOWPOS *)lp;
-            // A pure z-order message moves and sizes nothing, so it has nothing
-            // to correct.
-            if (!((p->flags & SWP_NOSIZE) && (p->flags & SWP_NOMOVE))) {
-                p->x = k.rect.left;
-                p->y = k.rect.top;
-                p->cx = k.rect.right - k.rect.left;
-                p->cy = k.rect.bottom - k.rect.top;
-                p->flags &= ~(SWP_NOSIZE | SWP_NOMOVE);
-            }
-        }
-        return ::CallWindowProcW(k.prev, h, msg, wp, lp);
-    }
+    static LRESULT CALLBACK fsWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
 
     // THE MONITOR THE WINDOW IS ON, not the primary one -- dragging v2 to a
     // second screen and going fullscreen there is the whole reason anybody has
@@ -275,203 +153,21 @@
     //
     // WHAT IT WAS IS REMEMBERED HERE, not in the file. The file is a promise
     // about where the window lives between sessions and fullscreen is not part
-    // of that promise -- see Options::fullscreen, which is deliberately not
-    // persisted, and saveWindowPlacement, which declines to write while this is
-    // on.
-    void applyFullscreen(bool on) {
-        if (!getWindow()) return;
-        HWND hwnd = (HWND)getWindow()->getApiHandle();
-        if (!hwnd) return;
-        if (on == fsOn_) return;
-        FsHook &k = fsHook();
-
-        if (on) {
-            // WHAT TO COME BACK TO, and the style with it.
-            if (!::GetWindowRect(hwnd, &fsWas_)) return;
-            fsStyle_ = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
-
-            HMONITOR mon = ::MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            MONITORINFO mi{};
-            mi.cbSize = sizeof(mi);
-            if (!mon || !::GetMonitorInfoW(mon, &mi)) return;
-
-            // HOOKED ONCE AND LEFT HOOKED. It is a pass-through whenever `on`
-            // is false, and swapping a window procedure back and forth is the
-            // one part of this that could race a message already in flight.
-            if (!k.prev)
-                k.prev = (WNDPROC)::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)&fsWndProc);
-            if (!k.prev) return;
-
-            // rcMonitor IS THE WHOLE SCREEN; rcWork is the screen minus the
-            // taskbar, and the ask says whole screen.
-            k.rect = mi.rcMonitor;
-            // ARMED BEFORE THE MOVE, so the hook rewrites our own SetWindowPos
-            // as well -- to the same rectangle, which costs nothing and leaves
-            // one place that decides where a fullscreen window goes.
-            k.on = true;
-            // WS_POPUP, AND WS_VISIBLE KEPT. Clearing WS_VISIBLE would hide the
-            // window; the caption, the border and the resize grip all go, which
-            // is what lets the client area reach the glass.
-            ::SetWindowLongPtrW(hwnd, GWL_STYLE,
-                                (fsStyle_ & ~(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP);
-            // SWP_FRAMECHANGED, or the style change is not applied until
-            // something else moves the window -- which, since this is the thing
-            // moving it, is never.
-            ::SetWindowPos(hwnd, nullptr, k.rect.left, k.rect.top, k.rect.right - k.rect.left,
-                           k.rect.bottom - k.rect.top,
-                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-            fsOn_ = true;
-        } else {
-            // DISARMED FIRST, or the hook rewrites the restore straight back to
-            // the monitor and nothing happens.
-            k.on = false;
-            // -- ...BUT NOT THE VISIBILITY IT HAD THEN (user 2026-10-01: "when I
-            //    went from full screen mode to windowed mode, my screen turned
-            //    black ... the sound was still playing") ---------------------
-            // The installed game goes fullscreen on its FIRST frame (see
-            // app_frame.inl), while the window is still hidden behind the
-            // loading screen -- so fsStyle_ was a style WITHOUT WS_VISIBLE, and
-            // writing it back made the window invisible: the game ran on (the
-            // sound is its own thread) and nothing was drawn. The visibility is
-            // the window's NOW; only the frame bits come from what it was.
-            const LONG_PTR now = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
-            ::SetWindowLongPtrW(hwnd, GWL_STYLE, (fsStyle_ & ~LONG_PTR(WS_VISIBLE)) | (now & LONG_PTR(WS_VISIBLE)));
-            ::SetWindowPos(hwnd, nullptr, fsWas_.left, fsWas_.top, fsWas_.right - fsWas_.left,
-                           fsWas_.bottom - fsWas_.top,
-                           SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED |
-                               ((now & LONG_PTR(WS_VISIBLE)) ? SWP_SHOWWINDOW : 0u));
-            fsOn_ = false;
-        }
-    }
+    // of that promise -- see saveWindowPlacement, which declines to write while
+    // this is on. (Options::fullscreen IS persisted since 2026-10-05, but in the
+    // settings file, as a row of the menu -- see saveSettings.)
+    void applyFullscreen(bool on);
 
     bool fsOn_ = false;
     RECT fsWas_{};
     LONG_PTR fsStyle_ = 0;
 
-    void saveWindowPlacement() {
-        const std::string path = windowStateFile();
-        if (path.empty()) return;
-        if (!getWindow()) return;
-        HWND hwnd = (HWND)getWindow()->getApiHandle();
-        if (!hwnd) return;
-        // A minimised or maximised window reports a position that is not the
-        // one to come back to -- --background runs minimised for its whole
-        // life, and saving that would move the window to the corner of the
-        // world on the next ordinary launch.
-        // ...AND NEITHER IS A FULLSCREEN ONE. It is the whole monitor, which
-        // is not a window position to come back to -- and Options::fullscreen
-        // is not persisted, so the next launch would open windowed at the size
-        // of the screen with no frame to grab. Same rule, one more case.
-        if (::IsIconic(hwnd) || ::IsZoomed(hwnd) || fsOn_) return;
-        RECT fr{};
-        if (!visibleFrame(hwnd, &fr)) return;
-        if (FILE *f = std::fopen(path.c_str(), "wb")) {
-            std::fprintf(f, "v2 %ld %ld %ld %ld\n", fr.left, fr.top, fr.right - fr.left,
-                         fr.bottom - fr.top);
-            std::fclose(f);
-        }
-    }
+    void saveWindowPlacement();
+    // The settings menu's rows to %LOCALAPPDATA% -- see loadSettings in args.h.
+    // On the menu closing and on shutdown; never under --background.
+    void saveSettings();
 
-    void onShutdown() override {
-        const auto t0 = std::chrono::steady_clock::now();
-        // THE WORKER OUTLIVES NOTHING. It holds `this` and writes into a member
-        // grid, so letting the process tear down around a running one is a use
-        // after free with a thread attached to it.
-
-        // A take still finalising owns a thread and a sink writer. Abandoning
-        // it drops the file rather than waiting on an encoder while the device
-        // is being torn down underneath it.
-        recorder_.abandon();
-        // Its voice is made from audio_'s engine, which closes below, and an
-        // export in flight owns a sink writer -- cancelled, not finished.
-        videoEdit_.shutdown();
-        // THE TRAINED NETWORK, IF ANYONE ASKED FOR IT. Written here rather
-        // than on a timer because a run is the unit of training: whatever the
-        // cache learnt walking around is what gets kept.
-        if (!opt_.nrcSave.empty() && nrc_.available()) {
-            if (nrc_.saveWeights(opt_.nrcSave))
-                std::printf("v2: wrote %s (%u batches trained)\n",
-                            opt_.nrcSave.c_str(), nrc_.batches());
-            else
-                std::printf("v2: could not write %s\n", opt_.nrcSave.c_str());
-            std::fflush(stdout);
-        }
-        // Before the window goes: an audio device held open past it is the
-        // one kind of leak you can hear. ORDERED -- every source voice is made
-        // from the engine and must be destroyed before it, so the two voices
-        // go first and the device last.
-        ambience_.stop();
-        desertBed_.stop();
-        toolSfx_.close();
-        lifeVoices_.close();
-        scape_.close();
-        feet_.close();
-        audio_.close();
-        saveWindowPlacement();
-
-        // -- AND THEN LEAVE, RATHER THAN UNWIND -----------------------------
-        //
-        // (user 2026-09-20: "the game seems to freeze on the black screen when
-        //  the user presses esc 3 times. it does eventually shuts down but it
-        //  takes a minute.")
-        //
-        // EVERYTHING THAT OUTLIVES THE PROCESS HAS ALREADY BEEN WRITTEN by the
-        // lines above: the take is abandoned, the NRC weights are saved, the
-        // audio device is closed and the window placement is on disk. What is
-        // left to destroy is GPU-side and process-local -- roughly 700 chunk
-        // structures, kDebrisInstances bodies, a 420 MB triangle pool, ~690
-        // material tables and a PhysX scene -- and every one of those releases
-        // goes through Falcor's deferred-destruction fence. That is the minute.
-        //
-        // NONE OF IT SURVIVES THE PROCESS. Windows reclaims the address space,
-        // the driver reclaims the device, and the file handles are already
-        // flushed. Unwinding it politely buys nothing a player can see and
-        // costs the whole of that wait.
-        //
-        // _Exit AND NOT exit(): no static destructors, which is the point --
-        // those are what reach back into the device. stdout is flushed by hand
-        // first, because _Exit does not.
-        //
-        // V2_SLOW_EXIT keeps the old path for anyone chasing a leak or a
-        // validation-layer complaint, which is the one job the unwind is
-        // actually good for.
-        // -- ...AND IT HAS TO LEAVE WITH A ZERO -----------------------------
-        //
-        // (user 2026-09-20: "you're also not closing out the terminal when the
-        //  game closes out.")
-        //
-        // std::_Exit(0) HERE EXITED WITH 0xC0000409 -- STATUS_STACK_BUFFER_
-        // OVERRUN, the code __fastfail raises -- every single time, measured.
-        // v2.bat holds the window open on a non-zero code on purpose ("only
-        // hold the window open on failure"), so the quit that was made fast
-        // started leaving a console sitting in the taskbar with "Press any key
-        // to continue" in it. The same run with V2_SLOW_EXIT=1 exits 0.
-        //
-        // So the way out is timed and reported rather than guessed at: the
-        // number below is what says whether a fast exit is still worth having.
-        const auto now = std::chrono::steady_clock::now();
-        const double teardownMs = std::chrono::duration<double, std::milli>(now - t0).count();
-        // TWO NUMBERS, BECAUSE THEY HAVE DIFFERENT CAUSES. `waited` is
-        // everything between the engine deciding to quit and this function
-        // being reached -- Falcor's message loop noticing, the last frame
-        // finishing, the window going -- and it is the black screen. `teardown`
-        // is only what this function itself does.
-        const double waitedMs =
-            quitAt_.time_since_epoch().count() == 0
-                ? 0.0
-                : std::chrono::duration<double, std::milli>(now - quitAt_).count();
-        std::printf("v2: shutdown -- %.0f ms waiting to be called, %.0f ms in here\n",
-                    waitedMs, teardownMs);
-        std::fflush(stdout);
-        std::fflush(stderr);
-        if (!std::getenv("V2_SLOW_EXIT")) {
-            // TerminateProcess RATHER THAN _Exit, and the code is stated: this
-            // is the same "do not unwind" decision, asked of the OS directly
-            // instead of through a CRT path that was demonstrably not giving us
-            // the code we passed it.
-            ::TerminateProcess(::GetCurrentProcess(), 0);
-        }
-    }
+    void onShutdown() override;
 
     void onResize(uint32_t, uint32_t) override { tracer_.resetAccumulation(); }
 
@@ -603,17 +299,7 @@
     // with no endpoint, setMasterGain writes a float into an object whose voice
     // is null and update() returns early; ToolSounds::setGain is the same. So
     // this needs no gate and the sliders stay meaningful if sound arrives later.
-    void applyVolumes() {
-        const float m = clampf(opt_.volume, 0.0f, 1.0f);
-        ambience_.setMasterGain(opt_.ambience * m);
-        desertBed_.setMasterGain(kDesertBedGain * opt_.ambience * m);
-        scape_.setMasterGain(opt_.ambience * m);
-        scape_.setSfxGain(opt_.sfx * m);
-        steps_.setMasterGain(kStepGain * opt_.sfx * opt_.footsteps * m);
-        feet_.setGain(kFootGain * opt_.sfx * opt_.footsteps * m);
-        toolSfx_.setGain(opt_.sfx * m);
-        lifeVoices_.setGain(opt_.sfx * m);
-    }
+    void applyVolumes();
     // What the settings panel has asked the arrow to be, and whether the frame
     // still has to act on it. The rows edit this rather than the tool's own
     // offset, so dragging stays responsive while the rebuild happens a frame
@@ -771,75 +457,12 @@
     // for stays a clearing. A few rounds settle every row this table has.
     // -----------------------------------------------------------------------
     static constexpr float kPinClearM = 160.0f;
-    void pinSpawnPieces() {
-        VoxelTerrain &t = world_.terrain;
-        if (t.forced) return;
-        for (const PinnedSpawn &ps : kPinnedSpawns)
-            // THE ISLAND IS NOT PINNED: the arctic is wherever the ground is
-            // highest now, and the opening goes to the nearest of it -- see
-            // resolveArcticOpening.
-            if (!ps.isle && !t.pinRegion(ps.x, ps.z, ps.biome))
-                std::printf("  pin      %.0f, %.0f wants the %s but its piece is already "
-                            "pinned to another wood\n",
-                            double(ps.x), double(ps.z), biomeWord(ps.biome));
-        for (int round = 0; round < 4; ++round) {
-            bool moved = false;
-            for (const PinnedSpawn &ps : kPinnedSpawns) {
-                if (ps.isle) continue;   // the island is its own piece's middle
-                const VoxelTerrain::RegionHit h = t.regionAt(ps.x, ps.z);
-                if (h.self != ps.biome || h.other == h.self || h.border >= kPinClearM) continue;
-                float ox = 0.0f, oz = 0.0f;
-                VoxelTerrain::pieceSite(h.ocx, h.ocz, &ox, &oz);
-                // pinRegion binds the site NEAREST a point, so hand it one
-                // that is unambiguously that site: the site itself, unwarped.
-                float cx = 0.0f, cz = 0.0f;
-                VoxelTerrain::pieceCentre(h.ocx, h.ocz, &cx, &cz);
-                if (t.pinRegion(cx, cz, ps.biome)) moved = true;
-            }
-            if (!moved) break;
-        }
-        for (const PinnedSpawn &ps : kPinnedSpawns) {
-            if (ps.isle) continue;
-            const VoxelTerrain::RegionHit h = t.regionAt(ps.x, ps.z);
-            std::printf("  pin      %-6s %6.0f %6.0f  -> %s, %.0f m to its water\n",
-                        biomeWord(ps.biome), double(ps.x), double(ps.z),
-                        h.self == ps.biome ? "its own wood" : "WRONG WOOD", double(h.border));
-        }
-    }
-    static const char *biomeWord(Biome b) {
-        switch (b) {
-            case Biome::Birch: return "birch";
-            case Biome::Oak: return "oak";
-            case Biome::Cherry: return "cherry";
-            case Biome::Desert: return "desert";
-            case Biome::Arctic: return "arctic";
-            default: return "pine";
-        }
-    }
+    void pinSpawnPieces();
+    static const char *biomeWord(Biome b);
     // WHERE THE ISLAND PUTS WHALERS BAY. The anchor pinned an arctic piece;
     // its middle is where the island is centred (carveWorld), so the bay is
     // that middle plus the bay's own offset in the island's metres.
-    void resolveArcticOpening() {
-        const VoxelTerrain &t = world_.terrain;
-        // THE ARCTIC PIECE NEAREST THE MIDDLE OF THE WINDOW -- the ground chose
-        // where the ice is (assignBiomesByGround), so the opening follows it.
-        int cx = 0, cz = 0;
-        float mx = kArcticAnchorX, mz = kArcticAnchorZ;
-        const float lim = t.usingDem()
-                              ? maxf(0.0f, 0.5f * minf(t.dem().spanX(), t.dem().spanZ()) - 700.0f)
-                              : 1e9f;
-        if (!t.nearestPiece(Biome::Arctic, 0.0f, 0.0f, lim, &mx, &mz, &cx, &cz))
-            t.nearestSite(kArcticAnchorX, kArcticAnchorZ, &cx, &cz);
-        VoxelTerrain::pieceCentre(cx, cz, &mx, &mz);
-        arcticOpenX_ = mx + kWhalersX - t.arcticIsleX;
-        arcticOpenZ_ = mz + kWhalersZ - t.arcticIsleZ;
-        const VoxelTerrain::RegionHit h = t.regionAt(arcticOpenX_, arcticOpenZ_);
-        std::printf("  arctic   Deception Island centred at %.0f, %.0f; Whalers Bay at %.0f, %.0f "
-                    "(%s, %.0f m to the channel)\n",
-                    double(mx), double(mz), double(arcticOpenX_), double(arcticOpenZ_),
-                    h.self == Biome::Arctic ? "on the island's piece" : "OFF ITS PIECE",
-                    double(h.border));
-    }
+    void resolveArcticOpening();
     static constexpr PinnedSpawn kPinnedSpawns[] = {
         // -- THE PINE'S ORDER IS THE ASK, NOT THE ORDER THEY ARRIVED IN ----
         //
@@ -903,25 +526,7 @@
     // Is the body against a cactus? The desert's scatter is kind 7 and the
     // Solid already carries its kind, so this asks the collision list the
     // player is already standing in rather than the voxel grid v1 had to scan.
-    bool touchingCactus() const {
-        const float feet = player_.pos.y;
-        const float head = feet + kBodyHeightM;
-        for (const Solid &s : solids_) {
-            if (s.modelKind != 7) continue;
-            // ONLY A CACTUS (user 2026-09-28: "only make the cactus cause
-            // damage ... the brush in the desert is causing damage as well").
-            // The measured desert's kind 7 also holds the ocotillo -- a vase
-            // of whips that reads as brush -- and a dead saguaro's bare ribs.
-            {
-                const int sp = world_.cactusSpeciesOf(s.modelIndex);
-                if (sp == desertgen::kDgOcotillo || sp == desertgen::kDgSaguaroRibs) continue;
-            }
-            if (solidBoxOverlap(s, player_.pos.x, feet, player_.pos.z, head,
-                                player_.halfWidth + kCactusReachM, VOXEL_M))
-                return true;
-        }
-        return false;
-    }
+    bool touchingCactus() const;
     bool showCoords_ = false;
     // The water panel, its own capture memory, and one bool per term. All on:
     // the panel subtracts, it does not build the water up from nothing.
@@ -1086,26 +691,7 @@
     RoundAim roundAim_[kBulletRounds];
     // Each frame before the rounds move: every round aimed at an animal turns
     // onto the point of it the crosshair was on, where that animal is NOW.
-    void steerRounds() {
-        for (int i = 0; i < kBulletRounds; ++i) {
-            RoundAim &ra = roundAim_[size_t(i)];
-            if (ra.slot < 0) continue;
-            Vec3 to{0, 0, 0};
-            const LifeKind lk = lifeKindAt(ra.slot);
-            // (the aimed voxel as the animal is posed NOW -- see World::flyerSolidNear)
-            if (lk.alive() && lk.name == ra.kind) world_.flyerSolidNear(ra.slot, ra.local);
-            if (!lk.alive() || lk.name != ra.kind || !world_.flyerWorldOf(ra.slot, ra.local, &to) ||
-                !bullets_.steer(i, to)) {
-                static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;
-                if (kSay && bullets_.at(i, nullptr)) {
-                    std::printf("v2: round %d stops following the %s (%s)\n", i, ra.kind ? ra.kind : "?",
-                                !lk.alive() ? "it is gone" : lk.name != ra.kind ? "slot recycled" : "past it / behind");
-                    std::fflush(stdout);
-                }
-                ra.slot = -1;   // gone, recycled, or behind it: the round flies on as it is
-            }
-        }
-    }
+    void steerRounds();
     // IS TAB HELD DOWN RIGHT NOW -- the recorder's chord (see onKeyEvent).
     // Asked of Windows, not tracked from key events: a key let go while
     // the window was unfocused never sends its release, and a stuck flag would

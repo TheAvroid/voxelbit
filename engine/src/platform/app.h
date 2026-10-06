@@ -233,6 +233,8 @@ struct Options {
     // yanks the cursor out of whatever window had it, which is intolerable if
     // you are playing your own copy at the time.
     bool background = false;
+    // THE WIND (NVIDIA Flow, 2026-10-05) -- see world/world_wind.h. --no-wind: a still day.
+    bool windOn = true;
     // THE LOADING SCREEN IN THE GAME'S WINDOW, not over the whole monitor
     // (user 2026-09-28: "make a seperate one for me that only does the usual
     // window"). run.bat passes it; a plain launch keeps the fullscreen one.
@@ -433,6 +435,10 @@ struct Options {
     // which is the case worth capturing: a still take tells you nothing about
     // frame pacing.
     float recSeconds = 0.0f;
+    // --rec-after S: the scripted take waits S seconds of play before it starts
+    // (2026-10-05, a clip of the plants in the wind: the wind and the sway need a
+    // moment to be up before there is anything to film)
+    float recAfter = 0.0f;
     // --edit FILE opens a take in the video editor once the first frame is
     // up; --edit-test FILE does that, keeps [N/8,3N/8) and [5N/8,7N/8), exports
     // and exits -- the headless check that the export path writes what the

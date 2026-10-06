@@ -1,0 +1,13 @@
+{
+ "exclude": ["Plane", "Plane_0", "Icosphere"],
+ "clips": {
+  "swim": {
+   "action": "SWIM-delphinidae",
+   "frames": 12
+  },
+  "idle": {
+   "action": "IDLE-delphinidae",
+   "frames": 1
+  }
+ }
+}

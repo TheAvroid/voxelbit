@@ -708,6 +708,31 @@ inline bool voxLoad(const std::string &path, VoxModel *out, std::string *err) {
     return voxParse(raw, out, err);
 }
 
+// A NUMBERED STRIP -- <dir>/00.vox .. <dir>/<frames-1>.vox -- every frame or
+// none. Critters and LakeLife each carried their own copy of this loop until
+// 2026-10-04. A missing or bad frame is reported as "v2: <what> <path>: <why>
+// -- skipped" and the whole strip is refused (false, `out` empty): half a walk
+// cycle is worse than none. (Bunnies loads its strips on workers and can grow
+// a frame instead of reading it, so it keeps its own loop.)
+inline bool voxLoadStrip(const std::string &dir, int frames, const char *what,
+                         std::vector<VoxModel> *out) {
+    out->clear();
+    // NOT `mo(size_t(frames))` in the callers this replaced -- the most vexing
+    // parse turns that into a function declaration. resize() says what it means.
+    out->resize(size_t(frames > 0 ? frames : 0));
+    for (int f = 0; f < frames; ++f) {
+        char path[600];
+        std::snprintf(path, sizeof(path), "%s/%02d.vox", dir.c_str(), f);
+        std::string err;
+        if (!voxLoad(path, &(*out)[size_t(f)], &err)) {
+            std::fprintf(stderr, "v2: %s %s: %s -- skipped\n", what, path, err.c_str());
+            out->clear();
+            return false;
+        }
+    }
+    return true;
+}
+
 // One model's sub-box, converted to world layout and trimmed to its own bounds.
 // This is rotation 0 of vox.rs's four quarter-turns: the model's z becomes the
 // world's y, and its y becomes the world's z.

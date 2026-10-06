@@ -292,6 +292,10 @@ class BrickStore {
         *bz = sext21(uint32_t(k & 0x1FFFFFu));
     }
 
+    // A column footprint's heights and blade rows -- for the grass cut
+    // (voxel/expand.h, expandChunkCut), which needs each blade's span.
+    const ColumnStack &columnStack(int bx, int bz) { return stack(bx, bz); }
+
   private:
     static int sext21(uint32_t v) { return int(v << 11) >> 11; }
 

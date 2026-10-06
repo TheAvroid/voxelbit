@@ -70,4 +70,20 @@ $t.Add_Tick({
     if (($now - $started).TotalMinutes -gt 15) { $f.Close() }
 })
 $f.Add_Shown({ $t.Start() })
+
+# NOT FOR A SHORT BUILD (user 2026-10-04: "theres still the voxelbit is
+# starting box. can you remove this or greatly speed it up?"). After a live
+# session the start rebuilds only what was edited and relinks -- measured
+# 10-12 s for one edited file (the objects blink already compiled cannot be
+# reused: ninja's deps log marks them stale, and `ninja -t restat` made it
+# relink Falcor and every plugin instead). So the box waits kQuietS and
+# appears only for a LONG build (a widely included header, ~30 s+); a
+# failure still shows at once.
+$kQuietS = 15
+while (((Get-Date) - $started).TotalSeconds -lt $kQuietS) {
+    Start-Sleep -Milliseconds 250
+    if (Get-Process v1 -ErrorAction SilentlyContinue | Where-Object { $_.StartTime -ge $started.AddSeconds(-2) }) { exit 0 }
+    if ((Test-Path -LiteralPath $Log) -and (Get-Item -LiteralPath $Log).LastWriteTime -ge $started.AddSeconds(-2) -and
+        ((Get-Content -LiteralPath $Log -Tail 30 -ErrorAction SilentlyContinue) -match 'the build failed|blink not found|could not enter the MSVC')) { break }
+}
 [void]$f.ShowDialog()

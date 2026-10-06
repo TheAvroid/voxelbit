@@ -67,14 +67,18 @@ enum IfSpecies : int {
     kIfLeatherFern = 73,
     kIfCordgrass = 74,
     kIfBasalt = 75,   // the tropics' shore: lava rock (2026-10-01, Kualoa)
+    kIfCoral = 76,    // the reef under the tropics' sea (2026-10-05) -- see ifCoral
+    kIfSeaweed = 77,  // limu, sea grass, sea lettuce on the sea bed (2026-10-05) -- ifSeaweed
+    kIfSeabed = 78,   // urchins, sea stars, sea cucumbers, shells and rubble -- ifSeabed
 };
-inline constexpr int kIfFirstSpecies = kIfWrack, kIfLastSpecies = kIfBasalt;
+inline constexpr int kIfFirstSpecies = kIfWrack, kIfLastSpecies = kIfSeabed;
+inline bool ifUnderwater(int species) { return species >= kIfCoral && species <= kIfSeabed; }
 inline constexpr int kIfSpeciesCount = kIfLastSpecies - kIfFirstSpecies + 1;
 inline const char *ifSpeciesName(int s) {
     static const char *const kN[kIfSpeciesCount] = {"wrack line", "sea purslane", "fallen coconut", "driftwood",
                                                     "sea oats", "railroad vine", "Spanish bayonet", "sea oxeye",
                                                     "sea grape", "saw palmetto", "coontie", "leather fern",
-                                                    "cordgrass", "basalt"};
+                                                    "cordgrass", "basalt", "coral", "seaweed", "sea floor"};
     return s >= kIfFirstSpecies && s <= kIfLastSpecies ? kN[s - kIfFirstSpecies] : "?";
 }
 
@@ -84,7 +88,7 @@ struct IfSlot {
     float wide;   // footprint across, metres
     int variant;
 };
-inline constexpr std::array<IfSlot, 58> kIfSlots{{
+inline constexpr std::array<IfSlot, 100> kIfSlots{{
     {kIfWrack, 0.1f, 2.5f, 0}, {kIfWrack, 0.12f, 3.5f, 1}, {kIfWrack, 0.1f, 4.5f, 0},
     {kIfPurslane, 0.15f, 1.4f, 0}, {kIfPurslane, 0.2f, 2.2f, 1}, {kIfPurslane, 0.2f, 3.0f, 0},
     {kIfCoconutDrift, 0.3f, 3.0f, 0}, {kIfCoconutDrift, 0.3f, 4.0f, 1},
@@ -107,6 +111,28 @@ inline constexpr std::array<IfSlot, 58> kIfSlots{{
     {kIfBasalt, 1.2f, 1.8f, 1}, {kIfBasalt, 1.5f, 2.2f, 0}, {kIfBasalt, 1.8f, 2.4f, 1}, {kIfBasalt, 2.2f, 3.0f, 0},
     {kIfBasalt, 0.5f, 2.8f, 2}, {kIfBasalt, 0.6f, 3.6f, 2}, {kIfBasalt, 0.8f, 4.4f, 2}, {kIfBasalt, 0.4f, 2.0f, 2},
     {kIfBasalt, 2.6f, 3.4f, 1}, {kIfBasalt, 0.35f, 0.45f, 1},
+    // -- CORAL: 58..79 -- variant 0 lobe mound, 1 brain, 2 finger, 3 cauliflower,
+    // 4 plate, 5 sea fan, 6 tube sponges. The mounds and the branching heads are
+    // the reef's bulk, so they have the most slots.
+    {kIfCoral, 0.35f, 0.7f, 0}, {kIfCoral, 0.5f, 1.0f, 0}, {kIfCoral, 0.8f, 1.6f, 0}, {kIfCoral, 1.2f, 2.4f, 0},
+    {kIfCoral, 0.4f, 0.9f, 1}, {kIfCoral, 0.6f, 1.3f, 1}, {kIfCoral, 0.8f, 1.8f, 1},
+    {kIfCoral, 0.5f, 1.0f, 2}, {kIfCoral, 0.7f, 1.6f, 2}, {kIfCoral, 0.9f, 2.2f, 2}, {kIfCoral, 0.6f, 1.2f, 2},
+    {kIfCoral, 0.4f, 0.6f, 3}, {kIfCoral, 0.5f, 0.8f, 3}, {kIfCoral, 0.6f, 1.0f, 3}, {kIfCoral, 0.45f, 0.7f, 3},
+    {kIfCoral, 0.5f, 1.2f, 4}, {kIfCoral, 0.7f, 1.8f, 4},
+    {kIfCoral, 0.8f, 0.9f, 5}, {kIfCoral, 1.3f, 1.4f, 5},
+    {kIfCoral, 0.6f, 0.6f, 6}, {kIfCoral, 0.9f, 0.9f, 6}, {kIfCoral, 1.2f, 1.0f, 6},
+    // -- SEAWEED: 80..90 -- variant 0 limu (sargassum) strands, 1 sea grass bed,
+    // 2 sea lettuce, 3 red limu bush
+    {kIfSeaweed, 1.0f, 0.8f, 0}, {kIfSeaweed, 1.5f, 1.0f, 0}, {kIfSeaweed, 2.0f, 1.2f, 0},
+    {kIfSeaweed, 0.35f, 1.8f, 1}, {kIfSeaweed, 0.45f, 2.6f, 1}, {kIfSeaweed, 0.3f, 3.4f, 1},
+    {kIfSeaweed, 0.25f, 0.9f, 2}, {kIfSeaweed, 0.3f, 1.3f, 2},
+    {kIfSeaweed, 0.4f, 0.6f, 3}, {kIfSeaweed, 0.6f, 0.9f, 3}, {kIfSeaweed, 0.5f, 0.7f, 3},
+    // -- SEA FLOOR: 91..99 -- variant 0 sea urchins, 1 sea stars, 2 sea cucumber,
+    // 3 shells and coral rubble
+    {kIfSeabed, 0.25f, 0.8f, 0}, {kIfSeabed, 0.3f, 1.2f, 0},
+    {kIfSeabed, 0.1f, 0.9f, 1}, {kIfSeabed, 0.1f, 1.4f, 1},
+    {kIfSeabed, 0.2f, 0.7f, 2}, {kIfSeabed, 0.2f, 1.0f, 2},
+    {kIfSeabed, 0.15f, 1.2f, 3}, {kIfSeabed, 0.2f, 2.0f, 3}, {kIfSeabed, 0.15f, 2.8f, 3},
 }};
 inline constexpr int kIfCount = int(kIfSlots.size());
 inline int ifSpeciesOf(int slot) { return slot >= 0 && slot < kIfCount ? kIfSlots[size_t(slot)].species : kIfSeaOats; }
@@ -789,6 +815,388 @@ inline VoxModel ifCordgrass(uint32_t seed, const IfSlot &sl) {
     return pgFinish(g, P.pal);
 }
 
+// ============================================================================
+// CORAL: the reef under the tropics' sea (user 2026-10-05: "can you also
+// procedurally generate coral reefs in the tropical ocean"). Windward Oahu's
+// reef as a diver sees it at ten centimetres:
+//   0 LOBE CORAL    Porites lobata: lumpy domes, yellow-green to tan, the odd
+//                   one blue-purple -- the reef's bulk
+//   1 BRAIN CORAL   a dome grooved in meanders, ridge light, valley dark
+//   2 FINGER CORAL  Porites compressa: a thicket of upright forking fingers
+//   3 CAULIFLOWER   Pocillopora meandrina: a round bush of knobbed branches, pink-brown
+//   4 PLATE CORAL   Montipora: a short stalk and tiers of flat plates, pale rim
+//   5 SEA FAN       a flat lattice standing across the current
+//   6 TUBE SPONGES  a cluster of hollow tubes, orange or yellow or violet
+// All of it is walked (swum) through, like the plants above.
+// ============================================================================
+inline VoxModel ifCoral(uint32_t seed, const IfSlot &sl) {
+    PgRng r(seed);
+    const int v = sl.variant;
+    const float R = sl.wide * 5.0f, Hm = sl.size * 10.0f;
+    const int half = int(R) + 3, H = int(Hm) + 3;
+    PgGrid g(half, half, H + 1);
+    OfPal P(g);
+    // a scheme per head, so one reef holds many colours
+    const int scheme = r.irange(0, 3);
+    auto pick = [&](const PgCol *cs) { return P.wood(cs[scheme]); };
+    const uint32_t ns = seed ^ 0xC0EA1u;
+    // the dome shapes: solid ellipsoid with lumps, surface coloured by pattern
+    if (v == 0 || v == 1) {
+        static const PgCol kA[4] = {{176, 168, 92}, {150, 132, 84}, {112, 108, 168}, {188, 156, 96}};
+        static const PgCol kB[4] = {{146, 140, 74}, {124, 106, 66}, {88, 84, 140}, {160, 126, 76}};
+        static const PgCol kLo[4] = {{96, 92, 56}, {84, 70, 48}, {60, 56, 98}, {108, 84, 54}};
+        static const PgCol kHi[4] = {{204, 196, 124}, {182, 164, 110}, {150, 146, 206}, {214, 186, 124}};
+        const uint8_t a = pick(kA), b = pick(kB), lo = pick(kLo), hi = pick(kHi);
+        const float sc = 1.0f / std::max(2.0f, R * 0.45f);
+        for (int z = 0; z <= H; ++z)
+            for (int y = -half; y <= half; ++y)
+                for (int x = -half; x <= half; ++x) {
+                    const float lx = float(x) / std::max(1.0f, R), ly = float(y) / std::max(1.0f, R);
+                    const float lz = (float(z) + 1.0f) / std::max(1.0f, Hm + 1.0f);
+                    float d = std::sqrt(lx * lx + ly * ly + lz * lz);
+                    if (v == 0) d += 0.20f * ifNoise3(float(x) * sc, float(y) * sc, float(z) * sc, ns);
+                    else d += 0.06f * ifNoise3(float(x) * sc, float(y) * sc, float(z) * sc, ns);
+                    if (d > 1.0f) continue;
+                    const bool skin = d > 0.86f;
+                    uint8_t c = r.f() < 0.5f ? a : b;
+                    if (v == 1 && skin) {
+                        // the meanders: a warped stripe field, valleys cut one voxel in
+                        const float w = 2.2f * ifNoise3(float(x) * 0.18f, float(y) * 0.18f, float(z) * 0.18f, ns ^ 9u);
+                        const float s = std::sin((float(x) * 0.9f + float(y) * 0.55f + w * 3.0f));
+                        if (s < -0.35f && d > 0.93f) continue;
+                        c = s > 0.45f ? hi : s < -0.1f ? lo : a;
+                    } else if (skin) {
+                        const float u = r.f();
+                        c = u < 0.12f ? hi : u < 0.22f ? lo : c;   // polyps catching the light, crevices
+                    }
+                    g.put(x, y, z, c);
+                }
+        ofMirrorBase(g, lo);
+        return pgFinish(g, P.pal);
+    }
+    if (v == 2 || v == 3) {
+        // the branching heads: v2 tall fingers from a low crust; v3 a round bush
+        static const PgCol kF[4] = {{196, 178, 196}, {200, 180, 120}, {188, 150, 168}, {170, 176, 110}};
+        static const PgCol kT[4] = {{226, 210, 230}, {228, 212, 150}, {232, 190, 210}, {206, 210, 150}};
+        static const PgCol kC[4] = {{196, 134, 128}, {176, 120, 96}, {206, 150, 160}, {180, 150, 100}};
+        static const PgCol kCt[4] = {{236, 176, 176}, {222, 160, 130}, {246, 196, 210}, {220, 196, 140}};
+        const uint8_t body = v == 2 ? pick(kF) : pick(kC), tip = v == 2 ? pick(kT) : pick(kCt);
+        const int nb = v == 2 ? int(R * R * 0.35f) + 4 : int(R * 1.6f) + 6;
+        for (int k = 0; k < nb; ++k) {
+            float a = r.range(0.0f, 2.0f * kPgPi);
+            const float rr = R * std::sqrt(r.f()) * (v == 2 ? 0.85f : 0.3f);
+            PgV3 p{std::cos(a) * rr, std::sin(a) * rr, 0.0f};
+            // finger: nearly straight up; cauliflower: out from the centre and up
+            PgV3 d = v == 2 ? pgNorm(PgV3{r.range(-0.2f, 0.2f), r.range(-0.2f, 0.2f), 1.0f})
+                            : pgNorm(PgV3{std::cos(a) * r.range(0.4f, 1.0f), std::sin(a) * r.range(0.4f, 1.0f), r.range(0.6f, 1.1f)});
+            const float edge = std::sqrt(p.x * p.x + p.y * p.y) / std::max(1.0f, R);
+            const float len = (v == 2 ? Hm * r.range(0.55f, 1.0f) * (1.0f - 0.45f * edge) : Hm * r.range(0.7f, 1.0f));
+            for (float s = 0.0f; s < len; s += 0.5f) {
+                p = p + d * 0.5f;
+                if (v == 3) d = pgNorm(d + PgV3{0, 0, 0.03f});
+                const bool end = s > len - 1.5f;
+                g.putf(p, end ? tip : body);
+                if (v == 2 && r.f() < 0.5f) g.putf(p + PgV3{r.range(-1.0f, 1.0f), r.range(-1.0f, 1.0f), 0.0f}, body);
+                // a fork now and then: a short side branch
+                if (r.f() < (v == 2 ? 0.025f : 0.06f)) {
+                    PgV3 q = p, e = pgNorm(d + PgV3{r.range(-0.7f, 0.7f), r.range(-0.7f, 0.7f), 0.2f});
+                    const float fl = (len - s) * 0.6f;
+                    for (float t = 0.0f; t < fl; t += 0.5f) {
+                        q = q + e * 0.5f;
+                        g.putf(q, t > fl - 1.5f ? tip : body);
+                    }
+                }
+            }
+            // a knob at the end
+            if (v == 3)
+                for (int dz = 0; dz <= 1; ++dz)
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx)
+                            if (std::abs(dx) + std::abs(dy) + dz <= 1) g.putf(p + PgV3{float(dx), float(dy), float(dz)}, tip);
+        }
+        // the crust they rise from
+        for (int y = -half; y <= half; ++y)
+            for (int x = -half; x <= half; ++x)
+                if (float(x * x + y * y) <= R * R * (v == 2 ? 0.8f : 0.25f) && r.f() < 0.85f) g.put(x, y, 0, body);
+        ofMirrorBase(g, body);
+        return pgFinish(g, P.pal);
+    }
+    if (v == 4) {
+        static const PgCol kP[4] = {{120, 100, 150}, {150, 112, 80}, {96, 120, 110}, {146, 96, 120}};
+        static const PgCol kR[4] = {{180, 160, 226}, {214, 176, 130}, {160, 200, 180}, {214, 160, 190}};
+        const uint8_t plate = pick(kP), rim = pick(kR);
+        // the stalk
+        const int st = std::max(2, int(Hm * 0.35f));
+        for (int z = 0; z <= st; ++z)
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x)
+                    if (std::abs(x) + std::abs(y) <= 1 + (z == 0)) g.put(x, y, z, plate);
+        // tiers of plates, the widest lowest, each a little tilted and lobed
+        const int tiers = r.irange(2, 3);
+        for (int t = 0; t < tiers; ++t) {
+            const float z0 = float(st) + float(t) * std::max(2.0f, (Hm - float(st)) / float(tiers));
+            const float pr = R * (1.0f - 0.28f * float(t)) * r.range(0.85f, 1.0f);
+            const float ox = r.range(-0.15f, 0.15f) * R, oy = r.range(-0.15f, 0.15f) * R;
+            const float tx = r.range(-0.12f, 0.12f), ty = r.range(-0.12f, 0.12f);
+            for (int y = -half; y <= half; ++y)
+                for (int x = -half; x <= half; ++x) {
+                    const float dx = float(x) - ox * float(t), dy = float(y) - oy * float(t);
+                    const float ang = std::atan2(dy, dx);
+                    const float lim = pr * (0.85f + 0.15f * std::sin(ang * 5.0f + float(t)));
+                    const float dd = std::sqrt(dx * dx + dy * dy);
+                    if (dd > lim) continue;
+                    const int z = int(std::lround(z0 + dx * tx + dy * ty));
+                    g.put(x, y, z, dd > lim - 1.2f ? rim : plate);
+                }
+        }
+        ofMirrorBase(g, plate);
+        return pgFinish(g, P.pal);
+    }
+    if (v == 5) {
+        static const PgCol kS[4] = {{150, 60, 150}, {186, 64, 72}, {200, 120, 60}, {120, 70, 170}};
+        static const PgCol kS2[4] = {{186, 96, 186}, {214, 104, 104}, {228, 160, 90}, {156, 110, 206}};
+        const uint8_t f0 = pick(kS), f1 = pick(kS2);
+        // a flat fan across the current: a half-disc in the plane of `along`
+        const float a = r.range(0.0f, kPgPi);
+        const float ax = std::cos(a), ay = std::sin(a);
+        const float W = R, Hf = Hm;
+        for (int z = 0; z <= H; ++z)
+            for (int s = -half; s <= half; ++s) {
+                const float u = float(s) / std::max(1.0f, W), w = float(z) / std::max(1.0f, Hf);
+                if (u * u + (w - 0.05f) * (w - 0.05f) > 1.0f) continue;
+                // the lattice: two families of lines, and the stem
+                const bool stem = std::abs(s) <= 0 && z <= int(Hf * 0.3f);
+                const int p1 = ((s + z) % 3 + 3) % 3, p2 = ((s - z) % 3 + 3) % 3;
+                if (!stem && p1 != 0 && p2 != 0) continue;
+                const int x = int(std::lround(float(s) * ax)), y = int(std::lround(float(s) * ay));
+                g.put(x, y, z, (stem || w < 0.2f) ? f0 : (r.f() < 0.5f ? f0 : f1));
+            }
+        ofMirrorBase(g, f0);
+        return pgFinish(g, P.pal);
+    }
+    // v == 6: tube sponges
+    static const PgCol kTu[4] = {{226, 120, 48}, {226, 190, 64}, {150, 84, 170}, {214, 96, 70}};
+    static const PgCol kTi[4] = {{196, 96, 36}, {196, 160, 46}, {116, 62, 138}, {178, 72, 52}};
+    const uint8_t t0 = pick(kTu), t1 = pick(kTi);
+    const int nt = r.irange(3, 6);
+    for (int k = 0; k < nt; ++k) {
+        const float a = r.range(0.0f, 2.0f * kPgPi), rr = r.range(0.0f, R * 0.6f);
+        const float cx = std::cos(a) * rr, cy = std::sin(a) * rr;
+        const int th = std::max(3, int(Hm * r.range(0.5f, 1.0f)));
+        const float tr = r.range(1.4f, 2.2f);
+        const float lean = r.range(-0.12f, 0.12f), leanY = r.range(-0.12f, 0.12f);
+        for (int z = 0; z <= th; ++z)
+            for (int y = -3; y <= 3; ++y)
+                for (int x = -3; x <= 3; ++x) {
+                    const float dd = std::sqrt(float(x * x + y * y));
+                    // hollow: the wall only, and the floor of the tube near its foot
+                    if (dd > tr || (dd < tr - 1.1f && z > 1)) continue;
+                    g.put(int(std::lround(cx + float(x) + lean * float(z))), int(std::lround(cy + float(y) + leanY * float(z))), z,
+                          z >= th - 1 ? t1 : t0);
+                }
+    }
+    ofMirrorBase(g, t1);
+    return pgFinish(g, P.pal);
+}
+
+// ============================================================================
+// SEAWEED (user 2026-10-05: "spice up the water in the tropics ... add things
+// that would naturally be on the ocean sand surface. add sea weed"). Hawaii's
+// limu:
+//   0 LIMU KALA     Sargassum: wavy olive-gold strands to two metres, studded
+//                   with little round air bladders, from a dark holdfast
+//   1 SEA GRASS     Halophila: a low bed of short paired blades over the sand
+//   2 SEA LETTUCE   Ulva: bright green ruffled sheets lying low
+//   3 LIMU KOHU     Asparagopsis: a soft red-maroon bush of fine branches
+// ============================================================================
+inline VoxModel ifSeaweed(uint32_t seed, const IfSlot &sl) {
+    PgRng r(seed);
+    const int v = sl.variant;
+    const float R = sl.wide * 5.0f, Hm = sl.size * 10.0f;
+    const int half = int(R) + 3, H = int(Hm) + 3;
+    PgGrid g(half, half, H + 1);
+    OfPal P(g);
+    if (v == 0) {
+        const uint8_t hold = P.wood(PgCol{58, 48, 34});
+        P.leaves();
+        const uint8_t s0 = P.leaf(PgCol{122, 104, 46}), s1 = P.leaf(PgCol{142, 122, 52}), s2 = P.leaf(PgCol{98, 86, 40});
+        const uint8_t blad = P.leaf(PgCol{170, 146, 64});
+        const int ns = r.irange(5, 9);
+        for (int k = 0; k < ns; ++k) {
+            const float a = r.range(0.0f, 2.0f * kPgPi), rr = r.range(0.0f, R * 0.4f);
+            PgV3 p{std::cos(a) * rr, std::sin(a) * rr, 0.0f};
+            g.putf(p, hold);
+            const float len = Hm * r.range(0.55f, 1.0f), ph = r.range(0.0f, 6.0f), sway = r.range(0.6f, 1.6f);
+            const float dx = r.range(-0.15f, 0.15f), dy = r.range(-0.15f, 0.15f);
+            for (float s = 0.0f; s < len; s += 0.5f) {
+                p = PgV3{p.x + dx * 0.5f + 0.35f * std::sin(s * 0.45f + ph) * sway * 0.5f, p.y + dy * 0.5f, s};
+                g.putf(p, r.f() < 0.4f ? s0 : (r.f() < 0.6f ? s1 : s2));
+                // leaflets and bladders off the strand
+                if (r.f() < 0.35f) g.putf(p + PgV3{r.range(-1.2f, 1.2f), r.range(-1.2f, 1.2f), 0.0f}, r.f() < 0.3f ? blad : s1);
+            }
+        }
+        ofStripGround(g);
+        ofMirrorBase(g, hold);
+        return pgFinish(g, P.pal);
+    }
+    if (v == 1) {
+        const uint8_t root = P.wood(PgCol{150, 138, 108});
+        P.leaves();
+        const uint8_t b0 = P.leaf(PgCol{70, 120, 60}), b1 = P.leaf(PgCol{92, 140, 70}), b2 = P.leaf(PgCol{60, 100, 56});
+        g.put(0, 0, 0, root);
+        for (int y = -half; y <= half; ++y)
+            for (int x = -half; x <= half; ++x) {
+                const float e = std::sqrt(float(x * x + y * y)) / std::max(1.0f, R);
+                // a patchy bed, thinning at its edge
+                if (e > 1.0f || r.f() > 0.55f * (1.0f - e * e) + 0.05f) continue;
+                const int h = std::max(1, int(Hm * r.range(0.4f, 1.0f) * (1.0f - 0.5f * e)));
+                const uint8_t c = r.f() < 0.4f ? b0 : (r.f() < 0.6f ? b1 : b2);
+                for (int z = 1; z <= h; ++z) g.put(x, y, z, c);
+            }
+        ofMirrorBase(g, root);
+        return pgFinish(g, P.pal);
+    }
+    if (v == 2) {
+        const uint8_t root = P.wood(PgCol{60, 96, 46});
+        P.leaves();
+        const uint8_t u0 = P.leaf(PgCol{96, 176, 72}), u1 = P.leaf(PgCol{126, 198, 88}), u2 = P.leaf(PgCol{78, 150, 60});
+        g.put(0, 0, 0, root);
+        const uint32_t ns = seed ^ 0x51A7u;
+        for (int y = -half; y <= half; ++y)
+            for (int x = -half; x <= half; ++x) {
+                const float e = std::sqrt(float(x * x + y * y)) / std::max(1.0f, R);
+                if (e > 1.0f) continue;
+                // ruffled: a sheet whose height follows a noise, with holes
+                const float n = ifNoise3(float(x) * 0.35f, float(y) * 0.35f, 0.0f, ns);
+                if (n < -0.25f) continue;
+                const int z = 1 + int((n + 0.25f) * Hm * 0.9f * (1.0f - e));
+                g.put(x, y, z, n > 0.4f ? u1 : (n > 0.0f ? u0 : u2));
+                if (r.f() < 0.3f) g.put(x, y, std::max(1, z - 1), u2);
+            }
+        ofMirrorBase(g, root);
+        return pgFinish(g, P.pal);
+    }
+    // v == 3: limu kohu, a soft red bush
+    const uint8_t root = P.wood(PgCol{96, 40, 44});
+    P.leaves();
+    const uint8_t k0 = P.leaf(PgCol{150, 48, 62}), k1 = P.leaf(PgCol{180, 70, 84}), k2 = P.leaf(PgCol{120, 36, 54});
+    g.put(0, 0, 0, root);
+    const int nb = r.irange(8, 14);
+    for (int k = 0; k < nb; ++k) {
+        const float a = r.range(0.0f, 2.0f * kPgPi);
+        PgV3 p{0, 0, 0}, d = pgNorm(PgV3{std::cos(a) * 0.7f, std::sin(a) * 0.7f, 1.0f});
+        const float len = Hm * r.range(0.6f, 1.1f);
+        for (float s = 0.0f; s < len; s += 0.5f) {
+            p = p + d * 0.5f;
+            d = pgNorm(d + PgV3{r.range(-0.2f, 0.2f), r.range(-0.2f, 0.2f), 0.02f});
+            g.putf(p, r.f() < 0.4f ? k0 : (r.f() < 0.6f ? k1 : k2));
+            if (r.f() < 0.4f) g.putf(p + PgV3{r.range(-1.0f, 1.0f), r.range(-1.0f, 1.0f), r.range(0.0f, 1.0f)}, k1);
+        }
+    }
+    ofStripGround(g);
+    ofMirrorBase(g, root);
+    return pgFinish(g, P.pal);
+}
+
+// ============================================================================
+// THE SEA FLOOR'S SMALL THINGS: what lies on the sand between the reef heads
+//   0 SEA URCHINS   a few: the black long-spined (wana) or the collector, purple-
+//                   black with white-tipped spines
+//   1 SEA STARS     one to three five-armed stars, flat on the sand
+//   2 SEA CUCUMBER  a long warty lump, dark brown or black, lying along the bed
+//   3 RUBBLE        broken coral, white and pink, with shells (cowries) in it
+// ============================================================================
+inline VoxModel ifSeabed(uint32_t seed, const IfSlot &sl) {
+    PgRng r(seed);
+    const int v = sl.variant;
+    const float R = sl.wide * 5.0f;
+    const int half = int(R) + 3;
+    PgGrid g(half, half, 6);
+    OfPal P(g);
+    auto spot = [&](float rad) {
+        const float a = r.range(0.0f, 2.0f * kPgPi), rr = r.range(0.0f, rad);
+        return PgV3{std::cos(a) * rr, std::sin(a) * rr, 0.0f};
+    };
+    if (v == 0) {
+        const bool wana = r.f() < 0.6f;
+        const uint8_t body = P.wood(wana ? PgCol{28, 22, 30} : PgCol{70, 40, 80});
+        const uint8_t spine = P.wood(wana ? PgCol{40, 34, 46} : PgCol{226, 220, 214});
+        const int n = r.irange(2, 4);
+        for (int k = 0; k < n; ++k) {
+            const PgV3 c = spot(R * 0.7f);
+            const int cx = int(std::lround(c.x)), cy = int(std::lround(c.y));
+            // a round test, one voxel, ringed by spines out two (wana: three, and up)
+            g.put(cx, cy, 0, body), g.put(cx, cy, 1, body);
+            const int L = wana ? 3 : 2;
+            for (int s = 1; s <= L; ++s) {
+                g.put(cx + s, cy, 1, spine), g.put(cx - s, cy, 1, spine);
+                g.put(cx, cy + s, 1, spine), g.put(cx, cy - s, 1, spine);
+                if (s < L) {
+                    g.put(cx + s, cy + s, 1 + s / 2, spine), g.put(cx - s, cy - s, 1 + s / 2, spine);
+                    g.put(cx + s, cy - s, 1 + s / 2, spine), g.put(cx - s, cy + s, 1 + s / 2, spine);
+                }
+                g.put(cx, cy, 1 + s, spine);
+            }
+        }
+        ofMirrorBase(g, body);
+        return pgFinish(g, P.pal);
+    }
+    if (v == 1) {
+        static const PgCol kStar[4] = {{214, 96, 44}, {190, 50, 48}, {70, 100, 176}, {226, 160, 60}};
+        const int n = r.irange(1, 3);
+        uint8_t first = 0;
+        for (int k = 0; k < n; ++k) {
+            const PgCol c0 = kStar[r.irange(0, 3)];
+            const uint8_t c = P.wood(c0), dot = P.wood(PgCol{uint8_t(std::min(255, c0.r + 30)), uint8_t(std::min(255, c0.g + 30)), uint8_t(std::min(255, c0.b + 30))});
+            if (!first) first = c;
+            const PgV3 o = spot(R * 0.6f);
+            const float a0 = r.range(0.0f, 2.0f * kPgPi), L = r.range(2.0f, 3.2f);
+            g.putf(o, c);
+            for (int arm = 0; arm < 5; ++arm) {
+                const float a = a0 + float(arm) * 2.0f * kPgPi / 5.0f;
+                for (float s = 0.5f; s <= L; s += 0.5f) g.putf(o + PgV3{std::cos(a) * s, std::sin(a) * s, 0.0f}, s > L - 0.6f ? dot : c);
+            }
+        }
+        ofMirrorBase(g, first);
+        return pgFinish(g, P.pal);
+    }
+    if (v == 2) {
+        const bool black = r.f() < 0.5f;
+        const uint8_t b0 = P.wood(black ? PgCol{30, 28, 26} : PgCol{86, 62, 42}), b1 = P.wood(black ? PgCol{48, 44, 40} : PgCol{112, 84, 56});
+        const int n = r.irange(1, 2);
+        for (int k = 0; k < n; ++k) {
+            const PgV3 o = spot(R * 0.4f);
+            const float a = r.range(0.0f, kPgPi), L = r.range(2.5f, 4.0f);
+            for (float s = -L; s <= L; s += 0.5f) {
+                const PgV3 p = o + PgV3{std::cos(a) * s, std::sin(a) * s, 0.0f};
+                g.putf(p, b0);
+                g.putf(p + PgV3{-std::sin(a), std::cos(a), 0.0f}, b0);
+                if (std::fabs(s) < L - 1.0f) g.putf(p + PgV3{0, 0, 1}, r.f() < 0.3f ? b1 : b0);
+            }
+        }
+        ofMirrorBase(g, b0);
+        return pgFinish(g, P.pal);
+    }
+    // v == 3: rubble and shells
+    const uint8_t w0 = P.wood(PgCol{232, 226, 214}), w1 = P.wood(PgCol{210, 200, 186}), pk = P.wood(PgCol{222, 170, 168});
+    const uint8_t cow = P.wood(PgCol{170, 120, 70}), cow2 = P.wood(PgCol{236, 214, 180});
+    const int n = int(R * R * 0.5f) + 4;
+    for (int k = 0; k < n; ++k) {
+        const PgV3 p = spot(R);
+        const float u = r.f();
+        const uint8_t c = u < 0.45f ? w0 : u < 0.75f ? w1 : u < 0.9f ? pk : (u < 0.95f ? cow : cow2);
+        g.putf(p, c);
+        // a branch fragment lies along the sand, two or three voxels
+        if (u < 0.5f && r.f() < 0.5f) {
+            const float a = r.range(0.0f, 2.0f * kPgPi);
+            g.putf(p + PgV3{std::cos(a), std::sin(a), 0.0f}, c);
+            if (r.f() < 0.5f) g.putf(p + PgV3{std::cos(a) * 2.0f, std::sin(a) * 2.0f, 0.0f}, c);
+        }
+    }
+    ofMirrorBase(g, w1);
+    return pgFinish(g, P.pal);
+}
+
 inline VoxModel ifGrow(uint32_t seed, int slot) {
     const IfSlot &sl = kIfSlots[size_t(slot)];
     const uint32_t s = pgHash(seed * 31u + 0x15F1u + uint32_t(slot));
@@ -806,6 +1214,9 @@ inline VoxModel ifGrow(uint32_t seed, int slot) {
         case kIfCoontie: return ifCoontie(s, sl);
         case kIfLeatherFern: return ifLeatherFern(s, sl);
         case kIfBasalt: return ifBasalt(s, sl);
+        case kIfCoral: return ifCoral(s, sl);
+        case kIfSeaweed: return ifSeaweed(s, sl);
+        case kIfSeabed: return ifSeabed(s, sl);
         default: return ifCordgrass(s, sl);
     }
 }

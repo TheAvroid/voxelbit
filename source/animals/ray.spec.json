@@ -1,0 +1,17 @@
+{
+ "exclude": [],
+ "surface": true,
+ "texture": "../textures/manta_albedo_15.png",
+ "clips": {
+  "swim": {
+   "action": "manta_ray_armature|manta_ray_armature|ArmatureAction",
+   "frames": 16,
+   "range": [237, 352]
+  },
+  "idle": {
+   "action": "manta_ray_armature|manta_ray_armature|ArmatureAction",
+   "frames": 1,
+   "range": [237, 238]
+  }
+ }
+}

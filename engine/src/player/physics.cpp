@@ -1,0 +1,787 @@
+// ---------------------------------------------------------------------------
+// physics.cpp -- the BODIES of Physics's longer methods.
+//
+// Declared in player/physics.h, which keeps every member, every comment and every
+// default argument -- read that first. tools/outline.py moved the bodies here
+// on 2026-10-04 so that an edit to one recompiles this file, not the engine.
+// ---------------------------------------------------------------------------
+#include "player/physics.h"
+
+namespace v2 {
+
+bool Physics::init() {
+#if !V2_HAS_PHYSX
+    status_ = "built without PhysX";
+    return false;
+#else
+    foundation_ = PxCreateFoundation(PX_PHYSICS_VERSION, allocator_, errors_);
+    if (!foundation_) {
+        status_ = "PxCreateFoundation failed";
+        return false;
+    }
+    // No PVD: it is a debugger connection over a socket, and this build
+    // does not include the runtime for it (see build_physx.bat).
+    physics_ = PxCreatePhysics(PX_PHYSICS_VERSION, *foundation_, physx::PxTolerancesScale(),
+                               false, nullptr);
+    if (!physics_) {
+        status_ = "PxCreatePhysics failed";
+        return false;
+    }
+
+    physx::PxSceneDesc desc(physics_->getTolerancesScale());
+    // -------------------------------------------------------------------
+    // 20, NOT 9.81, AND THE REST OF THE ENGINE IS WHY.
+    //
+    // Player::gravity is 20 m/s^2 and has been since it was ported -- v1's
+    // GRAVITY of 200 voxels, with its own note: "Real gravity makes a jump
+    // feel like a moon". Everything the player feels is tuned around that
+    // number. The SOLVER was left at Earth's, so a felled tree fell at half
+    // the rate the man watching it does.
+    //
+    // v1 hit this exact complaint from the other side and recorded it:
+    // "the trees seem to have space like gravity" / "make it more
+    // realistic", and its fix was to stop scaling gravity down for the
+    // falling trunk. Ours was never scaled -- it was simply a different
+    // gravity from the game's -- and it reads the same way: a severed trunk
+    // that hangs.
+    // -------------------------------------------------------------------
+    // ...AND NOW kGravity, REAL (user 2026-09-30) -- see core/physrules.h.
+    desc.gravity = physx::PxVec3(0.0f, -kGravity, 0.0f);
+    // TWO WORKER THREADS, not as many as the machine has. The chunk mesher
+    // already owns a pool and is the thing actually competing for cores;
+    // handing PhysX a thread per core would have the two fighting over the
+    // same frame, and a character controller is not the load that needs it.
+    dispatcher_ = physx::PxDefaultCpuDispatcherCreate(2);
+    desc.cpuDispatcher = dispatcher_;
+    desc.filterShader = v2LooseFilter;   // see the note above it
+    // CONTINUOUS, because the things falling here are small and the things
+    // they fall past are thin. A chip is 30 cm and reaches 5 m/s inside a
+    // second, which is more than a third of its own size in one 60 Hz step
+    // -- discrete collision lets it pass through the lip it was resting on.
+    desc.flags |= physx::PxSceneFlag::eENABLE_CCD;
+    scene_ = physics_->createScene(desc);
+    if (!scene_) {
+        status_ = "createScene failed";
+        return false;
+    }
+
+    material_ = physics_->createMaterial(0.6f, 0.5f, 0.1f);
+    // STONE ON STONE, which is what makes it read as rock rather than as a
+    // prop. High friction so a chip grips the face it lands on and does not
+    // skate down it, and almost no restitution because granite does not
+    // bounce -- a chip that bounces is the single loudest tell that a
+    // physics body is not a rock.
+    stone_ = physics_->createMaterial(0.85f, 0.72f, 0.03f);
+    // WOOD ON EARTH. A felled trunk digs in and stays where it lands; it
+    // does not skid and it certainly does not bounce.
+    timber_ = physics_->createMaterial(0.75f, 0.62f, 0.0f);
+    // ...AND IT MEANS IT. PhysX AVERAGES the two materials' restitution by
+    // default, so timber's 0 met the ground's 0.1 as 0.05 -- a trunk
+    // landing on its crown still sprang. MIN makes the log's 0 win.
+    timber_->setRestitutionCombineMode(physx::PxCombineMode::eMIN);
+    controllers_ = PxCreateControllerManager(*scene_);
+    if (!controllers_) {
+        status_ = "PxCreateControllerManager failed";
+        return false;
+    }
+
+    ready_ = true;
+    status_ = "scene up, CPU solver, 2 worker threads";
+    return true;
+#endif
+}
+
+bool Physics::setGroundPatch(const int16_t *heightVox, int n, int i0, int j0, float voxelM,
+                        int stepVox) {
+#if !V2_HAS_PHYSX
+    (void)heightVox; (void)n; (void)i0; (void)j0; (void)voxelM; (void)stepVox;
+    return false;
+#else
+    if (!ready_ || !heightVox || n <= 1) return false;
+    std::vector<physx::PxHeightFieldSample> samples(size_t(n) * size_t(n));
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            physx::PxHeightFieldSample &sm = samples[size_t(i) * size_t(n) + size_t(j)];
+            sm.height = physx::PxI16(heightVox[size_t(i) + size_t(j) * size_t(n)]);
+            sm.materialIndex0 = 0;
+            sm.materialIndex1 = 0;
+        }
+    physx::PxHeightFieldDesc hd;
+    hd.format = physx::PxHeightFieldFormat::eS16_TM;
+    hd.nbColumns = physx::PxU32(n);
+    hd.nbRows = physx::PxU32(n);
+    hd.samples.data = samples.data();
+    hd.samples.stride = sizeof(physx::PxHeightFieldSample);
+    physx::PxHeightField *hf = PxCreateHeightField(hd, physics_->getPhysicsInsertionCallback());
+    if (!hf) return false;
+
+    if (groundActor_) {
+        scene_->removeActor(*groundActor_);
+        groundActor_->release();
+        groundActor_ = nullptr;
+    }
+    // heightScale turns the int16 sample into metres; the two axis scales
+    // turn a sample index into one. The heights are still voxels, so that
+    // scale stays the voxel -- but a sample is now `stepVox` of them apart.
+    const float axisM = voxelM * float(stepVox < 1 ? 1 : stepVox);
+    const physx::PxHeightFieldGeometry geo(hf, physx::PxMeshGeometryFlags(), voxelM, axisM,
+                                           axisM);
+    groundActor_ = physics_->createRigidStatic(
+        physx::PxTransform(physx::PxVec3(float(i0) * voxelM, 0.0f, float(j0) * voxelM)));
+    groundStep_ = (stepVox < 1) ? 1 : stepVox;
+    physx::PxRigidActorExt::createExclusiveShape(*groundActor_, geo, *material_);
+    scene_->addActor(*groundActor_);
+    hf->release();   // the shape holds its own reference now
+    groundI0_ = i0;
+    groundJ0_ = j0;
+    groundN_ = n;
+    return true;
+#endif
+}
+
+int Physics::addBox(const Vec3 &centre, const Vec3 &half, const Vec3 &vel, const Vec3 &spin,
+               float density, bool kinematic, float yawRad,
+               int ignoreStatic) {
+#if !V2_HAS_PHYSX
+    (void)centre; (void)half; (void)vel; (void)spin; (void)density;
+    return -1;
+#else
+    if (!ready_) return -1;
+    // BORN ALREADY TURNED. A piece cut out of a placed model is stored in
+    // that model's voxel axes, so it lines up with the hole it came from
+    // only if it starts wearing the model's own quarter turn.
+    physx::PxRigidDynamic *a = physics_->createRigidDynamic(
+        physx::PxTransform(physx::PxVec3(centre.x, centre.y, centre.z),
+                           physx::PxQuat(yawRad, physx::PxVec3(0.0f, 1.0f, 0.0f))));
+    if (!a) return -1;
+    const physx::PxVec3 h(half.x < 0.02f ? 0.02f : half.x, half.y < 0.02f ? 0.02f : half.y,
+                          half.z < 0.02f ? 0.02f : half.z);
+    physx::PxShape *bs =
+        physx::PxRigidActorExt::createExclusiveShape(*a, physx::PxBoxGeometry(h), *material_);
+    // The rock this came out of, so the pair is suppressed -- see
+    // v2LooseFilter. Everything else it meets is collided with normally.
+    if (bs && ignoreStatic >= 0)
+        bs->setSimulationFilterData(
+            physx::PxFilterData(0, physx::PxU32(ignoreStatic + 1), 0, 0));
+    physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
+    tagDensity(a, density);
+    if (kinematic) {
+        a->setRigidBodyFlag(physx::PxRigidBodyFlag::eKINEMATIC, true);
+    } else {
+        a->setLinearVelocity(physx::PxVec3(vel.x, vel.y, vel.z));
+        a->setAngularVelocity(physx::PxVec3(spin.x, spin.y, spin.z));
+    }
+    // A chip that has landed should stop looking busy; without this they
+    // buzz against the height field for as long as they exist.
+    a->setSleepThreshold(0.05f);
+    // BORN INSIDE THE ROCK IT CAME OFF, so depenetration has real work to
+    // do on the first frames. Left at its default the solver evicts the
+    // piece at several metres a second, which reads as the chunk being
+    // spat out. A slow push looks like it is coming loose.
+    a->setMaxDepenetrationVelocity(0.6f);
+    scene_->addActor(*a);
+    for (size_t k = 0; k < bodies_.size(); ++k)
+        if (!bodies_[k]) { bodies_[k] = a; return int(k); }
+    bodies_.push_back(a);
+    return int(bodies_.size()) - 1;
+#endif
+}
+
+void Physics::setPose(int h, const Vec3 &p, const float *quat) {
+#if V2_HAS_PHYSX
+    if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+    const physx::PxQuat q = quat ? physx::PxQuat(quat[0], quat[1], quat[2], quat[3])
+                                 : physx::PxQuat(physx::PxIdentity);
+    physx::PxRigidDynamic *a = bodies_[size_t(h)];
+    // -- A TARGET IS ONLY FOR A KINEMATIC BODY THE SOLVER IS RUNNING ------
+    //
+    // THIS WAS THE CRASH IN --fell-test (PhysX_64 + 0x11F1A3, "read of
+    // 0xC0", five of them in v2-crash.log). A shatter piece is shown out of
+    // the simulation and woken a few a frame (see World::wake_), and one the
+    // player absorbed in between was driven here: setKinematicTarget on an
+    // actor with eDISABLE_SIMULATION has no simulation object behind it, and
+    // the release DLL does not check -- the checked build's "not allowed"
+    // is compiled out, and what is left reads through a null. The same goes
+    // for a body that is not kinematic. Both are TELEPORTS, which is all
+    // an unsolved body can take.
+    const bool disabled = a->getActorFlags() & physx::PxActorFlag::eDISABLE_SIMULATION;
+    const bool kinematic = a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC;
+    const physx::PxTransform t(physx::PxVec3(p.x, p.y, p.z), q);
+    if (disabled || !kinematic) a->setGlobalPose(t);
+    else a->setKinematicTarget(t);
+#else
+    (void)h; (void)p; (void)quat;
+#endif
+}
+
+void Physics::clampAbove(int h, float minCentreY) {
+#if V2_HAS_PHYSX
+    if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+    physx::PxRigidDynamic *a = bodies_[size_t(h)];
+    physx::PxTransform t = a->getGlobalPose();
+    if (t.p.y >= minCentreY) return;
+    t.p.y = minCentreY;
+    a->setGlobalPose(t);
+    if (!(a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC)) {
+        physx::PxVec3 v = a->getLinearVelocity();
+        if (v.y < 0.0f) v.y = 0.0f;
+        // ...and shed some of the slide, or a chip skates along the surface
+        // it was just stopped by.
+        v.x *= 0.6f;
+        v.z *= 0.6f;
+        a->setLinearVelocity(v);
+    }
+#else
+    (void)h; (void)minCentreY;
+#endif
+}
+
+int Physics::addStaticHeightField(const int16_t *colTop, int sx, int sz, float voxelM,
+                             const Vec3 &origin, float yawRad) {
+#if !V2_HAS_PHYSX
+    (void)colTop; (void)sx; (void)sz; (void)voxelM; (void)origin; (void)yawRad;
+    return -1;
+#else
+    if (!ready_ || !colTop || sx <= 1 || sz <= 1) return -1;
+    // NOT CACHED BY POINTER, AND THAT IS THE WHOLE NOTE.
+    //
+    // This used to keep a PxHeightField per colTop address, so the twenty
+    // five placements of one boulder shared a field. But a DAMAGED rock
+    // re-measures its own colTop -- refitSolid assigns the vector, which
+    // frees the old buffer -- and the cache went on holding an entry under
+    // a dead address. The next allocation to land on that address brought
+    // back a field of the wrong dimensions, and PhysX read off the end of
+    // it. It crashed on the blow AFTER the one that broke the rock.
+    //
+    // Building one per actor costs a few hundred kilobytes for the handful
+    // of models near the player and cannot alias anything.
+    std::vector<physx::PxHeightFieldSample> samples(size_t(sx) * size_t(sz));
+    int solidCols = 0;
+    for (int z = 0; z < sz; ++z)
+        for (int x = 0; x < sx; ++x) {
+            physx::PxHeightFieldSample &sm = samples[size_t(x) * size_t(sz) + size_t(z)];
+            // A column with nothing in it is a HOLE, not a floor at zero:
+            // otherwise the model's bounding box becomes a slab you cannot
+            // fall past.
+            const int16_t h = colTop[size_t(x) + size_t(z) * size_t(sx)];
+            sm.height = physx::PxI16(h);
+            sm.materialIndex0 = (h > 0) ? 0 : physx::PxHeightFieldMaterial::eHOLE;
+            sm.materialIndex1 = (h > 0) ? 0 : physx::PxHeightFieldMaterial::eHOLE;
+            if (h > 0) ++solidCols;
+        }
+    // Nothing solid anywhere: not a surface, and a field of pure holes is
+    // not worth an actor.
+    if (solidCols == 0) return -1;
+
+    physx::PxHeightFieldDesc hd;
+    hd.format = physx::PxHeightFieldFormat::eS16_TM;
+    hd.nbRows = physx::PxU32(sx);
+    hd.nbColumns = physx::PxU32(sz);
+    hd.samples.data = samples.data();
+    hd.samples.stride = sizeof(physx::PxHeightFieldSample);
+    physx::PxHeightField *hf = PxCreateHeightField(hd, physics_->getPhysicsInsertionCallback());
+    if (!hf) return -1;
+
+    const physx::PxHeightFieldGeometry geo(hf, physx::PxMeshGeometryFlags(), voxelM, voxelM,
+                                           voxelM);
+    physx::PxRigidStatic *a = physics_->createRigidStatic(physx::PxTransform(
+        physx::PxVec3(origin.x, origin.y, origin.z),
+        physx::PxQuat(yawRad, physx::PxVec3(0.0f, 1.0f, 0.0f))));
+    if (!a) return -1;
+    physx::PxRigidActorExt::createExclusiveShape(*a, geo, *material_);
+    scene_->addActor(*a);
+    hf->release();   // the shape holds its own reference now
+    for (size_t k = 0; k < statics_.size(); ++k)
+        if (!statics_[k]) { statics_[k] = a; return int(k); }
+    statics_.push_back(a);
+    return int(statics_.size()) - 1;
+#endif
+}
+
+int Physics::addStaticConvex(const int16_t *colTop, int sx, int sz, float voxelM, const Vec3 &origin,
+                        float yawRad) {
+#if !V2_HAS_PHYSX
+    (void)colTop; (void)sx; (void)sz; (void)voxelM; (void)origin; (void)yawRad;
+    return -1;
+#else
+    if (!ready_ || !colTop || sx <= 1 || sz <= 1) return -1;
+    // FEED IT PLENTY. The 255-vertex limit is on the HULL PhysX computes,
+    // not on the cloud it is given -- so sampling coarsely to stay under it
+    // was solving a problem that does not exist, and solving it badly: a
+    // boulder 198 voxels across was sampled every 19th column, a 1.9 m grid
+    // over a 20 m rock, and the hull of those few points fell well inside
+    // the stone near its edges. A chip cut there was born OUTSIDE the hull
+    // and fell straight past it. Measured: two bites on one rock, one with
+    // a static under it and one with nothing at all.
+    //
+    // 64 samples a side is a 30 cm grid on the biggest rock here, and PhysX
+    // reduces whatever that yields to its own limit.
+    const int stride = (sx > sz ? sx : sz) / 64 + 1;
+    std::vector<physx::PxVec3> pts;
+    pts.reserve(256);
+    for (int z = 0; z < sz; z += stride)
+        for (int x = 0; x < sx; x += stride) {
+            const int h = int(colTop[size_t(x) + size_t(z) * size_t(sx)]);
+            if (h <= 0) continue;
+            pts.push_back(physx::PxVec3(float(x) * voxelM, float(h) * voxelM, float(z) * voxelM));
+            pts.push_back(physx::PxVec3(float(x) * voxelM, 0.0f, float(z) * voxelM));
+        }
+    if (pts.size() < 8) return -1;   // nothing solid enough to be a shape
+    ++convexTried_;
+
+    physx::PxConvexMeshDesc cd;
+    cd.points.count = physx::PxU32(pts.size());
+    cd.points.stride = sizeof(physx::PxVec3);
+    cd.points.data = pts.data();
+    cd.flags = physx::PxConvexFlag::eCOMPUTE_CONVEX;
+    physx::PxCookingParams cp(physics_->getTolerancesScale());
+    physx::PxConvexMesh *cm =
+        PxCreateConvexMesh(cp, cd, physics_->getPhysicsInsertionCallback());
+    if (!cm) return -1;
+
+    physx::PxRigidStatic *a = physics_->createRigidStatic(physx::PxTransform(
+        physx::PxVec3(origin.x, origin.y, origin.z),
+        physx::PxQuat(yawRad, physx::PxVec3(0.0f, 1.0f, 0.0f))));
+    if (!a) { cm->release(); return -1; }
+    physx::PxShape *sh = physx::PxRigidActorExt::createExclusiveShape(
+        *a, physx::PxConvexMeshGeometry(cm), *material_);
+    // ITS OWN ID, so a piece cut out of it can say which rock to ignore.
+    // Slot+1, because zero means "not a rock" to the filter.
+    const physx::PxU32 rockId = physx::PxU32(statics_.size() + 1);
+    if (sh) sh->setSimulationFilterData(physx::PxFilterData(rockId, 0, 0, 0));
+    scene_->addActor(*a);
+    cm->release();   // the shape holds its own reference now
+    ++convexMade_;
+    for (size_t k = 0; k < statics_.size(); ++k)
+        if (!statics_[k]) { statics_[k] = a; return int(k); }
+    statics_.push_back(a);
+    return int(statics_.size()) - 1;
+#endif
+}
+
+int Physics::addStaticBoxes(const VoxBox *boxes, int n, bool holdsTrees) {
+#if !V2_HAS_PHYSX
+    (void)boxes; (void)n; (void)holdsTrees;
+    return -1;
+#else
+    if (!ready_ || !boxes || n <= 0) return -1;
+    physx::PxRigidStatic *a = physics_->createRigidStatic(physx::PxTransform(physx::PxIdentity));
+    if (!a) return -1;
+    for (int k = 0; k < n; ++k) {
+        const VoxBox &b = boxes[k];
+        physx::PxShape *sh = physics_->createShape(
+            physx::PxBoxGeometry(b.hx, b.hy, b.hz), *stone_, true);
+        if (!sh) continue;
+        sh->setLocalPose(physx::PxTransform(physx::PxVec3(b.cx, b.cy, b.cz)));
+        sh->setSimulationFilterData(physx::PxFilterData(0, 0, 1u, holdsTrees ? 1u : 0u));
+        a->attachShape(*sh);
+        sh->release();   // the actor holds it now
+    }
+    if (a->getNbShapes() == 0) { a->release(); return -1; }
+    scene_->addActor(*a);
+    for (size_t k = 0; k < statics_.size(); ++k)
+        if (!statics_[k]) { statics_[k] = a; return int(k); }
+    statics_.push_back(a);
+    return int(statics_.size()) - 1;
+#endif
+}
+
+int Physics::addChunkBody(const Vec3 *pts, int n, const Vec3 &centre, float yawRad, float density) {
+#if !V2_HAS_PHYSX
+    (void)pts; (void)n; (void)centre; (void)yawRad; (void)density;
+    return -1;
+#else
+    if (!ready_ || !pts || n < 8) return -1;
+    ++convexTried_;
+    // NOT `cloud(size_t(n))`. That is a function declaration -- the most
+    // vexing parse -- and the error it gives names the subscript below it.
+    std::vector<physx::PxVec3> cloud;
+    cloud.resize(size_t(n));
+    for (int k = 0; k < n; ++k) cloud[size_t(k)] = physx::PxVec3(pts[k].x, pts[k].y, pts[k].z);
+
+    physx::PxConvexMeshDesc cd;
+    cd.points.count = physx::PxU32(cloud.size());
+    cd.points.stride = sizeof(physx::PxVec3);
+    cd.points.data = cloud.data();
+    cd.flags = physx::PxConvexFlag::eCOMPUTE_CONVEX | physx::PxConvexFlag::eFAST_INERTIA_COMPUTATION;
+    // A CHIP DOES NOT NEED A HUNDRED FACES. Twenty-four is enough to roll
+    // convincingly and keeps both the cook and the contact generation
+    // cheap; the shape is a rough ball either way.
+    cd.vertexLimit = 24;
+    physx::PxCookingParams cp(physics_->getTolerancesScale());
+    cp.suppressTriangleMeshRemapTable = true;
+    physx::PxConvexMesh *cm =
+        PxCreateConvexMesh(cp, cd, physics_->getPhysicsInsertionCallback());
+    if (!cm) return -1;
+
+    // BORN ALREADY TURNED, because the hull is in the model's voxel axes
+    // and the hole it has to fit is in the world's. Same quarter turn the
+    // drawn mesh wears.
+    physx::PxRigidDynamic *a = physics_->createRigidDynamic(
+        physx::PxTransform(physx::PxVec3(centre.x, centre.y, centre.z),
+                           physx::PxQuat(yawRad, physx::PxVec3(0.0f, 1.0f, 0.0f))));
+    if (!a) { cm->release(); return -1; }
+    physx::PxShape *sh = physx::PxRigidActorExt::createExclusiveShape(
+        *a, physx::PxConvexMeshGeometry(cm), *stone_);
+    cm->release();
+    if (!sh) { a->release(); return -1; }
+    physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
+    tagDensity(a, density);
+    a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
+    // IT NEVER GOES COMPLETELY STILL. A chip is collected half a second
+    // after it comes loose, and a body that falls asleep in that time sits
+    // frozen for the rest of it -- which is the "wobbles and then stops"
+    // this used to do. Sleeping off, and barely any angular damping, so
+    // what motion the fall gave it stays with it until it is picked up.
+    a->setSleepThreshold(0.0f);
+    a->setAngularDamping(0.02f);
+    a->setLinearDamping(0.01f);
+    // The piece is NOT born penetrating anything -- the window has the hole
+    // in it -- so this is only a guard against a rebuilt window catching it
+    // mid-fall. Slow enough that a correction reads as settling.
+    a->setMaxDepenetrationVelocity(1.5f);
+    a->setSolverIterationCounts(8, 4);
+    scene_->addActor(*a);
+    ++convexMade_;
+    for (size_t k = 0; k < bodies_.size(); ++k)
+        if (!bodies_[k]) { bodies_[k] = a; return int(k); }
+    bodies_.push_back(a);
+    return int(bodies_.size()) - 1;
+#endif
+}
+
+int Physics::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad,
+                        float density, const float *quat) {
+#if !V2_HAS_PHYSX
+    (void)boxes; (void)n; (void)origin; (void)yawRad; (void)density; (void)quat;
+    return -1;
+#else
+    if (!ready_ || !boxes || n <= 0) return -1;
+    const physx::PxQuat rot = quat ? physx::PxQuat(quat[0], quat[1], quat[2], quat[3])
+                                   : physx::PxQuat(yawRad, physx::PxVec3(0.0f, 1.0f, 0.0f));
+    physx::PxRigidDynamic *a = physics_->createRigidDynamic(
+        physx::PxTransform(physx::PxVec3(origin.x, origin.y, origin.z), rot));
+    if (!a) return -1;
+    for (int k = 0; k < n; ++k) {
+        const VoxBox &b = boxes[k];
+        physx::PxShape *sh =
+            physics_->createShape(physx::PxBoxGeometry(b.hx, b.hy, b.hz), *timber_, true);
+        if (!sh) continue;
+        sh->setLocalPose(physx::PxTransform(physx::PxVec3(b.cx, b.cy, b.cz)));
+        a->attachShape(*sh);
+        sh->release();
+    }
+    if (a->getNbShapes() == 0) { a->release(); return -1; }
+    physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
+    tagDensity(a, density);
+    a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
+    a->setSleepThreshold(0.05f);
+    // A THUMP, NOT A CARTWHEEL. Traced landing a felled pine: the impact
+    // put 12.67 rad/s into a body that had been turning at 1.5, and it
+    // cartwheeled for seven seconds before it settled. A trunk is long and
+    // thin, so a hard contact at one end is an enormous lever, and PhysX is
+    // right about all of it -- it is just not what a tree does. Capping the
+    // turn rate and damping it hard is the difference between a tree coming
+    // down and a tree being thrown.
+    // -- ...BUT IT KEEPS ITS MOMENTUM (user 2026-09-29: "can you add
+    //    momentum to the falling trees? all rigid bodies that fall should
+    //    have momentum") ---------------------------------------------------
+    // 0.55 angular and 0.10 linear damping drained a fall the whole way
+    // down -- a tree went over as if through syrup and stopped dead where it
+    // touched -- and a 2.5 rad/s cap clipped the end of every long fall.
+    // Light damping keeps what gravity gave it, so a log carries through,
+    // rolls and slides on; the cap stays, higher, for the cartwheel above.
+    // -- ...AND BACK AGAIN (user 2026-09-29, the same evening: "restore the
+    //    tree felling to its natural values? it seems to heavy but it also
+    //    seems to glide") ------------------------------------------------
+    // At 0.08 / 0.01 a landed log slid and rolled on as if on ice, and with
+    // the half-gravity lift below the fall itself floated. The original
+    // tuning is back: 0.55 angular, 0.10 linear, 2.5 rad/s.
+    // V2_BODY_ADAMP / V2_BODY_LDAMP / V2_BODY_MAXW override, for A/B runs.
+    // -- ...AND NOW RAW (user 2026-09-30: "remove any multiplyers from the
+    //    gravity from the tree. I want raw gravity/physics from the falling
+    //    trees") -- PhysX's own defaults: no linear damping, its 0.05
+    //    angular, its 100 rad/s limit. The env knobs bring any of the old
+    //    tuning back for an A/B (0.55 / 0.10 / 2.5 was the last).
+    static const float kAngDamp = envOr("V2_BODY_ADAMP", 0.05f);
+    static const float kLinDamp = envOr("V2_BODY_LDAMP", 0.0f);
+    static const float kMaxW = envOr("V2_BODY_MAXW", 100.0f);
+    a->setMaxAngularVelocity(kMaxW);
+    a->setAngularDamping(kAngDamp);
+    a->setLinearDamping(kLinDamp);
+    a->setMaxDepenetrationVelocity(1.0f);
+    // MORE ITERATIONS THAN A CHIP GETS. A twenty-six metre body resting on a
+    // height field along its whole length is a long chain of contacts, and
+    // an under-solved one settles by shivering.
+    a->setSolverIterationCounts(16, 8);
+    scene_->addActor(*a);
+    for (size_t k = 0; k < bodies_.size(); ++k)
+        if (!bodies_[k]) { bodies_[k] = a; return int(k); }
+    bodies_.push_back(a);
+    return int(bodies_.size()) - 1;
+#endif
+}
+
+void Physics::setKinematic(int h, bool on) {
+#if V2_HAS_PHYSX
+    if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+    physx::PxRigidDynamic *a = bodies_[size_t(h)];
+    // CCD AND KINEMATIC DO NOT MIX -- PhysX ignores the one and logs an
+    // error for it. Off before going kinematic, back on after leaving it:
+    // every dynamic body here is created with it (a chip is small and a
+    // lip is thin), so "on" is what a dynamic body should return to.
+    if (on) {
+        a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, false);
+        a->setRigidBodyFlag(physx::PxRigidBodyFlag::eKINEMATIC, true);
+    } else {
+        a->setRigidBodyFlag(physx::PxRigidBodyFlag::eKINEMATIC, false);
+        a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
+        a->wakeUp();
+    }
+#else
+    (void)h;
+    (void)on;
+#endif
+}
+
+void Physics::staticsNear(const Vec3 &at, float r, std::vector<int> *ids) const {
+    ids->clear();
+#if V2_HAS_PHYSX
+    if (!ready_ || !scene_) return;
+    physx::PxOverlapHit buf[64];
+    physx::PxOverlapBuffer hit(buf, 64);
+    physx::PxQueryFilterData fd;
+    fd.flags = physx::PxQueryFlag::eSTATIC | physx::PxQueryFlag::eNO_BLOCK;
+    scene_->overlap(physx::PxSphereGeometry(r), physx::PxTransform(physx::PxVec3(at.x, at.y, at.z)), hit, fd);
+    for (physx::PxU32 i = 0; i < hit.getNbTouches(); ++i) {
+        int id = -1;
+        for (size_t k = 0; k < statics_.size(); ++k)
+            if (statics_[k] && static_cast<const physx::PxRigidActor *>(statics_[k]) == hit.getTouch(i).actor) {
+                id = int(k);
+                break;
+            }
+        ids->push_back(id);
+    }
+#else
+    (void)at; (void)r;
+#endif
+}
+
+int Physics::typeBelow(const Vec3 &at, float maxDist, float *dist) const {
+#if !V2_HAS_PHYSX
+    (void)at; (void)maxDist; (void)dist;
+    return -1;
+#else
+    if (!ready_ || !scene_) return -1;
+    physx::PxRaycastBuffer hit;
+    // STATICS ONLY -- otherwise this finds the loose piece the caller just
+    // created, at zero distance, and reports a box.
+    physx::PxQueryFilterData fd;
+    fd.flags = physx::PxQueryFlag::eSTATIC;
+    const bool any = scene_->raycast(physx::PxVec3(at.x, at.y, at.z),
+                                     physx::PxVec3(0.0f, -1.0f, 0.0f), maxDist, hit,
+                                     physx::PxHitFlags(physx::PxHitFlag::eDEFAULT), fd);
+    if (!any || !hit.hasBlock) return -1;
+    if (dist) *dist = hit.block.distance;
+    return int(hit.block.shape ? hit.block.shape->getGeometry().getType()
+                               : physx::PxGeometryType::eINVALID);
+#endif
+}
+
+int Physics::supportBelow(int self, const Vec3 &from, float maxDist) const {
+#if !V2_HAS_PHYSX
+    (void)self; (void)from; (void)maxDist;
+    return 0;
+#else
+    if (!ready_ || !scene_) return 0;
+    const physx::PxRigidActor *me =
+        (self >= 0 && size_t(self) < bodies_.size()) ? bodies_[size_t(self)] : nullptr;
+    physx::PxRaycastBufferN<16> buf;
+    physx::PxQueryFilterData fd;
+    // Every hit as a TOUCH, so the body's own shapes -- which the ray starts
+    // inside -- can be stepped over rather than ending the query.
+    fd.flags = physx::PxQueryFlag::eSTATIC | physx::PxQueryFlag::eDYNAMIC |
+               physx::PxQueryFlag::eNO_BLOCK;
+    scene_->raycast(physx::PxVec3(from.x, from.y, from.z), physx::PxVec3(0.0f, -1.0f, 0.0f),
+                    maxDist, buf, physx::PxHitFlags(physx::PxHitFlag::eDEFAULT), fd);
+    float best = 1e30f;
+    int kind = 0;
+    for (physx::PxU32 k = 0; k < buf.getNbTouches(); ++k) {
+        const physx::PxRaycastHit &h = buf.getTouch(k);
+        if (!h.actor || h.actor == me || h.distance >= best) continue;
+        best = h.distance;
+        const physx::PxRigidDynamic *dyn = h.actor->is<physx::PxRigidDynamic>();
+        kind = !dyn ? 1
+                    : ((dyn->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) ? 3 : 2);
+    }
+    return kind;
+#endif
+}
+
+void Physics::airAndWater(float h) {
+#if V2_HAS_PHYSX
+    for (physx::PxRigidDynamic *a : bodies_) {
+        if (!a || a->isSleeping()) continue;
+        if (a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) continue;
+        const float m = a->getMass();
+        if (m <= 0.0f) continue;
+        const float rho = densityOf(a);
+        const physx::PxBounds3 b = a->getWorldBounds();
+        float sub = 0.0f;
+        if (waterY) {
+            const physx::PxVec3 c = b.getCenter();
+            const float wy = waterY(c.x, c.z);
+            const float hgt = b.maximum.y - b.minimum.y;
+            if (wy > b.minimum.y && hgt > 1e-4f) sub = std::min(1.0f, (wy - b.minimum.y) / hgt);
+        }
+        if (sub <= 0.0f) continue;   // in the air: gravity and nothing else
+        const physx::PxVec3 v = a->getLinearVelocity();
+        const float sp = v.magnitude();
+        const float k = waterDragK(m, rho) * sub;
+        // an explicit step of k|v|v can overshoot through zero in thick
+        // water; the drag is capped so it can at most stop the body
+        physx::PxVec3 acc = -v * std::min(k * sp, 1.0f / h);
+        if (sub > 0.0f) {
+            acc.y += kGravity * (kWaterDensity / rho) * sub;
+            const physx::PxVec3 w = a->getAngularVelocity();
+            a->setAngularVelocity(w * std::exp(-4.0f * sub * h), false);
+        }
+        if (acc.magnitudeSquared() > 0.0f)
+            a->addForce(acc, physx::PxForceMode::eACCELERATION, false);
+    }
+#else
+    (void)h;
+#endif
+}
+
+void Physics::step(float dt) {
+#if V2_HAS_PHYSX
+    if (!ready_ || !enabled || !scene_) return;
+    acc_ += (dt > 0.25f) ? 0.25f : dt;   // a long hitch is dropped, never caught up on
+    const float h = 1.0f / 60.0f;
+    int guard = 0;
+    while (acc_ >= h && guard++ < 4) {
+        // -- A SOLVER STEP THAT COSTS A FRAME SAYS SO ------------------
+        //
+        // (user 2026-09-22: "right before it breaks into chunks, it
+        //  freezes for a second".)
+        //
+        // NOTHING ELSE CAN SEE THIS. --hitch has a `phys` column and it
+        // only fills on the ordinary render path; every headless
+        // diagnostic drives step() from its own loop, so the one moment
+        // worth measuring -- hundreds of bodies waking into contact at
+        // once -- was invisible to every instrument in the engine.
+        //
+        // ONE LINE, ONLY WHEN IT IS BAD, so it costs nothing to leave in.
+        // The body count is printed with it because that is the whole
+        // question: a slow step with forty bodies is a different fault
+        // from a slow step with five hundred.
+        const auto t0 = std::chrono::steady_clock::now();
+        liftTimber();
+        airAndWater(h);
+        scene_->simulate(h);
+        scene_->fetchResults(true);
+        // the rise clamp is off with the rest of the tuning (2026-09-30,
+        // "raw physics"); V2_TIMBER_CLAMP=1 brings it back. KNOWN: without
+        // it a 21 m pine landing on a slope (--spawn 3582531997
+        // --fell-test) rose 18 m and flipped -- solver energy, not a fall.
+        static const bool kClamp = std::getenv("V2_TIMBER_CLAMP") != nullptr;
+        if (kClamp) settleTimber();
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - t0).count();
+        stepMs_ = ms;
+        stepSumMs_ += ms;
+        if (ms > kStepLoudMs) ++stepLoudAll_;
+        if (ms > worstStepMs_) worstStepMs_ = ms;
+        // EVERY loud step, not only a new worst: the question is how MANY
+        // of them follow a break, because that is the length of the freeze.
+        // Capped so a genuinely broken scene cannot fill the log.
+        if (ms > kStepLoudMs && loudLeft_ > 0) {
+            --loudLeft_;
+            loudMs_ += ms;
+            ++loudN_;
+            std::printf("v2: PHYSICS STEP %.1f ms with %d live bodies  "
+                        "(%d loud steps, %.0f ms total)\n",
+                        ms, liveBodies(), loudN_, loudMs_);
+            // ...AND WHAT THE SOLVER WAS DOING, for the first few. A body
+            // count cannot tell a contact pile from a CCD storm from a
+            // broadphase full of statics; PhysX's own counters can.
+            if (loudN_ <= 3) {
+                physx::PxSimulationStatistics st;
+                scene_->getSimulationStatistics(st);
+                physx::PxU32 ccd = 0;
+                for (int a = 0; a < physx::PxGeometryType::eGEOMETRY_COUNT; ++a)
+                    for (int b = 0; b < physx::PxGeometryType::eGEOMETRY_COUNT; ++b)
+                        ccd += st.nbCCDPairs[a][b];
+                std::printf("v2:   active %u dynamic, %u static actor(s), %u box shape(s);  "
+                            "pairs %u (%u touching, %u new touches), %u CCD pair(s), "
+                            "%u constraint(s), %u partition(s)\n",
+                            st.nbActiveDynamicBodies, st.nbStaticBodies,
+                            st.nbShapes[physx::PxGeometryType::eBOX],
+                            st.nbDiscreteContactPairsTotal,
+                            st.nbDiscreteContactPairsWithContacts, st.nbNewTouches, ccd,
+                            st.nbActiveConstraints, st.nbPartitions);
+            }
+            std::fflush(stdout);
+        }
+        acc_ -= h;
+    }
+    // -- AND THE BACKLOG IS DROPPED, NOT CARRIED ---------------------
+    //
+    // (user 2026-09-22: "right before it breaks into chunks, it freezes
+    //  for a second".)
+    //
+    // THE GUARD CAPPED THE SUBSTEPS AND KEPT THE REMAINDER, which is how
+    // one expensive step becomes a second of them. Measured: the frame a
+    // tree's 448 pieces are let go costs 20 ms in the solver alone. That
+    // makes the FRAME long, so the next one accumulates more than one
+    // substep, so it runs two, so it is twice as long, so the next runs
+    // three, then four -- and at four it stays, because a 4 x 20 ms step
+    // guarantees the next frame has another four queued. It does not
+    // recover until the pile settles.
+    //
+    // The policy is already written one line up for a different case: "a
+    // long hitch is dropped, never caught up on". A backlog IS a long
+    // hitch, seen from the other end. Running the simulation slightly
+    // behind real time for a few frames is invisible; running it four
+    // times per frame to catch up is the freeze.
+    if (guard >= 4) {
+        // SAID OUT LOUD THE FIRST FEW TIMES, because this is the difference
+        // between "one slow frame" and "a second of them" and it cannot be
+        // seen from outside. A run that never prints this never had the
+        // cascade; one that prints it in a burst was in it.
+        if (loudLeft_ > 0) {
+            --loudLeft_;
+            std::printf("v2: PHYSICS backlog dropped (%d substeps queued, %.1f ms each)\n",
+                        guard, stepMs_);
+            std::fflush(stdout);
+        }
+        acc_ = 0.0f;
+    }
+#else
+    (void)dt;
+#endif
+}
+
+void Physics::shutdown() {
+#if V2_HAS_PHYSX
+    for (auto *&b : bodies_) {
+        if (b) { b->release(); b = nullptr; }
+    }
+    bodies_.clear();
+    for (auto *&a : statics_) {
+        if (a) { a->release(); a = nullptr; }
+    }
+    statics_.clear();
+    if (groundActor_) { groundActor_->release(); groundActor_ = nullptr; }
+    if (controller_) { controller_->release(); controller_ = nullptr; }
+    if (controllers_) { controllers_->release(); controllers_ = nullptr; }
+    if (scene_) { scene_->release(); scene_ = nullptr; }
+    if (dispatcher_) { dispatcher_->release(); dispatcher_ = nullptr; }
+    if (physics_) { physics_->release(); physics_ = nullptr; }
+    if (foundation_) { foundation_->release(); foundation_ = nullptr; }
+    ready_ = false;
+#endif
+}
+
+}  // namespace v2

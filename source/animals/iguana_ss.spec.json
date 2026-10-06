@@ -1,0 +1,38 @@
+{
+ "exclude": [],
+ "texture": "textures/Iguana_Base_Color.png",
+ "clips": {
+  "walk": {
+   "action": "Walk cycle.001",
+   "frames": 16,
+   "speedup": 2.9
+  },
+  "run": {
+   "action": "Fast Walk",
+   "frames": 8,
+   "range": [1, 17],
+   "speedup": 8.0
+  },
+  "idle": {
+   "action": "Walk cycle.001",
+   "frames": 1,
+   "range": [1, 2]
+  },
+  "graze": {
+   "action": "Walk cycle.001",
+   "frames": 1,
+   "range": [1, 2]
+  },
+  "drink": {
+   "action": "Walk cycle.001",
+   "frames": 1,
+   "range": [1, 2]
+  },
+  "alert": {
+   "action": "Walk cycle.001",
+   "frames": 1,
+   "range": [1, 2],
+   "loop": false
+  }
+ }
+}

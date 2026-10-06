@@ -61,3 +61,26 @@ PURCHASED (WildMesh 3D, "100 MODELS" pack)
   display stand was cut away, Pigcraft's macaw levelled and its wings beaten
   by turning them at the shoulders; the doe is the deer model without its
   antlers.
+
+GREEN IGUANA (Sketchfab, Free Standard licence -- "free to download and use in
+any kind of personal or professional project")
+    "Iguana" by satishasc
+    https://sketchfab.com/3d-models/iguana-78d4fa569e4b43f9937b57f374a34222
+  Voxelised at 10 cm by tools/bake_animals.py (its walk and fast-walk cycles),
+  repainted in the alligator's green with a tan belly.
+
+COMMON DOLPHIN (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "Dolphin - animated - marine mammals series" by nolanfa
+    https://sketchfab.com/3d-models/dolphin-animated-marine-mammals-series-f4abb460956240f98b7a6f19cc3037a1
+  Voxelised at 10 cm by tools/bake_animals.py (its swim cycle), the tropics' sea.
+
+GREAT WHITE SHARK (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "Animated Swimming Great White Shark Loop" by LasquetiSpice
+    https://sketchfab.com/3d-models/animated-swimming-great-white-shark-loop-297ed35c6a5f43749b0ae189d991a3f1
+  Voxelised at 10 cm by tools/bake_animals.py (its swimming loop), the tropics' sea.
+
+SEA TURTLE (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "Sea Turtle" by Eloi (@Eloiart)
+    https://sketchfab.com/3d-models/sea-turtle-23dcb315dea44f5082b020b04710bd31
+  Voxelised at 10 cm by tools/bake_animals.py (its swim loop), the tropics' sea.
+

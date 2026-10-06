@@ -1,0 +1,13 @@
+{
+ "exclude": ["Icosphere"],
+ "clips": {
+  "swim": {
+   "action": "swimming",
+   "frames": 12
+  },
+  "idle": {
+   "action": "swimming",
+   "frames": 1
+  }
+ }
+}

@@ -1,0 +1,16 @@
+{
+ "exclude": [],
+ "texture": "../textures/BaseColor_4K.png",
+ "clips": {
+  "swim": {
+   "action": "Armature|Armature|Tortue Anim",
+   "frames": 16,
+   "range": [1, 121]
+  },
+  "idle": {
+   "action": "Armature|Armature|Tortue Anim",
+   "frames": 1,
+   "range": [1, 2]
+  }
+ }
+}

@@ -78,3 +78,38 @@ something another tab would trip over — a header half-edited, a long build
 queued, a flag temporarily disabled for an A/B — write it in
 `tools/IN-FLIGHT.md` and delete it when you are done. Check that file before
 you start.
+
+## Where the code lives (since 2026-10-04)
+
+The engine used to be ONE translation unit (main.cpp pulling everything in
+through headers). It is ~56 now, and the layout follows one rule:
+
+**A header declares; the .cpp of the same name holds the long bodies.**
+
+| what | declared in | bodies in |
+|---|---|---|
+| ForestApp (the game) | `platform/app.h` + the `*.inl` included inside the class | the `.cpp` beside each `.inl` (`ui/app_hud.inl` -> `ui/app_hud.cpp`) |
+| World | `world/world.h` (members, comments, small inline methods) | `world/world_<topic>.cpp` -- held, bands, loose, shatter, fall, debris, edits, arcade, stream, accel, build, level, far |
+| ChunkMesher, LakeLife, Bunnies, Critters, Birds, HeldItem, Tracer, Physics, ... | their header | `<header>.cpp` beside it |
+| command-line flags | -- | `platform/args.cpp`: ONE TABLE, one row per flag |
+
+- **Read the header first** -- every comment and default argument stayed there.
+- **A new method over ~10 lines goes in the .cpp**, or it is compiled into
+  every unit that includes the header again. `tools/outline.py` moves bodies
+  out mechanically (it is what did the split).
+- **Headers the g++ probes include stay header-only**: `world/voxelworld.h`
+  (also hot -- terrain queries must stay inlinable), `player/player.h`, the
+  generators (`core/gensplit.h` handles those), `voxel/*`.
+- **Each unit includes what it needs**: ForestApp units include
+  `platform/app_unit.h` (main.cpp's include list); world/class units include
+  their own header. `src/pch.h` is the precompiled header -- Falcor, Windows,
+  std ONLY; never put an engine header in it (blink would read it stale).
+- **A header may DEFINE a non-inline function or global only under
+  `V2_MAIN_UNIT`** (main.cpp) -- otherwise it is a duplicate symbol at link.
+- **New flag** = a row in `kFlags` in args.cpp. First match wins; no name twice.
+- **Trace.cs.slang** is split into `Trace{Surface,Water,Radiance,Lights,Fog,Overlay}.slang`,
+  plain #includes. A new .slang must be added to CMakeLists.txt to deploy.
+- **Live reload** (run.bat) compiles per object: `tools/live-compile.ps1 -All`
+  writes `build-live/live-objects.txt`, blink reads it with `--object-builds`
+  and runs at most 8 compiles at once (`BLINK_JOBS`). A .cpp body edit reloads
+  in ~4-7 s; a header every game unit includes, ~26 s.

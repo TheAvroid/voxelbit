@@ -161,27 +161,31 @@ REM What blink runs when a file under engine\src changes: the compile of the
 REM object file(s) that file went into, with the build's own flags. It never
 REM links -- the running exe is locked -- and the next run.bat relinks.
 REM
-REM TWO OBJECTS: main.cpp, and gen.cpp, where the model generators compile on
-REM their own (src\core\gensplit.h). blink reads from the PDB which files each
-REM was compiled from and rebuilds only the affected one(s), in parallel.
+REM EVERY OBJECT (2026-10-04): the engine is ~60 translation units now -- one
+REM per topic (src\platform\app_*.cpp, src\world\world_*.cpp, a .cpp beside
+REM each big class's header). blink reads from the PDB which files each was
+REM compiled from and rebuilds only the affected one(s), 8 at a time. The list
+REM is a FILE (build-live\live-objects.txt, blink --object-builds): sixty
+REM object/command pairs do not fit on a cmd line.
 REM
 REM THE COMPILER DIRECTLY, NOT NINJA (user 2026-10-04: "can we make this
 REM faster?") -- see engine\tools\live-compile.ps1, which asks ninja once, here,
 REM for the exact commands. Regenerated on every start, so a changed flag in
 REM CMakeLists.txt is picked up by the next run.bat; if anything goes wrong,
-REM blink falls back to running ninja on both objects.
+REM blink falls back to running ninja on main and gen only -- a reload of any
+REM other object then waits for the next start.
 set "NINJA=%ENGINE%\external\falcor\tools\.packman\ninja\ninja.exe"
 set "OBJ_MAIN=external_app\CMakeFiles\v1.dir\Release\src\platform\main.cpp.obj"
 set "OBJ_GEN=external_app\CMakeFiles\v1.dir\Release\src\platform\gen.cpp.obj"
 set "LCFAIL=0"
-if "%VOXELBIT_STALE%"=="0" if exist "%OUT%\live-compile-main.bat" if exist "%OUT%\live-compile-gen.bat" goto :lcdone
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -Objects "%OBJ_MAIN%;%OBJ_GEN%"
+if "%VOXELBIT_STALE%"=="0" if exist "%OUT%\live-objects.txt" goto :lcdone
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -All
 if errorlevel 1 set "LCFAIL=1"
 :lcdone
 if "%LCFAIL%"=="1" (
   set BLINKBUILD=--build "%NINJA% -C %OUT% -f build-Release.ninja %OBJ_MAIN% %OBJ_GEN%"
 ) else (
-  set BLINKBUILD=--object-build "%OUT%\%OBJ_MAIN%" "call %OUT%\live-compile-main.bat" --object-build "%OUT%\%OBJ_GEN%" "call %OUT%\live-compile-gen.bat"
+  set BLINKBUILD=--object-builds "%OUT%\live-objects.txt"
 )
 
 REM Hidden: no console for the game either -- see the note at the top.

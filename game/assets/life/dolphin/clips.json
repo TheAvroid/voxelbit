@@ -1,0 +1,20 @@
+{
+ "swim": {
+  "frames": 12,
+  "fps": 11.044,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "idle": {
+  "frames": 1,
+  "fps": 0.46,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "body": {
+  "hx": 0.422,
+  "hz": 1.65,
+  "withers": 3.3,
+  "scale": 3.0084
+ }
+}

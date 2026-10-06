@@ -72,8 +72,8 @@ ANIMALS = {
     # old pair re-bake to *_old, the backslash's model 2 (Bunnies::altLookDirOf).
     'bear':      ('wildmesh100/WildMesh3D/Realistic Animals/BlackBear/SK_BlackBear.fbx', 'blackbear_wm.spec.json', ('length', 3.30), [], 2.0),
     'bear_cub':  ('wildmesh100/WildMesh3D/Realistic Animals/BlackBear/SK_BlackBear.fbx', 'blackbear_wm.spec.json', ('length', 1.65), [], 1.0),
-    'bear_old':      ('bear', 'bear.spec.json', ('length', 3.30), [], 2.0),
-    'bear_cub_old':  ('bear', 'bear.spec.json', ('length', 1.65), [], 1.0),
+    # (bear_old / bear_cub_old, the brown bear painted black, were discarded
+    #  2026-10-05: "bake in all of the newer animal models and discard the old ones")
     # dromedary, twice size: the band measured is the HUMP on a camel, so its
     # target is the hump's -- 2.2 m real, 4.3 m doubled (withers ~3.7)
     # ...BACK TO REAL SIZE (user 2026-09-28: "restore the camel to the correct
@@ -89,7 +89,7 @@ ANIMALS = {
     # (54 actions, its own texture -- no painted coat). Muhammad's re-bakes to
     # alligator_old, the backslash's model 2.
     'alligator': ('wildmesh100/WildMesh3D/Realistic Animals/AmericanAligator/SK_AmericanAligator.fbx', 'alligator_wm.spec.json', ('length', 3.70), [], 1.0),
-    'alligator_old': ('gator_b', 'gator.spec.json', ('length', 3.70), [], 1.0),
+    # (alligator_old, Muhammad's, discarded 2026-10-05 -- see bear_old)
     # MOOSE (user 2026-10-02: "replace our moose with wildmeshes moose and put
     # the toggle on the \ keybind", "make sure the moose comes with all the
     # animations"): WildMesh 3D's "Moose Animated" (bought: Animated Animals
@@ -108,7 +108,7 @@ ANIMALS = {
     # WildMesh's realistic fox (Fox_1) is the red fox now (user 2026-10-04: "can you use
     # wildmesh's realisitic fox"); the Sketchfab one baked before it is redfox_old
     'redfox':    ('wildmesh100/WildMesh3D/Realistic Animals/Fox_1/SK_Fox 1.fbx', 'redfox_wm.spec.json', ('length', 1.80), [], 2.0),
-    'redfox_old': ('fox', 'fox.spec.json', ('length', 1.80), [], 2.0),
+    # (redfox_old, the Sketchfab fox, discarded 2026-10-05 -- see bear_old)
     # THE JAGUAR AND THE BLACK PANTHER (user 2026-10-04: "go ahead and implement
     # the leopard", "replace the jaguar and panther"): WildMesh 3D's realistic
     # "Leopard" (purchased, the 100 MODELS pack; 29 actions) -- the one big
@@ -123,6 +123,41 @@ ANIMALS = {
     # lost on import, so the spec's actions are the take NUMBERS, see the spec).
     # At the grown boar's size: 0.80 m at the hump (Wikipedia 0.75-0.80), at 2.
     'wildboar':  ('wildmesh100/WildMesh3D/Realistic Animals/WildBoar/SK_WildBoar.fbx', 'wildboar_wm.spec.json', 1.60, [], 2.0),
+    # THE TROPICS' GREEN IGUANA (user 2026-10-05: "replace the current iguana with
+    # satishasc iguana. put it on the \", "make it green with a tan belly like the
+    # croc"): satishasc's "Iguana" (Sketchfab, Free Standard), re-exported from its
+    # .blend with every action (the FBX will not import in Blender 4.4) as
+    # iguana/iguana_actions.glb. Its only real cycles are "Walk cycle.001" (32
+    # frames) and "Fast Walk" (loops every 16); the grown iguana's other clips stand
+    # in for the rest. At the grown one's size: 1.36 m drawn at 2.5x, 3.4 m long.
+    # The tongue is inside the mouth. Painted with the alligator's coat.
+    'iguana':    ('iguana/iguana_actions', 'iguana_ss.spec.json', ('length', 3.40), ['Tongue', 'Icosphere', 'Icosphere.001'], 2.5),
+    # THE TROPICS' DOLPHIN (user 2026-10-05, "find me a free high quality dolphin
+    # model" -> "its on the desktop"): nolanfa's "Dolphin - animated - marine
+    # mammals series" (Sketchfab, CC-BY), a common dolphin with 12 actions. Only
+    # its SWIM is baked, as a fish strip (LakeLife's dolphin_, species 21) -- at
+    # the grown spinner's size, 3.3 m nose to flukes (1.7x life). Its "Plane" is
+    # the splash sheet (Plane_0), and an Icosphere 2 m across is a helper.
+    'dolphin':   ('dolphin/dolphin', 'dolphin.spec.json', ('length', 3.30), ['Plane_0', 'Icosphere'], 1.7),
+    # THE TROPICS' SHARK (user 2026-10-05, "find me a high quality free shark" ->
+    # "the shark file is on the desktop"): LasquetiSpice's "Animated Swimming
+    # Great White Shark Loop" (Sketchfab, CC-BY), its 2 s "swimming" loop as a
+    # fish strip (LakeLife's shark_, species 19), 3.6 m -- a little longer than
+    # the dolphin, as a great white is.
+    'shark':     ('shark/shark', 'shark.spec.json', ('length', 3.60), ['Icosphere'], 1.8),
+    # THE TROPICS' SEA TURTLE (user 2026-10-05, "find me a high quality free sea
+    # turtle" -> "look to the desktop for the turtle"): Eloi's "Sea Turtle"
+    # (Sketchfab, CC-BY) -- an FBX, its one action's first 120 frames the swim
+    # loop (the page says so), its 4K base colour from turtle/textures (the FBX
+    # points at the artist's own disk). At the grown green turtle's 2.1 m.
+    'turtle':    ('turtle/source/PBR_turtle.fbx', 'turtle.spec.json', ('length', 2.10), [], 1.6),
+    # THE TROPICS' RAY (user 2026-10-05: "check the stingray on the desktop and
+    # use that one"): DigitalLife3D's "Model 84B - Manta Ray Swimming" (Sketchfab,
+    # CC BY-NC -- NON-COMMERCIAL ONLY, see CREDITS.txt) in the stingray's place
+    # (LakeLife's stingray_, species 22). Its one 577-frame swim repeats every 115
+    # frames; 237-352 is the cleanest loop (measured). 1.8 m nose to tail, ~3 m
+    # across the wings.
+    'ray':       ('ray/source/manta-ray_animation_08.fbx', 'ray.spec.json', ('length', 2.60), [], 1.7),
     # THE BOUNDARY WATERS' WOLF (user 2026-10-04: "do the wolf"): WildMesh 3D's
     # realistic "Wolf_1" -- the grey timber wolf of the pack's two (the other is a
     # tan, coyote-coloured one); its fur cards' texture is not shipped. At the
@@ -157,6 +192,7 @@ ANIMALS = {
 
 # animals whose head is NOT the higher end of the body -- see the orientation
 FLIP = {'gator_b'}   # by SOURCE: Muhammad's gator (the WildMesh one's head is the higher end)
+FLIP.add('shark/shark')   # the great white's tail fin stands higher than its snout (2026-10-05)
 
 
 def export_frames(src, spec):
@@ -433,6 +469,12 @@ def _hex(h):
 # deep shade to highlight on the given colour's own hue.
 GATOR_BACK = [_hex(h) for h in ('#28322a', '#3c4a3b', '#55654f', '#6f8169', '#8ea38b', '#aec1ac', '#c4d3c2')]
 GATOR_BELLY = [_hex(h) for h in ('#8f8466', '#a99c7c', '#c5b898', '#d6cbb0')]
+# THE IGUANA'S BACK, a lighter, livelier green than the gator's (user 2026-10-05:
+# "make the iguana a lighter green on top"); the belly stays the gator's tan.
+IGUANA_BACK = [_hex(h) for h in ('#41592f', '#55733b', '#6b8e47', '#82a656', '#9bbd68', '#b3d27f', '#c8e099')]
+# ...AND ITS BELLY A WARM TAN (user 2026-10-05: "now make the belly a tan") -- the
+# gator's is a grey sand, which read as no colour at all under the green
+IGUANA_BELLY = [_hex(h) for h in ('#9a7a4c', '#b39160', '#c8a874', '#d9bd8a', '#e6cfa2')]
 
 
 # THE CHICKEN'S COLOURS (user 2026-10-04: "make them white. with red on their
@@ -492,7 +534,59 @@ def paint_chicken(Pm, F, Frgb, d, white_body=True):
         len(F), int(red.sum()), int(beak.sum()), int((legs & ~head).sum()), int(white.sum())))
 
 
-def paint_gator(Pm, F, Frgb):
+def paint_dolphin(Pm, F, Frgb):
+    """THE DOLPHIN IN A DOLPHIN'S COLOURS (user 2026-10-05: "they have brown in
+    them. make them the traditional dolphin colors of a light blue with a white
+    belly. make everything blended nicely"). nolanfa's texture is a common
+    dolphin's -- a dark cape over a tan hourglass -- so the coat is laid fresh on
+    the TRIANGLES in the rest pose (it rides the body through the swim): blue over
+    the back, fins and flukes, a paler blue down the flanks, white under, blended
+    by where each triangle sits in its own slice of the body (centre line and
+    half-height measured along it, so the line follows the beak, the melon and
+    the tail stock rather than one level). The texture's brightness is kept as a
+    light shade (+-8%, ranked so the old cape cannot show), and the eyes stay dark."""
+    T = Pm[F]
+    c = T.mean(1)
+    lum = Frgb @ np.array([0.299, 0.587, 0.114])
+    y = c[:, 1]
+    y0, y1 = y.min(), y.max()
+    nb = 40
+    bi = np.clip(((y - y0) / max(1e-9, y1 - y0) * nb).astype(int), 0, nb - 1)
+    zc, hh, ok = np.zeros(nb), np.ones(nb), np.zeros(nb, bool)
+    for b in range(nb):
+        m = bi == b
+        if m.sum() < 3:
+            continue
+        zs = T[m][:, :, 2].reshape(-1)
+        lo, hi = np.percentile(zs, 5), np.percentile(zs, 95)
+        zc[b], hh[b], ok[b] = 0.5 * (lo + hi), max(1e-3, 0.5 * (hi - lo)), True
+    xs = np.arange(nb)   # empty slices take their neighbours' line
+    zc, hh = np.interp(xs, xs[ok], zc[ok]), np.interp(xs, xs[ok], hh[ok])
+    v = np.clip((c[:, 2] - zc[bi]) / hh[bi], -1.5, 1.5)          # -1 belly .. +1 back
+    # ...A BOTTLENOSE'S GREYS (same day, with a photograph: "can you actually
+    # make the dolphin colors like this") -- a slate cape along the spine, a
+    # softer grey down the flanks, a pale grey-white belly; the blend as before
+    top = np.array(_hex('#4a545c'), float)        # the cape along the spine and fin
+    back = np.array(_hex('#636e77'), float)       # slate grey
+    flank = np.array(_hex('#929ca3'), float)      # the softer grey down the side
+    belly = np.array(_hex('#dcdfe0'), float)      # pale grey-white
+
+    def sm(a, b, t):
+        t = np.clip((t - a) / (b - a), 0.0, 1.0)
+        return (t * t * (3.0 - 2.0 * t))[:, None]
+    col = belly + (flank - belly) * sm(-0.55, -0.05, v)
+    col = col + (back - col) * sm(-0.05, 0.45, v)
+    col = col + (top - col) * sm(0.55, 1.0, v)
+    r = np.argsort(np.argsort(lum)) / max(1, len(lum) - 1)
+    col *= (0.92 + 0.16 * r)[:, None]
+    # the eyes: the darkest triangles on the face keep a near-black
+    eye = (lum < np.percentile(lum, 2)) & ((y - y0) < 0.25 * (y1 - y0))
+    col[eye] = _hex('#16181c')
+    Frgb[:] = np.clip(col, 0, 255)
+    print('           dolphin coat: %d tris, eyes %d' % (len(F), int(eye.sum())))
+
+
+def paint_gator(Pm, F, Frgb, back=None, belly_cols=None, belly_nz=-0.35):
     """WildMesh's American alligator in the user's colours, laid on the
     TRIANGLES in the rest pose (so it rides the body through every clip): the
     underside -- belly, throat, the tail's underside, faces turned to the
@@ -511,7 +605,9 @@ def paint_gator(Pm, F, Frgb):
         n = -n
     # the TRUE underside only: a gator is so flat that "a side face in its lowest
     # fifth" took its whole flank, seen from above, as belly (first bake)
-    belly = (n[:, 2] < -0.35) | ((n[:, 2] < 0.0) & (cz < zmin + 0.08 * (zmax - zmin)))
+    # (belly_nz: how far round the flank the belly reaches -- the iguana's is
+    # higher, so its tan shows from the side)
+    belly = (n[:, 2] < belly_nz) | ((n[:, 2] < 0.0) & (cz < zmin + 0.08 * (zmax - zmin)))
     lum = Frgb @ np.array([0.299, 0.587, 0.114])
 
     def ramp(sel, cols):
@@ -522,8 +618,8 @@ def paint_gator(Pm, F, Frgb):
         cols = np.array(cols, np.float64)
         st = np.linspace(0.0, 1.0, len(cols))
         Frgb[ix] = np.stack([np.interp(r, st, cols[:, q]) for q in range(3)], 1)
-    ramp(~belly, GATOR_BACK)
-    ramp(belly, GATOR_BELLY)
+    ramp(~belly, back if back is not None else GATOR_BACK)
+    ramp(belly, belly_cols if belly_cols is not None else GATOR_BELLY)
     print('           alligator coat: %d tris, belly %d' % (len(F), int(belly.sum())))
 
 
@@ -596,7 +692,7 @@ def bake(name, only_clip=None, meta_only=False):
     used = np.unique(F)
     # MEASURED WITHOUT THE ANTLERS: they sweep back over the shoulders, and a
     # buck measured with them came out a quarter too small beside his doe
-    mF = tris[np.array([not (objs[o].startswith('Chifre') or 'Antler' in objs[o]) for o in tobj])]   # (+ WildMesh's Deer_Antler, 2026-10-04)
+    mF = tris[np.array([not (objs[o].startswith('Chifre') or 'Antler' in objs[o]) and objs[o] not in drop for o in tobj])]   # (+ WildMesh's Deer_Antler, 2026-10-04)
     R = ref[np.unique(mF)]
     # the long horizontal axis is the body; the HEAD end is the higher one
     xy = R[:, :2] - R[:, :2].mean(0)
@@ -648,6 +744,15 @@ def bake(name, only_clip=None, meta_only=False):
     # -- THE ALLIGATOR'S GREEN AND ITS TAN BELLY (see paint_gator) -----------
     if name == 'alligator' and src != 'gator_b':
         paint_gator(place(ref), F, Frgb)
+    # ...AND THE IGUANA IN THE SAME COAT, its body only (the eyes keep theirs)
+    if name == 'iguana':
+        body = np.array([objs[o] == 'Retopo_Iguana' for o in tobj[keep]])
+        sub = Frgb[body].copy()
+        paint_gator(place(ref), F[body], sub, back=IGUANA_BACK, belly_cols=IGUANA_BELLY, belly_nz=-0.15)
+        Frgb[body] = sub
+    # -- THE DOLPHIN: light blue, white belly (see paint_dolphin) ----------
+    if name == 'dolphin':
+        paint_dolphin(place(ref), F, Frgb)
     # -- THE CHICKEN'S WHITE HEN (see paint_chicken) ----------------------
     if name == 'chicken':
         paint_chicken(place(ref), F, Frgb, d)
@@ -676,6 +781,12 @@ def bake(name, only_clip=None, meta_only=False):
     # -- ONE GRID FOR EVERY CLIP, centred on the idle body ------------------
     allP = np.concatenate([place(fr) for c in clips for fr in d['clip_' + c]], 0)
     cx, cy = place(R)[:, 0].mean(), place(R)[:, 1].mean()
+    # ...THE BOX'S MIDDLE for the shark: its head is dense with teeth, eye and lip
+    # vertices, so the mean sat a metre forward and the grid carried 2 m of empty
+    # rows past the snout (and the strip was drawn off its own centre)
+    if name == 'shark':
+        Rp = place(R)
+        cx, cy = 0.5 * (Rp[:, 0].min() + Rp[:, 0].max()), 0.5 * (Rp[:, 1].min() + Rp[:, 1].max())
     half = np.max(np.abs(allP[:, :2] - [cx, cy]), 0) + 0.15
     dims = (int(math.ceil(2 * half[0] / V)) | 1, int(math.ceil(2 * half[1] / V)), int(math.ceil(allP[:, 2].max() / V)) + 1)
     off = np.array([dims[0] * V * 0.5 - cx, dims[1] * V * 0.5 - cy, 0.0])
@@ -772,6 +883,12 @@ def bake(name, only_clip=None, meta_only=False):
             if 'legCoverage' in specj:
                 zlim = int(round(legZ / V))
                 keepm[:, :, :zlim] |= cov[:, :, :zlim] >= float(specj['legCoverage'])
+            # "surface": every voxel the SKIN passes through, everywhere -- for an
+            # animal thinner than half a voxel (2026-10-05, the manta: its wings
+            # are a few centimetres through, the inside vote kept the body's
+            # middle and nothing of the wings)
+            if specj.get('surface'):
+                keepm |= surface_mask(P, F, dims)
             if specj.get('solidify'):
                 # ...and where the mesh is OPEN -- the cow's head and throat, its
                 # tail -- the inside vote fails however much mesh there is: the

@@ -94,6 +94,17 @@ Why (user 2026-10-04: "make it live"): the live build copies a saved
 Tonemap recompiled in 63 ms, Trace in 587 ms, and a deliberate syntax error kept
 the old shader with Slang's error in the log.
 
+## 10. No fatal-error box for a minimised window — `Core/SampleApp.cpp` (the constructor)
+
+Upstream turns on `ErrorDiagnosticFlags::ShowMessageBoxOnError` for every
+windowed run. Now it does so only when the window does not start minimised:
+`--background` and `--shot` runs (every test and tool) report a fatal error to
+the log and `v2-crash.log` and exit, with no dialog.
+
+Why (2026-10-05): a headless walk test that hit a device removal left its
+"Fatal Error" box on the user's screen, and the process sat on it instead of
+exiting.
+
 ## Slang
 
 The build uses a **local Slang 2026.13.1**, not the packman one, via

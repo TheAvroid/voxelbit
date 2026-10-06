@@ -22,11 +22,86 @@ target_sources(v1 PRIVATE
     # this engine is Windows-only.
     src/platform/voxelbit.rc
     src/platform/main.cpp
+    # every command-line flag, as one table -- see platform/args.h
+    src/platform/args.h
+    src/platform/args.cpp
     # THE MODEL GENERATORS, COMPILED ON THEIR OWN (2026-10-04) -- see
     # src/core/gensplit.h. Their boundary functions are defined here and only
     # declared in main.cpp, which took ~13 s of code generation out of every
     # edit that does not touch a generator.
     src/platform/gen.cpp
+
+    # FORESTAPP'S METHOD BODIES, ONE TRANSLATION UNIT PER TOPIC (2026-10-04).
+    # The class is still declared in app.h with the .inl files below included
+    # inside it; tools/outline.py moved every body of ten lines or more out of
+    # the .inl into the .cpp of the same name. An edit to a body recompiles that
+    # one file instead of the whole engine. See platform/app_unit.h.
+    src/platform/app_unit.h
+    src/platform/app_capture.cpp
+    src/platform/app_frame.cpp
+    src/platform/app_input.cpp
+    src/platform/app_load.cpp
+    src/platform/app_offline.cpp
+    src/platform/app_tests_interaction.cpp
+    src/platform/app_tests_terrain.cpp
+    src/platform/app_window.cpp
+    src/player/app_actions.cpp
+    src/ui/app_cinema.cpp
+    src/ui/app_console.cpp
+    src/ui/app_gui.cpp
+    src/ui/app_hud.cpp
+    src/ui/app_locate.cpp
+    src/ui/app_room.cpp
+    src/world/app_ground.cpp
+    src/world/app_spawn.cpp
+    src/world/app_sun.cpp
+
+    # WORLD'S METHOD BODIES, BY TOPIC (2026-10-04) -- world/world.h keeps the
+    # class, its members and every comment; these hold the long bodies. Each
+    # includes world/world.h alone, so it parses a fraction of the engine.
+    src/world/world_held.cpp
+    src/world/world_bands.cpp
+    src/world/world_loose.cpp
+    src/world/world_shatter.cpp
+    src/world/world_fall.cpp
+    src/world/world_debris.cpp
+    src/world/world_edits.cpp
+    src/world/world_arcade.cpp
+    src/world/world_stream.cpp
+    src/world/world_accel.cpp
+    src/world/world_build.cpp
+    src/world/world_level.cpp
+    src/world/world_far.cpp
+    # THE WIND (2026-10-05) -- NVIDIA Flow on its own thread; see world_wind.h
+    src/world/world_wind.h
+    src/world/world_wind.cpp
+    # ...and the plants that move in it, on the grid -- see world_sway.cpp
+    src/world/world_sway.cpp
+
+    # THE OTHER BIG CLASSES' METHOD BODIES (2026-10-04) -- one .cpp per header,
+    # beside it, so a class's own helpers still inline into each other. Each
+    # includes only its own header (videoedit and particles: app_unit.h).
+    src/world/chunks.cpp
+    src/ai/lake.cpp
+    src/ai/bunnies.cpp
+    src/ai/critters.cpp
+    src/ai/birds.cpp
+    src/player/helditem.cpp
+    src/render/tracer.cpp
+    src/player/physics.cpp
+    src/ai/butterflies.cpp
+    src/ui/assetedit.cpp
+    src/render/clusters.cpp
+    src/player/arrows.cpp
+    src/ai/bees.cpp
+    src/platform/recorder.cpp
+    src/player/drops.cpp
+    src/ai/birdflock.cpp
+    src/ai/lifehit.cpp
+    src/render/nrcsdk.cpp
+    src/platform/videoedit.cpp
+    src/render/particles.cpp
+
     src/platform/app.h
 
     # app.h's body, split by topic. These are #included INSIDE ForestApp,
@@ -95,6 +170,13 @@ target_sources(v1 PRIVATE
     shaders/AtmoMultiScatter.cs.slang
     shaders/AtmoSkyView.cs.slang
     shaders/Trace.cs.slang
+    # Trace.cs.slang's pieces -- plain #includes of it, split 2026-10-04
+    shaders/TraceSurface.slang
+    shaders/TraceWater.slang
+    shaders/TraceRadiance.slang
+    shaders/TraceLights.slang
+    shaders/TraceFog.slang
+    shaders/TraceOverlay.slang
     shaders/ProbeTrace.cs.slang
     shaders/Ddgi.slang
     shaders/Sharc.slang
@@ -239,6 +321,32 @@ else()
                    "building without rigid body physics")
 endif()
 
+# ---------------------------------------------------------------------------
+# NVIDIA Flow 2.2 -- the WIND (2026-10-05: "incorporate nvidia flow").
+#
+# Built once by build_flow.bat (its own build.bat asks for the VS 2022 toolset).
+# Loaded at RUN time by name (NvFlowLoader.h does LoadLibrary), so nothing is
+# linked: the headers, a define, and the two DLLs beside the exe. Flow runs on
+# its own VULKAN device (its CPU backend is a stub in this release; there is no
+# D3D12 one) and the game only reads the wind back -- see world/world_wind.h.
+# Absent, the engine builds and runs with a still day.
+# ---------------------------------------------------------------------------
+set(V2_FLOW_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/physx/flow CACHE PATH "NVIDIA Flow")
+set(V2_FLOW_BIN ${V2_FLOW_DIR}/_build/windows-x86_64/release)
+if(EXISTS ${V2_FLOW_BIN}/nvflow.dll AND EXISTS ${V2_FLOW_BIN}/nvflowext.dll)
+    message(STATUS "v1: NVIDIA Flow from ${V2_FLOW_BIN}")
+    target_include_directories(v1 PRIVATE ${V2_FLOW_DIR}/include ${V2_FLOW_DIR}/include/nvflow
+                                          ${V2_FLOW_DIR}/include/nvflowext)
+    target_compile_definitions(v1 PRIVATE V2_HAS_FLOW=1)
+    foreach(fdll nvflow.dll nvflowext.dll)
+        add_custom_command(TARGET v1 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${V2_FLOW_BIN}/${fdll} $<TARGET_FILE_DIR:v1>
+            VERBATIM)
+    endforeach()
+else()
+    message(STATUS "v1: no NVIDIA Flow build under ${V2_FLOW_BIN} -- run build_flow.bat; no wind")
+endif()
+
 set_target_properties(v1 PROPERTIES CUDA_ARCHITECTURES "75;89")
 target_include_directories(v1 PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
 
@@ -272,6 +380,11 @@ target_include_directories(v1 PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
 # did, on a four-line lambda. See also the note over main.cpp's arg chain,
 # which is at the compiler's NESTING limit for the same reason.
 target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/fp:fast /arch:AVX2 /bigobj>)
+
+# THE PRECOMPILED HEADER -- Falcor, Windows/D3D12 and std only; see src/pch.h
+# for why nothing of the engine's is in it (blink's reloads would read it stale).
+# C++ only: the .cu goes through nvcc and the .rc through rc.
+target_precompile_headers(v1 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>")
 
 # Where "Bake as default" writes defaults.h back to. An absolute path, because
 # the launcher runs the exe from C:\voxelbit and anything relative would land in
@@ -449,6 +562,8 @@ target_compile_definitions(v1 PRIVATE V2_D3D12_PREVIEW=$<BOOL:${V2_D3D12_PREVIEW
 option(V2_LIVE "Build for live code reload under blink (dev only, never shipped)" OFF)
 if(V2_LIVE)
     target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/Gy>)
+    # (/Z7 instead of Falcor's /Zi was tried 2026-10-05 for the start-up rebuild:
+    # 32 -> 30 s, not worth a debug format blink was never tested with.)
     target_link_options(v1 PRIVATE /FUNCTIONPADMIN:16 /OPT:NOREF /OPT:NOICF)
     # ...and the game's half of it: platform/livereload.h, which rebuilds the
     # terrain after a reload that changed terrain code.
