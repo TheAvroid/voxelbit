@@ -4838,6 +4838,7 @@ class VoxelTerrain {
             (dir / (std::filesystem::path(path).filename().string() + ".processed")).string();
         if (!ec && cover_.loadCache(cachePath, key)) {
             std::printf("[cover] processed field from the cache (%s)\n", cachePath.c_str());
+            buildLakeLevels();
             return true;
         }
         cover_.deferHoleFill = dem_.ok();
@@ -4847,7 +4848,125 @@ class VoxelTerrain {
         if (dem_.ok()) cover_.fillFlatHoles([this](float x, float z) { return dem_.heightM(x, z); });
         std::filesystem::create_directories(dir, ec);
         if (!ec) cover_.saveCache(cachePath, key);
+        buildLakeLevels();
         return true;
+    }
+
+    // -----------------------------------------------------------------------
+    // ONE LEVEL PER LAKE (user 2026-10-06: "theres also square patces of water
+    // that is elevated. remove it", with a lake whose surface stood a voxel
+    // proud in squares a few metres across).
+    //
+    // lakeLineAt read the DEM at every column and floored it to a voxel, and a
+    // mapped lake is not flat in the DEM to a tenth of a millimetre: it is
+    // stored in 0.1 m steps that wander (20.0 / 20.1 / 20.2 m across one lake),
+    // and where it is exactly on a step the float division decides --
+    // 20.2 / 0.1 is 201.99998, so 20.2000 floored to 201 and 20.2002 to 202.
+    // Measured with the offline scan over the whole window: 298,352 one-voxel
+    // steps between neighbouring wet samples 2 m apart, in every block.
+    //
+    // So the water is labelled ONCE, at load, on an 8 m grid: every cell whose
+    // centre is open mapped water, joined to its four neighbours into bodies.
+    // A body whose surface spans no more than kLakeFlatM (5th to 95th
+    // percentile) is a LAKE and every cell of it takes the body's median
+    // level. A body that falls further than that is a river or a sloping
+    // reach; it keeps the per-column DEM, floored with a small bias so a value
+    // sitting exactly on a step no longer flips between two voxels.
+    // -----------------------------------------------------------------------
+    static constexpr float kLakeCellM = 8.0f;
+    static constexpr float kLakeFlatM = 0.35f;
+    struct LakeLevels {
+        float x0 = 0.0f, z0 = 0.0f;
+        int nx = 0, nz = 0;
+        std::vector<float> level;   // per cell: the body's level (m), or -1e9 for none
+    };
+    std::shared_ptr<const LakeLevels> lakeLevels_;   // shared: the mesher's copy of the terrain reads the same one
+    void buildLakeLevels() {
+        lakeLevels_.reset();
+        if (!dem_.ok() || !cover_.ok()) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        auto L = std::make_shared<LakeLevels>();
+        const float hx = 0.5f * dem_.spanX(), hz = 0.5f * dem_.spanZ();
+        L->x0 = dem_.originX() - hx;
+        L->z0 = -hz;
+        L->nx = std::max(1, int(std::ceil(2.0f * hx / kLakeCellM)));
+        L->nz = std::max(1, int(std::ceil(2.0f * hz / kLakeCellM)));
+        const size_t n = size_t(L->nx) * size_t(L->nz);
+        L->level.assign(n, -1e9f);
+        std::vector<float> h(n, -1e9f);
+        for (int j = 0; j < L->nz; ++j)
+            for (int i = 0; i < L->nx; ++i) {
+                const float x = L->x0 + (float(i) + 0.5f) * kLakeCellM, z = L->z0 + (float(j) + 0.5f) * kLakeCellM;
+                if (!mappedWater(x, z)) continue;
+                h[size_t(j) * size_t(L->nx) + size_t(i)] = dem_.heightM(x, z);
+            }
+        std::vector<uint8_t> seen(n, 0u);
+        std::vector<size_t> stack, cells;
+        std::vector<float> hs;
+        long lakes = 0, lakeCells = 0, sloped = 0;
+        for (size_t s0 = 0; s0 < n; ++s0) {
+            if (seen[s0] || h[s0] < -1e8f) continue;
+            cells.clear();
+            stack.assign(1, s0);
+            seen[s0] = 1u;
+            while (!stack.empty()) {
+                const size_t k = stack.back();
+                stack.pop_back();
+                cells.push_back(k);
+                const int i = int(k % size_t(L->nx)), j = int(k / size_t(L->nx));
+                const int di[4] = {1, -1, 0, 0}, dj[4] = {0, 0, 1, -1};
+                for (int d = 0; d < 4; ++d) {
+                    const int i2 = i + di[d], j2 = j + dj[d];
+                    if (i2 < 0 || j2 < 0 || i2 >= L->nx || j2 >= L->nz) continue;
+                    const size_t k2 = size_t(j2) * size_t(L->nx) + size_t(i2);
+                    if (seen[k2] || h[k2] < -1e8f) continue;
+                    seen[k2] = 1u;
+                    stack.push_back(k2);
+                }
+            }
+            hs.resize(cells.size());
+            for (size_t c = 0; c < cells.size(); ++c) hs[c] = h[cells[c]];
+            std::sort(hs.begin(), hs.end());
+            const float p5 = hs[hs.size() * 5 / 100], p95 = hs[hs.size() * 95 / 100];
+            if (p95 - p5 > kLakeFlatM) {
+                ++sloped;
+                continue;
+            }
+            const float lvl = hs[hs.size() / 2];
+            for (size_t k : cells) L->level[k] = lvl;
+            ++lakes;
+            lakeCells += long(cells.size());
+        }
+        lakeLevels_ = L;
+        std::printf("[water] %ld lakes levelled flat (%ld cells of %.0f m), %ld sloping reaches left to the DEM, "
+                    "in %.0f ms\n",
+                    lakes, lakeCells, double(kLakeCellM), sloped,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
+    // The lake's level at (x, z), or -1e9 where none was found: the cell, or
+    // failing that the nearest of its eight neighbours that has one (a shore
+    // column whose own 8 m cell centre was on the bank)
+    float lakeLevelAt(float x, float z) const {
+        const LakeLevels *L = lakeLevels_.get();
+        if (!L || L->level.empty()) return -1e9f;
+        const float fx = (x - L->x0) / kLakeCellM, fz = (z - L->z0) / kLakeCellM;
+        const int i = int(std::floor(fx)), j = int(std::floor(fz));
+        if (i >= 0 && j >= 0 && i < L->nx && j < L->nz) {
+            const float v = L->level[size_t(j) * size_t(L->nx) + size_t(i)];
+            if (v > -1e8f) return v;
+        }
+        float best = -1e9f, bestD = 1e30f;
+        for (int dj = -1; dj <= 1; ++dj)
+            for (int di = -1; di <= 1; ++di) {
+                const int i2 = i + di, j2 = j + dj;
+                if ((di == 0 && dj == 0) || i2 < 0 || j2 < 0 || i2 >= L->nx || j2 >= L->nz) continue;
+                const float v = L->level[size_t(j2) * size_t(L->nx) + size_t(i2)];
+                if (v < -1e8f) continue;
+                const float ex = float(i2) + 0.5f - fx, ez = float(j2) + 0.5f - fz;
+                const float d = ex * ex + ez * ez;
+                if (d < bestD) { bestD = d; best = v; }
+            }
+        return best;
     }
     const CoverField &cover() const { return cover_; }
     bool usingCover() const { return cover_.ok(); }
@@ -8086,7 +8205,10 @@ class VoxelTerrain {
     // mat::FOAM is still its own material, but only so the greedy merge splits
     // at the band's edge and the shader can find it with no neighbour test --
     // the shader treats it as water, not as a white solid.
-    int foamDepthVox = 3;  // 0 = no foam band
+    // 6 since 2026-10-06 (user: "make the foam at the edges more exagerated"):
+    // water up to 60 cm deep is shore -- median band 1.3 m, p95 7.4 m (the
+    // survey above); 3 left a steep beach with barely a column of it.
+    int foamDepthVox = 6;  // 0 = no foam band
     // ONE VOXEL, AND IT IS BROKEN UP BEFORE IT IS RAISED -- see foamCrest.
     // v1 lifts its foam for a reason worth restating: the band has to stand
     // proud BEFORE the surface is intersected, not after. Lifting a hit that
@@ -8588,8 +8710,10 @@ class VoxelTerrain {
     // This answers for a POINT, prefers the lake the imagery found, and falls
     // back to the band line everywhere else. See [[v2-waterY-is-a-global-lie]].
     float waterSurfaceAt(float x, float z) const {
-        if (cover_.ok() && cover_.at(x, z) == CoverField::Water)
-            return dem_.heightM(x, z);
+        if (cover_.ok() && cover_.at(x, z) == CoverField::Water) {
+            const float lake = lakeLevelAt(x, z);   // one level per lake -- see buildLakeLevels
+            return lake > -1e8f ? lake : dem_.heightM(x, z);
+        }
         return waterAt(x, z);
     }
 
@@ -9782,6 +9906,11 @@ class VoxelTerrain {
     // over STRAND_MAX_ROWS.
     // -----------------------------------------------------------------------
     int tallGrassMinRows = 15, tallGrassMaxRows = 20;
+    // NO WHEAT (user 2026-10-06: "can you remove the wheat from the game"): the
+    // tall tufts ARE the field wheat -- a tall blade wears the straw ramp, and
+    // breaking one is the only way wheat enters the game. Off, every blade is
+    // the sward's own green height. true brings the tufts back.
+    bool wheatTufts = false;
     // THE BIRCH FLOOR IS A MEADOW, not a wood with glades in it: its density is
     // flat, with no patch field and so no clearings. That much is unchanged and
     // was asked for directly.
@@ -10895,7 +11024,11 @@ class VoxelTerrain {
                 const float hx = 0.5f * dem_.spanX() - 0.5f, hz = 0.5f * dem_.spanZ() - 0.5f;
                 qx = clampf(x, dem_.originX() - hx, dem_.originX() + hx), qz = clampf(z, -hz, hz);
             }
-            return int(dem_.heightM(qx, qz) / VOXEL_M);
+            // ONE LEVEL PER LAKE -- see buildLakeLevels; the bias keeps a
+            // value lying on a 0.1 m step from flipping between two voxels
+            const float lake = lakeLevelAt(qx, qz);
+            const float lvl = lake > -1e8f ? lake : dem_.heightM(qx, qz);
+            return int(std::floor(lvl / VOXEL_M + 0.02f));
         }
         const int wl = waterVoxAt(x, z);
         if (wl == kNoWaterVox) return kNoWaterVox;
@@ -11409,7 +11542,7 @@ class VoxelTerrain {
         // NOT ON A MOUNTAIN -- see mountainForWheat. Inside the tuft test
         // rather than beside it so the four extra height lookups are paid only
         // where a tall blade was actually about to stand.
-        if (tuftAt(x, z, &tuftRad, &tuftWant) && !mountainForWheat(i, j, memo)) {
+        if (wheatTufts && tuftAt(x, z, &tuftRad, &tuftWant) && !mountainForWheat(i, j, memo)) {
             // HOW MANY COLUMNS THE TUFT COVERS, and how many of them grew a
             // blade -- that product is what `tuftWant` has to be spread over.
             const float cols = 3.14159265f * tuftRad * tuftRad / (VOXEL_M * VOXEL_M);

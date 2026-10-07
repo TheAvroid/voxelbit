@@ -394,6 +394,9 @@ std::string ForestApp::runCommand(std::string line) {
             if (arg == ln.name || arg == ln.alias) return locateLife(ln);
         return locateMenu("nothing called '" + arg + "'.");
     }
+    if (verb == "vram") {   // the video-memory census, in full into game.log -- see vramCensus
+        return vramCensus(true);
+    }
     if (verb == "where") {
         char buf[160];
         std::snprintf(buf, sizeof(buf), "%.0f, %.0f, %.0f -- the %s wood", pos_.x, pos_.y,

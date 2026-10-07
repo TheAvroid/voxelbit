@@ -20,6 +20,8 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "world/voxelworld.h"
@@ -68,7 +70,35 @@ struct GrassPatchMesh {
     float ax = 0.0f, ay = 0.0f, az = 0.0f;
     float frac = 0.0f;    // how far up the moving blade it is, (layer + 1) / layers, averaged
     int n = 0;            // voxel faces in it, for the middle
+    uint64_t hash = 0;    // its mesh and middle (grassPatchHash): equal = the same blades
 };
+
+// A patch's identity for a re-cut (World::buildGrassPatches keeps an identical
+// one's structure). Worked out ON THE MESHER'S WORKER, a word at a time -- a
+// byte-at-a-time FNV on the main thread was ~4 us a patch, 1200 a chunk.
+inline uint64_t grassPatchHash(const GrassPatchMesh &pm) {
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ pm.mesh.position.size() ^ (uint64_t(pm.mesh.index.size()) << 32);
+    auto mix = [&h](const void *p, size_t n) {
+        const uint8_t *b = static_cast<const uint8_t *>(p);
+        size_t i = 0;
+        for (; i + 8 <= n; i += 8) {
+            uint64_t w;
+            std::memcpy(&w, b + i, 8);
+            h = (h ^ w) * 0xFF51AFD7ED558CCDull;
+            h ^= h >> 32;
+        }
+        uint64_t w = 0;
+        std::memcpy(&w, b + i, n - i);
+        h = (h ^ w ^ uint64_t(n)) * 0xC4CEB9FE1A85EC53ull;
+        h ^= h >> 29;
+    };
+    mix(pm.mesh.position.data(), pm.mesh.position.size() * sizeof(Vec3));
+    mix(pm.mesh.index.data(), pm.mesh.index.size() * sizeof(uint32_t));
+    mix(pm.mesh.tri.data(), pm.mesh.tri.size() * sizeof(uint16_t));
+    const float f[4] = {pm.ax, pm.ay, pm.az, pm.frac};
+    mix(f, sizeof(f));
+    return h ? h : 1;   // 0 means "not worked out"
+}
 
 }  // namespace vox
 }  // namespace v2

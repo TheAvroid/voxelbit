@@ -255,6 +255,7 @@ class TriPool {
         buffer_->setName("v2::TriPool");
         free_.clear();
         free_[0] = units_;
+        used_ = peak_ = 0;
     }
 
     const ref<Buffer> &buffer() const { return buffer_; }
@@ -290,6 +291,7 @@ class TriPool {
 
     void release(uint32_t offset, size_t count) {
         if (offset == kInvalid || count == 0) return;
+        used_ -= std::min(used_, count);
         auto it = free_.emplace(offset, count).first;
 
         // Coalesce with the block after, then the one before. Without this a
@@ -322,12 +324,23 @@ class TriPool {
             const size_t rest = it->second - count;
             free_.erase(it);
             if (rest > 0) free_[uint32_t(off + count)] = rest;
+            used_ += count;
+            peak_ = std::max(peak_, used_);
             return off;
         }
         return kInvalid;
     }
+    size_t used_ = 0, peak_ = 0;   // units handed out now, and the most ever at once
 
-    void grow(RenderContext *ctx, size_t need) { growTo(ctx, std::max(units_ * 2, units_ + need * 2)); }
+  public:
+    size_t peakUnits() const { return peak_; }
+
+  private:
+    // A QUARTER MORE, NOT DOUBLE (2026-10-05): the pool is sized to the ring
+    // with its margins, so a growth is a rough patch past them -- doubling
+    // would add ~600 MB of VRAM for it, and the game runs within ~1 GB of
+    // its budget. The copy costs the same stall either way.
+    void grow(RenderContext *ctx, size_t need) { growTo(ctx, std::max(units_ + units_ / 4, units_ + need * 2)); }
     void growTo(RenderContext *ctx, size_t want) {
         ref<Buffer> nb = device_->createBuffer(want * sizeof(uint16_t),
                                               ResourceBindFlags::ShaderResource,
@@ -335,7 +348,9 @@ class TriPool {
         nb->setName("v2::TriPool");
         ctx->copyBufferRegion(nb.get(), 0, buffer_.get(), 0, units_ * sizeof(uint16_t));
         ctx->submit(true);  // the old buffer dies with this scope; it must be done being read
+        const size_t usedNow = used_;
         release(uint32_t(units_), want - units_);
+        used_ = usedNow;   // that release was new room, not a hand-back
         buffer_ = nb;
         units_ = want;
         std::printf("v2: triangle pool grown to %.0f MB\n",
@@ -2180,6 +2195,8 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
         ref<Buffer> buf;
         uint64_t size = 0;
         std::map<uint64_t, uint64_t> free;   // offset -> length
+        bool transient = false;              // holds uncompacted structures -- see alloc
+        bool whole() const { return buf && free.size() == 1 && free.begin()->first == 0 && free.begin()->second == size; }
     };
     ref<Device> device;
     const uint64_t *epoch = nullptr;   // World::epoch_, read when a range is freed
@@ -2246,7 +2263,28 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
         }
     }
 
-    bool alloc(uint64_t want, int *slabOut, uint64_t *offOut) {
+    // -- THE UNCOMPACTED STRUCTURES IN SLABS OF THEIR OWN (2026-10-06 lows
+    //    pass, user: "implement all 4" -- item 1, VRAM headroom) ------------
+    // A chunk's uncompacted structure is up to 32 MB and lives a few frames;
+    // its compacted copy is ~a third of that and lives as long as the chunk.
+    // First fit over ONE list mixed them: the big short-lived range left a big
+    // hole between long-lived ones, the next uncompacted range needed a big
+    // hole again, and the heap grew while 600-865 MB sat free in slivers (the
+    // asfree line, every 9 m/s run). Now a `transient` range only goes in a
+    // transient slab and a lasting one only in a lasting slab -- a WHOLLY
+    // EMPTY slab changes sides -- so the transient slabs empty out whole as
+    // the compactions finish and World::shedVram can hand them back. (Handing
+    // them back every 2 s while playing was tried: 2.3 GB of slabs released
+    // and made again over a run, the same 97 at the end -- the free space is
+    // in the LASTING slabs, holes left by the chunks behind you.) The free-list
+    // scan also got 4x cheaper (468 -> 114 ms a run): a transient range no longer
+    // walks every lasting slab's slivers. V2_SLAB_MIXED=1 is the old single list.
+    static bool mixedOld() {
+        static const bool m = std::getenv("V2_SLAB_MIXED") != nullptr || std::getenv("V2_LOWS_OLD") != nullptr;
+        return m;
+    }
+    bool alloc(uint64_t want, int *slabOut, uint64_t *offOut, bool transient = false) {
+        if (mixedOld()) transient = false;   // (V2_LOWS_OLD=1: this pass's three changes off, for A/B)
         const uint64_t len = (want + kAlign - 1) & ~(kAlign - 1);
         const auto t0 = std::chrono::steady_clock::now();
         const auto scanned = [&] {
@@ -2255,20 +2293,25 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
             cost.scanMs += ms;
             cost.scanWorstMs = std::max(cost.scanWorstMs, ms);
         };
-        for (size_t si = 0; si < slabs.size(); ++si) {
-            auto &fr = slabs[si].free;
-            for (auto it = fr.begin(); it != fr.end(); ++it) {
-                if (it->second < len) continue;
-                const uint64_t off = it->first, rest = it->second - len;
-                fr.erase(it);
-                if (rest) fr[off + len] = rest;
-                *slabOut = int(si);
-                *offOut = off;
-                live += len;
-                scanned();
-                return true;
+        // its own side first, then a wholly empty slab of the other side
+        for (int pass = 0; pass < 2; ++pass)
+            for (size_t si = 0; si < slabs.size(); ++si) {
+                Slab &sl = slabs[si];
+                if (pass == 0 ? sl.transient != transient : (sl.transient == transient || !sl.whole())) continue;
+                auto &fr = sl.free;
+                for (auto it = fr.begin(); it != fr.end(); ++it) {
+                    if (it->second < len) continue;
+                    const uint64_t off = it->first, rest = it->second - len;
+                    fr.erase(it);
+                    if (rest) fr[off + len] = rest;
+                    sl.transient = transient;
+                    *slabOut = int(si);
+                    *offOut = off;
+                    live += len;
+                    scanned();
+                    return true;
+                }
             }
-        }
         scanned();
         Slab s;
         s.size = std::max(kSlab, len);
@@ -2291,14 +2334,50 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
             s.buf->setName("v2::blasSlab");
         }
         if (s.size > len) s.free[len] = s.size - len;
-        slabs.push_back(std::move(s));
-        *slabOut = int(slabs.size() - 1);
+        s.transient = transient;
+        // a slot releaseEmpty gave back is taken first, so the indices the
+        // live ranges hold never move
+        size_t at = slabs.size();
+        for (size_t i = 0; i < slabs.size(); ++i)
+            if (!slabs[i].buf) { at = i; break; }
+        if (at == slabs.size()) slabs.push_back(std::move(s));
+        else slabs[at] = std::move(s);
+        *slabOut = int(at);
         *offOut = 0;
         live += len;
         return true;
     }
     // At least `bytes` free across the slabs, adding whole slabs until there
     // is -- see World::reserveAsHeadroom.
+    // -- ...AND WHOLE EMPTY SLABS GO BACK (2026-10-06 VRAM census) ---------
+    //
+    // The heap only ever grew: it is sized by the prime's peak, when ~576 MB
+    // of uncompacted structures stand beside the compacted ones, and after the
+    // walk it held 725 MB free in 95 slabs -- three of them wholly empty.
+    // A slab whose free list is the whole slab, with no release still waiting
+    // on the device, holds nothing the GPU can be reading; its buffer goes and
+    // its SLOT stays (a tombstone, size 0), because live ranges hold slab
+    // indices. alloc reuses the slot. Keeps `keepFree` bytes of free space.
+    uint64_t releaseEmpty(uint64_t keepFree) {
+        std::vector<char> waiting(slabs.size(), 0);
+        for (const Pending &p : pending)
+            if (p.slab >= 0 && size_t(p.slab) < waiting.size()) waiting[size_t(p.slab)] = 1;
+        uint64_t freeB = 0;
+        for (const Slab &sl : slabs)
+            for (const auto &kv : sl.free) freeB += kv.second;
+        uint64_t freed = 0;
+        for (size_t i = slabs.size(); i-- > 0;) {
+            Slab &sl = slabs[i];
+            if (waiting[i] || !sl.whole()) continue;
+            if (freeB < keepFree + sl.size) break;
+            freeB -= sl.size;
+            freed += sl.size;
+            sl.buf = nullptr;
+            sl.free.clear();
+            sl.size = 0;
+        }
+        return freed;
+    }
     int reserveFree(uint64_t bytes) {
         uint64_t freeB = 0;
         for (const Slab &sl : slabs)
@@ -2366,6 +2445,18 @@ struct Blas {
     ref<RtAccelerationStructure> as;
     std::shared_ptr<AsRange> range;   // set when `buffer` is a shared slab -- see AsSlabHeap
     bool valid() const { return as != nullptr; }
+    // THE DEVICE ADDRESS, KEPT BESIDE THE POINTER (2026-10-06 TLAS pass). The
+    // plan reads ~4,000 of these a rebuild, and as->getGpuAddress() is a trip
+    // into the structure object (a cache miss each, on a loop that measured
+    // 0.5-7.5 ms for the same work). Remembered against the object it came
+    // from: a Blas whose `as` is replaced -- or that is copied or moved, the
+    // pair travels together -- asks again. An object's address never changes.
+    uint64_t gpuAddress() const {
+        if (addrOf_ != as.get()) addr_ = as ? as->getGpuAddress() : 0, addrOf_ = as.get();
+        return addr_;
+    }
+    mutable const RtAccelerationStructure *addrOf_ = nullptr;
+    mutable uint64_t addr_ = 0;
 };
 
 // THE SEVER FLOOD'S GRID, AS A GRAPH OF THE CELLS THAT CAN EVER BE SOLID.
@@ -2741,12 +2832,21 @@ class TransientPool {
     // now keep kFloor of idle buffers per pool: the walking working set is
     // ready the moment you move, after the load and after standing still.
     static constexpr size_t kFloor = size_t(128) << 20;
-    size_t trimIdle(uint64_t deviceDone) {
+    // ...PER POOL (2026-10-06 VRAM census): the walk's working set is not the
+    // same in all four. Measured over a 4.5 m/s walk the vertex and index
+    // pools took ~4,000 buffers each and need their 128 MB; the scratch pool
+    // took 686 (the scratch RING serves the streaming builds) and the raw pool
+    // 22 -- their 128 MB floors were 256 MB held idle for nothing.
+    size_t floor_ = kFloor;
+    void setFloor(size_t bytes) { floor_ = bytes; }
+    // `all`: the floor goes too -- only when the device is short of memory
+    // (World::shedVram); the buffers are made again when the walk wants them.
+    size_t trimIdle(uint64_t deviceDone, bool all = false) {
         const size_t before = bytes_;
         for (size_t i = slots_.size(); i-- > 0;) {
             const Slot &s = slots_[i];
             if (s.busy || s.freeAt > deviceDone) continue;
-            if (bytes_ - s.size < kFloor) continue;   // see kFloor
+            if (!all && bytes_ - s.size < floor_) continue;   // see kFloor
             bytes_ -= s.size;
             slots_.erase(slots_.begin() + ptrdiff_t(i));
         }
@@ -2756,7 +2856,7 @@ class TransientPool {
         for (size_t i = slots_.size(); i-- > 0;) {
             const Slot &s = slots_[i];
             if (s.busy || s.freeFrame == 0 || s.freeFrame > beforeFrame) continue;
-            if (bytes_ - s.size < kFloor) continue;   // see kFloor
+            if (bytes_ - s.size < floor_) continue;   // see kFloor
             bytes_ -= s.size;
             slots_.erase(slots_.begin() + ptrdiff_t(i));
         }
@@ -2840,12 +2940,20 @@ struct GrassPatch {
     int pi = 0, pj = 0;
     int layer = 0;        // which of the blade's layers (voxel/grasscut.h)
     float frac = 1.0f;    // ...and how far up the moving blade, 0..1
+    uint64_t hash = 0;    // its mesh's: a re-cut keeps a patch whose blades are unchanged
 };
 
 struct Chunk {
     int cx = 0, cz = 0;
     Blas blas;
     uint32_t triOffset = TriPool::kInvalid;
+    // ITS GRASS BLADES, a structure of their own (ChunkBuild::grassMesh): built
+    // with the ground, or a frame or two after it (World::grassQ_). `grassSerial`
+    // ties a queued build to THIS adoption of the chunk, never a later one.
+    Blas grassBlas;
+    uint32_t grassTri = TriPool::kInvalid;
+    size_t grassTris = 0;
+    uint64_t grassSerial = 0;
     std::vector<GrassPatch> grass;   // its cut grass tips, when it was meshed inside the cut
     size_t tris = 0;
     std::vector<RtInstanceDesc> decorDesc;
@@ -3278,11 +3386,16 @@ class World {
     // ring's churn so a flight draws on slabs that already exist.
     const AsSlabHeap *asHeap() const { return asHeap_.get(); }
     void reserveAsHeadroom(uint64_t bytes);
+    int steerMeshersToEfficiencyCores() { return mesher_.steerToEfficiencyCores(); }   // see ChunkMesher
 
     void reservePoolForStreaming(RenderContext *ctx) {
-        // x1.2: a [G] holds the player's small disc as well as the whole
-        // destination ring while it loads -- see World::setNearRadius.
-        pool_.reserve(ctx, pool_.usedUnits() + poolStreamUnits_ + poolStreamUnits_ / 5);
+        // THE RING ONCE, NOT x1.2 (2026-10-05, the VRAM pass). The 1.2 was for
+        // a [G], which holds the player's small disc as well as the destination
+        // ring -- but measured peaks (tripool in the shutdown line) were 289 MB
+        // over five hops against 431 walking and 455 flying the Tahoe pines, in a
+        // 709 MB pool; rocky 335 and Lauterbrunnen 358 of 613. kChunkUnits and
+        // kPoolSlack already carry ~30% and 15%. ~100 MB back.
+        pool_.reserve(ctx, pool_.usedUnits() + poolStreamUnits_);
         // ...AND HAND BACK WHAT BUILDING THE MODELS BORROWED. The staging
         // buffers of the biggest trees -- vertices, indices, scratch and the
         // uncompacted structure, sixteen builds to a generation -- were sized
@@ -3999,7 +4112,11 @@ class World {
     // Flow wind where it stands. A plant is chosen at a rebuild (its chunk
     // instance masked off there); its pieces move every frame through a refit.
     // -----------------------------------------------------------------------
-    static constexpr int kSwaySlots = 65536;   // EVERY TREE (2026-10-05): 19,255 in the pine forest at 9699 -2158 = ~48k pieces; 4096 grass
+    // EVERY KIND OF TREE, within kSwayTreeMaxM (2026-10-05): 13,339 slots at the
+    // densest pine spot (9699 -2158) once the trees past 150 m stood still -- it
+    // was 65536 for every tree to the far ring's edge. The back 4096 are grass.
+    // Every slot is in every top-level rebuild, drawn or not.
+    static constexpr int kSwaySlots = 24576;
     int swayBase_ = -1;
     struct SwayPiece {
         int flyer = -1;              // its model, in flyers_
@@ -4023,7 +4140,7 @@ class World {
         size_t uploaded = 0;
         double usedAt = 0.0;              // the last pick that used it -- see evictSwayKits
     };
-    void evictSwayKits();
+    void evictSwayKits(bool now = false);   // now: every kit no plant wears, whatever its age
     std::unordered_map<uint32_t, SwayKit> swayKits_;   // key: kind << 16 | template index
     std::vector<uint32_t> swayWant_;                   // kits asked for at the last pick
     struct SwaySpring {
@@ -4041,16 +4158,26 @@ class World {
         // every core without touching a shared map (2026-10-05, the lag)
         const SwayKit *kitP = nullptr;
         std::vector<SwaySpring> *st = nullptr;
-        std::vector<float> *sm = nullptr;   // the smooth offsets (world_sway.cpp)
+        std::vector<float> *sm = nullptr;   // the smooth offsets (SwayMem::sm)
     };
     bool swayPickDirty_ = true;   // a pick since the band was last written whole
     std::vector<SwayPlant> swayPlants_;
-    std::unordered_map<uint64_t, std::vector<SwaySpring>> swayState_;
+    // ONE ENTRY A SWAYING PLANT: its band slots, its springs, its smooth
+    // offsets, and the pick that last chose it. (2026-10-05, "optimize the
+    // wind and trees": these were four maps and a set, rebuilt or searched
+    // ~10 times a plant at every pick -- 3-8 ms of a rebuild in the pines.)
     // STABLE SLOTS (2026-10-05, "the trees were flickering on/off very
     // quickly"): a plant keeps its band slots for as long as it is picked, and
     // a slot remembers which plant it last drew -- see selectSway.
-    std::unordered_map<uint64_t, std::pair<int, int>> swaySlotOf_;   // plant id -> (slot0, n)
-    std::vector<uint64_t> swaySlotOwner_;                            // slot -> plant id, ~0 when empty
+    struct SwayMem {
+        int slot0 = -1, n = 0;   // its band slots at the last pick that chose it
+        uint32_t gen = 0;        // that pick (swayGen_)
+        std::vector<SwaySpring> st;
+        std::vector<float> sm;   // the smooth offsets, x and z a piece
+    };
+    std::unordered_map<uint64_t, SwayMem> swayMem_;   // by plant id
+    uint32_t swayGen_ = 0;
+    std::vector<uint64_t> swaySlotOwner_;   // slot -> plant id, ~0 when empty
     struct SwayDecorRun {
         const Chunk *c;
         size_t dst;
@@ -4080,7 +4207,29 @@ class World {
     int grassShown_ = 0;
     std::vector<uint64_t> grassSlotKey_;   // which patch each grass slot drew last frame
     void grassCutTo(bool on, float x, float z);
-    void buildGrassPatches(Chunk &c, std::vector<vox::GrassPatchMesh> &meshes);
+    // A CHUNK WAITING FOR ITS GRASS (2026-10-05, the 20-30 ms frames a re-cut
+    // chunk's patches cost in its adopt): its patches are built a budget a
+    // frame (tickGrassStages), and the chunk -- ground and patches -- is
+    // adopted in one piece when they are all there. See stageGrass.
+    struct GrassStage {
+        ChunkBuild b;
+        std::vector<GrassPatch> pre;   // per b.grass mesh: built ahead, or empty (reused, or not needed)
+        std::vector<uint8_t> need;     // per mesh: to be built ahead
+        size_t next = 0;               // the next mesh to look at
+    };
+    std::vector<GrassStage> grassStages_;                     // oldest first
+    std::unordered_map<long long, GrassStage> grassReady_;   // built, its chunk in this frame's batch
+    bool stageGrass(ChunkBuild &b);                           // true: held back, `b` taken
+    void tickGrassStages(std::vector<ChunkBuild> &batch);     // build ahead; the finished go in `batch`
+    void dropGrassStage(GrassStage &s);                       // its built-ahead patches retired
+    void dropGrassStagesOf(long long key);                    // a newer build of that chunk is here
+    void clearGrassStages();
+    // `reuse`: the chunk's previous patches -- an identical one is moved over
+    // rather than built again (what is left there is the caller's to release).
+    // `ready`: the patches built ahead for this build (GrassStage::pre).
+    void buildGrassPatches(Chunk &c, std::vector<vox::GrassPatchMesh> &meshes, std::vector<GrassPatch> *reuse = nullptr,
+                           std::vector<GrassPatch> *ready = nullptr);
+    bool buildGrassPatch(vox::GrassPatchMesh &pm, GrassPatch *out);   // one patch's structure
     void releaseGrass(Chunk &c);
     void tickGrass(float dt);
     void tickSway(const Vec3 &eye, float dt);
@@ -4091,6 +4240,9 @@ class World {
     void startSwayKit(uint32_t key);   // the cut, on a worker
     void finishSwayKits();             // the uploads, a few pieces a frame
     void writeSwaySlots(bool rest);
+    // A sway piece's compacted copy, written into every drawn slot at once --
+    // see drainCompactions: a piece's compaction asks for no rebuild.
+    void refreshSwayAddresses();
 
     // The whole band, in two writes. Called once a frame, before refitTlas.
     void flushFlyerInstances() {
@@ -8463,6 +8615,8 @@ class World {
         // first (near: evicted while queued; far: a different step or gone),
         // and the far ring's own share of the meshing.
         size_t nearDropped = 0, farDropped = 0, farAdopted = 0, meshedFar = 0;
+        size_t farHeld = 0;   // frames the far ring waited for its compactions -- see World::update
+        size_t nearHeld = 0;  // ...and the near ring
         double meshMsFar = 0.0;
         double stageMs[3] = {0, 0, 0};   // near: bricks, expand, scatter
         double brickMs[4] = {0, 0, 0, 0};   // ...the bricks: gather, ground, water, grass
@@ -8522,6 +8676,14 @@ class World {
     // capacity at load, because a pool sized off a formula is only right
     // for as long as nobody changes what a chunk meshes to.
     size_t poolUsedBytes() const { return pool_.usedUnits() * sizeof(uint16_t); }
+    std::string triPoolReport() const {
+        const double mb = 1024.0 * 1024.0;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "%.0f MB, peak used %.0f, used now %.0f, near chunks %zu",
+                      double(pool_.capacityUnits() * 2) / mb, double(pool_.peakUnits() * 2) / mb,
+                      double(pool_.usedUnits() * 2) / mb, chunks_.size());
+        return buf;
+    }
 
     // -----------------------------------------------------------------------
     bool build(const ref<Device> &device, RenderContext *ctx);
@@ -9044,6 +9206,7 @@ class World {
         long long key = 0;       // the chunk to hand the compacted structure to
         bool farRing = false;    // ...in far_ rather than chunks_
         int horizonSub = -1;     // ...or sub-mesh `horizonSub` of horizon_[key]
+        int part = 0;            // ...a chunk's ground (0) or its grass blades (1) -- see Chunk::grassBlas
         Blas *direct = nullptr;  // ...or, at load time, this Blas
         // ...or a held model, by index, REBUILT WHILE THE GAME RAN. See
         // recordHeldBuild. The generation is what makes that safe: the same
@@ -9490,6 +9653,12 @@ class World {
         // ...and when it stopped moving, which is when its half second on the
         // ground starts. Sentinel means "still going".
         double restT0 = -1e9;
+        // ...and when it began to SINK into the ground, and from where (user
+        // 2026-10-06: "when the red shattered life peices break apart and
+        // dissapear, have them dissapear smoothly, not instantly"). Sentinel
+        // means "not sinking".
+        double sinkT0 = -1e9;
+        Vec3 sinkFrom{0, 0, 0};
         bool live = false;
         bool absorbing = false;
         // How near the player has to be before this one will come to them. See
@@ -10099,6 +10268,7 @@ class World {
         uint32_t tri = TriPool::kInvalid;
         size_t triCount = 0;     // what pool_.release hands back -- see releaseFlyerModel
         bool released = false;   // its GPU memory given back (releaseFlyerModel)
+        bool sway = false;       // a sway kit's piece -- its slots re-read it every frame
         int sx = 0, sy = 0, sz = 0;
         // -- AND THE VOXELS THEMSELVES, FOR THE ONES THAT CAN DIE ----------
         //
@@ -10718,7 +10888,9 @@ class World {
             return it == far_.end() || it->second.blas.as.get() != p.staged.as.get();
         }
         const auto it = chunks_.find(p.key);
-        return it == chunks_.end() || it->second.blas.as.get() != p.staged.as.get();
+        if (it == chunks_.end()) return true;
+        const Blas &cur = p.part == 1 ? it->second.grassBlas : it->second.blas;
+        return cur.as.get() != p.staged.as.get();
     }
 
     // -----------------------------------------------------------------------
@@ -10734,7 +10906,42 @@ class World {
   public:
     void takeBiggestBuild() { bigTris_ = 0; }
   private:
-    Blas recordChunkBuild(const VoxMesh &m, long long key, bool farRing = false);
+    Blas recordChunkBuild(const VoxMesh &m, long long key, bool farRing = false, int part = 0);
+
+    // -- THE BLADES, A FRAME OR TWO AFTER THE GROUND (ChunkBuild::grassMesh) --
+    struct GrassBuild {
+        long long key = 0;
+        uint64_t serial = 0;
+        VoxMesh mesh;
+    };
+    std::deque<GrassBuild> grassQ_;
+
+    // -- ONE BUILD BUDGET A FRAME (2026-10-06, user: "anything else we can do
+    //    for running?" -- "implement 1 and 2") ------------------------------
+    // The near ground, the queued blades and the far ring each had a budget of
+    // their own, and on a run they landed on the same frame: in the slowest 2%
+    // of frames "stream" was ~4 ms of GPU on top of the trace. Every build
+    // recorded in a frame counts here (recordBuild); the near ground takes
+    // first, the blades and the far ring what is left -- never less than one
+    // of each a frame, so nothing starves. The load and a hop are not held.
+    static constexpr size_t kBuildTrisFrame = 200000;
+    size_t buildTrisFrame_ = 0;
+    static bool buildBudgetOff() {   // V2_BUDGET_OFF=1: each kind on its own budget, as before (A/B)
+        static const bool off = std::getenv("V2_BUDGET_OFF") != nullptr;
+        return off;
+    }
+    // -- ...AND THE RING CENTRED A LITTLE AHEAD OF A MOVING EYE (option 2) --
+    // see World::update: up to one chunk ahead along the smoothed velocity, so
+    // the next row is asked for -- and built, inside the budget -- before the
+    // eye reaches it. V2_LEAD_OFF=1 centres it on the eye as before.
+    Vec3 leadPrev_{0, 0, 0};
+    std::chrono::steady_clock::time_point leadT_{};
+    bool leadHave_ = false;
+    float leadVx_ = 0.0f, leadVz_ = 0.0f;
+    uint64_t grassSerialNext_ = 1;
+    void buildChunkGrass(Chunk &c, long long key, const VoxMesh &m);
+    bool tickChunkGrass();             // World::update: the queue, one or two a frame
+    void releaseChunkGrass(Chunk &c);  // the blades' triangle range back (the structure goes with the Chunk)
 
   public:
     // -----------------------------------------------------------------------
@@ -11782,10 +11989,19 @@ public:
     // its disc: 780 MB of them sat idle at a measured press.
     // Returns the bytes let go -- they leave the device's count a frame later,
     // so the caller credits them itself.
-    size_t trimIdleBuildPools() {
-        return vertPool_.trimIdle(deviceDone_) + idxPool_.trimIdle(deviceDone_) +
-               scratchPool_.trimIdle(deviceDone_) + rawPool_.trimIdle(deviceDone_);
+    size_t trimIdleBuildPools(bool all = false) {
+        return vertPool_.trimIdle(deviceDone_, all) + idxPool_.trimIdle(deviceDone_, all) +
+               scratchPool_.trimIdle(deviceDone_, all) + rawPool_.trimIdle(deviceDone_, all);
     }
+    // WHEN WINDOWS CUTS THE GAME'S VIDEO MEMORY (2026-10-06, user: "when I
+    // record a video, then come back into the game, my game lags hard"). Another
+    // app -- the player the take was watched in -- took ~2.5 GB, the budget fell
+    // from 10.6 to 7.85 GB under the game's 9.5, WDDM paged the game out and it
+    // ran at 23-31 fps for two minutes. What can go without changing a pixel
+    // goes: the uncompacted copies (a forced drain), every idle build buffer
+    // INCLUDING the pools' floors, and every sway kit no plant is wearing.
+    // Returns the bytes let go (they leave the device's count a frame later).
+    size_t shedVram(bool hard = true);   // !hard: the pools keep their floors -- see app_frame
     double bytesPerNearChunk() const {
         if (!asHeap_ || chunks_.empty()) return 0.0;
         return double(asHeap_->live) / double(chunks_.size());
@@ -12196,6 +12412,11 @@ private:
     // is next needed -- refitTlas, or anything that reads tlasRef -- so a frame
     // pays for one however many things changed in it.
     void rebuildTlas() { tlasWanted_ = true; }
+    bool inFrameStream_ = false;   // World::update with a frame on screen (not the load, not a hop)
+    std::chrono::steady_clock::time_point tlasSwayT0_{};   // V2_TLAS_PROF -- see rebuildTlasNow
+    double tlasSwayMs_ = 0.0;
+    double tlasBandLast_ = 0.0, tlasPlanLast_ = 0.0, tlasCopyLast_ = 0.0, tlasNearLast_ = 0.0, tlasFarLast_ = 0.0;   // V2_TLAS_PROF
+    double tlasFarMcyLast_ = 0.0;   // ...the far loop's own thread cycles, millions
     void flushTlas() {
         if (tlasWanted_) rebuildTlasNow();
     }

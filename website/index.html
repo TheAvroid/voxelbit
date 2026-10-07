@@ -723,12 +723,12 @@ h1 .tver {
    ONE DEVIATION. v1 ran a 150 ms tick against a 1500 ms clock, which samples
    0.0 -> 1.4 ten times and therefore skips a few tenths; on the loading
    screen the bar was the thing being read and nobody noticed. Here the count
-   IS the feature, so it steps every tenth instead -- 15 steps at v1's own
+   IS the feature, so it steps every tenth instead -- 16 steps at v1's own
    150 ms, which is the cadence its note pins down (the 95 ms roll has to
    finish well inside the tick; at 140 ms it measured the drum dropping 0.6).
 --------------------------------------------------------------------------- */
 (function () {
-  var VER_TO   = 1.5;    // WHAT THE DRUM COUNTS UP TO -- the one place it is written
+  var VER_TO   = 1.6;    // WHAT THE DRUM COUNTS UP TO -- the one place it is written
   var STEP_MS  = 150;    // v1's tick; the roll below must land well inside it
 
   var tver  = document.querySelector('.tver');

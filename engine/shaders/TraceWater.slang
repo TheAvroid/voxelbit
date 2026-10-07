@@ -57,6 +57,87 @@ static const float kWaveQ[4]  = { 0.55f, 0.50f, 0.45f, 0.40f };
 static const float kWavePH[4] = { 0.0f, 2.1f, 4.4f, 1.3f };
 
 // ---------------------------------------------------------------------------
+// THE WAVES FROM THE WIND (kWFSpectrum, 2026-10-06 -- user: "more realistic
+// water movements ... its just the same wave function repeated"). Two tiles of
+// a wind-wave spectrum, rebuilt every frame by render/waterwaves.h: height and
+// slope, metres. The trains above are v1's and stay for the A/B.
+// ---------------------------------------------------------------------------
+Texture2D<float4> gWaveTex0;   // the swell, kWaveTile0 m a tile
+Texture2D<float4> gWaveTex1;   // the chop, kWaveTile1 m a tile
+Texture2D<float> gWaveGust;    // the gust map: x1 is the prevailing wind
+SamplerState gWaveSamp;
+
+// Defined further down; the wave field wants them first.
+float swampStillAt(float x);
+float tropicsSeaAt(float x);
+
+// THE PLACE: the open Gulf runs a bigger sea than a lake, and the swamp's
+// blackwater lies nearly still under its canopy.
+float wavePlaceAt(float x)
+{
+    return (1.0f + 1.2f * tropicsSeaAt(x)) * (1.0f - 0.85f * swampStillAt(x));
+}
+
+// THE GUST AT p: Flow's field near the eye, 1 everywhere else, eased to 1 over
+// the map's last few metres so its edge is never a line on the water.
+float waveGustAt(float2 p)
+{
+    if (gParams.waveInfo.y <= 0.0f) return 1.0f;
+    const float2 uv = (p - gParams.waveGust.xy) * gParams.waveGust.z;
+    if (any(uv <= 0.0f) || any(uv >= 1.0f)) return 1.0f;
+    const float g = gWaveGust.SampleLevel(gWaveSamp, uv, 0.0f);
+    const float edge = saturate(min(min(uv.x, 1.0f - uv.x), min(uv.y, 1.0f - uv.y)) * 16.0f);
+    return lerp(1.0f, g, edge);
+}
+
+// HEIGHT AND SLOPE: x metres about the still line, yz dh/dx, dh/dz. `cell` is
+// the size a feature has to be to survive to the screen here (featureSizeM):
+// each tile is read at the mip whose texel is that big, so a far lake does not
+// shimmer with waves smaller than its pixels.
+float3 waveField(float2 p, float cell)
+{
+    const float l0 = max(0.0f, log2(cell / (kWaveTile0 / float(kWaveRes))));
+    const float l1 = max(0.0f, log2(cell / (kWaveTile1 / float(kWaveRes))));
+    const float3 a = gWaveTex0.SampleLevel(gWaveSamp, p / kWaveTile0, l0).xyz;
+    const float3 b = gWaveTex1.SampleLevel(gWaveSamp, p / kWaveTile1, l1).xyz;
+    // a gust roughens the chop more than the swell
+    const float g = waveGustAt(p);
+    return (a * g + b * g * sqrt(g)) * (wavePlaceAt(p.x) * gParams.waterWaveGain);
+}
+
+// ---------------------------------------------------------------------------
+// THE LAKE AS REAL WATER (2026-10-06, user: "the problem with the current water
+// is that its flat, with waves built on top of it"). Inside the simulated square
+// (render/watersim.h, shaders/WaterSim.cs.slang) a column's water is its bed
+// plus the depth the simulation holds there -- a crest is water piled up, a
+// trough is water gone, and the surface can stand BELOW the old still line,
+// because the bed is known and a trough can never sink into it.
+// ---------------------------------------------------------------------------
+Texture2D<float> gSimBed;
+Texture2D<float> gSimDepth;
+// The square's last metres, where its water hands over to the lake outside
+static const float kSimBlendM = 10.0f;
+
+// The simulated column under p: false outside the square (or with no square).
+bool simColumn(float2 p, out float bed, out float depth)
+{
+    bed = 0.0f;
+    depth = 0.0f;
+    if (gParams.waterSim.w <= 0.0f) return false;
+    const int2 c = int2(floor((p - gParams.waterSim.xy) / kVoxelM));
+    if (any(c < 0) || any(c >= int(kWaterSimRes))) return false;
+    bed = gSimBed.Load(int3(c, 0));
+    depth = gSimDepth.Load(int3(c, 0));
+    return true;
+}
+
+// The highest crest the field can stand at p this frame -- the march's reach.
+float waveCrestAt(float2 p)
+{
+    return gParams.waveInfo.x * 1.6f * wavePlaceAt(p.x) * gParams.waterWaveGain;
+}
+
+// ---------------------------------------------------------------------------
 // THE WAVE HEIGHT, which is the field waterNormal has always been the
 // DERIVATIVE of. Displacement about the mean waterline, in metres.
 //
@@ -65,8 +146,9 @@ static const float kWavePH[4] = { 0.0f, 2.1f, 4.4f, 1.3f };
 // amplitudes sum to 0.256 m, which is what VoxelTerrain::waveVoxMax has to
 // clear.
 // ---------------------------------------------------------------------------
-float waterHeight(float2 p, float t)
+float waterHeight(float2 p, float t, float cell)
 {
+    if ((gParams.waterFlags & kWFSpectrum) != 0u) return waveField(p, cell).x;
     float h = 0.0f;
     [unroll]
     for (int i = 0; i < 4; ++i)
@@ -213,8 +295,15 @@ bool marchWaterVoxels(float3 ro, float3 rd, float tHit, float baseTop, float t,
     // spent on BOTH sides of the hit, and a diagonal ray crosses more than one
     // column per cell of travel. Floored at the old constant so close water is
     // byte for byte what it was.
+    // THE CREST: v1's fixed 0.30, or what the wind has raised this frame
+    float crest = (gParams.waterFlags & kWFSpectrum) != 0u
+                      ? max(waveCrestAt(float2(ro.x + rd.x * tHit, ro.z + rd.z * tHit)), 0.05f)
+                      : kWaveCrestM;
+    // ...and inside the simulated square the water itself rises and falls
+    float simBedH, simD;
+    if (simColumn(float2(ro.x + rd.x * tHit, ro.z + rd.z * tHit), simBedH, simD)) crest = max(crest, 1.0f);
     const float reach = max(kWaveFarM,
-                            min(kWaveCrestM / max(abs(rd.y), 0.02f),
+                            min(crest / max(abs(rd.y), 0.02f),
                                 float(kWaveSteps) * vs * 0.45f));
 
     // ---------------------------------------------------------------------
@@ -297,8 +386,35 @@ bool marchWaterVoxels(float3 ro, float3 rd, float tHit, float baseTop, float t,
         // and buys triangles on all of them to fix 13 cm of mean level nobody
         // can see. Not worth it.
         // -------------------------------------------------------------------
-        const float wh =
-            max(baseTop, baseTop + floor(waterHeight(cw, t) / kVoxelM + 0.5f) * kVoxelM);
+        float wh =
+            max(baseTop, baseTop + floor(waterHeight(cw, t, vs) / kVoxelM + 0.5f) * kVoxelM);
+        // THE SIMULATED WATER, where there is some: bed + depth, the wind's
+        // waves on top dying away in the shallows (they need water under
+        // them), floored to the voxel grid ABSOLUTELY -- the bed is on it, so
+        // the water steps on the same grid as the ground. A dry column, or one
+        // whose water rounds down to the bed, holds nothing to meet.
+        float sb, sd;
+        if (simColumn(cw, sb, sd))
+        {
+            // painted on only when the simulation is NOT driven by the wind
+            // (waterSim.w 2: the waves are already the water's own)
+            const float wind = ((gParams.waterFlags & kWFSpectrum) != 0u && gParams.waterSim.w < 1.5f)
+                                   ? waveField(cw, vs).x * saturate(sd) : 0.0f;
+            float level = sb + sd + wind;
+            // THE SQUARE HAS NO EDGE (user 2026-10-06, a screenshot: "theres
+            // also a square cutout in the water"). Its border settles to rest
+            // while the lake outside wears the painted swell, so they met in a
+            // straight line. Over the last kSimBlendM the simulated level
+            // hands over to the outside's -- the same formula the lake beyond
+            // uses -- so the line has nowhere to be.
+            const float2 lc = cw - gParams.waterSim.xy;
+            const float edgeM = min(min(lc.x, lc.y), min(gParams.waterSim.z - lc.x, gParams.waterSim.z - lc.y));
+            const float wOut = saturate(1.0f - edgeM / kSimBlendM);
+            if (wOut > 0.0f)
+                level = lerp(level, baseTop + max(0.0f, waterHeight(cw, t, vs)), wOut);
+            const float top = floor(level / kVoxelM + 0.5f) * kVoxelM;
+            wh = (sd > 0.02f && top > sb + 0.5f * kVoxelM) ? top : -1.0e9f;
+        }
         const float tNext = min(tmx, tmz);
 
         // Already below this column's top: the ray came in through the
@@ -327,8 +443,13 @@ bool marchWaterVoxels(float3 ro, float3 rd, float tHit, float baseTop, float t,
     return false;
 }
 
-float3 waterNormal(float2 p, float t)
+float3 waterNormal(float2 p, float t, float cell)
 {
+    if ((gParams.waterFlags & kWFSpectrum) != 0u)
+    {
+        const float3 f = waveField(p, cell);
+        return normalize(float3(-f.y, 1.0f, -f.z));
+    }
     // x, z, wavelength (m), amplitude (m)
     float nx = 0.0f, nz = 0.0f, ny = 1.0f;
     [unroll]
@@ -444,23 +565,146 @@ static const float3 kFoamColour = float3(0.92f, 0.95f, 0.96f);  // mat::FOAM's o
 // and in its own direction, which keeps a shoreline alive without any of it
 // reading as a scrolling texture.
 // ---------------------------------------------------------------------------
-float foamMix(float2 p, float t)
+// HOW MUCH OF THE BAND CHURNS HERE, 0..1, smooth (2026-10-06, user: "youve made
+// the foam have square edges. smooth out the edges"): two octaves of noise, so
+// the patches are round-edged blobs rather than the one octave's diamonds
+float foamCover(float2 p, float t)
 {
-    // ~2 m tongues, in WORLD space so the patches belong to the shore rather
-    // than to the camera, drifting far more slowly than the cells twinkle: a
-    // shoreline moves, it does not flicker.
-    const float gate = smoothstep(0.42f, 0.68f,
-                                  wNoise2(p * 0.55f + float2(t * 0.045f, -t * 0.030f)));
-    if (gate <= 0.0f) return 0.0f;
+    // DRIFTING (2026-10-06, user: "now the white foam seem to be locked in
+    // place"): ~0.2 m/s along the shore, the finer octave faster and across it
+    const float n = 0.7f * wNoise2(p * 0.55f + float2(t * 0.11f, -t * 0.07f)) +
+                    0.3f * wNoise2(p * 1.9f + float2(-t * 0.42f, t * 0.33f));
+    return smoothstep(0.30f, 0.62f, n);
+}
 
-    const float cellM = featureSizeM(0.0f, kVoxelM);
-    const float2 cell = floor(p / cellM);
+// FOAM PER VOXEL, ALL OR NOTHING, WITH A FEATHERED EDGE: each 10 cm voxel
+// compares its own fixed draw (and a slow churn) against the cover, so a patch
+// is solid white inside and breaks up voxel by voxel toward its edge -- not a
+// hard step that followed the noise's lattice as a staircase
+// depth = metres of water under the point (see foamBedDepth in TraceRadiance):
+// solid at the waterline, thinning voxel by voxel as the water deepens, so the
+// foam has dissolved before the band's own edge (water 60 cm deep, a terrain
+// staircase) could show as a square border
+float foamMix(float2 p, float t, float depth)
+{
+    // ON THE 10 CM GRID, ALWAYS (user: "the foam has to remain on the 10cm grid
+    // at all times and if its earased it has to be so on the grid"): every
+    // input is the VOXEL's -- its centre -- so a voxel is foam or water whole,
+    // and comes and goes whole. (The cover was read at the pixel, so a foam
+    // edge could cut through the middle of a voxel.) `depth` is the bank's
+    // distance, already taken at the voxel centre (foamShoreReach).
+    const float2 cell = floor(p / kVoxelM);
+    const float2 pc = (cell + 0.5f) * kVoxelM;
     const float hsh = frac(sin(cell.x * 127.1f + cell.y * 311.7f) * 43758.5453f);
-    // The sine is what stops the band being a fixed stencil: a cell drifts in
-    // and out of churning on its own phase, so the shore boils instead of
-    // holding a pattern.
-    const float w = 0.55f + 0.45f * sin(t * 1.9f + hsh * 6.2831853f);
-    return step(0.35f, hsh * w) * kFoamK * gate;
+    const float cover = foamCover(pc, t);
+    // THE BANK'S FOAM LAPS: a slow swell of reach, out of step along the shore
+    // (its phase from the cover's own low octave), so the line breathes in and
+    // out a voxel at a time instead of standing still
+    const float lap = 0.5f + 0.5f * sin(t * 1.1f + wNoise2(pc * 0.12f) * 9.0f);
+    // SCATTERED, NOT A SOLID OUTLINE (user 2026-10-06: "can you scatter the foam
+    // at the edges instead of having a solid white outline"): the row at the
+    // bank was 55-100% foam whatever the cover said, so it read as a white
+    // line. Now even the waterline follows the drifting cover -- clumps where
+    // it is up (~80%), single voxels where it is not (~18%) -- and the chance
+    // falls away smoothly to nothing by 0.9 m from the bank.
+    const float reach = saturate(1.0f - depth / 0.9f);
+    const float clump = cover * (0.55f + 0.45f * lap);
+    // (thinned the same evening -- "still isnt scattered": a high-cover stretch was
+    // ~70% of the first row, still a line; now at most ~55%, ~12% between clumps)
+    const float inside = reach * reach * (0.12f + 0.50f * clump);
+    const float churn = 0.5f + 0.5f * sin(t * 2.3f + hsh * 6.2831853f);
+    return (0.8f * hsh + 0.2f * churn) < inside ? 1.0f : 0.0f;
+}
+
+// -- FOAM WITH DEPTH (user 2026-10-06: "make the foam at the edges more
+//    exagerated. can you give the foam depth?") ------------------------------
+// The shore band's foam stands up off the water as real 10 cm voxels: each
+// column of a clump 0..kFoamMaxVox tall, rising and settling on its own slow
+// phase. CLUMPS, never the whole band: a lifted unbroken band all round a lake
+// is a kerb (see foamLiftVox in voxelworld.h, which is 0 for that reason).
+static const int kFoamMaxVox = 1;   // ONE VOXEL over the water (user 2026-10-06: "sitting above the water by 1 voxel")
+int foamVoxAt(float2 cellCentre, float t)
+{
+    const float cover = foamCover(cellCentre, t);
+    if (cover <= 0.0f) return 0;
+    const float2 cell = floor(cellCentre / kVoxelM);
+    const float hsh = frac(sin(cell.x * 127.1f + cell.y * 311.7f) * 43758.5453f);
+    const float w = 0.6f + 0.4f * sin(t * 1.3f + hsh * 6.2831853f);
+    // the same feathered edge, and the tallest stacks in the thick of a patch
+    if (hsh * 0.85f + 0.15f * w > cover) return 0;
+    const float v = cover * w;
+    return int(clamp(1.0f + (v - 0.35f) * 4.0f, 1.0f, float(kFoamMaxVox)));
+}
+
+// A ray coming down onto the band at tHit (the flat water at height `lid`):
+// walk the 10 cm columns over the last kFoamMaxVox voxels of its fall and meet
+// the first foam box -- its top, or its side.
+// THE FOAM MAP round the eye (level 0's square): metres from p's column to the
+// bank, -1 on the bank (no water to foam on), -2 off the map
+float foamBankAt(float2 p)
+{
+    const float4 g = gParams.waterGrid[0];
+    if (g.w <= 0.0f) return -2.0f;
+    const int2 c = int2(floor((p - g.xy) / g.z));
+    if (any(c < 0) || any(c >= int(kGridRes))) return -2.0f;
+    return gWaterBank0.Load(int3(c, 0));
+}
+
+// IS THIS VOXEL FOAM -- asked of the voxel's centre and the map alone, so every
+// ray that meets it gets the same answer and it comes and goes whole
+bool foamOnAt(float2 cc, float t)
+{
+    const float bank = foamBankAt(cc);
+    if (bank < 0.0f) return false;
+    return foamMix(cc, t, bank) > 0.5f;
+}
+
+bool marchFoam(float3 o, float3 d, float tHit, float lid, float t, out float tOut, out float3 n)
+{
+    tOut = tHit;
+    n = float3(0.0f, 1.0f, 0.0f);
+    const float H = float(kFoamMaxVox) * kVoxelM;
+    const float t0 = max(tHit - H / max(-d.y, 1e-3f), 0.0f);
+    const float3 p0 = o + d * t0;
+    int2 c = int2(floor(p0.xz / kVoxelM));
+    const int2 st = int2(d.x >= 0.0f ? 1 : -1, d.z >= 0.0f ? 1 : -1);
+    const float2 dd = float2(abs(d.x) > 1e-6f ? d.x : 1e-6f, abs(d.z) > 1e-6f ? d.z : 1e-6f);
+    const float2 nextB = (float2(c) + float2(st.x > 0 ? 1.0f : 0.0f, st.y > 0 ? 1.0f : 0.0f)) * kVoxelM;
+    float2 tMax = (nextB - o.xz) / dd;
+    const float2 tDelta = kVoxelM / abs(dd);
+    float tc = t0;
+    int axis = -1;
+    for (int i = 0; i < 96 && tc <= tHit; ++i)
+    {
+        const int hv = foamOnAt((float2(c) + 0.5f) * kVoxelM, t) ? 1 : 0;   // one voxel, from the map
+        // A SOLID VOXEL, NO GAPS (user 2026-10-06: "make the foam voxel a solid
+        // white voxel"): the window starts exactly at the voxel's top, so the
+        // whole march runs inside the one-voxel slab -- any foam cell the ray is
+        // in IS a hit. The first cell is met on its top, every later one on the
+        // side it came in through. (A tTop >= tc test here lost to rounding in
+        // the first cell, and its top drew as see-through water squares.)
+        if (hv > 0)
+        {
+            tOut = tc;
+            if (axis >= 0) n = axis == 0 ? float3(-float(st.x), 0.0f, 0.0f) : float3(0.0f, 0.0f, -float(st.y));
+            return true;
+        }
+        if (tMax.x < tMax.y)
+        {
+            tc = tMax.x;
+            tMax.x += tDelta.x;
+            c.x += st.x;
+            axis = 0;
+        }
+        else
+        {
+            tc = tMax.y;
+            tMax.y += tDelta.y;
+            c.y += st.y;
+            axis = 1;
+        }
+    }
+    return false;
 }
 
 // -- DUCKWEED (user 2026-09-29: "make edits to the swamp to make it seem more
@@ -497,4 +741,387 @@ float waterCaustic(float2 p, float t, float scale)
     const float n1 = wNoise2(p * (0.9f * scale) + float2( t * 0.275f, t * 0.170f));
     const float n2 = wNoise2(p * (1.1f * scale) + float2(-t * 0.235f, t * 0.145f));
     return pow(saturate(1.0f - abs(n1 - n2) * 2.6f), 5.0f);
+}
+
+// ===========================================================================
+// WATER v3 -- THE WATER AS VOXEL COLUMNS (2026-10-06, user: "voxelize the sea
+// of thieves water to the 10cm format").
+//
+// render/watergrid.h keeps three nested levels of columns round the eye (10 cm
+// over 102 m, 40 cm over 410 m, 1.6 m over 1.6 km), each column's water TOP
+// rebuilt every frame from an FFT ocean (render/oceanfft.h) and floored to
+// 10 cm, with a MAX pyramid over them. A ray walks the pyramid: wherever a
+// cell's highest water is below the ray across the whole cell, the cell is
+// passed in one step, however big; only where the ray comes down to the water
+// does it go finer, and at the bottom it meets one column -- a voxel box, its
+// top or its side. There is no lid under any of it: the troughs go as deep as
+// the water does.
+// ===========================================================================
+Texture2D<float> gWaterTops0;
+Texture2D<float> gWaterTops1;
+Texture2D<float> gWaterTops2;
+Texture2D<float> gWaterFoam0;     // each level's foam a column (the surf's, or the wave model's); -1: the ocean's
+Texture2D<float> gWaterFoam1;
+Texture2D<float> gWaterFoam2;
+Texture2D<float> gWaterBed0;      // each level's bed (the ground's top face): a column of water has a FLOOR
+Texture2D<float> gWaterBed1;
+Texture2D<float> gWaterBed2;
+Texture2D<float2> gWaterLip0;
+Texture2D<float> gWaterBank0;     // level 0's shore-foam map: metres to the bank, -1 on it (render/watergrid.h)     // level 0's barrels: (the water's top under the lip, the lip's underside), or none
+Texture2D<float4> gOceanDisp0;
+Texture2D<float4> gOceanDisp1;
+Texture2D<float4> gOceanDisp2;
+SamplerState gOceanSamp;
+
+bool oceanOn() { return (gParams.waterFlags & kWFOcean) != 0u && gParams.oceanInfo.z > 0.5f; }
+
+float gridTop(int L, int2 c, int m)
+{
+    if (L == 0) return gWaterTops0.Load(int3(c, m));
+    if (L == 1) return gWaterTops1.Load(int3(c, m));
+    return gWaterTops2.Load(int3(c, m));
+}
+
+// A COLUMN'S FLOOR (2026-10-06, user: "the water also seems to render down to
+// the bottom of the world ... this was fine on v1 water"): water stands from
+// its bed to its top, not from minus infinity -- wherever no ground was drawn
+// in front (the world's edge, past the drawn distance, a hole) the columns
+// hung to the bottom of the world. 0 = not bound yet: no floor.
+float gridBed(int L, int2 c)
+{
+    if (L == 0) return gWaterBed0.Load(int3(c, 0));
+    if (L == 1) return gWaterBed1.Load(int3(c, 0));
+    return gWaterBed2.Load(int3(c, 0));
+}
+
+// The finest live level holding p, and its column there.
+bool gridColumn(float2 p, out int L, out int2 c)
+{
+    L = 0;
+    c = int2(0, 0);
+    [unroll]
+    for (int l = 0; l < 3; ++l)
+    {
+        const float4 g = gParams.waterGrid[l];
+        if (g.w <= 0.0f) continue;
+        const int2 cc = int2(floor((p - g.xy) / g.z));
+        if (all(cc >= 0) && all(cc < int(kGridRes)))
+        {
+            L = l;
+            c = cc;
+            return true;
+        }
+    }
+    return false;
+}
+
+float gridTopAt(float2 p)
+{
+    int L;
+    int2 c;
+    return gridColumn(p, L, c) ? gridTop(L, c, 0) : kGridNoWater;
+}
+
+// The highest water anywhere in the grid: the top of each live pyramid.
+float gridMax()
+{
+    float m = kGridNoWater;
+    if (gParams.waterGrid[0].w > 0.0f) m = max(m, gWaterTops0.Load(int3(0, 0, 10)));
+    if (gParams.waterGrid[1].w > 0.0f) m = max(m, gWaterTops1.Load(int3(0, 0, 10)));
+    if (gParams.waterGrid[2].w > 0.0f) m = max(m, gWaterTops2.Load(int3(0, 0, 10)));
+    return m;
+}
+
+// The ray's stretch over level L's square, as (enter, exit); exit < enter if none.
+float2 gridSpan(int L, float3 o, float3 d)
+{
+    const float4 g = gParams.waterGrid[L];
+    if (g.w <= 0.0f) return float2(1.0f, -1.0f);
+    const float side = g.z * float(kGridRes);
+    const float2 dd = float2(abs(d.x) > 1e-8f ? d.x : 1e-8f, abs(d.z) > 1e-8f ? d.z : 1e-8f);
+    const float2 ta = (g.xy - o.xz) / dd, tb = (g.xy + side - o.xz) / dd;
+    const float2 lo = min(ta, tb), hi = max(ta, tb);
+    return float2(max(lo.x, lo.y), min(hi.x, hi.y));
+}
+
+// ONE LEVEL, over [t0, t1]. `fromStart`: t0 is where the ray begins, so a
+// column it begins inside is its own and is stepped out of, not hit.
+bool traceLevel(int L, float3 o, float3 d, float t0, float t1, bool fromStart, out float tHit, out float3 n)
+{
+    tHit = 0.0f;
+    n = float3(0.0f, 1.0f, 0.0f);
+    const float4 g = gParams.waterGrid[L];
+    float t = t0;
+    int m = 6;
+    int axis = abs(d.x) > abs(d.z) ? 0 : 1;
+    // A RAY HANDED OVER FROM ANOTHER LEVEL is not crossing a step: the first
+    // column of a level is entered from that level's water, which held the same
+    // height, so it is stepped through like the ray's own -- or every level's
+    // edge stands as a wall wherever its columns round a voxel higher
+    bool crossed = false;
+    for (int it = 0; it < 1024 && t < t1; ++it)
+    {
+        const float3 p = o + d * t;
+        const float cs = g.z * float(1u << uint(m));
+        const int res = int(kGridRes >> uint(m));
+        // OFF THE LEVEL'S EDGE: done with it. (A clamp here handed the edge
+        // column's water to every step past the edge -- walls of glass standing
+        // over the land along every level's border.)
+        const int2 c = int2(floor((p.xz - g.xy) / cs));
+        if (any(c < 0) || any(c >= res)) return false;
+        const float hmax = gridTop(L, c, m);
+        const float2 cmin = g.xy + float2(c) * cs, cmax = cmin + cs;
+        const float tx = d.x > 0.0f ? (cmax.x - o.x) / d.x : (d.x < 0.0f ? (cmin.x - o.x) / d.x : 1e30f);
+        const float tz = d.z > 0.0f ? (cmax.y - o.z) / d.z : (d.z < 0.0f ? (cmin.y - o.z) / d.z : 1e30f);
+        // NEVER BEHIND THE RAY: one that starts exactly on a cell edge and heads
+        // back across it (an eye on a whole metre, every ray leaving a voxel face)
+        // is 0 from that edge, and stepping "past" it put it back where it was --
+        // round and round until the steps ran out, its water never found
+        const float tExit = max(min(min(tx, tz), t1), t);
+        const float yA = o.y + d.y * t, yB = o.y + d.y * tExit;
+        if (min(yA, yB) > hmax)
+        {
+            // all this cell's water is below the ray here: past it in one step
+            axis = tx < tz ? 0 : 1;
+            t = tExit + 1e-4f + abs(tExit) * 1e-6f;
+            crossed = true;
+            // UP ONLY AS FAR AS THE STEP LEFT ITS PARENTS. Climbing one level
+            // after every step and coming straight back down spent three
+            // iterations a column; a ray crossing a trough at a low angle ran
+            // out of them and gave up -- the trough drawn as the old flat lid,
+            // and the ray carried on under the water into the next level,
+            // whose columns it met side-on as a wall along that level's edge.
+            int2 cn = int2(floor((o.xz + d.xz * t - g.xy) / cs));
+            int2 co = c;
+            while (m < 9 && any((cn >> 1) != (co >> 1)))
+            {
+                ++m;
+                cn >>= 1;
+                co >>= 1;
+            }
+            continue;
+        }
+        if (m > 0)
+        {
+            --m;
+            continue;
+        }
+        // A BARREL (water v5): solid to `base`, air to the lip's underside, solid
+        // to hmax. The ray meets the first boundary it crosses in the cell, or
+        // passes through the air under the lip to the next column.
+        if (L == 0)
+        {
+            const float2 lp = gWaterLip0.Load(int3(c, 0));
+            if (lp.x > kGridNoWater + 1.0f)
+            {
+                const float base = lp.x, lipB = lp.y;
+                const float floorY = gridBed(L, c);
+                const bool inside = (yA <= base && (floorY == 0.0f || yA >= floorY - 1e-3f)) || (yA >= lipB && yA <= hmax);
+                if (inside)
+                {
+                    if (!crossed)
+                    {
+                        axis = tx < tz ? 0 : 1;
+                        t = tExit + 1e-4f + abs(tExit) * 1e-6f;
+                        crossed = true;
+                        continue;
+                    }
+                    tHit = t;
+                    n = axis == 0 ? float3(-sign(d.x), 0.0f, 0.0f) : float3(0.0f, 0.0f, -sign(d.z));
+                    return true;
+                }
+                if (d.y < 0.0f)
+                {
+                    const float yPlane = yA > hmax ? hmax : base;   // onto the lip's top, or the water under it
+                    if (yB <= yPlane)
+                    {
+                        tHit = (yPlane - o.y) / d.y;
+                        n = float3(0.0f, 1.0f, 0.0f);
+                        return true;
+                    }
+                }
+                else if (d.y > 0.0f && yB >= lipB)
+                {
+                    tHit = (lipB - o.y) / d.y;   // up into the lip from the barrel
+                    n = float3(0.0f, -1.0f, 0.0f);
+                    return true;
+                }
+                // through the barrel's air: on
+                axis = tx < tz ? 0 : 1;
+                t = tExit + 1e-4f + abs(tExit) * 1e-6f;
+                crossed = true;
+                continue;
+            }
+        }
+        // ONE COLUMN, and the ray is under its top somewhere in it -- but under
+        // its FLOOR too it is no water at all: on to the next column
+        const float floorY = gridBed(L, c);
+        if (yA <= hmax && floorY != 0.0f && yA < floorY - 1e-3f && (d.y <= 0.0f || o.y + d.y * tExit < floorY))
+        {
+            axis = tx < tz ? 0 : 1;
+            t = tExit + 1e-4f + abs(tExit) * 1e-6f;
+            crossed = true;
+            continue;
+        }
+        if (yA <= hmax)
+        {
+            if (!crossed)   // the column the ray began in: step out of it
+            {
+                axis = tx < tz ? 0 : 1;
+                t = tExit + 1e-4f + abs(tExit) * 1e-6f;
+                crossed = true;
+                continue;
+            }
+            tHit = t;   // it came in through a side
+            n = axis == 0 ? float3(-sign(d.x), 0.0f, 0.0f) : float3(0.0f, 0.0f, -sign(d.z));
+            return true;
+        }
+        tHit = (hmax - o.y) / d.y;   // it falls through the top (d.y < 0 here)
+        n = float3(0.0f, 1.0f, 0.0f);
+        return true;
+    }
+    return false;
+}
+
+// THE RAY OVER THE WHOLE GRID, nearest first. From where it is, the ray takes
+// the finest level holding it, walks that level to its edge or to where a
+// finer level begins -- whichever comes first -- and goes on from there.
+// (It sorted the levels' edges into pieces first, and a piece that began at
+// the eye was handed to a COARSE level: the 1.6 m columns' water stood in
+// front of the camera as walls of glass. No sort, no pieces, nothing to hand
+// over wrongly.)
+bool traceWaterGrid(float3 o, float3 d, float ta, float tb, out float tHit, out float3 n)
+{
+    tHit = 0.0f;
+    n = float3(0.0f, 1.0f, 0.0f);
+    const float2 span[3] = { gridSpan(0, o, d), gridSpan(1, o, d), gridSpan(2, o, d) };
+    float t = ta;
+    for (int step = 0; step < 6 && t < tb; ++step)
+    {
+        // the finest level whose square holds the ray just past t
+        const float tp = t + 1e-3f;
+        int L = -1;
+        if (span[2].x <= tp && tp < span[2].y) L = 2;
+        if (span[1].x <= tp && tp < span[1].y) L = 1;
+        if (span[0].x <= tp && tp < span[0].y) L = 0;
+        float end = tb;
+        if (L < 0)
+        {
+            // outside every square: on to the next one the ray enters, if any
+            float next = tb;
+            [unroll]
+            for (int l = 0; l < 3; ++l)
+                if (span[l].x > t && span[l].x < span[l].y) next = min(next, span[l].x);
+            if (next >= tb) return false;
+            t = next;
+            continue;
+        }
+        end = min(end, span[L].y);
+        [unroll]
+        for (int l = 0; l < 3; ++l)
+            if (l < L && span[l].x > t && span[l].x < span[l].y) end = min(end, span[l].x);
+        const bool skip = (gParams.oceanInfo.w > 2.5f && gParams.oceanInfo.w < 3.5f && L != 0) ||   // debug 3: level 0 only
+                          (gParams.oceanInfo.w > 3.5f && L == 0);                                    // debug 4: levels 1-2 only
+        if (!skip && traceLevel(L, o, d, t, end, t <= ta + 1e-6f, tHit, n)) return true;
+        t = end;
+    }
+    return false;
+}
+
+// FOAM where the ocean folded (render/oceanfft.h), for the open sea -- a lake's
+// third-height waves rarely fold, and the place fades it the same way
+float oceanFoamAt(float2 p)
+{
+    const float f = gOceanDisp0.SampleLevel(gOceanSamp, p / kOceanTile0, 0.0f).w +
+                    gOceanDisp1.SampleLevel(gOceanSamp, p / kOceanTile1, 0.0f).w +
+                    gOceanDisp2.SampleLevel(gOceanSamp, p / kOceanTile2, 0.0f).w;
+    const float sea = tropicsSeaAt(p.x);
+    return saturate(f) * lerp(0.15f, 1.0f, sea);
+}
+
+// THE SURF'S FOAM AS VOXELS, AT THE WATER'S EDGES ONLY (2026-10-06, user: "the
+// shore foam is creating light white voxels inside the water. remove that.
+// foam voxels should only form at the edges of the water"): a column is white
+// where the water meets dry ground -- the waterline, drawn as one line -- or
+// where the surf marks a breaking front; nowhere else. (It was a per-column
+// random threshold, which turned every faint foam value into white voxels
+// sprinkled through the water.)
+bool gridDryAt(int L, int2 c)
+{
+    if (any(c < 0) || any(c >= int(kGridRes))) return false;
+    return gridTop(L, c, 0) <= kGridNoWater + 1.0f;
+}
+float surfFoamAt(int L, int2 c, float2 p)
+{
+    const float f = L == 0 ? gWaterFoam0.Load(int3(c, 0)) : (L == 1 ? gWaterFoam1.Load(int3(c, 0)) : gWaterFoam2.Load(int3(c, 0)));
+    if (f < -1.5f) return 0.0f;   // -2: still water (lakes, ponds): no foam at all
+    if (f < 0.0f) return f;       // -1: the open sea past the surf: the ocean's foam
+    // SCATTERED, NOT A LINE (2026-10-06, user: "the foam on the water still isnt
+    // scattered. scatter them"): the waterline was EVERY column beside dry ground,
+    // an unbroken white kerb down the whole beach, and a breaking front was white
+    // to a hard edge at f = 0.5. Now each column draws once against a density --
+    // the shore foam's own drifting clumps (foamCover) at the waterline, the
+    // whitewater's strength out at the fronts -- so it gathers in patches and
+    // breaks up into single voxels at their edges. Per column and its centre
+    // only: a column is foam or water whole (the 10 cm rule).
+    const float4 g = gParams.waterGrid[L];
+    const float2 pc = g.xy + (float2(c) + 0.5f) * g.z;
+    const float t = gParams.waterTime;
+    const float hsh = frac(sin(float(c.x) * 127.1f + float(c.y) * 311.7f) * 43758.5453f);
+    const float draw = 0.8f * hsh + 0.2f * (0.5f + 0.5f * sin(t * 2.3f + hsh * 6.2831853f));
+    float density;
+    if (gridDryAt(L, c + int2(1, 0)) || gridDryAt(L, c - int2(1, 0)) || gridDryAt(L, c + int2(0, 1)) || gridDryAt(L, c - int2(0, 1)))
+    {
+        if (!(f > 0.0f || L == 0)) return 0.0f;   // the waterline
+        const float lap = 0.5f + 0.5f * sin(t * 1.1f + wNoise2(pc * 0.12f) * 9.0f);
+        density = 0.12f + 0.58f * foamCover(pc, t) * (0.55f + 0.45f * lap) + 0.3f * saturate(f);
+    }
+    else
+    {
+        density = 0.9f * smoothstep(0.3f, 1.0f, f);   // whitewater: its core dense, its fringe scattered
+    }
+    return draw < density ? 1.0f : 0.0f;
+}
+
+// THE HIT, as the water branch of traceRadiance would make it: a dielectric
+// voxel face of the column at t -- its top, or a step side darkened as v1 does.
+Hit waterColumnHit(float3 o, float3 d, float t, float3 n, Hit h, float tEnd = 1.0f)
+{
+    h.hit = true;
+    h.t = t;
+    h.p = o + d * t;
+    h.ng = n;
+    h.ns = n;
+    h.held = false;
+    h.hurt = 0.0f;
+    h.moved = float3(0.0f);
+    h.mtl = 0u;
+    // THE SURFACE THE MEDIUM IS MEASURED FROM: this column's own top
+    int L;
+    int2 c;
+    h.waterTop = gridColumn(h.p.xz, L, c) ? gridTop(L, c, 0) : h.p.y;
+    if (L == 0)
+    {
+        const float2 lp = gWaterLip0.Load(int3(c, 0));
+        if (lp.x > kGridNoWater + 1.0f && h.p.y < lp.y - 0.05f) h.waterTop = lp.x;   // under a barrel
+    }
+    h.mat.type = MAT_DIELECTRIC;
+    h.mat.ior = 1.333f;
+    h.mat.roughness = 0.0f;
+    const bool side = abs(n.y) < 0.5f;
+    h.mat.albedo = side ? float3(0.74f) : float3(1.0f);
+    // FOAM: the wave model's where it runs -- whitewater on tops and on the
+    // breaking fronts' sides alike -- the ocean's folded crests elsewhere
+    const float surfFoam = waterOn(kWFFoam) ? surfFoamAt(L, c, h.p.xz - (side ? n.xz * 0.05f : float2(0.0f))) : 0.0f;
+    h.foam = surfFoam >= 0.0f ? surfFoam : ((!side && waterOn(kWFFoam)) ? oceanFoamAt(h.p.xz) : 0.0f);
+    // V2_WATER_DEBUG: opaque, top green / side red, brighter the finer the level
+    if (gParams.oceanInfo.w > 0.5f)
+    {
+        h.mat.type = MAT_OPAQUE;
+        h.mat.roughness = 1.0f;
+        const float b = L == 0 ? 1.0f : L == 1 ? 0.55f : 0.25f;
+        h.mat.albedo = float3(saturate(t / max(tEnd, 1e-3f)), side ? 1.0f : 0.0f, saturate((h.p.y - 15.0f) / 15.0f)) * b;
+        h.foam = 0.0f;
+    }
+    return h;
 }

@@ -121,6 +121,15 @@ struct ChunkBuild {
     // remembered by (chunk, slot) -- so this is what lets the far ring leave a
     // tree down that was cut down near. See World::adoptFar.
     std::vector<int> farSlot;
+    // THE GRASS BLADES APART FROM THE GROUND (2026-10-06, user: "do 1 as long as
+    // it doesnt effect the visual quality"). A near chunk's blades -- the
+    // triangles with a strand -- are 5-60% of its 150-250 k, and its structure
+    // was 5-8 ms of GPU in one frame. The mesher hands them over separately so
+    // World can build the ground on arrival and the blades a frame or two
+    // later (World::grassQ_) -- only for a NEW chunk at the edge of the near
+    // ring, where a blade is under a pixel. Edits, hops and the load build both
+    // at once. Empty when the chunk has few blades.
+    VoxMesh grassMesh;
 };
 
 // ---------------------------------------------------------------------------
@@ -1769,6 +1778,52 @@ class ChunkMesher {
   private:
     VoxelTerrain terrain_;
     std::vector<std::thread> workers_;
+
+  public:
+    // -- OFF THE FRAME THREAD'S CORES ONCE THE LOAD IS DONE (2026-10-06 1% lows
+    //    pass) -------------------------------------------------------------
+    // hardware_concurrency - 2 workers is 26 on the user's 14700K, and below-
+    // normal priority does not stop a worker running on the SAME physical core
+    // as the frame thread (hyper-threading): the TLAS plan's far loop -- the
+    // same ~3,800 chunks every time -- took 1.0 to 7.6 ms depending on what
+    // the workers were doing. On a hybrid part the workers are steered to the
+    // efficiency cores after the prime (when nothing waits on them), and the
+    // performance cores -- which the frame thread prefers, see main.cpp -- are
+    // left to the frame. V2_MESH_ALLCORES=1 keeps them everywhere.
+    // Returns how many workers were steered.
+    int steerToEfficiencyCores() {
+        if (std::getenv("V2_MESH_ALLCORES")) return 0;
+        ULONG len = 0;
+        GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+        if (!len) return 0;
+        std::vector<uint8_t> buf(len);
+        if (!GetSystemCpuSetInformation(reinterpret_cast<PSYSTEM_CPU_SET_INFORMATION>(buf.data()), len, &len,
+                                        GetCurrentProcess(), 0))
+            return 0;
+        BYTE top = 0, low = 255;
+        for (ULONG o = 0; o < len;) {
+            const auto *e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION *>(buf.data() + o);
+            if (e->Type == CpuSetInformation) {
+                top = (std::max)(top, e->CpuSet.EfficiencyClass);
+                low = (std::min)(low, e->CpuSet.EfficiencyClass);
+            }
+            o += e->Size;
+        }
+        if (top == low) return 0;   // not a hybrid part
+        std::vector<ULONG> ids;
+        for (ULONG o = 0; o < len;) {
+            const auto *e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION *>(buf.data() + o);
+            if (e->Type == CpuSetInformation && e->CpuSet.EfficiencyClass == low) ids.push_back(e->CpuSet.Id);
+            o += e->Size;
+        }
+        if (ids.empty()) return 0;
+        int n = 0;
+        for (std::thread &t : workers_)
+            if (SetThreadSelectedCpuSets(static_cast<HANDLE>(t.native_handle()), ids.data(), ULONG(ids.size()))) ++n;
+        return n;
+    }
+
+  private:
     int threads_ = 0;   // kept so restart() can raise the same crew
     // =======================================================================
     // A JOB, AND WHY IT IS NO LONGER A BARE PAIR.

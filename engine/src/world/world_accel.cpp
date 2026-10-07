@@ -43,6 +43,7 @@ auto World::recordBuild(const VoxMesh &m, CompactGroup *group, bool ownResult,
     const auto rb0 = std::chrono::steady_clock::now();
     const size_t vbytes = m.position.size() * sizeof(Vec3);
     const size_t ibytes = m.index.size() * sizeof(uint32_t);
+    buildTrisFrame_ += m.triCount();   // the frame's build budget -- see kBuildTrisFrame
     // -- THE BUILD READS ITS INPUTS STRAIGHT OUT OF THE STAGING RING -------
     //
     // (2026-10-02, "the hitching when flying".) Every streamed chunk took a
@@ -204,7 +205,8 @@ auto World::recordBuild(const VoxMesh &m, CompactGroup *group, bool ownResult,
     if (asHeap_ && pre.resultDataMaxSize <= slabMax) {
         int slab = -1;
         uint64_t off = 0;
-        if (asHeap_->alloc(pre.resultDataMaxSize, &slab, &off)) {
+        // a chunk's uncompacted structure: a transient range -- see AsSlabHeap::alloc
+        if (asHeap_->alloc(pre.resultDataMaxSize, &slab, &off, /*transient=*/!ownResult)) {
             g.uncompacted = asHeap_->slabs[size_t(slab)].buf;
             g.uncompactedOff = off;
             g.range = std::make_shared<AsRange>();
@@ -376,7 +378,7 @@ void World::finishCompact(PendingCompact &p, CompactGroup &grp) {
             if (it != far_.end()) it->second.blas = std::move(b);
         } else {
             auto it = chunks_.find(p.key);
-            if (it != chunks_.end()) it->second.blas = std::move(b);
+            if (it != chunks_.end()) (p.part == 1 ? it->second.grassBlas : it->second.blas) = std::move(b);
         }
     }
 }
@@ -410,6 +412,7 @@ bool World::drainCompactions(bool force, int maxItems) {
     if (force) syncPoint();  // every outstanding build has now certainly run
 
     bool any = false;
+    bool swayMoved = false;   // a sway piece compacted: its slots are patched, no rebuild asked
     int done = 0;
     while (!groups_.empty()) {
         CompactGroup &grp = groups_.front();
@@ -484,17 +487,42 @@ bool World::drainCompactions(bool force, int maxItems) {
                                                                       : prof_.evictedCompactions);
             const bool wanted =
                 !stale && (compactAll || !(p.key == kNoOwner && !p.direct && p.held < 0 && p.flyer < 0));
-            if (wanted && maxItems >= 0 && done >= maxItems) return any;
+            // -- A SWAY PIECE ASKS FOR NO REBUILD (2026-10-05, "optimize the
+            //    wind and trees"). Its only instances are sway slots, and those
+            //    re-read the piece's structure every frame (writeSwaySlots) --
+            //    a refit carries the new address. A kit is up to 256 pieces
+            //    and kits are cut all through a walk (a tree changes tier at
+            //    22 m and 60 m), so this drain, two a frame, was asking for a
+            //    whole top-level rebuild -- 6.6 ms with the pick in it -- on a
+            //    third of the walking frames: 677 rebuilds a walk, 212 without
+            //    the sway. The slots are patched here as well, so a rebuild
+            //    asked for by something else before tickSway reads no freed
+            //    structure.
+            const bool swayPiece = wanted && p.flyer >= 0 && size_t(p.flyer) < flyers_.size() &&
+                                   flyers_[size_t(p.flyer)].sway;
+            if (wanted && maxItems >= 0 && done >= maxItems) break;
             if (wanted) {
                 finishCompact(p, grp);
                 ++done;
             }
             recyclePending(p.staged);
             ++grp.next;
-            any = true;
+            if (swayPiece) swayMoved = true;
+            else any = true;
         }
+        if (grp.next < grp.items.size()) break;   // the budget ran out inside this group
         if (grp.sizeGpu && grp.sizeCpu) freeSizeBufs_.push_back({grp.sizeGpu, grp.sizeCpu});
         groups_.pop_front();
+    }
+    if (swayMoved) refreshSwayAddresses();
+    {   // V2_DRAIN_PROF: any drain over 4 ms, what it did (2026-10-06 1% lows pass)
+        static const bool dp = std::getenv("V2_DRAIN_PROF") != nullptr;
+        if (dp) {
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - td).count();
+            if (ms > 4.0)
+                std::printf("  drainprof %.1f ms  force %d  max %d  compacted %d  groups left %zu  sway %d\n", ms,
+                            force ? 1 : 0, maxItems, done, groups_.size(), swayMoved ? 1 : 0);
+        }
     }
     return any;
 }
@@ -520,7 +548,7 @@ auto World::recordHorizonBuild(const VoxMesh &m, long long key, int sub) -> Blas
     return raw;
 }
 
-auto World::recordChunkBuild(const VoxMesh &m, long long key, bool farRing) -> Blas {
+auto World::recordChunkBuild(const VoxMesh &m, long long key, bool farRing, int part) -> Blas {
     const auto t0 = std::chrono::steady_clock::now();
     if (m.triCount() > bigTris_) {
         bigTris_ = m.triCount(), bigFar_ = farRing;
@@ -540,6 +568,7 @@ auto World::recordChunkBuild(const VoxMesh &m, long long key, bool farRing) -> B
     p.staged = std::move(g);
     p.key = key;
     p.farRing = farRing;
+    p.part = part;
     grp.epoch = epoch_;
     grp.items.push_back(std::move(p));
 

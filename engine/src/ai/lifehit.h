@@ -272,7 +272,7 @@ inline LifeKind lifeAtSlot(int slot) {
         s -= kSharkCount;
         if (s < kSeaTurtleCount) return {"sea turtle", false, false};
         s -= kSeaTurtleCount;
-        if (s < kDolphinCount) return {"dolphin", false, false};
+        if (s < kDolphinCount) return {"dolphin", true, false};   // one steak (user 2026-10-06: "let the dolphins drop 1 meat")
         s -= kDolphinCount;
         if (s < kStingrayCount) return {"stingray", true, false};
         s -= kStingrayCount;

@@ -1,0 +1,68 @@
+{
+    "map": {
+        "name": "voxelbit beach: Bahia Honda Key, Florida Keys",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NAIP 2023 m_2408122_ne",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/keys/naip/m_2408122_ne_17_030_20230116_20230530.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2023 m_2408122_se",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/keys/naip/m_2408122_se_17_030_20230116_20230530.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m FL Keys topobathy 2019 x46y273",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/keys/dem/USGS_1M_17_x46y273_FL_TopobathyFLKeysNOAA_2019_D20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP / NOAA NGS (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m FL Keys topobathy 2019 x46y274",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/keys/dem/USGS_1M_17_x46y274_FL_TopobathyFLKeysNOAA_2019_D20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP / NOAA NGS (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m FL Keys topobathy 2019 x47y273",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/keys/dem/USGS_1M_17_x47y273_FL_TopobathyFLKeysNOAA_2019_D20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP / NOAA NGS (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m FL Keys topobathy 2019 x47y274",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/keys/dem/USGS_1M_17_x47y274_FL_TopobathyFLKeysNOAA_2019_D20.tif",
+                "attribution": {
+                    "text": "USGS 3DEP / NOAA NGS (public domain)"
+                }
+            }
+        ]
+    }
+}

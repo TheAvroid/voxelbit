@@ -123,6 +123,81 @@ here.
      FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
      DEALINGS IN THE SOFTWARE.
 
+   ── The Yale Bright Star Catalogue ─────────────────────────────────────────
+   The night sky's stars are the Yale Bright Star Catalogue, 5th Revised
+   Edition (Hoffleit & Warren, 1991), as distributed by the CDS, Strasbourg
+   (catalogue V/50): every star to visual magnitude 6.5 at its J2000 place,
+   baked by engine/tools/stars_bake.py into engine/src/render/starcatalog.h.
+
+   ── Celeris-WebGPU ─────────────────────────────────────────────────────────
+   The waves near the shore are Celeris's extended Boussinesq wave model
+   (Tavakkol & Lynett; the WebGPU edition, https://github.com/cwedk/celeris)
+   -- its reconstruction, fluxes, breaking model, dispersive solve and
+   shoreline treatment ported from WGSL to this engine and laid out as 10 cm
+   voxel columns:
+
+     engine/shaders/SurfSim.cs.slang      the model's passes
+     engine/src/render/surfsim.h          its driver and the sea state
+
+   Celeris-WebGPU is used under the MIT licence, whose notice follows:
+
+     MIT License
+
+     Copyright (c) 2023 plynett
+
+     Permission is hereby granted, free of charge, to any person obtaining a
+     copy of this software and associated documentation files (the "Software"),
+     to deal in the Software without restriction, including without limitation
+     the rights to use, copy, modify, merge, publish, distribute, sublicense,
+     and/or sell copies of the Software, and to permit persons to whom the
+     Software is furnished to do so, subject to the following conditions:
+
+     The above copyright notice and this permission notice shall be included in
+     all copies or substantial portions of the Software.
+
+     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+     IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+     FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+     AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+     FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+     DEALINGS IN THE SOFTWARE.
+
+   ── fftWater ───────────────────────────────────────────────────────────────
+   The ocean's waves follow the method of iamyoukou/fftWater
+   (https://github.com/iamyoukou/fftWater) -- Tessendorf's FFT ocean with a
+   Phillips/JONSWAP spectrum, the choppy lean and foam where the surface folds
+   -- reimplemented as GPU passes for this engine and laid out as 10 cm voxel
+   columns:
+
+     engine/shaders/OceanFFT.cs.slang     the spectrum, the inverse FFT, foam
+     engine/src/render/oceanfft.h         its driver
+     engine/shaders/WaterGrid.cs.slang    the water as voxel columns
+
+   fftWater is used under the MIT licence, whose notice follows:
+
+     MIT License
+
+     Copyright (c) 2021 Jiang Ye
+
+     Permission is hereby granted, free of charge, to any person obtaining a
+     copy of this software and associated documentation files (the "Software"),
+     to deal in the Software without restriction, including without limitation
+     the rights to use, copy, modify, merge, publish, distribute, sublicense,
+     and/or sell copies of the Software, and to permit persons to whom the
+     Software is furnished to do so, subject to the following conditions:
+
+     The above copyright notice and this permission notice shall be included in
+     all copies or substantial portions of the Software.
+
+     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+     IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+     FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+     AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+     FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+     DEALINGS IN THE SOFTWARE.
+
    ── Micro_Chat (the pixel font) ─────────────────────────────────────
    game/3x3-pixel.otf is the font "Micro_Chat" by VEXED, used under the Creative
    Commons Attribution 4.0 International licence (CC BY 4.0):

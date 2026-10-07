@@ -643,7 +643,7 @@
     // every one of them from opt_.waterFlags, so this initialiser and that
     // default cannot drift apart in practice; it is written out here so reading
     // the member says the same thing.
-    bool waterTerm_[10] = {true, true, true, true, true, true, true, true, true, true};
+    bool waterTerm_[12] = {true, true, true, true, true, true, true, true, true, true, true, true};
     // ---- the console (T) ---------------------------------------------------
     // A command line, the way the browser engine has one. It exists for
     // /locate: the biomes are bands now (see birchWeight in
@@ -759,6 +759,10 @@
     Nrc nrc_;
     VolFog volfog_;
     Clouds clouds_;
+    WaterWaves waves_;   // the wave spectrum -- render/waterwaves.h
+    WaterSim sim_;       // the lake as real water round the player -- render/watersim.h
+    OceanFFT ocean_;     // water v3: the FFT ocean -- render/oceanfft.h
+    WaterGrid grid_;     // water v3: the water as voxel columns -- render/watergrid.h
     Atmosphere atmo_;
     Ddgi ddgi_;
     Sharc sharc_;

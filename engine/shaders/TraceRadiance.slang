@@ -6,9 +6,23 @@
 // binding and helper declared above that point and nothing is compiled twice.
 // Edit it like the rest of Trace.cs.slang; the live shader watcher reloads it.
 // ---------------------------------------------------------------------------
+// (foamBedDepth and foamShoreReach -- eleven inline ray queries for the flat
+// foam past the foam map -- were removed 2026-10-06 in the FPS pass: compiled
+// into the camera pass they cost 0.19 ms a frame at 3820x1990 whether or not
+// any foam was in view. Past the map the foam is the shore band's again, as
+// it was in v1.6.)
+
+// V2_OCEAN: the voxel ocean's columns (water v3-v5) are compiled in only while
+// kWFOcean is on -- Tracer::renderSample sets it. Off, the grid walk and the
+// wet sand are not in the program at all (0.13 ms at 3820x1990).
+#ifndef V2_OCEAN
+#define V2_OCEAN 1
+#endif
+
 // `mask` is which of the two worlds this ray can see -- see MASK_WORLD and
 // MASK_HELD in Shared.slang. Everything but the primary ray passes both.
-Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
+// waterGrid: walk water v5's voxel columns (the camera's rays only -- see the bounce loop)
+Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 {
     Hit h;
     h.hit = false;
@@ -46,6 +60,64 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, ray);
     q.Proceed(); // opaque by construction: nothing to run, one call is enough
+
+    // -- WATER v3: THE WATER IS VOXEL COLUMNS (TraceWater.slang) ------------
+    //
+    // Before the geometry's hit is taken, the stretch of ray in front of it is
+    // walked through the water grid: a column met first IS the hit. A lake's
+    // flat lid in the structure no longer stands for the water -- a ray that
+    // meets it looks past it, as deep as a trough can reach. Only rays that
+    // start above the water where they start (a ray inside the water is the
+    // medium's business) and come down as low as the highest water there is.
+    // ONLY RAYS THAT SEE THE WORLD. The camera traces the held tool on its own
+    // (MASK_HELD) and that trace wins the pixel whenever it hits ANYTHING --
+    // so water answered there was painted in front of everything, as glass.
+#if V2_OCEAN
+    if (oceanOn() && waterGrid && (mask & MASK_WORLD) != 0u)
+    {
+        const bool blasHit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        float tEnd = blasHit ? q.CommittedRayT() : 2.0e4f;
+        if (blasHit)
+        {
+            const V6Instance wi = gInstances[q.CommittedInstanceID()];
+            const uint wm = triMaterial(loadPackedTri(wi.triOffset, q.CommittedPrimitiveIndex()));
+            if (wm == kWater || wm == kFoam)
+                tEnd += min((2.0f * gParams.oceanInfo.y + 1.0f) / max(abs(d.y), 0.05f), 120.0f);
+        }
+        // debug 7: lid hits painted by what the grid holds right there
+        if (gParams.oceanInfo.w > 6.5f && blasHit && tEnd > q.CommittedRayT() + 1e-3f)
+        {
+            const float3 pl = o + d * q.CommittedRayT();
+            const float top = gridTopAt(pl.xz);
+            float tW;
+            float3 nW;
+            const bool found = traceWaterGrid(o, d, 1e-4f, tEnd, tW, nW);
+            Hit dh = waterColumnHit(o, d, q.CommittedRayT(), float3(0.0f, 1.0f, 0.0f), h, tEnd);
+            dh.mat.type = MAT_OPAQUE;
+            dh.mat.albedo = top <= kGridNoWater + 1.0f ? float3(0.1f, 0.1f, 0.9f)
+                          : !found ? float3(1.0f, 1.0f, 1.0f)
+                          : top < pl.y - 0.05f ? float3(0.9f, 0.1f, 0.1f) : float3(0.1f, 0.9f, 0.1f);
+            return dh;
+        }
+        // debug 6: every ray's end painted by whether the shader puts its START inside level 0
+        if (gParams.oceanInfo.w > 5.5f && blasHit)
+        {
+            const float2 s0 = gridSpan(0, o, d);
+            Hit dh = waterColumnHit(o, d, tEnd, float3(0.0f, 1.0f, 0.0f), h, tEnd);
+            dh.mat.type = MAT_OPAQUE;
+            dh.mat.albedo = (s0.x <= 1e-3f && 1e-3f < s0.y) ? float3(0.1f, 0.8f, 0.1f) : float3(0.8f, 0.1f, 0.1f);
+            if (gParams.waterGrid[0].w <= 0.0f) dh.mat.albedo = float3(0.1f, 0.1f, 0.8f);
+            return dh;
+        }
+        if ((gParams.oceanInfo.w < 1.5f || gParams.oceanInfo.w > 2.5f) && o.y > gridTopAt(o.xz) && min(o.y, o.y + d.y * tEnd) <= gridMax())   // debug 2: no grid hits
+        {
+            float tW;
+            float3 nW;
+            if (traceWaterGrid(o, d, 1e-4f, tEnd, tW, nW))
+                return waterColumnHit(o, d, tW, nW, h, tEnd);
+        }
+    }
+#endif
 
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
         return h;
@@ -291,6 +363,29 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
             }
         }
         bool wSide = false;   // the march may land on a vertical step between crests
+        bool foamVox = false;   // the ray met one of the foam's standing voxels
+        // THE FOAM'S TWO QUESTIONS, asked once at the hit: is this real water (not
+        // a flat lying level with the ground), and how far is the bank
+        bool foamWater = false;
+        float foamBank = 1.0f;
+        // ON THE MAP (within ~50 m): the foam is real voxels one above the water,
+        // decided per voxel from WaterGrid's bank map -- every water top there
+        // looks for them. Off it, the flat foam below, from the probes.
+        const float foamBk = (topFace && waterOn(kWFFoam) && !oceanOn()) ? foamBankAt(float2(h.p.x, h.p.z)) : -2.0f;
+        const bool foamMap = foamBk > -1.5f;
+        // (perf: foamMix makes no foam past 0.75 m from the bank, and a voxel one
+        // high is only met within 0.1 m / slope before the water -- open water
+        // skips the march; 2026-10-06 FPS check vs f551b3f5)
+        const bool foamNear = foamMap && foamBk < 0.9f + kVoxelM * length(d.xz) / max(-d.y, 1e-3f);
+        if (triMat == kFoam && topFace && waterOn(kWFFoam) && !oceanOn() && !foamMap)
+        {
+            // ...asked of the VOXEL, at its centre, so a whole voxel answers
+            // alike (the 10 cm rule -- see foamMix)
+            // PAST THE MAP: the shore band's own foam, patchy, as v1.6 drew
+            // it -- no probes (see the note where they were)
+            foamWater = true;
+            foamBank = 0.5f;
+        }
         // THE SURFACE IS BOTH: VOXEL CRESTS FOR SHAPE, A NORMAL FOR MOTION.
         //
         // Each alone fails, and the two failures are opposite.
@@ -342,7 +437,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
             // the swell is marched only while a crest is still one voxel, and
             // beyond that the water keeps its moving ripple on a flat lid.
             const bool swampFar = swampStillAt(h.p.x) > 0.5f && featureSizeM(h.t, kVoxelM) > kVoxelM * 1.001f;
-            if (waterOn(kWFSwell) && d.y < -0.01f && !swampFar)
+            if (waterOn(kWFSwell) && d.y < -0.01f && !swampFar && !oceanOn())   // v3 draws its own columns
             {
                 float wt;
                 bool ws;
@@ -379,8 +474,24 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
             // with the march having found nothing there is no geometry for it
             // to argue with.
             // -----------------------------------------------------------
-            if (!marched && waterOn(kWFRipple))
-                h.ns = waterNormal(float2(h.p.x, h.p.z), gParams.waterTime);
+            // FOAM WITH DEPTH: on the shore band the foam's voxels stand up off
+            // the water (TraceWater.slang, marchFoam)
+            // (only at the bank: across a whole shelf they stood as one raised slab)
+            if (foamNear && !marched && d.y < -0.01f)
+            {
+                float tf;
+                float3 nf;
+                if (marchFoam(o, d, h.t, h.p.y, gParams.waterTime, tf, nf))
+                {
+                    h.t = tf;
+                    h.p = o + d * tf;
+                    h.ns = nf;
+                    h.ng = nf;
+                    foamVox = true;
+                }
+            }
+            if (!marched && !foamVox && waterOn(kWFRipple))
+                h.ns = waterNormal(float2(h.p.x, h.p.z), gParams.waterTime, featureSizeM(h.t, kVoxelM));
             // NO SHADING NORMAL. The surface has real voxel steps now, so the
             // silhouette carries the swell and a smooth Gerstner normal on top
             // of it would only argue with the geometry -- which is the
@@ -402,8 +513,12 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
         // side of the swell; whitening it would draw a bright rim under every
         // crest, which is the corrugated look the step darkening exists to
         // avoid.
-        if (triMat == kFoam && topFace && !wSide && waterOn(kWFFoam))
-            h.foam = foamMix(float2(h.p.x, h.p.z), gParams.waterTime);
+        if (foamVox)
+            h.foam = 0.8f;   // one of the map's raised foam voxels, top or side, over any water -- 20% see-through (user 2026-10-06)
+        else if (triMat == kFoam && topFace && !wSide && waterOn(kWFFoam))
+            // (water lying level with the ground -- a flat of wet sand at the line --
+            // is not water to foam on: the foam forms where real water begins)
+            h.foam = foamVox ? 1.0f : ((!foamMap && foamWater) ? foamMix(float2(h.p.x, h.p.z), gParams.waterTime, foamBank) : 0.0f);
         return h;
     }
 
@@ -446,6 +561,25 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu)
     h.mat.albedo = L.albedo;
 
     h.mat.roughness = L.roughness;
+    // WET SAND where the backwash has just drawn off (water v5's swash, carried
+    // in the barrel texture's spare channel for dry columns): darker and glossier
+#if V2_OCEAN
+    if (oceanOn() && ng.y > 0.5f)
+    {
+        int Lw;
+        int2 cw;
+        if (gridColumn(h.p.xz, Lw, cw) && Lw == 0)
+        {
+            const float2 lw = gWaterLip0.Load(int3(cw, 0));
+            if (lw.x <= kGridNoWater + 1.0f && lw.y > 0.0f)
+            {
+                const float wet = saturate(lw.y);
+                h.mat.albedo *= 1.0f - 0.45f * wet;
+                h.mat.roughness *= 1.0f - 0.6f * wet;
+            }
+        }
+    }
+#endif
     h.mat.specular = L.specular;
     h.mat.translucency = L.translucency;
     h.mat.alpha = L.alpha;

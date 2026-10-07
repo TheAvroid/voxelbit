@@ -76,11 +76,14 @@ REM a byte offset, so editing run.bat while a launch was still in it (the hidden
 REM copy lives as long as the game) made cmd resume mid-line in the new text when
 REM the game closed -- "'which' is not recognized" -- and run the launch lines
 REM AGAIN, reopening the OLD exe without a build. A private copy in %TEMP% cannot
-REM change under it. Copies older than a day are swept here.
+REM change under it. Copies older than a day are swept here -- by CreationTime, and
+REM never this launch's own copy: copy keeps run.bat's LastWriteTime, so once run.bat
+REM was a day unedited the sweep deleted the copy it had just made and the launch
+REM died silently (user 2026-10-06: "the run.bat isnt working").
 set "VOXELBIT_ROOT=%ROOT%"
 set "VOXELBIT_SELF=%TEMP%\voxelbit-run-%RANDOM%%RANDOM%.bat"
 copy /y "%~f0" "%VOXELBIT_SELF%" >nul
-powershell -NoProfile -WindowStyle Hidden -Command "Get-ChildItem $env:TEMP -Filter 'voxelbit-run-*.bat' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -ErrorAction SilentlyContinue"
+powershell -NoProfile -WindowStyle Hidden -Command "Get-ChildItem $env:TEMP -Filter 'voxelbit-run-*.bat' | Where-Object { $_.FullName -ne $env:VOXELBIT_SELF -and $_.CreationTime -lt (Get-Date).AddDays(-1) } | Remove-Item -ErrorAction SilentlyContinue"
 set "VOXELBIT_ARGS=%*"
 REM ...AND A SMALL "voxelbit is starting" NOTE while the hidden copy builds
 REM (user 2026-10-04: "the run.bat doesnt work from the taskbar" -- it did, after

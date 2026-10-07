@@ -1,0 +1,68 @@
+{
+    "map": {
+        "name": "voxelbit island: Sanibel Island, Florida",
+        "layers": [
+            {
+                "name": "ReadyMap 15m Base Imagery",
+                "type": "TMSImage",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/7/",
+                "attribution": {
+                    "text": "ReadyMap data courtesy of Pelican Mapping"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_2608239_ne",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/sanibel/naip/m_2608239_ne_17_060_20211217.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_2608239_se",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/sanibel/naip/m_2608239_se_17_060_20211217.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_2608240_nw",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/sanibel/naip/m_2608240_nw_17_060_20211217.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "NAIP 2021 m_2608240_sw",
+                "type": "GDALImage",
+                "uri": "C:/voxelbit/source/sanibel/naip/m_2608240_sw_17_060_20211217.tif",
+                "attribution": {
+                    "text": "USDA NAIP (public domain)"
+                }
+            },
+            {
+                "name": "ReadyMap 90m Elevation",
+                "type": "TMSElevation",
+                "uri": "https://readymap.org/readymap/tiles/1.0.0/116/"
+            },
+            {
+                "name": "3DEP 1m FL Southwest 2018 x38y293",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/sanibel/dem/USGS_one_meter_x38y293_FL_Southwest_A_2018.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            },
+            {
+                "name": "3DEP 1m FL Southwest 2018 x39y293",
+                "type": "GDALElevation",
+                "uri": "C:/voxelbit/source/sanibel/dem/USGS_one_meter_x39y293_FL_Southwest_A_2018.tif",
+                "attribution": {
+                    "text": "USGS 3DEP (public domain)"
+                }
+            }
+        ]
+    }
+}

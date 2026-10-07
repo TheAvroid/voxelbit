@@ -600,6 +600,14 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
         markScenery(got);
         // ...AND IT IS STILL BLEEDING. See corpseFade.
         debris_[got].hurtT0 = nowMs;
+        // ...AND ITS OWN CLOCKS START FROM NOTHING (user 2026-10-06: "now the
+        // red pecies are dissapearing sometimes and sometiems are playing
+        // correctly"). A slot that had held a corpse piece that sank away
+        // still carried that piece's sink clock, long run out, so the next
+        // piece born in it was retired on its first frame -- gone with no
+        // landing and no sink. Which slot a piece got was luck: "sometimes".
+        debris_[got].sinkT0 = -1e9;
+        debris_[got].restT0 = -1e9;
         ++made;
     }
     return made;
@@ -1015,6 +1023,11 @@ void World::retireDebris(Physics &ph, int slot) {
     d.tipArmed = false;
     d.srcSlot = -1;
     d.winNow = false;   // see applyThaws
+    // ...AND THE CORPSE'S TWO (the same class of bug once more): a sunk
+    // piece's sink clock retired the next corpse piece in this slot on its
+    // first frame. See the note where a corpse piece is born.
+    d.sinkT0 = -1e9;
+    d.restT0 = -1e9;
     // Structure and triangles both go back, once the device is done with
     // them -- a chunk that vanished this frame was still being drawn last
     // frame. See retireLoose.

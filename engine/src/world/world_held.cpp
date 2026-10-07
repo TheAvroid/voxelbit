@@ -772,6 +772,9 @@ void World::reserveAsHeadroom(uint64_t bytes) {
     }
     const int n = asHeap_->reserveFree(bytes);
     if (n) std::printf("  blas     %d slab(s) of headroom for the ring\n", n);
+    // ...AND THE PRIME'S EMPTY SLABS OVER THAT GO BACK -- see releaseEmpty
+    const uint64_t back = asHeap_->releaseEmpty(bytes);
+    if (back) std::printf("  blas     %.0f MB of empty structure slabs handed back\n", double(back) / (1024.0 * 1024.0));
 }
 
 }  // namespace v2

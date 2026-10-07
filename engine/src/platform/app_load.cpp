@@ -463,6 +463,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // the ring's churn and a [G] destination's detail and near far ring
     // (7 slabs measured) -- see World::reserveAsHeadroom
     world_.reserveAsHeadroom(512ull << 20);
+    // the prime is done: the mesh workers leave the frame thread's cores -- see ChunkMesher
+    if (const int st = world_.steerMeshersToEfficiencyCores())
+        std::printf("  mesher   %d workers moved to the efficiency cores\n", st);
     if (std::getenv("V2_PRONG_CHECK")) world_.prongCheck();
     std::printf(
         "  world    %.2f s since it was asked for -- %zu chunks of %.1f m resident, %.1f M tris, %zu instances\n",
@@ -787,6 +790,28 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         std::printf("  clouds   %s\n", clouds_.status().c_str());
     } else {
         std::printf("  clouds   unavailable: %s\n", clouds_.status().c_str());
+    }
+    // THE WAVE SPECTRUM (render/waterwaves.h). Handed over even if its shader
+    // failed: the tiles exist, hold no waves, and keep the binding valid.
+    {
+        const bool ok = waves_.init(getDevice());
+        tracer_.setWaves(&waves_);
+        std::printf("  waves    %s%s\n", ok ? "" : "unavailable: ", waves_.status().c_str());
+    }
+    // THE LAKE AS REAL WATER (render/watersim.h): its textures always exist
+    {
+        const bool ok = sim_.init(getDevice());
+        tracer_.setWaterSim(&sim_);
+        std::printf("  watersim %s%s\n", ok ? "" : "unavailable: ", sim_.status().c_str());
+    }
+    // WATER v3 (render/oceanfft.h, render/watergrid.h): the textures always
+    // exist, so the trace's bindings hold even if a shader did not compile
+    {
+        const bool oo = ocean_.init(getDevice());
+        const bool go = grid_.init(getDevice());
+        tracer_.setOcean(&ocean_, &grid_);
+        std::printf("  ocean    %s%s\n", oo ? "" : "unavailable: ", ocean_.status().c_str());
+        std::printf("  wgrid    %s%s\n", go ? "" : "unavailable: ", grid_.status().c_str());
     }
     std::fflush(stdout);
 
@@ -1402,7 +1427,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     //
     // The panel is seeded from the same number so --water-flags and the
     // checkboxes cannot disagree about what is on.
-    for (int b = 0; b < 10; ++b) waterTerm_[b] = (opt_.waterFlags >> b) & 1u;
+    for (int b = 0; b < 12; ++b) waterTerm_[b] = (opt_.waterFlags >> b) & 1u;
     tracer_.waterFlags = opt_.waterFlags;
     // -- AND THE WAVE HEIGHT, WHICH ONLY THE OFFLINE PATH WAS SETTING ----
     //

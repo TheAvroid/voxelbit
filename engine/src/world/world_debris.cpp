@@ -88,7 +88,58 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // ...AND ONCE IT HAS SETTLED ON SOMETHING FIXED, IT LEAVES THE
             // SOLVER -- see kFreezeAfterMs. A tree's pieces only (`loot`),
             // and not while it is still hidden behind its tree.
-            if (d.loot && !d.frozen && !d.unseen && d.phys >= 0) {
+            // ...AND A CORPSE'S PIECES TOO (user 2026-10-06: "when the red life
+            // chunks hit the ground they stutter on the ground. this was an issue
+            // in the past with the nuketown chunks"): the freeze below was the
+            // nuketown cure and only loot had it, so a corpse piece -- scenery,
+            // not loot -- went on shivering in the solver where it lay.
+            const bool corpsePiece = d.hurtT0 > -1e8 && d.sinkT0 < -1e8;
+            // -- A CORPSE PIECE IS SET ON THE GROUND THE MOMENT IT REACHES IT --
+            //
+            // (user 2026-10-06: "the broken red chunks from the life are still
+            // glitching in the ground breifly"). The freeze below waits for
+            // 150 ms of stillness, and until then a small hull chatters on the
+            // ground patch -- or, a one-voxel slab, sinks into it (see the
+            // sawtooth measured in the corpse branch). So once the piece's
+            // bottom is at the ground, coming down or barely moving, or is in
+            // it at any speed, it is put exactly on the ground -- the walk's
+            // own floor, holes and all -- and held there. A piece still flying,
+            // bouncing up or rolling fast is the solver's until it slows.
+            if (corpsePiece && !d.frozen && !d.unseen && d.phys >= 0 && (level_ || terrainAt) &&
+                nowMs - d.hurtT0 > 60.0) {
+                Vec3 bl{0, 0, 0}, bh{0, 0, 0};
+                if (ph.boundsOf(d.phys, &bl, &bh)) {
+                    const auto groundAt = [&](float x, float z) {
+                        return level_ ? levelFloorBelowM(x, bh.y, z) : terrainAt(x, z);
+                    };
+                    const float ix = maxf(0.0f, 0.5f * (bh.x - bl.x) - 0.02f);
+                    const float iz = maxf(0.0f, 0.5f * (bh.z - bl.z) - 0.02f);
+                    const float cx = 0.5f * (bl.x + bh.x), cz = 0.5f * (bl.z + bh.z);
+                    // the HIGHEST ground under it: it lies on the top of the
+                    // columns it overlaps, never sunk into the tallest of them
+                    float g = groundAt(cx, cz);
+                    g = maxf(g, groundAt(cx - ix, cz - iz));
+                    g = maxf(g, groundAt(cx + ix, cz - iz));
+                    g = maxf(g, groundAt(cx - ix, cz + iz));
+                    g = maxf(g, groundAt(cx + ix, cz + iz));
+                    const float gap = bl.y - g;
+                    Vec3 lv{0, 0, 0}, av{0, 0, 0};
+                    ph.velocityOf(d.phys, &lv, &av);
+                    const float sp2 = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z;
+                    const bool inside = gap < -0.04f;
+                    const bool landed = gap < 0.03f && lv.y < 0.6f && sp2 < 1.5f * 1.5f;
+                    if (std::isfinite(g) && g > -1e6f && (inside || landed)) {
+                        d.pos.y += g - bl.y;
+                        ph.stopBody(d.phys);
+                        ph.makeKinematic(d.phys);
+                        ph.placeAt(d.phys, d.pos, d.quat);
+                        d.frozen = true;
+                        ++frozenNow_;
+                        if (d.restT0 < -1e8) d.restT0 = nowMs;
+                    }
+                }
+            }
+            if ((d.loot || corpsePiece) && !d.frozen && !d.unseen && d.phys >= 0) {
                 Vec3 lv{0, 0, 0}, av{0, 0, 0};
                 ph.velocityOf(d.phys, &lv, &av);
                 const bool moving =
@@ -99,7 +150,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     ++whyMoving_;
                 } else if (d.stillT0 < 0.0) {
                     d.stillT0 = nowMs;
-                } else if (nowMs - d.stillT0 > kFreezeAfterMs) {
+                } else if (nowMs - d.stillT0 > (corpsePiece ? 150.0 : kFreezeAfterMs)) {   // a corpse lies only 1.5 s
                     const float reach =
                         maxf(d.halfM[0], maxf(d.halfM[1], d.halfM[2])) + 0.35f;
                     const int sup = ph.supportBelow(d.phys, d.pos, reach);
@@ -166,7 +217,8 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // that holds it in the sky" -- and that argument is about
             // LENGTH, not about being a tree. A 3.4 m light pole clamped by
             // its 1.7 m half height hangs exactly as wrongly.
-            if (!d.felled && !d.longBody && (level_ || terrainAt)) {
+            // (not a corpse piece sinking away on purpose -- see kCorpseSinkMs)
+            if (!d.felled && !d.longBody && d.sinkT0 < -1e8 && (level_ || terrainAt)) {
                 const float px = maxf(d.halfM[0], VOXEL_M * 2.0f);
                 const float pz = maxf(d.halfM[2], VOXEL_M * 2.0f);
                 // THE LOWEST FLOOR IT OVERLAPS, at its own corners -- the
@@ -1129,10 +1181,31 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // ...AND THE CAP IS WHAT COVERS A PIECE THROWN CLEAR. One that
             // lands on a ledge the terrain query does not describe still
             // goes, half a second late.
-            const bool rested = d.restT0 > -1e8 && nowMs - d.restT0 > 500.0;
-            if (rested || nowMs - d.hurtT0 > 2500.0) {
-                retireDebris(ph, i);
-                continue;
+            // ...AND THEN IT SINKS AWAY, NOT BLINKS OUT (user 2026-10-06: "have
+            // them dissapear smoothly, not instantly"). Out of the solver, as
+            // an absorbing piece is, and drawn down into the ground over
+            // kCorpseSinkMs, slowly at first; gone when it is under.
+            // (user, the same evening: "now theres no red chunks from the life at
+            // all" -- half a second on the ground was too short to see them; they
+            // now lie there 1.5 s before they go, 3.5 s at most)
+            constexpr double kCorpseSinkMs = 1500.0;
+            const bool lain = d.restT0 > -1e8 && nowMs - d.restT0 > 1500.0;
+            if (d.sinkT0 < -1e8 && (lain || nowMs - d.hurtT0 > 3500.0)) {
+                d.sinkT0 = nowMs;
+                d.sinkFrom = d.pos;
+                ph.setSimulated(d.phys, false);
+            }
+            if (d.sinkT0 > -1e8) {
+                const double kk = (nowMs - d.sinkT0) / kCorpseSinkMs;
+                const float k = kk >= 1.0 ? 1.0f : (kk <= 0.0 ? 0.0f : float(kk));
+                const float depth = 2.0f * std::max(d.halfM[0], std::max(d.halfM[1], d.halfM[2])) + 0.15f;
+                d.pos = d.sinkFrom;
+                d.pos.y -= depth * k * k;
+                ph.setPose(d.phys, d.pos, d.quat);
+                if (k >= 1.0f) {
+                    retireDebris(ph, i);
+                    continue;
+                }
             }
         }
         else if (nowMs - d.bornMs >

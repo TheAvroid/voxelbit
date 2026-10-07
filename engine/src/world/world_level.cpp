@@ -1447,6 +1447,7 @@ bool World::rering(int cx, int cz) {
                 continue;
             }
             pool_.release(it->second.triOffset, it->second.tris);
+            releaseChunkGrass(it->second);
             releaseGrass(it->second);
             residentTris_ -= it->second.tris;
             it = chunks_.erase(it);

@@ -627,6 +627,8 @@ bool World::build(const ref<Device> &device, RenderContext *ctx) {
     idxPool_.init(device_, ResourceBindFlags::ShaderResource, "v2::blasIndices");
     scratchPool_.init(device_, ResourceBindFlags::UnorderedAccess, "v2::blasScratch");
     rawPool_.init(device_, ResourceBindFlags::AccelerationStructure, "v2::blasRaw");
+    scratchPool_.setFloor(size_t(32) << 20);   // see TransientPool::floor_
+    rawPool_.setFloor(size_t(32) << 20);
     looseRawPool_.init(device_, ResourceBindFlags::AccelerationStructure, "v2::looseRaw");
 
     // Templates first: the terrain's grass and soil colours are sampled

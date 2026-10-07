@@ -113,3 +113,29 @@ The build uses a **local Slang 2026.13.1**, not the packman one, via
 
 The trap: that last one must be typed `STRING`. CMake absolutises anything
 typed `PATH`, which turns `.` into the build directory and mangles the lookup.
+
+## 11. A registry of live resources — `Core/API/Resource.h` / `Resource.cpp`
+
+`Resource`'s constructor and destructor add and remove `this` in a mutex-guarded
+set. The new `Falcor::liveResourceCensus()` returns each live resource's name,
+type, size and dimensions:
+
+- a texture reports `getTextureSizeInBytes()`;
+- a buffer reports `getSize()`.
+
+`~Resource` is no longer pure virtual; it is defined in Resource.cpp. The set
+and the mutex are leaked on purpose, because resources outlive static
+destruction.
+
+**Why:** user 2026-10-06, "Find out what's using the 9.3 GB. Measure each
+consumer". The engine's `ForestApp::vramCensus` (ui/app_hud.cpp) groups the
+census by resource name and prints it at the end of `--stats` and on `/vram`.
+It compares the total against DXGI's figure for the process; the difference is
+what Falcor never created: DLSS, frame generation, the swapchain and the
+driver.
+
+## 12. A cached GPU address — `Core/API/RtAccelerationStructure.h` / `.cpp`
+
+`getGpuAddress()` used to compute the address as `mDesc.mBuffer->getGpuAddress() + mDesc.mOffset` on every call. It now computes it once and keeps it in a new member, `mCachedGpuAddress`. The buffer and the offset are fixed for the object's lifetime, so the cached value can never go stale.
+
+**Why:** the engine asks for the address of every chunk structure on every TLAS rebuild, about 4,000 calls each time. Each call is a chain of pointer chases. The far-ring planning loop measured 1.0 to 7.6 ms for the same work as the mesh workers churned the caches (2026-10-06, 1% lows pass).

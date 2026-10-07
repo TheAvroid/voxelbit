@@ -45,6 +45,10 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     // resources nothing fills is a dispatch-time validation failure.
     if (nrcSdkOn_) defs.add("V2_NRCSDK", "1");
 #endif
+    // THE VOXEL OCEAN'S CODE IS NOT IN THE PROGRAM UNTIL IT IS ON -- see
+    // renderSample, which flips V2_OCEAN with kWFOcean
+    defs.add("V2_OCEAN", "0");
+    oceanCompiled_ = false;
     Falcor::ProgramDesc dt;
     dt.addShaderLibrary("v1/shaders/Trace.cs.slang").csEntry("main");
     if (coopVec_ && device_->getType() == Falcor::Device::Type::Vulkan)
@@ -55,6 +59,7 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     Falcor::DefineList updDefs;
     if (coopVec_) updDefs.add("V2_NRC", "1");
     updDefs.add("V2_SHARC_UPDATE", "1");
+    updDefs.add("V2_OCEAN", "0");
     if (voxelKey_) updDefs.add("V2_SHARC_VOXEL_KEY", "1");
     Falcor::ProgramDesc du;
     du.addShaderLibrary("v1/shaders/Trace.cs.slang").csEntry("sharcUpdateMain");
@@ -164,6 +169,38 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     probeTrace_ = ComputePass::create(device_, "v1/shaders/ProbeTrace.cs.slang", "main");
 }
 
+// THE SPLIT CHANNELS AND THE REMODULATED IMAGE, AT FULL SIZE ONLY WHILE THEY
+// ARE USED (2026-10-06 VRAM census, user: "Any real waste we find gives memory
+// back without changing anything you see"). The demodulated route is off by
+// default (Ray Reconstruction demodulates for itself), and every store into
+// these is behind gParams.demodulate -- but the seven targets were allocated
+// at render and OUTPUT resolution regardless: 224 MB at 3820x1990 that no pass
+// wrote or read. Off, each is one texel, which keeps the declared bindings
+// valid; setDemodulate(true) makes them full size.
+void Tracer::makeDemodTargets() {
+    if (!device_ || w_ <= 0) return;
+    const Falcor::ResourceBindFlags rw =
+        Falcor::ResourceBindFlags::ShaderResource | Falcor::ResourceBindFlags::UnorderedAccess;
+    const int rw0 = demod_ ? w_ : 1, rh0 = demod_ ? h_ : 1;
+    const int ow0 = demod_ ? ow_ : 1, oh0 = demod_ ? oh_ : 1;
+    auto tex = [&](ResourceFormat f, int width, int height, const char *name) {
+        auto t = device_->createTexture2D(width, height, f, 1, 1, nullptr, rw);
+        t->setName(name);
+        return t;
+    };
+    diffRadiance_ = tex(ResourceFormat::RGBA16Float, rw0, rh0, "v2::diffRadiance");
+    specRadiance_ = tex(ResourceFormat::RGBA16Float, rw0, rh0, "v2::specRadiance");
+    emission_ = tex(ResourceFormat::RGBA32Float, rw0, rh0, "v2::emission");
+    demodAlbedo_ = tex(ResourceFormat::RGBA16Float, rw0, rh0, "v2::demodAlbedo");
+    demodDiff_ = tex(ResourceFormat::RGBA16Float, rw0, rh0, "v2::demodDiff");
+    demodSpec_ = tex(ResourceFormat::RGBA16Float, rw0, rh0, "v2::demodSpec");
+    // Where Remodulate writes. OUTPUT resolution, because on the Super
+    // Resolution route the remultiply happens AFTER the upscale -- which is
+    // the whole point of doing it last.
+    remodOut_ = tex(ResourceFormat::RGBA32Float, ow0, oh0, "v2::remodOut");
+    demodSized_ = demod_;
+}
+
 void Tracer::resize(int renderW, int renderH, int outW, int outH) {
     renderW = maxi(8, renderW);
     renderH = maxi(8, renderH);
@@ -200,6 +237,10 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
     // coverage, written for every pixel by the trace and blended in by the
     // tone map. See setBuildHolo.
     holo_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::holo");
+    // THE STARS' CLEAR SIGHT: 1 where the primary ray reached open night sky,
+    // less under cloud and haze, 0 on anything solid -- written by the trace,
+    // read by the tone map, which draws the stars at display resolution
+    starVis_ = tex(ResourceFormat::R16Float, w_, h_, "v2::starVis");
     if (!buildVol_) {
         // nothing to show yet: one empty voxel keeps the binding valid
         const uint8_t empty = 0;
@@ -218,29 +259,42 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
     //
     // Six extra surfaces touched per frame is the real cost of this phase,
     // and it is exactly why demodulation is not simply always on.
-    diffRadiance_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::diffRadiance");
-    specRadiance_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::specRadiance");
-    emission_ = tex(ResourceFormat::RGBA32Float, w_, h_, "v2::emission");
-    demodAlbedo_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::demodAlbedo");
-    demodDiff_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::demodDiff");
-    demodSpec_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::demodSpec");
-    // Where Remodulate writes. OUTPUT resolution, because on the Super
-    // Resolution route the remultiply happens AFTER the upscale -- which is
-    // the whole point of doing it last.
-    remodOut_ = tex(ResourceFormat::RGBA32Float, ow_, oh_, "v2::remodOut");
+    makeDemodTargets();
 
     // What Ray Reconstruction writes: output resolution, still linear.
     dlssOut_ = tex(ResourceFormat::RGBA16Float, ow_, oh_, "v2::dlssOut");
     // Linear, post-curve. The swapchain is an sRGB target and applies the
     // transfer function itself on the blit; encoding it here as well would
     // apply the curve twice and wash the frame out.
-    display_ = tex(ResourceFormat::RGBA32Float, ow_, oh_, "v2::display");
+    // HALF, NOT FULL, FLOAT (2026-10-06 VRAM census): this holds the TONE-MAPPED
+    // image, 0..1 plus the flare's overshoot, bound for an 8-bit sRGB swapchain;
+    // half's 11-bit mantissa is three bits more than the blit keeps. 119 -> 60 MB
+    // at 3820x1990. The two PNG writers decode half (halfToFloat).
+    display_ = tex(ResourceFormat::RGBA16Float, ow_, oh_, "v2::display");
 
     resetAccumulation();
     resetHistory_ = true;
 }
 
 void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const RenderSettings &cfg) {
+    // THE OCEAN'S CODE FOLLOWS ITS SWITCH (2026-10-06 FPS pass, "I want a smooth
+    // 80-90 fps"): the grid walk and the wet sand sat in the camera pass with
+    // the ocean off and cost 0.13 ms at 3820x1990 by being there. Turning the
+    // ocean on ([\] or the panel) recompiles the trace once.
+    {
+        const bool want = (waterFlags & kWFOcean) != 0u;
+        if (want != oceanCompiled_) {
+            oceanCompiled_ = want;
+            const char *v = want ? "1" : "0";
+            if (trace_) trace_->addDefine("V2_OCEAN", v, true);
+#if V2_HAS_SHARC
+            if (sharcUpdate_) sharcUpdate_->addDefine("V2_OCEAN", v, true);
+#endif
+#if V2_HAS_NRCSDK
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_OCEAN", v, true);
+#endif
+        }
+    }
     // Kept for the tone-map pass, which draws the lens flare and therefore
     // needs to know where the sun lands on screen. resolve() runs after
     // this and has no camera of its own.
@@ -251,6 +305,18 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.cam = cam;
     p.waterY = waterY;
     p.waterWaveGain = waterWaveGain;
+    // THE WAVE SPECTRUM'S FRAME -- render/waterwaves.h. No module: no waves, no gusts.
+    p.waveInfo = waves_ ? waves_->info() : float4(0.0f);
+    p.waveGust = waves_ ? waves_->gustRect() : float4(0.0f);
+    p.waterSim = sim_ ? sim_->rect() : float4(0.0f);   // w 0: no simulated lake
+    // WATER v3: the grid's three levels and the ocean (z 1: running)
+    const bool v3 = ocean_ && grid_ && ocean_->available() && grid_->available();
+    for (int l = 0; l < 3; ++l) p.waterGrid[l] = v3 ? grid_->rect(l) : float4(0.0f);
+    // level 0's square is the shore foam's map too, surf or no surf (TraceWater foamOnAt;
+    // every other reader of it is behind oceanOn())
+    if (!v3 && grid_) p.waterGrid[0] = grid_->rect(0);
+    static const float kWaterDebug = std::getenv("V2_WATER_DEBUG") ? float(std::atof(std::getenv("V2_WATER_DEBUG"))) : 0.0f;   // TraceWater.slang: hits painted by kind
+    p.oceanInfo = v3 ? float4(ocean_->chop(), ocean_->significantHeight(), 1.0f, kWaterDebug) : float4(0.0f);
     p.bulbPos = float3(bulbPos.x, bulbPos.y, bulbPos.z);
     p.bulbRadius = bulbRadius;
     p.bulbRadiance =
@@ -478,6 +544,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     var["gGuideDepth"] = guideDepth_;
     var["gGuideMotion"] = guideMotion_;
     var["gHolo"] = holo_;
+    var["gStarVis"] = starVis_;
     var["gBuildVol"] = buildVol_;
     var["gBlueNoise"] = blueNoiseTex_;
     // Bound every frame even when demodulation is off. Slang reflects the
@@ -519,6 +586,97 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     if (moonTex_) {
         var["gMoonTex"].setTexture(moonTex_);
         var["gMoonSamp"] = ddgiSampler_;
+    }
+    // THE STARS, ALWAYS BOUND (Trace.cs.slang declares them): built on first use
+    if (!stars_.ready()) stars_.init(device_);
+    var["gStarDir"] = stars_.dir();
+    var["gStarColour"] = stars_.colour();
+    var["gStarCells"] = stars_.cells();
+    // THE WAVE SPECTRUM'S TILES AND GUST MAP, ALWAYS BOUND for the reason the
+    // cloud volume is: Trace.cs.slang declares them. Without the module, a
+    // 1 x 1 of nothing -- flat water, gust 1 -- stands in.
+    if (waves_ && waves_->tile(0)) {
+        var["gWaveTex0"].setTexture(waves_->tile(0));
+        var["gWaveTex1"].setTexture(waves_->tile(1));
+        var["gWaveGust"].setTexture(waves_->gustMap());
+        var["gWaveSamp"] = waves_->sampler();
+    } else {
+        if (!waveNone_) {
+            const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f}, one = 1.0f;
+            waveNone_ = device_->createTexture2D(1, 1, ResourceFormat::RGBA32Float, 1, 1, zero,
+                                                 Falcor::ResourceBindFlags::ShaderResource);
+            waveGustNone_ = device_->createTexture2D(1, 1, ResourceFormat::R32Float, 1, 1, &one,
+                                                     Falcor::ResourceBindFlags::ShaderResource);
+        }
+        var["gWaveTex0"].setTexture(waveNone_);
+        var["gWaveTex1"].setTexture(waveNone_);
+        var["gWaveGust"].setTexture(waveGustNone_);
+        var["gWaveSamp"] = ddgiSampler_;
+    }
+    // THE SIMULATED LAKE'S BED AND DEPTH, always bound (declared by the trace);
+    // with no square, one dry column stands in and waterSim.w keeps it unread
+    if (sim_ && sim_->bed()) {
+        var["gSimBed"].setTexture(sim_->bed());
+        var["gSimDepth"].setTexture(sim_->depth());
+    } else {
+        if (!simNone_) {
+            const float zero = 0.0f;
+            simNone_ = device_->createTexture2D(1, 1, ResourceFormat::R32Float, 1, 1, &zero,
+                                                Falcor::ResourceBindFlags::ShaderResource);
+        }
+        var["gSimBed"].setTexture(simNone_);
+        var["gSimDepth"].setTexture(simNone_);
+    }
+    // WATER v3'S COLUMNS AND OCEAN, always bound (declared by the trace); with
+    // no module, a dry column and a flat sea stand in and oceanInfo.z keeps
+    // them unread
+    if (ocean_ && grid_ && grid_->tops(0)) {
+        var["gWaterTops0"].setTexture(grid_->tops(0));
+        var["gWaterTops1"].setTexture(grid_->tops(1));
+        var["gWaterTops2"].setTexture(grid_->tops(2));
+        var["gWaterFoam0"].setTexture(grid_->foam(0));
+        var["gWaterFoam1"].setTexture(grid_->foam(1));
+        var["gWaterFoam2"].setTexture(grid_->foam(2));
+        var["gWaterLip0"].setTexture(grid_->lip0());
+        var["gWaterBank0"].setTexture(grid_->bank0());
+        var["gWaterBed0"].setTexture(grid_->bed(0));
+        var["gWaterBed1"].setTexture(grid_->bed(1));
+        var["gWaterBed2"].setTexture(grid_->bed(2));
+        var["gOceanDisp0"].setTexture(ocean_->disp(0));
+        var["gOceanDisp1"].setTexture(ocean_->disp(1));
+        var["gOceanDisp2"].setTexture(ocean_->disp(2));
+        var["gOceanSamp"] = ocean_->sampler();
+    } else {
+        if (!gridNone_) {
+            const float dry = kGridNoWater;
+            gridNone_ = device_->createTexture2D(1, 1, ResourceFormat::R32Float, 1, 1, &dry,
+                                                 Falcor::ResourceBindFlags::ShaderResource);
+        }
+        if (!waveNone_) {
+            const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            waveNone_ = device_->createTexture2D(1, 1, ResourceFormat::RGBA32Float, 1, 1, zero,
+                                                 Falcor::ResourceBindFlags::ShaderResource);
+        }
+        var["gWaterTops0"].setTexture(gridNone_);
+        var["gWaterTops1"].setTexture(gridNone_);
+        var["gWaterTops2"].setTexture(gridNone_);
+        var["gWaterFoam0"].setTexture(gridNone_);
+        var["gWaterFoam1"].setTexture(gridNone_);
+        var["gWaterFoam2"].setTexture(gridNone_);
+        if (!lipNone_) {
+            const float none2[2] = {kGridNoWater, kGridNoWater};
+            lipNone_ = device_->createTexture2D(1, 1, ResourceFormat::RG32Float, 1, 1, none2,
+                                                Falcor::ResourceBindFlags::ShaderResource);
+        }
+        var["gWaterLip0"].setTexture(lipNone_);
+        var["gWaterBank0"].setTexture(gridNone_);
+        var["gWaterBed0"].setTexture(gridNone_);
+        var["gWaterBed1"].setTexture(gridNone_);
+        var["gWaterBed2"].setTexture(gridNone_);
+        var["gOceanDisp0"].setTexture(waveNone_);
+        var["gOceanDisp1"].setTexture(waveNone_);
+        var["gOceanDisp2"].setTexture(waveNone_);
+        var["gOceanSamp"] = ddgiSampler_;
     }
     if (restir_ && restir_->available()) {
         var["gRestirCandidate"] = restir_->candidateBuffer();
@@ -879,6 +1037,16 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     // The flare. gFlare 0 disables the whole block in the shader.
     var["gFlareDepth"].setTexture(guideDepth_);
     var["gHolo"].setTexture(holo_);   // the build hologram -- see setBuildHolo
+    // THE STARS, at display resolution (Stars.slang): the catalogue, the
+    // trace's clear sight, the day clock that turns them and the wall clock
+    // they shimmer on
+    if (!stars_.ready()) stars_.init(device_);
+    var["gStarDir"] = stars_.dir();
+    var["gStarColour"] = stars_.colour();
+    var["gStarCells"] = stars_.cells();
+    var["gStarVis"].setTexture(starVis_);
+    var["gTonemapCB"]["gSkyTime"] = skyTime;
+    var["gTonemapCB"]["gStarTime"] = waterTime;
     var["gFlareSamp"] = ddgiSampler_;
     const V6Sky sky = world_ ? world_->sky.gpu() : V6Sky{};
     var["gTonemapCB"]["gSunDir"] = sky.sunDir;
@@ -919,6 +1087,29 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     displayH_ = int(dim.y);
 }
 
+// display_ and shot_ are RGBA16Float -- see resize
+static float halfToFloat(uint16_t h) {
+    const uint32_t sign = uint32_t(h & 0x8000u) << 16, exp = (h >> 10) & 0x1Fu, man = h & 0x3FFu;
+    uint32_t bits;
+    if (exp == 0) {
+        if (man == 0) {
+            bits = sign;
+        } else {   // subnormal: normalise it
+            int e = -1;
+            uint32_t m = man;
+            do { ++e; m <<= 1; } while ((m & 0x400u) == 0);
+            bits = sign | uint32_t(127 - 15 - e) << 23 | (m & 0x3FFu) << 13;
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7F800000u | man << 13;
+    } else {
+        bits = sign | (exp + 112u) << 23 | man << 13;
+    }
+    float f;
+    std::memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
 bool Tracer::writePng(Falcor::RenderContext *ctx, const std::string &path) {
     if (!display_ || displayW_ <= 0) return false;
     const std::vector<uint8_t> raw = ctx->readTextureSubresource(display_.get(), 0);
@@ -927,15 +1118,15 @@ bool Tracer::writePng(Falcor::RenderContext *ctx, const std::string &path) {
     // may have filled only the traced sub-rectangle of it, so the rows are
     // strided by the full width even when fewer were written.
     const size_t stride = size_t(ow_);
-    if (raw.size() < size_t(ow_) * size_t(oh_) * 4 * sizeof(float)) return false;
+    if (raw.size() < size_t(ow_) * size_t(oh_) * 4 * sizeof(uint16_t)) return false;
 
-    const float *src = reinterpret_cast<const float *>(raw.data());
+    const uint16_t *src = reinterpret_cast<const uint16_t *>(raw.data());
     std::vector<uint8_t> rgba(n * 4);
     for (int y = 0; y < displayH_; ++y)
         for (int x = 0; x < displayW_; ++x) {
             const size_t s = (size_t(y) * stride + size_t(x)) * 4;
             const size_t d = (size_t(y) * size_t(displayW_) + size_t(x)) * 4;
-            for (int c = 0; c < 3; ++c) rgba[d + c] = encodeSrgb(src[s + c]);
+            for (int c = 0; c < 3; ++c) rgba[d + c] = encodeSrgb(halfToFloat(src[s + c]));
             rgba[d + 3] = 255;
         }
     Falcor::Bitmap::saveImage(path, uint32_t(displayW_), uint32_t(displayH_),
@@ -948,16 +1139,16 @@ bool Tracer::writePng(Falcor::RenderContext *ctx, const std::string &path) {
 bool Tracer::takeCapture(Falcor::RenderContext *ctx, const std::string &path) {
     if (!shot_ || shotW_ <= 0) return false;
     std::vector<uint8_t> raw = ctx->readTextureSubresource(shot_.get(), 0);
-    if (raw.size() < size_t(shotStride_) * size_t(shotRows_) * 4 * sizeof(float)) return false;
+    if (raw.size() < size_t(shotStride_) * size_t(shotRows_) * 4 * sizeof(uint16_t)) return false;
     const int w = shotW_, h = shotH_, stride = shotStride_;
     std::thread([raw = std::move(raw), w, h, stride, path]() {
-        const float *src = reinterpret_cast<const float *>(raw.data());
+        const uint16_t *src = reinterpret_cast<const uint16_t *>(raw.data());
         std::vector<uint8_t> rgba(size_t(w) * size_t(h) * 4);
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
                 const size_t s = (size_t(y) * size_t(stride) + size_t(x)) * 4;
                 const size_t d = (size_t(y) * size_t(w) + size_t(x)) * 4;
-                for (int c = 0; c < 3; ++c) rgba[d + c] = encodeSrgb(src[s + c]);
+                for (int c = 0; c < 3; ++c) rgba[d + c] = encodeSrgb(halfToFloat(src[s + c]));
                 rgba[d + 3] = 255;
             }
         Falcor::Bitmap::saveImage(path, uint32_t(w), uint32_t(h), Falcor::Bitmap::FileFormat::PngFile,

@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include <map>
 
 namespace v2 {
 
@@ -565,6 +566,70 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     crosshair_->execute(ctx, target, /*autoSetVpSc=*/false);
 }
 
+// ---------------------------------------------------------------------------
+// THE VIDEO-MEMORY CENSUS (user 2026-10-06: "Find out what's using the 9.3 GB.
+// Measure each consumer"). Every live Falcor resource, by name, from the
+// registry Falcor patch 11 keeps (engine/PATCHES.md), against what Windows
+// says this process holds. The difference is what Falcor never created:
+// DLSS / frame generation (Streamline allocates its own), the swapchain, the
+// driver. --stats prints it at the end; /vram prints it in the game.
+// ---------------------------------------------------------------------------
+std::string ForestApp::vramCensus(bool print) {
+    const std::vector<Falcor::LiveResourceInfo> live = Falcor::liveResourceCensus();
+    struct Group {
+        uint64_t bytes = 0;
+        size_t count = 0;
+    };
+    std::map<std::string, Group> groups;
+    uint64_t total = 0, unnamedB = 0, unnamedT = 0;
+    std::vector<const Falcor::LiveResourceInfo *> unnamed;
+    for (const auto &r : live) {
+        total += r.bytes;
+        std::string key = r.name;
+        if (key.empty()) {
+            const bool buf = r.type == Falcor::Resource::Type::Buffer;
+            (buf ? unnamedB : unnamedT) += r.bytes;
+            key = buf ? "(unnamed buffers)" : "(unnamed textures)";
+            unnamed.push_back(&r);
+        }
+        Group &g = groups[key];
+        g.bytes += r.bytes;
+        ++g.count;
+    }
+    float use = 0.0f, budget = 0.0f;
+    vramNow(&use, &budget);
+    const double mb = 1.0 / (1024.0 * 1024.0);
+    const double useMB = double(use) * 1024.0, budgetMB = double(budget) * 1024.0;
+    char line[256];
+    std::snprintf(line, sizeof line,
+                  "vram census: process %.0f MB of a %.0f MB budget | Falcor resources %.0f MB in %zu | "
+                  "outside Falcor (DLSS/frame gen, swapchain, driver) %.0f MB",
+                  useMB, budgetMB, double(total) * mb, live.size(), useMB - double(total) * mb);
+    if (print) {
+        std::printf("\n%s\n", line);
+        std::vector<std::pair<std::string, Group>> v(groups.begin(), groups.end());
+        std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.second.bytes > b.second.bytes; });
+        double shown = 0.0;
+        for (size_t i = 0; i < v.size() && i < 60; ++i) {
+            if (double(v[i].second.bytes) * mb < 1.0) break;
+            shown += double(v[i].second.bytes) * mb;
+            std::printf("  %9.1f MB  %5zu x  %s\n", double(v[i].second.bytes) * mb, v[i].second.count,
+                        v[i].first.c_str());
+        }
+        std::printf("  (%.1f MB in groups under 1 MB)\n", double(total) * mb - shown);
+        std::sort(unnamed.begin(), unnamed.end(), [](const auto *a, const auto *b) { return a->bytes > b->bytes; });
+        std::printf("  the biggest unnamed:\n");
+        for (size_t i = 0; i < unnamed.size() && i < 25; ++i) {
+            const auto *r = unnamed[i];
+            if (double(r->bytes) * mb < 4.0) break;
+            std::printf("    %8.1f MB  %s %ux%ux%u\n", double(r->bytes) * mb,
+                        Falcor::to_string(r->type).c_str(), r->width, r->height, r->depth);
+        }
+        std::fflush(stdout);
+    }
+    return line;
+}
+
 void ForestApp::printHitch() {
     if (hitch_.size() < 30) {
         std::printf("\n=== HITCH: only %zu frames, not enough to judge ===\n",
@@ -593,9 +658,12 @@ void ForestApp::printHitch() {
                              double(h.seg[0]), double(h.stream), double(h.life), double(h.phys), double(h.tlas),
                              double(gpuAll), double(h.vramUse), double(h.vramBudget), h.bigTris, h.bigCx, h.bigCz,
                              h.bigFar, 32);
-                // ...and every GPU pass over 2 ms, by its leaf name
+                // ...and every GPU pass over 2 ms, by its leaf name (V2_HITCH_PASS_MIN=<ms>
+                // lowers that -- the first seconds after a load are many small passes)
+                static const float passMin = std::getenv("V2_HITCH_PASS_MIN")
+                                                 ? float(std::atof(std::getenv("V2_HITCH_PASS_MIN"))) : 2.0f;
                 for (const auto &g : h.gpu) {
-                    if (g.second < 2.0f || size_t(g.first) >= hitchEvName_.size()) continue;
+                    if (g.second < passMin || size_t(g.first) >= hitchEvName_.size()) continue;
                     const std::string &nm = hitchEvName_[size_t(g.first)];
                     const size_t sl = nm.find_last_of('/');
                     std::fprintf(fp, "%s=%.1f ", sl == std::string::npos ? nm.c_str() : nm.c_str() + sl + 1, double(g.second));
@@ -630,6 +698,28 @@ void ForestApp::printHitch() {
     std::printf("  over 16.7 ms: %zu frames (%.1f%%)   over 33.3: %zu (%.1f%%)\n", over,
                 100.0 * double(over) / double(t.size()), over2,
                 100.0 * double(over2) / double(t.size()));
+    // ...AND SPLIT: THE FIRST SECONDS vs STEADY (2026-10-06 lows pass). A
+    // run that sets off on the load's frame 0 put ~90% of its slow frames in
+    // frames 120-400 -- the load's backlog still landing -- and those set the
+    // whole run's 1% low. Lows from the wall-clock periods (what you see).
+    if (frameMs_.size() > 600) {
+        auto lows = [](std::vector<float> p, double *l1, double *l01, float *worst) {
+            std::sort(p.begin(), p.end());
+            const size_t k = std::max<size_t>(1, p.size() / 100), k2 = std::max<size_t>(1, p.size() / 1000);
+            double s1 = 0.0, s2 = 0.0;
+            for (size_t i = 0; i < k; ++i) s1 += p[p.size() - 1 - i];
+            for (size_t i = 0; i < k2; ++i) s2 += p[p.size() - 1 - i];
+            *l1 = 1000.0 * double(k) / s1, *l01 = 1000.0 * double(k2) / s2, *worst = p.back();
+        };
+        const size_t a = std::min<size_t>(120, frameMs_.size()), b = std::min<size_t>(400, frameMs_.size());
+        double f1, f01, s1, s01;
+        float fw, sw;
+        lows(std::vector<float>(frameMs_.begin() + long(a), frameMs_.begin() + long(b)), &f1, &f01, &fw);
+        lows(std::vector<float>(frameMs_.begin() + long(b), frameMs_.end()), &s1, &s01, &sw);
+        std::printf("  lows      first seconds (frames %zu-%zu): 1%% %.1f fps, 0.1%% %.1f, worst %.1f ms | "
+                    "steady (%zu on): 1%% %.1f fps, 0.1%% %.1f, worst %.1f ms\n",
+                    a, b, f1, f01, double(fw), b, s1, s01, double(sw));
+    }
 
     // ...AND THE TEN WORST, with what streaming was doing on each. A hitch
     // that is all `stream` is the world arriving; one that is none of it is
@@ -868,8 +958,9 @@ void ForestApp::printProfile() {
             st.queries ? 100.0 * double(st.hits) / double(st.queries) : 0.0,
             st.insertFails);
     }
-    std::printf("  drain     %.1f ms over %zu drains (%zu forced)   take %.1f   rering %.1f\n",
-                w.drainMs, w.drains, w.forcedDrains, w.takeMs, w.reringMs);
+    std::printf("  drain     %.1f ms over %zu drains (%zu forced)   take %.1f   rering %.1f   far held %zu frames, near held %zu\n",
+                w.drainMs, w.drains, w.forcedDrains, w.takeMs, w.reringMs, w.farHeld, w.nearHeld);
+    vramCensus(true);
     {
         size_t ph = 0, pm = 0;
         double pms = 0.0, pmb = 0.0;
@@ -878,6 +969,9 @@ void ForestApp::printProfile() {
                     pmb);
         world_.poolBreakdown();
     }
+    // THE TRIANGLE POOL'S HIGH-WATER MARK -- what the ring really needed, against
+    // what kChunkUnits and kPoolSlack made room for (2026-10-05, the VRAM pass)
+    std::printf("  tripool   %s\n", world_.triPoolReport().c_str());
     std::printf("  read      %.1f ms over %zu compacted-size reads, worst %.2f ms\n",
                 w.compactReadMs, w.compactReads, w.compactReadWorst);
     std::printf("  rering    worst evict %.2f ms (%zu chunks evicted in all), worst ask %.2f ms\n",
@@ -900,6 +994,32 @@ void ForestApp::printProfile() {
                     "%zu slabs made in-frame, %.1f ms (worst %.1f); %zu taken ready-made%c",
                     ah->slabs.size(), double(ah->live) / (1024.0 * 1024.0), c.allocs, c.scanMs, c.scanWorstMs,
                     c.creates, c.createMs, c.createWorstMs, c.spares, 10);
+        // ...AND THE SHAPE OF ITS FREE SPACE (2026-10-06 VRAM census): whole
+        // empty slabs could be handed back; holes scattered across full ones
+        // could not without moving structures
+        int bucket[5] = {0, 0, 0, 0, 0};   // free: <10%, 10-25%, 25-50%, 50-90%, >90%
+        uint64_t freeAll = 0, biggest = 0, inSparse = 0;
+        int nTransient = 0, nGone = 0;
+        for (const AsSlabHeap::Slab &sl : ah->slabs) {
+            if (!sl.buf) { ++nGone; continue; }   // handed back -- see releaseEmpty
+            nTransient += sl.transient;
+            uint64_t sf = 0;
+            for (const auto &kv : sl.free) sf += kv.second, biggest = std::max(biggest, kv.second);
+            freeAll += sf;
+            const double fr = sl.size ? double(sf) / double(sl.size) : 0.0;
+            const int k = fr < 0.10 ? 0 : fr < 0.25 ? 1 : fr < 0.50 ? 2 : fr < 0.90 ? 3 : 4;
+            ++bucket[k];
+            if (fr >= 0.50) inSparse += sf;
+        }
+        uint64_t pend = 0;
+        for (const auto &pp : ah->pending) pend += pp.len;
+        std::printf("  asfree    %.0f MB free in slabs (%.0f MB still pending release), biggest hole %.1f MB; "
+                    "slabs by free share: <10%% %d, 10-25%% %d, 25-50%% %d, 50-90%% %d, >90%% %d "
+                    "(%.0f MB free in the half-empty ones)%c",
+                    double(freeAll) / 1048576.0, double(pend) / 1048576.0, double(biggest) / 1048576.0, bucket[0],
+                    bucket[1], bucket[2], bucket[3], bucket[4], double(inSparse) / 1048576.0, 10);
+        std::printf("  asslabs   %zu live (%d transient), %d handed back%c", ah->slabs.size() - size_t(nGone),
+                    nTransient, nGone, 10);
     }
     std::fflush(stdout);
 }

@@ -200,7 +200,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
             if (!alt || march_[k].empty()) continue;
             bool there = std::strncmp(alt, "gen_", 4) == 0;   // a grown one is always there
             if (!there) {
-                if (FILE *fp = std::fopen((life + "/" + alt + "/walk/00.vox").c_str(), "rb")) there = true, std::fclose(fp);
+                there = voxFileExists(life + "/" + alt + "/walk/00.vox");   // the archive, or the disk
             }
             hasAlt_[k] = there;
             altPending_[k] = there;
@@ -793,6 +793,14 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
                                    : mammalgen::kDoe;
 }
 
+// THE MOOSE AND THE BEARS CHARGE AT ONCE (user 2026-10-06: "when you shoot
+// the moose, it pauses for a second before chasing the player. remove that
+// pause, it should run instantly after the player. apply the same thing to the
+// bear"): struck, they skip the rear-up / stare (kBearRearSec) and come.
+static bool chargesAtOnce(int kind) {
+    return kind == kMarchMoose || kind == kMarchBear || kind == kMarchPolarBear;
+}
+
 bool Bunnies::provoke(int i) {
     if (i < 0 || i >= int(marchers_.size()) || !marchers_[size_t(i)].live) return false;
     bool roused = false;
@@ -824,7 +832,12 @@ bool Bunnies::provoke(int i) {
                           hx * hx + hz * hz < kHerdAlarmM * kHerdAlarmM;
         if (!self && !mother && !herd) continue;
         if (m.angryUntil <= clock_) {
-            m.alertT = kBearRearSec;   // up on its hind legs first -- then it comes
+            // up on its hind legs first -- then it comes; the moose and the
+            // bears come at once (see chargesAtOnce), and the flee-onset alert
+            // below is held off so it cannot stop them a moment later
+            const bool atOnce = chargesAtOnce(m.kind);
+            m.alertT = atOnce ? 0.0f : kBearRearSec;
+            if (atOnce) m.alertCool = clock_ + 15.0f;
             m.restT = 0.0f;
             m.seek = false;
             roused = true;
@@ -1244,7 +1257,8 @@ void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
     // stamps; a bear (most of the time) rears up to look and smell. Then
     // they go. Not again for a while -- a second alert on the way out would
     // read as indecision, not caution.
-    if (s->flee && !s->wasFlee && clock_ > s->alertCool && !clips_[s->kind][kClipAlert].empty()) {
+    if (s->flee && !s->wasFlee && clock_ > s->alertCool && !clips_[s->kind][kClipAlert].empty() &&
+        !(s->angryUntil > clock_ && chargesAtOnce(s->kind))) {   // a charging moose or bear does not stop
         const bool bear = fights(s->kind);
         if (!bear || rnd(i, 0x5C1u) < 0.7f) {
             // THE SKUNK'S WARNING IS LONG: it stands and stamps for two

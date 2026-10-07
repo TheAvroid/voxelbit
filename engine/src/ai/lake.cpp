@@ -1042,7 +1042,48 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
                 slid = true;
             }
         }
-        if (!slid) f->th += 2.2f * dt * 3.0f;
+        // -- ...AND BOXED IN, IT LEAVES FOR THE DEEPEST WATER NEAR, NOT SPINS --
+        //
+        // (user 2026-10-06: "I found dolphins stuck in place spinning".) The
+        // last resort here was still `th += 6.6 rad/s`, and where EVERY
+        // heading is refused -- a big body in a pocket shallower than its
+        // minimum, or a sea animal in water the sea test does not count --
+        // that is a spin for ever. The dolphin is the worst case (a long body,
+        // 1.8 m minimum, sea water only). So it looks round itself at 2, 5 and
+        // 10 m for the deepest water of its own kind, turns toward it at its
+        // flee rate, and swims there on the centre test alone, so long as the
+        // step is no shallower than where it is. Nothing of its kind within
+        // 10 m: the slot goes back and the spawner puts one where it belongs.
+        if (!slid) {
+            float bestA = f->th, bestD = -1.0f;
+            for (int r = 0; r < 3; ++r) {
+                const float rad = r == 0 ? 2.0f : (r == 1 ? 5.0f : 10.0f);
+                for (int k = 0; k < 16; ++k) {
+                    const float a = float(k) * (6.2831853f / 16.0f);
+                    float tt = 0.0f, bb = 0.0f;
+                    if (!field_.at(f->x + sinf(a) * rad, f->z + cosf(a) * rad, &tt, &bb)) continue;
+                    if (salt && !seaColumn(tt)) continue;
+                    if (tt - bb > bestD) { bestD = tt - bb; bestA = a; }
+                }
+            }
+            if (bestD < 0.3f) {
+                f->live = false;
+                return;
+            }
+            const float dA = atan2f(sinf(bestA - f->th), cosf(bestA - f->th));
+            const float stepA = kFishFleeYaw * dt;
+            f->th += clampf(dA, -stepA, stepA);
+            float hereT = 0.0f, hereB = 0.0f;
+            const float hereD = field_.at(f->x, f->z, &hereT, &hereB) ? hereT - hereB : 0.0f;
+            const float sxp = f->x + sinf(f->th) * f->spd * dt;
+            const float szp = f->z + cosf(f->th) * f->spd * dt;
+            float tt = 0.0f, bb = 0.0f;
+            if (field_.at(sxp, szp, &tt, &bb) && tt - bb >= minf(hereD, minD) - 0.05f &&
+                (!salt || seaColumn(tt))) {
+                f->x = sxp;
+                f->z = szp;
+            }
+        }
         // where it IS, asked the same way -- a fish refused its step may
         // still be touching a bank it slid into last frame
         if (!swimmable(f->x, f->z, f->th, &topM, &bedM)) field_.at(f->x, f->z, &topM, &bedM);

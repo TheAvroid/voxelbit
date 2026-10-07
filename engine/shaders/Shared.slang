@@ -1252,6 +1252,32 @@ struct V6Params
     uint buildMatBase;
     float buildAlpha;
     uint buildPad0;
+
+    // -----------------------------------------------------------------------
+    // THE WAVE SPECTRUM (2026-10-06, user: "more realistic water movements ...
+    // right now its just the same wave function repeated ... the water stays
+    // on the voxel grid"). Two tiling wave textures (gWaveTex0/1) are rebuilt
+    // every frame from a wind-driven spectrum -- render/waterwaves.h -- and
+    // the march reads them instead of v1's four trains (kWFSpectrum).
+    //   waveInfo.x  the crest height the field reaches this frame, metres,
+    //               before place and gust -- what the march's reach is from
+    //   waveInfo.y  1 while the gust map holds a field, 0 = every gust 1
+    //   waveGust.xy the gust map's world corner (x, z), metres
+    //   waveGust.z  1 / the gust map's side, metres
+    // -----------------------------------------------------------------------
+    float4 waveInfo;
+    float4 waveGust;
+    // THE LAKE AS REAL WATER (2026-10-06, render/watersim.h): the simulated
+    // square's corner (x, z), its side in metres, and w = 1 while it holds a
+    // lake. Inside it the march reads gSimBed + gSimDepth for the surface.
+    float4 waterSim;
+    // WATER v3 (2026-10-06, user: "voxelize the sea of thieves water to the
+    // 10cm format"): the three nested levels of water columns round the eye --
+    // render/watergrid.h -- each its corner (x, z), its column size, and w = 1
+    // while it holds a measured square; and the ocean: x its chop, y its
+    // significant height (m), z 1 while it runs (kWFOcean), w unused.
+    float4 waterGrid[3];
+    float4 oceanInfo;
 };
 
 // No bulb. See V6Params::bulbMtl.
@@ -1304,7 +1330,29 @@ static const uint kWFFoam    = 1u << 8;  // the white churn round the shore
 // does not collect the disk. The sky it reflects is untouched, every other
 // surface's reflection of the sun is untouched, and kWFGlint is untouched.
 static const uint kWFSunGlare = 1u << 9;  // the sun DISK mirrored off the waves
-static const uint kWFAll     = 0x1FFu;
+// THE WAVES FROM THE WIND (2026-10-06) -- off, the water goes back to v1's four
+// fixed trains (kWave in TraceWater.slang), which is the A/B the panel is for.
+static const uint kWFSpectrum = 1u << 10;
+// WATER v3: the water as voxel columns from an FFT ocean, traced through a max
+// pyramid (render/watergrid.h). Off, the lakes are the lid and its march again.
+static const uint kWFOcean = 1u << 11;
+static const uint kWFAll     = 0xFFFu;
+
+// The wave spectrum's two tiles (render/waterwaves.h): side in metres, texels
+// a side, components a tile. The sides are far from any common multiple, so the
+// sum of the two repeats nowhere a player can stand and see it.
+static const float kWaveTile0 = 89.3f;   // the swell, 3-22 m wavelengths
+static const float kWaveTile1 = 17.1f;   // the chop, 0.35-3 m
+static const uint kWaveRes = 256u;
+static const uint kWaveComps = 128u;
+static const uint kWaveGustRes = 64u;    // the gust map: 64 x 64 at 1 m round the eye
+static const uint kWaterSimRes = 1280u;  // the simulated square: 1280 columns of 10 cm a side
+// WATER v3: the ocean's three FFT tiles (render/oceanfft.h) and the water grid
+static const float kOceanTile0 = 233.0f;  // the swell
+static const float kOceanTile1 = 47.3f;   // the body of the sea
+static const float kOceanTile2 = 10.7f;   // the chop
+static const uint kGridRes = 1024u;       // columns a side, every level
+static const float kGridNoWater = -1.0e4f;
 
 // EVERYTHING ON. The world reflection was taken out of the default on
 // 2026-09-13 and put back the same day, and the reason it went is worth
@@ -1388,7 +1436,10 @@ static_assert(sizeof(V2Holo) == 112, "V2Holo must fill whole 16-byte rows");
 // four float4s today and the number lives in exactly one place.
 // 704, UP FROM 688: tropicsWaterX and its pad, one row (2026-10-01).
 // + 64: the build hologram's three rows and its row of words (2026-10-04).
-static_assert(sizeof(V6Params) == 704 + 64 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
+// + 32: the wave spectrum's waveInfo and waveGust (2026-10-06).
+// + 16: the simulated lake's square, waterSim (2026-10-06).
+// + 64: water v3's three grid levels and the ocean (2026-10-06).
+static_assert(sizeof(V6Params) == 704 + 64 + 112 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
               "V6Params must fill whole 16-byte rows");
 static_assert(sizeof(V6DdgiConsts) == 112, "V6DdgiConsts must fill whole 16-byte rows");
 } // namespace v2

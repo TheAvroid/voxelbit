@@ -368,6 +368,7 @@ bool World::settleLingering() {
             continue;
         }
         pool_.release(it->second.triOffset, it->second.tris);
+        releaseChunkGrass(it->second);
         releaseGrass(it->second);
         residentTris_ -= it->second.tris;
         it = chunks_.erase(it);
@@ -448,10 +449,28 @@ void World::adoptFar(std::vector<ChunkBuild> &&batch) {
 }
 
 void World::adoptMany(std::vector<ChunkBuild> &&batch) {
+    struct ReadyLeft {   // a built-ahead stage no adopt took: its patches go back
+        World *w;
+        ~ReadyLeft() {
+            for (auto &kv : w->grassReady_) w->dropGrassStage(kv.second);
+            w->grassReady_.clear();
+        }
+    } readyLeft{this};
     const bool deferred = beginEmitBatch();   // see flushEmits
     for (size_t k = 0; k < batch.size(); ++k) {
         ChunkBuild &b = batch[k];
         const long long key = chunkKey(b.cx, b.cz);
+        // V2_ADOPT_PROF: any chunk adoption over 5 ms, section by section
+        static const bool adoptProf = std::getenv("V2_ADOPT_PROF") != nullptr;
+        const auto aT0 = std::chrono::steady_clock::now();
+        auto aT = aT0;
+        double aG = 0, aB = 0, aD = 0, aR = 0, aV = 0;
+        auto aLap = [&](double &acc) {
+            if (!adoptProf) return;
+            const auto n = std::chrono::steady_clock::now();
+            acc += std::chrono::duration<double, std::milli>(n - aT).count();
+            aT = n;
+        };
         Chunk c;
         c.cx = b.cx;
         c.cz = b.cz;
@@ -467,13 +486,27 @@ void World::adoptMany(std::vector<ChunkBuild> &&batch) {
         // the new mesh can take the old one's own range. Safe for the same
         // reason the note further down gives: one queue, so the upload into a
         // released range lands after every frame already submitted.
+        const bool replacing = chunks_.find(key) != chunks_.end();   // a re-mesh: an edit, a dig, a heal
+        if (const auto old = chunks_.find(key); old != chunks_.end()) releaseChunkGrass(old->second);
         if (const auto old = chunks_.find(key); old != chunks_.end() && old->second.triOffset != TriPool::kInvalid) {
             pool_.release(old->second.triOffset, old->second.tris);
             old->second.triOffset = TriPool::kInvalid;   // so the release below is a no-op
         }
-        // ...and its grass patches (world_sway.cpp), and this build's in their place
-        if (const auto old = chunks_.find(key); old != chunks_.end()) releaseGrass(old->second);
-        if (!b.grass.empty()) buildGrassPatches(c, b.grass);
+        // ...and its grass patches (world_sway.cpp), and this build's in their
+        // place -- the unchanged ones moved over, not built again
+        {
+            const auto old = chunks_.find(key);
+            std::vector<GrassPatch> *prev = old != chunks_.end() ? &old->second.grass : nullptr;
+            // ...and the ones a stage built ahead for this build (tickGrassStages)
+            const auto st = grassReady_.find(key);
+            if (!b.grass.empty()) buildGrassPatches(c, b.grass, prev, st != grassReady_.end() ? &st->second.pre : nullptr);
+            if (st != grassReady_.end()) {
+                dropGrassStage(st->second);   // anything not taken
+                grassReady_.erase(st);
+            }
+            if (old != chunks_.end()) releaseGrass(old->second);
+        }
+        aLap(aG);
         // A CHUNK OF PURE AIR IS A REAL CHUNK. It has no faces, so there is
         // no structure to build and nothing to upload -- but it is resident,
         // and it has to say so or the streamer waits for it forever. That is
@@ -523,6 +556,26 @@ void World::adoptMany(std::vector<ChunkBuild> &&batch) {
                     .count();
         }
         ++prof_.adopted;
+        aLap(aB);
+
+        // THE BLADES (ChunkBuild::grassMesh): with the ground for a re-mesh,
+        // the load, a hop, or anything within 5 chunks of the eye -- so
+        // nothing near ever shows without its grass -- and otherwise a frame
+        // or two later, out at the ring's edge (tickChunkGrass)
+        c.grassSerial = grassSerialNext_++;
+        if (b.grassMesh.triCount() > 0) {
+            const int gdx = b.cx - lastCx_, gdz = b.cz - lastCz_;
+            const bool edge = gdx * gdx + gdz * gdz > 5 * 5;
+            if (inFrameStream_ && !replacing && edge) {
+                GrassBuild gb;
+                gb.key = key;
+                gb.serial = c.grassSerial;
+                gb.mesh = std::move(b.grassMesh);
+                grassQ_.push_back(std::move(gb));
+            } else {
+                buildChunkGrass(c, key, b.grassMesh);
+            }
+        }
 
         for (const Placement &p : b.decor) {
             // Flowers are knee-high and are walked through, so they are
@@ -596,6 +649,7 @@ void World::adoptMany(std::vector<ChunkBuild> &&batch) {
         // The decor slots are positional and the scatter is deterministic,
         // so a slot means the same instance across a rebuild. That is what
         // makes this a re-point rather than a re-search.
+        aLap(aD);
         reapplyDamage(c, key);
 
         residentTris_ += c.tris;
@@ -624,7 +678,9 @@ void World::adoptMany(std::vector<ChunkBuild> &&batch) {
         // never appear and nothing would report an error. The old chunk is
         // destroyed here -- its structure with it, its triangles above --
         // and the new one draws from the next frame.
+        const size_t aDecor = c.decorDesc.size(), aGrass = c.grass.size(), aTris = c.tris;
         chunks_.insert_or_assign(key, std::move(c));
+        aLap(aR);
 
         // THE VALVE, and it is checked HERE -- with the chunk already in
         // the world -- because a drain hands the compacted structure to
@@ -662,7 +718,20 @@ void World::adoptMany(std::vector<ChunkBuild> &&batch) {
         if (uncompactedBytes() >= kUncompactedBudget) {
             if (deferred) flushEmits(), deferEmit_ = true;   // they ride with their builds
             drainCompactions(false, kValveDrainItems);   // bounded -- see kValveDrainItems
-            if (uncompactedBytes() >= kUncompactedBudget + kValveHardOver) drainCompactions(true);
+            // NOT FORCED WHILE A FRAME IS ON SCREEN (2026-10-06 1% lows pass,
+            // V2_ADOPT_PROF): this forced drain -- a GPU sync and the whole
+            // backlog compacted at once -- was 24-39 ms inside one chunk's
+            // adoption on a 9 m/s run. In frame, World::update holds the near
+            // ring back instead while the backlog is over the hard line (see
+            // nearHeld); the load and a hop keep the forced drain.
+            if (!inFrameStream_ && uncompactedBytes() >= kUncompactedBudget + kValveHardOver) drainCompactions(true);
+        }
+        aLap(aV);
+        if (adoptProf) {
+            const double tot = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - aT0).count();
+            if (tot > 5.0)
+                std::printf("  adoptprof %.1f ms  grass %.1f (%zu)  blas %.1f (%zu tris)  decor %.1f (%zu)  damage+insert %.1f  valve %.1f\n",
+                            tot, aG, aGrass, aB, aTris, aD, aDecor, aR, aV);
         }
     }
     if (deferred) flushEmits();
@@ -1476,6 +1545,7 @@ void World::rebuildTlasNow() {
             swayRuns.push_back({&c, j.dst, j.filter != nullptr});
         }
     };
+    static const bool lookupOld = std::getenv("V2_TLAS_OLD") != nullptr;   // see the far ring's walk below
     auto planTerrain = [&](const auto &c) {
         TlasOne o{};
         // Chunk meshes are already in world space, so the transform is
@@ -1483,7 +1553,7 @@ void World::rebuildTlasNow() {
         // to place anything.
         writeTransform(o.d, kI, 0.0f, 0.0f, 0.0f);
         o.d.instanceMask = kMaskWorld;
-        o.d.accelerationStructure = c.blas.as->getGpuAddress();
+        o.d.accelerationStructure = lookupOld ? c.blas.as->getGpuAddress() : c.blas.gpuAddress();   // see Blas::gpuAddress
         o.in.triOffset = c.triOffset;
         o.in.kind = KIND_TERRAIN;
         o.in.tint = float3(1.0f, 1.0f, 1.0f);
@@ -1502,13 +1572,41 @@ void World::rebuildTlasNow() {
         // below is still placed: a tree stands in the air above a chunk
         // with no ground in it perfectly well.
         if (c.blas.as) planTerrain(c);
+        if (c.grassBlas.as && c.grassTri != TriPool::kInvalid) {   // its blades -- see Chunk::grassBlas
+            TlasOne o{};
+            writeTransform(o.d, kI, 0.0f, 0.0f, 0.0f);
+            o.d.instanceMask = kMaskWorld;
+            o.d.accelerationStructure = c.grassBlas.gpuAddress();
+            o.in.triOffset = c.grassTri;
+            o.in.kind = KIND_TERRAIN;
+            o.in.tint = float3(1.0f, 1.0f, 1.0f);
+            const uint32_t tk = desertTable_ * 65537u + arcticTable_ + tropicsTable_ * 257u + 1u;
+            if (c.tableAt == 0xFFFFFFFFu || c.tableKey != tk) c.tableAt = terrainTableAt(c.cx, c.cz), c.tableKey = tk;
+            o.in.matBase = c.tableAt;
+            o.dst = at++;
+            ones.push_back(o);
+        }
         planDecor(c);
     }
+    const auto ttN = std::chrono::steady_clock::now();   // V2_TLAS_PROF
+    ULONG64 cyN = 0, cyF = 0;   // the thread's own cycles: preempted, or slow? (V2_TLAS_PROF)
+    QueryThreadCycleTime(GetCurrentThread(), &cyN);
     // THE FAR RING, wherever the near ring is not. A key resident in both
     // is the band kFarMargin keeps overlapped, or a near chunk that has
     // just arrived over its far form -- either way the near one is drawn.
+    // ONE WALK DOWN BOTH MAPS, NOT A LOOKUP A CHUNK (2026-10-06 TLAS pass):
+    // far_ and chunks_ are both std::map on the same key, so the near map is
+    // walked alongside -- the same test as chunks_.count, without ~3,800 tree
+    // descents a rebuild. V2_TLAS_OLD=1 is the old lookup (and the old address
+    // reads, see Blas::gpuAddress), for A/B.
+    auto nearIt = chunks_.begin();
     for (const auto &kv : far_) {
-        if (chunks_.count(kv.first)) continue;
+        if (lookupOld) {
+            if (chunks_.count(kv.first)) continue;
+        } else {
+            while (nearIt != chunks_.end() && nearIt->first < kv.first) ++nearIt;
+            if (nearIt != chunks_.end() && nearIt->first == kv.first) continue;
+        }
         const FarChunk &c = kv.second;
         if (c.blas.as) planTerrain(c);
         TlasJob j;
@@ -1522,6 +1620,11 @@ void World::rebuildTlasNow() {
             swayRuns.push_back({nullptr, j.dst, false, &c, j.n});   // EVERY TREE sways -- see selectSway
         }
     }
+    const auto ttF = std::chrono::steady_clock::now();   // V2_TLAS_PROF
+    QueryThreadCycleTime(GetCurrentThread(), &cyF);
+    tlasNearLast_ = std::chrono::duration<double, std::milli>(ttN - ttP).count();
+    tlasFarLast_ = std::chrono::duration<double, std::milli>(ttF - ttN).count();
+    tlasFarMcyLast_ = double(cyF - cyN) * 1e-6;
     // THE HORIZON, as updateHorizon planned it -- terrain only, no decor.
     for (const auto &[hk, hs] : horizon_.draw) {
         const auto it = horizon_.tiles.find(hk);
@@ -1531,7 +1634,7 @@ void World::rebuildTlasNow() {
         TlasOne o{};
         writeTransform(o.d, kI, 0.0f, 0.0f, 0.0f);
         o.d.instanceMask = kMaskWorld;
-        o.d.accelerationStructure = sb.blas.as->getGpuAddress();
+        o.d.accelerationStructure = sb.blas.gpuAddress();
         o.in.triOffset = sb.triOffset;
         o.in.kind = KIND_TERRAIN;
         o.in.tint = float3(1.0f, 1.0f, 1.0f);
@@ -1541,6 +1644,8 @@ void World::rebuildTlasNow() {
     }
     const auto ttC = std::chrono::steady_clock::now();
     prof_.tlasPlanMs += std::chrono::duration<double, std::milli>(ttC - ttP).count();
+    tlasBandLast_ = std::chrono::duration<double, std::milli>(ttP - tt0).count();
+    tlasPlanLast_ = std::chrono::duration<double, std::milli>(ttC - ttP).count();
     instanceDescs_.resize(at);
     instanceInfos_.resize(at);
     for (const TlasOne &o : ones) {
@@ -1575,9 +1680,12 @@ void World::rebuildTlasNow() {
     });
     tlasTreeFlagged_ += flagged.load();
     prof_.tlasCopyMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ttC).count();
+    tlasCopyLast_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ttC).count();
     // THE PLANTS IN THE WIND: pick the near ones, mask their chunk instances
     // off and give them the sway band (world/world_sway.cpp)
+    tlasSwayT0_ = std::chrono::steady_clock::now();
     selectSway(outD, outI, swayRuns);
+    tlasSwayMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tlasSwayT0_).count();
     }  // ...and the end of the "not on the stage" branch above.
 
     const auto tt1 = std::chrono::steady_clock::now();
@@ -1679,11 +1787,66 @@ void World::rebuildTlasNow() {
         prof_.tlasUpMs += std::chrono::duration<double, std::milli>(tt2 - tt1).count();
         prof_.tlasBuildMs += std::chrono::duration<double, std::milli>(tt3 - tt2).count();
         prof_.tlasInstances = n;
+        // V2_TLAS_PROF: any rebuild over 5 ms, stage by stage (2026-10-06 1% lows pass)
+        static const bool tp = std::getenv("V2_TLAS_PROF") != nullptr;
+        const double tot = std::chrono::duration<double, std::milli>(tt3 - tt0).count();
+        if (tp && tot > 5.0)
+            std::printf("  tlasprof %.1f ms  assemble %.1f (bands %.1f plan %.1f [near %.1f far %.1f = %.2f Mcycles] copy %.1f sway %.1f)  upload %.1f  build %.1f  n %u\n", tot,
+                        std::chrono::duration<double, std::milli>(tt1 - tt0).count(), tlasBandLast_, tlasPlanLast_,
+                        tlasNearLast_, tlasFarLast_, tlasFarMcyLast_, tlasCopyLast_, tlasSwayMs_,
+                        std::chrono::duration<double, std::milli>(tt2 - tt1).count(),
+                        std::chrono::duration<double, std::milli>(tt3 - tt2).count(), n);
+        tlasSwayMs_ = 0.0;
     }
     prof_.tlasMs +=
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tt0)
             .count();
     ++prof_.tlasCalls;
+}
+
+// ---------------------------------------------------------------------------
+// THE BLADES -- see ChunkBuild::grassMesh and Chunk::grassBlas.
+// ---------------------------------------------------------------------------
+void World::buildChunkGrass(Chunk &c, long long key, const VoxMesh &m) {
+    if (m.triCount() == 0) return;
+    c.grassBlas = recordChunkBuild(m, key, /*far=*/false, /*part=*/1);
+    c.grassTri = pool_.upload(ctx_, m.tri);
+    c.grassTris = m.triCount();
+    if (c.grassTri == TriPool::kInvalid) {   // the tripwire adoptMany has, for the blades
+        std::printf("v2: CHUNK %d,%d GRASS DROPPED -- the tri pool refused %zu units\n", c.cx, c.cz, m.tri.size());
+        c.grassBlas = Blas{};
+        c.grassTris = 0;
+    }
+}
+
+void World::releaseChunkGrass(Chunk &c) {
+    if (c.grassTri != TriPool::kInvalid) pool_.release(c.grassTri, c.grassTris);
+    c.grassTri = TriPool::kInvalid;
+    c.grassTris = 0;
+}
+
+// One a frame, two when they queue (a run): each is a chunk's blades, built
+// only if that adoption of the chunk is still the one in the world.
+bool World::tickChunkGrass() {
+    if (grassQ_.empty()) return false;
+    int budget = grassQ_.size() > 6 ? 2 : 1;
+    if (!inFrameStream_) budget = 1 << 20;   // the load, a hop: all of it
+    bool any = false;
+    while (budget > 0 && !grassQ_.empty()) {
+        // OUT OF WHAT THE FRAME'S BUILD BUDGET HAS LEFT (kBuildTrisFrame) --
+        // but one always goes when nothing else was built
+        if (inFrameStream_ && !buildBudgetOff() && buildTrisFrame_ > 0 &&
+            buildTrisFrame_ + grassQ_.front().mesh.triCount() > kBuildTrisFrame)
+            break;
+        GrassBuild g = std::move(grassQ_.front());
+        grassQ_.pop_front();
+        const auto it = chunks_.find(g.key);
+        if (it == chunks_.end() || it->second.grassSerial != g.serial || it->second.grassBlas.as) continue;
+        buildChunkGrass(it->second, g.key, g.mesh);
+        any = true;
+        --budget;
+    }
+    return any;
 }
 
 }  // namespace v2

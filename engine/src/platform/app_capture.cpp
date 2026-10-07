@@ -265,7 +265,11 @@ bool ForestApp::processInput(float dt) {
     Vec3 move(0.0f, 0.0f, 0.0f);
     // A scripted walk drives the player exactly as W would, so the motion
     // vectors, the head bob and the collision are all the real ones.
-    if (opt_.shotWalk) move += flat;
+    {   // ...after V2_WALK_AFTER frames standing, if set -- see the straight-line walk below
+        static const int kStand = std::getenv("V2_WALK_AFTER") ? std::atoi(std::getenv("V2_WALK_AFTER")) : 0;
+        static int standFrames = 0;
+        if (opt_.shotWalk && ++standFrames > kStand) move += flat;
+    }
     // ...and nothing while the cinema rig has the camera: a body you cannot
     // see, walking off somewhere the camera then has to fly back to.
     if (!menuOpen_ && !videoEdit_.isOpen() && !cinemaHoldsPlayer()) {
@@ -312,7 +316,11 @@ bool ForestApp::processInput(float dt) {
         static const float kWalkMps = std::getenv("V2_WALK_MPS") ? float(std::atof(std::getenv("V2_WALK_MPS"))) : 0.0f;
         static bool began = false;
         static float wx = 0, wz = 0, wdx = 0, wdz = 0;
-        if (kWalkMps > 0.0f) {
+        // V2_WALK_AFTER=<frames>: stand that long first -- the load's settling
+        // and the walk measured apart (2026-10-06 lows pass)
+        static const int kWalkAfter = std::getenv("V2_WALK_AFTER") ? std::atoi(std::getenv("V2_WALK_AFTER")) : 0;
+        static int walkFrames = 0;
+        if (kWalkMps > 0.0f && ++walkFrames > kWalkAfter) {
             if (!began) began = true, wx = player_.pos.x, wz = player_.pos.z, wdx = flat.x, wdz = flat.z;
             wx += wdx * kWalkMps * dt;
             wz += wdz * kWalkMps * dt;

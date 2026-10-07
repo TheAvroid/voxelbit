@@ -130,6 +130,7 @@ class Streamline {
     bool hasReflex() const { return false; }
     bool reflexLowLatency() const { return false; }
     void setReflexLowLatency(bool) {}
+    void setFrameLimitUs(uint32_t) {}
     const std::string &status() const { return s_status; }
     const std::string &featureReport() const { return s_status; }
     bool setFrameGeneration(FrameGen, Falcor::uint2, Falcor::uint2) { return false; }
@@ -1033,6 +1034,7 @@ class Streamline {
     // latency feels the best" / "with low latency on by default") -- frame
     // generation paces its frames on it and it takes back the frame of input
     // lag generation adds. V2_REFLEX=off starts without it; Settings > Reflex.
+    uint32_t frameLimitUs_ = 0;   // see setFrameLimitUs
     bool reflexOn_ = [] {
         const char *rm = std::getenv("V2_REFLEX");
         return !(rm && std::strcmp(rm, "off") == 0);
@@ -1041,6 +1043,13 @@ class Streamline {
     bool reflexLowLatency() const { return reflexOn_; }
     void setReflexLowLatency(bool on) {
         reflexOn_ = on;
+        enableReflex();
+    }
+    // REFLEX'S FRAME LIMITER: the RENDERED frame period in microseconds, 0 off
+    // (ForestApp turns the shown-rate cap into this -- see Options::fpsCap)
+    void setFrameLimitUs(uint32_t us) {
+        if (us == frameLimitUs_) return;
+        frameLimitUs_ = us;
         enableReflex();
     }
   private:
@@ -1052,7 +1061,7 @@ class Streamline {
             if (reflexOn_ && std::strcmp(rm, "boost") == 0) o.mode = sl::ReflexMode::eLowLatencyWithBoost;
         o.useMarkersToOptimize = true;
         o.virtualKey = 0;
-        o.frameLimitUs = 0;
+        o.frameLimitUs = frameLimitUs_;
         slReflexSetOptions_(o);
     }
 };

@@ -43,6 +43,12 @@ Texture2D<float4> gBloom;
 // light at noon and at midnight alike.
 Texture2D<float4> gHolo;
 
+// THE STARS, drawn here at DISPLAY resolution -- see Stars.slang. gStarVis is
+// the trace's word, at render resolution, for how much clear sky each pixel
+// saw (0 on anything solid, under cloud and in thick haze).
+#include "Stars.slang"
+Texture2D<float> gStarVis;
+
 // [1] is the auto-exposure multiplier. Read only when gUseAuto says the
 // measuring pass actually ran this frame; stale otherwise, by design.
 StructuredBuffer<float> gExposureState;
@@ -104,6 +110,11 @@ cbuffer gTonemapCB
     // than after it has been written. A pass that ran afterwards could only
     // darken pixels where they already were, which is a fade, not a tube.
     float gCrt;
+
+    // the stars: the day clock that turns the sky, and the wall clock their
+    // shimmer runs on (Tracer::skyTime, Tracer::waterTime)
+    float gSkyTime;
+    float gStarTime;
 };
 
 // ---------------------------------------------------------------------------
@@ -458,6 +469,25 @@ void main(uint3 tid: SV_DispatchThreadID)
     }
 
     float3 c = gSrc[at].rgb * exposure;
+    // THE STARS, sharp and shimmering: one display pixel each, after the
+    // denoiser (Stars.slang says why), through the trace's clear sight
+    {
+        const float ny = saturate((0.02f - gSunDir.y) * 8.3333f);
+        const float night = ny * ny * (3.0f - 2.0f * ny);
+        if (night > 0.0f)
+        {
+            const float2 uv = (float2(at) + 0.5f) / float2(gDim);
+            const float vis = gStarVis.SampleLevel(gFlareSamp, uv, 0.0f);
+            if (vis > 0.002f)
+            {
+                const float sx = (uv.x * 2.0f - 1.0f) * gTanH * gAspect;
+                const float sy = (1.0f - uv.y * 2.0f) * gTanH;
+                const float3 dir = normalize(gCamFwd + gCamRight * sx + gCamUp * sy);
+                c += starLight(dir, 2.0f * gTanH / float(max(gDim.y, 1u)), gSkyTime, gStarTime, night) *
+                     (vis * exposure);
+            }
+        }
+    }
     {
         const float4 hg = gHolo.SampleLevel(gFlareSamp, (float2(at) + 0.5f) / float2(gDim), 0.0f);
         c = c * (1.0f - hg.a) + hg.rgb;   // premultiplied, so a filtered edge fades instead of darkening

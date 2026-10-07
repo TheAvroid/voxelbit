@@ -224,6 +224,24 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
     const float inv = 1.0f / float(n);
     sumDiff *= inv;
     sumSpec *= inv;
+
+    // UNDER WATER THE SUN IS PARTLY A GLOW (user 2026-10-06: "theres straight
+    // line artifacts in the water"). The beds are 10 cm terraces, and with the
+    // water still and clear every riser turned from the sun, and the strip of
+    // shadow it throws, took no sun at all -- a black line round every contour
+    // of the floor. Real water scatters the light it carries down, so shadows
+    // on a sea floor are washed out. Part of the sun is paid as that scattered
+    // glow: what a flat floor in full sun gets, given to every face alike, so a
+    // sunlit flat bed is exactly as bright as before and a shaded step keeps
+    // kWaterSunFill of it.
+    if (inWater)
+    {
+        static const float kWaterSunFill = 0.45f;
+        const float up = max(keyDir(gParams.sky).y, 0.0f);
+        sumDiff = sumDiff * (1.0f - kWaterSunFill) +
+                  h.mat.albedo * INV_PI * Lsun * (up / lightPdf) * kWaterSunFill;
+        sumSpec *= 1.0f - kWaterSunFill;
+    }
 }
 
 // The composited form, for every vertex whose lobe split nobody downstream

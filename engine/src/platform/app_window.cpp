@@ -244,16 +244,17 @@ void ForestApp::saveSettings() {
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
         std::fprintf(f, "sensitivity %.4f\nfov %.2f\nfullscreen %d\ncompass %d\ncrosshair %d\n"
                         "coords %d\ndlss %d\nfg %d\nvolume %.3f\nambience %.3f\nsfx %.3f\n"
-                        "footsteps %.3f\n",
+                        "footsteps %.3f\nfpscap %d\n",
                      opt_.sensitivity, fov_, opt_.fullscreen ? 1 : 0, opt_.compass ? 1 : 0,
                      opt_.crosshair ? 1 : 0, showCoords_ ? 1 : 0, int(opt_.dlssQuality),
-                     int(opt_.frameGen), opt_.volume, opt_.ambience, opt_.sfx, opt_.footsteps);
+                     int(opt_.frameGen), opt_.volume, opt_.ambience, opt_.sfx, opt_.footsteps, opt_.fpsCap);
         std::fclose(f);
     }
 }
 
 void ForestApp::onShutdown() {
     const auto t0 = std::chrono::steady_clock::now();
+    std::printf("v2: tripool %s\n", world_.triPoolReport().c_str());   // its high-water mark, every run
     // THE WORKER OUTLIVES NOTHING. It holds `this` and writes into a member
     // grid, so letting the process tear down around a running one is a use
     // after free with a thread attached to it.

@@ -66,7 +66,10 @@ namespace detail {
 inline bool looksLikeRoot(const std::filesystem::path &p) {
     if (p.empty()) return false;
     std::error_code ec;
-    return std::filesystem::is_directory(p / "game" / "assets", ec);
+    // ...or the shipped archive beside it (core/assetpak.h): an install whose
+    // models are all packed may have no game/assets folder left at all.
+    return std::filesystem::is_directory(p / "game" / "assets", ec) ||
+           std::filesystem::is_regular_file(p / "assets.vbpak", ec);
 }
 
 inline std::string resolveDataRoot() {

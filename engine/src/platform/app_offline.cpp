@@ -412,6 +412,10 @@ void ForestApp::renderOffline(Falcor::RenderContext *ctx) {
     // against a part-written volume would put clouds over half the sky and
     // nothing over the other half.
     while (clouds_.available() && !clouds_.filled()) clouds_.update(ctx);
+    // ...and the wave spectrum's tiles at this instant (render/waterwaves.h)
+    if (waves_.available()) waves_.update(ctx, double(waveClock_));
+    // (the simulated lake needs frames to move; an offline render draws the
+    // lakes as they were -- its square never starts)
 
     // AND BUILD THE SKY, for exactly the reason the fog note above gives.
     // The interactive path rebuilds the sky-view table on any frame the sun

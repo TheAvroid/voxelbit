@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "core/assetpak.h"   // the shipped archive -- see voxReadFile
+
 namespace v2 {
 
 // A parsed model in the file's own Z-up layout, indexed x + y*sx + z*sx*sy.
@@ -642,7 +644,11 @@ inline bool voxParseAll(const std::vector<uint8_t> &raw, std::vector<VoxModel> *
     return true;
 }
 
-inline bool voxLoadAll(const std::string &path, std::vector<VoxModel> *out, std::string *err) {
+// A .vox file's bytes: out of the shipped archive if it holds this path (see
+// core/assetpak.h), off the disk otherwise. Every loader below reads through
+// here, so the installed game never needs the loose files.
+inline bool voxReadFile(const std::string &path, std::vector<uint8_t> *raw, std::string *err) {
+    if (assetPakRead(path, raw)) return true;
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) {
         if (err) *err = "cannot open " + path;
@@ -651,10 +657,26 @@ inline bool voxLoadAll(const std::string &path, std::vector<VoxModel> *out, std:
     std::fseek(f, 0, SEEK_END);
     const long n = std::ftell(f);
     std::fseek(f, 0, SEEK_SET);
-    std::vector<uint8_t> raw(size_t(n > 0 ? n : 0));
-    const size_t got = raw.empty() ? 0 : std::fread(raw.data(), 1, raw.size(), f);
+    raw->assign(size_t(n > 0 ? n : 0), 0);
+    const size_t got = raw->empty() ? 0 : std::fread(raw->data(), 1, raw->size(), f);
     std::fclose(f);
-    raw.resize(got);
+    raw->resize(got);
+    return true;
+}
+
+// Is there a .vox at `path` -- in the archive or on the disk?
+inline bool voxFileExists(const std::string &path) {
+    if (assetPakHas(path)) return true;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {
+        std::fclose(f);
+        return true;
+    }
+    return false;
+}
+
+inline bool voxLoadAll(const std::string &path, std::vector<VoxModel> *out, std::string *err) {
+    std::vector<uint8_t> raw;
+    if (!voxReadFile(path, &raw, err)) return false;
     if (!voxParseAll(raw, out, err)) return false;
     // -- V2_VOX_PROBE: WHAT THIS FILE'S PALETTE ACTUALLY CONTAINS -----------
     //
@@ -677,34 +699,13 @@ inline bool voxLoadAll(const std::string &path, std::vector<VoxModel> *out, std:
 // scene points into it -- see VoxScene.
 inline bool voxLoadScene(const std::string &path, std::vector<uint8_t> *raw, VoxScene *out,
                          std::string *err) {
-    FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-        if (err) *err = "cannot open " + path;
-        return false;
-    }
-    std::fseek(f, 0, SEEK_END);
-    const long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    raw->assign(size_t(n > 0 ? n : 0), 0);
-    const size_t got = raw->empty() ? 0 : std::fread(raw->data(), 1, raw->size(), f);
-    std::fclose(f);
-    raw->resize(got);
+    if (!voxReadFile(path, raw, err)) return false;
     return voxParseScene(*raw, out, err);
 }
 
 inline bool voxLoad(const std::string &path, VoxModel *out, std::string *err) {
-    FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-        if (err) *err = "cannot open " + path;
-        return false;
-    }
-    std::fseek(f, 0, SEEK_END);
-    const long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    std::vector<uint8_t> raw(size_t(n > 0 ? n : 0));
-    const size_t got = raw.empty() ? 0 : std::fread(raw.data(), 1, raw.size(), f);
-    std::fclose(f);
-    raw.resize(got);
+    std::vector<uint8_t> raw;
+    if (!voxReadFile(path, &raw, err)) return false;
     return voxParse(raw, out, err);
 }
 

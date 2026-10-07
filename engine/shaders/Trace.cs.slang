@@ -202,6 +202,9 @@ RWTexture2D<float2> gGuideMotion;    // render pixels, this frame -> last frame
 #include "TraceSurface.slang"   // what a hit IS
 #include "TraceWater.slang"   // the water surface
 #include "TraceRadiance.slang"   // the two ray queries every bounce is made of
+
+#include "Stars.slang"   // the real night sky (drawn by the tone map; the trace keeps it for the water)
+RWTexture2D<float> gStarVis;   // how much sky the primary ray saw: the tone map draws the stars through it
 #include "TraceLights.slang"   // next event estimation
 #include "TraceFog.slang"   // the air
 #include "TraceOverlay.slang"   // what is drawn INTO the scene rather than lit by it
@@ -314,6 +317,7 @@ void main(uint3 tid: SV_DispatchThreadID)
     // first time the path refracts through one. See Hit::waterTop.
     float waterEntryY = gParams.waterY;
     float primaryDist = -1.0f;
+    float starVis = 0.0f;   // the stars' clear sight down this pixel -- see gStarVis
     // Whether the primary vertex is the tool in the player's hand. Read once,
     // by the motion vector -- see the note where it is used.
     bool heldPrimary = false;
@@ -445,7 +449,13 @@ void main(uint3 tid: SV_DispatchThreadID)
         }
         else
         {
-            h = traceRadiance(o, d);
+            // THE BOUNCES SEE THE STILL WATER, NOT THE SURF'S COLUMNS (2026-10-06,
+            // user: "can you optimize it, it runs terrible"): every bounce off the
+            // beach or the bed that crossed the sea walked the voxel grid column
+            // by column -- the grid was 1.7 ms of the camera trace at the beach.
+            // A bounce only carries soft light; the meshed still surface
+            // answers it as well.
+            h = traceRadiance(o, d, 0xFFu, false);
         }
 
         // THE BUILD HOLOGRAM, for the camera ray only: what the model would
@@ -891,6 +901,10 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // is one compare on a value that is exactly 0 all day.
                 const float ny = saturate((0.02f - gParams.sky.sunDir.y) * 8.3333f);
                 sky += meteors(d, gParams.skyTime, ny * ny * (3.0f - 2.0f * ny));
+                // ...and the stars: the tone map draws them at DISPLAY
+                // resolution, through what of this sky the clouds and the
+                // haze leave clear (gStarVis -- see Stars.slang)
+                starVis = 1.0f;
             }
 
             // -- THE DECK, over the sky and only down the PRIMARY ray --------
@@ -932,6 +946,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                                sunC, ambC, hazeC, gParams.cloudWindT,
                                cgIGN(float2(pix), gParams.tick));
                 sky = sky * (1.0f - deck.a) + deck.rgb;
+                starVis *= 1.0f - deck.a;
             }
             L += beta * sky;
             // The sky down the PRIMARY ray is modulated by no surface at all,
@@ -1192,7 +1207,11 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // A Lambertian under a dome of radiance L scatters back albedo*L,
                 // so the coefficient is 1 in principle; 0.8 pays for the trees
                 // and the bank that take a bite out of the shore's sky.
-                float3 lit = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, up) * 0.8f;
+                // THE SKY'S BRIGHTNESS, NOT ITS BLUE (2026-10-06, "I dont see any
+                // foam at all"): in the shade of a bank the band was lit by the
+                // blue dome alone and read as pale blue water, not foam
+                const float3 skyUp = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, up);
+                float3 lit = float3(dot(skyUp, float3(0.2126f, 0.7152f, 0.0722f))) * 0.9f;
                 const float ndl = max(gParams.sky.sunDir.y, 0.0f);
                 if (ndl > 0.0f && !isBlack(gParams.sky.sunRadiance) &&
                     !traceOccluded(offsetRay(h.p, up, gParams.sky.sunDir), gParams.sky.sunDir,
@@ -1278,6 +1297,13 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // reflections still get real sky.
                 const float3 rs = normalize(float3(rdir.x, max(rdir.y, 0.02f), rdir.z));
                 float3 skyR = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, rs);
+                // the stars in the still water (the camera's own reflection only)
+                if (depth == 0)
+                {
+                    const float nyR = saturate((0.02f - gParams.sky.sunDir.y) * 8.3333f);
+                    skyR += starLight(rs, 2.0f * gParams.cam.halfH / float(max(gParams.dim.y, 1u)), gParams.skyTime,
+                                      gParams.waterTime, nyR * nyR * (3.0f - 2.0f * nyR));
+                }
                 // -- THE GLARE ON THE WATER -- see kWFSunGlare ----------------
                 //
                 // (user 2026-09-18: "turn off the suns glare ... its mixed in
@@ -1783,7 +1809,9 @@ void main(uint3 tid: SV_DispatchThreadID)
         Ldiff *= T;
         Lspec *= T;
         Lemit = Lemit * T + inscatter;
+        starVis *= T;
     }
+    gStarVis[pix] = allFinite(float3(starVis)) ? saturate(starVis) : 0.0f;
 
     if (!allFinite(Ldiff)) Ldiff = float3(0.0f);
     if (!allFinite(Lspec)) Lspec = float3(0.0f);

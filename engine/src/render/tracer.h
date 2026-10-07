@@ -52,11 +52,16 @@
 #include "render/dlss.h"
 #include "render/nrc.h"
 #include "render/restir.h"
+#include "render/skystars.h"
 #include "render/nrcsdk.h"
 #include "render/atmosphere.h"
 #include "render/post.h"
 #include "render/volfog.h"
 #include "render/clouds.h"
+#include "render/waterwaves.h"
+#include "render/watersim.h"
+#include "render/oceanfft.h"
+#include "render/watergrid.h"
 #include "world/world.h"
 #include "core/assetroot.h"
 
@@ -223,6 +228,9 @@ class Tracer {
 #endif
     void setVolFog(VolFog *f) { volfog_ = f; }
     void setClouds(Clouds *c) { clouds_ = c; }
+    void setWaves(WaterWaves *w) { waves_ = w; }   // the wave spectrum -- render/waterwaves.h
+    void setWaterSim(WaterSim *s) { sim_ = s; }    // the lake as real water -- render/watersim.h
+    void setOcean(OceanFFT *o, WaterGrid *g) { ocean_ = o, grid_ = g; }   // water v3 -- render/watergrid.h
     void setAtmosphere(Atmosphere *a) { atmo_ = a; }
 
 
@@ -365,7 +373,7 @@ class Tracer {
     }
     // WHICH WATER TERMS ARE ON -- one bit each, see kWF* in Shared.slang. All
     // of them by default; the [I] panel is the only thing that clears any.
-    uint32_t waterFlags = 0x35Fu;  // every water term except kWFSunPath and kWFRipple -- see app.h
+    uint32_t waterFlags = 0x39Bu;  // all on but reflect, sun path, swell, spectrum and ocean -- see app.h
     float waterTime = 0.0f;
 
     // Auto-exposure and bloom live in their own module because they share a
@@ -479,6 +487,7 @@ class Tracer {
     void setDemodulate(bool on) {
         if (on == demod_) return;
         demod_ = on;
+        if (demod_ != demodSized_) makeDemodTargets();   // full size only while used -- see tracer.cpp
         resetAccumulation();
         resetHistory_ = true;
     }
@@ -758,7 +767,7 @@ class Tracer {
     void captureDisplay(Falcor::RenderContext *ctx) {
         if (!display_ || displayW_ <= 0) return;
         if (!shot_ || int(shot_->getWidth()) != ow_ || int(shot_->getHeight()) != oh_) {
-            shot_ = device_->createTexture2D(ow_, oh_, ResourceFormat::RGBA32Float, 1, 1, nullptr,
+            shot_ = device_->createTexture2D(ow_, oh_, ResourceFormat::RGBA16Float, 1, 1, nullptr,   // display_'s format: copyResource
                                              Falcor::ResourceBindFlags::ShaderResource);
             shot_->setName("v2::screenshot");
         }
@@ -815,6 +824,7 @@ class Tracer {
     Falcor::ref<Texture> guideAlbedo_, guideSpecular_, guideNormRough_, guideDepth_, guideMotion_;
     // The build hologram -- see setBuildHolo / setBuildModel.
     Falcor::ref<Texture> holo_, buildVol_;
+    Falcor::ref<Texture> starVis_;   // the trace's clear sight of the sky, per pixel: the tone map draws the stars through it (Stars.slang)
     float buildRows_[12] = {};
     bool buildOn_ = false;
     uint32_t buildMatBase_ = 0;
@@ -836,6 +846,8 @@ class Tracer {
     Falcor::ref<Texture> ddgiPlaceholder_;
     Falcor::ref<Falcor::Sampler> ddgiSampler_;
     Falcor::ref<Falcor::Texture> moonTex_;
+    SkyStars stars_;
+    bool oceanCompiled_ = false;   // V2_OCEAN in the trace programs -- see renderSample   // the real night sky -- render/skystars.h, Trace.cs.slang starLight
     Falcor::ref<ComputePass> probeTrace_;
     uint32_t probeFrames_ = 0;
     Restir *restir_ = nullptr;
@@ -850,6 +862,14 @@ class Tracer {
     V6Camera flareCam_ = {};
     VolFog *volfog_ = nullptr;
     Clouds *clouds_ = nullptr;
+    WaterWaves *waves_ = nullptr;
+    WaterSim *sim_ = nullptr;
+    OceanFFT *ocean_ = nullptr;
+    WaterGrid *grid_ = nullptr;
+    Falcor::ref<Falcor::Texture> lipNone_;   // no barrels: water v5's lip texture with no water module
+    Falcor::ref<Falcor::Texture> gridNone_;   // no grid: one dry column
+    Falcor::ref<Falcor::Texture> simNone_;   // no square: one dry column
+    Falcor::ref<Falcor::Texture> waveNone_, waveGustNone_;   // flat water when there is no module
     Atmosphere *atmo_ = nullptr;
     bool restirWarm_ = false;
     bool coopVec_ = false;
@@ -857,6 +877,8 @@ class Tracer {
     bool nrcVoxelFeatures_ = true;
     bool denoise_ = false;
     bool demod_ = false;
+    bool demodSized_ = false;   // the split targets are at full size -- see makeDemodTargets
+    void makeDemodTargets();
     bool resetHistory_ = true;
     bool havePrev_ = false;
     V6Camera prevCam_{};

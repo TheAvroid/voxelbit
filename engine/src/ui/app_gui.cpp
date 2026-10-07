@@ -171,7 +171,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // argument for not naming a binding in a label at all.
         ww.text("WATER");
         ww.separator();
-        static const char *kWaterRows[10] = {
+        static const char *kWaterRows[12] = {
             "sun sparkle",      // kWFGlint -- the PIXELATED one
             "caustics",         // kWFCaustic
             "world reflection", // kWFReflect
@@ -182,9 +182,11 @@ void ForestApp::onGuiRender(Gui *pGui) {
             "surface ripple",   // kWFRipple
             "shore foam",       // kWFFoam
             "sun glare",        // kWFSunGlare -- the smooth one
+            "waves from wind",  // kWFSpectrum -- off is v1's four trains
+            "voxel ocean (v3)", // kWFOcean -- the FFT ocean as columns
         };
         uint32_t wf = 0;
-        for (int b = 0; b < 10; ++b) {
+        for (int b = 0; b < 12; ++b) {
             ww.checkbox(kWaterRows[b], waterTerm_[b]);
             if (waterTerm_[b]) wf |= (1u << b);
         }
@@ -203,7 +205,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
         ww.slider("wave height", tracer_.waterWaveGain, 0.0f, 1.0f);
         ww.separator();
         if (ww.button("all on")) {
-            for (int b = 0; b < 10; ++b) waterTerm_[b] = true;
+            for (int b = 0; b < 12; ++b) waterTerm_[b] = true;
         }
         const ImVec2 wsz = ImGui::GetWindowSize();
         ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - wsz.x - 12.0f), 12.0f));
@@ -1854,6 +1856,19 @@ void ForestApp::onGuiRender(Gui *pGui) {
             if (!fgListed) fg.push_back({liveFg, frameGenName(opt_.frameGen)});
             uint32_t pick = liveFg;
             if (w.dropdown("Frame generation", fg, pick)) opt_.frameGen = FrameGen(pick);
+            // THE FRAME CAP (user 2026-10-06: "as stable as possible without
+            // sacrificing visual quality") -- frames shown a second, through
+            // Reflex's limiter; see Options::fpsCap. Saved with the rest.
+            Falcor::Gui::DropdownList cap = {{0u, "Off"}, {60u, "60"}, {80u, "80"},
+                                             {90u, "90"}, {100u, "100"}, {120u, "120"}};
+            uint32_t capPick = uint32_t(std::max(0, opt_.fpsCap));
+            bool capListed = false;
+            for (const auto &e : cap) capListed = capListed || e.value == capPick;
+            if (!capListed) cap.push_back({capPick, std::to_string(capPick)});
+            if (w.dropdown("Frame cap", cap, capPick)) {
+                opt_.fpsCap = int(capPick);
+                saveSettings();
+            }
         } else {
             w.text(sl_.available() ? "Frame generation: not supported on this GPU"
                                    : "Frame generation: unavailable on this machine");

@@ -109,6 +109,15 @@ through headers). It is ~56 now, and the layout follows one rule:
 - **New flag** = a row in `kFlags` in args.cpp. First match wins; no name twice.
 - **Trace.cs.slang** is split into `Trace{Surface,Water,Radiance,Lights,Fog,Overlay}.slang`,
   plain #includes. A new .slang must be added to CMakeLists.txt to deploy.
+- **Packaging hides the work** (tools/package.py, 2026-10-05): the shipped
+  shaders get every declared name renamed (tools/shader_rename.py; names C++
+  binds by `var["..."]`, entry points, defines and NVIDIA's headers stay; gated
+  by slangc compiling every entry before/after), and every .vox goes into
+  `data/assets.vbpak` (tools/pack_assets.py <-> src/core/assetpak.cpp -- the
+  format and the keystream must match). Any new .vox READ must go through
+  `voxReadFile` / `voxFileExists` / `assetPakList`, or the installed game will
+  not find it. A shader global C++ binds by name is safe; a name C++ builds at
+  runtime from pieces is not -- write it out whole.
 - **Live reload** (run.bat) compiles per object: `tools/live-compile.ps1 -All`
   writes `build-live/live-objects.txt`, blink reads it with `--object-builds`
   and runs at most 8 compiles at once (`BLINK_JOBS`). A .cpp body edit reloads

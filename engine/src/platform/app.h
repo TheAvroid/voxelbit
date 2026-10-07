@@ -305,6 +305,13 @@ struct Options {
     // load when DLSS-G reports multi-frame generation (see app_load.inl), with
     // Reflex low latency on (Streamline::reflexOn_). --fg off|2x|4x overrides.
     FrameGen frameGen = FrameGen::On2x;
+    // THE FRAME CAP, in frames SHOWN a second (0 = off) -- user 2026-10-06: "The
+    // fps needs to become as stable as possible without sacrificing visual
+    // quality" / "I can live with the current top fps count". Reflex's own
+    // limiter holds the RENDERED rate at cap / the generation factor, so every
+    // frame gets the same slot and the GPU's 21-vs-27 ms swings stop showing.
+    // Settings > Frame cap, saved as "fpscap"; --fps-cap N at launch.
+    int fpsCap = 90;   // default 90 (user 2026-10-06: stability first, "I can live with the current top fps count")
     // --fg was given: main() then leaves frameGen alone on a hybrid laptop.
     bool frameGenGiven = false;
     // Streamline: -1 decide (off on a hybrid laptop), 0 --no-sl, 1 --sl.
@@ -410,7 +417,30 @@ struct Options {
     // impossible to turn off without losing the sparkle with it.
     // 0x35F since 2026-09-28 -- kWFRipple (bit 7) OFF by default too (user: "turn off
     // the surface ripple on default"). The water panel ([L]) turns it back on.
-    uint32_t waterFlags = 0x35Fu;
+    // 0x75F since 2026-10-06 -- kWFSpectrum (bit 10) ON: the waves come from
+    // the wind (render/waterwaves.h); off on the panel is v1's four trains.
+    // 0xF5F since 2026-10-06 -- kWFOcean (bit 11) ON: water v3, the FFT ocean as
+    // voxel columns (render/watergrid.h).
+    // 0x75F AGAIN since 2026-10-06 (user: "bring back v1 water") -- kWFOcean OFF:
+    // the waves from the wind (v1 of that day) are the water again. v3/v4 (the
+    // FFT columns + the Celeris surf model) stay built; the panel's "voxel
+    // ocean (v3)" row or --water-flags 3935 turns them back on.
+    // 0xF5F AGAIN since 2026-10-06 (user: "none of the water has looked good. In
+    // the ocean I want high waves that people surf"): water v5, the surf, rides
+    // on kWFOcean (render/surfwaves.h); lakes and ponds still. 1887 (0x75F) = v1.
+    // 0xF5B since 2026-10-06 -- kWFReflect (bit 2) OFF (user: "turn off world
+    // reflection from the water by default"): the surface mirrors the sky only.
+    // The water panel turns it back on.
+    // 0x31B since 2026-10-06 (user: "get rid of all waves", "everything is still
+    // water"): kWFOcean (v5 surf), kWFSpectrum (v1's wind waves) and kWFSwell
+    // (the voxel wave march) OFF -- every sea, lake and pond lies flat. [\] and
+    // the water panel still switch a wave model on to compare.
+    // 0x39B since 2026-10-06 (user: "on the water settings, turn off world
+    // reflection, sunlight to bed, voxel swell, waves from the wind and voxel
+    // ocean v3 by default" + "leave everything else on by default"): those five
+    // OFF, all seven others ON -- which turns kWFRipple (bit 7, the moving
+    // surface normal) back on; the surface still has no voxel waves.
+    uint32_t waterFlags = 0x39Bu;
     bool groundStats = false;
 
     // -- the built-in recorder, on R -------------------------------------

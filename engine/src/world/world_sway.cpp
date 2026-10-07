@@ -55,6 +55,12 @@ constexpr int kSwayJobs = 4;             // kits cut at once
 // far ring included -- the trunk still and the crown as one block: past
 // ~100 m a 10 cm step is about a pixel, so the whole crown is what moves.
 constexpr float kSwayMidM = 60.0f;
+// ...AND NONE PAST THIS (2026-10-05, user: "distance trees do not need to be
+// swaying since they arnt noticeable anyways" -- and "when I said all trees I
+// meant more all types of trees"). A far crown's sway is at most ~0.17 m: two
+// output pixels at 150 m, one at 300. Past it a tree stands as its chunk draws
+// it; 8k of the 10.7k swaying at the Tahoe spot were further than this.
+constexpr float kSwayTreeMaxM = 150.0f;
 constexpr int kSwayMidPieces = 32;
 constexpr int kSwayFarPieces = 1;   // the crown as ONE block on the still trunk: 2 instances a tree
 // (measured 2026-10-05 at the Tahoe spot: 10,813 trees in reach, 8,417 of them in the far ring;
@@ -73,14 +79,8 @@ bool swayEnv() {
 }
 float hashf(uint32_t a, uint32_t b) { return hashUnit(a, b); }
 
-// THE SMOOTH STORE: each swaying piece's offset as the springs left it, in
-// voxels, unrounded -- what the SMOOTH sway draws (see swaySmoothToggle).
-// Held here rather than in SwaySpring so the mode went in without a layout
-// change while the game was running.
-std::unordered_map<uint64_t, std::vector<float>> &smoothStore() {
-    static std::unordered_map<uint64_t, std::vector<float>> s;
-    return s;
-}
+// THE SMOOTH OFFSETS -- each swaying piece's offset as the springs left it, in
+// voxels, unrounded -- live in SwayMem::sm beside the springs.
 // SMOOTH ONLY (user 2026-10-05: "remove the on the grid wind movement from the
 // \\ keybind and keep the smooth movement"). The whole-voxel steps are still
 // worked out (their hysteresis state is cheap) but never drawn.
@@ -230,21 +230,26 @@ bool World::swayEligible(int kind, int index) const {
 // Windows pages memory out and the frame rate falls and stays fallen. A kit no
 // pick has used for kSwayKitIdleS goes (releaseFlyerModel frees it a few frames
 // on, once nothing draws it) and is cut again if that tree comes back.
-void World::evictSwayKits() {
+void World::evictSwayKits(bool now) {
     static const double kSwayKitIdleS = [] {   // V2_SWAY_KIT_IDLE=<s>: shorter, for a test
         const char *e = std::getenv("V2_SWAY_KIT_IDLE");
-        return e ? std::atof(e) : 60.0;
+        // 15 s, not 60 (2026-10-05, "are we running into walls with vram?" --
+        // 0.5-1.2 GB of headroom walking the pines): a kit is cut again in a
+        // fraction of a second on a worker, and a tree you walked away from
+        // 15 s ago is rarely the one you walk back to
+        return e ? std::atof(e) : 15.0;
     }();
     static double checkedAt = 0.0;
-    if (swayClock_ - checkedAt < 5.0) return;
+    if (!now && swayClock_ - checkedAt < 5.0) return;
     checkedAt = swayClock_;
+    const double idleS = now ? 0.0 : kSwayKitIdleS;   // shedVram: whatever no plant wears
     std::unordered_set<uint32_t> wearing;
     for (const SwayPlant &p : swayPlants_) wearing.insert(p.kit);
     int kits = 0, pieces = 0, heldKits = 0, heldPieces = 0;
     for (auto &kv : swayKits_) {
         SwayKit &kit = kv.second;
         if (!kit.tried || kit.cutting || kit.pieces.empty()) continue;
-        if (wearing.count(kv.first) || swayClock_ - kit.usedAt < kSwayKitIdleS) {
+        if (wearing.count(kv.first) || swayClock_ - kit.usedAt < idleS) {
             ++heldKits, heldPieces += int(kit.pieces.size());
             continue;
         }
@@ -256,6 +261,23 @@ void World::evictSwayKits() {
         std::printf("sway kits: released %d idle kits (%d pieces); %d kits (%d pieces) held\n", kits, pieces, heldKits,
                     heldPieces);
     std::fflush(stdout);
+}
+
+// See the note on World::shedVram.
+size_t World::shedVram(bool hard) {
+    // NO FORCED DRAIN (2026-10-06, user: "target our 1% lows ... prevent stalls
+    // from happening on the VRAM"). drainCompactions(true) waits for the GPU --
+    // and this runs whenever the game is within 0.3 GB of its budget, which on
+    // the user's 4K screen is most of the time: the shed meant to prevent a
+    // memory stall was one, every 5-30 s. A bounded drain of what the device
+    // has already finished frees the same uncompacted copies over a few frames.
+    drainCompactions(false, 32);
+    evictSwayKits(/*now=*/true);
+    // the pools' floors only when it is tight: they are the walk's working set,
+    // and made again a buffer at a time (the 7-22 ms "acquire" frames)
+    size_t freed = trimIdleBuildPools(/*all=*/hard);
+    if (asHeap_) freed += size_t(asHeap_->releaseEmpty(0));   // whole empty slabs -- see releaseEmpty
+    return freed;
 }
 
 // THE KIT, part one: the template's volume copied and cut on a worker.
@@ -303,6 +325,7 @@ void World::finishSwayKits() {
             HeldModel hm;
             hm.sx = t.sx, hm.sy = t.sy, hm.sz = t.sz;
             hm.matBase = t.matBase;
+            hm.sway = true;
             hm.tri = pool_.upload(ctx_, c.mesh.tri);
             hm.triCount = c.mesh.tri.size();
             if (hm.tri == TriPool::kInvalid) continue;
@@ -357,7 +380,8 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
         uint64_t id;
         int kind, index;
     };
-    std::vector<Cand> cands;
+    static std::vector<Cand> cands;   // kept: ~10k a pick in the pines, every rebuild
+    cands.clear();
     int dbgTree = 0, dbgFar = 0, dbgDamaged = 0, dbgNoKit = 0, dbgEmpty = 0, dbgFull = 0, dbgRing = 0;
     const float r2 = kSwayPickM * kSwayPickM;
     const float chunkR = float(CHUNK_M) * 0.7072f;
@@ -369,6 +393,12 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
     for (const SwayDecorRun &run : runs) {
         if (run.f) {
             const FarChunk &fc = *run.f;
+            {   // a whole far chunk past the last swaying tree: none of its trees to look at
+                const float fdx = (float(fc.cx) + 0.5f) * float(CHUNK_M) - swayEye_.x;
+                const float fdz = (float(fc.cz) + 0.5f) * float(CHUNK_M) - swayEye_.z;
+                const float reach = kSwayTreeMaxM + chunkR;
+                if (fdx * fdx + fdz * fdz > reach * reach) continue;
+            }
             const uint64_t base = (1ull << 62) | uint64_t(chunkKey(fc.cx, fc.cz)) * 131071ull;
             for (size_t i = 0; i < run.n && i < fc.decorDesc.size(); ++i) {
                 const RtInstanceDesc &d = fc.decorDesc[i];
@@ -377,6 +407,10 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
                 if (it == treeAt.end()) continue;
                 ++dbgTree, ++dbgRing;
                 const float dx = d.transform[0][3] - swayEye_.x, dz = d.transform[2][3] - swayEye_.z;
+                if (dx * dx + dz * dz > kSwayTreeMaxM * kSwayTreeMaxM) {
+                    ++dbgFar;
+                    continue;
+                }
                 cands.push_back({dx * dx + dz * dz, run.dst + i, base + i, 0, it->second});
             }
             continue;
@@ -397,7 +431,8 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
             const float dx = q.midX() - swayEye_.x, dz = q.midZ() - swayEye_.z, dy = q.y - swayEye_.y;
             const float d2 = dx * dx + dz * dz + 0.25f * dy * dy;
             if (q.kind == 0) ++dbgTree;
-            if ((q.kind != 0 && d2 > r2) || !swayEligible(q.kind, q.index)) {
+            if ((q.kind != 0 && d2 > r2) || (q.kind == 0 && d2 > kSwayTreeMaxM * kSwayTreeMaxM) ||
+                !swayEligible(q.kind, q.index)) {
                 if (q.kind == 0) ++dbgFar;
                 continue;
             }
@@ -420,8 +455,11 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
         uint64_t id;
         int n;
         int slot0 = -1;
+        const SwayKit *kit = nullptr;
+        SwayMem *mem = nullptr;   // its entry from the last pick, if it had one
     };
     std::vector<Chosen> chosen;
+    chosen.reserve(cands.size());
     int total = 0;
     for (const Cand &cd : cands) {
         // the tier: the full cut near, fewer and bigger pieces further off
@@ -457,7 +495,7 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
         }
         total += int(kit.pieces.size());
         it->second.usedAt = swayClock_;
-        chosen.push_back({&cd, key, cd.id, int(kit.pieces.size())});
+        chosen.push_back({&cd, key, cd.id, int(kit.pieces.size()), -1, &kit, nullptr});
     }
     // -- WHERE: a plant still picked KEEPS ITS SLOTS. This runs at every
     //    rebuild -- every frame while walking, since streaming rebuilds the top
@@ -468,10 +506,14 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
     if (swaySlotOwner_.size() != size_t(kPlantSlots)) swaySlotOwner_.assign(size_t(kPlantSlots), ~0ull);
     std::vector<uint8_t> taken(size_t(kPlantSlots), 0);
     int kept = 0, fresh = 0, noRoom = 0;
+    const uint32_t lastGen = swayGen_;
     for (Chosen &ch : chosen) {
-        const auto it = swaySlotOf_.find(ch.id);
-        if (it == swaySlotOf_.end() || it->second.second != ch.n) continue;
-        ch.slot0 = it->second.first;
+        const auto it = swayMem_.find(ch.id);
+        if (it == swayMem_.end()) continue;
+        ch.mem = &it->second;
+        // placed by the LAST pick, with the same piece count: it keeps them
+        if (it->second.gen != lastGen || it->second.slot0 < 0 || it->second.n != ch.n) continue;
+        ch.slot0 = it->second.slot0;
         std::fill(taken.begin() + ch.slot0, taken.begin() + ch.slot0 + ch.n, uint8_t(1));
         ++kept;
     }
@@ -516,12 +558,20 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
         }
         repacked = 1;
     }
-    std::unordered_set<uint64_t> keep;
-    std::unordered_map<uint64_t, std::pair<int, int>> slotOf;
+    // -- EACH PLANT ITS OWN ENTRY, found or made once, sized, and stamped with
+    //    this pick -- before any loop runs in parallel. (An unordered_map's
+    //    entries stay put as it grows, so the pointers taken above still hold.)
+    const uint32_t gen = ++swayGen_;
     int slot = 0;
+    swayPlants_.reserve(chosen.size());
     for (const Chosen &ch : chosen) {
         if (ch.slot0 < 0) continue;
         const Cand &cd = *ch.cd;
+        SwayMem &m = ch.mem ? *ch.mem : swayMem_[ch.id];
+        m.gen = gen, m.slot0 = ch.slot0, m.n = ch.n;
+        const size_t n = ch.kit->pieces.size();
+        if (m.st.size() != n) m.st.assign(n, SwaySpring{});
+        if (m.sm.size() != 2 * n) m.sm.assign(2 * n, 0.0f);
         SwayPlant p;
         p.d = outD[cd.dst];
         p.info = outI[cd.dst];
@@ -529,27 +579,14 @@ void World::selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector
         p.id = ch.id;
         p.slot0 = ch.slot0, p.n = ch.n;
         p.seed = hashU32(uint32_t(p.id), uint32_t(p.id >> 32));
+        p.kitP = ch.kit, p.st = &m.st, p.sm = &m.sm;
         slot = std::max(slot, p.slot0 + p.n);
         outD[cd.dst].instanceMask = 0;   // drawn from the band now
-        keep.insert(p.id);
-        slotOf[p.id] = {p.slot0, p.n};
         swayPlants_.push_back(p);
     }
-    swaySlotOf_ = std::move(slotOf);
     // springs kept for the plants still swaying, dropped for the rest
-    for (auto it = swayState_.begin(); it != swayState_.end();)
-        it = keep.count(it->first) ? std::next(it) : swayState_.erase(it);
-    for (auto it = smoothStore().begin(); it != smoothStore().end();)
-        it = keep.count(it->first) ? std::next(it) : smoothStore().erase(it);
-    // ...and each plant handed its own, sized, before any loop runs in parallel
-    for (SwayPlant &p : swayPlants_) {
-        p.kitP = &swayKits_[p.kit];
-        const size_t n = p.kitP->pieces.size();
-        p.st = &swayState_[p.id];
-        if (p.st->size() != n) p.st->assign(n, SwaySpring{});
-        p.sm = &smoothStore()[p.id];
-        if (p.sm->size() != 2 * n) p.sm->assign(2 * n, 0.0f);
-    }
+    for (auto it = swayMem_.begin(); it != swayMem_.end();)
+        it = it->second.gen == gen ? std::next(it) : swayMem_.erase(it);
     swayPickDirty_ = true;
     swayShown_ = slot;
     {
@@ -680,6 +717,21 @@ void World::writeSwaySlots(bool rest) {
     ctx_->updateBuffer(instanceInfo_.get(), &instanceInfos_[base], base * sizeof(V6Instance), n * sizeof(V6Instance));
 }
 
+// The drawn slots pointed at their pieces' structures as they are NOW -- called
+// by drainCompactions when it has compacted a piece, which then asks for no
+// rebuild (the frame's own writeSwaySlots uploads it before the refit).
+void World::refreshSwayAddresses() {
+    if (swayBase_ < 0 || size_t(swayBase_) + kSwaySlots > instanceDescs_.size()) return;
+    for (const SwayPlant &p : swayPlants_) {
+        if (!p.kitP || int(p.kitP->pieces.size()) < p.n) continue;
+        for (int k = 0; k < p.n; ++k) {
+            const HeldModel &hm = flyers_[size_t(p.kitP->pieces[size_t(k)].flyer)];
+            if (!hm.blas.as || hm.released) continue;
+            instanceDescs_[size_t(swayBase_ + p.slot0 + k)].accelerationStructure = hm.blas.as->getGpuAddress();
+        }
+    }
+}
+
 // WHERE THE SWAY'S FRAME GOES (user 2026-10-05: "now my game is laggy after
 // you made those edits. why?") -- every 5 s into the log.
 static void swayTiming(double clock, double motionMs, double writeMs, size_t plants, int slots) {
@@ -753,7 +805,6 @@ void World::tickSway(const Vec3 &eye, float dt) {
     constexpr float kLeanPerMs = 0.16f;     // voxels of lean per m/s of wind, at the crown
     static int changes = 0;                 // steps that changed -- the log's motion count
     const bool smooth = smoothFlag();
-    if (!smooth && !smoothStore().empty()) smoothStore().clear();
     const auto tm0 = std::chrono::steady_clock::now();
     // ON EVERY CORE (2026-10-05, "now my game is laggy"): 12k plants, 25k
     // moving pieces in the pine forest was 2.2 ms a frame on one thread, behind
@@ -832,7 +883,8 @@ void World::tickSway(const Vec3 &eye, float dt) {
             at = swayClock_ + 2.0;
             int stepped = 0, pieces = 0;
             for (const SwayPlant &p : swayPlants_)
-                for (const SwaySpring &s : swayState_[p.id]) pieces++, stepped += (s.sx | s.sz) != 0;
+                if (p.st)
+                    for (const SwaySpring &s : *p.st) pieces++, stepped += (s.sx | s.sz) != 0;
             static int lastChanges = 0;
             std::printf("sway: %zu plants, %d pieces (%d slots), %d stepped off rest, %.0f step changes/s; %zu kits, %zu wanted\n",
                         swayPlants_.size(), pieces, swayShown_, stepped, double(changes - lastChanges) / 2.0,
@@ -878,30 +930,206 @@ bool grassEnv() {
 uint64_t grassKey(int pi, int pj) { return uint64_t(uint32_t(pi)) << 32 | uint32_t(pj); }
 }   // namespace
 
-void World::buildGrassPatches(Chunk &c, std::vector<vox::GrassPatchMesh> &meshes) {
-    for (vox::GrassPatchMesh &pm : meshes) {
-        if (pm.n <= 0 || pm.mesh.triCount() == 0) continue;
-        GrassPatch p;
-        p.tris = pm.mesh.tri.size();
-        p.tri = pool_.upload(ctx_, pm.mesh.tri);
-        if (p.tri == TriPool::kInvalid) continue;
-        // AN UNCOMPACTED STRUCTURE OF ITS OWN, as a felled piece's is (ownResult:
-        // a slab range, freed fenced); the inputs go straight back, fenced too
-        Staged g = recordBuild(pm.mesh, nullptr, /*ownResult=*/true, nullptr);
-        if (!g.inputsInRing) {
-            vertPool_.release(g.verts, epoch_, frameNo_);
-            idxPool_.release(g.idx, epoch_, frameNo_);
+namespace {
+// a patch's place in its chunk: the same blades come back in the same place
+uint64_t patchSlot(int pi, int pj, int layer) {
+    return uint64_t(uint32_t(pi)) << 34 ^ uint64_t(uint32_t(pj)) << 2 ^ uint64_t(layer & 3);
+}
+// The chunk's previous patches, by place: where an identical one may be found.
+struct PrevPatches {
+    std::unordered_map<uint64_t, size_t> at;
+    explicit PrevPatches(const std::vector<GrassPatch> *prev) {
+        if (!prev) return;
+        at.reserve(prev->size());
+        for (size_t i = 0; i < prev->size(); ++i) {
+            const GrassPatch &q = (*prev)[i];
+            if (q.blas.as && q.hash) at.emplace(patchSlot(q.pi, q.pj, q.layer), i);
         }
-        if (!g.scratchInRing) scratchPool_.release(g.scratch, epoch_, frameNo_);
-        p.blas.buffer = g.uncompacted;
-        p.blas.as = g.as;
-        p.blas.range = g.range;
-        p.ax = pm.ax, p.ay = pm.ay, p.az = pm.az;
-        p.pi = pm.pi, p.pj = pm.pj;
-        p.layer = pm.layer, p.frac = pm.frac;
-        c.grass.push_back(std::move(p));
+    }
+    // the index of an identical previous patch, or -1
+    long long find(const std::vector<GrassPatch> &prev, const vox::GrassPatchMesh &pm) const {
+        const auto it = at.find(patchSlot(pm.pi, pm.pj, pm.layer));
+        if (it == at.end()) return -1;
+        const GrassPatch &q = prev[it->second];
+        return q.hash == pm.hash && q.tris == pm.mesh.tri.size() ? (long long)it->second : -1;
+    }
+};
+// THE STRUCTURES BUILT AHEAD A FRAME (tickGrassStages): ~13 us each, so ~2 ms
+constexpr size_t kGrassAheadPerFrame = 160;
+}   // namespace
+
+bool World::buildGrassPatch(vox::GrassPatchMesh &pm, GrassPatch *out) {
+    GrassPatch p;
+    p.hash = pm.hash ? pm.hash : vox::grassPatchHash(pm);
+    p.tris = pm.mesh.tri.size();
+    p.tri = pool_.upload(ctx_, pm.mesh.tri);
+    if (p.tri == TriPool::kInvalid) return false;
+    // AN UNCOMPACTED STRUCTURE OF ITS OWN, as a felled piece's is (ownResult:
+    // a slab range, freed fenced); the inputs go straight back, fenced too
+    Staged g = recordBuild(pm.mesh, nullptr, /*ownResult=*/true, nullptr);
+    if (!g.inputsInRing) {
+        vertPool_.release(g.verts, epoch_, frameNo_);
+        idxPool_.release(g.idx, epoch_, frameNo_);
+    }
+    if (!g.scratchInRing) scratchPool_.release(g.scratch, epoch_, frameNo_);
+    p.blas.buffer = g.uncompacted;
+    p.blas.as = g.as;
+    p.blas.range = g.range;
+    p.ax = pm.ax, p.ay = pm.ay, p.az = pm.az;
+    p.pi = pm.pi, p.pj = pm.pj;
+    p.layer = pm.layer, p.frac = pm.frac;
+    *out = std::move(p);
+    return true;
+}
+
+// A RE-CUT REBUILT EVERY PATCH OF EVERY CHUNK IT TOUCHED (2026-10-05,
+// "optimize the wind and trees"): one structure per patch, hundreds a chunk,
+// recorded on the main thread in the adopt -- the 16-19 ms "stream" frames of
+// a walk through the meadow, every 2.5 m. But a disc moved 2.5 m leaves most
+// of its patches exactly as they were, so a patch whose place and mesh match
+// one the chunk already had is MOVED over, structure and all. Same blades,
+// same structure: nothing on screen can differ. What a stage built ahead
+// (`ready`) is taken next; only what is left is built here.
+void World::buildGrassPatches(Chunk &c, std::vector<vox::GrassPatchMesh> &meshes, std::vector<GrassPatch> *reuse,
+                              std::vector<GrassPatch> *ready) {
+    for (vox::GrassPatchMesh &pm : meshes)
+        if (!pm.hash) pm.hash = vox::grassPatchHash(pm);   // the mesher's worker does this; in case not
+    const PrevPatches prev(reuse);
+    std::vector<uint8_t> moved(reuse ? reuse->size() : 0, 0);
+    for (size_t i = 0; i < meshes.size(); ++i) {
+        vox::GrassPatchMesh &pm = meshes[i];
+        if (pm.n <= 0 || pm.mesh.triCount() == 0) continue;
+        if (reuse) {
+            const long long k = prev.find(*reuse, pm);
+            if (k >= 0 && !moved[size_t(k)]) {
+                moved[size_t(k)] = 1;
+                c.grass.push_back(std::move((*reuse)[size_t(k)]));
+                continue;
+            }
+        }
+        if (ready && i < ready->size() && (*ready)[i].blas.as) {
+            c.grass.push_back(std::move((*ready)[i]));
+            (*ready)[i] = GrassPatch{};
+            continue;
+        }
+        GrassPatch p;
+        if (buildGrassPatch(pm, &p)) c.grass.push_back(std::move(p));
     }
     meshes.clear();
+    // built ahead but not taken (an identical patch was there after all): back
+    if (ready)
+        for (GrassPatch &p : *ready)
+            if (p.blas.as) retireLoose(std::move(p.blas), p.tri, p.tris), p = GrassPatch{};
+    // the moved ones leave the old list: only what is left there is released
+    if (reuse && !moved.empty()) {
+        size_t w = 0;
+        for (size_t i = 0; i < reuse->size(); ++i)
+            if (!moved[i]) {
+                if (w != i) (*reuse)[w] = std::move((*reuse)[i]);
+                ++w;
+            }
+        reuse->resize(w);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// THE GRASS BUILT AHEAD (2026-10-05, "A few 20-30 ms frames when a chunk with
+// ~1200 grass patches arrives ... what about this one").
+//
+// Reuse left a re-cut chunk still building 500-700 patch structures in its one
+// adopt, ~13 us each: the walk's last 20-30 ms frames. So a near chunk whose
+// grass needs more than kGrassAheadPerFrame new structures is HELD BACK when
+// it is taken: its patches are built kGrassAheadPerFrame a frame, oldest
+// stage first, and the chunk is adopted -- ground and patches in ONE adopt,
+// as before -- the frame they are all there. Until then the chunk on screen
+// is the one it replaces, with its own patches: nothing is drawn twice or
+// missing, the cut only lands a few frames later (160 a frame: a 700-patch
+// chunk is five frames, ~50 ms, of a disc that moves every 2.5 m).
+//
+// A staged chunk stays in requested_ (else the ring asks for it again), a
+// newer build of the same chunk drops it (dropGrassStagesOf), and one the
+// ring no longer wants is dropped. Only on the walking budget: a prime or a
+// hop's backlog adopts as it always did.
+// ---------------------------------------------------------------------------
+bool World::stageGrass(ChunkBuild &b) {
+    if (b.grass.empty()) return false;
+    const long long key = chunkKey(b.cx, b.cz);
+    const auto old = chunks_.find(key);
+    const std::vector<GrassPatch> *prev = old != chunks_.end() ? &old->second.grass : nullptr;
+    const PrevPatches pp(prev);
+    GrassStage s;
+    s.need.assign(b.grass.size(), 0);
+    size_t n = 0;
+    for (size_t i = 0; i < b.grass.size(); ++i) {
+        vox::GrassPatchMesh &pm = b.grass[i];
+        if (pm.n <= 0 || pm.mesh.triCount() == 0) continue;
+        if (!pm.hash) pm.hash = vox::grassPatchHash(pm);
+        if (prev && pp.find(*prev, pm) >= 0) continue;   // reused at the adopt
+        s.need[i] = 1;
+        ++n;
+    }
+    if (n <= kGrassAheadPerFrame) return false;   // fits in its adopt, as before
+    s.pre.resize(b.grass.size());
+    s.b = std::move(b);
+    grassStages_.push_back(std::move(s));
+    requested_.insert(key);   // in flight still: see above
+    return true;
+}
+
+void World::tickGrassStages(std::vector<ChunkBuild> &batch) {
+    size_t budget = kGrassAheadPerFrame;
+    for (size_t k = 0; k < grassStages_.size();) {
+        GrassStage &s = grassStages_[k];
+        const long long key = chunkKey(s.b.cx, s.b.cz);
+        if (!wanted_.count(key)) {   // the ring moved on
+            dropGrassStage(s);
+            requested_.erase(key);
+            ++prof_.nearDropped;
+            grassStages_.erase(grassStages_.begin() + ptrdiff_t(k));
+            continue;
+        }
+        while (s.next < s.b.grass.size()) {
+            const size_t i = s.next;
+            if (s.need[i]) {
+                if (budget == 0) break;
+                buildGrassPatch(s.b.grass[i], &s.pre[i]);   // a failed one is built again at the adopt
+                --budget;
+            }
+            ++s.next;
+        }
+        if (s.next < s.b.grass.size()) break;   // the budget is spent: the rest wait, in order
+        // ALL THERE: the chunk goes into this frame's batch, its patches with it
+        requested_.erase(key);
+        batch.push_back(std::move(s.b));
+        GrassStage &r = grassReady_[key];
+        if (!r.pre.empty()) dropGrassStage(r);   // (two in one frame: the older one's go back)
+        r.pre = std::move(s.pre);
+        grassStages_.erase(grassStages_.begin() + ptrdiff_t(k));
+    }
+}
+
+void World::dropGrassStage(GrassStage &s) {
+    for (GrassPatch &p : s.pre)
+        if (p.blas.as) retireLoose(std::move(p.blas), p.tri, p.tris), p = GrassPatch{};
+    s.pre.clear();
+}
+
+void World::dropGrassStagesOf(long long key) {
+    for (size_t k = 0; k < grassStages_.size();) {
+        if (chunkKey(grassStages_[k].b.cx, grassStages_[k].b.cz) != key) {
+            ++k;
+            continue;
+        }
+        dropGrassStage(grassStages_[k]);
+        grassStages_.erase(grassStages_.begin() + ptrdiff_t(k));
+    }
+}
+
+void World::clearGrassStages() {
+    for (GrassStage &s : grassStages_) dropGrassStage(s);
+    grassStages_.clear();
+    for (auto &kv : grassReady_) dropGrassStage(kv.second);
+    grassReady_.clear();
 }
 
 // Handed back FENCED: a patch may be in the frame the device is still drawing.

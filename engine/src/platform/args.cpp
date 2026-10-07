@@ -1060,6 +1060,10 @@ const Flag kFlags[] = {
         }
         return Took;
     }},
+    {{"--fps-cap"}, V2_FLAG {   // frames SHOWN a second, 0 = off -- see Options::fpsCap
+        if (i + 1 < argc) o->fpsCap = std::max(0, std::atoi(argv[++i]));
+        return Took;
+    }},
     {{"--debug"}, V2_FLAG { *debugLayer = true; return Took; }},
     {{"--seed"}, V2_FLAG {
         int s = 0; argInt(argc, argv, i, &s); o->r.seed = uint32_t(s);
@@ -1156,6 +1160,7 @@ void loadSettings(int argc, char **argv, Options *o) {
         // GIVEN, so a 2x the player picked is not raised to 4x on an RTX 50 by
         // the default rule in app_load.
         else if (k == "fg") { o->frameGen = FrameGen(int(v)); o->frameGenGiven = true; }
+        else if (k == "fpscap") o->fpsCap = std::max(0, int(v));
         else if (k == "volume") o->volume = v;
         else if (k == "ambience") o->ambience = v;
         else if (k == "sfx") o->sfx = v;

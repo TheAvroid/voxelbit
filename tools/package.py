@@ -233,6 +233,17 @@ def stage():
             shutil.copy2(src, dst)
             content += os.path.getsize(src)
     print('  content  %s' % human(content))
+
+    # THE MODELS GO INTO ONE SCRAMBLED ARCHIVE (2026-10-05, "pack the assets").
+    # Every .vox the stage carries becomes data/assets.vbpak and the loose copy
+    # is deleted; the engine reads them back through core/assetpak.h. See
+    # tools/pack_assets.py -- its format must match assetpak.cpp exactly.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import pack_assets
+    t0 = time.time()
+    n, raw, packed = pack_assets.pack(os.path.join(STAGE, 'data'))
+    print('  assets   %d .vox packed, %s -> assets.vbpak %s (%.0f s)' % (n, human(raw), human(packed),
+                                                                       time.time() - t0))
     return copied + content
 
 
@@ -300,6 +311,35 @@ def strip_shaders(app):
             before += len(src)
             after += len(dst)
     print('  shaders  comments stripped, %s -> %s' % (human(before), human(after)))
+    rename_shaders(os.path.join(root, 'shaders'))
+
+
+# THE SHIPPED SHADERS LOSE THEIR NAMES TOO (2026-10-05, "rename the shaders").
+# Every function, struct, field, local and constant they declare becomes q1, qa4
+# ... -- see tools/shader_rename.py for what is never renamed and why. GATED:
+# every entry point (and every define set of Trace) that compiled with the
+# names must compile without them, or packaging stops here.
+def rename_shaders(shader_dir):
+    import tempfile
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import shader_rename
+    falcor = os.path.join(ENGINE, 'external', 'falcor', 'Source', 'Falcor')
+    tmp = tempfile.mkdtemp(prefix='vb-shaders-')
+    try:
+        plain = os.path.join(tmp, 'plain')
+        shutil.copytree(shader_dir, plain)
+        mapping = shader_rename.rename_dir(shader_dir, os.path.join(ENGINE, 'src'), [])
+        bad = shader_rename.verify(plain, shader_dir, falcor, os.path.join(tmp, 'out.dxil'))
+        if bad is None:
+            sys.exit('package: no slangc at %s -- the renamed shaders cannot be checked '
+                     '(set V2_SLANGC)' % shader_rename.SLANGC)
+        if bad:
+            for (f, e, defs), msg in bad:
+                print('  shaders  RENAME BROKE %s %s %s: %s' % (f, e, list(defs), msg))
+            sys.exit('package: the shader rename broke %d entry point(s) -- nothing shipped' % len(bad))
+        print('  shaders  %d names renamed, every entry point still compiles' % len(mapping))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------

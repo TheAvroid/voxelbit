@@ -240,6 +240,17 @@ std::vector<std::string> HeldItem::stripFiles(const std::string &dir) {
         found.emplace_back(numeric ? std::atoll(stem.c_str()) : (1LL << 40),
                            e.path().string());
     }
+    // ...AND THE SHIPPED ARCHIVE'S, which is where an installed game's strips
+    // are -- see core/assetpak.h. (The dev tree has no archive; an install has
+    // no loose files. Never both.)
+    if (found.empty())
+        for (const std::string &name : assetPakList(dir)) {
+            if (name.size() < 4 || name.compare(name.size() - 4, 4, ".vox") != 0) continue;
+            const std::string stem = name.substr(0, name.size() - 4);
+            const bool numeric =
+                !stem.empty() && stem.find_first_not_of("0123456789") == std::string::npos;
+            found.emplace_back(numeric ? std::atoll(stem.c_str()) : (1LL << 40), dir + "/" + name);
+        }
     std::sort(found.begin(), found.end());
     std::vector<std::string> out;
     out.reserve(found.size());

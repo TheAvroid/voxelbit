@@ -37,6 +37,9 @@ target_sources(v1 PRIVATE
     # the .inl into the .cpp of the same name. An edit to a body recompiles that
     # one file instead of the whole engine. See platform/app_unit.h.
     src/platform/app_unit.h
+    # the shipped archive of the .vox models -- see core/assetpak.h
+    src/core/assetpak.h
+    src/core/assetpak.cpp
     src/platform/app_capture.cpp
     src/platform/app_frame.cpp
     src/platform/app_input.cpp
@@ -165,6 +168,7 @@ target_sources(v1 PRIVATE
     shaders/BlueNoise.slang
     shaders/Material.slang
     shaders/Sky.slang
+    shaders/Stars.slang
     shaders/Atmosphere.slang
     shaders/AtmoTransmittance.cs.slang
     shaders/AtmoMultiScatter.cs.slang
@@ -192,6 +196,11 @@ target_sources(v1 PRIVATE
     shaders/RestirWorld.slang
     shaders/Clouds.slang
     shaders/CloudFill.cs.slang
+    shaders/WaterWaves.cs.slang
+    shaders/WaterSim.cs.slang
+    shaders/OceanFFT.cs.slang
+    shaders/WaterGrid.cs.slang
+    shaders/SurfSim.cs.slang
     shaders/VolFog.slang
     shaders/VolFogInject.cs.slang
     shaders/RestirTemporal.cs.slang
@@ -395,6 +404,10 @@ target_compile_definitions(v1 PRIVATE V2_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}
 # src/core/gensplit.h. Without this the headers are header-only, as the
 # probes and tests that include them on their own still need them to be.
 target_compile_definitions(v1 PRIVATE V2_GEN_SPLIT=1)
+
+# Every .vox read asks the shipped archive first (core/assetpak.h). Probes and
+# tests that include voxel/vox.h on their own get inline no-ops instead.
+target_compile_definitions(v1 PRIVATE V2_ASSET_PAK=1)
 
 # Shared.slang is included by BOTH the shaders and the C++, which is what keeps
 # the two sides of every struct in one place. MSVC will not preprocess a .slang

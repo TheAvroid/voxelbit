@@ -26,6 +26,33 @@ namespace {
 struct PerfSample {
     float shown, rendered;
 };
+// THE PACING, MEASURED IN THE REAL GAME (user 2026-10-06: "can you fix uneven
+// frames"). A headless run cannot show it: a hidden window presents one frame
+// of two and Reflex paces it against the refresh, which snapped every frame to
+// 16.7 or 33 ms -- a pattern of the test, not of the game. So every rendered
+// frame's period goes in here, and the perf line every 10 s says how even
+// they were: the median, p90 and p99, and how many ran over 1.5x the median.
+std::vector<float> &pacePeriods() {
+    static std::vector<float> v;
+    return v;
+}
+void pacePush(float ms) {
+    if (ms > 0.0f && ms < 1000.0f) pacePeriods().push_back(ms);
+}
+std::string paceLine() {
+    std::vector<float> v;
+    v.swap(pacePeriods());
+    if (v.size() < 10) return "";
+    std::sort(v.begin(), v.end());
+    const float med = v[v.size() / 2];
+    size_t over = 0;
+    for (float x : v) over += x > 1.5f * med ? 1u : 0u;
+    char b[160];
+    std::snprintf(b, sizeof b, " | frames %.1f ms median, p90 %.1f, p99 %.1f, %zu of %zu over 1.5x (%.1f%%)", med,
+                  v[v.size() * 9 / 10], v[std::min(v.size() - 1, v.size() * 99 / 100)], over, v.size(),
+                  100.0 * double(over) / double(v.size()));
+    return b;
+}
 template <class Info>
 void perfWatch(float shown, float rendered, float gpuWaitMs, const Info &info) {
     static std::vector<PerfSample> ring;   // one every 0.5 s, the last minute
@@ -47,8 +74,8 @@ void perfWatch(float shown, float rendered, float gpuWaitMs, const Info &info) {
     recent /= float(std::max<size_t>(1, k)), recentR /= float(std::max<size_t>(1, k));
     if (++sinceLine >= 20) {
         sinceLine = 0;
-        std::printf("perf: rendered %.0f/s, shown %.0f/s, gpu wait %.1f ms | %s\n", recentR, recent, gpuWaitMs,
-                    info().c_str());
+        std::printf("perf: rendered %.0f/s, shown %.0f/s, gpu wait %.1f ms | %s%s\n", recentR, recent, gpuWaitMs,
+                    info().c_str(), paceLine().c_str());
         std::fflush(stdout);
     }
     if (n < 40) return;   // 20 s of history before judging anything
@@ -80,6 +107,10 @@ void perfWatch(float shown, float rendered, float gpuWaitMs, const Info &info) {
 }   // namespace
 
 void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
+    // the mouse taken when the load ends -- see "THE MOUSE IS IN THE GAME" below
+    // (a static, not a member: blink reloads this function while the game runs)
+    static double bootCaptureUntil = 0.0;
+    static constexpr double kBootCaptureS = 10.0;
     {
         static int traced = 0;   // the first frames' cost -- see --load-trace
         if (traced < 3) {
@@ -132,8 +163,34 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         ::SetForegroundWindow(gw);
                     }
                 }
+                bootCaptureUntil = now + kBootCaptureS;   // ...and the mouse with it -- see below
             }
         }
+    }
+    // THE MOUSE IS IN THE GAME WHEN THE LOAD ENDS (2026-10-06, user: "make the
+    // cursor automatically be in the game on launch, vs right now I have to
+    // click in"). For kBootCaptureS after the loading screen goes, the first
+    // frame the game's window is the one in front -- and no menu is up -- takes
+    // the cursor, as a click would. Only then: a player who went to another
+    // window while it loaded is not pulled back, and nothing is taken later.
+    // setCapture refuses a scripted (--background) run by itself.
+    if (bootCaptureUntil > 0.0) {
+        HWND gw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
+        if (nowSeconds() > bootCaptureUntil) {
+            bootCaptureUntil = 0.0;
+        } else if (gw && ::GetForegroundWindow() == gw && !::IsIconic(gw) && !looking_ && !menuOpen_ && !pauseOpen_) {
+            setCapture(true);
+            bootCaptureUntil = 0.0;
+        }
+    }
+    // MINIMISED, THE GAME STEPS ASIDE (2026-10-06, "when I record a video, then
+    // come back into the game, my game lags hard"): it went on rendering ~57
+    // frames a second behind the player the take was being watched in, on the
+    // same GPU. ~30 a second while nothing can see it; not while a take is
+    // recording (its clock wants frames), never in a scripted run.
+    if (!opt_.background && !recorder_.recording()) {
+        HWND hw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
+        if (hw && ::IsIconic(hw)) std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     const auto hitchT0 = std::chrono::steady_clock::now();
     segBegin();   // see CpuSeg -- the frame split at its block boundaries
@@ -1059,6 +1116,41 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // once: the mesh is 0.04 ms a brick and the BLAS behind it is 1.05
         // ms a chunk.
         world_.tickWaves(dt);
+
+        // -- THE WAVES' WIND (render/waterwaves.h) -------------------------
+        // The prevailing wind every frame; Flow's own field round the eye as
+        // the gust map every third, sampled 1.5 m over the camera band's
+        // water (in the air over it, not in the collision boxes of the bed).
+        // ...and the v3 ocean's sea state (render/oceanfft.h)
+        if (ocean_.available()) {
+            const Vec3 ow = windField().prevailing();
+            ocean_.setWind(ow.x, ow.z, dt);
+        }
+        if (waves_.available()) {
+            const Vec3 pw = windField().prevailing();
+            waves_.setWind(pw.x, pw.z, dt);
+            static int gustTick = 0;
+            const bool spectrumDrawn = (tracer_.waterFlags & kWFSpectrum) != 0u && (tracer_.waterFlags & kWFSwell) != 0u;
+            if (spectrumDrawn && windField().ready() && ++gustTick >= 3) {   // (the gust map only while the spectrum is drawn)
+                gustTick = 0;
+                const WindField::View wv = windField().view();
+                const float y = tracer_.waterY > -1000.0f ? tracer_.waterY + 1.5f : pos_.y - 1.5f;
+                const float base = std::max(0.5f, std::sqrt(pw.x * pw.x + pw.z * pw.z));
+                const float x0 = std::floor(pos_.x) - float(kWaveGustRes / 2);
+                const float z0 = std::floor(pos_.z) - float(kWaveGustRes / 2);
+                static std::vector<float> gust;
+                gust.resize(size_t(kWaveGustRes) * kWaveGustRes);
+                for (uint32_t j = 0; j < kWaveGustRes; ++j)
+                    for (uint32_t i = 0; i < kWaveGustRes; ++i) {
+                        const Vec3 w = wv.sample(x0 + float(i) + 0.5f, y, z0 + float(j) + 0.5f);
+                        gust[size_t(j) * kWaveGustRes + i] =
+                            clampf(std::sqrt(w.x * w.x + w.z * w.z) / base, 0.4f, 2.0f);
+                    }
+                waves_.setGust(gust.data(), x0, z0);
+            } else if (!windField().ready()) {
+                waves_.setGust(nullptr, 0.0f, 0.0f);
+            }
+        }
 
         // -- IS IT ACTUALLY SIMULATING? ---------------------------------
         //
@@ -2258,6 +2350,45 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         FALCOR_PROFILE(ctx, "cloudfill");
         clouds_.update(ctx);
     }
+    // THE WAVE SPECTRUM, this frame's tiles -- render/waterwaves.h
+    // ONLY WHILE THE WATER IS DRAWN WITH IT (2026-10-06, "it seems my current build
+    // is slower"): with every wave model off -- still water, the default -- it
+    // still built its tiles every frame for nothing to read, 0.08 ms of GPU and
+    // 0.2 ms of main thread. Swell (the march) or the spectrum off: nobody reads it.
+    if (waves_.available() && (tracer_.waterFlags & kWFSpectrum) != 0u && (tracer_.waterFlags & kWFSwell) != 0u) {
+        FALCOR_PROFILE(ctx, "waves");
+        waves_.update(ctx, double(waveClock_));
+    }
+    // WATER v3 (render/oceanfft.h, render/watergrid.h): the ocean, then every
+    // level's columns from it -- before the trace reads them
+    if (ocean_.available() && grid_.available() && (tracer_.waterFlags & kWFOcean) != 0u) {
+        FALCOR_PROFILE(ctx, "ocean");
+        ocean_.update(ctx, dt);
+        grid_.follow(world_.terrain, pos_.x, pos_.z, ctx, pos_.y);
+        grid_.update(ctx, ocean_, tracer_.waterWaveGain, opt_.r.swampWaterX, opt_.r.tropicsWaterX, dt);
+    } else if (grid_.available()) {
+        // THE SURF IS OFF, BUT THE SHORE FOAM STILL NEEDS LEVEL 0'S MAP -- see
+        // WaterGrid::measure (the bank distances) and TraceWater's foamOnAt
+        grid_.follow(world_.terrain, pos_.x, pos_.z, ctx, pos_.y, 1);
+    }
+    // THE LAKE AS REAL WATER (render/watersim.h): the square follows the
+    // player; a stride through the water pushes it aside; then the step
+    if (sim_.available()) {
+        FALCOR_PROFILE(ctx, "watersim");
+        sim_.follow(world_.terrain, pos_.x, pos_.z, ctx);
+        // WADING: the feet are under the still surface and moving -- the
+        // faster, the bigger the wake. kEyeM up from the soles.
+        static Vec3 lastPos = pos_;
+        const float stepDt = std::max(1e-3f, dt);
+        const float vx = (pos_.x - lastPos.x) / stepDt, vz = (pos_.z - lastPos.z) / stepDt;
+        lastPos = pos_;
+        const float speed = std::sqrt(vx * vx + vz * vz);
+        const float feet = pos_.y - 1.62f;
+        if (speed > 0.3f && speed < 15.0f && sim_.restDepthAt(pos_.x, pos_.z) > 0.05f &&
+            feet < sim_.restSurfaceAt(pos_.x, pos_.z))
+            sim_.push(pos_.x, pos_.z, 0.35f, std::min(0.04f, 0.012f * speed));
+        sim_.step(ctx, stepDt, pos_.x, pos_.z, &waves_);
+    }
 
     if (useDlss) {
         // ONE FRAME'S WORTH OF SAMPLES, AND NO FILM. The reconstruction IS
@@ -2452,7 +2583,26 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // point in the frame the call was already known to be safe at.
         // slFgAsked_ records the REQUEST, not the result, so a mode the
         // driver refuses is asked for once and not every frame.
-        if (slFgDim_.x != renderDim.x || slFgDim_.y != renderDim.y ||
+        // ...OR WHEN THE WINDOW COMES BACK TO THE FRONT (user 2026-10-06: "when I
+        // exit the game with 1 esc, then come back, my frames drop"). In the
+        // background DLSS-G presents only the rendered frames (game.log: "NOT in
+        // front ... presenting 1 of a possible 2") and, left alone, took 10-25 s
+        // to generate again after the window returned. Re-declared on the
+        // return, with the history reset, it is asked to start again at once.
+        bool refocused = false;
+        {
+            static bool slWasFront = true;
+            HWND hwF = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
+            const bool frontF = !hwF || ::GetForegroundWindow() == hwF;
+            refocused = frontF && !slWasFront;
+            slWasFront = frontF;
+            if (refocused) {
+                slReset_ = true;
+                std::printf("fg: the window is back in front -- frame generation re-declared\n");
+                std::fflush(stdout);
+            }
+        }
+        if (refocused || slFgDim_.x != renderDim.x || slFgDim_.y != renderDim.y ||
             slFgOut_.x != outDim.x || slFgOut_.y != outDim.y ||
             slFgAsked_ != opt_.frameGen) {
             slFgDim_ = renderDim;
@@ -2461,6 +2611,15 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // (Reflex is NOT switched on with it: the user asked for 2x with
             // Reflex off, 2026-10-04 -- the two are independent settings.)
             sl_.setFrameGeneration(opt_.frameGen, renderDim, outDim);
+        }
+        // THE FRAME CAP -- see Options::fpsCap: frames SHOWN a second. Reflex's
+        // limiter already counts SHOWN frames while DLSS-G runs -- the first cut
+        // multiplied by the generation factor and a 90 cap showed 45 (the user's
+        // game.log: "rendered 23/s, shown 45/s", 2026-10-06) -- so the period
+        // is simply 1/cap. Set here, where the generation mode is settled.
+        {
+            const uint32_t us = opt_.fpsCap > 0 ? uint32_t(1.0e6 / double(opt_.fpsCap)) : 0u;
+            sl_.setFrameLimitUs(us);
         }
         slReset_ = false;
     }
@@ -2827,10 +2986,46 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
 
     fpsAccum_ += wallDt;
     ++fpsFrames_;
+    pacePush(float(wallDt) * 1000.0f);   // the pacing, for the perf line -- see paceLine
     if (fpsAccum_ >= 0.5) {
         fps_ = float(fpsFrames_ / maxf(1e-4f, float(fpsAccum_)));
         genFps_ = float(generatedThisSecond_ / maxf(1e-4f, float(fpsAccum_)));
         generatedThisSecond_ = 0;
+        // MEMORY PRESSURE -- see World::shedVram. When the budget Windows gives
+        // the game comes within 0.5 GB of what it holds, or the moment the
+        // window loses the foreground (the app it went to is the one about to
+        // take memory), the idle buffers go, at most every 5 s.
+        // V2_VRAM_BUDGET_GB=<gb> pretends the budget is that, for a test.
+        {
+            static double shedAt = -1e9;
+            static bool wasFront = true;
+            const char *fakeE = std::getenv("V2_VRAM_BUDGET_GB");   // no guarded static: blink reloads this function
+            const float fakeBudget = fakeE ? float(std::atof(fakeE)) : 0.0f;
+            float use = 0.0f, budget = 0.0f;
+            if (vramNow(&use, &budget)) {
+                if (fakeBudget > 0.0f) budget = fakeBudget;
+                HWND hw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
+                const bool front = opt_.background || (hw && ::GetForegroundWindow() == hw);
+                // 0.5 GB, not 0.3 (2026-10-06 lows pass, item 1): the shed no longer waits
+                // on the GPU, and the 20 ms stalls on a random pass came with 0.4-0.6 GB left
+                const float margin = std::getenv("V2_LOWS_OLD") ? 0.3f : 0.5f;   // (A/B: the old margin)
+                const bool tight = use > budget - margin, leaving = wasFront && !front;
+                wasFront = front;
+                const double tNow = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                // ...BACKING OFF when there was nothing left to give: a shed that
+                // freed under 32 MB waits 30 s, not 5 (its forced drain is a stall)
+                static double shedGap = 5.0;
+                if ((tight || leaving) && tNow - shedAt > shedGap) {
+                    shedAt = tNow;
+                    const size_t b = world_.shedVram(/*hard=*/use > budget - 0.3f);
+                    shedGap = b < (size_t(32) << 20) ? 30.0 : 5.0;
+                    std::printf("vram: %s (%.2f of %.2f GB) -- %.0f MB of idle build buffers handed back, idle sway kits freed\n",
+                                tight ? (use > budget ? "OVER BUDGET" : "near budget") : "window left the foreground", use,
+                                budget, double(b) / (1024.0 * 1024.0));
+                    std::fflush(stdout);
+                }
+            }
+        }
         // THE FRAME-RATE WATCH -- see perfWatch. Not in a scripted run: it has
         // no window on screen and no frame generation to lose.
         if (!opt_.background || std::getenv("V2_PERF_WATCH")) {

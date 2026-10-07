@@ -441,6 +441,22 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // menu in app_gui.inl, which asks tabHeld). Tab+R still records -- R
     // shuts the menu first (see the record chord). In the level [G] still
     // resets the map and ctrl+G still refreshes.
+    // -- [\] SWAPS THE WATER, TO COMPARE (user 2026-10-06: "let me toggle the
+    //    current water with v1 water using \ to compare visuals and fps") ------
+    // kWFOcean is the switch: on, water v5 -- the surf's voxel columns
+    // (render/surfwaves.h, render/watergrid.h); off, v1 -- the waves from the
+    // wind (render/waterwaves.h). The water panel's row follows; the note under
+    // the crosshair says which.
+    if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_) {
+        const bool wasV5 = (tracer_.waterFlags & kWFOcean) != 0u;
+        tracer_.waterFlags ^= kWFOcean;
+        waterTerm_[11] = !wasV5;
+        parrotNote_ = wasV5 ? "water: v1 -- waves from the wind" : "water: v5 -- surf";
+        parrotNoteAtMs_ = simMs_;
+        std::printf("water: %s\n", wasV5 ? "v1 (waves from the wind)" : "v5 (surf)");
+        std::fflush(stdout);
+        return true;
+    }
     if (e.key == Input::Key::Tab && !consoleOpen_ && !menuOpen_ && !world_.levelOn()) {
         // FOUND WITHOUT BEING TOLD, so the hint that would have taught
         // it ten seconds in never runs. See App::drawNotice.

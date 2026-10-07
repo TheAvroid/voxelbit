@@ -6,6 +6,8 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "world/chunks.h"
+#include <map>
+#include <atomic>
 
 namespace v2 {
 
@@ -724,6 +726,47 @@ int ChunkMesher::lidarSpecies(int hVox, float u, float x, float z) const {
     return kinds[1];
 }
 
+// THE BLADES OUT OF THE MESH -- see ChunkBuild::grassMesh. Re-indexed, so the
+// two meshes share no vertex.
+static void splitGrassBlades(ChunkBuild &b) {
+    static constexpr size_t kMinBladeTris = 4000;   // under this the blades ride with the ground
+    static const bool off = [] {   // V2_GRASS_SPLIT=0: the blades stay in the ground's structure (A/B)
+        const char *e = std::getenv("V2_GRASS_SPLIT");
+        return e && e[0] == '0';
+    }();
+    if (off) return;
+    VoxMesh &m = b.mesh;
+    const size_t nt = m.triCount();
+    if (m.tri.size() != nt) return;
+    size_t blades = 0;
+    for (size_t t = 0; t < nt; ++t) blades += triStrand(m.tri[t]) != 0;
+    if (blades < kMinBladeTris) return;
+    VoxMesh ground, grass;
+    ground.position.reserve(m.position.size());
+    ground.index.reserve((nt - blades) * 3);
+    ground.tri.reserve(nt - blades);
+    grass.position.reserve(blades * 2);
+    grass.index.reserve(blades * 3);
+    grass.tri.reserve(blades);
+    std::vector<uint32_t> gmap(m.position.size(), 0xFFFFFFFFu), bmap(m.position.size(), 0xFFFFFFFFu);
+    for (size_t t = 0; t < nt; ++t) {
+        const bool blade = triStrand(m.tri[t]) != 0;
+        VoxMesh &o = blade ? grass : ground;
+        std::vector<uint32_t> &map = blade ? bmap : gmap;
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t v = m.index[3 * t + size_t(k)];
+            if (map[v] == 0xFFFFFFFFu) {
+                map[v] = uint32_t(o.position.size());
+                o.position.push_back(m.position[v]);
+            }
+            o.index.push_back(map[v]);
+        }
+        o.tri.push_back(m.tri[t]);
+    }
+    b.mesh = std::move(ground);
+    b.grassMesh = std::move(grass);
+}
+
 void ChunkMesher::run() {
 #ifdef _WIN32
     // -- BELOW THE MAIN THREAD (2026-09-23) --------------------------------
@@ -846,6 +889,7 @@ void ChunkMesher::run() {
             const std::shared_ptr<const ChunkEdits> ce = edits.get(b.cx, b.cz);
             if (useBricks) {
                 b.mesh = meshChunkFromBricks(bricks, b.cx, b.cz, &b.hasWater, &b.grass);
+                for (vox::GrassPatchMesh &pm : b.grass) pm.hash = vox::grassPatchHash(pm);   // here, off the main thread
             } else {
                 b.mesh = terrain_.meshChunk(b.cx, b.cz, scratch, ce.get());
             }
@@ -867,6 +911,30 @@ void ChunkMesher::run() {
                 ;
         }
 
+        {   // V2_MESH_STATS: what a big near chunk's triangles are (2026-10-06 1% lows pass)
+            static const bool meshStats = std::getenv("V2_MESH_STATS") != nullptr;
+            static std::atomic<int> shown{0};
+            const size_t nt = b.mesh.triCount();
+            if (meshStats && b.lodStep == 0 && nt > 150000 && shown.fetch_add(1) < 12) {
+                size_t byDir[6] = {}, strand = 0, strandUp = 0;
+                std::map<int, size_t> byMat;
+                for (size_t t = 0; t < b.mesh.tri.size(); ++t) {
+                    const uint16_t pk = b.mesh.tri[t];
+                    const int d = triFace(pk);
+                    if (d < 6) ++byDir[d];
+                    if (triStrand(pk)) { ++strand; if (d == face::POS_Y) ++strandUp; }
+                    ++byMat[triMaterial(pk)];
+                }
+                std::vector<std::pair<size_t, int>> top;
+                for (auto &kv : byMat) top.push_back({kv.second, kv.first});
+                std::sort(top.rbegin(), top.rend());
+                std::printf("meshstats %d,%d: %zu tris | +y %zu -y %zu +x %zu -x %zu +z %zu -z %zu | strand %zu (%zu up) | %zu materials, top:",
+                            b.cx, b.cz, nt, byDir[0], byDir[1], byDir[2], byDir[3], byDir[4], byDir[5], strand, strandUp, top.size());
+                for (size_t q = 0; q < top.size() && q < 8; ++q) std::printf(" %d:%zu", top[q].second, top[q].first);
+                std::printf("\n");
+            }
+        }
+        if (b.lodStep == 0) splitGrassBlades(b);   // on the worker -- see ChunkBuild::grassMesh
         {
             std::lock_guard<std::mutex> lk(outMx_);
             (b.lodStep > 0 ? doneFar_ : done_).push_back(std::move(b));
