@@ -148,7 +148,7 @@ class Streamline {
     bool setFrameConstants(const float *, const float *, const float *, const float *,
                            float, float, float, float, bool) { return false; }
     bool tagResources(Falcor::RenderContext *, Falcor::Texture *, Falcor::Texture *,
-                      Falcor::Texture *, Falcor::uint2, Falcor::uint2) { return false; }
+                      Falcor::Texture *, Falcor::uint2, Falcor::uint2, Falcor::uint2 = {0, 0}) { return false; }
     int framesPresented() const { return 1; }
     int maxGeneratedFrames() const { return 0; }
     void shutdown() {}
@@ -640,12 +640,16 @@ class Streamline {
     // -----------------------------------------------------------------------
     bool tagResources(Falcor::RenderContext *ctx, Falcor::Texture *color,
                       Falcor::Texture *depth, Falcor::Texture *mvec,
-                      Falcor::uint2 renderDim, Falcor::uint2 outDim) {
+                      Falcor::uint2 renderDim, Falcor::uint2 outDim,
+                      Falcor::uint2 activeDim = {0, 0}) {
         if (!ready_ || !s_slSetTagForFrame || !frame_ || !color || !depth || !mvec)
             return false;
+        // DYNAMIC RESOLUTION: the resources stay renderDim, the EXTENT is what
+        // was traced this frame -- and the vectors are in those pixels
+        if (activeDim.x == 0 || activeDim.y == 0) activeDim = renderDim;
 
-        mvecScale_[0] = 1.0f / float(renderDim.x);
-        mvecScale_[1] = 1.0f / float(renderDim.y);
+        mvecScale_[0] = 1.0f / float(activeDim.x);
+        mvecScale_[1] = 1.0f / float(activeDim.y);
 
         // Streamline reads these on the GPU timeline, so they have to be in a
         // shader-readable state and Falcor has to know it -- the same contract
@@ -670,7 +674,7 @@ class Streamline {
         sl::Resource rm = res(mvec, renderDim);
 
         const sl::Extent outExt{0, 0, outDim.x, outDim.y};
-        const sl::Extent renExt{0, 0, renderDim.x, renderDim.y};
+        const sl::Extent renExt{0, 0, activeDim.x, activeDim.y};
 
         // DEPTH AND MOTION VECTORS ONLY -- NO HUD-LESS COLOUR.
         //

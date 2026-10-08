@@ -47,6 +47,40 @@ Texture2D<float4> gHolo;
 // the trace's word, at render resolution, for how much clear sky each pixel
 // saw (0 on anything solid, under cloud and in thick haze).
 #include "Stars.slang"
+#include "Shared.slang"   // V2Holo and its constants -- the in-world text, below
+
+// -- THE IN-WORLD TEXT, DRAWN HERE AND NOT IN THE TRACE (user 2026-10-07: "can you
+//    work on removing the ghost from the numbers within the game. I want clean
+//    numbers when they change numbers. this is also an issue of the stack counts")
+//
+// Traced, a word went through Ray Reconstruction, and RR carries every pixel's
+// history: when "x2" became "x3" the 2 faded out over a few frames under the 3 --
+// the ghost. Its per-pixel masks are ignored (310.7) and a history reset is
+// screen-wide. So the words are drawn HERE, after the denoiser, at display
+// resolution: the camera ray through each output pixel against each word's plane,
+// the glyph cell looked up, 2x2 samples at a word's edge. A word changes in one
+// frame and is sharper than a render-res one ever was. The SCENE still occludes
+// it: the plane's view depth against the trace's own (gFlareDepth, decoded with
+// the inverse of ndcDepth).
+cbuffer gTextCB
+{
+    V2Holo gText[kHoloSlots];
+    float3 gTextEye;   // the camera the trace used (Tracer::flareCam_)
+    float gTextNear;   // ...and its depth mapping -- see ndcDepth
+    float gTextFar;
+    // HOW MANY OF gText ARE WORDS: the host packs the live slots to the front, so
+    // a frame with no word on screen -- most of them -- costs one compare a pixel
+    // (all nineteen tested at 4K was +0.7 ms, measured 2026-10-07)
+    uint gTextCount;
+    // THE 3D SETTINGS SLIDERS' GLASS (2026-10-07) -- see V2Glass. Packed to the front
+    // like the words, gGlassCount of them; zero outside that menu.
+    V2Glass gGlass[kGlassBoxes];
+    uint gGlassCount;
+    // THE 3D SETTINGS' KEYBIND LIST (2026-10-07) -- kKeyRowsMax lines of kKeyRowChars
+    // characters, a byte each in keybinds.h's kKeyCharset order, built by the host
+    // every frame the menu is open (rebinding changes it). See keyText.
+    uint4 gKeyText[64];
+};
 Texture2D<float> gStarVis;
 
 // [1] is the auto-exposure multiplier. Read only when gUseAuto says the
@@ -115,7 +149,18 @@ cbuffer gTonemapCB
     // shimmer runs on (Tracer::skyTime, Tracer::waterTime)
     float gSkyTime;
     float gStarTime;
+
+    // DYNAMIC RESOLUTION (2026-10-07): only the top-left subrect of the
+    // render-sized textures (gFlareDepth, gStarVis, gHolo) was traced this
+    // frame. xy scales a [0,1] uv into it; zw is the last texel centre a
+    // bilinear tap may reach, so nothing past the subrect bleeds in.
+    float4 gRenderUv;
 };
+
+float2 renderUv(float2 uv)
+{
+    return min(uv * gRenderUv.xy, gRenderUv.zw);
+}
 
 // ---------------------------------------------------------------------------
 // A CATHODE RAY TUBE LOSING ITS DEFLECTION, IN THREE ACTS.
@@ -392,7 +437,7 @@ float3 bodyFlare(float2 fc, float2 dim, float3 bodyDir, float bodyCosR, float st
                 }
                 const float2 uv = (sunPix + o) / dim;
                 if (ring > 0 && (any(uv < 0.0f) || any(uv > 1.0f))) continue;
-                const float d = gFlareDepth.SampleLevel(gFlareSamp, saturate(uv), 0.0f);
+                const float d = gFlareDepth.SampleLevel(gFlareSamp, renderUv(saturate(uv)), 0.0f);
                 sv += ringW[ring] * (d >= kFlareSkyDepth ? 1.0f : 0.0f);
                 wsum += ringW[ring];
             }
@@ -433,6 +478,396 @@ float3 sunFlare(float2 fc, float2 dim)
     return bodyFlare(fc, dim, gSunDir, gSunCosR, gFlare) +
            bodyFlare(fc, dim, gMoonDir, gMoonCosR, gMoonFlare);
 }
+// The camera ray through a display position (pixels, fractional), as the stars
+// build theirs
+float3 textRay(float2 px)
+{
+    const float2 uv = px / float2(gDim);
+    return normalize(gCamFwd + gCamRight * ((uv.x * 2.0f - 1.0f) * gTanH * gAspect) +
+                     gCamUp * ((1.0f - uv.y * 2.0f) * gTanH));
+}
+
+// -- THE 3D SETTINGS' SWITCHES (user 2026-10-07: "put this icon underneath the
+//    sliders on the left. show a red voxel when off and a green voxel when on",
+//    then "add a fps, fullscreen, crosshair, extra info ... and a coords button")
+// Six switches in a row, each an icon over its word over a voxel. The icons and the
+// words never change, so they live HERE rather than in the slots: the whole row is
+// three slots -- an icon strip (pad0 = 3), a word strip (pad0 = 4) and a voxel strip
+// (pad0 = 2) -- where six icons alone would have taken twelve of the twenty-five.
+// Item i is the cells [i * pitch, (i + 1) * pitch) along the strip (pitch = pad1,
+// in the slot's own cells), its picture centred in that; bits[0].x is the item ids,
+// four bits each; bits[0].y the items drawn in gold (the one under the crosshair).
+// The icons are pixelarticons (MIT): compass and fullscreen (the user's own), speed-fast, plus,
+// circle-info, map-pin -- row r is a word, bit c column c. The words are holotext.h's
+// face, six rows of two words, kToggleWordW cells wide.
+static const uint kToggleIcon[6 * 24] = {
+    // compass -- the user's own SVG (2026-10-07: "use this for compass")
+    0x000000u, 0x000000u, 0x03FFC0u, 0x03FFC0u, 0x0C0330u, 0x0C0330u, 0x30030Cu, 0x30030Cu,
+    0x3C3C0Cu, 0x3C3C0Cu, 0x33C00Cu, 0x33C00Cu, 0x30003Cu, 0x30003Cu, 0x3F03CCu, 0x3F03CCu,
+    0x30CC0Cu, 0x30CC0Cu, 0x0CCC30u, 0x0CCC30u, 0x03FFC0u, 0x03FFC0u, 0x000000u, 0x000000u,
+    // speed-fast
+    0x000000u, 0x000000u, 0x000000u, 0x000000u, 0x000000u, 0x007E00u, 0x007E00u, 0x0C01E0u,
+    0x0C01E0u, 0x030018u, 0x030018u, 0x60C006u, 0x60C006u, 0x603C06u, 0x603C06u, 0x603C06u,
+    0x603C06u, 0x180018u, 0x180018u, 0x000000u, 0x000000u, 0x000000u, 0x000000u, 0x000000u,
+    // fullscreen -- the user's own SVG, a monitor (2026-10-07: "use this for full screen"; was expand)
+    0x000000u, 0x000000u, 0x0FFFF0u, 0x0FFFF0u, 0x30000Cu, 0x30000Cu, 0x30000Cu, 0x30000Cu,
+    0x30000Cu, 0x30000Cu, 0x30000Cu, 0x30000Cu, 0x30000Cu, 0x30000Cu, 0x30000Cu, 0x30000Cu,
+    0x0FFFF0u, 0x0FFFF0u, 0x001800u, 0x001800u, 0x00FF00u, 0x00FF00u, 0x000000u, 0x000000u,
+    // plus -- the crosshair's (user 2026-10-07: "give me a cross icon for the cross hair voxel"; was target)
+    0x000000u, 0x000000u, 0x000000u, 0x000000u, 0x001800u, 0x001800u, 0x001800u, 0x001800u,
+    0x001800u, 0x001800u, 0x001800u, 0x0FFFF0u, 0x0FFFF0u, 0x001800u, 0x001800u, 0x001800u,
+    0x001800u, 0x001800u, 0x001800u, 0x001800u, 0x000000u, 0x000000u, 0x000000u, 0x000000u,
+    // circle-info
+    0x000000u, 0x000000u, 0x03FFC0u, 0x03FFC0u, 0x0C0030u, 0x0C0030u, 0x30000Cu, 0x30180Cu,
+    0x30180Cu, 0x30000Cu, 0x30000Cu, 0x30180Cu, 0x30180Cu, 0x30180Cu, 0x30180Cu, 0x30180Cu,
+    0x30180Cu, 0x30000Cu, 0x0C0030u, 0x0C0030u, 0x03FFC0u, 0x03FFC0u, 0x000000u, 0x000000u,
+    // map-pin
+    0x000000u, 0x000000u, 0x01FF80u, 0x01FF80u, 0x060060u, 0x060060u, 0x183C18u, 0x183C18u,
+    0x18C318u, 0x18C318u, 0x18C318u, 0x18C318u, 0x183C18u, 0x183C18u, 0x060060u, 0x060060u,
+    0x060060u, 0x018180u, 0x018180u, 0x006600u, 0x006600u, 0x001800u, 0x001800u, 0x000000u,
+};
+static const uint kToggleWord[6 * 12] = {
+    0x00000000u, 0x00000000u, 0x8E3DB38Eu, 0x000001E7u, 0xC9455441u, 0x00000030u, 0x093D5441u, 0x00000186u, 0xDE05538Eu, 0x000000F3u, 0x00040000u, 0x00000000u,   // compass
+    0x0000000Cu, 0x00000000u, 0x0001E3C2u, 0x00000000u, 0x0000344Fu, 0x00000000u, 0x000183C2u, 0x00000000u, 0x0000F042u, 0x00000000u, 0x00000040u, 0x00000000u,   // fps
+    0x0018600Cu, 0x00000000u, 0x9E104442u, 0x03CE38D3u, 0x4310444Fu, 0x045F7C30u, 0x58104442u, 0x04410410u, 0x8F38E782u, 0x044E3813u, 0x00000000u, 0x00000000u,   // fullscreen
+    0x40000000u, 0x00001000u, 0x5E78E34Eu, 0x000D00E0u, 0xC30D10C1u, 0x00031093u, 0x58611041u, 0x00011094u, 0x4F3CE04Eu, 0x000111E4u, 0x00000000u, 0x00000000u,   // crosshair
+    0x00002000u, 0x000C0040u, 0x0E34F24Eu, 0x03823C00u, 0x090C219Fu, 0x044F4440u, 0x09042181u, 0x04424440u, 0x1E04C24Eu, 0x03824440u, 0x00000000u, 0x00000000u,   // extra info
+    0x10000000u, 0x00000000u, 0x9034E38Eu, 0x00000007u, 0xDE0D1441u, 0x00000000u, 0x11051441u, 0x00000006u, 0xDE04E38Eu, 0x00000003u, 0x00000000u, 0x00000000u,   // coords
+};
+static const uint kToggleWordW[6] = {41, 17, 59, 53, 59, 35};
+
+// -- THE KEYBIND LIST (user 2026-10-07: "on the furthest right side I want you to
+//    create a keybind list out of text. this is all taking place in the 3d menu",
+//    then "let the player hover over the action text ... select the text, and type a
+//    new button", and "seperate the dev keybinds from the player keybinds") --
+// pad0 = 5: hg.count lines of gKeyText (the host writes them -- player keys, then the
+// dev section), holotext's face, a line every pad1 cells, org the top-left. The key
+// column is drawn in the menu's gold, the action in the tint. Line bits[0].z - 1 is
+// LIFTED (2.5 cm up and 6 cm toward the viewer at asfloat(bits[0].w) = 1, the slider
+// rows' hover), and line bits[1].x - 1 is all gold (hovered or waiting for a key).
+// -- KEYLIST (generated by tools/keylist_table.py from keybinds.h -- rerun it, do not edit) --
+static const int kKeyRowsMax = 32;
+static const int kKeyRowChars = 32;
+static const int kKeyCols = 13;   // the key column; the action follows
+static const uint kKeyFont[44] = {   // _abcdefghijklmnopqrstuvwxyz0123456789+(),-.:
+    0x00000000u, 0x01E4A5C0u, 0x00F8BC21u, 0x00E085C0u, 0x01E8FA10u, 0x00E0FDC0u, 0x00213C4Cu, 0x1F0F47C0u,
+    0x0118BC21u, 0x00421004u, 0x0C942008u, 0x00D19521u, 0x00E21086u, 0x015AD760u, 0x0118C5E0u, 0x00E8C5C0u,
+    0x0217C5E0u, 0x210F47C0u, 0x00108DA0u, 0x00FC0FC0u, 0x00C109E2u, 0x01E8C620u, 0x00454620u, 0x00AAD620u,
+    0x00931920u, 0x1F0F4620u, 0x01F123E0u, 0x00E9D72Eu, 0x00E210C4u, 0x01F1322Eu, 0x00F83A0Fu, 0x00847D29u,
+    0x00F83C3Fu, 0x00E8BC2Eu, 0x0042221Fu, 0x00E8BA2Eu, 0x00E87A2Eu, 0x00023880u, 0x00821088u, 0x00221082u,
+    0x04400000u, 0x000F8000u, 0x00400000u, 0x00400080u,
+};
+// -- KEYLIST END --
+uint keyChar(int line, int c)
+{
+    const uint i = uint(line * kKeyRowChars + c);
+    const uint4 q = gKeyText[i >> 4];
+    const uint k = (i >> 2) & 3u;
+    const uint w = (k == 0u) ? q.x : ((k == 1u) ? q.y : ((k == 2u) ? q.z : q.w));
+    return (w >> (8u * (i & 3u))) & 255u;
+}
+
+// the list on the plane through `org`, at (u, v) in cells: line `only` alone if it
+// is >= 0, every line but `skip` otherwise
+bool keyAt(V2Holo hg, float3 org, float3 d, float tMax, int only, int skip)
+{
+    const float3 n = cross(hg.right, hg.up);
+    const float dn = dot(d, n);
+    if (abs(dn) < 1e-6f)
+        return false;
+    const float t = dot(org - gTextEye, n) / dn;
+    if (t <= 1e-4f || t >= tMax)
+        return false;
+    const float3 lp = gTextEye + d * t - org;
+    const float u = dot(lp, hg.right) / hg.cell;
+    const float v = -dot(lp, hg.up) / hg.cell;
+    if (u < 0.0f || v < 0.0f)
+        return false;
+    const int line = int(v / hg.pad1);
+    if (line >= int(hg.count) || line >= kKeyRowsMax || (only >= 0 && line != only) || line == skip)
+        return false;
+    const int row = int(v - float(line) * hg.pad1);
+    if (row >= kHoloRows)
+        return false;
+    const int cell = int(u);
+    const int gi = cell / kHoloAdvance;
+    if (gi >= kKeyRowChars)
+        return false;
+    const int cx = cell - gi * kHoloAdvance;
+    if (cx >= kHoloCols)
+        return false;
+    return ((kKeyFont[keyChar(line, gi)] >> uint(row * kHoloCols + cx)) & 1u) != 0u;
+}
+
+bool keyText(V2Holo hg, float3 d, float tMax)
+{
+    const int lifted = int(hg.bits[0].z) - 1;
+    if (lifted >= 0)
+    {
+        const float l = asfloat(hg.bits[0].w);
+        const float3 up = hg.org + hg.up * (0.025f * l) + cross(hg.right, hg.up) * (0.06f * l);
+        if (keyAt(hg, up, d, tMax, lifted, -1))
+            return true;
+    }
+    return keyAt(hg, hg.org, d, tMax, -1, lifted);
+}
+
+// Which item of a strip (u, v) falls in (-1 none), and whether it is lit there.
+bool stripCell(V2Holo hg, float u, float v, out int item)
+{
+    item = -1;
+    if (u < 0.0f || v < 0.0f)
+        return false;
+    const int gi = int(u / hg.pad1);
+    if (gi >= int(hg.count))
+        return false;
+    item = gi;
+    const uint id = (hg.bits[0].x >> (4u * uint(gi))) & 15u;
+    const float lu = u - float(gi) * hg.pad1;
+    const bool icons = hg.pad0 < 3.5f;
+    const float w = icons ? 24.0f : float(kToggleWordW[id]);
+    const float x = floor(lu - 0.5f * (hg.pad1 - w));
+    const int r = int(v);
+    if (x < 0.0f || x >= w || r >= (icons ? 24 : kHoloRows))
+        return false;
+    const uint c = uint(x);
+    if (icons)
+        return ((kToggleIcon[id * 24u + uint(r)] >> c) & 1u) != 0u;
+    const uint word = kToggleWord[id * 12u + uint(r) * 2u + (c >> 5)];
+    return ((word >> (c & 31u)) & 1u) != 0u;
+}
+
+// Is word `s` lit at the end of this ray, nearer than tMax? (holoNearest's own
+// cell arithmetic -- org is the TOP-LEFT corner, v counts down the rows.)
+bool textCell(V2Holo hg, float3 d, float tMax)
+{
+    if (hg.pad0 > 4.5f)
+        return keyText(hg, d, tMax);   // the keybind list: its own planes (one line may be lifted)
+    const float3 n = cross(hg.right, hg.up);
+    const float dn = dot(d, n);
+    if (abs(dn) < 1e-6f)
+        return false;
+    const float t = dot(hg.org - gTextEye, n) / dn;
+    if (t <= 1e-4f || t >= tMax)
+        return false;
+    const float3 lp = gTextEye + d * t - hg.org;
+    const float u = dot(lp, hg.right) / hg.cell;
+    const float v = -dot(lp, hg.up) / hg.cell;
+    if (hg.pad0 > 2.5f)
+    {
+        int item;
+        return stripCell(hg, u, v, item);
+    }
+    // A BITMAP (pad0 = 1): `count` columns by pad1 rows, bit (row * count + col)
+    // running through all twelve words
+    if (hg.pad0 > 0.5f)
+    {
+        if (v < 0.0f || v >= hg.pad1 || u < 0.0f || u >= float(hg.count))
+            return false;
+        const uint i = uint(v) * hg.count + uint(u);
+        const uint4 bw = hg.bits[i >> 7];
+        const uint bk = (i >> 5) & 3u;
+        const uint b = (bk == 0u) ? bw.x : ((bk == 1u) ? bw.y : ((bk == 2u) ? bw.z : bw.w));
+        return ((b >> (i & 31u)) & 1u) != 0u;
+    }
+    if (v < 0.0f || v >= float(kHoloRows) || u < 0.0f)
+        return false;
+    const int cell = int(u);
+    const int gi = cell / kHoloAdvance;
+    if (gi >= int(hg.count))
+        return false;
+    const int cx = cell - gi * kHoloAdvance;
+    if (cx >= kHoloCols)
+        return false;
+    const uint4 w = hg.bits[gi >> 2];
+    const int k = gi & 3;
+    const uint bits = (k == 0) ? w.x : ((k == 1) ? w.y : ((k == 2) ? w.z : w.w));
+    return ((bits >> uint(int(v) * kHoloCols + cx)) & 1u) != 0u;
+}
+
+// THE SWITCHES' VOXELS (pad0 = 2): `count` cubes `cell` on a side, the first
+// centred on org and the rest pad1 metres apart along `right`. Green (the tint)
+// where bits[0].x has the item's bit, else the colour in bits[1].xyz. The face a
+// ray enters through is shaded -- top full, the sides less -- so each reads as a
+// block and not a square. Returns the nearest hit's colour.
+bool voxelCell(V2Holo hg, float3 d, float tMax, out float3 col)
+{
+    col = float3(0.0f);
+    const float3 fw = cross(hg.right, hg.up);
+    float3 rd = float3(dot(d, hg.right), dot(d, hg.up), dot(d, fw));
+    rd.x = abs(rd.x) < 1e-7f ? 1e-7f : rd.x;
+    rd.y = abs(rd.y) < 1e-7f ? 1e-7f : rd.y;
+    rd.z = abs(rd.z) < 1e-7f ? 1e-7f : rd.z;
+    const float3 h = float3(0.5f * hg.cell);
+    const float3 off = asfloat(hg.bits[1].xyz);
+    float best = tMax;
+    bool hit = false;
+    for (int i = 0; i < int(hg.count); ++i)
+    {
+        // ITS HOVER (user 2026-10-07: "make the single voxels hover as well when the
+        // cursor is hovering"): 0..255 a byte, items 0-3 in bits[0].y and 4-7 in
+        // bits[0].z, already eased -- 2.5 cm up and 6 cm toward you at full, the
+        // slider rows' lift (fw is right x up, which points at the viewer)
+        const uint lw = i < 4 ? hg.bits[0].y : hg.bits[0].z;
+        const float lift = float((lw >> (8u * uint(i & 3))) & 255u) / 255.0f;
+        const float3 o = gTextEye - (hg.org + hg.right * (hg.pad1 * float(i)) + hg.up * (0.025f * lift) +
+                                     fw * (0.06f * lift));
+        const float3 ro = float3(dot(o, hg.right), dot(o, hg.up), dot(o, fw));
+        const float3 t0 = (-h - ro) / rd, t1 = (h - ro) / rd;
+        const float3 tn = min(t0, t1), tf = max(t0, t1);
+        const float tIn = max(max(tn.x, tn.y), tn.z), tOut = min(min(tf.x, tf.y), tf.z);
+        if (tIn >= tOut || tIn <= 1e-4f || tIn >= best)
+            continue;
+        best = tIn;
+        hit = true;
+        const int ax = (tn.x >= tn.y && tn.x >= tn.z) ? 0 : (tn.y >= tn.z ? 1 : 2);
+        const float shade = ax == 1 ? (rd.y < 0.0f ? 1.0f : 0.45f) : (ax == 0 ? 0.62f : 0.80f);
+        col = (((hg.bits[0].x >> uint(i)) & 1u) != 0u ? hg.tint : off) * shade;
+    }
+    return hit;
+}
+
+// How much of display pixel `pix` the words cover (0..1), and in which tint. One
+// ray at the centre finds a word that is near at all; only then the four.
+float textCover(int2 pix, float sceneZ, out float3 tint)
+{
+    tint = float3(0.0f);
+    const float2 c = float2(pix) + 0.5f;
+    const float3 d0 = textRay(c);
+    const float fz = max(1e-4f, dot(d0, gCamFwd));
+    const float tMax = sceneZ / fz;   // the scene's distance along this ray
+    float cover = 0.0f;
+    for (int s = 0; s < int(gTextCount); ++s)
+    {
+        const V2Holo hg = gText[s];
+        if (hg.pad0 > 1.5f && hg.pad0 < 2.5f)
+        {
+            float vh = 0.0f;
+            float3 vc = float3(0.0f), cq;
+            [unroll]
+            for (int q = 0; q < 4; ++q)
+            {
+                const float2 o = float2((q & 1) != 0 ? 0.25f : -0.25f, (q & 2) != 0 ? 0.25f : -0.25f);
+                const float3 dq = textRay(c + o);
+                if (voxelCell(hg, dq, sceneZ / max(1e-4f, dot(dq, gCamFwd)), cq))
+                {
+                    vh += 0.25f;
+                    vc += cq;
+                }
+            }
+            if (vh > cover)
+            {
+                cover = vh;
+                tint = vc / (4.0f * vh);
+            }
+            continue;
+        }
+        const bool keys = hg.pad0 > 4.5f;
+        const bool strip = !keys && hg.pad0 > 2.5f;
+        const bool bitmap = !keys && !strip && hg.pad0 > 0.5f;
+        // NEAR THE WORD AT ALL? the centre ray's place on the plane, a cell of slack
+        const float3 n = cross(hg.right, hg.up);
+        const float dn = dot(d0, n);
+        if (abs(dn) < 1e-6f)
+            continue;
+        const float t0 = dot(hg.org - gTextEye, n) / dn;
+        if (t0 <= 1e-4f || t0 >= tMax * 1.02f)
+            continue;
+        const float3 lp = gTextEye + d0 * t0 - hg.org;
+        const float u = dot(lp, hg.right) / hg.cell, v = -dot(lp, hg.up) / hg.cell;
+        const float wCells = keys ? float(32 * kHoloAdvance)
+                                  : (strip ? hg.pad1 * float(hg.count)
+                                           : (bitmap ? float(hg.count) : float(hg.count * kHoloAdvance)));
+        const float hCells = keys ? hg.pad1 * float(hg.count)
+                                  : (strip ? (hg.pad0 < 3.5f ? 24.0f : float(kHoloRows))
+                                           : (bitmap ? hg.pad1 : float(kHoloRows)));
+        const float slack = keys ? 12.0f : 1.0f;   // a lifted list line stands off its plane
+        if (u < -slack || v < -slack || v > hCells + slack || u > wCells + slack)
+            continue;
+        float hit = 0.0f;
+        [unroll]
+        for (int q = 0; q < 4; ++q)
+        {
+            const float2 o = float2((q & 1) != 0 ? 0.25f : -0.25f, (q & 2) != 0 ? 0.25f : -0.25f);
+            if (textCell(hg, textRay(c + o), tMax))
+                hit += 0.25f;
+        }
+        if (hit > cover)
+        {
+            cover = hit;
+            tint = hg.tint;
+            // the strip's item under the crosshair is drawn in the menu's gold
+            if (strip)
+            {
+                const int gi = int(max(u, 0.0f) / hg.pad1);
+                if (((hg.bits[0].y >> uint(gi)) & 1u) != 0u)
+                    tint = max(hg.tint.r, max(hg.tint.g, hg.tint.b)) * float3(1.0f, 0.72f, 0.25f);
+            }
+            // the keybind list's KEY column in gold, its action in the tint
+            if (keys && (int(max(u, 0.0f)) / kHoloAdvance < kKeyCols ||
+                         int(max(v, 0.0f) / hg.pad1) == int(hg.bits[1].x) - 1))
+                // THE MENU'S GOLD AT THE TINT'S BRIGHTNESS, not the tint times gold: a
+                // gold tint (all the settings' text since 2026-10-07) times gold is orange
+                tint = max(hg.tint.r, max(hg.tint.g, hg.tint.b)) * float3(1.0f, 0.72f, 0.25f);
+        }
+    }
+    return cover;
+}
+
+// THE GLASS -- see V2Glass. The camera ray against each run's box (a slab test in
+// the run's own axes), the nearest one in front of the scene. What it shows there,
+// already exposed: a dark grey body, a lighter line on every 10 cm voxel's seam so
+// the run reads as voxels, and a Fresnel sheen that grows toward grazing -- the
+// three things that make a dark pane read as glass. Returns its opacity, 0 or
+// kGlassAlpha.
+static const float kGlassVoxM = 0.1f;   // VOXEL_M
+static const float kGlassAlpha = 0.5f;  // "50% transparent"
+static const float3 kGlassBody = float3(0.030f, 0.031f, 0.034f);
+static const float3 kGlassSeam = float3(0.10f, 0.10f, 0.11f);
+static const float3 kGlassSheen = float3(0.55f, 0.57f, 0.60f);
+float glassCover(float3 d, float tMax, out float3 tint)
+{
+    tint = float3(0.0f);
+    float best = tMax;
+    float a = 0.0f;
+    for (int s = 0; s < int(gGlassCount); ++s)
+    {
+        const V2Glass g = gGlass[s];
+        const float3 fw = cross(g.right, g.up);
+        const float3 o = gTextEye - g.c;
+        const float3 ro = float3(dot(o, g.right), dot(o, g.up), dot(o, fw));
+        float3 rd = float3(dot(d, g.right), dot(d, g.up), dot(d, fw));
+        rd.x = abs(rd.x) < 1e-7f ? 1e-7f : rd.x;
+        rd.y = abs(rd.y) < 1e-7f ? 1e-7f : rd.y;
+        rd.z = abs(rd.z) < 1e-7f ? 1e-7f : rd.z;
+        const float3 h = float3(0.5f * g.n, 0.5f, 0.5f) * kGlassVoxM;
+        const float3 t0 = (-h - ro) / rd, t1 = (h - ro) / rd;
+        const float3 tn = min(t0, t1), tf = max(t0, t1);
+        const float tIn = max(max(tn.x, tn.y), tn.z), tOut = min(min(tf.x, tf.y), tf.z);
+        if (tIn >= tOut || tIn <= 1e-4f || tIn >= best)
+            continue;
+        best = tIn;
+        // the face the ray came in through, and how far the point is from a seam on it
+        const int ax = (tn.x >= tn.y && tn.x >= tn.z) ? 0 : (tn.y >= tn.z ? 1 : 2);
+        const float3 f = frac((ro + rd * tIn + h) / kGlassVoxM);
+        const float3 seamM = min(f, 1.0f - f) * kGlassVoxM;
+        float seam = 1e9f;
+        if (ax != 0)
+            seam = min(seam, seamM.x);
+        if (ax != 1)
+            seam = min(seam, seamM.y);
+        if (ax != 2)
+            seam = min(seam, seamM.z);
+        const float line = 1.0f - smoothstep(0.003f, 0.006f, seam);
+        const float3 nrm = ax == 0 ? g.right : (ax == 1 ? g.up : fw);
+        const float k = 1.0f - abs(dot(d, nrm));
+        const float fres = 0.04f + 0.96f * k * k * k * k * k;
+        tint = kGlassBody + kGlassSeam * line + kGlassSheen * fres;
+        a = kGlassAlpha;
+    }
+    return a;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 tid: SV_DispatchThreadID)
 {
@@ -477,7 +912,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         if (night > 0.0f)
         {
             const float2 uv = (float2(at) + 0.5f) / float2(gDim);
-            const float vis = gStarVis.SampleLevel(gFlareSamp, uv, 0.0f);
+            const float vis = gStarVis.SampleLevel(gFlareSamp, renderUv(uv), 0.0f);
             if (vis > 0.002f)
             {
                 const float sx = (uv.x * 2.0f - 1.0f) * gTanH * gAspect;
@@ -489,8 +924,35 @@ void main(uint3 tid: SV_DispatchThreadID)
         }
     }
     {
-        const float4 hg = gHolo.SampleLevel(gFlareSamp, (float2(at) + 0.5f) / float2(gDim), 0.0f);
+        const float4 hg = gHolo.SampleLevel(gFlareSamp, renderUv((float2(at) + 0.5f) / float2(gDim)), 0.0f);
         c = c * (1.0f - hg.a) + hg.rgb;   // premultiplied, so a filtered edge fades instead of darkening
+    }
+    // THE WORDS (stack counts, ammo, the sound sliders' numbers, cinema names) --
+    // see gTextCB. Emitters as they were traced: the tint IS the radiance, so it
+    // goes in before the curve at the same exposure as everything else.
+    if (gTextCount > 0u || gGlassCount > 0u)
+    {
+        uint dw, dh;
+        gFlareDepth.GetDimensions(dw, dh);
+        const float2 ruv = renderUv((float2(tid.xy) + 0.5f) / float2(gDim));
+        const int2 rt = clamp(int2(ruv * float2(dw, dh)), int2(0, 0), int2(int(dw) - 1, int(dh) - 1));
+        const float dz = gFlareDepth.Load(int3(rt, 0));
+        // the inverse of ndcDepth: 1 is the sky (nothing to hide behind)
+        const float sceneZ = dz >= 1.0f ? 1e30f
+                                        : gTextNear / max(1e-6f, 1.0f - dz * (gTextFar - gTextNear) / gTextFar);
+        // THE GLASS FIRST, so a word in front of it is not dimmed by it
+        if (gGlassCount > 0u)
+        {
+            const float3 d = textRay(float2(tid.xy) + 0.5f);
+            float3 gt;
+            const float ga = glassCover(d, sceneZ / max(1e-4f, dot(d, gCamFwd)), gt);
+            if (ga > 0.0f)
+                c = lerp(c, gt, ga);
+        }
+        float3 tint = float3(0.0f);
+        const float cover = gTextCount > 0u ? textCover(int2(tid.xy), sceneZ, tint) : 0.0f;
+        if (cover > 0.0f)
+            c = lerp(c, tint * exposure, cover);
     }
 
     // -- BLOOM, BEFORE THE CURVE AND NOT AFTER ------------------------------

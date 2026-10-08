@@ -209,6 +209,8 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
     if (renderW == w_ && renderH == h_ && outW == ow_ && outH == oh_) return;
     w_ = renderW;
     h_ = renderH;
+    aw_ = renderW;   // the whole film until setActiveSize says otherwise
+    ah_ = renderH;
     ow_ = outW;
     oh_ = outH;
 
@@ -378,7 +380,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // and the viewer's altitude permanently one rebuild stale.
     p.sky.atmoOn = (atmo_ && atmo_->active()) ? 1.0f : 0.0f;
     p.sky.atmoViewHeight = atmo_ ? atmo_->viewHeightKm() : kAtmoGroundR;
-    p.dim = uint2(uint32_t(w_), uint32_t(h_));
+    p.dim = uint2(uint32_t(aw_), uint32_t(ah_));   // the active subrect -- see setActiveSize
     p.frame = frame_;
     p.tick = tick_;
     p.seed = cfg.seed;
@@ -734,7 +736,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     };
 
     auto var = trace_->getRootVar();
-    bindTrace(var, uint2(uint32_t(w_), uint32_t(h_)));
+    bindTrace(var, uint2(uint32_t(aw_), uint32_t(ah_)));
 
 #if V2_HAS_SHARC
     // -- the hash cache: update, resolve, and only then render ------------
@@ -772,7 +774,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         // One path per 5x5 block: 4 % of the pixels, which the SDK's
         // integration guide recommends as the starting point and which is
         // enough to cover the screen over a second of frames.
-        sharcUpdate_->execute(ctx, uint32_t((w_ + 4) / 5), uint32_t((h_ + 4) / 5));
+        sharcUpdate_->execute(ctx, uint32_t((aw_ + 4) / 5), uint32_t((ah_ + 4) / 5));
         ctx->uavBarrier(sharc_->accumBuffer());
         ctx->uavBarrier(sharc_->hashBuffer());
 
@@ -807,12 +809,12 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // ...and the camera pass is restored to the frame's own size, because
     // bindTrace above left p.dim holding the training grid.
     if (nrcSdkOn_ && nrcSdk_ && nrcSdk_->configured())
-        bindTrace(var, uint2(uint32_t(w_), uint32_t(h_)));
+        bindTrace(var, uint2(uint32_t(aw_), uint32_t(ah_)));
 #endif
 
     {
         FALCOR_PROFILE(ctx, "camera");
-        trace_->execute(ctx, uint32_t(w_), uint32_t(h_));
+        trace_->execute(ctx, uint32_t(aw_), uint32_t(ah_));
     }
 
     // RESAMPLE WHAT THAT SAMPLE FOUND, per SAMPLE and not per frame. The
@@ -891,7 +893,16 @@ bool Tracer::reconstruct(Falcor::RenderContext *ctx, Dlss &dlss) {
     in.jitterX = -lastJitter_.x;
     in.jitterY = -lastJitter_.y;
     in.reset = resetHistory_;
+    in.subW = uint32_t(aw_);   // the subrect traced this frame -- see setActiveSize
+    in.subH = uint32_t(ah_);
     const bool ok = dlss.evaluate(ctx, in);
+    if (!ok) {   // said once: a refused subrect falls back to the raw film (dynamic resolution)
+        static int told = 0;
+        if (told++ < 3)
+            std::printf("dlss: evaluate refused at %dx%d of %dx%d -- %s (range %ux%u .. %ux%u)\n", aw_, ah_, w_, h_,
+                        dlss.status().c_str(), dlss.rangeMin().x, dlss.rangeMin().y, dlss.rangeMax().x,
+                        dlss.rangeMax().y);
+    }
     resetHistory_ = false;
     return ok;
 }
@@ -1028,6 +1039,12 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     var["gSrc"] = src;
     var["gDst"] = display_;
     var["gTonemapCB"]["gDim"] = dim;
+    // WHERE THE TRACED SUBRECT ENDS in the render-sized textures the map reads at
+    // display resolution (depth, hologram, star sight): uv scale, and the last
+    // texel centre a bilinear tap may reach without reading past what was traced
+    var["gTonemapCB"]["gRenderUv"] =
+        float4(float(aw_) / float(maxi(1, w_)), float(ah_) / float(maxi(1, h_)),
+               (float(aw_) - 0.5f) / float(maxi(1, w_)), (float(ah_) - 0.5f) / float(maxi(1, h_)));
     var["gTonemapCB"]["gCrt"] = crt;
     var["gTonemapCB"]["gExposure"] = cfg.exposure;
     var["gTonemapCB"]["gToe"] = cfg.shadowLift;
@@ -1045,6 +1062,27 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     var["gStarColour"] = stars_.colour();
     var["gStarCells"] = stars_.cells();
     var["gStarVis"].setTexture(starVis_);
+    // THE IN-WORLD WORDS, drawn by the tone map after the denoiser (2026-10-07) --
+    // the slots the trace used to read, the eye they were placed for, and the
+    // depth mapping that lets the scene hide them. See gTextCB in Tonemap.cs.slang.
+    // LIVE SLOTS PACKED TO THE FRONT, and their count: the shader loops over those
+    // only, so a frame with no word costs the tone map one compare a pixel
+    V2Holo live[kHoloSlots] = {};
+    uint32_t nLive = 0;
+    for (int i = 0; i < kHoloSlots; ++i)
+        if (holo[i].cell > 0.0f && holo[i].count > 0u) live[nLive++] = holo[i];
+    var["gTextCB"]["gText"].setBlob(live, sizeof(live));
+    var["gTextCB"]["gTextCount"] = nLive;
+    V2Glass liveGlass[kGlassBoxes] = {};
+    uint32_t nGlass = 0;
+    for (int i = 0; i < kGlassBoxes; ++i)
+        if (glass[i].n > 0.0f) liveGlass[nGlass++] = glass[i];
+    var["gTextCB"]["gGlass"].setBlob(liveGlass, sizeof(liveGlass));
+    var["gTextCB"]["gGlassCount"] = nGlass;
+    var["gTextCB"]["gKeyText"].setBlob(keyText, sizeof(keyText));   // the 3D menu's keybind list
+    var["gTextCB"]["gTextEye"] = flareCam_.pos;
+    var["gTextCB"]["gTextNear"] = kDepthNear;
+    var["gTextCB"]["gTextFar"] = kDepthFar;
     var["gTonemapCB"]["gSkyTime"] = skyTime;
     var["gTonemapCB"]["gStarTime"] = waterTime;
     var["gFlareSamp"] = ddgiSampler_;

@@ -648,24 +648,13 @@ void main(uint3 tid: SV_DispatchThreadID)
         // NO ALBEDO AND NO SPECULAR IN THE GUIDES. The denoiser demodulates by
         // albedo and a light has none worth dividing out; this is the same entry
         // the bulb makes a few lines below, and for the same reason.
-        if (depth == 0)
-        {
-            const HoloHit hg = holoNearest(o, d, h.hit ? h.t : 1e30f);
-            if (hg.hit)
-            {
-                primaryDist = hg.t;
-                gViewZ = dot(hg.p - c.pos, c.w);
-                gNormal = hg.n;
-                gAlbedo = float3(0.0f);
-                gSpecular = float3(0.0f);
-                gRough = 1.0f;
-                demodAlbedo = float3(1.0f);
-                wDiff = 1.0f;
-                L += beta * hg.emit;
-                Lemit += beta * hg.emit;
-                break;
-            }
-        }
+        // -- ...AND NOW THEY ARE NOT TRACED AT ALL (2026-10-07, user: "removing the
+        //    ghost from the numbers ... I want clean numbers when they change"). A
+        //    word drawn here went through Ray Reconstruction, whose history faded the
+        //    old number out under the new one. The tone map draws the words now,
+        //    after the denoiser and at display resolution, against this pass's
+        //    depth -- see gTextCB in Tonemap.cs.slang. holoNearest stays for any
+        //    caller that wants a word IN the light transport; none does.
 
         if (inWater)
         {

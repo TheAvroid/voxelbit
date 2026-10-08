@@ -726,7 +726,9 @@ static const float3 kHurtRed = float3(1.0f, 0.07f, 0.055f);
 // an animal is a few hundred, so the same radiance would be a flare.
 static const float kHurtNits = 6.0f;
 
-static const int kHoloSlots = 11;     // four pause-room buttons + the hand + four dropped stacks + the cinema name
+static const int kHoloSlots = 25;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen
+static const int kHoloMenu0 = 11;     // the 3D settings (2026-10-07): seven knob numbers, then seven row labels
+static const int kHoloMenus = 14;     // (three controls rows and four sound rows -- kSliderRows on the host)
 static const int kHoloHand = 4;       // ...and which one the hand's is
 static const int kHoloDrop0 = 5;      // the x-number over a stack on the ground (2026-09-28)
 static const int kHoloDrops = 4;      // ...and how many can show at once -- the nearest
@@ -773,6 +775,23 @@ struct V2Holo
     // at the TOP and col 0 at the LEFT. v1's GLYPH5 packs its digits the same
     // way, 25 bits to a 5x5 cell.
     uint4 bits[3];
+};
+
+// THE GLASS HALF OF A 3D SETTINGS SLIDER (user 2026-10-07: "on the right side of
+// the slider in the 3d settings, can you make the voxels 50% transparent and dark
+// grey. it needs to read like glass. while the left side is still gold") -- the run
+// of `n` 10 cm voxels right of the knob, one voxel high and deep, centred on c along
+// `right`. The trace has no glass, so the tone map draws it after the denoiser, the
+// way it draws the words: see glassCover in Tonemap.cs.slang. n = 0 is off.
+static const int kGlassBoxes = 7;     // one a row -- kSliderRows on the host
+struct V2Glass
+{
+    float3 c;
+    float n;
+    float3 right;
+    float pad0;
+    float3 up;
+    float pad1;
 };
 
 // ---------------------------------------------------------------------------

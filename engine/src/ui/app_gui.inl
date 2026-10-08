@@ -60,9 +60,12 @@
     // arrays below and the placement loop all have to agree about it. They
     // disagreed for a while when there were three and it was spelled out in
     // five places.
-    static constexpr int kCards = 4;
+    // FIVE SINCE 2026-10-07: the keybinds left controls for a box of their own
+    // (user: "seperate the keybinds from the controls menu"), index 4, stacked
+    // under controls in the left column.
+    static constexpr int kCards = 5;
     // Each box's height as it was LAST frame -- see the placement block.
-    float cardH_[kCards] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float cardH_[kCards] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     // ...AND HOW WIDE, for the same reason and read the same way.
     //
     // (user 2026-09-22: "bring the right side of the ui boxes over to the left
@@ -74,15 +77,15 @@
     // eleven. Everything past it was empty box. The constraint is a CEILING now
     // rather than a fixed size, so AlwaysAutoResize fits each card to its own
     // widest row and the placement reads the result back here.
-    float cardW_[kCards] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float cardHWas_[kCards] = {-1.0f, -1.0f, -1.0f, -1.0f};   // ...and the frame before
+    float cardW_[kCards] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    float cardHWas_[kCards] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f};   // ...and the frame before
     // THE SCREEN THE PLACEMENT WAS WORKED OUT FOR. A latched placement is four
     // absolute positions derived from these two numbers, so they are part of
     // it -- see the re-place test in the panel.
     float menuFbW_ = -1.0f, menuFbH_ = -1.0f;
     // Where each box's top edge was, and how tall the heading is -- the two
     // things that let the word sit on the boxes. See the header placement.
-    float cardY_[kCards] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float cardY_[kCards] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
     float headH_ = 0.0f;
 
     // -- A LINE THAT READS WITH NOTHING BEHIND IT ---------------------

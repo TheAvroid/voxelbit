@@ -457,6 +457,8 @@ const Flag kFlags[] = {
     {{"--ambience"}, V2_FLAG { argFloat(argc, argv, i, &o->ambience); return Took; }},
     {{"--no-sound"}, V2_FLAG { o->soundOn = false; return Took; }},
     {{"--no-wind"}, V2_FLAG { o->windOn = false; return Took; }},
+    {{"--no-dynres"}, V2_FLAG { o->dynRes = false; return Took; }},   // dynamic resolution off -- platform/dynres.h
+    {{"--dynres"}, V2_FLAG { o->dynRes = true; return Took; }},
     // THE HAND TOOLS: three flags that differ only in which string they land in.
     {{"--axe", "--pick", "--shovel"}, V2_FLAG {
         std::string *dst = (a == "--axe")    ? &o->axe
@@ -1155,16 +1157,29 @@ void loadSettings(int argc, char **argv, Options *o) {
         else if (k == "fullscreen") { o->fullscreen = v != 0.0f; o->fullscreenGiven = true; }
         else if (k == "compass") o->compass = v != 0.0f;
         else if (k == "crosshair") o->crosshair = v != 0.0f;
+        else if (k == "fps") o->showFps = v != 0.0f;
+        else if (k == "extrainfo") o->extraInfo = v != 0.0f;
         else if (k == "coords") o->coords = v != 0.0f;
-        else if (k == "dlss") o->dlssQuality = DlssQuality(int(v));
-        // GIVEN, so a 2x the player picked is not raised to 4x on an RTX 50 by
-        // the default rule in app_load.
-        else if (k == "fg") { o->frameGen = FrameGen(int(v)); o->frameGenGiven = true; }
+        // (a saved "dlss" or "fg" is ignored since 2026-10-07: both rows left the
+        // menu, so Performance and frame generation on -- 4x where the card can,
+        // see app_load -- are every launch's; --dlss / --fg still choose)
+        // THE FRAME CAP IS SAVED AGAIN since it came back on [Y] (2026-10-07) -- see
+        // Options::fpsCap; an --fps-cap at launch still wins
         else if (k == "fpscap") o->fpsCap = std::max(0, int(v));
         else if (k == "volume") o->volume = v;
         else if (k == "ambience") o->ambience = v;
         else if (k == "sfx") o->sfx = v;
         else if (k == "footsteps") o->footsteps = v;
+        // THE PLAYER'S KEYS (2026-10-07) -- "bind_<name> <key>", see keybinds.h
+        else if (k.rfind("bind_", 0) == 0) {
+            bool known = false;
+            for (int a = 0; a < kBindActs; ++a)
+                if (k.compare(5, std::string::npos, bindSaveName(a)) == 0) {
+                    o->binds[a] = uint32_t(int(v));
+                    known = true;
+                }
+            if (!known) --n;
+        }
         else --n;
     }
     std::fclose(f);

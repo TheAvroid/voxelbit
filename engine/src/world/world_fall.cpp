@@ -367,8 +367,14 @@ int World::spawnPiece(Physics &ph, const std::vector<uint8_t> &vol, int n, int c
     std::vector<Vec3> cloud;
     cloud.reserve(size_t(count) * 8);
     {
+        // EACH CORNER ONCE (2026-10-07, the kill hitch): neighbouring voxels share
+        // corners, so the cloud was up to eight copies of every point and the cook
+        // paid for all of them -- 24 ms for a bear's sixty pieces. The hull of the
+        // unique corners is the same hull.
         const int stride = 1 + count / 512;   // a big chip need not send every corner
         int seen = 0;
+        std::vector<uint32_t> corners;
+        corners.reserve(size_t(count) * 8);
         for (int y = 0; y < ty; ++y)
             for (int z = 0; z < tz; ++z)
                 for (int x = 0; x < tx; ++x) {
@@ -376,24 +382,28 @@ int World::spawnPiece(Physics &ph, const std::vector<uint8_t> &vol, int n, int c
                                 size_t(y) * size_t(tx) * size_t(tz)] == mat::AIR)
                         continue;
                     if ((seen++ % stride) != 0) continue;
-                    for (int c = 0; c < 8; ++c) {
-                        const float px = float(x0 + x + ((c & 1) ? 1 : 0)) - float(cmx);
-                        const float py = float(y0 + y + ((c & 2) ? 1 : 0)) - float(cmy);
-                        const float pz = float(z0 + z + ((c & 4) ? 1 : 0)) - float(cmz);
-                        // A HAIR SMALLER THAN ITS VOXELS. A bite is a
-                        // digital sphere and its convex hull cuts the
-                        // corners off that staircase -- so parts of the
-                        // hull lie OUTSIDE the voxels that were removed,
-                        // which is to say inside the stone that was not.
-                        // Born like that the piece is penetrating on frame
-                        // one and gets pushed, which is the pop this whole
-                        // exercise is about not having. Five per cent is
-                        // two centimetres on a chip and it is invisible.
-                        cloud.push_back(Vec3{px * VOXEL_M * kHullShrink,
-                                             py * VOXEL_M * kHullShrink,
-                                             pz * VOXEL_M * kHullShrink});
-                    }
+                    for (int c = 0; c < 8; ++c)
+                        corners.push_back(uint32_t(x + ((c & 1) ? 1 : 0)) |
+                                          (uint32_t(y + ((c & 2) ? 1 : 0)) << 10) |
+                                          (uint32_t(z + ((c & 4) ? 1 : 0)) << 20));
                 }
+        std::sort(corners.begin(), corners.end());
+        corners.erase(std::unique(corners.begin(), corners.end()), corners.end());
+        for (const uint32_t k : corners) {
+            const int x = int(k & 1023u), y = int((k >> 10) & 1023u), z = int(k >> 20);
+            const float px = float(x0 + x) - float(cmx);
+            const float py = float(y0 + y) - float(cmy);
+            const float pz = float(z0 + z) - float(cmz);
+            // A HAIR SMALLER THAN ITS VOXELS. A bite is a digital sphere and its
+            // convex hull cuts the corners off that staircase -- so parts of the
+            // hull lie OUTSIDE the voxels that were removed, which is to say
+            // inside the stone that was not. Born like that the piece is
+            // penetrating on frame one and gets pushed, which is the pop this
+            // whole exercise is about not having. Five per cent is two
+            // centimetres on a chip and it is invisible.
+            cloud.push_back(Vec3{px * VOXEL_M * kHullShrink, py * VOXEL_M * kHullShrink,
+                                 pz * VOXEL_M * kHullShrink});
+        }
     }
     // WHAT IT IS MADE OF (2026-09-30, core/physrules.h): every chip was
     // stone-heavy, a splinter of wood and a dead rabbit's piece included.
@@ -454,7 +464,18 @@ int World::spawnPiece(Physics &ph, const std::vector<uint8_t> &vol, int n, int c
     // half-span takes a window cut to its bounds, the way a felled tree
     // does, because a body wider than its collider has no floor at its ends.
     d.longBody = 2.0f * maxf(d.halfM[0], maxf(d.halfM[1], d.halfM[2])) > kLongBodyM;
-    if (d.longBody) {
+    // ...UNLESS IT IS A PIECE OF A CORPSE, which joins the one window cut for the
+    // whole body (see shatterFlyer) -- or, with nothing near to stand on, none
+    const auto corpseWin = pieceWindow_ >= 0 ? winShared_.find(pieceWindow_) : winShared_.end();
+    if (pieceWindow_ == -2) {
+        d.window = -1;
+        d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};
+    } else if (corpseWin != winShared_.end()) {
+        ++winRefs_[pieceWindow_];
+        d.window = pieceWindow_;
+        d.winLo = corpseWin->second.lo;
+        d.winHi = corpseWin->second.hi;
+    } else if (d.longBody) {
         d.winLo = Vec3{com.x - d.halfM[0] - kStaticPadM, com.y - d.halfM[1] - kStaticPadM,
                        com.z - d.halfM[2] - kStaticPadM};
         d.winHi = Vec3{com.x + d.halfM[0] + kStaticPadM, com.y + d.halfM[1] + kStaticPadM,

@@ -797,8 +797,10 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
 // the moose, it pauses for a second before chasing the player. remove that
 // pause, it should run instantly after the player. apply the same thing to the
 // bear"): struck, they skip the rear-up / stare (kBearRearSec) and come.
+// ...AND THE WILD BOAR (user 2026-10-07: "make the wild boar attack instantly when
+// the player hits it, just like the bear does") -- and its sounder with it.
 static bool chargesAtOnce(int kind) {
-    return kind == kMarchMoose || kind == kMarchBear || kind == kMarchPolarBear;
+    return kind == kMarchMoose || kind == kMarchBear || kind == kMarchPolarBear || kind == kMarchWildBoar;
 }
 
 bool Bunnies::provoke(int i) {

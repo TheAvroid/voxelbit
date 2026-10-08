@@ -368,6 +368,13 @@ class Tracer {
     // the cost in the wood is three compares on the camera ray and nothing on
     // any other.
     V2Holo holo[kHoloSlots] = {};
+    // THE 3D SETTINGS SLIDERS' GLASS (2026-10-07) -- the run right of each knob,
+    // written by App::tickVolume3d, drawn by the tone map. n = 0 is off. See V2Glass.
+    V2Glass glass[kGlassBoxes] = {};
+    // THE 3D SETTINGS' KEYBIND LIST (2026-10-07) -- 32 lines of 32 characters, a byte
+    // each (platform/keybinds.h's kKeyCharset codes), written by App::tickVolume3d and
+    // read by the tone map as gKeyText. Only read while a pad0 = 5 slot is live.
+    uint32_t keyText[32 * 32 / 4] = {};
     void clearHolos() {
         for (int i = 0; i < kHoloSlots; ++i) holo[i] = V2Holo{};
     }
@@ -424,8 +431,23 @@ class Tracer {
     float moonFlare = 0.10f;
     float flareMoonCosR = 0.999756245f;
 
-    int width() const { return w_; }      // traced
+    int width() const { return w_; }      // traced (allocated)
     int height() const { return h_; }
+    // -- DYNAMIC RESOLUTION (user 2026-10-07: "a solid 90") -----------------
+    //
+    // What this frame actually traces: a top-left subrect of the film. The
+    // textures stay at width() x height(), so a change costs nothing -- no
+    // reallocation, no new DLSS feature, no device wait (which is why the
+    // Resolution notches of governor.h could not be used for this). Ray
+    // Reconstruction and frame generation are both told the subrect.
+    // Clamped to [1/4 of the film, the film]; even sizes below the film, and
+    // the film's own size exactly at the top (995 must stay 995, not 994).
+    void setActiveSize(int w, int h) {
+        aw_ = w >= w_ ? w_ : maxi(w_ / 4, w & ~1);
+        ah_ = h >= h_ ? h_ : maxi(h_ / 4, h & ~1);
+    }
+    int activeWidth() const { return aw_; }
+    int activeHeight() const { return ah_; }
     int outWidth() const { return ow_; }  // presented
     int outHeight() const { return oh_; }
 
@@ -832,6 +854,10 @@ class Tracer {
     Falcor::ref<Texture> demodDiff_, demodSpec_, remodOut_;
 
     int w_ = 0, h_ = 0, ow_ = 0, oh_ = 0;
+    // THE PART OF THE FILM THIS FRAME TRACES (dynamic resolution, 2026-10-07):
+    // the top-left aw_ x ah_ of the w_ x h_ textures. Equal to w_ x h_ unless
+    // setActiveSize shrank it -- nothing is reallocated, DLSS is told the subrect.
+    int aw_ = 0, ah_ = 0;
     int displayW_ = 0, displayH_ = 0;
     uint32_t frame_ = 0;  // samples in the film for THIS camera
     uint32_t tick_ = 0;   // monotonic; seeds the sampler and picks the jitter

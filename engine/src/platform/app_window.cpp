@@ -242,12 +242,18 @@ void ForestApp::saveSettings() {
     // THE LIVE VALUES, which is not always opt_: the field of view and the
     // coordinate readout are members of their own once the game has loaded.
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        // (no "dlss" or "fg" since 2026-10-07 -- they left the menu; see loadSettings)
         std::fprintf(f, "sensitivity %.4f\nfov %.2f\nfullscreen %d\ncompass %d\ncrosshair %d\n"
-                        "coords %d\ndlss %d\nfg %d\nvolume %.3f\nambience %.3f\nsfx %.3f\n"
-                        "footsteps %.3f\nfpscap %d\n",
+                        "coords %d\nvolume %.3f\nambience %.3f\nsfx %.3f\n"
+                        "footsteps %.3f\nfps %d\nextrainfo %d\n",
                      opt_.sensitivity, fov_, opt_.fullscreen ? 1 : 0, opt_.compass ? 1 : 0,
-                     opt_.crosshair ? 1 : 0, showCoords_ ? 1 : 0, int(opt_.dlssQuality),
-                     int(opt_.frameGen), opt_.volume, opt_.ambience, opt_.sfx, opt_.footsteps, opt_.fpsCap);
+                     opt_.crosshair ? 1 : 0, showCoords_ ? 1 : 0, opt_.volume, opt_.ambience, opt_.sfx,
+                     opt_.footsteps,
+                     opt_.showFps ? 1 : 0, opt_.extraInfo ? 1 : 0);
+        std::fprintf(f, "fpscap %d\n", opt_.fpsCap);   // the [Y] panel's one row
+        // THE PLAYER'S KEYS, only the ones moved off their default -- see keybinds.h
+        for (int a = 0; a < kBindActs; ++a)
+            if (opt_.binds[a]) std::fprintf(f, "bind_%s %u\n", bindSaveName(a), unsigned(opt_.binds[a]));
         std::fclose(f);
     }
 }

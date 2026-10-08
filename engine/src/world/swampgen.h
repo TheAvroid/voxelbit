@@ -142,41 +142,6 @@ inline void swMoss(DgGrid &g, DgRng &r, const std::vector<DgV3> &from, float sha
     }
 }
 
-// -- the buttressed base and the knees ------------------------------------------
-inline void swButtress(DgGrid &g, DgRng &r, float trunkR, float flareH, float flareR, uint8_t b0, uint8_t b1, uint8_t b2,
-                       uint32_t seed, bool knees) {
-    // fluted: the flare is a set of ridges, not a cone
-    const int ridges = r.i(6, 9);
-    const float a0 = r.r(0.0f, 6.28f);
-    for (int z = 0; z < int(flareH); ++z) {
-        const float t = float(z) / std::max(1.0f, flareH);
-        const float base = trunkR + (flareR - trunkR) * (1.0f - t) * (1.0f - t);
-        const int R = int(base) + 3;
-        for (int y = -R; y <= R; ++y)
-            for (int x = -R; x <= R; ++x) {
-                const float fx = float(x) + 0.5f, fy = float(y) + 0.5f;
-                const float th = std::atan2(fy, fx);
-                const float flute = 1.0f + 0.22f * (1.0f - t) * std::cos(float(ridges) * (th - a0));
-                if (std::sqrt(fx * fx + fy * fy) > base * flute) continue;
-                const float h = dgHashF3(x, y, z, seed);
-                g.putM(fx, fy, float(z), h < 0.5f ? b0 : (h < 0.85f ? b1 : b2));
-            }
-    }
-    if (!knees) return;
-    // KNEES: knobbly woody cones standing up round the tree
-    const int n = r.i(5, 12);
-    for (int k = 0; k < n; ++k) {
-        const float a = r.r(0.0f, 6.28f), d = r.r(flareR + 2.0f, flareR + 14.0f);
-        // Under the player's 0.62 m step-up (Player::blockedAt): a knee is
-        // walked past, never a wall -- user 2026-09-28, "roots ... blocking".
-        const float kh = r.r(3.0f, 5.5f), kr = r.r(0.8f, 1.8f);
-        const DgV3 b{std::cos(a) * d, std::sin(a) * d, 0.0f};
-        dgCapsule(g, b, b + DgV3{r.r(-0.6f, 0.6f), r.r(-0.6f, 0.6f), kh}, kr, 0.55f, [&](int x, int y, int z, float, float) {
-            return dgHashF3(x, y, z, seed ^ 0x4EEu) < 0.6f ? b1 : b2;
-        });
-    }
-}
-
 // -- NATURAL STEMS (user 2026-09-28) ---------------------------------------------
 //
 // "the stems of the swamp trees are too perfect. it needs to look more natural.
@@ -221,6 +186,58 @@ inline uint8_t swBarkAt(const SwBark &K, int x, int y, int z, float th, float s,
     }
     return h < 0.55f ? K.c0 : (h < 0.85f ? K.c1 : K.c2);
 }
+// -- the buttressed base and the knees ------------------------------------------
+// THE BUTTRESS AS ROOTS, IN THE TRUNK'S OWN BARK (2026-10-06, user: "some of the
+// swamp tree bases look bad: fix it", a screenshot of a cypress foot). It was a
+// round cone -- ridges only +-22% of its radius -- and every voxel drew one of
+// three bark shades at random, so the foot read as a speckled, stepped pile
+// under a fissured trunk. Now: 5-8 ROOT RIDGES, each its own reach, with deep
+// valleys between them (a quarter of the flare), twisting a little as they climb
+// and dying into the trunk; and the bark is swBarkAt -- the same wandering
+// fissures and plate crests the bole wears, carried down to the ground.
+inline void swButtress(DgGrid &g, DgRng &r, float trunkR, float flareH, float flareR, const SwBark &K, uint32_t seed,
+                       bool knees) {
+    const int ridges = r.i(5, 8);
+    const float a0 = r.r(0.0f, 6.28f), twist = r.r(-0.35f, 0.35f);
+    float reach[8];
+    for (float &v : reach) v = r.r(0.7f, 1.1f);
+    for (int z = 0; z < int(flareH); ++z) {
+        const float t = float(z) / std::max(1.0f, flareH);
+        const float swell = (1.0f - t) * (1.0f - t);   // the flare's profile: wide at the foot
+        const int R = int(trunkR + (flareR - trunkR) * swell * 1.15f + trunkR * 0.2f) + 3;
+        for (int y = -R; y <= R; ++y)
+            for (int x = -R; x <= R; ++x) {
+                const float fx = float(x) + 0.5f, fy = float(y) + 0.5f;
+                const float th = std::atan2(fy, fx), d = std::sqrt(fx * fx + fy * fy);
+                // which ridge this angle belongs to, and how far round from its line
+                const float u = (th - a0 - twist * t) * float(ridges) / 6.2831853f;
+                const float k = std::floor(u + 0.5f), off = u - k;   // -0.5..0.5
+                const int ri = ((int(k) % ridges) + ridges) % ridges;
+                const float ridge = std::pow(std::cos(off * 3.14159265f), 3.0f);   // 1 on the ridge, 0 in the valley
+                const float lump = (dgNoise(fx * 0.25f, fy * 0.25f, float(z) * 0.25f, seed) - 0.5f) * 0.25f;
+                const float rad = trunkR * (1.0f + 0.15f * swell + lump) +
+                                  (flareR - trunkR) * swell * (0.25f + 0.75f * ridge * reach[ri]);
+                if (d > rad) continue;
+                // the bark's angle and length, as the bole's: s = height, th = round it
+                g.putM(fx, fy, float(z), swBarkAt(K, x, y, z, th, float(z), d > rad - 1.2f, seed));
+            }
+    }
+    if (!knees) return;
+    const uint8_t b1 = K.c1, b2 = K.c2;   // the knees: two of the bark's shades
+    // KNEES: knobbly woody cones standing up round the tree
+    const int n = r.i(5, 12);
+    for (int k = 0; k < n; ++k) {
+        const float a = r.r(0.0f, 6.28f), d = r.r(flareR + 2.0f, flareR + 14.0f);
+        // Under the player's 0.62 m step-up (Player::blockedAt): a knee is
+        // walked past, never a wall -- user 2026-09-28, "roots ... blocking".
+        const float kh = r.r(3.0f, 5.5f), kr = r.r(0.8f, 1.8f);
+        const DgV3 b{std::cos(a) * d, std::sin(a) * d, 0.0f};
+        dgCapsule(g, b, b + DgV3{r.r(-0.6f, 0.6f), r.r(-0.6f, 0.6f), kh}, kr, 0.55f, [&](int x, int y, int z, float, float) {
+            return dgHashF3(x, y, z, seed ^ 0x4EEu) < 0.6f ? b1 : b2;
+        });
+    }
+}
+
 // One span of a stem, a to b, radius ra to rb, arc length s0 to s1 along it.
 inline void swTube(DgGrid &g, DgV3 a, DgV3 b, float ra, float rb, float s0, float s1, const SwBark &K, uint32_t seed) {
     const DgV3 ab = b - a;
@@ -543,7 +560,7 @@ inline VoxModel swTree(int species, float hM, int variant, uint32_t seed) {
         }
     }
     if (flareM > 0.0f)
-        swButtress(g, r, S.trunkR, float(dgVox(flareM)), S.trunkR * flareMul, b0, b1, b2, seed ^ 0xB77u, knees);
+        swButtress(g, r, S.trunkR, float(dgVox(flareM)), S.trunkR * flareMul, K, seed ^ 0xB77u, knees);
     else {
         // THE ROOT FLARE: the same bark with its flutes deepened into root ridges
         SwBark F = K;
@@ -685,7 +702,7 @@ inline VoxModel swCypress(float hM, int variant, uint32_t seed) {
         }
     }
     dgClump(g, axis(float(H) - 2.0f), std::max(2.5f, R * 0.35f), 1.8f, 0.7f, seed ^ 0x70Fu, leaf, true);
-    swButtress(g, r, trunkR, float(dgVox(2.2f + hM * 0.06f)), trunkR * 2.6f, b0, b1, b2, seed ^ 0xB77u, true);
+    swButtress(g, r, trunkR, float(dgVox(2.2f + hM * 0.06f)), trunkR * 2.6f, K, seed ^ 0xB77u, true);
     swMoss(g, r, limbs, 0.8f, std::max(12.0f, float(H) * 0.1f), m0, m1, m2);
     return dgFinish(g);
 }
@@ -734,7 +751,7 @@ inline VoxModel swSnag(float hM, int variant, uint32_t seed) {
         swBent(g, r, p, q, std::max(0.7f, trunkR * 0.3f), 0.5f, K, seed ^ uint32_t(k * 71));
         stubs.push_back(q);
     }
-    swButtress(g, r, trunkR, float(dgVox(2.0f + hM * 0.05f)), trunkR * 2.4f, b0, b1, b2, seed ^ 0xB77u, true);
+    swButtress(g, r, trunkR, float(dgVox(2.0f + hM * 0.05f)), trunkR * 2.4f, K, seed ^ 0xB77u, true);
     if (variant) swMoss(g, r, stubs, 0.7f, std::max(10.0f, float(H) * 0.1f), m0, m1, m2);
     return dgFinish(g);
 }

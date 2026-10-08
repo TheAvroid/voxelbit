@@ -473,6 +473,37 @@ inline bool solidBoxTrunk(const Solid &s, float x, float feetY, float z, float h
     return false;
 }
 
+// -- ANY WOOD IN THE BOX, BUT NOT A LEAF: the question a body ON FOOT asks of a
+//    plant (user 2026-10-07: "im trying to climb under brush and trees and plants
+//    and its blocking me when i should easily be able to go underneath") --
+// solidBoxOverlap counted every voxel, so a pine's lowest needles, a birch's
+// hanging leaves and a fern's fronds were all walls at chest height. Foliage
+// (`leaf`, 256 entries, nonzero = a leaf colour) is pushed through; a trunk, a
+// bough and a stem still stop the body.
+inline bool solidBoxWood(const Solid &s, float x, float feetY, float z, float headY, float w,
+                         float voxel, const uint8_t *leaf) {
+    if (!s.vol) return false;
+    if (headY <= feetY || headY < s.baseY || feetY > s.top) return false;
+    float px = 0.0f, pz = 0.0f;
+    solidModelSpace(s, x, z, &px, &pz);
+    const float ex = float(s.msx) * voxel, ez = float(s.msz) * voxel;
+    if (px + w < 0.0f || pz + w < 0.0f || px - w > ex || pz - w > ez) return false;
+    const int x0 = maxi(0, int(floorf((px - w) / voxel)));
+    const int x1 = mini(int(s.msx) - 1, int(floorf((px + w) / voxel)));
+    const int z0 = maxi(0, int(floorf((pz - w) / voxel)));
+    const int z1 = mini(int(s.msz) - 1, int(floorf((pz + w) / voxel)));
+    const int y0 = maxi(0, int(floorf((feetY - s.baseY) / voxel)));
+    const int y1 = mini(int(s.vsy) - 1, int(floorf((headY - s.baseY) / voxel)));
+    const size_t layer = size_t(s.msx) * size_t(s.msz);
+    for (int my = y0; my <= y1; ++my)
+        for (int mz = z0; mz <= z1; ++mz)
+            for (int mx = x0; mx <= x1; ++mx) {
+                const uint8_t v = s.vol[size_t(mx) + size_t(mz) * size_t(s.msx) + size_t(my) * layer];
+                if (v != 0 && !(leaf && leaf[v])) return true;
+            }
+    return false;
+}
+
 inline bool solidBoxOverlap(const Solid &s, float x, float feetY, float z, float headY, float wx,
                             float wz, float voxel) {
     if (!s.vol) return false;

@@ -237,7 +237,9 @@ void World::evictSwayKits(bool now) {
         // 0.5-1.2 GB of headroom walking the pines): a kit is cut again in a
         // fraction of a second on a worker, and a tree you walked away from
         // 15 s ago is rarely the one you walk back to
-        return e ? std::atof(e) : 15.0;
+        // ...8 s since 2026-10-07 (user: "sway release"): less held in a forest before
+        // the pressure shed (which frees every unworn kit at once) ever has to run
+        return e ? std::atof(e) : 8.0;
     }();
     static double checkedAt = 0.0;
     if (!now && swayClock_ - checkedAt < 5.0) return;

@@ -580,7 +580,13 @@
     // HOW FAR IN FRONT OF THE EYE. Far enough that three buttons 1.3 m apart
     // are all comfortably in view at once, near enough that they read as
     // something you could reach out and press.
-    static constexpr float kPanelReachM = 2.6f;
+    // 3.0 since 2026-10-07 (user: "make sure that the main menu is pushed back to
+    // match the distance of the slider menu") -- the settings wings start there too.
+    // ...3.35, the same evening (user: "push the main menu icons out to match the
+    // sliders distance"): the wings' turn puts every part of them ~3.4-3.5 m from
+    // the eye, and at 3.35 (with the balls 0.975 apart, kBtnSpacingM) the balls are
+    // 3.35 and ~3.49 m -- the same distance.
+    static constexpr float kPanelReachM = 3.35f;
     // -- THE THREE BUTTONS. press is 0 out and 1 fully down; held is the one a
     //    finger is on, or -1; pend is the one whose action has not fired yet.
     static constexpr float kBtnDownSec = 0.08f, kBtnUpSec = 0.16f;
@@ -699,6 +705,27 @@
     // state mattered, not the toggle light.) tabForTest_ is --rec-test's.
     bool tabForTest_ = false;
     bool tabHeld() const { return tabForTest_ || (GetAsyncKeyState(VK_TAB) & 0x8000) != 0; }
+    // THE PLAYER'S KEYS -- see platform/keybinds.h. bindHit is a press of action `a`
+    // (the default shift and enter also take their right-hand / keypad twins);
+    // bindDown is it held. rebindAct_ is the action waiting for its new key (the 3D
+    // menu's keybind list), -1 none; keyAimLine_ the list line under the crosshair.
+    Input::Key bindKey(int a) const {
+        return opt_.binds[a] ? Input::Key(opt_.binds[a]) : bindDefault(a);
+    }
+    bool bindHit(Input::Key k, int a) const {
+        const Input::Key b = bindKey(a);
+        return k == b || (b == Input::Key::LeftShift && k == Input::Key::RightShift) ||
+               (b == Input::Key::Enter && k == Input::Key::KeypadEnter);
+    }
+    bool bindDown(const Falcor::InputState &in, int a) const {
+        const Input::Key b = bindKey(a);
+        return in.isKeyDown(b) || (b == Input::Key::LeftShift && in.isKeyDown(Input::Key::RightShift)) ||
+               (b == Input::Key::Enter && in.isKeyDown(Input::Key::KeypadEnter));
+    }
+    void rebind(int a, Input::Key k);
+    void setCapPanelOpen(bool on);   // [Y]: the frame cap panel -- see gCapPanelOpen
+    int rebindAct_ = -1;
+    int keyAimLine_ = -1;
     bool recHintSpent_ = false;
     bool recStarted_ = false;  // --rec has fired; see the scripted take
     // The take that finished most recently, and when, for the on-screen
@@ -738,6 +765,27 @@
 
     float fps_ = 0.0f;
     Streamline sl_;
+    DynRes dynres_;   // dynamic resolution -- see platform/dynres.h and Options::dynRes
+    // THE EXTRA INFO under the frame rate (user 2026-10-07) -- platform/framelows.h.
+    // Refreshed with fps_ every half second; the lows already scaled to SHOWN frames.
+    // THE 3D SOUND SLIDER (user 2026-10-07): [\] in the settings menu swaps the 2D
+    // Master row for the gold voxel bar in the world -- see tickVolume3d.
+    bool settings3d_ = false;
+    int volDragRow_ = -1;     // which row's knob is held, -1 none
+    bool volShown_ = false;   // the bars are in the world (so hiding them is one publish)
+    // THE SLIDERS' SWAY (user 2026-10-07: "give the sliders some motion sway. some
+    // smoooth motion sway"): its clock. (The lag behind a turning view went when the
+    // panel stopped following the view -- see setFlat_.)
+    float swayClock3d_ = 0.0f;
+    // THE PANEL'S HEADING, taken flat as the 3D layout appears and then kept (user
+    // 2026-10-07: "let me using the in game cursor" -- you aim at a row with the
+    // crosshair, so the panel walks with you and does not turn with you, exactly as
+    // the pause panel's panelFlat_ does)
+    Vec3 setFlat_{0.0f, 0.0f, -1.0f};
+    int volAimRow_ = -1;      // the row under the crosshair, -1 none (it lights gold)
+    FrameLows lows_;
+    float low1_ = 0.0f, low01_ = 0.0f;
+    float vramUse_ = -1.0f, vramBudget_ = -1.0f;
     // What DLSS-G has actually put on screen. Counted rather than inferred --
     // see the note where they are accumulated.
     uint64_t generatedTotal_ = 0;

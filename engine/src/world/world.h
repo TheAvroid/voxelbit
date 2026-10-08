@@ -611,9 +611,25 @@ constexpr int kGasSlots = 64;
 // THE BALD EAGLES OVER THE BIRCH (2026-09-30, the birch overhaul) -- see
 // ai/eagles.h. Last of all, after the gas, so nothing before them moves.
 constexpr int kEagleSlots = 3;
+// THE 3D SOUND SLIDERS (2026-10-07, user: "experiment with turning the sound slider
+// from the 2D UI into the 3D UI", then "add the master, ambient, sfx, and footsteps")
+// -- a gold bar and a white knob a row. Last, after the eagles, so nothing before
+// them moves. See World::publishVolumeSliders.
+// SEVEN ROWS (user 2026-10-07: "give me sliders for the controls put them to the
+// left of the sound sliders ... with controls put the time of day slider as well"):
+// sensitivity, fov and time, then the four sound rows. Must match kGlassBoxes and
+// kHoloMenus / 2 in Shared.slang.
+constexpr int kSliderRows = 7;
+constexpr int kSliderSlots = 2 * kSliderRows;
+// THE 3D SETTINGS' SWITCHES (user 2026-10-07: "make those voxels the same material
+// as the gold") -- one real voxel each, red off and green on, lit like the bars.
+// Last of all, after the sliders, so nothing before them moves. See
+// World::publishSwitches; ForestApp::tickVolume3d's kToggles is this.
+constexpr int kSwitchSlots = 6;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
-                                kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots;
+                                kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
+                                kSliderSlots + kSwitchSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -623,6 +639,10 @@ constexpr int kParticleSlot0 = kCritterSlot0 + kCritterSlots;
 constexpr int kBulletSlot0 = kParticleSlot0 + kParticleSlots;
 constexpr int kGasSlot0 = kBulletSlot0 + kBulletSlots;
 constexpr int kEagleSlot0 = kGasSlot0 + kGasSlots;
+constexpr int kSliderSlot0 = kEagleSlot0 + kEagleSlots;
+constexpr int kSwitchSlot0 = kSliderSlot0 + kSliderSlots;
+// How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
+constexpr int kVolBarVox = 10;
 
 // -- THE LIFE CANNOT SEE YOU (user 2026-09-29: "when Im in cinema mode, make me
 //    invisible to the life. they should not detect me") ---------------------
@@ -2283,6 +2303,10 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
         static const bool m = std::getenv("V2_SLAB_MIXED") != nullptr || std::getenv("V2_LOWS_OLD") != nullptr;
         return m;
     }
+    static bool firstFitOld() {   // V2_SLAB_FIRSTFIT=1: alloc's old first-fit order, for A/B
+        static const bool f = std::getenv("V2_SLAB_FIRSTFIT") != nullptr;
+        return f;
+    }
     bool alloc(uint64_t want, int *slabOut, uint64_t *offOut, bool transient = false) {
         if (mixedOld()) transient = false;   // (V2_LOWS_OLD=1: this pass's three changes off, for A/B)
         const uint64_t len = (want + kAlign - 1) & ~(kAlign - 1);
@@ -2294,24 +2318,43 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
             cost.scanWorstMs = std::max(cost.scanWorstMs, ms);
         };
         // its own side first, then a wholly empty slab of the other side
-        for (int pass = 0; pass < 2; ++pass)
+        // -- THE FULLEST SLAB THAT FITS, NOT THE FIRST (user 2026-10-07: "the three free
+        //    memory savings ... packing"): first fit kept topping up whichever slab
+        //    came first, and the 10-07 census at 3820x1990 in the pines had 3-5 slabs
+        //    over 90% free, each held by a few lasting ranges, 300-430 MB that
+        //    releaseEmpty could never take. Filling the fullest slab with room leaves a
+        //    nearly empty one alone, so it drains as its chunks go and becomes whole --
+        //    and World::shedVram hands it back. V2_SLAB_FIRSTFIT=1 is the old order.
+        for (int pass = 0; pass < 2; ++pass) {
+            size_t pick = slabs.size();
+            uint64_t pickFree = ~0ull;
+            std::map<uint64_t, uint64_t>::iterator pickIt;
             for (size_t si = 0; si < slabs.size(); ++si) {
                 Slab &sl = slabs[si];
                 if (pass == 0 ? sl.transient != transient : (sl.transient == transient || !sl.whole())) continue;
                 auto &fr = sl.free;
+                uint64_t total = 0;
+                auto fit = fr.end();
                 for (auto it = fr.begin(); it != fr.end(); ++it) {
-                    if (it->second < len) continue;
-                    const uint64_t off = it->first, rest = it->second - len;
-                    fr.erase(it);
-                    if (rest) fr[off + len] = rest;
-                    sl.transient = transient;
-                    *slabOut = int(si);
-                    *offOut = off;
-                    live += len;
-                    scanned();
-                    return true;
+                    total += it->second;
+                    if (fit == fr.end() && it->second >= len) fit = it;
                 }
+                if (fit == fr.end() || total >= pickFree) continue;
+                pick = si, pickFree = total, pickIt = fit;
+                if (firstFitOld() || pass == 1) break;   // the old order; and any whole slab is as good as another
             }
+            if (pick == slabs.size()) continue;
+            Slab &sl = slabs[pick];
+            const uint64_t off = pickIt->first, rest = pickIt->second - len;
+            sl.free.erase(pickIt);
+            if (rest) sl.free[off + len] = rest;
+            sl.transient = transient;
+            *slabOut = int(pick);
+            *offOut = off;
+            live += len;
+            scanned();
+            return true;
+        }
         scanned();
         Slab s;
         s.size = std::max(kSlab, len);
@@ -3395,7 +3438,12 @@ class World {
         // over five hops against 431 walking and 455 flying the Tahoe pines, in a
         // 709 MB pool; rocky 335 and Lauterbrunnen 358 of 613. kChunkUnits and
         // kPoolSlack already carry ~30% and 15%. ~100 MB back.
-        pool_.reserve(ctx, pool_.usedUnits() + poolStreamUnits_);
+        // ...AND 85% OF THE STREAMING ROOM (user 2026-10-07: "the three free memory
+        // savings ... triangle pool"): measured at 3820x1990 the pines walk peaked at
+        // 383 MB of 613, the Tahoe flight at 455 -- the ring's own estimate already
+        // carries kChunkUnits' ~30% and kPoolSlack's 15%. ~60 MB back; a pool that
+        // does run short grows (copying itself, a rare one-off).
+        pool_.reserve(ctx, pool_.usedUnits() + poolStreamUnits_ * 85 / 100);
         // ...AND HAND BACK WHAT BUILDING THE MODELS BORROWED. The staging
         // buffers of the biggest trees -- vertices, indices, scratch and the
         // uncompacted structure, sixteen builds to a generation -- were sized
@@ -4044,6 +4092,10 @@ class World {
     // hands it a fresh one on the next pass, the ordinary way.
     void applyThaws(Physics &ph);
     std::map<int, int> winRefs_;   // static id -> holders, for shared windows only
+    // WHILE A CORPSE COMES APART: the one window all its pieces stand in (a shared
+    // window, in winShared_), -2 when there was nothing near enough to cut one, -1
+    // otherwise -- spawnPiece reads it. See shatterFlyer.
+    int pieceWindow_ = -1;
     // ...AND WHAT EACH SHARED ONE COVERS, and when it was cut -- see shareWindow.
     struct SharedWin {
         Vec3 lo{0, 0, 0}, hi{0, 0, 0};
@@ -7786,7 +7838,8 @@ class World {
     // ...and how far apart the three of them stand. It was the room's own
     // kBtnX spacing, kept as a metre so a panel in the open world does not have
     // to know about a wall's voxel lattice.
-    static constexpr float kBtnSpacingM = 1.30f;
+    // 0.975 since 2026-10-07 (user: "bring them inwards by 25%") -- was 1.30.
+    static constexpr float kBtnSpacingM = 0.975f;
     // -- HOW FAR UNDER THE GREEN ONE THE FOURTH SITS ----------------------
     //
     // NOT kBtnSpacingM. Dropping it a full 1.30 m put the sphere down in the
@@ -7887,6 +7940,28 @@ class World {
     // placement and nothing else.
     void publishButtons(bool show, const Vec3 *centre, const Vec3 &right, const Vec3 &up,
                         const Vec3 &into);
+    // THE 3D SOUND SLIDERS (2026-10-07): a row is a gold bar of kVolBarVox voxels and
+    // a white one-voxel knob, each placed by its CENTRE on the row's own axes (so a
+    // row can sway) -- the same placement publishButtons does. The BAR's model
+    // stands up its y, so a row lying across the view passes (-up, right, into).
+    // ForestApp::tickVolume3d decides where.
+    // ...ONLY THE FILLED PART IS GOLD since 2026-10-07 (the rest is glass, drawn by
+    // the tone map -- see V2Glass): `gold` voxels from the bar's left end, 0..kVolBarVox,
+    // and `bar` is the CENTRE OF THAT RUN.
+    struct SliderRow {
+        Vec3 bar, knob;
+        Vec3 right, up, into;
+        int gold = kVolBarVox;
+    };
+    void publishVolumeSliders(bool show, const SliderRow *rows, int n);
+    // THE SWITCHES' VOXELS: `n` one-voxel bodies by their centres, on[i] picking
+    // green over red, on the panel's axes. Hidden, each keeps a live model.
+    void publishSwitches(bool show, const Vec3 *centre, const bool *on, int n, const Vec3 &right,
+                         const Vec3 &up, const Vec3 &into);
+    // THE LOADING BAR (2026-10-07): the first slider row's bar slot drawing `gold` of
+    // kVolBarVox gold voxels from `left` along `right` -- no knob (its slot hidden).
+    // Only while the settings are closed; they take the slot back when they open.
+    void publishLoadBar(bool show, const Vec3 &left, const Vec3 &right, const Vec3 &up, const Vec3 &into, int gold);
 
     // -----------------------------------------------------------------------
     // SWITCH A RUN OF THE FLYER BAND OFF.
@@ -7930,7 +8005,10 @@ class World {
     // the shell white, the bulb's glass and its flex went with the room. The
     // three models are the whole of it now, and they ride the flyer band.
     // -----------------------------------------------------------------------
-    void prewarmRoom() { loadRoomButtons(); }
+    void prewarmRoom() {
+        loadRoomButtons();
+        loadVolumeSlider();
+    }
 
     // In the editor, or in the wood.
     void setStage(bool on) {
@@ -9424,6 +9502,14 @@ class World {
     }
     int btnModel_[4] = {-1, -1, -1, -1};
     int btnSx_[4] = {}, btnSy_[4] = {}, btnSz_[4] = {};
+    // THE 3D SLIDERS' MODELS -- see loadVolumeSlider: the gold run at every length
+    // (index = voxels, 1..kVolBarVox; 0 unused) and the knob
+    int volBarModel_[kVolBarVox + 1] = {}, volKnobModel_ = -1;
+    int volBarSx_[kVolBarVox + 1] = {}, volBarSy_[kVolBarVox + 1] = {}, volBarSz_[kVolBarVox + 1] = {};
+    int volKnobSx_ = 0, volKnobSy_ = 0, volKnobSz_ = 0;
+    // ...and the switches' two: [0] red (off), [1] green (on)
+    int switchModel_[2] = {-1, -1};
+    int switchSx_[2] = {}, switchSy_[2] = {}, switchSz_[2] = {};
     Blas stageBlas_;
     uint32_t stageTri_ = TriPool::kInvalid;
     bool stage_ = false;
@@ -10313,6 +10399,8 @@ class World {
     std::vector<uint8_t> wasShown_;
     int dynEnd_ = 0;  // one past the last instance place() may be called for
     bool tlasWanted_ = false;   // a rebuild has been asked for -- see rebuildTlas
+    // REFITS SINCE THE LAST FULL BUILD -- see refitTlas's refresh (2026-10-07)
+    int refitsSinceBuild_ = 0;
     int bandSig_ = -1;          // the moving bands' layout at the last rebuild -- see keepPrefix
 
 
@@ -11660,6 +11748,7 @@ class World {
     // -----------------------------------------------------------------------
     static constexpr int kToolPiece[4] = {5, 0, 4, 2};   // pliers, hammer, pencil, wrench
     void loadRoomButtons();
+    void loadVolumeSlider();   // the 3D sound slider's two models -- world_level.cpp
 
     void buildStage();
 

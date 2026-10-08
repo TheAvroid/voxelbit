@@ -38,9 +38,96 @@ void World::publishButtons(bool show, const Vec3 *centre, const Vec3 &right, con
         // THE ANIMAL, NOT ITS BOX -- the button's own centre, so a press is
         // its own few cm of motion vector and the rotated half-box is not in it.
         const float anchor[3] = {c.x, c.y, c.z};
+        // THE SETTINGS WRENCH (button 3) IS NOT SHOWN (user 2026-10-07: "remove the
+        // settings wrench icon from the main menu") -- the settings are the panel's
+        // two wings now, always up with it. Its slot keeps its live model, hidden.
         setFlyerInstance(kButtonSlot0 + b, btnModel_[b], m, c.x - ox, c.y - oy, c.z - oz,
-                         nullptr, show && btnModel_[b] >= 0, nullptr, anchor);
+                         nullptr, show && btnModel_[b] >= 0 && b != 3, nullptr, anchor);
     }
+    flushFlyerInstances();
+}
+
+void World::publishVolumeSliders(bool show, const SliderRow *rows, int n) {
+    if (volKnobModel_ < 0) return;   // (loadVolumeSlider fills the bars and the knob together)
+    const int full = kVolBarVox;
+    // BY ITS CENTRE: the corner is the centre less half the box on each axis --
+    // see publishButtons, which had to learn this about place()
+    auto put = [&](int slot, int model, int sx, int sy, int sz, const Vec3 &c, const float *m, bool on) {
+        const float hx = 0.5f * float(sx) * VOXEL_M, hy = 0.5f * float(sy) * VOXEL_M, hz = 0.5f * float(sz) * VOXEL_M;
+        const float ox = m[0] * hx + m[1] * hy + m[2] * hz;
+        const float oy = m[3] * hx + m[4] * hy + m[5] * hz;
+        const float oz = m[6] * hx + m[7] * hy + m[8] * hz;
+        const float anchor[3] = {c.x, c.y, c.z};
+        setFlyerInstance(slot, model, m, c.x - ox, c.y - oy, c.z - oz, nullptr, on, nullptr, anchor);
+    };
+    static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    for (int r = 0; r < kSliderRows; ++r) {
+        const bool on = show && rows && r < n;
+        const int bar = kSliderSlot0 + 2 * r, knob = bar + 1;
+        // hidden (or no gold: the knob at the left end): the slot keeps a live model and goes dark
+        const int g = on ? mini(maxi(rows[r].gold, 0), kVolBarVox) : 0;
+        if (!on || g == 0)
+            put(bar, volBarModel_[full], volBarSx_[full], volBarSy_[full], volBarSz_[full], Vec3(0.0f, 0.0f, 0.0f),
+                kI, false);
+        if (!on) {
+            put(knob, volKnobModel_, volKnobSx_, volKnobSy_, volKnobSz_, Vec3(0.0f, 0.0f, 0.0f), kI, false);
+            continue;
+        }
+        const SliderRow &s = rows[r];
+        const float m[9] = {s.right.x, s.up.x, s.into.x,
+                            s.right.y, s.up.y, s.into.y,
+                            s.right.z, s.up.z, s.into.z};
+        if (g > 0) put(bar, volBarModel_[g], volBarSx_[g], volBarSy_[g], volBarSz_[g], s.bar, m, true);
+        put(knob, volKnobModel_, volKnobSx_, volKnobSy_, volKnobSz_, s.knob, m, true);
+    }
+    flushFlyerInstances();
+}
+
+void World::publishSwitches(bool show, const Vec3 *centre, const bool *on, int n, const Vec3 &right,
+                            const Vec3 &up, const Vec3 &into) {
+    if (switchModel_[0] < 0 || switchModel_[1] < 0) return;
+    const float m[9] = {right.x, up.x, into.x, right.y, up.y, into.y, right.z, up.z, into.z};
+    for (int i = 0; i < kSwitchSlots; ++i) {
+        const bool vis = show && centre && on && i < n;
+        const int k = vis && on[i] ? 1 : 0;
+        // BY ITS CENTRE -- see publishButtons, which had to learn this about place()
+        const float h = 0.5f * VOXEL_M;
+        const Vec3 c = vis ? centre[i] : Vec3(0.0f, 0.0f, 0.0f);
+        const float ox = (m[0] + m[1] + m[2]) * h, oy = (m[3] + m[4] + m[5]) * h, oz = (m[6] + m[7] + m[8]) * h;
+        const float anchor[3] = {c.x, c.y, c.z};
+        setFlyerInstance(kSwitchSlot0 + i, switchModel_[k], m, c.x - ox, c.y - oy, c.z - oz, nullptr, vis,
+                         nullptr, anchor);
+    }
+    flushFlyerInstances();
+}
+
+void World::publishLoadBar(bool show, const Vec3 &left, const Vec3 &right, const Vec3 &up, const Vec3 &into,
+                           int gold) {
+    if (volKnobModel_ < 0) return;
+    const int full = kVolBarVox;
+    const int g = show ? mini(maxi(gold, 0), full) : 0;
+    // THE BAR ON ITS SIDE, as a slider row's: its model stands up its own y, so y
+    // goes along the row (right) and x down it (-up) -- see tickVolume3d's pose
+    const Vec3 r = up * -1.0f, u = right;
+    const float m[9] = {r.x, u.x, into.x, r.y, u.y, into.y, r.z, u.z, into.z};
+    static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    // BY ITS CENTRE -- see publishButtons, which had to learn this about place()
+    auto put = [&](int slot, int model, int sx, int sy, int sz, const Vec3 &c, const float *mm, bool on) {
+        const float hx = 0.5f * float(sx) * VOXEL_M, hy = 0.5f * float(sy) * VOXEL_M, hz = 0.5f * float(sz) * VOXEL_M;
+        const float ox = mm[0] * hx + mm[1] * hy + mm[2] * hz;
+        const float oy = mm[3] * hx + mm[4] * hy + mm[5] * hz;
+        const float oz = mm[6] * hx + mm[7] * hy + mm[8] * hz;
+        const float anchor[3] = {c.x, c.y, c.z};
+        setFlyerInstance(slot, model, mm, c.x - ox, c.y - oy, c.z - oz, nullptr, on, nullptr, anchor);
+    };
+    const int bar = kSliderSlot0, knob = bar + 1;
+    if (g > 0)
+        put(bar, volBarModel_[g], volBarSx_[g], volBarSy_[g], volBarSz_[g], left + right * (0.5f * VOXEL_M * float(g)), m,
+            true);
+    else   // hidden (or nothing loaded yet): the slot keeps a live model and goes dark
+        put(bar, volBarModel_[full], volBarSx_[full], volBarSy_[full], volBarSz_[full], Vec3(0.0f, 0.0f, 0.0f), kI,
+            false);
+    put(knob, volKnobModel_, volKnobSx_, volKnobSy_, volKnobSz_, Vec3(0.0f, 0.0f, 0.0f), kI, false);
     flushFlyerInstances();
 }
 

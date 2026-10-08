@@ -594,15 +594,18 @@ void World::adoptMany(std::vector<ChunkBuild> &&batch) {
             // mat a hand high would otherwise be a step.
             // ...EXCEPT A FALLEN LOG OR A STUMP in the boreal set, which is
             // a trunk on the ground: stepped over, not walked through.
+            // ...AND THE SHRUBS (kind 8), the same (user 2026-10-07: "im trying to
+            // climb under brush and trees and plants and its blocking me") -- a
+            // bush is pushed through and hit by tools, like the chaparral's.
             const bool solidFloor = p.kind == 9 && chaparralSolid(p.index);
-            const bool walkThrough =
-                (p.kind == 2 || p.kind == 4 || p.kind == 5 || p.kind == 6 || (p.kind == 9 && !solidFloor));
+            const bool walkThrough = (p.kind == 2 || p.kind == 4 || p.kind == 5 || p.kind == 6 || p.kind == 8 ||
+                                      (p.kind == 9 && !solidFloor));
             // The slot this instance is about to take, recorded on its
             // Solid so a blow can find its way back here. solids is a
             // FILTERED subset of decorDesc, so its own index is no use.
             // ...BUT A BUSH IS STILL SOMETHING A TOOL CAN HIT: it gets its
             // Solid, marked toolOnly -- see Solid::toolOnly.
-            const bool toolOnly = p.kind == 9 && walkThrough;
+            const bool toolOnly = (p.kind == 8 || p.kind == 9) && walkThrough;
             s.ownerChunk = key;
             s.decorSlot = int32_t(c.decorDesc.size());
             c.decorDesc.push_back(makeInstance(p, &info, (walkThrough && !toolOnly) ? nullptr : &s));
@@ -1041,6 +1044,7 @@ auto World::flyerTurn(const float *was, const float *now) -> float3 {
 
 void World::rebuildTlasNow() {
     tlasWanted_ = false;
+    refitsSinceBuild_ = 0;   // a fresh tree -- see refitTlas's refresh
     const auto tt0 = std::chrono::steady_clock::now();
     static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     // -- WHAT IS ON SCREEN IN THE MOVING BANDS SURVIVES THE REBUILD ---------

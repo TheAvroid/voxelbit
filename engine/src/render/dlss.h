@@ -33,6 +33,7 @@
 #include "Core/API/RenderContext.h"
 #include "Core/API/Texture.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -85,12 +86,15 @@ class Dlss {
     const std::string &status() const { return status_; }
     bool init(const Falcor::ref<Falcor::Device> &, const std::filesystem::path &) { return false; }
     bool optimalRenderSize(uint2, DlssQuality, uint2 *) { return false; }
+    uint2 rangeMin() const { return uint2(0, 0); }
+    uint2 rangeMax() const { return uint2(0, 0); }
     bool resize(Falcor::RenderContext *, uint2, uint2, DlssQuality) { return false; }
     struct Inputs {
         Falcor::Texture *color, *output, *depth, *motion;
         Falcor::Texture *diffuseAlbedo, *specularAlbedo, *normalRoughness;
         float jitterX, jitterY;
         bool reset;
+        uint32_t subW = 0, subH = 0;
     };
     bool evaluate(Falcor::RenderContext *, const Inputs &) { return false; }
     void shutdown() {}
@@ -210,8 +214,14 @@ class Dlss {
                                            &maxW, &maxH, &minW, &minH, &sharpness);
         if (NVSDK_NGX_FAILED(r) || ow == 0 || oh == 0) return false;
         *out = uint2(ow, oh);
+        // the range a subrect may take for this mode -- dynamic resolution
+        rangeMin_ = uint2(minW, minH);
+        rangeMax_ = uint2(maxW, maxH);
         return true;
     }
+    // What NGX said the render size may range over, last optimalRenderSize call.
+    uint2 rangeMin() const { return rangeMin_; }
+    uint2 rangeMax() const { return rangeMax_; }
 
     // -----------------------------------------------------------------------
     // Create (or recreate) the feature for a render/output size pair.
@@ -311,6 +321,10 @@ class Dlss {
         Falcor::Texture *normalRoughness = nullptr;
         float jitterX = 0.0f, jitterY = 0.0f;
         bool reset = false;
+        // DYNAMIC RESOLUTION: the top-left subrect actually traced this frame
+        // (0 = the whole render size the feature was created at). The feature
+        // is created at the largest size and never recreated for this.
+        uint32_t subW = 0, subH = 0;
     };
 
     bool evaluate(Falcor::RenderContext *ctx, const Inputs &in) {
@@ -345,8 +359,10 @@ class Dlss {
         // byte-identical. RR 310.7 ignores it.
         ep.InJitterOffsetX = in.jitterX;
         ep.InJitterOffsetY = in.jitterY;
-        ep.InRenderSubrectDimensions.Width = renderSize_.x;
-        ep.InRenderSubrectDimensions.Height = renderSize_.y;
+        ep.InRenderSubrectDimensions.Width =
+            in.subW ? std::min(in.subW, renderSize_.x) : renderSize_.x;
+        ep.InRenderSubrectDimensions.Height =
+            in.subH ? std::min(in.subH, renderSize_.y) : renderSize_.y;
         // The vectors are already in render pixels, so there is nothing to
         // scale. Writing them that way rather than in normalised screen space
         // is what makes this a 1.0 and not a number to get wrong.
@@ -397,6 +413,7 @@ class Dlss {
     NVSDK_NGX_Handle *handle_ = nullptr;
     bool ngxReady_ = false, rrSupported_ = false;
     uint2 renderSize_{0, 0}, outputSize_{0, 0};
+    uint2 rangeMin_{0, 0}, rangeMax_{0, 0};
     // Matches Options::dlssQuality. It is only the value in force before
     // setQuality() is first called, but two different answers to "what mode is
     // this" is exactly the kind of disagreement nobody goes looking for.

@@ -497,11 +497,48 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
                         solidN, filled, sx, sy, sz, pieces, vmin, vmax, vs[vs.size() / 2], edge);
         std::fflush(stdout);
     }
+    // -- ONE WINDOW FOR THE WHOLE CORPSE (user 2026-10-07: "theres still some
+    //    major hitching when killing life and the red chunks appear") ----------
+    // Measured on a bear, 60 pieces: shatterFlyer 143.6 ms, 117 of it NOT the
+    // mesh, BLAS or hull -- each piece cut its own 3.2 m window (every collider
+    // within 40 m, sampled over 32^3 cells) and was copied through the whole
+    // animal's 58^3 cube. Then a 108 ms solver step and a second of 15-40 ms ones:
+    // sixty bodies against sixty overlapping copies of the same ground. So the
+    // body's whole spread gets ONE shared window, every piece joins it (see
+    // spawnPiece), and each piece goes out in a cube of its own size.
+    int corpseWin = -1;
+    if (!cuts.empty()) {
+        const float reach = 0.5f * float(n) * VOXEL_M + 1.0f;   // the spread, and a metre
+        const float halfY = 0.5f * float(sy) * VOXEL_M;
+        Vec3 lo{born.x - reach, born.y - halfY - 0.5f, born.z - reach};
+        const Vec3 hi{born.x + reach, born.y + halfY + 1.5f, born.z + reach};   // the pop
+        corpseWin = buildSolidWindow(ph, lo, hi, /*skipTrees=*/false, /*reachGround=*/true, &lo);
+        if (corpseWin >= 0) {
+            winShared_[corpseWin] = SharedWin{lo, hi, nowMs};
+            winRefs_[corpseWin] = 1;   // held by this loop until the last piece is in
+            pieceWindow_ = corpseWin;
+        } else {
+            pieceWindow_ = -2;   // nothing near to stand on: the pieces need no window
+        }
+    }
     int made = 0;
-    std::vector<uint8_t> cube(size_t(n) * size_t(n) * size_t(n), mat::AIR);
+    std::vector<uint8_t> cube;
     for (int q = 0; q < pieces; ++q) {
-        std::fill(cube.begin(), cube.end(), uint8_t(mat::AIR));
         int count = 0;
+        // THE PIECE'S OWN CUBE, and where its middle is: an octant fills the
+        // animal's n-cube, a cut piece a cube of its own longest edge, its middle
+        // carried into the world by the same yaw spawnPiece turns the body by
+        int m = n;
+        Vec3 mid = born;
+        if (!cuts.empty()) {
+            const ShatterCut &c = cuts[size_t(q)];
+            m = maxi(c.sx, maxi(c.sy, c.sz));
+            const float ux = (std::lround(c.off.x / VOXEL_M) + ox + 0.5f * float(m) - 0.5f * float(n)) * VOXEL_M;
+            const float uy = (std::lround(c.off.y / VOXEL_M) + oy + 0.5f * float(m) - 0.5f * float(n)) * VOXEL_M;
+            const float uz = (std::lround(c.off.z / VOXEL_M) + oz + 0.5f * float(m) - 0.5f * float(n)) * VOXEL_M;
+            mid = Vec3{born.x + ux * cy + uz * sy2, born.y + uy, born.z - ux * sy2 + uz * cy};
+        }
+        cube.assign(size_t(m) * size_t(m) * size_t(m), uint8_t(mat::AIR));
         // OUTWARD FROM THE ANIMAL'S OWN MIDDLE, turned into the world by
         // the same yaw the body is born with -- v1: "so the pieces open up
         // rather than all going one way". Its 7 and 6 voxels a second are
@@ -520,8 +557,7 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
                         const uint8_t v = c.vox[size_t(x) + size_t(z) * size_t(c.sx) +
                                                 size_t(y) * size_t(c.sx) * size_t(c.sz)];
                         if (v == mat::AIR) continue;
-                        cube[size_t(gx + x + ox) + size_t(gz + z + oz) * size_t(n) +
-                             size_t(gy + y + oy) * size_t(n) * size_t(n)] = v;
+                        cube[size_t(x) + size_t(z) * size_t(m) + size_t(y) * size_t(m) * size_t(m)] = v;
                         ++count;
                     }
             mx = clampf((float(gx) + 0.5f * float(c.sx)) / (0.5f * float(sx)) - 1.0f, -1.0f, 1.0f);
@@ -581,7 +617,7 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
         // the wood happens to keep at 250 and 251. See Debris::matBase.
         // severed=false: an animal is not the static world, and these are
         // already its pieces -- the soft branch breaks them, not the clock.
-        const int got = spawnDebris(ph, cube, n, born, vel, spin, nowMs, yaw, nullptr,
+        const int got = spawnDebris(ph, cube, m, mid, vel, spin, nowMs, yaw, nullptr,
                                     takesAs, kAbsorbAnywhere, fm.matBase,
                                     /*severed=*/false);
         // PROVE IT, DO NOT INFER IT. Whether a corpse kept the animal's
@@ -610,6 +646,9 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
         debris_[got].restT0 = -1e9;
         ++made;
     }
+    // the loop's own hold on the corpse's window: the pieces keep it alive
+    pieceWindow_ = -1;
+    if (corpseWin >= 0) dropWindow(ph, corpseWin);
     return made;
 }
 
@@ -1205,10 +1244,23 @@ void World::refitTlas() {
     // A REBUILD ASKED FOR THIS FRAME IS DONE HERE, after every band has
     // been published -- and it uploads all of them, so there is nothing
     // left for a refit to do. See rebuildTlas.
+    // -- ...AND ONE IS TAKEN ANYWAY AFTER ~4 s OF REFITS ALONE (user 2026-10-07: "my
+    //    fps also goes down when inside the settings menus") ----------------------
+    // A refit keeps the tree the last build made and only moves its boxes. While
+    // you walk, chunks stream and the tree is rebuilt every few seconds. Standing
+    // still -- in a menu, most of all -- nothing asks, the birds and butterflies
+    // fly on, and their leaves' boxes stretch from where the build put them to
+    // wherever they are now, until every ray wades through them. Measured standing
+    // at the pine spot, 4,800 frames, menu closed: camera 8.5 -> 12.8 ms and the fog
+    // 1.1 -> 1.8 ms, DLSS-RR flat. A rebuild is ~2 ms of main thread and ~1 ms of
+    // GPU; one every 240 refits is the price. V2_TLAS_REFRESH=0 turns it off.
+    static const bool kRefresh = !(std::getenv("V2_TLAS_REFRESH") && std::atoi(std::getenv("V2_TLAS_REFRESH")) == 0);
+    if (kRefresh && refitsSinceBuild_ >= 240) tlasWanted_ = true;
     if (tlasWanted_) {
         rebuildTlasNow();
         return;
     }
+    ++refitsSinceBuild_;
     // EITHER MOVER IS ENOUGH. This used to ask only whether a tool was
     // loaded, which was the whole truth while the tool was the only thing
     // in this world that moved. `--noaxe` with a flock in the air is now a

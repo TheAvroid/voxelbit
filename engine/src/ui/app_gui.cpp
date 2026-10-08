@@ -11,6 +11,11 @@
 
 namespace v2 {
 
+// THE KEYBIND PILLS' HOVER, 0..1 per pill (two a row) -- see the keybinds card in
+// onGuiRender. At FILE scope, zero-filled, no initializer to run: a static inside
+// that function is one blink cannot add to a running game.
+static float gKeyEase[128] = {};
+
 void ForestApp::shadowLine(const char *t, const ImVec4 &col) {
     if (!t || !*t) return;
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -160,6 +165,27 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // TOP RIGHT, AND SET EVERY FRAME. ImGui remembers window positions in
     // an ini between runs, so asking once is not the same as asking.
     // -------------------------------------------------------------------
+    // ---- [Y] THE FRAME CAP, AND NOTHING ELSE (user 2026-10-07: "give me a cap
+    //      setting on a 2d setting on the y button. thats all that should be there")
+    // Frames SHOWN a second through Reflex's limiter -- see Options::fpsCap; it
+    // applies on the next frame and is saved as the panel closes. Centred, set every
+    // frame for the reason the water panel's corner is.
+    if (gCapPanelOpen) {
+        styleV2 style(pGui, px3_, 1.0f, fbH);
+        ImGui::GetStyle().WindowPadding = ImVec2(10.0f, 10.0f);
+        Gui::Window cw(pGui, "frame cap##v2", {0, 0}, {0, 0}, kBare);
+        px3Font face(px3_);
+        ImGui::SetWindowFontScale(style.scale);
+        const ImVec2 sz = ImGui::GetWindowSize();
+        ImGui::SetWindowPos(ImVec2(floorf((fbW - sz.x) * 0.5f), floorf((fbH - sz.y) * 0.5f)));
+        Falcor::Gui::DropdownList cap = {{0u, "Off"}, {60u, "60"}, {80u, "80"},
+                                         {90u, "90"}, {100u, "100"}, {120u, "120"}};
+        uint32_t pick = uint32_t(std::max(0, opt_.fpsCap));
+        bool listed = false;   // a cap the list does not offer (--fps-cap 75) is shown anyway
+        for (const auto &e : cap) listed = listed || e.value == pick;
+        if (!listed) cap.push_back({pick, std::to_string(pick)});
+        if (cw.dropdown("frame cap", cap, pick)) opt_.fpsCap = int(pick);
+    }
     if (waterPanelOpen_) {
         styleV2 style(pGui, px3_, 1.0f, fbH);
         ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
@@ -504,51 +530,78 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // HOISTED out of the frame-rate block: the coordinate readout shares
     // this corner now and "the two corners agree" has to mean three.
     const float inset = 12.0f;
-    {
-        // Room for the shadow, and no more: a window's draw list is clipped
-        // to its own rectangle, and at zero padding a two-pixel offset
-        // loses its bottom-right corner.
-        const float pad = 3.0f;
-        styleV2 style(pGui, px3_, 0.0f, fbH);  // veil 0: no panel, no box
-        ImGui::GetStyle().WindowPadding = ImVec2(pad, pad);
-        Gui::Window fpsWin(pGui, "v2fps", {0, 0}, {0, 0}, kBare);
-        px3Font face(px3_);
-        ImGui::SetWindowFontScale(style.scale);
-        // WHAT IS ON THE SCREEN, which is not what this counter naturally
-        // measures. fpsFrames_ increments once per onFrameRender, so it
-        // counts RENDERED frames; DLSS-G inserts its frames at the
-        // swapchain, downstream of that function, and they never pass
-        // through it. Reporting it raw made switching frame generation on
-        // look like it COST frame rate -- the engine does render fewer real
-        // frames, because DLSS-G takes GPU time and paces submission, while
-        // more frames reach the screen.
-        //
-        // So the readout is rendered plus generated: one number, and the
-        // one a person is actually looking at. With frame generation off
-        // genFps_ is zero and this is exactly what it always was. The
-        // rendered figure is still in the settings menu, where the two are
-        // worth telling apart.
-        //
-        // AND IT IS ONLY THE NUMBER. The unit was worth its width while the
-        // readout sat in a panel with other lines to be told apart from;
-        // alone in a corner in gold there is nothing else it could be
-        // counting.
-        const std::string f = fmt("%.0f", fps_ + genFps_);
-        const ImVec2 sz = ImGui::CalcTextSize(f.c_str());
-        // Set every frame rather than on first use: ImGui remembers window
-        // positions in an ini file between runs, so "where I asked for it"
-        // and "where it appears" are otherwise two different things.
-        ImGui::SetWindowPos(ImVec2(inset - pad, inset - pad));
-        // WHERE THE NEXT THING IN THIS CORNER MAY START. The recorder's
-        // panel shares the corner now, and a REC badge drawn over the frame
-        // rate is two readouts and neither legible.
-        below = inset + sz.y + 8.0f;
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 2.0f, at.y + 2.0f),
-                                            IM_COL32(0, 0, 0, 150), f.c_str());
-        ImGui::PushStyleColor(ImGuiCol_Text, ui::kGold());
-        ImGui::TextUnformatted(f.c_str());
-        ImGui::PopStyleColor();
+    // -- THE FRAME RATE AND THE EXTRA INFO, COLOURED BY HOW THEY ARE DOING ------
+    //
+    // (user 2026-10-07: "give me 1% lows and 0.1% lows underneath fps. give me
+    //  VRAM usage. make numbers dynamic. When the numbers get low the numbers go
+    //  red and when the numbers are high its lime green. use crimson red color.
+    //  when the numbers are red they get larger on the screen ... include all the
+    //  colors between them like yellow and orange".)
+    //
+    // ONE SCALE, t: 0 is bad, 1 is good. The colour walks the hue wheel from
+    // crimson (348 deg) up through red, orange and yellow to lime green (120 deg),
+    // and the size grows to 1.5x as t falls to 0. The frame rates are judged
+    // against 90 SHOWN (green at 90, crimson at 45 and below); the memory by its
+    // HEADROOM under the budget (green at 1.5 GB free, crimson under 0.3 GB,
+    // where the stalls begin -- see the VRAM census), since more used is worse.
+    //
+    // ON THE FOREGROUND LIST, like the compass, so a line can grow without a
+    // window clipping it; sizes are whole pixels.
+    // "FPS" and "Extra info" are separate rows under visuals.
+    if (opt_.showFps || opt_.extraInfo) {
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        ImFont *face = px3_ ? px3_ : ImGui::GetFont();
+        const float basePx = px3_ ? face->FontSize : maxf(1.0f, v2FontPx(fbH));
+        // THE TWO ENDS (user 2026-10-07, the same day: "use #81e56b for the lime green
+        // and #ff4040 for the red"): red at hue 0, the green at ~109 deg, and the hue
+        // walked between them -- through orange and yellow -- with saturation and
+        // value eased from one end's to the other's, so t 0 and 1 are those colours
+        // As constants, hue/saturation/value worked out by hand -- NOT through
+        // ImGui::ColorConvertRGBtoHSV, which the running live exe never linked, so
+        // blink refused the reload ("Unresolved external symbol").
+        auto heat = [](float t) {
+            t = clampf(t, 0.0f, 1.0f);
+            const float lo[3] = {0.0f, 0.74902f, 1.0f};            // #ff4040: hue 0, s 191/255, v 1
+            const float hi[3] = {0.30328f, 0.53275f, 0.89804f};    // #81e56b: hue 109.2 deg, s 122/229, v 229/255
+            float r, g, b;
+            ImGui::ColorConvertHSVtoRGB(lo[0] + (hi[0] - lo[0]) * t, lo[1] + (hi[1] - lo[1]) * t,
+                                        lo[2] + (hi[2] - lo[2]) * t, r, g, b);
+            // LINEAR, BECAUSE THE SWAPCHAIN IS sRGB: it encodes what is written, and
+            // crimson (220,20,60) handed over as-is came out (238,77,132) -- pink.
+            // Decoded first, the encode lands on the colour that was asked for.
+            auto lin = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
+            return IM_COL32(int(lin(r) * 255.0f + 0.5f), int(lin(g) * 255.0f + 0.5f), int(lin(b) * 255.0f + 0.5f), 255);
+        };
+        float y = inset;
+        // t < 0: NO NUMBER YET (the window is still filling) -- in the coordinates'
+        // neutral grey, so "--" never reads as good or bad.
+        // ONE SIZE FOR EVERY LINE (user, same day: "remove the number getting bigger
+        // with lower numbers. keep the numbers a consistent size"), and the shadow
+        // a pixel or two off the glyph ("move the drop shadow closer to the number")
+        auto line = [&](const std::string &s, float t) {
+            const bool none = t < -1.5f;
+            t = clampf(t, 0.0f, 1.0f);
+            const float px = std::round(basePx);
+            const float drop = maxf(1.0f, std::round(px * 0.06f));
+            dl->AddText(face, px, ImVec2(inset + drop, y + drop), IM_COL32(0, 0, 0, 150), s.c_str());
+            dl->AddText(face, px, ImVec2(inset, y), none ? IM_COL32(196, 204, 214, 255) : heat(t), s.c_str());
+            y += face->CalcTextSizeA(px, FLT_MAX, 0.0f, s.c_str()).y + maxf(4.0f, px * 0.35f);
+        };
+        auto rateT = [](float v) { return (v - 45.0f) / 45.0f; };
+        const float shown = fps_ + genFps_;
+        // WHAT IS ON THE SCREEN: rendered plus generated. fpsFrames_ counts only
+        // the frames onFrameRender draws; DLSS-G inserts its own at the swapchain,
+        // and the raw count made switching it on look like it cost frame rate.
+        if (opt_.showFps) line(fmt("%.0f", shown), rateT(shown));
+        if (opt_.extraInfo) {
+            line(low1_ > 0.0f ? fmt("1%% low %.0f", low1_) : std::string("1% low --"), low1_ > 0.0f ? rateT(low1_) : -2.0f);
+            line(low01_ > 0.0f ? fmt("0.1%% low %.0f", low01_) : std::string("0.1% low --"),
+                 low01_ > 0.0f ? rateT(low01_) : -2.0f);
+            if (vramUse_ >= 0.0f && vramBudget_ > 0.0f)
+                line(fmt("VRAM %.1f / %.1f GB", vramUse_, vramBudget_),
+                     maxf(-1.0f, (vramBudget_ - vramUse_ - 0.3f) / 1.2f));   // (never the "--" grey)
+        }
+        below = y + 4.0f;
     }
 
     // ---- the compass -------------------------------------------------
@@ -666,7 +719,18 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // 1 with the same tracking, so the two can never drift apart. Under
         // the compass's letters and arrow when it is on.
         const float cpx = px3_ ? px3_->FontSize : maxf(1.0f, v2FontPx(fbH));
-        const float y = opt_.compass ? 12.0f + cpx * 1.2f + maxf(3.0f, cpx * 0.33f) * 1.5f + cpx * 0.8f : 12.0f;
+        float y = opt_.compass ? 12.0f + cpx * 1.2f + maxf(3.0f, cpx * 0.33f) * 1.5f + cpx * 0.8f : 12.0f;
+        // THE COORDINATES, UNDER THE COMPASS (user 2026-10-07: "combine the compass and
+        // the coords into one button. put the coords underneath the compass. put them
+        // next to each other horizontally") -- x y z on one line, the biome's size,
+        // and the biome name a line lower. (They lived in the top-left corner under
+        // the frame rate until now.)
+        if (showCoords_) {
+            const std::string where = fmt("%.0f  %.0f  %.0f", pos_.x, pos_.y, pos_.z);
+            noticeText(pGui, where.c_str(), fbW * 0.5f, y, 0.5f, 0.95f, ImVec4(0.77f, 0.80f, 0.84f, 1.0f),
+                       /*tracking=*/1.5f);
+            y += cpx * 0.5f * noticeUi_ * 1.6f;
+        }
         // half size (user 2026-09-27), with "loading..." -- see app_hud.inl
         noticeText(pGui, label, fbW * 0.5f, y, 0.5f, 0.95f, ImVec4(0.93f, 0.93f, 0.9f, 1.0f), /*tracking=*/1.5f);
     }
@@ -705,7 +769,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // and hands it on -- the frame rate, then this, then the recorder. Two
     // readouts stacked on one another is two readouts and neither legible;
     // that is the rule the REC badge already follows.
-    if (showCoords_) {
+    // (MOVED 2026-10-07: the readout is drawn under the compass now -- see the biome
+    // name above. This corner block is kept off rather than deleted.)
+    if (false && showCoords_) {
         const float pad = 3.0f;
         styleV2 style(pGui, px3_, 0.0f, fbH);
         ImGui::GetStyle().WindowPadding = ImVec2(pad, pad);
@@ -981,9 +1047,13 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // biome; a click goes there, letting go of G closes it.
     // V2_BIOME_MENU_TEST opens it and holds it open, so a --shot-ui run can
     // capture it without a key held.
+    // -- (THE 2D PILLS ARE OFF: the menu is gold 3D text in the world since 2026-10-07,
+    //    user: "replace the current teleport ui with 3d text ui ... make the letters
+    //    gold" -- see ForestApp::tickTeleport3d, which also opens it for the test and
+    //    closes it when TAB is let go. Kept below, not drawn.)
     static const bool kMenuTest = std::getenv("V2_BIOME_MENU_TEST") != nullptr;
-    if (kMenuTest && !hopPending()) biomeMenu_ = true;
-    if (biomeMenu_) {
+    (void)kMenuTest;
+    if (false && biomeMenu_) {
         bool close = !kMenuTest && !tabHeld();   // [TAB] held -- see the key in app_input.inl
         int pick = -1;
         if (!close) {
@@ -1291,6 +1361,11 @@ void ForestApp::onGuiRender(Gui *pGui) {
     drawNoticeGui(pGui);
 
     if (!menuOpen_) return;
+    // THE 3D LAYOUT DRAWS NO CARDS (user 2026-10-07: "when I press \ to switch,
+    // remove the old ui from the screen and only have the new 3d ui in the middle
+    // of the screen") -- the sound slider in the world is all of it; see
+    // tickVolume3d. [\] again brings the cards back where they were.
+    if (settings3d_) return;
 
     styleV2 style(pGui, px3_, 1.0f, fbH);
     // ITS OWN FLAGS, and both differences from the readout matter.
@@ -1441,21 +1516,31 @@ void ForestApp::onGuiRender(Gui *pGui) {
     //    than filling it.
     ImVec2 at[kCards];
     if (place) {
-        const float rightH =
-            cardH_[1] + cardGap_ + cardH_[2] + cardGap_ + cardH_[3];
-        const float blockH = maxf(cardH_[0], rightH);
+        // (sound, card 3, is gone from this layout -- it measures 0; see kSoundCard)
+        // (general, card 2, is gone too -- it measures 0; see kGeneralCard)
+        const float rightH = cardH_[1] + (cardH_[2] > 0.0f ? cardGap_ + cardH_[2] : 0.0f) +
+                             (cardH_[3] > 0.0f ? cardGap_ + cardH_[3] : 0.0f);
+        // THE LEFT COLUMN IS CONTROLS OVER KEYBINDS (2026-10-07) -- the keys
+        // were the tall part of controls, so the column is as tall as it was
+        // (controls, card 0, is gone from this layout too -- it measures 0; see
+        // kControlsCard -- so keybinds stands at the top of the column)
+        const float ctlTake = cardH_[0] > 0.0f ? cardH_[0] + cardGap_ : 0.0f;
+        const float leftH = ctlTake + cardH_[4];
+        const float blockH = maxf(leftH, rightH);
         // MEASURED, NOT RESERVED -- see cardW_. The right column is as wide
         // as its widest card, which is the only number that can centre a
         // block whose parts size themselves.
-        const float leftW = cardW_[0] > 0.0f ? cardW_[0] : ctlW;
+        const float leftW = maxf(cardW_[0], cardW_[4]) > 0.0f ? maxf(cardW_[0], cardW_[4]) : ctlW;
         const float rightW = maxf(cardW_[1], maxf(cardW_[2], cardW_[3]));
-        const float blockW = leftW + cardGap_ + (rightW > 0.0f ? rightW : colW);
+        // (no right column at all since visuals went: keybinds alone, centred)
+        const float blockW = leftW + (rightW > 0.0f ? cardGap_ + rightW : 0.0f);
         const float x0 = floorf(maxf(0.0f, (fbW - blockW) * 0.5f));
         const float y0 = floorf(maxf(0.0f, (fbH - blockH) * 0.5f));
         at[0] = ImVec2(x0, y0);
         at[1] = ImVec2(x0 + leftW + cardGap_, y0);
         at[2] = ImVec2(at[1].x, y0 + cardH_[1] + cardGap_);
         at[3] = ImVec2(at[1].x, at[2].y + cardH_[2] + cardGap_);
+        at[4] = ImVec2(x0, y0 + ctlTake);
         // -- SETTLED, NOT MERELY NON-ZERO -------------------------
         //
         // AN AUTO-SIZED WINDOW REACHES ITS SIZE OVER SEVERAL FRAMES, not
@@ -1475,7 +1560,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // terms in two places and getting both right.
         bool steady = true;
         for (int i = 0; i < kCards; ++i)
-            steady = steady && cardH_[i] > 0.0f && cardW_[i] > 0.0f &&
+            steady = steady && (i != 4 || (cardH_[i] > 0.0f && cardW_[i] > 0.0f)) &&
                      fabsf(cardH_[i] - cardHWas_[i]) < 0.5f;
         for (int i = 0; i < kCards; ++i) cardHWas_[i] = cardH_[i];
         if (steady) menuPlaced_ = true;
@@ -1562,9 +1647,15 @@ void ForestApp::onGuiRender(Gui *pGui) {
         //
         // SetWindowPos acts on the CURRENT window and nothing overwrites
         // it. It is what the one-panel version did, for the same reason.
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
-                                            ImVec2(ctlW, float(fbH) * 0.96f));
-        {
+        // -- NO CONTROLS CARD (user 2026-10-07: "remove the controls from the old
+        //    menu") -- sensitivity and fov are rows of the 3D layout now ([\] in
+        //    this menu, see tickVolume3d). Its slot measures 0, which the placer
+        //    above reads as "not there".
+        constexpr bool kControlsCard = false;
+        cardH_[0] = cardW_[0] = 0.0f;
+        if (kControlsCard) {
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                                ImVec2(ctlW, float(fbH) * 0.96f));
             // ONE PUSH NOW, not two: we drive Begin ourselves, so nothing
             // pushes another font over ours afterwards -- see cardWidgets.
             px3Font face(px3_);
@@ -1651,14 +1742,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // note in Options says why they were removed rather than zeroed.
         // Sensitivity is now the whole of it, which is what a raw mouse means.
         if (hoverSlider(w, "Field of view", fov_, 10.0f, 100.0f)) invalidate();
-            cardRule();
-            {
-                if (px3_) ImGui::PushFont(px3_);
-                ImGui::PushStyleColor(ImGuiCol_Text, ui::kNote());
-                ImGui::TextUnformatted(keyBriefText());
-                ImGui::PopStyleColor();
-                if (px3_) ImGui::PopFont();
-            }
+            // (THE KEY LIST THAT STOOD HERE HAS ITS OWN BOX NOW -- user
+            // 2026-10-07: "seperate the keybinds from the controls menu". See
+            // the keybinds card below; controls is the two sliders.)
 
         // ---- THE THING IN YOUR HAND ---------------------------------------
         //
@@ -1717,6 +1803,197 @@ void ForestApp::onGuiRender(Gui *pGui) {
             cardEdge();
             ImGui::End();
         }
+        // ---- KEYBINDS: A BOX OF THEIR OWN, ONE PILL A KEY ------------------
+        //
+        // (user 2026-10-07: "seperate the keybinds from the controls menu.
+        //  then, make each keybind have their own pill.")
+        //
+        // THE SAME LIST F1 PRINTS -- keyBriefText, one copy, so this cannot go
+        // stale -- split at each line's " = ": the key in gold, what it does in
+        // the card's text colour, inside a full-round capsule the colour of the
+        // slider troughs. Every pill is as wide as the widest, so the keys and
+        // the actions each line up as a column.
+        // As wide as its pills need (ctlW was measured on the bare text, and a
+        // pill's padding is wider than the " = " it replaces), capped at half
+        // the screen.
+        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                            ImVec2(float(fbW) * 0.5f, float(fbH) * 0.96f));
+        {
+            px3Font face(px3_);
+            // NO BOX (user 2026-10-07: "remove the box around the keybinds"): the
+            // fill and the border clear, and no cardEdge -- the pills carry their
+            // own fill, and the heading its own outline (shadowLine), so both
+            // still read over the wood. The window is still there to be dragged.
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::Begin("keybinds##v2", nullptr, cardWinFlags());
+            cardH_[4] = ImGui::GetWindowSize().y;
+            cardW_[4] = ImGui::GetWindowSize().x;
+            cardY_[4] = ImGui::GetWindowPos().y;
+            if (place) ImGui::SetWindowPos(at[4]);
+            ImGui::SetWindowFontScale(style.scale);
+            struct Bind { std::string key, act; };
+            std::vector<Bind> binds;
+            {
+                const std::string all = keyBriefText();
+                auto trim = [](std::string s) {
+                    const size_t a = s.find_first_not_of(' '), b = s.find_last_not_of(' ');
+                    return a == std::string::npos ? std::string() : s.substr(a, b - a + 1);
+                };
+                for (size_t pos = 0; pos < all.size();) {
+                    size_t e = all.find('\n', pos);
+                    if (e == std::string::npos) e = all.size();
+                    const std::string ln = all.substr(pos, e - pos);
+                    pos = e + 1;
+                    const size_t eq = ln.find(" = ");
+                    if (eq == std::string::npos) continue;
+                    binds.push_back({trim(ln.substr(0, eq)), trim(ln.substr(eq + 3))});
+                }
+            }
+            // -- THE KEYBOARD (user 2026-10-07: "for the keybinds, give me a layout of my
+            //    keyboard. its a compact keyboard" -- a 60% -- "make it a sleek ui design.
+            //    just design the buttons, no boxes around the buttons") -----------------
+            // The board cap by cap, 15 units a row, and nothing round it. A key the game
+            // uses wears a thin gold edge and its action in gold under its legend; the
+            // rest stay quiet. A 60% has no F-row, so F1 and F3 (Fn+1, Fn+3) sit on 1
+            // and 3. What a board cannot hold -- the mouse -- is a row of the same caps
+            // under it. Still keyBriefText underneath, so the players' build (no fly,
+            // console, arcade) shows the keys it has and no others.
+            struct Cap { const char *id, *legend; float w; };
+            const Cap row0[] = {{"esc", "esc", 1}, {"1", "1", 1}, {"2", "2", 1}, {"3", "3", 1}, {"4", "4", 1},
+                                {"5", "5", 1}, {"6", "6", 1}, {"7", "7", 1}, {"8", "8", 1}, {"9", "9", 1},
+                                {"0", "0", 1}, {"-", "-", 1}, {"=", "=", 1}, {"bksp", "backspace", 2}};
+            const Cap row1[] = {{"tab", "tab", 1.5f}, {"q", "q", 1}, {"w", "w", 1}, {"e", "e", 1}, {"r", "r", 1},
+                                {"t", "t", 1}, {"y", "y", 1}, {"u", "u", 1}, {"i", "i", 1}, {"o", "o", 1},
+                                {"p", "p", 1}, {"[", "[", 1}, {"]", "]", 1}, {"\\", "\\", 1.5f}};
+            const Cap row2[] = {{"caps", "caps", 1.75f}, {"a", "a", 1}, {"s", "s", 1}, {"d", "d", 1}, {"f", "f", 1},
+                                {"g", "g", 1}, {"h", "h", 1}, {"j", "j", 1}, {"k", "k", 1}, {"l", "l", 1},
+                                {";", ";", 1}, {"'", "'", 1}, {"enter", "enter", 2.25f}};
+            const Cap row3[] = {{"lshift", "shift", 2.25f}, {"z", "z", 1}, {"x", "x", 1}, {"c", "c", 1},
+                                {"v", "v", 1}, {"b", "b", 1}, {"n", "n", 1}, {"m", "m", 1}, {",", ",", 1},
+                                {".", ".", 1}, {"/", "/", 1}, {"rshift", "shift", 2.75f}};
+            const Cap row4[] = {{"lctrl", "ctrl", 1.25f}, {"win", "win", 1.25f}, {"lalt", "alt", 1.25f},
+                                {"space", "space", 6.25f}, {"ralt", "alt", 1.25f}, {"fn", "fn", 1.25f},
+                                {"menu", "menu", 1.25f}, {"rctrl", "ctrl", 1.25f}};
+            const Cap *rows[5] = {row0, row1, row2, row3, row4};
+            const int rowN[5] = {int(std::size(row0)), int(std::size(row1)), int(std::size(row2)),
+                                 int(std::size(row3)), int(std::size(row4))};
+            // WHICH CAP EACH LINE OF THE LIST LIGHTS
+            std::vector<std::pair<std::string, std::string>> onCap;   // cap id -> action
+            for (const Bind &b : binds) {
+                const std::string &k = b.key;
+                auto put = [&](const std::string &id, const std::string &a) {
+                    for (auto &oc : onCap)
+                        if (oc.first == id) { oc.second += " / " + a; return; }
+                    onCap.push_back({id, a});
+                };
+                if (k == "w a s d") { put("w", b.act); put("a", b.act); put("s", b.act); put("d", b.act); }
+                else if (k == "shift") put("lshift", b.act);
+                else if (k == "space") put("space", b.act);
+                else if (k == "caps lock") put("caps", b.act);
+                else if (k == "tab (hold)") put("tab", b.act + " (hold)");
+                else if (k == "ctrl+g") put("g", b.act + " (ctrl)");
+                else if (k == "enter" || k == "esc") put(k, b.act);
+                else if (k == "f1") put("1", b.act + " (fn)");   // Fn+1 on a 60%
+                else if (k == "f3") put("3", b.act + " (fn)");   // Fn+3
+                else if (k.size() == 1) put(k, b.act);
+                // (the mouse and wheel lines have no key on a board -- and no row of
+                //  their own any more: blank caps under the spacebar read as keys the
+                //  board does not have, user 2026-10-07)
+            }
+            auto actionOf = [&](const char *id) -> std::string {
+                for (const auto &oc : onCap)
+                    if (oc.first == id) return oc.second;
+                return std::string();
+            };
+            // A WORD NEVER BREAKS, so a unit is wide enough for the widest word in any
+            // action, and tall enough for the legend over two lines of action
+            // HALF SIZE (user, same day: "shrink it in half"): the whole board -- caps,
+            // gaps, legends and actions -- at half the card text, drawn through the
+            // face with an explicit size (the compass's way), whole pixels
+            ImFont *kf = ImGui::GetFont();
+            const float fs = floorf(ImGui::GetFontSize() * 0.5f + 0.5f);
+            const float lineH = fs;
+            auto tw = [&](const char *t) { return kf->CalcTextSizeA(fs, FLT_MAX, 0.0f, t).x; };
+            const float capPad = floorf(fs * 0.35f), capGap = floorf(fs * 0.3f);
+            float wordW = 0.0f;
+            auto eachWord = [](const std::string &s, auto fn) {
+                size_t i = 0;
+                while (i < s.size()) {
+                    while (i < s.size() && s[i] == ' ') ++i;
+                    size_t j = i;
+                    while (j < s.size() && s[j] != ' ') ++j;
+                    if (j > i) fn(s.substr(i, j - i));
+                    i = j;
+                }
+            };
+            for (const auto &oc : onCap)
+                eachWord(oc.second, [&](const std::string &w) { wordW = maxf(wordW, tw(w.c_str())); });
+            const float u = floorf(maxf(lineH * 3.0f + capPad * 2.0f + capGap, wordW + capPad * 2.0f + capGap));
+            const float boardW = 15.0f * u;
+            // THE HEADING CENTRED OVER THE BOARD (user, same day: "center the keybinds at
+            // the top") -- the way the teleport menu centres its title
+            {
+                const float hw = ImGui::CalcTextSize("keybinds").x;
+                ImGui::SetCursorPosX(ImGui::GetStyle().WindowPadding.x + maxf(0.0f, (boardW - hw) * 0.5f));
+                shadowLine("keybinds", ui::kGold());
+            }
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            // THE PILLS' FILL, lit from above (see the pills that stood here): the
+            // slider troughs' colour, a fifth of the way to white at the top
+            const ImU32 fill = ImGui::GetColorU32(ImGuiCol_FrameBg);
+            auto chan = [](ImU32 c, int s) { return float((c >> s) & 0xFFu); };
+            auto mix = [&](float k, float toWhite) {
+                return IM_COL32(int(minf(255.0f, chan(fill, IM_COL32_R_SHIFT) * k + 255.0f * toWhite)),
+                                int(minf(255.0f, chan(fill, IM_COL32_G_SHIFT) * k + 255.0f * toWhite)),
+                                int(minf(255.0f, chan(fill, IM_COL32_B_SHIFT) * k + 255.0f * toWhite)), 255);
+            };
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            const float easeK = 1.0f - expf(-maxf(0.0f, ImGui::GetIO().DeltaTime) / 0.05f);
+            int slot = 0;
+            // ONE CAP: the eased hover (gKeyEase, as the pills had) and the fill -- and
+            // NOTHING ON IT (user, same day: "remove the text and outlines from the
+            // buttons"). A key the game uses is still the firmer cap, 75% to the rest's
+            // 55%. The caps keep the size the labels gave them.
+            auto cap = [&](float x, float y, float wpx, bool bound) {
+                ImVec2 a(x + capGap * 0.5f, y + capGap * 0.5f);
+                const float w = wpx - capGap, h = u - capGap;
+                const bool hovNow = mouse.x >= a.x && mouse.x < a.x + w && mouse.y >= a.y && mouse.y < a.y + h;
+                float &e = gKeyEase[slot++ & 127];
+                e += ((hovNow ? 1.0f : 0.0f) - e) * easeK;
+                const float hv = e;
+                // FOUR PIXELS UP (user, same day: "double the hover height") -- it was two
+                a.y -= floorf(4.0f * hv + 0.5f);
+                const ImVec2 b2(a.x + w, a.y + h);
+                const float rr = floorf(u * 0.16f);
+                const int v0 = dl->VtxBuffer.Size;
+                const ImU32 alpha = ImU32((bound ? 191.0f : 140.0f) + 51.0f * hv);
+                dl->AddRectFilled(a, b2, (fill & ~IM_COL32_A_MASK) | (alpha << IM_COL32_A_SHIFT), rr);
+                ImGui::ShadeVertsLinearColorGradientKeepAlpha(dl, v0, dl->VtxBuffer.Size, ImVec2(0.0f, a.y),
+                                                              ImVec2(0.0f, b2.y), mix(0.8f, 0.2f + 0.12f * hv),
+                                                              mix(0.6f + 0.2f * hv, 0.04f * hv));
+            };
+            const ImVec2 o = ImGui::GetCursorScreenPos();
+            for (int r = 0; r < 5; ++r) {
+                float x = o.x;
+                for (int i = 0; i < rowN[r]; ++i) {
+                    const Cap &c = rows[r][i];
+                    cap(x, o.y + float(r) * u, c.w * u, !actionOf(c.id).empty());
+                    x += c.w * u;
+                }
+            }
+            const float boardH = 5.0f * u;
+            ImGui::Dummy(ImVec2(boardW, boardH));
+            ImGui::End();
+            ImGui::PopStyleColor(2);
+        }
+        // -- NO VISUALS CARD (user 2026-10-07): its last two rows, the DLSS mode and
+        //    frame generation, were taken out of the menu (see the note inside), and
+        //    a box with only its name in it is a broken box. Its slot measures 0,
+        //    which the placer above reads as "not there".
+        constexpr bool kVisualsCard = false;
+        cardH_[1] = cardW_[1] = 0.0f;
+        if (kVisualsCard) {
         ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
                                             ImVec2(colW, float(fbH) * 0.96f));
         {
@@ -1751,14 +2028,18 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // checkbox's own return keeps the window untouched on the frames
         // nobody clicked -- and a SetWindowPos per frame is a resize storm
         // that would rebuild the swapchain sixty times a second.
-        if (w.checkbox("Fullscreen", opt_.fullscreen)) applyFullscreen(opt_.fullscreen);
+        //
+        // -- ...AND NONE OF THE FIVE ROWS ABOVE AND BELOW IS HERE ANY MORE (user
+        //    2026-10-07: "remove fullscreen, compass, crosshair, fps, and extra info
+        //    from the old ui"): fullscreen, compass, crosshair, FPS and extra info
+        //    are switches in the 3D layout's row now -- see tickVolume3d. The notes
+        //    are kept for why each one existed.
         // ---- the compass ----------------------------------------------
         //
         // (user 2026-09-21: "let it be toggleable in the settings under
         //  visuals".) It is the one row here that changes what is ON the
         // screen rather than how the screen is RENDERED -- everything
         // below it is the renderer.
-        w.checkbox("Compass", opt_.compass);
         // ---- the mark you aim with ------------------------------------
         //
         // (user 2026-09-22: "let me toggle the cursor off and on the
@@ -1767,7 +2048,12 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // NEXT TO THE COMPASS, because they are the same kind of thing:
         // both are drawn ON the frame rather than being part of how the
         // frame is made, and everything below them is the renderer.
-        w.checkbox("Crosshair", opt_.crosshair);
+        // ---- the frame rate, and the extra info under it --------------
+        //
+        // (user 2026-10-07: "make it a option in the settings to toggle off the
+        //  extra information. call it extra info. so theres a seperate toggle for
+        //  just fps and the extra information underneath it".) Drawn ON the
+        // frame like the two above, so they sit with them.
         // ---- the denoiser ---------------------------------------------------
         //
         // NO ON/OFF ROW. Ray Reconstruction is always on -- at one sample a
@@ -1793,86 +2079,17 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // and remove the ultra performance mode"). --dlss ultra-performance
         // still reaches it, shown by the rule below; the governor no longer
         // steps down into it (GovernorLimits::minDlss).
-        if (dlss_.available() && opt_.dlss) {
-            Falcor::Gui::DropdownList modes = {
-                {uint32_t(DlssQuality::Performance), "Performance"},
-                {uint32_t(DlssQuality::Balanced), "Balanced"},
-                {uint32_t(DlssQuality::Quality), "Quality"},
-                {uint32_t(DlssQuality::Dlaa), "DLAA (no upscale)"},
-            };
-
-            // AND IF WE ARE IN A MODE THE LIST DOES NOT OFFER, SHOW IT ANYWAY.
-            // This is not tidiness. Falcor's addDropdown scans the list for the
-            // live value and leaves its index at -1 when it is not found, then
-            // unconditionally does `values[curItem]` (Gui.cpp:668) -- so a value
-            // outside the list is not a blank combo, it is an out-of-bounds read
-            // on a std::vector. Reachable from the command line today with
-            // `--dlss performance`.
-            const uint32_t live = uint32_t(opt_.dlssQuality);
-            bool listed = false;
-            for (const auto &e : modes) listed = listed || e.value == live;
-            if (!listed)
-                modes.insert(modes.begin(), {live, dlssQualityName(opt_.dlssQuality)});
-
-            uint32_t m = live;
-            if (w.dropdown("Mode", modes, m)) {
-                opt_.dlssQuality = DlssQuality(m);
-                tracer_.setQuality(opt_.dlssQuality);
-            }
-        } else if (dlss_.available()) {
-            // --no-dlss: the film is accumulating instead, and a reconstruction
-            // mode is not a thing that has a meaning here.
-            w.text("Ray Reconstruction off (--no-dlss) -- accumulating");
-        } else {
-            w.text(fmt("DLSS unavailable: %s", dlss_.status().c_str()));
-        }
-
-        // ---- frame generation -----------------------------------------
-        //
-        // (user 2026-09-24: "under the mode under visuals, add a frame
-        //  generation drop down. I want to see 2x and 4x. obviously only
-        //  let the appropriate gpu select which one is applicable".)
-        //
-        // WHAT THE CARD CAN DO, ASKED OF THE DRIVER, not of the GPU's name:
-        // maxGeneratedFrames() is DLSS-G's own answer -- 1 on an RTX 40
-        // (2x only), 3 on an RTX 50 (multi-frame, 4x). So 4x appears only
-        // where it can run. No row at all where DLSS-G cannot run -- no
-        // Streamline (a hybrid laptop), or a card without it -- just a
-        // line saying so, because a dropdown with one choice is not a
-        // choice.
-        //
-        // The pick is applied on the FRAME, not here: app_frame.inl sees
-        // opt_.frameGen move and re-declares DLSS-G at the one point that
-        // call is known not to race the present thread.
-        if (sl_.hasFrameGeneration()) {
-            Falcor::Gui::DropdownList fg = {{uint32_t(FrameGen::Off), "Off"},
-                                            {uint32_t(FrameGen::On2x), "2x"}};
-            if (sl_.maxGeneratedFrames() >= 3) fg.push_back({uint32_t(FrameGen::On4x), "4x"});
-            // A live mode the list does not offer (--fg 3x) is shown
-            // anyway -- see the same guard on the mode dropdown above.
-            const uint32_t liveFg = uint32_t(opt_.frameGen);
-            bool fgListed = false;
-            for (const auto &e : fg) fgListed = fgListed || e.value == liveFg;
-            if (!fgListed) fg.push_back({liveFg, frameGenName(opt_.frameGen)});
-            uint32_t pick = liveFg;
-            if (w.dropdown("Frame generation", fg, pick)) opt_.frameGen = FrameGen(pick);
-            // THE FRAME CAP (user 2026-10-06: "as stable as possible without
-            // sacrificing visual quality") -- frames shown a second, through
-            // Reflex's limiter; see Options::fpsCap. Saved with the rest.
-            Falcor::Gui::DropdownList cap = {{0u, "Off"}, {60u, "60"}, {80u, "80"},
-                                             {90u, "90"}, {100u, "100"}, {120u, "120"}};
-            uint32_t capPick = uint32_t(std::max(0, opt_.fpsCap));
-            bool capListed = false;
-            for (const auto &e : cap) capListed = capListed || e.value == capPick;
-            if (!capListed) cap.push_back({capPick, std::to_string(capPick)});
-            if (w.dropdown("Frame cap", cap, capPick)) {
-                opt_.fpsCap = int(capPick);
-                saveSettings();
-            }
-        } else {
-            w.text(sl_.available() ? "Frame generation: not supported on this GPU"
-                                   : "Frame generation: unavailable on this machine");
-        }
+        // -- NO MODE ROW AND NO FRAME GENERATION ROW (user 2026-10-07: "remove frame
+        //    generation and the mode from the ui. make performance the default. make
+        //    sure to use 2x or 4x frame generation on by default"). Performance
+        //    (Options::dlssQuality) and DLSS-G at 2x -- 4x where the card can, see
+        //    app_load -- are what every launch gets; the settings file no longer
+        //    carries either (loadSettings), so an old pick cannot outlive the row.
+        //    --dlss and --fg at launch still choose.
+        // (The "Dynamic resolution" row that stood here is gone -- user
+        // 2026-10-07: "take it off of settings". Ray Reconstruction takes nothing
+        // below half the output, so in Performance it had no room to work.
+        // --dynres at launch still turns it on -- platform/dynres.h.)
         // (The Reflex row that stood here is gone -- user 2026-10-04: "remove
         // reflex from the ui screen" / "keep it low latency by default".
         // Low latency is always on; V2_REFLEX=off at launch is the one way
@@ -1899,6 +2116,15 @@ void ForestApp::onGuiRender(Gui *pGui) {
             cardEdge();
             ImGui::End();
         }
+        }   // kVisualsCard
+        // -- NO GENERAL CARD (user 2026-10-07: "remove the coords from general and
+        //    remove the general category as well") -- its one row, coordinates, is
+        //    a switch of the 3D layout now (see tickVolume3d), and the copy button
+        //    went with it (/where still prints them). Its slot measures 0, which
+        //    the placer above reads as "not there".
+        constexpr bool kGeneralCard = false;
+        cardH_[2] = cardW_[2] = 0.0f;
+        if (kGeneralCard) {
         ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
                                             ImVec2(colW, float(fbH) * 0.96f));
         {
@@ -1973,7 +2199,6 @@ void ForestApp::onGuiRender(Gui *pGui) {
             std::printf("v2: coordinates copied -- %s\n", where.c_str());
             std::fflush(stdout);
         }
-        cardRule();
 
         // -- THE VOLUME ROW LEFT THIS CARD (user 2026-09-22: "can you
         //    create a sound settings box"). It is three rows in a box of
@@ -2024,13 +2249,11 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // --aperture and --focus still drive the same lens OFFLINE, where the
         // film accumulates and there is no denoiser in the way. That is where
         // it earns its keep, and it is the only place it ever did.
-        cardRule();
+        // -- NO TIME OF DAY ROW (user 2026-10-07: "remove the time of day slider
+        //    from the old menu") -- it is the "time" row of the 3D layout now; the
+        //    arrow keys still scrub the clock. The two rules that ruled it off from
+        //    the coordinates went with it.
 
-        float hours = clock_.tday * 24.0f;
-        if (hoverSlider(w, "Time of day", hours, 0.0f, 24.0f)) {
-            clock_.tday = clampf(hours / 24.0f, 0.0f, 0.99999f);
-            invalidate();
-        }
         // -- NO CYCLE SPEED ROW (user 2026-09-22: "under general, remove
         //    the cycle speed text, remove the slower, faster, pause
         //    boxes").
@@ -2068,6 +2291,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
             cardEdge();
             ImGui::End();
         }
+        }   // kGeneralCard
 
         // ================================================================
         // SOUND -- THE FOURTH BOX
@@ -2093,9 +2317,15 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // EVERY ROW WRITES opt_ AND THEN CALLS applyVolumes -- see the note
         // on that function. No row touches a voice directly, which is what
         // lets the master be a master rather than a fourth level.
-        ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
-                                            ImVec2(colW, float(fbH) * 0.96f));
-        {
+        // -- NO SOUND CARD (user 2026-10-07: "remove the sound category from the
+        //    regular ui") -- the four faders are the gold voxel bars of the 3D
+        //    layout now ([\] in this menu, see tickVolume3d). Its slot measures 0,
+        //    which is what the placer above reads as "not there".
+        constexpr bool kSoundCard = false;
+        cardH_[3] = cardW_[3] = 0.0f;
+        if (kSoundCard) {
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f),
+                                                ImVec2(colW, float(fbH) * 0.96f));
             // ONE PUSH NOW, not two: we drive Begin ourselves, so nothing
             // pushes another font over ours afterwards -- see cardWidgets.
             px3Font face(px3_);
@@ -2139,7 +2369,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
                 //    be, and everything it can do is take it down. A range
                 //    that went past 1 would be offering to clip the two
                 //    levels below it back into the mastering voice.
-                if (hoverSlider(w, "Master", opt_.volume, 0.0f, 1.0f, false, "%.2f"))
+                // ...NOT IN THE 3D LAYOUT ([\] in this menu): Master is the gold voxel
+                // bar in the world then -- see tickVolume3d
+                if (!settings3d_ && hoverSlider(w, "Master", opt_.volume, 0.0f, 1.0f, false, "%.2f"))
                     applyVolumes();
 
                 // -- 2. THE WOOD -----------------------------------

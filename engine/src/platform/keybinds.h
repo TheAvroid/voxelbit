@@ -1,0 +1,197 @@
+// ---------------------------------------------------------------------------
+// keybinds.h -- the keys a player can rebind, and the list the 3D menu shows.
+//
+// (user 2026-10-07: "let the player hover over the action text on the keybind
+// menu ... then the player can select the text, and type a new button to reset
+// the keybind", and "seperate the dev keybinds from the player keybinds".)
+//
+// TWELVE ACTIONS ARE REBINDABLE -- the single keys. The mouse lines, w a s d,
+// shift+wheel, x + wheel, ctrl+g, tab (hold -- read straight off the OS, see
+// tabHeld) and esc stay as they are, and say so by having a fixed key in the
+// table below. Options::binds holds a player's choice (0 = the default), saved as
+// "bind_<name> <key>" in the settings file; ForestApp::bindKey / bindHit / bindDown
+// are how every handler reads them.
+//
+// THE LIST IS DRAWN BY THE TONE MAP from gKeyText (Tonemap.cs.slang, pad0 = 5), a
+// byte a character in kKeyCharset's order -- tools/keylist_table.py builds the
+// shader's font from that same string, so rerun it if a character is added.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "Utils/UI/InputTypes.h"
+
+namespace v2 {
+
+// THE FRAME CAP PANEL is up -- [Y] (kBindSettings) toggles it (user 2026-10-07: "give
+// me a cap setting on a 2d setting on the y button. thats all that should be there").
+// A flag out here rather than a ForestApp member so it could go into a running game;
+// see ForestApp::setCapPanelOpen (platform/app_capture.cpp).
+extern bool gCapPanelOpen;
+
+enum BindAct : int {
+    kBindSprint,
+    kBindJump,
+    kBindCrouch,
+    kBindSettings,
+    kBindStack,
+    kBindEditor,
+    kBindRecord,
+    kBindHelp,
+    kBindCoords,
+    kBindFly,       // the dev keys from here down
+    kBindConsole,
+    kBindArcade,
+    kBindActs
+};
+
+inline Falcor::Input::Key bindDefault(int a) {
+    using K = Falcor::Input::Key;
+    switch (a) {
+    case kBindSprint: return K::LeftShift;
+    case kBindJump: return K::Space;
+    case kBindCrouch: return K::CapsLock;
+    case kBindSettings: return K::Y;
+    case kBindStack: return K::K;
+    case kBindEditor: return K::I;
+    case kBindRecord: return K::Enter;
+    case kBindHelp: return K::F1;
+    case kBindCoords: return K::F3;
+    case kBindFly: return K::F;
+    case kBindConsole: return K::T;
+    case kBindArcade: return K::O;
+    default: return K::Unknown;
+    }
+}
+
+// the settings file's name for each ("bind_<name>")
+inline const char *bindSaveName(int a) {
+    static const char *kNames[kBindActs] = {"sprint", "jump",  "crouch", "settings", "stack",   "editor",
+                                            "record", "help",  "coords", "fly",      "console", "arcade"};
+    return a >= 0 && a < kBindActs ? kNames[a] : "";
+}
+
+// ONE LINE OF THE LIST: a fixed key, or the action whose bound key it shows
+struct KeyLine {
+    const char *fixedKey;   // null: the line shows bindKey(act)
+    int act;                // -1: not rebindable
+    const char *action;
+    bool dev;               // a developer's key: listed under "dev", left out of a player build
+};
+
+// (NOT LISTED since 2026-10-07 -- user: "remove the f3, asset editor, stack count,
+// frame cap from the keybinds list", "remove right drag", then F1 (help) and ctrl+g
+// (refresh) the same evening: those keys still work,
+// and their actions stay bindable in code -- add a line back here to list one.)
+inline const KeyLine kKeyList[] = {
+    {"left click", -1, "look", false},
+    {"w a s d", -1, "walk", false},
+    {nullptr, kBindSprint, "sprint", false},
+    {nullptr, kBindJump, "jump", false},
+    {nullptr, kBindCrouch, "crouch", false},
+    {"tab (hold)", -1, "teleport", false},
+    {nullptr, kBindRecord, "record", false},
+    {"esc", -1, "menu", false},   // (the ladder is menu, free the cursor, quit -- listed as "menu", user 2026-10-07)
+    {nullptr, kBindFly, "fly", true},
+    {"shift+wheel", -1, "fly speed", true},
+    {"x + wheel", -1, "day speed", true},
+    {nullptr, kBindConsole, "console", true},
+    {nullptr, kBindArcade, "arcade", true},
+};
+constexpr int kKeyListCount = int(sizeof(kKeyList) / sizeof(kKeyList[0]));
+
+// THE DRAWN BLOCK: up to kKeyRowsMax lines of kKeyRowChars characters, the key in
+// the first kKeyColChars of each (Tonemap.cs.slang reads the same three numbers)
+constexpr int kKeyRowsMax = 32;
+constexpr int kKeyRowChars = 32;
+constexpr int kKeyColChars = 13;
+
+// THE CHARACTERS THE LIST CAN DRAW, in code order (code 0 is a space)
+constexpr char kKeyCharset[] = " abcdefghijklmnopqrstuvwxyz0123456789+(),-.:";
+inline uint8_t keyCharCode(char c) {
+    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    for (int i = 0; kKeyCharset[i]; ++i)
+        if (kKeyCharset[i] == c) return uint8_t(i);
+    return 0;
+}
+
+// A KEY'S NAME, as the list prints it -- twelve characters at most, and only
+// characters kKeyCharset has (no / * = [ ] ; so those keys are spelled out)
+inline std::string keyName(Falcor::Input::Key k) {
+    using K = Falcor::Input::Key;
+    const uint32_t v = uint32_t(k);
+    if ((v >= 'A' && v <= 'Z') || (v >= '0' && v <= '9')) return std::string(1, char(v >= 'A' ? v - 'A' + 'a' : v));
+    if (v >= uint32_t(K::F1) && v <= uint32_t(K::F12)) return "f" + std::to_string(v - uint32_t(K::F1) + 1);
+    if (v >= uint32_t(K::Keypad0) && v <= uint32_t(K::Keypad9))
+        return "pad " + std::to_string(v - uint32_t(K::Keypad0));
+    switch (k) {
+    case K::Space: return "space";
+    case K::Apostrophe: return "quote";
+    case K::Comma: return ",";
+    case K::Minus: return "-";
+    case K::Period: return ".";
+    case K::Slash: return "slash";
+    case K::Semicolon: return "semicolon";
+    case K::Equal: return "equals";
+    case K::LeftBracket: return "l bracket";
+    case K::Backslash: return "backslash";
+    case K::RightBracket: return "r bracket";
+    case K::GraveAccent: return "grave";
+    case K::Escape: return "esc";
+    case K::Tab: return "tab";
+    case K::Enter: return "enter";
+    case K::Backspace: return "backspace";
+    case K::Insert: return "insert";
+    case K::Del: return "delete";
+    case K::Right: return "right";
+    case K::Left: return "left";
+    case K::Down: return "down";
+    case K::Up: return "up";
+    case K::PageUp: return "page up";
+    case K::PageDown: return "page down";
+    case K::Home: return "home";
+    case K::End: return "end";
+    case K::CapsLock: return "caps lock";
+    case K::ScrollLock: return "scroll lock";
+    case K::NumLock: return "num lock";
+    case K::PrintScreen: return "print";
+    case K::Pause: return "pause";
+    case K::KeypadDel: return "pad del";
+    case K::KeypadDivide: return "pad divide";
+    case K::KeypadMultiply: return "pad times";
+    case K::KeypadSubtract: return "pad -";
+    case K::KeypadAdd: return "pad +";
+    case K::KeypadEnter: return "pad enter";
+    case K::KeypadEqual: return "pad equals";
+    case K::LeftShift: return "shift";
+    case K::LeftControl: return "ctrl";
+    case K::LeftAlt: return "alt";
+    case K::LeftSuper: return "win";
+    case K::RightShift: return "right shift";
+    case K::RightControl: return "right ctrl";
+    case K::RightAlt: return "right alt";
+    case K::RightSuper: return "right win";
+    case K::Menu: return "menu";
+    default: return "?";
+    }
+}
+
+// KEYS A BINDING MAY NOT TAKE: the fixed lines' own keys, and the ones the game
+// uses for things the list does not show (cinema C, build B, hop G, reload R,
+// water L, drop Q, screenshot 6, record F9, bounces \, the clock's arrows) --
+// binding one of those would make one press do two things
+inline bool bindReserved(Falcor::Input::Key k) {
+    using K = Falcor::Input::Key;
+    switch (k) {
+    case K::Escape: case K::W: case K::A: case K::S: case K::D: case K::Tab:
+    case K::LeftControl: case K::RightControl: case K::Backslash: case K::C: case K::B:
+    case K::G: case K::R: case K::L: case K::X: case K::Q: case K::Key6: case K::F9:
+    case K::Left: case K::Right: case K::Up: case K::Down: case K::F2: case K::F5: case K::F12:
+    case K::Unknown: return true;
+    default: return false;
+    }
+}
+
+}  // namespace v2

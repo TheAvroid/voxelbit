@@ -525,8 +525,10 @@ class Player {
     // THROUGH the crouch height on the way up without ever latching there, so
     // there is no second stance to release and no state that can be left
     // half-standing.
-    float eyeHeight() const {
-        const float t = stanceT_;
+    float eyeHeight() const { return heightAt(stanceT_); }
+    // ...at any point on that line. The eye IS the top of the figure, so this is
+    // also how tall the body is to a branch (see blockedAt) -- a crouch ducks.
+    float heightAt(float t) const {
         const float mul = (t <= 1.0f)
                               ? 1.0f - t * (1.0f - kCrouchEyeMul)
                               : kCrouchEyeMul - (t - 1.0f) * (kCrouchEyeMul - kProneEyeMul);
@@ -597,6 +599,12 @@ class Player {
         const float cap = rate * dt;
         if (ds > cap) ds = cap;
         if (ds < -cap) ds = -cap;
+        // NOT UP INTO A BOUGH: rising from a crouch or a crawl waits while the
+        // taller body would be in wood the present one is not -- the crawl out
+        // from under a tree ends standing, not wedged in its branches
+        if (ds < 0.0f && !fly && blockedAt(w, pos.x, pos.z, false, heightAt(stanceT_ + ds)) &&
+            !blockedAt(w, pos.x, pos.z, false, eyeHeight()))
+            ds = 0.0f;
         stanceT_ += ds;
         if (stanceT_ < 0.001f) stanceT_ = 0.0f;
         // THE CROUCH BEATS THE SPRINT rather than the two multiplying out to
@@ -1085,8 +1093,11 @@ class Player {
         // anchor for placement, which is asked of spots the body is not in yet.
         return blockedAt(w, x, z, fly);
     }
-    bool blockedAt(const WalkWorld &w, float x, float z, bool atBody) const {
+    // bodyH: how tall the body is to a plant -- the stance's own height unless given
+    // (the stand-up check asks the height it is rising to)
+    bool blockedAt(const WalkWorld &w, float x, float z, bool atBody, float bodyH = -1.0f) const {
         const float feet = atBody ? pos.y : (w.terrain ? walkGroundM(w, x, z) : pos.y);
+        const float tall = bodyH > 0.0f ? bodyH : eyeHeight();
         for (int i = 0; i < w.solidCount; ++i) {
             const Solid &s = w.solids[i];
             if (s.toolOnly) continue;   // a bush: hit by tools, never a wall -- see Solid::toolOnly
@@ -1169,10 +1180,21 @@ class Player {
             // started its box at the step-up for exactly this reason -- a thing
             // shorter than a stride is walked over, not into. A trunk is taller
             // than any stride, so it still stops you at the bark.
+            //
+            // -- AND UNDER IT, A BODY GOES WHERE IT FITS (user 2026-10-07: "im
+            //    trying to climb under brush and trees and plants and its blocking
+            //    me when i should easily be able to go underneath") ---------------
+            // Two things made every low crown a wall. The box was 2 m whatever the
+            // stance, so a crouch could not duck a bough; it is the stance's own
+            // height now (`tall`: 2.0 standing, 1.3 crouched, 0.5 prone), its foot
+            // the step-up or 60% of that, whichever is lower, so a prone body
+            // still meets a log. And ANY voxel counted, needles and leaves too;
+            // foliage is pushed through now (solidBoxWood) and only wood stops you.
             if (s.vol) {
                 if (atBody ? solidBoxTrunk(s, x, feet, z, feet + kBodyHeightM, halfWidth, VOXEL_M,
                                            w.foliage, kAirTrunkFrac)
-                           : solidBoxOverlap(s, x, feet + stepUp, z, feet + kBodyHeightM, halfWidth, VOXEL_M))
+                           : solidBoxWood(s, x, feet + minf(stepUp, 0.6f * tall), z, feet + tall, halfWidth,
+                                          VOXEL_M, w.foliage))
                     return true;
                 continue;
             }

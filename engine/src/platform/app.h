@@ -75,6 +75,9 @@
 #include "core/defaults.h"
 #include "render/neural.h"
 #include "render/streamline.h"
+#include "platform/dynres.h"
+#include "platform/framelows.h"
+#include "platform/keybinds.h"
 #include "render/nrc.h"
 #include "render/nrcsdk.h"
 #include "render/atmosphere.h"
@@ -190,6 +193,28 @@ struct Options {
     // wood rather than playing in it -- which is also why the recorder has
     // always dropped it from a take, with or without this. See drawCrosshair.
     bool crosshair = true;
+
+    // THE FRAME RATE, AND THE EXTRA INFO UNDER IT (user 2026-10-07: "give me 1%
+    // lows and 0.1% lows underneath fps. give me VRAM usage ... a separate toggle
+    // for just fps and the extra information underneath it"). Two rows under
+    // visuals, "FPS" and "Extra info"; saved as "fps" and "extrainfo".
+    // FPS ON, EXTRA INFO OFF BY DEFAULT (user, same day: "make sure that the fps
+    // only is on by default but the extra info is off by default").
+    bool showFps = true;
+    bool extraInfo = false;
+    // THE PLAYER'S KEYS (user 2026-10-07) -- see platform/keybinds.h. 0 = that
+    // action's default; saved as "bind_<name> <key>" only where it differs.
+    uint32_t binds[kBindActs] = {};
+
+    // DYNAMIC RESOLUTION (user 2026-10-07: "build dynamic resolution and put it
+    // on the settings menu under visuals so it can be toggleable"). On: frames
+    // heading past the target trace a smaller DLSS input -- see platform/dynres.h.
+    // --dynres / --no-dynres at launch.
+    // OFF, AND OFF THE MENU (user 2026-10-07: "can you turn off dynamic
+    // resolution then", "take it off of settings"): Ray Reconstruction takes
+    // nothing below half the output, so in Performance it has no room to work.
+    // Not saved -- a setting with no row must not stay on invisibly.
+    bool dynRes = false;
 
     // PHASE B -- separate the lighting from the texture before denoising.
     //
@@ -310,8 +335,10 @@ struct Options {
     // quality" / "I can live with the current top fps count". Reflex's own
     // limiter holds the RENDERED rate at cap / the generation factor, so every
     // frame gets the same slot and the GPU's 21-vs-27 ms swings stop showing.
-    // Settings > Frame cap, saved as "fpscap"; --fps-cap N at launch.
-    int fpsCap = 90;   // default 90 (user 2026-10-06: stability first, "I can live with the current top fps count")
+    // OFF BY DEFAULT and out of the settings since the same evening (user:
+    // "remove the fps cap from the settings and remove the cap by default");
+    // --fps-cap N at launch is the one way to set it, and it is not saved.
+    int fpsCap = 0;
     // --fg was given: main() then leaves frameGen alone on a hybrid laptop.
     bool frameGenGiven = false;
     // Streamline: -1 decide (off on a hybrid laptop), 0 --no-sl, 1 --sl.

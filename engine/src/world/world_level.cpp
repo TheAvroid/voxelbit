@@ -42,6 +42,65 @@ void World::loadRoomButtons() {
                 btnSx_[2], btnSy_[2], btnSz_[2], btnSx_[3], btnSy_[3], btnSz_[3]);
 }
 
+// THE 3D SOUND SLIDER'S MODELS (2026-10-07, user: "give me a white voxel to slider up
+// and down. make the bar also out of voxels and make it gold"): a column of
+// kVolBarVox gold voxels and one white voxel, real 10 cm voxels like everything
+// else, registered once as flyer models (exact colours, as the buttons are).
+// -- THE BAR, A GOLD GRADIENT A VOXEL AT A TIME (user 2026-10-07: "create a gold
+//    gradient on the gold 3d slider. going from left to right. the gradient has to
+//    follow the 10cm voxel rule") --------------------------------------------------
+// Ten voxels, ten golds: each 10 cm voxel ONE solid colour, stepping from a deep
+// gold at the bar's left end (its z = 0 -- placed across the view, the model's
+// upright runs along the row) through the menus' warm gold to their bright one at
+// the right. No voxel is shaded inside itself; the gradient is the steps.
+// -- ...AND ONLY AS FAR AS THE KNOB (user 2026-10-07: the right side is glass) --
+// so the gold is built at every length: the first `len` of the ten, each voxel
+// keeping its own step of the full bar's gradient, so the gold does not restretch
+// as the knob moves.
+static VoxModel volumeBarModel(int len) {
+    // UPRIGHT IS z IN A VoxModel (the .vox convention -- y is depth); built along y
+    // it lay on its side across the view
+    VoxModel bar;
+    bar.sx = 1;
+    bar.sy = 1;
+    bar.sz = len;
+    bar.m.resize(size_t(len));
+    static const float kStop[3][3] = {{176, 124, 24}, {224, 167, 46}, {255, 215, 106}};   // deep, warm, bright
+    for (int k = 0; k < len; ++k) {
+        const float u = 2.0f * float(k) / float(maxi(1, kVolBarVox - 1));   // 0..2 over the three stops
+        const int s = mini(1, int(u));
+        const float f = u - float(s);
+        auto ch = [&](int c) { return uint8_t(kStop[s][c] + (kStop[s + 1][c] - kStop[s][c]) * f + 0.5f); };
+        bar.pal[size_t(k)] = {ch(0), ch(1), ch(2), 255};
+        bar.m[size_t(k)] = uint8_t(k + 1);   // voxel z = k wears entry k + 1
+    }
+    return bar;
+}
+
+void World::loadVolumeSlider() {
+    if (volKnobModel_ >= 0) return;
+    for (int len = 1; len <= kVolBarVox; ++len)
+        volBarModel_[len] = addFlyerModel(volumeBarModel(len), "volume bar", &volBarSx_[len], &volBarSy_[len],
+                                          &volBarSz_[len], false, /*matchTol=*/0);
+    VoxModel knob;
+    knob.sx = knob.sy = knob.sz = 1;
+    knob.m.assign(1, 1);
+    knob.pal[0] = {255, 255, 255, 255};   // white
+    volKnobModel_ = addFlyerModel(knob, "volume knob", &volKnobSx_, &volKnobSy_, &volKnobSz_, false, 0);
+    // THE SWITCHES' TWO VOXELS -- plain palette colours like the gold, so the sun
+    // lights them as it lights the bars (user 2026-10-07: "make those voxels the
+    // same material as the gold")
+    static const uint8_t kSwitchRgb[2][3] = {{220, 52, 52}, {64, 200, 84}};   // off, on
+    for (int k = 0; k < 2; ++k) {
+        VoxModel sw;
+        sw.sx = sw.sy = sw.sz = 1;
+        sw.m.assign(1, 1);
+        sw.pal[0] = {kSwitchRgb[k][0], kSwitchRgb[k][1], kSwitchRgb[k][2], 255};
+        switchModel_[k] = addFlyerModel(sw, k ? "switch on" : "switch off", &switchSx_[k], &switchSy_[k],
+                                        &switchSz_[k], false, 0);
+    }
+}
+
 void World::buildStage() {
     if (stageBlas_.valid()) return;
 

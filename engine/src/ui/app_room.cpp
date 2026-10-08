@@ -273,6 +273,704 @@ void ForestApp::setStackBadge() {
                 float3(up2.x, up2.y, up2.z), cellM, tint);
 }
 
+// -- THE SETTINGS IN THE WORLD (user 2026-10-07: "experiment with turning the
+//    sound slider from the 2D UI into the 3D UI ... give me a white voxel to slider
+//    up and down. make the bar also out of voxels and make it gold. display the
+//    sound number above the white voxel slider knob. when in the y settings menu,
+//    when pressing \ toggles"; then "add the master, ambient, sfx, and footsteps to
+//    the new ui menu. stack the sliders on top of eachother", "give the sliders
+//    some motion sway. some smoooth motion sway"; then "give me sliders for the
+//    controls put them to the left of the sound sliders. then align everything in
+//    the middle. with controls put the time of day slider as well. label it as just
+//    time", "let me using the in game cursor, not the html cursor" and "on the right
+//    side of the slider ... make the voxels 50% transparent and dark grey. it needs
+//    to read like glass. while the left side is still gold") ----------------------
+//
+// SEVEN ROWS IN TWO COLUMNS: controls (sensitivity, fov, time) on the left, sound
+// (master, ambient, sfx, footsteps) on the right, the block centred across the view
+// and both columns centred on the eye's level. Each row is a metre of voxels lying
+// across the view -- low left, high right -- with its white voxel knob a voxel
+// nearer you. Left of the knob the voxels are the gold gradient (whole voxels: the
+// gold model is built at every length); right of it they are dark GLASS, which the
+// trace cannot draw, so the tone map does (tracer_.glass, see V2Glass). Over each
+// knob its value -- 0..100 for the sound rows, the 2D rows' own numbers for the
+// rest -- and the row's name to its right.
+//
+// IT STANDS LIKE THE PAUSE PANEL: its heading is taken flat as it appears and kept
+// (setFlat_), and it walks with you 2.4 m out at eye level. So the view moves over
+// it, and the CROSSHAIR is the pointer: the row under it lights gold, a left press
+// grabs it, and while the button is held the crosshair's place along the row IS the
+// value. Hit-testing reads the rows' REST positions, so a drag never chases the sway
+// (each row floats a centimetre or so and rolls a fraction of a degree, each on its
+// own slow phase). The knob stops over one of the bar's ten voxels, and the value
+// and its number are that stop's.
+//
+// THE NUMBER AND THE NAME ARE RIGHT OF THE BAR, in that order.
+// THE HOVER, a row at a time (user 2026-10-07: "when the cursor hovers over the
+// slider, make the slider hover smoothly"): 0 at rest, 1 lifted, eased. File scope
+// so the live reload could add it (blink refuses a new static inside a function).
+static float gSliderLift[kSliderRows] = {};
+
+// THE SWITCHES (user 2026-10-07: "put this icon underneath the sliders on the left.
+// show a red voxel when off and a green voxel when on. display the icon above the
+// voxel", then "add a fps, fullscreen, crosshair, extra info, voxels aligned next to
+// the compass one ... put the icon above the corresponding word" and "also add a
+// coords button") -- since moved into the left column's empty bottom cell, the words
+// taken away and the icons halved: compass, fps, fullscreen, crosshair, extra info,
+// coords. Each is an icon over a voxel, red off and green on; a left click on either
+// flips it. The icons are a table in Tonemap.cs.slang (kToggleIcon) drawn from one
+// slot -- a dropped-stack badge's, which setDropBadges clears every frame the menu
+// is open. The voxels are REAL, lit like the gold (World::publishSwitches).
+static constexpr int kToggles = kSwitchSlots;
+// ...OF WHICH FIVE SHOW (user 2026-10-07: "combine the compass and the coords into one
+// button ... then remove the earth voxel from the menu"): the compass switch is gone and
+// the coords one (map pin) turns BOTH on and off. kShownId is each one's icon and action.
+// ...AND FOUR since the extra info one went too (user 2026-10-07: "remove the info from
+// the ui" -- opt_.extraInfo keeps its saved value, off by default)
+static constexpr int kShown = 4;
+static const int kShownId[kShown] = {1, 2, 3, 5};   // fps, fullscreen, crosshair, coords+compass
+// each switch voxel's hover, 0 at rest and 1 lifted, eased like gSliderLift
+static float gToggleLift[kToggles] = {};
+// the keybind list's lifted line and how far up it is, 0..1 -- see the list below
+static float gKeyLift = 0.0f;
+static int gKeyLiftLine = -1;
+
+void ForestApp::tickVolume3d() {
+    // V2_SETTINGS3D=1: a TEST knob -- open in the 3D layout, so a headless
+    // --menu --shot-ui can photograph it without a keypress
+    static const bool kForce3d = std::getenv("V2_SETTINGS3D") != nullptr;
+    if (kForce3d && !volShown_ && menuOpen_) settings3d_ = true;
+    // (WITH THE PAUSE PANEL TOO since 2026-10-07 -- its settings tool opens this
+    // layout, and the panel steps aside for it)
+    const bool show = menuOpen_ && settings3d_ && !cinema_;
+    if (!show) {
+        volDragRow_ = -1;
+        volAimRow_ = -1;
+        if (volShown_) {
+            world_.publishVolumeSliders(false, nullptr, 0);
+            world_.publishSwitches(false, nullptr, nullptr, 0, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
+            for (int i = 0; i < kHoloMenus; ++i) tracer_.holo[kHoloMenu0 + i] = V2Holo{};
+            for (int i = 0; i < kGlassBoxes; ++i) tracer_.glass[i] = V2Glass{};
+        }
+        volShown_ = false;
+        return;
+    }
+    // THE HEADING, taken flat the frame the panel appears -- pitch dropped, as the
+    // pause panel drops it -- and kept
+    if (!volShown_) {
+        const Vec3 f = forward();
+        const float fl = sqrtf(f.x * f.x + f.z * f.z);
+        setFlat_ = (fl > 1e-3f) ? Vec3(f.x / fl, 0.0f, f.z / fl) : Vec3(0.0f, 0.0f, -1.0f);
+    }
+    const Vec3 F0 = setFlat_, U(0.0f, 1.0f, 0.0f);
+    const Vec3 R0 = normalize(cross(F0, U));   // forward x up is the player's right -- see setRoomOpen
+    const float dt = clampf(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
+    // -- THREE PARTS NOW (user 2026-10-07: "put the current esc menu in the middle, the
+    //    sliders on the left side and the keybinds on the right side. make sure the
+    //    sliders are tilted as well", then "make sure that the main menu is pushed back
+    //    to match the distance of the slider menu"): the pause panel's balls stand in
+    //    the middle, 3 m out (kPanelReachM), and the sliders and the keybind list are
+    //    two WINGS either side of them -- each starting kWingX off centre at that same
+    //    3 m and turned 45 degrees in about the vertical, so its outer end comes round
+    //    toward you. Everything the sliders do below is written in THEIR wing's frame:
+    //    R runs along the wing (right, and away), F is its forward (into the face),
+    //    and `centre` is its inner edge. The keybind list builds its own (see there).
+    constexpr float kWingX = 1.75f, kWingD = 3.0f, kWingC = 0.70710678f;
+    const Vec3 R = R0 * kWingC + F0 * kWingC;
+    const Vec3 F = F0 * kWingC - R0 * kWingC;
+    const Vec3 centre = player_.eyePosition() + F0 * kWingD - R0 * kWingX;
+    const float barLen = float(kVolBarVox) * VOXEL_M;
+    const float travel = barLen - VOXEL_M;   // the knob's centre, one end voxel to the other
+    const float cell = 0.016f;
+    const float glyph = float(kHoloAdvance) * cell;
+
+    // THE ROWS, on the 2D rows' own ranges; col 0 is controls, 1 is sound
+    float hours = clock_.tday * 24.0f;
+    struct Row {
+        const char *name;
+        float *v;
+        float lo, hi;
+        int col;
+        bool sound;
+    };
+    const Row rows[kSliderRows] = {
+        {"sensitivity", &opt_.sensitivity, 0.02f, 0.154f, 0, false},
+        {"fov", &fov_, 10.0f, 100.0f, 0, false},
+        {"time", &hours, 0.0f, 24.0f, 0, false},
+        // (ONE COLUMN since the wings, 2026-10-07: the sound rows sit under the
+        // controls, so col is 0 for all seven)
+        {"master", &opt_.volume, 0.0f, 1.0f, 0, true},
+        {"ambient", &opt_.ambience, 0.0f, maxf(0.05f, defaults::kAmbience * 2.0f), 0, true},
+        {"sfx", &opt_.sfx, 0.0f, 2.0f, 0, true},
+        {"footsteps", &opt_.footsteps, 0.0f, maxf(0.05f, defaults::kFootsteps * 2.0f), 0, true},
+    };
+
+    // -- THE TWO COLUMNS, CENTRED AS ONE BLOCK: a column is its bar and, beside it,
+    //    the number (user 2026-10-07: "put the text of the sliders on the right side,
+    //    on the right side of the sliders"); the NAME is centred over the bar (user
+    //    2026-10-07: "put the master, sfx, footsteps, etc, text in the middle top of
+    //    the slider ... do that for all the names"). The number has room for the
+    //    column's widest ("0.087" / "10:40" on the left, "100" on the right). Rows
+    //    0.40 m apart so a name clears the bar above it.
+    // (0.34 since the seven rows became one column -- a name still clears the bar
+    // above it by ~4 cm)
+    const float rowGap = 0.34f, colGap = 0.40f, nameGap = 0.10f;
+    const int numGlyphs[2] = {5, 3};
+    int nIn[2] = {0, 0};
+    for (const Row &w : rows) ++nIn[w.col];
+    const float colW0 = barLen + nameGap + glyph * float(numGlyphs[0]);
+    const float colW1 = barLen + nameGap + glyph * float(numGlyphs[1]);
+    const float left0 = -0.5f * (colW0 + colGap + colW1);
+    // ...MIRRORED ON THE LEFT (user 2026-10-07: "on the left colum sliders, put the
+    // text on the left side, not the right side"): controls is name, number, bar --
+    // right-aligned against its bar -- so the two columns' bars meet in the middle
+    // ...AND IN THE WING the one column's bars end 10 cm short of its inner edge
+    // (x = 0, `centre`), the numbers and names out beyond them
+    (void)left0;
+    const float barMidX[2] = {-(0.10f + 0.5f * barLen), 0.0f};
+    float restX[kSliderRows], restY[kSliderRows];
+    {
+        int k[2] = {0, 0};
+        for (int r = 0; r < kSliderRows; ++r) {
+            const int c = rows[r].col;
+            restX[r] = barMidX[c];
+            // ONE GRID OF ROWS FOR BOTH COLUMNS, filled from the top (user 2026-10-07:
+            // "align the left and right columns. the sliders should be flush, meaning
+            // that the lowest slider is going to be blank") -- the shorter column
+            // leaves its bottom row empty; the grid is centred on the eye's level
+            const int tallest = maxi(nIn[0], nIn[1]);
+            restY[r] = rowGap * (0.5f * float(tallest - 1) - float(k[c]++));
+        }
+    }
+
+    // -- THE AIM: the crosshair's ray against the panel's plane, the rows at rest
+    volAimRow_ = -1;
+    float aimX = 0.0f, aimY = 0.0f;
+    bool aimed = false;
+    {
+        const Vec3 d = Camera::direction(yaw_, pitch_);
+        const float dn = dot(d, F);
+        if (looking_ && dn > 0.05f) {
+            const float t = dot(centre - pos_, F) / dn;
+            if (t > 0.0f) {
+                const Vec3 h = pos_ + d * t - centre;
+                aimY = dot(h, U);
+                aimX = dot(h, R);
+                aimed = true;
+                for (int r = 0; r < kSliderRows; ++r)
+                    if (fabsf(aimY - restY[r]) < 0.5f * rowGap && fabsf(aimX - restX[r]) < 0.5f * barLen + 0.10f)
+                        volAimRow_ = r;
+            }
+        }
+    }
+
+    // -- THE SWITCHES' ROW: under the grid's bottom row, the icons, then the
+    //    voxels; item i is the band [x0 + i * pitch, + pitch)
+    // (user 2026-10-07: "remove the text on the single voxels. shrink the icon ... in
+    // half") -- no words now, so the icons (5 mm cells, half the 10 they were) sit
+    // straight over their voxels and the row closes up from 0.64 m -- to 0.40, then
+    // half that ("decrease the space between them in half") -- and then INSIDE THE
+    // BAR'S LENGTH ("keep the single voxels within the length of the sliders"): the
+    // end voxels flush with the bar's ends, the rest evenly between (0.18 m)
+    const float togPitch = (barLen - VOXEL_M) / float(kShown - 1), iconCell = 0.005f;
+    // IN THE LEFT COLUMN'S EMPTY BOTTOM CELL (user 2026-10-07: "now put all of that
+    // in the left colum on the bottom"): the voxels lie where that row's bar would,
+    // the icons over them, the row centred under the left column's bars
+    const int gridRows = maxi(nIn[0], nIn[1]);
+    const float voxY = rowGap * (0.5f * float(gridRows - 1) - float(nIn[0]));
+    const float iconTop = voxY + 0.5f * VOXEL_M + 0.04f + 24.0f * iconCell;
+    const float togX0 = barMidX[0] - 0.5f * togPitch * float(kShown);
+    int togAim = -1;
+    if (volAimRow_ < 0 && volDragRow_ < 0 && aimed && aimY < iconTop + 0.03f && aimY > voxY - VOXEL_M) {
+        const int i = int(floorf((aimX - togX0) / togPitch));
+        if (i >= 0 && i < kShown) togAim = i;
+    }
+
+    // -- THE DRAG: a left press grabs the row under the crosshair (-2 is the press
+    //    that only took the mouse back -- see onMouseEvent -- and grabs nothing)
+    const Falcor::InputState &in = getInputState();
+    // ...or flips the switch under it (saved with the rest when the menu closes)
+    if (togAim >= 0 && looking_ && in.isMouseButtonClicked(Input::MouseButton::Left) && volDragRow_ != -2) {
+        switch (kShownId[togAim]) {
+        case 0: opt_.compass = !opt_.compass; break;
+        case 1: opt_.showFps = !opt_.showFps; break;
+        case 2:
+            opt_.fullscreen = !opt_.fullscreen;
+            applyFullscreen(opt_.fullscreen);
+            break;
+        case 3: opt_.crosshair = !opt_.crosshair; break;
+        case 4: opt_.extraInfo = !opt_.extraInfo; break;
+        default: {   // the compass and the coords, one switch
+            const bool v = !(opt_.compass || showCoords_);
+            opt_.compass = v;
+            showCoords_ = v;
+            break;
+        }
+        }
+    }
+    if (!(looking_ && in.isMouseButtonDown(Input::MouseButton::Left)))
+        volDragRow_ = -1;
+    else if (in.isMouseButtonClicked(Input::MouseButton::Left) && volDragRow_ != -2)
+        volDragRow_ = volAimRow_;
+    if (volDragRow_ >= 0 && aimed) {
+        const Row &w = rows[volDragRow_];
+        const float t = clampf((aimX - (restX[volDragRow_] - 0.5f * travel)) / travel, 0.0f, 1.0f);
+        // THE KNOB STOPS OVER A VOXEL (user 2026-10-07: "have the slider knobs snap to
+        // the 10cm grid" and "display the numbers accordingly") -- ten stops, and the
+        // value IS the stop's. (This replaced the 0/25/50/100 snap points: of those,
+        // only 0 and 100 are stops; the user chose ten voxels over a longer bar.)
+        const int stop = mini(kVolBarVox - 1, maxi(0, int(t * float(kVolBarVox - 1) + 0.5f)));
+        const float v = w.lo + (float(stop) / float(kVolBarVox - 1)) * (w.hi - w.lo);
+        if (fabsf(v - *w.v) > 1e-5f) {
+            *w.v = v;
+            if (w.v == &hours) {
+                clock_.tday = clampf(hours / 24.0f, 0.0f, 0.99999f);
+                invalidate();
+            } else if (w.v == &fov_) {
+                invalidate();
+            } else if (w.sound) {
+                applyVolumes();
+            }
+        }
+    }
+
+    // -- THE ROWS, PLACED: gold to the knob, glass from it on, the knob, then right
+    //    of the bar the number and the name
+    swayClock3d_ += dt;
+    const float tS = swayClock3d_;
+    const float3 white(kLabelNits, kLabelNits, kLabelNits);
+    const float3 gold(kLabelNits, kLabelNits * 0.72f, kLabelNits * 0.25f);
+    (void)white;   // (no white text left in this menu -- 2026-10-07)
+    World::SliderRow pose[kSliderRows];
+    for (int r = 0; r < kSliderRows; ++r) {
+        const Row &w = rows[r];
+        const float ph = float(r);
+        const float roll = 0.0105f * sinf(1.1f * tS + 1.3f * ph);   // ~0.6 degrees
+        const Vec3 rr = R * cosf(roll) + U * sinf(roll), uu = U * cosf(roll) - R * sinf(roll);
+        // THE ROW UNDER THE CROSSHAIR (or in the hand) LIFTS toward you and up a
+        // little, easing in and out over ~0.12 s -- the bar, glass, knob and words all
+        // hang off `mid`, so the whole row rises together. Hit tests stay on the rest
+        // positions, so the lift never moves the target out from under the aim.
+        const bool hover = r == volDragRow_ || (volDragRow_ < 0 && r == volAimRow_);
+        gSliderLift[r] += ((hover ? 1.0f : 0.0f) - gSliderLift[r]) * (1.0f - expf(-dt / 0.12f));
+        const float lift = gSliderLift[r] * gSliderLift[r] * (3.0f - 2.0f * gSliderLift[r]);
+        const Vec3 mid = centre + R * (restX[r] + 0.008f * sinf(0.9f * tS + 1.7f * ph)) +
+                         U * (restY[r] + 0.012f * sinf(1.3f * tS + 0.9f * ph) + 0.025f * lift) - F * (0.06f * lift);
+        // THE STOP NEAREST THE VALUE (a value set elsewhere -- the 2D card, a flag,
+        // the clock running -- shows at its nearest stop, and so does its number)
+        const float t = clampf((*w.v - w.lo) / maxf(1e-6f, w.hi - w.lo), 0.0f, 1.0f);
+        const int stop = mini(kVolBarVox - 1, maxi(0, int(t * float(kVolBarVox - 1) + 0.5f)));
+        const float tq = float(stop) / float(kVolBarVox - 1);
+        const float vq = w.lo + tq * (w.hi - w.lo);
+        // ON THE GRID: over voxel `stop` of the bar, a voxel proud of it
+        const Vec3 knob = mid + rr * (VOXEL_M * (float(stop) + 0.5f) - 0.5f * barLen) - F * VOXEL_M;
+        // WHOLE VOXELS OF GOLD up to AND BEHIND the knob (user 2026-10-07: "make sure
+        // to put gold behind the white knob"); right of it, glass
+        const int g = stop + 1;
+        const Vec3 left = mid - rr * (0.5f * barLen);
+        // THE BAR ON ITS SIDE: its model stands up its own y, so y goes along the row
+        // and x down it -- the same handedness as (rt, up, fw)
+        pose[r] = {left + rr * (0.5f * VOXEL_M * float(g)), knob, uu * -1.0f, rr, F, g};
+        const int n = kVolBarVox - g;
+        const Vec3 gc = left + rr * (VOXEL_M * (float(g) + 0.5f * float(n)));
+        V2Glass &glass = tracer_.glass[r];
+        glass.c = float3(gc.x, gc.y, gc.z);
+        glass.n = float(n);
+        glass.right = float3(rr.x, rr.y, rr.z);
+        glass.up = float3(uu.x, uu.y, uu.z);
+
+        char word[12];
+        if (w.v == &hours) {
+            const int mins = int(vq * 60.0f + 0.5f) % (24 * 60);
+            std::snprintf(word, sizeof(word), "%d:%02d", mins / 60, mins % 60);
+        } else if (w.v == &fov_) {
+            std::snprintf(word, sizeof(word), "%d", int(vq + 0.5f));
+        } else if (w.v == &opt_.sensitivity) {
+            std::snprintf(word, sizeof(word), "%.3f", double(vq));
+        } else {
+            std::snprintf(word, sizeof(word), "%d", int(tq * 100.0f + 0.5f));
+        }
+        // ALL GOLD (user 2026-10-07: "can you make all the white text gold on the slider
+        // settings") -- the aimed row shows by its lift, not its colour any more
+        const float3 ink = gold;
+        // holoSetWord takes the word's MIDDLE: half its glyphs out from the start
+        const float numHalf = 0.5f * float(std::strlen(word)) * glyph;
+        const float side = w.col == 0 ? -1.0f : 1.0f;   // controls' text is LEFT of its bar
+        const Vec3 at = mid + rr * (side * (0.5f * barLen + nameGap + numHalf));
+        holoSetWord(tracer_.holo[kHoloMenu0 + r], word, float3(at.x, at.y, at.z), float3(rr.x, rr.y, rr.z),
+                    float3(uu.x, uu.y, uu.z), cell, ink);
+        // THE NAME, CENTRED OVER THE BAR, its baseline nameGap above the bar's top --
+        // the same 10 cm the number stands off the bar's end (user 2026-10-07: "give
+        // more space between the slider and the name. same amount of space from the
+        // slider and the number"). The word's box is centred, and its baseline is two
+        // cells under the middle (the sixth row is the descender).
+        const Vec3 lab = mid + uu * (VOXEL_M * 0.5f + nameGap + 2.0f * cell);
+        holoSetWord(tracer_.holo[kHoloMenu0 + kSliderRows + r], w.name, float3(lab.x, lab.y, lab.z),
+                    float3(rr.x, rr.y, rr.z), float3(uu.x, uu.y, uu.z), cell, ink);
+    }
+    // -- THE SWITCHES, DRAWN: the icon strip on the panel's plane and the voxels under
+    //    it, bobbing together. The one under the crosshair has its icon in gold.
+    {
+        const bool byId[kToggles] = {opt_.compass,   opt_.showFps,   opt_.fullscreen,
+                                     opt_.crosshair, opt_.extraInfo, opt_.compass || showCoords_};
+        bool on[kShown];
+        uint32_t ids = 0;
+        for (int i = 0; i < kShown; ++i) {
+            on[i] = byId[kShownId[i]];
+            ids |= uint32_t(kShownId[i]) << (4 * i);
+        }
+        const uint32_t goldMask = togAim >= 0 ? 1u << togAim : 0u;
+        const Vec3 base = centre + U * (0.012f * sinf(1.3f * tS + 0.9f * float(kSliderRows)));
+        auto strip = [&](V2Holo &h, float mode, float top, float cellM) {
+            h = V2Holo{};
+            const Vec3 o = base + R * togX0 + U * top;
+            h.org = float3(o.x, o.y, o.z);
+            h.cell = cellM;
+            h.right = float3(R.x, R.y, R.z);
+            h.up = float3(U.x, U.y, U.z);
+            h.count = uint32_t(kShown);
+            h.pad0 = mode;
+            h.pad1 = togPitch / cellM;
+            h.tint = gold;   // (all the settings' text is gold -- see the rows)
+            h.bits[0][0] = ids;
+            h.bits[0][1] = goldMask;
+        };
+        strip(tracer_.holo[kHoloDrop0], 3.0f, iconTop, iconCell);
+        // THE KEYBIND LIST, AT THE FAR RIGHT (user 2026-10-07: "on the furthest right
+        // side I want you to create a keybind list out of text. this is all taking
+        // place in the 3d menu") -- a column gap past the sound column's numbers,
+        // its top level with the top row's names; keyBriefAll as a table in the tone
+        // map (pad0 = 5, see keyCell), one line every nine 8 mm cells
+        {
+            V2Holo &k = tracer_.holo[kHoloDrop0 + 1];
+            k = V2Holo{};
+            const float keyCellM = 0.010f;   // 8 mm until 2026-10-07: "make the keybind text 25% larger"
+            // THE RIGHT WING (user 2026-10-07: the keybinds on the right of the pause
+            // panel; "bring it in closer to the player and tilt it at a 45 degree angle"
+            // before that): its inner edge kWingX right of centre at kWingD -- the
+            // sliders' mirror -- the lines running right and toward you, its top a
+            // little above eye level, bobbing with the sliders
+            const float bob = 0.012f * sinf(1.3f * tS + 0.9f * float(kSliderRows));
+            const Vec3 rk = R0 * kWingC - F0 * kWingC;
+            // ...ITS MIDDLE AT EYE LEVEL (user 2026-10-07: "bring the keybind list to the
+            // middle on the right side. it needs to come down a bit to be center") -- it
+            // was hung from 0.70 m and, trimmed to eight lines, sat high
+            int shownLines = 0;
+            for (const KeyLine &l : kKeyList) shownLines += l.dev ? 0 : 1;
+            const float listTop = 0.5f * float(shownLines) * 9.0f * keyCellM;
+            const Vec3 o = player_.eyePosition() + F0 * kWingD + R0 * kWingX + U * (listTop + bob);
+            k.org = float3(o.x, o.y, o.z);
+            k.cell = keyCellM;
+            k.right = float3(rk.x, rk.y, rk.z);
+            k.up = float3(U.x, U.y, U.z);
+            // THE LINES (user 2026-10-07: "seperate the dev keybinds from the player
+            // keybinds"): the player's keys, then -- not in a player build -- a blank
+            // line, "dev keys" and the developer's. A rebindable line shows the key it
+            // is bound to, or "press a key" while it waits for one. lineAct is each
+            // line's action, -1 where it is not rebindable.
+            int lineAct[kKeyRowsMax];
+            int nLines = 0;
+            std::memset(tracer_.keyText, 0, sizeof(tracer_.keyText));
+            auto putLine = [&](const std::string &key, const char *action, int act) {
+                if (nLines >= kKeyRowsMax) return;
+                char row[kKeyRowChars];
+                std::memset(row, ' ', sizeof(row));
+                for (size_t c = 0; c < key.size() && c < size_t(kKeyColChars - 1); ++c) row[c] = key[c];
+                for (size_t c = 0; action[c] && kKeyColChars + c < size_t(kKeyRowChars); ++c)
+                    row[kKeyColChars + c] = action[c];
+                for (int c = 0; c < kKeyRowChars; ++c) {
+                    const uint32_t i = uint32_t(nLines * kKeyRowChars + c);
+                    tracer_.keyText[i >> 2] |= uint32_t(keyCharCode(row[c])) << (8 * (i & 3));
+                }
+                lineAct[nLines++] = act;
+            };
+            // THE DEV KEYS ARE NOT LISTED (user 2026-10-07: "remove the dev keys from the
+            // keybinds" / "keep them in memory") -- they stay in kKeyList, bound and
+            // working; raise kDevShown to 2 to list them again under "dev keys"
+            constexpr int kDevShown = 1;
+            for (int dev = 0; dev < kDevShown; ++dev) {
+                if (dev) {
+                    if (opt_.playerBuild) break;
+                    putLine("", "", -2);   // -2: not a key at all (no hover)
+                    putLine("dev keys", "", -2);
+                }
+                for (const KeyLine &l : kKeyList) {
+                    if (l.dev != (dev != 0)) continue;
+                    const std::string key = l.fixedKey ? std::string(l.fixedKey)
+                                            : rebindAct_ == l.act ? std::string("press a key")
+                                                                  : keyName(bindKey(l.act));
+                    putLine(key, l.action, l.act);
+                }
+            }
+            // HOVER, AND A CLICK TO REBIND (user 2026-10-07: "let the player hover over
+            // the action text on the keybind menu. then when they are hovering, make
+            // sure the text is hovering as well. then the player can select the text,
+            // and type a new button to reset the keybind"): the crosshair's ray
+            // against the list's own (turned) plane, a rebindable line's action text
+            // under it. A click picks the line -- onKeyEvent takes the next key, Esc
+            // gives up -- and a click anywhere else lets a waiting line go.
+            keyAimLine_ = -1;
+            if (looking_ && volAimRow_ < 0 && togAim < 0) {
+                const Vec3 d = Camera::direction(yaw_, pitch_);
+                const Vec3 n = cross(rk, U);
+                const float dn = dot(d, n);
+                if (fabsf(dn) > 1e-4f) {
+                    const float t = dot(o - pos_, n) / dn;
+                    if (t > 0.0f) {
+                        const Vec3 h = pos_ + d * t - o;
+                        const float ku = dot(h, rk) / keyCellM, kv = -dot(h, U) / keyCellM;
+                        const int line = int(floorf(kv / 9.0f)), col = int(floorf(ku / float(kHoloAdvance)));
+                        // THE WHOLE LINE, key and action (user 2026-10-07: "only the
+                        // right side of the keybinds hovers. make the left side hover too")
+                        // ...AND EVERY KEY LINE, fixed ones too (user 2026-10-07: "not all of
+                        // them hover") -- only the gap and the "dev keys" heading do not
+                        if (line >= 0 && line < nLines && lineAct[line] != -2 && col >= 0 && col < kKeyRowChars)
+                            keyAimLine_ = line;
+                    }
+                }
+            }
+            if (looking_ && in.isMouseButtonClicked(Input::MouseButton::Left) && volDragRow_ != -2) {
+                if (keyAimLine_ >= 0 && lineAct[keyAimLine_] >= 0) {
+                    rebindAct_ = lineAct[keyAimLine_];
+                } else if (keyAimLine_ >= 0) {   // a fixed line: it hovers, but its key stays
+                    rebindAct_ = -1;
+                    parrotNote_ = "that key can't be changed";
+                    parrotNoteAtMs_ = simMs_;
+                }
+                else rebindAct_ = -1;
+            }
+            // THE LIFT: the line under the crosshair, or the one waiting for its key,
+            // eases up and toward you like a slider row (the shader stands it off the
+            // plane -- see keyText); it is drawn gold
+            int want = keyAimLine_;
+            for (int i = 0; i < nLines && rebindAct_ >= 0; ++i)
+                if (lineAct[i] == rebindAct_) want = i;
+            if (want >= 0 && want != gKeyLiftLine) {
+                gKeyLiftLine = want;
+                gKeyLift = 0.0f;
+            }
+            gKeyLift += ((want >= 0 ? 1.0f : 0.0f) - gKeyLift) * (1.0f - expf(-dt / 0.12f));
+            if (want < 0 && gKeyLift < 0.01f) gKeyLiftLine = -1;
+            const float e = gKeyLift * gKeyLift * (3.0f - 2.0f * gKeyLift);
+            uint32_t eBits = 0;
+            std::memcpy(&eBits, &e, sizeof(eBits));
+            k.count = uint32_t(nLines);
+            k.pad0 = 5.0f;
+            k.pad1 = 9.0f;
+            k.tint = gold;   // (all the settings' text is gold -- see the rows)
+            k.bits[0][2] = gKeyLiftLine >= 0 ? uint32_t(gKeyLiftLine + 1) : 0u;
+            k.bits[0][3] = eBits;
+            k.bits[1][0] = want >= 0 ? uint32_t(want + 1) : 0u;
+        }
+        // THE VOXELS ARE REAL (user 2026-10-07: "make those voxels the same material as
+        // the gold"): one-voxel bodies in the trace, lit and shadowed like the bars --
+        // see World::publishSwitches. A voxel proud of the panel, as the knobs are;
+        // the one under the crosshair lifts as a slider row does ("make the single
+        // voxels hover as well when the cursor is hovering"), eased in gToggleLift.
+        Vec3 at[kShown];
+        for (int i = 0; i < kShown; ++i) {
+            gToggleLift[i] += ((i == togAim ? 1.0f : 0.0f) - gToggleLift[i]) * (1.0f - expf(-dt / 0.12f));
+            const float l = clampf(gToggleLift[i], 0.0f, 1.0f), e = l * l * (3.0f - 2.0f * l);
+            at[i] = base + R * (togX0 + (float(i) + 0.5f) * togPitch) + U * (voxY + 0.025f * e) -
+                    F * (VOXEL_M + 0.06f * e);
+        }
+        world_.publishSwitches(true, at, on, kShown, R, U, F);
+    }
+    world_.publishVolumeSliders(true, pose, kSliderRows);
+    volShown_ = true;
+}
+
+// -- THE TELEPORT MENU AS 3D TEXT (user 2026-10-07: "replace the current teleport ui
+//    with 3d text ui. just replace the current text with the new 3d text ui. make the
+//    letters gold") ------------------------------------------------------------------
+// [TAB] held: "teleport" over the biomes' names, in gold, standing 3 m out in the
+// world -- the keybind list's renderer (Tonemap.cs.slang pad0 = 5, gKeyText), so it
+// is one slot and one text block. Everything else is as it was: the pointer is
+// free (the cross cursor), the name under it lifts toward you, a click goes there,
+// letting go of TAB closes it. The settings' first slot carries it -- [TAB] only
+// opens with the settings closed, and their slots are idle then.
+static bool gTpShown = false;
+static Vec3 gTpFlat{0.0f, 0.0f, -1.0f};
+static float gTpLift = 0.0f;
+static int gTpLiftLine = -1;
+
+void ForestApp::tickTeleport3d() {
+    static const bool kMenuTest = std::getenv("V2_BIOME_MENU_TEST") != nullptr;   // holds it open for a --shot-ui
+    if (kMenuTest && !hopPending()) biomeMenu_ = true;
+    V2Holo &k = tracer_.holo[kHoloMenu0];
+    auto hide = [&] {
+        if (gTpShown) k = V2Holo{};
+        gTpShown = false;
+    };
+    if (!biomeMenu_ || menuOpen_) {
+        hide();
+        return;
+    }
+    if (!kMenuTest && !tabHeld()) {   // letting go of TAB closes it, as it always did
+        biomeMenu_ = false;
+        setCapture(true);
+        hide();
+        return;
+    }
+    // THE HEADING, taken flat as it appears and kept (the settings panel's way)
+    if (!gTpShown) {
+        const Vec3 f = forward();
+        const float fl = sqrtf(f.x * f.x + f.z * f.z);
+        gTpFlat = fl > 1e-3f ? Vec3(f.x / fl, 0.0f, f.z / fl) : Vec3(0.0f, 0.0f, -1.0f);
+        gTpLift = 0.0f;
+        gTpLiftLine = -1;
+    }
+    gTpShown = true;
+
+    // THE LINES: the heading, a gap, a name a line -- each centred in the block's
+    // right-hand part (the keybind list's "action" column, drawn in the tint)
+    const std::vector<BiomeItem> items = biomeMenuItems();
+    constexpr int kW = kKeyRowChars - kKeyColChars;   // the columns the names centre in
+    int lineItem[kKeyRowsMax];
+    int nLines = 0;
+    std::memset(tracer_.keyText, 0, sizeof(tracer_.keyText));
+    auto putLine = [&](const std::string &text, int item) {
+        if (nLines >= kKeyRowsMax) return;
+        const int len = mini(int(text.size()), kW);
+        const int at = kKeyColChars + (kW - len) / 2;
+        for (int c = 0; c < len; ++c) {
+            const uint32_t i = uint32_t(nLines * kKeyRowChars + at + c);
+            tracer_.keyText[i >> 2] |= uint32_t(keyCharCode(text[size_t(c)])) << (8 * (i & 3));
+        }
+        lineItem[nLines++] = item;
+    };
+    // (no "teleport" heading -- user 2026-10-07: "remove the teleport text")
+    for (size_t i = 0; i < items.size(); ++i) putLine(items[i].name, int(i));
+
+    // THE BLOCK: 3 m out, its name column centred on the view, the lines' middle at
+    // eye level
+    const Vec3 F = gTpFlat, U(0.0f, 1.0f, 0.0f);
+    const Vec3 R = normalize(cross(F, U));
+    constexpr float kCellM = 0.014f, kPitch = 9.0f;
+    const float colMid = (float(kKeyColChars) + 0.5f * float(kW)) * float(kHoloAdvance) * kCellM;
+    const float tall = float(nLines) * kPitch * kCellM;
+    const Vec3 o = player_.eyePosition() + F * 3.0f - R * colMid + U * (0.5f * tall);
+
+    // THE NAME UNDER THE CROSSHAIR (user 2026-10-07: "make the cursor the in game
+    // cursor, just like the other 3d menu") -- the view's own ray against the block's
+    // plane; the mouse stays the look while [TAB] is held
+    int hover = -1;
+    if (looking_) {
+        {
+            const Vec3 d = Camera::direction(yaw_, pitch_);
+            const Vec3 n = cross(R, U);
+            const float dn = dot(d, n);
+            if (fabsf(dn) > 1e-4f) {
+                const float t = dot(o - pos_, n) / dn;
+                if (t > 0.0f) {
+                    const Vec3 h = pos_ + d * t - o;
+                    const float ku = dot(h, R) / kCellM, kv = -dot(h, U) / kCellM;
+                    const int line = int(floorf(kv / kPitch));
+                    if (line >= 0 && line < nLines && lineItem[line] >= 0 && ku >= float(kKeyColChars - 1) * float(kHoloAdvance) &&
+                        ku < float(kKeyRowChars * kHoloAdvance))
+                        hover = line;
+                }
+            }
+        }
+    }
+    // ...A CLICK ON IT GOES THERE
+    if (hover >= 0 && getInputState().isMouseButtonClicked(Input::MouseButton::Left)) {
+        const BiomeItem pick = items[size_t(lineItem[hover])];
+        biomeMenu_ = false;
+        setCapture(true);
+        hide();
+        respawnToBiome(pick.key);
+        return;
+    }
+
+    // THE LIFT, eased like the settings' rows (the shader stands the line off -- keyText)
+    const float dt = clampf(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
+    if (hover >= 0 && hover != gTpLiftLine) {
+        gTpLiftLine = hover;
+        gTpLift = 0.0f;
+    }
+    gTpLift += ((hover >= 0 ? 1.0f : 0.0f) - gTpLift) * (1.0f - expf(-dt / 0.12f));
+    if (hover < 0 && gTpLift < 0.01f) gTpLiftLine = -1;
+    const float e = gTpLift * gTpLift * (3.0f - 2.0f * gTpLift);
+    uint32_t eBits = 0;
+    std::memcpy(&eBits, &e, sizeof(eBits));
+    k = V2Holo{};
+    k.org = float3(o.x, o.y, o.z);
+    k.cell = kCellM;
+    k.right = float3(R.x, R.y, R.z);
+    k.up = float3(U.x, U.y, U.z);
+    k.count = uint32_t(nLines);
+    k.pad0 = 5.0f;
+    k.pad1 = kPitch;
+    k.tint = float3(kLabelNits, kLabelNits * 0.72f, kLabelNits * 0.25f);   // the menu's gold
+    k.bits[0][2] = gTpLiftLine >= 0 ? uint32_t(gTpLiftLine + 1) : 0u;
+    k.bits[0][3] = eBits;
+}
+
+// -- THE LOADING BAR, OUT OF VOXELS (user 2026-10-07: "make the loading bar out of
+//    voxels just like the slider. then make the gold voxels start at nothing then fill
+//    up the slider bar as the loading progresses. this is when we click on a
+//    landscape", then "make the loading text also 3d ... you can borrow the text from
+//    the sliders" and "copy the gold slider on the esc settings") -------------------------
+// While a hop's destination loads, a COPY OF A SETTINGS SLIDER ROW, drawn the same
+// way (World::publishVolumeSliders, row 0): the gold run up to the white knob, the
+// dark glass past it (V2Glass), the name "loading..." centred over the bar and the
+// percentage right of it, in the same gold face and size, with the rows' idle float.
+// The knob stands at the load's share; the gold is what is behind it, so it starts
+// at nothing. 3 m out, just under the crosshair, turning with the view. Row 0's
+// slots carry it -- idle with the settings closed (and [TAB]'s menu is closed by now).
+static bool gLoadBarShown = false;
+
+void ForestApp::tickLoadBar3d() {
+    const bool show = hopPending() && !menuOpen_;
+    if (!show) {
+        if (gLoadBarShown) {
+            world_.publishVolumeSliders(false, nullptr, 0);
+            if (!menuOpen_) {
+                tracer_.glass[0] = V2Glass{};
+                tracer_.holo[kHoloMenu0] = V2Holo{};
+                tracer_.holo[kHoloMenu0 + kSliderRows] = V2Holo{};
+            }
+        }
+        gLoadBarShown = false;
+        return;
+    }
+    gLoadBarShown = true;
+    const Vec3 F = forward(), R = camRight(), U = camUp();
+    const float barLen = float(kVolBarVox) * VOXEL_M;
+    const float cell = 0.016f, glyph = float(kHoloAdvance) * cell, nameGap = 0.10f;   // the rows' own
+    const float pr = clampf(hopProgress(), 0.0f, 1.0f);
+    const int stop = mini(kVolBarVox - 1, maxi(0, int(pr * float(kVolBarVox - 1) + 0.5f)));
+    // THE ROWS' IDLE FLOAT, on a clock of its own
+    const float t = float(simMs_) * 0.001f;
+    const Vec3 mid = player_.eyePosition() + F * 3.0f - U * 0.30f + R * (0.008f * sinf(0.9f * t)) +
+                     U * (0.012f * sinf(1.3f * t));
+    const Vec3 left = mid - R * (0.5f * barLen);
+    const Vec3 knob = mid + R * (VOXEL_M * (float(stop) + 0.5f) - 0.5f * barLen) - F * VOXEL_M;
+    const int gold = stop;   // behind the knob: none at the start, nine at the end
+    World::SliderRow row{left + R * (0.5f * VOXEL_M * float(gold)), knob, U * -1.0f, R, F, gold};
+    world_.publishVolumeSliders(true, &row, 1);
+    // THE GLASS, from the knob on
+    const int n = kVolBarVox - gold;
+    const Vec3 gc = left + R * (VOXEL_M * (float(gold) + 0.5f * float(n)));
+    V2Glass &glass = tracer_.glass[0];
+    glass.c = float3(gc.x, gc.y, gc.z);
+    glass.n = float(n);
+    glass.right = float3(R.x, R.y, R.z);
+    glass.up = float3(U.x, U.y, U.z);
+    // THE WORDS, the rows' face and gold: the name centred over the bar, the number
+    // right of it
+    const float3 ink(kLabelNits, kLabelNits * 0.72f, kLabelNits * 0.25f);
+    const Vec3 lab = mid + U * (VOXEL_M * 0.5f + nameGap + 2.0f * cell);
+    holoSetWord(tracer_.holo[kHoloMenu0 + kSliderRows], "loading...", float3(lab.x, lab.y, lab.z),
+                float3(R.x, R.y, R.z), float3(U.x, U.y, U.z), cell, ink);
+    char pct[8];
+    std::snprintf(pct, sizeof(pct), "%d", int(pr * 100.0f + 0.5f));
+    const Vec3 at = mid + R * (0.5f * barLen + nameGap + 0.5f * float(std::strlen(pct)) * glyph);
+    holoSetWord(tracer_.holo[kHoloMenu0], pct, float3(at.x, at.y, at.z), float3(R.x, R.y, R.z),
+                float3(U.x, U.y, U.z), cell, ink);
+}
+
 void ForestApp::setDropBadges() {
     for (int i = 0; i < kHoloDrops; ++i) tracer_.holo[kHoloDrop0 + i] = V2Holo{};
     if (pauseOpen_ || menuOpen_) return;
@@ -595,6 +1293,9 @@ void ForestApp::setRoomOpen(bool on) {
     btnPend_ = -1;
     if (!on) {
         tracer_.clearHolos();
+        // ...AND ITS WINGS GO WITH IT: the settings are opened with the panel and
+        // closed with it (the green button, a quit) -- see the ESC ladder
+        if (menuOpen_) setMenuOpen(false);
         if (!captureBeforeRoom_ && looking_) setCapture(false);
         return;
     }
@@ -665,6 +1366,7 @@ int ForestApp::buttonUnderCrosshair() const {
     int best = -1;
     float bestT = 1e9f;
     for (int b = 0; b < kButtonSlots; ++b) {
+        if (b == 3) continue;   // the settings wrench is gone -- see World::publishButtons
         const Vec3 c = panelButtonAt(b);
         const float ox = o.x - c.x, oy = o.y - c.y, oz = o.z - c.z;
         const float half = ox * d.x + oy * d.y + oz * d.z;
@@ -803,6 +1505,9 @@ void ForestApp::tickButtons(float dt) {
         pressButton(b);
         return;
     }
+    // THE PANEL NO LONGER STEPS ASIDE (user 2026-10-07: "put the current esc menu in
+    // the middle, the sliders on the left side and the keybinds on the right side") --
+    // the settings are its two wings now, see tickVolume3d
     publishPanel(pauseOpen_);
 }
 
@@ -827,6 +1532,10 @@ void ForestApp::publishPanel(bool show) {
         // this follows the position without the mouse-follow that note is
         // about.
         setRoomLabels();
+    } else {
+        // ...and their words go with them: a hidden panel leaves no label
+        // hanging in the air (slots 0..kButtonSlots-1 are the panel's alone)
+        for (int b = 0; b < kButtonSlots; ++b) tracer_.holo[b] = V2Holo{};
     }
     // -- HOVER UP, PRESS DOWN (user 2026-09-26: "when the player hovers
     //    over the object, have it hover, then when the user left clicks
@@ -844,8 +1553,22 @@ void ForestApp::publishPanel(bool show) {
         const float h = btnHover_[b] * btnHover_[b] * (3.0f - 2.0f * btnHover_[b]);
         const float bob = kBtnBobM * sinf(btnClock_ * 2.4f + float(b)) * h;
         const float lift = kBtnHoverM * h + bob - World::kBtnTravelM * btnPress_[b];
-        at[b] = panelButtonAt(b) + panelUp_ * lift;
+        // ...AND AN IDLE FLOAT, the slider rows' own (user 2026-10-07: "make the quit,
+        // back, and discord icons shake like the sliders") -- ~1.2 cm up and down and
+        // ~0.8 cm sideways, each on its own slow phase; picking stays on the rest centre
+        const float drift = 1.2f * float(b);
+        at[b] = panelButtonAt(b) + panelUp_ * (lift + 0.012f * sinf(1.3f * btnClock_ + 0.9f * drift)) +
+                panelRight_ * (0.008f * sinf(0.9f * btnClock_ + 1.7f * drift));
     }
+    // ...AND EACH WORD RIDES WITH ITS BALL (user 2026-10-07: "make the text bounce with the
+    // main menu icons, like the text bounces with the sliders") -- setRoomLabels put it
+    // over the REST centre; it takes the same offset the ball just did (hover, press, drift)
+    if (show)
+        for (int b = 0; b < kButtonSlots; ++b) {
+            const Vec3 dl = at[b] - panelButtonAt(b);
+            V2Holo &h = tracer_.holo[b];
+            if (h.cell > 0.0f) h.org = float3(h.org.x + dl.x, h.org.y + dl.y, h.org.z + dl.z);
+        }
     world_.publishButtons(show, at, panelRight_, panelUp_, panelInto_);
 }
 
@@ -868,6 +1591,12 @@ void ForestApp::pressButton(int b) {
         //    THE PAUSE PANEL STAYS. The settings are drawn over the world
         //    either way, and a player who opened them from here has not
         //    asked to leave the menu -- pressing [Y] or ESC closes them.
+        // -- ...AND FROM THE 3D MENU THEY OPEN IN 3D (user 2026-10-07: "when
+        //    clicking settings on the 3d menu, have it display the new 3d menu
+        //    instead of the 2d one") -- the sound sliders in the world, and the
+        //    panel's own tools step aside while they are up (see the panel's
+        //    publish, below).
+        if (!menuOpen_) settings3d_ = true;
         setMenuOpen(!menuOpen_);
     }
 }

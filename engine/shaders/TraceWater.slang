@@ -548,6 +548,9 @@ float featureSizeM(float dist, float baseM)
 // white wash, which is the one thing it must not look like.
 // ---------------------------------------------------------------------------
 static const float  kFoamK      = 0.80f;                        // v1's cap
+// THE MOST OF A CLUMP THAT MAY BE FOAM (2026-10-07, the doubled density): never
+// all of it, so the band stays scattered however thick the cover gets
+static const float  kFoamDensityCap = 0.80f;
 static const float3 kFoamColour = float3(0.92f, 0.95f, 0.96f);  // mat::FOAM's own
 
 // ---------------------------------------------------------------------------
@@ -595,7 +598,13 @@ float foamMix(float2 p, float t, float depth)
     // distance, already taken at the voxel centre (foamShoreReach).
     const float2 cell = floor(p / kVoxelM);
     const float2 pc = (cell + 0.5f) * kVoxelM;
-    const float hsh = frac(sin(cell.x * 127.1f + cell.y * 311.7f) * 43758.5453f);
+    // AN INTEGER HASH, NOT frac(sin(...)) (2026-10-06, user: "the foam doesnt
+    // appear to be scattered anymore"): the cell index is ~177,000 at the
+    // tropics beaches, sin() was handed ~3e7 and a float's sin there is not a
+    // random draw -- neighbouring voxels came out alike and the scattered band
+    // drew as one solid white line (seen in stills at 17708 2685). wHash2 is
+    // the caustics' integer hash and is the same at any distance from 0,0.
+    const float hsh = wHash2(cell);
     const float cover = foamCover(pc, t);
     // THE BANK'S FOAM LAPS: a slow swell of reach, out of step along the shore
     // (its phase from the cover's own low octave), so the line breathes in and
@@ -611,7 +620,11 @@ float foamMix(float2 p, float t, float depth)
     const float clump = cover * (0.55f + 0.45f * lap);
     // (thinned the same evening -- "still isnt scattered": a high-cover stretch was
     // ~70% of the first row, still a line; now at most ~55%, ~12% between clumps)
-    const float inside = reach * reach * (0.12f + 0.50f * clump);
+    // DOUBLED (user 2026-10-07: "double the density of the foam at the edges of
+    // water. keep it scattered though"): ~24% between clumps, and capped at
+    // kFoamDensityCap inside one so even the thickest clump keeps water between
+    // its voxels -- doubling the old 62% peak would have been the solid line again
+    const float inside = reach * reach * min(kFoamDensityCap, 2.0f * (0.12f + 0.50f * clump));
     const float churn = 0.5f + 0.5f * sin(t * 2.3f + hsh * 6.2831853f);
     return (0.8f * hsh + 0.2f * churn) < inside ? 1.0f : 0.0f;
 }
@@ -628,7 +641,7 @@ int foamVoxAt(float2 cellCentre, float t)
     const float cover = foamCover(cellCentre, t);
     if (cover <= 0.0f) return 0;
     const float2 cell = floor(cellCentre / kVoxelM);
-    const float hsh = frac(sin(cell.x * 127.1f + cell.y * 311.7f) * 43758.5453f);
+    const float hsh = wHash2(cell);   // integer -- see foamMix
     const float w = 0.6f + 0.4f * sin(t * 1.3f + hsh * 6.2831853f);
     // the same feathered edge, and the tallest stacks in the thick of a patch
     if (hsh * 0.85f + 0.15f * w > cover) return 0;
@@ -1067,19 +1080,25 @@ float surfFoamAt(int L, int2 c, float2 p)
     const float4 g = gParams.waterGrid[L];
     const float2 pc = g.xy + (float2(c) + 0.5f) * g.z;
     const float t = gParams.waterTime;
-    const float hsh = frac(sin(float(c.x) * 127.1f + float(c.y) * 311.7f) * 43758.5453f);
+    const float hsh = wHash2(float2(c) + floor(g.xy / g.z));   // integer, and the WORLD cell -- see foamMix
     const float draw = 0.8f * hsh + 0.2f * (0.5f + 0.5f * sin(t * 2.3f + hsh * 6.2831853f));
     float density;
     if (gridDryAt(L, c + int2(1, 0)) || gridDryAt(L, c - int2(1, 0)) || gridDryAt(L, c + int2(0, 1)) || gridDryAt(L, c - int2(0, 1)))
     {
         if (!(f > 0.0f || L == 0)) return 0.0f;   // the waterline
         const float lap = 0.5f + 0.5f * sin(t * 1.1f + wNoise2(pc * 0.12f) * 9.0f);
-        density = 0.12f + 0.58f * foamCover(pc, t) * (0.55f + 0.45f * lap) + 0.3f * saturate(f);
+        density = 0.10f + 0.50f * foamCover(pc, t) * (0.55f + 0.45f * lap) + 0.10f * saturate(f);
     }
     else
     {
-        density = 0.9f * smoothstep(0.3f, 1.0f, f);   // whitewater: its core dense, its fringe scattered
+        // whitewater and the swash's sheet: CLUMPED by the same drifting cover,
+        // not by strength alone -- the swash marks its whole sheet ~1.0, and a
+        // density of 0.9 there was a solid white band a metre wide up the sand
+        // (seen in a still at the user's beach, 17708 2685)
+        density = smoothstep(0.3f, 1.0f, f) * (0.15f + 0.55f * foamCover(pc, t));
     }
+    // DOUBLED, CAPPED (2026-10-07) -- see kFoamDensityCap
+    density = min(kFoamDensityCap, 2.0f * density);
     return draw < density ? 1.0f : 0.0f;
 }
 

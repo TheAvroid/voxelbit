@@ -717,14 +717,15 @@ auto ForestApp::biomeMenuItems() const -> std::vector<BiomeItem> {
     if (measuredHop()) {
         const uint8_t here = world_.terrain.woodBit(pos_.x, pos_.z);
         auto add = [&](uint8_t w, const char *n) { out.push_back({n, int(w), (here & w) != 0}); };
-        // THE PINE FOREST FIRST (user 2026-10-05: "on the teleport screen. I want
-        // you to put pine forest at the top"); the rest west to east as before
+        // THE ORDER IS THE USER'S (2026-10-07: "list the tab buttons in order -- pine
+        // forest, oak forest, birch forest, desert, tropics, swamp"); the arctic, when
+        // its map is loaded, last. (Pine was put first on 2026-10-05.)
         add(kWoodPine, "pine forest");
-        if (world_.terrain.hasSwampMap()) add(kWoodSwamp, "swamp");   // Congaree NP, South Carolina since 2026-09-29 (was Lake Fausse Pointe) (user 2026-09-28: "rename the swamp to just swamp")
-        if (world_.terrain.hasDesertMap()) add(kWoodDesert, "desert");   // Organ Pipe, Arizona
         if (world_.terrain.hasOakMap()) add(kWoodOak, "oak forest");   // Hazel Creek, the Smokies
         if (world_.terrain.hasBirchMap()) add(kWoodBirch, "birch forest");
+        if (world_.terrain.hasDesertMap()) add(kWoodDesert, "desert");   // Organ Pipe, Arizona
         if (world_.terrain.hasTropicsMap()) add(kWoodTropics, "tropics");   // Kualoa, windward Oahu (2026-10-01)
+        if (world_.terrain.hasSwampMap()) add(kWoodSwamp, "swamp");   // Congaree NP, South Carolina since 2026-09-29 (was Lake Fausse Pointe) (user 2026-09-28: "rename the swamp to just swamp")
         if (world_.terrain.hasArcticMap()) add(kWoodArctic, "arctic");   // Jiehkkevarri, Lyngen Alps (2026-09-29)
         return out;
     }

@@ -256,6 +256,7 @@ void LakeLife::farPadTile(int tx, int tz, std::vector<FarPad> *out) {
             if (!columnOpen(f.x, f.z, kWoodSwamp)) continue;
             float top = 0.0f;
             if (!WaterField::exactTop(t, farMemo_, f.x, f.z, &top)) continue;
+            if (seaColumn(top)) continue;   // fresh water only -- see gatherSites (2026-10-07)
             const int ci = int(floorf(f.x / VOXEL_M)), cj = int(floorf(f.z / VOXEL_M));
             const float bed = float(t.heightVox(ci, cj, farMemo_) + 1) * VOXEL_M;
             if (top - bed < 0.15f) continue;   // gatherSites' own depth for a pad
@@ -428,6 +429,9 @@ void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
     for (Fish &f : fish_)
         if (f.live && !field_.at(f.x, f.z) && field_.covers(f.x, f.z))
             recoverFish(&f, dt);
+    // A PAD ALREADY ON THE SEA LETS GO (2026-10-07, lily pads are fresh water --
+    // see gatherSites): its slot refills on a stream or a pond
+    for (Pad &p : pads_) if (p.live && seaColumn(p.y)) p.live = false;
     for (Pad &p : pads_) if (p.live && inField(p.x, p.z)) stepPad(&p, dt, terrain);
     // MOTHERS FIRST, THEN THE LINE. A duckling steers at a spot behind its
     // leader, so the leader has to have moved this frame or the whole line
@@ -1963,6 +1967,10 @@ void LakeLife::gatherSites(const Vec3 &player, float cellM, uint32_t salt, float
             if (!field_.at(st.x, st.z, &st.top, &st.bed)) continue;
             if (st.top - st.bed < minDepthM) continue;
             if (seaOnly_ && !seaColumn(st.top)) continue;   // the sea's own, its water only
+            // LILY PADS ARE FRESH WATER (user 2026-10-07: "get lillypads out of the
+            // tropical ocean. keep them in the water within the land though"):
+            // never on the sea, still on every stream and pond above it
+            if (salt == kPadSalt && seaColumn(st.top)) continue;
             sites_.push_back(st);
         }
     // -- IN HASH ORDER, NOT NEAREST FIRST ----------------------------

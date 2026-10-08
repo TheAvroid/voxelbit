@@ -4,6 +4,10 @@
   "eyeL": "LeftEye",
   "eyeR": "RightEye"
  },
+ "markColour": {
+  "eyeL": [14, 12, 12],
+  "eyeR": [14, 12, 12]
+ },
  "clips": {
   "walk": {
    "action": "wild_boar_walk_fwd_bank_rgt.001|wild_boar_walk_fwd_bank_rgt.065",

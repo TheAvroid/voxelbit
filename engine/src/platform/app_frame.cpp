@@ -12,6 +12,11 @@
 
 namespace v2 {
 
+// THE HEADROOM GUARD'S STATE -- see the guard in the frame's VRAM block. File scope
+// so a live reload could add it (blink refuses a new static inside a function).
+static int gGuardR = 0;   // the full-detail disc it has pulled in to; 0 the whole ring
+static double gGuardAt = -1e9, gGuardRoomSince = -1e9;
+
 // ---------------------------------------------------------------------------
 // THE FRAME-RATE WATCH (user 2026-10-05: "can you investigate into why the
 // frames get cut in half randomly and stay there?"). Always on, into the log:
@@ -193,6 +198,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (hw && ::IsIconic(hw)) std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     const auto hitchT0 = std::chrono::steady_clock::now();
+    {   // the last frame's waits, for dynamic resolution, before the split resets
+        double busy = 0.0;
+        for (int s = 0; s < int(kSegCount); ++s)
+            if (s != kSegPre && s != kSegPresent) busy += segFrame_[s];
+        dynres_.notePrevFrame(segFrame_[kSegPresent], busy);
+    }
     segBegin();   // see CpuSeg -- the frame split at its block boundaries
     world_.frameMark();   // SampleApp ends this device frame -- see World::endDeviceFrameIfDue
     hPhys_ = hLife_ = hPub_ = hDebris_ = 0.0;
@@ -2055,6 +2066,35 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     dlss_.preset = opt_.rrPreset;
     tracer_.setDenoising(useDlss);
     tracer_.resize(rw, rh, ow, oh);
+    // -- DYNAMIC RESOLUTION (platform/dynres.h) -----------------------------
+    //
+    // A subrect of the film just sized, never a new size: Ray Reconstruction
+    // and frame generation are told what was traced. The target is 90 SHOWN
+    // with frame generation presenting 2 (92.5, a little under the frame, so
+    // the band holds 90), and 62 real without it -- 90 real is not something
+    // fewer pixels can reach at this size, and chasing it would sit at the floor.
+    // Only on the plain route: ReSTIR, demodulation and NVIDIA's cache index
+    // their own buffers by the full width.
+    {
+        const bool dynOk = opt_.dynRes && useDlss && !tracer_.demodulating() && !opt_.restir &&
+                           !opt_.nrcSdk;
+        const int presented = sl_.framesPresented();
+        const float targetMs = presented >= 2 ? 1000.0f * float(presented) / 92.5f : 1000.0f / 62.0f;
+        dynres_.update(dynOk, wallDt * 1000.0f, float(segFrame_[kSegPre]), targetMs);
+        // V2_DYNRES_FIX=<scale>: a TEST knob -- pin the scale, so a still can show the subrect path
+        static const float kFix = std::getenv("V2_DYNRES_FIX") ? float(std::atof(std::getenv("V2_DYNRES_FIX"))) : 0.0f;
+        // THE FLOOR IS RAY RECONSTRUCTION'S, NOT OURS. NGX refuses a subrect
+        // outside the mode's range (0xbad00005), and measured 2026-10-07 at
+        // 3820x1990 out every mode's range starts at HALF the output: Performance
+        // 1910x995 .. 3820x1990, Balanced and Quality the same range, Ultra
+        // Performance fixed at 1273x663. So below Performance there is nowhere
+        // to go; above it (Balanced, Quality) the frame may drop to 50% when heavy.
+        const uint2 rmin = dlss_.rangeMin();   // of the optimalRenderSize call above -- the mode's
+        const float floorS = (rmin.x && rmin.y) ? maxf(float(rmin.x) / float(rw), float(rmin.y) / float(rh)) : 1.0f;
+        dynres_.setFloor(floorS);
+        const float s = dynOk ? (kFix > 0.0f ? maxf(floorS, kFix) : dynres_.scale()) : 1.0f;
+        tracer_.setActiveSize(int(float(rw) * s + 0.5f), int(float(rh) * s + 0.5f));
+    }
 
 
     RenderSettings cfg = opt_.r;
@@ -2136,7 +2176,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // and accumulate with no denoiser in the way. That is where it works.
     cam.aperture = 0.0f;
     cam.focusDist = 40.0f;
-    const V6Camera gcam = cam.gpu(tracer_.width(), tracer_.height());
+    const V6Camera gcam = cam.gpu(tracer_.activeWidth(), tracer_.activeHeight());   // the traced subrect's aspect
 
 
 
@@ -2165,6 +2205,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // point it hangs off moves whether or not the COUNT does.
         setStackBadge();
         setDropBadges();   // the x2 over a stack of steak -- see ui/app_room.inl
+        tickVolume3d();    // the 3D sound slider, settings menu only -- after the hand's badge cleared its slot
+        tickTeleport3d();  // [TAB] held: the biomes as gold 3D text (2026-10-07)
+        tickLoadBar3d();   // a hop loading: the voxel loading bar (2026-10-07)
         setCineName(camPos, camDir, dt);   // Right Shift in cinema -- see ui/app_cinema.inl
         // V2_TEST_STACK: a TEST knob -- at frame 40 a stack of two steaks is
         // spilled three metres ahead, so a headless shot can see the x2.
@@ -2563,7 +2606,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // Tag first: it records the motion-vector extent the constants are
         // then scaled against.
         sl_.tagResources(ctx, tracer_.display().get(), tracer_.guideDepth().get(),
-                         tracer_.guideMotion().get(), renderDim, outDim);
+                         tracer_.guideMotion().get(), renderDim, outDim,
+                         Falcor::uint2{uint32_t(tracer_.activeWidth()), uint32_t(tracer_.activeHeight())});
         // SAME SIGN FLIP AS RAY RECONSTRUCTION. DLSS defines jitter the way
         // a rasteriser applies it; this tracer builds the ray for
         // pixel + jitter, which moves the image the other way. Getting it
@@ -2987,10 +3031,23 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     fpsAccum_ += wallDt;
     ++fpsFrames_;
     pacePush(float(wallDt) * 1000.0f);   // the pacing, for the perf line -- see paceLine
+    lows_.push(float(wallDt) * 1000.0f);  // ...and the lows under the frame rate -- see FrameLows
     if (fpsAccum_ >= 0.5) {
         fps_ = float(fpsFrames_ / maxf(1e-4f, float(fpsAccum_)));
         genFps_ = float(generatedThisSecond_ / maxf(1e-4f, float(fpsAccum_)));
         generatedThisSecond_ = 0;
+        // THE EXTRA INFO (user 2026-10-07): the lows of the REAL frames, scaled by
+        // what frame generation multiplies them into, so they read against the
+        // shown frame rate above them; and the memory the game holds of its budget
+        if (opt_.extraInfo) {
+            float l1 = 0.0f, l01 = 0.0f;
+            lows_.lows(&l1, &l01);
+            const float shownPer = fps_ > 0.0f ? (fps_ + genFps_) / fps_ : 1.0f;
+            low1_ = l1 * shownPer;
+            low01_ = l01 * shownPer;
+            vramUse_ = float(vramUsedGB());
+            vramBudget_ = float(vramBudgetGB());
+        }
         // MEMORY PRESSURE -- see World::shedVram. When the budget Windows gives
         // the game comes within 0.5 GB of what it holds, or the moment the
         // window loses the foreground (the app it went to is the one about to
@@ -3024,6 +3081,53 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                 budget, double(b) / (1024.0 * 1024.0));
                     std::fflush(stdout);
                 }
+                // -- THE HEADROOM GUARD (user 2026-10-07: "build the headroom guard") ------
+                // The worst frames track VRAM headroom (0.36 GB left -> 107 ms, 0.46 -> 50,
+                // >= 0.7 -> ~35 -- the 10-06 census), and the user's 70-79 fps dips came
+                // with 0.4 GB left in the pines. The shed above gives back 0-320 MB; when
+                // headroom is still under kGuardLowGB, the FULL-DETAIL disc is pulled in a
+                // chunk (World::setNearRadius -- as a hop does; past it the far ring's 0.4 m
+                // form takes over behind the haze, and a near chunk lingers until its far
+                // form is in), ~0.45 GB a step, at most every kGuardStepS, down to
+                // kGuardMinR. kGuardHighGB free for kGuardBackS steps it back out. Never
+                // during a hop, which drives the disc itself. V2_VRAM_GUARD=0 turns it off.
+                {
+                    const bool kGuardOff = std::getenv("V2_VRAM_GUARD") && std::atoi(std::getenv("V2_VRAM_GUARD")) == 0;
+                    constexpr float kGuardLowGB = 1.0f, kGuardHighGB = 2.0f;
+                    constexpr double kGuardStepS = 4.0, kGuardBackS = 20.0;
+                    constexpr int kGuardMinR = 11;
+                    // (its state is at file scope, gGuard*: blink will not add a static here)
+                    int &guardR = gGuardR;
+                    double &guardAt = gGuardAt, &roomSince = gGuardRoomSince;
+                    if (guardR > 0 && world_.nearRadius() >= world_.viewChunks) guardR = 0;   // a hop put it back
+                    const float room = budget - use;
+                    if (!kGuardOff && !hopPending()) {
+                        if (room < kGuardLowGB) {
+                            roomSince = -1e9;
+                            const int cur = guardR > 0 ? guardR : world_.viewChunks;
+                            if (cur > kGuardMinR && tNow - guardAt > kGuardStepS) {
+                                guardR = cur - 1;
+                                guardAt = tNow;
+                                world_.setNearRadius(guardR);
+                                std::printf("vram guard: %.2f GB free of %.2f -- full detail pulled in to %d chunks\n", room,
+                                            budget, guardR);
+                                std::fflush(stdout);
+                            }
+                        } else if (guardR > 0 && room > kGuardHighGB) {
+                            if (roomSince < 0.0) roomSince = tNow;
+                            if (tNow - roomSince > kGuardBackS && tNow - guardAt > kGuardStepS) {
+                                guardR = guardR + 1 >= world_.viewChunks ? 0 : guardR + 1;
+                                guardAt = roomSince = tNow;
+                                world_.setNearRadius(guardR);
+                                std::printf("vram guard: %.2f GB free of %.2f -- full detail back out to %d chunks\n", room,
+                                            budget, guardR ? guardR : world_.viewChunks);
+                                std::fflush(stdout);
+                            }
+                        } else {
+                            roomSince = -1e9;
+                        }
+                    }
+                }
             }
         }
         // THE FRAME-RATE WATCH -- see perfWatch. Not in a scripted run: it has
@@ -3046,12 +3150,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         clock_.clock(clockText_, sizeof(clockText_));
         if (opt_.stats) {
             std::printf("  %.1f fps  %dx%d -> %dx%d  %s  %d bounces  %s %.1f m/s"
-                        "  cam (%.1f %.1f %.1f)\n",
+                        "  cam (%.1f %.1f %.1f)  dynres %dx%d\n",
                         fps_, tracer_.width(), tracer_.height(),
                         tracer_.outWidth(), tracer_.outHeight(),
                         tracer_.denoising() ? dlssQualityName(opt_.dlssQuality) : "accumulate", liveDepth_,
                         player_.fly ? "fly" : (player_.onGround ? "ground" : "air"),
-                        player_.speed(), pos_.x, pos_.y, pos_.z);
+                        player_.speed(), pos_.x, pos_.y, pos_.z, tracer_.activeWidth(),
+                        tracer_.activeHeight());
             // Redirected to a file, stdout is fully buffered -- so without
             // this a run that is killed rather than quit loses every line
             // it ever printed, which is precisely the automated case

@@ -343,7 +343,10 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
         // thickness ("make the loading bar twice as thick and make it pill
         // shape"): both ends round, the fill a pill of its own inside the
         // track, and never narrower than it is tall so it stays one.
-        {
+        // ...NOT ANY MORE: THE BAR IS VOXELS IN THE WORLD since 2026-10-07 (user: "make the
+        // loading bar out of voxels just like the slider") -- see ForestApp::tickLoadBar3d.
+        // The pill is kept below, not drawn.
+        if (false) {
             ImDrawList *dl = ImGui::GetForegroundDrawList();
             const float bw = 220.0f * noticeUi_, bh = 6.0f * noticeUi_, rr = bh * 0.5f;
             const float bx = cw * 0.5f - bw * 0.5f, by = ch * 0.5f + 44.0f * noticeUi_;
@@ -356,7 +359,9 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
         const float breath = 0.75f + 0.25f * float(std::sin(simMs_ * 0.006));
         // HALF THE SIZE IT WAS (user 2026-09-27: "making the loading text and
         // the oak forest text 50% smaller") -- the biome label is the same call.
-        noticeText(pGui, "loading...", cw * 0.5f, ch * 0.5f + 22.0f * noticeUi_, 0.5f, breath, kBadgeGold,
+        // (THE WORD IS 3D NOW, over the voxel bar -- user 2026-10-07: "make the loading
+        // text also 3d" -- see ForestApp::tickLoadBar3d. Not drawn here any more.)
+        if (false) noticeText(pGui, "loading...", cw * 0.5f, ch * 0.5f + 22.0f * noticeUi_, 0.5f, breath, kBadgeGold,
                    /*tracking=*/1.5f);
     }
 
@@ -534,7 +539,8 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // ...AND NOT IF IT HAS BEEN SWITCHED OFF (user 2026-09-22). The row
     // is under visuals, beside the compass -- the two things in that card
     // that are ON the screen rather than part of how it is rendered.
-    if (!crosshair_ || !opt_.crosshair || menuOpen_ || quitting_) return;
+    // ...BUT IT IS THE POINTER IN THE 3D SETTINGS (2026-10-07) -- see setMenuOpen
+    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || quitting_) return;
 
     const float w = float(target->getWidth()), h = float(target->getHeight());
     // v2's sizes, and v2's whole-number scaling rule with them: 32 px across
@@ -1048,7 +1054,7 @@ auto ForestApp::keyBriefAll() -> const char * {
         "f            = fly\n"
         "shift+wheel  = fly speed\n"
         "x + wheel    = day speed\n"
-        "y            = settings\n"
+        "y            = frame cap\n"
         "k            = stack count\n"
         "t            = console\n"
         "i            = asset editor\n"
@@ -1058,7 +1064,7 @@ auto ForestApp::keyBriefAll() -> const char * {
         "f1           = help\n"
         "f3           = coordinates\n"
         "o            = arcade\n"
-        "esc          = free mouse\n";
+        "esc          = menu, mouse, quit\n";
 }
 
 auto ForestApp::keyHelpText() -> const char * {
@@ -1091,7 +1097,7 @@ auto ForestApp::keyHelpText() -> const char * {
         "                        /tp <animal|biome|water> takes you to the\n"
         "                        nearest one, /where says where you\n"
         "                        are, /help lists them. ENTER runs, ESC cancels\n"
-        "  I  or  U             ASSET EDITOR -- a deck in the sky, with the\n"
+        "  I                    ASSET EDITOR -- a deck in the sky, with the\n"
         "                        frog in the middle of it; B swaps in the bonsai\n"
         "  TAB (hold)            TELEPORT -- the biome menu; click a name, let go\n"
         "                        of TAB to close it. TAB+R still records\n"
@@ -1107,6 +1113,7 @@ auto ForestApp::keyHelpText() -> const char * {
         "  R                     RELOAD the gun in your hand\n"
         "  - / =                 exposure down / up\n"
         "  [ / ]                 bounces down / up\n"
+        "  \\                     bounces: 3 (the default) or 6\n"
         "  F1                    this help\n"
         "  F3                    coordinates -- x y z at your feet\n"
         // The water panel had this line and no longer has a key at all --

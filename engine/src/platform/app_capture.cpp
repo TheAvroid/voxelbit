@@ -24,6 +24,27 @@ void ForestApp::setWaterPanelOpen(bool on) {
     }
 }
 
+// THE FRAME CAP PANEL (user 2026-10-07: "give me a cap setting on a 2d setting on the
+// y button. thats all that should be there") -- a 2D panel with the one row; it
+// hands out the pointer while it is up, like the water panel, and the cap is saved
+// as it closes. See keybinds.h.
+bool gCapPanelOpen = false;
+static bool gCaptureBeforeCap = false;
+
+void ForestApp::setCapPanelOpen(bool on) {
+    if (on == gCapPanelOpen) return;
+    gCapPanelOpen = on;
+    if (on) {
+        gCaptureBeforeCap = looking_;
+        if (looking_) setCapture(false);
+        holdLook_ = false;
+    } else {
+        saveSettings();
+        if (gCaptureBeforeCap) setCapture(true);
+        gCaptureBeforeCap = false;
+    }
+}
+
 bool ForestApp::editorKey(const KeyboardEvent &e) {
     switch (e.key) {
     case Input::Key::Escape: closeVideoEditor(); break;       // v1: Escape closes
@@ -52,8 +73,20 @@ void ForestApp::setMenuOpen(bool on) {
     if (on && !menuOpen_) menuPlaced_ = false;
     if (on == menuOpen_) return;
     if (on) {
+        // THE 3D LAYOUT IS THE ONLY ONE (user 2026-10-07: "now remove the old ui
+        // entirely. only the 3d one now" and "remove the \ switch from the ui") --
+        // the 2D cards are never drawn again, whatever the last session left
+        settings3d_ = true;
         captureBeforeMenu_ = looking_;
-        if (looking_) setCapture(false);
+        // THE 3D LAYOUT KEEPS THE MOUSE (user 2026-10-07: "when in the settings ui,
+        // let me using the in game cursor, not the html cursor") -- its rows are aimed
+        // at with the crosshair, as the pause panel's buttons are. Only the 2D cards
+        // hand out a pointer.
+        if (settings3d_) {
+            if (!looking_) setCapture(true);
+        } else if (looking_) {
+            setCapture(false);
+        }
         holdLook_ = false;
     } else if (captureBeforeMenu_) {
         setCapture(true);
@@ -61,7 +94,10 @@ void ForestApp::setMenuOpen(bool on) {
     }
     // Written as the menu closes, not only at shutdown: a crash or a killed
     // process must not cost the player what they just set.
-    if (!on) saveSettings();
+    if (!on) {
+        rebindAct_ = -1;   // a keybind line left waiting gives up with the menu
+        saveSettings();
+    }
     menuOpen_ = on;
 }
 
@@ -77,8 +113,23 @@ void ForestApp::updateMenuCursor() {
     gMenuCross = want;
     POINT p{};
     RECT rc{};
-    if (::GetCursorPos(&p) && ::ScreenToClient(hwnd, &p) && ::GetClientRect(hwnd, &rc) && ::PtInRect(&rc, p))
-        ::SetCursor(::LoadCursor(nullptr, want ? IDC_CROSS : IDC_ARROW));
+    if (::GetCursorPos(&p)) {
+        POINT c = p;
+        if (::ScreenToClient(hwnd, &c) && ::GetClientRect(hwnd, &rc) && ::PtInRect(&rc, c)) {
+            // -- THE FIRST [TAB] SHOWED THE WRONG POINTER (user 2026-10-07: "when
+            //    pressing tab the first time, the cursor isnt displayed correct") ----
+            // Windows only re-asks a window for its cursor on a mouse MOVE, so a
+            // pointer released with the mouse still kept whatever the system last
+            // had -- on the first release of a session, no cursor yet or the launch's
+            // "app starting" one -- until the hand moved. So: visible, the cross set
+            // now, and the pointer put back where it is, which makes Windows send
+            // WM_SETCURSOR at once (crossProc answers it).
+            if (want)
+                while (::ShowCursor(TRUE) < 0) {}
+            ::SetCursor(::LoadCursor(nullptr, want ? IDC_CROSS : IDC_ARROW));
+            ::SetCursorPos(p.x, p.y);
+        }
+    }
 }
 
 void ForestApp::setCapture(bool on) {
@@ -224,10 +275,9 @@ bool ForestApp::processInput(float dt) {
         if (in.isKeyDown(Input::Key::Down)) clock_.scrubHours(-scrub * 6.0f);
     }
 
-    const bool sprint =
-        in.isKeyDown(Input::Key::LeftShift) || in.isKeyDown(Input::Key::RightShift);
+    const bool sprint = bindDown(in, kBindSprint);   // the player's keys -- see platform/keybinds.h
     // Space is the editor's play key while it is up.
-    const bool jump = in.isKeyDown(Input::Key::Space) && !videoEdit_.isOpen();
+    const bool jump = bindDown(in, kBindJump) && !videoEdit_.isOpen();
     // -- CROUCH IS CAPS LOCK, AND IT IS HELD --------------------------
     //
     // Straight off the JS engine's DEFBINDS, which has read
@@ -243,7 +293,11 @@ bool ForestApp::processInput(float dt) {
     // state". So the lamp will disagree with the crouch, and the only way
     // to keep the CROUCH honest is to read the physical key rather than
     // anything derived from it. Hold it down and you are down.
-    const bool crouch = in.isKeyDown(Input::Key::CapsLock) && !menuOpen_;
+    // MOVING WITH THE SETTINGS UP (user 2026-10-07: "when Im in the settings, let me
+    // run around still just like the home screen ui") -- the keys walk you unless a
+    // settings field is taking typed text
+    const bool typing = menuOpen_ && ImGui::GetIO().WantTextInput;
+    const bool crouch = bindDown(in, kBindCrouch) && !typing;
     // Q HAS MOVED TO DROP (user 2026-09-07), which is where the JS engine
     // has always had it -- its DEFBINDS name KeyQ as `drop`. Control alone
     // descends in fly mode now; it was always the other half of that pair
@@ -272,7 +326,7 @@ bool ForestApp::processInput(float dt) {
     }
     // ...and nothing while the cinema rig has the camera: a body you cannot
     // see, walking off somewhere the camera then has to fly back to.
-    if (!menuOpen_ && !videoEdit_.isOpen() && !cinemaHoldsPlayer()) {
+    if (!typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer()) {
         if (in.isKeyDown(Input::Key::W)) move += flat;
         if (in.isKeyDown(Input::Key::S)) move -= flat;
         if (in.isKeyDown(Input::Key::A)) move -= r;
@@ -502,7 +556,12 @@ bool ForestApp::processInput(float dt) {
     // the blow still lands 250 ms into whichever swing is running -- see
     // HeldItem::update.
     {
-        const bool lmb = opt_.swingHold || (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Left));
+        // (not with [TAB]'s teleport menu up: its left click picks a place -- 2026-10-07)
+        // ...AND NOTHING WHILE DEAD (user 2026-10-07: "I just shot and killed a bear even after
+        // I died. make sure none of the buttons work after death") -- every mouse button
+        // read below carries deathAtMs_ < 0.0
+        const bool lmb = opt_.swingHold ||
+                         (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && !biomeMenu_ && in.isMouseButtonDown(Input::MouseButton::Left));
         if (!lmb) swingArmed_ = true;
         // -- A GUN DOES NOT SWING -------------------------------------
         //
@@ -538,7 +597,7 @@ bool ForestApp::processInput(float dt) {
                                 held_.selected() == bulbTool_ && held_.carrying() &&
                                 world_.levelOn();
         if (bulbInHand && (looking_ || opt_.swingHold) && !menuOpen_) {
-            const bool rmb = (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Right));
+            const bool rmb = (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right));
             if (!lmb && !rmb) bulbArmed_ = true;
             if (bulbArmed_ && (lmb || rmb)) {
                 bulbArmed_ = false;
@@ -609,7 +668,7 @@ bool ForestApp::processInput(float dt) {
         // what fires it, so a still of an arrow leaving is reproducible.
         const bool scripted =
             opt_.drawHold && (opt_.shotLoose < 0 || shotFrames_ < opt_.shotLoose);
-        const bool drawing = scripted || ((!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Right)) &&
+        const bool drawing = scripted || ((!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right)) &&
                                           looking_ && !menuOpen_ && !holdLook_);
         // -- WHAT THE RIGHT BUTTON IS DOING, ON THE FRAME IT GOES DOWN ---
         //
@@ -623,7 +682,7 @@ bool ForestApp::processInput(float dt) {
         // has, and the palette table the hand is resolving against, so one
         // press settles which of those two is wrong. V2_HELD_PROBE=1.
         {
-            const bool rmbNow = (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Right));
+            const bool rmbNow = (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right));
             if (rmbNow && !rmbWas_ && held_.ready() && std::getenv("V2_HELD_PROBE")) {
                 const int selT = held_.selected();
                 const Tool &ht = held_.tool(selT);
@@ -658,7 +717,7 @@ bool ForestApp::processInput(float dt) {
         //    it stops by itself the moment health and hunger are both full
         //    (canEat) or the stack runs out. The right button still takes
         //    one bite a press, as it did.
-        const bool eatLmb = (!cinema_ && !videoEdit_.isOpen() && in.isMouseButtonDown(Input::MouseButton::Left)) &&
+        const bool eatLmb = (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Left)) &&
                             looking_ && !menuOpen_ && swingArmed_;   // not the click that took the mouse
         const bool swallowed = held_.wantEat((drawing || eatLmb) && canEat, simMs_);
         // THE CHEW GOES WITH THE BITE STARTING, not with it finishing --

@@ -12,6 +12,25 @@
 namespace v2 {
 
 
+// A NEW KEY FOR ACTION `a` (the 3D menu's keybind list -- see platform/keybinds.h).
+// A key the game keeps for itself is refused and the line goes on waiting; a key
+// another action has is swapped onto it, so no press ever does two things.
+void ForestApp::rebind(int a, Input::Key k) {
+    if (a < 0 || a >= kBindActs) return;
+    if (bindReserved(k)) {
+        parrotNote_ = keyName(k) + " is taken";
+        parrotNoteAtMs_ = simMs_;
+        return;
+    }
+    const Input::Key was = bindKey(a);
+    for (int o = 0; o < kBindActs; ++o)
+        if (o != a && bindKey(o) == k) opt_.binds[o] = was == bindDefault(o) ? 0u : uint32_t(was);
+    opt_.binds[a] = k == bindDefault(a) ? 0u : uint32_t(k);
+    rebindAct_ = -1;
+    std::printf("keys: %s is now %s\n", bindSaveName(a), keyName(k).c_str());
+    std::fflush(stdout);
+}
+
 bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     if (e.type != KeyboardEvent::Type::KeyPressed) return false;
     // THE PICTURE IS ALREADY COLLAPSING. Swallow everything: the program is
@@ -19,8 +38,19 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // player now would only be drawn into the last few frames of a shot
     // nobody asked for.
     if (quitting_) return true;
+    // DEAD, NO KEY DOES ANYTHING (user 2026-10-07: "I just shot and killed a bear even
+    // after I died. make sure none of the buttons work after death") -- swallowed until
+    // the body gets up. (WASD's drift is polled, not a key event: still the 09-21 ask.)
+    if (deathAtMs_ >= 0.0) return true;
     // The video editor is modal: see editorKey.
     if (videoEdit_.isOpen()) return editorKey(e);
+    // A KEYBIND LINE IS WAITING FOR ITS KEY (user 2026-10-07): this press is it --
+    // Esc gives up -- and it does nothing else
+    if (rebindAct_ >= 0) {
+        if (e.key == Input::Key::Escape) rebindAct_ = -1;
+        else rebind(rebindAct_, e.key);
+        return true;
+    }
 
     if (e.key == Input::Key::X) return true;  // held modifier for the wheel
     // CINEMA -- see ui/app_cinema.inl. Ctrl+C is the level's bulb export.
@@ -45,7 +75,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         screenshotAsk_ = true;
         return true;
     }
-    if (e.key == Input::Key::F && !opt_.playerBuild) {   // a developer's key -- see Options::playerBuild
+    if (bindHit(e.key, kBindFly) && !opt_.playerBuild) {   // a developer's key -- see Options::playerBuild
         // OFF KEEPS THE MOMENTUM -- see Player::leaveFlight.
         if (player_.fly) player_.leaveFlight();
         else player_.enterFlight();
@@ -72,10 +102,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // you through the floor. Flight takes the ground out of the question.
     // -----------------------------------------------------------------
     // [I] IS THE ASSET EDITOR (user 2026-09-13: "Put the asset editor on
-    // the i key"). U still works -- it is what every note in this file and
-    // the help text already call it, and taking it away would invalidate
-    // all of them to gain nothing. Two keys, one door.
-    if ((e.key == Input::Key::U || e.key == Input::Key::I) && !consoleOpen_) {
+    // the i key"). U OPENED IT TOO until 2026-10-07 (user: "remove u from the
+    // asset editor") -- [I] is the one door now; the notes below that say [U]
+    // mean this key.
+    if (bindHit(e.key, kBindEditor) && !consoleOpen_) {
         // -- THE TWO PLACES ARE EXCLUSIVE, AND THE WOOD IS BETWEEN THEM ---
         //
         // "Make sure that the esc menu and the asset editor are seperate
@@ -139,8 +169,13 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::fflush(stdout);
         return true;
     }
-    if (e.key == Input::Key::Y) {
-        setMenuOpen(!menuOpen_);
+    // (Y -- kBindSettings -- NO LONGER OPENS ANYTHING, user 2026-10-07: "remove the y
+    // keybind". The settings are the ESC menu's wings; the action stays in the
+    // enum, unlisted and unread, so a saved "bind_settings" is simply ignored.)
+    // ...AND BACK, AS THE FRAME CAP (user 2026-10-07: "give me a cap setting on a 2d
+    // setting on the y button. thats all that should be there") -- a panel of its own
+    if (bindHit(e.key, kBindSettings) && !consoleOpen_ && !menuOpen_) {
+        setCapPanelOpen(!gCapPanelOpen);
         return true;
     }
     // -- [L] -- THE WATER PANEL, BACK ON THE KEY IT WAS TAKEN OFF -------
@@ -190,7 +225,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // building you float through is not a building. Solid::interior is
     // what makes the walk read the level's voxels instead; see collide.h.
     // -----------------------------------------------------------------
-    if (e.key == Input::Key::O && !consoleOpen_ && !opt_.playerBuild) {   // the arcade stays in code
+    if (bindHit(e.key, kBindArcade) && !consoleOpen_ && !opt_.playerBuild) {   // the arcade stays in code
         if (pauseOpen_) setRoomOpen(false);
         if (world_.staged()) leaveStage();
         const bool on = !world_.levelOn();
@@ -218,7 +253,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     }
     // T OPENS THE CONSOLE, and only when it is shut -- while it is open the
     // key belongs to whatever is being typed, and ImGui has the keyboard.
-    if (e.key == Input::Key::T && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+    if (bindHit(e.key, kBindConsole) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         setConsoleOpen(true);
         return true;
     }
@@ -232,10 +267,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             setConsoleOpen(false);
             return true;
         }
-        if (menuOpen_) {
-            setMenuOpen(false);
-            return true;
-        }
+        // (THE SETTINGS ARE NOT A PANEL ESC CLOSES ANY MORE -- they are the pause
+        // panel's wings, on the ladder below; the green button puts them away.)
         // ...THE WATER PANEL TOO, which it did not used to. That panel
         // hands the cursor back when it opens, so ESC over it fell past the
         // mouse rung and straight into the pause room -- leaving a panel up
@@ -243,6 +276,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         // panels.
         if (waterPanelOpen_) {
             setWaterPanelOpen(false);
+            return true;
+        }
+        if (gCapPanelOpen) {   // ...and the frame cap's
+            setCapPanelOpen(false);
             return true;
         }
         // -------------------------------------------------------------
@@ -323,19 +360,26 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         // when there is not, it is SPENT rather than skipped, and that is
         // the whole of the change. escRung_ resets wherever the ladder is
         // stepped off -- see setCapture and setRoomOpen.
-        if (escRung_ == 0) {
+        // -- THE LADDER, MENU FIRST (user 2026-10-07: "now the settings are 1 esc, 2
+        //    esc to free the cursor then 3 esc to exit the game") ---------------------
+        //
+        //     press 1   the menu: the pause panel AND its two settings wings
+        //     press 2   free the cursor
+        //     press 3   quit
+        //
+        // READ OFF THE STATE, and that is safe now where the note above says it was
+        // not: the menu TAKES the cursor as it opens, so press 2 always has one to
+        // free and three presses from anywhere is still three. Clicking back in with
+        // the menu up takes the cursor again, and ESC then frees it again rather than
+        // quitting -- the quit is only ever one press after a freed cursor.
+        if (!pauseOpen_) {
+            setRoomOpen(true);
+            setMenuOpen(true);
             escRung_ = 1;
-            if (looking_) setCapture(false);
             return true;
         }
-        if (escRung_ == 1) {
-            // AFTER setRoomOpen, NOT BEFORE. Opening the panel TAKES the
-            // cursor (the buttons are picked by the crosshair), so it calls
-            // setCapture(true) -- which is where the ladder is reset to 0.
-            // Setting the rung first meant rung 2 wiped itself and the third
-            // press started the ladder over at "free the mouse" instead of
-            // quitting: "on the third esc it goes back to the first esc".
-            setRoomOpen(true);
+        if (looking_) {
+            setCapture(false);
             escRung_ = 2;
             return true;
         }
@@ -441,19 +485,21 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // menu in app_gui.inl, which asks tabHeld). Tab+R still records -- R
     // shuts the menu first (see the record chord). In the level [G] still
     // resets the map and ctrl+G still refreshes.
-    // -- [\] SWAPS THE WATER, TO COMPARE (user 2026-10-06: "let me toggle the
-    //    current water with v1 water using \ to compare visuals and fps") ------
-    // kWFOcean is the switch: on, water v5 -- the surf's voxel columns
-    // (render/surfwaves.h, render/watergrid.h); off, v1 -- the waves from the
-    // wind (render/waterwaves.h). The water panel's row follows; the note under
-    // the crosshair says which.
+    // -- [\] TOGGLES THE BOUNCES, 3 <-> 6 (user 2026-10-07: "do 3 bounces
+    //    instead of 6. let me toggle the bounces between 6 and 3 with \") ------
+    // It swapped water v5/v1 before that ("remove the current \ keybind for the
+    // water") -- the water panel's row still does. 3 is the default
+    // (defaults::kDepth); measured 10-07 at 3820x1990: -1.4 ms of GPU, the grass
+    // ~4% darker. The note under the crosshair says which.
+    // -- (IN THE SETTINGS MENU [\] USED TO SWAP THE 2D CARDS AND THE 3D LAYOUT --
+    //    gone with the cards, user 2026-10-07: "remove the \ switch from the ui".
+    //    In the menu it now does nothing; setMenuOpen always opens the 3D one.)
     if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_) {
-        const bool wasV5 = (tracer_.waterFlags & kWFOcean) != 0u;
-        tracer_.waterFlags ^= kWFOcean;
-        waterTerm_[11] = !wasV5;
-        parrotNote_ = wasV5 ? "water: v1 -- waves from the wind" : "water: v5 -- surf";
+        const int d = opt_.r.maxDepth == 3 ? 6 : 3;
+        opt_.r.maxDepth = d;
+        parrotNote_ = d == 3 ? "bounces: 3" : "bounces: 6";
         parrotNoteAtMs_ = simMs_;
-        std::printf("water: %s\n", wasV5 ? "v1 (waves from the wind)" : "v5 (surf)");
+        std::printf("bounces: %d\n", d);
         std::fflush(stdout);
         return true;
     }
@@ -464,7 +510,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         tabUsed_ = true;   // ...the first-boot tab hint, specifically
         if (!hopPending() && !biomeMenu_) {
             biomeMenu_ = true;
-            setCapture(false);
+            // THE CROSSHAIR IS THE POINTER (user 2026-10-07: "make the cursor the in
+            // game cursor, just like the other 3d menu") -- the mouse stays the look
+            setCapture(true);
         }
         return true;
     }
@@ -595,7 +643,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::fflush(stdout);
         return true;
     }
-    if ((e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter) && !consoleOpen_ && !menuOpen_ &&
+    // ...AND WITH THE SETTINGS OPEN (user 2026-10-07: "let me record even when the
+    // settings menu is open. and make sure you record the settings menu") -- the 3D
+    // settings are drawn by the tone map, into the very frame the recorder reads, so
+    // the take shows them. (A text field that has the keyboard never gets here: Falcor
+    // hands every key to ImGui while it wants one.)
+    if (bindHit(e.key, kBindRecord) && !consoleOpen_ &&
         !videoEdit_.isOpen() &&
         std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
         toggleRecording();
@@ -606,7 +659,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // panel deliberately has NO key any more ("a key that keeps moving is
     // worse than no key"), and the difference is that this one was asked to
     // be reachable: "let me adjust the display number".
-    if (e.key == Input::Key::K && !consoleOpen_) {
+    if (bindHit(e.key, kBindStack) && !consoleOpen_) {
         stackPanelOpen_ = !stackPanelOpen_;
         // THE SIGHTS COME BACK DOWN WITH THE PANEL. The tick box that holds
         // them up is drawn on that card and nowhere else, so leaving it set
@@ -656,13 +709,15 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // WHERE YOU ARE -- see showCoords_. Free of the console and the menu
     // for the reason every other bare key here is: a letter typed into the
     // console must reach the console.
-    if (e.key == Input::Key::F3 && !consoleOpen_) showCoords_ = !showCoords_;
-    if (e.key == Input::Key::F1) printHelp();
+    if (bindHit(e.key, kBindCoords) && !consoleOpen_) showCoords_ = !showCoords_;
+    if (bindHit(e.key, kBindHelp)) printHelp();
     std::fflush(stdout);
     return false;
 }
 
 bool ForestApp::onMouseEvent(const MouseEvent &e) {
+    // ...AND NO MOUSE BUTTON OR WHEEL EITHER while dead (the look is the cursor, not an event)
+    if (deathAtMs_ >= 0.0 && e.type != MouseEvent::Type::Move) return true;
     if (quitting_) return true;   // see onKeyEvent
     // The editor's window covers the screen, so ImGui has every event it
     // wants already; whatever it passed on is not the game's either.
@@ -747,8 +802,20 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         return true;
     }
 
+    // THE 3D SETTINGS TAKE THE MOUSE BACK ON A CLICK (after an alt-tab, say) -- the
+    // rows are aimed with the crosshair; tickVolume3d reads the button itself
+    if (menuOpen_ && settings3d_ && !looking_ && e.type == MouseEvent::Type::ButtonDown) {
+        setCapture(true);
+        volDragRow_ = -2;   // ...and that press grabs no row
+        return true;
+    }
     // The mouse belongs to whichever panel is up.
-    if (menuOpen_ || waterPanelOpen_ || biomeMenu_) return false;
+    // ...EXCEPT THE SETTINGS WHEN THEY ARE THE PAUSE PANEL'S WINGS (2026-10-07): ESC
+    // opens the two together, and handing every click to the settings here kept it
+    // from ever reaching the balls below (user: "the main menu buttons dont work").
+    // The wings read the mouse themselves (tickVolume3d polls the input state), so
+    // the balls can have the click event.
+    if ((menuOpen_ && !pauseOpen_) || waterPanelOpen_ || biomeMenu_ || gCapPanelOpen) return false;
 
     // -- IN THE ROOM, A CLICK IS A BUTTON PRESS AND NOTHING ELSE --------
     //
