@@ -44,6 +44,18 @@ constexpr int kGroundN = 24;
 constexpr float kGroundCell = 4.0f;
 constexpr int kPuffs = 4;
 constexpr float kHalo = 1.5f;   // the simulated box, as a multiple of the sampled one
+// V2_WIND_HZ / V2_WIND_HALO override the step rate and the halo, for the 1% lows
+// A/B (2026-10-08): Flow runs on a Vulkan device of its own, and every step it
+// submits takes GPU time slices from whichever D3D12 pass is running -- with the
+// wind off the slowest 1% lost +2.2 ms of trace and +0.8 of reconstruction.
+float windHz() {
+    static const float h = std::getenv("V2_WIND_HZ") ? float(std::atof(std::getenv("V2_WIND_HZ"))) : kStepsPerSecond;
+    return h > 0.5f ? h : kStepsPerSecond;
+}
+float windHalo() {
+    static const float h = std::getenv("V2_WIND_HALO") ? float(std::atof(std::getenv("V2_WIND_HALO"))) : kHalo;
+    return h >= 1.0f ? h : kHalo;
+}
 
 struct Field {
     std::vector<float> v;   // kNX * kNY * kNZ * 3
@@ -183,7 +195,7 @@ void workerMain() {
     // -- THE SIMULATION: air, not fire -- no combustion, no buoyancy, no smoke
     static NvFlowGridSimulateLayerParams sim = NvFlowGridSimulateLayerParams_default;
     sim.densityCellSize = kCell;
-    sim.stepsPerSecond = kStepsPerSecond;
+    sim.stepsPerSecond = windHz();
     sim.maxStepsPerSimulate = 1u;
     sim.physicsCollisionEnabled = NV_FLOW_TRUE;
     sim.advection.combustionEnabled = NV_FLOW_FALSE;
@@ -218,7 +230,7 @@ void workerMain() {
     // box reaches kHalo past the sampled field on every side, and the field is
     // pulled hard toward the prevailing wind; the ground, the puffs and the
     // pressure solve add the local structure on top.
-    boxes[0].halfSize = NvFlowFloat3{0.5f * kNX * kCell * kHalo, 0.5f * kNY * kCell * kHalo, 0.5f * kNZ * kCell * kHalo};
+    boxes[0].halfSize = NvFlowFloat3{0.5f * kNX * kCell * windHalo(), 0.5f * kNY * kCell * windHalo(), 0.5f * kNZ * kCell * windHalo()};
     boxes[0].coupleRateVelocity = 2.0f;
     for (int p = 1; p <= kPuffs; ++p) {
         boxes[size_t(p)].halfSize = NvFlowFloat3{3.f, 2.f, 3.f};
@@ -241,7 +253,7 @@ void workerMain() {
     std::fflush(stdout);
 
     while (s.run.load()) {
-        next += std::chrono::microseconds(int64_t(1e6 / kStepsPerSecond));
+        next += std::chrono::microseconds(int64_t(1e6 / windHz()));
         std::this_thread::sleep_until(next);
         const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (!s.haveCentre.load()) continue;
@@ -297,7 +309,7 @@ void workerMain() {
             {version, &NvFlowGridRenderLayerParams_NvFlowReflectDataType, (NvFlowUint8 **)&pRen, 1u},
         };
         NvFlowDatabaseSnapshot snap = {version, ts, 4u};
-        NvFlowGridParamsDescSnapshot gs = {snap, t, 1.f / kStepsPerSecond, NV_FLOW_FALSE, nullptr, 0u};
+        NvFlowGridParamsDescSnapshot gs = {snap, t, 1.f / windHz(), NV_FLOW_FALSE, nullptr, 0u};
         loader.gridParamsInterface.commitParams(gp, &gs);
 
         const auto ts0 = std::chrono::steady_clock::now();

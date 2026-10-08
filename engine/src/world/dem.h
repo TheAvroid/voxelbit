@@ -28,6 +28,7 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#include "core/cowvec.h"   // the samples are shared between copies -- see g_
 
 class DemField {
 public:
@@ -474,7 +475,9 @@ private:
     }
 
     std::vector<double> edgeW_, edgeE_, edgeN_, edgeS_;   // prefix sums -- see buildEdgeSums
-    std::vector<float> g_;
+    // SHARED BY EVERY COPY OF THIS FIELD (2026-10-08): the mesher's terrain copy
+    // no longer duplicates 778 MB on each World::retargetTerrain -- see core/cowvec.h.
+    v2::CowVector<float> g_;
     // The one height the ground settles to outside the window -- the mean of
     // the border ring, in ASL. See heightM's fade.
     float exterior_ = 0.0f;

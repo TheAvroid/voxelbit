@@ -176,7 +176,8 @@ void usage() {
         "  --no-dlss                 turn off DLSS Ray Reconstruction and accumulate\n"
         "                            instead -- unbiased, and far noisier while walking\n"
         "  --rr-preset N             which Ray Reconstruction model: 5 = preset E\n"
-        "                            (the default), 4 = D, 0 = the driver's own pick\n"
+        "                            (the default), 6 = F (DLSS 4.5), 4 = D,\n"
+        "                            0 = the driver's own pick\n"
         "  --dlss MODE               ultra-performance | performance | balanced |\n"
         "                            quality | dlaa            (default performance)\n"
         "  --shot PATH               run the viewer, write a png, quit -- the only way\n"
@@ -1166,6 +1167,10 @@ void loadSettings(int argc, char **argv, Options *o) {
         // THE FRAME CAP IS SAVED AGAIN since it came back on [Y] (2026-10-07) -- see
         // Options::fpsCap; an --fps-cap at launch still wins
         else if (k == "fpscap") o->fpsCap = std::max(0, int(v));
+        // THE DLSS MODE, on [Y] beside the cap since 2026-10-08 -- a NEW key, so an old
+        // saved "dlss" from before 10-07 still means nothing; --dlss at launch still wins
+        else if (k == "dlssmode")
+            o->dlssQuality = DlssQuality(std::clamp(int(v), int(DlssQuality::UltraPerformance), int(DlssQuality::Dlaa)));
         else if (k == "volume") o->volume = v;
         else if (k == "ambience") o->ambience = v;
         else if (k == "sfx") o->sfx = v;

@@ -81,6 +81,7 @@
 #include <atomic>
 #include <execution>   // the TLAS assembly's parallel copy -- see rebuildTlasNow
 #include <thread>
+#include <functional>   // TriPool::stage
 #include <filesystem>   // the generated-model cache -- see generateModels
 #include <set>
 #include <unordered_set>   // wanted_ -- see the note over it
@@ -278,10 +279,18 @@ class TriPool {
             off = take(data.size());
             if (off == kInvalid) return kInvalid;  // asked for more than the pool can ever hold
         }
-        ctx->updateBuffer(buffer_.get(), data.data(), size_t(off) * sizeof(uint16_t),
-                          data.size() * sizeof(uint16_t));
+        // THROUGH THE WORLD'S STAGING RING when it has room (2026-10-08 lows pass) --
+        // updateBuffer takes an upload page from Falcor's heap per call, and the same
+        // call on the TLAS's instances was 19-76 ms under memory pressure; a chunk is
+        // one of these and a grass re-cut up to a few hundred. See World::stageCopy.
+        const size_t bytes = data.size() * sizeof(uint16_t), dstOff = size_t(off) * sizeof(uint16_t);
+        if (!stage || !stage(buffer_.get(), dstOff, data.data(), bytes))
+            ctx->updateBuffer(buffer_.get(), data.data(), dstOff, bytes);
         return off;
     }
+    // (set by World: copy `bytes` from `src` to `dst` at `dstOff` through its ring;
+    //  false when the ring is full or the path is off -- V2_TRIPOOL_UPLOAD_OLD=1)
+    std::function<bool(Buffer *dst, size_t dstOff, const void *src, size_t bytes)> stage;
 
     // Grow to at least `units` NOW, while a stall costs nothing -- see
     // World::reservePoolForStreaming.
@@ -2211,12 +2220,39 @@ struct DeviceRing {
 // still returns its range to something that exists.
 // ---------------------------------------------------------------------------
 struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
+    // -- WHAT LIVES IN A SLAB, BY HOW LONG IT LIVES (2026-10-08, user: "go ahead and
+    //    do all 4" -- item 2) --------------------------------------------------------
+    // The transient split (below) left every lasting structure in one class: a near
+    // chunk's ground, a far chunk's, a chunk's blades and the grass disc's patches --
+    // and the patches are re-cut every 2.5 m, the far ring turns over twice as fast
+    // as the near one, so the near chunks' slabs ended up as swiss cheese of short-
+    // lived holes: 750 MB empty inside the slabs after 80 s running in the pines, 0
+    // slabs handed back. A range only goes in a slab of its own class now (a wholly
+    // empty slab changes class), so a class's slabs drain together as the ring moves
+    // on and can be handed back (World::defragAs). V2_SLAB_CLASS_OLD=1 is one
+    // lasting class again, for A/B.
+    static constexpr int kClsLasting = 0;     // loose pieces, flyers, held models, the horizon
+    static constexpr int kClsTransient = 1;   // uncompacted structures, freed when compacted
+    static constexpr int kClsNear = 2;        // a near chunk's ground
+    static constexpr int kClsFar = 3;         // a far chunk's ground
+    static constexpr int kClsGrass = 4;       // a chunk's blades, the grass disc's patches
+    static constexpr int kClasses = 5;
+    static bool classOld() {
+        static const bool o = std::getenv("V2_SLAB_CLASS_OLD") != nullptr;
+        return o;
+    }
     struct Slab {
         ref<Buffer> buf;
         uint64_t size = 0;
         std::map<uint64_t, uint64_t> free;   // offset -> length
         bool transient = false;              // holds uncompacted structures -- see alloc
+        uint8_t cls = kClsLasting;           // ...and in general, which class -- see kClsNear
         bool whole() const { return buf && free.size() == 1 && free.begin()->first == 0 && free.begin()->second == size; }
+        uint64_t freeBytes() const {
+            uint64_t t = 0;
+            for (const auto &kv : free) t += kv.second;
+            return t;
+        }
     };
     ref<Device> device;
     const uint64_t *epoch = nullptr;   // World::epoch_, read when a range is freed
@@ -2233,6 +2269,10 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
     struct Cost {
         size_t allocs = 0, creates = 0, spares = 0;
         double scanMs = 0.0, scanWorstMs = 0.0, createMs = 0.0, createWorstMs = 0.0;
+        // World::defragAs: structures copied out of emptying slabs, and slabs given back
+        size_t moved = 0, handedBack = 0;
+        uint64_t movedBytes = 0, handedBackBytes = 0;
+        double defragMs = 0.0, defragWorstMs = 0.0;
     };
     Cost cost;
 
@@ -2307,8 +2347,16 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
         static const bool f = std::getenv("V2_SLAB_FIRSTFIT") != nullptr;
         return f;
     }
-    bool alloc(uint64_t want, int *slabOut, uint64_t *offOut, bool transient = false) {
+    // `cls` (kClsNear ...) picks the class; -1 is transient or lasting by the flag.
+    // `avoid` is a slab not to use (the one being emptied -- World::defragAs), and
+    // `noGrow` refuses rather than adding a slab (a move that would grow the heap
+    // is not worth making).
+    bool alloc(uint64_t want, int *slabOut, uint64_t *offOut, bool transient = false, int cls = -1, int avoid = -1,
+               bool noGrow = false) {
         if (mixedOld()) transient = false;   // (V2_LOWS_OLD=1: this pass's three changes off, for A/B)
+        if (cls < 0) cls = transient ? kClsTransient : kClsLasting;
+        if (cls != kClsTransient && (mixedOld() || classOld())) cls = kClsLasting;
+        transient = cls == kClsTransient;
         const uint64_t len = (want + kAlign - 1) & ~(kAlign - 1);
         const auto t0 = std::chrono::steady_clock::now();
         const auto scanned = [&] {
@@ -2331,7 +2379,8 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
             std::map<uint64_t, uint64_t>::iterator pickIt;
             for (size_t si = 0; si < slabs.size(); ++si) {
                 Slab &sl = slabs[si];
-                if (pass == 0 ? sl.transient != transient : (sl.transient == transient || !sl.whole())) continue;
+                if (int(si) == avoid) continue;
+                if (pass == 0 ? int(sl.cls) != cls : (int(sl.cls) == cls || !sl.whole())) continue;
                 auto &fr = sl.free;
                 uint64_t total = 0;
                 auto fit = fr.end();
@@ -2349,6 +2398,7 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
             sl.free.erase(pickIt);
             if (rest) sl.free[off + len] = rest;
             sl.transient = transient;
+            sl.cls = uint8_t(cls);
             *slabOut = int(pick);
             *offOut = off;
             live += len;
@@ -2356,6 +2406,7 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
             return true;
         }
         scanned();
+        if (noGrow) return false;
         Slab s;
         s.size = std::max(kSlab, len);
         // A SPARE MADE OFF THE MAIN THREAD, if there is one -- and order the
@@ -2378,6 +2429,7 @@ struct AsSlabHeap : std::enable_shared_from_this<AsSlabHeap> {
         }
         if (s.size > len) s.free[len] = s.size - len;
         s.transient = transient;
+        s.cls = uint8_t(cls);
         // a slot releaseEmpty gave back is taken first, so the indices the
         // live ranges hold never move
         size_t at = slabs.size();
@@ -7892,7 +7944,10 @@ class World {
     // their two buttons. At the ten-voxel spacing those buttons started on that
     // capped the cell at 3.1 cm; at thirteen it is 4.0 cm. 2.1 leaves 63 cm of
     // clear wall between the two words.
-    static constexpr float kBtnLabelCellM = 0.021f;
+    // -- 1.6 cm NOW, THE SETTINGS' OWN (user 2026-10-07: "shrink the main menu words
+    //    to 16 mm") -- the sliders' and the keybind list's cell, so all the menu's
+    //    text is one size.
+    static constexpr float kBtnLabelCellM = 0.016f;
     // How far above the button's CENTRE the middle of the word sits. The model
     // is five voxels tall, so its top is 25 cm up; this leaves about a hand's
     // width of dark wall between the two, which is what makes the label read as
@@ -8008,6 +8063,7 @@ class World {
     void prewarmRoom() {
         loadRoomButtons();
         loadVolumeSlider();
+        loadPauseCompass();
     }
 
     // In the editor, or in the wood.
@@ -10719,6 +10775,18 @@ class World {
     }
     Staged recordBuild(const VoxMesh &m, CompactGroup *group, bool ownResult = false,
                        LooseRing::Slot *ring = nullptr);
+    // The slab class an OWN-RESULT build takes (AsSlabHeap::kClsGrass for a grass
+    // patch); -1 is the general lasting class. Set around the call, never left set.
+    int asClassNext_ = -1;
+
+    // -- THE SLABS DEFRAGMENTED AND HANDED BACK WHILE PLAYING (2026-10-08, user:
+    //    "go ahead and do all 4" -- item 1) -------------------------------------
+    // See World::defragAs (world_accel.cpp).
+    void defragAs(bool rebuilding);   // `rebuilding`: this frame rebuilds the TLAS anyway
+    bool relocateBlas(Blas &b, int cls, int avoid);
+    uint64_t lastDefragFrame_ = 0;
+    double bladeRecMs_ = 0.0, bladeUpMs_ = 0.0;   // this update's blade builds, split (V2_DEBRIS_PROF)
+    std::vector<ChunkBuild> farGraveyard_;        // stale far results, freed a few a frame -- see sweepFar
 
     // -----------------------------------------------------------------------
     // THE COMPACTED SIZE, EMITTED WHERE THE CPU CAN READ IT WITHOUT WAITING.
@@ -11013,7 +11081,26 @@ class World {
     // first, the blades and the far ring what is left -- never less than one
     // of each a frame, so nothing starves. The load and a hop are not held.
     static constexpr size_t kBuildTrisFrame = 200000;
+    // V2_BUILD_TRIS=<n> overrides it, for the 1% lows A/B (2026-10-08); and
+    // V2_GRASS_AHEAD=<n> the grass patches built ahead a frame (tickGrassStages)
+    static size_t buildTrisCap() {
+        static const size_t c = std::getenv("V2_BUILD_TRIS") ? size_t(std::atoll(std::getenv("V2_BUILD_TRIS")))
+                                                              : kBuildTrisFrame;
+        return c;
+    }
+    static size_t grassAheadOverride() {
+        static const size_t g = std::getenv("V2_GRASS_AHEAD") ? size_t(std::atoll(std::getenv("V2_GRASS_AHEAD"))) : 0;
+        return g;
+    }
     size_t buildTrisFrame_ = 0;
+    // V2_STREAM_OLD=1: the 2026-10-08 streaming speed-ups off -- one near chunk a
+    // frame, four only from 24 ready at 1x the budget, 160 grass patches a frame,
+    // the blade queue's extra builds off (its one-a-frame and nearest-first stay:
+    // those fixed grass that never came). For the A/B of item 4 of "do all 4".
+    static bool streamOld() {
+        static const bool o = std::getenv("V2_STREAM_OLD") != nullptr;
+        return o;
+    }
     static bool buildBudgetOff() {   // V2_BUDGET_OFF=1: each kind on its own budget, as before (A/B)
         static const bool off = std::getenv("V2_BUDGET_OFF") != nullptr;
         return off;
@@ -11749,6 +11836,7 @@ class World {
     static constexpr int kToolPiece[4] = {5, 0, 4, 2};   // pliers, hammer, pencil, wrench
     void loadRoomButtons();
     void loadVolumeSlider();   // the 3D sound slider's two models -- world_level.cpp
+    void loadPauseCompass();   // the animated compass in the wrench's slot -- world_arcade.cpp
 
     void buildStage();
 

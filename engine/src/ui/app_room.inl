@@ -44,7 +44,7 @@
     // THE 3D SOUND SLIDER (2026-10-07) -- placed, dragged and labelled each frame
     // while the settings menu is open in its 3D layout; see app_room.cpp.
     void tickVolume3d();
-    void tickTeleport3d();   // [TAB] held: the biome list as gold 3D text -- see app_room.cpp
+    void tickTeleport3d();   // the compass's biome list as gold 3D text -- see app_room.cpp
     void tickLoadBar3d();    // a hop loading: the voxel loading bar -- see app_room.cpp
 
     // -- THE x-NUMBER OVER A STACK ON THE GROUND -----------------------------
@@ -56,8 +56,8 @@
     void setDropBadges();
 
     void setRoomLabels() {
-        // (no label for the settings wrench, button 3 -- gone, see World::publishButtons)
-        for (int b = 0; b < kButtonSlots; ++b) setRoomLabel(b, b == 3 ? "" : World::buttonLabel(b));
+        // (button 3 is the compass now, and its word is "teleport" -- see World::publishButtons)
+        for (int b = 0; b < kButtonSlots; ++b) setRoomLabel(b, b == 3 ? "teleport" : World::buttonLabel(b));
     }
 
     // ONE WORD OVER ONE BUTTON, in that button's own colour. Split out of

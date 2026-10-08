@@ -20,6 +20,7 @@
 
 #if V2_LIVE
 #include <atomic>
+#include <cmath>
 #include <map>
 #include <mutex>
 #include <set>
@@ -311,11 +312,118 @@ inline bool liveReloadTouchesTerrain(const char *changed) {
 
 }  // namespace v2
 
+// -- A CRASH IN RELOADED CODE UNDOES THE RELOAD, NOT THE GAME -------------------
+// (2026-10-08, "how can you improve the blink architecture so that it can stay
+// live as much as possible?") blink points this at its undo once it attaches
+// (blink's application::rollback): given the faulting thread's registers, it
+// finds the newest reload with code on that stack, puts every function it
+// replaced back the way it was -- and that reload's later ones -- and says
+// which function crashed. Null until blink attaches; always null in a game
+// started without blink.
+extern "C" int (*__blink_rollback)(const void *context, char *message, size_t size);
+
+namespace v2 {
+
+inline char gLiveFaultText[256] = {};
+
+// Only faults that end a process, and only when blink has a reload to blame:
+// anything else -- a C++ throw, a fault no reloaded code is part of -- goes on
+// exactly as it did (the crash log, then Windows).
+inline int liveFaultFilter(EXCEPTION_POINTERS *e) {
+    switch (e->ExceptionRecord->ExceptionCode) {
+    case EXCEPTION_ACCESS_VIOLATION:
+    case EXCEPTION_ILLEGAL_INSTRUCTION:
+    case EXCEPTION_PRIV_INSTRUCTION:
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:
+    case EXCEPTION_INT_OVERFLOW:
+    case EXCEPTION_ARRAY_BOUNDS_EXCEEDED:
+    case EXCEPTION_DATATYPE_MISALIGNMENT:
+    case EXCEPTION_IN_PAGE_ERROR:
+        break;
+    default:
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    if (!__blink_rollback || !__blink_rollback(e->ContextRecord, gLiveFaultText, sizeof gLiveFaultText))
+        return EXCEPTION_CONTINUE_SEARCH;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+// Runs fn(arg) under the filter above. False if it crashed in reloaded code and
+// that reload was undone: the rest of that call (the frame, the key) is lost and
+// the game goes on with the code it had before. A plain function with nothing to
+// destroy -- SEH and C++ objects may not share a function.
+inline bool liveGuardedCall(void (*fn)(void *), void *arg) {
+    __try {
+        fn(arg);
+        return true;
+    } __except (liveFaultFilter(GetExceptionInformation())) {
+        return false;
+    }
+}
+
+// ...and what the player is told when it did
+inline void liveFaultCaught(const char *where) {
+    char line[200];
+    std::snprintf(line, sizeof line, "crash undone - %s", gLiveFaultText);
+    std::printf("live: a crash in reloaded code (%s) was caught: %s -- the game goes on with the code from before it%c",
+                where, gLiveFaultText, 10);
+    std::fflush(stdout);
+    liveNotice(line, false);
+    // The crash log's tap (crashlog.h) wrote this fault up as it happened, before anything could catch it. Say
+    // under it that it was caught, so the log is not read later as a crash that ended a session.
+    if (FILE *f = std::fopen((Falcor::getRuntimeDirectory() / "v2-crash.log").string().c_str(), "ab")) {
+        std::fprintf(f, "  ^ CAUGHT: that fault was in live-reloaded code (%s); the reload was undone and the game went on.%c%c",
+                     gLiveFaultText, 13, 10);
+        std::fclose(f);
+    }
+}
+
+// -- A RESTART KEEPS YOUR PLACE (same day) --------------------------------------
+// Some edits cannot go into a running game at all -- a class that stores more,
+// Falcor, the CUDA kernels -- and blink refuses those ("needs a restart"). So
+// the restart is cheap: every 2 s while playing, where you are is written to
+// build-live\resume.txt AS GAME ARGUMENTS, and run.bat appends them when it
+// starts the game again. Ctrl+F8 (or /restart) writes it once more and exits
+// with 75, which run.bat answers with a rebuild and that start; a crash while
+// playing gets the same start (see run.bat). Height is not kept: you land on
+// the ground below -- or start flying there, if you were.
+inline int gLiveExitCode = 0;   // what onShutdown exits with: 75 = restart here
+inline double gLiveResumeNext = 0.0;
+inline void liveResumeWrite(double now, float x, float z, float yaw, float pitch, float tday, bool fly, bool force) {
+    if (!force && now < gLiveResumeNext) return;
+    gLiveResumeNext = now + 2.0;
+    if (!std::isfinite(x) || !std::isfinite(z)) return;
+    const std::filesystem::path dir = Falcor::getRuntimeDirectory() / ".." / "..";   // engine\build-live
+    const std::filesystem::path tmp = dir / "resume.txt.tmp", out = dir / "resume.txt";
+    if (FILE *f = std::fopen(tmp.string().c_str(), "wb")) {
+        std::fprintf(f, "--cam-x %.2f --cam-z %.2f --yaw %.2f --pitch %.2f --time %.4f%s", x, z, yaw, pitch,
+                     24.0f * tday, fly ? " --fly" : "");
+        std::fclose(f);
+        ::MoveFileExW(tmp.c_str(), out.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+}
+
+}  // namespace v2
+
 // Found by NAME in the PDB and called by blink -- so extern "C", never inline,
 // and kept by the live build's /OPT:NOREF even though nothing here calls it.
 // DEFINED IN main.cpp ONLY (V2_MAIN_UNIT): this header is in every
 // ForestApp translation unit now, and a second definition is a link error.
 #if defined(V2_MAIN_UNIT)
+// blink writes its undo's address here when it attaches (see above)
+extern "C" int (*__blink_rollback)(const void *context, char *message, size_t size) = nullptr;
+
+// blink's own words for the HUD: a reload it REFUSED, and why ("needs a
+// restart: v2::Bunnies changed size (4120 -> 4128 bytes)") -- see blink's
+// layout check. Called on blink's thread, like __blink_release.
+extern "C" __declspec(noinline) void __blink_notice(const char *text, int ok) {
+    char line[200];
+    std::snprintf(line, sizeof line, "%s%s", text ? text : "", ok ? "" : " - Ctrl+F8 restarts here");
+    std::printf("live: %s%c", line, 10);
+    std::fflush(stdout);
+    v2::liveNotice(line, ok != 0);
+}
+
 extern "C" __declspec(noinline) void __blink_release(const char *changed, bool success) {
     if (success && v2::liveReloadTouchesTerrain(changed))
         v2::gLiveTerrainReloads.fetch_add(1, std::memory_order_release);

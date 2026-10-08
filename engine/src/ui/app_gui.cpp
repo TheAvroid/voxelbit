@@ -86,7 +86,38 @@ void ForestApp::cardEdge() {
     dl->PopClipRect();
 }
 
+// ---- THE DLSS MODE, ON [Y] BESIDE THE FRAME CAP (user 2026-10-08: "give me the ultra
+//      performance mode in the dlss settings. put those settings with the frame cap on
+//      y"). The frame recomputes the traced size from the mode every frame
+//      (dlss_.optimalRenderSize), and the tracer hands it to Ray Reconstruction, which
+//      rebuilds its feature when it changes. Saved as "dlssmode" when the panel closes.
+// A FUNCTION OF ITS OWN, called as one statement, ON PURPOSE: written inline in guiBody
+// its block renumbered the function's local scopes, so blink's layout check read a
+// static further down (kMarks) as a changed type and refused the reload.
+static void dlssModeRow(Gui::Window &cw, DlssQuality &q, Tracer &tracer) {
+    Falcor::Gui::DropdownList dl = {{uint32_t(DlssQuality::UltraPerformance), "Ultra Performance"},
+                                    {uint32_t(DlssQuality::Performance), "Performance"},
+                                    {uint32_t(DlssQuality::Balanced), "Balanced"},
+                                    {uint32_t(DlssQuality::Quality), "Quality"},
+                                    {uint32_t(DlssQuality::Dlaa), "DLAA"}};
+    uint32_t mode = uint32_t(q);
+    if (!cw.dropdown("dlss", dl, mode)) return;
+    q = DlssQuality(mode);
+    tracer.setQuality(q);
+}
+
+#if V2_LIVE
+// Guarded like the frame -- see onFrameRender in app_frame.cpp
 void ForestApp::onGuiRender(Gui *pGui) {
+    struct Call { ForestApp *app; Gui *gui; } call{this, pGui};
+    if (!v2::liveGuardedCall([](void *p) { auto *c = static_cast<Call *>(p); c->app->guiBody(c->gui); }, &call))
+        v2::liveFaultCaught("menus");
+}
+
+void ForestApp::guiBody(Gui *pGui) {
+#else
+void ForestApp::onGuiRender(Gui *pGui) {
+#endif
     if (opt_.outGiven) return;
     // THE READOUT IS ONE NUMBER.
     //
@@ -185,6 +216,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
         for (const auto &e : cap) listed = listed || e.value == pick;
         if (!listed) cap.push_back({pick, std::to_string(pick)});
         if (cw.dropdown("frame cap", cap, pick)) opt_.fpsCap = int(pick);
+        dlssModeRow(cw, opt_.dlssQuality, tracer_);   // ...and the DLSS mode -- see dlssModeRow
     }
     if (waterPanelOpen_) {
         styleV2 style(pGui, px3_, 1.0f, fbH);

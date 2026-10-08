@@ -44,7 +44,13 @@
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_defs_dlssd.h>
+// SDK 310.9 split the helpers per API and deprecated the old name (it now only
+// forwards and prints a warning); the old SDK has only the old name.
+#if __has_include(<nvsdk_ngx_helpers_dlssd_d3d.h>)
+#include <nvsdk_ngx_helpers_dlssd_d3d.h>
+#else
 #include <nvsdk_ngx_helpers_dlssd.h>
+#endif
 #endif
 
 namespace v2 {
@@ -54,11 +60,17 @@ namespace v2 {
 // before it does. DLAA traces every one.
 enum class DlssQuality { UltraPerformance, Performance, Balanced, Quality, Dlaa };
 
-// WHICH RAY RECONSTRUCTION MODEL, as the NGX hint enum -- 5 is preset E, the
-// SDK's "latest transformer model". Not the SDK's own symbol, because this
-// header still has to compile in a build with no SDK in it. Why it is pinned at
-// all, and what it was measured against, is in Dlss::resize.
+// WHICH RAY RECONSTRUCTION MODEL, as the NGX hint enum -- 6 is preset F, DLSS
+// 4.5's second-generation transformer ("RR2", SDK 310.9.1); 5 is E, the first.
+// Not the SDK's own symbol, because this header still has to compile in a
+// build with no SDK in it. Why it is pinned at all, and what it was measured
+// against, is in Dlss::resize. An nvngx_dlssd.dll older than 310.9 has no F
+// and quietly falls back to its default.
 static const int kDlssPresetE = 5;
+static const int kDlssPresetF = 6;
+// E again (user 2026-10-08: "just make the old dlss the default and remove dlss
+// 4.5 from the toggle. keep the code though"). F stays reachable with
+// --rr-preset 6; the 310.9.1 DLL carries both models.
 static const int kDlssPresetDefault = kDlssPresetE;
 
 inline const char *dlssQualityName(DlssQuality q) {
@@ -230,14 +242,17 @@ class Dlss {
         if (!available()) return false;
         // all(), because comparing two uint2s gives a bool2 and a size that
         // matched in one dimension only would silently keep the old feature.
+        // The preset too: the hint is read only at creation, so [\] swapping
+        // models mid-game has to rebuild the feature like a resize does.
         if (handle_ && all(render == renderSize_) && all(output == outputSize_) &&
-            q == quality_)
+            q == quality_ && preset == builtPreset_)
             return true;
 
         releaseFeature(ctx);
         renderSize_ = render;
         outputSize_ = output;
         quality_ = q;
+        builtPreset_ = preset;
 
         // -- WHICH MODEL, AND WHY IT IS PINNED ------------------------------
         //
@@ -255,6 +270,16 @@ class Dlss {
         // looked at. It is also FREE -- 7.91 ms of reconstruction against the
         // default's 8.19, over 210 frames at 2216x1154 into 3820x1990, which is
         // inside the noise either way.
+        //
+        // F REPLACED E on 2026-10-08 (DLSS 4.5 RR, SDK 310.9.1), and F is NOT
+        // free. Headless --shot-walk in the dense pines (9699 -2158), 1500
+        // frames, 1910x995 into 3820x1990, run E F F E: reconstruct 5.84/6.07 ms
+        // for E against 6.67/7.31 for F -- about +1 ms, +17%, the same ratio
+        // NVIDIA publishes -- and +158 MB outside Falcor. What it buys: cube
+        // silhouettes E left stair-stepped come out straight, and two identical
+        // runs differ by 0.15/255 against E's 0.6, i.e. far less frame-to-frame
+        // flicker. --rr-preset 5 takes the millisecond back. (Default went back to
+        // E the same day at the user's word; F is --rr-preset 6.)
         //
         // A preset the driver does not have reverts to the default behaviour
         // rather than failing, so pinning one costs nothing on an older driver.
@@ -403,11 +428,13 @@ class Dlss {
         rrSupported_ = false;
     }
 
-    // The model hint above, as the NGX enum: 4 is preset D, 5 is E, 0 is "let
-    // the driver choose". Set from --rr-preset before the first resize().
+    // The model hint above, as the NGX enum: 4 is preset D, 5 is E, 6 is F, 0
+    // is "let the driver choose". Set from --rr-preset; changing it later (the
+    // [\] key) rebuilds the feature on the next resize().
     int preset = kDlssPresetDefault;
 
   private:
+    int builtPreset_ = -1;  // the preset the live feature was created with
     Falcor::ref<Falcor::Device> device_;
     NVSDK_NGX_Parameter *params_ = nullptr;
     NVSDK_NGX_Handle *handle_ = nullptr;

@@ -250,7 +250,8 @@ void ForestApp::saveSettings() {
                      opt_.crosshair ? 1 : 0, showCoords_ ? 1 : 0, opt_.volume, opt_.ambience, opt_.sfx,
                      opt_.footsteps,
                      opt_.showFps ? 1 : 0, opt_.extraInfo ? 1 : 0);
-        std::fprintf(f, "fpscap %d\n", opt_.fpsCap);   // the [Y] panel's one row
+        std::fprintf(f, "fpscap %d\n", opt_.fpsCap);   // the [Y] panel's rows
+        std::fprintf(f, "dlssmode %d\n", int(opt_.dlssQuality));
         // THE PLAYER'S KEYS, only the ones moved off their default -- see keybinds.h
         for (int a = 0; a < kBindActs; ++a)
             if (opt_.binds[a]) std::fprintf(f, "bind_%s %u\n", bindSaveName(a), unsigned(opt_.binds[a]));
@@ -358,7 +359,13 @@ void ForestApp::onShutdown() {
         // is the same "do not unwind" decision, asked of the OS directly
         // instead of through a CRT path that was demonstrably not giving us
         // the code we passed it.
+#if V2_LIVE
+        // ...75 when the player asked to restart where they are (Ctrl+F8): run.bat
+        // rebuilds and starts the game again there -- see v2::liveRestart
+        ::TerminateProcess(::GetCurrentProcess(), UINT(v2::gLiveExitCode));
+#else
         ::TerminateProcess(::GetCurrentProcess(), 0);
+#endif
     }
 }
 

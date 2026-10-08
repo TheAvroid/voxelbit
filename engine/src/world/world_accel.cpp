@@ -206,7 +206,9 @@ auto World::recordBuild(const VoxMesh &m, CompactGroup *group, bool ownResult,
         int slab = -1;
         uint64_t off = 0;
         // a chunk's uncompacted structure: a transient range -- see AsSlabHeap::alloc
-        if (asHeap_->alloc(pre.resultDataMaxSize, &slab, &off, /*transient=*/!ownResult)) {
+        // (an own result -- a loose piece, or a grass patch: asClassNext_ says which)
+        if (asHeap_->alloc(pre.resultDataMaxSize, &slab, &off, /*transient=*/!ownResult,
+                           ownResult ? asClassNext_ : -1)) {
             g.uncompacted = asHeap_->slabs[size_t(slab)].buf;
             g.uncompactedOff = off;
             g.range = std::make_shared<AsRange>();
@@ -321,7 +323,13 @@ void World::finishCompact(PendingCompact &p, CompactGroup &grp) {
     int slab = -1;
     RtAccelerationStructure::Desc bdc;
     bdc.setKind(RtAccelerationStructureKind::BottomLevel);
-    if (asHeap_->alloc(finalSize, &slab, &slabOff)) {
+    // WHICH CLASS OF SLAB, by who will hold it -- see AsSlabHeap::kClsNear
+    const bool chunkOwned = !p.direct && p.flyer < 0 && p.held < 0 && p.horizonSub < 0;
+    const int cls = !chunkOwned ? AsSlabHeap::kClsLasting
+                    : p.farRing ? AsSlabHeap::kClsFar
+                    : p.part == 1 ? AsSlabHeap::kClsGrass
+                                  : AsSlabHeap::kClsNear;
+    if (asHeap_->alloc(finalSize, &slab, &slabOff, /*transient=*/false, cls)) {
         b.buffer = asHeap_->slabs[size_t(slab)].buf;
         b.range = std::make_shared<AsRange>();
         b.range->heap = asHeap_;
@@ -664,6 +672,136 @@ auto World::recordLooseBuild(const VoxMesh &m) -> Blas {
     // can mistake them for pooled buffers.
     g.verts = g.idx = g.scratch = nullptr;
     return raw;
+}
+
+// ---------------------------------------------------------------------------
+// ONE STRUCTURE MOVED TO ANOTHER SLAB OF ITS CLASS (see defragAs). A clone of a
+// structure is the structure: the copy is recorded, the owner takes the new Blas,
+// and the old range goes back through AsRange's destructor -- fenced, so a frame
+// still tracing the old copy finishes first. False when it would need a new slab.
+// ---------------------------------------------------------------------------
+bool World::relocateBlas(Blas &b, int cls, int avoid) {
+    if (!b.as || !b.range || b.range->heap != asHeap_ || b.range->slab < 0) return false;
+    const uint64_t len = b.range->len;
+    int slab = -1;
+    uint64_t off = 0;
+    if (!asHeap_->alloc(len, &slab, &off, /*transient=*/false, cls, avoid, /*noGrow=*/true)) return false;
+    Blas nb;
+    nb.buffer = asHeap_->slabs[size_t(slab)].buf;
+    nb.range = std::make_shared<AsRange>();
+    nb.range->heap = asHeap_;
+    nb.range->slab = slab;
+    nb.range->off = off;
+    nb.range->len = len;
+    RtAccelerationStructure::Desc d;
+    d.setKind(RtAccelerationStructureKind::BottomLevel);
+    d.setBuffer(nb.buffer, off, len);
+    nb.as = RtAccelerationStructure::create(device_, d);
+    ctx_->copyAccelerationStructure(nb.as.get(), b.as.get(), RenderContext::RtAccelerationStructureCopyMode::Clone);
+    ctx_->uavBarrier(nb.buffer.get());
+    recorded_ = true;
+    b = std::move(nb);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// THE SLABS DEFRAGMENTED, AND THE EMPTY ONES HANDED BACK, WHILE PLAYING
+// (2026-10-08, user: "go ahead and do all 4" -- item 1).
+//
+// WHY: "why do the frames drop so suddenly" was the game going OVER its video
+// memory budget a minute into a run (the user's log: 10.85 of 10.47 GB, rendered
+// 75 -> 21 a second). Running 80 s in the pines, the structures in use held steady
+// at ~5.0 GB while the slabs under them only ever grew -- 5.4 -> 5.7 GB, 283 -> 750
+// MB of it empty, 0 slabs handed back -- because a range freed by a chunk behind
+// you is a hole in a slab the chunks ahead still hold, and releaseEmpty only takes
+// a slab that is WHOLLY empty. Handing whole ones back on a timer alone was tried
+// (10-06): it found none.
+//
+// WHAT: every kDefragEvery frames, the emptiest slab of the near, far or grass
+// class -- at least kDefragShare free, and only if the rest of its class has room
+// for what it still holds -- has up to kDefragBytes of its structures cloned into
+// that room (relocateBlas). The TLAS is rebuilt the same frame (refitTlas does it
+// when tlasWanted_), so nothing traces the old copies after the fence. A slab that
+// empties is handed back by releaseEmpty, keeping kDefragKeep free for the next
+// chunks. V2_DEFRAG=0 turns all of it off, for A/B.
+// ---------------------------------------------------------------------------
+void World::defragAs(bool rebuilding) {
+    static const bool kOff = std::getenv("V2_DEFRAG") && std::atoi(std::getenv("V2_DEFRAG")) == 0;
+    if (kOff || !asHeap_) return;
+    constexpr uint64_t kDefragEvery = 3;               // frames between passes, at least
+    constexpr double kDefragShare = 0.30;              // a slab this empty is worth emptying
+    constexpr uint64_t kDefragBytes = 32ull << 20;     // moved a pass at most
+    constexpr int kDefragMost = 128;                   // ...and structures
+    // free space kept when slabs go back: 320 MB churned 33 slabs out and back in a
+    // run (the transient side swings 150-550 MB), and the swings read as a falling room
+    constexpr uint64_t kDefragKeep = 512ull << 20;
+    constexpr uint64_t kDefragReleaseEvery = 120;      // frames between hand-backs
+    const bool releaseDue = frameNo_ % kDefragReleaseEvery == 0;
+    // MOVES RIDE ON A REBUILD THAT IS HAPPENING ANYWAY (see World::update); a hand-back
+    // needs none -- a whole slab holds nothing the TLAS points at
+    if (!releaseDue && (!rebuilding || lastDefragFrame_ + kDefragEvery > frameNo_)) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    AsSlabHeap &H = *asHeap_;
+    H.reclaim(deviceDone_);   // what the device has finished with is free space first
+
+    // the free space of each class, and the candidate: the emptiest slab whose class
+    // can take what is left in it without growing
+    uint64_t clsFree[AsSlabHeap::kClasses] = {};
+    for (const AsSlabHeap::Slab &sl : H.slabs)
+        if (sl.buf && sl.cls < AsSlabHeap::kClasses) clsFree[sl.cls] += sl.freeBytes();
+    int cand = -1;
+    double best = 0.0;
+    for (size_t si = 0; si < H.slabs.size(); ++si) {
+        const AsSlabHeap::Slab &sl = H.slabs[si];
+        if (!sl.buf || sl.whole()) continue;
+        if (sl.cls != AsSlabHeap::kClsNear && sl.cls != AsSlabHeap::kClsFar && sl.cls != AsSlabHeap::kClsGrass) continue;
+        const uint64_t fb = sl.freeBytes(), used = sl.size - fb;
+        const double share = double(fb) / double(sl.size);
+        if (share < kDefragShare) continue;
+        if (clsFree[sl.cls] < fb + used + (8ull << 20)) continue;   // the rest of the class cannot hold it
+        if (share > best) best = share, cand = int(si);
+    }
+
+    size_t moved = 0;
+    uint64_t movedB = 0;
+    if (cand >= 0 && rebuilding) {
+        lastDefragFrame_ = frameNo_;
+        const int cls = H.slabs[size_t(cand)].cls;
+        auto in = [&](const Blas &b) { return b.as && b.range && b.range->heap == asHeap_ && b.range->slab == cand; };
+        auto move = [&](Blas &b) {
+            if (movedB >= kDefragBytes || int(moved) >= kDefragMost || !in(b)) return;
+            const uint64_t len = b.range->len;
+            if (relocateBlas(b, cls, cand)) ++moved, movedB += len;
+        };
+        if (cls == AsSlabHeap::kClsFar) {
+            for (auto &kv : far_) move(kv.second.blas);
+        } else {
+            for (auto &kv : chunks_) {
+                Chunk &c = kv.second;
+                if (cls == AsSlabHeap::kClsNear) {
+                    move(c.blas);
+                } else {
+                    move(c.grassBlas);
+                    for (GrassPatch &p : c.grass) move(p.blas);
+                }
+            }
+        }
+        if (moved) tlasWanted_ = true;   // the addresses moved: rebuilt this frame, in refitTlas
+    }
+    H.cost.moved += moved;
+    H.cost.movedBytes += movedB;
+
+    // ...and the slabs that are whole now go back, a working set kept
+    if (releaseDue) {
+        const uint64_t back = H.releaseEmpty(kDefragKeep);
+        if (back) {
+            H.cost.handedBack += size_t(back / AsSlabHeap::kSlab);
+            H.cost.handedBackBytes += back;
+        }
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    H.cost.defragMs += ms;
+    H.cost.defragWorstMs = std::max(H.cost.defragWorstMs, ms);
 }
 
 }  // namespace v2

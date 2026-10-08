@@ -31,7 +31,27 @@ void ForestApp::rebind(int a, Input::Key k) {
     std::fflush(stdout);
 }
 
+#if V2_LIVE
+// Guarded like the frame -- see onFrameRender in app_frame.cpp. A key whose
+// handling crashed in reloaded code counts as taken.
 bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
+    // CTRL+F8: RESTART HERE (2026-10-08) -- for an edit blink refused ("needs a
+    // restart"): rebuild and come back to this spot, facing the same way. First,
+    // so no menu, mode or binding can take it. See liveRestart and run.bat.
+    if (e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::F8 && e.hasModifier(Input::Modifier::Ctrl)) {
+        liveRestart();
+        return true;
+    }
+    struct Call { ForestApp *app; const KeyboardEvent *e; bool taken; } call{this, &e, true};
+    if (!v2::liveGuardedCall([](void *p) { auto *c = static_cast<Call *>(p); c->taken = c->app->keyBody(*c->e); }, &call))
+        v2::liveFaultCaught("a key");
+    return call.taken;
+}
+
+bool ForestApp::keyBody(const KeyboardEvent &e) {
+#else
+bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
+#endif
     if (e.type != KeyboardEvent::Type::KeyPressed) return false;
     // THE PICTURE IS ALREADY COLLAPSING. Swallow everything: the program is
     // a second from gone, and a key that opened a panel or teleported the
@@ -174,7 +194,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // enum, unlisted and unread, so a saved "bind_settings" is simply ignored.)
     // ...AND BACK, AS THE FRAME CAP (user 2026-10-07: "give me a cap setting on a 2d
     // setting on the y button. thats all that should be there") -- a panel of its own
-    if (bindHit(e.key, kBindSettings) && !consoleOpen_ && !menuOpen_) {
+    // -- A DEVELOPER'S KEY ONLY (user 2026-10-08: "make the y key apart of the dev
+    //    tools only"): nothing in a player build, as fly, the console and the arcade
+    if (bindHit(e.key, kBindSettings) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         setCapPanelOpen(!gCapPanelOpen);
         return true;
     }
@@ -282,6 +304,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             setCapPanelOpen(false);
             return true;
         }
+        // ...AND THE COMPASS'S TELEPORT LIST GOES BACK TO THE MENU IT CAME FROM: it
+        // closes, and the press carries on down the ladder, whose first rung (the
+        // menu closed) opens the menu again
+        if (biomeMenu_) biomeMenu_ = false;
         // -------------------------------------------------------------
         // ESC IS A LADDER OF THREE.
         //
@@ -485,37 +511,37 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // menu in app_gui.inl, which asks tabHeld). Tab+R still records -- R
     // shuts the menu first (see the record chord). In the level [G] still
     // resets the map and ctrl+G still refreshes.
-    // -- [\] TOGGLES THE BOUNCES, 3 <-> 6 (user 2026-10-07: "do 3 bounces
-    //    instead of 6. let me toggle the bounces between 6 and 3 with \") ------
-    // It swapped water v5/v1 before that ("remove the current \ keybind for the
-    // water") -- the water panel's row still does. 3 is the default
-    // (defaults::kDepth); measured 10-07 at 3820x1990: -1.4 ms of GPU, the grass
-    // ~4% darker. The note under the crosshair says which.
-    // -- (IN THE SETTINGS MENU [\] USED TO SWAP THE 2D CARDS AND THE 3D LAYOUT --
-    //    gone with the cards, user 2026-10-07: "remove the \ switch from the ui".
-    //    In the menu it now does nothing; setMenuOpen always opens the 3D one.)
-    if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_) {
-        const int d = opt_.r.maxDepth == 3 ? 6 : 3;
-        opt_.r.maxDepth = d;
-        parrotNote_ = d == 3 ? "bounces: 3" : "bounces: 6";
+    // -- [\] SWAPS THE RAY RECONSTRUCTION MODEL (user 2026-10-08: "let me
+    //    switch between the old ray reconstruction and the new one using the
+    //    \ keybind. leave it out of the keybind list") -----------------------
+    // F (DLSS 4.5, the default) <-> E (the model before it). NOT in kKeyList,
+    // on purpose. The hint is only read when NGX creates the feature, so this
+    // just changes the number and Dlss::resize rebuilds on the next frame --
+    // the denoiser's history goes with it, a frame of reset like a resize.
+    // Any other preset from --rr-preset lands on F at the first press.
+    // OFF since the same afternoon (user: "just make the old dlss the default and
+    // remove dlss 4.5 from the toggle. keep the code though") -- E is the default
+    // and [\] does nothing; --rr-preset 6 still runs F.
+    if (false && e.key == Input::Key::Backslash && !consoleOpen_) {
+        opt_.rrPreset = opt_.rrPreset == kDlssPresetF ? kDlssPresetE : kDlssPresetF;
+        dlss_.preset = opt_.rrPreset;
+        parrotNote_ = opt_.rrPreset == kDlssPresetF ? "ray reconstruction: new (dlss 4.5)"
+                                                    : "ray reconstruction: old";
         parrotNoteAtMs_ = simMs_;
-        std::printf("bounces: %d\n", d);
-        std::fflush(stdout);
+        std::printf("v2: ray reconstruction preset %d\n", opt_.rrPreset);
         return true;
     }
-    if (e.key == Input::Key::Tab && !consoleOpen_ && !menuOpen_ && !world_.levelOn()) {
-        // FOUND WITHOUT BEING TOLD, so the hint that would have taught
-        // it ten seconds in never runs. See App::drawNotice.
-        respawnUsed_ = true;
-        tabUsed_ = true;   // ...the first-boot tab hint, specifically
-        if (!hopPending() && !biomeMenu_) {
-            biomeMenu_ = true;
-            // THE CROSSHAIR IS THE POINTER (user 2026-10-07: "make the cursor the in
-            // game cursor, just like the other 3d menu") -- the mouse stays the look
-            setCapture(true);
-        }
-        return true;
-    }
+    // (before that, from 2026-10-08 morning: "make the bounces 6 by default and
+    //  remove it from the \")
+    // It toggled the bounces 3 <-> 6 for a day (10-07, 3 the default then;
+    // measured at 3820x1990: 3 saved 1.4 ms of GPU, the grass ~4% darker).
+    // Before that it swapped water v5/v1 -- the water panel's row still does --
+    // and in the settings menu it swapped the 2D cards and the 3D layout (gone
+    // with the cards, 10-07). Bounces are 6 (defaults::kDepth); [ / ] still
+    // step them.
+    // [TAB] NO LONGER TELEPORTS (user 2026-10-07: "remove the tab keybind") -- the
+    // pause menu's compass opens the teleport list (ForestApp::pressButton). Tab is
+    // still the first half of the tab+R record chord (tabHeld).
     // [H] IS NOT BOUND (user 2026-09-23: "remove the h keybind"). It put
     // the hand away and back. The same toggle is still the "in hand" row
     // in the settings menu, and the wheel's "empty hand" slot reaches the
@@ -573,12 +599,6 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         return true;
     }
     if (e.key == Input::Key::R && recChord) {
-        // TAB+R: the Tab that began the chord opened the teleport menu --
-        // the recording is what was meant, so the menu goes first
-        if (biomeMenu_) {
-            biomeMenu_ = false;
-            setCapture(true);
-        }
         toggleRecording();
     }
     // -- [F9] RECORDS, AND NO MODE CAN TAKE IT --------------------------
@@ -715,7 +735,19 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     return false;
 }
 
+#if V2_LIVE
+// Guarded like the frame -- see onFrameRender in app_frame.cpp
 bool ForestApp::onMouseEvent(const MouseEvent &e) {
+    struct Call { ForestApp *app; const MouseEvent *e; bool taken; } call{this, &e, true};
+    if (!v2::liveGuardedCall([](void *p) { auto *c = static_cast<Call *>(p); c->taken = c->app->mouseBody(*c->e); }, &call))
+        v2::liveFaultCaught("the mouse");
+    return call.taken;
+}
+
+bool ForestApp::mouseBody(const MouseEvent &e) {
+#else
+bool ForestApp::onMouseEvent(const MouseEvent &e) {
+#endif
     // ...AND NO MOUSE BUTTON OR WHEEL EITHER while dead (the look is the cursor, not an event)
     if (deathAtMs_ >= 0.0 && e.type != MouseEvent::Type::Move) return true;
     if (quitting_) return true;   // see onKeyEvent

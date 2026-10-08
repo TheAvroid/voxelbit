@@ -309,6 +309,15 @@ void ForestApp::setStackBadge() {
 // THE HOVER, a row at a time (user 2026-10-07: "when the cursor hovers over the
 // slider, make the slider hover smoothly"): 0 at rest, 1 lifted, eased. File scope
 // so the live reload could add it (blink refuses a new static inside a function).
+// THE MENUS' GOLD INK, (1, .72, .25) at the labels' level -- and 20% darker than that
+// (user 2026-10-07: "make the gold text 20% darker"). Every gold word reads it; the
+// tone map's own gold (a hovered line, a switch's word) is taken off the tint's
+// brightness, so it follows.
+static float3 goldInk() {
+    constexpr float k = 0.8f * 4.0f;   // ForestApp::kLabelNits (private) is 4
+    return float3(k, k * 0.72f, k * 0.25f);
+}
+
 static float gSliderLift[kSliderRows] = {};
 
 // THE SWITCHES (user 2026-10-07: "put this icon underneath the sliders on the left.
@@ -539,7 +548,7 @@ void ForestApp::tickVolume3d() {
     swayClock3d_ += dt;
     const float tS = swayClock3d_;
     const float3 white(kLabelNits, kLabelNits, kLabelNits);
-    const float3 gold(kLabelNits, kLabelNits * 0.72f, kLabelNits * 0.25f);
+    const float3 gold = goldInk();
     (void)white;   // (no white text left in this menu -- 2026-10-07)
     World::SliderRow pose[kSliderRows];
     for (int r = 0; r < kSliderRows; ++r) {
@@ -644,7 +653,9 @@ void ForestApp::tickVolume3d() {
         {
             V2Holo &k = tracer_.holo[kHoloDrop0 + 1];
             k = V2Holo{};
-            const float keyCellM = 0.010f;   // 8 mm until 2026-10-07: "make the keybind text 25% larger"
+            // THE SLIDERS' OWN 16 mm CELL (user 2026-10-07: "make the keybind the same
+            // text size as the other text"; 8 mm, then 10 mm for "25% larger", before it)
+            const float keyCellM = 0.016f;
             // THE RIGHT WING (user 2026-10-07: the keybinds on the right of the pause
             // panel; "bring it in closer to the player and tilt it at a 45 degree angle"
             // before that): its inner edge kWingX right of centre at kWingD -- the
@@ -761,6 +772,7 @@ void ForestApp::tickVolume3d() {
             k.bits[0][2] = gKeyLiftLine >= 0 ? uint32_t(gKeyLiftLine + 1) : 0u;
             k.bits[0][3] = eBits;
             k.bits[1][0] = want >= 0 ? uint32_t(want + 1) : 0u;
+            k.bits[1][1] = 1u;   // keys in quit's red, actions in back's green -- see Tonemap's keyText tint
         }
         // THE VOXELS ARE REAL (user 2026-10-07: "make those voxels the same material as
         // the gold"): one-voxel bodies in the trace, lit and shadowed like the bars --
@@ -783,12 +795,15 @@ void ForestApp::tickVolume3d() {
 // -- THE TELEPORT MENU AS 3D TEXT (user 2026-10-07: "replace the current teleport ui
 //    with 3d text ui. just replace the current text with the new 3d text ui. make the
 //    letters gold") ------------------------------------------------------------------
-// [TAB] held: "teleport" over the biomes' names, in gold, standing 3 m out in the
-// world -- the keybind list's renderer (Tonemap.cs.slang pad0 = 5, gKeyText), so it
-// is one slot and one text block. Everything else is as it was: the pointer is
-// free (the cross cursor), the name under it lifts toward you, a click goes there,
-// letting go of TAB closes it. The settings' first slot carries it -- [TAB] only
-// opens with the settings closed, and their slots are idle then.
+// The biomes' names, in gold, standing 3 m out in the world -- the keybind list's
+// renderer (Tonemap.cs.slang pad0 = 5, gKeyText), so it is one slot and one text
+// block. The crosshair is the pointer, the name under it lifts toward you, a click
+// goes there. The settings' first slot carries it -- it only opens with the
+// settings closed, and their slots are idle then.
+// -- OPENED BY THE COMPASS, NOT [TAB] (user 2026-10-07: "when left clicking on the
+//    compass show the teleport locations" / "remove the tab keybind") -- the pause
+//    menu's compass (button 3, see pressButton) closes the menu and opens this; a
+//    pick goes there, ESC goes back to the menu (see the ESC ladder in app_input.cpp).
 static bool gTpShown = false;
 static Vec3 gTpFlat{0.0f, 0.0f, -1.0f};
 static float gTpLift = 0.0f;
@@ -803,12 +818,6 @@ void ForestApp::tickTeleport3d() {
         gTpShown = false;
     };
     if (!biomeMenu_ || menuOpen_) {
-        hide();
-        return;
-    }
-    if (!kMenuTest && !tabHeld()) {   // letting go of TAB closes it, as it always did
-        biomeMenu_ = false;
-        setCapture(true);
         hide();
         return;
     }
@@ -853,7 +862,7 @@ void ForestApp::tickTeleport3d() {
 
     // THE NAME UNDER THE CROSSHAIR (user 2026-10-07: "make the cursor the in game
     // cursor, just like the other 3d menu") -- the view's own ray against the block's
-    // plane; the mouse stays the look while [TAB] is held
+    // plane; the mouse stays the look while it is up
     int hover = -1;
     if (looking_) {
         {
@@ -902,7 +911,7 @@ void ForestApp::tickTeleport3d() {
     k.count = uint32_t(nLines);
     k.pad0 = 5.0f;
     k.pad1 = kPitch;
-    k.tint = float3(kLabelNits, kLabelNits * 0.72f, kLabelNits * 0.25f);   // the menu's gold
+    k.tint = goldInk();   // the menu's gold
     k.bits[0][2] = gTpLiftLine >= 0 ? uint32_t(gTpLiftLine + 1) : 0u;
     k.bits[0][3] = eBits;
 }
@@ -918,7 +927,7 @@ void ForestApp::tickTeleport3d() {
 // percentage right of it, in the same gold face and size, with the rows' idle float.
 // The knob stands at the load's share; the gold is what is behind it, so it starts
 // at nothing. 3 m out, just under the crosshair, turning with the view. Row 0's
-// slots carry it -- idle with the settings closed (and [TAB]'s menu is closed by now).
+// slots carry it -- idle with the settings closed (and the teleport list is closed by now).
 static bool gLoadBarShown = false;
 
 void ForestApp::tickLoadBar3d() {
@@ -960,7 +969,7 @@ void ForestApp::tickLoadBar3d() {
     glass.up = float3(U.x, U.y, U.z);
     // THE WORDS, the rows' face and gold: the name centred over the bar, the number
     // right of it
-    const float3 ink(kLabelNits, kLabelNits * 0.72f, kLabelNits * 0.25f);
+    const float3 ink = goldInk();
     const Vec3 lab = mid + U * (VOXEL_M * 0.5f + nameGap + 2.0f * cell);
     holoSetWord(tracer_.holo[kHoloMenu0 + kSliderRows], "loading...", float3(lab.x, lab.y, lab.z),
                 float3(R.x, R.y, R.z), float3(U.x, U.y, U.z), cell, ink);
@@ -1005,7 +1014,10 @@ void ForestApp::setRoomLabel(int b, const char *word) {
         m = maxf(m, lin[k]);
     }
     const float s = (m > 0.0f) ? (kLabelNits / m) : 0.0f;
-    const float3 tint(lin[0] * s, lin[1] * s, lin[2] * s);
+    float3 tint(lin[0] * s, lin[1] * s, lin[2] * s);
+    // THE COMPASS'S WORD IS GOLD (user 2026-10-07: "display teleport text in gold above
+    // the compass") -- the menus' gold, (1, .72, .25) at the labels' level
+    if (b == 3) tint = goldInk();
     // ALL THREE OFF THE PANEL, so a word cannot end up facing a way its
     // button is not. The page is read along the panel and stands up it.
     const Vec3 mid = panelLabelMid(b);
@@ -1366,7 +1378,6 @@ int ForestApp::buttonUnderCrosshair() const {
     int best = -1;
     float bestT = 1e9f;
     for (int b = 0; b < kButtonSlots; ++b) {
-        if (b == 3) continue;   // the settings wrench is gone -- see World::publishButtons
         const Vec3 c = panelButtonAt(b);
         const float ox = o.x - c.x, oy = o.y - c.y, oz = o.z - c.z;
         const float half = ox * d.x + oy * d.y + oz * d.z;
@@ -1580,24 +1591,15 @@ void ForestApp::pressButton(int b) {
     } else if (b == 2) {
         openDiscord();
     } else if (b == 3) {
-        // -- THE GREY ONE OPENS THE SETTINGS (user 2026-09-21: "when the
-        //    user clicks it, it open the current (y) settings").
-        //
-        //    THE SAME CALL [Y] MAKES, not a second way in: setMenuOpen is
-        //    what owns whether the panel is up, and a button that set the
-        //    flag itself would be a second description of one state -- the
-        //    drift this file's own panelButtonAt note is about.
-        //
-        //    THE PAUSE PANEL STAYS. The settings are drawn over the world
-        //    either way, and a player who opened them from here has not
-        //    asked to leave the menu -- pressing [Y] or ESC closes them.
-        // -- ...AND FROM THE 3D MENU THEY OPEN IN 3D (user 2026-10-07: "when
-        //    clicking settings on the 3d menu, have it display the new 3d menu
-        //    instead of the 2d one") -- the sound sliders in the world, and the
-        //    panel's own tools step aside while they are up (see the panel's
-        //    publish, below).
-        if (!menuOpen_) settings3d_ = true;
-        setMenuOpen(!menuOpen_);
+        // -- THE COMPASS OPENS THE TELEPORT LIST (user 2026-10-07: "when left clicking
+        //    on the compass show the teleport locations") -- the menu goes, as the
+        //    green button puts it away, and the 3D biome list comes up in its place
+        //    (tickTeleport3d); ESC from it comes back here.
+        if (hopPending()) return;
+        if (menuOpen_) setMenuOpen(false);
+        leaveRoom();
+        respawnUsed_ = true;
+        biomeMenu_ = true;
     }
 }
 

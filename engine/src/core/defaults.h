@@ -16,7 +16,7 @@ namespace v2 {
 namespace defaults {
 
 constexpr float kScale = 1.00f;
-constexpr int kDepth = 3;   // 6 until 2026-10-07 (user: "do 3 bounces instead of 6"; [\] toggles 6/3)
+constexpr int kDepth = 6;   // 3 on 2026-10-07 only (with [\] toggling 6/3); 6 again 10-08 (user: "make the bounces 6 by default and remove it from the \")
 constexpr int kMovingDepth = 4;
 constexpr float kExposure = 0.500f;
 constexpr float kShadowLift = 0.350f;

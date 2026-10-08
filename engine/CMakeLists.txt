@@ -784,8 +784,17 @@ if(EXISTS "${V2_STREAMLINE_DIR}/include/sl.h" AND
     # sl.pcl are not optional for Frame Generation -- DLSS-G refuses to run
     # without Reflex active, and says so through eFailReflexNotDetectedAtRuntime.
     # The nvngx_* files are the models themselves.
+    #
+    # EXCEPT nvngx_dlssd when the DLSS SDK above already supplied it. Ray
+    # Reconstruction runs through NGX directly (dlss.h), so the SDK's model is
+    # the one the engine was built against -- and this copy runs SECOND, so
+    # Streamline's older one used to overwrite it silently. 2026-10-08: SDK
+    # 310.9.1 (RR preset F) under Streamline 2.12's 310.7.
     foreach(sldll sl.interposer sl.common sl.dlss sl.dlss_d sl.dlss_g sl.reflex sl.pcl
                   nvngx_dlss nvngx_dlssd nvngx_dlssg)
+        if(sldll STREQUAL "nvngx_dlssd" AND V2_DLSS_LIB)
+            continue()
+        endif()
         if(EXISTS "${V2_STREAMLINE_DIR}/bin/x64/${sldll}.dll")
             add_custom_command(TARGET v1 POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different

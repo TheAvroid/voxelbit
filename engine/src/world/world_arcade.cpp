@@ -8,7 +8,111 @@
 // ---------------------------------------------------------------------------
 #include "world/world.h"
 
+#include <chrono>
+#include <map>
+
 namespace v2 {
+
+// -- THE COMPASS WHERE THE WRENCH WAS (user 2026-10-07: "put the compass asset where
+//    the wrench was. I want the blue and red voxels facing the player" / "and I want
+//    it to be animated. it already is animated") ----------------------------------------
+// game/assets/stone_tools/compass.vox (the user's source/wip/technology one): its
+// "BASE" node carries eight 5x5x3 needle positions and a 124-frame order that swings
+// the needle and lets it settle -- the loader hands that node's frames over one piece
+// each, in order (see VoxScene::Piece::shape). The distinct frames become flyer
+// models, the order a table, played at kCompassFps on button 3's slot. The needle is
+// on the model's top (+z), turned to face the player. (The file's small gold piece is
+// a node of its own and is not drawn.)
+// LOADED AT START-UP, in prewarmRoom with the buttons: a flyer model added after the
+// per-model material tables are assigned has none, and its colours came back as
+// whatever the full shared table held there -- a white dial, a white red.
+static int gCompassModel[16] = {}, gCompassSx[16] = {}, gCompassSy[16] = {}, gCompassSz[16] = {};
+static uint8_t gCompassSeq[256] = {};
+static int gCompassFrames = 0;
+static bool gCompassTried = false;
+static double gCompassT0 = -1.0;
+static float gCompassPivot[3] = {};   // the dial's middle, in the model's own voxels
+static constexpr double kCompassFps = 10.0;
+
+void World::loadPauseCompass() {
+    if (gCompassTried) return;
+    gCompassTried = true;
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    std::string err;
+    if (voxLoadScene(asset("game/assets/stone_tools/compass.vox"), &raw, &sc, &err)) {
+        // THE ANIMATED NODE: the shape with the most pieces
+        std::map<int, int> per;
+        for (const VoxScene::Piece &p : sc.pieces) ++per[p.shape];
+        int shape = -1, most = 0;
+        for (const auto &kv : per)
+            if (kv.second > most) shape = kv.first, most = kv.second;
+        // -- ...AND THE GOLD PIECE, IN EVERY FRAME (user 2026-10-07: "also add the gold
+        //    voxels to the compass") -- the file's other node, a 2x1x4 gold bar authored
+        //    TURNED (_r 40: x stays, y = -z, z = y), which voxLoadScene does not apply
+        //    (translation only -- see the note over it). Turned here about MagicaVoxel's
+        //    integer pivot (size / 2), and laid into each frame in file space.
+        struct FileVox {
+            long long x, y, z;
+            uint8_t c;
+        };
+        std::vector<FileVox> extra;
+        for (const VoxScene::Piece &p : sc.pieces) {
+            if (p.shape == shape) continue;
+            const long long tx = p.ox + p.sx / 2, ty = p.oy + p.sy / 2, tz = p.oz + p.sz / 2;
+            for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
+                const long long x = p.voxels[q] - p.sx / 2, y = p.voxels[q + 1] - p.sy / 2,
+                                z = p.voxels[q + 2] - p.sz / 2;
+                extra.push_back({tx + x, ty - z, tz + y, p.voxels[q + 3]});
+            }
+        }
+        const uint8_t *seen[16] = {};
+        int distinct = 0;
+        for (const VoxScene::Piece &p : sc.pieces) {
+            if (p.shape != shape || gCompassFrames >= 256) continue;
+            int id = -1;
+            for (int k = 0; k < distinct; ++k)
+                if (seen[k] == p.voxels) id = k;
+            if (id < 0 && distinct < 16) {
+                // the frame and the gold, boxed together in file space
+                long long lo[3] = {p.ox, p.oy, p.oz}, hi[3] = {p.ox + p.sx, p.oy + p.sy, p.oz + p.sz};
+                for (const FileVox &v : extra) {
+                    const long long c[3] = {v.x, v.y, v.z};
+                    for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], c[a]), hi[a] = std::max(hi[a], c[a] + 1);
+                }
+                VoxModel mo;
+                mo.sx = int(hi[0] - lo[0]), mo.sy = int(hi[1] - lo[1]), mo.sz = int(hi[2] - lo[2]);
+                mo.pal = sc.pal;
+                mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
+                auto put = [&](long long x, long long y, long long z, uint8_t c) {
+                    x -= lo[0], y -= lo[1], z -= lo[2];
+                    uint8_t &dst = mo.m[size_t(x) + size_t(y) * size_t(mo.sx) + size_t(z) * size_t(mo.sx) * size_t(mo.sy)];
+                    if (!dst) dst = c;   // the dial wins where the two touch
+                };
+                for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
+                    const int x = p.voxels[q], y = p.voxels[q + 1], z = p.voxels[q + 2];
+                    if (x >= p.sx || y >= p.sy || z >= p.sz) continue;
+                    put(p.ox + x, p.oy + y, p.oz + z, p.voxels[q + 3]);
+                }
+                for (const FileVox &v : extra) put(v.x, v.y, v.z, v.c);
+                // THE DIAL'S MIDDLE, in this model's voxels: what sits on the button's
+                // centre, so the gold hangs off the side instead of shifting the dial
+                gCompassPivot[0] = float(p.ox - lo[0]) + 0.5f * float(p.sx);
+                gCompassPivot[1] = float(p.oy - lo[1]) + 0.5f * float(p.sy);
+                gCompassPivot[2] = float(p.oz - lo[2]) + 0.5f * float(p.sz);
+                gCompassModel[distinct] = addFlyerModel(mo, "pause compass", &gCompassSx[distinct],
+                                                        &gCompassSy[distinct], &gCompassSz[distinct], false, 0);
+                seen[distinct] = p.voxels;
+                id = distinct++;
+            }
+            if (id >= 0) gCompassSeq[gCompassFrames++] = uint8_t(id);
+        }
+        std::printf("  room     compass.vox: %d frames of %d distinct models\n", gCompassFrames, distinct);
+    } else {
+        std::printf("  room     compass.vox: %s -- the wrench's slot stays empty\n", err.c_str());
+    }
+    std::fflush(stdout);
+}
 
 void World::publishButtons(bool show, const Vec3 *centre, const Vec3 &right, const Vec3 &up,
                         const Vec3 &into) {
@@ -40,9 +144,35 @@ void World::publishButtons(bool show, const Vec3 *centre, const Vec3 &right, con
         const float anchor[3] = {c.x, c.y, c.z};
         // THE SETTINGS WRENCH (button 3) IS NOT SHOWN (user 2026-10-07: "remove the
         // settings wrench icon from the main menu") -- the settings are the panel's
-        // two wings now, always up with it. Its slot keeps its live model, hidden.
+        // two wings now, always up with it. Its slot plays the compass instead
+        // (above): x right, y up, and its top (+z, the needle) toward the eye.
+        if (b == 3) {
+            int mi = -1, f = 0;
+            if (gCompassFrames > 0) {
+                const double now = std::chrono::duration<double>(
+                                       std::chrono::steady_clock::now().time_since_epoch()).count();
+                if (gCompassT0 < 0.0) gCompassT0 = now;
+                f = gCompassSeq[size_t(static_cast<long long>((now - gCompassT0) * kCompassFps) % gCompassFrames)];
+                mi = gCompassModel[f];
+            }
+            // (the mesh is the .vox with y and z swapped -- toWorldWhole -- so its
+            //  y is the needle's +z: that goes to the eye, and its z, the dial's
+            //  +y, goes up: the face exactly as MagicaVoxel's top view shows it)
+            const float mc[9] = {right.x, -into.x, up.x, right.y, -into.y, up.y, right.z, -into.z, up.z};
+            // the DIAL's middle on the button's centre (the gold hangs off it) -- in the
+            // mesh's axes, which are the model's x, z, y
+            const float cx = gCompassPivot[0] * VOXEL_M;
+            const float cy = gCompassPivot[2] * VOXEL_M;
+            const float cz = gCompassPivot[1] * VOXEL_M;
+            setFlyerInstance(kButtonSlot0 + b, mi >= 0 ? mi : btnModel_[b], mc,
+                             c.x - (mc[0] * cx + mc[1] * cy + mc[2] * cz),
+                             c.y - (mc[3] * cx + mc[4] * cy + mc[5] * cz),
+                             c.z - (mc[6] * cx + mc[7] * cy + mc[8] * cz), nullptr, show && mi >= 0,
+                             nullptr, anchor);
+            continue;
+        }
         setFlyerInstance(kButtonSlot0 + b, btnModel_[b], m, c.x - ox, c.y - oy, c.z - oz,
-                         nullptr, show && btnModel_[b] >= 0 && b != 3, nullptr, anchor);
+                         nullptr, show && btnModel_[b] >= 0, nullptr, anchor);
     }
     flushFlyerInstances();
 }
@@ -704,6 +834,21 @@ bool World::build(const ref<Device> &device, RenderContext *ctx) {
     const size_t farN = farChunks > viewChunks ? discChunks(farChunks) - discChunks(farInner) : 0;
     poolStreamUnits_ = size_t(double(chunks * kChunkUnits + farN * kFarUnits) * kPoolSlack) + (8u << 20);
     pool_.init(device_, poolStreamUnits_);
+    // ITS UPLOADS THROUGH THE STAGING RING (2026-10-08 lows pass) -- see TriPool::upload.
+    // V2_TRIPOOL_UPLOAD_OLD=1 leaves them on updateBuffer, for A/B.
+    if (!std::getenv("V2_TRIPOOL_UPLOAD_OLD")) {
+        pool_.stage = [this](Buffer *dst, size_t dstOff, const void *src, size_t bytes) {
+            if (!upRing_.buf && !upRingTried_) {
+                upRingTried_ = true;
+                upRing_.init(device_, 128ull << 20);
+            }
+            uint64_t off = 0;
+            if (!bytes || !upRing_.alloc(bytes, epoch_, &off)) return false;
+            copyWide(upRing_.ptr + off, src, bytes);
+            ctx_->copyBufferRegion(dst, dstOff, upRing_.buf.get(), off, bytes);
+            return true;
+        };
+    }
     // The worker that re-meshes broken models -- see Remesher.
     remesh_.start();
     // ...and the one that partitions a felled tree -- see shatterFelled.

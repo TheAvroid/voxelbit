@@ -804,11 +804,42 @@ float textCover(int2 pix, float sceneZ, out float3 tint)
                     tint = max(hg.tint.r, max(hg.tint.g, hg.tint.b)) * float3(1.0f, 0.72f, 0.25f);
             }
             // the keybind list's KEY column in gold, its action in the tint
-            if (keys && (int(max(u, 0.0f)) / kHoloAdvance < kKeyCols ||
-                         int(max(v, 0.0f) / hg.pad1) == int(hg.bits[1].x) - 1))
+            // -- ...OR, WITH bits[1].y SET (the keybind list, user 2026-10-07: "make the
+            //    left colum of text red and the [right] column green. match the colors to
+            //    the quit and back colors"), the keys in quit's red and the actions in
+            //    back's green -- World::kBtnRgb linearised and normalised on the brightest
+            //    channel, as setRoomLabel does -- with the hovered line still gold
+            const bool twoTone = keys && hg.bits[1].y != 0u;
+            const bool keyCol = int(max(u, 0.0f)) / kHoloAdvance < kKeyCols;
+            const float bright = max(hg.tint.r, max(hg.tint.g, hg.tint.b));
+            // (at the labels' level: the list's tint is the gold ink, kept 20% under it)
+            if (twoTone)
+                tint = 1.25f * bright * (keyCol ? float3(1.0f, 0.063f, 0.063f) : float3(0.093f, 1.0f, 0.194f));
+            // THE HOVERED LINE, asked on ITS OWN PLANE (user 2026-10-07: "the hover effect
+            // on the keybind list is making half the text gold instead of all of it") --
+            // it is the lifted one, stood up and toward you (keyText), so the flat
+            // plane's v put only part of its rows on its line
+            bool onHover = false;
+            const int hov = int(hg.bits[1].x) - 1;
+            if (keys && hov >= 0)
+            {
+                float3 ho = hg.org;
+                if (hov == int(hg.bits[0].z) - 1)
+                {
+                    const float l = asfloat(hg.bits[0].w);
+                    ho = hg.org + hg.up * (0.025f * l) + cross(hg.right, hg.up) * (0.06f * l);
+                }
+                [unroll]
+                for (int q = 0; q < 4; ++q)
+                {
+                    const float2 o = float2((q & 1) != 0 ? 0.25f : -0.25f, (q & 2) != 0 ? 0.25f : -0.25f);
+                    onHover = onHover || keyAt(hg, ho, textRay(c + o), tMax, hov, -1);
+                }
+            }
+            if (keys && ((keyCol && !twoTone) || onHover))
                 // THE MENU'S GOLD AT THE TINT'S BRIGHTNESS, not the tint times gold: a
                 // gold tint (all the settings' text since 2026-10-07) times gold is orange
-                tint = max(hg.tint.r, max(hg.tint.g, hg.tint.b)) * float3(1.0f, 0.72f, 0.25f);
+                tint = bright * float3(1.0f, 0.72f, 0.25f);
         }
     }
     return cover;

@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <thread>
 #include <functional>
+#include "core/cowvec.h"   // the grids are shared between copies -- see g_
 
 // A LOCAL VALUE NOISE, so this header keeps its only dependency the standard
 // library. core/noise.h has a better one, but it lives in namespace v2 and
@@ -1190,16 +1191,19 @@ class CoverField {
     // The 3-4 chamfer, forward then backward. Seeds are the zeros already in
     // `d`; everything else must start at INF.
 
-    std::vector<uint8_t> g_;
+    // THE THREE GRIDS ARE SHARED BY EVERY COPY OF THIS FIELD (2026-10-08): the
+    // mesher's terrain copy no longer duplicates ~400 MB on each
+    // World::retargetTerrain -- see core/cowvec.h.
+    v2::CowVector<uint8_t> g_;
     // The one raw byte the exterior wears -- see raw(). Commonest on the
     // border ring, decided at load.
     uint8_t exterior_ = 0;
-    std::vector<uint8_t> shore_;   // SIGNED distance to shore, 128 = the line
+    v2::CowVector<uint8_t> shore_;   // SIGNED distance to shore, 128 = the line
     // ...and the wide, coarse one the sea bed is shaped from -- see
     // buildDeepField for why shore_ alone cannot answer it.
     static constexpr int kDeepShift = 4;     // cells per sample
     static constexpr int kDeepStepM = 8;     // real metres per count -> 2 km range
-    std::vector<uint8_t> deep_;
+    v2::CowVector<uint8_t> deep_;
     int deepW_ = 0, deepH_ = 0;
     int w_ = 0, h_ = 0;
     double mx_ = 1, my_ = 1;

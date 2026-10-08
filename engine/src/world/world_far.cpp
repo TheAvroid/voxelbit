@@ -442,7 +442,11 @@ void World::adoptFar(std::vector<ChunkBuild> &&batch) {
         if (uncompactedBytes() >= kUncompactedBudget) {
             if (deferred) flushEmits(), deferEmit_ = true;
             drainCompactions(false, kValveDrainItems);   // bounded -- see kValveDrainItems
-            if (uncompactedBytes() >= kUncompactedBudget + kValveHardOver) drainCompactions(true);
+            // NOT WITH A FRAME ON SCREEN (2026-10-08 lows pass): the forced drain waits for
+            // the device, and a 13-chunk far batch crossing the hard line mid-batch was a
+            // 54 ms update running in the pines. adoptMany has had this guard since 10-06;
+            // in a frame the producer backs off instead (World::update's far take).
+            if (!inFrameStream_ && uncompactedBytes() >= kUncompactedBudget + kValveHardOver) drainCompactions(true);
         }
     }
     if (deferred) flushEmits();
@@ -1694,10 +1698,33 @@ void World::rebuildTlasNow() {
 
     const auto tt1 = std::chrono::steady_clock::now();
     const uint32_t n = uint32_t(instanceDescs_.size());
+    // -- THE INSTANCES GO UP THROUGH THE STAGING RING, NOT updateBuffer (2026-10-08,
+    //    "where were we with the fps lows?") -----------------------------------------
+    // Every TLAS spike in the 1% lows runs was this upload: 19-76 ms against an
+    // average of 1.3 (V2_TLAS_PROF, running in the pines under 800-1400 MB of
+    // ballast, old build and new alike). ~70k instances is ~4.5 MB of descs plus
+    // the infos, and Falcor's updateBuffer takes an upload page of that size from
+    // its own heap -- a committed buffer made on the spot when its pages are spent,
+    // which under memory pressure is the stall. upRing_ is mapped once and recycled
+    // by epoch: a memcpy and a copy, nothing allocated. Falls back to updateBuffer
+    // when the ring is full. V2_TLAS_UPLOAD_OLD=1 is the old path, for A/B.
+    static const bool upOld = std::getenv("V2_TLAS_UPLOAD_OLD") != nullptr;
+    if (!upRing_.buf && !upRingTried_) {
+        upRingTried_ = true;
+        upRing_.init(device_, 128ull << 20);
+    }
+    auto upload = [&](Buffer *dst, const void *src, uint64_t bytes) {
+        uint64_t off = 0;
+        if (!upOld && bytes && upRing_.alloc(bytes, epoch_, &off)) {
+            copyWide(upRing_.ptr + off, src, size_t(bytes));
+            ctx_->copyBufferRegion(dst, 0, upRing_.buf.get(), off, bytes);
+        } else if (bytes) {
+            ctx_->updateBuffer(dst, src, 0, bytes);
+        }
+    };
     ensureBuffer(instanceDescBuf_, n * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
                  "v2::instanceDescs");
-    ctx_->updateBuffer(instanceDescBuf_.get(), instanceDescs_.data(), 0,
-                       n * sizeof(RtInstanceDesc));
+    upload(instanceDescBuf_.get(), instanceDescs_.data(), uint64_t(n) * sizeof(RtInstanceDesc));
 
     if (!instanceInfo_ || instanceInfo_->getElementCount() < n) {
         // HALF AGAIN, so a ring that grows by a chunk does not reallocate
@@ -1708,9 +1735,7 @@ void World::rebuildTlasNow() {
             Falcor::MemoryType::DeviceLocal);
         instanceInfo_->setName("v2::instances");
     }
-    if (n > 0)
-        ctx_->updateBuffer(instanceInfo_.get(), instanceInfos_.data(), 0,
-                           n * sizeof(V6Instance));
+    if (n > 0) upload(instanceInfo_.get(), instanceInfos_.data(), uint64_t(n) * sizeof(V6Instance));
 
     const auto tt2 = std::chrono::steady_clock::now();
     RtAccelerationStructureBuildInputs inputs = {};
@@ -1813,8 +1838,12 @@ void World::rebuildTlasNow() {
 // ---------------------------------------------------------------------------
 void World::buildChunkGrass(Chunk &c, long long key, const VoxMesh &m) {
     if (m.triCount() == 0) return;
+    const auto t0 = std::chrono::steady_clock::now();
     c.grassBlas = recordChunkBuild(m, key, /*far=*/false, /*part=*/1);
+    const auto t1 = std::chrono::steady_clock::now();
     c.grassTri = pool_.upload(ctx_, m.tri);
+    bladeRecMs_ += std::chrono::duration<double, std::milli>(t1 - t0).count();   // V2_DEBRIS_PROF -- see update
+    bladeUpMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
     c.grassTris = m.triCount();
     if (c.grassTri == TriPool::kInvalid) {   // the tripwire adoptMany has, for the blades
         std::printf("v2: CHUNK %d,%d GRASS DROPPED -- the tri pool refused %zu units\n", c.cx, c.cz, m.tri.size());
@@ -1831,22 +1860,67 @@ void World::releaseChunkGrass(Chunk &c) {
 
 // One a frame, two when they queue (a run): each is a chunk's blades, built
 // only if that adoption of the chunk is still the one in the world.
+//
+// -- THE BLADES NEVER CAME WHILE THE GROUND STREAMED (user 2026-10-08: "the grass
+//    doesnt load at all and it looks like dirt, and then it loads in", and a
+//    video flying over Tahoe: the plateau ahead bare until the flight stopped) --
+// The budget check broke out whenever the ground had built anything this frame
+// and one more would pass kBuildTrisFrame -- and a detail chunk is 100-230 k
+// triangles on its own, so while chunks arrived (every frame of a flight) NO
+// blades were built at all, past the 5 chunks that get theirs with the ground.
+// Now: ONE ALWAYS GOES, as the note above says it should; the rest come out of
+// the budget (twice it with a backlog of twelve); four a frame from 25 queued;
+// and the NEAREST the ring's centre goes first, not the oldest -- a flight that
+// turns leaves the queue's head behind it.
 bool World::tickChunkGrass() {
     if (grassQ_.empty()) return false;
-    int budget = grassQ_.size() > 6 ? 2 : 1;
+    const size_t queued = grassQ_.size();
+    // ONE HEAVY BUILD A FRAME (2026-10-08 lows pass -- see the far ring's rule in
+    // World::update): a frame that adopted a near chunk builds no blades unless twelve
+    // are waiting; the next frame without one takes them. V2_ONE_HEAVY=0: as before.
+    static const bool kOneHeavy = !(std::getenv("V2_ONE_HEAVY") && std::atoi(std::getenv("V2_ONE_HEAVY")) == 0);
+    if (kOneHeavy && inFrameStream_ && lastAdopted_ > 0 && queued <= 12) return false;
+    int budget = streamOld() ? (queued > 6 ? 2 : 1) : (queued > 24 ? 4 : (queued > 6 ? 2 : 1));
     if (!inFrameStream_) budget = 1 << 20;   // the load, a hop: all of it
+    const size_t cap = queued > 12 && !streamOld() ? 2 * buildTrisCap() : buildTrisCap();
     bool any = false;
+    // THE STALE ONES OUT IN ONE PASS, freed off the main thread (2026-10-08 lows pass):
+    // erasing each from the middle of the queue as the scan met it, and freeing its
+    // blades' mesh here, was a 14.7 ms update with 0.2 ms of building in it
+    {
+        std::vector<GrassBuild> dead;
+        size_t w = 0;
+        for (size_t r = 0; r < grassQ_.size(); ++r) {
+            const auto it = chunks_.find(grassQ_[r].key);
+            if (it == chunks_.end() || it->second.grassSerial != grassQ_[r].serial || it->second.grassBlas.as)
+                dead.push_back(std::move(grassQ_[r]));
+            else {
+                if (w != r) grassQ_[w] = std::move(grassQ_[r]);
+                ++w;
+            }
+        }
+        grassQ_.resize(w);
+        if (!dead.empty()) std::thread([d = std::move(dead)]() mutable { d.clear(); }).detach();
+    }
     while (budget > 0 && !grassQ_.empty()) {
-        // OUT OF WHAT THE FRAME'S BUILD BUDGET HAS LEFT (kBuildTrisFrame) --
-        // but one always goes when nothing else was built
-        if (inFrameStream_ && !buildBudgetOff() && buildTrisFrame_ > 0 &&
-            buildTrisFrame_ + grassQ_.front().mesh.triCount() > kBuildTrisFrame)
+        // the nearest (all still wanted: the stale ones went above)
+        size_t pick = grassQ_.size();
+        long long best = -1;
+        for (size_t q = 0; q < grassQ_.size(); ++q) {
+            const auto it = chunks_.find(grassQ_[q].key);
+            if (it == chunks_.end()) continue;
+            const long long dx = it->second.cx - lastCx_, dz = it->second.cz - lastCz_;
+            const long long d2 = dx * dx + dz * dz;
+            if (best < 0 || d2 < best) { best = d2; pick = q; }
+        }
+        if (best < 0) break;   // nothing left that is still wanted
+        // OUT OF WHAT THE FRAME'S BUILD BUDGET HAS LEFT -- after the first
+        if (any && inFrameStream_ && !buildBudgetOff() &&
+            buildTrisFrame_ + grassQ_[pick].mesh.triCount() > cap)
             break;
-        GrassBuild g = std::move(grassQ_.front());
-        grassQ_.pop_front();
-        const auto it = chunks_.find(g.key);
-        if (it == chunks_.end() || it->second.grassSerial != g.serial || it->second.grassBlas.as) continue;
-        buildChunkGrass(it->second, g.key, g.mesh);
+        GrassBuild g = std::move(grassQ_[pick]);
+        grassQ_.erase(grassQ_.begin() + ptrdiff_t(pick));
+        buildChunkGrass(chunks_.find(g.key)->second, g.key, g.mesh);
         any = true;
         --budget;
     }

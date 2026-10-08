@@ -94,6 +94,21 @@ Why (user 2026-10-04: "make it live"): the live build copies a saved
 Tonemap recompiled in 63 ms, Trace in 587 ms, and a deliberate syntax error kept
 the old shader with Slang's error in the log.
 
+### 9b. A reload may change the bindings — `ProgramManager.cpp`, `Core/Pass/ComputePass.{h,cpp}`
+
+(2026-10-08, "stay live as much as possible".) Patch 9 refused a shader whose
+binding signature changed ("restart the game for it"), because every
+`ComputePass` kept the `ProgramVars` it laid out from the old reflector. Now such
+a shader goes in, and the program is recorded with its new reflector
+(`gLayoutReflector`, cleared in `unregisterProgramForReload`). `ComputePass`
+lays its vars out again from it, once, at the next `getRootVar()` — moved out of
+line for this — or `execute()`/`executeIndirect()`. The engine binds every
+resource every frame (`bindTrace` and the rest), so the fresh vars are filled
+before the first dispatch; a binding the C++ side does not set yet is null
+(reads zero). A shader saved together with the C++ that binds its new resource
+(blink reloads that) is live end to end. A signature that did NOT change keeps
+the old vars exactly as before.
+
 ## 10. No fatal-error box for a minimised window — `Core/SampleApp.cpp` (the constructor)
 
 Upstream turns on `ErrorDiagnosticFlags::ShowMessageBoxOnError` for every

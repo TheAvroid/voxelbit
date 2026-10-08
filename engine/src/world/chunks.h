@@ -190,6 +190,11 @@ class ChunkMesher {
             done_.clear();
             doneFar_.clear();
         }
+        // A COPY OF POINTERS NOW, not of 1.2 GB: the DEM's samples and the
+        // cover's grids are shared with the game's terrain (core/cowvec.h).
+        // Measured 2026-10-08 on a cover swap: copy 0-11 ms, and the ~600 ms
+        // left in retargetTerrain is joinWorkers above -- the workers finishing
+        // the chunk each is on.
         terrain_ = terrain;
         stop_ = false;
         for (int i = 0; i < threads_; ++i) workers_.emplace_back([this] { run(); });
@@ -275,8 +280,16 @@ class ChunkMesher {
     }
 
     // Take one finished chunk, if there is one.
+    // -- THE MAIN THREAD NEVER WAITS ON outMx_ (2026-10-08, the 1% lows) -----------
+    // The workers run below normal on the efficiency cores, and one descheduled
+    // while it held this lock to push a result left the main thread blocked behind
+    // it: 26-33 ms "far take" updates running in the pines, the classic priority
+    // inversion (inMx_ had it first -- see run()). Every main-thread reader TRIES the
+    // lock: if a worker has it, nothing is taken this frame and the counts are the
+    // last ones read; the result is taken the next frame.
     bool take(ChunkBuild *out) {
-        std::lock_guard<std::mutex> lk(outMx_);
+        std::unique_lock<std::mutex> lk(outMx_, std::try_to_lock);
+        if (!lk.owns_lock()) return false;
         if (done_.empty()) return false;
         *out = std::move(done_.front());
         done_.pop_front();
@@ -297,15 +310,42 @@ class ChunkMesher {
         nearFirst_ = v;
     }
     size_t doneCount(bool farRing) {
-        std::lock_guard<std::mutex> lk(outMx_);
-        return farRing ? doneFar_.size() : done_.size();
+        std::unique_lock<std::mutex> lk(outMx_, std::try_to_lock);
+        if (lk.owns_lock()) lastDone_[0] = done_.size(), lastDone_[1] = doneFar_.size();
+        return lastDone_[farRing ? 1 : 0];   // (the last count read, when a worker holds it)
     }
+    size_t lastDone_[2] = {0, 0};
     // NEAREST FIRST, as the workers pick their jobs -- see the gaps note in
     // World::rering. A far result near the disc is a hole until it lands; one
     // at the rim is behind the haze. Linear over the backlog, which is a few
     // hundred at worst and usually a handful.
+    // -- THE STALE FAR RESULTS, SWEPT IN ONE PASS (2026-10-08 lows pass) -----------
+    // Running in the pines, one frame took 393 far results of which 390 were for a
+    // ring the player had already left: each one found by a nearest-first scan of
+    // the whole queue, erased from its middle and dropped -- 41 ms on the main
+    // thread. This moves every result `dead` says is unwanted into `out` in one
+    // linear pass (never waiting on the lock -- see take), for the caller to free a
+    // few a frame. Returns how many went.
+    template <class Dead>
+    size_t sweepFar(std::vector<ChunkBuild> &out, Dead dead) {
+        std::unique_lock<std::mutex> lk(outMx_, std::try_to_lock);
+        if (!lk.owns_lock() || doneFar_.empty()) return 0;
+        size_t w = 0, n = 0;
+        for (size_t r = 0; r < doneFar_.size(); ++r) {
+            if (dead(doneFar_[r])) {
+                out.push_back(std::move(doneFar_[r]));
+                ++n;
+            } else {
+                if (w != r) doneFar_[w] = std::move(doneFar_[r]);
+                ++w;
+            }
+        }
+        doneFar_.resize(w);
+        return n;
+    }
     bool takeFarNearest(ChunkBuild *out, int cx, int cz) {
-        std::lock_guard<std::mutex> lk(outMx_);
+        std::unique_lock<std::mutex> lk(outMx_, std::try_to_lock);   // never waits -- see take
+        if (!lk.owns_lock()) return false;
         if (doneFar_.empty()) return false;
         size_t pick = 0;
         long long best = -1;
@@ -319,9 +359,31 @@ class ChunkMesher {
         doneFar_.erase(doneFar_.begin() + long(pick));
         return true;
     }
+    // ...AND THE NEAR RING THE SAME WAY (user 2026-10-08: "the patches should
+    // load from inwards to outwards like the terrain"). take() handed the
+    // detail over in the order the 26 workers happened to FINISH, so a chunk
+    // at the disc's rim could be adopted -- and its grass shown -- before the
+    // one under the player. The backlog is a handful, so the scan is free.
+    bool takeNearNearest(ChunkBuild *out, int cx, int cz) {
+        std::unique_lock<std::mutex> lk(outMx_, std::try_to_lock);   // never waits -- see take
+        if (!lk.owns_lock()) return false;
+        if (done_.empty()) return false;
+        size_t pick = 0;
+        long long best = -1;
+        for (size_t q = 0; q < done_.size(); ++q) {
+            const long long dx = (long long)done_[q].cx - cx;
+            const long long dz = (long long)done_[q].cz - cz;
+            const long long d2 = dx * dx + dz * dz;
+            if (best < 0 || d2 < best) { best = d2; pick = q; }
+        }
+        *out = std::move(done_[pick]);
+        done_.erase(done_.begin() + long(pick));
+        return true;
+    }
     bool take(ChunkBuild *out, bool farRing) {
         if (!farRing) return take(out);
-        std::lock_guard<std::mutex> lk(outMx_);
+        std::unique_lock<std::mutex> lk(outMx_, std::try_to_lock);   // never waits -- see take
+        if (!lk.owns_lock()) return false;
         if (doneFar_.empty()) return false;
         *out = std::move(doneFar_.front());
         doneFar_.pop_front();

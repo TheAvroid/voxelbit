@@ -181,7 +181,17 @@ set "NINJA=%ENGINE%\external\falcor\tools\.packman\ninja\ninja.exe"
 set "OBJ_MAIN=external_app\CMakeFiles\v1.dir\Release\src\platform\main.cpp.obj"
 set "OBJ_GEN=external_app\CMakeFiles\v1.dir\Release\src\platform\gen.cpp.obj"
 set "LCFAIL=0"
-if "%VOXELBIT_STALE%"=="0" if exist "%OUT%\live-objects.txt" goto :lcdone
+REM ...and regenerated whenever the build files, or this script that writes
+REM them, are newer than the list -- or the /Z7 precompiled header the live
+REM compiles use is missing (see live-compile.ps1). A stale list once made
+REM EVERY reload of a session fail (2026-10-05). blink checks the same thing
+REM again before each build (--refresh below), for a CMake run mid-session.
+set "LCSTALE=1"
+if "%VOXELBIT_STALE%"=="0" if exist "%OUT%\live-objects.txt" if exist "%OUT%\live-pch\cmake_pch.pch" (
+  powershell -NoProfile -Command "$o = Get-Item $env:OUT\live-objects.txt; $p = Get-Item $env:OUT\live-pch\cmake_pch.pch; $zi = Get-Item $env:OUT\external_app\CMakeFiles\v1.dir\Release\cmake_pch.cxx.pch -ErrorAction SilentlyContinue; if ($zi -and $zi.LastWriteTime -gt $p.LastWriteTime) { exit 1 }; if (@(Get-Item $env:OUT\build-Release.ninja, $env:OUT\CMakeFiles\impl-Release.ninja, $env:ENGINE\tools\live-compile.ps1 -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $o.LastWriteTime }).Count -eq 0) { exit 0 } else { exit 1 }"
+  if not errorlevel 1 set "LCSTALE=0"
+)
+if "%LCSTALE%"=="0" goto :lcdone
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -All
 if errorlevel 1 set "LCFAIL=1"
 :lcdone
@@ -195,14 +205,77 @@ REM Hidden: no console for the game either -- see the note at the top.
 set "BLINKHIDE="
 if "%VOXELBIT_HIDDEN%"=="1" set BLINKHIDE=--game-log "%GAMELOG%"
 
+REM -- STAYING LIVE (2026-10-08, "how can you improve the blink architecture so
+REM    that it can stay live as much as possible?") ---------------------------
+REM   --layout-root   blink refuses a reload that changes what the running game
+REM                   keeps in memory -- a member added to anything ForestApp
+REM                   holds, a resized global -- instead of linking it and the
+REM                   game crashing frames later (the cow count, 10-04). The HUD
+REM                   says "needs a restart" and why. See blink's layout_check.
+REM   --refresh       the compile commands, regenerated before a build if the
+REM                   build files changed mid-session.
+REM   A crash IN reloaded code undoes that reload instead of ending the game
+REM   (the engine's frame guard asks blink -- platform/livereload.h).
+set BLINKSAFE=--layout-root v2::ForestApp --refresh "powershell -NoProfile -ExecutionPolicy Bypass -File %ENGINE%\tools\live-compile.ps1 -Ninja %NINJA% -Out %OUT% -All" --refresh-input "%OUT%\build-Release.ninja" --refresh-input "%OUT%\CMakeFiles\impl-Release.ninja" --refresh-input "%ENGINE%\tools\live-compile.ps1" --refresh-input "%OUT%\external_app\CMakeFiles\v1.dir\Release\cmake_pch.cxx.pch" --refresh-output "%OUT%\live-objects.txt"
+if "%LCFAIL%"=="1" set "BLINKSAFE="
+
+REM -- A RESTART KEEPS YOUR PLACE -------------------------------------------
+REM The game writes where you are (build-live\resume.txt) every couple of
+REM seconds, as game arguments (--cam-x --cam-z --yaw --pitch --time [--fly]).
+REM It exits 75 for "restart where I am" (Ctrl+F8, or /restart): this rebuilds
+REM and starts it again with those appended -- the same spot, facing the same
+REM way, the same time of day (see v2::liveResumeWrite). And a CRASH (a negative NTSTATUS, or
+REM abort's 3) while you were playing -- resume.txt under 30 s old -- brings
+REM it back the same way, at most three times a session. A quit (0) or a kill
+REM from Task Manager (1) ends it, as always.
+set "RESUMEFILE=%OUT%\resume.txt"
+set "RESUMEARG="
+set "RELAUNCHES=0"
+
+:launch
 title voxelbit live reload
 echo.
 del "%OUT%\run.starting" 2>nul
 echo live: starting the game under blink. Edit engine\src and save; reloads print here.
 echo.
-"%BLINK%" --watch "%ENGINE%\src" %BLINKHIDE% %BLINKBUILD% "%EXE%" %GAMEARGS%
+"%BLINK%" --watch "%ENGINE%\src" %BLINKHIDE% %BLINKBUILD% %BLINKSAFE% "%EXE%" %GAMEARGS% %RESUMEARG%
+set "GAMECODE=%errorlevel%"
+echo live: the game exited with code %GAMECODE%
+if "%GAMECODE%"=="75" goto :restartinplace
+if %GAMECODE% GEQ 0 if not "%GAMECODE%"=="3" exit /b 0
+if %RELAUNCHES% GEQ 3 (
+  echo live: it crashed a fourth time this session -- not bringing it back again.
+  exit /b 0
+)
+powershell -NoProfile -Command "if ((Test-Path $env:RESUMEFILE) -and ((Get-Date) - (Get-Item $env:RESUMEFILE).LastWriteTime).TotalSeconds -lt 30) { exit 0 } else { exit 1 }"
+if errorlevel 1 (
+  echo live: it crashed before you were playing -- not relaunching.
+  exit /b 0
+)
+set /a RELAUNCHES+=1
+echo live: it CRASHED -- bringing it back where you were ^(%RELAUNCHES% of 3^). See bin\Release\v2-crash.log.
+goto :resumeargs
+
+:restartinplace
+echo live: restart asked for -- rebuilding, then back where you were
+echo starting> "%OUT%\run.starting"
+if defined VOXELBIT_NOTE if exist "%VOXELBIT_NOTE%" start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%VOXELBIT_NOTE%"
+call "%ENGINE%\build.bat" live
+if errorlevel 1 (
+  echo live: the build failed -- fix it and run run.bat again.
+  del "%OUT%\run.starting" 2>nul
+  exit /b 1
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -All
+
+:resumeargs
+REM The last line the game wrote, as it is: later flags win, so these override
+REM any --cam-x/--yaw/--time given to run.bat itself.
+set "RESUMEARG="
+if exist "%RESUMEFILE%" for /f "usebackq delims=" %%L in ("%RESUMEFILE%") do set "RESUMEARG=%%L"
+echo live: resuming with %RESUMEARG%
+goto :launch
 REM THE WINDOW GOES WITH THE GAME (user 2026-10-04: "make the voxelbit live
 REM reload terminal close automatically when I exit the game"). A crash still
 REM leaves engine\build-live\bin\Release\v2-crash.log; only a failed BUILD,
 REM above, holds the window open -- and only when VOXELBIT_SHOW=1 made one.
-exit /b 0

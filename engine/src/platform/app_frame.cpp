@@ -16,6 +16,10 @@ namespace v2 {
 // so a live reload could add it (blink refuses a new static inside a function).
 static int gGuardR = 0;   // the full-detail disc it has pulled in to; 0 the whole ring
 static double gGuardAt = -1e9, gGuardRoomSince = -1e9;
+// ...and how fast the room is going (GB/s, smoothed), from the last reading -- the
+// guard looks AHEAD with it (2026-10-08, item 3 of "do all 4")
+static double gGuardPrevT = -1e9, gGuardSlope = 0.0;
+static float gGuardPrevRoom = 0.0f;
 
 // ---------------------------------------------------------------------------
 // THE FRAME-RATE WATCH (user 2026-10-05: "can you investigate into why the
@@ -111,7 +115,28 @@ void perfWatch(float shown, float rendered, float gpuWaitMs, const Info &info) {
 }
 }   // namespace
 
+#if V2_LIVE
+// -- THE FRAME, GUARDED (2026-10-08): a crash in reloaded code undoes that
+// reload and this frame is dropped -- not the game. See frameBody's note in
+// app_frame.inl and v2::liveGuardedCall.
 void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
+    struct Call { ForestApp *app; Falcor::RenderContext *ctx; const Falcor::ref<Fbo> *target; } call{this, ctx, &target};
+    if (!v2::liveGuardedCall([](void *p) { auto *c = static_cast<Call *>(p); c->app->frameBody(c->ctx, *c->target); }, &call))
+        v2::liveFaultCaught("frame");
+}
+
+void ForestApp::liveRestart() {
+    v2::liveResumeWrite(nowSeconds(), player_.pos.x, player_.pos.z, yaw_, pitch_, float(clock_.tday), player_.fly, true);
+    std::printf("live: restart asked for -- back at %.0f, %.0f after the rebuild%c", player_.pos.x, player_.pos.z, 10);
+    std::fflush(stdout);
+    v2::gLiveExitCode = 75;
+    askShutdown(75);
+}
+
+void ForestApp::frameBody(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
+#else
+void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
+#endif
     // the mouse taken when the load ends -- see "THE MOUSE IS IN THE GAME" below
     // (a static, not a member: blink reloads this function while the game runs)
     static double bootCaptureUntil = 0.0;
@@ -359,6 +384,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
     }
 #if V2_LIVE
+    // -- WHERE YOU ARE, FOR A RESTART OR A CRASH (2026-10-08) -- every 2 s once
+    // you are playing; never in a scripted run (it would overwrite the
+    // player's). See v2::liveResumeWrite and run.bat.
+    if (bootShown_ && !opt_.background)
+        v2::liveResumeWrite(nowSeconds(), player_.pos.x, player_.pos.z, yaw_, pitch_, float(clock_.tday), player_.fly, false);
     // -- A LIVE RELOAD OF TERRAIN CODE RE-MESHES THE GROUND -------------
     // (user 2026-10-04: "so how can we make it where make the edit live?")
     // blink counts the reloads that touched world\ or voxel\ -- see
@@ -499,7 +529,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         std::printf("live: life folder changed -- %s\n", dir.c_str());
         std::fflush(stdout);
         // ...the land's (Bunnies) and the water's (LakeLife: the reef, the dolphin)
+        // -- AS ONE BATCH, LIKE THE BOOT (2026-10-08, "faster, smoother reloads"):
+        //    each frame model used to build its structure with a full GPU round
+        //    trip and upload every material table on its own -- the bear's 156
+        //    models were a 3951 ms freeze. Between begin and end they are recorded
+        //    and land compacted in one drain, the materials in one upload; end
+        //    re-points the flyer band at the compacted ones (see World::
+        //    beginFlyerBatch). Nothing writes a flyer instance in between.
+        world_.beginFlyerBatch();
         const int n = bunnies_.reloadLifeDir(world_, dir) + lake_.reloadLifeDir(world_, opt_.birdDir, dir);
+        world_.endFlyerBatch();
         // -- ...AND THE NEW FRAMES GET THEIR COLOUR TABLES (user 2026-10-05: "now
         //    the iguanas colors are broken"). The palette is full, so a model's
         //    colours live in its own table, and tables were only handed out at
@@ -2206,7 +2245,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         setStackBadge();
         setDropBadges();   // the x2 over a stack of steak -- see ui/app_room.inl
         tickVolume3d();    // the 3D sound slider, settings menu only -- after the hand's badge cleared its slot
-        tickTeleport3d();  // [TAB] held: the biomes as gold 3D text (2026-10-07)
+        tickTeleport3d();  // the compass's biome list as gold 3D text (2026-10-07)
         tickLoadBar3d();   // a hop loading: the voxel loading bar (2026-10-07)
         setCineName(camPos, camDir, dt);   // Right Shift in cinema -- see ui/app_cinema.inl
         // V2_TEST_STACK: a TEST knob -- at frame 40 a stack of two steaks is
@@ -3061,6 +3100,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             float use = 0.0f, budget = 0.0f;
             if (vramNow(&use, &budget)) {
                 if (fakeBudget > 0.0f) budget = fakeBudget;
+                // V2_MEM_LOG=1: where the memory is, once a second (2026-10-08, "why do
+                // the frames drop so suddenly" -- the user's log went OVER BUDGET while
+                // moving and handed back 1.7 GB of build buffers)
+                if (std::getenv("V2_MEM_LOG"))
+                    std::printf("mem at (%.0f %.0f) vram %.2f of %.2f GB | %s\n", pos_.x, pos_.z, use, budget,
+                                world_.memReport().c_str());
                 HWND hw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
                 const bool front = opt_.background || (hw && ::GetForegroundWindow() == hw);
                 // 0.5 GB, not 0.3 (2026-10-06 lows pass, item 1): the shed no longer waits
@@ -3093,24 +3138,57 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 // during a hop, which drives the disc itself. V2_VRAM_GUARD=0 turns it off.
                 {
                     const bool kGuardOff = std::getenv("V2_VRAM_GUARD") && std::atoi(std::getenv("V2_VRAM_GUARD")) == 0;
-                    constexpr float kGuardLowGB = 1.0f, kGuardHighGB = 2.0f;
+                    // 0.7 / 1.2, NOT the first 1.0 / 2.0 (user 2026-10-08: "the grass isnt
+                    // loading in right anymore"). RR preset F costs ~160 MB, which sat the
+                    // pines at 0.92-0.99 GB free -- under 1.0, so the disc (the only place
+                    // grass blades exist) went 15 -> 12 chunks and stayed: 2.0 GB free never
+                    // happens on this card. The census curve is flat from 0.7 GB up (~35 ms
+                    // worst, as with no pressure); the stalls are at 0.36-0.46. A step frees
+                    // ~0.45 GB, so a pull at 0.7 lands ~1.15 -- under 1.2, no ping-pong.
+                    constexpr float kGuardLowGB = 0.7f, kGuardHighGB = 1.2f;
                     constexpr double kGuardStepS = 4.0, kGuardBackS = 20.0;
                     constexpr int kGuardMinR = 11;
                     // (its state is at file scope, gGuard*: blink will not add a static here)
                     int &guardR = gGuardR;
                     double &guardAt = gGuardAt, &roomSince = gGuardRoomSince;
-                    if (guardR > 0 && world_.nearRadius() >= world_.viewChunks) guardR = 0;   // a hop put it back
+                    // (A hop does NOT put the disc back -- it prefetches, it never calls
+                    // setNearRadius -- so this only fires if something else restores it.)
+                    if (guardR > 0 && world_.nearRadius() >= world_.viewChunks) guardR = 0;
                     const float room = budget - use;
+                    // -- AHEAD OF THE DROP, NOT AFTER IT (2026-10-08, user: "go ahead and do all
+                    //    4" -- item 3) ------------------------------------------------------------
+                    // The user's slide went 8.8 -> 10.85 GB in seconds once moving, and a step
+                    // every 4 s from 0.7 GB free was behind it the whole way: the frames had
+                    // fallen 75 -> 21 before the second step. So the room's FALL is watched too
+                    // (smoothed over the last readings): where it will be kGuardLookS from now
+                    // counts as where it is, once it is under kGuardEarlyGB anyway -- and under
+                    // kGuardUrgentGB a step is taken every kGuardUrgentS, not kGuardStepS.
+                    // TUNED ON THE FIRST RUN: at 0.4 of each reading and a 4 s look from 1.5 GB,
+                    // the slabs' own churn (-0.33 GB/s for a second) pulled the disc in at 1.35
+                    // GB free. Now a slower average, a 3 s look from 1.2 GB, and a fall under
+                    // kGuardFallGBs is no fall at all.
+                    constexpr double kGuardLookS = 3.0, kGuardUrgentS = 2.0, kGuardFallGBs = -0.08;
+                    constexpr float kGuardEarlyGB = 1.2f, kGuardUrgentGB = 0.4f;
+                    if (gGuardPrevT > -1e8 && tNow - gGuardPrevT > 0.2) {
+                        const double s = double(room - gGuardPrevRoom) / (tNow - gGuardPrevT);
+                        gGuardSlope = 0.8 * gGuardSlope + 0.2 * s;
+                    }
+                    if (gGuardPrevT < -1e8 || tNow - gGuardPrevT > 0.2) gGuardPrevT = tNow, gGuardPrevRoom = room;
+                    const double fall = gGuardSlope < kGuardFallGBs ? gGuardSlope : 0.0;
+                    const float ahead = room + float(fall * kGuardLookS);
+                    const bool guardTight = room < kGuardLowGB || (room < kGuardEarlyGB && ahead < kGuardLowGB);
+                    const double stepS = room < kGuardUrgentGB ? kGuardUrgentS : kGuardStepS;
                     if (!kGuardOff && !hopPending()) {
-                        if (room < kGuardLowGB) {
+                        if (guardTight) {
                             roomSince = -1e9;
                             const int cur = guardR > 0 ? guardR : world_.viewChunks;
-                            if (cur > kGuardMinR && tNow - guardAt > kGuardStepS) {
+                            if (cur > kGuardMinR && tNow - guardAt > stepS) {
                                 guardR = cur - 1;
                                 guardAt = tNow;
                                 world_.setNearRadius(guardR);
-                                std::printf("vram guard: %.2f GB free of %.2f -- full detail pulled in to %d chunks\n", room,
-                                            budget, guardR);
+                                std::printf("vram guard: %.2f GB free of %.2f (%.2f in %.0f s at %+.2f GB/s) -- full detail "
+                                            "pulled in to %d chunks\n",
+                                            room, budget, ahead, kGuardLookS, gGuardSlope, guardR);
                                 std::fflush(stdout);
                             }
                         } else if (guardR > 0 && room > kGuardHighGB) {

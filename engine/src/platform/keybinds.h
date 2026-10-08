@@ -84,14 +84,14 @@ struct KeyLine {
 // (NOT LISTED since 2026-10-07 -- user: "remove the f3, asset editor, stack count,
 // frame cap from the keybinds list", "remove right drag", then F1 (help) and ctrl+g
 // (refresh) the same evening: those keys still work,
-// and their actions stay bindable in code -- add a line back here to list one.)
+// and their actions stay bindable in code -- add a line back here to list one.
+// "tab (hold) teleport" went too: the pause menu's compass opens the teleport list now.)
 inline const KeyLine kKeyList[] = {
     {"left click", -1, "look", false},
     {"w a s d", -1, "walk", false},
     {nullptr, kBindSprint, "sprint", false},
     {nullptr, kBindJump, "jump", false},
     {nullptr, kBindCrouch, "crouch", false},
-    {"tab (hold)", -1, "teleport", false},
     {nullptr, kBindRecord, "record", false},
     {"esc", -1, "menu", false},   // (the ladder is menu, free the cursor, quit -- listed as "menu", user 2026-10-07)
     {nullptr, kBindFly, "fly", true},
@@ -180,7 +180,8 @@ inline std::string keyName(Falcor::Input::Key k) {
 
 // KEYS A BINDING MAY NOT TAKE: the fixed lines' own keys, and the ones the game
 // uses for things the list does not show (cinema C, build B, hop G, reload R,
-// water L, drop Q, screenshot 6, record F9, bounces \, the clock's arrows) --
+// water L, drop Q, screenshot 6, record F9, the clock's arrows, and \ which
+// swaps the Ray Reconstruction model -- unlisted on purpose, 2026-10-08) --
 // binding one of those would make one press do two things
 inline bool bindReserved(Falcor::Input::Key k) {
     using K = Falcor::Input::Key;

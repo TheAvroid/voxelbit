@@ -13,6 +13,7 @@ namespace v2 {
 bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
                 int farBudget) {
     buildTrisFrame_ = 0;   // see kBuildTrisFrame
+    bladeRecMs_ = bladeUpMs_ = 0.0;
     // THE RING'S CENTRE, A LITTLE AHEAD OF A MOVING EYE -- see leadPrev_.
     // Two seconds of the smoothed velocity, at most one chunk; a jump (a
     // teleport) or a stop resets it, and the load and a hop never lead.
@@ -53,7 +54,24 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
     auto uT = std::chrono::steady_clock::now();
     const auto uT0 = uT;
     double uLap[8] = {};
+    // V2_STREAM_GPUSEG=1: the same laps as GPU profiler events, "u0".."u7" -- each the
+    // device's time from one lap mark to the next (2026-10-08 lows pass: on the slowest
+    // 1% of frames "stream" held 2-4 ms that none of its named scopes did)
+    static const bool gseg = std::getenv("V2_STREAM_GPUSEG") != nullptr;
+    // (named by ORDER, uhead then u1..u9 -- ul(2) is called twice, and an event
+    //  started twice in one frame is not one Falcor promises to keep)
+    static const std::string kSegN[10] = {"uhead", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9"};
+    int gOpen = -1, gNext = 0;
+    auto gpuSeg = [&](bool last) {
+        if (!gseg) return;
+        Falcor::Profiler *pr = ctx_->getProfiler();
+        if (gOpen >= 0) pr->endEvent(ctx_, kSegN[gOpen]);
+        gOpen = -1;
+        if (!last && gNext < 10) pr->startEvent(ctx_, kSegN[gNext]), gOpen = gNext++;
+    };
+    gpuSeg(false);
     auto ul = [&](int k) {
+        gpuSeg(k == 7);   // (ul(7) is the end: the last event closes there)
         if (!uprof) return;
         const auto n = std::chrono::steady_clock::now();
         uLap[k] += std::chrono::duration<double, std::milli>(n - uT).count();
@@ -120,6 +138,13 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
     // Aged on FRAMES, not on the fence: the fence only moves when a frame
     // records something, so a standing camera would never age anything out
     // -- which is precisely when the prime's peak has least reason to stay.
+    // (V2_DEBRIS_PROF's "pools+rering+take" lap, split -- 2026-10-08 lows pass: one
+    //  walk had a 109 ms update in it and 10-15 ms ones beside)
+    const auto lp0 = std::chrono::steady_clock::now();
+    double lpPools = 0.0, lpRering = 0.0, lpStages = 0.0, lpTake = 0.0, lpBlades = 0.0, lpCompact = 0.0, lpDefrag = 0.0, lpValve = 0.0, lpFarTake = 0.0;
+    auto lpMs = [](std::chrono::steady_clock::time_point a) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+    };
     ++frameNo_;
     drainFlyerReleases();
     if (frameNo_ > kPoolIdle) {
@@ -136,6 +161,8 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
         // 50-200 ms frames.
         rawPool_.trimToBytes(kRawPoolCap, deviceDone_);
     }
+    lpPools = lpMs(lp0);
+    const auto lp1 = std::chrono::steady_clock::now();
     if (!primed_ || cx != lastCx_ || cz != lastCz_) {
         lastCx_ = cx;
         lastCz_ = cz;
@@ -146,6 +173,7 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tr)
                 .count();
     }
+    lpRering = lpMs(lp1);
 
     ul(2);
     // Collect a batch first, then build them together. See adoptMany.
@@ -185,9 +213,21 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
     // median 128 -> 31-55, p90 9.5 -> 8.6-9.9 ms, the mean within 2%. One a
     // frame is still 60-140 chunks a second, far over what a flight crosses;
     // a hop's backlog keeps its four. V2_NEAR_TAKE=2 is the old rate.
+    // -- TWO A FRAME AGAIN, FOUR FROM A BACKLOG OF TWELVE (user 2026-10-08: "the
+    //    grass stands are still loading in very slow. make them load in much
+    //    faster" + "the dirt also is loading in slow") ---------------------------
+    // The one-a-frame above was measured at ~6.5 ms frames. The user renders
+    // 22-26 ms at 3820x1990 (37-46 a second), so one a frame was ~40 chunks a
+    // second -- about what a flight's leading edge needs, nothing to spare -- and
+    // the 1.5 ms of a second chunk is ~6% of their frame, not 50%. And the
+    // backlog's four now starts at TWELVE ready (24 left a hop's ~600 chunks
+    // trickling a chunk a frame once it dipped under). V2_NEAR_TAKE=N (N > 1)
+    // still overrides the walking rate.
     static const int kNearTake = std::getenv("V2_NEAR_TAKE") ? maxi(1, std::atoi(std::getenv("V2_NEAR_TAKE"))) : 1;
-    int nearTake = (buildBudget == 2 && mesher_.doneCount(false) >= 24) ? 4
-                         : buildBudget == 2 ? mini(buildBudget, kNearTake) : buildBudget;
+    const size_t nearReady = mesher_.doneCount(false);
+    const bool nearBacklog = buildBudget == 2 && nearReady >= (streamOld() ? 24u : 12u);
+    const int walkTake = kNearTake > 1 ? kNearTake : (streamOld() ? 1 : 2);
+    int nearTake = nearBacklog ? 4 : buildBudget == 2 ? walkTake : buildBudget;
     // THE NEAR RING WAITS FOR ITS COMPACTIONS TOO (2026-10-06 1% lows pass) --
     // the far ring's rule, see below: past the hard line no near chunk is
     // adopted this frame (the far ring draws there meanwhile) and a bounded
@@ -206,7 +246,14 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
         return !(e && e[0] == '0');
     }();
     const bool walking = buildBudget == 2 && kGrassStage;
-    if (walking && !grassStages_.empty()) tickGrassStages(batch);
+    // (each streaming step that records GPU work has a scope of its own: the 1% lows
+    //  were ~5 ms of "stream" GPU with only 0.4 of it in "near" -- 2026-10-08)
+    if (walking && !grassStages_.empty()) {
+        FALCOR_PROFILE(ctx_, "grassAhead");
+        const auto lpg = std::chrono::steady_clock::now();
+        tickGrassStages(batch);
+        lpStages = lpMs(lpg);
+    }
     int staged = 0;
     // -- THE NEAR RING INSIDE THE FRAME'S BUILD BUDGET TOO (2026-10-06 lows
     //    pass, items 2 and 3) ---------------------------------------------
@@ -220,8 +267,12 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
     const bool nearCapped = inFrameStream_ && !buildBudgetOff() && !lowsOld;
     size_t batchTris = 0;
     for (const ChunkBuild &x : batch) batchTris += x.mesh.triCount();
-    while (int(batch.size()) + staged < nearTake && !(nearCapped && !batch.empty() && batchTris >= kBuildTrisFrame) &&
-           mesher_.take(&b, /*far=*/false)) {
+    // ...and a backlog gets twice the triangles: a detail chunk is 100-230 k, so
+    // at kBuildTrisFrame alone the "four" above was nearly always one.
+    const size_t nearTrisCap = nearBacklog && !streamOld() ? 2 * buildTrisCap() : buildTrisCap();
+    const auto lpt = std::chrono::steady_clock::now();
+    while (int(batch.size()) + staged < nearTake && !(nearCapped && !batch.empty() && batchTris >= nearTrisCap) &&
+           mesher_.takeNearNearest(&b, cx, cz)) {   // inward out -- see takeNearNearest
         requested_.erase(chunkKey(b.cx, b.cz));
         urgent_.erase(chunkKey(b.cx, b.cz));
         dropGrassStagesOf(chunkKey(b.cx, b.cz));   // a newer build of a staged chunk wins
@@ -233,6 +284,7 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
         batch.push_back(std::move(b));
         batchTris += batch.back().mesh.triCount();
     }
+    lpTake = lpMs(lpt);
     // THE FAR RING, on its own budget -- see kFarBudget.
     //
     // -- AND IT RIDES ON A REBUILD THAT IS ALREADY HAPPENING -------------
@@ -270,27 +322,69 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
     int farTakeNow = farTake;
     // THE FAR RING TAKES WHAT THE BUDGET HAS LEFT (see kBuildTrisFrame): a far
     // chunk is ~10-20 k triangles, and one a frame always goes
+    // -- ...COUNTING THIS FRAME'S NEAR BATCH, AND NOT ON TOP OF IT AT ALL (2026-10-08,
+    //    the 1% lows: "Im interest and fixing the lowest frames") ----------------------
+    // The near batch is built further down (adoptMany), so buildTrisFrame_ did not
+    // hold it yet and the far ring took up to 13 chunks on top of a 100-230 k one:
+    // on the slowest 1% of frames the near adopt was +2.0 ms of GPU and the far ring
+    // +1.2 beside it. Now its triangles count, and a frame that adopts a near chunk
+    // takes no far chunk unless the far backlog is past kFarStackOk (one heavy build
+    // a frame). V2_ONE_HEAVY=0 is the old stacking, for A/B.
+    static const bool kOneHeavy = !(std::getenv("V2_ONE_HEAVY") && std::atoi(std::getenv("V2_ONE_HEAVY")) == 0);
+    constexpr size_t kFarStackOk = 48;
+    const size_t nearBatchTris = kOneHeavy ? batchTris : 0;
     if (buildBudget == 2 && farBudget <= kFarBudget && !buildBudgetOff()) {
-        const size_t left = buildTrisFrame_ < kBuildTrisFrame ? kBuildTrisFrame - buildTrisFrame_ : 0;
+        const size_t used = buildTrisFrame_ + nearBatchTris;
+        const size_t left = used < buildTrisCap() ? buildTrisCap() - used : 0;
         farTakeNow = std::max(1, std::min(farTakeNow, int(left / 15000)));
     }
+    if (kOneHeavy && inFrameStream_ && !batch.empty() && farBacklog < kFarStackOk) farTakeNow = 0;
     if (buildBudget == 2 && farBudget <= kFarBudget) {
         const size_t unc = uncompactedBytes();
         if (unc >= kUncompactedBudget + kValveHardOver / 2) {
             farTakeNow = 0;
             ++prof_.farHeld;
+            const auto lpv = std::chrono::steady_clock::now();
             if (drainCompactions(false, kValveDrainItems)) changed = true;
+            lpValve = lpMs(lpv);
         } else if (unc >= kUncompactedBudget) {
             farTakeNow = mini(farTake, 4);
         }
     }
     std::vector<ChunkBuild> farBatch;
+    const auto lpf = std::chrono::steady_clock::now();
+    // THE STALE ONES OUT FIRST, in one pass, and freed a few a frame -- see
+    // ChunkMesher::sweepFar. (A hop and the load free them at once: no frame to keep.)
+    {
+        const size_t before = farGraveyard_.size();
+        mesher_.sweepFar(farGraveyard_, [&](const ChunkBuild &c) {
+            const auto w = farWanted_.find(chunkKey(c.cx, c.cz));
+            return w == farWanted_.end() || w->second != c.lodStep;
+        });
+        for (size_t i = before; i < farGraveyard_.size(); ++i) {
+            const ChunkBuild &c = farGraveyard_[i];
+            const auto rq = farRequested_.find(chunkKey(c.cx, c.cz));
+            if (rq != farRequested_.end() && rq->second == c.lodStep) farRequested_.erase(rq);
+            ++prof_.farDropped;
+        }
+        // FREED OFF THE MAIN THREAD: sixteen a frame was still 5-12 ms -- handing a far
+        // chunk's mesh back to the heap is the cost -- so a batch goes to a thread of
+        // its own to be destroyed there (nothing else holds them: they are moved-out
+        // results nobody adopted)
+        if (!farGraveyard_.empty() && (!inFrameStream_ || farGraveyard_.size() >= 8 || (frameNo_ & 31u) == 0u)) {
+            std::thread([dead = std::move(farGraveyard_)]() mutable { dead.clear(); }).detach();
+            farGraveyard_ = std::vector<ChunkBuild>();
+        }
+    }
+    int lpFarIters = 0, lpFarDrops = 0;
+    const size_t lpFarQ = farBacklog;
     while (farDue && int(farBatch.size()) < farTakeNow && mesher_.takeFarNearest(&b, cx, cz)) {
+        ++lpFarIters;
         const long long k = chunkKey(b.cx, b.cz);
         const auto rq = farRequested_.find(k);
         if (rq != farRequested_.end() && rq->second == b.lodStep) farRequested_.erase(rq);
         const auto w = farWanted_.find(k);
-        if (w == farWanted_.end() || w->second != b.lodStep) { ++prof_.farDropped; continue; }  // moved on
+        if (w == farWanted_.end() || w->second != b.lodStep) { ++prof_.farDropped; ++lpFarDrops; continue; }  // moved on
         if (farInner_.count(k) && chunks_.count(k)) {   // the detail beat it
             farInner_.erase(k);
             farWanted_.erase(w);
@@ -299,6 +393,7 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
         farBatch.push_back(std::move(b));
         ++prof_.farAdopted;
     }
+    lpFarTake = lpMs(lpf);
     // (adopted below, after the take timer -- see there)
     prof_.takeMs +=
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tk).count();
@@ -319,8 +414,9 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
     if (kFillLog && (lastAdopted_ > 0 || !farBatch.empty())) {
         // ...and the two queues behind it: finished but not yet adopted (the
         // main thread's budget is the limit) vs still meshing (the workers are)
-        std::printf("FILL %llu near %zu ready %zu meshing %zu far", (unsigned long long)frameNo_,
-                    size_t(lastAdopted_), mesher_.doneCount(false), mesher_.inFlightNear());
+        // (+ the blades still queued behind their ground -- see tickChunkGrass)
+        std::printf("FILL %llu near %zu ready %zu meshing %zu blades %zu far", (unsigned long long)frameNo_,
+                    size_t(lastAdopted_), mesher_.doneCount(false), mesher_.inFlightNear(), grassQ_.size());
         for (const ChunkBuild &fb : farBatch) {
             const int dx = fb.cx - cx, dz = fb.cz - cz;
             std::printf(" %.1f", std::sqrt(float(dx * dx + dz * dz)));
@@ -347,7 +443,12 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
     ul(5);
     // ...and last frames' chunks get their blades -- see Chunk::grassBlas --
     // after the adoption, out of what the frame's build budget has left
-    if (tickChunkGrass()) changed = true;
+    {
+        FALCOR_PROFILE(ctx_, "blades");
+        const auto lpb = std::chrono::steady_clock::now();
+        if (tickChunkGrass()) changed = true;
+        lpBlades = lpMs(lpb);
+    }
     // -- COMPACTION RIDES ALONG (2026-10-06 1% lows pass) -----------------
     // A compacted structure has a new address, so every drain that compacts
     // anything costs a WHOLE TLAS rebuild -- 2-14 ms of main thread, and it
@@ -362,9 +463,20 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
                          uncompactedBytes() >= kUncompactedBudget / 2;
         if (due) {
             FALCOR_PROFILE(ctx_, "compact");
+            const auto lpc = std::chrono::steady_clock::now();
             const int take = (inFrameStream_ && !changed && !everyFrame) ? kDrainPerFrame * 4 : kDrainPerFrame;
             if (drainCompactions(false, take)) changed = true;
+            lpCompact = lpMs(lpc);
         }
+    }
+    // THE SLABS KEPT COMPACT while a frame is on screen -- see World::defragAs. It
+    // moves structures only on a frame that rebuilds the TLAS anyway (the far ring's
+    // rule): moving on its own forced ~130 extra rebuilds a run.
+    if (inFrameStream_) {
+        FALCOR_PROFILE(ctx_, "defrag");
+        const auto lpd = std::chrono::steady_clock::now();
+        defragAs(changed && rebuildTop);
+        lpDefrag = lpMs(lpd);
     }
     if (changed && rebuildTop) rebuildTlas();
     ul(6);
@@ -373,6 +485,11 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
     // a submit and NOT a wait: it costs a driver call, and it is what makes
     // "has the device finished with this buffer" answerable next frame
     // without anybody stopping to ask.
+    // (TRIED 2026-10-08 and measured no better: leaving the builds in the frame's one
+    //  submission and signalling at the next frameMark. Two interleaved pairs, running
+    //  in the pines: wall p99 23.1/23.5 ms against 22.9/22.9 split, and the "stream"
+    //  scope's unaccounted 2-4 ms was there either way -- it is not the device idling
+    //  between two submissions.)
     if (recorded_) {
         ctx_->submit(false);
         ctx_->signal(fence_.get(), epoch_);
@@ -386,9 +503,10 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop,
         const double tot = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - uT0).count();
         if (tot > 10.0)
             std::printf("  uprof    update %.1f ms: fence %.1f  compact %.1f  pools+rering+take %.1f  "
-                        "adopt %zu: %.1f  far %zu: %.1f  linger %.1f  tlas %.1f  submit %.1f\n",
+                        "adopt %zu: %.1f  far %zu: %.1f  linger %.1f  tlas %.1f  submit %.1f  [pools %.1f rering %.1f stages %.1f take %.1f | blades %.1f compact %.1f defrag %.1f | far valve %.1f take %.1f (%d taken, %d dropped, %zu queued) | blade rec %.1f up %.1f]\n",
                         tot, uLap[0], uLap[1], uLap[2], uNear, uLap[3], uFar, uLap[4], uLap[5], uLap[6],
-                        uLap[7]);
+                        uLap[7], lpPools, lpRering, lpStages, lpTake, lpBlades, lpCompact, lpDefrag, lpValve, lpFarTake, lpFarIters, lpFarDrops, lpFarQ, bladeRecMs_,
+                        bladeUpMs_);
     }
     return changed;
 }

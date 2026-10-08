@@ -391,7 +391,9 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
     // it shows, and a launch that finds it never shows it. Pressing Tab
     // first counts as having seen it (tabUsed_). --background never
     // writes the marker, so a test run cannot use up a player's first boot.
-    if (!hintSpent_ && !world_.levelOn() && deathAtMs_ < 0.0) {
+    // -- ...AND IT IS NOT SHOWN ANY MORE (user 2026-10-07: "remove the tab keybind") --
+    // Tab no longer teleports; the pause menu's compass does. Kept, switched off.
+    if (false && !hintSpent_ && !world_.levelOn() && deathAtMs_ < 0.0) {
         if (!tabHintChecked_) {
             tabHintChecked_ = true;
             if (tabHintSeen()) hintSpent_ = true;
@@ -1026,6 +1028,20 @@ void ForestApp::printProfile() {
                     bucket[1], bucket[2], bucket[3], bucket[4], double(inSparse) / 1048576.0, 10);
         std::printf("  asslabs   %zu live (%d transient), %d handed back%c", ah->slabs.size() - size_t(nGone),
                     nTransient, nGone, 10);
+        // ...BY CLASS, and what the defragmenter did (2026-10-08 -- see World::defragAs)
+        {
+            static const char *kCls[AsSlabHeap::kClasses] = {"lasting", "transient", "near", "far", "grass"};
+            int nCls[AsSlabHeap::kClasses] = {};
+            uint64_t frCls[AsSlabHeap::kClasses] = {};
+            for (const AsSlabHeap::Slab &sl : ah->slabs)
+                if (sl.buf && sl.cls < AsSlabHeap::kClasses) ++nCls[sl.cls], frCls[sl.cls] += sl.freeBytes();
+            std::printf("  asclass  ");
+            for (int k = 0; k < AsSlabHeap::kClasses; ++k)
+                std::printf(" %s %d (%.0f MB free)", kCls[k], nCls[k], double(frCls[k]) / 1048576.0);
+            std::printf("%c  asdefrag  %zu moved (%.0f MB), %zu slabs handed back (%.0f MB), %.1f ms (worst %.2f)%c", 10,
+                        c.moved, double(c.movedBytes) / 1048576.0, c.handedBack, double(c.handedBackBytes) / 1048576.0,
+                        c.defragMs, c.defragWorstMs, 10);
+        }
     }
     std::fflush(stdout);
 }
@@ -1058,7 +1074,6 @@ auto ForestApp::keyBriefAll() -> const char * {
         "k            = stack count\n"
         "t            = console\n"
         "i            = asset editor\n"
-        "tab (hold)   = teleport\n"
         "ctrl+g       = refresh\n"
         "enter        = record\n"
         "f1           = help\n"
@@ -1112,8 +1127,7 @@ auto ForestApp::keyHelpText() -> const char * {
         "  tab+R                 the same recorder (ctrl+R works too)\n"
         "  R                     RELOAD the gun in your hand\n"
         "  - / =                 exposure down / up\n"
-        "  [ / ]                 bounces down / up\n"
-        "  \\                     bounces: 3 (the default) or 6\n"
+        "  [ / ]                 bounces down / up (6 is the default)\n"
         "  F1                    this help\n"
         "  F3                    coordinates -- x y z at your feet\n"
         // The water panel had this line and no longer has a key at all --

@@ -107,6 +107,11 @@ std::string ForestApp::runCommand(std::string line) {
     // reload of world\ or voxel\ does this by itself (platform/
     // livereload.h); this is for a terrain change made from anywhere else.
 #if V2_LIVE
+    // /restart -- Ctrl+F8, typed: rebuild, then back here (see liveRestart)
+    if (verb == "restart") {
+        liveRestart();
+        return "restarting -- back here after the rebuild";
+    }
     if (verb == "remesh") {
         world_.retargetTerrain();
         return "re-meshing the ground";

@@ -760,9 +760,28 @@ void World::tickSway(const Vec3 &eye, float dt) {
         if (grassCutOn_) grassCutTo(false, 0.0f, 0.0f);
         return;
     }
+    // -- WHERE A SLOW SWAY FRAME GOES (2026-10-08, "why do the frames drop so
+    //    suddenly"): the headless walk's worst frames were 30 ms of "publish +
+    //    refit" with the TLAS refit only 2.6 of it -- this function is the rest.
+    //    Any frame over 8 ms says which part.
+    using SwClk = std::chrono::steady_clock;
+    struct SwayLap {
+        SwClk::time_point t0 = SwClk::now();
+        double grass = 0.0, kits = 0.0, evict = 0.0;
+        ~SwayLap() {
+            const double all = std::chrono::duration<double, std::milli>(SwClk::now() - t0).count();
+            if (all > 8.0)
+                std::printf("sway slow: %.1f ms -- grass %.1f, kits (start + finish) %.1f, evict %.1f, motion %.1f\n", all,
+                            grass, kits, evict, all - grass - kits - evict);
+        }
+    } lap;
+    auto msSince = [](SwClk::time_point a) { return std::chrono::duration<double, std::milli>(SwClk::now() - a).count(); };
+    auto tg = SwClk::now();
     tickGrass(dt);
+    lap.grass = msSince(tg);
     // -- THE KITS: up to kSwayJobs cut at once on workers, the nearest asked for
     //    first; finished cuts uploaded a few pieces a frame
+    auto tk = SwClk::now();
     int cutting = 0;
     for (const auto &kv : swayKits_) cutting += kv.second.cutting ? 1 : 0;
     while (!swayWant_.empty() && cutting < kSwayJobs) {
@@ -774,7 +793,10 @@ void World::tickSway(const Vec3 &eye, float dt) {
         ++cutting;
     }
     finishSwayKits();
+    lap.kits = msSince(tk);
+    auto te = SwClk::now();
     evictSwayKits();
+    lap.evict = msSince(te);
     // -- A NEW PICK when the eye has moved, or new kits are waiting for one
     const float mx = swayEye_.x - swayPickedAt_.x, mz = swayEye_.z - swayPickedAt_.z;
     const bool moved = mx * mx + mz * mz > kSwayRepickM * kSwayRepickM;
@@ -956,8 +978,11 @@ struct PrevPatches {
         return q.hash == pm.hash && q.tris == pm.mesh.tri.size() ? (long long)it->second : -1;
     }
 };
-// THE STRUCTURES BUILT AHEAD A FRAME (tickGrassStages): ~13 us each, so ~2 ms
-constexpr size_t kGrassAheadPerFrame = 160;
+// THE STRUCTURES BUILT AHEAD A FRAME (tickGrassStages): ~13 us each, so ~4 ms.
+// 160 (~2 ms) until 2026-10-08 ("the grass stands are still loading in very
+// slow"): a 1200-patch chunk waited 8 frames; at the user's 22-26 ms frames
+// another 2 ms is affordable and halves it.
+constexpr size_t kGrassAheadPerFrame = 320;
 }   // namespace
 
 bool World::buildGrassPatch(vox::GrassPatchMesh &pm, GrassPatch *out) {
@@ -968,7 +993,9 @@ bool World::buildGrassPatch(vox::GrassPatchMesh &pm, GrassPatch *out) {
     if (p.tri == TriPool::kInvalid) return false;
     // AN UNCOMPACTED STRUCTURE OF ITS OWN, as a felled piece's is (ownResult:
     // a slab range, freed fenced); the inputs go straight back, fenced too
+    asClassNext_ = AsSlabHeap::kClsGrass;   // re-cut every 2.5 m: slabs of its own -- see kClsGrass
     Staged g = recordBuild(pm.mesh, nullptr, /*ownResult=*/true, nullptr);
+    asClassNext_ = -1;
     if (!g.inputsInRing) {
         vertPool_.release(g.verts, epoch_, frameNo_);
         idxPool_.release(g.idx, epoch_, frameNo_);
@@ -1079,7 +1106,22 @@ bool World::stageGrass(ChunkBuild &b) {
 }
 
 void World::tickGrassStages(std::vector<ChunkBuild> &batch) {
-    size_t budget = kGrassAheadPerFrame;
+    size_t budget = grassAheadOverride() ? grassAheadOverride() : streamOld() ? 160 : kGrassAheadPerFrame;
+    size_t built = 0;
+    // NEAREST THE DISC'S CENTRE FIRST, not oldest first (user 2026-10-08: "some
+    // of the patches dont load in on time. the patches should load from inwards
+    // to outwards"): the budget goes to the stage in order, so an old stage at
+    // the rim held up the chunk under the player. A stage keeps its progress
+    // (next, pre) when it moves in the list.
+    if (grassStages_.size() > 1) {
+        const float ex = grassCutX_, ez = grassCutZ_;
+        auto d2 = [&](const GrassStage &s) {
+            const float dx = (float(s.b.cx) + 0.5f) * CHUNK_M - ex, dz = (float(s.b.cz) + 0.5f) * CHUNK_M - ez;
+            return dx * dx + dz * dz;
+        };
+        std::stable_sort(grassStages_.begin(), grassStages_.end(),
+                         [&](const GrassStage &a, const GrassStage &b) { return d2(a) < d2(b); });
+    }
     for (size_t k = 0; k < grassStages_.size();) {
         GrassStage &s = grassStages_[k];
         const long long key = chunkKey(s.b.cx, s.b.cz);
@@ -1094,8 +1136,12 @@ void World::tickGrassStages(std::vector<ChunkBuild> &batch) {
             const size_t i = s.next;
             if (s.need[i]) {
                 if (budget == 0) break;
+                // ...AND THE FRAME'S BUILD BUDGET, after the first 32 (2026-10-08 lows pass:
+                // 2.4-5 ms of GPU on the slowest frames was this, beside a near chunk's build)
+                if (built >= 32 && buildTrisFrame_ >= buildTrisCap()) break;
                 buildGrassPatch(s.b.grass[i], &s.pre[i]);   // a failed one is built again at the adopt
                 --budget;
+                ++built;
             }
             ++s.next;
         }
@@ -1172,6 +1218,21 @@ void World::grassCutTo(bool on, float x, float z) {
     };
     if (grassCutOn_) under(grassCutX_, grassCutZ_);
     if (on) under(x, z);
+    // INWARD OUT (user 2026-10-08: "the patches should load from inwards to
+    // outwards like the terrain"). remesh() pushes each chunk to the FRONT of
+    // the mesh queue and a worker takes the first urgent job it finds, so the
+    // LAST one asked for is meshed first -- in grid order that was a corner of
+    // the disc. Asked for farthest first, the chunk under the eye goes last and
+    // so is meshed first.
+    {
+        const float ox = x, oz = z;
+        auto d2 = [&](const std::pair<int, int> &c) {
+            const float dx = (float(c.first) + 0.5f) * CHUNK_M - ox, dz = (float(c.second) + 0.5f) * CHUNK_M - oz;
+            return dx * dx + dz * dz;
+        };
+        std::stable_sort(touched.begin(), touched.end(),
+                         [&](const std::pair<int, int> &a, const std::pair<int, int> &b) { return d2(a) > d2(b); });
+    }
     vox::setGrassCut(on, x, z, kGrassCutR);
     grassCutOn_ = on;
     grassCutX_ = x, grassCutZ_ = z;
@@ -1200,7 +1261,10 @@ void World::tickGrass(float dt) {
     static std::vector<Pick> picks;
     picks.clear();
     if (grassCutOn_) {
-        const float r = kGrassCutR + float(CHUNK_M) * 0.7072f;
+        // TWO CHUNKS FURTHER than the disc itself (was 0.7 of one): a chunk under
+        // an OLDER disc keeps its cut ground until its re-mesh lands, and its tips
+        // must still draw meanwhile or it is bare dirt -- see the pick below
+        const float r = kGrassCutR + float(CHUNK_M) * 2.7072f;
         for (const auto &kv : chunks_) {
             const Chunk &c = kv.second;
             if (c.grass.empty()) continue;
@@ -1214,8 +1278,29 @@ void World::tickGrass(float dt) {
                     picks.push_back({b * 4ull + uint64_t(p.layer), b, &p, c.tableAt});
                 }
         }
+        // -- MORE PATCHES THAN SLOTS: THE NEAREST KEEP THEIRS (user 2026-10-08: "the
+        //    grass doesnt load at all and it looks like dirt, and then it loads in.
+        //    so it disspears and then loads in back") ------------------------------
+        // This sorted by KEY and cut the list at kGrassSlots, and the key is the
+        // patch's grid place -- so whenever a moving disc left more than 4096 tips
+        // about (the new disc's, plus the old disc's until its chunks re-mesh), the
+        // ones dropped were a whole strip of the grid, under the player as often as
+        // not. Their ground is already cut to the stubs: bare dirt, until the old
+        // chunks re-meshed and the count fell back. Now the farthest from the eye go,
+        // and what is kept is put back in key order so a slot keeps its patch.
+        if (picks.size() > size_t(kGrassSlots)) {
+            const float ex = swayEye_.x, ez = swayEye_.z;
+            auto far2 = [ex, ez](const Pick &a) {
+                const float dx = a.p->ax - ex, dz = a.p->az - ez;
+                return dx * dx + dz * dz;
+            };
+            std::nth_element(picks.begin(), picks.begin() + kGrassSlots, picks.end(), [&](const Pick &a, const Pick &b) {
+                const float da = far2(a), db = far2(b);
+                return da < db || (da == db && a.key < b.key);
+            });
+            picks.resize(size_t(kGrassSlots));
+        }
         std::sort(picks.begin(), picks.end(), [](const Pick &a, const Pick &b) { return a.key < b.key; });
-        if (picks.size() > size_t(kGrassSlots)) picks.resize(size_t(kGrassSlots));
     }
     // -- THE MOTION
     dt = clampf(dt, 1e-4f, 0.05f);

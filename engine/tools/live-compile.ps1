@@ -19,6 +19,18 @@
 # which is what blink --object-builds reads (60 pairs do not fit on a cmd
 # line). <name> is the source's path under src\, e.g. platform_main.
 #
+# /Z7, NOT /Zi, FOR EVERY LIVE COMPILE (2026-10-08, "no more reload crashes").
+# blink now refuses a reload that changes the layout of anything the running
+# game holds (blink's layout_check), and it reads the new layouts from the
+# object itself -- which only /Z7 puts there (/Zi sends them to the shared
+# vc140.pdb). /Z7 cannot use the build's /Zi precompiled header (C2855), so a
+# /Z7 copy of it is built here, into build-live\live-pch\, whenever the build's
+# own is newer (pch.h or a flag changed): ~4 s, only then. Measured on
+# app_hud.cpp: 4.5 s /Z7 vs ~6 s /Zi -- no mspdbsrv round trips.
+# /wd4723: with /Z7 the optimizer's "potential divide by 0" fires on
+# app_locate.cpp's constant (kHopSettleS) where /Zi's does not, and /WX made
+# that an error.
+#
 # Exit 1 (and run.bat falls back to ninja) if any command cannot be had.
 #
 # Usage: live-compile.ps1 -Ninja <ninja.exe> -Out <build-live> -All
@@ -28,16 +40,64 @@ param(
     [Parameter(Mandatory = $true)] [string]$Ninja,
     [Parameter(Mandatory = $true)] [string]$Out,
     [string]$Objects = '',
-    [switch]$All
+    [switch]$All,
+    # Where the generated files go (default: -Out). For trying this out while a
+    # game is running on the real ones.
+    [string]$Dest = ''
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Dest) { $Dest = $Out }
+
+$PchDir = Join-Path $Dest 'live-pch'
+$LivePch = Join-Path $PchDir 'cmake_pch.pch'
+$LivePchObj = Join-Path $PchDir 'cmake_pch.obj'
+$PchObj = 'external_app\CMakeFiles\v1.dir\Release\cmake_pch.cxx.obj'
+
+# A ninja compile command made into a live one: /Z7 against the live PCH, no
+# PDB of its own, and C4723 off (see the note at the top).
+function Convert-Live([string]$c) {
+    $c = $c.Replace(' /showIncludes', '').Replace(' /Zi ', ' /Z7 ')
+    $c = $c -replace ' /Fd\S+', ''
+    $c = $c -replace ' /Fp\S+', " /Fp$LivePch"
+    return $c + ' /wd4723'
+}
 
 function Write-Compile([string]$obj, [string]$c, [string]$name) {
-    $c = $c.Replace(' /showIncludes', '')
+    $c = Convert-Live $c
     $i = $c.IndexOf(' ')
-    Set-Content -Encoding ascii (Join-Path $Out "live-compile-$name.rsp") $c.Substring($i + 1)
-    Set-Content -Encoding ascii (Join-Path $Out "live-compile-$name.bat") @("@cd /d $Out", ($c.Substring(0, $i) + " @live-compile-$name.rsp"))
+    Set-Content -Encoding ascii (Join-Path $Dest "live-compile-$name.rsp") $c.Substring($i + 1)
+    Set-Content -Encoding ascii (Join-Path $Dest "live-compile-$name.bat") @("@cd /d $Out", ($c.Substring(0, $i) + " @`"$(Join-Path $Dest "live-compile-$name.rsp")`""))
 }
+
+# The /Z7 precompiled header, rebuilt when the build's /Zi one is newer. Needs
+# MSVC's environment (run.bat's vcvars64) like every live compile.
+function Update-LivePch {
+    $zi = Join-Path $Out 'external_app\CMakeFiles\v1.dir\Release\cmake_pch.cxx.pch'
+    if ((Test-Path $LivePch) -and (Test-Path $LivePchObj) -and (Test-Path $zi) -and
+        (Get-Item $LivePch).LastWriteTime -gt (Get-Item $zi).LastWriteTime) { return $true }
+    $c = & $Ninja -C $Out -f build-Release.ninja -t commands $PchObj | Select-Object -Last 1
+    if (-not $c -or $c -notmatch 'cl\.exe') {
+        Write-Host "live-compile: ninja has no command for the precompiled header"
+        return $false
+    }
+    New-Item -ItemType Directory -Force $PchDir | Out-Null
+    $c = (Convert-Live $c) -replace ' /Fo\S+', " /Fo$LivePchObj"
+    $i = $c.IndexOf(' ')
+    Set-Content -Encoding ascii (Join-Path $Dest 'live-compile-pch.rsp') $c.Substring($i + 1)
+    Set-Content -Encoding ascii (Join-Path $Dest 'live-compile-pch.bat') @("@cd /d $Out", ($c.Substring(0, $i) + " @`"$(Join-Path $Dest 'live-compile-pch.rsp')`""))
+    $t0 = Get-Date
+    $log = Join-Path $Dest 'live-compile-pch.log'
+    $p = Start-Process cmd -ArgumentList '/d', '/c', "`"$(Join-Path $Dest 'live-compile-pch.bat')`"" -NoNewWindow -Wait -PassThru `
+        -RedirectStandardOutput $log -RedirectStandardError "$log.err"
+    if ($p.ExitCode -ne 0 -or -not (Test-Path $LivePch)) {
+        Write-Host "live-compile: the /Z7 precompiled header failed to build (see $log)"
+        return $false
+    }
+    Write-Host ("live-compile: /Z7 precompiled header built in {0:N1} s" -f ((Get-Date) - $t0).TotalSeconds)
+    return $true
+}
+
+if (-not (Update-LivePch)) { exit 1 }
 
 if ($All) {
     # The engine's own C++ objects, from the build statements CMake wrote.
@@ -61,9 +121,9 @@ if ($All) {
         $rel = $obj.Substring($obj.IndexOf('\src\') + 5)
         $name = ($rel -replace '\.cpp\.obj$', '') -replace '[\\/]', '_'
         Write-Compile $obj $c $name
-        $list.Add((Join-Path $Out $obj) + "`t" + "call " + (Join-Path $Out "live-compile-$name.bat"))
+        $list.Add((Join-Path $Out $obj) + "`t" + "call " + (Join-Path $Dest "live-compile-$name.bat"))
     }
-    Set-Content -Encoding ascii (Join-Path $Out 'live-objects.txt') $list
+    Set-Content -Encoding ascii (Join-Path $Dest 'live-objects.txt') $list
     Write-Host "live-compile: $($objs.Count) objects"
     exit 0
 }
