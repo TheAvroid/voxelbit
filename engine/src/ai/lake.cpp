@@ -6,6 +6,7 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "ai/lake.h"
+#include "world/plantgen.h"   // the lily pads -- see load
 
 namespace v2 {
 

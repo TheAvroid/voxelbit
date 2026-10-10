@@ -91,7 +91,8 @@
 #include "../../shaders/Shared.slang"
 #include "core/noise.h"
 #include "core/loadtrace.h"
-#include "world/chunks.h"
+#include "platform/sampleprof.h"   // V2_SAMPLE_PROF (came in through chunks.h)
+#include "world/voxelworld.h"   // the empty-world facade (the chunk mesher went 2026-10-09)
 #include <cstdio>
 #include <climits>
 #include <functional>
@@ -101,22 +102,6 @@
 #include "voxel/voxbox.h"
 #include "world/sky.h"
 // Everything that is not life is grown at load -- see World::generateModels.
-#include "world/pinegen.h"
-#include "world/birchgen.h"
-#include "world/borealgen.h"
-#include "world/erraticgen.h"
-#include "world/oakfloorgen.h"
-#include "world/islandfloorgen.h"
-#include "world/oakgen.h"
-#include "world/shrubgen.h"
-#include "world/plantgen.h"
-#include "world/stonegen.h"
-#include "world/desertgen.h"
-#include "world/desertstone.h"
-#include "world/swampgen.h"
-#include "world/palmgen.h"
-#include "world/islandgen.h"
-#include "world/arcticgen.h"
 #include "voxel/vox.h"
 #include "world/voxelworld.h"
 #include "core/assetroot.h"
@@ -3481,7 +3466,7 @@ class World {
     // ring's churn so a flight draws on slabs that already exist.
     const AsSlabHeap *asHeap() const { return asHeap_.get(); }
     void reserveAsHeadroom(uint64_t bytes);
-    int steerMeshersToEfficiencyCores() { return mesher_.steerToEfficiencyCores(); }   // see ChunkMesher
+   // see ChunkMesher
 
     void reservePoolForStreaming(RenderContext *ctx) {
         // THE RING ONCE, NOT x1.2 (2026-10-05, the VRAM pass). The 1.2 was for
@@ -4206,147 +4191,6 @@ class World {
 
     void retireDebris(Physics &ph, int slot);
 
-    // -----------------------------------------------------------------------
-    // THE SWAY BAND -- plants in the wind, ON THE GRID (2026-10-05; see
-    // world/world_sway.cpp for the whole story).
-    //
-    // The plants nearest the eye are drawn here instead of from their chunk:
-    // each as a fixed BASE and up to ~28 leaf PIECES, every piece its own
-    // instance stepping whole voxels on its own spring, driven by the NVIDIA
-    // Flow wind where it stands. A plant is chosen at a rebuild (its chunk
-    // instance masked off there); its pieces move every frame through a refit.
-    // -----------------------------------------------------------------------
-    // EVERY KIND OF TREE, within kSwayTreeMaxM (2026-10-05): 13,339 slots at the
-    // densest pine spot (9699 -2158) once the trees past 150 m stood still -- it
-    // was 65536 for every tree to the far ring's edge. The back 4096 are grass.
-    // Every slot is in every top-level rebuild, drawn or not.
-    static constexpr int kSwaySlots = 24576;
-    int swayBase_ = -1;
-    struct SwayPiece {
-        int flyer = -1;              // its model, in flyers_
-        float weight = 0.0f;         // 0 at the base .. 1 at the crown
-        float ax = 0, ay = 0, az = 0;   // its middle, metres in the template's own frame
-    };
-    // A piece cut on the worker, before it is uploaded and built on the frame.
-    struct SwayCut {
-        VoxMesh mesh;
-        float weight = 0.0f;
-        float ax = 0, ay = 0, az = 0;
-    };
-    struct SwayKit {
-        bool tried = false;               // built, or found not to sway
-        bool cutting = false;             // on the worker / being uploaded
-        std::vector<SwayPiece> pieces;    // [0] the fixed base; empty: does not sway
-        int maxStep = 1;                  // the furthest a piece may lean, voxels
-        float stiff = 1.0f;               // the spring's stiffness, x the plants' (a tall tree is slow)
-        std::shared_ptr<std::future<std::vector<SwayCut>>> job;
-        std::vector<SwayCut> cut;         // done cutting, waiting to upload
-        size_t uploaded = 0;
-        double usedAt = 0.0;              // the last pick that used it -- see evictSwayKits
-    };
-    void evictSwayKits(bool now = false);   // now: every kit no plant wears, whatever its age
-    std::unordered_map<uint32_t, SwayKit> swayKits_;   // key: kind << 16 | template index
-    std::vector<uint32_t> swayWant_;                   // kits asked for at the last pick
-    struct SwaySpring {
-        float px = 0, pz = 0, vx = 0, vz = 0;   // the lean, voxels, and its rate
-        int sx = 0, sz = 0;                      // the step drawn
-    };
-    struct SwayPlant {
-        RtInstanceDesc d;          // the chunk's own instance (transform, mask)
-        V6Instance info;           // ...and its record
-        uint32_t kit = 0;
-        uint64_t id = 0;           // chunk key and decor slot: the springs follow it
-        int slot0 = 0, n = 0;      // its band slots
-        uint32_t seed = 0;
-        // ITS OWN STATE, found once at the pick so the frame's loops can run on
-        // every core without touching a shared map (2026-10-05, the lag)
-        const SwayKit *kitP = nullptr;
-        std::vector<SwaySpring> *st = nullptr;
-        std::vector<float> *sm = nullptr;   // the smooth offsets (SwayMem::sm)
-    };
-    bool swayPickDirty_ = true;   // a pick since the band was last written whole
-    std::vector<SwayPlant> swayPlants_;
-    // ONE ENTRY A SWAYING PLANT: its band slots, its springs, its smooth
-    // offsets, and the pick that last chose it. (2026-10-05, "optimize the
-    // wind and trees": these were four maps and a set, rebuilt or searched
-    // ~10 times a plant at every pick -- 3-8 ms of a rebuild in the pines.)
-    // STABLE SLOTS (2026-10-05, "the trees were flickering on/off very
-    // quickly"): a plant keeps its band slots for as long as it is picked, and
-    // a slot remembers which plant it last drew -- see selectSway.
-    struct SwayMem {
-        int slot0 = -1, n = 0;   // its band slots at the last pick that chose it
-        uint32_t gen = 0;        // that pick (swayGen_)
-        std::vector<SwaySpring> st;
-        std::vector<float> sm;   // the smooth offsets, x and z a piece
-    };
-    std::unordered_map<uint64_t, SwayMem> swayMem_;   // by plant id
-    uint32_t swayGen_ = 0;
-    std::vector<uint64_t> swaySlotOwner_;   // slot -> plant id, ~0 when empty
-    struct SwayDecorRun {
-        const Chunk *c;
-        size_t dst;
-        bool filtered;   // its cones were left out of the copy
-        const FarChunk *f = nullptr;   // ...or a FAR RING chunk's decor (c null): its trees sway too
-        size_t n = 0;                  // ...that many, copied whole
-    };
-    float3 swayEye_{0.0f, 0.0f, 0.0f};
-    bool swayEyeSet_ = false;
-    float3 swayPickedAt_{1e30f, 0.0f, 1e30f};
-    double swayClock_ = 0.0, swayPickedT_ = -1e9;
-    bool swayKitsNew_ = false;
-    bool swayOn_ = true;
-    int swayShown_ = 0;
-    // Every frame, before refitTlas: kits built (one a frame), springs stepped,
-    // the band written and uploaded; asks for a rebuild when the eye has moved
-    // or new kits are ready.
-    // THE GRASS (2026-10-05): the last kGrassSlots of the band are the patches of
-    // grass tips cut out of the ground near the eye -- see voxel/grasscut.h.
-    static constexpr int kGrassSlots = 4096;
-    static constexpr float kGrassCutR = 7.0f;       // the disc's radius, metres
-    static constexpr float kGrassRecutM = 2.5f;     // ...moved when the eye has gone this far
-    float grassCutX_ = 0.0f, grassCutZ_ = 0.0f;
-    bool grassCutOn_ = false;
-    double grassCutT_ = -1e9;
-    std::unordered_map<uint64_t, SwaySpring> grassSprings_;   // by patch (pi, pj)
-    int grassShown_ = 0;
-    std::vector<uint64_t> grassSlotKey_;   // which patch each grass slot drew last frame
-    void grassCutTo(bool on, float x, float z);
-    // A CHUNK WAITING FOR ITS GRASS (2026-10-05, the 20-30 ms frames a re-cut
-    // chunk's patches cost in its adopt): its patches are built a budget a
-    // frame (tickGrassStages), and the chunk -- ground and patches -- is
-    // adopted in one piece when they are all there. See stageGrass.
-    struct GrassStage {
-        ChunkBuild b;
-        std::vector<GrassPatch> pre;   // per b.grass mesh: built ahead, or empty (reused, or not needed)
-        std::vector<uint8_t> need;     // per mesh: to be built ahead
-        size_t next = 0;               // the next mesh to look at
-    };
-    std::vector<GrassStage> grassStages_;                     // oldest first
-    std::unordered_map<long long, GrassStage> grassReady_;   // built, its chunk in this frame's batch
-    bool stageGrass(ChunkBuild &b);                           // true: held back, `b` taken
-    void tickGrassStages(std::vector<ChunkBuild> &batch);     // build ahead; the finished go in `batch`
-    void dropGrassStage(GrassStage &s);                       // its built-ahead patches retired
-    void dropGrassStagesOf(long long key);                    // a newer build of that chunk is here
-    void clearGrassStages();
-    // `reuse`: the chunk's previous patches -- an identical one is moved over
-    // rather than built again (what is left there is the caller's to release).
-    // `ready`: the patches built ahead for this build (GrassStage::pre).
-    void buildGrassPatches(Chunk &c, std::vector<vox::GrassPatchMesh> &meshes, std::vector<GrassPatch> *reuse = nullptr,
-                           std::vector<GrassPatch> *ready = nullptr);
-    bool buildGrassPatch(vox::GrassPatchMesh &pm, GrassPatch *out);   // one patch's structure
-    void releaseGrass(Chunk &c);
-    void tickGrass(float dt);
-    void tickSway(const Vec3 &eye, float dt);
-    // At a rebuild, after the decor is copied: pick the plants, mask their
-    // chunk instances off, give them band slots.
-    void selectSway(RtInstanceDesc *outD, V6Instance *outI, const std::vector<SwayDecorRun> &runs);
-    bool swayEligible(int kind, int index) const;
-    void startSwayKit(uint32_t key);   // the cut, on a worker
-    void finishSwayKits();             // the uploads, a few pieces a frame
-    void writeSwaySlots(bool rest);
-    // A sway piece's compacted copy, written into every drawn slot at once --
-    // see drainCompactions: a piece's compaction asks for no rebuild.
-    void refreshSwayAddresses();
 
     // The whole band, in two writes. Called once a frame, before refitTlas.
     void flushFlyerInstances() {
@@ -4470,44 +4314,6 @@ class World {
     // two can never disagree on screen about what entry 243 means.
     void uploadMaterials();
 
-    // Ask for a re-mesh of everything an edit moved. A chunk that is not
-    // resident is not a problem -- the edit is stored, so it meshes WITH the
-    // change when it streams in.
-    // -----------------------------------------------------------------------
-    // AN EDIT'S CHUNKS ARE URGENT, AND THAT IS NOT WHAT STREAMING IS.
-    //
-    // (user 2026-09-17: "the tilling with the hoe is still glitching out the
-    //  terrain".)
-    //
-    // update() adopts `buildBudget` chunks a frame -- TWO -- which is right for
-    // streaming, where the chunks coming in are at the edge of sight and
-    // nobody can tell what order they land in. An EDIT is the opposite case:
-    // it is under the crosshair, the player caused it, and its chunks are a
-    // single shape that has to appear at once. A hoe bite is 2.8 m across and
-    // straddles chunk seams, and writeCells also republishes the NEIGHBOUR of
-    // every cell within a voxel of one -- so one swing asks for several chunks
-    // and at two a frame the tilled circle arrives in PIECES over several
-    // frames. That is the terrain "glitching out": not a hole, not a stall, a
-    // disc that materialises a slab at a time.
-    //
-    // So chunks requested by an edit are remembered, and update() lifts its
-    // budget by however many are still outstanding. It cannot run away: the set
-    // only grows when the player edits something and every entry leaves it on
-    // adoption or eviction.
-    void remesh(const std::vector<std::pair<int, int>> &touched) {
-        lastRemesh = 0;
-        for (const auto &c : touched) {
-            const long long k = chunkKey(c.first, c.second);
-            if (!chunks_.count(k)) continue;
-            requested_.insert(k);
-            urgent_.insert(k);
-            ++lastRemesh;
-            // TO THE FRONT OF THE MESH QUEUE, not just the front of the adopt
-            // budget -- see ChunkMesher::request. Raising the budget alone was
-            // measured and changed nothing: the chunk had not been MESHED yet.
-            mesher_.request(c.first, c.second, /*urgent=*/true);
-        }
-    }
     // How many chunks the last edit asked to be re-meshed -- for --swing-log.
     int lastRemesh = 0;
 
@@ -6683,32 +6489,6 @@ class World {
                size_t(b) * size_t(fJob_.n) * size_t(fJob_.n);
     }
 
-    // IS THERE ANY EDIT IN THIS REGION AT ALL?
-    //
-    // (user 2026-09-17: "theres missing terrain in the sand banks now".)
-    //
-    // GENERATED TERRAIN CANNOT FLOAT, and that is not an approximation -- it is
-    // a height field, so a column of height h is solid for every row at or
-    // below h, and every solid column therefore reaches the bottom of any
-    // region that contains its top. The ONLY thing that can disconnect ground
-    // from the ground is a carve.
-    //
-    // So a region nobody has dug in has nothing for this to find, and any
-    // answer it produces there is a bug by construction. Checking first is both
-    // the safety rail and the fast path: it is four ints per chunk against a
-    // rectangle -- see ChunkEdits::touchesRect, which the ground patch already
-    // uses for the same reason -- and it skips the 16,384-column sample
-    // entirely for every region that has never been touched.
-    bool floatRegionHasEdits(int i0, int j0, int n) const {
-        const int cx0 = floorDiv(i0, CHUNK_VOX), cx1 = floorDiv(i0 + n - 1, CHUNK_VOX);
-        const int cz0 = floorDiv(j0, CHUNK_VOX), cz1 = floorDiv(j0 + n - 1, CHUNK_VOX);
-        for (int cz = cz0; cz <= cz1; ++cz)
-            for (int cx = cx0; cx <= cx1; ++cx) {
-                const std::shared_ptr<const ChunkEdits> ce = mesher_.edits.get(cx, cz);
-                if (ce && ce->touchesRect(i0, j0, i0 + n - 1, j0 + n - 1)) return true;
-            }
-        return false;
-    }
 
     void beginFloatJob(long long key);
 
@@ -7786,7 +7566,7 @@ class World {
         return n;
     }
     size_t residentTris() const { return residentTris_; }
-    size_t farChunkCount() const { return far_.size(); }
+    size_t farChunkCount() const { return 0; }   // no far ring since the terrain went
     // THE BUILD POOLS' MISSES -- a miss is a committed-resource create on the
     // frame, the "acquire" spikes in --hitch. For --stats.
     void poolMisses(size_t *hits, size_t *misses, double *allocMs, double *mb) const {
@@ -7804,41 +7584,9 @@ class World {
             std::printf("  bpool     %-8s %6zu hits %6zu misses %8.1f ms  %6.0f MB in %zu\n", nm[i], ps[i]->hits_,
                         ps[i]->misses_, ps[i]->allocMs_, double(ps[i]->bytes()) / 1048576.0, ps[i]->count());
     }
-    // How many of the pine models, from index 0, are YOUNG trees -- pinegen
-    // grows kPgYoungCount of them first, and they load as pines_ 0.. in that
-    // order (loadPines). Zero when the pine set is not pinegen's.
-    // Every model index that is a YOUNG tree -- the pines' first kPgYoungCount
-    // and birchgen's young slots -- for the perched birds.
-    std::vector<uint8_t> youngTreeMask() const {
-        std::vector<uint8_t> m(pines_.size(), 0);
-        const int yp = youngPineModels();
-        for (int i = 0; i < yp && i < int(m.size()); ++i) m[size_t(i)] = 1;
-        // ...and their snow-dressed copies
-        for (int i = 0; i < yp && mesher_.snowCount_ > 0 && mesher_.snowBase_ + i < int(m.size()); ++i)
-            m[size_t(mesher_.snowBase_ + i)] = 1;
-        for (int i : mesher_.birchClasses.young) if (i >= 0 && i < int(m.size())) m[size_t(i)] = 1;
-        return m;
-    }
     // Snow-dressed trees are worth growing only where the peaks carry snow.
     bool treeSnowWanted() const { return terrain.peakSnow && terrain.usingDem(); }
-    int youngPineModels() const {
-        return (mesher_.birchBase == pinegen::kPgPineCount + mesher_.snowCount_ &&
-                int(pines_.size()) >= pinegen::kPgPineCount)
-                   ? pinegen::kPgYoungCount
-                   : 0;
-    }
     size_t farTris() const { return farTris_; }
-    size_t farDecorCount() const {
-        size_t n = 0;
-        for (const auto &kv : far_) n += kv.second.decorDesc.size();
-        return n;
-    }
-    size_t farDecorOfKind(int k) const {
-        size_t n = 0;
-        for (const auto &kv : far_) n += size_t(kv.second.decorKind[k]);
-        return n;
-    }
-    size_t pendingChunks() { return mesher_.inFlight(); }
 
     // -----------------------------------------------------------------------
     // HOW MANY CHUNKS THE RING HAS ASKED FOR AND NOT YET GOT.
@@ -8556,13 +8304,6 @@ class World {
     // bytes a table the duplication is not worth one.
     uint32_t assignModelTables();
     uint32_t modelTableCount() const { return modelTables_; }
-    // WHICH desertgen species a kind-7 model is, or -1 (v1's set, no table).
-    // Wrapped the way templateFor wraps an index.
-    int cactusSpeciesOf(int index) const {
-        const std::vector<int> &sp = mesher_.cactusSpecies;
-        if (sp.empty() || index < 0) return -1;
-        return sp[size_t(index) % sp.size()];
-    }
     long long oakSeenCount() const { return oakSeen_; }
     long long oakDarkCount() const { return oakDark_; }
     long long tlasTreeFlaggedCount() const { return tlasTreeFlagged_; }
@@ -8796,15 +8537,8 @@ class World {
     }
 
     Profile profile() const;
-    void resetProfile() {
-        prof_ = Profile{};
-        mesher_.meshMs.store(0.0, std::memory_order_relaxed);
-        mesher_.meshCount.store(0, std::memory_order_relaxed);
-        mesher_.meshCountFar.store(0, std::memory_order_relaxed);
-        mesher_.meshMsFar.store(0.0, std::memory_order_relaxed);
-        for (auto &a : mesher_.stageMs) a.store(0.0, std::memory_order_relaxed);
-        for (auto &a : mesher_.brickMs) a.store(0.0, std::memory_order_relaxed);
-    }
+    void resetProfile() { prof_ = Profile{}; }
+    bool streamingBusy() { return false; }   // nothing streams since the terrain went
     size_t poolBytes() const { return pool_.capacityUnits() * sizeof(uint16_t); }
     // What of it the resident ring actually occupies. Printed beside the
     // capacity at load, because a pool sized off a formula is only right
@@ -8964,7 +8698,7 @@ class World {
     // CONST, AND THAT IS THE WHOLE CONTRACT. Carving goes through dig() so the
     // re-mesh and the physics rebuild cannot be skipped; this hands out the
     // right to LOOK and nothing else.
-    const EditStore &editStore() const { return mesher_.edits; }
+    const EditStore &editStore() const { return edits_; }
 
     // Is there ground at this voxel right now -- generated, then edited.
     // The one place anything asks that question, so nothing can disagree
@@ -8975,7 +8709,7 @@ class World {
     // signature its callers were written against and delegates, so there is
     // still one implementation and the sentence above is still true.
     bool terrainSolidAt(int i, int j, int y, TerrainMemo &memo) const {
-        TerrainProbe probe(&terrain, &mesher_.edits, memo);
+        TerrainProbe probe(&terrain, &edits_, memo);
         return probe.solid(i, j, y);
     }
 
@@ -8984,7 +8718,7 @@ class World {
     // cannot reach into this class. One implementation, so the floor the body
     // stands on and the floor the mesher draws cannot disagree about a hole.
     int terrainTopAt(int i, int j, TerrainMemo &memo) const {
-        TerrainProbe probe(&terrain, &mesher_.edits, memo);
+        TerrainProbe probe(&terrain, &edits_, memo);
         return probe.topVox(i, j);
     }
 
@@ -9157,150 +8891,25 @@ class World {
     // -----------------------------------------------------------------------
     bool nearestFruit(int index, const Vec3 &p, float reach, Vec3 *at) const;
 
-    // Block until the ring around the camera is fully resident. Used once at
-    // startup so the first frame is not a hole in the ground.
-    // -----------------------------------------------------------------------
-    // THE WOOD, AS IT WAS GENERATED. Everything the player did to it, undone.
-    //
-    // (user 2026-09-17: "let me press q to refresh the game" -- bound to G,
-    //  because Q already throws the held item out of your hand.)
-    //
-    // THREE THINGS, AND ALL THREE OR NONE. The edits are what make this world
-    // different from the one the generator describes; the meshed chunks have
-    // those edits baked into their geometry; and the ring is what decides a
-    // chunk is already present and need not be built. Clear the edits alone and
-    // every pit stays on screen until something happens to re-mesh it. Drop the
-    // chunks alone and they come straight back with the holes still in them.
-    //
-    // THE CHUNKS ARE RELEASED, NOT JUST FORGOTTEN. Each one holds a run of the
-    // triangle pool, and erasing the map without handing that back leaks it --
-    // rering's own eviction path is the shape this follows, because it is the
-    // same operation done to all of them at once rather than to the ones that
-    // fell outside the disc.
-    //
-    // WHAT THIS DOES NOT DO is re-read anything from disk. The terrain is
-    // compiled in, so a reload cannot pick up a changed constant -- that still
-    // wants a build. What it gives back is the world without the digging.
-    // -- ...AND WHEN THE GENERATOR ITSELF CHANGED --------------------
-    //
-    // reloadWorld below erases the chunks, which is enough for anything
-    // stored -- edits, scatter, life. It is NOT enough for a change to the
-    // terrain generator: the mesher's workers each hold their own copy of it
-    // and their own brick cache (see ChunkMesher::restart), so erased chunks
-    // are simply rebuilt identical. Anything that moves the GROUND -- the
-    // snow toggle is the first -- has to come through here first.
-    // -- ...AND THE CHUNKS ARE ASKED AGAIN, NOT THROWN AWAY -----------
-    //
-    // (user 2026-09-20: "the game also crashed when it was snowing.")
-    //
-    // THE CRASH WAS ERASING CHUNKS FROM THE FRAME LOOP. The snow settling a
-    // step deeper used to call reloadKeepEdits, which releases every chunk's
-    // triangles back to the pool -- and the TLAS still POINTS AT THEM until
-    // something rebuilds it. reloadWorld gets away with that because its only
-    // caller is refreshWorld, which primes the ring and rebuilds the TLAS on
-    // the same line; an accumulation step did neither, so the device was left
-    // reading freed pool memory. That is the DEVICE_REMOVED stack this engine
-    // already carries a note about.
-    //
-    // SO IT GOES THROUGH remesh, which is the path an EDIT takes and is
-    // therefore the one that is known to be safe mid-frame: the chunk and its
-    // current mesh stay exactly where they are -- the TLAS keeps working and
-    // the ground keeps being drawn -- and a replacement is requested through
-    // the ordinary adopt, which swaps it in when it is ready.
-    //
-    // NOT URGENT. remesh() jumps the queue because a player has just swung at
-    // something and is watching that one spot; seven hundred chunks of
-    // weather are not that, and putting them all at the front would stall the
-    // streaming that keeps the ground under your feet.
-    //
-    // THE QUEUES ARE CLEARED FIRST because restart() throws away whatever was
-    // in flight -- a chunk left sitting in `requested_` after its mesh was
-    // dropped is a chunk that never arrives.
-    void retargetTerrain() {
-        mesher_.restart(terrain);
-        requested_.clear();
-        urgent_.clear();
-        for (const auto &kv : chunks_) {
-            requested_.insert(kv.first);
-            mesher_.request(kv.second.cx, kv.second.cz, /*urgent=*/false);
-        }
-        // The far ring re-meshes the same way, behind the near one.
-        farRequested_.clear();
-        for (const auto &kv : far_) {
-            farRequested_[kv.first] = kv.second.step;
-            mesher_.requestMany({{kv.second.cx, kv.second.cz}}, kv.second.step);
-        }
-    }
 
     void reloadWorld();
 
-    // -- THE SAME FILL, ON A CLOCK ---------------------------------------
-    //
-    // (user 2026-09-20: "when pressing g to respawn, the game freezes".)
-    //
-    // primeBlocking below drains the WHOLE ring before it returns -- 709
-    // chunks, measured at 1.7 s. That is right for the first load, where
-    // nothing is on screen yet and the alternative is a hole; it is exactly a
-    // freeze when a key press does it mid-game.
-    //
-    // A [G] hop wants the ground it lands ON, which is the first few chunks
-    // the streamer reaches, not the far field. So this drains for a budget and
-    // then lets go: whatever is not ready streams in the ordinary way, which is
-    // what the ring does every time you walk anywhere.
-    //
-    // THE PLAYER CANNOT FALL THROUGH WHATEVER IS MISSING. placeOnGround asks
-    // VoxelTerrain, which is a generator and answers everywhere; the chunks are
-    // the visuals and the colliders. So the budget trades a moment of far field
-    // for a frame time, and never trades away the floor.
-    bool primeBudgeted(Vec3 camPos, double maxMs) {
-        const auto t0 = std::chrono::steady_clock::now();
-        update(camPos, 0, false);
-        // THE DETAIL ONLY -- the far ring streams in behind the first frame,
-        // outward from the player. See primeBlocking.
-        while (mesher_.inFlightNear() > 0 || !requested_.empty()) {
-            if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
-                    .count() > maxMs)
-                return false;
-            if (!update(camPos, 48, false, 256))
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-        drainCompactions(true);
-        rebuildTlas();
-        return true;
-    }
 
-    // V2_PRONG_CHECK: every resident tree placement whose model is a prong form
-    // (ChunkMesher::pineProngs -- candelabra, spike or broken top; a snowy copy
-    // counts as its bare slot). Should print 0. (2026-09-27, the third report.)
-    void prongCheck() const {
-        long long trees = 0, prongs = 0;
-        const int sb = mesher_.snowBase_, sc = mesher_.snowCount_;
-        for (const auto &kv : chunks_)
-            for (const DecorAt &d : kv.second.decorAt) {
-                if (d.kind != 0) continue;
-                ++trees;
-                int m = int(d.index);
-                if (sc > 0 && m >= sb && m < sb + sc) m -= sb;
-                if (m < mesher_.birchBase && ChunkMesher::pineProngs(m)) ++prongs;
-            }
-        std::printf("prong check: %lld of %lld resident tree placements are prong forms\n", prongs, trees);
-    }
 
     void primeBlocking(Vec3 camPos) {
         beginPrime(camPos);
         finishPrime(camPos);
     }
-    // -- THE PRIME IN TWO HALVES (user 2026-09-29, the boot-time pass) -------
-    //
-    // beginPrime asks for the ring and returns at once; the mesher's workers
-    // build it while the caller does something else, and finishPrime adopts
-    // what they made and waits for the rest. The boot puts the tracer, the
-    // GPU systems and every creature's model load between the two -- ~5 s of
-    // main-thread work that needs no chunk -- where the prime used to be 4 s
-    // of this thread waiting on the workers. Nothing is adopted until
-    // finishPrime, so nothing in between may expect a resident chunk.
+    // THE PRIME: nothing streams in since the terrain went (2026-10-09) -- one
+    // pass of update for the compactions, then the top level
+    bool primeBudgeted(Vec3 camPos, double maxMs) {
+        (void)maxMs;
+        update(camPos, 0, false);
+        drainCompactions(true);
+        rebuildTlas();
+        return true;
+    }
     void beginPrime(Vec3 camPos) {
-        mesher_.setNearFirst(true);
         primingBlocking_ = true;
         update(camPos, 0, false);
         primingBlocking_ = false;
@@ -9429,7 +9038,7 @@ class World {
 
     ref<Device> device_;
     RenderContext *ctx_ = nullptr;
-    ChunkMesher mesher_;
+    EditStore edits_;   // what was dug -- empty since the terrain went (2026-10-09); the probes read it
     TriPool pool_;
     size_t poolStreamUnits_ = 0;
     // MinimizeMemory for a build, when set. TRIED on the static models
@@ -10324,67 +9933,8 @@ class World {
     // cell), and what has been asked for (and at which cell). Keyed by the
     // same chunkKey as the near ring -- a key can be in both at once, which is
     // what lets the far form stay until the near one arrives.
-    std::map<long long, FarChunk> far_;
-    // -- THE HORIZON (2026-10-01) -- see updateHorizon --------------------------
-    struct HorizonSub {
-        Blas blas;
-        uint32_t triOffset = TriPool::kInvalid;
-        size_t tris = 0;
-    };
-    struct HorizonTile {
-        int level = 0, tx = 0, tz = 0, step = 0;
-        HorizonSub sub[4];
-    };
-    struct HorizonJob {
-        long long key = 0;
-        int level = 0, tx = 0, tz = 0, step = 0;
-        float d2 = 0.0f;
-    };
-    struct HorizonDone {
-        HorizonJob job;
-        HorizonMesh mesh;
-    };
-    // Two threads of its own: a tile is 4-17k height samples, and the chunk
-    // mesher's workers are the near ring's -- the horizon never waits on them
-    // or makes them wait.
-    struct HorizonWorker {
-        std::mutex mu;
-        std::condition_variable cv;
-        std::vector<HorizonJob> jobs;
-        std::vector<HorizonDone> done;
-        bool quit = false;
-        std::vector<std::thread> th;
-        ~HorizonWorker() {
-            {
-                std::lock_guard<std::mutex> l(mu);
-                quit = true;
-            }
-            cv.notify_all();
-            for (std::thread &t : th)
-                if (t.joinable()) t.join();
-        }
-    };
-    // THE HORIZON'S STATE, AS ONE OBJECT (2026-10-04) -- the tiles past the far
-    // ring, what is wanted and asked of them, what is drawn, and the two threads
-    // that mesh them. Its code is updateHorizon / horizonThread in world_far.cpp.
-    // Declared where its members were, so `work` is still joined before
-    // `terrain` (declared above) dies.
-    struct HorizonState {
-        std::unordered_map<long long, HorizonTile> tiles;
-        std::unordered_map<long long, int> want;     // key -> the step it should be at
-        std::unordered_map<long long, int> asked;    // key -> the step asked for
-        std::vector<std::pair<long long, int>> draw; // (key, sub) planned into the TLAS
-        int cx = INT_MIN, cz = INT_MIN;
-        size_t tris = 0;
-        float x0 = -1e30f, x1 = 1e30f, z0 = -1e30f, z1 = 1e30f;   // the measured world
-        HorizonWorker work;   // declared after `terrain`: joined before it dies
-        bool adopted = false;   // set by updateHorizon's adopt loop for its own return
-    } horizon_;
-    std::unordered_map<long long, int> farWanted_;
-    std::unordered_map<long long, int> farRequested_;
     // The subset of farWanted_ that is a placeholder inside the detail disc --
     // dropped (and no longer wanted) the moment its detail chunk is resident.
-    std::unordered_set<long long> farInner_;
     bool primingBlocking_ = false;   // see primeBlocking
     size_t farTris_ = 0;
     bool lingerCheck_ = false;   // a rering happened: re-ask the lingerers
@@ -10786,7 +10336,6 @@ class World {
     bool relocateBlas(Blas &b, int cls, int avoid);
     uint64_t lastDefragFrame_ = 0;
     double bladeRecMs_ = 0.0, bladeUpMs_ = 0.0;   // this update's blade builds, split (V2_DEBRIS_PROF)
-    std::vector<ChunkBuild> farGraveyard_;        // stale far results, freed a few a frame -- see sweepFar
 
     // -----------------------------------------------------------------------
     // THE COMPACTED SIZE, EMITTED WHERE THE CPU CAN READ IT WITHOUT WAITING.
@@ -11034,19 +10583,8 @@ class World {
     // (`direct`), held models (their own generation check) and owner-less
     // loose builds answer false and keep their own rules.
     bool staleChunkBuild(const PendingCompact &p) const {
-        if (p.direct || p.held >= 0 || p.flyer >= 0 || p.key == kNoOwner) return false;
-        if (p.horizonSub >= 0) {
-            const auto it = horizon_.tiles.find(p.key);
-            return it == horizon_.tiles.end() || it->second.sub[p.horizonSub].blas.as.get() != p.staged.as.get();
-        }
-        if (p.farRing) {
-            const auto it = far_.find(p.key);
-            return it == far_.end() || it->second.blas.as.get() != p.staged.as.get();
-        }
-        const auto it = chunks_.find(p.key);
-        if (it == chunks_.end()) return true;
-        const Blas &cur = p.part == 1 ? it->second.grassBlas : it->second.blas;
-        return cur.as.get() != p.staged.as.get();
+        (void)p;
+        return false;   // no chunk builds since the terrain went (2026-10-09)
     }
 
     // -----------------------------------------------------------------------
@@ -11404,67 +10942,6 @@ class World {
     // boundary, so the scatter can weight the draw between them.
     void loadMushrooms();
 
-    // -----------------------------------------------------------------------
-    // v1's DESERT: NINE CACTI AND SIX SCRUB BUSHES.
-    //
-    // (user 2026-09-19: "import the desert assets from v1".)
-    //
-    // The same files that engine reads, out of the same folders -- they have
-    // been sitting in game/assets/foilage beside the pines since the asset tree
-    // was shared, and nothing in v2 had ever loaded them.
-    //
-    // /*solidify=*/true, for the mushroom's reason: a tool can cut into these,
-    // so the inside has to be something. A sealed voxel takes the commonest
-    // palette entry among its solid neighbours, so a cactus fills with cactus.
-    //
-    // ONLY WHEN THERE IS A DESERT TO PUT THEM IN. --pine and --birch pin the
-    // world and these would be fifteen model sets and their colours registered
-    // for a band that cannot be reached. terrain.desert() is true unless
-    // something else is pinned, which is the same test the oaks take.
-    //
-    // A MISSING FILE IS A WARNING, NOT A FAILURE -- loadModelSet's own rule. A
-    // desert with six cacti instead of nine is a desert.
-    // -----------------------------------------------------------------------
-    // -----------------------------------------------------------------------
-    // v1's BUSH, IN BLOSSOM -- the cherry wood's own scrub.
-    //
-    // (user 2026-09-19: "in the cherry forest I want you to load in the bush.
-    //  make the color in the push pink. I believe they are currently blue or
-    //  red, double check. they are located in the v1 oak forest".)
-    //
-    // CHECKED, AND THEY ARE RED. The six models under foilage/desert_shrub
-    // wear one bloom ramp -- (227,61,89) through (243,130,153), with a single
-    // (255,203,127) highlight -- and 5.vox and 6.vox have no bloom at all,
-    // they are pure green. Not blue.
-    //
-    // THE SAME SIX FILES THE DESERT ALREADY LOADS, and that is v1's own
-    // arrangement rather than a saving: over there one set of shrub models is
-    // dealt two colour ramps (SHRUBC and SHRUBF in assets/bow.js -- "the first
-    // four are the GREEN ramp and the last six the FLOWER ramp"), so the bush
-    // in the oak wood and the scrub in the sand are the same plant painted
-    // differently. This is that idea with the blossom's palette.
-    //
-    // bloomBase DOES THE RECOLOUR AND NOTHING ELSE IS NEEDED: it claims the
-    // chromatic non-green entries -- which is exactly the bloom -- and maps
-    // them onto mat::CPINK_0.. by luminance, leaving all eight greens as
-    // authored. The leaves stay leaves and the flowers turn.
-    //
-    // APPENDED AFTER the desert's copy, so shrubs_ is [0, shrubCherry0) red
-    // and [shrubCherry0, size) pink; the scatter shifts by that base in the
-    // blossom exactly as it does for the stones.
-    // -----------------------------------------------------------------------
-    void loadCherryBush() {
-        if (!terrain.cherry()) return;
-        mesher_.shrubCherry0 = int(shrubs_.size());
-        std::vector<std::string> bush;
-        for (int i = 1; i <= 6; ++i)
-            bush.push_back(shrubDir + "/" + std::to_string(i) + ".vox");
-        loadModelSet(bush, &shrubs_, true, /*quiet=*/true, 0u, false, 0, nullptr, mat::AIR,
-                     /*solidify=*/true, /*matchTol=*/Palette::kModelMatch,
-                     /*bloomBase=*/mat::CPINK_0);
-        std::printf("  cherry   %d bushes, the scrub in blossom\n",
-                    int(shrubs_.size()) - mesher_.shrubCherry0);
-    }
 
     // THE SIERRA'S CHAPARRAL -- kind 9, grown at load (shrubgen.h) and only in
     // a world that asks for it (VoxelTerrain::sierraShrubs). Authored colours,
@@ -11478,44 +10955,7 @@ class World {
     // own now, so these take nothing shared and the wood stays as it was.
     void loadChaparral();
 
-    // The swamp's understory -- dwarf palmetto, buttonbush -- appended to the
-    // shrubs (decor kind 8). See ChunkMesher::swampSmallSlot.
-    void loadSwampUnderstory() {
-        mesher_.swampShrubBase = int(shrubs_.size());
-        mesher_.swampShrubCount = 0;
-        if (!terrain.hasSwampMap() || !genModels_.count(swampShrubPath(0))) return;
-        std::vector<std::string> paths;
-        for (int i = 0; i < swampgen::kShrubCount; ++i) paths.push_back(swampShrubPath(i));
-        privateOnly_ = true;
-        loadModelSet(paths, &shrubs_, true, false, 0u, false, 0, nullptr, mat::AIR,
-                     /*solidify=*/true, /*matchTol=*/Palette::kModelMatch,
-                     /*bloomBase=*/mat::AIR, /*bloomCount=*/mat::CPINK_COUNT,
-                     /*mossBase=*/mat::GRASS_0, /*revoxel=*/false, /*conifer=*/false);
-        privateOnly_ = false;
-        if (int(shrubs_.size()) - mesher_.swampShrubBase == swampgen::kShrubCount)
-            mesher_.swampShrubCount = swampgen::kShrubCount;
-        std::printf("  swamp    %d understory (dwarf palmetto, buttonbush)\n", mesher_.swampShrubCount);
-    }
 
-    // The arctic's winter shrubs -- willow and dwarf birch, leafless, snow
-    // caught in them -- appended to the shrubs (decor kind 8). Planted only at
-    // the point cloud's own shrubs: see ChunkMesher::arcticShrubPlant.
-    void loadArcticShrubs() {
-        mesher_.arcticShrubBase = int(shrubs_.size());
-        mesher_.arcticShrubCount = 0;
-        if (!terrain.hasArcticMap() || !genModels_.count(arcticShrubPath(0))) return;
-        std::vector<std::string> paths;
-        for (int i = 0; i < arcticgen::kShrubCount; ++i) paths.push_back(arcticShrubPath(i));
-        privateOnly_ = true;
-        loadModelSet(paths, &shrubs_, true, false, 0u, false, 0, nullptr, mat::AIR,
-                     /*solidify=*/true, /*matchTol=*/Palette::kModelMatch,
-                     /*bloomBase=*/mat::AIR, /*bloomCount=*/mat::CPINK_COUNT,
-                     /*mossBase=*/mat::GRASS_0, /*revoxel=*/false, /*conifer=*/false);
-        privateOnly_ = false;
-        if (int(shrubs_.size()) - mesher_.arcticShrubBase == arcticgen::kShrubCount)
-            mesher_.arcticShrubCount = arcticgen::kShrubCount;
-        std::printf("  arctic   %d winter shrubs (willow, dwarf birch)\n", mesher_.arcticShrubCount);
-    }
 
     void loadDesert();
 
@@ -11570,7 +11010,14 @@ class World {
     // VOXEL coordinates -- the inverse of the instance makeInstance would make.
     void structureHoloRows(const Placement &p, float rows[12]) {
         V6Instance info{};
-        const RtInstanceDesc inst = makeInstance(p, &info, nullptr);
+        // the model's quarter turn about its column, as makeInstance laid it (no
+        // decor band since the terrain went: the transform is made here)
+        (void)info;
+        static const float kRot[4][9] = {{1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, 1, 0, 1, 0, -1, 0, 0},
+                                         {-1, 0, 0, 0, 1, 0, 0, 0, -1}, {0, 0, -1, 0, 1, 0, 1, 0, 0}};
+        RtInstanceDesc inst = {};
+        writeTransform(inst, kRot[p.yaw & 3], float(p.ci) * VOXEL_M, float(p.h + p.yOff - p.extraSink) * VOXEL_M,
+                       float(p.cj) * VOXEL_M);
         // world = R * local + T, local in metres; voxel = local / VOXEL_M
         for (int r = 0; r < 3; ++r) {
             float tdot = 0.0f;
@@ -11588,11 +11035,7 @@ class World {
         PlacedStructure ps;
         ps.p = p;
         ps.key = chunkKey(floorDiv(p.ci, CHUNK_VOX), floorDiv(p.cj, CHUNK_VOX));
-        placed_.push_back(ps);
-        if (auto it = chunks_.find(ps.key); it != chunks_.end()) {
-            appendStructure(it->second, placed_.back());
-            rebuildTlas();
-        }
+        placed_.push_back(ps);   // (nothing to draw it into since the terrain went)
     }
 
     // Ctrl+Z: take the newest one away. Hidden in place (mask and collider),
@@ -11777,7 +11220,7 @@ class World {
     // writes only genModels_ and the chaparral counts, which nothing reads
     // before build.
     void prefetchGenerated() {
-        if (!genPrefetch_.valid()) genPrefetch_ = std::async(std::launch::async, [this] { generateModels(); });
+        // (no generated models since the terrain went)
     }
 
   private:
@@ -12156,7 +11599,6 @@ public:
         prefCz_ = floorDiv(int(floorf(z / VOXEL_M)), CHUNK_VOX);
         prefR_ = maxi(0, radiusChunks);
         prefFar_ = withFar;
-        if (primed_) rering(lastCx_, lastCz_);
     }
     void clearPrefetch() { prefR_ = 0; prefFar_ = false; }
     // WHAT ONE RESIDENT DETAIL CHUNK COSTS, measured: the compacted structures'
@@ -12183,21 +11625,6 @@ public:
         if (!asHeap_ || chunks_.empty()) return 0.0;
         return double(asHeap_->live) / double(chunks_.size());
     }
-    // Far chunks of the destination's far ring with no form resident yet --
-    // neither a far form nor the detail. 0 when not prefetching far.
-    int prefetchFarMissing() const {
-        if (prefR_ <= 0 || !prefFar_ || farChunks <= prefR_) return 0;
-        const int F = prefFarR(), pin = maxi(0, prefR_ - kFarMargin), pin2 = pin * pin, F2 = F * F;
-        int n = 0;
-        for (int j = -F; j <= F; ++j)
-            for (int i = -F; i <= F; ++i) {
-                const int d2 = i * i + j * j;
-                if (d2 > F2 || d2 <= pin2) continue;
-                const long long k = chunkKey(prefCx_ + i, prefCz_ + j);
-                if (!far_.count(k) && !chunks_.count(k)) ++n;
-            }
-        return n;
-    }
     int prefetchFarTotal() const {
         if (prefR_ <= 0 || !prefFar_ || farChunks <= prefR_) return 0;
         return int(discChunks(prefFarR()) - discChunks(maxi(1, prefR_ - kFarMargin)));
@@ -12218,7 +11645,7 @@ public:
     void setNearRadius(int r, bool now = true) {
         const int was = nearRadius();
         nearR_ = maxi(0, r);
-        if (now && primed_ && nearRadius() != was) rering(lastCx_, lastCz_);   // ...which re-rings the far ring too
+        (void)was, (void)now;   // (no ring to re-ask since the terrain went)
     }
     int nearRadius() const { return maxi(1, nearR_ > 0 ? mini(nearR_, viewChunks) : viewChunks); }
     // Chunks of the destination's disc not resident yet; 0 when it is all in
@@ -12265,10 +11692,9 @@ public:
                       "uncompacted %.0f  chunks %zu near / %zu far",
                       slab / mb, live / mb, pools / mb, double(vertPool_.bytes()) / mb, double(idxPool_.bytes()) / mb,
                       double(scratchPool_.bytes()) / mb, double(rawPool_.bytes()) / mb, double(pool_.capacityUnits() * 2) / mb,
-                      double(pool_.usedUnits() * 2) / mb, double(uncompactedBytes()) / mb, chunks_.size(), far_.size());
+                      double(pool_.usedUnits() * 2) / mb, double(uncompactedBytes()) / mb, size_t(0), size_t(0));
         return buf;
     }
-    bool streamingBusy() { return !requested_.empty() || !farRequested_.empty() || mesher_.inFlight() > 0; }
 private:
 
     bool rering(int cx, int cz);
@@ -12300,32 +11726,6 @@ private:
     }
     bool reringFar(int cx, int cz);
 
-    // -----------------------------------------------------------------------
-    // ADOPT A BATCH OF FAR CHUNKS. adoptMany's shape, without the parts a far
-    // chunk has no use for: no colliders, no damage, no water ring.
-    //
-    // A TREE THAT WAS FELLED NEAR STAYS FELLED FAR. The far scatter is the near
-    // one filtered, and ChunkBuild::farSlot says which near slot each kept
-    // placement was, so fellSlots_ and hiddenScatter_ -- keyed by (chunk, slot)
-    // -- apply unchanged.
-    // -----------------------------------------------------------------------
-    // A near chunk outside the disc stays while the far ring wants its key and
-    // has not yet got a far form for it with geometry resident.
-    bool nearMustLinger(long long key, int cx, int cz) const {
-        const int R = nearRadius(), F = farChunks;
-        if (F <= R) return false;
-        // NOT WHILE A [G] LOADS: lingering kept the player's old ring resident
-        // for the whole load -- two rings, over the video memory budget. The
-        // far forms are asked for fast then (kHopFarBudget), so the gap past
-        // the held disc is a fraction of a second.
-        if (nearR_ > 0) return false;
-        const int kcz = int(int32_t(uint32_t(key) & 0x1fffffu) << 11) >> 11;
-        const int kcx = int((key ^ (long long)kcz) >> 21);
-        const int di = kcx - cx, dj = kcz - cz;
-        if (di * di + dj * dj > F * F) return false;   // beyond the far ring: nothing is coming
-        const auto f = far_.find(key);
-        return f == far_.end();
-    }
 
     // -----------------------------------------------------------------------
     // THE HORIZON (2026-10-01) -- land past the far ring, kilometres of it.
@@ -12348,10 +11748,9 @@ private:
     static long long horizonKey(int level, int tx, int tz) {
         return ((long long)level << 56) ^ ((long long)(uint32_t(tx) & 0xFFFFFFu) << 28) ^ (long long)(uint32_t(tz) & 0xFFFFFFFu);
     }
-    size_t horizonTris() const { return horizon_.tris; }
-    size_t horizonTiles() const { return horizon_.tiles.size(); }
+    size_t horizonTris() const { return 0; }
+    size_t horizonTiles() const { return 0; }
 
-    void horizonThread();
 
     // `rebuilding`: the TLAS is being rebuilt this frame anyway. A horizon tile
     // is adopted ONLY then (or every eighth frame, so a still camera fills),
@@ -12364,13 +11763,7 @@ private:
     // crossing, and the far form they wait for lands between crossings.
     bool settleLingering();
 
-    void adoptFar(std::vector<ChunkBuild> &&batch);
 
-    // NOTHING IS COPIED HERE ANY MORE. This used to build a vector of MESHES
-    // to hand to the batch builder -- about seven megabytes a chunk of
-    // positions and indices, memcpy'd on the frame's own thread purely to pass
-    // them to something that reads them once and never keeps them.
-    void adoptMany(std::vector<ChunkBuild> &&batch);
 
     // The colour table a model's ids mean -- 0 for the shared one. See the
     // note in spawnDebris.
@@ -12395,19 +11788,6 @@ private:
         return v[size_t(index) % v.size()];
     }
 
-    // The instance the renderer draws, the record the shader reads, and --
-    // through `solidOut` -- the collider the player walks into. ONE function on
-    // purpose: the collider is read back out of the transform this just wrote,
-    // so there is no second copy of the placement arithmetic that could drift
-    // away from the first.
-    // A kind-9 slot that is SOLID -- a fallen log or a stump (borealgen's, the
-    // Sierra's) -- rather than a plant you push through. One answer for the
-    // adopt (walk-through or not) and makeInstance (standable).
-    bool chaparralSolid(int index) const {
-        if (index < 0 || size_t(index) >= mesher_.chaparralSpecies.size()) return false;
-        const int sp = mesher_.chaparralSpecies[size_t(index)];
-        return borealgen::bgSolid(sp) || oakfloorgen::ofSolid(sp) || islandfloorgen::ifSolid(sp);
-    }
     RtInstanceDesc makeInstance(const Placement &p, V6Instance *info, Solid *solidOut);
 
     // -----------------------------------------------------------------------

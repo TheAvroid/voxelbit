@@ -814,11 +814,10 @@ void World::felledCensus(Physics &ph, double nowMs, float x, float z, float r, s
             }
         }
     const int ccx = floorDiv(int(floorf(x / VOXEL_M)), CHUNK_VOX), ccz = floorDiv(int(floorf(z / VOXEL_M)), CHUNK_VOX);
-    if (const auto f = far_.find(chunkKey(ccx, ccz)); f != far_.end()) standFar = int(f->second.decorDesc.size());
     char buf[320];
     std::snprintf(buf, sizeof(buf), "whole %d, pieces %d, unseen %d, other %d; STANDING tree instances on the "
                   "spot %d, %ld tris (far chunk resident: %s, %d placements); parent %d retiring %d",
-                  whole, pieces, unseen, other, standNear, standTris, far_.count(chunkKey(ccx, ccz)) ? "yes" : "no", standFar,
+                  whole, pieces, unseen, other, standNear, standTris, "no", standFar,
                   shatterParent_, shatterRetire_);
     *out = std::string(buf) + wholes;
 }

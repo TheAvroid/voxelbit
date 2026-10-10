@@ -174,7 +174,7 @@
   private:
     Options opt_;
     // Summits and lakes found in whatever window is loaded -- see world/poi.h.
-    PoiIndex poi_;
+
     World world_;
     Tracer tracer_;
     Dlss dlss_;
@@ -972,6 +972,9 @@
     static constexpr double kHuntIntervalMs = 1100.0;
     // HOW FAR A SHOT IS HEARD by the deer -- see Bunnies::hearShot. Past their
     // own flee sphere by a long way: a rifle is the loudest thing in the wood.
+    // where the player starts, and respawns, with no ground under them
+    // (VoxelTerrain::groundless, 2026-10-09)
+    static constexpr float kSpawnAirM = 60.0f;
     static constexpr float kShotHeardM = 60.0f;
     int huntAmmo_ = kHuntMag;
     // -- THE LAST RELOAD FRAME --swing-log REPORTED ------------------------

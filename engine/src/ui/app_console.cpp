@@ -40,7 +40,6 @@ std::vector<std::string> ForestApp::completions(const std::string &line) const {
         for (const World::LevelMap &m : world_.levelMaps()) pool.push_back(m.name);
         for (const BiomeName &bn : biomeNames()) pool.push_back(bn.name);
         if (world_.terrain.hasTropicsMap()) pool.push_back("tropics");
-        for (const PoiIndex::Poi &p : poi_.all()) pool.push_back(p.name);
         for (const LifeName &ln : lifeNames()) pool.push_back(ln.name);
     }
     // CASE-INSENSITIVE, for the same reason: runCommand lowercases both the
@@ -102,30 +101,13 @@ std::string ForestApp::runCommand(std::string line) {
         return windLine;
     }
 
-    // /remesh -- every resident chunk, near and far, meshed again by the
-    // code that is running NOW (user 2026-10-04, live reload). A live
-    // reload of world\ or voxel\ does this by itself (platform/
-    // livereload.h); this is for a terrain change made from anywhere else.
 #if V2_LIVE
     // /restart -- Ctrl+F8, typed: rebuild, then back here (see liveRestart)
     if (verb == "restart") {
         liveRestart();
         return "restarting -- back here after the rebuild";
     }
-    if (verb == "remesh") {
-        world_.retargetTerrain();
-        return "re-meshing the ground";
-    }
-    // /reloadterrain -- the HEIGHTS re-read from the .vbdem on disk, then
-    // re-meshed: a terrain tool (tools/tropics/*.py) run while the game is
-    // up shows without a restart. Heights only -- the cover (.vbcov) is
-    // processed and cached at load, and a change to it still needs one.
-    if (verb == "reloadterrain") {
-        if (!world_.terrain.reloadDemSamples(opt_.demPath))
-            return "could not re-read the heights (not a pinned world, or the file changed size)";
-        world_.retargetTerrain();
-        return "heights re-read from disk -- re-meshing the ground";
-    }
+    // (/remesh and /reloadterrain went with the terrain, 2026-10-09)
 #endif
 
     // /respawn IS [G], typed -- the same deferred hop (load there, then go;
@@ -232,41 +214,6 @@ std::string ForestApp::runCommand(std::string line) {
             std::snprintf(buf, sizeof(buf), "the shore -- %.0f, %.0f", wx, wz);
             return std::string(buf);
         }
-        // ------------------------------------------- A PLACE IN THE WINDOW
-        // Summits and lakes found in the loaded elevation data (world/poi.h),
-        // so this works in any window and cannot be wrong about where a
-        // thing is -- which recalled coordinates were, three times.
-        if (const PoiIndex::Poi *p = poi_.find(arg)) {
-            float sx = p->x, sz = p->z;
-            bool shore = false;
-            if (p->lake) {
-                // ---------------------------------- THE SHORE, NOT THE BED
-                // A lake entry's coordinate is a point ON the water, and
-                // teleportTo puts you on the ground under wherever it is
-                // handed -- which for a lake is the bed. So the arrival
-                // walks out to dry land first, exactly as /locate <fish>
-                // does, and the reach is this lake's own size: the default
-                // 400 m never leaves a reservoir four kilometres wide.
-                const float sh = maxf(1.0f, world_.terrain.dem().shrink());
-                shore = standNear(p->x, p->z, 2.0f, &sx, &sz,
-                                  p->radiusM / sh * 1.6f + 60.0f);
-                if (!shore) { sx = p->x; sz = p->z; }
-            }
-            teleportTo(sx, sz);
-            // Set down beside a lake facing away from it is not being taken
-            // to the lake.
-            if (shore) lookAt(Vec3(p->x, pos_.y, p->z));
-            char buf[220];
-            if (p->lake)
-                std::snprintf(buf, sizeof(buf),
-                              "%s -- a lake %.1f km across at %.0f m above sea level%s",
-                              p->name.c_str(), p->radiusM * 2.0f / 1000.0f, p->m,
-                              shore ? ", you are on its shore" : "");
-            else
-                std::snprintf(buf, sizeof(buf), "%s -- a summit at %.0f m above sea level",
-                              p->name.c_str(), p->m);
-            return std::string(buf);
-        }
         // THE TROPICS (2026-10-01) is a join block with no Biome of its own:
         // /tp tropics lands where the [G] menu's "tropics" does.
         if ((arg == "tropics" || arg == "tropic" || arg == "hawaii" || arg == "kualoa" || arg == "oahu") &&
@@ -369,13 +316,6 @@ std::string ForestApp::runCommand(std::string line) {
             // 200 m of margin so the arrival still has a view disc of real
             // ground around it rather than a horizon of held edge.
             // (nearestStand already clamps its own candidates.)
-            if (world_.terrain.usingDem() && !stand) {
-                const float half = maxf(0.0f, 0.5f * world_.terrain.dem().spanX() - 200.0f);
-                const float halfZ = maxf(0.0f, 0.5f * world_.terrain.dem().spanZ() - 200.0f);
-                const float ox = world_.terrain.dem().originX();
-                tx = clampf(tx, ox - half, ox + half);
-                tz = clampf(tz, -halfZ, halfZ);
-            }
             const float was[2] = {pos_.x, pos_.z};
             teleportTo(tx, tz);
             char buf[200];

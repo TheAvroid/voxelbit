@@ -540,8 +540,7 @@ void ForestApp::tickShoreProbe() {
         const int wl = t.lakeLineAt(px, z, memo);
         std::printf("[shore] x %8.1f  height %7.2f  line %7.2f  water %d  sd %6.1f  raw %6.1f  top %u\n", double(px),
                     double(hv) * VOXEL_M, wl == VoxelTerrain::kNoWaterVox ? -1.0 : double(wl) * VOXEL_M,
-                    int(t.mappedWater(px, z)), double(t.cover().ok() ? t.cover().shoreDistance(px, z) : 0.0f),
-                    double(t.cover().ok() ? t.cover().shoreDistanceRaw(px, z) : 0.0f), unsigned(t.topMaterial(i, j, hv, 0, memo)));
+                    int(t.mappedWater(px, z)), 0.0, 0.0, unsigned(t.topMaterial(i, j, hv, 0, memo)));
     }
     std::fflush(stdout);
 }

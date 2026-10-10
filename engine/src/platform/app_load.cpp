@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
 #include "world/world_wind.h"
+#include "world/plantgen.h"   // the held wheat -- see generateWheat
 
 namespace v2 {
 
@@ -71,6 +72,11 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         opt_.demPath.clear();
         world_.terrain.forced = true;
     }
+    // THE TERRAIN IS RIPPED OUT (user 2026-10-09): the default world has no
+    // ground at all -- the player flies -- until the new voxel store plugs into
+    // VoxelTerrain (see `groundless`). --terrain-classic / the measured world
+    // still build the old ground for now.
+    world_.terrain.groundless = true;   // always: there is no terrain left to build (the old flags do nothing)
 
     showCoords_ = opt_.coords;
     world_.terrain.grassDensity = clampf(opt_.grass, 0.0f, 1.0f);
@@ -112,6 +118,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // ...or the horizon's, which goes on for kilometres past it (2026-10-01)
     world_.horizonM = opt_.horizonM;
     if (world_.horizonM > 0.0f) opt_.r.farEdge = maxf(opt_.r.farEdge, world_.horizonM);
+    if (world_.terrain.groundless) world_.farChunks = 0, world_.horizonM = 0.0f;   // nothing far either
     if (opt_.r.aerialSigma <= 0.0f) opt_.r.farEdge = 0.0f;   // --haze 0: see the world bare
     world_.terrain.grassMinRows = maxi(1, opt_.grassMin);
     world_.terrain.grassMaxRows = maxi(opt_.grassMin, opt_.grassMax);
@@ -120,248 +127,6 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // varied.
     world_.terrain.strandSeed = opt_.r.seed + 991u;
 
-    // THE DEM GOES ON BEFORE THE BUILD, for the same reason the scales do:
-    // build() generates chunks, and a chunk generated against the invented
-    // landform does not come back when the height field changes under it.
-    if (!opt_.demPath.empty()) {
-        if (world_.terrain.loadDem(opt_.demPath, opt_.demBaseM,
-                                   opt_.demScale, opt_.demExag)) {
-            world_.terrain.demDetailM = opt_.demDetail;
-            world_.terrain.demRoughM = opt_.demRough;
-            // The patch goes on AFTER the DEM, because it is rebased onto
-            // whatever the DEM says locally -- see world/inset.h.
-            if (!opt_.insetPath.empty()) {
-                if (world_.terrain.inset.load(opt_.insetPath, opt_.insetX,
-                                              opt_.insetZ, opt_.demScale))
-                    printf("[inset] %s  %dx%d at %.3f world m, %.0f m across,"
-                           " centred (%.0f, %.0f)\n",
-                           opt_.insetPath.c_str(), world_.terrain.inset.w(),
-                           world_.terrain.inset.h(),
-                           world_.terrain.inset.stepWorldM(),
-                           world_.terrain.inset.spanWorldM(),
-                           opt_.insetX, opt_.insetZ);
-                else
-                    printf("[inset] FAILED %s -- %s\n", opt_.insetPath.c_str(),
-                           world_.terrain.inset.err());
-            }
-            world_.terrain.stemDiv = opt_.stemDiv;
-            const DemField &d = world_.terrain.dem();
-            printf("[dem] %s  %dx%d  %.1f..%.1f m asl  relief %.1f m\n"
-                   "      1 world m = %.1f real m, vert x%.2f  ->  %.2f x %.2f km world, %.0f m of relief\n",
-                   opt_.demPath.c_str(), d.w(), d.h(), d.minM(), d.maxM(),
-                   d.reliefM(),
-                   d.shrink(), d.exag(),
-                   d.spanX() / 1000.0f, d.spanZ() / 1000.0f,
-                   d.aslToWorld(d.maxM()) - d.aslToWorld(d.minM()));
-            // THE DEFAULT SPAWN IS QUOTED IN REAL METRES FROM THE WINDOW
-            // CENTRE, so it names a PLACE in Colorado rather than a world
-            // coordinate. Shrinking the dataset moves every world
-            // coordinate but not the place, so it is converted here. Miss
-            // this and --dem-scale 6 throws the default spawn six times
-            // further out than the window is wide, onto the flat held-edge
-            // ground outside the data, which looks like the DEM failed to
-            // load. An explicit --cam-x/--cam-z is left alone: that one is
-            // a world coordinate because the user typed it as one.
-            if (!opt_.camGiven && d.shrink() != 1.0f) {
-                opt_.camX /= d.shrink();
-                opt_.camZ /= d.shrink();
-            }
-            // AFTER THE DEM, ALWAYS -- loadCover is handed the terrain's
-            // shrink, so a cover loaded first would be indexed at 1:1 and
-            // put every tree in the wrong place.
-            // BEFORE loadCover, because the ground ramp below is only
-            // published into the palette when the imagery is trusted for
-            // the ground -- see VoxelTerrain::coverGround.
-            world_.terrain.coverGround = opt_.coverGround;
-            // THE LIDAR'S TREES, beside the DEM when swiss2raw wrote any --
-            // see VoxelTerrain::LidarTree. After the DEM for its span and
-            // shrink; before World::build like everything the scatter reads.
-            {
-                std::string tp = opt_.demPath;
-                const size_t dot = tp.rfind(".vbdem");
-                if (dot != std::string::npos) {
-                    tp.replace(dot, 6, ".vbtrees");
-                    v2::loadMark("  terrain: DEM read");
-                    if (world_.terrain.loadLidarTrees(tp))
-                        printf("[trees] %s  %zu measured crowns\n", tp.c_str(),
-                               world_.terrain.lidarTreeCount());
-                    // AND WHICH SPECIES, from LANDFIRE (tools/evt2veg.py) --
-                    // optional; see VoxelTerrain::loadVeg.
-                    std::string vp = opt_.demPath;
-                    vp.replace(dot, 6, ".vbveg");
-                    if (world_.terrain.loadVeg(vp))
-                        printf("[veg] %s  %dx%d cells at %.0f m, %d groups (%s)\n", vp.c_str(),
-                               world_.terrain.vegMap()->width(), world_.terrain.vegMap()->height(),
-                               double(world_.terrain.vegMap()->cellM()), world_.terrain.vegMap()->groupCount(),
-                               world_.terrain.vegMap()->source().c_str());
-                }
-            }
-            v2::loadMark("  terrain: lidar trees and species map");
-            if (!opt_.coverPath.empty()) {
-                // The processed cover's code key: its source, when the exe
-                // can be vouched for -- see core/srcstamp.h. Empty keeps
-                // the build stamp.
-                v2::coverCodeStamp() = v2::sourceStamp(
-                    {{"engine/src/world/cover.h", "", ""},
-                     {"engine/src/world/dem.h", "", ""},
-                     // "\n" first: a marker must match a real line, never a
-                     // quotation of itself -- see World::genCodeStamp.
-                     {"engine/src/world/voxelworld.h", "\n    bool loadCover(const std::string &path) {",
-                      "\n    const CoverField &cover() const"}});
-                std::printf("[cover] cache keyed on %s\n", v2::coverCodeStamp().empty()
-                                                              ? "the build stamp (source not vouched for)"
-                                                              : v2::coverCodeStamp().c_str());
-                if (world_.terrain.loadCover(opt_.coverPath)) {
-                    v2::loadMark("  terrain: cover read");
-                    // THE BIRCH WOOD, if this measured forest has one --
-                    // after the cover (it reads the lakes and the rock) and
-                    // before World::build (the model sets and the scatter
-                    // read it). See VoxelTerrain::buildBirchMap.
-                    if (opt_.birchRegion && world_.terrain.forced) {
-                        // THE SEAMS COME FROM THE JOIN ITSELF when it says
-                        // where its blocks are (tools/vbjoin.cpp writes
-                        // forest.vbjoin): the oak block (Kettle Moraine,
-                        // 2026-09-27) grew the grid west and re-centred it,
-                        // so the old constant seam would sit in the wrong
-                        // block. No sidecar: --tahoe's own birchSeamX.
-                        float birchSeam = opt_.birchSeamX;
-                        std::string jp = opt_.demPath;
-                        const size_t jdot = jp.rfind(".vbdem");
-                        if (jdot != std::string::npos) jp.replace(jdot, 6, ".vbjoin");
-                        if (jdot != std::string::npos && world_.terrain.loadJoin(jp)) {
-                            std::printf("[join] %s:", jp.c_str());
-                            for (const auto &jb : world_.terrain.joinBlocks())
-                                std::printf("  %s (%s) x %.0f..%.0f", jb.name.c_str(), jb.role.c_str(), double(jb.x0),
-                                            double(jb.x1));
-                            std::printf("\n");
-                            if (const auto *bb = world_.terrain.joinBlock("birch")) birchSeam = bb->x1;
-                            // ...AND THE FALLBACK SPAWN FROM THE PINE BLOCK: Tahoe's 7 ha lake is
-                            // 416 m east of its block's centre, wherever the join put the block
-                            // (the oak block moved it from +2500 to +5000, 2026-09-27).
-                            if (const auto *pb = world_.terrain.joinBlock("pine"))
-                                if (opt_.camPlace && !opt_.camGiven) opt_.camX = 0.5f * (pb->x0 + pb->x1) + 416.0f;
-                            // WEST TO EAST (2026-09-28): the swamp, then the desert, which
-                            // yields to it; the oak region yields to both.
-                            if (const auto *sb = world_.terrain.joinBlock("swamp")) {
-                                world_.terrain.buildSwampRegion(sb->x1);
-                                opt_.r.swampWaterX = sb->x1;   // its blackwater, see V6Params
-                            }
-                            if (const auto *db = world_.terrain.joinBlock("desert")) world_.terrain.buildDesertRegion(db->x1);
-                            // ...AND THE ARCTIC, EAST OF EVERYTHING (2026-09-29) -- its seam is its WEST edge.
-                            if (const auto *ab = world_.terrain.joinBlock("arctic")) world_.terrain.buildArcticRegion(ab->x0);
-                            // ...AND THE ISLAND, east of the pines across its strait (2026-10-01).
-                            if (const auto *ib = world_.terrain.joinBlock("tropics")) {
-                                world_.terrain.buildTropicsRegion(ib->x0);
-                                opt_.r.tropicsWaterX = ib->x0;   // its Gulf water, see V6Params
-                            }
-                            if (const auto *ob = world_.terrain.joinBlock("oak")) world_.terrain.buildOakRegion(ob->x1);
-                        }
-                        world_.terrain.buildBirchRegion(birchSeam);
-                        v2::loadMark("  terrain: oak and birch regions");
-                    } else if (opt_.birchWood > 0.0f && world_.terrain.forced) {
-                        const auto tb = std::chrono::steady_clock::now();
-                        world_.terrain.buildBirchMap(opt_.birchWood);
-                        std::printf("[birch] built in %.0f ms\n",
-                                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb).count());
-                    }
-                    const CoverField &cv = world_.terrain.cover();
-                    // BEFORE World::build, ALWAYS. A colour minted after it
-                    // renders flat 170-grey until the table is uploaded
-                    // again, and that failure looks like the ramp was never
-                    // set at all.
-                    // ...AND ONLY IF THE GROUND IS THE PICTURE'S. The ramp is
-                    // built from the window's bare-ground pixels, so under
-                    // --cover-water it would paint mat::GROUND_0..9 with
-                    // colours nothing is ever going to ask for -- and on a
-                    // window the classifier misreads, those ten entries are
-                    // the lavender the rock came out as.
-                    if (opt_.coverGround)
-                        world_.palette.setGroundBand(cv.ramp(), CoverField::kRamp);
-                    printf("[cover] %s  %dx%d  ground ramp #%02x%02x%02x .. #%02x%02x%02x\n",
-                           opt_.coverPath.c_str(), cv.w(), cv.h(),
-                           cv.ramp()[0], cv.ramp()[1], cv.ramp()[2],
-                           cv.ramp()[27], cv.ramp()[28], cv.ramp()[29]);
-                } else {
-                    printf("[cover] not loaded: %s\n",
-                           world_.terrain.cover().err());
-                }
-            }
-            // -- THE PUZZLE, CUT INTO THE GROUND ----------------------
-            //
-            // AFTER THE COVER, because the carve writes the channels and
-            // the island's sea into the cover's mask and rebuilds its shore
-            // planes; BEFORE the poi pass and World::build, because both
-            // read the ground as it will be played. See
-            // VoxelTerrain::carveWorld, a no-op on a pinned world.
-            //
-            // THE ISLAND IS LOADED AT kArcticShrink, not at the world's
-            // scale: it is the whole of Deception Island fitted to one
-            // piece. Only its heights are read (aslAt), so its own vertical
-            // mapping never reaches the ground.
-            if (!world_.terrain.forced) {
-                // THE GROUND PICKS THE BIOMES AND THE WATER'S LEVELS, from the
-                // heights as measured -- BEFORE the carve rewrites them -- and
-                // only then do the pinned spawns pin their pieces, because the
-                // clearance pass asks where each piece's water now is.
-                const int ranked = world_.terrain.assignBiomesByGround();
-                world_.terrain.buildWaterLevels();
-                printf("[puzzle] %d pieces ranked by their ground; rivers follow the low "
-                       "ground\n",
-                       ranked);
-                pinSpawnPieces();
-                DemField isle;
-                const bool haveIsle =
-                    !opt_.arcticDemPath.empty() &&
-                    isle.load(opt_.arcticDemPath, opt_.demBaseM, VoxelTerrain::kArcticShrink,
-                              1.0f);
-                if (!opt_.arcticDemPath.empty() && !haveIsle)
-                    printf("[arctic] FAILED to load %s: %s -- the arctic pieces keep the "
-                           "main DEM\n",
-                           opt_.arcticDemPath.c_str(), isle.err());
-                const auto t0 = std::chrono::steady_clock::now();
-                const VoxelTerrain::CarveReport c =
-                    world_.terrain.carveWorld(haveIsle ? &isle : nullptr);
-                const double ms = std::chrono::duration<double, std::milli>(
-                                      std::chrono::steady_clock::now() - t0).count();
-                if (c.ok) {
-                    const double n = double(world_.terrain.dem().w()) *
-                                     double(world_.terrain.dem().h());
-                    printf("[puzzle] carved in %.0f ms on %d threads: channel %.1f%%, coast "
-                           "%.1f%%, island %.1f%% land + %.1f%% sea; %ld lake cells dried\n",
-                           ms, c.threads, 100.0 * c.channel / n, 100.0 * c.coast / n,
-                           100.0 * c.arcticLand / n, 100.0 * c.arcticSea / n, c.lakesDried);
-                }
-                resolveArcticOpening();
-            }
-            // ------------------------------------ AFTER BOTH, NOT AFTER ONE
-            // This has now been in the wrong place twice. It started in
-            // the DEM block, which runs BEFORE the cover loads: the lake
-            // pass saw no water and the index came out as twelve summits
-            // and nothing else. Moving it into the cover block fixed the
-            // lakes and broke the peaks -- a window loaded with no
-            // --cover then got no places at all, when a summit needs only
-            // the heights. It belongs after BOTH, taking whatever each
-            // one has. Same ordering trap as the cover load itself: that
-            // one needs the shrink, this one needs the water.
-            // NOT THIS WINDOW'S OWN: the island, and the channels' sea --
-            // the channel network is one flat body spanning the window, and
-            // Lake Granby's published point falls inside its footprint.
-            v2::loadMark("  terrain: cover fixes, carve");
-            poi_.build(world_.terrain.dem(), world_.terrain.cover(),
-                       [this](float x, float z) {
-                           const VoxelTerrain &t = world_.terrain;
-                           if (!t.carved) return false;
-                           const VoxelTerrain::RegionHit h = t.regionAt(x, z);
-                           return h.self == Biome::Arctic ||
-                                  h.border < VoxelTerrain::kChannelHalfM + 4.0f;
-                       });
-            printf("[poi] %d places in the data (%d named)\n",
-                   int(poi_.all().size()), poi_.namedCount());
-        } else {
-            printf("[dem] FAILED to load %s: %s\n", opt_.demPath.c_str(),
-                   world_.terrain.dem().err());
-        }
-    }
     // NO MEASURED GROUND: the pins still name their woods on the hashed map.
     if (!world_.terrain.usingDem()) pinSpawnPieces();
     world_.sky.turbidity = opt_.turbidity;
@@ -397,7 +162,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // flags are final here and the spawn is not one of their inputs. See
     // World::prefetchGenerated. Not on the paths that never build a world.
     if (!opt_.groundStats) world_.prefetchGenerated();
-    if ((!opt_.outGiven || opt_.spawnPick) && !opt_.camGiven) chooseSpawn();
+    if ((!opt_.outGiven || opt_.spawnPick) && !opt_.camGiven && !world_.terrain.groundless) chooseSpawn();
     v2::loadMark("  spawn chosen");
     if (opt_.groundStats) { groundStats(); skyStats(); shutdown(0); return; }
 
@@ -463,22 +228,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // the ring's churn and a [G] destination's detail and near far ring
     // (7 slabs measured) -- see World::reserveAsHeadroom
     world_.reserveAsHeadroom(512ull << 20);
-    // the prime is done: the mesh workers leave the frame thread's cores -- see ChunkMesher
-    if (const int st = world_.steerMeshersToEfficiencyCores())
-        std::printf("  mesher   %d workers moved to the efficiency cores\n", st);
-    if (std::getenv("V2_PRONG_CHECK")) world_.prongCheck();
     std::printf(
         "  world    %.2f s since it was asked for -- %zu chunks of %.1f m resident, %.1f M tris, %zu instances\n",
         secondsSince(t0), world_.chunkCount(), CHUNK_M, world_.residentTris() / 1e6,
         world_.instanceCount());
-    if (world_.farChunkCount() > 0)
-        std::printf("  far      %zu chunks to %.0f m at %.1f m cells, %.1f M tris, %zu decor\n",
-                    world_.farChunkCount(), world_.farChunks * CHUNK_M,
-                    world_.farStep * VOXEL_M, world_.farTris() / 1e6, world_.farDecorCount());
-    if (world_.farChunkCount() > 0)
-        std::printf("           %zu trees, %zu rocks, %zu cacti, %zu chaparral\n",
-                    world_.farDecorOfKind(0), world_.farDecorOfKind(1),
-                    world_.farDecorOfKind(7), world_.farDecorOfKind(9));
     // The hive count is only interesting in the birch wood, and printing
     // "0 hives" in the pine one would read as a fault rather than as a
     // species that does not have them.
@@ -1473,8 +1226,14 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // spawn was "blocked" (wet), stepped clear of the ORIGIN, and written
     // back over camX: the player opened beside x 0, z 0 wherever the spawn
     // had been chosen.
-    player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
-    nudgeOutOfSolids();
+    if (world_.terrain.groundless) {
+        // NO GROUND: in the air, flying, kSpawnAirM up
+        player_.fly = true;
+        player_.pos = Vec3(opt_.camX, kSpawnAirM, opt_.camZ);
+    } else {
+        player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
+        nudgeOutOfSolids();
+    }
     pos_ = player_.eyePosition();
     yaw_ = opt_.yaw;
     pitch_ = opt_.pitch;

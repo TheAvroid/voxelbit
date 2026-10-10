@@ -434,9 +434,7 @@ void ForestApp::resolveArcticOpening() {
     // where the ice is (assignBiomesByGround), so the opening follows it.
     int cx = 0, cz = 0;
     float mx = kArcticAnchorX, mz = kArcticAnchorZ;
-    const float lim = t.usingDem()
-                          ? maxf(0.0f, 0.5f * minf(t.dem().spanX(), t.dem().spanZ()) - 700.0f)
-                          : 1e9f;
+    const float lim = 1e9f;   // (no DEM since the terrain went)
     if (!t.nearestPiece(Biome::Arctic, 0.0f, 0.0f, lim, &mx, &mz, &cx, &cz))
         t.nearestSite(kArcticAnchorX, kArcticAnchorZ, &cx, &cz);
     VoxelTerrain::pieceCentre(cx, cz, &mx, &mz);
@@ -459,10 +457,6 @@ bool ForestApp::touchingCactus() const {
         // damage ... the brush in the desert is causing damage as well").
         // The measured desert's kind 7 also holds the ocotillo -- a vase
         // of whips that reads as brush -- and a dead saguaro's bare ribs.
-        {
-            const int sp = world_.cactusSpeciesOf(s.modelIndex);
-            if (sp == desertgen::kDgOcotillo || sp == desertgen::kDgSaguaroRibs) continue;
-        }
         if (solidBoxOverlap(s, player_.pos.x, feet, player_.pos.z, head,
                             player_.halfWidth + kCactusReachM, VOXEL_M))
             return true;

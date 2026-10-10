@@ -374,21 +374,8 @@ void World::finishCompact(PendingCompact &p, CompactGroup &grp) {
         // been rebuilt. Dropping it costs a buffer and a descriptor and
         // nothing else ever knew about it -- the same argument the chunk
         // branch below makes for an evicted chunk.
-    } else if (p.horizonSub >= 0) {
-        auto it = horizon_.tiles.find(p.key);
-        if (it != horizon_.tiles.end()) it->second.sub[p.horizonSub].blas = std::move(b);
-    } else {
-        // The chunk may have been evicted while this was in flight, in
-        // which case the compacted structure is simply dropped -- it is a
-        // buffer and a descriptor, and nothing else ever knew about it.
-        if (p.farRing) {
-            auto it = far_.find(p.key);
-            if (it != far_.end()) it->second.blas = std::move(b);
-        } else {
-            auto it = chunks_.find(p.key);
-            if (it != chunks_.end()) (p.part == 1 ? it->second.grassBlas : it->second.blas) = std::move(b);
-        }
     }
+    // (the horizon, far-ring and chunk hand-backs went with the terrain, 2026-10-09)
 }
 
 bool World::drainCompactions(bool force, int maxItems) {
@@ -490,9 +477,7 @@ bool World::drainCompactions(bool force, int maxItems) {
             // are the only two writers. Anything else is history: the copy
             // is not made, which also saves the buffer and the copy it cost.
             const bool stale = staleChunkBuild(p);
-            if (stale)
-                ++((p.farRing ? far_.count(p.key) : chunks_.count(p.key)) ? prof_.staleCompactions
-                                                                      : prof_.evictedCompactions);
+            if (stale) ++prof_.staleCompactions;
             const bool wanted =
                 !stale && (compactAll || !(p.key == kNoOwner && !p.direct && p.held < 0 && p.flyer < 0));
             // -- A SWAY PIECE ASKS FOR NO REBUILD (2026-10-05, "optimize the
@@ -522,7 +507,6 @@ bool World::drainCompactions(bool force, int maxItems) {
         if (grp.sizeGpu && grp.sizeCpu) freeSizeBufs_.push_back({grp.sizeGpu, grp.sizeCpu});
         groups_.pop_front();
     }
-    if (swayMoved) refreshSwayAddresses();
     {   // V2_DRAIN_PROF: any drain over 4 ms, what it did (2026-10-06 1% lows pass)
         static const bool dp = std::getenv("V2_DRAIN_PROF") != nullptr;
         if (dp) {
@@ -533,83 +517,6 @@ bool World::drainCompactions(bool force, int maxItems) {
         }
     }
     return any;
-}
-
-auto World::recordHorizonBuild(const VoxMesh &m, long long key, int sub) -> Blas {
-    const auto t0 = std::chrono::steady_clock::now();
-    CompactGroup &grp = openGroup();
-    Staged g = recordBuild(m, &grp);
-    Blas raw;
-    raw.buffer = g.uncompacted;
-    raw.as = g.as;
-    raw.range = g.range;   // a slab range, when it got one -- freed when both let go
-    PendingCompact p;
-    p.staged = std::move(g);
-    p.key = key;
-    p.horizonSub = sub;
-    grp.epoch = epoch_;
-    grp.items.push_back(std::move(p));
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    buildMs_ += ms;
-    prof_.blasMs += ms;
-    ++prof_.blasCalls;
-    return raw;
-}
-
-auto World::recordChunkBuild(const VoxMesh &m, long long key, bool farRing, int part) -> Blas {
-    const auto t0 = std::chrono::steady_clock::now();
-    if (m.triCount() > bigTris_) {
-        bigTris_ = m.triCount(), bigFar_ = farRing;
-        // chunkKey is (cx << 21) ^ cz: cz is the low 21 bits, sign-extended
-        const long long cz = (long long)((unsigned long long)key << 43) >> 43;
-        bigCz_ = int(cz), bigCx_ = int((key ^ cz) >> 21);
-    }
-    CompactGroup &grp = openGroup();
-    Staged g = recordBuild(m, &grp);
-
-    Blas raw;
-    raw.buffer = g.uncompacted;
-    raw.as = g.as;
-    raw.range = g.range;   // a slab range, when it got one -- freed when both let go
-
-    PendingCompact p;
-    p.staged = std::move(g);
-    p.key = key;
-    p.farRing = farRing;
-    p.part = part;
-    grp.epoch = epoch_;
-    grp.items.push_back(std::move(p));
-
-    const double ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    buildMs_ += ms;
-    prof_.blasMs += ms;
-    ++prof_.blasCalls;
-    return raw;
-}
-
-void World::tickWaves(float dt) {
-    if (!wavesAnimate || mesher_.waveVoxMaxIsZero()) return;
-    waveClock_ += dt;
-    mesher_.waveTime.store(waveClock_, std::memory_order_relaxed);
-
-    // Collect the wet chunks once per cycle rather than every frame: the
-    // set only changes when the ring does.
-    if (waveRing_.empty() || waveCursor_ >= waveRing_.size()) {
-        waveRing_.clear();
-        for (const auto &kv : chunks_)
-            if (kv.second.hasWater) waveRing_.push_back({kv.second.cx, kv.second.cz});
-        waveCursor_ = 0;
-        if (waveRing_.empty()) return;
-    }
-    for (int n = 0; n < chunksPerTick && waveCursor_ < waveRing_.size(); ++n) {
-        const auto cc = waveRing_[waveCursor_++];
-        const long long k = chunkKey(cc.first, cc.second);
-        if (!chunks_.count(k)) continue;
-        if (requested_.count(k)) continue;  // already in flight
-        requested_.insert(k);
-        mesher_.request(cc.first, cc.second);
-    }
 }
 
 auto World::recordLooseBuild(const VoxMesh &m) -> Blas {
@@ -773,19 +680,7 @@ void World::defragAs(bool rebuilding) {
             const uint64_t len = b.range->len;
             if (relocateBlas(b, cls, cand)) ++moved, movedB += len;
         };
-        if (cls == AsSlabHeap::kClsFar) {
-            for (auto &kv : far_) move(kv.second.blas);
-        } else {
-            for (auto &kv : chunks_) {
-                Chunk &c = kv.second;
-                if (cls == AsSlabHeap::kClsNear) {
-                    move(c.blas);
-                } else {
-                    move(c.grassBlas);
-                    for (GrassPatch &p : c.grass) move(p.blas);
-                }
-            }
-        }
+        (void)move;   // nothing of the terrain left to move (2026-10-09)
         if (moved) tlasWanted_ = true;   // the addresses moved: rebuilt this frame, in refitTlas
     }
     H.cost.moved += moved;

@@ -683,9 +683,9 @@ float ForestApp::hopProgress() const {
     if (hop_.readyT >= 0.0)
         return (1.0f - kHopSettleShare) +
                kHopSettleShare * float(std::min(1.0, (nowSeconds() - hop_.readyT) / kHopSettleS));
-    const int total = world_.prefetchTotal() + world_.prefetchFarTotal();
+    const int total = world_.prefetchTotal();
     const float load = total > 0
-                           ? 1.0f - float(world_.prefetchMissing() + world_.prefetchFarMissing()) / float(total)
+                           ? 1.0f - float(world_.prefetchMissing()) / float(total)
                            : 1.0f;
     return (1.0f - kHopSettleShare) * load;
 }
@@ -694,7 +694,7 @@ void ForestApp::tickHop() {
     if (!hop_.on) return;
     if (opt_.hitch && (hitch_.size() % 60) == 0)   // the load's memory, once a second or so
         std::printf("v2: respawn -- %.2f GB in use: %s\n", vramUsedGB(), world_.memReport().c_str());
-    const int miss = world_.prefetchMissing() + world_.prefetchFarMissing();
+    const int miss = world_.prefetchMissing();
     const double waited = nowSeconds() - hop_.t0;
     if (miss > 0 && waited < kHopRingMaxWaitS) return;
     // ...then the settle -- see kHopSettleS
@@ -800,159 +800,6 @@ void ForestApp::respawnToNextBiome(bool deferred) {
         (hashUnit(0x5A17u + respawnHops_ * 2246822519u, 1u) - 0.5f) * 2.0f * kRespawnPieceRoamM;
     float tx = cx + across, tz = cz + stride * (kRespawnPieceRoamM / kRespawnRoamM);
 
-    // -- THE PINE HAS ADDRESSES, AND THEY ARE NOT ROLLED --------------
-    //
-    // (user 2026-09-21: "save the position -2135 231 -2077 for the pine
-    //  spawnpoint. have this be the only spawnpoint when pressing g to
-    //  cycle through biomes", then "add in 1942 120 2505 into the pine
-    //  forest rotation. so the pine forest should have 2 locations now
-    //  that it should cycle through. facing northwest".)
-    //
-    // Every other band keeps the roam above -- a second visit to the oak
-    // is a different piece of oak, which is the whole point of the hash
-    // streams. The pine is PLACES instead: two known clearings, taken in
-    // turn, so either can be returned to and compared against.
-    //
-    // ONE ROW PER VISIT TO THIS BAND, not per press -- see pinnedVisit_,
-    // which explains why the press count cannot be the cycle index.
-    //
-    // MEASURED, NOT ASSUMED: woodWeights is pine 1.000 with every other
-    // band at zero at both x = -2135 and x = 1942, so neither is near a
-    // seam and neither can land you in the neighbouring wood. The y in
-    // each ask is not used -- teleportTo puts the body on the ground it
-    // finds, which is the only height that can be right after an edit or
-    // a different DEM.
-    //
-    // IT SKIPS THE RE-ROLLS BELOW TOO. Those exist to find somewhere dry
-    // and wooded when the destination was chosen at random; a spot chosen
-    // by hand has already answered both, and re-rolling it would throw
-    // the address away the first time the loop disliked something.
-    // -- A MEASURED FOREST: ANYWHERE IN IT, AT RANDOM ---------------------
-    //
-    // (user 2026-09-26: "when pressing g, spawn me at random points in the
-    //  pine forest".)
-    //
-    // On a measured world (--tahoe and the other DEM presets) the world IS
-    // one wood, and the pinned addresses below are Colorado's -- on
-    // another map they are two arbitrary spots. So every press picks a
-    // fresh random point anywhere in the data window (300 m clear of its
-    // edge), re-rolled until it is dry, in the trees the photograph and
-    // lidar mapped, and not on a cliff. Seeded from the clock once, so
-    // each session is a new sequence of places.
-    //
-    // -- ...AND NEVER THE SAME BIOME TWICE IN A ROW ----------------------
-    //
-    // (user 2026-09-27: "when pressing g, make sure to cycle the player
-    //  through difference biomes in a row. not the same biome in a row".)
-    //
-    // The joined forest is two woods -- the aspen west of the seam, the
-    // pine east of it -- and a point anywhere in the window lands in
-    // whichever one it lands in, so two presses could both be pine. A spot
-    // in a DIFFERENT wood from the one underfoot now outranks every spot
-    // in the same one, and it has to be that wood all round (kHopDeepM),
-    // not a crown on the wandering ecotone that reads as either. A world
-    // with one wood never finds such a spot and falls back to the old
-    // choice, so a pine-only map still respawns.
-    if (world_.terrain.forced && world_.terrain.usingDem() && !opt_.terrainClassic) {
-        static uint32_t sessionSalt = uint32_t(nowSeconds() * 1000.0) | 1u;
-        const DemField &d = world_.terrain.dem();
-        const float hx = maxf(10.0f, 0.5f * d.spanX() - 300.0f), hz = maxf(10.0f, 0.5f * d.spanZ() - 300.0f);
-        const CoverField &cv = world_.terrain.cover();
-        const uint8_t hereWood = world_.terrain.woodBit(pos_.x, pos_.z);
-        constexpr float kHopDeepM = 150.0f;
-        // THE NEXT WOOD IN TURN, not "any other" (user 2026-09-27: "its just
-        // tping me between the oak and birch forest and is leaving out the
-        // pine forest"). With "any other" the first sample that was also
-        // gentle and wooded won, and Tahoe is steep granite with 27% forest
-        // against the oak's and birch's 70-80% -- so the pine almost never
-        // won. Oak -> birch -> pine -> oak, whichever of them the world has.
-        std::vector<uint8_t> order;
-        if (world_.terrain.hasSwampMap()) order.push_back(uint8_t(kWoodSwamp));   // west to east
-        if (world_.terrain.hasDesertMap()) order.push_back(uint8_t(kWoodDesert));
-        if (world_.terrain.hasOakMap()) order.push_back(uint8_t(kWoodOak));
-        if (world_.terrain.hasBirchMap()) order.push_back(uint8_t(kWoodBirch));
-        order.push_back(uint8_t(kWoodPine));
-        if (world_.terrain.hasTropicsMap()) order.push_back(uint8_t(kWoodTropics));   // east of the pines
-        if (world_.terrain.hasArcticMap()) order.push_back(uint8_t(kWoodArctic));   // east of the pines
-        uint8_t target = 0;
-        for (size_t k = 0; k < order.size(); ++k)
-            if (hereWood & order[k]) target = order[(k + 1) % order.size()];
-        if (!target) target = order[0];
-        if (forceWood_) target = forceWood_;   // the [G] menu's pick
-        // THE SAME WOOD AGAIN IS SOMEWHERE ELSE IN IT (user 2026-09-27: "if
-        // the person is in the pine forest and selects pine forest again,
-        // then it teleports the person to a different location in the pine
-        // forest"): a spot in that wood at least kHopAwayM from here.
-        const bool sameWood = (hereWood & target) != 0;
-        constexpr float kHopAwayM = 800.0f;
-        auto otherWood = [&](float x, float z) {
-            const uint8_t w = world_.terrain.woodBit(x, z);
-            const float ax = x - pos_.x, az = z - pos_.z;
-            const bool away = sameWood ? ax * ax + az * az > kHopAwayM * kHopAwayM : w != hereWood;
-            return away && (w & target) && world_.terrain.woodBit(x + kHopDeepM, z) == w &&
-                   world_.terrain.woodBit(x - kHopDeepM, z) == w &&
-                   world_.terrain.woodBit(x, z + kHopDeepM) == w &&
-                   world_.terrain.woodBit(x, z - kHopDeepM) == w;
-        };
-        float bx = pos_.x, bz = pos_.z;
-        int bestScore = -1;
-        for (int tryN = 0; tryN < 1200 && bestScore < 7; ++tryN) {
-            const uint32_t h = sessionSalt * 2654435761u + respawnHops_ * 40503u + uint32_t(tryN) * 97u;
-            const float x = d.originX() + (hashUnit(0x5A17u + h, 1u) * 2.0f - 1.0f) * hx;   // about the fixed origin
-            const float z = (hashUnit(0x9E37u + h, 0u) * 2.0f - 1.0f) * hz;
-            if (wetColumnAt(x, z)) continue;
-            const float s = 2.0f;
-            const float gx = (d.heightM(x + s, z) - d.heightM(x - s, z)) / (2.0f * s);
-            const float gz = (d.heightM(x, z + s) - d.heightM(x, z - s)) / (2.0f * s);
-            const bool gentle = gx * gx + gz * gz < 0.45f * 0.45f;
-            const bool wooded = cv.ok() && cv.isForest(x, z);
-            const int score = 1 + (gentle ? 1 : 0) + (wooded ? 1 : 0) + (otherWood(x, z) ? 4 : 0);
-            if (score > bestScore) { bestScore = score; bx = x; bz = z; }
-        }
-        // -- THE USER'S OWN PLACES, SOMETIMES (user 2026-09-27: "save -4189
-        //    519 -633. theres a cool river here. spawn the player here
-        //    sometimes when picking the oak forest") ----------------------
-        // A third of the picks of that wood land on the saved spot instead
-        // of a random one -- unless the player is already within kHopAwayM
-        // of it, when "somewhere else" is the point. The y is not used:
-        // teleportTo stands the body on the ground it finds.
-        struct SavedSpot { uint8_t wood; float x, z; };
-        static constexpr SavedSpot kSavedSpots[] = {
-            // x +2500 for the desert and +2500 again for the swamp (2026-09-28)
-            {uint8_t(kWoodOak), 811.0f, -633.0f},   // the river in the Smokies block
-            {uint8_t(kWoodOak), -799.0f, -608.0f},  // saved by the user 2026-09-30 (-799 451 -608)
-            {uint8_t(kWoodTropics), 17884.0f, -2083.0f},   // saved by the user 2026-10-01 (17884 24 -2083)
-            {uint8_t(kWoodTropics), 14961.0f, -2777.0f},   // saved by the user 2026-10-04 (14961 23 -2777)
-        };
-        for (const SavedSpot &sp : kSavedSpots) {
-            if (!(target & sp.wood)) continue;
-            const float ax = sp.x - pos_.x, az = sp.z - pos_.z;
-            if (ax * ax + az * az < kHopAwayM * kHopAwayM) continue;
-            if (hashUnit(0x5A7Eu + respawnHops_ * 2654435761u, sessionSalt) < 0.34f) bx = sp.x, bz = sp.z;
-        }
-        // THE TROPICS ARE ALWAYS A RANDOM BEACH (user 2026-10-04: "always spawn
-        // the player on a beach in the tropics" -- "a random beach") -- see
-        // randomTropicsBeach; over the roll and the saved spots alike
-        if (target == uint8_t(kWoodTropics)) {
-            float sx = 0.0f, sz = 0.0f, syaw = 0.0f;
-            if (randomTropicsBeach(sessionSalt * 977u + respawnHops_ * 2654435761u, &sx, &sz, &syaw)) bx = sx, bz = sz;
-        }
-        hopTo(bx, bz, deferred, [this]() {
-            // "the desert", not "the desert forest"
-            const char *wn = world_.terrain.woodName(pos_.x, pos_.z);
-            const std::string place =
-                std::strcmp(wn, "desert") == 0  ? std::string("desert")
-                : std::strcmp(wn, "swamp") == 0 ? std::string("swamp")
-                : std::strcmp(wn, "tropics") == 0 ? std::string("tropics")
-                                                : std::string(wn) + " forest";
-            std::printf("v2: respawned at random in the %s at %.0f, %.0f\n", place.c_str(), double(pos_.x),
-                        double(pos_.z));
-            std::fflush(stdout);
-            consoleMsg_ = std::string("respawned -- somewhere new in the ") + place;
-            consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
-        });
-        return;
-    }
     const PinnedSpawn *pinned = nullptr;
     int nPinned = 0;
     for (const PinnedSpawn &ps : kPinnedSpawns)
@@ -1017,13 +864,6 @@ void ForestApp::respawnToNextBiome(bool deferred) {
     }
     bool stand = false;
     if (world_.terrain.forced) stand = nearestStand(&tx, &tz);
-    if (world_.terrain.usingDem() && !stand) {
-        const float half = maxf(0.0f, 0.5f * world_.terrain.dem().spanX() - 200.0f);
-        const float halfZ = maxf(0.0f, 0.5f * world_.terrain.dem().spanZ() - 200.0f);
-        const float ox = world_.terrain.dem().originX();
-        tx = clampf(tx, ox - half, ox + half);
-        tz = clampf(tz, -halfZ, halfZ);
-    }
     const bool onlyOne = reachable.size() == 1;
     const std::string bandName = bn.name;
     hopTo(tx, tz, deferred, [this, pinned, onlyOne, bandName]() {
@@ -1053,10 +893,7 @@ bool ForestApp::nearestPieceOf(Biome b, float *outX, float *outZ) const {
     // reason for the limit: a destination must lie on the data, with room
     // for the roam round it, or the clamp downstream picks the wood.
     const VoxelTerrain &t = world_.terrain;
-    const float lim =
-        t.usingDem() ? maxf(0.0f, 0.5f * minf(t.dem().spanX(), t.dem().spanZ()) - 200.0f -
-                                      kRespawnPieceRoamM)
-                     : 1e9f;
+    const float lim = 1e9f;   // (no DEM since the terrain went)
     if (!t.nearestPiece(b, pos_.x, pos_.z, lim, outX, outZ)) return false;
     // AN ARCTIC PIECE'S MIDDLE IS THE CALDERA -- Port Foster, 400 m of open
     // water -- so its address is the island's Whalers Bay instead, the same
@@ -1073,15 +910,13 @@ bool ForestApp::nearestStand(float *outX, float *outZ) const {
     if (!outX || !outZ) return false;
     const VoxelTerrain &t = world_.terrain;
     float bestX = 0.0f, bestZ = 0.0f, best = -1.0f;
-    const float half = t.usingDem()
-                           ? maxf(0.0f, 0.5f * t.dem().spanX() - 200.0f)
-                           : 1.0e9f;
+    const float half = 1.0e9f;   // (no DEM since the terrain went)
     for (uint32_t i = 0; i < 512; ++i) {
         const float r =
             kStandMinM + (kStandMaxM - kStandMinM) * sqrtf(hashUnit(0x51ed270bu, i));
         const float a = hashUnit(0x9e3779b9u, i) * 6.2831853f;
-        const float x = clampf(pos_.x + r * cosf(a), (t.usingDem() ? t.dem().originX() : 0.0f) - half,
-                               (t.usingDem() ? t.dem().originX() : 0.0f) + half);
+        const float x = clampf(pos_.x + r * cosf(a), -half,
+                               half);
         const float z = clampf(pos_.z + r * sinf(a), -half, half);
         if (std::hypot(x - pos_.x, z - pos_.z) < kStandMinM) continue;
         if (!t.coverAllowsTree(x, z)) continue;
@@ -1320,7 +1155,6 @@ std::string ForestApp::locateMenu(const std::string &lead) const {
     std::string m = lead + "\n  places  water";
     for (size_t i = 0; i < biomeNames().size(); ++i)
         m += "  " + std::string(biomeNames()[i].name);
-    m += poi_.menu();
     // ...AND THE MAPS ARE THEIR OWN ROW, not another place. They are not in
     // this world at all -- naming one walks you through [O] into the arcade
     // -- and a list that puts "canyon" beside a summit is a list that says

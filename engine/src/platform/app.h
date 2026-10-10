@@ -86,7 +86,6 @@
 #include "render/clusters.h"
 #include "player/physics.h"
 #include "render/tracer.h"
-#include "world/poi.h"
 #include "world/world.h"
 #include "world/colcache.h"
 #include "platform/audio.h"

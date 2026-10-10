@@ -16,7 +16,7 @@ bool Birds::init(World &world, const std::string &dir) {
     // -- it is handed trees and a player and has never needed the terrain
     // before. World outlives every population in it.
     terrain_ = &world.terrain;
-    youngTree_ = world.youngTreeMask();
+    youngTree_.clear();   // no trees since the terrain went (2026-10-09): nothing to perch in
 
     // THE USER'S OWN BIRDS BY DEFAULT (user 2026-09-29: "bring back my song
     // birds. Add the landing mechanic to the song birds"): life/<name>/

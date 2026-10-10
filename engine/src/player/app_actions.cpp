@@ -626,9 +626,15 @@ void ForestApp::refreshWorld(bool respawn) {
         const float atX = respawn ? opt_.camX : pos_.x;
         const float atZ = respawn ? opt_.camZ : pos_.z;
         world_.primeBlocking(Vec3(atX, pos_.y, atZ));
-        player_.placeOnGround(walkWorld(), atX, atZ);
+        if (world_.terrain.groundless) {
+            // NO GROUND: back in the air, flying -- see kSpawnAirM
+            player_.fly = true;
+            player_.pos = Vec3(atX, kSpawnAirM, atZ);
+        } else {
+            player_.placeOnGround(walkWorld(), atX, atZ);
+            nudgeOutOfSolids();
+        }
         pos_ = player_.eyePosition();
-        nudgeOutOfSolids();
         if (physics_.available()) rebuildGroundPatch();
         // The denoiser's history describes a world that no longer exists,
         // which is exactly what Tracer::resetHistory is for -- see its

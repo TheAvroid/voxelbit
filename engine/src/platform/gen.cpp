@@ -15,6 +15,3 @@
 #include "ai/mammalgen.h"
 #include "ai/fishgen.h"
 #include "ai/songgen.h"
-#include "world/pinegen.h"
-#include "world/palmgen.h"
-#include "world/oakfloorgen.h"

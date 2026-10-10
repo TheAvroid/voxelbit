@@ -11,57 +11,8 @@
 namespace v2 {
 
 void World::pumpStumps(Physics &ph, double nowMs) {
-    if (stumpQueue_.empty()) return;
-    // TAKEN WHOLE AND SWAPPED OUT, because fellTree can queue another one:
-    // a stump felled `whole` leaves nothing behind, so it cannot queue
-    // itself again -- but iterating a vector a callee may push to is a
-    // reallocation away from a dangling reference whatever the callee does.
-    //
-    // AND WHAT IS NOT DUE GOES BACK. Most frames nothing here fires: a
-    // stump waits out the whole five seconds its tree spends on the ground
-    // plus however long the partition and the drain take.
-    std::vector<PendingStump> todo;
-    todo.swap(stumpQueue_);
-    for (const PendingStump &q : todo) {
-        const auto ch = chunks_.find(q.chunk);
-        if (ch == chunks_.end()) continue;              // the chunk unloaded
-        if (q.slot < 0 || size_t(q.slot) >= ch->second.decorDesc.size()) continue;
-        if (!ch->second.decorDesc[size_t(q.slot)].instanceMask) continue;   // already gone
-        // -- HAS THE TREE COME APART YET -- see PendingStump::treeSlot ---
-        //
-        //    STILL THE SAME BODY IN THAT SLOT MEANS NO. The trunk is lying
-        //    there whole, or waiting out its five seconds, or queued behind
-        //    another tree's partition. Put the entry back and ask again.
-        //
-        //    ANY OTHER ANSWER MEANS THE TRUNK IS GONE, and every way that
-        //    can happen is one the stump should follow: it broke into
-        //    chunks (the ask), the player chopped it into new bodies, it
-        //    was absorbed, or it outlived kFelledLifeMs. A stump standing
-        //    over nothing is the thing this whole queue exists to avoid.
-        if (q.treeSlot >= 0 && q.treeSlot < kDebrisInstances &&
-            debris_[q.treeSlot].live && debris_[q.treeSlot].bornMs == q.treeBorn) {
-            stumpQueue_.push_back(q);
-            continue;
-        }
-        // THE SOLID, BY THE SLOT IT IS IN. collidersNear is the only way to
-        // reach one from outside a chunk's own loops, and the reach is
-        // small because the position came off the placement itself.
-        collidersNear(q.at, kFellCellM * 4.0f, &stumpSolids_);
-        for (const Solid &sol : stumpSolids_) {
-            if (sol.ownerChunk != q.chunk || int(sol.decorSlot) != q.slot) continue;
-            if (fellTree(ph, sol, Vec3{0.0f, 0.0f, 0.0f}, nowMs, /*whole=*/true,
-                         q.chunkVox, /*breakAtOnce=*/true)) {
-                // NOT q.chunkVox ANY MORE -- that is the TREE's chunk, and
-                // the stump now derives a smaller target from it (see
-                // kStumpPieces). The shatter report a line below prints the
-                // size that was actually produced; this one would have
-                // disagreed with it by an order of magnitude.
-                std::printf("  fell     the stump came away too, breaking with it\n");
-                std::fflush(stdout);
-            }
-            break;
-        }
-    }
+    (void)ph, (void)nowMs;
+    // THE SEAM (2026-10-09): no trees or rocks in the world since the terrain went
 }
 
 void World::drainShatterQueue(Physics &ph, double nowMs) {

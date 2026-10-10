@@ -1,0 +1,565 @@
+// ---------------------------------------------------------------------------
+// world_tlas.cpp -- the top-level structure, laid out from the bands that are
+// left: the tool in the hand, the arrows, the drops, the flyer band (life,
+// particles, rounds, the menus), the debris -- and the arcade's level or stage.
+//
+// THE TERRAIN'S BANDS ARE GONE (2026-10-09, "rip it all"): no chunks, no far
+// ring, no horizon, no decor, no sway, no water plane. A new voxel store adds
+// its instances after the moving bands, where the chunks used to go.
+// ---------------------------------------------------------------------------
+#include "world/world.h"
+
+namespace v2 {
+
+void World::rebuildTlasNow() {
+    tlasWanted_ = false;
+    refitsSinceBuild_ = 0;   // a fresh tree -- see refitTlas's refresh
+    const auto tt0 = std::chrono::steady_clock::now();
+    static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    // -- WHAT IS ON SCREEN IN THE MOVING BANDS SURVIVES THE REBUILD ---------
+    //
+    // (user 2026-09-24: "in the arcade mode, when shooting, the chunks that
+    //  are on the floor from the bullet impact, are flickering. they
+    //  flicker everytime the player shoots." -- and "this is only a
+    //  problem in the arcade mode".)
+    //
+    // The moving bands are RESERVED below: every slot pushed
+    // masked off, at the identity, with no triangles -- and filled in again
+    // only when their owners next write them (updateDebris, once a frame).
+    // A rebuild that lands AFTER that in the frame therefore draws the
+    // frame with every one of them missing. In the level that is every
+    // round: the carve re-meshes a block and a block is a TLAS instance, so
+    // the bullet drain (app_frame, after stepLoose) rebuilds the TLAS on the
+    // frame the round lands, and every chip on the map vanished for exactly
+    // that frame -- which Ray Reconstruction smeared into a dark ghost where
+    // each one had been (v2_take_029, frames 49 and 62). The wood never saw
+    // it: a chunk edit there is not a TLAS rebuild.
+    //
+    // So a band's live slots are copied out here and put back over the
+    // reservation -- same structure, same transform, same motion vector --
+    // with only the instance id renumbered. Hidden slots take the fresh
+    // reservation, which is what they would have been anyway.
+    struct KeptBand {
+        std::vector<RtInstanceDesc> d;
+        std::vector<V6Instance> i;
+    };
+    auto keepBand = [&](int base, int n) {
+        KeptBand k;
+        if (base >= 0 && size_t(base) + size_t(n) <= instanceDescs_.size() &&
+            size_t(base) + size_t(n) <= instanceInfos_.size()) {
+            k.d.assign(instanceDescs_.begin() + base, instanceDescs_.begin() + base + n);
+            k.i.assign(instanceInfos_.begin() + base, instanceInfos_.begin() + base + n);
+        }
+        return k;
+    };
+    // THE LOOSE BAND ONLY. Its structures are uncompacted loose builds that
+    // nothing swaps behind the slot's back (retire and re-mesh both write
+    // the slot as they go), so last frame's address is still a live one.
+    // The drop band points at HELD models, whose compaction replaces the
+    // structure asynchronously -- restoring a stale address there would be
+    // a device fault, not a flicker, so it keeps the reservation.
+    // -- THE MOVING BANDS STAY WHERE THEY ARE ---------------------------
+    //
+    // Their layout -- the held slot, the arrows, the drops, the flyers,
+    // the debris -- depends on nothing but whether those models exist,
+    // and every slot in them is rewritten by its owner every frame
+    // (setHeldInstance, the populations' publish, updateDebris). Reserving
+    // them blank and copying the live ones back cost 0.8 ms a rebuild on
+    // the 25 m/s walk, a rebuild nearly every frame. So while the layout
+    // is the one already in the array, the prefix is simply kept.
+    const Blas *bandAny = nullptr;
+    if (!flyers_.empty() && flyers_[0].blas.valid()) bandAny = &flyers_[0].blas;
+    const int bandSig = (held_.empty() ? 0 : 1) | (flyers_.empty() ? 0 : 2) | (bandAny ? 4 : 0) |
+                        (bandAny ? 0 : 0);
+    const bool keepPrefix = bandSig == bandSig_ && dynEnd_ > 0 &&
+                            instanceDescs_.size() >= size_t(dynEnd_) &&
+                            instanceInfos_.size() >= size_t(dynEnd_) &&
+                            (!bandAny || debrisSafeAs_ == bandAny->as->getGpuAddress());
+    bandSig_ = bandSig;
+    const KeptBand keptDebris = keepPrefix ? KeptBand{} : keepBand(debrisBase_, kDebrisInstances);
+    // ...AND EVERY MOVING BAND, now that the rebuild lands at the END of
+    // the frame (see rebuildTlas), after the flyers, drops and arrows have
+    // been written for it: reserved blank, they would be missing from the
+    // frame drawn. Their layout does not move between rebuilds -- it is
+    // fixed by the model counts -- so the prefix comes back slot for slot
+    // when the bases match (checked below).
+    const KeptBand keptDyn = keepPrefix ? KeptBand{} : keepBand(0, dynEnd_);
+    const int oldDrop = dropBase_, oldFlyer = flyerBase_, oldDebris = debrisBase_, oldDyn = dynEnd_;
+    auto restoreBand = [&](const KeptBand &k, int base) {
+        if (base < 0 || k.d.empty()) return;
+        for (size_t sl = 0; sl < k.d.size(); ++sl) {
+            if (k.d[sl].instanceMask == 0) continue;   // hidden: the reservation is right
+            const size_t idx = size_t(base) + sl;
+            if (idx >= instanceDescs_.size()) break;
+            const uint32_t id = instanceDescs_[idx].instanceID;
+            instanceDescs_[idx] = k.d[sl];
+            instanceDescs_[idx].instanceID = id;
+            instanceInfos_[idx] = k.i[sl];
+        }
+    };
+    if (keepPrefix) {
+        instanceDescs_.resize(size_t(dynEnd_));
+        instanceInfos_.resize(size_t(dynEnd_));
+    } else {
+        instanceDescs_.clear();
+        instanceInfos_.clear();
+    }
+
+    tlasTreeFlagged_ = 0;
+    auto push = [&](RtInstanceDesc d, V6Instance info) {
+        // COUNTED HERE, not where makeInstance writes it. The host can set
+        // a field and still have it not reach the GPU -- what the shader
+        // reads is what ends up in THIS array, so this is the number that
+        // can be compared against the oak count.
+        // BIT 1 SPECIFICALLY, not `!= 0`. The first version counted any
+        // non-zero and reported 484 -- which bit 0 alone satisfies, so it
+        // proved nothing about the bit that actually selects the dark
+        // variant. Measured: the GPU reads bit 0 fine (18.1% of the frame)
+        // and bit 1 as zero, so this is where to look.
+        if (info.treeFlags & 1u) ++tlasTreeFlagged_;
+        d.instanceID = uint32_t(instanceInfos_.size());
+        instanceDescs_.push_back(d);
+        instanceInfos_.push_back(info);
+    };
+
+    // -- THE HELD ITEM IS INSTANCE ZERO, ALWAYS ------------------------
+    //
+    // First, before the water, and present on every rebuild from the moment
+    // the model loads -- whether or not anything is in the hand. Two things
+    // depend on that and both are in setHeldInstance: its descriptor is at
+    // a FIXED offset, so moving it is a 64-byte write rather than a 2.7 MB
+    // one; and the instance COUNT never changes, which is what an update is
+    // allowed to assume. A slot that came and went would force a full
+    // rebuild on every draw and put away.
+    //
+    // The transform is identity here and is overwritten before the first
+    // trace that could see it. The mask is 0 so it cannot be hit in the
+    // meantime.
+    if (keepPrefix) {
+        // (their owners re-upload them as ever; the whole array goes up below anyway)
+        dropsDirty_ = flyersDirty_ = debrisDirty_ = true;
+    } else {
+    if (!held_.empty()) {
+        const size_t m = size_t(heldModel_ >= 0 && heldModel_ < int(held_.size()) ? heldModel_
+                                                                                  : 0);
+        RtInstanceDesc held = {};
+        writeTransform(held, kI, 0.0f, 0.0f, 0.0f);
+        held.instanceMask = 0;
+        held.accelerationStructure = held_[m].blas.as->getGpuAddress();
+        V6Instance info{};
+        info.triOffset = held_[m].tri;
+        // -- ...AND THE TABLE THOSE TRIANGLES ARE COLOURED FROM ------
+        //
+        // (user 2026-09-21, the fourth report: "the hand held wheat is
+        //  still turning light blue where the red voxel is".)
+        //
+        // THIS CARRIED triOffset AND NOT matBase, and the two are halves
+        // of one answer: the first says which triangles, the second says
+        // which palette they read. Left at zero the shader falls through
+        // to gParams.matBase -- the WOOD's table -- see the lookup in
+        // Trace.cs.slang.
+        //
+        // WHY ONLY ONE VOXEL WENT WRONG, which is what made this so hard
+        // to see: a model's table is a byte-for-byte COPY of the wood's
+        // with its private entries laid over the top. So every id the
+        // wheat shares with the wood still resolved correctly and only
+        // its one PRIVATE entry -- the red, at id 251 -- came out as
+        // whatever the wood keeps there, which is a pale blue nothing
+        // ever drew.
+        //
+        // WHY IT KEPT COMING BACK. setHeldInstance writes matBase only
+        // when the MODEL CHANGES, so the hand was correct until the next
+        // top-level rebuild -- and a rebuild happens every time a chunk
+        // is adopted, which is constantly while walking. Switching item
+        // and back repaired it, which is exactly why it looked
+        // intermittent and why three measurements of the palette, the
+        // base and the buffer all came back correct.
+        info.matBase = held_[m].matBase;
+        info.kind = KIND_HELD;
+        info.tint = float3(1.0f, 1.0f, 1.0f);
+        push(held, info);
+        // ...AND SAY SO, because the bug this fixes was invisible from
+        // the host: every value on THIS side was already correct and
+        // only the instance the rebuild pushed was not. A zero here is
+        // the defect, in one line, at the moment it would be introduced.
+        if (std::getenv("V2_HELD_PROBE"))
+            std::printf("[held] rebuildTlas pushed model %zu  matBase %u  tri %u%s\n",
+                        m, info.matBase, info.triOffset,
+                        info.matBase == 0u ? "   <== WOOD TABLE" : "");
+
+        // -- AND THE SHAFTS, RESERVED ----------------------------------
+        //
+        // Every arrow slot, present from this build on and masked off until
+        // something is actually in it. The count is what an update is not
+        // allowed to change, so a pool that grew with the shooting would
+        // force a full rebuild on every loose and every landing -- the two
+        // moments in the frame least able to afford one.
+        //
+        // NOT KIND_HELD: a shaft in the air is an ordinary object in the
+        // world. It is lit like one and it casts like one, and it is not
+        // bolted to the camera, so it wants neither the tool's second ray
+        // mask nor the tool's zeroed motion vector.
+        //
+        // KIND_FLYER, AND IT WAS KIND_TERRAIN, WHICH WAS WRONG TWICE. The
+        // note that stood here said the static-world motion vector was
+        // "exactly right for it, because it really does move" -- which is
+        // the argument backwards. That formula IS the static world: it
+        // reprojects this frame's hit point through last frame's camera and
+        // so claims the surface was always where it is now. True of a tree.
+        // False of a shaft crossing the screen at forty-eight metres a
+        // second, which Ray Reconstruction was therefore told had never
+        // moved -- and it ghosted exactly as hard as that lie is big.
+        //
+        // The second thing the kind buys is the one the drops below spell
+        // out: an arrow is a HELD model, meshed at one unit per voxel, so
+        // its instance carries VOXEL_M as a scale and its face normals come
+        // out a tenth of unit length without KIND_FLYER's normalise.
+        for (int i = 0; i < kArrowInstances; ++i) {
+            RtInstanceDesc arrow = {};
+            writeTransform(arrow, kI, 0.0f, 0.0f, 0.0f);
+            arrow.instanceMask = 0;
+            arrow.accelerationStructure = held_[m].blas.as->getGpuAddress();
+            V6Instance ai{};
+            ai.triOffset = held_[m].tri;
+            // Harmless here -- setArrowInstance writes both every time a
+            // shaft is shown -- but the two travel together now wherever
+            // a slot is reserved, so the held case above cannot be the
+            // only one anybody remembered to pair.
+            ai.matBase = held_[m].matBase;
+            ai.kind = KIND_FLYER;
+            ai.tint = float3(1.0f, 1.0f, 1.0f);
+            push(arrow, ai);
+        }
+    }
+
+    // -- AND WHAT HAS BEEN DROPPED ------------------------------------
+    //
+    // KIND_FLYER, and not because it flies. That kind means "a transform
+    // with a uniform scale in it, and it may have moved" -- which is
+    // exactly a dropped item: it is a HELD model, meshed at one unit per
+    // voxel, so its instance carries VOXEL_M as a scale and its normals
+    // come out that factor short without the normalise KIND_FLYER buys.
+    dropBase_ = -1;
+    if (!held_.empty()) {
+        dropBase_ = int(instanceDescs_.size());
+        for (int i = 0; i < kDropInstances; ++i) {
+            RtInstanceDesc dd = {};
+            writeTransform(dd, kI, 0.0f, 0.0f, 0.0f);
+            dd.instanceMask = 0;
+            dd.accelerationStructure = held_[0].blas.as->getGpuAddress();
+            V6Instance di{};
+            di.triOffset = held_[0].tri;
+            di.matBase = held_[0].matBase;   // see the held slot above
+            di.kind = KIND_FLYER;
+            di.tint = float3(1.0f, 1.0f, 1.0f);
+            push(dd, di);
+        }
+        dropsDirty_ = true;
+    }
+
+    // -- AND THE FLOCK, RESERVED THE SAME WAY -------------------------
+    //
+    // AFTER the hand and its shafts and BEFORE the water, so the band is
+    // contiguous and its base is the only thing setFlyerInstance has to
+    // know. The base is recorded rather than computed because it depends on
+    // whether anything is in the hand at all -- a `--noaxe` run puts the
+    // first butterfly at instance zero -- and the two loads can happen in
+    // either order.
+    flyerBase_ = -1;
+    if (!flyers_.empty()) {
+        flyerBase_ = int(instanceDescs_.size());
+        for (int i = 0; i < kFlyerInstances; ++i) {
+            RtInstanceDesc fly = {};
+            writeTransform(fly, kI, 0.0f, 0.0f, 0.0f);
+            fly.instanceMask = 0;
+            fly.accelerationStructure = flyers_[0].blas.as->getGpuAddress();
+            V6Instance fi{};
+            fi.triOffset = flyers_[0].tri;
+            fi.matBase = flyers_[0].matBase;   // see the held slot above
+            fi.kind = KIND_FLYER;
+            fi.tint = float3(1.0f, 1.0f, 1.0f);
+            push(fly, fi);
+        }
+        // Whatever the flock had written into the old band is gone with it,
+        // so the next frame's publish has to go up whether or not a
+        // butterfly moved. Without this a rebuild -- which is to say every
+        // time the ring steps -- would leave the whole flock parked at the
+        // origin, masked off, until something happened to touch it.
+        flyersDirty_ = true;
+    }
+
+    // ---- and the loose band, on the same terms -----------------------
+    //
+    // A SLOT THAT ALWAYS EXISTS IS A REFIT. Debris appears and vanishes
+    // constantly -- every swing makes some -- and growing the instance
+    // array for each one would mean rebuilding the top-level structure
+    // several times a second. So the band is reserved whole, masked off,
+    // and each slot is filled in place.
+    //
+    // The placeholder structure is any real one: a slot with mask 0 is
+    // never traversed, but the address still has to be valid for the build.
+    debrisBase_ = -1;
+    {
+        const Blas *anyBlas = nullptr;
+        if (!flyers_.empty() && flyers_[0].blas.valid()) anyBlas = &flyers_[0].blas;
+        if (anyBlas) {
+            // KEPT, because every slot that goes empty again has to be
+            // pointed back at it -- see retireDebris. The rule above is
+            // not only about reservation: a mask-0 slot needs a VALID
+            // address every time the structure is built, not just the
+            // first time.
+            debrisSafeAs_ = anyBlas->as->getGpuAddress();
+            debrisBase_ = int(instanceDescs_.size());
+            for (int i = 0; i < kDebrisInstances; ++i) {
+                RtInstanceDesc dd = {};
+                writeTransform(dd, kI, 0.0f, 0.0f, 0.0f);
+                dd.instanceMask = 0;
+                dd.accelerationStructure = anyBlas->as->getGpuAddress();
+                V6Instance di{};
+                di.triOffset = 0;
+                di.kind = KIND_TERRAIN;
+                di.tint = float3(1.0f, 1.0f, 1.0f);
+                push(dd, di);
+            }
+            restoreBand(keptDebris, debrisBase_);
+            // Whatever the old band held went with it, so the next frame
+            // has to publish whether or not anything moved.
+            debrisDirty_ = true;
+        }
+    }
+
+    dynEnd_ = int(instanceDescs_.size());
+    if (dynEnd_ == oldDyn && dropBase_ == oldDrop && flyerBase_ == oldFlyer && debrisBase_ == oldDebris)
+        restoreBand(keptDyn, 0);
+    }  // ...the moving bands, laid out afresh -- see keepPrefix
+    if (wasAt_.size() != size_t(dynEnd_)) {
+        wasAt_.assign(size_t(dynEnd_), float3(0.0f, 0.0f, 0.0f));
+        wasShown_.assign(size_t(dynEnd_), uint8_t(0));
+    }
+
+    // -- THE EDITOR REPLACES THE WORLD, IT DOES NOT HIDE IT ---------------
+    //
+    // On the stage the wood is not in the structure at all -- no water, no
+    // chunks, no decor -- so the editor is genuinely a separate place
+    // rather than the wood with things switched off. A ray that misses the
+    // deck hits the sky, which is why the atmosphere is all that is left
+    // behind it.
+    //
+    // The dynamic bands ABOVE this line stay, and that is deliberate: they
+    // are what carries the models you came here to look at, and their fixed
+    // layout is what lets an update work at all.
+    //
+    // The chunks stay RESIDENT while you are here. Nothing is evicted and
+    // nothing re-streams, so U back into the wood is one rebuild and no
+    // wait -- it costs their memory for as long as the editor is open,
+    // which is the right trade for a key you press to check a model.
+    // THE PAUSE ROOM USED TO REPLACE IT AS WELL, on the argument that a
+    // pause menu you can see the wood through is a HUD and not a room. That
+    // was overruled (user 2026-09-14: "remove the esc room from the sky.
+    // instead, put the 3 balls in front of the player IN GAME") -- the three
+    // buttons stand in the wood now, on the flyer band, and there is no
+    // second world to swap to. buildRoom and its shell are gone with it.
+
+    if (level_) {
+        // THE LEVEL REPLACES THE WORLD TOO, for the reason above the stage
+        // branch below gives: "this level is in a seperate world from the
+        // main world" is a statement about what a RAY can find, and the
+        // only way to mean it is for the wood not to be in the structure.
+        // One instance -- the building and its slab are one asset and one
+        // BLAS, because they are one place.
+        // ONE INSTANCE PER BLOCK, not one for the place. The level is cut
+        // into 64-voxel columns so a bullet can re-mesh what it hit without
+        // re-meshing the map -- see buildLevelBlas. Each block carries its
+        // own corner in the transform; an empty one has no structure and is
+        // skipped, which is most of the sky above this map.
+        for (size_t bi = 0; bi < levelBlocks_.size(); ++bi) {
+            if (!levelBlocks_[bi].valid()) continue;
+            const int bx = int(bi) % levelBX_, bz = int(bi) / levelBX_;
+            RtInstanceDesc lv = {};
+            writeTransform(lv, kI, kLevelAtX + float(bx * kLevelBlockVox) * VOXEL_M, kLevelAtY,
+                           kLevelAtZ + float(bz * kLevelBlockVox) * VOXEL_M);
+            lv.instanceMask = kMaskWorld;
+            lv.accelerationStructure = levelBlocks_[bi].as->getGpuAddress();
+            V6Instance info{};
+            info.triOffset = levelBlockTri_[bi];
+            info.kind = KIND_TERRAIN;
+            info.tint = float3(1.0f, 1.0f, 1.0f);
+            push(lv, info);
+        }
+    } else if (stage_) {
+        if (stageBlas_.valid()) {
+            RtInstanceDesc deck = {};
+            writeTransform(deck, kI, kStageAtX, kStageAtY, kStageAtZ);
+            deck.instanceMask = kMaskWorld;
+            deck.accelerationStructure = stageBlas_.as->getGpuAddress();
+            V6Instance info{};
+            info.triOffset = stageTri_;
+            info.kind = KIND_TERRAIN;
+            info.tint = float3(1.0f, 1.0f, 1.0f);
+            push(deck, info);
+        }
+    }
+
+    const auto tt1 = std::chrono::steady_clock::now();
+    const uint32_t n = uint32_t(instanceDescs_.size());
+    // -- THE INSTANCES GO UP THROUGH THE STAGING RING, NOT updateBuffer (2026-10-08,
+    //    "where were we with the fps lows?") -----------------------------------------
+    // Every TLAS spike in the 1% lows runs was this upload: 19-76 ms against an
+    // average of 1.3 (V2_TLAS_PROF, running in the pines under 800-1400 MB of
+    // ballast, old build and new alike). ~70k instances is ~4.5 MB of descs plus
+    // the infos, and Falcor's updateBuffer takes an upload page of that size from
+    // its own heap -- a committed buffer made on the spot when its pages are spent,
+    // which under memory pressure is the stall. upRing_ is mapped once and recycled
+    // by epoch: a memcpy and a copy, nothing allocated. Falls back to updateBuffer
+    // when the ring is full. V2_TLAS_UPLOAD_OLD=1 is the old path, for A/B.
+    static const bool upOld = std::getenv("V2_TLAS_UPLOAD_OLD") != nullptr;
+    if (!upRing_.buf && !upRingTried_) {
+        upRingTried_ = true;
+        upRing_.init(device_, 128ull << 20);
+    }
+    auto upload = [&](Buffer *dst, const void *src, uint64_t bytes) {
+        uint64_t off = 0;
+        if (!upOld && bytes && upRing_.alloc(bytes, epoch_, &off)) {
+            copyWide(upRing_.ptr + off, src, size_t(bytes));
+            ctx_->copyBufferRegion(dst, 0, upRing_.buf.get(), off, bytes);
+        } else if (bytes) {
+            ctx_->updateBuffer(dst, src, 0, bytes);
+        }
+    };
+    ensureBuffer(instanceDescBuf_, n * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
+                 "v2::instanceDescs");
+    upload(instanceDescBuf_.get(), instanceDescs_.data(), uint64_t(n) * sizeof(RtInstanceDesc));
+
+    if (!instanceInfo_ || instanceInfo_->getElementCount() < n) {
+        // HALF AGAIN, so a ring that grows by a chunk does not reallocate
+        // on every rebuild -- a committed-resource create under ~7 GB of
+        // VRAM was a 10-30 ms frame (see ensureBuffer)
+        instanceInfo_ = device_->createStructuredBuffer(
+            sizeof(V6Instance), std::max(n + n / 2, 1u), ResourceBindFlags::ShaderResource,
+            Falcor::MemoryType::DeviceLocal);
+        instanceInfo_->setName("v2::instances");
+    }
+    if (n > 0) upload(instanceInfo_.get(), instanceInfos_.data(), uint64_t(n) * sizeof(V6Instance));
+
+    const auto tt2 = std::chrono::steady_clock::now();
+    RtAccelerationStructureBuildInputs inputs = {};
+    inputs.kind = RtAccelerationStructureKind::TopLevel;
+    // No compaction here, unlike the bottom-level structures: this is
+    // rebuilt every time the ring moves, and the compaction pass costs a
+    // second flush for a structure that is a few megabytes at most.
+    //
+    // ALLOW_UPDATE, so the held item can be moved with a refit instead of a
+    // rebuild -- see setHeldInstance for the measurement that makes that
+    // the difference between affordable and not. It is asked for only when
+    // there is something to move: the flag costs a little build time and a
+    // little traversal speed on a structure that would otherwise never be
+    // updated, and a world with nothing in the hand should not pay it.
+    inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace;
+    if (!held_.empty() || !flyers_.empty())
+        inputs.flags = inputs.flags | RtAccelerationStructureBuildFlags::AllowUpdate;
+    inputs.descCount = n;
+    inputs.instanceDescs = instanceDescBuf_->getGpuAddress();
+    // -- AND THE UPLOAD HAS TO LAND BEFORE THE BUILD READS IT (2026-09-23) --
+    //
+    // Found by the D3D12 debug layer, once --debug could print what it says
+    // (see App::drainInfoQueue): every top-level build read this buffer in
+    // COPY_DEST, straight after the updateBuffer that filled it. Falcor
+    // transitions what a SHADER binds; a build takes the buffer by GPU
+    // address, so nothing moved it and nothing ordered the copy before the
+    // read. NVIDIA's driver let it through -- which is why it never showed
+    // as a crash -- but it is a hazard the specification does not promise
+    // to survive, and the symptom it would have is a top level built from
+    // half-written instances for one frame: a flicker nobody could pin.
+    ctx_->resourceBarrier(instanceDescBuf_.get(), Falcor::Resource::State::NonPixelShader);
+
+    const auto pre = RtAccelerationStructure::getPrebuildInfo(device_.get(), inputs);
+    ensureBuffer(tlasScratch_, pre.scratchDataSize, ResourceBindFlags::UnorderedAccess,
+                 "v2::tlasScratch");
+    // Its own buffer rather than sharing the build's: an update is issued
+    // in the middle of a frame that may also have rebuilt, and the driver
+    // is entitled to still be reading the build scratch.
+    // ...and EITHER MOVER, matching the flag above it. This asked only
+    // about the hand, which was the whole truth until something else in
+    // this world moved: an --out render loads no viewmodel at all, so a
+    // flock published into a structure with no update scratch was a refit
+    // that returned at its first line and sixty-four butterflies that were
+    // never in the picture.
+    if (!held_.empty() || !flyers_.empty())
+        ensureBuffer(tlasUpdateScratch_, pre.updateScratchDataSize,
+                     ResourceBindFlags::UnorderedAccess, "v2::tlasUpdateScratch");
+
+    // The structure object wraps a buffer and does not own it, so a grown
+    // buffer means a new object as well.
+    if (!tlasBuffer_ || tlasBuffer_->getSize() < pre.resultDataMaxSize) {
+        tlasBuffer_ = device_->createBuffer(pre.resultDataMaxSize + pre.resultDataMaxSize / 2,   // headroom -- see instanceInfo_
+                                            ResourceBindFlags::AccelerationStructure,
+                                            Falcor::MemoryType::DeviceLocal);
+        tlasBuffer_->setName("v2::tlas");
+        tlas_ = nullptr;
+    }
+    if (!tlas_) {
+        RtAccelerationStructure::Desc d;
+        d.setKind(RtAccelerationStructureKind::TopLevel);
+        d.setBuffer(tlasBuffer_, 0, tlasBuffer_->getSize());
+        tlas_ = RtAccelerationStructure::create(device_, d);
+    } else {
+        ctx_->uavBarrier(tlasBuffer_.get());
+        ctx_->uavBarrier(tlasScratch_.get());
+    }
+
+    RtAccelerationStructure::BuildDesc bd = {};
+    bd.inputs = inputs;
+    bd.source = nullptr;
+    bd.dest = tlas_.get();
+    bd.scratchData = tlasScratch_->getGpuAddress();
+    ctx_->buildAccelerationStructure(bd, 0, nullptr);
+    ctx_->uavBarrier(tlasBuffer_.get());
+    {
+        const auto tt3 = std::chrono::steady_clock::now();
+        prof_.tlasAsmMs += std::chrono::duration<double, std::milli>(tt1 - tt0).count();
+        prof_.tlasUpMs += std::chrono::duration<double, std::milli>(tt2 - tt1).count();
+        prof_.tlasBuildMs += std::chrono::duration<double, std::milli>(tt3 - tt2).count();
+        prof_.tlasInstances = n;
+        // V2_TLAS_PROF: any rebuild over 5 ms, stage by stage (2026-10-06 1% lows pass)
+        static const bool tp = std::getenv("V2_TLAS_PROF") != nullptr;
+        const double tot = std::chrono::duration<double, std::milli>(tt3 - tt0).count();
+        if (tp && tot > 5.0)
+            std::printf("  tlasprof %.1f ms  assemble %.1f (bands %.1f plan %.1f [near %.1f far %.1f = %.2f Mcycles] copy %.1f sway %.1f)  upload %.1f  build %.1f  n %u\n", tot,
+                        std::chrono::duration<double, std::milli>(tt1 - tt0).count(), tlasBandLast_, tlasPlanLast_,
+                        tlasNearLast_, tlasFarLast_, tlasFarMcyLast_, tlasCopyLast_, tlasSwayMs_,
+                        std::chrono::duration<double, std::milli>(tt2 - tt1).count(),
+                        std::chrono::duration<double, std::milli>(tt3 - tt2).count(), n);
+        tlasSwayMs_ = 0.0;
+    }
+    prof_.tlasMs +=
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tt0)
+            .count();
+    ++prof_.tlasCalls;
+}
+
+
+auto World::flyerTurn(const float *was, const float *now) -> float3 {
+    auto det = [](const float *a) {
+        return a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) +
+               a[2] * (a[3] * a[7] - a[4] * a[6]);
+    };
+    const float dw = det(was), dn = det(now);
+    if (std::fabs(dw) < 1e-12f || std::fabs(dn) < 1e-12f || (dw < 0.0f) != (dn < 0.0f))
+        return float3(0.0f, 0.0f, 0.0f);
+    const float s = 1.0f / (std::cbrt(std::fabs(dw)) * std::cbrt(std::fabs(dn)));
+    float R[9];
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)   // (was * now^T)[i][j] = row i of was . row j of now
+            R[i * 3 + j] = s * (was[i * 3 + 0] * now[j * 3 + 0] +
+                                was[i * 3 + 1] * now[j * 3 + 1] +
+                                was[i * 3 + 2] * now[j * 3 + 2]);
+    // R - R^T = 2 sin(th) [k]x, and trace = 1 + 2 cos(th).
+    const float wx = R[7] - R[5], wy = R[2] - R[6], wz = R[3] - R[1];
+    const float w = std::sqrt(wx * wx + wy * wy + wz * wz);
+    const float th = std::atan2(0.5f * w, 0.5f * (R[0] + R[4] + R[8] - 1.0f));
+    if (w < 1e-7f || th < 1e-5f || th > 2.97f) return float3(0.0f, 0.0f, 0.0f);
+    const float k = th / w;
+    return float3(wx * k, wy * k, wz * k);
+}
+
+}  // namespace v2

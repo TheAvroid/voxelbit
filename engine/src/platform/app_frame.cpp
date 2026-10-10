@@ -378,9 +378,6 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (step != snowStep_) {
             snowStep_ = step;
             world_.terrain.snowLay = float(step) / float(kSnowSteps);
-            // ONE CALL, AND IT DOES NOT ERASE ANYTHING -- see
-            // World::retargetTerrain, and the crash that taught it.
-            world_.retargetTerrain();
         }
     }
 #if V2_LIVE
@@ -389,114 +386,6 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // player's). See v2::liveResumeWrite and run.bat.
     if (bootShown_ && !opt_.background)
         v2::liveResumeWrite(nowSeconds(), player_.pos.x, player_.pos.z, yaw_, pitch_, float(clock_.tday), player_.fly, false);
-    // -- A LIVE RELOAD OF TERRAIN CODE RE-MESHES THE GROUND -------------
-    // (user 2026-10-04: "so how can we make it where make the edit live?")
-    // blink counts the reloads that touched world\ or voxel\ -- see
-    // platform/livereload.h -- and the ground already on screen was meshed
-    // by the OLD code, so without this a generator change only ever shows
-    // on ground you have not been to yet. The snow's call, above.
-    if (const unsigned n = v2::gLiveTerrainReloads.load(std::memory_order_acquire); n != v2::gLiveTerrainSeen) {
-        v2::gLiveTerrainSeen = n;
-        std::printf("live: terrain code reloaded -- re-meshing the ground with it\n");
-        std::fflush(stdout);
-        world_.retargetTerrain();
-        // ...and the colour tables, which are laid once at load: a reload that
-        // changes a biome's ground colours (the tropics' sand grains, 10-04)
-        // otherwise re-meshes onto the OLD colours until a restart.
-        world_.uploadMaterials();
-    }
-    // ...AND A TERRAIN TOOL'S NEW HEIGHTS, the same way: the .vbdem on disk
-    // is watched (platform/livereload.h, once a second) and re-read in
-    // place when a tool rewrites it -- /reloadterrain, without the typing.
-    // Read and diffed on a worker (liveDemDiffAsync), so the frame never
-    // waits on 816 MB; this applies the finished diff.
-    if (world_.terrain.forced && !v2::gLiveDemBusy.load() && v2::liveDemChanged(opt_.demPath, nowSeconds()))
-        v2::liveDemDiffAsync(opt_.demPath, world_.terrain.dem());
-    if (v2::LiveDemDiff *d = v2::gLiveDemDiff.exchange(nullptr, std::memory_order_acquire)) {
-        if (d->ok) {
-            DemField &dem = world_.terrain.demForLiveEdit();
-            for (size_t k = 0; k < d->at.size(); ++k) dem.setSample(d->at[k], d->asl[k]);
-            std::printf("live: %s changed on disk -- %zu heights patched in, re-meshing the ground\n",
-                        opt_.demPath.c_str(), d->at.size());
-            if (!d->at.empty()) world_.retargetTerrain();
-        } else {
-            std::printf("live: %s changed on disk but could not be read in place -- restart to see it\n",
-                        opt_.demPath.c_str());
-        }
-        std::fflush(stdout);
-        delete d;
-        v2::gLiveDemBusy.store(false);
-    }
-    // -- ...AND THE COVER, THE SAME WAY (user 2026-10-05: "why does the sand
-    //    outline only update after restart. cant you make it restart live") --
-    // The .vbcov is not used raw: load + fillFlatHoles turn it into the
-    // processed field (classes, the signed shore distance, the deep water) --
-    // ~10 s, which is why it is cached at launch. So a worker builds a NEW
-    // CoverField from the file exactly as VoxelTerrain::loadCover does, while
-    // the game runs on the old one; the frame loop then moves it in and
-    // re-meshes. Watched once a second, and a file still being written (its
-    // time still moving) is waited out. ~400 MB more for the few seconds both
-    // exist. The next launch re-processes once (the cache is keyed on the
-    // file's time). State is file-level so this reloads into a running game.
-    {
-        static std::filesystem::file_time_type coverSeen{}, coverPending{};
-        static double coverNext = 0.0;
-        static std::atomic<int> coverState{0};   // 0 idle, 1 building, 2 built, 3 failed
-        static CoverField *coverBuilt = nullptr;
-        const double tNow = nowSeconds();
-        if (world_.terrain.forced && world_.terrain.usingCover() && !opt_.coverPath.empty() &&
-            coverState.load() == 0 && tNow >= coverNext) {
-            coverNext = tNow + 1.0;
-            std::error_code ec;
-            const auto t = std::filesystem::last_write_time(opt_.coverPath, ec);
-            if (!ec) {
-                if (coverSeen == std::filesystem::file_time_type{}) {
-                    coverSeen = t;   // the first look: this is the file that was loaded
-                } else if (t > coverSeen) {
-                    if (t != coverPending) {
-                        coverPending = t;   // newer -- but maybe still being written; next second
-                    } else {
-                        coverSeen = t;
-                        coverState = 1;
-                        std::printf("live: %s changed on disk -- re-processing the cover\n", opt_.coverPath.c_str());
-                        std::fflush(stdout);
-                        const VoxelTerrain *vt = &world_.terrain;
-                        std::thread([path = opt_.coverPath, vt] {
-                            auto *c = new CoverField;
-                            const bool dem = vt->dem().ok();
-                            c->setOrigin(dem ? vt->dem().originX() : 0.0f);
-                            c->deferHoleFill = dem;
-                            if (c->load(path, dem ? vt->dem().shrink() : 1.0f)) {
-                                c->deferHoleFill = false;
-                                if (dem) c->fillFlatHoles([vt](float x, float z) { return vt->dem().heightM(x, z); });
-                                coverBuilt = c;
-                                coverState.store(2, std::memory_order_release);
-                            } else {
-                                delete c;
-                                coverState.store(3, std::memory_order_release);
-                            }
-                        }).detach();
-                    }
-                }
-            }
-        }
-        if (coverState.load(std::memory_order_acquire) == 2) {
-            const auto t0 = std::chrono::steady_clock::now();
-            world_.terrain.cover_ = std::move(*coverBuilt);
-            delete coverBuilt;
-            coverBuilt = nullptr;
-            world_.retargetTerrain();
-            std::printf("live: cover swapped in (%.0f ms) -- re-meshing the ground\n",
-                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-            std::fflush(stdout);
-            v2::liveNotice("sand and water outline reloaded", true);
-            coverState = 0;
-        } else if (coverState.load(std::memory_order_acquire) == 3) {
-            std::printf("live: %s could not be re-processed -- the old cover kept\n", opt_.coverPath.c_str());
-            std::fflush(stdout);
-            coverState = 0;
-        }
-    }
     // -- A SAVED SHADER, RECOMPILED IN PLACE (user 2026-10-04: "make it
     // live") -- see liveShadersSync. Falcor's reload (our patch 9) keeps the
     // running shader when the new one fails, and says why.
@@ -1165,7 +1054,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // re-meshed, which is why this is rationed rather than done all at
         // once: the mesh is 0.04 ms a brick and the BLAS behind it is 1.05
         // ms a chunk.
-        world_.tickWaves(dt);
+        // (the lake waves re-meshed terrain chunks -- gone with the terrain)
 
         // -- THE WAVES' WIND (render/waterwaves.h) -------------------------
         // The prevailing wind every frame; Flow's own field round the eye as
@@ -1503,7 +1392,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // their run of the flyer band is switched off once on the way in (a slot
     // nobody writes keeps what it last held -- see World::hideFlyerBand).
     // Particles, bullets and arrows are not life and carry on.
-    const bool arcadeLife = world_.levelOn();
+    // ...AND WITH NO GROUND (VoxelTerrain::groundless) there is nothing for life to
+    // stand on: every population waits, its code kept, as in the arcade
+    const bool arcadeLife = world_.levelOn() || world_.terrain.groundless;
     // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
     gLifeIgnoresPlayer = cinema_;
     gDayHour = clock_.tday * 24.0f;   // the life's schedule -- see ai/lifeclock.h
@@ -2319,9 +2210,6 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             birds_.publish(world_);
         }
         hPub_ += hStop();
-        // THE PLANTS IN THE WIND (world/world_sway.cpp): kits, springs, the
-        // sway band written -- before the refit that carries it
-        world_.tickSway(pos_, dt);
         // the top level's device cost, rebuild or refit (2026-10-04 pass)
         FALCOR_PROFILE(ctx, "tlas");
         world_.refitTlas();

@@ -116,52 +116,6 @@ inline bool liveDemChanged(const std::string &path, double now) {
     return true;
 }
 
-// -- ...READ ON ITS OWN THREAD, APPLIED AS A DIFF ------------------------------
-// (user 2026-10-04: "this is to capture live editing") Re-reading 816 MB on the
-// main thread froze the game for a second at the very moment worth recording.
-// So a worker reads the file a row at a time, compares it with the samples the
-// game holds, and keeps only the cells that differ; the frame loop then writes
-// those few hundred thousand floats and re-meshes -- no visible stall.
-// The buffer it compares against never moves (DemField::reloadSamples refuses
-// a size change, and nothing else reallocates it), so reading it from here is
-// safe; the frame loop is the only writer, and only after this has finished.
-struct LiveDemDiff {
-    std::vector<size_t> at;
-    std::vector<float> asl;
-    bool ok = false;
-};
-inline std::atomic<LiveDemDiff *> gLiveDemDiff{nullptr};   // a finished diff, for the frame loop to apply
-inline std::atomic<bool> gLiveDemBusy{false};              // a diff is being read or waits to be applied
-
-inline void liveDemDiffAsync(const std::string &path, const DemField &dem) {
-    if (gLiveDemBusy.exchange(true)) return;
-    std::thread([path, base = dem.samples(), n = dem.sampleCount(), w = dem.w(), h = dem.h()] {
-        auto *d = new LiveDemDiff;
-        if (FILE *f = std::fopen(path.c_str(), "rb")) {
-            char hd[104] = {};   // DemField::Header: "VBDEM01\0", int32 w, int32 h, ...
-            int32_t fw = 0, fh = 0;
-            if (std::fread(hd, sizeof hd, 1, f) == 1 && std::memcmp(hd, "VBDEM01", 7) == 0) {
-                std::memcpy(&fw, hd + 8, 4);
-                std::memcpy(&fh, hd + 12, 4);
-            }
-            if (fw == w && fh == h && size_t(w) * size_t(h) == n) {
-                std::vector<float> row(static_cast<size_t>(w));   // not size_t(w): that parses as a function declaration
-                d->ok = true;
-                for (int j = 0; j < h && d->ok; ++j) {
-                    d->ok = std::fread(row.data(), 4, row.size(), f) == row.size();
-                    const float *cur = base + size_t(j) * size_t(w);
-                    for (int i = 0; d->ok && i < w; ++i)
-                        if (row[size_t(i)] != cur[i]) {
-                            d->at.push_back(size_t(j) * size_t(w) + size_t(i));
-                            d->asl.push_back(row[size_t(i)]);
-                        }
-                }
-            }
-            std::fclose(f);
-        }
-        gLiveDemDiff.store(d, std::memory_order_release);
-    }).detach();
-}
 
 // -- THE SHADERS, WATCHED (user 2026-10-04: "make it live") -------------------
 // Falcor compiles every shader from build-live\bin\Release\shaders\v1\shaders

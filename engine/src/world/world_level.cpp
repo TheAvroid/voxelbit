@@ -300,7 +300,7 @@ bool World::buildLevelPalette() {
             reserved[size_t(i)] = 1;
             ++kitIds;
         }
-    for (size_t fi = size_t(maxi(0, mesher_.flowerBirch0)); fi < flowers_.size(); ++fi)
+    for (size_t fi = size_t(0); fi < flowers_.size(); ++fi)
         for (uint8_t v : flowers_[fi].volume)
             if (v && !reserved[size_t(v)]) {
                 reserved[size_t(v)] = 1;
@@ -554,7 +554,7 @@ void World::dressLevel(VoxAsset *a) {
     // come out as a mix rather than as a gradient. On a 3-voxel blade that
     // is the same picture.
     int blades = 0, flowers = 0;
-    const int fl0 = mesher_.flowerBirch0;
+    const int fl0 = 0;   // (no flower models since the terrain went: flN is 0)
     const int flN = int(flowers_.size()) - fl0;
     for (int z = 0; z < SZ; ++z)
         for (int x = 0; x < SX; ++x) {
@@ -1425,178 +1425,6 @@ bool World::carveLevel(const Vec3 &at, int radiusVox, std::vector<uint8_t> *spoi
         }
     rebuildTlas();
     return true;
-}
-
-void World::buildWater() {
-    // ---------------------------------------------------------------
-    // THERE IS NO GLOBAL WATER PLANE ANY MORE, and removing it is not a
-    // tidy-up -- leaving it in would put an ocean over the world.
-    //
-    // This built ONE flat quad 16 km across at the waterline. That was
-    // survivable only while the line sat at 2.6 m, below every piece of
-    // ground anywhere, where the quad was buried and nobody saw it. The
-    // line is 33 m in the pine wood now, so the same quad would cut
-    // through the hills and roof the birch wood -- which has no water at
-    // all -- in a sheet of it.
-    //
-    // Water is mat::WATER on the terrain itself now: it exists exactly
-    // where lakeColumn says a lake stands, and nowhere else. A plane
-    // cannot express that, which is the whole reason the design moved.
-    //
-    // The function and its BLAS are kept rather than deleted so the
-    // instance push below has something to test, and so KIND_WATER in
-    // Shared.slang stays where it is -- its value is written into instance
-    // data host-side, and renumbering it shifts KIND_TREE and everything
-    // after it, silently.
-    // ---------------------------------------------------------------
-    if (terrain.anyWater()) return;  // voxel water: no plane
-    VoxMesh wm;
-    const float s = 8000.0f;
-    const float y = terrain.pineWater;
-    wm.addQuad({-s, y, -s}, {-s, y, s}, {s, y, s}, {s, y, -s}, mat::AIR, face::POS_Y);
-    waterTriOffset_ = pool_.upload(ctx_, wm.tri);
-    waterBlas_ = buildBlas(wm);
-}
-
-bool World::rering(int cx, int cz) {
-    const int R = nearRadius();
-    const int R2 = R * R;
-    // -- WHERE THE FILL GROWS FROM ------------------------------------
-    //
-    // (user 2026-09-22: "make the terrain always generate from the player
-    //  outwards".)
-    //
-    // THE SORT BELOW IS ONLY HALF OF IT. This function asks for the disc
-    // nearest-first, and on a walk that is the order the workers take them
-    // in -- but the queue they go into also holds whatever the LAST ring
-    // left outstanding, and after a teleport every one of those is
-    // kilometres away and gets meshed first. The mesher picks the job
-    // nearest this centre now, so the order is decided where the work is
-    // taken rather than where it is asked for, and a stale request is
-    // simply the furthest thing in the queue. See ChunkMesher::Job.
-    mesher_.setCentre(cx, cz);
-    wanted_.clear();
-    // The disc's size is known and does not change, so the table is sized
-    // once and never rehashes mid-fill. The SAME count the pool is sized
-    // from -- see discChunks.
-    wanted_.reserve(discChunks(R));
-    for (int j = -R; j <= R; ++j)
-        for (int i = -R; i <= R; ++i) {
-            if (i * i + j * j > R2) continue;
-            wanted_.insert(chunkKey(cx + i, cz + j));
-        }
-    // ...and the respawn's destination, if one is loading -- see setPrefetch.
-    const int PR = prefR_, PR2 = PR * PR;
-    for (int j = -PR; j <= PR; ++j)
-        for (int i = -PR; i <= PR; ++i)
-            if (i * i + j * j <= PR2) wanted_.insert(chunkKey(prefCx_ + i, prefCz_ + j));
-
-    bool changed = false;
-    const auto te0 = std::chrono::steady_clock::now();
-    for (auto it = chunks_.begin(); it != chunks_.end();) {
-        if (wanted_.count(it->first) == 0) {
-            // -- THE GAPS (user 2026-09-27: "there are missing gaps in the
-            //    terrain") -- a near chunk leaving the disc is NOT dropped
-            //    until its far form is there to take its place. It used to
-            //    go at once, and the far form, adopted first-come three a
-            //    frame behind every band re-mesh and outer-edge chunk, could
-            //    be seconds late on a flight: a hole just past the disc.
-            if (nearMustLinger(it->first, cx, cz)) {
-                ++it;
-                continue;
-            }
-            pool_.release(it->second.triOffset, it->second.tris);
-            releaseChunkGrass(it->second);
-            releaseGrass(it->second);
-            residentTris_ -= it->second.tris;
-            it = chunks_.erase(it);
-            changed = true;
-            ++prof_.evicted;
-        } else {
-            ++it;
-        }
-    }
-    const auto te1 = std::chrono::steady_clock::now();
-    prof_.evictWorst = std::max(
-        prof_.evictWorst, std::chrono::duration<double, std::milli>(te1 - te0).count());
-
-    // -- AND `requested_` IS NOT CLEARED ON A JUMP --------------------
-    //
-    // It was, for one build, on the argument that after a hop every entry
-    // in it names a chunk nobody wants -- so the ask below skips chunks
-    // that are in flight for the OLD centre and the near ones arrive late.
-    //
-    // TWO THINGS ARE WRONG WITH THAT AND THE SECOND ONE IS A LEAK. The
-    // first is that it is no longer true: a chunk still in flight is still
-    // coming, and the mesher picks by distance to the CURRENT centre now,
-    // so one that is near the new position is taken early whichever ring
-    // asked for it. The second is that clearing does not make a request
-    // disappear -- the job is already in the queue -- so the loop below
-    // would ask for it a SECOND time, and two results for one chunk are
-    // two adopts: `chunks_.insert_or_assign` overwrites the first Chunk
-    // without releasing its triangles, and that block is gone from the
-    // pool for the rest of the session.
-    //
-    // The discs do not have to be disjoint for that to happen, which is
-    // what made it look safe. Two circles of radius R overlap until their
-    // centres are 2R apart, so any hop between R and 2R has a band of
-    // chunks that are wanted by both rings.
-
-    // Nearest first: the chunk you are standing on matters more than the
-    // one at the edge of the ring, and at speed you may never reach that.
-    std::vector<std::pair<int, std::pair<int, int>>> order;
-    for (int j = -R; j <= R; ++j)
-        for (int i = -R; i <= R; ++i) {
-            // The same disc as above, and it HAS to be the same test: a
-            // chunk requested here but not wanted there is meshed, adopted
-            // and evicted on the next rering, forever.
-            const int d2 = i * i + j * j;
-            if (d2 > R2) continue;
-            const long long k = chunkKey(cx + i, cz + j);
-            if (chunks_.count(k) || requested_.count(k)) continue;
-            order.push_back({d2, {cx + i, cz + j}});
-        }
-    std::sort(order.begin(), order.end(),
-              [](const std::pair<int, std::pair<int, int>> &a,
-                 const std::pair<int, std::pair<int, int>> &b) { return a.first < b.first; });
-    // ONE BATCH, NOT ONE LOCK A CHUNK -- see ChunkMesher::requestMany.
-    askScratch_.clear();
-    for (const auto &o : order) {
-        requested_.insert(chunkKey(o.second.first, o.second.second));
-        askScratch_.push_back(o.second);
-    }
-    mesher_.requestMany(askScratch_);
-    // THE DESTINATION'S DISC, after the ring, nearest ITS centre first so
-    // the ground the player will stand on is the first of it to arrive.
-    if (PR > 0) {
-        order.clear();
-        for (int j = -PR; j <= PR; ++j)
-            for (int i = -PR; i <= PR; ++i) {
-                const int d2 = i * i + j * j;
-                if (d2 > PR2) continue;
-                const long long k = chunkKey(prefCx_ + i, prefCz_ + j);
-                if (chunks_.count(k) || requested_.count(k)) continue;
-                order.push_back({d2, {prefCx_ + i, prefCz_ + j}});
-            }
-        std::sort(order.begin(), order.end(),
-                  [](const std::pair<int, std::pair<int, int>> &a,
-                     const std::pair<int, std::pair<int, int>> &b) { return a.first < b.first; });
-        askScratch_.clear();
-        for (const auto &o : order) {
-            requested_.insert(chunkKey(o.second.first, o.second.second));
-            askScratch_.push_back(o.second);
-        }
-        if (!askScratch_.empty()) mesher_.requestMany(askScratch_);
-    }
-    prof_.askWorst = std::max(
-        prof_.askWorst,
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - te1)
-            .count());
-    // AFTER the near ring's ask, so its requests are ahead in the queue as
-    // well as nearer -- the pick favours them either way.
-    changed |= reringFar(cx, cz);
-    lingerCheck_ = true;
-    return changed;
 }
 
 }  // namespace v2

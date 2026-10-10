@@ -65,26 +65,22 @@ target_sources(v1 PRIVATE
     src/world/world_held.cpp
     src/world/world_bands.cpp
     src/world/world_loose.cpp
-    src/world/world_shatter.cpp
     src/world/world_fall.cpp
+    src/world/world_shatter.cpp
     src/world/world_debris.cpp
     src/world/world_edits.cpp
     src/world/world_arcade.cpp
     src/world/world_stream.cpp
     src/world/world_accel.cpp
-    src/world/world_build.cpp
     src/world/world_level.cpp
-    src/world/world_far.cpp
+    src/world/world_tlas.cpp   # the top-level structure (was world_far.cpp, 2026-10-09)
     # THE WIND (2026-10-05) -- NVIDIA Flow on its own thread; see world_wind.h
     src/world/world_wind.h
     src/world/world_wind.cpp
-    # ...and the plants that move in it, on the grid -- see world_sway.cpp
-    src/world/world_sway.cpp
 
     # THE OTHER BIG CLASSES' METHOD BODIES (2026-10-04) -- one .cpp per header,
     # beside it, so a class's own helpers still inline into each other. Each
     # includes only its own header (videoedit and particles: app_unit.h).
-    src/world/chunks.cpp
     src/ai/lake.cpp
     src/ai/bunnies.cpp
     src/ai/critters.cpp
@@ -131,7 +127,6 @@ target_sources(v1 PRIVATE
     src/core/noise.h
     src/core/vecmath.h
 
-    src/world/chunks.h
     src/player/collide.h
     src/world/daynight.h
     src/world/sky.h

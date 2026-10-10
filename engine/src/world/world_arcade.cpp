@@ -768,14 +768,6 @@ bool World::levelSolid(Solid *out) const {
 
 auto World::profile() const -> Profile {
     Profile p = prof_;
-    p.meshMs = const_cast<ChunkMesher &>(mesher_).meshMs.load(std::memory_order_relaxed);
-    p.meshed = const_cast<ChunkMesher &>(mesher_).meshCount.load(std::memory_order_relaxed);
-    p.meshedFar = const_cast<ChunkMesher &>(mesher_).meshCountFar.load(std::memory_order_relaxed);
-    p.meshMsFar = const_cast<ChunkMesher &>(mesher_).meshMsFar.load(std::memory_order_relaxed);
-    for (int i = 0; i < 3; ++i)
-        p.stageMs[i] = const_cast<ChunkMesher &>(mesher_).stageMs[i].load(std::memory_order_relaxed);
-    for (int i = 0; i < 4; ++i)
-        p.brickMs[i] = const_cast<ChunkMesher &>(mesher_).brickMs[i].load(std::memory_order_relaxed);
     p.poolMb = double(vertPool_.bytes() + idxPool_.bytes() + scratchPool_.bytes() +
                       rawPool_.bytes()) /
                (1024.0 * 1024.0);
@@ -828,11 +820,9 @@ bool World::build(const ref<Device> &device, RenderContext *ctx) {
     // and it is a real margin rather than an artefact of a wrong formula:
     // the pool grows by copying itself device-side, so the size is chosen
     // to make that rare, not impossible.
-    const size_t chunks = discChunks(viewChunks);
-    // ...and the far ring's annulus, at its own much smaller budget.
-    const int farInner = maxi(1, viewChunks - kFarMargin);
-    const size_t farN = farChunks > viewChunks ? discChunks(farChunks) - discChunks(farInner) : 0;
-    poolStreamUnits_ = size_t(double(chunks * kChunkUnits + farN * kFarUnits) * kPoolSlack) + (8u << 20);
+    // THE MODELS' TRIANGLES ONLY (no chunk ring since the terrain went, 2026-10-09):
+    // the kit, the life, the particles, the level -- the pool grows if they need more
+    poolStreamUnits_ = size_t(64) << 20;
     pool_.init(device_, poolStreamUnits_);
     // ITS UPLOADS THROUGH THE STAGING RING (2026-10-08 lows pass) -- see TriPool::upload.
     // V2_TRIPOOL_UPLOAD_OLD=1 leaves them on updateBuffer, for A/B.
@@ -850,9 +840,7 @@ bool World::build(const ref<Device> &device, RenderContext *ctx) {
         };
     }
     // The worker that re-meshes broken models -- see Remesher.
-    remesh_.start();
     // ...and the one that partitions a felled tree -- see shatterFelled.
-    shatterer_.start();
 
     fence_ = device_->createFence();
     vertPool_.init(device_, ResourceBindFlags::ShaderResource, "v2::blasVerts");
@@ -867,181 +855,15 @@ bool World::build(const ref<Device> &device, RenderContext *ctx) {
     // from the palette the models bring with them.
     // Started beside the spawn search if the app asked -- see
     // prefetchGenerated -- and collected here; otherwise run here.
-    if (genPrefetch_.valid())
-        genPrefetch_.get();
-    else
-        generateModels();
-    loadMark("  build: generated models");
-    if (!loadPines()) return false;
-    loadMark("  build: trees loaded (pines, birches, oaks)");
-    // The ground's colours come from the PINES; everything after this line
-    // is rock and flower, and neither is a soil.
-    palette.markPinesLoaded();
-    loadRocks();
-    loadFlowers();
-    loadMushrooms();
-    loadDesert();
-    // AFTER loadDesert, which is what puts the red set in front of it --
-    // see loadCherryBush. In a world with no desert the pink set simply
-    // starts at zero and is the whole array, which the scatter's
-    // `shrubCherry0 > 0` guard reads correctly.
-    loadCherryBush();
-    loadSwampUnderstory();
-    loadArcticShrubs();
-    loadChaparral();
-    loadMark("  build: rocks, flowers, mushrooms, ground layer");
-    loadPinecones();
-    loadHives();
-    loadFruit();
-    loadStructures();
-    palette.deriveGroundFromTrees();
-    // AFTER deriveGroundFromTrees, which reads the TREES' greens and browns
-    // off the table and would otherwise have a building's stucco in the
-    // sample -- the same ordering hazard HeldItem::prewarmColors is placed
-    // around. Before uploadMaterials, because these are entries.
-    loadMark("  build: cones, hives, fruit, ground colours");
     loadLevel();
     loadMark("  build: the level");
-    buildWater();
-    loadMark("  build: water");
-
-    // BEFORE THE FIRST CHUNK IS ADOPTED. Every decor model is loaded by
-    // now and a decor instance takes its table offset ONCE, at adopt --
-    // see assignModelTables for why that cannot wait for the flyer band.
     assignModelTables();
 
     uploadMaterials();
     loadMark("  build: model tables, materials");
 
-    mesher_.seed = seed;
-    mesher_.treeDensity = treeDensity;
-    mesher_.oakDensity = oakDensity;
-    mesher_.rockDensity = rockDensity;
-    mesher_.flowerDensity = flowerDensity;
-    mesher_.mushroomDensity = mushroomDensity;
-    for (const ModelTemplate &t : pines_)
-        mesher_.pineFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : rocks_)
-        mesher_.rockFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : flowers_)
-        mesher_.flowerFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : mushrooms_)
-        mesher_.mushroomFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : pinecones_)
-        mesher_.pineconeFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : cacti_)
-        mesher_.cactusFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : shrubs_)
-        mesher_.shrubFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : chaparral_)
-        mesher_.chaparralFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : hives_)
-        mesher_.hiveFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : fruit_)
-        mesher_.fruitFoot.push_back({t.sx, t.sz, t.sy, t.col.baseX, t.col.baseZ, t.col.baseCX, t.col.baseCZ});
-    for (const ModelTemplate &t : pines_) mesher_.pinePerch.push_back(t.perches);
-    for (const ModelTemplate &t : pines_) mesher_.pineHivePerch.push_back(t.hivePerches);
-    // THE CONES' ANCHORS, RE-SORTED BY ANGLE -- see fruitAnchors for why
-    // a crop wants an order the cones do not, and why it gets its own
-    // list instead of permuting theirs. Built for every tree so the
-    // index stays positional into one array; only the oaks ever read it.
-    for (const ModelTemplate &t : pines_)
-        mesher_.oakFruitPerch.push_back(fruitAnchors(t.perches, t.sx, t.sz));
-    mesher_.pineconesPerTree = pineconesPerTree;
-    mesher_.mushroomBig0 = mushroomBig0;
-
-    // -- ...AND WHERE THOSE TREES WILL STAND, FOR THE PETALS ----------
-    //
-    // (user 2026-09-19: "make sure the pink petals are only located
-    //  underneath the tree".)
-    //
-    // The terrain decides where a fallen petal lies and is built before
-    // any tree exists, so the mesher hands it the lattice it is about to
-    // plant on. See VoxelTerrain::CanopyLattice, which replays it, and
-    // collectTrees, which is the other mirror of the same grid.
-    //
-    // PUBLISHED BEFORE start(), because start COPIES the terrain into the
-    // worker threads -- a field set after it would be live on World's own
-    // copy and absent from every chunk the mesher builds, which is the
-    // kind of split-brain that looks like a random half of the wood being
-    // wrong.
-    terrain.canopy.ok = true;
-    terrain.canopy.strideM = (mesher_.birchBase < int(mesher_.pineFoot.size()))
-                                 ? mesher_.birchStride
-                                 : mesher_.treeStride;
-    terrain.canopy.seed = mesher_.seed;
-    terrain.canopy.density = mesher_.oakDensity;   // the cherry IS the oak
-    terrain.canopy.knee = mesher_.standKnee;
-    terrain.canopy.span = mesher_.standSpan;
-    terrain.canopy.gain = mesher_.standGain;
-    terrain.canopy.floorV = mesher_.standFloor;
-
-    loadMark("  build: footprints and perches");
-    const int hw = int(std::thread::hardware_concurrency());
-    mesher_.start(terrain, meshThreads > 0 ? meshThreads : maxi(2, hw - 2));
-    loadMark("  build: mesher started");
+    // (no models to scatter and no mesher to start: the terrain went 2026-10-09)
     return true;
-}
-
-bool World::adoptMesh(Chunk *c, const std::pair<long long, int> &key, Damaged &d, const VoxMesh &mesh) {
-    const int slot = key.second;
-    if (slot < 0 || (c && size_t(slot) >= c->decorDesc.size())) return true;
-    if (mesh.triCount() == 0) {
-        // BROKEN TO NOTHING. Not an error and not a special case: an empty
-        // mask is how this engine already hides an instance, and building a
-        // structure for no triangles is what would be the special case.
-        // ...AND FOR GOOD: decor is regenerated from the scatter on every
-        // adopt, and reapplyDamage would put the last mesh back on it.
-        fellSlots_.insert(key);
-        if (!c) return true;
-        c->decorDesc[size_t(slot)].instanceMask = 0;
-        for (Solid &sl : c->solids)
-            if (sl.decorSlot == slot) {
-                sl.hx = 0.0f;
-                sl.hz = 0.0f;
-                sl.col = nullptr;
-                sl.vol = nullptr;
-            }
-        return true;
-    }
-    Blas nb = recordLooseBuild(mesh);   // NOT buildBlas: see the note there
-    if (!nb.valid()) return false;
-    // The structure this instance was drawn with a moment ago is still
-    // being read by whatever frame is in flight -- see retireLoose. It is
-    // handed over to be freed later, NOT dropped here.
-    retireLoose(std::move(d.blas), d.triOffset, d.tris);
-    d.triOffset = pool_.upload(ctx_, mesh.tri);
-    d.tris = mesh.tri.size();
-    d.blas = std::move(nb);
-    if (c) {
-        c->decorDesc[size_t(slot)].accelerationStructure = d.blas.as->getGpuAddress();
-        c->decorInfo[size_t(slot)].triOffset = d.triOffset;
-    }
-    return true;
-}
-
-void World::pumpRemesh() {
-    Remesher::Done done;
-    int adopted = 0;
-    while (adopted < 2 && remesh_.take(&done)) {
-        const auto dit = damaged_.find(done.key);
-        if (dit == damaged_.end()) continue;   // the rock is gone
-        Damaged &d = dit->second;
-        // A MESH OF A ROCK THAT HAS BEEN HIT AGAIN SINCE. Dropped: another
-        // job is already in flight for the newer state, and drawing this
-        // one would put a hole back that a later blow had widened.
-        if (done.seq != d.seq || done.seq <= d.meshed) continue;
-        // AN EVICTED CHUNK STILL TAKES IT -- see adoptMesh
-        const auto ch = chunks_.find(done.key.first);
-        d.meshed = done.seq;
-        const auto hA = std::chrono::steady_clock::now();
-        adoptMesh(ch != chunks_.end() ? &ch->second : nullptr, done.key, d, done.mesh);
-        ++adopted;
-        rebuildTlas();
-        if (hitTiming())
-            std::printf("  hit      remesh adopted: %zu tris, BLAS + upload + tlas %.1f ms\n", done.mesh.triCount(),
-                        msSince(hA));
-    }
 }
 
 }  // namespace v2

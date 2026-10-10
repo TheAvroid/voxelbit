@@ -95,7 +95,6 @@
     // -----------------------------------------------------------------------
     static constexpr float kSpawnWaterM = 60.0f;
 
-    bool pickShoreAnchor(uint32_t seed, float *outX, float *outZ, uint8_t *outWood) const;
 
     // WHERE THE GAME OPENS. One clearing in the pine, measured in game and
     // pinned here (user 2026-09-21). Written as constants rather than inline
@@ -174,7 +173,6 @@
     // so a real stretch of beach and not a speck, and dry. The beach is ~0.7% of
     // the block, hence the long roll; each try is one cover lookup. Faces the
     // nearest water. False with no tropics (or no beach found).
-    bool randomTropicsBeach(uint32_t seed, float *ox, float *oz, float *yawDeg);
 
     void chooseSpawn();
 
