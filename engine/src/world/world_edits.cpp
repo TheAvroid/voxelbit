@@ -605,6 +605,9 @@ void World::decorateStreamSolid(Solid &so) {
     if (it == streamHurt_.end()) return;
     so.vol = it->second.a.a.data();
     so.msx = int16_t(it->second.a.sx), so.msz = int16_t(it->second.a.sz), so.vsy = int16_t(it->second.a.sy);
+    // A FELLED TREE'S STUMP holds nothing above its top row: the rows over it are air, and a window
+    // over the falling top walked all of them (appendStreamTreeBoxes -- 7 ms of the fell's frame)
+    if (it->second.stumpTop >= 0) so.vsy = int16_t(mini(it->second.a.sy, it->second.stumpTop + 1));
 }
 
 uint32_t World::streamTreeMatBase(const Solid &so) {
@@ -660,6 +663,7 @@ bool World::carveStreamTree(const Solid &so, const Vec3 &eye, const Vec3 &dir, f
     if (!streamTrees.handleOf) return false;
     const int handle = streamTrees.handleOf(int(so.decorSlot));
     if (handle < 0) return false;
+    if (fellPending(handle)) return false;   // coming down: its voxels are the fell worker's (computeStreamFell)
     const auto hT0 = std::chrono::steady_clock::now();
     StreamHurt *dp = streamHurtFor(handle);
     if (!dp) return false;

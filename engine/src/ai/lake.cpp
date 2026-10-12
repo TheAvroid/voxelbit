@@ -2077,7 +2077,11 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
     // OPEN WATER (the real-world map): no band, no salt -- every fish in any lake (see openWater)
     if (openWater) woods = 0, notIn = 0;
     const bool sea = seaSpecies(species) && !openWater;
-    const float minD = fishMinDepthM(species);
+    // ...AND NOT IN A PUDDLE (user 2026-10-12: "DONT SPAWN FISH in puddles of water"): on the real-world map a
+    // pond is dug deeper the further from its shore (ClipGround's shore rule), so 3 m of water is ~13 m from any
+    // bank -- a lake's open water, never a creek's pool or a pond in the woods
+    constexpr float kOpenFishMinDepthM = 3.0f;
+    const float minD = openWater ? maxf(fishMinDepthM(species), kOpenFishMinDepthM) : fishMinDepthM(species);
     // A BAND THIS WORLD DOES NOT HAVE IS NOT AN EMPTY POPULATION, it is a
     // sweep of the site lattice every frame for nothing. Asked once here
     // rather than per candidate.
@@ -2286,9 +2290,9 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
         }
     }
     // (open water: the fish and the dragonflies -- user 2026-10-11, "also import the dragonflies from
-    //  v1.6" -- and no loons, ducks or pads; see openWater)
-    if (!openWater) {
-    fillLoons(player);
+    //  v1.6" -- the ducks and the lily pads, user 2026-10-12, and no loons; see openWater)
+    if (!openWater) fillLoons(player);
+    {
 
     // ---- the ducks, a family at a time --------------------------------
     //
@@ -2314,12 +2318,27 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
             // for, and a duckling easing out of a leaf over half a second
             // as it is born is invisible in a way a mother sitting in one
             // is not.
+            // ...AND ON THE STREAMED MAP, ONLY A LAKE OR A POND (user 2026-10-12: "prevent the duck from spawning in
+            // puddles or shallow water. spawn the ducks in lakes or ponds"): 1.2 m under her, and the same water
+            // still 0.3 m deep six metres out every way round -- a body of water twelve metres across at least
+            const auto pond = [&](const Site &s) {
+                if (!openWater) return true;
+                constexpr float kDuckPondDepthM = 1.2f, kDuckPondRimM = 6.0f;
+                if (s.top - s.bed < kDuckPondDepthM) return false;
+                for (int k = 0; k < 8; ++k) {
+                    const float a = float(k) * 0.78539816f;
+                    float top = 0.0f, bed = 0.0f;
+                    if (!field_.at(s.x + cosf(a) * kDuckPondRimM, s.z + sinf(a) * kDuckPondRimM, &top, &bed)) return false;
+                    if (top - bed < 0.3f || fabsf(top - s.top) > 0.3f) return false;
+                }
+                return true;
+            };
             const Site *st = nullptr;
             while ((st = freeSite([&](int cx, int cz) {
                         return claimed(ducks_, cx, cz,
                                        [](const Duck &e) { return e.mom < 0; });
                     }, 0, &duckHold_)) != nullptr)
-                if (!padAt(st->x, st->z, duckR_)) break;
+                if (!padAt(st->x, st->z, duckR_) && pond(*st)) break;
             if (!st) break;
             const uint32_t h = hashU32(kDuckSalt ^ uint32_t(i), uint32_t(clock_ * 7.0f));
             m = Duck{};
@@ -2386,6 +2405,10 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
                 })) != nullptr) {
             h = hashU32(kPadSalt ^ uint32_t(st->cx), uint32_t(st->cz));
             model = int(hashUnit(0x21u, h) * float(lily_.size())) % int(lily_.size());
+            // OPEN WATER: A POND-LILY'S DEPTH (a lake is dug deeper off its shore -- see ClipGround's shore
+            // rule): never out on the open lake, only its shallows and the ponds
+            constexpr float kOpenPadMaxDepthM = 2.5f;
+            if (openWater && st->top - st->bed > kOpenPadMaxDepthM) continue;
             if (discOnWater(terrain, padMemo_, st->x, st->z, padRadius(model), nullptr,
                             nullptr) &&
                 !duckAt(st->x, st->z, padRadius(model)))
@@ -2409,7 +2432,7 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
         p.mth = hashUnit(0x24u, h) * 6.2831853f;
     }
 
-    }   // !openWater
+    }
 
     // ---- ...and every few seconds, one slot moves to better water -----
     //
@@ -2419,7 +2442,7 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
     // sweep and nothing here changes in a tenth of a second.
     if (clock_ >= yieldAt_) {
         yieldAt_ = clock_ + kYieldEverySec;
-        if (!lily_.empty() && !openWater) yieldSite(pads_, player, kPadCellM, kPadSalt,
+        if (!lily_.empty()) yieldSite(pads_, player, kPadCellM, kPadSalt,
                                       [](const Pad &) { return true; }, kPadBirthMinM,
                                       kPadBirthFarM);
         if (!dfly_.empty()) yieldSite(flies_, player, kDflyCellM, kDflySalt,

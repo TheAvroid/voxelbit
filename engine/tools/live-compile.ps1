@@ -43,10 +43,21 @@ param(
     [switch]$All,
     # Where the generated files go (default: -Out). For trying this out while a
     # game is running on the real ones.
-    [string]$Dest = ''
+    [string]$Dest = '',
+    # THE COMPILERS READ A MIRROR (2026-10-12, "saves aren't refused while it
+    # compiles"): engine\src and engine\shaders as blink copies them before every
+    # build (blink --mirror), e.g. build-live\live-mirror. cl holds what it reads
+    # open without FILE_SHARE_DELETE, so a rename-over save of a file being
+    # compiled failed with EPERM for the whole compile. The source and the src\
+    # include path point here instead; blink maps the mirror's names in the new
+    # objects back to engine\src. (Not /pathmap: it also moves where cl OPENS
+    # files under the mapped prefix -- the outputs, every include.) Opt in: a
+    # blink that does not copy the mirror must not get commands that read it.
+    [string]$Mirror = ''
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Dest) { $Dest = $Out }
+$Engine = Split-Path -Parent ([IO.Path]::GetFullPath($Out))
 
 $PchDir = Join-Path $Dest 'live-pch'
 $LivePch = Join-Path $PchDir 'cmake_pch.pch'
@@ -59,7 +70,17 @@ function Convert-Live([string]$c) {
     $c = $c.Replace(' /showIncludes', '').Replace(' /Zi ', ' /Z7 ')
     $c = $c -replace ' /Fd\S+', ''
     $c = $c -replace ' /Fp\S+', " /Fp$LivePch"
-    return $c + ' /wd4723'
+    # BEFORE the -c, so the source stays the command's last word -- blink makes a
+    # new .cpp's command from a neighbour's by swapping that word (it was appended,
+    # and a new source file fell back to building every object)
+    $c = $c.Replace(' -c ', ' /wd4723 -c ')
+    if ($Mirror) {
+        $src = Join-Path $Engine 'src'
+        $c = $c.Replace(" -I$src ", " -I$(Join-Path $Mirror 'src') ").Replace(" -c $src\", " -c $(Join-Path $Mirror 'src')\")
+        # "shaders/..." through the engine root reads the mirror's copy first
+        $c = $c.Replace(" -I$Engine ", " -I$Mirror -I$Engine ")
+    }
+    return $c
 }
 
 function Write-Compile([string]$obj, [string]$c, [string]$name) {

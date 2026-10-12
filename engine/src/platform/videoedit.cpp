@@ -47,7 +47,9 @@ bool VideoEditor::load(const Take &take) {
     thumb_ = nullptr;  // rebuilt from the first frame decoded, see tick
     for (auto &s : strip_) if (s.tex) retire_.push_back(std::move(s.tex));
     strip_.clear();   // the filmstrip, rebuilt a frame a tick -- see buildStrip
+    asked_ = -1;
     open_ = true;
+    startWorkers();
 
     const double ms =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
@@ -62,6 +64,7 @@ bool VideoEditor::load(const Take &take) {
 void VideoEditor::close() {
     cancelExport();
     stopVoice();
+    stopWorkers();   // before the file can go -- their readers hold it too
     reader_.close();
     // ...AND IF IT WAS DELETED, IT GOES NOW -- the reader has let go of it.
     if (!pendingDelete_.empty()) {
@@ -93,6 +96,32 @@ void VideoEditor::close() {
 }
 
 void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
+    // V2_EDIT_PROBE=1: what the editor costs the render thread, a line a second -- the worst tick, the mean,
+    // and how many pictures the preview got (user 2026-10-12: "the video editor is insanely laggy")
+    static const bool kProbe = std::getenv("V2_EDIT_PROBE") != nullptr;
+    static double probeAt = 0.0, probeMax = 0.0, probeSum = 0.0;
+    static int probeTicks = 0, probeShown = 0;
+    static int64_t probeLast = -1;
+    const auto probeT0 = std::chrono::steady_clock::now();
+    struct ProbeEnd {
+        VideoEditor *e;
+        std::chrono::steady_clock::time_point t0;
+        double now;
+        ~ProbeEnd() {
+            if (!kProbe || !e->open_) return;
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            probeMax = std::max(probeMax, ms), probeSum += ms, ++probeTicks;
+            if (e->shown_ != probeLast) ++probeShown, probeLast = e->shown_;
+            if (now - probeAt >= 1.0) {
+                std::printf("[edit] tick worst %.1f ms, mean %.2f ms over %d ticks; %d pictures; playhead %lld shown %lld%s%s\n",
+                            probeMax, probeSum / std::max(1, probeTicks), probeTicks, probeShown,
+                            (long long)e->playhead_, (long long)e->shown_, e->playing_ ? " playing" : "",
+                            e->dragging() ? " dragging" : "");
+                std::fflush(stdout);
+                probeAt = now, probeMax = probeSum = 0.0, probeTicks = probeShown = 0;
+            }
+        }
+    } probeEnd{this, probeT0, now};
     retire_.clear();
     const double dt = lastNow_ > 0.0 ? std::clamp(now - lastNow_, 0.0, 0.25) : 0.0;
     lastNow_ = now;
@@ -109,11 +138,211 @@ void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
     // for -- the playhead normally, the edge being trimmed while a handle
     // is held, so the cut can be placed by eye.
     const int64_t want = dragPreview_ >= 0 ? dragPreview_ : playhead_;
-    if (want != shown_ && want >= 0 && decodeTo(ctx, want, preview_)) {
-        shown_ = want;
-        if (!thumb_) makeThumb(ctx);
-    } else if (!playing_ && !dragging()) {
-        buildStrip(ctx);   // one filmstrip frame a quiet tick
+    if (!workersOn()) {
+        // (no worker reader: the old way, decoding here)
+        if (want != shown_ && want >= 0 && decodeTo(ctx, want, preview_)) {
+            shown_ = want;
+            if (!thumb_) makeThumb(ctx);
+        }
+        return;
+    }
+    if (want >= 0 && want != asked_) post(want, dragging());
+    // ...AND WHAT THE WORKER FINISHED goes up -- the newest only; the buffers trade places, nothing is copied
+    int64_t got = -1;
+    {
+        std::lock_guard<std::mutex> lk(dec_.mu);
+        if (dec_.fresh) {
+            rgba_.swap(dec_.ready);
+            got = dec_.readyIdx;
+            dec_.fresh = false;
+        }
+    }
+    if (got >= 0) {
+        const auto upT0 = std::chrono::steady_clock::now();
+        showNv12(ctx);
+        if (std::getenv("V2_EDIT_PROBE"))
+            std::printf("[edit] upload %lld: %.1f ms\n", (long long)got,
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upT0).count());
+        shown_ = got;
+    }
+    buildStrip(ctx);   // a finished filmstrip tile, if there is one
+}
+
+// rgba_ holds the worker's NV12 here (see previewLoop): up it goes as a buffer, and the pass makes the picture
+void VideoEditor::showNv12(Falcor::RenderContext *ctx) {
+    const uint32_t w = uint32_t(reader_.width()), h = uint32_t(reader_.height() & ~1);
+    const size_t bytes = size_t(w) * size_t(h) * 3 / 2;
+    if (w == 0 || h == 0 || rgba_.size() < bytes) return;
+    if (!nv12Pass_) nv12Pass_ = Falcor::ComputePass::create(device_, "v1/shaders/PreviewNv12.cs.slang", "main");
+    const size_t padded = (bytes + 3) & ~size_t(3);   // a ByteAddressBuffer is read a word at a time
+    if (!nv12Buf_ || nv12Buf_->getSize() < padded)
+        nv12Buf_ = device_->createBuffer(padded, Falcor::ResourceBindFlags::ShaderResource, Falcor::MemoryType::DeviceLocal);
+    if (!preview_ || preview_->getWidth() != w || preview_->getHeight() != h ||
+        preview_->getFormat() != Falcor::ResourceFormat::RGBA16Float) {
+        if (preview_) retire_.push_back(std::move(preview_));
+        preview_ = device_->createTexture2D(w, h, Falcor::ResourceFormat::RGBA16Float, 1, 1, nullptr,
+                                            Falcor::ResourceBindFlags::ShaderResource |
+                                                Falcor::ResourceBindFlags::UnorderedAccess);
+        preview_->setName("v2::videoedit::frame");
+    }
+    ctx->updateBuffer(nv12Buf_.get(), rgba_.data(), 0, bytes);
+    auto var = nv12Pass_->getRootVar();
+    var["gSrc"] = nv12Buf_;
+    var["gDst"] = preview_;
+    var["gPreviewCB"]["gDim"] = Falcor::uint2(w, h);
+    nv12Pass_->execute(ctx, w, h, 1);
+}
+
+void VideoEditor::post(int64_t frame, bool scrub) {
+    {
+        std::lock_guard<std::mutex> lk(dec_.mu);
+        dec_.want = frame;
+        dec_.scrub = scrub;
+        ++dec_.seq;
+    }
+    dec_.cv.notify_all();
+    asked_ = frame;
+}
+
+void VideoEditor::startWorkers() {
+    stopWorkers();
+    {
+        std::lock_guard<std::mutex> lk(dec_.mu);
+        dec_.stop = false;
+        dec_.want = dec_.readyIdx = -1;
+        dec_.fresh = false;
+        dec_.tiles.clear();
+    }
+    dec_.preview = std::thread([this, p = take_.path] { previewLoop(p); });
+    dec_.strip = std::thread([this, p = take_.path, n = take_.frames] { stripLoop(p, n); });
+}
+
+void VideoEditor::stopWorkers() {
+    {
+        std::lock_guard<std::mutex> lk(dec_.mu);
+        dec_.stop = true;
+    }
+    dec_.cv.notify_all();
+    if (dec_.preview.joinable()) dec_.preview.join();
+    if (dec_.strip.joinable()) dec_.strip.join();
+    std::lock_guard<std::mutex> lk(dec_.mu);
+    dec_.tiles.clear();
+    dec_.fresh = false;
+}
+
+// THE PREVIEW'S WORKER: the newest frame asked for, on its own reader. A request that cannot be reached by
+// reading on from where the decoder is (a step back, a jump) is a seek to the keyframe and a catch-up of up to
+// a second of pictures; while a DRAG is on, that keyframe is shown the moment it decodes and the catch-up is
+// abandoned the moment the mouse asks for somewhere else -- so a scrub follows the mouse at keyframe rate
+// instead of freezing for half a second a step. Let go and the frame under the playhead is decoded exactly.
+void VideoEditor::previewLoop(std::string path) {
+    VideoReader rd;
+    if (!rd.open(path, /*nv12=*/true)) {   // the decoder's own format -- see nv12Buf_
+        std::fprintf(stderr, "v2: video editor: the preview worker could not open %s\n", path.c_str());
+        return;
+    }
+    std::vector<uint8_t> px;
+    uint64_t seen = 0;
+    for (;;) {
+        int64_t target;
+        bool scrub;
+        {
+            std::unique_lock<std::mutex> lk(dec_.mu);
+            dec_.cv.wait(lk, [&] { return dec_.stop || dec_.seq != seen; });
+            if (dec_.stop) return;
+            seen = dec_.seq;
+            target = dec_.want;
+            scrub = dec_.scrub;
+        }
+        static const bool kProbe = std::getenv("V2_EDIT_PROBE") != nullptr;
+        const auto reqT0 = std::chrono::steady_clock::now();
+        auto publish = [&](int64_t idx) {
+            if (kProbe)
+                std::printf("[edit] worker: %lld ready for %lld after %.0f ms\n", (long long)idx, (long long)target,
+                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - reqT0).count());
+            std::lock_guard<std::mutex> lk(dec_.mu);
+            dec_.ready.swap(px);
+            dec_.readyIdx = idx;
+            dec_.fresh = true;
+        };
+        bool seeked = false;
+        if (!rd.prepare(target, &seeked)) {
+            if (kProbe) std::printf("[edit] worker: %lld -- prepare FAILED\n", (long long)target);
+            continue;
+        }
+        if (kProbe && seeked) std::printf("[edit] worker: seek for %lld (scrub %d)\n", (long long)target, int(scrub));
+        bool keyShown = !(seeked && scrub);   // a scrub's seek shows its keyframe first
+        for (;;) {
+            int64_t got = -1;
+            bool copied = false;
+            if (!rd.readNext(keyShown ? target : 0, px, &got, &copied)) {
+                if (kProbe) std::printf("[edit] worker: readNext FAILED after %lld\n", (long long)got);
+                break;
+            }
+            if (copied) {
+                publish(got);
+                if (got >= target) break;
+                keyShown = true;
+            }
+            // a newer ask: carry on toward it if it is ahead of here, else drop this one for it
+            std::lock_guard<std::mutex> lk(dec_.mu);
+            if (dec_.stop) return;
+            if (dec_.seq != seen) {
+                if (dec_.want > got && rd.reachable(dec_.want)) {
+                    seen = dec_.seq;
+                    target = dec_.want;
+                    scrub = dec_.scrub;
+                } else if (scrub) {
+                    break;   // a drag: the newest wins at once (the outer wait sees the new seq)
+                }
+                // ...but a STEP finishes its frame first -- an arrow held down asks for a new one every key
+                // repeat, and dropping each catch-up for the next would show nothing until it was let go
+            }
+        }
+    }
+}
+
+// THE FILMSTRIP'S WORKER: kStripFrames frames spaced through the take, in order, box-filtered down to kStripH
+// rows -- the picture work the render thread used to do between the preview's own decodes.
+void VideoEditor::stripLoop(std::string path, int64_t frames) {
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    VideoReader rd;
+    if (!rd.open(path)) return;
+    const int w = rd.width(), h = rd.height();
+    const int64_t N = std::max<int64_t>(1, frames);
+    std::vector<uint8_t> src;
+    for (int k = 0; k < kStripFrames; ++k) {
+        {
+            std::lock_guard<std::mutex> lk(dec_.mu);
+            if (dec_.stop) return;
+        }
+        Worker::Tile t;
+        t.src = std::min<int64_t>(N - 1, int64_t((double(k) + 0.5) / kStripFrames * double(N)));
+        if (rd.readFrame(t.src, src) && w > 0 && h > 0 && src.size() >= size_t(w) * size_t(h) * 4) {
+            t.h = std::min(kStripH, h);
+            t.w = std::max(1, int(std::lround(double(w) * t.h / h)));
+            t.px.resize(size_t(t.w) * size_t(t.h) * 4);
+            for (int y = 0; y < t.h; ++y) {
+                const int y0 = int(int64_t(y) * h / t.h), y1 = std::max(y0 + 1, int(int64_t(y + 1) * h / t.h));
+                for (int x = 0; x < t.w; ++x) {
+                    const int x0 = int(int64_t(x) * w / t.w), x1 = std::max(x0 + 1, int(int64_t(x + 1) * w / t.w));
+                    uint32_t acc[3] = {0, 0, 0};
+                    for (int yy = y0; yy < y1; ++yy)
+                        for (int xx = x0; xx < x1; ++xx) {
+                            const uint8_t *s = &src[(size_t(yy) * size_t(w) + size_t(xx)) * 4];
+                            acc[0] += s[0]; acc[1] += s[1]; acc[2] += s[2];
+                        }
+                    const uint32_t n = uint32_t((y1 - y0) * (x1 - x0));
+                    uint8_t *d = &t.px[(size_t(y) * size_t(t.w) + size_t(x)) * 4];
+                    d[0] = uint8_t(acc[0] / n);
+                    d[1] = uint8_t(acc[1] / n);
+                    d[2] = uint8_t(acc[2] / n);
+                    d[3] = uint8_t(std::lround(255.0f * alin(0.85f)));   // see lin(); brighter than v1's 0.5
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lk(dec_.mu);
+        dec_.tiles.push_back(std::move(t));
     }
 }
 
@@ -265,41 +494,20 @@ void VideoEditor::makeThumb(Falcor::RenderContext *ctx) {
 
 void VideoEditor::buildStrip(Falcor::RenderContext *ctx) {
     if (exp_.active || int(strip_.size()) >= kStripFrames) return;
-    const int64_t N = std::max<int64_t>(1, take_.frames);
-    const int k = int(strip_.size());
-    const int64_t src = std::min<int64_t>(N - 1, int64_t((double(k) + 0.5) / kStripFrames * double(N)));
+    Worker::Tile t;
+    {
+        std::lock_guard<std::mutex> lk(dec_.mu);
+        if (dec_.tiles.empty()) return;
+        t = std::move(dec_.tiles.front());
+        dec_.tiles.erase(dec_.tiles.begin());
+    }
     StripFrame f;
-    f.src = src;
-    if (!reader_.readFrame(src, stripRgba_)) {
-        strip_.push_back(std::move(f));   // a hole; the draw skips it
-        return;
+    f.src = t.src;
+    if (!t.px.empty()) {   // (else a hole; the draw skips it)
+        f.tex = device_->createTexture2D(uint32_t(t.w), uint32_t(t.h), Falcor::ResourceFormat::BGRA8UnormSrgb, 1, 1,
+                                         t.px.data(), Falcor::ResourceBindFlags::ShaderResource);
+        f.tex->setName("v2::videoedit::strip");
     }
-    shown_ = -1;   // the reader moved; the preview re-decodes its own frame
-    const int w = reader_.width(), h = reader_.height();
-    const int th = std::min(kStripH, h), tw = std::max(1, int(std::lround(double(w) * th / h)));
-    std::vector<uint8_t> t(size_t(tw) * size_t(th) * 4);
-    for (int y = 0; y < th; ++y) {
-        const int y0 = int(int64_t(y) * h / th), y1 = std::max(y0 + 1, int(int64_t(y + 1) * h / th));
-        for (int x = 0; x < tw; ++x) {
-            const int x0 = int(int64_t(x) * w / tw), x1 = std::max(x0 + 1, int(int64_t(x + 1) * w / tw));
-            uint32_t acc[3] = {0, 0, 0};
-            for (int yy = y0; yy < y1; ++yy)
-                for (int xx = x0; xx < x1; ++xx) {
-                    const uint8_t *s = &stripRgba_[(size_t(yy) * size_t(w) + size_t(xx)) * 4];
-                    acc[0] += s[0]; acc[1] += s[1]; acc[2] += s[2];
-                }
-            const uint32_t n = uint32_t((y1 - y0) * (x1 - x0));
-            uint8_t *d = &t[(size_t(y) * size_t(tw) + size_t(x)) * 4];
-            d[0] = uint8_t(acc[0] / n);
-            d[1] = uint8_t(acc[1] / n);
-            d[2] = uint8_t(acc[2] / n);
-            d[3] = uint8_t(std::lround(255.0f * alin(0.85f)));   // see lin(); brighter than v1's 0.5
-        }
-    }
-    f.tex = device_->createTexture2D(uint32_t(tw), uint32_t(th),
-                                     Falcor::ResourceFormat::BGRA8UnormSrgb, 1, 1, t.data(),
-                                     Falcor::ResourceBindFlags::ShaderResource);
-    f.tex->setName("v2::videoedit::strip");
     strip_.push_back(std::move(f));
     (void)ctx;
 }
@@ -520,7 +728,7 @@ void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
                 dragPreview_ = c.out - 1;
             }
         }
-    } else if (drag_ != Drag::None) {
+    } else if (drag_ != Drag::None && !testDrag()) {
         // A trim that leaves the playhead in the new gap moves it to the
         // clip, so the next play does not start by jumping.
         if (drag_ != Drag::Scrub && dragClip_ >= 0 && dragClip_ < int(clips_.size()) &&
@@ -770,11 +978,13 @@ void VideoEditor::stepExport(Falcor::RenderContext *ctx) {
 }
 
 void VideoEditor::snapshot() {
-    // FROM THE BYTES THE PREVIEW WAS MADE FROM, not a second decode: rgba_
-    // holds exactly the picture on screen, and asking the reader for it
-    // again would cost a seek back to its keyframe.
+    // (without the workers, FROM THE BYTES THE PREVIEW WAS MADE FROM: rgba_ holds the picture on screen)
+    // ...SINCE 2026-10-12 a decode of its own: the preview is NV12 on the GPU now (see nv12Buf_) and, mid-drag,
+    // may be a keyframe rather than the frame. One click, one decode -- a seek at worst.
     const int w = reader_.width(), h = reader_.height();
-    if (exp_.active || shown_ < 0 || rgba_.size() < size_t(w) * size_t(h) * 4) return;
+    if (exp_.active) return;
+    if (workersOn() && !reader_.readFrame(dragPreview_ >= 0 ? dragPreview_ : playhead_, rgba_)) return;
+    if (rgba_.size() < size_t(w) * size_t(h) * 4) return;
     std::vector<uint8_t> px(rgba_.begin(), rgba_.begin() + size_t(w) * size_t(h) * 4);
     // BGRA -> RGBA, opaque: see the alpha note in decodeTo.
     for (size_t i = 0; i + 3 < px.size(); i += 4) {

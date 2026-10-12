@@ -1543,8 +1543,9 @@ class LakeLife {
     // out of it. While set, every fish of v1.6 -- the fresh water's, the birch's, the swamp's, the
     // cherry's betta, the arctic's cod, the tropics' sea and reef fish -- lives in any lake deep enough
     // for it; and only the fish -- and the dragonflies (same day: "also import the dragonflies from
-    // v1.6"), every slot on any lake -- no ducks, pads or loons (the world is built back one thing at
-    // a time). Set per frame by the app.
+    // v1.6"), every slot on any lake -- and the ducks and lily pads (2026-10-12: "import the ... ducks,
+    // lillpads"; a pad only where the water is a pond-lily's depth); no loons (the world is built back
+    // one thing at a time). Set per frame by the app.
     bool openWater = false;
     // THE WATER WAS PAINTED AGAIN (the WORLD box's water on, its repaint finished): the field is cut
     // fresh next tick -- it only re-measures as the player moves, and was cut dry

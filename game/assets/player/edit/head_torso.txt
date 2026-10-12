@@ -1,0 +1,5 @@
+# tools/player_edit.py -- game/assets/player/edit/head_torso.vox: where it stands, which rows are which part
+origin -0.5500 -0.5000 0.7000
+band hips 0 3
+band chest 3 7
+band head 7 15

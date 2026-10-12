@@ -1,0 +1,4 @@
+The player's body (game/assets/player) is voxelised from Quaternius' "Universal Base
+Characters" (the Superhero male, Standard edition) wearing its "Hair_SimpleParted",
+animated with Quaternius' "Universal Animation Library" (Standard) -- both CC0 1.0
+(public domain): https://quaternius.com. Clothes painted on by tools/bake_player.py.

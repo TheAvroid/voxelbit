@@ -133,6 +133,12 @@ struct HeldPose {
     float scale = 1.0f;  // 1 model voxel per world voxel -- see above
 };
 
+// THE BARE ARM'S POSE (see Tool::bare): low in the right of the view, the hand up toward the middle. Turned right
+// and lowered (user 2026-10-12: "angle the arm to the right more, and show a little less of it"): yaw -0.41 -> +0.30
+// (past zero: an arm aimed straight ahead from the right of the view still LEANS LEFT on screen, by perspective),
+// x 7 -> 8.2, y -5 -> -6.3
+inline constexpr HeldPose kBareArmPose{8.200f, -6.300f, 8.000f, 0.300f, -0.510f, 0.000f, 1.000f};
+
 // ---------------------------------------------------------------------------
 // ONE TOOL: a model, the pose it hangs at, and what to call it.
 //
@@ -208,6 +214,10 @@ struct Tool {
     // bottom-level structures sharing one top-level slot, so stepping through
     // the draw is the same refit as moving the hand.
     std::vector<int> models;
+    // THE BARE ARM (user 2026-10-12: "create me a hand like in minecraft using the 2x2 arm of the player. this
+    // displays if there is no tool there"): the model the EMPTY HAND draws, -1 for none. Kept OUT of `models`, so the
+    // slot is still empty to everything that asks that -- the drop, the eat, the stack and carried counts.
+    int bare = -1;
     HeldPose pose;
     int sx = 0, sy = 0, sz = 0;  // the strip's shared box, in its own voxels
     // Whether the draw clock drives which frame is shown.
@@ -1000,6 +1010,31 @@ class HeldItem {
         t.takes = Takes::Nothing;
         tools_.push_back(t);
         return true;
+    }
+    // ...AND THE ARM IT SHOWS (see Tool::bare): the box and the pose are the slot's own, as any tool's
+    void setBare(int tool, int model, int sx, int sy, int sz, const HeldPose &pose) {
+        if (tool < 0 || tool >= int(tools_.size()) || !tools_[size_t(tool)].models.empty()) return;
+        Tool &t = tools_[size_t(tool)];
+        t.bare = model;
+        t.sx = sx;
+        t.sy = sy;
+        t.sz = sz;
+        t.pose = pose;
+        bareTool_ = tool;
+    }
+    // A TOOL WHOSE MODEL WAS SWAPPED IN PLACE (World::replaceHeldVox): its new box and name -- what addVox would have
+    // set (the live hammer -> pencil swap, app_frame -- for a session started on a build that still had the hammer)
+    void reshape(int tool, const char *name, int sx, int sy, int sz) {
+        if (tool < 0 || tool >= int(tools_.size())) return;
+        Tool &t = tools_[size_t(tool)];
+        t.name = name;
+        t.sx = sx;
+        t.sy = sy;
+        t.sz = sz;
+        t.tipLo[0] = t.tipHi[0] = 0.5f * float(sx);
+        t.tipLo[1] = t.tipHi[1] = 0.5f * float(sy);
+        t.tipLo[2] = 0.0f;
+        t.tipHi[2] = float(sz);
     }
 
     // -----------------------------------------------------------------------
@@ -1939,6 +1974,10 @@ class HeldItem {
     // out of camera space into the world, where the structure lives.
     // -----------------------------------------------------------------------
     HeldXform xform(const V6Camera &cam, float bobPhase, float bobAmp) const;
+    // THE LEFT HAND (user 2026-10-12: the torch): a model that is not in the kit, at its own pose, on the same
+    // stride and breath as the right hand -- no swing, no swap, no recoil. `sx/sy/sz` is its box (addHeldVox's).
+    HeldXform offHandXform(const V6Camera &cam, float bobPhase, float bobAmp, const HeldPose &pose, int sx, int sy,
+                           int sz) const;
 
   private:
     std::vector<Tool> tools_;
@@ -1950,6 +1989,7 @@ class HeldItem {
     double nowMs_ = 0.0;
     // Far enough in the past that nothing is mid-swing on the first frame.
     double swingStart_ = -1.0e9;
+    int bareTool_ = -1;   // the slot with the bare arm (setBare) -- where the hand goes when the last tool leaves it
     double impactAt_ = 0.0;
     double swapT0_ = 0.0;
     // WHICH TOOL IS STILL BEING DRAWN WHILE IT LEAVES, and -1 once it has gone.

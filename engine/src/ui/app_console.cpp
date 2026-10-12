@@ -111,6 +111,13 @@ std::string ForestApp::runCommand(std::string line) {
         return said.empty() ? std::string("world: trees, shrubs, boulders, flowers, grass, water or life") : said;
     }
 
+    // /mushregrow -- the mushrooms regrown from the grower on the next frame, as a live reload of a new grower does
+    // (TreeStream::update, kMushGenRev): the test that the regrown ones keep their colours (2026-10-12)
+    if (verb == "mushregrow") {
+        _putenv_s("V2_MUSH_BUILT_REV", "0");
+        return "mushregrow: the mushrooms regrow on the next frame";
+    }
+
     // /wind -- what NVIDIA Flow says the air is doing here (world/world_wind.h)
     if (verb == "wind") {
         char windLine[256];
@@ -360,6 +367,152 @@ std::string ForestApp::runCommand(std::string line) {
     }
     if (verb == "vram") {   // the video-memory census, in full into game.log -- see vramCensus
         return vramCensus(true);
+    }
+    // THE BODY'S CLIPS ON ASK (user 2026-10-12: "add all of those animations to the player model"): "/anim <name>"
+    // plays one whole-body while he stands still (moving ends it -- see PlayerBody::emote), "/anim stop" ends it,
+    // "/anim" lists them (a * plays once). Seen in F5.
+    if (verb == "anim") {
+        if (arg.empty()) return "anim: " + playerBody_.clipNames();
+        if (!playerBody_.emote(arg.c_str())) return "anim: no clip \"" + arg + "\" -- /anim lists them";
+        return arg == "stop" ? std::string("anim: stopped") : "anim: " + arg + (view_ == 0 ? " (F5 to see it)" : "");
+    }
+    if (verb == "view") {   // F5's view, by number (a test can drive it with --cmd-at): 0 first person, 1 behind, 2 front
+        view_ = arg.empty() ? (view_ + 1) % 3 : ((std::atoi(arg.c_str()) % 3) + 3) % 3;
+        static const char *kViews[3] = {"first person", "third person (behind)", "third person (front)"};
+        return std::string("view: ") + kViews[view_];
+    }
+    // A TEST'S KILL (2026-10-12, for the meat pieces -- World::spawnCorpsePiece): "/kill <name>" drops a certain arrow
+    // onto the nearest live one of a /tp name, through arrowKill as a shot would, and says what it left
+    // A TEST'S ROUND (2026-10-12, user: "the bullets are not taking chunks out of the environment like it was done in
+    // v1.6"): "/shoot [hunt]" -- one round down the look from the eye, no gun, no ammo; with --swing-log the impact
+    // and what arrowChip made of it are printed
+    if (verb == "shoot") {
+        const bool hunt = arg == "hunt";
+        const int r = bullets_.launch(pos_ + forward() * 0.3f, forward(), hunt ? 2 * kBulletChipVox : kBulletChipVox,
+                                      hunt ? kMuzzleHunt : kMuzzleRifle);
+        return r >= 0 ? std::string("shoot: a round away") : std::string("shoot: no round free");
+    }
+    if (verb == "kill") {
+        for (const LifeName &ln : lifeNames()) {
+            if (arg != ln.name && !(ln.alias[0] && arg == ln.alias)) continue;
+            Vec3 at{0, 0, 0};
+            if (!nearestLife(ln.life, &at)) return std::string("no ") + ln.name + " alive near you";
+            const int meat0 = world_.meatLoose();
+            int r = -1;
+            for (int shot = 0; shot < 12 && r != -2; ++shot)   // (a deer takes more than one)
+                r = arrowKill(at + Vec3(0.0f, 2.5f, 0.0f), at - Vec3(0.0f, 0.3f, 0.0f), /*certain=*/true);
+            char buf[200];
+            std::snprintf(buf, sizeof buf, "%s at (%.1f, %.1f, %.1f): %s -- %d meat piece(s) loose", ln.name,
+                          double(at.x), double(at.y), double(at.z), r == -2 ? "killed" : r >= 0 ? "wounded" : "missed",
+                          world_.meatLoose() - meat0);
+            // ...and stands you three metres off it, inside the pieces' reach, to see them taken
+            char tp[64];
+            std::snprintf(tp, sizeof tp, "/tp %.1f %.1f", double(at.x + 3.0f), double(at.z));
+            runCommand(tp);
+            return std::string(buf);
+        }
+        return "kill what?  " + arg;
+    }
+    // THE AXE ON EVERY TREE NEARBY (2026-10-12, user: "the axe is not working consistently on every tree"): each
+    // streamed trunk within 30 m, up to 60 -- you stood 1.2 m off it facing its middle at chest height, one swing, one
+    // carve -- and a line for every tree it fails on: what the trunk was, what the swing struck, what the carve said
+    if (verb == "axetest") {
+        if (!clip_.ok) return "axetest: the streamed map only";
+        std::vector<Solid> trunks;
+        trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 30.0f, clip_.originX,
+                          clip_.originZ, clip_.datumY, &trunks);
+        const Vec3 home = player_.pos;
+        int n = 0, notTree = 0, missed = 0, notTrunk = 0, noCarve = 0, ok = 0;
+        for (const Solid &t : trunks) {
+            if (n >= 60) break;
+            ++n;
+            const bool fellable = t.ownerChunk == World::kStreamTreeOwner;
+            if (!fellable) {
+                ++notTree;
+                std::printf("  axetest  tree %2d at (%.1f, %.1f) r %.2f top %.1f: NOT A TREE TO THE AXE (no handle)\n", n,
+                            double(t.cx), double(t.cz), double(t.hx), double(t.top));
+                continue;
+            }
+            float ax = home.x - t.cx, az = home.z - t.cz;
+            const float al = sqrtf(ax * ax + az * az);
+            if (al < 1e-3f) ax = 1.0f, az = 0.0f;
+            else ax /= al, az /= al;
+            const float stand = t.hx + 1.2f;
+            player_.placeOnGround(walkWorld(), t.cx + ax * stand, t.cz + az * stand);
+            pos_ = player_.eyePosition() - Vec3(0.0f, 0.3f, 0.0f);   // chest height
+            const float dx = t.cx - pos_.x, dz = t.cz - pos_.z;
+            yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+            // aimed at the trunk's middle, as a player looks down at a sapling (no higher than the chest)
+            const float base = player_.pos.y, aimY = std::min(pos_.y, 0.5f * (base + t.top));
+            pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+            const Swing sw = swingRay(walkWorld(), pos_, forward());
+            if (!sw.hit) {
+                ++missed;
+                std::printf("  axetest  tree %2d model %d r %.2f: MISSED (nothing in reach)\n", n, int(t.modelIndex), double(t.hx));
+                continue;
+            }
+            if (sw.kind != Swing::Trunk) {
+                ++notTrunk;
+                std::printf("  axetest  tree %2d model %d r %.2f: struck kind %d at %.2f m, not the trunk\n", n,
+                            int(t.modelIndex), double(t.hx), int(sw.kind), double(sw.dist));
+                continue;
+            }
+            std::vector<uint8_t> vol;
+            int vn = 0;
+            Vec3 at{0, 0, 0};
+            float yawS = 0.0f;
+            if (!world_.carveModel(sw.solid, sw.eye, sw.dir, sw.reach, kDigRadiusVox, &vol, &vn, &at, &yawS)) {
+                ++noCarve;
+                std::printf("  axetest  tree %2d model %d r %.2f dist %.2f: struck the trunk, CARVED NOTHING\n", n,
+                            int(t.modelIndex), double(t.hx), double(sw.dist));
+                continue;
+            }
+            ++ok;
+        }
+        player_.placeOnGround(walkWorld(), home.x, home.z);
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "axetest: %d trees -- %d cut, %d not a tree, %d missed, %d struck other, %d no carve",
+                      n, ok, notTree, missed, notTrunk, noCarve);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    if (verb == "pause") {   // the ESC menu, as [ESC] toggles it (a test can drive it with --cmd-at)
+        setRoomOpen(!pauseOpen_);
+        return pauseOpen_ ? std::string("esc menu open") : std::string("esc menu closed");
+    }
+    if (verb == "craft") {   // the crafting grid, as [E] toggles it (a test can drive it with --cmd-at)
+        setCraftOpen(!craftOpen_);
+        return craftOpen_ ? std::string("crafting grid open") : std::string("crafting grid closed");
+    }
+    // THE VOXEL MEMORY, by hand (a developer's -- and a test's, with --cmd-at): "/vox <kind> <n>" adds n voxels
+    // of a kind (wood leaves stone dirt sand snow plant); "/vox" lists what there is
+    if (verb == "vox") {
+        std::istringstream in(arg);
+        std::string name;
+        long long n = 0;
+        if (in >> name >> n) {
+            for (int k = 0; k < kVoxKinds; ++k)
+                if (name == voxKindName(k)) {
+                    if (n > 0) world_.giveVox(k, uint64_t(n));
+                    return name + " " + std::to_string(world_.voxMem(k));
+                }
+            return "vox: wood, leaves, stone, dirt, sand, snow or plant";
+        }
+        std::string said;
+        for (int k = 0; k < kVoxKinds; ++k)
+            said += std::string(said.empty() ? "" : ", ") + voxKindName(k) + " " + std::to_string(world_.voxMem(k));
+        return said;
+    }
+    // ...and "/craftmake [next|prev]": ENTER on the crafting showcase, or the wheel's step (the test's hand)
+    if (verb == "craftmake") {
+        if (!craftOpen_) return "craftmake: open the crafting showcase first (/craft)";
+        if (arg == "next" || arg == "prev") {
+            cycleCraftItem(arg == "next" ? 1 : -1);
+            return "showing item " + std::to_string(craftItem_);
+        }
+        return craftMake() ? std::string("craftmake: made it -- it flies into you")   // (see gCraftAbsorb)
+                           : std::string("craftmake: refused (not enough bits -- the red flash -- or already owned)");
     }
     if (verb == "where") {
         char buf[160];

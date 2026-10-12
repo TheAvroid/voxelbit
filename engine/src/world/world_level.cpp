@@ -99,6 +99,39 @@ void World::loadVolumeSlider() {
         switchModel_[k] = addFlyerModel(sw, k ? "switch on" : "switch off", &switchSx_[k], &switchSy_[k],
                                         &switchSz_[k], false, 0);
     }
+    // ...AND THE VOXEL MEMORY'S ONE VOXEL A KIND (the crafting grid's placed cells, the voxel bar)
+    for (int k = 0; k < kVoxKinds; ++k) {
+        VoxModel vk;
+        vk.sx = vk.sy = vk.sz = 1;
+        vk.m.assign(1, 1);
+        vk.pal[0] = {kVoxKindRgb[k][0], kVoxKindRgb[k][1], kVoxKindRgb[k][2], 255};
+        int sx = 0, sy = 0, sz = 0;
+        // (meat's keeps its one voxel: a corpse's pieces are recoloured to it -- World::meatMaterial)
+        voxKindModel_[k] = addFlyerModel(vk, std::string("voxel ") + voxKindName(k), &sx, &sy, &sz, k == kVkMeat, 0);
+        // ...AND THE CRAFTING GRID'S PLACED CELL: the whole 3 x 3 square, one deep (user 2026-10-12: "have the voxel
+        // fill up the entire square") -- .vox axes: x across, z up, y the depth (world z)
+        VoxModel sq;
+        sq.sx = 3, sq.sy = 1, sq.sz = 3;
+        sq.m.assign(9, 1);
+        sq.pal[0] = vk.pal[0];
+        voxKindSquare_[k] = addFlyerModel(sq, std::string("voxel square ") + voxKindName(k), &sx, &sy, &sz, false, 0);
+    }
+    // ...AND THE MEAT'S SHADES (meatShades): a row of five voxels, one shade each, its voxels kept -- the deep and
+    // dark reds of the lean, the bright red, and the pale streak of fat
+    {
+        static const uint8_t kMeatRgb[kMeatShades][3] = {
+            {150, 22, 24}, {118, 16, 20}, {176, 38, 36}, {92, 12, 16}, {214, 168, 156}};
+        VoxModel mt;
+        mt.sx = kMeatShades, mt.sy = 1, mt.sz = 1;
+        mt.m.resize(size_t(kMeatShades));
+        for (int i = 0; i < kMeatShades; ++i) {
+            mt.m[size_t(i)] = uint8_t(i + 1);
+            mt.pal[size_t(i)] = {kMeatRgb[i][0], kMeatRgb[i][1], kMeatRgb[i][2], 255};
+        }
+        int sx = 0, sy = 0, sz = 0;
+        meatTexModel_ = addFlyerModel(mt, "meat shades", &sx, &sy, &sz, /*keepVoxels=*/true, 0);
+    }
+
 }
 
 void World::buildStage() {

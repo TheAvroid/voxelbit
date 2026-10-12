@@ -656,10 +656,30 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
 
 int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
     pieceWindow_ = cp.win;
+    // THE MEAT (see meatMaterial): every voxel of the piece the meat voxel's solid red, on its table
+    uint8_t meatId = mat::AIR;
+    uint32_t meatBase = 0;
+    const bool meat = meatMaterial(&meatId, &meatBase);
+    // ...MARBLED (user 2026-10-12: "it needs more texture"): each voxel one of the meat's shades, dealt by a hash of
+    // where it is -- lean red mostly, darker and brighter through it, a pale streak of fat here and there
+    uint8_t shade[kMeatShades];
+    uint32_t shadeBase = 0;
+    const bool marbled = meat && meatShades(shade, &shadeBase);
+    if (meat)
+        for (size_t j = 0; j < cp.cube.size(); ++j) {
+            uint8_t &v = cp.cube[j];
+            if (v == mat::AIR) continue;
+            if (!marbled) {
+                v = meatId;
+                continue;
+            }
+            const uint32_t h = hashU32(uint32_t(j) * 2654435761u, uint32_t(cp.killMs) ^ 0x3EA7u) % 100u;
+            v = shade[h < 38u ? 0 : h < 62u ? 1 : h < 82u ? 2 : h < 92u ? 3 : 4];
+        }
     // severed=false: an animal is not the static world, and these are
     // already its pieces -- the soft branch breaks them, not the clock.
     const int got = spawnDebris(ph, cp.cube, cp.m, cp.mid, cp.vel, cp.spin, nowMs, cp.yaw, nullptr,
-                                cp.takesAs, kAbsorbAnywhere, cp.matBase,
+                                cp.takesAs, meat ? kFellLootReachM : kAbsorbAnywhere, meat ? (marbled ? shadeBase : meatBase) : cp.matBase,
                                 /*severed=*/false);
     pieceWindow_ = -1;
     // the queue's hold on the corpse's window: gone with its last piece
@@ -680,6 +700,18 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
     // A CORPSE IS NOT LOOT -- v1's own words, and its own reason: "the
     // player seems to absorb the life when it breaks into chunks". This
     // is what that flag is for.
+    if (meat) {
+        // ...LYING UNTIL IT IS TAKEN: no red flash (hurtT0 -- the glow), no sinking away, no breaking, half an hour
+        // on the ground, and pocketable like the tree's chunks
+        Debris &d = debris_[size_t(got)];
+        d.meat = true;
+        d.noBreak = true;
+        d.lifeMs = 30.0 * 60.0 * 1000.0;
+        d.hurtT0 = -1e9;
+        d.sinkT0 = -1e9;
+        d.restT0 = -1e9;
+        return got;
+    }
     markScenery(got);
     // ...AND IT IS STILL BLEEDING, from the kill. See corpseFade.
     debris_[got].hurtT0 = cp.killMs;
@@ -1193,7 +1225,7 @@ void World::retireDebris(Physics &ph, int slot) {
     debrisDirty_ = true;
 }
 
-void World::setHeldInstance(int model, const float *m, float tx, float ty, float tz, bool show) {
+void World::setHeldInstance(int model, const float *m, float tx, float ty, float tz, bool show, bool inWorld) {
     if (held_.empty() || !tlas_ || instanceDescs_.empty()) return;
     if (model < 0 || model >= int(held_.size())) show = false;
 
@@ -1203,7 +1235,19 @@ void World::setHeldInstance(int model, const float *m, float tx, float ty, float
     // guide -- a held primary gets a zero motion vector outright -- and
     // leaving prevOffset at zero here means the two agree instead of one
     // quietly computing a number the other throws away.
-    place(0, m, tx, ty, tz, kMaskHeld, show, 0.0f, 0.0f, 0.0f, /*track*/ false);
+    // ...EXCEPT IN THE FIST (inWorld, F5): there it is a thing in the world that moves with the body, so it is
+    // tracked like a shaft -- at its box's middle -- and seen by the world's rays, not the camera's held trace.
+    const bool kindChanged = inWorld != heldInWorld_;
+    heldInWorld_ = inWorld;
+    const size_t mi = size_t(model >= 0 && model < int(held_.size()) ? model : 0);
+    if (inWorld)
+        place(0, m, tx, ty, tz, kMaskWorld, show, 0.5f * float(held_[mi].sx), 0.5f * float(held_[mi].sy),
+              0.5f * float(held_[mi].sz));
+    else
+        place(0, m, tx, ty, tz, kMaskHeld, show, 0.0f, 0.0f, 0.0f, /*track*/ false);
+    instanceInfos_[0].kind = inWorld ? KIND_FLYER : KIND_HELD;
+    if (inWorld || kindChanged)   // (the motion, every frame it is in the world; the kind, when it changes)
+        ctx_->updateBuffer(instanceInfo_.get(), &instanceInfos_[0], 0, sizeof(V6Instance));
     RtInstanceDesc &inst = instanceDescs_[0];
     // WHICH MODEL IS IN THE SLOT, AND WHY AN UPDATE MAY CHANGE IT. A
     // top-level update is allowed to rewrite the instance descriptors; what
@@ -1299,6 +1343,23 @@ void World::setArrowInstance(int slot, int model, const float *m, float tx, floa
                        sizeof(V6Instance));
     ctx_->updateBuffer(instanceDescBuf_.get(), &inst, idx * sizeof(RtInstanceDesc),
                        sizeof(RtInstanceDesc));
+}
+
+void World::setOffHandInstance(int model, const float *m, float tx, float ty, float tz, bool show) {
+    if (held_.empty() || !tlas_ || offHandIdx_ < 0 || size_t(offHandIdx_) >= instanceDescs_.size()) return;
+    const size_t idx = size_t(offHandIdx_);
+    if (model < 0 || model >= int(held_.size())) show = false;
+    const size_t mi = size_t(model >= 0 && model < int(held_.size()) ? model : 0);
+    static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    place(idx, m ? m : kI, tx, ty, tz, kMaskHeld, show && m, 0.5f * float(held_[mi].sx), 0.5f * float(held_[mi].sy),
+          0.5f * float(held_[mi].sz));
+    RtInstanceDesc &inst = instanceDescs_[idx];
+    inst.accelerationStructure = held_[mi].blas.as->getGpuAddress();
+    // the info record every frame: place() just wrote this frame's motion into it (see setArrowInstance)
+    instanceInfos_[idx].triOffset = held_[mi].tri;
+    instanceInfos_[idx].matBase = held_[mi].matBase;
+    ctx_->updateBuffer(instanceInfo_.get(), &instanceInfos_[idx], idx * sizeof(V6Instance), sizeof(V6Instance));
+    ctx_->updateBuffer(instanceDescBuf_.get(), &inst, idx * sizeof(RtInstanceDesc), sizeof(RtInstanceDesc));
 }
 
 void World::refitTlas() {

@@ -32,6 +32,8 @@
 #define V2_MAIN_UNIT 1
 #include "platform/app_unit.h"
 #include "platform/args.h"   // the flags -- one table, see args.cpp
+#include <cstdio>
+#include <ctime>
 #pragma comment(lib, "dxgi.lib")
 
 // D3D12 reads this out of the PROCESS IMAGE before anything of ours runs, so it
@@ -267,6 +269,12 @@ int main(int argc, char **argv) {
     SampleAppConfig c;
     c.deviceDesc.type = vulkan ? Falcor::Device::Type::Vulkan : Falcor::Device::Type::D3D12;
     c.deviceDesc.enableDebugLayer = debugLayer;
+    // SHADER COMPILE MEASUREMENT (2026-10-12, "why does the game freeze when the loading bar is
+    // almost done"): V2_SHADER_CACHE_DIR points the shader cache elsewhere (an empty dir = a cold
+    // compile without touching bin/Release/.shadercache), V2_SHADER_LOG=1 prints Falcor's
+    // "Created program version/kernels in N s" line per program.
+    if (const char *sc = std::getenv("V2_SHADER_CACHE_DIR"); sc && *sc) c.deviceDesc.shaderCachePath = sc;
+    if (const char *sl = std::getenv("V2_SHADER_LOG"); sl && *sl == '1') Falcor::Logger::setVerbosity(Falcor::Logger::Level::Debug);
     // THE NVIDIA ADAPTER, NOT ADAPTER 0 -- see NvOptimusEnablement above. On a
     // desktop with one card this picks the same GPU it always did; on a hybrid
     // laptop it is the difference between the RTX and the integrated Radeon.
@@ -305,8 +313,13 @@ int main(int argc, char **argv) {
     // front of whoever is at the keyboard. Forgetting --background on one of
     // those is a mistake with no upside, so it is not a mistake that can be
     // made any more.
-    if (o.background || !o.shotUi.empty() || !o.shotPath.empty())
+    if (o.background || !o.shotUi.empty() || !o.shotPath.empty()) {
         c.windowDesc.mode = Falcor::Window::WindowMode::Minimized;
+        // ...AND NOT EVEN ON THE TASKBAR (user 2026-10-12: "why is there an instance keep popping up?"):
+        // every test and every autobuild shader warm-up put a "[background]" button there. The swap
+        // chain renders to an invisible window all the same (PATCHES.md 13).
+        _putenv_s("FALCOR_WINDOW_NO_SHOW", "1");
+    }
 
     // -----------------------------------------------------------------------
     // NO WINDOW AT ALL FOR ANYTHING THAT ONLY PRINTS.
@@ -407,6 +420,21 @@ int main(int argc, char **argv) {
         // reliable of the three.
         v2::installDeviceRemovedReporter(
             (Falcor::getRuntimeDirectory() / "v2-crash.log").string());
+        // ...AND A FATAL ERROR LEAVES ITS WORDS (2026-10-12: the live game ended "exit code 1" twice with
+        // nothing in any log): Falcor's fatal path ends in std::quick_exit(1), which flushes NOTHING -- its
+        // message and the game's last lines died in the stdio buffers. This flushes them (game.log, the
+        // Falcor log) and marks the crash log, so the next one says what it was.
+        std::at_quick_exit([] {
+            std::fflush(nullptr);
+            if (FILE *f = std::fopen((Falcor::getRuntimeDirectory() / "v2-crash.log").string().c_str(), "a")) {
+                const std::time_t now = std::time(nullptr);
+                char when[32] = {};
+                std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+                std::fprintf(f, "\n=== v2 QUICK EXIT at %s ===\n  a Falcor fatal error (exit 1): its message is the last lines of\n"
+                                "  game.log / the newest v1.exe.N.log beside this file\n", when);
+                std::fclose(f);
+            }
+        });
         std::printf("v2 -- Falcor 8.0, %s, on %s\n", vulkan ? "Vulkan" : "D3D12",
                     app.getDevice()->getInfo().adapterName.c_str());
         std::fflush(stdout);
@@ -420,6 +448,15 @@ int main(int argc, char **argv) {
             const std::string log =
                 (Falcor::getRuntimeDirectory() / "v2-crash.log").string();
             v2::reportDeviceRemoved(log.c_str());
+            // ...AND THE EXCEPTION ITSELF (2026-10-11: a live session ended "exit code 1" with
+            // nothing anywhere -- stderr is not in blink's game.log, so the message was lost)
+            if (FILE *f = std::fopen(log.c_str(), "a")) {
+                const std::time_t now = std::time(nullptr);
+                char when[32] = {};
+                std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+                std::fprintf(f, "\n=== v2 EXCEPTION at %s ===\n  what      %s\n", when, e.what());
+                std::fclose(f);
+            }
         }
         return 1;
     }

@@ -81,16 +81,17 @@ int main(int argc, char **argv) {
     // FALSE is the whole point: write it back out uncompressed.
     if (laszip_open_writer(writer, outPath, 0)) return fail(writer, "cannot open output");
 
-    laszip_point *wp = nullptr;
-    if (laszip_get_point_pointer(writer, &wp)) return fail(writer, "write point pointer");
-
     long long done = 0;
     for (long long i = 0; i < n; ++i) {
         if (laszip_read_point(reader)) return fail(reader, "read_point");
         // Copy the whole record, extra bytes included -- a tree id or a
         // classification lives in there and silently dropping it would make
-        // the output look fine and be useless.
-        *wp = *pt;
+        // the output look fine and be useless. NOT `*wp = *pt`: laszip_point
+        // holds extra_bytes as a POINTER, so a struct copy hands the writer the
+        // reader's buffer and both free it (0xC0000374 heap corruption on the
+        // USGS Entwine nodes, which carry one extra byte). set_point copies the
+        // bytes into the writer's own buffer.
+        if (laszip_set_point(writer, pt)) return fail(writer, "set_point");
         if (laszip_write_point(writer)) return fail(writer, "write_point");
         ++done;
         if ((done & 0xFFFFF) == 0) {

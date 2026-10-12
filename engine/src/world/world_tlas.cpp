@@ -175,7 +175,7 @@ void World::rebuildTlasNow() {
         // intermittent and why three measurements of the palette, the
         // base and the buffer all came back correct.
         info.matBase = held_[m].matBase;
-        info.kind = KIND_HELD;
+        info.kind = heldInWorld_ ? KIND_FLYER : KIND_HELD;   // (in the fist in F5 -- see setHeldInstance)
         info.tint = float3(1.0f, 1.0f, 1.0f);
         push(held, info);
         // ...AND SAY SO, because the bug this fixes was invisible from
@@ -229,6 +229,25 @@ void World::rebuildTlasNow() {
             ai.kind = KIND_FLYER;
             ai.tint = float3(1.0f, 1.0f, 1.0f);
             push(arrow, ai);
+        }
+        // -- ...AND THE LEFT HAND, ONE SLOT (user 2026-10-12: the torch in the left hand) --
+        //
+        // Reserved like the shafts, masked off until setOffHandInstance shows it. MASK_HELD so the camera's held
+        // trace wins its pixel exactly as it does the right hand's; KIND_FLYER and not KIND_HELD, because the
+        // tracer's held reprojection (V6Params::heldPrev0) is the RIGHT hand's pose -- this one is tracked by
+        // place() through prevOffset like a shaft.
+        offHandIdx_ = int(instanceDescs_.size());
+        {
+            RtInstanceDesc oh = {};
+            writeTransform(oh, kI, 0.0f, 0.0f, 0.0f);
+            oh.instanceMask = 0;
+            oh.accelerationStructure = held_[m].blas.as->getGpuAddress();
+            V6Instance oi{};
+            oi.triOffset = held_[m].tri;
+            oi.matBase = held_[m].matBase;
+            oi.kind = KIND_FLYER;
+            oi.tint = float3(1.0f, 1.0f, 1.0f);
+            push(oh, oi);
         }
     }
 
@@ -867,20 +886,50 @@ bool World::putTreeRangeLive(size_t a, size_t b) {
 
 void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<std::pair<int, int>> &dirty, bool all,
                         bool soft) {
-    // the band runs to the last filled slot
-    size_t high = 0;
-    for (size_t s = slots.size(); s > 0; --s)
-        if (slots[s - 1].model >= 0) { high = s; break; }
+    // THE FEW-SLOT CHANGE (2026-10-11, user: "the game hitches when a tree falls down"): one worked
+    // tree's model swapped (a blow's mesh landing, the fell's stump, a felled tree gone) came through the
+    // whole band below -- the ~700k slots copied and each one looked up in the model list -- 13.5 ms of
+    // the fell's frame on its own. When the band's length cannot change (no slot past its end filled,
+    // its last slot still filled) only the dirty slots are copied and looked at.
     const size_t had = treeDescs_.size();
-    treeSlots_.assign(slots.begin(), slots.begin() + ptrdiff_t(high));
-    // the models in use, and where their structures are now
+    size_t high = 0;
     bool newModel = false;
-    for (const TreeSlot &ts : treeSlots_)
-        if (ts.model >= 0 && std::find(treeModels_.begin(), treeModels_.end(), ts.model) == treeModels_.end()) {
-            treeModels_.push_back(ts.model);
-            newModel = true;
+    bool few = !all && !treeSlots_.empty() && treeSlots_.size() == had && slots.size() >= had &&
+               slots[had - 1].model >= 0;
+    if (few) {
+        size_t n = 0;
+        for (const auto &r : dirty) {
+            n += size_t(std::max(0, r.second - r.first));
+            for (int s = std::max(r.first, int(had)); s < std::min(r.second, int(slots.size())) && few; ++s)
+                if (slots[size_t(s)].model >= 0) few = false;   // a slot past the end filled: the band grows
         }
-    if (newModel) std::sort(treeModels_.begin(), treeModels_.end());
+        if (n > 4096) few = false;
+    }
+    if (few) {
+        high = had;
+        for (const auto &r : dirty)
+            for (int s = std::max(r.first, 0); s < std::min(r.second, int(high)); ++s) {
+                const TreeSlot &ts = slots[size_t(s)];
+                treeDrawn_ += int(ts.model >= 0) - int(treeSlots_[size_t(s)].model >= 0);
+                treeSlots_[size_t(s)] = ts;
+                if (ts.model >= 0 && !std::binary_search(treeModels_.begin(), treeModels_.end(), ts.model)) {
+                    treeModels_.insert(std::lower_bound(treeModels_.begin(), treeModels_.end(), ts.model), ts.model);
+                    newModel = true;
+                }
+            }
+    } else {
+        // the band runs to the last filled slot
+        for (size_t s = slots.size(); s > 0; --s)
+            if (slots[s - 1].model >= 0) { high = s; break; }
+        treeSlots_.assign(slots.begin(), slots.begin() + ptrdiff_t(high));
+        // the models in use, and where their structures are now
+        for (const TreeSlot &ts : treeSlots_)
+            if (ts.model >= 0 && std::find(treeModels_.begin(), treeModels_.end(), ts.model) == treeModels_.end()) {
+                treeModels_.push_back(ts.model);
+                newModel = true;
+            }
+        if (newModel) std::sort(treeModels_.begin(), treeModels_.end());
+    }
     treeAsSeen_.assign(flyers_.size(), 0);
     for (int m : treeModels_)
         if (m >= 0 && m < int(flyers_.size()) && flyers_[size_t(m)].blas.as)
@@ -909,7 +958,10 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
                 treeDescs_[size_t(s)].transform[1][3] < -9000.0f)
                 softOk = false;
     }
-    if (all || newModel || treeBase_ < 0) {
+    // (a new model in a FEW-slot change needs only its own slots written: a slot's instance reads its own
+    //  model, and an empty slot's stand-in structure is any tree model's -- never released. With no base
+    //  yet the next build writes every slot anyway -- it sees the band "moved")
+    if (all || (!few && (newModel || treeBase_ < 0))) {
         for (size_t s = 0; s < high; ++s) writeTreeSlot(s);
         treeUpAll_ = true;
         treeDirty_.clear();
@@ -924,8 +976,10 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
             treeDirty_.push_back({int(had), int(high)});
         }
     }
-    treeDrawn_ = 0;
-    for (const TreeSlot &ts : treeSlots_) treeDrawn_ += ts.model >= 0;
+    if (!few) {
+        treeDrawn_ = 0;
+        for (const TreeSlot &ts : treeSlots_) treeDrawn_ += ts.model >= 0;
+    }
     // -- A SOFT CHANGE IS REFIT, NOT REBUILT (2026-10-11, the optimisation pass): every 1.5 m of
     //    walking the swaying grass re-picks its disc and a crown kit opens or closes -- measured
     //    running at 9 m/s, a full top-level build in ~5% of frames at 2.2-3.4 ms of GPU each. None

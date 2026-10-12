@@ -55,6 +55,11 @@ inline double gLiveReloadShownAt = -1.0e9;         // when the HUD began showing
 // ...OR WHAT ELSE RELOADED (shaders, life frames): the frame loop writes the
 // words here and bumps the same sequence; blink's own reloads clear it.
 inline char gLiveNoticeText[200] = {};
+// ...AND A RESTART THAT IS PENDING (2026-10-12, "a refused reload offers a one-key fix"): blink refused a reload
+// that changes what the running game keeps in memory, and every later reload that includes the same header is
+// refused for the same reason -- so the HUD keeps saying so (top of the screen) until Ctrl+F8, or until blink says
+// the change was put back ("no restart needed any more"). Written on blink's thread, like gLiveNoticeText.
+inline char gLiveRestartWhy[200] = {};
 // ...AND ITS CHIME (user 2026-10-04: "can you play a sound when the code is
 // reloaded"): game/sound/reload.wav, a ToolSounds cue loaded the first time a
 // reload lands. -2 not tried yet, -1 failed to load. Constant-initialised.
@@ -376,6 +381,10 @@ extern "C" __declspec(noinline) void __blink_notice(const char *text, int ok) {
     std::printf("live: %s%c", line, 10);
     std::fflush(stdout);
     v2::liveNotice(line, ok != 0);
+    // the pending restart (see gLiveRestartWhy): the first reason stays up; blink clears it when the change is undone
+    if (text && !ok && std::strncmp(text, "needs a restart: ", 17) == 0 && !v2::gLiveRestartWhy[0])
+        std::snprintf(v2::gLiveRestartWhy, sizeof v2::gLiveRestartWhy, "%s", text + 17);
+    if (text && ok && std::strcmp(text, "no restart needed any more") == 0) v2::gLiveRestartWhy[0] = 0;
 }
 
 extern "C" __declspec(noinline) void __blink_release(const char *changed, bool success) {

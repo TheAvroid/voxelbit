@@ -32,6 +32,118 @@ static int rtxGeneration(const std::string &name) {
     return (name[p] - '0') * 10 + (name[p + 1] - '0');
 }
 
+// THE BARE ARM, Minecraft's (user 2026-10-12: "create me a hand like in minecraft using the 2x2 arm of the player.
+// this displays if there is no tool there"): the body's own right arm -- the lower and the upper 2x2 rod joined at
+// the elbow voxel they share -- stood on end with the HAND AT THE TOP, where a tool's head is, so the swing punches
+// with it. The rods lie along x, hand at x 0 of the forearm and the elbow at x 0 of the upper arm; rig.txt says
+// which parts/NN.vox they are.
+// (not static: the body's live reload rebuilds the first-person arm with it too -- app_frame.cpp)
+bool bareArmVox(const std::string &dir, VoxModel *out) {
+    FILE *f = std::fopen((dir + "/rig.txt").c_str(), "r");
+    if (!f) return false;
+    int idx = 0, upper = -1, lower = -1;
+    char line[512];
+    while (std::fgets(line, sizeof line, f)) {
+        char name[64];
+        if (std::strncmp(line, "part ", 5) != 0 || std::sscanf(line + 5, "%63s", name) != 1) continue;   // not "parts N"
+        if (std::string(name) == "upperarm_r") upper = idx;
+        if (std::string(name) == "lowerarm_r") lower = idx;
+        ++idx;
+    }
+    std::fclose(f);
+    if (upper < 0 || lower < 0) return false;
+    VoxModel up, lo;
+    std::string err;
+    char part[32];
+    std::snprintf(part, sizeof part, "/parts/%02d.vox", upper);
+    if (!voxLoad(dir + part, &up, &err)) return false;
+    std::snprintf(part, sizeof part, "/parts/%02d.vox", lower);
+    if (!voxLoad(dir + part, &lo, &err)) return false;
+    if (up.sy != lo.sy || up.sz != lo.sz) return false;
+    const int n = lo.sx + up.sx - 1;   // the elbow voxel is in both
+    out->sx = lo.sy;
+    out->sy = lo.sz;
+    out->sz = n;
+    out->m.assign(size_t(out->sx) * size_t(out->sy) * size_t(out->sz), 0);
+    int used = 0;
+    auto colour = [&](const VoxModel &src, uint8_t c) -> uint8_t {
+        const auto &rgba = src.pal[size_t(c) - 1];
+        for (int i = 0; i < used; ++i)
+            if (out->pal[size_t(i)] == rgba) return uint8_t(i + 1);
+        if (used == 255) return 0;
+        out->pal[size_t(used)] = rgba;
+        return uint8_t(++used);
+    };
+    for (int l = 0; l < n; ++l) {   // l from the hand
+        const bool fore = l < lo.sx;
+        const VoxModel &src = fore ? lo : up;
+        const int sx = fore ? l : l - lo.sx + 1;
+        for (int y = 0; y < src.sy; ++y)
+            for (int z = 0; z < src.sz; ++z) {
+                const uint8_t c = src.at(sx, y, z);
+                if (c) out->m[size_t(y) + size_t(z) * out->sx + size_t(n - 1 - l) * out->sx * out->sy] = colour(src, c);
+            }
+    }
+    // A HANDFUL OF COLOURS, NOT A GRAIN'S WORTH (user 2026-10-12: "the players hand is missing voxels now"): the body's
+    // rods wear the clothes' and skin's grain (tools/bake_player.py cloth) -- a dozen shades -- and a HELD model gets
+    // only the few private entries the full palette has left that are not foliage's (three, measured): the rest came
+    // back AIR and their voxels were not drawn. So the arm keeps its kArmColours commonest and every other shade takes
+    // the nearest of those -- still two tones of skin and of sleeve, and nothing missing.
+    constexpr int kArmColours = 4;
+    if (used > kArmColours) {
+        std::vector<int> count(size_t(used) + 1, 0);
+        for (uint8_t v : out->m) ++count[v];
+        std::vector<int> order;
+        for (int i = 1; i <= used; ++i) order.push_back(i);
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return count[size_t(a)] > count[size_t(b)]; });
+        std::vector<uint8_t> to(size_t(used) + 1, 0);
+        std::array<std::array<uint8_t, 4>, 255> pal{};
+        for (int k = 0; k < kArmColours; ++k) pal[size_t(k)] = out->pal[size_t(order[size_t(k)]) - 1], to[size_t(order[size_t(k)])] = uint8_t(k + 1);
+        for (int i = 1; i <= used; ++i) {
+            if (to[size_t(i)]) continue;
+            const auto &c = out->pal[size_t(i) - 1];
+            int best = 0, bestD = 1 << 30;
+            for (int k = 0; k < kArmColours; ++k) {
+                const int dr = int(c[0]) - pal[size_t(k)][0], dg = int(c[1]) - pal[size_t(k)][1], db = int(c[2]) - pal[size_t(k)][2];
+                const int d = dr * dr + dg * dg + db * db;
+                if (d < bestD) bestD = d, best = k;
+            }
+            to[size_t(i)] = uint8_t(best + 1);
+        }
+        for (uint8_t &v : out->m)
+            if (v) v = to[v];
+        out->pal = pal;
+    }
+    return true;
+}
+
+// THE E MENU'S HAND TOOL, out of workbench.vox -- one of the ESC menu's own pieces (World::loadRoomButtons'
+// kToolPiece: 0 hammer, 4 pencil). THE PENCIL (user 2026-10-12: "instead of the hammer, do the pencil when crafting
+// something"): 1 x 1 x 5, standing up the haft's way, so the hammer's pose holds it. Mirrored across as the hammer was
+// (user 2026-10-12: "flip the hammer around in the hand when pressing e. its backwards") -- the button faces the
+// player, the hand holds it the other way round. The load's, and the live swap's (app_frame).
+bool craftHandVox(VoxModel *out) {
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    std::string err;
+    if (!voxLoadScene(v2::asset("game/assets/stone_tools/workbench.vox"), &raw, &sc, &err) || sc.pieces.size() < 5) {
+        std::fprintf(stderr, "v2: pencil: workbench.vox %s -- the grown hammer\n", err.c_str());
+        return false;
+    }
+    const VoxScene::Piece &pc = sc.pieces[4];
+    out->sx = pc.sx, out->sy = pc.sy, out->sz = pc.sz;
+    out->pal = sc.pal;
+    out->m.assign(size_t(pc.sx) * size_t(pc.sy) * size_t(pc.sz), 0);
+    for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+        const int x = pc.voxels[q], y = pc.voxels[q + 1], z = pc.voxels[q + 2];
+        if (x >= pc.sx || y >= pc.sy || z >= pc.sz) continue;
+        out->m[size_t(pc.sx - 1 - x) + size_t(y) * size_t(pc.sx) + size_t(z) * size_t(pc.sx) * size_t(pc.sy)] =
+            pc.voxels[q + 3];
+    }
+    std::printf("  pencil   workbench.vox piece 4, %dx%dx%d\n", pc.sx, pc.sy, pc.sz);
+    return true;
+}
+
 void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // Before anything slow, so the window is where it belongs while the
     // wood is still loading rather than jumping there afterwards.
@@ -405,6 +517,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     }
                     // ...AND THE FLY AGARICS under the conifers (their slots end the band: after the rocks)
                     trees_.enableMushrooms(v2::asset("game/assets/foilage/amanita"));
+                    // ...AND v1.6's BEEHIVES in their layer, on the aspens and a few tall conifers (the bees' homes)
+                    trees_.enableHives(v2::asset("game/assets/decoration/beehive.vox"));
                     clip_.canopyCrowns = [this](double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) {
                         trees_.canopyIn(x0, z0, x1, z1, out);
                     };
@@ -419,6 +533,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             tracer_.graniteSoil = opt_.graniteSoil;   // --granite (Lake Tahoe)
             // THE GROUND MESH (world/groundmesh.h): V2_NO_GMESH=1 leaves every ray on the columns
             gmesh_.dropLakes = !opt_.showWater;   // [L]'s WORLD box: a drained lake's mesh under its bed
+            gmesh_.drainedDepth = [this](const DemTiles::View &v, double x0, double z0, double x1, double z1) {
+                return clip_.drainedDepthOver(v, x0, z0, x1, z1);   // ...as deep as the columns dig it
+            };
             if (!std::getenv("V2_NO_GMESH") && gmesh_.init(getDevice(), ctx, clip_.demTilesForMesh()))
                 tracer_.groundMeshVerts = gmesh_.verts;
             // WHAT THE PLAYER DIGS (step 6, in memory only): World::dig -> the clipmap's
@@ -462,6 +579,23 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  (exact minting, before the streamed models)\n",
                             unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
                             unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
+            }
+            // ...AND THE FIRST-PERSON HAND'S COLOURS (user 2026-10-12: "the hand is still missing voxels ... missing
+            // the cyan voxels"): a held model gets almost no private room in a full palette and its sleeve's cyans
+            // came back AIR -- so the bare arm's handful (bareArmVox caps them) are minted HERE, exactly as
+            // addHeldVox will ask for them, before the streamed models fill the table
+            if (treesLoaded) {
+                VoxModel arm;
+                if (bareArmVox(asset("game/assets/player"), &arm)) {
+                    std::vector<uint8_t> seen(256, 0);
+                    for (uint8_t v : arm.m) seen[v] = 1;
+                    int n = 0;
+                    for (int e = 1; e < 256; ++e)
+                        if (seen[size_t(e)] && world_.palette.forModelColor(arm.pal[size_t(e) - 1], /*conifer=*/false,
+                                                                            /*exact=*/true, 0, false) != v2::mat::AIR)
+                            ++n;
+                    std::printf("  reserve  %d colour(s) for the first-person hand\n", n);
+                }
             }
             // ...their models, and the first regions round the eye on the streamed ground
             if (treesLoaded) {
@@ -1005,6 +1139,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // The songbirds share the band -- see kButterflySlots -- so they
         // are loaded here, beside the flock, and for the same reason: the
         // flyer models have to exist before anything is built.
+        // the owl's eyes are the sparks' own voxel (songgen::kOwlEyeGlowRgb) -- behaviourMtl(0) is the spark's id
+        world_.forceModelColour(songgen::kOwlEyeGlowRgb[0], songgen::kOwlEyeGlowRgb[1], songgen::kOwlEyeGlowRgb[2],
+                                world_.behaviourMtl(0));
         birds_.init(world_, opt_.birdDir);
         v2::loadMark("  life: birds");
         // ...and the lake, which shares the band for the same reason and
@@ -1021,8 +1158,30 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         v2::loadMark("  life: songbird flock");
         // ...and the bald eagles over the birch (ai/eagles.h, 2026-09-30)
         eagles_.ground = [this](float x, float z) { return world_.terrain.heightM(x, z); };
-        eagles_.wood = [this](float x, float z) { return world_.terrain.woodBit(x, z); };
+        // (the streamed map has no birch: there they soar anywhere -- user 2026-10-12, "import the ... eagles")
+        eagles_.wood = [this](float x, float z) {
+            return uint8_t(world_.terrain.woodBit(x, z) | (clip_.ok ? uint8_t(kWoodBirch) : uint8_t(0)));
+        };
         eagles_.load(world_);
+        // ...and the player's own body, for F5's third person (player/playerbody.h, 2026-10-12)
+        // A TEARDOWN CHARACTER by default (user 2026-10-12: "find the player model in the teardown files. then import it
+        // into the game"): Sven Lagom out of the user's own Teardown install, 5 cm voxels, rigid limbs on Rocketbox's
+        // clips (tools/bake_player_td.py) -- game/assets/playertd, LOCAL ONLY (gitignored, not packaged), so a build
+        // without it falls back to the 10 cm Quaternius man in game/assets/player. Kept: V2_PLAYER_10CM=1 that one,
+        // V2_PLAYER_5CM=1 the 5 cm Rocketbox man on the grid, V2_PLAYER_1CM=1 the 1 cm rigid one.
+        {
+            const auto envOn = [](const char *n) {
+                const char *e = std::getenv(n);
+                return e && *e && *e != '0';
+            };
+            // ...THE ORIGINAL STEVE AGAIN by default (user 2026-10-12: "bring back the original steve from today"): the
+            // 10 cm Quaternius man, game/assets/player; V2_PLAYER_TD=1 the Teardown one reskinned as Steve
+            const char *dir = envOn("V2_PLAYER_TD")  ? "game/assets/playertd"
+                            : envOn("V2_PLAYER_5CM") ? "game/assets/player5cm"
+                            : envOn("V2_PLAYER_1CM") ? "game/assets/player1cm"
+                                                     : nullptr;
+            if (!dir || !playerBody_.load(world_, asset(dir))) playerBody_.load(world_, asset("game/assets/player"));
+        }
         // ...and the bunnies, in the same window and for the same reason:
         // every flyer-band model has to be registered before anything is
         // built. opt_.birdDir is assets/life, which is where they live.
@@ -2133,6 +2292,52 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (bulbTool_ >= 0) held_.stow(bulbTool_);
 
         held_.addEmpty("empty hand");
+        // ...WITH THE BODY'S ARM IN IT (see bareArmVox): low in the right of the view, reaching in and up toward the
+        // middle, the shoulder off the bottom corner -- Minecraft's. The 10 cm man's arm, at 10 cm, whichever body
+        // is worn. A starting point, judged by eye: tune it live (Y) and copy the row back here.
+        {
+            VoxModel arm;
+            int sx = 0, sy = 0, sz = 0, m = -1;
+            if (bareArmVox(asset("game/assets/player"), &arm)) m = world_.addHeldVox(arm, "bare arm", &sx, &sy, &sz);
+            if (m >= 0) held_.setBare(held_.count() - 1, m, sx, sy, sz, kBareArmPose);
+            if (m >= 0) std::printf("  arm      bare arm in the empty hand (slot %d)\n", held_.count() - 1);
+            else std::printf("  arm      NO bare arm (player parts missing)\n");
+        }
+        // THE FEATHER, the crafting grid's (user 2026-10-12: "when pressing e, have the feather appear in the right
+        // hand"): after the empty hand, so no tool's index moves; stowed with the rest below, handed over and
+        // taken back by setCraftOpen. Low in the right of the view, turned a little edge-on (its 5 x 5 voxels
+        // face-on at the lightbulb's pose were a white slab across the bottom middle).
+        // ...THE HAMMER SINCE (user 2026-10-12: "instead of the feather in hand on the e menu, put the hammer in
+        // the right hand"): a stone hammer grown like the stone tools -- 5 x 9 x 1, a wooden haft, a lashed stone
+        // head -- on the stone axe's pose (featherTool_ keeps its name: the E menu's hand tool)
+        featherTool_ = held_.count();
+        {
+            VoxModel hm;
+            hm.sx = 5, hm.sy = 1, hm.sz = 9;
+            hm.m.assign(size_t(hm.sx * hm.sy * hm.sz), 0);
+            hm.pal[0] = {126, 88, 54, 255};    // the haft
+            hm.pal[1] = {104, 72, 44, 255};    // ...its grain
+            hm.pal[2] = {150, 150, 154, 255};  // the head's stone
+            hm.pal[3] = {120, 120, 126, 255};  // ...its shade
+            hm.pal[4] = {96, 96, 102, 255};    // ...its dark edge
+            hm.pal[5] = {70, 50, 34, 255};     // the lashing
+            auto at = [&](int x, int z) -> uint8_t & { return hm.m[size_t(x + z * hm.sx)]; };
+            for (int z = 0; z < 7; ++z) at(2, z) = uint8_t(z % 3 == 2 ? 2 : 1);
+            for (int x = 0; x < 5; ++x) at(x, 7) = uint8_t(x == 0 || x == 4 ? 5 : 3), at(x, 8) = uint8_t(x == 0 || x == 4 ? 4 : 3);
+            at(2, 6) = 6;   // the lashing under the head
+            // ...THE ESC MENU'S OWN HAMMER since (user 2026-10-12: "the hammer in the hand when pressing e is not the
+            // right hammer. it should be the hammer located in the esc menu"), and ITS PENCIL since -- see
+            // craftHandVox; the grown hammer above only if the file will not read
+            {
+                VoxModel wm;
+                if (craftHandVox(&wm)) hm = std::move(wm);
+            }
+            if (!held_.addVox(world_, "pencil", hm, "pencil (workbench.vox)",
+                                HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing)) featherTool_ = -1;
+        }
+        loadTorch();    // the left hand's torch (user 2026-10-12) -- see torchModels_
+        loadVoxMem();   // the voxel memory, as it was left (see saveVoxMem)
+        loadCraftItems();   // ...and the crafting showcase's models, off the tools just loaded
         // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING
         //    ELSE (user 2026-09-29: "remove all the tools in hand except
         //    the axe. so just axe and rifle") --------------------------
@@ -2144,7 +2349,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             for (int i = 0; i < held_.count(); ++i)
                 if (std::string(held_.tool(i).name) == "stone axe") axeSlot = i;
             for (int i = 0; i < held_.count(); ++i)
-                if (i != axeSlot && i != huntTool_) held_.stow(i);
+                if (i != axeSlot && i != huntTool_ && held_.tool(i).bare < 0) held_.stow(i);   // (the bare arm stays)
             if (opt_.tool == 0 && axeSlot >= 0) opt_.tool = axeSlot;
             // ...but a tool a test names with --tool is handed back, or
             // every harness that opens with the bow or the hoe holds air

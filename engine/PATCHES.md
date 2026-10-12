@@ -154,3 +154,14 @@ driver.
 `getGpuAddress()` used to compute the address as `mDesc.mBuffer->getGpuAddress() + mDesc.mOffset` on every call. It now computes it once and keeps it in a new member, `mCachedGpuAddress`. The buffer and the offset are fixed for the object's lifetime, so the cached value can never go stale.
 
 **Why:** the engine asks for the address of every chunk structure on every TLAS rebuild, about 4,000 calls each time. Each call is a chain of pointer chases. The far-ring planning loop measured 1.0 to 7.6 ms for the same work as the mesh workers churned the caches (2026-10-06, 1% lows pass).
+
+## 13. `FALCOR_WINDOW_NO_SHOW` — `Core/Window.cpp` (the constructor)
+
+When the environment variable is set, a `WindowMode::Minimized` window is left as it was made —
+invisible — instead of being iconified and shown "to make it available if user clicks on it". It
+gets no taskbar button.
+
+Why (user 2026-10-12: "why is there an instance keep popping up?"): every headless test and every
+autobuild shader warm-up runs the game minimised, and each one put a "voxelbit [background]" button
+on the taskbar. `main.cpp` sets the variable for `--background`, `--shot` and `--shot-ui` runs; the
+swap chain still renders and captures. `app_frame.cpp` never shows such a window after loading.

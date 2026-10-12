@@ -278,6 +278,9 @@ enum MarchKind {
     // ...AND THE HEN'S CHICKS (user 2026-10-04: "procedurally generate me a chick
     // that follow the chickens") -- mammalgen's kChick, grown
     kMarchChick,
+    // ...AND THE WOLF'S PUPS (user 2026-10-12: "import the wolf from v1.6? spawn cubs with the wolf. spawn
+    // them in packs like in v1.6") -- mammalgen's kWolfPup, grown
+    kMarchWolfPup,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -289,7 +292,7 @@ inline constexpr bool mammalMarcher(int k) {
            k == kMarchBeaver || k == kMarchHare || k == kMarchChipmunk || k == kMarchGrouse ||
            k == kMarchMonkey || k == kMarchGorilla || k == kMarchSilverback || k == kMarchOrangutan || k == kMarchJaguar ||
            k == kMarchPanther || k == kMarchGorillaBaby || k == kMarchCrab || k == kMarchIguana || k == kMarchWildBoar ||
-           k == kMarchElk || k == kMarchChicken || k == kMarchRooster || k == kMarchRaccoon ||
+           k == kMarchElk || k == kMarchChicken || k == kMarchRooster || k == kMarchRaccoon || k == kMarchWolfPup ||
            k == kMarchCow || k == kMarchChick;
 }
 
@@ -930,8 +933,10 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // THE WOLF BAKED (user 2026-10-04: "do the wolf"): WildMesh 3D's realistic
     // grey "Wolf_1" (tools/bake_animals.py wolf) at the grown wolf's size; its run
     // quickened to keep this row's 9.8. The only wolf (no model 2 on the backslash).
+    // ...ITS BITE (user 2026-10-12: "have the pack have a 50% chance to decide to attack the player"): the
+    // jaguar's, one heart -- bitten only by a pack that hunts (packHunts) or a wolf provoked.
     {"wolf/walk",          "wolf",     24, 6, 90.0f, 0x3017u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodBirch, 1,
-     false, 0, 0.35f},
+     false, 2, 0.35f},
     {"beaver_gen/walk",    "beaver",   16, 4, 40.0f, 0xBEA7u, 0.50f, 2.5f, 16.0f, 24.0f, 7.0f, 10.0f, kWoodBirch, 1,
      false, 0, 0.45f},
     {"hare_gen/walk",      "hare",     11, 6, 18.0f, 0x4A2Eu, 0.55f, 8.0f, 12.0f, 30.0f, 8.0f, 12.0f, kWoodBirch, 1,
@@ -1082,6 +1087,12 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // a walk and at a run, so it keeps up; pecks as much as she does.
     {"chick_gen/walk",  "baby chick", 16, 24, 40.0f, 0xC41Cu, 0.30f, 2.4f, 20.0f, 30.0f, 6.0f, 9.0f, kWoodTropics, 1,
      false, 0, 0.55f},
+    // THE WOLF'S PUPS (user 2026-10-12): ON THE WOLVES' LATTICE AND SALT, as the chick is on the hens', so a
+    // pup's cell is a pack's -- one to three to a pack (pupCount), born beside an adult, never without one,
+    // kept at its side (parentOf, the follow in stepSkunk). Half the adult's size: 0.85 m/s at a walk, a 6 m/s
+    // scramble, its frames twice the adult's rate for half the stride. Shyer than its parents (12 m).
+    {"wolfpup_gen/walk", "wolf pup", 16, 8, 90.0f, 0x3017u, 0.85f, 6.0f, 17.5f, 37.5f, 12.0f, 18.0f, kWoodBirch, 1,
+     false, 0, 0.45f},
 };
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
@@ -1127,7 +1138,7 @@ inline float marchActivity(int k, float h) {
     switch (k) {
     case kMarchDeer: case kMarchBuck: case kMarchMoose: case kMarchCaribou: case kMarchElk:
     case kMarchWhitetail: case kMarchWhitetailBuck: return lifeclock::crepuscular(h);
-    case kMarchRedFox: case kMarchFox: case kMarchWolf: case kMarchBeaver: case kMarchHare:
+    case kMarchRedFox: case kMarchFox: case kMarchWolf: case kMarchWolfPup: case kMarchBeaver: case kMarchHare:
         return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
     case kMarchChipmunk: case kMarchGrouse: case kMarchMonkey: return lifeclock::diurnal(h);
     case kMarchGorilla: case kMarchSilverback: case kMarchOrangutan: case kMarchGorillaBaby: return lifeclock::diurnal(h);
@@ -1256,6 +1267,12 @@ inline constexpr float kThirstSec = 45.0f;
 // how long it spends up on its hind legs (the rise and the drop, each 7 frames
 // at 8/sqrt(2) fps, with a moment held between).
 inline constexpr float kBearAngerSec = 30.0f, kBearChaseM = 45.0f, kBearRearSec = 3.0f;
+// THE MOOSE'S TEMPER (user 2026-10-12: "if shot from a distance, the moose should run away. if the player misses, the
+// moose should also run away. but if the player is close enough, have the moose hunt down the player"): inside this
+// it comes for you, struck or not; struck or shot at from further off, it runs
+inline constexpr float kMooseHuntM = 12.0f;
+// where the player stood last frame (Bunnies::update) -- what provoke() measures a blow's distance from
+inline Vec3 gLifePlayer{0.0f, 0.0f, 0.0f};
 // ...and since 2026-09-30 provoked is provoked until you escape or die, not for
 // kBearAngerSec -- see provoke. A clock no game can reach.
 inline constexpr float kAngerUntilCaught = 1.0e30f;
@@ -1815,6 +1832,7 @@ class Bunnies {
                 std::function<uint8_t(float, float)> wood = nullptr,
                 std::function<bool(float, float)> sand = nullptr) {
         if (!ready_) return;
+        gLifePlayer = player;   // (the moose's measure -- see kMooseHuntM)
         wet_ = wet;
         sand_ = std::move(sand);
         wood_ = std::move(wood);
@@ -2026,7 +2044,7 @@ class Bunnies {
         float best = 1e18f;
         const March *found = nullptr;
         for (const March &m : marchers_) {
-            if (!m.live || !kMarchSpec[m.kind].hunts) continue;
+            if (!m.live || !(kMarchSpec[m.kind].hunts || packHunts(m.kind, m.cx, m.cz))) continue;
             const float dx = m.x - from.x, dz = m.z - from.z;
             const float d2 = dx * dx + dz * dz;
             if (d2 < best) { best = d2; found = &m; }
@@ -2646,6 +2664,9 @@ class Bunnies {
 
     // Its slot is given up when its SITE leaves range, exactly as the rabbit's
     // is, and it shrinks out rather than vanishing.
+    // THE NIGHT'S OWN (user 2026-10-12: "have the wolves only come out at night"): born only after dark, gone by day
+    static bool nightOnly(int k) { return k == kMarchWolf || k == kMarchWolfPup; }
+    static constexpr float kNightOnlyGoneM = 40.0f;
     void recycleSkunks(const Vec3 &player, float dt) {
         for (March &s : marchers_) {
             if (!s.live) continue;
@@ -2658,7 +2679,11 @@ class Bunnies {
             // it there -- a site read dry at birth, a shove from another body -- it shrinks out
             // as a far one does, and is born again on dry ground
             const bool drowned = !swims(s.kind) && wet_ && wet_(s.x, s.z);
-            const bool gone = s.stuck > kMarchStuckSec || dx * dx + dz * dz > keepM * keepM || drowned;
+            // ...AND THE WOLVES GO AT DAYBREAK (user 2026-10-12: "have the wolves only come out at night"), each once it
+            // is more than kNightOnlyGoneM from you -- none vanishes in front of you
+            const bool dawn = nightOnly(s.kind) && lifeclock::night(gDayHour) < 0.5f &&
+                              dx * dx + dz * dz > kNightOnlyGoneM * kNightOnlyGoneM;
+            const bool gone = s.stuck > kMarchStuckSec || dx * dx + dz * dz > keepM * keepM || drowned || dawn;
             if (s.stuck > kMarchStuckSec && s.dying < 0.0f && s.kind >= 0 && s.kind < kMarchKinds)
                 ++stats_[s.kind].stuckGone;
             s.age += dt;
@@ -2806,6 +2831,19 @@ class Bunnies {
         const float u = hashUnit(0xC41Du, hashU32(uint32_t(cx) * 821u + 41u, uint32_t(cz) * 823u + 43u));
         return u < 0.30f ? 2 : u < 0.70f ? 3 : 4;
     }
+    // A WOLF PACK'S PUPS: one to three (user 2026-10-12: "spawn cubs with the wolf")
+    static int pupCount(int cx, int cz) {
+        const float u = hashUnit(0x3018u, hashU32(uint32_t(cx) * 827u + 47u, uint32_t(cz) * 829u + 53u));
+        return u < 0.35f ? 1 : u < 0.80f ? 2 : 3;
+    }
+    // -- DOES THIS PACK HUNT YOU (user 2026-10-12: "have the pack have a 50% chance to decide to attack the
+    //    player"): decided once per pack, off its cell -- every wolf in it agrees, and it stays decided --
+    //    and a hunting pack runs the jaguar's charge (MarchSpec::hunts) instead of v1.6's flight. The
+    //    pups never hunt; they keep to the adults.
+    static bool packHunts(int kind, int cx, int cz) {
+        return kind == kMarchWolf &&
+               hashUnit(0x3019u, hashU32(uint32_t(cx) * 839u + 59u, uint32_t(cz) * 853u + 61u)) < 0.5f;
+    }
     // ...AND ITS INFANTS: one, or two when there are two mothers or more
     static int babyCount(int cx, int cz) {
         const float u = hashUnit(0x601Cu, hashU32(uint32_t(cx) * 809u + 31u, uint32_t(cz) * 811u + 37u));
@@ -2817,6 +2855,7 @@ class Bunnies {
         if (kind == kMarchGorilla) return troopSize(cx, cz);
         if (kind == kMarchGorillaBaby) return babyCount(cx, cz);
         if (kind == kMarchChick) return broodSize(cx, cz);
+        if (kind == kMarchWolfPup) return pupCount(cx, cz);
         if (chaseKind(kind)) return chaseSize(kind, cx, cz);
         return groupKind(kind) ? groupSize(kind, cx, cz) : marchPerCell(kMarchSpec[kind]);
     }
@@ -2963,6 +3002,7 @@ class Bunnies {
             if (failed[s.kind] || clock_ < marchRetryAt_[s.kind]) continue;
             curKind_ = s.kind;   // what blocked() asks for (the crab's beach)
             if (noPenguins_ && (s.kind == kMarchPenguin || s.kind == kMarchPenguinChick)) continue;   // see noPenguins_
+            if (nightOnly(s.kind) && lifeclock::night(gDayHour) < 0.5f) continue;   // the wolves keep to the dark
             if (!onlyKinds_.empty() && !onlyKinds_[size_t(s.kind)]) continue;   // see setOnlyKinds
             const MarchSpec &sp = kMarchSpec[s.kind];
             if (march_[s.kind].empty()) continue;
@@ -3202,7 +3242,8 @@ class Bunnies {
                                     float(nth) * 2.4f;
                     // a chick at her feet; a cub a body off its mother's flank
                     const float rr = 0.5f + 0.5f * rnd(uint32_t(bcx * 431 + 3), uint32_t(bcz + nth)) +
-                                     (kind == kMarchBearCub ? 2.2f : kind == kMarchGorilla ? 3.0f : kind == kMarchGorillaBaby ? 1.2f : 0.0f);
+                                     (kind == kMarchBearCub ? 2.2f : kind == kMarchGorilla ? 3.0f : kind == kMarchGorillaBaby ? 1.2f
+                                      : kind == kMarchWolfPup ? 1.5f : 0.0f);
                     const float cxw = pa->x + cosf(a) * rr, czw = pa->z + sinf(a) * rr;
                     const float cg = ground(cxw, czw);
                     if (!blocked(cxw, czw, cg, marchHX_[kind], marchHZ_[kind])) {
@@ -3661,7 +3702,8 @@ class Bunnies {
         // could pass you at a metre and a half without the circle ever lining
         // up with where it was heading. Now it is the JAWS -- the front of the
         // body, where it is facing -- or you pressed against its flank.
-        const bool hunting = (sp.hunts || angry) && sp.bite > 0 && !gLifeIgnoresPlayer;
+        const bool huntsYou = sp.hunts || packHunts(s->kind, s->cx, s->cz);   // (a wolf pack's coin -- packHunts)
+        const bool hunting = (huntsYou || angry) && sp.bite > 0 && !gLifeIgnoresPlayer;
         const float mouthX = s->x + sinf(s->th) * hz * 0.9f, mouthZ = s->z + cosf(s->th) * hz * 0.9f;
         const float mdx = mouthX - player.x, mdz = mouthZ - player.z;
         const float mouthD2 = mdx * mdx + mdz * mdz;
@@ -3700,8 +3742,15 @@ class Bunnies {
         if (angry) {
             s->spooked = s->flee = !gLifeIgnoresPlayer && d2 < kBearChaseM * kBearChaseM;
             if (!s->flee) s->angryUntil = 0.0f;   // you got away
-        } else if (neutral(s->kind)) {
+        } else if (neutral(s->kind) && clock_ >= s->woundedUntil) {   // (a wounded one runs -- the moose, see provoke)
             s->flee = false;
+        }
+        // THE MOOSE COMES FOR YOU when you are close (kMooseHuntM) -- unless it is already running from a wound --
+        // and hunts on as a provoked bear does (kBearAngerSec, let go past kBearChaseM); from the next frame
+        if (s->kind == kMarchMoose && !angry && clock_ >= s->woundedUntil && !gLifeIgnoresPlayer && s->dying < 0.0f &&
+            d2 < kMooseHuntM * kMooseHuntM) {
+            s->angryUntil = clock_ + kBearAngerSec;
+            s->alertT = 0.0f, s->alertCool = clock_ + 15.0f, s->restT = 0.0f, s->seek = false;
         }
         // THE DEER AND THE BEAR: the herd's alarm, the alert, thirst.
         const bool rich = hasClips(s->kind);
@@ -3883,7 +3932,7 @@ class Bunnies {
                 // so away is atan2(px, pz) and toward is its opposite. The
                 // scatter stays -- two cobras converging along one exact
                 // bearing look like one animal drawn twice.
-                want = ((sp.hunts || angry) ? atan2f(-px, -pz) : atan2f(px, pz)) +
+                want = ((sp.hunts || packHunts(s->kind, s->cx, s->cz) || angry) ? atan2f(-px, -pz) : atan2f(px, pz)) +
                        (rnd(i, 0x5A4u) - 0.5f) * 0.8f;
             } else if (lx * lx + lz * lz > marchLeash(sp) * marchLeash(sp)) {
                 // HOME BEATS THE WANDER. The slot is recycled on the SITE, and
@@ -4324,7 +4373,7 @@ class Bunnies {
     static int herdOf(int kind) {
         return (kind == kMarchDeer || kind == kMarchBuck || kind == kMarchWhitetail || kind == kMarchWhitetailBuck) ? 1
                : kind == kMarchCaribou ? 2 : kind == kMarchFox ? 3 : kind == kMarchWalrus ? 4 : kind == kMarchWolf ? 5
-               : kind == kMarchElk ? 6 : (kind == kMarchChicken || kind == kMarchRooster || kind == kMarchChick) ? 7
+               : kind == kMarchWolfPup ? 5 : kind == kMarchElk ? 6 : (kind == kMarchChicken || kind == kMarchRooster || kind == kMarchChick) ? 7
                : kind == kMarchCow ? 8 : 0;
     }
     // A kind born beside another and kept to it: the chick, and the cub.
@@ -4332,7 +4381,8 @@ class Bunnies {
         return kind == kMarchPenguinChick ? int(kMarchPenguin) : kind == kMarchBearCub ? int(kMarchBear)
                : kind == kMarchRooster ? int(kMarchChicken)   // (his flock's, 2026-10-04)
                : kind == kMarchChick ? int(kMarchChicken)     // (a hen's, 2026-10-04)
-               : kind == kMarchGorilla ? int(kMarchSilverback) : kind == kMarchGorillaBaby ? int(kMarchGorilla) : -1;
+               : kind == kMarchGorilla ? int(kMarchSilverback) : kind == kMarchGorillaBaby ? int(kMarchGorilla)
+               : kind == kMarchWolfPup ? int(kMarchWolf) : -1;   // (a pack's pups, 2026-10-12)
     }
 
   public:
@@ -4354,9 +4404,11 @@ class Bunnies {
         int n = 0;
         for (March &d : marchers_) {
             if (!d.live || d.dying >= 0.0f) continue;
-            if (!herdOf(d.kind) && d.kind != kMarchFox && d.kind != kMarchRedFox) continue;
+            if (!herdOf(d.kind) && d.kind != kMarchFox && d.kind != kMarchRedFox && d.kind != kMarchMoose) continue;
             const float dx = d.x - at.x, dz = d.z - at.z;
             if (dx * dx + dz * dz > radiusM * radiusM) continue;
+            // (the moose too, if you are far enough off -- close, it is coming for you anyway: see kMooseHuntM)
+            if (d.kind == kMarchMoose && dx * dx + dz * dz <= kMooseHuntM * kMooseHuntM) continue;
             d.woundedUntil = clock_ + kDeerWoundSec;
             d.alertT = 0.0f;
             d.alertCool = clock_ + 15.0f;
@@ -4495,9 +4547,12 @@ class Bunnies {
         return v;
     }
     // THE HAND-MADE RABBIT IS BACK (user 2026-09-29: "bring back the rabbit")
-    // -- the user's exception to the one-generation rule. V2_BUNNY_GEN=1 grows it.
+    // -- the user's exception to the one-generation rule.
+    // ...AND GROWN AGAIN BY DEFAULT (user 2026-10-11: "give me a procedural generated bunny. make the bunny
+    // tan with white on the front/belly/underside"): mammalgen's cottontail, tan over white (gen_rabbit and
+    // its three sitting clips). V2_BUNNY_HAND=1 wears the hand-made strip.
     static bool oldBunny() {
-        static const bool v = std::getenv("V2_BUNNY_GEN") == nullptr;
+        static const bool v = std::getenv("V2_BUNNY_HAND") != nullptr;
         return v;
     }
     // THE 1 cm RABBIT TEST, OFF AGAIN (user 2026-09-29: "restore the bunny to
@@ -4941,7 +4996,7 @@ class Bunnies {
 
     template <typename GroundF>
     void fill(const Vec3 &player, const GroundF &ground) {
-        if (!onlyKinds_.empty()) return;   // the streamed world's set has no rabbits -- see setOnlyKinds
+        if (!onlyKinds_.empty() && !streamRabbits_) return;   // a streamed world's set without its rabbits -- see setStreamKinds
         int free = 0;
         for (size_t i = 0; i < buns_.size(); ++i)
             free += (buns_[i].live || bunHold_.held(int(i))) ? 0 : 1;
@@ -5419,7 +5474,17 @@ class Bunnies {
     // the boot pass: the whole table took ~3 s; V2_ALL_LIFE=1 grows every kind again)
     void setStreamKinds() {
         setOnlyKinds({kMarchElk, kMarchMoose, kMarchBuck, kMarchDeer, kMarchBear, kMarchBearCub, kMarchChicken,
-                      kMarchRooster, kMarchChick, kMarchSkunk, kMarchSquirrel});   // (+ skunk, squirrel: user 10-10)
+                      kMarchRooster, kMarchChick, kMarchSkunk, kMarchSquirrel,     // (+ skunk, squirrel: user 10-10)
+                      kMarchRedFox,     // (+ v1.6's baked red fox: user 10-11)
+                      // (+ user 2026-10-12: "add the chipmunk. add the mouse. add back the garter snake. add
+                      //  the beaver" -- v1.6's grown four; the snake is its grass snake, the beaver keeps to the
+                      //  water's edge as it does there)
+                      kMarchChipmunk, kMarchMouse, kMarchSnake, kMarchBeaver,
+                      // (+ user 2026-10-12: "import the wolf from v1.6 ... spawn cubs with the wolf ... in packs")
+                      kMarchWolf, kMarchWolfPup});
+        // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
+        // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
+        streamRabbits_ = true;
     }
     bool skipKind(int k) const {
         static const bool kAll = std::getenv("V2_ALL_LIFE") != nullptr;
@@ -5427,6 +5492,7 @@ class Bunnies {
     }
   private:
     std::vector<bool> onlyKinds_;
+    bool streamRabbits_ = false;   // see setStreamKinds
     uint8_t siteWoods(int k) const {
         return onlyKinds_.empty() ? marchSiteWoods(k) : uint8_t(marchSiteWoods(k) | kWoodPine);
     }

@@ -279,6 +279,13 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
                              : ok ? "code reloaded" : "reload failed - see build-live run.log", cw * 0.5f, ch * 0.12f,
                        0.9f, float(age < hold - 0.5 ? 1.0 : (hold - age) / 0.5),
                        ok ? ImVec4(0.55f, 0.95f, 0.60f, 1.0f) : ImVec4(0.95f, 0.42f, 0.36f, 1.0f), /*tracking=*/4.0f);
+        // ...AND A PENDING RESTART STAYS UP, small, at the top (see gLiveRestartWhy): until then saves that include
+        // the same header cannot go in
+        if (v2::gLiveRestartWhy[0]) {
+            char line[260];
+            std::snprintf(line, sizeof line, "restart pending - Ctrl+F8: %s", v2::gLiveRestartWhy);
+            noticeText(pGui, line, cw * 0.5f, ch * 0.05f, 0.6f, 0.85f, ImVec4(0.98f, 0.72f, 0.30f, 1.0f), /*tracking=*/3.0f);
+        }
     }
 #endif
     // [B] BUILD MODE: the three keys, for as long as the hologram is up.
@@ -542,7 +549,9 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // is under visuals, beside the compass -- the two things in that card
     // that are ON the screen rather than part of how it is rendered.
     // ...BUT IT IS THE POINTER IN THE 3D SETTINGS (2026-10-07) -- see setMenuOpen
-    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || quitting_) return;
+    // ...AND NONE OVER THE CRAFTING SHOWCASE (user 2026-10-12: "remove the crosshair in the e menu"): its item is
+    // where the crosshair would be (tickCraft)
+    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || quitting_) return;
 
     const float w = float(target->getWidth()), h = float(target->getHeight());
     // v2's sizes, and v2's whole-number scaling rule with them: 32 px across

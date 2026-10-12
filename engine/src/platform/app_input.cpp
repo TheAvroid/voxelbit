@@ -52,6 +52,26 @@ bool ForestApp::keyBody(const KeyboardEvent &e) {
 #else
 bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
 #endif
+    // F5: C TAPPED IS THE CINEMA, C HELD LOOKS ROUND HIM (user 2026-10-12: "cinema still doesnt work in f5. fix"): in an
+    // outside view C's press only notes the time -- app_frame.cpp's gFreeLook orbits while it is down -- and a release
+    // within kCTapS starts the cinema; a longer hold was a look round, and starts nothing. (A cinema already running
+    // is ended by the press, below, as anywhere.)
+    {
+        static double cDownAt = -1.0;
+        static constexpr double kCTapS = 0.25;
+        if (e.key == Input::Key::C && !e.hasModifier(Input::Modifier::Ctrl) && view_ != 0 && !cinema_ && !quitting_) {
+            if (e.type == KeyboardEvent::Type::KeyPressed) {
+                cDownAt = nowSeconds();
+                return true;
+            }
+            if (e.type == KeyboardEvent::Type::KeyReleased) {
+                if (cDownAt >= 0.0 && nowSeconds() - cDownAt < kCTapS && !consoleOpen_ && !menuOpen_) toggleCinema();
+                cDownAt = -1.0;
+                return true;
+            }
+            return true;   // (its repeats)
+        }
+    }
     if (e.type != KeyboardEvent::Type::KeyPressed) return false;
     // THE PICTURE IS ALREADY COLLAPSING. Swallow everything: the program is
     // a second from gone, and a key that opened a panel or teleported the
@@ -74,8 +94,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
 
     if (e.key == Input::Key::X) return true;  // held modifier for the wheel
     // CINEMA -- see ui/app_cinema.inl. Ctrl+C is the level's bulb export.
-    if (e.key == Input::Key::C && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ &&
-        !menuOpen_) {
+    // ...AND C ALWAYS GETS YOU OUT (user 2026-10-12: "the game got stuck in cinema mode, prevent from happening"):
+    // a console or a menu left up under the cinema no longer swallows the C that leaves it
+    // (in F5's outside views C is HELD to look round him instead -- app_frame.cpp's gFreeLook -- so it starts no cinema
+    //  there; one already running it still ends)
+    if (e.key == Input::Key::C && !e.hasModifier(Input::Modifier::Ctrl) &&
+        (cinema_ || (!consoleOpen_ && !menuOpen_ && view_ == 0))) {
         toggleCinema();
         return true;
     }
@@ -283,6 +307,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         return true;
     }
     if (e.key == Input::Key::Escape) {
+        // THE CINEMA FIRST OF ALL (user 2026-10-12: "the game got stuck in cinema mode"): ESC leaves it, as it
+        // leaves every other mode, before it starts on the panels and the pause room
+        if (cinema_) {
+            toggleCinema();
+            return true;
+        }
         // A PANEL FIRST, ALWAYS. ESC dismisses whatever is over the screen
         // before it starts down the ladder below -- otherwise closing a
         // console would also spend a rung of it, and the press that was
@@ -541,16 +571,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::printf("v2: ray reconstruction preset %d\n", opt_.rrPreset);
         return true;
     }
-    // -- [\] SWAPS THE WATER: the v1.6 sheet <-> the smooth FFT lake (2026-10-11, the water
-    //    library search -> "start": "behind a flag next to the v1.6 water so you can compare").
-    //    NOT in kKeyList. The trace recompiles once on the swap (V2_SMOOTH_WATER).
-    if (e.key == Input::Key::Backslash && !consoleOpen_ && !opt_.playerBuild) {   // (a developer's A/B)
-        smoothWater_ = !smoothWater_;
-        parrotNote_ = smoothWater_ ? "water: smooth waves" : "water: v1.6";
-        parrotNoteAtMs_ = simMs_;
-        std::printf("v2: water %s\n", smoothWater_ ? "smooth waves" : "v1.6");
-        return true;
-    }
+    // [\] NO LONGER SWAPS THE WATER (user 2026-10-12: "take the water off of the \ keybind") -- it
+    // swapped the v1.6 sheet <-> the smooth FFT lake for a day (10-11); --smooth-water still starts on
+    // the smooth one. [\] is unbound.
     // [\] NO LONGER TOGGLES THE GRASS SWAY (user 2026-10-11: "make the grass foilage sway on by
     // default and remove the toggle from \") -- it is always on; V2_GRASS_SWAY=0 still turns it
     // off for a measurement. It toggled it 10-10 -> 10-11 (off by default the last day).
@@ -645,6 +668,19 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         toggleRecording();
         return true;
     }
+    // -- [F5] THE VIEW (user 2026-10-12: "make sure that f5 lets us go in 3rd person, then front
+    //    facing person, then back to first person. similar to how minecraft does it") ------------
+    // First person -> behind -> in front -> first person. Taken BEFORE Falcor's SampleApp sees it,
+    // which is the shader reload's key there (see the F9 note above). See tickThirdPerson.
+    if (e.key == Input::Key::F5 && !consoleOpen_) {
+        if (e.type == KeyboardEvent::Type::KeyPressed) {
+            view_ = (view_ + 1) % 3;
+            static const char *kViews[3] = {"first person", "third person (behind)", "third person (front)"};
+            std::printf("view: %s\n", kViews[view_]);
+            std::fflush(stdout);
+        }
+        return true;
+    }
     // -- [ENTER] RECORDS TOO (user 2026-10-01: "let the keybind enter be the
     //    record button") --------------------------------------------------
     // Both Enters. Not while the console, a menu or the video editor has
@@ -691,6 +727,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // settings are drawn by the tone map, into the very frame the recorder reads, so
     // the take shows them. (A text field that has the keyboard never gets here: Falcor
     // hands every key to ImGui while it wants one.)
+    // ENTER MAKES THE ITEM ON SHOW while the crafting showcase is up (user 2026-10-12) -- before the record key,
+    // which is Enter too
+    if (craftOpen_ && !consoleOpen_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter)) {
+        craftMake();   // (made: it flies into you -- see gCraftAbsorb)
+        return true;
+    }
     if (bindHit(e.key, kBindRecord) && !consoleOpen_ &&
         !videoEdit_.isOpen() &&
         std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
@@ -709,6 +751,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         // would weld the gun to the eye with no visible control to clear
         // it. See HeldItem::adsHold.
         if (!stackPanelOpen_) held_.adsHold = false;
+        // ...AND THE CURSOR IS FREED WITH IT (user 2026-10-12: "when pressing k, free up the cursor" -- "im trying
+        // to edit the feather while in the e menu"): the panel is the hand item's pose, its sliders want the pointer
+        if (stackPanelOpen_ && looking_) setCapture(false);
         std::printf("v2: stack badge panel %s\n",
                     stackPanelOpen_ ? "open" : "closed");
     }
@@ -753,6 +798,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // for the reason every other bare key here is: a letter typed into the
     // console must reach the console.
     if (bindHit(e.key, kBindCoords) && !consoleOpen_) showCoords_ = !showCoords_;
+    // THE CRAFTING GRID: [E] opens it, [E] again puts it away -- see tickCraft. Not over the ESC menu.
+    if (bindHit(e.key, kBindCraft) && !consoleOpen_ && !pauseOpen_) setCraftOpen(!craftOpen_);
     if (bindHit(e.key, kBindHelp)) printHelp();
     std::fflush(stdout);
     return false;
@@ -847,6 +894,11 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
             std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
             std::fflush(stdout);
+            return true;
+        }
+        // THE CRAFTING SHOWCASE: the wheel steps through what can be made -- see cycleCraftItem
+        if (craftOpen_) {
+            cycleCraftItem(e.wheelDelta.y > 0.0f ? 1 : -1);
             return true;
         }
         if (held_.ready() && !menuOpen_) {
@@ -975,6 +1027,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             setCapture(true);
             swingArmed_ = false;
         }
+        // (the crafting showcase takes no click: ENTER makes the item -- see craftMake)
         return true;
     }
     if (e.button == Input::MouseButton::Right) {
@@ -989,6 +1042,8 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             if (!looking_) {
                 holdLook_ = true;
                 setCapture(true);
+            } else if (craftOpen_) {
+                return true;   // (the crafting showcase takes no click: ENTER makes the item)
             }
             // -- ...AND WITH SEEDS IN HAND IT PLANTS (user 2026-09-14) ---
             //

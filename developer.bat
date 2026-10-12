@@ -7,8 +7,9 @@ REM under blink, the hot-patcher -- edit engine\src, save, and the running game
 REM picks the change up. live.bat is gone; player.bat (the players' version) still
 REM runs the plain engine\build\ exe without blink.
 REM
-REM   1. it never builds unless asked (tools\autobuild.ps1 keeps engine\build-live
-REM      current after each batch of edits): set VOXELBIT_NOBUILD=0 to build first
+REM   1. it builds engine\build-live only when engine\src (or shaders, CMakeLists.txt,
+REM      build.bat) changed since its exe was built -- at launch, on Ctrl+F8 and on a
+REM      crash relaunch; otherwise it starts at once. VOXELBIT_NOBUILD=1 never builds.
 REM   2. starts the game under blink, hidden; the build and reload log go to
 REM      engine\build-live\run.log, the game's own output to build-live\game.log
 REM   3. Ctrl+F8 (or /restart) restarts in place; a crash brings it back where you were
@@ -32,10 +33,12 @@ REM this engine). Set BLINK to use another copy. Takes and screenshots go to
 REM recordings\ (VOXELBIT_HOME).
 REM ---------------------------------------------------------------------------
 setlocal
-REM IT NEVER BUILDS (user 2026-10-10, for live.bat: "a live.bat that doesnt build with blink").
-REM It never builds unless asked: set VOXELBIT_NOBUILD=0 first
-REM to build engine\build-live before starting.
-if not defined VOXELBIT_NOBUILD set "VOXELBIT_NOBUILD=1"
+REM IT NEVER BUILT (user 2026-10-10, for live.bat: "a live.bat that doesnt build with blink") -- and
+REM that is how a relaunch came up on an exe from before the session's edits: blink's reloads live only in
+REM the running game, the autobuild skips build-live while it runs, and Ctrl+F8 restarted the same old
+REM exe (user 2026-10-12: "the pencil didnt get through?"). NOW IT BUILDS WHEN STALE (user 2026-10-12,
+REM "implement all 5"): only when a source is newer than the exe, so an unchanged tree still starts at
+REM once. set VOXELBIT_NOBUILD=1 for the old never-build behaviour.
 REM The hidden copy runs from %TEMP% (see VOXELBIT_SELF below), so it is told
 REM where the repo is rather than working it out from where it sits.
 set "ROOT=%~dp0"
@@ -189,6 +192,10 @@ REM CMakeLists.txt is picked up by the next run.bat; if anything goes wrong,
 REM blink falls back to running ninja on main and gen only -- a reload of any
 REM other object then waits for the next start.
 set "NINJA=%ENGINE%\external\falcor\tools\.packman\ninja\ninja.exe"
+REM ...READING A MIRROR (2026-10-12): blink copies engine\src and engine\shaders here before every build
+REM (--mirror below) and the compile commands read it (live-compile.ps1 -Mirror) -- so a save is never
+REM refused because a compiler is holding the file.
+set "MIRROR=%OUT%\live-mirror"
 set "OBJ_MAIN=external_app\CMakeFiles\v1.dir\Release\src\platform\main.cpp.obj"
 set "OBJ_GEN=external_app\CMakeFiles\v1.dir\Release\src\platform\gen.cpp.obj"
 set "LCFAIL=0"
@@ -203,7 +210,7 @@ if "%VOXELBIT_STALE%"=="0" if exist "%OUT%\live-objects.txt" if exist "%OUT%\liv
   if not errorlevel 1 set "LCSTALE=0"
 )
 if "%LCSTALE%"=="0" goto :lcdone
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -All
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -All -Mirror "%MIRROR%"
 if errorlevel 1 set "LCFAIL=1"
 :lcdone
 if "%LCFAIL%"=="1" (
@@ -227,7 +234,12 @@ REM   --refresh       the compile commands, regenerated before a build if the
 REM                   build files changed mid-session.
 REM   A crash IN reloaded code undoes that reload instead of ending the game
 REM   (the engine's frame guard asks blink -- platform/livereload.h).
-set BLINKSAFE=--layout-root v2::ForestApp --refresh "powershell -NoProfile -ExecutionPolicy Bypass -File %ENGINE%\tools\live-compile.ps1 -Ninja %NINJA% -Out %OUT% -All" --refresh-input "%OUT%\build-Release.ninja" --refresh-input "%OUT%\CMakeFiles\impl-Release.ninja" --refresh-input "%ENGINE%\tools\live-compile.ps1" --refresh-input "%OUT%\external_app\CMakeFiles\v1.dir\Release\cmake_pch.cxx.pch" --refresh-output "%OUT%\live-objects.txt"
+REM   --mirror        the compilers read build-live\live-mirror, never engine\src (see MIRROR above)
+REM   --status        every reload's verdict as JSON: build-live\blink-status.json (the newest) and
+REM                   blink-status.json.log (the session) -- what linked, what was refused and why,
+REM                   whether a restart is pending, and which game and exe it was
+set BLINKSTATUS=--status "%OUT%\blink-status.json"
+set BLINKSAFE=--mirror "%ENGINE%\src" "%MIRROR%\src" --mirror "%ENGINE%\shaders" "%MIRROR%\shaders" --layout-root v2::ForestApp --refresh "powershell -NoProfile -ExecutionPolicy Bypass -File %ENGINE%\tools\live-compile.ps1 -Ninja %NINJA% -Out %OUT% -All -Mirror %MIRROR%" --refresh-input "%OUT%\build-Release.ninja" --refresh-input "%OUT%\CMakeFiles\impl-Release.ninja" --refresh-input "%ENGINE%\tools\live-compile.ps1" --refresh-input "%OUT%\external_app\CMakeFiles\v1.dir\Release\cmake_pch.cxx.pch" --refresh-output "%OUT%\live-objects.txt"
 if "%LCFAIL%"=="1" set "BLINKSAFE="
 
 REM -- A RESTART KEEPS YOUR PLACE -------------------------------------------
@@ -249,7 +261,7 @@ echo.
 del "%OUT%\run.starting" 2>nul
 echo live: starting the game under blink. Edit engine\src and save; reloads print here.
 echo.
-"%BLINK%" --watch "%ENGINE%\src" %BLINKHIDE% %BLINKBUILD% %BLINKSAFE% "%EXE%" %GAMEARGS% %RESUMEARG%
+"%BLINK%" --watch "%ENGINE%\src" %BLINKHIDE% %BLINKBUILD% %BLINKSAFE% %BLINKSTATUS% "%EXE%" %GAMEARGS% %RESUMEARG%
 set "GAMECODE=%errorlevel%"
 echo live: the game exited with code %GAMECODE%
 if "%GAMECODE%"=="75" goto :restartinplace
@@ -265,23 +277,15 @@ if errorlevel 1 (
 )
 set /a RELAUNCHES+=1
 echo live: it CRASHED -- bringing it back where you were ^(%RELAUNCHES% of 3^). See bin\Release\v2-crash.log.
+REM ...ON AN EXE WITH THE SESSION'S EDITS IN IT (see :buildifstale)
+call :buildifstale
+if errorlevel 1 exit /b 1
 goto :resumeargs
 
 :restartinplace
-if "%VOXELBIT_NOBUILD%"=="1" (
-  echo live: restart asked for -- VOXELBIT_NOBUILD, so no rebuild; back where you were
-  goto :resumeargs
-)
-echo live: restart asked for -- rebuilding, then back where you were
-echo starting> "%OUT%\run.starting"
-if defined VOXELBIT_NOTE if exist "%VOXELBIT_NOTE%" start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%VOXELBIT_NOTE%"
-call "%ENGINE%\build.bat" live
-if errorlevel 1 (
-  echo live: the build failed -- fix it and run developer.bat again.
-  del "%OUT%\run.starting" 2>nul
-  exit /b 1
-)
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -All
+echo live: restart asked for -- back where you were
+call :buildifstale
+if errorlevel 1 exit /b 1
 
 :resumeargs
 REM The last line the game wrote, as it is: later flags win, so these override
@@ -290,6 +294,35 @@ set "RESUMEARG="
 if exist "%RESUMEFILE%" for /f "usebackq delims=" %%L in ("%RESUMEFILE%") do set "RESUMEARG=%%L"
 echo live: resuming with %RESUMEARG%
 goto :launch
+
+REM -- A RESTART COMES BACK WITH EVERY EDIT IN IT (2026-10-12) ---------------
+REM blink's reloads live in the running game only; the exe on disk is whatever
+REM was last BUILT. So before a restart or a crash relaunch, an exe older than
+REM any file under engine\src or engine\shaders (or CMakeLists.txt, build.bat) is
+REM rebuilt -- build.bat live, then the compile commands -- and a current one
+REM starts at once. Exit 1 = the build failed (the reason is above, in run.log).
+:buildifstale
+if "%VOXELBIT_NOBUILD%"=="1" (
+  echo live: VOXELBIT_NOBUILD -- starting the last build as it is
+  exit /b 0
+)
+powershell -NoProfile -Command "$e = $env:ENGINE; $exe = Join-Path $e 'build-live\bin\Release\v1.exe'; if (-not (Test-Path $exe)) { exit 1 }; $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if ($src | Where-Object { $_.LastWriteTime -gt $t }) { exit 1 } else { exit 0 }"
+if not errorlevel 1 (
+  echo live: the exe already has every edit -- no build
+  exit /b 0
+)
+echo live: sources changed since the exe was built -- rebuilding it first
+echo starting> "%OUT%\run.starting"
+if defined VOXELBIT_NOTE if exist "%VOXELBIT_NOTE%" start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%VOXELBIT_NOTE%"
+call "%ENGINE%\build.bat" live
+if errorlevel 1 (
+  echo live: the build failed -- fix it and run developer.bat again.
+  del "%OUT%\run.starting" 2>nul
+  exit /b 1
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ENGINE%\tools\live-compile.ps1" -Ninja "%NINJA%" -Out "%OUT%" -All -Mirror "%MIRROR%"
+exit /b 0
+
 REM THE WINDOW GOES WITH THE GAME (user 2026-10-04: "make the voxelbit live
 REM reload terminal close automatically when I exit the game"). A crash still
 REM leaves engine\build-live\bin\Release\v2-crash.log; only a failed BUILD,

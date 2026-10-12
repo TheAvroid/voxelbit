@@ -404,7 +404,9 @@ class BirdFlock {
                 b->live = false;
             // ...AND ONE THAT HAS LEFT THE WOOD ENTIRELY GOES WITH IT. The
             // loose end of the pair -- see kSongTreeOut.
-            if (terrain_ && terrain_->standDensity(b->x, b->z) < kSongTreeOut)
+            // (not on the streamed map: its terrain facade answers 0 everywhere -- the lidar wood is TreeStream's;
+            //  user 2026-10-12, "I also dont really see any song birds flying in the air")
+            if (terrain_ && !terrain_->groundTopVox && terrain_->standDensity(b->x, b->z) < kSongTreeOut)
                 b->live = false;
         }
         if (!b->live) {
@@ -462,7 +464,7 @@ class BirdFlock {
             // NOTHING IS BORN OVER OPEN GROUND. The tight end of the pair, and
             // the slot simply stays empty so the ring is rolled again next
             // frame -- the same way the desert refusal below leaves it.
-            if (terrain_ && terrain_->standDensity(b->x, b->z) < kSongTreeIn) {
+            if (terrain_ && !terrain_->groundTopVox && terrain_->standDensity(b->x, b->z) < kSongTreeIn) {
                 b->live = false;
                 return;
             }

@@ -4369,8 +4369,13 @@ bool ForestApp::chopNearestTree(float *trunkX, float *trunkZ, int *bodySlot) {
     // THE STREAMED WOOD (2026-10-11): its trees are TreeStream's, streamed in round the spawn first
     if (clip_.ok) {
         for (int i = 0; i < 40; ++i) trees_.update(clip_, player_.pos, world_);
+        const size_t before = around.size();
         trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 80.0f, clip_.originX,
                           clip_.originZ, clip_.datumY, &around);
+        // EVERY TRUNK THE AXE CAN TAKE (2026-10-12: the snow-dressed pines had none -- see snowKindOf)
+        size_t fellable = 0;
+        for (size_t i = before; i < around.size(); ++i) fellable += around[i].ownerChunk == World::kStreamTreeOwner;
+        std::printf("  streamed trunks within 80 m: %zu, %zu of them fellable\n", around.size() - before, fellable);
     }
     const Solid *tree = nullptr;
     float best = 1e30f;

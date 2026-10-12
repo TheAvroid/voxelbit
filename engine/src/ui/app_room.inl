@@ -495,11 +495,97 @@
     // THE HEADING IS NOT RE-TAKEN, ever, which is the whole point. Re-deriving
     // it from forward() here is exactly the mouse-follow that is not wanted --
     // and it would also spin the row of buttons through their own labels.
+    // (2026-10-12 it followed the camera for a while, SHIFT pinning it -- then the user: "remove the hold shift mechanic
+    //  when the esc menu is open. have it like it was before": the heading of the open, kept; the body followed)
+    // ...WITH THE CAMERA, SHIFT TO LOOK ROUND (user 2026-10-12: "just make it where the player has to press shift to look
+    // around again when in the esc menu"): the view's forward, right and up every frame, as the wings beside it -- SHIFT
+    // held pins it (menusHeld), and then it keeps that facing and walks with the body
     void repositionPanel() {
+        if (!menusHeld()) {
+            panelFlat_ = panelInto_ = forward();
+            panelUp_ = camUp();
+            panelRight_ = normalize(cross(panelFlat_, panelUp_));   // forward x up: the player's right (setRoomOpen)
+        }
         panelAt_ = player_.eyePosition() + panelFlat_ * kPanelReachM;
     }
 
     void publishPanel(bool show);
+
+    // -- THE CRAFTING GRID (user 2026-10-12: "implement a new crafting mechanic. the crafting grid pops up
+    //    when pressing e ... have 9 independent voxels appear aligned like a 3x3 grid. when the user hovers
+    //    over one of the crafting grid voxels, have it hover like the esc menu hover. press e again to
+    //    remove it") ----------------------------------------------------------------------------------
+    // Pinned on open as the ESC panel is -- kCraftReachM ahead on the FLAT heading of that moment, a
+    // little under the eye -- and it follows the body, never the mouse. Each cell is a block of 10 cm voxels,
+    // kCraftPitchM apart (tone-map glass, Shared.slang kGlassCraft0); the crosshair picks a cell (a sphere on
+    // its REST centre, as the panel's buttons are picked), and the one under it lifts and bobs as a
+    // hovered ESC button does, with the same hover tick. Nothing crafts yet.
+    // TWICE THE SIZE, MORE ROOM (user 2026-10-12: "make the grid 2x larger with more space between the voxels.
+    // they are too compacted"): cells 45 cm apart centre to centre, the grid ~1 m across at 1.5 m -- twice the
+    // angle it took. ...EACH CELL ONE GLASS VOXEL (same day, user: "only make the voxel 1x1 and not 2x2"; it
+    // was a 2 x 2 x 2 block for a moment) -- kCraftCellVox
+    // ...A 3 x 3 SQUARE (same day, user: "make the single gold voxels instead a 3x3 square" -- "I still want the
+    // voxels a 3x3 square box like it was"): three across and three up, one deep, facing you; CLEAR glass
+    static constexpr int kCraftCellVox = 3;
+    // ...25% CLOSER (same day, user: "bring them closer by 25%"): 1.5 -> 1.125 m. ...THEN OUT TO THE ESC MENU'S
+    // OWN DISTANCE (same day, user: "push the voxels further out from the player. match the distance of the esc
+    // menu icons that are on the middle panel"): kPanelReachM, the spacing and the drop scaled with it so the
+    // grid covers the view it did at 1.125 m (its 10 cm voxels smaller, as anything further away is)
+    static constexpr float kCraftReachM = 3.35f;   // == kPanelReachM (app_window.inl)
+    static constexpr float kCraftScale = kCraftReachM / 1.125f;
+    // ...AND 50% CLOSER TOGETHER (same day, user: "bring the crafting empty voxels 50% closer together")
+    static constexpr float kCraftPitchM = 0.5f * 0.45f * kCraftScale, kCraftPickM = 0.21f;
+    // THE VOXEL BAR (see tickCraft): how far out, how far under the eye, how far apart, and its words' cell
+    // (at the BOTTOM of the view, ~34 degrees under its middle -- at 21 the grid's bottom row, pinned in the
+    //  world, came down onto it whenever you looked a little down)
+    // ...AND 25% SMALLER ON SCREEN (user 2026-10-12: "decrease this voxel size by 25%" -- the bar's voxel): a voxel is
+    // 10 cm whatever, so the bar stands a third further out, its spacing, drop and words scaled with it -- the same
+    // place and the same words on screen, the voxels three quarters the size
+    static constexpr float kVoxBarFar = 4.0f / 3.0f;
+    static constexpr float kVoxBarReachM = 0.9f * kVoxBarFar, kVoxBarDropM = 0.6f * kVoxBarFar,
+                           kVoxBarPitchM = 0.24f * kVoxBarFar, kVoxBarCellM = 0.0045f * kVoxBarFar;
+    static constexpr float kCraftHoverM = 0.10f;   // the lift: the panel's 8 cm
+    bool craftOpen_ = false;
+    bool craftShown_ = false;   // its voxel bar's words were written last frame (cleared once on close)
+    Vec3 craftFlat_{0.0f, 0.0f, -1.0f}, craftRight_{1.0f, 0.0f, 0.0f};
+    // -- THE SHOWCASE (user 2026-10-12: "instead of the 3x3 crafting grid. display the items instead. for example. show
+    //    a pickaxe in front of the player, levitating, and rotating slowly. if they player has the right amount of
+    //    bits. the player can press enter to select it, when it then goes in the inventory. do the same for all the
+    //    tools and weapons. do the same for the meat too") -----------------------------------------------------------
+    // One craftable at a time where the grid was, dead ahead, turning slowly in the air; the wheel steps through
+    // them (craftItem_, sliding over by craftItemSlide_), the voxel bar under it shows what it costs, ENTER makes it
+    // (craftMake) -- and without the bits it flashes red (craftDenyMs_). The recipes are kCraftables (app_room.cpp);
+    // craftShow_ holds each one's flyer model, loaded at boot (loadCraftItems). The hammer is in the hand while it
+    // is open; craftPrevTool_ is what goes back in it.
+    struct CraftShow {
+        int tool = -1, model = -1, sx = 0, sy = 0, sz = 0;
+    };
+    std::vector<CraftShow> craftShow_;
+    int craftItem_ = 0;
+    float craftItemSlide_ = 0.0f;
+    double craftDenyMs_ = -1e9;   // when ENTER was refused (the red flash)
+    int craftPrevTool_ = -1;
+    int voxSaveTick_ = 0;
+    // -- THE TORCH IN THE LEFT HAND (user 2026-10-12: "import the torch.vox to the player left hand. give the orange
+    //    voxels the same properties as the spark voxel. only do this when its night and the player opens up the esc
+    //    menu or the crafting menu") ---------------------------------------------------------------------------------
+    // source/wip/technology/torch.vox's flame frames, each composed with its stick in one shared box, as world held
+    // models (loaded in the kit block); tickTorch puts one in the left hand's slot (World::setOffHandInstance).
+    std::vector<int> torchModels_;
+    int torchSx_ = 0, torchSy_ = 0, torchSz_ = 0;
+    double torchClockMs_ = 0.0;
+    bool torchWasOn_ = false;
+    static constexpr double kTorchFrameMs = 125.0;   // the flame's five frames at 8 a second
+    void loadTorch();
+    void tickTorch(const V6Camera &cam, float dt);
+    void loadCraftItems();
+    bool craftMake();   // true when the item was made
+    void cycleCraftItem(int dir);
+    void loadVoxMem();
+    void saveVoxMem() const;
+    float craftClock_ = 0.0f;
+    void setCraftOpen(bool on);
+    void tickCraft(float dt);
 
     // 0 pliers = quit, 1 hammer = back to the wood, 2 pencil = the Discord
     // server, 3 wrench = settings.

@@ -100,7 +100,68 @@ auto BedTiles::view(double wx0, double wz0, double wx1, double wz1) -> View {
                 std::memcpy(&v.cm[size_t(y - j0) * v.w + size_t(xa - i0)], &(*t)[size_t(y - b * tc) * tc + size_t(xa - a * tc)],
                             size_t(xb - xa) * 2);
         }
+    v.fillHoles();
     return v;
+}
+
+// Two chamfer passes (3-4) carrying each known cell's depth to the cells nearest it -- a view is a
+// strip's cells, ~1e5..1e6 of them near the eye. Views past kMaxFill cells (the coarse levels, kilometres
+// of 2 m cells) are left unfilled: there the wall is too far to see through the water.
+void BedTiles::View::fillHoles() {
+    constexpr size_t kMaxFill = size_t(8) << 20;
+    nearCm.clear();
+    if (!any || w <= 0 || h <= 0 || size_t(w) * size_t(h) > kMaxFill) return;
+    const size_t n = size_t(w) * size_t(h);
+    constexpr uint16_t kFar = 0xFFFF;
+    std::vector<uint16_t> dist(n, kFar);
+    nearCm.assign(n, 0);
+    for (size_t q = 0; q < n; ++q)
+        if (cm[q]) dist[q] = 0, nearCm[q] = cm[q];
+    const uint16_t lim = uint16_t(kFillCells * 3);
+    auto relax = [&](size_t q, size_t p, uint16_t step) {
+        if (dist[p] == kFar) return;
+        const uint32_t d = uint32_t(dist[p]) + step;
+        if (d < dist[q] && d <= lim) dist[q] = uint16_t(d), nearCm[q] = nearCm[p];
+    };
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const size_t q = size_t(y) * w + x;
+            if (x > 0) relax(q, q - 1, 3);
+            if (y > 0) {
+                relax(q, q - w, 3);
+                if (x > 0) relax(q, q - w - 1, 4);
+                if (x + 1 < w) relax(q, q - w + 1, 4);
+            }
+        }
+    for (int y = h - 1; y >= 0; --y)
+        for (int x = w - 1; x >= 0; --x) {
+            const size_t q = size_t(y) * w + x;
+            if (x + 1 < w) relax(q, q + 1, 3);
+            if (y + 1 < h) {
+                relax(q, q + w, 3);
+                if (x + 1 < w) relax(q, q + w + 1, 4);
+                if (x > 0) relax(q, q + w - 1, 4);
+            }
+        }
+}
+
+float BedTiles::View::nearDepthM(double wx, double wz) const {
+    if (nearCm.empty()) return -1.0f;
+    const double fx = (wx - x0) / cell - 0.5 - i0, fz = (wz - z0) / cell - 0.5 - j0;
+    const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+    if (ix < -1 || iz < -1 || ix >= w || iz >= h) return -1.0f;
+    const float tx = float(fx - ix), tz = float(fz - iz);
+    const float wq[4] = {(1 - tx) * (1 - tz), tx * (1 - tz), (1 - tx) * tz, tx * tz};
+    const int qx[4] = {ix, ix + 1, ix, ix + 1}, qz[4] = {iz, iz, iz + 1, iz + 1};
+    float s = 0.0f, ws = 0.0f;
+    for (int q = 0; q < 4; ++q) {
+        if (qx[q] < 0 || qz[q] < 0 || qx[q] >= w || qz[q] >= h) continue;
+        const uint16_t c = nearCm[size_t(qz[q]) * size_t(w) + size_t(qx[q])];
+        if (!c) continue;
+        s += wq[q] * float(c) * 0.01f;
+        ws += wq[q];
+    }
+    return ws > 0.0f ? s / ws : -1.0f;
 }
 
 float BedTiles::View::depthM(double wx, double wz) const {

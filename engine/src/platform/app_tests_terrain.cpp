@@ -1052,6 +1052,7 @@ void ForestApp::runKillTest() {
         drops_.clearAll();
         world_.clearDebris(physics_);
         const int drops0 = drops_.count();
+        const int meat0 = world_.meatLoose();   // a kill's pieces are its meat now, not a steak (World::spawnCorpsePiece)
         int hits = 0;
         bool died = false;
         // 12, not 6: the deer, the bear and the camel take TEN of anything
@@ -1071,7 +1072,7 @@ void ForestApp::runKillTest() {
             bool sm = false;
             if (particles_.at(q, &pp, &sm, simMs_) && sm) ++smoke;
         }
-        const int got = drops_.count() - drops0;
+        const int got = world_.meatLoose() - meat0 + (drops_.count() - drops0);
         // ...and how many that drop IS -- a stack of two steaks is one drop
         int stackN = 0;
         drops_.forEachStack([&](const Vec3 &, float, int n) { stackN = maxi(stackN, n); });
@@ -1132,8 +1133,8 @@ void ForestApp::runKillTest() {
         if (!died || !meatRight || refilled) ++wrong;
         std::printf("  %-10s  %-5d  %-6d  %-6d  %-5d  %s%s%s\n", kind.name ? kind.name : ln.name,
                     hits, lastPieces_, sparks - smoke, smoke,
-                    kind.meat ? (got > 0 ? "steak" : "NONE -- WRONG")
-                              : (got == 0 ? "none, correct" : "A STEAK -- WRONG"),
+                    kind.meat ? (got > 0 ? "meat" : "NONE -- WRONG")
+                              : (got == 0 ? "none, correct" : "MEAT -- WRONG"),
                     died ? (meatWhere[0] ? meatWhere : "") : "   IT DID NOT DIE", back);
         particles_.update(simMs_ + 4000.0);   // clear the air before the next one
     }

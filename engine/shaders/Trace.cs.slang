@@ -382,11 +382,8 @@ void main(uint3 tid: SV_DispatchThreadID)
     // (all water the lakes' blue, 2026-10-11 -- see the in-water segment)
     bool viewWaterSeg = false;
     const float kWaterTintM = 6.0f;
-    // the creeks' colour: the DEEP LAKE's (user 2026-10-11: "make the river water the same color as the
-    // deep lake water") -- the deep lake's own view under the surface is the 60 m a ray that finds no bed
-    // is given (wDist below), so a creek coloured as 60 m of water IS the deep lake's colour (200 m read
-    // navy, darker than the bay); see the in-water segment
-    const float kRiverTintM = 60.0f, kRiverProbeM = 15.0f;
+    // (the creeks' own deep-lake navy, kRiverTintM, went 2026-10-11: inland water is the lake's -- see
+    //  the in-water segment)
 
     // -- the neural radiance cache: is this a training path? -----------------
     //
@@ -737,29 +734,16 @@ void main(uint3 tid: SV_DispatchThreadID)
             // much water, every term scaled alike, which IS a deep column: its bed hidden, its colour
             // the deep lake's -- blended over 3..5 dry probes, so a lake's coves and shallows keep the
             // lakes' turquoise.
+            // ...AND INLAND WATER IS THE LAKE'S (user 2026-10-11: "fix the water thats located within land:
+            // just make it match the lake water"): the creek test -- eight probes round the entry, water
+            // with dry ground on both sides tinted as 60 m of it -- went: it painted ponds a navy the lake
+            // never wears at their depth, in patches where the probes disagreed. Every water takes the
+            // lake's floor now (kWFNoTint still turns even that off, the A/B).
             if (viewWaterSeg && (gParams.waterFlags & kWFNoTint) != 0u) viewWaterSeg = false;   // the A/B
             if (viewWaterSeg)
             {
                 viewWaterSeg = false;
-                int dry = 0;
-                // a metre under the STILL line the view came in through (not the wave it hit: a crest
-                // stands above the line, and probes at its height read the lake round it as dry --
-                // blotches of creek-blue on the bay)
-                const float py = min(o.y, waterEntryY) - 1.0f;
-                // ...FROM A FIXED POINT, the 4 m world cell it went under in (the deep debugging,
-                // 2026-10-11): probes centred on each pixel's own wave-moved entry point disagreed pixel
-                // to pixel and frame to frame -- the creek's blue crawled and flickered at its edges
-                const float2 pc = (floor(o.xz / 4.0f) + 0.5f) * 4.0f;
-                [unroll] for (int pr = 0; pr < 8; ++pr)
-                {
-                    const float a = float(pr) * 0.78539816f;
-                    const float3 q = float3(pc.x + cos(a) * kRiverProbeM, py, pc.y + sin(a) * kRiverProbeM);
-                    float qTop;
-                    if (!groundUnderWater(q, qTop)) ++dry;
-                }
-                // (from 4 dry: a lake's curving beach reaches 4-5 and wore a dark rim; a creek has both banks, ~6)
-                const float tint = lerp(kWaterTintM, kRiverTintM, saturate((float(dry) - 4.0f) / 2.0f));
-                waterSigma *= max(1.0f, tint / max(wDist, 0.05f));
+                waterSigma *= max(1.0f, kWaterTintM / max(wDist, 0.05f));
             }
             const float3 wTr = exp(waterSigma * -wDist);
             const float wSun = saturate(0.25f + gParams.sky.sunDir.y * 2.0f);

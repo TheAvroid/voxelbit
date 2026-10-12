@@ -767,6 +767,7 @@
     bool lifeSand(float x, float z) { return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z); }
     bool captureBeforeEdit_ = false;
     int editStage_ = 0;          // --edit / --edit-test: 0 waiting, 1 open, 2 done
+    double editScriptT0_ = 0.0;  // --edit-test's preview script: 0 not begun, its start, -1 done (tickEditArgs)
     int editIndex_ = 0;          // v2_edit_NNN.mp4
     int frameIndex_ = 0;         // v2_frame_NNN.png
     static constexpr double kSavedNotice = 6.0;  // seconds the notice lives
@@ -795,6 +796,14 @@
     // crosshair, so the panel walks with you and does not turn with you, exactly as
     // the pause panel's panelFlat_ does)
     Vec3 setFlat_{0.0f, 0.0f, -1.0f};
+    // THE 3D MENUS GO WITH THE CAMERA (user 2026-10-12: "have the 3d menus go with the player camera just like the
+    // voxel materials does. when pressing shift, it freezes the menu and lets the camera choose and look around"):
+    // the ESC panel, its settings wings and the crafting grid re-take their frame from the view every frame --
+    // unless SHIFT is held, which pins them where they are so the crosshair can be moved over them
+    bool menusHeld() {
+        const Falcor::InputState &in = getInputState();
+        return in.isKeyDown(Input::Key::LeftShift) || in.isKeyDown(Input::Key::RightShift);
+    }
     int volAimRow_ = -1;      // the row under the crosshair, -1 none (it lights gold)
     FrameLows lows_;
     float low1_ = 0.0f, low01_ = 0.0f;
@@ -844,6 +853,10 @@
     // different state -- see render/birdflock.h.
     BirdFlock flock2_;
     Eagles eagles_;   // the bald eagles over the birch -- ai/eagles.h
+    // THE PLAYER SEEN FROM OUTSIDE (user 2026-10-12) -- player/playerbody.h. view_ is F5's:
+    // 0 first person, 1 third person from behind, 2 from the front (Minecraft's order).
+    PlayerBody playerBody_;
+    int view_ = 0;
     Bunnies bunnies_;
     Bees bees_;
     Critters critters_;
@@ -940,6 +953,7 @@
     // The lamp you place them with -- see the kit block. Immediately after the
     // rifle in the wheel, which is the whole of "scroll up from the rifle".
     int bulbTool_ = -1;
+    int featherTool_ = -1;   // held while the crafting grid is open -- see setCraftOpen
     // EDGE-TRIGGERED, unlike the swing -- see the bulb block. Cleared while no
     // button is down and consumed by the press, so one click is one lamp.
     bool bulbArmed_ = true;

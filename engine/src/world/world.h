@@ -621,10 +621,39 @@ constexpr int kSliderSlots = 2 * kSliderRows;
 // Last of all, after the sliders, so nothing before them moves. See
 // World::publishSwitches; ForestApp::tickVolume3d's kToggles is this.
 constexpr int kSwitchSlots = 6;
+// THE CRAFTING GRID's cells (user 2026-10-12) -- nine, drawn as tone-map GLASS like the sliders' (kGlassCraft0
+// in Shared.slang), not flyers. See ForestApp::tickCraft.
+constexpr int kCraftSlots = 9;
+// -- THE VOXEL MEMORY (user 2026-10-12: "create voxel memory in the inventory. when I fell a tree to get voxels
+//    for example, I want you to keep track of exactly how many voxels were absorbed by the player. each voxel
+//    will be represented as a bit") -- what an absorbed piece was made of, by kind: World::creditAbsorbed counts
+//    every voxel of a piece as it reaches the player (its debris kind, the leaves out of the wood by the
+//    palette, sand and snow out of the soil).
+// ...AND MEAT (user 2026-10-12: "instead of life dropping meat, just drop the red chunks ... then display the
+// "meat" bits in the e menu next to other materials"): a kill's pieces (World::spawnCorpsePiece), last
+// ...AND STRING (user 2026-10-12: "make the bow cost 1 kb of wood and 1kb of string. make the string voxel the same
+// color as the bows strings voxels") -- the bow model's own string cream
+enum VoxKind : int { kVkWood, kVkLeaves, kVkStone, kVkDirt, kVkSand, kVkSnow, kVkPlant, kVkMeat, kVkString, kVoxKinds };
+inline const char *voxKindName(int k) {
+    static const char *kNames[kVoxKinds] = {"wood", "leaves", "stone", "dirt", "sand", "snow", "plant", "meat", "string"};
+    return k >= 0 && k < kVoxKinds ? kNames[k] : "";
+}
+// ...and the one voxel each is shown as (the grid's placed cells, the voxel bar) -- plain palette colours
+constexpr uint8_t kVoxKindRgb[kVoxKinds][3] = {{132, 92, 58},  {74, 118, 52},   {128, 128, 132}, {104, 78, 54},
+                                               {214, 196, 152}, {236, 240, 246}, {178, 58, 46}, {150, 22, 24},
+                                               {255, 247, 211}};
+// THE CRAFTING GRID'S REAL VOXELS: one a placed cell, then the voxel bar's three at the bottom middle of the
+// view. Last of all, after the switches, so nothing before them moves. See World::publishCraftVoxels.
+constexpr int kCraftVoxSlots = kCraftSlots + 3;
+// THE PLAYER'S OWN BODY (user 2026-10-12: "voxelize a rigged character model for our game. make sure that f5
+// lets us go in 3rd person, then front facing person, then back to first person") -- Rocketbox's man, baked by
+// tools/bake_player.py, drawn by player/playerbody.h. Last of all, after the crafting voxels, so nothing before
+// it moves; past the eagles, so lifehit never takes it for an animal.
+constexpr int kPlayerBodySlots = 16;   // the rigid limbs, one a part (15) and a spare
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
-                                kSliderSlots + kSwitchSlots;
+                                kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -636,6 +665,8 @@ constexpr int kGasSlot0 = kBulletSlot0 + kBulletSlots;
 constexpr int kEagleSlot0 = kGasSlot0 + kGasSlots;
 constexpr int kSliderSlot0 = kEagleSlot0 + kEagleSlots;
 constexpr int kSwitchSlot0 = kSliderSlot0 + kSliderSlots;
+constexpr int kCraftVoxSlot0 = kSwitchSlot0 + kSwitchSlots;
+constexpr int kPlayerBodySlot0 = kCraftVoxSlot0 + kCraftVoxSlots;
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
 
@@ -3351,6 +3382,8 @@ class World {
     // back to the wood's entry 251 -- which is a pale blue nothing drew on
     // purpose. Exposed so the load can print it rather than be reasoned
     // about for a fourth time.
+    // a flyer model's colour table (0: none -- its private colours read the wood's)
+    uint32_t flyerMatBase(int i) const { return (i >= 0 && i < int(flyers_.size())) ? flyers_[size_t(i)].matBase : 0u; }
     uint32_t heldMatBase(int i) const {
         return (i >= 0 && i < int(held_.size())) ? held_[size_t(i)].matBase : 0u;
     }
@@ -3790,6 +3823,12 @@ class World {
     // The near miss for a body too big to be judged by its box.
     float flyerBodyDist(int slot, const Vec3 &p, float maxM) const;
 
+    // A FLYER MODEL'S BOX, in voxels (addFlyerModel's sx/sy/sz) -- false for no such model
+    bool flyerModelDims(int model, int *sx, int *sy, int *sz) const {
+        if (model < 0 || model >= int(flyers_.size())) return false;
+        *sx = flyers_[size_t(model)].sx, *sy = flyers_[size_t(model)].sy, *sz = flyers_[size_t(model)].sz;
+        return true;
+    }
     bool flyerBox(int slot, Vec3 *mid, Vec3 *half) const {
         if (slot < 0 || slot >= kFlyerInstances || flyerBase_ < 0) return false;
         const size_t idx = size_t(flyerBase_ + slot);
@@ -4231,6 +4270,7 @@ class World {
     bool shareWindow(Physics &ph, int slot, double nowMs, bool mayBuild);
 
     void retireDebris(Physics &ph, int slot);
+    void creditAbsorbed(int slot);   // the voxel memory takes a piece that reached the player -- see VoxKind
 
 
     // The whole band, in two writes. Called once a frame, before refitTlas.
@@ -4268,7 +4308,10 @@ class World {
     // left alone. Uploading the whole array every frame would have cost more
     // than the refit.
     // -----------------------------------------------------------------------
-    void setHeldInstance(int model, const float *m, float tx, float ty, float tz, bool show);
+    // inWorld (user 2026-10-12: "the hand held items dont show in third person. make them show"): in F5 the tool is
+    // in the body's fist, an ordinary thing in the world -- MASK_WORLD and KIND_FLYER, its motion tracked like the
+    // shafts' -- not the camera's own held trace, which wins its pixel over everything (the body, the trees).
+    void setHeldInstance(int model, const float *m, float tx, float ty, float tz, bool show, bool inWorld = false);
 
     // -----------------------------------------------------------------------
     // One shaft, in the slot it was given. `m` null hides it.
@@ -4286,6 +4329,9 @@ class World {
     // -----------------------------------------------------------------------
     void setArrowInstance(int slot, int model, const float *m, float tx, float ty, float tz,
                           bool show);
+    // THE LEFT HAND (user 2026-10-12: the torch): one held model in its own slot after the shafts -- see
+    // rebuildTlas. Same 64-byte write and refit as the right hand's.
+    void setOffHandInstance(int model, const float *m, float tx, float ty, float tz, bool show);
 
     // -----------------------------------------------------------------------
     // Fold this frame's writes into the structure.
@@ -5523,6 +5569,17 @@ class World {
     // here could work it out, and a body has no `standable` to fall back on
     // the way a placement does. It decides one thing: which tool can break the
     // piece once it is lying there. See DebrisTakes.
+    // THE MEAT (user 2026-10-12: "instead of life dropping meat, just drop the red chunks. dont make the chunks
+    // emmisive. make them a solid red color. just keep the chunks on the ground until the player picks them up,
+    // similar to how the tree chunks work"): a shattered animal's pieces (spawnCorpsePiece) are its meat -- solid
+    // meat red, the voxel memory's own meat voxel's material and table (meatMaterial), lying where they land until
+    // taken within the felled tree's reach (kFellLootReachM) into the memory as meat (creditAbsorbed).
+    bool meatMaterial(uint8_t *id, uint32_t *matBase) const;
+    // ...WITH A TEXTURE (user 2026-10-12: "can you give the meat chunks more texture"): kMeatShades shades of meat on
+    // one table -- the marbling a piece's voxels are dealt from (spawnCorpsePiece); false if the swatch is missing
+    static constexpr int kMeatShades = 5;
+    bool meatShades(uint8_t *ids, uint32_t *matBase) const;
+    int meatLoose() const;   // how many meat pieces lie loose now (the kill test counts them)
     int spawnDebris(Physics &ph, const std::vector<uint8_t> &vol, int n, const Vec3 &centre,
                     const Vec3 &vel, const Vec3 &spin, double nowMs, float yawRad = 0.0f,
                     const Solid *src = nullptr, uint8_t takesAs = kDebrisStone,
@@ -7505,6 +7562,49 @@ class World {
     std::unordered_map<int, ModelTemplate> streamTemplates_;   // by kind: the pristine model (fellStreamTree)
     const ModelTemplate *streamTemplateFor(int kind);
     bool fellStreamTree(Physics &ph, const Solid &so, const Vec3 &swingDir, double nowMs);
+    // THE FELL IN TWO HALVES (2026-10-12, user: "the tree is still hitching right when it starts to tilt and
+    // fall"): fellStreamTree decides on the blow and hands the split, the fall's mesh and its collider to a
+    // worker (computeStreamFell, from copies); updateDebris finishes it when it is ready (pumpPendingFells
+    // -> finishStreamFell: the structure, the body, the stump, the window). The tree stands a frame or two
+    // longer; the axe leaves it alone meanwhile (fellPending).
+    struct StreamFellIn {
+        std::vector<uint8_t> vol, seen;   // the tree's voxels; the dense sever map (a cut-through fell)
+        std::vector<uint32_t> six;        // the template's solid index (hasSix)
+        bool hasSix = false;
+        int sx = 0, sy = 0, sz = 0, sevCell = 1, hingeCut = -1;
+        std::array<uint8_t, 256> foliage{};   // palette.isFoliage, copied
+    };
+    struct StreamFellJob {
+        std::vector<uint8_t> fallVol, stumpVol;
+        std::vector<uint32_t> fallIx;
+        int woodLo = INT_MAX, woodHi = INT_MIN, stumpTop = -1;
+        long fallN = 0, stayN = 0;
+        VoxMesh fallMesh;
+        bool topples = false, ok = false;
+        float toppleRatio = 0.0f;
+        std::vector<VoxBox> boxes;
+        double splitMs = 0.0, meshMs = 0.0, boxMs = 0.0;
+    };
+    struct PendingFell {
+        int handle = -1;
+        Solid so;
+        Vec3 swingDir{0.0f, 0.0f, 0.0f};
+        double nowMs = 0.0, testMs = 0.0;
+        bool hinged = false;
+        int wholeCap = 0;
+        bool stump = false;   // the STUMP coming away after its tree broke (fellStreamStump): all of it, broken at once
+        std::future<StreamFellJob> job;
+    };
+    std::vector<PendingFell> pendingFells_;
+    static StreamFellJob computeStreamFell(StreamFellIn in);
+    bool finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j);
+    // THE STUMP COMES AWAY TOO (user 2026-10-12: "the trunk wood of the tree doesnt break apart like it did in v1.6.
+    // it stays put after the tree is felled"): v1.6's pumpStumps for a streamed tree -- once the felled half has
+    // broken into chunks, what is left standing goes through the same fell worker with nothing standing, and breaks
+    // at once (Debris::breakNow). True when it is done with (started, or nothing to do); false to be asked again.
+    bool fellStreamStump(Physics &ph, int handle, double nowMs, int chunkVoxHint);
+    void pumpPendingFells(Physics &ph);
+    bool fellPending(int handle) const;
     struct StreamHurt {
         VoxAsset a;          // the tree's own voxels: WORLD layout, palette ids (the drawn model's)
         int model = -1;      // its own flyer model (cloneFlyerMesh), -1 until the first blow lands
@@ -7909,6 +8009,27 @@ class World {
     // green over red, on the panel's axes. Hidden, each keeps a live model.
     void publishSwitches(bool show, const Vec3 *centre, const bool *on, int n, const Vec3 &right,
                          const Vec3 &up, const Vec3 &into);
+    // THE CRAFTING GRID'S AND THE VOXEL BAR'S REAL VOXELS (kCraftVoxSlots): kind[i] -1 hides slot i
+    void publishCraftVoxels(const int *kind, const Vec3 *centre, const Vec3 &right, const Vec3 &up, const Vec3 &into);
+    // THE CRAFTING SHOWCASE'S ITEM (ForestApp::tickCraft): `model` (sx x sy x sz voxels) by its middle at `centre`,
+    // turned to right / up / into, in the grid's old middle slot; and its red flash (0..1, the animals' hurt)
+    void publishCraftItem(bool show, int model, int sx, int sy, int sz, const Vec3 &centre, const Vec3 &right,
+                          const Vec3 &up, const Vec3 &into);
+    void setCraftItemHurt(float k) { setFlyerHurt(kCraftVoxSlot0 + 4, k); }
+    // THE VOXEL MEMORY (see VoxKind): how many voxels of each kind the player has absorbed, less what the
+    // crafting grid has used
+    uint64_t voxMem(int k) const { return k >= 0 && k < kVoxKinds ? voxMem_[k] : 0u; }
+    void setVoxMem(int k, uint64_t n) {
+        if (k >= 0 && k < kVoxKinds) voxMem_[k] = n;
+    }
+    bool takeVox(int k, uint64_t n = 1u) {
+        if (voxMem(k) < n) return false;
+        voxMem_[k] -= n;
+        return true;
+    }
+    void giveVox(int k, uint64_t n = 1u) {
+        if (k >= 0 && k < kVoxKinds) voxMem_[k] += n;
+    }
     // THE LOADING BAR (2026-10-07): the first slider row's bar slot drawing `gold` of
     // kVolBarVox gold voxels from `left` along `right` -- no knob (its slot hidden).
     // Only while the settings are closed; they take the slot back when they open.
@@ -8497,6 +8618,12 @@ class World {
         uploadMaterials();
     }
     // 0 if nothing was reserved, which is the signal to take the old path.
+    // A COLOUR SENT STRAIGHT TO A MATERIAL in every flyer model loaded after this (addFlyerModel): the owl's eye
+    // colour to the sparks' own id, so its eyes are spark voxels (songgen::kOwlEyeGlowRgb, user 2026-10-12)
+    void forceModelColour(uint8_t r, uint8_t g, uint8_t b, uint8_t id) {
+        forcedColour_.push_back({uint32_t(r) << 16 | uint32_t(g) << 8 | uint32_t(b), id});
+    }
+    std::vector<std::pair<uint32_t, uint8_t>> forcedColour_;
     uint8_t behaviourMtl(int k) const {
         return (k >= 0 && k < behaviourN_) ? behaviourMtl_[k] : uint8_t(0);
     }
@@ -9406,6 +9533,10 @@ class World {
     int volKnobSx_ = 0, volKnobSy_ = 0, volKnobSz_ = 0;
     // ...and the switches' two: [0] red (off), [1] green (on)
     int switchModel_[2] = {-1, -1};
+    int meatTexModel_ = -1;   // the meat's shades, one voxel each, kept (meatShades)
+    int voxKindModel_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};   // the voxel memory's one voxel a kind
+    int voxKindSquare_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};  // ...and its 3 x 3 square, one deep (a placed cell)
+    uint64_t voxMem_[kVoxKinds] = {};                              // see voxMem
     int switchSx_[2] = {}, switchSy_[2] = {}, switchSz_[2] = {};
     Blas stageBlas_;
     uint32_t stageTri_ = TriPool::kInvalid;
@@ -9783,6 +9914,7 @@ class World {
         // every dwell for the body's whole half-hour life. Distinct from "no
         // room", which is a fact about the world and does want re-asking.
         bool noBreak = false;
+        bool meat = false;   // a kill's piece (spawnCorpsePiece): the memory takes it as meat
         // -- HOW BIG THIS BODY'S PIECES SHOULD BE, when the default is wrong --
         //
         // (user 2026-09-22: "when the tree falls, make sure the trunk thats
@@ -10222,6 +10354,8 @@ class World {
     std::vector<size_t> heldTris_;  // pool units per model -- see replaceHeldVox
     std::vector<uint32_t> heldGen_;  // ...and which rebuild it is on
     int heldModel_ = -1;  // which of them the slot currently points at
+    bool heldInWorld_ = false;   // the slot is the third person's tool in the fist (setHeldInstance inWorld)
+    int offHandIdx_ = -1;  // the left hand's instance slot (setOffHandInstance), -1 until a rebuild reserves it
     // Set on the frame the held slot changes model, cleared by the reader.
     // See setHeldInstance and what it is for.
     // EVERY FRAME OF EVERY COLOUR the flock can wear: six colours of eight, so

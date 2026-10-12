@@ -84,6 +84,43 @@ float warpOf(int cx, int cz, int axis) {
     return warpNoise(cx, cz, axis == 0 ? 101u : 211u) * 12.0f + jit * 4.0f;
 }
 
+// THE PEAKS' OWN SNOW (user 2026-10-11: "add snow to the tops of mountains, similar to v1.6"):
+// v1.6's peakSnowDepth (voxelworld.h at 32473a32), on the streamed DEM. Its line was the top 14% of
+// its Tahoe window's relief -- 2,706 m -- kept here as an altitude (this block's relief runs from the
+// Carson valley, which would put a relative line over every summit but two). Placed the way
+// late-season snow lies: lower on a north face (the ground rising toward +z), down into the hollows
+// and off the crests (the curvature over 20 m), shed off anything past a 0.9 grade, the lower edge
+// moved tens of metres by a coarse noise so it is a ragged line of snowfields, never a contour.
+// Depth up to 1.2 m, REAL: texelAt raises the column by it and nearColumn walks on it.
+// h0: the bare ground here, metres above the datum. V2_SNOWLINE=<m asl> moves it; V2_PEAK_SNOW=0 off.
+template <typename HeightFn>
+float peakSnowM(const HeightFn &hM, double x, double z, float h0, float datum) {
+    static const bool kOff = std::getenv("V2_PEAK_SNOW") && std::atoi(std::getenv("V2_PEAK_SNOW")) == 0;
+    static const float kLine = std::getenv("V2_SNOWLINE") ? float(std::atof(std::getenv("V2_SNOWLINE"))) : 2706.0f;
+    constexpr float kFadeM = 45.0f, kAspectM = 140.0f, kHollowM = 900.0f, kDeepM = 1.2f;
+    if (kOff) return 0.0f;
+    const float asl = datum + h0;
+    if (asl < kLine - kAspectM - 60.0f - 35.0f - kFadeM) return 0.0f;   // the cheap exit (the whole lake basin)
+    constexpr double d = 6.0, D = 20.0;
+    const float vx = (hM(x + d, z) - hM(x - d, z)) / float(2.0 * d);
+    const float vz = (hM(x, z + d) - hM(x, z - d)) / float(2.0 * d);
+    const float grade = std::sqrt(vx * vx + vz * vz);
+    const float northness = grade > 0.02f ? vz / grade : 0.0f;
+    const float lap = (hM(x + D, z) + hM(x - D, z) + hM(x, z + D) + hM(x, z - D) - 4.0f * h0) / float(D * D);
+    // concave pulls the line DOWN, a crest pushes it up -- clamped, so one cleft cannot drag snow down a mountainside
+    const float hollow = std::clamp(lap * kHollowM, -60.0f, 60.0f);
+    const float noise = patchNoise(x, z, 55.0, 1511u) * 70.0f;
+    const float eff = kLine - kAspectM * northness * std::min(1.0f, grade / 0.3f) - hollow + noise;
+    float t = std::clamp((asl - (eff - kFadeM)) / kFadeM, 0.0f, 1.0f);
+    if (t <= 0.0f) return 0.0f;
+    t *= std::clamp((0.9f - grade) / 0.4f, 0.0f, 1.0f);   // steep rock sheds it
+    if (t <= 0.0f) return 0.0f;
+    // deeper in the hollows, thinner where it is only just holding on
+    const float deep = kDeepM * (0.45f + 0.55f * (patchNoise(x, z, 9.0, 1523u) + 0.5f)) *
+                       std::clamp(0.6f + hollow / 60.0f * 0.4f, 0.2f, 1.0f);
+    return t * t * (3.0f - 2.0f * t) * deep;
+}
+
 template <typename Fn>
 void parallelRows(int rows, int threads, Fn fn) {
     std::vector<std::thread> ts;
@@ -178,10 +215,24 @@ RockTiles::View ClipGround::rockViewFor(int k, int64_t i0, int64_t j0, int64_t i
     return rocks_.view(double(i0) * s - 1.0, double(j0) * s - 1.0, double(i1) * s + 1.0, double(j1) * s + 1.0);
 }
 
+std::function<float(double, double)> ClipGround::drainedDepthOver(const DemTiles::View &v, double x0, double z0,
+                                                                  double x1, double z1) {
+    auto view = std::make_shared<DemTiles::View>(v);
+    auto sh = std::make_shared<Shore>(shoreOf(*view));
+    if (!sh->any) return [](double, double) { return 0.0f; };
+    if (bed_.ok()) {
+        constexpr double m = 4.0 + 2.0 * BedTiles::View::kFillCells;
+        sh->bed = bed_.view(x0 - m, z0 - m, x1 + m, z1 + m);
+    }
+    return [view, sh](double wx, double wz) { return waterDepthM(*sh, *view, wx, wz); };
+}
+
 BedTiles::View ClipGround::bedViewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1) {
     if (!bed_.ok()) return {};
     const double s = cellM(k);
-    return bed_.view(double(i0) * s - 4.0, double(j0) * s - 4.0, double(i1) * s + 4.0, double(j1) * s + 4.0);
+    // (the margin reaches the hole fill's 64 m: a hole by the strip's edge finds the survey past it)
+    constexpr double m = 4.0 + 2.0 * BedTiles::View::kFillCells;
+    return bed_.view(double(i0) * s - m, double(j0) * s - m, double(i1) * s + m, double(j1) * s + m);
 }
 
 std::shared_ptr<ClipGround::NearWin> ClipGround::buildNear(double ex, double ez) {
@@ -213,17 +264,42 @@ int ClipGround::demLevel(int k) {
 }
 
 namespace {
-constexpr float kShoreM = 48.0f;   // how far from the shore a lake keeps getting deeper
+// how far from the shore a lake keeps getting deeper -- and how far the surveyed bed is held to the
+// shore's slope (waterDepthM; 48 -> 128 m 2026-10-11, so the slope reaches ~77 m before it lets go)
+constexpr float kShoreM = 128.0f;
+// THE STEEPEST A BED FALLS FROM ITS SHORE (user 2026-10-11: "theres also a hard wall at the border of the
+// water: fix. make the transition smooth and clean"): metres down a metre out, ~31 degrees
+constexpr float kShoreSlope = 0.6f;
 float lakeDepthM(float shoreM) { return std::min(10.0f, 0.15f + 0.22f * shoreM); }
 bool isWater(uint8_t cover) { return (cover >> 4) == 5; }
+// THE WATER'S LEVEL (shoreOf): a patch wholly in view whose banks span no more than this is a pond,
+// one level; a river's cell takes the lowest bank within kRiverReachM (both banks of a creek); a
+// window of water whose DEM spans no more than kFlatVox is hydro-flattened -- the DEM is its surface
+constexpr int kPondRimVox = 10;
+constexpr float kRiverReachM = 6.0f;
+constexpr int kFlatVox = 2;
+// THE LEVEL RULES' VERSION: a code swap (blink) that brings a new one repaints every level and
+// re-pins the walk's window once (ClipGround::update), so the running game shows the new water
+constexpr int kWaterRulesVer = 1;
+int gWaterRulesSeen20261012 = 0;
 }  // namespace
 
 float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double wx, double wz) {
+    const float shoreD = sh.at(v, wx, wz);
     if (sh.bed.any) {
-        const float d = sh.bed.depthM(wx, wz);
-        if (d > 0.0f) return d;
+        float d = sh.bed.depthM(wx, wz);
+        // THE SURVEY MEETS THE SHORE ON A SLOPE: its 2 m cells carry their depth right up to the waterline
+        // (bilinear among the cells that have one), so where the 1998 survey's nearest cell is a few metres
+        // deep the lake stood against its bank as a sheer wall from bed to surface. Within kShoreM of the
+        // shore the bed is held to kShoreSlope below the waterline; past it the survey is the bed as it was.
+        if (d > 0.0f) return shoreD < kShoreM ? std::min(d, 0.15f + kShoreSlope * shoreD) : d;
+        // ...AND WHERE IT HAS NO DEPTH, THE SHORE RULE GOES NO DEEPER THAN THE SURVEY ROUND IT: the
+        // survey's holes along the shore were dug to the rule's 10 m beside cells a few decimetres deep
+        // -- the floor fell away from the beach and met the surveyed shelf as a wall to the surface
+        const float n = sh.bed.nearDepthM(wx, wz);
+        if (n > 0.0f) return std::min(lakeDepthM(shoreD), n);
     }
-    return lakeDepthM(sh.at(v, wx, wz));
+    return lakeDepthM(shoreD);
 }
 
 DemTiles::View ClipGround::viewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1) {
@@ -237,6 +313,10 @@ DemTiles::View ClipGround::viewFor(int k, int64_t i0, int64_t j0, int64_t i1, in
 // LOCAL voxel column (i, j) as level 0's texel has it: the solid top (under a
 // lake, its BED) and the water over it, voxels -- the same rules as texelAt, off
 // the player's window, so the body stands, swims and sinks where the eye sees
+float ClipGround::peakSnowAt(const DemTiles::View &v, double wx, double wz) const {
+    return peakSnowM([&v](double x, double z) { return v.heightM(x, z); }, wx, wz, v.heightM(wx, wz), tiles_.datum);
+}
+
 void ClipGround::nearColumn(int i, int j, int *top, int *water) const {
     const double x = originX + (double(i) + 0.5) * kCell0, z = originZ + (double(j) + 0.5) * kCell0;
     int rock = nearRockVox(x, z), wv = 0;
@@ -246,10 +326,10 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water) const {
         const int64_t ci = int64_t(i) + std::llround(originX / kCell0), cj = int64_t(j) + std::llround(originZ / kCell0);
         const double fx = (double(ci) + 0.5 + warpOf(int(ci), int(cj), 0)) * kCell0;
         const double fz = (double(cj) + 0.5 + warpOf(int(ci), int(cj), 1)) * kCell0;
-        if (isWater(w->v.cover(fx, fz))) {
+        if (isWater(w->v.cover(fx, fz)) && !w->s.dryAt(w->v, fx, fz)) {   // (a puddle is ground -- Shore::dryAt)
             wv = int(std::clamp(std::lround(waterDepthM(w->s, w->v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
             rock = 0;
-            pondL = w->s.levelAt(w->v, fx, fz);   // the pond's one level, as texelAt
+            pondL = w->s.levelAt(w->v, fx, fz);   // the water's level there, as texelAt
         }
     } else if (isWater(const_cast<DemTiles &>(tiles_).coverAt(x, z))) {
         // ...AND PAST THE NEAR WINDOW A LAKE IS STILL A LAKE (user 2026-10-11: "there are elk on the
@@ -260,8 +340,12 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water) const {
         rock = 0;
     }
 
-    const float hM = pondL >= 0.0f ? std::min(nearHeightM(x, z), pondL) : nearHeightM(x, z);
+    // the water's level IS its surface, flush with the bank, even over a DEM dipping under it
+    const float hM = pondL >= 0.0f ? pondL : nearHeightM(x, z);
     *top = int(std::lround(hM / kCell0)) + rock - wv;
+    // THE PEAKS' SNOW, walked on (texelAt adds the same)
+    if (wv == 0)
+        *top += int(std::lround(peakSnowM([this](double px, double pz) { return nearHeightM(px, pz); }, x, z, hM, tiles_.datum) / kCell0));
     *water = showWater ? wv : 0;   // (the WORLD box's water off: the dry bed, walked on)
     // A BOULDER'S BODY over it (bodyTopVox): its top, where the rock stands taller than the ground
     if (bodyTopVox && wv == 0) {
@@ -405,38 +489,158 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
     sh.m = std::move(d);
     sh.any = true;
     // -- ONE LEVEL PER POND (see Shore::level): each 4-connected water patch, flooded once; one
-    //    that never reaches the view's border takes the lowest sample over itself and its rim
+    //    that never reaches the view's border and whose banks stand level takes its LOWEST BANK
+    // -- A RIVER IS NOT A POND (user 2026-10-12: "you have walls next to rivers ... the water should
+    //    be flush"): a creek is one long patch falling downhill, and the pond rule cut the whole reach
+    //    down to its lowest sample -- metres under its banks upstream, a sheer wall each side. A patch
+    //    whose banks are not level (or that runs out of the view) is levelled CELL BY CELL: the lowest
+    //    bank within kRiverReachM, so both banks of a creek are in reach and the water lies flush with
+    //    the lower of them, stepping down with the river. Cells the DEM already holds flat (a big
+    //    hydro-flattened lake) keep the DEM where the patch runs out of the view, as before.
     if (v.hs.size() == size_t(w) * size_t(h)) {
-        sh.level.assign(size_t(w) * size_t(h), -1.0f);
-        std::vector<uint8_t> seen(size_t(w) * size_t(h), 0);
+        const size_t n = size_t(w) * size_t(h);
+        sh.level.assign(n, -1.0f);
+        std::vector<uint8_t> seen(n, 0), local(n, 0);   // local: levelled cell by cell, below
         std::vector<int> q, cells;
+        bool anyLocal = false;
+        static const bool kProbe = std::getenv("V2_WATER_PROBE") != nullptr;
+        std::vector<float> oldS;   // (the probe) the surface the one-level-per-patch rule gave
+        if (kProbe && v.d == 0) oldS.assign(n, -1.0f);
         for (int start = 0; start < w * h; ++start) {
             if (seen[size_t(start)] || !isWater(v.cs[size_t(start)])) continue;
             q.assign(1, start), cells.clear();
             seen[size_t(start)] = 1;
             bool edge = false;
-            uint16_t lo = 0xFFFFu;
+            uint16_t rimLo = 0xFFFFu, rimHi = 0;
             while (!q.empty()) {
                 const int c = q.back();
                 q.pop_back();
                 cells.push_back(c);
                 const int x = c % w, y = c / w;
-                lo = std::min(lo, v.hs[size_t(c)]);
                 if (x == 0 || y == 0 || x == w - 1 || y == h - 1) edge = true;
                 const int nb[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
-                for (const auto &n : nb) {
-                    if (n[0] < 0 || n[1] < 0 || n[0] >= w || n[1] >= h) continue;
-                    const int ni = n[1] * w + n[0];
+                for (const auto &nn : nb) {
+                    if (nn[0] < 0 || nn[1] < 0 || nn[0] >= w || nn[1] >= h) continue;
+                    const int ni = nn[1] * w + nn[0];
                     if (!isWater(v.cs[size_t(ni)])) {
-                        lo = std::min(lo, v.hs[size_t(ni)]);   // the rim: no water stands above its own bank
+                        rimLo = std::min(rimLo, v.hs[size_t(ni)]);   // the rim: no water stands above its own bank
+                        rimHi = std::max(rimHi, v.hs[size_t(ni)]);
                         continue;
                     }
                     if (!seen[size_t(ni)]) seen[size_t(ni)] = 1, q.push_back(ni);
                 }
             }
-            if (edge) continue;   // reaches the view's edge: a big (hydro-flattened) lake, its own flat
-            const float L = float(lo) * kCell0;
-            for (int c : cells) sh.level[size_t(c)] = L;
+            // ITS SIZE: a puddle (wholly inside, under kPuddleM2) holds no water -- see Shore::dryAt
+            const float s2 = float(1 << v.d) * float(1 << v.d);
+            if (!edge && float(cells.size()) * s2 < kPuddleM2) {
+                for (int c : cells) sh.level[size_t(c)] = kDryLevel;
+                continue;
+            }
+            if (!oldS.empty()) {
+                uint16_t lo = rimLo;
+                for (int c : cells) lo = std::min(lo, v.hs[size_t(c)]);
+                for (int c : cells) oldS[size_t(c)] = (edge ? float(v.hs[size_t(c)]) : float(std::min(lo, v.hs[size_t(c)]))) * kCell0;
+            }
+            if (!edge && rimLo != 0xFFFFu && int(rimHi) - int(rimLo) <= kPondRimVox) {
+                const float L = float(rimLo) * kCell0;   // a pond: one level, flush with its lowest bank
+                for (int c : cells) sh.level[size_t(c)] = L;
+                continue;
+            }
+            for (int c : cells) local[size_t(c)] = 1;
+            anyLocal = true;
+        }
+        if (anyLocal) {
+            // THE WINDOWS, separable (a square kRiverReachM each way): the lowest bank, and the
+            // water's own DEM range (flat = hydro-flattened: the DEM is already the surface)
+            const int r = std::max(1, int(std::lround(kRiverReachM / float(1 << v.d))));
+            auto filter = [&](std::vector<uint16_t> &a, bool takeMin) {
+                std::vector<uint16_t> t(n);
+                for (int pass = 0; pass < 2; ++pass) {
+                    const std::vector<uint16_t> &src = pass == 0 ? a : t;
+                    std::vector<uint16_t> &dst = pass == 0 ? t : a;
+                    for (int y = 0; y < h; ++y)
+                        for (int x = 0; x < w; ++x) {
+                            uint16_t m = src[size_t(y) * w + x];
+                            for (int o = -r; o <= r; ++o) {
+                                const int xx = pass == 0 ? x + o : x, yy = pass == 0 ? y : y + o;
+                                if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                                const uint16_t sv = src[size_t(yy) * w + xx];
+                                m = takeMin ? std::min(m, sv) : std::max(m, sv);
+                            }
+                            dst[size_t(y) * w + x] = m;
+                        }
+                }
+            };
+            std::vector<uint16_t> bank(n, 0xFFFFu), wLo(n, 0xFFFFu), wHi(n, 0);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const size_t c = size_t(y) * w + x;
+                    if (isWater(v.cs[c])) {
+                        wLo[c] = wHi[c] = v.hs[c];
+                        continue;
+                    }
+                    const bool rim = (x > 0 && isWater(v.cs[c - 1])) || (x + 1 < w && isWater(v.cs[c + 1])) ||
+                                     (y > 0 && isWater(v.cs[c - size_t(w)])) || (y + 1 < h && isWater(v.cs[c + size_t(w)]));
+                    if (rim) bank[c] = v.hs[c];
+                }
+            filter(bank, true);
+            filter(wLo, true);
+            filter(wHi, false);
+            // each local cell: the flat keeps the DEM; else the lowest bank in reach; else (a wide
+            // river's middle, no bank in reach) the nearest levelled cell's, carried in (chamfer)
+            std::vector<float> dist(n, 0.0f);
+            for (size_t c = 0; c < n; ++c) {
+                if (!local[c]) continue;
+                if (int(wHi[c]) - int(wLo[c]) <= kFlatVox) {
+                    sh.level[c] = -1.0f;   // hydro-flattened: its own flat (the DEM)
+                    local[c] = 0;
+                } else if (bank[c] != 0xFFFFu) {
+                    sh.level[c] = float(bank[c]) * kCell0;
+                } else {
+                    dist[c] = 1e9f;   // to be carried
+                }
+            }
+            for (int sweep = 0; sweep < 2; ++sweep) {
+                const int dy = sweep == 0 ? 1 : -1;
+                for (int y = sweep == 0 ? 0 : h - 1; y >= 0 && y < h; y += dy)
+                    for (int x = sweep == 0 ? 0 : w - 1; x >= 0 && x < w; x -= sweep == 0 ? -1 : 1) {
+                        const size_t c = size_t(y) * w + x;
+                        if (!local[c] || dist[c] == 0.0f) continue;
+                        const int nb[4][3] = {{-dy, 0, 10}, {0, -dy, 10}, {-dy, -dy, 14}, {dy, -dy, 14}};
+                        for (const auto &o : nb) {
+                            const int xx = x + o[0], yy = y + o[1];
+                            if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                            const size_t nc = size_t(yy) * w + xx;
+                            if (!local[nc] || dist[nc] >= 1e9f) continue;
+                            const float dd = dist[nc] + float(o[2]);
+                            if (dd < dist[c]) dist[c] = dd, sh.level[c] = sh.level[nc];
+                        }
+                    }
+            }
+            for (size_t c = 0; c < n; ++c)
+                if (local[c] && dist[c] >= 1e9f) sh.level[c] = -1.0f;   // unreached: the DEM
+        }
+        // V2_WATER_PROBE: how far each view's levels stand over the DEM under them (the walls' fix)
+        if (!oldS.empty()) {
+            size_t nLocal = 0, nPond = 0, up1 = 0, up3 = 0, dn1 = 0, was1 = 0, was3 = 0;
+            float upMax = 0.0f, wasMax = 0.0f;
+            size_t wasAt = 0;
+            for (size_t c = 0; c < n; ++c) {
+                if (sh.level[c] == kDryLevel || oldS[c] < 0.0f) continue;
+                const float dem = float(v.hs[c]) * kCell0, now = sh.level[c] >= 0.0f ? sh.level[c] : dem;
+                if (sh.level[c] >= 0.0f) (local[c] ? nLocal : nPond)++;
+                const float dz = now - dem;
+                upMax = std::max(upMax, dz);
+                up1 += dz > 1.0f, up3 += dz > 3.0f, dn1 += dz < -1.0f;
+                const float rise = now - oldS[c];   // how much higher than the old rule's surface
+                if (rise > wasMax) wasMax = rise, wasAt = c;
+                was1 += rise > 1.0f, was3 += rise > 3.0f;
+            }
+            if (nLocal + nPond)
+                std::printf("waterprobe: view %dx%d  river %zu  pond %zu  over DEM >1 m %zu, >3 m %zu (max %.1f), under DEM >1 m %zu"
+                            " | over the OLD surface >1 m %zu, >3 m %zu (max %.1f at world %.0f %.0f)\n",
+                            w, h, nLocal, nPond, up1, up3, double(upMax), dn1, was1, was3, double(wasMax),
+                            double(int(wasAt % size_t(w)) + v.a0) + 0.5 - v.w0 * 0.5, double(int(wasAt / size_t(w)) + v.b0) + 0.5 - v.h0 * 0.5);
         }
     }
     return sh;
@@ -522,16 +726,26 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     const uint8_t cv = v.cover(fx, fz);
     // A LAKE: the DEM's flat is the surface; the bed lies a shore-distance depth under it
     uint32_t water = 0, dryBed = 0;
-    if (sh && sh->any && isWater(cv)) {
+    const bool puddle = sh && sh->any && isWater(cv) && sh->dryAt(v, fx, fz);   // too small to hold water: ground
+    if (sh && sh->any && isWater(cv) && !puddle) {
         const uint32_t d = uint32_t(std::clamp(std::lround(waterDepthM(*sh, v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
         if (showWater) water = d;
         else dryBed = d;   // the WORLD box's water off: the lake's bed, dry (a Sand column -- its class is water)
         rock = 0;
-        // ...AT ITS POND'S ONE LEVEL, never above it (see Shore::level)
+        // ...AT ITS LEVEL (see Shore::level and shoreOf): flush with the bank, even where the DEM
+        // under the water dips below it (the creek's own bed -- under that the shore rule digs on)
         const float L = sh->levelAt(v, fx, fz);
-        if (L >= 0.0f) top = std::lround(std::min(asl, L) / kCell0);
+        if (L >= 0.0f) top = std::lround(L / kCell0);
     }
     top += long(rock) - long(water) - long(dryBed);
+    // THE PEAKS' SNOW (peakSnowM): the column stands that much taller -- before the dig, so a dig goes into it
+    uint32_t snowVox = 0;
+    const long bareTop = top;
+    if (water == 0 && dryBed == 0) {
+        const float sm = peakSnowM([&](double x, double z) { return v.heightM(x, z); }, wx, wz, asl, tiles_.datum);
+        snowVox = uint32_t(std::lround(sm / kCell0));
+        top += long(snowVox);
+    }
     // WHAT WAS DUG (level 0 only: a dig is a few columns, which the coarser levels do not resolve)
     if (k == 0 && edits && buildEdits_ && water == 0) {
         const auto it = buildEdits_->find(editKey(ci, cj));
@@ -552,7 +766,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     }
     // A DRAINED LAKE'S BED (the WORLD box's water off) is the slopes' own decomposed granite, not the
     // pale beach sand a lake's family is -- that read as a white salt flat (2026-10-11)
-    if (dryBed) fam = Soil;
+    if (dryBed || puddle) fam = Soil;
     // THE GROUND'S OWN VARIETY (the Kebler prototype, 2026-10-10, user: "the dirt is
     // very stale. can you improve the terrain?"): within a class, in WORLD-metre
     // patches every level agrees on -- the dirt between a dry meadow's tufts, a
@@ -637,12 +851,13 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     const float steep = leafy ? 1.19f : 0.84f;
     if (sx * sx + sz * sz > steep * steep) fam = Rock;
     if (rock > 0) fam = Rock;   // a boulder: granite, no grass on it
+
     uint32_t strand = 0;
     static const bool kNoStrands = std::getenv("V2_NO_STRANDS") != nullptr;   // a MEASURING switch (2026-10-10)
     // THE PHOTOGRAPH'S COLOUR here (geobake's 8-colour palette, the cover's low bits)
     // (a drained bed's photograph is the WATER: it takes the palette's most neutral colour instead)
     uint32_t photo = uint32_t(cv & 7u);
-    if (dryBed && rampCount >= 8) {
+    if ((dryBed || puddle) && rampCount >= 8) {
         int best = 0;
         float bestS = 1e30f;
         for (int q = 0; q < 8; ++q) {
@@ -700,6 +915,10 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // A WATER COLUMN: family 7, a 13-bit depth (see texelTop), the bed's own family lost
     // (a lake's bed is sand)
     if (water > 0) return H | (((water >> 10) & 7u) << 16) | (kWaterFam << 19) | ((water & 1023u) << 22);
+    // A SNOW COLUMN (bit 24, texelSnow): white all through (TraceGround.slang), no blade, stone or bump --
+    // its family rock, so nothing that reads the family grows on it; one dug to the ground shows the ground
+    if (snowVox > 0 && long(H) > bareTop)
+        return H | (uint32_t(Rock) << 19) | (1u << 24) | (photo << 29);
     // SCATTERED RELIEF, v1.6's beaches (user 2026-10-10: "look to the tropical beaches in
     // v1.6. how the terrain is scattered"): at 10 cm, single voxels of sand and dirt stand
     // one higher than the ground round them -- on sand in streaks along a wind ripple (a
@@ -1243,6 +1462,15 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
     if (!refreshInit_) {   // (the first update: a code swap mid-run repaints all, as it always did)
         refreshInit_ = true;
         if (frame_ > 2) refreshMask_ |= (1u << kLevels) - 1u;
+    }
+    if (gWaterRulesSeen20261012 != kWaterRulesVer) {   // new water rules swapped in: repaint, re-pin
+        gWaterRulesSeen20261012 = kWaterRulesVer;
+        if (frame_ > 2) {
+            refreshMask_ |= (1u << kLevels) - 1u;
+            const double ex = originX + eye.x, ez = originZ + eye.z;
+            if (!nearPending_.valid())
+                nearPending_ = std::async(std::launch::async, [this, ex, ez] { return buildNear(ex, ez); });
+        }
     }
     uint32_t &refresh = refreshMask_;   // ...and repaintAll asks the same (the WORLD box's grass and water)
     // AN EDIT FIRST: the dug columns rebuilt where level 0 stands (a few columns,

@@ -88,6 +88,10 @@ void ForestApp::drainVitals() {
         deathWhy_ = vitals_.deathWhy;
         deathAtMs_ = simMs_;
         vitals_.deathWhy = nullptr;
+        // ...AND THE VOXEL MEMORY IS LOST WITH THE BODY (user 2026-10-12: "when you die, you lose all your bits in
+        // inventory") -- every kind back to nothing, and saved so, at once
+        for (int k = 0; k < kVoxKinds; ++k) world_.setVoxMem(k, 0u);
+        saveVoxMem();
         // -- THE BODY LETS GO AND SO DOES THE PACK ------------------
         //
         // (user 2026-09-21: "have the player start floating upwards ...
@@ -287,12 +291,12 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain) {
     v2::crumbAction("killing the %s (%s) at (%.1f, %.1f, %.1f)", kind.name, certain ? "round" : "arrow",
                     p.x, p.y, p.z);
     lastPieces_ = world_.shatterFlyer(physics_, slot, p, simMs_);
+    // NO STEAK (user 2026-10-12: "instead of life dropping meat, just drop the red chunks"): the pieces just made ARE
+    // the meat -- see World::spawnCorpsePiece
     particles_.deathBurst(b.at, simMs_);
-    if (kind.meat) dropMeatAt(b.at, kind.steaks);
     killLifeAt(slot);
     lifeHits_.clear(slot);
-    std::printf("v2: %s killed the %s -- %d pieces%s\n", certain ? "a round" : "an arrow", kind.name, lastPieces_,
-                kind.meat ? ", left a steak" : "");
+    std::printf("v2: %s killed the %s -- %d pieces of meat\n", certain ? "a round" : "an arrow", kind.name, lastPieces_);
     std::fflush(stdout);
     return -2;
 }
@@ -319,6 +323,7 @@ bool ForestApp::reloadGun() {
     const int missing = gunMagOf(tool) - gunAmmoOf(tool);
     const int cycles = per > 0 ? (missing + per - 1) / per : 1;
     if (!held_.startReload(cycles)) return false;
+    playerBody_.act("pistol_reload", true);   // the body works the gun too (F5)
     if (opt_.swingLog) {
         std::printf("v2: %s reload started -- %d of %d rounds left, %d turn(s)\n",
                     held_.tool(tool).name, gunAmmoOf(tool), gunMagOf(tool), cycles);
@@ -489,6 +494,7 @@ bool ForestApp::fireGun() {
         }
     }
     held_.kick();
+    playerBody_.act("pistol_shoot", true);   // ...and the body's own kick (F5 -- see PlayerBody::act)
     // THE BANG GOES WITH THE ROUND, on the frame it leaves the barrel and
     // not with the click -- everything above this line can still refuse the
     // shot (dry, reloading, inside the repeat interval), and a gun that
@@ -677,6 +683,48 @@ void ForestApp::refreshWorld(bool respawn) {
         std::fflush(stdout);
 }
 
+// THE STREAMED GROUND'S CHIP (user 2026-10-12: "bring back the bullet impact when hitting objects. import from
+// v1.6. same thing for arrows"): the clipmap's dig takes the voxels out of the ground and throws nothing
+// (World::dig: "no spoil body yet"), so a round or a shaft into the ground left a hole and no impact. This is
+// v1.6's spoil, read off the clipmap BEFORE the dig takes it: the (2r+1)^3 cube round the struck voxel,
+// x + z*n + y*n*n, each solid voxel of the sphere as its ground's material (the level-0 texel's family, the
+// peaks' snow), centred on that voxel. Returns the centre voxel's material (0: nothing solid there).
+static uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at) {
+    if (!clip.ok || r < 0) return 0;
+    const float cell = ClipGround::kCell0;
+    const int ci = int(std::floor(p.x / cell)), cj = int(std::floor(p.z / cell));
+    const int cy = int(std::floor((p.y - clip.datumY) / cell));
+    const int64_t oi = std::llround(clip.originX / cell), oj = std::llround(clip.originZ / cell);
+    const int side = 2 * r + 1;
+    vol->assign(size_t(side) * size_t(side) * size_t(side), mat::AIR);
+    *n = side;
+    *at = Vec3{(float(ci) + 0.5f) * cell, clip.datumY + (float(cy) + 0.5f) * cell, (float(cj) + 0.5f) * cell};
+    auto matOf = [&](int i, int j) -> uint8_t {
+        uint32_t v = 0;
+        if (!clip.texel0(oi + i, oj + j, &v)) return mat::DIRT;
+        if (ClipGround::texelSnow(v)) return mat::SNOW_0;
+        switch ((v >> 19) & 7u) {
+        case ClipGround::Grass: return mat::GRASS_0;
+        case ClipGround::Rock: return mat::STONE_0;
+        case ClipGround::Sand: return mat::SAND_0;
+        case ClipGround::Moss: return mat::MOSS;
+        default: return mat::DIRT;   // soil, the needle duff
+        }
+    };
+    uint8_t centre = 0;
+    for (int dz = -r; dz <= r; ++dz)
+        for (int dx = -r; dx <= r; ++dx) {
+            const int top = clip.topVox(ci + dx, cj + dz);   // the column's highest solid voxel
+            const uint8_t m = matOf(ci + dx, cj + dz);
+            for (int dy = -r; dy <= r; ++dy) {
+                if (dx * dx + dy * dy + dz * dz > r * r || cy + dy > top) continue;
+                (*vol)[size_t(dx + r) + size_t(dz + r) * size_t(side) + size_t(dy + r) * size_t(side) * size_t(side)] = m;
+                if (dx == 0 && dy == 0 && dz == 0) centre = m;
+            }
+        }
+    return centre;
+}
+
 void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
     // THE FRUIT IN FRONT OF THE WOOD COMES FIRST. A round that knocked an
     // apple loose has spent itself on the apple; chipping the branch behind
@@ -786,7 +834,10 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
             }
         }
     }
-    if (!sw.hit) return;
+    if (!sw.hit) {
+        if (opt_.swingLog) std::printf("v2: chip  the re-probe found nothing at (%.2f %.2f %.2f)%c", at.x, at.y, at.z, 10);
+        return;
+    }
     // A HIVE SHOT IS A HIVE STRUCK -- the axe's own rule
     if ((sw.kind == Swing::Rock || sw.kind == Swing::Trunk) && sw.solid.modelKind == 5)
         bees_.anger(sw.point, kBeeAngerM);
@@ -808,6 +859,12 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
                                 &spoilAt, &yaw);
     } else {
         yaw = 0.0f;   // terrain is not turned
+        // the streamed ground's spoil, read before the dig takes it (see clipSpoil) -- and its material, so the
+        // chip is soil or stone as v1.6's was
+        if (clip_.ok) {
+            const uint8_t m = clipSpoil(clip_, sw.point, chipVox, &vol, &n, &spoilAt);
+            if (m) sw.material = m;
+        }
         dug = world_.dig(sw.point, chipVox, &vol, &n, &spoilAt);
     }
     // -- ...AND IF THAT CUT IT THROUGH, THE TREE COMES DOWN -------------
@@ -836,7 +893,10 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
         } else if (sw.kind == Swing::Ground)
             world_.dropUndermined(physics_, sw.point, simMs_);
     }
-    if (!dug || n <= 0) return;
+    if (!dug || n <= 0) {
+        if (opt_.swingLog) std::printf("v2: chip  kind %d struck, NOTHING DUG (dug %d n %d)%c", int(sw.kind), int(dug), n, 10);
+        return;
+    }
 
     // ...AND THE CHIP IS A BODY, exactly as a swing's is: dropped where it
     // came from with no throw and no spin, stopped by the voxels it was cut
@@ -859,6 +919,13 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
                                        yaw, srcRock, takesAs, kArrowAbsorbM);
     lastChipAt_ = spoilAt;
     lastChipN_ = n;   // --kill-test reads these two; nothing else does
+    if (opt_.swingLog) {
+        int solid = 0;
+        for (uint8_t v : vol) solid += v != mat::AIR;
+        std::printf("v2: chip  kind %d (0 none 1 ground 2 trunk 3 rock 4 loose) dug %d  %d voxels out -> debris slot %d\n",
+                    int(sw.kind), int(dug), solid, lastChipSlot_);
+        std::fflush(stdout);
+    }
 }
 
 void ForestApp::dropMeatAt(const Vec3 &at, int count) {
@@ -987,6 +1054,7 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         case kMarchWhitetail:     return {"deer", true, false, 10, 3, 3, 2};
         case kMarchWhitetailBuck: return {"buck", true, false, 10, 3, 3, 2};
         case kMarchWolf:          return {"wolf", true, false, 10, 3, 3, 2};
+        case kMarchWolfPup:       return {"wolf pup", true, false};
         case kMarchBeaver:        return {"beaver", true, false};
         case kMarchHare:          return {"hare", true, false};
         case kMarchGrouse:        return {"grouse", true, false};
@@ -1111,12 +1179,10 @@ bool ForestApp::strikeLife() {
                     pos_.y, pos_.z);
     const int pieces = world_.shatterFlyer(physics_, slot, pos_, simMs_);
     lastPieces_ = pieces;
-    particles_.deathBurst(b.at, simMs_);
-    if (kind.meat) dropMeatAt(b.at, kind.steaks);
+    particles_.deathBurst(b.at, simMs_);   // (no steak: the pieces are the meat -- see arrowKill)
     killLifeAt(slot);
     lifeHits_.clear(slot);
-    std::printf("v2: killed the %s -- %d pieces%s\n", kind.name, pieces,
-                kind.meat ? ", left a steak" : "");
+    std::printf("v2: killed the %s -- %d pieces of meat\n", kind.name, pieces);
     std::fflush(stdout);
     return true;
 }

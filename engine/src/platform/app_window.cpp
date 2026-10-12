@@ -83,7 +83,10 @@ void ForestApp::restoreWindowPlacement() {
 
     if (!have) {
         RECT cur{};
-        if (!visibleFrame(hwnd, &cur)) return;
+        // (a HIDDEN window -- the game's, until its first frame -- has no visible frame to ask: its plain
+        //  rect then, or it was never centred and Windows' default spot, the screen's left, stood; user
+        //  2026-10-12: "you keep opening my game to the left side")
+        if (!visibleFrame(hwnd, &cur) && !::GetWindowRect(hwnd, &cur)) return;
         const long w = cur.right - cur.left, h = cur.bottom - cur.top;
         const long sw = ::GetSystemMetrics(SM_CXSCREEN), sh = ::GetSystemMetrics(SM_CYSCREEN);
         want = RECT{(sw - w) / 2, (sh - h) / 2, 0, 0};
@@ -226,6 +229,12 @@ void ForestApp::saveWindowPlacement() {
     // is not persisted, so the next launch would open windowed at the size
     // of the screen with no frame to grab. Same rule, one more case.
     if (::IsIconic(hwnd) || ::IsZoomed(hwnd) || fsOn_) return;
+    // ...NOR A WINDOW NOBODY CAN SEE (2026-10-12, user: "you keep opening my game to the left side"): since
+    // FALCOR_WINDOW_NO_SHOW a background run's window is never shown -- not iconic either -- so the
+    // autobuild's shader warm-ups wrote their invisible window's default spot, the screen's left, over the
+    // player's placement on every exit. A hidden window (and the game's own, before its first frame) is
+    // not a place to come back to.
+    if (opt_.background || !opt_.shotPath.empty() || !opt_.shotUi.empty() || !::IsWindowVisible(hwnd)) return;
     RECT fr{};
     if (!visibleFrame(hwnd, &fr)) return;
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
@@ -273,6 +282,13 @@ void ForestApp::saveSettings() {
 void ForestApp::onShutdown() {
     const auto t0 = std::chrono::steady_clock::now();
     saveLastPos();   // where you were, for the next launch -- see resumeLastPos
+    saveVoxMem();    // ...and the voxel memory -- see ForestApp::saveVoxMem
+    {
+        std::string vm;
+        for (int k = 0; k < kVoxKinds; ++k)
+            if (world_.voxMem(k)) vm += std::string(" ") + voxKindName(k) + " " + std::to_string(world_.voxMem(k));
+        std::printf("v2: voxel memory%s\n", vm.empty() ? " empty" : vm.c_str());
+    }
     std::printf("v2: tripool %s\n", world_.triPoolReport().c_str());   // its high-water mark, every run
     // THE WORKER OUTLIVES NOTHING. It holds `this` and writes into a member
     // grid, so letting the process tear down around a running one is a use

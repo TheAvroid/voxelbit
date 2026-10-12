@@ -468,6 +468,7 @@ void ForestApp::renderOffline(Falcor::RenderContext *ctx) {
             const HeldXform hx =
                 held_.xform(c.gpu(tracer_.width(), tracer_.height()), 0.0f, 0.0f);
             world_.setHeldInstance(held_.model(), hx.m, hx.tx, hx.ty, hx.tz, hx.show);
+            tickTorch(c.gpu(tracer_.width(), tracer_.height()), 0.0f);
             arrows_.publish(world_);
         bullets_.publish(world_);
             world_.refitTlas();

@@ -12,8 +12,101 @@
 
 namespace v2 {
 
+// THE BARE ARM IS A SLOT IN THE WHEEL (user 2026-10-12: "have the arm represent a spot in the inventory when
+// switching"): in the wood its slot is always carried -- put back if anything stowed it. Not in a level (nuketown's
+// hand is the gun alone; leaving puts the wood's kit back, the arm with it). Only while the hand is out: give() on a
+// put-away hand would take it.
+static void keepBareArmSlot(HeldItem &held, bool level) {
+    if (level || !held.shown) return;
+    for (int i = 0; i < held.count(); ++i)
+        if (held.tool(i).bare >= 0 && !held.tool(i).carried) held.give(i);
+}
+
+// THE E MENU'S PENCIL INTO A RUNNING GAME (user 2026-10-12: "instead of the hammer, do the pencil when crafting
+// something"): a session that loaded the hammer has its model rebuilt as the pencil in place, once (craftHandVox,
+// app_load.cpp). A fresh load names it "pencil" and this does nothing (craftHandVox lives in app_load's object:
+// linked live in the same reload as this, blink refused the call as unresolved -- app_load had to go in first).
+bool craftHandVox(VoxModel *out);
+static bool gCraftHandSwapTried = false;
+static void swapCraftHandLive(World &world, HeldItem &held, int tool) {
+    if (gCraftHandSwapTried || tool < 0 || tool >= held.count()) return;
+    gCraftHandSwapTried = true;
+    const Tool &t = held.tool(tool);
+    if (std::string(t.name) != "hammer" || t.models.empty()) return;
+    VoxModel vm;
+    int sx = 0, sy = 0, sz = 0;
+    if (!craftHandVox(&vm) || !world.replaceHeldVox(t.models[0], vm, "pencil (workbench.vox)", &sx, &sy, &sz)) return;
+    held.reshape(tool, "pencil", sx, sy, sz);
+    std::printf("live: the E menu's hammer is the pencil now (%dx%dx%d)\n", sx, sy, sz);
+    std::fflush(stdout);
+}
+
+// THE BODY'S ONE-SHOTS (user 2026-10-12: "add all of those animations to the player model"), from what the hand
+// and the vitals did since the last frame: a new swing (HeldItem::swingT starts over) is a punch with the bare arm --
+// jab and cross by turns -- or a tool's swing over the hand's own 570 ms; a hit point lost is a flinch. File scope:
+// a live reload can add these (blink refuses new statics beside guarded ones in a function).
+static float gBodySwingT = 9.0f;
+static int gBodyHp = -1;
+static int gBodyPunch = 0;
+static void bodyActs(PlayerBody &body, const HeldItem &held, int hp) {
+    const float st = held.ready() ? held.swingT() : 9.0f;
+    if (st < gBodySwingT && st < 0.2f && held.ready() && held.shown) {
+        const Tool &t = held.tool(held.selected());
+        if (t.models.empty()) body.act((gBodyPunch++ & 1) ? "punch_cross" : "punch_jab", true, 0.5f);
+        else if (t.takes != Takes::Nothing) body.act("sword_attack", true, kSwingMs * 0.001f);
+    }
+    gBodySwingT = st;
+    if (gBodyHp >= 0 && hp < gBodyHp && hp > 0) body.act((hp & 1) ? "hit_head" : "hit_chest", true);
+    gBodyHp = hp;
+}
+
+// THE TOOL IN THE FIST, in F5 (user 2026-10-12: "the hand held items dont show in third person. make them show" ->
+// "make sure the hand is connected to the hand held items for realism"). Held as the first-person pose holds it --
+// the tool's own yaw, pitch and roll, now against the hand's frame (PlayerBody::hand) instead of the camera's, so
+// every tool sits the way up it was tuned -- its top tipped forward kFistTilt more, and GRIPPED THROUGH THE FIST: the
+// point across the middle of its box, kFistGrip up its height (the haft), sits in the middle of the forearm rod's end
+// voxel, so the haft runs through the hand. The empty hand draws nothing: the body's own arm is the arm.
+static constexpr float kFistTilt = 0.6f;   // radians
+static constexpr float kFistGrip = 0.3f;   // of the box's height, from its foot
+static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *out) {
+    float B[9], F[3];
+    if (!held.ready() || !held.shown || !body.hand(B, F)) return false;
+    const Tool &t = held.tool(held.drawnTool());
+    if (t.models.empty()) return false;
+    HeldPose pose = t.pose;
+    pose.pitch += kFistTilt;
+    // the pose's three axes in the hand's frame -- HeldItem::xform's, word for word
+    const float cy = cosf(pose.yaw), sy = sinf(pose.yaw);
+    const float cp = cosf(pose.pitch), sp = sinf(pose.pitch);
+    const float cr = cosf(pose.roll), sr = sinf(pose.roll);
+    const Vec3 ax(cr * cy, sr * cp + cr * sy * sp, sr * sp - cr * sy * cp);
+    const Vec3 ay(-sr * cy, cr * cp - sr * sy * sp, cr * sp + sr * sy * cp);
+    const Vec3 az(sy, -cy * sp, cy * cp);
+    const Vec3 hr(B[0], B[3], B[6]), hu(B[1], B[4], B[7]), hf(B[2], B[5], B[8]);
+    const auto dir = [&](const Vec3 &v) { return hr * v.x + hu * v.y + hf * v.z; };
+    const float voxel = pose.scale * VOXEL_M;
+    const Vec3 colX = dir(ax) * voxel, colY = dir(az) * voxel, colZ = dir(ay) * voxel;   // width, height, depth
+    out->m[0] = colX.x, out->m[1] = colY.x, out->m[2] = colZ.x;
+    out->m[3] = colX.y, out->m[4] = colY.y, out->m[5] = colZ.y;
+    out->m[6] = colX.z, out->m[7] = colY.z, out->m[8] = colZ.z;
+    const Vec3 grip = colX * (0.5f * float(t.sx)) + colY * (kFistGrip * float(t.sy)) + colZ * (0.5f * float(t.sz));
+    out->tx = F[0] - grip.x, out->ty = F[1] - grip.y, out->tz = F[2] - grip.z;
+    out->show = true;
+    return true;
+}
+
 // THE HEADROOM GUARD'S STATE -- see the guard in the frame's VRAM block. File scope
 // so a live reload could add it (blink refuses a new static inside a function).
+// F5'S FREE LOOK (user 2026-10-12: "let me press c when in f5 to observe around the player model"): while C is held in
+// an outside view the mouse swings the CAMERA round him and he keeps the look he had -- the facing, the walk, the aim --
+// Minecraft's freelook; let go and the camera is back behind him. The mouse still turns yaw_/pitch_ (app_capture);
+// each frame, before processInput, that turn is moved into the orbit and the look put back.
+static struct {
+    bool on = false;
+    float yaw = 0.0f, pitch = 0.0f;   // the look held while C is down
+    float oy = 0.0f, op = 0.0f;       // the orbit, added to it for the camera
+} gFreeLook;
+bool bareArmVox(const std::string &dir, VoxModel *out);   // app_load.cpp: the body's right arm as the empty hand
 static int gGuardR = 0;   // the full-detail disc it has pulled in to; 0 the whole ring
 static double gGuardAt = -1e9, gGuardRoomSince = -1e9;
 // ...and how fast the room is going (GB/s, smoothed), from the last reading -- the
@@ -197,10 +290,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 // THE GAME'S WINDOW, HIDDEN SINCE IT WAS MADE -- see
                 // FALCOR_WINDOW_START_HIDDEN in main.cpp. It has a frame on
                 // it now, so it comes up with the picture, not white.
-                if (getWindow()) {
+                // (never a background run's: its window is invisible on purpose -- FALCOR_WINDOW_NO_SHOW --
+                //  and this would put it in front of whoever is at the keyboard)
+                if (getWindow() && !opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty()) {
                     HWND gw = (HWND)getWindow()->getApiHandle();
                     if (gw && !::IsWindowVisible(gw)) {
                         ::ShowWindow(gw, SW_SHOW);
+                        // ...AND PUT BACK WHERE IT WAS LEFT, AFTER THE SHOW (user 2026-10-12: "you keep opening
+                        // my game to the left side ... remember the position of the screen when user exits"):
+                        // both placements above ran on the HIDDEN window; showing it let the shell (and window
+                        // managers like PowerToys) place it again -- the screen's left -- and that was saved
+                        // on exit and came back every launch
+                        restoreWindowPlacement();
                         ::SetForegroundWindow(gw);
                     }
                 }
@@ -626,6 +727,28 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
     }
 
+    {   // F5's free look (see gFreeLook)
+        const bool want = view_ != 0 && !cineRig_ && !consoleOpen_ && !menuOpen_ &&
+                          getInputState().isKeyDown(Input::Key::C);
+        if (want && !gFreeLook.on) {
+            gFreeLook.on = true, gFreeLook.yaw = yaw_, gFreeLook.pitch = pitch_, gFreeLook.oy = gFreeLook.op = 0.0f;
+        } else if (want) {
+            float dy = yaw_ - gFreeLook.yaw;
+            while (dy > 180.0f) dy -= 360.0f;
+            while (dy < -180.0f) dy += 360.0f;
+            gFreeLook.oy += dy;
+            gFreeLook.op = clampf(gFreeLook.op + (pitch_ - gFreeLook.pitch), -89.0f - gFreeLook.pitch, 89.0f - gFreeLook.pitch);
+            yaw_ = gFreeLook.yaw, pitch_ = gFreeLook.pitch;
+        } else if (gFreeLook.on) {
+            gFreeLook.on = false;
+        }
+        // V2_F5_ORBIT=<degrees>: a TEST knob -- F5's camera held that far round him, as C would (a side view of what
+        // the hand holds, for a headless shot)
+        static const char *kOrbit = std::getenv("V2_F5_ORBIT");
+        if (kOrbit && view_ != 0 && !want)
+            gFreeLook.on = true, gFreeLook.yaw = yaw_, gFreeLook.pitch = pitch_, gFreeLook.oy = float(std::atof(kOrbit)),
+            gFreeLook.op = 0.0f;
+    }
     if (processInput(dt)) tracer_.resetAccumulation();
     segEnd(kSegInput);
 
@@ -1149,7 +1272,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // ground on one frame is one event to a listener; five copies of a
         // 60 ms sample starting on the same sample boundary is not five
         // pickups, it is a click.
-        if (drops_.snatchedNow()) toolSfx_.pickedUp();
+        if (drops_.snatchedNow()) {
+            toolSfx_.pickedUp();
+            playerBody_.act("pickup_table", true, 0.6f);   // the body reaches for it (F5 -- see PlayerBody::act)
+        }
         // EVERY ARRIVAL, NOT THE FIRST. See Drops::arrivedThisTick -- a
         // pile converges together now, so more than one can land on a
         // frame, and taking only one would drop the rest out of the world.
@@ -1425,9 +1551,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     lifeShown_ = !lifeOff;
     if (streamLife && !streamLifeSet_) {
         streamLifeSet_ = true;
-        bunnies_.setStreamKinds();   // elk, moose, buck, deer, bear, cub, chickens, skunk, squirrel
+        bunnies_.setStreamKinds();   // elk .. red fox, chipmunk, mouse, snake, beaver -- see setStreamKinds
         // the hummingbird, and v1.6's hand-made cardinal, robin and blue bird (user 2026-10-11)
         birds_.setOnlySpecies(kBirdHummingbird, 2 /*cardinal*/, 1 /*robin*/, 0 /*blue bird*/);
+        birds_.owls = true;   // ...and the great horned owl by night (user 2026-10-12 -- see Birds::owlSlot)
     }
     // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
     gLifeIgnoresPlayer = cinema_;
@@ -1439,7 +1566,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             world_.hideFlyerBand(kCritterSlot0, kCritterSlots);      // the small ones
         }
     }
-    if (!arcadeLife) flock_.update(dt, world_, player_.pos);
+    // (and on the streamed map: user 2026-10-12, "import the butterflies ... from v1.6")
+    if (!arcadeLife || streamLife) flock_.update(dt, world_, player_.pos);
     lap(kLapButterflies);
     // -- PERCHES ARE LOOKED FOR FURTHER OUT THAN COLLISION IS ----------
     //
@@ -1496,6 +1624,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         birds_.ground = [this](float x, float z) { return lifeGroundM(x, z); };
         birds_.wet = [this](float x, float z) { return lifeWet(x, z); };
     }
+    birds_.night = world_.sky.sunDir().y < -0.05f;   // the owls' hour: the sun ~3 degrees under (Birds::owlSlot)
     if (!arcadeLife || streamLife) birds_.update(dt, perches_, player_.pos);
     lap(kLapBirds);
     // WHAT LIVES ON THE WATER. Ticked beside the birds because it is the
@@ -1548,8 +1677,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // generator's own height, not the walk's: a bird does not care about a
     // hole somebody dug, and asking the edit layer would cost a scan per
     // lookahead sample per bird per frame.
-    if (!arcadeLife) flock2_.update(dt, player_.pos,
+    // (and on the streamed map, over its own ground: user 2026-10-12, "I also dont really see any song birds
+    //  flying in the air? can you import this feature from v1.6")
+    if (!arcadeLife || streamLife) flock2_.update(dt, player_.pos,
                    [this](float x, float z) {
+                       if (clip_.ok) return lifeGroundM(x, z);
                        const int i = int(std::floor(x / VOXEL_M)), j = int(std::floor(z / VOXEL_M));
                        return float((colCacheOn() ? colCache_.heightVox(world_.terrain, i, j)
                                                   : world_.terrain.heightVox(i, j)) + 1) * VOXEL_M;
@@ -1557,12 +1689,87 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                    // ...AND THE WOOD, which a bird thirty metres up was
                    // argued not to need -- see the note over its update.
                    &perches_);
-    if (!arcadeLife) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots);
+    if (!arcadeLife || streamLife) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots);
+    // THE PLAYER'S BODY (player/playerbody.h) -- shown in F5's two outside views and while the
+    // cinema rig has the camera; sent with the eagles' flush below (or its own, when they are off)
+#if V2_LIVE
+    // THE BODY RELOADS LIVE (user 2026-10-12: "onluy loads on startup? can you make it update live under blink?"): once
+    // a second the body's rig.txt is looked at, and a new one -- a re-bake by tools/bake_player*.py -- is loaded over
+    // the running game: its parts come in as new flyer models (the old ones are let go of, as the mushrooms' regrow
+    // does) and get their own colour tables. The first look after a code reload loads it once too.
+    {
+        static double nextLook = 0.0;
+        static std::filesystem::file_time_type seen{};
+        static bool looked = false;
+        if (simMs_ >= nextLook) {
+            nextLook = simMs_ + 1000.0;
+            const auto envOn = [](const char *n) {
+                const char *e = std::getenv(n);
+                return e && *e && *e != '0';
+            };
+            const char *rel = envOn("V2_PLAYER_TD")  ? "game/assets/playertd"
+                            : envOn("V2_PLAYER_5CM") ? "game/assets/player5cm"
+                            : envOn("V2_PLAYER_1CM") ? "game/assets/player1cm"
+                                                     : "game/assets/player";   // (as app_load.cpp picks it)
+            const std::string dir = asset(rel);
+            std::error_code ec;
+            auto t = std::filesystem::last_write_time(dir + "/rig.txt", ec);
+            // ...and the user's drawing of the head and torso (PlayerBody::applyEdit): a save in MagicaVoxel reloads too
+            for (const char *ef : {"/edit/head_torso.vox", "/edit/head_torso.txt"}) {
+                std::error_code ec2;
+                const auto te = std::filesystem::last_write_time(dir + ef, ec2);
+                if (!ec2 && te > t) t = te;
+            }
+            if (!ec && (!looked || t != seen)) {
+                const bool first = !looked;
+                looked = true;
+                seen = t;
+                if (playerBody_.load(world_, dir)) {
+                    world_.assignModelTables();
+                    // (every body slot off first: a body of fewer parts would leave the old ones standing)
+                    for (int s = 0; s < kPlayerBodySlots; ++s)
+                        world_.setFlyerInstance(kPlayerBodySlot0 + s, 0, nullptr, 0, 0, 0, nullptr, false);
+                    // ...AND THE FIRST-PERSON HAND, which is the body's own right arm (user 2026-10-12: "make sure to
+                    // also texture the hand too when in first person"): rebuilt from the new rods, in place
+                    for (int ti = 0; ti < held_.count(); ++ti) {
+                        const int bm = held_.tool(ti).bare;
+                        if (bm < 0) continue;
+                        VoxModel arm;
+                        int sx = 0, sy = 0, sz = 0;
+                        if (bareArmVox(asset("game/assets/player"), &arm) &&
+                            world_.replaceHeldVox(bm, arm, "bare arm", &sx, &sy, &sz))
+                            held_.setBare(ti, bm, sx, sy, sz, kBareArmPose);
+                        break;
+                    }
+                    world_.assignModelTables();
+                    if (!first) std::printf("v2: player body reloaded live from %s\n", dir.c_str());
+                }
+            }
+        }
+    }
+#endif
+    // THE BODY DOES WHAT HE DOES (user 2026-10-12: "add all of those animations to the player model"): the state
+    // picks the clip -- swimming, crouched, sprinting, in the air, the rifle up, dead -- and the hand's swings and
+    // the hurts lay one-shots over it (bodyActs). Shown dead too now: the death clip, held where he fell.
+    bodyActs(playerBody_, held_, vitals_.hp);
+    {
+        PlayerBody::State bs;
+        bs.airborne = !player_.onGround && !player_.fly && !player_.swimming();
+        bs.flying = player_.fly;
+        bs.swimming = player_.swimming();
+        bs.dead = player_.dead;
+        bs.crouch = player_.proneAmount() > 0.0f ? 1.0f : player_.crouchAmount();
+        bs.gun = held_.ready() && held_.carrying() && held_.tool(held_.selected()).ads;
+        bs.aiming = bs.gun && held_.adsAmount() > 0.5f;
+        playerBody_.publish(world_, dt, player_.pos, forward(), bs, view_ != 0 || cineRig_);
+    }
     // ...and the eagles wheeling over the birch (ai/eagles.h)
-    if (!arcadeLife) {
+    const bool eaglesFlush = (!arcadeLife || streamLife) && eagles_.ready();
+    if (!arcadeLife || streamLife) {   // (the streamed map's too: user 2026-10-12 -- see eagles_.wood)
         eagles_.update(dt, player_.pos);
         eagles_.publish(world_);
     }
+    if (playerBody_.ready() && !eaglesFlush) world_.flushFlyerInstances();
     lap(kLapFlock);
     // ...AND THE BUNNIES, on the generator's ground for the reason the
     // songbirds are: a rabbit does not care about a hole somebody dug, and
@@ -1786,13 +1993,23 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         // THE FROGS ON THE STREAMED MAP (user 2026-10-11: "import the frogs from v1.6 to the pine
         // forest around areas of water"): the critters, frogs alone, on the lake's banks -- which
-        // exist while the lake does (lakeLive: [L]'s LIFE and water); hidden the frame they go
+        // exist while the lake does (lakeLive: [L]'s LIFE and water); gone the frame it goes.
+        // ...AND THE ANTS on the floor, and v1.6's BEES (user 2026-10-12: "import the ... bees, ants"):
+        // the bees from the hives hung on the lidar trees, out to the flowers -- TreeStream::hivesNear /
+        // bloomsNear, the 30-frame gathers v1.6 spread the same way (hives 8, blooms 16, banks 24)
         else {
+            const int tick30 = frameTick_ % 30;
+            const double ewx = clip_.originX + double(player_.pos.x), ewz = clip_.originZ + double(player_.pos.z);
+            if (tick30 == 8) trees_.hivesNear(ewx, ewz, kBeeHiveM, clip_.originX, clip_.originZ, &hivesNear_);
+            if (tick30 == 16) trees_.bloomsNear(ewx, ewz, kBeeHiveM + kBeeFlowerM, clip_.originX, clip_.originZ, &bloomsNear_);
+            bees_.update(dt, player_.pos, hivesNear_, bloomsNear_, &perches_);
+            bees_.publish(world_, kBeeSlot0);
             const bool frogsLive = lakeLive;
-            if (!frogsLive && frogsShown_) world_.hideFlyerBand(kCritterSlot0, kCritterSlots);
+            if (!frogsLive && frogsShown_) critters_.dropFrogs();
             frogsShown_ = frogsLive;
-            if (frogsLive) {
-                if (frameTick_ % 30 == 24) lake_.bankSpots(uint32_t(frameTick_), 8, &banksNear_);
+            if (!frogsLive) banksNear_.clear();
+            {
+                if (frogsLive && tick30 == 24) lake_.bankSpots(uint32_t(frameTick_), 8, &banksNear_);
                 critters_.frogsOnly = true;
                 critters_.update(dt, player_.pos, [this](float x, float z) { return lifeGroundM(x, z); },
                                  [this](float x, float z) { return lifeWet(x, z); },
@@ -1925,6 +2142,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         // ...AND THE EMBERS JOIN THEM. See publishSparkLights.
         publishSparkLights();
+        // (THE MENU LAMP -- a headlamp, then a torch's flame -- is gone: user 2026-10-12, "remove the torch")
     }
 
     // The bed follows the canopy. Fed the same dt as the walk and the day
@@ -2200,6 +2418,39 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // player's for everything else that reads them.
     Vec3 camPos = pos_, camDir = forward();
     tickCinema(dt, &camPos, &camDir);
+    // -- F5: THE PLAYER SEEN FROM OUTSIDE (user 2026-10-12, "similar to how minecraft does it") --
+    // 1 behind, 2 in front looking back at him; four metres off the eye along the look, as
+    // Minecraft's four blocks, PULLED IN where the line meets the ground so the camera never
+    // sits under the hill. The look itself is the player's: the crosshair still means the blow.
+    // ...AND SHORT OF A TRUNK OR A ROCK: the first front view stood the camera inside the pine
+    // in front of him and the whole frame was black.
+    if (view_ != 0 && !cineRig_) {
+        const float s = view_ == 1 ? -1.0f : 1.0f;
+        // (C held: the camera's look is the orbit's, round the player's held one -- see gFreeLook)
+        if (gFreeLook.on)
+            camDir = Camera::direction(gFreeLook.yaw + gFreeLook.oy, clampf(gFreeLook.pitch + gFreeLook.op, -89.0f, 89.0f));
+        const Vec3 eye = pos_;
+        std::vector<Solid> nearby;
+        world_.collidersNear(eye, kThirdPersonM + 2.0f, &nearby);
+        auto blocked = [&](const Vec3 &p) {
+            if (p.y < walkGroundM(walkWorld(), p.x, p.z) + 0.3f) return true;
+            if (clip_.ok && trees_.trunkAt(double(p.x) + clip_.originX, double(p.z) + clip_.originZ, 0.35f))
+                return true;
+            for (const Solid &so : nearby)
+                if (solidAtWorld(so, p.x, p.y, p.z, VOXEL_M)) return true;
+            return false;
+        };
+        float d = kThirdPersonM;
+        for (float t = 0.3f; t <= kThirdPersonM; t += 0.1f) {
+            const Vec3 p = eye + camDir * (s * t);
+            if (blocked(p)) {
+                d = maxf(0.3f, t - 0.2f);
+                break;
+            }
+        }
+        camPos = eye + camDir * (s * d);
+        if (view_ == 2) camDir = camDir * -1.0f;
+    }
     Camera cam;
     cam.origin = camPos;
     cam.target = camPos + camDir * 50.0f;
@@ -2233,6 +2484,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // the per-frame systems, so anything hung off this tick is absent from
     // every --out image.
     segEnd(kSegSetup);
+    keepBareArmSlot(held_, world_.levelOn());
+    swapCraftHandLive(world_, held_, featherTool_);
     {
         const HeldXform hx = held_.xform(gcam, player_.bobPhase, player_.bobAmp);
         // KEPT FOR THE NEXT FRAME'S RELEASE. loose() runs in processInput,
@@ -2258,8 +2511,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         // CINEMA HIDES THE TOOL HERE, AT THE DRAW, and nowhere else -- see
         // toggleCinema for why it no longer touches held_.shown.
-        const bool handDrawn = hx.show && !cinema_;
-        world_.setHeldInstance(held_.model(), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
+        // (the crafting grid puts the FEATHER in the hand instead -- setCraftOpen, user 2026-10-12)
+        const bool handDrawn = hx.show && !cinema_ && view_ == 0;   // F5's outside views show the body instead
+        // ...AND THE BODY HOLDS IT THERE (user 2026-10-12: "the hand held items dont show in third person"): in its
+        // right fist, as a thing in the world (heldInFist; World::setHeldInstance inWorld). The tracer is still told
+        // handDrawn below -- false out here -- so the camera's own held trace stays off.
+        HeldXform fist;
+        if (view_ != 0 && heldInFist(playerBody_, held_, &fist))
+            world_.setHeldInstance(held_.model(), fist.m, fist.tx, fist.ty, fist.tz, true, /*inWorld*/ true);
+        else
+            world_.setHeldInstance(held_.model(), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
+        tickTorch(gcam, dt);   // ...and the LEFT hand's torch, at night in the ESC menu or the crafting grid
         // -- AND NOTHING IS RESET HERE. READ THIS BEFORE ADDING IT BACK --
         //
         // (user 2026-09-20: "when pulling the bow back or switching weapons
@@ -2323,7 +2585,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         hPub_ += hStop();
         // the top level's device cost, rebuild or refit (2026-10-04 pass)
         FALCOR_PROFILE(ctx, "tlas");
-        if (++lastPosTick_ >= 600) lastPosTick_ = 0, saveLastPos();   // ~10 s: a crash keeps it too
+        if (++lastPosTick_ >= 600) lastPosTick_ = 0, saveLastPos(), saveWindowPlacement();   // ~10 s: a crash keeps it too (the window's spot as well)
         // THE GRASS IN THE WIND, v1.6's WAY (2026-10-11, user: "implement the v1.6 grass sway
         // approach"): the blades near the eye are TreeStream's instances, leaned with the trees'
         // (TreeStream::grassUpdate); the walk leaves their disc to them (tracer_.grassWind).

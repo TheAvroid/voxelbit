@@ -8,7 +8,8 @@
 # CMakeLists.txt or build.bat, this rebuilds every tree whose last autobuild is older than the
 # newest source file:
 #   engine\build       build.bat
-#   engine\build-live  build.bat live + tools\live-compile.ps1 -All (fresh .rsp files)
+#   engine\build-live  build.bat live + tools\live-compile.ps1 -All (fresh .rsp files, reading build-live\live-mirror
+#                      -- developer.bat's blink copies the sources there before each reload; 2026-10-12)
 #
 # DEBOUNCED: waits until the source has been quiet for 8 s, so a burst of edits is one build.
 # ONE BUILDER: a lock file; the holder loops until nothing is stale, so edits that land during
@@ -132,7 +133,7 @@ try {
             $null = $p.Handle; $p.WaitForExit()
             $ok = $p.ExitCode -eq 0
             if ($ok -and $tr.Live) {
-                $lc = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$eng\tools\live-compile.ps1", '-Ninja', "`"$eng\external\falcor\tools\.packman\ninja\ninja.exe`"", '-Out', "`"$eng\build-live`"", '-All' -WorkingDirectory 'C:\voxelbit' -NoNewWindow -PassThru -RedirectStandardOutput "$out.lc" -RedirectStandardError "$out.lc.err"
+                $lc = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$eng\tools\live-compile.ps1", '-Ninja', "`"$eng\external\falcor\tools\.packman\ninja\ninja.exe`"", '-Out', "`"$eng\build-live`"", '-All', '-Mirror', "`"$eng\build-live\live-mirror`"" -WorkingDirectory 'C:\voxelbit' -NoNewWindow -PassThru -RedirectStandardOutput "$out.lc" -RedirectStandardError "$out.lc.err"
                 $null = $lc.Handle; $lc.WaitForExit()
                 if ($lc.ExitCode -ne 0) { $ok = $false; Log "$($tr.Name): live-compile.ps1 exit $($lc.ExitCode)" }
             }

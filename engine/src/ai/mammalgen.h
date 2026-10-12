@@ -163,6 +163,9 @@ enum Species : int {
     // light. Red junglefowl (Wikipedia): chicks fledge at 4-5 weeks and stay with
     // the hen to about 12. The grouse's family -- see grouseFrame(chick).
     kChick,
+    // ...AND THE WOLF'S PUP (user 2026-10-12: "import the wolf from v1.6? spawn cubs with the wolf"):
+    // the gray wolf's body at a pup's proportions -- see bodyOf(kWolfPup) -- drawn at half the adult
+    kWolfPup,
     kSpeciesCount
 };
 // THE WOOD'S TWO SMALL ONES (user 2026-09-29: "procedurally generate the
@@ -235,6 +238,8 @@ inline float sizeOf(Species sp) {
     // drawn at 1.5 -- not the deer's 2, which would stand it 3.9 m at the
     // shoulder over a 1.8 m deer; at 1.5 it is 2.9 m, a head and more over them.
     if (sp == kMoose) return 1.5f;
+    // THE WOLF PUP at half the adult's 2: a pup of ten weeks or so, about half its parents' height
+    if (sp == kWolfPup) return 1.0f;
     return (sp == kCub || sp == kFox || sp == kRedFox) ? 1.0f : 2.0f;
 }
 
@@ -463,7 +468,7 @@ inline ClipSpec clipSpecAtSize1(Species sp, int clip) {
         case kClipWalk:  return bear ? ClipSpec{16, 14.0f, 0} : ClipSpec{16, 16.0f, 0};
         // the fox runs the bear's gallop (a fox does not stot) -- see foxPose;
         // so do the wolf and the WHITE-TAILED deer, which gallops, flag up
-        case kClipRun:   return (bear || sp == kFox || sp == kRedFox || sp == kWolf || sp == kWhitetail ||
+        case kClipRun:   return (bear || sp == kFox || sp == kRedFox || sp == kWolf || sp == kWolfPup || sp == kWhitetail ||
                                  sp == kWhitetailBuck || sp == kJaguar || sp == kPanther || sp == kWildBoar) ? ClipSpec{12, 30.0f, 0}
                                                                                           : ClipSpec{12, 24.0f, 0};
         case kClipIdle:  return ClipSpec{16, 5.0f, 0};
@@ -871,6 +876,26 @@ inline Body bodyOf(Species sp) {
         b.skullR = {0.095f, 0.12f, 0.09f};
         b.snoutLen = 0.20f, b.snoutR0 = 0.06f, b.snoutR1 = 0.04f;
         b.tailBase = {0.0f, 1.22f, 0.64f}, b.tailLen = 0.46f;
+        return b;
+    }
+    if (sp == kWolfPup) {
+        // THE PUP (Wikipedia, Wolf: "pups ... leave the den at about three weeks ... their mother's
+        // milk until 5-6 weeks"; a summer pup is a round, short-legged, big-headed and big-pawed copy
+        // of its parents with a short muzzle and a stub of a tail): the adult's frame, its legs a fifth
+        // shorter with the whole body let down onto them, a rounder barrel, a head a quarter bigger
+        // on a muzzle two thirds as long, and a short tail. Drawn at half the adult (see sizeOf).
+        b = bodyOf(kWolf);
+        constexpr float kDown = 0.09f;   // what the shorter legs take off the body's height
+        for (CV *c : {&b.chest, &b.barrel, &b.rump, &b.thigh, &b.shoulder, &b.topF, &b.topH, &b.neckBase, &b.head,
+                      &b.tailBase})
+            c->z -= kDown;
+        b.l1F *= 0.80f, b.l2F *= 0.80f, b.l1H *= 0.80f, b.l2H *= 0.80f;
+        b.rLoF *= 1.25f, b.rLoH *= 1.25f;   // the big paws' heavy forearms
+        b.barrelR = {0.15f, 0.29f, 0.16f}, b.chestR = {0.16f, 0.19f, 0.19f};
+        b.skullR = {0.12f, 0.15f, 0.115f};
+        b.snoutLen = 0.13f, b.snoutR0 = 0.065f, b.snoutR1 = 0.05f;
+        b.neckR0 = 0.13f, b.neckR1 = 0.11f;
+        b.tailLen = 0.24f;
         return b;
     }
     if (sp == kWildBoar) {
@@ -3775,7 +3800,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
     // THE BOUNDARY WATERS' (2026-09-30): the whitetail, the wolf (the fox's
     // brush and margins), the beaver, and the hare and chipmunk on the
     // cottontail's and the squirrel's shapes -- their own colours below.
-    const bool wt = sp == kWhitetail || sp == kWhitetailBuck, wolf = sp == kWolf, beav = sp == kBeaver;
+    const bool wt = sp == kWhitetail || sp == kWhitetailBuck, wolf = sp == kWolf || sp == kWolfPup, beav = sp == kBeaver;
     const bool hare = sp == kHare, chip = sp == kChipmunk;
     // THE TROPICS' CATS (2026-10-02): the jaguar and the black panther -- see catMark
     const bool cat = sp == kJaguar || sp == kPanther, pan = sp == kPanther;
@@ -4212,17 +4237,18 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         hoof = dark, legC = pale[0];
         antler = antlerTip = add(99, 99, 99);   // (the tail)
     } else if (rab) {
-        // AGOUTI grey-brown, darker along the back, a white belly and tail,
-        // dark-rimmed ears
-        coat[0] = add(146, 122, 96), coat[1] = add(132, 110, 86), coat[2] = add(158, 134, 106);
-        back[0] = add(120, 98, 76), back[1] = add(110, 90, 70);
-        pale[0] = add(230, 224, 212), pale[1] = add(218, 212, 200);
-        white = add(240, 238, 232);
-        dark = add(60, 48, 40);
-        muzzle = add(150, 128, 104);
-        nose = add(120, 90, 84);
+        // TAN, WHITE BENEATH (user 2026-10-11: "make the bunny tan with white on the front/belly/underside"):
+        // a warm tan coat a shade darker along the back, white over the chest, belly, throat and chin and
+        // under the cotton tail, cream feet, the ears rimmed a deeper tan (was agouti grey-brown)
+        coat[0] = add(201, 164, 114), coat[1] = add(189, 152, 104), coat[2] = add(212, 176, 126);
+        back[0] = add(178, 140, 94), back[1] = add(168, 132, 88);
+        pale[0] = add(242, 238, 228), pale[1] = add(232, 228, 216);
+        white = add(246, 244, 238);
+        dark = add(226, 216, 196);   // (the feet)
+        muzzle = add(198, 162, 114);
+        nose = add(176, 122, 112);
         eye = add(16, 12, 10);
-        earC = add(152, 128, 104), earRim = add(62, 50, 42);
+        earC = add(206, 170, 122), earRim = add(140, 104, 70);
         hoof = dark, legC = coat[1];
         antler = antlerTip = coat[0];
     } else if (skunk) {
@@ -4495,11 +4521,14 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                 switch (part) {
                     case kPBody: case kPThigh: {
                         if (skunk) {
-                            // the cap over the shoulders, then two stripes
-                            // down the back to the rump
+                            // the cap over the shoulders, then ONE white line down the middle of the back to
+                            // the rump (user 2026-10-12: "keep the white line in the middle of the skunk, it keeps
+                            // changing to the right and left side") -- the two stripes either side of the spine,
+                            // narrower than a voxel apart, came out as one line that wandered side to side; and
+                            // solid white, not speckled
                             const float ax = std::fabs(l.x);
-                            if (l.z > 0.40f && ((l.y < 0.58f && ax < 0.11f) || (l.y < 1.12f && ax > 0.04f && ax < 0.13f)))
-                                c = h < 0.8f ? white : antler;
+                            if (l.z > 0.40f && ((l.y < 0.58f && ax < 0.11f) || (l.y < 1.12f && ax < 0.08f)))
+                                c = white;
                             break;
                         }
                         if (chip) {
@@ -4592,7 +4621,8 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         }
                         if (rab) {
                             if (l.z > 0.46f) c = back[tone == 2 ? 1 : 0];
-                            else if (l.z < 0.22f) c = pale[h < 0.6f ? 0 : 1];
+                            else if (l.z < 0.24f) c = pale[h < 0.6f ? 0 : 1];                // the belly, underneath
+                            else if (l.y < 0.50f && l.z < 0.38f && std::fabs(l.x) < 0.11f) c = pale[0];   // the white chest, in front
                             break;
                         }
                         if (rfox) {
@@ -4624,6 +4654,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                                         : catMark(l, 0.12f, false, 0x7A63u) == kCatSpot ? back[0] : coat[tone];   // solid spots
                         else if (deer && l.z > 0.0f && cdot(p - NB, up) > 0.04f) c = back[0];
                         else if (rfox && cdot(p - NB, CV{0.0f, 0.0f, 1.0f}) < -0.02f) c = pale[0];   // the white throat
+                        else if (rab && cdot(p - NB, CV{0.0f, 0.0f, 1.0f}) < -0.01f) c = pale[0];    // the white throat
                         break;
                     }
                     case kPHead: {
@@ -4643,6 +4674,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         if (skunk && lz > 0.02f && std::fabs(cdot(r, sd)) < 0.05f) c = white;
                         if (squir && lz < -0.03f) c = pale[0];   // pale cheeks and chin
                         if (rfox && lz < -0.02f) c = pale[0];    // white cheeks
+                        if (rab && lz < -0.04f) c = white;       // the white chin
                         if (porc) c = muzzle;                    // the dark face
                         break;
                     }
@@ -4654,6 +4686,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                         // the skunk's blaze: a white line up the top of the snout
                         else if (skunk && cdot(r, up) > 0.0f && std::fabs(cdot(r, sd)) < 0.022f) c = white;
                         else if (rfox && cdot(r, up) < 0.0f) c = pale[0];   // the white under-jaw
+                        else if (rab && cdot(r, up) < -0.01f) c = white;     // ...and the rabbit's
                         else if ((deer || cari || wt) && ly < 0.10f && cdot(r, up) > 0.0f) c = forehead;
                         // the whitetail's white band behind the black nose
                         if (wt && ly > b.snoutLen - 0.075f && ly <= b.snoutLen - 0.035f) c = white;
@@ -4689,8 +4722,21 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
                             c = (dd * 10.0f - std::floor(dd * 10.0f)) < 0.30f ? antler : coat[tone];   // the rings
                         }
                         // black, white along the top and at the tip -- the plume
-                        if (skunk) c = (cdot(p - tail0, CV{0.0f, 0.0f, 1.0f}) > 0.0f && h < 0.55f) || clen(p - tail1) < 0.12f * rs
-                                           ? (h < 0.8f ? white : antler) : coat[tone];
+                        // ...A LINE DOWN ITS MIDDLE (user 2026-10-12: "keep the line in the middle of the tail as well
+                        // instead of scattered"): white along the plume's top, a voxel either side of its own centre
+                        // line (the nearest point on tailP, so it follows the flick), and the white tip
+                        if (skunk) {
+                            CV q = tail0;
+                            float qd = 1e30f;
+                            for (int k = 0; k + 1 < kTP; ++k) {
+                                const CV sg = tailP[k + 1] - tailP[k];
+                                const float tt = std::clamp(cdot(p - tailP[k], sg) / std::max(1e-6f, cdot(sg, sg)), 0.0f, 1.0f);
+                                const CV cq = tailP[k] + sg * tt;
+                                if (clen(p - cq) < qd) qd = clen(p - cq), q = cq;
+                            }
+                            const bool line = p.z - q.z > 0.0f && std::fabs(p.x - q.x) < 0.08f * rs;
+                            c = line || clen(p - tail1) < 0.12f * rs ? white : coat[tone];
+                        }
                         if (wt) {
                             // BROWN ABOVE, WHITE BENEATH: hanging, the brown faces
                             // back; raised as the flag, the white does
@@ -5218,7 +5264,7 @@ V2_GEN_INLINE VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, floa
                    : sp == kSquirrel ? squirrelPose(b, clip, f)
                    : sp == kWalrus ? walrusPose(b, clip, f)
                    : (sp == kWhitetail || sp == kWhitetailBuck) ? whitetailPose(b, clip, f)
-                   : (sp == kWolf || sp == kJaguar || sp == kPanther) ? wolfPose(b, clip, f)
+                   : (sp == kWolf || sp == kWolfPup || sp == kJaguar || sp == kPanther) ? wolfPose(b, clip, f)
                    : sp == kWildBoar ? boarPose(b, clip, f)
                    : sp == kBeaver ? beaverPose(b, clip, f)
                    : sp == kHare ? harePose(b, clip, f)
@@ -5254,6 +5300,7 @@ inline int speciesOfDir(const std::string &dir) {
     if (leaf == "gen_whitetail") return kWhitetail;
     if (leaf == "gen_whitetailbuck") return kWhitetailBuck;
     if (leaf == "gen_wolf") return kWolf;
+    if (leaf == "gen_wolfpup") return kWolfPup;
     if (leaf == "gen_beaver") return kBeaver;
     if (leaf == "gen_hare") return kHare;
     if (leaf == "gen_chipmunk") return kChipmunk;

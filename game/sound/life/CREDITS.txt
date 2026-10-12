@@ -69,6 +69,18 @@ owl.mp3
   https://commons.wikimedia.org/wiki/File:Barred_Owl_(Strix_varia)_(W1CDR0000351_BD27).ogg
   (trimmed to 6.0 s from 69.1 s, isolated and levelled)
 
+great_horned_owl_1.mp3, great_horned_owl_2.mp3
+  "Bubo virginianus - Great Horned Owl XC450919.mp3" -- Michael & Katie LaTour, xeno-canto XC450919
+  CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0
+  https://commons.wikimedia.org/wiki/File:Bubo_virginianus_-_Great_Horned_Owl_XC450919.mp3
+  (two hoot series, 3.8 s each from 1.8 s and 9.8 s; band-limited 120-3200 Hz, de-noised, faded and
+  levelled -- these cuts are shared under the same CC BY-SA 4.0 licence)
+great_horned_owl_3.mp3, great_horned_owl_4.mp3
+  "Bubo virginianus - Great Horned Owl XC428421.mp3" -- Jonathon Jongsma, xeno-canto XC428421
+  CC BY-SA 4.0 https://creativecommons.org/licenses/by-sa/4.0
+  https://commons.wikimedia.org/wiki/File:Bubo_virginianus_-_Great_Horned_Owl_XC428421.mp3
+  (two hoot series, 3.7 s from 0.6 s and 3.6 s from 40.5 s; processed as above, same licence)
+
 woodpecker.mp3
   "Dryocopus pileatus - Pileated Woodpecker XC61518.mp3" by Jonathon Jongsma
   CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0

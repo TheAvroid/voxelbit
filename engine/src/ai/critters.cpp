@@ -170,8 +170,9 @@ void Critters::update(float dt, const Vec3 &player, const GroundF &ground, const
     frogHold_.release(player.x, player.z, kFrogDropM);
 
     night_ = night;
-    // (frogsOnly: the frogs, and nothing else -- see frogsOnly)
+    // (frogsOnly: the frogs and the ants, and nothing else -- see frogsOnly)
     if (frogsOnly) {
+        if (!ant_.empty()) { recycleAnts(player, dt); fillAnts(player); stepAnts(dt); }
         if (!frogHop_.empty() || !genHop_.empty()) { recycleFrogs(player, dt); fillFrogs(player, banks); stepFrogs(dt); }
         return;
     }

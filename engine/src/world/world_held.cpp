@@ -205,6 +205,19 @@ int World::addHeldVox(const VoxModel &mo, const std::string &path, int *sx, int 
             //
             // addFlyerModel already passes false and says why: "what the
             // green rule does to a lime butterfly's wing".
+            // A FORCED COLOUR (forceModelColour) takes its material and nothing else -- the hand torch's flame is
+            // the sparks' own voxel (user 2026-10-12), as addFlyerModel does for the owl's eyes
+            {
+                const auto &pc = mo.pal[size_t(e) - 1];
+                const uint32_t key = uint32_t(pc[0]) << 16 | uint32_t(pc[1]) << 8 | uint32_t(pc[2]);
+                bool forced = false;
+                for (const auto &fc : forcedColour_)
+                    if (fc.first == key && fc.second != mat::AIR) idOfEntry[size_t(e)] = fc.second, forced = true;
+                if (forced) {
+                    ++minted;
+                    continue;
+                }
+            }
             idOfEntry[size_t(e)] = palette.forModelColor(
                 mo.pal[size_t(e) - 1], /*conifer=*/false, /*exact=*/true, 0, false,
                 &entryRefused[size_t(e)]);
@@ -623,6 +636,15 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
             // understood yet, and until it is, this may not be the default.
             //
             // V2_SNAP_MODELS restores it for an A/B off one build.
+            // A FORCED COLOUR (forceModelColour) takes its material and nothing else
+            {
+                const auto &pc = mo.pal[size_t(e) - 1];
+                const uint32_t key = uint32_t(pc[0]) << 16 | uint32_t(pc[1]) << 8 | uint32_t(pc[2]);
+                bool forced = false;
+                for (const auto &fc : forcedColour_)
+                    if (fc.first == key && fc.second != mat::AIR) idOfEntry[size_t(e)] = fc.second, forced = true;
+                if (forced) continue;
+            }
             const int tol = World::exactModels() ? 0 : matchTol;
             idOfEntry[size_t(e)] = palette.forModelColor(mo.pal[size_t(e) - 1], false,
                                                          /*exact=*/tol == 0, tol,

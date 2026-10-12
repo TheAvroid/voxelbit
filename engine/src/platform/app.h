@@ -107,6 +107,7 @@
 #include "ui/holotext.h"
 #include "ai/birdflock.h"
 #include "ai/eagles.h"
+#include "player/playerbody.h"
 #include "ai/bunnies.h"
 #include "ui/assetedit.h"
 #include "ai/lake.h"
@@ -1104,6 +1105,9 @@ struct Options {
     // stamped into the map -- so what is in your hand is the thing you are
     // putting on the ceiling and not a picture of it.
     std::string bulb = asset("source/wip/technology/lightbulb.vox");
+    // THE FEATHER (user 2026-10-12: "can you find the feather hand held item? ... when pressing e, have the feather
+    // appear in the right hand") -- the crafting grid's quill
+    std::string feather = asset("game/assets/life/tropical_life/feather.vox");
     // Hold the swing from the first frame, exactly as --shot-walk holds W. It
     // exists for the same reason that one does: an animation you can only see
     // by holding a mouse button cannot be photographed, measured or regression

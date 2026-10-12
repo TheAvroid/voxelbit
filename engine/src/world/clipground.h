@@ -93,6 +93,9 @@ struct ClipGround {
     static uint32_t texelCanopy(uint32_t v) { return texelCanopyCol(v) ? ((v >> 22) & 63u) * 10u : 0u; }   // voxels
     static uint32_t texelStrand(uint32_t v) { return texelWet(v) || texelCanopyCol(v) ? 0u : ((v >> 16) & 7u); }
     static uint32_t texelGreen(uint32_t v) { return texelWet(v) || texelCanopyCol(v) ? 0u : ((v >> 22) & 3u); }
+    // THE PEAKS' SNOW (2026-10-11, v1.6's peakSnowDepth -- clipground.cpp peakSnowM): bit 24 of a dry
+    // ground column, its family rock, its height already raised by the snow's depth
+    static bool texelSnow(uint32_t v) { return !texelWet(v) && !texelCanopyCol(v) && ((v >> 24) & 1u) != 0u; }
     // ...and what each green does to the blade's colour (LINEAR rgb, a multiply): the wood's
     // own, lush, deep blue-green, olive. TraceGround.slang's kBladeGreen is the same table.
     static constexpr float kBladeGreen[4][3] = {{1.0f, 1.0f, 1.0f}, {0.62f, 1.20f, 0.58f}, {0.42f, 0.82f, 0.66f}, {1.22f, 1.06f, 0.52f}};
@@ -225,7 +228,15 @@ struct ClipGround {
         std::vector<float> level;
         float levelAt(const DemTiles::View &v, double wx, double wz) const;
         BedTiles::View bed;   // ...and the surveyed bed over the same ground, where there is one
+        // A PUDDLE IS GROUND (user 2026-10-12: "I fell in a little puddle of water and got stuck"): a
+        // patch wholly inside the view smaller than kPuddleM2 -- the cover's speckle of single wet pixels
+        // -- holds no water: its cells carry level kDryLevel, and texelAt / nearColumn draw and walk it as
+        // ground. (A patch on a slope took its rim's lowest sample as its surface and was dug under that:
+        // a pit walled by the uphill bank, too shallow to swim out of.)
+        bool dryAt(const DemTiles::View &v, double wx, double wz) const { return levelAt(v, wx, wz) == kDryLevel; }
     };
+    static constexpr float kDryLevel = -2.0f;
+    static constexpr float kPuddleM2 = 16.0f;      // a water patch smaller than this is a puddle: ground
     BedTiles::View bedViewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1);
     // a lake's depth at a world point: the survey's, else the shore rule (metres)
     static float waterDepthM(const Shore &sh, const DemTiles::View &v, double wx, double wz);
@@ -269,11 +280,19 @@ struct ClipGround {
     void canopyOf(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1, std::vector<uint8_t> *out) const;
     static uint32_t withCanopy(uint32_t v, uint8_t c);
   public:
+    // A DRAINED LAKE'S DEPTH over a DEM view (world rectangle x0..x1, z0..z1 inside it): the very depth the
+    // levels dig it to with the water off (waterDepthM: the surveyed bed where there is one, the shore rule
+    // elsewhere), as a function of a world point -- for the ground mesh (GroundMesh::drainedDepth), any thread
+    std::function<float(double, double)> drainedDepthOver(const DemTiles::View &v, double x0, double z0, double x1,
+                                                          double z1);
     const DemTiles &demTiles() const { return tiles_; }
     DemTiles *demTilesForMesh() { return &tiles_; }   // world/groundmesh.h reads the same tiles
     const RockTiles &rockTiles() const { return rocks_; }
     // the 1 m samples under a WORLD rectangle, pinned (the trees' heights)
     DemTiles::View viewWorld(double x0, double z0, double x1, double z1) { return tiles_.view(0, x0, z0, x1, z1); }
+    // THE PEAKS' SNOW there, metres deep (0: bare) -- off a viewWorld view with ~20 m of margin round
+    // the point (any thread). The flowers and mushrooms do not grow in it.
+    float peakSnowAt(const DemTiles::View &v, double wx, double wz) const;
     // a 10 cm column's grass strand there, voxels (0: none) -- the level-0 texel off a
     // viewWorld view, without the worker's edits (any thread). The flowers stand on it.
     uint32_t strandAt(int64_t ci, int64_t cj, const DemTiles::View &v) const {

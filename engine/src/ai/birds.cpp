@@ -11,7 +11,7 @@ namespace v2 {
 
 bool Birds::init(World &world, const std::string &dir) {
     static const char *kNames[kBirdSpecies] = {"blue_bird", "robin", "cardinal", "pink_bird", "toucan",
-                                              "scarlet_macaw", "blue_macaw", "green_macaw", "cockatoo", "hummingbird"};
+                                              "scarlet_macaw", "blue_macaw", "green_macaw", "cockatoo", "hummingbird", "owl"};
     // WHERE THE WOOD IS, kept so tryPerch can ask which band a perch is in
     // -- it is handed trees and a player and has never needed the terrain
     // before. World outlives every population in it.
@@ -48,7 +48,7 @@ bool Birds::init(World &world, const std::string &dir) {
     static const bool kHandBirds = std::getenv("V2_SONGBIRD_HAND") != nullptr;
     for (int s = 0; s < kBirdSpecies; ++s) {
         const bool humPaint = s <= 2 && !kHandBirds && !grown && !(s == 2 && (cardGrown || cardRig));
-        const bool gen = grown || tropicalBird(s) || (s == 2 && cardGrown) || humPaint;
+        const bool gen = grown || tropicalBird(s) || s == kBirdOwl || (s == 2 && cardGrown) || humPaint;   // (the owl: grown only)
         // ...AT HALF THE SPEED (user 2026-10-11: "halve the rotation speed of the song birds"): the
         // turned birds' cycle is twice the frames at the same 24 fps -- the quarter turn over 0..10,
         // held 11..21 -- so the turn is half as fast and as smooth as before
@@ -272,7 +272,10 @@ void Birds::step(float dt, const std::vector<Solid> &trees, const Vec3 &player) 
         // -------------------------------------------------------------
         const float dx = b.p.x - player.x, dz = b.p.z - player.z;
         const float d2 = dx * dx + dz * dz;
-        const bool tooFar = b.live && d2 > kBirdDropM * kBirdDropM;
+        // ...OR AN OWL'S SLOT HOLDING THE WRONG BIRD FOR THE HOUR, out of the player's way (see owlSlot)
+        const bool wrongHour = b.live && owls && species_[size_t(kBirdOwl)].ok && owlSlot(uint32_t(i)) &&
+                               (b.species == kBirdOwl) != night && d2 > kOwlSwapM * kOwlSwapM;
+        const bool tooFar = b.live && (d2 > kBirdDropM * kBirdDropM || wrongHour);
         // ...AND THE BRANCH HAS TO STILL BE THERE.
         //
         // A perch is a position, taken once and then held. When the tree
@@ -1071,6 +1074,8 @@ void Birds::tryPerch(Bird *b, const std::vector<Solid> &trees, const Vec3 &playe
             // (and the third and fourth -- the robin and the blue bird -- in 2 and 3 mod 4)
             const uint32_t q = salt & 3u;
             sp = q == 0u ? onlySpecies_ : q == 1u ? onlySpecies2_ : q == 2u ? onlySpecies3_ : onlySpecies4_;
+            // ...AN OWL'S SLOT AT NIGHT (see owlSlot)
+            if (owls && night && !displaced && owlSlot(salt) && species_[size_t(kBirdOwl)].ok) sp = kBirdOwl;
             if (sp < 0 || !species_[size_t(sp)].ok) return;
         } else if (trop) {
             // THE TROPICS DEAL THE TOUCAN ALONE -- a blue jay in a Hawaiian
@@ -1101,7 +1106,7 @@ void Birds::tryPerch(Bird *b, const std::vector<Solid> &trees, const Vec3 &playe
         //    the floor below the crown's edge, where you walk past it.
         //    Dry, not steep, on the lattice; a failed spot keeps the crown.
         b->onGround = false;
-        if (ground && hashUnit(h, 0x6D0u) < kBirdGroundP) {
+        if (ground && sp != kBirdOwl && hashUnit(h, 0x6D0u) < kBirdGroundP) {   // (an owl keeps to the trees)
             const float r = reach * (0.45f + 0.5f * hashUnit(h, 0x6D1u));
             const float gx = roundf((s.cx + dx * r) / VOXEL_M) * VOXEL_M;
             const float gz = roundf((s.cz + dz * r) / VOXEL_M) * VOXEL_M;

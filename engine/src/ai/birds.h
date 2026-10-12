@@ -90,14 +90,18 @@ namespace v2 {
 // ...AND THE RUFOUS-TAILED HUMMINGBIRD (user 2026-10-02: "add a hummingbird"),
 // songgen's kHummingbird: a fifth of the parrots' odd slots, a beat too fast to see
 // and never a glide (see the beat in step).
-inline constexpr int kBirdSpecies = 10;
+// ...AND THE GREAT HORNED OWL (user 2026-10-12: "add a procedurally generated owl ... at night"), songgen's
+// kGreatHornedOwl: dealt only at night, in a fifth of the slots (owlSlot), on the streamed map's list.
+inline constexpr int kBirdSpecies = 11;
 inline constexpr int kBirdToucan = 4;
 inline constexpr int kBirdScarletMacaw = 5, kBirdBlueMacaw = 6, kBirdGreenMacaw = 7, kBirdCockatoo = 8;
 inline constexpr int kBirdHummingbird = 9;
-inline constexpr bool tropicalBird(int s) { return s >= kBirdToucan; }
+inline constexpr int kBirdOwl = 10;
+inline constexpr bool tropicalBird(int s) { return s >= kBirdToucan && s <= kBirdHummingbird; }
 // the name a perched bird answers to -- /locate, the calls, the census
 inline const char *birdCensusName(int s) {
     return s == kBirdToucan ? "toucan" : s == kBirdCockatoo ? "cockatoo" : s == kBirdHummingbird ? "hummingbird"
+         : s == kBirdOwl ? "owl"
          : tropicalBird(s) ? "macaw" : "songbird";
 }
 // ...AND HOW MANY OF THEM THE ORDINARY WOODS DEAL. The pink bird is the last
@@ -374,6 +378,12 @@ class Birds {
     // ...AND UP TO FOUR (2026-10-11, user: "import the hand crafted song birds from v1.6. the
     // cardinal, the robin, and the blue bird"): a quarter of the slots each, by slot
     void setOnlySpecies(int s, int s2 = -1, int s3 = -1, int s4 = -1) { onlySpecies_ = s, onlySpecies2_ = s2, onlySpecies3_ = s3, onlySpecies4_ = s4; }
+    // THE OWLS (user 2026-10-12): on the streamed map's list, a fifth of the perched slots (owlSlot) are an
+    // owl's AT NIGHT and their songbird's by day. A slot holding the wrong one for the hour is recycled once
+    // it is out past kOwlSwapM, so nothing changes under the player's eyes. `night` is set by the app.
+    bool owls = false, night = false;
+    static constexpr float kOwlSwapM = 30.0f;
+    static bool owlSlot(uint32_t i) { return hashU32(i * 2654435761u, 0x0771u) % 5u == 0u; }
     int onlySpecies_ = -1, onlySpecies2_ = -1, onlySpecies3_ = -1, onlySpecies4_ = -1;
     // the species in slot i (0 if none) -- see App::lifeKindAt
     int speciesAt(int i) const { return (i >= 0 && size_t(i) < birds_.size()) ? birds_[size_t(i)].species : 0; }

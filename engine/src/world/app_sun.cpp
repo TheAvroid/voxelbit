@@ -197,14 +197,34 @@ void ForestApp::tickEditArgs() {
             editStage_ = 2;
             return;
         }
-        if (opt_.editTest) {
-            // Two separated quarters, so the export has to jump a gap and
-            // butt two clips together -- the one thing a single range
-            // would never exercise.
-            const int64_t n = videoEdit_.frameCount();
-            videoEdit_.setClips({{n / 8, 3 * n / 8}, {5 * n / 8, 7 * n / 8}});
-            videoEdit_.startExportNow();
+        if (opt_.editTest) videoEdit_.togglePlay();   // the preview first -- see the script below
+        return;
+    }
+    // --edit-test's PREVIEW SCRIPT (2026-10-12, the lag): play 3 s, then drag the playhead BACKWARD through the
+    // take for 2 s (every step a seek), let go, settle 1 s -- run with V2_EDIT_PROBE=1 to see what each costs
+    // the render thread -- and only then the export.
+    if (editStage_ == 1 && opt_.editTest && editScriptT0_ > 0.0) {
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() -
+                         editScriptT0_;
+        const int64_t n = videoEdit_.frameCount();
+        if (t < 3.0) return;
+        if (t < 5.0) {
+            if (videoEdit_.isPlaying()) videoEdit_.togglePlay();
+            videoEdit_.testScrubTo(int64_t(double(n) * (0.9 - 0.4 * (t - 3.0))));
+            return;
         }
+        videoEdit_.testRelease();
+        if (t < 6.0) return;
+        editScriptT0_ = -1.0;
+        // Two separated quarters, so the export has to jump a gap and
+        // butt two clips together -- the one thing a single range
+        // would never exercise.
+        videoEdit_.setClips({{n / 8, 3 * n / 8}, {5 * n / 8, 7 * n / 8}});
+        videoEdit_.startExportNow();
+        return;
+    }
+    if (editStage_ == 1 && opt_.editTest && editScriptT0_ == 0.0) {
+        editScriptT0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
         return;
     }
     if (editStage_ == 1 && opt_.editTest && !videoEdit_.exporting()) {

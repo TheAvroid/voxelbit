@@ -422,6 +422,7 @@ bool ForestApp::processInput(float dt) {
     holdInDome();   // the Kebler prototype's dome -- after every move, the scripted walk included
     tickButtons(dt);
     pos_ = player_.eyePosition();
+    tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickCamPath();   // --cam-path owns the eye, after everything that moves the body
 
     // -- THE TWO BARS -------------------------------------------------
@@ -543,6 +544,41 @@ bool ForestApp::processInput(float dt) {
             const float wt = waterTopAt(at.x, at.z);
             if (wt > -1.0e29f && wt > at.y + 0.03f) return Footsteps::kWater;   // wading
             if (world_.levelOn()) return Footsteps::kStone;
+            // THE STREAMED WORLD (Tahoe, user 2026-10-11: "when walking on granite or rock, play a high
+            // quality walking sound for that material"): the terrain above is an empty facade here, so the
+            // ground is asked of what draws it -- a boulder's body under the feet, else the clipmap's own
+            // 10 cm columns round the foot (3 x 3, by majority, so one stone in the dirt is not a rock
+            // step): its snow, its granite, its sand, its duff, its earth
+            if (clip_.ok) {
+                const double wx = double(at.x) + clip_.originX, wz = double(at.z) + clip_.originZ;
+                const int body = trees_.rockTopVox(wx, wz);
+                if (body != INT_MIN && std::fabs(at.y - (clip_.datumY + float(body + 1) * VOXEL_M)) < 0.35f)
+                    return Footsteps::kRock;
+                const int64_t ci = int64_t(std::floor(wx / double(VOXEL_M))), cj = int64_t(std::floor(wz / double(VOXEL_M)));
+                int n[8] = {}, seen = 0, snow = 0;
+                for (int dj = -1; dj <= 1; ++dj)
+                    for (int di = -1; di <= 1; ++di) {
+                        uint32_t v = 0;
+                        if (!clip_.texel0(ci + di, cj + dj, &v)) continue;
+                        ++seen;
+                        if (ClipGround::texelSnow(v)) ++snow;
+                        else ++n[(v >> 19) & 7u];
+                    }
+                if (seen > 0) {
+                    if (snow * 2 > seen) return Footsteps::kSnow;
+                    int best = 0;
+                    for (int f = 1; f < 8; ++f)
+                        if (n[f] > n[best]) best = f;
+                    switch (best) {
+                    case ClipGround::Rock: return n[best] * 2 > seen ? Footsteps::kRock : Footsteps::kDirt;
+                    case ClipGround::Sand: return Footsteps::kSand;
+                    case ClipGround::Soil: return Footsteps::kDirt;
+                    case ClipGround::Litter: return Footsteps::kNeedles;
+                    case ClipGround::kWaterFam: return Footsteps::kWater;
+                    default: return Footsteps::kGrass;   // grass, moss
+                    }
+                }
+            }
             if (t.desertMix(at.x, at.z) >= 0.5f) return Footsteps::kSand;
             if (t.snowDepthM(at.x, at.z) >= 0.05f) return Footsteps::kSnow;
             const int ci = int(std::floor(at.x / VOXEL_M)), cj = int(std::floor(at.z / VOXEL_M));
@@ -608,7 +644,8 @@ bool ForestApp::processInput(float dt) {
         // I died. make sure none of the buttons work after death") -- every mouse button
         // read below carries deathAtMs_ < 0.0
         const bool lmb = opt_.swingHold ||
-                         (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && !biomeMenu_ && in.isMouseButtonDown(Input::MouseButton::Left));
+                         (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && !biomeMenu_ && !craftOpen_ &&   // (the grid: no tool to swing)
+                          in.isMouseButtonDown(Input::MouseButton::Left));
         if (!lmb) swingArmed_ = true;
         // -- A GUN DOES NOT SWING -------------------------------------
         //
@@ -671,7 +708,7 @@ bool ForestApp::processInput(float dt) {
         // FOOD IS EATEN WITH THE LEFT BUTTON, not swung -- see the bite below.
         const bool foodInHand = held_.holdingFood();
         const bool swinging = !gunInHand && !bulbInHand && !foodInHand &&
-            (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_));
+            (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_ && !craftOpen_));   // (no swing over the showcase)
         // THE WIND-UP DOES THE FIRST BLOW'S HOMEWORK -- see
         // World::prepareCarve. Asked on the press, 250 ms before impact.
         // ...and again every quarter second while held, for the next tree.

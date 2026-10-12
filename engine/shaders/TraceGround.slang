@@ -451,6 +451,8 @@ uint gTexStrand(uint v) { return gTexWet(v) || gTexCanopyCol(v) ? 0u : ((v >> 16
 // columns meet at the regions' edges and never stand in each other. The local frame re-bases
 // by whole 4096 m, so a region's edges are whole 256 m in it too (gClip10.xy keeps it exact).
 bool gTexCanopyCol(uint v) { return ((v >> 19) & 7u) == 6u; }
+// THE PEAKS' SNOW (ClipGround::texelSnow, 2026-10-11 -- v1.6's peakSnowDepth): bit 24 of a dry ground column
+bool gTexSnow(uint v) { return !gTexWet(v) && !gTexCanopyCol(v) && ((v >> 24) & 1u) != 0u; }
 // a MIP block's far-forest class: 0 none, 1 / 2 / 3 a canopy to 21 / 42 / 63 m (ClipGround::mipOfTexel)
 uint gMipCanopyCls(uint v) { return ((v >> 30) & 2u) | ((v >> 15) & 1u); }
 uint gTexCanopyUp(uint v, float2 pl)
@@ -787,6 +789,26 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             L.roughness = 0.9f;
             L.translucency = 0.15f;
         }
+    }
+    // THE PEAKS' SNOW (gTexSnow): v1.6's matte white (mat::SNOW_0..2, voxelworld.h), one of its three a voxel
+    // -- taken down to late-season snow (~0.8: v1.6's 0.93 blew the summit out to one flat sheet) and
+    // mottled over ~6 m, the sun-crust brighter than the older, dustier pack, so a slope reads its shape
+    if (gTexSnow(hv0))
+    {
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vj = frac(sin(dot(float3(vc), float3(27.17f, 91.31f, 43.73f))) * 43758.5453f);
+        const float3 sv = vj < 0.34f ? float3(0.930f, 0.945f, 0.970f) : vj < 0.67f ? float3(0.945f, 0.955f, 0.975f) : float3(0.915f, 0.935f, 0.965f);
+        const float2 q = h.p.xz / 6.0f;
+        const float2 qi = floor(q);
+        const float2 qf = q - qi;
+        const float2 qs = qf * qf * (3.0f - 2.0f * qf);
+        float4 hq = float4(dot(qi, float2(311.7f, 127.1f)), dot(qi + float2(1, 0), float2(311.7f, 127.1f)),
+                           dot(qi + float2(0, 1), float2(311.7f, 127.1f)), dot(qi + float2(1, 1), float2(311.7f, 127.1f)));
+        hq = frac(sin(hq) * 43758.5453f);
+        const float mot = lerp(lerp(hq.x, hq.y, qs.x), lerp(hq.z, hq.w, qs.x), qs.y);
+        L.albedo = sv * (0.80f + 0.12f * mot) * float3(1.0f, 0.995f, 0.985f + 0.02f * mot);
+        L.roughness = 0.95f;
+        L.translucency = 0.0f;
     }
     h.mtl = shade;
     h.privateColour = false;

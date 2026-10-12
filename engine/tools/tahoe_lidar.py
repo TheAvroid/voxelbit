@@ -172,7 +172,7 @@ def bake_window(i, j, ce, cn, tiles, idx):
     env = dict(os.environ)
     env['PATH'] = 'C:/msys64/mingw64/bin;' + env.get('PATH', '')
     base = [os.path.join(TOOLS, 'lpc2trees.exe'), os.path.join(wd, 'laz'), os.path.join(wd, 'blk'), '%.6f' % lat, '%.6f' % lon, str(size)]
-    tail = ['--src', 'utm', '--utm-block', str(int(e0w)), str(int(n1w)), '--work', wd, '--force']
+    tail = ['--src', 'utm', '--utm-block', str(int(e0w)), str(int(n1w)), '--utm-zone', '10', '--work', wd, '--force']   # (the block is zone 10 everywhere: lpc2trees gUtmZone)
     ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
     for lay, out, extra in (('trees', 'trees.vbtrees', []),
                             ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs']),
@@ -203,7 +203,7 @@ def relayer():
         env = dict(os.environ)
         env['PATH'] = 'C:/msys64/mingw64/bin;' + env.get('PATH', '')
         base = [os.path.join(TOOLS, 'lpc2trees.exe'), os.path.join(wd, 'laz'), os.path.join(wd, 'blk'), '%.6f' % lat, '%.6f' % lon, str(size)]
-        tail = ['--src', 'utm', '--utm-block', str(int(e0w)), str(int(n1w)), '--work', wd, '--force', '--reuse']
+        tail = ['--src', 'utm', '--utm-block', str(int(e0w)), str(int(n1w)), '--utm-zone', '10', '--work', wd, '--force', '--reuse']
         ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
         for lay, out, extra in (('shrubs', 'shrubs.vbtrees', ['--layer', 'shrubs']),
                                 ('rocks', 'rocks.vbrock', ['--layer', 'rocks', '--origin', str(ox), str(oz)])):

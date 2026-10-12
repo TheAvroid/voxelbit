@@ -101,6 +101,14 @@ struct TreeStream {
     // Any thread: it reads a snapshot of the rocks round the eye (update rebuilds it).
     int rockTopVox(double wx, double wz) const;
     void enableFlowers();
+    // v1.6's BEEHIVES ON THE LIDAR TREES (user 2026-10-12: "import the ... bees ... from v1.6"): its
+    // beehive.vox, hung on the trunk of one aspen in twenty -- v1.6 hung one in twenty birches -- and of
+    // one tall conifer in kHiveConiferN, in the mushrooms' layer (genMushrooms: the same regions, the
+    // same reach, no sway kit, nothing to stand on). Hidden with its tree (felled, or the trees off).
+    // The bees (ai/bees.h) fly from hivesNear and forage the flowers bloomsNear finds.
+    void enableHives(const std::string &voxPath);
+    void hivesNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const;
+    void bloomsNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const;
     bool loadShrubs(const std::string &path, double offX, double offZ, std::string *err);
     // forest.vbtrees: world = file + (offX, offZ)
     bool load(const std::string &path, double offX, double offZ, std::string *err);
@@ -198,6 +206,10 @@ struct TreeStream {
     static constexpr uint8_t kMushGroup = 50;     // + plantgen's PlShroom species (Kind::species = the variant, by age)
     // which layer a model group belongs to
     static constexpr uint8_t kRockGroup = 60;     // a boulder (generateBoulderLibrary)
+    static constexpr uint8_t kHiveGroup = 58;     // v1.6's beehive, in the mushrooms' layer (enableHives)
+    static constexpr float kHiveAspenP = 0.05f;   // v1.6: one birch in twenty
+    static constexpr int kHiveConiferN = 40;      // ...and one conifer of 12 m or more in this many (400 left most
+                                                  //  256 m regions with none -- 216 tall conifers in one at Tahoe)
     static int layerOfGroup(int g) {
         return g >= kRockGroup ? kRockL : g >= kMushGroup ? kMushL : g >= kFlowerGroup ? kFlowerL : g >= kShrubGroup ? kShrubL : kTreeL;
     }
@@ -230,6 +242,13 @@ struct TreeStream {
     };
     std::vector<Kind> kinds_;
     std::unordered_map<int, int> kindOfModel_;   // World model -> kinds_ index (crownsNear)
+    // SNOW ON THE BOUGHS (user 2026-10-12: "put snow on top of the trees where there is snow on the peaks.
+    // This was already done on v1.6"): by kinds_ index, the pine's SNOW-DRESSED copy (pinegen::pgSnowDressed,
+    // v1.6's -- two voxels of snow on every surface open to the sky), -1 for none. fill() gives it to a
+    // pine whose foot stands in the peaks' snow (ClipGround::peakSnowAt). It is not in kindOfModel_, so a
+    // snowy tree opens no flutter kit (whose pieces are the bare tree's) and hosts no perched bird.
+    // V2_TREE_SNOW=0 leaves them bare.
+    std::vector<int> snowModel_;
     struct SwayState {
         float x = 0, z = 0;           // the trunk it belongs to (a slot can be given another tree)
         float ax = 0, az = 0;         // the spring's lean, metres a metre

@@ -62,7 +62,12 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     dt.addShaderLibrary("v1/shaders/Trace.cs.slang").csEntry("main");
     if (coopVec_ && device_->getType() == Falcor::Device::Type::Vulkan)
         dt.addCompilerArguments({"-capability", "spvCooperativeVectorNV"});
-    trace_ = ComputePass::create(device_, dt, defs);
+    // NO VARS YET (2026-10-12): in this Falcor making a pass's vars COMPILES it (ParameterBlock
+    // asks for the kernels), and renderSample's first frame flips the defines below to the
+    // settings' values -- each flip made new vars, so a cold boot compiled the camera pass three
+    // times (11.6 s here + 11.9 + 13.0 s on frame 1, only the last kept). renderSample makes
+    // them once, after every define is set (syncTraceVars).
+    trace_ = ComputePass::create(device_, dt, defs, false);
 
 #if V2_HAS_SHARC
     Falcor::DefineList updDefs;
@@ -74,7 +79,7 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     du.addShaderLibrary("v1/shaders/Trace.cs.slang").csEntry("sharcUpdateMain");
     if (coopVec_ && device_->getType() == Falcor::Device::Type::Vulkan)
         du.addCompilerArguments({"-capability", "spvCooperativeVectorNV"});
-    sharcUpdate_ = ComputePass::create(device_, du, updDefs);
+    sharcUpdate_ = ComputePass::create(device_, du, updDefs, false);   // vars: see trace_ above
 #endif
 #if V2_HAS_NRCSDK
     // THE UPDATE PASS, and it is a separate program for the reason the
@@ -86,7 +91,7 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
         un.add("V2_NRCSDK_UPDATE", "1");
         Falcor::ProgramDesc du2;
         du2.addShaderLibrary("v1/shaders/Trace.cs.slang").csEntry("main");
-        nrcSdkUpdate_ = ComputePass::create(device_, du2, un);
+        nrcSdkUpdate_ = ComputePass::create(device_, du2, un, false);   // vars: see trace_ above
         // The custom resolve, which replaces nrc::Context::Resolve --
         // see the long note at the top of NrcSdkResolve.cs.slang for why
         // the built-in one cannot be used against an accumulating film.
@@ -295,12 +300,12 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         if (want != grassCompiled_) {
             grassCompiled_ = want;
             const char *v = want ? "1" : "0";
-            if (trace_) trace_->addDefine("V2_GRASS_SWAY", v, true);
+            if (trace_) trace_->addDefine("V2_GRASS_SWAY", v, false);
 #if V2_HAS_SHARC
-            if (sharcUpdate_) sharcUpdate_->addDefine("V2_GRASS_SWAY", v, true);
+            if (sharcUpdate_) sharcUpdate_->addDefine("V2_GRASS_SWAY", v, false);
 #endif
 #if V2_HAS_NRCSDK
-            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_GRASS_SWAY", v, true);
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_GRASS_SWAY", v, false);
 #endif
         }
     }
@@ -310,7 +315,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         const bool want = smoothWater.x > 0.5f;
         if (want != smoothCompiled_) {
             smoothCompiled_ = want;
-            if (trace_) trace_->addDefine("V2_SMOOTH_WATER", want ? "1" : "0", true);
+            if (trace_) trace_->addDefine("V2_SMOOTH_WATER", want ? "1" : "0", false);
         }
     }
     // THE OCEAN'S CODE FOLLOWS ITS SWITCH (2026-10-06 FPS pass, "I want a smooth
@@ -322,12 +327,12 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         if (want != oceanCompiled_) {
             oceanCompiled_ = want;
             const char *v = want ? "1" : "0";
-            if (trace_) trace_->addDefine("V2_OCEAN", v, true);
+            if (trace_) trace_->addDefine("V2_OCEAN", v, false);
 #if V2_HAS_SHARC
-            if (sharcUpdate_) sharcUpdate_->addDefine("V2_OCEAN", v, true);
+            if (sharcUpdate_) sharcUpdate_->addDefine("V2_OCEAN", v, false);
 #endif
 #if V2_HAS_NRCSDK
-            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_OCEAN", v, true);
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_OCEAN", v, false);
 #endif
         }
     }
@@ -339,27 +344,42 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         const bool restir = restir_ && restir_->active();
         if (restir != restirCompiled_) {
             restirCompiled_ = restir;
-            if (trace_) trace_->addDefine("V2_TRACE_RESTIR", restir ? "1" : "0", true);
+            if (trace_) trace_->addDefine("V2_TRACE_RESTIR", restir ? "1" : "0", false);
 #if V2_HAS_NRCSDK
-            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_RESTIR", restir ? "1" : "0", true);
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_RESTIR", restir ? "1" : "0", false);
 #endif
         }
         if (demod_ != demodCompiled_) {
             demodCompiled_ = demod_;
-            if (trace_) trace_->addDefine("V2_TRACE_DEMOD", demod_ ? "1" : "0", true);
+            if (trace_) trace_->addDefine("V2_TRACE_DEMOD", demod_ ? "1" : "0", false);
 #if V2_HAS_NRCSDK
-            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_DEMOD", demod_ ? "1" : "0", true);
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_DEMOD", demod_ ? "1" : "0", false);
 #endif
         }
         // the GI mode the same way: only the cache this frame asks is compiled in (0 = none)
         if (cfg.giMode != giCompiled_) {
             giCompiled_ = cfg.giMode;
             const std::string g = std::to_string(cfg.giMode);
-            if (trace_) trace_->addDefine("V2_TRACE_GI", g, true);
+            if (trace_) trace_->addDefine("V2_TRACE_GI", g, false);
 #if V2_HAS_NRCSDK
-            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_GI", g, true);
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_GI", g, false);
 #endif
         }
+    }
+    // ...AND THE VARS ONCE, after every define above (see trace_ in init): making them is the
+    // compile, so a frame that flips three switches compiles each pass once, not three times.
+    // A pass whose defines did not change keeps its vars (same reflector = same version).
+    for (ComputePass *pass : {trace_.get(),
+#if V2_HAS_SHARC
+                              sharcUpdate_.get(),
+#endif
+#if V2_HAS_NRCSDK
+                              nrcSdkUpdate_.get(),
+#endif
+                              (ComputePass *)nullptr}) {
+        if (pass && (!pass->hasVars() ||
+                     pass->getVars()->getReflection().get() != pass->getProgram()->getReflector().get()))
+            pass->setVars(nullptr);
     }
     // Kept for the tone-map pass, which draws the lens flare and therefore
     // needs to know where the sun lands on screen. resolve() runs after
@@ -436,7 +456,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         (havePrev_ && heldPrevShown_ && heldShown_ && heldWhich_ == heldPrevWhich_) ? 1 : 0;
     // the same flag the world's held instance is shown by (app_frame handDrawn): with
     // nothing in the hand the camera's MASK_HELD trace cannot find anything, so it is skipped
-    p.heldOn = heldShown_ ? 1 : 0;
+    p.heldOn = (heldShown_ || offHandOn) ? 1 : 0;
     p.heldPrev0 = float4(heldPrev_[0], heldPrev_[1], heldPrev_[2], heldPrev_[9]);
     p.heldPrev1 = float4(heldPrev_[3], heldPrev_[4], heldPrev_[5], heldPrev_[10]);
     p.heldPrev2 = float4(heldPrev_[6], heldPrev_[7], heldPrev_[8], heldPrev_[11]);

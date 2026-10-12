@@ -37,11 +37,61 @@ scene = bpy.context.scene
 # rig's bone names (WildMesh's purchased doe ships rigged but with no actions in
 # its FBX; its deer's 58 are on the same Rig* skeleton). Its objects are
 # imported and removed; its actions stay. Pair with "armature" (this model's).
-if spec.get('actions_from'):
+# "actions_from" may also be a LIST of FBX files (Rocketbox: one clip a file, all
+# on the avatar's Bip01 skeleton): each file's armature action is renamed after
+# the file's stem, so a clip's "action" is "m_walk_neutral_01" and not the
+# "Bip01.003|Take 001|BaseLayer" every one of them arrives as.
+# THE CLIPS' SKELETON RESTS IN ANOTHER POSE than the avatar's (its arms down, the
+# avatar's out in an A), so keys copied onto the avatar kept the arms out in
+# every clip. Each file's armature is KEPT, playing its own action, and the
+# avatar's bones copy its bones' WORLD transforms -- "pose_from", per file
+# (constraints "pose_from:<stem>", switched on by the clip that plays it).
+CLIP_ARMS = {}
+if isinstance(spec.get('actions_from'), list):
+    import os
+    tgtArm = [o for o in bpy.data.objects if o.type == 'ARMATURE'][0]
+    for path in spec['actions_from']:
+        before = set(bpy.data.objects)
+        acts0 = set(bpy.data.actions)
+        bpy.ops.import_scene.fbx(filepath=path)
+        srcArm = [o for o in bpy.data.objects if o not in before and o.type == 'ARMATURE'][0]
+        stem = os.path.basename(path).split('.')[0]
+        for act in [a for a in bpy.data.actions if a not in acts0]:
+            ad = srcArm.animation_data
+            if ad is not None and ad.action is act:
+                for fc in list(act.fcurves):
+                    if fc.data_path in ('location', 'rotation_euler', 'rotation_quaternion', 'scale'):
+                        act.fcurves.remove(fc)
+                act.name = stem
+                act.use_fake_user = True
+            else:
+                bpy.data.actions.remove(act)
+        for o in [o for o in bpy.data.objects if o not in before and o is not srcArm]:
+            bpy.data.objects.remove(o, do_unlink=True)
+        srcArm.location = tgtArm.location
+        n = 0
+        for pb in tgtArm.pose.bones:
+            if srcArm.pose.bones.get(pb.name) is None:
+                continue
+            c = pb.constraints.new('COPY_TRANSFORMS')
+            c.name = 'pose_from:' + stem
+            c.target = srcArm
+            c.subtarget = pb.name
+            c.owner_space = c.target_space = 'WORLD'
+            c.influence = 0.0
+            n += 1
+        CLIP_ARMS[stem] = srcArm
+        print('ACTIONS FROM', path, '->', stem, n, 'bones')
+elif spec.get('actions_from'):
     before = set(bpy.data.objects)
     acts0 = set(bpy.data.actions)
     tgt = [o for o in bpy.data.objects if o.type == 'ARMATURE']
-    bpy.ops.import_scene.fbx(filepath=spec['actions_from'])
+    # (a .glb too -- Quaternius' animation library; it must come in through the
+    # SAME importer as the model, or the bones' rest orientations differ)
+    if spec['actions_from'].lower().endswith(('.glb', '.gltf')):
+        bpy.ops.import_scene.gltf(filepath=spec['actions_from'])
+    else:
+        bpy.ops.import_scene.fbx(filepath=spec['actions_from'])
     srcArm = [o for o in bpy.data.objects if o not in before and o.type == 'ARMATURE']
     # THE TWO RIGS' UNITS DIFFER (the deer's is in centimetres, the doe's in
     # metres: every bone exactly 100x): the borrowed BONE locations are scaled by
@@ -92,6 +142,34 @@ if spec.get('pose_from'):
         c.influence = 0.0
         n += 1
     print('POSE FROM', spec['pose_from'], n, 'bones;', [a.name for a in bpy.data.actions if a not in acts0])
+# "attach": more files whose SKINNED meshes are worn by this model -- Quaternius'
+# hairstyles come one to a file, each on its own copy of the same 65-bone rig:
+# the mesh is kept and its Armature modifier pointed at this model's armature,
+# and the copy's armature and any loose helper mesh are dropped.
+if spec.get('attach'):
+    import os
+    body = [o for o in bpy.data.objects if o.type == 'ARMATURE'][0]
+    for path in spec['attach']:
+        path = path if os.path.isabs(path) else os.path.join(os.path.dirname(src), path)
+        before = set(bpy.data.objects)
+        if path.lower().endswith('.fbx'):
+            bpy.ops.import_scene.fbx(filepath=path)
+        else:
+            bpy.ops.import_scene.gltf(filepath=path)
+        new = [o for o in bpy.data.objects if o not in before]
+        for o in new:
+            mods = [m for m in o.modifiers if m.type == 'ARMATURE'] if o.type == 'MESH' else []
+            if not mods:
+                continue
+            mw = o.matrix_world.copy()
+            o.parent = body
+            o.matrix_world = mw
+            for m in mods:
+                m.object = body
+            print('ATTACH', path, '->', o.name)
+        for o in new:
+            if o.type != 'MESH' or not any(m.type == 'ARMATURE' for m in o.modifiers):
+                bpy.data.objects.remove(o, do_unlink=True)
 excl = set(spec.get('exclude', []))
 # "include": name PREFIXES -- for a model that comes as a whole scene (the
 # alligator's river, floor and backdrop), only the animal's own meshes
@@ -167,10 +245,37 @@ if spec.get('texture'):
             img.filepath = tex
             img.reload()
             print('TEXTURE', img.name, '->', tex, tuple(img.size))
+# "material_textures": {material name: image file} relative to the model's folder,
+# for an FBX whose image paths point at the artist's disk (Rocketbox's name
+# "Map #1" and "Bitmaptexture"; its colour maps are Textures/<mat>_color.tga)
+if spec.get('material_textures'):
+    import os
+    for mname, rel in spec['material_textures'].items():
+        mat = bpy.data.materials.get(mname)
+        if mat is None:
+            print('NO MATERIAL', mname)
+            continue
+        img = bpy.data.images.load(os.path.join(os.path.dirname(src), rel), check_existing=True)
+        mat.use_nodes = True
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+        if bsdf is None:
+            bsdf = nt.nodes.new('ShaderNodeBsdfPrincipled')
+        tn = nt.nodes.new('ShaderNodeTexImage')
+        tn.image = img
+        for l in list(bsdf.inputs['Base Color'].links):
+            nt.links.remove(l)
+        nt.links.new(tn.outputs['Color'], bsdf.inputs['Base Color'])
+        print('TEXTURE', mname, '->', rel, tuple(img.size))
 # -- the static topology and the colours, from the rest pose -----------------
 EXCL_MATS = set(spec.get('exclude_materials', []))
 dg = bpy.context.evaluated_depsgraph_get()
 tris, rgb, tobj, offsets = [], [], [], []
+# "tri_uv": true -- every triangle's three corners' UVs and its image as well (tri_uv (T,3,2), tri_img (T,) -1 for
+# none, img_<k> each image's pixels, row 0 the bottom as Blender keeps them), so a bake finer than the triangles
+# can read the texture at each voxel (the 1 cm player, 2026-10-12) rather than one colour a triangle
+WANT_UV = bool(spec.get('tri_uv'))
+tuv, timg, imgs = [], [], []
 voff = 0
 evals = []
 for oi, o in enumerate(meshes):
@@ -188,6 +293,15 @@ for oi, o in enumerate(meshes):
             continue
         tris.append([voff + v for v in lt.vertices])
         img, flat = base_image(mat)
+        if WANT_UV:
+            if img is not None and uvl is not None:
+                if img.name not in [i.name for i in imgs]:
+                    imgs.append(img)
+                timg.append([i.name for i in imgs].index(img.name))
+                tuv.append([uvl[l].uv[:] for l in lt.loops])
+            else:
+                timg.append(-1)
+                tuv.append([(0.0, 0.0)] * 3)
         if img is not None and uvl is not None:
             uv = np.mean([uvl[l].uv[:] for l in lt.loops], axis=0)
             c = sample(img, uv)
@@ -205,6 +319,13 @@ for oi, o in enumerate(meshes):
 
 result = {'tris': np.array(tris, np.int32), 'tri_rgb': np.array(rgb, np.uint8),
           'tri_obj': np.array(tobj, np.int32), 'objs': np.array([o.name for o in meshes])}
+if WANT_UV:
+    result['tri_uv'] = np.array(tuv, np.float32)
+    result['tri_img'] = np.array(timg, np.int32)
+    for k, img in enumerate(imgs):
+        sample(img, (0.0, 0.0))   # (fills pix_cache)
+        result['img_%d' % k] = np.clip(pix_cache[img.name][:, :, :3] * 255 + 0.5, 0, 255).astype(np.uint8)
+        print('UV IMAGE', k, img.name, tuple(img.size))
 
 # "marks": {"eyeL": "fLeftEye_040", ...} -- the vertices weighted (>= 0.5) to a
 # vertex group, as mark_<name>, so the bake can find a feature far smaller than
@@ -223,6 +344,29 @@ for mname, group in spec.get('marks', {}).items():
                 idx.append(off + v.index)
     result['mark_' + mname] = np.array(idx, np.int32)
     print('MARK', mname, group, len(idx), 'vertices')
+
+
+# "part_weights": {part: [bone, ...]} -- every vertex's skin weight summed over
+# each part's bones, as part_w (V, P) with part_names: the player's RIGID LIMBS
+# (tools/bake_player.py rig) cut the body by these, Teardown's way -- a voxel
+# model per bone, rotated off the grid, never re-voxelised.
+if spec.get('part_weights'):
+    pnames = list(spec['part_weights'])
+    W = np.zeros((sum(len(o.data.vertices) for o in meshes), len(pnames)), np.float32)
+    for o, off in zip(meshes, offsets):
+        gi = {}
+        for pi, pn in enumerate(pnames):
+            for bn in spec['part_weights'][pn]:
+                g = o.vertex_groups.get(bn)
+                if g is not None:
+                    gi[g.index] = pi
+        for v in o.data.vertices:
+            for ge in v.groups:
+                if ge.group in gi:
+                    W[off + v.index, gi[ge.group]] += ge.weight
+    result['part_w'] = W
+    result['part_names'] = np.array(pnames)
+    print('PART WEIGHTS', len(pnames), 'parts;', int((W.max(1) > 0).sum()), 'of', len(W), 'vertices weighted')
 
 
 def posed():
@@ -288,7 +432,29 @@ def reach_apply(r, w):
     bpy.context.view_layer.update()
 
 
+def sample_rest(c):
+    """A clip {"rest": true}: the BIND pose -- no action, every bone at rest --
+    with "bone_scale" applied as the clips have it, so a limb voxelised here
+    meets itself in every frame"""
+    if arm.animation_data is not None:
+        arm.animation_data.action = None
+    for pb in arm.pose.bones:
+        pb.location = (0.0, 0.0, 0.0)
+        pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+        pb.rotation_euler = (0.0, 0.0, 0.0)
+        pb.scale = (1.0, 1.0, 1.0)
+    for bn, ks in spec.get('bone_scale', {}).items():
+        pb = arm.pose.bones.get(bn)
+        if pb is not None:
+            pb.scale = (ks, ks, ks)
+    bpy.context.view_layer.update()
+    print('CLIP rest (bind pose)')
+    return [posed()], 1.0
+
+
 def sample_action(c):
+    if c.get('rest'):
+        return sample_rest(c)
     act = bpy.data.actions.get(c['action'])
     if act is None:
         # BLENDER CUTS ACTION NAMES AT 63 CHARACTERS (the WildMesh alligator's
@@ -305,9 +471,15 @@ def sample_action(c):
         return []
     # (a "source" clip plays on the pose_from rig, this one copying it)
     rig = POSE_SRC if (c.get('source') and POSE_SRC is not None) else arm
+    if act.name in CLIP_ARMS:   # a clip file's own skeleton -- see CLIP_ARMS
+        rig = CLIP_ARMS[act.name]
+        for pb in arm.pose.bones:
+            for cn in pb.constraints:
+                if cn.name.startswith('pose_from:'):
+                    cn.influence = 1.0 if cn.name == 'pose_from:' + act.name else 0.0
     for pb in arm.pose.bones:
         for cn in pb.constraints:
-            if cn.name.startswith('pose_from'):
+            if cn.name.startswith('pose_from') and not cn.name.startswith('pose_from:'):
                 cn.influence = 1.0 if rig is not arm else 0.0
     if rig.animation_data is None:
         rig.animation_data_create()
@@ -335,6 +507,15 @@ def sample_action(c):
             u = i / max(1, n - 1)
             u = u * u * (3.0 - 2.0 * u)
             reach_apply(r, w0 + (w1 - w0) * u)
+        # "bone_scale": {bone: k} -- a bone (and all it carries) grown in every
+        # frame, over whatever the action keyed: the Quaternius superhero's head
+        # is three voxels across at 10 cm and read as a pin
+        if spec.get('bone_scale'):
+            for bn, ks in spec['bone_scale'].items():
+                pb = arm.pose.bones.get(bn)
+                if pb is not None:
+                    pb.scale = (ks, ks, ks)
+            bpy.context.view_layer.update()
         frames.append(posed())
     if r:
         reach_restore()

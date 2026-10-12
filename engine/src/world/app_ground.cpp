@@ -173,6 +173,11 @@ void ForestApp::rebuildGroundPatch(bool recentre) {
 
 auto ForestApp::wideWalkWorld(float reachM) -> WalkWorld {
     world_.collidersNear(player_.pos, reachM, &wideSolids_, /*withToolOnly=*/true);
+    // ...AND THE STREAMED WOOD'S TRUNKS (user 2026-10-12: "the bullets are not taking chunks out of the environment
+    // like it was done in v1.6"): the rounds and the arrows fly in THIS world, and it held only the chunk colliders --
+    // none on the streamed map -- so every shot went through every Tahoe tree. walkWorld has always added them (6 m);
+    // World::streamSolidsNear is the bodies' own: the trunks, a worked tree's carved voxels on it
+    if (clip_.ok) world_.streamSolidsNear(player_.pos, reachM, &wideSolids_);
     if (world_.levelOn()) {
         Solid lv;
         if (world_.levelSolid(&lv)) wideSolids_.push_back(lv);

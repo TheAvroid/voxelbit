@@ -16,7 +16,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
     // mammalgen's kRabbit, an eleven-frame hop. The hand-made strips were
     // the same eleven frames three times over (see kBunnyHopBake), so the
     // grown hop is all three; the bake tables still lift slots 3..7. The
-    // hand-made ones are the default again; V2_BUNNY_GEN=1 grows it.
+    // grown one is the default again (2026-10-11, tan over white); V2_BUNNY_HAND=1 the hand-made strips.
     if (oldBunny()) {
         loadStrip(world, dir + "/jump", kBunnyJumpFrames, &hop_, "bunny jump", &hx_, &hz_);
         loadStrip(world, dir + "/rotate/left", kBunnyTurnFrames, &left_, "bunny turn left", &hx_,
@@ -87,8 +87,10 @@ bool Bunnies::load(World &world, const std::string &dir) {
                 continue;
             }
             // ...AND THE GROWN RED FOX (see its row): no baked strip, so the
-            // fallback below grows gen_redfox
-            if (k == kMarchRedFox && grownRedFox()) continue;
+            // fallback below grows gen_redfox -- THE DEFAULT AGAIN (user 2026-10-12: "give me the
+            // original fox that you made on a previous version": mammalgen's kRedFox of 09-29, orange
+            // with black stockings). V2_REDFOX_BAKED=1 wears the baked Sketchfab fox (redfox/walk).
+            if (k == kMarchRedFox && (grownRedFox() || std::getenv("V2_REDFOX_BAKED") == nullptr)) continue;
             if ((k == kMarchJaguar || k == kMarchPanther) && grownCats()) continue;   // ...and the grown cats
             loadStrip(world, life + "/" + sp.dir, sp.frames, &march_[k], sp.name,
                       &marchHX_[k], &marchHZ_[k], sp.matchTol);
@@ -170,6 +172,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
         if (!baked_[kMarchWhitetail]) body(kMarchWhitetail, 0.38f, 1.60f);
         if (!baked_[kMarchWhitetailBuck]) body(kMarchWhitetailBuck, 0.42f, 1.76f);
         if (!baked_[kMarchWolf]) body(kMarchWolf, 0.30f, 1.20f);
+        if (!baked_[kMarchWolfPup]) body(kMarchWolfPup, 0.18f, 0.62f);
         if (!baked_[kMarchBeaver]) body(kMarchBeaver, 0.26f, 0.60f);
         if (!baked_[kMarchHare]) body(kMarchHare, 0.17f, 0.45f);
         if (!baked_[kMarchChipmunk]) body(kMarchChipmunk, 0.10f, 0.38f);
@@ -773,6 +776,7 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
            : kind == kMarchWhitetail ? mammalgen::kWhitetail
            : kind == kMarchWhitetailBuck ? mammalgen::kWhitetailBuck
            : kind == kMarchWolf ? mammalgen::kWolf
+           : kind == kMarchWolfPup ? mammalgen::kWolfPup
            : kind == kMarchBeaver ? mammalgen::kBeaver
            : kind == kMarchHare ? mammalgen::kHare
            : kind == kMarchChipmunk ? mammalgen::kChipmunk
@@ -809,6 +813,21 @@ static bool chargesAtOnce(int kind) {
 bool Bunnies::provoke(int i) {
     if (i < 0 || i >= int(marchers_.size()) || !marchers_[size_t(i)].live) return false;
     bool roused = false;
+    // A MOOSE HIT FROM FURTHER THAN kMooseHuntM RUNS (user 2026-10-12) -- as a hit deer bolts -- rather than turning
+    // on you; hit from closer, it comes, as below
+    {
+        March &d = marchers_[size_t(i)];
+        const float dx = d.x - gLifePlayer.x, dz = d.z - gLifePlayer.z;
+        if (d.kind == kMarchMoose && dx * dx + dz * dz > kMooseHuntM * kMooseHuntM) {
+            d.woundedUntil = clock_ + kDeerWoundSec;
+            d.angryUntil = 0.0f;
+            d.alertT = 0.0f;
+            d.alertCool = clock_ + 15.0f;
+            d.restT = 0.0f;
+            d.seek = false;
+            return false;
+        }
+    }
     // A HIT DEER BOLTS -- at once, no freeze and stare first: it has
     // already found out what is there.
     {
@@ -1066,6 +1085,7 @@ auto Bunnies::genDirOf(int k) -> const char * {
         case kMarchWhitetail: return "gen_whitetail";
         case kMarchWhitetailBuck: return "gen_whitetailbuck";
         case kMarchWolf: return "gen_wolf";
+        case kMarchWolfPup: return "gen_wolfpup";
         case kMarchBeaver: return "gen_beaver";
         case kMarchHare: return "gen_hare";
         case kMarchChipmunk: return "gen_chipmunk";
@@ -1360,7 +1380,7 @@ void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
         }
     }
     if (s->kind == kMarchBearCub || s->kind == kMarchGorilla || s->kind == kMarchGorillaBaby ||
-        s->kind == kMarchChick) {
+        s->kind == kMarchChick || s->kind == kMarchWolfPup) {
         const March *mom = nullptr;
         float best = 1e30f;
         const int pk = parentOf(s->kind);
@@ -1374,9 +1394,10 @@ void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
             const bool troop = s->kind == kMarchGorilla;   // a female a little further off her silverback
             const bool baby = s->kind == kMarchGorillaBaby;   // an infant close at its mother's side
             const bool chick = s->kind == kMarchChick;   // a chick at the hen's feet, running to catch her up
+            const bool pup = s->kind == kMarchWolfPup;   // a pup trotting in the pack's wake (2026-10-12)
             s->fx = mom->x, s->fz = mom->z;
-            s->follow = d > (chick ? 0.9f : baby ? 2.5f : troop ? 6.0f : 4.0f);
-            s->hurry = d > (chick ? 2.2f : baby ? 6.0f : troop ? 14.0f : 9.0f);
+            s->follow = d > (chick ? 0.9f : baby ? 2.5f : pup ? 3.0f : troop ? 6.0f : 4.0f);
+            s->hurry = d > (chick ? 2.2f : baby ? 6.0f : pup ? 8.0f : troop ? 14.0f : 9.0f);
             if (s->follow) s->restT = 0.0f;
         }
     }

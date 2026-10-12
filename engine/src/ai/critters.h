@@ -581,9 +581,14 @@ class Critters {
     // THE FROGS ALONE, ON ANY BANK (user 2026-10-11: "import the frogs from v1.6 to the pine forest
     // around areas of water"): the streamed map has no woods, so the frogs' band gates (birch / oak /
     // swamp / tropics) would keep every one of them off its banks. While set: only the frogs tick --
-    // no ants, flies, ladybugs or fireflies (the world is built back one thing at a time) -- and every
+    // and the ants (user 2026-10-12: "import the ... ants ... from v1.6"), on the pine's floor as in
+    // v1.6; no flies, ladybugs or fireflies (the world is built back one thing at a time) -- and every
     // frog slot takes any bank. Set per frame by the app.
     bool frogsOnly = false;
+    // ...the frogs gone at once (the streamed map's water switched off -- the ants stay)
+    void dropFrogs() {
+        for (Frog &g : frogs_) g = Frog{};
+    }
 
     // -----------------------------------------------------------------------
     // PUBLISH. One contiguous run, in the order the counts are declared, and

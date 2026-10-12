@@ -314,7 +314,7 @@ class LifeVoices {
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[19] = {
+    Voice voices_[20] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
@@ -342,6 +342,11 @@ class LifeVoices {
         // chorus carries further still, at night. US FWS / NPS, public domain.
         {{"loon", nullptr, nullptr, nullptr}, {"loon_1", "loon_2", "loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
         {{"wolf", nullptr, nullptr, nullptr}, {"wolf_1", "wolf_2", nullptr, nullptr}, {}, 0, 0.25f, 320.0f, kNight, 0.55f, 45.0f, 0},
+        // THE GREAT HORNED OWL (user 2026-10-12: "add high quality owl sounds at night"): the drawn owl's own
+        // hoots, from where it sits -- the male's deep "hoo h'HOO hoo hoo", four takes off two xeno-canto
+        // recordings (CREDITS.txt), carrying far through a still night wood
+        {{"owl", nullptr, nullptr, nullptr}, {"great_horned_owl_1", "great_horned_owl_2", "great_horned_owl_3", "great_horned_owl_4"},
+         {}, 0, 1.2f, 260.0f, kNight, 0.70f, 14.0f, 0},
         // THE TROPICS' TWO (2026-10-01): the spider monkey's whinnies and squeaks
         // (a troop calling its members to fruit) and the keel-billed toucan's
         // croaking "rrrk" series, by day. Freesound CC0 -- see CREDITS.txt.
@@ -365,7 +370,8 @@ class LifeVoices {
         //   {{"panther", ...}, {"jaguar_1", "jaguar_2", "jaguar_3", nullptr}, {}, 0, 0.3f, 220.0f, kAny, 0.80f, 20.0f, 0}
     };
     Ambient ambient_[12] = {
-        {{"owl"}, {}, 0, 1.5f, kNight, 0.55f, 0},
+        // (the woods' owl off in the dark: the great horned owl since 2026-10-12, was the barred owl's "owl")
+        {{"great_horned_owl_1", "great_horned_owl_3", "great_horned_owl_4"}, {}, 0, 1.5f, kNight, 0.50f, 0},
         {{"woodpecker"}, {}, 0, 1.0f, kDay, 0.5f, 0},
         {{"raven"}, {}, 0, 0.4f, kDay, 0.45f, 3},
         {{"anhinga"}, {}, 0, 1.0f, kDay, 0.5f, 1},

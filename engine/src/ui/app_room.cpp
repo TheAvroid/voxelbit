@@ -359,19 +359,19 @@ void ForestApp::tickVolume3d() {
             world_.publishVolumeSliders(false, nullptr, 0);
             world_.publishSwitches(false, nullptr, nullptr, 0, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
             for (int i = 0; i < kHoloMenus; ++i) tracer_.holo[kHoloMenu0 + i] = V2Holo{};
-            for (int i = 0; i < kGlassBoxes; ++i) tracer_.glass[i] = V2Glass{};
+            for (int i = 0; i < kGlassCraft0; ++i) tracer_.glass[i] = V2Glass{};   // (its rows' only: the crafting grid keeps its own)
         }
         volShown_ = false;
         return;
     }
     // THE HEADING, taken flat the frame the panel appears -- pitch dropped, as the
     // pause panel drops it -- and kept
-    if (!volShown_) {
-        const Vec3 f = forward();
-        const float fl = sqrtf(f.x * f.x + f.z * f.z);
-        setFlat_ = (fl > 1e-3f) ? Vec3(f.x / fl, 0.0f, f.z / fl) : Vec3(0.0f, 0.0f, -1.0f);
-    }
-    const Vec3 F0 = setFlat_, U(0.0f, 1.0f, 0.0f);
+    // (with the camera, as the panel they hang off -- SHIFT pins them; see menusHeld. User 2026-10-12: "just make it
+    //  where the player has to press shift to look around again when in the esc menu" -- the middle and the wings
+    //  alike, after a moment when only the middle had gone back to staying put)
+    if (!volShown_ || !menusHeld()) setFlat_ = forward();
+    // (the camera's up for that forward: camRight's rule, then right x forward)
+    const Vec3 F0 = setFlat_, U = cross(normalize(cross(F0, Vec3(0.0f, 1.0f, 0.0f))), F0);
     const Vec3 R0 = normalize(cross(F0, U));   // forward x up is the player's right -- see setRoomOpen
     const float dt = clampf(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
     // -- THREE PARTS NOW (user 2026-10-07: "put the current esc menu in the middle, the
@@ -1581,6 +1581,439 @@ void ForestApp::publishPanel(bool show) {
             if (h.cell > 0.0f) h.org = float3(h.org.x + dl.x, h.org.y + dl.y, h.org.z + dl.z);
         }
     world_.publishButtons(show, at, panelRight_, panelUp_, panelInto_);
+}
+
+void ForestApp::setCraftOpen(bool on) {
+    if (on == craftOpen_) return;
+    craftOpen_ = on;
+    craftDenyMs_ = -1e9;
+    if (on) {
+        // THE HEADING OF THIS MOMENT, FLAT (pitch dropped -- looking at your feet must not bury the
+        // grid), never re-taken; right = cross(forward, up), the panel's own rule (the other order is
+        // the player's LEFT and mirrors the grid)
+        const Vec3 f = Camera::direction(yaw_, 0.0f);
+        const float l = sqrtf(f.x * f.x + f.z * f.z);
+        craftFlat_ = l > 1e-4f ? Vec3{f.x / l, 0.0f, f.z / l} : Vec3{0.0f, 0.0f, -1.0f};
+        craftRight_ = Vec3{-craftFlat_.z, 0.0f, craftFlat_.x};
+        // THE FEATHER IN THE HAND (user 2026-10-12: "when pressing e, have the feather appear in the right hand")
+        craftPrevTool_ = held_.ready() ? held_.selected() : -1;
+        if (featherTool_ >= 0 && held_.ready()) {
+            held_.give(featherTool_);
+            held_.select(featherTool_);
+        }
+    } else {
+        // ...and the hand gets back what it held
+        if (featherTool_ >= 0 && held_.ready()) {
+            if (craftPrevTool_ >= 0 && craftPrevTool_ != featherTool_) held_.select(craftPrevTool_);
+            held_.stow(featherTool_);
+        }
+        craftPrevTool_ = -1;
+    }
+    tickCraft(0.0f);
+}
+
+// THE TORCH (see torchModels_): torch.vox is a stick and a five-frame flame on one shape. The shape with several
+// pieces is the animation; every other piece stands in each frame. One box round all of them, so the frames line up.
+// Its ORANGE is the sparks' own voxel -- a forced colour (World::forceModelColour), off the list again once the
+// frames are in so no later model of the same colour catches it.
+void ForestApp::loadTorch() {
+    torchModels_.clear();
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    std::string err;
+    if (!voxLoadScene(v2::asset("source/wip/technology/torch.vox"), &raw, &sc, &err) || sc.pieces.empty()) {
+        std::fprintf(stderr, "v2: torch: torch.vox %s -- no torch in the left hand%s", err.c_str(), "\n");
+        return;
+    }
+    int animShape = -1;
+    for (size_t i = 0; i < sc.pieces.size(); ++i)
+        for (size_t j = i + 1; j < sc.pieces.size(); ++j)
+            if (sc.pieces[i].shape == sc.pieces[j].shape) animShape = sc.pieces[i].shape;
+    long long lo[3] = {1LL << 40, 1LL << 40, 1LL << 40}, hi[3] = {-(1LL << 40), -(1LL << 40), -(1LL << 40)};
+    std::vector<const VoxScene::Piece *> frames, still;
+    for (const VoxScene::Piece &pc : sc.pieces) {
+        (pc.shape == animShape ? frames : still).push_back(&pc);
+        for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+            const long long p[3] = {pc.ox + pc.voxels[q], pc.oy + pc.voxels[q + 1], pc.oz + pc.voxels[q + 2]};
+            for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], p[a]), hi[a] = std::max(hi[a], p[a]);
+        }
+    }
+    if (hi[0] < lo[0]) return;
+    if (frames.empty()) frames.push_back(nullptr);
+    // ORANGE: a hue of 20-45 degrees, saturated and bright -- the flame's (252, 171, 62), not the stick's browns
+    const size_t forcedWas = world_.forcedColour_.size();
+    const uint8_t spark = world_.behaviourMtl(0);
+    for (const auto &c : sc.pal) {
+        const int r = c[0], g = c[1], b = c[2];
+        const int mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b));
+        if (mx != r || mx - mn < 1) continue;
+        const float hue = 60.0f * float(g - b) / float(mx - mn), sat = float(mx - mn) / float(mx);
+        if (hue >= 20.0f && hue <= 45.0f && sat >= 0.5f && mx >= 180) world_.forceModelColour(c[0], c[1], c[2], spark);
+    }
+    VoxModel mo;
+    mo.sx = int(hi[0] - lo[0] + 1), mo.sy = int(hi[1] - lo[1] + 1), mo.sz = int(hi[2] - lo[2] + 1);
+    mo.pal = sc.pal;
+    for (size_t f = 0; f < frames.size(); ++f) {
+        mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
+        auto put = [&](const VoxScene::Piece *pc) {
+            if (!pc) return;
+            for (size_t q = 0; q + 4 <= pc->voxelBytes; q += 4) {
+                const long long x = pc->ox + pc->voxels[q] - lo[0], y = pc->oy + pc->voxels[q + 1] - lo[1],
+                                z = pc->oz + pc->voxels[q + 2] - lo[2];
+                mo.m[size_t(x + y * mo.sx + z * mo.sx * mo.sy)] = pc->voxels[q + 3];
+            }
+        };
+        for (const VoxScene::Piece *pc : still) put(pc);
+        put(frames[f]);
+        const int m = world_.addHeldVox(mo, "torch.vox frame " + std::to_string(f), &torchSx_, &torchSy_, &torchSz_, 0);
+        if (m >= 0) torchModels_.push_back(m);
+    }
+    world_.forcedColour_.resize(forcedWas);
+    std::printf("v2: torch: %zu frames, %d x %d x %d, flame = spark material %u\n", torchModels_.size(), mo.sx, mo.sy,
+                mo.sz, unsigned(spark));
+}
+
+// The left hand's torch, a frame: at NIGHT, while the ESC menu or the crafting grid is up, never in cinema or F5's
+// outside views (the right hand's rule, app_frame's handDrawn). The pose mirrors the E menu's hammer, upright.
+void ForestApp::tickTorch(const V6Camera &cam, float dt) {
+    const bool on = !torchModels_.empty() && isNight() && (pauseOpen_ || craftOpen_) && !cinema_ && view_ == 0;
+    tracer_.offHandOn = on;
+    if (!on && !torchWasOn_) return;
+    torchWasOn_ = on;
+    if (!on) {
+        world_.setOffHandInstance(-1, nullptr, 0.0f, 0.0f, 0.0f, false);
+        return;
+    }
+    torchClockMs_ += double(dt) * 1000.0;
+    const int f = int(std::fmod(torchClockMs_ / kTorchFrameMs, double(torchModels_.size())));
+    // V2_TORCH_PROBE=1 prints each step of the flame (a headless run proves it plays through its frames)
+    static const bool kProbe = std::getenv("V2_TORCH_PROBE") != nullptr;
+    static int lastF = -1;
+    if (kProbe && f != lastF) std::printf("[torch] frame %d at %.0f ms\n", f, torchClockMs_), lastF = f;
+    static const HeldPose kTorchPose{-8.0f, -2.0f, 8.73f, 0.12f, -1.42f, 0.0f, 1.0f};
+    const HeldXform tx = held_.offHandXform(cam, player_.bobPhase, player_.bobAmp, kTorchPose, torchSx_, torchSy_,
+                                            torchSz_);
+    world_.setOffHandInstance(torchModels_[size_t(f)], tx.m, tx.tx, tx.ty, tx.tz, true);
+}
+
+// THE BIT COUNT AS IT READS (user 2026-10-12: "each voxel will be represented as a bit. once a 1000 bits have been
+// collected, it now displays as 1 kilobit or 1 kb. then keep progressing to mb, gb, tb, etc."): 1000 a step
+static std::string bitsLabel(uint64_t n) {
+    static const char *kUnit[7] = {"b", "kb", "mb", "gb", "tb", "pb", "eb"};
+    if (n < 1000u) return std::to_string(n) + " b";
+    double v = double(n);
+    int u = 0;
+    while (v >= 1000.0 && u < 6) v /= 1000.0, ++u;
+    char buf[24];
+    if (v < 10.0) std::snprintf(buf, sizeof buf, "%.2f %s", v, kUnit[u]);
+    else if (v < 100.0) std::snprintf(buf, sizeof buf, "%.1f %s", v, kUnit[u]);
+    else std::snprintf(buf, sizeof buf, "%.0f %s", v, kUnit[u]);
+    return buf;
+}
+
+// THE SHOWCASE'S ITEMS (see craftShow_): which held tool each makes, and what it costs in the voxel memory's bits --
+// a kb is 1000, an mb a million (craftBitsLabel). The guns, with no metal in the memory, are stone and wood.
+// `label` is what the showcase writes over it: a 3D word holds twelve letters (kHoloMaxGlyphs), so the two rifles
+// go by shorter names there
+struct Craftable {
+    const char *tool;
+    const char *label;
+    int kind[3];
+    uint64_t bits[3];
+};
+static const Craftable kCraftables[] = {
+    // (user 2026-10-12: "make the steak cost 1 kb. make the stone tools/weapons cost 1 mb" -- a weapon 1 mb in all,
+    //  600 kb of its main kind and 400 kb of the other; then "make the stone tools cost 1 mb each of each material")
+    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {1000000u, 1000000u, 0u}},
+    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {1000000u, 1000000u, 0u}},
+    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {1000000u, 1000000u, 0u}},
+    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {1000000u, 1000000u, 0u}},
+    // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12); the guns are off the showcase ("remove the guns from
+    // the crafting menu from now")
+    {"bow", "bow", {kVkWood, kVkString, -1}, {1000u, 1000u, 0u}},
+    {"steak", "steak", {kVkMeat, -1, -1}, {1000u, 0u, 0u}},
+};
+static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
+
+// EACH ITEM'S MODEL: the held tool's own .vox again, as a flyer (it floats in the world, not in the hand)
+void ForestApp::loadCraftItems() {
+    craftShow_.assign(size_t(kCraftableN), CraftShow{});
+    int n = 0;
+    for (int c = 0; c < kCraftableN; ++c) {
+        CraftShow &s = craftShow_[size_t(c)];
+        for (int i = 0; i < held_.count(); ++i)
+            if (std::string(held_.tool(i).name) == kCraftables[c].tool) s.tool = i;
+        if (s.tool < 0) continue;
+        VoxModel vm;
+        std::string err;
+        if (!voxLoad(held_.tool(s.tool).path, &vm, &err)) continue;
+        s.model = world_.addFlyerModel(vm, std::string("craft ") + kCraftables[c].tool, &s.sx, &s.sy, &s.sz, false, 0);
+        n += s.model >= 0;
+    }
+    std::printf("  craft    %d of %d items on show\n", n, kCraftableN);
+}
+
+// HOW FAST THE SHOWCASE TURNS, radians a second -- the item and the cost voxels under it alike. 0.45, down from 0.7:
+// less turn a frame is less for Ray Reconstruction to blend across (user 2026-10-12: "better motion vectors on the
+// rotating items ... better then it was before but could use improvements")
+static constexpr float kCraftSpinRad = 0.45f;
+
+// THE SHOWCASE'S NUMBERS, WHOLE (user 2026-10-12: "remove the decimal in the crafting menu"): rounded DOWN, so it never
+// shows more than you have -- 96 760 bits is "96 kb"
+static std::string craftBitsLabel(uint64_t n) {
+    static const char *kUnit[7] = {"b", "kb", "mb", "gb", "tb", "pb", "eb"};
+    int u = 0;
+    while (n >= 1000u && u < 6) n /= 1000u, ++u;
+    return std::to_string(n) + " " + kUnit[u];
+}
+
+static bool craftAffordable(const World &w, const Craftable &c) {
+    for (int j = 0; j < 3; ++j)
+        if (c.kind[j] >= 0 && w.voxMem(c.kind[j]) < c.bits[j]) return false;
+    return true;
+}
+
+void ForestApp::cycleCraftItem(int dir) {
+    if (craftShow_.empty()) return;
+    const int n = int(craftShow_.size());
+    for (int step = 1; step <= n; ++step) {   // the next one there is a model for
+        const int k = ((craftItem_ + dir * step) % n + n) % n;
+        if (craftShow_[size_t(k)].model < 0) continue;
+        if (k != craftItem_) {
+            toolSfx_.uiHover();
+            // A STEP FROM REST SLIDES IN FROM A WHOLE STEP OVER; ONE WHILE IT IS STILL SLIDING ONLY NUDGES IT (user
+            // 2026-10-12: "when scrolling quickly in the crafting menu, the items get stuck to one side of the screen"):
+            // the slide was ADDED, up to 2 steps (~5 m over at 3 m out), and a quick wheel re-added it every notch,
+            // so the item sat out at the side for as long as you scrolled
+            craftItemSlide_ = float(dir) * (fabsf(craftItemSlide_) < 0.15f ? 1.0f : 0.25f);
+        }
+        craftItem_ = k;
+        craftDenyMs_ = -1e9;
+        return;
+    }
+}
+
+// ENTER: the bits taken, the item in the inventory -- a tool you already carry is not made twice (a steak stacks);
+// without the bits it flashes red (tickCraft)
+// THE MADE ITEM FLIES INTO YOU (user 2026-10-12: "when I craft something, bring the item into the player like the
+// player is absorbing it"): from where it floated to your chest over kCraftAbsorbMs, quickening and spinning up, gone
+// as it arrives (with the pick-up sound) -- then the showcase puts its item back. File-level, not members: the game
+// takes it live (a new member is a restart).
+static constexpr double kCraftAbsorbMs = 360.0;
+static struct {
+    double t0 = -1e9;   // when it was made
+    int item = -1;      // kCraftables index
+    Vec3 from{0.0f, 0.0f, 0.0f};
+    bool landed = true;
+} gCraftAbsorb;
+static Vec3 gCraftItemAt{0.0f, 0.0f, 0.0f};   // where the showcase's item was drawn last (tickCraft)
+
+bool ForestApp::craftMake() {
+    if (!craftOpen_ || craftItem_ < 0 || craftItem_ >= int(craftShow_.size())) return false;
+    const Craftable &c = kCraftables[craftItem_];
+    const CraftShow &s = craftShow_[size_t(craftItem_)];
+    if (s.tool < 0) return false;
+    if (simMs_ - gCraftAbsorb.t0 < kCraftAbsorbMs) return false;   // one at a time: the last is still on its way
+    if (held_.tool(s.tool).carried && !held_.stacks(s.tool)) {
+        parrotNote_ = std::string("you already have the ") + c.tool;
+        parrotNoteAtMs_ = simMs_;
+        return false;
+    }
+    if (!craftAffordable(world_, c)) {
+        craftDenyMs_ = simMs_;
+        toolSfx_.uiHover();
+        return false;
+    }
+    for (int j = 0; j < 3; ++j)
+        if (c.kind[j] >= 0) world_.takeVox(c.kind[j], c.bits[j]);
+    held_.give(s.tool);
+    toolSfx_.uiHover();
+    // (no "crafted: ..." note -- user 2026-10-12: "remove the crafted "steak" text when crafting something": the item
+    //  flying into you says it)
+    gCraftAbsorb.t0 = simMs_, gCraftAbsorb.item = craftItem_, gCraftAbsorb.from = gCraftItemAt, gCraftAbsorb.landed = false;
+    std::printf("v2: crafted a %s\n", c.tool);
+    std::fflush(stdout);
+    saveVoxMem();
+    return true;
+}
+
+// THE VOXEL MEMORY KEPT BETWEEN LAUNCHES -- beside the settings, every ~10 s and at exit; never from a test
+static std::string voxMemFile() {
+    const char *base = std::getenv("LOCALAPPDATA");
+    return base && *base ? std::string(base) + "\\voxelbit-voxels.txt" : std::string();
+}
+
+void ForestApp::loadVoxMem() {
+    const std::string path = voxMemFile();
+    if (path.empty()) return;
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return;
+    char name[32] = {};
+    unsigned long long n = 0;
+    while (std::fscanf(f, "%31s %llu", name, &n) == 2)
+        for (int k = 0; k < kVoxKinds; ++k)
+            if (std::string(name) == voxKindName(k)) world_.setVoxMem(k, uint64_t(n));
+    std::fclose(f);
+}
+
+void ForestApp::saveVoxMem() const {
+    if (opt_.background || !opt_.shotPath.empty()) return;
+    const std::string path = voxMemFile();
+    if (path.empty()) return;
+    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        for (int k = 0; k < kVoxKinds; ++k) {
+            const uint64_t n = world_.voxMem(k);
+            std::fprintf(f, "%s %llu\n", voxKindName(k), (unsigned long long)n);
+        }
+        std::fclose(f);
+    }
+}
+
+void ForestApp::tickCraft(float dt) {
+    if (craftOpen_ && pauseOpen_) setCraftOpen(false);   // the ESC menu takes the space in front of you
+    craftClock_ += dt;
+    // THE SHOWCASE GOES WITH THE CAMERA, as the voxel bar under it does -- SHIFT pins it (see menusHeld)
+    if (craftOpen_ && !menusHeld()) {
+        craftFlat_ = forward();
+        craftRight_ = camRight();
+    }
+    if (++voxSaveTick_ >= 600) voxSaveTick_ = 0, saveVoxMem();   // ~10 s: a crash keeps the memory too
+    // ENTER HELD CRAFTS ONE AFTER ANOTHER (user 2026-10-12: "implement a mechanic where the player can hold down the
+    // enter key to continously craft the item in a row"): the next as the last one lands in you (see gCraftAbsorb),
+    // while you have the bits -- a held key does not flash red at you over and over
+    if (craftOpen_ && !consoleOpen_ && craftItem_ >= 0 && craftItem_ < int(craftShow_.size()) &&
+        simMs_ - gCraftAbsorb.t0 >= kCraftAbsorbMs + 60.0 && craftAffordable(world_, kCraftables[craftItem_])) {
+        const Falcor::InputState &in = getInputState();
+        if (in.isKeyDown(Input::Key::Enter) || in.isKeyDown(Input::Key::KeypadEnter)) craftMake();
+    }
+    const Vec3 up = normalize(cross(craftRight_, craftFlat_));   // the camera's up (or world up on a flat open)
+    // the grid's glass is gone with it
+    for (int i = 0; i < kCraftSlots; ++i) tracer_.glass[kGlassCraft0 + i] = V2Glass{};
+    const bool has = craftOpen_ && craftItem_ >= 0 && craftItem_ < int(craftShow_.size()) &&
+                     craftShow_[size_t(craftItem_)].model >= 0;
+    const Craftable *cr = has ? &kCraftables[craftItem_] : nullptr;
+    // -- THE VOXEL BAR: what the item costs, a voxel of each kind with what you have of what it needs under it ----
+    Vec3 at[kCraftVoxSlots];
+    int kind[kCraftVoxSlots];
+    for (int i = 0; i < kCraftVoxSlots; ++i) at[i] = Vec3(0.0f, 0.0f, 0.0f), kind[i] = -1;
+    int bar[3] = {-1, -1, -1};
+    int nb = 0;
+    if (cr)
+        for (int j = 0; j < 3; ++j)
+            if (cr->kind[j] >= 0) bar[nb++] = j;
+    // (in the showcase's own frame -- the camera's, unless SHIFT holds it: the row stays put with the item, user
+    //  2026-10-12: "when pressing shift, have the bottom row voxels stay put, like the esc menu and crafting items")
+    const Vec3 F = craftOpen_ ? craftFlat_ : forward(), R = craftOpen_ ? craftRight_ : camRight(), U = craftOpen_ ? up : camUp();
+    const Vec3 barMid = pos_ + F * kVoxBarReachM - U * kVoxBarDropM;
+    for (int j = 0; j < nb; ++j) {
+        at[kCraftSlots + j] = barMid + R * ((float(j) - 0.5f * float(nb - 1)) * 1.6f * kVoxBarPitchM);
+        kind[kCraftSlots + j] = cr->kind[bar[j]];
+    }
+    // ...EACH VOXEL TURNING SLOWLY ABOUT ITS MIDDLE, as the item does (user 2026-10-12: "make the single voxels on the
+    // bottom row rotate slowly as well, like the tools")
+    const float spin = kCraftSpinRad * craftClock_;
+    world_.publishCraftVoxels(kind, at, R * cosf(spin) + F * sinf(spin), U, F * cosf(spin) - R * sinf(spin));
+    // -- THE ITEM: dead ahead, as far out as its size wants (a voxel is 10 cm whatever: a rifle stands further off
+    //    than a pick), bobbing, turning slowly about the view's up, sliding in from the side the wheel turned
+    craftItemSlide_ *= expf(-9.0f * dt);
+    if (fabsf(craftItemSlide_) < 0.002f) craftItemSlide_ = 0.0f;
+    Vec3 itemTop = pos_ + craftFlat_ * 3.0f;
+    if (has) {
+        const CraftShow &s = craftShow_[size_t(craftItem_)];
+        // EVERY ITEM AT ONE DISTANCE (user 2026-10-12: "make sure all items are the same distance from the player in
+        // the crafting menu") -- a rifle is simply bigger than a pick
+        constexpr float reach = 3.0f;
+        const Vec3 c = player_.eyePosition() + craftFlat_ * reach + craftRight_ * (craftItemSlide_ * 0.9f * reach) +
+                       up * (0.04f * reach * sinf(1.6f * craftClock_));
+        const float a = kCraftSpinRad * craftClock_;   // slowly round
+        Vec3 r = craftRight_ * cosf(a) + craftFlat_ * sinf(a);
+        Vec3 in = craftFlat_ * cosf(a) - craftRight_ * sinf(a);
+        Vec3 iu = up;
+        // THE STEAK LIES TILTED TOWARDS YOU, 45 degrees about the view's right, its top coming at you (user 2026-10-12:
+        // "can you also tilt the steak towards the player at a 45 degree angle"): the turned frame, turned again
+        if (std::string(cr->tool) == "steak") {
+            const float t = 0.78539816f, ct = cosf(t), st = sinf(t);
+            const Vec3 k = craftRight_;
+            const auto tilt = [&](const Vec3 &v) { return v * ct + cross(k, v) * st + k * (dot(k, v) * (1.0f - ct)); };
+            r = tilt(r), iu = tilt(iu), in = tilt(in);
+        }
+        gCraftItemAt = c;
+        // ...UNLESS THE LAST ONE MADE IS STILL FLYING IN (see gCraftAbsorb): that one is drawn in the slot instead
+        const double fly = (simMs_ - gCraftAbsorb.t0) / kCraftAbsorbMs;
+        if (fly >= 0.0 && fly < 1.0 && gCraftAbsorb.item >= 0 && gCraftAbsorb.item < int(craftShow_.size()) &&
+            craftShow_[size_t(gCraftAbsorb.item)].model >= 0) {
+            const CraftShow &fs = craftShow_[size_t(gCraftAbsorb.item)];
+            const float u = float(fly), e = u * u;   // quickening
+            const Vec3 to = player_.eyePosition() - up * 0.45f;   // the chest
+            const Vec3 flyAt = gCraftAbsorb.from + (to - gCraftAbsorb.from) * e;
+            const float sa = a + 9.0f * e;            // and spinning up
+            const Vec3 fr = craftRight_ * cosf(sa) + craftFlat_ * sinf(sa), fi = craftFlat_ * cosf(sa) - craftRight_ * sinf(sa);
+            world_.publishCraftItem(true, fs.model, fs.sx, fs.sy, fs.sz, flyAt, fr, up, fi);
+        } else {
+            if (!gCraftAbsorb.landed && fly >= 1.0) {
+                gCraftAbsorb.landed = true;
+                toolSfx_.pickedUp();   // the pick-up's sound, as it reaches you
+            }
+            world_.publishCraftItem(true, s.model, s.sx, s.sy, s.sz, c, r, iu, in);
+        }
+        // ...AND RED, BRIEFLY, WITHOUT THE BITS (user 2026-10-12: "if the player does not have the right amount of
+        // bits, the item will flash a solid red brefly")
+        const double since = simMs_ - craftDenyMs_;
+        world_.setCraftItemHurt(since < 350.0 ? 0.02f : 0.0f);   // (any hurt is the red surface; this little is no glow)   // SOLID red for a third of a second: the surface red, the glow low (pink when blown out)
+        // (the steak's words over its TILTED top -- its long side leans up by the 45 degrees, user 2026-10-12: "raise
+        //  the steak text up a little")
+        const bool steak = std::string(cr->tool) == "steak";
+        const float halfUp = steak ? 0.5f * VOXEL_M * (float(s.sy) * 0.7071f + float(std::max(s.sx, s.sz)) * 0.7071f)
+                                   : 0.5f * float(s.sy) * VOXEL_M;
+        itemTop = c + up * (halfUp + (steak ? 0.04f : 0.06f) * reach);   // ("bring it down a little")
+    } else {
+        world_.publishCraftItem(false, -1, 0, 0, 0, pos_, R, U, F);
+    }
+    // ...AND ITS WORDS: the item's name over it (gold when you can make it, with how), under each cost voxel what you
+    // have of what it needs -- in the 3D settings' knob slots (free while it is up: the ESC menu puts it away first)
+    if (craftOpen_) {
+        const float3 r3(R.x, R.y, R.z), u3(U.x, U.y, U.z);
+        const float3 gold = goldInk(), pale = gold * 0.55f;
+        const bool can = cr && craftAffordable(world_, *cr);
+        for (int j = 0; j < 3; ++j) {
+            V2Holo &h = tracer_.holo[kHoloMenu0 + 1 + j];
+            V2Holo &hn = tracer_.holo[kHoloMenu0 + 5 + j];   // its need, over it
+            if (j >= nb) {
+                h = V2Holo{};
+                hn = V2Holo{};
+                continue;
+            }
+            const int k = bar[j];
+            const uint64_t have = world_.voxMem(cr->kind[k]), need = cr->bits[k];
+            // UNDER IT, WHAT YOU HAVE -- it goes down as you craft (user 2026-10-12: "make sure when crafting something, it
+            // takes away to voxel count from the bottom row"), gold when it is enough; OVER IT, what the item needs
+            const Vec3 lab = at[kCraftSlots + j] - U * (0.5f * VOXEL_M + 0.06f * kVoxBarFar);
+            holoSetWord(h, craftBitsLabel(have), float3(lab.x, lab.y, lab.z), r3, u3, kVoxBarCellM, have >= need ? gold : pale);
+            const Vec3 top = at[kCraftSlots + j] + U * (0.5f * VOXEL_M + 0.05f * kVoxBarFar);
+            // ...WHAT IT IS, over it (user 2026-10-12: "at the top of the voxel in the crafting menu, display what the voxel
+            // is, like wood for example instead of the deduction")
+            holoSetWord(hn, voxKindName(cr->kind[k]), float3(top.x, top.y, top.z), r3, u3, kVoxBarCellM, pale);
+        }
+        // ...AND HOW, over the cost row while the item can be made
+        V2Holo &enter = tracer_.holo[kHoloMenu0 + 8];
+        if (can) {
+            const Vec3 under = barMid + U * (0.5f * VOXEL_M + 0.05f * kVoxBarFar + 3.0f * kVoxBarCellM * 8.0f);
+            holoSetWord(enter, "press enter", float3(under.x, under.y, under.z), r3, u3, kVoxBarCellM, gold);
+        } else {
+            enter = V2Holo{};
+        }
+        V2Holo &nm = tracer_.holo[kHoloMenu0 + 4];
+        if (cr) {
+            const float cell = kVoxBarCellM * 1.6f;
+            holoSetWord(nm, cr->label, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, cell, can ? gold : pale);
+        } else {
+            holoSetWord(nm, "nothing to make", float3(barMid.x, barMid.y, barMid.z), r3, u3, kVoxBarCellM, pale);
+        }
+        craftShown_ = true;
+    } else if (craftShown_) {
+        for (int j = 1; j <= 8; ++j) tracer_.holo[kHoloMenu0 + j] = V2Holo{};
+        craftShown_ = false;
+    }
 }
 
 void ForestApp::pressButton(int b) {

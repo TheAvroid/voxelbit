@@ -11,8 +11,20 @@
 namespace v2 {
 
 void World::pumpStumps(Physics &ph, double nowMs) {
-    (void)ph, (void)nowMs;
-    // THE SEAM (2026-10-09): no trees or rocks in the world since the terrain went
+    // THE SEAM (2026-10-09) left this empty: no chunk trees since the terrain went. The streamed trees' stumps come
+    // through here now (user 2026-10-12: "the trunk wood of the tree doesnt break apart like it did in v1.6. it stays
+    // put after the tree is felled") -- v1.6's wait, unchanged: THAT BODY STILL IN ITS SLOT (the birthday, as every
+    // wait here) means the trunk is lying there whole; any other answer means it broke, was chopped, absorbed or timed
+    // out, and the stump follows (fellStreamStump). What is not due, or has no room yet, goes back for the next frame.
+    if (stumpQueue_.empty()) return;
+    std::vector<PendingStump> todo;
+    todo.swap(stumpQueue_);
+    for (const PendingStump &q : todo) {
+        if (q.chunk != kStreamTreeOwner) continue;   // (no chunk trees in the world)
+        const bool waiting = q.treeSlot >= 0 && q.treeSlot < kDebrisInstances && debris_[q.treeSlot].live &&
+                             debris_[q.treeSlot].bornMs == q.treeBorn;
+        if (waiting || !fellStreamStump(ph, q.slot, nowMs, q.chunkVox)) stumpQueue_.push_back(q);
+    }
 }
 
 void World::drainShatterQueue(Physics &ph, double nowMs) {

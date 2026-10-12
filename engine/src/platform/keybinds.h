@@ -41,6 +41,7 @@ enum BindAct : int {
     kBindRecord,
     kBindHelp,
     kBindCoords,
+    kBindCraft,     // the crafting grid (user 2026-10-12)
     kBindFly,       // the dev keys from here down
     kBindConsole,
     kBindArcade,
@@ -59,6 +60,7 @@ inline Falcor::Input::Key bindDefault(int a) {
     case kBindRecord: return K::Enter;
     case kBindHelp: return K::F1;
     case kBindCoords: return K::F3;
+    case kBindCraft: return K::E;
     case kBindFly: return K::F;
     case kBindConsole: return K::T;
     case kBindArcade: return K::O;
@@ -68,8 +70,8 @@ inline Falcor::Input::Key bindDefault(int a) {
 
 // the settings file's name for each ("bind_<name>")
 inline const char *bindSaveName(int a) {
-    static const char *kNames[kBindActs] = {"sprint", "jump",  "crouch", "settings", "stack",   "editor",
-                                            "record", "help",  "coords", "fly",      "console", "arcade"};
+    static const char *kNames[kBindActs] = {"sprint", "jump", "crouch", "settings", "stack", "editor", "record",
+                                            "help",   "coords", "craft", "fly",     "console", "arcade"};
     return a >= 0 && a < kBindActs ? kNames[a] : "";
 }
 
@@ -93,6 +95,7 @@ inline const KeyLine kKeyList[] = {
     {nullptr, kBindJump, "jump", false},
     {nullptr, kBindCrouch, "crouch", false},
     {nullptr, kBindRecord, "record", false},
+    {nullptr, kBindCraft, "craft", false},   // (user 2026-10-12: "add this to the players keybind list")
     {"esc", -1, "menu", false},   // (the ladder is menu, free the cursor, quit -- listed as "menu", user 2026-10-07)
     {nullptr, kBindFly, "fly", true},
     {"shift+wheel", -1, "fly speed", true},

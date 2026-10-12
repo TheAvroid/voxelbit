@@ -56,6 +56,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <cmath>
 #include <cstdint>
@@ -160,6 +162,8 @@ class VideoEditor {
         conv_ = conv;
         audio_ = audio;
         nameFor_ = std::move(nameFor);
+        // the preview's NV12 pass, compiled at load: made on first use it cost the editor's first picture ~300 ms
+        nv12Pass_ = Falcor::ComputePass::create(device_, "v1/shaders/PreviewNv12.cs.slang", "main");
     }
 
     // -- A TAKE IS NOT A DOWNLOAD --------------------------------------------
@@ -276,6 +280,22 @@ class VideoEditor {
         seek(clips_[0].in);
     }
     void startExportNow() { startExport(); }
+    // ...and a drag on the timeline, for --edit-test's scrub (the panel's own Drag::Scrub, without a mouse)
+    void testScrubTo(int64_t f) {
+        if (drag_ == Drag::None) pause();
+        drag_ = Drag::Scrub;
+        testDrag() = true;   // drawTimeline would end a drag no mouse is holding
+        seek(f);
+    }
+    void testRelease() {
+        testDrag() = false;
+        drag_ = Drag::None;
+    }
+    static bool &testDrag() {
+        static bool on = false;
+        return on;
+    }
+    bool isPlaying() const { return playing_; }
 
     // -----------------------------------------------------------------------
     // The panel. `scale` is the window font scale -- 1 with the pixel face,
@@ -400,9 +420,56 @@ class VideoEditor {
         Falcor::ref<Falcor::Texture> tex;
     };
     std::vector<StripFrame> strip_;
-    std::vector<uint8_t> stripRgba_;
     bool dragging() const { return drag_ != Drag::None; }
-    void buildStrip(Falcor::RenderContext *ctx);
+    void buildStrip(Falcor::RenderContext *ctx);   // a finished tile from stripLoop into a texture, one a tick
+
+    // -- THE DECODERS, OFF THE RENDER THREAD (user 2026-10-12: "after recording, the video editor is insanely
+    //    laggy. investigate and fix") ------------------------------------------------------------------------
+    // Measured on a 3820x1990 take (1870 frames), all of it on the render thread before:
+    //
+    //     forward, one frame                      14.4 ms   (RGB32 through MF's video processor)
+    //     ONE frame back (seek + decode to it)     ~450 ms   (the keyframe is up to a second behind)
+    //     the filmstrip, on the preview's reader   9.8 s     (a strip frame, then the preview's seek back,
+    //                                                          sixteen times -- every quiet tick after opening)
+    //
+    // So the preview has its OWN reader on its own thread (previewLoop) that always works on the NEWEST frame
+    // asked for and drops a stale one partway, and while a drag is on it shows the keyframe at once and only
+    // then goes on to the exact frame. The filmstrip has another (stripLoop), below normal priority. The
+    // render thread posts what it wants and uploads what is finished -- it never decodes (the slice export's
+    // decodeTo still does, on reader_, where waiting is free).
+    struct Worker {
+        std::thread preview, strip;
+        std::mutex mu;
+        std::condition_variable cv;
+        bool stop = false;
+        int64_t want = -1;     // the newest frame the panel asked for
+        uint64_t seq = 0;      // ...bumped on every ask, so the same frame can be asked again
+        bool scrub = false;    // a drag is on: the keyframe now beats the exact frame later
+        std::vector<uint8_t> ready;   // the newest finished picture, BGRA at the take's size
+        int64_t readyIdx = -1;
+        bool fresh = false;
+        struct Tile {
+            int64_t src = 0;
+            int w = 0, h = 0;
+            std::vector<uint8_t> px;   // empty: the frame would not decode (a hole the draw skips)
+        };
+        std::vector<Tile> tiles;   // finished filmstrip frames, not yet textures
+    };
+    Worker dec_;
+    int64_t asked_ = -1;   // the frame last posted to dec_
+    // THE PREVIEW GOES UP AS NV12 and is turned into a picture on the GPU (shaders/PreviewNv12.cs.slang):
+    // 11.5 MB a frame into nv12Buf_ instead of 30 MB of BGRA through updateTextureData, which measured 10 ms
+    // median and 37 ms worst of render thread at 3820x1990. preview_ is then RGBA16Float, LINEAR -- what the
+    // _Srgb texture's sampler used to return.
+    Falcor::ref<Falcor::Buffer> nv12Buf_;
+    Falcor::ref<Falcor::ComputePass> nv12Pass_;
+    void showNv12(Falcor::RenderContext *ctx);
+    bool workersOn() const { return dec_.preview.joinable(); }
+    void startWorkers();
+    void stopWorkers();
+    void post(int64_t frame, bool scrub);
+    void previewLoop(std::string path);
+    void stripLoop(std::string path, int64_t frames);
     // The built frame nearest a source frame, or null.
     Falcor::Texture *stripNearest(int64_t src) const {
         Falcor::Texture *best = nullptr;
@@ -551,6 +618,7 @@ class VideoEditor {
         // preview uses, so the picture on screen is no longer what those
         // bytes hold -- and a snapshot reads them. Ask again.
         shown_ = -1;
+        asked_ = -1;
         if (!clips_.empty()) seek(clips_[0].in);
     }
 
@@ -564,6 +632,7 @@ class VideoEditor {
         if (!exp_.path.empty()) std::remove(exp_.path.c_str());
         exp_.reset();
         shown_ = -1;  // see finishExport
+        asked_ = -1;
         status_ = "export cancelled";
     }
 

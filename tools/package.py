@@ -225,7 +225,8 @@ def stage():
         if not os.path.exists(src):
             sys.exit('package: missing %s -- the manifest and the tree disagree' % src_rel)
         if os.path.isdir(src):
-            shutil.copytree(src, dst)
+            # (game/assets/playertd: the body baked from a TEARDOWN character -- proprietary, local only, never shipped)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns('playertd'))
             for dp, _, fn in os.walk(dst):
                 content += sum(os.path.getsize(os.path.join(dp, f)) for f in fn)
         else:

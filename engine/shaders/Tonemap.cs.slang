@@ -987,9 +987,22 @@ static const float kGlassAlpha = 0.5f;  // "50% transparent"
 static const float3 kGlassBody = float3(0.030f, 0.031f, 0.034f);
 static const float3 kGlassSeam = float3(0.10f, 0.10f, 0.11f);
 static const float3 kGlassSheen = float3(0.55f, 0.57f, 0.60f);
-float glassCover(float3 d, float tMax, out float3 tint)
+// GOLD GLASS (2026-10-12, user: "make the boxes gold but still transparent") -- the crafting grid's cells: the
+// menu text's gold hue (goldInk, 1 : 0.72 : 0.25) at the glass's own levels, as transparent as the grey.
+// A box asks for it with a NEGATIVE nz (its depth is |nz|) -- V2Glass has no spare field, and a new one
+// would change the constant buffer the live shader reload must keep.
+static const float3 kGoldGlassBody = float3(0.50f, 0.33f, 0.07f);
+static const float3 kGoldGlassSeam = float3(0.40f, 0.29f, 0.10f);
+static const float3 kGoldGlassSheen = float3(0.70f, 0.55f, 0.24f);
+// ...AND IT TINTS WHAT IS BEHIND IT, as coloured glass does: a 50% mix of a gold over the bright lake and sky
+// came out pale cream, so the gold glass FILTERS the light through it (the blue taken out, the goldInk hue)
+// and lays a thinner gold over that -- still clearly see-through
+static const float3 kGoldGlassFilter = float3(1.0f, 0.58f, 0.12f);   // (0.70 green read lime over the cyan lake)
+static const float kGoldGlassAlpha = 0.38f;
+float glassCover(float3 d, float tMax, out float3 tint, out float3 filter)
 {
     tint = float3(0.0f);
+    filter = float3(1.0f);
     float best = tMax;
     float a = 0.0f;
     for (int s = 0; s < int(gGlassCount); ++s)
@@ -1002,7 +1015,8 @@ float glassCover(float3 d, float tMax, out float3 tint)
         rd.x = abs(rd.x) < 1e-7f ? 1e-7f : rd.x;
         rd.y = abs(rd.y) < 1e-7f ? 1e-7f : rd.y;
         rd.z = abs(rd.z) < 1e-7f ? 1e-7f : rd.z;
-        const float3 h = float3(0.5f * g.n, 0.5f, 0.5f) * kGlassVoxM;
+        const bool gold = g.nz < 0.0f;
+        const float3 h = float3(0.5f * g.n, 0.5f * max(g.ny, 1.0f), 0.5f * max(abs(g.nz), 1.0f)) * kGlassVoxM;
         const float3 t0 = (-h - ro) / rd, t1 = (h - ro) / rd;
         const float3 tn = min(t0, t1), tf = max(t0, t1);
         const float tIn = max(max(tn.x, tn.y), tn.z), tOut = min(min(tf.x, tf.y), tf.z);
@@ -1024,8 +1038,10 @@ float glassCover(float3 d, float tMax, out float3 tint)
         const float3 nrm = ax == 0 ? g.right : (ax == 1 ? g.up : fw);
         const float k = 1.0f - abs(dot(d, nrm));
         const float fres = 0.04f + 0.96f * k * k * k * k * k;
-        tint = kGlassBody + kGlassSeam * line + kGlassSheen * fres;
-        a = kGlassAlpha;
+        tint = gold ? kGoldGlassBody + kGoldGlassSeam * line + kGoldGlassSheen * fres
+                    : kGlassBody + kGlassSeam * line + kGlassSheen * fres;
+        filter = gold ? kGoldGlassFilter : float3(1.0f);
+        a = gold ? kGoldGlassAlpha : kGlassAlpha;
     }
     return a;
 }
@@ -1106,10 +1122,10 @@ void main(uint3 tid: SV_DispatchThreadID)
         if (gGlassCount > 0u)
         {
             const float3 d = textRay(float2(tid.xy) + 0.5f);
-            float3 gt;
-            const float ga = glassCover(d, sceneZ / max(1e-4f, dot(d, gCamFwd)), gt);
+            float3 gt, gf;
+            const float ga = glassCover(d, sceneZ / max(1e-4f, dot(d, gCamFwd)), gt, gf);
             if (ga > 0.0f)
-                c = lerp(c, gt, ga);
+                c = lerp(c * gf, gt, ga);   // (gf: the gold glass's tint of what is behind it -- 1 for the grey)
         }
         float3 tint = float3(0.0f);
         const float cover = gTextCount > 0u ? textCover(int2(tid.xy), sceneZ, tint) : 0.0f;

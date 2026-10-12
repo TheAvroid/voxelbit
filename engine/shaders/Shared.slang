@@ -791,15 +791,18 @@ struct V2Holo
 // of `n` 10 cm voxels right of the knob, one voxel high and deep, centred on c along
 // `right`. The trace has no glass, so the tone map draws it after the denoiser, the
 // way it draws the words: see glassCover in Tonemap.cs.slang. n = 0 is off.
-static const int kGlassBoxes = 7;     // one a row -- kSliderRows on the host
+// one a slider row (kSliderRows on the host), then the crafting grid's nine cells (2026-10-12, user: "make
+// the voxels have the same properties as the transparent glass voxels on the right side of the slider")
+static const int kGlassBoxes = 7 + 9;
+static const int kGlassCraft0 = 7;
 struct V2Glass
 {
     float3 c;
-    float n;
+    float n;        // voxels along right
     float3 right;
-    float pad0;
+    float ny;       // ...along up (0: one) -- the crafting grid's 2 x 2 x 2 cells (2026-10-12)
     float3 up;
-    float pad1;
+    float nz;       // ...and along right x up (0: one); NEGATIVE: gold glass, |nz| deep (Tonemap glassCover)
 };
 
 // ---------------------------------------------------------------------------

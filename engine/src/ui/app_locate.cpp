@@ -147,6 +147,8 @@ auto ForestApp::lifeNames() -> const std::vector<LifeName> & {
         // the wolf breaks at 25 m, the others far closer. The BEAVER is a
         // waterside row -- it is only ever born within 15 m of the water.
         {"wolf",      "wolves",    Life::Wolf,      30.0f, kWoodBirch, false},
+        {"wolfpup",   "pup",       Life::WolfPup,   30.0f, kWoodBirch, false},
+        {"owl",       "owls",      Life::Owl,        8.0f, kWoodPine, false},
         {"beaver",    "beavers",   Life::Beaver,     9.0f, kWoodBirch, false},
         {"hare",      "snowshoe",  Life::Hare,      10.0f, kWoodBirch, false},
         {"chipmunk",  "chipmunks", Life::Chipmunk,   8.0f, kWoodBirch, false},
@@ -455,6 +457,7 @@ bool ForestApp::nearestLife(Life k, Vec3 *at) const {
         case Life::RedFox:    return bunnies_.nearestSkunk(kMarchRedFox, pos_, at, &d);
         case Life::Moose:     return bunnies_.nearestSkunk(kMarchMoose, pos_, at, &d);
         case Life::Wolf:      return bunnies_.nearestSkunk(kMarchWolf, pos_, at, &d);
+        case Life::WolfPup:   return bunnies_.nearestSkunk(kMarchWolfPup, pos_, at, &d);
         case Life::Beaver:    return bunnies_.nearestSkunk(kMarchBeaver, pos_, at, &d);
         case Life::Hare:      return bunnies_.nearestSkunk(kMarchHare, pos_, at, &d);
         case Life::Chipmunk:  return bunnies_.nearestSkunk(kMarchChipmunk, pos_, at, &d);
@@ -490,6 +493,7 @@ bool ForestApp::nearestLife(Life k, Vec3 *at) const {
         case Life::GreenMacaw: return birds_.nearestOf(kBirdGreenMacaw, pos_, at, &d);
         case Life::Cockatoo:  return birds_.nearestOf(kBirdCockatoo, pos_, at, &d);
         case Life::Hummingbird: return birds_.nearestOf(kBirdHummingbird, pos_, at, &d);
+        case Life::Owl:       return birds_.nearestOf(kBirdOwl, pos_, at, &d);
         case Life::Firefly:   return critters_.nearestFirefly(pos_, at, &d);
         case Life::Ant:       return critters_.nearestAnt(pos_, at, &d);
         case Life::Fly:       return critters_.nearestFly(pos_, at, &d);
@@ -549,6 +553,9 @@ bool ForestApp::nearestLife(Life k, Vec3 *at) const {
 bool ForestApp::nearestHive(Vec3 *at) const {
     std::vector<Vec3> hives;
     world_.decorNear(5, pos_, 260.0f, &hives);
+    // ...AND THE STREAMED MAP'S, hung on the lidar trees (TreeStream::hivesNear, 2026-10-12)
+    if (clip_.ok)
+        trees_.hivesNear(clip_.originX + pos_.x, clip_.originZ + pos_.z, 260.0f, clip_.originX, clip_.originZ, &hives);
     float best = 1e30f;
     for (const Vec3 &h : hives) {
         const float dx = h.x - pos_.x, dz = h.z - pos_.z;

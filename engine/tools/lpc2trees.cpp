@@ -281,6 +281,11 @@ std::string gSrc = "utm";   // ...or merc
 float gMinH = 2.0f;
 bool gAssumeUtm = false;
 bool gUtmBlock = false;          // --utm-block E0 N1: see Xform::utmBlock
+// --utm-zone N: THE BLOCK'S OWN ZONE (2026-10-12, user: "im noticing trees are not here"): with --utm-block the block is
+// one UTM grid (geobake's) -- Tahoe's is zone 10 across all 40 km -- but the zone was taken from each WINDOW's own
+// longitude, so every window east of -120 deg called itself zone 11, put each point ~38 km off and kept none: the
+// Nevada shore and the Carson Range came out with no trees, shrubs or rocks at all. 0: from the longitude, as before.
+int gUtmZone = 0;
 double gUtmE0 = 0, gUtmN1 = 0;   // see the zone check where a tile is read
 double gZUnit = 1.0;
 
@@ -855,6 +860,7 @@ int main(int argc, char **argv) {
         else if (s == "--origin" && a + 2 < argc) { originX = std::atof(argv[++a]); originZ = std::atof(argv[++a]); }
         else if (s == "--assume-utm") gAssumeUtm = true;
         else if (s == "--utm-block" && a + 2 < argc) { gUtmE0 = std::atof(argv[++a]); gUtmN1 = std::atof(argv[++a]); gUtmBlock = true; }
+        else if (s == "--utm-zone" && a + 1 < argc) gUtmZone = std::atoi(argv[++a]);
         else if (s == "--src" && a + 1 < argc) gSrc = argv[++a];
         else if (s == "--canopy" && a + 1 < argc) {
             std::fill(canopy, canopy + 256, false);
@@ -903,7 +909,7 @@ int main(int argc, char **argv) {
     std::sort(lazs.begin(), lazs.end());
     // The block's own zone, from its centre (Tahoe 10, the Boundary Waters 15);
     // refused per tile below if the WKT says otherwise.
-    const int zone = int(std::floor((lon0 + 180.0) / 6.0)) + 1;
+    const int zone = gUtmZone > 0 ? gUtmZone : int(std::floor((lon0 + 180.0) / 6.0)) + 1;   // (--utm-zone: see gUtmZone)
     Xform X;
     if (gSrc == "ct-ftus") {   // EPSG 6434: LCC 41 12' / 41 52', origin 40 50' -72 45', FE 1,000,000 ftUS, FN 500,000
         X.utm.kind = 1, X.utm.unit = kFtUS;

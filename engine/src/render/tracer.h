@@ -519,6 +519,9 @@ class Tracer {
         heldShown_ = show;
         heldWhich_ = which;
     }
+    // THE LEFT HAND IS DRAWN (World::setOffHandInstance, the torch): it carries MASK_HELD too, so the camera's
+    // held trace has to run for it even with the right hand empty -- see heldOn
+    bool offHandOn = false;
 
     const Falcor::ref<Texture> &display() const { return display_; }
 

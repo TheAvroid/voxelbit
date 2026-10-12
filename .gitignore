@@ -163,6 +163,12 @@ engine/tools/rockybridge/build.log
 # BONSAIENCE's scan of an Omiya Bonsai Art Museum tree. NO licence was found,
 # so it stays out of this public repo and out of the installer.
 source/bonsai/
+# 2026-10-12: Microsoft Rocketbox avatar + clips + 2K textures (MIT, ~45 MB) -- tools/bake_player.py
+source/player/rocketbox/
+# 2026-10-12: a TEARDOWN player character (Tuxedo Labs, proprietary -- copied from the user's own Steam install) and
+# the body baked from it: LOCAL ONLY, never in this repo, never in the installer (tools/package.py skips it too)
+source/player/teardown/
+game/assets/playertd/
 
 # 2026-09-30: the soundscape beds and calls (game/sound/nature/) are cut from the
 # Sonniss GDC Game Audio Bundles. Their licence allows use in a game, commercially

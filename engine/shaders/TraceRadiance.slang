@@ -601,7 +601,9 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // is no box to test a surface point against. v1 needs one -- its mammals
     // are stamped into the world grid and have no instance to hang this on --
     // and most of the size of its hit-flash block is that box being got right.
-    if (inst.hurt > 0.0f) h.mat.albedo = kHurtRed;
+    // ...A DEEP, SOLID RED (user 2026-10-12: "the item will flash a solid red brefly") -- kHurtRed itself is a
+    // full-strength red, and lit by the sun it blew out to salmon
+    if (inst.hurt > 0.0f) h.mat.albedo = kHurtRed * 0.14f;   // (0.32 still read coral in the sun)
 
     // Foliage is thin enough to light from behind, so its faces are treated as
     // two-sided: turn the normal to the viewer rather than letting a backfacing

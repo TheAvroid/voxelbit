@@ -545,6 +545,13 @@ int HeldItem::consumeSelected() {
             return gone;
         }
     }
+    // NOTHING LEFT: the bare arm (setBare), Minecraft's empty hand -- the slot is not carried, so the wheel still
+    // skips it and the next pickup takes the hand (give)
+    if (bareTool_ >= 0) {
+        sel_ = bareTool_;
+        swapT0_ = nowMs_;
+        return gone;
+    }
     shown = false;  // an empty hand
     return gone;
 }
@@ -571,7 +578,7 @@ void HeldItem::give(int tool) {
     if (!stacks(tool)) pile = 1;
     t.stack = t.carried ? (stacks(tool) ? mini(kStackMax, t.stack + pile) : 1) : pile;
     tools_[size_t(tool)].carried = true;
-    if (!shown) {
+    if (!shown || sel_ == bareTool_ || !tools_[size_t(sel_)].carried) {   // ...or only the bare arm in it
         sel_ = tool;
         swapT0_ = nowMs_;
         shown = true;
@@ -705,7 +712,7 @@ int HeldItem::model() const {
     // keeps its own model until it has left, which is the whole of why the
     // change of geometry is no longer something an upscaler ever sees.
     const Tool &t = tools_[size_t(drawnTool())];
-    if (t.models.empty()) return -1;
+    if (t.models.empty()) return t.bare;   // the empty hand's bare arm, or nothing
     // -- A FOOD SHOWS HOW MUCH OF IT IS LEFT ---------------------------
     //
     // Picked from the bite's PROGRESS rather than from a frame clock of
@@ -1100,6 +1107,49 @@ auto HeldItem::xform(const V6Camera &cam, float bobPhase, float bobAmp) const ->
     const float ay0 = tool.anchor[1] >= 0.0f ? tool.anchor[1] : 0.5f * float(tool.sy);
     const float az0 = tool.anchor[2] >= 0.0f ? tool.anchor[2] : 0.5f * float(tool.sz);
     const Vec3 corner = centre - (colX * ax0 + colY * ay0 + colZ * az0);
+    out.tx = corner.x;
+    out.ty = corner.y;
+    out.tz = corner.z;
+    return out;
+}
+
+auto HeldItem::offHandXform(const V6Camera &cam, float bobPhase, float bobAmp, const HeldPose &pose, int sx, int sy,
+                            int sz) const -> HeldXform {
+    HeldXform out;
+    out.show = true;
+    // the right hand's bob and breath (see xform), the stride mirrored so the two hands swing against each other
+    const float ms = float(nowMs_);
+    const float hx = pose.x + (-sinf(bobPhase) * 0.300f * bobAmp +
+                               (sinf(ms * 0.0011f + 0.4f) * 0.0138f + sinf(ms * 0.00067f + 2.3f) * 0.0078f) * live_) *
+                                  sway;
+    const float hy = pose.y + (-fabsf(cosf(bobPhase)) * 0.112f * bobAmp +
+                               (sinf(ms * 0.0015f + 2.1f) * 0.0138f + sinf(ms * 0.00083f) * 0.0072f) * live_) *
+                                  sway;
+    const float hz = pose.z;
+    const float cy = cosf(pose.yaw), sy0 = sinf(pose.yaw);
+    const float cp = cosf(pose.pitch), sp = sinf(pose.pitch);
+    const float cr = cosf(pose.roll), sr = sinf(pose.roll);
+    const Vec3 ax(cr * cy, sr * cp + cr * sy0 * sp, sr * sp - cr * sy0 * cp);
+    const Vec3 ay(-sr * cy, cr * cp - sr * sy0 * sp, cr * sp + sr * sy0 * cp);
+    const Vec3 az(sy0, -cy * sp, cy * cp);
+    const Vec3 anchor(hx * VOXEL_M, hy * VOXEL_M, hz * VOXEL_M);
+    const float voxel = pose.scale * VOXEL_M;
+    const Vec3 cu(cam.u.x, cam.u.y, cam.u.z);
+    const Vec3 cv(cam.v.x, cam.v.y, cam.v.z);
+    const Vec3 cw(cam.w.x, cam.w.y, cam.w.z);
+    const float iz = 1.0f / maxf(1.0f, viewZoom);
+    auto toWorldDir = [&](const Vec3 &v) { return cu * (v.x * iz) + cv * (v.y * iz) + cw * v.z; };
+    // the model's y is the pose's third axis -- see xform
+    const Vec3 colX = toWorldDir(ax) * voxel;
+    const Vec3 colY = toWorldDir(az) * voxel;
+    const Vec3 colZ = toWorldDir(ay) * voxel;
+    out.m[0] = colX.x; out.m[1] = colY.x; out.m[2] = colZ.x;
+    out.m[3] = colX.y; out.m[4] = colY.y; out.m[5] = colZ.y;
+    out.m[6] = colX.z; out.m[7] = colY.z; out.m[8] = colZ.z;
+    out.cam = anchor;
+    const Vec3 eye(cam.pos.x, cam.pos.y, cam.pos.z);
+    const Vec3 corner = eye + toWorldDir(anchor) -
+                        (colX * (0.5f * float(sx)) + colY * (0.5f * float(sy)) + colZ * (0.5f * float(sz)));
     out.tx = corner.x;
     out.ty = corner.y;
     out.tz = corner.z;

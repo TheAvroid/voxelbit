@@ -61,6 +61,17 @@ namespace {
 //   rev 2  no stem rings (plantgen kShroomRings, user: "can you remove that")
 constexpr int kMushGenRev = 2;
 int gMushBuiltRev = 0;
+// ...KEPT IN THE PROCESS'S ENVIRONMENT TOO (user 2026-10-12: "the mushroom are currently broken again ( the pallete
+// colors)"): a live reload of this file gives it a fresh gMushBuiltRev of 0, so EVERY reload regrew the mushrooms
+// (2.3 s) -- and the regrow was what broke their colours (see update). The environment outlives the reload.
+static int mushBuiltRev() {
+    const char *e = std::getenv("V2_MUSH_BUILT_REV");
+    return e ? std::atoi(e) : gMushBuiltRev;
+}
+static void setMushBuiltRev(int rev) {
+    gMushBuiltRev = rev;
+    _putenv_s("V2_MUSH_BUILT_REV", std::to_string(rev).c_str());
+}
 // one variant of one species, on the seeds of the look picked (recordings/0_forest_mushrooms_generated)
 VoxModel mushModel(int sp, int i) {
     return plantgen::plBuildChecked(0x5A00u + uint32_t(sp), uint32_t(i),
@@ -105,7 +116,8 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k) {
     out.clear();
     const int rx = int(k >> 32), rz = int(int32_t(uint32_t(k)));
     const double x0 = rx * double(kRegionM), z0 = rz * double(kRegionM);
-    const DemTiles::View v = ground.viewWorld(x0 - 1.0, z0 - 1.0, x0 + kRegionM + 1.0, z0 + kRegionM + 1.0);
+    // (21 m of margin: the peaks' snow reads the slope 20 m round a flower)
+    const DemTiles::View v = ground.viewWorld(x0 - 21.0, z0 - 21.0, x0 + kRegionM + 21.0, z0 + kRegionM + 21.0);
     if (v.w <= 0) return;
     for (int j = 0; j < int(kRegionM); ++j)
         for (int i = 0; i < int(kRegionM); ++i) {
@@ -131,6 +143,7 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k) {
                 p *= std::clamp((colony - 0.35f) * 5.0f, 0.0f, 2.0f);   // 0 outside a colony, x2 at its heart
             }
             if (u >= p) continue;
+            if (ground.peakSnowAt(v, x, z) >= 0.05f) continue;   // none in the peaks' snow
             // the colony's two kinds, from what this ground grows
             const float pick = flNoise(x, z, 21.0, 0x5BEC1u);
             static const int kDry[3] = {4, 4, 5}, kMeadow[6] = {3, 3, 0, 2, 5, 4}, kAspenFl[4] = {3, 3, 2, 5}, kWood[2] = {2, 1};
@@ -144,6 +157,13 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k) {
             out.push_back(r);
         }
 }
+
+namespace {
+std::string gHivePath;          // enableHives: v1.6's beehive.vox
+bool gHiveTreesShown = true;    // the trees' switch the hives were last placed under (update)
+}
+
+void TreeStream::enableHives(const std::string &voxPath) { gHivePath = voxPath; }
 
 void TreeStream::enableMushrooms(const std::string &dir) {
     if (!ok || std::getenv("V2_NO_MUSHROOMS")) return;
@@ -174,7 +194,7 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
     const std::vector<Rec> &trees = it->second;
     double x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30;
     for (const Rec &t : trees) x0 = std::min(x0, double(t.x)), z0 = std::min(z0, double(t.z)), x1 = std::max(x1, double(t.x)), z1 = std::max(z1, double(t.z));
-    const DemTiles::View v = ground.viewWorld(x0 - 8.0, z0 - 8.0, x1 + 8.0, z1 + 8.0);
+    const DemTiles::View v = ground.viewWorld(x0 - 27.0, z0 - 27.0, x1 + 27.0, z1 + 27.0);   // (+20 m: the peaks' snow)
     if (v.w <= 0) return;
     constexpr float kMushTroopP = 0.10f;
     for (const Rec &t : trees) {
@@ -201,6 +221,7 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
             ang += (step0 + 1.0f * float((hm >> 8) & 255u) / 255.0f) / rr;
             const int cls = v.cover(x, z) >> 4;
             if (cls != 1 && cls != 8) continue;
+            if (ground.peakSnowAt(v, x, z) >= 0.05f) continue;   // none in the peaks' snow
             const float age = std::clamp(stage + 0.5f * (float((hm >> 16) & 255u) / 255.0f - 0.5f), 0.0f, 0.999f);
             Rec r;
             r.x = float(x), r.z = float(z), r.h = 0.0f, r.r = 0.0f;
@@ -208,6 +229,30 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
             r.sp = uint8_t(std::min(mushCount_[sp] - 1, int(age * float(mushCount_[sp]))));
             out.push_back(r);
         }
+    }
+    // ...AND v1.6's BEEHIVES (see enableHives): on the trunk's side, under the crown -- its height
+    // in r.h (fill hangs it there), its tree's index in the region in r.r (hidden when that tree falls)
+    int hiveKind = -1;
+    for (size_t q = 0; q < kinds_.size() && hiveKind < 0; ++q)
+        if (kinds_[q].group == kHiveGroup) hiveKind = int(q);
+    if (hiveKind < 0) return;
+    for (size_t ti = 0; ti < trees.size(); ++ti) {
+        const Rec &t = trees[ti];
+        const uint32_t h = flHash(int(std::lround(t.x * 10.0f)), int(std::lround(t.z * 10.0f)), 0xB33Eu);
+        const bool aspen = t.group == kAspen;
+        if (aspen ? (t.h < 6.0f || float(h & 4095u) / 4095.0f >= kHiveAspenP)
+                  : (t.group != kConifer || t.h < 12.0f || (h % uint32_t(kHiveConiferN)) != 0u))
+            continue;
+        if ((v.cover(t.x, t.z) >> 4) == 5) continue;   // (no tree stands on the lake -- see fill)
+        const float trunkR = std::clamp(0.012f * t.h, 0.08f, 0.6f);
+        const float ang = 6.2831853f * float((h >> 12) & 1023u) / 1023.0f;
+        const float off = trunkR + 0.18f;   // pressed to the bark
+        Rec r;
+        r.x = float(double(t.x) + off * std::cos(ang)), r.z = float(double(t.z) + off * std::sin(ang));
+        r.h = std::clamp((aspen ? 0.40f : 0.30f) * t.h, 2.4f, 7.0f) * (0.85f + 0.3f * float((h >> 22) & 255u) / 255.0f);
+        r.r = float(ti);
+        r.group = kHiveGroup;
+        out.push_back(r);
     }
 }
 
@@ -445,6 +490,11 @@ uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
 void TreeStream::loadModels(World &world) {
     const auto t0 = std::chrono::steady_clock::now();
     const std::vector<VoxModel> pines = generatePines(0x9A1E5EEDu);
+    // ...AND EACH PINE SNOW-DRESSED (see snowModel_), meshed beside the bare ones
+    std::vector<VoxModel> snowy;
+    if (!(std::getenv("V2_TREE_SNOW") && std::atoi(std::getenv("V2_TREE_SNOW")) == 0))
+        for (int i = 0; i < pinegen::kPgLiveCount && i < int(pines.size()); ++i)
+            snowy.push_back(pgSnowDressed(pines[size_t(i)], 0x5A0B0000u + uint32_t(i)));
     std::vector<VoxModel> kitSrc;   // the trees' voxels, for their sway kits (buildKits)
     std::vector<int> kitKind;
     // ONE GPU WAIT FOR EVERY MODEL (2026-10-11, the boot pass): addFlyerModel outside a batch builds,
@@ -453,6 +503,7 @@ void TreeStream::loadModels(World &world) {
     {   // ...AND THEIR VOXELS AND MESHES ON EVERY CORE (World::beginFlyerDefer)
         std::vector<const VoxModel *> pre;
         for (const VoxModel &m : pines) pre.push_back(&m);
+        for (const VoxModel &m : snowy) pre.push_back(&m);
         world.beginFlyerDefer(pre);
     }
     for (int i = 0; i < pinegen::kPgLiveCount && i < int(pines.size()); ++i) {
@@ -477,6 +528,15 @@ void TreeStream::loadModels(World &world) {
         }
         kindOfModel_[k.model] = int(kinds_.size());
         kitSrc.push_back(pines[size_t(i)]), kitKind.push_back(int(kinds_.size()));
+        {   // ...and its snowy copy, standing where the bare one does (the cap grows it upward only)
+            int ssx = 0, ssy = 0, ssz = 0, sm = -1;
+            if (i < int(snowy.size()))
+                sm = world.addFlyerModel(snowy[size_t(i)], "pine snow " + std::to_string(i), &ssx, &ssy, &ssz,
+                                         /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
+            if (sm >= 0 && (ssx != k.sx || ssz != k.sz)) sm = -1;   // a footprint that moved would shift the tree
+            snowModel_.resize(kinds_.size() + 1, -1);
+            snowModel_[kinds_.size()] = sm;
+        }
         kinds_.push_back(k);
     }
     {
@@ -628,6 +688,26 @@ void TreeStream::loadModels(World &world) {
             }
         }
     }
+    // v1.6's BEEHIVE (see enableHives): one model, still -- no kit, no column tops
+    bool hive = false;
+    if (lay_[kMushL].on && !gHivePath.empty()) {
+        VoxModel vm;
+        std::string err;
+        if (voxLoad(gHivePath, &vm, &err)) {
+            Kind k;
+            k.group = kHiveGroup;
+            k.model = world.addFlyerModel(vm, "beehive", &k.sx, &k.sy, &k.sz, /*keepVoxels=*/false, World::kLifeMatch,
+                                          /*avoidFoliage=*/false);
+            if (k.model >= 0) {
+                k.hM = float(k.sy) * VOXEL_M;
+                k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
+                kinds_.push_back(k);
+                hive = true;
+            }
+        } else {
+            std::printf("  beehives OFF: %s\n", err.c_str());
+        }
+    }
     world.endFlyerDefer();
     world.endFlyerBatch();
     buildKits(world, kitSrc, kitKind);
@@ -636,9 +716,11 @@ void TreeStream::loadModels(World &world) {
         if (kinds_[i].kitBase >= 0) kindOfModel_[kinds_[i].kitBase] = int(i);
     }
     if (nFlower) std::printf("  flowers  %d of v1.6's flower models, grown from the cover to %.0f m\n", nFlower, double(lay_[kFlowerL].radius));
-    if (nMush) gMushBuiltRev = kMushGenRev;   // grown by this revision (see kMushGenRev)
+    if (nMush) setMushBuiltRev(kMushGenRev);   // grown by this revision (see kMushGenRev)
     if (nMush) std::printf("  mushrooms %d models (fly agaric %d, spring king %d, slippery jack %d, honey tuft %d), under the lidar conifers to %.0f m\n",
                            nMush, mushCount_[0], mushCount_[1], mushCount_[2], mushCount_[3], double(lay_[kMushL].radius));
+    if (hive) std::printf("  beehives v1.6's hive on one aspen in %d and one conifer in %d\n", int(std::lround(1.0f / kHiveAspenP)),
+                          kHiveConiferN);
     if (nRock) std::printf("  rocks    %d boulders grown (stonegen's library) for the lidar's rocks\n", nRock);
     if (nAspen) std::printf("  trees    %d aspen models for %d lidar crowns in aspen stands\n", nAspen, aspens_);
     if (nShrub) std::printf("  shrubs   %d shrub models (Colorado set%s)\n", nShrub, sierra_ ? " + the Sierra's chaparral" : "");
@@ -695,7 +777,9 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
     if (rs.empty() || kinds_.empty()) return;
     double x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30;
     for (const Rec &r : rs) x0 = std::min(x0, double(r.x)), z0 = std::min(z0, double(r.z)), x1 = std::max(x1, double(r.x)), z1 = std::max(z1, double(r.z));
-    const double pad = layer == kRockL ? 6.0 : 1.0;   // a rock's footprint reaches a few metres out
+    // (a rock's footprint reaches a few metres out; a tree's foot asks the peaks' snow, which reads the
+    //  slope 20 m round it -- ClipGround::peakSnowAt)
+    const double pad = layer == kRockL ? 6.0 : layer == kTreeL ? 21.0 : 1.0;
     const DemTiles::View v = ground.viewWorld(x0 - pad, z0 - pad, x1 + pad, z1 + pad);
     static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
     if (layer == kRockL) rockNearDirty_ = true;
@@ -789,6 +873,16 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
         // a FLY AGARIC's foot one voxel in the ground (the scan's stem ends at its ground line), so
         // no rounding of the ground leaves daylight under it
         if (layer == kMushL) y -= VOXEL_M;
+        // A BEEHIVE hangs on its tree's trunk (genMushrooms) -- and is not there while its tree is not:
+        // the trees switched off, or that one felled (fellStreamed hides it as it falls)
+        if (layer == kMushL && r.group == kHiveGroup) {
+            const auto wk = workedOf_.find(TreeId{k, int32_t(r.r)});
+            if (!shown_[kTreeL] || (wk != workedOf_.end() && worked_[size_t(wk->second)].felled)) {
+                slots_[size_t(a.start + i)] = World::TreeSlot{};
+                continue;
+            }
+            y += r.h;
+        }
         // A FLOWER ABOVE THE GRASS (2026-10-10: v1.6's flowers stood buried to the head in
         // the 20-50 cm strands): it stands on the blades round it -- the tallest of the 3 x 3
         // columns at its root, less one, so its stem's foot is among them. Where there are
@@ -810,6 +904,10 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
         }
         World::TreeSlot &t = slots_[size_t(a.start + i)];
         t.model = kd.model;
+        // A PINE IN THE PEAKS' SNOW wears its snow-dressed copy (snowModel_), as v1.6's did
+        if (layer == kTreeL && size_t(best) < snowModel_.size() && snowModel_[size_t(best)] >= 0 &&
+            ground.peakSnowAt(v, r.x, r.z) >= 0.05f)
+            t.model = snowModel_[size_t(best)];
         t.turn = uint8_t((uint32_t(std::lround(r.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(r.z * 10.0f))) >> 30);
         // the model's corner, so its middle stands on the trunk point after the turn
         const float hx = 0.5f * float(kd.sx) * VOXEL_M, hz = 0.5f * float(kd.sz) * VOXEL_M;
@@ -837,10 +935,23 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
         if (layer != kTreeL) continue;
         Trunk &tk = trunks_[size_t(a.start + i)];
         tk.x = r.x, tk.z = r.z, tk.y = groundY;   // the trunk stands from the ground, not the planted foot
-        tk.top = groundY + 0.5f * kd.hM;
+        // (at least a swing's height: half a sapling's height was under the chest, and the axe went over it -- user
+        //  2026-10-12, "the axe is not working consistently on every tree"; /axetest found every miss a young pine)
+        tk.top = groundY + std::max(0.5f * kd.hM, std::min(kd.hM, 2.2f));
         tk.r = trunkR;
         trunkGrid_[cellKey(int(std::floor(r.x / kTrunkCellM)), int(std::floor(r.z / kTrunkCellM)))].push_back(a.start + i);
     }
+}
+
+// THE AXE'S KIND OF A SNOW-DRESSED PINE (snowModel_): its bare pine's -- it is kept out of kindOfModel_
+// (no flutter kit, no perch), and without this its trunk carried no tree and the axe did nothing to it
+// (user 2026-10-12: "the axe isnt working any more on trees"). The carve regrows the bare pine: the
+// first blow knocks its snow off.
+static int snowKindOf(const std::vector<int> &snowModel, int model) {
+    if (model < 0) return -1;
+    for (size_t i = 0; i < snowModel.size(); ++i)
+        if (snowModel[i] == model) return int(i);
+    return -1;
 }
 
 void TreeStream::trunksNear(double wx, double wz, float radiusM, double originX, double originZ, float datumY,
@@ -871,6 +982,7 @@ void TreeStream::trunksNear(double wx, double wz, float radiusM, double originX,
                     const auto km = kindOfModel_.find(sl.model);
                     if (km != kindOfModel_.end()) kind = km->second;
                     else if (const int h = findHandle(s); h >= 0) kind = worked_[size_t(h)].kind;
+                    else kind = snowKindOf(snowModel_, sl.model);
                 }
                 if (kind >= 0 && kinds_[size_t(kind)].genKind >= 0) {
                     const Kind &kd = kinds_[size_t(kind)];
@@ -965,6 +1077,62 @@ void TreeStream::mushroomsNear(double wx, double wz, float radiusM, double origi
                 so.bouncy = true;      // ...and landing on one throws you back up
                 so.modelKind = 3;      // v1.6's mushroom kind (the tools call it soft)
                 out->push_back(so);
+            }
+        }
+}
+
+// THE BEES' HIVES AND FLOWERS (see enableHives), LOCAL to the ground's origin as the bees fly. A hive
+// is handed as v1.6's decor was -- its corner, kBeeHiveHalfM (0.25 m) under its middle on each axis --
+// and a flower at its foot (the bees take kBeeBloomLiftM over it). Only what is drawn: a hidden layer,
+// an empty slot (a felled tree's hive), a region not in, give nothing.
+void TreeStream::hivesNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const {
+    out->clear();
+    const Layer &L = lay_[kMushL];
+    if (!ok || !L.on || !shown_[kMushL] || !shown_[kTreeL]) return;
+    const int rx0 = int(std::floor((wx - radiusM) / kRegionM)), rx1 = int(std::floor((wx + radiusM) / kRegionM));
+    const int rz0 = int(std::floor((wz - radiusM) / kRegionM)), rz1 = int(std::floor((wz + radiusM) / kRegionM));
+    for (int rz = rz0; rz <= rz1; ++rz)
+        for (int rx = rx0; rx <= rx1; ++rx) {
+            const int64_t kk = key(rx, rz);
+            const auto ai = L.active.find(kk);
+            const auto ri = L.regions.find(kk);
+            if (ai == L.active.end() || ri == L.regions.end()) continue;
+            const std::vector<Rec> &rs = ri->second;
+            for (int i = 0; i < ai->second.n && i < int(rs.size()); ++i) {
+                const Rec &r = rs[size_t(i)];
+                if (r.group != kHiveGroup) continue;
+                const double dx = double(r.x) - wx, dz = double(r.z) - wz;
+                if (dx * dx + dz * dz > double(radiusM) * double(radiusM)) continue;
+                const int s = ai->second.start + i;
+                if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) continue;
+                const auto km = kindOfModel_.find(slots_[size_t(s)].model);
+                const float hM = km != kindOfModel_.end() ? kinds_[size_t(km->second)].hM : 0.5f;
+                out->push_back(Vec3(float(double(r.x) - originX) - 0.25f, slots_[size_t(s)].y + 0.5f * hM - 0.25f,
+                                    float(double(r.z) - originZ) - 0.25f));
+            }
+        }
+}
+
+void TreeStream::bloomsNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const {
+    out->clear();
+    const Layer &L = lay_[kFlowerL];
+    if (!ok || !L.on || !shown_[kFlowerL]) return;
+    const int rx0 = int(std::floor((wx - radiusM) / kRegionM)), rx1 = int(std::floor((wx + radiusM) / kRegionM));
+    const int rz0 = int(std::floor((wz - radiusM) / kRegionM)), rz1 = int(std::floor((wz + radiusM) / kRegionM));
+    for (int rz = rz0; rz <= rz1; ++rz)
+        for (int rx = rx0; rx <= rx1; ++rx) {
+            const int64_t kk = key(rx, rz);
+            const auto ai = L.active.find(kk);
+            const auto ri = L.regions.find(kk);
+            if (ai == L.active.end() || ri == L.regions.end()) continue;
+            const std::vector<Rec> &rs = ri->second;
+            for (int i = 0; i < ai->second.n && i < int(rs.size()); ++i) {
+                const Rec &r = rs[size_t(i)];
+                const double dx = double(r.x) - wx, dz = double(r.z) - wz;
+                if (dx * dx + dz * dz > double(radiusM) * double(radiusM)) continue;
+                const int s = ai->second.start + i;
+                if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) continue;
+                out->push_back(Vec3(float(double(r.x) - originX), slots_[size_t(s)].y, float(double(r.z) - originZ)));
             }
         }
 }
@@ -1654,6 +1822,7 @@ void TreeStream::sway(World &world, const Vec3 &eye, double originX, double orig
             const std::vector<Rec> &rs = rit->second;
             for (int i = 0; i < kv.second.n && i < int(rs.size()); ++i) {
                 const Rec &r = rs[size_t(i)];
+                if (r.group == kHiveGroup) continue;   // a beehive hangs still on its trunk
                 const double ex = double(r.x) - wx, ez = double(r.z) - wz;
                 if (ex * ex + ez * ez > double(reachM) * double(reachM)) continue;
                 const int s = kv.second.start + i;
@@ -1863,8 +2032,8 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     // grower as it is now, and every mushroom region gives its slots back -- the loop below fills them
     // again, nearest first, with the new models (a frame or two). The old models stay in the World,
     // unused; an old column-top array is let go of, never freed, as a walk may still hold it this frame.
-    if (lay_[kMushL].on && gMushBuiltRev != kMushGenRev && !std::getenv("V2_MUSHROOM_SCAN")) {
-        gMushBuiltRev = kMushGenRev;
+    if (lay_[kMushL].on && mushBuiltRev() != kMushGenRev && !std::getenv("V2_MUSHROOM_SCAN")) {
+        setMushBuiltRev(kMushGenRev);
         const auto m0 = std::chrono::steady_clock::now();
         shrubOpenClose(world, 1e12, 1e12);   // every open kit closed (they reopen on the next pick)
         std::vector<VoxModel> kitSrc;
@@ -1892,6 +2061,15 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         buildKits(world, kitSrc, kitKind);
         for (int q : kitKind)
             if (kinds_[size_t(q)].kitBase >= 0) kindOfModel_[kinds_[size_t(q)].kitBase] = q;
+        // ...AND THEIR OWN COLOUR TABLES. The palette is full, so a mushroom's colours are PRIVATE -- and a model born
+        // after the load's assignModelTables kept matBase 0 and read them out of the wood's table: the "broken
+        // palette" (as the steak's green, 2026-09-20). Idempotent; it uploads.
+        int hadNone = 0, noTable = 0;   // (before and after -- the log line below)
+        for (int q : kitKind)
+            if (world.flyerMatBase(kinds_[size_t(q)].model) == 0u) ++hadNone;
+        world.assignModelTables();
+        for (int q : kitKind)
+            if (world.flyerMatBase(kinds_[size_t(q)].model) == 0u) ++noTable;
         Layer &L = lay_[kMushL];
         for (const auto &kv : L.active) {
             freeBlock(L, kv.second.start, kv.second.n);
@@ -1900,7 +2078,8 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         }
         L.active.clear();
         changed = true;
-        std::printf("  mushrooms regrown live: %d models (grower rev %d) in %.0f ms\n", regrown, kMushGenRev,
+        std::printf("  mushrooms regrown live: %d models (grower rev %d), %d without a colour table (%d before the assign), in %.0f ms\n",
+                    regrown, kMushGenRev, noTable, hadNone,
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - m0).count());
         std::fflush(stdout);
     }
@@ -1913,6 +2092,15 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         changed = all = true;
     }
     lay_[kTreeL].radius = radius_;
+    // THE TREES SWITCHED ON OR OFF: the beehives hung on them come or go with them (see fill)
+    if (shown_[kTreeL] != gHiveTreesShown) {
+        gHiveTreesShown = shown_[kTreeL];
+        for (const auto &kv : lay_[kMushL].active) {
+            fill(ground, kMushL, kv.first, kv.second);
+            dirty.push_back({kv.second.start, kv.second.start + kv.second.n});
+            changed = true;
+        }
+    }
     for (int li = 0; li < kLayers; ++li) {
         Layer &L = lay_[li];
         if (!L.on) continue;
@@ -1920,12 +2108,20 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         int &count = isTree ? activeTrees : li == kShrubL ? activeShrubs : li == kRockL ? activeRocks
                    : li == kMushL ? activeMushrooms : activeFlowers;
         // THE REGIONS WANTED: every one whose middle is within the layer's radius
+        // -- ...OR, FOR THE SHORT-RANGE LAYERS, ANY OF IT (user 2026-10-12: "ive seen brown mushrooms
+        //    dissapear from the field"): the mushrooms' 160 m and the flowers' 140 m are less than a
+        //    256 m region's half-diagonal (181 m), so near a region's corner the region you stood in
+        //    went out by the middle rule -- every mushroom round you vanished, a few metres off, and
+        //    came back a step later. These take the region's NEAREST point instead.
+        const bool nearest = li == kMushL || li == kFlowerL;
         const int r = int(std::ceil(L.radius / kRegionM)) + 1;
         const int cx = int(std::floor(ex / kRegionM)), cz = int(std::floor(ez / kRegionM));
         std::unordered_map<int64_t, bool> want;
         for (int dz = -r; dz <= r && shown_[li]; ++dz)   // (a layer not shown wants nothing -- see setShown)
             for (int dx = -r; dx <= r; ++dx) {
-                const double mx = (cx + dx + 0.5) * kRegionM - ex, mz = (cz + dz + 0.5) * kRegionM - ez;
+                double mx = (cx + dx + 0.5) * kRegionM - ex, mz = (cz + dz + 0.5) * kRegionM - ez;
+                if (nearest)
+                    mx = std::max(0.0, std::abs(mx) - 0.5 * kRegionM), mz = std::max(0.0, std::abs(mz) - 0.5 * kRegionM);
                 if (mx * mx + mz * mz > double(L.radius) * L.radius) continue;
                 const int64_t k = key(cx + dx, cz + dz);
                 if (L.regions.count(k) || li == kFlowerL) want[k] = true;   // flowers: every region, grown on demand
@@ -2151,10 +2347,11 @@ int TreeStream::handleForSlot(int slot) {
     if (const int h = findHandle(slot); h >= 0) return h;
     if (slot < 0 || size_t(slot) >= slotTree_.size() || slotTree_[size_t(slot)].i < 0) return -1;
     const auto km = kindOfModel_.find(slots_[size_t(slot)].model);   // the kind's model, or its kit's base
-    if (km == kindOfModel_.end() || kinds_[size_t(km->second)].genKind < 0) return -1;
+    const int kind = km != kindOfModel_.end() ? km->second : snowKindOf(snowModel_, slots_[size_t(slot)].model);
+    if (kind < 0 || kinds_[size_t(kind)].genKind < 0) return -1;
     Worked w;
     w.id = slotTree_[size_t(slot)];
-    w.kind = km->second;
+    w.kind = kind;
     w.slot = slot;
     worked_.push_back(w);
     workedOf_[w.id] = int(worked_.size()) - 1;
@@ -2194,6 +2391,21 @@ void TreeStream::fellStreamed(World &world, int handle) {
     w.felled = true;
     const int s = w.slot;
     if (s < 0 || size_t(s) >= slots_.size()) return;
+    // ...AND THE BEEHIVE HUNG ON IT goes with it, as v1.6's did (World's "hide the cones and hives")
+    if (size_t(s) < slotTree_.size()) {
+        const TreeId id = slotTree_[size_t(s)];
+        const Layer &M = lay_[kMushL];
+        const auto ai = M.active.find(id.k);
+        const auto ri = M.regions.find(id.k);
+        if (ai != M.active.end() && ri != M.regions.end())
+            for (int i = 0; i < ai->second.n && i < int(ri->second.size()); ++i) {
+                const Rec &r = ri->second[size_t(i)];
+                if (r.group != kHiveGroup || int32_t(r.r) != id.i) continue;
+                const int hs = ai->second.start + i;
+                slots_[size_t(hs)] = World::TreeSlot{};
+                world.setTreeBand(slots_, {{hs, hs + 1}}, false);
+            }
+    }
     slots_[size_t(s)] = World::TreeSlot{};
     // ...AND ITS TRUNK: out of the grid the walk and the swing read
     Trunk &t = trunks_[size_t(s)];

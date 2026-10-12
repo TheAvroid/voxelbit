@@ -80,6 +80,10 @@
         RedFox, Moose,
         // ...and the Boundary Waters' own, 2026-09-30 (the birch overhaul).
         Wolf, Beaver, Hare, Chipmunk, Grouse,
+        // ...and the wolf's pups, 2026-10-12.
+        WolfPup,
+        // ...and the night's great horned owl, 2026-10-12.
+        Owl,
         // ...and the tropics' spider monkey and keel-billed toucan, 2026-10-01.
         Monkey, Toucan,
         // ...its apes, cats and parrots, 2026-10-02.

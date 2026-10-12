@@ -45,6 +45,15 @@ struct BedTiles {
         std::vector<uint16_t> cm;
         // the depth under the surface at a world point, metres (< 0: none known)
         float depthM(double wx, double wz) const;
+        // THE SURVEY'S HOLES, FILLED (2026-10-11, user: "theres also a hard wall at the border of the
+        // water"): the 1998 survey has no depth along much of the shore, and the shore rule dug those
+        // cells to 10 m right beside surveyed cells a few decimetres deep -- a pit, walled where the survey
+        // began. `nearCm`: each cell's NEAREST surveyed depth within kFillCells (0: none), so the clipmap
+        // can hold the shore rule to the survey round it. fillHoles() makes it (view() calls it).
+        static constexpr int kFillCells = 32;   // 64 m of 2 m cells
+        std::vector<uint16_t> nearCm;
+        void fillHoles();
+        float nearDepthM(double wx, double wz) const;   // < 0: no survey within kFillCells
     };
     View view(double wx0, double wz0, double wx1, double wz1);
 

@@ -52,9 +52,16 @@ bool BirdFlock::load(World &world, const std::string &lifeDir) {
     const bool grown = songgen::grown();
     drawScale_ = grown ? songgen::voxelM() / VOXEL_M : 1.0f;
     gridLock_ = songgen::gridLock();
+    // THE SONGBIRDS OF TODAY IN THE AIR (user 2026-10-12: "I meant make the current song birds in the sky, not bring
+    // in the old ones"): the blue bird, robin and cardinal the perched birds wear -- the grown hummingbird's body in
+    // their colours (Birds::init's humPaint, songgen::airFrameAs) -- not v1.6's hand-made flight strips.
+    // V2_SONGBIRD_HAND=1 flies the old ones again.
+    static const bool kHandBirds = std::getenv("V2_SONGBIRD_HAND") != nullptr;
     for (int s = 0; s < kBirdWoodSpecies + 1; ++s) {
+        const bool humPaint = s <= 2 && !kHandBirds && !grown;
         std::vector<VoxModel> mo;
         for (int f = 0; f < kFlightFrames; ++f) {
+            if (humPaint) { mo.push_back(songgen::airFrameAs(songgen::kHummingbird, songgen::Kind(s), f)); continue; }
             if (grown) { mo.push_back(songgen::flightFrame(songgen::Kind(s), f)); continue; }
             char path[64];
             std::snprintf(path, sizeof(path), "/%s/flight/%02d.vox", kNames[s], f);
@@ -74,8 +81,9 @@ bool BirdFlock::load(World &world, const std::string &lifeDir) {
             std::vector<std::future<VoxModel>> jobs;
             for (int q = 0; q < songgen::kGridYaws; ++q)
                 for (int f = 0; f < kFlightFrames; ++f)
-                    jobs.push_back(std::async(std::launch::async, [s, q, f] {
-                        return songgen::flightFrame(songgen::Kind(s), f, float(q) * 0.39269908f);
+                    jobs.push_back(std::async(std::launch::async, [s, q, f, humPaint] {
+                        return humPaint ? songgen::airFrameAs(songgen::kHummingbird, songgen::Kind(s), f, float(q) * 0.39269908f)
+                                        : songgen::flightFrame(songgen::Kind(s), f, float(q) * 0.39269908f);
                     }));
             for (auto &j : jobs) yaw.push_back(j.get());
         }
@@ -233,8 +241,19 @@ void BirdFlock::put(World &world, int slot, const Bird &b) const {
     // pitches, and `spin` could only say the first: setFlyerInstance now
     // derives all three from `m` (user 2026-09-24, "creatures are
     // ghosting"). Bird::dth is no longer read here.
-    world.setFlyerInstance(slot, st.model[size_t(fi)], m, b.x, b.y, b.z, nullptr, true,
-                           nullptr, anchor);
+    // TURNED ABOUT ITS MIDDLE, NOT ITS CORNER (user 2026-10-12: "the song birds are jittery in the sky"): with the
+    // bird's place as the model's corner every roll, pitch and wheel above swung the whole body round that corner --
+    // half a box out, at drawScale -- and the flock's restless bank (b.om) shook it about. The frames all share one
+    // flight grid, so its half box off the place keeps the body where the bird is.
+    int sx = 0, sy = 0, sz = 0;
+    float tx = b.x, ty = b.y, tz = b.z;
+    if (world.flyerModelDims(st.model[size_t(fi)], &sx, &sy, &sz)) {
+        const float gx = 0.5f * float(sx) * VOXEL_M, gy = 0.5f * float(sy) * VOXEL_M, gz = 0.5f * float(sz) * VOXEL_M;
+        tx -= m[0] * gx + m[1] * gy + m[2] * gz;
+        ty -= m[3] * gx + m[4] * gy + m[5] * gz;
+        tz -= m[6] * gx + m[7] * gy + m[8] * gz;
+    }
+    world.setFlyerInstance(slot, st.model[size_t(fi)], m, tx, ty, tz, nullptr, true, nullptr, anchor);
 }
 
 }  // namespace v2

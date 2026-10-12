@@ -632,6 +632,50 @@ class VideoReader {
         }
     }
 
+    // -- readFrame IN STEPS, for the editor's decode worker (VideoEditor::previewLoop) ------------------
+    // A catch-up from a keyframe is ~30 pictures at 4K (~450 ms measured): the worker walks it one
+    // picture at a time so a newer request can cut in. prepare() seeks exactly when readFrame would and
+    // says whether it did; readNext() decodes the next picture and copies it into `rgba` only when it is
+    // `copyFrom` or later (*copied says which) -- the pictures on the way cost the decode, not the copy.
+    bool prepare(int64_t index, bool *seeked) {
+        *seeked = false;
+        if (!reader_ || index < 0 || (frames_ > 0 && index >= frames_)) return false;
+        if (cursor_ < 0 || index <= cursor_ || index > cursor_ + kSeekAhead) {
+            *seeked = true;
+            return seekTo(index);
+        }
+        return true;
+    }
+    bool readNext(int64_t copyFrom, std::vector<uint8_t> &rgba, int64_t *got, bool *copied) {
+        *copied = false;
+        if (!reader_) return false;
+        for (;;) {
+            DWORD flags = 0;
+            LONGLONG ts = 0;
+            ComPtr<IMFSample> sample;
+            DWORD actual = 0;
+            if (FAILED(reader_->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &actual, &flags, &ts, &sample)))
+                return false;
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+                cursor_ = -1;
+                return false;
+            }
+            if (!sample) continue;
+            *got = cursor_ = int64_t(std::llround(double(ts) * fps() / 10'000'000.0));   // see readFrame
+            if (*got < copyFrom) return true;
+            if (nv12_) {   // (the editor's preview worker: the decoder's own NV12, width_ x height_ packed)
+                rgba.resize(size_t(width_) * size_t(height_ & ~1) * 3 / 2);
+                *copied = copyNv12(sample.Get(), rgba.data(), width_, height_ & ~1);
+            } else {
+                *copied = copyOut(sample.Get(), rgba);
+            }
+            return *copied;
+        }
+    }
+    bool reachable(int64_t index) const {   // readFrame would get there without a seek
+        return cursor_ >= 0 && index > cursor_ && index <= cursor_ + kSeekAhead;
+    }
+
   private:
     static constexpr int64_t kSeekAhead = 90;  // ~1.5 s at 60: about one GOP
 
@@ -670,7 +714,22 @@ class VideoReader {
             pitch = LONG(width_);
         }
         bool ok = pitch > 0 && size_t(pitch) >= size_t(w);
-        const size_t rows = ok ? (size_t(len) * 2) / (size_t(pitch) * 3) : 0;   // the luma plane's height in the buffer
+        // THE LUMA PLANE'S HEIGHT IN THE BUFFER is the CODED height -- the picture's rounded up to a 16-row
+        // macroblock -- and the chroma starts there. It was worked out from the contiguous length, which is not
+        // that: a 3820x1990 take decodes to a pitch-3840 surface of 2000 + 1000 rows (max length 11 520 000)
+        // whose contiguous length reads 11 472 000, so this said 1991 rows. Every export since the fast path
+        // (2026-10-11) then took its chroma 9 rows early: the top 18 pixel rows coloured by the padding (user
+        // 2026-10-12: "a green bar at the top of the screen") and the colour sitting 18 px below the picture
+        // everywhere else ("weird glowing effects"). The buffer's whole size says it; 16-aligned if it will not.
+        DWORD maxLen = 0;
+        buf->GetMaxLength(&maxLen);
+        size_t rows = 0;
+        if (ok) {
+            const size_t byMax = (size_t(maxLen) * 2) / (size_t(pitch) * 3);
+            const size_t coded = (size_t(height_) + 15) & ~size_t(15);
+            rows = (byMax >= size_t(height_) && byMax < size_t(height_) + 64) ? byMax : coded;
+            if (size_t(pitch) * rows * 3 / 2 > std::max<size_t>(len, maxLen)) rows = (size_t(len) * 2) / (size_t(pitch) * 3);
+        }
         ok = ok && rows >= size_t(h);
         if (ok) {
             for (int y = 0; y < h; ++y) std::memcpy(dst + size_t(w) * size_t(y), scan0 + size_t(pitch) * size_t(y), size_t(w));

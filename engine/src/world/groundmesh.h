@@ -81,7 +81,14 @@ struct GroundMesh {
     // the deepest bed (Tahoe's ~500 m): the bed is lit, its sides a steep wall. Read on the worker;
     // regatherAll() after a change.
     bool dropLakes = false;
-    static constexpr float kLakeDropM = 600.0f;
+    static constexpr float kLakeDropM = 600.0f;   // (the fallback, with no drainedDepth)
+    // ...TO THE BED THE COLUMNS SHOW, NOT 600 M (user 2026-10-12, a video: "the terrain is failing to load when
+    // flying fast above it" -- dark walls standing in the hills): the cover map calls every tarn, pond and wet
+    // patch water, and on the coarse rings one vertex is 16-64 m of ground -- so a pond dropped a whole cell
+    // 600 m into a pit whose sides the far camera rays (camSoft) saw as walls, popping in as tiles streamed.
+    // ClipGround::drainedDepthOver: the depth the levels themselves dig a drained lake to.
+    std::function<std::function<float(double, double)>(const DemTiles::View &, double, double, double, double)>
+        drainedDepth;
     // EVERY LIVE TILE GATHERED AGAIN (the WORLD box's water switched live, 2026-10-11 -- a mesh left
     // drained under a filled lake cast its half-dropped triangles' shadows on the shallows as dark
     // blots): as invalidate's, each into a fresh slot, a few a frame as the pool frees them

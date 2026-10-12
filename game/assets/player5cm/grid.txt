@@ -1,0 +1,10 @@
+# tools/bake_player.py grid -- rocketbox5cmgrid at 5 cm, ON THE GRID; feet on z=0 at the box middle, facing -y
+voxel 0.0500
+yaws 4
+yaw 0 18 28 41
+yaw 1 20 28 41
+yaw 2 24 26 41
+yaw 3 26 22 41
+clip idle 30 11.6667 0.000
+clip walk 32 1.2000 1.065
+clip run 24 0.7333 2.465

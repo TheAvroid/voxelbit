@@ -378,6 +378,10 @@ void Butterflies::fill(World &world, const Vec3 &player) {
             // about a lake the imagery found, so this used to seat
             // butterflies over open water.
             if (hm.ground <= world.terrain.waterSurfaceAt(hm.x, hm.z) + 0.5f) continue;
+            // ...AND THE STREAMED MAP'S LAKES (user 2026-10-12: "import the butterflies ... from v1.6"):
+            // waterSurfaceAt knows none of them -- lakeLineAt is ClipGround's water, its top voxel
+            const int lake = world.terrain.lakeLineAt(hm.x, hm.z, memo);
+            if (lake != VoxelTerrain::kNoWaterVox && hm.ground <= float(lake + 1) * VOXEL_M + 0.5f) continue;
             hm.ord = homeOrder(cx, cz);
             cand_.push_back(hm);
         }

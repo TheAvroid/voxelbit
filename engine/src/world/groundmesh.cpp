@@ -125,6 +125,9 @@ void GroundMesh::gather(Job &j) {
     const float extra = r <= 1 ? 0.0f : (r == 2 ? 1.0f : 3.0f);
     const double m = cell + step;
     DemTiles::View v = tiles_->view(d, x0 - m, z0 - m, x0 + tile + m, z0 + tile + m);
+    // (a drained lake's depth over this view -- see drainedDepth)
+    std::function<float(double, double)> lakeDepth;
+    if (dropLakes && drainedDepth) lakeDepth = drainedDepth(v, x0 - m, z0 - m, x0 + tile + m, z0 + tile + m);
     j.xyz.resize(size_t(kVerts) * kVerts * 3);
     for (int b = 0; b < kVerts; ++b)
         for (int a = 0; a < kVerts; ++a) {
@@ -135,8 +138,19 @@ void GroundMesh::gather(Job &j) {
                     lo = std::min(lo, v.heightM(wx + p * step, wz + q * step));
             // ...AND WHAT WAS DUG round it, on the fine rings (a pit must not get a lid)
             if (r <= 1 && editLow) lo = std::min(lo, editLow(wx - cell, wz - cell, wx + cell, wz + cell));
-            // ...AND A DRAINED LAKE'S, under its bed (see dropLakes)
-            if (dropLakes && (v.cover(wx, wz) >> 4) == 5) lo -= kLakeDropM;
+            // ...AND A DRAINED LAKE'S, under its bed (see dropLakes): as deep as the columns dig it
+            // (drainedDepth), the deepest of the vertex's neighbourhood; 600 m only with no such function
+            if (dropLakes && lakeDepth) {
+                float deep = 0.0f;
+                for (int q = -reach; q <= reach; ++q)
+                    for (int p = -reach; p <= reach; ++p) {
+                        const double sx = wx + p * step, sz = wz + q * step;
+                        if ((v.cover(sx, sz) >> 4) == 5) deep = std::max(deep, lakeDepth(sx, sz));
+                    }
+                lo -= deep;
+            } else if (dropLakes && (v.cover(wx, wz) >> 4) == 5) {
+                lo -= kLakeDropM;
+            }
             float *o = &j.xyz[(size_t(b) * kVerts + size_t(a)) * 3];
             o[0] = float(a * cell);
             o[1] = lo - kUnderM - extra;
@@ -242,7 +256,23 @@ void GroundMesh::update(Falcor::RenderContext *ctx, const Vec3 &eye, double orig
             for (int a = -h; a <= h; ++a) {
                 const int64_t ti = ci + a, tj = cj + b;
                 const double x0 = double(ti) * T, z0 = double(tj) * T;
-                if (r > 0 && x0 >= ia0 && x0 + T <= ia1 && z0 >= ib0 && z0 + T <= ib1) continue;
+                // ...ONLY ONCE THE FINER RING HAS IT (user 2026-10-12, a video: "the terrain is failing to load when
+                // flying fast above it"): the ring within moves with the eye, and its new tiles take a few frames to
+                // gather and build -- dropping this tile the moment it was "covered" left a hole there, and a far
+                // camera ray (camSoft) through it met the backs of the tiles beyond: a dark slab ahead of the flight.
+                // It stays until every finer tile inside it is built; where both are, the finer lies above it.
+                if (r > 0 && x0 >= ia0 && x0 + T <= ia1 && z0 >= ib0 && z0 + T <= ib1) {
+                    const double Ti = tileM(r - 1);
+                    const int n = int(std::lround(T / Ti));
+                    const int64_t fi0 = int64_t(std::llround(x0 / Ti)), fj0 = int64_t(std::llround(z0 / Ti));
+                    bool covered = true;
+                    for (int q = 0; q < n && covered; ++q)
+                        for (int p = 0; p < n && covered; ++p) {
+                            const auto lt = live_.find(Key{r - 1, fi0 + p, fj0 + q});
+                            covered = lt != live_.end() && slots_[size_t(lt->second)].live;
+                        }
+                    if (covered) continue;
+                }
                 const double dx = std::max(0.0, std::max(x0 - ex, ex - (x0 + T)));
                 const double dz = std::max(0.0, std::max(z0 - ez, ez - (z0 + T)));
                 want.push_back({std::sqrt(dx * dx + dz * dz) + double(r) * 1e-3, Key{r, ti, tj}});
