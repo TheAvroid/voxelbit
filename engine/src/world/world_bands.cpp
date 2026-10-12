@@ -617,39 +617,101 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
         // the wood happens to keep at 250 and 251. See Debris::matBase.
         // severed=false: an animal is not the static world, and these are
         // already its pieces -- the soft branch breaks them, not the clock.
-        const int got = spawnDebris(ph, cube, m, mid, vel, spin, nowMs, yaw, nullptr,
-                                    takesAs, kAbsorbAnywhere, fm.matBase,
-                                    /*severed=*/false);
-        // PROVE IT, DO NOT INFER IT. Whether a corpse kept the animal's
-        // table is invisible unless the piece happens to be on screen AND
-        // wearing a private id -- see the step-3 note in
-        // [[v2-per-object-palettes]] on why an unchanged frame is not
-        // evidence of anything.
-        if (got >= 0 && std::getenv("V2_PRIVATE_REPORT"))
-            std::printf("  corpse   piece on table %5u, model carries %zu private entr%s\n",
-                        unsigned(debris_[size_t(got)].matBase), fm.priv.size(),
-                        fm.priv.size() == 1 ? "y" : "ies");
-        if (got < 0) continue;
-        // A CORPSE IS NOT LOOT -- v1's own words, and its own reason: "the
-        // player seems to absorb the life when it breaks into chunks". This
-        // is what that flag is for.
-        markScenery(got);
-        // ...AND IT IS STILL BLEEDING. See corpseFade.
-        debris_[got].hurtT0 = nowMs;
-        // ...AND ITS OWN CLOCKS START FROM NOTHING (user 2026-10-06: "now the
-        // red pecies are dissapearing sometimes and sometiems are playing
-        // correctly"). A slot that had held a corpse piece that sank away
-        // still carried that piece's sink clock, long run out, so the next
-        // piece born in it was retired on its first frame -- gone with no
-        // landing and no sink. Which slot a piece got was luck: "sometimes".
-        debris_[got].sinkT0 = -1e9;
-        debris_[got].restT0 = -1e9;
+        // QUEUED, NOT BUILT HERE -- see corpseQ_. Everything about the piece is decided now; its mesh,
+        // structure and hull are made by pumpCorpse (below, and the next frames)
+        CorpsePiece cp;
+        cp.cube = cube;
+        cp.m = m, cp.mid = mid, cp.vel = vel, cp.spin = spin, cp.yaw = yaw;
+        cp.takesAs = takesAs;
+        // fm.matBase, NOT 0. These are the animal's OWN voxels and a model's
+        // volume holds global ids -- past step 3 some of those ids are
+        // private to this model's table (the koi's orange, the skunk's
+        // white and black), and read out of the wood's they are whatever
+        // the wood happens to keep at 250 and 251. See Debris::matBase.
+        cp.matBase = fm.matBase;
+        cp.win = cuts.empty() ? -1 : (corpseWin >= 0 ? corpseWin : -2);
+        cp.killMs = nowMs;
+        corpseQ_.push_back(std::move(cp));
         ++made;
     }
-    // the loop's own hold on the corpse's window: the pieces keep it alive
+    // the loop's own hold on the corpse's window passes to the QUEUE (corpseWinLeft_), which drops it
+    // when its last piece is built; a corpse with nothing queued lets it go now
     pieceWindow_ = -1;
-    if (corpseWin >= 0) dropWindow(ph, corpseWin);
+    if (corpseWin >= 0) {
+        if (made > 0) corpseWinLeft_[corpseWin] += made;
+        else dropWindow(ph, corpseWin);
+    }
+    // A SMALL ANIMAL ALL AT ONCE, as before; a big one as far as this frame's budget goes
+    if (made <= 12) {
+        while (!corpseQ_.empty()) {
+            CorpsePiece cp = std::move(corpseQ_.front());
+            corpseQ_.pop_front();
+            spawnCorpsePiece(ph, cp, nowMs);
+        }
+    } else {
+        pumpCorpse(ph, nowMs);
+    }
     return made;
+}
+
+int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
+    pieceWindow_ = cp.win;
+    // severed=false: an animal is not the static world, and these are
+    // already its pieces -- the soft branch breaks them, not the clock.
+    const int got = spawnDebris(ph, cp.cube, cp.m, cp.mid, cp.vel, cp.spin, nowMs, cp.yaw, nullptr,
+                                cp.takesAs, kAbsorbAnywhere, cp.matBase,
+                                /*severed=*/false);
+    pieceWindow_ = -1;
+    // the queue's hold on the corpse's window: gone with its last piece
+    if (cp.win >= 0) {
+        auto it = corpseWinLeft_.find(cp.win);
+        if (it != corpseWinLeft_.end() && --it->second <= 0) {
+            int w = cp.win;
+            corpseWinLeft_.erase(it);
+            dropWindow(ph, w);
+        }
+    }
+    if (got < 0) return -1;
+    // PROVE IT, DO NOT INFER IT. Whether a corpse kept the animal's table is
+    // invisible unless the piece happens to be on screen AND wearing a private
+    // id -- see the step-3 note in [[v2-per-object-palettes]].
+    if (std::getenv("V2_PRIVATE_REPORT"))
+        std::printf("  corpse   piece on table %5u%c", unsigned(debris_[size_t(got)].matBase), 10);
+    // A CORPSE IS NOT LOOT -- v1's own words, and its own reason: "the
+    // player seems to absorb the life when it breaks into chunks". This
+    // is what that flag is for.
+    markScenery(got);
+    // ...AND IT IS STILL BLEEDING, from the kill. See corpseFade.
+    debris_[got].hurtT0 = cp.killMs;
+    // ...AND ITS OWN CLOCKS START FROM NOTHING (user 2026-10-06: "now the
+    // red pecies are dissapearing sometimes and sometiems are playing
+    // correctly"). A slot that had held a corpse piece that sank away
+    // still carried that piece's sink clock, long run out, so the next
+    // piece born in it was retired on its first frame -- gone with no
+    // landing and no sink. Which slot a piece got was luck: "sometimes".
+    debris_[got].sinkT0 = -1e9;
+    debris_[got].restT0 = -1e9;
+    return got;
+}
+
+void World::pumpCorpse(Physics &ph, double nowMs) {
+    if (corpseQ_.empty()) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    int n = 0;
+    while (!corpseQ_.empty()) {
+        if (n >= kCorpseMinPerFrame &&
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= kCorpseBudgetMs)
+            break;
+        CorpsePiece cp = std::move(corpseQ_.front());
+        corpseQ_.pop_front();
+        spawnCorpsePiece(ph, cp, nowMs);
+        ++n;
+    }
+    static const bool kProf = std::getenv("V2_KILL_PROF") != nullptr;
+    if (kProf)
+        std::printf("  corpse   %d piece(s) built in %.2f ms, %zu still queued%c", n,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+                    corpseQ_.size(), 10);
 }
 
 void World::setDebrisInstance(int slot, const Vec3 &p, const float *q) {
@@ -1267,7 +1329,7 @@ void World::refitTlas() {
     // every frame, and refusing the refit there would have left every
     // butterfly frozen at the origin.
     if ((held_.empty() && flyers_.empty()) || !tlas_ || instanceDescs_.empty() ||
-        !tlasUpdateScratch_)
+        !tlasUpdateScratch_ || tlasCount_ == 0)
         return;
 
     RtAccelerationStructureBuildInputs inputs = {};
@@ -1275,7 +1337,7 @@ void World::refitTlas() {
     inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace |
                    RtAccelerationStructureBuildFlags::AllowUpdate |
                    RtAccelerationStructureBuildFlags::PerformUpdate;
-    inputs.descCount = uint32_t(instanceDescs_.size());
+    inputs.descCount = tlasCount_;   // the prefix AND the kept tree band (world_tlas.cpp)
     inputs.instanceDescs = instanceDescBuf_->getGpuAddress();
     // THE INSTANCE DATA MUST HAVE ARRIVED BEFORE THE BUILD READS IT -- see
     // the same barrier in rebuildTlas, and why it was missing.

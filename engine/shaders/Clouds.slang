@@ -44,6 +44,18 @@
 // ---- the deck, in world metres -------------------------------------------
 static const float CLOUD_LO = 760.0f;
 static const float CLOUD_HI = 1080.0f;
+// ...LIFTED OVER REAL MOUNTAINS (the Kebler prototype, 2026-10-10, user: "where did
+// the clouds go? port the clouds from v1.6"): a streamed block's world y is metres
+// over its lowest ground, so Kebler's 2 km of relief put the 760 m deck inside the
+// mountainsides and Tahoe's would be underground. gCloudDeck.x lifts the whole deck
+// (the host sets it 300 m over the block's tallest ground; 0 in the old worlds).
+// The deck's thickness, and so the cache, is unchanged.
+cbuffer gCloudCB
+{
+    float4 gCloudDeck;   // x: the lift, metres
+};
+float cloudLo() { return CLOUD_LO + gCloudDeck.x; }
+float cloudHi() { return CLOUD_HI + gCloudDeck.x; }
 
 // World units the cache tiles over. The trade is repetition against texel size.
 static const float CG_TILE = 4096.0f;
@@ -305,7 +317,7 @@ float cgDensity(float3 p, float zn, float cut, float regVar)
 // is never rebuilt for it.
 float cgSample(Texture3D<float> vol, SamplerState samp, float3 p, float windT)
 {
-    const float yn = (p.y - CLOUD_LO) / (CLOUD_HI - CLOUD_LO);
+    const float yn = (p.y - cloudLo()) / (CLOUD_HI - CLOUD_LO);
     if (yn < 0.0f || yn > 1.0f) return 0.0f;
     const float3 uvw = float3(frac((p.x + windT * 9.0f) / CG_TILE),
                               saturate(yn),
@@ -363,13 +375,13 @@ bool cgSlab(float3 ro, float3 rd, out float ta, out float tb)
     tb = 0.0f;
     if (abs(rd.y) < 1e-4f)
     {
-        if (ro.y < CLOUD_LO || ro.y > CLOUD_HI) return false;
+        if (ro.y < cloudLo() || ro.y > cloudHi()) return false;
         ta = 0.0f;
         tb = 40000.0f;
         return true;
     }
-    const float t0 = (CLOUD_LO - ro.y) / rd.y;
-    const float t1 = (CLOUD_HI - ro.y) / rd.y;
+    const float t0 = (cloudLo() - ro.y) / rd.y;
+    const float t1 = (cloudHi() - ro.y) / rd.y;
     ta = max(min(t0, t1), 0.0f);
     tb = max(t0, t1);
     return tb > ta;

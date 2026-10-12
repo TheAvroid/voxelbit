@@ -149,7 +149,7 @@ struct RenderSettings {
     // is and leaving it to be found by chance is what made the shadows read as
     // black -- see the long note on sampleSkySplit in Trace.cs.slang. 0 turns
     // it off and restores the previous estimator exactly.
-    int skyRays = 1;
+    int skyRays = 0;   // OFF in the Kebler prototype (2026-10-10): ~3.5 ms of the gate in forest; --sky-rays 1 brings it back
     int skyRayDepth = 1;
 
     // -- the irradiance cache ------------------------------------------------
@@ -200,8 +200,43 @@ struct RenderSettings {
     int samplesPerFrame = 1;
 };
 
+struct ClipGround;   // world/clipground.h
+
 class Tracer {
   public:
+    // THE GROUND (world/clipground.h): the clipmap of column grids the trace
+    // walks directly, or null for none. Owned by the app; bound into every
+    // program built from Trace.cs.slang (bindTrace).
+    const ClipGround *ground = nullptr;
+    // THE GROUND MESH's vertices (world/groundmesh.h), or null: with it, bounces and
+    // the sun past its first metres trace triangles instead of the columns
+    Falcor::ref<Falcor::Buffer> groundMeshVerts;
+    // THE FAR FOREST: (the trees' drawn radius m, eye local x, z, fade m) -- see groundHit
+    Falcor::float4 groundFar = Falcor::float4(0.0f);
+    bool graniteSoil = false;   // --granite (TraceGround.slang's dirt, gClip6.y)
+    // THE SWAYING GRASS'S DISC (TreeStream's grass instances): gClip8 = (centre x, z local m,
+    // radius m; 0 = no sway) -- the walk leaves the disc's blades to the instances
+    Falcor::float4 grassWind{0.0f, 0.0f, 0.0f, 0.0f};
+    bool grassCompiled_ = false;   // V2_GRASS_SWAY as last compiled (renderSample)
+    // THE SMOOTH WATER (TraceGround.slang, V2_SMOOTH_WATER): gClip9 = (on, the waves' reach
+    // either side of the still line m, full height from this depth m, the camera's march steps);
+    // x 0: the v1.6 sheet. The FFT ocean (render/oceanfft.h) must be updated while it is on.
+    Falcor::float4 smoothWater{0.0f, 0.0f, 0.0f, 0.0f};
+    bool smoothCompiled_ = false;   // V2_SMOOTH_WATER as last compiled (renderSample)
+    // V2_GROUND_STATS: the ground walk's rays / steps / levels by kind since last asked
+    bool groundStats(Falcor::RenderContext *ctx, uint32_t out[9]);
+    // THE DOME (from b2aeb410, the one piece kept -- user 2026-10-10) -- drawn by
+    // the tone map after the denoiser; see domeCover in Tonemap.cs.slang. xyz the
+    // centre (LOCAL m: the app moves it with every re-base), w the radius (0: none).
+    // domeStyle: hexagon size m, brightness (exposed units), opacity, full-strength reach m.
+    Falcor::float4 dome = Falcor::float4(0.0f);
+    Falcor::float4 domeStyle = Falcor::float4(40.0f, 2.2f, 0.75f, 150.0f);
+    // THE ORIGIN MOVED by (dx, dz) metres (a re-base): last frame's camera is
+    // moved with it, so the ground's motion vectors stay exact
+    void shiftOrigin(float dx, float dz) {
+        prevCam_.pos.x -= dx;
+        prevCam_.pos.z -= dz;
+    }
     // `coopVec` says whether this device can compile cooperative vectors. It is
     // asked for BEFORE the trace program is built, not after, because the answer
     // decides what source the tracer is made of -- see the note on V2_NRC in
@@ -380,7 +415,7 @@ class Tracer {
     }
     // WHICH WATER TERMS ARE ON -- one bit each, see kWF* in Shared.slang. All
     // of them by default; the [I] panel is the only thing that clears any.
-    uint32_t waterFlags = 0x39Bu;  // all on but reflect, sun path, swell, spectrum and ocean -- see app.h
+    uint32_t waterFlags = 0x3BBu;  // all on but reflect, swell, spectrum and ocean -- see app.h
     float waterTime = 0.0f;
 
     // Auto-exposure and bloom live in their own module because they share a
@@ -874,6 +909,9 @@ class Tracer {
     Falcor::ref<Falcor::Texture> moonTex_;
     SkyStars stars_;
     bool oceanCompiled_ = false;   // V2_OCEAN in the trace programs -- see renderSample   // the real night sky -- render/skystars.h, Trace.cs.slang starLight
+    bool restirCompiled_ = false;  // V2_TRACE_RESTIR / V2_TRACE_DEMOD in the camera pass -- see renderSample
+    bool demodCompiled_ = false;
+    int giCompiled_ = 0;           // V2_TRACE_GI -- the giMode the camera pass was compiled for
     Falcor::ref<ComputePass> probeTrace_;
     uint32_t probeFrames_ = 0;
     Restir *restir_ = nullptr;
@@ -894,6 +932,9 @@ class Tracer {
     WaterGrid *grid_ = nullptr;
     Falcor::ref<Falcor::Texture> lipNone_;   // no barrels: water v5's lip texture with no water module
     Falcor::ref<Falcor::Texture> gridNone_;   // no grid: one dry column
+    Falcor::ref<Falcor::Texture> groundNone_;   // no ground: a 1x1x1 zero for gClipH
+    Falcor::ref<Falcor::Buffer> groundStats_;   // V2_GROUND_STATS: see groundStats
+    void bindGround(const Falcor::ShaderVar &var, float pixelCone);
     Falcor::ref<Falcor::Texture> simNone_;   // no square: one dry column
     Falcor::ref<Falcor::Texture> waveNone_, waveGustNone_;   // flat water when there is no module
     Atmosphere *atmo_ = nullptr;

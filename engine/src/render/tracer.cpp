@@ -6,6 +6,7 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "render/tracer.h"
+#include "world/clipground.h"
 
 namespace v2 {
 
@@ -49,6 +50,14 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     // renderSample, which flips V2_OCEAN with kWFOcean
     defs.add("V2_OCEAN", "0");
     oceanCompiled_ = false;
+    // ...NOR ReSTIR's RECORD OR THE DEMODULATED SPLIT (2026-10-11): both opt-in, both
+    // carried through every bounce while off -- renderSample flips them
+    defs.add("V2_TRACE_RESTIR", "0");
+    defs.add("V2_TRACE_DEMOD", "0");
+    defs.add("V2_TRACE_GI", "0");   // ...and the GI mode: the SHaRC query and the probe lookup
+    restirCompiled_ = false;
+    demodCompiled_ = false;
+    giCompiled_ = 0;
     Falcor::ProgramDesc dt;
     dt.addShaderLibrary("v1/shaders/Trace.cs.slang").csEntry("main");
     if (coopVec_ && device_->getType() == Falcor::Device::Type::Vulkan)
@@ -279,6 +288,31 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
 }
 
 void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const RenderSettings &cfg) {
+    // THE GRASS SWAY'S CODE FOLLOWS ITS SWITCH, as the ocean's below (2026-10-11: compiled in
+    // with the sway off it cost 2.1 ms of camera trace at 3820x1990). [\] recompiles once.
+    {
+        const bool want = grassWind.z > 0.0f;
+        if (want != grassCompiled_) {
+            grassCompiled_ = want;
+            const char *v = want ? "1" : "0";
+            if (trace_) trace_->addDefine("V2_GRASS_SWAY", v, true);
+#if V2_HAS_SHARC
+            if (sharcUpdate_) sharcUpdate_->addDefine("V2_GRASS_SWAY", v, true);
+#endif
+#if V2_HAS_NRCSDK
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_GRASS_SWAY", v, true);
+#endif
+        }
+    }
+    // THE SMOOTH WATER'S CODE FOLLOWS ITS SWITCH, as the grass's: [\] recompiles the trace once.
+    // Only the camera pass marches the waves, so only it takes the define.
+    {
+        const bool want = smoothWater.x > 0.5f;
+        if (want != smoothCompiled_) {
+            smoothCompiled_ = want;
+            if (trace_) trace_->addDefine("V2_SMOOTH_WATER", want ? "1" : "0", true);
+        }
+    }
     // THE OCEAN'S CODE FOLLOWS ITS SWITCH (2026-10-06 FPS pass, "I want a smooth
     // 80-90 fps"): the grid walk and the wet sand sat in the camera pass with
     // the ocean off and cost 0.13 ms at 3820x1990 by being there. Turning the
@@ -294,6 +328,36 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
 #endif
 #if V2_HAS_NRCSDK
             if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_OCEAN", v, true);
+#endif
+        }
+    }
+    // ReSTIR AND THE DEMODULATED SPLIT FOLLOW THEIR SWITCHES (2026-10-11 GPU Trace): with them
+    // a runtime uniform, the camera pass carried their state through every bounce at its
+    // register cap and spilled -- compiled out, trace 10.27 -> 9.21 ms. Switching either on
+    // (--restir, --demodulate, a capture) recompiles the trace once.
+    {
+        const bool restir = restir_ && restir_->active();
+        if (restir != restirCompiled_) {
+            restirCompiled_ = restir;
+            if (trace_) trace_->addDefine("V2_TRACE_RESTIR", restir ? "1" : "0", true);
+#if V2_HAS_NRCSDK
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_RESTIR", restir ? "1" : "0", true);
+#endif
+        }
+        if (demod_ != demodCompiled_) {
+            demodCompiled_ = demod_;
+            if (trace_) trace_->addDefine("V2_TRACE_DEMOD", demod_ ? "1" : "0", true);
+#if V2_HAS_NRCSDK
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_DEMOD", demod_ ? "1" : "0", true);
+#endif
+        }
+        // the GI mode the same way: only the cache this frame asks is compiled in (0 = none)
+        if (cfg.giMode != giCompiled_) {
+            giCompiled_ = cfg.giMode;
+            const std::string g = std::to_string(cfg.giMode);
+            if (trace_) trace_->addDefine("V2_TRACE_GI", g, true);
+#if V2_HAS_NRCSDK
+            if (nrcSdkUpdate_) nrcSdkUpdate_->addDefine("V2_TRACE_GI", g, true);
 #endif
         }
     }
@@ -370,6 +434,9 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // carrying one across a change of OBJECT.
     p.heldPrevValid =
         (havePrev_ && heldPrevShown_ && heldShown_ && heldWhich_ == heldPrevWhich_) ? 1 : 0;
+    // the same flag the world's held instance is shown by (app_frame handDrawn): with
+    // nothing in the hand the camera's MASK_HELD trace cannot find anything, so it is skipped
+    p.heldOn = heldShown_ ? 1 : 0;
     p.heldPrev0 = float4(heldPrev_[0], heldPrev_[1], heldPrev_[2], heldPrev_[9]);
     p.heldPrev1 = float4(heldPrev_[3], heldPrev_[4], heldPrev_[5], heldPrev_[10]);
     p.heldPrev2 = float4(heldPrev_[6], heldPrev_[7], heldPrev_[8], heldPrev_[11]);
@@ -424,7 +491,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.giStrength = cfg.giStrength;
     p.blueNoise = blueNoise ? 1 : 0;
     p.skyTime = skyTime;
-    p.skyPad0 = p.skyPad1 = p.skyPad2 = 0.0f;
+    p.skyPad1 = p.skyPad2 = 0.0f;   // (skyPad0 is heldOn now -- set with heldPrevValid above)
     // THE BUILD HOLOGRAM -- see setBuildHolo
     p.buildRow0 = float4(buildRows_[0], buildRows_[1], buildRows_[2], buildRows_[3]);
     p.buildRow1 = float4(buildRows_[4], buildRows_[5], buildRows_[6], buildRows_[7]);
@@ -534,6 +601,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // passes, and they are the argument.
     auto bindTrace = [&](const Falcor::ShaderVar &var, uint2 dim) {
     p.dim = dim;
+    bindGround(var, 2.0f * cam.halfH / float(std::max(1u, dim.y)));   // the ground (TraceGround.slang)
     var["gScene"].setAccelerationStructure(world_->tlasRef());
     var["gTriPool"] = world_->triPool();
     var["gInstances"] = world_->instanceBuffer();
@@ -575,6 +643,12 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     if (clouds_ && clouds_->volume()) {
         var["gCloudVol"].setTexture(clouds_->volume());
         var["gCloudSamp"] = clouds_->sampler();
+    }
+    // THE DECK OVER THE MOUNTAINS (Clouds.slang, gCloudDeck): 300 m over the streamed
+    // block's tallest ground, never under v1.6's 760 m
+    {
+        const float lift = ground ? std::max(0.0f, ground->datumY + float(ground->maxH) * ClipGround::kCell0 + 300.0f - 760.0f) : 0.0f;
+        var["gCloudCB"]["gCloudDeck"] = Falcor::float4(lift, 0.0f, 0.0f, 0.0f);
     }
     // ALWAYS BOUND when the textures exist, for the same reason the cloud
     // volume is: Trace.cs.slang DECLARES the table, and an unbound declared
@@ -647,6 +721,9 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         var["gOceanDisp0"].setTexture(ocean_->disp(0));
         var["gOceanDisp1"].setTexture(ocean_->disp(1));
         var["gOceanDisp2"].setTexture(ocean_->disp(2));
+        var["gOceanSlope0"].setTexture(ocean_->slope(0));   // (the smooth water's normals)
+        var["gOceanSlope1"].setTexture(ocean_->slope(1));
+        var["gOceanSlope2"].setTexture(ocean_->slope(2));
         var["gOceanSamp"] = ocean_->sampler();
     } else {
         if (!gridNone_) {
@@ -678,6 +755,9 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         var["gOceanDisp0"].setTexture(waveNone_);
         var["gOceanDisp1"].setTexture(waveNone_);
         var["gOceanDisp2"].setTexture(waveNone_);
+        var["gOceanSlope0"].setTexture(waveNone_);
+        var["gOceanSlope1"].setTexture(waveNone_);
+        var["gOceanSlope2"].setTexture(waveNone_);
         var["gOceanSamp"] = ddgiSampler_;
     }
     if (restir_ && restir_->available()) {
@@ -768,6 +848,10 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         uv["gInstances"] = world_->instanceBuffer();
         uv["gMaterials"] = world_->materialBuffer();
         uv["gBlueNoise"] = blueNoiseTex_;
+        // ...AND THE GROUND (2026-10-10): the streamed ground is not in gScene, so
+        // an update pass without it filed nothing on the land at all -- 105 live
+        // entries, a 0.1% hit rate, every ground path walking all its bounces
+        bindGround(uv, 2.0f * cam.halfH / float(std::max(1u, uint32_t(ah_))));
         sharc_->bind(uv, camPos);
         uv["gParamsCB"]["gParams"].setBlob(&p, sizeof(p));
 
@@ -1083,6 +1167,8 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     var["gTextCB"]["gTextEye"] = flareCam_.pos;
     var["gTextCB"]["gTextNear"] = kDepthNear;
     var["gTextCB"]["gTextFar"] = kDepthFar;
+    var["gTextCB"]["gDome"] = dome;
+    var["gTextCB"]["gDomeStyle"] = domeStyle;
     var["gTonemapCB"]["gSkyTime"] = skyTime;
     var["gTonemapCB"]["gStarTime"] = waterTime;
     var["gFlareSamp"] = ddgiSampler_;
@@ -1194,6 +1280,101 @@ bool Tracer::takeCapture(Falcor::RenderContext *ctx, const std::string &path) {
                                   rgba.data());
     }).detach();
     return true;
+}
+
+// THE GROUND'S BINDINGS (TraceGround.slang): the clipmap's slices and each
+// level's corner, or a 1x1 zero and "off".
+// V2_GROUND_STATS: what the ground's walk cost since the last call, by kind of ray
+// (camera, bounce, sun: rays, steps, levels walked), and cleared. Reads the GPU
+// buffer back -- a stall -- so only ever once a second.
+bool Tracer::groundStats(Falcor::RenderContext *ctx, uint32_t out[9]) {
+    if (!groundStats_) return false;
+    groundStats_->getBlob(out, 0, 36);
+    ctx->clearUAV(groundStats_->getUAV().get(), Falcor::uint4(0));
+    return true;
+}
+
+void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
+    // THE CONES -- see TraceGround.slang's level of detail: the camera's is one
+    // pixel; a bounce takes blocks 5% of its distance across, a shadow ray 3%
+    // (the prototype's, measured 2026-10-09)
+    static const float kConeBounce = std::getenv("V2_GROUND_CONE_B") ? float(std::atof(std::getenv("V2_GROUND_CONE_B"))) : 0.05f;
+    static const float kConeShadow = std::getenv("V2_GROUND_CONE_S") ? float(std::atof(std::getenv("V2_GROUND_CONE_S"))) : 0.03f;
+    // V2_GROUND_CONE_C=<x>: a MEASURING override of the camera's cone (0: no level of detail for camera rays)
+    static const float kConeCam = std::getenv("V2_GROUND_CONE_C") ? float(std::atof(std::getenv("V2_GROUND_CONE_C"))) : -1.0f;
+    // V2_GROUND_DEBUG=1: every ground hit painted by its level (side faces darker) -- a measuring switch
+    static const float kGroundDebug = std::getenv("V2_GROUND_DEBUG") ? float(std::atof(std::getenv("V2_GROUND_DEBUG"))) : 0.0f;
+    var["gClipCB"]["gClip1"] = Falcor::float4(kConeCam >= 0.0f ? kConeCam : pixelCone, kConeBounce, kConeShadow, kGroundDebug);
+    // SECONDARY RAYS BY DISTANCE (TraceGround.slang traceGround's `jump`, 2026-10-10):
+    // a bounce walks columns ~t * jumpB wide, a sun ray ~t * jumpS, and a bounce
+    // looks for the ground only reachM out. V2_GROUND_JUMP_B / _S / V2_GROUND_REACH
+    // are MEASURING overrides.
+    static const float kJumpB = std::getenv("V2_GROUND_JUMP_B") ? float(std::atof(std::getenv("V2_GROUND_JUMP_B"))) : 1.0f / 32.0f;
+    static const float kJumpS = std::getenv("V2_GROUND_JUMP_S") ? float(std::atof(std::getenv("V2_GROUND_JUMP_S"))) : 1.0f / 64.0f;
+    static const float kReach = std::getenv("V2_GROUND_REACH") ? float(std::atof(std::getenv("V2_GROUND_REACH"))) : 400.0f;
+    // V2_GROUND_TMIN=<m>: a MEASURING switch -- secondary rays start looking for the ground that far out
+    static const float kTMin = std::getenv("V2_GROUND_TMIN") ? float(std::atof(std::getenv("V2_GROUND_TMIN"))) : 0.0f;
+    var["gClipCB"]["gClip2"] = Falcor::float4(kJumpB, kJumpS, kReach, kTMin);
+    static const float kSteps = std::getenv("V2_GROUND_STEPS") ? float(std::atof(std::getenv("V2_GROUND_STEPS"))) : 384.0f;
+    static const bool kStats = std::getenv("V2_GROUND_STATS") != nullptr;
+    // the sun's own columns with the mesh up: this far, metres (V2_GROUND_SUNSOFT)
+    static const float kSunSoft = std::getenv("V2_GROUND_SUNSOFT") ? float(std::atof(std::getenv("V2_GROUND_SUNSOFT"))) : 0.5f;   // 0.5 m (was 2): the Kebler gate
+    const bool meshOn = groundMeshVerts != nullptr;
+    var["gClipCB"]["gClip3"] = Falcor::float4(kSteps, kStats ? 1.0f : 0.0f, meshOn ? 1.0f : 0.0f, kSunSoft);
+    if (!groundStats_) groundStats_ = device_->createBuffer(36);   // 3 kinds x (rays, steps, levels), uint
+    var["gGroundStats"] = groundStats_;
+    var["gGroundVerts"] = meshOn ? groundMeshVerts : groundStats_;   // any buffer when there is none
+    var["gClipCB"]["gClip4"] = groundFar;
+    // V2_GROUND_JUMP_C: the camera's band as a multiple of its pixel cone (the column it
+    // walks stays under 1/x of a pixel's footprint); 0 = the old unbanded walk
+    static const float kJumpC = std::getenv("V2_GROUND_JUMP_C") ? float(std::atof(std::getenv("V2_GROUND_JUMP_C"))) : 0.0f;
+    static const float kStartMip = std::getenv("V2_GROUND_STARTMIP") ? float(std::atof(std::getenv("V2_GROUND_STARTMIP"))) : 1.0f;
+    static const float kCamSoft = std::getenv("V2_CAM_SOFT_M") ? float(std::atof(std::getenv("V2_CAM_SOFT_M"))) : 0.0f;
+    static const float kSkySoft = std::getenv("V2_GROUND_SKYSOFT") ? float(std::atof(std::getenv("V2_GROUND_SKYSOFT"))) : -1.0f;   // -1: as the sun (measured: the mesh-only sky saved nothing)
+    var["gClipCB"]["gClip5"] = Falcor::float4(kJumpC, kStartMip, kCamSoft, kSkySoft);
+    static const float kSkyDepth = std::getenv("V2_SKY_NEE_DEPTH") ? float(std::atof(std::getenv("V2_SKY_NEE_DEPTH"))) : 99.0f;
+    var["gClipCB"]["gClip6"] = Falcor::float4(kSkyDepth, graniteSoil ? 1.0f : 0.0f, 0.0f, 0.0f);
+    var["gClipCB"]["gClip8"] = grassWind;      // the swaying grass's disc -- see grassWind
+    var["gClipCB"]["gClip9"] = smoothWater;    // the smooth water -- see smoothWater
+    // ...zw: THE FAR FOREST's level-of-detail bias (V2_CANOPY_LOD, a MEASURING switch: the camera takes a
+    // block of canopy whole this many mips sooner than it would bare ground)
+    static const float kCanopyLod = std::getenv("V2_CANOPY_LOD") ? float(std::atof(std::getenv("V2_CANOPY_LOD"))) : 0.0f;
+    var["gClipCB"]["gClip10"] = ground ? Falcor::float4(float(ground->originX), float(ground->originZ), kCanopyLod, 0.0f)
+                                       : Falcor::float4(0.0f);
+    const bool on = ground && ground->ok && ground->tex;
+    if (on) {
+        var["gClipH"].setTexture(ground->tex);
+        for (int k = 0; k < ClipGround::kLevels; ++k)
+        {
+            var["gClipCB"]["gClipLevel"][k] = Falcor::float4(ground->cornerLocalX(k), ClipGround::cellM(k),
+                                                             ground->cornerLocalZ(k), ground->built[k] ? 1.0f : 0.0f);
+            var["gClipCB"]["gClipOff"][k] = Falcor::float4(float(ground->offI(k)), float(ground->offJ(k)), 0.0f, 0.0f);
+        }
+        var["gClipCB"]["gClip0"] = Falcor::float4(ground->datumY, float(ground->maxH), 1.0f, float(ClipGround::kLevels));
+        // THE DATA'S RECTANGLE (the DEM is centred on world 0), in this frame's local metres
+        {
+            const double hw = 0.5 * double(ground->demTiles().w0), hh = 0.5 * double(ground->demTiles().h0);
+            var["gClipCB"]["gClip7"] = Falcor::float4(float(-hw - ground->originX), float(-hh - ground->originZ),
+                                                     float(hw - ground->originX), float(hh - ground->originZ));
+        }
+        // THE PHOTOGRAPH'S 8 COLOURS (geobake's palette; sRGB -> linear)
+        for (int q = 0; q < 8; ++q) {
+            const bool have = ground->rampCount >= 8 && !std::getenv("V2_NO_PHOTO");
+            auto lin = [](uint8_t c) { const float s = float(c) / 255.0f; return s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f); };
+            var["gClipCB"]["gPhoto"][q] = have ? Falcor::float4(lin(ground->ramp[q * 3]), lin(ground->ramp[q * 3 + 1]), lin(ground->ramp[q * 3 + 2]), 1.0f)
+                                               : Falcor::float4(0.0f);
+        }
+        return;
+    }
+    if (!groundNone_) {
+        const uint32_t zero = 0;
+        groundNone_ = device_->createTexture2D(1, 1, Falcor::ResourceFormat::R32Uint, 1, 1, &zero,
+                                               Falcor::ResourceBindFlags::ShaderResource);
+    }
+    var["gClipH"].setTexture(groundNone_);
+    var["gClipCB"]["gClip7"] = Falcor::float4(0.0f);   // no data: no rim
+    for (int k = 0; k < ClipGround::kLevels; ++k) var["gClipCB"]["gClipLevel"][k] = Falcor::float4(0.0f);
+    var["gClipCB"]["gClip0"] = Falcor::float4(0.0f);
 }
 
 }  // namespace v2

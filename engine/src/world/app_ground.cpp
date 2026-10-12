@@ -178,7 +178,7 @@ auto ForestApp::wideWalkWorld(float reachM) -> WalkWorld {
         if (world_.levelSolid(&lv)) wideSolids_.push_back(lv);
     }
     WalkWorld w;
-    w.terrain = (world_.levelOn() || world_.terrain.groundless) ? nullptr : &world_.terrain;   // no ground: see VoxelTerrain::groundless   // see walkWorld
+    w.terrain = (world_.levelOn() || (world_.terrain.groundless && !world_.terrain.groundTopVox)) ? nullptr : &world_.terrain;   // no ground: see VoxelTerrain::groundless   // see walkWorld
     w.edits = &world_.editStore();
     w.solids = wideSolids_.data();
     w.solidCount = int(wideSolids_.size());
@@ -187,6 +187,16 @@ auto ForestApp::wideWalkWorld(float reachM) -> WalkWorld {
 
 auto ForestApp::walkWorld() -> WalkWorld {
     world_.collidersNear(player_.pos, 6.0f, &solids_, /*withToolOnly=*/true);
+    // THE LIDAR TREES' TRUNKS (world/treestream.h): solid, as v1.6's trees are
+    if (clip_.ok) {
+        const size_t t0 = solids_.size();
+        trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 6.0f, clip_.originX, clip_.originZ,
+                          clip_.datumY, &solids_);
+        // ...a worked one's swing marches its carved voxels (World::decorateStreamSolid)
+        for (size_t q = t0; q < solids_.size(); ++q) world_.decorateStreamSolid(solids_[q]);
+        // ...AND THE MUSHROOMS, bouncy as v1.6's were (TreeStream::mushroomsNear)
+        trees_.mushroomsNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 6.0f, clip_.originX, clip_.originZ, &solids_);
+    }
     // THE LEVEL IS NOT IN A CHUNK, so collidersNear cannot find it: that
     // walk goes through the resident chunk map and this building is four
     // kilometres from the nearest chunk and 640 m over it. One solid,
@@ -203,7 +213,7 @@ auto ForestApp::walkWorld() -> WalkWorld {
     // joined world's exterior plain now stands at ~649 m under it, 8 m ABOVE
     // Nuketown's floor (641 m) -- an invisible sheet of wood ground the walk
     // stood you on. In the level the level is the whole ground.
-    w.terrain = (world_.levelOn() || world_.terrain.groundless) ? nullptr : &world_.terrain;   // no ground: see VoxelTerrain::groundless
+    w.terrain = (world_.levelOn() || (world_.terrain.groundless && !world_.terrain.groundTopVox)) ? nullptr : &world_.terrain;   // no ground: see VoxelTerrain::groundless
     // ...AND WHERE THE HOLES ARE. The ground is the generator plus the
     // edits, and a swing that asked only the first could not see a pit it
     // had dug a moment ago -- see TerrainProbe.

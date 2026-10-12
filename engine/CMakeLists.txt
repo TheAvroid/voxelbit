@@ -73,6 +73,17 @@ target_sources(v1 PRIVATE
     src/world/world_stream.cpp
     src/world/world_accel.cpp
     src/world/world_level.cpp
+    src/world/demtiles.h
+    src/world/demtiles.cpp     # the ground's data from disk, in tiles
+    src/world/rocktiles.h
+    src/world/rocktiles.cpp    # the lidar rocks from disk, in tiles
+    src/world/bedtiles.h
+    src/world/bedtiles.cpp     # a lake's bed from disk, in tiles (Lake Tahoe)
+    src/world/treestream.h
+    src/world/treestream.cpp   # the lidar trees, by region
+    src/world/clipground.h
+    src/world/clipground.cpp   # the streamed ground (the streaming test)
+    src/world/groundmesh.cpp   # ...and its triangles, for the bounce and sun rays (Kebler step 2)
     src/world/world_tlas.cpp   # the top-level structure (was world_far.cpp, 2026-10-09)
     # THE WIND (2026-10-05) -- NVIDIA Flow on its own thread; see world_wind.h
     src/world/world_wind.h
@@ -172,6 +183,7 @@ target_sources(v1 PRIVATE
     # Trace.cs.slang's pieces -- plain #includes of it, split 2026-10-04
     shaders/TraceSurface.slang
     shaders/TraceWater.slang
+    shaders/TraceGround.slang
     shaders/TraceRadiance.slang
     shaders/TraceLights.slang
     shaders/TraceFog.slang

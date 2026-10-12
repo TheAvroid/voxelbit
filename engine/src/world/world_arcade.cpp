@@ -624,6 +624,7 @@ uint8_t World::privateModelEntry(const std::array<uint8_t, 4> &c, bool conifer, 
     const bool wantBlossom = overflowPal_.isBlossom(oid);
     for (int id = 251; id >= int(mat::TREE_BASE); --id) {
         if (used[size_t(id)]) continue;
+        if (palette.noShare(uint8_t(id))) continue;   // a light's id -- see Palette::setNoShare
         if (palette.isFoliage(uint8_t(id)) != wantFoliage) continue;
         if (palette.isBlossom(uint8_t(id)) != wantBlossom) continue;
         bool taken = false;
@@ -841,6 +842,12 @@ bool World::build(const ref<Device> &device, RenderContext *ctx) {
     }
     // The worker that re-meshes broken models -- see Remesher.
     // ...and the one that partitions a felled tree -- see shatterFelled.
+
+    // THE WORKER THAT PARTITIONS A FELLED TREE -- see shatterFelled. The terrain rip (2026-10-09) took
+    // this line out with the remesher's; without it a felled tree's partition was never run, so it
+    // "GAVE UP on a partition after 10 s" and never broke into pieces (2026-10-11, the streamed wood's
+    // felling). ~Shatterer stops and joins it.
+    shatterer_.start();
 
     fence_ = device_->createFence();
     vertPool_.init(device_, ResourceBindFlags::ShaderResource, "v2::blasVerts");

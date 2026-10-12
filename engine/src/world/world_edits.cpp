@@ -341,7 +341,10 @@ size_t World::mow(const Vec3 &p, float radiusM, std::vector<uint8_t> *spoil,
 
 size_t World::dig(const Vec3 &p, int radiusVox, std::vector<uint8_t> *spoil,
                int *spoilN, Vec3 *spoilAt) {
-    (void)p, (void)radiusVox, (void)spoil, (void)spoilN, (void)spoilAt;
+    (void)spoil, (void)spoilN, (void)spoilAt;
+    // THE STREAMED GROUND (the Kebler prototype, 2026-10-10): its own edit layer --
+    // see ClipGround::dig. No spoil body yet: the voxels are taken, not thrown.
+    if (groundDig) return groundDig(p, radiusVox);
     // THE SEAM (2026-10-09): no ground to work since the terrain went; a new store does this
     return 0;
 }
@@ -418,13 +421,26 @@ void World::dropModelHangers(std::vector<uint8_t> &vol, int sx, int sy, int sz, 
                 hangStack_.push_back(int(q));
             }
     size_t reached = hangStack_.size();
-    static const int off[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
-                                  {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
+    // -- 26-CONNECTED, AS THE MODELS ARE GROWN (user 2026-10-11: "when hitting a tree with an axe,
+    //    nearby branches come off with the chunk. prevent that from happening") -------------------
+    // This flood stepped through FACES only. pinegen (and plantgen's self-check) promise no more than
+    // 26-connection -- a thin branch is a polyline of diagonal steps, its voxels touching by an edge or
+    // a corner -- so every branch within the box of a blow read as cut loose and fell with the chunk,
+    // still attached. Edges and corners hold now, as they do when the tree is grown.
+    static const auto off = [] {
+        std::array<std::array<int, 3>, 26> o{};
+        int k = 0;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx)
+                    if (dx || dy || dz) o[size_t(k++)] = {dx, dy, dz};
+        return o;
+    }();
     while (!hangStack_.empty()) {
         const int p = hangStack_.back();
         hangStack_.pop_back();
         const int a = p % n, c = (p / n) % n, b = p / (n * n);
-        for (const int *o : off) {
+        for (const auto &o : off) {
             const int x = a + o[0], y = b + o[1], z = c + o[2];
             if (x < 0 || y < 0 || z < 0 || x >= n || y >= n || z >= n) continue;
             const size_t q = ix(x, y, z);
@@ -478,6 +494,18 @@ void World::dropModelHangers(std::vector<uint8_t> &vol, int sx, int sy, int sz, 
 }
 
 void World::prepareCarve(const Solid &so) {
+    // A STREAMED TREE'S FIRST BLOW: its voxels grown again in the wind-up, on a worker
+    if (so.ownerChunk == kStreamTreeOwner && streamTrees.handleOf) {
+        const int h = streamTrees.handleOf(int(so.decorSlot));
+        if (h < 0 || streamHurt_.count(h) || (streamPrepF_.valid() && streamPrepHandle_ == h)) return;
+        if (streamPrepF_.valid()) streamPrepF_.get();   // one at a time
+        streamPrepHandle_ = h;
+        streamPrep_ = StreamHurt{};
+        streamPrepF_ = std::async(std::launch::async, [this, h] {
+            if (!buildStreamHurt(h, &streamPrep_)) streamPrep_.base = -1;
+        });
+        return;
+    }
     if (so.decorSlot < 0 || so.modelKind < 0) return;
     if (fell_.prepF_.valid()) {
         if (fell_.prepF_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
@@ -517,9 +545,213 @@ bool World::carveModel(const Solid &so, const Vec3 &eye, const Vec3 &dir, float 
                     int radiusVox, std::vector<uint8_t> *spoil,
                     int *spoilN, Vec3 *spoilAt,
                     float *spoilYaw) {
+    // THE STREAMED WOOD'S TREES (2026-10-11) -- see kStreamTreeOwner
+    if (so.ownerChunk == kStreamTreeOwner)
+        return carveStreamTree(so, eye, dir, reach, radiusVox, spoil, spoilN, spoilAt, spoilYaw);
     (void)so, (void)eye, (void)dir, (void)reach, (void)radiusVox, (void)spoil, (void)spoilN, (void)spoilAt, (void)spoilYaw;
-    // THE SEAM (2026-10-09): no trees or rocks in the world since the terrain went
+    // THE SEAM (2026-10-09): no chunk decor since the terrain went
     return false;
+}
+
+// -- THE STREAMED WOOD'S TREES (see kStreamTreeOwner) ------------------------------------------------
+bool World::buildStreamHurt(int handle, StreamHurt *out) {
+    if (!streamTrees.kindOf || !streamTrees.baseModel || !streamTrees.regen) return false;
+    const int kind = streamTrees.kindOf(handle), base = streamTrees.baseModel(kind);
+    if (kind < 0 || base < 0 || base >= int(flyers_.size())) return false;
+    VoxModel vm;
+    if (!streamTrees.regen(kind, &vm)) return false;
+    out->a = toWorldWhole(vm);
+    const HeldModel &bm = flyers_[size_t(base)];
+    if (out->a.sx != bm.sx || out->a.sy != bm.sy || out->a.sz != bm.sz || bm.ids.size() < 256) return false;   // not the tree that was drawn
+    // ...in the drawn model's own ids, so the copy means what the drawing does
+    for (uint8_t &v : out->a.a) v = v == 0 ? uint8_t(mat::AIR) : bm.ids[v];
+    out->base = base, out->kind = kind, out->model = -1;
+    return true;
+}
+
+// called on the main thread when a regrown copy is adopted: the kind's pristine template, once
+static void keepStreamTemplate(std::unordered_map<int, ModelTemplate> &m, const World::StreamHurt &h, uint32_t matBase) {
+    if (h.kind < 0 || m.count(h.kind)) return;
+    ModelTemplate t;
+    t.sx = h.a.sx, t.sy = h.a.sy, t.sz = h.a.sz;
+    t.volume = h.a.a;
+    t.matBase = matBase;
+    m.emplace(h.kind, std::move(t));
+}
+
+World::StreamHurt *World::streamHurtFor(int handle) {
+    auto it = streamHurt_.find(handle);
+    if (it != streamHurt_.end()) return &it->second;
+    // the wind-up's regrow, if it was this tree (prepareCarve)
+    if (streamPrepF_.valid() && streamPrepHandle_ == handle) {
+        streamPrepF_.get();
+        streamPrepHandle_ = -1;
+        if (streamPrep_.base >= 0) {
+            keepStreamTemplate(streamTemplates_, streamPrep_, flyers_[size_t(streamPrep_.base)].matBase);
+            return &(streamHurt_[handle] = std::move(streamPrep_));
+        }
+    }
+    StreamHurt h;
+    if (!buildStreamHurt(handle, &h)) return nullptr;
+    keepStreamTemplate(streamTemplates_, h, flyers_[size_t(h.base)].matBase);
+    return &(streamHurt_[handle] = std::move(h));
+}
+
+void World::decorateStreamSolid(Solid &so) {
+    if (so.ownerChunk != kStreamTreeOwner || !streamTrees.findHandle) return;
+    const int h = streamTrees.findHandle(int(so.decorSlot));
+    if (h < 0) return;
+    const auto it = streamHurt_.find(h);
+    if (it == streamHurt_.end()) return;
+    so.vol = it->second.a.a.data();
+    so.msx = int16_t(it->second.a.sx), so.msz = int16_t(it->second.a.sz), so.vsy = int16_t(it->second.a.sy);
+}
+
+uint32_t World::streamTreeMatBase(const Solid &so) {
+    if (so.ownerChunk != kStreamTreeOwner || !streamTrees.baseModel) return 0u;
+    const int kind = int(so.modelIndex), base = streamTrees.baseModel(kind);
+    return base >= 0 && base < int(flyers_.size()) ? flyers_[size_t(base)].matBase : 0u;
+}
+
+// v1.6's carveModel (32473a32), over the tree's own copy: the same march the swing made, a ball
+// of kDigRadiusVox out, what it cut loose dropped, the spoil in the removed voxels' own ids; then
+// the tree's own model re-meshed in place and its slot pointed at it
+// THE MESHER, OFF THE FRAME: the same mesher the drawn model came from (meshAsset), over ids already
+// resolved, on a copy of the volume as it is now -- a blow while one is out asks for another after it
+void World::startStreamMesh(int handle, StreamHurt &d) {
+    (void)handle;
+    if (d.meshF.valid()) {
+        d.remeshAgain = true;
+        return;
+    }
+    d.remeshAgain = false;
+    d.meshF = std::async(std::launch::async, [a = d.a]() {
+        static const std::vector<uint8_t> kIdentity = [] {
+            std::vector<uint8_t> v(256);
+            for (int i = 0; i < 256; ++i) v[size_t(i)] = uint8_t(i);
+            v[0] = mat::AIR;
+            return v;
+        }();
+        return meshAsset(a, kIdentity, VOXEL_M);
+    });
+}
+
+void World::pumpStreamMeshes() {
+    for (auto &kv : streamHurt_) {
+        StreamHurt &d = kv.second;
+        if (!d.meshF.valid() || d.meshF.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
+        const VoxMesh mesh = d.meshF.get();
+        if (mesh.triCount() > 0) {
+            if (d.model < 0)
+                d.model = cloneFlyerMesh(d.base, mesh, d.a.sx, d.a.sy, d.a.sz);
+            else
+                replaceFlyerMesh(d.model, mesh);
+            if (d.model >= 0 && streamTrees.setModel) streamTrees.setModel(kv.first, d.model);
+            rebuildTlas();
+        } else if (streamTrees.felled) {
+            streamTrees.felled(kv.first);   // nothing left of it
+        }
+        if (d.remeshAgain) startStreamMesh(kv.first, d);
+    }
+}
+
+bool World::carveStreamTree(const Solid &so, const Vec3 &eye, const Vec3 &dir, float reach, int radiusVox,
+                            std::vector<uint8_t> *spoil, int *spoilN, Vec3 *spoilAt, float *spoilYaw) {
+    if (!streamTrees.handleOf) return false;
+    const int handle = streamTrees.handleOf(int(so.decorSlot));
+    if (handle < 0) return false;
+    const auto hT0 = std::chrono::steady_clock::now();
+    StreamHurt *dp = streamHurtFor(handle);
+    if (!dp) return false;
+    StreamHurt &d = *dp;
+    const double hCopy = msSince(hT0);
+    const int sx = d.a.sx, sy = d.a.sy, sz = d.a.sz;
+
+    // WALK THE RAY UNTIL IT MEETS THE WOOD -- the SAME walk the swing made, over the same voxels
+    Solid probe = so;
+    probe.vol = d.a.a.data();
+    probe.msx = int16_t(sx), probe.msz = int16_t(sz), probe.vsy = int16_t(sy);
+    int mx = 0, my = 0, mz = 0;
+    bool found = false;
+    {
+        float th = 0.0f;
+        int hv[3] = {0, 0, 0};
+        if (rayModelVoxels(probe, eye, dir, maxf(0.0f, reach), VOXEL_M, &th, hv)) mx = hv[0], my = hv[1], mz = hv[2], found = true;
+    }
+    // EVERY BLOW TAKES SOMETHING (v1.6): the reach lifted -- the trunk's collider is a cylinder and
+    // the disagreement is its fault, not the player's
+    if (!found) {
+        const float farM = reach + float(sx + sy + sz) * VOXEL_M;
+        float th = 0.0f;
+        int hv[3] = {0, 0, 0};
+        if (rayModelVoxels(probe, eye, dir, farM, VOXEL_M, &th, hv)) mx = hv[0], my = hv[1], mz = hv[2], found = true;
+    }
+    if (!found) {
+        // ...and failing that, the nearest wood to the trunk's axis at the height of the eye
+        float px = 0.0f, pz = 0.0f;
+        solidModelSpace(so, so.cx, so.cz, &px, &pz);
+        const int cx = std::clamp(int(std::floor(px / VOXEL_M)), 0, sx - 1), cz = std::clamp(int(std::floor(pz / VOXEL_M)), 0, sz - 1);
+        const int cy = std::clamp(int(std::floor((eye.y - so.baseY) / VOXEL_M)), 0, sy - 1);
+        for (int r = 0; r <= 6 && !found; ++r)
+            for (int dy = -r; dy <= r && !found; ++dy)
+                for (int dz = -r; dz <= r && !found; ++dz)
+                    for (int dx = -r; dx <= r && !found; ++dx) {
+                        const int x = cx + dx, y = cy + dy, z = cz + dz;
+                        if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) continue;
+                        if (d.a.a[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)] == mat::AIR) continue;
+                        mx = x, my = y, mz = z, found = true;
+                    }
+    }
+    if (!found) return false;
+
+    // WHAT CAME OUT, AS VOXELS -- the removed voxels' own ids, in the (2r+1) cube meshVolume reads
+    const int sn = radiusVox * 2 + 1;
+    if (spoil && spoilN) {
+        *spoilN = sn;
+        spoil->assign(size_t(sn) * size_t(sn) * size_t(sn), mat::AIR);
+    }
+    const int r2 = radiusVox * radiusVox;
+    size_t removed = 0;
+    for (int dy = -radiusVox; dy <= radiusVox; ++dy)
+        for (int dz = -radiusVox; dz <= radiusVox; ++dz)
+            for (int dx = -radiusVox; dx <= radiusVox; ++dx) {
+                if (dx * dx + dy * dy + dz * dz > r2) continue;
+                const int x = mx + dx, y = my + dy, z = mz + dz;
+                if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) continue;
+                uint8_t &v = d.a.a[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)];
+                if (v == mat::AIR) continue;
+                if (spoil && spoilN)
+                    (*spoil)[size_t(dx + radiusVox) + size_t(dz + radiusVox) * size_t(sn) + size_t(dy + radiusVox) * size_t(sn) * size_t(sn)] = v;
+                v = mat::AIR;
+                ++removed;
+            }
+    if (removed == 0) return false;
+
+    // ...AND NOTHING THE BITE CUT LOOSE IS LEFT IN THE AIR EITHER
+    const auto hT1 = std::chrono::steady_clock::now();
+    dropModelHangers(d.a.a, sx, sy, sz, mx, my, mz, spoil, spoil && spoilN ? *spoilN : 0, radiusVox);
+    const double hHang = msSince(hT1);
+
+    // WHERE THE BITE LANDED, in world metres, and the turn the piece is born wearing
+    if (spoilYaw) *spoilYaw = float(so.yaw & 3) * 1.57079633f;
+    const float pmx = (float(mx) + 0.5f) * VOXEL_M, pmz = (float(mz) + 0.5f) * VOXEL_M;
+    float wx = 0.0f, wz = 0.0f;
+    solidWorldSpace(so, pmx, pmz, &wx, &wz);
+    const Vec3 at{wx, so.baseY + (float(my) + 0.5f) * VOXEL_M, wz};
+    if (spoilAt) *spoilAt = at;
+    if (hangHave_) {
+        hangAt_ = at;
+        hangYaw_ = float(so.yaw & 3) * 1.57079633f;
+    }
+
+    // ---- THE TREE'S OWN MODEL, RE-MESHED ON A WORKER (see StreamHurt::meshF) ------------------------
+    const auto hT3 = std::chrono::steady_clock::now();
+    startStreamMesh(handle, d);
+    const double hMesh = msSince(hT3);
+    if (hitTiming())
+        std::printf("  hit      streamed tree %d (kind %d) %d x %d x %d: regrow/copy %.1f  hangers %.1f  mesh+blas %.1f ms%c",
+                    handle, d.kind, sx, sy, sz, hCopy, hHang, hMesh, 10);
+    return true;
 }
 
 void World::seatLevelOnItsFoundation() {

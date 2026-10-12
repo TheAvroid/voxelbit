@@ -264,7 +264,11 @@ void aerialTerms(float3 dir, float dist, out float T, out float3 inscatter)
 {
     T = 1.0f;
     inscatter = float3(0.0f);
-    if (dist >= 1e4f || (gParams.aerialSigma <= 0.0f && gParams.farEdge <= 0.0f))
+    // (NO 10 km CUT-OFF any more -- 2026-10-10, the Kebler prototype, user: "the
+    // image doesnt look right": everything past 10 km came back with NO haze at all,
+    // a crisp saturated ridge pasted over a milky valley, the haze ending in a hard
+    // line. The ground now reaches 26 km and the haze must run all the way out.)
+    if (dist >= 9.0e4f || (gParams.aerialSigma <= 0.0f && gParams.farEdge <= 0.0f))   // (the sky is 1e5: never hazed -- its clouds are in it)
         return;
     const float Ta = exp(-max(gParams.aerialSigma, 0.0f) * dist);
     // THE LAST 7% ONLY, not the last 20% (user 2026-09-27: "there are missing
@@ -279,9 +283,18 @@ void aerialTerms(float3 dir, float dist, out float T, out float3 inscatter)
     // it stood at the rim -- the higher the eye, the more of the land it ate.
     // That was the rest of the "gaps".
     const float distXZ = dist * length(dir.xz);
-    const float e = gParams.farEdge > 0.0f
-                        ? smoothstep(0.93f * gParams.farEdge, gParams.farEdge, distXZ)
-                        : 0.0f;
+    float e = gParams.farEdge > 0.0f
+                  ? smoothstep(0.93f * gParams.farEdge, gParams.farEdge, distXZ)
+                  : 0.0f;
+    // PAST THE DATA'S OWN EDGE (gClip7: the streamed ground's measured rectangle, local
+    // metres): the flat plain the ground eases down to out there fades into the sky
+    // over 600 m, so the block's rim reads as horizon, not as a featureless sheet
+    if (gClip7.z > gClip7.x)
+    {
+        const float2 hp = gParams.cam.pos.xz + dir.xz * dist;
+        const float2 out2 = max(max(gClip7.xy - hp, hp - gClip7.zw), 0.0f);
+        e = max(e, smoothstep(0.0f, 600.0f, length(out2)));
+    }
     if (Ta * (1.0f - e) >= 0.9999f)
         return;
     // TWO COLOURS, measured 2026-09-27 from the summit at (3516, 747). The haze

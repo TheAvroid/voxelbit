@@ -195,12 +195,30 @@ RWTexture2D<float4> gGuideNormRough; // world normal in xyz, linear roughness in
 RWTexture2D<float> gGuideDepth;      // NDC depth, matching the projection below
 RWTexture2D<float2> gGuideMotion;    // render pixels, this frame -> last frame
 
+// THE TWO OPT-IN FEATURES' PATH STATE IS COMPILED OUT WHILE THEY ARE OFF (2026-10-11 GPU Trace).
+// ReSTIR's record (giPos/giNormal/giBeta/giLBefore, primaryPos/Normal) and the demodulated split
+// (Ldiff/Lspec/Lemit, demodAlbedo) were behind runtime uniforms, so the compiler carried them
+// through every bounce: the camera pass sits at ~154 registers a thread, the cap, and spilled.
+// A compile-time 0 lets it drop them: trace 10.27 -> 9.21 ms at 3820x1990 Performance.
+// Tracer::renderSample flips them (like V2_OCEAN); a program that never sets them keeps both.
+#ifndef V2_TRACE_RESTIR
+#define V2_TRACE_RESTIR 1
+#endif
+#ifndef V2_TRACE_DEMOD
+#define V2_TRACE_DEMOD 1
+#endif
+// ...and the GI cache the frame asks: 0 none, 1 the probes, 2 SHaRC; unset = decided at run time.
+#ifndef V2_TRACE_GI
+#define V2_TRACE_GI -1
+#endif
+
 // ---------------------------------------------------------------------------
 // THE PIECES, in the order they always ran. Each is a plain #include of text
 // that used to sit right here -- see the header of any of them.
 // ---------------------------------------------------------------------------
 #include "TraceSurface.slang"   // what a hit IS
 #include "TraceWater.slang"   // the water surface
+#include "TraceGround.slang"   // the ground: a clipmap of 10 cm column grids, traced directly
 #include "TraceRadiance.slang"   // the two ray queries every bounce is made of
 
 #include "Stars.slang"   // the real night sky (drawn by the tone map; the trace keeps it for the water)
@@ -316,6 +334,17 @@ void main(uint3 tid: SV_DispatchThreadID)
     // there is nothing better to say -- and replaced by the real quad's y the
     // first time the path refracts through one. See Hit::waterTop.
     float waterEntryY = gParams.waterY;
+    // ...AND UNDER THE STREAMED GROUND'S LAKES (2026-10-11): their water is the clipmap's,
+    // not the global line (which is unset there), so a camera under Lake Tahoe started "in
+    // air" -- no absorption, no blue, the bed bright white sand. Asked of the column itself.
+    {
+        float wTopCam;
+        if (!inWater && groundUnderWater(c.pos, wTopCam))
+        {
+            inWater = true;
+            waterEntryY = wTopCam;
+        }
+    }
     float primaryDist = -1.0f;
     float starVis = 0.0f;   // the stars' clear sight down this pixel -- see gStarVis
     // Whether the primary vertex is the tool in the player's hand. Read once,
@@ -349,6 +378,15 @@ void main(uint3 tid: SV_DispatchThreadID)
     // segment from where it is, see waterMediumAt; this is the lakes' value.
     float3 waterSigma = float3(1.20f, 0.46f, 0.208f);
     float3 waterScat = float3(0.018f, 0.070f, 0.092f);
+    // the camera's view has just gone under a surface: its next segment takes the tint floor
+    // (all water the lakes' blue, 2026-10-11 -- see the in-water segment)
+    bool viewWaterSeg = false;
+    const float kWaterTintM = 6.0f;
+    // the creeks' colour: the DEEP LAKE's (user 2026-10-11: "make the river water the same color as the
+    // deep lake water") -- the deep lake's own view under the surface is the 60 m a ray that finds no bed
+    // is given (wDist below), so a creek coloured as 60 m of water IS the deep lake's colour (200 m read
+    // navy, darker than the bay); see the in-water segment
+    const float kRiverTintM = 60.0f, kRiverProbeM = 15.0f;
 
     // -- the neural radiance cache: is this a training path? -----------------
     //
@@ -415,7 +453,12 @@ void main(uint3 tid: SV_DispatchThreadID)
             //  2026-09-23 and bought nothing: the held mask culls every other
             //  instance at the top level almost for free -- +2% and -1% in two
             //  phases of the same run, inside the noise. Not worth a field.)
-            const Hit hh = traceRadiance(o, d, MASK_HELD);
+            // ONLY WHILE A TOOL IS DRAWN (2026-10-11 GPU Trace): with empty hands nothing
+            // carries MASK_HELD and the query still walked the top level -- 0.26 ms a frame.
+            Hit hh = hw;
+            hh.hit = false;
+            if (gParams.heldOn != 0)
+                hh = traceRadiance(o, d, MASK_HELD);
             h = hh.hit ? hh : hw;
 
             // -- AND THE BURIED TOOL DOES NOT GO BLACK --------------------
@@ -680,6 +723,44 @@ void main(uint3 tid: SV_DispatchThreadID)
             // night does not glow.
             waterMediumAt(o.x, waterSigma, waterScat);
             const float wDist = h.hit ? h.t : 60.0f;
+            // ALL WATER THE LAKES' BLUE (user 2026-10-11: "you have areas in the pine forest where the
+            // water isnt blue but grey or green looking. make all water on the map all the same blue
+            // color. like the lakes currently are"): the clear lake medium only colours with LENGTH, so
+            // a pond under a metre deep showed its pale bed through near-colourless water. The view's
+            // own segment under the surface is coloured as if at least kWaterTintM long -- its
+            // absorption, its in-scatter and the bed's sun path all scaled together -- so shallow water
+            // reads as the lakes' blue; water deeper than that is exactly as it was.
+            // ...AND THE RIVERS THE DEEP LAKE'S BLUE (same day, user: "make the river water a darker
+            // blue actually" -> "the same color as the deep lake water"): water with dry ground on BOTH
+            // sides is a creek or a pond, not a lake. Eight probes kRiverProbeM round where the view
+            // went under: a lake's straight shore has ~3 of them dry (the landward side), a creek ~6. A narrow water's tint floor runs on to kRiverTintM -- the segment coloured as that
+            // much water, every term scaled alike, which IS a deep column: its bed hidden, its colour
+            // the deep lake's -- blended over 3..5 dry probes, so a lake's coves and shallows keep the
+            // lakes' turquoise.
+            if (viewWaterSeg && (gParams.waterFlags & kWFNoTint) != 0u) viewWaterSeg = false;   // the A/B
+            if (viewWaterSeg)
+            {
+                viewWaterSeg = false;
+                int dry = 0;
+                // a metre under the STILL line the view came in through (not the wave it hit: a crest
+                // stands above the line, and probes at its height read the lake round it as dry --
+                // blotches of creek-blue on the bay)
+                const float py = min(o.y, waterEntryY) - 1.0f;
+                // ...FROM A FIXED POINT, the 4 m world cell it went under in (the deep debugging,
+                // 2026-10-11): probes centred on each pixel's own wave-moved entry point disagreed pixel
+                // to pixel and frame to frame -- the creek's blue crawled and flickered at its edges
+                const float2 pc = (floor(o.xz / 4.0f) + 0.5f) * 4.0f;
+                [unroll] for (int pr = 0; pr < 8; ++pr)
+                {
+                    const float a = float(pr) * 0.78539816f;
+                    const float3 q = float3(pc.x + cos(a) * kRiverProbeM, py, pc.y + sin(a) * kRiverProbeM);
+                    float qTop;
+                    if (!groundUnderWater(q, qTop)) ++dry;
+                }
+                // (from 4 dry: a lake's curving beach reaches 4-5 and wore a dark rim; a creek has both banks, ~6)
+                const float tint = lerp(kWaterTintM, kRiverTintM, saturate((float(dry) - 4.0f) / 2.0f));
+                waterSigma *= max(1.0f, tint / max(wDist, 0.05f));
+            }
             const float3 wTr = exp(waterSigma * -wDist);
             const float wSun = saturate(0.25f + gParams.sky.sunDir.y * 2.0f);
             if (waterOn(kWFScatter))
@@ -1136,7 +1217,14 @@ void main(uint3 tid: SV_DispatchThreadID)
                 if (gk > 0.01f)
                 {
                     const float3 refl = reflect(d, h.ns);
-                    const float column = pow(max(dot(refl, gParams.sky.sunDir), 0.0f), 26.0f);
+                    // THE SMOOTH WATER'S GLINT (2026-10-11): no voxel cells -- the sun in a tight
+                    // lobe off the waves' own normal, so the glitter runs along the real facets
+#if V2_SMOOTH_WATER
+                    const bool smoothGlint = gClip9.x > 0.5f;
+#else
+                    const bool smoothGlint = false;
+#endif
+                    const float column = pow(max(dot(refl, gParams.sky.sunDir), 0.0f), smoothGlint ? 400.0f : 26.0f);
                     if (column > 1e-4f)
                     {
                         // ONE CELL IS ONE VOXEL UNTIL A VOXEL IS TOO SMALL TO
@@ -1152,7 +1240,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                         const float pick =
                             step(0.5f, frac(sin(cell.x * 12.9898f + cell.y * 78.233f) *
                                             43758.5453f));
-                        const float spark = smoothstep(0.30f, 0.85f, tw) * pick;
+                        const float spark = smoothGlint ? 2.5f : smoothstep(0.30f, 0.85f, tw) * pick;
                         L += beta * float3(1.35f, 1.25f, 1.0f) * (spark * column * gk * 0.85f);
                     }
                 }
@@ -1391,6 +1479,8 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // WHERE THE PATH WENT UNDER, kept for the bed's sun path --
                 // see Hit::waterTop. The quad's own y, not the frame's global.
                 if (entering && h.waterTop != 0.0f) waterEntryY = h.waterTop;
+                // ...AND THE VIEW'S OWN SEGMENT TAKES THE TINT FLOOR (see kWaterTintM)
+                if (entering && depth == 0) viewWaterSeg = true;
 
                 // Refract deterministically; total internal reflection keeps
                 // the ray inside, which is the one case that must still bend.
@@ -1541,7 +1631,7 @@ void main(uint3 tid: SV_DispatchThreadID)
 #else
         const bool sharcFilable = sharcSegmentLongEnough(h.p, h.t);
 #endif
-        if (gParams.giMode == 2 && depth >= gParams.giDepth && sharcFilable)
+        if ((V2_TRACE_GI < 0 || V2_TRACE_GI == 2) && gParams.giMode == 2 && depth >= gParams.giDepth && sharcFilable)
         {
             SharcHitData hd;
             hd.positionWorld = h.p;
@@ -1583,7 +1673,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         // where the neural cache sits and for exactly the same reason.
         //
         // Dielectrics never reach here: that branch continues above.
-        if (gParams.giMode == 1 && depth >= gParams.giDepth)
+        if ((V2_TRACE_GI < 0 || V2_TRACE_GI == 1) && gParams.giMode == 1 && depth >= gParams.giDepth)
         {
             const float3 E = ddgiSampleIrradiance(h.p, h.ns, -d, gDdgiConsts,
                                                   gDdgiIrradiance, gDdgiDistance,
@@ -1660,9 +1750,11 @@ void main(uint3 tid: SV_DispatchThreadID)
             }
             else
             {
+                // (V2_SKY_NEE_DEPTH, gClip6.x: deeper than that, the dome is left to the
+                // bounces that escape to it -- the 2026-10-10 Kebler gate's measuring knob)
+                const float3 skyC = float(depth) <= gClip6.x ? sampleSky(h, fr, wo, rng, depth, inWater) : float3(0.0f);
                 const float3 c =
-                    beta * (sampleSun(h, fr, wo, rng, depth, inWater) +
-                            sampleSky(h, fr, wo, rng, depth, inWater) +
+                    beta * (sampleSun(h, fr, wo, rng, depth, inWater) + skyC +
                             sampleBulb(h, fr, wo, inWater));
                 L += c;
                 Ldiff += c * wDiff;
@@ -1733,8 +1825,8 @@ void main(uint3 tid: SV_DispatchThreadID)
         // chosen direction are in hand. A specular lobe gets zero: a delta
         // direction is not one any light sampler could have drawn, so the
         // escape branch must pay it in full.
-        skyPdfPrev =
-            (gParams.skyRays > 0 && !bs.specular) ? skyDomePdf(h.ns, wi) : 0.0f;
+        skyPdfPrev =   // (only where this vertex DID sample the sky -- V2_SKY_NEE_DEPTH, gClip6.x)
+            (gParams.skyRays > 0 && !bs.specular && float(depth) <= gClip6.x) ? skyDomePdf(h.ns, wi) : 0.0f;
 
         // -- A FAR PIXEL STOPS AFTER ONE BOUNCE (2026-09-27) ----------------
         //
@@ -1748,6 +1840,16 @@ void main(uint3 tid: SV_DispatchThreadID)
         // had already ended most of those paths anyway. The sun, the sky and
         // one bounce of indirect stay; the tail is cut.
         if (depth >= 1 && primaryDist > kFarPathM)
+            break;
+
+        // -- UNDER A LAKE THE PATH ENDS AT THE BED (2026-10-11, the smooth water's perf pass,
+        //    user: "can you optimize the smooth wave water. runs terrible") ---------------------
+        // Measured over Emerald Bay from 200 m: ~36 fps against ~55 over land. With the water
+        // clear, every water pixel walked the columns twice more -- the refracted ray down to the
+        // bed, then the bed's own bounce, under water again -- for light that has crossed metres of
+        // water twice and lands on more bed: a few per cent. The bed keeps its sun, its sky, its
+        // caustics and the water's in-scatter; the bounce after it is cut.
+        if (inWater && depth >= 1 && h.hit && h.mat.type == MAT_OPAQUE)
             break;
 
         // Russian roulette on throughput, from the SECOND bounce. Starting it
@@ -1867,7 +1969,7 @@ void main(uint3 tid: SV_DispatchThreadID)
     // the vertex, and it arrived scaled by the throughput the path carried into
     // it, so dividing that out gives the radiance leaving that point. Which is
     // the only form another pixel could use.
-    if (gParams.restirMode != 0)
+    if (V2_TRACE_RESTIR != 0 && gParams.restirMode != 0)
     {
         Reservoir cand = restirEmpty();
         if (giHaveVertex)
@@ -2023,7 +2125,7 @@ void main(uint3 tid: SV_DispatchThreadID)
     // on every pixel -- run v2 with --check-demod and it is asserted on the
     // host against the composited buffer.
     // -----------------------------------------------------------------------
-    if (gParams.demodulate != 0)
+    if (V2_TRACE_DEMOD != 0 && gParams.demodulate != 0)
     {
         gDiffRadiance[pix] = float4(Ldiff, 1.0f);
         gSpecRadiance[pix] = float4(Lspec, 1.0f);

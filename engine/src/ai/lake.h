@@ -1143,6 +1143,8 @@ class WaterField {
     static_assert(kSafeM > 8.0f, "the field must be wider than the drop radius, with room to "
                                  "rebuild in -- otherwise stale() is true every frame");
 
+    // MEASURED AGAIN next tick, where the player is (the WORLD box's water came back, 2026-10-11)
+    void invalidate() { built_ = false; }
     bool stale(const Vec3 &p) const {
         if (!built_) return true;
         return fabsf(p.x - cx_) > kSafeM || fabsf(p.z - cz_) > kSafeM;
@@ -1535,6 +1537,18 @@ class LakeLife {
     // afterwards and that is fine; a population that thinned every time one of
     // them did would not be.
     std::function<uint8_t(float, float)> wood;
+    // OPEN WATER -- THE REAL-WORLD MAP'S LAKES (user 2026-10-11: "port all the fish from v1.6 into
+    // the current v1.7"): the streamed map (Tahoe) has no woods, no tropics map and no sea, so every
+    // band gate (woods / notIn) and the salt-water gate would keep all but the seven fresh-water fish
+    // out of it. While set, every fish of v1.6 -- the fresh water's, the birch's, the swamp's, the
+    // cherry's betta, the arctic's cod, the tropics' sea and reef fish -- lives in any lake deep enough
+    // for it; and only the fish -- and the dragonflies (same day: "also import the dragonflies from
+    // v1.6"), every slot on any lake -- no ducks, pads or loons (the world is built back one thing at
+    // a time). Set per frame by the app.
+    bool openWater = false;
+    // THE WATER WAS PAINTED AGAIN (the WORLD box's water on, its repaint finished): the field is cut
+    // fresh next tick -- it only re-measures as the player moves, and was cut dry
+    void remeasure() { field_.invalidate(); }
 
     // THE LOON -- see kLoonCount. `diveAt` >= 0 while the dive clip plays;
     // `under` while it is gone below.
@@ -1823,6 +1837,15 @@ class LakeLife {
     // "ripples") -- the app throws a ring of spray there, and a duck near one
     // scatters (see kDuckStartleM).
     const std::vector<Vec3> &splashesThisTick() const { return splashes_; }
+    // THE SHARK HUNTS YOU (user 2026-10-11: "have the shark attack the person. hostile on sight
+    // similar to the cheetah"): the cats' rule in the water -- you in its water and inside
+    // kSharkHuntM (let go past kSharkLoseM), it turns on you at kSharkChargeMps, holds your depth,
+    // and at its jaws bites kSharkBite (one heart) once every kSharkBiteCool s. The damage this tick,
+    // taken by the app (vitals) -- 0 most ticks.
+    int biteThisTick() const { return bite_; }
+    static constexpr float kSharkHuntM = 25.0f, kSharkLoseM = 32.0f, kSharkChargeMps = 9.8f;
+    static constexpr float kSharkJawsM = 1.8f, kSharkBiteCool = 1.0f;
+    static constexpr int kSharkBite = 2;
 
     // -----------------------------------------------------------------------
     // ...AND WHAT THE DUCKS ARE DOING, FOR --duck-test.
@@ -1900,6 +1923,8 @@ class LakeLife {
         float fleeUntil = -1.0f;
         float thrX = 0, thrZ = 0;
         float senseAt = 0, holdAt = 0, fleeAt = 0;
+        bool hunting = false;    // the shark, after you -- see kSharkHuntM
+        float biteAt = 0.0f;     // ...and when it may bite again
         float smTh = 0.0f;        // the heading the SCHOOL sees -- see stepFish
         float schoolErr = 0.0f;   // metres off station -- see kSchoolCloseRate
         float schoolSpd = kFishCruise;   // ...and what the station controller asked for
@@ -2107,6 +2132,7 @@ class LakeLife {
     std::vector<Vec3> babyEyes_;
     std::vector<Vec3> tears_;
     std::vector<Vec3> splashes_;   // see splashesThisTick
+    int bite_ = 0;                 // see biteThisTick
 
     // IS A LILY PAD IN THIS CIRCLE? Asked of every live leaf, which is
     // twenty-four distance tests -- the pads are a flat array and there is

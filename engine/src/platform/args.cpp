@@ -292,8 +292,9 @@ const Flag kFlags[] = {
     {{"--far-step"}, V2_FLAG { argInt(argc, argv, i, &o->farStep); return Took; }},
     {{"--horizon"}, V2_FLAG { argFloat(argc, argv, i, &o->horizonM); return Took; }},
     {{"--cmd-at"}, V2_FLAG {
-        argInt(argc, argv, i, &o->cmdAtFrame);
-        if (i + 1 < argc) o->cmdAt = argv[++i];
+        int at = -1;
+        argInt(argc, argv, i, &at);
+        if (i + 1 < argc) o->cmdsAt.push_back({at, argv[++i]});
         return Took;
     }},
     // The distance haze per metre; 0 turns it and the rim fade off, which
@@ -438,6 +439,7 @@ const Flag kFlags[] = {
     {{"--shadow-ray-depth"}, V2_FLAG { argInt(argc, argv, i, &o->r.shadowRayDepth); return Took; }},
     {{"--settle"}, V2_FLAG { o->constantGrain = false; return Took; }},
     {{"--background"}, V2_FLAG { o->background = true; return Took; }},
+    {{"--warm-shaders"}, V2_FLAG { o->warmShaders = true; o->background = true; return Took; }},
     {{"--depth"}, V2_FLAG { argInt(argc, argv, i, &o->r.maxDepth); return Took; }},
     {{"--rr"}, V2_FLAG { argInt(argc, argv, i, &o->r.rrStart); return Took; }},
     {{"--clamp"}, V2_FLAG { argFloat(argc, argv, i, &o->r.clampIndirect); return Took; }},
@@ -590,6 +592,7 @@ const Flag kFlags[] = {
             std::fprintf(stderr, "v2: unknown DLSS mode %s\n", m.c_str());
             return Stop;
         }
+        o->dlssQualityGiven = true;
         return Took;
     }},
     {{"--shot"}, V2_FLAG { if (i + 1 < argc) o->shotPath = argv[++i]; return Took; }},
@@ -603,6 +606,13 @@ const Flag kFlags[] = {
     {{"--pine"}, V2_FLAG { o->pineOnly = true; return Took; }},
     {{"--shot-dt"}, V2_FLAG { argFloat(argc, argv, i, &o->shotDt); return Took; }},
     {{"--stats"}, V2_FLAG { o->stats = true; return Took; }},
+    {{"--clip-dem"}, V2_FLAG { if (i + 1 < argc) o->clipDem = argv[++i]; return Took; }},
+    {{"--no-clip"}, V2_FLAG { o->clipOn = false; return Took; }},
+    {{"--no-dome"}, V2_FLAG { o->domeRadius = 0.0f; return Took; }},
+    {{"--dome-visible"}, V2_FLAG { o->domeVisible = true; return Took; }},
+    {{"--granite"}, V2_FLAG { o->graniteSoil = true; return Took; }},
+    {{"--random-spawn"}, V2_FLAG { o->randomSpawn = true; return Took; }},
+    {{"--dome"}, V2_FLAG { argFloat(argc, argv, i, &o->domeRadius); return Took; }},
     {{"--profile"}, V2_FLAG { o->profile = true; return Took; }},
     {{"--hdr"}, V2_FLAG { o->writeHdr = true; return Took; }},
     {{"--vulkan"}, V2_FLAG { *vulkan = true; return Took; }},
@@ -1079,6 +1089,9 @@ const Flag kFlags[] = {
     }},
     {{"--rec"}, V2_FLAG { argFloat(argc, argv, i, &o->recSeconds); return Took; }},
     {{"--rec-after"}, V2_FLAG { argFloat(argc, argv, i, &o->recAfter); return Took; }},
+    {{"--cam-path"}, V2_FLAG { if (i + 1 < argc) o->camPath = argv[++i]; return Took; }},
+    {{"--smooth-water"}, V2_FLAG { o->smoothWater = true; return Took; }},
+    {{"--v16-water"}, V2_FLAG { o->smoothWater = false; return Took; }},
     {{"--rec-fps"}, V2_FLAG { argInt(argc, argv, i, &o->recFps); return Took; }},
     {{"--rec-width"}, V2_FLAG { argInt(argc, argv, i, &o->recMaxWidth); return Took; }},
     {{"--speed"}, V2_FLAG { argFloat(argc, argv, i, &o->speed); return Took; }},
@@ -1136,10 +1149,15 @@ std::string settingsFile() {
 }
 
 void loadSettings(int argc, char **argv, Options *o) {
+    // ...except --warm-shaders, which runs hidden precisely to compile what the SAVED
+    // settings compile (see Options::warmShaders)
+    bool warm = false, automated = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--background" || a == "--out" || a == "--render") return;
+        if (a == "--warm-shaders") warm = true;
+        if (a == "--background" || a == "--out" || a == "--render") automated = true;
     }
+    if (automated && !warm) return;
     const std::string path = settingsFile();
     if (path.empty()) return;
     FILE *f = std::fopen(path.c_str(), "rb");
@@ -1167,10 +1185,26 @@ void loadSettings(int argc, char **argv, Options *o) {
         // THE FRAME CAP IS SAVED AGAIN since it came back on [Y] (2026-10-07) -- see
         // Options::fpsCap; an --fps-cap at launch still wins
         else if (k == "fpscap") o->fpsCap = std::max(0, int(v));
+        // THE WIND box under [L]'s water panel (2026-10-11)
+        else if (k == "wind") o->swayOn = v != 0.0f;
+        else if (k == "life") o->lifeOn = v != 0.0f;
+        else if (k == "world_trees") o->showTrees = v != 0.0f;     // [L]'s WORLD box (2026-10-11)
+        else if (k == "world_shrubs") o->showShrubs = v != 0.0f;
+        else if (k == "world_boulders") o->showBoulders = v != 0.0f;
+        else if (k == "world_flowers") o->showFlowers = v != 0.0f;
+        else if (k == "world_grass") o->showGrass = v != 0.0f;
+        else if (k == "world_water") o->showWater = v != 0.0f;
+        else if (k == "world_fungi") o->showMushrooms = v != 0.0f;   // (not world_mushrooms -- see Options::showMushrooms)
         // THE DLSS MODE, on [Y] beside the cap since 2026-10-08 -- a NEW key, so an old
-        // saved "dlss" from before 10-07 still means nothing; --dlss at launch still wins
-        else if (k == "dlssmode")
+        // saved "dlss" from before 10-07 still means nothing; --dlss at launch still wins.
+        // "dlss_mode" since 2026-10-11, written ONLY once the player has picked one: the
+        // default is per card now (see Options::dlssQualityGiven), and every "dlssmode"
+        // on disk was written unconditionally -- the old default, not a choice -- so it
+        // would have pinned an RTX 50 to Ultra Performance forever. It is ignored.
+        else if (k == "dlss_mode") {
             o->dlssQuality = DlssQuality(std::clamp(int(v), int(DlssQuality::UltraPerformance), int(DlssQuality::Dlaa)));
+            o->dlssQualityGiven = o->dlssQualityPicked = true;
+        }
         else if (k == "volume") o->volume = v;
         else if (k == "ambience") o->ambience = v;
         else if (k == "sfx") o->sfx = v;

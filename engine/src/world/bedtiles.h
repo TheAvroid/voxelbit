@@ -1,0 +1,67 @@
+// ---------------------------------------------------------------------------
+// bedtiles.h -- A LAKE'S BED, FROM DISK IN TILES (Lake Tahoe, 2026-10-10, user:
+// "recreate lake tahoe again with our new terrain engine").
+//
+// The 1 m DEM is hydro-flattened -- a lake is a flat at its surface -- and the
+// clipmap dug every lake by its distance to the shore, never deeper than 10 m.
+// Lake Tahoe is 501 m deep. tools/geobake --bathy lays the USGS 1998 multibeam
+// survey under the DEM's own surface and writes <name>.vbbed beside the .vbdem:
+// "VBBED1", float x0, z0 (the block's WORLD NW corner), cell (2 m), int32 tc,
+// tilesX, tilesY, int64 offset a tile (0: no lake bed there), then each stored
+// tile: tc^2 uint16, the depth under the surface in cm (0: none).
+//
+// ClipGround reads a View of the cells under the strip it builds; a water
+// column with a depth there takes it (bilinear among the cells that have one),
+// one without keeps the shore rule.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <cstdint>
+#include <cstdio>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace v2 {
+
+struct BedTiles {
+    static constexpr size_t kCacheBytes = 64ull << 20;
+
+    bool open(const std::string &path, std::string *err);
+    ~BedTiles();
+    bool ok() const { return f_ != nullptr; }
+
+    float x0 = 0.0f, z0 = 0.0f, cell = 2.0f;
+    int tc = 256, tilesX = 0, tilesY = 0;
+    size_t stored = 0;
+
+    struct View {
+        int i0 = 0, j0 = 0, w = 0, h = 0;
+        float x0 = 0.0f, z0 = 0.0f, cell = 2.0f;
+        bool any = false;
+        std::vector<uint16_t> cm;
+        // the depth under the surface at a world point, metres (< 0: none known)
+        float depthM(double wx, double wz) const;
+    };
+    View view(double wx0, double wz0, double wx1, double wz1);
+
+    size_t cachedBytes = 0, loads = 0;
+
+  private:
+    using Tile = std::vector<uint16_t>;
+    std::shared_ptr<const Tile> tile(int a, int b);
+    FILE *f_ = nullptr;
+    std::vector<int64_t> off_;
+    std::mutex mu_, fileMu_;
+    struct Entry {
+        std::shared_ptr<const Tile> tile;
+        std::list<uint64_t>::iterator lru;
+    };
+    std::unordered_map<uint64_t, Entry> cache_;
+    std::list<uint64_t> lru_;
+};
+
+}  // namespace v2

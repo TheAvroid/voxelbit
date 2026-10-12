@@ -52,7 +52,7 @@ cbuffer VolFogCB {
     // run -- a camera-dependent artefact in a volume that is supposed to have
     // none. Anchoring the hash to the world is what actually removes it.
     int3 gOriginCell;
-    uint gPad2;
+    uint gHalf;         // 1: half the cells a frame, a checkerboard -- see main (was gPad2)
 };
 
 // A cheap per-cell hash, moved every frame.
@@ -114,6 +114,24 @@ void main(uint3 tid: SV_DispatchThreadID)
     if (density <= 0.0f) {
         gFogVol[c] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
+    }
+
+    // -- HALF THE CELLS A FRAME (V2_FOG_HALF, see volfog.h) -------------------
+    // The other colour of a WORLD-anchored checkerboard keeps last frame's answer and
+    // only takes this frame's density. A cell with no history (the volume's leading edge,
+    // a teleport) is always traced.
+    const int3 hc = c + gHistShift;
+    const bool haveHist = gAccumulate != 0 && all(hc >= int3(0, 0, 0)) &&
+                          hc.x < kFogCellsX && hc.y < kFogCellsY && hc.z < kFogCellsZ;
+    if (gHalf != 0u && haveHist)
+    {
+        const int3 w = gOriginCell + c;
+        if (((w.x + w.y + w.z + int(gFrame)) & 1) != 0)
+        {
+            const float4 hv = gFogHistory[hc];
+            gFogVol[c] = float4(hv.r, hv.g, hv.b, density);
+            return;
+        }
     }
 
     const float sunVis = fogOccluded(p, gSunDir, 4000.0f) ? 0.0f : 1.0f;

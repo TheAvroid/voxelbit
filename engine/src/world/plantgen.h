@@ -1363,6 +1363,430 @@ inline VoxModel plBolete(PlRng &r, bool full, int age) {
     return c.mo;
 }
 
+// =============================================================================
+// THE FOREST FLOOR'S MUSHROOMS, MANY OF EACH (2026-10-11).
+//
+// (user: "could you actually just procedurally generate organic red mushroom
+//  with lots of variety between them" + "also generate brown mushrooms as well"
+//  -- in place of the Salt Point scan, which stays behind V2_MUSHROOM_SCAN=1.)
+//
+// Four species that fruit under the Sierra's conifers (all mycorrhizal with the
+// pines and firs, but the honey mushroom, which lives ON them):
+//
+//   FLY AGARIC  Amanita muscaria var. flavivolvata -- red; see plFlyAgaric for
+//               the anatomy. Here at ANY age (t 0..1: globose button -> convex
+//               -> upturned plate), any size, with its own lean, wave, warts
+//               (crowded/scattered/washed off; white or the variety's yellowish
+//               cream), ring (whole, slack, torn, gone), ruffs, splits and bites.
+//   SPRING KING Boletus rex-veris -- "pinkish to brownish, with an orange-red
+//               tinge", convex; a large SWOLLEN stem; pores white going yellow
+//               then olive; under pines and firs, 3,000-7,000 ft, May-June
+//               (Wikipedia). A bun on a club; old caps crack (areolate).
+//   SLIPPERY    Suillus brevipes, "stubby-stalk" -- cap 5-10 cm, deep brown to
+//   JACK        reddish-brown fading to tan, sticky; stipe 2-6 cm x 1-2 cm, short
+//               for the cap, white to pale yellow; pores pale yellow going olive;
+//               with lodgepole and ponderosa pines (Wikipedia). A wide cap low
+//               over a stub, a wet shine on it.
+//   HONEY TUFT  Armillaria -- honey-brown caps darker and scaly at the middle,
+//               cream gills, a ring, in TUFTS of several from one base at the foot
+//               of a living or dead conifer.
+//
+// At the game's scale, as the fly agaric's three boxes were: a cap from about
+// half a metre to two metres across. Every model tight in its box, standing on
+// its middle, nothing floating (plantGenSelfCheck) -- drawn on a roomy canvas
+// and cropped. Caps BLOOM, whites PALE, as every mushroom here.
+// =============================================================================
+enum PlShroom { kShFlyAgaric = 0, kShKingBolete, kShSlipperyJack, kShHoneyTuft, kShKinds };
+inline constexpr int kShVariants[kShKinds] = {24, 12, 12, 10};
+// THE STEM RINGS (the fly agaric's skirt, the honey tuft's annulus): OFF (user 2026-10-11, "can you remove that")
+inline constexpr bool kShroomRings = false;
+inline const char *plShroomName(int k) {
+    static const char *n[kShKinds] = {"fly agaric", "spring king", "slippery jack", "honey tuft"};
+    return (k >= 0 && k < kShKinds) ? n[k] : "?";
+}
+
+// A colour into the band its own hue puts it in (no greens here).
+inline uint8_t plAddAuto(PlCanvas &c, PlRgb rgb, PlRng *jit = nullptr, int amt = 0) {
+    return c.add(plIsChromatic(rgb.r, rgb.g, rgb.b) ? PlRole::Bloom : PlRole::Pale, rgb, jit, amt);
+}
+inline PlRgb plMixRgb(PlRgb a, PlRgb b, float t) {
+    return {int(std::lround(a.r + (b.r - a.r) * t)), int(std::lround(a.g + (b.g - a.g) * t)), int(std::lround(a.b + (b.b - a.b) * t))};
+}
+// Trim the canvas to what is drawn (plantGenSelfCheck wants every face touched).
+inline VoxModel plCropModel(const VoxModel &m) {
+    int x0 = m.sx, y0 = m.sy, z0 = m.sz, x1 = -1, y1 = -1, z1 = -1;
+    for (int z = 0; z < m.sz; ++z)
+        for (int y = 0; y < m.sy; ++y)
+            for (int x = 0; x < m.sx; ++x)
+                if (m.at(x, y, z)) x0 = std::min(x0, x), y0 = std::min(y0, y), z0 = std::min(z0, z), x1 = std::max(x1, x), y1 = std::max(y1, y), z1 = std::max(z1, z);
+    if (x1 < 0) return m;
+    VoxModel o;
+    o.sx = x1 - x0 + 1, o.sy = y1 - y0 + 1, o.sz = z1 - z0 + 1;
+    o.pal = m.pal;
+    o.m.assign(size_t(o.sx) * size_t(o.sy) * size_t(o.sz), 0);
+    for (int z = 0; z < o.sz; ++z)
+        for (int y = 0; y < o.sy; ++y)
+            for (int x = 0; x < o.sx; ++x) o.m[size_t(x) + size_t(y) * o.sx + size_t(z) * o.sx * o.sy] = m.at(x + x0, y + y0, z + z0);
+    return o;
+}
+// A BITE out of a cap's margin (a slug's, a squirrel's): a ball of air at the rim.
+inline void plBite(PlCanvas &c, float bx, float by, float bz, float br) {
+    for (int z = int(bz - br) - 1; z <= int(bz + br) + 1; ++z)
+        for (int y = int(by - br) - 1; y <= int(by + br) + 1; ++y)
+            for (int x = int(bx - br) - 1; x <= int(bx + br) + 1; ++x) {
+                const float dx = float(x) + 0.5f - bx, dy = float(y) + 0.5f - by, dz = float(z) + 0.5f - bz;
+                if (dx * dx + dy * dy + dz * dz < br * br) c.set(x, y, z, 0);
+            }
+}
+inline float plLerp(float a, float b, float t) { return a + (b - a) * t; }
+inline float plSmooth(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+// -- THE FLY AGARIC AT ANY AGE ------------------------------------------------
+// THE LOOK PICKED (user 2026-10-11: "use this image 0_forest_mushrooms_generated over the other one"):
+// these stems -- stout, a big ruffed bulb -- and this ramp; a slimmer-stemmed, redder pass was tried
+// (recordings/1_forest_mushrooms_generated_v2) and not taken.
+// t: 0 the button just out of its egg .. 1 the old upturned plate. size 0..1.
+inline VoxModel plFlyAgaricAny(PlRng &r, bool full, float t, float size) {
+    const float sm = plSmooth(t);
+    // the cap: a button ~4-7 across, a grown cap ~11-22
+    const float capD = std::max(4.0f, plLerp(plLerp(4.0f, 7.0f, size), plLerp(11.0f, 22.0f, size), sm) * r.range(0.9f, 1.1f));
+    const int zb = std::max(2, int(std::lround(plLerp(plLerp(2.0f, 3.0f, size), plLerp(8.0f, 16.0f, size), sm) * r.range(0.8f, 1.25f))));
+    // thickness: globose, convex, then a lens
+    const float capH = std::max(2.0f, capD * (t < 0.3f ? plLerp(0.72f, 0.5f, t / 0.3f) : plLerp(0.5f, 0.24f, (t - 0.3f) / 0.7f)));
+    const float dish = full ? 0.0f : t < 0.25f ? -plLerp(1.3f, 0.4f, t / 0.25f) * r.range(0.8f, 1.1f) : t < 0.6f ? r.range(-0.4f, 0.4f) : plLerp(0.6f, 2.2f, (t - 0.6f) / 0.4f) * r.range(0.8f, 1.15f);
+    const int pad = 4;
+    const int SX = int(std::ceil(capD)) + 2 * pad, SY = SX;
+    const int zt = zb + int(std::lround(capH));
+    const int SZ = zt + 4 + int(std::ceil(std::fabs(dish) * 1.5f));
+    PlCanvas c(SX, SY, SZ);
+    // THE REDS: a ramp crown -> margin, its start deeper on the young, washed on the old, and
+    // each model's own cast (a crimson one, a scarlet one, an orange-red one in the sun)
+    const float cast = r.range(-1.0f, 1.0f);
+    const float wash = t > 0.65f ? r.range(0.0f, 1.0f) * (t - 0.65f) / 0.35f : 0.0f;
+    const int nRed = 5;
+    uint8_t red[5] = {};
+    bool isRed[256] = {};
+    for (int i = 0; i < nRed; ++i) {
+        const float f = std::clamp(float(i) / 4.0f * 0.85f + 0.1f * cast + 0.4f * wash - (t < 0.2f ? 0.15f : 0.0f), 0.0f, 1.0f) * 5.0f;
+        const int a = std::min(4, int(f));
+        red[i] = c.add(PlRole::Bloom, plMixRgb(kAgRed[a], kAgRed[a + 1], f - float(a)), &r, 6);
+        isRed[red[i]] = true;
+    }
+    const uint8_t wt = c.add(PlRole::Pale, kAgWhite), sh = c.add(PlRole::Pale, kAgShade), gp = c.add(PlRole::Pale, kAgGap),
+                  cr = c.add(PlRole::Pale, kAgCream), so = c.add(PlRole::Pale, kAgSoil);
+    const uint32_t tex = uint32_t(r.next());
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+
+    // THE STEM: tapering up from a bulb ringed with the veil's ruffs; a grown one curves
+    const float rs = std::max(1.0f, capD * r.range(0.09f, 0.13f) + 0.4f);
+    const float leanAmt = full ? 0.0f : sm * r.range(0.3f, 1.6f) * (capD / 14.0f);
+    const float la = r.range(0.0f, 2.0f * kPi);
+    const float lx = std::cos(la) * leanAmt, ly = std::sin(la) * leanAmt;
+    auto stemAt = [&](int z, float *sxo, float *syo) {
+        const float bend = std::sin(0.5f * kPi * float(z) / float(zb));   // the foot stays put, the top swings out
+        *sxo = cx + lx * bend, *syo = cy + ly * bend;
+    };
+    const int nBulb = std::min(zb - 1, std::max(1, int(std::lround(plLerp(2.0f, 6.0f, sm) * (capD / 16.0f) + 1.0f))));
+    const float bulbAdd = rs * r.range(0.45f, 0.9f);
+    for (int z = 0; z < zb; ++z) {
+        const float tz = float(z) / float(zb);
+        float rad = rs * (1.0f + 0.18f * (1.0f - tz));
+        const bool bulb = z < nBulb, ruff = bulb && (z & 1) == 1;
+        if (bulb) rad += bulbAdd * (1.0f - 0.5f * float(z) / float(nBulb)) + (ruff ? 0.35f : 0.0f);
+        if (z == zb - 1 && t > 0.2f) rad += 0.3f;
+        float scx, scy;
+        stemAt(z, &scx, &scy);
+        plDisc(c, scx, scy, rad, z, [&](int x, int y, int zz, float u) -> uint8_t {
+            const float n = plHashUnit(x, y, zz, tex ^ 0x57E3u);
+            if (bulb) {
+                if (zz == 0 && u > 0.6f && n < 0.45f) return so;
+                if (ruff && u > 0.7f) return n < 0.6f ? cr : wt;
+                return n < 0.15f ? sh : wt;
+            }
+            return plHashUnit(x, y, zz / 3, tex ^ 0xF1B3u) < 0.16f ? sh : wt;
+        });
+    }
+    // THE RING: on a grown stem most of the time -- tight, slack, torn, or rained off.
+    // NOT DRAWN (user 2026-10-11: "these mushroom have a ring in the middle of the stem? can you remove
+    // that"): kShroomRings false. Its draws are still taken, so every other part of each model stays
+    // exactly the look picked (recordings/0_forest_mushrooms_generated).
+    if (t > 0.22f && (full || r.chance(0.85f)) && zb >= 4) {
+        const int zr = zb - 1 - (t > 0.6f ? r.irange(1, std::max(1, zb / 4)) : 0);
+        const int nHang = t > 0.6f ? 2 : 1;
+        const float ringW = rs * r.range(0.7f, 1.3f) + (t > 0.6f ? 0.8f : 0.2f);
+        const float ringPh = r.range(0.0f, 2.0f * kPi);
+        const float torn = (!full && t > 0.6f) ? r.range(0.0f, 0.5f) : 0.0f;
+        for (int j = 0; j <= nHang; ++j) {
+            const int z = zr - j;
+            if (z < nBulb) break;
+            float scx, scy;
+            stemAt(z, &scx, &scy);
+            const float outer = rs + ringW + (t > 0.6f ? 0.25f * float(j) : -0.1f * float(j));
+            for (int y = 0; y < SY; ++y)
+                for (int x = 0; x < SX; ++x) {
+                    const float dx = float(x) + 0.5f - scx, dy = float(y) + 0.5f - scy;
+                    const float d = std::sqrt(dx * dx + dy * dy), a = std::atan2(dy, dx);
+                    const float o = outer + 0.35f * std::sin(3.0f * a + ringPh + float(j));
+                    if (d > o || (j > 0 && d < o - 1.1f) || (j > 0 && c.get(x, y, z))) continue;
+                    if (j == nHang && plHashUnit(x, y, z, tex ^ 0x7EA2u) < torn) continue;
+                    if (kShroomRings) c.set(x, y, z, d > o - 1.0f && (j == nHang || plHashUnit(x, y, z, tex ^ 0x21u) < 0.3f) ? cr : wt);
+                }
+        }
+    }
+    // THE CAP, over the stem's top
+    float tcx, tcy;
+    stemAt(zb, &tcx, &tcy);
+    PlCap k{tcx, tcy, capD * 0.5f, capD * 0.5f * r.range(0.9f, 1.1f), zb, zt, 2.0f, 0.0f, r.range(0.0f, 2.0f * kPi)};
+    k.seed = uint32_t(r.next());
+    k.pw = t < 0.25f ? r.range(1.6f, 1.9f) : t < 0.6f ? r.range(2.1f, 2.9f) : r.range(1.8f, 2.3f);
+    k.dish = dish;
+    if (!full) {
+        const float ta = r.range(0.0f, 2.0f * kPi), lean = r.range(0.0f, 0.9f) * (0.4f + sm);
+        k.tiltX = std::cos(ta) * lean, k.tiltY = std::sin(ta) * lean;
+        k.wave = r.range(0.1f, 0.9f) * (0.3f + sm), k.wavePh = r.range(0.0f, 2.0f * kPi);
+        k.bump = r.range(0.3f, 1.0f), k.lump = r.range(0.03f, 0.11f);
+    }
+    const int nGill = std::max(12, int(capD * 1.5f));
+    const int nSplit = (full || t < 0.6f) ? 0 : r.irange(0, 3);
+    float splitA[3];
+    for (float &s : splitA) s = r.range(-kPi, kPi);
+    const float fadeCut = r.range(0.55f, 0.75f);
+    plStampCap(c, k, [&](int x, int y, int z, float, float, bool under) -> uint8_t {
+        const float dx = float(x) + 0.5f - k.cx, dy = float(y) + 0.5f - k.cy, a = std::atan2(dy, dx);
+        const float rr = plCapU(k, x, y);
+        const float n = plHashUnit(x, y, z, tex ^ 0xA6A6u);
+        for (int s = 0; s < nSplit; ++s) {
+            float da = std::fabs(a - splitA[s]);
+            if (da > kPi) da = 2.0f * kPi - da;
+            if (rr > 0.78f && da * rr * k.rx < 0.35f + 3.0f * (rr - 0.78f)) return 0;
+        }
+        if (under) {
+            if (t < 0.18f) return rr > 0.86f ? red[nRed - 1] : (n < 0.2f ? sh : wt);   // the veil, still whole
+            if (rr < 0.26f) return gp;
+            const float per = float(rr > 0.6f ? 2 * nGill : nGill) * (a + kPi) / (2.0f * kPi);
+            return per - std::floor(per) < 0.55f ? (n < 0.12f ? cr : wt) : (n < 0.5f ? gp : sh);
+        }
+        float tt = rr + 0.2f * (n - 0.5f);
+        if (wash > 0.0f && plHashUnit(x / 3, y / 3, 7, tex ^ 0x2A1Du) > fadeCut) tt += 0.25f * wash + 0.1f;
+        tt = std::pow(std::clamp(tt, 0.0f, 1.2f), 1.8f);
+        int i = std::clamp(int(std::floor(tt * (float(nRed) - 0.4f))), 0, nRed - 1);
+        if (t > 0.3f && rr > 0.84f && std::sin(a * float(nGill)) > 0.55f) i = std::min(i + 1, nRed - 1);
+        return red[i];
+    }, full);
+    // THE WARTS: crowded on the young, scattered, then rained off from the margin in; white or
+    // the western variety's cream; some standing up a voxel. One in five is washed nearly clean.
+    const bool washed = !full && t > 0.4f && r.chance(0.2f);
+    const float wg = plLerp(1.6f, 2.9f, sm) * r.range(0.9f, 1.2f);
+    const float wr = plLerp(0.85f, 1.0f, sm);
+    const float wp = (washed ? 0.12f : 1.0f) * plLerp(0.92f, 0.45f, sm) * r.range(0.8f, 1.1f);
+    const float wTall = t < 0.15f ? 0.0f : r.range(0.15f, 0.5f);
+    const float wCream = r.range(0.1f, 0.7f) * (1.0f - 0.5f * sm);
+    struct Raise {
+        int x, y, z;
+        uint8_t e;
+    };
+    std::vector<Raise> proud;
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const uint8_t here = c.get(x, y, z);
+                if (!here || !isRed[here]) continue;
+                const bool top = !c.get(x, y, z + 1);
+                if (!(top || !c.get(x + 1, y, z) || !c.get(x - 1, y, z) || !c.get(x, y + 1, z) || !c.get(x, y - 1, z))) continue;
+                const float rr = plCapU(k, x, y);
+                if (t > 0.2f && rr > 0.92f) continue;
+                uint32_t cell = 0;
+                const float d = plWorley(float(x) + 0.5f, float(y) + 0.5f, float(z) + 0.5f, wg, tex ^ 0xBA75u, &cell);
+                const float pick = float(cell >> 8) * (1.0f / 16777216.0f);
+                const float p = t > 0.6f ? wp * std::clamp(1.3f - rr, 0.0f, 1.0f) : wp;
+                if (pick >= p || d >= wr * (1.0f - 0.3f * rr)) continue;
+                const uint8_t e = float(cell & 255u) / 255.0f < wCream ? cr : wt;
+                c.set(x, y, z, e);
+                if (top && d < 0.62f && z + 1 < SZ && pick < p * wTall) proud.push_back({x, y, z + 1, e});
+            }
+    for (const Raise &w : proud) c.set(w.x, w.y, w.z, w.e);
+    // A BITE or two out of the margin, now and then
+    if (!full && t > 0.3f && r.chance(0.3f)) {
+        const int nb = r.irange(1, 2);
+        for (int b = 0; b < nb; ++b) {
+            const float a = r.range(0.0f, 2.0f * kPi), br = r.range(1.0f, 1.8f) * std::max(1.0f, capD / 12.0f);
+            plBite(c, k.cx + std::cos(a) * k.rx * 0.95f, k.cy + std::sin(a) * k.ry * 0.95f, float(zb) + 0.5f * capH, br);
+        }
+    }
+    return plCropModel(c.mo);
+}
+
+// -- THE SPRING KING (Boletus rex-veris) and THE SLIPPERY JACK (Suillus brevipes) --
+// One grower, two species: a bun of a cap on a stem, a PORE face under it (no gills).
+// king: the stem a fat swollen club with a pale net, the cap reddish-brown, cracking when old.
+// jack: the stem a short stub, the cap wide, low and dark, wet-shining.
+inline VoxModel plBoleteAny(PlRng &r, bool full, bool king, float t, float size) {
+    const float sm = plSmooth(t);
+    const float capD = std::max(4.0f, (king ? plLerp(plLerp(4.0f, 6.0f, size), plLerp(10.0f, 18.0f, size), sm)
+                                            : plLerp(plLerp(5.0f, 7.0f, size), plLerp(9.0f, 15.0f, size), sm)) * r.range(0.9f, 1.1f));
+    const int zb = king ? std::max(2, int(std::lround(plLerp(plLerp(2.0f, 4.0f, size), plLerp(5.0f, 10.0f, size), sm) * r.range(0.85f, 1.2f))))
+                        : std::max(1, int(std::lround(plLerp(1.0f, plLerp(2.0f, 4.0f, size), sm) * r.range(0.8f, 1.3f))));
+    const float capH = std::max(2.0f, capD * (king ? plLerp(0.62f, 0.4f, sm) : plLerp(0.5f, 0.28f, sm)));
+    const int pad = 4;
+    const int SX = int(std::ceil(capD)) + 2 * pad, SY = SX;
+    const int zt = zb + int(std::lround(capH));
+    const float dish = full ? 0.0f : t > 0.6f ? r.range(0.0f, 1.2f) : r.range(-0.6f, 0.2f);
+    const int SZ = zt + 4 + int(std::ceil(std::fabs(dish) * 1.5f));
+    PlCanvas c(SX, SY, SZ);
+    // THE COLOURS, crown to margin; the jack fades to tan with age, the king's old cap goes paler
+    PlRgb a0, a1, a2;
+    if (king) {
+        a0 = {136, 70, 46}, a1 = {164, 92, 60}, a2 = {190, 128, 92};   // reddish brown, pinkish-tan margin
+        if (r.chance(0.4f)) a0 = {150, 62, 40}, a1 = {178, 86, 52};     // the orange-red tinge
+    } else {
+        a0 = {84, 46, 28}, a1 = {104, 60, 34}, a2 = {130, 82, 46};      // deep chocolate brown
+        if (r.chance(0.35f)) a0 = {104, 48, 30}, a1 = {126, 62, 38};    // reddish-brown
+    }
+    const PlRgb faded = king ? PlRgb{196, 150, 112} : PlRgb{176, 136, 86};
+    const float fade = t > 0.55f ? r.range(0.0f, 0.6f) * (t - 0.55f) / 0.45f : 0.0f;
+    const uint8_t cap0 = c.add(PlRole::Bloom, plMixRgb(a0, faded, fade), &r, 8), cap1 = c.add(PlRole::Bloom, plMixRgb(a1, faded, fade), &r, 8),
+                  cap2 = c.add(PlRole::Bloom, plMixRgb(a2, faded, fade * 0.6f), &r, 6);
+    const uint8_t shine = c.add(PlRole::Bloom, plMixRgb(a1, PlRgb{214, 170, 130}, 0.45f));
+    const uint8_t crack = plAddAuto(c, {222, 206, 180});
+    // pores: white young, yellow, then olive-yellow (never green-dominant)
+    const PlRgb poreYoung = king ? PlRgb{234, 228, 214} : PlRgb{232, 214, 140};
+    const PlRgb poreOld = king ? PlRgb{196, 178, 92} : PlRgb{186, 166, 74};
+    const uint8_t pore = plAddAuto(c, plMixRgb(poreYoung, poreOld, std::clamp(sm * r.range(0.6f, 1.2f), 0.0f, 1.0f)), &r, 4);
+    const uint8_t poreDk = plAddAuto(c, plMixRgb(poreYoung, poreOld, std::clamp(sm + 0.3f, 0.0f, 1.0f)), &r, 4);
+    const uint8_t stem = king ? plAddAuto(c, {222, 208, 182}, &r, 4) : plAddAuto(c, {230, 218, 176}, &r, 4);
+    const uint8_t net = king ? plAddAuto(c, {244, 238, 226}) : plAddAuto(c, {150, 104, 62});   // the king's white net; the jack's dots
+    const uint8_t dirt = plAddAuto(c, {150, 122, 92});
+    const uint32_t tex = uint32_t(r.next());
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+    // THE STEM
+    const float stemR = std::max(1.0f, capD * (king ? r.range(0.17f, 0.24f) : r.range(0.1f, 0.14f)) + 0.3f);
+    const float club = king ? stemR * plLerp(0.9f, 0.45f, sm) * r.range(0.8f, 1.2f) : 0.0f;   // a young king is mostly stem
+    const float leanAmt = full ? 0.0f : sm * r.range(0.0f, 0.9f) * (capD / 14.0f);
+    const float la = r.range(0.0f, 2.0f * kPi);
+    const float lx = std::cos(la) * leanAmt, ly = std::sin(la) * leanAmt;
+    for (int z = 0; z <= zb; ++z) {
+        const float tz = float(z) / float(std::max(1, zb));
+        const float rad = stemR + club * std::sin(kPi * std::min(1.0f, 0.25f + 0.75f * tz)) * (1.0f - 0.6f * tz) + (z == 0 ? 0.3f : 0.0f);
+        const float bend = std::sin(0.5f * kPi * tz);
+        plDisc(c, cx + lx * bend, cy + ly * bend, rad, z, [&](int x, int y, int zz, float u) -> uint8_t {
+            const float n = plHashUnit(x, y, zz, tex ^ 0x5B1Eu);
+            if (zz == 0 && u > 0.55f && n < 0.5f) return dirt;
+            if (u > 0.7f && tz > 0.35f && (king ? ((x + y + zz) % 3 == 0) : n < 0.18f)) return net;
+            return stem;
+        });
+    }
+    // THE CAP
+    PlCap k{cx + lx, cy + ly, capD * 0.5f, capD * 0.5f * r.range(0.88f, 1.1f), zb, zt, king ? r.range(2.3f, 3.2f) : r.range(2.4f, 3.4f), 0.0f,
+            r.range(0.0f, 2.0f * kPi)};
+    k.seed = uint32_t(r.next());
+    k.dish = dish;
+    if (!full) {
+        const float ta = r.range(0.0f, 2.0f * kPi), lean = r.range(0.0f, 0.8f);
+        k.tiltX = std::cos(ta) * lean, k.tiltY = std::sin(ta) * lean;
+        k.wave = r.range(0.0f, 0.6f) * (0.3f + sm), k.wavePh = r.range(0.0f, 2.0f * kPi);
+        k.bump = r.range(0.2f, 0.8f), k.lump = r.range(0.02f, 0.08f);
+    }
+    const bool cracked = king && !full && t > 0.65f && r.chance(0.6f);
+    const float shineAmt = king ? 0.0f : r.range(0.05f, 0.16f);
+    plStampCap(c, k, [&](int x, int y, int z, float, float h, bool under) -> uint8_t {
+        const float rr = plCapU(k, x, y);
+        const float n = plHashUnit(x, y, z, tex ^ 0xB07Eu);
+        if (under) return rr > 0.93f ? cap2 : (n < 0.3f ? poreDk : pore);
+        // ARE0LATE: an old king's top cracks into a pale net of fissures
+        if (cracked && h > 0.5f) {
+            uint32_t cell = 0;
+            const float d1 = plWorley(float(x) + 0.5f, float(y) + 0.5f, 0.5f, 2.2f, tex ^ 0xC4Au, &cell);
+            uint32_t cell2 = 0;
+            const float d2 = plWorley(float(x) + 1.6f, float(y) + 0.9f, 0.5f, 2.2f, tex ^ 0xC4Au, &cell2);
+            if (std::fabs(d1 - d2) < 0.25f && rr < 0.85f) return crack;
+        }
+        // the JACK's slime catches the light in a few soft patches on the top
+        if (shineAmt > 0.0f && h > 0.6f && plHashUnit(x / 2, y / 2, 3, tex ^ 0x5417u) < shineAmt) return shine;
+        const float tt = rr + 0.25f * (n - 0.5f);
+        return tt < 0.45f ? cap0 : tt < 0.85f ? cap1 : cap2;
+    }, full);
+    if (!full && t > 0.3f && r.chance(0.35f)) {   // a slug's bite
+        const float a = r.range(0.0f, 2.0f * kPi), br = r.range(1.0f, 1.7f) * std::max(1.0f, capD / 12.0f);
+        plBite(c, k.cx + std::cos(a) * k.rx * 0.95f, k.cy + std::sin(a) * k.ry * 0.95f, float(zb) + 0.4f * capH, br);
+    }
+    return plCropModel(c.mo);
+}
+
+// -- THE HONEY TUFT (Armillaria): several from one base, curving out ------------
+inline VoxModel plHoneyTuft(PlRng &r, bool full, float t, float size) {
+    const int n = full ? 3 : r.irange(3, 3 + int(std::lround(4.0f * size)));
+    const float spread = plLerp(2.0f, 5.0f, size);
+    const float capMax = plLerp(plLerp(3.0f, 4.0f, size), plLerp(5.0f, 8.0f, size), plSmooth(t));
+    const int pad = int(std::ceil(spread + capMax)) + 3;
+    const int SX = 2 * pad, SY = SX, SZ = int(std::ceil(plLerp(6.0f, 13.0f, size))) + 8;
+    PlCanvas c(SX, SY, SZ);
+    const PlRgb hon0 = {190, 138, 66}, hon1 = {170, 116, 52}, hon2 = {206, 162, 92}, scale = {112, 74, 40};
+    const uint8_t h0 = c.add(PlRole::Bloom, hon0, &r, 10), h1 = c.add(PlRole::Bloom, hon1, &r, 10), h2 = c.add(PlRole::Bloom, hon2, &r, 8),
+                  sc = c.add(PlRole::Bloom, scale, &r, 6);
+    const uint8_t gill = plAddAuto(c, {232, 220, 194}, &r, 4), gillDk = plAddAuto(c, {204, 186, 150}, &r, 4);
+    const uint8_t stem = plAddAuto(c, {214, 196, 160}, &r, 4), stemDk = plAddAuto(c, {150, 116, 80}, &r, 4);
+    const uint8_t ring = plAddAuto(c, {240, 232, 214});
+    const uint32_t tex = uint32_t(r.next());
+    const float cx = SX * 0.5f, cy = SY * 0.5f;
+    // THE BASE: one knot of stems in the ground
+    for (int z = 0; z < 2; ++z) plDisc(c, cx, cy, 1.6f - 0.3f * float(z), z, [&](int, int, int, float) { return stemDk; });
+    const float a0 = r.range(0.0f, 2.0f * kPi);
+    for (int i = 0; i < n; ++i) {
+        // the middle ones tallest, the outer ones leaning out further and lower
+        const float a = a0 + 2.0f * kPi * (float(i) + r.range(-0.25f, 0.25f)) / float(n);
+        const float out = (full ? 0.6f : r.range(0.35f, 1.0f)) * spread;
+        const float h = plLerp(plLerp(5.0f, 7.0f, size), plLerp(9.0f, 13.0f, size), 1.0f - out / (spread + 1e-3f)) * r.range(0.8f, 1.1f);
+        const float ex = cx + std::cos(a) * out, ey = cy + std::sin(a) * out;
+        const float capD = std::max(3.0f, capMax * r.range(0.6f, 1.0f));
+        const float sr = std::max(0.75f, capD * 0.14f + 0.35f);
+        // the stem: out from the knot and up, curving (a quarter sine out, straight up at the top)
+        const int top = int(std::lround(h));
+        for (int z = 0; z <= top; ++z) {
+            const float tz = float(z) / float(top);
+            const float o = std::sin(0.5f * kPi * std::min(1.0f, tz * 1.3f));
+            const float px = cx + (ex - cx) * o, py = cy + (ey - cy) * o;
+            plDisc(c, px, py, sr, z, [&](int x, int y, int zz, float) -> uint8_t {
+                return tz < 0.3f ? stemDk : plHashUnit(x, y, zz / 2, tex ^ uint32_t(i)) < 0.15f ? stemDk : stem;
+            });
+            if (z == top - 2 && (full || r.chance(0.75f)) && top >= 4 && kShroomRings)   // the ring (off: see kShroomRings)
+                plDisc(c, px, py, sr + 0.9f, z, [&](int, int, int, float) { return ring; });
+        }
+        PlCap k{ex, ey, capD * 0.5f, capD * 0.5f, top, top + std::max(1, int(std::lround(capD * plLerp(0.45f, 0.28f, t)))), r.range(1.8f, 2.6f), 0.0f,
+                r.range(0.0f, 2.0f * kPi)};
+        k.seed = uint32_t(r.next());
+        if (!full) {
+            const float lean = r.range(0.2f, 0.7f);
+            k.tiltX = std::cos(a) * lean, k.tiltY = std::sin(a) * lean;   // they tip outward
+            k.wave = r.range(0.0f, 0.5f) * t, k.lump = r.range(0.02f, 0.08f), k.bump = r.range(0.0f, 0.5f);
+            k.dish = t > 0.6f ? r.range(0.0f, 0.8f) : r.range(-0.6f, 0.0f);
+        }
+        plStampCap(c, k, [&](int x, int y, int z, float, float, bool under) -> uint8_t {
+            const float rr = plCapU(k, x, y);
+            const float nn = plHashUnit(x, y, z, tex ^ 0x40E7u ^ uint32_t(i * 977));
+            if (under) return nn < 0.35f ? gillDk : gill;
+            if (rr < 0.4f && nn < 0.55f) return sc;   // dark scales at the middle
+            return rr > 0.8f ? h2 : nn < 0.5f ? h0 : h1;
+        }, full);
+    }
+    return plCropModel(c.mo);
+}
+
+// THE VARIANTS OF ONE SPECIES, kShVariants[kind] of them: variant i is at age (i + 0.5) / n, so a
+// troop's pick by index is a pick by age; each its own size and its own draw.
+inline VoxModel plShroomRaw(int kind, int i, PlRng &r, bool full) {
+    const float t = (float(i) + 0.5f) / float(kShVariants[kind]);
+    const float size = full ? 0.5f : r.unit();
+    switch (kind) {
+    case kShFlyAgaric: return plFlyAgaricAny(r, full, t, size);
+    case kShKingBolete: return plBoleteAny(r, full, true, t, size);
+    case kShSlipperyJack: return plBoleteAny(r, full, false, t, size);
+    default: return plHoneyTuft(r, full, t, size);
+    }
+}
+
 inline const char *plFlowerName(int i) {
     static const char *k[6] = {"shooting star", "pussypaws", "penstemon",
                                "lupine", "mule's ears", "paintbrush"};

@@ -1070,7 +1070,8 @@ auto HeldItem::xform(const V6Camera &cam, float bobPhase, float bobAmp) const ->
     const Vec3 cu(cam.u.x, cam.u.y, cam.u.z);
     const Vec3 cv(cam.v.x, cam.v.y, cam.v.z);
     const Vec3 cw(cam.w.x, cam.w.y, cam.w.z);
-    auto toWorldDir = [&](const Vec3 &v) { return cu * v.x + cv * v.y + cw * v.z; };
+    const float iz = 1.0f / maxf(1.0f, viewZoom);   // the zoom undone across the screen -- see viewZoom
+    auto toWorldDir = [&](const Vec3 &v) { return cu * (v.x * iz) + cv * (v.y * iz) + cw * v.z; };
 
     // THE MODEL'S AXES ARE NOT THE POSE'S, and this is the swap that has to
     // happen exactly once. scene/vox.h's toWorld() gives a y-up grid --

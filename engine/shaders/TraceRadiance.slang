@@ -61,6 +61,58 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, ray);
     q.Proceed(); // opaque by construction: nothing to run, one call is enough
 
+    // -- THE GROUND (TraceGround.slang): its columns against whatever the
+    // structure found, the nearer one wins. Only for rays that see the world
+    // -- the camera's held-tool trace (MASK_HELD) must not find it.
+    // (gClip1.w 2: a MEASURING switch, V2_GROUND_DEBUG=2 -- only the camera's own
+    // ray sees the ground; every bounce and shadow ray passes through it)
+    // ...EXCEPT UNDER A LAKE: the mesh lies on the water's surface there (groundUnderWater),
+    // so a ray refracted into the water would meet the lid and never the bed
+    float wTop;
+    const bool wetStart = mask != MASK_WORLD && groundMeshOn() && groundUnderWater(o, wTop);
+    if (groundOn() && (mask & MASK_WORLD) != 0u && !(gClip1.w > 1.5f && mask != MASK_WORLD) &&
+        !(groundMeshOn() && mask != MASK_WORLD && !wetStart))   // a bounce traces the ground MESH (groundmesh.h)
+    {
+        const float tB = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : INF;
+        float tg;
+        float3 ng;
+        int2 cg;
+        int lg;
+        // the camera's world trace sees a pixel's worth; every other ray a bounce's
+        const float cone = mask == MASK_WORLD ? groundConeCamera() : groundConeBounce();
+        // A BOUNCE sees the ground coarser with distance and not past kBounceGroundM
+        // (2026-10-10, step 2: the bounce rays' walk was most of the trace); the
+        // camera's ray is the 10 cm columns all the way out
+        const bool camRay = mask == MASK_WORLD;
+        // (UNDER A LAKE only 60 m: past that clear water has taken ~97% of the light, the deep
+        // water's own in-scatter is the answer, and a walk to Tahoe's 500 m bed was the cost --
+        // the perf pass 2026-10-11)
+        const float tGround = camRay ? tB : min(tB, wetStart ? 60.0f : kBounceGroundM);
+        // THE CAMERA'S BANDS TOO (2026-10-10, the Kebler gate: walking at the mountains its
+        // walk was most of a 9 ms trace): a level serves a camera ray only while its column
+        // is finer than gClip5.x of the pixel's footprint -- past that the next level out,
+        // whose column is still under a pixel, answers the same picture in fewer steps
+        const float camJump = gClip5.x * groundConeCamera();
+        const float camSoft = (camRay && groundMeshOn() && gClip5.z > 0.0f) ? gClip5.z : INF;
+        if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, camRay ? camJump : kBounceJump))
+            return groundHit(o, d, tg, ng, cg, lg, h);
+        // PAST THE CAMERA'S COLUMNS, THE MESH (V2_CAM_SOFT_M): one hardware query for the far ground
+        if (camSoft < tB)
+        {
+            RayDesc far = ray;
+            far.TMin = camSoft;
+            far.TMax = tB;
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> qg;
+            qg.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, MASK_GROUND, far);
+            qg.Proceed();
+            if (qg.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+            {
+                const V6Instance gi = gInstances[qg.CommittedInstanceID()];
+                return groundLodHit(o, d, qg.CommittedRayT(), gi.triOffset, qg.CommittedPrimitiveIndex(), h);
+            }
+        }
+    }
+
     // -- WATER v3: THE WATER IS VOXEL COLUMNS (TraceWater.slang) ------------
     //
     // Before the geometry's hit is taken, the stretch of ray in front of it is
@@ -80,7 +132,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         if (blasHit)
         {
             const V6Instance wi = gInstances[q.CommittedInstanceID()];
-            const uint wm = triMaterial(loadPackedTri(wi.triOffset, q.CommittedPrimitiveIndex()));
+            const uint wm = wi.kind == KIND_GROUNDLOD ? 0u : triMaterial(loadPackedTri(wi.triOffset, q.CommittedPrimitiveIndex()));
             if (wm == kWater || wm == kFoam)
                 tEnd += min((2.0f * gParams.oceanInfo.y + 1.0f) / max(abs(d.y), 0.05f), 120.0f);
         }
@@ -123,6 +175,9 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         return h;
 
     const V6Instance inst = gInstances[q.CommittedInstanceID()];
+    // A TILE OF THE GROUND MESH has no packed triangles -- see groundLodHit
+    if (inst.kind == KIND_GROUNDLOD)
+        return groundLodHit(o, d, q.CommittedRayT(), inst.triOffset, q.CommittedPrimitiveIndex(), h);
     const uint packed = loadPackedTri(inst.triOffset, q.CommittedPrimitiveIndex());
 
     h.hit = true;
@@ -155,6 +210,20 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // scale.
     if (inst.kind == KIND_HELD || inst.kind == KIND_FLYER)
         ng = normalize(ng);
+    // ...AND A SWAYING PLANT IS SHEARED (2026-10-11, user: "theres also still a dark black shadow
+    // on one side of the grass blade when looking at it from a specific angle"): the tree band's
+    // lean is a SHEAR in its transform (World::swayTrees -- the grass, the trees, the flowers), so
+    // the quarter-turn rule above no longer holds there, and the matrix itself turned the faces
+    // wrong: a leaning blade's sides kept pointing straight out and its top tipped downwind, so its
+    // light and its shadow rays left the wrong side and the overhang shadowed itself black. A
+    // normal goes by the INVERSE TRANSPOSE -- the adjugate, from the columns' cross products.
+    if (inst.kind == KIND_TREE)
+    {
+        const float3 c0 = float3(o2w[0][0], o2w[1][0], o2w[2][0]);
+        const float3 c1 = float3(o2w[0][1], o2w[1][1], o2w[2][1]);
+        const float3 c2 = float3(o2w[0][2], o2w[1][2], o2w[2][2]);
+        ng = normalize(nObj.x * cross(c1, c2) + nObj.y * cross(c2, c0) + nObj.z * cross(c0, c1));
+    }
     h.ng = ng;
     h.ns = ng;
     h.held = (inst.kind == KIND_HELD);
@@ -336,190 +405,9 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     {
         const uint fdir = (packed >> kTriDirShift) & kTriDirMask;
         const bool topFace = (inst.kind == KIND_WATER) || (fdir == 0u);   // face::POS_Y
-        // THE QUAD IS THE STILL SURFACE, and it is recorded BEFORE the march
-        // moves h.p off it -- see Hit::waterTop for what reading the global
-        // instead cost.
-        h.waterTop = h.p.y;
-        // A DUCKWEED MAT IS NOT WATER TO LOOK AT: opaque, rough, flat -- no
-        // swell, no ripple, no mirror. Only on the swamp's still water, only
-        // from above. See duckweedAt.
-        if (topFace && d.y < 0.0f && swampStillAt(h.p.x) > 0.5f)
-        {
-            const float dw = duckweedAt(float2(h.p.x, h.p.z), h.t, triMat == kFoam);
-            if (dw > 0.5f)
-            {
-                const float2 cell = floor(float2(h.p.x, h.p.z) / featureSizeM(h.t, kVoxelM));
-                const float v = wHash2(cell + float2(47.0f, 3.0f));
-                h.ns = float3(0.0f, 1.0f, 0.0f);
-                h.ng = float3(0.0f, 1.0f, 0.0f);
-                h.mat.type = MAT_OPAQUE;
-                h.mat.albedo = lerp(float3(0.32f, 0.46f, 0.07f), float3(0.46f, 0.55f, 0.12f), v);   // duckweed's yellow-green
-                h.mat.roughness = 0.85f;
-                h.mat.specular = 0.02f;
-                h.mat.translucency = 0.0f;
-                h.mat.alpha = 1.0f;
-                h.waterTop = 0.0f;   // an opaque mat, not a surface to refract through
-                return h;
-            }
-        }
-        bool wSide = false;   // the march may land on a vertical step between crests
-        bool foamVox = false;   // the ray met one of the foam's standing voxels
-        // THE FOAM'S TWO QUESTIONS, asked once at the hit: is this real water (not
-        // a flat lying level with the ground), and how far is the bank
-        bool foamWater = false;
-        float foamBank = 1.0f;
-        // ON THE MAP (within ~50 m): the foam is real voxels one above the water,
-        // decided per voxel from WaterGrid's bank map -- every water top there
-        // looks for them. Off it, the flat foam below, from the probes.
-        const float foamBk = (topFace && waterOn(kWFFoam) && !oceanOn()) ? foamBankAt(float2(h.p.x, h.p.z)) : -2.0f;
-        const bool foamMap = foamBk > -1.5f;
-        // (perf: foamMix makes no foam past 0.75 m from the bank, and a voxel one
-        // high is only met within 0.1 m / slope before the water -- open water
-        // skips the march; 2026-10-06 FPS check vs f551b3f5)
-        const bool foamNear = foamMap && foamBk < 0.9f + kVoxelM * length(d.xz) / max(-d.y, 1e-3f);
-        if (triMat == kFoam && topFace && waterOn(kWFFoam) && !oceanOn() && !foamMap)
-        {
-            // ...asked of the VOXEL, at its centre, so a whole voxel answers
-            // alike (the 10 cm rule -- see foamMix)
-            // PAST THE MAP: the shore band's own foam, patchy, as v1.6 drew
-            // it -- no probes (see the note where they were)
-            foamWater = true;
-            foamBank = 0.5f;
-        }
-        // THE SURFACE IS BOTH: VOXEL CRESTS FOR SHAPE, A NORMAL FOR MOTION.
-        //
-        // Each alone fails, and the two failures are opposite.
-        //
-        // A NORMAL ALONE is a bump map on a mirror. The shading says "wave"
-        // and the silhouette says "plane", and at a grazing angle the eye
-        // believes the silhouette -- which is what made this read as
-        // corrugated iron.
-        //
-        // GEOMETRY ALONE CANNOT MOVE. VoxelTerrain::waveVox raises the water
-        // column 0..waveVoxMax, so at 10 cm a column has THREE possible
-        // heights. Advancing it re-meshes the lake into another still frame;
-        // there is no smooth motion available at this quantisation whatever
-        // the update rate, and staggering the re-mesh across chunks puts
-        // neighbours at different phases and tears the surface at chunk seams.
-        // Both were measured, and both looked worse than the problem.
-        //
-        // So the crests are STATIC and give the surface its real shape and
-        // silhouette, and this perturbation moves continuously on top of them.
-        // It is no longer tilting a flat quad -- it is tilting a surface that
-        // already has geometry -- which is why it does not read as corduroy
-        // any more. And it costs nothing: no re-mesh, no BLAS rebuild, no
-        // phase seam. The clock is gParams.waterTime, a wall clock, so
-        // scrubbing the sun does not run the sea backwards.
-        //
-        // THE RIPPLE KEYS OFF THE FACE. A lake's TOP is what has a wave on it;
-        // its sides are vertical and a y-up ripple normal on them would tilt
-        // the surface into the bank and refract sideways.
-        if (topFace)
-        {
-            // DOWNWARD RAYS ONLY, which is v1's `rd.y < -0.01`. The march
-            // walks back up the ray to look for a crest standing over the
-            // flat surface, and that only makes sense for a ray coming down
-            // onto the water. A ray leaving from underneath keeps the flat
-            // top it already found.
-            bool marched = false;
-            // THE SWAMP KEEPS ITS WAVES (user 2026-09-28: "the swamp water doesnt
-            // seem to carry the animated waves on top. bring them back. the
-            // brown color is good though"). They were switched off west of the
-            // seam for a few hours; only the blackwater medium stays its own.
-            // ...BUT NOT THE SWAMP'S FAR SWELL (user 2026-09-28: "the swamp
-            // terrain has these odd lines of water and empty terrain"). The
-            // march's crest cell GROWS with range (featureSizeM), so past the
-            // distance where a voxel drops under a pixel the crests are steps
-            // metres wide, and their SIDES mirror the sky. On a clear lake that
-            // is a bright sea; on blackwater, whose body is nearly black, the
-            // sky in those sides is all there is -- grey sheets starting on a
-            // hard arc, and on the far ring's chunk staircase. So in the swamp
-            // the swell is marched only while a crest is still one voxel, and
-            // beyond that the water keeps its moving ripple on a flat lid.
-            const bool swampFar = swampStillAt(h.p.x) > 0.5f && featureSizeM(h.t, kVoxelM) > kVoxelM * 1.001f;
-            if (waterOn(kWFSwell) && d.y < -0.01f && !swampFar && !oceanOn())   // v3 draws its own columns
-            {
-                float wt;
-                bool ws;
-                float3 wn;
-                if (marchWaterVoxels(o, d, h.t, h.p.y, gParams.waterTime, wt, ws, wn))
-                {
-                    marched = true;
-                    h.t = wt;
-                    h.p = o + d * wt;
-                    wSide = ws;
-                    // A STEP SIDE IS VERTICAL AND MUST SAY SO. Left with the
-                    // quad's y-up normal it refracts sideways into the swell,
-                    // which is what drew the dark blocky blots across the lake.
-                    if (ws) { h.ns = wn; h.ng = wn; }
-                }
-            }
-            // -----------------------------------------------------------
-            // WHERE THE MARCH FINDS NOTHING, SHADE THE WAVE INSTEAD.
-            //
-            // The search is bounded -- kWaveSteps columns of lateral travel --
-            // and a ray crossing the lake at a grazing angle runs out of them
-            // long before it meets the surface. It then fell back to the flat
-            // meshed quad, which put a hard line across every lake at exactly
-            // the distance the march gave up: near water with voxel steps,
-            // far water a mirror. That is "the water got cut in half".
-            //
-            // Beyond that distance the steps are sub-pixel anyway, so what is
-            // lost is a silhouette nobody can resolve -- and the analytic
-            // normal is exactly the right thing to spend there instead. It
-            // costs four cosines and no march.
-            //
-            // THIS IS WHY waterNormal IS STILL HERE. With the march succeeding
-            // it would argue with real geometry and read as corrugated iron;
-            // with the march having found nothing there is no geometry for it
-            // to argue with.
-            // -----------------------------------------------------------
-            // FOAM WITH DEPTH: on the shore band the foam's voxels stand up off
-            // the water (TraceWater.slang, marchFoam)
-            // (only at the bank: across a whole shelf they stood as one raised slab)
-            if (foamNear && !marched && d.y < -0.01f)
-            {
-                float tf;
-                float3 nf;
-                if (marchFoam(o, d, h.t, h.p.y, gParams.waterTime, tf, nf))
-                {
-                    h.t = tf;
-                    h.p = o + d * tf;
-                    h.ns = nf;
-                    h.ng = nf;
-                    foamVox = true;
-                }
-            }
-            if (!marched && !foamVox && waterOn(kWFRipple))
-                h.ns = waterNormal(float2(h.p.x, h.p.z), gParams.waterTime, featureSizeM(h.t, kVoxelM));
-            // NO SHADING NORMAL. The surface has real voxel steps now, so the
-            // silhouette carries the swell and a smooth Gerstner normal on top
-            // of it would only argue with the geometry -- which is the
-            // corrugated-iron look this replaced. v1 does the same: flat
-            // facets, and the step sides darkened below.
-        }
-        h.mat.type = MAT_DIELECTRIC;
-        h.mat.ior = 1.333f;
-        h.mat.roughness = 0.0f;
-        // A STEP FACE IS VERTICAL and keeps its flat geometric normal -- a
-        // y-up ripple there would tilt it into the swell and refract sideways.
-        // v1 darkens it by 0.74: "darker step sides give the swell its
-        // silhouette", and that silhouette is the whole reason for marching.
-        //
-        // SET HERE, AFTER THE DEFAULTS. Setting it inside the branch above put
-        // it two lines before `albedo = 1.0` and it was silently undone.
-        h.mat.albedo = wSide ? float3(0.74f) : float3(1.0f);
-        // ONLY THE TOP OF A SHORE COLUMN CHURNS. A vertical step face is the
-        // side of the swell; whitening it would draw a bright rim under every
-        // crest, which is the corrugated look the step darkening exists to
-        // avoid.
-        if (foamVox)
-            h.foam = 0.8f;   // one of the map's raised foam voxels, top or side, over any water -- 20% see-through (user 2026-10-06)
-        else if (triMat == kFoam && topFace && !wSide && waterOn(kWFFoam))
-            // (water lying level with the ground -- a flat of wet sand at the line --
-            // is not water to foam on: the foam forms where real water begins)
-            h.foam = foamVox ? 1.0f : ((!foamMap && foamWater) ? foamMix(float2(h.p.x, h.p.z), gParams.waterTime, foamBank) : 0.0f);
-        return h;
+        // the whole of it is v16WaterSurface now (TraceWater.slang) -- the streamed ground's
+        // lakes call the very same (TraceGround.slang's groundHit)
+        return v16WaterSurface(o, d, h, topFace, triMat == kFoam);
     }
 
     // THE RESOLVED SHADE, KEPT. groundShade turns a material FAMILY into the
@@ -749,13 +637,45 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 // The slow path cannot use ACCEPT_FIRST_HIT: it has to know WHICH surface it
 // found in order to step past it, and ACCEPT_FIRST_HIT returns any hit rather
 // than the nearest, so advancing TMin past it could skip a real occluder.
-bool traceOccluded(float3 o, float3 d, float tmax, bool passWater)
+// softM: how far the exact 10 cm columns answer before the ground mesh does
+// (-1: the sun's gClip3.w; 0: the mesh only -- the SKY's rays, see sampleSkySplit)
+bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM = -1.0f)
 {
     RayDesc ray;
     ray.Origin = o;
     ray.Direction = d;
     ray.TMin = 1e-5f;
     ray.TMax = tmax;
+
+    // THE GROUND FIRST: its walk is cheaper than the structure's, and on open
+    // ground most shadow rays end in a hillside
+    if (groundOn() && gClip1.w < 1.5f)
+    {
+        float tg;
+        float3 ng;
+        int2 cg;
+        int lg;
+        // with the MESH up the columns answer only the first gClip3.w metres -- the
+        // contact shadow a 10 cm column casts; the mesh (in gScene) does the rest
+        float tSoft = groundMeshOn() ? min(tmax, softM >= 0.0f ? softM : gClip3.w) : tmax;
+        // UNDER A LAKE the columns answer until the ray is out of the water, and the structure
+        // only past that: the mesh lies ON the surface (groundUnderWater) and shadowed the bed --
+        // no sun on it, no caustics, the lake dark however clear its water
+        // ...AND NOT A COLUMN OF IT WALKED (the perf pass, same day): water casts no shadow and
+        // nothing stands between a lake's bed and its surface, so a ray from under the water
+        // skips straight past the surface -- the walk up through it was ~19 steps on every bed
+        // point a frame. (An underwater cliff's shadow is what that gives up.)
+        float wTop;
+        if (groundMeshOn() && d.y > 1e-3f && groundUnderWater(o, wTop))
+        {
+            ray.TMin = max(ray.TMin, min(tmax, (wTop - o.y) / d.y + 0.05f));
+            tSoft = 0.0f;
+        }
+        if (tSoft > 0.0f &&
+            traceGround(o, d, max(1e-5f, gClip2.w), tSoft, groundConeShadow(), /*sheets=*/false, tg, ng, cg, lg, kShadowJump))
+            return true;
+        if (ray.TMin >= ray.TMax) return false;
+    }
 
     if (!passWater)
     {
@@ -781,6 +701,8 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater)
             return false;
 
         const V6Instance inst = gInstances[q.CommittedInstanceID()];
+        if (inst.kind == KIND_GROUNDLOD)
+            return true;   // the ground mesh: it blocks the sun
         const uint m = triMaterial(loadPackedTri(inst.triOffset, q.CommittedPrimitiveIndex()));
         if (m != kWater && m != kFoam)
             return true;  // something that really does block the sun

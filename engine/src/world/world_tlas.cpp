@@ -400,8 +400,43 @@ void World::rebuildTlasNow() {
         }
     }
 
+    // -- THE TREES (world/treestream.h): the KEPT band after everything else, in
+    //    the wood only -- see setTreeBand. Rewritten whole only when it moved
+    //    (the prefix changed length) or a model's structure did (compaction).
+    const uint32_t n0 = uint32_t(instanceDescs_.size());
+    const uint32_t nt = (!level_ && !stage_) ? uint32_t(treeDescs_.size()) : 0u;
+    bool treeAll = treeUpAll_;
+    if (nt) {
+        bool moved = treeBase_ != int(n0);
+        for (int m : treeModels_) {
+            const uint64_t a = (m >= 0 && m < int(flyers_.size()) && flyers_[size_t(m)].blas.as)
+                                   ? flyers_[size_t(m)].blas.as->getGpuAddress() : 0;
+            if (size_t(m) < treeAsSeen_.size() && treeAsSeen_[size_t(m)] != a) moved = true;
+        }
+        if (moved) {
+            treeBase_ = int(n0);
+            treeAsSeen_.assign(flyers_.size(), 0);
+            for (int m : treeModels_)
+                if (m >= 0 && m < int(flyers_.size()) && flyers_[size_t(m)].blas.as)
+                    treeAsSeen_[size_t(m)] = flyers_[size_t(m)].blas.as->getGpuAddress();
+            for (size_t s = 0; s < treeDescs_.size(); ++s) writeTreeSlot(s);
+            treeAll = true;
+        }
+    } else {
+        treeAll = true;   // the band was not in this build: it goes up whole next time
+        treeBase_ = -1;
+    }
+
     const auto tt1 = std::chrono::steady_clock::now();
-    const uint32_t n = uint32_t(instanceDescs_.size());
+    // ...AND THE GROUND BAND after it (world/groundmesh.h), whole every build
+    const uint32_t ng = (!level_ && !stage_) ? uint32_t(groundDescs_.size()) : 0u;
+    // THE BAND PACKED (treeRuns_): the descs hold only its runs; the infos keep every slot's place
+    // (a new packing moves every desc, but no info -- an info sits at its SLOT: only the descs go up
+    // whole; the infos, ~20 MB of them, only where written -- they overflowed the upload ring)
+    const bool descsAll = nt && repackTrees();
+    const uint32_t np = nt ? treePacked_ : 0u;
+    const uint32_t n = n0 + np + ng;          // descs: the top level's instances
+    const uint32_t ni = n0 + nt + ng;         // infos: indexed by instance ID
     // -- THE INSTANCES GO UP THROUGH THE STAGING RING, NOT updateBuffer (2026-10-08,
     //    "where were we with the fps lows?") -----------------------------------------
     // Every TLAS spike in the 1% lows runs was this upload: 19-76 ms against an
@@ -417,29 +452,81 @@ void World::rebuildTlasNow() {
         upRingTried_ = true;
         upRing_.init(device_, 128ull << 20);
     }
-    auto upload = [&](Buffer *dst, const void *src, uint64_t bytes) {
+    auto upload = [&](Buffer *dst, const void *src, uint64_t bytes, uint64_t at = 0) {
         uint64_t off = 0;
         if (!upOld && bytes && upRing_.alloc(bytes, epoch_, &off)) {
             copyWide(upRing_.ptr + off, src, size_t(bytes));
-            ctx_->copyBufferRegion(dst, 0, upRing_.buf.get(), off, bytes);
+            ctx_->copyBufferRegion(dst, at, upRing_.buf.get(), off, bytes);
         } else if (bytes) {
-            ctx_->updateBuffer(dst, src, 0, bytes);
+            ctx_->updateBuffer(dst, src, at, bytes);
         }
     };
-    ensureBuffer(instanceDescBuf_, n * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
-                 "v2::instanceDescs");
-    upload(instanceDescBuf_.get(), instanceDescs_.data(), uint64_t(n) * sizeof(RtInstanceDesc));
+    {
+        const Buffer *was = instanceDescBuf_.get();
+        ensureBuffer(instanceDescBuf_, n * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
+                     "v2::instanceDescs");
+        if (instanceDescBuf_.get() != was) treeAll = true;   // a new buffer holds nothing yet
+    }
+    upload(instanceDescBuf_.get(), instanceDescs_.data(), uint64_t(n0) * sizeof(RtInstanceDesc));
 
-    if (!instanceInfo_ || instanceInfo_->getElementCount() < n) {
+    if (!instanceInfo_ || instanceInfo_->getElementCount() < ni) {
         // HALF AGAIN, so a ring that grows by a chunk does not reallocate
         // on every rebuild -- a committed-resource create under ~7 GB of
         // VRAM was a 10-30 ms frame (see ensureBuffer)
         instanceInfo_ = device_->createStructuredBuffer(
-            sizeof(V6Instance), std::max(n + n / 2, 1u), ResourceBindFlags::ShaderResource,
+            sizeof(V6Instance), std::max(ni + ni / 2, 1u), ResourceBindFlags::ShaderResource,
             Falcor::MemoryType::DeviceLocal);
         instanceInfo_->setName("v2::instances");
+        treeAll = true;
     }
-    if (n > 0) upload(instanceInfo_.get(), instanceInfos_.data(), uint64_t(n) * sizeof(V6Instance));
+    if (n0 > 0) upload(instanceInfo_.get(), instanceInfos_.data(), uint64_t(n0) * sizeof(V6Instance));
+    // THE TREE BAND: whole, or only the slot ranges written since the last build
+    if (nt) {
+        auto band = [&](size_t a, size_t b) {
+            if (b <= a) return;
+            uploadTreeDescs(a, b, [&](uint64_t at, const void *src, uint64_t bytes) {
+                upload(instanceDescBuf_.get(), src, bytes, at);
+            });
+            upload(instanceInfo_.get(), &treeInfos_[a], uint64_t(b - a) * sizeof(V6Instance),
+                   uint64_t(n0 + a) * sizeof(V6Instance));
+        };
+        if (treeAll) {
+            band(0, nt);
+        } else {
+            if (descsAll)
+                uploadTreeDescs(0, nt, [&](uint64_t at, const void *src, uint64_t bytes) {
+                    upload(instanceDescBuf_.get(), src, bytes, at);
+                });
+            std::sort(treeDirty_.begin(), treeDirty_.end());
+            size_t a = 0, b = 0;
+            for (const auto &r : treeDirty_) {
+                const size_t ra = std::min<size_t>(size_t(std::max(r.first, 0)), nt), rb = std::min<size_t>(size_t(std::max(r.second, 0)), nt);
+                if (rb <= ra) continue;
+                if (b > a && ra <= b + 64) { b = std::max(b, rb); continue; }   // close enough: one copy
+                band(a, b);
+                a = ra, b = rb;
+            }
+            band(a, b);
+        }
+        treeDirty_.clear();
+        treeUpAll_ = false;
+    }
+    if (ng) {
+        for (uint32_t i = 0; i < ng; ++i) groundDescs_[i].instanceID = n0 + nt + i;
+        upload(instanceDescBuf_.get(), groundDescs_.data(), uint64_t(ng) * sizeof(RtInstanceDesc),
+               uint64_t(n0 + np) * sizeof(RtInstanceDesc));
+        upload(instanceInfo_.get(), groundInfos_.data(), uint64_t(ng) * sizeof(V6Instance),
+               uint64_t(n0 + nt) * sizeof(V6Instance));
+    }
+    tlasCount_ = n;
+    // V2_TLAS_COUNT: what a rebuild is built over, every 60th (a MEASURING print, 2026-10-11)
+    static const bool kCount = std::getenv("V2_TLAS_COUNT") != nullptr;
+    if (kCount) {
+        static int nb = 0;
+        if (nb++ % 60 == 0)
+            std::printf("[tlas] build %d: %u instances = prefix %u + tree band %u packed of %u (%d drawn, %zu runs) + ground %u\n",
+                        nb, n, n0, np, nt, int(treeDrawn_), treeRuns_.size(), ng);
+    }
 
     const auto tt2 = std::chrono::steady_clock::now();
     RtAccelerationStructureBuildInputs inputs = {};
@@ -457,7 +544,7 @@ void World::rebuildTlasNow() {
     inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace;
     if (!held_.empty() || !flyers_.empty())
         inputs.flags = inputs.flags | RtAccelerationStructureBuildFlags::AllowUpdate;
-    inputs.descCount = n;
+    inputs.descCount = n;   // the prefix and the tree band
     inputs.instanceDescs = instanceDescBuf_->getGpuAddress();
     // -- AND THE UPLOAD HAS TO LAND BEFORE THE BUILD READS IT (2026-09-23) --
     //
@@ -560,6 +647,302 @@ auto World::flyerTurn(const float *was, const float *now) -> float3 {
     if (w < 1e-7f || th < 1e-5f || th > 2.97f) return float3(0.0f, 0.0f, 0.0f);
     const float k = th / w;
     return float3(wx * k, wy * k, wz * k);
+}
+
+}  // namespace v2
+
+namespace v2 {
+
+// ONE SLOT OF THE TREE BAND, written into the kept arrays: a filled slot is
+// its model at its place; an empty one is hidden (mask 0) but still names a
+// LIVE structure -- a build reads every instance's bounds, mask or not
+// (v2-hidden-instance-needs-live-blas).
+void World::writeTreeSlot(size_t s, bool keepPlace) {
+    static const float kTurn[4][9] = {{1, 0, 0, 0, 1, 0, 0, 0, 1},
+                                      {0, 0, 1, 0, 1, 0, -1, 0, 0},
+                                      {-1, 0, 0, 0, 1, 0, 0, 0, -1},
+                                      {0, 0, -1, 0, 1, 0, 1, 0, 0}};
+    RtInstanceDesc d = {};
+    V6Instance info{};
+    info.kind = KIND_TREE;
+    info.tint = float3(1.0f, 1.0f, 1.0f);
+    const TreeSlot &ts = treeSlots_[s];
+    const HeldModel *hm = (ts.model >= 0 && ts.model < int(flyers_.size())) ? &flyers_[size_t(ts.model)] : nullptr;
+    if (hm && !hm->released && hm->blas.as) {
+        // ...LEANING IN THE WIND (swayTrees): x and z gain lean * y -- a shear from the base,
+        // which stays where it stands
+        float R[9];
+        std::memcpy(R, kTurn[ts.turn & 3], sizeof R);
+        if (s < treeLeanX_.size()) R[1] += treeLeanX_[s], R[7] += treeLeanZ_[s];
+        const float ox = s < treeOffX_.size() ? treeOffX_[s] : 0.0f, oz = s < treeOffZ_.size() ? treeOffZ_[s] : 0.0f;
+        writeTransform(d, R, ts.x + ox, ts.y, ts.z + oz);
+        d.instanceMask = kMaskWorld;
+        d.accelerationStructure = hm->blas.as->getGpuAddress();
+        info.triOffset = hm->tri;
+        info.matBase = hm->matBase;
+    } else {
+        static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        static const float kZ[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        // V2_PARK (a MEASURING switch, 2026-10-11): where an empty slot is parked -- 0 a whole tree's box
+        // 10 km down (as it was), 1 shrunk to a point there, 2 shrunk to a point inside the scene
+        static const int kPark = std::getenv("V2_PARK") ? std::atoi(std::getenv("V2_PARK")) : 0;
+        if (kPark == 1) writeTransform(d, kZ, 0.0f, -10000.0f, 0.0f);
+        else if (kPark == 2) writeTransform(d, kZ, 0.0f, 2000.0f, 0.0f);
+        else writeTransform(d, kI, 0.0f, -10000.0f, 0.0f);
+        d.instanceMask = 0;
+        for (int m : treeModels_)   // any tree model's structure: they are never released
+            if (m >= 0 && m < int(flyers_.size()) && flyers_[size_t(m)].blas.as) {
+                d.accelerationStructure = flyers_[size_t(m)].blas.as->getGpuAddress();
+                break;
+            }
+    }
+    // AN EMPTIED SLOT UNDER A REFIT KEEPS ITS PLACE (2026-10-11): parked 10 km down, a refit (which
+    // keeps the last build's tree and only grows its boxes) stretched a box from the eye to the park
+    // and every ray waded through it -- measured, 21-frame runs of 50 ms traces. Hidden where it stood,
+    // its box does not move.
+    if (keepPlace && d.instanceMask == 0 && s < treeDescs_.size() && treeDescs_[s].instanceMask != 0) {
+        std::memcpy(d.transform, treeDescs_[s].transform, sizeof d.transform);
+        d.accelerationStructure = treeDescs_[s].accelerationStructure;
+    }
+    d.instanceID = uint32_t(std::max(treeBase_, 0)) + uint32_t(s);
+    treeDescs_[s] = d;
+    treeInfos_[s] = info;
+    if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
+    treeLive_[s] = d.instanceMask != 0 ? 1u : 0u;
+}
+
+// THE RUNS OF THE BAND THAT HOLD SOMETHING (see treeRuns_): drawn slots, joined across gaps of
+// up to kGap empty ones (an empty slot inside a run is drawn nowhere -- mask 0 -- as before)
+bool World::repackTrees() {
+    // ON (measured 2026-10-11: walking 68,883 instances a rebuild against 203,404, p99 18.0 vs 18.8 ms; flying
+    // the rebuild pass off the median; the image the same). V2_TLAS_PACK=0: every slot, as before.
+    static const bool kPack = !(std::getenv("V2_TLAS_PACK") && std::atoi(std::getenv("V2_TLAS_PACK")) == 0);
+    constexpr size_t kGap = 64;
+    const size_t n = treeDescs_.size();
+    if (treeLive_.size() != n) treeLive_.resize(n, 0u);
+    std::vector<std::pair<uint32_t, uint32_t>> runs;
+    if (!kPack) {
+        if (n) runs.push_back({0u, uint32_t(n)});
+    } else {
+        size_t t = 0;
+        while (t < n) {
+            while (t < n && !treeLive_[t]) ++t;
+            if (t >= n) break;
+            const size_t a = t;
+            size_t last = t;
+            for (++t; t < n && t - last <= kGap; ++t)
+                if (treeLive_[t]) last = t;
+            runs.push_back({uint32_t(a), uint32_t(last + 1)});
+            t = last + 1;
+        }
+    }
+    if (runs == treeRuns_ && treePos_.size() == n) return false;
+    treeRuns_.swap(runs);
+    treePos_.assign(n, -1);
+    uint32_t p = 0;
+    for (const auto &r : treeRuns_)
+        for (uint32_t q = r.first; q < r.second; ++q) treePos_[q] = int32_t(p++);
+    treePacked_ = p;
+    return true;
+}
+
+// the descs of slots [a, b) that are in the top level, each run's piece at its packed place
+// (put: byte offset in the desc buffer, source, bytes)
+void World::uploadTreeDescs(size_t a, size_t b, const std::function<void(uint64_t, const void *, uint64_t)> &put) {
+    if (b <= a || treeBase_ < 0 || treeRuns_.empty()) return;
+    auto it = std::upper_bound(treeRuns_.begin(), treeRuns_.end(), std::make_pair(uint32_t(a), UINT32_MAX));
+    if (it != treeRuns_.begin()) --it;
+    for (; it != treeRuns_.end() && it->first < b; ++it) {
+        const size_t pa = std::max<size_t>(a, it->first), pb = std::min<size_t>(b, it->second);
+        if (pb <= pa) continue;
+        put(uint64_t(size_t(treeBase_) + size_t(treePos_[pa])) * sizeof(RtInstanceDesc), &treeDescs_[pa],
+            uint64_t(pb - pa) * sizeof(RtInstanceDesc));
+    }
+}
+
+void World::swayTrees(const std::vector<int> &slots, const std::vector<float> &lx, const std::vector<float> &lz,
+                      const std::vector<float> &ox, const std::vector<float> &oz) {
+    const size_t n = treeSlots_.size();
+    if (treeLeanX_.size() < n) treeLeanX_.resize(n, 0.0f), treeLeanZ_.resize(n, 0.0f);
+    if (treeOffX_.size() < n) treeOffX_.resize(n, 0.0f), treeOffZ_.resize(n, 0.0f);
+    if (swayStamp_.size() < n) swayStamp_.resize(n, 0u);
+    ++swayGen_;
+    std::vector<int> touched;
+    touched.reserve(slots.size() + swayLast_.size());
+    for (size_t i = 0; i < slots.size() && i < lx.size() && i < lz.size(); ++i) {
+        const int s = slots[i];
+        if (s < 0 || size_t(s) >= n || treeSlots_[size_t(s)].model < 0) continue;
+        const float dx = lx[i] - treeLeanX_[size_t(s)], dz = lz[i] - treeLeanZ_[size_t(s)];
+        treeLeanX_[size_t(s)] = lx[i], treeLeanZ_[size_t(s)] = lz[i];
+        const float nox = i < ox.size() ? ox[i] : 0.0f, noz = i < oz.size() ? oz[i] : 0.0f;
+        const float mox = nox - treeOffX_[size_t(s)], moz = noz - treeOffZ_[size_t(s)];
+        treeOffX_[size_t(s)] = nox, treeOffZ_[size_t(s)] = noz;
+        writeTreeSlot(size_t(s));
+        treeInfos_[size_t(s)].prevOffset = float3(mox, 0.0f, moz);   // the shift since the last call
+        // THE MOTION AS A TURN ABOUT THE BASE (TraceRadiance: flap = axis * angle, taking a
+        // point now back to where it was): a point y up moved (dx, dz) * y, which is the
+        // small turn (-dz, 0, dx)
+        treeInfos_[size_t(s)].flap = float3(-dz, 0.0f, dx);
+        swayStamp_[size_t(s)] = swayGen_;
+        touched.push_back(s);
+    }
+    for (int s : swayLast_)   // stopped swaying: no motion to report any more
+        if (size_t(s) < n && swayStamp_[size_t(s)] != swayGen_) {
+            treeInfos_[size_t(s)].flap = float3(0.0f, 0.0f, 0.0f);
+            treeInfos_[size_t(s)].prevOffset = float3(0.0f, 0.0f, 0.0f);
+            touched.push_back(s);
+        }
+    swayLast_.assign(touched.begin(), touched.end());
+    if (touched.empty()) return;
+    std::sort(touched.begin(), touched.end());
+    // INTO THE LIVE BAND, ranges a few slots apart as one copy (the rebuild path's rule)
+    const bool live = treeBase_ >= 0 && instanceDescBuf_ && instanceInfo_ && ctx_ && treePos_.size() == n &&
+                      instanceInfo_->getElementCount() >= uint32_t(treeBase_) + uint32_t(n);
+    auto put = [&](size_t a, size_t b) {
+        if (b <= a) return;
+        if (!live) { treeDirty_.push_back({int(a), int(b)}); return; }
+        auto up = [&](Buffer *dst, const void *src, uint64_t bytes, uint64_t at) {
+            uint64_t off = 0;
+            if (upRing_.buf && upRing_.alloc(bytes, epoch_, &off)) {
+                copyWide(upRing_.ptr + off, src, size_t(bytes));
+                ctx_->copyBufferRegion(dst, at, upRing_.buf.get(), off, bytes);
+            } else {
+                ctx_->updateBuffer(dst, src, at, bytes);
+            }
+        };
+        uploadTreeDescs(a, b, [&](uint64_t at, const void *src, uint64_t bytes) { up(instanceDescBuf_.get(), src, bytes, at); });
+        up(instanceInfo_.get(), &treeInfos_[a], uint64_t(b - a) * sizeof(V6Instance),
+           uint64_t(size_t(treeBase_) + a) * sizeof(V6Instance));
+    };
+    size_t a = size_t(touched[0]), b = a + 1;
+    for (size_t i = 1; i < touched.size(); ++i) {
+        const size_t t = size_t(touched[i]);
+        if (t < b) continue;
+        if (t <= b + 16) { b = t + 1; continue; }
+        put(a, b);
+        a = t, b = t + 1;
+    }
+    put(a, b);
+}
+
+void World::setGroundBand(const std::vector<GroundInst> &band) {
+    static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    groundDescs_.resize(band.size());
+    groundInfos_.resize(band.size());
+    for (size_t i = 0; i < band.size(); ++i) {
+        RtInstanceDesc d = {};
+        writeTransform(d, kI, band[i].x, 0.0f, band[i].z);
+        d.instanceMask = kMaskGround;
+        d.accelerationStructure = band[i].blas;
+        groundDescs_[i] = d;
+        V6Instance info{};
+        info.kind = KIND_GROUNDLOD;
+        info.tint = float3(1.0f, 1.0f, 1.0f);
+        info.triOffset = uint32_t(band[i].slot);
+        groundInfos_[i] = info;
+    }
+    tlasWanted_ = true;
+}
+
+bool World::putTreeRangeLive(size_t a, size_t b) {
+    const size_t n = treeDescs_.size();
+    const bool live = treeBase_ >= 0 && instanceDescBuf_ && instanceInfo_ && ctx_ && treePos_.size() == n &&
+                      instanceInfo_->getElementCount() >= uint32_t(treeBase_) + uint32_t(n);
+    if (!live) return false;
+    if (b <= a) return true;
+    auto up = [&](Buffer *dst, const void *src, uint64_t bytes, uint64_t at) {
+        uint64_t off = 0;
+        if (upRing_.buf && upRing_.alloc(bytes, epoch_, &off)) {
+            copyWide(upRing_.ptr + off, src, size_t(bytes));
+            ctx_->copyBufferRegion(dst, at, upRing_.buf.get(), off, bytes);
+        } else {
+            ctx_->updateBuffer(dst, src, at, bytes);
+        }
+    };
+    uploadTreeDescs(a, b, [&](uint64_t at, const void *src, uint64_t bytes) { up(instanceDescBuf_.get(), src, bytes, at); });
+    up(instanceInfo_.get(), &treeInfos_[a], uint64_t(b - a) * sizeof(V6Instance),
+       uint64_t(size_t(treeBase_) + a) * sizeof(V6Instance));
+    return true;
+}
+
+void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<std::pair<int, int>> &dirty, bool all,
+                        bool soft) {
+    // the band runs to the last filled slot
+    size_t high = 0;
+    for (size_t s = slots.size(); s > 0; --s)
+        if (slots[s - 1].model >= 0) { high = s; break; }
+    const size_t had = treeDescs_.size();
+    treeSlots_.assign(slots.begin(), slots.begin() + ptrdiff_t(high));
+    // the models in use, and where their structures are now
+    bool newModel = false;
+    for (const TreeSlot &ts : treeSlots_)
+        if (ts.model >= 0 && std::find(treeModels_.begin(), treeModels_.end(), ts.model) == treeModels_.end()) {
+            treeModels_.push_back(ts.model);
+            newModel = true;
+        }
+    if (newModel) std::sort(treeModels_.begin(), treeModels_.end());
+    treeAsSeen_.assign(flyers_.size(), 0);
+    for (int m : treeModels_)
+        if (m >= 0 && m < int(flyers_.size()) && flyers_[size_t(m)].blas.as)
+            treeAsSeen_[size_t(m)] = flyers_[size_t(m)].blas.as->getGpuAddress();
+    treeDescs_.resize(high);
+    treeInfos_.resize(high);
+    // A SLOT GIVEN ANOTHER TREE STANDS UP STRAIGHT until the sway takes it (swayTrees)
+    treeLeanX_.resize(high, 0.0f), treeLeanZ_.resize(high, 0.0f);
+    treeOffX_.resize(high, 0.0f), treeOffZ_.resize(high, 0.0f);
+    for (const auto &r : dirty)
+        for (int s = std::max(r.first, 0); s < std::min(r.second, int(high)); ++s)
+            treeLeanX_[size_t(s)] = treeLeanZ_[size_t(s)] = treeOffX_[size_t(s)] = treeOffZ_[size_t(s)] = 0.0f;
+    // OPT-IN, MEASURED WORSE (2026-10-11, walking at the user's spot, 3820x1990 FG off): refit on
+    // p99 22.5 ms against 18.9 off -- the loosened boxes cost the trace more than the rebuilds saved.
+    // V2_BAND_REFIT=1 turns it on for an A/B.
+    static const bool kBandRefit = std::getenv("V2_BAND_REFIT") && std::atoi(std::getenv("V2_BAND_REFIT")) == 1;
+    constexpr int kSoftRebuildFrames = 30;
+    bool softOk = soft && kBandRefit && !tlasWanted_ && !all && !newModel && !treeUpAll_ && treeBase_ >= 0 &&
+                  high == had && refitsSinceBuild_ < kSoftRebuildFrames;
+    // ...and not when a PARKED slot (empty at the last build, 10 km down) is given something: under a
+    // refit its box would stretch from the park up to it
+    for (const auto &r : dirty) {
+        if (!softOk) break;
+        for (int s = std::max(r.first, 0); s < std::min(r.second, int(high)) && softOk; ++s)
+            if (treeSlots_[size_t(s)].model >= 0 && size_t(s) < treeDescs_.size() && treeDescs_[size_t(s)].instanceMask == 0 &&
+                treeDescs_[size_t(s)].transform[1][3] < -9000.0f)
+                softOk = false;
+    }
+    if (all || newModel || treeBase_ < 0) {
+        for (size_t s = 0; s < high; ++s) writeTreeSlot(s);
+        treeUpAll_ = true;
+        treeDirty_.clear();
+    } else {
+        for (const auto &r : dirty) {
+            const size_t a = std::min(size_t(std::max(r.first, 0)), high), b = std::min(size_t(std::max(r.second, 0)), high);
+            for (size_t s = a; s < b; ++s) writeTreeSlot(s, softOk);
+            if (b > a) treeDirty_.push_back({int(a), int(b)});
+        }
+        if (high > had) {   // the band grew: its new tail
+            for (size_t s = had; s < high; ++s) writeTreeSlot(s);
+            treeDirty_.push_back({int(had), int(high)});
+        }
+    }
+    treeDrawn_ = 0;
+    for (const TreeSlot &ts : treeSlots_) treeDrawn_ += ts.model >= 0;
+    // -- A SOFT CHANGE IS REFIT, NOT REBUILT (2026-10-11, the optimisation pass): every 1.5 m of
+    //    walking the swaying grass re-picks its disc and a crown kit opens or closes -- measured
+    //    running at 9 m/s, a full top-level build in ~5% of frames at 2.2-3.4 ms of GPU each. None
+    //    of those moves anything far (a blade's slot is taken by a newcomer at the disc's other
+    //    rim, 30 m at most; a kit swaps a tree's structure in place), so the refit every frame
+    //    already does takes them -- the creatures swap their structures that way every frame. Their
+    //    boxes loosen a little, so a rebuild is still taken once kSoftRebuildFrames refits have
+    //    passed. A region coming or going (far moves) always rebuilds. OFF by default -- see kBandRefit.
+    if (softOk) {
+        bool ok = true;
+        for (const auto &r : treeDirty_) ok = ok && putTreeRangeLive(size_t(r.first), size_t(r.second));
+        if (ok) {
+            treeDirty_.clear();
+            return;
+        }
+    }
+    tlasWanted_ = true;
 }
 
 }  // namespace v2

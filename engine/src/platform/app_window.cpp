@@ -251,7 +251,18 @@ void ForestApp::saveSettings() {
                      opt_.footsteps,
                      opt_.showFps ? 1 : 0, opt_.extraInfo ? 1 : 0);
         std::fprintf(f, "fpscap %d\n", opt_.fpsCap);   // the [Y] panel's rows
-        std::fprintf(f, "dlssmode %d\n", int(opt_.dlssQuality));
+        // (a players' build runs with every layer on and writes back the file's own -- see Options::worldFile)
+        const Options::WorldFile wf = opt_.playerBuild ? opt_.worldFile
+                                                       : Options::WorldFile{opt_.showTrees, opt_.showShrubs, opt_.showBoulders,
+                                                                            opt_.showFlowers, opt_.showGrass, opt_.showWater, opt_.lifeOn,
+                                                                            opt_.showMushrooms};
+        std::fprintf(f, "wind %d\nlife %d\n", opt_.swayOn ? 1 : 0, wf.life ? 1 : 0);   // [L]'s wind and life boxes
+        std::fprintf(f, "world_trees %d\nworld_shrubs %d\nworld_boulders %d\nworld_flowers %d\nworld_grass %d\nworld_water %d\n",
+                     wf.trees ? 1 : 0, wf.shrubs ? 1 : 0, wf.boulders ? 1 : 0, wf.flowers ? 1 : 0,
+                     wf.grass ? 1 : 0, wf.water ? 1 : 0);   // ...and the WORLD box
+        std::fprintf(f, "world_fungi %d\n", wf.mushrooms ? 1 : 0);   // (see Options::showMushrooms)
+        // only a mode the player chose -- otherwise the per-card default stays the default
+        if (opt_.dlssQualityPicked) std::fprintf(f, "dlss_mode %d\n", int(opt_.dlssQuality));
         // THE PLAYER'S KEYS, only the ones moved off their default -- see keybinds.h
         for (int a = 0; a < kBindActs; ++a)
             if (opt_.binds[a]) std::fprintf(f, "bind_%s %u\n", bindSaveName(a), unsigned(opt_.binds[a]));
@@ -261,6 +272,7 @@ void ForestApp::saveSettings() {
 
 void ForestApp::onShutdown() {
     const auto t0 = std::chrono::steady_clock::now();
+    saveLastPos();   // where you were, for the next launch -- see resumeLastPos
     std::printf("v2: tripool %s\n", world_.triPoolReport().c_str());   // its high-water mark, every run
     // THE WORKER OUTLIVES NOTHING. It holds `this` and writes into a member
     // grid, so letting the process tear down around a running one is a use

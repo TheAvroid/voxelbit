@@ -54,6 +54,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <functional>   // VoxelTerrain::groundTopVox
 
 #include "core/noise.h"
 #include "core/vecmath.h"
@@ -681,6 +682,7 @@ class Palette {
         const float cH = hueDeg(int(c[0]), int(c[1]), int(c[2]));
         for (int id = mat::TREE_BASE; id < int(next_); ++id) {
             if (avoidFoliage && foliage_[size_t(id)]) continue;
+            if (noShare_[size_t(id)]) continue;   // a light's entry -- see setNoShare
             const Vec3 a = look_[size_t(id)].albedo;
             const int r = srgbByte(a.x), g = srgbByte(a.y), b = srgbByte(a.z);
             const int dr = r - int(c[0]), dg = g - int(c[1]), db = b - int(c[2]);
@@ -1200,6 +1202,15 @@ class Palette {
     // is not a model colour, which is the right answer for all of them: the
     // ground, the water and the stone are none of them foliage.
     bool isFoliage(uint8_t id) const { return foliage_[id] != 0u; }
+    // -- THIS ID IS A LIGHT, AND NO MODEL MAY WEAR IT (2026-10-10, user: "the life has
+    //    emmissive voxels located on them. red and orange. also saw white voxels") -------
+    // The shader lights a hit by its material ID alone (Tracer::addEmitter: the spark, the
+    // ember, the smoke, the firefly's glow). With the palette full, a model's colours were
+    // snapped to the nearest entry -- or given PRIVATE ids from 251 down -- and both could
+    // land on 227..230, so a deer's orange or a chick's white burned like an ember. Marked
+    // here, every model colour goes round them.
+    void setNoShare(uint8_t id) { if (id != 0) noShare_[id] = 1u; }
+    bool noShare(uint8_t id) const { return noShare_[id] != 0u; }
     // The narrower fact, exposed for the same reason isFoliage is: a private
     // entry has to be placed at an id whose CLASSIFICATION already matches, or
     // a reader holding a bare id gets the wrong answer. See
@@ -1944,6 +1955,36 @@ class Palette {
     }
 
   private:
+  public:
+    // THE GROUND'S FAMILIES WITHOUT TREES (2026-10-09, the column ground --
+    // world/ground.h). deriveGroundFromTrees fills grass, soil and litter from
+    // the loaded pines' foliage; with no trees loaded nothing does, and the
+    // ground rendered white. So: the SOIL is the imagery's own bare ground --
+    // the cover file's ramp, most common colour first -- and the grass and the
+    // needle litter are a Sierra summer's, until the trees are back to derive
+    // them.
+    void fillBareGround(const uint8_t *ramp, int n) {
+        if (ramp && n > 0) {
+            setGroundBand(ramp, n);
+            for (int k = 0; k < int(mat::SOIL_COUNT); ++k) {
+                const int i = mini(k, n - 1) * 3;
+                set(uint8_t(mat::SOIL_0 + k), srgbToLinearF(float(ramp[i]) / 255.0f),
+                    srgbToLinearF(float(ramp[i + 1]) / 255.0f), srgbToLinearF(float(ramp[i + 2]) / 255.0f), 0.93f);
+            }
+        }
+        static const uint8_t kGrass[mat::GRASS_COUNT][3] = {{0x5f, 0x6e, 0x34}, {0x6b, 0x7a, 0x3a}, {0x7a, 0x85, 0x40},
+                                                           {0x8a, 0x8c, 0x48}, {0x93, 0x90, 0x4f}, {0xa1, 0x9a, 0x5c}};
+        for (int k = 0; k < int(mat::GRASS_COUNT); ++k)
+            set(uint8_t(mat::GRASS_0 + k), srgbToLinearF(kGrass[k][0] / 255.0f), srgbToLinearF(kGrass[k][1] / 255.0f),
+                srgbToLinearF(kGrass[k][2] / 255.0f), 0.92f);
+        static const uint8_t kLitter[mat::LITTER_COUNT][3] = {{0x5a, 0x46, 0x32}, {0x6b, 0x52, 0x38}, {0x7a, 0x60, 0x43}};
+        for (int k = 0; k < int(mat::LITTER_COUNT); ++k)
+            set(uint8_t(mat::LITTER_0 + k), srgbToLinearF(kLitter[k][0] / 255.0f),
+                srgbToLinearF(kLitter[k][1] / 255.0f), srgbToLinearF(kLitter[k][2] / 255.0f), 0.95f);
+    }
+
+  private:
+
     void set(uint8_t id, float r, float g, float b, float rough) {
         look_[id].albedo = Vec3(r, g, b);
         look_[id].roughness = rough;
@@ -2068,7 +2109,9 @@ class Palette {
         // wandering off it.
         for (int k = 0; k < mat::STONE_COUNT; ++k) {
             const float t = float(k) / float(mat::STONE_COUNT - 1);
-            const float g = 0.34f + 0.16f * t;
+            // (0.20..0.30: real granite talus -- 0.34..0.50 drew the Kebler prototype's
+            // Ruby Range near white in full sun, 2026-10-10)
+            const float g = 0.20f + 0.10f * t;
             set(uint8_t(mat::STONE_0 + k), g, g * 0.99f, g * 0.94f, 0.88f);
         }
 
@@ -2077,6 +2120,7 @@ class Palette {
     std::vector<MaterialLook> look_ = std::vector<MaterialLook>(mat::COUNT);
     // One bit per id: was this colour classified as a leaf when it was minted?
     std::vector<uint8_t> foliage_ = std::vector<uint8_t>(mat::COUNT, 0u);
+    std::vector<uint8_t> noShare_ = std::vector<uint8_t>(256, 0u);   // see setNoShare
     // ...and the colour that minted it, before the foliage lift touched it.
     // 768 bytes to make the table authorable -- see authoredColor.
     std::vector<std::array<uint8_t, 3>> src_ =
@@ -4258,6 +4302,14 @@ struct RegionHit {
     Biome biome = Biome::Pine;
     bool flatWorld = true;
     bool groundless = true;   // no ground: see the note at the top of the class
+    // THE GROUND'S OWN ANSWER (the streamed ground, world/clipground.h): the top
+    // voxel of LOCAL column (i, j) -- its surface is (top + 1) * VOXEL_M. Set,
+    // every height question here goes to it: the walk, landing, rounds and
+    // arrows meeting the ground (2026-10-09: "make the ground solid to step on").
+    std::function<int(int, int)> groundTopVox;
+    // ...and A LAKE over it: the top WATER voxel of LOCAL column (i, j), or
+    // kNoWaterVox -- what lakeAt (player.h) swims in (2026-10-09, the streamed lakes)
+    std::function<int(int, int)> lakeTopVox;
     static constexpr float kGroundlessM = -2000.0f;
     bool lushMeadows = false;
     bool sierraShrubs = false;
@@ -4399,7 +4451,7 @@ struct JoinRamp {
     float waterSurfaceAt(float x, float z) const { return kNoWater; }
     int waterVoxAt(float x, float z) const { return kNoWaterVox; }
     bool anyWater() const { return {}; }
-    float wx(int i) const { return {}; }
+    float wx(int i) const { return (float(i) + 0.5f) * VOXEL_M; }   // a column's middle (lakeAt asks with it)
     static constexpr float kOakF1 = 0.01055f;
     static constexpr float kOakF2 = 0.02170f;
     static constexpr float kOakFloorM = 8.0f;
@@ -4412,11 +4464,14 @@ struct JoinRamp {
     static float duneHeight(float x, float z, TerrainMemo &memo) { return {}; }
     static float oakHeight(float x, float z, TerrainMemo &memo, float floorM = kOakFloorM) { return {}; }
     void heightParts(float x, float z, float out[8]) const {}
-    float heightM(float x, float z, TerrainMemo &memo) const { return kGroundlessM; }
+    float heightM(float x, float z, TerrainMemo &memo) const { return heightM(x, z); }
     float puddleFilled(float h, float wlm, float basin) const { return {}; }
-    float heightM(float x, float z) const { return kGroundlessM; }
-    int heightVox(int i, int j, TerrainMemo &memo) const { return int(kGroundlessM / VOXEL_M); }
-    int heightVox(int i, int j) const { return int(kGroundlessM / VOXEL_M); }
+    float heightM(float x, float z) const {
+        if (!groundTopVox) return kGroundlessM;
+        return float(groundTopVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M))) + 1) * VOXEL_M;
+    }
+    int heightVox(int i, int j, TerrainMemo &memo) const { return heightVox(i, j); }
+    int heightVox(int i, int j) const { return groundTopVox ? groundTopVox(i, j) : int(kGroundlessM / VOXEL_M); }
     static constexpr int kRockSlope = 36;
     static constexpr int kTreeSlope = 30;
     static constexpr int kWheatSlope = kTreeSlope / 2;
@@ -4468,12 +4523,30 @@ struct JoinRamp {
     static constexpr float kExtBankM = 60.0f;
     float exteriorLakeGround(float x, float z, float g) const { return {}; }
     bool mappedWater(float x, float z) const { return {}; }
-    int lakeLineAt(float x, float z, TerrainMemo &memo) const { return {}; }
+    int lakeLineAt(float x, float z, TerrainMemo &memo) const {
+        if (!lakeTopVox) return kNoWaterVox;
+        const int v = lakeTopVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M)));
+        return v <= -1000000000 ? kNoWaterVox : v;
+    }
     static constexpr int kWetMinVox = 2;
     bool deepWet(int h, int line) const { return {}; }
     bool fringeWet(int h, int line) const { return {}; }
-    bool wetColumn(int i, int j, int h, int line, TerrainMemo &memo) const { return {}; }
-    bool lakeColumn(int i, int j, TerrainMemo &memo, int *waterY) const { return {}; }
+    bool wetColumn(int i, int j, int h, int line, TerrainMemo &memo) const { return line != kNoWaterVox && h < line; }
+    // A LAKE COLUMN, off the streamed ground (the Lake Tahoe build, 2026-10-10, user: "port
+    // v1.6 water into this engine"): the template's stub said "no water" everywhere, so
+    // v1.6's water grid (render/watergrid.h -- the 10 cm water columns, the raised foam
+    // at the banks, the wet sand) measured 0 wet even on Tahoe's beach. lakeTopVox is the
+    // top WATER voxel (ClipGround: top + water - 1), so the line -- the surface's face,
+    // in voxels -- is one above it.
+    bool lakeColumn(int i, int j, TerrainMemo &memo, int *waterY) const {
+        (void)memo;
+        static const bool kNoLakeGrid = std::getenv("V2_NO_LAKE_GRID") != nullptr;   // the A/B: v1.6's grid sees no lake
+        if (!lakeTopVox || kNoLakeGrid) return false;
+        const int v = lakeTopVox(i, j);
+        if (v <= -1000000000 || v == kNoWaterVox) return false;
+        if (waterY) *waterY = v + 1;
+        return true;
+    }
     bool tuftAt(float x, float z, float *radOut, float *wantOut, float *atX = nullptr, float *atZ = nullptr) const { return {}; }
     bool tallStrand(int rows) const { return {}; }
     bool petalColumn(int i, int j, uint8_t top, TerrainMemo &memo) const { return {}; }

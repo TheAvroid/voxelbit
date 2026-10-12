@@ -360,6 +360,7 @@ void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
     terrain_ = &terrain;
     clock_ += dt;
     splashes_.clear();   // this tick's -- see splashesThisTick
+    bite_ = 0;           // ...and the shark's bite -- see biteThisTick
     // BEFORE ANYTHING ASKS. It is what decides whether this tick is allowed
     // to put a creature down where you are looking -- see kBirthMinM.
     birth_.tick(dt, player.x, player.z, look.x, look.z);
@@ -789,9 +790,47 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
     // so swimming above a fish spooks it and so does standing on the bank
     // over one. A ground circle would let you lean over a shallow and have
     // the fish ignore you.
+    // -- ...EXCEPT THE SHARK, WHICH COMES FOR YOU (see kSharkHuntM) ------
+    // You in its water (your feet under the surface at your column) and inside
+    // kSharkHuntM: it turns on you; out of the water, or past kSharkLoseM, it
+    // lets go. A sphere to your middle, like the threat scan below.
+    const bool shark = f->species == 19;
+    float huntTh = 0.0f;
+    if (shark) {
+        float pt = 0.0f, pb = 0.0f;
+        const float bodyY = player.y + 0.9f;
+        const bool youInWater = field_.at(player.x, player.z, &pt, &pb) && player.y < pt;
+        const float hx = player.x - f->x, hz = player.z - f->z, hy = bodyY - f->y;
+        const float d2 = hx * hx + hy * hy + hz * hz;
+        if (gLifeIgnoresPlayer || !youInWater || d2 > kSharkLoseM * kSharkLoseM) f->hunting = false;
+        else if (d2 < kSharkHuntM * kSharkHuntM) f->hunting = true;
+        static const bool kSharkLog = std::getenv("V2_SHARK_LOG") != nullptr;   // a TEST knob
+        static int sharkTick = 0;
+        if (kSharkLog && ++sharkTick % 180 == 0)
+            std::printf("[shark] at %.0f %.0f, %.1f m from you, you %s (at %.0f %.0f, feet %.2f, water %.2f; field there %d, at the shark %d), %s\n",
+                        double(f->x), double(f->z), double(std::sqrt(d2)), youInWater ? "in the water" : "dry", double(player.x), double(player.z),
+                        double(player.y), double(pt), int(field_.at(player.x, player.z)), int(field_.at(f->x, f->z)),
+                        f->hunting ? "HUNTING" : "cruising");
+        if (f->hunting) {
+            huntTh = atan2f(hx, hz);
+            f->fleeUntil = -1.0f;
+            // YOUR DEPTH: the hold that puts its body at your middle, re-asked every frame
+            float ft = 0.0f, fb = 0.0f;
+            if (field_.at(f->x, f->z, &ft, &fb)) {
+                const float lo = fb + fishBedClearM(f->species), hi = ft - 0.14f;
+                if (hi > lo) f->hold = clampf((bodyY - lo) / (hi - lo), 0.0f, 1.0f);
+            }
+            f->holdAt = clock_ + 0.5f;
+            // AT ITS JAWS, a bite -- one heart, once a second
+            if (d2 < kSharkJawsM * kSharkJawsM && clock_ >= f->biteAt) {
+                bite_ += kSharkBite;
+                f->biteAt = clock_ + kSharkBiteCool;
+            }
+        }
+    }
     const float dx = f->x - player.x, dz = f->z - player.z;
     const float dy = f->y - (player.y - 1.0f);
-    if (!gLifeIgnoresPlayer && dx * dx + dy * dy + dz * dz < kFishThreatM * kFishThreatM) {
+    if (!shark && !gLifeIgnoresPlayer && dx * dx + dy * dy + dz * dz < kFishThreatM * kFishThreatM) {
         f->fleeUntil = clock_ + kFishFleeHold;
         f->thrX = player.x;
         f->thrZ = player.z;
@@ -837,6 +876,7 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
         f->navTh = bestTh;
         wantTh = bestTh;
     }
+    if (f->hunting) wantTh = f->navTh = huntTh;   // the shark: straight at you (see kSharkHuntM)
 
     // -- ...UNLESS IT IS HOLDING A STATION IN A SCHOOL ------------------
     //
@@ -920,7 +960,7 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
     //
     // Double speed needs sharper banking to keep clear of a bank, which is
     // why the JS engine carries two rates rather than one.
-    const float cap = fleeing ? kFishFleeYaw : kFishYawRate;
+    const float cap = (fleeing || f->hunting) ? kFishFleeYaw : kFishYawRate;
     const float err = atan2f(sinf(wantTh - f->th), cosf(wantTh - f->th));
     const float omT = clampf(err * 5.0f, -cap, cap);
     f->om += (omT - f->om) * (1.0f - expf(-8.0f * dt));
@@ -951,7 +991,8 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
     // A follower in formation swims at the speed the station controller
     // asked for; everything else swims at cruise. Fleeing overrides both,
     // because a scattering school is not a school.
-    const float spdT = (lead && !fleeing) ? f->schoolSpd
+    const float spdT = f->hunting ? kSharkChargeMps   // the shark's charge -- the cats' 9.8 m/s
+                     : (lead && !fleeing) ? f->schoolSpd
                                           : kFishCruise * fishSpeedMul(f->species) * (fleeing ? kFishFleeMul : 1.0f);
     f->spd += (spdT - f->spd) * (1.0f - expf(-(spdT > f->spd ? 6.0f : 1.4f) * dt));
 
@@ -986,7 +1027,7 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
     const float halfWide = body.empty() ? 0.15f : minf(body[0].hx, body[0].hz);
     // (each its own depth, and the sea's kept to the sea -- 2026-10-02)
     const float minD = fishMinDepthM(f->species);
-    const bool salt = seaSpecies(f->species);
+    const bool salt = seaSpecies(f->species) && !openWater;   // (open water: any lake -- see openWater)
     auto swimmable = [&](float ax, float az, float th, float *t, float *b) {
         if (!field_.at(ax, az, t, b) || (*t - *b) < minD) return false;
         if (salt && !seaColumn(*t)) return false;
@@ -2033,7 +2074,9 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
                   const std::vector<FishFrame> &strip, float cellM, uint32_t salt, bool schools,
                   uint8_t woods, uint8_t notIn) {
     if (strip.empty()) return;
-    const bool sea = seaSpecies(species);
+    // OPEN WATER (the real-world map): no band, no salt -- every fish in any lake (see openWater)
+    if (openWater) woods = 0, notIn = 0;
+    const bool sea = seaSpecies(species) && !openWater;
     const float minD = fishMinDepthM(species);
     // A BAND THIS WORLD DOES NOT HAVE IS NOT AN EMPTY POPULATION, it is a
     // sweep of the site lattice every frame for nothing. Asked once here
@@ -2131,7 +2174,8 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
     // THE STILL PADS FIRST, and whatever the field holds: they are for
     // the water PAST it -- a dry square round you is exactly when the
     // far lakes need them. See farPadTick.
-    farPadTick(player);
+    // (open water: the fish alone -- see openWater)
+    if (!openWater) farPadTick(player);
     if (!field_.any()) return;
     // V2_FISH_BANK=1: every ~4 s, how many living fish have any of their
     // body -- nose, tail, either flank -- over sand or water too shallow to
@@ -2241,6 +2285,9 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
             at += size_t(kReefCount[r]);
         }
     }
+    // (open water: the fish and the dragonflies -- user 2026-10-11, "also import the dragonflies from
+    //  v1.6" -- and no loons, ducks or pads; see openWater)
+    if (!openWater) {
     fillLoons(player);
 
     // ---- the ducks, a family at a time --------------------------------
@@ -2362,6 +2409,8 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
         p.mth = hashUnit(0x24u, h) * 6.2831853f;
     }
 
+    }   // !openWater
+
     // ---- ...and every few seconds, one slot moves to better water -----
     //
     // AFTER the pads and BEFORE the flies only because it has to be
@@ -2370,7 +2419,7 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
     // sweep and nothing here changes in a tenth of a second.
     if (clock_ >= yieldAt_) {
         yieldAt_ = clock_ + kYieldEverySec;
-        if (!lily_.empty()) yieldSite(pads_, player, kPadCellM, kPadSalt,
+        if (!lily_.empty() && !openWater) yieldSite(pads_, player, kPadCellM, kPadSalt,
                                       [](const Pad &) { return true; }, kPadBirthMinM,
                                       kPadBirthFarM);
         if (!dfly_.empty()) yieldSite(flies_, player, kDflyCellM, kDflySalt,
@@ -2389,7 +2438,7 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
         }
         const Site *st = freeSite([&](int cx, int cz) {
             return claimed(flies_, cx, cz, [](const Dfly &) { return true; });
-        }, i < size_t(kDflyAnywhere) ? uint8_t(0) : uint8_t(kWoodSwamp), &dflyHold_);
+        }, (openWater || i < size_t(kDflyAnywhere)) ? uint8_t(0) : uint8_t(kWoodSwamp), &dflyHold_);   // (open water: any lake)
         if (!st) break;
         const uint32_t h = hashU32(kDflySalt ^ uint32_t(st->cx), uint32_t(st->cz));
         d = Dfly{};

@@ -29,6 +29,8 @@ int World::spawnDebris(Physics &ph, const std::vector<uint8_t> &vol, int n, cons
     // the same ids are the birch's bark and leaves. So a body cut from a
     // model inherits that model's table unless the caller says otherwise.
     if (matBase == 0u && src && src->modelKind >= 0) matBase = matBaseOf(*src);
+    // ...a streamed tree's chip the same way: its kind's model's table (see kStreamTreeOwner)
+    if (matBase == 0u && src && src->ownerChunk == kStreamTreeOwner) matBase = streamTreeMatBase(*src);
     // `src` is no longer read. buildWindow asks the world for everything
     // solid near the bite, which of course includes the rock it came out
     // of -- and also the one beside it, which naming a single source could
@@ -650,12 +652,18 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     const float reach = 0.5f * maxf(hi.x - lo.x, hi.z - lo.z) + 24.0f;
     const auto wT1 = std::chrono::steady_clock::now();
     collidersNear(c, reach, &winSolids_);
+    streamSolidsNear(c, reach, &winSolids_);   // the streamed wood too -- see appendStreamTreeBoxes
     wNear = msSince(wT1);
     const auto wT2 = std::chrono::steady_clock::now();
     winTreesCut_ = 0;
     winTreesIn_ = 0;
     winBoxes_.clear();
     for (const Solid &sl : winSolids_) {
+        if (sl.ownerChunk == kStreamTreeOwner) {   // its own voxels, or its trunk -- see the rule in world.h
+            appendStreamTreeBoxes(sl, lo, hi);
+            if (winBoxes_.size() >= kStaticMaxBoxes) break;
+            continue;
+        }
         if (!sl.vol || sl.hx <= 0.0f) continue;
         // modelKind 0 IS A TREE -- the same test fellTree uses for isTree.
         // A STUMP IS A PENDING ENTRY IN stumpQueue_: the part of a felled
@@ -947,10 +955,32 @@ int World::debrisInStump(int slot) {
                 break;
             }
     }
+    // ...and a WORKED STREAMED TREE's own voxels -- the felled top's stump among them
+    // (user 2026-10-11: "when the tree tilts, it first clips through the bottom trunk")
+    std::vector<Solid> streamed;
+    streamSolidsNear(d.pos, 40.0f, &streamed);
+    for (const Solid &sl : streamed)
+        if (sl.vol) stumps.push_back(&sl);
     if (stumps.empty()) return 0;
     float m[9];
     quatMat3(d.quat, m);
     int inside = 0;
+    if (d.voxIx && d.voxIxOf == d.vox.data()) {   // its wood list, not the 3 M-voxel box
+        const size_t pl = size_t(d.vsx) * size_t(d.vsz);
+        for (const uint32_t vi : *d.voxIx) {
+            if (d.vox[vi] == mat::AIR) continue;
+            const int y = int(vi / pl), r = int(vi - size_t(y) * pl), z = r / d.vsx, x = r - z * d.vsx;
+            const float lx = d.originOff.x + (float(x) + 0.5f) * VOXEL_M;
+            const float ly = d.originOff.y + (float(y) + 0.5f) * VOXEL_M;
+            const float lz = d.originOff.z + (float(z) + 0.5f) * VOXEL_M;
+            const float wx = m[0] * lx + m[1] * ly + m[2] * lz + d.pos.x;
+            const float wy = m[3] * lx + m[4] * ly + m[5] * lz + d.pos.y;
+            const float wz = m[6] * lx + m[7] * ly + m[8] * lz + d.pos.z;
+            for (const Solid *sl : stumps)
+                if (solidAtWorld(*sl, wx, wy, wz, VOXEL_M)) { ++inside; break; }
+        }
+        return inside;
+    }
     for (int y = 0; y < d.vsy; ++y)
         for (int z = 0; z < d.vsz; ++z)
             for (int x = 0; x < d.vsx; ++x) {
@@ -1145,6 +1175,70 @@ size_t World::fineLoose(const std::vector<uint8_t> &vol, int sx, int sy, int sz)
     return solid - reached;
 }
 
+void World::streamSolidsNear(const Vec3 &c, float reach, std::vector<Solid> *out) {
+    if (!streamTrees.solidsNear) return;
+    const size_t n0 = out->size();
+    streamTrees.solidsNear(c, reach, out);
+    for (size_t q = n0; q < out->size(); ++q) decorateStreamSolid((*out)[q]);
+}
+
+void World::appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &hi) {
+    auto keep = [&](const VoxBox &w) {
+        if (winBoxes_.size() >= kStaticMaxBoxes) return;
+        if (w.cx + w.hx < lo.x || w.cx - w.hx > hi.x) return;
+        if (w.cy + w.hy < lo.y || w.cy - w.hy > hi.y) return;
+        if (w.cz + w.hz < lo.z || w.cz - w.hz > hi.z) return;
+        winBoxes_.push_back(w);
+    };
+    if (!sl.vol || sl.msx <= 0 || sl.msz <= 0 || sl.vsy <= 0) {
+        // UNTOUCHED: its trunk column, base to the top trunksNear gives it
+        if (sl.hx <= 0.0f || sl.top <= sl.baseY) return;
+        VoxBox w;
+        w.cx = sl.cx, w.cz = sl.cz;
+        w.hx = w.hz = sl.hx;
+        w.cy = 0.5f * (sl.baseY + sl.top);
+        w.hy = 0.5f * (sl.top - sl.baseY);
+        keep(w);
+        return;
+    }
+    // WORKED: its own voxels, 10 cm boxes over the part of it inside the window -- wood only
+    float px[4], pz[4];
+    solidModelSpace(sl, lo.x, lo.z, &px[0], &pz[0]);
+    solidModelSpace(sl, hi.x, lo.z, &px[1], &pz[1]);
+    solidModelSpace(sl, lo.x, hi.z, &px[2], &pz[2]);
+    solidModelSpace(sl, hi.x, hi.z, &px[3], &pz[3]);
+    float mx0 = px[0], mx1 = px[0], mz0 = pz[0], mz1 = pz[0];
+    for (int q = 1; q < 4; ++q) mx0 = minf(mx0, px[q]), mx1 = maxf(mx1, px[q]), mz0 = minf(mz0, pz[q]), mz1 = maxf(mz1, pz[q]);
+    const int sx = sl.msx, sz = sl.msz, sy = sl.vsy;
+    const int x0 = maxi(0, int(std::floor(mx0 / VOXEL_M))), x1 = mini(sx - 1, int(std::floor(mx1 / VOXEL_M)));
+    const int z0 = maxi(0, int(std::floor(mz0 / VOXEL_M))), z1 = mini(sz - 1, int(std::floor(mz1 / VOXEL_M)));
+    const int y0 = maxi(0, int(std::floor((lo.y - sl.baseY) / VOXEL_M))), y1 = mini(sy - 1, int(std::floor((hi.y - sl.baseY) / VOXEL_M)));
+    if (x0 > x1 || z0 > z1 || y0 > y1) return;
+    std::vector<VoxBox> mb;
+    greedyBoxes(
+        x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1, Vec3{float(x0) * VOXEL_M, float(y0) * VOXEL_M, float(z0) * VOXEL_M}, VOXEL_M,
+        [&](int i, int j, int k) {
+            const uint8_t v = sl.vol[size_t(x0 + i) + size_t(z0 + k) * size_t(sx) + size_t(y0 + j) * size_t(sx) * size_t(sz)];
+            return v != mat::AIR && !palette.isFoliage(v);
+        },
+        &mb, kStaticMaxBoxes);
+    const bool swap = (sl.yaw & 1) != 0;
+    const size_t before = winBoxes_.size();
+    for (const VoxBox &b : mb) {
+        VoxBox w;
+        solidWorldSpace(sl, b.cx, b.cz, &w.cx, &w.cz);
+        w.cy = sl.baseY + b.cy;
+        w.hx = swap ? b.hz : b.hx;
+        w.hz = swap ? b.hx : b.hz;
+        w.hy = b.hy;
+        keep(w);
+    }
+    static const bool kWhy = std::getenv("V2_FELL_WHY") != nullptr;
+    if (kWhy)
+        std::printf("  window   worked tree (slot %d): model rows %d..%d of %d, %zu wood boxes, %zu kept%c", int(sl.decorSlot), y0,
+                    y1, sy, mb.size(), winBoxes_.size() - before, 10);
+}
+
 int World::buildWindow(Physics &ph, const Vec3 &centre) {
     if (!ph.available()) return -1;
     const float span = 0.5f * float(kWindowCells) * VOXEL_M;
@@ -1158,6 +1252,9 @@ int World::buildWindow(Physics &ph, const Vec3 &centre) {
     // survivor 32,768 times. Without this filter a clearing with forty bits
     // of scenery in it costs a million voxel lookups per blow.
     collidersNear(centre, 40.0f, &winSolids_);
+    // ...AND THE STREAMED WOOD: a chip off a tree lands in that tree's own voxels (a worked tree is
+    // decorated with them -- streamSolidsNear); an untouched one has none to sample and is left out
+    streamSolidsNear(centre, 12.0f, &winSolids_);
     // THE LEVEL IS NOT IN A CHUNK, so collidersNear cannot find it -- the
     // same gap App::walkWorld fills by hand for the walk. Without this a
     // chip shot out of a wall in the level has nothing under it and falls

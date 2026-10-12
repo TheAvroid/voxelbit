@@ -146,6 +146,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (traced < 3) {
             ++traced;
             v2::loadMark(traced == 1 ? "first frame entered" : traced == 2 ? "second frame entered" : "third frame entered");
+            // --warm-shaders: two frames rendered = every program compiled and in .shadercache
+            if (traced == 3 && opt_.warmShaders) {
+                std::printf("v2: shaders warm -- quitting (--warm-shaders)\n");
+                std::fflush(stdout);
+                askShutdown(0);
+                return;
+            }
         }
         // -- THE LOADING SCREEN GOES WHEN THE WORLD IS IN, NOT ON FRAME 2
         //    (user 2026-09-29: "the initial loadtime is not long enough
@@ -166,7 +173,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             if (bootHoldT0_ < 0.0) bootHoldT0_ = now;
             bool go = true;
             if (v2::Splash::get().active()) {
-                const int missing = world_.ringMissingAt(player_.pos.x, player_.pos.z);
+                // NO CHUNK RING SINCE THE TERRAIN WENT (2026-10-09): ringMissingAt
+                // counted a disc of chunks nothing asks for any more, so the splash
+                // sat at its end for kBootHoldMaxS (45 s) every launch. The clipmap
+                // ground is built whole before the first frame.
+                const int missing = 0;
                 if (bootReadyT_ < 0.0 && missing == 0 && !world_.streamingBusy()) {
                     bootReadyT_ = now;
                     std::printf("v2: the world is resident %.2f s after the first frame\n", now - bootHoldT0_);
@@ -503,6 +514,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // standing when they pressed the key. Same fix as the room's, same
     // reason, and it is what makes coming back one TLAS rebuild rather than
     // a re-stream of everything you were looking at a moment ago.
+    tickClip(ctx);   // the streamed ground: re-base, stream, upload (world/clipground.h)
     const Vec3 streamAt = world_.levelOn() ? woodPos_ : pos_;
     segEnd(kSegPre);
     const auto streamT0 = std::chrono::steady_clock::now();
@@ -633,9 +645,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // at full fade. kGameOverHoldMs is the window it is up for.
     if (opt_.dieFrame >= 0 && shotFrames_ == opt_.dieFrame)
         vitals_.hurt(1000, "the test asked");
-    if (opt_.cmdAtFrame >= 0 && shotFrames_ == opt_.cmdAtFrame && !opt_.cmdAt.empty())
-        std::printf("[cmd-at %d] %s -> %s\n", opt_.cmdAtFrame, opt_.cmdAt.c_str(),
-                    runCommand(opt_.cmdAt).c_str());
+    for (const auto &ca : opt_.cmdsAt)
+        if (ca.first >= 0 && shotFrames_ == ca.first && !ca.second.empty())
+            std::printf("[cmd-at %d] %s -> %s\n", ca.first, ca.second.c_str(), runCommand(ca.second).c_str());
     tickPendingTp();   // a /tp <animal> still waiting for one to be born
     if (opt_.hurtFrame >= 0 && shotFrames_ == opt_.hurtFrame) {
         int best = -1;
@@ -1394,7 +1406,29 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // Particles, bullets and arrows are not life and carry on.
     // ...AND WITH NO GROUND (VoxelTerrain::groundless) there is nothing for life to
     // stand on: every population waits, its code kept, as in the arcade
-    const bool arcadeLife = world_.levelOn() || world_.terrain.groundless;
+    // [L]'s LIFE switch off (user 2026-10-11): every population as it is with no ground to stand on --
+    // asleep, nothing ticks -- and, the frame it goes off, every instance of it hidden
+    const bool lifeOff = !opt_.lifeOn;
+    const bool arcadeLife = world_.levelOn() || world_.terrain.groundless || lifeOff;
+    // ...BUT THE STREAMED GROUND IS GROUND (Lake Tahoe, 2026-10-10, user: "import the elk, the
+    // moose, the buck, and deer into this new pine forest ... also the bear and the cubs",
+    // "import the chickens and the chicks", "import the humming bird as well"): `groundless`
+    // is set always, so not one population ticked on the clipmap. With ClipGround's height
+    // behind the terrain (groundTopVox) the marchers and the perched birds wake -- ONLY the
+    // species asked for (Bunnies::setOnlyKinds, Birds::setOnlySpecies); the rest of v1.6's
+    // life (the fish, butterflies, critters, bees, eagles) keeps waiting.
+    const bool streamLife = !lifeOff && !world_.levelOn() && world_.terrain.groundless && bool(world_.terrain.groundTopVox);
+    if (lifeOff && lifeShown_) {
+        world_.hideFlyerBand(0, kBeeSlot0 + kBeeSlots);          // butterflies .. bees, the marchers among them
+        world_.hideFlyerBand(kCritterSlot0, kCritterSlots);      // the small ones
+    }
+    lifeShown_ = !lifeOff;
+    if (streamLife && !streamLifeSet_) {
+        streamLifeSet_ = true;
+        bunnies_.setStreamKinds();   // elk, moose, buck, deer, bear, cub, chickens, skunk, squirrel
+        // the hummingbird, and v1.6's hand-made cardinal, robin and blue bird (user 2026-10-11)
+        birds_.setOnlySpecies(kBirdHummingbird, 2 /*cardinal*/, 1 /*robin*/, 0 /*blue bird*/);
+    }
     // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
     gLifeIgnoresPlayer = cinema_;
     gDayHour = clock_.tday * 24.0f;   // the life's schedule -- see ai/lifeclock.h
@@ -1429,8 +1463,32 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // SHARE A FRAME -- see the three below, which carry the reasoning.
     // This one keeps tick 0 because it is the widest of the four: 115 m of
     // colliders is every chunk in a square a hundred metres across.
-    if ((frameTick_ % 30) == 0)
+    if ((frameTick_ % 30) == 0) {
         world_.collidersNear(player_.pos, kLifeGatherM, &perches_);   // the animals' far ring -- see kBigSpawnM
+        // ...AND THE STREAMED WOOD'S TRUNKS (Lake Tahoe, 2026-10-10): the template's
+        // collidersNear has no trees, so the animals walked through the lidar trunks and
+        // the birds had nothing to perch on -- TreeStream keeps them (see crownsNear)
+        if (clip_.ok) {
+            const size_t before = perches_.size();
+            trees_.crownsNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, kLifeGatherM, clip_.originX,
+                              clip_.originZ, clip_.datumY, &perches_);
+            // ...AND THE SAME CROWNS SAY HOW WOODED IT IS (user 2026-10-11: "I dont hear
+            // birds"): the grown trees within kWoodsM, none to a couple = open, a dozen =
+            // a wood. The bird bed, the woods calls and the wind-in-trees bed all read it.
+            constexpr float kWoodsM = 30.0f;
+            int crowns = 0;
+            for (size_t k = before; k < perches_.size(); ++k) {
+                const float dx = perches_[k].cx - player_.pos.x, dz = perches_[k].cz - player_.pos.z;
+                crowns += dx * dx + dz * dz <= kWoodsM * kWoodsM;
+            }
+            streamCrowns_ = crowns;
+            streamWoods_ = clampf((float(crowns) - 2.0f) / 10.0f, 0.0f, 1.0f);
+            static const bool kPerchLog = std::getenv("V2_PERCH_LOG") != nullptr;   // a MEASURING switch
+            if (kPerchLog && (frameTick_ % 600) == 0)
+                std::printf("v2: perches %zu crowns (%zu in all) round %.0f %.0f\n", perches_.size() - before,
+                            perches_.size(), double(player_.pos.x), double(player_.pos.z));
+        }
+    }
     lap(kLapPerchGather);
     colCache_.tick(nowSeconds());   // the life's column answers expire on this clock -- see colcache.h
     // THE FLOOR AND THE WATER, for the ones that forage on the ground -- see Birds::ground
@@ -1438,7 +1496,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         birds_.ground = [this](float x, float z) { return lifeGroundM(x, z); };
         birds_.wet = [this](float x, float z) { return lifeWet(x, z); };
     }
-    if (!arcadeLife) birds_.update(dt, perches_, player_.pos);
+    if (!arcadeLife || streamLife) birds_.update(dt, perches_, player_.pos);
     lap(kLapBirds);
     // WHAT LIVES ON THE WATER. Ticked beside the birds because it is the
     // same kind of thing -- a small population that follows the player --
@@ -1455,7 +1513,19 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // ...and the still ones to the far ring's edge (user 2026-09-30: "give
     // the lilly pads an infinite render distance") -- see farPadTick
     lake_.farPadReachM = float(maxi(world_.viewChunks, world_.farChunks)) * float(CHUNK_VOX) * VOXEL_M;
-    if (!arcadeLife) lake_.update(dt, world_.terrain, player_.pos, forward());
+    // THE FISH ON THE STREAMED MAP TOO (user 2026-10-11: "port all the fish from v1.6 into the current
+    // v1.7"): every v1.6 fish in Tahoe's lakes, the lake's other life left out (LakeLife::openWater) --
+    // while [L]'s LIFE is on, and its WORLD box's water (no lake, no fish: hidden the frame it goes)
+    lake_.openWater = streamLife;
+    // (the ground's repaint done -- its lakes back or gone -- the lake's field is cut again)
+    if (clip_.ok) {
+        if (clipRepaintWas_ && !clip_.refreshMask_) lake_.remeasure();
+        clipRepaintWas_ = clip_.refreshMask_ != 0u;
+    }
+    const bool lakeLive = (!arcadeLife && !streamLife) || (streamLife && opt_.showWater);
+    if (!lakeLive && lakeShown_) world_.hideFlyerBand(kButterflySlots + kBirdSlots, kLakeSlots);
+    lakeShown_ = lakeLive;
+    if (lakeLive) lake_.update(dt, world_.terrain, player_.pos, forward());
     // ...AND ANY DUCKLING THAT WEPT THIS TICK GETS ITS DROPLET. The lake
     // queues world points rather than reaching into the particle pool --
     // see LakeLife::cryTick -- so this is the one line that joins them, and
@@ -1464,7 +1534,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // ...AND ANY FISH THAT BROKE THE SURFACE, its ring of spray -- if you are near enough to see it
     for (const Vec3 &sp : lake_.splashesThisTick())
         if (lengthSq(sp - player_.pos) < 60.0f * 60.0f) particles_.splash(sp, simMs_);
-    if (!arcadeLife) lake_.publish(world_);
+    // ...AND THE SHARK'S BITE, as a cat's is taken (user 2026-10-11: "have the shark attack the person")
+    if (lakeLive && lake_.biteThisTick() > 0) {
+        static const bool kNoBite = std::getenv("V2_NO_BITE") != nullptr;   // (the cats' TEST knob too)
+        if (kNoBite) std::printf("[bite] shark for %d (V2_NO_BITE: not taken)\n", lake_.biteThisTick());
+        else vitals_.hurt(lake_.biteThisTick(), "a shark bit you");
+        std::printf("v2: a shark bit you (-%d of 20)\n", lake_.biteThisTick());
+    }
+    if (lakeLive) lake_.publish(world_);
     lap(kLapLake);
     // THE GROUND THE FLOCK FOLLOWS IS THE ONE EVERYTHING ELSE STANDS ON,
     // handed in rather than reached for -- see BirdFlock::update. The
@@ -1499,7 +1576,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         edit_.update(dt);
         edit_.publish(world_, kBunnySlot0);
     } else {
-      if (!arcadeLife) {   // see arcadeLife -- the populations through the critters
+      if (!arcadeLife || streamLife) {   // see arcadeLife -- the populations through the critters
         { const Vec3 f = forward(); bunnies_.setFacing(f.x, f.z); }   // see colonyOrder
         // THE SURFACE A SWIMMER FLOATS ON -- see Bunnies::swims. The lake
         // line WaterField tops its water at, (line + 1) voxels; only ever
@@ -1512,7 +1589,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (simMs_ - waterTopAtMs_ > 3000.0) waterTopCache_.clear(), waterTopAtMs_ = simMs_;
         if (!bunnies_.pasture)
             bunnies_.pasture = [this](float x, float z) {
-                return world_.terrain.hasTropicsMap() && world_.terrain.tropicsAt(x, z) && world_.terrain.tropicsPasture(x, z);
+                // (the streamed world has no tropics map: its chickens range the open floor)
+                if (!world_.terrain.hasTropicsMap()) return bool(world_.terrain.groundTopVox);
+                return world_.terrain.tropicsAt(x, z) && world_.terrain.tropicsPasture(x, z);
             };
         if (!bunnies_.waterTop)
             bunnies_.waterTop = [this](float x, float z) {
@@ -1641,6 +1720,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         //
         // So all four are spread over the period: perches 0, hives 8,
         // blooms 16, bank 24.
+        if (!streamLife) {   // (not on the streamed ground: see streamLife)
         const int tick30 = frameTick_ % 30;
         if (tick30 == 8) world_.decorNear(5, player_.pos, kBeeHiveM, &hivesNear_);
         if (tick30 == 16)
@@ -1703,6 +1783,34 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                          [this](float x, float z) { return waterTopAt(x, z); },
                          [this](float x, float z) { return lifeSand(x, z); });
         critters_.publish(world_, kCritterSlot0);
+        }
+        // THE FROGS ON THE STREAMED MAP (user 2026-10-11: "import the frogs from v1.6 to the pine
+        // forest around areas of water"): the critters, frogs alone, on the lake's banks -- which
+        // exist while the lake does (lakeLive: [L]'s LIFE and water); hidden the frame they go
+        else {
+            const bool frogsLive = lakeLive;
+            if (!frogsLive && frogsShown_) world_.hideFlyerBand(kCritterSlot0, kCritterSlots);
+            frogsShown_ = frogsLive;
+            if (frogsLive) {
+                if (frameTick_ % 30 == 24) lake_.bankSpots(uint32_t(frameTick_), 8, &banksNear_);
+                critters_.frogsOnly = true;
+                critters_.update(dt, player_.pos, [this](float x, float z) { return lifeGroundM(x, z); },
+                                 [this](float x, float z) { return lifeWet(x, z); },
+                                 [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_, perches_,
+                                 isNight(), forward(), [this](float x, float z) { return waterTopAt(x, z); },
+                                 [this](float x, float z) { return lifeSand(x, z); });
+                critters_.publish(world_, kCritterSlot0);
+                // V2_FROG_LOG=1: a TEST knob -- the banks found and the nearest frog, every ~4 s
+                static const bool kFrogLog = std::getenv("V2_FROG_LOG") != nullptr;
+                if (kFrogLog && frameTick_ % 240 == 0) {
+                    Vec3 fa;
+                    float fd = -1.0f;
+                    const bool any = critters_.nearestFrog(player_.pos, &fa, &fd);
+                    std::printf("[frogs] banks %zu  nearest frog %s %.0f m\n", banksNear_.size(), any ? "at" : "none", double(fd));
+                    std::fflush(stdout);
+                }
+            }
+        }
       }   // !arcadeLife
         lap(kLapCritters);
         // The sparks are on the same clock as everything else in the band.
@@ -1894,9 +2002,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             static int once = 0;
             if ((once++ & 3) == 0)
                 std::printf("v2: scape at %.0f %.0f %.0f  woods %.2f water %.2f flow %.2f (slope %.4f) wide %.2f swamp %.2f "
-                            "desert %.2f snow %.2f high %.2f  hour %.1f\n",
+                            "desert %.2f snow %.2f high %.2f  hour %.1f  crowns %d\n",
                             pos_.x, pos_.y, pos_.z, pl.woods, pl.water, pl.flow, slope, pl.wide, pl.swamp, pl.desert,
-                            pl.snow, pl.high, gDayHour);
+                            pl.snow, pl.high, gDayHour, streamCrowns_);
         }
     }
     scape_.update(dt, scapeAt_, gDayHour, player_.submerged());
@@ -1925,7 +2033,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             lake_.livePoints(&lifeHeard_);
         }
         const VoxelTerrain &tt = world_.terrain;
-        const float woods = clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
+        // (the streamed ground has no stand field: the probe's woods, crowns faded by water)
+        const float woods = clip_.ok ? scapeAt_.woods
+                                     : clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
         lifeVoices_.setListener(pos_, forward());   // every call placed against the eye -- see Sfx::playAt
         lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f),
                          clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f), scapeAt_.water,
@@ -2093,7 +2203,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     Camera cam;
     cam.origin = camPos;
     cam.target = camPos + camDir * 50.0f;
-    cam.fovDeg = fov_;
+    cam.fovDeg = viewFov();   // zoomed down the sights -- see adsZoom
+    held_.viewZoom = adsZoom();
     // A PINHOLE, AND IT WENT BACK TO BEING ONE ON PURPOSE. The viewer did
     // briefly drive the thin lens from a "Depth of field" slider, and the
     // lens itself was correct -- but Ray Reconstruction assumes every sample
@@ -2212,6 +2323,54 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         hPub_ += hStop();
         // the top level's device cost, rebuild or refit (2026-10-04 pass)
         FALCOR_PROFILE(ctx, "tlas");
+        if (++lastPosTick_ >= 600) lastPosTick_ = 0, saveLastPos();   // ~10 s: a crash keeps it too
+        // THE GRASS IN THE WIND, v1.6's WAY (2026-10-11, user: "implement the v1.6 grass sway
+        // approach"): the blades near the eye are TreeStream's instances, leaned with the trees'
+        // (TreeStream::grassUpdate); the walk leaves their disc to them (tracer_.grassWind).
+        // Always on (user 2026-10-11, the [\] toggle removed); V2_GRASS_SWAY=0 turns it off for a test.
+        if (clip_.ok) {
+            // OFF (user 2026-10-11: "turn off all foilage sway" -- trees, bushes, flowers and grass alike;
+            // TreeStream's V2_TREE_SWAY=1 and this V2_GRASS_SWAY=1 bring them back)
+            // ...SWITCHED ON [L]'s wind box (opt_.swayOn); V2_GRASS_SWAY=1 forces it on (a test)
+            static const bool kGrassForce = std::getenv("V2_GRASS_SWAY") && std::atoi(std::getenv("V2_GRASS_SWAY")) == 1;
+            const bool on = kGrassForce || (opt_.swayOn && opt_.showGrass);   // (no blades to sway with the grass off)
+            static const bool kGrassStats = std::getenv("V2_GRASS_STATS") != nullptr;
+            const auto gt0 = std::chrono::steady_clock::now();
+            // ONE WIND FOR EVERY PLANT (2026-10-11): the shared gust moves on first -- the grass
+            // here and the trees, shrubs and flowers in sway() below all lean by it
+            trees_.windTick(clip_.originX + double(pos_.x), clip_.originZ + double(pos_.z), windField().prevailing(), float(dt));
+            tracer_.grassWind = trees_.grassUpdate(clip_, pos_, world_, windField().prevailing(), float(dt), on);
+            if (kGrassStats) {   // V2_GRASS_STATS=1: the sway's CPU cost and its disc, every 300 frames
+                static double sum = 0.0, worst = 0.0;
+                static int n = 0;
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gt0).count();
+                sum += ms, worst = std::max(worst, ms);
+                if (++n == 300) {
+                    std::printf("[grass] blades %d  disc %.1f m  cpu avg %.2f ms  worst %.2f ms\n", trees_.grassBlades,
+                                double(tracer_.grassWind.z), sum / n, worst);
+                    sum = worst = 0.0, n = 0;
+                }
+            }
+        }
+        // THE STREAMED WOOD IN THE WIND (TreeStream::sway): its leans go up before the refit
+        // ([L]'s wind box: one switch for the trees, bushes and flowers; V2_TREE_SWAY=1 forces it on for a test)
+        static const bool kSwayForce = std::getenv("V2_TREE_SWAY") && std::atoi(std::getenv("V2_TREE_SWAY")) == 1;
+        trees_.treeSwayOn = trees_.plantSwayOn = kSwayForce || opt_.swayOn;
+        // [L]'s WORLD box: which layers of the wood stream in (a layer switched off gives its regions back)
+        trees_.setShown(opt_.showTrees, opt_.showShrubs, opt_.showFlowers, opt_.showBoulders, opt_.showMushrooms);
+        // ...and what the ground paints: the grass blades and the lakes (a change repaints every level)
+        if (clip_.ok && (clip_.showStrands != opt_.showGrass || clip_.showWater != opt_.showWater)) {
+            // ...and the secondary rays' mesh under the lakes follows the water (GroundMesh::dropLakes),
+            // every tile regathered a few a frame -- left drained under a filled lake, its half-dropped
+            // triangles shadowed the shallows in dark blots (user 2026-10-11)
+            if (clip_.showWater != opt_.showWater && gmesh_.ok) {
+                gmesh_.dropLakes = !opt_.showWater;
+                gmesh_.regatherAll();
+            }
+            clip_.showStrands = opt_.showGrass, clip_.showWater = opt_.showWater;
+            clip_.repaintAll();
+        }
+        if (clip_.ok) trees_.sway(world_, pos_, clip_.originX, clip_.originZ, clip_.datumY, windField().view(), float(dt));
         world_.refitTlas();
     }
     segEnd(kSegPublish);
@@ -2329,10 +2488,39 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         FALCOR_PROFILE(ctx, "waves");
         waves_.update(ctx, double(waveClock_));
     }
+    // THE SMOOTH WATER (2026-10-11, TraceGround.slang's V2_SMOOTH_WATER; [\] swaps it with the
+    // v1.6 water): the FFT ocean at a LAKE's sea state -- fetch-limited, V2_WATER_FETCH metres
+    // upwind (Tahoe ~15 km) -- marched by the camera as one continuous surface. Its reach either
+    // side of the still line is the significant height (4 sigma); full height from 3 m deep.
+    tracer_.smoothWater.x = 0.0f;
+    if (smoothWater_ && ocean_.available() && clip_.ok) {
+        FALCOR_PROFILE(ctx, "ocean");
+        static const float kFetch = std::getenv("V2_WATER_FETCH") ? float(std::atof(std::getenv("V2_WATER_FETCH"))) : 15000.0f;
+        ocean_.setFetch(kFetch);
+        // V2_SMOOTH_WIND=<m/s>: a MEASURING override of the wind the sea is built by (Flow's direction kept)
+        static const float kWind = std::getenv("V2_SMOOTH_WIND") ? float(std::atof(std::getenv("V2_SMOOTH_WIND"))) : -1.0f;
+        if (kWind >= 0.0f) ocean_.setWind(kWind * ocean_.windDirX(), kWind * ocean_.windDirZ(), 1.0e3f);
+        ocean_.update(ctx, dt);
+        // (the march: at most 16 steps -- 24 cost more than it showed, the perf pass 2026-10-11)
+        tracer_.smoothWater = Falcor::float4(1.0f, std::max(ocean_.significantHeight(), 0.02f), 3.0f, 16.0f);
+        static const bool kLog = std::getenv("V2_SMOOTH_LOG") != nullptr;
+        static int logTick = 0;
+        if (kLog && ++logTick >= 300) {
+            logTick = 0;
+            const int lt = clip_.lakeTopVox(int(std::floor(pos_.x / ClipGround::kCell0)), int(std::floor(pos_.z / ClipGround::kCell0)));
+            std::printf("[water] smooth: wind %.1f m/s (%.2f, %.2f), fetch %.0f m -> Hs %.2f m, peak %.1f m | eye y %.2f, "
+                        "lake under it %.2f\n",
+                        ocean_.windSpeed(), ocean_.windDirX(), ocean_.windDirZ(), ocean_.fetch(),
+                        ocean_.significantHeight(), ocean_.peakLength(), pos_.y,
+                        lt == ClipGround::kNoLake ? -1.0f : clip_.datumY + float(lt + 1) * ClipGround::kCell0);
+            std::fflush(stdout);
+        }
+    }
     // WATER v3 (render/oceanfft.h, render/watergrid.h): the ocean, then every
     // level's columns from it -- before the trace reads them
-    if (ocean_.available() && grid_.available() && (tracer_.waterFlags & kWFOcean) != 0u) {
+    else if (ocean_.available() && grid_.available() && (tracer_.waterFlags & kWFOcean) != 0u) {
         FALCOR_PROFILE(ctx, "ocean");
+        ocean_.setFetch(0.0f);   // the open sea
         ocean_.update(ctx, dt);
         grid_.follow(world_.terrain, pos_.x, pos_.z, ctx, pos_.y);
         grid_.update(ctx, ocean_, tracer_.waterWaveGain, opt_.r.swampWaterX, opt_.r.tropicsWaterX, dt);
@@ -2809,6 +2997,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     tickScreenshot(ctx);                    // the 6 key; world/app_sun.inl
     if (!opt_.shotPath.empty() || opt_.profile || !opt_.shotUi.empty()) {
         ++shotFrames_;
+        // V2_SHOT_SEQ=N: a TEST knob -- the N frames before the shot too, as <shot>_seqNN.png (the water's
+        // frame-to-frame glitches, 2026-10-11: "do a deep debugging of the water. it is very glitchy")
+        static const int kSeq = std::getenv("V2_SHOT_SEQ") ? std::atoi(std::getenv("V2_SHOT_SEQ")) : 0;
+        if (kSeq > 0 && !opt_.shotPath.empty() && shotFrames_ >= opt_.shotFrame - kSeq && shotFrames_ < opt_.shotFrame) {
+            std::string p = opt_.shotPath;
+            const size_t dot = p.rfind('.');
+            char suf[24];
+            std::snprintf(suf, sizeof(suf), "_seq%02d", shotFrames_ - (opt_.shotFrame - kSeq));
+            p.insert(dot == std::string::npos ? p.size() : dot, suf);
+            tracer_.writePng(ctx, p);
+        }
         // --shot-ui does its own capture at the TOP of a frame, so it must
         // not be shut down from here before it gets there.
         if (shotFrames_ >= opt_.shotFrame && opt_.shotUi.empty()) {
@@ -3129,6 +3328,97 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // --stats exists for.
             std::fflush(stdout);
         }
+    }
+}
+
+// THE STREAMED GROUND, ONCE A FRAME (the streaming test, 2026-10-09). First the
+// RE-BASE: more than kRebaseM from the local origin, the world point under the
+// eye becomes the origin (to the nearest kRebaseM) and everything local moves
+// back by it -- the player, the eye, the tracer's last camera. Then the
+// clipmap's own frame: a finished slice uploaded, a stale one asked for.
+void ForestApp::tickClip(Falcor::RenderContext *ctx) {
+    if (!clip_.ok) return;
+    const double R = ClipGround::kRebaseM;
+    if (std::abs(player_.pos.x) > R || std::abs(player_.pos.z) > R) {
+        const double dx = std::round(double(player_.pos.x) / R) * R, dz = std::round(double(player_.pos.z) / R) * R;
+        clip_.rebase(dx, dz);
+        player_.pos.x -= float(dx);
+        player_.pos.z -= float(dz);
+        pos_.x -= float(dx);
+        pos_.z -= float(dz);
+        tracer_.shiftOrigin(float(dx), float(dz));
+        ++clipRebases_;
+        std::printf("clip: re-based by (%.0f, %.0f) m -- the local origin is now world (%.0f, %.0f)\n", dx, dz,
+                    clip_.originX, clip_.originZ);
+        std::fflush(stdout);
+    }
+    clip_.update(ctx, pos_);
+    gmesh_.update(ctx, pos_, clip_.originX, clip_.originZ, world_);   // the ground mesh: tiles in and out, built
+    // THE DOME, in this frame's local metres (it moves with every re-base)
+    if (domeOn() && opt_.domeVisible) {   // (drawn only when asked: the hold works either way)
+        const Vec3 c = domeLocal();
+        tracer_.dome = Falcor::float4(c.x, c.y, c.z, opt_.domeRadius);
+    } else {
+        tracer_.dome = Falcor::float4(0.0f);
+    }
+    trees_.update(clip_, pos_, world_);   // regions in and out: a top-level rebuild when the band changed
+    // the far forest's start: where the drawn trees end (none drawn: the floor is the canopy everywhere)
+    tracer_.groundFar = trees_.ok ? Falcor::float4(trees_.radius() - 150.0f, pos_.x, pos_.z, 150.0f)
+                                  : Falcor::float4(1.0f, pos_.x, pos_.z, 1.0f);
+    {   // V2_DIG_AT=<frame>: a MEASURING switch -- five bites dug 3 m ahead at that frame,
+        // through World::dig as a tool would, and the column before and after (step 6)
+        static const int kDigAt = std::getenv("V2_DIG_AT") ? std::atoi(std::getenv("V2_DIG_AT")) : -1;
+        static int digFrame = 0;
+        if (kDigAt >= 0 && ++digFrame == kDigAt) {
+            const Vec3 f = forward();
+            Vec3 flat(f.x, 0.0f, f.z);
+            flat = lengthSq(flat) > 1e-6f ? normalize(flat) : Vec3(0.0f, 0.0f, -1.0f);
+            const Vec3 at0 = player_.pos + flat * 3.0f;
+            const int ci = int(std::floor(at0.x / VOXEL_M)), cj = int(std::floor(at0.z / VOXEL_M));
+            const int before = clip_.topVox(ci, cj);
+            size_t total = 0;
+            for (int b = 0; b < 5; ++b) {
+                const Vec3 at = at0 + flat * (0.3f * float(b));
+                const float y = clip_.topAt(at.x, at.z);
+                total += world_.dig(Vec3(at.x, y, at.z), 6, nullptr, nullptr, nullptr);
+            }
+            std::printf("dig test: 5 bites at (%.1f, %.1f): %zu voxels taken; the column's top %d -> %d; %zu columns edited\n",
+                        double(at0.x), double(at0.z), total, before, clip_.topVox(ci, cj), clip_.editColumns());
+            std::fflush(stdout);
+        }
+    }
+    static const bool kLog = std::getenv("V2_CLIP_LOG") != nullptr;
+    if ((kLog || opt_.stats) && nowSeconds() - clipLogT_ >= 1.0) {
+        clipLogT_ = nowSeconds();
+        const int n = clip_.uploads;
+        std::printf("clip: world (%.0f, %.0f) %.0f m up | slices %d this second (build avg %.0f / worst %.0f ms, "
+                    "upload avg %.2f / worst %.2f ms) | ground missing on %d level(s) | re-bases %d | tiles %zu MB cached, %zu read | trees %d in %d regions (%d slots, %d changes, worst %.1f ms), shrubs %d\n",
+                    clip_.originX + pos_.x, clip_.originZ + pos_.z, double(pos_.y), clip_.regens,
+                    n ? clip_.genMs / n : 0.0, clip_.genWorstMs, n ? clip_.uploadMs / n : 0.0, clip_.uploadWorstMs,
+                    clip_.lagLevels, clipRebases_, clip_.demTiles().cachedBytes >> 20, clip_.demTiles().loads,
+                    trees_.activeTrees, trees_.activeRegions, trees_.slotsUsed, trees_.changes, trees_.updateWorstMs,
+                    trees_.activeShrubs);
+        if (gmesh_.ok) {
+            std::printf("gmesh: %d tiles live, %d built this second (worst %.2f ms to record), %d queued\n",
+                        gmesh_.tilesLive, gmesh_.builds, gmesh_.buildWorstMs, gmesh_.queued);
+            gmesh_.builds = 0;
+            gmesh_.buildWorstMs = 0.0;
+        }
+        trees_.changes = 0;
+        trees_.updateWorstMs = 0.0;
+        static const bool kGroundStats = std::getenv("V2_GROUND_STATS") != nullptr;
+        uint32_t gs[9] = {};
+        if (kGroundStats && tracer_.groundStats(ctx, gs)) {
+            const char *kind[3] = {"camera", "bounce", "sun"};
+            std::printf("ground walk:");
+            for (int q = 0; q < 3; ++q)
+                std::printf("  %s %.2f M rays, %.1f steps, %.2f levels a ray", kind[q], gs[q * 3] / 1e6,
+                            gs[q * 3] ? double(gs[q * 3 + 1]) / gs[q * 3] : 0.0, gs[q * 3] ? double(gs[q * 3 + 2]) / gs[q * 3] : 0.0);
+            std::printf("\n");
+        }
+        std::fflush(stdout);
+        clip_.regens = clip_.uploads = 0;
+        clip_.genMs = clip_.genWorstMs = clip_.uploadMs = clip_.uploadWorstMs = 0.0;
     }
 }
 

@@ -6,6 +6,7 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "ai/bunnies.h"
+#include "ai/roostergen.h"   // the rooster, grown from the hen
 
 namespace v2 {
 
@@ -66,6 +67,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
         for (int k = 0; k < kMarchKinds; ++k) {
             const MarchSpec &sp = kMarchSpec[k];
             if (sp.count == 0) continue;   // not in the field -- see the swamp's reptiles
+            if (skipKind(k)) continue;     // never born in this world -- see setStreamKinds
             // THE HAND-MADE SKUNK, kept (see its row): V2_SKUNK_VOX=1
             if (k == kMarchSkunk && oldSkunk()) {
                 loadStrip(world, life + "/skunk", 10, &march_[k], sp.name, &marchHX_[k], &marchHZ_[k], 0);
@@ -107,6 +109,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
         for (int k = 0; k < kMarchKinds; ++k) {
             const char *gen = genDirOf(k);
             if (!gen) continue;
+            if (skipKind(k)) continue;   // never born in this world -- see setStreamKinds
             if (k == kMarchSkunk && oldSkunk()) continue;   // the hand-made one walks its strip
             if (k == kMarchPorcupine && oldPorcupine()) continue;
             if (k == kMarchArmadillo && oldArmadillo()) continue;
@@ -1099,8 +1102,10 @@ void Bunnies::loadBakedClip(World &world, const std::string &base, int clip, std
         std::snprintf(path, sizeof path, "%s/%s/%02d.vox", base.c_str(), clipName(clip), f);
         reads.push_back(std::async(std::launch::async, [p = std::string(path)] {
             std::pair<bool, VoxModel> r;
-            std::string err;
-            r.first = voxLoad(p, &r.second, &err);
+            std::string err, q = p;
+            const bool cock = roosterPath(&q);   // see ai/roostergen.h
+            r.first = voxLoad(q, &r.second, &err);
+            if (r.first && cock) roosterize(r.second);
             return r;
         }));
     }
@@ -1120,7 +1125,9 @@ void Bunnies::loadBakedClip(World &world, const std::string &base, int clip, std
     }
 }
 
-void Bunnies::readManifest(int k, const std::string &path) {
+void Bunnies::readManifest(int k, const std::string &path0) {
+    std::string path = path0;
+    roosterPath(&path);   // the rooster times his clips as the hen does
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return;
     std::string t;
@@ -1714,9 +1721,13 @@ void Bunnies::loadStrip(World &world, const std::string &dir, int frames, std::v
                 // A GENERATED STRIP (the swamp's alligator and turtle) has no
                 // files at all -- see ai/reptilegen.h.
                 if (reptilegen::reptileFrame(dir, f, &mo[size_t(f)])) return;
+                // THE ROOSTER (ai/roostergen.h): the hen's frame, grown into a cock
+                std::string d = dir;
+                const bool cock = roosterPath(&d);
                 char path[600];
-                std::snprintf(path, sizeof(path), "%s/%02d.vox", dir.c_str(), f);
+                std::snprintf(path, sizeof(path), "%s/%02d.vox", d.c_str(), f);
                 if (!voxLoad(path, &mo[size_t(f)], &errs[size_t(f)])) failed[size_t(f)] = 1;
+                else if (cock) roosterize(mo[size_t(f)]);
             }));
         }
         for (auto &j : jobs) j.get();

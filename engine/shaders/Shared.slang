@@ -270,6 +270,11 @@ static const uint KIND_FLYER = 4;
 // built (see meshVolume), and the material byte it carries is already the
 // final one. This kind is what tells the device not to roll it again.
 static const uint KIND_LOOSE = 5;
+// THE GROUND AS TRIANGLES (world/groundmesh.h, 2026-10-10): a tile of the smooth
+// mesh the bounce and sun rays trace instead of walking the columns. Its
+// triOffset is the tile's SLOT in gGroundVerts, not a tri-pool offset: it has no
+// packed triangles -- a hit is shaded from the clipmap (groundLodHit).
+static const uint KIND_GROUNDLOD = 6;
 
 // ---------------------------------------------------------------------------
 // THE TWO RAY MASKS, AND WHY A VIEWMODEL NEEDS ONE.
@@ -292,6 +297,9 @@ static const uint KIND_LOOSE = 5;
 // ---------------------------------------------------------------------------
 static const uint MASK_WORLD = 0x01;
 static const uint MASK_HELD = 0x02;
+// ...and the ground mesh (world/groundmesh.h): every ray but the camera's
+// MASK_WORLD trace sees it, so the camera keeps the exact 10 cm columns
+static const uint MASK_GROUND = 0x04;
 
 // ---------------------------------------------------------------------------
 // The camera, as the tracer wants it: a basis and two half-extents, with none
@@ -1092,7 +1100,10 @@ struct V6Params
     // take rather than growing the struct again; the assert at the bottom
     // moves by exactly one row, which is what it is there to make me notice.
     float skyTime;
-    float skyPad0, skyPad1, skyPad2;
+    // 1 while a tool is drawn in the hand. 0 = the camera skips its held-tool trace
+    // (2026-10-11 GPU Trace: -0.26 ms with empty hands). TOOK skyPad0: same row, same size.
+    int heldOn;
+    float skyPad1, skyPad2;
 
     // -----------------------------------------------------------------------
     // WHERE THE TOOL WAS, as its own object-to-world of the PREVIOUS frame --
@@ -1355,6 +1366,9 @@ static const uint kWFSpectrum = 1u << 10;
 // WATER v3: the water as voxel columns from an FFT ocean, traced through a max
 // pyramid (render/watergrid.h). Off, the lakes are the lid and its march again.
 static const uint kWFOcean = 1u << 11;
+// AN A/B BIT, SET TO TURN OFF (2026-10-11, the water's deep debugging): the view's tint floor and the
+// creeks' probes (Trace.cs, viewWaterSeg) -- off by default, so 0x3BB keeps them
+static const uint kWFNoTint = 1u << 12;
 static const uint kWFAll     = 0xFFFu;
 
 // The wave spectrum's two tiles (render/waterwaves.h): side in metres, texels

@@ -94,7 +94,7 @@ void ForestApp::cardEdge() {
 // A FUNCTION OF ITS OWN, called as one statement, ON PURPOSE: written inline in guiBody
 // its block renumbered the function's local scopes, so blink's layout check read a
 // static further down (kMarks) as a changed type and refused the reload.
-static void dlssModeRow(Gui::Window &cw, DlssQuality &q, Tracer &tracer) {
+static void dlssModeRow(Gui::Window &cw, DlssQuality &q, bool &picked, Tracer &tracer) {
     Falcor::Gui::DropdownList dl = {{uint32_t(DlssQuality::UltraPerformance), "Ultra Performance"},
                                     {uint32_t(DlssQuality::Performance), "Performance"},
                                     {uint32_t(DlssQuality::Balanced), "Balanced"},
@@ -103,6 +103,7 @@ static void dlssModeRow(Gui::Window &cw, DlssQuality &q, Tracer &tracer) {
     uint32_t mode = uint32_t(q);
     if (!cw.dropdown("dlss", dl, mode)) return;
     q = DlssQuality(mode);
+    picked = true;   // saved from now on -- see Options::dlssQualityPicked
     tracer.setQuality(q);
 }
 
@@ -216,7 +217,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
         for (const auto &e : cap) listed = listed || e.value == pick;
         if (!listed) cap.push_back({pick, std::to_string(pick)});
         if (cw.dropdown("frame cap", cap, pick)) opt_.fpsCap = int(pick);
-        dlssModeRow(cw, opt_.dlssQuality, tracer_);   // ...and the DLSS mode -- see dlssModeRow
+        dlssModeRow(cw, opt_.dlssQuality, opt_.dlssQualityPicked, tracer_);   // ...and the DLSS mode -- see dlssModeRow
     }
     if (waterPanelOpen_) {
         styleV2 style(pGui, px3_, 1.0f, fbH);
@@ -267,6 +268,62 @@ void ForestApp::onGuiRender(Gui *pGui) {
         }
         const ImVec2 wsz = ImGui::GetWindowSize();
         ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - wsz.x - 12.0f), 12.0f));
+        windBoxY_ = 12.0f + wsz.y + 8.0f;
+    }
+    // -- THE WIND, a box of its own UNDER the water panel (user 2026-10-11: "when pressing l give me
+    //    another box for these new settings. put a toggle there for wind" -- "put it under the water
+    //    settings"). WIND is the master: off, nothing in the wood moves; on, each group below that is
+    //    ticked does. Live, and saved with the rest of the settings.
+    if (waterPanelOpen_) {
+        styleV2 style(pGui, px3_, 1.0f, fbH);
+        ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
+        Gui::Window wn(pGui, "wind##v2", {0, 0}, {0, 0}, kBare);
+        px3Font face(px3_);
+        ImGui::SetWindowFontScale(style.scale);
+        wn.text("WIND");
+        wn.separator();
+        if (wn.checkbox("wind", opt_.swayOn)) saveSettings();   // the trees, bushes, flowers and grass alike
+        const ImVec2 nsz = ImGui::GetWindowSize();
+        ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - nsz.x - 12.0f), windBoxY_));
+        lifeBoxY_ = windBoxY_ + nsz.y + 8.0f;
+    }
+    // -- THE LIFE, a box under the wind's (user 2026-10-11: "let me toggle the life on and off under
+    //    the wind settings"): every animal and bird -- off, they sleep and are hidden; on, they wake
+    if (waterPanelOpen_) {
+        styleV2 style(pGui, px3_, 1.0f, fbH);
+        ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
+        Gui::Window lf(pGui, "life##v2", {0, 0}, {0, 0}, kBare);
+        px3Font face(px3_);
+        ImGui::SetWindowFontScale(style.scale);
+        lf.text("LIFE");
+        lf.separator();
+        if (lf.checkbox("life", opt_.lifeOn)) saveSettings();
+        const ImVec2 lsz = ImGui::GetWindowSize();
+        ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - lsz.x - 12.0f), lifeBoxY_));
+        worldBoxY_ = lifeBoxY_ + lsz.y + 8.0f;
+    }
+    // -- THE WORLD, a box under the life's (user 2026-10-11: "wipe the world again ... I want to add
+    //    things back one at a time"): each layer of the wood on its own switch, all off to start --
+    //    the trees, shrubs, boulders and flowers stream in and out live; grass and water repaint the
+    //    ground (a few seconds, level by level)
+    if (waterPanelOpen_) {
+        styleV2 style(pGui, px3_, 1.0f, fbH);
+        ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
+        Gui::Window wd(pGui, "world##v2", {0, 0}, {0, 0}, kBare);
+        px3Font face(px3_);
+        ImGui::SetWindowFontScale(style.scale);
+        wd.text("WORLD");
+        wd.separator();
+        bool ch = wd.checkbox("trees", opt_.showTrees);
+        ch |= wd.checkbox("shrubs", opt_.showShrubs);
+        ch |= wd.checkbox("boulders", opt_.showBoulders);
+        ch |= wd.checkbox("flowers", opt_.showFlowers);
+        ch |= wd.checkbox("mushrooms", opt_.showMushrooms);
+        ch |= wd.checkbox("grass", opt_.showGrass);
+        ch |= wd.checkbox("water", opt_.showWater);
+        if (ch) saveSettings();
+        const ImVec2 dsz = ImGui::GetWindowSize();
+        ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - dsz.x - 12.0f), worldBoxY_));
     }
 
     // -------------------------------------------------------------------

@@ -125,7 +125,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // the i key"). U OPENED IT TOO until 2026-10-07 (user: "remove u from the
     // asset editor") -- [I] is the one door now; the notes below that say [U]
     // mean this key.
-    if (bindHit(e.key, kBindEditor) && !consoleOpen_) {
+    if (bindHit(e.key, kBindEditor) && !consoleOpen_ && !opt_.playerBuild) {   // (a developer's key -- player.bat, 2026-10-11)
         // -- THE TWO PLACES ARE EXCLUSIVE, AND THE WOOD IS BETWEEN THEM ---
         //
         // "Make sure that the esc menu and the asset editor are seperate
@@ -229,7 +229,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // -- [L] -- THE WATER PANEL, BACK (user 2026-09-28: "bring me back the
     //    water settings on the l toggle") -------------------------------
     // A toggle, as it was; ESC still closes it too.
-    if (e.key == Input::Key::L && !consoleOpen_ && !menuOpen_) {
+    // (A DEVELOPER'S PANEL -- the water, wind, life and world switches: nothing in a players'
+    //  build, user 2026-10-11: "a player.bat that is the players version of the game with certain
+    //  controls stripped")
+    if (e.key == Input::Key::L && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         setWaterPanelOpen(!waterPanelOpen_);
         return true;
     }
@@ -413,6 +416,11 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         return true;
     }
 
+    // THE EXPOSURE AND THE BOUNCES ARE A DEVELOPER'S KEYS (player.bat, 2026-10-11): nothing in a
+    // players' build
+    if (opt_.playerBuild && (e.key == Input::Key::Minus || e.key == Input::Key::Equal ||
+                             e.key == Input::Key::LeftBracket || e.key == Input::Key::RightBracket))
+        return true;
     if (e.key == Input::Key::Minus) opt_.r.exposure = maxf(0.05f, opt_.r.exposure * 0.8f);
     if (e.key == Input::Key::Equal) opt_.r.exposure = minf(40.0f, opt_.r.exposure * 1.25f);
     if (e.key == Input::Key::LeftBracket) {
@@ -486,7 +494,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // tool -- rebuild a constant, press it, see the wood without your
     // digging -- and it keeps every use it had, one chord further away.
     if (e.key == Input::Key::G && !consoleOpen_ && !menuOpen_) {
-        if (e.hasModifier(Input::Modifier::Ctrl)) refreshWorld();
+        if (e.hasModifier(Input::Modifier::Ctrl)) {
+            if (!opt_.playerBuild) refreshWorld();   // (a developer's tool -- player.bat, 2026-10-11)
+        }
         // -- ...AND IN THE LEVEL IT RESETS THE MAP (user 2026-09-21) ---
         //
         // "when pressing g on the nuketown/fps mode. have it reset the
@@ -531,6 +541,19 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::printf("v2: ray reconstruction preset %d\n", opt_.rrPreset);
         return true;
     }
+    // -- [\] SWAPS THE WATER: the v1.6 sheet <-> the smooth FFT lake (2026-10-11, the water
+    //    library search -> "start": "behind a flag next to the v1.6 water so you can compare").
+    //    NOT in kKeyList. The trace recompiles once on the swap (V2_SMOOTH_WATER).
+    if (e.key == Input::Key::Backslash && !consoleOpen_ && !opt_.playerBuild) {   // (a developer's A/B)
+        smoothWater_ = !smoothWater_;
+        parrotNote_ = smoothWater_ ? "water: smooth waves" : "water: v1.6";
+        parrotNoteAtMs_ = simMs_;
+        std::printf("v2: water %s\n", smoothWater_ ? "smooth waves" : "v1.6");
+        return true;
+    }
+    // [\] NO LONGER TOGGLES THE GRASS SWAY (user 2026-10-11: "make the grass foilage sway on by
+    // default and remove the toggle from \") -- it is always on; V2_GRASS_SWAY=0 still turns it
+    // off for a measurement. It toggled it 10-10 -> 10-11 (off by default the last day).
     // (before that, from 2026-10-08 morning: "make the bounces 6 by default and
     //  remove it from the \")
     // It toggled the bounces 3 <-> 6 for a day (10-07, 3 the default then;

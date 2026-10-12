@@ -258,15 +258,17 @@ inline LifeKind lifeAtSlot(int slot) {
         s -= kBowfinCount;
         if (s < kGarCount) return {"longnose gar", true, false};
         s -= kGarCount;
-        // ...AND THE TROPICS' SEA (2026-10-02), straight after the gar: the fish and
-        // the octopus a meal; the turtle and the dolphin not
-        if (s < kYellowTangCount) return {"yellow tang", true, false};
+        // ...AND THE TROPICS' SEA (2026-10-02), straight after the gar. NO MEAT OFF THE LITTLE
+        // TROPICAL FISH (user 2026-10-11: "dont let the tropical little fish like the angel fish for
+        // example drop any meat") -- the tangs, idol, humuhumu and the reef six's ornamentals; the
+        // parrotfish, red snapper, shark, stingray, octopus and dolphin are still a meal
+        if (s < kYellowTangCount) return {"yellow tang", false, false};
         s -= kYellowTangCount;
-        if (s < kIdolCount) return {"moorish idol", true, false};
+        if (s < kIdolCount) return {"moorish idol", false, false};
         s -= kIdolCount;
         if (s < kParrotfishCount) return {"parrotfish", true, false};
         s -= kParrotfishCount;
-        if (s < kTriggerCount) return {"humuhumu", true, false};
+        if (s < kTriggerCount) return {"humuhumu", false, false};
         s -= kTriggerCount;
         if (s < kSharkCount) return {"reef shark", true, false};
         s -= kSharkCount;
@@ -279,17 +281,17 @@ inline LifeKind lifeAtSlot(int slot) {
         if (s < kOctopusCount) return {"octopus", true, false};
         s -= kOctopusCount;
         // ...AND THE USER'S REEF FISH (2026-10-05), straight after the octopus
-        if (s < kBlueTangCount) return {"blue tang", true, false};
+        if (s < kBlueTangCount) return {"blue tang", false, false};
         s -= kBlueTangCount;
-        if (s < kButterflyfishCount) return {"butterflyfish", true, false};
+        if (s < kButterflyfishCount) return {"butterflyfish", false, false};
         s -= kButterflyfishCount;
-        if (s < kClownfishCount) return {"clownfish", true, false};
+        if (s < kClownfishCount) return {"clownfish", false, false};
         s -= kClownfishCount;
         if (s < kRedSnapperCount) return {"red snapper", true, false};
         s -= kRedSnapperCount;
-        if (s < kRoyalGrammaCount) return {"royal gramma", true, false};
+        if (s < kRoyalGrammaCount) return {"royal gramma", false, false};
         s -= kRoyalGrammaCount;
-        if (s < kAngelfishCount) return {"angelfish", true, false};
+        if (s < kAngelfishCount) return {"angelfish", false, false};
         s -= kAngelfishCount;
         if (s < kLilyCount) return {};                // a lily pad is not alive
         s -= kLilyCount;

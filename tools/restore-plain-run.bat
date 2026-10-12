@@ -14,8 +14,10 @@ tasklist /FI "IMAGENAME eq blink.exe" 2>nul | %SystemRoot%\System32\find.exe /I 
   pause
   exit /b 1
 )
-if exist "%ROOT%\live.bat" (
-  echo live.bat already exists -- looks restored already. Nothing changed.
+REM live.bat now also exists as run.bat's no-build wrapper (2026-10-10), so the
+REM test is whether run.bat is still the live launcher, not whether live.bat exists.
+%SystemRoot%\System32\findstr.exe /c:"IS THE LIVE LAUNCHER" "%ROOT%\run.bat" >nul || (
+  echo run.bat is not the live launcher -- looks restored already. Nothing changed.
   pause
   exit /b 1
 )

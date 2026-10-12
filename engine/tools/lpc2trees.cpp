@@ -81,6 +81,23 @@
 //     in a swamp a crown standing in the water IS the forest -- bald cypress
 //     and tupelo -- and open water has no canopy returns to invent one from.
 //
+// THE OTHER LAYERS (the Kebler prototype, 2026-10-10, user: "what about the bushes
+// from the lidar? ... populate the ground with real lidar data"), from the same
+// cached rasters (--reuse), written to OUT instead of trees:
+//   --layer shrubs  the tops 0.5..2 m (smoothed; raw max under 2.2 m) -- a bush, not
+//                   a tree -- that stand on LEAVES: the block's NDVI (geobake's
+//                   <prefix>.vbndvi, NAIP's near infrared) >= 0.15 round the top.
+//                   Under ~1.5 m a pulse cannot come back twice off one bush, so the
+//                   multi-return share cannot tell a bush from a boulder; the
+//                   photograph's infrared can. Written as a VBTREE1.
+//   --layer rocks   THE HARD BUMPS: every 0.5 m cell of the block whose highest
+//                   return stands 0.2..6 m over the ground on bare ground (NDVI
+//                   under 0.15), with few second returns (under 0.25), not on water
+//                   and not on a cliff (slope under 0.8), and with at least 3 of its
+//                   8 neighbours the same (a lone cell is a bird or noise). Written
+//                   as a VBROCK1 window (tools/rock2tiles), its corner at the block's
+//                   NW + --origin DX DZ (WORLD metres: the windows go in as they are).
+//
 // Big intermediate: each .laz is decompressed by tools/laz2las.exe into
 // --work/las_tmp and deleted as soon as it is read. The rasters are cached in
 // --work/lpc2trees.cache so a second run (--reuse) re-detects without the LAZ.
@@ -193,14 +210,55 @@ struct LCC {
 // The point cloud's own CRS: UTM (metres), or a state plane in US survey feet.
 // fwd/inv work in the SOURCE's units; `unit` is metres per source unit, which
 // also scales every z (NAVD88 heights in US survey feet on CT/RI).
+// ellipsoidal ALBERS EQUAL AREA (Snyder 14-1..14-21), for EPSG 6350 NAD83(2011) /
+// Conus Albers -- the USGS's CO_WestCentral_2019 delivery (the Kebler prototype,
+// 2026-10-10): parallels 29.5 / 45.5, origin 23 N 96 W, no false origin.
+struct ALB {
+    double lon0 = 0, fe = 0, fn = 0, n = 1, C = 0, rho0 = 0;
+    static double e() { return std::sqrt(kE2); }
+    static double qf(double phi) {
+        const double s = std::sin(phi), es = e() * s;
+        return (1.0 - kE2) * (s / (1.0 - kE2 * s * s) - (1.0 / (2.0 * e())) * std::log((1.0 - es) / (1.0 + es)));
+    }
+    static double mf(double phi) { const double s = std::sin(phi); return std::cos(phi) / std::sqrt(1.0 - kE2 * s * s); }
+    ALB() = default;
+    ALB(double lat1, double lat2, double lat0, double lo0, double e0, double n0) : lon0(lo0), fe(e0), fn(n0) {
+        const double p1 = lat1 * kD2R, p2 = lat2 * kD2R, p0 = lat0 * kD2R;
+        const double m1 = mf(p1), m2 = mf(p2), q1 = qf(p1), q2 = qf(p2), q0 = qf(p0);
+        n = (m1 * m1 - m2 * m2) / (q2 - q1);
+        C = m1 * m1 + n * q1;
+        rho0 = kA * std::sqrt(C - n * q0) / n;
+    }
+    void fwd(double lonDeg, double latDeg, double *x, double *y) const {
+        const double rho = kA * std::sqrt(C - n * qf(latDeg * kD2R)) / n, th = n * (lonDeg - lon0) * kD2R;
+        *x = fe + rho * std::sin(th);
+        *y = fn + rho0 - rho * std::cos(th);
+    }
+    void inv(double x, double y, double *lonDeg, double *latDeg) const {
+        const double dx = x - fe, dy = rho0 - (y - fn);
+        const double rho = std::sqrt(dx * dx + dy * dy), th = std::atan2(dx, dy);
+        const double q = (C - rho * rho * n * n / (kA * kA)) / n;
+        double phi = std::asin(std::clamp(q / 2.0, -1.0, 1.0));
+        for (int i = 0; i < 8; ++i) {
+            const double s = std::sin(phi), es = e() * s, w = 1.0 - kE2 * s * s;
+            phi += w * w / (2.0 * std::cos(phi)) *
+                   (q / (1.0 - kE2) - s / w + (1.0 / (2.0 * e())) * std::log((1.0 - es) / (1.0 + es)));
+        }
+        *latDeg = phi / kD2R;
+        *lonDeg = lon0 + th / n / kD2R;
+    }
+};
+
 struct SrcProj {
-    int kind = 0;   // 0 TM, 1 LCC, 2 Web Mercator (EPSG 3857, the USGS Entwine tiles)
+    int kind = 0;   // 0 TM, 1 LCC, 2 Web Mercator (EPSG 3857, the USGS Entwine tiles), 3 Albers (EPSG 6350)
     TM tm;
     LCC lcc;
+    ALB alb;
     double unit = 1.0;
     void fwd(double lonDeg, double latDeg, double *x, double *y) const {
         double mx, my;
-        if (kind == 2) {
+        if (kind == 3) alb.fwd(lonDeg, latDeg, &mx, &my);
+        else if (kind == 2) {
             constexpr double R = 6378137.0, D = 3.14159265358979323846 / 180.0;
             mx = R * lonDeg * D, my = R * std::log(std::tan(0.25 * 3.14159265358979323846 + 0.5 * latDeg * D));
         } else if (kind == 1) lcc.fwd(lonDeg, latDeg, &mx, &my);
@@ -208,7 +266,8 @@ struct SrcProj {
         *x = mx / unit, *y = my / unit;
     }
     void inv(double x, double y, double *lonDeg, double *latDeg) const {
-        if (kind == 2) {
+        if (kind == 3) alb.inv(x * unit, y * unit, lonDeg, latDeg);
+        else if (kind == 2) {
             constexpr double R = 6378137.0, Rd = 180.0 / 3.14159265358979323846;
             *lonDeg = x * unit / R * Rd, *latDeg = 90.0 - 2.0 * std::atan(std::exp(-y * unit / R)) * Rd;
         } else if (kind == 1) lcc.inv(x * unit, y * unit, lonDeg, latDeg);
@@ -220,7 +279,9 @@ constexpr double kFtUS = 1200.0 / 3937.0;
 std::string gSrc = "utm";   // ...or merc
 // --min-h: the lowest crown kept, metres (2 = a tree; the arctic's shrubs want 0.5).
 float gMinH = 2.0f;
-bool gAssumeUtm = false;   // see the zone check where a tile is read
+bool gAssumeUtm = false;
+bool gUtmBlock = false;          // --utm-block E0 N1: see Xform::utmBlock
+double gUtmE0 = 0, gUtmN1 = 0;   // see the zone check where a tile is read
 double gZUnit = 1.0;
 
 // -- THE BLOCK ----------------------------------------------------------------
@@ -234,6 +295,7 @@ struct Block {
     DemHd dh{};
     std::vector<float> h;
     std::vector<uint8_t> cov;   // class << 4 | ramp
+    std::vector<uint8_t> ndvi;  // <prefix>.vbndvi, (ndvi + 1) * 127.5 a cell (empty: none)
     int W = 0, H = 0;
     double step = 1;
     // --shift: where a TRUE position (gx, gz) is found in this grid. Every
@@ -256,6 +318,21 @@ struct Block {
         if (i < 0 || j < 0 || i >= W || j >= H || cov.empty()) return 0;
         return cov[size_t(j) * size_t(W) + size_t(i)] >> 4;
     }
+    // the NDVI round (gx, gz): the MEAN over r cells each way (-2: no map)
+    float nd(double gx, double gz, int r = 0) const {
+        if (ndvi.empty()) return -2.0f;
+        const int i = int(std::floor((gx + offX) / step)), j = int(std::floor((gz + offZ) / step));
+        float s = 0;
+        int c = 0;
+        for (int b = -r; b <= r; ++b)
+            for (int a = -r; a <= r; ++a) {
+                const int u = i + a, v = j + b;
+                if (u < 0 || v < 0 || u >= W || v >= H) continue;
+                s += float(ndvi[size_t(v) * size_t(W) + size_t(u)]) / 127.5f - 1.0f;
+                ++c;
+            }
+        return c ? s / float(c) : -2.0f;
+    }
 };
 enum : int { Forest = 1, Meadow = 2, Rock = 3, Snow = 4, Water = 5 };
 
@@ -275,6 +352,17 @@ bool loadBlock(const std::string &prefix, Block *b) {
         if (std::fread(&ch, sizeof ch, 1, f) == 1 && ch.w == b->W && ch.h == b->H) {
             b->cov.resize(n);
             if (std::fread(b->cov.data(), 1, n, f) != n) b->cov.clear();
+        }
+        std::fclose(f);
+    }
+    f = std::fopen((prefix + ".vbndvi").c_str(), "rb");
+    if (f) {
+        char mg[8] = {};
+        int32_t wh[2] = {};
+        if (std::fread(mg, 8, 1, f) == 1 && std::memcmp(mg, "VBNDVI1", 7) == 0 && std::fread(wh, 4, 2, f) == 2 && wh[0] == b->W &&
+            wh[1] == b->H) {
+            b->ndvi.resize(n);
+            if (std::fread(b->ndvi.data(), 1, n, f) != n) b->ndvi.clear();
         }
         std::fclose(f);
     }
@@ -511,7 +599,23 @@ struct Xform {
     SrcProj utm;   // the point cloud's CRS (named for the UTM it usually is)
     TM local;
     double sizeX = 0, sizeZ = 0, shiftX = 0, shiftZ = 0;
+    // --utm-block E0 N1 (2026-10-10, tools/geobake): the block IS the UTM grid
+    // -- cell (i, j) spans E0+i.., N1-j.. -- so grid metres are plain offsets
+    bool utmBlock = false;
+    double ue0 = 0, un1 = 0;
+    bool srcIsBlockUtm = true;   // false: the points are in another CRS (Albers): via lon/lat into blockTm
+    TM blockTm;                  // the block's own UTM zone
     void exact(double e, double n, double *gx, double *gz) const {
+        if (utmBlock) {
+            if (!srcIsBlockUtm) {
+                double lon, lat;
+                utm.inv(e, n, &lon, &lat);
+                blockTm.fwd(lon, lat, &e, &n);
+            }
+            *gx = e - ue0 + shiftX;
+            *gz = un1 - n + shiftZ;
+            return;
+        }
         double lon, lat, x, y;
         utm.inv(e, n, &lon, &lat);
         local.fwd(lon, lat, &x, &y);
@@ -519,6 +623,16 @@ struct Xform {
         *gz = sizeZ * 0.5 - y + shiftZ;
     }
     void toUtm(double gx, double gz, double *e, double *n) const {
+        if (utmBlock) {
+            *e = gx - shiftX + ue0;
+            *n = un1 - (gz - shiftZ);
+            if (!srcIsBlockUtm) {
+                double lon, lat;
+                blockTm.inv(*e, *n, &lon, &lat);
+                utm.fwd(lon, lat, e, n);
+            }
+            return;
+        }
         double lon, lat;
         local.inv(gx - shiftX - sizeX * 0.5, sizeZ * 0.5 - (gz - shiftZ), &lon, &lat);
         utm.fwd(lon, lat, e, n);
@@ -546,7 +660,14 @@ struct Stats {
 struct GroundSample { float gx, gz, z; };
 
 // One decompressed LAS into the rasters.
-bool readLas(const fs::path &p, const Lattice &lat, Grid &G, const bool canopy[256], int wantZone, Stats &st,
+// THE NEIGHBOURING UTM ZONES (Lake Tahoe, 2026-10-10: the block sits on 120 W, the line
+// between zones 10 and 11, and CA_SierraNevada_B22 delivers its tiles east of it in 11):
+// a tile in zone wantZone +- 1 is placed through its own lattice -- the points via
+// lon/lat into the block's zone, as an Albers source is. lats[0] west, [1] the block's, [2] east.
+// ...and a tile in CONUS ALBERS (EPSG 6350: NV_USFSR4_D23 on the Nevada shore) through its own,
+// whatever --src says, when the run has one (alb)
+struct ZoneLattices { const Lattice *z[3] = {nullptr, nullptr, nullptr}; const Lattice *alb = nullptr; };
+bool readLas(const fs::path &p, const ZoneLattices &lats, Grid &G, const bool canopy[256], int wantZone, Stats &st,
              std::vector<GroundSample> &samples, std::string *wktOut, uint16_t *encOut, const fs::path *wktFrom = nullptr) {
     // "N": NOT INHERITED. Every laz2las a sibling thread spawns would otherwise
     // inherit this handle and hold the file open, and it could not be deleted.
@@ -572,20 +693,24 @@ bool readLas(const fs::path &p, const Lattice &lat, Grid &G, const bool canopy[2
                       (gSrc == "ri-ftus" && L.wkt.find("Rhode Island") != std::string::npos) ||
                       (gSrc == "nc-ftus" && L.wkt.find("North Carolina") != std::string::npos) ||
                       (gSrc == "sc-ft" && L.wkt.find("South Carolina") != std::string::npos) ||
+                      (gSrc == "albers" && L.wkt.find("Conus Albers") != std::string::npos) ||
                       gSrc == "merc";   // an EPT node carries no WKT; ept.json says 3857
     // --assume-utm: a source that names its CRS in GeoTIFF keys (NEON AOP:
     // ProjectedCSTypeGeoKey 32606), not a WKT, reads as zone 0; the flag vouches.
-    const int zone = (spOk || gAssumeUtm) ? wantZone : utmZoneFromWkt(L.wkt);
+    const bool albTile = lats.alb && L.wkt.find("Conus Albers") != std::string::npos;
+    const int zone = (spOk || gAssumeUtm || albTile) ? wantZone : utmZoneFromWkt(L.wkt);
     if (gSrc != "utm" && !spOk) {
         std::fprintf(stderr, "%s: not %s -- refused\n", p.filename().string().c_str(), gSrc.c_str());
         std::fclose(f);
         return false;
     }
-    if (zone != wantZone) {
+    const int dz = zone - wantZone;
+    if (dz < -1 || dz > 1 || !lats.z[dz + 1]) {
         std::fprintf(stderr, "%s: UTM zone %d, expected %d -- refused\n", p.filename().string().c_str(), zone, wantZone);
         std::fclose(f);
         return false;
     }
+    const Lattice &lat = albTile ? *lats.alb : *lats.z[dz + 1];
     const bool newFmt = L.fmt >= 6;
     const int gpsAt = newFmt ? 22 : (L.fmt == 1 || L.fmt >= 3 ? 20 : -1);
     _fseeki64(f, int64_t(L.dataOff), SEEK_SET);
@@ -702,6 +827,9 @@ int main(int argc, char **argv) {
     std::vector<std::string> demTifs;
     fs::path work = lazDir.parent_path();
     bool reuse = false, force = false, wetCrowns = false;
+    std::string layer = "trees";
+    double originX = 0, originZ = 0;
+    bool minHSet = false;
     bool canopy[256] = {false};
     canopy[1] = canopy[3] = canopy[4] = canopy[5] = true;
     unsigned threads = 8;
@@ -722,8 +850,11 @@ int main(int argc, char **argv) {
         else if (s == "--max-dz" && a + 1 < argc) maxDz = std::atof(argv[++a]);
         else if (s == "--threads" && a + 1 < argc) threads = unsigned(std::atoi(argv[++a]));
         else if (s == "--cell" && a + 1 < argc) kCell = std::atof(argv[++a]);
-        else if (s == "--min-h" && a + 1 < argc) gMinH = float(std::atof(argv[++a]));
+        else if (s == "--min-h" && a + 1 < argc) { gMinH = float(std::atof(argv[++a])); minHSet = true; }
+        else if (s == "--layer" && a + 1 < argc) layer = argv[++a];
+        else if (s == "--origin" && a + 2 < argc) { originX = std::atof(argv[++a]); originZ = std::atof(argv[++a]); }
         else if (s == "--assume-utm") gAssumeUtm = true;
+        else if (s == "--utm-block" && a + 2 < argc) { gUtmE0 = std::atof(argv[++a]); gUtmN1 = std::atof(argv[++a]); gUtmBlock = true; }
         else if (s == "--src" && a + 1 < argc) gSrc = argv[++a];
         else if (s == "--canopy" && a + 1 < argc) {
             std::fill(canopy, canopy + 256, false);
@@ -731,9 +862,14 @@ int main(int argc, char **argv) {
         } else { std::fprintf(stderr, "unknown option %s\n", s.c_str()); return 2; }
     }
 
+    if (layer != "trees" && layer != "shrubs" && layer != "rocks") { std::fprintf(stderr, "--layer trees|shrubs|rocks\n"); return 2; }
+    if (layer == "shrubs" && !minHSet) gMinH = 0.5f;
+
     // -- 0. THE BLOCK, AND THE JOIN ------------------------------------------
     Block B;
     if (!loadBlock(blockPrefix, &B)) { std::fprintf(stderr, "cannot read %s.vbdem\n", blockPrefix.c_str()); return 1; }
+    std::printf("layer    %s (ndvi %s)\n", layer.c_str(), B.ndvi.empty() ? "MISSING" : "ok");
+    if (layer != "trees" && B.ndvi.empty()) std::printf("         no NDVI: bushes and boulders are told apart by the second returns only\n");
     std::printf("block    %s: %d x %d at %.2f m, %.1f .. %.1f m, cover %s\n", blockPrefix.c_str(), B.W, B.H, B.step, B.dh.minM,
                 B.dh.maxM, B.cov.empty() ? "MISSING" : "ok");
     if (std::fabs(B.W * B.step - sizeX) > 1e-6 || std::fabs(B.H * B.step - sizeZ) > 1e-6) {
@@ -788,6 +924,9 @@ int main(int argc, char **argv) {
         gZUnit = kFtUS;
     } else if (gSrc == "merc") {   // EPSG 3857 (2026-10-01, Kualoa: the USGS Entwine set on AWS)
         X.utm.kind = 2;
+    } else if (gSrc == "albers") {   // EPSG 6350 NAD83(2011) / Conus Albers (2026-10-10, CO_WestCentral_2019)
+        X.utm.kind = 3;
+        X.utm.alb = ALB(29.5, 45.5, 23.0, -96.0, 0.0, 0.0);
     } else if (gSrc == "ri-ftus") {   // EPSG 6568: TM origin 41 05' -71 30', k 0.99999375, FE 328,083.333 ftUS
         X.utm.kind = 0, X.utm.unit = kFtUS;
         X.utm.tm = TM(41.0 + 5.0 / 60.0, -71.5, 0.99999375, 100000.0, 0.0);
@@ -798,6 +937,10 @@ int main(int argc, char **argv) {
     std::printf("source   %s (%s units, z x %.10f)\n", gSrc.c_str(), X.utm.unit == 1.0 ? "metre" : X.utm.unit == 0.3048 ? "international foot" : "US survey foot", gZUnit);
     X.local = TM(lat0, lon0, 1.0, 0.0, 0.0);
     X.sizeX = sizeX; X.sizeZ = sizeZ;
+    X.utmBlock = gUtmBlock; X.ue0 = gUtmE0; X.un1 = gUtmN1;
+    X.srcIsBlockUtm = gSrc == "utm";
+    X.blockTm = TM(0.0, zone * 6.0 - 183.0, 0.9996, 500000.0, 0.0);
+    if (gUtmBlock) std::printf("block    the UTM grid itself: E %.0f.., N ..%.0f (no local projection)\n", gUtmE0, gUtmN1);
     {
         // rocky2vb wrote the NW corner's lon/lat through PROJ; the series must agree.
         double lon, lat;
@@ -815,8 +958,7 @@ int main(int argc, char **argv) {
         X.exact(e, n, &rx, &rz);
         std::printf("         -> grid %.4f, %.4f (want %.1f, %.1f + shift)\n", rx, rz, sizeX * 0.5, sizeZ * 0.5);
     }
-    Lattice lat;
-    {
+    auto buildLattice = [&](const Xform &X, Lattice &lat) {
         double emin = 1e300, emax = -1e300, nmin = 1e300, nmax = -1e300;
         for (int c = 0; c < 4; ++c) {
             double e, n;
@@ -841,6 +983,29 @@ int main(int argc, char **argv) {
         }
         std::printf("lattice  UTM E %.0f..%.0f N %.0f..%.0f at 20 m; worst error vs the series %.4f mm\n", emin, emax, nmin, nmax,
                     worst * 1000);
+    };
+    Lattice lat, latW, latE, latA;
+    buildLattice(X, lat);
+    ZoneLattices lats;
+    lats.z[1] = &lat;
+    if (gSrc == "utm") {
+        for (int side = -1; side <= 1; side += 2) {
+            Xform XN = X;
+            XN.utm.tm = TM(0.0, (zone + side) * 6.0 - 183.0, 0.9996, 500000.0, 0.0);
+            XN.srcIsBlockUtm = false;
+            std::printf("zone %d   ", zone + side);
+            buildLattice(XN, side < 0 ? latW : latE);
+            lats.z[side + 1] = side < 0 ? &latW : &latE;
+        }
+        Xform XA = X;
+        XA.utm.kind = 3;
+        XA.utm.alb = ALB(29.5, 45.5, 23.0, -96.0, 0.0, 0.0);
+        XA.srcIsBlockUtm = false;
+        std::printf("albers   ");
+        buildLattice(XA, latA);
+        lats.alb = &latA;
+    }
+    {
         std::printf("         block+pad in lon/lat: ");
         double lo, la;
         X.local.inv(-sizeX * 0.5 - kPad, sizeZ * 0.5 + kPad, &lo, &la);
@@ -892,7 +1057,7 @@ int main(int argc, char **argv) {
                     std::vector<GroundSample> smp;
                     std::string w;
                     uint16_t enc = 0;
-                    const bool ok = readLas(las, lat, G, canopy, zone, st, smp, &w, &enc, &lazs[i]);
+                    const bool ok = readLas(las, lats, G, canopy, zone, st, smp, &w, &enc, &lazs[i]);
                     const uint64_t bytes = fs::exists(las) ? fs::file_size(las) : 0;
                     if (temp) {
                         std::error_code ec;
@@ -1143,6 +1308,59 @@ int main(int argc, char **argv) {
     });
     std::printf("chm      %ld cells over 60 m dropped (cliff faces)\n", tooTall.load());
 
+    if (layer == "rocks") {
+        // THE HARD BUMPS, cell by cell over the block (not the padding)
+        const int bw = int(std::lround(sizeX / kCell)), bh = int(std::lround(sizeZ / kCell)), off5 = int(std::lround(kPad / kCell));
+        std::vector<uint16_t> cm(size_t(bw) * size_t(bh), 0);
+        std::atomic<long> cand{0}, leafy{0}, soft{0};
+        parallelRows(bh, [&](int j) {
+            long c0 = 0, c1 = 0, c2 = 0;
+            for (int i = 0; i < bw; ++i) {
+                const size_t k = size_t(j + off5) * size_t(W5) + size_t(i + off5);
+                if (G.top[k] < -1e29f) continue;
+                const double gx = (i + 0.5) * kCell, gz = (j + 0.5) * kCell;
+                const float h = G.top[k] - ground(gx, gz);
+                if (h < 0.2f || h > 6.0f) continue;
+                const int c = B.cls(gx, gz);
+                if (c == Water || slopeAt(gx, gz) > 0.8) continue;
+                const int i1 = int(gx + kPad), j1 = int(gz + kPad);
+                const size_t k1 = size_t(j1) * size_t(W1) + size_t(i1);
+                if (G.water[k1] > 0) continue;
+                ++c0;
+                const float nd = B.nd(gx, gz, 1);
+                if (nd > -1.5f && nd >= 0.15f) { ++c1; continue; }
+                const float multi = G.nNG[k1] ? float(G.nMulti[k1]) / float(G.nNG[k1]) : 0.0f;
+                if (multi >= 0.25f) { ++c2; continue; }
+                cm[size_t(j) * size_t(bw) + size_t(i)] = uint16_t(std::lround(h * 100.0f));
+            }
+            cand += c0, leafy += c1, soft += c2;
+        });
+        std::vector<uint16_t> kept(cm.size(), 0);
+        long cells = 0;
+        for (int j = 1; j < bh - 1; ++j)
+            for (int i = 1; i < bw - 1; ++i) {
+                const size_t k = size_t(j) * size_t(bw) + size_t(i);
+                if (!cm[k]) continue;
+                int nb = 0;
+                for (int b = -1; b <= 1; ++b)
+                    for (int a = -1; a <= 1; ++a) nb += (a || b) && cm[k + size_t(ptrdiff_t(b) * bw + a)] != 0;
+                if (nb >= 3) { kept[k] = cm[k]; ++cells; }
+            }
+        std::printf("rocks    %ld bumps 0.2-6 m; %ld on leaves (NDVI >= 0.15: bushes), %ld soft (second returns), %ld rock cells kept (%.2f%%)\n",
+                    cand.load(), leafy.load(), soft.load(), cells, 100.0 * cells / double(cm.size()));
+        FILE *f = std::fopen(outPath.c_str(), "wb");
+        if (!f) { std::fprintf(stderr, "cannot write %s\n", outPath.c_str()); return 1; }
+        std::fwrite("VBROCK1", 8, 1, f);
+        const float hd[3] = {float(originX), float(originZ), float(kCell)};
+        const int32_t wh[2] = {bw, bh};
+        std::fwrite(hd, 4, 3, f);
+        std::fwrite(wh, 4, 2, f);
+        std::fwrite(kept.data(), 2, kept.size(), f);
+        std::fclose(f);
+        std::printf("wrote    %s: %d x %d cells at %.1f m, corner %.1f %.1f\n", outPath.c_str(), bw, bh, kCell, originX, originZ);
+        return 0;
+    }
+
     // -- 5. TOPS ----------------------------------------------------------------
     struct Tree { float gx, gz, h, r, ground, multi; int cls; };
     std::vector<std::vector<Tree>> rows(static_cast<size_t>(H5));
@@ -1170,6 +1388,7 @@ int main(int argc, char **argv) {
             float hr = 0;
             for (int b = -1; b <= 1; ++b)
                 for (int a = -1; a <= 1; ++a) hr = std::max(hr, chm[size_t(j + b) * size_t(W5) + size_t(i + a)]);
+            if (layer == "shrubs" && (h >= 2.0f || hr >= 2.2f)) continue;   // a tree: the trees layer has it
             // Crown: 16 rays over the smoothed canopy.
             const float cap = 0.3f * hr + 1.0f;
             float rs = 0;
@@ -1206,8 +1425,14 @@ int main(int argc, char **argv) {
             // 0.3-0.6 round a top); rock and roofs do not. Measured on the first
             // run: tops under 0.2 sat 57-68% on Rock cover at a median slope of
             // 1.3-1.5 (over 50 deg) -- cliff steps against the ground at their foot.
-            if (multi < minMulti) { ++lowMulti; continue; }
-            if (multi < minMultiSteep && (cls == Rock || slopeAt(gx, gz) > 0.6)) { ++lowMultiSteep; continue; }
+            if (layer == "shrubs" && !B.ndvi.empty()) {
+                // A BUSH IS LEAVES: the photograph's infrared round the top (see --layer)
+                if (B.nd(gx, gz, 1) < 0.15f) { ++lowMulti; continue; }
+                if (slopeAt(gx, gz) > 0.8) { ++lowMultiSteep; continue; }
+            } else {
+                if (multi < minMulti) { ++lowMulti; continue; }
+                if (multi < minMultiSteep && (cls == Rock || slopeAt(gx, gz) > 0.6)) { ++lowMultiSteep; continue; }
+            }
             // Stored in BLOCK coordinates (true + shift): where the engine's ground has it.
             rows[size_t(j)].push_back({float(gx + shiftX), float(gz + shiftZ), hr, std::max(0.5f, rs / 16.0f), ground(gx, gz), multi, cls});
         }

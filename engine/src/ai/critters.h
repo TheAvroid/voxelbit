@@ -578,6 +578,12 @@ class Critters {
                 const std::vector<Solid> &solids, bool night = false,
                 const Vec3 &look = Vec3(0.0f, 0.0f, 0.0f), const GroundF &water = GroundF(),
                 WetF sand = nullptr);
+    // THE FROGS ALONE, ON ANY BANK (user 2026-10-11: "import the frogs from v1.6 to the pine forest
+    // around areas of water"): the streamed map has no woods, so the frogs' band gates (birch / oak /
+    // swamp / tropics) would keep every one of them off its banks. While set: only the frogs tick --
+    // no ants, flies, ladybugs or fireflies (the world is built back one thing at a time) -- and every
+    // frog slot takes any bank. Set per frame by the app.
+    bool frogsOnly = false;
 
     // -----------------------------------------------------------------------
     // PUBLISH. One contiguous run, in the order the counts are declared, and

@@ -2107,10 +2107,13 @@ inline VoxModel chickFrame(int clip, int f, int frames) {
     auto rotZ = [](CV v, float a) { const float c = std::cos(a), s = std::sin(a); return CV{v.x * c - v.y * s, v.x * s + v.y * c, v.z}; };
     auto toBody = [&](CV p) { return rotX(p - P0 - CV{0.0f, 0.0f, ps.bob}, -ps.lean) + P0; };
 
-    const CV bodyC{cx, 0.092f, 0.060f}, bodyR{0.042f, 0.056f, 0.044f};   // a ball of down, longer than wide
+    // (SLIMMER, 2026-10-11, user: "carve out the chicks a bit. they are too fat in my
+    //  opinion": the ball was 8.4 cm wide in a 7.5 cm grid -- every layer filled the three
+    //  columns -- now 7.2 by 7.8 tall, so the top and the belly round off)
+    const CV bodyC{cx, 0.092f, 0.058f}, bodyR{0.036f, 0.052f, 0.039f};   // a ball of down, longer than wide
     const CV neckRoot{cx, 0.055f, 0.085f};
     const CV headC{cx, 0.040f + ps.headY, 0.112f + ps.headZ};
-    const float headR = 0.030f;
+    const float headR = 0.027f;   // (was 0.030 -- see the body's note)
     auto headL = [&](CV q) {
         CV r = q - neckRoot;
         r = rotZ(r, -ps.hYaw);

@@ -12,6 +12,8 @@ namespace v2 {
 
 void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                       const std::function<float(float, float)> &terrainAt) {
+    pumpCorpse(ph, nowMs);   // a big corpse's pieces still waiting to be built -- see corpseQ_
+    pumpStreamMeshes();      // a worked tree's mesh, made off the frame -- see StreamHurt::meshF
     // THE CLOCK THE CORPSE FADE READS. setDebrisInstance is handed no time
     // of its own -- it is called from here and from the spawn -- so the one
     // place that has it every frame keeps it. See corpseFade.
@@ -1584,9 +1586,286 @@ bool World::fellWhole(Physics &ph, const Solid &so, Chunk &c, const ModelTemplat
 
 bool World::fellTree(Physics &ph, const Solid &so, const Vec3 &swingDir, double nowMs,
                   bool whole, int chunkVoxHint, bool breakAtOnce) {
+    // THE STREAMED WOOD'S TREES (2026-10-11) -- see kStreamTreeOwner
+    if (so.ownerChunk == kStreamTreeOwner) return fellStreamTree(ph, so, swingDir, nowMs);
     (void)ph, (void)so, (void)swingDir, (void)nowMs, (void)whole, (void)chunkVoxHint, (void)breakAtOnce;
-    // THE SEAM (2026-10-09): no trees or rocks in the world since the terrain went
+    // THE SEAM (2026-10-09): no chunk decor since the terrain went
     return false;
+}
+
+// A STREAMED KIND'S PRISTINE TEMPLATE: the model as grown (the first worked tree of the kind took a
+// copy before its first bite), so v1.6's per-template caches -- the wood index, the sever graph, the
+// born-loose count and the born hinge -- serve every tree of that kind
+const ModelTemplate *World::streamTemplateFor(int kind) {
+    const auto it = streamTemplates_.find(kind);
+    return it == streamTemplates_.end() ? nullptr : &it->second;
+}
+
+// v1.6's fellTree (32473a32) for a streamed tree: the same sever flood and hinge row decide whether
+// the blow cut it through; the same split, wood-only collider (with the bole pass), mass, and the
+// hinge armed from the swing to fire when it lands (updateDebris), then the impact shatter into
+// pieces you absorb (shatterFelled). The stump stays the tree's own model in its slot, its trunk
+// collider cut down to it; nothing left standing and the tree leaves the stream (TreeStream).
+bool World::fellStreamTree(Physics &ph, const Solid &so, const Vec3 &swingDir, double nowMs) {
+    if (!streamTrees.findHandle) return false;
+    const int handle = streamTrees.findHandle(int(so.decorSlot));
+    if (handle < 0) return false;
+    auto hit = streamHurt_.find(handle);
+    if (hit == streamHurt_.end()) return false;
+    StreamHurt &sh = hit->second;
+    const ModelTemplate *tp = streamTemplateFor(sh.kind);
+    if (!tp || tp->volume.size() != sh.a.a.size()) return false;
+    const ModelTemplate &t = *tp;
+    const std::vector<uint8_t> &vol = sh.a.a;
+    const auto fw0 = std::chrono::steady_clock::now();
+    thawAt(Vec3{so.cx, 0.5f * (so.baseY + so.top), so.cz}, maxf(maxf(so.hx, so.hz), 0.5f * (so.top - so.baseY)), true);
+
+    // -- HAS THIS BLOW CUT IT THROUGH? (v1.6's two questions) --------------------------------------
+    const std::vector<uint32_t> *six = solidIndexOf(t);
+    const std::shared_ptr<const SeverGraph> sg = severGraphOf(t);
+    if (t.bornLoose < 0) {
+        looseFraction(t.volume, t.sx, t.sy, t.sz, six, sg);
+        t.bornLoose = fell_.sevLooseCells_;
+    }
+    looseFraction(vol, t.sx, t.sy, t.sz, six, sg);
+    const int cut = fell_.sevLooseCells_ - t.bornLoose;
+    const int sf = kSeverCell / severCellFor(t.sx, t.sy, t.sz);
+    const int minLoose = kMinLooseCells * sf * sf * sf;
+    if (t.bornHinge < 0) {
+        int r0 = 0, c0 = 0;
+        long a0 = 0;
+        hingeRow(t.volume, t.sx, t.sy, t.sz, &r0, &c0, &a0, nullptr, nullptr, six);
+        t.bornHinge = maxi(1, c0);
+    }
+    int hr = -1, hc = 0, ho = 0;
+    long habove = 0;
+    hingeRow(vol, t.sx, t.sy, t.sz, &hr, &hc, &habove, &t.volume, &ho, six);
+    const bool hinged = hr >= 0 && habove >= kHingeAboveVox && hc <= maxi(1, int(float(ho) * kHingeFrac));
+    if (fellWhy())
+        std::printf("  fellwhy  streamed tree %d: loose cells %d (born %d, cut %d), frac %.3f, hinge row %d count %d above %ld of %d -> %s%c",
+                    handle, fell_.sevLooseCells_, t.bornLoose, cut, double(fell_.sevLooseFrac_), hr, hc, habove, ho,
+                    (!hinged && cut < minLoose && fell_.sevLooseFrac_ < kFellFraction) ? "STANDS" : "falls", 10);
+    if (!hinged && cut < minLoose && fell_.sevLooseFrac_ < kFellFraction) return false;
+    sevSeenDense();
+    const int hingeCut = hinged ? hr : -1;
+
+    int slot = -1;
+    for (int i = 0; i < kDebrisInstances; ++i)
+        if (!debris_[i].live) { slot = i; break; }
+    if (slot < 0) return false;
+
+    // -- HOW BIG ITS CHUNKS WILL BE, for the whole tree (Debris::chunkVox) --------------------------
+    int wholeVox = 0;
+    if (six) {
+        for (const uint32_t si : *six)
+            if (vol[si] != mat::AIR) ++wholeVox;
+    } else
+        for (uint8_t mv : vol)
+            if (mv != mat::AIR) ++wholeVox;
+    const int wholeK = maxi(2, mini((wholeVox + kFellChunkVox - 1) / kFellChunkVox, kFellSlotsShare));
+    const int wholeCap = maxi(kFellChunkVox, (wholeVox + wholeK - 1) / wholeK);
+
+    // ---- SPLIT IT IN TWO: what still stands on the ground, what does not ----------------------------
+    const int f = severCellFor(t.sx, t.sy, t.sz);
+    const int nx = (t.sx + f - 1) / f, nz = (t.sz + f - 1) / f;
+    auto cellIx = [&](int x, int y, int z) {
+        return size_t(x / f) + size_t(z / f) * size_t(nx) + size_t(y / f) * size_t(nx) * size_t(nz);
+    };
+    std::vector<uint8_t> fallVol(vol.size(), mat::AIR), stumpVol(vol.size(), mat::AIR);
+    std::vector<uint32_t> fallIx;
+    int woodLo = INT_MAX, woodHi = INT_MIN, stumpTop = -1;
+    long fallN = 0, stayN = 0;
+    auto splitOne = [&](size_t i, int x, int y, int z) {
+        const bool stays = hingeCut >= 0 ? (y <= hingeCut) : (fell_.sevSeen_[cellIx(x, y, z)] != 0);
+        if (stays) {
+            stumpVol[i] = vol[i];
+            ++stayN;
+            stumpTop = maxi(stumpTop, y);
+        } else {
+            fallVol[i] = vol[i];
+            fallIx.push_back(uint32_t(i));
+            ++fallN;
+            if (!palette.isFoliage(vol[i])) woodLo = mini(woodLo, y), woodHi = maxi(woodHi, y);
+        }
+    };
+    const size_t pl = size_t(t.sx) * size_t(t.sz);
+    if (six) {
+        for (const uint32_t si : *six) {
+            if (vol[si] == mat::AIR) continue;
+            const int vy = int(si / pl), vr = int(si - size_t(vy) * pl), vz = vr / t.sx;
+            splitOne(si, vr - vz * t.sx, vy, vz);
+        }
+    } else
+        for (int y = 0; y < t.sy; ++y)
+            for (int z = 0; z < t.sz; ++z)
+                for (int x = 0; x < t.sx; ++x) {
+                    const size_t i = size_t(x) + size_t(z) * size_t(t.sx) + size_t(y) * pl;
+                    if (vol[i] != mat::AIR) splitOne(i, x, y, z);
+                }
+    if (fallN == 0) return false;
+    float bodyTx = 0.0f, bodyTz = 0.0f;
+    const uint8_t bodyYaw = yawOnlyCorner(so, float(t.sx) * VOXEL_M, &bodyTx, &bodyTz);
+
+    // ---- the falling half, as geometry -------------------------------------------------------------
+    const VoxMesh fallMesh = meshVolume(fallVol, t.sx, t.sy, t.sz, VOXEL_M, false, nullptr, &fallIx);
+    if (fallMesh.triCount() == 0) return false;
+    Blas fallBlas = recordLooseBuild(fallMesh);
+    if (!fallBlas.valid()) return false;
+
+    // ---- ...and as a collider: its WOOD (leaves hold nothing up), and the bole however thin ----------
+    const bool leafRule = woodLo <= woodHi;
+    float toppleRatio = 0.0f;
+    const bool topples = toppleShapeIx(fallIx, t.sx, t.sz, &toppleRatio);
+    std::printf("  fell     streamed tree: centre of mass %.1f x its footing's half-width over the cut -- %s%c",
+                double(toppleRatio), topples ? "it goes over" : "it stands, gravity only", 10);
+    const int boleTop = woodLo <= woodHi ? woodLo + (woodHi - woodLo) / 2 : -1;
+    // THE COLLIDER REACHES THE CUT (user 2026-10-11: "when the tree tilts, it first clips through the bottom
+    // trunk"): v1.6's 1 m let the bole pass sit out a 0.9 m gap on the streamed pines -- --fell-test measured
+    // the top dropping 0.9 m with 131 of its voxels inside its stump. Two voxels here (pines and aspens: no
+    // oak limbs to blow the box budget, which is what v1.6's metre was for).
+    constexpr float kBoleGapM = 0.2f;
+    bool bole = false;
+    float cell = kFellCellM;
+    std::vector<int> cWood, cAnyN;
+    std::vector<uint8_t> cAny;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 1) {
+            if (winBoxes_.empty() || woodLo > woodHi) break;
+            float cLo0 = 1e9f;
+            for (const VoxBox &b : winBoxes_) cLo0 = minf(cLo0, b.cy - b.hy);
+            if (cLo0 <= float(woodLo) * VOXEL_M + kBoleGapM) break;
+            bole = true;
+            cell = kFellCellM;
+        }
+        for (int tries = 0; tries < 4; ++tries) {
+            const int q = maxi(1, int(cell / VOXEL_M + 0.5f));
+            const int cx = (t.sx + q - 1) / q, cy = (t.sy + q - 1) / q, cz = (t.sz + q - 1) / q;
+            const int need = maxi(1, int(float(q * q * q) * kFellFillFrac));
+            const size_t ncell = size_t(cx) * size_t(cy) * size_t(cz);
+            cWood.assign(ncell, 0), cAnyN.assign(ncell, 0), cAny.assign(ncell, 0);
+            for (const uint32_t fi : fallIx) {
+                const int vy = int(fi / pl), vr = int(fi - size_t(vy) * pl), vz = vr / t.sx, vx = vr - vz * t.sx;
+                const size_t ci = size_t(vx / q) + size_t(vz / q) * size_t(cx) + size_t(vy / q) * size_t(cx) * size_t(cz);
+                cAny[ci] |= 1;
+                ++cAnyN[ci];
+                if (!(leafRule && palette.isFoliage(fallVol[fi]))) {
+                    ++cWood[ci];
+                    if (vy <= boleTop) cAny[ci] |= 2;
+                }
+            }
+            const int needAny = leafRule ? maxi(1, int(float(q * q * q) * kFellCrownFrac)) : need;
+            greedyBoxes(
+                cx, cy, cz, Vec3{0.0f, 0.0f, 0.0f}, cell,
+                [&](int i, int j, int k) {
+                    const size_t ci = size_t(i) + size_t(k) * size_t(cx) + size_t(j) * size_t(cx) * size_t(cz);
+                    if (!cAny[ci]) return false;
+                    if (bole && (cAny[ci] & 2)) return true;   // the bole
+                    return cWood[ci] >= need || cAnyN[ci] >= needAny;
+                },
+                &winBoxes_, kFellMaxBoxes * 4);
+            if (winBoxes_.size() <= kFellMaxBoxes) break;
+            cell *= 1.5f;
+        }
+    }
+    if (winBoxes_.empty()) {
+        retireLoose(std::move(fallBlas), TriPool::kInvalid, 0);
+        return false;
+    }
+    // THE ACTOR STANDS WHERE THE MODEL DOES, at its corner, wearing its quarter turn
+    const float yawRad = float(bodyYaw) * 1.57079633f;
+    const int phys = ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()), Vec3{bodyTx, so.baseY, bodyTz}, yawRad,
+                                        kTimberDensity);
+    if (phys < 0) {
+        retireLoose(std::move(fallBlas), TriPool::kInvalid, 0);
+        return false;
+    }
+    {
+        double logVol = 0.0;
+        for (const VoxBox &b : winBoxes_) logVol += 8.0 * double(b.hx) * b.hy * b.hz;
+        ph.setBodyMass(phys, maxf(50.0f, float(logVol * kTimberDensity)));
+    }
+    // ARMED, NOT DRIVING (v1's own correction): it drops onto its cut face; the hinge fires on landing
+    ph.stopBody(phys);
+    ph.markFelled(phys, true);
+
+    Debris &d = debris_[slot];
+    d = Debris{};
+    d.live = true;
+    d.felled = true;
+    d.chunkVox = wholeCap;
+    {   // AWAY FROM THE AXE
+        const float dl = sqrtf(swingDir.x * swingDir.x + swingDir.z * swingDir.z);
+        if (topples && dl > 1e-4f) {
+            d.tipAxis = Vec3{-swingDir.z / dl, 0.0f, swingDir.x / dl};
+            d.tipArmed = true;
+        }
+    }
+    d.boxes = winBoxes_;
+    d.phys = phys;
+    d.bornMs = nowMs;
+    d.lastMs = nowMs;
+    d.blas = std::move(fallBlas);
+    d.triOffset = pool_.upload(ctx_, fallMesh.tri);
+    d.tris = fallMesh.tri.size();
+    d.voxels = t.sx * t.sy * t.sz;   // a whole tree: scenery, never collected whole
+    d.vox = std::move(fallVol);
+    d.voxIx = std::make_shared<const std::vector<uint32_t>>(std::move(fallIx));
+    d.voxIxOf = d.vox.data();
+    d.vsx = t.sx, d.vsy = t.sy, d.vsz = t.sz;
+    d.takesAs = kDebrisWood;
+    d.matBase = flyers_[size_t(sh.base)].matBase;   // the tree's own colours
+    d.topples = topples;
+    // ITS STUMP, for the tilt to stand it on (buildTiltStump) -- the tree's handle, not a chunk's slot
+    d.srcChunk = kStreamTreeOwner;
+    d.srcSlot = handle;
+    sh.stumpSo = so;
+    sh.stumpTop = stayN > 0 ? stumpTop : -1;
+    d.halfM[0] = 0.5f * float(t.sx) * VOXEL_M;
+    d.halfM[1] = 0.5f * float(t.sy) * VOXEL_M;
+    d.halfM[2] = 0.5f * float(t.sz) * VOXEL_M;
+    d.originOff = Vec3{0.0f, 0.0f, 0.0f};
+    d.pos = Vec3{bodyTx, so.baseY, bodyTz};
+    d.quat[0] = 0.0f;
+    d.quat[1] = std::sin(yawRad * 0.5f);
+    d.quat[2] = 0.0f;
+    d.quat[3] = std::cos(yawRad * 0.5f);
+    d.winCentre = d.pos;
+
+    // ---- the stump: the tree's own model with the top gone, its trunk collider cut down to it ------
+    static const std::vector<uint8_t> kIdentity = [] {
+        std::vector<uint8_t> v(256);
+        for (int i = 0; i < 256; ++i) v[size_t(i)] = uint8_t(i);
+        v[0] = mat::AIR;
+        return v;
+    }();
+    (void)kIdentity;
+    sh.a.a = std::move(stumpVol);
+    if (stayN > 0) {
+        // the stump's mesh off the frame too: until it lands the slot draws the last mesh, the whole
+        // tree, for a frame or two -- so the slot is cleared now and shows the stump when it lands
+        if (sh.meshF.valid()) sh.meshF.get();   // a blow's mesh still out describes the whole tree: dropped
+        if (streamTrees.setModel) streamTrees.setModel(handle, -2);   // hidden until the stump's mesh lands
+        startStreamMesh(handle, sh);
+        if (streamTrees.setTrunkTop) streamTrees.setTrunkTop(handle, float(stumpTop + 1) * VOXEL_M);
+    } else if (streamTrees.felled) {
+        streamTrees.felled(handle);   // nothing left standing
+    }
+    {
+        Vec3 lo{0, 0, 0}, hi{0, 0, 0};
+        if (ph.boundsOf(phys, &lo, &hi)) {
+            d.winLo = Vec3{lo.x - kStaticPadM, lo.y - kStaticPadM, lo.z - kStaticPadM};
+            d.winHi = Vec3{hi.x + kStaticPadM, hi.y + kStaticPadM, hi.z + kStaticPadM};
+            d.window = buildSolidWindow(ph, d.winLo, d.winHi, d.felled, /*reachGround=*/true, &d.winLo);
+        }
+    }
+    std::printf("  fell     streamed tree %d: %ld voxels fall, %ld stay (%s), collider %zu boxes, %.1f ms%c", handle, fallN,
+                stayN, hinged ? "the hinge gave" : "cut through", d.boxes.size(),
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fw0).count(), 10);
+    std::fflush(stdout);
+    setDebrisInstance(slot, d.pos, d.quat);
+    debrisDirty_ = true;
+    rebuildTlas();
+    return true;
 }
 
 void World::dropHangers(Chunk &c, const Solid &so, const ModelTemplate &t) {

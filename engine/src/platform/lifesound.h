@@ -316,8 +316,11 @@ class LifeVoices {
     float t_ = 0.0f, acc_ = 0.0f;
     Voice voices_[19] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
-        {{"frog", nullptr, nullptr, nullptr}, {"frog_tree", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
-        {{"frog", nullptr, nullptr, nullptr}, {"frog_pig", nullptr, nullptr, nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
+        // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
+        // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
+        // of the spring-peeper chorus and the pig frog's grunt (neither a Sierra frog). See CREDITS.txt.
+        {{"frog", nullptr, nullptr, nullptr}, {"frog_ribbit_1", "frog_ribbit_2", "frog_ribbit_3", nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
+        {{"frog", nullptr, nullptr, nullptr}, {"frog_ribbit_2", "frog_ribbit_3", "frog_ribbit_1", nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
         {{"alligator", nullptr, nullptr, nullptr}, {"alligator", nullptr, nullptr, nullptr}, {}, 0, 0.5f, 80.0f, kAny, 0.9f, 20.0f, 0},
         // THE DEER'S OWN (user 2026-09-30: "find a high quality deer sound ... isolate
         // the deer sound from the background"): a white-tailed buck's alarm SNORT,

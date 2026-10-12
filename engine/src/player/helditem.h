@@ -918,6 +918,12 @@ class HeldItem {
     // visible control to turn it off.
     bool adsHold = false;
 
+    // THE VIEW'S ZOOM (ForestApp::adsZoom, set each frame): the gun is a real thing in the
+    // traced world, so a narrower lens would blow it up with everything else. xform draws it
+    // narrower across the screen by the same factor (depth untouched) -- the same size and
+    // the same place on screen, sights still on the crosshair; only the world is magnified.
+    float viewZoom = 1.0f;
+
     // -------------------------------------------------------------------
     // HOW MUCH THE HAND MOVES, as a gain over the stride and the breath in
     // xform(). 1.0 is what the constants down there describe; defaults::

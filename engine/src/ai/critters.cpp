@@ -170,6 +170,11 @@ void Critters::update(float dt, const Vec3 &player, const GroundF &ground, const
     frogHold_.release(player.x, player.z, kFrogDropM);
 
     night_ = night;
+    // (frogsOnly: the frogs, and nothing else -- see frogsOnly)
+    if (frogsOnly) {
+        if (!frogHop_.empty() || !genHop_.empty()) { recycleFrogs(player, dt); fillFrogs(player, banks); stepFrogs(dt); }
+        return;
+    }
     // BY NIGHT EVERYWHERE, AND BY DAY IN THE SWAMP (user 2026-09-28: "add
     // a firely during the night and day ... in the swamp").
     if (!ffly_.empty()) {
@@ -827,7 +832,10 @@ void Critters::stepBugs(float dt, const Vec3 &player) {
 
 void Critters::fillFrogs(const Vec3 &player, const std::vector<Vec3> &banks) {
     if (banks.empty()) return;
-    for (size_t i = 0; i < frogs_.size(); ++i) {
+    // HALF THE FROGS on the streamed map (user 2026-10-11: "decrease the frog count in half"): its
+    // frogs fill the first half of the slots only (17 -> 8); the slot layout itself is unchanged
+    const size_t slots = frogsOnly ? frogs_.size() / 2 : frogs_.size();
+    for (size_t i = 0; i < slots; ++i) {
         Frog &f = frogs_[i];
         if (f.live || frogHold_.held(int(i))) continue;   // see KillHold
         const bool swampSlot = i >= size_t(kFrogCount);   // a swamp slot -- see kSwampFrogCount
@@ -838,13 +846,21 @@ void Critters::fillFrogs(const Vec3 &player, const std::vector<Vec3> &banks) {
         // only if the grown one failed to load.
         const bool gen = !genHop_.empty();
         if (gen ? genHop_.empty() : frogHop_.empty()) continue;
+        // V2_FROG_LOG: why a bank was refused (far, birth, wet, wood, solid, crowd) -- a TEST knob
+        static const bool kWhy = std::getenv("V2_FROG_LOG") != nullptr;
+        static int why[6] = {}, whyTick = 0;
+        if (kWhy && i == 0 && ++whyTick % 240 == 0) {
+            std::printf("[frogs] refused: far %d birth %d wet %d wood %d solid %d crowd %d\n", why[0], why[1], why[2], why[3],
+                        why[4], why[5]);
+            for (int &w : why) w = 0;
+        }
         for (const Vec3 &b : banks) {
             const float ex = b.x - player.x, ez = b.z - player.z;
             const float d2 = ex * ex + ez * ez;
-            if (d2 > kFrogSpawnM * kFrogSpawnM) continue;
-            if (!birth_.mayAt(ex, ez)) continue;
+            if (d2 > kFrogSpawnM * kFrogSpawnM) { ++why[0]; continue; }
+            if (!birth_.mayAt(ex, ez)) { ++why[1]; continue; }
             if (frogHold_.within(b.x, b.z, kKillQuietM)) continue;
-            if (wet_ && wet_(b.x, b.z)) continue;   // ON the bank, never in it
+            if (wet_ && wet_(b.x, b.z)) { ++why[2]; continue; }   // ON the bank, never in it
             // BIRCH AND OAK (user 2026-09-17: "add the grass snake, frog, and
             // mouse to the oak forest"). This read `birchMix < 0.5`, which is
             // true everywhere in the oak band, so the frog was refused there --
@@ -858,12 +874,12 @@ void Critters::fillFrogs(const Vec3 &player, const std::vector<Vec3> &banks) {
             // ...AND THE SWAMP IS THE GROWN FROG'S ALONE (user 2026-09-30:
             // "the frog should only be in the swamp"): its slots take swamp
             // banks and nothing else, and this frog no longer takes those.
-            if (birch_) {
+            if (birch_ && !frogsOnly) {   // (frogsOnly: any bank -- see frogsOnly)
                 const uint8_t w = birch_(b.x, b.z);
                 // ...AND THE TROPICS (user 2026-10-01: "add the green frog to the tropics
                 // from the swamp") -- the red-eyed tree frog is a rainforest frog: its
                 // slots take the tropics' banks (streams, the fishpond) as well
-                if (swampSlot ? !(w & (kWoodSwamp | kWoodTropics)) : !(w & (kWoodBirch | kWoodOak))) continue;
+                if (swampSlot ? !(w & (kWoodSwamp | kWoodTropics)) : !(w & (kWoodBirch | kWoodOak))) { ++why[3]; continue; }
             }
             // ...AND NOT UP AGAINST A TRUNK. A bank spot is chosen from
             // the shoreline and the shoreline runs right past the trees on

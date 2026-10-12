@@ -357,6 +357,7 @@ class TriPool {
 // is what stops them drifting.
 constexpr uint8_t kMaskWorld = 0x01;
 constexpr uint8_t kMaskHeld = 0x02;
+constexpr uint8_t kMaskGround = 0x04;   // world/groundmesh.h
 
 // HOW MANY SHAFTS CAN BE IN THE AIR, as instances the structure reserves. It
 // is here rather than in render/arrows.h because the STRUCTURE is what the
@@ -2071,6 +2072,7 @@ static_assert(kMaskWorld == uint8_t(MASK_WORLD), "ray masks disagree with the sh
 static_assert(v2::VoxelTerrain::kWaveVoxMaxDefault == 0,
               "the water lid is back; the tracer assumes there is none");
 static_assert(kMaskHeld == uint8_t(MASK_HELD), "ray masks disagree with the shader");
+static_assert(kMaskGround == uint8_t(MASK_GROUND), "ray masks disagree with the shader");
 
 // ---------------------------------------------------------------------------
 // THE STAGING RING (2026-09-27): chunk vertices and indices go up through one
@@ -3420,6 +3422,14 @@ class World {
     int addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, int *sy, int *sz,
                       bool keepVoxels = false, int matchTol = kLifeMatch,
                       bool avoidFoliage = true);
+    // -- A RUN OF MODELS ON EVERY CORE (the boot pass, 2026-10-11) -------------
+    // Between these two, addFlyerModel only takes each model's colours -- in order, so every id
+    // is the one it always was -- and hands back the index it WILL have; its whole-world voxels
+    // were made up front on every core (beginFlyerDefer, for `models`) and its mesh is made at
+    // endFlyerDefer on every core, then each is uploaded and built in order. The tree loader's
+    // ~4,000 models spent ~1.3 s of the boot on one core doing exactly those two steps.
+    void beginFlyerDefer(const std::vector<const VoxModel *> &models);
+    int endFlyerDefer();   // the models finished; how many
 
     bool flyersLoaded() const { return !flyers_.empty(); }
 
@@ -3447,6 +3457,13 @@ class World {
             }
             flyerRelease_[k] = flyerRelease_.back();
             flyerRelease_.pop_back();
+        }
+        // ...AND THE MESHES A WORKED TREE'S BLOWS REPLACED (replaceFlyerMesh)
+        for (size_t k = 0; k < flyerMeshRetire_.size();) {
+            if (flyerMeshRetire_[k].frame > frameNo_) { ++k; continue; }
+            if (flyerMeshRetire_[k].tri != TriPool::kInvalid) pool_.release(flyerMeshRetire_[k].tri, flyerMeshRetire_[k].triCount);
+            flyerMeshRetire_[k] = std::move(flyerMeshRetire_.back());
+            flyerMeshRetire_.pop_back();
         }
     }
 
@@ -3520,10 +3537,10 @@ class World {
     // Where addFlyerModel's time goes, for --load-trace. Printed at the end of
     // the flyer batch, which is the only moment it all adds up.
     void reportFlyerLoad() const {
-        std::printf("  [load] flyers  %d models  toWorld %.2fs  palette %.2fs  mesh %.2fs  "
+        std::printf("  [load] flyers  %d models  toWorld %.2fs  palette %.2fs (shared %.2fs)  mesh %.2fs  "
                     "upload %.2fs  BLAS %.2fs\n",
-                    flyerLoadN_, flyerToWorldMs_ / 1000.0, flyerPalMs_ / 1000.0, flyerMeshMs_ / 1000.0,
-                    flyerUploadMs_ / 1000.0, flyerBlasMs_ / 1000.0);
+                    flyerLoadN_, flyerToWorldMs_ / 1000.0, flyerPalMs_ / 1000.0, flyerPal1Ms_ / 1000.0,
+                    flyerMeshMs_ / 1000.0, flyerUploadMs_ / 1000.0, flyerBlasMs_ / 1000.0);
         printBlasSince("flyers", blasSnapFlyer_);
         std::fflush(stdout);
     }
@@ -3854,6 +3871,30 @@ class World {
     double killProfMesh_ = 0.0, killProfBlas_ = 0.0, killProfBody_ = 0.0, killProfSplit_[5] = {};
     int shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowMs,
                      uint8_t takesAs = kDebrisSoft);
+    // -- A BIG CORPSE COMES APART OVER A FEW FRAMES (user 2026-10-11: "when I shot a moose and the
+    //    red chunks appeared, my game hitched hard") ---------------------------------------------
+    // The moose is 3,824 voxels = 183 tree-sized pieces (the one chunk rule), and every piece is a
+    // mesh, a structure and a hull -- all of it on the kill's frame, and 183 new bodies landing on
+    // one solver step. shatterFlyer still decides every piece on that frame (its cube, where, how
+    // fast: cheap); the pieces are BUILT from corpseQ_ against kCorpseBudgetMs a frame (at least
+    // kCorpseMinPerFrame), the rest the frames after -- ~6 frames for a moose. Small animals' few
+    // pieces all go on the kill's frame, as before. pumpCorpse runs at the top of updateDebris.
+    struct CorpsePiece {
+        std::vector<uint8_t> cube;
+        int m = 0;
+        Vec3 mid, vel, spin;
+        float yaw = 0.0f;
+        uint8_t takesAs = 0;
+        uint32_t matBase = 0;
+        int win = -1;          // the corpse's shared window (-2: none needed) -- see spawnPiece
+        double killMs = 0.0;   // its bleeding starts at the kill, not at its build (corpseFade)
+    };
+    std::deque<CorpsePiece> corpseQ_;
+    std::unordered_map<int, int> corpseWinLeft_;   // window -> its pieces still queued (the queue's hold)
+    static constexpr double kCorpseBudgetMs = 2.5;
+    static constexpr int kCorpseMinPerFrame = 6;
+    int spawnCorpsePiece(Physics &ph, CorpsePiece &p, double nowMs);
+    void pumpCorpse(Physics &ph, double nowMs);
 
     // -----------------------------------------------------------------------
     // WHAT EACH DEBRIS SLOT WAS DRAWN WITH LAST FRAME -- for its motion.
@@ -5910,6 +5951,38 @@ class World {
     template <class D>
     void buildTiltStump(D &d, const Vec3 &fall) {
         d.tiltStump.clear();
+        // A STREAMED TREE'S STUMP (user 2026-10-11: "when the tree tilts, it first clips through the bottom
+        // trunk"): the tilt is kinematic and stands the top on THIS map, else on the ground -- and a streamed
+        // tree has no chunk, so the map was empty and the top dropped 0.92 m to the ground through its stump
+        // (--fell-test: 131 voxels inside it). Its own stump's voxels, column by column, the same way.
+        if (d.srcChunk == kStreamTreeOwner) {
+            const auto it = streamHurt_.find(d.srcSlot);
+            if (it == streamHurt_.end() || it->second.stumpTop < 0) return;
+            const StreamHurt &sh = it->second;
+            const int sx = sh.a.sx, sy = sh.a.sy, sz = sh.a.sz;
+            if (sh.a.a.size() != size_t(sx) * size_t(sy) * size_t(sz)) return;
+            const size_t pl = size_t(sx) * size_t(sz);
+            const int yTop = mini(sy - 1, sh.stumpTop);
+            for (int z = 0; z < sz; ++z)
+                for (int x = 0; x < sx; ++x) {
+                    int top = -1;
+                    for (int y = yTop; y >= 0; --y)
+                        if (sh.a.a[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * pl] != mat::AIR) { top = y; break; }
+                    if (top < 0) continue;
+                    const float topY = sh.stumpSo.baseY + float(top + 1) * VOXEL_M;
+                    for (int c = 0; c < 4; ++c) {
+                        const float lx = (float(x) + ((c & 1) ? 0.95f : 0.05f)) * VOXEL_M;
+                        const float lz = (float(z) + ((c & 2) ? 0.95f : 0.05f)) * VOXEL_M;
+                        float wx = 0.0f, wz = 0.0f;
+                        solidWorldSpace(sh.stumpSo, lx, lz, &wx, &wz);
+                        const long long key = tiltStumpKey(wx * fall.x + wz * fall.z, wx * d.tipAxis.x + wz * d.tipAxis.z);
+                        auto st = d.tiltStump.find(key);
+                        if (st == d.tiltStump.end()) d.tiltStump.emplace(key, topY);
+                        else st->second = maxf(st->second, topY);
+                    }
+                }
+            return;
+        }
         const auto ch = chunks_.find(d.srcChunk);
         if (ch == chunks_.end()) return;
         const Solid *sl = nullptr;
@@ -7397,6 +7470,81 @@ class World {
                     int *spoilN = nullptr, Vec3 *spoilAt = nullptr,
                     float *spoilYaw = nullptr);
 
+    // -- THE STREAMED WOOD'S TREES, WORKED AS v1.6's DECOR TREES WERE (user 2026-10-11: "import the
+    //    chunking mechanics from the axe, pick, etc. then bring back the tree tilting mechanic. then
+    //    when the tree falls break it up into chunks to be absorbed by the player ... a clean port") --
+    // TreeStream's trunks come to the swing as Solids owned by kStreamTreeOwner, decorSlot = the band
+    // slot. On the first blow the tree's voxels are grown again (TreeStream::regenVoxels -- the same
+    // seed, so the same tree), mapped through its model's colour ids (HeldModel::ids) and kept here
+    // per tree; every blow is v1.6's carveModel over that copy, drawn as the tree's OWN model (a clone
+    // of the kind's colours, its mesh replaced in place each blow) in the tree's slot. TreeStream keeps
+    // the tree's model (and later its felling) across its region streaming out and back.
+    static constexpr long long kStreamTreeOwner = -0x5EED00000000LL;
+    struct StreamTreeHooks {
+        std::function<int(int slot)> handleOf;     // the tree in this band slot (a handle made)
+        std::function<int(int slot)> findHandle;   // ...or -1, making nothing
+        std::function<int(int handle)> kindOf;
+        std::function<int(int kind)> baseModel;    // the kind's flyer model
+        std::function<bool(int kind, VoxModel *out)> regen;
+        std::function<void(int handle, int model)> setModel;
+        std::function<void(int handle)> felled;    // gone from the band and the walk
+        std::function<void(int handle, float topM)> setTrunkTop;   // its trunk collider, metres over its base
+        // the streamed trees' trunk Solids round a LOCAL point (TreeStream::trunksNear) -- set by the app
+        std::function<void(const Vec3 &c, float reach, std::vector<Solid> *out)> solidsNear;
+    } streamTrees;
+    // -- THE STREAMED TREES ARE IN EVERY BODY'S WINDOW (user 2026-10-11: "the chunk when taken out by the
+    //    axe, it then falls through the tree. give the chunk a hitbox in relation to the tree. this should
+    //    be a rule" / "when the tree tilts, it first clips through the bottom trunk") ---------------------
+    // A window gathers World's colliders, and the streamed wood was never among them: a chip fell through
+    // the tree it came off, a felled top swung through its own stump. Now both window builders take the
+    // trees in the window too -- a worked tree as its OWN carved voxels (exact, so a chip born in its bite
+    // is not inside it, and the top lands on its cut face and hinges on its edge), an untouched one as its
+    // trunk column (v1.6's "what stops a falling log is another trunk"). Leaves hold nothing up.
+    void streamSolidsNear(const Vec3 &c, float reach, std::vector<Solid> *out);
+    void appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &hi);
+    std::unordered_map<int, ModelTemplate> streamTemplates_;   // by kind: the pristine model (fellStreamTree)
+    const ModelTemplate *streamTemplateFor(int kind);
+    bool fellStreamTree(Physics &ph, const Solid &so, const Vec3 &swingDir, double nowMs);
+    struct StreamHurt {
+        VoxAsset a;          // the tree's own voxels: WORLD layout, palette ids (the drawn model's)
+        int model = -1;      // its own flyer model (cloneFlyerMesh), -1 until the first blow lands
+        int base = -1, kind = -1;
+        // ITS MESH IS MADE OFF THE FRAME (v1.6's Remesher, user 2026-09-27: "the hitching seems to happen
+        // when hitting the big trees with the axe") -- ~19 ms for a 26 m pine's 3.4 M-voxel box. The
+        // collider is the volume and changes on the blow; the drawing follows a frame or two later.
+        std::future<VoxMesh> meshF;
+        bool remeshAgain = false;   // edited while a mesh was on the worker: one more when it lands
+        bool goneAfter = false;     // the stump meshed to nothing: the tree leaves when it lands
+        // ...AND, ONCE FELLED, WHERE ITS STUMP STANDS -- the tilt reads it (buildTiltStump)
+        Solid stumpSo;
+        int stumpTop = -1;          // the stump's highest row, model voxels
+    };
+    void startStreamMesh(int handle, StreamHurt &d);
+    void pumpStreamMeshes();        // the landed meshes into their trees (top of updateDebris)
+    std::unordered_map<int, StreamHurt> streamHurt_;   // by TreeStream handle
+    std::future<void> streamPrepF_;                    // the wind-up's regrow (prepareCarve)
+    int streamPrepHandle_ = -1;
+    StreamHurt streamPrep_;
+    StreamHurt *streamHurtFor(int handle);             // made on the first ask (joins the wind-up)
+    bool buildStreamHurt(int handle, StreamHurt *out); // the regrow itself (any thread)
+    bool carveStreamTree(const Solid &so, const Vec3 &eye, const Vec3 &dir, float reach, int radiusVox,
+                         std::vector<uint8_t> *spoil, int *spoilN, Vec3 *spoilAt, float *spoilYaw);
+    // the swing marches a worked tree's carved voxels, not its trunk's cylinder (walkWorld calls it)
+    void decorateStreamSolid(Solid &so);
+    uint32_t streamTreeMatBase(const Solid &so);
+    // A FLYER MODEL'S MESH, REPLACED IN PLACE: a clone wears its base's colour table (matBase, no
+    // private entries of its own -- the base lays them); a replaced mesh's triangles and structure
+    // are handed back kFlyerReleaseFrames later, as releaseFlyerModel's are
+    int cloneFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz);
+    void replaceFlyerMesh(int model, const VoxMesh &mesh);
+    struct RetiredMesh {
+        uint64_t frame = 0;
+        uint32_t tri = TriPool::kInvalid;
+        size_t triCount = 0;
+        Blas blas;
+    };
+    std::vector<RetiredMesh> flyerMeshRetire_;
+
     size_t instanceCount() const { return instanceDescs_.size(); }
     // Where the first fruit of the run landed, or a zero vector if the
     // orchard pass placed none. Read once, by the load report.
@@ -8343,6 +8491,7 @@ class World {
             // same reservation the emitters already needed. See
             // [[v2-arcade-has-its-own-palette]].
             if (id != mat::AIR) noteHeldMtl(id);
+            palette.setNoShare(id);   // ...and no model may wear it -- see Palette::setNoShare
             ++behaviourN_;
         }
         uploadMaterials();
@@ -8909,6 +9058,45 @@ class World {
         rebuildTlas();
         return true;
     }
+    // THE TREE BAND (world/treestream.h): one slot a tree, a region's trees in
+    // one block; model -1 is an empty slot. Laid into the top level after the
+    // moving bands at the next rebuild, which this asks for.
+    struct TreeSlot {
+        int model = -1;           // in flyers_
+        uint8_t turn = 0;         // quarter turns about y
+        float x = 0, y = 0, z = 0;   // the model's corner, LOCAL metres
+    };
+    // THE SLOTS CHANGED: [first, end) ranges of them (all of them when `all`).
+    // Each slot is its own instance at a fixed place in the band, kept between
+    // rebuilds -- only what changed is written and uploaded (see world_tlas.cpp).
+    // `soft`: nothing in `dirty` moved far (the swaying grass re-picked, a crown kit opened or
+    // closed) -- with V2_BAND_REFIT on, the slots go straight into the live band and the frame's
+    // refit takes them; a full rebuild is still taken, at most every kSoftRebuildFrames
+    void setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<std::pair<int, int>> &dirty, bool all,
+                     bool soft = false);
+    // the tree band's slots [a, b) copied into the LIVE instance buffers (false: no live band)
+    bool putTreeRangeLive(size_t a, size_t b);
+    // THE TREES SWAY (Lake Tahoe, 2026-10-10, user: "can you also port v1.6 wind from nvidia
+    // flow"): slot slots[i] leans (lx[i], lz[i]) metres for every metre up -- a shear from its
+    // base, smooth (the rule: wind sway is smooth), its motion since the last call sent as the
+    // instance's `flap` so Ray Reconstruction reprojects the crown, not the ground under it.
+    // Uploaded straight into the live band, ahead of the frame's refit (TreeStream::sway).
+    // ...and a crown PIECE also moves (ox[i], oz[i]) metres whole (TreeStream's kits): sent as
+    // prevOffset, its shift since the last call
+    void swayTrees(const std::vector<int> &slots, const std::vector<float> &lx, const std::vector<float> &lz,
+                   const std::vector<float> &ox, const std::vector<float> &oz);
+    // THE GROUND BAND (world/groundmesh.h): one instance a tile of the ground
+    // mesh, under kMaskGround, after the tree band. Rewritten whole on a change
+    // (a few hundred instances); the next rebuild lays it in.
+    struct GroundInst {
+        int slot = 0;            // its slot in GroundMesh::verts (the shader's triOffset)
+        uint64_t blas = 0;       // its structure's address
+        float x = 0, z = 0;      // the tile's corner, LOCAL metres
+    };
+    void setGroundBand(const std::vector<GroundInst> &band);
+    // THE STREAMED GROUND'S DIG (ClipGround::dig, set by the app): World::dig asks it
+    std::function<size_t(const Vec3 &, int)> groundDig;
+    size_t treeInstances() const { return treeDrawn_; }
     void beginPrime(Vec3 camPos) {
         primingBlocking_ = true;
         update(camPos, 0, false);
@@ -9038,6 +9226,50 @@ class World {
 
     ref<Device> device_;
     RenderContext *ctx_ = nullptr;
+    std::vector<TreeSlot> treeSlots_;   // see setTreeBand
+    size_t treeDrawn_ = 0;
+    // THE TREE BAND, KEPT (2026-10-09, "double the tree render distance": ~4x
+    // the trees, and listing + uploading every one on every rebuild was ~26 ns
+    // + 112 bytes a tree -- 10-17 ms at 300k). Slot s is instance treeBase_ + s.
+    std::vector<RtInstanceDesc> treeDescs_;
+    std::vector<V6Instance> treeInfos_;
+    std::vector<std::pair<int, int>> treeDirty_;   // slot ranges written since the last upload
+    bool treeUpAll_ = true;                       // ...or all of them
+    int treeBase_ = -1;                           // the band's first instance at the last upload
+    // THE BAND PACKED (2026-10-11, the perf pass): the top level is built over the RUNS of the band
+    // that hold something, not its every slot -- each pool (pieces, grass, flowers, shrubs) is sized
+    // for its worst case and mostly empty. A slot's instance ID (its info) stays treeBase_ + slot;
+    // its desc sits at treeBase_ + treePos_[slot] (-1: not in the top level). V2_TLAS_PACK=0: off.
+    std::vector<std::pair<uint32_t, uint32_t>> treeRuns_;   // [a, b) slot runs in the top level, in order
+    std::vector<int32_t> treePos_;
+    std::vector<uint8_t> treeLive_;               // per slot: drawn (writeTreeSlot keeps it)
+    // -- see beginFlyerDefer --
+    struct PendingFlyer {
+        VoxAsset a;
+        std::vector<uint8_t> ids;
+        std::vector<std::pair<uint8_t, MaterialLook>> priv;
+        bool keepVoxels = false;
+        std::string what;
+    };
+    bool flyerDefer_ = false;
+    std::unordered_map<const VoxModel *, VoxAsset> flyerPre_;
+    std::vector<PendingFlyer> flyerPending_;
+    int finishFlyer(VoxAsset &a, const VoxMesh &mesh, std::vector<std::pair<uint8_t, MaterialLook>> &&priv, bool keepVoxels,
+                    const std::string &what, const std::vector<uint8_t> &ids);
+    uint32_t treePacked_ = 0;                     // descs the runs hold
+    bool repackTrees();                           // the runs from the slots; true when they changed
+    void uploadTreeDescs(size_t a, size_t b, const std::function<void(uint64_t, const void *, uint64_t)> &put);
+    std::vector<int> treeModels_;                 // the models the band uses
+    std::vector<uint64_t> treeAsSeen_;            // their structures' addresses when written (compaction moves them)
+    uint32_t tlasCount_ = 0;                      // instances in the last build (the refit's count)
+    void writeTreeSlot(size_t s, bool keepPlace = false);   // keepPlace: an emptied slot stays where it was (a refit)
+    std::vector<float> treeLeanX_, treeLeanZ_;   // see swayTrees: each slot's lean, metres a metre
+    std::vector<float> treeOffX_, treeOffZ_;     // ...and its shift, metres (a crown piece)
+    std::vector<int> swayLast_;                  // the slots the last swayTrees moved
+    std::vector<uint32_t> swayStamp_;
+    uint32_t swayGen_ = 0;
+    std::vector<RtInstanceDesc> groundDescs_;   // see setGroundBand
+    std::vector<V6Instance> groundInfos_;
     EditStore edits_;   // what was dug -- empty since the terrain went (2026-10-09); the probes read it
     TriPool pool_;
     size_t poolStreamUnits_ = 0;
@@ -9981,6 +10213,10 @@ class World {
         // WORLD LAYOUT, x + z*sx + y*sx*sz, which is what VoxAsset is and what
         // spawnDebris wants -- see shatterFlyer.
         std::vector<uint8_t> vol;
+        // WHAT EACH AUTHORED ENTRY BECAME (addFlyerModel's idOfEntry, 256): a streamed tree's
+        // voxels, grown again when it is first hit, are mapped through this so its carved copy
+        // means what the drawn one does (see carveStreamTree)
+        std::vector<uint8_t> ids;
     };
     std::vector<HeldModel> held_;
     std::vector<size_t> heldTris_;  // pool units per model -- see replaceHeldVox
@@ -10070,6 +10306,7 @@ class World {
     bool matPending_ = false;
     // addFlyerModel's clock, cumulative -- see reportFlyerLoad
     int flyerLoadN_ = 0;
+    double flyerPal1Ms_ = 0.0;   // the palette's first pass (the shared table) -- see reportFlyerLoad
     double flyerToWorldMs_ = 0.0, flyerPalMs_ = 0.0, flyerMeshMs_ = 0.0, flyerUploadMs_ = 0.0,
            flyerBlasMs_ = 0.0;
     int dropBase_ = -1;         // ...and the same pair for what has been put down

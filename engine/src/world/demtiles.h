@@ -1,0 +1,118 @@
+// ---------------------------------------------------------------------------
+// demtiles.h -- THE GROUND'S DATA FROM DISK, IN TILES (user 2026-10-09: "DEM
+// tiles from disk or a server. The whole 34 km DEM is read into RAM, about
+// 1 GB" -> "really do all of this").
+//
+// A .vbdem (1 m float heights) and its .vbcov (a class byte a metre) are baked
+// ONCE into a .vbtile beside them: 256 x 256-sample tiles, at 1, 2, 4, 8, 16
+// and 32 m a sample (each level the 2 x 2 average of the one below), every
+// tile a fixed record -- heights as 10 cm steps above the datum (the ground
+// columns' own unit) and the cover byte. Fixed records mean a tile is one seek
+// and one read here, and one HTTP range request from a server later.
+//
+// At run time tiles are read as they are asked for and kept in an LRU cache
+// of kCacheBytes; a clipmap level reads the DEM level whose sample is no
+// coarser than its column, so the 52 km level touches ~170 16 m tiles, not
+// the whole 1 m DEM. A job PINS the tiles under its strip first (View) and
+// samples them with no lock.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace v2 {
+
+struct DemTiles {
+    static constexpr int kTile = 256;          // samples a side
+    static constexpr int kLevels = 6;          // 1 .. 32 m a sample
+    static constexpr size_t kCacheBytes = 384ull << 20;
+    static constexpr size_t kRecord = size_t(kTile) * kTile * 3;   // 2 bytes of height + 1 of cover a sample
+
+    struct Tile {
+        std::vector<uint16_t> h;   // 10 cm steps above the datum
+        std::vector<uint8_t> c;    // the cover byte: class << 4 | ramp
+    };
+
+    // Bake `out` from the .vbdem and .vbcov (the cover may be missing). floorM:
+    // how far under the lowest sample the datum goes.
+    static bool bake(const std::string &dem, const std::string &cov, const std::string &out, float floorM,
+                     std::string *err);
+    bool open(const std::string &path, std::string *err);
+    ~DemTiles();
+
+    int w0 = 0, h0 = 0;          // level 0's samples (1 m), the DEM centred on world 0
+    // PAST THE DATA'S EDGE the ground eases down to a flat plain at the lowest
+    // ground (kEdgeFadeM wide), instead of the edge row repeated for ever -- which
+    // extruded every bump on the edge into a ridge, a striped wall seen across a
+    // valley (2026-10-09). A continent has no edge; a test strip does.
+    static constexpr double kEdgeFadeM = 500.0;
+    float plainM = 20.0f;        // metres above the datum: the lowest ground (the bake's floorM)
+    static float edgeFade(double wx, double wz, int w0, int h0, float plainM, float h) {
+        const double ox = std::max(0.0, std::abs(wx) - 0.5 * w0), oz = std::max(0.0, std::abs(wz) - 0.5 * h0);
+        const double d = std::sqrt(ox * ox + oz * oz);
+        if (d <= 0.0) return h;
+        const double t = std::min(1.0, d / kEdgeFadeM);
+        const float s = float(t * t * (3.0 - 2.0 * t));
+        return h + (plainM - h) * s;
+    }
+    float datum = 0.0f;          // ASL of height 0
+    uint8_t ramp[30] = {};       // the cover's bare-ground colours
+    int rampCount = 0;
+    int levelW(int d) const { return (w0 + (1 << d) - 1) >> d; }
+    int levelH(int d) const { return (h0 + (1 << d) - 1) >> d; }
+    int tilesX(int d) const { return (levelW(d) + kTile - 1) / kTile; }
+    int tilesY(int d) const { return (levelH(d) + kTile - 1) / kTile; }
+
+    // One tile, from the cache or the file (locked).
+    std::shared_ptr<const Tile> tile(int d, int tx, int ty);
+
+    // THE SAMPLES UNDER A WORLD RECTANGLE (metres) at level d, COPIED into one
+    // dense window when the view is made: sampling it is an array index, no
+    // tile arithmetic and no lock (2026-10-09: through the tiles it was ~1.6 us a
+    // column, a 128-column strip 425 ms).
+    struct View {
+        int d = 0;
+        int a0 = 0, b0 = 0, w = 0, h = 0;   // the window: level-d samples [a0, a0+w) x [b0, b0+h)
+        int lw = 0, lh = 0, w0 = 0, h0 = 0; // the level's own size, and level 0's (the centring)
+        float plainM = 20.0f;               // see DemTiles::edgeFade
+        std::vector<uint16_t> hs;           // 10 cm steps above the datum
+        std::vector<uint8_t> cs;            // the cover byte
+        float heightM(double wx, double wz) const;   // metres above the datum, bilinear, clamped at the data's edge
+        uint8_t cover(double wx, double wz) const;   // the nearest sample's
+    };
+    View view(int d, double x0, double z0, double x1, double z1);
+
+    // The walk's and the spawn's question, level 0 (locked).
+    float heightM(double wx, double wz);
+    // ...and the cover byte there, the nearest sample's (locked; 0 with no cover) -- the lakes past the
+    // near window (ClipGround::nearColumn, 2026-10-11: the elk stood on the water out there)
+    uint8_t coverAt(double wx, double wz);
+
+    // -- the cache's own measure
+    size_t cachedBytes = 0, loads = 0, hits = 0;
+
+  private:
+    FILE *f_ = nullptr;
+    std::mutex mu_;       // the cache -- never held across a read
+    std::mutex fileMu_;   // the file -- reads only
+    float sampleAt(int d, int sx, int sy);   // one level-d sample (locked cache, no window)
+    uint64_t levelBase_[kLevels] = {};   // file offset of each level's first tile
+    struct Entry {
+        std::shared_ptr<const Tile> tile;
+        std::list<uint64_t>::iterator lru;
+    };
+    std::unordered_map<uint64_t, Entry> cache_;
+    std::list<uint64_t> lru_;   // front: the most recently used
+    static uint64_t key(int d, int tx, int ty) { return uint64_t(d) << 48 | uint64_t(uint32_t(ty)) << 24 | uint64_t(uint32_t(tx)); }
+};
+
+}  // namespace v2

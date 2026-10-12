@@ -537,7 +537,16 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
     };
     auto fT = FClock::now();
     ++flyerLoadN_;
-    VoxAsset a = toWorldWhole(mo);
+    VoxAsset a;
+    {   // made up front on every core? (beginFlyerDefer)
+        const auto pit = flyerPre_.find(&mo);
+        if (pit != flyerPre_.end()) {
+            a = std::move(pit->second);
+            flyerPre_.erase(pit);
+        } else {
+            a = toWorldWhole(mo);
+        }
+    }
     flyerToWorldMs_ += fLap(fT);
     if (a.sx <= 0) {
         std::fprintf(stderr, "v2: flyer %s is empty -- skipped\n", what.c_str());
@@ -548,8 +557,13 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
     // animal's own replacements for them. See World::privateModelEntry.
     bool entryRefused[256] = {};
     std::vector<std::pair<uint8_t, MaterialLook>> priv;
+    // each entry's voxel count in ONE pass (2026-10-11, the boot pass): the private-colour report
+    // below used to walk every voxel of the model again for each refused entry -- a dense pine
+    // grid, millions of reads a colour -- to count the same thing
+    std::vector<uint32_t> count(256, 0u);
+    for (uint8_t v : a.a) ++count[v];
     std::vector<bool> used(256, false);
-    for (uint8_t v : a.a) used[v] = true;
+    for (int e = 0; e < 256; ++e) used[size_t(e)] = count[size_t(e)] != 0u;
     for (int e = 1; e <= 255; ++e)
         if (used[size_t(e)]) {
             // NOT A CONIFER: see the note over forModelColor for what the
@@ -615,6 +629,7 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
                                                          avoidFoliage,
                                                          &entryRefused[size_t(e)]);
         }
+    flyerPal1Ms_ += std::chrono::duration<double, std::milli>(FClock::now() - fT).count();   // (--load-trace: pass 1)
     // -- ...AND WHAT THE WOOD HAD NO ROOM FOR GOES IN THIS ANIMAL'S OWN --
     //
     // A SECOND PASS, because a private slot may not collide with an id this
@@ -651,8 +666,7 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
             // chain: an entry can be minted, uploaded and still unused if
             // no voxel carries the id. Counted off the asset, which is
             // what meshAsset is about to read.
-            for (uint8_t v : a.a)
-                if (v == uint8_t(e)) ++privateVoxels_;
+            privateVoxels_ += count[size_t(e)];
         }
     }
     // -- WHAT EACH AUTHORED COLOUR BECAME -----------------------------
@@ -704,8 +718,79 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
                          what.c_str(), airLost);
     }
     flyerPalMs_ += fLap(fT);
+    if (sx) *sx = a.sx;
+    if (sy) *sy = a.sy;
+    if (sz) *sz = a.sz;
+    if (flyerDefer_) {   // meshed and built at endFlyerDefer, in this order -- so this index
+        PendingFlyer pf;
+        pf.ids = idOfEntry;
+        pf.priv = std::move(priv);
+        pf.keepVoxels = keepVoxels;
+        pf.what = what;
+        pf.a = std::move(a);
+        flyerPending_.push_back(std::move(pf));
+        return int(flyers_.size() + flyerPending_.size()) - 1;
+    }
     const VoxMesh mesh = meshAsset(a, idOfEntry, VOXEL_M);
     flyerMeshMs_ += fLap(fT);
+    return finishFlyer(a, mesh, std::move(priv), keepVoxels, what, idOfEntry);
+}
+
+void World::beginFlyerDefer(const std::vector<const VoxModel *> &models) {
+    const auto t0 = std::chrono::steady_clock::now();
+    flyerDefer_ = true;
+    std::vector<VoxAsset> out(models.size());
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> ts;
+    const unsigned nt = std::max(1u, std::thread::hardware_concurrency());
+    for (unsigned t = 0; t < nt; ++t)
+        ts.emplace_back([&] {
+            for (size_t i; (i = next.fetch_add(1)) < models.size();)
+                if (models[i]) out[i] = toWorldWhole(*models[i]);
+        });
+    for (auto &t : ts) t.join();
+    for (size_t i = 0; i < models.size(); ++i)
+        if (models[i]) flyerPre_[models[i]] = std::move(out[i]);
+    flyerToWorldMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+int World::endFlyerDefer() {
+    flyerDefer_ = false;
+    flyerPre_.clear();
+    const size_t n = flyerPending_.size();
+    std::vector<VoxMesh> meshes(n);
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> ts;
+        const unsigned nt = std::max(1u, std::thread::hardware_concurrency());
+        for (unsigned t = 0; t < nt; ++t)
+            ts.emplace_back([&] {
+                for (size_t i; (i = next.fetch_add(1)) < n;)
+                    meshes[i] = meshAsset(flyerPending_[i].a, flyerPending_[i].ids, VOXEL_M);
+            });
+        for (auto &t : ts) t.join();
+        flyerMeshMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+    int done = 0;
+    for (size_t i = 0; i < n; ++i) {
+        PendingFlyer &pf = flyerPending_[i];
+        if (finishFlyer(pf.a, meshes[i], std::move(pf.priv), pf.keepVoxels, pf.what, pf.ids) >= 0) ++done;
+        else std::fprintf(stderr, "v2: deferred flyer %s did not build -- every index after it is off by one\n", pf.what.c_str());
+    }
+    flyerPending_.clear();
+    return done;
+}
+
+int World::finishFlyer(VoxAsset &a, const VoxMesh &mesh, std::vector<std::pair<uint8_t, MaterialLook>> &&priv,
+                       bool keepVoxels, const std::string &what, const std::vector<uint8_t> &ids) {
+    auto fT = std::chrono::steady_clock::now();
+    const auto fLap = [](std::chrono::steady_clock::time_point &t) {
+        const auto n = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(n - t).count();
+        t = n;
+        return ms;
+    };
     if (mesh.triCount() == 0) {
         std::fprintf(stderr, "v2: flyer %s meshed to nothing -- skipped\n", what.c_str());
         return -1;
@@ -724,6 +809,7 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
     fm.sy = a.sy;
     fm.sz = a.sz;
     if (keepVoxels) fm.vol = a.a;   // see HeldModel::vol
+    fm.ids = ids;                   // see HeldModel::ids
     flyers_.push_back(std::move(fm));
     // -- ...AND A BATCH HANDS ITS BUFFERS BACK AS IT GOES (the boot-time
     //    pass, 2026-09-29) --------------------------------------------
@@ -739,14 +825,44 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
         syncPoint();
     }
 
-    if (sx) *sx = a.sx;
-    if (sy) *sy = a.sy;
-    if (sz) *sz = a.sz;
     // The band has to exist in the structure from the next rebuild on --
     // see the note over kFlyerInstances. On the FIRST model only: the band
     // is the same size whatever is loaded into it.
     if (flyers_.size() == 1) rebuildTlas();
     return int(flyers_.size()) - 1;
+}
+
+int World::cloneFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz) {
+    if (base < 0 || base >= int(flyers_.size()) || mesh.triCount() == 0) return -1;
+    HeldModel fm;
+    fm.matBase = flyers_[size_t(base)].matBase;   // the base's table -- it lays the private entries
+    fm.ids = flyers_[size_t(base)].ids;
+    fm.tri = pool_.upload(ctx_, mesh.tri);
+    fm.triCount = mesh.tri.size();
+    // RECORDED, NOT BUILT: buildBlas is the load path (a forced drain and two blocking submits -- from a
+    // running frame that has taken the device out) and cost ~15 ms a blow; this is the chips' build, its
+    // compaction dropped so no late copy can land over a newer blow's mesh
+    fm.blas = recordLooseBuild(mesh);
+    if (!fm.blas.valid()) {
+        if (fm.tri != TriPool::kInvalid) pool_.release(fm.tri, fm.triCount);
+        return -1;
+    }
+    fm.sx = sx, fm.sy = sy, fm.sz = sz;
+    flyers_.push_back(std::move(fm));
+    return int(flyers_.size()) - 1;
+}
+
+void World::replaceFlyerMesh(int model, const VoxMesh &mesh) {
+    if (model < 0 || model >= int(flyers_.size()) || mesh.triCount() == 0) return;
+    HeldModel &fm = flyers_[size_t(model)];
+    RetiredMesh r;
+    r.frame = frameNo_ + kFlyerReleaseFrames;   // every instance re-reads its model by then
+    r.tri = fm.tri, r.triCount = fm.triCount;
+    r.blas = std::move(fm.blas);
+    flyerMeshRetire_.push_back(std::move(r));
+    fm.tri = pool_.upload(ctx_, mesh.tri);
+    fm.triCount = mesh.tri.size();
+    fm.blas = recordLooseBuild(mesh);   // see cloneFlyerMesh
 }
 
 void World::reserveAsHeadroom(uint64_t bytes) {

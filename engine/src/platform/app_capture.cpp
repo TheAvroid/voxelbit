@@ -217,9 +217,11 @@ bool ForestApp::applyMouseLook() {
     // Wrapped rather than left to grow: a long session spinning one way
     // otherwise walks yaw into the thousands, where a float's steps get
     // coarse enough to make the turn visibly notchy.
-    yaw_ = fmodf(yaw_ + rx * opt_.sensitivity, 360.0f);
+    // (slower by the sights' zoom -- the same mouse move crosses the same part of the screen)
+    const float sens = opt_.sensitivity / adsZoom();
+    yaw_ = fmodf(yaw_ + rx * sens, 360.0f);
     if (yaw_ < 0.0f) yaw_ += 360.0f;
-    pitch_ = clampf(pitch_ + ry * opt_.sensitivity, -89.0f, 89.0f);
+    pitch_ = clampf(pitch_ + ry * sens, -89.0f, 89.0f);
     moving_ = true;
     return true;
 }
@@ -369,22 +371,58 @@ bool ForestApp::processInput(float dt) {
     if (opt_.shotWalk) {
         static const float kWalkMps = std::getenv("V2_WALK_MPS") ? float(std::atof(std::getenv("V2_WALK_MPS"))) : 0.0f;
         static bool began = false;
-        static float wx = 0, wz = 0, wdx = 0, wdz = 0;
+        // IN WORLD METRES, not local: the streamed ground re-bases the local frame
+        // every kRebaseM, and a local line kept here ran away past it -- each
+        // frame put the player back where the OLD frame had them, a re-base again,
+        // thousands of km in a 300 m/s test (2026-10-10)
+        static double wx = 0, wz = 0;
+        static float wdx = 0, wdz = 0;
         // V2_WALK_AFTER=<frames>: stand that long first -- the load's settling
         // and the walk measured apart (2026-10-06 lows pass)
         static const int kWalkAfter = std::getenv("V2_WALK_AFTER") ? std::atoi(std::getenv("V2_WALK_AFTER")) : 0;
         static int walkFrames = 0;
         if (kWalkMps > 0.0f && ++walkFrames > kWalkAfter) {
-            if (!began) began = true, wx = player_.pos.x, wz = player_.pos.z, wdx = flat.x, wdz = flat.z;
-            wx += wdx * kWalkMps * dt;
-            wz += wdz * kWalkMps * dt;
-            player_.pos = Vec3(wx, walkGroundM(groundWorld(), wx, wz), wz);
+            const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+            if (!began) began = true, wx = double(player_.pos.x) + ox, wz = double(player_.pos.z) + oz, wdx = flat.x, wdz = flat.z;
+            // ROUND THE TRUNKS, NOT THROUGH THEM (2026-10-10, user: "your running into
+            // trees"): the heading turns 30 degrees at a time until the next step is
+            // clear of every trunk, and eases back to the starting heading once it is
+            static float bdx = 0.0f, bdz = 0.0f;
+            if (bdx == 0.0f && bdz == 0.0f) bdx = wdx, bdz = wdz;
+            {
+                const float step = kWalkMps * dt, body = 0.45f;
+                float best = 0.0f;
+                bool clear = false;
+                for (int k = 0; k < 13 && !clear; ++k) {
+                    const float ang = (k == 0 ? 0.0f : (k & 1 ? 1.0f : -1.0f) * float((k + 1) / 2) * 0.5236f);
+                    const float c = std::cos(ang), s = std::sin(ang);
+                    // turn from the STARTING heading, so the walk keeps its line through the trees
+                    const float tx = bdx * c - bdz * s, tz = bdx * s + bdz * c;
+                    if (!trees_.trunkAt(wx + double(tx * step * 4.0f), wz + double(tz * step * 4.0f), body)) {
+                        best = ang, clear = true;
+                    }
+                }
+                const float c = std::cos(best), s = std::sin(best);
+                const float ndx = bdx * c - bdz * s, ndz = bdx * s + bdz * c;
+                wdx += (ndx - wdx) * 0.35f, wdz += (ndz - wdz) * 0.35f;
+                const float l = std::sqrt(wdx * wdx + wdz * wdz);
+                if (l > 1e-4f) wdx /= l, wdz /= l;
+            }
+            wx += double(wdx * kWalkMps * dt);
+            wz += double(wdz * kWalkMps * dt);
+            const float lx = float(wx - ox), lz = float(wz - oz);
+            // V2_WALK_ALT=<m>: the same line FLOWN that high over the ground (a TEST knob:
+            // 2026-10-10, "when flying really fast over the terrain, chunks seem to go missing")
+            static const float kWalkAlt = std::getenv("V2_WALK_ALT") ? float(std::atof(std::getenv("V2_WALK_ALT"))) : 0.0f;
+            player_.pos = Vec3(lx, walkGroundM(groundWorld(), lx, lz) + kWalkAlt, lz);
         }
     }
     clampToStage();
     clampToLevel();
+    holdInDome();   // the Kebler prototype's dome -- after every move, the scripted walk included
     tickButtons(dt);
     pos_ = player_.eyePosition();
+    tickCamPath();   // --cam-path owns the eye, after everything that moves the body
 
     // -- THE TWO BARS -------------------------------------------------
     //
@@ -480,6 +518,15 @@ bool ForestApp::processInput(float dt) {
     // A LANDING is the step the loop could never make: the vertical speed
     // on the frame before touching down picks its weight, from a hop (4 m/s,
     // silent -- a normal step covers it) to a 14 m/s drop.
+    // V2_MUSH_LOG=1 (a MEASURING switch, 2026-10-11): each mushroom bounce, sound or no sound
+    static const bool kMushLog = std::getenv("V2_MUSH_LOG") != nullptr;
+    static int mushLogged = 0;
+    if (kMushLog && player_.bounceCount() != mushLogged) {
+        mushLogged = player_.bounceCount();
+        std::printf("[mush] BOUNCE %d  chain %.2f  vy %.1f m/s at %.1f %.1f %.1f\n", mushLogged, double(player_.bounceChain()),
+                    double(player_.vy), double(player_.pos.x), double(player_.pos.y), double(player_.pos.z));
+        std::fflush(stdout);
+    }
     if (feet_.ready()) {
         const Vec3 at = player_.pos;
         const float dx = at.x - stepLastX_, dz = at.z - stepLastZ_;
@@ -1501,6 +1548,79 @@ void ForestApp::checkDemodulation(Falcor::RenderContext *ctx) {
     const bool pass = meanRel < 0.005 && worst < 0.05;
     std::printf("  %s\n", pass ? "PASS -- the split is lossless"
                                 : "FAIL -- demodulation is not inverting");
+}
+
+// -- --cam-path FILE: A SCRIPTED CAMERA (2026-10-11, user: "create me a 1 minute
+// game trailer"). One key a line, '#' starts a comment:
+//     t  x  z  y  yaw  pitch
+// t in seconds of VIDEO -- the recorder's own clock, so a slow frame cannot
+// stretch a move -- x/z in WORLD metres (the DEM centred on 0, not local), y an
+// elevation ASL ("2050") or metres over the ground under that key ("g12", read
+// from the DEM tiles so a far key needs nothing streamed). A Hermite spline
+// through the keys, one-sided tangents at the ends, so a two-key shot is a
+// straight line at constant speed. The BODY is flown along it, so the ground
+// streams round the camera as it would round a player. Held at the first key
+// until the take starts and at the last once it has ended. Cinema is switched
+// on with it: no hand, no crosshair.
+void ForestApp::tickCamPath() {
+    if (opt_.camPath.empty() || !clip_.ok) return;
+    struct Key { double t, x, z, y, yaw, pitch; bool agl; };
+    static std::vector<Key> keys;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        if (FILE *f = std::fopen(opt_.camPath.c_str(), "r")) {
+            char line[256];
+            while (std::fgets(line, sizeof line, f)) {
+                if (char *h = std::strchr(line, '#')) *h = 0;
+                Key k{};
+                char ys[32] = {};
+                if (std::sscanf(line, "%lf %lf %lf %31s %lf %lf", &k.t, &k.x, &k.z, ys, &k.yaw, &k.pitch) != 6) continue;
+                k.agl = ys[0] == 'g';
+                k.y = std::atof(ys + (k.agl ? 1 : 0));
+                keys.push_back(k);
+            }
+            std::fclose(f);
+        }
+        DemTiles *tiles = clip_.demTilesForMesh();
+        for (size_t i = 0; i < keys.size(); ++i) {
+            Key &k = keys[i];
+            k.y = k.agl ? double(tiles->heightM(k.x, k.z)) + k.y : k.y - double(tiles->datum);
+            if (i) {   // the short way round
+                while (k.yaw - keys[i - 1].yaw > 180.0) k.yaw -= 360.0;
+                while (k.yaw - keys[i - 1].yaw < -180.0) k.yaw += 360.0;
+            }
+        }
+        std::printf("v2: cam-path %s -- %zu keys, %.1f s\n", opt_.camPath.c_str(), keys.size(),
+                    keys.empty() ? 0.0 : keys.back().t);
+        std::fflush(stdout);
+        if (!cinema_ && !keys.empty()) toggleCinema();
+    }
+    if (keys.empty()) return;
+    const size_t n = keys.size();
+    double t = recorder_.recording() ? recorder_.elapsed() : (recStarted_ ? keys.back().t : keys.front().t);
+    t = std::clamp(t, keys.front().t, keys.back().t);
+    size_t i = 0;
+    while (i + 2 < n && t > keys[i + 1].t) ++i;
+    const size_t j = std::min(i + 1, n - 1);
+    const double h = keys[j].t - keys[i].t, u = h > 0.0 ? (t - keys[i].t) / h : 0.0;
+    auto tangent = [&](size_t k, double Key::*m) {
+        const size_t lo = k ? k - 1 : k, hi = std::min(k + 1, n - 1);
+        const double dt = keys[hi].t - keys[lo].t;
+        return dt > 0.0 ? (keys[hi].*m - keys[lo].*m) / dt : 0.0;
+    };
+    auto at = [&](double Key::*m) {
+        const double u2 = u * u, u3 = u2 * u;
+        return (2 * u3 - 3 * u2 + 1) * keys[i].*m + (u3 - 2 * u2 + u) * h * tangent(i, m) +
+               (-2 * u3 + 3 * u2) * keys[j].*m + (u3 - u2) * h * tangent(j, m);
+    };
+    Vec3 eye(float(at(&Key::x) - clip_.originX), float(at(&Key::y)), float(at(&Key::z) - clip_.originZ));
+    eye.y = std::max(eye.y, clip_.topAt(eye.x, eye.z) + 0.5f);   // never inside the ground
+    player_.fly = true;
+    player_.pos = eye - (player_.eyePosition() - player_.pos);
+    pos_ = eye;
+    yaw_ = float(std::fmod(at(&Key::yaw) + 720.0, 360.0));
+    pitch_ = clampf(float(at(&Key::pitch)), -89.0f, 89.0f);
 }
 
 }  // namespace v2

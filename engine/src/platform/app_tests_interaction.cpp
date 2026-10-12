@@ -4366,6 +4366,12 @@ bool ForestApp::chopNearestTree(float *trunkX, float *trunkZ, int *bodySlot) {
     // file already carries the same note twice; here is the third time.
     std::vector<Solid> around;
     world_.collidersNear(player_.pos, 120.0f, &around);
+    // THE STREAMED WOOD (2026-10-11): its trees are TreeStream's, streamed in round the spawn first
+    if (clip_.ok) {
+        for (int i = 0; i < 40; ++i) trees_.update(clip_, player_.pos, world_);
+        trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 80.0f, clip_.originX,
+                          clip_.originZ, clip_.datumY, &around);
+    }
     const Solid *tree = nullptr;
     float best = 1e30f;
     // WHICH KIND OF PLACEMENT TO FELL (V2_FELL_KIND, default 0 = a tree).
@@ -4388,7 +4394,8 @@ bool ForestApp::chopNearestTree(float *trunkX, float *trunkZ, int *bodySlot) {
     // seems to happen when hitting the big trees with the axe").
     static const bool fellBiggest = std::getenv("V2_FELL_BIGGEST") != nullptr;
     for (const Solid &s : around) {
-        if (s.modelKind != fellKind || !s.vol || s.hx <= 0.0f) continue;
+        const bool streamed = s.ownerChunk == World::kStreamTreeOwner && fellKind == 0;
+        if (!streamed && (s.modelKind != fellKind || !s.vol || s.hx <= 0.0f)) continue;
         if (fellModel >= 0 && int(s.modelIndex) != fellModel) continue;
         const float dx = s.cx - player_.pos.x, dz = s.cz - player_.pos.z;
         const float key = fellBiggest ? -float(s.msx) * float(s.msz) * (s.top - s.baseY) : dx * dx + dz * dz;
@@ -4415,22 +4422,24 @@ bool ForestApp::chopNearestTree(float *trunkX, float *trunkZ, int *bodySlot) {
     // off it, so the box centre can be five metres from the wood -- the
     // same trap the placement fell into. The trunk is where the model is
     // solid at its own row zero, which is its underside.
-    double bx = 0.0, bz = 0.0;
-    long nb = 0;
-    for (int mz = 0; mz < int(so.msz); ++mz)
-        for (int mx = 0; mx < int(so.msx); ++mx)
-            if (solidVoxel(so, mx, 0, mz)) {
-                bx += double(mx) + 0.5;
-                bz += double(mz) + 0.5;
-                ++nb;
-            }
-    if (!nb) {
-        std::printf("  the model has nothing at its base\n");
-        return false;
+    const bool streamedTree = so.ownerChunk == World::kStreamTreeOwner;
+    float wx = so.cx, wz = so.cz;   // a streamed tree's trunk IS its lidar point
+    if (!streamedTree) {
+        double bx = 0.0, bz = 0.0;
+        long nb = 0;
+        for (int mz = 0; mz < int(so.msz); ++mz)
+            for (int mx = 0; mx < int(so.msx); ++mx)
+                if (solidVoxel(so, mx, 0, mz)) {
+                    bx += double(mx) + 0.5;
+                    bz += double(mz) + 0.5;
+                    ++nb;
+                }
+        if (!nb) {
+            std::printf("  the model has nothing at its base\n");
+            return false;
+        }
+        solidWorldSpace(so, float(bx / double(nb)) * VOXEL_M, float(bz / double(nb)) * VOXEL_M, &wx, &wz);
     }
-    float wx = 0.0f, wz = 0.0f;
-    solidWorldSpace(so, float(bx / double(nb)) * VOXEL_M, float(bz / double(nb)) * VOXEL_M,
-                    &wx, &wz);
     std::printf("  trunk at (%.1f, %.1f)\n", wx, wz);
     // SWEPT ACROSS THE TRUNK, not drilled into it. Every blow from the
     // same point along the same ray eats a TUNNEL through the wood, and a
@@ -4446,7 +4455,8 @@ bool ForestApp::chopNearestTree(float *trunkX, float *trunkZ, int *bodySlot) {
         const float v = e ? float(std::atof(e)) : 0.0f;
         return v > 0.0f ? v : 0.35f;
     }();
-    const float cutY = so.baseY + minf(1.2f, cutFrac * (so.top - so.baseY));
+    // (a streamed tree's base is planted 0.5 m under its ground -- the cut is a metre over the ground)
+    const float cutY = streamedTree ? so.baseY + 0.5f + 1.0f : so.baseY + minf(1.2f, cutFrac * (so.top - so.baseY));
     // -- ANYTHING BUT A TREE IS CUT THE WAY THE SWING CUTS IT -----------
     //
     // (user 2026-09-23: "when cutting a mushroom down from its stem, it
@@ -4463,7 +4473,7 @@ bool ForestApp::chopNearestTree(float *trunkX, float *trunkZ, int *bodySlot) {
     //
     // And the player stands where the blows come from, as a player would,
     // rather than inside the thing being cut -- the bite flies to the eye.
-    const bool asSwing = so.modelKind != 0;
+    const bool asSwing = so.modelKind != 0 && !streamedTree;   // a streamed tree is a tree (modelKind -1: not decor)
     const bool soft = so.bouncy || so.modelKind == 7 || so.modelKind == 8;
     if (asSwing) player_.placeOnGround(walkWorld(), wx + 2.5f, wz);
     // THE WIND-UP, as the swing has it: the first blow's homework is done
@@ -4488,6 +4498,31 @@ bool ForestApp::chopNearestTree(float *trunkX, float *trunkZ, int *bodySlot) {
         if (!world_.carveModel(so, eye, dir, 5.0f, kDigRadiusVox, &spoilVol_, &spoilN_,
                                &spoilAt_, &spoilYaw_))
             continue;
+        // THE CHIP AGAINST ITS TREE (user 2026-10-11: "the chunk when taken out by the axe, it then falls
+        // through the tree"): the first blow's chip spawned as the swing spawns it, a second of physics,
+        // then where it is and how much of it is inside the tree (debrisInStump reads a worked tree)
+        if (streamedTree && blows == 0) {
+            const Vec3 kStill{0.0f, 0.0f, 0.0f};
+            const int chip = world_.spawnDebris(physics_, spoilVol_, spoilN_, spoilAt_, kStill, kStill, simMs_, spoilYaw_, &so,
+                                                kDebrisWood);
+            Vec3 p0{0, 0, 0};
+            float q0[4] = {0, 0, 0, 1};
+            const bool have = chip >= 0 && world_.debrisPose(chip, &p0, q0);
+            for (int f = 0; f < 60; ++f) {
+                maybeRebuildGroundPatch();
+                physics_.step(1.0f / 60.0f);
+                simMs_ += 1000.0 / 60.0;
+                world_.updateDebris(physics_, player_.eyePosition(), simMs_,
+                                    [&](float x, float z) { return player_.surfaceAt(walkWorld(), x, z); });
+            }
+            Vec3 p1{0, 0, 0};
+            float q1[4] = {0, 0, 0, 1};
+            if (have && world_.debrisPose(chip, &p1, q1))
+                std::printf("  chip     slot %d born at y %.2f, 1 s later y %.2f (fell %.2f m), %d of its voxels inside the tree\n",
+                            chip, double(p0.y), double(p1.y), double(p0.y - p1.y), world_.debrisInStump(chip));
+            else
+                std::printf("  chip     slot %d -- %s\n", chip, have ? "gone within the second (absorbed?)" : "not spawned");
+        }
         down = world_.fellTree(physics_, so, dir, simMs_);
         if (!asSwing) continue;
         // AT A PLAYER'S PACE: the last blow's bite has had time to fall and

@@ -254,6 +254,12 @@
     Soundscape scape_;
     Soundscape::Place scapeAt_;
     float scapeProbeAt_ = 1.0f;   // due on the first frame
+    // HOW WOODED IT IS ON THE STREAMED GROUND (Lake Tahoe, 2026-10-11): the facade's
+    // standDensity is 0 everywhere, so forestGain read no woods under the lidar pines
+    // and the bird bed never played. Counted from the crowns the perch gather already
+    // fetches (app_frame), 0..1; forestGain answers this when clip_.ok.
+    float streamWoods_ = 0.0f;
+    int streamCrowns_ = 0;        // grown trees within kWoodsM at the last gather (V2_SCAPE_WHY)
     // THE GRASS UNDERFOOT -- v1's sound/footsteps/grass.mp4, the same looping
     // element faded by gain. See the footstep block in app_capture.inl.
     vb::Ambience steps_;
@@ -531,6 +537,13 @@
     // The water panel, its own capture memory, and one bool per term. All on:
     // the panel subtracts, it does not build the water up from nothing.
     bool waterPanelOpen_ = false;
+    float windBoxY_ = 300.0f;   // where [L]'s wind box sits: under the water panel (app_gui)
+    float lifeBoxY_ = 400.0f;   // ...and the life box, under the wind's
+    float worldBoxY_ = 500.0f;  // ...and the world box, under the life's
+    bool lifeShown_ = true;     // the life switch as the bands last saw it (app_frame)
+    bool lakeShown_ = false;    // ...and the lake's fish (app_frame: life and water both on)
+    bool frogsShown_ = false;   // ...and the frogs on its banks (app_frame, the streamed map)
+    bool clipRepaintWas_ = false;   // the ground was repainting last frame (app_frame: the lake re-measures after)
     // [K] -- the stack badge's four numbers. See the panel.
     bool stackPanelOpen_ = false;
     bool stackPanelForce_ = true;
@@ -874,8 +887,10 @@
     // Where the wood was when U was pressed -- see the handler.
     Vec3 woodPos_{0, 0, 0};
     bool arcadeLifeHidden_ = false;   // the life bands were switched off for the arcade -- see arcadeLife
+    bool streamLifeSet_ = false;      // the streamed world's species set was given -- see streamLife
     float woodYaw_ = 0.0f, woodPitch_ = 0.0f;
     bool woodFly_ = false;
+    bool smoothWater_ = false;   // [\] / --smooth-water: the FFT lake as a smooth surface -- see app_frame.cpp
     std::vector<Solid> perches_;  // trees a songbird may sit in -- see the note at its update
     // Where seeds have to come back out of the ground this frame -- see the
     // till revert. Cleared every tick; empty on all but a handful of them.
@@ -975,6 +990,34 @@
     // where the player starts, and respawns, with no ground under them
     // (VoxelTerrain::groundless, 2026-10-09)
     static constexpr float kSpawnAirM = 60.0f;
+    // THE STREAMED GROUND (world/clipground.h) -- the streaming test
+    ClipGround clip_;
+    TreeStream trees_;   // the lidar trees, by region (world/treestream.h)
+    GroundMesh gmesh_;   // ...and its triangles for the bounce and sun rays (world/groundmesh.h)
+    float spawnAir_ = kSpawnAirM;   // V2_SPAWN_AIR, a test knob
+    double clipLogT_ = 0.0;
+    int clipRebases_ = 0;
+    void tickClip(Falcor::RenderContext *ctx);
+    // -- THE DOME (the Kebler prototype, user 2026-10-10: "put a hexagon dome
+    //    around the area so the player cant leave"; the hex-panel dome is the one
+    //    piece kept from b2aeb410). Centred on the data's middle at its LOWEST
+    //    ground, so the whole dome stands over the place; drawn by the tone map
+    //    (domeCover), and the body is held inside it (holdInDome). Its centre is
+    //    kept in WORLD metres: the local frame re-bases every kRebaseM.
+    static constexpr float kDomeSkinM = 0.5f;   // how far inside the surface the body stops
+    double domeWX_ = 0.0, domeWY_ = 0.0, domeWZ_ = 0.0;
+    bool domeOn() const { return opt_.domeRadius > 0.0f && clip_.ok; }
+    Vec3 domeLocal() const {
+        return Vec3(float(domeWX_ - clip_.originX), float(domeWY_), float(domeWZ_ - clip_.originZ));
+    }
+    void tickCamPath();   // --cam-path, platform/app_capture.cpp
+    void holdInDome() {
+        if (!domeOn()) return;
+        const Vec3 c = domeLocal();
+        const Vec3 v = player_.pos - c;
+        const float l = length(v), r = opt_.domeRadius - kDomeSkinM;
+        if (l > r) player_.pos = c + v * (r / l);
+    }
     static constexpr float kShotHeardM = 60.0f;
     int huntAmmo_ = kHuntMag;
     // -- THE LAST RELOAD FRAME --swing-log REPORTED ------------------------

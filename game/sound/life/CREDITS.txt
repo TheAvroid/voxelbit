@@ -174,3 +174,7 @@ jaguar_snarl_1.mp3  <-  "S27-06 Panther and wild boar fight.wav" by craigsmith, 
   Each take: high-passed, the recording's own floor subtracted (noisereduce), band-limited, cut, faded and
   levelled to -18 LUFS. (Freesound's 128 kbps previews were the source.) The panther, a melanistic jaguar,
   speaks with the jaguar's voice.
+frog_ribbit_1..3.mp3  <-  "Frog.ogg" by egomassive, https://freesound.org/s/536759/ (CC0) -- "a single ribbit or croak of
+  a frog". High-passed at 180 Hz, cut to the call, faded, levelled to the other calls' active RMS (~-17.5 dBFS);
+  take 2 resampled 6 % up, take 3 7 % down. (Freesound's HQ preview was the source.) In place of frog_tree /
+  frog_pig, which stay on disk unused (2026-10-11).

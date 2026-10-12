@@ -1,0 +1,14 @@
+voxelbit -- third-party data used by the fly agarics
+====================================================
+
+amanita_0.vox (button), amanita_1.vox (mature), amanita_2.vox (old) were
+voxelised at 10 cm from this scan (tools/bake_amanita.py). The source is
+kept in source/amanita-salt-point.
+
+FLY AGARIC (Sketchfab, Creative Commons Attribution 4.0 -- CC BY 4.0)
+  "Amanita Muscaria" by diffdaff
+  A photogrammetry scan (RealityCapture) of three fly agarics at
+  Salt Point State Park, California.
+  https://sketchfab.com/3d-models/3f157a59d5b24c73ac19e0a357088877
+  Changes: cut from the scanned ground, voxelised, shading lifted from
+  the stems and gills, colours reduced.

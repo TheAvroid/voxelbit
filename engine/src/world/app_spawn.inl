@@ -175,6 +175,21 @@
     // nearest water. False with no tropics (or no beach found).
 
     void chooseSpawn();
+    // A RANDOM SPOT EVERY SPAWN (Lake Tahoe, 2026-10-10, user: "can you spawn me in a random
+    // location on each spawn"; --random-spawn): beside a lidar tree picked at random from the
+    // .vbtrees -- so always in the scanned wood, with everything in it -- 2.5-6 m off its
+    // trunk, on dry ground no steeper than ~30 degrees, facing anywhere. Sets opt_.camX/camZ
+    // (LOCAL, the streamed ground's origin taken off) and opt_.yaw; false if none was found.
+    bool pickRandomSpawn();
+    // ...BUT A LAUNCH PICKS UP WHERE YOU LEFT OFF (user 2026-10-10: "when I start the game
+    // make sure the game remembers the last position it was at"): the feet's WORLD position,
+    // yaw and pitch, beside the settings (voxelbit-lastpos.txt), every ~10 s and at exit;
+    // read back at launch for the same map. A respawn still rolls a new random spot.
+    bool resumeLastPos();
+    void saveLastPos();
+    int lastPosTick_ = 0;
+    bool resumeFly_ = false;   // resumeLastPos: the player was flying, at resumeY_ (feet, world y)
+    float resumeY_ = 0.0f;
 
     // A spawn inside a trunk is a spawn you cannot walk out of: a tree is a
     // wall at every height, so the collision resolver has nowhere to push you.

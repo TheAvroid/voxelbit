@@ -64,6 +64,8 @@ bool Particles::load(World &world, Tracer *tracer) {
     world.noteHeldMtl(sparkMtl_);
     world.noteHeldMtl(redMtl_);
     world.noteHeldMtl(smokeMtl_);
+    // lights: no model's colour may land on them (Palette::setNoShare)
+    world.palette.setNoShare(sparkMtl_), world.palette.setNoShare(redMtl_), world.palette.setNoShare(smokeMtl_);
     if (spark_ < 0) {
         std::fprintf(stderr, "v2: the spark model would not load -- no sparks\n");
         return false;

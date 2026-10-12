@@ -1,0 +1,428 @@
+// ---------------------------------------------------------------------------
+// treestream.h -- THE LIDAR TREES, STREAMED BY REGION (user 2026-10-09: "Bring
+// back the tree models. Give each region a block of tree instance slots, filled
+// and freed as you move. Rebuild the TLAS once per region change").
+//
+// The trees are the strip's lidar crowns (forest.vbtrees: x, z in the DEM's own
+// sample grid, height, crown radius), bucketed into kRegionM squares at load.
+// Every region within kRadiusM of the eye is ACTIVE and owns one contiguous
+// block of the World's tree band (kSlots slots, first-fit); a region that
+// leaves gives its block back. Each tree is drawn as the nearest of pinegen's
+// 50 live pines by height and crown, standing on the streamed ground
+// (ClipGround), turned a quarter by its own hash. The band changes only when a
+// region comes or goes (or the origin re-bases): one top-level rebuild then.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include "world/world.h"
+#include "world/world_wind.h"   // TreeStream::sway reads the Flow wind
+
+#include <atomic>
+#include <climits>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace v2 {
+
+struct ClipGround;
+struct CanopyCrown;
+
+struct TreeStream {
+    static constexpr float kRegionM = 256.0f;
+    static constexpr float kRadiusM = 2400.0f;   // a region whose middle is within this is drawn (doubled 2026-10-09)
+    // ...AS FAR AS THE SLOTS GO (the Kebler prototype, 2026-10-10): its lidar is
+    // ~170 crowns a hectare -- 2400 m of it is ~3 M trees, six times the band. The
+    // radius is set at load from the density (radius_, V2_TREE_RADIUS overrides).
+    float radius_ = kRadiusM;
+    static constexpr int kSlots = 524288;          // 4x the area: 4x the slots
+    static constexpr int kFillsPerUpdate = 6;      // regions filled a frame, nearest first (a 256 m step brings ~60)
+    uint32_t regionTick_ = 0, lastPublish_ = 0;    // see update: the regions' slots go up every kRegionEvery-th frame
+    std::vector<std::pair<int, int>> pendDirty_;   // ...written since, not yet handed to the World
+    bool pendAll_ = false;
+
+    // -- THE LIDAR SHRUBS (the Kebler prototype, 2026-10-10, user: "what about the
+    //    bushes from the lidar?"): <name>.vbshrubs (tools/lpc2trees --layer shrubs),
+    //    a second layer streamed the same way to a shorter radius (V2_SHRUB_RADIUS,
+    //    600 m), drawn as shrubgen's Colorado set by LANDFIRE's type there. Its slots
+    //    come FIRST in the band (so a band with no shrubs costs nothing): call this
+    //    BEFORE load().
+    static constexpr int kShrubSlots = 65536;
+    // V2_SHRUB_SLOTS=<n>: a MEASURING switch -- the shrub layer's slots (2026-10-11, the perf pass)
+    static int shrubSlots() {
+        static const int n = std::getenv("V2_SHRUB_SLOTS") ? std::max(256, std::atoi(std::getenv("V2_SHRUB_SLOTS"))) : kShrubSlots;
+        return n;
+    }
+    static constexpr float kShrubRadiusM = 600.0f;
+    // -- v1.6's FLOWERS (the Lake Tahoe build, 2026-10-10, user: "can you redo the
+    //    flowers. v1.6 flowers were fine"): plantgen's six real models -- shooting
+    //    star, pussypaws, penstemon, lupine, mule's ears, paintbrush -- instanced on
+    //    the ground as v1.6 did, not coloured tips on grass blades. The lidar cannot
+    //    see a flower, so each 256 m region grows its own when it first comes near,
+    //    from the cover: the green meadows thickest, the aspens' floor, the dry
+    //    meadows, the odd sunny opening in the woods -- in colonies of one or two
+    //    kinds (genFlowers). Their slots lead the band; call this FIRST.
+    static constexpr int kFlowerSlots = 32768;
+    static constexpr float kFlowerRadiusM = 140.0f;
+    // -- THE BOULDERS AS BODIES (user 2026-10-11: "overhaul the rocks. they need to resemble rocks
+    //    as their own bodies. currently they seem to just be glued to the flore") -----------------
+    // <name>.vbboulders (tools/rock2boulders: every free-standing lidar rock -- its middle, long and
+    // short side, heading, height), each drawn as the nearest-fitting of stonegen's boulder library
+    // (generateBoulderLibrary), turned a quarter so its long side runs as the rock's does, its ground
+    // line on the lowest ground under it; never swaying. The terrain keeps only the outcrops then
+    // (<name>.vboutcrops -- ClipGround), and the walk stands on the bodies (rockTopVox). A layer of
+    // its own after the trees' slots, streamed by region as they are. Call AFTER load().
+    static constexpr int kRockSlots = 131072;
+    static constexpr float kRockRadiusM = 820.0f;   // ~where the terrain's own rocks ended (clip levels 0..3)
+    bool loadRocks(const std::string &path, std::string *err);
+    // -- THE FLY AGARICS (user 2026-10-11: "find me some high quality red mushrooms on the internet"
+    //    -> "voxelize it and spread it around the pine forest" + "make sure it obeys foilage sway") ----
+    // A real scan (diffdaff's, Salt Point CA; tools/bake_amanita.py) of a button, a mature plate and an
+    // old one, baked to plantgen's three mushroom boxes: game/assets/foilage/amanita/amanita_<age>.vox
+    // (V2_MUSHROOM_GEN=1: plantgen's grown fly agaric). The lidar cannot see a mushroom, so each region
+    // grows its own when it first comes near -- from the lidar CONIFERS: the fly agaric lives on their
+    // roots, so its troops fruit in arcs under a tree's drip line (genMushrooms). Their slots END the
+    // band: call this LAST (after loadRocks). Sway: the plants' wind (sway), off with it.
+    // ...REPLACED THE SAME DAY (user: "could you actually just procedurally generate organic red mushroom
+    // with lots of variety between them" + "also generate brown mushrooms as well"): plantgen's plShroomRaw
+    // -- fly agaric, spring king, slippery jack, honey tuft, many variants each by age (genMushrooms).
+    static constexpr int kMushSlots = 16384;
+    static constexpr float kMushRadiusM = 160.0f;
+    void enableMushrooms(const std::string &dir);
+    // v1.6's MUSHROOM BOUNCE (user 2026-10-11: "make sure to also import the mushroom bounce mechanics
+    // from v1.6"): every drawn mushroom within radiusM of WORLD (wx, wz) as v1.6's world_far made one --
+    // standable, BOUNCY, its own voxel tops (colTop) the surface -- appended to `out`, LOCAL metres.
+    // The walk's landing then throws you up, the chain compounding (Player::kBounceGain).
+    void mushroomsNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Solid> *out) const;
+    // the tallest rock body's top over WORLD (wx, wz), 10 cm voxels above the datum -- INT_MIN for none.
+    // Any thread: it reads a snapshot of the rocks round the eye (update rebuilds it).
+    int rockTopVox(double wx, double wz) const;
+    void enableFlowers();
+    bool loadShrubs(const std::string &path, double offX, double offZ, std::string *err);
+    // forest.vbtrees: world = file + (offX, offZ)
+    bool load(const std::string &path, double offX, double offZ, std::string *err);
+    // the pine models (pinegen), once
+    void loadModels(World &world);
+    // THE FAR FOREST'S CROWNS (ClipGround::canopyCrowns, 2026-10-11): every lidar crown in a
+    // WORLD rectangle. Read-only over the regions load() made, so the clipmap's worker may ask.
+    void canopyIn(double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) const;
+    // Once a frame: regions in and out by the eye (LOCAL) and the ground's origin;
+    // true when the band changed (the World rebuilds the top level)
+    bool update(ClipGround &ground, const Vec3 &eye, World &world);
+
+    bool ok = false;
+    float radius() const { return radius_; }
+    // -- THE TRUNKS ARE SOLID (the Kebler prototype, user 2026-10-10: "your running
+    //    into trees by the way") -- every drawn tree's trunk as a v1.6 Solid: a disc
+    //    ~1.2% of its height across (8..60 cm), standing to half its height (the
+    //    crown above walks through, as v1.6's leaves do). An 8 m grid of the drawn
+    //    trees, kept with their regions, so a 6 m ask looks at a handful.
+    // the trunks within radiusM of WORLD (wx, wz), appended to `out` in LOCAL metres
+    void trunksNear(double wx, double wz, float radiusM, double originX, double originZ, float datumY,
+                    std::vector<Solid> *out) const;
+    // ...THE WHOLE TREE, for the perched birds (2026-10-10, the hummingbird): each drawn
+    // pine as a Solid with its model's column tops, corner and turn (solidColumnTop) and
+    // its full height -- not for collision, which keeps trunksNear
+    void crownsNear(double wx, double wz, float radiusM, double originX, double originZ, float datumY,
+                    std::vector<Solid> *out) const;
+    // -- THE WIND IN THEM (2026-10-10, user: "can you also port v1.6 wind from nvidia flow") --
+    // v1.6's tree sway, for the streamed wood: every drawn tree within kSwayM of the eye (every
+    // species -- "all trees" means all of them -- to v1.6's 150 m), a spring per tree pushed
+    // by the Flow wind sampled at its crown, plus the tree's own rock along the wind at
+    // 0.30-0.55 Hz (slower the taller), the gusts arriving tree by tree as Flow carries them.
+    // SMOOTH, the rule: the whole tree leans from its base (World::swayTrees), never steps.
+    // Once a frame, before the refit; `eye` in LOCAL metres. V2_TREE_SWAY=0 turns it off.
+    void sway(World &world, const Vec3 &eye, double originX, double originZ, float datumY, const WindField::View &wind,
+              float dt);
+    int swaying = 0;   // trees moved by the last sway
+    // LIVE SWITCHES ([L]'s wind box, app_frame): the trees (their lean and crown kits), and the shrubs
+    // and flowers. A group switched off has its kits closed and stands up straight the next frame.
+    bool treeSwayOn = false, plantSwayOn = false;
+    // WHICH LAYERS STREAM IN ([L]'s WORLD box, 2026-10-11): a layer not shown wants no region, so the
+    // next update gives every one of its blocks back -- and fills them again when it is shown
+    void setShown(bool trees, bool shrubs, bool flowers, bool rocks, bool mushrooms) {
+        shown_[kTreeL] = trees, shown_[kShrubL] = shrubs, shown_[kFlowerL] = flowers, shown_[kRockL] = rocks;
+        shown_[kMushL] = mushrooms;
+    }
+    // -- THE GRASS IN THE WIND, v1.6's WAY (2026-10-11, user: "implement the v1.6 grass sway
+    //    approach") -----------------------------------------------------------------------
+    // Every grass blade within kGrassR of the eye -- read off the clipmap's own level-0 texels,
+    // so the very blades the ground draws -- is an INSTANCE in the GRASS POOL (the band's slots
+    // after the piece pool): a 10 cm column of its length's model, leaning from its root in the
+    // Flow wind (v1.6's downwind ripple under a gust envelope, and its own flutter) through
+    // World::swayTrees like the trees. The walk leaves the disc's blades out (gClip8). Once a
+    // frame, before sway(); `on` false clears it. Returns the disc for the tracer (local x, z,
+    // radius; radius 0 = none).
+    Falcor::float4 grassUpdate(ClipGround &ground, const Vec3 &eye, World &world, const Vec3 &prevailing, float dt,
+                               bool on);
+    int grassBlades = 0;   // instanced now
+    // is a body of radius bodyM at WORLD (wx, wz) inside a trunk (the scripted walk)
+    bool trunkAt(double wx, double wz, float bodyM) const;
+    // -- THE TREES YOU WORK (user 2026-10-11: "import the chunking mechanics from the axe, pick, etc.
+    //    then bring back the tree tilting mechanic. then when the tree falls break it up into chunks
+    //    ... this was all done in v1.6, so just do a clean port") -----------------------------------
+    // A tree is known by its region and its index in it, which outlive the slot it is drawn in. Once
+    // hit it has a HANDLE: its own carved model (World::carveStreamTree) or felled (gone, its trunk
+    // too) -- kept whenever its region streams back in (fill). World asks through World::streamTrees,
+    // which loadModels hooks up. trunksNear's Solids carry the slot (decorSlot, owner
+    // World::kStreamTreeOwner) and the model's placement, so the swing knows which tree it struck.
+    int handleForSlot(int slot);         // the tree drawn in this slot, a handle made if it has none
+    int findHandle(int slot) const;      // ...or -1, making nothing
+    bool regenVoxels(int kind, VoxModel *out) const;   // the kind's voxels again (pinegen / birchgen)
+    void setTreeModel(World &world, int handle, int model);
+    void fellStreamed(World &world, int handle);
+    // -- the measure (the app prints it with the clipmap's)
+    int activeRegions = 0, activeTrees = 0, slotsUsed = 0, changes = 0;
+    int activeShrubs = 0, activeFlowers = 0, activeRocks = 0, activeMushrooms = 0;
+    double updateWorstMs = 0.0;
+
+  private:
+    struct Rec {
+        float x, z, h, r;   // world metres; height and crown radius
+        uint8_t group = 0;  // kConifer / kAspen, from the LANDFIRE map at the trunk (loadSpecies)
+        uint8_t sp = 255;   // a conifer's SPECIES (pinegen's PgKind), from the same map (speciesAt); 255: any
+                            // (a ROCK's: its long side's heading, 0..255 over a half turn)
+        uint8_t aux = 0;    // a ROCK's short side over its long, 0..255 (the record's spare byte)
+    };
+    // THE SPECIES (the Kebler prototype, 2026-10-10): LANDFIRE's existing
+    // vegetation type at each lidar crown picks the model set -- the aspen stands
+    // get birchgen's quaking aspens, everything else pinegen's conifers
+    static constexpr uint8_t kConifer = 0, kAspen = 1;
+    // a shrub's group: kShrubGroup + its shrubgen::CoSpecies
+    static constexpr uint8_t kShrubGroup = 10;
+    static constexpr uint8_t kSierraGroup = 20;   // + shrubgen::SgSpecies (v1.6's Sierra chaparral)
+    static constexpr uint8_t kFlowerGroup = 40;   // + plantgen's flower slot (0..5)
+    static constexpr uint8_t kMushGroup = 50;     // + plantgen's PlShroom species (Kind::species = the variant, by age)
+    // which layer a model group belongs to
+    static constexpr uint8_t kRockGroup = 60;     // a boulder (generateBoulderLibrary)
+    static int layerOfGroup(int g) {
+        return g >= kRockGroup ? kRockL : g >= kMushGroup ? kMushL : g >= kFlowerGroup ? kFlowerL : g >= kShrubGroup ? kShrubL : kTreeL;
+    }
+    bool sierra_ = false;   // the species map has the Sierra's codes (loadSpecies)
+    struct Kind {
+        int group = kConifer;
+        int species = -1;   // pinegen's PgKind for a pine; -1 otherwise
+        int model = -1;
+        float hM = 0.0f, rM = 0.0f;
+        int sx = 0, sy = 0, sz = 0;
+        std::vector<int16_t> colTop;   // the top of each (x, z) column, voxels (0 empty) -- crownsNear
+        // a BOULDER's (generateBoulderLibrary): its footprint's long and short side, the voxels under
+        // its ground line, whether its long side runs along the world's z
+        float lenM = 0.0f, widM = 0.0f;
+        int groundVox = 0;
+        bool alongZ = false;
+        // THE SWAY KIT (v1.6's world_sway.cpp, for the streamed wood): the tree as a fixed
+        // BASE -- the trunk, the lowest boughs, and a core up through the crown -- the full
+        // model's size, so it takes the tree's own slot; and the rest of the crown cut into
+        // <= kKitPieces blocks, each its own model at a voxel offset (x, height, z) in it
+        struct Piece {
+            int model = -1;
+            int ox = 0, oh = 0, oz = 0;   // voxels, in the world model's axes
+            float f = 1.2f, ph = 0.0f;    // its own flutter
+        };
+        int kitBase = -1;
+        std::vector<Piece> pieces;
+        // how to grow its voxels again (regenVoxels): 0 pinegen::pgTree, 1 birchgen::growBirch; -1 none
+        int genKind = -1, genSlot = -1;
+    };
+    std::vector<Kind> kinds_;
+    std::unordered_map<int, int> kindOfModel_;   // World model -> kinds_ index (crownsNear)
+    struct SwayState {
+        float x = 0, z = 0;           // the trunk it belongs to (a slot can be given another tree)
+        float ax = 0, az = 0;         // the spring's lean, metres a metre
+        float vx = 0, vz = 0;
+        float ph = 0, f = 0.4f;       // the rock's phase and frequency
+    };
+    std::unordered_map<int, SwayState> sway_;   // by slot
+    std::vector<int> swayPrev_;                 // the slots last frame's sway moved -- one that stops is stood straight
+    std::vector<uint32_t> swayMark_;            // per slot: the frame that last moved it
+    uint32_t swayFrame_ = 0;
+    std::vector<int> swaySlots_;
+    std::vector<float> swayLx_, swayLz_, swayOx_, swayOz_;
+    // -- THE CROWNS FLUTTER (v1.6: "every tree ... its own ROCK ... and the piece's own
+    //    FLUTTER") -- a tree within kFlutterM opens: its slot takes the kit's base and its
+    //    pieces take a run of the PIECE POOL, the band's first kPieceSlots (ahead of the
+    //    flowers, so the band's length -- and the top level's -- does not grow with it)
+    static constexpr float kPerchMinM = 8.0f;   // a bird perches only in a tree this tall (crownsNear)
+    static constexpr int kKitPieces = 48;
+    static constexpr int kPlantPieces = 28;   // a shrub's kit: v1.6's plant cut (base = bottom quarter)
+    // x4 (user 2026-10-11: "some bushes are not moving with motion sway"): in a thick wood the ~80
+    // trees within kFlutterM took ~3,900 of 4,096 for their crowns, and every shrub that found the pool
+    // full stayed whole and still. With the top level packed (World::treeRuns_) an empty slot costs
+    // a rebuild nothing.
+    // ...x4 AGAIN with the flutter's radius doubled (2026-10-11): four times the area, four times the crowns
+    static constexpr int kPieceSlots = 65536;
+    // THE GRASS POOL (grassUpdate): the band's slots [kPieceSlots, kFrontSlots)
+    // DOUBLED (user 2026-10-11: "double the grass sway circumference"): 15 -> 30 m, the pool x4 --
+    // and BACK TO 15 m the same day (user: "ok put the grass sway back"; measured at their spot,
+    // 3820x1990 FG off: the 30 m disc cost ~2-2.5 ms, camera trace 6.4 vs 4.5 ms with no sway).
+    // V2_GRASS_R=<m> sets a smaller radius for an A/B (the fade scales with it).
+    static constexpr int kGrassSlots = 40960;
+    static constexpr int kFrontSlots = kPieceSlots + kGrassSlots;
+    static constexpr float kGrassR = 15.0f;        // the swaying disc's radius
+    static constexpr float kGrassRecentreM = 1.5f; // ...re-centred when the eye is this far off
+    // the sway fades out between these distances from the EYE -- still well inside the disc
+    // (kGrassStillM + kGrassRecentreM < kGrassR), so the instances meet the walk's blades still
+    static constexpr float kGrassFullM = 8.0f, kGrassStillM = 12.5f;
+    static_assert(kGrassStillM + kGrassRecentreM + 0.5f < kGrassR, "the sway must be gone before the disc's edge");
+    int grassModel_[4][8][4] = {};                 // [length 2..5][the photograph's colour, bits 29..31][green, bits 22..23]
+    bool grassModels_ = false;
+    struct Blade {
+        double wx = 0, wz = 0;   // the column's middle, WORLD m
+        float len = 0;           // m
+        uint32_t h = 0;          // its hash (flutter)
+    };
+    std::vector<Blade> blades_;   // pool slot kPieceSlots + i (len 0: a free slot)
+    std::unordered_map<uint64_t, int> bladeAt_;   // a blade's world column -> its slot, kept while it stays in the disc
+    std::vector<int> bladeFree_;                   // the pool's free slots
+    std::vector<int> grassSlots_;
+    std::vector<float> grassLx_, grassLz_;
+    double grassCx_ = 0.0, grassCz_ = 0.0;   // the disc's centre, WORLD m
+    bool grassLive_ = false;
+    float grassR_ = 0.0f;   // the disc's radius (kGrassR, or less if the pool filled)
+    float grassAcross_ = 0.0f;   // the wave's offset across the wind, carried over re-centres
+    float grassPickT_ = -1.0f, grassClock_ = 0.0f, grassTravel_ = 0.0f, grassHx_ = 1.0f, grassHz_ = 0.0f;
+    // this frame's wind for grassTip (set by grassUpdate): the tip's reach, the fade's distances
+    // from the eye, and the eye (WORLD m)
+    float grassA_ = 0.0f, grassStill_ = 0.0f, grassFull_ = 0.0f;
+    double grassEx_ = 0.0, grassEz_ = 0.0;
+    // THE GRASS'S WIND AT A WORLD POINT: the tip's offset (m, x and z) of a plant with hash h --
+    // the shared gust (gustAt), its own flutter, the fade by the eye's distance. A blade and a flower alike.
+    void grassTip(double wx, double wz, uint32_t h, float *tx, float *tz) const;
+    // a tree's or a shrub's lean in the shared gust (along / across the wind, metres a metre)
+    void treeLean(double wx, double wz, SwayState &st, float dt, float give, float rock, float *sp, float *along,
+                  float *across);
+  public:
+    // -- ONE WIND FOR EVERY PLANT (2026-10-11, user: "make sure that at any moment that the tree,
+    //    shrub, and grass sway are all equal to each other at any given time" + "add different
+    //    variations of the intensity of the foilage sway") ------------------------------------
+    // windTick once a frame, BEFORE grassUpdate and sway: the prevailing wind eased (speed and
+    // heading), and the gust field moved on. gustAt: how hard the gust blows at a WORLD point now,
+    // ~0.07..1 -- fronts ~19 m and ~53 m apart rolling downwind, bent across the wind, the whole
+    // field rising and falling in lulls over tens of seconds. Trees, shrubs, grass and flowers all
+    // lean by it, so a gust crossing a meadow moves every plant in it together.
+    void windTick(double eyeWX, double eyeWZ, const Vec3 &prevailing, float dt);
+    float gustAt(double wx, double wz) const;
+  private:
+    double gAx_ = 0.0, gAz_ = 0.0;   // the field's anchor, WORLD m (re-anchored as the eye travels)
+    bool gAnch_ = false;
+    double gClock_ = 0.0;            // the lulls' clock, s
+    float gSp_ = 3.0f;               // the eased prevailing speed, m/s
+    float gPh0_ = 0.0f, gPh1_ = 0.0f, gPh2_ = 0.0f;   // the 5 / 19 / 53 m fronts' phases (0..1)
+    float gAcross_ = 0.0f;           // the across-wind offset, carried over re-anchors
+    void loadGrassModels(World &world, const ClipGround &ground);
+    // DOUBLED (user 2026-10-11: "double the cirumference of the foilage sway across trees and shrubs.
+    // leave grass alone"): 22 / 26 m -> 44 / 52 m (the shrubs' kPlantM with it; the pool x4, kPieceSlots)
+    static constexpr float kFlutterM = 44.0f, kFlutterOutM = 52.0f;
+    struct Open {
+        int start = 0, n = 0;   // its pieces' run in the pool
+        int full = -1;          // the whole tree's model, put back when it closes
+        int kind = -1;
+        float x = 0, z = 0;     // its trunk (a slot can be given another tree)
+    };
+    std::unordered_map<int, Open> open_;           // tree slot -> its pieces
+    // THE NEAR SHRUBS, OPEN (v1.6's plant sway, 2026-10-11): within kPlantM a shrub wears its kit --
+    // the still base in its slot, its pieces in the pool -- each piece on v1.6's own spring, rock
+    // and flutter (sway); past kPlantOutM its whole model again, standing still, as v1.6's did
+    static constexpr float kPlantM = 40.0f, kPlantOutM = 46.0f;   // (doubled with kFlutterM, 2026-10-11)
+    struct ShrubOpen {
+        int start = 0, n = 0, full = -1, kind = -1;
+        float x = 0, z = 0;         // the shrub (WORLD m) -- a slot can be given another
+        uint32_t seed = 0;
+        std::vector<float> spr;     // per piece: the lean spring's x, z, vx, vz (voxels)
+    };
+    std::unordered_map<int, ShrubOpen> shrubOpen_;   // shrub slot -> its pieces
+    void shrubOpenClose(World &world, double wx, double wz);
+    std::vector<std::pair<int, int>> pieceFree_;   // free runs of the pool (start, length)
+    int allocPieces(int n);
+    void freePieces(int start, int n);
+    void buildKits(World &world, const std::vector<VoxModel> &src, const std::vector<int> &kindOf);
+    void flutterOpenClose(World &world, double wx, double wz);
+    int kitPieces_ = 0;
+    float swayClock_ = 0.0f;
+    struct Active {
+        int start = 0, n = 0;
+    };
+    // ONE LAYER of the band: its regions, the ones drawn, its own run of slots
+    struct Layer {
+        std::unordered_map<int64_t, std::vector<Rec>> regions;
+        std::unordered_map<int64_t, Active> active;
+        std::vector<std::pair<int, int>> free;   // (start, length), sorted by start
+        float radius = 0.0f;
+        int base = 0, slots = 0;
+        bool on = false;
+    };
+    static constexpr int kShrubL = 0, kTreeL = 1, kFlowerL = 2, kRockL = 3, kMushL = 4, kLayers = 5;
+    Layer lay_[kLayers];
+    bool shown_[kLayers] = {true, true, true, true, true};   // see setShown
+    std::string mushDir_;   // enableMushrooms: the baked scan's folder (V2_MUSHROOM_SCAN=1)
+    int mushCount_[4] = {};   // variants loaded per species (loadModels), so genMushrooms picks only real ones
+    // -- THE ROCKS ROUND THE EYE, for the walk (rockTopVox): a snapshot swapped whole, read with no
+    //    lock from any thread (the physics' patch samples the ground on a pool); a replaced one is
+    //    kept a while before it is freed, as ClipGround's near window is
+    struct RockBody {
+        double x = 0, z = 0;   // the instance's corner, WORLD metres
+        float y = 0;           // its bottom, world y
+        int kind = -1;
+        uint8_t turn = 0;
+    };
+    struct RockNear {
+        double cx = 0, cz = 0;   // where the eye was
+        float datumY = 0;
+        std::vector<RockBody> bodies;
+        std::unordered_map<int64_t, std::vector<uint32_t>> grid;   // 4 m cells -> bodies
+    };
+    std::atomic<const RockNear *> rockNear_{nullptr};
+    std::vector<std::unique_ptr<RockNear>> rockOwn_;   // the live one last; older ones kept a few rebuilds
+    bool rockNearDirty_ = true;
+    void rebuildRockNear(const ClipGround &ground, double ex, double ez);
+    void genFlowers(ClipGround &ground, int64_t k);   // a region's flowers, from the cover
+    void genMushrooms(ClipGround &ground, int64_t k); // a region's fly agarics, under its lidar conifers
+    uint8_t shrubAt(float x, float z, uint32_t hash) const;   // the species of a lidar shrub there
+    uint8_t speciesAt(float x, float z, uint32_t hash) const; // the species of a lidar conifer there (pinegen's PgKind)
+    int speciesCount_[32] = {};   // conifers drawn by species, at load (the log)
+    // <name>.vbevt beside the .vbtrees (tools/evt2raw.py), if any
+    std::vector<int16_t> evt_;
+    int evtW_ = 0, evtH_ = 0;
+    float evtX0_ = 0, evtZ0_ = 0, evtCell_ = 30;
+    bool loadSpecies(const std::string &path);
+    uint8_t groupAt(float x, float z, uint32_t hash) const;
+    int aspens_ = 0;   // trees the map puts in an aspen stand
+    static int64_t key(int rx, int rz) { return int64_t(rx) << 32 | int64_t(uint32_t(rz)); }
+    std::vector<World::TreeSlot> slots_;
+    struct Trunk {
+        float x = 0, z = 0;   // WORLD metres (the re-base does not touch them)
+        float y = 0, top = 0, r = 0;   // y above the datum
+    };
+    std::vector<Trunk> trunks_;   // per slot, as filled
+    // THE WORKED TREES (see handleForSlot): which tree each slot draws, and every tree ever hit
+    struct TreeId {
+        int64_t k = 0;    // its region
+        int32_t i = -1;   // its index in the region (-1: no tree)
+        bool operator<(const TreeId &o) const { return k != o.k ? k < o.k : i < o.i; }
+    };
+    std::vector<TreeId> slotTree_;   // per slot
+    struct Worked {
+        TreeId id;
+        int kind = -1;       // kinds_ index, when first hit
+        int model = -1;      // its own carved model (World), -1: the kind's
+        bool felled = false;
+        int slot = -1;       // where it is drawn now, -1: streamed out
+    };
+    std::vector<Worked> worked_;          // by handle
+    std::map<TreeId, int> workedOf_;      // tree -> handle
+    void hookWorld(World &world);
+    static constexpr float kTrunkCellM = 8.0f;
+    std::unordered_map<int64_t, std::vector<int>> trunkGrid_;   // world 8 m cell -> slots
+    static int64_t cellKey(int cx, int cz) { return int64_t(cx) << 32 | int64_t(uint32_t(cz)); }
+    double placedOX_ = 0.0, placedOZ_ = 0.0;  // the ground's origin the slots were written for
+    static bool readRecs(const std::string &path, std::vector<float> *rec, std::string *err);
+    int allocBlock(Layer &L, int n);
+    void freeBlock(Layer &L, int start, int n);
+    void fill(ClipGround &ground, int layer, int64_t k, const Active &a);
+};
+
+}  // namespace v2

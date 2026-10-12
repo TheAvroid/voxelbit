@@ -10,6 +10,8 @@
 #include "platform/app_unit.h"
 #include "world/world_wind.h"
 
+#include <sstream>
+
 namespace v2 {
 
 std::vector<std::string> ForestApp::completions(const std::string &line) const {
@@ -90,6 +92,23 @@ std::string ForestApp::runCommand(std::string line) {
     if (verb == "screenshot") {
         screenshotAsk_ = true;
         return "screenshot -- the next frame";
+    }
+
+    // /world <layer> [layer ...] -- [L]'s WORLD box switches flipped, typed (trees, shrubs, boulders,
+    // flowers, grass, water, and the LIFE box's life): a headless run drives it with --cmd-at, which
+    // keeps one command -- hence several layers to a line. Not saved.
+    if (verb == "world") {
+        std::string said, name;
+        std::istringstream in(arg);
+        while (in >> name) {
+            bool *sw = name == "trees" ? &opt_.showTrees : name == "shrubs" ? &opt_.showShrubs : name == "boulders" ? &opt_.showBoulders
+                     : name == "flowers" ? &opt_.showFlowers : name == "grass" ? &opt_.showGrass : name == "water" ? &opt_.showWater
+                     : name == "life" ? &opt_.lifeOn : name == "mushrooms" ? &opt_.showMushrooms : nullptr;
+            if (!sw) return "world: trees, shrubs, boulders, flowers, mushrooms, grass, water or life";
+            *sw = !*sw;
+            said += (said.empty() ? "" : ", ") + name + (*sw ? " on" : " off");
+        }
+        return said.empty() ? std::string("world: trees, shrubs, boulders, flowers, grass, water or life") : said;
     }
 
     // /wind -- what NVIDIA Flow says the air is doing here (world/world_wind.h)

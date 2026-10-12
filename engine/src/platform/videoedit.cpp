@@ -357,7 +357,7 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
         if (busy)
             std::snprintf(exportLbl, sizeof(exportLbl), "exporting %d%%",
                           int(std::min<int64_t>(99, exp_.total > 0
-                                                        ? exp_.frame * 100 / exp_.total
+                                                        ? exportedFrames() * 100 / exp_.total
                                                         : 0)));
         else
             std::snprintf(exportLbl, sizeof(exportLbl), "export");
@@ -678,9 +678,55 @@ void VideoEditor::startExport() {
     decodes_ = 0;
     exp_.active = true;
     status_.clear();
+    // THE FAST PATH when the take decodes to NV12 at least the export's size (see ExportState)
+    static const bool kSlow = std::getenv("V2_EXPORT_SLOW") != nullptr;
+    if (!kSlow && exp_.rd.open(reader_.path(), /*nv12=*/true) && exp_.rd.width() >= w && exp_.rd.height() >= h) {
+        exp_.fast = true;
+        exp_.th = std::thread([this] { runExportThread(); });
+    } else {
+        exp_.rd.close();
+    }
+}
+
+void VideoEditor::runExportThread() {
+    std::vector<uint8_t> buf(nv12Bytes(exp_.w, exp_.h));
+    const auto t0 = std::chrono::steady_clock::now();
+    int clip = exp_.clip;
+    int64_t src = exp_.src, frame = 0;
+    while (!exp_.cancel.load()) {
+        while (clip < int(clips_.size()) && src >= clips_[size_t(clip)].out)
+            if (++clip < int(clips_.size())) src = clips_[size_t(clip)].in;
+        if (clip >= int(clips_.size())) break;
+        if (exp_.rd.readFrameNV12(src, buf.data(), exp_.w, exp_.h)) {
+            exp_.writer.writeFrame(buf.data(), buf.size(), frame);
+        } else if (exp_.writer.hasLastFrame()) {
+            exp_.writer.repeatLast(frame, 1);   // as the slice path: one picture doubled, never a frame short
+        } else {
+            exp_.failed = true;
+            break;
+        }
+        writeAudioFor(frame, src);
+        ++frame, ++src;
+        exp_.progress.store(frame);
+    }
+    exp_.frame = frame;
+    decodes_ = int(frame);
+    decodeMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();   // (the whole loop)
+    exp_.done = true;
 }
 
 void VideoEditor::stepExport(Falcor::RenderContext *ctx) {
+    if (exp_.fast) {   // the thread does the work; this only notices it is done
+        if (!exp_.done.load()) return;
+        if (exp_.th.joinable()) exp_.th.join();
+        if (exp_.failed.load()) {
+            status_ = "the take would not decode";
+            cancelExport();
+            return;
+        }
+        finishExport();
+        return;
+    }
     const auto t0 = std::chrono::steady_clock::now();
     while (exp_.active &&
            std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(kExportSliceMs)) {

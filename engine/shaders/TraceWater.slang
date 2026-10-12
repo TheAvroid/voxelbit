@@ -269,8 +269,14 @@ float tropicsSeaAt(float x)
 void waterMediumAt(float x, inout float3 sigma, inout float3 scat)
 {
     const float t = swampStillAt(x);
-    sigma = lerp(float3(1.20f, 0.46f, 0.208f), float3(2.4f, 3.3f, 5.2f), t);
-    scat = lerp(float3(0.018f, 0.070f, 0.092f), float3(0.030f, 0.026f, 0.010f), t);
+    // A CLEAR MOUNTAIN LAKE (2026-10-11, user: "make the water a lighter blue. make it transparent,
+    // make it have caustics"): v1's (1.20, 0.46, 0.208) /m took blue to 1/e in 5 m and red in under
+    // one -- the bed, and its caustic webs, were gone a few metres out and the lake read ink-dark.
+    // Now near pure water's own absorption (red ~0.4, green ~0.07, blue ~0.03 /m: Tahoe's ~20 m
+    // Secchi depth), so the bed shows through metres of water, turquoise over sand, and the deep
+    // water's own colour is a lighter, bluer in-scatter (was 0.018, 0.070, 0.092)
+    sigma = lerp(float3(0.40f, 0.075f, 0.035f), float3(2.4f, 3.3f, 5.2f), t);
+    scat = lerp(float3(0.024f, 0.100f, 0.180f), float3(0.030f, 0.026f, 0.010f), t);
     // ...the Gulf off Sanibel: red gone in a couple of metres, green and blue
     // kept, and more scattering -- the milky green-turquoise of shallow water
     // over shell sand
@@ -1142,5 +1148,200 @@ Hit waterColumnHit(float3 o, float3 d, float t, float3 n, Hit h, float tEnd = 1.
         h.mat.albedo = float3(saturate(t / max(tEnd, 1e-3f)), side ? 1.0f : 0.0f, saturate((h.p.y - 15.0f) / 15.0f)) * b;
         h.foam = 0.0f;
     }
+    return h;
+}
+
+// ---------------------------------------------------------------------------
+// THE v1.6 WATER SURFACE -- TraceRadiance's lake branch, moved here whole (2026-10-11, user:
+// "can you also literally just import v1.6 water into our pine forest? its close, but not
+// exact"). h is a hit on a lake's still surface (topFace: a POS_Y face); foamBand: v1.6's
+// kFoam shore band. The meshed lakes (TraceRadiance) and the streamed ground's lakes
+// (TraceGround's groundHit) both shade through this one function, so they cannot drift.
+// ---------------------------------------------------------------------------
+Hit v16WaterSurface(float3 o, float3 d, Hit h, bool topFace, bool foamBand)
+{
+    // THE QUAD IS THE STILL SURFACE, and it is recorded BEFORE the march
+    // moves h.p off it -- see Hit::waterTop for what reading the global
+    // instead cost.
+    h.waterTop = h.p.y;
+    // A DUCKWEED MAT IS NOT WATER TO LOOK AT: opaque, rough, flat -- no
+    // swell, no ripple, no mirror. Only on the swamp's still water, only
+    // from above. See duckweedAt.
+    if (topFace && d.y < 0.0f && swampStillAt(h.p.x) > 0.5f)
+    {
+        const float dw = duckweedAt(float2(h.p.x, h.p.z), h.t, foamBand);
+        if (dw > 0.5f)
+        {
+            const float2 cell = floor(float2(h.p.x, h.p.z) / featureSizeM(h.t, kVoxelM));
+            const float v = wHash2(cell + float2(47.0f, 3.0f));
+            h.ns = float3(0.0f, 1.0f, 0.0f);
+            h.ng = float3(0.0f, 1.0f, 0.0f);
+            h.mat.type = MAT_OPAQUE;
+            h.mat.albedo = lerp(float3(0.32f, 0.46f, 0.07f), float3(0.46f, 0.55f, 0.12f), v);   // duckweed's yellow-green
+            h.mat.roughness = 0.85f;
+            h.mat.specular = 0.02f;
+            h.mat.translucency = 0.0f;
+            h.mat.alpha = 1.0f;
+            h.waterTop = 0.0f;   // an opaque mat, not a surface to refract through
+            return h;
+        }
+    }
+    bool wSide = false;   // the march may land on a vertical step between crests
+    bool foamVox = false;   // the ray met one of the foam's standing voxels
+    // THE FOAM'S TWO QUESTIONS, asked once at the hit: is this real water (not
+    // a flat lying level with the ground), and how far is the bank
+    bool foamWater = false;
+    float foamBank = 1.0f;
+    // ON THE MAP (within ~50 m): the foam is real voxels one above the water,
+    // decided per voxel from WaterGrid's bank map -- every water top there
+    // looks for them. Off it, the flat foam below, from the probes.
+    const float foamBk = (topFace && waterOn(kWFFoam) && !oceanOn()) ? foamBankAt(float2(h.p.x, h.p.z)) : -2.0f;
+    const bool foamMap = foamBk > -1.5f;
+    // (perf: foamMix makes no foam past 0.75 m from the bank, and a voxel one
+    // high is only met within 0.1 m / slope before the water -- open water
+    // skips the march; 2026-10-06 FPS check vs f551b3f5)
+    const bool foamNear = foamMap && foamBk < 0.9f + kVoxelM * length(d.xz) / max(-d.y, 1e-3f);
+    if (foamBand && topFace && waterOn(kWFFoam) && !oceanOn() && !foamMap)
+    {
+        // ...asked of the VOXEL, at its centre, so a whole voxel answers
+        // alike (the 10 cm rule -- see foamMix)
+        // PAST THE MAP: the shore band's own foam, patchy, as v1.6 drew
+        // it -- no probes (see the note where they were)
+        foamWater = true;
+        foamBank = 0.5f;
+    }
+    // THE SURFACE IS BOTH: VOXEL CRESTS FOR SHAPE, A NORMAL FOR MOTION.
+    //
+    // Each alone fails, and the two failures are opposite.
+    //
+    // A NORMAL ALONE is a bump map on a mirror. The shading says "wave"
+    // and the silhouette says "plane", and at a grazing angle the eye
+    // believes the silhouette -- which is what made this read as
+    // corrugated iron.
+    //
+    // GEOMETRY ALONE CANNOT MOVE. VoxelTerrain::waveVox raises the water
+    // column 0..waveVoxMax, so at 10 cm a column has THREE possible
+    // heights. Advancing it re-meshes the lake into another still frame;
+    // there is no smooth motion available at this quantisation whatever
+    // the update rate, and staggering the re-mesh across chunks puts
+    // neighbours at different phases and tears the surface at chunk seams.
+    // Both were measured, and both looked worse than the problem.
+    //
+    // So the crests are STATIC and give the surface its real shape and
+    // silhouette, and this perturbation moves continuously on top of them.
+    // It is no longer tilting a flat quad -- it is tilting a surface that
+    // already has geometry -- which is why it does not read as corduroy
+    // any more. And it costs nothing: no re-mesh, no BLAS rebuild, no
+    // phase seam. The clock is gParams.waterTime, a wall clock, so
+    // scrubbing the sun does not run the sea backwards.
+    //
+    // THE RIPPLE KEYS OFF THE FACE. A lake's TOP is what has a wave on it;
+    // its sides are vertical and a y-up ripple normal on them would tilt
+    // the surface into the bank and refract sideways.
+    if (topFace)
+    {
+        // DOWNWARD RAYS ONLY, which is v1's `rd.y < -0.01`. The march
+        // walks back up the ray to look for a crest standing over the
+        // flat surface, and that only makes sense for a ray coming down
+        // onto the water. A ray leaving from underneath keeps the flat
+        // top it already found.
+        bool marched = false;
+        // THE SWAMP KEEPS ITS WAVES (user 2026-09-28: "the swamp water doesnt
+        // seem to carry the animated waves on top. bring them back. the
+        // brown color is good though"). They were switched off west of the
+        // seam for a few hours; only the blackwater medium stays its own.
+        // ...BUT NOT THE SWAMP'S FAR SWELL (user 2026-09-28: "the swamp
+        // terrain has these odd lines of water and empty terrain"). The
+        // march's crest cell GROWS with range (featureSizeM), so past the
+        // distance where a voxel drops under a pixel the crests are steps
+        // metres wide, and their SIDES mirror the sky. On a clear lake that
+        // is a bright sea; on blackwater, whose body is nearly black, the
+        // sky in those sides is all there is -- grey sheets starting on a
+        // hard arc, and on the far ring's chunk staircase. So in the swamp
+        // the swell is marched only while a crest is still one voxel, and
+        // beyond that the water keeps its moving ripple on a flat lid.
+        const bool swampFar = swampStillAt(h.p.x) > 0.5f && featureSizeM(h.t, kVoxelM) > kVoxelM * 1.001f;
+        if (waterOn(kWFSwell) && d.y < -0.01f && !swampFar && !oceanOn())   // v3 draws its own columns
+        {
+            float wt;
+            bool ws;
+            float3 wn;
+            if (marchWaterVoxels(o, d, h.t, h.p.y, gParams.waterTime, wt, ws, wn))
+            {
+                marched = true;
+                h.t = wt;
+                h.p = o + d * wt;
+                wSide = ws;
+                // A STEP SIDE IS VERTICAL AND MUST SAY SO. Left with the
+                // quad's y-up normal it refracts sideways into the swell,
+                // which is what drew the dark blocky blots across the lake.
+                if (ws) { h.ns = wn; h.ng = wn; }
+            }
+        }
+        // -----------------------------------------------------------
+        // WHERE THE MARCH FINDS NOTHING, SHADE THE WAVE INSTEAD.
+        //
+        // The search is bounded -- kWaveSteps columns of lateral travel --
+        // and a ray crossing the lake at a grazing angle runs out of them
+        // long before it meets the surface. It then fell back to the flat
+        // meshed quad, which put a hard line across every lake at exactly
+        // the distance the march gave up: near water with voxel steps,
+        // far water a mirror. That is "the water got cut in half".
+        //
+        // Beyond that distance the steps are sub-pixel anyway, so what is
+        // lost is a silhouette nobody can resolve -- and the analytic
+        // normal is exactly the right thing to spend there instead. It
+        // costs four cosines and no march.
+        //
+        // THIS IS WHY waterNormal IS STILL HERE. With the march succeeding
+        // it would argue with real geometry and read as corrugated iron;
+        // with the march having found nothing there is no geometry for it
+        // to argue with.
+        // -----------------------------------------------------------
+        // FOAM WITH DEPTH: on the shore band the foam's voxels stand up off
+        // the water (TraceWater.slang, marchFoam)
+        // (only at the bank: across a whole shelf they stood as one raised slab)
+        if (foamNear && !marched && d.y < -0.01f)
+        {
+            float tf;
+            float3 nf;
+            if (marchFoam(o, d, h.t, h.p.y, gParams.waterTime, tf, nf))
+            {
+                h.t = tf;
+                h.p = o + d * tf;
+                h.ns = nf;
+                h.ng = nf;
+                foamVox = true;
+            }
+        }
+        if (!marched && !foamVox && waterOn(kWFRipple))
+            h.ns = waterNormal(float2(h.p.x, h.p.z), gParams.waterTime, featureSizeM(h.t, kVoxelM));
+        // NO SHADING NORMAL. The surface has real voxel steps now, so the
+        // silhouette carries the swell and a smooth Gerstner normal on top
+        // of it would only argue with the geometry -- which is the
+        // corrugated-iron look this replaced. v1 does the same: flat
+        // facets, and the step sides darkened below.
+    }
+    h.mat.type = MAT_DIELECTRIC;
+    h.mat.ior = 1.333f;
+    h.mat.roughness = 0.0f;
+    // A STEP FACE IS VERTICAL and keeps its flat geometric normal -- a
+    // y-up ripple there would tilt it into the swell and refract sideways.
+    // v1 darkens it by 0.74: "darker step sides give the swell its
+    // silhouette", and that silhouette is the whole reason for marching.
+    //
+    // SET HERE, AFTER THE DEFAULTS. Setting it inside the branch above put
+    // it two lines before `albedo = 1.0` and it was silently undone.
+    h.mat.albedo = wSide ? float3(0.74f) : float3(1.0f);
+    // ONLY THE TOP OF A SHORE COLUMN CHURNS. A vertical step face is the
+    // side of the swell; whitening it would draw a bright rim under every
+    // crest, which is the corrugated look the step darkening exists to
+    // avoid.
+    if (foamVox)
+        h.foam = 0.8f;   // one of the map's raised foam voxels, top or side, over any water -- 20% see-through (user 2026-10-06)
+    else if (foamBand && topFace && !wSide && waterOn(kWFFoam))
+        // (water lying level with the ground -- a flat of wet sand at the line --
+        // is not water to foam on: the foam forms where real water begins)
+        h.foam = foamVox ? 1.0f : ((!foamMap && foamWater) ? foamMix(float2(h.p.x, h.p.z), gParams.waterTime, foamBank) : 0.0f);
     return h;
 }

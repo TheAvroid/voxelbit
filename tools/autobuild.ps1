@@ -1,0 +1,159 @@
+# autobuild.ps1 -- Claude Code Stop hook (~/.claude/settings.json, async): keeps the launchers'
+# builds current after each batch of edits, i.e. when Claude's turn ends (user 2026-10-11: "make
+# sure all the .bats gets updated automatically after each edit" -> "just rebuild the .bats after
+# each batch"). Still accepts a PostToolUse payload (Edit/Write path filter, Bash by staleness).
+#
+# player.bat runs engine\build\bin\Release\v1.exe and developer.bat (under blink since 2026-10-11,
+# was live.bat) runs engine\build-live -- neither builds. So after an edit under engine\src, engine\shaders,
+# CMakeLists.txt or build.bat, this rebuilds every tree whose last autobuild is older than the
+# newest source file:
+#   engine\build       build.bat
+#   engine\build-live  build.bat live + tools\live-compile.ps1 -All (fresh .rsp files)
+#
+# DEBOUNCED: waits until the source has been quiet for 8 s, so a burst of edits is one build.
+# ONE BUILDER: a lock file; the holder loops until nothing is stale, so edits that land during
+# a build are picked up by the same run.
+# NEVER IN THE WAY: a tree whose v1.exe is running is skipped (it holds the exe and DLLs -- and
+# the live tree under blink reloads itself); anyone else's ninja is waited out; no windows.
+# WARM SHADERS: after a tree is rebuilt, its exe is run hidden with --warm-shaders and each
+# launcher's own arguments (and the player's saved settings), three frames, then quits -- so
+# bin\Release\.shadercache already holds what the next real launch compiles. Without it that
+# launch sat 30-40 s on its first frame at the loading bar's end (user 2026-10-11: "the loading
+# screen gets stuck on something at the end of the loader"). Never while any v1.exe runs.
+# Log: engine\build\autobuild.log. Exit 2 on a failed build (asyncRewake tells Claude).
+$ErrorActionPreference = 'Continue'
+$eng = 'C:\voxelbit\engine'
+$log = "$eng\build\autobuild.log"
+function Log([string]$m) { Add-Content -Path $log -Value ("{0:MM-dd HH:mm:ss} {1}" -f (Get-Date), $m) }
+
+# -- which edits count ---------------------------------------------------------------------
+$raw = [Console]::In.ReadToEnd()
+$j = $null
+try { $j = $raw | ConvertFrom-Json } catch {}
+$tool = if ($j) { [string]$j.tool_name } else { '' }
+$event = if ($j) { [string]$j.hook_event_name } else { '' }
+# A STOP HOOK IS THE NORMAL CASE (user 2026-10-11: "just rebuild the .bats after each batch"):
+# Claude's turn ended, so whatever it edited is the batch -- straight to the staleness test.
+if ($event -ne 'Stop' -and $tool -ne 'Bash') {
+    $f = ''
+    if ($j -and $j.tool_input -and $j.tool_input.file_path) { $f = [string]$j.tool_input.file_path }
+    $f = $f -replace '/', '\'
+    if ($f -notmatch '^(?i)c:\\voxelbit\\engine\\(src\\|shaders\\|CMakeLists\.txt$|build\.bat$)') { exit 0 }
+}
+# (a Bash call can edit files too -- python patches -- so it falls through to the staleness test)
+
+$trees = @(
+    @{ Name = 'build';      Exe = "$eng\build\bin\Release\v1.exe";      Arg = '';     Live = $false; Warm = @('--player') },       # player.bat (developer.bat runs build-live since 2026-10-11)
+    @{ Name = 'build-live'; Exe = "$eng\build-live\bin\Release\v1.exe"; Arg = 'live'; Live = $true;  Warm = @('') }              # developer.bat (blink)
+)
+$world = "--clip-dem $eng\assets\dem\tahoe40.vbdem --no-dome --granite --random-spawn"   # the launchers' WORLD
+function NewestSourceTicks {
+    $t = 0L
+    foreach ($i in @(Get-ChildItem "$eng\src", "$eng\shaders" -Recurse -File -ErrorAction SilentlyContinue) +
+                   @(Get-Item "$eng\CMakeLists.txt", "$eng\build.bat" -ErrorAction SilentlyContinue)) {
+        if ($i.LastWriteTimeUtc.Ticks -gt $t) { $t = $i.LastWriteTimeUtc.Ticks }
+    }
+    return $t
+}
+function StampOf($tr) {
+    $s = Join-Path (Split-Path (Split-Path (Split-Path $tr.Exe))) '.autobuild-stamp'
+    return $s
+}
+function BuiltTicks($tr) {
+    $s = StampOf $tr
+    if (Test-Path $s) { return [long](Get-Content $s -Raw) }
+    return 0L
+}
+function Stale($src) { return @($trees | Where-Object { (BuiltTicks $_) -lt $src }) }
+function WarmStamp($tr) { return ((StampOf $tr) -replace 'autobuild-stamp$', 'autobuild-warm') }
+function WarmTicks($tr) {
+    $w = WarmStamp $tr
+    if (Test-Path $w) { return [long](Get-Content $w -Raw) }
+    return 0L
+}
+function ColdTrees { return @($trees | Where-Object { (BuiltTicks $_) -gt 0 -and (WarmTicks $_) -lt (BuiltTicks $_) }) }
+function WarmTree($tr) {
+    foreach ($extra in $tr.Warm) {
+        if (Get-Process v1 -ErrorAction SilentlyContinue) { Log "$($tr.Name): a v1.exe is running -- shaders not warmed (next batch)"; return }
+        $w0 = Get-Date
+        $wo = "$eng\build\autobuild.warm.txt"
+        $p = Start-Process -FilePath $tr.Exe -ArgumentList "--warm-shaders $world $extra" -WorkingDirectory (Split-Path $tr.Exe) -NoNewWindow -PassThru -RedirectStandardOutput $wo -RedirectStandardError "$wo.err"
+        $null = $p.Handle
+        if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Log "$($tr.Name): warm-up $extra TIMED OUT"; return }
+        $okw = Select-String -Path $wo -Pattern 'shaders warm' -Quiet
+        $label = if ($extra) { " ($extra)" } else { '' }
+        if (-not $okw) { Log "$($tr.Name): warm-up$label did NOT reach frame 3 (exit $($p.ExitCode))"; return }
+        Log "$($tr.Name): shaders warmed$label in $([int]((Get-Date) - $w0).TotalSeconds) s"
+    }
+    Set-Content -Path (WarmStamp $tr) -Value ([string](BuiltTicks $tr)) -NoNewline
+}
+
+$src = NewestSourceTicks
+if ((Stale $src).Count -eq 0 -and (ColdTrees).Count -eq 0) { exit 0 }
+
+# -- one builder at a time -----------------------------------------------------------------
+$lock = "$eng\build\autobuild.lock"
+function TakeLock {
+    try {
+        $fs = [System.IO.File]::Open($lock, 'CreateNew', 'Write', 'None')
+        $b = [System.Text.Encoding]::ASCII.GetBytes([string]$PID); $fs.Write($b, 0, $b.Length); $fs.Close()
+        return $true
+    } catch { return $false }
+}
+if (-not (TakeLock)) {
+    $holder = 0; try { $holder = [int](Get-Content $lock -Raw) } catch {}
+    $age = ((Get-Date) - (Get-Item $lock -ErrorAction SilentlyContinue).LastWriteTime).TotalMinutes
+    if ($holder -and (Get-Process -Id $holder -ErrorAction SilentlyContinue) -and $age -lt 30) { exit 0 }   # the holder will see this edit
+    Remove-Item $lock -Force -ErrorAction SilentlyContinue
+    if (-not (TakeLock)) { exit 0 }
+}
+
+$failed = @()
+try {
+    for ($round = 0; $round -lt 10; ++$round) {
+        # debounce: the newest source file must be 8 s old (give up waiting after 5 min)
+        $t0 = Get-Date
+        while (((Get-Date).ToUniversalTime().Ticks - (NewestSourceTicks)) -lt 8e7 -and ((Get-Date) - $t0).TotalMinutes -lt 5) { Start-Sleep -Seconds 2 }
+        $src = NewestSourceTicks
+        $todo = Stale $src
+        if ($todo.Count -eq 0) { break }
+        $failed = @()
+        foreach ($tr in $todo) {
+            $procs = @(Get-CimInstance Win32_Process -Filter "Name='v1.exe' or Name='blink.exe' or Name='ninja.exe'" -ErrorAction SilentlyContinue)
+            if ($procs | Where-Object { $_.Name -eq 'v1.exe' -and $_.ExecutablePath -eq $tr.Exe }) { Log "$($tr.Name): its v1.exe is running -- skipped"; continue }
+            if ($tr.Live -and ($procs | Where-Object { $_.Name -eq 'blink.exe' })) { Log "$($tr.Name): blink is running (it reloads edits itself) -- skipped"; continue }
+            $w0 = Get-Date
+            while ((Get-CimInstance Win32_Process -Filter "Name='ninja.exe'" -ErrorAction SilentlyContinue) -and ((Get-Date) - $w0).TotalMinutes -lt 10) { Start-Sleep -Seconds 3 }
+
+            $out = "$eng\build\autobuild.last.txt"
+            $al = @('/c', "$eng\build.bat"); if ($tr.Arg) { $al += $tr.Arg }
+            $b0 = Get-Date
+            $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList $al -WorkingDirectory $eng -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+            $null = $p.Handle; $p.WaitForExit()
+            $ok = $p.ExitCode -eq 0
+            if ($ok -and $tr.Live) {
+                $lc = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "$eng\tools\live-compile.ps1", '-Ninja', "`"$eng\external\falcor\tools\.packman\ninja\ninja.exe`"", '-Out', "`"$eng\build-live`"", '-All' -WorkingDirectory 'C:\voxelbit' -NoNewWindow -PassThru -RedirectStandardOutput "$out.lc" -RedirectStandardError "$out.lc.err"
+                $null = $lc.Handle; $lc.WaitForExit()
+                if ($lc.ExitCode -ne 0) { $ok = $false; Log "$($tr.Name): live-compile.ps1 exit $($lc.ExitCode)" }
+            }
+            $secs = [int]((Get-Date) - $b0).TotalSeconds
+            if ($ok) {
+                Set-Content -Path (StampOf $tr) -Value ([string]$src) -NoNewline
+                Log "$($tr.Name): built in $secs s"
+            } else {
+                $err = (Select-String -Path $out -Pattern ': error|error:|FAILED' -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { $_.Line.Trim() }) -join ' | '
+                Log "$($tr.Name): BUILD FAILED (exit $($p.ExitCode), $secs s) $err"
+                $failed += "$($tr.Name): $err"
+            }
+        }
+        if ($failed.Count) { break }   # a broken build waits for the next edit rather than looping
+    }
+    if (-not $failed.Count) { foreach ($tr in (ColdTrees)) { WarmTree $tr } }
+} finally {
+    Remove-Item $lock -Force -ErrorAction SilentlyContinue
+}
+if ($failed.Count) {
+    [Console]::Error.WriteLine("autobuild: " + ($failed -join '  ||  ') + "  (log: $log)")
+    exit 2
+}
+exit 0

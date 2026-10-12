@@ -169,6 +169,14 @@ def main():
             continue
         keep.append(it)
         seen[os.path.basename(url)] = it
+    # --keep FILE: only the tile names listed there, one a line (Lake Tahoe, 2026-10-10:
+    # the tiles wholly over the lake carry nothing the trees or the ground want -- see
+    # tools/lake_tiles.py, which writes the list from the block's cover)
+    if "--keep" in sys.argv:
+        allowed = set(l.strip() for l in open(sys.argv[sys.argv.index("--keep") + 1]) if l.strip())
+        before = len(keep)
+        keep = [it for it in keep if os.path.basename(it["downloadURL"]) in allowed]
+        print("--keep: %d of %d tiles" % (len(keep), before), flush=True)
     total = sum(it.get("sizeInBytes") or 0 for it in keep)
     print("%s: %d tiles, %.2f GB (of %d LPC items in the box)" % (project, len(keep), total / 1e9, len(items)), flush=True)
     if "--list" in sys.argv:
@@ -191,8 +199,18 @@ def main():
                 print("  %s: %s (attempt %d)" % (os.path.basename(url), ex, attempt + 1), flush=True)
         return 0
 
+    # --near LON LAT: the nearest tiles first (Lake Tahoe, 2026-10-10: the trees round the
+    # spawn are baked as soon as their tiles are in -- so those come first)
+    order = sorted(keep, key=lambda it: it["downloadURL"])
+    if "--near" in sys.argv:
+        k = sys.argv.index("--near")
+        lo, la = float(sys.argv[k + 1]), float(sys.argv[k + 2])
+        def dist(it):
+            b = it["boundingBox"]
+            return ((b["minX"] + b["maxX"]) / 2 - lo) ** 2 * 0.6 + ((b["minY"] + b["maxY"]) / 2 - la) ** 2
+        order = sorted(keep, key=dist)
     with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
-        done = sum(pool.map(one, sorted(keep, key=lambda it: it["downloadURL"])))
+        done = sum(pool.map(one, order))
     if done != len(keep):
         print("INCOMPLETE: %d of %d tiles -- run again to resume" % (done, len(keep)), flush=True)
         sys.exit(1)

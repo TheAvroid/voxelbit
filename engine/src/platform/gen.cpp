@@ -15,3 +15,4 @@
 #include "ai/mammalgen.h"
 #include "ai/fishgen.h"
 #include "ai/songgen.h"
+#include "world/pinegen.h"   // the streamed trees' models

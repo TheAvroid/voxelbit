@@ -80,6 +80,12 @@ cbuffer gTextCB
     // characters, a byte each in keybinds.h's kKeyCharset order, built by the host
     // every frame the menu is open (rebinding changes it). See keyText.
     uint4 gKeyText[64];
+    // THE DOME (2026-10-09) -- xyz its centre in world metres, w its radius
+    // (0: none). gDomeStyle: x the line spacing (m), y the lines' brightness in
+    // EXPOSED units (so they read the same by day and by night), z opacity, w the
+    // distance (m) the lines keep full strength to -- see domeCover's fade.
+    float4 gDome;
+    float4 gDomeStyle;
 };
 Texture2D<float> gStarVis;
 
@@ -485,6 +491,131 @@ float3 textRay(float2 px)
     const float2 uv = px / float2(gDim);
     return normalize(gCamFwd + gCamRight * ((uv.x * 2.0f - 1.0f) * gTanH * gAspect) +
                      gCamUp * ((1.0f - uv.y * 2.0f) * gTanH));
+}
+
+// -- THE DOME (user 2026-10-09: "create a gold gridlike dome that you created
+//    before. just recreate it. you can make it 1000m x 1000m. the player cant
+//    pass it") --
+//
+// DRAWN HERE, AFTER THE DENOISER, for the reason the words are: a line one
+// pixel wide is exactly what Ray Reconstruction smears, and the dome is not
+// light in the world, it is a boundary laid over it. One analytic sphere, one
+// ray per display pixel: where the ray LEAVES the dome (from inside; enters,
+// from outside) nearer than the scene, a grid of squares (see below). The lines are
+// held at about 1.25 display pixels wide at any distance -- the footprint of a
+// pixel at that range -- so the far wall reads as a fine net and the near one
+// as thin bars, never as a solid sheet. Wherever the ground is nearer, it hides
+// the dome, so the buried part never shows.
+static const float kDomePi = 3.14159265358979323846f;   // (Tonemap has no Vecmath)
+
+float domeCover(float3 d, float sceneDist)
+{
+    const float R = gDome.w;
+    const float3 oc = gTextEye - gDome.xyz;
+    const float b = dot(oc, d);
+    const float cc = dot(oc, oc) - R * R;
+    const float disc = b * b - cc;
+    if (disc <= 0.0f)
+        return 0.0f;
+    const float sq = sqrt(disc);
+    const float t = cc < 0.0f ? -b + sq : -b - sq;
+    if (t <= 0.0f || t >= sceneDist)
+        return 0.0f;
+    const float3 p = gTextEye + d * t - gDome.xyz;
+    // A GEODESIC DOME OF HEXAGONS (user 2026-10-09: "make the dome out of white
+    // hexagone. make them glow a bit" -- after triangles "like the hunger games
+    // dome", and rings of squares before that). The icosahedron's twenty faces,
+    // each cut into an nTri lattice and pushed out onto the sphere (the point is
+    // read on its face's PLANE along the ray from the dome's middle -- the
+    // gnomonic map, so the lattice's lines are great circles). The HEXAGONS are
+    // the lattice's honeycomb: each lattice point is a cell's middle and a cell's
+    // edge is where the nearest and the next-nearest point are equally far --
+    // and at the icosahedron's twelve corners, five meet: the pentagons every
+    // geodesic hexagon dome has. A cell is a line spacing across.
+    const float spacing = max(1.0f, gDomeStyle.x);
+    const float3 q = p / R;
+    float best = 1e9f;   // metres to the nearest strut
+    {
+        const float g = 1.61803399f;
+        // the twelve corners (unnormalised: all the same length, sqrt(1 + g^2))
+        const float3 V[12] = {float3(-1, g, 0), float3(1, g, 0),  float3(-1, -g, 0), float3(1, -g, 0),
+                              float3(0, -1, g), float3(0, 1, g),  float3(0, -1, -g), float3(0, 1, -g),
+                              float3(g, 0, -1), float3(g, 0, 1),  float3(-g, 0, -1), float3(-g, 0, 1)};
+        const int F[60] = {0, 11, 5,  0, 5, 1,   0, 1, 7,   0, 7, 10,  0, 10, 11,
+                           1, 5, 9,   5, 11, 4,  11, 10, 2, 10, 7, 6,  7, 1, 8,
+                           3, 9, 4,   3, 4, 2,   3, 2, 6,   3, 6, 8,   3, 8, 9,
+                           4, 9, 5,   2, 4, 11,  6, 2, 10,  8, 6, 7,   9, 8, 1};
+        const float invLen = 1.0f / sqrt(1.0f + g * g);
+        const float edge = 2.0f * invLen;   // a face's edge on the unit sphere's inscribed icosahedron (chord)
+        const float nTri = max(1.0f, round(edge * R / spacing));   // triangles along an edge
+        // THE ONE FACE THE POINT IS ON, FIRST (2026-10-10, the Kebler gate: the tone map
+        // was ~1 ms at 4K with the dome up): an icosahedron's faces are the Voronoi cells
+        // of their centres, so the face holding q is the one whose centre is nearest it --
+        // twenty dot products, and the lattice is worked out on that face alone instead
+        // of up to twenty times
+        int fk = 0;
+        {
+            float fd = -1e9f;
+            for (int k = 0; k < 20; ++k)
+            {
+                const float dd = dot(q, V[F[3 * k]] + V[F[3 * k + 1]] + V[F[3 * k + 2]]);
+                if (dd > fd) fd = dd, fk = k;
+            }
+        }
+        for (int k = fk; k <= fk; ++k)
+        {
+            const float3 a = V[F[3 * k]] * invLen, b = V[F[3 * k + 1]] * invLen, c = V[F[3 * k + 2]] * invLen;
+            const float3 nrm = cross(b - a, c - a);
+            const float dn = dot(q, nrm);
+            if (dn <= 0.0f) continue;
+            const float tp = dot(a, nrm) / dn;    // q * tp is on the face's plane
+            const float3 P = q * tp;
+            // barycentrics of P in (a, b, c)
+            const float3 v0 = b - a, v1 = c - a, v2 = P - a;
+            const float d00 = dot(v0, v0), d01 = dot(v0, v1), d11 = dot(v1, v1), d20 = dot(v2, v0), d21 = dot(v2, v1);
+            const float den = d00 * d11 - d01 * d01;
+            const float bv = (d11 * d20 - d01 * d21) / den, bw = (d00 * d21 - d01 * d20) / den;
+            const float bu = 1.0f - bv - bw;
+            if (bu < -1e-4f || bv < -1e-4f || bw < -1e-4f) continue;
+            // THE LATTICE: P = a + x e1 + y e2, e1 = (b - a)/nTri and e2 = (c - a)/nTri,
+            // 60 degrees apart and s long. The nearest two of the cell's four
+            // corners, and the distance to the bisector between them -- the
+            // hexagon's edge -- in the plane, then on the sphere (R / tp).
+            const float x = bv * nTri, y = bw * nTri;
+            const float s = edge / nTri;
+            const float fx = floor(x), fy = floor(y);
+            float d1 = 1e9f, d2 = 1e9f;
+            for (int q = 0; q < 4; ++q)
+            {
+                const float ox = x - (fx + float(q & 1)), oy = y - (fy + float(q >> 1));
+                const float dd = ox * ox + oy * oy + ox * oy;   // |.|^2 in s^2, a 60-degree lattice
+                if (dd < d1) { d2 = d1; d1 = dd; }
+                else if (dd < d2) d2 = dd;
+            }
+            // and the two corners across the cell's short diagonal's neighbours
+            for (int q = 0; q < 2; ++q)
+            {
+                const float ox = x - (fx + (q == 0 ? 2.0f : -1.0f)), oy = y - (fy + (q == 0 ? -1.0f : 2.0f));
+                const float dd = ox * ox + oy * oy + ox * oy;
+                if (dd < d1) { d2 = d1; d1 = dd; }
+                else if (dd < d2) d2 = dd;
+            }
+            best = 0.5f * (d2 - d1) * s * R / tp;   // neighbours are one s apart: (|p2|^2 - |p1|^2) / 2s
+            break;
+        }
+    }
+    const float du = best, dv = best;
+    const float pix = t * 2.0f * gTanH / float(max(gDim.y, 1u));             // metres one display pixel covers there
+    const float w = max(0.06f, 1.25f * pix);
+    // ONE GOLD ALL THE WAY ROUND (user 2026-10-09: "the dont seem to be the
+    // same color all the way around?"): no fade with distance -- a line is the
+    // same line at 50 m and at 900 m
+    // THE EDGE, and A GLOW ROUND IT: a soft halo four lines wide at a quarter
+    // strength, so the white reads as light, not as paint
+    const float dmin = min(du, dv);
+    const float core = 1.0f - smoothstep(0.5f * w, w, dmin);
+    const float halo = 1.0f - smoothstep(w, 5.0f * w, dmin);
+    return max(core, 0.25f * halo);
 }
 
 // -- THE 3D SETTINGS' SWITCHES (user 2026-10-07: "put this icon underneath the
@@ -984,6 +1115,22 @@ void main(uint3 tid: SV_DispatchThreadID)
         const float cover = gTextCount > 0u ? textCover(int2(tid.xy), sceneZ, tint) : 0.0f;
         if (cover > 0.0f)
             c = lerp(c, tint * exposure, cover);
+    }
+
+    // THE DOME, behind whatever the trace found nearer -- see domeCover
+    if (gDome.w > 0.0f)
+    {
+        uint dw, dh;
+        gFlareDepth.GetDimensions(dw, dh);
+        const float2 ruv = renderUv((float2(tid.xy) + 0.5f) / float2(gDim));
+        const int2 rt = clamp(int2(ruv * float2(dw, dh)), int2(0, 0), int2(int(dw) - 1, int(dh) - 1));
+        const float dz = gFlareDepth.Load(int3(rt, 0));
+        const float sceneZ = dz >= 1.0f ? 1e30f
+                                        : gTextNear / max(1e-6f, 1.0f - dz * (gTextFar - gTextNear) / gTextFar);
+        const float3 d = textRay(float2(tid.xy) + 0.5f);
+        const float dc = domeCover(d, sceneZ / max(1e-4f, dot(d, gCamFwd)));
+        if (dc > 0.0f)
+            c = lerp(c, float3(1.0f, 1.0f, 1.0f) * gDomeStyle.y, dc * gDomeStyle.z);   // white, glowing (user 2026-10-09)
     }
 
     // -- BLOOM, BEFORE THE CURVE AND NOT AFTER ------------------------------

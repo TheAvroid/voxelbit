@@ -468,9 +468,12 @@ class VideoReader {
     VideoReader(const VideoReader &) = delete;
     VideoReader &operator=(const VideoReader &) = delete;
 
-    bool open(const std::string &path) {
+    // `nv12`: the decoder's own NV12 instead of RGB32 (readFrameNV12) -- the export's fast path
+    // (2026-10-11, user: "speed up the export"): no video processor, no RGB, nothing on the GPU
+    bool open(const std::string &path, bool nv12 = false) {
         if (!mfInit()) return false;
         close();
+        nv12_ = nv12;
 
         ComPtr<IMFAttributes> attr;
         if (FAILED(::MFCreateAttributes(&attr, 3))) return false;
@@ -506,7 +509,7 @@ class VideoReader {
         ComPtr<IMFMediaType> out;
         if (FAILED(::MFCreateMediaType(&out))) return closeFail();
         out->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
-        out->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+        out->SetGUID(MF_MT_SUBTYPE, nv12_ ? MFVideoFormat_NV12 : MFVideoFormat_RGB32);
         if (FAILED(reader_->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr,
                                                 out.Get())))
             return closeFail();
@@ -568,6 +571,33 @@ class VideoReader {
     // there returns the NEXT picture, one frame late and without complaint.
     // Nothing hit that until the editor, which re-asks for a frame whenever a
     // trim handle is dropped back where it started.
+    // The NV12 of frame `index` (open(path, true)), its top-left w x h packed into `dst`: the
+    // luma rows, then the interleaved chroma rows -- exactly what VideoWriter::writeFrame takes.
+    bool readFrameNV12(int64_t index, uint8_t *dst, int w, int h) {
+        if (!nv12_ || !reader_ || index < 0 || w > width_ || h > height_) return false;
+        if (frames_ > 0 && index >= frames_) return false;
+        if (cursor_ < 0 || index <= cursor_ || index > cursor_ + kSeekAhead) {
+            if (!seekTo(index)) return false;
+        }
+        for (;;) {
+            DWORD flags = 0;
+            LONGLONG ts = 0;
+            ComPtr<IMFSample> sample;
+            DWORD actual = 0;
+            if (FAILED(reader_->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &actual, &flags, &ts, &sample)))
+                return false;
+            if (flags & MF_SOURCE_READERF_ENDOFSTREAM) {
+                cursor_ = -1;
+                return false;
+            }
+            if (!sample) continue;
+            const int64_t got = int64_t(std::llround(double(ts) * fps() / 10'000'000.0));
+            cursor_ = got;
+            if (got < index) continue;
+            return copyNv12(sample.Get(), dst, w, h);
+        }
+    }
+
     bool readFrame(int64_t index, std::vector<uint8_t> &rgba) {
         if (!reader_ || index < 0) return false;
         if (frames_ > 0 && index >= frames_) return false;
@@ -620,6 +650,37 @@ class VideoReader {
         if (FAILED(hr)) return false;
         cursor_ = -1;
         return true;
+    }
+
+    // NV12 out of a decoded sample: the luma plane is `rows` tall in the buffer (the coded height,
+    // a macroblock's worth over the picture), the chroma plane straight after it at the same pitch
+    bool copyNv12(IMFSample *sample, uint8_t *dst, int w, int h) {
+        ComPtr<IMFMediaBuffer> buf;
+        if (FAILED(sample->ConvertToContiguousBuffer(&buf))) return false;
+        BYTE *scan0 = nullptr;
+        LONG pitch = 0;
+        DWORD len = 0;
+        ComPtr<IMF2DBuffer> two;
+        bool locked2d = false;
+        if (SUCCEEDED(buf.As(&two)) && SUCCEEDED(two->Lock2D(&scan0, &pitch))) {
+            locked2d = true;
+            two->GetContiguousLength(&len);
+        } else {
+            if (FAILED(buf->Lock(&scan0, nullptr, &len))) return false;
+            pitch = LONG(width_);
+        }
+        bool ok = pitch > 0 && size_t(pitch) >= size_t(w);
+        const size_t rows = ok ? (size_t(len) * 2) / (size_t(pitch) * 3) : 0;   // the luma plane's height in the buffer
+        ok = ok && rows >= size_t(h);
+        if (ok) {
+            for (int y = 0; y < h; ++y) std::memcpy(dst + size_t(w) * size_t(y), scan0 + size_t(pitch) * size_t(y), size_t(w));
+            const BYTE *uv = scan0 + size_t(pitch) * rows;
+            uint8_t *duv = dst + size_t(w) * size_t(h);
+            for (int y = 0; y < h / 2; ++y) std::memcpy(duv + size_t(w) * size_t(y), uv + size_t(pitch) * size_t(y), size_t(w));
+        }
+        if (locked2d) two->Unlock2D();
+        else buf->Unlock();
+        return ok;
     }
 
     bool copyOut(IMFSample *sample, std::vector<uint8_t> &rgba) {
@@ -681,6 +742,7 @@ class VideoReader {
     }
 
     ComPtr<IMFSourceReader> reader_;
+    bool nv12_ = false;   // see open
     std::string path_;
     int width_ = 0, height_ = 0;
     int fpsNum_ = 60, fpsDen_ = 1;

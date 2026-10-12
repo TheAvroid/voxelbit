@@ -54,7 +54,9 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -529,6 +531,9 @@ class VideoEditor {
         exp_.writer.writeAudio(exp_.pcm.data(), int(n), 2, a0);
     }
 
+    int64_t exportedFrames() const { return exp_.fast ? exp_.progress.load() : exp_.frame; }
+    void runExportThread();   // the fast path's loop (videoedit.cpp)
+
     void finishExport() {
         const bool ok = exp_.writer.close();
         const double secs =
@@ -551,6 +556,10 @@ class VideoEditor {
 
     void cancelExport() {
         if (!exp_.active) return;
+        if (exp_.fast) {   // the thread lets go of the writer first
+            exp_.cancel = true;
+            if (exp_.th.joinable()) exp_.th.join();
+        }
         exp_.writer.close();
         if (!exp_.path.empty()) std::remove(exp_.path.c_str());
         exp_.reset();
@@ -604,6 +613,15 @@ class VideoEditor {
 
     struct ExportState {
         bool active = false;
+        // THE FAST PATH (2026-10-11, user: "speed up the export"): its own reader in NV12, every
+        // frame handed to the encoder as the decoder gave it, on its own thread at full speed --
+        // no RGB, no GPU round trip and wait a frame, no 40 ms slices. The slice path below stays
+        // for a take the NV12 reader will not open (V2_EXPORT_SLOW=1 forces it).
+        bool fast = false;
+        VideoReader rd;
+        std::thread th;
+        std::atomic<bool> cancel{false}, done{false}, failed{false};
+        std::atomic<int64_t> progress{0};
         VideoWriter writer;
         Falcor::ref<Falcor::Buffer> nv12, read;
         Falcor::ref<Falcor::Fence> fence;
@@ -614,6 +632,11 @@ class VideoEditor {
         std::string path;
         std::chrono::steady_clock::time_point t0;
         void reset() {
+            if (th.joinable()) th.join();
+            rd.close();
+            fast = false;
+            cancel = false, done = false, failed = false;
+            progress = 0;
             active = false;
             nv12 = read = nullptr;
             fence = nullptr;

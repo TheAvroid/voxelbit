@@ -1,0 +1,344 @@
+// ---------------------------------------------------------------------------
+// clipground.h -- THE GROUND AS A CLIPMAP OF COLUMN GRIDS, STREAMED (the
+// streaming test, user 2026-10-09: "could we do a small test run of streaming
+// vs doing the entire us at once?" -> "yes", then "really do all of this").
+//
+// The column prototype (BROKEN commit b2aeb410, world/ground.*) was ONE 1 km
+// tile of 10 cm columns, built at load. This is the same ground -- a height per
+// column, traced directly by TraceGround.slang, nothing meshed, no structure
+// built -- as NINE nested square grids round the eye, each 2048 columns a side
+// and each column twice the last level's: 10 cm, 20 cm, 40 cm ... 25.6 m, out
+// to 52 km. Every level is one slice of a texture array (a fixed ~200 MB, how
+// far you go does not matter), with its own max-mip pyramid for the walk.
+//
+// TOROIDAL: a level's slice holds world column w at texel (w mod 2048), so a
+// level that moves keeps every column it still covers where it is, and only
+// the STRIP the move uncovered is built and sent -- kStep columns at a time
+// (1/16 of a slice), its max-mips refreshed from a CPU mirror of the slice on
+// the worker. The main thread uploads the changed rectangles only (~1.4 MB a
+// step, was 22 MB a slice). The walk reads mips in the WORLD's own block grid
+// (the corner's offset into an aligned 2048-block, gClipOff), so a max-mip
+// block is a real world block wherever the slice has wrapped; a block that
+// straddles the level's edge holds the far side's columns too, which only
+// over-estimates it -- still a safe place to skip.
+//
+// RE-BASING: positions are LOCAL (float, near the eye); `originX/Z` (double)
+// is the world point local (0, 0) stands on. The app re-bases by whole
+// kRebaseM -- the clouds' own 4096 m tile, so the sky does not move, and a
+// whole number of every level's columns, so nothing has to be rebuilt.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include "core/vecmath.h"
+#include "world/demtiles.h"
+#include "world/rocktiles.h"
+#include "world/bedtiles.h"
+
+#include <array>
+#include <atomic>
+#include <functional>
+#include <future>
+#include <unordered_map>
+#include <condition_variable>
+#include <memory>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "Core/API/Texture.h"
+#include "Core/API/RenderContext.h"
+#include "Core/API/Buffer.h"
+
+namespace v2 {
+
+// a lidar crown, for the far forest (ClipGround::canopyCrowns, TreeStream::canopyIn)
+struct CanopyCrown {
+    float x = 0, z = 0, h = 0, r = 0;   // world metres: the trunk, its height, the crown's radius
+    bool aspen = false;
+};
+
+struct ClipGround {
+    static constexpr int kLevels = 9;
+    static constexpr int kN = 2048;           // columns a side, every level
+    static constexpr int kMips = 12;          // 2048 .. 1
+    static constexpr int kStep = 128;         // a level moves this many of its columns at a time
+    static constexpr float kCell0 = 0.1f;     // level 0's column: the 10 cm rule
+    static constexpr float kFloorM = 20.0f;   // the datum sits this far under the lowest ground
+    static constexpr double kRebaseM = 4096.0;   // see the note above
+    static constexpr int kRockLevels = 4;     // the lidar rocks stand on levels 0..3 (10..80 cm columns)
+    static float cellM(int k) { return kCell0 * float(1 << k); }
+
+    // a texel: bits 0..15 the ground's top (10 cm voxels above the datum) --
+    // under a lake its BED -- 16..18 a grass strand's length (level 0), 19..21
+    // the family, 22..31 a lake's depth over the bed. Mips: the tallest
+    // ground+strand+water in the block, in bits 0..15.
+    // bits 22..23 a blade's GREEN (texelGreen: its patch's shade, 0 the wood's own -- 2026-10-11),
+    // 29..31 the PHOTOGRAPH'S colour
+    // (the cover's 8-colour palette, geobake) -- see texelAt
+    // A WATER COLUMN (Lake Tahoe, 2026-10-10: 501 m deep) is marked by family 7 and
+    // carries a 13-bit depth instead -- bits 22..31 its low ten, 16..18 its high
+    // three: 8191 voxels, 819 m. It has no strand and no photograph.
+    static constexpr uint32_t kWaterFam = 7u;
+    static bool texelWet(uint32_t v) { return ((v >> 19) & 7u) == kWaterFam; }
+    static uint32_t texelWater(uint32_t v) { return texelWet(v) ? (((v >> 22) & 1023u) | (((v >> 16) & 7u) << 10)) : 0u; }
+    // A FAR-FOREST COLUMN (2026-10-11, user: "go ahead and pursue this" -- the lidar canopy in
+    // the coarse levels, past where the tree models are drawn): family 6, the ground's own
+    // family moved to bits 16..18 (it has no strand), the CANOPY's height over the ground in
+    // whole metres in 22..27, an aspen stand's in 28, the photograph kept in 29..31. Levels
+    // kCanopyLevel and out only; the shader stands it up only where the trees are not drawn.
+    static constexpr uint32_t kCanopyFam = 6u;
+    static bool texelCanopyCol(uint32_t v) { return ((v >> 19) & 7u) == kCanopyFam; }
+    static uint32_t texelCanopy(uint32_t v) { return texelCanopyCol(v) ? ((v >> 22) & 63u) * 10u : 0u; }   // voxels
+    static uint32_t texelStrand(uint32_t v) { return texelWet(v) || texelCanopyCol(v) ? 0u : ((v >> 16) & 7u); }
+    static uint32_t texelGreen(uint32_t v) { return texelWet(v) || texelCanopyCol(v) ? 0u : ((v >> 22) & 3u); }
+    // ...and what each green does to the blade's colour (LINEAR rgb, a multiply): the wood's
+    // own, lush, deep blue-green, olive. TraceGround.slang's kBladeGreen is the same table.
+    static constexpr float kBladeGreen[4][3] = {{1.0f, 1.0f, 1.0f}, {0.62f, 1.20f, 0.58f}, {0.42f, 0.82f, 0.66f}, {1.22f, 1.06f, 0.52f}};
+    static uint32_t texelTop(uint32_t v) { return (v & 0xFFFFu) + texelStrand(v) + texelWater(v) + texelCanopy(v); }
+    static constexpr uint32_t kMaxWaterVox = 8191u;
+    static constexpr int kFarLakeVox = 20;   // a lake's depth past the near window, 10 cm voxels (see nearColumn)
+    // a mip block: (tallest solid top << 16) | tallest top -- see clipground.cpp
+    static uint32_t mipOfTexel(uint32_t t);
+    static uint32_t mipMax(uint32_t a, uint32_t b);
+    enum Family : uint32_t { Grass = 0, Litter = 1, Soil = 2, Rock = 3, Sand = 4, Moss = 5 };
+    // THE FAR FOREST'S SOURCE: the lidar crowns in a WORLD rectangle (TreeStream::canopyIn),
+    // asked from the worker -- set before start(). V2_CANOPY=0 leaves it out (the A/B).
+    std::function<void(double, double, double, double, std::vector<CanopyCrown> *)> canopyCrowns;
+    // THE BOULDERS' BODIES (TreeStream::rockTopVox, 2026-10-11): the tallest body's top over a WORLD
+    // point, 10 cm voxels above the datum (INT_MIN: none) -- every height the walk asks takes it.
+    // Any thread. With <name>.vbboulders beside the DEM, the terrain raises only the OUTCROPS
+    // (<name>.vboutcrops, tools/rock2boulders); V2_BOULDERS=0 keeps the old .vbrocks bumps.
+    std::function<int(double, double)> bodyTopVox;
+    // WHAT THE GROUND PAINTS ([L]'s WORLD box, 2026-10-11): the grass blades at 10 cm, and the lakes --
+    // a lake off is its BED, dry (the surveyed / shore-rule depth below the flat), walked on, no water.
+    // Read by the worker as it builds; repaintAll() after a change rebuilds every level where it stands.
+    bool showStrands = true, showWater = true;
+    void repaintAll() { refreshMask_ = (1u << kLevels) - 1u; }
+    uint32_t refreshMask_ = 0;
+    bool refreshInit_ = false;
+    static bool bouldersOn() { return !(std::getenv("V2_BOULDERS") && std::atoi(std::getenv("V2_BOULDERS")) == 0); }
+    static constexpr int kCanopyLevel = 3;   // 80 cm columns and out (the trees are drawn to ~1.6 km)
+
+    // The .vbdem (1 m, centred on world 0) and its .vbcov.
+    bool load(const std::string &demPath, const std::string &covPath, std::string *err);
+    // The texture array, and every level built round `eye` before the first frame.
+    void start(const Falcor::ref<Falcor::Device> &device, Falcor::RenderContext *ctx, const Vec3 &eye);
+    // Once a frame: a level that has fallen behind is asked for, a finished strip uploaded.
+    void update(Falcor::RenderContext *ctx, const Vec3 &eye);
+    // The world moved under the local frame by (dx, dz) metres (whole kRebaseM).
+    void rebase(double dx, double dz);
+    // The ground's top under a LOCAL point (a spawn), metres; very low off the data.
+    float topAt(float x, float z) const;
+    // ...as the walk asks it: LOCAL voxel column (i, j) -> its top voxel
+    int topVox(int i, int j) const;   // (under a lake: its BED)
+    // ...and a lake's surface over it: the top WATER voxel, kNoLake where it is dry
+    static constexpr int kNoLake = -1000000000;
+    int lakeTopVox(int i, int j) const;
+    // -- WHAT THE PLAYER DUG (the Kebler prototype's step 6, 2026-10-10: edits in
+    //    memory only, "do not need to be saved, at least not right now") --------
+    // A dug column keeps its new height in a map keyed by its WORLD 10 cm index,
+    // so it survives the clipmap streaming past and back; every reader -- the
+    // worker's strips, the walk, the ground mesh -- sees one snapshot, swapped
+    // whole on each dig (copy on write: no lock on the hot paths). A column is
+    // only ever LOWERED from its top: a column cannot hold a hole in its middle.
+    using EditMap = std::unordered_map<uint64_t, int32_t>;   // world column -> its height, voxels above the datum
+    static uint64_t editKey(int64_t ci, int64_t cj) { return uint64_t(uint32_t(int32_t(ci))) << 32 | uint64_t(uint32_t(int32_t(cj))); }
+    // A sphere of radiusVox round the LOCAL point p, out of the ground; the voxels taken
+    size_t dig(const Vec3 &p, int radiusVox);
+    // the lowest dug top in a WORLD rectangle (metres above the datum), +inf for none
+    float editLowM(double x0, double z0, double x1, double z1) const;
+    std::function<void(double, double, double, double)> onEdit;   // a dug WORLD rectangle (m): the ground mesh redoes its tiles
+    size_t editColumns() const { return editsMain_ ? editsMain_->size() : 0; }
+    ~ClipGround();
+
+    bool ok = false;
+    Falcor::ref<Falcor::Texture> tex;   // kLevels slices, kMips mips, R32Uint
+    double originX = 0.0, originZ = 0.0;   // the WORLD point local (0, 0) stands on
+    // the eye's move a frame, eased -- the levels are built ahead of it (update)
+    double lastEyeX_ = 0.0, lastEyeZ_ = 0.0, leadX_ = 0.0, leadZ_ = 0.0;
+    bool haveEye_ = false;
+    float datumY = 0.0f;                   // world y of height 0
+    uint32_t maxH = 0;                     // the tallest ground+strand anywhere, voxels
+    uint8_t ramp[30] = {};                 // the cover's bare-ground colours (Palette::fillBareGround)
+    int rampCount = 0;
+    // each level's corner in its OWN columns, in the WORLD's grid (not local)
+    int64_t cornerI[kLevels] = {}, cornerJ[kLevels] = {};
+  private:
+    std::shared_ptr<const EditMap> editsMain_;   // the main thread's snapshot (dig, the walk, editLowM)
+    mutable std::mutex editMu_;                  // ...guards the hand-over to the worker (editsShared_)
+    std::shared_ptr<const EditMap> editsShared_;
+    std::vector<std::array<int64_t, 4>> editRects_;   // world level-0 column rects to rebuild, [x0, y0, x1, y1)
+    const EditMap *buildEdits_ = nullptr;        // the worker's, for the job it is building (texelAt)
+  public:
+    bool built[kLevels] = {};
+    // the level's corner in LOCAL metres, for the shader
+    float cornerLocalX(int k) const { return float(double(cornerI[k]) * cellM(k) - originX); }
+    float cornerLocalZ(int k) const { return float(double(cornerJ[k]) * cellM(k) - originZ); }
+    // ...and its offset into an aligned 2048-block of the world grid (gClipOff)
+    static int wrapN(int64_t w) { return int(((w % kN) + kN) % kN); }
+    int offI(int k) const { return wrapN(cornerI[k]); }
+    int offJ(int k) const { return wrapN(cornerJ[k]); }
+
+    // -- what the test measures (printed by the app once a second) --
+    int regens = 0;                         // strips built
+    double genMs = 0.0, genWorstMs = 0.0;   // ...worker time spent on them
+    double uploadMs = 0.0, uploadWorstMs = 0.0;   // main-thread time uploading
+    size_t uploadBytes = 0;
+    int uploads = 0;
+    int lagLevels = 0;                      // levels the eye has run past their edge (ground missing)
+
+  private:
+    // THE DATA, FROM DISK IN TILES (world/demtiles.h): baked once beside the
+    // .vbdem, read as the levels ask, kept in an LRU cache
+    DemTiles tiles_;
+    // THE LIDAR ROCKS (world/rocktiles.h): the .vbrocks beside the .vbdem, if any
+    RockTiles rocks_;
+    // A LAKE'S SURVEYED BED (world/bedtiles.h): the .vbbed beside the .vbdem, if any
+    BedTiles bed_;
+    // THE STANDS (LANDFIRE EVT, the .vbevt beside the .vbdem, if any): where the floor is
+    // moss -- see firAt
+    std::vector<int16_t> evt_;
+    int evtW_ = 0, evtH_ = 0;
+    float evtX0_ = 0.0f, evtZ0_ = 0.0f, evtCell_ = 30.0f;
+    bool loadStands(const std::string &path);
+    // how much of the stand at world (x, z) is RED FIR and HEMLOCK -- the shaded woods
+    // v1.6 grew its floor moss in -- bilinear over the 30 m cells (0 with no map)
+    float firAt(double x, double z) const;
+    // THE 1 m SAMPLES ROUND THE PLAYER, pinned (main thread): the walk, the
+    // physics' ground patch (~25k columns a rebuild) and the spawn read this with
+    // no lock; re-pinned when the eye is kNearEdgeM from its edge
+    static constexpr double kNearHalfM = 384.0, kNearEdgeM = 128.0;
+    // THE SHORE DISTANCE over a view's cover grid (metres, capped): the lakes' depth
+    struct Shore {
+        std::vector<float> m;
+        bool any = false;
+        float at(const DemTiles::View &v, double wx, double wz) const;
+        // ONE LEVEL PER POND (user 2026-10-11: "the water in areas where there is small coverage
+        // it is glitched", "square artifacts in the water"): the DEM is hydro-flattened only for
+        // the big lakes, so a small pond's "surface" followed the bumpy ground in 10 cm steps --
+        // shelves with straight cover-cell edges, foam drawn along every step. A water patch wholly
+        // inside the view takes the LOWEST DEM sample over itself and its land rim as its surface
+        // (metres above the datum; < 0: none -- a patch that reaches the view's edge, a big lake,
+        // keeps the DEM's own flat). shoreOf fills it; texelAt and nearColumn both read it.
+        std::vector<float> level;
+        float levelAt(const DemTiles::View &v, double wx, double wz) const;
+        BedTiles::View bed;   // ...and the surveyed bed over the same ground, where there is one
+    };
+    BedTiles::View bedViewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1);
+    // a lake's depth at a world point: the survey's, else the shore rule (metres)
+    static float waterDepthM(const Shore &sh, const DemTiles::View &v, double wx, double wz);
+    // SWAPPED WHOLE, ATOMICALLY: the physics' patch samples it on a thread pool
+    // while the frame re-pins it (2026-10-09: a re-pin freed it under a reader)
+    struct NearWin {
+        DemTiles::View v;
+        RockTiles::View r;           // the rocks over the same square
+        Shore s;                     // ...and its shore distance (the lakes' depth)
+        double x = 1e30, z = 1e30;   // the window's middle, world metres
+    };
+    // READ THROUGH A PLAIN ATOMIC POINTER: std::atomic_load on a shared_ptr is a
+    // global spinlock in MSVC, and the patch's 25,600 samples on every core fought
+    // over it -- 210 ms a rebuild. A replaced window is kept kNearRetireFrames
+    // frames before it is freed, so no reader can see it go.
+    std::atomic<const NearWin *> nearRaw_{nullptr};
+    std::shared_ptr<const NearWin> nearOwn_;
+    std::vector<std::pair<std::shared_ptr<const NearWin>, uint64_t>> nearRetired_;
+    static constexpr uint64_t kNearRetireFrames = 120;
+    void pinNear(double ex, double ez);   // at start: built here, at once
+    // ...AND WHILE PLAYING, ON A WORKER (2026-10-10, the Kebler gate: building the
+    // 768 m window -- its tiles off the disk, its shore transform -- on the main
+    // thread was an 87 ms frame each time the player neared its edge). The old
+    // window stays in force until the new one is installed.
+    std::shared_ptr<NearWin> buildNear(double ex, double ez);
+    void installNear(std::shared_ptr<NearWin> w);
+    std::future<std::shared_ptr<NearWin>> nearPending_;
+    float nearHeightM(double wx, double wz) const;
+    int nearRockVox(double wx, double wz) const;   // a lidar rock's height there, 10 cm voxels (0: none)
+    void nearColumn(int i, int j, int *top, int *water) const;
+    double viewMs_ = 0.0, texMs_ = 0.0, mipMs_ = 0.0;   // V2_CLIP_UPPROF: a build's parts
+    // the DEM level a clipmap level reads: the coarsest whose sample is no wider than its column
+    static int demLevel(int k);
+    DemTiles::View viewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1);   // the tiles under level-k columns [i0,i1) x [j0,j1)
+    static Shore shoreOf(const DemTiles::View &v);
+    uint32_t texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View &v, const RockTiles::View *r,
+                     const Shore *sh, bool edits = true) const;   // one column of level k, packed (edits: the worker's dug map)
+    RockTiles::View rockViewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1);   // the rocks under them (levels < kRockLevels)
+    // the far forest over level-k columns [i0,i1) x [j0,j1), one byte a column (row-major):
+    // the canopy's metres over the ground (0: none), 64 for an aspen stand -- see canopyOf
+    void canopyOf(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1, std::vector<uint8_t> *out) const;
+    static uint32_t withCanopy(uint32_t v, uint8_t c);
+  public:
+    const DemTiles &demTiles() const { return tiles_; }
+    DemTiles *demTilesForMesh() { return &tiles_; }   // world/groundmesh.h reads the same tiles
+    const RockTiles &rockTiles() const { return rocks_; }
+    // the 1 m samples under a WORLD rectangle, pinned (the trees' heights)
+    DemTiles::View viewWorld(double x0, double z0, double x1, double z1) { return tiles_.view(0, x0, z0, x1, z1); }
+    // a 10 cm column's grass strand there, voxels (0: none) -- the level-0 texel off a
+    // viewWorld view, without the worker's edits (any thread). The flowers stand on it.
+    uint32_t strandAt(int64_t ci, int64_t cj, const DemTiles::View &v) const {
+        return texelStrand(texelAt(0, ci, cj, v, nullptr, nullptr, false));
+    }
+    // LEVEL 0's TEXEL at WORLD column (ci, cj) as the GPU has it (the CPU mirror), false
+    // outside the level -- the swaying grass's blades are read off it (TreeStream). Main
+    // thread; a strip being built may be read half old, half new, which only moves a blade.
+    bool texel0(int64_t ci, int64_t cj, uint32_t *v) const {
+        if (!built[0] || mirror_[0].empty() || ci < cornerI[0] || cj < cornerJ[0] || ci >= cornerI[0] + kN ||
+            cj >= cornerJ[0] + kN)
+            return false;
+        *v = mirror_[0][size_t(wrapN(cj)) * kN + size_t(wrapN(ci))];
+        return true;
+    }
+  private:
+
+    // the CPU mirror of every slice, all mips (the worker's alone after start)
+    std::vector<uint32_t> mirror_[kLevels];
+    static size_t mipOff(int m);
+
+    struct Rect {
+        int mip = 0, x = 0, y = 0, w = 0, h = 0;   // texel rectangle in the slice
+        size_t at = 0;                              // its texels: a BYTE offset in the job's staging slot, else an index in Job::data
+        uint32_t pitch = 0;                         // ...and its row pitch there, bytes (D3D12's 256 alignment)
+    };
+    struct Job {
+        int level = -1;
+        bool hadOld = false;
+        int64_t oi = 0, oj = 0;            // the corner it had
+        int64_t ci = 0, cj = 0;            // the corner asked for
+        std::vector<Rect> rects;           // what changed, mip by mip
+        std::vector<std::array<int64_t, 4>> force;   // an EDIT's columns to rebuild where the level stands (else: the move's strips)
+        std::shared_ptr<const EditMap> edits;        // the dug columns as of the ask
+        std::vector<uint32_t> data;
+        uint8_t *stage = nullptr;          // the job's staging slot, mapped -- the worker writes the strip here
+        uint64_t stageOff = 0;             // ...its offset in the staging buffer
+        uint32_t maxH = 0;
+        double ms = 0.0;
+    };
+    void build(Job &j);                   // on the worker: the strip, its mips, the rectangles
+    void upload(Falcor::RenderContext *ctx, const Job &j);
+    bool wantCorner(int k, const Vec3 &eye, int64_t *ci, int64_t *cj) const;
+    void workerLoop();
+    // THE STAGING RING: one persistently mapped upload buffer in kSlot slots; a
+    // strip's job gets a slot, the WORKER writes the strip into it, and the main
+    // thread only records the copies (Falcor's updateSubresourceData copied every
+    // byte on the main thread -- ~2 ms a 1.4 MB strip). A slot is used again only
+    // kSlotLagFrames frames after its copies were recorded.
+    static constexpr uint64_t kSlot = 4ull << 20;
+    static constexpr int kSlots = 16;
+    static constexpr uint64_t kSlotLagFrames = 8;
+    Falcor::ref<Falcor::Buffer> stageBuf_;
+    uint8_t *stagePtr_ = nullptr;
+    uint64_t slotFrame_[kSlots] = {};
+    int nextSlot_ = 0;
+    int askSlot_ = -1, doneSlot_ = -1;   // the slot of the job asked for / just finished
+    uint64_t frame_ = 0;
+    std::thread worker_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool quit_ = false;
+    Job ask_;            // the job asked for (level -1: none)
+    Job done_;           // a finished job (level -1: none)
+    bool busy_ = false;
+};
+
+}  // namespace v2

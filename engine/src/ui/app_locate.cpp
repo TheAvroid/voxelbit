@@ -714,6 +714,13 @@ void ForestApp::tickHop() {
 
 auto ForestApp::biomeMenuItems() const -> std::vector<BiomeItem> {
     std::vector<BiomeItem> out;
+    // THE STREAMED WOOD IS ONE PINE FOREST (user 2026-10-11: "the pine teleport does not work.
+    // teleport the player to a different location in the pine forest"): the band hop below waits
+    // on chunks this world never makes -- see respawnToBiome
+    if (clip_.ok) {
+        out.push_back({"pine forest", int(kWoodPine), true});
+        return out;
+    }
     if (measuredHop()) {
         const uint8_t here = world_.terrain.woodBit(pos_.x, pos_.z);
         auto add = [&](uint8_t w, const char *n) { out.push_back({n, int(w), (here & w) != 0}); };
@@ -740,6 +747,21 @@ auto ForestApp::biomeMenuItems() const -> std::vector<BiomeItem> {
 
 void ForestApp::respawnToBiome(int key) {
     if (hop_.on) return;
+    // THE STREAMED WOOD: a fresh random spot beside a lidar tree, dry and not steep (the
+    // --random-spawn pick), and there -- the /tp path, which re-centres the streamed ground
+    if (clip_.ok) {
+        (void)key;
+        if (!pickRandomSpawn()) {
+            std::printf("v2: pine forest -- no spot found, staying put\n");
+            return;
+        }
+        player_.fly = false;
+        teleportTo(opt_.camX, opt_.camZ, /*dryLand=*/true);
+        yaw_ = opt_.yaw;
+        std::printf("v2: pine forest -- teleported to %.0f, %.0f\n", pos_.x, pos_.z);
+        std::fflush(stdout);
+        return;
+    }
     if (measuredHop()) {
         forceWood_ = uint8_t(key);
         respawnToNextBiome(/*deferred=*/true);

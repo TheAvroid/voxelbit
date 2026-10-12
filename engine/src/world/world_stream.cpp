@@ -75,8 +75,29 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop, int farBudget)
 // -- THE SEAM: what the rest of the engine asks of the ground ---------------
 // No ground: every column is far below anything that stands, falls or flies.
 void World::groundPatch(int16_t *out, int n, int i0, int j0, int step, int ri0, int rj0, int ri1, int rj1) const {
-    (void)i0, (void)j0, (void)step, (void)ri0, (void)rj0, (void)ri1, (void)rj1;
-    for (int k = 0; k < n * n; ++k) out[k] = INT16_MIN;
+    // THE PHYSICS' GROUND, from the same answer the walk gets (VoxelTerrain::
+    // groundTopVox -- the streamed ground); none set, nothing to land on. The
+    // dirty-box subset is v1.6's: only the rows and columns over [ri0..ri1] x
+    // [rj0..rj1] are rewritten, the rest of `out` is the caller's.
+    auto lo = [&](int r, int base) {
+        if (r == INT_MIN) return 0;
+        const long long v = (long long)(r) - base - step + 1;
+        const long long q = v >= 0 ? v / step : -((-v + step - 1) / step);
+        return int(q < 0 ? 0 : (q > n - 1 ? n : q));
+    };
+    auto hi = [&](int r, int base) {
+        if (r == INT_MAX) return n - 1;
+        const long long v = (long long)(r) - base;
+        const long long q = v >= 0 ? v / step : -((-v + step - 1) / step);
+        return int(q < 0 ? -1 : (q > n - 1 ? n - 1 : q));
+    };
+    const int ci0 = lo(ri0, i0), ci1 = hi(ri1, i0);
+    const int cj0 = lo(rj0, j0), cj1 = hi(rj1, j0);
+    for (int j = cj0; j <= cj1; ++j)
+        for (int i = ci0; i <= ci1; ++i) {
+            const int h = terrain.groundTopVox ? terrain.groundTopVox(i0 + i * step, j0 + j * step) : INT16_MIN;
+            out[size_t(i) + size_t(j) * size_t(n)] = int16_t(std::clamp(h, int(INT16_MIN), int(INT16_MAX)));
+        }
 }
 
 int World::dropScatterUndermined(Physics &ph, const Vec3 &at, float radiusM, double nowMs) {

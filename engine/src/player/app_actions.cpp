@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include <random>   // the hip fire's spread
 
 namespace v2 {
 
@@ -355,7 +356,28 @@ bool ForestApp::fireGun() {
         return false;
     }
     setGunAmmo(tool, gunAmmoOf(tool) - 1);
-    const Vec3 aim = forward();
+    // -- DOWN THE SIGHTS IT GOES WHERE THE CROSSHAIR IS; FROM THE HIP IT SPRAYS ROUND IT (user
+    //    2026-10-11: "the bullets should be 100% accurate. the hipfire should be innacurate. make
+    //    the bullet spread around the crosshair when hip firing like in traditional fps games")
+    // A random direction in a cone round the view axis, uniform over its disc, kHipSpreadDeg
+    // wide standing and kHipMoveSpreadDeg on the move or in the air; it closes with the sights'
+    // own blend (fully up: exact). Everything below -- the animal under it, the ground under
+    // it, the drop -- is asked along THAT line, so a round lands where it was thrown.
+    Vec3 aim = forward();
+    {
+        static constexpr float kHipSpreadDeg = 2.5f, kHipMoveSpreadDeg = 4.5f;
+        const bool moving = player_.speed() > 1.0f || !player_.onGround;
+        const float coneDeg = (moving ? kHipMoveSpreadDeg : kHipSpreadDeg) * (1.0f - held_.adsAmount());
+        if (coneDeg > 0.01f) {
+            static std::minstd_rand rng(std::random_device{}());
+            std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+            const float r = std::tan(coneDeg * PI / 180.0f) * std::sqrt(u01(rng));
+            const float a = 2.0f * PI * u01(rng);
+            const Vec3 side = normalize(cross(aim, Vec3(0.0f, 1.0f, 0.0f)));
+            const Vec3 up = cross(side, aim);
+            aim = normalize(aim + side * (r * std::cos(a)) + up * (r * std::sin(a)));
+        }
+    }
     Vec3 from = pos_;
     // The same camera the frame is about to be drawn with, built the way
     // onFrameRender builds it -- the muzzle is a point in the VIEW's frame,
@@ -363,8 +385,8 @@ bool ForestApp::fireGun() {
     // looking.
     Camera cam;
     cam.origin = pos_;
-    cam.target = pos_ + aim * 50.0f;
-    cam.fovDeg = fov_;
+    cam.target = pos_ + forward() * 50.0f;   // (the view, not the spread round)
+    cam.fovDeg = viewFov();
     cam.aperture = 0.0f;
     cam.focusDist = 40.0f;
     const V6Camera gcam = cam.gpu(tracer_.width(), tracer_.height());
@@ -623,10 +645,15 @@ void ForestApp::refreshWorld(bool respawn) {
         // primes around it; staying put primes around the place you are,
         // which is the same two lines with the choosing left out.
         if (respawn && !opt_.camGiven) chooseSpawn();
+        if (respawn && opt_.randomSpawn) pickRandomSpawn();   // a new random spot each respawn
         const float atX = respawn ? opt_.camX : pos_.x;
         const float atZ = respawn ? opt_.camZ : pos_.z;
         world_.primeBlocking(Vec3(atX, pos_.y, atZ));
-        if (world_.terrain.groundless) {
+        if (world_.terrain.groundless && clip_.ok) {
+            // THE STREAMED GROUND: back on it, walking
+            player_.fly = false;
+            player_.placeOnGround(walkWorld(), atX, atZ);
+        } else if (world_.terrain.groundless) {
             // NO GROUND: back in the air, flying -- see kSpawnAirM
             player_.fly = true;
             player_.pos = Vec3(atX, kSpawnAirM, atZ);

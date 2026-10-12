@@ -13,6 +13,25 @@
 
 namespace v2 {
 
+// WHICH RTX GENERATION, from the adapter's name: 40 for Ada, 50 for Blackwell, 0
+// when it does not say. "NVIDIA GeForce RTX 5070 Ti Laptop GPU" -> 50. The pro
+// cards are the trap -- "NVIDIA RTX 5000 Ada Generation" is an ADA card despite
+// the 5, and "NVIDIA RTX PRO 6000 Blackwell" is not a 60 -- so the architecture
+// word, where the name has one, wins over the digits. Used for the per-card
+// defaults below (user 2026-10-11); NOT tested on an RTX 50, there is not one here.
+static int rtxGeneration(const std::string &name) {
+    if (name.find("Blackwell") != std::string::npos) return 50;
+    if (name.find("Ada") != std::string::npos) return 40;
+    size_t p = name.find("RTX ");
+    if (p == std::string::npos) return 0;
+    p += 4;
+    if (name.compare(p, 4, "PRO ") == 0) p += 4;
+    size_t e = p;
+    while (e < name.size() && std::isdigit(static_cast<unsigned char>(name[e]))) ++e;
+    if (e - p != 4) return 0;   // "RTX A5000" (Ampere pro) and anything unparsed
+    return (name[p] - '0') * 10 + (name[p + 1] - '0');
+}
+
 void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // Before anything slow, so the window is where it belongs while the
     // wood is still loading rather than jumping there afterwards.
@@ -341,6 +360,146 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
 
     tracer_.init(getDevice(), &world_, neural_.available(), !opt_.sharcHashGrid,
                  !opt_.nrcFreqEncoding);
+    // THE STREAMED GROUND (world/clipground.h): the DEM and cover read whole,
+    // every level built round the spawn, then streamed as the eye moves
+    if (opt_.clipOn) {
+        std::string cerr;
+        std::string cov = opt_.clipDem;
+        if (cov.size() > 6 && cov.compare(cov.size() - 6, 6, ".vbdem") == 0) cov.replace(cov.size() - 6, 6, ".vbcov");
+        if (clip_.load(opt_.clipDem, cov, &cerr)) {
+            if (!opt_.camGiven) opt_.camX = opt_.camZ = 0.0f;   // the middle of the data
+            // --random-spawn, unless a place was named (blink's restart-in-place resumes
+            // you with --cam-x/--cam-z; kebler.bat names its own)
+            if (opt_.randomSpawn && !opt_.camGiven && !resumeLastPos()) pickRandomSpawn();
+            // V2_SPAWN_AIR=<m>: a TEST knob -- start that high over the ground instead
+            if (const char *e = std::getenv("V2_SPAWN_AIR")) spawnAir_ = float(std::atof(e));
+            const Vec3 eye(opt_.camX, clip_.topAt(opt_.camX, opt_.camZ) + spawnAir_, opt_.camZ);
+            // THE TREES: the strip's lidar crowns (x, z in the DEM's sample grid, so
+            // world = file - (w - 1) / 2, the DEM being centred on 0), by region -- their
+            // records read BEFORE the clipmap's first build (2026-10-11): the coarse levels
+            // stand the far forest up from the same crowns (ClipGround::canopyOf)
+            bool treesLoaded = false;
+            {
+                std::string tp = opt_.clipDem, terr;
+                if (tp.size() > 6 && tp.compare(tp.size() - 6, 6, ".vbdem") == 0) tp.replace(tp.size() - 6, 6, ".vbtrees");
+                const double ox = -0.5 * (double(clip_.demTiles().w0) - 1.0), oz = -0.5 * (double(clip_.demTiles().h0) - 1.0);
+                // ...AND THE LIDAR SHRUBS beside them (<name>.vbshrubs), first: their
+                // slots lead the band (TreeStream::loadShrubs)
+                trees_.enableFlowers();   // v1.6's flowers: their slots lead the band
+                if (!std::getenv("V2_NO_TREES") && !std::getenv("V2_NO_SHRUBS")) {
+                    std::string sp = tp, serr;
+                    sp.replace(sp.size() - 8, 8, ".vbshrubs");
+                    if (!trees_.loadShrubs(sp, ox, oz, &serr)) std::printf("  shrubs   OFF: %s\n", serr.c_str());
+                }
+                if (!std::getenv("V2_NO_TREES") && trees_.load(tp, ox, oz, &terr)) {
+                    treesLoaded = true;
+                    // ...AND THE BOULDERS AS BODIES (tools/rock2boulders: <name>.vbboulders, already in
+                    // world metres) -- ClipGround then raises only the outcrops (see bodyTopVox)
+                    if (ClipGround::bouldersOn()) {
+                        std::string bp = tp, berr;
+                        bp.replace(bp.size() - 8, 8, ".vbboulders");
+                        if (std::filesystem::exists(bp) && trees_.loadRocks(bp, &berr))
+                            clip_.bodyTopVox = [this](double wx, double wz) { return trees_.rockTopVox(wx, wz); };
+                        else if (!berr.empty())
+                            std::printf("  rocks    bodies OFF: %s\n", berr.c_str());
+                    }
+                    // ...AND THE FLY AGARICS under the conifers (their slots end the band: after the rocks)
+                    trees_.enableMushrooms(v2::asset("game/assets/foilage/amanita"));
+                    clip_.canopyCrowns = [this](double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) {
+                        trees_.canopyIn(x0, z0, x1, z1, out);
+                    };
+                } else if (!terr.empty()) {
+                    std::printf("  trees    OFF: %s\n", terr.c_str());
+                }
+            }
+            // the first build already as [L]'s WORLD box has it (grass blades, the lakes)
+            clip_.showStrands = opt_.showGrass, clip_.showWater = opt_.showWater;
+            clip_.start(getDevice(), ctx, eye);
+            tracer_.ground = &clip_;
+            tracer_.graniteSoil = opt_.graniteSoil;   // --granite (Lake Tahoe)
+            // THE GROUND MESH (world/groundmesh.h): V2_NO_GMESH=1 leaves every ray on the columns
+            gmesh_.dropLakes = !opt_.showWater;   // [L]'s WORLD box: a drained lake's mesh under its bed
+            if (!std::getenv("V2_NO_GMESH") && gmesh_.init(getDevice(), ctx, clip_.demTilesForMesh()))
+                tracer_.groundMeshVerts = gmesh_.verts;
+            // WHAT THE PLAYER DIGS (step 6, in memory only): World::dig -> the clipmap's
+            // edit layer, which tells the ground mesh to redo the tiles over it
+            world_.groundDig = [this](const Vec3 &p, int r) { return clip_.dig(p, r); };
+            clip_.onEdit = [this](double x0, double z0, double x1, double z1) { gmesh_.invalidate(x0, z0, x1, z1); };
+            gmesh_.editLow = [this](double x0, double z0, double x1, double z1) { return clip_.editLowM(x0, z0, x1, z1); };
+            // THE DOME: the data's middle (world 0, 0), at its lowest ground
+            if (opt_.domeRadius > 0.0f) {
+                domeWX_ = 0.0;
+                domeWY_ = double(clip_.demTiles().plainM);
+                domeWZ_ = 0.0;
+                // hexagons ~R/15 across (user 2026-10-10: "double the size of the dome
+                // hexagons" -- they were R/30), so the far wall reads as a net, not a sheet
+                tracer_.domeStyle.x = std::max(80.0f, opt_.domeRadius / 15.0f);
+                std::printf("  dome     %.0f m radius round world (0, %.0f, 0), hexagons %.0f m\n", double(opt_.domeRadius),
+                            domeWY_, double(tracer_.domeStyle.x));
+            }
+            // ...AND IT IS SOLID: every height question the walk, the rounds and the
+            // arrows ask goes to it (VoxelTerrain::groundTopVox)
+            world_.terrain.groundTopVox = [this](int i, int j) { return clip_.topVox(i, j); };
+            world_.terrain.lakeTopVox = [this](int i, int j) {
+                const int v = clip_.lakeTopVox(i, j);
+                return v == ClipGround::kNoLake ? VoxelTerrain::kNoWaterVox : v;
+            };
+            // THE SPARK, EMBER, SMOKE AND GLOW COLOURS BEFORE ANY STREAMED MODEL (user 2026-10-11:
+            // "you seemed to have changed the spark voxel property. restore them"): the reservation
+            // below (see World::reserveBehaviourMaterials -- "minting them HERE, before the band, is
+            // what fixes it") ran AFTER TreeStream's models, and once the wood grew 58 procedural
+            // mushrooms the palette was full by then -- the reservation came back 237/242/191/238,
+            // smoke sharing an id deep in the wood, where at 19:11 it was 245/246/247/248. Reserved
+            // here, first, nothing streamed can take them; the later call is then skipped.
+            if (treesLoaded && v2::World::exactModels()) {
+                const std::array<uint8_t, 4> behEarly[] = {
+                    {v2::kSparkCand[4][0], v2::kSparkCand[4][1], v2::kSparkCand[4][2], 255},
+                    {v2::kSparkRedCand[4][0], v2::kSparkRedCand[4][1], v2::kSparkRedCand[4][2], 255},
+                    {v2::kSmokeCand[4][0], v2::kSmokeCand[4][1], v2::kSmokeCand[4][2], 255},
+                    {v2::kGlowRgb[0], v2::kGlowRgb[1], v2::kGlowRgb[2], 255},
+                };
+                world_.reserveBehaviourMaterials(behEarly, 4);
+                std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  (exact minting, before the streamed models)\n",
+                            unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
+                            unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
+            }
+            // ...their models, and the first regions round the eye on the streamed ground
+            if (treesLoaded) {
+                trees_.loadModels(world_);
+                trees_.update(clip_, eye, world_);
+                // ...and in every body's physics window (World::appendStreamTreeBoxes)
+                world_.streamTrees.solidsNear = [this](const Vec3 &c, float reach, std::vector<Solid> *out) {
+                    trees_.trunksNear(clip_.originX + c.x, clip_.originZ + c.z, reach, clip_.originX, clip_.originZ,
+                                      clip_.datumY, out);
+                };
+            }
+            // THE HAZE ENDS WHERE THE GROUND DOES -- the clipmap's coarsest level,
+            // 26 km out -- not where the old chunk ring did (~276 m): from 600 m
+            // up that faded every hillside past the ring into the sky colour
+            if (opt_.r.aerialSigma > 0.0f)
+                opt_.r.farEdge = std::max(opt_.r.farEdge, 0.5f * float(ClipGround::kN) * ClipGround::cellM(ClipGround::kLevels - 1));
+            // ...AND COLORADO-CLEAR AIR (2026-10-10): 1e-4 a metre was tuned for v1.6's
+            // 768 m views and washed a 10 km valley 63% to sky; 3e-5 is ~130 km of
+            // visibility -- ridges crisp at 10 km, softening by 30, as high dry air is
+            if (opt_.r.aerialSigma > 0.0f) opt_.r.aerialSigma = 3.0e-5f;
+            // THE BARE GROUND'S OWN COLOURS. A cover with an 8-colour ramp is geobake's
+            // PHOTOGRAPH palette (2026-10-10) -- canopy greens and display-bright tans --
+            // which the shader leans each column toward itself; under it the soil and the
+            // stone keep natural Rockies colours, granite greys and soil browns, at the
+            // brightness real ground has (the photo palette as the stone drew it near white)
+            if (clip_.rampCount == 8) {
+                static const uint8_t kRockies[30] = {0x6b, 0x56, 0x40, 0x5c, 0x4a, 0x38, 0x7a, 0x64, 0x50, 0x4e, 0x3f, 0x30,
+                                                     0x8a, 0x88, 0x80, 0x7a, 0x78, 0x72, 0x9a, 0x96, 0x8c, 0x6e, 0x6c, 0x66,
+                                                     0xa0, 0x9c, 0x92, 0x5e, 0x5c, 0x58};
+                world_.palette.fillBareGround(kRockies, 10);
+            } else {
+                world_.palette.fillBareGround(clip_.ramp, clip_.rampCount);
+            }
+            world_.uploadMaterials();
+        } else {
+            std::printf("  clip     OFF: %s\n", cerr.c_str());
+        }
+    }
     v2::loadMark("terrain, DEM and cover");
     // THE RING, ASKED FOR NOW -- see finishRing above for why here.
     world_.beginPrime(primeAt);
@@ -352,6 +511,15 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // A denoiser that takes the program down when a driver is old is worse
     // than no denoiser, so this is allowed to fail and say so. Everything
     // below carries on with the accumulator.
+    // THE DLSS MODE PER CARD (user 2026-10-11: "ultra performance by default for
+    // 4000 series cards. for 5000 series card, default it to performance"): an
+    // RTX 50 or newer opens in Performance, everything else stays on the Options
+    // default, Ultra Performance. A --dlss or a saved [Y] pick is left as given.
+    const int rtxGen = rtxGeneration(getDevice()->getInfo().adapterName);
+    if (!opt_.dlssQualityGiven && rtxGen >= 50) {
+        opt_.dlssQuality = DlssQuality::Performance;
+        std::printf("  dlss     RTX %d-series: performance by default\n", rtxGen);
+    }
     if (opt_.dlss && !opt_.outGiven) {
         if (dlss_.init(getDevice(), Falcor::getRuntimeDirectory())) {
             std::printf("  dlss     ray reconstruction ready, %s\n",
@@ -385,15 +553,30 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // asked of DLSS-G, not of the adapter's name -- maxGeneratedFrames is 3
     // on an RTX 50 (multi-frame generation) and 1 on an RTX 40. Only the
     // default is raised; an --fg on the command line is left as given.
+    // ...OR THE ADAPTER'S NAME SAYS RTX 50 (2026-10-11, user: "make sure 5000 series
+    // cards utilize 4x frame gen by default"). The DLSS-G query is the better witness
+    // but it is asked here, before the first present, and never seen on a real RTX
+    // 50 -- if it comes back short there, the name still gets 4x. A 4x DLSS-G cannot
+    // do is clamped by DLSS-G, not refused (seen on the 4070 with --fg 4x) -- and
+    // should one ever be refused, the default steps back to 2x below rather than
+    // leaving frame generation off.
+    bool fgRaised = false;
     if (!opt_.frameGenGiven && opt_.frameGen == FrameGen::On2x && sl_.hasFrameGeneration() &&
-        sl_.maxGeneratedFrames() >= 3) {
+        (sl_.maxGeneratedFrames() >= 3 || rtxGen >= 50)) {
         opt_.frameGen = FrameGen::On4x;
+        fgRaised = true;
         std::printf("  sl       multi-frame generation available: 4x by default\n");
     }
     if (opt_.frameGen != FrameGen::Off) {
         if (sl_.hasFrameGeneration()) {
             const uint2 out{uint32_t(opt_.r.width), uint32_t(opt_.r.height)};
-            if (sl_.setFrameGeneration(opt_.frameGen, out, out))
+            bool ok = sl_.setFrameGeneration(opt_.frameGen, out, out);
+            if (!ok && fgRaised) {
+                std::printf("  sl       4x refused (%s) -- back to 2x\n", sl_.status().c_str());
+                opt_.frameGen = FrameGen::On2x;
+                ok = sl_.setFrameGeneration(opt_.frameGen, out, out);
+            }
+            if (ok)
                 std::printf("  sl       frame generation %s\n",
                             frameGenName(opt_.frameGen));
             else
@@ -730,7 +913,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // the old tolerance -- both measured, both `materials 0/0/0`, from
         // opposite causes. The block comment above this one is the record
         // of doing it unconditionally and regretting it.
-        if (v2::World::exactModels()) {
+        // (already done before the streamed models, when there are any -- see behEarly above)
+        if (v2::World::exactModels() && world_.behaviourMtl(0) == 0) {
             // -- THE LAST CANDIDATE, NOT THE FIRST ----------------------
             //
             // (user 2026-09-20: "the sparks are the wrong color. they need
@@ -842,6 +1026,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // ...and the bunnies, in the same window and for the same reason:
         // every flyer-band model has to be registered before anything is
         // built. opt_.birdDir is assets/life, which is where they live.
+        // the streamed world bears only its own kinds: the rest are not grown (see setStreamKinds)
+        if (clip_.ok) bunnies_.setStreamKinds();
         bunnies_.load(world_, opt_.birdDir + "/bunny");
         v2::loadMark("  life: bunnies");
         v2::loadMark("  life: the player's body");
@@ -1182,6 +1368,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // checkboxes cannot disagree about what is on.
     for (int b = 0; b < 12; ++b) waterTerm_[b] = (opt_.waterFlags >> b) & 1u;
     tracer_.waterFlags = opt_.waterFlags;
+    smoothWater_ = opt_.smoothWater;   // --smooth-water ([\] swaps it live)
     // -- AND THE WAVE HEIGHT, WHICH ONLY THE OFFLINE PATH WAS SETTING ----
     //
     // (user 2026-09-18: "you turned off the waves. turn them back on.")
@@ -1226,10 +1413,25 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // spawn was "blocked" (wet), stepped clear of the ORIGIN, and written
     // back over camX: the player opened beside x 0, z 0 wherever the spawn
     // had been chosen.
-    if (world_.terrain.groundless) {
+    if (world_.terrain.groundless && clip_.ok) {
+        // THE STREAMED GROUND: standing on it, walking (F flies) -- unless a
+        // test asked for the air (V2_SPAWN_AIR)
+        if (std::getenv("V2_SPAWN_AIR")) {
+            player_.fly = true;
+            player_.pos = Vec3(opt_.camX, clip_.topAt(opt_.camX, opt_.camZ) + spawnAir_, opt_.camZ);
+        } else if (resumeFly_) {
+            // FLYING WHEN HE LEFT (resumeLastPos): back in the air, as high as he was -- never
+            // under the ground there
+            player_.fly = true;
+            player_.pos = Vec3(opt_.camX, std::max(resumeY_, clip_.topAt(opt_.camX, opt_.camZ) + 1.0f), opt_.camZ);
+        } else {
+            player_.fly = false;
+            player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
+        }
+    } else if (world_.terrain.groundless) {
         // NO GROUND: in the air, flying, kSpawnAirM up
         player_.fly = true;
-        player_.pos = Vec3(opt_.camX, kSpawnAirM, opt_.camZ);
+        player_.pos = Vec3(opt_.camX, (clip_.ok ? clip_.topAt(opt_.camX, opt_.camZ) : 0.0f) + spawnAir_, opt_.camZ);
     } else {
         player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
         nudgeOutOfSolids();

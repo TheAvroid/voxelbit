@@ -511,8 +511,17 @@ class WaterGrid {
         if (l == 0 && !q.bank.empty()) ctx->updateTextureData(bank0_.get(), q.bank.data());
         v.live = true;
         v.built = false;   // a new square is built on the next frame, whatever its turn
-        std::printf("water grid: level %d (%.1f m columns) at %.0f %.0f, %d wet, measured in %.0f ms\n", l, cellOf(l),
-                    v.x0, v.z0, q.wet, q.ms);
+        int onBank = 0, nearBank = 0;   // the shore foam's map: bank cells, and water within 2 m of one
+        for (float b : q.bank) onBank += b < 0.0f ? 1 : 0, nearBank += (b >= 0.0f && b < 2.0f) ? 1 : 0;
+        // V2_BANK_DUMP=<file.pgm>: level 0's bank map as an image (black bank, grey near, white open)
+        if (const char *dump = std::getenv("V2_BANK_DUMP"); dump && l == 0 && !q.bank.empty() && onBank > 0)
+            if (FILE *f = std::fopen(dump, "wb")) {
+                std::fprintf(f, "P5 %u %u 255\n", kRes, kRes);
+                for (float b : q.bank) std::fputc(b < 0.0f ? 0 : int(std::min(b, 2.0f) * 127.0f), f);
+                std::fclose(f);
+            }
+        std::printf("water grid: level %d (%.1f m columns) at %.0f %.0f, %d wet, measured in %.0f ms | bank %d, near it %d\n", l,
+                    cellOf(l), v.x0, v.z0, q.wet, q.ms, onBank, nearBank);
         std::fflush(stdout);
     }
 

@@ -26,11 +26,43 @@ bool Birds::init(World &world, const std::string &dir) {
     // songgen::grown. The perch/take-off/land cycle is the same for both.
     const bool grown = songgen::grown();
     drawScale_ = grown ? songgen::voxelM() / VOXEL_M : 1.0f;
+    // THE CARDINAL IS GROWN TOO (user 2026-10-10: "generate the cardinal like you generated
+    // the humming bird. replace the current cardinal with the new one"): songgen's
+    // kCardinal, as the hummingbird is -- see songgen::bird. V2_CARDINAL_RIG=1 brings
+    // back the rigged one, V2_CARDINAL_HAND=1 the user's hand-made one.
+    // ...AND THE HAND-MADE ONE IS BACK (user 2026-10-11: "import the hand crafted song birds
+    // from v1.6. the cardinal, the robin, and the blue bird. replace the current cardinal with
+    // the new one"): v1.6's own cardinal (life/cardinal/rotate + flight) by default again;
+    // V2_CARDINAL_GEN=1 the grown one, V2_CARDINAL_RIG=1 the rigged one.
+    const bool cardRig = std::getenv("V2_CARDINAL_RIG") != nullptr;
+    const bool cardGrown = !cardRig && std::getenv("V2_CARDINAL_GEN") != nullptr;
+    // THE HAND-MADE BIRDS TURN AS THE HUMMINGBIRD DOES (user 2026-10-11: "take the base song bird
+    // frame (frame 0) and rotate it like you rotate the perched hummingbird"): rotate/00 alone,
+    // turned by songgen::turnFrame; V2_BIRD_HAND_TURN=1 plays the hand-made 01..10 again
+    static const bool kHandTurn = std::getenv("V2_BIRD_HAND_TURN") != nullptr;
+    // THE SONGBIRDS ARE THE HUMMINGBIRD, REPAINTED (user 2026-10-11: "remove the song birds on the
+    // field, use the hummingbird as the base, and recolor the humming bird to resemeble a cardinal, a
+    // blue bird, and a robin"): the blue bird, robin and cardinal slots wear the grown hummingbird's
+    // body in their own colours (songgen::bird's paintAs) -- perched at the songbirds' half-speed
+    // turn, flying the songbirds' flight. V2_SONGBIRD_HAND=1 brings back the hand-made ones.
+    static const bool kHandBirds = std::getenv("V2_SONGBIRD_HAND") != nullptr;
     for (int s = 0; s < kBirdSpecies; ++s) {
+        const bool humPaint = s <= 2 && !kHandBirds && !grown && !(s == 2 && (cardGrown || cardRig));
+        const bool gen = grown || tropicalBird(s) || (s == 2 && cardGrown) || humPaint;
+        // ...AT HALF THE SPEED (user 2026-10-11: "halve the rotation speed of the song birds"): the
+        // turned birds' cycle is twice the frames at the same 24 fps -- the quarter turn over 0..10,
+        // held 11..21 -- so the turn is half as fast and as smooth as before
+        const bool turned = (!gen && !kHandTurn) || humPaint;
+        const int nf = turned ? kBirdSlowFrames : kBirdFrames;
         std::vector<VoxModel> frames;
         bool okFiles = true;
-        for (int f = 0; f < kBirdFrames && okFiles; ++f) {
-            if (grown || tropicalBird(s)) { frames.push_back(songgen::perchFrame(songgen::Kind(s), f)); continue; }
+        for (int f = 0; f < nf && okFiles; ++f) {
+            if (humPaint) {
+                frames.push_back(songgen::perchFrameAs(songgen::kHummingbird, songgen::Kind(s), f, kBirdSlowFrames / 2 - 1));
+                continue;
+            }
+            if (gen) { frames.push_back(songgen::perchFrame(songgen::Kind(s), f)); continue; }
+            if (f > 0 && turned) { frames.push_back(songgen::turnFrame(frames[0], f, kBirdSlowFrames / 2 - 1)); continue; }
             char path[64];
             std::snprintf(path, sizeof(path), "/%s/rotate/%02d.vox", kNames[s], f);
             VoxModel mo;
@@ -45,7 +77,9 @@ bool Birds::init(World &world, const std::string &dir) {
         if (!okFiles) continue;
 
         Species sp;
-        for (int f = 0; f < kBirdFrames; ++f) {
+        sp.frames = nf;
+        sp.liftDiv = nf / kBirdFrames;   // (the hop on the same share of the turn -- see kBirdLift)
+        for (int f = 0; f < nf; ++f) {
             int sx = 0, sy = 0, sz = 0;
             const int m = world.addFlyerModel(frames[size_t(f)], std::string(kNames[s]), &sx,
                                               &sy, &sz, true);
@@ -78,14 +112,14 @@ bool Birds::init(World &world, const std::string &dir) {
             sp.bz[f] = sz;
         }
         if (sp.model[0] < 0) continue;
-        sp.drop = songgen::perchDrop(songgen::Kind(s));   // a macaw's tail hangs below its perch
+        sp.drop = songgen::perchDrop(humPaint ? songgen::kHummingbird : songgen::Kind(s));   // a macaw's tail hangs below its perch
         // -- AND ITS FLIGHT: nine poses (songgen::airFrame), at the four
         //    re-sampled headings in the 1 cm build (see songgen::gridLock) --
         // -- ...OR, FOR THE HAND-MADE BIRD, ITS OWN SEVEN WINGBEATS: the
         //    flight strip the flock flies, 00..06 for the flap, with 02
         //    (wings level) as the glide and 03 (wings raised) as the flare
         //    -- measured off the files: the wingtip rows sit at z 3 and 4.
-        if (!grown && !tropicalBird(s)) {
+        if (!gen) {
             static const int kPick[songgen::kAirFrames] = {0, 1, 2, 3, 4, 5, 6, 2, 3};
             static_assert(songgen::kAirFrames == 9, "the glide and flare are frames 7 and 8");
             int fm[songgen::kFlightFrames];
@@ -111,8 +145,9 @@ bool Birds::init(World &world, const std::string &dir) {
             std::vector<std::future<VoxModel>> jobs;
             for (int q = 0; q < yaws; ++q)
                 for (int f = 0; f < songgen::kAirFrames; ++f)
-                    jobs.push_back(std::async(std::launch::async, [s, q, f] {
-                        return songgen::airFrame(songgen::Kind(s), f, float(q) * 0.39269908f);
+                    jobs.push_back(std::async(std::launch::async, [s, q, f, humPaint] {
+                        return humPaint ? songgen::airFrameAs(songgen::kHummingbird, songgen::Kind(s), f, float(q) * 0.39269908f)
+                                        : songgen::airFrame(songgen::Kind(s), f, float(q) * 0.39269908f);
                     }));
             bool okAir = true;
             for (int q = 0; q < yaws; ++q)
@@ -157,6 +192,21 @@ bool Birds::init(World &world, const std::string &dir) {
         if (okP) own.ownHop = true, species_[s] = own;
         std::printf("  bird     %-13s the user's own: %s\n", nm, okP ? "yes" : "MISSING -- the grown one");
     }
+    // -- THE RIGGED CARDINAL (user 2026-10-10: "take the yellow cardinal and recolor it
+    //    red ... then put the cardinal on the field. make it perch, fly, land, take off,
+    //    etc." / "look to v1.6 for bird mechanics"): life/cardinal/rig, baked by
+    //    tools/bake_cardinal.py from creativedploy's animated yellow cardinal --
+    //    its perched idle with the quarter turn, one wing beat, the glide and its
+    //    landing flare, for the same perch / take-off / cruise / landing cycle. The
+    //    user's hand-made cardinal (life/cardinal/rotate) is the fallback, and
+    //    V2_CARDINAL_HAND=1 keeps it.
+    // ...REPLACED by the grown one (2026-10-10, see cardGrown above): only V2_CARDINAL_RIG=1
+    if (species_[2].ok && cardRig) {
+        Species rig;
+        const bool okR = loadBakedBird(world, dir + "/cardinal/rig", "cardinal", &rig, /*matchTol=*/1);
+        if (okR) rig.ownHop = true, species_[2] = rig;
+        std::printf("  bird     cardinal      rigged: %s\n", okR ? "yes" : "MISSING -- the hand-made one");
+    }
     world_ = &world;
     birdDir_ = dir;
     // -- THE USER'S OWN TOUCAN, THE ONLY ONE (user 2026-10-04: "load in the
@@ -184,6 +234,19 @@ bool Birds::init(World &world, const std::string &dir) {
 
 void Birds::update(float dt, const std::vector<Solid> &trees, const Vec3 &player) {
     if (!ready_) return;
+    // 24 TICKS A SECOND -- see step's note in birds.h. At most 6 a frame, so a hitch catches up
+    // without a pile of them (the bank drops what is left past that)
+    tickAcc_ += std::max(dt, 0.0f);
+    int ticks = 0;
+    while (tickAcc_ >= kBirdTickS && ticks < 6) {
+        step(kBirdTickS, trees, player);
+        tickAcc_ -= kBirdTickS;
+        ++ticks;
+    }
+    if (ticks == 6) tickAcc_ = std::min(tickAcc_, kBirdTickS);
+}
+
+void Birds::step(float dt, const std::vector<Solid> &trees, const Vec3 &player) {
     nowMs_ += double(dt) * 1000.0;
     const bool loud = startleT_ > 0.0f;
     startleT_ -= dt;
@@ -322,6 +385,10 @@ void Birds::update(float dt, const std::vector<Solid> &trees, const Vec3 &player
         std::printf("[birds] perched %d  take-off %d  cruise %d  landing %d  (landed so far %d)\n", n[0], n[1],
                     n[2], n[3], landed_);
         if (scared_) std::printf("[birds] startled by you so far: %d" "%c", scared_, 10);
+        int c[4] = {0, 0, 0, 0};   // ...the cardinals alone (species 2)
+        for (const Bird &b : birds_)
+            if (b.live && b.species == 2 && b.mode >= 0 && b.mode < 4) ++c[b.mode];
+        std::printf("[birds] cardinals: perched %d  take-off %d  cruise %d  landing %d\n", c[0], c[1], c[2], c[3]);
     }
 }
 
@@ -535,7 +602,8 @@ void Birds::publish(World &world) const {
         // see the note there before changing either side of this.
         const float spin[4] = {b.p.x + pc, b.p.y, b.p.z + pc, b.dth};
         // (a bird whose hop is in its own art -- the user's toucan -- takes none)
-        const float lift = (sp.ownHop || fi >= kBirdFrames) ? 0.0f : float(kBirdLift[fi]) * VOXEL_M;
+        const int li = fi / maxi(1, sp.liftDiv);   // (a slowed turn: the hop on the same share of it)
+        const float lift = (sp.ownHop || li >= kBirdFrames) ? 0.0f : float(kBirdLift[li]) * VOXEL_M;
         // -- AND THE MOTION VECTOR IS MEASURED AT THE PERCH ---------------
         //
         // THE FLICKER THAT SURVIVED ROUND 2, and it was never in this file:
@@ -725,14 +793,15 @@ void Birds::flyTick(Bird *b, float dt, const std::vector<Solid> &trees, const Ve
         while (dd < -3.14159265f) dd += 6.2831853f;
         b->th += dd * (1.0f - std::exp(-8.0f * dt));
     }
-    // the pose
-    if (b->mode == kTakeoff) b->airFrame = int(b->clk * 26.0f) % songgen::kFlightFrames;
+    // the pose -- AT 24 FPS, every mode and every bird (user 2026-10-11: "are the song birds moving at
+    // 24 fps? if not, make it so"): take-off was 26, the cruise 18, the landing 13, the hummingbird 60
+    constexpr float kAirFps = 24.0f;
+    if (b->mode == kTakeoff) b->airFrame = int(b->clk * kAirFps + 1e-3f) % songgen::kFlightFrames;
     else if (b->mode == kLanding && dist < 1.3f) b->airFrame = songgen::kAirFlare;
-    else if (b->mode == kLanding) b->airFrame = int(b->clk * 13.0f) % songgen::kFlightFrames;
-    else b->airFrame = glide ? songgen::kAirGlide : int(b->clk * 18.0f) % songgen::kFlightFrames;
-    // THE HUMMINGBIRD'S BEAT: ~50 a second in life, a blur -- played at the frame
-    // rate's limit through every mode, the landing's hover included
-    if (hummer) b->airFrame = int(b->clk * 60.0f) % songgen::kFlightFrames;
+    else if (b->mode == kLanding) b->airFrame = int(b->clk * kAirFps + 1e-3f) % songgen::kFlightFrames;
+    else b->airFrame = glide ? songgen::kAirGlide : int(b->clk * kAirFps + 1e-3f) % songgen::kFlightFrames;
+    // THE HUMMINGBIRD'S BEAT through every mode, the landing's hover included (was 60 a second)
+    if (hummer) b->airFrame = int(b->clk * kAirFps + 1e-3f) % songgen::kFlightFrames;
     // down on the branch
     // (0.3 m, not 0.1: at the landing's 0.8 m/s floor a 0.1 m sphere is
     //  crossed in one frame and missed, and the bird hovered 0.2 m off the
@@ -996,7 +1065,14 @@ void Birds::tryPerch(Bird *b, const std::vector<Solid> &trees, const Vec3 &playe
         const bool bloss = terrain_ && terrain_->cherryMix(lastX, lastZ) >= 0.5f;
         const bool trop = terrain_ && terrain_->tropicsAt(lastX, lastZ);
         int sp;
-        if (trop) {
+        if (onlySpecies_ >= 0) {   // see setOnlySpecies
+            // a quarter of the perched slots each: ~24 in reach, not 96 -- the first
+            // species in the slots = 0 mod 4, the second (the cardinal) in 1 mod 4
+            // (and the third and fourth -- the robin and the blue bird -- in 2 and 3 mod 4)
+            const uint32_t q = salt & 3u;
+            sp = q == 0u ? onlySpecies_ : q == 1u ? onlySpecies2_ : q == 2u ? onlySpecies3_ : onlySpecies4_;
+            if (sp < 0 || !species_[size_t(sp)].ok) return;
+        } else if (trop) {
             // THE TROPICS DEAL THE TOUCAN ALONE -- a blue jay in a Hawaiian
             // monkeypod is the pink bird's mistake in another wood
             if (!species_[size_t(kBirdToucan)].ok) return;

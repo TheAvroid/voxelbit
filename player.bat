@@ -1,0 +1,31 @@
+@echo off
+REM ---------------------------------------------------------------------------
+REM player.bat -- THE PLAYERS' VERSION (user 2026-10-11: "give me a player.bat that is
+REM the players version of the game with certain controls stripped"). developer.bat with
+REM --player: the same streamed world and the same exe (engine\build\bin\Release\v1.exe,
+REM as engine\build.bat last built it), but the developer's keys do nothing and are
+REM left out of the controls list:
+REM   F  flight           T  the console        X + wheel  the day speed
+REM   O  the arcade       Y  the frame-cap panel
+REM   L  the water / wind / life / world panel     \  the water swap
+REM   I  the asset editor  [ ]  the bounces        - =  the exposure
+REM   Ctrl+G  the world refresh
+REM Every WORLD layer and the life are on (a player cannot open [L]); your own [L]
+REM switches in the settings file are left exactly as they were.
+REM The game's log goes to engine\build\player.log. Arguments pass through.
+REM ---------------------------------------------------------------------------
+setlocal
+if "%VOXELBIT_HIDDEN%"=="1" goto :run
+set "VOXELBIT_HIDDEN=1"
+set "VOXELBIT_RUNARGS=%*"
+powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath $env:ComSpec -ArgumentList '/c','%~f0' -WindowStyle Hidden"
+exit /b 0
+
+:run
+set "VOXELBIT_DATA=%~dp0."
+set "VOXELBIT_HOME=%~dp0."
+set "WORLD=--clip-dem %~dp0engine\assets\dem\tahoe40.vbdem --no-dome --granite --random-spawn"
+echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
+pushd "%~dp0engine\build\bin\Release"
+"%~dp0engine\build\bin\Release\v1.exe" --player --loading-window %WORLD% %VOXELBIT_RUNARGS% > "%~dp0engine\build\player.log" 2>&1
+popd

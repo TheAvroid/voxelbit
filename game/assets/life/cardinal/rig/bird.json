@@ -1,0 +1,7 @@
+{
+ "drop": 0.2,
+ "length": 1.0,
+ "source": "source/animals/cardinal/cardinal.fbx (\"Cardenal Amarillo\" by creativedploy, CC-BY), recoloured red by tools/cardinal_recolor.py; baked by tools/bake_cardinal.py",
+ "perched": "Loica 80-330",
+ "flight": "Cardenal 316-375 beat, glide 9, Loica landing flare"
+}

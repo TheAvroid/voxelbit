@@ -259,6 +259,17 @@
     // know before they report a shot that never happened.
     bool fireGun();
 
+    // AIMING IN ZOOMS THE VIEW 25% (user 2026-10-11: "when the user aims in, zoom in the camera
+    // by 25%"): the lens the frame and the muzzle both use -- fov_ magnified by up to kAdsZoom
+    // with the gun's own sight blend (HeldItem::adsAmount), on a held gun only
+    static constexpr float kAdsZoom = 1.25f;
+    float adsZoom() const { return heldGun() >= 0 ? 1.0f + (kAdsZoom - 1.0f) * held_.adsAmount() : 1.0f; }
+    float viewFov() const {
+        const float z = adsZoom();
+        if (z <= 1.0f) return fov_;
+        return 2.0f * std::atan(std::tan(fov_ * 0.5f * PI / 180.0f) / z) * 180.0f / PI;
+    }
+
     // `chipVox` is the bite's radius in voxels. It is a PARAMETER and not
     // kArrowChipVox because a bullet's hole is smaller than an arrow's -- see
     // kBulletChipVox -- and everything else about the two impacts is the same,

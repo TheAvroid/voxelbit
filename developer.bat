@@ -1,23 +1,17 @@
 @echo off
 REM ---------------------------------------------------------------------------
-REM run.bat IS THE LIVE LAUNCHER since 2026-10-04 (it was live.bat; user: "remove
-REM run.bat ... just name live.bat to run.bat. but make an option to restore").
-REM The old plain launcher (runs engine\build\ as it is: no build, no blink) is
-REM kept at tools\run-plain.bat; tools\restore-plain-run.bat puts it back as
-REM run.bat and this one back as live.bat.
-REM ---------------------------------------------------------------------------
-REM run.bat -- run voxelbit with LIVE CODE RELOAD: edit, save, and the running
-REM game picks the change up. No quit, no rebuild, no 17 s boot, no walking back.
+REM developer.bat -- THE DEVELOPER'S VERSION, UNDER BLINK (user 2026-10-11: "make
+REM developer contain blink. then remove live.bat"). This is what live.bat was:
+REM the streamed world (LAKE TAHOE, 40 x 40 km from disk) running engine\build-live\
+REM under blink, the hot-patcher -- edit engine\src, save, and the running game
+REM picks the change up. live.bat is gone; player.bat (the players' version) still
+REM runs the plain engine\build\ exe without blink.
 REM
-REM   1. builds the live dev build (engine\build.bat live -> engine\build-live\);
-REM      the first time that also builds Falcor into it and takes a few minutes
-REM   2. starts the game under blink, the hot-patcher, with the plain launcher's defaults
-REM   3. hides every console: the build and reload log go to engine\build-live\run.log
-REM
-REM Then edit anything under engine\src and save. This window prints
-REM "Building ...", then "Linked in N ms" ~25 s later, and the game is running
-REM the new code from its next call of whatever you changed -- same spot, same
-REM world, same state. A compile error prints here and changes nothing.
+REM   1. it never builds unless asked (tools\autobuild.ps1 keeps engine\build-live
+REM      current after each batch of edits): set VOXELBIT_NOBUILD=0 to build first
+REM   2. starts the game under blink, hidden; the build and reload log go to
+REM      engine\build-live\run.log, the game's own output to build-live\game.log
+REM   3. Ctrl+F8 (or /restart) restarts in place; a crash brings it back where you were
 REM
 REM WHAT NEEDS A RESTART (quit, run this again):
 REM   * changing what a class or struct STORES (adding/removing/reordering
@@ -28,19 +22,20 @@ REM   * the .cu CUDA kernels and anything in Falcor
 REM   * code that is only ever reached from a loop that never returns
 REM Shaders (engine\shaders) are not reloaded by this.
 REM
-REM WHAT YOU GET IS NOT THE SHIPPED EXE. This runs engine\build-live\, built
-REM with three extra flags blink needs (see V2_LIVE in engine\CMakeLists.txt).
-REM build.bat, the plain build (engine\build\) and the packaged game are untouched.
-REM
-REM Arguments pass straight through to the game, exactly like the plain launcher:
-REM   run.bat                       the Tahoe pine forest
-REM   run.bat --terrain-classic     the old world
+REM Arguments pass straight through to the game:
+REM   developer.bat                      Lake Tahoe, a random spot in the woods
+REM   developer.bat --clip-dem FILE      another streamed block (e.g. kebler30.vbdem)
+REM   developer.bat --dome-visible       draw the dome's hexagons
 REM
 REM blink: C:\Users\mrwbh\blink-hotreload (crosire/blink, BSD-2, patched for
-REM this engine: header edits, ninja builds, safe patching of a multithreaded
-REM game). Set BLINK to use another copy.
+REM this engine). Set BLINK to use another copy. Takes and screenshots go to
+REM recordings\ (VOXELBIT_HOME).
 REM ---------------------------------------------------------------------------
 setlocal
+REM IT NEVER BUILDS (user 2026-10-10, for live.bat: "a live.bat that doesnt build with blink").
+REM It never builds unless asked: set VOXELBIT_NOBUILD=0 first
+REM to build engine\build-live before starting.
+if not defined VOXELBIT_NOBUILD set "VOXELBIT_NOBUILD=1"
 REM The hidden copy runs from %TEMP% (see VOXELBIT_SELF below), so it is told
 REM where the repo is rather than working it out from where it sits.
 set "ROOT=%~dp0"
@@ -101,8 +96,11 @@ REM CMakeLists.txt, build.bat) against the built exe: older means the exe is cur
 REM hidden copy skips build.bat (whose deploy steps re-copy Falcor's folders on every run) and the
 REM compile-command regeneration, and no "starting" note is shown -- a launch is as quick as the
 REM plain one was. VOXELBIT_STALE carries the answer; VOXELBIT_BUILD=1 forces the build.
+REM ...AND VOXELBIT_NOBUILD=1 NEVER BUILDS (user 2026-10-10: "a live.bat that doesnt build with
+REM blink" -- that is live.bat): the exe in engine\build-live\ is started under blink as it is,
+REM stale or not, and Ctrl+F8 restarts it without a rebuild. Reloads still compile what you save.
 set "VOXELBIT_ENGINE=%ROOT%\engine"
-powershell -NoProfile -WindowStyle Hidden -Command "if ((Get-Process blink -ErrorAction SilentlyContinue) -or ((Test-Path $env:VOXELBIT_MARK) -and ((Get-Date) - (Get-Item $env:VOXELBIT_MARK).LastWriteTime).TotalMinutes -lt 15)) { exit }; $e = $env:VOXELBIT_ENGINE; $exe = Join-Path $e 'build-live\bin\Release\v1.exe'; $stale = '1'; if ((Test-Path $exe) -and $env:VOXELBIT_BUILD -ne '1') { $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if (-not ($src | Where-Object { $_.LastWriteTime -gt $t })) { $stale = '0' } }; $env:VOXELBIT_STALE = $stale; Start-Process -WindowStyle Hidden -FilePath $env:VOXELBIT_SELF; if ($stale -eq '1' -and $env:VOXELBIT_NOTE -and (Test-Path $env:VOXELBIT_NOTE)) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$env:VOXELBIT_NOTE }"
+powershell -NoProfile -WindowStyle Hidden -Command "if ((Get-Process blink -ErrorAction SilentlyContinue) -or ((Test-Path $env:VOXELBIT_MARK) -and ((Get-Date) - (Get-Item $env:VOXELBIT_MARK).LastWriteTime).TotalMinutes -lt 15)) { exit }; $e = $env:VOXELBIT_ENGINE; $exe = Join-Path $e 'build-live\bin\Release\v1.exe'; $stale = '1'; if ((Test-Path $exe) -and $env:VOXELBIT_BUILD -ne '1') { $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if (-not ($src | Where-Object { $_.LastWriteTime -gt $t })) { $stale = '0' } }; if ($env:VOXELBIT_NOBUILD -eq '1') { $stale = '0' }; $env:VOXELBIT_STALE = $stale; Start-Process -WindowStyle Hidden -FilePath $env:VOXELBIT_SELF; if ($stale -eq '1' -and $env:VOXELBIT_NOTE -and (Test-Path $env:VOXELBIT_NOTE)) { Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',$env:VOXELBIT_NOTE }"
 exit /b 0
 
 :hidden
@@ -129,6 +127,14 @@ if not exist "%BLINK%" (
   exit /b 1
 )
 
+if "%VOXELBIT_NOBUILD%"=="1" (
+  if not exist "%EXE%" (
+    echo live: no build to start -- %EXE% is missing. Run developer.bat once with VOXELBIT_NOBUILD=0 to build it.
+    exit /b 1
+  )
+  echo live: VOXELBIT_NOBUILD -- starting the last build as it is, no build
+  goto :built
+)
 if "%VOXELBIT_STALE%"=="0" if exist "%EXE%" (
   echo live: nothing changed since the last build -- starting it as it is
   goto :built
@@ -155,8 +161,13 @@ REM The same defaults as the plain launcher (tools\run-plain.bat).
 set "PINES=%ROOT%\game\assets\foilage\pine9"
 set "DECOR=%ROOT%\game\assets\decoration"
 if not exist "%PINES%\pine_1.vox" set "PINES="
-set "WORLD=--tahoe"
-echo(%ARGS% | findstr /i /c:"--terrain-classic" /c:"--dem " /c:"--acadia" /c:"--ouachita" /c:"--colorado" /c:"--lauterbrunnen" /c:"--rocky" /c:"--tahoe" >nul && set "WORLD="
+REM THE KEBLER PROTOTYPE (C:\voxelbit-kebler, 2026-10-10): its world is the Kebler
+REM block, streamed -- and its data lives in the main tree's engine\assets\dem
+set "VOXELBIT_DATA=C:\voxelbit"
+REM ...and its takes and screenshots go to C:\voxelbit\recordings
+set "VOXELBIT_HOME=C:\voxelbit"
+set "WORLD=--clip-dem C:\voxelbit\engine\assets\dem\tahoe40.vbdem --no-dome --granite --random-spawn"
+echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 set "GAMEARGS=--loading-window %WORLD% %ARGS%"
 if not "%PINES%"=="" set "GAMEARGS=--pines "%PINES%" --decor "%DECOR%" %GAMEARGS%"
 
@@ -257,12 +268,16 @@ echo live: it CRASHED -- bringing it back where you were ^(%RELAUNCHES% of 3^). 
 goto :resumeargs
 
 :restartinplace
+if "%VOXELBIT_NOBUILD%"=="1" (
+  echo live: restart asked for -- VOXELBIT_NOBUILD, so no rebuild; back where you were
+  goto :resumeargs
+)
 echo live: restart asked for -- rebuilding, then back where you were
 echo starting> "%OUT%\run.starting"
 if defined VOXELBIT_NOTE if exist "%VOXELBIT_NOTE%" start "" powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%VOXELBIT_NOTE%"
 call "%ENGINE%\build.bat" live
 if errorlevel 1 (
-  echo live: the build failed -- fix it and run run.bat again.
+  echo live: the build failed -- fix it and run developer.bat again.
   del "%OUT%\run.starting" 2>nul
   exit /b 1
 )

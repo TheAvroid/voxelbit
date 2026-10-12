@@ -90,8 +90,13 @@ void spectrum(uint3 id: SV_DispatchThreadID)
     gOcPhase[id.xy] = ph;
 
     const uint2 mk = uint2((kN - id.x) % kN, (kN - id.y) % kN);   // the texel of -k
-    const float2 h0 = gOcXi[id.xy].xy * (gScale * sqrt(0.5f * spectrumW(k)));
-    const float2 h0m = gOcXi[mk].xy * (gScale * sqrt(0.5f * spectrumW(-k)));
+    // A WAVE'S SHARE IS ITS SPECTRUM TIMES ITS CELL OF THE k GRID, dk^2 (2026-10-11): without
+    // it every cascade's wave got the same share however fine its grid, and the 10.7 m tile's
+    // chop came out ~470x too weak in energy against the 233 m tile -- a sea with no ripples.
+    // render/oceanfft.h's normalise sums the same.
+    const float dk = kTwoPi / gTile;
+    const float2 h0 = gOcXi[id.xy].xy * (gScale * dk * sqrt(0.5f * spectrumW(k)));
+    const float2 h0m = gOcXi[mk].xy * (gScale * dk * sqrt(0.5f * spectrumW(-k)));
     float s, c;
     sincos(ph, s, c);
     const float2 e = float2(c, s);

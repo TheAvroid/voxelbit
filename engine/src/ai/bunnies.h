@@ -1047,7 +1047,10 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // ...AND OUT AGAIN, THE SAME DAY (user: "take the rooster out") -- count 0,
     // so none is born and no flock asks for one; the bake and the code stay, and
     // 8 here brings him back.
-    {"rooster/walk",    "rooster",   16, 0, 40.0f, 0xC41Cu, 0.19f, 2.2f, 5.5f, 23.3f, 6.0f, 9.0f, kWoodTropics, 1,
+    // ...AND BACK, GROWN FROM THE HEN (2026-10-11, user: "create a procedural generated
+    // rooster based off the chicken"): ai/roostergen.h, every clip of life/chicken; one to a
+    // flock again (count 4 -- the chickens' flocks of one to four)
+    {"rooster_gen/walk", "rooster",  16, 4, 40.0f, 0xC41Cu, 0.19f, 2.2f, 5.5f, 23.3f, 6.0f, 9.0f, kWoodTropics, 1,
      false, 0, 0.45f},
     // THE RACCOON (user 2026-10-04: "add the raccoon from wildmesh into the pine
     // and birch and oak forest"): WildMesh's realistic raccoon (tools/
@@ -2650,7 +2653,12 @@ class Bunnies {
             const float keepM = isColony(s.kind)                 ? kColonyKeepM
                                 : farRing(s.kind) && !bigSpawnOld() ? kBigKeepM
                                                                  : kBunnyKeepM;
-            const bool gone = s.stuck > kMarchStuckSec || dx * dx + dz * dz > keepM * keepM;
+            // ...AND A LAND ANIMAL IS NEVER LEFT STANDING IN A LAKE (2026-10-11, user: "I also saw
+            // elk/moose floating in the water as well. prevent that from happening"): whatever put
+            // it there -- a site read dry at birth, a shove from another body -- it shrinks out
+            // as a far one does, and is born again on dry ground
+            const bool drowned = !swims(s.kind) && wet_ && wet_(s.x, s.z);
+            const bool gone = s.stuck > kMarchStuckSec || dx * dx + dz * dz > keepM * keepM || drowned;
             if (s.stuck > kMarchStuckSec && s.dying < 0.0f && s.kind >= 0 && s.kind < kMarchKinds)
                 ++stats_[s.kind].stuckGone;
             s.age += dt;
@@ -2955,6 +2963,7 @@ class Bunnies {
             if (failed[s.kind] || clock_ < marchRetryAt_[s.kind]) continue;
             curKind_ = s.kind;   // what blocked() asks for (the crab's beach)
             if (noPenguins_ && (s.kind == kMarchPenguin || s.kind == kMarchPenguinChick)) continue;   // see noPenguins_
+            if (!onlyKinds_.empty() && !onlyKinds_[size_t(s.kind)]) continue;   // see setOnlyKinds
             const MarchSpec &sp = kMarchSpec[s.kind];
             if (march_[s.kind].empty()) continue;
             // ...and the quiet is this SPECIES' -- an armadillo shot here is no
@@ -3015,7 +3024,7 @@ class Bunnies {
                         for (int ti = 0; ti < (colony ? 5 : 9); ++ti) {
                             const float *t = colony ? kTry[ti] : kBigTry[ti];
                             const float qx = sx + t[0], qz = sz + t[1];
-                            if (wood_ && !(wood_(qx, qz) & marchSiteWoods(s.kind))) continue;
+                            if (wood_ && !(wood_(qx, qz) & siteWoods(s.kind))) continue;
                             const float q0 = ground(qx, qz);
                             const float qs = maxf(maxf(fabsf(ground(qx + 1.0f, qz) - q0),
                                                        fabsf(ground(qx - 1.0f, qz) - q0)),
@@ -3057,7 +3066,7 @@ class Bunnies {
                     // across the seam afterwards and that is fine -- what would
                     // not be fine is a population that thins out every time one
                     // of them crosses it.
-                    if (marchSiteWoods(s.kind) != kWoodAll && wood_ && !(wood_(sx, sz) & marchSiteWoods(s.kind))) continue;
+                    if (siteWoods(s.kind) != kWoodAll && wood_ && !(wood_(sx, sz) & siteWoods(s.kind))) continue;
                     // A WALRUS HAULS OUT: only within ~30 m of the water.
                     if (s.kind == kMarchWalrus && !nearWater(sx, sz, 30.0f)) continue;
                     // ...AND THE SWAMP'S TURTLE BASKS AT IT, the cottonmouth
@@ -4932,6 +4941,7 @@ class Bunnies {
 
     template <typename GroundF>
     void fill(const Vec3 &player, const GroundF &ground) {
+        if (!onlyKinds_.empty()) return;   // the streamed world's set has no rabbits -- see setOnlyKinds
         int free = 0;
         for (size_t i = 0; i < buns_.size(); ++i)
             free += (buns_[i].live || bunHold_.held(int(i))) ? 0 : 1;
@@ -5395,7 +5405,31 @@ class Bunnies {
     bool noPenguins_ = false;
   public:
     void setNoPenguins(bool v) { noPenguins_ = v; }
+    // THE STREAMED WORLD'S OWN SET (Lake Tahoe, 2026-10-10, user: "import the elk, the
+    // moose, the buck, and deer into this new pine forest ... also the bear and the cubs",
+    // "import the chickens and the chicks"): when set, ONLY these kinds are born -- the
+    // rest of v1.6's table keeps its code and waits -- and each of them takes the pine as
+    // its own wood too (the chickens were the tropics' only)
+    void setOnlyKinds(std::initializer_list<int> ks) {
+        onlyKinds_.assign(size_t(kMarchCount), false);
+        for (int k : ks) if (k >= 0 && k < kMarchCount) onlyKinds_[size_t(k)] = true;
+    }
+    // ...THE STREAMED WORLD'S LIST, in one place (app_frame sets it on the first frame; app_load
+    // sets it BEFORE load since 2026-10-11, so the kinds it never bears are not grown at all --
+    // the boot pass: the whole table took ~3 s; V2_ALL_LIFE=1 grows every kind again)
+    void setStreamKinds() {
+        setOnlyKinds({kMarchElk, kMarchMoose, kMarchBuck, kMarchDeer, kMarchBear, kMarchBearCub, kMarchChicken,
+                      kMarchRooster, kMarchChick, kMarchSkunk, kMarchSquirrel});   // (+ skunk, squirrel: user 10-10)
+    }
+    bool skipKind(int k) const {
+        static const bool kAll = std::getenv("V2_ALL_LIFE") != nullptr;
+        return !kAll && !onlyKinds_.empty() && k >= 0 && k < int(onlyKinds_.size()) && !onlyKinds_[size_t(k)];
+    }
   private:
+    std::vector<bool> onlyKinds_;
+    uint8_t siteWoods(int k) const {
+        return onlyKinds_.empty() ? marchSiteWoods(k) : uint8_t(marchSiteWoods(k) | kWoodPine);
+    }
     float clock_ = 0.0f;
     float hx_ = 0.25f, hz_ = 0.4f;   // half the body, across and along -- see loadStrip
     bool ready_ = false;

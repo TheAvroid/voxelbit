@@ -212,6 +212,16 @@ int main(int argc, char **argv) {
         o.playerBuild = _stricmp(base, "voxelbit.exe") == 0;
     }
     if (o.playerBuild) std::printf("v2: the players' build -- no flight, console, day speed or arcade key\n");
+    // THE PLAYERS' WORLD IS WHOLE (player.bat, 2026-10-11): the WORLD and LIFE boxes are [L]'s, a
+    // developer's panel a player cannot open, and their defaults are the wiped world's (all off) --
+    // so every layer is on. What the settings file said is kept, and written back as it was
+    // (saveSettings), so a players' run never changes the developer's build-back.
+    if (o.playerBuild) {
+        o.worldFile = {o.showTrees, o.showShrubs, o.showBoulders, o.showFlowers, o.showGrass, o.showWater, o.lifeOn,
+                       o.showMushrooms};
+        o.showTrees = o.showShrubs = o.showBoulders = o.showFlowers = o.showGrass = o.showWater = o.lifeOn = true;
+        o.showMushrooms = true;
+    }
     std::printf("v2: %s%s\n", o.fullscreen ? "fullscreen" : "windowed",
                 o.fullscreenGiven ? "" : o.fullscreen ? " (installed game)" : " (dev build)");
 

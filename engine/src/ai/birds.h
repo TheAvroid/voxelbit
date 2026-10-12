@@ -117,13 +117,19 @@ inline constexpr int kBirdFrames = 11;
 // the toucan rotating and you only playing 11"): a baked bird plays as many
 // rotate/NN.vox as it has (Species::frames, at least kBirdFrames); the eleven
 // stay every other bird's.
-inline constexpr int kBirdMaxFrames = 16;
+inline constexpr int kBirdMaxFrames = 22;
+// ...AND THE TURNED SONGBIRDS' (songgen::turnFrame), at half the turning speed (user 2026-10-11:
+// "halve the rotation speed of the song birds"): twice the eleven, the same 24 fps
+inline constexpr int kBirdSlowFrames = 2 * kBirdFrames;
+static_assert(kBirdSlowFrames <= kBirdMaxFrames, "the slowed turn fits the species' frame arrays");
 
 // 24 fps as authored, plus a rest on every frame. Both numbers are the JS
 // engine's, and the rest is the difference between a bird that steps round and
 // one that sweeps like a turntable.
 inline constexpr float kBirdFrameMs = 1000.0f / 24.0f;
-inline constexpr float kBirdRestMs = 25.0f;
+// NO REST since 2026-10-11 (user: "are the song birds moving at 24 fps? if not, make it so"): the
+// 25 ms rest made every pose 1/15 s -- the perched turn ran at 15 fps. Now 24 fps, a full turn 1.83 s.
+inline constexpr float kBirdRestMs = 0.0f;
 inline constexpr float kBirdStepMs = kBirdFrameMs + kBirdRestMs;
 
 // -----------------------------------------------------------------------
@@ -264,7 +270,14 @@ class Birds {
         startleT_ = 0.4f;
     }
 
+    // EVERY ANIMATION AT 24 FPS (user 2026-10-11: "I want all animations running at 24 fps for the
+    // song birds"): update banks the frame's time and runs step() in whole 1/24 s ticks, so a bird's
+    // flight, its turns, its hops and its poses all move together 24 times a second and hold still
+    // between -- publish shows the last tick's state every rendered frame.
     void update(float dt, const std::vector<Solid> &trees, const Vec3 &player);
+    void step(float dt, const std::vector<Solid> &trees, const Vec3 &player);
+    static constexpr float kBirdTickS = 1.0f / 24.0f;
+    float tickAcc_ = 0.0f;
 
 
     // -----------------------------------------------------------------------
@@ -353,6 +366,15 @@ class Birds {
     // rank the bird directly overhead behind one twice as far off across the
     // clearing -- and the question /locate asks is which one you walk to.
     bool nearest(const Vec3 &p, Vec3 *at, float *dist) const { return nearestOf(-1, p, at, dist); }
+    // ONE SPECIES FOR EVERY PERCH (Lake Tahoe, 2026-10-10, user: "import the humming bird
+    // as well"): the streamed world deals only this bird, wherever it perches; -1 = the
+    // wood's own rules
+    // ...AND A SECOND (2026-10-10, user: "put the cardinal on the field"): its own
+    // quarter of the slots beside the first's -- see tryPerch
+    // ...AND UP TO FOUR (2026-10-11, user: "import the hand crafted song birds from v1.6. the
+    // cardinal, the robin, and the blue bird"): a quarter of the slots each, by slot
+    void setOnlySpecies(int s, int s2 = -1, int s3 = -1, int s4 = -1) { onlySpecies_ = s, onlySpecies2_ = s2, onlySpecies3_ = s3, onlySpecies4_ = s4; }
+    int onlySpecies_ = -1, onlySpecies2_ = -1, onlySpecies3_ = -1, onlySpecies4_ = -1;
     // the species in slot i (0 if none) -- see App::lifeKindAt
     int speciesAt(int i) const { return (i >= 0 && size_t(i) < birds_.size()) ? birds_[size_t(i)].species : 0; }
     // ...of any of [lo, hi] -- /locate macaw (all three)
@@ -426,6 +448,7 @@ class Birds {
         // THE HOP IS IN THE ART: its frames share one grid and rise in it (the
         // user's toucan, tools/import_toucan.py) -- kBirdLift is not added
         bool ownHop = false;
+        int liftDiv = 1;   // frames a kBirdLift entry spans (2 for the slowed turn -- kBirdSlowFrames)
     };
     struct Bird {
         bool live = false;

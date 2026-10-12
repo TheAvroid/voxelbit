@@ -87,6 +87,9 @@
 #include "player/physics.h"
 #include "render/tracer.h"
 #include "world/world.h"
+#include "world/clipground.h"   // the streamed ground (the streaming test)
+#include "world/treestream.h"   // ...and its trees, by region
+#include "world/groundmesh.h"   // ...and its triangles, for every ray but the camera's
 #include "world/colcache.h"
 #include "platform/audio.h"
 #include "render/camera.h"
@@ -182,6 +185,10 @@ struct Options {
     //    dev build's is v1.exe. --player / --dev override.
     bool playerBuild = false;
     bool playerBuildGiven = false;
+    // ...the WORLD/LIFE switches as the settings file had them, kept while a players' build runs with
+    // every layer on (main) and written back unchanged (saveSettings)
+    struct WorldFile { bool trees, shrubs, boulders, flowers, grass, water, life, mushrooms; };
+    WorldFile worldFile{};
 
     // -- THE MARK IN THE MIDDLE OF THE SCREEN -------------------------------
     //
@@ -257,6 +264,11 @@ struct Options {
     // yanks the cursor out of whatever window had it, which is intolerable if
     // you are playing your own copy at the time.
     bool background = false;
+    // --warm-shaders (2026-10-11, tools/autobuild.ps1): hidden like --background, but WITH the
+    // saved settings, and quits on the third frame -- it exists to fill bin\Release\.shadercache
+    // with the variants the player's own launch compiles, so that launch does not sit on its
+    // first frame for 30-40 s compiling them ("the loading screen gets stuck at the end").
+    bool warmShaders = false;
     // THE WIND (NVIDIA Flow, 2026-10-05) -- see world/world_wind.h. --no-wind: a still day.
     bool windOn = true;
     // THE LOADING SCREEN IN THE GAME'S WINDOW, not over the whole monitor
@@ -300,7 +312,33 @@ struct Options {
     // PERFORMANCE BY DEFAULT (user 2026-09-23: "put it on performance mode by
     // default"). Settings are not saved between launches, so this is the mode
     // every start opens in; the menu and --dlss still change it.
-    DlssQuality dlssQuality = DlssQuality::Performance;
+    DlssQuality dlssQuality = DlssQuality::UltraPerformance;   // user 2026-10-11: "make ultra performance the default"
+    // ...PER CARD since the same day (user: "ultra performance by default for 4000
+    // series cards. for 5000 series card, default it to performance"): raised to
+    // Performance at load on an RTX 50 or newer -- see rtxGeneration in app_load.
+    // Only the default moves; --dlss, or a mode the player picked on [Y], wins.
+    bool dlssQualityGiven = false;
+    // THE WIND IN THE PLANTS (user 2026-10-11: "turn off all foilage sway" -> "create a settings menu
+    // for these toggles. when pressing l give me another box ... put a toggle there for wind" -> "put
+    // it under the water settings" -> "remove the other wind bullet points that are not wind"): one
+    // switch for the trees, bushes, flowers and grass alike, OFF by default. Saved.
+    bool swayOn = false;
+    // ...AND THE LIFE, its own box under it (user, same day: "let me toggle the life on and off under
+    // the wind settings"): every animal and bird, asleep and out of sight while off. Saved.
+    // -- THE WORLD WIPED, TO BE BUILT BACK ONE THING AT A TIME (user 2026-10-11: "wipe the world
+    //    again. keep everything in code/memory, but I want to add things back one at a time" -- bare
+    //    Tahoe terrain, "keep the lighting of course", toggles in the [L] panel): every layer OFF by
+    //    default, each on its own switch in the WORLD box under LIFE. Saved.
+    bool lifeOn = false;
+    bool showTrees = false, showShrubs = false, showBoulders = false, showFlowers = false, showGrass = false,
+         showWater = false;
+    // the forest's mushrooms (TreeStream::enableMushrooms, 2026-10-11) -- ON BY DEFAULT, the one layer that is
+    // (user: "make mushrooms on by default"). Saved as world_fungi: the first key, world_mushrooms, was
+    // written 0 by every save before the switch was ever touched, and would have kept them off.
+    bool showMushrooms = true;
+    // ...and of those, only the [Y] pick is SAVED ("dlss_mode"): a --dlss for one
+    // benchmark run must not become the next launch's mode.
+    bool dlssQualityPicked = false;
     // WHICH Ray Reconstruction MODEL, as the NGX preset hint. Pinned rather
     // than left to the driver -- see the note in Dlss::resize for the
     // measurement. 0 hands the choice back to whatever the driver ships.
@@ -466,7 +504,12 @@ struct Options {
     // ocean v3 by default" + "leave everything else on by default"): those five
     // OFF, all seven others ON -- which turns kWFRipple (bit 7, the moving
     // surface normal) back on; the surface still has no voxel waves.
-    uint32_t waterFlags = 0x39Bu;
+    // 0x3BB since 2026-10-11 -- kWFSunPath (bit 5, "sunlight to bed") ON again (user: "make the
+    // water a lighter blue. make it transparent, make it have caustics"): with the water now clear
+    // (TraceWater.slang's waterMediumAt), a bed the sun reaches at full strength glowed pool
+    // turquoise under 15-60 m of Emerald Bay. The light's loss on the way DOWN is what turns deep
+    // water blue while the shallows stay turquoise. The water panel still turns it off.
+    uint32_t waterFlags = 0x3BBu;
     bool groundStats = false;
 
     // -- the built-in recorder, on R -------------------------------------
@@ -495,6 +538,11 @@ struct Options {
     // (2026-10-05, a clip of the plants in the wind: the wind and the sway need a
     // moment to be up before there is anything to film)
     float recAfter = 0.0f;
+    // --cam-path FILE: a scripted camera for trailers -- see ForestApp::tickCamPath
+    std::string camPath;
+    // THE SMOOTH FFT WATER IS THE DEFAULT (user 2026-10-11: "make the smooth waves the default");
+    // --v16-water starts on the v1.6 sheet instead, [\] swaps them live (--smooth-water: the default)
+    bool smoothWater = true;
     // --edit FILE opens a take in the video editor once the first frame is
     // up; --edit-test FILE does that, keeps [N/8,3N/8) and [5N/8,7N/8), exports
     // and exits -- the headless check that the export path writes what the
@@ -524,6 +572,23 @@ struct Options {
     // puzzle, water, trees). Without it the world is the blank plane -- see
     // VoxelTerrain::flatWorld (user 2026-09-26: "wipe the terrain from the world").
     bool terrainClassic = false;
+    // THE STREAMING TEST (2026-10-09): the clipmap ground (world/clipground.h)
+    // over this 1 m DEM and its cover. --clip-dem <.vbdem> (the .vbcov beside
+    // it), --no-clip: the empty world.
+    bool clipOn = true;
+    // THE DOME round the streamed ground (the Kebler prototype): its radius, m.
+    // --dome R, --no-dome. 15 km: the circle inside the 30 km block.
+    float domeRadius = 15000.0f;
+    // ...AND IS IT DRAWN: the hexagons are OFF by default (user 2026-10-10: "toggle off
+    // the hexagone") -- the boundary still holds the player in. --dome-visible draws them.
+    bool domeVisible = false;
+    // --granite: the bare ground is DECOMPOSED GRANITE, pale grey-tan (Lake Tahoe,
+    // 2026-10-10: the Rockies' grey-brown and red-brown dirt came out pink over the
+    // Sierra's granite) -- see TraceGround.slang, gClip6.y
+    bool graniteSoil = false;
+    // --random-spawn: a random spot in the lidar wood every spawn -- see pickRandomSpawn
+    bool randomSpawn = false;
+    std::string clipDem = asset("engine/assets/dem/forest.vbdem");
     // A MEASURED WORLD WAS ASKED FOR BY NAME (--dem, --acadia, --ouachita,
     // --lauterbrunnen): its DEM loads and the blank plane stands aside.
     bool measuredWorld = false;
@@ -1113,8 +1178,8 @@ struct Options {
     int dieFrame = -1;
     // --cmd-at N "/tp x z": run one console command on frame N -- how a
     // headless run reaches anything the console can do (a hop, a /locate).
-    int cmdAtFrame = -1;
-    std::string cmdAt;
+    // Repeatable (2026-10-11): each its own frame and command.
+    std::vector<std::pair<int, std::string>> cmdsAt;
     // ...AND THE OTHER HALF OF THE A/B. The walk-up and the aim happen either
     // way; only the flash itself is switched, so the two pictures are of the
     // same animal from the same place and every pixel that differs differs

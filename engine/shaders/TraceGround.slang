@@ -1,0 +1,908 @@
+// ---------------------------------------------------------------------------
+// TraceGround.slang -- part of Trace.cs.slang: THE GROUND AS A CLIPMAP OF 10 cm
+// COLUMN GRIDS, TRACED DIRECTLY (the streaming test, 2026-10-09; the one-tile
+// prototype it grew from is in commit b2aeb410).
+//
+// NOT A MODULE. Trace.cs.slang #includes this once, before TraceRadiance.slang,
+// which asks it first on every ray that can see the world.
+//
+// NINE LEVELS, each a slice of gClipH: 2048 x 2048 columns of 0.1 * 2^k m,
+// centred near the eye (world/clipground.h). A ray walks the FINEST level that
+// holds its origin with the prototype's max-mip walk; leaving that level's
+// square it goes on in the next one out, coarser, from where it left. It never
+// goes back in: a shadow or bounce ray born far out stays on the coarse ground,
+// which at that distance is the right level of detail anyway.
+//
+// A TEXEL: bits 0..15 the ground's top (10 cm voxels above gClip0.x), 16..18 a
+// grass strand's length (level 0), 19..21 the family, 22..31 A LAKE's depth
+// over the column's top (which is then its bed). Mips: the tallest
+// ground+strand+water in the block, bits 0..15.
+// ---------------------------------------------------------------------------
+
+Texture2DArray<uint> gClipH;
+// V2_GROUND_STATS=1 (gClip3.y): rays, steps and levels walked, by kind -- camera,
+// bounce, sun -- 3 uints each, read back once a second (Tracer::groundStats)
+RWByteAddressBuffer gGroundStats;
+// THE GROUND MESH'S VERTICES (world/groundmesh.h): float3, slot-major, kGMVerts^2 a
+// slot -- read to give a hit on a tile its triangle's normal
+ByteAddressBuffer gGroundVerts;
+static const int kGMCells = 64;
+static const int kGMVerts = kGMCells + 1;
+
+cbuffer gClipCB
+{
+    float4 gClipLevel[9];   // x, z: the level's corner (local m); y: its column (m); w: built
+    float4 gClipOff[9];     // xy: the corner's offset into an aligned 2048-block of the world grid (toroidal)
+    float4 gClip0;          // x: world y of height 0; y: the tallest column (voxels); z: on; w: levels
+    float4 gClip1;          // the cones (metres of footprint a metre out): x camera, y bounce, z shadow; w V2_GROUND_DEBUG
+    float4 gClip2;          // secondary rays by distance: x bounce jump, y shadow jump, z a bounce's ground reach (m)
+    float4 gClip3;          // x: a secondary ray's step cap per level (MEASURING, V2_GROUND_STEPS; 384 = none);
+                            // y: V2_GROUND_STATS; z: THE GROUND MESH IS UP (groundmesh.h) -- bounces and the
+                            // sun past its first metres trace it instead of the columns; w: that sun reach (m)
+    float4 gClip4;          // THE FAR FOREST: x the trees' drawn radius (m, 0: off), yz the eye (local x, z), w the fade (m)
+    float4 gClip5;          // x: THE CAMERA'S BANDS -- its jump is this times its pixel cone (0: none; V2_GROUND_JUMP_C);
+                            // y: the coarse-start search on (V2_GROUND_STARTMIP, a MEASURING switch);
+                            // z: THE CAMERA'S COLUMNS END here (m, 0: never) -- past it the camera ray
+                            // asks the ground MESH (V2_CAM_SOFT_M; a 10 cm column is a third of a pixel at ~250 m);
+                            // w: the SKY's shadow rays' column reach (m, V2_GROUND_SKYSOFT; 0 = the mesh only)
+    float4 gClip6;          // x: the deepest vertex that samples the sky as a light (V2_SKY_NEE_DEPTH; 99 = all)
+    float4 gPhoto[8];       // THE PHOTOGRAPH'S 8 COLOURS (linear; w 1 when there are) -- texel bits 29..31
+    float4 gClip7;          // THE DATA'S RECTANGLE, local metres (x0, z0, x1, z1; x1 <= x0: none) -- see aerialTerms
+    float4 gClip8;          // THE SWAYING GRASS'S DISC (TreeStream's grass): xy its centre (local m), z its radius
+                            // (m; 0: none) -- the blades in it are instances, not the walk's -- see V2_GRASS_SWAY
+    float4 gClip9;          // THE SMOOTH WATER (see V2_SMOOTH_WATER): x on, y the waves' reach either side of the
+                            // still line (m), z the depth a wave comes to full height at (m), w the camera's march steps
+    float4 gClip10;         // ...xy the local frame's WORLD origin (x, z) -- the waves stay put when the frame re-bases
+};
+
+static const int kClipN = 2048;
+// SECONDARY RAYS' COARSENESS BY DISTANCE (traceGround's `jump`, 2026-10-10): the
+// column a bounce walks is ~t/32 wide, a sun ray's ~t/64; and a bounce stops
+// looking for the ground kBounceGroundM out (past it, it is sky)
+#define kBounceJump (gClip2.x)
+#define kShadowJump (gClip2.y)
+#define kBounceGroundM (gClip2.z)
+static const int kClipTopMip = 11;
+
+float groundConeCamera() { return gClip1.x; }
+float groundConeBounce() { return gClip1.y; }
+float groundConeShadow() { return gClip1.z; }
+bool groundOn() { return gClip0.z > 0.5f; }
+bool groundMeshOn() { return gClip3.z > 0.5f; }
+
+// -- THE GRASS IN THE WIND, v1.6's WAY (2026-10-11, user: "implement the v1.6 grass sway
+//    approach") ---------------------------------------------------------------------------
+// The software sway leaned every blade inside the walk -- four blade boxes a step and a forced
+// descent over 40 m of grass -- and cost ~15 ms at eye level. v1.6 cut its blades into
+// separate swaying instances instead. So does this: inside the disc gClip8 (TreeStream's
+// grass, rebuilt as the eye moves) every blade is a hardware instance that the wind leans, and
+// the walk here simply leaves the disc's blades out -- the ground under them is its own top.
+// V2_GRASS_SWAY: compiled in only while the sway is on (the ocean's rule, V2_OCEAN): the
+// sway's code in the walk cost 2.1 ms with the sway OFF. Tracer::renderSample recompiles.
+#ifndef V2_GRASS_SWAY
+#define V2_GRASS_SWAY 0
+#endif
+// WHERE A WALK GAVE UP (metres; 0: it did not) -- see the step cap's note in walkClipLevel
+static float gWalkStopM = 0.0f;
+// THE LAST HIT WAS ON A FAR-FOREST BLOCK (a mip block flagged by ClipGround::mipOfTexel, taken
+// whole at a distance) -- groundHit shades it as the wood
+static bool gWalkCanopy = false;
+
+// -- THE SMOOTH WATER (2026-10-11, user: "find us a really good water library ... we don't have
+//    to voxelize it" -> "start") ------------------------------------------------------------
+// No maintained engine-free water library exists, so this is water v3's FFT ocean
+// (render/oceanfft.h, the fftWater method, MIT) drawn as a CONTINUOUS surface instead of 10 cm
+// columns: the still line stays the lake's sheet in the walk, and where a camera ray crosses it
+// the ray is marched through the slab the waves can reach (gClip9.y either side) against the
+// cascades' height -- the point whose choppy lean lands here, one fixed-point step -- and the
+// crossing refined by secant. Shorter waves fade out as a pixel's footprint outgrows them, and
+// the waves die down over the last gClip9.z metres of depth so a shore is calm (the surf comes
+// later). Bounce rays keep the flat sheet but take the same normal. V2_SMOOTH_WATER: compiled in
+// only while it is on ([\] toggles it against the v1.6 water) -- Tracer::renderSample recompiles.
+#ifndef V2_SMOOTH_WATER
+#define V2_SMOOTH_WATER 0
+#endif
+Texture2D<float4> gOceanSlope0;   // render/oceanfft.h's out1: dh/dx, dh/dz, the Jacobian
+Texture2D<float4> gOceanSlope1;
+Texture2D<float4> gOceanSlope2;
+
+// one cascade at world point p: the lean-inverted height, slopes and foam, weighted by w
+// (foam by wf: whitecaps are the big waves breaking, not the chop folding). `invert`: undo the
+// choppy lean (one fixed-point step) -- under a footprint of half a metre the lean is not seen
+void smoothCascade(Texture2D<float4> disp, Texture2D<float4> slope, float tile, float2 p, float w, float wf,
+                   bool invert, inout float eta, inout float2 sl, inout float foam)
+{
+    if (w <= 0.0f) return;
+    float2 q = p;
+    if (invert) q -= disp.SampleLevel(gOceanSamp, p / tile, 0.0f).xz;   // the surface point that leans over p
+    const float4 b = disp.SampleLevel(gOceanSamp, q / tile, 0.0f);
+    const float4 s = slope.SampleLevel(gOceanSamp, q / tile, 0.0f);
+    eta += w * b.y;
+    sl += w * s.xy;
+    foam += wf * b.w;
+}
+
+// a wave much shorter than the footprint is gone: the chop (0.2..1.5 m) by ~0.3 m, the
+// body (1.5..8 m) by ~2.5 m; the swell is always there
+float smoothW1(float fp) { return 1.0f - smoothstep(0.6f, 2.5f, fp); }
+float smoothW2(float fp) { return 1.0f - smoothstep(0.08f, 0.35f, fp); }
+
+// THE WATER'S HEIGHT over its still line at local point pl (m), seen with a footprint of fp metres
+float smoothEta(float2 pl, float fp, out float2 sl, out float foam)
+{
+    const float2 p = pl + gClip10.xy;
+    float eta = 0.0f;
+    sl = float2(0.0f);
+    foam = 0.0f;
+    const float w1 = smoothW1(fp), w2 = smoothW2(fp);
+    const bool inv = fp < 0.5f;
+    smoothCascade(gOceanDisp0, gOceanSlope0, kOceanTile0, p, 1.0f, 1.0f, inv, eta, sl, foam);
+    smoothCascade(gOceanDisp1, gOceanSlope1, kOceanTile1, p, w1, w1, inv, eta, sl, foam);
+    smoothCascade(gOceanDisp2, gOceanSlope2, kOceanTile2, p, w2, 0.0f, inv, eta, sl, foam);
+    return eta;
+}
+
+// ...AND THE HEIGHT ALONE, for the march (2026-10-11 perf pass, "runs terrible"): no slope
+// texture, no foam -- a step is 3..6 fetches, not 9
+float smoothCascadeH(Texture2D<float4> disp, float tile, float2 p, float w, bool invert)
+{
+    if (w <= 0.0f) return 0.0f;
+    float2 q = p;
+    if (invert) q -= disp.SampleLevel(gOceanSamp, p / tile, 0.0f).xz;
+    return w * disp.SampleLevel(gOceanSamp, q / tile, 0.0f).y;
+}
+float smoothHeight(float2 pl, float fp)
+{
+    const float2 p = pl + gClip10.xy;
+    const bool inv = fp < 0.5f;
+    return smoothCascadeH(gOceanDisp0, kOceanTile0, p, 1.0f, inv) + smoothCascadeH(gOceanDisp1, kOceanTile1, p, smoothW1(fp), inv) +
+           smoothCascadeH(gOceanDisp2, kOceanTile2, p, smoothW2(fp), inv);
+}
+
+// how much of the waves' height a column `depthM` deep carries
+float smoothShoal(float depthM) { return saturate(depthM / max(gClip9.z, 0.01f)); }
+
+// THE CAMERA RAY AGAINST THE WAVES over a still line at world y Sw, the water depthM deep
+// there: the first crossing of y(t) = Sw + shoal * eta(t) inside the slab, from no nearer than
+// tLo (m). A TROUGH NEVER GOES UNDER THE BED (2026-10-11, user: "there is a dark artifact in the
+// water while flying over it"): over shallows seen from high up -- where the walk answers at a
+// coarse mip and the depth is the block's -- a full-height trough dipped below the sand, and
+// that point was shaded as buried ground in its own shadow: dark blots by the shore. false:
+// it never crosses there (a ray leaving a crest down into the water) -- the walk goes on.
+float smoothF(float3 o, float3 d, float t, float Sw, float shoal, float floorM, float cone)
+{
+    return (o.y + d.y * t) - (Sw + max(shoal * smoothHeight(o.xz + d.xz * t, t * cone), floorM));
+}
+bool smoothWaterHit(float3 o, float3 d, float Sw, float shoal, float depthM, float tLo, float cone, out float tw)
+{
+    tw = 0.0f;
+    const float A = gClip9.y * shoal + 0.01f;
+    const float floorM = 0.05f - depthM;   // the surface stays 5 cm over the bed
+    const float dy = abs(d.y) < 1e-5f ? -1e-5f : d.y;
+    float t0 = (Sw + A - o.y) / dy, t1 = (Sw - A - o.y) / dy;
+    if (t0 > t1) { const float x = t0; t0 = t1; t1 = x; }
+    t0 = max(t0, tLo);
+    if (t1 <= t0) return false;
+    const int n = clamp(int(ceil((t1 - t0) / max(0.15f, 0.5f * t0 * cone))), 2, int(gClip9.w));
+    const float dt = (t1 - t0) / float(n);
+    float ta = t0;
+    float fa = smoothF(o, d, t0, Sw, shoal, floorM, cone);
+    [loop]
+    for (int i = 1; i <= n; ++i)
+    {
+        const float tb = t0 + dt * float(i);
+        const float fb = smoothF(o, d, tb, Sw, shoal, floorM, cone);
+        if ((fb >= 0.0f) != (fa >= 0.0f))
+        {
+            float a = ta, b = tb, va = fa, vb = fb;
+            [unroll]
+            for (int j = 0; j < 2; ++j)
+            {
+                const float m = a + (b - a) * va / (va - vb);
+                const float vm = smoothF(o, d, m, Sw, shoal, floorM, cone);
+                if ((vm >= 0.0f) == (va >= 0.0f)) { a = m; va = vm; }
+                else { b = m; vb = vm; }
+            }
+            tw = a + (b - a) * va / (va - vb);
+            return true;
+        }
+        ta = tb;
+        fa = fb;
+    }
+    return false;
+}
+
+// THE WALK IN ONE LEVEL, the prototype's: over [tA, tB) metres, both already
+// inside the level's square. true with the hit; `last` false.
+// `sheets`: a LAKE'S SURFACE is a hit (the camera's and bounce rays: it is
+// glass); a shadow ray goes through it to the bed, as the meshed lakes did.
+bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bool sheets, out float tHit,
+                   out float3 nHit, out int2 cHit, inout uint steps)
+{
+    tHit = 0.0f;
+    nHit = float3(0.0f, 1.0f, 0.0f);
+    cHit = int2(0, 0);
+    gWalkStopM = 0.0f;
+    const float4 L = gClipLevel[k];
+    const float inv = 1.0f / L.y;   // columns a metre
+    // HEIGHTS ARE 10 cm VOXELS AT EVERY LEVEL; the walk is in this level's
+    // columns, so a height is scaled into them
+    const float vscale = gClipLevel[0].y * inv;
+    // IN THE ALIGNED FRAME: the corner sits at gClipOff in a 2048-block of the
+    // world grid, so a mip block here is a world block, wherever the slice wrapped
+    const float2 off = gClipOff[k].xy;
+    const float3 O = float3((o.x - L.x) * inv + off.x, (o.y - gClip0.x) * inv, (o.z - L.z) * inv + off.y);   // (y in columns too)
+    const float3 D = float3(abs(d.x) < 1e-7f ? 1e-7f : d.x, abs(d.y) < 1e-7f ? -1e-7f : d.y,
+                            abs(d.z) < 1e-7f ? 1e-7f : d.z);
+    const float3 invD = 1.0f / D;
+    float t = tA * inv;
+    const float t1 = tB * inv;
+    const float2 sgn = float2(D.x > 0.0f ? 1.0f : -1.0f, D.z > 0.0f ? 1.0f : -1.0f);
+    // which face it came in by, for a side hit on the first column: the level's
+    // own box faces, else (started inside) none -- the top
+    int axis = 2;
+    {
+        const float2 lo = off, hi = off + float2(kClipN, kClipN);
+        const float2 ta = (lo - O.xz) * invD.xz, tb = (hi - O.xz) * invD.xz;
+        const float2 tn = min(ta, tb);
+        if (abs(max(tn.x, tn.y) - t) < 1e-3f) axis = tn.x >= tn.y ? 0 : 1;
+    }
+    int level = 0;
+    const float coneCells = max(cone, 1e-6f);
+    // START AT THE COARSEST MIP THE RAY IS ALREADY ABOVE (2026-10-10, the Kebler
+    // prototype's step 2). The walk used to begin on the columns themselves and
+    // climb one mip a step: every shadow and bounce ray leaving the ground paid
+    // ~11 fine steps at EVERY level it crossed -- the bulk of a 44 ms trace.
+    // From the top down, the first block whose tallest column is under the ray
+    // where it enters is a safe place to start; the walk descends from there.
+    if (gClip5.y > 0.5f)
+    {
+        const float2 p0 = O.xz + D.xz * t;
+        const float y0 = O.y + D.y * t;
+        [loop]
+        for (int m = kClipTopMip; m > 0; --m)
+        {
+            ++steps;
+            const int2 c0 = int2(floor(p0 / float(1 << m)));
+            const uint hv0 = gClipH.Load(int4(c0 & ((kClipN >> m) - 1), k, m));
+            // ABOVE THE BLOCK'S TALLEST SOLID, not its tallest top (2026-10-11, the smooth water's
+            // perf pass): a ray under a lake's surface was never above any block -- the water
+            // counted -- so every refracted ray started on the 10 cm columns and climbed a mip a
+            // step. Water does not stop a ray; the loop below still meets the sheet (crossS).
+            const uint reach = gMipCanopyCls(hv0) * 210u;   // (any far forest's reach)
+            if (y0 > float(((hv0 >> 16) & 0x7FFFu) + reach) * vscale + 1.0f)   // (the block's tallest SOLID top: bits 16..30)
+            {
+                // ...and a ray RISING above the whole level -- water and all -- never comes down into it
+                if (m == kClipTopMip && D.y >= 0.0f && y0 > float((hv0 & 0x7FFFu) + reach) * vscale + 1.0f) return false;
+                level = m;
+                break;
+            }
+        }
+    }
+    const int maxSteps = cone == groundConeCamera() ? 384 : int(gClip3.x);
+    [loop]
+    for (int i = 0; i < maxSteps; ++i)
+    {
+        ++steps;
+        const float s = float(1 << level);
+        const float2 pxz = O.xz + D.xz * t;
+        const int2 c = int2(floor((pxz + sgn * 1e-3f) / s));
+        const int dim = kClipN >> level;
+        const float2 b0 = float2(c) * s;
+        const float2 tx = (b0 + (sgn * 0.5f + 0.5f) * s - O.xz) * invD.xz;
+        float tOut = min(tx.x, tx.y);
+        const int ax = tx.x < tx.y ? 0 : 1;
+        const bool last = tOut >= t1;
+        tOut = min(tOut, t1);
+        const uint hv = gClipH.Load(int4(c & (dim - 1), k, level));   // toroidal: world block -> texel
+        // the solid top (a lake's BED) and the water's surface over it; a mip
+        // block holds the tallest of either, both at once
+        // A MIP BLOCK (ClipGround::mipOfTexel): its tallest SOLID top in bits 16..31 and its
+        // tallest top, water's surface included, in 0..15 -- so a ray under a lake and over
+        // its bed skips a whole block, not a column at a time (2026-10-10: 57 ms under water)
+        float H = float(level == 0 ? (hv & 0xFFFFu) + gTexStrand(hv) : ((hv >> 16) & 0x7FFFu)) * vscale;
+        // THE FAR FOREST'S COLUMN stands only where the tree models are not drawn (gTexCanopyUp)
+        if (level == 0 && gTexCanopyCol(hv))
+            H += float(gTexCanopyUp(hv, (float2(c) - off + 0.5f) * L.y + float2(L.x, L.z))) * vscale;
+        float S = level == 0 ? H + float(gTexWater(hv)) * vscale : float(hv & 0x7FFFu) * vscale;
+        // A BLOCK WITH THE FAR FOREST IN IT (ClipGround::mipOfTexel): its tops are the ground's,
+        // and its canopy's class (to 21 / 42 / 63 m) rides in bits 15 and 31. Wholly inside the
+        // drawn trees' disc it IS bare ground -- no ray over the near wood pays for a canopy that
+        // is not drawn there; anywhere else the class's reach is added to what it must clear.
+        const uint cls = level > 0 ? gMipCanopyCls(hv) : 0u;
+        bool canopyBlk = false, canopyRim = false;
+        if (cls != 0u)
+        {
+            const float R = gClip4.x > 0.0f ? gClip4.x + gClip4.w : 0.0f;
+            const float2 bm = (b0 + 0.5f * s - off) * L.y + float2(L.x, L.z) - gClip4.yz;
+            const float dist = length(bm), halfD = 0.7072f * s * L.y;   // the block's middle from the eye; its half-diagonal
+            // (a region is drawn when its middle is within R, so every point within R - 181 m is in a drawn one)
+            canopyBlk = !(R > 0.0f && dist + halfD <= R - 181.1f);
+            canopyRim = canopyBlk && R > 0.0f && dist - halfD <= R + 181.1f;
+        }
+        // THE SWAYING GRASS'S BLADES ARE INSTANCES (see V2_GRASS_SWAY): inside the disc a finest
+        // column is its ground alone. (The disc's centre is a column's middle away from any
+        // instanced column the host chose -- its radius is 2 cm short, so a rim blade is at worst
+        // drawn twice, never missing.)
+        if (V2_GRASS_SWAY && level == 0 && k == 0 && gClip8.z > 0.0f)
+        {
+            const float2 wc = (float2(c) - off + 0.5f) * L.y + float2(L.x, L.z) - gClip8.xy;
+            if (dot(wc, wc) < (gClip8.z - 0.02f) * (gClip8.z - 0.02f)) H = float(hv & 0xFFFFu), S = H + float(gTexWater(hv));
+        }
+        // A BLOCK WHOLLY OUTSIDE THE LEVEL'S SQUARE IS EMPTY: its texels wrap to the
+        // OPPOSITE edge, the ground a whole level away. A ray rounded one column
+        // past the edge read that -- uphill ground, a fence of tall columns along
+        // every level's edge that the jitter half hit: the translucent striped
+        // curtain (2026-10-09). The next level out holds that ground.
+        {
+            const int2 lo = int2(off), b0c = c * int(s);
+            if (any(b0c + int(s) <= lo) || any(b0c >= lo + kClipN)) H = S = -1.0e9f;
+        }
+        const float yIn = O.y + D.y * t, yOut = O.y + D.y * tOut;
+        // IN A LAKE, over its bed: the ray goes on through the water unless it
+        // crosses the surface here and this ray takes the sheet (one starting ON
+        // the surface leaves it -- no crossing)
+        const bool wet = S > H;
+        bool crossS = wet && sheets && ((yIn > S && yOut <= S) || (yIn < S && yOut >= S));
+#if V2_SMOOTH_WATER
+        // THE SMOOTH WATER: a camera ray crossing the sheet meets the waves round it instead
+        // (see smoothWaterHit) -- or, leaving a crest down into the water, nothing here
+        // THE WATER'S DEPTH HERE, at any mip (2026-10-11: a coarse block used to count as deep
+        // whatever its water -- full waves over the shallows, troughs through the bed): the
+        // block's tallest water over its tallest solid, metres
+        const float depthM = max(S - H, 0.0f) * L.y;
+        const float shoalW = smoothShoal(depthM);
+        // ...AND ONLY WHERE A WAVE'S HEIGHT CAN BE SEEN (the perf pass): a footprint wider than
+        // the waves' reach keeps the flat sheet -- the normal still carries every wave -- which is
+        // all of the water seen from the air
+        if (crossS && gClip9.x > 0.5f && cone == groundConeCamera() && t * L.y * cone < gClip9.y * shoalW)
+        {
+            float tw;
+            if (smoothWaterHit(o, d, gClip0.x + S * L.y, shoalW, depthM, tA, cone, tw))
+            {
+                tHit = tw;
+                nHit = float3(0.0f, D.y < 0.0f ? 1.0f : -1.0f, 0.0f);
+                // the column under the point it found, which may be a few columns from this one
+                cHit = int2(floor((o.xz + d.xz * tw - float2(L.x, L.z)) * inv + off)) & (kClipN - 1);
+                return true;
+            }
+            crossS = false;
+        }
+#endif
+        if (i == maxSteps - 1)
+        {
+            // OUT OF STEPS (2026-10-10, user: "when flying really fast over the terrain, chunks
+            // seem to go missing briefly"): the caller used to go on from the END of this level's
+            // square, so the ground between here and there was never asked -- a hole, showing
+            // whatever lay beyond, on long grazing rays from high up. Now it goes on from HERE,
+            // on the next level out (coarser, so a few steps cover what was left).
+            gWalkStopM = t * L.y;
+            return false;
+        }
+        bool skip = min(yIn, yOut) > (canopyBlk ? max(S, H + float(cls * 210u) * vscale) : S) ||
+                    (wet && !canopyBlk && min(yIn, yOut) > H && !crossS);
+        const int lodB = clamp(int(floor(log2(max(t * coneCells, 1.0f)))), 0, 6);
+        if (!skip && canopyBlk && level <= lodB + int(gClip10.z))
+        {
+            // TAKEN WHOLE at a distance: a wood at about its crowns' height -- but a block reaching
+            // into the drawn trees goes down to finer blocks, which can tell the two apart
+            if (canopyRim)
+            {
+                --level;
+                continue;
+            }
+            H += float(cls) * 150.0f * vscale;
+            skip = min(yIn, yOut) > max(H, wet ? S : H) && !crossS;
+        }
+        if (skip)
+        {
+            if (last) return false;
+            t = tOut;
+            axis = ax;
+            const int2 cn = c + (ax == 0 ? int2(int(sgn.x), 0) : int2(0, int(sgn.y)));
+            if (any((cn >> 1) != (c >> 1))) level = min(level + 1, kClipTopMip);
+            level = max(level, min(clamp(int(floor(log2(max(t * coneCells, 1.0f)))), 0, 6), kClipTopMip));
+            continue;
+        }
+        const int lod = clamp(int(floor(log2(max(t * coneCells, 1.0f)))), 0, 6);
+        if (level > lod)
+        {
+            --level;
+            continue;
+        }
+        if (yIn <= H)
+        {
+            tHit = t;
+            nHit = axis == 0 ? float3(-sgn.x, 0.0f, 0.0f) : axis == 1 ? float3(0.0f, 0.0f, -sgn.y) : float3(0.0f, 1.0f, 0.0f);
+        }
+        else if (crossS)
+        {   // the lake's surface, from above or from under it
+            tHit = (S - O.y) * invD.y;
+            nHit = float3(0.0f, D.y < 0.0f ? 1.0f : -1.0f, 0.0f);
+        }
+        else
+        {
+            tHit = (H - O.y) * invD.y;
+            nHit = float3(0.0f, 1.0f, 0.0f);
+        }
+        tHit *= L.y;
+        cHit = (c * (1 << level) + ((1 << level) >> 1)) & (kClipN - 1);   // the block's middle column, as a texel
+        gWalkCanopy = canopyBlk;
+        return true;
+    }
+    return false;
+}
+
+// The nearest ground hit on o + d * t, t in [tMin, tMax) metres: n the face's
+// outward normal, c the column and lvl the level it is a column of.
+// `jump` (0: off -- the camera): a SECONDARY ray's coarseness by distance -- the
+// column it walks is about t * jump wide (bounce 1/32, sun 1/64). See below.
+// A TEXEL'S PARTS (ClipGround::texelWet / texelWater / texelStrand -- the same
+// arithmetic): a WATER column (family 7, Lake Tahoe 2026-10-10) carries a 13-bit
+// depth in bits 22..31 + 16..18 and no strand; any other carries its strand
+bool gTexWet(uint v) { return ((v >> 19) & 7u) == 7u; }
+uint gTexWater(uint v) { return gTexWet(v) ? (((v >> 22) & 1023u) | (((v >> 16) & 7u) << 10)) : 0u; }
+uint gTexStrand(uint v) { return gTexWet(v) || gTexCanopyCol(v) ? 0u : ((v >> 16) & 7u); }
+// THE FAR FOREST (ClipGround::kCanopyFam / canopyOf, 2026-10-11): family 6 is a column of the
+// lidar canopy -- its ground's own family in bits 16..18, the canopy's metres over the ground
+// in 22..27, an aspen stand in 28. It stands (its metres, as voxels) only OUTSIDE the drawn
+// trees: TreeStream draws a 256 m region whose middle is within its radius of the eye
+// (gClip4.x + gClip4.w; gClip4.yz the eye, local) -- the same rule, so the models and the
+// columns meet at the regions' edges and never stand in each other. The local frame re-bases
+// by whole 4096 m, so a region's edges are whole 256 m in it too (gClip10.xy keeps it exact).
+bool gTexCanopyCol(uint v) { return ((v >> 19) & 7u) == 6u; }
+// a MIP block's far-forest class: 0 none, 1 / 2 / 3 a canopy to 21 / 42 / 63 m (ClipGround::mipOfTexel)
+uint gMipCanopyCls(uint v) { return ((v >> 30) & 2u) | ((v >> 15) & 1u); }
+uint gTexCanopyUp(uint v, float2 pl)
+{
+    const float R = gClip4.x > 0.0f ? gClip4.x + gClip4.w : 0.0f;
+    if (R > 0.0f)
+    {
+        const float2 mid = (floor((pl + gClip10.xy) / 256.0f) + 0.5f) * 256.0f - gClip10.xy - gClip4.yz;
+        if (dot(mid, mid) <= R * R) return 0u;
+    }
+    return ((v >> 22) & 63u) * 10u;
+}
+
+// IS p UNDER A LAKE (the streamed ground's own water column there)? top: that lake's surface y.
+// (2026-10-11, "make it transparent, make it have caustics": the ground MESH is the
+// hydro-flattened DEM, so under a lake it lies ON the water's surface -- a bounce or a sun ray
+// leaving the bed met it there, and the bed was neither seen through the water nor lit. A ray
+// that starts under a lake walks the columns instead until it is out of the water.)
+bool groundUnderWater(float3 p, out float top)
+{
+    top = -1.0e9f;
+    if (!groundOn()) return false;
+    const int levels = int(gClip0.w);
+    int k = 0;
+    for (; k < levels - 1; ++k)
+    {
+        const float4 L = gClipLevel[k];
+        const float span = L.y * float(kClipN);
+        if (L.w > 0.5f && p.x >= L.x && p.z >= L.z && p.x < L.x + span && p.z < L.z + span) break;
+    }
+    const float4 L = gClipLevel[k];
+    const int2 col = (int2(floor((p.xz - L.xz) / L.y)) + int2(gClipOff[k].xy)) & (kClipN - 1);
+    const uint hv = gClipH.Load(int4(col, k, 0));
+    if (!gTexWet(hv)) return false;
+    top = gClip0.x + float((hv & 0xFFFFu) + gTexWater(hv)) * gClipLevel[0].y;
+    return p.y < top + 0.02f;
+}
+
+bool traceGroundWalk(float3 o, float3 d, float tMin, float tMax, float cone, bool sheets, out float tHit,
+                     out float3 nHit, out int2 cHit, out int lvl, float jump, inout uint steps, inout uint walked)
+{
+    tHit = 0.0f;
+    nHit = float3(0.0f, 1.0f, 0.0f);
+    cHit = int2(0, 0);
+    lvl = 0;
+    gWalkCanopy = false;
+    const int levels = int(gClip0.w);
+    const float top = gClip0.x + gClip0.y * gClipLevel[0].y;   // the tallest column's top, metres
+    // THE FINEST LEVEL HOLDING THE ORIGIN
+    int k = 0;
+    [loop]
+    for (; k < levels; ++k)
+    {
+        const float4 L = gClipLevel[k];
+        const float span = L.y * float(kClipN);
+        if (L.w > 0.5f && o.x >= L.x && o.z >= L.z && o.x < L.x + span && o.z < L.z + span) break;
+    }
+    float t = tMin;
+    [loop]
+    for (; k < levels; ++k)
+    {
+        const float4 L = gClipLevel[k];
+        if (L.w < 0.5f) continue;
+        const float span = L.y * float(kClipN);
+        // the level's box, from far below to the tallest column
+        const float3 lo = float3(L.x, -1.0e6f, L.z), hi = float3(L.x + span, top, L.z + span);
+        const float3 D = float3(abs(d.x) < 1e-7f ? 1e-7f : d.x, abs(d.y) < 1e-7f ? -1e-7f : d.y,
+                                abs(d.z) < 1e-7f ? 1e-7f : d.z);
+        const float3 ta = (lo - o) / D, tb = (hi - o) / D;
+        const float3 tn = min(ta, tb), tf = max(ta, tb);
+        const float tA = max(t, max(tn.x, max(tn.y, tn.z)));
+        const float tB = min(tMax, min(tf.x, min(tf.y, tf.z)));
+        // A SECONDARY RAY WALKS EACH LEVEL ONLY OVER ITS OWN DISTANCE BAND (2026-10-10,
+        // the Kebler prototype's step 2 -- measured: the shadow and bounce rays' walk
+        // was ~38 of a 43 ms trace, the camera's ~2.4). In mountains a ray leaving
+        // the ground is above the ground round it and below the tallest peak in the
+        // data, so the max-mips cannot skip it far and it crossed all nine levels'
+        // squares in middling steps, hundreds a ray. Here a level serves the ray only
+        // while its column is finer than t * jump; past that the ray goes on in the
+        // next level out (which holds the point -- every level is larger) from where
+        // it is. Light from a bounce or the sun's occlusion does not need 10 cm
+        // columns a hundred metres off; the camera's rays (jump 0) are untouched.
+        float tEnd = tB;
+        bool banded = false;
+        if (jump > 0.0f && k + 1 < levels && gClipLevel[k + 1].w > 0.5f)
+        {
+            const float tSw = gClipLevel[k + 1].y / jump;   // where the next level's column is fine enough
+            if (tA >= tSw)
+            {
+                continue;   // already past this level's band: straight on to the next
+            }
+            if (tSw < tB)
+            {
+                tEnd = tSw;
+                banded = true;
+            }
+        }
+        gWalkStopM = 0.0f;   // (this level's own, below)
+        if (tA < tEnd) ++walked;
+        if (tA < tEnd && walkClipLevel(k, o, d, tA, tEnd, cone, sheets, tHit, nHit, cHit, steps))
+        {
+            lvl = k;
+            return true;
+        }
+        if (banded)
+        {
+            t = max(t, tEnd);
+            continue;
+        }
+        if (gWalkStopM > 0.0f && gWalkStopM < tEnd)
+        {   // this level ran out of steps there: the next level out goes on from that point
+            t = max(t, gWalkStopM);
+            continue;
+        }
+        // OUT OF THE TOP of the box: above every column of every level -- done
+        if (tf.y <= min(tf.x, tf.z) && tf.y < tMax) return false;
+        t = max(t, tB);
+        if (t >= tMax) return false;
+    }
+    return false;
+}
+
+bool traceGround(float3 o, float3 d, float tMin, float tMax, float cone, bool sheets, out float tHit,
+                 out float3 nHit, out int2 cHit, out int lvl, float jump = 0.0f)
+{
+    uint steps = 0u, walked = 0u;
+    const bool hit = traceGroundWalk(o, d, tMin, tMax, cone, sheets, tHit, nHit, cHit, lvl, jump, steps, walked);
+    if (gClip3.y > 0.5f)
+    {
+        const uint slot = (jump <= 0.0f || cone == groundConeCamera()) ? 0u : (jump == kBounceJump ? 1u : 2u);
+        gGroundStats.InterlockedAdd(slot * 12u + 0u, 1u);
+        gGroundStats.InterlockedAdd(slot * 12u + 4u, steps);
+        gGroundStats.InterlockedAdd(slot * 12u + 8u, walked);
+    }
+    return hit;
+}
+
+// THE FAMILIES (ClipGround::Family) -> the ground's materials (groundHit, below)
+static const uint kGroundGrass = 0u, kGroundLitter = 1u, kGroundSoil = 2u, kGroundRock = 3u, kGroundSand = 4u;
+// MOSS (2026-10-10, v1.6's floor moss under the firs): the wood's grass ramp, a shade a
+// voxel (groundShade on kGrass0), and no blades on it
+static const uint kGroundMoss = 5u;
+
+// A ground hit, shaded the way the meshed ground was: the family through
+// groundShade (one shade per voxel), the place's material table.
+Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
+{
+    h.hit = true;
+    h.t = t;
+    h.p = o + d * t;
+    h.ng = n;
+    h.ns = n;
+    h.held = false;
+    // THE VOXEL THE HIT IS ON, not the point (2026-10-10, user: "theres a bug in the terrain,
+    // its flickering"): a hit lies ON a face, exactly between two voxels, so floor(h.p / cell)
+    // took either one by a rounding -- and the per-voxel shade, needle flecks and pale grains
+    // hashed off it flipped between neighbours from frame to frame as the camera moved
+    // (single voxels blinking dark). Half a voxel in along the face's normal is always the
+    // hit voxel itself -- the strand rows below already do this.
+    const float3 pv = h.p - n * (0.5f * gClipLevel[0].y);
+    h.hurt = 0.0f;
+    h.moved = float3(0.0f);   // the ground never moves: the static reprojection is exact
+    const uint hv0 = gClipH.Load(int4(c, lvl, 0));
+    // (a FAR-FOREST column, family 6, keeps its ground's own family in bits 16..18)
+    const bool canopyCol = gTexCanopyCol(hv0);
+    const uint fam = gTexWet(hv0) ? kGroundSand : canopyCol ? (hv0 >> 16) & 7u : (hv0 >> 19) & 7u;   // a lake's bed is sand
+    uint packed = fam == kGroundRock ? kRock : fam == kGroundSand ? kSand : fam == kGroundSoil ? kSoil0
+                : (fam == kGroundGrass || fam == kGroundMoss) ? kGrass0 : kLitter0;
+    // A GRASS STRAND'S VOXEL (above its column's ground) reads the blade ramp
+    bool flowerHead = false;
+    const uint strandLen = gTexStrand(hv0);
+    if (lvl == 0 && strandLen != 0u)
+    {
+        const uint ground = hv0 & 0xFFFFu;
+        const float row = floor((h.p.y - n.y * 0.5f * gClipLevel[0].y - gClip0.x) / gClipLevel[0].y);
+        if (row >= float(ground))
+            packed = kGrass0 | ((1u + (ground >> kStrandRowShift) % kStrandPhases) << kTriStrandShift);
+        // A FLOWER (strand 6 / 7, ClipGround::texelAt): its top voxel is the head
+        if (strandLen >= 6u && row >= float(ground + strandLen - 1u)) flowerHead = true;
+    }
+    const uint shade = groundShade(packed, h.p, n);
+    V6Material L = gMaterials[gParams.matBase + shade];
+    // THE PHOTOGRAPH'S COLOUR (the Kebler prototype, 2026-10-10, "the dirt/grass ...
+    // looks a little stale"): each column leans toward the NAIP photo's colour of its
+    // metre (texel bits 29..31), every voxel a touch lighter or darker than the next,
+    // so a hillside carries its real dry patches, green swales, roads and scree
+    {
+        const float4 pc = gTexWet(hv0) ? float4(0.0f) : gPhoto[hv0 >> 29];
+        if (pc.w > 0.5f && !flowerHead)
+        {
+            const int3 vc = int3(floor(pv / gClipLevel[0].y));
+            const float jit = 0.88f + 0.24f * frac(sin(dot(float3(vc), float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+            const bool blade = ((packed >> kTriStrandShift) & kTriStrandMask) != 0u;   // a grass strand's voxel
+            // (litter lightly: over a wood the photograph is the CANOPY, not the floor)
+            // (SAND none: a sand column is a lake's BED, and over a lake the photograph is the WATER -- a
+            //  drained lake, the WORLD box's water off, wore it as a black floor, 2026-10-11)
+            const float k = fam == kGroundSand ? 0.0f : fam == kGroundRock ? 0.45f : (fam == kGroundLitter || fam == kGroundMoss) ? 0.15f : (blade ? 0.25f : 0.6f);
+            // (the photograph is DISPLAY-stretched -- a tan slope reads near white -- so
+            // its colour is taken at about half, the brightness real soil and grass have)
+            L.albedo = lerp(L.albedo, pc.rgb * 0.5f * jit, k);
+            // and the litter, which barely leans to the canopy's colour, its own grain
+            if (fam == kGroundLitter) L.albedo *= lerp(1.0f, jit * jit, 0.7f);
+        }
+    }
+    // ...AND ITS PATCH'S GREEN (2026-10-11, "multiple color patches of different green shades"):
+    // texel bits 22..23 -- ClipGround::texelGreen / kBladeGreen, the swaying blades' own tint
+    if (fam == kGroundGrass && !flowerHead && !gTexWet(hv0) && ((packed >> kTriStrandShift) & kTriStrandMask) != 0u)
+    {
+        const uint g = (hv0 >> 22) & 3u;
+        if (g == 1u) L.albedo *= float3(0.62f, 1.20f, 0.58f);
+        else if (g == 2u) L.albedo *= float3(0.42f, 0.82f, 0.66f);
+        else if (g == 3u) L.albedo *= float3(1.22f, 1.06f, 0.52f);
+    }
+    // BARE EARTH IS EARTH (2026-10-10): the photograph took a dry slope near white and
+    // the dirt came out cream, a beach. The Elk Mountains' soils are grey-brown off
+    // the shale and red-brown off the volcanics: the dirt leans to one of the two by a
+    // ~9 m patch, each voxel a touch damper or drier than the next
+    // ...AND THE FLOOR BETWEEN THE BLADES is thatch and earth, not the photograph's
+    // bright straw: a dry meadow's open floor read as sand (2026-10-10)
+    if (fam == kGroundGrass && !flowerHead && ((packed >> kTriStrandShift) & kTriStrandMask) == 0u)
+    {
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vj = frac(sin(dot(float3(vc), float3(17.231f, 63.977f, 5.413f))) * 43758.5453f);
+        L.albedo = lerp(L.albedo, float3(0.12f, 0.10f, 0.055f) * (0.8f + 0.4f * vj), 0.5f);
+    }
+    // ...AND MOSS IS MOSS GREEN: Tahoe's grass ramp is a dry September yellow-green, and
+    // moss wearing it read as more grass. It keeps the ramp's shade a voxel (the spread)
+    // but leans most of the way to a deep, shaded moss green, a touch lighter or darker
+    // a voxel, so the patches read against the duff and the meadow both
+    if (fam == kGroundMoss && !flowerHead)
+    {
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vj = frac(sin(dot(float3(vc), float3(53.17f, 19.73f, 71.29f))) * 43758.5453f);
+        const float3 moss = lerp(float3(0.035f, 0.075f, 0.022f), float3(0.07f, 0.12f, 0.035f), vj);
+        L.albedo = lerp(L.albedo, moss * (0.85f + 0.3f * frac(vj * 7.0f)), 0.75f);
+        L.roughness = 0.92f;
+    }
+    if (fam == kGroundSoil && !flowerHead)
+    {
+        const float2 q = h.p.xz / 9.0f;
+        const float2 qi = floor(q);
+        const float2 qf = q - qi;
+        const float2 qs = qf * qf * (3.0f - 2.0f * qf);
+        float4 hq = float4(dot(qi, float2(269.5f, 183.3f)), dot(qi + float2(1, 0), float2(269.5f, 183.3f)),
+                           dot(qi + float2(0, 1), float2(269.5f, 183.3f)), dot(qi + float2(1, 1), float2(269.5f, 183.3f)));
+        hq = frac(sin(hq) * 43758.5453f);
+        const float pn = lerp(lerp(hq.x, hq.y, qs.x), lerp(hq.z, hq.w, qs.x), qs.y);
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vj = frac(sin(dot(float3(vc), float3(39.346f, 11.135f, 83.155f))) * 43758.5453f);
+        float3 dirt = lerp(float3(0.105f, 0.085f, 0.066f), float3(0.15f, 0.085f, 0.055f), pn) * (0.8f + 0.4f * vj);
+        // ...OR THE SIERRA'S DECOMPOSED GRANITE (--granite, gClip6.y): pale grey-tan grus,
+        // lighter where it is fresh, a little warmer where it has weathered
+        if (gClip6.y > 0.5f)
+            dirt = lerp(float3(0.20f, 0.185f, 0.16f), float3(0.24f, 0.205f, 0.165f), pn) * (0.85f + 0.3f * vj);
+        // ...AND NOT ONE FLAT SHADE (user 2026-10-10: "the dirt ... looks a little flat/stale"):
+        // a 1.5 m mottle of damper (darker) and drier ground, and per 10 cm voxel the odd dark
+        // fleck of needles and twigs and the odd pale grain (the quartz in granite grus), so a
+        // patch of dirt reads as a surface with things on it
+        {
+            const float2 m = h.p.xz / 1.5f;
+            const float2 mi = floor(m);
+            const float2 mf = m - mi;
+            const float2 ms = mf * mf * (3.0f - 2.0f * mf);
+            float4 mq = float4(dot(mi, float2(127.1f, 311.7f)), dot(mi + float2(1, 0), float2(127.1f, 311.7f)),
+                               dot(mi + float2(0, 1), float2(127.1f, 311.7f)), dot(mi + float2(1, 1), float2(127.1f, 311.7f)));
+            mq = frac(sin(mq) * 24634.6345f);
+            const float mot = lerp(lerp(mq.x, mq.y, ms.x), lerp(mq.z, mq.w, ms.x), ms.y);
+            dirt *= 0.82f + 0.32f * mot;
+            const float fl = frac(sin(dot(float3(vc), float3(71.13f, 23.71f, 9.97f))) * 37851.237f);
+            if (fl < 0.07f) dirt = float3(0.045f, 0.032f, 0.022f) * (0.8f + 2.0f * fl);   // a needle, a twig: dark brown
+            else if (fl > 0.955f) dirt = gClip6.y > 0.5f ? float3(0.36f, 0.35f, 0.33f) : float3(0.22f, 0.19f, 0.15f);   // a pale grain
+        }
+        L.albedo = lerp(L.albedo, dirt, 0.8f);
+        L.roughness = 0.95f;
+    }
+    // THE FLOWER'S HEAD: its species by the meadow's own patches (a ~20 m noise, so a
+    // slope is mostly one or two kinds, as a real one is), the Kebler meadows' own --
+    // mule's ears, lupine, paintbrush, orange sneezeweed, larkspur, yarrow, fireweed
+    if (flowerHead)
+    {
+        static const float3 kHead[7] = { float3(0.80f, 0.56f, 0.04f),    // mule's ears, yellow
+                                         float3(0.16f, 0.12f, 0.55f),    // lupine, blue-purple
+                                         float3(0.70f, 0.06f, 0.04f),    // paintbrush, scarlet
+                                         float3(0.82f, 0.30f, 0.03f),    // sneezeweed, orange
+                                         float3(0.06f, 0.06f, 0.60f),    // larkspur, deep blue
+                                         float3(0.78f, 0.76f, 0.70f),    // yarrow, white
+                                         float3(0.66f, 0.12f, 0.36f) };  // fireweed, pink
+        const float2 q = h.p.xz / 21.0f;
+        const float2 qi = floor(q);
+        const float2 qf = q - qi;
+        const float2 qs = qf * qf * (3.0f - 2.0f * qf);
+        float4 hq = float4(dot(qi, float2(127.1f, 311.7f)), dot(qi + float2(1, 0), float2(127.1f, 311.7f)),
+                           dot(qi + float2(0, 1), float2(127.1f, 311.7f)), dot(qi + float2(1, 1), float2(127.1f, 311.7f)));
+        hq = frac(sin(hq) * 43758.5453f);
+        const float pn = lerp(lerp(hq.x, hq.y, qs.x), lerp(hq.z, hq.w, qs.x), qs.y);
+        const int2 cc = int2(floor(pv.xz / gClipLevel[0].y));
+        const float ch = frac(sin(dot(float2(cc), float2(41.37f, 289.11f))) * 24634.6345f);
+        // two species a patch, picked by the patch; a column takes one of the two
+        const int a = int(floor(pn * 6.999f)), b = (a + 1 + int(floor(frac(pn * 13.0f) * 5.999f))) % 7;
+        L.albedo = kHead[ch < 0.7f ? a : b] * (0.85f + 0.3f * frac(ch * 17.0f));
+        L.roughness = 0.65f;
+        L.translucency = 0.25f;
+    }
+    // THE FAR FOREST (the Kebler prototype, 2026-10-10): the lidar trees are drawn
+    // to gClip4.x; past it a forest's floor would show as bare litter, a brown
+    // hillside where the photograph has a wood. There the litter takes the canopy's
+    // colour instead, faded in over gClip4.w metres.
+    if ((fam == kGroundLitter || fam == kGroundMoss) && gClip4.x > 0.0f)
+    {
+        const float dist = length(h.p.xz - gClip4.yz);
+        const float k = saturate((dist - gClip4.x) / max(gClip4.w, 1.0f));
+        L.albedo = lerp(L.albedo, float3(0.030f, 0.052f, 0.026f), k);
+        L.roughness = lerp(L.roughness, 0.9f, k);
+    }
+    // THE FAR FOREST'S CANOPY (2026-10-11, see gTexCanopyUp): a hit above its column's ground
+    // is the wood itself -- the needles' deep green, an aspen stand's lighter yellow-green, a
+    // crown's worth a touch lighter or darker than the next, leaning a little to the
+    // photograph's own colour there, and the column's sides darker toward its foot (the
+    // shade inside a wood, which no shadow ray sees: the secondary rays take the bare mesh)
+    if (canopyCol || gWalkCanopy)
+    {
+        const float groundTop = gClip0.x + float(hv0 & 0xFFFFu) * gClipLevel[0].y;
+        const float up = float(gTexCanopyUp(hv0, pv.xz)) * gClipLevel[0].y;
+        if ((up > 0.0f && pv.y > groundTop) || gWalkCanopy)
+        {
+            const float jc = frac(sin(dot(float2(c) + float2(lvl * 17, lvl * 31), float2(12.9898f, 78.233f))) * 43758.5453f);
+            const bool aspen = ((hv0 >> 28) & 1u) != 0u;
+            float3 a = aspen ? lerp(float3(0.050f, 0.070f, 0.026f), float3(0.085f, 0.088f, 0.030f), jc)
+                             : lerp(float3(0.018f, 0.048f, 0.030f), float3(0.032f, 0.078f, 0.048f), jc);   // pinegen's blue-green needles (kPgBG0/BG1), a shade under
+            const float4 pc = gTexWet(hv0) ? float4(0.0f) : gPhoto[hv0 >> 29];
+            if (pc.w > 0.5f) a = lerp(a, pc.rgb * 0.3f, 0.15f);
+            if (abs(n.y) < 0.5f) a *= lerp(0.45f, 1.0f, saturate((pv.y - groundTop) / max(up, 1.0f)));
+            L.albedo = a;
+            L.roughness = 0.9f;
+            L.translucency = 0.15f;
+        }
+    }
+    h.mtl = shade;
+    h.privateColour = false;
+    h.noEmit = true;
+    h.mat.type = MAT_OPAQUE;
+    h.mat.albedo = L.albedo;
+    h.mat.roughness = L.roughness;
+    h.mat.specular = L.specular;
+    h.mat.translucency = L.translucency;
+    h.mat.alpha = L.alpha;
+    // A LAKE'S SURFACE: a hit over a water column's bed is its sheet -- water,
+    // as the meshed lakes were drawn (TraceRadiance's water branch, flat lid)
+    const uint wv = gTexWater(hv0);
+    if (wv != 0u && abs(n.y) > 0.5f && h.p.y > gClip0.x + (float(hv0 & 0xFFFFu) + 0.5f) * gClipLevel[0].y)
+    {
+        h.waterTop = h.p.y;
+        h.mat.type = MAT_DIELECTRIC;
+        h.mat.ior = 1.333f;
+        h.mat.roughness = 0.0f;
+        h.mat.albedo = float3(1.0f);
+        h.mat.translucency = 0.0f;
+        h.mat.alpha = 1.0f;
+#if V2_SMOOTH_WATER
+        if (gClip9.x <= 0.5f)
+#endif
+        {
+            // v1.6's WATER, WORD FOR WORD (2026-10-11, user: "literally just import v1.6 water into
+            // our pine forest? its close, but not exact"): the sheet was glass and the ripple and
+            // nothing else -- no standing foam at the bank, its own material leftovers (the sand's
+            // specular, the shade's id). Now the hit is handed to v1.6's own lake branch
+            // (TraceWater.slang's v16WaterSurface) as v1.6's mesh handed it a lake quad: a POS_Y
+            // face, its normal up from either side, the material at TraceRadiance's defaults.
+            h.ng = float3(0.0f, 1.0f, 0.0f);
+            h.ns = h.ng;
+            h.mtl = 0u;
+            h.mat.type = MAT_OPAQUE;
+            h.mat.albedo = float3(0.0f);
+            h.mat.roughness = 1.0f;
+            h.mat.specular = 0.0f;
+            h.mat.translucency = 0.0f;
+            h.mat.alpha = 1.0f;
+            h.mat.ior = 1.0f;
+            // ...AND v1.6's SHORE BAND: its mesher gave a column kFoam where the water was
+            // foamDepthVox (6) or less over the top solid voxel -- 5 or fewer water voxels here --
+            // and that band churns (foamMix) wherever the bank map does not reach
+            return v16WaterSurface(o, d, h, true, wv <= 5u);
+        }
+#if V2_SMOOTH_WATER
+        if (gClip9.x > 0.5f)
+        {   // THE SMOOTH WATER's normal and whitecaps, from the same cascades the camera's march met
+            float2 sl;
+            float foam;
+            const float shoal = smoothShoal(float(wv) * gClipLevel[0].y);
+            const float fp = h.t * groundConeCamera();
+            smoothEta(h.p.xz, fp, sl, foam);
+            // THE RIPPLES UNDER THE CHOP (normal only): a JONSWAP lake under-counts the 5-40 cm
+            // waves that make a glitter path, so the chop's slopes are read again at 1/3.7 of
+            // their scale, turned 37 degrees -- the same slopes, smaller -- gone by ~9 cm a pixel
+            {
+                const float2 pw = h.p.xz + gClip10.xy;
+                const float2 q = float2(0.8f * pw.x - 0.6f * pw.y, 0.6f * pw.x + 0.8f * pw.y) * 3.7f;
+                const float wd = 0.7f * (1.0f - smoothstep(0.02f, 0.09f, fp));
+                if (wd > 0.0f) sl += wd * gOceanSlope2.SampleLevel(gOceanSamp, q / kOceanTile2, 0.0f).xy;
+            }
+            h.ns = normalize(float3(-sl.x * shoal, 1.0f, -sl.y * shoal)) * (n.y < 0.0f ? -1.0f : 1.0f);
+            if (waterOn(kWFFoam)) h.foam = saturate(foam * shoal);
+        }
+#endif
+    }
+    if (gClip1.w > 0.5f && gClip1.w < 1.5f)
+    {   // V2_GROUND_DEBUG: the level, by colour; a side face at half brightness
+        static const float3 kLv[9] = { float3(1, 0, 0), float3(1, 0.5, 0), float3(1, 1, 0), float3(0, 1, 0), float3(0, 1, 1),
+                                       float3(0, 0, 1), float3(1, 0, 1), float3(1, 1, 1), float3(0.3, 0.3, 0.3) };
+        h.mat.albedo = kLv[clamp(lvl, 0, 8)] * (n.y > 0.5f ? 0.8f : 0.3f);
+        h.mat.translucency = 0.0f;
+    }
+    return h;
+}
+
+// A HIT ON THE GROUND MESH (world/groundmesh.h): the triangle's own normal (its
+// three vertices from gGroundVerts -- the transform is a translation), and the
+// clipmap's column under the point for what the ground IS there, shaded the way a
+// column is (groundHit). Only a bounce or a sun ray ever gets here.
+Hit groundLodHit(float3 o, float3 d, float t, uint slot, uint prim, Hit h)
+{
+    const uint cell = prim >> 1u;
+    const uint ci = cell % uint(kGMCells), cj = cell / uint(kGMCells);
+    const uint v00 = cj * uint(kGMVerts) + ci, v10 = v00 + 1u, v01 = v00 + uint(kGMVerts), v11 = v01 + 1u;
+    const uint base = slot * uint(kGMVerts * kGMVerts);
+    uint3 tri = (prim & 1u) == 0u ? uint3(v00, v01, v10) : uint3(v10, v01, v11);
+    const float3 a = asfloat(gGroundVerts.Load3((base + tri.x) * 12u));
+    const float3 b = asfloat(gGroundVerts.Load3((base + tri.y) * 12u));
+    const float3 c = asfloat(gGroundVerts.Load3((base + tri.z) * 12u));
+    float3 n = normalize(cross(b - a, c - a));
+    if (n.y < 0.0f) n = -n;
+    const float3 p = o + d * t;
+    // the finest level holding the point, and its column there
+    const int levels = int(gClip0.w);
+    int k = 0;
+    for (; k < levels - 1; ++k)
+    {
+        const float4 L = gClipLevel[k];
+        const float span = L.y * float(kClipN);
+        if (L.w > 0.5f && p.x >= L.x && p.z >= L.z && p.x < L.x + span && p.z < L.z + span) break;
+    }
+    const float4 L = gClipLevel[k];
+    const int2 col = (int2(floor((p.xz - L.xz) / L.y)) + int2(gClipOff[k].xy)) & (kClipN - 1);
+    // ON TOP OF THE COLUMN, NOT UNDER IT (2026-10-10): the mesh lies a little under
+    // the columns, so a hit on it is INSIDE the ground -- and the sun ray from there
+    // walked the columns from within and was always blocked, every bounce off the
+    // mesh coming back unlit (the shade under a pit or a riser went too dark). The
+    // point goes up to the column's top (a lake's surface over its bed).
+    gWalkCanopy = false;
+    Hit r = groundHit(o, d, t, n, col, k, h);
+    const uint hv = gClipH.Load(int4(col, k, 0));
+    const float top = gClip0.x + float((hv & 0xFFFFu) + gTexWater(hv)) * gClipLevel[0].y;
+    r.p.y = max(r.p.y, top + 0.01f);
+    return r;
+}

@@ -346,7 +346,10 @@ void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         if (isBlack(Lsky))
             continue;
 
-        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater))
+        // THE SKY'S RAY ASKS THE GROUND MESH, NOT THE COLUMNS (2026-10-10, the Kebler
+        // gate: these go every way there is, and their 2 m of exact column walk was ~2 ms
+        // a frame) -- the sun's rays keep the 10 cm contact shadow (gClip5.w: V2_GROUND_SKYSOFT)
+        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater, gClip5.w))
             continue;
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);

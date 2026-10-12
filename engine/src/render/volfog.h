@@ -256,7 +256,13 @@ class VolFog {
             var["VolFogCB"]["gOriginCell"] = int3(ox, oy, oz);
             var["VolFogCB"]["gFrame"] = frame;
             var["VolFogCB"]["gAccumulate"] = warm_ ? 1u : 0u;
-            var["VolFogCB"]["gAlpha"] = moving ? settleMoving : settleStill;
+            // HALF THE CELLS A FRAME (V2_FOG_HALF=1, 2026-10-11, OFF by default): a checkerboard
+            // re-asks its two shadow rays, the other half keeps its history -- the 3.1 M rays a
+            // frame were ~0.6 ms. A traced cell takes twice the blend weight, so the fog settles
+            // in the same number of frames; what changes is a moving shadow's edge, half as fresh.
+            static const bool kHalf = std::getenv("V2_FOG_HALF") && std::atoi(std::getenv("V2_FOG_HALF")) != 0;
+            var["VolFogCB"]["gHalf"] = kHalf ? 1u : 0u;
+            var["VolFogCB"]["gAlpha"] = (moving ? settleMoving : settleStill) * (kHalf ? 2.0f : 1.0f);
             inject_->execute(ctx, VolFogGrid::kX, VolFogGrid::kY, VolFogGrid::kZ);
 
             ctx->uavBarrier(vol_[c][cur].get());

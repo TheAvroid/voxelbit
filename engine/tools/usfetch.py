@@ -69,16 +69,30 @@ def main():
             print("  dem %s %s %.0f MB" % (key, it.get("publicationDate", ""), os.path.getsize(dst) / 1e6), flush=True)
 
     # -- NAIP: newest year's quarter-quads ------------------------------------
-    body = json.dumps({"collections": ["naip"], "bbox": [w, s, e, n], "limit": 100}).encode()
-    feats = json.load(get(PC_SEARCH, body, {"Content-Type": "application/json"}))["features"]
+    # EVERY PAGE (a box over several years has more than one page of results), and
+    # the newest year PER STATE (Lake Tahoe, 2026-10-10: California and Nevada are
+    # flown in different years -- one newest year for the box left a state blank)
+    body = {"collections": ["naip"], "bbox": [w, s, e, n], "limit": 250}
+    feats = []
+    while True:
+        page = json.load(get(PC_SEARCH, json.dumps(body).encode(), {"Content-Type": "application/json"}))
+        feats += page["features"]
+        nxt = next((l for l in page.get("links", []) if l.get("rel") == "next"), None)
+        if not nxt or not page["features"]:
+            break
+        body = nxt.get("body", body)
     # --naip-year Y picks a year (Minnesota's newest is 0.3 m, 1.6 GB a tile --
-    # a 0.6 m year is plenty under a 1 m DEM); default the newest.
-    year = max(int(f["properties"]["naip:year"]) for f in feats)
+    # a 0.6 m year is plenty under a 1 m DEM); default the newest, state by state.
+    newest = {}
+    for f in feats:
+        st = f["properties"].get("naip:state", "?")
+        newest[st] = max(newest.get(st, 0), int(f["properties"]["naip:year"]))
     if "--naip-year" in sys.argv:
-        year = int(sys.argv[sys.argv.index("--naip-year") + 1])
-    feats = [f for f in feats if int(f["properties"]["naip:year"]) == year]
+        y = int(sys.argv[sys.argv.index("--naip-year") + 1])
+        newest = {st: y for st in newest}
+    feats = [f for f in feats if int(f["properties"]["naip:year"]) == newest.get(f["properties"].get("naip:state", "?"))]
     token = json.load(get(PC_TOKEN))["token"]
-    print("naip: %d quarter-quads from %d" % (len(feats), year), flush=True)
+    print("naip: %d quarter-quads (%s)" % (len(feats), ", ".join("%s %d" % kv for kv in sorted(newest.items()))), flush=True)
     for f in feats:
         href = f["assets"]["image"]["href"]
         dst = os.path.join(out, "naip", os.path.basename(urllib.parse.urlparse(href).path))

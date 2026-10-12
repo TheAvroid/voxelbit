@@ -120,6 +120,24 @@ class OceanFFT {
     float windDirZ() const { return dirZ_; }
     float chop() const { return chop_; }
 
+    // A LAKE (the smooth water, 2026-10-11): metres of open water upwind; 0 = the open sea.
+    // A fetch-limited sea (JONSWAP's fetch laws) is lower and shorter than the open sea's
+    // fully developed one -- Tahoe at 5 m/s over ~15 km: Hs ~0.3 m, peak ~11 m -- and its
+    // cascades split lower (the swell tile takes waves over 8 m, the chop under 1.5 m), so the
+    // lake's peak lies in the 233 m tile rather than repeating every 47 m. A new split moves
+    // waves between cascades, whose random draws differ, so it changes only with the mode.
+    void setFetch(float metres) {
+        const float f = std::max(metres, 0.0f);
+        if ((f > 0.0f) != (fetch_ > 0.0f)) {
+            split0_ = f > 0.0f ? 8.0f : 12.0f;
+            split1_ = f > 0.0f ? 1.5f : 2.0f;
+            normAcc_ = 1.0f;   // the sea state at once, not in a quarter second
+        }
+        fetch_ = f;
+    }
+    float fetch() const { return fetch_; }
+    float peakLength() const { return 6.2831853f / kp_; }   // the sea state's peak wavelength (m)
+
     // THE WIND, once a frame (m/s): smoothed over ~6 s -- a sea builds slowly
     void setWind(float wx, float wz, float dt) {
         const float s = std::sqrt(wx * wx + wz * wz);
@@ -135,8 +153,8 @@ class OceanFFT {
     void update(Falcor::RenderContext *ctx, float dt) {
         if (!ready_ || !ctx) return;
         normalise(dt);
-        const float bandLo[kCascades] = {0.0f, 6.2831853f / 12.0f, 6.2831853f / 2.0f};
-        const float bandHi[kCascades] = {6.2831853f / 12.0f, 6.2831853f / 2.0f, 6.2831853f / 0.2f};
+        const float bandLo[kCascades] = {0.0f, 6.2831853f / split0_, 6.2831853f / split1_};
+        const float bandHi[kCascades] = {6.2831853f / split0_, 6.2831853f / split1_, 6.2831853f / 0.2f};
         for (int c = 0; c < kCascades; ++c) {
             Cascade &q = cas_[c];
             auto cb = [&](const Falcor::ShaderVar &var) {
@@ -216,10 +234,27 @@ class OceanFFT {
         if (normAcc_ < 0.25f && scale_ > 0.0f) return;
         normAcc_ = 0.0f;
         const float U = std::max(windS_, 0.5f);
-        kp_ = 6.2831853f / std::clamp(0.833f * U * U, 6.0f, 120.0f);
-        hs_ = std::clamp(0.157f * std::pow(U, 1.4f), 0.05f, 3.2f);
-        const float bandLo[kCascades] = {0.0f, 6.2831853f / 12.0f, 6.2831853f / 2.0f};
-        const float bandHi[kCascades] = {6.2831853f / 12.0f, 6.2831853f / 2.0f, 6.2831853f / 0.2f};
+        // ONLY WHEN THE SEA STATE MOVED (2026-10-11 perf pass): the sum below is ~49k spectrum
+        // evaluations (pow, exp) -- a few ms of main thread, four times a second, for a wind that
+        // had barely changed. Under 1% of speed and ~0.5 degree of heading, the last scale stands.
+        if (scale_ > 0.0f && std::fabs(U - normU_) < 0.01f * normU_ && dirX_ * normDx_ + dirZ_ * normDz_ > 0.99996f &&
+            fetch_ == normF_)
+            return;
+        normU_ = U, normDx_ = dirX_, normDz_ = dirZ_, normF_ = fetch_;
+        float peakL = 0.833f * U * U;
+        hs_ = 0.157f * std::pow(U, 1.4f);
+        if (fetch_ > 0.0f) {
+            // JONSWAP's fetch laws: g Hs / U^2 = 1.6e-3 (g F / U^2)^(1/2), g Tp / U = 0.286 (g F / U^2)^(1/3),
+            // never past the fully developed sea
+            const float g = 9.81f, x = g * fetch_ / (U * U);
+            const float tp = 0.286f * std::cbrt(x) * U / g;
+            hs_ = std::min(hs_, 1.6e-3f * std::sqrt(x) * U * U / g);
+            peakL = std::min(peakL, g * tp * tp / 6.2831853f);
+        }
+        kp_ = 6.2831853f / std::clamp(peakL, fetch_ > 0.0f ? 2.0f : 6.0f, 120.0f);
+        hs_ = std::clamp(hs_, 0.02f, 3.2f);
+        const float bandLo[kCascades] = {0.0f, 6.2831853f / split0_, 6.2831853f / split1_};
+        const float bandHi[kCascades] = {6.2831853f / split0_, 6.2831853f / split1_, 6.2831853f / 0.2f};
         double sum = 0.0;
         for (int c = 0; c < kCascades; ++c) {
             const float dk = 6.2831853f / tile(c);
@@ -227,7 +262,8 @@ class OceanFFT {
                 for (uint32_t i = 0; i < kN; i += 2) {
                     const int n = i < kN / 2 ? int(i) : int(i) - int(kN);
                     const int m = j < kN / 2 ? int(j) : int(j) - int(kN);
-                    sum += 4.0 * double(spectrumW(dk * float(n), dk * float(m), bandLo[c], bandHi[c]));
+                    // (each wave weighted by its k cell, dk^2 -- the shader's share; see OceanFFT.cs.slang)
+                    sum += 4.0 * double(dk) * double(dk) * double(spectrumW(dk * float(n), dk * float(m), bandLo[c], bandHi[c]));
                 }
         }
         // E|h(k)|^2 = 2 scale^2 w(k), and a real field's variance is the sum of them
@@ -242,6 +278,8 @@ class OceanFFT {
     float speed_ = kSpeed, chop_ = kChop;
     float windS_ = 5.0f, dirX_ = 1.0f, dirZ_ = 0.0f;
     float kp_ = 0.3f, hs_ = 1.5f, scale_ = 0.0f, normAcc_ = 0.0f;
+    float fetch_ = 0.0f, split0_ = 12.0f, split1_ = 2.0f;   // see setFetch
+    float normU_ = 0.0f, normDx_ = 0.0f, normDz_ = 0.0f, normF_ = -1.0f;   // the sea state normalise last summed for
     bool ready_ = false;
     std::string status_ = "not initialised";
 };
