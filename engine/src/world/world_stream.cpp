@@ -76,7 +76,9 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop, int farBudget)
 // No ground: every column is far below anything that stands, falls or flies.
 void World::groundPatch(int16_t *out, int n, int i0, int j0, int step, int ri0, int rj0, int ri1, int rj1) const {
     // THE PHYSICS' GROUND, from the same answer the walk gets (VoxelTerrain::
-    // groundTopVox -- the streamed ground); none set, nothing to land on. The
+    // groundTopVox -- the streamed ground) less the boulders' tops, which the
+    // bodies' windows hold as the stone itself (bodyGroundTopVox); none set,
+    // nothing to land on. The
     // dirty-box subset is v1.6's: only the rows and columns over [ri0..ri1] x
     // [rj0..rj1] are rewritten, the rest of `out` is the caller's.
     auto lo = [&](int r, int base) {
@@ -95,7 +97,18 @@ void World::groundPatch(int16_t *out, int n, int i0, int j0, int step, int ri0, 
     const int cj0 = lo(rj0, j0), cj1 = hi(rj1, j0);
     for (int j = cj0; j <= cj1; ++j)
         for (int i = ci0; i <= ci1; ++i) {
-            const int h = terrain.groundTopVox ? terrain.groundTopVox(i0 + i * step, j0 + j * step) : INT16_MIN;
+            int h = terrain.bodyGroundTopVox ? terrain.bodyGroundTopVox(i0 + i * step, j0 + j * step)   // (a body's)
+                    : terrain.groundTopVox   ? terrain.groundTopVox(i0 + i * step, j0 + j * step)
+                                             : INT16_MIN;
+            // ...STEPPED DOWN OUT OF A BOULDER'S WAY (user 2026-10-13: "clean up the physics on the rocks"): a sample
+            // is a height over `step` columns either side, so one on the hillside beside a boulder sloped the field up
+            // INTO the stone -- a rock's cut-off top caught on it, tilted and slept there. Within a step of a boulder
+            // the field drops to its ground line, and the windows' own 10 cm floors are the ground there
+            // (buildSolidWindow, and buildWindow's ring for a chip).
+            if (terrain.boulderBaseNear) {
+                const int b = terrain.boulderBaseNear(i0 + i * step, j0 + j * step, step);
+                if (b != INT_MAX && b - 1 < h) h = b - 1;   // (a surface height; h is the top voxel's index -- topVox's)
+            }
             out[size_t(i) + size_t(j) * size_t(n)] = int16_t(std::clamp(h, int(INT16_MIN), int(INT16_MAX)));
         }
 }

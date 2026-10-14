@@ -138,6 +138,10 @@ inline constexpr double kStickyMs = 400.0;
 // why not shorter: an 83 ms flash is inside the temporal filter's own blend and
 // is very nearly invisible on screen. The same is true here, more so.
 inline constexpr int kHitsToKill = 3;
+// ...BUT ONE FOR SMALL LIFE, struck by hand or tool (user 2026-10-13: "make smaller life a 1 hit kill with a fist. like
+// skunks for example"): an animal whose drawn size -- World::flyerAt's r, its mean half extent -- is this or under
+// (a skunk, a rabbit, a snake, a mouse; not a penguin, a fox, a wolf or a deer). Arrows and rounds keep their own rules.
+inline constexpr float kSmallLifeM = 0.48f;   // (measured: rabbit 0.35, skunk 0.40, snake 0.45, mouse 0.47 -- penguin 0.50, cobra 0.65 not)
 inline constexpr double kHurtMs = 500.0;
 // ...and v1 steps the fade in twelve phases at 24 fps rather than running it
 // smooth, "so it reads as a deliberate blink".
@@ -312,7 +316,8 @@ inline LifeKind lifeAtSlot(int slot) {
     //    drawn in answers false from flyerAt anyway, so this only has to be
     //    right about the ones that ARE drawn -- and the editor is not up while
     //    anything is being hit.
-    if (s < kBunnySlots) return {"bunny", true, false};
+    // (ONE HIT, user 2026-10-13: "make the bunny 1 hit" -- the grown rabbit is drawn past kSmallLifeM)
+    if (s < kBunnySlots) return {"bunny", true, true};
     s -= kBunnySlots;
     // -- the four marchers, the worm and the snake (render/bunnies.h) -------
     //
@@ -611,6 +616,12 @@ class LifeHits {
     }
 
   private:
+    // LIFE THE BUNNY'S SIZE IS ONE HIT TOO (user 2026-10-13: "make other life similar size to the bunny also one hit"):
+    // the bunny's own drawn box (World::flyerAt's r, the largest seen) -- the small-life line in strike is
+    // kBunnyAlikeR of it, never under kSmallLifeM. The game draws its small animals at different multiples of life
+    // (mammalgen::sizeOf), so the line is MEASURED off the rabbit as drawn, not a guess at metres.
+    float bunnyR_ = 0.0f;
+    static constexpr float kBunnyAlikeR = 1.25f;
     Wound &wound(int slot) { return w_[size_t(slot)]; }
     std::vector<Wound> w_ = std::vector<Wound>(size_t(kFlyerInstances));
 };

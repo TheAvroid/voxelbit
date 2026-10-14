@@ -712,6 +712,31 @@ class Physics {
 #endif
     }
 
+    // ITS ANGULAR DAMPING (World::updateDebris: a body turning in place is braked -- PhysX's default solver has no
+    // torsional friction, so one spinning on a contact point otherwise turns for as long as the damping allows)
+    void setAngularDamping(int h, float damping) {
+#if V2_HAS_PHYSX
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+        bodies_[size_t(h)]->setAngularDamping(damping);
+#else
+        (void)h, (void)damping;
+#endif
+    }
+    static float defaultAngularDamping() { return envOr("V2_BODY_ADAMP", 0.05f); }   // addCompoundBody's
+
+    // A DIAGNOSTIC (/rockcut report): 1 asleep, 2 kinematic, 4 gravity off; -1 no such body
+    int stateOf(int h) const {
+#if !V2_HAS_PHYSX
+        (void)h;
+        return -1;
+#else
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return -1;
+        const physx::PxRigidDynamic *a = bodies_[size_t(h)];
+        return (a->isSleeping() ? 1 : 0) | ((a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) ? 2 : 0) |
+               ((a->getActorFlags() & physx::PxActorFlag::eDISABLE_GRAVITY) ? 4 : 0);
+#endif
+    }
+
     // What it is doing right now, for the hand-over to the absorb.
     bool velocityOf(int h, Vec3 *lin, Vec3 *ang) const {
 #if !V2_HAS_PHYSX
@@ -794,6 +819,11 @@ class Physics {
     // piece frozen on top of one that is still free to slide away would be left
     // hanging in the air when it did.
     int supportBelow(int self, const Vec3 &from, float maxDist) const;
+    // A DIAGNOSTIC (/rockcut report): every shape a ray down from `from` meets within maxDist, printed -- its distance,
+    // static or dynamic, box or height field, and the shape's world bounds
+    void printBelow(int self, const Vec3 &from, float maxDist) const;
+    // ...and every OTHER shape within `pad` of any of a body's own shapes (what it is touching), up to `maxLines`
+    void printTouching(int self, float pad, int maxLines) const;
 
     // The id addStaticConvex gave this actor, for a body that must ignore it.
     int staticIdOf(int h) const { return h; }

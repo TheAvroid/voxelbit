@@ -271,6 +271,99 @@ void World::publishCraftItem(bool show, int model, int sx, int sy, int sz, const
     flushFlyerInstances();
 }
 
+void World::publishTrophy(bool show, int model, int sx, int sy, int sz, const Vec3 &centre, const Vec3 &right,
+                          const Vec3 &up, const Vec3 &into) {
+    publishProp(kTrophySlot0, show, model, sx, sy, sz, centre, right, up, into);
+}
+
+void World::publishProp(int slot, bool show, int model, int sx, int sy, int sz, const Vec3 &centre, const Vec3 &right,
+                        const Vec3 &up, const Vec3 &into, bool flush) {
+    if (model < 0) return;   // (nothing loaded: the slot was never given one)
+    const float m[9] = {right.x, up.x, into.x, right.y, up.y, into.y, right.z, up.z, into.z};
+    const float hx = 0.5f * float(sx) * VOXEL_M, hy = 0.5f * float(sy) * VOXEL_M, hz = 0.5f * float(sz) * VOXEL_M;
+    const float ox = m[0] * hx + m[1] * hy + m[2] * hz, oy = m[3] * hx + m[4] * hy + m[5] * hz,
+                oz = m[6] * hx + m[7] * hy + m[8] * hz;
+    const float anchor[3] = {centre.x, centre.y, centre.z};
+    setFlyerInstance(slot, model, m, centre.x - ox, centre.y - oy, centre.z - oz, nullptr, show, nullptr, anchor);
+    if (flush) flushFlyerInstances();
+}
+
+bool World::eyesOfModel(int model, float out[2][3]) {
+    auto it = modelEyes_.find(model);
+    if (it == modelEyes_.end()) {
+        std::array<float, 7> e{};
+        if (model >= 0 && model < int(flyers_.size()) && !flyers_[size_t(model)].vol.empty()) {
+            const HeldModel &fm = flyers_[size_t(model)];
+            const int sx = fm.sx, sy = fm.sy, sz = fm.sz;   // (x, UP, forward -- the nose at z 0)
+            auto at = [&](int x, int y, int z) { return fm.vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)] != 0; };
+            int zFront = sz;
+            for (int z = 0; z < sz && zFront == sz; ++z)
+                for (int y = 0; y < sy && zFront == sz; ++y)
+                    for (int x = 0; x < sx; ++x)
+                        if (at(x, y, z)) { zFront = z; break; }
+            if (zFront < sz) {
+                const int zEnd = std::min(sz, zFront + std::max(2, sz / 4));   // the front quarter: the head
+                // FROM THE NOSE, NOT THE TOP (user 2026-10-13: "the green eyes on the deer are in its antlers. same thing
+                // with the moose"): the top of the front quarter was an antler's tine. The eyes sit a voxel over the
+                // snout's own top (its first two slices), a little back from its tip -- never up in what grows above
+                int yNose = -1;
+                for (int z = zFront; z <= std::min(sz - 1, zFront + 1); ++z)
+                    for (int y = sy - 1; y > yNose; --y)
+                        for (int x = 0; x < sx; ++x)
+                            if (at(x, y, z)) { yNose = std::max(yNose, y); break; }
+                int yEye = -1, zEye = -1;
+                for (int yy = std::min(sy - 1, yNose + 1); yy >= std::max(0, yNose) && zEye < 0; --yy)
+                    for (int z = zFront; z < std::min(zEnd, zFront + 4) && zEye < 0; ++z)
+                        for (int x = 0; x < sx; ++x)
+                            if (at(x, yy, z)) { zEye = z, yEye = yy; break; }
+                if (zEye >= 0) {
+                    int xmin = sx, xmax = -1;
+                    for (int z = zEye; z <= std::min(sz - 1, zEye + 1); ++z)
+                        for (int x = 0; x < sx; ++x)
+                            if (at(x, yEye, z)) xmin = std::min(xmin, x), xmax = std::max(xmax, x);
+                    if (xmax >= xmin) {
+                        e[0] = 1.0f;
+                        e[1] = float(xmin) * VOXEL_M, e[2] = (float(yEye) + 0.5f) * VOXEL_M, e[3] = (float(zEye) + 0.5f) * VOXEL_M;   // its left face
+                        e[4] = float(xmax + 1) * VOXEL_M, e[5] = e[2], e[6] = e[3];                                                 // its right
+                    }
+                }
+            }
+        }
+        it = modelEyes_.emplace(model, e).first;
+    }
+    const std::array<float, 7> &e = it->second;
+    if (e[0] == 0.0f) return false;
+    for (int a = 0; a < 3; ++a) out[0][a] = e[size_t(1 + a)], out[1][a] = e[size_t(4 + a)];
+    return true;
+}
+
+void World::nightEyes(int slot0, int n, const Vec3 &centre, int max, std::vector<NightEye> *out) {
+    for (int s = slot0; s < slot0 + n; ++s) {
+        float m[9], t[3];
+        if (!flyerTransform(s, m, t)) continue;
+        float l[2][3];
+        if (!eyesOfModel(flyerModel_[size_t(s)], l)) continue;
+        NightEye ne;
+        ne.slot = s;
+        {   // (where on its body, for V2_EYE_PROBE: the eye's height and its place along it, nose 0 .. tail 1)
+            const HeldModel &fm = flyers_[size_t(flyerModel_[size_t(s)])];
+            ne.upFrac = l[0][1] / std::max(1e-3f, float(fm.sy) * VOXEL_M);
+            ne.fwdFrac = l[0][2] / std::max(1e-3f, float(fm.sz) * VOXEL_M);
+        }
+        for (int k = 0; k < 2; ++k)
+            ne.eye[k] = Vec3(m[0] * l[k][0] + m[1] * l[k][1] + m[2] * l[k][2] + t[0], m[3] * l[k][0] + m[4] * l[k][1] + m[5] * l[k][2] + t[1],
+                             m[6] * l[k][0] + m[7] * l[k][1] + m[8] * l[k][2] + t[2]);
+        // its size with the instance's own scale (a 1 cm bake drawn at 0.1 has eyes to match)
+        ne.size = 0.05f * std::cbrt(std::fabs(m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) +
+                                              m[2] * (m[3] * m[7] - m[4] * m[6])));
+        const Vec3 d = ne.eye[0] - centre;
+        ne.d2 = d.x * d.x + d.y * d.y + d.z * d.z;
+        out->push_back(ne);
+    }
+    std::sort(out->begin(), out->end(), [](const NightEye &a, const NightEye &b) { return a.d2 < b.d2; });
+    if (int(out->size()) > max) out->resize(size_t(max));
+}
+
 void World::publishLoadBar(bool show, const Vec3 &left, const Vec3 &right, const Vec3 &up, const Vec3 &into,
                            int gold) {
     if (volKnobModel_ < 0) return;

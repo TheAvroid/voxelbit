@@ -65,8 +65,9 @@ inline constexpr int kVitFoodMax = 5;
 inline constexpr int kVitDmgPerPoint = 4;
 
 // ONE POINT OF A FIVE-POINT BAR, at half pace -- v1's own arithmetic,
-// 4.0 x 4 x 2.
-inline constexpr float kExhStep = 32.0f;
+// 4.0 x 4 x 2. ...AND TWICE THAT NOW (user 2026-10-13: "double the amount of time it takes to get hungry"): every
+// charge -- a step, a jump, a swing -- buys half the hunger it did.
+inline constexpr float kExhStep = 64.0f;
 
 // Per METRE travelled.
 inline constexpr float kExhWalk = 0.0f;
@@ -379,7 +380,9 @@ struct Vitals {
             // airborne frame.
             if (!onGround && !wasAir_) exhaust(sprintJump ? kExhSprintJump : kExhJump);
             wasAir_ = !onGround;
-            exhaust(kExhIdle * dt);
+            // ...AND NOTHING FOR STANDING STILL (user 2026-10-13: "dont let hunger deplete if the player is standing
+            // still"): the idle burn runs only while the feet move (more than a millimetre this tick) or are in the air
+            if (dist > 1e-3f || !onGround) exhaust(kExhIdle * dt);
         }
         lx_ = p.x;
         lz_ = p.z;

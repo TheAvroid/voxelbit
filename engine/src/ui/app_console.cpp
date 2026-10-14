@@ -14,6 +14,9 @@
 
 namespace v2 {
 
+// the streamed ground's spoil and material (app_actions.cpp) -- /handtest reads it as the swing does
+uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at);
+
 std::vector<std::string> ForestApp::completions(const std::string &line) const {
     // Split off the token being typed. A trailing space means a NEW token,
     // which is why this cannot just take the text after the last space.
@@ -392,6 +395,8 @@ std::string ForestApp::runCommand(std::string line) {
                                       hunt ? kMuzzleHunt : kMuzzleRifle);
         return r >= 0 ? std::string("shoot: a round away") : std::string("shoot: no round free");
     }
+    // ...AND HOW MANY ARE STILL LYING THERE (a test's count, after the kill: "/meat")
+    if (verb == "meat") return "meat: " + std::to_string(world_.meatLoose()) + " piece(s) loose";
     if (verb == "kill") {
         for (const LifeName &ln : lifeNames()) {
             if (arg != ln.name && !(ln.alias[0] && arg == ln.alias)) continue;
@@ -413,14 +418,659 @@ std::string ForestApp::runCommand(std::string line) {
         }
         return "kill what?  " + arg;
     }
+    // THE BARE HAND ON EVERY ROCK AND EVERY STONE GROUND NEARBY (user 2026-10-13: "hitting a rock with the hand only
+    // works sometimes ... make sure that stone in the ground/terrain is able be hit/taken chunks out"): /axetest's
+    // way, with the swing's own decisions (app_capture's impact: the wide world, the models re-asked, the hand's
+    // rule): each streamed boulder within 30 m from five aims (its middle, left, right, high, low), then each stone
+    // ground spot on a 3 m grid within 30 m from above -- a line for every blow that fails, and why
+    if (verb == "handtest") {
+        if (!clip_.ok) return "handtest: the streamed map only";
+        constexpr int kHandR = 2;   // app_capture's kHandRadiusVox
+        const Vec3 home = player_.pos;
+        const auto handTakes = [&](const Swing &s) {   // app_capture's handAs: everything but bedrock
+            if (!s.hit) return false;
+            if (s.kind == Swing::Ground) return s.material != mat::BEDROCK;
+            return s.kind == Swing::Rock || s.kind == Swing::Trunk || s.kind == Swing::Loose;
+        };
+        std::vector<Solid> rocks;
+        trees_.rocksNear(clip_.originX + home.x, clip_.originZ + home.z, 30.0f, clip_.originX, clip_.originZ,
+                         clip_.datumY, &rocks);
+        int blows = 0, ok = 0, missed = 0, ground = 0, refused = 0, noCarve = 0, n = 0;
+        for (const Solid &r : rocks) {
+            if (n >= 40) break;
+            ++n;
+            float ax = home.x - r.cx, az = home.z - r.cz;
+            const float al = sqrtf(ax * ax + az * az);
+            if (al < 1e-3f) ax = 1.0f, az = 0.0f;
+            else ax /= al, az /= al;
+            const float ext = std::max(r.hx, r.hz);
+            player_.placeOnGround(walkWorld(), r.cx + ax * (ext + 1.0f), r.cz + az * (ext + 1.0f));
+            pos_ = player_.eyePosition();
+            const float side[5] = {0.0f, -0.6f, 0.6f, 0.0f, 0.0f}, up[5] = {0.5f, 0.5f, 0.5f, 0.85f, 0.2f};
+            for (int a = 0; a < 5; ++a) {
+                // the aim point: across the rock's width (side) at a share of its height (up)
+                const float px = r.cx + (-az) * side[a] * ext, pz = r.cz + ax * side[a] * ext;
+                const float py = r.baseY + up[a] * (r.top - r.baseY);
+                const float dx = px - pos_.x, dz = pz - pos_.z;
+                yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+                pitch_ = std::atan2(py - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+                ++blows;
+                Swing sw = swingRay(wideWalkWorld(8.0f), pos_, forward());
+                if (sw.hit && sw.kind == Swing::Ground) {   // the impact's rule: a ground hit inside a boulder's footprint is the boulder
+                    const WalkWorld ww = wideWalkWorld(8.0f);
+                    for (int k = 0; k < ww.solidCount; ++k) {
+                        const Solid &b = ww.solids[k];
+                        if (b.ownerChunk != World::kStreamTreeOwner || !b.standable) continue;
+                        if (std::fabs(sw.point.x - b.cx) > b.hx + 0.3f || std::fabs(sw.point.z - b.cz) > b.hz + 0.3f) continue;
+                        if (sw.point.y > b.top + 0.3f || sw.point.y < b.baseY - 0.3f) continue;
+                        sw.kind = Swing::Rock, sw.solid = b, sw.soft = sw.anyTool = false;
+                        break;
+                    }
+                }
+                if (!handTakes(sw)) {   // the impact's re-ask: the models without the ground
+                    const Swing ms = swingRayModels(wideWalkWorld(8.0f), pos_, forward());
+                    if (ms.hit && handTakes(ms)) sw = ms;
+                }
+                const char *why = nullptr;
+                if (!sw.hit) why = "MISSED", ++missed;
+                else if (sw.kind == Swing::Ground) why = "STRUCK THE GROUND", ++ground;
+                else if (!handTakes(sw)) why = "THE HAND REFUSED IT", ++refused;
+                if (!why) {
+                    std::vector<uint8_t> vol;
+                    int vn = 0;
+                    Vec3 at{0, 0, 0};
+                    float yawS = 0.0f;
+                    if (world_.carveModel(sw.solid, sw.eye, sw.dir, sw.reach, kHandR, &vol, &vn, &at, &yawS)) { ++ok; continue; }
+                    why = "CARVED NOTHING", ++noCarve;
+                }
+                std::printf("  handtest rock %2d aim %d (%.1f x %.1f, %.1f tall) dist %.2f kind %d: %s\n", n, a, double(2 * r.hx),
+                            double(2 * r.hz), double(r.top - r.baseY), double(sw.dist), int(sw.kind), why);
+            }
+        }
+        // ...AND STONE GROUND: every 3 m within 30 m whose clipmap material is stone (clipSpoil's centre), from 1.5 m off
+        int gBlows = 0, gOk = 0, gNotStone = 0, gMiss = 0, gNoDig = 0, gStone = 0;
+        for (int j = -10; j <= 10 && gBlows < 40; ++j)
+            for (int i = -10; i <= 10 && gBlows < 40; ++i) {
+                const float gx = home.x + 3.0f * float(i), gz = home.z + 3.0f * float(j);
+                const float gy = float(clip_.topAt(gx, gz));
+                std::vector<uint8_t> v;
+                int vn = 0;
+                Vec3 va{0, 0, 0};
+                const uint8_t m0 = clipSpoil(clip_, Vec3(gx, gy - 0.05f, gz), 0, &v, &vn, &va);
+                if (!m0) continue;   // (every ground now -- the fist takes all of it; stone counted)
+                ++gBlows;
+                gStone += isStoneMat(m0) ? 1 : 0;
+                player_.placeOnGround(walkWorld(), gx + 1.5f, gz);
+                pos_ = player_.eyePosition();
+                const float dx = gx - pos_.x, dz = gz - pos_.z;
+                yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+                pitch_ = std::atan2(gy - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+                Swing sw = swingRay(wideWalkWorld(8.0f), pos_, forward());
+                if (sw.hit && sw.kind == Swing::Ground) {   // the impact's read of the streamed ground's material
+                    if (const uint8_t m = clipSpoil(clip_, sw.point, 0, &v, &vn, &va)) sw.material = m;
+                }
+                const char *why = nullptr;
+                if (!sw.hit) why = "MISSED", ++gMiss;
+                else if (!handTakes(sw)) why = "NOT STONE TO THE SWING", ++gNotStone;
+                if (!why) {
+                    std::vector<uint8_t> vol;
+                    int vn2 = 0;
+                    Vec3 at{0, 0, 0};
+                    clipSpoil(clip_, sw.point, kHandR, &vol, &vn2, &at);
+                    if (world_.dig(sw.point, kHandR, &vol, &vn2, &at) && vn2 > 0) { ++gOk; continue; }
+                    why = "DUG NOTHING", ++gNoDig;
+                }
+                std::printf("  handtest ground %2d at (%.1f, %.1f) mat %u: struck kind %d mat %u at %.2f m: %s\n", gBlows,
+                            double(gx), double(gz), unsigned(m0), int(sw.kind), unsigned(sw.material), double(sw.dist), why);
+            }
+        player_.placeOnGround(walkWorld(), home.x, home.z);
+        pos_ = player_.eyePosition();
+        char buf[300];
+        std::snprintf(buf, sizeof buf,
+                      "handtest: %d rocks, %d blows -- %d took a chunk, %d missed, %d struck ground, %d refused, %d no carve | "
+                      "ground %d blows (%d on stone) -- %d took a chunk, %d refused, %d missed, %d dug nothing",
+                      n, blows, ok, missed, ground, refused, noCarve, gBlows, gStone, gOk, gNotStone, gMiss, gNoDig);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // THE HAND'S CHIP LANDS ON THE ROCK IT CAME OUT OF (user 2026-10-13: "the chunks when hit by hand, just fall
+    // through. when they should have hitboxes in relation to each other"): `/chiptest` -- up to 8 boulders within 30 m,
+    // each struck on its top by the fist's own carve (kHandRadiusVox) and its chip made a body the swing's way (never
+    // collected, so it stays to be looked at), then on its side at chest height; `/chiptest report` a second or two
+    // later -- where each chip lies, and how much of it is inside the stone (World::debrisInRock): FELL INTO THE ROCK
+    // /treeprobe [r]: every streamed tree within r m (30) -- its kind, model, kit -- and the camera turned to the
+    // tallest one's crown (user 2026-10-13: "theres a tree with weird legs artifacts coming out the top of the tree")
+    if (verb == "treeprobe") {
+        if (!clip_.ok) return "treeprobe: the streamed map only";
+        const float r = arg.empty() ? 30.0f : float(std::atof(arg.c_str()));
+        float tx = 0, tz = 0, ty = 0, top = 0;
+        if (!trees_.probe(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), r, &tx, &tz, &ty, &top))
+            return "treeprobe: no trees";
+        const float lx = float(double(tx) - clip_.originX), lz = float(double(tz) - clip_.originZ);
+        const float wy = clip_.datumY + 0.75f * top + 0.25f * ty;   // three quarters up it
+        const float dx = lx - pos_.x, dz = lz - pos_.z;
+        yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+        pitch_ = std::atan2(wy - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "treeprobe: the tallest is at local (%.1f, %.1f), %.1f m tall -- facing it", double(lx),
+                      double(lz), double(top - ty));
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /shrubgo [n]: stand 1.6 m off the n'th nearest shrub, facing just under its top; `/shrubgo report`: has that one
+    // been bitten (a worked handle) -- the swing's own impact path, driven by --swing-hold (user 2026-10-13: "I still
+    // cant hit the leaves on a bush")
+    if (verb == "shrubgo") {
+        if (!clip_.ok) return "shrubgo: the streamed map only";
+        static int lastSlot = -1;
+        char buf[200];
+        if (arg == "report") {
+            const int h = lastSlot >= 0 ? trees_.findHandle(lastSlot) : -1;
+            std::snprintf(buf, sizeof buf, "shrubgo report: slot %d %s", lastSlot, h >= 0 ? "WAS BITTEN (worked)" : "untouched");
+        } else {
+            std::vector<Solid> sh;
+            trees_.shrubsNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 40.0f, clip_.originX, clip_.originZ, &sh);
+            std::vector<const Solid *> tall;
+            for (const Solid &s : sh)
+                if (s.top - s.baseY >= 0.8f) tall.push_back(&s);   // (one that stands clear of the slope)
+            if (tall.empty()) return "shrubgo: no shrub 0.8 m+ within 40 m (/world shrubs?)";
+            const Vec3 me = player_.pos;
+            std::sort(tall.begin(), tall.end(), [&](const Solid *a, const Solid *b) {
+                return (a->cx - me.x) * (a->cx - me.x) + (a->cz - me.z) * (a->cz - me.z) <
+                       (b->cx - me.x) * (b->cx - me.x) + (b->cz - me.z) * (b->cz - me.z);
+            });
+            const Solid &s = *tall[size_t(std::clamp(std::atoi(arg.c_str()), 0, int(tall.size()) - 1))];
+            lastSlot = int(s.decorSlot);
+            player_.placeOnGround(walkWorld(), s.cx + s.hx + 1.6f, s.cz);
+            pos_ = player_.eyePosition();
+            const float dx = s.cx - pos_.x, dz = s.cz - pos_.z, aimY = s.top - 0.2f;
+            yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+            pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+            std::snprintf(buf, sizeof buf, "shrubgo: slot %d, %.1f m tall, %.1f m across -- facing it", lastSlot, double(s.top - s.baseY),
+                          double(2.0f * s.hx));
+        }
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /hold <tool>: that tool handed over and in the hand (the test's hand -- e.g. "/hold stone axe")
+    if (verb == "hold") {
+        for (int i = 0; i < held_.count(); ++i)
+            if (std::string(held_.tool(i).name) == arg) {
+                held_.give(i);
+                held_.select(i);
+                return "hold: " + arg;
+            }
+        return "hold: no tool called " + arg;
+    }
+    // /chopgo: stand 1.1 m off the tallest streamed tree within 30 m, facing its trunk at the chest -- a held swing
+    // (--swing-hold) then chops it down as the player does (user 2026-10-13: "there is a really bad hitch right at the
+    // moment the tree starts falling and tilting over")
+    if (verb == "chopgo") {
+        if (!clip_.ok) return "chopgo: the streamed map only";
+        std::vector<Solid> trunks;
+        trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 30.0f, clip_.originX, clip_.originZ,
+                          clip_.datumY, &trunks);
+        const Solid *best = nullptr;
+        for (const Solid &t : trunks)
+            if (t.ownerChunk == World::kStreamTreeOwner && (!best || t.vsy > best->vsy)) best = &t;
+        if (!best) return "chopgo: no tree within 30 m";
+        const Solid &t = *best;
+        player_.placeOnGround(walkWorld(), t.cx + t.hx + 1.1f, t.cz);
+        pos_ = player_.eyePosition();
+        const float dx = t.cx - pos_.x, dz = t.cz - pos_.z, aimY = pos_.y - 0.3f;
+        yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+        pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "chopgo: a %.1f m tree (kind %d), trunk r %.2f -- facing it", double(t.vsy) * VOXEL_M, int(t.modelIndex),
+                      double(t.hx));
+        std::printf("v2: %s%c", buf, 10);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /campfire: a campfire handed over and set down 2.5 m ahead, as a right click with it in hand does (the test's hand)
+    if (verb == "campfire") {
+        int t = -1;
+        for (int i = 0; i < held_.count(); ++i)
+            if (std::string(held_.tool(i).name) == "campfire") t = i;
+        if (t < 0) return "campfire: no campfire item loaded";
+        held_.give(t);
+        held_.select(t);
+        pitch_ = -32.0f;   // (looking down at the ground ahead)
+        const bool ok = placeCampfire();
+        return ok ? "campfire: set down -- " + std::to_string(campfires_.size()) + " burning" : std::string("campfire: refused");
+    }
+    // /fellall: ONE TREE OF EVERY KIND within 120 m, its TRUNK sawn through 1 m up (a 0.6 m disc round its middle, three
+    // rows -- what a run of blows at the bole does), then the fell question asked (user 2026-10-13: "this tree is clearly
+    // cut in half, but is not falling down ... it looks like its a certain type of tree that doesnt fall"). With
+    // V2_FELL_WHY=1 each answer carries its loose cells and hinge row.
+    if (verb == "fellall") {
+        if (!clip_.ok) return "fellall: the streamed map only";
+        std::vector<Solid> trunks;
+        trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 120.0f, clip_.originX, clip_.originZ,
+                          clip_.datumY, &trunks);
+        std::vector<int> seenKind;
+        int kinds = 0, falls = 0, stands = 0;
+        std::string standing;
+        for (const Solid &t : trunks) {
+            if (t.ownerChunk != World::kStreamTreeOwner || t.vsy < 40) continue;
+            if (std::find(seenKind.begin(), seenKind.end(), int(t.modelIndex)) != seenKind.end()) continue;
+            seenKind.push_back(int(t.modelIndex));
+            ++kinds;
+            const int y0 = 5 + 10;   // (planted 5 voxels deep: a metre over the ground)
+            static const int kSawR = std::getenv("V2_SAW_R") ? std::atoi(std::getenv("V2_SAW_R")) : 9;   // (-2: every bit of wood)
+            const int cut = world_.sawStreamSolid(t, y0, y0 + 2, kSawR);   // (the bole, found and sawn through)
+            const bool fell = cut > 0 && world_.fellTree(physics_, t, Vec3{1.0f, 0.0f, 0.0f}, simMs_);
+            (fell ? falls : stands) += 1;
+            std::printf("  fellall  kind %d (%d x %d x %d voxels, %.1f m tall): sawn %d voxels -> %s%c", int(t.modelIndex), int(t.msx),
+                        int(t.vsy), int(t.msz), double(t.vsy) * VOXEL_M, cut, fell ? "FALLS" : "STANDS", 10);
+            if (!fell) standing += (standing.empty() ? "" : " ") + std::to_string(int(t.modelIndex));
+        }
+        char buf[240];
+        std::snprintf(buf, sizeof buf, "fellall: %d kinds -- %d fall, %d stand (kinds %s)", kinds, falls, stands, standing.c_str());
+        std::printf("v2: %s%c", buf, 10);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /hivego [n] [side] [m]: stand m (4) off the n'th nearest beehive (within 300 m), on side 0..3 (a quarter turn each),
+    // facing it -- to see it sit on its bark (user 2026-10-13: "the beehives are not connected to the trees")
+    if (verb == "hivego") {
+        if (!clip_.ok) return "hivego: the streamed map only";
+        int nth = 0, side = 0;
+        float back = 4.0f;
+        std::sscanf(arg.c_str(), "%d %d %f", &nth, &side, &back);
+        std::vector<Vec3> hv;
+        trees_.hivesNear(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), 300.0f, clip_.originX,
+                         clip_.originZ, &hv);
+        if (hv.empty()) return "hivego: no hives within 300 m (/world trees mushrooms?)";
+        const Vec3 me = player_.pos;
+        std::sort(hv.begin(), hv.end(), [&](const Vec3 &a, const Vec3 &b) {
+            return (a.x - me.x) * (a.x - me.x) + (a.z - me.z) * (a.z - me.z) < (b.x - me.x) * (b.x - me.x) + (b.z - me.z) * (b.z - me.z);
+        });
+        const Vec3 h = hv[size_t(std::clamp(nth, 0, int(hv.size()) - 1))] + Vec3(0.25f, 0.25f, 0.25f);   // (its middle)
+        const float ang = float(side & 3) * 1.5707963f;
+        player_.placeOnGround(walkWorld(), h.x + back * std::cos(ang), h.z + back * std::sin(ang));
+        pos_ = player_.eyePosition();
+        const float dx = h.x - pos_.x, dz = h.z - pos_.z;
+        yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+        pitch_ = std::atan2(h.y - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "hivego: hive %d of %zu at local (%.1f, %.1f, %.1f), from side %d", nth, hv.size(), double(h.x),
+                      double(h.y), double(h.z), side & 3);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /webgo [n] [m]: stand m (4) in front of the n'th nearest spider web (within 300 m), facing its hub (user 2026-10-13:
+    // "add spider webs to the world"; TreeStream::enableWebs) -- a swing from there breaks it (ForestApp::strikeWeb)
+    if (verb == "webgo") {
+        if (!clip_.ok) return "webgo: the streamed map only";
+        int nth = 0;
+        float back = 4.0f;
+        std::sscanf(arg.c_str(), "%d %f", &nth, &back);
+        std::vector<TreeStream::Web> wv;
+        trees_.websNear(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), 300.0f, clip_.originX,
+                        clip_.originZ, &wv);
+        if (wv.empty()) return "webgo: no webs within 300 m (/world trees mushrooms?)";
+        static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+        auto hub = [&](const TreeStream::Web &w) {   // a third out, a third up, in its plane (about the orb's hub)
+            const float c = kC[w.turn & 3], s = kS[w.turn & 3], u = 0.3f * w.w, t = 0.5f * w.d;
+            return Vec3(w.x + c * u + s * t, w.y + 0.31f * w.h, w.z - s * u + c * t);
+        };
+        const Vec3 me = player_.pos;
+        std::sort(wv.begin(), wv.end(), [&](const TreeStream::Web &a, const TreeStream::Web &b) {
+            const Vec3 ha = hub(a), hb = hub(b);
+            return (ha.x - me.x) * (ha.x - me.x) + (ha.z - me.z) * (ha.z - me.z) < (hb.x - me.x) * (hb.x - me.x) + (hb.z - me.z) * (hb.z - me.z);
+        });
+        const TreeStream::Web &w = wv[size_t(std::clamp(nth, 0, int(wv.size()) - 1))];
+        const Vec3 h = hub(w);
+        const float s = kS[w.turn & 3], c = kC[w.turn & 3];   // its face: the model's +z, (s, c)
+        player_.placeOnGround(walkWorld(), h.x + back * s, h.z + back * c);
+        pos_ = player_.eyePosition();
+        const float dx = h.x - pos_.x, dz = h.z - pos_.z;
+        yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+        pitch_ = std::atan2(h.y - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "webgo: web %d of %zu at local (%.1f, %.1f, %.1f), turn %d, %d silk", nth, wv.size(), double(h.x),
+                      double(h.y), double(h.z), int(w.turn), w.silk);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /where: the player's feet against every ground under them -- the drawn texel, the walk's top, the bare ground, a
+    // boulder's top and ground line, the outcrop raise, the edit store -- at the feet's 10 cm column
+    if (verb == "where") {
+        if (!clip_.ok) return "where: the streamed map only";
+        const int i = int(std::floor(player_.pos.x / VOXEL_M)), j = int(std::floor(player_.pos.z / VOXEL_M));
+        const int64_t ci = std::llround(clip_.originX / VOXEL_M) + i, cj = std::llround(clip_.originZ / VOXEL_M) + j;
+        uint32_t tv = 0;
+        const bool have = clip_.texel0(ci, cj, &tv);
+        const double wx = clip_.originX + double(player_.pos.x), wz = clip_.originZ + double(player_.pos.z);
+        const int rt = trees_.ok ? trees_.rockTopVox(wx, wz) : INT_MIN, rb = trees_.ok ? trees_.rockBaseVox(wx, wz) : INT_MAX;
+        const WalkWorld ww = walkWorld();
+        char buf[320];
+        std::snprintf(buf, sizeof buf, "where: local (%.2f, %.2f) feet %.2f (datum %.2f) | drawn %s%.2f | walk %.2f | bare %.2f | walkGround %.2f | "
+                      "boulder top %s base %s | on ground %d",
+                      double(player_.pos.x), double(player_.pos.z), double(player_.pos.y), double(clip_.datumY), have ? "" : "(off) ",
+                      double(clip_.datumY + float(tv & 0xFFFFu) * VOXEL_M), double(clip_.topAt(player_.pos.x, player_.pos.z)),
+                      double(clip_.datumY + float(clip_.bareTopVox(i, j) + 1) * VOXEL_M), double(walkGroundM(ww, player_.pos.x, player_.pos.z)),
+                      rt == INT_MIN ? "none" : std::to_string(clip_.datumY + float(rt) * VOXEL_M).c_str(),
+                      rb == INT_MAX ? "none" : std::to_string(clip_.datumY + float(rb) * VOXEL_M).c_str(), player_.onGround ? 1 : 0);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /fallprobe [m]: every 10 cm column within m (12) of the player -- the ground the GPU DRAWS there (level 0's texel,
+    // ClipGround::texel0) against the ground the walk STANDS on (topVox): where the walk is lower, you sink through what
+    // you see (user 2026-10-13: "still falling through the terrain. at coords -426 1201 625")
+    if (verb == "fallprobe") {
+        if (!clip_.ok) return "fallprobe: the streamed map only";
+        const float R = arg.empty() ? 12.0f : std::max(1.0f, float(std::atof(arg.c_str())));
+        const int64_t oi = std::llround(clip_.originX / VOXEL_M), oj = std::llround(clip_.originZ / VOXEL_M);
+        const int pi = int(std::floor(player_.pos.x / VOXEL_M)), pj = int(std::floor(player_.pos.z / VOXEL_M)), rv = int(R / VOXEL_M);
+        int n = 0, miss = 0, under = 0, deep = 0, worst = 0, wi = 0, wj = 0, wSeen = 0, wWalk = 0;
+        for (int dj = -rv; dj <= rv; ++dj)
+            for (int di = -rv; di <= rv; ++di) {
+                if (di * di + dj * dj > rv * rv) continue;
+                uint32_t tv = 0;
+                if (!clip_.texel0(oi + pi + di, oj + pj + dj, &tv)) { ++miss; continue; }
+                if (ClipGround::texelWater(tv) > 0) continue;   // (a lake: the walk swims)
+                ++n;
+                const int seen = int(tv & 0xFFFFu), walk = clip_.topVox(pi + di, pj + dj) + 1;
+                const int d = seen - walk;
+                if (d > 1) ++under;
+                if (d > 5) ++deep;
+                if (d > worst) worst = d, wi = pi + di, wj = pj + dj, wSeen = seen, wWalk = walk;
+            }
+        char buf[260];
+        std::snprintf(buf, sizeof buf, "fallprobe: %d columns (%d off level 0), %d with the walk under the drawn ground > 10 cm, %d > 50 cm; "
+                      "worst %.1f m at local (%.1f, %.1f): drawn %d, walk %d (bare %d)", n, miss, under, deep, double(worst) * VOXEL_M,
+                      double(wi) * VOXEL_M, double(wj) * VOXEL_M, wSeen, wWalk, clip_.bareTopVox(wi, wj) + 1);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /sinkprobe [m]: every 20 cm column within m (40) of the player -- where the walk's ground sits UNDER the ground the
+    // eye sees (the clip's lump with the boulder's ground-line clamp lifted), how many, how deep, the worst (user
+    // 2026-10-13: "as a player, I fell right through the terrain")
+    if (verb == "sinkprobe") {
+        if (!clip_.ok) return "sinkprobe: the streamed map only";
+        const float R = arg.empty() ? 40.0f : std::max(1.0f, float(std::atof(arg.c_str())));
+        const auto keep = clip_.walkBaseVox;
+        int n = 0, sunk = 0, deep = 0, worst = 0;
+        float wx = 0.0f, wz = 0.0f;
+        std::vector<int> walk;
+        const float px = player_.pos.x, pz = player_.pos.z;
+        for (float dz = -R; dz <= R; dz += 0.2f)
+            for (float dx = -R; dx <= R; dx += 0.2f) {
+                if (dx * dx + dz * dz > R * R) continue;
+                walk.push_back(clip_.topVox(int(std::floor((px + dx) / VOXEL_M)), int(std::floor((pz + dz) / VOXEL_M))));
+            }
+        clip_.walkBaseVox = nullptr;   // (the eye's ground: no ground-line clamp)
+        size_t k = 0;
+        for (float dz = -R; dz <= R; dz += 0.2f)
+            for (float dx = -R; dx <= R; dx += 0.2f) {
+                if (dx * dx + dz * dz > R * R) continue;
+                const int eye = clip_.topVox(int(std::floor((px + dx) / VOXEL_M)), int(std::floor((pz + dz) / VOXEL_M)));
+                const int d = eye - walk[k++];
+                ++n;
+                if (d > 1) ++sunk;
+                if (d > 5) ++deep;
+                if (d > worst) worst = d, wx = px + dx, wz = pz + dz;
+            }
+        clip_.walkBaseVox = keep;
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "sinkprobe: %d columns, %d with the walk under the seen ground (> 10 cm), %d over 50 cm, worst %.1f m at world (%.1f, %.1f)",
+                      n, sunk, deep, double(worst) * VOXEL_M, double(wx) + clip_.originX, double(wz) + clip_.originZ);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /rockcut: the nearest boulder 1.2 m+ tall sawn through level at 60% of its height (the fist's carve, ray after
+    // ray across it), then the swing's own fell question (World::fellTree); `/rockcut report`: each loose body near it --
+    // height, tilt off upright, voxels inside the rock (user 2026-10-13: "when cutting a rock in half, it tilts over ...
+    // have it obey physics")
+    if (verb == "rockcut") {
+        if (!clip_.ok) return "rockcut: the streamed map only";
+        static Solid cutRock;
+        static bool have = false;
+        char buf[220];
+        // `/rockcut report`: every body near it in one line -- how many, how many asleep or frozen, the fastest, the
+        // voxels inside the rock -- and the biggest by itself; `/rockcut report full` also what each big one touches
+        if (arg == "report" || arg == "report full") {
+            if (!have) return "rockcut: nothing cut";
+            const bool full = arg == "report full";
+            int n = 0, asleep = 0, frozen = 0, inRock = 0, vox = 0, big = -1, bigN = 0;
+            float fastest = 0.0f;
+            for (int s = 0; s < kDebrisInstances; ++s) {
+                Vec3 p{0, 0, 0};
+                float q[4] = {0, 0, 0, 1};
+                if (!world_.debrisPose(s, &p, q)) continue;
+                if (std::fabs(p.x - cutRock.cx) > cutRock.hx + 3.0f || std::fabs(p.z - cutRock.cz) > cutRock.hz + 3.0f) continue;
+                int total = 0;
+                inRock += world_.debrisInRock(s, cutRock, &total);
+                vox += total;
+                ++n;
+                const int body = world_.debrisBody(s);
+                const int st = physics_.stateOf(body);
+                if (st >= 0 && (st & 1)) ++asleep;
+                if (st >= 0 && (st & 2)) ++frozen;
+                Vec3 lv{0, 0, 0}, av{0, 0, 0};
+                if (st >= 0 && !(st & 2) && physics_.velocityOf(body, &lv, &av))
+                    fastest = std::max(fastest, std::sqrt(lv.x * lv.x + lv.y * lv.y + lv.z * lv.z) + std::sqrt(av.x * av.x + av.y * av.y + av.z * av.z));
+                if (total > bigN) bigN = total, big = s;
+                if (full && total >= 50) physics_.printTouching(body, 0.02f, 6);
+            }
+            if (big >= 0) {
+                Vec3 p{0, 0, 0};
+                float q[4] = {0, 0, 0, 1};
+                world_.debrisPose(big, &p, q);
+                const float tilt = std::acos(std::clamp(1.0f - 2.0f * (q[0] * q[0] + q[2] * q[2]), -1.0f, 1.0f)) * 57.2957795f;
+                std::printf("  rockcut  biggest: body %d, %d voxels, centre y %.2f (rock %.2f..%.2f), tilt %.1f deg, state %d%c", big, bigN,
+                            double(p.y), double(cutRock.baseY), double(cutRock.top), double(tilt), physics_.stateOf(world_.debrisBody(big)), 10);
+            }
+            std::snprintf(buf, sizeof buf,
+                          "rockcut report: %d body(ies), %d voxels -- %d asleep, %d frozen, fastest %.2f (m/s + rad/s), %d voxels inside the rock",
+                          n, vox, asleep, frozen, double(fastest), inRock);
+            std::printf("v2: %s%c", buf, 10);
+            std::fflush(stdout);
+            return buf;
+        }
+        std::vector<Solid> wide;
+        trees_.rocksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 400.0f, clip_.originX, clip_.originZ,
+                         clip_.datumY, &wide);
+        // `/rockcut [n]`: the n'th nearest (0 the nearest) -- each cut leaves the rock worked, so a run can saw several
+        std::vector<std::pair<float, const Solid *>> tall;
+        for (const Solid &r : wide)
+            if (r.top - r.baseY >= 1.2f)
+                tall.push_back({(r.cx - player_.pos.x) * (r.cx - player_.pos.x) + (r.cz - player_.pos.z) * (r.cz - player_.pos.z), &r});
+        std::sort(tall.begin(), tall.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        // `/rockcut go [n]` only walks there (the walk's boulder snapshot follows the eye a frame later -- a cut in
+        // the same frame as a 100 m jump is one no player can make); `/rockcut` then saws the nearest
+        const bool goOnly = arg.rfind("go", 0) == 0;
+        const std::string nArg = goOnly ? (arg.size() > 3 ? arg.substr(3) : std::string()) : arg;
+        const size_t nth = nArg.empty() ? 0 : size_t(std::max(0, std::atoi(nArg.c_str())));
+        if (nth >= tall.size()) return "rockcut: no such boulder 1.2 m tall within 400 m";
+        if (goOnly) {
+            const Solid &g = *tall[nth].second;
+            player_.placeOnGround(walkWorld(), g.cx + g.hx + 3.0f, g.cz);
+            pos_ = player_.eyePosition();
+            return "rockcut: standing by it";
+        }
+        cutRock = *tall[nth].second;
+        have = true;
+        const Solid r = cutRock;
+        player_.placeOnGround(walkWorld(), r.cx + r.hx + 3.0f, r.cz);
+        pos_ = player_.eyePosition();
+        const float cutY = r.baseY + 0.6f * (r.top - r.baseY);
+        int bites = 0;
+        // THE SAW: two rows at the cut taken out whole (World::sawStreamSolid) -- the fist's bites from outside would
+        // do the same over a hundred blows; this is the physics after it that is under test
+        const int row = int(std::floor((cutY - r.baseY) / VOXEL_M));
+        bites = world_.sawStreamSolid(r, row, row + 1);
+        // the three grounds across it, along x through its middle: the walk's, a body's, the boulder's ground line
+        for (float ox = -r.hx - 0.6f; ox <= r.hx + 0.61f; ox += 0.4f) {
+            const float x = r.cx + ox, z = r.cz;
+            const int i = int(std::floor(x / VOXEL_M)), jz = int(std::floor(z / VOXEL_M));
+            const int base = trees_.rockBaseVox(clip_.originX + double(x), clip_.originZ + double(z));
+            std::printf("  rockcut  x %+.1f: walk %.2f  body %.2f  ground line %s%c", double(ox),
+                        double(clip_.datumY + float(clip_.topVox(i, jz) + 1) * VOXEL_M),
+                        double(clip_.datumY + float(clip_.bareTopVox(i, jz) + 1) * VOXEL_M),
+                        base == INT_MAX ? "none" : std::to_string(clip_.datumY + float(base) * VOXEL_M).c_str(), 10);
+        }
+        const bool fell = world_.fellTree(physics_, r, Vec3{-1.0f, 0.0f, 0.0f}, simMs_);
+        // ...and steps back out of the pieces' reach (kFellLootReachM), to watch them come apart and settle
+        player_.placeOnGround(walkWorld(), r.cx + r.hx + 8.0f, r.cz);
+        pos_ = player_.eyePosition();
+        std::snprintf(buf, sizeof buf, "rockcut: a %.1f x %.1f m boulder %.1f m tall, sawn at %.2f m (%d voxels out) -- %s", double(2 * r.hx),
+                      double(2 * r.hz), double(r.top - r.baseY), double(cutY - r.baseY), bites,
+                      fell ? "it came loose" : "it STANDS");
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    if (verb == "chiptest") {
+        if (!clip_.ok) return "chiptest: the streamed map only";
+        struct Chip {
+            int slot;
+            Solid rock;
+            Vec3 at;
+            bool side;
+        };
+        static std::vector<Chip> chips;
+        char buf[200];
+        if (arg == "report") {
+            int on = 0, through = 0, gone = 0;
+            for (const Chip &c : chips) {
+                Vec3 p{0, 0, 0};
+                float q[4] = {0, 0, 0, 1};
+                if (!world_.debrisPose(c.slot, &p, q)) { ++gone; continue; }
+                // how much of it lies INSIDE the stone (fallen into it, or through it); a chip resting in its own
+                // bite, or on the rock, or off it on the ground, has (next to) none in it
+                int total = 0;
+                const int in = world_.debrisInRock(c.slot, c.rock, &total);
+                const bool fell = total > 0 && in * 4 > total;
+                (fell ? through : on) += 1;
+                std::printf("  chiptest chip %d (%s): born y %.2f, lies y %.2f, moved %.2f m -- rock %.2f..%.2f -- %d of %d voxels "
+                            "inside the stone: %s%c",
+                            c.slot, c.side ? "side" : "top", double(c.at.y), double(p.y),
+                            double(sqrtf((p.x - c.at.x) * (p.x - c.at.x) + (p.y - c.at.y) * (p.y - c.at.y) + (p.z - c.at.z) * (p.z - c.at.z))),
+                            double(c.rock.baseY), double(c.rock.top), in, total, fell ? "FELL INTO THE ROCK" : "ok", 10);
+            }
+            std::snprintf(buf, sizeof buf, "chiptest: %zu chips -- %d ok, %d FELL INTO THE ROCK, %d gone", chips.size(),
+                          on, through, gone);
+            std::printf("v2: %s\n", buf);
+            std::fflush(stdout);
+            return buf;
+        }
+        // `/chiptest face`: just stand 0.9 m off the nearest tall boulder (within 400 m), facing its middle at chest
+        // height -- for --swing-hold, the REAL swing landing on it (user 2026-10-13: "sometimes right as I punch a rock
+        // with my fist, the game freezes/hitches really bad")
+        if (arg == "face") {
+            const auto fT0 = std::chrono::steady_clock::now();
+            std::vector<Solid> wide;
+            trees_.rocksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 400.0f, clip_.originX,
+                             clip_.originZ, clip_.datumY, &wide);
+            const Solid *best = nullptr;
+            float bd = 1e30f;
+            for (const Solid &r : wide) {
+                const float d = (r.cx - player_.pos.x) * (r.cx - player_.pos.x) + (r.cz - player_.pos.z) * (r.cz - player_.pos.z);
+                if (r.top - r.baseY >= 1.2f && d < bd) bd = d, best = &r;
+            }
+            if (!best) return "chiptest face: no boulder 1.2 m tall within 400 m";
+            const Solid r = *best;
+            player_.placeOnGround(walkWorld(), r.cx + r.hx + 0.9f, r.cz);
+            pos_ = player_.eyePosition();
+            const float dx = r.cx - pos_.x, dz = r.cz - pos_.z, aimY = std::min(pos_.y - 0.2f, r.top - 0.3f);
+            yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+            pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+            std::snprintf(buf, sizeof buf, "chiptest face: at a %.1f x %.1f m boulder, %.1f m tall, kind %d (%.0f ms)", double(2 * r.hx),
+                          double(2 * r.hz), double(r.top - r.baseY), int(r.modelIndex),
+                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fT0).count());
+            std::printf("v2: %s\n", buf);
+            std::fflush(stdout);
+            return buf;
+        }
+        constexpr int kHandR = 2;   // app_capture's kHandRadiusVox
+        chips.clear();
+        // the nearest boulder within 400 m: the test stands there (and stays, so the chips stay near the player)
+        Vec3 home = player_.pos;
+        std::vector<Solid> rocks;
+        {
+            std::vector<Solid> wide;
+            trees_.rocksNear(clip_.originX + home.x, clip_.originZ + home.z, 400.0f, clip_.originX, clip_.originZ,
+                             clip_.datumY, &wide);
+            float best = 1e30f;
+            for (const Solid &r : wide) {
+                const float d = (r.cx - home.x) * (r.cx - home.x) + (r.cz - home.z) * (r.cz - home.z);
+                if (r.top - r.baseY >= 0.6f && d < best) best = d, home = Vec3{r.cx + std::max(r.hx, r.hz) + 2.0f, 0.0f, r.cz};
+            }
+        }
+        trees_.rocksNear(clip_.originX + home.x, clip_.originZ + home.z, 30.0f, clip_.originX, clip_.originZ,
+                         clip_.datumY, &rocks);
+        for (const Solid &r : rocks) {
+            if (chips.size() >= 16) break;
+            if (r.top - r.baseY < 0.6f) continue;   // a rock tall enough to fall through
+            float ax = home.x - r.cx, az = home.z - r.cz;
+            const float al = sqrtf(ax * ax + az * az);
+            if (al < 1e-3f) ax = 1.0f, az = 0.0f;
+            else ax /= al, az /= al;
+            const float ext = std::max(r.hx, r.hz);
+            for (int side = 0; side < 2; ++side) {   // its top from over it, then its side from where you stand
+                player_.placeOnGround(walkWorld(), r.cx + ax * (ext + 1.0f), r.cz + az * (ext + 1.0f));
+                pos_ = player_.eyePosition();
+                if (!side) pos_.y = std::max(pos_.y, r.top + 1.0f);
+                const float aimY = side ? std::min(pos_.y - 0.3f, 0.5f * (r.baseY + r.top) + 0.2f) : r.top - 0.1f;
+                const float dx = r.cx - pos_.x, dz = r.cz - pos_.z;
+                yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+                pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+                Solid so = r;
+                std::vector<uint8_t> vol;
+                int vn = 0;
+                Vec3 at{0, 0, 0};
+                float yawS = 0.0f;
+                if (!world_.carveModel(so, pos_, forward(), 12.0f, kHandR, &vol, &vn, &at, &yawS) || vn <= 0) continue;
+                const int slot = world_.spawnDebris(physics_, vol, vn, at, Vec3{0, 0, 0}, Vec3{0, 0, 0}, simMs_, yawS, &so,
+                                                    uint8_t(kDebrisStone), kAbsorbNever);
+                if (slot >= 0) {
+                    int tot = 0;
+                    const int in0 = world_.debrisInRock(slot, r, &tot);   // at birth: in its own bite, none
+                    std::printf("  chiptest chip %d (%s) born: %d of %d voxels inside the stone (turn %d)%c", slot,
+                                side ? "side" : "top", in0, tot, int(r.yaw & 3), 10);
+                    chips.push_back({slot, r, at, side != 0});
+                }
+            }
+        }
+        player_.placeOnGround(walkWorld(), home.x, home.z);
+        pos_ = player_.eyePosition();
+        std::snprintf(buf, sizeof buf, "chiptest: %zu chips knocked off %zu rocks -- /chiptest report to see where they lie",
+                      chips.size(), rocks.size());
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
     // THE AXE ON EVERY TREE NEARBY (2026-10-12, user: "the axe is not working consistently on every tree"): each
     // streamed trunk within 30 m, up to 60 -- you stood 1.2 m off it facing its middle at chest height, one swing, one
     // carve -- and a line for every tree it fails on: what the trunk was, what the swing struck, what the carve said
+    // `/axetest hand`: the bare fist's bite (2 voxels) in place of the axe's (user 2026-10-13: "when I went to hit smaller
+    // trees with the fist, it did not register")
     if (verb == "axetest") {
         if (!clip_.ok) return "axetest: the streamed map only";
+        // `/axetest shrub`: the fist on every streamed shrub instead (they are bushes to the swing -- shrubsNear)
+        const bool shrubs = arg == "shrub";
+        // `/axetest crown`: the fist at each tree's CROWN, 60% up it from 3 m off (user 2026-10-13: "this tree for example
+        // could not be hit with the fist" -- the crosshair on the boughs, high up)
+        const bool crown = arg == "crown";
+        const bool fist = arg == "hand" || shrubs || crown;
+        const int biteVox = fist ? 2 : kDigRadiusVox;
         std::vector<Solid> trunks;
-        trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 30.0f, clip_.originX,
-                          clip_.originZ, clip_.datumY, &trunks);
+        if (shrubs)
+            trees_.shrubsNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 30.0f, clip_.originX, clip_.originZ, &trunks);
+        else
+            trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 30.0f, clip_.originX,
+                              clip_.originZ, clip_.datumY, &trunks);
         const Vec3 home = player_.pos;
         int n = 0, notTree = 0, missed = 0, notTrunk = 0, noCarve = 0, ok = 0;
         for (const Solid &t : trunks) {
@@ -437,19 +1087,33 @@ std::string ForestApp::runCommand(std::string line) {
             const float al = sqrtf(ax * ax + az * az);
             if (al < 1e-3f) ax = 1.0f, az = 0.0f;
             else ax /= al, az /= al;
-            const float stand = t.hx + 1.2f;
+            const float stand = crown ? 3.0f : t.hx + 1.2f;
             player_.placeOnGround(walkWorld(), t.cx + ax * stand, t.cz + az * stand);
             pos_ = player_.eyePosition() - Vec3(0.0f, 0.3f, 0.0f);   // chest height
             const float dx = t.cx - pos_.x, dz = t.cz - pos_.z;
             yaw_ = std::atan2(dx, -dz) * 57.2957795f;
             // aimed at the trunk's middle, as a player looks down at a sapling (no higher than the chest)
-            const float base = player_.pos.y, aimY = std::min(pos_.y, 0.5f * (base + t.top));
+            const float base = player_.pos.y, aimY = crown ? t.baseY + 0.6f * float(t.vsy) * VOXEL_M
+                                                     : std::min(pos_.y, shrubs ? t.top - 0.1f : 0.5f * (base + t.top));   // (a shrub: its top, the part above the ground)
             pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
-            const Swing sw = swingRay(walkWorld(), pos_, forward());
+            const Swing sw = swingRay((shrubs || crown) ? wideWalkWorld(8.0f) : walkWorld(), pos_, forward());   // (8 m: app_capture's kSwingWorldM)
             if (!sw.hit) {
                 ++missed;
                 std::printf("  axetest  tree %2d model %d r %.2f: MISSED (nothing in reach)\n", n, int(t.modelIndex), double(t.hx));
                 continue;
+            }
+            if (shrubs && sw.kind != Swing::Trunk) {   // (what the swing's world held of it)
+                const WalkWorld ww = wideWalkWorld(8.0f);
+                int bushes = 0, mine = -1;
+                for (int q = 0; q < ww.solidCount; ++q) {
+                    bushes += ww.solids[q].toolOnly ? 1 : 0;
+                    if (ww.solids[q].toolOnly && ww.solids[q].decorSlot == t.decorSlot) mine = q;
+                }
+                std::printf("  axetest  shrub %d: %d bushes in the swing's world, its own %s; eye (%.2f %.2f %.2f) dir (%.2f %.2f %.2f) "
+                            "bush c (%.2f %.2f) h (%.2f %.2f) base %.2f top %.2f vol %d%c",
+                            n, bushes, mine >= 0 ? "IN" : "MISSING", double(pos_.x), double(pos_.y), double(pos_.z), double(forward().x),
+                            double(forward().y), double(forward().z), double(t.cx), double(t.cz), double(t.hx), double(t.hz),
+                            double(t.baseY), double(t.top), mine >= 0 && ww.solids[mine].vol ? 1 : 0, 10);
             }
             if (sw.kind != Swing::Trunk) {
                 ++notTrunk;
@@ -461,7 +1125,7 @@ std::string ForestApp::runCommand(std::string line) {
             int vn = 0;
             Vec3 at{0, 0, 0};
             float yawS = 0.0f;
-            if (!world_.carveModel(sw.solid, sw.eye, sw.dir, sw.reach, kDigRadiusVox, &vol, &vn, &at, &yawS)) {
+            if (!world_.carveModel(sw.solid, sw.eye, sw.dir, sw.reach, biteVox, &vol, &vn, &at, &yawS)) {
                 ++noCarve;
                 std::printf("  axetest  tree %2d model %d r %.2f dist %.2f: struck the trunk, CARVED NOTHING\n", n,
                             int(t.modelIndex), double(t.hx), double(sw.dist));
@@ -471,8 +1135,8 @@ std::string ForestApp::runCommand(std::string line) {
         }
         player_.placeOnGround(walkWorld(), home.x, home.z);
         char buf[200];
-        std::snprintf(buf, sizeof buf, "axetest: %d trees -- %d cut, %d not a tree, %d missed, %d struck other, %d no carve",
-                      n, ok, notTree, missed, notTrunk, noCarve);
+        std::snprintf(buf, sizeof buf, "axetest%s: %d trees -- %d cut, %d not a tree, %d missed, %d struck other, %d no carve",
+                      shrubs ? " (fist, shrubs)" : crown ? " (fist, crowns)" : fist ? " (fist)" : "", n, ok, notTree, missed, notTrunk, noCarve);
         std::printf("v2: %s\n", buf);
         std::fflush(stdout);
         return buf;

@@ -29,7 +29,7 @@ namespace v2 {
 
 // The cosine of the sun's half-angle. Shared.slang carries the same number for
 // the shader; they are asserted equal in world.h.
-constexpr float SUN_COS_THETA_MAX = 0.99998932f;  // cos(0.2665 deg)
+constexpr float SUN_COS_THETA_MAX = 0.99998462f;  // cos(0.3178 deg): the real sun 0.2650 deg x 1.2 -- shadow edges 20% softer (user 2026-10-13)
 
 class Sky {
   public:

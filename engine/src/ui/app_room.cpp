@@ -94,6 +94,8 @@ auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
         // If a number here ever renders as part of a glyph, it is one of
         // those two collisions and not a font bug.
         {"pistol", {0.0150f, 0.028f, 0.272f, 0.000f}},
+        // THE PENCIL'S, the user's bake off the [K] card (2026-10-12)
+        {"pencil", {0.0110f, 0.187f, 0.329f, 0.000f, 0.000f}},
     };
     return t;
 }
@@ -366,10 +368,13 @@ void ForestApp::tickVolume3d() {
     }
     // THE HEADING, taken flat the frame the panel appears -- pitch dropped, as the
     // pause panel drops it -- and kept
-    // (with the camera, as the panel they hang off -- SHIFT pins them; see menusHeld. User 2026-10-12: "just make it
-    //  where the player has to press shift to look around again when in the esc menu" -- the middle and the wings
-    //  alike, after a moment when only the middle had gone back to staying put)
-    if (!volShown_ || !menusHeld()) setFlat_ = forward();
+    // (2026-10-12 it went with the camera, SHIFT pinning it -- then the user 2026-10-13: "when pressing esc for the
+    //  menu, remove the shift mechanic. like it was before": the flat heading of the open, kept)
+    if (!volShown_) {
+        const Vec3 f = forward();
+        const float fl = sqrtf(f.x * f.x + f.z * f.z);
+        setFlat_ = (fl > 1e-3f) ? Vec3(f.x / fl, 0.0f, f.z / fl) : Vec3(0.0f, 0.0f, -1.0f);
+    }
     // (the camera's up for that forward: camRight's rule, then right x forward)
     const Vec3 F0 = setFlat_, U = cross(normalize(cross(F0, Vec3(0.0f, 1.0f, 0.0f))), F0);
     const Vec3 R0 = normalize(cross(F0, U));   // forward x up is the player's right -- see setRoomOpen
@@ -1298,7 +1303,8 @@ void ForestApp::setRoomOpen(bool on) {
     // the ladder back at the bottom. See escRung_.
     if (!on) escRung_ = 0;
     if (on == pauseOpen_) return;
-    pauseOpen_ = on;
+    pauseOpen_ = on;   // (no menu chime here -- the crafting grid's only: user 2026-10-13, "dont play the opening ui sound on
+                       //  the esc menu. just the crafting menu")
     // Nothing half-pressed carries across -- see tickButtons.
     for (int b = 0; b < kButtonSlots; ++b) btnPress_[b] = btnHover_[b] = 0.0f;
     btnHeld_ = -1;
@@ -1524,7 +1530,10 @@ void ForestApp::tickButtons(float dt) {
 
 void ForestApp::publishPanel(bool show) {
     if (show) {
-        repositionPanel();
+        // THE HEADING OF THE OPEN, KEPT; THE BODY FOLLOWED -- NO SHIFT (user 2026-10-13: "when pressing esc for the
+        // menu, remove the shift mechanic. like it was before"): setRoomOpen takes the flat heading, and only the
+        // distance in front of the eye is re-taken here. (repositionPanel's camera follow + SHIFT pin is not used.)
+        panelAt_ = player_.eyePosition() + panelFlat_ * kPanelReachM;
         // -- AND THE WORDS COME WITH THEM ---------------------------
         //
         // (user 2026-09-20: "when pressing esc to bring up the esc sphere
@@ -1586,6 +1595,7 @@ void ForestApp::publishPanel(bool show) {
 void ForestApp::setCraftOpen(bool on) {
     if (on == craftOpen_) return;
     craftOpen_ = on;
+    if (on) toolSfx_.menuOpened();   // (user 2026-10-13: the 8-bit bonus chime as the crafting grid comes up -- this menu only)
     craftDenyMs_ = -1e9;
     if (on) {
         // THE HEADING OF THIS MOMENT, FLAT (pitch dropped -- looking at your feet must not bury the
@@ -1694,6 +1704,30 @@ void ForestApp::tickTorch(const V6Camera &cam, float dt) {
     const HeldXform tx = held_.offHandXform(cam, player_.bobPhase, player_.bobAmp, kTorchPose, torchSx_, torchSy_,
                                             torchSz_);
     world_.setOffHandInstance(torchModels_[size_t(f)], tx.m, tx.tx, tx.ty, tx.tz, true);
+
+    // ...AND THE FLAME LIGHTS, as a spark does (user 2026-10-12: "the torch voxels are not emitting light like the
+    // spark voxels"). The spark MATERIAL only draws the voxel bright; lighting is the bulb list's (publishSparkLights),
+    // which ran earlier this frame, so the flame joins it here, after its pose is known and before the trace.
+    // Where: the box's long axis, at whichever end is higher, three voxels in -- the middle of the flame.
+    const Vec3 col[3] = {Vec3(tx.m[0], tx.m[3], tx.m[6]), Vec3(tx.m[1], tx.m[4], tx.m[7]),
+                         Vec3(tx.m[2], tx.m[5], tx.m[8])};
+    const int sz3[3] = {torchSx_, torchSy_, torchSz_};
+    const int ax = (sz3[0] >= sz3[1] && sz3[0] >= sz3[2]) ? 0 : (sz3[1] >= sz3[2] ? 1 : 2);
+    const Vec3 mid = Vec3(tx.tx, tx.ty, tx.tz) + col[0] * (0.5f * float(sz3[0])) + col[1] * (0.5f * float(sz3[1])) +
+                     col[2] * (0.5f * float(sz3[2]));
+    const float up = col[ax].y >= 0.0f ? 1.0f : -1.0f;
+    const Vec3 flame = mid + col[ax] * (up * (0.5f * float(sz3[ax]) - 3.0f));
+    if (tracer_.bulbs.size() >= size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - 1);
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    tracer_.bulbs.push_back(flame);
+    tracer_.bulbGain.push_back(kSparkLightGain);
+    if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // the wood: the list is all ember, so the ember's colour (publishSparkLights)
+        tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
+        tracer_.bulbRadius = 0.05f;
+        tracer_.bulbPos = tracer_.bulbs.front();
+    }
+    if (kProbe) std::printf("[torch] light at (%.2f %.2f %.2f), %zu lights\n", flame.x, flame.y, flame.z,
+                            tracer_.bulbs.size());
 }
 
 // THE BIT COUNT AS IT READS (user 2026-10-12: "each voxel will be represented as a bit. once a 1000 bits have been
@@ -1715,6 +1749,194 @@ static std::string bitsLabel(uint64_t n) {
 // a kb is 1000, an mb a million (craftBitsLabel). The guns, with no metal in the memory, are stone and wood.
 // `label` is what the showcase writes over it: a 3D word holds twelve letters (kHoloMaxGlyphs), so the two rifles
 // go by shorter names there
+// THE CAMPFIRE as one model (game/assets/decoration/campfire.vox, the user's fire.vox): ten flame frames share one
+// shape node over a still log base, and composed whole (voxLoad) they would all lie on top of one another -- so the base
+// and the FIRST frame, as the torch's loader composes its frames (loadTorch). Also the held item's (app_load.cpp).
+bool campfireFrames(std::vector<VoxModel> *out);
+bool campfireVox(VoxModel *out) {
+    std::vector<VoxModel> f;
+    if (!campfireFrames(&f) || f.empty()) return false;
+    *out = std::move(f[0]);
+    return true;
+}
+// ...AND EVERY FRAME, the still base under each flame frame in turn (a placed campfire burns through them)
+bool campfireFrames(std::vector<VoxModel> *out) {
+    out->clear();
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    std::string err;
+    if (!voxLoadScene(v2::asset("game/assets/decoration/campfire.vox"), &raw, &sc, &err) || sc.pieces.empty()) return false;
+    int animShape = -1;
+    for (size_t i = 0; i < sc.pieces.size(); ++i)
+        for (size_t j = i + 1; j < sc.pieces.size(); ++j)
+            if (sc.pieces[i].shape == sc.pieces[j].shape) animShape = sc.pieces[i].shape;
+    long long lo[3] = {1LL << 40, 1LL << 40, 1LL << 40}, hi[3] = {-(1LL << 40), -(1LL << 40), -(1LL << 40)};
+    std::vector<const VoxScene::Piece *> still, frames;
+    for (const VoxScene::Piece &pc : sc.pieces) {
+        (pc.shape == animShape ? frames : still).push_back(&pc);
+        for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+            const long long p[3] = {pc.ox + pc.voxels[q], pc.oy + pc.voxels[q + 1], pc.oz + pc.voxels[q + 2]};
+            for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], p[a]), hi[a] = std::max(hi[a], p[a]);
+        }
+    }
+    if (hi[0] < lo[0]) return false;
+    if (frames.empty()) frames.push_back(nullptr);
+    for (const VoxScene::Piece *fr : frames) {
+        VoxModel mo;
+        mo.sx = int(hi[0] - lo[0] + 1), mo.sy = int(hi[1] - lo[1] + 1), mo.sz = int(hi[2] - lo[2] + 1);
+        mo.pal = sc.pal;
+        mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
+        auto put = [&](const VoxScene::Piece *pc) {
+            if (!pc) return;
+            for (size_t q = 0; q + 4 <= pc->voxelBytes; q += 4) {
+                const long long x = pc->ox + pc->voxels[q] - lo[0], y = pc->oy + pc->voxels[q + 1] - lo[1], z = pc->oz + pc->voxels[q + 2] - lo[2];
+                mo.m[size_t(x + y * mo.sx + z * mo.sx * mo.sy)] = pc->voxels[q + 3];
+            }
+        };
+        for (const VoxScene::Piece *pc : still) put(pc);
+        put(fr);
+        out->push_back(std::move(mo));
+    }
+    return true;
+}
+
+// THE NIGHT EYES' TWO CUBES: one voxel each, its colour sent straight to its glowing material (forceModelColour) --
+// green to the reserved night-eye id, red to the ember's -- and the green made a light (the ember is one already)
+void ForestApp::loadNightEyes() {
+    const uint8_t green = world_.behaviourMtl(4), red = world_.behaviourMtl(1);
+    if (!green) {
+        std::printf("  eyes     OFF: no night-eye material reserved%c", 10);
+        return;
+    }
+    const size_t forcedWas = world_.forcedColour_.size();
+    world_.forceModelColour(kNightEyeGreenRgb[0], kNightEyeGreenRgb[1], kNightEyeGreenRgb[2], green);
+    world_.forceModelColour(kSparkRedCand[4][0], kSparkRedCand[4][1], kSparkRedCand[4][2], red);
+    for (int k = 0; k < 2; ++k) {
+        VoxModel vm;
+        vm.sx = vm.sy = vm.sz = 1;
+        vm.m.assign(1, 1);
+        vm.pal[0] = k == 0 ? std::array<uint8_t, 4>{kNightEyeGreenRgb[0], kNightEyeGreenRgb[1], kNightEyeGreenRgb[2], 255}
+                           : std::array<uint8_t, 4>{kSparkRedCand[4][0], kSparkRedCand[4][1], kSparkRedCand[4][2], 255};
+        int sx = 0, sy = 0, sz = 0;
+        nightEyeModel_[k] = world_.addFlyerModel(vm, k == 0 ? "night eye (green)" : "night eye (red)", &sx, &sy, &sz, false, 0, false);
+    }
+    world_.forcedColour_.resize(forcedWas);
+    // AN EMISSIVE GREEN AS BRIGHT AS THE FIRE'S SPARKS ("like the torch fire voxels"): kSparkEmit's 5, in green
+    tracer_.addEmitter(green, Vec3(0.6f, kSparkEmit[0], 1.2f));
+    std::printf("  eyes     night eyes: green material %u (an emitter), the wolves' red the ember's %u%c", unsigned(green), unsigned(red), 10);
+}
+
+void ForestApp::tickNightEyes() {
+    if (nightEyeModel_[0] < 0) return;
+    const bool on = isNight() && !world_.levelOn();
+    if (!on) {
+        if (!nightEyesShown_) return;
+        for (int s = 0; s < kNightEyeSlots; ++s)
+            world_.publishProp(kNightEyeSlot0 + s, false, nightEyeModel_[0], 1, 1, 1, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        world_.flushFlyerInstances();
+        nightEyesShown_ = false;
+        return;
+    }
+    // the land's life: every walker, and the rabbits (the owl, a bird, keeps its own orange -- its eyes are sparks)
+    static std::vector<World::NightEye> eyes;
+    eyes.clear();
+    world_.nightEyes(kMarchSlot0, kMarchSlots, pos_, kNightEyeAnimals, &eyes);
+    world_.nightEyes(kBunnySlot0, kBunnySlots, pos_, kNightEyeAnimals, &eyes);
+    std::sort(eyes.begin(), eyes.end(), [](const World::NightEye &a, const World::NightEye &b) { return a.d2 < b.d2; });
+    if (int(eyes.size()) > kNightEyeAnimals) eyes.resize(size_t(kNightEyeAnimals));
+    for (int i = 0; i < kNightEyeAnimals; ++i)
+        for (int k = 0; k < 2; ++k) {
+            const int slot = kNightEyeSlot0 + 2 * i + k;
+            if (i >= int(eyes.size())) {
+                world_.publishProp(slot, false, nightEyeModel_[0], 1, 1, 1, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+                continue;
+            }
+            const World::NightEye &e = eyes[size_t(i)];
+            static const bool kEyeProbe = std::getenv("V2_EYE_PROBE") != nullptr;
+            if (kEyeProbe && k == 0 && e.slot >= kMarchSlot0 && e.slot < kMarchSlot0 + kMarchSlots) {
+                static std::vector<int> said;
+                const int mk = bunnies_.marchKindAt(e.slot - kMarchSlot0);
+                if (mk < kMarchKinds && std::find(said.begin(), said.end(), mk) == said.end()) {
+                    said.push_back(mk);
+                    std::printf("  eyeprobe %s: eyes %.0f%% up its height, %.0f%% back from the nose%c", kMarchSpec[mk].name,
+                                double(e.upFrac * 100.0f), double(e.fwdFrac * 100.0f), 10);
+                }
+            }
+            // THE WOLVES' EYES RED ("make the coyotes eyes at night an emmisive red" -- there are no coyotes; the
+            // wolves are the grey canids that read as one)
+            bool redEye = false;
+            if (e.slot >= kMarchSlot0 && e.slot < kMarchSlot0 + kMarchSlots) {
+                const int mk = bunnies_.marchKindAt(e.slot - kMarchSlot0);
+                redEye = mk == kMarchWolf || mk == kMarchWolfPup;
+            }
+            const float sc = e.size / VOXEL_M;   // (a cube half a voxel across, by the instance's own scale)
+            world_.publishProp(slot, true, nightEyeModel_[redEye ? 1 : 0], 1, 1, 1, e.eye[k], Vec3(sc, 0, 0), Vec3(0, sc, 0), Vec3(0, 0, sc),
+                               false);
+        }
+    world_.flushFlyerInstances();
+    nightEyesShown_ = true;
+}
+
+void ForestApp::loadCampfires() {
+    std::vector<VoxModel> fr;
+    if (!campfireFrames(&fr)) return;
+    for (size_t f = 0; f < fr.size(); ++f) {
+        const int m = world_.addFlyerModel(fr[f], "campfire frame " + std::to_string(f), &campSx_, &campSy_, &campSz_, false, 0);
+        if (m >= 0) campfireModels_.push_back(m);
+    }
+    std::printf("  campfire %zu flame frames, %d x %d x %d%c", campfireModels_.size(), campSx_, campSy_, campSz_, 10);
+}
+
+bool ForestApp::placeCampfire() {
+    const int t = held_.selected();
+    if (t < 0 || t >= held_.count() || std::string(held_.tool(t).name) != "campfire" || !held_.tool(t).carried) return false;
+    if (campfireModels_.empty()) return false;
+    const Vec3 eye = player_.eyePosition(), dir = forward();
+    const Swing sw = swingRay(wideWalkWorld(8.0f), eye, dir);
+    if (!sw.hit || sw.kind != Swing::Ground) {
+        parrotNote_ = "aim at the ground to set the campfire down";
+        parrotNoteAtMs_ = simMs_;
+        return true;   // (the click was the campfire's, even refused)
+    }
+    Campfire c;
+    c.wx = (clip_.ok ? clip_.originX : 0.0) + double(sw.point.x);
+    c.wz = (clip_.ok ? clip_.originZ : 0.0) + double(sw.point.z);
+    c.y = walkGroundM(walkWorld(), sw.point.x, sw.point.z);   // ON the ground: nothing floats
+    c.turn = int(std::lround(yaw_ / 90.0f)) & 3;              // squared to the way you face
+    if (int(campfires_.size()) >= kCampfireSlots) campfires_.erase(campfires_.begin());   // (the oldest goes out)
+    campfires_.push_back(c);
+    held_.stow(t);   // used up: craft another for the next one
+    for (int i = 0; i < held_.count(); ++i)
+        if (held_.tool(i).bare >= 0) held_.select(i);
+    campFrame_ = -1;   // (drawn this frame)
+    std::printf("v2: campfire set down at world (%.1f, %.1f, %.1f) -- %zu burning%c", c.wx, double(c.y), c.wz, campfires_.size(), 10);
+    std::fflush(stdout);
+    return true;
+}
+
+void ForestApp::tickCampfires() {
+    if (campfireModels_.empty()) return;
+    const int n = int(campfires_.size());
+    const int f = int(std::fmod(simMs_ / kCampFrameMs, double(campfireModels_.size())));
+    if (f == campFrame_ && n == campShown_) return;   // (nothing new to draw: a flush a slot is a frame's cost)
+    campFrame_ = f;
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    for (int i = 0; i < kCampfireSlots; ++i) {
+        if (i < n) {
+            const Campfire &c = campfires_[size_t(i)];
+            const Vec3 r(kC[c.turn], 0.0f, kS[c.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[c.turn], 0.0f, kC[c.turn]);
+            // its bottom row ONE VOXEL into the ground, so no rounding shows daylight under the logs
+            const Vec3 mid(float(c.wx - ox), c.y + 0.5f * float(campSy_) * VOXEL_M - VOXEL_M, float(c.wz - oz));
+            world_.publishProp(kCampfireSlot0 + i, true, campfireModels_[size_t(f)], campSx_, campSy_, campSz_, mid, r, u, in);
+        } else if (i < campShown_) {
+            world_.publishProp(kCampfireSlot0 + i, false, campfireModels_[0], campSx_, campSy_, campSz_, pos_, Vec3(1, 0, 0),
+                               Vec3(0, 1, 0), Vec3(0, 0, 1));
+        }
+    }
+    campShown_ = n;
+}
+
 struct Craftable {
     const char *tool;
     const char *label;
@@ -1723,19 +1945,38 @@ struct Craftable {
 };
 static const Craftable kCraftables[] = {
     // (user 2026-10-12: "make the steak cost 1 kb. make the stone tools/weapons cost 1 mb" -- a weapon 1 mb in all,
-    //  600 kb of its main kind and 400 kb of the other; then "make the stone tools cost 1 mb each of each material")
-    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {1000000u, 1000000u, 0u}},
-    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {1000000u, 1000000u, 0u}},
-    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {1000000u, 1000000u, 0u}},
-    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {1000000u, 1000000u, 0u}},
+    //  600 kb of its main kind and 400 kb of the other; then "make the stone tools cost 1 mb each of each material";
+    //  then 2026-10-13: "make the crafting cost of the stone tools/weapons... cost 500 kb of wood and 10 kb of stone"
+    //  -> "make the stone cost just 1 kb. make the wood cost 100 kb") -> "make it cost 100 stone bits and keep the wood the same"
+    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
+    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
+    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
+    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
     // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12); the guns are off the showcase ("remove the guns from
     // the crafting menu from now")
     {"bow", "bow", {kVkWood, kVkString, -1}, {1000u, 1000u, 0u}},
     {"steak", "steak", {kVkMeat, -1, -1}, {1000u, 0u, 0u}},
+    // THE CAMPFIRE (user 2026-10-13: "put the campfire in the e menu. make it cost 1 mb of wood voxels") -- the user's
+    // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
+    {"campfire", "campfire", {kVkWood, -1, -1}, {1000000u, 0u, 0u}},
 };
 static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
 
-// EACH ITEM'S MODEL: the held tool's own .vox again, as a flyer (it floats in the world, not in the hand)
+// EACH ITEM'S MODEL: the held tool's own .vox again, as a flyer (it floats in the world, not in the hand) --
+// THE BOW SHOWS ITS "base" PIECE ONLY (user 2026-10-13: "get the file called base within the bow vox file and put it
+// in the crafting menu"): bow/base.vox is a node named "base" (model 0, 2x9x9), the arrow and the seven draw frames,
+// and composed whole (voxLoad) all nine lay on top of one another
+static bool craftShowVox(const Craftable &c, const std::string &path, VoxModel *vm, std::string *err) {
+    if (std::string(c.tool) == "campfire") return campfireVox(vm);   // (its log base and the first flame, not all ten frames)
+    if (std::string(c.tool) != "bow") return voxLoad(path, vm, err);
+    std::vector<VoxModel> all;
+    if (!voxLoadAll(path, &all, err) || all.empty()) return false;
+    *vm = std::move(all[0]);
+    return true;
+}
+static bool gCraftBowIsBase = false;   // set by a load that ran this code; a running game's boot did not (tickCraft)
+static bool gCraftBowTabled = false;
+
 void ForestApp::loadCraftItems() {
     craftShow_.assign(size_t(kCraftableN), CraftShow{});
     int n = 0;
@@ -1746,11 +1987,38 @@ void ForestApp::loadCraftItems() {
         if (s.tool < 0) continue;
         VoxModel vm;
         std::string err;
-        if (!voxLoad(held_.tool(s.tool).path, &vm, &err)) continue;
+        if (!craftShowVox(kCraftables[c], held_.tool(s.tool).path, &vm, &err)) continue;
         s.model = world_.addFlyerModel(vm, std::string("craft ") + kCraftables[c].tool, &s.sx, &s.sy, &s.sz, false, 0);
         n += s.model >= 0;
     }
+    gCraftBowIsBase = true;
     std::printf("  craft    %d of %d items on show\n", n, kCraftableN);
+}
+
+// ...AND INTO A RUNNING GAME, once: the bow's composed model is swapped for the base piece (the old one's GPU memory
+// given back -- nothing else wears it)
+template <class Show>   // (ForestApp::CraftShow, which is private -- deduced, it is never named here)
+static void craftBowBaseLive(World &world, HeldItem &held, std::vector<Show> &show) {
+    if (gCraftBowIsBase) return;
+    gCraftBowIsBase = true;
+    for (int c = 0; c < kCraftableN && c < int(show.size()); ++c) {
+        auto &s = show[size_t(c)];
+        if (std::string(kCraftables[c].tool) != "bow" || s.tool < 0 || s.model < 0) continue;
+        VoxModel vm;
+        std::string err;
+        int sx = 0, sy = 0, sz = 0;
+        if (!craftShowVox(kCraftables[c], held.tool(s.tool).path, &vm, &err)) return;
+        const int m = world.addFlyerModel(vm, "craft bow (base)", &sx, &sy, &sz, false, 0);
+        if (m < 0) return;
+        world.releaseFlyerModel(s.model);
+        s.model = m, s.sx = sx, s.sy = sy, s.sz = sz;
+        // ...AND ITS COLOUR TABLE: the palette is full, so its colours are PRIVATE, and a model born after the load's
+        // assignModelTables keeps matBase 0 and reads them out of the wood's table -- reds (user 2026-10-13: "the bows
+        // color pallete is messed up"). Idempotent; it uploads.
+        world.assignModelTables();
+        std::printf("live: the crafting menu's bow is its base piece now (%dx%dx%d)\n", sx, sy, sz);
+        std::fflush(stdout);
+    }
 }
 
 // HOW FAST THE SHOWCASE TURNS, radians a second -- the item and the cost voxels under it alike. 0.45, down from 0.7:
@@ -1821,7 +2089,7 @@ bool ForestApp::craftMake() {
     }
     if (!craftAffordable(world_, c)) {
         craftDenyMs_ = simMs_;
-        toolSfx_.uiHover();
+        toolSfx_.craftDenied();   // (the tool flashes red with it)
         return false;
     }
     for (int j = 0; j < 3; ++j)
@@ -1833,6 +2101,14 @@ bool ForestApp::craftMake() {
     gCraftAbsorb.t0 = simMs_, gCraftAbsorb.item = craftItem_, gCraftAbsorb.from = gCraftItemAt, gCraftAbsorb.landed = false;
     std::printf("v2: crafted a %s\n", c.tool);
     std::fflush(stdout);
+    // THE FIRST STONE TOOL IS A DISCOVERY (user 2026-10-13: "when the player makes a stone tool/weapon, give the
+    // discovery advancement with the 8bit jingle and call it stone age"): anything made with stone in it -- the
+    // banner and v1's jingle (unlockAch), once
+    for (int j = 0; j < 3; ++j)
+        if (c.kind[j] == kVkStone) {
+            unlockAch("stone_age", "stone age");
+            break;
+        }
     saveVoxMem();
     return true;
 }
@@ -1870,10 +2146,16 @@ void ForestApp::saveVoxMem() const {
 }
 
 void ForestApp::tickCraft(float dt) {
+    craftBowBaseLive(world_, held_, craftShow_);
+    if (!gCraftBowTabled) {   // the running game's bow, swapped in before its table was given (see craftBowBaseLive)
+        gCraftBowTabled = true;
+        world_.assignModelTables();
+    }
     if (craftOpen_ && pauseOpen_) setCraftOpen(false);   // the ESC menu takes the space in front of you
     craftClock_ += dt;
-    // THE SHOWCASE GOES WITH THE CAMERA, as the voxel bar under it does -- SHIFT pins it (see menusHeld)
-    if (craftOpen_ && !menusHeld()) {
+    // THE SHOWCASE GOES WITH THE CAMERA, as the voxel bar under it does -- always: NO SHIFT pin (user 2026-10-13:
+    // "remove the shift mechanic from the e menu")
+    if (craftOpen_) {
         craftFlat_ = forward();
         craftRight_ = camRight();
     }
@@ -1901,8 +2183,7 @@ void ForestApp::tickCraft(float dt) {
     if (cr)
         for (int j = 0; j < 3; ++j)
             if (cr->kind[j] >= 0) bar[nb++] = j;
-    // (in the showcase's own frame -- the camera's, unless SHIFT holds it: the row stays put with the item, user
-    //  2026-10-12: "when pressing shift, have the bottom row voxels stay put, like the esc menu and crafting items")
+    // (in the showcase's own frame -- the camera's: the row goes with the item)
     const Vec3 F = craftOpen_ ? craftFlat_ : forward(), R = craftOpen_ ? craftRight_ : camRight(), U = craftOpen_ ? up : camUp();
     const Vec3 barMid = pos_ + F * kVoxBarReachM - U * kVoxBarDropM;
     for (int j = 0; j < nb; ++j) {
@@ -1954,12 +2235,30 @@ void ForestApp::tickCraft(float dt) {
                 gCraftAbsorb.landed = true;
                 toolSfx_.pickedUp();   // the pick-up's sound, as it reaches you
             }
-            world_.publishCraftItem(true, s.model, s.sx, s.sy, s.sz, c, r, iu, in);
+            // THE CAMPFIRE BURNS ON THE SHOWCASE TOO (user 2026-10-13: "also make the campfire animate in the e menu"): its
+            // ten flame frames (campfireModels_, one box with the item's) at a placed one's pace
+            int shown = s.model;
+            if (std::string(cr->tool) == "campfire" && !campfireModels_.empty() && campSx_ == s.sx && campSy_ == s.sy && campSz_ == s.sz)
+                shown = campfireModels_[size_t(int(std::fmod(simMs_ / kCampFrameMs, double(campfireModels_.size()))))];
+            static bool campSaid = false;   // (once: whether it burns there, or why not)
+            if (!campSaid && std::string(cr->tool) == "campfire") {
+                campSaid = true;
+                std::printf("v2: campfire on the showcase: %s (%zu frames, %dx%dx%d vs %dx%dx%d)%c",
+                            shown != s.model ? "burning" : "STILL", campfireModels_.size(), campSx_, campSy_, campSz_, s.sx, s.sy, s.sz, 10);
+            }
+            world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r, iu, in);
         }
         // ...AND RED, BRIEFLY, WITHOUT THE BITS (user 2026-10-12: "if the player does not have the right amount of
         // bits, the item will flash a solid red brefly")
         const double since = simMs_ - craftDenyMs_;
-        world_.setCraftItemHurt(since < 350.0 ? 0.02f : 0.0f);   // (any hurt is the red surface; this little is no glow)   // SOLID red for a third of a second: the surface red, the glow low (pink when blown out)
+        const float red = since < 350.0 ? 0.02f : 0.0f;
+        world_.setCraftItemHurt(red);   // (any hurt is the red surface; this little is no glow)   // SOLID red for a third of a second: the surface red, the glow low (pink when blown out)
+        // ...AND THE VOXEL UNDER IT THAT IS SHORT, red with it (user 2026-10-13: "if the voxel store at the bottom doesnt
+        // have enough voxels, make it turn red like the object itself. but only for the voxel that doesnt have enough")
+        for (int j = 0; j < kCraftVoxSlots - kCraftSlots; ++j) {
+            const bool short_ = j < nb && world_.voxMem(cr->kind[bar[j]]) < cr->bits[bar[j]];
+            world_.setCraftBarHurt(j, short_ ? red : 0.0f);
+        }
         // (the steak's words over its TILTED top -- its long side leans up by the 45 degrees, user 2026-10-12: "raise
         //  the steak text up a little")
         const bool steak = std::string(cr->tool) == "steak";

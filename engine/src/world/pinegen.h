@@ -88,7 +88,7 @@
 //   41 red fir      symmetric spire                             40.0 m  121 x 115 x 400
 //   42 red fir      narrow snow-shedding column                 46.0 m   87 x  83 x 460
 //   43 red fir      spike top over a new leader, wolf lichen    50.0 m  131 x 117 x 500
-//   44 red fir      snow-broken, candelabra of leaders          36.0 m  123 x 111 x 360
+//   44 red fir      open crown, wolf lichen                     36.0 m  117 x 107 x 360
 //   45 red fir      dense full crown, upright cones             22.0 m   89 x  83 x 220
 //   46 red fir      one-sided, broken limbs                     33.0 m   99 x  79 x 330
 //   47 hemlock      classic nodding leader                      26.0 m   93 x  89 x 260
@@ -844,7 +844,9 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgRedFir, 40.0f, 0.3f, 0.95f, kPgSpire, kPgCones, "symmetric spire"},
     {kPgRedFir, 46.0f, 0.19f, 0.95f, kPgColumn, 0, "narrow snow-shedding column"},
     {kPgRedFir, 50.0f, 0.26f, 0.9f, kPgColumn, kPgSpike | kPgLichen, "spike top over a new leader, wolf lichen"},
-    {kPgRedFir, 36.0f, 0.34f, 0.9f, kPgOpen, kPgCandelabra | kPgLichen, "snow-broken, candelabra of leaders"},
+    // (NO CANDELABRA, user 2026-10-13: "theres a tree with weird legs artifacts coming out the top of the tree ...
+    //  remove those springs" -- its five leaders rose bare and thin, a third again over the crown)
+    {kPgRedFir, 36.0f, 0.34f, 0.9f, kPgOpen, kPgLichen, "open crown, wolf lichen"},
     {kPgRedFir, 22.0f, 0.4f, 0.95f, kPgFull, kPgDense | kPgCones, "dense full crown, upright cones"},
     {kPgRedFir, 33.0f, 0.3f, 0.8f, kPgSpire, kPgOneSide | kPgLichen | kPgSnags, "one-sided, broken limbs"},
     // -- mountain hemlock: 47..49 ------------------------------------------------------

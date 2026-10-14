@@ -62,7 +62,9 @@ void World::setFlyerInstance(int slot, int model, const float *m, float tx, floa
     // METRES here, not voxels: a flyer is meshed at VOXEL_M so its object
     // space already is metres and its transform is a turn and a fade. See
     // addFlyerModel for why, and place() for what the half-box is for.
-    place(idx, ok ? m : kI, tx, ty, tz, kMaskWorld, ok,
+    const uint8_t fm = (playerBodyShadowOnly && slot >= kPlayerBodySlot0 && slot < kPlayerBodySlot0 + kPlayerBodySlots)
+                           ? kMaskShadow : kMaskWorld;   // (first person: the body's shadow only -- kMaskShadow)
+    place(idx, ok ? m : kI, tx, ty, tz, fm, ok,
           0.5f * float(flyers_[mi].sx) * VOXEL_M, 0.5f * float(flyers_[mi].sy) * VOXEL_M,
           0.5f * float(flyers_[mi].sz) * VOXEL_M, true, ok ? anchor : nullptr);
     instanceDescs_[idx].accelerationStructure = flyers_[mi].blas.as->getGpuAddress();
@@ -678,9 +680,12 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
         }
     // severed=false: an animal is not the static world, and these are
     // already its pieces -- the soft branch breaks them, not the clock.
-    const int got = spawnDebris(ph, cp.cube, cp.m, cp.mid, cp.vel, cp.spin, nowMs, cp.yaw, nullptr,
-                                cp.takesAs, meat ? kFellLootReachM : kAbsorbAnywhere, meat ? (marbled ? shadeBase : meatBase) : cp.matBase,
-                                /*severed=*/false);
+    // ...AND THE MEAT IS BUILT AS A TREE'S PIECE IS (user 2026-10-13: "model the mechanics after them? there really
+    // should be one shared physics system across the game"): makeLooseBody's boxes off its own voxels, not a hull --
+    // a hull of a thin slab cooked to nothing and rolled on its rim -- with the pop as its birth velocity
+    const int got = meat ? spawnLootBody(ph, cp, marbled ? shadeBase : meatBase, nowMs)
+                         : spawnDebris(ph, cp.cube, cp.m, cp.mid, cp.vel, cp.spin, nowMs, cp.yaw, nullptr, cp.takesAs, kAbsorbAnywhere,
+                                       cp.matBase, /*severed=*/false);
     pieceWindow_ = -1;
     // the queue's hold on the corpse's window: gone with its last piece
     if (cp.win >= 0) {
@@ -701,12 +706,17 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
     // player seems to absorb the life when it breaks into chunks". This
     // is what that flag is for.
     if (meat) {
-        // ...LYING UNTIL IT IS TAKEN: no red flash (hurtT0 -- the glow), no sinking away, no breaking, half an hour
-        // on the ground, and pocketable like the tree's chunks
+        // ...A FELLED TREE'S PIECE IN EVERY WAY BUT THE POP (user 2026-10-13: "give the red meat chunks from the life
+        // the exact same mechanics as the tree when it falls and breaks into peices. the only difference I believe is
+        // how the chunks "pop" up when killing life. keep that feature"): loot, the tree's reach, its life, no
+        // breaking -- as shatterFelled's pieces. No red flash (hurtT0), no sinking away. A tree's pieces are born on
+        // the ground, so the wait before a meat piece comes to you starts when it LANDS (restT0, set by updateDebris)
         Debris &d = debris_[size_t(got)];
         d.meat = true;
+        d.loot = true;
+        d.absorbR = kFellLootReachM;
+        d.lifeMs = kFelledLifeMs;
         d.noBreak = true;
-        d.lifeMs = 30.0 * 60.0 * 1000.0;
         d.hurtT0 = -1e9;
         d.sinkT0 = -1e9;
         d.restT0 = -1e9;
@@ -724,6 +734,91 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
     debris_[got].sinkT0 = -1e9;
     debris_[got].restT0 = -1e9;
     return got;
+}
+
+// A KILL'S MEAT AS A TREE'S PIECE (see spawnCorpsePiece): the cube trimmed to its voxels, a makeLooseBody at the
+// cube's middle wearing the animal's heading, its pop for a velocity, and the corpse's one shared window (or none)
+int World::spawnLootBody(Physics &ph, CorpsePiece &cp, uint32_t matBase, double nowMs) {
+    const int n = cp.m;
+    if (n < 1 || cp.cube.size() != size_t(n) * size_t(n) * size_t(n)) return -1;
+    int slot = -1;
+    for (int i = 0; i < kDebrisInstances; ++i)
+        if (!debris_[i].live) { slot = i; break; }
+    if (slot < 0) return -1;
+    auto at = [&](int x, int y, int z) { return size_t(x) + size_t(z) * size_t(n) + size_t(y) * size_t(n) * size_t(n); };
+    int x0 = n, x1 = -1, y0 = n, y1 = -1, z0 = n, z1 = -1;
+    for (int y = 0; y < n; ++y)
+        for (int z = 0; z < n; ++z)
+            for (int x = 0; x < n; ++x)
+                if (cp.cube[at(x, y, z)] != mat::AIR)
+                    x0 = mini(x0, x), x1 = maxi(x1, x), y0 = mini(y0, y), y1 = maxi(y1, y), z0 = mini(z0, z), z1 = maxi(z1, z);
+    if (x1 < 0) return -1;
+    const int tx = x1 - x0 + 1, ty = y1 - y0 + 1, tz = z1 - z0 + 1;
+    std::vector<uint8_t> trimmed(size_t(tx) * size_t(ty) * size_t(tz), mat::AIR);
+    for (int y = 0; y < ty; ++y)
+        for (int z = 0; z < tz; ++z)
+            for (int x = 0; x < tx; ++x)
+                trimmed[size_t(x) + size_t(z) * size_t(tx) + size_t(y) * size_t(tx) * size_t(tz)] = cp.cube[at(x + x0, y + y0, z + z0)];
+    // the cube's middle is cp.mid and it wears the heading (spawnPiece's frame); the trimmed box's corner from it
+    const Vec3 corner{(float(x0) - 0.5f * float(n)) * VOXEL_M, (float(y0) - 0.5f * float(n)) * VOXEL_M,
+                      (float(z0) - 0.5f * float(n)) * VOXEL_M};
+    const float q[4] = {0.0f, std::sin(cp.yaw * 0.5f), 0.0f, std::cos(cp.yaw * 0.5f)};
+    if (!makeLooseBody(ph, slot, std::move(trimmed), tx, ty, tz, corner, cp.mid, q, cp.vel, cp.spin, /*felled=*/false,
+                       /*scenery=*/false, cp.takesAs, float3{1.0f, 1.0f, 1.0f}, nowMs, nowMs, /*withWindow=*/false))
+        return -1;
+    Debris &d = debris_[size_t(slot)];
+    d.matBase = matBase;
+    d.voxSolid = d.voxels;
+    // the corpse's window, shared as spawnPiece shares it -- or none (-2), or its own
+    const auto cw = cp.win >= 0 ? winShared_.find(cp.win) : winShared_.end();
+    if (cp.win == -2) {
+        d.window = -1;
+        d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};
+    } else if (cw != winShared_.end()) {
+        ++winRefs_[cp.win];
+        d.window = cp.win;
+        d.winLo = cw->second.lo;
+        d.winHi = cw->second.hi;
+    } else if (d.longBody) {
+        d.winLo = Vec3{d.pos.x - d.halfM[0] - kStaticPadM, d.pos.y - d.halfM[1] - kStaticPadM, d.pos.z - d.halfM[2] - kStaticPadM};
+        d.winHi = Vec3{d.pos.x + d.halfM[0] + kStaticPadM, d.pos.y + d.halfM[1] + kStaticPadM, d.pos.z + d.halfM[2] + kStaticPadM};
+        d.window = buildSolidWindow(ph, d.winLo, d.winHi, false, /*reachGround=*/true, &d.winLo);
+    } else {
+        d.window = buildWindow(ph, d.pos);
+        d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};
+    }
+    d.winCentre = d.pos;
+    debrisDirty_ = true;
+    return slot;
+}
+
+bool World::shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, double nowMs) {
+    if (model < 0 || model >= int(flyers_.size())) return false;
+    const HeldModel &wm = flyers_[size_t(model)];
+    VoxAsset a = toWorldWhole(vm);
+    if (a.sx != wm.sx || a.sy != wm.sy || a.sz != wm.sz || wm.ids.size() < 256) return false;
+    for (uint8_t &v : a.a) v = v == 0 ? uint8_t(mat::AIR) : wm.ids[v];   // (its entries, as its drawn model means them)
+    int slot = -1;
+    for (int i = 0; i < kDebrisInstances; ++i)
+        if (!debris_[i].live) { slot = i; break; }
+    if (slot < 0) return false;
+    // the slot's corner and quarter turn (TreeStream::fill): model +x is (c, -s), +z (s, c) -- a turn about y
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const float c = kC[turn & 3], s = kS[turn & 3];
+    const float hx = 0.5f * float(a.sx) * VOXEL_M, hy = 0.5f * float(a.sy) * VOXEL_M, hz = 0.5f * float(a.sz) * VOXEL_M;
+    const Vec3 mid{tx + c * hx + s * hz, baseY + hy, tz - s * hx + c * hz};
+    const float th = float(turn & 3) * 1.57079633f;
+    const float q[4] = {0.0f, std::sin(0.5f * th), 0.0f, std::cos(0.5f * th)};
+    const int sx = a.sx, sy = a.sy, sz = a.sz;
+    if (!makeLooseBody(ph, slot, std::move(a.a), sx, sy, sz, Vec3{-hx, -hy, -hz}, mid, q, Vec3{0, 0, 0}, Vec3{0, 0, 0},
+                       /*felled=*/true, /*scenery=*/false, kDebrisWood, float3{1.0f, 1.0f, 1.0f}, nowMs, nowMs))
+        return false;
+    Debris &d = debris_[size_t(slot)];
+    d.matBase = wm.matBase;
+    d.breakNow = true;      // no five seconds: it comes apart on the blow (a stump's rule)
+    d.chunkVox = 24;        // ~10 pieces of a web's ~220 silk voxels
+    debrisDirty_ = true;
+    return true;
 }
 
 void World::pumpCorpse(Physics &ph, double nowMs) {
@@ -1134,6 +1229,9 @@ void World::retireDebris(Physics &ph, int slot) {
     // impossible rather than merely unlikely.
     d.loot = false;
     d.noBreak = false;
+    // ...AND WHAT THE VOXEL MEMORY TAKES IT AS (2026-10-13): a dirt chip born in the slot a kill's meat had just left
+    // was taken as meat (V2_VOXMEM_LOG caught the same leak with a web's silk)
+    d.meat = false;
     // ...and the piece size with them, or a slot that had held a felled
     // oak would break the next chip of rock into the oak's chunks.
     d.chunkVox = 0;
@@ -1225,9 +1323,43 @@ void World::retireDebris(Physics &ph, int slot) {
     debrisDirty_ = true;
 }
 
+// THE TOOL'S SHADOW IN THE BODY'S FIST (user 2026-10-13: "the hand held objects/hand does not match the shadow ...
+// make the shadows correctly in relation to the players body. when it comes to the hand, leave it out of the
+// shadow"): in first person the drawn tool is bolted to the CAMERA, so its shadow fell in front of the body, cut off
+// from it. The shader's shadow rays no longer see MASK_HELD (traceOccluded), and this copy -- posed in the body's
+// right fist by app_frame's heldInFist -- casts it instead: kMaskShadow, as the first-person body's own pieces, in
+// the body's spare flyer slot (15 parts and a spare). The empty hand has no copy: the body's own arm is the arm.
+// Set by app_frame before each setHeldInstance; file scope so a live reload could add it.
+float gHeldFistM[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+float gHeldFistT[3] = {0, 0, 0};
+bool gHeldFistOn = false;
+static bool gHeldFistWas = false;
+
 void World::setHeldInstance(int model, const float *m, float tx, float ty, float tz, bool show, bool inWorld) {
     if (held_.empty() || !tlas_ || instanceDescs_.empty()) return;
     if (model < 0 || model >= int(held_.size())) show = false;
+    {
+        const bool on = gHeldFistOn && show && !inWorld;
+        const int fs = kPlayerBodySlot0 + kPlayerBodySlots - 1;
+        const size_t fi = size_t(flyerBase_ + fs);
+        if ((on || gHeldFistWas) && flyerBase_ >= 0 && fs < kFlyerInstances && fi < instanceDescs_.size()) {
+            const size_t fm = size_t(model >= 0 && model < int(held_.size()) ? model : 0);
+            place(fi, gHeldFistM, gHeldFistT[0], gHeldFistT[1], gHeldFistT[2], kMaskShadow, on,
+                  0.5f * float(held_[fm].sx), 0.5f * float(held_[fm].sy), 0.5f * float(held_[fm].sz));
+            instanceDescs_[fi].accelerationStructure = held_[fm].blas.as->getGpuAddress();
+            instanceInfos_[fi].triOffset = held_[fm].tri;
+            instanceInfos_[fi].matBase = held_[fm].matBase;
+            instanceInfos_[fi].flap = float3(0.0f, 0.0f, 0.0f);
+            instanceInfos_[fi].flapPad = 0.0f;
+            instanceInfos_[fi].treeFlags = 0u;
+            flyerModel_[size_t(fs)] = int16_t(-1);   // not a flyers_ model: nothing may hit-test it as one
+            flyerR_[size_t(fs)] = 0.0f;
+            flyerMid_[size_t(fs)] = Vec3{0, 0, 0};
+            flyerHalf_[size_t(fs)] = Vec3{0, 0, 0};
+            flyersDirty_ = true;   // (app_frame flushes the band again after this)
+        }
+        gHeldFistWas = on;
+    }
 
     // NO MOTION TRACKED FOR THE TOOL, and that is not an omission: it is
     // bolted to the camera, so its world point moves with the eye while its

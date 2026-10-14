@@ -358,6 +358,9 @@ class TriPool {
 constexpr uint8_t kMaskWorld = 0x01;
 constexpr uint8_t kMaskHeld = 0x02;
 constexpr uint8_t kMaskGround = 0x04;   // world/groundmesh.h
+// SEEN BY SHADOW AND BOUNCE RAYS, NOT THE CAMERA'S (user 2026-10-12: "I cant see my character shadow in first
+// person"): the player's body in first person -- its shadow on the ground, the eye inside its head unseen
+constexpr uint8_t kMaskShadow = 0x08;
 
 // HOW MANY SHAFTS CAN BE IN THE AIR, as instances the structure reserves. It
 // is here rather than in render/arrows.h because the STRUCTURE is what the
@@ -650,10 +653,28 @@ constexpr int kCraftVoxSlots = kCraftSlots + 3;
 // tools/bake_player.py, drawn by player/playerbody.h. Last of all, after the crafting voxels, so nothing before
 // it moves; past the eagles, so lifehit never takes it for an animal.
 constexpr int kPlayerBodySlots = 16;   // the rigid limbs, one a part (15) and a spare
+// THE DISCOVERY'S TROPHY (user 2026-10-13: "display trophy.vox above the discovery advancement ... have the trophy slowly
+// rotate like the objects on the e menu") -- one slot, last of all, so nothing before it moves. See World::publishTrophy.
+constexpr int kTrophySlots = 1;
+// PLACED CAMPFIRES (user 2026-10-13: make it placeable, its flame animating) -- in the flyer band, past the trophy, so
+// their spark-coloured flames glow (only a flyer's emitters do) and lifehit never takes one for an animal
+constexpr int kCampfireSlots = 8;
+// THE LIFE'S EYES AT NIGHT (user 2026-10-13: "at night make all the lifes eye glow green. an emmisive green like the torch
+// fire voxels" / "dont add eyes during the day" / "make the coyotes eyes at night an emmisive red" / "keep the owl orange"):
+// two small glowing cubes on each land animal's head, the nearest kNightEyeAnimals, after dark only. See nightEyes.
+constexpr int kNightEyeAnimals = 32;
+constexpr int kNightEyeSlots = 2 * kNightEyeAnimals;
+inline constexpr uint8_t kNightEyeGreenRgb[3] = {70, 255, 120};   // its reserved colour (behaviourMtl(4) -- an emitter)
+// THE SPIDERS ON THEIR WEBS (user 2026-10-13: "the spider has an animation. play the animtaion. have the spider move
+// around the web"): the nearest kSpiderMax webs' spiders, two parts each (body, leg) -- ForestApp::tickSpiders. Last of
+// all, after the night eyes, so nothing before them moves.
+constexpr int kSpiderMax = 16;
+constexpr int kSpiderSlots = 2 * kSpiderMax;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
-                                kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots;
+                                kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
+                                kCampfireSlots + kNightEyeSlots + kSpiderSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -667,6 +688,10 @@ constexpr int kSliderSlot0 = kEagleSlot0 + kEagleSlots;
 constexpr int kSwitchSlot0 = kSliderSlot0 + kSliderSlots;
 constexpr int kCraftVoxSlot0 = kSwitchSlot0 + kSwitchSlots;
 constexpr int kPlayerBodySlot0 = kCraftVoxSlot0 + kCraftVoxSlots;
+constexpr int kTrophySlot0 = kPlayerBodySlot0 + kPlayerBodySlots;
+constexpr int kCampfireSlot0 = kTrophySlot0 + kTrophySlots;
+constexpr int kNightEyeSlot0 = kCampfireSlot0 + kCampfireSlots;
+constexpr int kSpiderSlot0 = kNightEyeSlot0 + kNightEyeSlots;
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
 
@@ -1679,6 +1704,12 @@ constexpr int kFellChunkSpanWood = 11;
 // double the absorption distance"; see kPickupM). A chip cut by a tool keeps
 // kAbsorbAnywhere, because swinging a tool puts you beside what you hit.
 constexpr float kFellLootReachM = 5.2f;
+// ...AND A KILL'S MEAT IS WALKED ONTO (user 2026-10-12: "currently when killing life, the red chunks are
+// dissapearing?"): at the felled tree's 5.2 m every piece of a kill made from beside it flew into the player half a
+// second later -- the chunks "disappeared" before they had landed. A meat piece is taken only once it lies still on
+// the ground, the player has been out of this reach since it was born (Debris::meatLeft, the drops' leaveFirst rule),
+// and they then come within it.
+constexpr float kMeatReachM = 2.0f;
 // ...AND HOW MANY SLOTS ARE HELD BACK FROM THE BREAK. A tree takes every slot
 // it is offered, and a world in which nothing else can be cut loose until the
 // pieces are collected is a world where the NOTHING FLOATS rule quietly stops
@@ -2104,6 +2135,7 @@ static_assert(v2::VoxelTerrain::kWaveVoxMaxDefault == 0,
               "the water lid is back; the tracer assumes there is none");
 static_assert(kMaskHeld == uint8_t(MASK_HELD), "ray masks disagree with the shader");
 static_assert(kMaskGround == uint8_t(MASK_GROUND), "ray masks disagree with the shader");
+static_assert(kMaskShadow == uint8_t(MASK_SHADOW), "ray masks disagree with the shader");
 
 // ---------------------------------------------------------------------------
 // THE STAGING RING (2026-09-27): chunk vertices and indices go up through one
@@ -3670,6 +3702,8 @@ class World {
     // anything. See place().
     // `zSweep` true reads `flap` as a sweep along the model's own Z instead of
     // a rise along world Y -- see V6Instance::treeFlags.
+    // the player's body slots (kPlayerBodySlot0..) as kMaskShadow -- first person: a shadow, no body in view
+    bool playerBodyShadowOnly = false;
     void setFlyerInstance(int slot, int model, const float *m, float tx, float ty, float tz,
                           const float *flap, bool show, const float *spin = nullptr,
                           const float *anchor = nullptr, bool zSweep = false);
@@ -3933,6 +3967,7 @@ class World {
     static constexpr double kCorpseBudgetMs = 2.5;
     static constexpr int kCorpseMinPerFrame = 6;
     int spawnCorpsePiece(Physics &ph, CorpsePiece &p, double nowMs);
+    int spawnLootBody(Physics &ph, CorpsePiece &p, uint32_t matBase, double nowMs);   // a kill's meat, as a tree's piece
     void pumpCorpse(Physics &ph, double nowMs);
 
     // -----------------------------------------------------------------------
@@ -4096,6 +4131,12 @@ class World {
     // -----------------------------------------------------------------------
     static constexpr double kFreezeAfterMs = 1000.0;
     static constexpr float kFreezeLin = 0.15f;   // m/s -- slower than this is "still"
+    static constexpr double kRestMs = 300.0;      // ...for this long, on support: it rests (updateDebris -- every loose body)
+    // a body turning in place: its angular damping (updateDebris). 20, not 4 (user 2026-10-13: "the rock that gets
+    // seperated from the base is rocking too. can you completely remove this rocking effect from unstatic objects"):
+    // at 4 a piece balanced on an edge kept rocking for two seconds, gravity re-pushing it each swing; at 20 a swing
+    // is gone in a fifth of a second. A body really rolling (0.4 m/s or more along) keeps its spin.
+    static constexpr float kBrakeAngDamp = 20.0f;
     static constexpr float kFreezeAng = 0.30f;   // rad/s
     static constexpr float kThawPadM = 1.5f;     // a stack's worth above what changed
     // ...and a loose piece's: ONE VOXEL. A change that takes its floor
@@ -4736,7 +4777,9 @@ class World {
                        bool withWindow = true,
                        // THE COLLIDER'S FIRST CELL. kFellCellM for everything cut
                        // out of a tree; spawnCutPlant starts at one voxel.
-                       float cell0 = kFellCellM);
+                       float cell0 = kFellCellM,
+                       // ...AND A SKIN off every box, metres (a boulder's piece: see finishStreamFell)
+                       float skinM = 0.0f);
 
     // =======================================================================
     // A FELLED TREE BREAKS WHEN IT LANDS, AND THE PIECES ARE LOOT.
@@ -5574,7 +5617,24 @@ class World {
     // similar to how the tree chunks work"): a shattered animal's pieces (spawnCorpsePiece) are its meat -- solid
     // meat red, the voxel memory's own meat voxel's material and table (meatMaterial), lying where they land until
     // taken within the felled tree's reach (kFellLootReachM) into the memory as meat (creditAbsorbed).
-    bool meatMaterial(uint8_t *id, uint32_t *matBase) const;
+    bool meatMaterial(uint8_t *id, uint32_t *matBase) const { return voxKindMaterial(kVkMeat, id, matBase); }
+    bool voxKindMaterial(int kind, uint8_t *id, uint32_t *matBase) const;   // ...any kind's voxel's (the string's too)
+    // THE SPIDER WEB'S SILK IS STRING (user 2026-10-13, TreeStream::enableWebs): the web's model, whose silk (its entry 1,
+    // on its table) the voxel memory takes as string whatever the piece came off as -- a chip, a hanger, a felled part
+    void setWebSilkModel(int model) { webSilkModel_ = model; }
+    // -- A WORKED TREE / BOULDER / BUSH KEPT BETWEEN LAUNCHES (user 2026-10-13: "have the world remember the world we left
+    //    behind") ----------------------------------------------------------------------------------------------------
+    // streamHurtRemoved: the voxels the player took out of TreeStream handle `h` -- indices into its world-layout volume
+    // where the kind's pristine template has one and the worked copy has air; false for a handle never cut. Cached by
+    // handle and redone only for ones changed since (startStreamMesh marks them), so a periodic save does not rescan.
+    // restoreStreamHurt: the handle's copy grown again and those voxels taken out of it, meshed as a blow's would be.
+    bool streamHurtRemoved(int h, std::vector<uint32_t> *out);
+    bool restoreStreamHurt(int h, const std::vector<uint32_t> &removed);
+    // ...AND ONE BLOW BREAKS A WEB (user 2026-10-13: "have it break apart into peices when the player hits it just once,
+    // just like the tree when it falls and breaks into chunks"): the web's voxels `vm` (.vox axes, its drawn model's
+    // entries) as a FELLED body where its slot drew it -- corner (tx, tz) LOCAL, bottom baseY, quarter turn `turn` --
+    // that breaks at once (Debris::breakNow) into a tree's loot pieces. False if there was no room.
+    bool shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, double nowMs);
     // ...WITH A TEXTURE (user 2026-10-12: "can you give the meat chunks more texture"): kMeatShades shades of meat on
     // one table -- the marbling a piece's voxels are dealt from (spawnCorpsePiece); false if the swatch is missing
     static constexpr int kMeatShades = 5;
@@ -6458,6 +6518,8 @@ class World {
     // or any other still standing in stumpQueue_. What "the top half of the
     // tree clips through the bottom trunk" looks like, as a number.
     int debrisInStump(int slot);
+    // ...and how many of its voxels lie inside one streamed BOULDER's stone (of `*total`) -- /chiptest's measure
+    int debrisInRock(int slot, Solid rock, int *total);
     int debrisClip(int slot);
 
     // -----------------------------------------------------------------------
@@ -6991,7 +7053,11 @@ class World {
     // quarter or less of this trunk left" of the right trunk.
     static void hingeRow(const std::vector<uint8_t> &vol, int sx, int sy, int sz, int *row,
                          int *count, long *above, const std::vector<uint8_t> *orig = nullptr,
-                         int *origCount = nullptr, const std::vector<uint32_t> *solidIx = nullptr);
+                         int *origCount = nullptr, const std::vector<uint32_t> *solidIx = nullptr, bool bole = false);
+    // bole: count each row's voxels inside the TRUNK only -- a disc round the template's bole at its foot (its middle and
+    // girth off `orig`) -- so a fir whose boughs sweep out round the cut still reads its trunk cut through (user
+    // 2026-10-13: "this tree is clearly cut in half, but is not falling down ... a certain type of tree"); `above` stays
+    // the whole tree's
 
     // The compact flood's answer as the dense grid fellTree's split reads by
     // cell index. A no-op after a dense flood, which wrote it already.
@@ -7546,6 +7612,11 @@ class World {
         std::function<void(int handle, int model)> setModel;
         std::function<void(int handle)> felled;    // gone from the band and the walk
         std::function<void(int handle, float topM)> setTrunkTop;   // its trunk collider, metres over its base
+        // A WORKED BOULDER'S COLUMN TOPS (user 2026-10-13: "clean up the physics on the rocks"): after every cut, its
+        // own voxels' tops (x + z * sx, voxels over its base; 0 an empty column) -- the walk and a body's ground read
+        // them (TreeStream::rockTopVox / rockBaseVox), not the stone as it was grown. isRockKind says which to send.
+        std::function<bool(int kind)> isRockKind;
+        std::function<void(int handle, std::vector<int16_t> &&colTop)> setColTop;
         // the streamed trees' trunk Solids round a LOCAL point (TreeStream::trunksNear) -- set by the app
         std::function<void(const Vec3 &c, float reach, std::vector<Solid> *out)> solidsNear;
     } streamTrees;
@@ -7560,6 +7631,11 @@ class World {
     void streamSolidsNear(const Vec3 &c, float reach, std::vector<Solid> *out);
     void appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &hi);
     std::unordered_map<int, ModelTemplate> streamTemplates_;   // by kind: the pristine model (fellStreamTree)
+    // by kind: an UNTOUCHED boulder's own voxels, for the bodies' windows (decorateStreamSolid) -- the drawn
+    // model's ids, as StreamHurt::a. Node-based, so a Solid's vol pointer into it stays good.
+    std::unordered_map<int, VoxAsset> streamRockPristine_;
+    // ...AND A TREE'S, for the SWING's world only (decorateSwingTree): by kind (kSnowKindBit included)
+    std::unordered_map<int, VoxAsset> streamTreePristine_;
     const ModelTemplate *streamTemplateFor(int kind);
     bool fellStreamTree(Physics &ph, const Solid &so, const Vec3 &swingDir, double nowMs);
     // THE FELL IN TWO HALVES (2026-10-12, user: "the tree is still hitching right when it starts to tilt and
@@ -7594,6 +7670,7 @@ class World {
         int wholeCap = 0;
         bool stump = false;   // the STUMP coming away after its tree broke (fellStreamStump): all of it, broken at once
         std::future<StreamFellJob> job;
+        std::chrono::steady_clock::time_point queued = std::chrono::steady_clock::now();   // (V2_FELL_WHY: the wait)
     };
     std::vector<PendingFell> pendingFells_;
     static StreamFellJob computeStreamFell(StreamFellIn in);
@@ -7622,6 +7699,8 @@ class World {
     void startStreamMesh(int handle, StreamHurt &d);
     void pumpStreamMeshes();        // the landed meshes into their trees (top of updateDebris)
     std::unordered_map<int, StreamHurt> streamHurt_;   // by TreeStream handle
+    std::unordered_map<int, std::vector<uint32_t>> streamRemoved_;   // streamHurtRemoved's answers, by handle
+    std::unordered_set<int> streamRemovedStale_;                     // ...and the handles changed since
     std::future<void> streamPrepF_;                    // the wind-up's regrow (prepareCarve)
     int streamPrepHandle_ = -1;
     StreamHurt streamPrep_;
@@ -7629,8 +7708,15 @@ class World {
     bool buildStreamHurt(int handle, StreamHurt *out); // the regrow itself (any thread)
     bool carveStreamTree(const Solid &so, const Vec3 &eye, const Vec3 &dir, float reach, int radiusVox,
                          std::vector<uint8_t> *spoil, int *spoilN, Vec3 *spoilAt, float *spoilYaw);
+    // /rockcut's SAW (a test): every voxel of a streamed tree's or boulder's rows [y0, y1] taken out, the model
+    // re-meshed and the windows over it thawed -- what a run of blows across it would leave. Voxels removed.
+    int sawStreamSolid(const Solid &so, int y0, int y1, int radiusVox = -1);   // (radiusVox >= 0: only that near the middle -- a trunk cut)
     // the swing marches a worked tree's carved voxels, not its trunk's cylinder (walkWorld calls it)
     void decorateStreamSolid(Solid &so);
+    // THE SWING'S TREE: an untouched streamed tree as its OWN voxels (its kind's, kept once), so a blow, an arrow or a round
+    // lands on a leaf or a bough and not only on the trunk column -- for wideWalkWorld; the walk and the windows keep the
+    // column (user 2026-10-13: "this tree for example could not be hit with the fist")
+    void decorateSwingTree(Solid &so);
     uint32_t streamTreeMatBase(const Solid &so);
     // A FLYER MODEL'S MESH, REPLACED IN PLACE: a clone wears its base's colour table (matBase, no
     // private entries of its own -- the base lays them); a replaced mesh's triangles and structure
@@ -8016,6 +8102,22 @@ class World {
     void publishCraftItem(bool show, int model, int sx, int sy, int sz, const Vec3 &centre, const Vec3 &right,
                           const Vec3 &up, const Vec3 &into);
     void setCraftItemHurt(float k) { setFlyerHurt(kCraftVoxSlot0 + 4, k); }
+    // ...and the voxel bar's j-th voxel (0..2), the same red (ForestApp::tickCraft: only a kind there is not enough of)
+    void setCraftBarHurt(int j, float k) {
+        if (j >= 0 && j < kCraftVoxSlots - kCraftSlots) setFlyerHurt(kCraftVoxSlot0 + kCraftSlots + j, k);
+    }
+    // THE DISCOVERY'S TROPHY (kTrophySlot0): the same, in its own slot -- shown over the discovery's words
+    void publishTrophy(bool show, int model, int sx, int sy, int sz, const Vec3 &centre, const Vec3 &right, const Vec3 &up,
+                       const Vec3 &into);
+    // ANY ONE-MODEL PROP in a flyer slot, by its middle, turned to right / up / into (the trophy's and a campfire's)
+    void publishProp(int slot, bool show, int model, int sx, int sy, int sz, const Vec3 &centre, const Vec3 &right,
+                     const Vec3 &up, const Vec3 &into, bool flush = true);
+    // THE NIGHT EYES: for every drawn flyer slot in [slot0, slot0 + n), its model's two eye points (eyesOfModel: the
+    // front of its head, just under the top, one each side) in world metres, nearest `centre` first, at most `max`
+    struct NightEye { Vec3 eye[2]; int slot = -1; float d2 = 0.0f; float size = 0.05f; float upFrac = 0.0f, fwdFrac = 0.0f; };
+    void nightEyes(int slot0, int n, const Vec3 &centre, int max, std::vector<NightEye> *out);
+    bool eyesOfModel(int model, float out[2][3]);   // local metres, cached; false: no head to find
+    std::unordered_map<int, std::array<float, 7>> modelEyes_;   // (ok, eye0 xyz, eye1 xyz)
     // THE VOXEL MEMORY (see VoxKind): how many voxels of each kind the player has absorbed, less what the
     // crafting grid has used
     uint64_t voxMem(int k) const { return k >= 0 && k < kVoxKinds ? voxMem_[k] : 0u; }
@@ -8997,6 +9099,12 @@ class World {
         TerrainProbe probe(&terrain, &edits_, memo);
         return probe.topVox(i, j);
     }
+    // ...AS A LOOSE BODY'S WINDOW LAYS IT (user 2026-10-13: "clean up the physics on the rocks"): the ground without
+    // the boulders' tops the walk stands on (VoxelTerrain::bodyGroundTopVox) -- the window holds the boulders
+    // themselves; their tops as a metre-deep floor box were born inside a rock's cut-off top and held it in the air
+    int bodyTerrainTopAt(int i, int j, TerrainMemo &memo) const {
+        return terrain.bodyGroundTopVox ? terrain.bodyGroundTopVox(i, j) : terrainTopAt(i, j, memo);
+    }
 
     // -----------------------------------------------------------------------
     // ...AND WHETHER THIS PLACEMENT STILL HAS ANY OF IT UNDER IT.
@@ -9534,6 +9642,7 @@ class World {
     // ...and the switches' two: [0] red (off), [1] green (on)
     int switchModel_[2] = {-1, -1};
     int meatTexModel_ = -1;   // the meat's shades, one voxel each, kept (meatShades)
+    int webSilkModel_ = -1;   // the spider web's model (setWebSilkModel)
     int voxKindModel_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};   // the voxel memory's one voxel a kind
     int voxKindSquare_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};  // ...and its 3 x 3 square, one deep (a placed cell)
     uint64_t voxMem_[kVoxKinds] = {};                              // see voxMem
@@ -9915,6 +10024,14 @@ class World {
         // room", which is a fact about the world and does want re-asking.
         bool noBreak = false;
         bool meat = false;   // a kill's piece (spawnCorpsePiece): the memory takes it as meat
+        // ITS POSE HALF A SECOND AGO, and whether it has gone nowhere since (updateDebris' freeze): a body the solver
+        // keeps shaking or rocking in place reads fast and goes nowhere -- still, for the freeze, by its net motion
+        Vec3 netRef{0.0f, 0.0f, 0.0f};
+        float netRefQ[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+        double netRefT = -1e9;
+        bool netStill = false;
+        bool braked = false;   // its angular damping raised: turning in place (updateDebris)
+        bool meatLeft = false;   // ...and the player has been out of its reach since it was born (kMeatReachM)
         // -- HOW BIG THIS BODY'S PIECES SHOULD BE, when the default is wrong --
         //
         // (user 2026-09-22: "when the tree falls, make sure the trunk thats
@@ -10448,8 +10565,8 @@ class World {
     ref<Buffer> tlasUpdateScratch_;
     // HOW MANY PER-MODEL TABLES gMaterials CARRIES past the wood's and the
     // arcade's. 0 until assignModelTables has run. See uploadMaterials.
-    static constexpr int kBehaviourMax = 4;   // spark, ember, smoke, glow
-    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0};
+    static constexpr int kBehaviourMax = 5;   // spark, ember, smoke, glow, the night eyes' green
+    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0};
     int behaviourN_ = 0;
     // How many oaks were placed and how many took the dark variant --
     // reported at start-up, because "I dont see any darker oak trees" and

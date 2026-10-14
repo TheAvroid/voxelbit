@@ -1267,6 +1267,9 @@ inline constexpr float kThirstSec = 45.0f;
 // how long it spends up on its hind legs (the rise and the drop, each 7 frames
 // at 8/sqrt(2) fps, with a moment held between).
 inline constexpr float kBearAngerSec = 30.0f, kBearChaseM = 45.0f, kBearRearSec = 3.0f;
+// A BEAR HUNTING YOU RUNS A QUARTER FASTER (user 2026-10-13: "make the bear run 25% faster towards the player when its
+// hunting the player"): its charge (fleeSpeed) and its legs' rate with it, only while it is provoked
+inline constexpr float kBearChaseSpeedMul = 1.25f;
 // THE MOOSE'S TEMPER (user 2026-10-12: "if shot from a distance, the moose should run away. if the player misses, the
 // moose should also run away. but if the player is close enough, have the moose hunt down the player"): inside this
 // it comes for you, struck or not; struck or shot at from further off, it runs
@@ -3747,7 +3750,11 @@ class Bunnies {
         }
         // THE MOOSE COMES FOR YOU when you are close (kMooseHuntM) -- unless it is already running from a wound --
         // and hunts on as a provoked bear does (kBearAngerSec, let go past kBearChaseM); from the next frame
-        if (s->kind == kMarchMoose && !angry && clock_ >= s->woundedUntil && !gLifeIgnoresPlayer && s->dying < 0.0f &&
+        // ...NOT ANY MORE (user 2026-10-13: "dont have the moose attack the player automatically. only if the player
+        // attacks the moose does the moose chase the player"): only a blow rouses it -- see provoke(). V2_MOOSE_HUNTS=1
+        // brings the hunt back.
+        static const bool kMooseHunts = std::getenv("V2_MOOSE_HUNTS") != nullptr;
+        if (kMooseHunts && s->kind == kMarchMoose && !angry && clock_ >= s->woundedUntil && !gLifeIgnoresPlayer && s->dying < 0.0f &&
             d2 < kMooseHuntM * kMooseHuntM) {
             s->angryUntil = clock_ + kBearAngerSec;
             s->alertT = 0.0f, s->alertCool = clock_ + 15.0f, s->restT = 0.0f, s->seek = false;
@@ -4219,8 +4226,12 @@ class Bunnies {
         if (!(resting && planted)) {
             // A PAIR AT PLAY keeps to kMarchPlayMaxV -- the fox's flight is
             // 9.9 m/s now, and two of them circling at that read as a fault.
-            const float playK = (s->play && !s->spooked && fleeSpeed_[s->kind] > kMarchPlayMaxV)
-                                    ? kMarchPlayMaxV / fleeSpeed_[s->kind] : 1.0f;
+            float playK = (s->play && !s->spooked && fleeSpeed_[s->kind] > kMarchPlayMaxV)
+                              ? kMarchPlayMaxV / fleeSpeed_[s->kind] : 1.0f;
+            // (a provoked bear's charge -- and a moose's, user 2026-10-13: "make the moose run 25% faster when chasing
+            //  the player" -- kBearChaseSpeedMul, on the pace and the legs alike)
+            if ((s->kind == kMarchBear || s->kind == kMarchPolarBear || s->kind == kMarchMoose) && s->angryUntil > clock_)
+                playK *= kBearChaseSpeedMul;
             s->spd += ((resting ? 0.0f : ((s->flee || s->hurry) ? fleeSpeed_[s->kind] * playK : speed_[s->kind]) * align) - s->spd) * k;
             s->fps += ((resting ? (turnStep ? 0.6f * fps_[s->kind] : 0.0f)
                                 : maxf((s->flee ? fleeFps_[s->kind] * playK : fps_[s->kind]) * align,

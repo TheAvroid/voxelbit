@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include <filesystem>   // the saves' swap
 
 namespace v2 {
 
@@ -198,6 +199,145 @@ bool ForestApp::pickRandomSpawn() {
     return found;
 }
 
+// DEEP IN THE WOOD ROUND THE LAKE (user 2026-10-13: "spawn the player at a random location around the lake on land"
+// -> "dont spawn the player on the shore of the lake. spawn the player deeper in the forest"): beside a lidar tree
+// picked at random from the .vbtrees -- as pickRandomSpawn, 2.5-6 m off its trunk on ground no steeper than ~30
+// degrees, so always in the scanned wood, and a random record lands in the dense wood most often, being where most
+// records are -- but only one kForestInLo..kForestInHi metres from the lake's edge, measured toward the map's centre
+// (world 0, 0, in the lake) in kStepM steps: off the shore, still round the lake. Faces anywhere. False if none.
+bool ForestApp::pickForestSpawn() {
+    if (!clip_.ok) return false;
+    auto *dt = clip_.demTilesForMesh();
+    if (!dt) return false;
+    std::string tp = opt_.clipDem;
+    if (tp.size() > 6 && tp.compare(tp.size() - 6, 6, ".vbdem") == 0) tp.replace(tp.size() - 6, 6, ".vbtrees");
+    FILE *f = std::fopen(tp.c_str(), "rb");
+    if (!f) return false;
+    char magic[8] = {};
+    int32_t n = 0;
+    if (std::fread(magic, 8, 1, f) != 1 || std::memcmp(magic, "VBTREE1", 7) != 0 || std::fread(&n, 4, 1, f) != 1 || n <= 0) {
+        std::fclose(f);
+        return false;
+    }
+    constexpr double kForestInLo = 400.0, kForestInHi = 3000.0, kStepM = 25.0;
+    // the trees' file is in the DEM's sample grid: world = file - (w - 1) / 2 (see app_load)
+    const double ox = -0.5 * (double(clip_.demTiles().w0) - 1.0), oz = -0.5 * (double(clip_.demTiles().h0) - 1.0);
+    uint64_t seed = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^ 0xF0E57u;
+    auto next = [&]() {   // splitmix64
+        seed += 0x9E3779B97F4A7C15ull;
+        uint64_t z = seed;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    };
+    auto unit = [&]() { return double(next() >> 11) * (1.0 / 9007199254740992.0); };
+    const auto lakeAt = [&](double x, double z) {
+        const DemTiles::View v = dt->view(0, x - 3.0, z - 3.0, x + 3.0, z + 3.0);
+        return v.w > 0 && (v.cover(x, z) >> 4) == 5;
+    };
+    bool found = false;
+    for (int tries = 0; tries < 2000 && !found; ++tries) {
+        const int32_t idx = int32_t(next() % uint64_t(n));
+        float rec[4] = {};
+        if (_fseeki64(f, 12 + int64_t(idx) * 16, SEEK_SET) != 0 || std::fread(rec, 16, 1, f) != 1) continue;
+        const double ang = unit() * 6.283185307179586, r = 2.5 + 3.5 * unit();
+        const double wx = double(rec[0]) + ox + std::cos(ang) * r, wz = double(rec[1]) + oz + std::sin(ang) * r;
+        // HOW FAR IN FROM THE LAKE: toward the centre until the lake's cover
+        const double len = std::sqrt(wx * wx + wz * wz);
+        if (len < 1.0) continue;
+        double in = -1.0;
+        for (double d = 0.0; d <= kForestInHi; d += kStepM)
+            if (lakeAt(wx - wx / len * d, wz - wz / len * d)) {
+                in = d;
+                break;
+            }
+        if (in < kForestInLo) continue;   // on the shore (or in the lake), or past kForestInHi from it
+        // ...AND IN A STAND, NOT BY A LONE TREE (user, same day, after a spawn on an open granite slope): the file's
+        // crowns are kept by 256 m region, so the records round this one in the file are the trees round it on the
+        // ground -- kForestMinTrees of them within kForestNearM, ~75 crowns a hectare, or it is not "the forest"
+        {
+            constexpr int kWin = 256, kForestMinTrees = 15;
+            constexpr double kForestNearM = 25.0;
+            const int32_t a0 = std::max(0, idx - kWin), a1 = std::min(n, idx + kWin);
+            std::vector<float> blk(size_t(a1 - a0) * 4);
+            if (_fseeki64(f, 12 + int64_t(a0) * 16, SEEK_SET) != 0 || std::fread(blk.data(), 16, size_t(a1 - a0), f) != size_t(a1 - a0))
+                continue;
+            int crowns = 0;
+            for (int32_t k = 0; k < a1 - a0; ++k) {
+                const double tx = double(blk[size_t(k) * 4]) + ox - wx, tz = double(blk[size_t(k) * 4 + 1]) + oz - wz;
+                crowns += tx * tx + tz * tz < kForestNearM * kForestNearM;
+            }
+            if (crowns < kForestMinTrees) continue;
+        }
+        const DemTiles::View v = dt->view(0, wx - 3.0, wz - 3.0, wx + 3.0, wz + 3.0);
+        if (v.w <= 0) continue;
+        const float h0 = v.heightM(wx, wz);
+        float worst = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const double a = k * 1.5707963267948966;
+            worst = std::max(worst, std::fabs(v.heightM(wx + 2.0 * std::cos(a), wz + 2.0 * std::sin(a)) - h0));
+        }
+        if (worst > 1.15f) continue;   // ~30 degrees over 2 m
+        opt_.camX = float(wx - clip_.originX);
+        opt_.camZ = float(wz - clip_.originZ);
+        opt_.yaw = float(unit() * 360.0 - 180.0);
+        std::printf("  spawn    in the wood round the lake: %.0f, %.0f (beside lidar tree %d of %d, %.0f m in from the lake, %d tries)\n",
+                    wx, wz, idx, n, in, tries + 1);
+        found = true;
+    }
+    std::fclose(f);
+    if (!found) std::printf("  spawn    no spot in the wood round the lake -- the usual spawn\n");
+    return found;
+}
+
+// THE FIRST SESSION'S SPAWN (user 2026-10-13: "have the person spawn at 541 1030 1203 facing north west. this is the
+// default spawn point on the very first session of the player. from then on, if the player dies for example, its a
+// random spawnpoint"): the coords readout's local 541, 1203 under the origin that session ended on, world (-8192,
+// 12288) -- world x -7651, z 13491 (the eye at local 1030 m; the feet go on the ground there). North is -z (yaw 0),
+// so north-west is yaw -45. Used when there is no last position for this map (resumeLastPos); a death rolls
+// pickForestSpawn.
+// ...A RANDOM SPOT AROUND IT (user, minutes later: "actually spawn the player in a random location around 541 1030
+// 1203 coords"): within kFirstSpawnR of it, on dry ground no steeper than ~30 degrees over 2 m (pickRandomSpawn's
+// test), facing north-west -- the first session's spawn AND every respawn (app_actions); later launches resume.
+static constexpr double kFirstSpawnX = -7651.0, kFirstSpawnZ = 13491.0, kFirstSpawnR = 250.0;
+static constexpr float kFirstSpawnYaw = -45.0f;
+bool ForestApp::pickFirstSpawn() {
+    if (!clip_.ok) return false;
+    auto *dt = clip_.demTilesForMesh();
+    if (!dt) return false;
+    uint64_t seed = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^ 0x541C0DEu;
+    auto unit = [&]() {   // splitmix64
+        seed += 0x9E3779B97F4A7C15ull;
+        uint64_t z = seed;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return double((z ^ (z >> 31)) >> 11) * (1.0 / 9007199254740992.0);
+    };
+    double wx = kFirstSpawnX, wz = kFirstSpawnZ;
+    for (int tries = 0; tries < 200; ++tries) {
+        const double a = unit() * 6.283185307179586, r = kFirstSpawnR * std::sqrt(unit());   // (uniform over the disc)
+        const double x = kFirstSpawnX + std::cos(a) * r, z = kFirstSpawnZ + std::sin(a) * r;
+        const DemTiles::View v = dt->view(0, x - 3.0, z - 3.0, x + 3.0, z + 3.0);
+        if (v.w <= 0 || (v.cover(x, z) >> 4) == 5) continue;   // the lake
+        const float h0 = v.heightM(x, z);
+        float worst = 0.0f;
+        for (int k = 0; k < 4; ++k) {
+            const double b = k * 1.5707963267948966;
+            worst = std::max(worst, std::fabs(v.heightM(x + 2.0 * std::cos(b), z + 2.0 * std::sin(b)) - h0));
+        }
+        if (worst > 1.15f) continue;
+        wx = x, wz = z;
+        break;
+    }
+    opt_.camX = float(wx - clip_.originX);
+    opt_.camZ = float(wz - clip_.originZ);
+    opt_.yaw = kFirstSpawnYaw;
+    opt_.pitch = 0.0f;
+    std::printf("  spawn    near the start: %.0f, %.0f (%.0f m from it) facing north-west\n", wx, wz,
+                std::hypot(wx - kFirstSpawnX, wz - kFirstSpawnZ));
+    return true;
+}
+
 static std::string lastPosFile() {
     const char *base = std::getenv("LOCALAPPDATA");
     if (!base || !*base) return std::string();
@@ -243,6 +383,168 @@ void ForestApp::saveLastPos() {
                      player_.fly ? 1 : 0);
         std::fclose(f);
     }
+}
+
+// -- THE WORLD AND THE KIT KEPT BETWEEN LAUNCHES (see saveWorld in app_spawn.inl) ---------------------------------
+static bool savesWanted(const Options &o) { return (!o.background && o.shotPath.empty()) || std::getenv("V2_LOAD_SAVES"); }
+static std::string saveFile(const std::string &leaf) {
+    const char *base = std::getenv("LOCALAPPDATA");
+    return base && *base ? std::string(base) + "\\" + leaf : std::string();
+}
+// written whole to a .tmp beside it and swapped in, so a crash mid-write never leaves half a world
+static void writeWhole(const std::string &path, const std::string &text) {
+    if (path.empty()) return;
+    const std::string tmp = path + ".tmp";
+    if (FILE *f = std::fopen(tmp.c_str(), "wb")) {
+        std::fwrite(text.data(), 1, text.size(), f);
+        std::fclose(f);
+        std::error_code ec;
+        std::filesystem::rename(tmp, path, ec);
+    }
+}
+static std::string readWhole(const std::string &path) {
+    std::string out;
+    if (FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb")) {
+        char buf[65536];
+        size_t n = 0;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+        std::fclose(f);
+    }
+    return out;
+}
+
+void ForestApp::saveWorld() {
+    if (!clip_.ok || !trees_.ok || opt_.background || !opt_.shotPath.empty()) return;
+    std::string t = "voxelbit-world 1\n";
+    char line[128];
+    // the dug ground: world column, its new top
+    for (const auto &kv : clip_.editsCopy()) {
+        std::snprintf(line, sizeof line, "g %d %d %d\n", int32_t(uint32_t(kv.first >> 32)), int32_t(uint32_t(kv.first)), int(kv.second));
+        t += line;
+    }
+    // the worked trees, boulders, bushes and webs
+    std::vector<TreeStream::SavedWork> work;
+    trees_.savedWork(world_, &work);
+    for (const TreeStream::SavedWork &w : work) {
+        std::snprintf(line, sizeof line, "w %lld %d %s %zu", (long long)w.k, int(w.i), w.felled ? "F" : "C", w.removed.size());
+        t += line;
+        for (const uint32_t q : w.removed) t += ' ', t += std::to_string(q);
+        t += '\n';
+    }
+    // the campfires set down
+    for (const Campfire &c : campfires_) {
+        std::snprintf(line, sizeof line, "c %.3f %.3f %.3f %d\n", c.wx, c.wz, double(c.y), c.turn);
+        t += line;
+    }
+    if (t == worldSaved_) return;
+    writeWhole(saveFile("voxelbit-world-" + mapName(opt_.clipDem) + ".txt"), t);
+    worldSaved_ = std::move(t);
+}
+
+void ForestApp::loadWorld() {
+    if (!clip_.ok || !trees_.ok || !savesWanted(opt_)) return;
+    const std::string path = saveFile("voxelbit-world-" + mapName(opt_.clipDem) + ".txt");
+    const std::string text = readWhole(path);
+    if (text.rfind("voxelbit-world 1", 0) != 0) return;
+    ClipGround::EditMap ground;
+    std::vector<TreeStream::SavedWork> work;
+    size_t fires = 0;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        const std::string ln = text.substr(at, end - at);
+        at = end + 1;
+        const char *p = ln.c_str();
+        if (ln.size() > 2 && ln[0] == 'g') {
+            int ci = 0, cj = 0, h = 0;
+            if (std::sscanf(p, "g %d %d %d", &ci, &cj, &h) == 3) ground[ClipGround::editKey(ci, cj)] = int32_t(h);
+        } else if (ln.size() > 2 && ln[0] == 'w') {
+            long long k = 0;
+            int i = 0, used = 0;
+            char fc = 0;
+            size_t n = 0;
+            if (std::sscanf(p, "w %lld %d %c %zu%n", &k, &i, &fc, &n, &used) < 4 || used <= 0) continue;
+            TreeStream::SavedWork w;
+            w.k = int64_t(k), w.i = int32_t(i), w.felled = fc == 'F';
+            w.removed.reserve(n);
+            const char *q = p + used;
+            for (size_t r = 0; r < n; ++r) {
+                char *e = nullptr;
+                const unsigned long v = std::strtoul(q, &e, 10);
+                if (e == q) break;
+                w.removed.push_back(uint32_t(v));
+                q = e;
+            }
+            work.push_back(std::move(w));
+        } else if (ln.size() > 2 && ln[0] == 'c') {
+            Campfire c;
+            float y = 0.0f;
+            if (std::sscanf(p, "c %lf %lf %f %d", &c.wx, &c.wz, &y, &c.turn) == 4) {
+                c.y = y;
+                if (int(campfires_.size()) < kCampfireSlots) campfires_.push_back(c), ++fires;
+            }
+        }
+    }
+    const size_t cols = ground.size(), works = work.size();
+    clip_.restoreEdits(std::move(ground));
+    trees_.restoreWork(std::move(work));
+    worldSaved_ = text;
+    std::printf("  world    as you left it: %zu dug columns, %zu worked trees / rocks / bushes / webs, %zu campfires (%s)\n", cols,
+                works, fires, path.c_str());
+}
+
+void ForestApp::saveInventory() {
+    if (!held_.ready() || opt_.background || !opt_.shotPath.empty()) return;
+    std::string t = "voxelbit-inventory 1\n";
+    int sel = held_.selected();
+    if (sel == featherTool_) sel = craftPrevTool_;   // (the E menu's pencil is the menu's, not yours)
+    if (sel >= 0 && sel < held_.count() && held_.tool(sel).name) t += std::string("sel ") + held_.tool(sel).name + "\n";
+    const auto kit = held_.snapshotKit();
+    for (int i = 0; i < held_.count() && i < int(kit.size()); ++i) {
+        if (i == featherTool_ || !held_.tool(i).name) continue;
+        t += "t " + std::to_string(kit[size_t(i)].first ? 1 : 0) + " " + std::to_string(kit[size_t(i)].second) + " " +
+             held_.tool(i).name + "\n";
+    }
+    if (t == invSaved_) return;
+    writeWhole(saveFile("voxelbit-inventory.txt"), t);
+    invSaved_ = std::move(t);
+}
+
+void ForestApp::loadInventory() {
+    if (!held_.ready() || !savesWanted(opt_)) return;
+    const std::string text = readWhole(saveFile("voxelbit-inventory.txt"));
+    if (text.rfind("voxelbit-inventory 1", 0) != 0) return;
+    auto kit = held_.snapshotKit();
+    std::vector<bool> used(kit.size(), false);
+    std::string selName;
+    int got = 0;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        const std::string ln = text.substr(at, end - at);
+        at = end + 1;
+        if (ln.rfind("sel ", 0) == 0) {
+            selName = ln.substr(4);
+            continue;
+        }
+        int carried = 0, stack = 0, used0 = 0;
+        if (ln.rfind("t ", 0) != 0 || std::sscanf(ln.c_str(), "t %d %d %n", &carried, &stack, &used0) < 2 || used0 <= 0) continue;
+        const std::string name = ln.substr(size_t(used0));
+        for (int i = 0; i < held_.count() && i < int(kit.size()); ++i)   // (the first of that name not yet given its line)
+            if (!used[size_t(i)] && i != featherTool_ && held_.tool(i).name && name == held_.tool(i).name) {
+                kit[size_t(i)] = {carried != 0, stack};
+                used[size_t(i)] = true;
+                ++got;
+                break;
+            }
+    }
+    held_.restoreKit(kit);
+    for (int i = 0; i < held_.count(); ++i)
+        if (held_.tool(i).name && selName == held_.tool(i).name && held_.tool(i).carried) held_.select(i);
+    invSaved_ = text;
+    std::printf("  kit      as you left it: %d tools, in hand %s\n", got, selName.empty() ? "nothing" : selName.c_str());
 }
 
 }  // namespace v2

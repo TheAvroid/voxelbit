@@ -77,6 +77,10 @@ void ForestApp::stepLoose(float dt) {
                 // chip onto it. That question cannot be answered from
                 // (x, z) alone, so updateDebris asks the level itself now,
                 // downward from the body. See World::levelFloorBelowM.
+                // ...WITHOUT THE BOULDERS' TOPS: a body lies on the stone in its window, not on the walk's
+                // column over it (VoxelTerrain::bodyGroundTopVox)
+                if (world_.terrain.bodyGroundTopVox && !world_.levelOn())
+                    return float(world_.terrain.bodyGroundTopVox(int(floorf(x / VOXEL_M)), int(floorf(z / VOXEL_M))) + 1) * VOXEL_M;
                 return walkGroundM(ww, x, z);
             });
         world_.flushDebrisInstances();
@@ -177,7 +181,24 @@ auto ForestApp::wideWalkWorld(float reachM) -> WalkWorld {
     // like it was done in v1.6"): the rounds and the arrows fly in THIS world, and it held only the chunk colliders --
     // none on the streamed map -- so every shot went through every Tahoe tree. walkWorld has always added them (6 m);
     // World::streamSolidsNear is the bodies' own: the trunks, a worked tree's carved voxels on it
-    if (clip_.ok) world_.streamSolidsNear(player_.pos, reachM, &wideSolids_);
+    if (clip_.ok) {
+        const size_t n0 = wideSolids_.size();
+        world_.streamSolidsNear(player_.pos, reachM, &wideSolids_);
+        for (size_t q = n0; q < wideSolids_.size(); ++q) world_.decorateSwingTree(wideSolids_[q]);   // (leaves and boughs)
+    }
+    // ...AND THE BOULDERS (user 2026-10-12: "the bullet needs to take chunks out of everything") -- carvable as the
+    // trees are; here only: the walk keeps standing on their voxel tops (ClipGround::bodyTopVox)
+    if (clip_.ok && trees_.ok)
+        trees_.rocksNear(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), reachM,
+                         clip_.originX, clip_.originZ, clip_.datumY, &wideSolids_);
+    // ...AND THE SHRUBS, as bushes (user 2026-10-13: "shrubs should be hittable though?"): Solid::toolOnly -- the fist
+    // and every tool bite them, the walk and the bodies never meet them; a bitten one is its own voxels (decorate)
+    if (clip_.ok && trees_.ok) {
+        const size_t n0 = wideSolids_.size();
+        trees_.shrubsNear(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), reachM, clip_.originX,
+                          clip_.originZ, &wideSolids_);
+        for (size_t q = n0; q < wideSolids_.size(); ++q) world_.decorateStreamSolid(wideSolids_[q]);
+    }
     if (world_.levelOn()) {
         Solid lv;
         if (world_.levelSolid(&lv)) wideSolids_.push_back(lv);

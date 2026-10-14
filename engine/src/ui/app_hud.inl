@@ -420,6 +420,13 @@
     std::vector<std::string> achFired_;   // v1's vbAch, session-only
     std::string achLabel_;
     double achAtMs_ = -1.0;
+    // ...IN THE WORLD NOW, under a TROPHY (user 2026-10-13: "display trophy.vox above the discovery advancement ... bring
+    // the discovery advancement text to the 3d world ... have the trophy slowly rotate like the objects on the e menu")
+    int trophyModel_ = -1, trophySx_ = 0, trophySy_ = 0, trophySz_ = 0;
+    float trophySpin_ = 0.0f;
+    void loadTrophy();
+    void tickDiscovery(float dt);   // the words and the trophy, before the frame is traced (app_capture)
+    void replayDiscovery();         // the last one again (or "stone age"), jingle and all -- Tab on its own
 
     void makeCrosshair();
 

@@ -210,13 +210,8 @@ void ForestApp::onGuiRender(Gui *pGui) {
         ImGui::SetWindowFontScale(style.scale);
         const ImVec2 sz = ImGui::GetWindowSize();
         ImGui::SetWindowPos(ImVec2(floorf((fbW - sz.x) * 0.5f), floorf((fbH - sz.y) * 0.5f)));
-        Falcor::Gui::DropdownList cap = {{0u, "Off"}, {60u, "60"}, {80u, "80"},
-                                         {90u, "90"}, {100u, "100"}, {120u, "120"}};
-        uint32_t pick = uint32_t(std::max(0, opt_.fpsCap));
-        bool listed = false;   // a cap the list does not offer (--fps-cap 75) is shown anyway
-        for (const auto &e : cap) listed = listed || e.value == pick;
-        if (!listed) cap.push_back({pick, std::to_string(pick)});
-        if (cw.dropdown("frame cap", cap, pick)) opt_.fpsCap = int(pick);
+        // THE FRAME CAP ROW IS GONE (user 2026-10-13: "remove frame cap from y") -- off, unsaved; --fps-cap N at launch
+        // is the one way to set it now. The DLSS mode stays.
         dlssModeRow(cw, opt_.dlssQuality, opt_.dlssQualityPicked, tracer_);   // ...and the DLSS mode -- see dlssModeRow
     }
     if (waterPanelOpen_) {
@@ -949,7 +944,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
             const double f = (kSavedNotice - (nowSeconds() - recHintAt_)) / 1.2;
             const float a = float(f > 1.0 ? 1.0 : f);
             ImGui::PushStyleColor(ImGuiCol_Text, ui::rgb(255, 214, 120, a));
-            ImGui::TextUnformatted("tab+r records -- r reloads the gun");
+            ImGui::TextUnformatted("ctrl+r records -- r reloads the gun");
             ImGui::PopStyleColor();
         }
     }

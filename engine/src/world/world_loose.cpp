@@ -450,7 +450,7 @@ bool World::makeLooseBody(Physics &ph, int slot, std::vector<uint8_t> &&vox, int
                        bool withWindow,
                        // THE COLLIDER'S FIRST CELL. kFellCellM for everything cut
                        // out of a tree; spawnCutPlant starts at one voxel.
-                       float cell0) {
+                       float cell0, float skinM) {
     // WHICH EXIT THIS TOOK, for the drain's LOST report -- four ways to
     // return false and no way to tell them apart was how 69 of a birch's
     // 336 pieces went missing without a word.
@@ -561,8 +561,11 @@ bool World::makeLooseBody(Physics &ph, int slot, std::vector<uint8_t> &&vox, int
         const int q = maxi(1, int(cell / VOXEL_M + 0.5f));
         const int cx = (sx + q - 1) / q, cy = (sy + q - 1) / q, cz = (sz + q - 1) / q;
         const int need = maxi(1, int(float(q * q * q) * kFellFillFrac));
+        // ...LAID AT THE SIZE IT WAS SAMPLED AT: q whole voxels (2026-10-13). `cell` grows by 1.5 on a retry and q
+        // rounds it, so 0.15 m was laid as 0.15 m boxes over 0.2 m blocks (the collider 75% of the stone) and 0.225 m
+        // as 0.225 over 0.2 (12% bigger -- pushing into whatever it lay on)
         greedyBoxes(
-            cx, cy, cz, off, cell,
+            cx, cy, cz, off, float(q) * VOXEL_M,
             [&](int i, int j, int k) {
                 // A TREE'S COLLIDER IS ITS WOOD -- fellTree's rule, and the
                 // same reason: a crown collider is a fat cone that cannot
@@ -603,6 +606,14 @@ bool World::makeLooseBody(Physics &ph, int slot, std::vector<uint8_t> &&vox, int
         return false;
     }
 
+    // A SKIN, when asked for: a collider a hair inside its voxels, so a piece cut flush out of a pocket is not wedged
+    // in it by contacts on faces it only touches (a boulder's cut-off top, sunk in a hillside: finishStreamFell)
+    if (skinM > 0.0f)
+        for (VoxBox &bx : winBoxes_) {
+            bx.hx = maxf(0.25f * VOXEL_M, bx.hx - skinM);
+            bx.hy = maxf(0.25f * VOXEL_M, bx.hy - skinM);
+            bx.hz = maxf(0.25f * VOXEL_M, bx.hz - skinM);
+        }
     // IT IS BORN WEARING THE ROTATION ITS PARENT HAD. A half of a log that
     // was lying down has to be lying down -- see addCompoundBody's quat.
     const int phys =

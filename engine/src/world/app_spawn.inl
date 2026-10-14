@@ -181,6 +181,12 @@
     // trunk, on dry ground no steeper than ~30 degrees, facing anywhere. Sets opt_.camX/camZ
     // (LOCAL, the streamed ground's origin taken off) and opt_.yaw; false if none was found.
     bool pickRandomSpawn();
+    // DEEP IN THE WOOD ROUND THE LAKE (user 2026-10-13: "spawn the player deeper in the forest"; --forest-spawn, the
+    // launchers' default): beside a random lidar tree 400 m - 3 km in from the lake, at launch and every respawn
+    bool pickForestSpawn();
+    // THE FIRST SESSION'S SPAWN (user 2026-10-13: "spawn at 541 1030 1203 facing north west ... on the very first
+    // session"): world (-7651, 13491), yaw -45 -- when there is no last position for the map; later launches resume
+    bool pickFirstSpawn();
     // ...BUT A LAUNCH PICKS UP WHERE YOU LEFT OFF (user 2026-10-10: "when I start the game
     // make sure the game remembers the last position it was at"): the feet's WORLD position,
     // yaw and pitch, beside the settings (voxelbit-lastpos.txt), every ~10 s and at exit;
@@ -188,6 +194,19 @@
     bool resumeLastPos();
     void saveLastPos();
     int lastPosTick_ = 0;
+    // -- THE WORLD AND THE KIT KEPT BETWEEN LAUNCHES (user 2026-10-13: "have the world remember the world we left
+    //    behind. also have the game remember the voxels in the inventory. remember whats in the inventory like an axe")
+    // voxelbit-world-<map>.txt beside the settings: every dug ground column (ClipGround::editsCopy), every worked tree,
+    // boulder, bush and web -- gone, or the voxels taken out of it (TreeStream::savedWork) -- and the campfires set
+    // down. voxelbit-inventory.txt: each tool carried and how many, by name, and the one in hand (the E menu's pencil
+    // left out). The voxel memory was already kept (saveVoxMem). Saved at exit, the world every ~30 s and the kit
+    // every ~10 s if they changed; read at launch. Never from a test (--background / --shot) unless V2_LOAD_SAVES=1.
+    void saveWorld();
+    void loadWorld();
+    void saveInventory();
+    void loadInventory();
+    std::string worldSaved_, invSaved_;   // what the files hold now (a save that would write the same is skipped)
+    int worldSaveTick_ = 0;
     bool resumeFly_ = false;   // resumeLastPos: the player was flying, at resumeY_ (feet, world y)
     float resumeY_ = 0.0f;
 

@@ -432,6 +432,15 @@
     // frail species die to anything in one.
     // -----------------------------------------------------------------------
     bool strikeLife();
+    // -- THE SPIDER WEBS (user 2026-10-13, TreeStream::enableWebs) -----------
+    // tickWebs once a frame after the trees' update: the webs round you gathered every 15 frames (kSpiderSeeM), and
+    // their spiders walked (tickSpiders: the user's spider.vox, still, along the threads, kSpiderMax at most). strikeWeb
+    // on a swing's impact: a web under the crosshair, nearer than what the swing hit, within the swing's reach, BREAKS
+    // (breakWebAt -- one blow, into a felled tree's pieces that come to you as string) and spends the blow.
+    void tickWebs();
+    void tickSpiders(float dt);
+    bool strikeWeb();
+    void breakWebAt(size_t q);
 
     // -----------------------------------------------------------------------
     // TURN THE EARTH UNDER THE CROSSHAIR -- v1'S hoeTill, AS A SWING.

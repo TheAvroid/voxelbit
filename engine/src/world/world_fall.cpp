@@ -353,6 +353,7 @@ int World::spawnPiece(Physics &ph, const std::vector<uint8_t> &vol, int n, int c
     // belongs to the last occupant and must not outlive it.
     d.hurtT0 = -1e9;
     d.restT0 = -1e9;
+    d.netRefT = -1e9, d.netStill = false, d.braked = false;   // (the freeze's own clocks: this body's, not the slot's last)
     d.live = true;
     // ---- IT BECOMES A RIGID BODY -------------------------------------
     //
@@ -629,7 +630,7 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
         int low = INT_MAX, high = INT_MIN;
         for (int j = j0; j <= j1; j += kFellGroundStep)
             for (int i = i0; i <= i1; i += kFellGroundStep) {
-                const int top = terrainTopAt(i, j, memo);
+                const int top = bodyTerrainTopAt(i, j, memo);
                 low = mini(low, top);
                 high = maxi(high, top);
             }
@@ -823,29 +824,65 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
         const int j0 = int(std::floor(lo.z / VOXEL_M));
         const int j1 = int(std::floor(hi.z / VOXEL_M));
         const int step = kFellGroundStep;
+        const auto pushFloor = [&](float x0, float x1, float cz, float hz, int top) {
+            const float surf = float(top + 1) * VOXEL_M;
+            VoxBox b;
+            b.cx = 0.5f * (x0 + x1);
+            b.hx = 0.5f * (x1 - x0);
+            b.cz = cz;
+            b.hz = hz;
+            b.cy = surf - 0.5f * kFellGroundThickM;
+            b.hy = 0.5f * kFellGroundThickM;
+            if (b.cy + b.hy >= lo.y && b.cy - b.hy <= hi.y) winBoxes_.push_back(b);
+        };
+        // -- WHERE A BOULDER STANDS, THE FLOOR IS LAID COLUMN BY COLUMN (user 2026-10-13: "clean up the physics on the
+        //    rocks") ----------------------------------------------------------------------------------------------------
+        // A box is its sample's top over `step` x `step` columns. Beside a boulder the ground hugs its sides higher than
+        // the boulder's ground line (the lidar's lump, a slope it is sunk into), so a sample just past its outline laid
+        // a box up to 0.4 m into the stone -- and a rock's cut-off top was born on it, lifted and tipped. A square
+        // holding any boulder column (VoxelTerrain::underBoulder) is laid at 10 cm instead, each column at its own
+        // body ground: the floor stops exactly at the rock's outline. Everywhere else, the coarse boxes as before.
+        // ...AND OVER THE WHOLE RING THE SOLVER'S HEIGHT FIELD STEPPED DOWN FROM (World::groundPatch drops a sample
+        // within a step of a boulder): a coarse box there was a floor only where it happened to be sampled, and a meat
+        // piece rolled into the ring fell through to the ground line, over and over (the floor backstop catching it)
+        const auto fineSquare = [&](int i, int j) {
+            if (terrain.boulderBaseNear) return terrain.boulderBaseNear(i + step / 2, j + step / 2, step + step / 2) != INT_MAX;
+            if (!terrain.underBoulder) return false;
+            for (int b2 = 0; b2 < step; ++b2)
+                for (int a2 = 0; a2 < step; ++a2)
+                    if (terrain.underBoulder(i + a2, j + b2)) return true;
+            return false;
+        };
         for (int j = j0; j <= j1 && winBoxes_.size() < kStaticMaxBoxes; j += step) {
             int runStart = i0;
             int runTop = INT_MIN;
             for (int i = i0; i <= i1 + step; i += step) {
-                const int top = (i <= i1) ? terrainTopAt(i, j, memo) : INT_MIN;
+                if (i <= i1 && fineSquare(i, j)) {
+                    if (runTop != INT_MIN) pushFloor(float(runStart) * VOXEL_M, float(i) * VOXEL_M,
+                                                     (float(j) + 0.5f * float(step)) * VOXEL_M, 0.5f * float(step) * VOXEL_M, runTop);
+                    for (int jj = j; jj < j + step; ++jj) {
+                        int s0 = i, st = bodyTerrainTopAt(i, jj, memo);
+                        for (int ii = i + 1; ii <= i + step; ++ii) {
+                            const int t = ii < i + step ? bodyTerrainTopAt(ii, jj, memo) : INT_MIN;
+                            if (t == st) continue;
+                            topLo = mini(topLo, st), topHi = maxi(topHi, st);
+                            pushFloor(float(s0) * VOXEL_M, float(ii) * VOXEL_M, (float(jj) + 0.5f) * VOXEL_M, 0.5f * VOXEL_M, st);
+                            s0 = ii, st = t;
+                        }
+                    }
+                    runTop = INT_MIN;
+                    runStart = i + step;
+                    if (winBoxes_.size() >= kStaticMaxBoxes) break;
+                    continue;
+                }
+                const int top = (i <= i1) ? bodyTerrainTopAt(i, j, memo) : INT_MIN;
                 if (i <= i1) { topLo = mini(topLo, top); topHi = maxi(topHi, top); }
                 if (top == runTop) continue;
-                if (runTop != INT_MIN) {
-                    // One box over [runStart, i), a metre deep.
-                    const float x0 = float(runStart) * VOXEL_M;
-                    const float x1 = float(i) * VOXEL_M;
-                    const float surf = float(runTop + 1) * VOXEL_M;
-                    VoxBox b;
-                    b.cx = 0.5f * (x0 + x1);
-                    b.hx = 0.5f * (x1 - x0);
-                    b.cz = (float(j) + 0.5f * float(step)) * VOXEL_M;
-                    b.hz = 0.5f * float(step) * VOXEL_M;
-                    b.cy = surf - 0.5f * kFellGroundThickM;
-                    b.hy = 0.5f * kFellGroundThickM;
-                    if (b.cy + b.hy >= lo.y && b.cy - b.hy <= hi.y)
-                        winBoxes_.push_back(b);
-                    if (winBoxes_.size() >= kStaticMaxBoxes) break;
-                }
+                // One box over [runStart, i), a metre deep.
+                if (runTop != INT_MIN)
+                    pushFloor(float(runStart) * VOXEL_M, float(i) * VOXEL_M, (float(j) + 0.5f * float(step)) * VOXEL_M,
+                              0.5f * float(step) * VOXEL_M, runTop);
+                if (winBoxes_.size() >= kStaticMaxBoxes) break;
                 runStart = i;
                 runTop = top;
             }
@@ -960,7 +997,7 @@ int World::debrisInStump(int slot) {
     std::vector<Solid> streamed;
     streamSolidsNear(d.pos, 40.0f, &streamed);
     for (const Solid &sl : streamed)
-        if (sl.vol) stumps.push_back(&sl);
+        if (sl.vol && !sl.standable) stumps.push_back(&sl);   // (a boulder is no stump)
     if (stumps.empty()) return 0;
     float m[9];
     quatMat3(d.quat, m);
@@ -996,6 +1033,33 @@ int World::debrisInStump(int slot) {
                 for (const Solid *sl : stumps)
                     if (solidAtWorld(*sl, wx, wy, wz, VOXEL_M)) { ++inside; break; }
             }
+    return inside;
+}
+
+int World::debrisInRock(int slot, Solid rock, int *total) {
+    if (total) *total = 0;
+    if (slot < 0 || slot >= kDebrisInstances) return 0;
+    const Debris &d = debris_[slot];
+    if (!d.live || d.vox.empty()) return 0;
+    decorateStreamSolid(rock);   // its stone as it is now, the bite in it
+    if (!rock.vol) return 0;
+    float m[9];
+    quatMat3(d.quat, m);
+    int inside = 0, n = 0;
+    for (int y = 0; y < d.vsy; ++y)
+        for (int z = 0; z < d.vsz; ++z)
+            for (int x = 0; x < d.vsx; ++x) {
+                if (d.vox[size_t(x) + size_t(z) * size_t(d.vsx) + size_t(y) * size_t(d.vsx) * size_t(d.vsz)] == mat::AIR) continue;
+                ++n;
+                const float lx = d.originOff.x + (float(x) + 0.5f) * VOXEL_M;
+                const float ly = d.originOff.y + (float(y) + 0.5f) * VOXEL_M;
+                const float lz = d.originOff.z + (float(z) + 0.5f) * VOXEL_M;
+                const float wx = m[0] * lx + m[1] * ly + m[2] * lz + d.pos.x;
+                const float wy = m[3] * lx + m[4] * ly + m[5] * lz + d.pos.y;
+                const float wz = m[6] * lx + m[7] * ly + m[8] * lz + d.pos.z;
+                if (solidAtWorld(rock, wx, wy, wz, VOXEL_M)) ++inside;
+            }
+    if (total) *total = n;
     return inside;
 }
 
@@ -1195,13 +1259,14 @@ void World::appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &h
         if (sl.hx <= 0.0f || sl.top <= sl.baseY) return;
         VoxBox w;
         w.cx = sl.cx, w.cz = sl.cz;
-        w.hx = w.hz = sl.hx;
+        w.hx = sl.hx, w.hz = sl.hz;   // (a boulder's is not square)
         w.cy = 0.5f * (sl.baseY + sl.top);
         w.hy = 0.5f * (sl.top - sl.baseY);
         keep(w);
         return;
     }
-    // WORKED: its own voxels, 10 cm boxes over the part of it inside the window -- wood only
+    // WORKED: its own voxels, 10 cm boxes over the part of it inside the window -- wood only; a boulder
+    // (standable -- rocksNear) all of its stone, moss and all
     float px[4], pz[4];
     solidModelSpace(sl, lo.x, lo.z, &px[0], &pz[0]);
     solidModelSpace(sl, hi.x, lo.z, &px[1], &pz[1]);
@@ -1219,7 +1284,7 @@ void World::appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &h
         x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1, Vec3{float(x0) * VOXEL_M, float(y0) * VOXEL_M, float(z0) * VOXEL_M}, VOXEL_M,
         [&](int i, int j, int k) {
             const uint8_t v = sl.vol[size_t(x0 + i) + size_t(z0 + k) * size_t(sx) + size_t(y0 + j) * size_t(sx) * size_t(sz)];
-            return v != mat::AIR && !palette.isFoliage(v);
+            return v != mat::AIR && (sl.standable || !palette.isFoliage(v));
         },
         &mb, kStaticMaxBoxes);
     const bool swap = (sl.yaw & 1) != 0;
@@ -1278,20 +1343,74 @@ int World::buildWindow(Physics &ph, const Vec3 &centre) {
         if (mx1 < o.x || mx0 > wx1 || mz1 < o.z || mz0 > wz1) continue;
         winNear_.push_back(&sl);
     }
-    if (winNear_.empty()) return -1;
-
-    const bool fit = greedyBoxes(
-        kWindowCells, kWindowCells, kWindowCells, o, VOXEL_M,
-        [&](int i, int j, int k) {
-            const float x = o.x + (float(i) + 0.5f) * VOXEL_M;
-            const float y = o.y + (float(j) + 0.5f) * VOXEL_M;
-            const float z = o.z + (float(k) + 0.5f) * VOXEL_M;
-            for (const Solid *sl : winNear_)
-                if (solidAtWorld(*sl, x, y, z, VOXEL_M)) return true;
-            return false;
-        },
-        &winBoxes_);
-    (void)fit;   // over budget is still a usable collider, just a partial one
+    winBoxes_.clear();
+    if (!winNear_.empty()) {
+        const bool fit = greedyBoxes(
+            kWindowCells, kWindowCells, kWindowCells, o, VOXEL_M,
+            [&](int i, int j, int k) {
+                const float x = o.x + (float(i) + 0.5f) * VOXEL_M;
+                const float y = o.y + (float(j) + 0.5f) * VOXEL_M;
+                const float z = o.z + (float(k) + 0.5f) * VOXEL_M;
+                for (const Solid *sl : winNear_)
+                    if (solidAtWorld(*sl, x, y, z, VOXEL_M)) return true;
+                return false;
+            },
+            &winBoxes_);
+        (void)fit;   // over budget is still a usable collider, just a partial one
+    }
+    // ...AND THE GROUND, WHERE THE HEIGHT FIELD STEPPED ASIDE (user 2026-10-13: "clean up the physics on the rocks"):
+    // within a sample of a boulder the physics' height field drops to its ground line (World::groundPatch), and a
+    // chip has no floor of its own -- so over that ring its cube gets the ground, a column at a time, 10 cm boxes a
+    // metre deep (buildSolidWindow's floor): it lands on the hillside beside the rock, not in a pit that is not there
+    if (terrain.boulderBaseNear && terrain.bodyGroundTopVox && !level_) {
+        const int oi = int(std::floor(o.x / VOXEL_M + 0.5f)), oj = int(std::floor(o.z / VOXEL_M + 0.5f));
+        constexpr int kRing = kFellGroundStep;   // groundPatch's step: the ring it stepped down over
+        if (terrain.boulderBaseNear(oi + kWindowCells / 2, oj + kWindowCells / 2, kWindowCells / 2 + kRing) != INT_MAX) {
+            TerrainMemo memo;
+            for (int k = 0; k < kWindowCells; ++k) {
+                int s0 = -1, st = INT_MIN;
+                for (int i = 0; i <= kWindowCells; ++i) {
+                    int t = INT_MIN;
+                    if (i < kWindowCells && terrain.boulderBaseNear(oi + i, oj + k, kRing) != INT_MAX)
+                        t = bodyTerrainTopAt(oi + i, oj + k, memo);
+                    if (t == st) continue;
+                    if (st != INT_MIN) {
+                        VoxBox b;
+                        b.cx = o.x + 0.5f * float(s0 + i) * VOXEL_M;
+                        b.hx = 0.5f * float(i - s0) * VOXEL_M;
+                        b.cz = o.z + (float(k) + 0.5f) * VOXEL_M;
+                        b.hz = 0.5f * VOXEL_M;
+                        b.cy = float(st + 1) * VOXEL_M - 0.5f * kFellGroundThickM;
+                        b.hy = 0.5f * kFellGroundThickM;
+                        if (b.cy + b.hy >= o.y - kFellGroundThickM && b.cy - b.hy <= wy1 && winBoxes_.size() < kStaticMaxBoxes)
+                            winBoxes_.push_back(b);
+                    }
+                    s0 = i, st = t;
+                }
+            }
+        }
+    }
+    // ...AND THE GROUND ITSELF, PAST THE SOLVER'S HEIGHT FIELD (user 2026-10-13: "the meat chunks are STILL
+    // rocking/jittering on the ground"): the height field is a 64 m patch round the player, and a chip's cube held only
+    // the solids near it -- so a piece that rolled 40 m off fell through open ground, the floor backstop caught it half a
+    // metre down and let it fall again, for good. Out there its cube gets buildSolidWindow's floor: a box a metre deep
+    // per kFellGroundStep square, at the body's ground.
+    if (!level_ && terrain.bodyGroundTopVox && !ph.groundCovers(centre.x, centre.z, VOXEL_M, span + 1.0f)) {
+        TerrainMemo memo;
+        const int oi = int(std::floor(o.x / VOXEL_M + 0.5f)), oj = int(std::floor(o.z / VOXEL_M + 0.5f));
+        const int step = kFellGroundStep;
+        for (int k = 0; k < kWindowCells && winBoxes_.size() < kStaticMaxBoxes; k += step)
+            for (int i = 0; i < kWindowCells && winBoxes_.size() < kStaticMaxBoxes; i += step) {
+                const int top = bodyTerrainTopAt(oi + i + step / 2, oj + k + step / 2, memo);
+                VoxBox b;
+                b.cx = o.x + (float(i) + 0.5f * float(step)) * VOXEL_M;
+                b.cz = o.z + (float(k) + 0.5f * float(step)) * VOXEL_M;
+                b.hx = b.hz = 0.5f * float(step) * VOXEL_M;
+                b.cy = float(top + 1) * VOXEL_M - 0.5f * kFellGroundThickM;
+                b.hy = 0.5f * kFellGroundThickM;
+                if (b.cy + b.hy >= o.y - kFellGroundThickM && b.cy - b.hy <= wy1) winBoxes_.push_back(b);
+            }
+    }
     if (winBoxes_.empty()) return -1;
     return ph.addStaticBoxes(winBoxes_.data(), int(winBoxes_.size()));
 }

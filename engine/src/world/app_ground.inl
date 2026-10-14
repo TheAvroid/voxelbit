@@ -84,6 +84,21 @@
     // is, and therefore whether the re-sample can be a partial one. Six copies
     // of a decision is also five places for the next change to miss.
     void maybeRebuildGroundPatch() {
+        // ...AND WHEN ITS BOULDERS CHANGE (user 2026-10-13: "clean up the physics on the rocks"): a body's ground under a
+        // boulder is the boulder's ground line (TreeStream::rockBaseVox), off a snapshot rebuilt as the eye moves, a
+        // rock is cut or comes into the stream -- a patch sampled before that held the lidar's lump inside the stone,
+        // and a rock's cut-off top was born on it. Only when the set over the patch changed: walking re-samples nothing.
+        if (groundHave_ && trees_.ok && trees_.rockNearGen() != groundRockGen_) {
+            groundRockGen_ = trees_.rockNearGen();
+            const int span = kGroundPatchCols * kGroundPatchStep;
+            const uint64_t sig = trees_.rockSignature(clip_.originX + double(groundI0_) * VOXEL_M, clip_.originZ + double(groundJ0_) * VOXEL_M,
+                                                      clip_.originX + double(groundI0_ + span) * VOXEL_M,
+                                                      clip_.originZ + double(groundJ0_ + span) * VOXEL_M);
+            if (sig != groundRockSig_) {
+                groundRockSig_ = sig;
+                world_.markGroundDirty(groundI0_, groundJ0_, groundI0_ + span, groundJ0_ + span);
+            }
+        }
         if (!physics_.groundCovers(player_.pos.x, player_.pos.z, VOXEL_M, kGroundMarginM))
             rebuildGroundPatch(true);        // the player has walked off it
         else if (world_.groundDirty())
@@ -131,6 +146,8 @@
     // rebuildGroundPatch.
     int groundI0_ = 0, groundJ0_ = 0;
     bool groundHave_ = false;
+    uint32_t groundRockGen_ = 0;   // the boulder snapshot the patch last looked at (maybeRebuildGroundPatch)
+    uint64_t groundRockSig_ = 0;
     // WHAT THE LAST BLOW TOOK OUT, kept as a member so a swing does not
     // allocate: dig and carveModel fill it with the voxels actually removed,
     // and the piece that flies at you is meshed from exactly those.

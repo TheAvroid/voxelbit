@@ -21,9 +21,21 @@ void World::creditAbsorbed(int slot) {
                    : d.takesAs == kDebrisSoil ? kVkDirt : d.takesAs == kDebrisSoft ? kVkPlant : -1;
     if (kind < 0) return;
     uint64_t n[kVoxKinds] = {};
+    // A SPIDER WEB'S SILK IS STRING (user 2026-10-13: "when collected should count towards the string voxels to craft a
+    // bow"), whatever the piece was taken as -- a broken web's pieces are a felled tree's (World::shatterWeb): its id,
+    // on the web's own table (setWebSilkModel)
+    int silkId = -1;
+    if (webSilkModel_ >= 0 && webSilkModel_ < int(flyers_.size())) {
+        const HeldModel &wm = flyers_[size_t(webSilkModel_)];
+        if (wm.ids.size() > 1 && wm.matBase == d.matBase && wm.ids[1] != mat::AIR) silkId = wm.ids[1];
+    }
     if (!d.vox.empty()) {
         for (const uint8_t m : d.vox) {
             if (m == mat::AIR) continue;
+            if (int(m) == silkId) {
+                ++n[kVkString];
+                continue;
+            }
             int k = kind;
             if (kind == kVkWood && palette.isFoliage(m)) k = kVkLeaves;
             else if (kind == kVkDirt) k = isSand(m) ? kVkSand : isSnow(m) ? kVkSnow : kVkDirt;
@@ -33,12 +45,19 @@ void World::creditAbsorbed(int slot) {
         n[kind] = uint64_t(maxi(d.voxels, 0));
     }
     for (int k = 0; k < kVoxKinds; ++k) voxMem_[k] += n[k];
+    static const bool kLog = std::getenv("V2_VOXMEM_LOG") != nullptr;   // a TEST knob: each piece the memory takes
+    if (kLog)
+        std::printf("[voxmem] slot %d takes %d%s: %llu voxels as %s, %llu string (%d kept, %d counted)\n", slot, int(d.takesAs),
+                    d.meat ? " meat" : "", static_cast<unsigned long long>(n[kind] + (kind == kVkWood ? n[kVkLeaves] : 0)),
+                    voxKindName(kind), static_cast<unsigned long long>(n[kVkString]), int(d.vox.size()), d.voxels),
+            std::fflush(stdout);
 }
 
 // THE MEAT VOXEL'S MATERIAL: what the voxel memory's own meat voxel resolved to. Its kept `vol` holds the model's
 // PALETTE ENTRIES, not materials -- `ids` maps them (read as a material, entry 1 was rock: the "white voxels")
-bool World::meatMaterial(uint8_t *id, uint32_t *matBase) const {
-    const int m = voxKindModel_[kVkMeat];
+bool World::voxKindMaterial(int kind, uint8_t *id, uint32_t *matBase) const {
+    if (kind < 0 || kind >= kVoxKinds) return false;
+    const int m = voxKindModel_[kind];
     if (m < 0 || m >= int(flyers_.size())) return false;
     const HeldModel &fm = flyers_[size_t(m)];
     for (uint8_t e : fm.vol)
@@ -144,8 +163,10 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // piece still rolling downhill will not.
             if (!d.sleepy && d.phys >= 0 && nowMs - d.bornMs > kDebrisSettleMs) {
                 // A TREE'S PIECES SLEEP AT THE TREE'S THRESHOLD -- see
-                // kLootSleepThresh. Everything else keeps the chip's.
-                ph.allowSleep(d.phys, d.loot ? kLootSleepThresh : kDebrisSleepThresh);
+                // kLootSleepThresh. ...AND SO DOES EVERY LOOSE BODY BUT A FELLED TREE (user 2026-10-13: "there really
+                // should be one shared physics system across the game"): at the chip's tenth of it a rock's cut-off
+                // half or a meat piece went on rocking on its face
+                ph.allowSleep(d.phys, d.felled ? kDebrisSleepThresh : kLootSleepThresh);
                 d.sleepy = true;
             }
             // ...AND ONCE IT HAS SETTLED ON SOMETHING FIXED, IT LEAVES THE
@@ -156,10 +177,9 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // in the past with the nuketown chunks"): the freeze below was the
             // nuketown cure and only loot had it, so a corpse piece -- scenery,
             // not loot -- went on shivering in the solver where it lay.
-            // (and a MEAT piece, which is what a corpse's pieces are now -- World::spawnCorpsePiece: it lands and is
-            //  held on the ground the same way; without this it fell through and was put back every frame, the
-            //  jitter the user saw, 2026-10-12)
-            const bool corpsePiece = (d.hurtT0 > -1e8 && d.sinkT0 < -1e8) || d.meat;
+            // (a MEAT piece is not one any more: it is loot, and rests as a felled tree's piece does -- user
+            //  2026-10-13, see World::spawnCorpsePiece)
+            const bool corpsePiece = d.hurtT0 > -1e8 && d.sinkT0 < -1e8;
             // -- A CORPSE PIECE IS SET ON THE GROUND THE MOMENT IT REACHES IT --
             //
             // (user 2026-10-06: "the broken red chunks from the life are still
@@ -171,42 +191,35 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // it at any speed, it is put exactly on the ground -- the walk's
             // own floor, holes and all -- and held there. A piece still flying,
             // bouncing up or rolling fast is the solver's until it slows.
-            // -- A MEAT PIECE IS LAID FLAT AND LEFT (user 2026-10-12: "the red meat chunks still jitter on the ground
-            //    or "rock". prevent the rocking from happening. again the way the tree chunks are after it is felled is
-            //    a good example to follow") -- the first time its bottom reaches the ground, coming down or slow, it is
-            //    turned onto its face (its heading kept, its tilt dropped), stood exactly on the highest ground under
-            //    it and frozen, as a felled tree's piece comes to rest and stays. A thin slab balanced on an edge was
-            //    what rocked: waiting for the solver to call it still never ended.
-            if (d.meat && !d.frozen && !d.unseen && d.phys >= 0 && (level_ || terrainAt) && nowMs - d.bornMs > 200.0) {
+            // -- A MEAT PIECE IS A TREE'S PIECE ON THE GROUND (user 2026-10-13: "the red meat chunks are not behaving
+            //    properly. when they fall on the ground, they freeze, instead of remaining a rigid body ... the tree chunks
+            //    work perfectly, so model the mechanics after them"): no landing freeze of its own any more -- it rests,
+            //    sleeps and freezes by the rule below, as a tree's piece does, and is built as one (spawnCorpsePiece:
+            //    makeLooseBody's voxel boxes, not a hull). What is its own is the pop, so the wait before it comes to you
+            //    starts when it is DOWN: the first moment it is slow, past its pop's first fifth of a second.
+            if (d.meat && d.restT0 < -1e8 && !d.unseen && d.phys >= 0 && nowMs - d.bornMs > 200.0) {
+                Vec3 lv{0, 0, 0}, av{0, 0, 0};
+                if (!ph.velocityOf(d.phys, &lv, &av) || lv.x * lv.x + lv.y * lv.y + lv.z * lv.z < 0.5f * 0.5f) d.restT0 = nowMs;
+                if (d.frozen) d.restT0 = nowMs;
+            }
+            // V2_MEAT_PROBE=1 (a TEST knob): a meat piece's state every half second -- and none is collected, so they
+            // can be watched lying there
+            static const bool kMeatProbe = std::getenv("V2_MEAT_PROBE") != nullptr;
+            if (kMeatProbe && d.meat && int(nowMs / 500.0) != int((nowMs - 16.0) / 500.0)) {
                 Vec3 bl{0, 0, 0}, bh{0, 0, 0};
-                if (ph.boundsOf(d.phys, &bl, &bh)) {
-                    const auto groundAt = [&](float x, float z) {
-                        return level_ ? levelFloorBelowM(x, bh.y, z) : terrainAt(x, z);
-                    };
-                    const float ix = maxf(d.halfM[0], d.halfM[2]);
-                    float g = groundAt(d.pos.x, d.pos.z);
-                    g = maxf(g, groundAt(d.pos.x - ix, d.pos.z - ix));
-                    g = maxf(g, groundAt(d.pos.x + ix, d.pos.z - ix));
-                    g = maxf(g, groundAt(d.pos.x - ix, d.pos.z + ix));
-                    g = maxf(g, groundAt(d.pos.x + ix, d.pos.z + ix));
-                    Vec3 lv{0, 0, 0}, av{0, 0, 0};
-                    ph.velocityOf(d.phys, &lv, &av);
-                    if (std::isfinite(g) && g > -1e6f && bl.y - g < 0.06f && lv.y < 0.5f) {
-                        const float qx = d.quat[0], qy = d.quat[1], qz = d.quat[2], qw = d.quat[3];
-                        const float yaw = atan2f(2.0f * (qw * qy + qx * qz), 1.0f - 2.0f * (qy * qy + qx * qx));
-                        d.quat[0] = 0.0f, d.quat[1] = sinf(0.5f * yaw), d.quat[2] = 0.0f, d.quat[3] = cosf(0.5f * yaw);
-                        d.pos.y = g + d.halfM[1];
-                        ph.stopBody(d.phys);
-                        ph.makeKinematic(d.phys);
-                        ph.placeAt(d.phys, d.pos, d.quat);
-                        d.frozen = true;
-                        ++frozenNow_;
-                        if (d.restT0 < -1e8) d.restT0 = nowMs;
-                    }
-                }
+                const bool hasB = d.phys >= 0 && ph.boundsOf(d.phys, &bl, &bh);
+                Vec3 lv{0, 0, 0}, av{0, 0, 0};
+                if (d.phys >= 0) ph.velocityOf(d.phys, &lv, &av);
+                const float g = terrainAt ? terrainAt(d.pos.x, d.pos.z) : 0.0f;
+                std::printf("[meat] slot %3d age %5.1f s  x %8.3f y %8.3f z %8.3f  over ground %+.3f  frozen %d landed %d bounds %d  "
+                            "v %.2f w %.2f  state %d  %d vox\n",
+                            int(i), (nowMs - d.bornMs) / 1000.0, double(d.pos.x), double(d.pos.y), double(d.pos.z),
+                            double(d.pos.y - d.halfM[1] - g), int(d.frozen), int(d.restT0 > -1e8), int(hasB),
+                            double(std::sqrt(lv.x * lv.x + lv.y * lv.y + lv.z * lv.z)),
+                            double(std::sqrt(av.x * av.x + av.y * av.y + av.z * av.z)), d.phys >= 0 ? ph.stateOf(d.phys) : -1, d.voxels);
             }
             if (corpsePiece && !d.frozen && !d.unseen && d.phys >= 0 && (level_ || terrainAt) &&
-                nowMs - (d.meat ? d.bornMs : d.hurtT0) > 60.0) {
+                nowMs - d.hurtT0 > 60.0) {
                 Vec3 bl{0, 0, 0}, bh{0, 0, 0};
                 if (ph.boundsOf(d.phys, &bl, &bh)) {
                     const auto groundAt = [&](float x, float z) {
@@ -239,22 +252,60 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     }
                 }
             }
-            if ((d.loot || corpsePiece) && !d.frozen && !d.unseen && d.phys >= 0) {
+            // ...EVERY LOOSE BODY, NOT A TREE'S PIECES ONLY (user 2026-10-13: "one shared physics system across the
+            // game. you can make the tree tilt an exception for now"): a chip, a rock's cut-off half, a meat piece, a
+            // cut plant -- still for kFreezeAfterMs on something fixed, it leaves the solver as a tree's piece does,
+            // and a change to the world under it thaws it again (applyThaws). A felled tree is the exception: its
+            // tilt and its break are its own.
+            if (!d.felled && !d.absorbing && !d.frozen && !d.unseen && d.phys >= 0) {
                 Vec3 lv{0, 0, 0}, av{0, 0, 0};
                 ph.velocityOf(d.phys, &lv, &av);
-                const bool moving =
-                    lv.x * lv.x + lv.y * lv.y + lv.z * lv.z > kFreezeLin * kFreezeLin ||
-                    av.x * av.x + av.y * av.y + av.z * av.z > kFreezeAng * kFreezeAng;
+                // ...STILL BY WHERE IT GOT TO, NOT BY HOW FAST THE SOLVER SAYS IT IS GOING (user 2026-10-13: "when the
+                // rock gets cut in half, it just rocks back and forth ... the red meat chunks also do this"): a piece
+                // measured at 0.16 m/s moved 1 cm in four seconds, another rocked at 2 rad/s and went nowhere -- the
+                // solver fighting a contact, which the speed test reads as motion for as long as it lasts. Under 2 cm
+                // and 3 degrees in half a second is still, whatever the speed; a piece really rolling away is not.
+                if (nowMs - d.netRefT >= 500.0) {
+                    const float ddx = d.pos.x - d.netRef.x, ddy = d.pos.y - d.netRef.y, ddz = d.pos.z - d.netRef.z;
+                    const float dq = fabsf(d.quat[0] * d.netRefQ[0] + d.quat[1] * d.netRefQ[1] + d.quat[2] * d.netRefQ[2] +
+                                           d.quat[3] * d.netRefQ[3]);
+                    d.netStill = d.netRefT > -1e8 && ddx * ddx + ddy * ddy + ddz * ddz < 0.02f * 0.02f && dq > 0.99966f;   // cos(1.5 deg)
+                    d.netRef = d.pos;
+                    for (int k = 0; k < 4; ++k) d.netRefQ[k] = d.quat[k];
+                    d.netRefT = nowMs;
+                }
+                // -- ...AND BY ITS MIDDLE, NOT ITS TURN (user 2026-10-13: "can you completely remove this rocking effect
+                //    from unstatic objects from the game"): a body rocking on an edge -- a meat piece landed on its
+                //    corner, a rock's cut-off half on its stump -- turns back and forth while its middle hardly moves, and
+                //    gravity re-pushes every swing harder than any damping takes out, so waiting for the TURN to stop kept
+                //    it rocking. Its middle slower than kFreezeLin for kRestMs on support: it rests where it is. One
+                //    rolling or sliding away has a middle that moves; a pop's top passes in 30 ms.
+                const bool moving = !d.netStill && lv.x * lv.x + lv.y * lv.y + lv.z * lv.z > kFreezeLin * kFreezeLin;
+                (void)av;
+                // ...AND A BODY TURNING IN PLACE IS BRAKED (same ask): one going nowhere while it turns is spinning on a
+                // contact point or rocking -- the default solver has no torsional friction, so a meat piece spun at
+                // 20 rad/s on one spot for eleven seconds. Under 0.4 m/s along, past its first half second, its
+                // angular damping rises (kBrakeAngDamp) until it rests; one really rolling keeps its speed and its spin.
+                {
+                    const bool brake = nowMs - d.bornMs > 500.0 && lv.x * lv.x + lv.y * lv.y + lv.z * lv.z < 0.4f * 0.4f;
+                    if (brake != d.braked) {
+                        ph.setAngularDamping(d.phys, brake ? kBrakeAngDamp : Physics::defaultAngularDamping());
+                        d.braked = brake;
+                    }
+                }
                 if (moving) {
                     d.stillT0 = -1.0;
                     ++whyMoving_;
                 } else if (d.stillT0 < 0.0) {
                     d.stillT0 = nowMs;
-                } else if (nowMs - d.stillT0 > (corpsePiece ? 150.0 : kFreezeAfterMs)) {   // a corpse lies only 1.5 s
+                } else if (nowMs - d.stillT0 > (corpsePiece ? 150.0 : kRestMs)) {   // a corpse lies only 1.5 s
                     const float reach =
                         maxf(d.halfM[0], maxf(d.halfM[1], d.halfM[2])) + 0.35f;
                     const int sup = ph.supportBelow(d.phys, d.pos, reach);
-                    if (sup == 1 || sup == 3) {   // the world, or a frozen piece
+                    // ...OR IT HAS GONE NOWHERE FOR HALF A SECOND (netStill): it is held, whatever holds it -- a piece
+                    // wedged between two boxes has nothing straight under its middle for the ray to find, and sat there
+                    // with the solver pushing it both ways for good. A falling body drops 0.3 m in that half second.
+                    if (sup == 1 || sup == 3 || d.netStill) {   // the world, or a frozen piece
                         ph.makeKinematic(d.phys);
                         d.frozen = true;
                         ++frozenNow_;
@@ -333,14 +384,49 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 g = minf(g, at(d.pos.x - px, d.pos.z + pz));
                 g = minf(g, at(d.pos.x + px, d.pos.z + pz));
                 const float floorY = g + d.halfM[1];
-                // ...AND A SMALL PIECE IS HELD ON IT, not half a metre into it (user 2026-10-12: "the chunks are
-                // sinking into the ground still"): a thin slab cooks to no collider and falls until this catches it,
-                // so the half metre of slack a big body needs (a pit, a ledge) left every meat piece sunk
-                const float slack = d.meat ? 0.03f : 0.5f;   // (meat only: a chip with a collider rests on it)
-                if (d.pos.y < floorY - slack) {
-                    ph.clampAbove(d.phys, floorY);
+                // THE SAME HALF METRE FOR EVERY BODY (user 2026-10-13: "the meat chunks are STILL rocking/jittering on
+                // the ground. where the tree chunks do not ... mimic the red meat chunks after the felled tree chunks"):
+                // meat had 3 cm here, from when its pieces were hulls that could cook to no collider. halfM[1] is the
+                // piece's UPRIGHT half height, so a piece lying on its side always read "under the ground" by more than
+                // 3 cm -- this lifted it every frame and it fell back: the jitter. Its pieces are a tree's boxes now
+                // (spawnLootBody) and rest on their collider, as a tree's do; this is only the backstop again.
+                constexpr float slack = 0.5f;
+                // ...BY ITS REAL BOTTOM, NOT ITS UPRIGHT HALF HEIGHT (same ask): a long piece lying on its side read as
+                // sunk by its own length, and the old lift put its middle a half height up -- thrown, to fall back. Its
+                // collider's bounds say where its bottom is: half a metre under the lowest ground under it it has truly
+                // fallen through, and it is set down with that bottom ON the ground and its fall stopped. (Not less: the
+                // solver's 0.4 m height field and the 10 cm ground part by 10-20 cm on a slope, and a piece resting on
+                // the field caught at 10 cm was set up, dropped back and caught again -- bobbing.)
+                Vec3 bl{0, 0, 0}, bh{0, 0, 0};
+                const bool hasBounds = ph.boundsOf(d.phys, &bl, &bh);
+                const bool sunk = hasBounds ? bl.y < g - slack : d.pos.y < floorY - slack;
+                if (sunk) {
+                    if (hasBounds) {
+                        d.pos.y += g - bl.y;
+                        ph.placeAt(d.phys, d.pos, d.quat);
+                        ph.stopBody(d.phys);
+                    } else {
+                        ph.clampAbove(d.phys, floorY);
+                    }
                     ph.poseOf(d.phys, &d.pos, d.quat);
                     ++floorClamps_;
+                    // ...AND IT HAS LEFT ITS COLLIDERS, SO IT GETS NEW ONES WHERE IT IS -- now, past the budget. A piece
+                    // that fell through in place never moved far enough to re-cut its window, and the backstop caught
+                    // it and let it fall again, 0.4 m up and down, for good.
+                    d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};
+                    d.winCentre = Vec3{d.pos.x + 1e4f, d.pos.y, d.pos.z};
+                    d.winNow = true;
+                    static const bool kFloorWhy = std::getenv("V2_FLOOR_WHY") != nullptr;
+                    static int told = 0;
+                    if (kFloorWhy && told++ < 40) {
+                        TerrainMemo memo;
+                        const int ci = int(std::floor(d.pos.x / VOXEL_M)), cj = int(std::floor(d.pos.z / VOXEL_M));
+                        std::printf("  floorwhy slot %d at (%.2f %.2f %.2f): floor %.2f, walk top %.2f, body top %.2f, boulder base near %d, "
+                                    "window was %d%c",
+                                    int(i), double(d.pos.x), double(d.pos.y), double(d.pos.z), double(floorY),
+                                    double(float(terrainTopAt(ci, cj, memo) + 1) * VOXEL_M), double(float(bodyTerrainTopAt(ci, cj, memo) + 1) * VOXEL_M),
+                                    terrain.boulderBaseNear ? terrain.boulderBaseNear(ci, cj, kFellGroundStep) : -1, d.window, 10);
+                    }
                 }
             }
             // ---- THE HINGE FIRES ON THE FRAME IT LANDS ---------------
@@ -1120,9 +1206,15 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
         // reach was 1.6 m when this was written, which made a chip at your
         // toes a borderline case measured in 3D. See kArrowAbsorbM.
         const float adx = d.pos.x - eye.x, adz = d.pos.z - eye.z;
-        const bool inReach = d.absorbR >= kAbsorbAnywhere ||
-                             (d.absorbR >= 0.0f &&
-                              adx * adx + adz * adz <= d.absorbR * d.absorbR);
+        bool inReach = d.absorbR >= kAbsorbAnywhere ||
+                       (d.absorbR >= 0.0f &&
+                        adx * adx + adz * adz <= d.absorbR * d.absorbR);
+        // (a kill's meat: the tree's reach, and taken the moment its pop LANDS -- user 2026-10-13: "they need to get
+        //  absorbed by the player quicker, just like the tree chunks"; see World::spawnCorpsePiece)
+        // ...AND NOW AS A TREE'S PIECE IS, landed or not (user 2026-10-13: "halve the time it takes for the chunks to be
+        // absorbed ... the tree absorption speed is perfect. have the meat match the trees mechanics"): it waited to
+        // LAND first and then kAbsorbWaitMs -- about twice a tree piece's. Now kAbsorbWaitMs after its birth, in reach.
+        if (d.meat) inReach = inReach && !std::getenv("V2_MEAT_PROBE");
         // ...AND SIZE MUST NOT REFUSE A PIECE OF A TREE YOU FELLED. See
         // Debris::loot, which is the whole of that exemption.
         const bool carryable = d.voxels <= kAbsorbSize || d.loot;
@@ -1358,56 +1450,11 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             }
         }
 
-        // ...AND IT IS NEVER QUITE STILL.
-        //
-        // DRAWN ONLY, on top of whatever the solver says: it moves nothing,
-        // applies nothing, and cannot push the piece into stone. It exists
-        // because a chip that has landed and settled is, correctly, a rock
-        // lying on the ground -- and a rock lying on the ground for the
-        // half second before you pick it up reads as frozen.
-        //
-        // IT DOES NOT DECAY TO NOTHING. The version before this faded out
-        // over half a second and then stopped, which is exactly the "wobble
-        // and then freeze" it was meant to cure. This one keeps a small
-        // amplitude for as long as the piece is on the ground.
-        //
-        // NOT ON A MUSHROOM EITHER. The shiver is there because a chip you
-        // are about to collect reads as frozen in the half second before it
-        // lifts; nothing is about to collect a cap, so the same motion is
-        // just scenery that will not settle.
-        // -- ...AND NOT ON THE PIECES OF A TREE --------------------------
-        //
-        // (user 2026-09-22: "the trees are flickering when the player chops
-        //  them down", the second time -- "still flickering".)
-        //
-        // THE MUSHROOM ARGUMENT ABOVE, AT THE SIZE OF A TREE. A shatter
-        // piece is not a chip about to be picked up: it lies in the wood for
-        // up to kFelledLifeMs, and it goes to the player the moment they are
-        // within kFellLootReachM, so there is no half second of "frozen" for
-        // this to cure. What it did instead was shiver every chunk of every
-        // felled tree at 3.3 Hz, 3.5 degrees, for ever -- 896 of them on an
-        // oak, each a metre across, so a couple of centimetres of edge
-        // motion apiece -- and until V6Instance::flap it did so with NO
-        // motion vector, which Ray Reconstruction draws as shimmer. The big
-        // woods have the most pieces and the biggest ones, which is where
-        // it was reported. `sharesWin` is exactly the shatter's pieces.
-        float wq[4] = {d.quat[0], d.quat[1], d.quat[2], d.quat[3]};
-        if (!d.absorbing && !d.felled && !d.scenery && !d.sharesWin) {
-            const float t = float((nowMs - d.bornMs) * 0.001);
-            const float a = kWobbleRad * (0.55f + 0.45f * expf(-2.0f * t));
-            const float w = sinf(t * 21.0f) * a;
-            // A small turn about the piece's own leaning axis, composed
-            // onto the solver's quaternion: q = wobble * q.
-            const float hw = w * 0.5f;
-            const float sw = sinf(hw), cw = cosf(hw);
-            const float ax = d.wobbleAxis.x * sw, ay = d.wobbleAxis.y * sw,
-                        az = d.wobbleAxis.z * sw;
-            const float bx = d.quat[0], by = d.quat[1], bz = d.quat[2], bw = d.quat[3];
-            wq[0] = cw * bx + ax * bw + ay * bz - az * by;
-            wq[1] = cw * by - ax * bz + ay * bw + az * bx;
-            wq[2] = cw * bz + ax * by - ay * bx + az * bw;
-            wq[3] = cw * bw - ax * bx - ay * by - az * bz;
-        }
+        // NO DRAWN SHIVER (user 2026-10-13: "the red meat chunks are still rocking when they are settled on the ground ...
+        // the tree chunks work properly when they have settled so mirror that"): a piece on the ground was drawn turning
+        // kWobbleRad about its own axis at 3.3 Hz for as long as it lay there -- every chip, meat chunk and loose body
+        // but a tree's pieces (sharesWin) and the scenery. Gone: every body is drawn exactly where the solver has it.
+        const float wq[4] = {d.quat[0], d.quat[1], d.quat[2], d.quat[3]};
         setDebrisInstance(i, d.pos, wq);
         dpLap(dpRest);
     }
@@ -1802,7 +1849,7 @@ World::StreamFellJob World::computeStreamFell(StreamFellIn in) {
             }
             const int needAny = leafRule ? maxi(1, int(float(q * q * q) * kFellCrownFrac)) : need;
             greedyBoxes(
-                cx, cy, cz, Vec3{0.0f, 0.0f, 0.0f}, cell,
+                cx, cy, cz, Vec3{0.0f, 0.0f, 0.0f}, float(q) * VOXEL_M,   // (q whole voxels -- makeLooseBody's note)
                 [&](int i, int jj, int k) {
                     const size_t ci = size_t(i) + size_t(k) * size_t(cx) + size_t(jj) * size_t(cx) * size_t(cz);
                     if (!cAny[ci]) return false;
@@ -1869,6 +1916,9 @@ void World::pumpPendingFells(Physics &ph) {
         PendingFell &p = pendingFells_[i];
         if (p.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) { ++i; continue; }
         StreamFellJob j = p.job.get();
+        if (fellWhy())
+            std::printf("  fellwhy  pending fell %d picked up %.0f ms (wall) / %.0f ms (sim) after it was queued%c", p.handle,
+                        msSince(p.queued), lastDebrisMs_ - p.nowMs, 10);
         finishStreamFell(ph, p, j);
         pendingFells_.erase(pendingFells_.begin() + ptrdiff_t(i));
     }
@@ -1907,7 +1957,7 @@ bool World::fellStreamTree(Physics &ph, const Solid &so, const Vec3 &swingDir, d
     }
     int hr = -1, hc = 0, ho = 0;
     long habove = 0;
-    hingeRow(vol, t.sx, t.sy, t.sz, &hr, &hc, &habove, &t.volume, &ho, six);
+    hingeRow(vol, t.sx, t.sy, t.sz, &hr, &hc, &habove, &t.volume, &ho, six, /*bole=*/!so.standable);   // (a tree: its trunk's rows)
     const bool hinged = hr >= 0 && habove >= kHingeAboveVox && hc <= maxi(1, int(float(ho) * kHingeFrac));
     if (fellWhy())
         std::printf("  fellwhy  streamed tree %d: loose cells %d (born %d, cut %d), frac %.3f, hinge row %d count %d above %ld of %d -> %s%c",
@@ -1971,6 +2021,123 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
     if (slot < 0) return false;
     float bodyTx = 0.0f, bodyTz = 0.0f;
     const uint8_t bodyYaw = yawOnlyCorner(so, float(t.sx) * VOXEL_M, &bodyTx, &bodyTz);
+    // -- A BOULDER'S HALF IS A STONE, NOT A TREE (user 2026-10-13: "when cutting a rock in half, it tilts over. remove
+    //    the tilting mechanic from the rocks. have it obey physics. clean up the physics on the rocks") -------------------
+    // Everything below is a tree's: the tilt armed from the swing and driven by hand (tipAxis, `felled`), timber's
+    // density, a wood-only collider, the shatter into loot when it lands, the stump queued to follow. A rock's piece is
+    // none of that -- just a body (makeLooseBody): stone's density, a collider of its own voxels at 10 cm so it sits
+    // flush on the cut face it came off, gravity and contacts the only things that move it, and it stays whole.
+    if (so.standable) {
+        const int sx = t.sx, sy = t.sy, sz = t.sz;
+        const size_t pl = size_t(sx) * size_t(sz);
+        int lo[3] = {sx, sy, sz}, hi[3] = {-1, -1, -1};
+        for (const uint32_t fi : j.fallIx) {
+            const int vy = int(fi / pl), vr = int(fi - size_t(vy) * pl), vz = vr / sx, vx = vr - vz * sx;
+            const int c[3] = {vx, vy, vz};
+            for (int a = 0; a < 3; ++a) lo[a] = mini(lo[a], c[a]), hi[a] = maxi(hi[a], c[a]);
+        }
+        if (hi[0] < 0) return false;
+        const int tx = hi[0] - lo[0] + 1, ty = hi[1] - lo[1] + 1, tz = hi[2] - lo[2] + 1;
+        std::vector<uint8_t> piece(size_t(tx) * size_t(ty) * size_t(tz), mat::AIR);
+        for (const uint32_t fi : j.fallIx) {
+            const int vy = int(fi / pl), vr = int(fi - size_t(vy) * pl), vz = vr / sx, vx = vr - vz * sx;
+            piece[size_t(vx - lo[0]) + size_t(vz - lo[2]) * size_t(tx) + size_t(vy - lo[1]) * size_t(tx) * size_t(tz)] = j.fallVol[fi];
+        }
+        // THE ROCK LOSES THE PIECE FIRST: the body's window (makeLooseBody) is cut from the rock as it is now, and a
+        // window holding the piece's own stone would be born around it and throw it
+        sh.a.a = std::move(j.stumpVol);
+        sh.stumpSo = so;
+        sh.stumpTop = -1;   // (no tilt stands on it)
+        if (j.stayN > 0) {
+            if (sh.meshF.valid()) sh.meshF.get();   // a blow's mesh still out describes the whole rock: dropped
+            if (streamTrees.setModel) streamTrees.setModel(handle, -2);   // hidden until the rest's mesh lands
+            startStreamMesh(handle, sh);
+        } else if (streamTrees.felled) {
+            streamTrees.felled(handle);   // the whole rock came loose
+        }
+        const float yawRad = float(bodyYaw) * 1.57079633f;
+        const float q[4] = {0.0f, std::sin(yawRad * 0.5f), 0.0f, std::cos(yawRad * 0.5f)};
+        const Vec3 still{0.0f, 0.0f, 0.0f};
+        // ...and every other body's window over the rock was cut from the whole of it (see carveStreamTree's thaw)
+        thawAt(Vec3{bodyTx, so.baseY + 0.5f * float(sy) * VOXEL_M, bodyTz}, 0.5f * float(maxi(sx, maxi(sy, sz))) * VOXEL_M,
+               /*world=*/true);
+        if (!makeLooseBody(ph, slot, std::move(piece), tx, ty, tz,
+                           Vec3{float(lo[0]) * VOXEL_M, float(lo[1]) * VOXEL_M, float(lo[2]) * VOXEL_M}, Vec3{bodyTx, so.baseY, bodyTz},
+                           q, still, still, /*felled=*/false, /*scenery=*/false, uint8_t(kDebrisStone), float3{1.0f, 1.0f, 1.0f},
+                           p.nowMs, p.nowMs, /*withWindow=*/true, /*cell0=*/VOXEL_M, /*skinM=*/0.01f)) {
+            std::printf("  fell     streamed rock %d: its piece made no body (%s)%c", handle, looseFail_ ? looseFail_ : "?", 10);
+            std::fflush(stdout);
+            return false;
+        }
+        Debris &d = debris_[slot];
+        if (fellWhy()) {   // what its window holds where it is (winBoxes_ is still that window's scratch)
+            Vec3 bl{0, 0, 0}, bh{0, 0, 0};
+            ph.boundsOf(d.phys, &bl, &bh);
+            int over = 0;
+            for (const VoxBox &w : winBoxes_)
+                if (w.cx + w.hx > bl.x && w.cx - w.hx < bh.x && w.cy + w.hy > bl.y && w.cy - w.hy < bh.y && w.cz + w.hz > bl.z &&
+                    w.cz - w.hz < bh.z) {
+                    if (over++ < 6)
+                        std::printf("  fellwhy  rock piece's window box INSIDE it: centre (%.2f %.2f %.2f) half (%.2f %.2f %.2f)%c",
+                                    double(w.cx), double(w.cy), double(w.cz), double(w.hx), double(w.hy), double(w.hz), 10);
+                }
+            std::printf("  fellwhy  rock piece: bounds y %.2f..%.2f, window %d, %zu boxes, %d overlap it%c", double(bl.y), double(bh.y),
+                        d.window, winBoxes_.size(), over, 10);
+            // ...and against its OWN boxes (a quarter turn about y: half-sizes swap on odd turns), deeper than 5 mm
+            float m[9];
+            quatMat3(d.quat, m);
+            int real = 0;
+            for (const VoxBox &pb : d.boxes) {
+                const Vec3 c{d.pos.x + m[0] * pb.cx + m[1] * pb.cy + m[2] * pb.cz, d.pos.y + m[3] * pb.cx + m[4] * pb.cy + m[5] * pb.cz,
+                             d.pos.z + m[6] * pb.cx + m[7] * pb.cy + m[8] * pb.cz};
+                const float phx = fabsf(m[0]) * pb.hx + fabsf(m[2]) * pb.hz, phz = fabsf(m[6]) * pb.hx + fabsf(m[8]) * pb.hz;
+                for (const VoxBox &w : winBoxes_) {
+                    const float ox = minf(c.x + phx, w.cx + w.hx) - maxf(c.x - phx, w.cx - w.hx);
+                    const float oy = minf(c.y + pb.hy, w.cy + w.hy) - maxf(c.y - pb.hy, w.cy - w.hy);
+                    const float oz = minf(c.z + phz, w.cz + w.hz) - maxf(c.z - phz, w.cz - w.hz);
+                    if (ox > 0.005f && oy > 0.005f && oz > 0.005f && real++ < 6)
+                        std::printf("  fellwhy  REAL overlap %.3f x %.3f x %.3f: piece box y %.2f..%.2f, window box (%.2f %.2f %.2f) y %.2f..%.2f "
+                                    "half x %.2f z %.2f%c",
+                                    double(ox), double(oy), double(oz), double(c.y - pb.hy), double(c.y + pb.hy), double(w.cx), double(w.cy),
+                                    double(w.cz), double(w.cy - w.hy), double(w.cy + w.hy), double(w.hx), double(w.hz), 10);
+                }
+            }
+            std::printf("  fellwhy  rock piece: %d real overlap(s) with its window%c", real, 10);
+            // ...and what it STANDS on: window boxes whose top is within 3 cm of a piece box's bottom, under it
+            int under = 0;
+            for (const VoxBox &pb : d.boxes) {
+                const Vec3 c{d.pos.x + m[0] * pb.cx + m[1] * pb.cy + m[2] * pb.cz, d.pos.y + m[3] * pb.cx + m[4] * pb.cy + m[5] * pb.cz,
+                             d.pos.z + m[6] * pb.cx + m[7] * pb.cy + m[8] * pb.cz};
+                const float phx = fabsf(m[0]) * pb.hx + fabsf(m[2]) * pb.hz, phz = fabsf(m[6]) * pb.hx + fabsf(m[8]) * pb.hz;
+                for (const VoxBox &w : winBoxes_) {
+                    const float ox = minf(c.x + phx, w.cx + w.hx) - maxf(c.x - phx, w.cx - w.hx);
+                    const float oz = minf(c.z + phz, w.cz + w.hz) - maxf(c.z - phz, w.cz - w.hz);
+                    const float gap = (c.y - pb.hy) - (w.cy + w.hy);
+                    if (ox > 0.001f && oz > 0.001f && gap > -0.03f && gap < 0.03f && under++ < 6)
+                        std::printf("  fellwhy  STANDS ON window box (%.2f %.2f %.2f) top %.3f, half x %.2f y %.2f z %.2f -- gap %.3f%c",
+                                    double(w.cx), double(w.cy), double(w.cz), double(w.cy + w.hy), double(w.hx), double(w.hy),
+                                    double(w.hz), double(gap), 10);
+                }
+            }
+            std::printf("  fellwhy  rock piece: %d window box(es) right under it%c", under, 10);
+        }
+        d.matBase = flyers_[size_t(sh.base)].matBase;   // the rock's own colours
+        d.absorbR = kFellLootReachM;                     // walked up to, never flown in from across the clearing
+        // -- ...AND IT BREAKS INTO CHUNKS, AS A FELLED TREE DOES (user 2026-10-13: "the rock never broke apart into
+        //    chunks when made into a rigid body. when a static object gets split from the static terrain, it now
+        //    becomes a unstatic rigid body. make this a rule. where it then breaks into chunks, much like the trees
+        //    after they fall"): `severed` puts it on the clock everything off the static world is on (kBreakAfterMs,
+        //    updateDebris' break), and shatterFelled cuts it into the tree's loot pieces, at the tree's size
+        d.severed = true;
+        d.voxSolid = int(j.fallN);
+        d.chunkVox = p.wholeCap;
+        std::printf("  fell     streamed rock %d: %ld voxels came away as a stone body (%d x %d x %d, %zu boxes), %ld stay -- "
+                    "no tilt, physics only%c",
+                    handle, j.fallN, tx, ty, tz, d.boxes.size(), j.stayN, 10);
+        std::fflush(stdout);
+        rebuildTlas();
+        return true;
+    }
     Blas fallBlas = recordLooseBuild(j.fallMesh);
     if (!fallBlas.valid()) return false;
     fwMark(0);   // its structure
@@ -2057,7 +2224,15 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
     }
     // ...AND THE STUMP FOLLOWS ITS TREE (v1.6's PendingStump): when the felled half has come apart, pumpStumps
     // brings the stump away too -- only when most of the tree went over (a limb sheared off leaves the tree)
-    if (!p.stump && j.topples && j.stayN > 0 && j.fallN >= j.stayN)
+    // EVERY TREE ALIKE (user 2026-10-13: "a certain kind of tree, when it does fall, the base doesnt break apart. all
+    // trees should behave the same"): it asked j.topples too, and the squat crowns -- the firs whose top DROPS rather
+    // than going over (/fellall: kinds 4 9 38 45 47 49) -- kept their stumps; and kind 9's low skirt left a stump
+    // bigger than its top. Now any fell a third or more of what stands brings the stump; a limb still does not.
+    if (fellWhy())
+        std::printf("  fellwhy  streamed tree %d (kind %d): %d voxels fall, %d stay, topples %d (ratio %.2f) -> stump %s%c", handle,
+                    int(p.so.modelIndex), j.fallN, j.stayN, j.topples ? 1 : 0, double(j.toppleRatio),
+                    (!p.stump && j.stayN > 0 && j.fallN * 3 >= j.stayN) ? "follows" : "STAYS", 10);
+    if (!p.stump && j.stayN > 0 && j.fallN * 3 >= j.stayN)
         stumpQueue_.push_back(PendingStump{kStreamTreeOwner, handle, Vec3{so.tx, so.baseY, so.tz}, p.wholeCap, slot,
                                            p.nowMs});
     fwMark(1);   // body, upload, stump
@@ -2149,20 +2324,63 @@ void World::spawnFruitBody(Physics &ph, const Vec3 &at, int kind, double nowMs) 
 
 void World::hingeRow(const std::vector<uint8_t> &vol, int sx, int sy, int sz, int *row,
                          int *count, long *above, const std::vector<uint8_t> *orig,
-                         int *origCount, const std::vector<uint32_t> *solidIx) {
+                         int *origCount, const std::vector<uint32_t> *solidIx, bool bole) {
     int bestRow = -1, bestN = INT_MAX, bestO = 0;
     float bestFrac = 2.0f;
     const int top = maxi(2, sy / 2);
     std::vector<int> perRow(size_t(sy), 0), origRow(size_t(sy), 0);
     const size_t plane = size_t(sx) * size_t(sz);
+    // THE BOLE'S DISC (bole): off the template, a few rows up its foot -- the middle of what stands within 1.5 m of the
+    // model's middle, and a radius of that area's own plus two voxels
+    std::vector<int> rowAll;   // (the whole row, for `above`, when the counts are the bole's)
+    float bcx = 0.0f, bcz = 0.0f, br2 = -1.0f;
+    if (bole && orig && sy > 8) {
+        const int yb = mini(sy - 1, 7);
+        double ax = 0.0, az = 0.0;
+        int an = 0;
+        for (int z = 0; z < sz; ++z)
+            for (int x = 0; x < sx; ++x) {
+                const float ddx = float(x) + 0.5f - 0.5f * float(sx), ddz = float(z) + 0.5f - 0.5f * float(sz);
+                if (ddx * ddx + ddz * ddz > 225.0f || (*orig)[size_t(x) + size_t(z) * size_t(sx) + size_t(yb) * plane] == mat::AIR)
+                    continue;
+                ax += x + 0.5, az += z + 0.5, ++an;
+            }
+        if (an > 0) {
+            bcx = float(ax / an), bcz = float(az / an);
+            const float r = std::sqrt(float(an) / 3.14159265f) + 2.0f;
+            br2 = r * r;
+            rowAll.assign(size_t(sy), 0);
+        }
+    }
+    auto inBole = [&](size_t i) {
+        if (br2 < 0.0f) return true;
+        const size_t r = i % plane;
+        const float ddx = float(r % size_t(sx)) + 0.5f - bcx, ddz = float(r / size_t(sx)) + 0.5f - bcz;
+        return ddx * ddx + ddz * ddz <= br2;
+    };
     if (solidIx) {
         // The template's solid voxels -- a superset of `vol` and of `orig`,
         // which is the template itself. See ModelTemplate::solidIx.
         for (const uint32_t i : *solidIx) {
             const int y = int(i / plane);
-            if (vol[i] != mat::AIR) ++perRow[size_t(y)];
-            if (orig && y < top && (*orig)[i] != mat::AIR) ++origRow[size_t(y)];
+            const bool in = inBole(i);
+            if (vol[i] != mat::AIR) {
+                if (in) ++perRow[size_t(y)];
+                if (!rowAll.empty()) ++rowAll[size_t(y)];
+            }
+            if (in && orig && y < top && (*orig)[i] != mat::AIR) ++origRow[size_t(y)];
         }
+    } else if (br2 >= 0.0f) {
+        for (int y = 0; y < sy; ++y)
+            for (size_t k = 0; k < plane; ++k) {
+                const size_t i = size_t(y) * plane + k;
+                const bool in = inBole(i);
+                if (vol[i] != mat::AIR) {
+                    if (in) ++perRow[size_t(y)];
+                    ++rowAll[size_t(y)];
+                }
+                if (in && y < top && (*orig)[i] != mat::AIR) ++origRow[size_t(y)];
+            }
     } else
         for (int y = 0; y < sy; ++y) {
             const size_t y0 = size_t(y) * plane;
@@ -2202,7 +2420,7 @@ void World::hingeRow(const std::vector<uint8_t> &vol, int sx, int sy, int sz, in
         return;
     }
     long up = 0;
-    for (int y = bestRow + 1; y < sy; ++y) up += perRow[size_t(y)];
+    for (int y = bestRow + 1; y < sy; ++y) up += rowAll.empty() ? perRow[size_t(y)] : rowAll[size_t(y)];
     if (row) *row = bestRow;
     if (count) *count = bestN;
     if (above) *above = up;
@@ -2223,32 +2441,45 @@ float World::looseFraction(const std::vector<uint8_t> &vol, int sx, int sy, int 
         const auto gT0 = std::chrono::steady_clock::now();
         const SeverGraph &g = *graph;
         const size_t nc = g.dense.size();
+        // ALIVE: 1 a cell with only LEAVES in it, 2 one with WOOD (user 2026-10-13: "this tree is clearly cut in half,
+        // but is not falling down ... a certain type of tree" -- the firs whose boughs sweep to the ground: the top's
+        // leaves lay against the lower boughs' leaves and the flood walked round the cut through them, /fellall 5 of
+        // 24 kinds stood sawn through). The flood holds by WOOD from the ground first, then gives the leaves to the
+        // wood that reached them -- a leaf touching the stump's bough stays, one only on the top's goes with it.
         fell_.sevAlive_.assign(nc, 0);
         size_t solidC = 0;
-        for (size_t k = 0; k < solidIx->size(); ++k)
-            if (vol[(*solidIx)[k]] != mat::AIR) {
-                uint8_t &a = fell_.sevAlive_[g.cellOf[k]];
-                if (!a) { a = 1; ++solidC; }
-            }
+        for (size_t k = 0; k < solidIx->size(); ++k) {
+            const uint8_t mv = vol[(*solidIx)[k]];
+            if (mv == mat::AIR) continue;
+            uint8_t &a = fell_.sevAlive_[g.cellOf[k]];
+            if (!a) ++solidC;
+            static const bool kLeavesHold = std::getenv("V2_SEVER_LEAVES") != nullptr;   // (the old way: leaves hold, for an A/B)
+            a = std::max<uint8_t>(a, (palette.isFoliage(mv) && !kLeavesHold) ? 1 : 2);
+        }
         if (!solidC) return 0.0f;
         fell_.sevSeenC_.assign(nc, 0);
         fell_.sevStack_.clear();
         size_t reachedC = 0;
         for (const uint32_t c : g.ground)
-            if (fell_.sevAlive_[c] && !fell_.sevSeenC_[c]) {
+            if (fell_.sevAlive_[c] == 2 && !fell_.sevSeenC_[c]) {
                 fell_.sevSeenC_[c] = 1;
                 ++reachedC;
                 fell_.sevStack_.push_back(int(c));
             }
-        while (!fell_.sevStack_.empty()) {
-            const size_t p = size_t(fell_.sevStack_.back());
-            fell_.sevStack_.pop_back();
-            for (int o = 0; o < 6; ++o) {
-                const int32_t q = g.nbr[p * 6 + size_t(o)];
-                if (q < 0 || !fell_.sevAlive_[size_t(q)] || fell_.sevSeenC_[size_t(q)]) continue;
-                fell_.sevSeenC_[size_t(q)] = 1;
-                ++reachedC;
-                fell_.sevStack_.push_back(int(q));
+        for (int pass = 0; pass < 2; ++pass) {   // (0: wood through wood; 1: every reached cell into its leaves)
+            if (pass == 1)
+                for (size_t c = 0; c < nc; ++c)
+                    if (fell_.sevSeenC_[c]) fell_.sevStack_.push_back(int(c));
+            while (!fell_.sevStack_.empty()) {
+                const size_t p = size_t(fell_.sevStack_.back());
+                fell_.sevStack_.pop_back();
+                for (int o = 0; o < 6; ++o) {
+                    const int32_t q = g.nbr[p * 6 + size_t(o)];
+                    if (q < 0 || fell_.sevAlive_[size_t(q)] != (pass == 0 ? 2 : 1) || fell_.sevSeenC_[size_t(q)]) continue;
+                    fell_.sevSeenC_[size_t(q)] = 1;
+                    ++reachedC;
+                    fell_.sevStack_.push_back(int(q));
+                }
             }
         }
         fell_.sevGraph_ = graph;
@@ -2272,16 +2503,18 @@ float World::looseFraction(const std::vector<uint8_t> &vol, int sx, int sy, int 
             const int r = int(i - size_t(y) * plane);
             const int z = r / sx;
             uint8_t &cell = fell_.sevSolid_[ix((r - z * sx) / f, y / f, z / f)];
-            if (!cell) { cell = 1; ++solid; }
+            if (!cell) ++solid;
+            cell = std::max<uint8_t>(cell, palette.isFoliage(vol[i]) ? 1 : 2);   // (1 leaves only, 2 wood -- see above)
         }
     } else
         for (int y = 0; y < sy; ++y)
             for (int z = 0; z < sz; ++z)
                 for (int x = 0; x < sx; ++x)
-                    if (vol[size_t(x) + size_t(z) * size_t(sx) +
-                            size_t(y) * size_t(sx) * size_t(sz)] != mat::AIR) {
+                    if (const uint8_t mv = vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)];
+                        mv != mat::AIR) {
                         uint8_t &cell = fell_.sevSolid_[ix(x / f, y / f, z / f)];
-                        if (!cell) { cell = 1; ++solid; }
+                        if (!cell) ++solid;
+                        cell = std::max<uint8_t>(cell, palette.isFoliage(mv) ? 1 : 2);
                     }
     if (!solid) return 0.0f;
 
@@ -2290,27 +2523,32 @@ float World::looseFraction(const std::vector<uint8_t> &vol, int sx, int sy, int 
     size_t reached = 0;
     for (int k = 0; k < nz; ++k)
         for (int i = 0; i < nx; ++i)
-            if (fell_.sevSolid_[ix(i, 0, k)] && !fell_.sevSeen_[ix(i, 0, k)]) {
+            if (fell_.sevSolid_[ix(i, 0, k)] == 2 && !fell_.sevSeen_[ix(i, 0, k)]) {
                 fell_.sevSeen_[ix(i, 0, k)] = 1;
                 ++reached;
                 fell_.sevStack_.push_back(int(ix(i, 0, k)));
             }
-    while (!fell_.sevStack_.empty()) {
-        const int p = fell_.sevStack_.back();
-        fell_.sevStack_.pop_back();
-        const int i = p % nx;
-        const int k = (p / nx) % nz;
-        const int j = p / (nx * nz);
-        static const int off[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
-                                      {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
-        for (const int *o : off) {
-            const int a = i + o[0], b = j + o[1], e = k + o[2];
-            if (a < 0 || b < 0 || e < 0 || a >= nx || b >= ny || e >= nz) continue;
-            const size_t q = ix(a, b, e);
-            if (!fell_.sevSolid_[q] || fell_.sevSeen_[q]) continue;
-            fell_.sevSeen_[q] = 1;
-            ++reached;
-            fell_.sevStack_.push_back(int(q));
+    for (int pass = 0; pass < 2; ++pass) {   // (wood through wood, then the reached wood into its leaves -- see above)
+        if (pass == 1)
+            for (size_t c = 0; c < n; ++c)
+                if (fell_.sevSeen_[c]) fell_.sevStack_.push_back(int(c));
+        while (!fell_.sevStack_.empty()) {
+            const int p = fell_.sevStack_.back();
+            fell_.sevStack_.pop_back();
+            const int i = p % nx;
+            const int k = (p / nx) % nz;
+            const int j = p / (nx * nz);
+            static const int off[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
+                                          {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
+            for (const int *o : off) {
+                const int a = i + o[0], b = j + o[1], e = k + o[2];
+                if (a < 0 || b < 0 || e < 0 || a >= nx || b >= ny || e >= nz) continue;
+                const size_t q = ix(a, b, e);
+                if (fell_.sevSolid_[q] != (pass == 0 ? 2 : 1) || fell_.sevSeen_[q]) continue;
+                fell_.sevSeen_[q] = 1;
+                ++reached;
+                fell_.sevStack_.push_back(int(q));
+            }
         }
     }
     fell_.sevLooseCells_ = int(solid - reached);

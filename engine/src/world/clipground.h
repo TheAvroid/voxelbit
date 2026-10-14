@@ -114,6 +114,14 @@ struct ClipGround {
     // Any thread. With <name>.vbboulders beside the DEM, the terrain raises only the OUTCROPS
     // (<name>.vboutcrops, tools/rock2boulders); V2_BOULDERS=0 keeps the old .vbrocks bumps.
     std::function<int(double, double)> bodyTopVox;
+    // ...AND UNDER IT, FOR A LOOSE BODY (bareTopVox): the boulder's ground line (TreeStream::rockBaseVox; INT_MAX
+    // none). The bare-earth DEM keeps a lump where a big rock stands, and the boulder is sunk past it to the real
+    // ground -- so "the ground without the boulder" was a hill INSIDE the stone, and it threw a rock's cut-off top
+    // up and over (user 2026-10-13: "when cutting a rock in half, it tilts over")
+    std::function<int(double, double)> bodyBaseVox;
+    // ...the same for the WALK: the column's middle only (bodyBaseVox asks every corner, which round a rock's outline
+    // is a 10 cm crevice -- right for a body's floor, a stumble for the feet)
+    std::function<int(double, double)> walkBaseVox;
     // WHAT THE GROUND PAINTS ([L]'s WORLD box, 2026-10-11): the grass blades at 10 cm, and the lakes --
     // a lake off is its BED, dry (the surveyed / shore-rule depth below the flat), walked on, no water.
     // Read by the worker as it builds; repaintAll() after a change rebuilds every level where it stands.
@@ -136,6 +144,9 @@ struct ClipGround {
     float topAt(float x, float z) const;
     // ...as the walk asks it: LOCAL voxel column (i, j) -> its top voxel
     int topVox(int i, int j) const;   // (under a lake: its BED)
+    // ...and as a loose BODY lies on it: the same, without the boulders' tops (bodyTopVox) -- see
+    // VoxelTerrain::bodyGroundTopVox
+    int bareTopVox(int i, int j) const;
     // ...and a lake's surface over it: the top WATER voxel, kNoLake where it is dry
     static constexpr int kNoLake = -1000000000;
     int lakeTopVox(int i, int j) const;
@@ -154,6 +165,11 @@ struct ClipGround {
     float editLowM(double x0, double z0, double x1, double z1) const;
     std::function<void(double, double, double, double)> onEdit;   // a dug WORLD rectangle (m): the ground mesh redoes its tiles
     size_t editColumns() const { return editsMain_ ? editsMain_->size() : 0; }
+    // -- ...KEPT BETWEEN LAUNCHES (user 2026-10-13: "have the world remember the world we left behind") ---------------
+    // every dug column (its WORLD 10 cm index, its new top) -- ForestApp::saveWorld; and put back, the levels and the
+    // ground mesh redone over them (in 25.6 m tiles, not one rect a column)
+    EditMap editsCopy() const { return editsMain_ ? *editsMain_ : EditMap{}; }
+    void restoreEdits(EditMap &&m);
     ~ClipGround();
 
     bool ok = false;
@@ -191,6 +207,9 @@ struct ClipGround {
     size_t uploadBytes = 0;
     int uploads = 0;
     int lagLevels = 0;                      // levels the eye has run past their edge (ground missing)
+    // nothing left to build round the eye: no job out, no level to re-centre or repaint, no dug columns waiting, the
+    // player's window in (a respawn waits on it -- ForestApp::drainVitals)
+    bool settled = false;
 
   private:
     // THE DATA, FROM DISK IN TILES (world/demtiles.h): baked once beside the
@@ -209,6 +228,21 @@ struct ClipGround {
     // how much of the stand at world (x, z) is RED FIR and HEMLOCK -- the shaded woods
     // v1.6 grew its floor moss in -- bilinear over the 30 m cells (0 with no map)
     float firAt(double x, double z) const;
+    // THE BUILT LAND (user 2026-10-12: "theres places on the map where it looks to be like housing neighborhoods.
+    // can you clean that up. remove it and make it look natural"): LANDFIRE's developed classes -- the houses
+    // (Developed low/medium/high), the roads, the lawns and gardens, the "urban" and "developed" woods, the pits --
+    // as a share 0..1, bilinear over its 30 m cells (no square edge). texelAt draws that ground as the wood's floor.
+    float devAt(double x, double z) const;
+    static bool isDevelopedEvt(int code) { return (code >= 7295 && code <= 7300) || (code >= 7900 && code <= 7939); }
+    // ...MOSTLY BUILT (devAt over a half, read straight -- texelAt and the walk's nearColumn agree): the lidar's rocks
+    // there are buildings (no raise), and water there that is not the big lake's level is a pool or an ornamental pond
+    // (ground). hM: the column's ground/surface, metres above the datum.
+    bool builtAt(double x, double z) const { return devAt(x, z) > 0.5f; }
+    bool builtWaterGone(double x, double z, float hM) const {
+        return builtAt(x, z) && !(bed_.levelM > -1.0e8f && std::fabs(hM - bed_.levelM) < 2.0f);
+    }
+    uint8_t natPhoto_[8] = {};   // the photograph's NATURAL colours (no roof grey, no road white, no water)
+    int natPhotoN_ = 0;
     // THE 1 m SAMPLES ROUND THE PLAYER, pinned (main thread): the walk, the
     // physics' ground patch (~25k columns a rebuild) and the spawn read this with
     // no lock; re-pinned when the eye is kNearEdgeM from its edge
@@ -266,7 +300,7 @@ struct ClipGround {
     std::future<std::shared_ptr<NearWin>> nearPending_;
     float nearHeightM(double wx, double wz) const;
     int nearRockVox(double wx, double wz) const;   // a lidar rock's height there, 10 cm voxels (0: none)
-    void nearColumn(int i, int j, int *top, int *water) const;
+    void nearColumn(int i, int j, int *top, int *water, bool bodies = true) const;
     double viewMs_ = 0.0, texMs_ = 0.0, mipMs_ = 0.0;   // V2_CLIP_UPPROF: a build's parts
     // the DEM level a clipmap level reads: the coarsest whose sample is no wider than its column
     static int demLevel(int k);

@@ -66,15 +66,32 @@ static void bodyActs(PlayerBody &body, const HeldItem &held, int hp) {
 // every tool sits the way up it was tuned -- its top tipped forward kFistTilt more, and GRIPPED THROUGH THE FIST: the
 // point across the middle of its box, kFistGrip up its height (the haft), sits in the middle of the forearm rod's end
 // voxel, so the haft runs through the hand. The empty hand draws nothing: the body's own arm is the arm.
+// ...AND IN FIRST PERSON THE SAME FIST POSE CASTS THE TOOL'S SHADOW (world_bands.cpp, World::setHeldInstance)
+extern float gHeldFistM[9];
+extern float gHeldFistT[3];
+extern bool gHeldFistOn;
 static constexpr float kFistTilt = 0.6f;   // radians
 static constexpr float kFistGrip = 0.3f;   // of the box's height, from its foot
-static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *out) {
+// ...A GUN DOWN ITS SIGHTS POINTS WHERE HE LOOKS (user 2026-10-13: "fix the third person model when aiming the gun,
+// it doesnt aim right"): turned with the forearm it pointed wherever the aiming clip left the hand; aiming, the frame
+// is the LOOK's (`look`, the camera's forward) at the same fist, and no tilt
+static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *out, const Vec3 *look = nullptr) {
     float B[9], F[3];
     if (!held.ready() || !held.shown || !body.hand(B, F)) return false;
     const Tool &t = held.tool(held.drawnTool());
     if (t.models.empty()) return false;
     HeldPose pose = t.pose;
-    pose.pitch += kFistTilt;
+    const bool sights = look && t.ads && held.adsAmount() > 0.5f && lengthSq(*look) > 1e-8f;
+    if (sights) {
+        const Vec3 f = normalize(*look);
+        const Vec3 r = normalize(cross(f, Vec3(0.0f, 1.0f, 0.0f)));   // forward x up: his right (setRoomOpen)
+        const Vec3 u = cross(r, f);
+        B[0] = r.x, B[3] = r.y, B[6] = r.z;
+        B[1] = u.x, B[4] = u.y, B[7] = u.z;
+        B[2] = f.x, B[5] = f.y, B[8] = f.z;
+    } else {
+        pose.pitch += kFistTilt;
+    }
     // the pose's three axes in the hand's frame -- HeldItem::xform's, word for word
     const float cy = cosf(pose.yaw), sy = sinf(pose.yaw);
     const float cp = cosf(pose.pitch), sp = sinf(pose.pitch);
@@ -1761,7 +1778,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         bs.crouch = player_.proneAmount() > 0.0f ? 1.0f : player_.crouchAmount();
         bs.gun = held_.ready() && held_.carrying() && held_.tool(held_.selected()).ads;
         bs.aiming = bs.gun && held_.adsAmount() > 0.5f;
-        playerBody_.publish(world_, dt, player_.pos, forward(), bs, view_ != 0 || cineRig_);
+        // FIRST PERSON TOO, as a SHADOW (user 2026-10-12: "I cant see my character shadow in first person"): the
+        // body is always posed and published; in first person its pieces wear kMaskShadow -- the sun and the
+        // bounces meet it, the camera does not (the eye is inside its head)
+        world_.playerBodyShadowOnly = view_ == 0 && !cineRig_;
+        playerBody_.publish(world_, dt, player_.pos, forward(), bs, true);
     }
     // ...and the eagles wheeling over the birch (ai/eagles.h)
     const bool eaglesFlush = (!arcadeLife || streamLife) && eagles_.ready();
@@ -2517,10 +2538,21 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // right fist, as a thing in the world (heldInFist; World::setHeldInstance inWorld). The tracer is still told
         // handDrawn below -- false out here -- so the camera's own held trace stays off.
         HeldXform fist;
-        if (view_ != 0 && heldInFist(playerBody_, held_, &fist))
+        const Vec3 lookDir = forward();
+        const bool inFist = heldInFist(playerBody_, held_, &fist, &lookDir);
+        // FIRST PERSON (user 2026-10-13: "make the shadows correctly in relation to the players body"): the drawn
+        // tool is the camera's and casts nothing; its shadow comes from this fist pose on the shadow-only body. The
+        // empty hand has no fist pose -- the body's own arm is its shadow.
+        gHeldFistOn = handDrawn && world_.playerBodyShadowOnly && inFist;
+        if (gHeldFistOn) {
+            for (int k = 0; k < 9; ++k) gHeldFistM[k] = fist.m[k];
+            gHeldFistT[0] = fist.tx, gHeldFistT[1] = fist.ty, gHeldFistT[2] = fist.tz;
+        }
+        if (view_ != 0 && inFist)
             world_.setHeldInstance(held_.model(), fist.m, fist.tx, fist.ty, fist.tz, true, /*inWorld*/ true);
         else
             world_.setHeldInstance(held_.model(), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
+        world_.flushFlyerInstances();   // (the band went up at the flock's flush; the fist's shadow slot after it)
         tickTorch(gcam, dt);   // ...and the LEFT hand's torch, at night in the ESC menu or the crafting grid
         // -- AND NOTHING IS RESET HERE. READ THIS BEFORE ADDING IT BACK --
         //
@@ -2585,7 +2617,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         hPub_ += hStop();
         // the top level's device cost, rebuild or refit (2026-10-04 pass)
         FALCOR_PROFILE(ctx, "tlas");
-        if (++lastPosTick_ >= 600) lastPosTick_ = 0, saveLastPos(), saveWindowPlacement();   // ~10 s: a crash keeps it too (the window's spot as well)
+        if (++lastPosTick_ >= 600) lastPosTick_ = 0, saveLastPos(), saveWindowPlacement(), saveInventory();   // ~10 s: a crash keeps it too (the window's spot and the kit as well)
+        if (++worldSaveTick_ >= 1800) worldSaveTick_ = 0, saveWorld();   // ~30 s: the world as it is (only if it changed)
         // THE GRASS IN THE WIND, v1.6's WAY (2026-10-11, user: "implement the v1.6 grass sway
         // approach"): the blades near the eye are TreeStream's instances, leaned with the trees'
         // (TreeStream::grassUpdate); the walk leaves their disc to them (tracer_.grassWind).
@@ -3614,8 +3647,14 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
                     clip_.originX, clip_.originZ);
         std::fflush(stdout);
     }
+    // V2_CLIP_PROF=1: each part of this, on a frame it costs over 5 ms (user 2026-10-13: "there is a really bad hitch
+    // right at the moment the tree starts falling" -- /chopgo found 23-25 ms in "pre" on the frames after the tilt)
+    static const bool kClipProf = std::getenv("V2_CLIP_PROF") != nullptr;
+    const auto cp0 = std::chrono::steady_clock::now();
     clip_.update(ctx, pos_);
+    const auto cp1 = std::chrono::steady_clock::now();
     gmesh_.update(ctx, pos_, clip_.originX, clip_.originZ, world_);   // the ground mesh: tiles in and out, built
+    const auto cp2 = std::chrono::steady_clock::now();
     // THE DOME, in this frame's local metres (it moves with every re-base)
     if (domeOn() && opt_.domeVisible) {   // (drawn only when asked: the hold works either way)
         const Vec3 c = domeLocal();
@@ -3624,6 +3663,13 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
         tracer_.dome = Falcor::float4(0.0f);
     }
     trees_.update(clip_, pos_, world_);   // regions in and out: a top-level rebuild when the band changed
+    tickWebs();                           // ...and the spider webs on them you walk through
+    if (kClipProf) {
+        const auto cp3 = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        if (ms(cp0, cp3) > 5.0)
+            std::printf("  clipprof clip %.1f  gmesh %.1f  trees %.1f ms%c", ms(cp0, cp1), ms(cp1, cp2), ms(cp2, cp3), 10);
+    }
     // the far forest's start: where the drawn trees end (none drawn: the floor is the canopy everywhere)
     tracer_.groundFar = trees_.ok ? Falcor::float4(trees_.radius() - 150.0f, pos_.x, pos_.z, 150.0f)
                                   : Falcor::float4(1.0f, pos_.x, pos_.z, 1.0f);

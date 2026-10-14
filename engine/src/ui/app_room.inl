@@ -575,9 +575,26 @@
     int torchSx_ = 0, torchSy_ = 0, torchSz_ = 0;
     double torchClockMs_ = 0.0;
     bool torchWasOn_ = false;
-    static constexpr double kTorchFrameMs = 125.0;   // the flame's five frames at 8 a second
+    static constexpr double kTorchFrameMs = 1000.0 / 24.0;   // the flame's five frames at 24 a second (user 2026-10-13; was 8)
     void loadTorch();
     void tickTorch(const V6Camera &cam, float dt);
+    // PLACED CAMPFIRES (user 2026-10-13: "make it placeable with the flame animating"): right click with the campfire in
+    // hand sets it on the ground under the crosshair (and uses it up); each burns through the user's ten flame frames.
+    // In WORLD metres, so a moved origin keeps them where they were. This session only.
+    struct Campfire { double wx = 0.0, wz = 0.0; float y = 0.0f; int turn = 0; };
+    std::vector<Campfire> campfires_;
+    std::vector<int> campfireModels_;   // base + flame frame f, one flyer model each
+    int campSx_ = 0, campSy_ = 0, campSz_ = 0, campShown_ = 0, campFrame_ = -1;
+    static constexpr double kCampFrameMs = 1000.0 / 12.0;   // the ten frames at 12 a second
+    void loadCampfires();
+    // THE LIFE'S EYES AT NIGHT (see kNightEyeSlots): a glowing cube each, green (behaviourMtl(4), an emitter) or the
+    // wolves' red (the ember's); hidden by day
+    int nightEyeModel_[2] = {-1, -1};   // green, red
+    bool nightEyesShown_ = false;
+    void loadNightEyes();
+    void tickNightEyes();
+    bool placeCampfire();
+    void tickCampfires();
     void loadCraftItems();
     bool craftMake();   // true when the item was made
     void cycleCraftItem(int dir);

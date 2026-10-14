@@ -38,11 +38,33 @@ struct BedTiles {
     int tc = 256, tilesX = 0, tilesY = 0;
     size_t stored = 0;
 
+    // THE WHOLE LAKE'S DEPTH, COARSE AND WHOLE (user 2026-10-12: "underwater has these weird pillar artifacts"):
+    // the survey averaged into 32 m cells and every hole filled from the nearest surveyed cell at ANY distance --
+    // a hole past the fine fill (64 m) or a 512 m tile with no survey at all used to fall to the shore rule's 10 m
+    // and stood up from Tahoe's 400 m floor as a column to near the surface. Built once beside the .vbbed
+    // (<name>.vbbed.coarse) and read at open.
+    struct Coarse {
+        int w = 0, h = 0;
+        float x0 = 0.0f, z0 = 0.0f, cell = 32.0f;
+        std::vector<uint16_t> cm;   // centimetres, every cell filled
+        float depthM(double wx, double wz) const;
+    };
+    std::shared_ptr<const Coarse> coarse_;
+    // THE SURVEYED LAKE'S SURFACE, metres above the map's datum (ClipGround sets it at load from the DEM under
+    // surveyedAt): the survey is LAKE TAHOE's -- Fallen Leaf Lake, 45 m higher, sat on its grid and took junk depths
+    // (half of it ~0 m: a straight seam), and every pond would have taken the fill's Tahoe depths. Water whose surface
+    // is not this one's is not the survey's (ClipGround::waterDepthM). -1e9: not known (everything is).
+    float levelM = -1.0e9f;
+    std::vector<std::pair<double, double>> surveyedAt;   // a few surveyed cells' world (x, z), for that
+
     struct View {
         int i0 = 0, j0 = 0, w = 0, h = 0;
         float x0 = 0.0f, z0 = 0.0f, cell = 2.0f;
         bool any = false;
         std::vector<uint16_t> cm;
+        std::shared_ptr<const Coarse> coarse;   // the whole lake's (any view of a bed file has it, holes or not)
+        float levelM = -1.0e9f;                 // the surveyed lake's surface (BedTiles::levelM)
+        float coarseDepthM(double wx, double wz) const { return coarse ? coarse->depthM(wx, wz) : -1.0f; }
         // the depth under the surface at a world point, metres (< 0: none known)
         float depthM(double wx, double wz) const;
         // THE SURVEY'S HOLES, FILLED (2026-10-11, user: "theres also a hard wall at the border of the
@@ -62,6 +84,7 @@ struct BedTiles {
   private:
     using Tile = std::vector<uint16_t>;
     std::shared_ptr<const Tile> tile(int a, int b);
+    void buildCoarse(const std::string &path);
     FILE *f_ = nullptr;
     std::vector<int64_t> off_;
     std::mutex mu_, fileMu_;

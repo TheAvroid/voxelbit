@@ -208,7 +208,7 @@ uint triStrand(uint packed) { return (packed >> kTriStrandShift) & kTriStrandMas
 
 // The sun subtends about 0.53 degrees; this is the cosine of its half-angle.
 // Also duplicated, also asserted.
-static const float kSunCosThetaMax = 0.99998932f;
+static const float kSunCosThetaMax = 0.99998462f;   // x1.2 the real sun: shadow edges 20% softer (user 2026-10-13)
 
 // The solid angle that cone subtends, in steradians -- about 6.7e-5 for a
 // half-degree sun. Written down once because two different shaders need it and
@@ -300,6 +300,8 @@ static const uint MASK_HELD = 0x02;
 // ...and the ground mesh (world/groundmesh.h): every ray but the camera's
 // MASK_WORLD trace sees it, so the camera keeps the exact 10 cm columns
 static const uint MASK_GROUND = 0x04;
+// the player's body in first person: shadow and bounce rays (0xFF) meet it, the camera's (MASK_WORLD) does not
+static const uint MASK_SHADOW = 0x08;
 
 // ---------------------------------------------------------------------------
 // The camera, as the tracer wants it: a basis and two half-extents, with none
@@ -734,7 +736,8 @@ static const float3 kHurtRed = float3(1.0f, 0.07f, 0.055f);
 // an animal is a few hundred, so the same radiance would be a flare.
 static const float kHurtNits = 6.0f;
 
-static const int kHoloSlots = 25;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen
+static const int kHoloSlots = 27;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen + the discovery's two
+static const int kHoloAch0 = 25;      // THE DISCOVERY in the world (user 2026-10-13): "discovery", then its name under it
 static const int kHoloMenu0 = 11;     // the 3D settings (2026-10-07): seven knob numbers, then seven row labels
 static const int kHoloMenus = 14;     // (three controls rows and four sound rows -- kSliderRows on the host)
 static const int kHoloHand = 4;       // ...and which one the hand's is

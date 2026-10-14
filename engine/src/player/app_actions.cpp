@@ -88,6 +88,7 @@ void ForestApp::drainVitals() {
         deathWhy_ = vitals_.deathWhy;
         deathAtMs_ = simMs_;
         vitals_.deathWhy = nullptr;
+        toolSfx_.died();   // the 8-bit "try again" (user 2026-10-13: "play this sound on death")
         // ...AND THE VOXEL MEMORY IS LOST WITH THE BODY (user 2026-10-12: "when you die, you lose all your bits in
         // inventory") -- every kind back to nothing, and saved so, at once
         for (int k = 0; k < kVoxKinds; ++k) world_.setVoxMem(k, 0u);
@@ -142,14 +143,55 @@ void ForestApp::drainVitals() {
         held_.shown = false;   // nothing in the hand while the body drifts up
         if (spilled)
             std::printf("v2: dropped %d item(s) where you fell\n", spilled);
+        // ...AND WHERE YOU WILL GET UP: a new random spot round the start (the standing rule, as refreshWorld's), picked
+        // now so it can be loaded while the curtain is down (see respawnPicked_)
+        respawnPicked_ = respawnMoved_ = false;
+        respawnSettled_ = 0;
+        if (clip_.ok && !world_.levelOn() && pickFirstSpawn()) {
+            respawnPicked_ = true;
+            respawnWX_ = clip_.originX + double(opt_.camX), respawnWZ_ = clip_.originZ + double(opt_.camZ);
+            respawnYaw_ = opt_.yaw;
+        }
     }
-    if (deathAtMs_ >= 0.0 && simMs_ - deathAtMs_ >= kGameOverHoldMs) {
+    // THE VIEW GOES AHEAD, under the full curtain: the streaming follows the eye, so the respawn's ground, mesh and trees
+    // come in while the game-over screen holds (drawGameOver darkens it all the way once this has moved)
+    if (deathAtMs_ >= 0.0 && respawnPicked_ && !respawnMoved_ && simMs_ - deathAtMs_ >= kRespawnMoveMs) {
+        respawnMoved_ = true;
+        const float lx = float(respawnWX_ - clip_.originX), lz = float(respawnWZ_ - clip_.originZ);
+        const float gy = clip_.topAt(lx, lz);
+        player_.pos = Vec3(lx, gy > -1e29f ? gy + 0.5f : player_.pos.y, lz);
+        player_.vy = 0.0f;
+        pos_ = player_.eyePosition();
+        yaw_ = respawnYaw_, pitch_ = 0.0f;
+        tracer_.resetHistory();
+        std::printf("v2: respawn -- loading the ground round (%.0f, %.0f) under the curtain\n", respawnWX_, respawnWZ_);
+        std::fflush(stdout);
+    }
+    if (respawnMoved_ && deathAtMs_ >= 0.0) {   // settled: the ground's levels, its mesh and every wanted tree region in
+        const bool settled = clip_.settled && gmesh_.queued == 0 && trees_.pendingRegions == 0;
+        respawnSettled_ = settled ? respawnSettled_ + 1 : 0;
+    }
+    const bool respawnReady = !respawnMoved_ || respawnSettled_ >= 10 ||
+                              (deathAtMs_ >= 0.0 && simMs_ - deathAtMs_ >= kGameOverHoldMs + kRespawnCapMs);
+    if (deathAtMs_ >= 0.0 && simMs_ - deathAtMs_ >= kGameOverHoldMs && respawnReady) {
+        if (respawnMoved_)
+            std::printf("v2: respawn -- the world loaded %.1f s after the death (%s)\n", (simMs_ - deathAtMs_) * 0.001,
+                        respawnSettled_ >= 10 ? "settled" : "gave up waiting");
         deathAtMs_ = -1.0;
         deathWhy_.clear();
         // ...AND THE BODY IS SOLID AGAIN. Cleared before placeOnGround, or
         // the place lands a body that still refuses to be on the ground.
         player_.dead = false;
-        player_.placeOnGround(walkWorld(), vitHome_.x, vitHome_.z);
+        if (respawnPicked_) {   // where it was loaded (see respawnPicked_)
+            player_.fly = false;
+            player_.placeOnGround(walkWorld(), float(respawnWX_ - clip_.originX), float(respawnWZ_ - clip_.originZ));
+            yaw_ = respawnYaw_, pitch_ = 0.0f;
+            if (physics_.available()) rebuildGroundPatch();
+            tracer_.resetHistory();
+        } else {
+            player_.placeOnGround(walkWorld(), vitHome_.x, vitHome_.z);
+        }
+        respawnPicked_ = respawnMoved_ = false;
         pos_ = player_.eyePosition();
         vitals_.reset(player_.pos);
         vitLastHp_ = kVitHpMax;
@@ -652,6 +694,7 @@ void ForestApp::refreshWorld(bool respawn) {
         // which is the same two lines with the choosing left out.
         if (respawn && !opt_.camGiven) chooseSpawn();
         if (respawn && opt_.randomSpawn) pickRandomSpawn();   // a new random spot each respawn
+        else if (respawn && clip_.ok) pickFirstSpawn();       // ...or a new random spot round the start (user 2026-10-13)
         const float atX = respawn ? opt_.camX : pos_.x;
         const float atZ = respawn ? opt_.camZ : pos_.z;
         world_.primeBlocking(Vec3(atX, pos_.y, atZ));
@@ -689,7 +732,9 @@ void ForestApp::refreshWorld(bool respawn) {
 // v1.6's spoil, read off the clipmap BEFORE the dig takes it: the (2r+1)^3 cube round the struck voxel,
 // x + z*n + y*n*n, each solid voxel of the sphere as its ground's material (the level-0 texel's family, the
 // peaks' snow), centred on that voxel. Returns the centre voxel's material (0: nothing solid there).
-static uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at) {
+// (not static: the swing reads it too -- app_capture.cpp, user 2026-10-13: "the players hand is still not taking out
+//  chunks of stone/rock")
+uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at) {
     if (!clip.ok || r < 0) return 0;
     const float cell = ClipGround::kCell0;
     const int ci = int(std::floor(p.x / cell)), cj = int(std::floor(p.z / cell));
@@ -1185,6 +1230,188 @@ bool ForestApp::strikeLife() {
     std::printf("v2: killed the %s -- %d pieces of meat\n", kind.name, pieces);
     std::fflush(stdout);
     return true;
+}
+
+// THE SPIDER, STILL (user 2026-10-13: "the spiders animation is broken. just remove the animation and make it static, but
+// make it move around the web"): spider.vox's two parts as its clip's first frame has them -- the leg's cell one along the
+// body's x before it, one under it -- moved whole along the threads, kSpiderCellsPerS.
+static constexpr float kSpiderLegX = -1.0f, kSpiderCellsPerS = 8.0f;   // (4 -> 8, user 2026-10-13: "2x the spider speed")
+
+void ForestApp::breakWebAt(size_t q) {
+    if (q >= websNear_.size()) return;
+    const TreeStream::Web w = websNear_[q];
+    if (!trees_.breakWeb(world_, physics_, w, simMs_)) return;
+    websNear_.erase(websNear_.begin() + std::ptrdiff_t(q));
+    // ...AND ITS SPIDER DROPS (nothing floats): from where it was drawn last
+    const auto sp = spiders_.find({w.k, w.i});
+    if (sp != spiders_.end()) sp->second.falling = true, sp->second.vy = 0.0f;
+    toolSfx_.loosed();
+    std::printf("v2: broke a spider web -- %d silk voxels in pieces\n", w.silk);
+    std::fflush(stdout);
+}
+
+void ForestApp::tickWebs() {
+    const float dt = std::clamp(float((simMs_ - websMs_) * 0.001), 0.0f, 0.1f);
+    websMs_ = simMs_;
+    if (!clip_.ok || !trees_.ok) {
+        websNear_.clear();
+    } else if (frameTick_ % 15 == 3) {
+        trees_.websNear(clip_.originX + double(pos_.x), clip_.originZ + double(pos_.z), kSpiderSeeM, clip_.originX, clip_.originZ,
+                        &websNear_);
+        std::sort(websNear_.begin(), websNear_.end(), [&](const TreeStream::Web &a, const TreeStream::Web &b) {
+            return (a.x - pos_.x) * (a.x - pos_.x) + (a.z - pos_.z) * (a.z - pos_.z) < (b.x - pos_.x) * (b.x - pos_.x) + (b.z - pos_.z) * (b.z - pos_.z);
+        });
+    }
+    tickSpiders(dt);
+}
+
+void ForestApp::tickSpiders(float dt) {
+    const int body = trees_.spiderBodyModel, leg = trees_.spiderLegModel;
+    if (body < 0 || leg < 0) return;
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const int W = trees_.webMaskW, H = trees_.webMaskH;
+    const std::vector<uint8_t> &mask = trees_.webMask;
+    auto silk = [&](int u, int v) { return u >= 0 && v >= 0 && u < W && v < H && mask[size_t(u) + size_t(v) * size_t(W)] != 0; };
+    // the drawn webs' spiders: born resting on the hub, kept while their web is round you
+    const int n = std::min(int(websNear_.size()), kSpiderMax);
+    for (int q = 0; q < n; ++q) {
+        const TreeStream::Web &w = websNear_[size_t(q)];
+        SpiderWalk &s = spiders_[{w.k, w.i}];
+        if (s.seen == 0) {
+            s.u = float(trees_.webHubU), s.v = float(trees_.webHubV);
+            s.rng = uint32_t(uint64_t(w.k) * 2654435761ull) ^ uint32_t(w.i) * 40503u ^ 0x5B1Du;
+            s.wait = 0.5f + 2.5f * float((s.rng >> 8) & 255u) / 255.0f;
+        }
+        s.web = w;
+        s.seen = frameTick_ + 1;
+    }
+    // WALK: rest a while, then pick a cell of silk (the hub as often as not) and go there thread by thread
+    for (auto it = spiders_.begin(); it != spiders_.end();) {
+        SpiderWalk &s = it->second;
+        const bool held = s.seen == frameTick_ + 1;
+        if (!held && !s.falling) {   // its web out of reach: it goes with it
+            it = spiders_.erase(it);
+            continue;
+        }
+        if (s.falling) {   // its web broke: it drops to the web's foot, lies a moment, and is gone
+            s.vy -= 9.8f * dt;
+            s.at.y += s.vy * dt;
+            if (s.at.y <= s.web.y + 0.05f) s.at.y = s.web.y + 0.05f, s.vy = 0.0f, s.restT += dt;
+            if (s.restT > 3.0f) {
+                it = spiders_.erase(it);
+                continue;
+            }
+            ++it;
+            continue;
+        }
+        if (s.wait > 0.0f) {
+            s.wait -= dt;
+        } else if (s.path.empty()) {
+            // a target: any silk cell, or the hub
+            s.rng = s.rng * 1664525u + 1013904223u;
+            int tu = trees_.webHubU, tv = trees_.webHubV;
+            if ((s.rng >> 28) & 1u)
+                for (int tries = 0; tries < 40; ++tries) {
+                    s.rng = s.rng * 1664525u + 1013904223u;
+                    const int u = int((s.rng >> 8) % uint32_t(W)), v = int((s.rng >> 20) % uint32_t(H));
+                    if (silk(u, v)) {
+                        tu = u, tv = v;
+                        break;
+                    }
+                }
+            // breadth-first along the threads (eight ways), from the cell it is on
+            const int su = int(std::lround(s.u)), sv = int(std::lround(s.v));
+            std::vector<int> from(size_t(W) * size_t(H), -2);
+            std::vector<int> open{su + sv * W};
+            if (silk(su, sv)) from[size_t(su + sv * W)] = -1;
+            for (size_t h = 0; h < open.size() && from[size_t(tu + tv * W)] == -2; ++h) {
+                const int c = open[h], cu = c % W, cv = c / W;
+                for (int dv = -1; dv <= 1; ++dv)
+                    for (int du = -1; du <= 1; ++du) {
+                        const int u = cu + du, v = cv + dv;
+                        if ((du || dv) && silk(u, v) && from[size_t(u + v * W)] == -2) from[size_t(u + v * W)] = c, open.push_back(u + v * W);
+                    }
+            }
+            if (from[size_t(tu + tv * W)] != -2 && (tu != su || tv != sv)) {
+                for (int c = tu + tv * W; c >= 0 && c != su + sv * W; c = from[size_t(c)]) s.path.push_back(c);
+                std::reverse(s.path.begin(), s.path.end());
+            } else {
+                s.wait = 1.0f;
+            }
+        } else {
+            const int c = s.path.front();
+            const float tu = float(c % W), tv = float(c / W);
+            const float du = tu - s.u, dv = tv - s.v, d = std::sqrt(du * du + dv * dv);
+            {   // facing: a few cells ahead, so a diagonal thread's stair steps do not turn it a quarter each step
+                const int ahead = s.path[std::min(s.path.size() - 1, size_t(3))];
+                const float au = float(ahead % W) - s.u, av = float(ahead / W) - s.v;
+                if (std::fabs(au) >= std::fabs(av)) s.fu = au >= 0.0f ? 1 : -1, s.fv = 0;
+                else s.fu = 0, s.fv = av >= 0.0f ? 1 : -1;
+            }
+            const float step = kSpiderCellsPerS * dt;
+            if (d <= step) {
+                s.u = tu, s.v = tv;
+                s.path.erase(s.path.begin());
+                if (s.path.empty()) {
+                    s.rng = s.rng * 1664525u + 1013904223u;
+                    s.wait = 0.8f + 3.2f * float((s.rng >> 8) & 255u) / 255.0f;   // a rest where it got to
+                }
+            } else {
+                s.u += du / d * step, s.v += dv / d * step;
+            }
+        }
+        ++it;
+    }
+    // DRAW: its body flat on the web's front face, turned along the thread, the leg where the clip's frame puts it
+    int slot = 0;
+    for (auto &kv : spiders_) {
+        if (slot >= kSpiderMax) break;
+        SpiderWalk &s = kv.second;
+        const TreeStream::Web &w = s.web;
+        const float c = kC[w.turn & 3], sn = kS[w.turn & 3];
+        const Vec3 U(c, 0.0f, -sn), V(0.0f, 1.0f, 0.0f), N(sn, 0.0f, c);   // the web's out, up, and through
+        // its HEAD the way it walks (user 2026-10-13: "the spider is going backwards"): the model's +x is its tail, so
+        // it is drawn turned half round in the web's plane (both axes negated -- a turn, not a mirror)
+        const Vec3 F = U * float(-s.fu) + V * float(-s.fv), Sd = U * float(s.fv) + V * float(-s.fu);
+        if (!s.falling)
+            s.at = Vec3(w.x, w.y, w.z) + U * ((s.u + 0.5f) * VOXEL_M) + V * ((s.v + 0.5f) * VOXEL_M) + N * (w.d + 0.5f * VOXEL_M);
+        const Vec3 legAt = s.at + F * ((kSpiderLegX - 0.5f) * VOXEL_M) + Sd * (-1.5f * VOXEL_M);
+        world_.publishProp(kSpiderSlot0 + 2 * slot, true, body, 2, 2, 1, s.at, F, Sd, N, false);
+        world_.publishProp(kSpiderSlot0 + 2 * slot + 1, true, leg, 1, 1, 1, legAt, F, Sd, N, false);
+        ++slot;
+    }
+    for (int q = slot; q < spidersShown_; ++q) {   // (the ones gone since last frame, hidden)
+        world_.publishProp(kSpiderSlot0 + 2 * q, false, body, 2, 2, 1, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        world_.publishProp(kSpiderSlot0 + 2 * q + 1, false, leg, 1, 1, 1, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+    }
+    if (slot > 0 || spidersShown_ > 0) world_.flushFlyerInstances();
+    spidersShown_ = slot;
+    static const bool kLog = std::getenv("V2_SPIDER_LOG") != nullptr;   // a TEST knob: the nearest web's spider, ~2 a second
+    if (kLog && frameTick_ % 30 == 0 && !websNear_.empty()) {
+        const auto sp = spiders_.find({websNear_[0].k, websNear_[0].i});
+        if (sp != spiders_.end())
+            std::printf("[spider] cell (%.1f, %.1f) facing (%d, %d), %s, %zu cells to go%c", double(sp->second.u),
+                        double(sp->second.v), sp->second.fu, sp->second.fv,
+                        sp->second.falling ? "FALLING" : sp->second.wait > 0.0f ? "resting" : "walking", sp->second.path.size(), 10),
+                std::fflush(stdout);
+    }
+}
+
+bool ForestApp::strikeWeb() {
+    if (websNear_.empty()) return false;
+    const Vec3 dir = forward();
+    float reach = swingReachM(dir);
+    if (lastSwing_.hit) reach = std::min(reach, length(lastSwing_.point - pos_) + 0.1f);   // nearer than what it hit
+    // march the crosshair's ray (10 cm steps) -- the first web it passes within 15 cm of
+    for (float d = 0.2f; d <= reach; d += 0.1f) {
+        const Vec3 p = pos_ + dir * d;
+        for (size_t q = 0; q < websNear_.size(); ++q)
+            if (TreeStream::webHolds(websNear_[q], p, 0.15f)) {
+                breakWebAt(q);
+                return true;
+            }
+    }
+    return false;
 }
 
 bool ForestApp::tillGround() {

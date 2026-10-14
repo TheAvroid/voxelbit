@@ -2305,6 +2305,7 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
         for (size_t i = 0; i < size_t(kDuckCount); ++i) {
             Duck &m = ducks_[i];
             if (m.live || duckM_.empty() || duckHold_.held(int(i))) continue;   // see KillHold
+            if (i >= size_t(kDuckLive)) break;   // (a quarter fewer -- see kDuckLive)
             if (!gatheredDucks) {
                 // DEEPER WATER THAN A LILY PAD WANTS. A duck family needs a
                 // few metres of room to swim a line in, and the shallow rim

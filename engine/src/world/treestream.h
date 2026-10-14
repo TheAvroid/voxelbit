@@ -13,6 +13,7 @@
 // region comes or goes (or the origin re-bases): one top-level rebuild then.
 // ---------------------------------------------------------------------------
 #pragma once
+#include <array>
 
 #include "world/world.h"
 #include "world/world_wind.h"   // TreeStream::sway reads the Flow wind
@@ -100,6 +101,19 @@ struct TreeStream {
     // the tallest rock body's top over WORLD (wx, wz), 10 cm voxels above the datum -- INT_MIN for none.
     // Any thread: it reads a snapshot of the rocks round the eye (update rebuilds it).
     int rockTopVox(double wx, double wz) const;
+    // ...and its GROUND LINE there: where a boulder stands on the column, the lowest of their ground lines (their
+    // corner y plus the voxels sunk under it), 10 cm voxels above the datum (INT_MAX: none) -- ClipGround::bodyBaseVox
+    // workedOnly: a boulder you have CUT only -- the walk's (a whole one's top stands over its lump; where the lump
+    // pokes out past the stone, the lump stays the ground the eye sees: user 2026-10-13 "I fell right through the terrain")
+    int rockBaseVox(double wx, double wz, bool workedOnly = false) const;
+    // ...and the lowest ground line of any boulder with stone within r m of the point, square (INT_MAX: none) --
+    // where the physics' coarse height field steps down out of the way (World::groundPatch)
+    int rockBaseNear(double wx, double wz, double r) const;
+    // ...WHICH BOULDERS THE SNAPSHOT HOLDS over a WORLD box, as one number (their slots, mixed; 0 none), and how many
+    // times the snapshot has been rebuilt -- the physics' ground patch re-samples when its boulders change
+    // (ForestApp::maybeRebuildGroundPatch): it reads rockBaseVox, and a stale snapshot left the lidar's lump in it
+    uint64_t rockSignature(double x0, double z0, double x1, double z1) const;
+    uint32_t rockNearGen() const { return rockNearGen_; }
     void enableFlowers();
     // v1.6's BEEHIVES ON THE LIDAR TREES (user 2026-10-12: "import the ... bees ... from v1.6"): its
     // beehive.vox, hung on the trunk of one aspen in twenty -- v1.6 hung one in twenty birches -- and of
@@ -108,6 +122,34 @@ struct TreeStream {
     // The bees (ai/bees.h) fly from hivesNear and forage the flowers bloomsNear finds.
     void enableHives(const std::string &voxPath);
     void hivesNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const;
+    // -- SPIDER WEBS ON THE LIDAR TREES (user 2026-10-13: "add spider webs to the world. with one spider in each of
+    //    them. find my spider in my vox files" -- the way to get STRING) ------------------------------------------
+    // One grown orb web (webModel: a frame on the bark and the ground, spokes, two rings) with the user's spider
+    // (game/assets/life/spider.vox, its biggest piece) at the hub, on one tree in kWebTreeN of kWebMinH or more, in
+    // the mushrooms' layer as the hives are: its edge against the trunk's bare side, its anchor on the ground.
+    // Hidden with its tree. ONE BLOW BREAKS IT into pieces as a felled tree breaks (user 2026-10-13: "have it break
+    // apart into peices when the player hits it just once"): breakWeb, its worked state (kWebIdBit, genKind 4) keeping
+    // it gone; and every piece of it the memory takes is STRING (World::setWebSilkModel) -- the bow's.
+    void enableWebs(const std::string &spiderVox);
+    struct Web {
+        float x = 0, z = 0, y = 0;   // the model's corner, LOCAL metres (the slot's), and its bottom
+        uint8_t turn = 0;            // the slot's quarter turn: the model's +x (out from the bark) is (c, -s)
+        float w = 0, h = 0, d = 0;   // out from the bark, up, thick -- metres
+        int64_t k = 0;               // its region and index there
+        int32_t i = -1;
+        int silk = 0;                // its silk voxels -- the string it gives
+    };
+    void websNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Web> *out) const;
+    // is LOCAL point p within padM of the web's threads' triangle (bark edge, bridge, lower line)
+    static bool webHolds(const Web &w, const Vec3 &p, float padM);
+    // ONE BLOW BREAKS IT (World::shatterWeb): into a felled tree's loot pieces, its slot gone for good (its worked state,
+    // fellStreamed). False if it could not be broken now.
+    bool breakWeb(World &world, Physics &ph, const Web &w, double nowMs);
+    // THE SPIDER ON IT (ForestApp::tickSpiders): the web's walkable cells -- its silk and the hub -- webMaskW (u, out
+    // from the bark) by webMaskH (v, up), u + v * W; the hub cell it rests on; its two parts' models (-1: none)
+    std::vector<uint8_t> webMask;
+    int webMaskW = 0, webMaskH = 0, webHubU = 0, webHubV = 0;
+    int spiderBodyModel = -1, spiderLegModel = -1;
     void bloomsNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const;
     bool loadShrubs(const std::string &path, double offX, double offZ, std::string *err);
     // forest.vbtrees: world = file + (offX, offZ)
@@ -129,6 +171,27 @@ struct TreeStream {
     //    crown above walks through, as v1.6's leaves do). An 8 m grid of the drawn
     //    trees, kept with their regions, so a 6 m ask looks at a handful.
     // the trunks within radiusM of WORLD (wx, wz), appended to `out` in LOCAL metres
+    // THE BOULDERS AS SOLIDS for a shot or a blow (user 2026-10-12: "the bullet needs to take chunks out of
+    // everything, not just trees"): every boulder drawn within radiusM, carvable as a tree is (its own copy,
+    // World::carveStreamTree) -- for the swing's and the shot's world only: the walk stands on rockTopVox
+    void rocksNear(double wx, double wz, float radiusM, double originX, double originZ, float datumY,
+                   std::vector<Solid> *out) const;
+    // /treeprobe: every streamed tree within radiusM printed (its kind, model, kit), the tallest's trunk
+    // returned (WORLD m, its top above the datum) -- false if none
+    bool probe(double wx, double wz, float radiusM, float *tx, float *tz, float *ty, float *ttop) const;
+    // a boulder's TreeId lives apart from the trees' (its region key with this bit): one worked-tree table for both
+    static constexpr int64_t kRockIdBit = int64_t(1) << 62;
+    // ...and a shrub's, the same way (user 2026-10-13: "shrubs should be hittable though?")
+    static constexpr int64_t kShrubIdBit = int64_t(1) << 61;
+    // ...and a spider web's (user 2026-10-13: "let me take chunks out of the spider web")
+    static constexpr int64_t kWebIdBit = int64_t(1) << 60;
+    // A SNOWY PINE'S KIND, as World sees it (kindOf, Solid::modelIndex): its kinds_ index with this bit -- baseModel,
+    // regen and the chips' colours then mean the snow-dressed copy (user 2026-10-13: "when hitting a tree/baby tree with
+    // snow on it, the snow dissapears immediatly")
+    static constexpr int kSnowKindBit = 0x4000;
+    // THE SHRUBS AS BUSHES for a blow (Solid::toolOnly: every tool and the fist take a bite, the walk goes through):
+    // every drawn shrub within radiusM, carvable as a tree is -- for the swing's world only (wideWalkWorld)
+    void shrubsNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Solid> *out) const;
     void trunksNear(double wx, double wz, float radiusM, double originX, double originZ, float datumY,
                     std::vector<Solid> *out) const;
     // ...THE WHOLE TREE, for the perched birds (2026-10-10, the hummingbird): each drawn
@@ -177,6 +240,19 @@ struct TreeStream {
     // too) -- kept whenever its region streams back in (fill). World asks through World::streamTrees,
     // which loadModels hooks up. trunksNear's Solids carry the slot (decorSlot, owner
     // World::kStreamTreeOwner) and the model's placement, so the swing knows which tree it struck.
+    // -- ...KEPT BETWEEN LAUNCHES (user 2026-10-13: "have the world remember the world we left behind") ---------------
+    // A worked thing is known by (region key with its layer's bit, index): savedWork lists every one -- gone, or the
+    // voxels taken out of it (World::streamHurtRemoved) -- and the ones loaded but not yet streamed in; restoreWork
+    // hands the saved list back, and each is put back as its region fills (gone at once; a cut one regrown and cut
+    // again on the next update).
+    struct SavedWork {
+        int64_t k = 0;
+        int32_t i = -1;
+        bool felled = false;
+        std::vector<uint32_t> removed;
+    };
+    void savedWork(World &world, std::vector<SavedWork> *out);
+    void restoreWork(std::vector<SavedWork> &&w);
     int handleForSlot(int slot);         // the tree drawn in this slot, a handle made if it has none
     int findHandle(int slot) const;      // ...or -1, making nothing
     bool regenVoxels(int kind, VoxModel *out) const;   // the kind's voxels again (pinegen / birchgen)
@@ -185,6 +261,7 @@ struct TreeStream {
     // -- the measure (the app prints it with the clipmap's)
     int activeRegions = 0, activeTrees = 0, slotsUsed = 0, changes = 0;
     int activeShrubs = 0, activeFlowers = 0, activeRocks = 0, activeMushrooms = 0;
+    int pendingRegions = 0;   // regions wanted round the eye and not filled yet, every layer (a respawn waits on 0)
     double updateWorstMs = 0.0;
 
   private:
@@ -210,6 +287,17 @@ struct TreeStream {
     static constexpr float kHiveAspenP = 0.05f;   // v1.6: one birch in twenty
     static constexpr int kHiveConiferN = 40;      // ...and one conifer of 12 m or more in this many (400 left most
                                                   //  256 m regions with none -- 216 tall conifers in one at Tahoe)
+    static constexpr uint8_t kWebGroup = 56;      // a spider web (enableWebs), in the mushrooms' layer
+    static constexpr int kWebTreeN = 80;          // one tree of kWebMinH or more in this many (30 -> 60, user 2026-10-13:
+                                                  //  "make the spider web twice as rare"; 60 -> 80, "decrease the web
+                                                  //  frequency by another 25%")
+    // GROWN TREES ONLY (user 2026-10-13: "avoid putting webs on little trees" -- a 5 m pine's web hung in its low boughs):
+    // the lidar crown AND the model drawn for it this tall, and the bark it touches a trunk (kWebBarkMinM..kWebBarkMaxM
+    // out from the tree's middle -- less is a sapling's stick, more is a bough)
+    static constexpr float kWebMinH = 12.0f;
+    static constexpr float kWebBarkMinM = 0.12f, kWebBarkMaxM = 0.8f;
+    int webKind_ = -1, webSilk_ = 0;              // its kinds_ index, its silk voxels (loadModels)
+    VoxModel webVox_;                             // its voxels, kept (regenVoxels, genKind 4)
     static int layerOfGroup(int g) {
         return g >= kRockGroup ? kRockL : g >= kMushGroup ? kMushL : g >= kFlowerGroup ? kFlowerL : g >= kShrubGroup ? kShrubL : kTreeL;
     }
@@ -239,8 +327,24 @@ struct TreeStream {
         std::vector<Piece> pieces;
         // how to grow its voxels again (regenVoxels): 0 pinegen::pgTree, 1 birchgen::growBirch; -1 none
         int genKind = -1, genSlot = -1;
+        // A TREE'S BARK, row by row (barkOf): from the model's middle to the trunk's outside along the model's +x, -x,
+        // +z and -z, metres; -1e9 where no wood is near the middle -- a beehive is hung against it (fill)
+        std::vector<std::array<float, 4>> bark;
     };
+    // the kind fill draws a lidar record with (its group, its species, nearest in height and crown)
+    int kindFor(const Rec &r, int layer) const;
     std::vector<Kind> kinds_;
+    // THE BOULDERS' VOXELS, KEPT from loadModels (user 2026-10-13: "sometimes right as I punch a rock with my fist,
+    // the game freezes/hitches really bad"): regenVoxels used to grow the whole 108-stone library again (~1 s) on
+    // the first boulder it was asked for -- on the main thread, inside a swing -- once the bodies' windows decorated
+    // untouched boulders (World::decorateStreamSolid). By genSlot; a few MB.
+    std::vector<VoxModel> boulderVox_;
+    // ...AND THE SHRUBS' (genKind 3, by genSlot), so a bush bitten is grown again as it was drawn (regenVoxels)
+    std::vector<VoxModel> shrubVox_;
+    // ...AND THE TREES' (pines and aspens, by kinds_ index), so a swing can be given a tree's own voxels at once -- its
+    // leaves and boughs are hit, not only its trunk column -- with no regrow on the frame (user 2026-10-13: "this tree
+    // for example could not be hit with the fist")
+    std::unordered_map<int, VoxModel> treeVox_;
     std::unordered_map<int, int> kindOfModel_;   // World model -> kinds_ index (crownsNear)
     // SNOW ON THE BOUGHS (user 2026-10-12: "put snow on top of the trees where there is snow on the peaks.
     // This was already done on v1.6"): by kinds_ index, the pine's SNOW-DRESSED copy (pinegen::pgSnowDressed,
@@ -387,6 +491,9 @@ struct TreeStream {
         float y = 0;           // its bottom, world y
         int kind = -1;
         uint8_t turn = 0;
+        int slot = -1;         // its band slot (a carved boulder draws its own model there)
+        std::shared_ptr<const std::vector<int16_t>> colTop;   // a worked one's own column tops; null: the kind's
+        uint32_t rev = 0;      // the worked one's colTop revision (rockSignature)
     };
     struct RockNear {
         double cx = 0, cz = 0;   // where the eye was
@@ -397,6 +504,7 @@ struct TreeStream {
     std::atomic<const RockNear *> rockNear_{nullptr};
     std::vector<std::unique_ptr<RockNear>> rockOwn_;   // the live one last; older ones kept a few rebuilds
     bool rockNearDirty_ = true;
+    uint32_t rockNearGen_ = 0;
     void rebuildRockNear(const ClipGround &ground, double ex, double ez);
     void genFlowers(ClipGround &ground, int64_t k);   // a region's flowers, from the cover
     void genMushrooms(ClipGround &ground, int64_t k); // a region's fly agarics, under its lidar conifers
@@ -430,9 +538,25 @@ struct TreeStream {
         int model = -1;      // its own carved model (World), -1: the kind's
         bool felled = false;
         int slot = -1;       // where it is drawn now, -1: streamed out
+        // a worked BOULDER's column tops as it is now (World::startStreamMesh); null: the kind's. Shared, because the
+        // walk's snapshot (RockNear) holds it and is read off the main thread while worked_ may grow
+        std::shared_ptr<const std::vector<int16_t>> colTop;
+        uint32_t rev = 0;              // bumped by each new colTop (rockSignature: the ground patch re-samples)
+        bool snow = false;             // first hit wearing its SNOW-DRESSED copy (snowModel_): it is regrown so
     };
     std::vector<Worked> worked_;          // by handle
     std::map<TreeId, int> workedOf_;      // tree -> handle
+    std::map<TreeId, SavedWork> pendingWork_;   // loaded (restoreWork), its region not filled yet
+    std::vector<int> restoreSlots_;             // slots fill found with a saved cut: regrown and cut in update
+    // a fill's question: is this tree gone -- felled this session, or by the save (a hive or a web on it goes too)
+    bool treeGone(const TreeId &id) const {
+        const auto w = workedOf_.find(id);
+        if (w != workedOf_.end()) return worked_[size_t(w->second)].felled;
+        const auto p = pendingWork_.find(id);
+        return p != pendingWork_.end() && p->second.felled;
+    }
+    // ...and the generic part of fill for a slot that has no handle: a saved one made real (true: the slot is empty)
+    bool fillSaved(int slot, const TreeId &id, int kind);
     void hookWorld(World &world);
     static constexpr float kTrunkCellM = 8.0f;
     std::unordered_map<int64_t, std::vector<int>> trunkGrid_;   // world 8 m cell -> slots

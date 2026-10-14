@@ -73,13 +73,21 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     if (groundOn() && (mask & MASK_WORLD) != 0u && !(gClip1.w > 1.5f && mask != MASK_WORLD) &&
         !(groundMeshOn() && mask != MASK_WORLD && !wetStart))   // a bounce traces the ground MESH (groundmesh.h)
     {
-        const float tB = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? q.CommittedRayT() : INF;
+        // ...AND FROM UNDER WATER THE MESH IS NOT THE GROUND (user 2026-10-13, a dark straight-edged band in a pond
+        // at -1191 -327): the mesh lies on the hydro-flattened DEM -- the water's surface -- so a refracted ray met
+        // its lid inside the water and the columns walk below stopped there, short of the bed; the lid was drawn
+        // instead. Under water the columns walk on to the bed (60 m) past a mesh hit.
+        const bool lidHit = wetStart && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT &&
+                            gInstances[q.CommittedInstanceID()].kind == KIND_GROUNDLOD;
+        const float tB = (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && !lidHit) ? q.CommittedRayT() : INF;
         float tg;
         float3 ng;
         int2 cg;
         int lg;
         // the camera's world trace sees a pixel's worth; every other ray a bounce's
-        const float cone = mask == MASK_WORLD ? groundConeCamera() : groundConeBounce();
+        // (...and a ray from under water is, for a bed seen through the surface, the camera's eye: the bounce's
+        // coarse cone and jump walked the bed in steps -- a lattice of light lines where the lid used to stop it)
+        const float cone = (mask == MASK_WORLD || wetStart) ? groundConeCamera() : groundConeBounce();
         // A BOUNCE sees the ground coarser with distance and not past kBounceGroundM
         // (2026-10-10, step 2: the bounce rays' walk was most of the trace); the
         // camera's ray is the 10 cm columns all the way out
@@ -94,7 +102,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // whose column is still under a pixel, answers the same picture in fewer steps
         const float camJump = gClip5.x * groundConeCamera();
         const float camSoft = (camRay && groundMeshOn() && gClip5.z > 0.0f) ? gClip5.z : INF;
-        if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, camRay ? camJump : kBounceJump))
+        if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, (camRay || wetStart) ? camJump : kBounceJump))
             return groundHit(o, d, tg, ng, cg, lg, h);
         // PAST THE CAMERA'S COLUMNS, THE MESH (V2_CAM_SOFT_M): one hardware query for the far ground
         if (camSoft < tB)
@@ -679,11 +687,15 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
         if (ray.TMin >= ray.TMax) return false;
     }
 
+    // NOT THE CAMERA'S TOOL (user 2026-10-13: "the hand held objects/hand does not match the shadow"): MASK_HELD is
+    // bolted to the eye, so its shadow fell cut off from the body -- the tool's shadow is cast from the body's fist
+    // instead (World::setHeldInstance, kMaskShadow), and the bare arm's by the body's own arm
+    const uint kShadowMask = 0xFFu & ~MASK_HELD;
     if (!passWater)
     {
         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
         q.TraceRayInline(gScene,
-                         RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, 0xFF,
+                         RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, kShadowMask,
                          ray);
         q.Proceed();
         return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -697,7 +709,7 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
     for (int i = 0; i < 4; ++i)
     {
         RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-        q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, 0xFF, ray);
+        q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, kShadowMask, ray);
         q.Proceed();
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
             return false;

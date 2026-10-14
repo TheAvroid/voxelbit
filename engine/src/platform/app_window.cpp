@@ -259,7 +259,6 @@ void ForestApp::saveSettings() {
                      opt_.crosshair ? 1 : 0, showCoords_ ? 1 : 0, opt_.volume, opt_.ambience, opt_.sfx,
                      opt_.footsteps,
                      opt_.showFps ? 1 : 0, opt_.extraInfo ? 1 : 0);
-        std::fprintf(f, "fpscap %d\n", opt_.fpsCap);   // the [Y] panel's rows
         // (a players' build runs with every layer on and writes back the file's own -- see Options::worldFile)
         const Options::WorldFile wf = opt_.playerBuild ? opt_.worldFile
                                                        : Options::WorldFile{opt_.showTrees, opt_.showShrubs, opt_.showBoulders,
@@ -283,6 +282,8 @@ void ForestApp::onShutdown() {
     const auto t0 = std::chrono::steady_clock::now();
     saveLastPos();   // where you were, for the next launch -- see resumeLastPos
     saveVoxMem();    // ...and the voxel memory -- see ForestApp::saveVoxMem
+    saveInventory(); // ...and the kit, and the world as you leave it -- see ForestApp::saveWorld
+    saveWorld();
     {
         std::string vm;
         for (int k = 0; k < kVoxKinds; ++k)

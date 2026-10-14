@@ -259,9 +259,29 @@ class PlayerBody {
         const size_t np = parts_.size();
         shown_.resize(np);
         for (size_t p = 0; p < np; ++p) {
-            Pose q = sample(cd, phase_, p);
+            Pose q = take(cd, phase_, p);
             if (blend_ < 1.0f && from_.size() == np) q = mix(from_[p], q, smooth(blend_));
             shown_[p] = q;
+        }
+        // -- THE GUN, HELD AND AIMED WHERE HE LOOKS (user 2026-10-13: "fix the third person model when aiming the gun,
+        //    it doesnt aim right"): the pistol clips on his arms, head and chest whatever the legs are doing -- they
+        //    were the standing clip only, so walking dropped the aim -- and, down the sights, neutral blended toward
+        //    pistol_aim_up / _down by the look's pitch (full at kAimFullPitch). Mirrored onto his right (see take)
+        if (st.gun && !st.dead && !st.swimming) {
+            const int aim = find("pistol_aim_neutral"), hold = find("pistol_idle");
+            const int up = find("pistol_aim_up"), down = find("pistol_aim_down");
+            const float pitch = std::atan2(fwd.y, std::fmax(fl, 1e-4f));
+            const int g = st.aiming && has(aim) ? aim : has(hold) ? hold : -1;
+            if (g >= 0) {
+                const int tilt = pitch > 0.0f ? up : down;
+                const float tw = std::fmin(1.0f, std::fabs(pitch) / kAimFullPitch);
+                for (size_t p = 0; p < np; ++p) {
+                    if (!upper(p)) continue;
+                    Pose q = take(clips_[size_t(g)], 0.0f, p);
+                    if (g == aim && has(tilt)) q = mix(q, take(clips_[size_t(tilt)], 0.0f, p), tw);
+                    shown_[p] = q;
+                }
+            }
         }
         // -- ...AND THE ONE-SHOT OVER IT (act): eased in and out, on the upper body alone or the whole of him ------
         if (act_ >= 0) {
@@ -274,7 +294,7 @@ class PlayerBody {
                 const float u = actT_ / std::fmax(0.05f, ac.seconds);
                 int laid = 0;
                 for (size_t p = 0; p < np; ++p)
-                    if (!actUpper_ || upper(p)) shown_[p] = mix(shown_[p], sample(ac, u, p), w), ++laid;
+                    if (!actUpper_ || upper(p)) shown_[p] = mix(shown_[p], take(ac, u, p), w), ++laid;
                 static const bool kLog = std::getenv("V2_BODY_LOG") != nullptr;
                 if (kLog && u >= 0.5f && u - dt * actRate_ / std::fmax(0.05f, ac.seconds) < 0.5f)
                     std::printf("body: %s half way -- weight %.2f on %d of %zu parts\n", ac.name.c_str(), double(w), laid, np),
@@ -343,7 +363,10 @@ class PlayerBody {
                 }
                 handOk_ = parts_[p].model >= 0;
             }
-            if (parts_[p].model < 0)   // (drawn away in the edit -- applyEdit)
+            // FIRST PERSON (shadow only): no shoes or calves -- an unseen block standing on the ground darkens the ground
+            // under it to black, two black shoe prints at your feet (user 2026-10-13: "dark feet shadow artifact")
+            const bool lowLeg = parts_[p].name.rfind("foot_", 0) == 0 || parts_[p].name.rfind("calf_", 0) == 0;
+            if (parts_[p].model < 0 || (lowLeg && world.playerBodyShadowOnly))   // (drawn away in the edit -- applyEdit)
                 world.setFlyerInstance(kPlayerBodySlot0 + int(p), 0, nullptr, 0, 0, 0, nullptr, false);
             else
                 world.setFlyerInstance(kPlayerBodySlot0 + int(p), parts_[p].model, m, tx, ty, tz, nullptr, true, nullptr,
@@ -451,6 +474,40 @@ class PlayerBody {
         float off[3] = {0, 0, 0};        // an edited box's corner from that one (applyEdit)
     };
 
+  public:   // app_load.cpp reads the first-person arm out of the same file
+    // -- ONLY THE OBJECT AT THE FILE'S CENTRE (user 2026-10-13: "I added another model to the playermodel vox file. its
+    //    red. keep the file in the file but remove the red one from the game") ----------------------------------------
+    // voxLoad composes EVERY object of a file into one grid, and the bands run the grid's whole width -- so a spare
+    // drawn beside the body (the red one, _t 33 0 7) was worn too. The edit is the one object standing nearest the
+    // file's centre in x/y (the body, _t 0 0 7), in its own frame -- the frame head_torso.txt's boxes were drawn in.
+    // Move another object to the centre (and this one off it) to wear that instead.
+    static bool loadEdit(const std::string &path, VoxModel *out, std::string *err) {
+        std::vector<uint8_t> raw;
+        VoxScene sc;
+        if (!voxReadFile(path, &raw, err) || !voxParseScene(raw, &sc, err)) return false;
+        size_t best = 0;
+        long long bestD = -1;
+        for (size_t i = 0; i < sc.pieces.size(); ++i) {
+            const VoxScene::Piece &p = sc.pieces[i];
+            const long long cx = 2 * p.ox + p.sx, cy = 2 * p.oy + p.sy, d = cx * cx + cy * cy;   // twice the centre
+            if (bestD < 0 || d < bestD) bestD = d, best = i;
+        }
+        if (bestD < 0) {
+            if (err) *err = "no models in file";
+            return false;
+        }
+        const VoxScene::Piece &p = sc.pieces[best];
+        out->sx = p.sx, out->sy = p.sy, out->sz = p.sz;
+        out->pal = sc.pal;
+        out->m.assign(size_t(p.sx) * size_t(p.sy) * size_t(p.sz), 0);
+        for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
+            const int x = p.voxels[q], y = p.voxels[q + 1], z = p.voxels[q + 2];
+            if (x < p.sx && y < p.sy && z < p.sz) out->m[size_t(x) + size_t(y) * p.sx + size_t(z) * p.sx * p.sy] = p.voxels[q + 3];
+        }
+        return true;
+    }
+
+  private:
     // -- THE HEAD AND TORSO, AS THE USER DREW THEM (user 2026-10-12: "can you create me a .vox file to edit the head" ->
     //    "let me edit the torso too from the editor. in the same file as the head") -----------------------------------
     // <dir>/edit/head_torso.vox (tools/player_edit.py writes it from the bake) and head_torso.txt: where its voxel
@@ -461,28 +518,57 @@ class PlayerBody {
         std::string err;
         VoxModel e;
         if (!voxReadFile(dir + "/edit/head_torso.txt", &txt, &err) || txt.empty()) return;
-        if (!voxLoad(dir + "/edit/head_torso.vox", &e, &err)) {
+        if (!loadEdit(dir + "/edit/head_torso.vox", &e, &err)) {
             std::fprintf(stderr, "v2: player body edit: %s -- the baked parts\n", err.c_str());
             return;
         }
+        // -- ...AND THE ARMS (user 2026-10-13: "can you give me the hand model in the same vox file as the torso and
+        //    head?"): "box <part> x0 x1 y0 y1 z0 z1" -- a part that is a box of the file, not whole rows of it (the arms
+        //    stand at the chest's height, out to the sides). A band leaves out whatever is in a box.
         float org[3] = {0, 0, 0};
-        std::istringstream in(std::string(txt.begin(), txt.end()));
-        std::string l;
+        struct Region {
+            std::string name;
+            int b[6];   // x0 x1 y0 y1 z0 z1, half-open
+            bool box;
+        };
+        std::vector<Region> regions;
+        {
+            std::istringstream in(std::string(txt.begin(), txt.end()));
+            std::string l;
+            while (std::getline(in, l)) {
+                char nm[64] = {};
+                int b[6] = {};
+                if (std::sscanf(l.c_str(), "origin %f %f %f", &org[0], &org[1], &org[2]) == 3) continue;
+                if (std::sscanf(l.c_str(), "box %63s %d %d %d %d %d %d", nm, &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 7)
+                    regions.push_back({nm, {b[0], b[1], b[2], b[3], b[4], b[5]}, true});
+                // THE FIRST-PERSON ARM's box (app_load.cpp bareArmVox, tools/player_edit.py --add-hand): no part of
+                // the body -- a box named for nothing, so the bands leave it out
+                else if (std::sscanf(l.c_str(), "hand %d %d %d %d %d %d", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6)
+                    regions.push_back({"", {b[0], b[1], b[2], b[3], b[4], b[5]}, true});
+                else if (std::sscanf(l.c_str(), "band %63s %d %d", nm, &b[4], &b[5]) == 3)
+                    regions.push_back({nm, {0, e.sx, 0, e.sy, b[4], b[5]}, false});
+            }
+        }
+        const auto inBox = [&](int x, int y, int z) {
+            for (const Region &r : regions)
+                if (r.box && x >= r.b[0] && x < r.b[1] && y >= r.b[2] && y < r.b[3] && z >= r.b[4] && z < r.b[5]) return true;
+            return false;
+        };
         int used = 0;
-        while (std::getline(in, l)) {
-            char nm[64] = {};
-            int z0 = 0, z1 = 0;
-            if (std::sscanf(l.c_str(), "origin %f %f %f", &org[0], &org[1], &org[2]) == 3) continue;
-            if (std::sscanf(l.c_str(), "band %63s %d %d", nm, &z0, &z1) != 3) continue;
+        for (const Region &rg : regions) {
             size_t p = 0;
-            while (p < parts_.size() && parts_[p].name != nm) ++p;
+            while (p < parts_.size() && parts_[p].name != rg.name) ++p;
             if (p == parts_.size()) continue;
-            // the band's voxels, and their box
+            const int x0 = std::max(0, rg.b[0]), x1 = std::min(e.sx, rg.b[1]), y0 = std::max(0, rg.b[2]),
+                      y1 = std::min(e.sy, rg.b[3]), z0 = std::max(0, rg.b[4]), z1 = std::min(e.sz, rg.b[5]);
+            const auto mine = [&](int x, int y, int z) { return x >= x0 && x < x1 && y >= y0 && y < y1 && z >= z0 && z < z1 &&
+                                                                e.at(x, y, z) && (rg.box || !inBox(x, y, z)); };
+            // the region's voxels, and their box
             int lo[3] = {e.sx, e.sy, e.sz}, hi[3] = {-1, -1, -1};
-            for (int z = std::max(0, z0); z < std::min(e.sz, z1); ++z)
-                for (int y = 0; y < e.sy; ++y)
-                    for (int x = 0; x < e.sx; ++x)
-                        if (e.at(x, y, z)) {
+            for (int z = z0; z < z1; ++z)
+                for (int y = y0; y < y1; ++y)
+                    for (int x = x0; x < x1; ++x)
+                        if (mine(x, y, z)) {
                             const int c[3] = {x, y, z};
                             for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], c[a]), hi[a] = std::max(hi[a], c[a]);
                         }
@@ -497,7 +583,8 @@ class PlayerBody {
             for (int z = 0; z < m.sz; ++z)
                 for (int y = 0; y < m.sy; ++y)
                     for (int x = 0; x < m.sx; ++x)
-                        m.m[size_t(x) + size_t(y) * m.sx + size_t(z) * m.sx * m.sy] = e.at(x + lo[0], y + lo[1], z + lo[2]);
+                        m.m[size_t(x) + size_t(y) * m.sx + size_t(z) * m.sx * m.sy] =
+                            mine(x + lo[0], y + lo[1], z + lo[2]) ? e.at(x + lo[0], y + lo[1], z + lo[2]) : uint8_t(0);
             int sx = 0, sy = 0, sz = 0;
             const int id = world.addFlyerModel(m, "player body", &sx, &sy, &sz);
             if (id < 0) continue;
@@ -535,6 +622,42 @@ class PlayerBody {
         const int f0 = int(ff) % cd.frames, f1 = (f0 + 1) % cd.frames;
         return mix(cd.pose[size_t(f0) * np + p], cd.pose[size_t(f1) * np + p], ff - std::floor(ff));
     }
+    // -- THE TOOL ARM IS HIS RIGHT (user 2026-10-13: "the players model when swinging the axe is the wrong side.
+    //    switch the side the player swings an axe (or any tool)"): the library's sword and pistol clips work the arm
+    //    the bake calls _r, which P's mirror puts on his LEFT on screen -- and the tool is in his right fist
+    //    (lowerarm_l, see hand()). So those clips are played MIRRORED: each part takes its partner's pose (_l <-> _r)
+    //    reflected through the bake's x = 0 plane. A turn R becomes M R M (M = diag(-1, 1, 1): quaternion w, x, -y,
+    //    -z); a part's box is the reflection of its partner's, so the corner moves by c = -(its corner + the
+    //    partner's) along the partner's own x. Checked against rig.txt: every joint (elbow, shoulder, hip, knee)
+    //    still meets at the drawn part's own joint point, within 0.8 cm, over sword_attack, idle, walk and punch_jab.
+    static bool rightHanded(const ClipData &cd) {
+        return cd.name.rfind("sword", 0) == 0 || cd.name.rfind("pistol", 0) == 0;
+    }
+    size_t partnerOf(size_t p) const {
+        const std::string &n = parts_[p].name;
+        if (n.size() < 2 || n[n.size() - 2] != '_' || (n.back() != 'l' && n.back() != 'r')) return p;
+        std::string m = n;
+        m.back() = n.back() == 'l' ? 'r' : 'l';
+        for (size_t i = 0; i < parts_.size(); ++i)
+            if (parts_[i].name == m) return i;
+        return p;
+    }
+    Pose take(const ClipData &cd, float u, size_t p) const {
+        if (!rightHanded(cd)) return sample(cd, u, p);
+        const size_t q = partnerOf(p);
+        const Pose s = sample(cd, u, q);
+        float R[9];
+        toMat(s.q, R);
+        const float c = -(parts_[p].corner[0] + parts_[q].corner[0]);
+        Pose r;
+        r.q[0] = s.q[0], r.q[1] = s.q[1], r.q[2] = -s.q[2], r.q[3] = -s.q[3];
+        r.t[0] = -(s.t[0] + c * R[0]);
+        r.t[1] = s.t[1] + c * R[3];
+        r.t[2] = s.t[2] + c * R[6];
+        return r;
+    }
+    static constexpr float kAimFullPitch = 0.8f;   // radians of look up or down at which aim_up / aim_down is whole
+
     // the upper body, for an act() that leaves the legs to the clip under it
     bool upper(size_t p) const {
         const std::string &n = parts_[p].name;

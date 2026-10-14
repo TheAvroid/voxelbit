@@ -365,6 +365,10 @@ inline constexpr float kBowRelMs = 130.0f;
 // neither is round: the animation was tuned against them, and the impact is
 // timed to the frame the head is at the bottom of the arc, so moving one
 // without the other lands the blow before or after the axe arrives.
+// ...HALF AGAIN AS SLOW, BOTH (user 2026-10-13: "slow down the players hitting animation by 50%" / "or swinging
+// animation when the player swings the axe for example"): 570 -> 855 and 250 -> 375, the one scale on each, so the head
+// still reaches the bottom of its arc on the impact frame (the curves below run on t = elapsed / kSwingMs)
+// ...AND BACK (same day, user: "restore the speed of the hit animation from the player"): 570 and 250 again
 inline constexpr float kSwingMs = 570.0f;
 inline constexpr float kImpactMs = 250.0f;
 // How long a tool takes to rise back into frame after a change of hands.
@@ -663,7 +667,17 @@ inline Swing swingRayModels(const WalkWorld &w, const Vec3 &eye, const Vec3 &dir
             t = (-b - sq) / (2.0f * a);
             if (t < 0.0f) t = (-b + sq) / (2.0f * a);
             if (t < 0.0f || t >= bestT) continue;
-            if (eye.y + dir.y * t > s.top) continue;
+            // ...OR THROUGH ITS TOP (user 2026-10-13, "when I went to hit smaller trees with the fist, it did not
+            // register"): a ray into the side above the top went on down into it -- a low bush looked down on, struck
+            // from above, read as a miss. Where it crosses the top inside the footprint is where it lands.
+            if (eye.y + dir.y * t > s.top) {
+                if (dir.y >= 0.0f) continue;
+                const float tt = (s.top - eye.y) / dir.y;
+                if (tt < 0.0f || tt >= bestT) continue;
+                const float px = (eye.x + dir.x * tt - s.cx) / s.hx, pz = (eye.z + dir.z * tt - s.cz) / s.hz;
+                if (px * px + pz * pz > 1.0f) continue;
+                t = tt;
+            }
         }
         bestT = t;
         out.hit = true;

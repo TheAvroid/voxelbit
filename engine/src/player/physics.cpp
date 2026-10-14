@@ -618,6 +618,76 @@ int Physics::supportBelow(int self, const Vec3 &from, float maxDist) const {
 #endif
 }
 
+void Physics::printBelow(int self, const Vec3 &from, float maxDist) const {
+#if V2_HAS_PHYSX
+    if (!ready_ || !scene_) return;
+    const physx::PxRigidActor *me = (self >= 0 && size_t(self) < bodies_.size()) ? bodies_[size_t(self)] : nullptr;
+    physx::PxRaycastBufferN<32> buf;
+    physx::PxQueryFilterData fd;
+    fd.flags = physx::PxQueryFlag::eSTATIC | physx::PxQueryFlag::eDYNAMIC | physx::PxQueryFlag::eNO_BLOCK;
+    scene_->raycast(physx::PxVec3(from.x, from.y, from.z), physx::PxVec3(0.0f, -1.0f, 0.0f), maxDist, buf,
+                    physx::PxHitFlags(physx::PxHitFlag::eDEFAULT), fd);
+    for (physx::PxU32 k = 0; k < buf.getNbTouches(); ++k) {
+        const physx::PxRaycastHit &h = buf.getTouch(k);
+        if (!h.actor) continue;
+        const bool self_ = h.actor == me;
+        const bool dyn = h.actor->is<physx::PxRigidDynamic>() != nullptr;
+        const char *geo = "?";
+        physx::PxBounds3 sb = physx::PxBounds3::empty();
+        if (h.shape) {
+            const physx::PxGeometryType::Enum g = h.shape->getGeometry().getType();
+            geo = g == physx::PxGeometryType::eBOX ? "box" : g == physx::PxGeometryType::eHEIGHTFIELD ? "HEIGHT FIELD"
+                : g == physx::PxGeometryType::eCONVEXMESH ? "convex" : g == physx::PxGeometryType::eCAPSULE ? "capsule" : "other";
+            sb = physx::PxShapeExt::getWorldBounds(*h.shape, *h.actor);
+        }
+        std::printf("    below (%.2f %.2f %.2f): %.3f m  %s %s%s  shape y %.2f..%.2f%c", double(from.x), double(from.y), double(from.z),
+                    double(h.distance), self_ ? "ITSELF" : dyn ? "dynamic" : "static", geo, "", double(sb.minimum.y),
+                    double(sb.maximum.y), 10);
+    }
+#else
+    (void)self, (void)from, (void)maxDist;
+#endif
+}
+
+void Physics::printTouching(int self, float pad, int maxLines) const {
+#if V2_HAS_PHYSX
+    if (!ready_ || !scene_ || self < 0 || size_t(self) >= bodies_.size() || !bodies_[size_t(self)]) return;
+    const physx::PxRigidDynamic *me = bodies_[size_t(self)];
+    physx::PxShape *shapes[512];
+    const physx::PxU32 n = me->getShapes(shapes, 512);
+    int lines = 0;
+    std::vector<const physx::PxShape *> seen;
+    for (physx::PxU32 k = 0; k < n && lines < maxLines; ++k) {
+        const physx::PxGeometryHolder g(shapes[k]->getGeometry());
+        if (g.getType() != physx::PxGeometryType::eBOX) continue;
+        physx::PxBoxGeometry bg = g.box();
+        bg.halfExtents += physx::PxVec3(pad, pad, pad);
+        const physx::PxTransform pose = physx::PxShapeExt::getGlobalPose(*shapes[k], *me);
+        physx::PxOverlapBufferN<64> buf;
+        physx::PxQueryFilterData fd;
+        fd.flags = physx::PxQueryFlag::eSTATIC | physx::PxQueryFlag::eDYNAMIC | physx::PxQueryFlag::eNO_BLOCK;
+        scene_->overlap(bg, pose, buf, fd);
+        for (physx::PxU32 t = 0; t < buf.getNbTouches() && lines < maxLines; ++t) {
+            const physx::PxOverlapHit &h = buf.getTouch(t);
+            if (!h.actor || h.actor == me || !h.shape) continue;
+            if (std::find(seen.begin(), seen.end(), h.shape) != seen.end()) continue;
+            seen.push_back(h.shape);
+            const physx::PxGeometryType::Enum gt = h.shape->getGeometry().getType();
+            const physx::PxBounds3 sb = physx::PxShapeExt::getWorldBounds(*h.shape, *h.actor);
+            std::printf("    touching: %s %s, bounds (%.2f %.2f %.2f)..(%.2f %.2f %.2f)%c",
+                        h.actor->is<physx::PxRigidDynamic>() ? "dynamic" : "static",
+                        gt == physx::PxGeometryType::eBOX ? "box" : gt == physx::PxGeometryType::eHEIGHTFIELD ? "HEIGHT FIELD" : "other",
+                        double(sb.minimum.x), double(sb.minimum.y), double(sb.minimum.z), double(sb.maximum.x), double(sb.maximum.y),
+                        double(sb.maximum.z), 10);
+            ++lines;
+        }
+    }
+    if (lines == 0) std::printf("    touching: NOTHING within %.2f m%c", double(pad), 10);
+#else
+    (void)self, (void)pad, (void)maxLines;
+#endif
+}
+
 void Physics::airAndWater(float h) {
 #if V2_HAS_PHYSX
     for (physx::PxRigidDynamic *a : bodies_) {

@@ -309,8 +309,8 @@ enum SgKind : int {
     SG_FLAT           // a small flat slab
 };
 constexpr int kKind[kSgSlots] = {
-    SG_OUTCROP, SG_PERCHED, SG_LUMPY, SG_STACK, SG_SLAB,               // big
-    SG_PERCHED, SG_SLAB, SG_LUMPY, SG_PAIR, SG_SPLIT, SG_LOAF,         // mid
+    SG_OUTCROP, SG_LOAF, SG_LUMPY, SG_STACK, SG_SLAB,                  // big   (no SG_PERCHED -- see the library)
+    SG_LOAF, SG_SLAB, SG_LUMPY, SG_PAIR, SG_SPLIT, SG_LOAF,            // mid
     SG_COBBLE, SG_FLAT, SG_COBBLE, SG_COBBLE, SG_FLAT, SG_COBBLE, SG_FLAT,   // tiny
     SG_COBBLE, SG_LOAF, SG_FLAT, SG_COBBLE, SG_LUMPY, SG_FLAT, SG_COBBLE, SG_LOAF};  // small
 
@@ -859,7 +859,10 @@ struct Boulder {
 inline std::vector<Boulder> generateBoulderLibrary(uint32_t seed) {
     static const float kLen[] = {8, 11, 15, 20, 27, 36, 48, 64, 80};   // voxels
     static const float kWid[] = {0.55f, 0.85f};
-    static const int kBuild[3][2] = {{SG_FLAT, SG_SLAB}, {SG_LOAF, SG_LUMPY}, {SG_PERCHED, SG_STACK}};
+    // NO PERCHED STONE (user 2026-10-13: "there are still rocks that are balancing on tiny rocks"): SG_PERCHED's body on
+    // a small support, stretched hScale 2.2 up from the ground line, stood a big round stone on a stalk -- the tall
+    // builds are a lumpy boulder or a stack now, both widest at the ground
+    static const int kBuild[3][2] = {{SG_FLAT, SG_SLAB}, {SG_LOAF, SG_LUMPY}, {SG_LUMPY, SG_STACK}};
     struct Job { SgSize S; int k; uint32_t seed; };
     std::vector<Job> jobs;
     int k = 100;
@@ -870,7 +873,7 @@ inline std::vector<Boulder> generateBoulderLibrary(uint32_t seed) {
                     SgSize S;
                     S.cls = L >= 60 ? 0 : (L >= 20 ? 1 : 2);
                     // a big stone's tall builds only: a stack under 2 m long is a pile of pebbles
-                    S.kind = (L < 15 && b == 2) ? SG_LUMPY : (L < 20 && kBuild[b][v] == SG_STACK ? SG_PERCHED : kBuild[b][v]);
+                    S.kind = (L < 15 && b == 2) ? SG_LUMPY : (L < 20 && kBuild[b][v] == SG_STACK ? SG_LOAF : kBuild[b][v]);
                     if (L < 11 && b == 0) S.kind = (v ? SG_FLAT : SG_COBBLE);
                     S.tx = L, S.ty = L * w, S.tz = int(L);
                     S.sink = std::clamp(int(std::lround(L * 0.25f)), 3, 40);
@@ -885,6 +888,25 @@ inline std::vector<Boulder> generateBoulderLibrary(uint32_t seed) {
         Boulder &B = out[size_t(i)];
         B.model = sgGenerate(J.S, J.k, J.seed);
         B.ground = std::min(J.S.sink, B.model.sz - 1);
+        // ...SET DOWN INTO THE GROUND TO ITS SHOULDERS (user 2026-10-13: "there are still rocks that are balancing on tiny
+        // rocks"): a rounded stone is widest half way up, and on its sink alone it met the ground on a third of that --
+        // a big stone on a small one. The ground line goes up to the first row 60% as wide as the widest, no higher
+        // than 40% of what stood over it; the rows under it are buried stone, as the sink's are.
+        {
+            const VoxModel &m = B.model;
+            std::vector<int> row(size_t(m.sz), 0);
+            int widest = 1, top = B.ground;
+            for (int z = B.ground; z < m.sz; ++z) {
+                for (int y = 0; y < m.sy; ++y)
+                    for (int x = 0; x < m.sx; ++x) row[size_t(z)] += m.at(x, y, z) ? 1 : 0;
+                widest = std::max(widest, row[size_t(z)]);
+                if (row[size_t(z)] > 0) top = z;
+            }
+            const int cap = B.ground + int(0.4f * float(top - B.ground));
+            int g = B.ground;
+            while (g < cap && float(row[size_t(g)]) < 0.6f * float(widest)) ++g;
+            B.ground = g;
+        }
         // the size it came out: the voxels over the ground line
         int x0 = B.model.sx, x1 = -1, y0 = B.model.sy, y1 = -1, z1 = -1;
         for (int z = B.ground; z < B.model.sz; ++z)

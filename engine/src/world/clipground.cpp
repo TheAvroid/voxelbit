@@ -14,6 +14,7 @@
 #include <cstring>
 #include <climits>
 #include <filesystem>
+#include <set>   // restoreEdits's tiles
 
 namespace v2 {
 
@@ -177,12 +178,30 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
         std::string bp = tp.substr(0, tp.size() - 7) + ".vbbed";
         std::string berr;
         std::error_code bec;
-        if (std::filesystem::exists(bp, bec) && bed_.open(bp, &berr))
+        if (std::filesystem::exists(bp, bec) && bed_.open(bp, &berr)) {
             std::printf("  lake bed %s: %d x %d tiles of %.0f m, %zu with a surveyed bed\n", bp.c_str(), bed_.tilesX, bed_.tilesY,
                         double(bed_.tc * bed_.cell), bed_.stored);
+            // ...AND ITS LAKE'S SURFACE: the DEM (hydro-flattened) under its surveyed cells, the median
+            std::vector<float> lv;
+            for (const auto &p : bed_.surveyedAt) lv.push_back(tiles_.heightM(p.first, p.second));
+            if (lv.size() >= 5) {
+                std::nth_element(lv.begin(), lv.begin() + lv.size() / 2, lv.end());
+                bed_.levelM = lv[lv.size() / 2];
+                std::printf("  lake bed its lake's surface %.1f m ASL -- other water keeps the shore rule\n",
+                            double(bed_.levelM + tiles_.datum));
+            }
+        }
     }
     {   // THE STANDS, optional: <name>.vbevt (tools/evt2raw.py) -- the floor's moss
         const std::string ep = tp.substr(0, tp.size() - 7) + ".vbevt";
+        // the photograph's natural colours for the built land (devAt): greens and browns, not the roofs' and
+        // roads' greys and whites, not the water's teal
+        natPhotoN_ = 0;
+        for (int q = 0; q < std::min(8, tiles_.rampCount); ++q) {
+            const int pr = tiles_.ramp[q * 3], pg = tiles_.ramp[q * 3 + 1], pb = tiles_.ramp[q * 3 + 2];
+            const int avg = (pr + pg + pb) / 3, mx = std::max(pr, std::max(pg, pb)), mn = std::min(pr, std::min(pg, pb));
+            if (avg < 120 && pb <= pg && (mx - mn) >= 10) natPhoto_[natPhotoN_++] = uint8_t(q);
+        }
         if (loadStands(ep))
             std::printf("  stands   %s: %d x %d at %.0f m (moss under the firs)\n", ep.c_str(), evtW_, evtH_, double(evtCell_));
     }
@@ -270,7 +289,10 @@ constexpr float kShoreM = 128.0f;
 // THE STEEPEST A BED FALLS FROM ITS SHORE (user 2026-10-11: "theres also a hard wall at the border of the
 // water: fix. make the transition smooth and clean"): metres down a metre out, ~31 degrees
 constexpr float kShoreSlope = 0.6f;
-float lakeDepthM(float shoreM) { return std::min(10.0f, 0.15f + 0.22f * shoreM); }
+// (a BOWL to 30 m, 2026-10-12, user: "the lakes are just flat torqios" -- capped at 10 m every unsurveyed lake was
+//  shallow, sunlit sand under clear water, one turquoise from shore to shore; now its middle goes the deep blue a real
+//  alpine lake shows, and only the shelf round it stays turquoise)
+float lakeDepthM(float shoreM) { return std::min(30.0f, 0.15f + 0.3f * shoreM); }
 bool isWater(uint8_t cover) { return (cover >> 4) == 5; }
 // THE WATER'S LEVEL (shoreOf): a patch wholly in view whose banks span no more than this is a pond,
 // one level; a river's cell takes the lowest bank within kRiverReachM (both banks of a creek); a
@@ -286,6 +308,8 @@ int gWaterRulesSeen20261012 = 0;
 
 float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double wx, double wz) {
     const float shoreD = sh.at(v, wx, wz);
+    // NOT THE SURVEYED LAKE (its surface is not the survey's lake's: Fallen Leaf, a pond, a creek): its own rule
+    if (sh.bed.levelM > -1.0e8f && std::fabs(v.heightM(wx, wz) - sh.bed.levelM) > 2.0f) return lakeDepthM(shoreD);
     if (sh.bed.any) {
         float d = sh.bed.depthM(wx, wz);
         // THE SURVEY MEETS THE SHORE ON A SLOPE: its 2 m cells carry their depth right up to the waterline
@@ -297,8 +321,14 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
         // survey's holes along the shore were dug to the rule's 10 m beside cells a few decimetres deep
         // -- the floor fell away from the beach and met the surveyed shelf as a wall to the surface
         const float n = sh.bed.nearDepthM(wx, wz);
-        if (n > 0.0f) return std::min(lakeDepthM(shoreD), n);
+        // (past the shore band the hole takes the survey round it -- the rule's 10 m cap stood every hole in deep
+        //  water up as a pillar from the floor, user 2026-10-12: "underwater has these weird pillar artifacts")
+        if (n > 0.0f) return shoreD < kShoreM ? std::min(lakeDepthM(shoreD), n) : n;
     }
+    // ...AND A HOLE FARTHER FROM THE SURVEY (or a whole tile without one): the whole lake's filled depth
+    // (BedTiles::Coarse), held to the shore slope near the bank as the survey is
+    if (const float c = sh.bed.coarseDepthM(wx, wz); c > 0.0f)
+        return shoreD < kShoreM ? std::min(c, 0.15f + kShoreSlope * shoreD) : c;
     return lakeDepthM(shoreD);
 }
 
@@ -317,21 +347,24 @@ float ClipGround::peakSnowAt(const DemTiles::View &v, double wx, double wz) cons
     return peakSnowM([&v](double x, double z) { return v.heightM(x, z); }, wx, wz, v.heightM(wx, wz), tiles_.datum);
 }
 
-void ClipGround::nearColumn(int i, int j, int *top, int *water) const {
+void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) const {
     const double x = originX + (double(i) + 0.5) * kCell0, z = originZ + (double(j) + 0.5) * kCell0;
-    int rock = nearRockVox(x, z), wv = 0;
+    const bool builtHere = !evt_.empty() && builtAt(x, z);   // (texelAt's rule: no building-rocks, no pools)
+    int rock = builtHere ? 0 : nearRockVox(x, z), wv = 0;
     float pondL = -1.0f;
     const NearWin *w = nearRaw_.load(std::memory_order_acquire);
     if (w && w->s.any && std::abs(x - w->x) < kNearHalfM - 2.0 && std::abs(z - w->z) < kNearHalfM - 2.0) {
         const int64_t ci = int64_t(i) + std::llround(originX / kCell0), cj = int64_t(j) + std::llround(originZ / kCell0);
         const double fx = (double(ci) + 0.5 + warpOf(int(ci), int(cj), 0)) * kCell0;
         const double fz = (double(cj) + 0.5 + warpOf(int(ci), int(cj), 1)) * kCell0;
-        if (isWater(w->v.cover(fx, fz)) && !w->s.dryAt(w->v, fx, fz)) {   // (a puddle is ground -- Shore::dryAt)
+        if (isWater(w->v.cover(fx, fz)) && !w->s.dryAt(w->v, fx, fz) &&
+            !(builtHere && builtWaterGone(x, z, w->v.heightM(x, z)))) {   // (a puddle is ground -- Shore::dryAt; a pool too)
             wv = int(std::clamp(std::lround(waterDepthM(w->s, w->v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
             rock = 0;
             pondL = w->s.levelAt(w->v, fx, fz);   // the water's level there, as texelAt
         }
-    } else if (isWater(const_cast<DemTiles &>(tiles_).coverAt(x, z))) {
+    } else if (isWater(const_cast<DemTiles &>(tiles_).coverAt(x, z)) &&
+               !(builtHere && builtWaterGone(x, z, const_cast<DemTiles &>(tiles_).heightM(x, z)))) {
         // ...AND PAST THE NEAR WINDOW A LAKE IS STILL A LAKE (user 2026-10-11: "there are elk on the
         // water"): it read as dry ground at the hydro-flattened DEM -- the water's surface -- so the
         // land animals spawned and walked out on it. The cover says water (the tile cache, locked, as
@@ -347,8 +380,15 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water) const {
     if (wv == 0)
         *top += int(std::lround(peakSnowM([this](double px, double pz) { return nearHeightM(px, pz); }, x, z, hM, tiles_.datum) / kCell0));
     *water = showWater ? wv : 0;   // (the WORLD box's water off: the dry bed, walked on)
-    // A BOULDER'S BODY over it (bodyTopVox): its top, where the rock stands taller than the ground
-    if (bodyTopVox && wv == 0) {
+    // UNDER A BOULDER THE GROUND IS ITS GROUND LINE (bodyBaseVox), never the lidar's lump -- which is the rock itself,
+    // seen from above -- for the walk and a body alike (user 2026-10-13: "clean up the physics on the rocks")
+    if (const auto &base = bodies ? walkBaseVox : bodyBaseVox; base && wv == 0) {
+        const int b = base(x, z);
+        if (b != INT_MAX && b < *top) *top = b;
+    }
+    // ...and A BOULDER'S BODY over it (bodyTopVox): its top, where the rock stands -- the walk's only; a loose body
+    // has the boulder itself, voxel for voxel, in its window
+    if (bodies && bodyTopVox && wv == 0) {
         const int b = bodyTopVox(x, z);
         if (b != INT_MIN && b > *top) *top = b;
     }
@@ -396,6 +436,26 @@ size_t ClipGround::dig(const Vec3 &p, int radiusVox) {
     return removed;
 }
 
+void ClipGround::restoreEdits(EditMap &&em) {
+    if (em.empty()) return;
+    auto m = std::make_shared<EditMap>(std::move(em));
+    std::set<std::pair<int64_t, int64_t>> tiles;   // 256-column tiles touched
+    for (const auto &kv : *m) {
+        const int64_t ci = int64_t(int32_t(uint32_t(kv.first >> 32))), cj = int64_t(int32_t(uint32_t(kv.first)));
+        tiles.insert({ci >> 8, cj >> 8});
+    }
+    editsMain_ = m;
+    {
+        std::lock_guard<std::mutex> l(editMu_);
+        editsShared_ = m;
+        for (const auto &t : tiles) editRects_.push_back({t.first << 8, t.second << 8, (t.first + 1) << 8, (t.second + 1) << 8});
+    }
+    if (onEdit)
+        for (const auto &t : tiles)
+            onEdit(double(t.first << 8) * kCell0, double(t.second << 8) * kCell0, double((t.first + 1) << 8) * kCell0,
+                   double((t.second + 1) << 8) * kCell0);
+}
+
 float ClipGround::editLowM(double x0, double z0, double x1, double z1) const {
     std::shared_ptr<const EditMap> m;
     {
@@ -430,6 +490,13 @@ int ClipGround::topVox(int i, int j) const {
     if (!ok) return -100000;
     int top = 0, water = 0;
     nearColumn(i, j, &top, &water);
+    return top - 1;
+}
+
+int ClipGround::bareTopVox(int i, int j) const {
+    if (!ok) return -100000;
+    int top = 0, water = 0;
+    nearColumn(i, j, &top, &water, /*bodies=*/false);
     return top - 1;
 }
 
@@ -706,6 +773,19 @@ float ClipGround::firAt(double x, double z) const {
            (share(bx, bz + 1) * (1.0f - tx) + share(bx + 1, bz + 1) * tx) * tz;
 }
 
+float ClipGround::devAt(double x, double z) const {
+    if (evt_.empty()) return 0.0f;
+    auto dev = [&](int i, int j) -> float {
+        if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return 0.0f;
+        return isDevelopedEvt(evt_[size_t(j) * size_t(evtW_) + size_t(i)]) ? 1.0f : 0.0f;
+    };
+    const double fx = (x - evtX0_) / evtCell_ - 0.5, fz = (z - evtZ0_) / evtCell_ - 0.5;
+    const int bx = int(std::floor(fx)), bz = int(std::floor(fz));
+    const float tx = float(fx - bx), tz = float(fz - bz);
+    return (dev(bx, bz) * (1.0f - tx) + dev(bx + 1, bz) * tx) * (1.0f - tz) +
+           (dev(bx, bz + 1) * (1.0f - tx) + dev(bx + 1, bz + 1) * tx) * tz;
+}
+
 namespace {
 std::atomic<uint64_t> gMossProbe[2];   // V2_MOSS_PROBE: level-0 columns in a fir stand, and moss
 }
@@ -715,8 +795,10 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     const double s = double(cellM(k));
     const double wx = (double(ci) + 0.5) * s, wz = (double(cj) + 0.5) * s;
     const float asl = v.heightM(wx, wz);
-    // A LIDAR ROCK stands the column that much taller (the walk's topVox adds the same)
-    int rock = r ? int(std::lround(r->raiseM(wx, wz) / kCell0)) : 0;
+    // A LIDAR ROCK stands the column that much taller (the walk's topVox adds the same) -- not on built land, where
+    // the "rocks" are buildings (builtAt)
+    const bool builtHere = !evt_.empty() && builtAt(wx, wz);
+    int rock = (r && !builtHere) ? int(std::lround(r->raiseM(wx, wz) / kCell0)) : 0;
     long top = std::lround(asl / kCell0);
     double fx = wx, fz = wz;
     if (k == 0) {
@@ -726,7 +808,8 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     const uint8_t cv = v.cover(fx, fz);
     // A LAKE: the DEM's flat is the surface; the bed lies a shore-distance depth under it
     uint32_t water = 0, dryBed = 0;
-    const bool puddle = sh && sh->any && isWater(cv) && sh->dryAt(v, fx, fz);   // too small to hold water: ground
+    // too small to hold water -- or a pool on built land (builtWaterGone): ground
+    const bool puddle = sh && sh->any && isWater(cv) && (sh->dryAt(v, fx, fz) || (builtHere && builtWaterGone(wx, wz, asl)));
     if (sh && sh->any && isWater(cv) && !puddle) {
         const uint32_t d = uint32_t(std::clamp(std::lround(waterDepthM(*sh, v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
         if (showWater) water = d;
@@ -756,7 +839,20 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // the cover's class (geobake): 1 conifer forest, 2 green meadow, 3 rock, 4 snow,
     // 5 water, 6 BARE ground, 7 DRY meadow, 8 an ASPEN stand's floor (NAIP's NDVI and
     // LANDFIRE, 2026-10-10)
-    const uint32_t cls = cv >> 4;
+    uint32_t cls = cv >> 4;
+    // THE BUILT LAND IS THE WOOD'S FLOOR (devAt): read at a point wandered ~10 m on a noise, its share cut against a
+    // 6 m noise and (at 10 cm) each column's own hash, so its edge frays into the wild ground round it instead of
+    // tracing LANDFIRE's 30 m squares. Not under water.
+    bool onBuilt = false;
+    if (!evt_.empty() && (puddle || (cls != 5 && !(sh && sh->any && isWater(cv))))) {
+        const double dx = wx + 10.0 * patchNoise(wx, wz, 40.0, 1601u), dz = wz + 10.0 * patchNoise(wx, wz, 40.0, 1607u);
+        const float dv = devAt(dx, dz);
+        if (dv > 0.0f) {
+            const float cut = 0.5f + 0.35f * patchNoise(fx, fz, 6.0, 1613u) +
+                              (k == 0 ? 0.15f * (float(hashVoxel(int(ci), int(cj), 1619) & 1023u) / 1023.0f - 0.5f) : 0.0f);
+            if (dv > cut) onBuilt = true, cls = 1;
+        }
+    }
     switch (cls) {
     case 1: fam = Litter; break;   // forest: the needle duff
     case 2: case 7: case 8: fam = Grass; break;   // meadow, dry meadow, the grass and forbs under aspens
@@ -857,6 +953,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // THE PHOTOGRAPH'S COLOUR here (geobake's 8-colour palette, the cover's low bits)
     // (a drained bed's photograph is the WATER: it takes the palette's most neutral colour instead)
     uint32_t photo = uint32_t(cv & 7u);
+    // (the built land's photograph is roofs and asphalt: one of the natural colours instead, by patches)
+    if (onBuilt && natPhotoN_ > 0) {
+        const float pn = patchNoise(fx, fz, 5.0, 1627u) + 0.5f;
+        photo = natPhoto_[std::min(natPhotoN_ - 1, int(std::clamp(pn, 0.0f, 0.999f) * float(natPhotoN_)))];
+    }
     if ((dryBed || puddle) && rampCount >= 8) {
         int best = 0;
         float bestS = 1e30f;
@@ -1426,6 +1527,7 @@ void ClipGround::workerLoop() {
 void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
     if (!ok || !tex) return;
     ++frame_;
+    settled = false;
     {   // THE PLAYER'S WINDOW, re-pinned as the eye nears its edge -- on a worker
         const double ex = originX + eye.x, ez = originZ + eye.z;
         if (nearPending_.valid() && nearPending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
@@ -1549,6 +1651,10 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
             if (off > 0.45 && off < 1e8 && (edge < 0 || k > edge)) edge = k, ei = ci, ej = cj;
         }
         if (edge >= 0) best = edge, bi = ei, bj = ej;
+        if (best < 0 && !refresh && !nearPending_.valid()) {
+            std::lock_guard<std::mutex> le(editMu_);
+            settled = editRects_.empty();
+        }
         if (best < 0 && refresh) {   // nothing overdue: one level repainted whole, where it is
             for (int k = 0; k < kLevels; ++k)
                 if ((refresh >> k) & 1u) {

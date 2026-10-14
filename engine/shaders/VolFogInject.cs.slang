@@ -84,7 +84,7 @@ bool fogOccluded(float3 origin, float3 dir, float tmax)
     // -- which for a canopy is the difference between traversing to the ground
     // and stopping at the first needle.
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE> q;
-    q.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFF, r);
+    q.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFFu & ~MASK_HELD, r);   // (not the camera's tool -- see traceOccluded)
     q.Proceed();
     return q.CommittedStatus() != COMMITTED_NOTHING;
 }

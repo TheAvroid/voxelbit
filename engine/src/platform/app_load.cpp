@@ -12,6 +12,7 @@
 #include "world/plantgen.h"   // the held wheat -- see generateWheat
 
 namespace v2 {
+bool campfireVox(VoxModel *out);   // ui/app_room.cpp -- the campfire's base and first flame, one model
 
 // WHICH RTX GENERATION, from the adapter's name: 40 for Ada, 50 for Blackwell, 0
 // when it does not say. "NVIDIA GeForce RTX 5070 Ti Laptop GPU" -> 50. The pro
@@ -38,7 +39,60 @@ static int rtxGeneration(const std::string &name) {
 // with it. The rods lie along x, hand at x 0 of the forearm and the elbow at x 0 of the upper arm; rig.txt says
 // which parts/NN.vox they are.
 // (not static: the body's live reload rebuilds the first-person arm with it too -- app_frame.cpp)
+// ...OR AS THE USER DRAWS IT (user 2026-10-13: "can you give me the hand model in the same vox file as the torso and
+// head?" -> "when I say arm I meant the stand alone arm not the player models arm"): edit/head_torso.vox holds this
+// arm as its own piece (tools/player_edit.py --add-hand), standing up beside the torso exactly as the hand holds it --
+// the hand at the TOP -- in the box head_torso.txt's "hand x0 x1 y0 y1 z0 z1" names (cells, end excluded). What is
+// drawn there, cropped, IS the arm; without that line it is the bake's, as before.
+static bool editedArmVox(const std::string &dir, VoxModel *out, int *usedOut) {
+    std::vector<uint8_t> txt;
+    std::string err;
+    if (!voxReadFile(dir + "/edit/head_torso.txt", &txt, &err) || txt.empty()) return false;
+    int b[6] = {};
+    bool have = false;
+    {
+        std::istringstream in(std::string(txt.begin(), txt.end()));
+        std::string l;
+        while (std::getline(in, l))
+            if (std::sscanf(l.c_str(), "hand %d %d %d %d %d %d", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6) have = true;
+    }
+    VoxModel e;
+    if (!have || !PlayerBody::loadEdit(dir + "/edit/head_torso.vox", &e, &err)) return false;   // the centre object only
+    const int x0 = std::max(0, b[0]), x1 = std::min(e.sx, b[1]), y0 = std::max(0, b[2]), y1 = std::min(e.sy, b[3]),
+              z0 = std::max(0, b[4]), z1 = std::min(e.sz, b[5]);
+    int lo[3] = {1 << 30, 1 << 30, 1 << 30}, hi[3] = {-1, -1, -1};
+    for (int z = z0; z < z1; ++z)
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x)
+                if (e.at(x, y, z)) {
+                    const int c[3] = {x, y, z};
+                    for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], c[a]), hi[a] = std::max(hi[a], c[a]);
+                }
+    if (hi[0] < 0) return false;   // drawn away: the bake's arm
+    out->sx = hi[0] - lo[0] + 1, out->sy = hi[1] - lo[1] + 1, out->sz = hi[2] - lo[2] + 1;
+    out->m.assign(size_t(out->sx) * size_t(out->sy) * size_t(out->sz), 0);
+    int used = 0;
+    for (int z = 0; z < out->sz; ++z)
+        for (int y = 0; y < out->sy; ++y)
+            for (int x = 0; x < out->sx; ++x) {
+                const uint8_t c = e.at(x + lo[0], y + lo[1], z + lo[2]);
+                if (!c) continue;
+                const auto &rgba = e.pal[size_t(c) - 1];
+                int k = 0;
+                while (k < used && out->pal[size_t(k)] != rgba) ++k;
+                if (k == used) {
+                    if (used == 255) continue;
+                    out->pal[size_t(used++)] = rgba;
+                }
+                out->m[size_t(x) + size_t(y) * out->sx + size_t(z) * out->sx * out->sy] = uint8_t(k + 1);
+            }
+    *usedOut = used;
+    return true;
+}
+
 bool bareArmVox(const std::string &dir, VoxModel *out) {
+    int used = 0;
+    if (!editedArmVox(dir, out, &used)) {
     FILE *f = std::fopen((dir + "/rig.txt").c_str(), "r");
     if (!f) return false;
     int idx = 0, upper = -1, lower = -1;
@@ -65,7 +119,6 @@ bool bareArmVox(const std::string &dir, VoxModel *out) {
     out->sy = lo.sz;
     out->sz = n;
     out->m.assign(size_t(out->sx) * size_t(out->sy) * size_t(out->sz), 0);
-    int used = 0;
     auto colour = [&](const VoxModel &src, uint8_t c) -> uint8_t {
         const auto &rgba = src.pal[size_t(c) - 1];
         for (int i = 0; i < used; ++i)
@@ -84,12 +137,16 @@ bool bareArmVox(const std::string &dir, VoxModel *out) {
                 if (c) out->m[size_t(y) + size_t(z) * out->sx + size_t(n - 1 - l) * out->sx * out->sy] = colour(src, c);
             }
     }
+    }
     // A HANDFUL OF COLOURS, NOT A GRAIN'S WORTH (user 2026-10-12: "the players hand is missing voxels now"): the body's
     // rods wear the clothes' and skin's grain (tools/bake_player.py cloth) -- a dozen shades -- and a HELD model gets
     // only the few private entries the full palette has left that are not foliage's (three, measured): the rest came
     // back AIR and their voxels were not drawn. So the arm keeps its kArmColours commonest and every other shade takes
     // the nearest of those -- still two tones of skin and of sleeve, and nothing missing.
-    constexpr int kArmColours = 4;
+    // ...16 SINCE THE HAND IS DRAWN BY THE USER (2026-10-13: "I updated the textures on the hand, but its not showing"):
+    // their hand has 10 shades and the cut to 4 flattened them. The hand's colours are minted EARLY (the reserve in
+    // the load, before the streamed models fill the table), so every one of them is an ordinary exact entry.
+    constexpr int kArmColours = 16;
     if (used > kArmColours) {
         std::vector<int> count(size_t(used) + 1, 0);
         for (uint8_t v : out->m) ++count[v];
@@ -482,7 +539,17 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             if (!opt_.camGiven) opt_.camX = opt_.camZ = 0.0f;   // the middle of the data
             // --random-spawn, unless a place was named (blink's restart-in-place resumes
             // you with --cam-x/--cam-z; kebler.bat names its own)
-            if (opt_.randomSpawn && !opt_.camGiven && !resumeLastPos()) pickRandomSpawn();
+            // ...and otherwise (the launchers' --forest-spawn) WHERE THE LAST SESSION LEFT YOU, or -- the very first
+            // session on this map -- THE FIRST SESSION'S SPAWN (user 2026-10-13: "spawn at 541 1030 1203 facing north
+            // west. this is the default spawn point on the very first session ... from then on, if the player dies
+            // ... its a random spawnpoint"); a death rolls a spot deep in the wood (pickForestSpawn, app_actions)
+            if (!opt_.camGiven) {
+                if (opt_.randomSpawn) {
+                    if (!resumeLastPos()) pickRandomSpawn();
+                } else if (!resumeLastPos()) {
+                    if (!pickFirstSpawn()) pickForestSpawn();
+                }
+            }
             // V2_SPAWN_AIR=<m>: a TEST knob -- start that high over the ground instead
             if (const char *e = std::getenv("V2_SPAWN_AIR")) spawnAir_ = float(std::atof(e));
             const Vec3 eye(opt_.camX, clip_.topAt(opt_.camX, opt_.camZ) + spawnAir_, opt_.camZ);
@@ -510,15 +577,26 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     if (ClipGround::bouldersOn()) {
                         std::string bp = tp, berr;
                         bp.replace(bp.size() - 8, 8, ".vbboulders");
-                        if (std::filesystem::exists(bp) && trees_.loadRocks(bp, &berr))
+                        if (std::filesystem::exists(bp) && trees_.loadRocks(bp, &berr)) {
                             clip_.bodyTopVox = [this](double wx, double wz) { return trees_.rockTopVox(wx, wz); };
-                        else if (!berr.empty())
+                            // ...A COLUMN ANY CORNER OF WHICH A BOULDER COVERS: the lidar's boulders stand off the 10 cm grid,
+                            // so a column whose middle missed the stone still reached 5 cm into it -- and a floor box there
+                            // held a rock's cut-off top 3 cm up (/rockcut, 27 boxes into it)
+                            clip_.walkBaseVox = [this](double wx, double wz) { return trees_.rockBaseVox(wx, wz, /*workedOnly=*/true); };
+                            clip_.bodyBaseVox = [this](double wx, double wz) {
+                                constexpr double e = 0.049;
+                                return std::min(std::min(trees_.rockBaseVox(wx - e, wz - e), trees_.rockBaseVox(wx + e, wz - e)),
+                                                std::min(trees_.rockBaseVox(wx - e, wz + e), trees_.rockBaseVox(wx + e, wz + e)));
+                            };
+                        } else if (!berr.empty())
                             std::printf("  rocks    bodies OFF: %s\n", berr.c_str());
                     }
                     // ...AND THE FLY AGARICS under the conifers (their slots end the band: after the rocks)
                     trees_.enableMushrooms(v2::asset("game/assets/foilage/amanita"));
                     // ...AND v1.6's BEEHIVES in their layer, on the aspens and a few tall conifers (the bees' homes)
                     trees_.enableHives(v2::asset("game/assets/decoration/beehive.vox"));
+                    // ...AND SPIDER WEBS on a few trees, the user's spider on each hub (the way to get string)
+                    trees_.enableWebs(v2::asset("game/assets/life/spider.vox"));
                     clip_.canopyCrowns = [this](double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) {
                         trees_.canopyIn(x0, z0, x1, z1, out);
                     };
@@ -557,6 +635,19 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             // ...AND IT IS SOLID: every height question the walk, the rounds and the
             // arrows ask goes to it (VoxelTerrain::groundTopVox)
             world_.terrain.groundTopVox = [this](int i, int j) { return clip_.topVox(i, j); };
+            // ...and a loose body's: the same less the boulders' tops (the bodies' windows hold the boulders)
+            if (!std::getenv("V2_WINDOW_NO_ROCKS")) {   // (the old way, for /chiptest's A/B)
+                world_.terrain.bodyGroundTopVox = [this](int i, int j) { return clip_.bareTopVox(i, j); };
+                world_.terrain.boulderBaseNear = [this](int i, int j, int rVox) {
+                    if (!trees_.ok) return INT_MAX;
+                    return trees_.rockBaseNear(clip_.originX + (double(i) + 0.5) * VOXEL_M, clip_.originZ + (double(j) + 0.5) * VOXEL_M,
+                                               (double(rVox) + 0.5) * VOXEL_M);
+                };
+                world_.terrain.underBoulder = [this](int i, int j) {   // (any corner: see clip_.bodyBaseVox)
+                    return trees_.ok && clip_.bodyBaseVox &&
+                           clip_.bodyBaseVox(clip_.originX + (double(i) + 0.5) * VOXEL_M, clip_.originZ + (double(j) + 0.5) * VOXEL_M) != INT_MAX;
+                };
+            }
             world_.terrain.lakeTopVox = [this](int i, int j) {
                 const int v = clip_.lakeTopVox(i, j);
                 return v == ClipGround::kNoLake ? VoxelTerrain::kNoWaterVox : v;
@@ -574,8 +665,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     {v2::kSparkRedCand[4][0], v2::kSparkRedCand[4][1], v2::kSparkRedCand[4][2], 255},
                     {v2::kSmokeCand[4][0], v2::kSmokeCand[4][1], v2::kSmokeCand[4][2], 255},
                     {v2::kGlowRgb[0], v2::kGlowRgb[1], v2::kGlowRgb[2], 255},
+                    {v2::kNightEyeGreenRgb[0], v2::kNightEyeGreenRgb[1], v2::kNightEyeGreenRgb[2], 255},   // the night eyes
                 };
-                world_.reserveBehaviourMaterials(behEarly, 4);
+                world_.reserveBehaviourMaterials(behEarly, 5);
                 std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  (exact minting, before the streamed models)\n",
                             unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
                             unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
@@ -602,9 +694,16 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 trees_.loadModels(world_);
                 trees_.update(clip_, eye, world_);
                 // ...and in every body's physics window (World::appendStreamTreeBoxes)
+                // ...AND THE BOULDERS, BY THE SAME RULE (user 2026-10-13: "the chunking mechanics should be
+                // consistent across the entire game. for example, the chunks when hit by hand, just fall through"):
+                // a chip off a rock fell through the rock -- its window held the trunks and the ground, no stone
                 world_.streamTrees.solidsNear = [this](const Vec3 &c, float reach, std::vector<Solid> *out) {
                     trees_.trunksNear(clip_.originX + c.x, clip_.originZ + c.z, reach, clip_.originX, clip_.originZ,
                                       clip_.datumY, out);
+                    static const bool noRocks = std::getenv("V2_WINDOW_NO_ROCKS") != nullptr;   // the old way, for an A/B (/chiptest)
+                    if (!noRocks)
+                        trees_.rocksNear(clip_.originX + double(c.x), clip_.originZ + double(c.z), reach, clip_.originX,
+                                         clip_.originZ, clip_.datumY, out);
                 };
             }
             // THE HAZE ENDS WHERE THE GROUND DOES -- the clipmap's coarsest level,
@@ -1074,8 +1173,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 {v2::kSparkRedCand[4][0], v2::kSparkRedCand[4][1], v2::kSparkRedCand[4][2], 255},
                 {v2::kSmokeCand[4][0], v2::kSmokeCand[4][1], v2::kSmokeCand[4][2], 255},
                 {v2::kGlowRgb[0], v2::kGlowRgb[1], v2::kGlowRgb[2], 255},
+                {v2::kNightEyeGreenRgb[0], v2::kNightEyeGreenRgb[1], v2::kNightEyeGreenRgb[2], 255},   // the night eyes
             };
-            world_.reserveBehaviourMaterials(beh, 4);
+            world_.reserveBehaviourMaterials(beh, 5);
             std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  "
                         "(exact minting)\n",
                         unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
@@ -2333,29 +2433,49 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 if (craftHandVox(&wm)) hm = std::move(wm);
             }
             if (!held_.addVox(world_, "pencil", hm, "pencil (workbench.vox)",
-                                HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing)) featherTool_ = -1;
+                                HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.809f, 1.658f, 1.000f}, Takes::Nothing)) featherTool_ = -1;   // (the user's bake 2026-10-12)
+        }
+        // THE CAMPFIRE, a thing to carry once made (user 2026-10-13: "put the campfire in the e menu") -- stowed at
+        // start like every tool; the E menu hands it over (ui/app_room.cpp: campfireVox, kCraftables)
+        {
+            VoxModel cm;
+            if (campfireVox(&cm))
+                held_.addVox(world_, "campfire", cm, "campfire (decoration/campfire.vox)",
+                             HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing);
         }
         loadTorch();    // the left hand's torch (user 2026-10-12) -- see torchModels_
         loadVoxMem();   // the voxel memory, as it was left (see saveVoxMem)
         loadCraftItems();   // ...and the crafting showcase's models, off the tools just loaded
+        loadTrophy();       // ...and the discovery's trophy (ui/app_hud.cpp)
+        loadCampfires();    // ...and a placed campfire's flame frames (ui/app_room.cpp)
+        loadNightEyes();    // ...and the life's glowing eyes after dark (ui/app_room.cpp)
+        loadWorld();        // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
         // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING
         //    ELSE (user 2026-09-29: "remove all the tools in hand except
         //    the axe. so just axe and rifle") --------------------------
         // Everything else stays LOADED -- its colours are served and a
         // pickup (a steak, an apple, wheat) can still hand one over -- but
         // it starts out of the wheel. The empty hand goes too.
+        // -- ...AND NOW NOTHING AT ALL (user 2026-10-13: "have the player now spawn with nothing in inventory. only
+        //    the hand should be showing on first spawn"): every tool starts stowed, the bare arm's slot in the hand.
+        //    (A respawn still hands back the axe and rifle -- kitTool, the user's rule of 2026-09-30.)
+        // -- ...EXCEPT THE HUNTING RIFLE (user 2026-10-13: "actually spawn the player with the hunting rifle again"):
+        //    the hand in front, the rifle one slot over in the wheel.
+        // -- ...AND NOT EVEN THAT (user 2026-10-13, later: "remove the rifle from the players inventory by default"):
+        //    the bare arm alone. (A respawn's kit is kitTool's, unchanged.)
         {
-            int axeSlot = -1;
+            int bareSlot = -1;
             for (int i = 0; i < held_.count(); ++i)
-                if (std::string(held_.tool(i).name) == "stone axe") axeSlot = i;
+                if (held_.tool(i).bare >= 0) bareSlot = i;
             for (int i = 0; i < held_.count(); ++i)
-                if (i != axeSlot && i != huntTool_ && held_.tool(i).bare < 0) held_.stow(i);   // (the bare arm stays)
-            if (opt_.tool == 0 && axeSlot >= 0) opt_.tool = axeSlot;
+                if (held_.tool(i).bare < 0) held_.stow(i);   // (the bare arm alone stays)
+            if (opt_.tool == 0 && bareSlot >= 0) opt_.tool = bareSlot;
             // ...but a tool a test names with --tool is handed back, or
             // every harness that opens with the bow or the hoe holds air
             else if (opt_.tool > 0 && opt_.tool < held_.count()) held_.give(opt_.tool);
         }
         held_.select(opt_.tool);
+        loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
         // -- AND *NOW* EVERY MODEL HAS A TABLE. THE EARLIER CALL DOES NOT. --
         //
         // (user 2026-09-20: "when I eat the steak, the voxels turn green".)

@@ -611,7 +611,12 @@ const Flag kFlags[] = {
     {{"--no-dome"}, V2_FLAG { o->domeRadius = 0.0f; return Took; }},
     {{"--dome-visible"}, V2_FLAG { o->domeVisible = true; return Took; }},
     {{"--granite"}, V2_FLAG { o->graniteSoil = true; return Took; }},
-    {{"--random-spawn"}, V2_FLAG { o->randomSpawn = true; return Took; }},
+    // ...or --forest-spawn: a random spot deep in the wood round the lake, at launch and every respawn
+    // (pickForestSpawn, user 2026-10-13; --shore-spawn is its old name, the lake's edge) -- one entry for all three
+    {{"--random-spawn", "--forest-spawn", "--shore-spawn"}, V2_FLAG {
+        o->randomSpawn = std::strcmp(argv[i], "--random-spawn") == 0;
+        return Took;
+    }},
     {{"--dome"}, V2_FLAG { argFloat(argc, argv, i, &o->domeRadius); return Took; }},
     {{"--profile"}, V2_FLAG { o->profile = true; return Took; }},
     {{"--hdr"}, V2_FLAG { o->writeHdr = true; return Took; }},
@@ -1182,9 +1187,9 @@ void loadSettings(int argc, char **argv, Options *o) {
         // (a saved "dlss" or "fg" is ignored since 2026-10-07: both rows left the
         // menu, so Performance and frame generation on -- 4x where the card can,
         // see app_load -- are every launch's; --dlss / --fg still choose)
-        // THE FRAME CAP IS SAVED AGAIN since it came back on [Y] (2026-10-07) -- see
-        // Options::fpsCap; an --fps-cap at launch still wins
-        else if (k == "fpscap") o->fpsCap = std::max(0, int(v));
+        // THE FRAME CAP IS NO LONGER SAVED OR READ: it left [Y] (user 2026-10-13: "remove frame cap from y") -- an old
+        // file's line is ignored, so a cap set before cannot stick with no row left to undo it; --fps-cap N still sets one
+        else if (k == "fpscap") {}
         // THE WIND box under [L]'s water panel (2026-10-11)
         else if (k == "wind") o->swayOn = v != 0.0f;
         else if (k == "life") o->lifeOn = v != 0.0f;

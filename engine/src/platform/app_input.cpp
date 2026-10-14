@@ -72,6 +72,21 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             return true;   // (its repeats)
         }
     }
+    // TAB ON ITS OWN REPLAYS THE DISCOVERY (user 2026-10-13: "let me press tab, and then play the advancement") -- on the
+    // RELEASE, and only when no other key went down while it was held: Tab+R still records and plays nothing. Not
+    // consumed (tabHeld reads it), and not on the controls list ([[new-keybinds-stay-off-the-list]]).
+    {
+        static bool tabAlone = false;
+        if (e.key == Input::Key::Tab) {
+            if (e.type == KeyboardEvent::Type::KeyPressed) tabAlone = true;
+            else if (e.type == KeyboardEvent::Type::KeyReleased && tabAlone) {
+                tabAlone = false;
+                if (!consoleOpen_ && !menuOpen_ && !quitting_) replayDiscovery();
+            }
+        } else if (e.type == KeyboardEvent::Type::KeyPressed) {
+            tabAlone = false;
+        }
+    }
     if (e.type != KeyboardEvent::Type::KeyPressed) return false;
     // THE PICTURE IS ALREADY COLLAPSING. Swallow everything: the program is
     // a second from gone, and a key that opened a panel or teleported the
@@ -476,8 +491,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // it FLIES out of the hand").
     // NOT IN CINEMA: the tool is only hidden there, still in the hand, and
     // Q would throw away something you cannot see go.
+    // ...NOR IN THE CRAFTING MENU (user 2026-10-13: "dont let the player be able to press q when in the crafting menu,
+    // it drops the pencil"): the hand holds the menu's pencil there, not a thing of yours to throw
     if (e.key == Input::Key::Q && held_.ready() && held_.shown && held_.carrying() &&
-        looking_ && !menuOpen_ && !cinema_) {
+        looking_ && !menuOpen_ && !cinema_ && !craftOpen_) {
         const Vec3 dir = forward();
         const Vec3 from = pos_ + camRight() * lastHeld_.cam.x + camUp() * lastHeld_.cam.y +
                           dir * lastHeld_.cam.z;
@@ -619,7 +636,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     //    that chord ducked you as it started a take) -- in place of shift+R, which is now a reload
     //    like plain R (sprinting while reloading no longer starts a take).
     //    ctrl+R and F9 are kept. See tabHeld.
-    const bool recChord = tabHeld() || e.hasModifier(Input::Modifier::Ctrl);
+    // ...AND TAB+R NO MORE (user 2026-10-13: "remove tab + r from the keybinds"): ctrl+R, Enter and F9 record; a Tab
+    // on its own replays the discovery (above)
+    const bool recChord = e.hasModifier(Input::Modifier::Ctrl);
     if (e.key == Input::Key::R && !recChord && !consoleOpen_ && !menuOpen_ &&
         !holdingGun()) {
         // (no hint any more -- user 2026-09-30: "when pressing r stop showing the
@@ -1077,7 +1096,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             // All three answer false unless their own thing is under the
             // crosshair, and a fruit, a patch of turned earth and a drawn
             // bow are three different things.
-            else if (!pickFruit())
+            else if (!pickFruit() && !placeCampfire())   // (a campfire in hand: set it down -- ui/app_room.cpp)
                 plantSeed();
         } else if (e.type == MouseEvent::Type::ButtonUp && holdLook_) {
             holdLook_ = false;

@@ -891,22 +891,29 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
     // whole band below -- the ~700k slots copied and each one looked up in the model list -- 13.5 ms of
     // the fell's frame on its own. When the band's length cannot change (no slot past its end filled,
     // its last slot still filled) only the dirty slots are copied and looked at.
+    const auto tb0 = std::chrono::steady_clock::now();   // (the hitch trace: a publish over 5 ms says why, below)
     const size_t had = treeDescs_.size();
     size_t high = 0;
     bool newModel = false;
-    bool few = !all && !treeSlots_.empty() && treeSlots_.size() == had && slots.size() >= had &&
-               slots[had - 1].model >= 0;
-    if (few) {
-        size_t n = 0;
-        for (const auto &r : dirty) {
-            n += size_t(std::max(0, r.second - r.first));
-            for (int s = std::max(r.first, int(had)); s < std::min(r.second, int(slots.size())) && few; ++s)
-                if (slots[size_t(s)].model >= 0) few = false;   // a slot past the end filled: the band grows
-        }
-        if (n > 4096) few = false;
+    // ROOM FOR THE WHOLE BAND, ONCE (the hitch trace 2026-10-12: a mushroom region growing the band by 35 slots
+    // reallocated and copied ~860k instance descs -- ~55 MB -- and the per-slot arrays: 23 ms of one frame)
+    if (treeDescs_.capacity() < slots.size()) {
+        treeDescs_.reserve(slots.size()), treeInfos_.reserve(slots.size()), treeSlots_.reserve(slots.size());
+        treeLeanX_.reserve(slots.size()), treeLeanZ_.reserve(slots.size());
+        treeOffX_.reserve(slots.size()), treeOffZ_.reserve(slots.size());
     }
+    // ...AND THE BAND GROWING AT ITS TAIL IS A FEW-SLOT CHANGE TOO (2026-10-12, user: "what were the 45 ms
+    // hitches?"): the mushrooms and hives end the band, so a mushroom region filled past its end grew it -- and
+    // that took the whole path below: ~800k slots copied, each looked up in the model LIST (a linear find), then
+    // every slot rewritten: 35 ms of one walking frame. Only the dirty ranges change (TreeStream's contract;
+    // a re-base sends `all`), so they are copied, and the band only lengthens to the last of them filled.
+    bool few = !all && !treeSlots_.empty() && treeSlots_.size() == had && slots.size() >= had;
     if (few) {
         high = had;
+        for (const auto &r : dirty)
+            for (int s = std::max(r.first, int(had)); s < std::min(r.second, int(slots.size())); ++s)
+                if (slots[size_t(s)].model >= 0) high = std::max(high, size_t(s) + 1);   // the band grows to it
+        if (high > had) treeSlots_.resize(high);   // (the new tail starts empty; its dirty slots are copied below)
         for (const auto &r : dirty)
             for (int s = std::max(r.first, 0); s < std::min(r.second, int(high)); ++s) {
                 const TreeSlot &ts = slots[size_t(s)];
@@ -922,10 +929,14 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
         for (size_t s = slots.size(); s > 0; --s)
             if (slots[s - 1].model >= 0) { high = s; break; }
         treeSlots_.assign(slots.begin(), slots.begin() + ptrdiff_t(high));
-        // the models in use, and where their structures are now
+        // the models in use, and where their structures are now (a flag a model, not a find a slot)
+        std::vector<uint8_t> listed(flyers_.size() + 1, 0);
+        for (int m : treeModels_)
+            if (m >= 0 && size_t(m) < listed.size()) listed[size_t(m)] = 1;
         for (const TreeSlot &ts : treeSlots_)
-            if (ts.model >= 0 && std::find(treeModels_.begin(), treeModels_.end(), ts.model) == treeModels_.end()) {
+            if (ts.model >= 0 && (size_t(ts.model) >= listed.size() || !listed[size_t(ts.model)])) {
                 treeModels_.push_back(ts.model);
+                if (size_t(ts.model) < listed.size()) listed[size_t(ts.model)] = 1;
                 newModel = true;
             }
         if (newModel) std::sort(treeModels_.begin(), treeModels_.end());
@@ -979,6 +990,15 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
     if (!few) {
         treeDrawn_ = 0;
         for (const TreeSlot &ts : treeSlots_) treeDrawn_ += ts.model >= 0;
+    }
+    {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb0).count();
+        if (ms > 5.0) {
+            size_t nd = 0;
+            for (const auto &r : dirty) nd += size_t(std::max(0, r.second - r.first));
+            std::printf("band: %.1f ms -- %zu -> %zu slots, %zu dirty in %zu range(s), %s%s%s\n", ms, had, high, nd, dirty.size(),
+                        all ? "ALL" : few ? "few" : "full", newModel ? ", a new model" : "", treeBase_ < 0 ? ", no base" : "");
+        }
     }
     // -- A SOFT CHANGE IS REFIT, NOT REBUILT (2026-10-11, the optimisation pass): every 1.5 m of
     //    walking the swaying grass re-picks its disc and a crown kit opens or closes -- measured

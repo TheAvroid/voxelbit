@@ -419,6 +419,24 @@ void Critters::fillAnts(const Vec3 &player) {
     }
 }
 
+// THE ANT, SMOOTHED (user 2026-10-13: "can you smooth out the movement of the ants, its very jerky"): it still walks
+// the compass (v1's 90-degree corners, kAntDir) and its column still walks the leader's crumbs -- but what is DRAWN
+// turns round a corner in ~0.1 s instead of in one frame (kAntTurnRate, the short way round), and its height comes to
+// the ground's rather than being written onto it: 10 cm voxel ground is a staircase under a 0.2 m ant, and the
+// flies' note says the same of theirs (kHouseflyRiseRate). A drop of more than kAntSnapM is taken at once (a ledge).
+static constexpr float kAntTurnRate = 20.0f;   // 1/s, the drawn heading's ease
+static constexpr float kAntRiseRate = 25.0f;   // 1/s, the height's
+static constexpr float kAntSnapM = 0.35f;
+template <class A>
+static void antSettle(A &a, float ground, float want, float dt) {
+    float d = want - a.th;
+    while (d > 3.14159265f) d -= 6.2831853f;
+    while (d < -3.14159265f) d += 6.2831853f;
+    a.th += d * (1.0f - expf(-kAntTurnRate * dt));
+    if (a.age < 0.05f || fabsf(ground - a.y) > kAntSnapM) a.y = ground;
+    else a.y += (ground - a.y) * (1.0f - expf(-kAntRiseRate * dt));
+}
+
 void Critters::stepAnts(float dt) {
     // -- THE LEADER WALKS, AND ONLY THE LEADER DECIDES ------------------
     for (size_t i = 0; i < ants_.size(); ++i) {
@@ -453,9 +471,7 @@ void Critters::stepAnts(float dt) {
             a.x += hx * kAntSpeed * dt;
             a.z += hz * kAntSpeed * dt;
         }
-        a.y = groundAt(a.x, a.z);
-        // atan2(dx, dz) is the engine's yaw convention -- see LakeLife.
-        a.th = atan2f(hx, hz) + 3.14159265f;
+        antSettle(a, groundAt(a.x, a.z), atan2f(hx, hz) + 3.14159265f, dt);   // atan2(dx, dz): the engine's yaw -- see LakeLife
         dropCrumb(a.x, a.z);
     }
     // -- ...AND THE REST WALK HIS PATH ----------------------------------
@@ -469,10 +485,10 @@ void Critters::stepAnts(float dt) {
         float px = 0, pz = 0;
         if (!crumbAt(kAntGap * float(rank + 1), &px, &pz)) continue;
         const float dx = px - a.x, dz = pz - a.z;
-        if (dx * dx + dz * dz > 1e-6f) a.th = atan2f(dx, dz) + 3.14159265f;
+        const float want = (dx * dx + dz * dz > 1e-6f) ? atan2f(dx, dz) + 3.14159265f : a.th;
         a.x = px;
         a.z = pz;
-        a.y = groundAt(px, pz);
+        antSettle(a, groundAt(px, pz), want, dt);
     }
 }
 

@@ -271,8 +271,23 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
         const double need = double(shatterQueue_.size()) / framesLeft * perPiece * 1.25;
         budget = std::min(kShatterBudgetMaxMs, std::max(kShatterBudgetMs, need));
     }
+    // -- ...AND NO MORE PIECES A FRAME THAN THE CLOCK NEEDS (user 2026-10-13: "there is a really bad hitch right at the
+    //    moment the tree starts falling and tilting over ... this has been an issue in the past") -------------------------
+    // The CPU budget let ~110 pieces through a frame, so a 700-piece tree's structures went to the GPU in 6-8 frames,
+    // just as it began to tilt -- and the frames after waited 20-30 ms on it (--hitch: "pre" 23-29 ms, 97% unaccounted,
+    // clustered on each shatter). It has five seconds: a cap of twice the rate the clock asks (8 at the least) spreads
+    // the same builds over a second or so. A body breaking at once (a stump) is not capped.
+    int pieceCap = 1 << 30;
+    if (!byCount && !shatterQueue_.empty() && frameGameMs > 0.0 && shatterParent_ >= 0 && shatterParent_ < kDebrisInstances &&
+        debris_[shatterParent_].live && !debris_[shatterParent_].breakNow) {
+        const double left = debris_[shatterParent_].bornMs + kBreakAfterMs - nowMs;
+        const double framesLeft = std::max(1.0, left / frameGameMs);
+        static const int kCapMin = std::getenv("V2_DRAIN_CAP_MIN") ? std::atoi(std::getenv("V2_DRAIN_CAP_MIN")) : 8;
+        pieceCap = std::max(kCapMin, int(std::ceil(2.0 * double(shatterQueue_.size()) / framesLeft)));
+        if (std::getenv("V2_DRAIN_NOCAP")) pieceCap = 1 << 30;   // (the old way, for an A/B)
+    }
     int built = 0;
-    while (!shatterQueue_.empty() &&
+    while (!shatterQueue_.empty() && built < pieceCap &&
            (byCount ? built < perFrame
                     : (built == 0 ||
                        std::chrono::duration<double, std::milli>(

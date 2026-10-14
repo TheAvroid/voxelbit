@@ -461,6 +461,10 @@ def main_rig():
         T = Lu + Ll + 1
         Lu = (T + 1) // 2
         Ll = T - Lu   # (the forearm's rod is Ll + 1 long: the elbow voxel and Ll more)
+        # ...AND ONE VOXEL SHORTER, OFF THE TOP (user 2026-10-12: "make the characters arms one voxel shorter, dont take
+        # away from the hand, but the shoulder should then move the arm up"): the upper rod loses its shoulder-end voxel;
+        # the forearm and hand stay as they are, and hanging from the same shoulder pivot the whole arm sits a voxel up
+        Lu -= 1
         edge = lowX[1] + 2 if sgn > 0 else lowX[0] - 2   # the first column past the chest (a voxel out each side: SIDE)
         cy, cz = int(round(S[1])), int(round(S[2]))      # the rod's middle: a cell boundary, so 2 x 2 sits on it
         ARM[s] = dict(sgn=sgn, Lu=Lu, Ll=Ll, edge=edge, cy=cy, cz=cz, S=S, E=E, Wr=Wr)

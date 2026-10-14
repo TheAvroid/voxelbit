@@ -327,6 +327,16 @@
     // kGameOverFadeMs and the body gets up at kGameOverHoldMs.
     double deathAtMs_ = -1.0;
     std::string deathWhy_;
+    // THE RESPAWN'S PLACE, LOADED BEFORE YOU ARE PUT THERE (user 2026-10-13: "when the player dies and respawns, the
+    // world is still loading in/refining. can you load the world in before you re teleport the player?"): picked at the
+    // death (pickFirstSpawn, WORLD metres -- a re-base may come between), the view moved there under the full curtain
+    // kRespawnMoveMs in so the ground, its mesh and the trees stream round it, and the body put down at the hold's end
+    // once they have all settled (respawnSettled_ frames running), or kRespawnCapMs past the hold whatever
+    bool respawnPicked_ = false, respawnMoved_ = false;
+    double respawnWX_ = 0.0, respawnWZ_ = 0.0;
+    float respawnYaw_ = 0.0f;
+    int respawnSettled_ = 0;
+    static constexpr double kRespawnMoveMs = 1000.0, kRespawnCapMs = 15000.0;
     DayNight clock_;  // owns the sun; sunAz_/sunEl_ are its output
     bool placedTwice_ = false;
     std::vector<Solid> solids_;
@@ -892,6 +902,23 @@
     // thing: a hive and a flower do not move.
     std::vector<Vec3> banksNear_;
     std::vector<Vec3> hivesNear_, bloomsNear_;
+    std::vector<TreeStream::Web> websNear_;   // the spider webs round you, nearest first (tickWebs)
+    static constexpr float kSpiderSeeM = 40.0f;
+    double websMs_ = 0.0;
+    // A SPIDER ON ITS WEB (tickSpiders): where it is on the threads (cells), where it is going
+    struct SpiderWalk {
+        TreeStream::Web web;
+        float u = 0, v = 0;          // the body's cell, out from the bark / up
+        std::vector<int> path;       // the cells still to walk (u + v * W)
+        float wait = 0;              // resting (s)
+        int fu = 1, fv = 0;          // which way along the thread it faces
+        uint32_t rng = 1, seen = 0;  // its own dice; the frame its web was last round you (+1)
+        bool falling = false;        // its web broke under it
+        float vy = 0, restT = 0;
+        Vec3 at{0, 0, 0};            // where it was drawn, LOCAL
+    };
+    std::map<std::pair<int64_t, int32_t>, SpiderWalk> spiders_;
+    int spidersShown_ = 0;
     // THE TOOLS ON THE DECK. Attached to the population rather than owning a
     // second copy of the strips: it edits a BAKE, and the bake is read by the
     // rabbits in the wood -- see render/assetedit.h.

@@ -222,11 +222,18 @@ auto LifeHits::strike(const World &w, int slot, const LifeKind &kind, bool oneBl
     // (user 2026-09-30: "make the moose 3 shot to kill. not 1. make a bear 3
     // shot to kill. make a deer 2 shot to kill"; the bear was 2 since
     // 2026-09-29). A buck is a deer; the cub is still one. See roundsToKill.
+    // (the bunny's size, measured as drawn -- see bunnyR_)
+    for (int i = 0; i < kBunnySlots; ++i) {
+        Vec3 ba{0.0f, 0.0f, 0.0f};
+        float br = 0.0f;
+        if (w.flyerAt(kBunnySlot0 + i, &ba, &br) && br > bunnyR_) bunnyR_ = br;
+    }
+    const float smallR = std::max(kSmallLifeM, kBunnyAlikeR * bunnyR_);
     const int need = certain ? roundsToKill(kind.name)
                      : (arrow && kind.arrows > 0)   ? kind.arrows
                      : (oneBlow && !arrow && kind.axe > 0) ? kind.axe
                      : kind.tough > 0 ? (oneBlow ? (kind.tough + 1) / 2 : kind.tough)
-                     : (oneBlow || kind.frail) ? 1 : kHitsToKill;
+                     : (oneBlow || kind.frail || (!arrow && r <= smallR)) ? 1 : kHitsToKill;
     q.hits += 1;
     b.hits = q.hits;
     b.needed = need;

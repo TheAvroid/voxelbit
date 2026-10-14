@@ -326,7 +326,11 @@ inline bool fishLeaps(int s) { return !seaSpecies(s) || s == 21; }
 // from the distance to that spot -- v1's three-step table, which is what lets a
 // straggler scramble and a duckling in place idle.
 // ---------------------------------------------------------------------------
-inline constexpr int kDuckCount = 4;          // v1's DUCK_N
+inline constexpr int kDuckCount = 4;          // v1's DUCK_N -- the SLOTS (the band's layout); kDuckLive of them swim
+// A QUARTER FEWER DUCKS (user 2026-10-13: "reduce the frequency of the ducks by 25%"): three families at once where
+// the water has room for more (the open lake), and a quarter fewer sites on the lattice where it has not (a pond) --
+// kDuckCellM 38 -> 44 m, the cell's area x 4/3. The slots stay four, so nothing after them moves.
+inline constexpr int kDuckLive = 3;
 inline constexpr int kBabyPerDuck = 3;        // "exactly 3 ducklings"
 inline constexpr int kBabyCount = kDuckCount * kBabyPerDuck;   // v1's BABY_N = 12
 // -- THE COMMON LOON (user 2026-09-30, the birch overhaul) -------------------
@@ -344,7 +348,7 @@ inline constexpr float kLoonCellM = 70.0f;
 inline constexpr uint32_t kLoonSalt = 0x100Du;
 inline constexpr float kLoonDiveSec = 1.6f;   // the dive clip's sixteen frames
 
-inline constexpr float kDuckCellM = 38.0f;    // one family per cell of the lattice
+inline constexpr float kDuckCellM = 44.0f;    // one family per cell of the lattice (was 38: see kDuckLive)
 inline constexpr uint32_t kDuckSalt = 0xD0CCu;
 inline constexpr float kDuckSpeed = 0.70f;    // v1's 7 vox/s
 // a fish leaping within kDuckStartleM of a duck sends her off -- see stepDuck

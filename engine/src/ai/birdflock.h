@@ -43,7 +43,12 @@ inline constexpr int kFlightFrames = 7;
 //
 // Its units are voxels per second and both engines are 10 cm voxels, so they
 // divide by ten into metres.
+// V2_FLOCK_PROBE's counters (BirdFlock::update) -- file scope, so the class keeps its layout
+inline int gFlockRefused = 0, gFlockHeld = 0;
+inline float gFlockOmJump = 0.0f, gFlockYStep = 0.0f, gFlockProbeAt = 0.0f, gFlockVy = 0.0f, gFlockPitchRate = 0.0f;
+inline float gFlockVyG = 0.0f, gFlockVyAlt = 0.0f, gFlockVySw = 0.0f, gFlockDtMin = 1.0f;
 inline constexpr float kSongSpeed = 5.5f;    // m/s, ground speed  (JS BIRD_SPD 55)
+inline constexpr float kSongClimbMps = 2.5f, kSongSinkMps = 1.5f;   // the terrain follow's fastest rise and fall
 inline constexpr float kSongFlapFps = 24.0f; //                    (JS BIRD_FLAP 24)
 
 // -- ...AND THE ONE NUMBER THAT COULD NOT BE COPIED -------------------------
@@ -199,6 +204,24 @@ class BirdFlock {
             step(&birds_[i], uint32_t(i), dt, player, ground);
             const float d = birds_[i].th - thWas;
             birds_[i].dth = atan2f(sinf(d), cosf(d));
+        }
+        // THE FLOCK'S PROBE (user 2026-10-13: "investigate why the song birds are so jittery when flying"): every
+        // 10 s into the log, how often a bird was turned away by a solid (flySlide) or had its height held by one
+        if (clock_ >= gFlockProbeAt) {
+            int live = 0;
+            float lo = 1e9f, hi = -1e9f;
+            for (const Bird &b : birds_)
+                if (b.live) ++live, lo = minf(lo, b.y - b.g), hi = maxf(hi, b.y - b.g);
+            std::printf("[flock] 10 s: %d flying, %d turned away by a solid, %d height holds, %d solids near, "
+                        "height over ground %.1f..%.1f m, worst climb/sink %.1f m/s (ground %.1f, band %.1f, swoop %.1f; "
+                        "shortest step %.4f s), worst pitch rate %.2f rad/s\n",
+                        live, gFlockRefused, gFlockHeld, count(), double(live ? lo : 0.0f),
+                        double(live ? hi : 0.0f), double(gFlockVy), double(gFlockVyG), double(gFlockVyAlt),
+                        double(gFlockVySw), double(gFlockDtMin), double(gFlockPitchRate));
+            std::fflush(stdout);
+            gFlockRefused = gFlockHeld = 0, gFlockOmJump = gFlockYStep = gFlockVy = gFlockPitchRate = 0.0f;
+            gFlockVyG = gFlockVyAlt = gFlockVySw = 0.0f, gFlockDtMin = 1.0f;
+            gFlockProbeAt = clock_ + 10.0f;
         }
     }
 
@@ -480,7 +503,9 @@ class BirdFlock {
             const int woodStrips = mini(int(strips_.size()), kBirdWoodSpecies);
             b->sp = blossom ? pinkStrip_ : (woodStrips > 0 ? int(i) % woodStrips : 0);
             b->g = ground(b->x, b->z);
-            b->y = b->g + kSongCruiseM;
+            // BORN WHERE ITS FIRST STEP PUTS IT, the bob included (2026-10-13): it was born at the cruise height, and
+            // the first step added the bob's 0.3 m in one frame -- an 18 m/s "climb" in the probe and a pitch flick
+            b->y = b->g + kSongCruiseM + sinf(clock_ * 1.2f) * kSongBobM;
             b->pyPrev = b->y;
             b->animClk = rnd(i, 0x84u) * float(kFlightFrames);
         }
@@ -562,8 +587,13 @@ class BirdFlock {
         if (!flySlide(list(), count(), VOXEL_M, kSongBodyR, &b->x, &b->y, &b->z,
                       b->x + hx * spd * dt, b->y, b->z + hz * spd * dt)) {
             const float side = (b->om != 0.0f) ? (b->om > 0.0f ? 1.0f : -1.0f) : 1.0f;
-            b->om = side * 2.6f;
-            b->omT = b->om;
+            ++gFlockRefused;
+            gFlockOmJump = maxf(gFlockOmJump, fabsf(side * 2.6f - b->om));
+            // TURNED AWAY OVER A FEW FRAMES, NOT IN ONE (2026-10-13, the user's jittery birds): the turn rate was set
+            // to 2.6 rad/s outright, and the bank (put(): v.om/g) rolled up to half a radian in a single frame. A
+            // refusal repeats every frame it is still blocked, so the ease below has it there within ~0.2 s.
+            b->omT = side * 2.6f;
+            b->om += (b->omT - b->om) * (1.0f - expf(-14.0f * dt));
             b->mode = 0;             // not mid-swoop: a dive cannot be steered
             b->reAt = clock_ + 0.5;  // ...and do not re-roll a behaviour over it
         }
@@ -575,7 +605,15 @@ class BirdFlock {
         // lookahead is what makes it anticipate rather than react.
         const float gT = maxf(ground(b->x, b->z), ground(b->x + hx * kSongLookM,
                                                          b->z + hz * kSongLookM));
-        b->g += (gT - b->g) * (1.0f - expf(-(gT > b->g ? 3.0f : 0.35f) * dt));
+        // ...AND AT A BIRD'S PACE, NOT THE GROUND'S (user 2026-10-13: "investigate why the song birds are so jittery
+        // when flying in the air"): the ease is capped at kSongClimbMps up and kSongSinkMps down, so a steep step in
+        // the 40 m DEM is climbed, not jumped. (The probe's 15-22 m/s "climbs" that first pointed here were in fact a
+        // newborn bird's first step -- see the spawn's bob; split by term, the ground never passed ~2 m/s.)
+        const float gWas = b->g, altWas = b->altO, swWas = b->swO;   // (the probe's per-term split, below)
+        {
+            const float step = (gT - b->g) * (1.0f - expf(-(gT > b->g ? 3.0f : 0.35f) * dt));
+            b->g += clampf(step, -kSongSinkMps * dt, kSongClimbMps * dt);
+        }
         b->altO += (b->altT - b->altO) * (1.0f - expf(-0.4f * dt));
 
         // A HALF-SINE DIVE, eased -- so an interrupted swoop recovers smoothly
@@ -594,14 +632,28 @@ class BirdFlock {
         // and the bank read this, so unfiltered the pitch snaps.
         const float vy = (py - b->pyPrev) / maxf(dt, 1e-4f);
         b->pyPrev = py;
+        const float fyWas = clampf(b->vyS / kSongSpeed * 3.0f, -0.6f, 0.6f);   // put()'s pitch, before...
         b->vyS += (vy - b->vyS) * (1.0f - expf(-5.0f * dt));
+        gFlockVy = maxf(gFlockVy, fabsf(vy));   // (the probe: the worst climb or sink, m/s, and pitch rate)
+        {
+            const float idt = 1.0f / maxf(dt, 1e-4f);   // ...and which term moved: the ground, the band, the swoop
+            gFlockVyG = maxf(gFlockVyG, fabsf(b->g - gWas) * idt);
+            gFlockVyAlt = maxf(gFlockVyAlt, fabsf(b->altO - altWas) * idt);
+            gFlockVySw = maxf(gFlockVySw, fabsf(b->swO - swWas) * idt);
+            gFlockDtMin = minf(gFlockDtMin, dt);
+        }
+        gFlockPitchRate = maxf(gFlockPitchRate, fabsf(clampf(b->vyS / kSongSpeed * 3.0f, -0.6f, 0.6f) - fyWas) / maxf(dt, 1e-4f));
         // THE HEIGHT IS A WRITE AND NOT A STEP, which is why it is guarded
         // separately: everything above computes where the bird SHOULD be and
         // this is the one line that puts it there. The escape term is
         // flySlide's -- a bird already in a crown must be able to fly out.
         if (!solidsTouch(list(), count(), b->x, py, b->z, kSongBodyR, VOXEL_M) ||
-            solidsContain(list(), count(), b->x, b->y, b->z, VOXEL_M))
+            solidsContain(list(), count(), b->x, b->y, b->z, VOXEL_M)) {
+            gFlockYStep = maxf(gFlockYStep, fabsf(py - b->y));
             b->y = py;
+        } else {
+            ++gFlockHeld;
+        }
 
         // THE FLAP NEVER STOPS. The JS engine holds a glide frame on a flag
         // that is permanently false -- "COASTING REMOVED (user) -- the bird

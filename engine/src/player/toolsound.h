@@ -167,6 +167,12 @@ inline constexpr float kSfxUiHoverBase = 0.130f;
 // play a sound when the code is reloaded ... UI Retro 8 Bit Reverb Game Power Up
 // 01"), copied out of source/audio/8bit/. -22.2 LUFS, so 10^((-34 + 22.2)/20).
 inline constexpr float kSfxCodeReloadBase = 0.257f;
+// menu_open.wav -- the E crafting grid coming up (the ESC menu has none) (user 2026-10-13: "play this sound UI Retro 8 Bit Reverb
+// Game Bonus 01 when opening up a ui"), copied out of source/audio/8bit/. -23.9 LUFS, so 10^((-34 + 23.9)/20).
+inline constexpr float kSfxMenuOpenBase = 0.313f;
+// death.wav -- the body going down, as the game-over curtain opens (user 2026-10-13: "play this sound on death: UI Retro
+// 8 Bit Reverb Game Try Again"), copied out of source/audio/8bit/. -26.8 LUFS, so 10^((-34 + 26.8)/20).
+inline constexpr float kSfxDeathBase = 0.437f;
 // -- THE LIFE: A BLOW THAT WOUNDS, AND THE ONE THAT KILLS -----------------
 //
 // (user 2026-09-24: "take the sound Ui Retro 8 Bit Close Back Quit 13 ... and
@@ -249,6 +255,8 @@ class ToolSounds {
         discovery_ = sfx_.load(dir + "/high_score.mp4", kSfxDiscoveryBase, 1);
         // TWO VOICES: a sweep across the row passes a button every few frames
         uiHover_ = sfx_.load(dir + "/ui.mp4", kSfxUiHoverBase, 2);
+        menuOpen_ = sfx_.load(dir + "/menu_open.wav", kSfxMenuOpenBase, 1);
+        death_ = sfx_.load(dir + "/death.wav", kSfxDeathBase, 1);
         // TWO VOICES EACH: a held swing lands every 570 ms and arrows land in
         // twos and threes, so one voice would cut its own tail off.
         lifeHit_ = sfx_.load(dir + "/life/hit.wav", kSfxLifeHitBase, 2);
@@ -314,7 +322,9 @@ class ToolSounds {
         // A mushroom cap is one of the materials that engine never recorded,
         // and softness is the audio's own question -- see toolTakes, which
         // deliberately does not ask it.
-        if (s.soft) return Blow::Silent;
+        // ...but a BUSH (anyTool) is a blow that lands -- the wood take, as a trunk's (user 2026-10-13: "I still cant hit
+        // the leaves on a bush": the bite went in without a sound and read as a miss)
+        if (s.soft && !s.anyTool) return Blow::Silent;
 
         // WHAT THE SWING DECIDED, NOT A SECOND OPINION OF IT. This used to
         // re-derive "is that wood, is that stone" from the Swing, alongside the
@@ -416,6 +426,8 @@ class ToolSounds {
     void discovered() { sfx_.play(discovery_); }
     // The crosshair came onto a pause-menu button -- see App::tickButtons.
     void uiHover() { sfx_.play(uiHover_); }
+    void menuOpened() { sfx_.play(menuOpen_); }   // the E crafting grid coming up (not the ESC menu)
+    void died() { sfx_.play(death_); }             // the game-over curtain opening
     // A CUE OUTSIDE THE KIT, held by its caller (the live build's reload chime --
     // see platform/livereload.h): loaded on first use, played by number. Two
     // calls rather than a member so adding them did not change this class's
@@ -429,6 +441,10 @@ class ToolSounds {
     // that finishes it -- never both on the same blow.
     void lifeHit() { sfx_.play(lifeHit_); }
     void lifeKilled() { sfx_.play(lifeKill_); }
+    // ...AND THE E MENU'S "NOT ENOUGH BITS": the same 8-bit Close Back Quit 13 at its level (user 2026-10-13: "play this
+    // sound when the player presses enter in the e menu, and the tool turns red if the player doesnt have the right
+    // amount of bits")
+    void craftDenied() { sfx_.play(lifeKill_); }
 
     // -- ...AND A ROUND GOING IN IS THE SANDBOX'S OWN PICKUP ---------------
     //
@@ -466,7 +482,7 @@ class ToolSounds {
     int rock_[kSfxTakes] = {-1, -1, -1, -1, -1};
     int soil_[kSfxSoilTakes] = {-1, -1, -1, -1, -1};
     int block_ = -1, stretch_ = -1, swish_ = -1, impact_ = -1, reload_ = -1, pickUp_ = -1;
-    int eat_ = -1, bullet_ = -1, discovery_ = -1, uiHover_ = -1;
+    int eat_ = -1, bullet_ = -1, discovery_ = -1, uiHover_ = -1, menuOpen_ = -1, death_ = -1;
     int lifeHit_ = -1, lifeKill_ = -1;
     // Seeded apart, or the two sets would walk the same permutation and a
     // chop-then-mine would repeat the same index in both.

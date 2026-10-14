@@ -4307,6 +4307,16 @@ struct RegionHit {
     // every height question here goes to it: the walk, landing, rounds and
     // arrows meeting the ground (2026-10-09: "make the ground solid to step on").
     std::function<int(int, int)> groundTopVox;
+    // ...AND THE GROUND A LOOSE BODY LIES ON (user 2026-10-13: "the chunks when hit by hand, just fall through"):
+    // groundTopVox WITHOUT the boulders' tops the walk stands on (ClipGround::bodyTopVox) -- a body has the boulders
+    // themselves, voxel for voxel, in its window (World::streamSolidsNear), and their tops as ground were a second,
+    // coarse floor that lifted every chip on a rock off the stone. Unset: groundTopVox. See World::bodyGroundTopVox.
+    std::function<int(int, int)> bodyGroundTopVox;
+    // ...and whether a boulder stands on LOCAL column (i, j) -- a body's window lays its floor there column by column
+    // (World::buildSolidWindow). Cheap: a grid lookup (TreeStream::rockBaseVox).
+    std::function<bool(int, int)> underBoulder;
+    // ...and the lowest ground line of a boulder within rVox columns of LOCAL column (i, j) (INT_MAX: none)
+    std::function<int(int, int, int)> boulderBaseNear;
     // ...and A LAKE over it: the top WATER voxel of LOCAL column (i, j), or
     // kNoWaterVox -- what lakeAt (player.h) swims in (2026-10-09, the streamed lakes)
     std::function<int(int, int)> lakeTopVox;

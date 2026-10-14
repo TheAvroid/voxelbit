@@ -11,6 +11,13 @@
 
 namespace v2 {
 
+// THE STREAMED GROUND'S SPOIL AND MATERIAL (app_actions.cpp) -- the swing reads them as the shaft does
+uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at);
+// THE SWING'S WORLD (user 2026-10-13: "the players hand is still not taking out chunks of stone/rock"): the boulders
+// were only ever in wideWalkWorld -- the rounds' and arrows' -- and the swing asked walkWorld, so a blow at a
+// boulder went through it to the ground behind. Every tool's blow asks the wide world now, out this far.
+static constexpr float kSwingWorldM = 8.0f;
+
 void ForestApp::setWaterPanelOpen(bool on) {
     if (on == waterPanelOpen_) return;
     waterPanelOpen_ = on;
@@ -57,7 +64,7 @@ bool ForestApp::editorKey(const KeyboardEvent &e) {
     // so the key that made this take is the key that makes the next one.
     // (Plain R is the reload now -- see onKeyEvent.)
     case Input::Key::R:
-        if (!tabHeld() && !e.hasModifier(Input::Modifier::Ctrl)) break;
+        if (!e.hasModifier(Input::Modifier::Ctrl)) break;   // (ctrl+R -- tab+R is gone, user 2026-10-13)
         [[fallthrough]];
     case Input::Key::F9:
         closeVideoEditor();
@@ -262,20 +269,8 @@ bool ForestApp::processInput(float dt) {
     updateMenuCursor();   // the cross over the [G] and settings menus
     bool turned = applyMouseLook();
 
-    // The arrows scrub the CLOCK, not the sun directly: with a cycle
-    // running, a manual elevation would be overwritten on the next frame
-    // and the control would look broken.
-    // ...AND NOT ON THE EDITOR'S DECK, where the four of them reorder and
-    // nudge frames instead. v1's rule, in its own words: "the asset editor
-    // owns these two keys while it is up". A key cannot mean two things at
-    // once in one mode, and the sky over the stage is empty anyway.
-    if (!menuOpen_ && !world_.staged() && !videoEdit_.isOpen()) {
-        const float scrub = 1.5f * dt;  // hours per second held
-        if (in.isKeyDown(Input::Key::Left)) clock_.scrubHours(-scrub);
-        if (in.isKeyDown(Input::Key::Right)) clock_.scrubHours(scrub);
-        if (in.isKeyDown(Input::Key::Up)) clock_.scrubHours(scrub * 6.0f);
-        if (in.isKeyDown(Input::Key::Down)) clock_.scrubHours(-scrub * 6.0f);
-    }
+    // THE ARROWS NO LONGER SCRUB THE CLOCK (user 2026-10-13: "my fn key + wasds seem to adjust the sun? remove this" --
+    // Fn + WASD is the arrows on their keyboard). They held Left/Right 1.5 h a second, Up/Down six times that.
 
     const bool sprint = bindDown(in, kBindSprint);   // the player's keys -- see platform/keybinds.h
     // Space is the editor's play key while it is up.
@@ -350,8 +345,45 @@ bool ForestApp::processInput(float dt) {
     // the whole of what was asked for.
     const bool dead = player_.dead;
     const Vec3 before = player_.eyePosition();
-    player_.update(walkWorld(), move, dead ? false : sprint, dead ? false : jump,
+    // V2_WALK_LOOPS=1: a TEST knob -- walk in slow widening loops from where you stand, sprinting, for the sink watch
+    // below to meet every slope round a spot (user 2026-10-13: "I just sank in the ground full body ... I was walking")
+    static const bool kWalkLoops = std::getenv("V2_WALK_LOOPS") != nullptr;
+    if (kWalkLoops) {
+        static float loopT = 0.0f;
+        loopT += dt;
+        const float a = 0.35f * loopT * (1.0f - 0.006f * loopT > 0.4f ? 1.0f - 0.006f * loopT : 0.4f);
+        move = Vec3(cosf(a), 0.0f, sinf(a));
+    }
+    player_.update(walkWorld(), move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
                    dead ? false : down, dead ? false : crouch, dt);
+    // THE SINK WATCH (user 2026-10-13: "I just sank in the ground full body. I didnt drop out of the world ... I was
+    // walking"): standing, and the feet more than 30 cm under the ground DRAWN at their column (level 0's texel) -- one
+    // line in the log, every ground under them, at most every 2 s; what it was is then in run.log
+    if (clip_.ok && !player_.fly && !dead && player_.onGround) {
+        static double lastSinkMs = -1e9;
+        const int fi = int(std::floor(player_.pos.x / VOXEL_M)), fj = int(std::floor(player_.pos.z / VOXEL_M));
+        uint32_t tv = 0;
+        if (clip_.texel0(std::llround(clip_.originX / VOXEL_M) + fi, std::llround(clip_.originZ / VOXEL_M) + fj, &tv) &&
+            ClipGround::texelWater(tv) == 0) {
+            const float drawn = clip_.datumY + float(tv & 0xFFFFu) * VOXEL_M;
+            if (player_.pos.y < drawn - 0.3f && simMs_ - lastSinkMs > 2000.0) {
+                lastSinkMs = simMs_;
+                const double wx = clip_.originX + double(player_.pos.x), wz = clip_.originZ + double(player_.pos.z);
+                const int rt = trees_.ok ? trees_.rockTopVox(wx, wz) : INT_MIN;
+                const WalkWorld ww = walkWorld();
+                std::printf("v2: SINK -- feet %.2f m under the drawn ground at world (%.2f, %.2f): feet %.2f drawn %.2f walk column %.2f "
+                            "walk ground %.2f bare %.2f boulder %s | moving (%.2f, %.2f) at %.1f m/s\n",
+                            double(drawn - player_.pos.y), wx, wz, double(player_.pos.y), double(drawn),
+                            double(clip_.topAt(player_.pos.x, player_.pos.z)), double(walkGroundM(ww, player_.pos.x, player_.pos.z)),
+                            double(clip_.datumY + float(clip_.bareTopVox(fi, fj) + 1) * VOXEL_M),
+                            rt == INT_MIN ? "none" : std::to_string(clip_.datumY + float(rt) * VOXEL_M).c_str(), double(move.x),
+                            double(move.z), double(std::sqrt((player_.eyePosition().x - before.x) * (player_.eyePosition().x - before.x) +
+                                                             (player_.eyePosition().z - before.z) * (player_.eyePosition().z - before.z)) /
+                                                   std::max(dt, 1e-4f)));
+                std::fflush(stdout);
+            }
+        }
+    }
     // THE MUSHROOM GIVES UNDER YOU -- see World::bounceMushroom
     if (player_.bounceCount() != mushBounces_) {
         mushBounces_ = player_.bounceCount();
@@ -423,6 +455,9 @@ bool ForestApp::processInput(float dt) {
     tickButtons(dt);
     pos_ = player_.eyePosition();
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
+    tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
+    tickCampfires();     // ...and the placed campfires' flames (ui/app_room.cpp)
+    tickNightEyes();     // ...and the life's eyes after dark (ui/app_room.cpp)
     tickCamPath();   // --cam-path owns the eye, after everything that moves the body
 
     // -- THE TWO BARS -------------------------------------------------
@@ -713,9 +748,14 @@ bool ForestApp::processInput(float dt) {
         // World::prepareCarve. Asked on the press, 250 ms before impact.
         // ...and again every quarter second while held, for the next tree.
         if (swinging && (!swingWasDown_ || ++swingPrepTick_ % 15 == 0)) {
-            const Swing pre = swingRay(walkWorld(), pos_, forward());
-            if (pre.hit && (pre.kind == Swing::Trunk || pre.kind == Swing::Rock))
+            const Swing pre = swingRay(wideWalkWorld(kSwingWorldM), pos_, forward());
+            if (pre.hit && (pre.kind == Swing::Trunk || pre.kind == Swing::Rock)) {
+                const auto prT0 = std::chrono::steady_clock::now();
                 world_.prepareCarve(pre.solid);
+                const double prMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - prT0).count();
+                if (World::hitTiming() && prMs > 2.0)
+                    std::printf("  windup   [f%d] prepareCarve %.1f ms (kind %d)%c", frameTick_, prMs, int(pre.kind), 10);
+            }
         }
         swingWasDown_ = swinging;
         // -- ...IT FIRES, AND IT KEEPS FIRING -------------------------
@@ -924,7 +964,42 @@ bool ForestApp::processInput(float dt) {
             // THE IMPACT FRAME. What a bite would be spent on; for now it
             // is the verdict and nothing else -- see the header of
             // render/helditem.h for why there is nothing to carve.
-            lastSwing_ = swingRay(walkWorld(), pos_, forward());
+            lastSwing_ = swingRay(wideWalkWorld(kSwingWorldM), pos_, forward());
+            // ...BUT A BOULDER'S TOP IS GROUND TO THE WALK (ClipGround::bodyTopVox -- so you can stand on it), and the
+            // swing's ground march met THOSE columns first: /handtest, 6 boulders x 5 aims, 20 of 30 blows "struck the
+            // ground" at the rock's own distance (user 2026-10-13: "hitting a rock with the hand only works
+            // sometimes"). A ground hit inside a boulder's footprint (and under its top) is the boulder.
+            // (asked of the boulders THEMSELVES, not of swingRayModels: that one tests a model's bottom 2 m only, so a
+            //  high blow at a tall boulder found nothing -- the second /handtest still had 16 of 30 as ground)
+            if (clip_.ok && lastSwing_.hit && lastSwing_.kind == Swing::Ground) {
+                const WalkWorld ww = wideWalkWorld(kSwingWorldM);
+                const Vec3 &gp = lastSwing_.point;
+                for (int k = 0; k < ww.solidCount; ++k) {
+                    const Solid &rock = ww.solids[k];
+                    if (rock.ownerChunk != World::kStreamTreeOwner || !rock.standable) continue;   // (a boulder: rocksNear)
+                    if (std::fabs(gp.x - rock.cx) > rock.hx + 0.3f || std::fabs(gp.z - rock.cz) > rock.hz + 0.3f) continue;
+                    if (gp.y > rock.top + 0.3f || gp.y < rock.baseY - 0.3f) continue;
+                    lastSwing_.kind = Swing::Rock;
+                    lastSwing_.solid = rock;
+                    lastSwing_.soft = lastSwing_.anyTool = false;
+                    break;
+                }
+            }
+            // ...AND ON THE STREAMED GROUND, WHAT IT IS MADE OF (2026-10-13): the clipmap's own material -- granite,
+            // soil, the peaks' snow -- as the shaft reads it (clipSpoil), so the pick and the hand know stone
+            if (clip_.ok && lastSwing_.hit && lastSwing_.kind == Swing::Ground) {
+                // ...READ IN THE GROUND, NOT OVER IT (user 2026-10-13: "when hitting dirt with the hand, sometimes it plays
+                // the cant do it sound"): a blow landing on a grass blade, or exactly on a column's top face, put the point
+                // in the air over the column -- clipSpoil found nothing solid there, the material stayed unknown, the hand
+                // took it as soil the soil rule did not know, and the blow KNOCKED (and dug nothing). Down into the top voxel.
+                const float top = clip_.topAt(lastSwing_.point.x, lastSwing_.point.z);
+                if (top > -1e29f && lastSwing_.point.y > top - 0.5f * ClipGround::kCell0)
+                    lastSwing_.point.y = top - 0.5f * ClipGround::kCell0;
+                std::vector<uint8_t> probe;
+                int pn = 0;
+                Vec3 pa{0.0f, 0.0f, 0.0f};
+                if (const uint8_t m = clipSpoil(clip_, lastSwing_.point, 0, &probe, &pn, &pa)) lastSwing_.material = m;
+            }
             // -- ...AND THE THINGS THAT ARE NOT PART OF THE WORLD ANY MORE -
             //
             // "when a tree falls ... the player is unable to interact with
@@ -983,7 +1058,8 @@ bool ForestApp::processInput(float dt) {
             // The flag says what happened rather than leaving it to be
             // inferred from an empty struct, which is the mistake above in
             // one word.
-            const bool spentOnLife = strikeLife();
+            // (...or on a spider web in front of it -- strikeWeb: the blow tears it down, nothing else)
+            const bool spentOnLife = strikeLife() || strikeWeb();
             if (spentOnLife) lastSwing_ = Swing{};
             // -- AND A CHUNK COMES OUT OF IT ------------------------------
             //
@@ -1031,7 +1107,44 @@ bool ForestApp::processInput(float dt) {
             // to the wrong thing for the fifth: an axe that had already
             // found a felled tree would ask again and be handed the
             // STANDING tree behind it, because Loose is not Trunk.
-            if (!spentOnLife && !toolTakes(held_.takes(), lastSwing_)) {
+            // -- THE BARE HAND TAKES A SMALL CHUNK OF A TREE ------------
+            //
+            // (user 2026-10-13: "have the hand be able to take out a small
+            //  chunk of a tree. make the chunk twice as small as the chunk
+            //  when the axe hits it".)
+            //
+            // The empty slot's arm (Tool::bare) takes Nothing, so toolTakes
+            // refuses it everywhere -- this is the one exception, a standing
+            // trunk, at kHandRadiusVox: 5 voxels across to the axe's 7 (half
+            // of 7 is not a voxel). A pickup that landed in that slot is a
+            // tool again, hence models.empty().
+            // ...AND STONE (user 2026-10-13: "have the hand able to take chunks
+            // out of stone. whether the stone is in a rock, or the ground"):
+            // what the PICK calls stone (toolTakes Stone -- a boulder, stone
+            // ground; never bedrock), but not a mushroom cap, a bush or a hive.
+            // handAs says what the hand bites a swing as, Nothing if it does not.
+            constexpr int kHandRadiusVox = 2;
+            const bool bareHand = held_.ready() && held_.tool(held_.selected()).bare >= 0 &&
+                                  held_.tool(held_.selected()).models.empty();
+            // ...AND NOW EVERYTHING (user 2026-10-13: "let the player take chunks out of the terrain too. whether its
+            // dirt, stone, clay, grass ... just let the player be able to take a small chunk out of everything for
+            // now"): a trunk as wood, a boulder as stone, a cap or a bush as a plant, a loose body as what it is, the
+            // ground as stone or soil by its material -- all but BEDROCK, the world's floor (see toolTakes' pick).
+            // What it is decides only the sound; the chunk is kHandRadiusVox whatever it is.
+            const auto handAs = [&](const Swing &s) {
+                if (!bareHand || !s.hit) return Takes::Nothing;
+                switch (s.kind) {
+                    case Swing::Trunk: return Takes::Wood;
+                    case Swing::Rock: return (s.soft || s.anyTool) ? Takes::Wood : Takes::Stone;
+                    case Swing::Loose: return s.takesAs != Takes::Nothing ? s.takesAs : Takes::Stone;
+                    case Swing::Ground:
+                        if (s.material == mat::BEDROCK) return Takes::Nothing;
+                        return isStoneMat(s.material) ? Takes::Stone : Takes::Soil;
+                    default: return Takes::Nothing;
+                }
+            };
+            if (!spentOnLife && !toolTakes(held_.takes(), lastSwing_) &&
+                handAs(lastSwing_) == Takes::Nothing) {
                 const Takes tk = held_.takes();
                 const bool wantStone =
                     tk == Takes::Stone &&
@@ -1044,11 +1157,13 @@ bool ForestApp::processInput(float dt) {
                 const bool wantWood = tk == Takes::Wood;
                 // ...AND ANY TOOL WANTS A BUSH (Swing::anyTool), so every
                 // tool asks the models again, and a bush answers all of them.
-                if (wantStone || wantWood || tk != Takes::Nothing) {
+                // ...AND SO DOES THE BARE HAND, for a trunk behind the ground.
+                if (wantStone || wantWood || tk != Takes::Nothing || bareHand) {
                     const Vec3 eye = player_.eyePosition(), dir = forward();
                     Swing best;
-                    const Swing ms = swingRayModels(walkWorld(), eye, dir);
+                    const Swing ms = swingRayModels(wideWalkWorld(kSwingWorldM), eye, dir);
                     if (ms.hit && (ms.anyTool || (wantStone && ms.kind == Swing::Rock) ||
+                                   handAs(ms) != Takes::Nothing ||
                                    (wantWood && (ms.kind == Swing::Trunk ||
                                                  (ms.kind == Swing::Rock && ms.soft)))))
                         best = ms;
@@ -1060,7 +1175,7 @@ bool ForestApp::processInput(float dt) {
                     DebrisHit dh;
                     if (world_.debrisRay(eye, dir, swingReachM(dir), &dh)) {
                         const Swing ls = looseSwing(dh, eye, dir);
-                        if (toolTakes(tk, ls) && (!best.hit || ls.dist < best.dist)) {
+                        if ((toolTakes(tk, ls) || handAs(ls) != Takes::Nothing) && (!best.hit || ls.dist < best.dist)) {
                             best = ls;
                             lastDebris_ = dh;
                         }
@@ -1098,7 +1213,10 @@ bool ForestApp::processInput(float dt) {
             // judged by blow() -- where the knock is the truth.
             const bool hoeBlow = held_.takes() == Takes::Earth;
             const Swing hoeSwing = lastSwing_;
-            Blow heard = hoeBlow ? Blow::Silent : toolSfx_.blow(held_.takes(), lastSwing_);
+            // the bare hand's bite sounds like what it took -- wood as the axe's does, stone as the pick's
+            const Takes handT = handAs(lastSwing_);
+            const bool handBite = handT != Takes::Nothing;
+            Blow heard = hoeBlow ? Blow::Silent : toolSfx_.blow(handBite ? handT : held_.takes(), lastSwing_);
             // -- ...AND FOUR SPARKS OFF IT ---------------------------
             //
             // (user 2026-09-14: "everytime a tool hits something, play 4
@@ -1201,7 +1319,11 @@ bool ForestApp::processInput(float dt) {
                 // render/helditem.h, which is now the only place either of
                 // them asks. The three bools above survive as the LOG's
                 // explanation of a refusal, not as the decision.
-                if (toolTakes(t, lastSwing_)) {
+                if (toolTakes(t, lastSwing_) || handBite) {
+                    // V2_HIT_TIMING: where a blow's main-thread time goes, carve / fell / chip / hangers (user
+                    // 2026-10-13: "sometimes right as I punch a rock with my fist, the game freezes/hitches really bad")
+                    const auto impT0 = std::chrono::steady_clock::now();
+                    double impCarve = 0.0, impFell = 0.0, impChip = 0.0;
                     // A BOULDER AND A HILLSIDE BREAK DIFFERENTLY. Terrain is
                     // a chunk to re-mesh; a rock is an INSTANCE that has to
                     // leave its shared model first. Same swing, same radius,
@@ -1231,7 +1353,7 @@ bool ForestApp::processInput(float dt) {
                     // then asks whether what is left is still one thing.
                     // That question is the "break": see World::breakDebris.
                     if (lastSwing_.kind == Swing::Loose) {
-                        dug = world_.carveDebris(physics_, lastDebris_, kDigRadiusVox, simMs_,
+                        dug = world_.carveDebris(physics_, lastDebris_, handBite ? kHandRadiusVox : kDigRadiusVox, simMs_,
                                                  &spoilVol_, &spoilN_, &spoilAt_, &spoilYaw_)
                                   ? 1u
                                   : 0u;
@@ -1249,20 +1371,25 @@ bool ForestApp::processInput(float dt) {
                             bees_.anger(lastSwing_.point, kBeeAngerM);
                         dug = world_.carveModel(lastSwing_.solid, lastSwing_.eye,
                                                 lastSwing_.dir, lastSwing_.reach,
-                                                kDigRadiusVox, &spoilVol_, &spoilN_,
+                                                handBite ? kHandRadiusVox : kDigRadiusVox,
+                                                &spoilVol_, &spoilN_,
                                                 &spoilAt_, &spoilYaw_)
                                   ? 1u
                                   : 0u;
                     } else {
                         spoilYaw_ = 0.0f;   // terrain is not turned
-                        dug = world_.dig(lastSwing_.point, kDigRadiusVox, &spoilVol_,
-                                         &spoilN_, &spoilAt_);
+                        const int digR = handBite ? kHandRadiusVox : kDigRadiusVox;
+                        // the streamed ground's chunk, read before the dig takes it -- the clipmap's dig throws
+                        // nothing (World::dig), so without this a blow left a hole and no chunk (as the shaft's)
+                        if (clip_.ok) clipSpoil(clip_, lastSwing_.point, digR, &spoilVol_, &spoilN_, &spoilAt_);
+                        dug = world_.dig(lastSwing_.point, digR, &spoilVol_, &spoilN_, &spoilAt_);
                     }
                     // ...AND DIGGING COSTS, THE WAY SWINGING DOES. v1's
                     // vitOnMine, a twentieth of a blow's charge -- see
                     // player/vitals.h. Every carve, not only the ones that
                     // took something: a swing at rock you cannot break is
                     // still work.
+                    impCarve = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - impT0).count();
                     vitals_.onMine();
 
                     // ...AND IF THAT BLOW WAS THE ONE THAT CUT THROUGH, THE
@@ -1309,6 +1436,7 @@ bool ForestApp::processInput(float dt) {
                             float(kDigRadiusVox) * VOXEL_M + 0.4f, simMs_);
                     }
 
+                    impFell = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - impT0).count();
                     // ...AND IT DOES NOT SIMPLY VANISH. The piece that came
                     // out becomes a rigid body: thrown a little back toward
                     // the person who swung, tumbling, and -- if it is small
@@ -1378,6 +1506,7 @@ bool ForestApp::processInput(float dt) {
                         world_.spawnDebris(physics_, spoilVol_, spoilN_, at, kNoVel, kNoSpin,
                                            simMs_, spoilYaw_, srcRock, spoilTakes);
                     }
+                    impChip = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - impT0).count();
                     // ...AND THE GROUND THE BITE UNDERCUT COMES DOWN AS A
                     // BODY, not as a deletion. dropTerrainHangers finds
                     // the stone a blow cut loose from bedrock; before this
@@ -1446,6 +1575,13 @@ bool ForestApp::processInput(float dt) {
                             // its clock the pieces are loot, the same as a
                             // felled tree's -- see PendingChunk in World.
                         }
+                    }
+                    if (World::hitTiming()) {
+                        const double all = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - impT0).count();
+                        std::printf("  impact   [f%d] kind %d%s: %.1f ms -- carve %.1f  fell %.1f  chip %.1f  hangers %.1f%s%c", frameTick_,
+                                    int(lastSwing_.kind), handBite ? " (fist)" : "", all, impCarve, impFell - impCarve,
+                                    impChip - impFell, all - impChip, felled_ ? "  TIMBER" : "", 10);
+                        std::fflush(stdout);
                     }
                 }
             }

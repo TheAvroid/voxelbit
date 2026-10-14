@@ -134,7 +134,10 @@ void ForestApp::drawVitals(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &t
     // NOT WHILE THE MENU IS UP. The panel is read, not fought through, and
     // a red rim over it is only in the way.
     if (menuOpen_) return;
-    const int red = vitals_.redLevel(), gold = vitals_.goldLevel();
+    // ...AND NO FOURTH STEP (user 2026-10-13: "remove the last phase of the hunger/damage. it takes up too much of the
+    // screen"): both rims stop at step 3 -- the bars still run to 4 underneath, only the picture is capped
+    constexpr int kVitalsShownMax = 3;
+    const int red = std::min(vitals_.redLevel(), kVitalsShownMax), gold = std::min(vitals_.goldLevel(), kVitalsShownMax);
     if (red <= 0 && gold <= 0) return;
     auto var = vitalsPass_->getRootVar();
     var["gVitCB"]["gSize"] = float2(float(target->getWidth()), float(target->getHeight()));
@@ -153,7 +156,9 @@ void ForestApp::drawGameOver(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> 
                                                       : age / kGameOverFadeMs);
     auto var = gameOver_->getRootVar();
     var["gOverCB"]["gSize"] = float2(float(target->getWidth()), float(target->getHeight()));
-    var["gOverCB"]["gFade"] = fade;
+    // ...ALL THE WAY DARK while the view is away loading the respawn (respawnMoved_): the curtain's own 90% would show
+    // the jump -- 1/0.9 makes its alpha 1
+    var["gOverCB"]["gFade"] = respawnMoved_ ? fade / 0.9f : fade;
     // TWO LINES, AND THE FONT IS THE WOOD'S OWN -- holoPackGlyph is what
     // the signs in the world are lettered with, so the death screen is in
     // the same hand as everything else. See shaders/GameOver.ps.slang.
@@ -297,19 +302,8 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
                    /*tracking=*/4.0f);
     }
 
-    // -- v1's BANNER ----------------------------------------------------
-    float achA = 0.0f;
-    if (achAtMs_ >= 0.0) {
-        const double age = simMs_ - achAtMs_;
-        if (age >= kAchHoldMs + kAchFadeMs)
-            achAtMs_ = -1.0;
-        else if (age < kAchFadeMs)
-            achA = float(age / kAchFadeMs);
-        else if (age < kAchHoldMs)
-            achA = 1.0f;
-        else
-            achA = float((kAchHoldMs + kAchFadeMs - age) / kAchFadeMs);
-    }
+    // -- v1's BANNER: IN THE WORLD NOW (see tickDiscovery) -- this 2D one is kept, off, for a look back ----------
+    constexpr float achA = 0.0f;
     if (achA > 0.0f) {
         // #achv sits at calc(50% - 350px), which on a 1080-line window is a
         // fifth of the way down. Proportional rather than a fixed 350 so it
@@ -512,6 +506,70 @@ void ForestApp::noticeKeyLine(Gui *pGui, float cx, float topY, float alpha, cons
         x += ImGui::CalcTextSize(one).x * s;
     }
     if (px3_) ImGui::PopFont();
+}
+
+// THE TROPHY over a discovery (game/assets/decoration/trophy.vox, the user's) -- one model, loaded with the crafting
+// showcase's (its own colours, matched exactly)
+void ForestApp::loadTrophy() {
+    VoxModel vm;
+    std::string err;
+    if (!voxLoad(v2::asset("game/assets/decoration/trophy.vox"), &vm, &err)) {
+        std::printf("  trophy   OFF: %s%c", err.c_str(), 10);
+        return;
+    }
+    trophyModel_ = world_.addFlyerModel(vm, "trophy", &trophySx_, &trophySy_, &trophySz_, false, 0);
+}
+
+// THE DISCOVERY IN THE WORLD (user 2026-10-13): v1's banner's words and timing -- gold "discovery", the white name under
+// it, kAchFadeMs in, kAchHoldMs held, kAchFadeMs out -- as holo text 3 m out in the view's upper middle, with the TROPHY
+// turning over them at the crafting showcase's pace. Re-laid each frame on the view, as the E menu is.
+void ForestApp::tickDiscovery(float dt) {
+    float a = 0.0f;
+    if (achAtMs_ >= 0.0) {
+        const double age = simMs_ - achAtMs_;
+        if (age >= kAchHoldMs + kAchFadeMs) achAtMs_ = -1.0;
+        else if (age < kAchFadeMs) a = float(age / kAchFadeMs);
+        else if (age < kAchHoldMs) a = 1.0f;
+        else a = float((kAchHoldMs + kAchFadeMs - age) / kAchFadeMs);
+    }
+    V2Holo &word = tracer_.holo[kHoloAch0], &name = tracer_.holo[kHoloAch0 + 1];
+    if (a <= 0.0f || menuOpen_) {
+        word = V2Holo{};
+        name = V2Holo{};
+        world_.publishTrophy(false, trophyModel_, trophySx_, trophySy_, trophySz_, pos_, camRight(), camUp(), forward());
+        trophySpin_ = 0.0f;
+        return;
+    }
+    trophySpin_ += dt;
+    const Vec3 F = forward(), R = camRight(), U = camUp();
+    // (6 rows a glyph: 10 cm and 11 cm tall) -- the name under the word 25% smaller, 0.024 -> 0.018 (user 2026-10-13:
+    // "the text under discovery.... make it 25% smaller")
+    constexpr float kReach = 3.0f, kWordCell = 0.016f, kNameCell = 0.018f;
+    const Vec3 mid = player_.eyePosition() + F * kReach + U * (0.48f * kReach);   // the view's upper middle ("move the discovery text/trophy up on the screen more")
+    const float3 r3(R.x, R.y, R.z), u3(U.x, U.y, U.z);
+    const float k = 0.8f * 4.0f;                     // the menus' ink (goldInk / the labels' white)
+    holoSetWord(word, "discovery", float3(mid.x, mid.y, mid.z), r3, u3, kWordCell, float3(k, k * 0.72f, k * 0.25f) * a);
+    const Vec3 nm = mid - U * (3.0f * kWordCell + 3.0f * kNameCell + 0.05f);
+    holoSetWord(name, achLabel_, float3(nm.x, nm.y, nm.z), r3, u3, kNameCell, float3(k, k, k) * a);
+    // THE TROPHY over the words, turning about the view's up (kCraftSpinRad's 0.45 rad/s), bobbing as the showcase does
+    const float spin = 0.45f * trophySpin_;
+    const Vec3 tr = R * cosf(spin) + F * sinf(spin), ti = F * cosf(spin) - R * sinf(spin);
+    const Vec3 tc = mid + U * (3.0f * kWordCell + 0.18f + 0.5f * float(trophySy_) * VOXEL_M + 0.04f * sinf(1.6f * trophySpin_));
+    // ...TILTED TOWARDS YOU a little, its top coming at you (user 2026-10-13: "then rotate it forward a little" -> "or tilt
+    // it rather"): the turned frame turned again about the view's right, as the E menu's steak is
+    constexpr float kTilt = 0.35f;   // ~20 degrees
+    const float ct = cosf(kTilt), st = sinf(kTilt);
+    const auto tilt = [&](const Vec3 &v) { return v * ct + cross(R, v) * st + R * (dot(R, v) * (1.0f - ct)); };
+    world_.publishTrophy(true, trophyModel_, trophySx_, trophySy_, trophySz_, tc, tilt(tr), tilt(U), tilt(ti));
+}
+
+void ForestApp::replayDiscovery() {
+    if (achLabel_.empty()) achLabel_ = "stone age";   // (none yet this session: show the one there is to earn)
+    achAtMs_ = simMs_;
+    trophySpin_ = 0.0f;
+    toolSfx_.discovered();
+    std::printf("v2: discovery replayed -- %s%c", achLabel_.c_str(), 10);
+    std::fflush(stdout);
 }
 
 void ForestApp::unlockAch(const char *key, const char *label) {
@@ -1079,7 +1137,7 @@ auto ForestApp::keyBriefAll() -> const char * {
         "f            = fly\n"
         "shift+wheel  = fly speed\n"
         "x + wheel    = day speed\n"
-        "y            = frame cap\n"
+        "y            = dlss mode\n"
         "k            = stack count\n"
         "t            = console\n"
         "i            = asset editor\n"
@@ -1110,7 +1168,6 @@ auto ForestApp::keyHelpText() -> const char * {
         "                        creature to follow it, right click to let go,\n"
         "                        scroll wheel to pull the camera back or in,\n"
         "                        A/D to swing round it, W/S to raise or lower\n"
-        "  arrow keys            scrub time (up/down = fast)\n"
         "  X + scroll wheel      day/night speed -- scroll down past 0.25x to REWIND\n"
         "  Y                     SETTINGS MENU\n"
         // The console had never been listed here at all, which is most of
@@ -1123,8 +1180,7 @@ auto ForestApp::keyHelpText() -> const char * {
         "                        are, /help lists them. ENTER runs, ESC cancels\n"
         "  I                    ASSET EDITOR -- a deck in the sky, with the\n"
         "                        frog in the middle of it; B swaps in the bonsai\n"
-        "  TAB (hold)            TELEPORT -- the biome menu; click a name, let go\n"
-        "                        of TAB to close it. TAB+R still records\n"
+        "  TAB                   replay the last discovery\n"
         "  G                     in the arena level: reset the map\n"
         "  ctrl+G                REFRESH -- the wood as it was generated: every\n"
         "                        pit filled in, every tilled bed turned back,\n"
@@ -1133,7 +1189,7 @@ auto ForestApp::keyHelpText() -> const char * {
         "  ENTER / F9            RECORD -- press again to stop and save. Always\n"
         "                        the recorder, in every mode and with anything\n"
         "                        in your hands\n"
-        "  tab+R                 the same recorder (ctrl+R works too)\n"
+        "  ctrl+R                the same recorder\n"
         "  R                     RELOAD the gun in your hand\n"
         "  - / =                 exposure down / up\n"
         "  [ / ]                 bounces down / up (6 is the default)\n"

@@ -4,6 +4,8 @@
 #include "world/bedtiles.h"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <cmath>
 #include <cstring>
 
@@ -36,7 +38,113 @@ bool BedTiles::open(const std::string &path, std::string *err) {
     }
     stored = 0;
     for (int64_t o : off_) stored += o != 0;
+    buildCoarse(path);
+    // a few surveyed cells, for the lake's level (ClipGround reads the DEM's surface under them)
+    for (int b = 0; b < tilesY && surveyedAt.size() < 64; ++b)
+        for (int a = 0; a < tilesX && surveyedAt.size() < 64; a += 3) {
+            const std::shared_ptr<const Tile> t = tile(a, b);
+            if (!t) continue;
+            for (int q = 0; q < tc * tc; q += 4099)
+                if ((*t)[size_t(q)] > 500)   // (over 5 m deep: the lake, not a shore cell)
+                    surveyedAt.push_back({x0 + (a * tc + q % tc + 0.5) * cell, z0 + (b * tc + q / tc + 0.5) * cell});
+        }
     return true;
+}
+
+float BedTiles::Coarse::depthM(double wx, double wz) const {
+    if (cm.empty()) return -1.0f;
+    const double fx = std::clamp((wx - x0) / cell - 0.5, 0.0, double(w) - 1.001);
+    const double fz = std::clamp((wz - z0) / cell - 0.5, 0.0, double(h) - 1.001);
+    const int ix = int(fx), iz = int(fz);
+    const float tx = float(fx - ix), tz = float(fz - iz);
+    auto at = [&](int x, int z) { return float(cm[size_t(std::min(z, h - 1)) * size_t(w) + size_t(std::min(x, w - 1))]) * 0.01f; };
+    const float a = at(ix, iz) + (at(ix + 1, iz) - at(ix, iz)) * tx;
+    const float b = at(ix, iz + 1) + (at(ix + 1, iz + 1) - at(ix, iz + 1)) * tx;
+    const float d = a + (b - a) * tz;
+    return d > 0.0f ? d : -1.0f;
+}
+
+void BedTiles::buildCoarse(const std::string &path) {
+    const int per = 16;   // 2 m cells a 32 m one
+    auto c = std::make_shared<Coarse>();
+    c->cell = cell * float(per);
+    c->x0 = x0, c->z0 = z0;
+    c->w = (tilesX * tc + per - 1) / per, c->h = (tilesY * tc + per - 1) / per;
+    const size_t n = size_t(c->w) * size_t(c->h);
+    const std::string cp = path + ".coarse";
+    {   // the cache, if it is this file's
+        std::error_code ec;
+        if (FILE *f = std::fopen(cp.c_str(), "rb")) {
+            int32_t wh[2] = {};
+            if (std::fread(wh, 4, 2, f) == 2 && wh[0] == c->w && wh[1] == c->h &&
+                std::filesystem::last_write_time(cp, ec) >= std::filesystem::last_write_time(path, ec)) {
+                c->cm.resize(n);
+                if (std::fread(c->cm.data(), 2, n, f) != n) c->cm.clear();
+            }
+            std::fclose(f);
+        }
+        if (!c->cm.empty()) {
+            coarse_ = c;
+            return;
+        }
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<uint32_t> sum(n, 0), cnt(n, 0);
+    for (int b = 0; b < tilesY; ++b)
+        for (int a = 0; a < tilesX; ++a) {
+            const std::shared_ptr<const Tile> t = tile(a, b);
+            if (!t) continue;
+            for (int y = 0; y < tc; ++y)
+                for (int x = 0; x < tc; ++x) {
+                    const uint16_t v = (*t)[size_t(y) * size_t(tc) + size_t(x)];
+                    if (!v) continue;
+                    const size_t q = size_t((b * tc + y) / per) * size_t(c->w) + size_t((a * tc + x) / per);
+                    sum[q] += v, ++cnt[q];
+                }
+        }
+    // every hole from the nearest surveyed cell (two chamfer passes, no distance limit)
+    c->cm.assign(n, 0);
+    std::vector<uint32_t> dist(n, 0xFFFFFFFFu);
+    size_t known = 0;
+    for (size_t q = 0; q < n; ++q)
+        if (cnt[q]) c->cm[q] = uint16_t(sum[q] / cnt[q]), dist[q] = 0, ++known;
+    if (known) {
+        const int W = c->w, H = c->h;
+        auto relax = [&](size_t q, size_t p, uint32_t step) {
+            if (dist[p] == 0xFFFFFFFFu) return;
+            if (dist[p] + step < dist[q]) dist[q] = dist[p] + step, c->cm[q] = c->cm[p];
+        };
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const size_t q = size_t(y) * W + x;
+                if (x > 0) relax(q, q - 1, 3);
+                if (y > 0) {
+                    relax(q, q - W, 3);
+                    if (x > 0) relax(q, q - W - 1, 4);
+                    if (x + 1 < W) relax(q, q - W + 1, 4);
+                }
+            }
+        for (int y = H - 1; y >= 0; --y)
+            for (int x = W - 1; x >= 0; --x) {
+                const size_t q = size_t(y) * W + x;
+                if (x + 1 < W) relax(q, q + 1, 3);
+                if (y + 1 < H) {
+                    relax(q, q + W, 3);
+                    if (x + 1 < W) relax(q, q + W + 1, 4);
+                    if (x > 0) relax(q, q + W - 1, 4);
+                }
+            }
+    }
+    if (FILE *f = std::fopen(cp.c_str(), "wb")) {
+        const int32_t wh[2] = {c->w, c->h};
+        std::fwrite(wh, 4, 2, f);
+        std::fwrite(c->cm.data(), 2, n, f);
+        std::fclose(f);
+    }
+    std::printf("  lake bed the whole lake at %.0f m: %d x %d, %zu surveyed cells, every hole filled (%.1f s, cached)\n",
+                double(c->cell), c->w, c->h, known,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    coarse_ = c;
 }
 
 BedTiles::~BedTiles() {
@@ -101,6 +209,8 @@ auto BedTiles::view(double wx0, double wz0, double wx1, double wz1) -> View {
                             size_t(xb - xa) * 2);
         }
     v.fillHoles();
+    v.coarse = coarse_;
+    v.levelM = levelM;
     return v;
 }
 

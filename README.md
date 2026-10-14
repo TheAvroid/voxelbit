@@ -8,14 +8,18 @@ light actually went.
 where to put the game, puts it there, and adds a Start menu entry and an uninstaller.
 No admin rights, and nothing to install first.
 
-The world is real places, measured: the Sierra pine forest above Lake Tahoe's Emerald
-Bay, with the birch lakes of Minnesota's Boundary Waters, the oak woods of the Great
-Smoky Mountains, the cypress swamp of Congaree and the Sonoran desert of Organ Pipe
-joined to it. The ground is lidar at 1 m and true
-scale, and the trees, rocks and plants are grown from survey data when the world
-loads. Trees fall where you cut them and break into pieces on the way down. Dozens of
-species live in it, and everything that comes loose from the world obeys the same
-rule: nothing floats.
+The world is a real place, measured: **Lake Tahoe**, a 40 × 40 km block of the Sierra
+Nevada streamed around you at true scale. The ground is lidar at 1 m. Every tree, boulder
+and shrub stands where the survey found it — 11.7 million lidar crowns, 7.3 million
+boulders and 6.4 million shrubs — with the species read from LANDFIRE's vegetation map,
+and mushrooms and beehives grown on the trees they belong to. The lake and the peaks' snow
+are where the data puts them.
+
+Everything in it can be taken apart. Your bare hand and every tool take a chunk out of
+whatever they hit — trunk, boulder, shrub or ground. Trees fall where you cut them; a rock
+cut through comes loose; both break into pieces once they land. All of it runs on one
+physics rule: anything cut free from the world becomes a body, it settles where it lands,
+and nothing floats.
 
 ## Requirements
 
@@ -23,6 +27,9 @@ rule: nothing floats.
 neural radiance cache all go through the NVIDIA stack, so this is not a portable
 renderer and was never meant to be one. An RTX 4070 is the lowest that has been
 measured. Windows 10 or 11, 16 GB of RAM, about 3 GB of disk once installed.
+
+The game sets itself up for the card it finds: an RTX 40-series runs DLSS Ultra
+Performance with 2× Frame Generation, a 50-series Performance with 4×.
 
 It installs to `%LOCALAPPDATA%\voxelbit` by default. Screenshots and recordings land in
 that folder, and there is an uninstaller in the Start menu and in Add/Remove Programs.
@@ -33,7 +40,7 @@ signing certificate is the only thing that removes it.
 
 ## What is in it
 
-- **Path traced**, one bounce per pixel per frame, with **ReSTIR GI** resampling the
+- **Path traced**, up to six bounces per pixel per frame, with **ReSTIR GI** resampling the
   indirect light and a **SHaRC** hash radiance cache terminating paths early.
 - **RTXGI DDGI** probes for the diffuse fill, and **DLSS Ray Reconstruction** denoising
   and upscaling the result. Frame Generation and Reflex on top.
@@ -46,17 +53,25 @@ signing certificate is the only thing that removes it.
   photographed face, and moonlight ray traced by the same shadow rays the sun uses.
 - **PhysX 5** for everything that comes loose, CUDA interop, and RTX Mega Geometry
   clusters.
-- **Real terrain.** Lidar and USGS 3DEP elevation, mapped through the Rocky SDK, with
-  the trees placed where the survey measured them. `--lauterbrunnen` is the Swiss Alps
-  from swisstopo data, and `--terrain-classic` is the older Colorado world.
+- **Real terrain, streamed.** Lidar and USGS 3DEP elevation baked into a clipmap that
+  streams from disk as you move, with the trees, boulders and shrubs placed where the
+  survey measured them. `--clip-dem FILE` loads another baked block.
+- **Wildlife** — deer, rabbits, wolves, a red fox, an owl, songbirds, fish, frogs and bees
+  — and a soundscape to go with it.
 
 ## Playing it
 
-WASD to walk, mouse to look, left click to swing what you are holding, scroll to change
-tools. **Y** for settings, **T** for the console, **C** for cinema mode, **G** to
-respawn, **O** for the arcade level, **I** for the asset editor, **R** to record,
-**ESC** to free the mouse. **F1** prints every key. In the console, **/locate** takes
-you to anything in the world — a species, a summit, a lake by its real name.
+WASD to walk, mouse to look, left click to swing what you are holding (or punch, with
+an empty hand), scroll to change tools. **E** opens the crafting grid — wood and stone
+you have collected become tools, and your first stone tool unlocks the Stone Age.
+**F5** cycles first person, behind and in front. **Y** for settings, **T** for the console,
+**C** for cinema mode, **G** to respawn, **O** for the arcade level, **I** for the asset
+editor, **R** to record, **ESC** for the menu. **F1** prints every key. In the console,
+**/locate** takes you to anything in the world — a species, a summit, a lake by its real
+name.
+
+There are no hearts or hunger icons: damage and hunger show as pixels creeping in from
+the edge of the screen — red for health, gold for hunger. Eat to fill up.
 
 The settings menu is four cards: **controls** (sensitivity and the key list), **visuals**
 (fullscreen, the compass, the crosshair, the reconstruction mode), **general**, and
@@ -67,13 +82,13 @@ is on; the game starts windowed every time, whatever you left it as.
 
 ```
 engine\build.bat        # build the engine  (Visual Studio, "Desktop development with C++")
-run.bat              # build the live dev build and run it with live code reload (needs blink)
-run.bat --vulkan     # the Vulkan path: neural shaders, no DLSS
+run.bat              # build engine\build if anything changed, then play Lake Tahoe
+developer.bat        # the same world on the live build (engine\build-live), with blink's live code reload
+player.bat           # the players' version: the developer's keys (flight, console, panels) left out
 ```
 
-`run.bat` was the plain launcher until 2026-10-04; that one (no build, no blink, runs
-`engine\build\` as it is) is kept at `tools\run-plain.bat`, and
-`tools\restore-plain-run.bat` swaps it back.
+All three pass their arguments through to the game, and `--clip-dem FILE` swaps in
+another streamed block. `run.bat` logs to `engine\build\run.log`.
 
 The engine lives in [`engine/`](engine/). It needs the NVIDIA SDKs it links — `engine/CMakeLists.txt`
 says which, and every one of them degrades to "unavailable" at startup rather than
@@ -89,8 +104,9 @@ python tools\package.py --check       # is the shipped exe older than the engine
 `package.py` lays the engine and the content out under `dist/stage`, then hands that tree
 to [Inno Setup](https://jrsoftware.org/isinfo.php) — `tools/voxelbit.iss` — which
 compresses it with LZMA2 and writes `voxelbit.exe` into [`website/`](website/), which is
-where the download link points. The installer is about 505 MiB, and it has to stay under
-512 MiB, the largest file Cloudflare's free plan will cache. `dist/` is swept
+where the download link points. The installer is about 900 MiB now — over the 512 MiB
+Cloudflare's free plan will cache, so downloads come uncached from the origin and are
+slower than they should be. `dist/` is swept
 afterwards; `--stage-only` keeps it.
 
 Inno Setup 6 has to be installed — `package.py` finds `ISCC.exe` in the usual places
