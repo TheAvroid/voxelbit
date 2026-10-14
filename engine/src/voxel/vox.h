@@ -155,6 +155,7 @@ struct VoxNode {
     Kind kind = Trn;
     int tx = 0, ty = 0, tz = 0;
     std::vector<int> kids;  // child node ids, or model indices when kind is Shp
+    std::string name;       // an nTRN's "_name" (MagicaVoxel's object name), else empty
 };
 
 // Walk a MagicaVoxel DICT: an int32 count, then that many (STRING key, STRING
@@ -220,6 +221,7 @@ inline bool voxParseNode(const std::vector<uint8_t> &raw, const uint8_t *id, siz
 
     if (std::memcmp(id, "nTRN", 4) == 0) {
         node->kind = VoxNode::Trn;
+        voxSkipDict(raw, o, end, "_name", &node->name);
         o = voxSkipDict(raw, o, end, nullptr, nullptr);
         if (!o || o + 16 > end) return false;
         const int child = i32le(raw.data(), o);
@@ -328,6 +330,8 @@ struct VoxScene {
         // the shape can answer. Composing a file ignores it; the bow's strip is
         // built out of it. See parseBowStrip in render/bow.h.
         int shape = 0;
+        // ...AND THE OBJECT'S NAME -- the nearest named nTRN above it (2026-10-14: the player edit wears the one named "new")
+        std::string name;
     };
     // In scene-graph order, which is the order MagicaVoxel lists the shapes and
     // therefore the order an artist thinks of them in.
@@ -407,6 +411,7 @@ inline bool voxParseScene(const std::vector<uint8_t> &raw, VoxScene *out, std::s
 
     struct Placed {
         int model, x, y, z, shape;
+        int named = -1;   // the node index of the nearest named nTRN above it
     };
     std::vector<Placed> placed;
     if (models.size() == 1) {
@@ -417,10 +422,10 @@ inline bool voxParseScene(const std::vector<uint8_t> &raw, VoxScene *out, std::s
         // set, so a malformed or cyclic graph terminates instead of blowing the
         // C stack.
         std::vector<bool> seen(nodes.size(), false);
-        std::vector<std::array<int, 4>> stack;  // node id, then the translation so far
-        stack.push_back({0, 0, 0, 0});
+        std::vector<std::array<int, 5>> stack;  // node id, then the translation so far, then the nearest named nTRN
+        stack.push_back({0, 0, 0, 0, -1});
         while (!stack.empty()) {
-            const std::array<int, 4> cur = stack.back();
+            const std::array<int, 5> cur = stack.back();
             stack.pop_back();
             size_t idx = nodes.size();
             for (size_t i = 0; i < nodes.size(); ++i)
@@ -432,12 +437,13 @@ inline bool voxParseScene(const std::vector<uint8_t> &raw, VoxScene *out, std::s
             seen[idx] = true;
             const VoxNode &n = nodes[idx];
             const int tx = cur[1] + n.tx, ty = cur[2] + n.ty, tz = cur[3] + n.tz;
+            const int named = (n.kind == VoxNode::Trn && !n.name.empty()) ? int(idx) : cur[4];
             if (n.kind == VoxNode::Shp) {
                 for (int m : n.kids)
                     if (m >= 0 && m < int(models.size()))
-                        placed.push_back({m, tx, ty, tz, n.id});
+                        placed.push_back({m, tx, ty, tz, n.id, named});
             } else {
-                for (int k : n.kids) stack.push_back({k, tx, ty, tz});
+                for (int k : n.kids) stack.push_back({k, tx, ty, tz, named});
             }
         }
         // Several models but no graph we could follow: fall back to the first
@@ -461,6 +467,7 @@ inline bool voxParseScene(const std::vector<uint8_t> &raw, VoxScene *out, std::s
         pc.voxels = m.voxels;
         pc.voxelBytes = m.voxelBytes;
         pc.shape = p.shape;
+        if (p.named >= 0 && p.named < int(nodes.size())) pc.name = nodes[size_t(p.named)].name;
         out->pieces.push_back(pc);
     }
     return true;

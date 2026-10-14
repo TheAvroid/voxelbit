@@ -316,6 +316,7 @@ void main(uint3 tid: SV_DispatchThreadID)
     float3 gAlbedo = float3(0.0f), gSpecular = float3(0.0f), gNormal = -primaryDir;
     float gRough = 1.0f, gViewZ = 0.0f;
     bool specularBounce = true; // the camera ray itself carries no light pdf
+    gSharpUnderwater = true;    // (each path starts as the eye -- see TraceRadiance)
     float bsdfPdf = 1.0f;
     // The pdf the DOME sampler would have had for the direction this path is
     // currently travelling, carried forward from the vertex that chose it so
@@ -345,6 +346,7 @@ void main(uint3 tid: SV_DispatchThreadID)
             waterEntryY = wTopCam;
         }
     }
+    const bool camUnder = inWater;   // (the camera's own segment is under a lake: kUnderwaterSigmaMul below)
     float primaryDist = -1.0f;
     float starVis = 0.0f;   // the stars' clear sight down this pixel -- see gStarVis
     // Whether the primary vertex is the tool in the player's hand. Read once,
@@ -723,6 +725,12 @@ void main(uint3 tid: SV_DispatchThreadID)
             // dimmer than any surface, and scaled by the sun because a lake at
             // night does not glow.
             waterMediumAt(o.x, waterSigma, waterScat);
+            // A DIVER'S VIEW ENDS WITHIN THE CAMERA'S REACH (user 2026-10-14: "the underwater is still very laggy"): the
+            // camera's own segment under a lake is thickened so it fades to the water's colour inside kUnderwaterViewM
+            // (traceRadiance's cut) -- the clearest blue under 1% by ~55 m, Tahoe's real sight is ~25-30 m -- so the cut
+            // is never seen, and every pixel's ray stops at 60 m instead of walking 150 m of columns. Scattering and
+            // absorption scaled alike: the same colour, nearer.
+            if (depth == 0 && camUnder) { waterSigma *= 2.3f; waterScat *= 2.3f; }
             const float wDist = h.hit ? h.t : 60.0f;
             // ALL WATER THE LAKES' BLUE (user 2026-10-11: "you have areas in the pine forest where the
             // water isnt blue but grey or green looking. make all water on the map all the same blue
@@ -847,7 +855,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                         const float3 lit = float3(0.62f, 0.66f, 0.56f) *
                                            (INV_PI * gParams.sky.sunRadiance * kSunSolidAngle * (0.15f + 0.85f * ndl) *
                                                 exp(waterSigma * -dDown) * wSun +
-                                            waterScat * 4.0f);
+                                            waterScat * 1.5f * wSun * exp(waterSigma * -(0.5f * dDown)));   // (the fill fades with depth too)
                         L += beta * lit * exp(waterSigma * -pv.w);
                         beta = float3(0.0f);
                     }
@@ -1543,6 +1551,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 o = offsetRay(ori, h.ng, wi);
                 d = wi;
                 specularBounce = true;
+                gSharpUnderwater = true;   // (the view goes on into the water: the bed sharp)
                 skyPdfPrev = 0.0f;  // a delta surface: no light sampler drew this
                 continue;
             }
@@ -1838,6 +1847,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         beta *= contrib;
         bsdfPdf = bs.pdf;
         specularBounce = bs.specular;
+        gSharpUnderwater = bs.specular;   // (a diffuse bounce walks a lake coarse -- see TraceRadiance)
 
         const float3 wi = fr.toWorld(bs.wi);
         o = offsetRay(h.p, h.ng, wi);

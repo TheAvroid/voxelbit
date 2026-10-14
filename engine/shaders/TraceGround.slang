@@ -226,6 +226,13 @@ bool smoothWaterHit(float3 o, float3 d, float Sw, float shoal, float depthM, flo
     {
         if (fa >= 0.0f) { tw = t1; return true; }
         if (fromTop) { tw = t0; return true; }
+        // ...AND A RAY FROM ABOVE THE WATER THAT A LEVEL'S EDGE HANDED OVER INSIDE THE WAVES (user 2026-10-14: "square
+        // artifacts in the water ... look for the square white edge"): the walk went on to the next, coarser level from
+        // the old one's edge, and this level's march began under a crest (fa < 0, not fromTop) -- it found no crossing
+        // and the ray went on through no water at all to the bare bed: a white line along every level's square edge,
+        // as wide as the waves' slab is long at that slant. A ray that came from above the still line meets the
+        // surface where this level takes it up.
+        if (o.y > Sw) { tw = t0; return true; }
     }
     return false;
 }

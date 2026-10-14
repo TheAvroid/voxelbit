@@ -22,6 +22,12 @@
 // `mask` is which of the two worlds this ray can see -- see MASK_WORLD and
 // MASK_HELD in Shared.slang. Everything but the primary ray passes both.
 // waterGrid: walk water v5's voxel columns (the camera's rays only -- see the bounce loop)
+// IS THIS RAY THE EYE'S, CARRIED ON THROUGH A SURFACE (Trace.cs sets it from specularBounce before each bounce's trace,
+// 2026-10-14 "the underwater is still very laggy"): a ray refracted into a lake sees the bed SHARP (the camera's cone,
+// 60 m); a DIFFUSE bounce from under water carries only soft light, and walking it at the camera's cone through every
+// metre of a deep lake was most of the trace 25 m down -- it takes the bounce's cone and 20 m
+static bool gSharpUnderwater = true;
+static const float kUnderwaterViewM = 60.0f;   // (see traceRadiance; Trace.cs thickens the view to fade by it)
 Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 {
     Hit h;
@@ -49,6 +55,14 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     ray.Direction = d;
     ray.TMin = 1e-5f;
     ray.TMax = INF;
+    // UNDER WATER THE VIEW ENDS (user 2026-10-14: "the deeper the player goes the laggier it is"): the camera's ray from
+    // under a lake walked the clipmap out to 52 km through water -- a long way past where anything can be seen (the
+    // clearest water's blue is under 1% at 150 m), and further the deeper the bed. It stops at kUnderwaterViewM; a miss
+    // there is drawn as the water itself, as every other miss under water is.
+    {
+        float wTopCam;
+        if (mask == MASK_WORLD && groundOn() && groundUnderWater(o, wTopCam)) ray.TMax = kUnderwaterViewM;
+    }
 
     // FORCE_OPAQUE IS A PROMISE, NOT A CHANGE. Every geometry in this scene is
     // already built with RtGeometryFlags::Opaque, so no any-hit shader can ever
@@ -87,7 +101,8 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // the camera's world trace sees a pixel's worth; every other ray a bounce's
         // (...and a ray from under water is, for a bed seen through the surface, the camera's eye: the bounce's
         // coarse cone and jump walked the bed in steps -- a lattice of light lines where the lid used to stop it)
-        const float cone = (mask == MASK_WORLD || wetStart) ? groundConeCamera() : groundConeBounce();
+        const bool wetSharp = wetStart && gSharpUnderwater;
+        const float cone = (mask == MASK_WORLD || wetSharp) ? groundConeCamera() : groundConeBounce();
         // A BOUNCE sees the ground coarser with distance and not past kBounceGroundM
         // (2026-10-10, step 2: the bounce rays' walk was most of the trace); the
         // camera's ray is the 10 cm columns all the way out
@@ -95,7 +110,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // (UNDER A LAKE only 60 m: past that clear water has taken ~97% of the light, the deep
         // water's own in-scatter is the answer, and a walk to Tahoe's 500 m bed was the cost --
         // the perf pass 2026-10-11)
-        const float tGround = camRay ? tB : min(tB, wetStart ? 60.0f : kBounceGroundM);
+        const float tGround = camRay ? min(tB, ray.TMax) : min(tB, wetStart ? (wetSharp ? 60.0f : 20.0f) : kBounceGroundM);
         // THE CAMERA'S BANDS TOO (2026-10-10, the Kebler gate: walking at the mountains its
         // walk was most of a 9 ms trace): a level serves a camera ray only while its column
         // is finer than gClip5.x of the pixel's footprint -- past that the next level out,
@@ -103,7 +118,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         const float camJump = gClip5.x * groundConeCamera();
         const float camSoft = (camRay && groundMeshOn() && gClip5.z > 0.0f) ? gClip5.z : INF;
         gWalkCamRay = camRay;   // (see gWalkCamRay: the waves are the camera's alone)
-        if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, (camRay || wetStart) ? camJump : kBounceJump))
+        if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, (camRay || wetSharp) ? camJump : kBounceJump))
             return groundHit(o, d, tg, ng, cg, lg, h);
         // PAST THE CAMERA'S COLUMNS, THE MESH (V2_CAM_SOFT_M): one hardware query for the far ground
         if (camSoft < tB)

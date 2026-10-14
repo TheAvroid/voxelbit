@@ -410,7 +410,7 @@ struct TreeStream {
     // V2_GRASS_R=<m> sets a smaller radius for an A/B (the fade scales with it).
     static constexpr int kGrassSlots = 40960;
     // THE SEAWEED POOL (weedUpdate): [kWeedBase, kWeedBase + kWeedSlots), after the grass
-    static constexpr int kWeedSlots = 65536;   // (the far reed beds and the reeds' pieces, 2026-10-14)
+    static constexpr int kWeedSlots = 81920;   // (the far reed beds, the reeds' pieces, the seaweed to 80 m -- 2026-10-14)
     static constexpr int kWeedBase = kPieceSlots + kGrassSlots;
     static constexpr int kFrontSlots = kPieceSlots + kGrassSlots + kWeedSlots;
     static constexpr float kGrassR = 15.0f;        // the swaying disc's radius
@@ -439,7 +439,7 @@ struct TreeStream {
     // to the trees' radius, one whole reed or cattail on a coarse lattice along the shallows -- picked off any clip level
     // (ClipGround::texelAny) on a worker every 40 m / 15 s
     enum BedKind : uint8_t { kBedWeed = 0, kBedBoulder, kBedClam, kBedReed, kBedCray, kBedReedFar, kBedKinds };
-    static constexpr float kWeedR = 40.0f;   // (the seaweed's reach -- each kind's own in weedUpdate's table)
+    static constexpr float kWeedR = 80.0f;   // (the seaweed's reach -- each kind's own in weedUpdate's table)
     static constexpr int kWeedHeights = 10, kWeedSeeds = 3;
     // ...TALLER IN DEEP WATER (user 2026-10-14: "put seaweed in the deeper lake beds and make it taller"): to 6 m
     static constexpr int kWeedH[kWeedHeights] = {6, 9, 12, 16, 20, 24, 32, 40, 50, 60};   // voxels
@@ -451,7 +451,10 @@ struct TreeStream {
     // each reed / cattail model cut in kReedPieces bands of height, each its own model and slot, stacked; the sway bends
     // them -- each band leans more than the one under it and rides on its top
     static constexpr int kReedPieces = 3;
-    int reedBed_[2][2][2] = {};   // the far beds: [cattail][dense][seed] (plReedBed)
+    int reedBed_[2][2][2] = {};   // the reed beds: [cattail][dense][seed] (plReedBed)
+    // ...AND THE SAME BEDS IN BANDS, near the eye (user 2026-10-14: "keep the density the same, no matter if the player is
+    // moving or not"): one placement at every distance -- the near reeds ARE the beds, cut in kReedPieces bands to bend
+    int reedBedPiece_[2][2][2][kReedPieces] = {}, reedBedZ0_[2][2][2][kReedPieces] = {}, reedBedH_[2][2][2][kReedPieces] = {};
     int reedPiece_[kReedModels][kReedPieces] = {}, reedPieceZ0_[kReedModels][kReedPieces] = {}, reedPieceH_[kReedModels][kReedPieces] = {};
     std::vector<int> bedBoulders_;   // kinds_ of the boulder library small enough to lie in the shallows
     bool weedModels_ = false, weedLive_ = false, weedHoles_ = false;

@@ -343,7 +343,11 @@ struct ClipGround {
             if (!built[k] || mirror_[k].empty()) continue;
             const double s = double(cellM(k));
             const int64_t ci = int64_t(std::floor(wx / s)), cj = int64_t(std::floor(wz / s));
-            if (ci < cornerI[k] || cj < cornerJ[k] || ci >= cornerI[k] + kN || cj >= cornerJ[k] + kN) continue;
+            // (not a level's outer kStep columns: a strip there may be mid-build -- the torus still holding the far
+            // side's columns -- and read as this side it stood reed beds out in the lakes, 2026-10-14; the next level
+            // out answers there)
+            if (ci < cornerI[k] + kStep || cj < cornerJ[k] + kStep || ci >= cornerI[k] + kN - kStep || cj >= cornerJ[k] + kN - kStep)
+                continue;
             *v = mirror_[k][size_t(wrapN(cj)) * kN + size_t(wrapN(ci))];
             if (cellOut) *cellOut = float(s);
             return true;

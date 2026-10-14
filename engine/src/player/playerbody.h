@@ -132,6 +132,24 @@ class PlayerBody {
                 parts_.clear();
                 return false;
             }
+            // THE LUMBERJACK'S RED SLEEVES (user 2026-10-14: "retexture the arms to be red instead of cyan. keep the cyan arms
+            // in memory"): the arms' cyan shirt is turned to the red of the drawn lumberjack (edit/head_torso.vox "new" --
+            // 32,143,167 -> 134,34,41 and so on, its own pairs), shade for shade; skin and the rest untouched. The part
+            // files stay cyan: V2_PLAYER_CYAN_ARMS=1 wears them as they are.
+            static const bool kCyanArms = std::getenv("V2_PLAYER_CYAN_ARMS") != nullptr;
+            const std::string &pn = parts_[p].name;
+            if (!kCyanArms && (pn.rfind("upperarm", 0) == 0 || pn.rfind("lowerarm", 0) == 0)) {
+                bool used[256] = {};
+                for (uint8_t v : mo.m) used[v] = true;
+                for (int e = 1; e < 256; ++e) {
+                    if (!used[e]) continue;
+                    auto &c = mo.pal[size_t(e - 1)];
+                    const int r = c[0], g = c[1], b = c[2];
+                    if (b > 100 && g > 90 && r < 70 && b > r + 60)   // the shirt's cyan (not the skin)
+                        c[0] = uint8_t(std::min(255, int(0.82f * float(b)))), c[1] = uint8_t(int(0.235f * float(g))),
+                        c[2] = uint8_t(int(0.245f * float(b)));
+                }
+            }
             int sx = 0, sy = 0, sz = 0;
             const int id = world.addFlyerModel(mo, "player body", &sx, &sy, &sz);
             if (id < 0) {
@@ -496,6 +514,11 @@ class PlayerBody {
             if (err) *err = "no models in file";
             return false;
         }
+        // ...UNLESS ONE IS NAMED "new" (user 2026-10-14: "i also updated the player model to a red lumberjack" -> "just use
+        // the new player model vs the old one"): the object called new in MagicaVoxel is worn wherever it stands -- the
+        // old one can stay beside it in the file
+        for (size_t i = 0; i < sc.pieces.size(); ++i)
+            if (sc.pieces[i].name == "new") { best = i; break; }
         const VoxScene::Piece &p = sc.pieces[best];
         out->sx = p.sx, out->sy = p.sy, out->sz = p.sz;
         out->pal = sc.pal;

@@ -2168,8 +2168,20 @@ void TreeStream::loadWeedModels(World &world) {
         for (int dn = 0; dn < 2; ++dn)
             for (int sd = 0; sd < 2; ++sd) {
                 plantgen::PlRng r(plantgen::plMix(0xBEDu, uint32_t(ct * 4 + dn * 2 + sd), 0u));
-                reedBed_[ct][dn][sd] = world.addFlyerModel(plantgen::plReedBed(r, ct == 1, 18 + 4 * sd, dn ? 0.45f : 0.2f),
-                                                           ct ? "cattail bed" : "reed bed", &sx, &sy, &sz, false, World::kLifeMatch, false);
+                const VoxModel m = plantgen::plReedBed(r, ct == 1, 18 + 4 * sd, dn ? 0.169f : 0.075f);   // (halved, then -25%: user 2026-10-14)
+                reedBed_[ct][dn][sd] = world.addFlyerModel(m, ct ? "cattail bed" : "reed bed", &sx, &sy, &sz, false, World::kLifeMatch, false);
+                for (int p = 0; p < kReedPieces; ++p) {   // its bands, as the reeds' were
+                    const int z0 = m.sz * p / kReedPieces, z1 = m.sz * (p + 1) / kReedPieces;
+                    VoxModel b;
+                    b.sx = m.sx, b.sy = m.sy, b.sz = std::max(1, z1 - z0), b.pal = m.pal;
+                    b.m.assign(size_t(b.sx) * size_t(b.sy) * size_t(b.sz), 0);
+                    for (int z = z0; z < z1; ++z)
+                        for (int y = 0; y < m.sy; ++y)
+                            for (int x = 0; x < m.sx; ++x)
+                                b.m[size_t(x) + size_t(y) * size_t(b.sx) + size_t(z - z0) * size_t(b.sx) * size_t(b.sy)] = m.at(x, y, z);
+                    reedBedPiece_[ct][dn][sd][p] = world.addFlyerModel(b, "reed bed band", &sx, &sy, &sz, false, World::kLifeMatch, false);
+                    reedBedZ0_[ct][dn][sd][p] = z0, reedBedH_[ct][dn][sd][p] = z1 - z0;
+                }
             }
     for (int q = 0; q < 3; ++q) {
         plantgen::PlRng r(plantgen::plMix(0xC1A3u, uint32_t(q), 0u));
@@ -2210,15 +2222,55 @@ float weedNoise(double x, double z, double cell, uint32_t salt) {
 // THE BED'S KINDS: reach (m), lattice (m), depth band (m), the pool's share, the patch noise's cut, the density in it
 struct BedSpec { float r, cell, dMin, dMax; int cap; float patchCut, density; uint32_t salt; };
 constexpr BedSpec kBed[6] = {
-    {40.0f, 0.5f, 0.6f, 30.0f, 6000, 0.50f, 0.33f, 11u},   // seaweed (to 30 m since 2026-10-14: "the deeper lake beds")
+    {80.0f, 0.5f, 0.6f, 30.0f, 20000, 0.50f, 0.33f, 11u},   // (reach 40 -> 80 m, user 2026-10-14: "double the seaweed render distance")   // seaweed (to 30 m since 2026-10-14: "the deeper lake beds")
     {90.0f, 5.0f, 0.3f, 14.0f, 700, 0.55f, 0.40f, 31u},    // boulders: Tahoe's granite shallows
     {25.0f, 1.2f, 0.8f, 25.0f, 1400, 0.30f, 0.20f, 41u},   // clams, strewn on the sand
-    {55.0f, 0.4f, 0.05f, 0.8f, 4100, 0.45f, 0.65f, 51u},   // reeds and cattails, standing out of the shallows
+    // reeds and cattails, standing out of the shallows -- half as many and a quarter nearer the bank (user 2026-10-14: "make
+    // the reeds 50% thinner across the board", "bring them closer to the shore by 25%": 0.8 -> 0.6 m of water); the cap
+    // is in pool slots, three a reed (its bands)
+    {55.0f, 0.4f, 0.05f, 0.6f, 12300, 0.45f, 0.325f, 51u},
     {30.0f, 7.0f, 0.6f, 20.0f, 60, 0.30f, 0.35f, 61u},     // crayfish, on the rocks and the sand
-    {2400.0f, 2.0f, 0.0f, 1.2f, 40000, 0.45f, 1.0f, 51u},   // the far reed BEDS (to the trees' radius_), 2 x 2 m tiles
+    {2400.0f, 2.0f, 0.0f, 0.6f, 40000, 0.45f, 1.0f, 51u},   // the far reed BEDS (to the trees' radius_), 2 x 2 m tiles -- the near reeds' 0.6 m
 };
 constexpr float kReedNearM = 55.0f;   // kBed[kBedReed].r: the far ring starts here
 const int kBedC[4] = {1, 0, -1, 0}, kBedS[4] = {0, 1, 0, -1};   // TreeSlot's quarter turns: model +x is (c, -s)
+
+// A REED BED'S TILE (2 m, kBed[kBedReedFar].cell): does tile (gi, gj) hold one, and which, and where its foot stands --
+// ONE RULE, asked by the near pick and the far worker alike, so a tile is the same tile however far off it is
+struct ReedTile { double wx = 0, wz = 0; float foot = 0; int ct = 0, dn = 0, sd = 0; uint32_t hash = 0; };
+bool reedTileAt(const ClipGround &g, int64_t gi, int64_t gj, ReedTile *t) {
+    const BedSpec &sp = kBed[5];   // (kBedReedFar)
+    const double cm = double(sp.cell), c0f = double(ClipGround::kCell0);
+    const double wx = (double(gi) + 0.5) * cm, wz = (double(gj) + 0.5) * cm;
+    const float patch = 0.65f * weedNoise(wx, wz, 7.0, sp.salt) + 0.35f * weedNoise(wx, wz, 2.5, sp.salt + 6u);
+    if (patch < sp.patchCut) return false;
+    uint32_t v = 0;
+    float cell = 0.1f;
+    if (!g.texelAny(wx, wz, &v, &cell) || !ClipGround::texelWet(v)) return false;
+    const float depth = float(ClipGround::texelWater(v)) * float(c0f);
+    const float bedY = g.datumY + float(v & 0xFFFFu) * float(c0f);
+    float foot = bedY;
+    if (depth > sp.dMax) {
+        // A COARSE COLUMN (a level of metres) seldom reads under the band even at the bank: a dry column beside it says
+        // this is the shore -- the bed stands just under the surface there
+        const double o = std::max(double(cell), cm);
+        bool shore = false;
+        for (int k = 0; k < 4 && !shore; ++k) {
+            uint32_t vn = 0;
+            const double nx = wx + (k == 0 ? o : k == 1 ? -o : 0.0), nz = wz + (k == 2 ? o : k == 3 ? -o : 0.0);
+            if (g.texelAny(nx, nz, &vn) && !ClipGround::texelWet(vn)) shore = true;
+        }
+        if (!shore) return false;
+        foot = bedY + depth - 0.4f;
+    }
+    uint32_t hh = uint32_t(gi) * 2654435761u ^ uint32_t(gj) * 40503u ^ 0xBEDu;
+    hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
+    t->wx = wx, t->wz = wz, t->foot = foot, t->hash = hh;
+    t->ct = weedNoise(wx, wz, 11.0, 77u) > 0.5f ? 1 : 0;   // cattails in one patch, reeds in the next
+    t->dn = patch >= sp.patchCut + 0.1f ? 1 : 0;           // a dense bed in a patch's core, a thin one at its edge
+    t->sd = int((hh >> 4) & 1u);
+    return true;
+}
 }  // namespace
 
 void TreeStream::placeWeed(int i, double originX, double originZ) {
@@ -2276,7 +2328,7 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
         farFuture_ = std::async(std::launch::async, [this, gp, ewx, ewz, farR]() {
             std::vector<BedCand> out;
             const BedSpec &sp = kBed[kBedReedFar];
-            const double cm = double(sp.cell), c0f = double(ClipGround::kCell0);
+            const double cm = double(sp.cell);
             const int64_t g0 = int64_t(std::floor((ewx - farR) / cm)), g1 = int64_t(std::floor((ewx + farR) / cm));
             const int64_t h0 = int64_t(std::floor((ewz - farR) / cm)), h1 = int64_t(std::floor((ewz + farR) / cm));
             for (int64_t gj = h0; gj <= h1; ++gj)
@@ -2285,36 +2337,12 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                     const double wx = (double(gi) + 0.5) * cm, wz = (double(gj) + 0.5) * cm;
                     const double dx = wx - ewx, dz = wz - ewz;
                     const float d2 = float(dx * dx + dz * dz);
-                    if (d2 >= farR * farR || d2 < kReedNearM * kReedNearM) continue;
-                    // the near reeds' own patches: a dense bed in their cores, a thin one at their edges
-                    const float patch = 0.65f * weedNoise(wx, wz, 7.0, sp.salt) + 0.35f * weedNoise(wx, wz, 2.5, sp.salt + 6u);
-                    if (patch < sp.patchCut) continue;
-                    uint32_t v = 0;
-                    float cell = 0.1f;
-                    if (!gp->texelAny(wx, wz, &v, &cell) || !ClipGround::texelWet(v)) continue;
-                    const float depth = float(ClipGround::texelWater(v)) * float(c0f);
-                    const float bedY = gp->datumY + float(v & 0xFFFFu) * float(c0f);
-                    float foot = bedY;
-                    if (depth > sp.dMax) {
-                        // A COARSE COLUMN (a level of metres) seldom reads under 1.2 m even at the bank: a dry column beside
-                        // it says this is the shore -- the bed stands just under the surface there
-                        const double o = std::max(double(cell), cm);
-                        bool shore = false;
-                        for (int k = 0; k < 4 && !shore; ++k) {
-                            uint32_t vn = 0;
-                            const double nx = wx + (k == 0 ? o : k == 1 ? -o : 0.0), nz = wz + (k == 2 ? o : k == 3 ? -o : 0.0);
-                            if (gp->texelAny(nx, nz, &vn) && !ClipGround::texelWet(vn)) shore = true;
-                        }
-                        if (!shore) continue;
-                        foot = bedY + depth - 0.4f;
-                    }
-                    uint32_t hh = uint32_t(gi) * 2654435761u ^ uint32_t(gj) * 40503u ^ 0xBEDu;
-                    hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
-                    const int ct = weedNoise(wx, wz, 11.0, 77u) > 0.5f ? 1 : 0;   // cattails in one patch, reeds in the next
-                    const int dn = patch >= sp.patchCut + 0.1f ? 1 : 0;
+                    if (d2 >= farR * farR) continue;   // (no hole round the eye here: the pick cuts it where the eye IS)
+                    ReedTile rt;
+                    if (!reedTileAt(*gp, gi, gj, &rt)) continue;
                     Weed w;
-                    w.wx = wx, w.wz = wz, w.hash = hh, w.kind = kBedReedFar, w.y = foot;
-                    w.model = reedBed_[ct][dn][(hh >> 4) & 1u], w.sx = w.sz = 20, w.h = 2.0f;
+                    w.wx = rt.wx, w.wz = rt.wz, w.hash = rt.hash, w.kind = kBedReedFar, w.y = rt.foot;
+                    w.model = reedBed_[rt.ct][rt.dn][rt.sd], w.sx = w.sz = 20, w.h = 2.0f;
                     if (w.model < 0) continue;
                     const uint64_t key = (uint64_t(kBedReedFar) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
                                          (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
@@ -2336,7 +2364,7 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
         using Cand = BedCand;
         std::vector<Cand> all;
         for (int kind = 0; kind < kBedKinds; ++kind) {
-            if (kind == kBedReedFar) continue;   // (the worker's -- below)
+            if (kind == kBedReedFar || kind == kBedReed) continue;   // (the beds' -- below: one placement near and far)
             const BedSpec &sp = kBed[kind];
             // (user 2026-10-14: "remove the rocks from the water ... remove clams and crayfish" -- their rows stay in the
             // table and their models in plantgen, unused)
@@ -2360,7 +2388,12 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                     if (!bedAt(wx, wz, &foot, &depth, &weedHoles_)) continue;
                     if (depth < sp.dMin || depth > sp.dMax) continue;
                     const float edge = std::min(std::clamp((depth - sp.dMin) / 0.6f, 0.0f, 1.0f), std::clamp((sp.dMax - depth) / 2.0f, 0.0f, 1.0f));
-                    const float p = std::clamp((patch - sp.patchCut) * 4.0f, 0.0f, 1.0f) * edge * sp.density;
+                    float p = std::clamp((patch - sp.patchCut) * 4.0f, 0.0f, 1.0f) * edge * sp.density;
+                    // THE NEAR REEDS AS THICK AS THE FAR BEDS (user 2026-10-14, a video: "the reeds are thinning near the
+                    // player"): the depth taper (edge) and the patch ramp cut a 0..0.6 m band to a quarter and less, while the
+                    // beds past 55 m stand at plReedBed's fill. A near site now takes the bed's own chance for its 0.4 m cell --
+                    // 0.225 in a patch's core, 0.1 at its edge -- so the two meet unseen.
+                    if (kind == kBedReed) p = patch >= sp.patchCut + 0.1f ? 0.225f : 0.1f;
                     if (float((hh >> 16) & 1023u) / 1023.0f >= p) continue;
                     Weed w;
                     w.wx = wx, w.wz = wz, w.hash = hh, w.kind = uint8_t(kind), w.y = foot;
@@ -2416,7 +2449,41 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             }
             all.insert(all.end(), cand.begin(), cand.end());
         }
-        all.insert(all.end(), farCands_.begin(), farCands_.end());   // the far reeds, as the worker last saw them
+        // THE NEAR BEDS: the far worker's tiles (reedTileAt -- the same rule, the same tiles) inside kReedNearM, each cut in
+        // its bands so it bends in the wind; past kReedNearM the worker's whole tiles. Walking only moves where a tile
+        // changes from one to the other -- never which stems stand where.
+        {
+            const double cm = double(kBed[kBedReedFar].cell);
+            const int64_t g0 = int64_t(std::floor((ewx - kReedNearM) / cm)), g1 = int64_t(std::floor((ewx + kReedNearM) / cm));
+            const int64_t h0 = int64_t(std::floor((ewz - kReedNearM) / cm)), h1 = int64_t(std::floor((ewz + kReedNearM) / cm));
+            for (int64_t gj = h0; gj <= h1; ++gj)
+                for (int64_t gi = g0; gi <= g1; ++gi) {
+                    const double wx = (double(gi) + 0.5) * cm, wz = (double(gj) + 0.5) * cm;
+                    const double dx = wx - ewx, dz = wz - ewz;
+                    const float d2 = float(dx * dx + dz * dz);
+                    if (d2 >= kReedNearM * kReedNearM) continue;
+                    ReedTile rt;
+                    if (!reedTileAt(ground, gi, gj, &rt)) continue;
+                    const uint64_t base = (uint64_t(kBedReed) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
+                                          (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
+                    for (int pc = 0; pc < kReedPieces; ++pc) {
+                        Weed w;
+                        w.wx = rt.wx, w.wz = rt.wz, w.hash = rt.hash, w.kind = kBedReed, w.piece = uint8_t(pc);
+                        w.model = reedBedPiece_[rt.ct][rt.dn][rt.sd][pc], w.sx = w.sz = 20, w.h = 2.0f;
+                        w.pz0 = float(reedBedZ0_[rt.ct][rt.dn][rt.sd][pc]) * float(c0);
+                        w.ph = float(reedBedH_[rt.ct][rt.dn][rt.sd][pc]) * float(c0);
+                        w.y = rt.foot + w.pz0;
+                        if (w.model >= 0) all.push_back({d2, base | (uint64_t(pc) << 52), w});
+                    }
+                }
+        }
+        // THE FAR BEDS, as the worker last saw them -- the near reeds' disc cut out round the eye NOW (user 2026-10-14: "the
+        // reeds ... seem to thin out near me when I move": the hole was cut round where the eye stood at the worker's pick,
+        // 40 m back, and between it and the near disc nothing grew)
+        for (const Cand &fc : farCands_) {
+            const double fx = fc.w.wx - ewx, fz = fc.w.wz - ewz;
+            if (fx * fx + fz * fz >= double(kReedNearM) * double(kReedNearM)) all.push_back(fc);
+        }
         // A THING KEEPS ITS SLOT while it stays in reach (and a crayfish its walk)
         std::unordered_map<uint64_t, int> next;
         next.reserve(all.size() * 2 + 16);
