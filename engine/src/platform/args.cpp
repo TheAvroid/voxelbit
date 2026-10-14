@@ -1162,7 +1162,9 @@ void loadSettings(int argc, char **argv, Options *o) {
         if (a == "--warm-shaders") warm = true;
         if (a == "--background" || a == "--out" || a == "--render") automated = true;
     }
-    if (automated && !warm) return;
+    // (V2_LOAD_SETTINGS=1: a headless BENCH run takes the player's own settings -- world layers, wind, life, DLSS mode --
+    //  so it measures the game as it is played; 2026-10-14 optimisation pass)
+    if (automated && !warm && !std::getenv("V2_LOAD_SETTINGS")) return;
     const std::string path = settingsFile();
     if (path.empty()) return;
     FILE *f = std::fopen(path.c_str(), "rb");

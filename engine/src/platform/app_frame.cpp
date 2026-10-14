@@ -16,6 +16,31 @@ namespace v2 {
 // switching"): in the wood its slot is always carried -- put back if anything stowed it. Not in a level (nuketown's
 // hand is the gun alone; leaving puts the wood's kit back, the arm with it). Only while the hand is out: give() on a
 // put-away hand would take it.
+// V2_LIFE_PROF=1 (a MEASURING switch, 2026-10-14 optimisation pass): the life segment split by system, printed
+// whenever the whole of it passes 8 ms
+struct LifeProf {
+    using C = std::chrono::steady_clock;
+    C::time_point t0, last;
+    char line[512] = {};
+    int n = 0;
+    void begin() { t0 = last = C::now(); n = 0; line[0] = 0; }
+    void mark(const char *what) {
+        static const bool on = std::getenv("V2_LIFE_PROF") != nullptr;
+        if (!on) return;
+        const auto t = C::now();
+        const double ms = std::chrono::duration<double, std::milli>(t - last).count();
+        last = t;
+        if (ms >= 0.3 && n < 480) n += std::snprintf(line + n, sizeof(line) - size_t(n), " %s %.1f", what, ms);
+    }
+    void done() {
+        static const bool on = std::getenv("V2_LIFE_PROF") != nullptr;
+        if (!on) return;
+        const double ms = std::chrono::duration<double, std::milli>(C::now() - t0).count();
+        if (ms > 8.0) { std::printf("[lifeprof] %.1f ms:%s%c", ms, line, 10); std::fflush(stdout); }
+    }
+};
+static LifeProf gLifeProf;
+
 static void keepBareArmSlot(HeldItem &held, bool level) {
     if (level || !held.shown) return;
     for (int i = 0; i < held.count(); ++i)
@@ -1536,6 +1561,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // living, and the wood keeping living is what "put the 3 balls in
     // front of the player IN GAME" describes.
     segEnd(kSegPhysics);
+    gLifeProf.begin();
     hStart();
     lapBegin();
     // -- NO LIFE IN THE ARCADE (user 2026-09-29: "remove all the animals from
@@ -1583,7 +1609,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
     }
     // (and on the streamed map: user 2026-10-12, "import the butterflies ... from v1.6")
-    if (!arcadeLife || streamLife) flock_.update(dt, world_, player_.pos);
+    if (!arcadeLife || streamLife) flock_.update(dt, world_, player_.pos); gLifeProf.mark("flock");
     lap(kLapButterflies);
     // -- PERCHES ARE LOOKED FOR FURTHER OUT THAN COLLISION IS ----------
     //
@@ -1641,7 +1667,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         birds_.wet = [this](float x, float z) { return lifeWet(x, z); };
     }
     birds_.night = world_.sky.sunDir().y < -0.05f;   // the owls' hour: the sun ~3 degrees under (Birds::owlSlot)
-    if (!arcadeLife || streamLife) birds_.update(dt, perches_, player_.pos);
+    if (!arcadeLife || streamLife) birds_.update(dt, perches_, player_.pos); gLifeProf.mark("birds");
     lap(kLapBirds);
     // WHAT LIVES ON THE WATER. Ticked beside the birds because it is the
     // same kind of thing -- a small population that follows the player --
@@ -1686,7 +1712,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         else vitals_.hurt(lake_.biteThisTick(), "a shark bit you");
         std::printf("v2: a shark bit you (-%d of 20)\n", lake_.biteThisTick());
     }
-    if (lakeLive) lake_.publish(world_);
+    if (lakeLive) lake_.publish(world_); gLifeProf.mark("lake");
     lap(kLapLake);
     // THE GROUND THE FLOCK FOLLOWS IS THE ONE EVERYTHING ELSE STANDS ON,
     // handed in rather than reached for -- see BirdFlock::update. The
@@ -1705,7 +1731,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                    // ...AND THE WOOD, which a bird thirty metres up was
                    // argued not to need -- see the note over its update.
                    &perches_);
-    if (!arcadeLife || streamLife) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots);
+    if (!arcadeLife || streamLife) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots); gLifeProf.mark("flock2");
     // THE PLAYER'S BODY (player/playerbody.h) -- shown in F5's two outside views and while the
     // cinema rig has the camera; sent with the eagles' flush below (or its own, when they are off)
 #if V2_LIVE
@@ -1781,13 +1807,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // body is always posed and published; in first person its pieces wear kMaskShadow -- the sun and the
         // bounces meet it, the camera does not (the eye is inside its head)
         world_.playerBodyShadowOnly = view_ == 0 && !cineRig_;
-        playerBody_.publish(world_, dt, player_.pos, forward(), bs, true);
+        playerBody_.publish(world_, dt, player_.pos, forward(), bs, true); gLifeProf.mark("body");
     }
     // ...and the eagles wheeling over the birch (ai/eagles.h)
     const bool eaglesFlush = (!arcadeLife || streamLife) && eagles_.ready();
     if (!arcadeLife || streamLife) {   // (the streamed map's too: user 2026-10-12 -- see eagles_.wood)
         eagles_.update(dt, player_.pos);
-        eagles_.publish(world_);
+        eagles_.publish(world_); gLifeProf.mark("eagles");
     }
     if (playerBody_.ready() && !eaglesFlush) world_.flushFlyerInstances();
     lap(kLapFlock);
@@ -1903,12 +1929,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             else vitals_.hurt(bit, it->second.c_str());
             std::printf("v2: %s (-%d of 20)\n", it->second.c_str(), bit);
         }
-        bunnies_.publish(world_, kBunnySlot0);
+        bunnies_.publish(world_, kBunnySlot0); gLifeProf.mark("bunnies");
         lap(kLapMammals);
         // ...AND THE MARCHERS, WHICH HAVE THEIR OWN RUN OF THE BAND. The
         // editor branch above deliberately does not publish them: the deck
         // is not the wood, and despawnAll() has already given every slot up.
-        bunnies_.publishSkunks(world_, kMarchSlot0);
+        bunnies_.publishSkunks(world_, kMarchSlot0); gLifeProf.mark("skunkpub");
         // -- AND THE BEES, WHICH FOLLOW THE HIVES ----------------------
         //
         // The two lists are gathered on the birds' own half-second clock:
@@ -2009,7 +2035,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                          // query cannot give -- see waterTopAt.
                          [this](float x, float z) { return waterTopAt(x, z); },
                          [this](float x, float z) { return lifeSand(x, z); });
-        critters_.publish(world_, kCritterSlot0);
+        critters_.publish(world_, kCritterSlot0); gLifeProf.mark("critters");
         }
         // THE FROGS ON THE STREAMED MAP (user 2026-10-11: "import the frogs from v1.6 to the pine
         // forest around areas of water"): the critters, frogs alone, on the lake's banks -- which
@@ -2036,7 +2062,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                  [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_, perches_,
                                  isNight(), forward(), [this](float x, float z) { return waterTopAt(x, z); },
                                  [this](float x, float z) { return lifeSand(x, z); });
-                critters_.publish(world_, kCritterSlot0);
+                critters_.publish(world_, kCritterSlot0); gLifeProf.mark("critters");
                 // V2_FROG_LOG=1: a TEST knob -- the banks found and the nearest frog, every ~4 s
                 static const bool kFrogLog = std::getenv("V2_FROG_LOG") != nullptr;
                 if (kFrogLog && frameTick_ % 240 == 0) {
@@ -2056,7 +2082,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         particles_.update(simMs_);
         particles_.publish(world_, simMs_);
         gas_.update(simMs_);
-        gas_.publish(world_, simMs_);
+        gas_.publish(world_, simMs_); gLifeProf.mark("particles");
         // WALKED INTO IT: the notice, once a spell -- see drawNoticeGui
         if (gas_.live() > 0) {
             // ...AND IT HURTS (user 2026-09-29: "make the skunk gas bubbles
@@ -2091,7 +2117,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // written onto instances the populations have just re-placed, and a
         // slot that stopped being drawn keeps what it last held -- see
         // World::setFlyerHurt.
-        lifeHits_.publish(world_, simMs_);
+        lifeHits_.publish(world_, simMs_); gLifeProf.mark("hits");
         // ...AND THE ONE MATERIAL IN THE WORLD THAT EMITS. Set every frame
         // rather than once, because it costs one compare and because a
         // firefly that failed to load must not leave a live material id
@@ -2116,6 +2142,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                               : 0xFFFFFFFFu;
         tracer_.glowRadiance = Vec3(kGlowNits, kGlowNits * 0.85f, kGlowNits * 0.18f);
     }
+    gLifeProf.done();   // (V2_LIFE_PROF)
     segEnd(kSegLife);
 
     // -- THE PENDANTS IN NUKETOWN'S ROOMS -------------------------------

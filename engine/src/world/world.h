@@ -638,7 +638,8 @@ constexpr int kCraftSlots = 9;
 // color as the bows strings voxels") -- the bow model's own string cream
 enum VoxKind : int { kVkWood, kVkLeaves, kVkStone, kVkDirt, kVkSand, kVkSnow, kVkPlant, kVkMeat, kVkString, kVoxKinds };
 inline const char *voxKindName(int k) {
-    static const char *kNames[kVoxKinds] = {"wood", "leaves", "stone", "dirt", "sand", "snow", "plant", "meat", "string"};
+    // (kVkLeaves is called "foliage" -- user 2026-10-14: "call the leaves voxel foilage"; a saved "leaves" still loads)
+    static const char *kNames[kVoxKinds] = {"wood", "foliage", "stone", "dirt", "sand", "snow", "plant", "meat", "string"};
     return k >= 0 && k < kVoxKinds ? kNames[k] : "";
 }
 // ...and the one voxel each is shown as (the grid's placed cells, the voxel bar) -- plain palette colours

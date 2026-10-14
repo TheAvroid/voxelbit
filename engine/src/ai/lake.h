@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <future>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -1149,6 +1150,12 @@ class WaterField {
 
     // MEASURED AGAIN next tick, where the player is (the WORLD box's water came back, 2026-10-11)
     void invalidate() { built_ = false; }
+    // ...AND WHEN THE NEXT ONE SHOULD START (LakeLife::update builds it on a worker, 2026-10-14): kSoonM short of stale
+    static constexpr float kSoonM = 10.0f;
+    bool soon(const Vec3 &p) const {
+        if (!built_) return true;
+        return fabsf(p.x - cx_) > kSafeM - kSoonM || fabsf(p.z - cz_) > kSafeM - kSoonM;
+    }
     bool stale(const Vec3 &p) const {
         if (!built_) return true;
         return fabsf(p.x - cx_) > kSafeM || fabsf(p.z - cz_) > kSafeM;
@@ -1254,6 +1261,8 @@ class WaterField {
 
     bool any() const { return any_; }
     bool built() const { return built_; }
+    float centreX() const { return cx_; }
+    float centreZ() const { return cz_; }
 
     // Is there water here, and how deep? Outside the field the answer is NO --
     // which is the safe direction: a fish that swims off the edge of what we
@@ -2839,6 +2848,11 @@ class LakeLife {
     bool ready_ = false;
     float clock_ = 0.0f;
     WaterField field_;
+    // THE NEXT FIELD, BUILT ON A WORKER (2026-10-14 optimisation pass: the rebuild above -- 44,100 columns, each asked
+    // of the streamed ground twice -- measured 10-31 ms on the frame at the shore, every 30 m walked: the "life" hitch).
+    // Started kSoonM before the field goes stale, swapped in when done; the frame builds it only on a first build or an
+    // invalidate (the WORLD box's water), or if the eye outruns the worker
+    std::future<WaterField> fieldNext_;
     std::vector<Site> sites_;   // the candidate list, reused between passes
     Site held_{};               // what freeSite last handed back
     std::vector<FishFrame> salmon_, bass_, koi_, minnow_, catfish_, bluegill_, betta_, cod_, goldfish_, dfly_;

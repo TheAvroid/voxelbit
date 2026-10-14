@@ -1100,7 +1100,7 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         case kMarchWhitetailBuck: return {"buck", true, false, 10, 3, 3, 2};
         case kMarchWolf:          return {"wolf", true, false, 10, 3, 3, 2};
         case kMarchWolfPup:       return {"wolf pup", true, false};
-        case kMarchBeaver:        return {"beaver", true, false};
+        case kMarchBeaver:        return {"beaver", true, true};   // one shot (user 2026-10-14: "make the beaver one shot")
         case kMarchHare:          return {"hare", true, false};
         case kMarchGrouse:        return {"grouse", true, false};
         case kMarchChipmunk:      return {"chipmunk", false, false};

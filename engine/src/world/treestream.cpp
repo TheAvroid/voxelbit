@@ -2288,11 +2288,14 @@ void TreeStream::placeWeed(int i, double originX, double originZ) {
 void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, float dt, bool on, bool sway) {
     dt = std::clamp(dt, 0.0f, 0.1f);
     weedSlots_.clear(), weedLx_.clear(), weedLz_.clear(), weedOx_.clear(), weedOz_.clear();
-    if (!on || !ok || !ground.ok) {
+    static const bool kNoBed = std::getenv("V2_NO_BED") != nullptr;   // a MEASURING switch: the whole lake-bed pool off
+    if (!on || !ok || !ground.ok || kNoBed) {
         if (weedLive_) {
             for (int s = kWeedBase; s < kWeedBase + kWeedSlots; ++s) slots_[size_t(s)] = World::TreeSlot{};
             world.setTreeBand(slots_, {{kWeedBase, kWeedBase + int(weeds_.size())}}, false);
-            weeds_.clear(), weedAt_.clear(), weedFree_.clear();
+            if (nearFuture_.valid()) nearFuture_.get();   // (a pick in flight: let it finish, then drop it)
+            weeds_.clear(), weedAt_.clear(), farAt_.clear(), weedFree_.clear();
+            visX_ = 1e30;
             weedLive_ = false;
         }
         weedPlants = 0;
@@ -2355,148 +2358,21 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             return out;
         });
     }
-    const double mx = ewx - weedCx_, mz = ewz - weedCz_;
-    if (!weedLive_ || weedClock_ < weedPickT_ || farFresh ||
-        ((mx * mx + mz * mz > 4.0 * 4.0 || weedHoles_) && weedClock_ - weedPickT_ > 0.5f) ||
-        weedClock_ - weedPickT_ > 2.0f) {   // (and every 2 s: the ground under it can change -- water turned on, a repaint)
-        weedPickT_ = weedClock_;
-        weedHoles_ = false;
-        using Cand = BedCand;
-        std::vector<Cand> all;
-        for (int kind = 0; kind < kBedKinds; ++kind) {
-            if (kind == kBedReedFar || kind == kBedReed) continue;   // (the beds' -- below: one placement near and far)
-            const BedSpec &sp = kBed[kind];
-            // (user 2026-10-14: "remove the rocks from the water ... remove clams and crayfish" -- their rows stay in the
-            // table and their models in plantgen, unused)
-            if (kind == kBedBoulder || kind == kBedClam || kind == kBedCray) continue;
-            const double cm = double(sp.cell);
-            const int64_t g0 = int64_t(std::floor((ewx - sp.r) / cm)), g1 = int64_t(std::floor((ewx + sp.r) / cm));
-            const int64_t h0 = int64_t(std::floor((ewz - sp.r) / cm)), h1 = int64_t(std::floor((ewz + sp.r) / cm));
-            std::vector<Cand> cand;
-            for (int64_t gj = h0; gj <= h1; ++gj)
-                for (int64_t gi = g0; gi <= g1; ++gi) {
-                    uint32_t hh = uint32_t(gi) * 2654435761u ^ uint32_t(gj) * 40503u ^ (0x7EEDu + sp.salt * 7919u);
-                    hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
-                    const double wx = (double(gi) + 0.2 + 0.6 * double(hh & 255u) / 255.0) * cm;
-                    const double wz = (double(gj) + 0.2 + 0.6 * double((hh >> 8) & 255u) / 255.0) * cm;
-                    const double dx = wx - ewx, dz = wz - ewz;
-                    const float d2 = float(dx * dx + dz * dz);
-                    if (d2 >= sp.r * sp.r) continue;
-                    const float patch = 0.65f * weedNoise(wx, wz, 7.0, sp.salt) + 0.35f * weedNoise(wx, wz, 2.5, sp.salt + 6u);
-                    if (patch < sp.patchCut) continue;
-                    float foot = 0.0f, depth = 0.0f;
-                    if (!bedAt(wx, wz, &foot, &depth, &weedHoles_)) continue;
-                    if (depth < sp.dMin || depth > sp.dMax) continue;
-                    const float edge = std::min(std::clamp((depth - sp.dMin) / 0.6f, 0.0f, 1.0f), std::clamp((sp.dMax - depth) / 2.0f, 0.0f, 1.0f));
-                    float p = std::clamp((patch - sp.patchCut) * 4.0f, 0.0f, 1.0f) * edge * sp.density;
-                    // THE NEAR REEDS AS THICK AS THE FAR BEDS (user 2026-10-14, a video: "the reeds are thinning near the
-                    // player"): the depth taper (edge) and the patch ramp cut a 0..0.6 m band to a quarter and less, while the
-                    // beds past 55 m stand at plReedBed's fill. A near site now takes the bed's own chance for its 0.4 m cell --
-                    // 0.225 in a patch's core, 0.1 at its edge -- so the two meet unseen.
-                    if (kind == kBedReed) p = patch >= sp.patchCut + 0.1f ? 0.225f : 0.1f;
-                    if (float((hh >> 16) & 1023u) / 1023.0f >= p) continue;
-                    Weed w;
-                    w.wx = wx, w.wz = wz, w.hash = hh, w.kind = uint8_t(kind), w.y = foot;
-                    if (kind == kBedWeed) {   // a height the water has room for: taller the deeper, to 6 m, tip 0.3 m under
-                        const float room = std::min(6.0f, depth - 0.3f), lo = 0.4f * room;
-                        int ks[kWeedHeights], n = 0;
-                        for (int k = 0; k < kWeedHeights; ++k) {
-                            const float hm = float(kWeedH[k]) * float(c0);
-                            if (hm <= room && hm >= lo) ks[n++] = k;
-                        }
-                        if (n == 0) for (int k = 0; k < kWeedHeights; ++k) if (float(kWeedH[k]) * float(c0) <= room) ks[0] = k, n = 1;
-                        if (n == 0) continue;
-                        const int hk = ks[(hh >> 26) % uint32_t(n)];
-                        w.model = weedModel_[hk][(hh >> 3) % uint32_t(kWeedSeeds)];
-                        w.sx = w.sz = 5, w.h = float(kWeedH[hk]) * float(c0);
-                    } else if (kind == kBedBoulder) {
-                        const Kind &bk = kinds_[size_t(bedBoulders_[(hh >> 4) % bedBoulders_.size()])];
-                        w.model = bk.model, w.sx = bk.sx, w.sz = bk.sz, w.h = float(bk.sy) * float(c0);
-                        w.y = foot - float(bk.groundVox) * float(c0);   // sunk to its ground line, as on land
-                    } else if (kind == kBedClam) {
-                        const int q = int((hh >> 5) % 3u);
-                        w.model = clamModel_[q], w.sx = q == 0 ? 2 : 3, w.sz = 2, w.h = float(c0);
-                    } else if (kind == kBedReed) {   // cattails in one patch, reeds in the next; out of the water by 0.8 m
-                        const bool cattail = weedNoise(wx, wz, 11.0, 77u) > 0.5f;
-                        const int q = (cattail ? 0 : 3) + int((hh >> 6) % 3u);
-                        if (float(reedH_[q]) * float(c0) < depth + 0.8f) continue;
-                        w.sx = w.sz = q < 3 ? 5 : 3;
-                        // ...IN ITS BANDS (kReedPieces), each its own site in the pool
-                        const uint64_t base = (uint64_t(kind) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
-                                              (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
-                        for (int pc = 0; pc < kReedPieces; ++pc) {
-                            Weed wp = w;
-                            wp.piece = uint8_t(pc);
-                            wp.model = reedPiece_[q][pc];
-                            wp.pz0 = float(reedPieceZ0_[q][pc]) * float(c0), wp.ph = float(reedPieceH_[q][pc]) * float(c0);
-                            wp.y = foot + wp.pz0;
-                            wp.h = float(reedH_[q]) * float(c0);
-                            if (wp.model >= 0) cand.push_back({d2, base | (uint64_t(pc) << 52), wp});
-                        }
-                        continue;
-                    } else {
-                        w.model = crayModel_, w.sx = 7, w.sz = 5, w.h = 0.2f;
-                        w.homeX = wx, w.homeZ = wz, w.dir = uint8_t((hh >> 22) & 3u), w.timer = 1.0f + float((hh >> 12) & 7u);
-                    }
-                    if (w.model < 0) continue;
-                    const uint64_t key = (uint64_t(kind) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
-                                         (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
-                    cand.push_back({d2, key, w});
-                }
-            if (int(cand.size()) > sp.cap) {   // nearest first, each kind its own share of the pool
-                std::nth_element(cand.begin(), cand.begin() + sp.cap, cand.end(), [](const Cand &a, const Cand &b) { return a.d2 < b.d2; });
-                cand.resize(size_t(sp.cap));
-            }
-            all.insert(all.end(), cand.begin(), cand.end());
-        }
-        // THE NEAR BEDS: the far worker's tiles (reedTileAt -- the same rule, the same tiles) inside kReedNearM, each cut in
-        // its bands so it bends in the wind; past kReedNearM the worker's whole tiles. Walking only moves where a tile
-        // changes from one to the other -- never which stems stand where.
-        {
-            const double cm = double(kBed[kBedReedFar].cell);
-            const int64_t g0 = int64_t(std::floor((ewx - kReedNearM) / cm)), g1 = int64_t(std::floor((ewx + kReedNearM) / cm));
-            const int64_t h0 = int64_t(std::floor((ewz - kReedNearM) / cm)), h1 = int64_t(std::floor((ewz + kReedNearM) / cm));
-            for (int64_t gj = h0; gj <= h1; ++gj)
-                for (int64_t gi = g0; gi <= g1; ++gi) {
-                    const double wx = (double(gi) + 0.5) * cm, wz = (double(gj) + 0.5) * cm;
-                    const double dx = wx - ewx, dz = wz - ewz;
-                    const float d2 = float(dx * dx + dz * dz);
-                    if (d2 >= kReedNearM * kReedNearM) continue;
-                    ReedTile rt;
-                    if (!reedTileAt(ground, gi, gj, &rt)) continue;
-                    const uint64_t base = (uint64_t(kBedReed) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
-                                          (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
-                    for (int pc = 0; pc < kReedPieces; ++pc) {
-                        Weed w;
-                        w.wx = rt.wx, w.wz = rt.wz, w.hash = rt.hash, w.kind = kBedReed, w.piece = uint8_t(pc);
-                        w.model = reedBedPiece_[rt.ct][rt.dn][rt.sd][pc], w.sx = w.sz = 20, w.h = 2.0f;
-                        w.pz0 = float(reedBedZ0_[rt.ct][rt.dn][rt.sd][pc]) * float(c0);
-                        w.ph = float(reedBedH_[rt.ct][rt.dn][rt.sd][pc]) * float(c0);
-                        w.y = rt.foot + w.pz0;
-                        if (w.model >= 0) all.push_back({d2, base | (uint64_t(pc) << 52), w});
-                    }
-                }
-        }
-        // THE FAR BEDS, as the worker last saw them -- the near reeds' disc cut out round the eye NOW (user 2026-10-14: "the
-        // reeds ... seem to thin out near me when I move": the hole was cut round where the eye stood at the worker's pick,
-        // 40 m back, and between it and the near disc nothing grew)
-        for (const Cand &fc : farCands_) {
-            const double fx = fc.w.wx - ewx, fz = fc.w.wz - ewz;
-            if (fx * fx + fz * fz >= double(kReedNearM) * double(kReedNearM)) all.push_back(fc);
-        }
-        // A THING KEEPS ITS SLOT while it stays in reach (and a crayfish its walk)
+    // -- THE POOL, KEPT UP TO DATE: a list in, the slots that changed out ------------------------------------------------
+    std::vector<int> changed;
+    auto integrate = [&](std::vector<BedCand> &&list, std::unordered_map<uint64_t, int> &at, bool isFar) {
         std::unordered_map<uint64_t, int> next;
-        next.reserve(all.size() * 2 + 16);
-        std::vector<char> keep(weeds_.size(), 0);
-        std::vector<int> changed;
+        next.reserve(list.size() * 2 + 16);
         std::vector<size_t> fresh;
-        for (size_t q = 0; q < all.size(); ++q) {
-            const auto it = weedAt_.find(all[q].key);
-            if (it != weedAt_.end()) next.emplace(all[q].key, it->second), keep[size_t(it->second)] = 1;
+        std::unordered_map<int, char> kept;
+        kept.reserve(at.size() * 2 + 16);
+        for (size_t q = 0; q < list.size(); ++q) {
+            const auto it = at.find(list[q].key);
+            if (it != at.end()) next.emplace(list[q].key, it->second), kept.emplace(it->second, 1);
             else fresh.push_back(q);
         }
-        for (const auto &kv : weedAt_)
-            if (!keep[size_t(kv.second)]) {
+        for (const auto &kv : at)
+            if (!kept.count(kv.second)) {
                 slots_[size_t(kWeedBase + kv.second)] = World::TreeSlot{};
                 weeds_[size_t(kv.second)].h = 0.0f;
                 weedFree_.push_back(kv.second);
@@ -2507,26 +2383,151 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             if (!weedFree_.empty()) i = weedFree_.back(), weedFree_.pop_back();
             else if (int(weeds_.size()) < kWeedSlots) i = int(weeds_.size()), weeds_.push_back(Weed{});
             else continue;
-            weeds_[size_t(i)] = all[q].w;
-            placeWeed(i, ground.originX, ground.originZ);
-            next.emplace(all[q].key, i);
+            weeds_[size_t(i)] = list[q].w;
+            if (isFar) slots_[size_t(kWeedBase + i)] = World::TreeSlot{};   // (shown by the hole pass below)
+            else placeWeed(i, ground.originX, ground.originZ);
+            next.emplace(list[q].key, i);
             changed.push_back(i);
         }
-        weedAt_.swap(next);
-        if (!changed.empty()) {
-            std::sort(changed.begin(), changed.end());
-            std::vector<std::pair<int, int>> runs;
-            for (int i : changed) {
-                if (!runs.empty() && i - runs.back().second <= 32) runs.back().second = i + 1;
-                else runs.push_back({i, i + 1});
-            }
-            for (auto &r : runs) r.first += kWeedBase, r.second += kWeedBase;
-            world.setTreeBand(slots_, runs, false, /*soft=*/true);
-        }
-        weedCx_ = ewx, weedCz_ = ewz;
+        at.swap(next);
+    };
+    if (nearFuture_.valid() && nearFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        NearPick np = nearFuture_.get();
+        weedHoles_ = np.holes;
+        integrate(std::move(np.cands), weedAt_, false);
         weedLive_ = true;
     }
-    weedPlants = int(weedAt_.size());
+    static const bool kNoFarReeds = std::getenv("V2_NO_FAR_REEDS") != nullptr;   // a MEASURING switch
+    if (farFresh) {
+        std::vector<BedCand> fl = kNoFarReeds ? std::vector<BedCand>{} : farCands_;
+        integrate(std::move(fl), farAt_, true);
+        visX_ = 1e30;   // (cut the hole again, all of it)
+    }
+    // THE FAR BEDS' HOLE, cut where the eye IS (the near tiles stand there, in their bands): a far bed inside kReedNearM
+    // is hidden, outside it shown -- only the slots whose state changes are written
+    if ((ewx - visX_) * (ewx - visX_) + (ewz - visZ_) * (ewz - visZ_) > 1.0) {
+        visX_ = ewx, visZ_ = ewz;
+        for (const auto &kv : farAt_) {
+            const int i = kv.second;
+            const Weed &w = weeds_[size_t(i)];
+            const double fx = w.wx - ewx, fz = w.wz - ewz;
+            const bool show = fx * fx + fz * fz >= double(kReedNearM) * double(kReedNearM);
+            const bool shown = slots_[size_t(kWeedBase + i)].model >= 0;
+            if (show == shown) continue;
+            if (show) placeWeed(i, ground.originX, ground.originZ);
+            else slots_[size_t(kWeedBase + i)] = World::TreeSlot{};
+            changed.push_back(i);
+        }
+    }
+    if (!changed.empty()) {
+        std::sort(changed.begin(), changed.end());
+        changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
+        std::vector<std::pair<int, int>> runs;
+        for (int i : changed) {
+            if (!runs.empty() && i - runs.back().second <= 32) runs.back().second = i + 1;
+            else runs.push_back({i, i + 1});
+        }
+        for (auto &r : runs) r.first += kWeedBase, r.second += kWeedBase;
+        world.setTreeBand(slots_, runs, false, /*soft=*/true);
+    }
+    // -- THE NEXT NEAR PICK: on a worker, when the eye has gone 4 m, every 2 s, or the ground had holes ------------------
+    const double mx = ewx - weedCx_, mz = ewz - weedCz_;
+    if (!nearFuture_.valid() &&
+        (!weedLive_ || weedClock_ < weedPickT_ || ((mx * mx + mz * mz > 4.0 * 4.0 || weedHoles_) && weedClock_ - weedPickT_ > 0.5f) ||
+         weedClock_ - weedPickT_ > 2.0f)) {   // (and every 2 s: the ground under it can change -- water turned on, a repaint)
+        weedPickT_ = weedClock_;
+        weedCx_ = ewx, weedCz_ = ewz;
+        const ClipGround *gp = &ground;
+        nearFuture_ = std::async(std::launch::async, [this, gp, ewx, ewz]() {
+            NearPick out;
+            const double c0n = double(ClipGround::kCell0);
+            using Cand = BedCand;
+            for (int kind = 0; kind < kBedKinds; ++kind) {
+                if (kind == kBedReedFar || kind == kBedReed) continue;   // (the beds' -- below: one placement near and far)
+                // (user 2026-10-14: "remove the rocks from the water ... remove clams and crayfish" -- their rows stay in the
+                // table and their models in plantgen, unused)
+                if (kind == kBedBoulder || kind == kBedClam || kind == kBedCray) continue;
+                const BedSpec &sp = kBed[kind];
+                const double cm = double(sp.cell);
+                const int64_t g0 = int64_t(std::floor((ewx - sp.r) / cm)), g1 = int64_t(std::floor((ewx + sp.r) / cm));
+                const int64_t h0 = int64_t(std::floor((ewz - sp.r) / cm)), h1 = int64_t(std::floor((ewz + sp.r) / cm));
+                std::vector<Cand> cand;
+                for (int64_t gj = h0; gj <= h1; ++gj)
+                    for (int64_t gi = g0; gi <= g1; ++gi) {
+                        uint32_t hh = uint32_t(gi) * 2654435761u ^ uint32_t(gj) * 40503u ^ (0x7EEDu + sp.salt * 7919u);
+                        hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
+                        const double wx = (double(gi) + 0.2 + 0.6 * double(hh & 255u) / 255.0) * cm;
+                        const double wz = (double(gj) + 0.2 + 0.6 * double((hh >> 8) & 255u) / 255.0) * cm;
+                        const double dx = wx - ewx, dz = wz - ewz;
+                        const float d2 = float(dx * dx + dz * dz);
+                        if (d2 >= sp.r * sp.r) continue;
+                        const float patch = 0.65f * weedNoise(wx, wz, 7.0, sp.salt) + 0.35f * weedNoise(wx, wz, 2.5, sp.salt + 6u);
+                        if (patch < sp.patchCut) continue;
+                        uint32_t v = 0;
+                        if (!gp->texel0(int64_t(std::floor(wx / c0n)), int64_t(std::floor(wz / c0n)), &v)) { out.holes = true; continue; }
+                        if (!ClipGround::texelWet(v)) continue;
+                        const float depth = float(ClipGround::texelWater(v)) * float(c0n);
+                        const float foot = gp->datumY + float(v & 0xFFFFu) * float(c0n);
+                        if (depth < sp.dMin || depth > sp.dMax) continue;
+                        const float edge = std::min(std::clamp((depth - sp.dMin) / 0.6f, 0.0f, 1.0f), std::clamp((sp.dMax - depth) / 2.0f, 0.0f, 1.0f));
+                        const float p = std::clamp((patch - sp.patchCut) * 4.0f, 0.0f, 1.0f) * edge * sp.density;
+                        if (float((hh >> 16) & 1023u) / 1023.0f >= p) continue;
+                        Weed w;
+                        w.wx = wx, w.wz = wz, w.hash = hh, w.kind = uint8_t(kind), w.y = foot;
+                        // (seaweed, the one near kind left here) a height the water has room for: taller the deeper, to 6 m,
+                        // the tip 0.3 m under
+                        const float room = std::min(6.0f, depth - 0.3f), lo = 0.4f * room;
+                        int ks[kWeedHeights], n = 0;
+                        for (int k = 0; k < kWeedHeights; ++k) {
+                            const float hm = float(kWeedH[k]) * float(c0n);
+                            if (hm <= room && hm >= lo) ks[n++] = k;
+                        }
+                        if (n == 0) for (int k = 0; k < kWeedHeights; ++k) if (float(kWeedH[k]) * float(c0n) <= room) ks[0] = k, n = 1;
+                        if (n == 0) continue;
+                        const int hk = ks[(hh >> 26) % uint32_t(n)];
+                        w.model = weedModel_[hk][(hh >> 3) % uint32_t(kWeedSeeds)];
+                        w.sx = w.sz = 5, w.h = float(kWeedH[hk]) * float(c0n);
+                        if (w.model < 0) continue;
+                        const uint64_t key = (uint64_t(kind) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
+                                             (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
+                        cand.push_back({d2, key, w});
+                    }
+                if (int(cand.size()) > sp.cap) {   // nearest first, each kind its own share of the pool
+                    std::nth_element(cand.begin(), cand.begin() + sp.cap, cand.end(), [](const Cand &x, const Cand &y) { return x.d2 < y.d2; });
+                    cand.resize(size_t(sp.cap));
+                }
+                out.cands.insert(out.cands.end(), cand.begin(), cand.end());
+            }
+            // THE NEAR BEDS: the far worker's tiles (reedTileAt -- the same rule, the same tiles) inside kReedNearM, each cut
+            // in its bands so it bends in the wind; past kReedNearM the far worker's whole tiles. Walking only moves where a
+            // tile changes from one to the other -- never which stems stand where.
+            const double cm = double(kBed[kBedReedFar].cell);
+            const int64_t g0 = int64_t(std::floor((ewx - kReedNearM) / cm)), g1 = int64_t(std::floor((ewx + kReedNearM) / cm));
+            const int64_t h0 = int64_t(std::floor((ewz - kReedNearM) / cm)), h1 = int64_t(std::floor((ewz + kReedNearM) / cm));
+            for (int64_t gj = h0; gj <= h1; ++gj)
+                for (int64_t gi = g0; gi <= g1; ++gi) {
+                    const double wx = (double(gi) + 0.5) * cm, wz = (double(gj) + 0.5) * cm;
+                    const double dx = wx - ewx, dz = wz - ewz;
+                    const float d2 = float(dx * dx + dz * dz);
+                    if (d2 >= kReedNearM * kReedNearM) continue;
+                    ReedTile rt;
+                    if (!reedTileAt(*gp, gi, gj, &rt)) continue;
+                    const uint64_t base = (uint64_t(kBedReed) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
+                                          (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
+                    for (int pc = 0; pc < kReedPieces; ++pc) {
+                        Weed w;
+                        w.wx = rt.wx, w.wz = rt.wz, w.hash = rt.hash, w.kind = kBedReed, w.piece = uint8_t(pc);
+                        w.model = reedBedPiece_[rt.ct][rt.dn][rt.sd][pc], w.sx = w.sz = 20, w.h = 2.0f;
+                        w.pz0 = float(reedBedZ0_[rt.ct][rt.dn][rt.sd][pc]) * float(c0n);
+                        w.ph = float(reedBedH_[rt.ct][rt.dn][rt.sd][pc]) * float(c0n);
+                        w.y = rt.foot + w.pz0;
+                        if (w.model >= 0) out.cands.push_back({d2, base | (uint64_t(pc) << 52), w});
+                    }
+                }
+            return out;
+        });
+    }
+    weedPlants = int(weedAt_.size() + farAt_.size());
     // THE CRAYFISH WALK THE BED: a few seconds at a crawl (0.25 m/s), a pause, a quarter turn now and then -- never off the
     // wet bed it likes (0.4..25 m) nor more than 4 m from where it was found; their slots go up every frame
     {
@@ -2588,16 +2589,19 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             along = wind * (0.06f + 0.10f * g) * (0.55f + 0.45f * s1);
             across = wind * 0.05f * (0.4f + g) * s2;
         } else {
-            // the whole reed's lean (as a flower's: stiff, 1..2 Hz) ...
-            const float f = 1.0f + hf;
-            const float base = wind * (0.02f + 0.05f * g) * (0.6f + 0.4f * std::sin(6.2831853f * f * weedClock_ + ph));
-            const float side = wind * 0.012f * std::sin(6.2831853f * 1.3f * f * weedClock_ + ph);
+            // the whole reed's lean -- THE GRASS'S WAVE (user 2026-10-14: "move the reeds like you move the grass", "in
+            // terms of foilage sway by the wind"): the same gust, the same 5 m crests rolling downwind through the bed and
+            // the same flutter as a blade (grassWave), its reach the grass's (0.08 m + 0.02 a m/s) as a lean a metre --
+            // a 2 m reed's tip ~0.3 m in a full 4 m/s gust (was ~0.1 m on its own stiff 1..2 Hz rock)
+            float tipA, tipC;
+            grassWave(w.wx, w.wz, w.hash, std::clamp(0.08f + 0.02f * gSp_, 0.0f, 0.22f), weedClock_, &tipA, &tipC);
+            const float base = tipA / 1.25f, side = tipC / 1.25f;   // (the bands' mean lean below is 1.25 of it)
+            (void)g, (void)ph, (void)wind;
             if (w.kind == kBedReed) {
-                // ...BENT IN ITS BANDS: band p leans (0.5 + 0.75 p) of it, plus its own quicker flutter, and stands on the top
-                // of the band under it -- the bands below's lean times their heights, carried up as an offset
+                // ...BENT IN ITS BANDS: band p leans (0.5 + 0.75 p) of it and stands on the top of the band under it -- the
+                // bands below's lean times their heights, carried up as an offset
                 auto bandLean = [&](int p) { return 0.5f + 0.75f * float(p); };
-                const float flut = wind * 0.010f * g * std::sin(6.2831853f * (2.2f + 0.8f * hf) * weedClock_ + ph + 1.7f * float(w.piece));
-                along = base * bandLean(w.piece) + flut;
+                along = base * bandLean(w.piece);
                 across = side * bandLean(w.piece);
                 float carry = 0.0f, carryS = 0.0f;
                 for (int p = 0; p < int(w.piece); ++p) {
@@ -2606,7 +2610,7 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                 }
                 ox = ux * carry - uz * carryS, oz = uz * carry + ux * carryS;
             } else {
-                along = base, across = side;
+                along = base * 1.25f, across = side * 1.25f;   // (a far bed, whole: the mean lean)
             }
         }
         weedSlots_.push_back(kWeedBase + int(i));
@@ -2762,9 +2766,8 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
     return Falcor::float4(float(grassCx_ - ground.originX), float(grassCz_ - ground.originZ), grassR_, 0.0f);
 }
 
-void TreeStream::grassTip(double wx, double wz, uint32_t h, float *tx, float *tz) const {
-    const float A = grassA_;
-    const float ux = grassHx_, uz = grassHz_, vx = -uz, vz = ux;
+void TreeStream::grassWave(double wx, double wz, uint32_t h, float A, float t, float *tipA, float *tipC) const {
+    const float ux = grassHx_, uz = grassHz_;
     // THE SHARED GUST (gustAt) sets how hard this blade is pushed -- the trees and shrubs round it
     // read the same number -- and the blades' own small ripple (5 m crests riding the gust) and
     // flutter play on top, both as strong as the gust
@@ -2773,8 +2776,14 @@ void TreeStream::grassTip(double wx, double wz, uint32_t h, float *tx, float *tz
     const float along = px * ux + pz * uz;
     const float crest = 0.5f + 0.5f * std::sin(6.2831853f * (along / 5.0f - gPh0_));
     const float hf = float(h & 1023u) / 1023.0f;
-    const float f = std::sin(grassClock_ * (2.5f + 1.5f * hf) + 6.2831853f * hf);
-    const float tipA = A * g * (0.75f + 0.25f * crest + 0.15f * f), tipC = 0.10f * A * g * f * (hf - 0.5f) * 2.0f;
+    const float f = std::sin(t * (2.5f + 1.5f * hf) + 6.2831853f * hf);
+    *tipA = A * g * (0.75f + 0.25f * crest + 0.15f * f), *tipC = 0.10f * A * g * f * (hf - 0.5f) * 2.0f;
+}
+
+void TreeStream::grassTip(double wx, double wz, uint32_t h, float *tx, float *tz) const {
+    const float ux = grassHx_, uz = grassHz_, vx = -uz, vz = ux;
+    float tipA, tipC;
+    grassWave(wx, wz, h, grassA_, grassClock_, &tipA, &tipC);
     // FADED OUT BEFORE THE DISC ENDS, by the distance to the EYE (2026-10-11, "make the
     // transition ... seemless"): full sway to kGrassFullM, none past kGrassStillM -- and the
     // eye is never kGrassRecentreM off the disc's centre, so a blade the disc lets go of

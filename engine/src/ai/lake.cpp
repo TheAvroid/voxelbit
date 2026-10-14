@@ -6,6 +6,8 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "ai/lake.h"
+
+#include <chrono>
 #include "world/plantgen.h"   // the lily pads -- see load
 
 namespace v2 {
@@ -352,6 +354,10 @@ void LakeLife::farPadTick(const Vec3 &player) {
 void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
                 const Vec3 &look) {
     if (!ready_) return;
+    using PC = std::chrono::steady_clock;   // V2_LAKE_PROF (a MEASURING switch): the slow ticks split
+    static const bool kLakeProf = std::getenv("V2_LAKE_PROF") != nullptr;
+    const auto lp0 = PC::now();
+    auto lpMs = [](PC::time_point a, PC::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
     // BORROWED FOR THE TICK, so the things that FLOAT can ask for the water
     // line at their own column -- see WaterField::exactTop. The duck is why
     // it is a member: stepDuckBody is three calls deep and threading a
@@ -364,13 +370,40 @@ void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
     // BEFORE ANYTHING ASKS. It is what decides whether this tick is allowed
     // to put a creature down where you are looking -- see kBirthMinM.
     birth_.tick(dt, player.x, player.z, look.x, look.z);
-    if (field_.stale(player)) field_.rebuild(terrain, player);
+    if (fieldNext_.valid() && fieldNext_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        WaterField f = fieldNext_.get();
+        if (field_.built()) field_ = std::move(f);   // (an invalidate since it started: its answer is stale -- dropped)
+    }
+    if (!field_.built()) {
+        if (fieldNext_.valid()) fieldNext_.get();   // (begun before the invalidate)
+        field_.rebuild(terrain, player);
+        if (kLakeProf) std::printf("[lakeprof] field built on the frame (first / remeasure)%c", 10);
+    } else if (field_.stale(player)) {
+        if (fieldNext_.valid()) field_ = fieldNext_.get();   // the eye outran the worker: wait for it
+        if (field_.stale(player)) {
+            if (kLakeProf) std::printf("[lakeprof] stale at %.1f %.1f, field centre %.1f %.1f%c", double(player.x), double(player.z),
+                                       double(field_.centreX()), double(field_.centreZ()), 10);
+            field_.rebuild(terrain, player);
+            if (kLakeProf) std::printf("[lakeprof] field built on the frame (stale)%c", 10);
+        }
+    } else if (field_.soon(player) && !fieldNext_.valid()) {
+        const VoxelTerrain *tp = &terrain;
+        const Vec3 at = player;
+        fieldNext_ = std::async(std::launch::async, [tp, at]() {
+            WaterField f;
+            f.rebuild(*tp, at);
+            return f;
+        });
+    }
+    const auto lp1 = PC::now();
     recycle(player, dt);
+    const auto lp2 = PC::now();
     // ...AND A KILL IS GIVEN BACK ON THE LAKE'S OWN DROP -- see KillHold.
     fishHold_.release(player.x, player.z, kLakeDropM);
     dflyHold_.release(player.x, player.z, kLakeDropM);
     duckHold_.release(player.x, player.z, kLakeDropM);
     fill(terrain, player);
+    const auto lp3 = PC::now();
     // -- A CREATURE OUTSIDE THE FIELD HOLDS STILL, IT DOES NOT VANISH ---
     //
     // Steering reads WaterField::at, and outside the square that answers
@@ -469,6 +502,12 @@ void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
     for (Dfly &d : flies_) if (d.live && inField(d.x, d.z)) stepDfly(&d, dt, player);
     for (size_t i = 0; i < loons_.size(); ++i)
         if (loons_[i].live && inField(loons_[i].x, loons_[i].z)) stepLoon(&loons_[i], uint32_t(i), dt);
+    if (kLakeProf) {
+        const auto lp4 = PC::now();
+        if (lpMs(lp0, lp4) > 5.0)
+            std::printf("[lakeprof] %.1f ms: field %.1f recycle %.1f fill %.1f creatures %.1f%c", lpMs(lp0, lp4), lpMs(lp0, lp1),
+                        lpMs(lp1, lp2), lpMs(lp2, lp3), lpMs(lp3, lp4), 10);
+    }
 }
 
 void LakeLife::stepLoon(Loon *l, uint32_t i, float dt) {

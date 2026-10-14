@@ -255,6 +255,10 @@ struct Vitals {
         hp = mini(kVitHpMax, hp + gain);
         food = mini(kVitFoodMax, food + gain);
         starveT = 0.0f;   // a bite is never followed by the tick it had earned
+        // ...AND THE HUNGER CLOCK STARTS OVER (user 2026-10-14: "make sure that when eating, it resets the hunger
+        // timer"): the exhaustion banked towards the next point is dropped, so a bite is never followed straight
+        // away by the point it had nearly paid for
+        exh = 0.0f;
         return true;
     }
 

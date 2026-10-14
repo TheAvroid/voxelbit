@@ -1952,10 +1952,14 @@ static const Craftable kCraftables[] = {
     {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
     {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
     {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
-    // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12); the guns are off the showcase ("remove the guns from
-    // the crafting menu from now")
-    {"bow", "bow", {kVkWood, kVkString, -1}, {1000u, 1000u, 0u}},
+    // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12) -> the string 500 bits, the wood kept at 1 kb (user
+    // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
+    {"bow", "bow", {kVkWood, kVkString, -1}, {1000u, 500u, 0u}},
     {"steak", "steak", {kVkMeat, -1, -1}, {1000u, 0u, 0u}},
+    // THE SEEDS (user 2026-10-14: "implement the foilage voxel next to the other voxels when pressing e. add the seed.vox
+    // ... make it cost 1 kb") -- the held seeds (game/assets/decoration/seeds.vox), 1 kb of the leaves' bits: the cost
+    // bar shows the foliage voxel as it shows the wood's and the stone's
+    {"seeds", "seeds", {kVkLeaves, -1, -1}, {1000u, 0u, 0u}},
     // THE CAMPFIRE (user 2026-10-13: "put the campfire in the e menu. make it cost 1 mb of wood voxels") -- the user's
     // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
     {"campfire", "campfire", {kVkWood, -1, -1}, {1000000u, 0u, 0u}},
@@ -2128,7 +2132,8 @@ void ForestApp::loadVoxMem() {
     unsigned long long n = 0;
     while (std::fscanf(f, "%31s %llu", name, &n) == 2)
         for (int k = 0; k < kVoxKinds; ++k)
-            if (std::string(name) == voxKindName(k)) world_.setVoxMem(k, uint64_t(n));
+            if (std::string(name) == voxKindName(k) || (k == kVkLeaves && std::string(name) == "leaves"))   // (its old name)
+                world_.setVoxMem(k, uint64_t(n));
     std::fclose(f);
 }
 
@@ -2293,14 +2298,9 @@ void ForestApp::tickCraft(float dt) {
             // is, like wood for example instead of the deduction")
             holoSetWord(hn, voxKindName(cr->kind[k]), float3(top.x, top.y, top.z), r3, u3, kVoxBarCellM, pale);
         }
-        // ...AND HOW, over the cost row while the item can be made
-        V2Holo &enter = tracer_.holo[kHoloMenu0 + 8];
-        if (can) {
-            const Vec3 under = barMid + U * (0.5f * VOXEL_M + 0.05f * kVoxBarFar + 3.0f * kVoxBarCellM * 8.0f);
-            holoSetWord(enter, "press enter", float3(under.x, under.y, under.z), r3, u3, kVoxBarCellM, gold);
-        } else {
-            enter = V2Holo{};
-        }
+        // (NO "press enter" over the cost row -- user 2026-10-14: "remove the press enter text from the e menu"; its slot
+        //  kept empty)
+        tracer_.holo[kHoloMenu0 + 8] = V2Holo{};
         V2Holo &nm = tracer_.holo[kHoloMenu0 + 4];
         if (cr) {
             const float cell = kVoxBarCellM * 1.6f;

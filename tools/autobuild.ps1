@@ -89,6 +89,44 @@ function WarmTree($tr) {
     Set-Content -Path (WarmStamp $tr) -Value ([string](BuiltTicks $tr)) -NoNewline
 }
 
+# WHILE THE GAME RUNS, COMPILE -- ONLY THE LINK WAITS (user 2026-10-14: "Im trying to launch my game and it has to wait
+# for something"): a tree whose exe is running used to be skipped whole, so every edit made while the player played was
+# compiled by run.bat at the next launch, hidden, before the window -- 30 s after a header edit (45 files). Its object
+# files are compiled now (the exe and its DLLs untouched), at IDLE priority on half the cores so the game does not hitch;
+# the stamp is NOT set, so the launch still builds -- and finds only the link to do.
+function CompileOnly($tr) {
+    $bdir = Split-Path (Split-Path (Split-Path $tr.Exe))
+    $nj = "$eng\external\falcor\tools\.packman\ninja\ninja.exe"
+    $objs = @(& $nj -C $bdir -f build-Release.ninja -t targets all 2>$null |
+              ForEach-Object { if ($_ -match '^(external_app[\\/]CMakeFiles[\\/]v1\.dir[\\/]Release[\\/][^:]*\.obj):') { $Matches[1] } })
+    if (-not $objs.Count) { Log "$($tr.Name): its v1.exe is running -- skipped (no object list)"; return }
+    $vc = "${env:ProgramFiles}\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat"
+    if (-not (Test-Path $vc)) { Log "$($tr.Name): its v1.exe is running -- skipped (no vcvars64)"; return }
+    $w0 = Get-Date
+    while ((Get-CimInstance Win32_Process -Filter "Name='ninja.exe'" -ErrorAction SilentlyContinue) -and ((Get-Date) - $w0).TotalMinutes -lt 10) { Start-Sleep -Seconds 3 }
+    $j = [Math]::Max(1, [int]([Environment]::ProcessorCount / 2))
+    $bat = "$eng\build\autobuild.compile.bat"
+    Set-Content -Path $bat -Encoding ascii -Value @(
+        '@echo off',
+        "call `"$vc`" >nul 2>nul",
+        "cd /d `"$bdir`"",
+        "`"$nj`" -j $j -f build-Release.ninja $($objs -join ' ')",
+        'exit /b %errorlevel%')
+    $out = "$eng\build\autobuild.compile.txt"
+    $b0 = Get-Date
+    $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList '/c', "`"$bat`"" -WorkingDirectory $bdir -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+    $null = $p.Handle
+    try { $p.PriorityClass = 'Idle' } catch {}
+    # (ninja and the compilers it starts inherit the priority class from cmd)
+    $p.WaitForExit()
+    $secs = [int]((Get-Date) - $b0).TotalSeconds
+    if ($p.ExitCode -eq 0) { Log "$($tr.Name): its v1.exe is running -- compiled in $secs s (idle, -j $j); the link waits for the launch" }
+    else {
+        $err = (Select-String -Path $out -Pattern ': error|error:|FAILED' -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { $_.Line.Trim() }) -join ' | '
+        Log "$($tr.Name): its v1.exe is running -- compile FAILED (exit $($p.ExitCode), $secs s) $err"
+    }
+}
+
 $src = NewestSourceTicks
 if ((Stale $src).Count -eq 0 -and (ColdTrees).Count -eq 0) { exit 0 }
 
@@ -110,6 +148,7 @@ if (-not (TakeLock)) {
 }
 
 $failed = @()
+$compiledAt = @{}
 try {
     for ($round = 0; $round -lt 10; ++$round) {
         # debounce: the newest source file must be 8 s old (give up waiting after 5 min)
@@ -121,7 +160,11 @@ try {
         $failed = @()
         foreach ($tr in $todo) {
             $procs = @(Get-CimInstance Win32_Process -Filter "Name='v1.exe' or Name='blink.exe' or Name='ninja.exe'" -ErrorAction SilentlyContinue)
-            if ($procs | Where-Object { $_.Name -eq 'v1.exe' -and $_.ExecutablePath -eq $tr.Exe }) { Log "$($tr.Name): its v1.exe is running -- skipped"; continue }
+            if ($procs | Where-Object { $_.Name -eq 'v1.exe' -and $_.ExecutablePath -eq $tr.Exe }) {
+                if ($tr.Live) { Log "$($tr.Name): its v1.exe is running -- skipped" }
+                elseif ($compiledAt[$tr.Name] -ne $src) { CompileOnly $tr; $compiledAt[$tr.Name] = $src }   # (once a source state)
+                continue
+            }
             if ($tr.Live -and ($procs | Where-Object { $_.Name -eq 'blink.exe' })) { Log "$($tr.Name): blink is running (it reloads edits itself) -- skipped"; continue }
             $w0 = Get-Date
             while ((Get-CimInstance Win32_Process -Filter "Name='ninja.exe'" -ErrorAction SilentlyContinue) -and ((Get-Date) - $w0).TotalMinutes -lt 10) { Start-Sleep -Seconds 3 }

@@ -29,6 +29,34 @@ void World::creditAbsorbed(int slot) {
         const HeldModel &wm = flyers_[size_t(webSilkModel_)];
         if (wm.ids.size() > 1 && wm.matBase == d.matBase && wm.ids[1] != mat::AIR) silkId = wm.ids[1];
     }
+    // A TREE'S FOLIAGE BY ITS COLOUR (user 2026-10-14: "the foilage voxels on trees should count towards the foilage voxel
+    // count in the e menu"): the streamed trees are flyer models, minted NOT as conifers (addFlyerModel -- an animal's
+    // green is no leaf), so palette.isFoliage is false on every crown and every leaf went to the wood (a save read wood
+    // 187525, leaves 0). The flag stays as it is -- the felling reads it (the collider, the sever, the shatter's seeds);
+    // only the memory asks the colour, by forModelColor's own rule: green-dominant, or a petal. A private entry (the
+    // piece's table, d.matBase) is read off the model that owns that table.
+    uint8_t leafId[256] = {};
+    if (kind == kVkWood && !d.vox.empty()) {
+        const HeldModel *own = nullptr;
+        if (d.matBase != 0u)
+            for (const HeldModel &fm : flyers_)
+                if (fm.matBase == d.matBase) { own = &fm; break; }
+        for (int id = 1; id < 256; ++id) {
+            bool leaf = palette.isFoliage(uint8_t(id)) || palette.isBlossom(uint8_t(id));
+            bool priv = false;
+            if (own)
+                for (const auto &pe : own->priv)
+                    if (pe.first == uint8_t(id)) {
+                        const Vec3 &a = pe.second.albedo;   // (linear: the channels keep their order)
+                        leaf = a.y > a.x && a.y > a.z;
+                        priv = true;
+                        break;
+                    }
+            std::array<uint8_t, 3> c{};
+            if (!priv && !leaf && palette.authoredColor(uint8_t(id), &c)) leaf = c[1] > c[0] && c[1] > c[2];
+            leafId[id] = leaf ? 1u : 0u;
+        }
+    }
     if (!d.vox.empty()) {
         for (const uint8_t m : d.vox) {
             if (m == mat::AIR) continue;
@@ -37,7 +65,7 @@ void World::creditAbsorbed(int slot) {
                 continue;
             }
             int k = kind;
-            if (kind == kVkWood && palette.isFoliage(m)) k = kVkLeaves;
+            if (kind == kVkWood && leafId[m]) k = kVkLeaves;
             else if (kind == kVkDirt) k = isSand(m) ? kVkSand : isSnow(m) ? kVkSnow : kVkDirt;
             ++n[k];
         }

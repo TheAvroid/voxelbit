@@ -12,6 +12,7 @@
 //
 // The BODIES only. World is declared in world/world.h.
 // ---------------------------------------------------------------------------
+#include <future>
 #include "world/world.h"
 
 namespace v2 {
@@ -95,7 +96,11 @@ void World::groundPatch(int16_t *out, int n, int i0, int j0, int step, int ri0, 
     };
     const int ci0 = lo(ri0, i0), ci1 = hi(ri1, i0);
     const int cj0 = lo(rj0, j0), cj1 = hi(rj1, j0);
-    for (int j = cj0; j <= cj1; ++j)
+    // ROWS ON EVERY CORE (2026-10-14 optimisation pass: a rebuild was 4-5 ms on the frame, every few metres walked -- the
+    // "physics" hitch): each sample is its own column's answer (the streamed ground's nearColumn and the boulders'
+    // snapshot, both any-thread), so bands of rows run at once and write their own rows -- the same heights, sooner
+    auto rows = [&](int ja, int jb) {
+        for (int j = ja; j <= jb; ++j)
         for (int i = ci0; i <= ci1; ++i) {
             int h = terrain.bodyGroundTopVox ? terrain.bodyGroundTopVox(i0 + i * step, j0 + j * step)   // (a body's)
                     : terrain.groundTopVox   ? terrain.groundTopVox(i0 + i * step, j0 + j * step)
@@ -111,6 +116,22 @@ void World::groundPatch(int16_t *out, int n, int i0, int j0, int step, int ri0, 
             }
             out[size_t(i) + size_t(j) * size_t(n)] = int16_t(std::clamp(h, int(INT16_MIN), int(INT16_MAX)));
         }
+    };
+    const int nRows = cj1 - cj0 + 1, nCols = ci1 - ci0 + 1;
+    if (nRows <= 0 || nCols <= 0) return;
+    const int tasks = (nRows * nCols >= 4000) ? std::min(8, std::max(1, nRows / 8)) : 1;
+    if (tasks == 1) {
+        rows(cj0, cj1);
+        return;
+    }
+    std::vector<std::future<void>> fs;
+    const int per = (nRows + tasks - 1) / tasks;
+    for (int t = 1; t < tasks; ++t) {
+        const int ja = cj0 + t * per, jb = std::min(cj1, ja + per - 1);
+        if (ja <= jb) fs.push_back(std::async(std::launch::async, rows, ja, jb));
+    }
+    rows(cj0, std::min(cj1, cj0 + per - 1));
+    for (auto &f : fs) f.get();
 }
 
 int World::dropScatterUndermined(Physics &ph, const Vec3 &at, float radiusM, double nowMs) {

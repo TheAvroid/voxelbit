@@ -919,7 +919,10 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             float2 sl;
             float foam;
             const float shoal = smoothShoal(float(wv) * gClipLevel[0].y);
-            const float fp = h.t * groundConeCamera();
+            // THE RAY'S OWN FOOTPRINT (the 10-14 perf pass: the normal was 0.7 ms of the shore's trace): a bounce
+            // meeting the water reads it at the bounce's cone, as its walk does -- the chop and the ripples it could
+            // never resolve drop out, as they do for a far pixel; the camera's ray still reads every wave
+            const float fp = h.t * (gWalkCamRay ? groundConeCamera() : groundConeBounce());
             smoothEta(h.p.xz, fp, sl, foam);
             // THE RIPPLES UNDER THE CHOP (normal only): a JONSWAP lake under-counts the 5-40 cm
             // waves that make a glitter path, so the chop's slopes are read again at 1/3.7 of

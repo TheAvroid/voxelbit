@@ -316,7 +316,9 @@ void main(uint3 tid: SV_DispatchThreadID)
     float3 gAlbedo = float3(0.0f), gSpecular = float3(0.0f), gNormal = -primaryDir;
     float gRough = 1.0f, gViewZ = 0.0f;
     bool specularBounce = true; // the camera ray itself carries no light pdf
+    bool viewChain = true;      // no diffuse bounce yet: what this segment shows is the EYE's (the shafts below)
     gSharpUnderwater = true;    // (each path starts as the eye -- see TraceRadiance)
+    gViewWaterRay = false;
     float bsdfPdf = 1.0f;
     // The pdf the DOME sampler would have had for the direction this path is
     // currently travelling, carried forward from the vertex that chose it so
@@ -810,6 +812,11 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // infinity and black the whole column out in one frame.
                 const float sinEl = max(gParams.sky.sunDir.y, 0.08f);
                 const bool shafts = waterOn(kWFCaustic) && gParams.sky.sunDir.y > 0.0f;
+                // ...THE EYE'S OWN SEGMENTS ONLY (the 10-14 perf pass: 0.5 ms of the shore's trace): a segment after a
+                // diffuse bounce is indirect light, where no shaft can be told apart -- it takes the web's MEAN weight
+                // (0.45 + 1.75 * E[waterCaustic] = 0.72, measured over the noise), the same exposure without 8 noises
+                const bool shaftsHere = shafts && viewChain;
+                const float kShaftMeanW = 0.72f;
                 float tw = dtW * rng.nextFloat();
                 float3 acc = float3(0.0f);
                 [unroll] for (int ws = 0; ws < kWSteps; ++ws)
@@ -825,8 +832,8 @@ void main(uint3 tid: SV_DispatchThreadID)
                     // makes a shaft fade with depth rather than running to the
                     // bed at full strength.
                     const float3 lightT = exp(waterSigma * -(dBelow / sinEl));
-                    float caW = 1.0f;
-                    if (shafts)
+                    float caW = shafts ? kShaftMeanW : 1.0f;
+                    if (shaftsHere)
                     {
                         // Up the sun to the surface: that is where this sample's
                         // light came through, so that is where to read the web.
@@ -1512,6 +1519,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 if (entering && h.waterTop != 0.0f) waterEntryY = h.waterTop;
                 // ...AND THE VIEW'S OWN SEGMENT TAKES THE TINT FLOOR (see kWaterTintM)
                 if (entering && depth == 0) viewWaterSeg = true;
+                gViewWaterRay = entering && depth == 0 && !camUnder;   // (see TraceRadiance: it ends where the tint has it all)
 
                 // Refract deterministically; total internal reflection keeps
                 // the ray inside, which is the one case that must still bend.
@@ -1847,7 +1855,9 @@ void main(uint3 tid: SV_DispatchThreadID)
         beta *= contrib;
         bsdfPdf = bs.pdf;
         specularBounce = bs.specular;
+        if (!bs.specular) viewChain = false;
         gSharpUnderwater = bs.specular;   // (a diffuse bounce walks a lake coarse -- see TraceRadiance)
+        gViewWaterRay = false;
 
         const float3 wi = fr.toWorld(bs.wi);
         o = offsetRay(h.p, h.ng, wi);

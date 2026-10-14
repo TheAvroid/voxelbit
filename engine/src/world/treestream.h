@@ -475,6 +475,14 @@ struct TreeStream {
     };
     struct BedCand { float d2; uint64_t key; Weed w; };
     std::vector<BedCand> farCands_;                // the far reeds, as the worker last picked them
+    // THE NEAR PICK ON A WORKER TOO (2026-10-14 optimisation pass: seaweed's ~100 k lattice cells and the near reed tiles,
+    // and the whole far list re-diffed with them, were ~11.5 ms on the frame every 4 m walked): the worker lists the near
+    // kinds, the frame only diffs them into the pool; the far beds keep their own map, diffed when the far worker returns,
+    // and the near disc's hole in them is a cheap pass over their slots
+    struct NearPick { std::vector<BedCand> cands; bool holes = false; };
+    std::future<NearPick> nearFuture_;
+    std::unordered_map<uint64_t, int> farAt_;      // a far bed's tile -> its slot
+    double visX_ = 1e30, visZ_ = 1e30;             // where the far beds' hole was last cut
     std::future<std::vector<BedCand>> farFuture_;
     double farCx_ = 1e30, farCz_ = 1e30;
     float farPickT_ = -1e9f;
@@ -497,6 +505,9 @@ struct TreeStream {
     // THE GRASS'S WIND AT A WORLD POINT: the tip's offset (m, x and z) of a plant with hash h --
     // the shared gust (gustAt), its own flutter, the fade by the eye's distance. A blade and a flower alike.
     void grassTip(double wx, double wz, uint32_t h, float *tx, float *tz) const;
+    // THE GRASS'S WAVE, unfaded (grassTip's and the reeds' -- user 2026-10-14: "move the reeds like you move the grass"):
+    // a plant at (wx, wz), hash h, at clock t -- its tip's reach along the wind and across it, metres, for reach A
+    void grassWave(double wx, double wz, uint32_t h, float A, float t, float *along, float *across) const;
     // a tree's or a shrub's lean in the shared gust (along / across the wind, metres a metre)
     void treeLean(double wx, double wz, SwayState &st, float dt, float give, float rock, float *sp, float *along,
                   float *across);

@@ -27,6 +27,15 @@
 // 60 m); a DIFFUSE bounce from under water carries only soft light, and walking it at the camera's cone through every
 // metre of a deep lake was most of the trace 25 m down -- it takes the bounce's cone and 20 m
 static bool gSharpUnderwater = true;
+// THE VIEW'S OWN RAY INTO A LAKE (Trace.cs: the camera's water hit, refracted -- the segment that takes the tint floor,
+// x12 its absorption and more): by kViewWaterM even the clearest water's blue is under 0.2% of what went in, and a miss
+// is drawn as that same water saturated -- so the walk to the bed, and the structure's query, stop there. The deep lake
+// was ~5 ms of the trace at the shore (2026-10-14 optimisation pass), nearly all of it this walk to a bed nobody sees.
+// ...REMOVED (user 2026-10-14, a screenshot: "now you put a weird artifact in the middle of the lakes ... it should be
+// darker in the middle of lakes"): a bed nearer than the cap was seen -- dark, through the water -- and one past it was
+// drawn as the water's own colour, LIGHTER, so every lake wore a pale band along the depth contour where the cap fell and
+// a pale middle inside it. It measured no gain either. The view's ray into a lake looks 60 m again, as before it.
+static bool gViewWaterRay = false;
 static const float kUnderwaterViewM = 60.0f;   // (see traceRadiance; Trace.cs thickens the view to fade by it)
 Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 {
@@ -71,9 +80,33 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // disappears: Proceed() is known to complete in one go, the state machine
     // it would otherwise have to keep for a re-entrant traversal is gone, and
     // the registers that state machine occupied go back to the shader.
+    // THE CAMERA WALKS THE GROUND FIRST (2026-10-14 optimisation pass, "lossless fps"): the structure's query ran to
+    // infinity -- through the hill the ray had already met, out to every tree behind it -- and only then did the walk
+    // find the ground a few metres off. Walked first, the ground's distance bounds the query: the same nearest hit,
+    // most of a pixel's traversal never done. (A ray the structure meets nearer still wins; a walk that meets
+    // nothing leaves the query unbounded, as before.) The camera's own world trace only -- every other ray keeps
+    // the old order, it asks the ground mesh and the lids. kCamGroundFirst false: the old order.
+    // MEASURED AND OFF (interleaved A/B, 2 rounds): the wood 4.0 -> 4.4 ms of trace -- most of its rays meet a tree before
+    // the ground, and walking on to the ground behind it cost more than the bounded query saved; the shore was flat.
+    static const bool kCamGroundFirst = false;
+    bool walkedFirst = false, groundFirst = false;
+    float gfT = 0.0f;
+    float3 gfN = float3(0.0f, 1.0f, 0.0f);
+    int2 gfC = int2(0, 0);
+    int gfL = 0;
+    if (kCamGroundFirst && mask == MASK_WORLD && groundOn() && !(gClip1.w > 1.5f) && !(groundMeshOn() && gClip5.z > 0.0f))
+    {
+        walkedFirst = true;
+        gWalkCamRay = true;
+        groundFirst = traceGround(o, d, ray.TMin, ray.TMax, groundConeCamera(), /*sheets=*/true, gfT, gfN, gfC, gfL,
+                                  gClip5.x * groundConeCamera());
+        if (groundFirst) ray.TMax = gfT;
+    }
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, ray);
     q.Proceed(); // opaque by construction: nothing to run, one call is enough
+    if (walkedFirst && groundFirst && q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+        return groundHit(o, d, gfT, gfN, gfC, gfL, h);
 
     // -- THE GROUND (TraceGround.slang): its columns against whatever the
     // structure found, the nearer one wins. Only for rays that see the world
@@ -84,7 +117,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // so a ray refracted into the water would meet the lid and never the bed
     float wTop;
     const bool wetStart = mask != MASK_WORLD && groundMeshOn() && groundUnderWater(o, wTop, /*waves=*/true);
-    if (groundOn() && (mask & MASK_WORLD) != 0u && !(gClip1.w > 1.5f && mask != MASK_WORLD) &&
+    if (!walkedFirst && groundOn() && (mask & MASK_WORLD) != 0u && !(gClip1.w > 1.5f && mask != MASK_WORLD) &&
         !(groundMeshOn() && mask != MASK_WORLD && !wetStart))   // a bounce traces the ground MESH (groundmesh.h)
     {
         // ...AND FROM UNDER WATER THE MESH IS NOT THE GROUND (user 2026-10-13, a dark straight-edged band in a pond
@@ -110,7 +143,8 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // (UNDER A LAKE only 60 m: past that clear water has taken ~97% of the light, the deep
         // water's own in-scatter is the answer, and a walk to Tahoe's 500 m bed was the cost --
         // the perf pass 2026-10-11)
-        const float tGround = camRay ? min(tB, ray.TMax) : min(tB, wetStart ? (wetSharp ? 60.0f : 20.0f) : kBounceGroundM);
+        const float tGround = camRay ? min(tB, ray.TMax)
+                            : min(tB, wetStart ? (wetSharp ? 60.0f : 20.0f) : kBounceGroundM);
         // THE CAMERA'S BANDS TOO (2026-10-10, the Kebler gate: walking at the mountains its
         // walk was most of a 9 ms trace): a level serves a camera ray only while its column
         // is finer than gClip5.x of the pixel's footprint -- past that the next level out,
