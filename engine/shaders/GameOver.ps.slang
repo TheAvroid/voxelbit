@@ -87,7 +87,9 @@ float4 main(float2 texC: TEXCOORD, float4 posH: SV_POSITION) : SV_TARGET
     // THE CURTAIN: a deep red-black rather than a flat black, so the screen
     // reads as continuous with the red the hurt pass has been painting on the
     // way down rather than as a different effect arriving.
-    const float3 curtain = float3(0.055f, 0.006f, 0.010f);
+    // ...BLACK FOR THE COMPASS'S JUMP (user 2026-10-13: "you made the teleport screen maroon, make it black"): gPad.x
+    // set by drawGameOver when it is the travel's curtain, not a death's
+    const float3 curtain = gPad.x != 0 ? float3(0.0f, 0.0f, 0.0f) : float3(0.055f, 0.006f, 0.010f);
     float3 col = curtain;
     float a = gFade * 0.90f;
 

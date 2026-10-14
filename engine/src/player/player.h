@@ -574,7 +574,9 @@ class Player {
         // the release and by taking off, so a flight always lands you standing
         // and a tap can never accumulate its way to the floor.
         holdT_ = crouching ? holdT_ + dt : 0.0f;
-        const float target = crouching ? (holdT_ >= kProneHold ? 2.0f : 1.0f) : 0.0f;
+        // ...NO PRONE ANY MORE (user 2026-10-13: "get rid of the prone from the player. just have crouch"): holding the
+        // key stays crouched; the prone segment (stanceT_ 1..2) is never aimed at, so nothing below it is reached
+        const float target = crouching ? 1.0f : 0.0f;
         // THE RATE BELONGS TO THE SEGMENT THE EYE IS IN, not to the stance it is
         // heading for: above the crouch line the eye moves at the slow prone
         // rate in both directions, below it at the crouch's.

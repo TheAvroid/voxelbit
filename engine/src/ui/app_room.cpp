@@ -2323,15 +2323,77 @@ void ForestApp::pressButton(int b) {
     } else if (b == 2) {
         openDiscord();
     } else if (b == 3) {
-        // -- THE COMPASS OPENS THE TELEPORT LIST (user 2026-10-07: "when left clicking
-        //    on the compass show the teleport locations") -- the menu goes, as the
-        //    green button puts it away, and the 3D biome list comes up in its place
-        //    (tickTeleport3d); ESC from it comes back here.
-        if (hopPending()) return;
+        // -- THE COMPASS TAKES YOU SOMEWHERE ELSE IN THE PINE FOREST (user 2026-10-13: "when the player clicks on the
+        //    compass, instead of the ui menu, just teleport them somewhere else in the pine forest") -- it opened the 3D
+        //    teleport list (tickTeleport3d, user 2026-10-07) until now. The menu goes, as the green button puts it away;
+        //    the spot is beside a lidar tree well into the wood (pickForestSpawn), kTravelMinM from here at least, and the
+        //    jump is tickTravel's: dark, loaded, put down, light.
+        if (hopPending() || travelT0_ >= 0.0 || deathAtMs_ >= 0.0 || !clip_.ok || world_.levelOn()) return;
         if (menuOpen_) setMenuOpen(false);
         leaveRoom();
         respawnUsed_ = true;
-        biomeMenu_ = true;
+        const float keepX = opt_.camX, keepZ = opt_.camZ, keepYaw = opt_.yaw;   // (the spawn's own: pickForestSpawn writes them)
+        const double hereX = clip_.originX + double(player_.pos.x), hereZ = clip_.originZ + double(player_.pos.z);
+        bool got = false;
+        for (int tries = 0; tries < 8 && !got; ++tries) {
+            if (!pickForestSpawn()) break;
+            const double wx = clip_.originX + double(opt_.camX), wz = clip_.originZ + double(opt_.camZ);
+            if ((wx - hereX) * (wx - hereX) + (wz - hereZ) * (wz - hereZ) < kTravelMinM * kTravelMinM) continue;
+            travelWX_ = wx, travelWZ_ = wz, travelYaw_ = opt_.yaw;
+            got = true;
+        }
+        opt_.camX = keepX, opt_.camZ = keepZ, opt_.yaw = keepYaw;
+        if (!got) return;
+        travelT0_ = simMs_;
+        travelDoneMs_ = -1.0;
+        travelMoved_ = false;
+        travelSettled_ = 0;
+        travelWasFlying_ = player_.fly;
+        std::printf("v2: compass -- off to the wood at (%.0f, %.0f)\n", travelWX_, travelWZ_);
+        std::fflush(stdout);
+    }
+}
+
+float ForestApp::travelFade() const {
+    if (travelT0_ < 0.0) return 0.0f;
+    if (travelDoneMs_ >= 0.0) return float(std::clamp(1.0 - (simMs_ - travelDoneMs_) / kTravelFadeMs, 0.0, 1.0));
+    return float(std::clamp((simMs_ - travelT0_) / kTravelFadeMs, 0.0, 1.0));
+}
+
+void ForestApp::tickTravel() {
+    if (travelT0_ < 0.0) return;
+    const double age = simMs_ - travelT0_;
+    const float lx = float(travelWX_ - clip_.originX), lz = float(travelWZ_ - clip_.originZ);
+    if (travelDoneMs_ < 0.0) {
+        if (!travelMoved_ && age >= kTravelFadeMs) {   // dark now: the view goes ahead, and the wood streams in round it
+            travelMoved_ = true;
+            tracer_.resetHistory();
+        }
+        if (travelMoved_) {   // ...held there, in the air over the spot, until it has loaded (no walking off into nothing)
+            const float gy = clip_.topAt(lx, lz);
+            player_.fly = true;
+            player_.pos = Vec3(lx, gy > -1e29f ? gy + 0.5f : player_.pos.y, lz);
+            player_.vy = 0.0f;
+            pos_ = player_.eyePosition();
+            yaw_ = travelYaw_, pitch_ = 0.0f;
+            // ...and the grass round the eye picked off the new ground (TreeStream::grassReady): the curtain
+            // lifted on a bare disc that filled in at the first step
+            const bool settled = clip_.settled && gmesh_.queued == 0 && trees_.pendingRegions == 0 && trees_.grassReady();
+            travelSettled_ = settled ? travelSettled_ + 1 : 0;
+            if (travelSettled_ >= 10 || age >= kTravelFadeMs + kRespawnCapMs) {
+                player_.fly = travelWasFlying_;
+                if (!player_.fly) player_.placeOnGround(walkWorld(), lx, lz);
+                pos_ = player_.eyePosition();
+                if (physics_.available()) rebuildGroundPatch();
+                tracer_.resetHistory();
+                travelDoneMs_ = simMs_;
+                std::printf("v2: compass -- arrived, the wood loaded in %.1f s (%s)\n", age * 0.001,
+                            travelSettled_ >= 10 ? "settled" : "gave up waiting");
+                std::fflush(stdout);
+            }
+        }
+    } else if (simMs_ - travelDoneMs_ >= kTravelFadeMs) {
+        travelT0_ = travelDoneMs_ = -1.0;   // the curtain is up again
     }
 }
 

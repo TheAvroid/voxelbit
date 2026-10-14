@@ -3863,6 +3863,18 @@ class World {
         *sx = flyers_[size_t(model)].sx, *sy = flyers_[size_t(model)].sy, *sz = flyers_[size_t(model)].sz;
         return true;
     }
+    // ...AND THE BOX AS IT IS TURNED, NOT ITS WORLD-AXIS BOUNDS: its middle and its three half axes -- the model's x, up
+    // and z, each carried through the instance's turn and scale (the player's collision with the life rides a deer's
+    // own length, not the square round a deer standing at 45 degrees -- ForestApp::walkWorldWithLife)
+    bool flyerAxes(int slot, Vec3 *mid, Vec3 ax[3]) const {
+        float m[9], t[3];
+        if (!flyerTransform(slot, m, t)) return false;
+        const HeldModel &fm = flyers_[size_t(flyerModel_[size_t(slot)])];
+        const float h[3] = {0.5f * float(fm.sx) * VOXEL_M, 0.5f * float(fm.sy) * VOXEL_M, 0.5f * float(fm.sz) * VOXEL_M};
+        for (int c = 0; c < 3; ++c) ax[c] = Vec3(m[0 + c] * h[c], m[3 + c] * h[c], m[6 + c] * h[c]);
+        if (mid) *mid = flyerMid_[size_t(slot)];
+        return true;
+    }
     bool flyerBox(int slot, Vec3 *mid, Vec3 *half) const {
         if (slot < 0 || slot >= kFlyerInstances || flyerBase_ < 0) return false;
         const size_t idx = size_t(flyerBase_ + slot);
@@ -5635,6 +5647,13 @@ class World {
     // entries) as a FELLED body where its slot drew it -- corner (tx, tz) LOCAL, bottom baseY, quarter turn `turn` --
     // that breaks at once (Debris::breakNow) into a tree's loot pieces. False if there was no room.
     bool shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, double nowMs);
+    // ...AND A BEEHIVE RIDES ITS FALLING TREE (user 2026-10-14: "when knocking over a tree with a beehive, the beehive
+    // just floats and does not go with the tree"): the hive's voxels as a body where its slot drew it (as shatterWeb),
+    // out of the solver and posed every frame with the felled body in debris slot `rideOn` (updateDebris) -- until that
+    // body comes apart or goes, when the hive is let go at the speed it was moving and falls and breaks as any felled body
+    bool rideHive(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, int rideOn,
+                  double nowMs);
+    bool stepRide(Physics &ph, int slot, double nowMs);   // updateDebris: true while it is still on (posed this frame)
     // ...WITH A TEXTURE (user 2026-10-12: "can you give the meat chunks more texture"): kMeatShades shades of meat on
     // one table -- the marbling a piece's voxels are dealt from (spawnCorpsePiece); false if the swatch is missing
     static constexpr int kMeatShades = 5;
@@ -7611,6 +7630,8 @@ class World {
         std::function<bool(int kind, VoxModel *out)> regen;
         std::function<void(int handle, int model)> setModel;
         std::function<void(int handle)> felled;    // gone from the band and the walk
+        // ...its BEEHIVE onto the falling body `bodySlot`, if it hung above the stump (TreeStream::toppleHive)
+        std::function<void(int handle, int bodySlot, float stumpTopM, Physics &ph, double nowMs)> toppleHive;
         std::function<void(int handle, float topM)> setTrunkTop;   // its trunk collider, metres over its base
         // A WORKED BOULDER'S COLUMN TOPS (user 2026-10-13: "clean up the physics on the rocks"): after every cut, its
         // own voxels' tops (x + z * sx, voxels over its base; 0 an empty column) -- the walk and a body's ground read
@@ -10071,6 +10092,13 @@ class World {
         // and the stump is the one body in the game the player never watched
         // fall -- there is nothing for it to be consistent WITH.
         bool breakNow = false;
+        // RIDING another body (World::rideHive): its slot, its birth stamp and its PhysX handle when this was put on it
+        // (all three must still hold, or the ride is over), and where this sits in its frame; rideVel is the speed it
+        // had last frame, which it keeps when it is let go
+        int rideOn = -1, ridePhys = -1;
+        double rideGen = 0.0;
+        Vec3 rideRel{0, 0, 0}, rideVel{0, 0, 0};
+        float rideQ[4] = {0, 0, 0, 1};
         // ...AND WHETHER IT HAS BEEN ALLOWED TO SLEEP YET. A piece is born
         // unsleepable on purpose -- see Physics::allowSleep -- and is handed
         // the threshold once, when it is old enough that nobody is waiting to

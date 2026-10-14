@@ -125,7 +125,7 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDif
     // dropped the light entirely, so walking up to a pendant turned it off. It
     // is the one place there is certainly nothing between you and the filament,
     // so the occlusion test is what gets skipped, not the light.
-    if (tmax > 0.0f && traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, tmax, inWater))
+    if (tmax > 0.0f && traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, tmax, inWater, -1.0f, heldSkip(h)))
         return;
 
     const float r = gParams.bulbRadius;
@@ -184,7 +184,7 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         if (pdf <= 0.0f || (isBlack(fD) && isBlack(fS)))
             continue;
 
-        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater))
+        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater, -1.0f, heldSkip(h)))
             continue;
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);
@@ -349,7 +349,7 @@ void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         // THE SKY'S RAY ASKS THE GROUND MESH, NOT THE COLUMNS (2026-10-10, the Kebler
         // gate: these go every way there is, and their 2 m of exact column walk was ~2 ms
         // a frame) -- the sun's rays keep the 10 cm contact shadow (gClip5.w: V2_GROUND_SKYSOFT)
-        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater, gClip5.w))
+        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater, gClip5.w, heldSkip(h)))
             continue;
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);

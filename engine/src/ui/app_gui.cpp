@@ -208,8 +208,15 @@ void ForestApp::onGuiRender(Gui *pGui) {
         Gui::Window cw(pGui, "frame cap##v2", {0, 0}, {0, 0}, kBare);
         px3Font face(px3_);
         ImGui::SetWindowFontScale(style.scale);
-        const ImVec2 sz = ImGui::GetWindowSize();
-        ImGui::SetWindowPos(ImVec2(floorf((fbW - sz.x) * 0.5f), floorf((fbH - sz.y) * 0.5f)));
+        // ...CENTRED ONCE, THEN WHERE YOU PUT IT (user 2026-10-13: "let me move around the dlss bar in the y settings"):
+        // the middle for its first frames this session (an auto-sized window has no size on its very first), and from
+        // then on ImGui's own drag -- by the panel's edge round the row
+        static int yPanelFrames = 0;
+        if (yPanelFrames < 3) {
+            ++yPanelFrames;
+            const ImVec2 sz = ImGui::GetWindowSize();
+            ImGui::SetWindowPos(ImVec2(floorf((fbW - sz.x) * 0.5f), floorf((fbH - sz.y) * 0.5f)));
+        }
         // THE FRAME CAP ROW IS GONE (user 2026-10-13: "remove frame cap from y") -- off, unsaved; --fps-cap N at launch
         // is the one way to set it now. The DLSS mode stays.
         dlssModeRow(cw, opt_.dlssQuality, opt_.dlssQualityPicked, tracer_);   // ...and the DLSS mode -- see dlssModeRow
@@ -421,6 +428,10 @@ void ForestApp::onGuiRender(Gui *pGui) {
                 moved |= hw.slider("  arrow across", arrowWant_.across, -12, 12);
                 moved |= hw.slider("  arrow along", arrowWant_.along, -12, 12);
                 moved |= hw.slider("  arrow up", arrowWant_.up, -12, 12);
+                // quarter turns: about the bow's width (tips it up and down), down the shaft (rolls it), and upright
+                moved |= hw.slider("  arrow tilt", arrowWant_.turn[0], 0, 3);
+                moved |= hw.slider("  arrow roll", arrowWant_.turn[1], 0, 3);
+                moved |= hw.slider("  arrow spin", arrowWant_.turn[2], 0, 3);
                 if (moved) arrowDirty_ = true;
             }
             // COPY, NOT SAVE. The bake writes defaults.h and this pose is
@@ -434,9 +445,10 @@ void ForestApp::onGuiRender(Gui *pGui) {
                                   held_.pose().scale);
                 poseCopied_ = std::string(held_.name()) + "  " + poseCopied_;
                 if (held_.holdingBow())
-                    poseCopied_ += fmt("   arrow +{ %d, %d, %d } voxels on every frame",
+                    poseCopied_ += fmt("   arrow +{ %d, %d, %d } voxels on every frame, turned +{ %d, %d, %d } quarters",
                                        held_.arrow().across, held_.arrow().along,
-                                       held_.arrow().up);
+                                       held_.arrow().up, held_.arrow().turn[0], held_.arrow().turn[1],
+                                       held_.arrow().turn[2]);
                 std::printf("v2: held pose %s\n", poseCopied_.c_str());
                 std::fflush(stdout);
                 ImGui::SetClipboardText(poseCopied_.c_str());

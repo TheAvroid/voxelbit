@@ -19,6 +19,7 @@
 #include "world/world_wind.h"   // TreeStream::sway reads the Flow wind
 
 #include <atomic>
+#include <future>
 #include <climits>
 #include <cstdint>
 #include <map>
@@ -230,6 +231,21 @@ struct TreeStream {
     Falcor::float4 grassUpdate(ClipGround &ground, const Vec3 &eye, World &world, const Vec3 &prevailing, float dt,
                                bool on);
     int grassBlades = 0;   // instanced now
+    // -- SEAWEED ON THE LAKES' BEDS (user 2026-10-14: "add seaweed to the water" -> "make the seaweed start on the floor
+    //    of the lakes and grow upwards. give it foilage sway as well") -------------------------------------------------
+    // Lidar cannot see under water (the vegetation-from-lidar rule's own exception), so the next measured thing places
+    // it: the bed's DEPTH. Within kWeedR of the eye, on a kWeedCellM lattice, a clump stands where level 0's column is a
+    // lake kWeedMinM..kWeedMaxM deep (the sunlit shelf weed grows on), in ~7 m patches (a hash noise), on the bed, never
+    // reaching nearer than 0.3 m to the surface. One of plantgen's plSeaweed clumps per site (kWeedVariants by height);
+    // the SEAWEED POOL holds them. It leans from its holdfast in the shared gust, slower and further than a shrub (sway
+    // true: the [L] wind box). Once a frame, before sway(); `on` false (the water off) clears it.
+    void weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, float dt, bool on, bool sway);
+    int weedPlants = 0;   // standing now
+    // ...AND WHETHER THE DISC IS WHOLE (2026-10-14, user: "when teleporting ... the grass isnt generated in, and
+    // then generates in in front of me"): a pick made before level 0 stood under the disc found no columns there,
+    // and the walk leaves the disc's blades to the pool -- bare ground until the eye walked 1.5 m. A disc with
+    // holes is picked again (4 a second) until it is whole; the teleport's curtain waits on this.
+    bool grassReady() const { return !grassLive_ || !grassHoles_; }
     // is a body of radius bodyM at WORLD (wx, wz) inside a trunk (the scripted walk)
     bool trunkAt(double wx, double wz, float bodyM) const;
     // -- THE TREES YOU WORK (user 2026-10-11: "import the chunking mechanics from the axe, pick, etc.
@@ -250,6 +266,7 @@ struct TreeStream {
         int32_t i = -1;
         bool felled = false;
         std::vector<uint32_t> removed;
+        bool hiveOff = false;   // (Worked::hiveOff) -- saved as "H" for a cut tree
     };
     void savedWork(World &world, std::vector<SavedWork> *out);
     void restoreWork(std::vector<SavedWork> &&w);
@@ -258,6 +275,12 @@ struct TreeStream {
     bool regenVoxels(int kind, VoxModel *out) const;   // the kind's voxels again (pinegen / birchgen)
     void setTreeModel(World &world, int handle, int model);
     void fellStreamed(World &world, int handle);
+    // -- THE BEEHIVE GOES WITH ITS TREE (user 2026-10-14: "when knocking over a tree with a beehive, the beehive just
+    //    floats and does not go with the tree") -- a fell that leaves a stump never called fellStreamed, so the hive
+    //    hung on in the air. A hive above the stump's top (stumpTopM: metres over the model's base) is taken off its
+    //    slot and made a body that RIDES the falling tree's body `bodySlot` (World::rideHive) until that comes apart;
+    //    one on the stump stays.
+    void toppleHive(World &world, Physics &ph, int handle, int bodySlot, float stumpTopM, double nowMs);
     // -- the measure (the app prints it with the clipmap's)
     int activeRegions = 0, activeTrees = 0, slotsUsed = 0, changes = 0;
     int activeShrubs = 0, activeFlowers = 0, activeRocks = 0, activeMushrooms = 0;
@@ -298,6 +321,8 @@ struct TreeStream {
     static constexpr float kWebBarkMinM = 0.12f, kWebBarkMaxM = 0.8f;
     int webKind_ = -1, webSilk_ = 0;              // its kinds_ index, its silk voxels (loadModels)
     VoxModel webVox_;                             // its voxels, kept (regenVoxels, genKind 4)
+    VoxModel hiveVox_;                            // the beehive's voxels, kept (toppleHive: it falls with its tree)
+    int hiveKind_ = -1;                           // its kinds_ index (loadModels)
     static int layerOfGroup(int g) {
         return g >= kRockGroup ? kRockL : g >= kMushGroup ? kMushL : g >= kFlowerGroup ? kFlowerL : g >= kShrubGroup ? kShrubL : kTreeL;
     }
@@ -384,7 +409,10 @@ struct TreeStream {
     // 3820x1990 FG off: the 30 m disc cost ~2-2.5 ms, camera trace 6.4 vs 4.5 ms with no sway).
     // V2_GRASS_R=<m> sets a smaller radius for an A/B (the fade scales with it).
     static constexpr int kGrassSlots = 40960;
-    static constexpr int kFrontSlots = kPieceSlots + kGrassSlots;
+    // THE SEAWEED POOL (weedUpdate): [kWeedBase, kWeedBase + kWeedSlots), after the grass
+    static constexpr int kWeedSlots = 65536;   // (the far reed beds and the reeds' pieces, 2026-10-14)
+    static constexpr int kWeedBase = kPieceSlots + kGrassSlots;
+    static constexpr int kFrontSlots = kPieceSlots + kGrassSlots + kWeedSlots;
     static constexpr float kGrassR = 15.0f;        // the swaying disc's radius
     static constexpr float kGrassRecentreM = 1.5f; // ...re-centred when the eye is this far off
     // the sway fades out between these distances from the EYE -- still well inside the disc
@@ -405,6 +433,57 @@ struct TreeStream {
     std::vector<float> grassLx_, grassLz_;
     double grassCx_ = 0.0, grassCz_ = 0.0;   // the disc's centre, WORLD m
     bool grassLive_ = false;
+    bool grassHoles_ = false;   // the last pick met columns level 0 did not hold yet (grassReady)
+    // THE LAKE'S BED (weedUpdate, user 2026-10-14): seaweed, boulders, clams, reeds and cattails, crayfish -- one pool
+    // kBedReedFar (user 2026-10-14: "render the reeds and cattails as far as the trees"): past the near reeds' reach, out
+    // to the trees' radius, one whole reed or cattail on a coarse lattice along the shallows -- picked off any clip level
+    // (ClipGround::texelAny) on a worker every 40 m / 15 s
+    enum BedKind : uint8_t { kBedWeed = 0, kBedBoulder, kBedClam, kBedReed, kBedCray, kBedReedFar, kBedKinds };
+    static constexpr float kWeedR = 40.0f;   // (the seaweed's reach -- each kind's own in weedUpdate's table)
+    static constexpr int kWeedHeights = 10, kWeedSeeds = 3;
+    // ...TALLER IN DEEP WATER (user 2026-10-14: "put seaweed in the deeper lake beds and make it taller"): to 6 m
+    static constexpr int kWeedH[kWeedHeights] = {6, 9, 12, 16, 20, 24, 32, 40, 50, 60};   // voxels
+    int weedModel_[kWeedHeights][kWeedSeeds] = {};
+    static constexpr int kReedModels = 6;   // 0..2 cattails, 3..5 reeds
+    int reedModel_[kReedModels] = {}, reedH_[kReedModels] = {};
+    int clamModel_[3] = {}, crayModel_ = -1;
+    // A NEAR REED IN PIECES (user 2026-10-14: "break the foilage sway on the reeds into multiples peices like the trees"):
+    // each reed / cattail model cut in kReedPieces bands of height, each its own model and slot, stacked; the sway bends
+    // them -- each band leans more than the one under it and rides on its top
+    static constexpr int kReedPieces = 3;
+    int reedBed_[2][2][2] = {};   // the far beds: [cattail][dense][seed] (plReedBed)
+    int reedPiece_[kReedModels][kReedPieces] = {}, reedPieceZ0_[kReedModels][kReedPieces] = {}, reedPieceH_[kReedModels][kReedPieces] = {};
+    std::vector<int> bedBoulders_;   // kinds_ of the boulder library small enough to lie in the shallows
+    bool weedModels_ = false, weedLive_ = false, weedHoles_ = false;
+    struct Weed {
+        double wx = 0, wz = 0;   // its middle, WORLD m
+        float h = 0;             // its height, m (0: a free slot)
+        uint32_t hash = 0;
+        uint8_t kind = kBedWeed;
+        int model = -1, sx = 1, sz = 1;   // its model and footprint (voxels, world x / z, unturned)
+        float y = 0;                      // its foot, LOCAL m
+        uint8_t piece = 0;    // a near reed's band (0 the foot)
+        float pz0 = 0, ph = 0;  // ...its foot over the reed's, and its height, m
+        // a crayfish's walk
+        double homeX = 0, homeZ = 0;
+        uint8_t dir = 0;
+        float timer = 0;
+        bool walking = false;
+    };
+    struct BedCand { float d2; uint64_t key; Weed w; };
+    std::vector<BedCand> farCands_;                // the far reeds, as the worker last picked them
+    std::future<std::vector<BedCand>> farFuture_;
+    double farCx_ = 1e30, farCz_ = 1e30;
+    float farPickT_ = -1e9f;
+    std::vector<Weed> weeds_;                      // pool slot kWeedBase + i
+    std::unordered_map<uint64_t, int> weedAt_;     // a lattice site (its kind in the top byte) -> its slot
+    std::vector<int> weedFree_;
+    std::vector<int> weedSlots_;
+    std::vector<float> weedLx_, weedLz_, weedOx_, weedOz_;
+    double weedCx_ = 0.0, weedCz_ = 0.0;
+    float weedClock_ = 0.0f, weedPickT_ = -1.0f;
+    void loadWeedModels(World &world);
+    void placeWeed(int i, double originX, double originZ);   // its slot from its state
     float grassR_ = 0.0f;   // the disc's radius (kGrassR, or less if the pool filled)
     float grassAcross_ = 0.0f;   // the wave's offset across the wind, carried over re-centres
     float grassPickT_ = -1.0f, grassClock_ = 0.0f, grassTravel_ = 0.0f, grassHx_ = 1.0f, grassHz_ = 0.0f;
@@ -542,6 +621,7 @@ struct TreeStream {
         // walk's snapshot (RockNear) holds it and is read off the main thread while worked_ may grow
         std::shared_ptr<const std::vector<int16_t>> colTop;
         uint32_t rev = 0;              // bumped by each new colTop (rockSignature: the ground patch re-samples)
+        bool hiveOff = false;          // its top came down with the BEEHIVE on it (toppleHive): the hive is not drawn again
         bool snow = false;             // first hit wearing its SNOW-DRESSED copy (snowModel_): it is regrown so
     };
     std::vector<Worked> worked_;          // by handle
@@ -554,6 +634,14 @@ struct TreeStream {
         if (w != workedOf_.end()) return worked_[size_t(w->second)].felled;
         const auto p = pendingWork_.find(id);
         return p != pendingWork_.end() && p->second.felled;
+    }
+    // ...and is its BEEHIVE gone: its tree's, or the top it hung on came down (toppleHive)
+    bool hiveGone(const TreeId &id) const {
+        if (treeGone(id)) return true;
+        const auto w = workedOf_.find(id);
+        if (w != workedOf_.end()) return worked_[size_t(w->second)].hiveOff;
+        const auto p = pendingWork_.find(id);
+        return p != pendingWork_.end() && p->second.hiveOff;
     }
     // ...and the generic part of fill for a slot that has no handle: a saved one made real (true: the slot is empty)
     bool fillSaved(int slot, const TreeId &id, int kind);

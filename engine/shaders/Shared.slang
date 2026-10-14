@@ -300,7 +300,7 @@ static const uint MASK_HELD = 0x02;
 // ...and the ground mesh (world/groundmesh.h): every ray but the camera's
 // MASK_WORLD trace sees it, so the camera keeps the exact 10 cm columns
 static const uint MASK_GROUND = 0x04;
-// the player's body in first person: shadow and bounce rays (0xFF) meet it, the camera's (MASK_WORLD) does not
+// the player's body in first person: SHADOW rays meet it; the camera's (MASK_WORLD) and, since 2026-10-14, the bounces do not
 static const uint MASK_SHADOW = 0x08;
 
 // ---------------------------------------------------------------------------

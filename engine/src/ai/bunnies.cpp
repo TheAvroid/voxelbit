@@ -813,21 +813,9 @@ static bool chargesAtOnce(int kind) {
 bool Bunnies::provoke(int i) {
     if (i < 0 || i >= int(marchers_.size()) || !marchers_[size_t(i)].live) return false;
     bool roused = false;
-    // A MOOSE HIT FROM FURTHER THAN kMooseHuntM RUNS (user 2026-10-12) -- as a hit deer bolts -- rather than turning
-    // on you; hit from closer, it comes, as below
-    {
-        March &d = marchers_[size_t(i)];
-        const float dx = d.x - gLifePlayer.x, dz = d.z - gLifePlayer.z;
-        if (d.kind == kMarchMoose && dx * dx + dz * dz > kMooseHuntM * kMooseHuntM) {
-            d.woundedUntil = clock_ + kDeerWoundSec;
-            d.angryUntil = 0.0f;
-            d.alertT = 0.0f;
-            d.alertCool = clock_ + 15.0f;
-            d.restT = 0.0f;
-            d.seek = false;
-            return false;
-        }
-    }
+    // A HIT MOOSE HUNTS YOU, from however far it was hit (user 2026-10-13: "the moose is running away when hit with a
+    // bullet. the moose should hunt the player") -- it ran from a hit past kMooseHuntM since 10-12, which a rifle round
+    // always is; now it comes as below, and chases to kMooseChaseM (stepSkunk)
     // A HIT DEER BOLTS -- at once, no freeze and stare first: it has
     // already found out what is there.
     {

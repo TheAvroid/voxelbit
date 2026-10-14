@@ -223,6 +223,7 @@ target_sources(v1 PRIVATE
 
     shaders/CaptureNv12.cs.slang
     shaders/PreviewNv12.cs.slang
+    shaders/EditComposite.cs.slang
 )
 
 # ---------------------------------------------------------------------------

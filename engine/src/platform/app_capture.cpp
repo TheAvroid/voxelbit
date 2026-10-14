@@ -58,8 +58,19 @@ bool ForestApp::editorKey(const KeyboardEvent &e) {
     case Input::Key::Space: videoEdit_.togglePlay(); break;
     case Input::Key::Left: videoEdit_.step(-1); break;
     case Input::Key::Right: videoEdit_.step(1); break;
-    case Input::Key::Del:
-    case Input::Key::Backspace: videoEdit_.deleteSelected(); break;
+    // Del closes the gap (ripple), Backspace leaves it (lift) -- Resolve's pair; B or ctrl+B is its blade
+    case Input::Key::Del: videoEdit_.deleteSelected(); break;
+    case Input::Key::Backspace: videoEdit_.liftSelected(); break;
+    case Input::Key::B: videoEdit_.cut(); break;
+    case Input::Key::Z:
+        if (e.hasModifier(Input::Modifier::Ctrl)) {
+            if (e.hasModifier(Input::Modifier::Shift)) videoEdit_.redo();
+            else videoEdit_.undo();
+        }
+        break;
+    case Input::Key::Y:
+        if (e.hasModifier(Input::Modifier::Ctrl)) videoEdit_.redo();
+        break;
     // TAB+R STILL RECORDS. The panel goes and the next take starts,
     // so the key that made this take is the key that makes the next one.
     // (Plain R is the reload now -- see onKeyEvent.)
@@ -252,6 +263,14 @@ bool ForestApp::loose(float draw) {
     const float l = sqrtf(maxf(1e-8f, lengthSq(v)));
     v = v * (kArrowSpeed * k / l);
     v.y += kArrowUp * k;
+    // POINT BLANK (user 2026-10-14: "when I shot a bear with an arrow, it didnt seem to register"): the shaft leaves
+    // kArrowLaunchM out from the eye, and a bear biting you has its head nearer than that -- the flight began inside
+    // or past it and never crossed its voxels. What stands between the eye and the launch point takes the shot.
+    if (const int hit = arrowKill(pos_, from); hit != -1) {
+        std::printf("v2: arrow away  draw %.2f  -- point blank, %s\n", double(k), hit == -2 ? "a kill" : "a hit");
+        std::fflush(stdout);
+        return true;
+    }
     arrows_.launch(from, v);
     if (true) {
         std::printf("v2: arrow away  draw %.2f  %.1f m/s\n", double(k),
@@ -354,7 +373,7 @@ bool ForestApp::processInput(float dt) {
         const float a = 0.35f * loopT * (1.0f - 0.006f * loopT > 0.4f ? 1.0f - 0.006f * loopT : 0.4f);
         move = Vec3(cosf(a), 0.0f, sinf(a));
     }
-    player_.update(walkWorld(), move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
+    player_.update(walkWorldWithLife(), move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
                    dead ? false : down, dead ? false : crouch, dt);
     // THE SINK WATCH (user 2026-10-13: "I just sank in the ground full body. I didnt drop out of the world ... I was
     // walking"): standing, and the feet more than 30 cm under the ground DRAWN at their column (level 0's texel) -- one
@@ -503,6 +522,7 @@ bool ForestApp::processInput(float dt) {
         cactT_ = kCactusHurtSec;
     }
     drainVitals();
+    tickTravel();   // the compass's jump (ui/app_room.cpp)
 
     // -- THE GRASS UNDERFOOT ------------------------------------------
     //

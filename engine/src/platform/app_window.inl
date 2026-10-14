@@ -337,6 +337,19 @@
     float respawnYaw_ = 0.0f;
     int respawnSettled_ = 0;
     static constexpr double kRespawnMoveMs = 1000.0, kRespawnCapMs = 15000.0;
+    // THE COMPASS'S JUMP (user 2026-10-13: "when the player clicks on the compass, instead of the ui menu, just teleport
+    // them somewhere else in the pine forest"): pressButton picks a spot in the wood (pickForestSpawn, kTravelMinM off at
+    // least, WORLD metres); tickTravel darkens the screen (the game-over curtain, no words) over kTravelFadeMs, moves the
+    // view there so it streams in -- as the respawn does -- puts the player down once it has settled (or kRespawnCapMs),
+    // and lifts the curtain. travelT0_ < 0: none under way.
+    double travelT0_ = -1.0, travelDoneMs_ = -1.0;
+    double travelWX_ = 0.0, travelWZ_ = 0.0;
+    float travelYaw_ = 0.0f;
+    bool travelMoved_ = false, travelWasFlying_ = false;
+    int travelSettled_ = 0;
+    static constexpr double kTravelFadeMs = 450.0, kTravelMinM = 300.0;
+    void tickTravel();
+    float travelFade() const;
     DayNight clock_;  // owns the sun; sunAz_/sunEl_ are its output
     bool placedTwice_ = false;
     std::vector<Solid> solids_;

@@ -13,39 +13,51 @@
 // its own element (user), rather than one shared card": a header row of pill
 // buttons, the video in its own rounded box sized to the clip ("no letterbox
 // bars (user)"), and a WHITE scrubber box ("white scrubber box (user)") holding
-// play / time / cut / delete over a dark timeline of clips with trim handles.
-// The colours below are its stylesheet's (style-video-editor.css), hex for hex.
+// play / time / cut / delete over a dark timeline. The colours below are its
+// stylesheet's (style-video-editor.css), hex for hex -- except the timeline's
+// accent, which is GOLD (user 2026-10-14: "at the bottom instead of a purple
+// slider, make it gold").
 //
-// THE MODEL IS THAT ENGINE'S TOO. Clips are ranges of the SOURCE take laid on a
-// timeline that is the whole take's length:
+// -- TRACKS, LIKE DAVINCI RESOLVE (user 2026-10-14: "setup a thing in the video
+//    editor to have multiple layers of video and sound like davinci resolve.
+//    make it where I can drag in a sound file or a video file and layer the
+//    video") ----------------------------------------------------------------
 //
-//     cut      splits the clip under the playhead in two
-//     delete   removes the selected clip and leaves its gap on the timeline
-//     handles  trim a clip's edge, clamped inside its neighbours
-//     play     plays the kept clips in order and skips the gaps
-//     export   writes exactly those frames, back to back
+// The timeline is a stack of LANES: video tracks V1, V2 ... above the ruler's
+// middle, sound tracks A1, A2 ... below it, as Resolve draws them. A clip is a
+// range of one MEDIA file laid on one lane:
 //
-// So nothing touches a pixel until export, and every edit is a list operation.
+//     start    where it sits on the timeline        (timeline frames)
+//     len      how long it is                       (timeline frames)
+//     src      how far into its file it begins      (timeline frames)
 //
-// THE MACHINERY IS v7's (git show 99703c1:v7/src/render/videoedit.h), which was
-// the Falcor port of the same panel and was measured before it was removed:
-// frames are decoded BY INDEX -- the recorder writes constant rate, so frame n
-// is at exactly slotPts(n) -- and the export re-encodes them one slot at a time
-// with no clock anywhere. v1's own export note is the reason that matters:
+// The take is media 0, on V1 and A1 with its two halves LINKED (a cut, a move,
+// a trim or a delete takes both). A file dropped on the window from Explorer --
+// or picked with "add file" -- becomes another media: dropped on a lane it goes
+// there at the mouse; anywhere else it goes at the playhead. Either way it never
+// lands on top of a clip already on that lane: it climbs to the next free track,
+// so a video dropped over the take is a LAYER above it. A video file's sound
+// comes in linked on a sound track the same way.
 //
-//     The export replays this recording in real time and captures presented
-//     frames, so any frame the decoder cannot present in time is lost from the
-//     file for good.
+// THE PICTURE IS A COMPOSITE. Each video track decodes its own clip (one worker
+// thread per track, the take's NV12 machinery) into its own float texture, and
+// shaders/EditComposite.cs.slang lays them onto one canvas bottom to top -- each
+// layer fitted to the frame, times its size, at its position and opacity. The
+// higher track wins. The canvas is the preview, the export's source and the
+// snapshot, so what is on screen is what is written. The selected layer can be
+// dragged about on the preview and sized with the wheel.
 //
-// Here the export is not a race: a slow machine makes a slow export, never a
-// file with a frame missing. Three of v7's lessons are load-bearing below and
-// are marked where they apply: the _Srgb preview texture (decodeTo), textures
-// released a tick late (close), and colours pre-linearised (lin).
+// THE SOUND IS A MIX. Every unmuted sound clip is summed, at its volume, into
+// short blocks that are streamed to one XAudio2 voice while playing -- and the
+// picture follows that voice's sample clock, so the two cannot drift. The export
+// writes the same mix, block for frame, on the same integer ruler (sampleOf).
 //
-// AND IT KEEPS THE SOUND, which v7's never had -- that recorder had no audio
-// track. The take's AAC is decoded to PCM once at load, previewed through its
-// own XAudio2 voice, and written into the export frame by frame on the same
-// ruler as the picture, so a cut moves both together.
+// THE MACHINERY IS v7's (git show 99703c1:v7/src/render/videoedit.h): frames are
+// decoded BY INDEX and the export re-encodes them one slot at a time with no
+// clock anywhere, so a slow machine makes a slow export, never a file with a
+// frame missing. When the timeline is plain enough -- every visible clip
+// full-frame, full size, opaque, at the take's size -- the export takes the fast
+// path: the decoder's NV12 straight into the encoder on a thread of its own.
 // ---------------------------------------------------------------------------
 
 #include <Falcor.h>
@@ -54,9 +66,11 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <cmath>
@@ -74,7 +88,7 @@
 namespace vb {
 
 // ---------------------------------------------------------------------------
-// The take's sound, as 48 kHz stereo 16-bit PCM laid on the take's own clock.
+// A file's sound, as 48 kHz stereo 16-bit PCM laid on the file's own clock.
 //
 // NOT decodeToPcm48Stereo, deliberately. That one trims up to 100 ms of
 // "codec padding" off the front of an mp3, which is right for a looping bed and
@@ -82,9 +96,9 @@ namespace vb {
 // would pull every later sound that much ahead of its picture. Samples are
 // placed by their TIMESTAMP instead, so a gap the encoder left stays a gap.
 //
-// False when the take has no audio track, which is normal -- a take made with
+// False when the file has no audio track, which is normal -- a take made with
 // the sound off, or on a machine with no endpoint -- and the editor then simply
-// has nothing to play or to write.
+// has nothing to play or to write for it.
 // ---------------------------------------------------------------------------
 inline bool decodeTakeAudio(const std::string &path, std::vector<int16_t> *out) {
     out->clear();
@@ -146,7 +160,7 @@ inline bool decodeTakeAudio(const std::string &path, std::vector<int16_t> *out) 
 // ---------------------------------------------------------------------------
 class VideoEditor {
   public:
-    // A range of the source take, in source frame numbers. Half open.
+    // A range of the TAKE, in its frame numbers. Half open. (setClips only.)
     struct Clip {
         int64_t in = 0;
         int64_t out = 0;
@@ -162,8 +176,18 @@ class VideoEditor {
         conv_ = conv;
         audio_ = audio;
         nameFor_ = std::move(nameFor);
-        // the preview's NV12 pass, compiled at load: made on first use it cost the editor's first picture ~300 ms
+        // the passes are compiled at load: made on first use the NV12 one cost the editor's first picture ~300 ms
         nv12Pass_ = Falcor::ComputePass::create(device_, "v1/shaders/PreviewNv12.cs.slang", "main");
+        compPass_ = Falcor::ComputePass::create(device_, "v1/shaders/EditComposite.cs.slang", "main");
+        Falcor::Sampler::Desc sd;
+        sd.setFilterMode(Falcor::TextureFilteringMode::Linear, Falcor::TextureFilteringMode::Linear,
+                         Falcor::TextureFilteringMode::Point);
+        sd.setAddressingMode(Falcor::TextureAddressingMode::Clamp, Falcor::TextureAddressingMode::Clamp,
+                             Falcor::TextureAddressingMode::Clamp);
+        sampler_ = device_->createSampler(sd);
+        const float black[4] = {0, 0, 0, 1};
+        dummy_ = device_->createTexture2D(1, 1, Falcor::ResourceFormat::RGBA32Float, 1, 1, black,
+                                          Falcor::ResourceBindFlags::ShaderResource);
     }
 
     // -- A TAKE IS NOT A DOWNLOAD --------------------------------------------
@@ -175,7 +199,8 @@ class VideoEditor {
     // A take recorded for the editor is written under `dir` -- the app's
     // scratch folder, out of the recordings folder -- and is the editor's to
     // throw away: close() deletes it, exported or not. Only export (and
-    // snapshot) put a file where the user keeps them.
+    // snapshot) put a file where the user keeps them. A file brought in by a
+    // drop is the user's own and is never touched.
     void setScratchDir(std::string dir) { scratchDir_ = std::move(dir); }
     bool isScratch(const std::string &path) const {
         return !scratchDir_.empty() && path.compare(0, scratchDir_.size(), scratchDir_) == 0;
@@ -185,6 +210,7 @@ class VideoEditor {
     bool exporting() const { return exp_.active; }
     int64_t frameCount() const { return take_.frames; }
     bool wantsClose() const { return closeRequested_; }
+    bool importing() const { return !imports_.empty() || !pendingDrops_.empty(); }
     // The last file an export or a snapshot wrote -- --edit-test reads it.
     const std::string &lastSaved() const { return lastSaved_; }
 
@@ -200,7 +226,7 @@ class VideoEditor {
     // crash fix rather than tidiness. onGuiRender only BUILDS a draw list --
     // Falcor renders it after onFrameRender returns and resolves each image
     // through `reinterpret_cast<Texture*>(pCmd->TextureId)->getSRV()`. Dropping
-    // the last reference to the preview from inside a draw frees it while a
+    // the last reference to a texture from inside a draw frees it while a
     // queued command still points at it: in v7 the game fell over the moment
     // the close box was clicked. Parking the references in retire_ keeps them
     // alive until the next tick, by which time that list has been consumed.
@@ -223,19 +249,7 @@ class VideoEditor {
     // -----------------------------------------------------------------------
     // Keys, from the app's onKeyEvent -- see there for which.
     // -----------------------------------------------------------------------
-    void togglePlay() {
-        if (exp_.active || clips_.empty()) return;
-        if (playing_) {
-            pause();
-            return;
-        }
-        // v1's vePlay: a playhead sitting in a gap (or at the very end)
-        // starts from the first kept frame rather than doing nothing.
-        if (clipAt(playhead_) < 0 || playhead_ >= clips_.back().out - 1) seek(clips_[0].in);
-        pos_ = double(playhead_);
-        playing_ = true;
-        playClip_ = -1;  // advancePlayback starts the sound on its first tick
-    }
+    void togglePlay();
 
     void step(int d) {
         if (exp_.active) return;
@@ -243,42 +257,31 @@ class VideoEditor {
         seek(playhead_ + d);
     }
 
-    // v1's veSplit: the clip under the playhead becomes two at the playhead.
-    // An edge is not a cut -- it would make a clip of nothing.
-    void cut() {
-        if (exp_.active) return;
-        const int i = clipAt(playhead_);
-        if (i < 0) return;
-        Clip &c = clips_[size_t(i)];
-        if (playhead_ <= c.in || playhead_ >= c.out) return;
-        const Clip right{playhead_, c.out};
-        c.out = playhead_;
-        clips_.insert(clips_.begin() + i + 1, right);
-        sel_ = i + 1;
-    }
-
-    // v1's veDelete, with one difference: the LAST clip cannot go. v1 allowed
-    // it and fell back to "no recording yet", which here would be an editor
-    // with nothing to play and an export button that writes an empty file.
-    void deleteSelected() {
-        if (exp_.active || sel_ < 0 || sel_ >= int(clips_.size()) || clips_.size() <= 1) return;
-        clips_.erase(clips_.begin() + sel_);
-        sel_ = std::min(sel_, int(clips_.size()) - 1);
-        if (clipAt(playhead_) < 0) {
-            pause();
-            seek(clips_[size_t(sel_)].in);
-        }
-    }
+    // The blade: the selected clip (and what is linked to it) splits at the
+    // playhead -- or, with nothing selected under the playhead, every clip the
+    // playhead crosses, on every track, as Resolve's Ctrl+B does.
+    void cut();
+    // Delete: the selected clip goes and the clips after it on its tracks
+    // close up the gap (Resolve's ripple delete) -- so cutting a piece out of
+    // the take still exports the rest back to back. Backspace is a LIFT: the
+    // clip goes and leaves its gap.
+    void deleteSelected() { removeSelected(true); }
+    void liftSelected() { removeSelected(false); }
+    void undo();
+    void redo();
 
     void requestClose() { closeRequested_ = true; }
 
-    // Scripted: keep only these ranges and export, for --edit-test.
-    void setClips(const std::vector<Clip> &c) {
-        if (c.empty()) return;
-        clips_ = c;
-        sel_ = 0;
-        seek(clips_[0].in);
-    }
+    // A file dropped on the window (onDroppedFile). Placed at the next draw,
+    // which knows where the mouse is over the lanes.
+    void dropFile(const std::string &path) { pendingDrops_.push_back(path); }
+    // ...and the same without a mouse: at the playhead, a layer if anything is
+    // under it there. `scale` is the new picture's size (--edit-test's PiP).
+    void importFile(const std::string &path, float scale = 1.0f);
+
+    // Scripted: lay these ranges of the take back to back on V1/A1 and export,
+    // for --edit-test. Other tracks are left as they are.
+    void setClips(const std::vector<Clip> &c);
     void startExportNow() { startExport(); }
     // ...and a drag on the timeline, for --edit-test's scrub (the panel's own Drag::Scrub, without a mouse)
     void testScrubTo(int64_t f) {
@@ -327,61 +330,168 @@ class VideoEditor {
                                                      s2l(float((hex >> 8) & 255) / 255.0f),
                                                      s2l(float(hex & 255) / 255.0f), alin(a)));
     }
+    // THE GOLD (user 2026-10-14): the playhead, the handles, the selection. The
+    // pills' own hover gold (0xd2a453 / 0xffd76a) is the same family.
+    static constexpr uint32_t kGold = 0xf2b632;
+    static constexpr uint32_t kGoldLight = 0xffd76a;
+    static constexpr uint32_t kGoldDeep = 0xd2a453;
+
+    // ── the media and the clips ───────────────────────────────────────────
+    static constexpr int kMaxTracks = 8;   // of each kind
+    static constexpr int kPeakSamples = 480;   // one waveform peak per 10 ms
+
+    // The filmstrip of one video file (user 2026-09-27: "the video is very
+    // blurry ... zoom out of the video in the slider"): whole frames at the
+    // strip's height, kStripFrames of them spread through the file, box-
+    // filtered (not point-sampled) down to kStripH rows on a below-normal
+    // thread of their own, and drawn side by side along every clip of it.
+    static constexpr int kStripFrames = 24;
+    static constexpr int kStripH = 180;
+    struct Tile {
+        int64_t src = 0;   // the file's frame
+        int w = 0, h = 0;
+        std::vector<uint8_t> px;   // empty: the frame would not decode (a hole the draw skips)
+    };
+    struct StripJob {
+        std::thread th;
+        std::mutex mu;
+        std::atomic<bool> stop{false};
+        std::vector<Tile> tiles;   // finished, not yet textures
+    };
+    struct StripFrame {
+        int64_t src = 0;
+        Falcor::ref<Falcor::Texture> tex;
+    };
+
+    struct Media {
+        std::string path, name;
+        bool video = false;
+        int w = 0, h = 0, fpsNum = 0, fpsDen = 1;
+        int64_t frames = 0;              // its own pictures
+        std::vector<int16_t> pcm;        // 48 kHz stereo; empty: no sound
+        std::vector<uint8_t> peaks;      // the waveform, one a kPeakSamples block
+        std::unique_ptr<StripJob> job;
+        std::vector<StripFrame> strip;
+        bool sound() const { return !pcm.empty(); }
+    };
+    std::vector<std::unique_ptr<Media>> media_;
+    static std::unique_ptr<Media> probeMedia(const std::string &path);   // any thread
+
+    struct TClip {
+        int id = 0;
+        int media = 0;
+        bool audio = false;
+        int track = 0;                   // V1/A1 = 0
+        int64_t start = 0, len = 0, src = 0;   // timeline frames -- see the top of the file
+        int link = -1;                   // clips sharing one move, trim, cut and delete
+        float scale = 1.0f, x = 0.0f, y = 0.0f, opacity = 1.0f;   // a picture's place (x, y: frame widths)
+        float volume = 1.0f;
+        int64_t end() const { return start + len; }
+        bool covers(int64_t f) const { return f >= start && f < start + len; }
+    };
+    std::vector<TClip> clips_;
+    int nextId_ = 1, nextLink_ = 1;
+    std::array<bool, kMaxTracks> vHidden_{}, aMuted_{};
+    int selId_ = -1;
 
     // ── the edit ──────────────────────────────────────────────────────────
     double fps() const { return take_.fps(); }
-    int64_t total() const { return take_.frames; }
-
-    int64_t keptFrames() const {
-        int64_t n = 0;
-        for (const Clip &c : clips_) n += c.frames();
-        return n;
+    int64_t endFrame() const {
+        int64_t e = 0;
+        for (const TClip &c : clips_) e = std::max(e, c.end());
+        return e;
     }
-
-    // The clip holding source frame f, or -1 when f is in a gap.
-    int clipAt(int64_t f) const {
+    // A file's length in timeline frames.
+    int64_t mediaLen(int mi) const;
+    // The file's own frame showing at timeline frame f of clip c.
+    int64_t mediaFrame(const TClip &c, int64_t f) const;
+    int clipIndex(int id) const {
         for (size_t i = 0; i < clips_.size(); ++i)
-            if (f >= clips_[i].in && f < clips_[i].out) return int(i);
+            if (clips_[i].id == id) return int(i);
         return -1;
+    }
+    // The clip on a lane at frame f, or -1.
+    int clipOn(bool audio, int track, int64_t f) const {
+        for (size_t i = 0; i < clips_.size(); ++i)
+            if (clips_[i].audio == audio && clips_[i].track == track && clips_[i].covers(f)) return int(i);
+        return -1;
+    }
+    bool laneFree(bool audio, int track, int64_t a, int64_t b) const {
+        for (const TClip &c : clips_)
+            if (c.audio == audio && c.track == track && c.start < b && c.end() > a) return false;
+        return true;
+    }
+    // A clip and everything linked to it, as indices.
+    std::vector<int> groupOf(int idx) const {
+        std::vector<int> g;
+        if (idx < 0 || idx >= int(clips_.size())) return g;
+        const int link = clips_[size_t(idx)].link;
+        for (size_t i = 0; i < clips_.size(); ++i)
+            if (int(i) == idx || (link >= 0 && clips_[i].link == link)) g.push_back(int(i));
+        return g;
+    }
+    bool inSelection(int idx) const {
+        const int s = clipIndex(selId_);
+        if (s < 0) return false;
+        if (s == idx) return true;
+        return clips_[size_t(s)].link >= 0 && clips_[size_t(s)].link == clips_[size_t(idx)].link;
+    }
+    // Overwrite: whatever else is on the lane inside [a, b) goes, is trimmed or
+    // is split around it -- what Resolve does to a clip dropped on another.
+    void clearRange(bool audio, int track, int64_t a, int64_t b, const std::vector<int> &keepIds);
+    void removeSelected(bool ripple);
+    int lanesV() const;   // lanes on show: every used track and one empty above
+    int lanesA() const;
+
+    // -- undo: the whole clip list, before each edit --------------------------
+    struct Snap {
+        std::vector<TClip> clips;
+        std::array<bool, kMaxTracks> vHidden, aMuted;
+        int sel;
+    };
+    std::vector<Snap> undo_, redo_;
+    int undoTag_ = 0;
+    double undoAt_ = -1.0;
+    // `tag` merges a run of the same small edit (a wheel, a value drag) into one step
+    void pushUndo(int tag = 0);
+    void dropLastUndo() {
+        if (!undo_.empty()) undo_.pop_back();
+        undoTag_ = 0;
     }
 
     void seek(int64_t f) {
-        playhead_ = std::clamp<int64_t>(f, 0, std::max<int64_t>(0, total() - 1));
+        playhead_ = std::clamp<int64_t>(f, 0, std::max<int64_t>(0, endFrame() - 1));
         pos_ = double(playhead_);
     }
 
     void pause() {
         playing_ = false;
-        stopVoice();
-        playClip_ = -1;
+        destroyVoice();
     }
 
-    // v1's vePlayLoop: kept clips play in order, a gap is jumped, and the end
-    // of the last clip stops and puts the playhead back on the first
-    // (veStopAtEnd). The sound is restarted on every jump, which is the only
-    // moment the picture moves discontinuously.
+    // Playing: the picture follows the voice's sample clock (or the frame
+    // clock with no sound device), and the end of the last clip stops it.
     void advancePlayback(double dt);
-
-    // The end of the run of clips that starts at clip i and butts together.
-    int64_t runEnd(int i) const {
-        size_t k = size_t(i);
-        while (k + 1 < clips_.size() && clips_[k].out == clips_[k + 1].in) ++k;
-        return clips_[k].out;
-    }
 
     // ── sound ─────────────────────────────────────────────────────────────
     //
-    // ONE VOICE, RECREATED ON EVERY START. Stop + FlushSourceBuffers would be
-    // the obvious way to reposition it, but Stop only takes effect on the next
-    // audio pass, so a flush straight after it can leave the old buffer
-    // playing under the new one. DestroyVoice is synchronous, and a source
-    // voice costs well under a millisecond to make.
+    // ONE VOICE, RECREATED ON EVERY START (Stop + FlushSourceBuffers only take
+    // effect on the next audio pass, so the old sound could play under the
+    // new). While it plays it is kept three 100 ms blocks ahead by feedAudio,
+    // each block the mix of every unmuted sound clip at that moment -- so an
+    // edit made while playing is heard a few blocks later.
     int64_t sampleOf(int64_t frame) const {
         return take_.fpsNum > 0 ? frame * 48000 * take_.fpsDen / take_.fpsNum : 0;
     }
-
-    void startVoice(int64_t fromFrame, int64_t toFrame);
-    void stopVoice() { destroyVoice(); }
+    double frameOfSample(int64_t s) const {
+        return take_.fpsDen > 0 ? double(s) * double(take_.fpsNum) / (48000.0 * double(take_.fpsDen)) : 0.0;
+    }
+    // The timeline's sound for samples [s0, s0 + n), stereo, summed and clamped.
+    void mixRange(int64_t s0, int n, int16_t *out) const;
+    bool anySound() const;
+    static constexpr int kBlock = 4800;
+    void startAudio(int64_t fromFrame);
+    void feedAudio();
     void destroyVoice() {
         if (voice_) {
             voice_->DestroyVoice();
@@ -389,92 +499,81 @@ class VideoEditor {
         }
     }
 
-    // ── decode + upload ───────────────────────────────────────────────────
-    bool decodeTo(Falcor::RenderContext *ctx, int64_t srcFrame, Falcor::ref<Falcor::Texture> &tex);
-
-    // v1's clip thumbnail: the take's first picture, drawn inside every clip
-    // at half opacity (.veClip .veThumb { opacity: 0.5 }). Point-sampled down
-    // to ~256 wide on the CPU -- it is a texture behind a gradient, and the
-    // opacity has to be in its alpha, see decodeTo.
-    void makeThumb(Falcor::RenderContext *ctx);
-
-    // -- THE FILMSTRIP (user 2026-09-27: "in the video editor at the slider,
-    //    the video is very blurry. can you maybe zoom out of the video in the
-    //    slider to allow for more detail") -------------------------------------
+    // ── the pictures ──────────────────────────────────────────────────────
     //
-    // WHY IT WAS BLURRY. One thumbnail -- the take's first frame, point-
-    // sampled down to 256 wide -- drawn "cover" into a clip that is thousands
-    // of pixels wide and 62 tall. Cover crops to the clip's shape, so what
-    // showed was a thin horizontal slice of that 256-px picture magnified ten
-    // times and more.
+    // -- THE DECODERS, OFF THE RENDER THREAD (user 2026-10-12: "after recording,
+    //    the video editor is insanely laggy. investigate and fix") ------------
+    // Measured on a 3820x1990 take: one frame forward 14.4 ms, ONE frame back
+    // (seek + decode to it) ~450 ms. So each VIDEO TRACK has its own reader on
+    // its own thread (trackLoop) that always works on the NEWEST frame asked
+    // for and drops a stale one partway; while a drag is on it shows the
+    // keyframe at once and only then goes on to the exact frame. The render
+    // thread posts what it wants and uploads what is finished -- it never
+    // decodes, except for an export or a snapshot, where waiting is free.
     //
-    // NOW IT IS ZOOMED OUT: whole frames at the strip's height, side by side
-    // along the clip the way an editor's filmstrip is, each one the moment of
-    // the take under it. kStripFrames of them, spaced evenly through the take,
-    // box-filtered (not point-sampled) down to kStripH rows, built one per
-    // quiet tick so opening the editor never stalls.
-    static constexpr int kStripFrames = 16;
-    static constexpr int kStripH = 180;
-    struct StripFrame {
-        int64_t src = 0;
-        Falcor::ref<Falcor::Texture> tex;
-    };
-    std::vector<StripFrame> strip_;
-    bool dragging() const { return drag_ != Drag::None; }
-    void buildStrip(Falcor::RenderContext *ctx);   // a finished tile from stripLoop into a texture, one a tick
-
-    // -- THE DECODERS, OFF THE RENDER THREAD (user 2026-10-12: "after recording, the video editor is insanely
-    //    laggy. investigate and fix") ------------------------------------------------------------------------
-    // Measured on a 3820x1990 take (1870 frames), all of it on the render thread before:
-    //
-    //     forward, one frame                      14.4 ms   (RGB32 through MF's video processor)
-    //     ONE frame back (seek + decode to it)     ~450 ms   (the keyframe is up to a second behind)
-    //     the filmstrip, on the preview's reader   9.8 s     (a strip frame, then the preview's seek back,
-    //                                                          sixteen times -- every quiet tick after opening)
-    //
-    // So the preview has its OWN reader on its own thread (previewLoop) that always works on the NEWEST frame
-    // asked for and drops a stale one partway, and while a drag is on it shows the keyframe at once and only
-    // then goes on to the exact frame. The filmstrip has another (stripLoop), below normal priority. The
-    // render thread posts what it wants and uploads what is finished -- it never decodes (the slice export's
-    // decodeTo still does, on reader_, where waiting is free).
-    struct Worker {
-        std::thread preview, strip;
+    // A track's picture goes up as NV12 and is made a picture on the GPU
+    // (shaders/PreviewNv12.cs.slang): 11.5 MB a frame at 3820x1990 instead of
+    // 30 MB of BGRA through updateTextureData (10 ms median, 37 worst).
+    struct TrackDec {
+        std::thread th;
         std::mutex mu;
         std::condition_variable cv;
         bool stop = false;
-        int64_t want = -1;     // the newest frame the panel asked for
-        uint64_t seq = 0;      // ...bumped on every ask, so the same frame can be asked again
-        bool scrub = false;    // a drag is on: the keyframe now beats the exact frame later
-        std::vector<uint8_t> ready;   // the newest finished picture, BGRA at the take's size
+        int wantMedia = -1;
+        std::string wantPath;
+        int64_t want = -1;      // the newest frame the panel asked for
+        uint64_t seq = 0;       // ...bumped on every ask, so the same frame can be asked again
+        bool scrub = false;     // a drag is on: the keyframe now beats the exact frame later
+        std::vector<uint8_t> ready;   // the newest finished picture, NV12 at its file's size
+        int readyMedia = -1, readyW = 0, readyH = 0;
         int64_t readyIdx = -1;
         bool fresh = false;
-        struct Tile {
-            int64_t src = 0;
-            int w = 0, h = 0;
-            std::vector<uint8_t> px;   // empty: the frame would not decode (a hole the draw skips)
-        };
-        std::vector<Tile> tiles;   // finished filmstrip frames, not yet textures
+        // the render thread's side
+        int askedMedia = -1;
+        int64_t asked = -1;
+        std::vector<uint8_t> up;
+        Falcor::ref<Falcor::Buffer> nv12;
+        Falcor::ref<Falcor::Texture> tex;   // RGBA16Float, LINEAR -- what an _Srgb sampler would return
     };
-    Worker dec_;
-    int64_t asked_ = -1;   // the frame last posted to dec_
-    // THE PREVIEW GOES UP AS NV12 and is turned into a picture on the GPU (shaders/PreviewNv12.cs.slang):
-    // 11.5 MB a frame into nv12Buf_ instead of 30 MB of BGRA through updateTextureData, which measured 10 ms
-    // median and 37 ms worst of render thread at 3820x1990. preview_ is then RGBA16Float, LINEAR -- what the
-    // _Srgb texture's sampler used to return.
-    Falcor::ref<Falcor::Buffer> nv12Buf_;
-    Falcor::ref<Falcor::ComputePass> nv12Pass_;
-    void showNv12(Falcor::RenderContext *ctx);
-    bool workersOn() const { return dec_.preview.joinable(); }
-    void startWorkers();
-    void stopWorkers();
-    void post(int64_t frame, bool scrub);
-    void previewLoop(std::string path);
-    void stripLoop(std::string path, int64_t frames);
-    // The built frame nearest a source frame, or null.
-    Falcor::Texture *stripNearest(int64_t src) const {
+    std::array<std::unique_ptr<TrackDec>, kMaxTracks> dec_;
+    TrackDec &dec(int track);
+    void stopDecoders();
+    void post(TrackDec &d, int media, int64_t frame, bool scrub);
+    void trackLoop(TrackDec *d);
+    void upload(Falcor::RenderContext *ctx, TrackDec &d, const uint8_t *nv12, int w, int h);
+    bool dragging() const { return drag_ != Drag::None || stageDrag_; }
+
+    // The canvas: the project's frame (the take's size), every layer on it.
+    Falcor::ref<Falcor::Texture> canvas_, snapTex_, dummy_;
+    Falcor::ref<Falcor::ComputePass> nv12Pass_, compPass_;
+    Falcor::ref<Falcor::Sampler> sampler_;
+    // A layer's place on the canvas, in canvas pixels [x0, y0, x1, y1]: the
+    // file fitted inside the frame keeping its shape, times its size, moved.
+    Falcor::float4 layerRect(const TClip &c) const;
+    void composite(Falcor::RenderContext *ctx, int64_t f);
+    // The exact frame f of every layer, decoded here and now (export, snapshot).
+    void composeExact(Falcor::RenderContext *ctx, int64_t f);
+    std::array<std::unique_ptr<VideoReader>, kMaxTracks> exRd_;
+    std::array<int, kMaxTracks> exRdMedia_{};
+    // ...and the file frame each last decoded: a 24 fps file on a 60 fps timeline asks for each of its frames
+    // two or three times running, and a reader asked again for the frame it is on SEEKS -- back to the keyframe
+    // and forward again, dearer the further from it (the first layered export's ticks grew 100 -> 245 ms)
+    std::array<int64_t, kMaxTracks> exRdFrame_{};
+    std::vector<uint8_t> exBuf_;
+    void closeExactReaders() {
+        for (auto &r : exRd_) r.reset();
+        exRdMedia_.fill(-1);
+        exRdFrame_.fill(-1);
+    }
+
+    void startStrip(int mi);
+    static void stripLoop(StripJob *job, std::string path, int64_t frames);
+    void buildStrips();   // a finished tile into a texture, one a file a tick
+    // The built frame of a file nearest its frame `src`, or null.
+    static Falcor::Texture *stripNearest(const Media &m, int64_t src) {
         Falcor::Texture *best = nullptr;
         int64_t bd = -1;
-        for (const StripFrame &f : strip_) {
+        for (const StripFrame &f : m.strip) {
             if (!f.tex) continue;
             const int64_t d = std::llabs(f.src - src);
             if (bd < 0 || d < bd) { bd = d; best = f.tex.get(); }
@@ -482,19 +581,51 @@ class VideoEditor {
         return best;
     }
 
+    // ── bringing files in ─────────────────────────────────────────────────
+    // Where a new file goes: on a lane at a frame, or (onLane false) at the
+    // playhead on the lowest free track.
+    struct DropAt {
+        bool onLane = false, audioLane = false;
+        int track = 0;
+        int64_t frame = 0;
+        float scale = 1.0f;
+    };
+    // Probed and its sound decoded on a thread of its own -- a song is a
+    // second of decoding, which is not the render thread's to spend.
+    struct Import {
+        std::thread th;
+        std::atomic<bool> done{false};
+        std::string path;
+        DropAt at;
+        std::unique_ptr<Media> m;
+    };
+    std::vector<std::unique_ptr<Import>> imports_;
+    std::vector<std::string> pendingDrops_;
+    void startImport(const std::string &path, const DropAt &at);
+    void finishImports();
+    void placeMedia(std::unique_ptr<Media> m, const DropAt &at);
+    // "add file": the Windows picker, on a thread so the game keeps drawing.
+    std::thread picker_;
+    std::mutex pickedMu_;
+    std::vector<std::string> picked_;
+    std::atomic<bool> picking_{false};
+    void openPicker();
+
     // ── the panel ─────────────────────────────────────────────────────────
     //
     // SIZED IN v1's PIXELS, SCALED TO THIS FONT. The stylesheet is written in
     // CSS pixels against a 9 px face; `u` is one of those pixels here, so every
     // radius, pad and gap keeps its proportion to the text whatever the window.
-    // (v7's note: fixed pixel counts gave a 60 px timeline under 28 px text at
-    // 3820x1990 -- a strip too thin to aim a handle at.)
     void drawPanel(float fbW, float fbH, float dt);
-
-    // #veTimeline: the dark strip inside the white box. Clips sit at their
-    // SOURCE position, so a deleted clip leaves its gap -- v1's model, which
-    // is what makes "delete" read as cutting a piece out of the take.
+    void drawStage(ImDrawList *dl, ImVec2 a, ImVec2 b, float u);
+    // The lanes: a header column (V2 V1 A1 A2 -- click to hide or mute), the
+    // ruler, and the clips at their place in time.
     void drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u);
+    float laneV_ = 38.0f, laneA_ = 28.0f, rulerH_ = 15.0f;   // set by drawPanel, in pixels
+    // What the lanes show: [viewStart_, viewStart_ + viewLen) frames. The
+    // length fits the timeline (with room after it to drop into) times the
+    // wheel's zoom, and holds still while something is being dragged.
+    double viewStart_ = 0.0, zoom_ = 1.0, fitLen_ = 0.0;
 
     // ── widgets ───────────────────────────────────────────────────────────
     //
@@ -514,6 +645,11 @@ class VideoEditor {
 
     bool pill(const char *id, const char *label, ImVec2 pos, ImVec2 size, bool enabled,
               float dt);
+    // A pill that is a number: drag it sideways, roll the wheel on it, or
+    // double-click it back to `def`. The gold under its label is how far along
+    // [lo, hi] it is. Returns its width.
+    float valuePill(const char *id, const char *fmt, float &v, float lo, float hi, float def,
+                    float shown, ImVec2 pos, float h, float dt);
 
     // The play pill's glyph, drawn rather than typed: the pixel face has no
     // triangle or bars, and v1's were the unicode ▶ and ❚❚.
@@ -564,81 +700,56 @@ class VideoEditor {
     //
     // v1's quality target: the export only has to preserve an already
     // compressed master, so it runs at VE_EXPORT_BPP = 0.10 bits a pixel, half
-    // the recording's, bounded as veExportRate bounds it. v1 also carried a
-    // measured overshoot factor for MediaRecorder; the MF encoder lands close
-    // to its request (v7 measured it), so there is nothing to calibrate.
+    // the recording's, bounded as veExportRate bounds it.
     double exportRate(int w, int h) const {
         return std::clamp(double(w) * double(h) * fps() * 0.10, 8.0e6, 100.0e6);
     }
 
     void startExport();
+    // The fast path is open when every picture that can show is a whole frame
+    // of a file at the take's size, opaque, unmoved: then the frame at any
+    // moment IS the top clip's decoded NV12, with no compositing to do.
+    bool fastExportOk() const;
+    // The top visible video clip at f, or -1 (a gap: black).
+    int topVideo(int64_t f) const {
+        int best = -1;
+        for (size_t i = 0; i < clips_.size(); ++i) {
+            const TClip &c = clips_[i];
+            if (c.audio || vHidden_[size_t(c.track)] || !c.covers(f)) continue;
+            if (best < 0 || c.track > clips_[size_t(best)].track) best = int(i);
+        }
+        return best;
+    }
 
     // A slice of TIME per rendered frame, so the label keeps counting and the
-    // window keeps answering. v7 used a fixed sixteen frames, which is ~25 ms
-    // at 1080p -- and several times that at the 3820x1990 the recorder now
-    // writes, where a frame count would turn the panel into a slide show.
-    // Synchronous readback, and only here: an export has no clock to miss, so
-    // waiting is free in the only sense that matters.
+    // window keeps answering. Synchronous readback, and only here: an export
+    // has no clock to miss, so waiting is free in the only sense that matters.
     void stepExport(Falcor::RenderContext *ctx);
 
-    // THE SOUND FOR OUTPUT FRAME n IS THE SOUND OF SOURCE FRAME m, written at
-    // n's place. Both ends come from the same integer ruler (sampleOf), so the
-    // pieces tile the output exactly -- no gap, no overlap -- and a cut moves
-    // the sound with the picture to the sample.
-    void writeAudioFor(int64_t outFrame, int64_t srcFrame) {
-        if (!hasAudio_ || !exp_.writer.hasAudio()) return;
-        const int64_t a0 = sampleOf(outFrame), a1 = sampleOf(outFrame + 1);
+    // THE SOUND FOR OUTPUT FRAME n IS THE MIX AT n. Both ends come from the
+    // same integer ruler (sampleOf), so the pieces tile the output exactly --
+    // no gap, no overlap -- and a cut moves the sound with the picture.
+    void writeAudioFor(int64_t frame) {
+        if (!exp_.writer.hasAudio()) return;
+        const int64_t a0 = sampleOf(frame), a1 = sampleOf(frame + 1);
         const int64_t n = a1 - a0;
         if (n <= 0) return;
-        const int64_t s0 = sampleOf(srcFrame);
-        const int64_t have = int64_t(pcm_.size() / 2);
-        exp_.pcm.assign(size_t(n) * 2, 0);
-        const int64_t take = std::clamp<int64_t>(have - s0, 0, n);
-        if (take > 0) std::memcpy(exp_.pcm.data(), pcm_.data() + s0 * 2, size_t(take) * 4);
+        exp_.pcm.resize(size_t(n) * 2);
+        mixRange(a0, int(n), exp_.pcm.data());
         exp_.writer.writeAudio(exp_.pcm.data(), int(n), 2, a0);
     }
 
     int64_t exportedFrames() const { return exp_.fast ? exp_.progress.load() : exp_.frame; }
     void runExportThread();   // the fast path's loop (videoedit.cpp)
-
-    void finishExport() {
-        const bool ok = exp_.writer.close();
-        const double secs =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - exp_.t0).count();
-        const std::string name = baseName(exp_.path);
-        status_ = ok ? "saved " + name : "failed writing " + name;
-        if (ok) lastSaved_ = exp_.path;
-        std::printf("v2: %s %s -- %lld frames at %dx%d%s in %.1f s (decode %.1f ms a frame)\n",
-                    ok ? "exported" : "FAILED", exp_.path.c_str(), (long long)exp_.frame, exp_.w,
-                    exp_.h, hasAudio_ ? " with sound" : "", secs,
-                    decodes_ ? decodeMs_ / double(decodes_) : 0.0);
-        std::fflush(stdout);
-        exp_.reset();
-        // The export decoded through the same reader and the same rgba_ the
-        // preview uses, so the picture on screen is no longer what those
-        // bytes hold -- and a snapshot reads them. Ask again.
-        shown_ = -1;
-        asked_ = -1;
-        if (!clips_.empty()) seek(clips_[0].in);
-    }
-
-    void cancelExport() {
-        if (!exp_.active) return;
-        if (exp_.fast) {   // the thread lets go of the writer first
-            exp_.cancel = true;
-            if (exp_.th.joinable()) exp_.th.join();
-        }
-        exp_.writer.close();
-        if (!exp_.path.empty()) std::remove(exp_.path.c_str());
-        exp_.reset();
-        shown_ = -1;  // see finishExport
-        asked_ = -1;
-        status_ = "export cancelled";
-    }
+    void finishExport();
+    void cancelExport();
 
     // v1's veSnapshot: the frame at the playhead at the take's own resolution,
-    // saved as a png beside it.
-    void snapshot();
+    // saved as a png -- the composite, every layer, decoded exactly. Asked for
+    // from the panel and done on the next tick, which has a render context.
+    void snapshot() { snapPending_ = !exp_.active; }
+    void doSnapshot(Falcor::RenderContext *ctx);
+    bool snapPending_ = false;
 
     static std::string baseName(const std::string &p) {
         const size_t k = p.find_last_of("/\\");
@@ -678,40 +789,38 @@ class VideoEditor {
 
     static constexpr int kExportSliceMs = 40;
 
-    enum class Drag { None, Scrub, TrimIn, TrimOut };
+    enum class Drag { None, Scrub, TrimIn, TrimOut, Move };
 
     struct ExportState {
         bool active = false;
-        // THE FAST PATH (2026-10-11, user: "speed up the export"): its own reader in NV12, every
-        // frame handed to the encoder as the decoder gave it, on its own thread at full speed --
-        // no RGB, no GPU round trip and wait a frame, no 40 ms slices. The slice path below stays
-        // for a take the NV12 reader will not open (V2_EXPORT_SLOW=1 forces it).
+        // THE FAST PATH (2026-10-11, user: "speed up the export"): readers in NV12, every frame
+        // handed to the encoder as the decoder gave it, on its own thread at full speed -- no
+        // RGB, no GPU round trip, no 40 ms slices. The slice path below composites (V2_EXPORT_SLOW=1
+        // forces it).
         bool fast = false;
-        VideoReader rd;
+        std::vector<std::unique_ptr<VideoReader>> rds;   // the fast path's, one a file
         std::thread th;
-        std::atomic<bool> cancel{false}, done{false}, failed{false};
+        std::atomic<bool> cancel{false}, done{false};
         std::atomic<int64_t> progress{0};
         VideoWriter writer;
         Falcor::ref<Falcor::Buffer> nv12, read;
         Falcor::ref<Falcor::Fence> fence;
         std::vector<int16_t> pcm;
         int w = 0, h = 0;
-        int clip = 0;
-        int64_t src = 0, frame = 0, total = 0;
+        int64_t frame = 0, total = 0;
         std::string path;
         std::chrono::steady_clock::time_point t0;
         void reset() {
             if (th.joinable()) th.join();
-            rd.close();
+            rds.clear();
             fast = false;
-            cancel = false, done = false, failed = false;
+            cancel = false, done = false;
             progress = 0;
             active = false;
             nv12 = read = nullptr;
             fence = nullptr;
             pcm.clear();
-            clip = 0;
-            src = frame = total = 0;
+            frame = total = 0;
             path.clear();
         }
     };
@@ -721,16 +830,12 @@ class VideoEditor {
     AudioDevice *audio_ = nullptr;
     std::function<std::string(const char *)> nameFor_;
 
-    VideoReader reader_;
-    Take take_;
-    std::vector<Clip> clips_;
-    std::vector<uint8_t> rgba_;
-    std::vector<int16_t> pcm_;
-    bool hasAudio_ = false;
+    Take take_;   // the take: the project's size and frame rate
     IXAudio2SourceVoice *voice_ = nullptr;
-    int playClip_ = -1;
+    std::array<std::vector<int16_t>, 4> abuf_;
+    int abufNext_ = 0;
+    int64_t aStart_ = 0, aCursor_ = 0;   // timeline samples: where the voice began, what is queued to
 
-    Falcor::ref<Falcor::Texture> preview_, srcTex_, thumb_;
     // Textures whose last reference was dropped during a draw. Cleared at the
     // top of the next tick -- see close().
     std::vector<Falcor::ref<Falcor::Texture>> retire_;
@@ -738,18 +843,20 @@ class VideoEditor {
     bool open_ = false;
     bool playing_ = false;
     bool closeRequested_ = false;
-    std::string pendingDelete_;
-    std::string scratchDir_;       // takes under here are the editor's own -- see setScratchDir    // the take to recycle once close() has let go of it
-    int sel_ = 0;
-    int64_t playhead_ = 0;  // SOURCE frame
+    std::string pendingDelete_;   // the take to recycle once close() has let go of it
+    std::string scratchDir_;      // takes under here are the editor's own -- see setScratchDir
+    int64_t playhead_ = 0;  // TIMELINE frame
     double pos_ = 0.0;      // the playhead with its fraction, while playing
-    int64_t shown_ = -1;
     int64_t dragPreview_ = -1;
     double lastNow_ = 0.0;
-    double decodeMs_ = 0.0;  // readFrame time, summed over an export
-    int64_t decodes_ = 0;
     Drag drag_ = Drag::None;
-    int dragClip_ = -1;
+    int dragId_ = -1;              // the clip a trim or a move grabbed
+    std::vector<TClip> dragOrig_;  // the clips as they were when it was grabbed
+    int64_t dragGrab_ = 0;         // the frame under the mouse then
+    int dragLane_ = 0;             // the track under the mouse then
+    bool dragChanged_ = false;
+    bool stageDrag_ = false, stageMoved_ = false;
+    ImVec2 stagePress_{0, 0};
 
     std::string status_;
     std::string lastSaved_;

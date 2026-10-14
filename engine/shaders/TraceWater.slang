@@ -753,6 +753,42 @@ float duckweedAt(float2 p, float rangeM, bool shore)
     return saturate((mask + ragged - gate) * 8.0f);
 }
 
+// ...AND THE SPECKS IN THE WATER: silt and plankton -- as 10 cm VOXELS (user 2026-10-14: "the particles should be 10cm
+// voxels", "everything in the game should be 10cm voxels with the exception of the water"): one cube, 10 cm a side, in
+// about a fifth of the 1.5 m cells the view's first metres cross, each drifting on its own slow loop. The NEAREST cube the
+// ray meets before segM: its distance in .w (< 0: none) and the face it hit in .xyz.
+float4 waterParticleVoxel(float3 o, float3 d, float segM, float t)
+{
+    const float kCell = 1.5f, kHalf = 0.05f;
+    float best = -1.0f;
+    float3 nBest = float3(0.0f, 1.0f, 0.0f);
+    const float3 inv = 1.0f / float3(abs(d.x) < 1e-6f ? 1e-6f : d.x, abs(d.y) < 1e-6f ? 1e-6f : d.y, abs(d.z) < 1e-6f ? 1e-6f : d.z);
+    [loop]
+    for (int i = 0; i < 12; ++i)
+    {
+        const float ts = 0.3f + (float(i) + 0.5f) * (segM - 0.3f) / 12.0f;
+        if (ts >= segM) break;
+        const float3 c = floor((o + d * ts) / kCell);
+        const float h0 = wHash2(c.xz + c.y * float2(17.31f, 5.77f));
+        if (h0 > 0.2f) continue;
+        const float h1 = wHash2(c.xz * 1.37f + c.y * float2(3.1f, 11.9f)), h2 = wHash2(c.zx * 0.71f + c.y * 7.3f);
+        const float3 drift = 0.15f * float3(sin(t * 0.21f + h1 * 6.28f), sin(t * 0.17f + h2 * 6.28f), cos(t * 0.19f + h0 * 31.4f));
+        const float3 mid = (c + float3(h0 * 5.0f, h1, h2) * 0.8f + 0.1f) * kCell + drift;
+        // the cube [mid - 5 cm, mid + 5 cm], slabs
+        const float3 t0 = (mid - kHalf - o) * inv, t1 = (mid + kHalf - o) * inv;
+        const float3 tn = min(t0, t1), tf = max(t0, t1);
+        const float tin = max(max(tn.x, tn.y), tn.z), tout = min(min(tf.x, tf.y), tf.z);
+        if (tin > tout || tin <= 0.2f || tin >= segM) continue;
+        if (best < 0.0f || tin < best)
+        {
+            best = tin;
+            nBest = tn.x >= tn.y && tn.x >= tn.z ? float3(-sign(d.x), 0.0f, 0.0f)
+                  : tn.y >= tn.z ? float3(0.0f, -sign(d.y), 0.0f) : float3(0.0f, 0.0f, -sign(d.z));
+        }
+    }
+    return float4(nBest, best);
+}
+
 float waterCaustic(float2 p, float t, float scale)
 {
     // scale < 1 stretches the webs, which is what keeps them resolvable far
@@ -1301,7 +1337,8 @@ Hit v16WaterSurface(float3 o, float3 d, Hit h, bool topFace, bool foamBand)
         // FOAM WITH DEPTH: on the shore band the foam's voxels stand up off
         // the water (TraceWater.slang, marchFoam)
         // (only at the bank: across a whole shelf they stood as one raised slab)
-        if (foamNear && !marched && d.y < -0.01f)
+        // (the water panel's "shore foam" turns these off too -- off by default since 2026-10-14)
+        if (foamNear && !marched && d.y < -0.01f && waterOn(kWFFoam))
         {
             float tf;
             float3 nf;

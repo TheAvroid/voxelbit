@@ -1492,10 +1492,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // wall are collected together and each one is an arrow.
     if (arrowTool_ >= 0) {
         arrows_.takeStuckNear(pos_, kArrowAbsorbM);
-        for (int n = arrows_.stepGrabs(pos_, dt); n > 0; --n) {
-            held_.give(arrowTool_);
-            toolSfx_.pickedUp();
-        }
+        // ...AND KEPT NOWHERE (user 2026-10-14: "dont put the arrow in the hand when picking up the arrow. just dont store
+        // it at all for the time being"): the shaft still comes to you and goes, the kit is not given one
+        for (int n = arrows_.stepGrabs(pos_, dt); n > 0; --n) toolSfx_.pickedUp();
     }
     for (const Bullets::Impact &im : bullets_.impactsThisTick()) {
         if (opt_.swingLog) {
@@ -2635,6 +2634,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // here and the trees, shrubs and flowers in sway() below all lean by it
             trees_.windTick(clip_.originX + double(pos_.x), clip_.originZ + double(pos_.z), windField().prevailing(), float(dt));
             tracer_.grassWind = trees_.grassUpdate(clip_, pos_, world_, windField().prevailing(), float(dt), on);
+            // ...AND THE SEAWEED ON THE LAKES' BEDS (TreeStream::weedUpdate): drawn with the water, swaying with the wind box
+            trees_.weedUpdate(clip_, pos_, world_, float(dt), opt_.showWater, opt_.swayOn || kGrassForce);
             if (kGrassStats) {   // V2_GRASS_STATS=1: the sway's CPU cost and its disc, every 300 frames
                 static double sum = 0.0, worst = 0.0;
                 static int n = 0;

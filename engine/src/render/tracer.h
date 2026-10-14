@@ -415,7 +415,7 @@ class Tracer {
     }
     // WHICH WATER TERMS ARE ON -- one bit each, see kWF* in Shared.slang. All
     // of them by default; the [I] panel is the only thing that clears any.
-    uint32_t waterFlags = 0x3BBu;  // all on but reflect, swell, spectrum and ocean -- see app.h
+    uint32_t waterFlags = 0x2BBu;  // all on but reflect, swell, foam, spectrum and ocean -- see app.h
     float waterTime = 0.0f;
 
     // Auto-exposure and bloom live in their own module because they share a

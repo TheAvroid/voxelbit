@@ -123,17 +123,19 @@ void ForestApp::drainVitals() {
         // respawn is what you go back for.
         // -- ...EXCEPT THE KIT (user 2026-09-30: "when you die have the
         //    player spawn back with the axe and rifle again") -----------
-        // The stone axe and the hunting rifle are what the wood hands you
-        // at the start, so they are what you get up holding: they never
-        // spill, and nothing on the ground can stack a second set onto them.
-        int spilled = 0;
+        // -- ...NOT ANY MORE (user 2026-10-14: "when I died I respawned with a rifle. on death the player should have no
+        //    items"): the axe and the rifle spill with the rest, and the body gets up with an empty hand.
+        // THE POOL HOLDS kDropSlots: past that a spill would recycle one already on the ground, so the rest of the pack
+        // is lost with the body -- nothing is carried through a death.
+        int spilled = 0, lost = 0;
         for (int i = 0; i < held_.count(); ++i) {
             const Tool &t = held_.tool(i);
-            if (!t.carried || t.models.empty() || kitTool(i)) continue;
-            // THE POOL HOLDS kDropSlots: past that a spill would recycle
-            // one already on the ground and the item would be gone for
-            // good, so the rest of the pack stays in it.
-            if (spilled >= kDropSlots) break;
+            if (!t.carried || t.models.empty()) continue;
+            if (spilled >= kDropSlots) {
+                held_.stow(i);
+                ++lost;
+                continue;
+            }
             const float bearing = 6.2831853f * float(spilled) / 8.0f;
             drops_.spill(i, t.models[0], t.sx, t.sy, t.sz,
                          Vec3(player_.pos.x, player_.pos.y + 0.9f, player_.pos.z), bearing);
@@ -142,7 +144,7 @@ void ForestApp::drainVitals() {
         }
         held_.shown = false;   // nothing in the hand while the body drifts up
         if (spilled)
-            std::printf("v2: dropped %d item(s) where you fell\n", spilled);
+            std::printf("v2: dropped %d item(s) where you fell%s\n", spilled, lost ? " (the drop pool is full: the rest are lost)" : "");
         // ...AND WHERE YOU WILL GET UP: a new random spot round the start (the standing rule, as refreshWorld's), picked
         // now so it can be loaded while the curtain is down (see respawnPicked_)
         respawnPicked_ = respawnMoved_ = false;
@@ -155,7 +157,8 @@ void ForestApp::drainVitals() {
     }
     // THE VIEW GOES AHEAD, under the full curtain: the streaming follows the eye, so the respawn's ground, mesh and trees
     // come in while the game-over screen holds (drawGameOver darkens it all the way once this has moved)
-    if (deathAtMs_ >= 0.0 && respawnPicked_ && !respawnMoved_ && simMs_ - deathAtMs_ >= kRespawnMoveMs) {
+    // (AT THE RISE'S END now, not a second in: the rise is watched in the wood, not under a curtain -- drawGameOver)
+    if (deathAtMs_ >= 0.0 && respawnPicked_ && !respawnMoved_ && simMs_ - deathAtMs_ >= kGameOverHoldMs) {
         respawnMoved_ = true;
         const float lx = float(respawnWX_ - clip_.originX), lz = float(respawnWZ_ - clip_.originZ);
         const float gy = clip_.topAt(lx, lz);
@@ -168,7 +171,7 @@ void ForestApp::drainVitals() {
         std::fflush(stdout);
     }
     if (respawnMoved_ && deathAtMs_ >= 0.0) {   // settled: the ground's levels, its mesh and every wanted tree region in
-        const bool settled = clip_.settled && gmesh_.queued == 0 && trees_.pendingRegions == 0;
+        const bool settled = clip_.settled && gmesh_.queued == 0 && trees_.pendingRegions == 0 && trees_.grassReady();
         respawnSettled_ = settled ? respawnSettled_ + 1 : 0;
     }
     const bool respawnReady = !respawnMoved_ || respawnSettled_ >= 10 ||
@@ -195,17 +198,14 @@ void ForestApp::drainVitals() {
         pos_ = player_.eyePosition();
         vitals_.reset(player_.pos);
         vitLastHp_ = kVitHpMax;
-        // THE KIT, BACK IN THE HAND: the axe and the hunting rifle, the
-        // rifle's magazine full, the axe up -- see kitTool.
-        int axe = -1;
-        for (int i = 0; i < held_.count(); ++i)
-            if (kitTool(i)) {
-                held_.give(i);
-                if (i != huntTool_) axe = i;
-            }
+        // AN EMPTY HAND (user 2026-10-14: "on death the player should have no items"): the bare arm up, nothing else
         if (!world_.levelOn()) {
-            if (huntTool_ >= 0) setGunAmmo(huntTool_, gunMagOf(huntTool_));
-            if (axe >= 0) held_.select(axe);
+            for (int i = 0; i < held_.count(); ++i)
+                if (held_.tool(i).bare >= 0) {
+                    held_.give(i);
+                    held_.select(i);
+                    break;
+                }
             held_.shown = true;
         }
         int carried = 0;

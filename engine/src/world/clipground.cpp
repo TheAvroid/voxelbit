@@ -192,6 +192,7 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
             }
         }
     }
+    buildLakeReach();
     {   // THE STANDS, optional: <name>.vbevt (tools/evt2raw.py) -- the floor's moss
         const std::string ep = tp.substr(0, tp.size() - 7) + ".vbevt";
         // the photograph's natural colours for the built land (devAt): greens and browns, not the roofs' and
@@ -292,7 +293,78 @@ constexpr float kShoreSlope = 0.6f;
 // (a BOWL to 30 m, 2026-10-12, user: "the lakes are just flat torqios" -- capped at 10 m every unsurveyed lake was
 //  shallow, sunlit sand under clear water, one turquoise from shore to shore; now its middle goes the deep blue a real
 //  alpine lake shows, and only the shelf round it stays turquoise)
-float lakeDepthM(float shoreM) { return std::min(30.0f, 0.15f + 0.3f * shoreM); }
+[[maybe_unused]] float lakeDepthM(float shoreM) { return std::min(30.0f, 0.15f + 0.3f * shoreM); }   // (shelfDepthM's mul 1)
+
+// -- THE TURQUOISE SHELF, FOUR TIMES WIDER AND AS WIDE AS ITS LAKE (user 2026-10-14: "the torqious line is much thinner
+//    then it was. can you make the torqious 4x more surface area. but also make sure that the ratio also takes into
+//    consideration the size of the body of water so its porportional") ---------------------------------------------
+// A bed falls from its shore at `slope` (0.3 the unsurveyed rule, kShoreSlope the survey's) only once it is past a
+// SHELF: down to kShelfDepthM it falls at slope * shelfMul, and shelfMul is kShelfRefM over the lake's REACH (the
+// farthest any of its water lies from a shore -- half its width), held to [kShelfMinMul, 1]. A lake 200 m across
+// (reach 100 m) gets a shelf four times the old width; a pond's shelf stays its old share of it; a big lake's stops
+// at kShelfMaxReachM's. Past the shelf the old slope goes on, so the middles keep their deep blue.
+constexpr float kShelfDepthM = 3.0f;
+constexpr float kShelfRefM = 25.0f;
+constexpr float kShelfMaxReachM = 128.0f;
+constexpr float kShelfMinMul = kShelfRefM / kShelfMaxReachM;
+// THE SHELF ENDS IN A DROP-OFF (user 2026-10-14: "the water artifact is still there"): widened four times its shelf
+// ran past kShoreM (128 m, where the shore distance stops counting) -- a big lake was 2 m deep from bank to middle and
+// the bed showed through the waves all over the near water. It ends by kShelfMaxEdgeM now, and falls from there at
+// kDropSlope at least, so a lake's middle is deep blue again.
+constexpr float kShelfMaxEdgeM = 96.0f;
+constexpr float kDropSlope = 1.0f;
+float shelfDepthM(float shoreM, float slope, float mul) {
+    const float edge = std::min((kShelfDepthM - 0.15f) / (slope * mul), kShelfMaxEdgeM);
+    const float s = (kShelfDepthM - 0.15f) / edge;
+    return shoreM <= edge ? 0.15f + s * shoreM : kShelfDepthM + std::max(slope, kDropSlope) * (shoreM - edge);
+}
+
+// EACH LAKE'S REACH, ONCE, OVER THE WHOLE MAP (buildLakeReach, at load): the cover at 16 m, every 4-connected patch of
+// water labelled, and each of its cells given the patch's largest distance to land. Whole-map, not per strip: a strip
+// sees part of a big lake, and a reach measured in it would differ from its neighbour's -- a seam at the strip's edge.
+struct LakeReach {
+    int w = 0, h = 0;
+    double x0 = 0.0, z0 = 0.0, cell = 16.0;
+    std::vector<uint16_t> m;   // metres; 0 = land
+    std::vector<uint16_t> d;   // ...and each cell's own distance to land, metres (the bowl past kShoreM)
+    float distAt(double wx, double wz) const {   // bilinear, metres; 0 on land
+        if (d.empty()) return 0.0f;
+        const double fx = (wx - x0) / cell - 0.5, fz = (wz - z0) / cell - 0.5;
+        const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+        const float tx = float(fx - ix), tz = float(fz - iz);
+        auto at = [&](int x, int z) {
+            x = std::clamp(x, 0, w - 1), z = std::clamp(z, 0, h - 1);
+            return float(d[size_t(z) * size_t(w) + size_t(x)]);
+        };
+        const float a = at(ix, iz) + (at(ix + 1, iz) - at(ix, iz)) * tx;
+        const float b = at(ix, iz + 1) + (at(ix + 1, iz + 1) - at(ix, iz + 1)) * tx;
+        return a + (b - a) * tz;
+    }
+    float at(double wx, double wz) const {
+        if (m.empty()) return 0.0f;
+        const int ix = int(std::floor((wx - x0) / cell)), iz = int(std::floor((wz - z0) / cell));
+        uint16_t r = 0;   // (the cell itself, or a 16 m cell's neighbours: water on its edge, a creek narrower than a cell)
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int x = ix + dx, z = iz + dz;
+                if (x < 0 || z < 0 || x >= w || z >= h) continue;
+                r = std::max(r, m[size_t(z) * size_t(w) + size_t(x)]);
+                if (dx == 0 && dz == 0 && r) return float(r);
+            }
+        return float(r);
+    }
+};
+std::shared_ptr<const LakeReach> gLakeReach;
+// ...AND TWICE THAT (user 2026-10-14, later: "I want you to double the torqious water edges surface area"): every
+// lake's shelf twice as wide again, the same share of its size
+constexpr float kShelfWiden = 4.0f;   // (and twice again: "double the torqious water surface area again")
+float shelfMulAt(double wx, double wz) {
+    const LakeReach *lr = gLakeReach.get();
+    if (!lr) return 1.0f / kShelfWiden;
+    const float r = lr->at(wx, wz);
+    if (r <= 0.0f) return 1.0f / kShelfWiden;
+    return std::clamp(kShelfRefM / std::min(r, kShelfMaxReachM), kShelfMinMul, 1.0f) / kShelfWiden;
+}
 bool isWater(uint8_t cover) { return (cover >> 4) == 5; }
 // THE WATER'S LEVEL (shoreOf): a patch wholly in view whose banks span no more than this is a pond,
 // one level; a river's cell takes the lowest bank within kRiverReachM (both banks of a creek); a
@@ -308,28 +380,55 @@ int gWaterRulesSeen20261012 = 0;
 
 float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double wx, double wz) {
     const float shoreD = sh.at(v, wx, wz);
+    const float mul = shelfMulAt(wx, wz);   // the lake's shelf (shelfDepthM)
+    // THE UNSURVEYED BED IS A SMOOTH BOWL (user 2026-10-14: "can you smooth out the terrain under water? its flat, then
+    // it drops off with jagged terrain, then is flat again"): the shore distance stops at kShoreM, so the bed ran flat on
+    // the shelf, fell at 45 degrees to the cap and lay flat again -- a cliff of 10 cm columns between two floors. Past
+    // the shelf it now eases (smoothstep) from the shelf's depth to the lake's own, reached at its middle (its REACH,
+    // buildLakeReach), on the whole-map shore distance (16 m, bilinear) blended in where the fine one runs out. A lake's
+    // depth: 0.2 x its reach, 6..30 m -- a 300 m-wide lake ~30 m, a pond its shelf and a little more.
+    const LakeReach *lrp = gLakeReach.get();
+    const float reach = lrp ? lrp->at(wx, wz) : 0.0f;
+    float farD = shoreD;
+    if (lrp && shoreD > 48.0f) {
+        const float c = std::max(shoreD, lrp->distAt(wx, wz));
+        const float t = std::clamp((shoreD - 48.0f) / (kShoreM - 48.0f), 0.0f, 1.0f);
+        farD = shoreD + (c - shoreD) * t * t * (3.0f - 2.0f * t);
+    }
+    auto rule = [&](float d) {
+        const float edge = std::min((kShelfDepthM - 0.15f) / (0.3f * mul), kShelfMaxEdgeM);
+        if (d <= edge || reach <= edge + 1.0f) return std::min(30.0f, shelfDepthM(d, 0.3f, mul));
+        const float deep = std::clamp(0.2f * reach, std::max(6.0f, kShelfDepthM + 1.0f), 30.0f);
+        const float t = std::clamp((farD - edge) / std::max(reach - edge, 1.0f), 0.0f, 1.0f);
+        return kShelfDepthM + (deep - kShelfDepthM) * t * t * (3.0f - 2.0f * t);
+    };
+    auto held = [&](float d) { return shelfDepthM(d, kShoreSlope, mul); };             // the survey's shore slope
     // NOT THE SURVEYED LAKE (its surface is not the survey's lake's: Fallen Leaf, a pond, a creek): its own rule
-    if (sh.bed.levelM > -1.0e8f && std::fabs(v.heightM(wx, wz) - sh.bed.levelM) > 2.0f) return lakeDepthM(shoreD);
+    // ...WITHIN HALF A METRE, NOT TWO (user 2026-10-14: "theres square artifacts in the water"): the lagoons behind the
+    // south shore (Pope marsh, round (-1417, 16721)) stand 0.7..1.9 m over Tahoe's hydro-flattened 1897.89 and read
+    // the survey's 512 m tiles -- junk 0.3..3.7 m depths in some cells, the coarse fill in the rest: turquoise blots
+    // cut off square at the tile edges. Tahoe's own DEM is flat to the centimetre; a lagoon is not Tahoe.
+    if (sh.bed.levelM > -1.0e8f && std::fabs(v.heightM(wx, wz) - sh.bed.levelM) > 0.5f) return rule(shoreD);
     if (sh.bed.any) {
         float d = sh.bed.depthM(wx, wz);
         // THE SURVEY MEETS THE SHORE ON A SLOPE: its 2 m cells carry their depth right up to the waterline
         // (bilinear among the cells that have one), so where the 1998 survey's nearest cell is a few metres
         // deep the lake stood against its bank as a sheer wall from bed to surface. Within kShoreM of the
         // shore the bed is held to kShoreSlope below the waterline; past it the survey is the bed as it was.
-        if (d > 0.0f) return shoreD < kShoreM ? std::min(d, 0.15f + kShoreSlope * shoreD) : d;
+        if (d > 0.0f) return shoreD < kShoreM ? std::min(d, held(shoreD)) : d;
         // ...AND WHERE IT HAS NO DEPTH, THE SHORE RULE GOES NO DEEPER THAN THE SURVEY ROUND IT: the
         // survey's holes along the shore were dug to the rule's 10 m beside cells a few decimetres deep
         // -- the floor fell away from the beach and met the surveyed shelf as a wall to the surface
         const float n = sh.bed.nearDepthM(wx, wz);
         // (past the shore band the hole takes the survey round it -- the rule's 10 m cap stood every hole in deep
         //  water up as a pillar from the floor, user 2026-10-12: "underwater has these weird pillar artifacts")
-        if (n > 0.0f) return shoreD < kShoreM ? std::min(lakeDepthM(shoreD), n) : n;
+        if (n > 0.0f) return shoreD < kShoreM ? std::min(rule(shoreD), n) : n;
     }
     // ...AND A HOLE FARTHER FROM THE SURVEY (or a whole tile without one): the whole lake's filled depth
     // (BedTiles::Coarse), held to the shore slope near the bank as the survey is
     if (const float c = sh.bed.coarseDepthM(wx, wz); c > 0.0f)
-        return shoreD < kShoreM ? std::min(c, 0.15f + kShoreSlope * shoreD) : c;
-    return lakeDepthM(shoreD);
+        return shoreD < kShoreM ? std::min(c, held(shoreD)) : c;
+    return rule(shoreD);
 }
 
 DemTiles::View ClipGround::viewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1) {
@@ -518,6 +617,77 @@ int ClipGround::lakeTopVox(int i, int j) const {
 // grid, a chamfer distance transform over the view) -- texel bits 22..31, in
 // 10 cm voxels; bits 0..15 are the BED. TraceGround.slang draws the surface as
 // a sheet of water over the bed.
+void ClipGround::buildLakeReach() {
+    const auto t0 = std::chrono::steady_clock::now();
+    constexpr int kD = 4;   // 16 m samples
+    const DemTiles::View v = tiles_.view(kD, -0.5 * tiles_.w0, -0.5 * tiles_.h0, 0.5 * tiles_.w0, 0.5 * tiles_.h0);
+    const int w = v.w, h = v.h;
+    if (w <= 0 || h <= 0 || v.cs.size() != size_t(w) * size_t(h)) return;
+    const size_t n = size_t(w) * size_t(h);
+    // the distance to land, chamfer (3-4) in thirds of a cell
+    std::vector<uint32_t> d(n);
+    for (size_t q = 0; q < n; ++q) d[q] = isWater(v.cs[q]) ? 0xFFFFFFFu : 0u;
+    auto relax = [&](size_t q, size_t p, uint32_t step) { if (d[p] + step < d[q]) d[q] = d[p] + step; };
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const size_t q = size_t(y) * w + x;
+            if (!d[q]) continue;
+            if (x > 0) relax(q, q - 1, 3);
+            if (y > 0) {
+                relax(q, q - w, 3);
+                if (x > 0) relax(q, q - w - 1, 4);
+                if (x + 1 < w) relax(q, q - w + 1, 4);
+            }
+        }
+    for (int y = h - 1; y >= 0; --y)
+        for (int x = w - 1; x >= 0; --x) {
+            const size_t q = size_t(y) * w + x;
+            if (!d[q]) continue;
+            if (x + 1 < w) relax(q, q + 1, 3);
+            if (y + 1 < h) {
+                relax(q, q + w, 3);
+                if (x + 1 < w) relax(q, q + w + 1, 4);
+                if (x > 0) relax(q, q + w - 1, 4);
+            }
+        }
+    // each patch: its largest distance, given to all its cells
+    auto lr = std::make_shared<LakeReach>();
+    lr->w = w, lr->h = h, lr->cell = double(1 << kD);
+    lr->x0 = double(v.a0) * lr->cell - 0.5 * double(v.w0);
+    lr->z0 = double(v.b0) * lr->cell - 0.5 * double(v.h0);
+    lr->m.assign(n, 0);
+    lr->d.assign(n, 0);
+    for (size_t q = 0; q < n; ++q) lr->d[q] = uint16_t(std::clamp(double(d[q]) / 3.0 * lr->cell, 0.0, 65535.0));
+    std::vector<uint8_t> seen(n, 0);
+    std::vector<int> q, cells;
+    int lakes = 0;
+    for (int start = 0; start < w * h; ++start) {
+        if (seen[size_t(start)] || !d[size_t(start)]) continue;
+        q.assign(1, start), cells.clear();
+        seen[size_t(start)] = 1;
+        uint32_t most = 0;
+        while (!q.empty()) {
+            const int c = q.back();
+            q.pop_back();
+            cells.push_back(c);
+            most = std::max(most, d[size_t(c)]);
+            const int x = c % w, y = c / w;
+            const int nb[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
+            for (const auto &nn : nb) {
+                if (nn[0] < 0 || nn[1] < 0 || nn[0] >= w || nn[1] >= h) continue;
+                const int ni = nn[1] * w + nn[0];
+                if (!seen[size_t(ni)] && d[size_t(ni)]) seen[size_t(ni)] = 1, q.push_back(ni);
+            }
+        }
+        const uint16_t r = uint16_t(std::clamp(double(most) / 3.0 * lr->cell, 1.0, 65535.0));
+        for (int c : cells) lr->m[size_t(c)] = r;
+        ++lakes;
+    }
+    gLakeReach = lr;
+    std::printf("  lakes    %d water bodies measured for their shelves (%dx%d at %.0f m, %.0f ms)\n", lakes, w, h, lr->cell,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+
 ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
     Shore sh;
     const int w = v.w, h = v.h;

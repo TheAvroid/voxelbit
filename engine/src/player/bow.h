@@ -95,6 +95,9 @@ struct ArrowOffset {
     int across = 0;  // the file's x
     int along = 0;   // its y, down the shaft -- the direction the string draws
     int up = 0;      // its z
+    // ...AND TURNED (user 2026-10-14: "the arrow is missing a rotation angle. I need to rotate it vertically"): quarter
+    // turns about the file's x, y and z ON TOP OF kArrowRot -- a voxel arrow turns exactly only by quarters
+    int turn[3] = {0, 0, 0};
 };
 
 // A composed strip: the same frames with the arrow on the string and without
@@ -263,6 +266,7 @@ inline BowStrip parseBowStrip(const std::string &path, std::string *err,
         grow(bv[size_t(f)]);
         grow(detail::bowSpin(av[size_t(f)], kArrowRot));
     }
+    const int rot[3] = {(kArrowRot[0] + nudge.turn[0]) & 3, (kArrowRot[1] + nudge.turn[1]) & 3, (kArrowRot[2] + nudge.turn[2]) & 3};
     const long long c2[3] = {lo[0] + hi[0], lo[1] + hi[1], lo[2] + hi[2]};
 
     // The arrow as it is actually placed -- turned, then nudged by this frame's
@@ -271,7 +275,7 @@ inline BowStrip parseBowStrip(const std::string &path, std::string *err,
     placedArrow.resize(size_t(n));
     for (int f = 0; f < n; ++f) {
         const int *p = kArrowPos[size_t(f < 7 ? f : 6)];
-        for (const BowVox &v : detail::bowSpin(av[size_t(f)], kArrowRot))
+        for (const BowVox &v : detail::bowSpin(av[size_t(f)], rot))
             placedArrow[size_t(f)].push_back({v.x + p[0] + nudge.across, v.y + p[1] + nudge.along,
                                               v.z + p[2] + nudge.up, v.c});
         grow(placedArrow[size_t(f)]);

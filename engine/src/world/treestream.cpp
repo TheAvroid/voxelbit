@@ -894,6 +894,8 @@ void TreeStream::loadModels(World &world) {
             if (k.model >= 0) {
                 k.hM = float(k.sy) * VOXEL_M;
                 k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
+                hiveVox_ = vm;   // (toppleHive: its body)
+                hiveKind_ = int(kinds_.size());
                 kinds_.push_back(k);
                 hive = true;
             }
@@ -1185,7 +1187,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
         // A BEEHIVE hangs on its tree's trunk (genMushrooms) -- and is not there while its tree is not:
         // the trees switched off, or that one felled (fellStreamed hides it as it falls)
         if (layer == kMushL && r.group == kHiveGroup) {
-            if (!shown_[kTreeL] || treeGone(TreeId{k, int32_t(r.r)})) {
+            if (!shown_[kTreeL] || hiveGone(TreeId{k, int32_t(r.r)})) {
                 slots_[size_t(a.start + i)] = World::TreeSlot{};
                 continue;
             }
@@ -2133,6 +2135,420 @@ void TreeStream::loadGrassModels(World &world, const ClipGround &ground) {
     grassModels_ = true;
 }
 
+void TreeStream::loadWeedModels(World &world) {
+    if (weedModels_) return;
+    world.beginMaterialBatch();
+    int sx = 0, sy = 0, sz = 0;
+    for (int h = 0; h < kWeedHeights; ++h)
+        for (int s = 0; s < kWeedSeeds; ++s) {
+            plantgen::PlRng r(plantgen::plMix(0x5EA3EEDu, uint32_t(h * 16 + s), 0u));
+            weedModel_[h][s] = world.addFlyerModel(plantgen::plSeaweed(r, kWeedH[h]), "seaweed", &sx, &sy, &sz, false,
+                                                   World::kLifeMatch, false);
+        }
+    static const int kReedH[kReedModels] = {16, 19, 22, 14, 18, 22};
+    for (int q = 0; q < kReedModels; ++q) {
+        plantgen::PlRng r(plantgen::plMix(0xCA77A11u, uint32_t(q), 0u));
+        const VoxModel m = q < 3 ? plantgen::plCattail(r, kReedH[q]) : plantgen::plReed(r, kReedH[q]);
+        reedModel_[q] = world.addFlyerModel(m, q < 3 ? "cattail" : "reed", &sx, &sy, &sz, false, World::kLifeMatch, false);
+        reedH_[q] = kReedH[q];
+        for (int p = 0; p < kReedPieces; ++p) {   // its bands: the same box across, a third of its height each
+            const int z0 = m.sz * p / kReedPieces, z1 = m.sz * (p + 1) / kReedPieces;
+            VoxModel b;
+            b.sx = m.sx, b.sy = m.sy, b.sz = std::max(1, z1 - z0), b.pal = m.pal;
+            b.m.assign(size_t(b.sx) * size_t(b.sy) * size_t(b.sz), 0);
+            for (int z = z0; z < z1; ++z)
+                for (int y = 0; y < m.sy; ++y)
+                    for (int x = 0; x < m.sx; ++x)
+                        b.m[size_t(x) + size_t(y) * size_t(b.sx) + size_t(z - z0) * size_t(b.sx) * size_t(b.sy)] = m.at(x, y, z);
+            reedPiece_[q][p] = world.addFlyerModel(b, q < 3 ? "cattail piece" : "reed piece", &sx, &sy, &sz, false, World::kLifeMatch, false);
+            reedPieceZ0_[q][p] = z0, reedPieceH_[q][p] = z1 - z0;
+        }
+    }
+    for (int ct = 0; ct < 2; ++ct)
+        for (int dn = 0; dn < 2; ++dn)
+            for (int sd = 0; sd < 2; ++sd) {
+                plantgen::PlRng r(plantgen::plMix(0xBEDu, uint32_t(ct * 4 + dn * 2 + sd), 0u));
+                reedBed_[ct][dn][sd] = world.addFlyerModel(plantgen::plReedBed(r, ct == 1, 18 + 4 * sd, dn ? 0.45f : 0.2f),
+                                                           ct ? "cattail bed" : "reed bed", &sx, &sy, &sz, false, World::kLifeMatch, false);
+            }
+    for (int q = 0; q < 3; ++q) {
+        plantgen::PlRng r(plantgen::plMix(0xC1A3u, uint32_t(q), 0u));
+        clamModel_[q] = world.addFlyerModel(plantgen::plClam(r, q), "clam", &sx, &sy, &sz, false, World::kLifeMatch, false);
+    }
+    {
+        plantgen::PlRng r(plantgen::plMix(0xC4A7u, 0u, 0u));
+        crayModel_ = world.addFlyerModel(plantgen::plCrayfish(r), "crayfish", &sx, &sy, &sz, false, World::kLifeMatch, false);
+    }
+    world.endMaterialBatch();
+    world.assignModelTables();   // (see loadGrassModels: a model added after the load reads the wood's table otherwise)
+    bedBoulders_.clear();
+    for (size_t k = 0; k < kinds_.size(); ++k)
+        if (kinds_[k].group == kRockGroup && kinds_[k].model >= 0 && kinds_[k].lenM > 0.6f && kinds_[k].lenM < 4.5f)
+            bedBoulders_.push_back(int(k));
+    std::printf("  lakebed  %d seaweed, %d reed/cattail, 3 clam, 1 crayfish model(s); %zu boulder kinds for the shallows\n",
+                kWeedHeights * kWeedSeeds, kReedModels, bedBoulders_.size());
+    std::fflush(stdout);
+    weedModels_ = true;
+}
+
+namespace {
+// a smooth value noise in 0..1 at `cell` metres -- where the bed's patches lie
+float weedNoise(double x, double z, double cell, uint32_t salt) {
+    const double fx = x / cell, fz = z / cell;
+    const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+    const float tx = float(fx - ix), tz = float(fz - iz);
+    auto h = [&](int a, int b) {
+        uint32_t v = uint32_t(a) * 73856093u ^ uint32_t(b) * 19349663u ^ salt * 83492791u;
+        v ^= v >> 13, v *= 0x5bd1e995u, v ^= v >> 15;
+        return float(v & 0xFFFFu) / 65535.0f;
+    };
+    const float sx = tx * tx * (3.0f - 2.0f * tx), sz = tz * tz * (3.0f - 2.0f * tz);
+    const float a = h(ix, iz) + (h(ix + 1, iz) - h(ix, iz)) * sx;
+    const float b = h(ix, iz + 1) + (h(ix + 1, iz + 1) - h(ix, iz + 1)) * sx;
+    return a + (b - a) * sz;
+}
+// THE BED'S KINDS: reach (m), lattice (m), depth band (m), the pool's share, the patch noise's cut, the density in it
+struct BedSpec { float r, cell, dMin, dMax; int cap; float patchCut, density; uint32_t salt; };
+constexpr BedSpec kBed[6] = {
+    {40.0f, 0.5f, 0.6f, 30.0f, 6000, 0.50f, 0.33f, 11u},   // seaweed (to 30 m since 2026-10-14: "the deeper lake beds")
+    {90.0f, 5.0f, 0.3f, 14.0f, 700, 0.55f, 0.40f, 31u},    // boulders: Tahoe's granite shallows
+    {25.0f, 1.2f, 0.8f, 25.0f, 1400, 0.30f, 0.20f, 41u},   // clams, strewn on the sand
+    {55.0f, 0.4f, 0.05f, 0.8f, 4100, 0.45f, 0.65f, 51u},   // reeds and cattails, standing out of the shallows
+    {30.0f, 7.0f, 0.6f, 20.0f, 60, 0.30f, 0.35f, 61u},     // crayfish, on the rocks and the sand
+    {2400.0f, 2.0f, 0.0f, 1.2f, 40000, 0.45f, 1.0f, 51u},   // the far reed BEDS (to the trees' radius_), 2 x 2 m tiles
+};
+constexpr float kReedNearM = 55.0f;   // kBed[kBedReed].r: the far ring starts here
+const int kBedC[4] = {1, 0, -1, 0}, kBedS[4] = {0, 1, 0, -1};   // TreeSlot's quarter turns: model +x is (c, -s)
+}  // namespace
+
+void TreeStream::placeWeed(int i, double originX, double originZ) {
+    const Weed &w = weeds_[size_t(i)];
+    World::TreeSlot &t = slots_[size_t(kWeedBase + i)];
+    t.model = w.model;
+    t.turn = w.kind == kBedCray ? w.dir : uint8_t((w.hash >> 20) & 3u);
+    const bool odd = (t.turn & 1u) != 0u;
+    const float hx = 0.5f * float(odd ? w.sz : w.sx) * VOXEL_M, hz = 0.5f * float(odd ? w.sx : w.sz) * VOXEL_M;
+    t.x = float(w.wx - originX) - hx;
+    t.z = float(w.wz - originZ) - hz;
+    t.y = w.y;
+}
+
+void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, float dt, bool on, bool sway) {
+    dt = std::clamp(dt, 0.0f, 0.1f);
+    weedSlots_.clear(), weedLx_.clear(), weedLz_.clear(), weedOx_.clear(), weedOz_.clear();
+    if (!on || !ok || !ground.ok) {
+        if (weedLive_) {
+            for (int s = kWeedBase; s < kWeedBase + kWeedSlots; ++s) slots_[size_t(s)] = World::TreeSlot{};
+            world.setTreeBand(slots_, {{kWeedBase, kWeedBase + int(weeds_.size())}}, false);
+            weeds_.clear(), weedAt_.clear(), weedFree_.clear();
+            weedLive_ = false;
+        }
+        weedPlants = 0;
+        return;
+    }
+    loadWeedModels(world);
+    weedClock_ = std::fmod(weedClock_ + dt, 600.0f);
+    const double c0 = double(ClipGround::kCell0);
+    // the bed under a world point: its foot (LOCAL y) and the water over it, false off level 0 or dry
+    auto bedAt = [&](double wx, double wz, float *footY, float *depthM, bool *hole) {
+        uint32_t v = 0;
+        if (!ground.texel0(int64_t(std::floor(wx / c0)), int64_t(std::floor(wz / c0)), &v)) { if (hole) *hole = true; return false; }
+        if (!ClipGround::texelWet(v)) return false;
+        *depthM = float(ClipGround::texelWater(v)) * float(c0);
+        *footY = ground.datumY + float(v & 0xFFFFu) * float(c0);
+        return true;
+    };
+    const double ewx = ground.originX + double(eye.x), ewz = ground.originZ + double(eye.z);
+    // THE FAR REEDS, ON A WORKER: the shallows out to the trees' reach on a 6 m lattice, off whichever clip level holds
+    // each point -- ~640 k sites, so never on the frame. Started when the eye has gone 40 m or 15 s; taken when done.
+    bool farFresh = false;
+    if (farFuture_.valid() && farFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        farCands_ = farFuture_.get();
+        farFresh = true;
+    }
+    if (!farFuture_.valid() && reedModel_[0] >= 0 &&
+        ((ewx - farCx_) * (ewx - farCx_) + (ewz - farCz_) * (ewz - farCz_) > 40.0 * 40.0 ||
+         weedClock_ - farPickT_ > (farCands_.empty() ? 3.0f : 15.0f) ||   // (none yet -- the levels or the water not in: soon again)
+         weedClock_ < farPickT_)) {
+        farCx_ = ewx, farCz_ = ewz, farPickT_ = weedClock_;
+        const ClipGround *gp = &ground;
+        const float farR = std::max(radius_, kReedNearM + 50.0f);   // AS FAR AS THE TREES (their own radius)
+        farFuture_ = std::async(std::launch::async, [this, gp, ewx, ewz, farR]() {
+            std::vector<BedCand> out;
+            const BedSpec &sp = kBed[kBedReedFar];
+            const double cm = double(sp.cell), c0f = double(ClipGround::kCell0);
+            const int64_t g0 = int64_t(std::floor((ewx - farR) / cm)), g1 = int64_t(std::floor((ewx + farR) / cm));
+            const int64_t h0 = int64_t(std::floor((ewz - farR) / cm)), h1 = int64_t(std::floor((ewz + farR) / cm));
+            for (int64_t gj = h0; gj <= h1; ++gj)
+                for (int64_t gi = g0; gi <= g1; ++gi) {
+                    // a 2 m tile, its middle on the lattice: the beds meet edge to edge
+                    const double wx = (double(gi) + 0.5) * cm, wz = (double(gj) + 0.5) * cm;
+                    const double dx = wx - ewx, dz = wz - ewz;
+                    const float d2 = float(dx * dx + dz * dz);
+                    if (d2 >= farR * farR || d2 < kReedNearM * kReedNearM) continue;
+                    // the near reeds' own patches: a dense bed in their cores, a thin one at their edges
+                    const float patch = 0.65f * weedNoise(wx, wz, 7.0, sp.salt) + 0.35f * weedNoise(wx, wz, 2.5, sp.salt + 6u);
+                    if (patch < sp.patchCut) continue;
+                    uint32_t v = 0;
+                    float cell = 0.1f;
+                    if (!gp->texelAny(wx, wz, &v, &cell) || !ClipGround::texelWet(v)) continue;
+                    const float depth = float(ClipGround::texelWater(v)) * float(c0f);
+                    const float bedY = gp->datumY + float(v & 0xFFFFu) * float(c0f);
+                    float foot = bedY;
+                    if (depth > sp.dMax) {
+                        // A COARSE COLUMN (a level of metres) seldom reads under 1.2 m even at the bank: a dry column beside
+                        // it says this is the shore -- the bed stands just under the surface there
+                        const double o = std::max(double(cell), cm);
+                        bool shore = false;
+                        for (int k = 0; k < 4 && !shore; ++k) {
+                            uint32_t vn = 0;
+                            const double nx = wx + (k == 0 ? o : k == 1 ? -o : 0.0), nz = wz + (k == 2 ? o : k == 3 ? -o : 0.0);
+                            if (gp->texelAny(nx, nz, &vn) && !ClipGround::texelWet(vn)) shore = true;
+                        }
+                        if (!shore) continue;
+                        foot = bedY + depth - 0.4f;
+                    }
+                    uint32_t hh = uint32_t(gi) * 2654435761u ^ uint32_t(gj) * 40503u ^ 0xBEDu;
+                    hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
+                    const int ct = weedNoise(wx, wz, 11.0, 77u) > 0.5f ? 1 : 0;   // cattails in one patch, reeds in the next
+                    const int dn = patch >= sp.patchCut + 0.1f ? 1 : 0;
+                    Weed w;
+                    w.wx = wx, w.wz = wz, w.hash = hh, w.kind = kBedReedFar, w.y = foot;
+                    w.model = reedBed_[ct][dn][(hh >> 4) & 1u], w.sx = w.sz = 20, w.h = 2.0f;
+                    if (w.model < 0) continue;
+                    const uint64_t key = (uint64_t(kBedReedFar) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
+                                         (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
+                    out.push_back({d2, key, w});
+                }
+            if (int(out.size()) > sp.cap) {
+                std::nth_element(out.begin(), out.begin() + sp.cap, out.end(), [](const BedCand &a, const BedCand &b) { return a.d2 < b.d2; });
+                out.resize(size_t(sp.cap));
+            }
+            return out;
+        });
+    }
+    const double mx = ewx - weedCx_, mz = ewz - weedCz_;
+    if (!weedLive_ || weedClock_ < weedPickT_ || farFresh ||
+        ((mx * mx + mz * mz > 4.0 * 4.0 || weedHoles_) && weedClock_ - weedPickT_ > 0.5f) ||
+        weedClock_ - weedPickT_ > 2.0f) {   // (and every 2 s: the ground under it can change -- water turned on, a repaint)
+        weedPickT_ = weedClock_;
+        weedHoles_ = false;
+        using Cand = BedCand;
+        std::vector<Cand> all;
+        for (int kind = 0; kind < kBedKinds; ++kind) {
+            if (kind == kBedReedFar) continue;   // (the worker's -- below)
+            const BedSpec &sp = kBed[kind];
+            // (user 2026-10-14: "remove the rocks from the water ... remove clams and crayfish" -- their rows stay in the
+            // table and their models in plantgen, unused)
+            if (kind == kBedBoulder || kind == kBedClam || kind == kBedCray) continue;
+            const double cm = double(sp.cell);
+            const int64_t g0 = int64_t(std::floor((ewx - sp.r) / cm)), g1 = int64_t(std::floor((ewx + sp.r) / cm));
+            const int64_t h0 = int64_t(std::floor((ewz - sp.r) / cm)), h1 = int64_t(std::floor((ewz + sp.r) / cm));
+            std::vector<Cand> cand;
+            for (int64_t gj = h0; gj <= h1; ++gj)
+                for (int64_t gi = g0; gi <= g1; ++gi) {
+                    uint32_t hh = uint32_t(gi) * 2654435761u ^ uint32_t(gj) * 40503u ^ (0x7EEDu + sp.salt * 7919u);
+                    hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
+                    const double wx = (double(gi) + 0.2 + 0.6 * double(hh & 255u) / 255.0) * cm;
+                    const double wz = (double(gj) + 0.2 + 0.6 * double((hh >> 8) & 255u) / 255.0) * cm;
+                    const double dx = wx - ewx, dz = wz - ewz;
+                    const float d2 = float(dx * dx + dz * dz);
+                    if (d2 >= sp.r * sp.r) continue;
+                    const float patch = 0.65f * weedNoise(wx, wz, 7.0, sp.salt) + 0.35f * weedNoise(wx, wz, 2.5, sp.salt + 6u);
+                    if (patch < sp.patchCut) continue;
+                    float foot = 0.0f, depth = 0.0f;
+                    if (!bedAt(wx, wz, &foot, &depth, &weedHoles_)) continue;
+                    if (depth < sp.dMin || depth > sp.dMax) continue;
+                    const float edge = std::min(std::clamp((depth - sp.dMin) / 0.6f, 0.0f, 1.0f), std::clamp((sp.dMax - depth) / 2.0f, 0.0f, 1.0f));
+                    const float p = std::clamp((patch - sp.patchCut) * 4.0f, 0.0f, 1.0f) * edge * sp.density;
+                    if (float((hh >> 16) & 1023u) / 1023.0f >= p) continue;
+                    Weed w;
+                    w.wx = wx, w.wz = wz, w.hash = hh, w.kind = uint8_t(kind), w.y = foot;
+                    if (kind == kBedWeed) {   // a height the water has room for: taller the deeper, to 6 m, tip 0.3 m under
+                        const float room = std::min(6.0f, depth - 0.3f), lo = 0.4f * room;
+                        int ks[kWeedHeights], n = 0;
+                        for (int k = 0; k < kWeedHeights; ++k) {
+                            const float hm = float(kWeedH[k]) * float(c0);
+                            if (hm <= room && hm >= lo) ks[n++] = k;
+                        }
+                        if (n == 0) for (int k = 0; k < kWeedHeights; ++k) if (float(kWeedH[k]) * float(c0) <= room) ks[0] = k, n = 1;
+                        if (n == 0) continue;
+                        const int hk = ks[(hh >> 26) % uint32_t(n)];
+                        w.model = weedModel_[hk][(hh >> 3) % uint32_t(kWeedSeeds)];
+                        w.sx = w.sz = 5, w.h = float(kWeedH[hk]) * float(c0);
+                    } else if (kind == kBedBoulder) {
+                        const Kind &bk = kinds_[size_t(bedBoulders_[(hh >> 4) % bedBoulders_.size()])];
+                        w.model = bk.model, w.sx = bk.sx, w.sz = bk.sz, w.h = float(bk.sy) * float(c0);
+                        w.y = foot - float(bk.groundVox) * float(c0);   // sunk to its ground line, as on land
+                    } else if (kind == kBedClam) {
+                        const int q = int((hh >> 5) % 3u);
+                        w.model = clamModel_[q], w.sx = q == 0 ? 2 : 3, w.sz = 2, w.h = float(c0);
+                    } else if (kind == kBedReed) {   // cattails in one patch, reeds in the next; out of the water by 0.8 m
+                        const bool cattail = weedNoise(wx, wz, 11.0, 77u) > 0.5f;
+                        const int q = (cattail ? 0 : 3) + int((hh >> 6) % 3u);
+                        if (float(reedH_[q]) * float(c0) < depth + 0.8f) continue;
+                        w.sx = w.sz = q < 3 ? 5 : 3;
+                        // ...IN ITS BANDS (kReedPieces), each its own site in the pool
+                        const uint64_t base = (uint64_t(kind) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
+                                              (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
+                        for (int pc = 0; pc < kReedPieces; ++pc) {
+                            Weed wp = w;
+                            wp.piece = uint8_t(pc);
+                            wp.model = reedPiece_[q][pc];
+                            wp.pz0 = float(reedPieceZ0_[q][pc]) * float(c0), wp.ph = float(reedPieceH_[q][pc]) * float(c0);
+                            wp.y = foot + wp.pz0;
+                            wp.h = float(reedH_[q]) * float(c0);
+                            if (wp.model >= 0) cand.push_back({d2, base | (uint64_t(pc) << 52), wp});
+                        }
+                        continue;
+                    } else {
+                        w.model = crayModel_, w.sx = 7, w.sz = 5, w.h = 0.2f;
+                        w.homeX = wx, w.homeZ = wz, w.dir = uint8_t((hh >> 22) & 3u), w.timer = 1.0f + float((hh >> 12) & 7u);
+                    }
+                    if (w.model < 0) continue;
+                    const uint64_t key = (uint64_t(kind) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
+                                         (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
+                    cand.push_back({d2, key, w});
+                }
+            if (int(cand.size()) > sp.cap) {   // nearest first, each kind its own share of the pool
+                std::nth_element(cand.begin(), cand.begin() + sp.cap, cand.end(), [](const Cand &a, const Cand &b) { return a.d2 < b.d2; });
+                cand.resize(size_t(sp.cap));
+            }
+            all.insert(all.end(), cand.begin(), cand.end());
+        }
+        all.insert(all.end(), farCands_.begin(), farCands_.end());   // the far reeds, as the worker last saw them
+        // A THING KEEPS ITS SLOT while it stays in reach (and a crayfish its walk)
+        std::unordered_map<uint64_t, int> next;
+        next.reserve(all.size() * 2 + 16);
+        std::vector<char> keep(weeds_.size(), 0);
+        std::vector<int> changed;
+        std::vector<size_t> fresh;
+        for (size_t q = 0; q < all.size(); ++q) {
+            const auto it = weedAt_.find(all[q].key);
+            if (it != weedAt_.end()) next.emplace(all[q].key, it->second), keep[size_t(it->second)] = 1;
+            else fresh.push_back(q);
+        }
+        for (const auto &kv : weedAt_)
+            if (!keep[size_t(kv.second)]) {
+                slots_[size_t(kWeedBase + kv.second)] = World::TreeSlot{};
+                weeds_[size_t(kv.second)].h = 0.0f;
+                weedFree_.push_back(kv.second);
+                changed.push_back(kv.second);
+            }
+        for (size_t q : fresh) {
+            int i;
+            if (!weedFree_.empty()) i = weedFree_.back(), weedFree_.pop_back();
+            else if (int(weeds_.size()) < kWeedSlots) i = int(weeds_.size()), weeds_.push_back(Weed{});
+            else continue;
+            weeds_[size_t(i)] = all[q].w;
+            placeWeed(i, ground.originX, ground.originZ);
+            next.emplace(all[q].key, i);
+            changed.push_back(i);
+        }
+        weedAt_.swap(next);
+        if (!changed.empty()) {
+            std::sort(changed.begin(), changed.end());
+            std::vector<std::pair<int, int>> runs;
+            for (int i : changed) {
+                if (!runs.empty() && i - runs.back().second <= 32) runs.back().second = i + 1;
+                else runs.push_back({i, i + 1});
+            }
+            for (auto &r : runs) r.first += kWeedBase, r.second += kWeedBase;
+            world.setTreeBand(slots_, runs, false, /*soft=*/true);
+        }
+        weedCx_ = ewx, weedCz_ = ewz;
+        weedLive_ = true;
+    }
+    weedPlants = int(weedAt_.size());
+    // THE CRAYFISH WALK THE BED: a few seconds at a crawl (0.25 m/s), a pause, a quarter turn now and then -- never off the
+    // wet bed it likes (0.4..25 m) nor more than 4 m from where it was found; their slots go up every frame
+    {
+        std::vector<std::pair<int, int>> runs;
+        for (size_t i = 0; i < weeds_.size(); ++i) {
+            Weed &w = weeds_[i];
+            if (w.h <= 0.0f || w.kind != kBedCray) continue;
+            w.timer -= dt;
+            w.hash = w.hash * 1664525u + 1013904223u;
+            if (w.timer <= 0.0f) {
+                w.walking = !w.walking;
+                w.timer = w.walking ? 1.5f + float((w.hash >> 8) & 7u) * 0.6f : 0.8f + float((w.hash >> 12) & 7u) * 0.5f;
+                if (!w.walking && ((w.hash >> 16) & 3u) == 0u) w.dir = uint8_t((w.dir + (((w.hash >> 18) & 1u) ? 1u : 3u)) & 3u);
+            }
+            if (!w.walking) continue;
+            const double nx = w.wx + double(kBedC[w.dir]) * 0.25 * double(dt), nz = w.wz - double(kBedS[w.dir]) * 0.25 * double(dt);
+            float foot = 0.0f, depth = 0.0f;
+            const bool ok2 = bedAt(nx, nz, &foot, &depth, nullptr) && depth > 0.4f && depth < 25.0f &&
+                             (nx - w.homeX) * (nx - w.homeX) + (nz - w.homeZ) * (nz - w.homeZ) < 16.0;
+            if (!ok2) {   // turn round and rest
+                w.dir = uint8_t((w.dir + 2u) & 3u), w.walking = false, w.timer = 1.0f;
+                continue;
+            }
+            w.wx = nx, w.wz = nz, w.y = foot;
+            placeWeed(int(i), ground.originX, ground.originZ);
+            const int s = kWeedBase + int(i);
+            if (!runs.empty() && runs.back().second == s) runs.back().second = s + 1;
+            else runs.push_back({s, s + 1});
+        }
+        if (!runs.empty()) world.setTreeBand(slots_, runs, false, /*soft=*/true);
+    }
+    static const bool kWeedLog = std::getenv("V2_WEED_LOG") != nullptr;   // a MEASURING switch
+    static float weedLogT = 0.0f;
+    if (kWeedLog && (weedLogT += dt) >= 2.0f) {
+        weedLogT = 0.0f;
+        int n[kBedKinds] = {};
+        for (const Weed &w : weeds_) if (w.h > 0.0f) ++n[w.kind];
+        std::printf("[weed] seaweed %d  boulders %d  clams %d  reeds %d (pieces)  crayfish %d  far reeds %d  (holes %d)%c", n[0], n[1],
+                    n[2], n[3], n[4], n[5], int(weedHoles_), 10);
+        std::fflush(stdout);
+    }
+    if (!sway) return;
+    // THE SWAY: the shared gust (gustAt) leans every plant along the wind -- seaweed a slow, long wave (0.2..0.45 Hz),
+    // further than a shrub's (it is limp), and a little swirl across it; a reed or cattail stiffer and quicker (1..2 Hz),
+    // as a flower does. Metres a metre from the foot. Boulders, clams and crayfish do not sway.
+    const float ux = grassHx_, uz = grassHz_;
+    const float wind = std::clamp(std::max(gSp_, 1.0f) / 6.0f, 0.2f, 1.5f);
+    for (size_t i = 0; i < weeds_.size(); ++i) {
+        const Weed &w = weeds_[i];
+        if (w.h <= 0.0f || (w.kind != kBedWeed && w.kind != kBedReed && w.kind != kBedReedFar)) continue;
+        if (w.kind == kBedReedFar && (w.wx - ewx) * (w.wx - ewx) + (w.wz - ewz) * (w.wz - ewz) > 250.0 * 250.0) continue;
+        const float g = gustAt(w.wx, w.wz);
+        const float hf = float(w.hash & 1023u) / 1023.0f;
+        const float ph = 6.2831853f * float((w.hash >> 10) & 1023u) / 1023.0f;
+        float along, across, ox = 0.0f, oz = 0.0f;
+        if (w.kind == kBedWeed) {
+            const float f = 0.2f + 0.25f * hf;
+            const float s1 = std::sin(6.2831853f * f * weedClock_ + ph), s2 = std::sin(6.2831853f * 1.7f * f * weedClock_ + 2.0f * ph);
+            along = wind * (0.06f + 0.10f * g) * (0.55f + 0.45f * s1);
+            across = wind * 0.05f * (0.4f + g) * s2;
+        } else {
+            // the whole reed's lean (as a flower's: stiff, 1..2 Hz) ...
+            const float f = 1.0f + hf;
+            const float base = wind * (0.02f + 0.05f * g) * (0.6f + 0.4f * std::sin(6.2831853f * f * weedClock_ + ph));
+            const float side = wind * 0.012f * std::sin(6.2831853f * 1.3f * f * weedClock_ + ph);
+            if (w.kind == kBedReed) {
+                // ...BENT IN ITS BANDS: band p leans (0.5 + 0.75 p) of it, plus its own quicker flutter, and stands on the top
+                // of the band under it -- the bands below's lean times their heights, carried up as an offset
+                auto bandLean = [&](int p) { return 0.5f + 0.75f * float(p); };
+                const float flut = wind * 0.010f * g * std::sin(6.2831853f * (2.2f + 0.8f * hf) * weedClock_ + ph + 1.7f * float(w.piece));
+                along = base * bandLean(w.piece) + flut;
+                across = side * bandLean(w.piece);
+                float carry = 0.0f, carryS = 0.0f;
+                for (int p = 0; p < int(w.piece); ++p) {
+                    const float hp = w.ph;   // (the bands are a third of the reed each, within a voxel)
+                    carry += base * bandLean(p) * hp, carryS += side * bandLean(p) * hp;
+                }
+                ox = ux * carry - uz * carryS, oz = uz * carry + ux * carryS;
+            } else {
+                along = base, across = side;
+            }
+        }
+        weedSlots_.push_back(kWeedBase + int(i));
+        weedLx_.push_back(ux * along - uz * across);
+        weedLz_.push_back(uz * along + ux * across);
+        weedOx_.push_back(ox), weedOz_.push_back(oz);
+    }
+}
+
 Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, World &world, const Vec3 &prevailing,
                                        float dt, bool on) {
     dt = std::clamp(dt, 0.0f, 0.1f);
@@ -2156,9 +2572,11 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
     // -- THE DISC, re-picked when the eye has moved kGrassRecentreM (at most 4 a second)
     static const float kR = std::getenv("V2_GRASS_R") ? std::clamp(float(std::atof(std::getenv("V2_GRASS_R"))), 4.0f, kGrassR) : kGrassR;
     const double mx = ewx - grassCx_, mz = ewz - grassCz_;
-    if (!grassLive_ || ((mx * mx + mz * mz > kGrassRecentreM * kGrassRecentreM) && grassClock_ - grassPickT_ > 0.25f) ||
+    if (!grassLive_ ||
+        ((mx * mx + mz * mz > kGrassRecentreM * kGrassRecentreM || grassHoles_) && grassClock_ - grassPickT_ > 0.25f) ||
         grassClock_ < grassPickT_) {
         grassPickT_ = grassClock_;
+        grassHoles_ = false;
         const double c0 = double(ClipGround::kCell0);
         const int64_t ci0 = int64_t(std::floor((ewx - kR) / c0)), ci1 = int64_t(std::floor((ewx + kR) / c0));
         const int64_t cj0 = int64_t(std::floor((ewz - kR) / c0)), cj1 = int64_t(std::floor((ewz + kR) / c0));
@@ -2171,7 +2589,11 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
                 const float d2 = float(dx * dx + dz * dz);
                 if (d2 >= kR * kR) continue;
                 uint32_t v = 0;
-                if (!ground.texel0(ci, cj, &v) || ClipGround::texelWet(v)) continue;
+                if (!ground.texel0(ci, cj, &v)) {   // level 0 not here yet (a teleport): pick again
+                    grassHoles_ = true;
+                    continue;
+                }
+                if (ClipGround::texelWet(v)) continue;
                 const uint32_t len = ClipGround::texelStrand(v);
                 if (len < 2u || len > 5u) continue;   // a blade (6, 7 were the strand flowers)
                 cand.push_back({d2, ci, cj, v});
@@ -2444,7 +2866,7 @@ void TreeStream::sway(World &world, const Vec3 &eye, double originX, double orig
             const std::vector<Rec> &rs = rit->second;
             for (int i = 0; i < kv.second.n && i < int(rs.size()); ++i) {
                 const Rec &r = rs[size_t(i)];
-                if (r.group == kHiveGroup || r.group == kWebGroup) continue;   // a beehive (a web) hangs still on its trunk
+                if (r.group == kHiveGroup) continue;   // a beehive hangs still on its trunk
                 const double ex = double(r.x) - wx, ez = double(r.z) - wz;
                 if (ex * ex + ez * ez > double(reachM) * double(reachM)) continue;
                 const int s = kv.second.start + i;
@@ -2452,6 +2874,33 @@ void TreeStream::sway(World &world, const Vec3 &eye, double originX, double orig
                 const World::TreeSlot &sl = slots_[size_t(s)];
                 const auto km = kindOfModel_.find(sl.model);
                 const float H = std::max(0.2f, km != kindOfModel_.end() ? kinds_[size_t(km->second)].hM : 1.0f);
+                // A SPIDER WEB BILLOWS (user 2026-10-14: "make the spider web sway in the wind like the trees/shrubs and
+                // everything else"): the shared gust's lean (treeLean, a shrub's give) taken along the web's FACE -- its
+                // model +z, (s, c) for the slot's quarter turn: a sheet of silk is pushed through, never along itself --
+                // and a quick flutter of its own (2-3.5 Hz) as strong as the gust. A lean from its foot, as every plant's.
+                if (r.group == kWebGroup) {
+                    SwayState &st = sway_[s];
+                    const uint32_t hh = uint32_t(std::lround(r.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(r.z * 10.0f)) * 40503u;
+                    if (st.x != r.x || st.z != r.z) {   // a new web in this slot
+                        st = SwayState{};
+                        st.x = r.x, st.z = r.z;
+                        st.f = 1.0f + 1.0f * float(hh & 1023u) / 1023.0f;
+                        st.ph = 6.2831853f * float((hh >> 10) & 1023u) / 1023.0f;
+                    }
+                    float sp, along, across;
+                    treeLean(double(r.x), double(r.z), st, dt, 2.0f * kTreeGive, kRock, &sp, &along, &across);
+                    static const float kWebS[4] = {0, 1, 0, -1}, kWebC[4] = {1, 0, -1, 0};
+                    const float nx = kWebS[sl.turn & 3u], nz = kWebC[sl.turn & 3u];
+                    const float lx = grassHx_ * along - grassHz_ * across, lz = grassHz_ * along + grassHx_ * across;
+                    const float g = gustAt(double(r.x), double(r.z));
+                    const float flut = 0.02f * g * std::sin(6.2831853f * (2.0f + 1.5f * float((hh >> 20) & 1023u) / 1023.0f) * swayClock_ + st.ph);
+                    const float push = std::clamp(lx * nx + lz * nz + flut, -0.08f, 0.08f);   // metres a metre: ~10 cm at the top
+                    swaySlots_.push_back(s);
+                    swayLx_.push_back(nx * push);
+                    swayLz_.push_back(nz * push);
+                    swayOx_.push_back(0.0f), swayOz_.push_back(0.0f);
+                    continue;
+                }
                 // A FLOWER SWAYS AS THE GRASS ROUND IT DOES (user 2026-10-11: "the flowers are not
                 // swaying correctly. make them sway like the grass"): the same ripple running
                 // through the meadow, its own flutter, the same fade with the eye's distance -- its
@@ -2596,6 +3045,12 @@ void TreeStream::sway(World &world, const Vec3 &eye, double originX, double orig
         swayLx_.push_back(grassLx_[i]), swayLz_.push_back(grassLz_[i]);
         swayOx_.push_back(0.0f), swayOz_.push_back(0.0f);
     }
+    // ...AND THE SEAWEED (weedUpdate, earlier this frame)
+    for (size_t i = 0; i < weedSlots_.size(); ++i) {
+        swaySlots_.push_back(weedSlots_[i]);
+        swayLx_.push_back(weedLx_[i]), swayLz_.push_back(weedLz_[i]);
+        swayOx_.push_back(weedOx_[i]), swayOz_.push_back(weedOz_[i]);   // (a reed band rides on the one under it)
+    }
     // V2_GUST_LOG=1: four times a second, the gust at the eye and each kind's mean lean (metres a
     // metre) -- the three should rise and fall together
     static const bool kGustLog = std::getenv("V2_GUST_LOG") != nullptr;
@@ -2660,6 +3115,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         if (p == pendingWork_.end() || findHandle(s) >= 0) continue;
         const int h = handleForSlot(s);
         if (h >= 0) world.restoreStreamHurt(h, p->second.removed);
+        if (h >= 0) worked_[size_t(h)].hiveOff = p->second.hiveOff;
         pendingWork_.erase(p);
     }
     restoreSlots_.clear();
@@ -3076,7 +3532,7 @@ void TreeStream::savedWork(World &world, std::vector<SavedWork> *out) {
     for (size_t h = 0; h < worked_.size(); ++h) {
         const Worked &w = worked_[h];
         SavedWork s;
-        s.k = w.id.k, s.i = w.id.i, s.felled = w.felled;
+        s.k = w.id.k, s.i = w.id.i, s.felled = w.felled, s.hiveOff = w.hiveOff;
         if (!w.felled && (!world.streamHurtRemoved(int(h), &s.removed) || s.removed.empty())) continue;   // (touched, not cut)
         out->push_back(std::move(s));
     }
@@ -3207,6 +3663,32 @@ void TreeStream::fellStreamed(World &world, int handle) {
     world.setTreeBand(slots_, {{s, s + 1}}, false);
 }
 
+void TreeStream::toppleHive(World &world, Physics &ph, int handle, int bodySlot, float stumpTopM, double nowMs) {
+    if (handle < 0 || handle >= int(worked_.size()) || hiveKind_ < 0 || hiveVox_.m.empty()) return;
+    Worked &w = worked_[size_t(handle)];
+    const int s = w.slot;
+    if (s < 0 || size_t(s) >= slots_.size() || size_t(s) >= slotTree_.size() || size_t(s) >= trunks_.size()) return;
+    const TreeId id = slotTree_[size_t(s)];
+    const Layer &M = lay_[kMushL];
+    const auto ai = M.active.find(id.k);
+    const auto ri = M.regions.find(id.k);
+    if (ai == M.active.end() || ri == M.regions.end()) return;
+    // the stump's top, local metres: the model's base is planted kPlantVox (5) voxels under the trunk's ground (fill)
+    const float cutY = trunks_[size_t(s)].y - 5.0f * VOXEL_M + stumpTopM;
+    for (int i = 0; i < ai->second.n && i < int(ri->second.size()); ++i) {
+        const Rec &r = ri->second[size_t(i)];
+        if (r.group != kHiveGroup || int32_t(r.r) != id.i) continue;
+        const int hs = ai->second.start + i;
+        if (hs < 0 || size_t(hs) >= slots_.size() || slots_[size_t(hs)].model < 0) continue;
+        const World::TreeSlot sl = slots_[size_t(hs)];
+        if (sl.y + 0.5f * kinds_[size_t(hiveKind_)].hM < cutY) continue;   // on the stump: it stays
+        world.rideHive(ph, hiveVox_, kinds_[size_t(hiveKind_)].model, sl.x, sl.z, sl.y, int(sl.turn & 3u), bodySlot, nowMs);
+        w.hiveOff = true;   // (even if there was no room for the body: it is not left in the air)
+        slots_[size_t(hs)] = World::TreeSlot{};
+        world.setTreeBand(slots_, {{hs, hs + 1}}, false);
+    }
+}
+
 void TreeStream::hookWorld(World &world) {
     World *wp = &world;
     world.streamTrees.handleOf = [this](int slot) { return handleForSlot(slot); };
@@ -3231,6 +3713,9 @@ void TreeStream::hookWorld(World &world) {
     };
     world.streamTrees.setModel = [this, wp](int h, int model) { setTreeModel(*wp, h, model); };
     world.streamTrees.felled = [this, wp](int h) { fellStreamed(*wp, h); };
+    world.streamTrees.toppleHive = [this, wp](int h, int bodySlot, float stumpTopM, Physics &ph, double nowMs) {
+        toppleHive(*wp, ph, h, bodySlot, stumpTopM, nowMs);
+    };
     // A FELLED TREE'S STUMP: its trunk collider stands only as tall as what is left
     world.streamTrees.isRockKind = [this](int kind) {
         return kind >= 0 && kind < int(kinds_.size()) && kinds_[size_t(kind)].group == kRockGroup;

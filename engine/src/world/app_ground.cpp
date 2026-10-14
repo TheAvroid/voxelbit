@@ -211,6 +211,57 @@ auto ForestApp::wideWalkWorld(float reachM) -> WalkWorld {
     return w;
 }
 
+auto ForestApp::walkWorldWithLife() -> WalkWorld {
+    WalkWorld w = walkWorld();
+    if (gLifeIgnoresPlayer || player_.dead) return w;   // (cinema walks through, as the life cannot see it)
+    const size_t n0 = solids_.size();
+    // EACH ANIMAL A ROW OF PILLARS DOWN ITS OWN SPINE (user 2026-10-13: "the hitboxes are broken on the life when colliding
+    // with the player"): a Solid without voxels is an ellipse in a WORLD-axis box, so the first cut -- the drawn box's
+    // world bounds, and those turned a second time (flyerBox's half is already |m| * h) -- gave a deer at 45 degrees a
+    // circle twice its width and swapped a sideways one's length for its breadth. Now the box as it is turned
+    // (flyerAxes): its longer level half axis is the spine, its other the half width, and round pillars that wide
+    // stand along the spine end to end -- one for a rabbit, three or four for a deer, its heading whatever it is.
+    for (const auto &band : {std::pair<int, int>{kMarchSlot0, kMarchSlots}, std::pair<int, int>{kBunnySlot0, kBunnySlots}})
+        for (int s = band.first; s < band.first + band.second; ++s) {
+            Vec3 mid, ax[3];
+            if (!world_.flyerAxes(s, &mid, ax)) continue;
+            const float dx = mid.x - player_.pos.x, dz = mid.z - player_.pos.z;
+            if (dx * dx + dz * dz > 8.0f * 8.0f) continue;
+            // the two level half axes (the model's x and z) and the height (its up)
+            const float lx = std::sqrt(ax[0].x * ax[0].x + ax[0].z * ax[0].z), lz = std::sqrt(ax[2].x * ax[2].x + ax[2].z * ax[2].z);
+            const float ey = std::fabs(ax[0].y) + std::fabs(ax[1].y) + std::fabs(ax[2].y);
+            const Vec3 &spineV = lx >= lz ? ax[0] : ax[2];
+            const float spine = std::max(lx, lz), halfW = std::min(lx, lz);
+            if (spine < 0.12f) continue;   // (an ant-sized thing is stepped over)
+            // ON YOUR LEVEL: a pillar is a wall at every height (see Solid), so an animal up a tree or down a bank is left out
+            if (std::fabs((mid.y - ey) - player_.pos.y) > 1.5f) continue;
+            // (its BODY: a little inside the box -- a box round legs, a tail, a neck is air at its edges)
+            const float r = std::max(0.1f, 0.85f * halfW);
+            const float ux = spineV.x / std::max(spine, 1e-4f), uz = spineV.z / std::max(spine, 1e-4f);
+            const float reach = std::max(0.0f, 0.9f * spine - r);   // the end pillars' middles, out from the box's
+            const int n = 1 + int(std::ceil(reach / r));             // pillars a radius apart: no gap a body slips through
+            for (int k = 0; k < n; ++k) {
+                const float f = n > 1 ? -reach + 2.0f * reach * float(k) / float(n - 1) : 0.0f;
+                Solid so;
+                so.cx = mid.x + ux * f, so.cz = mid.z + uz * f;
+                // ...NOT ONE YOU ARE ALREADY IN: an animal that walked into you would wall you in on every side (each step
+                // out tests as inside it too) -- you step out of it, you never step into it
+                const float px = player_.pos.x - so.cx, pz = player_.pos.z - so.cz, rr = r + player_.halfWidth;
+                if (px * px + pz * pz < rr * rr) continue;
+                so.hx = so.hz = r;
+                so.top = mid.y + ey;
+                so.baseY = mid.y - ey;
+                so.standable = false;
+                solids_.push_back(so);
+            }
+        }
+    if (solids_.size() != n0) {   // (the vector may have moved)
+        w.solids = solids_.data();
+        w.solidCount = int(solids_.size());
+    }
+    return w;
+}
+
 auto ForestApp::walkWorld() -> WalkWorld {
     world_.collidersNear(player_.pos, 6.0f, &solids_, /*withToolOnly=*/true);
     // THE LIDAR TREES' TRUNKS (world/treestream.h): solid, as v1.6's trees are

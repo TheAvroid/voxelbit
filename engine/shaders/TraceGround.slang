@@ -84,6 +84,11 @@ bool groundMeshOn() { return gClip3.z > 0.5f; }
 #endif
 // WHERE A WALK GAVE UP (metres; 0: it did not) -- see the step cap's note in walkClipLevel
 static float gWalkStopM = 0.0f;
+// IS THIS WALK THE CAMERA'S OWN RAY (TraceRadiance sets it per walk, 2026-10-14): a ray refracted into a lake is walked
+// with the camera's CONE (the bed seen sharp), so the cone could not tell them apart -- and the refracted ray took the
+// camera's smooth-wave branch, met the waves again from inside and was taken for a ray leaving the water: the bare bed,
+// bright speckles over the wave disc. Only the camera's ray meets the waves; every other ignores the sheet near its start.
+static bool gWalkCamRay = false;
 // THE LAST HIT WAS ON A FAR-FOREST BLOCK (a mip block flagged by ClipGround::mipOfTexel, taken
 // whole at a distance) -- groundHit shades it as the wood
 static bool gWalkCanopy = false;
@@ -176,11 +181,16 @@ float smoothF(float3 o, float3 d, float t, float Sw, float shoal, float floorM, 
 bool smoothWaterHit(float3 o, float3 d, float Sw, float shoal, float depthM, float tLo, float cone, out float tw)
 {
     tw = 0.0f;
-    const float A = gClip9.y * shoal + 0.01f;
+    // TWICE THE SIGNIFICANT HEIGHT EITHER SIDE (user 2026-10-14: "theres still square artifacts in the water", "remove
+    // this torqious artifact"): gClip9.y is the sea's significant height, a statistic -- the cascades' troughs and
+    // crests go past it, and a ray that met no crossing inside the old slab fell through into the water with no surface:
+    // the sunlit sand under it, turquoise blots shaped like the troughs, wherever this march runs
+    const float A = 2.0f * gClip9.y * shoal + 0.01f;
     const float floorM = 0.05f - depthM;   // the surface stays 5 cm over the bed
     const float dy = abs(d.y) < 1e-5f ? -1e-5f : d.y;
     float t0 = (Sw + A - o.y) / dy, t1 = (Sw - A - o.y) / dy;
     if (t0 > t1) { const float x = t0; t0 = t1; t1 = x; }
+    const bool fromTop = tLo <= t0;   // the ray came in over the slab (not from inside it)
     t0 = max(t0, tLo);
     if (t1 <= t0) return false;
     const int n = clamp(int(ceil((t1 - t0) / max(0.15f, 0.5f * t0 * cone))), 2, int(gClip9.w));
@@ -208,6 +218,14 @@ bool smoothWaterHit(float3 o, float3 d, float Sw, float shoal, float depthM, flo
         }
         ta = tb;
         fa = fb;
+    }
+    // ...AND STILL NONE, COMING DOWN FROM OVER IT: the waves passed even that -- the surface is put at the slab's far side
+    // (above the waves all the way) or its near side (under a crest from the start), never a hole into the water. A ray
+    // that began INSIDE the slab under a crest is leaving it down into the water: nothing, as before.
+    if (d.y < 0.0f)
+    {
+        if (fa >= 0.0f) { tw = t1; return true; }
+        if (fromTop) { tw = t0; return true; }
     }
     return false;
 }
@@ -355,7 +373,15 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         // ...AND ONLY WHERE A WAVE'S HEIGHT CAN BE SEEN (the perf pass): a footprint wider than
         // the waves' reach keeps the flat sheet -- the normal still carries every wave -- which is
         // all of the water seen from the air
-        if (crossS && gClip9.x > 0.5f && cone == groundConeCamera() && t * L.y * cone < gClip9.y * shoalW)
+        // A RAY THAT LEAVES THE WAVES (a refraction down from a crest, a reflection up from a trough) is not met by the
+        // flat sheet under them (user 2026-10-14, the debug video: "the water artifacting"): only the camera's ray takes
+        // the smooth branch below, so a refracted ray from a crest crossed the still sheet a few centimetres down, took it
+        // for a second surface and LEFT the water there -- the bed under it seen through no water at all: bright
+        // turquoise blots shaped like the crests, moving with the waves, wherever the camera's march met them
+        if (crossS && gClip9.x > 0.5f && !gWalkCamRay &&
+            abs(o.y - (gClip0.x + S * L.y)) < 4.0f * gClip9.y * shoalW + 0.15f)   // (the tallest crests too)
+            crossS = false;
+        if (crossS && gClip9.x > 0.5f && gWalkCamRay && t * L.y * cone < gClip9.y * shoalW)
         {
             float tw;
             if (smoothWaterHit(o, d, gClip0.x + S * L.y, shoalW, depthM, tA, cone, tw))
@@ -471,7 +497,7 @@ uint gTexCanopyUp(uint v, float2 pl)
 // hydro-flattened DEM, so under a lake it lies ON the water's surface -- a bounce or a sun ray
 // leaving the bed met it there, and the bed was neither seen through the water nor lit. A ray
 // that starts under a lake walks the columns instead until it is out of the water.)
-bool groundUnderWater(float3 p, out float top)
+bool groundUnderWater(float3 p, out float top, bool waves = false)
 {
     top = -1.0e9f;
     if (!groundOn()) return false;
@@ -488,6 +514,14 @@ bool groundUnderWater(float3 p, out float top)
     const uint hv = gClipH.Load(int4(col, k, 0));
     if (!gTexWet(hv)) return false;
     top = gClip0.x + float((hv & 0xFFFFu) + gTexWater(hv)) * gClipLevel[0].y;
+    // ...AND A CREST IS THE WATER TOO (user 2026-10-14: "the water artifact is still there. investigate further"): the
+    // smooth water's waves stand up to ~2 Hs over the still line, and a ray refracted down from a crest started ABOVE
+    // it -- not "under water", so it met the ground mesh's lid and never the bed, while one from a trough reached the
+    // bed: turquoise blots shaped like the troughs, over the camera's wave disc. Up to the waves' reach counts (`waves`:
+    // the refracted rays' question -- the camera's own "is the eye under water" keeps the still line).
+#if V2_SMOOTH_WATER
+    if (waves && gClip9.x > 0.5f) return p.y < top + 2.0f * gClip9.y + 0.05f;
+#endif
     return p.y < top + 0.02f;
 }
 
@@ -655,6 +689,22 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             L.albedo = lerp(L.albedo, pc.rgb * 0.5f * jit, k);
             // and the litter, which barely leans to the canopy's colour, its own grain
             if (fam == kGroundLitter) L.albedo *= lerp(1.0f, jit * jit, 0.7f);
+        }
+    }
+    // THE LAKE'S BED AS TAHOE'S IS (user 2026-10-14: "add ... deep water moss beds"): a wet column's bed (sand by its
+    // family) is MOSS 50..150 m down, Tahoe's deep-water moss beds, in patches -- dark greens no diver's light has bleached.
+    // (The cobble beds and the algae film on them went the same day: "remove cobble and pebble beds".)
+    if (gTexWet(hv0) && !flowerHead)
+    {
+        const float depthM = float(gTexWater(hv0)) * gClipLevel[0].y;
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vh = frac(sin(dot(float3(vc), float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+        const float vh2 = frac(vh * 37.17f + 0.31f);
+        const float mossW = saturate((depthM - 50.0f) / 10.0f) * saturate((150.0f - depthM) / 15.0f);
+        if (mossW > 0.0f && mossW * (0.6f * wNoise2(h.p.xz / 9.0f) + 0.4f * wNoise2(h.p.xz / 2.3f)) > 0.38f && vh2 < 0.88f)
+        {
+            L.albedo = lerp(float3(0.07f, 0.17f, 0.06f), float3(0.15f, 0.29f, 0.09f), vh);
+            L.roughness = 0.9f;
         }
     }
     // ...AND ITS PATCH'S GREEN (2026-10-11, "multiple color patches of different green shades"):
@@ -873,10 +923,25 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 const float wd = 0.7f * (1.0f - smoothstep(0.02f, 0.09f, fp));
                 if (wd > 0.0f) sl += wd * gOceanSlope2.SampleLevel(gOceanSamp, q / kOceanTile2, 0.0f).xy;
             }
-            h.ns = normalize(float3(-sl.x * shoal, 1.0f, -sl.y * shoal)) * (n.y < 0.0f ? -1.0f : 1.0f);
+            // UP FROM EITHER SIDE, as v1.6's lake quad (v16WaterSurface): the tracer tells a ray going in from one
+            // coming out by the geometric normal (Trace.cs, 2026-10-14) -- one flipped to face the ray said "in" both ways
+            h.ng = float3(0.0f, 1.0f, 0.0f);
+            h.ns = normalize(float3(-sl.x * shoal, 1.0f, -sl.y * shoal));
             if (waterOn(kWFFoam)) h.foam = saturate(foam * shoal);
         }
 #endif
+    }
+    if (gClip1.w > 3.5f && gClip1.w < 4.5f)
+    {   // V2_GROUND_DEBUG=4 (a MEASURING switch): what the hit was taken for -- blue the water's surface, red a wet
+        // column's bed, green dry ground -- every ground hit opaque, so the camera's own hit is what shows
+        const bool wetTex = gTexWater(hv0) != 0u;
+        h.mat.type = MAT_OPAQUE;
+        h.mat.albedo = h.waterTop != 0.0f ? float3(0.05f, 0.1f, 0.9f) : wetTex ? float3(0.9f, 0.05f, 0.05f) : float3(0.1f, 0.8f, 0.1f);
+        h.mat.roughness = 1.0f;
+        h.mat.translucency = 0.0f;
+        h.mat.alpha = 1.0f;
+        h.waterTop = 0.0f;
+        return h;
     }
     if (gClip1.w > 0.5f && gClip1.w < 1.5f)
     {   // V2_GROUND_DEBUG: the level, by colour; a side face at half brightness

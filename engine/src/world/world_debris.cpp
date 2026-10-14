@@ -144,6 +144,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
     for (int i = 0; i < kDebrisInstances; ++i) {
         Debris &d = debris_[i];
         if (!d.live) continue;
+        if (d.rideOn >= 0 && stepRide(ph, i, nowMs)) continue;   // a beehive on its falling tree (rideHive)
         ++dpN;
         auto dpT = dprof ? DpClock::now() : DpClock::time_point{};
         auto dpLap = [&](double &acc) {
@@ -2212,6 +2213,9 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
 
     // ---- the stump: the tree's own model with the top gone, its trunk collider cut down to it ------
     sh.a.a = std::move(j.stumpVol);
+    // ...ITS BEEHIVE, if it hung above the cut, goes over with the top (TreeStream::toppleHive) -- before felled() hides it
+    if (streamTrees.toppleHive)
+        streamTrees.toppleHive(handle, slot, j.stayN > 0 ? float(j.stumpTop + 1) * VOXEL_M : 0.0f, ph, p.nowMs);
     if (j.stayN > 0) {
         // the stump's mesh off the frame too: until it lands the slot draws the last mesh, the whole
         // tree, for a frame or two -- so the slot is cleared now and shows the stump when it lands

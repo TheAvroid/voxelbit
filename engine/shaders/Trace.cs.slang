@@ -495,7 +495,11 @@ void main(uint3 tid: SV_DispatchThreadID)
             // by column -- the grid was 1.7 ms of the camera trace at the beach.
             // A bounce only carries soft light; the meshed still surface
             // answers it as well.
-            h = traceRadiance(o, d, 0xFFu, false);
+            // ...AND NOT THE PLAYER'S OWN BODY (user 2026-10-14, a debug video: "the player is artifacting in the
+            // water"): in first person the body is shadow-only (MASK_SHADOW) and stands at the camera -- a bounce or a
+            // reflection off the water met its head and arm as a dark block by the crosshair and a tint on the drawn
+            // arm. It still casts the sun's shadow (traceOccluded); the bounces leave it out.
+            h = traceRadiance(o, d, 0xFFu & ~MASK_SHADOW, false);
         }
 
         // THE BUILD HOLOGRAM, for the camera ray only: what the model would
@@ -654,7 +658,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // WORLD ONLY. The held tool has already won or lost the pixel
                 // in the branch above, and re-running that argument here would
                 // let an axe reappear behind a wing it was never in front of.
-                h = traceRadiance(through, d, depth == 0 ? MASK_WORLD : 0xFFu);
+                h = traceRadiance(through, d, depth == 0 ? MASK_WORLD : (0xFFu & ~MASK_SHADOW));
             }
             h.t += skipped;
         }
@@ -740,10 +744,15 @@ void main(uint3 tid: SV_DispatchThreadID)
             // never wears at their depth, in patches where the probes disagreed. Every water takes the
             // lake's floor now (kWFNoTint still turns even that off, the A/B).
             if (viewWaterSeg && (gParams.waterFlags & kWFNoTint) != 0u) viewWaterSeg = false;   // the A/B
+            // ...AND DEEP BLUES IN ALL OF IT (user 2026-10-13: "can you add deep blues to all water" -- a screenshot of a
+            // pond one flat turquoise beside the lake going navy in its depths): the colour now GROWS with the depth the
+            // view goes through, kWaterDepthGain times as fast -- a pond's middle reaches the deep lake's blue, its rim
+            // keeps the turquoise floor -- every term scaled alike, as the floor's are
             if (viewWaterSeg)
             {
                 viewWaterSeg = false;
-                waterSigma *= max(1.0f, kWaterTintM / max(wDist, 0.05f));
+                const float kWaterDepthGain = 12.0f;
+                waterSigma *= max(kWaterDepthGain, kWaterTintM / max(wDist, 0.05f));
             }
             const float3 wTr = exp(waterSigma * -wDist);
             const float wSun = saturate(0.25f + gParams.sky.sunDir.y * 2.0f);
@@ -824,6 +833,25 @@ void main(uint3 tid: SV_DispatchThreadID)
                     tw += dtW;
                 }
                 L += beta * acc;
+                // FLOATING PARTICLES (user 2026-10-14) -- 10 cm voxels (waterParticleVoxel), the camera's own segment
+                // only: the nearest one in front of what the view meets is a small pale cube lit by the sun through the
+                // water above it, and it hides what is behind it
+                if (depth == 0)
+                {
+                    const float4 pv = waterParticleVoxel(o, d, min(wDist, 10.0f), gParams.waterTime);
+                    if (pv.w > 0.0f)
+                    {
+                        const float3 pp = o + d * pv.w;
+                        const float dDown = max(0.0f, waterEntryY - pp.y) / max(gParams.sky.sunDir.y, 0.08f);
+                        const float ndl = max(dot(pv.xyz, gParams.sky.sunDir), 0.0f);
+                        const float3 lit = float3(0.62f, 0.66f, 0.56f) *
+                                           (INV_PI * gParams.sky.sunRadiance * kSunSolidAngle * (0.15f + 0.85f * ndl) *
+                                                exp(waterSigma * -dDown) * wSun +
+                                            waterScat * 4.0f);
+                        L += beta * lit * exp(waterSigma * -pv.w);
+                        beta = float3(0.0f);
+                    }
+                }
             }
             if (waterOn(kWFAbsorb)) beta *= wTr;
 
@@ -1282,7 +1310,18 @@ void main(uint3 tid: SV_DispatchThreadID)
                 beta *= (1.0f - h.foam);
             }
 
-            const bool entering = dot(d, h.ns) < 0.0f;
+            // IN OR OUT BY THE SURFACE, NOT BY THE WAVE ON IT (user 2026-10-14: "the water artifact is still there.
+            // investigate further"): this asked the SHADING normal, and on a wave's back slope -- the face tilted away
+            // from the eye, the smooth water's steep chop seen at a slant -- that normal faces away from the ray, so a
+            // ray going INTO the lake was taken for one leaving it: inWater false, no medium, the sunlit bed seen
+            // bare -- turquoise blots shaped like the back slopes. The geometric normal says which side the ray is on;
+            // the wave's own normal, bent to face the ray, still bends it (wn below).
+            const bool entering = dot(d, h.ng) < 0.0f;
+            float3 wn = entering ? h.ns : -h.ns;
+            {
+                const float fc = dot(-d, wn);
+                if (fc < 0.05f) wn = normalize(wn + (-d) * (0.05f - fc));
+            }
 
             // -------------------------------------------------------------
             // DETERMINISTIC, THE WAY v1 DOES IT -- AND THIS IS WHY v1'S WATER
@@ -1314,7 +1353,7 @@ void main(uint3 tid: SV_DispatchThreadID)
             // texture fetch against a whole extra path.
             // -------------------------------------------------------------
             {
-                const float3 nF = entering ? h.ns : -h.ns;
+                const float3 nF = wn;
                 const float cosI = saturate(dot(-d, nF));
                 float Fr;
                 {
@@ -2232,8 +2271,10 @@ void sharcUpdateMain(uint3 tid: SV_DispatchThreadID)
         // world position, so the path passes through without touching the cache.
         if (h.mat.type == MAT_DIELECTRIC)
         {
-            const bool entering = dot(d, h.ns) < 0.0f;
-            const Frame wfr = Frame.make(entering ? h.ns : -h.ns);
+            const bool entering = dot(d, h.ng) < 0.0f;   // (by the surface -- see the camera's path above)
+            float3 wn = entering ? h.ns : -h.ns;
+            if (dot(-d, wn) < 0.05f) wn = normalize(wn + (-d) * (0.05f - dot(-d, wn)));
+            const Frame wfr = Frame.make(wn);
             const BsdfSample ws = sampleDielectric(h.mat, wfr.toLocal(-d), entering, rng);
             if (ws.pdf <= 0.0f)
                 break;

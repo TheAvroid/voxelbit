@@ -7,12 +7,76 @@
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
 
+#include <commdlg.h>
+#pragma comment(lib, "comdlg32.lib")
+
 namespace vb {
+
+// ===========================================================================
+// media
+// ===========================================================================
+
+std::unique_ptr<VideoEditor::Media> VideoEditor::probeMedia(const std::string &path) {
+    auto m = std::make_unique<Media>();
+    m->path = path;
+    m->name = baseName(path);
+    {
+        VideoReader rd;
+        if (rd.open(path, /*nv12=*/true) && rd.frames() > 0 && rd.width() > 1 && rd.height() > 1) {
+            m->video = true;
+            m->w = rd.width();
+            m->h = rd.height();
+            m->fpsNum = rd.fpsNum();
+            m->fpsDen = rd.fpsDen();
+            m->frames = rd.frames();
+        }
+    }
+    decodeTakeAudio(path, &m->pcm);
+    if (!m->video && m->pcm.empty()) return nullptr;
+    // the waveform: the loudest sample of either side in each 10 ms
+    const size_t n = m->pcm.size() / 2;
+    m->peaks.resize((n + kPeakSamples - 1) / kPeakSamples);
+    for (size_t b = 0; b < m->peaks.size(); ++b) {
+        int mx = 0;
+        const size_t s1 = std::min(n, (b + 1) * size_t(kPeakSamples));
+        for (size_t s = b * kPeakSamples; s < s1; ++s)
+            mx = std::max({mx, std::abs(int(m->pcm[s * 2])), std::abs(int(m->pcm[s * 2 + 1]))});
+        m->peaks[b] = uint8_t(std::min(255, mx >> 7));
+    }
+    return m;
+}
+
+int64_t VideoEditor::mediaLen(int mi) const {
+    if (mi < 0 || mi >= int(media_.size()) || take_.fpsNum <= 0) return 0;
+    const Media &m = *media_[size_t(mi)];
+    if (m.video && m.fpsNum > 0) {
+        // its pictures, on the timeline's clock
+        const int64_t num = m.frames * int64_t(take_.fpsNum) * int64_t(m.fpsDen);
+        const int64_t den = int64_t(take_.fpsDen) * int64_t(m.fpsNum);
+        return std::max<int64_t>(1, (num + den - 1) / den);
+    }
+    const int64_t samples = int64_t(m.pcm.size() / 2);
+    const int64_t num = samples * int64_t(take_.fpsNum);
+    const int64_t den = 48000 * int64_t(take_.fpsDen);
+    return std::max<int64_t>(1, (num + den - 1) / den);
+}
+
+int64_t VideoEditor::mediaFrame(const TClip &c, int64_t f) const {
+    const Media &m = *media_[size_t(c.media)];
+    const int64_t t = c.src + (f - c.start);   // timeline frames into the file
+    if (!m.video || m.fpsNum <= 0) return t;
+    if (m.fpsNum == take_.fpsNum && m.fpsDen == take_.fpsDen) return std::clamp<int64_t>(t, 0, m.frames - 1);
+    const int64_t num = t * int64_t(m.fpsNum) * int64_t(take_.fpsDen);
+    const int64_t den = int64_t(m.fpsDen) * int64_t(take_.fpsNum);
+    return std::clamp<int64_t>(den > 0 ? num / den : 0, 0, m.frames - 1);
+}
 
 bool VideoEditor::load(const Take &take) {
     close();
     if (take.path.empty()) return false;
-    if (!reader_.open(take.path)) {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::unique_ptr<Media> m = probeMedia(take.path);
+    if (!m || !m->video) {
         std::fprintf(stderr, "v2: could not open %s for editing\n", take.path.c_str());
         return false;
     }
@@ -20,53 +84,86 @@ bool VideoEditor::load(const Take &take) {
     // TRUST THE FILE over the recorder's own numbers where they differ:
     // the reader took them out of the container, which is what any player
     // will do too -- and --edit opens files the recorder never saw.
-    if (reader_.frames() > 0) take_.frames = reader_.frames();
-    take_.fpsNum = reader_.fpsNum();
-    take_.fpsDen = reader_.fpsDen();
-    take_.width = reader_.width();
-    take_.height = reader_.height();
-    if (take_.frames <= 0) {
-        std::fprintf(stderr, "v2: %s has no frames to edit\n", take.path.c_str());
-        reader_.close();
-        return false;
+    take_.frames = m->frames;
+    take_.fpsNum = m->fpsNum;
+    take_.fpsDen = m->fpsDen;
+    take_.width = m->w;
+    take_.height = m->h;
+    const bool sound = m->sound();
+    media_.push_back(std::move(m));
+
+    clips_.clear();
+    nextId_ = nextLink_ = 1;
+    TClip v;
+    v.id = nextId_++;
+    v.media = 0;
+    v.len = take_.frames;
+    v.link = sound ? nextLink_++ : -1;
+    clips_.push_back(v);
+    if (sound) {
+        TClip a = v;
+        a.id = nextId_++;
+        a.audio = true;
+        clips_.push_back(a);
     }
-
-    const auto t0 = std::chrono::steady_clock::now();
-    hasAudio_ = decodeTakeAudio(take_.path, &pcm_);
-
-    clips_.assign(1, Clip{0, take_.frames});
-    sel_ = 0;
+    vHidden_.fill(false);
+    aMuted_.fill(false);
+    selId_ = v.id;
+    undo_.clear();
+    redo_.clear();
     playhead_ = 0;
     pos_ = 0.0;
-    shown_ = -1;
     dragPreview_ = -1;
+    drag_ = Drag::None;
     playing_ = false;
     closeRequested_ = false;
     status_.clear();
     lastSaved_.clear();
-    thumb_ = nullptr;  // rebuilt from the first frame decoded, see tick
-    for (auto &s : strip_) if (s.tex) retire_.push_back(std::move(s.tex));
-    strip_.clear();   // the filmstrip, rebuilt a frame a tick -- see buildStrip
-    asked_ = -1;
+    viewStart_ = 0.0;
+    zoom_ = 1.0;
+    fitLen_ = 0.0;
+    exRdMedia_.fill(-1);
     open_ = true;
-    startWorkers();
+    startStrip(0);
 
     const double ms =
-        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
-            .count();
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::printf("v2: editing %s -- %dx%d, %lld frames at %.3g fps, %s (%.0f ms)\n",
                 take_.path.c_str(), take_.width, take_.height, (long long)take_.frames, fps(),
-                hasAudio_ ? "with sound" : "no sound", ms);
+                sound ? "with sound" : "no sound", ms);
     std::fflush(stdout);
     return true;
 }
 
 void VideoEditor::close() {
     cancelExport();
-    stopVoice();
-    stopWorkers();   // before the file can go -- their readers hold it too
-    reader_.close();
-    // ...AND IF IT WAS DELETED, IT GOES NOW -- the reader has let go of it.
+    destroyVoice();
+    stopDecoders();   // before the file can go -- their readers hold it too
+    closeExactReaders();
+    for (auto &im : imports_)
+        if (im->th.joinable()) im->th.join();
+    imports_.clear();
+    pendingDrops_.clear();
+    // a picker still up is the user's to close: let it go rather than wait on it (it only ever touches
+    // picked_, which this object outlives -- it is the app's for the app's life)
+    if (picker_.joinable()) {
+        if (picking_) picker_.detach();
+        else picker_.join();
+    }
+    {
+        std::lock_guard<std::mutex> lk(pickedMu_);
+        picked_.clear();
+    }
+    for (auto &m : media_) {
+        if (m->job) {
+            m->job->stop = true;
+            if (m->job->th.joinable()) m->job->th.join();
+        }
+        for (auto &s : m->strip)
+            if (s.tex) retire_.push_back(std::move(s.tex));
+    }
+    media_.clear();
+    // ...AND IF IT WAS DELETED, IT GOES NOW -- every reader has let go of it.
     if (!pendingDelete_.empty()) {
         if (!isScratch(pendingDelete_)) recycle(pendingDelete_);
         pendingDelete_.clear();
@@ -80,28 +177,370 @@ void VideoEditor::close() {
         take_ = Take{};
     }
     clips_.clear();
-    pcm_.clear();
-    pcm_.shrink_to_fit();
-    hasAudio_ = false;
-    if (preview_) retire_.push_back(std::move(preview_));
-    if (srcTex_) retire_.push_back(std::move(srcTex_));
-    if (thumb_) retire_.push_back(std::move(thumb_));
-    for (auto &s : strip_) if (s.tex) retire_.push_back(std::move(s.tex));
-    strip_.clear();
-    preview_ = srcTex_ = thumb_ = nullptr;
-    shown_ = -1;
+    undo_.clear();
+    redo_.clear();
+    selId_ = -1;
+    for (auto &d : dec_) d.reset();
+    if (canvas_) retire_.push_back(std::move(canvas_));
+    if (snapTex_) retire_.push_back(std::move(snapTex_));
+    canvas_ = snapTex_ = nullptr;
+    snapPending_ = false;
     playing_ = false;
     closeRequested_ = false;
+    drag_ = Drag::None;
+    stageDrag_ = false;
     open_ = false;
 }
 
+// ===========================================================================
+// the clip list
+// ===========================================================================
+
+int VideoEditor::lanesV() const {
+    int used = 0;
+    for (const TClip &c : clips_)
+        if (!c.audio) used = std::max(used, c.track + 1);
+    return std::clamp(used + 1, 2, kMaxTracks);
+}
+
+int VideoEditor::lanesA() const {
+    int used = 0;
+    for (const TClip &c : clips_)
+        if (c.audio) used = std::max(used, c.track + 1);
+    return std::clamp(used + 1, 2, kMaxTracks);
+}
+
+void VideoEditor::clearRange(bool audio, int track, int64_t a, int64_t b, const std::vector<int> &keepIds) {
+    if (b <= a) return;
+    std::vector<TClip> add;
+    for (size_t i = 0; i < clips_.size();) {
+        TClip &k = clips_[i];
+        const bool kept = std::find(keepIds.begin(), keepIds.end(), k.id) != keepIds.end();
+        if (kept || k.audio != audio || k.track != track || k.end() <= a || k.start >= b) {
+            ++i;
+            continue;
+        }
+        if (k.start >= a && k.end() <= b) {   // inside: gone
+            clips_.erase(clips_.begin() + i);
+            continue;
+        }
+        if (k.start < a && k.end() > b) {     // around it: split, the right half on its own
+            TClip r = k;
+            r.id = nextId_++;
+            r.link = -1;
+            r.src += b - k.start;
+            r.len = k.end() - b;
+            r.start = b;
+            k.len = a - k.start;
+            add.push_back(r);
+        } else if (k.start < a) {             // its tail
+            k.len = a - k.start;
+        } else {                              // its head
+            const int64_t cut = b - k.start;
+            k.src += cut;
+            k.len -= cut;
+            k.start = b;
+        }
+        ++i;
+    }
+    clips_.insert(clips_.end(), add.begin(), add.end());
+}
+
+void VideoEditor::pushUndo(int tag) {
+    const double now = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
+    if (tag != 0 && tag == undoTag_ && now - undoAt_ < 1.0) {
+        undoAt_ = now;
+        return;
+    }
+    undoTag_ = tag;
+    undoAt_ = now;
+    undo_.push_back(Snap{clips_, vHidden_, aMuted_, selId_});
+    if (undo_.size() > 200) undo_.erase(undo_.begin());
+    redo_.clear();
+}
+
+void VideoEditor::undo() {
+    if (exp_.active || undo_.empty() || drag_ != Drag::None) return;
+    pause();
+    redo_.push_back(Snap{clips_, vHidden_, aMuted_, selId_});
+    const Snap &s = undo_.back();
+    clips_ = s.clips;
+    vHidden_ = s.vHidden;
+    aMuted_ = s.aMuted;
+    selId_ = s.sel;
+    undo_.pop_back();
+    undoTag_ = 0;
+    seek(playhead_);
+    status_ = "undo";
+}
+
+void VideoEditor::redo() {
+    if (exp_.active || redo_.empty() || drag_ != Drag::None) return;
+    pause();
+    undo_.push_back(Snap{clips_, vHidden_, aMuted_, selId_});
+    const Snap &s = redo_.back();
+    clips_ = s.clips;
+    vHidden_ = s.vHidden;
+    aMuted_ = s.aMuted;
+    selId_ = s.sel;
+    redo_.pop_back();
+    undoTag_ = 0;
+    seek(playhead_);
+    status_ = "redo";
+}
+
+void VideoEditor::cut() {
+    if (exp_.active || drag_ != Drag::None) return;
+    const int64_t p = playhead_;
+    std::vector<int> targets;
+    const int si = clipIndex(selId_);
+    if (si >= 0 && clips_[size_t(si)].start < p && clips_[size_t(si)].end() > p) {
+        for (int g : groupOf(si))
+            if (clips_[size_t(g)].start < p && clips_[size_t(g)].end() > p) targets.push_back(g);
+    } else {
+        for (size_t i = 0; i < clips_.size(); ++i)
+            if (clips_[i].start < p && clips_[i].end() > p) targets.push_back(int(i));
+    }
+    if (targets.empty()) return;
+    pushUndo();
+    // the right halves of one linked group stay linked to each other
+    std::vector<std::pair<int, int>> relink;
+    const int selBefore = selId_;
+    for (int i : targets) {
+        TClip r = clips_[size_t(i)];
+        TClip &l = clips_[size_t(i)];
+        r.id = nextId_++;
+        r.src += p - l.start;
+        r.len = l.end() - p;
+        r.start = p;
+        l.len = p - l.start;
+        if (r.link >= 0) {
+            int nl = -1;
+            for (auto &pr : relink)
+                if (pr.first == r.link) nl = pr.second;
+            if (nl < 0) {
+                nl = nextLink_++;
+                relink.push_back({r.link, nl});
+            }
+            r.link = nl;
+        }
+        if (l.id == selBefore) selId_ = r.id;
+        clips_.push_back(r);
+    }
+}
+
+void VideoEditor::removeSelected(bool ripple) {
+    if (exp_.active || drag_ != Drag::None) return;
+    const int si = clipIndex(selId_);
+    if (si < 0) return;
+    pushUndo();
+    pause();
+    std::vector<TClip> gone;
+    for (int g : groupOf(si)) gone.push_back(clips_[size_t(g)]);
+    clips_.erase(std::remove_if(clips_.begin(), clips_.end(),
+                                [&](const TClip &c) {
+                                    for (const TClip &g : gone)
+                                        if (g.id == c.id) return true;
+                                    return false;
+                                }),
+                 clips_.end());
+    if (ripple) {
+        // latest first, so one lane's two removals shift by both
+        std::sort(gone.begin(), gone.end(), [](const TClip &a, const TClip &b) { return a.start > b.start; });
+        for (const TClip &g : gone)
+            for (TClip &c : clips_)
+                if (c.audio == g.audio && c.track == g.track && c.start >= g.end()) c.start -= g.len;
+    }
+    // the playhead closes up with the gap; the clip that now sits where the removed one began is selected
+    const TClip &g0 = *std::min_element(gone.begin(), gone.end(),
+                                        [](const TClip &a, const TClip &b) { return a.start < b.start; });
+    int64_t here = playhead_;
+    if (ripple) here = here >= g0.end() ? here - g0.len : std::min(here, g0.start);
+    selId_ = -1;
+    for (const TClip &c : clips_)
+        if (c.covers(g0.start) && c.audio == g0.audio && c.track == g0.track) selId_ = c.id;
+    seek(here);
+}
+
+void VideoEditor::setClips(const std::vector<Clip> &cs) {
+    if (cs.empty() || media_.empty()) return;
+    pause();
+    const bool sound = media_[0]->sound();
+    clips_.erase(std::remove_if(clips_.begin(), clips_.end(),
+                                [](const TClip &c) { return c.media == 0 && c.track == 0; }),
+                 clips_.end());
+    int64_t at = 0;
+    for (const Clip &r : cs) {
+        if (r.frames() <= 0) continue;
+        TClip v;
+        v.id = nextId_++;
+        v.media = 0;
+        v.start = at;
+        v.len = r.frames();
+        v.src = r.in;
+        v.link = sound ? nextLink_++ : -1;
+        clips_.push_back(v);
+        if (sound) {
+            TClip a = v;
+            a.id = nextId_++;
+            a.audio = true;
+            clips_.push_back(a);
+        }
+        at += r.frames();
+    }
+    selId_ = -1;
+    seek(0);
+}
+
+// ===========================================================================
+// bringing files in
+// ===========================================================================
+
+void VideoEditor::importFile(const std::string &path, float scale) {
+    DropAt at;
+    at.scale = scale;
+    startImport(path, at);
+}
+
+void VideoEditor::startImport(const std::string &path, const DropAt &at) {
+    if (!open_ || path.empty()) return;
+    auto im = std::make_unique<Import>();
+    im->path = path;
+    im->at = at;
+    Import *p = im.get();
+    im->th = std::thread([p] {
+        p->m = probeMedia(p->path);
+        p->done = true;
+    });
+    imports_.push_back(std::move(im));
+    status_ = "adding " + baseName(path) + "...";
+}
+
+void VideoEditor::finishImports() {
+    // the picker's answers are drops at the playhead
+    {
+        std::lock_guard<std::mutex> lk(pickedMu_);
+        for (const std::string &p : picked_) startImport(p, DropAt{});
+        picked_.clear();
+    }
+    if (!picking_ && picker_.joinable()) picker_.join();
+    if (exp_.active) return;   // the export thread reads the clip list: nothing lands until it is done
+    for (size_t i = 0; i < imports_.size();) {
+        Import &im = *imports_[i];
+        if (!im.done) {
+            ++i;
+            continue;
+        }
+        if (im.th.joinable()) im.th.join();
+        if (im.m) {
+            placeMedia(std::move(im.m), im.at);
+        } else {
+            status_ = "can't open " + baseName(im.path);
+            std::fprintf(stderr, "v2: video editor: %s has no picture or sound this can read\n", im.path.c_str());
+        }
+        imports_.erase(imports_.begin() + i);
+    }
+}
+
+void VideoEditor::placeMedia(std::unique_ptr<Media> m, const DropAt &at) {
+    pushUndo();
+    const int mi = int(media_.size());
+    const bool hasV = m->video, hasA = m->sound();
+    const std::string name = m->name;
+    std::printf("v2: video editor: added %s -- %s%s%s\n", m->path.c_str(), hasV ? "picture" : "",
+                hasV && hasA ? " + " : "", hasA ? "sound" : "");
+    std::fflush(stdout);
+    media_.push_back(std::move(m));
+    if (hasV) startStrip(mi);
+    const int64_t len = mediaLen(mi);
+    const int64_t start = std::max<int64_t>(0, at.onLane ? at.frame : playhead_);
+    const int link = hasV && hasA ? nextLink_++ : -1;
+    // the lane asked for, or the lowest one -- and up from there to the first
+    // that is free for the whole length: a LAYER, never an overwrite
+    auto place = [&](bool audio) {
+        int t = at.onLane && at.audioLane == audio ? at.track : 0;
+        while (t < kMaxTracks - 1 && !laneFree(audio, t, start, start + len)) ++t;
+        TClip c;
+        c.id = nextId_++;
+        c.media = mi;
+        c.audio = audio;
+        c.track = t;
+        c.start = start;
+        c.len = len;
+        c.link = link;
+        c.scale = at.scale;
+        clearRange(audio, t, start, start + len, {});   // (only when every track was full)
+        clips_.push_back(c);
+        return c.id;
+    };
+    int sel = -1;
+    if (hasV) sel = place(false);
+    if (hasA) {
+        const int a = place(true);
+        if (sel < 0) sel = a;
+    }
+    selId_ = sel;
+    status_ = "added " + name;
+}
+
+void VideoEditor::openPicker() {
+    if (picking_) return;
+    if (picker_.joinable()) picker_.join();
+    picking_ = true;
+    HWND owner = ::GetActiveWindow();
+    picker_ = std::thread([this, owner] {
+        ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        std::vector<wchar_t> buf(32768, L'\0');
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter =
+            L"Video and sound\0*.mp4;*.mov;*.m4v;*.mkv;*.wmv;*.avi;*.mp3;*.wav;*.m4a;*.aac;*.wma;*.flac\0"
+            L"Video\0*.mp4;*.mov;*.m4v;*.mkv;*.wmv;*.avi\0Sound\0*.mp3;*.wav;*.m4a;*.aac;*.wma;*.flac\0All files\0*.*\0";
+        ofn.lpstrFile = buf.data();
+        ofn.nMaxFile = DWORD(buf.size());
+        ofn.lpstrTitle = L"Add video or sound";
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_NOCHANGEDIR;
+        std::vector<std::string> got;
+        auto narrow = [](const std::wstring &w) {
+            const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
+            std::string s(size_t(n), '\0');
+            ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), s.data(), n, nullptr, nullptr);
+            return s;
+        };
+        if (::GetOpenFileNameW(&ofn)) {
+            // one file: its whole path; several: the folder, then each name, NUL between, NUL NUL at the end
+            const std::wstring first(buf.data());
+            const wchar_t *p = buf.data() + first.size() + 1;
+            if (*p == L'\0') {
+                got.push_back(narrow(first));
+            } else {
+                while (*p) {
+                    const std::wstring name(p);
+                    got.push_back(narrow(first + L"\\" + name));
+                    p += name.size() + 1;
+                }
+            }
+        }
+        ::CoUninitialize();
+        {
+            std::lock_guard<std::mutex> lk(pickedMu_);
+            picked_.insert(picked_.end(), got.begin(), got.end());
+        }
+        picking_ = false;
+    });
+}
+
+// ===========================================================================
+// per frame
+// ===========================================================================
+
 void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
-    // V2_EDIT_PROBE=1: what the editor costs the render thread, a line a second -- the worst tick, the mean,
-    // and how many pictures the preview got (user 2026-10-12: "the video editor is insanely laggy")
+    // V2_EDIT_PROBE=1: what the editor costs the render thread, a line a second -- the worst tick and the mean
+    // (user 2026-10-12: "the video editor is insanely laggy")
     static const bool kProbe = std::getenv("V2_EDIT_PROBE") != nullptr;
     static double probeAt = 0.0, probeMax = 0.0, probeSum = 0.0;
-    static int probeTicks = 0, probeShown = 0;
-    static int64_t probeLast = -1;
+    static int probeTicks = 0;
     const auto probeT0 = std::chrono::steady_clock::now();
     struct ProbeEnd {
         VideoEditor *e;
@@ -111,14 +550,12 @@ void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
             if (!kProbe || !e->open_) return;
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             probeMax = std::max(probeMax, ms), probeSum += ms, ++probeTicks;
-            if (e->shown_ != probeLast) ++probeShown, probeLast = e->shown_;
             if (now - probeAt >= 1.0) {
-                std::printf("[edit] tick worst %.1f ms, mean %.2f ms over %d ticks; %d pictures; playhead %lld shown %lld%s%s\n",
-                            probeMax, probeSum / std::max(1, probeTicks), probeTicks, probeShown,
-                            (long long)e->playhead_, (long long)e->shown_, e->playing_ ? " playing" : "",
-                            e->dragging() ? " dragging" : "");
+                std::printf("[edit] tick worst %.1f ms, mean %.2f ms over %d ticks; playhead %lld, %zu clips%s%s\n",
+                            probeMax, probeSum / std::max(1, probeTicks), probeTicks, (long long)e->playhead_,
+                            e->clips_.size(), e->playing_ ? " playing" : "", e->dragging() ? " dragging" : "");
                 std::fflush(stdout);
-                probeAt = now, probeMax = probeSum = 0.0, probeTicks = probeShown = 0;
+                probeAt = now, probeMax = probeSum = 0.0, probeTicks = 0;
             }
         }
     } probeEnd{this, probeT0, now};
@@ -127,172 +564,155 @@ void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
     lastNow_ = now;
     if (!open_) return;
 
+    finishImports();
     if (exp_.active) {
         stepExport(ctx);
         return;
     }
+    if (snapPending_) {
+        snapPending_ = false;
+        doSnapshot(ctx);
+    }
 
     if (playing_) advancePlayback(dt);
 
-    // The preview follows whichever frame the panel most recently asked
-    // for -- the playhead normally, the edge being trimmed while a handle
+    // Every video track under the frame on show asks its worker for its
+    // picture -- the playhead normally, the edge being trimmed while a handle
     // is held, so the cut can be placed by eye.
-    const int64_t want = dragPreview_ >= 0 ? dragPreview_ : playhead_;
-    if (!workersOn()) {
-        // (no worker reader: the old way, decoding here)
-        if (want != shown_ && want >= 0 && decodeTo(ctx, want, preview_)) {
-            shown_ = want;
-            if (!thumb_) makeThumb(ctx);
+    const int64_t f = dragPreview_ >= 0 ? dragPreview_ : playhead_;
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (vHidden_[size_t(t)]) continue;
+        const int ci = clipOn(false, t, f);
+        if (ci < 0) continue;
+        const TClip &c = clips_[size_t(ci)];
+        TrackDec &d = dec(t);
+        const int64_t mf = mediaFrame(c, f);
+        if (d.askedMedia != c.media || d.asked != mf) post(d, c.media, mf, dragging());
+    }
+    // ...AND WHAT THE WORKERS FINISHED goes up -- the newest only; the buffers trade places, nothing is copied
+    for (auto &dp : dec_) {
+        if (!dp) continue;
+        TrackDec &d = *dp;
+        int w = 0, h = 0;
+        bool got = false;
+        {
+            std::lock_guard<std::mutex> lk(d.mu);
+            if (d.fresh) {
+                d.up.swap(d.ready);
+                w = d.readyW, h = d.readyH;
+                d.fresh = false;
+                got = true;
+            }
         }
-        return;
+        if (got) upload(ctx, d, d.up.data(), w, h);
     }
-    if (want >= 0 && want != asked_) post(want, dragging());
-    // ...AND WHAT THE WORKER FINISHED goes up -- the newest only; the buffers trade places, nothing is copied
-    int64_t got = -1;
-    {
-        std::lock_guard<std::mutex> lk(dec_.mu);
-        if (dec_.fresh) {
-            rgba_.swap(dec_.ready);
-            got = dec_.readyIdx;
-            dec_.fresh = false;
+    composite(ctx, f);
+    buildStrips();
+}
+
+VideoEditor::TrackDec &VideoEditor::dec(int track) {
+    auto &p = dec_[size_t(track)];
+    if (!p) {
+        p = std::make_unique<TrackDec>();
+        TrackDec *d = p.get();
+        d->th = std::thread([this, d] { trackLoop(d); });
+    }
+    return *p;
+}
+
+void VideoEditor::stopDecoders() {
+    for (auto &p : dec_) {
+        if (!p) continue;
+        {
+            std::lock_guard<std::mutex> lk(p->mu);
+            p->stop = true;
         }
+        p->cv.notify_all();
+        if (p->th.joinable()) p->th.join();
+        if (p->tex) retire_.push_back(std::move(p->tex));
     }
-    if (got >= 0) {
-        const auto upT0 = std::chrono::steady_clock::now();
-        showNv12(ctx);
-        if (std::getenv("V2_EDIT_PROBE"))
-            std::printf("[edit] upload %lld: %.1f ms\n", (long long)got,
-                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - upT0).count());
-        shown_ = got;
-    }
-    buildStrip(ctx);   // a finished filmstrip tile, if there is one
 }
 
-// rgba_ holds the worker's NV12 here (see previewLoop): up it goes as a buffer, and the pass makes the picture
-void VideoEditor::showNv12(Falcor::RenderContext *ctx) {
-    const uint32_t w = uint32_t(reader_.width()), h = uint32_t(reader_.height() & ~1);
-    const size_t bytes = size_t(w) * size_t(h) * 3 / 2;
-    if (w == 0 || h == 0 || rgba_.size() < bytes) return;
-    if (!nv12Pass_) nv12Pass_ = Falcor::ComputePass::create(device_, "v1/shaders/PreviewNv12.cs.slang", "main");
-    const size_t padded = (bytes + 3) & ~size_t(3);   // a ByteAddressBuffer is read a word at a time
-    if (!nv12Buf_ || nv12Buf_->getSize() < padded)
-        nv12Buf_ = device_->createBuffer(padded, Falcor::ResourceBindFlags::ShaderResource, Falcor::MemoryType::DeviceLocal);
-    if (!preview_ || preview_->getWidth() != w || preview_->getHeight() != h ||
-        preview_->getFormat() != Falcor::ResourceFormat::RGBA16Float) {
-        if (preview_) retire_.push_back(std::move(preview_));
-        preview_ = device_->createTexture2D(w, h, Falcor::ResourceFormat::RGBA16Float, 1, 1, nullptr,
-                                            Falcor::ResourceBindFlags::ShaderResource |
-                                                Falcor::ResourceBindFlags::UnorderedAccess);
-        preview_->setName("v2::videoedit::frame");
-    }
-    ctx->updateBuffer(nv12Buf_.get(), rgba_.data(), 0, bytes);
-    auto var = nv12Pass_->getRootVar();
-    var["gSrc"] = nv12Buf_;
-    var["gDst"] = preview_;
-    var["gPreviewCB"]["gDim"] = Falcor::uint2(w, h);
-    nv12Pass_->execute(ctx, w, h, 1);
-}
-
-void VideoEditor::post(int64_t frame, bool scrub) {
+void VideoEditor::post(TrackDec &d, int media, int64_t frame, bool scrub) {
     {
-        std::lock_guard<std::mutex> lk(dec_.mu);
-        dec_.want = frame;
-        dec_.scrub = scrub;
-        ++dec_.seq;
+        std::lock_guard<std::mutex> lk(d.mu);
+        d.wantMedia = media;
+        d.wantPath = media_[size_t(media)]->path;
+        d.want = frame;
+        d.scrub = scrub;
+        ++d.seq;
     }
-    dec_.cv.notify_all();
-    asked_ = frame;
+    d.cv.notify_all();
+    d.askedMedia = media;
+    d.asked = frame;
 }
 
-void VideoEditor::startWorkers() {
-    stopWorkers();
-    {
-        std::lock_guard<std::mutex> lk(dec_.mu);
-        dec_.stop = false;
-        dec_.want = dec_.readyIdx = -1;
-        dec_.fresh = false;
-        dec_.tiles.clear();
-    }
-    dec_.preview = std::thread([this, p = take_.path] { previewLoop(p); });
-    dec_.strip = std::thread([this, p = take_.path, n = take_.frames] { stripLoop(p, n); });
-}
-
-void VideoEditor::stopWorkers() {
-    {
-        std::lock_guard<std::mutex> lk(dec_.mu);
-        dec_.stop = true;
-    }
-    dec_.cv.notify_all();
-    if (dec_.preview.joinable()) dec_.preview.join();
-    if (dec_.strip.joinable()) dec_.strip.join();
-    std::lock_guard<std::mutex> lk(dec_.mu);
-    dec_.tiles.clear();
-    dec_.fresh = false;
-}
-
-// THE PREVIEW'S WORKER: the newest frame asked for, on its own reader. A request that cannot be reached by
-// reading on from where the decoder is (a step back, a jump) is a seek to the keyframe and a catch-up of up to
-// a second of pictures; while a DRAG is on, that keyframe is shown the moment it decodes and the catch-up is
-// abandoned the moment the mouse asks for somewhere else -- so a scrub follows the mouse at keyframe rate
-// instead of freezing for half a second a step. Let go and the frame under the playhead is decoded exactly.
-void VideoEditor::previewLoop(std::string path) {
+// A TRACK'S WORKER: the newest frame asked for, on its own reader -- reopened when the track moves on to a
+// clip of another file. A request that cannot be reached by reading on from where the decoder is (a step back,
+// a jump) is a seek to the keyframe and a catch-up of up to a second of pictures; while a DRAG is on, that
+// keyframe is shown the moment it decodes and the catch-up is abandoned the moment the mouse asks for somewhere
+// else -- so a scrub follows the mouse at keyframe rate instead of freezing for half a second a step.
+void VideoEditor::trackLoop(TrackDec *d) {
     VideoReader rd;
-    if (!rd.open(path, /*nv12=*/true)) {   // the decoder's own format -- see nv12Buf_
-        std::fprintf(stderr, "v2: video editor: the preview worker could not open %s\n", path.c_str());
-        return;
-    }
+    int open = -1;
     std::vector<uint8_t> px;
     uint64_t seen = 0;
+    static const bool kProbe = std::getenv("V2_EDIT_PROBE") != nullptr;
     for (;;) {
         int64_t target;
         bool scrub;
+        int media;
+        std::string path;
         {
-            std::unique_lock<std::mutex> lk(dec_.mu);
-            dec_.cv.wait(lk, [&] { return dec_.stop || dec_.seq != seen; });
-            if (dec_.stop) return;
-            seen = dec_.seq;
-            target = dec_.want;
-            scrub = dec_.scrub;
+            std::unique_lock<std::mutex> lk(d->mu);
+            d->cv.wait(lk, [&] { return d->stop || d->seq != seen; });
+            if (d->stop) return;
+            seen = d->seq;
+            target = d->want;
+            scrub = d->scrub;
+            media = d->wantMedia;
+            path = d->wantPath;
         }
-        static const bool kProbe = std::getenv("V2_EDIT_PROBE") != nullptr;
-        const auto reqT0 = std::chrono::steady_clock::now();
+        if (media != open) {
+            open = rd.open(path, /*nv12=*/true) ? media : -1;   // the decoder's own format -- see upload
+            if (open < 0) {
+                std::fprintf(stderr, "v2: video editor: a track worker could not open %s\n", path.c_str());
+                continue;
+            }
+        }
         auto publish = [&](int64_t idx) {
-            if (kProbe)
-                std::printf("[edit] worker: %lld ready for %lld after %.0f ms\n", (long long)idx, (long long)target,
-                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - reqT0).count());
-            std::lock_guard<std::mutex> lk(dec_.mu);
-            dec_.ready.swap(px);
-            dec_.readyIdx = idx;
-            dec_.fresh = true;
+            std::lock_guard<std::mutex> lk(d->mu);
+            d->ready.swap(px);
+            d->readyIdx = idx;
+            d->readyMedia = media;
+            d->readyW = rd.width();
+            d->readyH = rd.height() & ~1;
+            d->fresh = true;
         };
         bool seeked = false;
         if (!rd.prepare(target, &seeked)) {
             if (kProbe) std::printf("[edit] worker: %lld -- prepare FAILED\n", (long long)target);
             continue;
         }
-        if (kProbe && seeked) std::printf("[edit] worker: seek for %lld (scrub %d)\n", (long long)target, int(scrub));
         bool keyShown = !(seeked && scrub);   // a scrub's seek shows its keyframe first
         for (;;) {
             int64_t got = -1;
             bool copied = false;
-            if (!rd.readNext(keyShown ? target : 0, px, &got, &copied)) {
-                if (kProbe) std::printf("[edit] worker: readNext FAILED after %lld\n", (long long)got);
-                break;
-            }
+            if (!rd.readNext(keyShown ? target : 0, px, &got, &copied)) break;
             if (copied) {
                 publish(got);
                 if (got >= target) break;
                 keyShown = true;
             }
-            // a newer ask: carry on toward it if it is ahead of here, else drop this one for it
-            std::lock_guard<std::mutex> lk(dec_.mu);
-            if (dec_.stop) return;
-            if (dec_.seq != seen) {
-                if (dec_.want > got && rd.reachable(dec_.want)) {
-                    seen = dec_.seq;
-                    target = dec_.want;
-                    scrub = dec_.scrub;
-                } else if (scrub) {
+            // a newer ask: carry on toward it if it is ahead of here in this file, else drop this one for it
+            std::lock_guard<std::mutex> lk(d->mu);
+            if (d->stop) return;
+            if (d->seq != seen) {
+                if (d->wantMedia == media && d->want > got && rd.reachable(d->want)) {
+                    seen = d->seq;
+                    target = d->want;
+                    scrub = d->scrub;
+                } else if (scrub || d->wantMedia != media) {
                     break;   // a drag: the newest wins at once (the outer wait sees the new seq)
                 }
                 // ...but a STEP finishes its frame first -- an arrow held down asks for a new one every key
@@ -302,9 +722,117 @@ void VideoEditor::previewLoop(std::string path) {
     }
 }
 
-// THE FILMSTRIP'S WORKER: kStripFrames frames spaced through the take, in order, box-filtered down to kStripH
-// rows -- the picture work the render thread used to do between the preview's own decodes.
-void VideoEditor::stripLoop(std::string path, int64_t frames) {
+// A picture as NV12 goes up as a buffer, and the pass makes it the track's float texture
+void VideoEditor::upload(Falcor::RenderContext *ctx, TrackDec &d, const uint8_t *nv12, int w, int h) {
+    h &= ~1;
+    if (w <= 0 || h <= 0 || !nv12) return;
+    const size_t bytes = size_t(w) * size_t(h) * 3 / 2;
+    if (!nv12Pass_) nv12Pass_ = Falcor::ComputePass::create(device_, "v1/shaders/PreviewNv12.cs.slang", "main");
+    const size_t padded = (bytes + 3) & ~size_t(3);   // a ByteAddressBuffer is read a word at a time
+    if (!d.nv12 || d.nv12->getSize() < padded)
+        d.nv12 = device_->createBuffer(padded, Falcor::ResourceBindFlags::ShaderResource, Falcor::MemoryType::DeviceLocal);
+    if (!d.tex || d.tex->getWidth() != uint32_t(w) || d.tex->getHeight() != uint32_t(h)) {
+        if (d.tex) retire_.push_back(std::move(d.tex));
+        d.tex = device_->createTexture2D(uint32_t(w), uint32_t(h), Falcor::ResourceFormat::RGBA16Float, 1, 1, nullptr,
+                                         Falcor::ResourceBindFlags::ShaderResource |
+                                             Falcor::ResourceBindFlags::UnorderedAccess);
+        d.tex->setName("v2::videoedit::track");
+    }
+    ctx->updateBuffer(d.nv12.get(), nv12, 0, bytes);
+    auto var = nv12Pass_->getRootVar();
+    var["gSrc"] = d.nv12;
+    var["gDst"] = d.tex;
+    var["gPreviewCB"]["gDim"] = Falcor::uint2(uint32_t(w), uint32_t(h));
+    nv12Pass_->execute(ctx, uint32_t(w), uint32_t(h), 1);
+}
+
+Falcor::float4 VideoEditor::layerRect(const TClip &c) const {
+    const float cw = float(take_.width), ch = float(take_.height);
+    const Media &m = *media_[size_t(c.media)];
+    const float lw = float(std::max(1, m.w)), lh = float(std::max(2, m.h & ~1));
+    const float s = std::min(cw / lw, ch / lh) * c.scale;
+    const float rw = lw * s, rh = lh * s;
+    const float cx = cw * 0.5f + c.x * cw, cy = ch * 0.5f + c.y * ch;
+    return Falcor::float4(cx - rw * 0.5f, cy - rh * 0.5f, cx + rw * 0.5f, cy + rh * 0.5f);
+}
+
+void VideoEditor::composite(Falcor::RenderContext *ctx, int64_t f) {
+    const uint32_t cw = uint32_t(std::max(2, take_.width)), ch = uint32_t(std::max(2, take_.height));
+    if (!compPass_) compPass_ = Falcor::ComputePass::create(device_, "v1/shaders/EditComposite.cs.slang", "main");
+    if (!canvas_ || canvas_->getWidth() != cw || canvas_->getHeight() != ch) {
+        if (canvas_) retire_.push_back(std::move(canvas_));
+        canvas_ = device_->createTexture2D(cw, ch, Falcor::ResourceFormat::RGBA16Float, 1, 1, nullptr,
+                                           Falcor::ResourceBindFlags::ShaderResource |
+                                               Falcor::ResourceBindFlags::UnorderedAccess);
+        canvas_->setName("v2::videoedit::canvas");
+    }
+    bool first = true;
+    auto layer = [&](const Falcor::ref<Falcor::Texture> &tex, Falcor::float4 rect, float opacity) {
+        auto var = compPass_->getRootVar();
+        var["gLayer"] = tex;
+        var["gSamp"] = sampler_;
+        var["gCanvas"] = canvas_;
+        var["gCompCB"]["gDim"] = Falcor::uint2(cw, ch);
+        var["gCompCB"]["gRect"] = rect;
+        var["gCompCB"]["gOpacity"] = opacity;
+        var["gCompCB"]["gClear"] = uint32_t(first ? 1 : 0);
+        compPass_->execute(ctx, cw, ch, 1);
+        first = false;
+    };
+    // V1 first, so each track above is laid over the ones below
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (vHidden_[size_t(t)] || !dec_[size_t(t)] || !dec_[size_t(t)]->tex) continue;
+        const int ci = clipOn(false, t, f);
+        if (ci < 0) continue;
+        const TClip &c = clips_[size_t(ci)];
+        layer(dec_[size_t(t)]->tex, layerRect(c), c.opacity);
+    }
+    if (first) layer(dummy_, Falcor::float4(0, 0, 0, 0), 0.0f);   // nothing under the playhead: black
+}
+
+void VideoEditor::composeExact(Falcor::RenderContext *ctx, int64_t f) {
+    for (int t = 0; t < kMaxTracks; ++t) {
+        if (vHidden_[size_t(t)]) continue;
+        const int ci = clipOn(false, t, f);
+        if (ci < 0) continue;
+        const TClip &c = clips_[size_t(ci)];
+        const Media &m = *media_[size_t(c.media)];
+        auto &rd = exRd_[size_t(t)];
+        if (!rd) rd = std::make_unique<VideoReader>();
+        if (exRdMedia_[size_t(t)] != c.media) {
+            exRdMedia_[size_t(t)] = rd->open(m.path, /*nv12=*/true) ? c.media : -1;
+            exRdFrame_[size_t(t)] = -1;
+        }
+        if (exRdMedia_[size_t(t)] < 0) continue;
+        TrackDec &d = dec(t);
+        d.asked = -1;   // the preview's picture is not the one in the texture now
+        const int64_t mf = mediaFrame(c, f);
+        if (mf == exRdFrame_[size_t(t)] && d.tex) continue;   // the texture holds it already -- see exRdFrame_
+        const int w = rd->width(), h = rd->height() & ~1;
+        exBuf_.resize(size_t(w) * size_t(h) * 3 / 2);
+        // a frame the decoder will not give up keeps the track's last picture: one doubled, never a hole
+        if (rd->readFrameNV12(mf, exBuf_.data(), w, h)) {
+            upload(ctx, d, exBuf_.data(), w, h);
+            exRdFrame_[size_t(t)] = mf;
+        }
+    }
+    composite(ctx, f);
+}
+
+// ===========================================================================
+// the filmstrips
+// ===========================================================================
+
+void VideoEditor::startStrip(int mi) {
+    Media &m = *media_[size_t(mi)];
+    if (!m.video || m.job) return;
+    m.job = std::make_unique<StripJob>();
+    StripJob *j = m.job.get();
+    j->th = std::thread([j, p = m.path, n = m.frames] { stripLoop(j, p, n); });
+}
+
+// kStripFrames frames spaced through the file, in order, box-filtered down to kStripH rows
+void VideoEditor::stripLoop(StripJob *job, std::string path, int64_t frames) {
     ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     VideoReader rd;
     if (!rd.open(path)) return;
@@ -312,11 +840,8 @@ void VideoEditor::stripLoop(std::string path, int64_t frames) {
     const int64_t N = std::max<int64_t>(1, frames);
     std::vector<uint8_t> src;
     for (int k = 0; k < kStripFrames; ++k) {
-        {
-            std::lock_guard<std::mutex> lk(dec_.mu);
-            if (dec_.stop) return;
-        }
-        Worker::Tile t;
+        if (job->stop) return;
+        Tile t;
         t.src = std::min<int64_t>(N - 1, int64_t((double(k) + 0.5) / kStripFrames * double(N)));
         if (rd.readFrame(t.src, src) && w > 0 && h > 0 && src.size() >= size_t(w) * size_t(h) * 4) {
             t.h = std::min(kStripH, h);
@@ -337,14 +862,143 @@ void VideoEditor::stripLoop(std::string path, int64_t frames) {
                     d[0] = uint8_t(acc[0] / n);
                     d[1] = uint8_t(acc[1] / n);
                     d[2] = uint8_t(acc[2] / n);
-                    d[3] = uint8_t(std::lround(255.0f * alin(0.85f)));   // see lin(); brighter than v1's 0.5
+                    d[3] = uint8_t(std::lround(255.0f * alin(0.85f)));   // see lin(); the image's alpha is its opacity
                 }
             }
         }
-        std::lock_guard<std::mutex> lk(dec_.mu);
-        dec_.tiles.push_back(std::move(t));
+        std::lock_guard<std::mutex> lk(job->mu);
+        job->tiles.push_back(std::move(t));
     }
 }
+
+void VideoEditor::buildStrips() {
+    for (auto &mp : media_) {
+        Media &m = *mp;
+        if (!m.job || int(m.strip.size()) >= kStripFrames) continue;
+        Tile t;
+        {
+            std::lock_guard<std::mutex> lk(m.job->mu);
+            if (m.job->tiles.empty()) continue;
+            t = std::move(m.job->tiles.front());
+            m.job->tiles.erase(m.job->tiles.begin());
+        }
+        StripFrame f;
+        f.src = t.src;
+        if (!t.px.empty()) {   // (else a hole; the draw skips it)
+            f.tex = device_->createTexture2D(uint32_t(t.w), uint32_t(t.h), Falcor::ResourceFormat::BGRA8UnormSrgb, 1, 1,
+                                             t.px.data(), Falcor::ResourceBindFlags::ShaderResource);
+            f.tex->setName("v2::videoedit::strip");
+        }
+        m.strip.push_back(std::move(f));
+    }
+}
+
+// ===========================================================================
+// sound
+// ===========================================================================
+
+bool VideoEditor::anySound() const {
+    for (const TClip &c : clips_)
+        if (c.audio && !aMuted_[size_t(c.track)] && media_[size_t(c.media)]->sound()) return true;
+    return false;
+}
+
+void VideoEditor::mixRange(int64_t s0, int n, int16_t *out) const {
+    thread_local std::vector<int32_t> acc;
+    acc.assign(size_t(n) * 2, 0);
+    for (const TClip &c : clips_) {
+        if (!c.audio || aMuted_[size_t(c.track)] || c.volume <= 0.0f) continue;
+        const Media &m = *media_[size_t(c.media)];
+        if (m.pcm.empty()) continue;
+        const int64_t a = sampleOf(c.start), b = sampleOf(c.end());
+        const int64_t lo = std::max(a, s0), hi = std::min(b, s0 + n);
+        if (lo >= hi) continue;
+        const int64_t off = sampleOf(c.src) - a;   // timeline sample + off = the file's sample
+        const int64_t have = int64_t(m.pcm.size() / 2);
+        const int32_t vol = int32_t(std::lround(c.volume * 1024.0f));
+        for (int64_t s = std::max(lo, -off); s < hi; ++s) {
+            const int64_t ms = s + off;
+            if (ms >= have) break;
+            int32_t *d = &acc[size_t(s - s0) * 2];
+            d[0] += int32_t(m.pcm[size_t(ms) * 2]) * vol / 1024;
+            d[1] += int32_t(m.pcm[size_t(ms) * 2 + 1]) * vol / 1024;
+        }
+    }
+    for (size_t i = 0; i < size_t(n) * 2; ++i) out[i] = int16_t(std::clamp(acc[i], -32768, 32767));
+}
+
+void VideoEditor::startAudio(int64_t fromFrame) {
+    destroyVoice();
+    if (!audio_ || !audio_->ready()) return;
+    WAVEFORMATEX wfx{};
+    wfx.wFormatTag = WAVE_FORMAT_PCM;
+    wfx.nChannels = 2;
+    wfx.nSamplesPerSec = 48000;
+    wfx.wBitsPerSample = 16;
+    wfx.nBlockAlign = 4;
+    wfx.nAvgBytesPerSec = 48000 * 4;
+    if (FAILED(audio_->engine()->CreateSourceVoice(&voice_, &wfx))) {
+        voice_ = nullptr;
+        return;
+    }
+    aStart_ = aCursor_ = sampleOf(fromFrame);
+    abufNext_ = 0;
+    feedAudio();
+    voice_->Start(0);
+}
+
+// Three blocks queued, four to write into: the one being filled is never one the voice still holds.
+void VideoEditor::feedAudio() {
+    if (!voice_) return;
+    XAUDIO2_VOICE_STATE st{};
+    voice_->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+    for (UINT32 q = st.BuffersQueued; q < 3; ++q) {
+        std::vector<int16_t> &b = abuf_[size_t(abufNext_)];
+        b.resize(size_t(kBlock) * 2);
+        mixRange(aCursor_, kBlock, b.data());
+        XAUDIO2_BUFFER xb{};
+        xb.AudioBytes = UINT32(kBlock * 4);
+        xb.pAudioData = reinterpret_cast<const BYTE *>(b.data());
+        if (FAILED(voice_->SubmitSourceBuffer(&xb))) return;
+        aCursor_ += kBlock;
+        abufNext_ = (abufNext_ + 1) % int(abuf_.size());
+    }
+}
+
+void VideoEditor::togglePlay() {
+    if (exp_.active || clips_.empty()) return;
+    if (playing_) {
+        pause();
+        return;
+    }
+    // a playhead at the very end starts again from the beginning
+    if (playhead_ >= endFrame() - 1) seek(0);
+    pos_ = double(playhead_);
+    playing_ = true;
+    startAudio(playhead_);
+}
+
+void VideoEditor::advancePlayback(double dt) {
+    if (voice_) {
+        XAUDIO2_VOICE_STATE st{};
+        voice_->GetState(&st, 0);
+        pos_ = frameOfSample(aStart_ + int64_t(st.SamplesPlayed));
+        feedAudio();
+    } else {
+        pos_ += dt * fps();
+    }
+    const int64_t end = endFrame();
+    if (int64_t(pos_) >= end) {
+        pause();
+        seek(end - 1);
+        return;
+    }
+    playhead_ = std::max<int64_t>(0, int64_t(pos_));
+}
+
+// ===========================================================================
+// the panel
+// ===========================================================================
 
 void VideoEditor::draw(float fbW, float fbH, float scale) {
     if (!open_) return;
@@ -367,151 +1021,6 @@ void VideoEditor::draw(float fbW, float fbH, float scale) {
     ImGui::PopStyleVar(3);
 }
 
-void VideoEditor::advancePlayback(double dt) {
-    pos_ += dt * fps();
-    int64_t f = int64_t(pos_);
-    int ci = clipAt(f);
-    if (ci < 0) {
-        // In a gap, or past the last clip: the next clip that ends after
-        // here, if there is one.
-        int next = -1;
-        for (size_t i = 0; i < clips_.size(); ++i)
-            if (clips_[i].out > f) {
-                next = int(i);
-                break;
-            }
-        if (next < 0) {
-            pause();
-            seek(clips_.empty() ? 0 : clips_[0].in);
-            return;
-        }
-        f = clips_[size_t(next)].in;
-        pos_ = double(f);
-        ci = next;
-    }
-    playhead_ = f;
-    if (ci != playClip_) {
-        // A clip that butts onto the one just played (the two halves of a
-        // cut) is the same sound carrying on: the voice was submitted to
-        // the end of the whole run, so it is left alone.
-        const bool carriesOn = playClip_ >= 0 && ci == playClip_ + 1 && voice_ &&
-                               clips_[size_t(playClip_)].out == clips_[size_t(ci)].in;
-        if (!carriesOn) startVoice(f, runEnd(ci));
-        playClip_ = ci;
-    }
-}
-
-void VideoEditor::startVoice(int64_t fromFrame, int64_t toFrame) {
-    destroyVoice();
-    if (!hasAudio_ || !audio_ || !audio_->ready()) return;
-    const int64_t have = int64_t(pcm_.size() / 2);
-    const int64_t a = std::min(sampleOf(fromFrame), have);
-    const int64_t b = std::min(sampleOf(toFrame), have);
-    if (b <= a) return;
-    WAVEFORMATEX wfx{};
-    wfx.wFormatTag = WAVE_FORMAT_PCM;
-    wfx.nChannels = 2;
-    wfx.nSamplesPerSec = 48000;
-    wfx.wBitsPerSample = 16;
-    wfx.nBlockAlign = 4;
-    wfx.nAvgBytesPerSec = 48000 * 4;
-    if (FAILED(audio_->engine()->CreateSourceVoice(&voice_, &wfx))) {
-        voice_ = nullptr;
-        return;
-    }
-    // The buffer points straight into pcm_, which close() clears only
-    // after stopVoice has destroyed this.
-    XAUDIO2_BUFFER buf{};
-    buf.AudioBytes = UINT32(pcm_.size() * sizeof(int16_t));
-    buf.pAudioData = reinterpret_cast<const BYTE *>(pcm_.data());
-    buf.PlayBegin = UINT32(a);
-    buf.PlayLength = UINT32(b - a);
-    buf.Flags = XAUDIO2_END_OF_STREAM;
-    if (FAILED(voice_->SubmitSourceBuffer(&buf))) {
-        destroyVoice();
-        return;
-    }
-    voice_->Start(0);
-}
-
-bool VideoEditor::decodeTo(Falcor::RenderContext *ctx, int64_t srcFrame, Falcor::ref<Falcor::Texture> &tex) {
-    if (srcFrame < 0) return false;
-    const auto t0 = std::chrono::steady_clock::now();
-    if (!reader_.readFrame(srcFrame, rgba_)) return false;
-    decodeMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
-                     .count();
-    ++decodes_;
-    const uint32_t w = uint32_t(reader_.width()), h = uint32_t(reader_.height());
-    // THE ALPHA BYTE IS THE IMAGE'S OPACITY. Falcor's GUI shader returns
-    // the texture sample for an image and ignores the vertex colour
-    // entirely (Gui.slang: `useGuiImage ? guiImage.Sample(...)`), and the
-    // blend is SrcAlpha -- so an RGB32 frame whose unused byte came back 0
-    // would draw as nothing at all. Checked on one pixel and repaired only
-    // when it is actually wrong, which it usually is not.
-    if (rgba_.size() >= 4 && rgba_[3] != 255)
-        for (size_t i = 3; i < rgba_.size(); i += 4) rgba_[i] = 255;
-    if (!tex || tex->getWidth() != w || tex->getHeight() != h) {
-        if (tex) retire_.push_back(std::move(tex));
-        // ── BGRA8UnormSrgb, AND THE _Srgb HALF IS THE WHOLE POINT ──────
-        //
-        // v7 shipped this as BGRA8Unorm and the preview came out visibly
-        // brighter than both the game and the file -- reported as "the
-        // recorder adds exposure". ImGui draws into an sRGB target, so
-        // the hardware encodes whatever the shader writes; bytes that are
-        // already encoded got the curve twice (measured: file luma 63.1,
-        // preview 126.0). An _Srgb view linearises on the way in, so the
-        // encode on the way out lands back on the original bytes. It also
-        // puts the export's box filter in linear light.
-        tex = device_->createTexture2D(w, h, Falcor::ResourceFormat::BGRA8UnormSrgb, 1, 1,
-                                       nullptr, Falcor::ResourceBindFlags::ShaderResource);
-        tex->setName("v2::videoedit::frame");
-    }
-    ctx->updateTextureData(tex.get(), rgba_.data());
-    return true;
-}
-
-void VideoEditor::makeThumb(Falcor::RenderContext *ctx) {
-    const int w = reader_.width(), h = reader_.height();
-    if (w <= 0 || h <= 0 || rgba_.size() < size_t(w) * size_t(h) * 4) return;
-    const int step = std::max(1, w / 256);
-    const int tw = std::max(1, w / step), th = std::max(1, h / step);
-    std::vector<uint8_t> t(size_t(tw) * size_t(th) * 4);
-    for (int y = 0; y < th; ++y)
-        for (int x = 0; x < tw; ++x) {
-            const uint8_t *s = &rgba_[(size_t(y * step) * size_t(w) + size_t(x * step)) * 4];
-            uint8_t *d = &t[(size_t(y) * size_t(tw) + size_t(x)) * 4];
-            d[0] = s[0];
-            d[1] = s[1];
-            d[2] = s[2];
-            d[3] = uint8_t(std::lround(255.0f * alin(0.5f)));  // see lin()
-        }
-    thumb_ = device_->createTexture2D(uint32_t(tw), uint32_t(th),
-                                      Falcor::ResourceFormat::BGRA8UnormSrgb, 1, 1, t.data(),
-                                      Falcor::ResourceBindFlags::ShaderResource);
-    thumb_->setName("v2::videoedit::thumb");
-    (void)ctx;
-}
-
-void VideoEditor::buildStrip(Falcor::RenderContext *ctx) {
-    if (exp_.active || int(strip_.size()) >= kStripFrames) return;
-    Worker::Tile t;
-    {
-        std::lock_guard<std::mutex> lk(dec_.mu);
-        if (dec_.tiles.empty()) return;
-        t = std::move(dec_.tiles.front());
-        dec_.tiles.erase(dec_.tiles.begin());
-    }
-    StripFrame f;
-    f.src = t.src;
-    if (!t.px.empty()) {   // (else a hole; the draw skips it)
-        f.tex = device_->createTexture2D(uint32_t(t.w), uint32_t(t.h), Falcor::ResourceFormat::BGRA8UnormSrgb, 1, 1,
-                                         t.px.data(), Falcor::ResourceBindFlags::ShaderResource);
-        f.tex->setName("v2::videoedit::strip");
-    }
-    strip_.push_back(std::move(f));
-    (void)ctx;
-}
-
 void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const float E = ImGui::GetFontSize();
@@ -524,31 +1033,48 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
     const float btnH = E + 13.0f * u;
     const float gap = 12.0f * u;
     const float dockPad = 13.0f * u;
-    const float timelineH = 62.0f * u;
+    // the lanes: as many as there are tracks, squeezed if they would take
+    // more than a third of the screen from the picture
+    const int nV = lanesV(), nA = lanesA();
+    float laneV = 38.0f * u, laneA = 28.0f * u;
+    const float maxLanes = fbH * 0.34f;
+    if (float(nV) * laneV + float(nA) * laneA > maxLanes) {
+        const float k = std::max(0.45f, maxLanes / (float(nV) * laneV + float(nA) * laneA));
+        laneV *= k;
+        laneA *= k;
+    }
+    laneV_ = laneV;
+    laneA_ = laneA;
+    rulerH_ = std::max(E + 4.0f * u, 15.0f * u);
+    const float timelineH = 12.0f * u + rulerH_ + float(nV) * laneV + float(nA) * laneA;
     const float dockH = dockPad * 2.0f + btnH + 10.0f * u + timelineH;
     const float aspect =
         take_.height > 0 ? float(take_.width) / float(take_.height) : 16.0f / 9.0f;
     // #veWrap: as wide as v1's min(920px, 94vw) reads on this screen, then
     // narrowed until the whole column fits vertically -- the video box is
-    // the one piece with give in it.
-    float wrapW = std::min(fbW * 0.94f, std::max(fbW * 0.62f, 820.0f));
-    const float availH = fbH * 0.94f - btnH - dockH - gap * 2.0f;
+    // the one piece with give in it. The dock keeps the full width: the
+    // lanes want all the room they can get.
+    const float dockW = std::min(fbW * 0.94f, std::max(fbW * 0.62f, 820.0f));
+    float wrapW = dockW;
+    const float availH = fbH * 0.95f - btnH - dockH - gap * 2.0f;
     if (wrapW / aspect > availH) wrapW = std::max(availH * aspect, 320.0f);
     const float videoH = wrapW / aspect;
     const float colH = btnH + gap + videoH + gap + dockH;
+    const float dx0 = std::floor((fbW - dockW) * 0.5f);
     const float x0 = std::floor((fbW - wrapW) * 0.5f);
     float y = std::floor((fbH - colH) * 0.5f);
+    const bool busy = exp_.active;
 
     // -- #veTop: the title, and the tools ------------------------------
     {
         const char *title = "video editor";
         const ImVec2 ts = ImGui::CalcTextSize(title);
         const float ty = y + (btnH - ts.y) * 0.5f;
-        dl->AddText(ImVec2(x0 + 2.0f * u, ty + 2.0f * u), lin(0x000000, 0.5f), title);
-        dl->AddText(ImVec2(x0, ty), lin(0xe8edf4), title);
+        dl->AddText(ImVec2(dx0 + 2.0f * u, ty + 2.0f * u), lin(0x000000, 0.5f), title);
+        dl->AddText(ImVec2(dx0, ty), lin(0xe8edf4), title);
 
-        // Right to left, so the row ends flush with the video box.
-        float rx = x0 + wrapW;
+        // Right to left, so the row ends flush with the dock.
+        float rx = dx0 + dockW;
         auto tool = [&](const char *id, const char *label, bool enabled) {
             const float w = ImGui::CalcTextSize(label).x + 28.0f * u;
             rx -= w;
@@ -556,7 +1082,6 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
             rx -= 8.0f * u;
             return hit;
         };
-        const bool busy = exp_.active;
         if (tool("##done", "done", true)) requestClose();
         // (a scratch take is not a file to show -- only what export wrote)
         if (tool("##reveal", "show file", !lastSaved_.empty() || (!take_.path.empty() && !isScratch(take_.path))))
@@ -564,76 +1089,61 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
         char exportLbl[32];
         if (busy)
             std::snprintf(exportLbl, sizeof(exportLbl), "exporting %d%%",
-                          int(std::min<int64_t>(99, exp_.total > 0
-                                                        ? exportedFrames() * 100 / exp_.total
-                                                        : 0)));
+                          int(std::min<int64_t>(99, exp_.total > 0 ? exportedFrames() * 100 / exp_.total : 0)));
         else
             std::snprintf(exportLbl, sizeof(exportLbl), "export");
-        if (tool("##export", exportLbl, !busy)) startExport();
+        if (tool("##export", exportLbl, !busy && !clips_.empty())) startExport();
         if (tool("##snap", "snapshot", !busy)) snapshot();
         // -- DELETE THE TAKE (user 2026-09-29: "add a delete button next to
         //    snapshot to delete the video from the folder and discard it") --
         // ONE CLICK (user: "remove the sure? when clicking delete, just
         // delete it"): it closes the editor and sends the file to the
-        // Recycle Bin -- deleted from the folder, and still recoverable from
-        // a mis-click. The file goes in close(), after the reader has let
-        // go of it.
+        // Recycle Bin. The file goes in close(), after the readers have let
+        // go of it. Only the take: a file brought in is never touched.
         if (tool("##delete", "delete", !busy && !take_.path.empty())) {
             pendingDelete_ = take_.path;
             requestClose();
         }
 
         // #veEst's place: a muted caption between the title and the row.
-        if (!status_.empty()) {
-            const ImVec2 ss = ImGui::CalcTextSize(status_.c_str());
-            const float sx = std::max(x0 + ts.x + 24.0f * u, rx - ss.x - 6.0f * u);
-            dl->PushClipRect(ImVec2(x0 + ts.x + 16.0f * u, y), ImVec2(rx, y + btnH), true);
-            dl->AddText(ImVec2(sx, y + (btnH - ss.y) * 0.5f), lin(0x7f92ad), status_.c_str());
+        std::string cap = status_;
+        if (cap.empty() && !media_.empty() && media_.size() == 1 && clips_.size() <= 2)
+            cap = "drop video or sound files here to layer them";
+        if (!cap.empty()) {
+            const ImVec2 ss = ImGui::CalcTextSize(cap.c_str());
+            const float sx = std::max(dx0 + ts.x + 24.0f * u, rx - ss.x - 6.0f * u);
+            dl->PushClipRect(ImVec2(dx0 + ts.x + 16.0f * u, y), ImVec2(rx, y + btnH), true);
+            dl->AddText(ImVec2(sx, y + (btnH - ss.y) * 0.5f), lin(0x7f92ad), cap.c_str());
             dl->PopClipRect();
         }
         y += btnH + gap;
     }
 
     // -- #veStage: the video box ---------------------------------------
-    {
-        const ImVec2 a(x0, y), b(x0 + wrapW, y + videoH);
-        const float r = 16.0f * u;
-        softShadow(dl, a, b, r, 18.0f * u, 44.0f * u, 0.55f);
-        dl->AddRectFilled(a, b, lin(0x0a0c11), r);
-        if (preview_)
-            dl->AddImageRounded(reinterpret_cast<ImTextureID>(preview_.get()), a, b,
-                                ImVec2(0, 0), ImVec2(1, 1), IM_COL32_WHITE, r);
-        dl->AddRect(a, b, lin(0x2a3342), r, 0, std::max(1.0f, u));
-        // A click on the picture plays and pauses, as it does in every
-        // player; v1's <video> had no controls of its own to take it.
-        ImGui::SetCursorScreenPos(a);
-        if (ImGui::InvisibleButton("##stage", ImVec2(wrapW, videoH)) && !exp_.active)
-            togglePlay();
-        y += videoH + gap;
-    }
+    drawStage(dl, ImVec2(x0, y), ImVec2(x0 + wrapW, y + videoH), u);
+    y += videoH + gap;
 
     // -- #veDock: the white scrubber box -------------------------------
     {
-        const ImVec2 a(x0, y), b(x0 + wrapW, y + dockH);
+        const ImVec2 a(dx0, y), b(dx0 + dockW, y + dockH);
         const float r = 16.0f * u;
         softShadow(dl, a, b, r, 18.0f * u, 44.0f * u, 0.35f);
         dl->AddRectFilled(a, b, lin(0xffffff), r);
         dl->AddRect(a, b, lin(0xd8dce4), r, 0, std::max(1.0f, u));
 
-        const float ix = x0 + dockPad * 1.08f, iw = wrapW - dockPad * 2.16f;
+        const float ix = dx0 + dockPad * 1.08f, iw = dockW - dockPad * 2.16f;
         float cy = y + dockPad;
-        const bool busy = exp_.active;
 
-        // #veCtrls: play, the time, a spacer, cut, delete.
+        // #veCtrls: play, the time, the selected clip's numbers, a spacer, add / cut / delete.
         const float playW = 38.0f * u;
         if (pill("##play", "", ImVec2(ix, cy), ImVec2(playW, btnH), !busy, dt)) togglePlay();
         playGlyph(dl, ImVec2(ix, cy - pillLift("##play")), ImVec2(playW, btnH), !busy);
+        float lx = ix + playW + 12.0f * u;
         {
-            const std::string t = mmss(double(playhead_) / fps()) + " / " +
-                                  mmss(double(keptFrames()) / fps());
+            const std::string t = mmss(double(playhead_) / fps()) + " / " + mmss(double(endFrame()) / fps());
             const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
-            dl->AddText(ImVec2(ix + playW + 12.0f * u, cy + (btnH - ts.y) * 0.5f),
-                        lin(0x4a5568), t.c_str());
+            dl->AddText(ImVec2(lx, cy + (btnH - ts.y) * 0.5f), lin(0x4a5568), t.c_str());
+            lx += ts.x + 16.0f * u;
         }
         float rx = ix + iw;
         auto ctl = [&](const char *id, const char *label, bool enabled) {
@@ -643,15 +1153,93 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
             rx -= 8.0f * u;
             return hit;
         };
-        const bool canDel = !busy && sel_ >= 0 && clips_.size() > 1;
-        if (ctl("##del", "delete", canDel)) deleteSelected();
-        const int under = clipAt(playhead_);
-        const bool canCut = !busy && under >= 0 && playhead_ > clips_[size_t(under)].in;
-        if (ctl("##cut", "cut", canCut)) cut();
+        const int si = clipIndex(selId_);
+        if (ctl("##del", "delete", !busy && si >= 0)) deleteSelected();
+        bool canCut = false;
+        for (const TClip &c : clips_) canCut = canCut || (c.start < playhead_ && c.end() > playhead_);
+        if (ctl("##cut", "cut", !busy && canCut)) cut();
+        if (ctl("##add", picking_ ? "adding..." : "add file", !busy && !picking_)) openPicker();
+
+        // THE SELECTED CLIP'S NUMBERS, between the time and the buttons: a
+        // picture's size and opacity, a sound's volume. (Looked up again:
+        // delete or cut just above may have changed the list.)
+        if (const int sj = clipIndex(selId_); sj >= 0 && !busy) {
+            TClip &c = clips_[size_t(sj)];
+            const float vy = cy;
+            if (!c.audio) {
+                lx += valuePill("##size", "size %d%%", c.scale, 0.05f, 4.0f, 1.0f, c.scale * 100.0f,
+                                ImVec2(lx, vy), btnH, dt) + 8.0f * u;
+                lx += valuePill("##opac", "opacity %d%%", c.opacity, 0.0f, 1.0f, 1.0f, c.opacity * 100.0f,
+                                ImVec2(lx, vy), btnH, dt) + 8.0f * u;
+                const float rw = ImGui::CalcTextSize("reset").x + 28.0f * u;
+                const bool moved = c.scale != 1.0f || c.x != 0.0f || c.y != 0.0f || c.opacity != 1.0f;
+                if (lx + rw < rx && pill("##reset", "reset", ImVec2(lx, vy), ImVec2(rw, btnH), moved, dt)) {
+                    pushUndo();
+                    c.scale = 1.0f, c.x = c.y = 0.0f, c.opacity = 1.0f;
+                }
+            } else {
+                // linked sound moves with its picture; its volume is its own
+                valuePill("##vol", "volume %d%%", c.volume, 0.0f, 2.0f, 1.0f, c.volume * 100.0f, ImVec2(lx, vy), btnH, dt);
+            }
+        }
 
         cy += btnH + 10.0f * u;
         drawTimeline(dl, ImVec2(ix, cy), ImVec2(iw, timelineH), u);
     }
+}
+
+// The picture, and the selected layer's handle on it: drag to move it, roll the wheel to size it. A click
+// that does not drag plays and pauses, as it does in every player.
+void VideoEditor::drawStage(ImDrawList *dl, ImVec2 a, ImVec2 b, float u) {
+    const float r = 16.0f * u;
+    const float W = b.x - a.x, H = b.y - a.y;
+    softShadow(dl, a, b, r, 18.0f * u, 44.0f * u, 0.55f);
+    dl->AddRectFilled(a, b, lin(0x0a0c11), r);
+    if (canvas_)
+        dl->AddImageRounded(reinterpret_cast<ImTextureID>(canvas_.get()), a, b, ImVec2(0, 0), ImVec2(1, 1),
+                            IM_COL32_WHITE, r);
+    dl->AddRect(a, b, lin(0x2a3342), r, 0, std::max(1.0f, u));
+
+    const bool busy = exp_.active;
+    const int si = clipIndex(selId_);
+    TClip *sc = si >= 0 && !clips_[size_t(si)].audio ? &clips_[size_t(si)] : nullptr;
+    const bool live = sc && !vHidden_[size_t(sc->track)] && sc->covers(playhead_) && !busy;
+    if (live) {
+        const Falcor::float4 rc = layerRect(*sc);
+        const float kx = W / float(std::max(1, take_.width)), ky = H / float(std::max(1, take_.height));
+        const ImVec2 la(a.x + rc.x * kx, a.y + rc.y * ky), lb(a.x + rc.z * kx, a.y + rc.w * ky);
+        dl->PushClipRect(a, b, true);
+        dl->AddRect(la, lb, lin(kGold, 0.9f), 0.0f, 0, std::max(1.0f, 1.5f * u));
+        dl->PopClipRect();
+    }
+
+    ImGui::SetCursorScreenPos(a);
+    const bool clicked = ImGui::InvisibleButton("##stage", ImVec2(W, H));
+    const ImGuiIO &io = ImGui::GetIO();
+    if (ImGui::IsItemActivated()) {
+        stageDrag_ = live;
+        stageMoved_ = false;
+        stagePress_ = io.MousePos;
+        if (live) pushUndo();
+    }
+    if (ImGui::IsItemActive() && stageDrag_ && sc && !busy) {
+        const ImVec2 m = io.MousePos;
+        if (std::abs(m.x - stagePress_.x) + std::abs(m.y - stagePress_.y) > 4.0f * u) stageMoved_ = true;
+        if (stageMoved_) {
+            sc->x = std::clamp(sc->x + io.MouseDelta.x / W, -1.5f, 1.5f);
+            sc->y = std::clamp(sc->y + io.MouseDelta.y / H, -1.5f, 1.5f);
+        }
+    }
+    if (ImGui::IsItemDeactivated()) {
+        if (stageDrag_ && !stageMoved_) dropLastUndo();
+        if (clicked && !stageMoved_ && !busy) togglePlay();
+        stageDrag_ = false;
+    }
+    if (ImGui::IsItemHovered() && live && io.MouseWheel != 0.0f) {
+        pushUndo(1);
+        sc->scale = std::clamp(sc->scale * std::pow(1.1f, io.MouseWheel), 0.05f, 4.0f);
+    }
+    if ((ImGui::IsItemHovered() || ImGui::IsItemActive()) && live) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
 }
 
 void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
@@ -659,162 +1247,425 @@ void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
     dl->AddRectFilled(o, ImVec2(o.x + sz.x, o.y + sz.y), lin(0x0d1017), r);
     dl->AddRect(o, ImVec2(o.x + sz.x, o.y + sz.y), lin(0x232c3a), r, 0, std::max(1.0f, u));
 
-    // #veTrack: inset 8 px on every side.
-    const float in = 8.0f * u;
-    const float tx = o.x + in, ty = o.y + in, tw = sz.x - 2.0f * in, th = sz.y - 2.0f * in;
-    const int64_t N = std::max<int64_t>(1, total());
-    auto xOf = [&](int64_t f) { return tx + tw * float(double(f) / double(N)); };
-    auto frameAt = [&](float x) {
-        return std::clamp<int64_t>(int64_t(std::floor(double((x - tx) / tw) * double(N))), 0,
-                                   N - 1);
+    const float in = 6.0f * u;
+    const float headW = ImGui::CalcTextSize("V8").x + 16.0f * u;
+    const float ax0 = o.x + in, ay0 = o.y + in, ax1 = o.x + sz.x - in, ay1 = o.y + sz.y - in;
+    const float lx0 = ax0 + headW + 4.0f * u, lx1 = ax1;
+    const float LW = std::max(1.0f, lx1 - lx0);
+    const ImGuiIO &io = ImGui::GetIO();
+    const ImVec2 m = io.MousePos;
+    const bool busy = exp_.active;
+
+    // -- the lanes, top to bottom: V(n) .. V1, A1 .. A(n) --------------
+    struct Lane {
+        bool audio;
+        int track;
+        float y0, y1;
+    };
+    std::vector<Lane> lanes;
+    {
+        float ly = ay0 + rulerH_;
+        const int nV = lanesV(), nA = lanesA();
+        for (int t = nV - 1; t >= 0; --t, ly += laneV_) lanes.push_back({false, t, ly, ly + laneV_});
+        for (int t = 0; t < nA; ++t, ly += laneA_) lanes.push_back({true, t, ly, ly + laneA_});
+    }
+    auto laneAt = [&](float yy) -> const Lane * {
+        for (const Lane &l : lanes)
+            if (yy >= l.y0 && yy < l.y1) return &l;
+        return nullptr;
+    };
+    auto laneOf = [&](bool audio, int track) -> const Lane * {
+        for (const Lane &l : lanes)
+            if (l.audio == audio && l.track == track) return &l;
+        return nullptr;
     };
 
-    // Interaction first, so what is drawn is this frame's state.
-    ImGui::SetCursorScreenPos(o);
-    ImGui::InvisibleButton("##timeline", sz);
-    const bool busy = exp_.active;
-    const ImVec2 m = ImGui::GetIO().MousePos;
-    const float handleW = 8.0f * u;
-    if (ImGui::IsItemActivated() && !busy) {
-        drag_ = Drag::Scrub;
-        dragClip_ = -1;
-        // A handle is an edge of ANY clip, as in v1 (every .veClip has
-        // both). Grabbed within a handle's width of it, and the nearer
-        // edge wins where two clips butt together.
-        float best = handleW * 1.25f;
-        for (size_t i = 0; i < clips_.size(); ++i) {
-            const float xa = xOf(clips_[i].in), xb = xOf(clips_[i].out);
-            if (std::abs(m.x - (xa + handleW * 0.5f)) < best) {
-                best = std::abs(m.x - (xa + handleW * 0.5f));
-                drag_ = Drag::TrimIn;
-                dragClip_ = int(i);
-            }
-            if (std::abs(m.x - (xb - handleW * 0.5f)) < best) {
-                best = std::abs(m.x - (xb - handleW * 0.5f));
-                drag_ = Drag::TrimOut;
-                dragClip_ = int(i);
-            }
-        }
-        if (drag_ != Drag::Scrub) {
-            sel_ = dragClip_;
-        } else {
-            // v1: a press on a clip's body selects it AND scrubs, because
-            // the clip's own mousedown does not stop the timeline's.
-            const int hit = clipAt(frameAt(m.x));
-            if (hit >= 0) sel_ = hit;
-        }
-        // Either way playback stops: a playhead running under a trim
-        // would be moving through the clip being reshaped.
-        pause();
+    // -- the view: the whole timeline plus room after it, times the zoom --
+    const int64_t end = endFrame();
+    if (drag_ == Drag::None || fitLen_ <= 0.0)
+        fitLen_ = std::max({double(end) * 1.1, double(end) + 2.0 * fps(), 5.0 * fps()});
+    const double viewLen = fitLen_ / zoom_;
+    auto clampView = [&] { viewStart_ = std::clamp(viewStart_, 0.0, std::max(0.0, fitLen_ - viewLen)); };
+    clampView();
+    // ...and it follows the playhead while playing
+    if (playing_ && (double(playhead_) < viewStart_ || double(playhead_) > viewStart_ + viewLen)) {
+        viewStart_ = double(playhead_);
+        clampView();
     }
-    if (ImGui::IsItemActive() && !busy) {
+    auto xOf = [&](double f) { return lx0 + float((f - viewStart_) / viewLen) * LW; };
+    auto frameAt = [&](float x) {
+        return std::max<int64_t>(0, int64_t(std::floor(viewStart_ + double((x - lx0) / LW) * viewLen)));
+    };
+    const double pxPerFrame = double(LW) / viewLen;
+
+    // -- files dropped from Explorer: where the mouse is ---------------
+    if (!pendingDrops_.empty()) {
+        for (const std::string &p : pendingDrops_) {
+            DropAt at;
+            const Lane *l = (m.x >= lx0 && m.x < lx1) ? laneAt(m.y) : nullptr;
+            if (l) {
+                at.onLane = true;
+                at.audioLane = l->audio;
+                at.track = l->track;
+                at.frame = frameAt(m.x);
+            }
+            startImport(p, at);
+        }
+        pendingDrops_.clear();
+    }
+
+    // -- the headers: click one to hide a picture track or mute a sound one --
+    for (const Lane &l : lanes) {
+        char id[16], label[8];
+        std::snprintf(id, sizeof(id), "##lh%c%d", l.audio ? 'a' : 'v', l.track);
+        std::snprintf(label, sizeof(label), "%c%d", l.audio ? 'A' : 'V', l.track + 1);
+        bool &off = l.audio ? aMuted_[size_t(l.track)] : vHidden_[size_t(l.track)];
+        const ImVec2 ha(ax0, l.y0 + u), hb(ax0 + headW, l.y1 - u);
+        ImGui::SetCursorScreenPos(ha);
+        if (ImGui::InvisibleButton(id, ImVec2(hb.x - ha.x, std::max(1.0f, hb.y - ha.y))) && !busy) {
+            pushUndo();
+            off = !off;
+        }
+        const bool hov = ImGui::IsItemHovered();
+        dl->AddRectFilled(ha, hb, lin(l.audio ? 0x152019 : 0x1d1a12), 5.0f * u);
+        dl->AddRect(ha, hb, lin(hov ? kGoldDeep : 0x2a3342), 5.0f * u, 0, std::max(1.0f, u));
+        const ImVec2 ts = ImGui::CalcTextSize(label);
+        const ImVec2 tp(std::floor(ha.x + (hb.x - ha.x - ts.x) * 0.5f), std::floor(ha.y + (hb.y - ha.y - ts.y) * 0.5f));
+        dl->AddText(tp, off ? lin(0x4a5568) : lin(l.audio ? 0x8fe0b0 : kGoldLight), label);
+        if (off)   // struck through: hidden / muted
+            dl->AddLine(ImVec2(ha.x + 4.0f * u, hb.y - 4.0f * u), ImVec2(hb.x - 4.0f * u, ha.y + 4.0f * u),
+                        lin(0xd65a5a), std::max(1.0f, 1.5f * u));
+        if (hov) ImGui::SetTooltip(l.audio ? "click to mute this sound track" : "click to hide this picture track");
+    }
+
+    // -- the lanes' own button: scrub, trim, move ----------------------
+    ImGui::SetCursorScreenPos(ImVec2(lx0, ay0));
+    ImGui::InvisibleButton("##timeline", ImVec2(LW, std::max(1.0f, ay1 - ay0)));
+    const bool hovered = ImGui::IsItemHovered();
+    const float handleW = 7.0f * u;
+    const int64_t minLen = std::max<int64_t>(1, int64_t(std::llround(0.05 * fps())));   // v1's 0.05 s
+
+    // What is under the mouse: a clip's edge, its body, or nothing.
+    enum class Hit { None, In, Out, Body };
+    auto hitTest = [&](int *which) {
+        *which = -1;
+        if (m.y < ay0 + rulerH_) return Hit::None;
+        const Lane *l = laneAt(m.y);
+        if (!l) return Hit::None;
+        Hit h = Hit::None;
+        int body = -1;
+        float best = 1e30f;
+        for (size_t i = 0; i < clips_.size(); ++i) {
+            const TClip &c = clips_[i];
+            if (c.audio != l->audio || c.track != l->track) continue;
+            const float xa = xOf(double(c.start)), xb = xOf(double(c.end()));
+            // a handle is an edge of any clip, grabbed within its width -- the nearer edge where two butt --
+            // but never more than a third of a short clip, so its middle can still be taken to move it
+            const float grab = std::min(handleW * 1.25f, (xb - xa) * 0.33f);
+            const float di = std::abs(m.x - (xa + handleW * 0.5f)), dout = std::abs(m.x - (xb - handleW * 0.5f));
+            if (di < grab && di < best) { best = di; h = Hit::In; *which = int(i); }
+            if (dout < grab && dout < best) { best = dout; h = Hit::Out; *which = int(i); }
+            if (m.x >= xa && m.x < xb) body = int(i);
+        }
+        if (h == Hit::None && body >= 0) {
+            h = Hit::Body;
+            *which = body;
+        }
+        return h;
+    };
+
+    // snap: the playhead, frame 0, and every other clip's edges, within 8 px
+    auto snap = [&](int64_t f, const std::vector<int> &skipIds) {
+        const double tol = 8.0 * u / pxPerFrame;
+        int64_t best = f;
+        double bd = tol;
+        auto tryT = [&](int64_t t) {
+            const double d = std::abs(double(t - f));
+            if (d < bd) { bd = d; best = t; }
+        };
+        tryT(0);
+        tryT(playhead_);
+        for (const TClip &c : dragOrig_) {
+            if (std::find(skipIds.begin(), skipIds.end(), c.id) != skipIds.end()) continue;
+            tryT(c.start);
+            tryT(c.end());
+        }
+        return best;
+    };
+
+    if (ImGui::IsItemActivated() && !busy) {
+        pause();   // a playhead running under an edit would be moving through what is being reshaped
+        int which = -1;
+        const Hit h = m.y < ay0 + rulerH_ ? Hit::None : hitTest(&which);
+        dragOrig_ = clips_;
+        dragGrab_ = frameAt(m.x);
+        dragChanged_ = false;
+        if (h == Hit::In || h == Hit::Out) {
+            drag_ = h == Hit::In ? Drag::TrimIn : Drag::TrimOut;
+            dragId_ = clips_[size_t(which)].id;
+            selId_ = dragId_;
+            pushUndo();
+        } else if (h == Hit::Body) {
+            drag_ = Drag::Move;
+            dragId_ = clips_[size_t(which)].id;
+            selId_ = dragId_;
+            dragLane_ = clips_[size_t(which)].track;
+            pushUndo();
+        } else {
+            // the ruler or an empty stretch of a lane: scrub, and nothing selected
+            drag_ = Drag::Scrub;
+            dragId_ = -1;
+            if (m.y >= ay0 + rulerH_) selId_ = -1;
+        }
+    }
+    if (ImGui::IsItemActive() && !busy && drag_ != Drag::None) {
         const int64_t f = frameAt(m.x);
-        const int64_t minLen = std::max<int64_t>(1, int64_t(std::llround(0.05 * fps())));
+        const int oi = [&] {
+            for (size_t i = 0; i < dragOrig_.size(); ++i)
+                if (dragOrig_[i].id == dragId_) return int(i);
+            return -1;
+        }();
         if (drag_ == Drag::Scrub) {
             seek(f);
-        } else if (dragClip_ >= 0 && dragClip_ < int(clips_.size())) {
-            // Clamped inside the neighbours, so clips stay ordered and a
-            // gap can be reclaimed by dragging back into it (v1's
-            // veHandleMove, and its 0.05 s minimum clip).
-            Clip &c = clips_[size_t(dragClip_)];
-            const int64_t lo = dragClip_ > 0 ? clips_[size_t(dragClip_ - 1)].out : 0;
-            const int64_t hi =
-                dragClip_ + 1 < int(clips_.size()) ? clips_[size_t(dragClip_ + 1)].in : N;
-            if (drag_ == Drag::TrimIn) {
-                c.in = std::clamp<int64_t>(f, lo, std::max(lo, c.out - minLen));
-                dragPreview_ = c.in;
+        } else if (oi >= 0) {
+            // the clips as grabbed, then the grabbed clip's whole group changed alike
+            clips_ = dragOrig_;
+            const int gi = clipIndex(dragId_);
+            const std::vector<int> grp = groupOf(gi);
+            std::vector<int> ids;
+            for (int g : grp) ids.push_back(clips_[size_t(g)].id);
+            const TClip &o0 = dragOrig_[size_t(oi)];
+            if (drag_ == Drag::Move) {
+                int64_t d = f - dragGrab_;
+                // snap the grabbed clip's start or end, whichever is nearer a mark
+                const int64_t s0 = snap(o0.start + d, ids), s1 = snap(o0.end() + d, ids);
+                if (s0 != o0.start + d) d = s0 - o0.start;
+                else if (s1 != o0.end() + d) d = s1 - o0.end();
+                for (int g : grp) d = std::max(d, -clips_[size_t(g)].start);   // nothing before 0
+                // up or down: the lane under the mouse, if it is the grabbed clip's kind
+                int dt = 0;
+                if (const Lane *l = laneAt(m.y))
+                    if (l->audio == o0.audio) dt = l->track - dragLane_;
+                for (int g : grp) {
+                    const int nt = clips_[size_t(g)].track + dt;
+                    if (nt < 0 || nt >= kMaxTracks) dt = 0;
+                }
+                for (int g : grp) {
+                    clips_[size_t(g)].start += d;
+                    clips_[size_t(g)].track += dt;
+                }
+                dragChanged_ = d != 0 || dt != 0;
             } else {
-                c.out = std::clamp<int64_t>(f + 1, std::min(hi, c.in + minLen), hi);
-                dragPreview_ = c.out - 1;
+                // A TRIM, clamped for every clip of the group: not past its file's ends, not into the
+                // neighbour on its lane, not shorter than v1's 0.05 s.
+                int64_t lo = INT64_MIN / 4, hi = INT64_MAX / 4;
+                for (int g : grp) {
+                    const TClip &c = clips_[size_t(g)];
+                    int64_t prevEnd = 0, nextStart = INT64_MAX / 4;
+                    for (const TClip &k : clips_) {
+                        if (k.audio != c.audio || k.track != c.track) continue;
+                        if (std::find(ids.begin(), ids.end(), k.id) != ids.end()) continue;
+                        if (k.end() <= c.start) prevEnd = std::max(prevEnd, k.end());
+                        if (k.start >= c.end()) nextStart = std::min(nextStart, k.start);
+                    }
+                    if (drag_ == Drag::TrimIn) {
+                        lo = std::max({lo, -c.src, prevEnd - c.start});
+                        hi = std::min(hi, c.len - minLen);
+                    } else {
+                        lo = std::max(lo, minLen - c.len);
+                        hi = std::min({hi, mediaLen(c.media) - (c.src + c.len), nextStart - c.end()});
+                    }
+                }
+                int64_t d = drag_ == Drag::TrimIn ? snap(f, ids) - o0.start : snap(f + 1, ids) - o0.end();
+                d = std::clamp(d, lo, std::max(lo, hi));
+                for (int g : grp) {
+                    TClip &c = clips_[size_t(g)];
+                    if (drag_ == Drag::TrimIn) {
+                        c.start += d;
+                        c.src += d;
+                        c.len -= d;
+                    } else {
+                        c.len += d;
+                    }
+                }
+                const TClip &c = clips_[size_t(gi)];
+                dragPreview_ = drag_ == Drag::TrimIn ? c.start : c.end() - 1;
+                dragChanged_ = d != 0;
             }
         }
     } else if (drag_ != Drag::None && !testDrag()) {
-        // A trim that leaves the playhead in the new gap moves it to the
-        // clip, so the next play does not start by jumping.
-        if (drag_ != Drag::Scrub && dragClip_ >= 0 && dragClip_ < int(clips_.size()) &&
-            clipAt(playhead_) < 0)
-            seek(drag_ == Drag::TrimIn ? clips_[size_t(dragClip_)].in
-                                       : clips_[size_t(dragClip_)].out - 1);
-        drag_ = Drag::None;
-        dragClip_ = -1;
-        dragPreview_ = -1;
-    }
-    // An I-beam over the strip (v1: cursor: text), arrows over an edge.
-    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
-        bool edge = drag_ == Drag::TrimIn || drag_ == Drag::TrimOut;
-        for (const Clip &c : clips_)
-            edge = edge || std::abs(m.x - (xOf(c.in) + handleW * 0.5f)) < handleW * 1.25f ||
-                   std::abs(m.x - (xOf(c.out) - handleW * 0.5f)) < handleW * 1.25f;
-        ImGui::SetMouseCursor(edge ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_TextInput);
-    }
-
-    // .veClip
-    const float cr = 8.0f * u;
-    for (size_t i = 0; i < clips_.size(); ++i) {
-        const bool sel = int(i) == sel_;
-        const float xa = xOf(clips_[i].in);
-        const float xb = std::max(xa + 6.0f * u, xOf(clips_[i].out));
-        const ImVec2 a(xa, ty), b(xb, ty + th);
-        gradientRect(dl, a, b, cr, lin(sel ? 0x5a4b8a : 0x3a4b7a),
-                     lin(sel ? 0x40356a : 0x2b3860));
-        if (!strip_.empty() && strip_.front().tex) {
-            // THE FILMSTRIP: whole frames, tiled along the WHOLE timeline
-            // at one frame per strip-height of width, drawn only where this
-            // clip is -- so a tile keeps its place when a trim moves the
-            // clip's edge, and each tile is the moment of the take under it.
-            const Falcor::Texture *t0 = strip_.front().tex.get();
-            const float tileW = std::max(4.0f * u, th * float(t0->getWidth()) / float(t0->getHeight()));
-            dl->PushClipRect(a, b, true);
-            const int first = int(std::floor((a.x - tx) / tileW));
-            const int last = int(std::floor((b.x - tx) / tileW));
-            for (int ti = first; ti <= last; ++ti) {
-                const float x0 = tx + float(ti) * tileW, x1 = x0 + tileW;
-                if (Falcor::Texture *tex = stripNearest(frameAt(0.5f * (x0 + x1))))
-                    dl->AddImage(reinterpret_cast<ImTextureID>(tex), ImVec2(x0, a.y), ImVec2(x1, b.y));
+        if (drag_ == Drag::Move || drag_ == Drag::TrimIn || drag_ == Drag::TrimOut) {
+            if (!dragChanged_) {
+                clips_ = dragOrig_;
+                dropLastUndo();
+            } else if (drag_ == Drag::Move) {
+                // what the moved clips landed on is overwritten, as in Resolve
+                const int gi = clipIndex(dragId_);
+                std::vector<int> ids;
+                for (int g : groupOf(gi)) ids.push_back(clips_[size_t(g)].id);
+                for (int id : ids) {
+                    const int k = clipIndex(id);
+                    if (k < 0) continue;
+                    const TClip c = clips_[size_t(k)];
+                    clearRange(c.audio, c.track, c.start, c.end(), ids);
+                }
             }
-            dl->PopClipRect();
-        } else if (thumb_) {
-            // background-size: cover -- crop the thumbnail to the clip's
-            // shape rather than squash it.
-            const float ca = (b.x - a.x) / std::max(1.0f, b.y - a.y);
-            const float ta = float(thumb_->getWidth()) / float(thumb_->getHeight());
-            ImVec2 uv0(0, 0), uv1(1, 1);
-            if (ca > ta) {
-                const float k = ta / ca;
-                uv0.y = 0.5f - 0.5f * k;
-                uv1.y = 0.5f + 0.5f * k;
-            } else {
-                const float k = ca / ta;
-                uv0.x = 0.5f - 0.5f * k;
-                uv1.x = 0.5f + 0.5f * k;
-            }
-            dl->AddImageRounded(reinterpret_cast<ImTextureID>(thumb_.get()), a, b, uv0, uv1,
-                                IM_COL32_WHITE, cr);
         }
-        dl->AddRect(a, b, lin(sel ? 0xb8a0ff : 0x5468a8), cr, 0, std::max(1.0f, u));
-        if (sel)
-            dl->AddRect(ImVec2(a.x + u, a.y + u), ImVec2(b.x - u, b.y - u), lin(0xb8a0ff),
-                        std::max(0.0f, cr - u), 0, std::max(1.0f, u));
-        // .veHandle, both ends.
-        const float hw = std::min(handleW, (b.x - a.x) * 0.5f);
-        dl->AddRectFilled(a, ImVec2(a.x + hw, b.y), lin(0xb8a0ff, 0.9f), cr,
-                          ImDrawFlags_RoundCornersLeft);
-        dl->AddRectFilled(ImVec2(b.x - hw, a.y), b, lin(0xb8a0ff, 0.9f), cr,
-                          ImDrawFlags_RoundCornersRight);
+        drag_ = Drag::None;
+        dragId_ = -1;
+        dragPreview_ = -1;
+        dragOrig_.clear();
+        seek(playhead_);
     }
 
-    // #vePlayhead: 2 px of violet with a glow, over everything.
-    const float px = std::floor(xOf(playhead_));
+    // the wheel zooms about the mouse
+    if (hovered && io.MouseWheel != 0.0f) {
+        const double fm = viewStart_ + double((m.x - lx0) / LW) * viewLen;
+        zoom_ = std::clamp(zoom_ * std::pow(1.25, double(io.MouseWheel)), 1.0, std::max(1.0, fitLen_ / std::max(1.0, fps())));
+        const double nl = fitLen_ / zoom_;
+        viewStart_ = fm - double((m.x - lx0) / LW) * nl;
+        viewStart_ = std::clamp(viewStart_, 0.0, std::max(0.0, fitLen_ - nl));
+    }
+    // the pointer says what a press would do
+    if (hovered || ImGui::IsItemActive()) {
+        int which = -1;
+        const Hit h = drag_ == Drag::TrimIn || drag_ == Drag::TrimOut ? Hit::In
+                      : drag_ == Drag::Move                           ? Hit::Body
+                      : drag_ == Drag::Scrub                          ? Hit::None
+                                                                      : hitTest(&which);
+        ImGui::SetMouseCursor(h == Hit::In || h == Hit::Out ? ImGuiMouseCursor_ResizeEW
+                              : h == Hit::Body             ? ImGuiMouseCursor_Hand
+                                                           : ImGuiMouseCursor_TextInput);
+    }
+    const double viewLenNow = fitLen_ / zoom_;
+    auto xOfNow = [&](double f) { return lx0 + float((f - viewStart_) / viewLenNow) * LW; };
+
+    // -- the ruler -------------------------------------------------------
+    dl->PushClipRect(ImVec2(lx0, ay0), ImVec2(lx1, ay1), true);
+    {
+        static const double steps[] = {1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800};
+        const double pxPerSec = double(LW) / (viewLenNow / fps());
+        double st = steps[0];
+        const float labelW = ImGui::CalcTextSize("00:00").x + 14.0f * u;
+        for (double s : steps) {
+            st = s;
+            if (s * pxPerSec >= labelW) break;
+        }
+        const double s0 = std::floor(viewStart_ / fps() / st) * st;
+        for (double s = s0; s <= (viewStart_ + viewLenNow) / fps() + st; s += st) {
+            const float x = std::floor(xOfNow(s * fps()));
+            dl->AddLine(ImVec2(x, ay0 + rulerH_ * 0.55f), ImVec2(x, ay0 + rulerH_), lin(0x3a4558), std::max(1.0f, u));
+            const std::string t = mmss(s);
+            dl->AddText(ImVec2(x + 3.0f * u, ay0), lin(0x7f92ad), t.c_str());
+            const float hx = std::floor(xOfNow((s + st * 0.5) * fps()));
+            dl->AddLine(ImVec2(hx, ay0 + rulerH_ * 0.8f), ImVec2(hx, ay0 + rulerH_), lin(0x2a3342), std::max(1.0f, u));
+        }
+    }
+    // -- the lanes' floors ---------------------------------------------
+    for (const Lane &l : lanes) {
+        const bool off = l.audio ? aMuted_[size_t(l.track)] : vHidden_[size_t(l.track)];
+        dl->AddRectFilled(ImVec2(lx0, l.y0 + u), ImVec2(lx1, l.y1 - u), lin(l.audio ? 0x111712 : 0x14130f, off ? 0.5f : 1.0f));
+    }
+    // the boundary between pictures and sound
+    if (const Lane *a1 = laneOf(true, 0))
+        dl->AddLine(ImVec2(lx0, a1->y0), ImVec2(lx1, a1->y0), lin(0x3a4558), std::max(1.0f, u));
+
+    // -- the clips ---------------------------------------------------------
+    const float cr = 6.0f * u;
+    auto drawClip = [&](size_t i) {
+        const TClip &c = clips_[i];
+        const Lane *l = laneOf(c.audio, c.track);
+        if (!l) return;
+        const float xa = xOfNow(double(c.start));
+        const float xb = std::max(xa + 3.0f * u, xOfNow(double(c.end())));
+        if (xb < lx0 || xa > lx1) return;
+        const ImVec2 a(xa, l->y0 + 2.0f * u), b(xb, l->y1 - 2.0f * u);
+        const bool sel = inSelection(int(i));
+        const Media &md = *media_[size_t(c.media)];
+        if (!c.audio) {
+            gradientRect(dl, a, b, cr, lin(sel ? 0x8a6d2a : 0x6a5524), lin(sel ? 0x5e4a1c : 0x4a3b18));
+            // THE FILMSTRIP: whole frames tiled along the timeline at one per lane-height of width, drawn only
+            // where this clip is -- a tile keeps its place when a trim moves an edge
+            if (!md.strip.empty() && md.w > 0 && md.h > 0) {
+                const float tileW = std::max(4.0f * u, (b.y - a.y) * float(md.w) / float(md.h));
+                const float base = xOfNow(0.0);
+                dl->PushClipRect(ImVec2(std::max(a.x, lx0), a.y), ImVec2(std::min(b.x, lx1), b.y), true);
+                const int first = int(std::floor((std::max(a.x, lx0) - base) / tileW));
+                const int last = int(std::floor((std::min(b.x, lx1) - base) / tileW));
+                for (int ti = first; ti <= last; ++ti) {
+                    const float t0 = base + float(ti) * tileW, t1 = t0 + tileW;
+                    const int64_t tf = std::clamp<int64_t>(int64_t(viewStart_ + double(((t0 + t1) * 0.5f - lx0) / LW) * viewLenNow),
+                                                           c.start, c.end() - 1);
+                    if (Falcor::Texture *tex = stripNearest(md, mediaFrame(c, tf)))
+                        dl->AddImage(reinterpret_cast<ImTextureID>(tex), ImVec2(t0, a.y), ImVec2(t1, b.y));
+                }
+                dl->PopClipRect();
+            }
+        } else {
+            gradientRect(dl, a, b, cr, lin(sel ? 0x3a7a58 : 0x2f5a46), lin(sel ? 0x285a3e : 0x21412f));
+            // THE WAVEFORM: the loudest 10 ms under each column
+            if (!md.peaks.empty()) {
+                const float step = std::max(1.0f, 2.0f * u);
+                const float mid = (a.y + b.y) * 0.5f, half = (b.y - a.y) * 0.5f - 2.0f * u;
+                const double spf = 48000.0 / fps();   // samples a frame
+                const ImU32 wc = lin(0x9ff0c0, 0.85f);
+                for (float x = std::max(a.x, lx0); x < std::min(b.x, lx1); x += step) {
+                    const double f0 = viewStart_ + double((x - lx0) / LW) * viewLenNow;
+                    const double f1 = viewStart_ + double((x + step - lx0) / LW) * viewLenNow;
+                    const double s0 = (double(c.src) + (f0 - double(c.start))) * spf;
+                    const double s1 = (double(c.src) + (f1 - double(c.start))) * spf;
+                    const int64_t b0 = std::max<int64_t>(0, int64_t(s0) / kPeakSamples);
+                    const int64_t b1 = std::min<int64_t>(int64_t(md.peaks.size()), int64_t(s1) / kPeakSamples + 1);
+                    int pk = 0;
+                    for (int64_t k = b0; k < b1; ++k) pk = std::max(pk, int(md.peaks[size_t(k)]));
+                    const float hh = std::max(0.5f * u, half * std::min(1.0f, float(pk) / 255.0f * c.volume));
+                    dl->AddRectFilled(ImVec2(x, mid - hh), ImVec2(x + std::max(1.0f, step - 0.5f * u), mid + hh), wc);
+                }
+            }
+        }
+        // the file's name, top left
+        if (b.x - a.x > 30.0f * u) {
+            dl->PushClipRect(ImVec2(std::max(a.x, lx0), a.y), ImVec2(std::min(b.x, lx1) - 6.0f * u, b.y), true);
+            const ImVec2 tp(std::max(a.x, lx0) + 7.0f * u, a.y + 2.0f * u);
+            dl->AddText(ImVec2(tp.x + u, tp.y + u), lin(0x000000, 0.7f), md.name.c_str());
+            dl->AddText(tp, lin(0xf4ecd8), md.name.c_str());
+            dl->PopClipRect();
+        }
+        const bool off = c.audio ? aMuted_[size_t(c.track)] : vHidden_[size_t(c.track)];
+        if (off) dl->AddRectFilled(a, b, lin(0x000000, 0.55f), cr);
+        dl->AddRect(a, b, lin(sel ? kGoldLight : (c.audio ? 0x4f8a6a : 0x8a6f33)), cr, 0, std::max(1.0f, u));
+        if (sel)
+            dl->AddRect(ImVec2(a.x + u, a.y + u), ImVec2(b.x - u, b.y - u), lin(kGoldLight), std::max(0.0f, cr - u), 0,
+                        std::max(1.0f, u));
+        // .veHandle, both ends -- GOLD
+        const float hw = std::min(handleW, (b.x - a.x) * 0.5f);
+        dl->AddRectFilled(a, ImVec2(a.x + hw, b.y), lin(kGold, sel ? 0.95f : 0.6f), cr, ImDrawFlags_RoundCornersLeft);
+        dl->AddRectFilled(ImVec2(b.x - hw, a.y), b, lin(kGold, sel ? 0.95f : 0.6f), cr, ImDrawFlags_RoundCornersRight);
+    };
+    for (size_t i = 0; i < clips_.size(); ++i)
+        if (!inSelection(int(i))) drawClip(i);
+    for (size_t i = 0; i < clips_.size(); ++i)   // the selection on top, so a moved clip is seen over what it covers
+        if (inSelection(int(i))) drawClip(i);
+
+    // a file on its way in
+    if (!imports_.empty()) {
+        const char *t = "adding...";
+        dl->AddText(ImVec2(lx1 - ImGui::CalcTextSize(t).x - 6.0f * u, ay0), lin(kGoldLight), t);
+    }
+
+    // #vePlayhead: 2 px of GOLD with a glow, over everything, and a cap on the ruler
+    const float px = std::floor(xOfNow(double(playhead_)));
     for (int k = 3; k >= 1; --k)
-        dl->AddRectFilled(ImVec2(px - float(k) * 2.0f * u, o.y),
-                          ImVec2(px + 2.0f * u + float(k) * 2.0f * u, o.y + sz.y),
-                          lin(0x8f6bff, 0.10f), float(k) * 2.0f * u);
-    dl->AddRectFilled(ImVec2(px, o.y), ImVec2(px + std::max(2.0f, 2.0f * u), o.y + sz.y),
-                      lin(0x8f6bff));
+        dl->AddRectFilled(ImVec2(px - float(k) * 2.0f * u, ay0), ImVec2(px + 2.0f * u + float(k) * 2.0f * u, ay1),
+                          lin(kGold, 0.10f), float(k) * 2.0f * u);
+    dl->AddRectFilled(ImVec2(px, ay0), ImVec2(px + std::max(2.0f, 2.0f * u), ay1), lin(kGold));
+    const float cw = 5.0f * u;
+    dl->AddTriangleFilled(ImVec2(px + u - cw, ay0), ImVec2(px + u + cw, ay0), ImVec2(px + u, ay0 + cw * 1.3f), lin(kGold));
+    dl->PopClipRect();
 }
 
 bool VideoEditor::pill(const char *id, const char *label, ImVec2 pos, ImVec2 size, bool enabled,
-              float dt) {
+                       float dt) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const float u = ImGui::GetFontSize() / 12.0f;
     ImGui::SetCursorScreenPos(pos);
@@ -843,9 +1694,70 @@ bool VideoEditor::pill(const char *id, const char *label, ImVec2 pos, ImVec2 siz
     return pressed && enabled;
 }
 
+float VideoEditor::valuePill(const char *id, const char *fmt, float &v, float lo, float hi, float def,
+                             float shown, ImVec2 pos, float h, float dt) {
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float u = ImGui::GetFontSize() / 12.0f;
+    char label[48];
+    std::snprintf(label, sizeof(label), fmt, int(std::lround(shown)));
+    char widest[48];
+    std::snprintf(widest, sizeof(widest), fmt, 400);   // a steady width while the number changes
+    const float w = ImGui::CalcTextSize(widest).x + 28.0f * u;
+    ImGui::SetCursorScreenPos(pos);
+    ImGui::InvisibleButton(id, ImVec2(w, h));
+    const bool hov = ImGui::IsItemHovered() || ImGui::IsItemActive();
+    const ImGuiIO &io = ImGui::GetIO();
+    const int tag = int(ImGui::GetID(id) | 2u);
+    if (ImGui::IsItemActivated()) pushUndo(tag);
+    if (ImGui::IsItemActive() && io.MouseDelta.x != 0.0f)
+        v = std::clamp(v + io.MouseDelta.x * (hi - lo) / (300.0f * u), lo, hi);
+    if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f) {
+        pushUndo(tag);
+        v = std::clamp(v + io.MouseWheel * 0.05f * std::min(1.0f, hi - lo), lo, hi);
+    }
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        pushUndo();
+        v = def;
+    }
+    if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+
+    float &t = pillLiftRef(liftId(id));
+    t += ((hov ? 1.0f : 0.0f) - t) * std::min(1.0f, dt / 0.05f);
+    const float lift = t * 3.0f * u;
+    const ImVec2 a(pos.x, pos.y - lift), b(pos.x + w, pos.y + h - lift);
+    const float r = h * 0.5f;
+    if (t > 0.01f) softShadow(dl, a, b, r, 6.0f * u, 14.0f * u, 0.5f * t);
+    dl->AddRectFilled(a, b, lin(0x1a2331), r);
+    // how far along: gold, under the label
+    const float k = std::clamp((v - lo) / std::max(1e-6f, hi - lo), 0.0f, 1.0f);
+    if (k > 0.0f) {
+        dl->PushClipRect(a, ImVec2(a.x + (b.x - a.x) * k, b.y), true);
+        dl->AddRectFilled(a, b, lin(kGoldDeep, 0.35f), r);
+        dl->PopClipRect();
+    }
+    dl->AddRect(a, b, lin(hov ? kGoldDeep : 0x33405a), r, 0, std::max(1.0f, u));
+    const ImVec2 ts = ImGui::CalcTextSize(label);
+    dl->AddText(ImVec2(std::floor(a.x + (w - ts.x) * 0.5f), std::floor(a.y + (h - ts.y) * 0.5f)),
+                lin(hov ? kGoldLight : 0xcfe0f4), label);
+    return w;
+}
+
+// ===========================================================================
+// export
+// ===========================================================================
+
+bool VideoEditor::fastExportOk() const {
+    for (const TClip &c : clips_) {
+        if (c.audio || vHidden_[size_t(c.track)]) continue;
+        const Media &m = *media_[size_t(c.media)];
+        if (m.w != take_.width || m.h != take_.height) return false;
+        if (c.scale != 1.0f || c.x != 0.0f || c.y != 0.0f || c.opacity < 0.999f) return false;
+    }
+    return true;
+}
+
 void VideoEditor::startExport() {
-    if (exp_.active || clips_.empty() || keptFrames() <= 0 || !conv_ || !conv_->ready())
-        return;
+    if (exp_.active || clips_.empty() || endFrame() <= 0 || !conv_ || !conv_->ready()) return;
     pause();
     int w = take_.width, h = take_.height;
     alignCaptureDims(w, h);
@@ -861,7 +1773,7 @@ void VideoEditor::startExport() {
     // Two seconds, against the recording's one: nobody scrubs an export,
     // and v1 asked the same of its own ("a keyframe every ~2 s").
     cfg.gopFrames = int(std::lround(fps() * 2.0));
-    cfg.audioChannels = hasAudio_ ? 2 : 0;
+    cfg.audioChannels = anySound() ? 2 : 0;
     cfg.audioRate = 48000;
     if (!exp_.writer.open(cfg)) {
         status_ = "the encoder refused " + std::to_string(w) + "x" + std::to_string(h);
@@ -871,55 +1783,61 @@ void VideoEditor::startExport() {
     exp_.nv12 = device_->createBuffer(
         bytes, Falcor::ResourceBindFlags::UnorderedAccess | Falcor::ResourceBindFlags::ShaderResource,
         Falcor::MemoryType::DeviceLocal);
-    exp_.read = device_->createBuffer(bytes, Falcor::ResourceBindFlags::None,
-                                      Falcor::MemoryType::ReadBack);
+    exp_.read = device_->createBuffer(bytes, Falcor::ResourceBindFlags::None, Falcor::MemoryType::ReadBack);
     exp_.fence = device_->createFence();
     exp_.w = w;
     exp_.h = h;
-    exp_.clip = 0;
-    exp_.src = clips_[0].in;
     exp_.frame = 0;
-    exp_.total = keptFrames();
+    exp_.total = endFrame();
     exp_.path = path;
     exp_.t0 = std::chrono::steady_clock::now();
-    decodeMs_ = 0.0;
-    decodes_ = 0;
     exp_.active = true;
     status_.clear();
-    // THE FAST PATH when the take decodes to NV12 at least the export's size (see ExportState)
+    closeExactReaders();
     static const bool kSlow = std::getenv("V2_EXPORT_SLOW") != nullptr;
-    if (!kSlow && exp_.rd.open(reader_.path(), /*nv12=*/true) && exp_.rd.width() >= w && exp_.rd.height() >= h) {
+    if (!kSlow && fastExportOk()) {
         exp_.fast = true;
+        exp_.rds.resize(media_.size());
         exp_.th = std::thread([this] { runExportThread(); });
-    } else {
-        exp_.rd.close();
     }
 }
 
 void VideoEditor::runExportThread() {
-    std::vector<uint8_t> buf(nv12Bytes(exp_.w, exp_.h));
-    const auto t0 = std::chrono::steady_clock::now();
-    int clip = exp_.clip;
-    int64_t src = exp_.src, frame = 0;
-    while (!exp_.cancel.load()) {
-        while (clip < int(clips_.size()) && src >= clips_[size_t(clip)].out)
-            if (++clip < int(clips_.size())) src = clips_[size_t(clip)].in;
-        if (clip >= int(clips_.size())) break;
-        if (exp_.rd.readFrameNV12(src, buf.data(), exp_.w, exp_.h)) {
-            exp_.writer.writeFrame(buf.data(), buf.size(), frame);
-        } else if (exp_.writer.hasLastFrame()) {
-            exp_.writer.repeatLast(frame, 1);   // as the slice path: one picture doubled, never a frame short
-        } else {
-            exp_.failed = true;
-            break;
+    const int w = exp_.w, h = exp_.h;
+    std::vector<uint8_t> buf(nv12Bytes(w, h)), black(nv12Bytes(w, h));
+    std::fill(black.begin(), black.begin() + size_t(w) * size_t(h), uint8_t(16));   // limited-range black
+    std::fill(black.begin() + size_t(w) * size_t(h), black.end(), uint8_t(128));
+    int lastMedia = -1;
+    int64_t lastFrame = -1;   // what buf holds -- a file frame asked for again is written again, not re-read (see exRdFrame_)
+    for (int64_t f = 0; f < exp_.total && !exp_.cancel.load(); ++f) {
+        const int ci = topVideo(f);
+        bool wrote = false;
+        if (ci >= 0) {
+            const TClip &c = clips_[size_t(ci)];
+            const int64_t mf = mediaFrame(c, f);
+            auto &rd = exp_.rds[size_t(c.media)];
+            if (!rd) {
+                rd = std::make_unique<VideoReader>();
+                rd->open(media_[size_t(c.media)]->path, /*nv12=*/true);
+            }
+            if (c.media == lastMedia && mf == lastFrame) {
+                exp_.writer.writeFrame(buf.data(), buf.size(), f);
+                wrote = true;
+            } else if (rd->isOpen() && rd->readFrameNV12(mf, buf.data(), w, h)) {
+                lastMedia = c.media;
+                lastFrame = mf;
+                exp_.writer.writeFrame(buf.data(), buf.size(), f);
+                wrote = true;
+            } else if (exp_.writer.hasLastFrame()) {
+                exp_.writer.repeatLast(f, 1);   // one picture doubled, never a frame short
+                wrote = true;
+            }
         }
-        writeAudioFor(frame, src);
-        ++frame, ++src;
-        exp_.progress.store(frame);
+        if (!wrote) exp_.writer.writeFrame(black.data(), black.size(), f);   // a gap
+        writeAudioFor(f);
+        exp_.frame = f + 1;
+        exp_.progress.store(f + 1);
     }
-    exp_.frame = frame;
-    decodes_ = int(frame);
-    decodeMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();   // (the whole loop)
     exp_.done = true;
 }
 
@@ -927,75 +1845,97 @@ void VideoEditor::stepExport(Falcor::RenderContext *ctx) {
     if (exp_.fast) {   // the thread does the work; this only notices it is done
         if (!exp_.done.load()) return;
         if (exp_.th.joinable()) exp_.th.join();
-        if (exp_.failed.load()) {
-            status_ = "the take would not decode";
-            cancelExport();
-            return;
-        }
         finishExport();
         return;
     }
     const auto t0 = std::chrono::steady_clock::now();
-    while (exp_.active &&
-           std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(kExportSliceMs)) {
-        // Past the end of this clip: the next one butts on seamlessly.
-        while (exp_.clip < int(clips_.size()) && exp_.src >= clips_[size_t(exp_.clip)].out) {
-            if (++exp_.clip < int(clips_.size())) exp_.src = clips_[size_t(exp_.clip)].in;
-        }
-        if (exp_.clip >= int(clips_.size())) {
+    while (exp_.active && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(kExportSliceMs)) {
+        if (exp_.frame >= exp_.total) {
             finishExport();
             return;
         }
-
-        if (decodeTo(ctx, exp_.src, srcTex_)) {
-            // srcIsSrgb false: srcTex_ is an _Srgb view, so the sampler
-            // has already linearised. See decodeTo.
-            conv_->run(ctx, srcTex_, reader_.width(), reader_.height(), exp_.nv12, exp_.w,
-                       exp_.h, /*srcIsSrgb*/ false);
-            ctx->copyResource(exp_.read.get(), exp_.nv12.get());
-            ctx->submit(false);
-            const uint64_t v = ctx->signal(exp_.fence.get());
-            exp_.fence->wait(v);
-            const uint8_t *p = reinterpret_cast<const uint8_t *>(exp_.read->map());
-            if (p) {
-                exp_.writer.writeFrame(p, nv12Bytes(exp_.w, exp_.h), exp_.frame);
-                exp_.read->unmap();
-            }
-        } else if (exp_.writer.hasLastFrame()) {
-            // A frame the decoder will not give up: hold the one before,
-            // so the file stays constant rate with one picture doubled
-            // rather than coming out a frame short.
-            exp_.writer.repeatLast(exp_.frame, 1);
-        } else {
-            status_ = "the take would not decode";
-            cancelExport();
-            return;
+        // THE COMPOSITE, exactly: every layer's own frame decoded here, laid on the canvas, then the
+        // recorder's own linear -> NV12 conversion of that canvas
+        composeExact(ctx, exp_.frame);
+        conv_->run(ctx, canvas_, take_.width, take_.height, exp_.nv12, exp_.w, exp_.h, /*srcIsSrgb*/ false);
+        ctx->copyResource(exp_.read.get(), exp_.nv12.get());
+        ctx->submit(false);
+        const uint64_t v = ctx->signal(exp_.fence.get());
+        exp_.fence->wait(v);
+        const uint8_t *p = reinterpret_cast<const uint8_t *>(exp_.read->map());
+        if (p) {
+            exp_.writer.writeFrame(p, nv12Bytes(exp_.w, exp_.h), exp_.frame);
+            exp_.read->unmap();
         }
-        writeAudioFor(exp_.frame, exp_.src);
+        writeAudioFor(exp_.frame);
         ++exp_.frame;
-        ++exp_.src;
     }
 }
 
-void VideoEditor::snapshot() {
-    // (without the workers, FROM THE BYTES THE PREVIEW WAS MADE FROM: rgba_ holds the picture on screen)
-    // ...SINCE 2026-10-12 a decode of its own: the preview is NV12 on the GPU now (see nv12Buf_) and, mid-drag,
-    // may be a keyframe rather than the frame. One click, one decode -- a seek at worst.
-    const int w = reader_.width(), h = reader_.height();
-    if (exp_.active) return;
-    if (workersOn() && !reader_.readFrame(dragPreview_ >= 0 ? dragPreview_ : playhead_, rgba_)) return;
-    if (rgba_.size() < size_t(w) * size_t(h) * 4) return;
-    std::vector<uint8_t> px(rgba_.begin(), rgba_.begin() + size_t(w) * size_t(h) * 4);
-    // BGRA -> RGBA, opaque: see the alpha note in decodeTo.
-    for (size_t i = 0; i + 3 < px.size(); i += 4) {
-        std::swap(px[i], px[i + 2]);
-        px[i + 3] = 255;
+void VideoEditor::finishExport() {
+    const bool ok = exp_.writer.close();
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - exp_.t0).count();
+    const std::string name = baseName(exp_.path);
+    status_ = ok ? "saved " + name : "failed writing " + name;
+    if (ok) lastSaved_ = exp_.path;
+    int layers = 0;
+    for (int t = 0; t < kMaxTracks; ++t)
+        for (const TClip &c : clips_)
+            if (!c.audio && c.track == t) {
+                ++layers;
+                break;
+            }
+    std::printf("v2: %s %s -- %lld frames at %dx%d, %d picture track%s%s, %s, in %.1f s\n",
+                ok ? "exported" : "FAILED", exp_.path.c_str(), (long long)exp_.frame, exp_.w, exp_.h, layers,
+                layers == 1 ? "" : "s", exp_.writer.hasAudio() ? " with sound" : "",
+                exp_.fast ? "fast path" : "composited", secs);
+    std::fflush(stdout);
+    exp_.reset();
+    closeExactReaders();
+    // the export decoded into the tracks' own textures: the preview asks again
+    for (auto &d : dec_)
+        if (d) d->asked = -1, d->askedMedia = -1;
+}
+
+void VideoEditor::cancelExport() {
+    if (!exp_.active) return;
+    if (exp_.fast) {   // the thread lets go of the writer first
+        exp_.cancel = true;
+        if (exp_.th.joinable()) exp_.th.join();
     }
+    exp_.writer.close();
+    if (!exp_.path.empty()) std::remove(exp_.path.c_str());
+    exp_.reset();
+    closeExactReaders();
+    for (auto &d : dec_)
+        if (d) d->asked = -1, d->askedMedia = -1;
+    status_ = "export cancelled";
+}
+
+void VideoEditor::doSnapshot(Falcor::RenderContext *ctx) {
+    const int64_t f = dragPreview_ >= 0 ? dragPreview_ : playhead_;
+    composeExact(ctx, f);
+    closeExactReaders();
+    const uint32_t w = uint32_t(take_.width), h = uint32_t(take_.height);
+    if (!canvas_ || w == 0 || h == 0) return;
+    // the canvas is linear float: a blit into an _Srgb target encodes it, which is the png's bytes
+    if (!snapTex_ || snapTex_->getWidth() != w || snapTex_->getHeight() != h)
+        snapTex_ = device_->createTexture2D(w, h, Falcor::ResourceFormat::RGBA8UnormSrgb, 1, 1, nullptr,
+                                            Falcor::ResourceBindFlags::ShaderResource |
+                                                Falcor::ResourceBindFlags::RenderTarget);
+    ctx->blit(canvas_->getSRV(), snapTex_->getRTV());
+    std::vector<uint8_t> raw = ctx->readTextureSubresource(snapTex_.get(), 0);
+    const size_t row = size_t(w) * 4;
+    if (raw.size() < row * h) return;
+    const size_t pitch = raw.size() / h;   // tightly packed, or padded to the copy's row alignment
+    std::vector<uint8_t> px(row * h);
+    for (uint32_t y = 0; y < h; ++y) std::memcpy(px.data() + row * y, raw.data() + pitch * y, row);
+    for (size_t i = 3; i < px.size(); i += 4) px[i] = 255;
+    for (auto &d : dec_)
+        if (d) d->asked = -1, d->askedMedia = -1;
     const std::string path = nameFor_ ? nameFor_("png") : std::string("v2_frame.png");
     try {
-        Falcor::Bitmap::saveImage(path, uint32_t(w), uint32_t(h),
-                                  Falcor::Bitmap::FileFormat::PngFile,
-                                  Falcor::Bitmap::ExportFlags::None,
+        Falcor::Bitmap::saveImage(path, w, h, Falcor::Bitmap::FileFormat::PngFile, Falcor::Bitmap::ExportFlags::None,
                                   Falcor::ResourceFormat::RGBA8Unorm, true, px.data());
         status_ = "saved " + baseName(path);
         lastSaved_ = path;

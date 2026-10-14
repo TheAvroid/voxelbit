@@ -426,7 +426,8 @@ void ForestApp::saveWorld() {
     std::vector<TreeStream::SavedWork> work;
     trees_.savedWork(world_, &work);
     for (const TreeStream::SavedWork &w : work) {
-        std::snprintf(line, sizeof line, "w %lld %d %s %zu", (long long)w.k, int(w.i), w.felled ? "F" : "C", w.removed.size());
+        std::snprintf(line, sizeof line, "w %lld %d %s %zu", (long long)w.k, int(w.i), w.felled ? "F" : w.hiveOff ? "H" : "C",
+                      w.removed.size());   // (H: cut, its beehive gone with its top -- an older build reads it as C)
         t += line;
         for (const uint32_t q : w.removed) t += ' ', t += std::to_string(q);
         t += '\n';
@@ -466,7 +467,7 @@ void ForestApp::loadWorld() {
             size_t n = 0;
             if (std::sscanf(p, "w %lld %d %c %zu%n", &k, &i, &fc, &n, &used) < 4 || used <= 0) continue;
             TreeStream::SavedWork w;
-            w.k = int64_t(k), w.i = int32_t(i), w.felled = fc == 'F';
+            w.k = int64_t(k), w.i = int32_t(i), w.felled = fc == 'F', w.hiveOff = fc == 'H';
             w.removed.reserve(n);
             const char *q = p + used;
             for (size_t r = 0; r < n; ++r) {

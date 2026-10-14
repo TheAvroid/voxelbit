@@ -510,7 +510,9 @@ struct Options {
     // (TraceWater.slang's waterMediumAt), a bed the sun reaches at full strength glowed pool
     // turquoise under 15-60 m of Emerald Bay. The light's loss on the way DOWN is what turns deep
     // water blue while the shallows stay turquoise. The water panel still turns it off.
-    uint32_t waterFlags = 0x3BBu;
+    // 0x2BB since 2026-10-14 -- kWFFoam (bit 8, "shore foam") OFF (user: "remove shore foam by default"); the
+    // water panel still turns it on.
+    uint32_t waterFlags = 0x2BBu;
     bool groundStats = false;
 
     // -- the built-in recorder, on R -------------------------------------

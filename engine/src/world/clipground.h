@@ -306,6 +306,7 @@ struct ClipGround {
     static int demLevel(int k);
     DemTiles::View viewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1);   // the tiles under level-k columns [i0,i1) x [j0,j1)
     static Shore shoreOf(const DemTiles::View &v);
+    void buildLakeReach();   // each water body's reach, once at load (clipground.cpp: shelfDepthM)
     uint32_t texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View &v, const RockTiles::View *r,
                      const Shore *sh, bool edits = true) const;   // one column of level k, packed (edits: the worker's dug map)
     RockTiles::View rockViewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1);   // the rocks under them (levels < kRockLevels)
@@ -335,6 +336,20 @@ struct ClipGround {
     // LEVEL 0's TEXEL at WORLD column (ci, cj) as the GPU has it (the CPU mirror), false
     // outside the level -- the swaying grass's blades are read off it (TreeStream). Main
     // thread; a strip being built may be read half old, half new, which only moves a blade.
+    // ...AND AT ANY DISTANCE: the finest level that holds the WORLD point (wx, wz) -- its texel and that level's column (m);
+    // false past the coarsest (the far reeds, TreeStream::weedUpdate)
+    bool texelAny(double wx, double wz, uint32_t *v, float *cellOut = nullptr) const {
+        for (int k = 0; k < kLevels; ++k) {
+            if (!built[k] || mirror_[k].empty()) continue;
+            const double s = double(cellM(k));
+            const int64_t ci = int64_t(std::floor(wx / s)), cj = int64_t(std::floor(wz / s));
+            if (ci < cornerI[k] || cj < cornerJ[k] || ci >= cornerI[k] + kN || cj >= cornerJ[k] + kN) continue;
+            *v = mirror_[k][size_t(wrapN(cj)) * kN + size_t(wrapN(ci))];
+            if (cellOut) *cellOut = float(s);
+            return true;
+        }
+        return false;
+    }
     bool texel0(int64_t ci, int64_t cj, uint32_t *v) const {
         if (!built[0] || mirror_[0].empty() || ci < cornerI[0] || cj < cornerJ[0] || ci >= cornerI[0] + kN ||
             cj >= cornerJ[0] + kN)

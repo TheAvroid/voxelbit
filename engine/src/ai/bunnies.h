@@ -1274,6 +1274,9 @@ inline constexpr float kBearChaseSpeedMul = 1.25f;
 // moose should also run away. but if the player is close enough, have the moose hunt down the player"): inside this
 // it comes for you, struck or not; struck or shot at from further off, it runs
 inline constexpr float kMooseHuntM = 12.0f;
+// ...AND A HIT ONE HUNTS YOU THIS FAR (user 2026-10-13: "the moose should hunt the player") -- a rifle shot is from well
+// past the bear's kBearChaseM, so 45 m let it stand down the moment it was roused
+inline constexpr float kMooseChaseM = 200.0f;
 // where the player stood last frame (Bunnies::update) -- what provoke() measures a blow's distance from
 inline Vec3 gLifePlayer{0.0f, 0.0f, 0.0f};
 // ...and since 2026-09-30 provoked is provoked until you escape or die, not for
@@ -3743,7 +3746,9 @@ class Bunnies {
         // -- THE NEUTRAL BEAR: it notices you and does not run; provoked, it
         //    comes for you (user 2026-09-28) -- see provoke() ------------------
         if (angry) {
-            s->spooked = s->flee = !gLifeIgnoresPlayer && d2 < kBearChaseM * kBearChaseM;
+            // (a provoked MOOSE follows a rifle's reach -- kMooseChaseM; the bear lets you go at kBearChaseM)
+            const float chase = s->kind == kMarchMoose ? kMooseChaseM : kBearChaseM;
+            s->spooked = s->flee = !gLifeIgnoresPlayer && d2 < chase * chase;
             if (!s->flee) s->angryUntil = 0.0f;   // you got away
         } else if (neutral(s->kind) && clock_ >= s->woundedUntil) {   // (a wounded one runs -- the moose, see provoke)
             s->flee = false;
@@ -5492,7 +5497,10 @@ class Bunnies {
                       //  water's edge as it does there)
                       kMarchChipmunk, kMarchMouse, kMarchSnake, kMarchBeaver,
                       // (+ user 2026-10-12: "import the wolf from v1.6 ... spawn cubs with the wolf ... in packs")
-                      kMarchWolf, kMarchWolfPup});
+                      kMarchWolf, kMarchWolfPup,
+                      // (+ user 2026-10-14: "can you port the worm from v1.6" -- its row as v1.6 has it: six on a 7 m
+                      //  lattice, crawling the forest floor)
+                      kMarchWorm});
         // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
         // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
         streamRabbits_ = true;

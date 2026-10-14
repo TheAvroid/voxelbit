@@ -149,16 +149,24 @@ void ForestApp::drawVitals(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &t
 }
 
 void ForestApp::drawGameOver(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
-    if (!gameOver_ || deathAtMs_ < 0.0) return;
-    const double age = simMs_ - deathAtMs_;
-    const float fade = float(age <= 0.0 ? 0.0
-                             : age >= kGameOverFadeMs ? 1.0
-                                                      : age / kGameOverFadeMs);
+    if (!gameOver_) return;
+    // (THE COMPASS'S JUMP darkens the screen with the same curtain, no words -- see tickTravel)
+    if (deathAtMs_ < 0.0 && travelT0_ < 0.0) return;
+    const double age = deathAtMs_ >= 0.0 ? simMs_ - deathAtMs_ : 0.0;
+    // NO RED SCREEN (user 2026-10-14: "on death, you display a solid red screen... instead just keep the player floating
+    // upwards within the game, then when the new area loads, teleport the player"): the rise is seen in the wood, and
+    // only its last kTravelFadeMs go dark -- the compass's plain black -- so the view can go ahead and load the respawn
+    // (the streaming follows the eye); dark until the body is put down there
+    float fade = travelFade() / 0.9f;
+    if (deathAtMs_ >= 0.0) {
+        const double lead = kGameOverHoldMs - kTravelFadeMs;
+        fade = respawnMoved_ ? 1.0f / 0.9f : float(std::clamp((age - lead) / kTravelFadeMs, 0.0, 1.0)) / 0.9f;
+        if (fade <= 0.0f) return;
+    }
     auto var = gameOver_->getRootVar();
     var["gOverCB"]["gSize"] = float2(float(target->getWidth()), float(target->getHeight()));
-    // ...ALL THE WAY DARK while the view is away loading the respawn (respawnMoved_): the curtain's own 90% would show
-    // the jump -- 1/0.9 makes its alpha 1
-    var["gOverCB"]["gFade"] = respawnMoved_ ? fade / 0.9f : fade;
+    var["gOverCB"]["gFade"] = fade;
+    var["gOverCB"]["gPad"] = int3(1, 0, 0);   // plain black, death and the compass alike (GameOver.ps.slang)
     // TWO LINES, AND THE FONT IS THE WOOD'S OWN -- holoPackGlyph is what
     // the signs in the world are lettered with, so the death screen is in
     // the same hand as everything else. See shaders/GameOver.ps.slang.
@@ -1159,8 +1167,6 @@ auto ForestApp::keyHelpText() -> const char * {
         "  W A S D               walk (hold shift to sprint)\n"
         "  space                 jump\n"
         "  caps lock             crouch -- and descend, in fly mode\n"
-        "                        KEEP HOLDING IT to go PRONE; release and you rise\n"
-        "                        back through the crouch to standing in one go\n"
         "  F                     toggle fly mode\n"
         "  shift + scroll wheel  flight speed, while flying (the bare wheel\n"
         "                        still changes the item in your hand)\n"

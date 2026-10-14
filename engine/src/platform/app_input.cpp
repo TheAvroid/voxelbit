@@ -12,6 +12,20 @@
 namespace v2 {
 
 
+void ForestApp::onDroppedFile(const std::filesystem::path &path) {
+    // as UTF-8 -- what the editor's readers widen() back
+    const auto u8 = path.u8string();
+    const std::string p(u8.begin(), u8.end());
+    if (videoEdit_.isOpen()) {
+        videoEdit_.dropFile(p);
+        return;
+    }
+    if (quitting_ || deathAtMs_ >= 0.0) return;
+    vb::Take t;
+    t.path = p;
+    openVideoEditor(t);   // (a sound file has no picture to be a project: load says so and nothing opens)
+}
+
 // A NEW KEY FOR ACTION `a` (the 3D menu's keybind list -- see platform/keybinds.h).
 // A key the game keeps for itself is refused and the line goes on waiting; a key
 // another action has is swapped onto it, so no press ever does two things.

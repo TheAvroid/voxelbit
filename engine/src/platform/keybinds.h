@@ -89,7 +89,7 @@ struct KeyLine {
 // and their actions stay bindable in code -- add a line back here to list one.
 // "tab (hold) teleport" went too: the pause menu's compass opens the teleport list now.)
 inline const KeyLine kKeyList[] = {
-    {"left click", -1, "look", false},
+    {"left click", -1, "hit", false},   // (user 2026-10-14: "rename the left click action to hit instead of look")
     {"w a s d", -1, "walk", false},
     {nullptr, kBindSprint, "sprint", false},
     {nullptr, kBindJump, "jump", false},

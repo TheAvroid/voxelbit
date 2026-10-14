@@ -13,5 +13,11 @@
     // -----------------------------------------------------------------------
     bool onMouseEvent(const MouseEvent &e) override;
 
+    // -----------------------------------------------------------------------
+    // A FILE DROPPED ON THE WINDOW from Explorer (user 2026-10-14: "make it where I can drag in a sound file
+    // or a video file and layer the video"): into the video editor's timeline when it is up; a video dropped
+    // on the game with the editor shut opens the editor on it.
+    void onDroppedFile(const std::filesystem::path &path) override;
+
     #include "platform/app_window.inl"
     #include "world/app_ground.inl"

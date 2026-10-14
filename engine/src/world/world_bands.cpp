@@ -821,6 +821,93 @@ bool World::shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, flo
     return true;
 }
 
+namespace {
+// quaternions as {x, y, z, w} (the debris' own): a * b, and v turned by q
+void quatMul(const float *a, const float *b, float *o) {
+    const float r[4] = {a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]};
+    o[0] = r[0], o[1] = r[1], o[2] = r[2], o[3] = r[3];
+}
+Vec3 quatRot(const float *q, const Vec3 &v) {
+    const float p[4] = {v.x, v.y, v.z, 0.0f}, c[4] = {-q[0], -q[1], -q[2], q[3]};
+    float t[4], r[4];
+    quatMul(q, p, t);
+    quatMul(t, c, r);
+    return Vec3{r[0], r[1], r[2]};
+}
+}  // namespace
+
+bool World::rideHive(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, int rideOn,
+                     double nowMs) {
+    if (model < 0 || model >= int(flyers_.size()) || rideOn < 0 || rideOn >= kDebrisInstances) return false;
+    const Debris &host = debris_[size_t(rideOn)];
+    if (!host.live || host.phys < 0) return false;
+    const HeldModel &hm = flyers_[size_t(model)];
+    VoxAsset a = toWorldWhole(vm);
+    if (a.sx != hm.sx || a.sy != hm.sy || a.sz != hm.sz || hm.ids.size() < 256) return false;
+    for (uint8_t &v : a.a) v = v == 0 ? uint8_t(mat::AIR) : hm.ids[v];
+    int slot = -1;
+    for (int i = 0; i < kDebrisInstances; ++i)
+        if (!debris_[i].live) { slot = i; break; }
+    if (slot < 0) return false;
+    // where its slot drew it (shatterWeb's corner and quarter turn)
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const float c = kC[turn & 3], s = kS[turn & 3];
+    const float hx = 0.5f * float(a.sx) * VOXEL_M, hy = 0.5f * float(a.sy) * VOXEL_M, hz = 0.5f * float(a.sz) * VOXEL_M;
+    const Vec3 mid{tx + c * hx + s * hz, baseY + hy, tz - s * hx + c * hz};
+    const float th = float(turn & 3) * 1.57079633f;
+    const float q[4] = {0.0f, std::sin(0.5f * th), 0.0f, std::cos(0.5f * th)};
+    const int sx = a.sx, sy = a.sy, sz = a.sz;
+    Vec3 hp;
+    float hq[4];
+    ph.poseOf(host.phys, &hp, hq);
+    const int hostPhys = host.phys;
+    const double hostGen = host.bornMs;
+    if (!makeLooseBody(ph, slot, std::move(a.a), sx, sy, sz, Vec3{-hx, -hy, -hz}, mid, q, Vec3{0, 0, 0}, Vec3{0, 0, 0},
+                       /*felled=*/true, /*scenery=*/false, kDebrisWood, float3{1.0f, 1.0f, 1.0f}, nowMs, nowMs))
+        return false;
+    Debris &d = debris_[size_t(slot)];
+    d.matBase = hm.matBase;
+    d.chunkVox = 24;
+    // ON THE TREE: out of the solver (it sits against the bark, and a posed body would shove the tree it rides),
+    // its place in the tree's frame kept
+    ph.setSimulated(d.phys, false);
+    const float inv[4] = {-hq[0], -hq[1], -hq[2], hq[3]};
+    d.rideOn = rideOn, d.ridePhys = hostPhys, d.rideGen = hostGen;
+    d.rideRel = quatRot(inv, Vec3{mid.x - hp.x, mid.y - hp.y, mid.z - hp.z});
+    quatMul(inv, q, d.rideQ);
+    d.rideVel = Vec3{0, 0, 0};
+    debrisDirty_ = true;
+    return true;
+}
+
+bool World::stepRide(Physics &ph, int i, double nowMs) {
+    Debris &d = debris_[size_t(i)];
+    if (d.rideOn < 0) return false;
+    const Debris &t = debris_[size_t(d.rideOn)];
+    if (t.live && t.phys >= 0 && t.phys == d.ridePhys && t.bornMs == d.rideGen && !t.absorbing) {
+        Vec3 tp;
+        float tq[4];
+        ph.poseOf(t.phys, &tp, tq);
+        const Vec3 r = quatRot(tq, d.rideRel);
+        const Vec3 np{tp.x + r.x, tp.y + r.y, tp.z + r.z};
+        if (debrisDt_ > 1e-4f)
+            d.rideVel = Vec3{(np.x - d.pos.x) / debrisDt_, (np.y - d.pos.y) / debrisDt_, (np.z - d.pos.z) / debrisDt_};
+        d.pos = np;
+        quatMul(tq, d.rideQ, d.quat);
+        ph.setPose(d.phys, d.pos, d.quat);
+        d.bornMs = d.lastMs = nowMs;   // (its own clocks start when it is let go)
+        setDebrisInstance(i, d.pos, d.quat);
+        return true;
+    }
+    // THE TREE CAME APART (or went): the hive goes on alone, as fast as it was going, and falls and breaks as a felled body
+    d.rideOn = -1;
+    ph.setSimulated(d.phys, true);
+    ph.setVelocity(d.phys, d.rideVel, Vec3{0, 0, 0});
+    d.bornMs = nowMs;
+    return false;
+}
+
 void World::pumpCorpse(Physics &ph, double nowMs) {
     if (corpseQ_.empty()) return;
     const auto t0 = std::chrono::steady_clock::now();

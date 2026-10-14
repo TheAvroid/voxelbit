@@ -1879,6 +1879,155 @@ inline VoxModel plWheat(PlRng &r, bool full) {
     }
     return c.mo;
 }
+
+// -- SEAWEED, ON A LAKE'S BED (user 2026-10-14: "can you also add seaweed to the water" -> "make the seaweed start on
+//    the floor of the lakes and grow upwards. give it foilage sway") --------------------------------------------------
+// A Sierra lake's weed is pondweed and stonewort, not kelp: a clump of two to four fronds from one holdfast on the bed,
+// each rising `H` voxels with a slow wave in it (a voxel or two off the middle, 26-connected), small leaflets standing
+// off it on alternate sides, olive at the foot greening toward the light, a paler tip. 5x5xH, the holdfast at (2, 2, 0).
+// TreeStream::weedUpdate stands them on the bed and sways them from the foot.
+// -- CATTAIL AND REED, AT THE WATER'S EDGE (user 2026-10-14: "add reeds and cattails") --------------------------------
+// Typha latifolia: a fan of flat blades from one foot, taller than the stalk, and the stalk's brown cigar head with a
+// spike over it. 5x5xH (H ~16..22, 1.6-2.2 m). Common reed / tule: a few thin stems, tan-green, a soft brown plume at
+// the top. 3x3xH. Both stand on the bed under shallow water and rise out of it.
+inline VoxModel plCattail(PlRng &r, int H) {
+    H = std::max(H, 10);
+    PlCanvas c(5, 5, H);
+    const uint8_t g1 = c.add(PlRole::Green, {84, 116, 52}, &r, 6);
+    const uint8_t g2 = c.add(PlRole::Green, {100, 128, 58}, &r, 6);
+    const uint8_t gd = c.add(PlRole::Green, {120, 132, 70}, &r, 6);   // a dry blade's tip
+    const uint8_t hd = c.add(PlRole::Bloom, {96, 60, 34}, &r, 6);     // the brown head
+    const uint8_t hk = c.add(PlRole::Bloom, {120, 84, 48}, &r, 6);
+    const uint8_t sp = c.add(PlRole::Pale, {196, 184, 150}, &r, 4);   // the spike over it
+    const int stalk = H - 3 - r.irange(0, 2);
+    for (int z = 0; z < stalk - 4; ++z) c.set(2, 2, z, z & 1 ? g1 : g2);
+    for (int z = stalk - 4; z < stalk; ++z) c.set(2, 2, z, (z & 1) ? hd : hk);   // the cigar
+    c.set(2, 2, stalk, sp);
+    for (int b = 0; b < 4; ++b) {   // the blades: out a voxel and up, some past the head
+        const int k = (b + r.irange(0, 3)) & 3;
+        const int top = r.irange(stalk - 4, H - 1);
+        for (int z = 0; z <= top; ++z) {
+            const int o = z >= top / 2 ? 2 : 1;
+            c.set(2 + kCard[k][0] * (z == 0 ? 0 : o == 2 && z > (3 * top) / 4 ? 2 : 1),
+                  2 + kCard[k][1] * (z == 0 ? 0 : o == 2 && z > (3 * top) / 4 ? 2 : 1), z, z >= top - 1 ? gd : (z & 1 ? g2 : g1));
+        }
+    }
+    return c.mo;
+}
+inline VoxModel plReed(PlRng &r, int H) {
+    H = std::max(H, 8);
+    PlCanvas c(3, 3, H);
+    const uint8_t g1 = c.add(PlRole::Green, {110, 126, 66}, &r, 6);
+    const uint8_t g2 = c.add(PlRole::Green, {128, 136, 76}, &r, 6);
+    const uint8_t pl = c.add(PlRole::Bloom, {128, 96, 70}, &r, 8);   // the plume
+    const int stems = r.irange(2, 4);
+    for (int s = 0; s < stems; ++s) {
+        const int x = r.irange(0, 2), y = r.irange(0, 2);
+        const int top = s == 0 ? H - 1 : r.irange(H / 2, H - 1);
+        for (int z = 0; z <= top; ++z) c.set(x, y, z, z >= top - 1 ? pl : (z & 1 ? g1 : g2));
+    }
+    return c.mo;
+}
+
+// -- A REED BED, FOR THE FAR SHALLOWS (user 2026-10-14: "render the reeds as far as the trees ... you made them more
+//    sparse") -- 20 x 20 voxels (2 x 2 m) of stems at the near reeds' own density: every 4 x 4 voxels (a near reed's
+//    0.4 m lattice cell) holds a stem with chance `fill` (0.45 a dense bed, 0.2 its thinning edge), standing H/2..H
+//    tall -- a cattail's stalk, brown cigar and a blade or two, or a reed's thin stem and plume. Tiled edge to edge on a
+//    2 m lattice they make one continuous bed, as the near reeds do.
+inline VoxModel plReedBed(PlRng &r, bool cattail, int H, float fill) {
+    H = std::max(H, 10);
+    PlCanvas c(20, 20, H);
+    const uint8_t g1 = c.add(PlRole::Green, cattail ? PlRgb{84, 116, 52} : PlRgb{110, 126, 66}, &r, 6);
+    const uint8_t g2 = c.add(PlRole::Green, cattail ? PlRgb{100, 128, 58} : PlRgb{128, 136, 76}, &r, 6);
+    const uint8_t hd = c.add(PlRole::Bloom, cattail ? PlRgb{96, 60, 34} : PlRgb{128, 96, 70}, &r, 6);
+    const uint8_t sp = c.add(PlRole::Pale, {196, 184, 150}, &r, 4);
+    for (int cy = 0; cy < 5; ++cy)
+        for (int cx = 0; cx < 5; ++cx) {
+            if (!r.chance(fill)) continue;
+            const int x = cx * 4 + r.irange(0, 3), y = cy * 4 + r.irange(0, 3);
+            const int top = r.irange(H / 2, H - 1);
+            if (cattail) {
+                const int head = std::max(2, top - 3);
+                for (int z = 0; z < head; ++z) c.set(x, y, z, z & 1 ? g1 : g2);
+                for (int z = head; z < top; ++z) c.set(x, y, z, hd);
+                c.set(x, y, top, sp);
+                const int k = r.irange(0, 3);   // a blade off the foot
+                for (int z = 0; z < std::min(top, head + 1); ++z)
+                    c.set(x + kCard[k][0] * (z > head / 2 ? 1 : 0), y + kCard[k][1] * (z > head / 2 ? 1 : 0), z, g2);
+            } else {
+                for (int z = 0; z <= top; ++z) c.set(x, y, z, z >= top - 1 ? hd : (z & 1 ? g1 : g2));
+            }
+        }
+    return c.mo;
+}
+
+// -- A FRESHWATER CLAM'S SHELL, ON THE SAND (user 2026-10-14: "add clams") -- the Asian clam Tahoe's beds are strewn
+// with: ridged, olive-tan to pale, 2x2x1 or 3x2x1 at the 10 cm rule (drawn bigger than life, as the small life is)
+inline VoxModel plClam(PlRng &r, int variant) {
+    const int sx = variant == 0 ? 2 : 3;
+    PlCanvas c(sx, 2, 1);
+    const uint8_t a = c.add(PlRole::Pale, variant == 2 ? PlRgb{214, 206, 186} : PlRgb{176, 158, 112}, &r, 8);
+    const uint8_t b = c.add(PlRole::Pale, variant == 2 ? PlRgb{232, 226, 210} : PlRgb{150, 132, 92}, &r, 8);
+    for (int x = 0; x < sx; ++x)
+        for (int y = 0; y < 2; ++y) c.set(x, y, 0, ((x + y) & 1) ? a : b);
+    return c.mo;
+}
+
+// -- THE SIGNAL CRAYFISH (user 2026-10-14: "add crayfish") -- Pacifastacus leniusculus, abundant on Tahoe's rocks: a
+// red-brown body, the big claws held out in front, their white-and-turquoise "signal" patch at the hinge. Drawn at the
+// small life's scale (~0.7 m long), +x is its front. 7x5x2.
+inline VoxModel plCrayfish(PlRng &r) {
+    PlCanvas c(7, 5, 2);
+    const uint8_t b1 = c.add(PlRole::Bloom, {120, 52, 34}, &r, 6);
+    const uint8_t b2 = c.add(PlRole::Bloom, {92, 40, 28}, &r, 6);
+    const uint8_t cl = c.add(PlRole::Bloom, {150, 64, 40}, &r, 6);
+    const uint8_t sg = c.add(PlRole::Pale, {214, 236, 230}, &r, 4);   // the signal patch
+    const uint8_t ey = c.add(PlRole::Bloom, {20, 16, 14});
+    for (int x = 0; x <= 4; ++x) c.set(x, 2, 0, x & 1 ? b1 : b2);       // tail to head along the middle
+    for (int x = 1; x <= 4; ++x) c.set(x, 2, 1, b1);
+    c.set(3, 1, 0, b2), c.set(3, 3, 0, b2), c.set(2, 1, 0, b2), c.set(2, 3, 0, b2);   // the legs
+    c.set(0, 1, 0, b1), c.set(0, 3, 0, b1);                             // the tail fan
+    c.set(5, 1, 0, cl), c.set(6, 1, 0, cl), c.set(5, 3, 0, cl), c.set(6, 3, 0, cl);   // the claws
+    c.set(6, 0, 0, cl), c.set(6, 4, 0, cl);
+    c.set(5, 1, 1, sg), c.set(5, 3, 1, sg);
+    c.set(4, 1, 1, ey), c.set(4, 3, 1, ey);
+    return c.mo;
+}
+
+inline VoxModel plSeaweed(PlRng &r, int H) {
+    H = std::max(H, 4);
+    PlCanvas c(5, 5, H);
+    const uint8_t o1 = c.add(PlRole::Green, {66, 84, 34}, &r, 6);     // olive, low
+    const uint8_t o2 = c.add(PlRole::Green, {58, 92, 40}, &r, 6);
+    const uint8_t g1 = c.add(PlRole::Green, {64, 112, 46}, &r, 6);    // greener toward the light
+    const uint8_t g2 = c.add(PlRole::Green, {78, 126, 52}, &r, 6);
+    const uint8_t tp = c.add(PlRole::Green, {110, 150, 70}, &r, 6);   // the tip
+    c.set(2, 2, 0, o1);
+    const int fronds = r.irange(2, 4);
+    for (int f = 0; f < fronds; ++f) {
+        const int top = f == 0 ? H - 1 : r.irange(std::max(3, H / 2), H - 1);
+        const float ph = r.range(0.0f, 2.0f * kPi), wl = r.range(5.0f, 9.0f);
+        const int k = r.irange(0, 3);
+        const float ax = float(kCard[k][0]), ay = float(kCard[k][1]);   // the side its wave swings to
+        int px = 2, py = 2;
+        for (int z = 1; z <= top; ++z) {
+            const float w = std::sin(ph + float(z) / wl * 2.0f * kPi) * std::min(1.0f, float(z) / 3.0f);
+            int nx = std::clamp(int(std::lround(2.0f + ax * w * 1.4f + (f ? ax * 0.6f : 0.0f))), 0, 4);
+            int ny = std::clamp(int(std::lround(2.0f + ay * w * 1.4f + (f ? ay * 0.6f : 0.0f))), 0, 4);
+            nx = std::clamp(nx, px - 1, px + 1);
+            ny = std::clamp(ny, py - 1, py + 1);
+            px = nx, py = ny;
+            const float up = float(z) / float(std::max(top, 1));
+            const uint8_t e = z == top ? tp : up < 0.35f ? (r.chance(0.5f) ? o1 : o2) : (r.chance(0.5f) ? g1 : g2);
+            c.set(px, py, z, e);
+            if (z > 1 && z < top && (z & 1) == (f & 1) && r.chance(0.55f)) {   // a leaflet, alternate sides
+                const int q = (k + 1 + 2 * (z & 2 ? 1 : 0)) & 3;
+                c.set(px + kCard[q][0], py + kCard[q][1], z, up < 0.35f ? o2 : g1);
+            }
+        }
+    }
+    return c.mo;
+}
 }   // namespace plantgen
 
 // One, 5x5x8 -- see plWheat.

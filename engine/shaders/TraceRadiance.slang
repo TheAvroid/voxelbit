@@ -69,7 +69,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // ...EXCEPT UNDER A LAKE: the mesh lies on the water's surface there (groundUnderWater),
     // so a ray refracted into the water would meet the lid and never the bed
     float wTop;
-    const bool wetStart = mask != MASK_WORLD && groundMeshOn() && groundUnderWater(o, wTop);
+    const bool wetStart = mask != MASK_WORLD && groundMeshOn() && groundUnderWater(o, wTop, /*waves=*/true);
     if (groundOn() && (mask & MASK_WORLD) != 0u && !(gClip1.w > 1.5f && mask != MASK_WORLD) &&
         !(groundMeshOn() && mask != MASK_WORLD && !wetStart))   // a bounce traces the ground MESH (groundmesh.h)
     {
@@ -102,6 +102,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // whose column is still under a pixel, answers the same picture in fewer steps
         const float camJump = gClip5.x * groundConeCamera();
         const float camSoft = (camRay && groundMeshOn() && gClip5.z > 0.0f) ? gClip5.z : INF;
+        gWalkCamRay = camRay;   // (see gWalkCamRay: the waves are the camera's alone)
         if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, (camRay || wetStart) ? camJump : kBounceJump))
             return groundHit(o, d, tg, ng, cg, lg, h);
         // PAST THE CAMERA'S COLUMNS, THE MESH (V2_CAM_SOFT_M): one hardware query for the far ground
@@ -612,6 +613,24 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // ...A DEEP, SOLID RED (user 2026-10-12: "the item will flash a solid red brefly") -- kHurtRed itself is a
     // full-strength red, and lit by the sun it blew out to salmon
     if (inst.hurt > 0.0f) h.mat.albedo = kHurtRed * 0.14f;   // (0.32 still read coral in the sun)
+    // ALGAE ON WHAT LIES IN A LAKE (user 2026-10-14: "algae on near-shore rocks"): a band instance -- the bed's boulders,
+    // a sunken log -- under 0.3..12 m of water wears the green-brown film on the faces that look up. Grey and brown things
+    // only (a low saturation): the seaweed, reeds and clams keep their own colours.
+    if (inst.kind == KIND_TREE && h.ng.y > 0.2f)
+    {
+        float wTopA;
+        if (groundUnderWater(h.p, wTopA))
+        {
+            const float dep = wTopA - h.p.y;
+            const float3 a0 = h.mat.albedo;
+            const float sat = max(a0.r, max(a0.g, a0.b)) - min(a0.r, min(a0.g, a0.b));
+            const float alg = saturate((dep - 0.3f) / 0.6f) * saturate((12.0f - dep) / 4.0f) * saturate(h.ng.y * 1.4f) *
+                              saturate((0.16f - sat) * 10.0f);
+            const float3 vc = floor(h.p / 0.1f);
+            const float vj = frac(sin(dot(vc, float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+            h.mat.albedo = lerp(a0, float3(0.22f, 0.29f, 0.11f), alg * (0.4f + 0.35f * vj));
+        }
+    }
 
     // Foliage is thin enough to light from behind, so its faces are treated as
     // two-sided: turn the normal to the viewer rather than letting a backfacing
@@ -649,7 +668,12 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 // than the nearest, so advancing TMin past it could skip a real occluder.
 // softM: how far the exact 10 cm columns answer before the ground mesh does
 // (-1: the sun's gClip3.w; 0: the mesh only -- the SKY's rays, see sampleSkySplit)
-bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM = -1.0f)
+// THE CAMERA'S TOOL IS NOT SHADOWED BY THE BODY BEHIND IT (user 2026-10-14: "when hitting with the hand. theres black
+// artifact on the hand when swinging"): in first person the body is shadow-only (MASK_SHADOW), and a bare-hand swing
+// plays its punch -- its arm and the fist's copy of the tool came forward through the drawn arm and blacked it out.
+// A held hit's shadow rays leave MASK_SHADOW out (`skip`); the world still shades it.
+uint heldSkip(Hit h) { return h.held ? MASK_SHADOW : 0u; }
+bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM = -1.0f, uint skip = 0u)
 {
     RayDesc ray;
     ray.Origin = o;
@@ -681,7 +705,7 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
             ray.TMin = max(ray.TMin, min(tmax, (wTop - o.y) / d.y + 0.05f));
             tSoft = 0.0f;
         }
-        if (tSoft > 0.0f &&
+        if (tSoft > 0.0f && !(gWalkCamRay = false) &&
             traceGround(o, d, max(1e-5f, gClip2.w), tSoft, groundConeShadow(), /*sheets=*/false, tg, ng, cg, lg, kShadowJump))
             return true;
         if (ray.TMin >= ray.TMax) return false;
@@ -690,7 +714,7 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
     // NOT THE CAMERA'S TOOL (user 2026-10-13: "the hand held objects/hand does not match the shadow"): MASK_HELD is
     // bolted to the eye, so its shadow fell cut off from the body -- the tool's shadow is cast from the body's fist
     // instead (World::setHeldInstance, kMaskShadow), and the bare arm's by the body's own arm
-    const uint kShadowMask = 0xFFu & ~MASK_HELD;
+    const uint kShadowMask = 0xFFu & ~MASK_HELD & ~skip;
     if (!passWater)
     {
         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;

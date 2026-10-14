@@ -296,11 +296,16 @@ bool World::eyesOfModel(int model, float out[2][3]) {
             const HeldModel &fm = flyers_[size_t(model)];
             const int sx = fm.sx, sy = fm.sy, sz = fm.sz;   // (x, UP, forward -- the nose at z 0)
             auto at = [&](int x, int y, int z) { return fm.vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)] != 0; };
+            // THE SNOUT IS ON THE MIDDLE LINE (user 2026-10-13: "the moose has green voxel eyes on his antlers"): a moose's
+            // palms reach out AND FORWARD past its nose, so the front-most voxel of all was an antler tip and the eyes went
+            // up into it. The nose is found within kMid voxels of the model's middle across -- antlers grow to the sides
+            const float midX = 0.5f * float(sx), kMid = 2.0f;
+            auto mid = [&](int x) { return std::fabs(float(x) + 0.5f - midX) <= kMid; };
             int zFront = sz;
             for (int z = 0; z < sz && zFront == sz; ++z)
                 for (int y = 0; y < sy && zFront == sz; ++y)
                     for (int x = 0; x < sx; ++x)
-                        if (at(x, y, z)) { zFront = z; break; }
+                        if (mid(x) && at(x, y, z)) { zFront = z; break; }
             if (zFront < sz) {
                 const int zEnd = std::min(sz, zFront + std::max(2, sz / 4));   // the front quarter: the head
                 // FROM THE NOSE, NOT THE TOP (user 2026-10-13: "the green eyes on the deer are in its antlers. same thing
@@ -310,7 +315,7 @@ bool World::eyesOfModel(int model, float out[2][3]) {
                 for (int z = zFront; z <= std::min(sz - 1, zFront + 1); ++z)
                     for (int y = sy - 1; y > yNose; --y)
                         for (int x = 0; x < sx; ++x)
-                            if (at(x, y, z)) { yNose = std::max(yNose, y); break; }
+                            if (mid(x) && at(x, y, z)) { yNose = std::max(yNose, y); break; }
                 int yEye = -1, zEye = -1;
                 for (int yy = std::min(sy - 1, yNose + 1); yy >= std::max(0, yNose) && zEye < 0; --yy)
                     for (int z = zFront; z < std::min(zEnd, zFront + 4) && zEye < 0; ++z)

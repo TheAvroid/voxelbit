@@ -198,6 +198,10 @@ void ForestApp::tickEditArgs() {
             return;
         }
         if (opt_.editTest) videoEdit_.togglePlay();   // the preview first -- see the script below
+        // V2_EDIT_LAYER=<file>: --edit-test brings a second file in as a layer at 40 % size -- the tracks and
+        // the composited export (2026-10-14, "multiple layers of video and sound like davinci resolve")
+        if (opt_.editTest)
+            if (const char *layer = std::getenv("V2_EDIT_LAYER")) videoEdit_.importFile(layer, 0.4f);
         return;
     }
     // --edit-test's PREVIEW SCRIPT (2026-10-12, the lag): play 3 s, then drag the playhead BACKWARD through the
@@ -214,7 +218,7 @@ void ForestApp::tickEditArgs() {
             return;
         }
         videoEdit_.testRelease();
-        if (t < 6.0) return;
+        if (t < 6.0 || videoEdit_.importing()) return;
         editScriptT0_ = -1.0;
         // Two separated quarters, so the export has to jump a gap and
         // butt two clips together -- the one thing a single range
