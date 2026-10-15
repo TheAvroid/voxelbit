@@ -385,7 +385,7 @@ void main(uint3 tid: SV_DispatchThreadID)
     // the camera's view has just gone under a surface: its next segment takes the tint floor
     // (all water the lakes' blue, 2026-10-11 -- see the in-water segment)
     bool viewWaterSeg = false;
-    const float kWaterTintM = 6.0f;
+    const float kWaterTintM = 6.0f;   // (6, restored 2026-10-14 after an evening at 3 and 1.5: "restore the color the water")
     // (the creeks' own deep-lake navy, kRiverTintM, went 2026-10-11: inland water is the lake's -- see
     //  the in-water segment)
 
@@ -727,6 +727,10 @@ void main(uint3 tid: SV_DispatchThreadID)
             // dimmer than any surface, and scaled by the sun because a lake at
             // night does not glow.
             waterMediumAt(o.x, waterSigma, waterScat);
+            // THE WATER AS IT IS, before the view's tint thickens it below -- the SUN reaches the bed (and the seaweed on
+            // it) through this, not through the tint (user 2026-10-14: "I cant even see the seaweed underwater": lit
+            // through the thickened water and then seen through it, seaweed 5 m down kept ~2% of its colour)
+            const float3 sunSigma = waterSigma;
             // A DIVER'S VIEW ENDS WITHIN THE CAMERA'S REACH (user 2026-10-14: "the underwater is still very laggy"): the
             // camera's own segment under a lake is thickened so it fades to the water's colour inside kUnderwaterViewM
             // (traceRadiance's cut) -- the clearest blue under 1% by ~55 m, Tahoe's real sight is ~25-30 m -- so the cut
@@ -761,7 +765,9 @@ void main(uint3 tid: SV_DispatchThreadID)
             if (viewWaterSeg)
             {
                 viewWaterSeg = false;
-                const float kWaterDepthGain = 12.0f;
+                // (12 -> 6, user 2026-10-14: "make the water 25% transparent" -> "it still isnt reading as transparent":
+                //  the 25% off the medium itself barely showed under this x12 -- the view's water is half as thick now)
+                const float kWaterDepthGain = 12.0f;   // (12, restored 2026-10-14 after an evening at 6 and 3: the lakes' colour)
                 waterSigma *= max(kWaterDepthGain, kWaterTintM / max(wDist, 0.05f));
             }
             const float3 wTr = exp(waterSigma * -wDist);
@@ -921,7 +927,10 @@ void main(uint3 tid: SV_DispatchThreadID)
                     // Floored so a sun on the horizon does not divide the slant
                     // path to infinity and take the bed to black in one frame.
                     const float sinEl = max(gParams.sky.sunDir.y, 0.08f);
-                    h.mat.albedo *= exp(-waterSigma * (depth / sinEl));
+                    // ...THE BED THROUGH THE VIEW'S WATER, as ever (its colour IS the lakes' -- turquoise at the rim, deep
+                    // blue in the middle); A PLANT OR A STONE IN IT (a model's colour, id >= mat::TREE_BASE 84) through the
+                    // water as it is: the seaweed lit through the tint and seen through it again kept ~2% -- black strands
+                    h.mat.albedo *= exp(-(h.mtl >= 84u ? sunSigma : waterSigma) * (depth / sinEl));
                 }
 
                 const float sun = waterOn(kWFCaustic)
@@ -1553,8 +1562,11 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // into (or clean through) any pond whose line differs, and drew
                 // the lattice of black blobs in the debug video.
                 const float stillY = (h.waterTop != 0.0f) ? h.waterTop : gParams.waterY;
-                if (entering && wi.y < -1e-4f && ori.y > stillY)
-                    ori += wi * ((stillY - 2e-3f - ori.y) / wi.y);
+                // ...3 cm UNDER IT, crest or trough (2026-10-14, the seaweed): the ground mesh's lid lies at about the still
+                // line (its DEM, not the 10 cm columns), and a ray starting over it met the lid first -- everything under
+                // the lid (the seaweed) went unreported
+                if (entering && wi.y < -1e-4f && ori.y > stillY - 0.03f)
+                    ori += wi * ((stillY - 0.03f - ori.y) / wi.y);
 
                 o = offsetRay(ori, h.ng, wi);
                 d = wi;

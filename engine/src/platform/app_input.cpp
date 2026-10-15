@@ -1059,6 +1059,8 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         if (!looking_) {
             setCapture(true);
             swingArmed_ = false;
+        } else if (!craftOpen_ && !menuOpen_ && pickUpCampfire()) {
+            swingArmed_ = false;   // a campfire under the crosshair comes back into the kit -- the click is not a swing
         }
         // (the crafting showcase takes no click: ENTER makes the item -- see craftMake)
         return true;
@@ -1110,7 +1112,8 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             // All three answer false unless their own thing is under the
             // crosshair, and a fruit, a patch of turned earth and a drawn
             // bow are three different things.
-            else if (!pickFruit() && !placeCampfire())   // (a campfire in hand: set it down -- ui/app_room.cpp)
+            else if (!pickFruit() && !placeCampfire() && !placeSteakOnFire())   // (a campfire in hand: set it down; a steak
+                                                                                  //  on a campfire: laid on it -- ui/app_room.cpp)
                 plantSeed();
         } else if (e.type == MouseEvent::Type::ButtonUp && holdLook_) {
             holdLook_ = false;

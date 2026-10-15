@@ -538,6 +538,31 @@ bool World::replaceHeldVox(int index, const VoxModel &mo, const std::string &wha
     return true;
 }
 
+// A FLYER MODEL'S COLOURS, CLAIMED NOW -- its mesh and structure later (the boot's 3D finish, 2026-10-14): exactly
+// addFlyerModel's first pass (the forced colours, then palette.forModelColor per used entry, in entry order) and
+// nothing else. The palette caches each question, so the addFlyerModel that comes for the model later is handed the
+// same ids -- and every model minted in between sees the table it always did (the trees going in after the life and
+// the held kit took the shared greens away from the fruit: "PALETTE FULL ... came back AIR").
+void World::premintFlyerColours(const VoxModel &mo, int matchTol, bool avoidFoliage) {
+    bool used[256] = {};
+    bool any = false;
+    for (uint8_t v : mo.m)
+        if (v) used[v] = true, any = true;
+    if (!any) return;   // (addFlyerModel skips an empty model before its palette)
+    for (int e = 1; e <= 255; ++e) {
+        if (!used[e] || size_t(e) > mo.pal.size()) continue;
+        const auto &pc = mo.pal[size_t(e) - 1];
+        const uint32_t key = uint32_t(pc[0]) << 16 | uint32_t(pc[1]) << 8 | uint32_t(pc[2]);
+        bool forced = false;
+        for (const auto &fc : forcedColour_)
+            if (fc.first == key && fc.second != mat::AIR) forced = true;
+        if (forced) continue;
+        const int tol = World::exactModels() ? 0 : matchTol;
+        bool refused = false;
+        (void)palette.forModelColor(pc, false, /*exact=*/tol == 0, tol, avoidFoliage, &refused);
+    }
+}
+
 int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, int *sy, int *sz,
                       bool keepVoxels, int matchTol,
                       bool avoidFoliage) {
@@ -551,11 +576,17 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
     auto fT = FClock::now();
     ++flyerLoadN_;
     VoxAsset a;
+    std::vector<uint32_t> count;   // each palette entry's voxels (below) -- counted up front too, when it was made there
     {   // made up front on every core? (beginFlyerDefer)
         const auto pit = flyerPre_.find(&mo);
         if (pit != flyerPre_.end()) {
             a = std::move(pit->second);
             flyerPre_.erase(pit);
+            const auto cit = flyerPreCount_.find(&mo);
+            if (cit != flyerPreCount_.end()) {
+                count = std::move(cit->second);
+                flyerPreCount_.erase(cit);
+            }
         } else {
             a = toWorldWhole(mo);
         }
@@ -573,8 +604,12 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
     // each entry's voxel count in ONE pass (2026-10-11, the boot pass): the private-colour report
     // below used to walk every voxel of the model again for each refused entry -- a dense pine
     // grid, millions of reads a colour -- to count the same thing
-    std::vector<uint32_t> count(256, 0u);
-    for (uint8_t v : a.a) ++count[v];
+    // ...ON EVERY CORE when the model came through beginFlyerDefer (the boot pass, 2026-10-14: this walk over a
+    // dense 60 m pine's whole grid, one model after another on the load thread, was most of the "palette" second)
+    if (count.size() != 256) {
+        count.assign(256, 0u);
+        for (uint8_t v : a.a) ++count[v];
+    }
     std::vector<bool> used(256, false);
     for (int e = 0; e < 256; ++e) used[size_t(e)] = count[size_t(e)] != 0u;
     for (int e = 1; e <= 255; ++e)
@@ -762,23 +797,29 @@ void World::beginFlyerDefer(const std::vector<const VoxModel *> &models) {
     const auto t0 = std::chrono::steady_clock::now();
     flyerDefer_ = true;
     std::vector<VoxAsset> out(models.size());
+    std::vector<std::vector<uint32_t>> cnt(models.size());
     std::atomic<size_t> next{0};
     std::vector<std::thread> ts;
     const unsigned nt = std::max(1u, std::thread::hardware_concurrency());
     for (unsigned t = 0; t < nt; ++t)
         ts.emplace_back([&] {
             for (size_t i; (i = next.fetch_add(1)) < models.size();)
-                if (models[i]) out[i] = toWorldWhole(*models[i]);
+                if (models[i]) {
+                    out[i] = toWorldWhole(*models[i]);
+                    cnt[i].assign(256, 0u);   // (addFlyerModel's colour count, here on every core)
+                    for (uint8_t v : out[i].a) ++cnt[i][v];
+                }
         });
     for (auto &t : ts) t.join();
     for (size_t i = 0; i < models.size(); ++i)
-        if (models[i]) flyerPre_[models[i]] = std::move(out[i]);
+        if (models[i]) flyerPre_[models[i]] = std::move(out[i]), flyerPreCount_[models[i]] = std::move(cnt[i]);
     flyerToWorldMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 int World::endFlyerDefer() {
     flyerDefer_ = false;
     flyerPre_.clear();
+    flyerPreCount_.clear();
     const size_t n = flyerPending_.size();
     std::vector<VoxMesh> meshes(n);
     {
@@ -841,7 +882,9 @@ int World::finishFlyer(VoxAsset &a, const VoxMesh &mesh, std::vector<std::pair<u
     // structures a few KB each. A drain every kFlyerDrainEvery lets the
     // pools recycle them. AFTER the push_back: the drain hands each
     // compacted structure to flyers_[index], which has to exist.
-    if (flyerBatch_ && ++flyerSinceDrain_ >= kFlyerDrainEvery) {
+    // V2_FLYER_DRAIN=<n>: a MEASURING override of kFlyerDrainEvery (the boot pass, 2026-10-14)
+    static const int kDrainEvery = [] { const char *e = std::getenv("V2_FLYER_DRAIN"); return e && std::atoi(e) > 0 ? std::atoi(e) : kFlyerDrainEvery; }();
+    if (flyerBatch_ && ++flyerSinceDrain_ >= kDrainEvery) {
         flyerSinceDrain_ = 0;
         drainCompactions(true);
         syncPoint();

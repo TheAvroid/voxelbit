@@ -318,8 +318,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                     std::printf("v2: the world is resident %.2f s after the first frame\n", now - bootHoldT0_);
                     std::fflush(stdout);
                 }
-                go = (bootReadyT_ >= 0.0 && now - bootReadyT_ >= kBootSettleS) ||
+                // ...AND SETTLED, NOT A FIXED kBootSettleS (the boot pass, 2026-10-14: 2 s on every launch): the
+                // compass's test -- the ground built, the mesh's queue empty, the regions in, the grass picked -- for
+                // 8 frames running; kBootSettleS is the most it waits now
+                static int settledRun = 0;
+                const bool settled = clip_.settled && gmesh_.queued == 0 && trees_.pendingRegions == 0 && trees_.grassReady();
+                settledRun = (bootReadyT_ >= 0.0 && settled) ? settledRun + 1 : 0;
+                go = (bootReadyT_ >= 0.0 && (settledRun >= 8 || now - bootReadyT_ >= kBootSettleS)) ||
                      now - bootHoldT0_ >= kBootHoldMaxS;
+                if (go && bootReadyT_ >= 0.0)
+                    std::printf("v2: the loading screen goes %.2f s after the world was resident (%s)\n", now - bootReadyT_,
+                                settledRun >= 8 ? "settled" : "the cap"), std::fflush(stdout);
                 if (go && bootReadyT_ < 0.0)
                     std::printf("v2: the loading screen timed out with %d chunks still to come\n", missing);
             }
@@ -2189,6 +2198,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         // ...AND THE EMBERS JOIN THEM. See publishSparkLights.
         publishSparkLights();
+        publishCampfireLights();   // ...and the placed campfires (ui/app_room.cpp)
         // (THE MENU LAMP -- a headlamp, then a torch's flame -- is gone: user 2026-10-12, "remove the torch")
     }
 
@@ -2559,7 +2569,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // CINEMA HIDES THE TOOL HERE, AT THE DRAW, and nowhere else -- see
         // toggleCinema for why it no longer touches held_.shown.
         // (the crafting grid puts the FEATHER in the hand instead -- setCraftOpen, user 2026-10-12)
-        const bool handDrawn = hx.show && !cinema_ && view_ == 0;   // F5's outside views show the body instead
+        const bool handDrawn = hx.show && !cinema_ && view_ == 0 && !bootLoading_;   // F5's outside views show the body instead
+                                                                                       // (and the boot's 3D finish: a view, no hand)
         // ...AND THE BODY HOLDS IT THERE (user 2026-10-12: "the hand held items dont show in third person"): in its
         // right fist, as a thing in the world (heldInFist; World::setHeldInstance inWorld). The tracer is still told
         // handDrawn below -- false out here -- so the camera's own held trace stays off.
@@ -2580,6 +2591,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             world_.setHeldInstance(held_.model(), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
         world_.flushFlyerInstances();   // (the band went up at the flock's flush; the fist's shadow slot after it)
         tickTorch(gcam, dt);   // ...and the LEFT hand's torch, at night in the ESC menu or the crafting grid
+        publishHeldCampfireLight(hx, handDrawn);   // ...and a campfire in the right hand (ui/app_room.cpp)
         // -- AND NOTHING IS RESET HERE. READ THIS BEFORE ADDING IT BACK --
         //
         // (user 2026-09-20: "when pulling the bow back or switching weapons
@@ -2660,9 +2672,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // ONE WIND FOR EVERY PLANT (2026-10-11): the shared gust moves on first -- the grass
             // here and the trees, shrubs and flowers in sway() below all lean by it
             trees_.windTick(clip_.originX + double(pos_.x), clip_.originZ + double(pos_.z), windField().prevailing(), float(dt));
-            tracer_.grassWind = trees_.grassUpdate(clip_, pos_, world_, windField().prevailing(), float(dt), on);
+            // (not while the boot's models go in: the blades' and the beds' models are minted after the trees', as ever)
+            if (!trees_.modelsLoading())
+                tracer_.grassWind = trees_.grassUpdate(clip_, pos_, world_, windField().prevailing(), float(dt), on);
             // ...AND THE SEAWEED ON THE LAKES' BEDS (TreeStream::weedUpdate): drawn with the water, swaying with the wind box
-            trees_.weedUpdate(clip_, pos_, world_, float(dt), opt_.showWater, opt_.swayOn || kGrassForce);
+            if (!trees_.modelsLoading())
+                trees_.weedUpdate(clip_, pos_, world_, float(dt), opt_.showWater, opt_.swayOn || kGrassForce);
             if (kGrassStats) {   // V2_GRASS_STATS=1: the sway's CPU cost and its disc, every 300 frames
                 static double sum = 0.0, worst = 0.0;
                 static int n = 0;
@@ -2693,7 +2708,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             clip_.showStrands = opt_.showGrass, clip_.showWater = opt_.showWater;
             clip_.repaintAll();
         }
-        if (clip_.ok) trees_.sway(world_, pos_, clip_.originX, clip_.originZ, clip_.datumY, windField().view(), float(dt));
+        if (clip_.ok && !trees_.modelsLoading())
+            trees_.sway(world_, pos_, clip_.originX, clip_.originZ, clip_.datumY, windField().view(), float(dt));
         world_.refitTlas();
     }
     segEnd(kSegPublish);
@@ -3690,7 +3706,7 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     } else {
         tracer_.dome = Falcor::float4(0.0f);
     }
-    trees_.update(clip_, pos_, world_);   // regions in and out: a top-level rebuild when the band changed
+    if (!trees_.modelsLoading()) trees_.update(clip_, pos_, world_);   // regions in and out: a top-level rebuild when the band changed
     tickWebs();                           // ...and the spider webs on them you walk through
     if (kClipProf) {
         const auto cp3 = std::chrono::steady_clock::now();

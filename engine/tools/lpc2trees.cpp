@@ -280,6 +280,12 @@ std::string gSrc = "utm";   // ...or merc
 // --min-h: the lowest crown kept, metres (2 = a tree; the arctic's shrubs want 0.5).
 float gMinH = 2.0f;
 bool gAssumeUtm = false;
+// --fill-tag STR: A SECOND SURVEY THAT ONLY FILLS HOLES (Lake Tahoe 2026-10-14, user: "there seems to be missing lidar
+// data here" -- a bare slope of Mt Rose with straight edges): tiles whose name holds STR are read into a grid of their
+// own, and only the 1 m cells where the other tiles left NO return at all take theirs. CA_SierraNevada_B22's tile
+// 11SKD4847 is half flown; NV_USFSR4_D23 flew the rest -- but "one project a place" kept D23's tiles out by B22's
+// bounding boxes, so the hole stayed bare. Per cell, not per tile: no seam where both flew.
+std::string gFillTag;
 bool gUtmBlock = false;          // --utm-block E0 N1: see Xform::utmBlock
 // --utm-zone N: THE BLOCK'S OWN ZONE (2026-10-12, user: "im noticing trees are not here"): with --utm-block the block is
 // one UTM grid (geobake's) -- Tahoe's is zone 10 across all 40 km -- but the zone was taken from each WINDOW's own
@@ -862,6 +868,7 @@ int main(int argc, char **argv) {
         else if (s == "--utm-block" && a + 2 < argc) { gUtmE0 = std::atof(argv[++a]); gUtmN1 = std::atof(argv[++a]); gUtmBlock = true; }
         else if (s == "--utm-zone" && a + 1 < argc) gUtmZone = std::atoi(argv[++a]);
         else if (s == "--src" && a + 1 < argc) gSrc = argv[++a];
+        else if (s == "--fill-tag" && a + 1 < argc) gFillTag = argv[++a];
         else if (s == "--canopy" && a + 1 < argc) {
             std::fill(canopy, canopy + 256, false);
             for (const char *c = argv[++a]; *c;) { canopy[std::atoi(c) & 255] = true; while (*c && *c != ',') ++c; if (*c) ++c; }
@@ -1044,6 +1051,13 @@ int main(int argc, char **argv) {
         const fs::path tmp = work / "las_tmp";
         fs::create_directories(tmp);
         const fs::path laz2las = fs::path(argv[0]).parent_path() / "laz2las.exe";
+        // the main survey's tiles, then (--fill-tag) the hole-filler's into a grid of its own
+        std::vector<fs::path> mainL, fillL;
+        for (const fs::path &p : lazs)
+            (!gFillTag.empty() && p.filename().string().find(gFillTag) != std::string::npos ? fillL : mainL).push_back(p);
+        Grid GF;
+        std::vector<GroundSample> fillSamples;
+        auto readSet = [&](const std::vector<fs::path> &lazs, Grid &G, std::vector<GroundSample> &samples) {
         std::atomic<size_t> next{0};
         std::mutex mu;
         std::vector<std::thread> pool;
@@ -1082,6 +1096,32 @@ int main(int argc, char **argv) {
                 }
             });
         for (auto &t : pool) t.join();
+        };
+        readSet(mainL, G, samples);
+        if (!fillL.empty()) {
+            GF.init(sizeX, sizeZ);
+            readSet(fillL, GF, fillSamples);
+            // ...ONLY WHERE THE MAIN SURVEY HAS NOTHING: a 1 m cell with no return of any class takes the filler's
+            long filled = 0;
+            const int per = int(std::lround(1.0 / kCell));
+            for (int j = 0; j < G.H1; ++j)
+                for (int i = 0; i < G.W1; ++i) {
+                    const size_t k1 = size_t(j) * size_t(G.W1) + size_t(i);
+                    if (G.gcnt[k1] || G.water[k1] || G.nNG[k1]) continue;
+                    if (!(GF.gcnt[k1] || GF.water[k1] || GF.nNG[k1])) continue;
+                    G.gsum[k1] = GF.gsum[k1], G.gcnt[k1] = GF.gcnt[k1], G.water[k1] = GF.water[k1];
+                    G.nNG[k1] = GF.nNG[k1], G.nMulti[k1] = GF.nMulti[k1];
+                    for (int dj = 0; dj < per; ++dj)
+                        for (int di = 0; di < per; ++di) {
+                            const size_t k5 = size_t(j * per + dj) * size_t(G.W5) + size_t(i * per + di);
+                            if (k5 < G.top.size()) G.top[k5] = std::max(G.top[k5], GF.top[k5]);
+                        }
+                    ++filled;
+                }
+            samples.insert(samples.end(), fillSamples.begin(), fillSamples.end());   // (a sample only checks the transform)
+            std::printf("fill     %zu tile(s) tagged %s: %ld empty 1 m cells of the main survey filled (%.3f km2)\n", fillL.size(),
+                        gFillTag.c_str(), filled, filled / 1e6);
+        }
         if (tilesRead != int(lazs.size())) { std::fprintf(stderr, "only %d of %zu tiles read\n", tilesRead, lazs.size()); return 1; }
         {
             std::error_code ec;

@@ -283,6 +283,9 @@ void waterMediumAt(float x, inout float3 sigma, inout float3 scat)
     const float g = tropicsSeaAt(x);
     sigma = lerp(sigma, float3(0.95f, 0.20f, 0.30f), g);
     scat = lerp(scat, float3(0.040f, 0.120f, 0.095f), g);
+    // (A QUARTER CLEARER for an evening -- 2026-10-14 "make the water 25% transparent" -- and back the same evening:
+    //  "restore the color the water to what it was. torqious on the outside and darker blues on the inside". What the
+    //  seaweed needed was its light, not thinner water -- see sunSigma in Trace.cs.)
 }
 
 bool marchWaterVoxels(float3 ro, float3 rd, float tHit, float baseTop, float t,

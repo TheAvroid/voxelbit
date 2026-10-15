@@ -344,12 +344,25 @@
     // and lifts the curtain. travelT0_ < 0: none under way.
     double travelT0_ = -1.0, travelDoneMs_ = -1.0;
     double travelWX_ = 0.0, travelWZ_ = 0.0;
-    float travelYaw_ = 0.0f;
+    float travelYaw_ = 0.0f, travelPitch_ = 0.0f;   // (the compass's level; the boot's, the spawn's own)
     bool travelMoved_ = false, travelWasFlying_ = false;
     int travelSettled_ = 0;
     static constexpr double kTravelFadeMs = 450.0, kTravelMinM = 300.0;
     void tickTravel();
     float travelFade() const;
+    // THE BOOT'S 3D FINISH (user 2026-10-14: "do the 3d finish"): the 2D splash goes as soon as the ground can be drawn;
+    // the trees', shrubs' and rocks' models then go in a few milliseconds a frame (TreeStream::stepModels) while the view
+    // hangs kBootUpM over the spawn, turning slowly, the hop's 3D voxel bar in front of it -- then the compass's travel
+    // puts the player down (dark, loaded, light). bootLoading_: under way. OFF by default since the video loading
+    // screen (user 2026-10-14) -- V2_BOOT3D=1 turns it on.
+    bool bootLoading_ = false;
+    double bootLoadT0_ = -1.0;
+    double bootSpawnWX_ = 0.0, bootSpawnWZ_ = 0.0;
+    float bootSpawnYaw_ = 0.0f, bootSpawnPitch_ = 0.0f, bootViewYaw_ = 0.0f;
+    bool bootWasFly_ = false;
+    static constexpr float kBootUpM = 70.0f, kBootTurnDegS = 2.5f, kBootPitchDeg = -14.0f;
+    static constexpr double kBootBudgetMs = 10.0;
+    void tickBootLoad();
     DayNight clock_;  // owns the sun; sunAz_/sunEl_ are its output
     bool placedTwice_ = false;
     std::vector<Solid> solids_;
@@ -1047,6 +1060,9 @@
     // THE STREAMED GROUND (world/clipground.h) -- the streaming test
     ClipGround clip_;
     TreeStream trees_;   // the lidar trees, by region (world/treestream.h)
+    std::future<TreeStream::ModelGen> treeGen_;   // ...their models, growing on a worker during the boot (onLoad)
+    std::future<bool> audioOpen_;                  // the sound, opening on a worker during the boot (openAudio)
+    bool openAudio();
     GroundMesh gmesh_;   // ...and its triangles for the bounce and sun rays (world/groundmesh.h)
     float spawnAir_ = kSpawnAirM;   // V2_SPAWN_AIR, a test knob
     double clipLogT_ = 0.0;

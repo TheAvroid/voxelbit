@@ -375,6 +375,7 @@ bool ForestApp::resumeLastPos() {
 
 void ForestApp::saveLastPos() {
     if (opt_.background || !clip_.ok) return;
+    if (bootLoading_ || travelT0_ >= 0.0) return;   // (the boot's view over the spawn, or a jump under way: not a place)
     const std::string path = lastPosFile();
     if (path.empty()) return;
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
@@ -426,15 +427,18 @@ void ForestApp::saveWorld() {
     std::vector<TreeStream::SavedWork> work;
     trees_.savedWork(world_, &work);
     for (const TreeStream::SavedWork &w : work) {
-        std::snprintf(line, sizeof line, "w %lld %d %s %zu", (long long)w.k, int(w.i), w.felled ? "F" : w.hiveOff ? "H" : "C",
+        // (S: felled, its sapling growing -- the seconds it has grown follow; an older build reads it as C, the tree back)
+        const bool sap = w.felled && w.plantS >= 0.0;
+        std::snprintf(line, sizeof line, "w %lld %d %s %zu", (long long)w.k, int(w.i), sap ? "S" : w.felled ? "F" : w.hiveOff ? "H" : "C",
                       w.removed.size());   // (H: cut, its beehive gone with its top -- an older build reads it as C)
         t += line;
         for (const uint32_t q : w.removed) t += ' ', t += std::to_string(q);
+        if (sap) t += ' ', t += std::to_string(int(std::max(0.0, TreeStream::clockS() - w.plantS)));
         t += '\n';
     }
     // the campfires set down
     for (const Campfire &c : campfires_) {
-        std::snprintf(line, sizeof line, "c %.3f %.3f %.3f %d\n", c.wx, c.wz, double(c.y), c.turn);
+        std::snprintf(line, sizeof line, "c %.3f %.3f %.3f %d %d\n", c.wx, c.wz, double(c.y), c.turn, int(c.steak));
         t += line;
     }
     if (t == worldSaved_) return;
@@ -467,7 +471,7 @@ void ForestApp::loadWorld() {
             size_t n = 0;
             if (std::sscanf(p, "w %lld %d %c %zu%n", &k, &i, &fc, &n, &used) < 4 || used <= 0) continue;
             TreeStream::SavedWork w;
-            w.k = int64_t(k), w.i = int32_t(i), w.felled = fc == 'F', w.hiveOff = fc == 'H';
+            w.k = int64_t(k), w.i = int32_t(i), w.felled = fc == 'F' || fc == 'S', w.hiveOff = fc == 'H';
             w.removed.reserve(n);
             const char *q = p + used;
             for (size_t r = 0; r < n; ++r) {
@@ -477,12 +481,18 @@ void ForestApp::loadWorld() {
                 w.removed.push_back(uint32_t(v));
                 q = e;
             }
+            if (fc == 'S') {   // ...its sapling, the seconds it had grown
+                const double grown = std::max(0.0, std::atof(q));
+                w.plantS = TreeStream::clockS() - grown;
+            }
             work.push_back(std::move(w));
         } else if (ln.size() > 2 && ln[0] == 'c') {
             Campfire c;
             float y = 0.0f;
-            if (std::sscanf(p, "c %lf %lf %f %d", &c.wx, &c.wz, &y, &c.turn) == 4) {
+            int steak = 0;   // (a fifth field since 2026-10-15: the raw steak on it; older lines have none)
+            if (std::sscanf(p, "c %lf %lf %f %d %d", &c.wx, &c.wz, &y, &c.turn, &steak) >= 4) {
                 c.y = y;
+                c.steak = steak != 0;
                 if (int(campfires_.size()) < kCampfireSlots) campfires_.push_back(c), ++fires;
             }
         }

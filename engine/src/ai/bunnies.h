@@ -1269,7 +1269,10 @@ inline constexpr float kThirstSec = 45.0f;
 inline constexpr float kBearAngerSec = 30.0f, kBearChaseM = 45.0f, kBearRearSec = 3.0f;
 // A BEAR HUNTING YOU RUNS A QUARTER FASTER (user 2026-10-13: "make the bear run 25% faster towards the player when its
 // hunting the player"): its charge (fleeSpeed) and its legs' rate with it, only while it is provoked
-inline constexpr float kBearChaseSpeedMul = 1.25f;
+inline constexpr float kBearChaseSpeedMul = 1.25f;   // (the moose's)
+// ...AND A QUARTER ON TOP OF THAT FOR THE BEARS (user 2026-10-14: "increase the bears speed by 25% when hunting down the
+// player"): 1.25 x 1.25 -- the moose keeps kBearChaseSpeedMul
+inline constexpr float kBearHuntSpeedMul = kBearChaseSpeedMul * 1.25f;
 // THE MOOSE'S TEMPER (user 2026-10-12: "if shot from a distance, the moose should run away. if the player misses, the
 // moose should also run away. but if the player is close enough, have the moose hunt down the player"): inside this
 // it comes for you, struck or not; struck or shot at from further off, it runs
@@ -4235,7 +4238,9 @@ class Bunnies {
                               ? kMarchPlayMaxV / fleeSpeed_[s->kind] : 1.0f;
             // (a provoked bear's charge -- and a moose's, user 2026-10-13: "make the moose run 25% faster when chasing
             //  the player" -- kBearChaseSpeedMul, on the pace and the legs alike)
-            if ((s->kind == kMarchBear || s->kind == kMarchPolarBear || s->kind == kMarchMoose) && s->angryUntil > clock_)
+            if ((s->kind == kMarchBear || s->kind == kMarchPolarBear) && s->angryUntil > clock_)
+                playK *= kBearHuntSpeedMul;
+            else if (s->kind == kMarchMoose && s->angryUntil > clock_)
                 playK *= kBearChaseSpeedMul;
             s->spd += ((resting ? 0.0f : ((s->flee || s->hurry) ? fleeSpeed_[s->kind] * playK : speed_[s->kind]) * align) - s->spd) * k;
             s->fps += ((resting ? (turnStep ? 0.6f * fps_[s->kind] : 0.0f)

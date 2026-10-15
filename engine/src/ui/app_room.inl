@@ -581,12 +581,32 @@
     // PLACED CAMPFIRES (user 2026-10-13: "make it placeable with the flame animating"): right click with the campfire in
     // hand sets it on the ground under the crosshair (and uses it up); each burns through the user's ten flame frames.
     // In WORLD metres, so a moved origin keeps them where they were. This session only.
-    struct Campfire { double wx = 0.0, wz = 0.0; float y = 0.0f; int turn = 0; };
+    // steak: a raw steak laid on it (user 2026-10-15) -- drawn by campfireCookModels_ instead
+    struct Campfire { double wx = 0.0, wz = 0.0; float y = 0.0f; int turn = 0; bool steak = false; };
     std::vector<Campfire> campfires_;
     std::vector<int> campfireModels_;   // base + flame frame f, one flyer model each
+    // ...AND THE SAME FRAMES WITH A RAW STEAK ON (user 2026-10-15: "right click the campfire while holding my raw
+    // steak ... the flames stay underneath, but show up on the edges of the raw steak"): the steak baked in flat a
+    // little way up the flame, the flame over it taken out and its tips flickering up round the steak's rim
+    std::vector<int> campfireCookModels_;
+    int campfireUnderCrosshair(float reachM) const;   // which placed campfire the crosshair is on, or -1
+    bool placeSteakOnFire();    // RMB with a steak in hand, on a campfire
+    bool pickUpCampfire();      // LMB on a campfire: it (and a steak on it) back into the kit
+    bool rmbUsed_ = false;      // this RMB press went on a campfire -- it does not bite the next steak too
     int campSx_ = 0, campSy_ = 0, campSz_ = 0, campShown_ = 0, campFrame_ = -1;
-    static constexpr double kCampFrameMs = 1000.0 / 12.0;   // the ten frames at 12 a second
+    static constexpr double kCampFrameMs = 1000.0 / 24.0;   // the ten frames at 24 a second (user 2026-10-15)
+    // ...a steak on it, slower: its rim of flame flickers frame to frame (user 2026-10-15: "slow down the campfire
+    // animation when the raw steak is ontop of the campfire, its too fast")
+    static constexpr double kCampCookFrameMs = 1000.0 / 10.0;
     void loadCampfires();
+    // ...AND EACH ONE A LIGHT (user 2026-10-15: "the campfire is still not emmissive"): the spark material only draws
+    // bright -- what lights the ground is the bulb list, as the torch and the embers do it (publishSparkLights)
+    static constexpr float kCampLightGain = 1.0f;   // against the ember's 0.20: a fire, not a fleck
+    static constexpr float kCampLightReachM = 60.0f;
+    void publishCampfireLights();
+    // ...and the one in your hand lights the way the torch does (user 2026-10-15: "glowing in the hand")
+    static constexpr float kCampHeldLightGain = 0.5f;
+    void publishHeldCampfireLight(const HeldXform &hx, bool drawn);
     // THE LIFE'S EYES AT NIGHT (see kNightEyeSlots): a glowing cube each, green (behaviourMtl(4), an emitter) or the
     // wolves' red (the ember's); hidden by day
     int nightEyeModel_[2] = {-1, -1};   // green, red

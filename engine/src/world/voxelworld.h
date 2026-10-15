@@ -959,11 +959,19 @@ class Palette {
             // licence: the startup line and the stderr warning still report
             // exactly how many distinct colours could not be minted, so a table
             // that has actually run out still says so loudly.
-            const uint8_t snapped = nearestModelColor(c, 1 << 15, /*avoidFoliage=*/!conifer);
+            // ...REMEMBERED (the boot pass, 2026-10-14): a refused colour was scanned against the whole table on EVERY
+            // call -- 58,000 calls for 1,379 colours, a pow per entry, ~1.3 s of the boot, and most of the answers
+            // thrown away for a private entry. The table is full, so the answer cannot change unless an entry does
+            // (snapVer_, bumped by every writer).
+            if (snapCacheVer_ != snapVer_) snapCache_.clear(), snapCacheVer_ = snapVer_;
+            const uint64_t sk = (uint64_t(key) << 1) | (conifer ? 1u : 0u);
+            const auto sit = snapCache_.find(sk);
+            const uint8_t snapped = sit != snapCache_.end() ? sit->second : (snapCache_[sk] = nearestModelColor(c, 1 << 15, /*avoidFoliage=*/!conifer));
             return snapped ? snapped : mat::AIR;
         }
 
         const uint8_t id = next_++;
+        ++snapVer_;
         // -- WHAT THE ART ACTUALLY CARRIED ------------------------------
         //
         // Kept because the albedo stops being an answer to that question three
@@ -1081,6 +1089,7 @@ class Palette {
     // GREEN IS DROPPED. The rocks are grown over with moss at load, and moss
     // in the middle of a freshly dug hole would be a strange thing to find.
     void setStoneBand(std::vector<std::array<uint8_t, 4>> cols) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         std::vector<std::array<uint8_t, 4>> keep;
         for (const auto &c : cols) {
             const int mx = maxi(int(c[0]), maxi(int(c[1]), int(c[2])));
@@ -1110,6 +1119,7 @@ class Palette {
     // renders flat 170-grey until the table is uploaded again, which is the
     // failure in [[v2-palette-uploads-and-the-level-table]].
     void setGroundBand(const uint8_t *rgb, int n) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         for (int k = 0; k < mat::GROUND_COUNT; ++k) {
             const int i = (n > 0) ? (k * n / mat::GROUND_COUNT) : 0;
             const uint8_t r = rgb[i * 3 + 0], g = rgb[i * 3 + 1], b = rgb[i * 3 + 2];
@@ -1165,6 +1175,7 @@ class Palette {
     // the wood goes transparent. The firefly's emissive material is claimed the
     // same way and for the same reason.
     void setAlpha(uint8_t id, float a) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         if (!id) return;   // AIR
         look_[size_t(id)].alpha = a;
     }
@@ -1185,12 +1196,14 @@ class Palette {
     // reason: being a dielectric belongs to the ENTRY, so anything else wearing
     // it turns to glass too.
     void setDielectric(uint8_t id, float ior, float rough = 0.0f) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         if (!id) return;   // AIR
         look_[size_t(id)].ior = ior;
         look_[size_t(id)].roughness = rough;
     }
 
     void setGlass(uint8_t id, float a, float rough, float spec, float diffuse) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         if (!id) return;   // AIR
         MaterialLook &m = look_[size_t(id)];
         m.alpha = a;
@@ -1209,7 +1222,7 @@ class Palette {
     // snapped to the nearest entry -- or given PRIVATE ids from 251 down -- and both could
     // land on 227..230, so a deer's orange or a chick's white burned like an ember. Marked
     // here, every model colour goes round them.
-    void setNoShare(uint8_t id) { if (id != 0) noShare_[id] = 1u; }
+    void setNoShare(uint8_t id) { if (id != 0) noShare_[id] = 1u, ++snapVer_; }
     bool noShare(uint8_t id) const { return noShare_[id] != 0u; }
     // The narrower fact, exposed for the same reason isFoliage is: a private
     // entry has to be placed at an id whose CLASSIFICATION already matches, or
@@ -1519,6 +1532,7 @@ class Palette {
     // two numbers it replaced were actually correcting for.
     void fillGrassRamp(uint8_t base, uint8_t count, std::vector<uint8_t> src,
                        float valueScale, float spread = 1.0f) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         std::sort(src.begin(), src.end(), [this](uint8_t a, uint8_t b) {
             return luminance(look_[a].albedo) < luminance(look_[b].albedo);
         });
@@ -1720,6 +1734,7 @@ class Palette {
     // value.
     // -----------------------------------------------------------------------
     void fillWheatRamp(uint8_t base, uint8_t count, uint8_t grassBase, uint8_t grassCount) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         // WHAT A DRY BLADE IS, in sRGB because these are picked by eye and sRGB
         // is what a colour picker shows. Only shades 2 and up are really used --
         // 0 and 1 are almost entirely the green -- but the table is full length
@@ -1766,6 +1781,7 @@ class Palette {
     }
 
     void deriveGroundFromTrees() {
+        ++snapVer_;   // (see forModelColor's snap cache)
         std::vector<uint8_t> foliage, bfoliage, bark;
         const int end = pineEnd_ > mat::TREE_BASE ? pineEnd_ : next_;
         const int bstart = (birchStart_ > mat::TREE_BASE) ? birchStart_ : end;
@@ -1964,6 +1980,7 @@ class Palette {
     // needle litter are a Sierra summer's, until the trees are back to derive
     // them.
     void fillBareGround(const uint8_t *ramp, int n) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         if (ramp && n > 0) {
             setGroundBand(ramp, n);
             for (int k = 0; k < int(mat::SOIL_COUNT); ++k) {
@@ -1986,6 +2003,7 @@ class Palette {
   private:
 
     void set(uint8_t id, float r, float g, float b, float rough) {
+        ++snapVer_;   // (see forModelColor's snap cache)
         look_[id].albedo = Vec3(r, g, b);
         look_[id].roughness = rough;
         look_[id].specular = 0.025f;
@@ -2148,6 +2166,9 @@ class Palette {
     // The refused keys, deduped -- see forModelColor's overflow branch for why
     // the call count on its own is misleading.
     std::unordered_set<uint32_t> overflowKeys_;
+    // a refused colour's snap, by (key, conifer) -- valid while snapVer_ (every writer bumps it) is what it was
+    std::unordered_map<uint64_t, uint8_t> snapCache_;
+    uint32_t snapVer_ = 0, snapCacheVer_ = 0;
 };
 
 inline bool isGrass(uint8_t m) { return m >= mat::GRASS_0 && m < mat::GRASS_0 + mat::GRASS_COUNT; }

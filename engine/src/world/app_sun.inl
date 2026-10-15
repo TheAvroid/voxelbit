@@ -136,6 +136,8 @@
     // recordings folder beside the takes, numbered like them.
     // -----------------------------------------------------------------------
     bool screenshotAsk_ = false;
+    double chopAtX_ = 0.0, chopAtZ_ = 0.0;   // /chopgo's tree, WORLD metres (/standing reports what is drawn there)
+    bool chopAt_ = false;
     int screenshotWait_ = 0;   // frames until the copy taken at the blit is read -- see app_frame
     int screenshotIndex_ = 0;
     void tickScreenshot(Falcor::RenderContext *ctx);

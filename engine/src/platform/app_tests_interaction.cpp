@@ -4180,12 +4180,16 @@ void ForestApp::tickFellLive(Falcor::RenderContext *ctx, double cpuMs, double st
     // THE FIRST FRAMES AFTER THE CUT, ONE BY ONE (user 2026-09-30: "right
     // when the tree falls from being felled it dissapears very briefly"):
     // the standing slot's mesh and whether the body is drawn, per frame.
-    if (fellLiveEarly_ < 45) {
+    // ...AND EVERY 15TH AFTER, to 20 s, with the streamed tree slots drawn on the stump's spot (user 2026-10-14: "a tree
+    // falling, creating a copy of itself and breaking into chunks while a copy stays behind")
+    if (fellLiveEarly_ < 45 || (fellLiveEarly_ < 1200 && fellLiveEarly_ % 15 == 0)) {
         std::string cen;
         world_.felledCensus(physics_, simMs_, fellLiveTx_, fellLiveTz_, 35.0f, &cen);
-        std::printf("  live     frame %2d %+6.0f ms: %s\n", fellLiveEarly_, simMs_ - fellLiveSim0_, cen.c_str());
-        ++fellLiveEarly_;
+        const std::string st = clip_.ok ? trees_.drawnNear(clip_.originX + fellLiveTx_, clip_.originZ + fellLiveTz_, 1.5f) : "";
+        std::printf("  live     frame %2d %+6.0f ms: %s; streamed on the spot: %s\n", fellLiveEarly_, simMs_ - fellLiveSim0_,
+                    cen.c_str(), st.c_str());
     }
+    if (fellLiveEarly_ < 1200) ++fellLiveEarly_;
     const double ms = std::chrono::duration<double, std::milli>(now - fellLiveLast_).count();
     fellLiveLast_ = now;
     fellLiveSum_ += ms;

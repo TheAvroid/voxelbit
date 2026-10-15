@@ -106,6 +106,9 @@ void ForestApp::setStackBadge() {
     // NOTHING IN THE ROOM. The panel owns the screen there and a number
     // hanging in front of it is the hand intruding on a menu.
     if (pauseOpen_ || menuOpen_ || cinema_ || !held_.ready() || !held_.shown) return;
+    // ...NOR IN THE OUTSIDE VIEWS (user 2026-10-14: "remove the stack count from the hand held items in 3rd person"):
+    // F5's behind and front views show the body holding the item -- the count is first person's only
+    if (view_ != 0) return;
     // -- THE GUN ON SCREEN, NOT THE ONE ON ORDER --------------------
     //
     // (user 2026-09-19: "when switching weapons in the fps mode, the ammo
@@ -936,7 +939,7 @@ void ForestApp::tickTeleport3d() {
 static bool gLoadBarShown = false;
 
 void ForestApp::tickLoadBar3d() {
-    const bool show = hopPending() && !menuOpen_;
+    const bool show = (hopPending() || bootLoading_) && !menuOpen_;   // (the boot's 3D finish too -- see tickBootLoad)
     if (!show) {
         if (gLoadBarShown) {
             world_.publishVolumeSliders(false, nullptr, 0);
@@ -953,7 +956,7 @@ void ForestApp::tickLoadBar3d() {
     const Vec3 F = forward(), R = camRight(), U = camUp();
     const float barLen = float(kVolBarVox) * VOXEL_M;
     const float cell = 0.016f, glyph = float(kHoloAdvance) * cell, nameGap = 0.10f;   // the rows' own
-    const float pr = clampf(hopProgress(), 0.0f, 1.0f);
+    const float pr = clampf(bootLoading_ ? trees_.modelsProgress() : hopProgress(), 0.0f, 1.0f);
     const int stop = mini(kVolBarVox - 1, maxi(0, int(pr * float(kVolBarVox - 1) + 0.5f)));
     // THE ROWS' IDLE FLOAT, on a clock of its own
     const float t = float(simMs_) * 0.001f;
@@ -1753,6 +1756,110 @@ static std::string bitsLabel(uint64_t n) {
 // shape node over a still log base, and composed whole (voxLoad) they would all lie on top of one another -- so the base
 // and the FIRST frame, as the torch's loader composes its frames (loadTorch). Also the held item's (app_load.cpp).
 bool campfireFrames(std::vector<VoxModel> *out);
+// ITS ORANGE IS THE SPARKS' OWN VOXEL (user 2026-10-15: "make sure that the orange voxels on the campfire are emmissive
+// like the spark voxels"): every orange the model wears -- the torch's test, hue 20-45, saturated, bright; the flame's
+// (255, 201, 95), not the logs' browns -- forced to the spark material for the models added next. It held only by luck
+// before (the owl's eyes force that colour, and only when the birds load). Returns the list's old size: the caller
+// puts it back once its models are in, so no later model of the same colour catches it.
+static bool campfireOrange(const std::array<uint8_t, 4> &c) {
+    const int r = c[0], g = c[1], b = c[2];
+    const int mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b));
+    if (mx != r || mx - mn < 1) return false;
+    const float hue = 60.0f * float(g - b) / float(mx - mn), sat = float(mx - mn) / float(mx);
+    return hue >= 20.0f && hue <= 45.0f && sat >= 0.5f && mx >= 180;
+}
+size_t campfireFlameIsSpark(World &world, const VoxModel &mo) {
+    const size_t was = world.forcedColour_.size();
+    const uint8_t spark = world.behaviourMtl(0);
+    if (!spark) return was;
+    bool used[256] = {};
+    for (uint8_t v : mo.m) used[v] = true;
+    for (int e = 1; e <= 255; ++e) {
+        if (!used[e] || size_t(e) > mo.pal.size()) continue;
+        const auto &c = mo.pal[size_t(e) - 1];
+        if (campfireOrange(c)) world.forceModelColour(c[0], c[1], c[2], spark);
+    }
+    return was;
+}
+
+// ONE CAMPFIRE FRAME WITH A RAW STEAK ON IT (user 2026-10-15: "when the steak is on the campfire, the flames stay
+// underneath, but show up on the edges of the raw steak, so it comes up slightly around the steak"). The steak lies
+// flat (its .vox is 1 deep) TWO voxels over the logs, centred; the flame above that is taken out (it would come
+// through the meat), a sheet of flame fills the row under the steak, and round the steak's rim -- the cells next to
+// it -- the tips lick up 0-2 voxels past it, a different few each frame (`seed`). The steak's colours go in palette
+// entries the campfire does not use (its 97 is the flame's; the steak's 97 a pink).
+static int gCampCookTopVox = -1;   // the highest voxel row of any steak frame (its light sits just over it)
+static bool campfireCookFrame(const VoxModel &fire, const VoxModel &steak, uint32_t seed, VoxModel *out) {
+    VoxModel c = fire;
+    const int sx = c.sx, sy = c.sy, sz = c.sz;
+    auto at = [&](int x, int y, int z) -> uint8_t & { return c.m[size_t(x + y * sx + z * sx * sy)]; };
+    bool used[256] = {}, flame[256] = {};
+    for (uint8_t v : c.m) used[v] = true;
+    uint8_t flameId = 0;
+    for (int e = 1; e <= 255; ++e)
+        if (used[e] && size_t(e) <= c.pal.size() && campfireOrange(c.pal[size_t(e) - 1])) {
+            flame[e] = true;
+            if (!flameId) flameId = uint8_t(e);
+        }
+    if (!flameId) return false;
+    int zLog = -1;   // the top of the logs
+    for (int z = 0; z < sz; ++z)
+        for (int y = 0; y < sy; ++y)
+            for (int x = 0; x < sx; ++x) {
+                const uint8_t v = at(x, y, z);
+                if (v && !flame[v]) zLog = std::max(zLog, z);
+            }
+    const int zS = std::min(zLog + 2, sz - 3);
+    if (zS < 1 || steak.sx > sx || steak.sy > sy) return false;
+    // the steak's colours into free entries
+    uint8_t map[256] = {};
+    int freeE = 1;
+    for (uint8_t v : steak.m) {
+        if (!v || map[v]) continue;
+        while (freeE <= 255 && used[freeE]) ++freeE;
+        if (freeE > 255 || size_t(v) > steak.pal.size()) return false;
+        map[v] = uint8_t(freeE);
+        c.pal[size_t(freeE) - 1] = steak.pal[size_t(v) - 1];
+        used[freeE] = true;
+    }
+    const int x0 = (sx - steak.sx) / 2, y0 = (sy - steak.sy) / 2;
+    std::vector<uint8_t> meat(size_t(sx * sy), 0);   // the steak's footprint, flattened
+    for (int y = 0; y < steak.sy; ++y)
+        for (int x = 0; x < steak.sx; ++x)
+            for (int z = 0; z < steak.sz; ++z) {
+                const uint8_t v = steak.m[size_t(x + y * steak.sx + z * steak.sx * steak.sy)];
+                if (v) meat[size_t(x0 + x + (y0 + y) * sx)] = map[v];
+            }
+    // the flame from the steak up, out
+    for (int z = zS; z < sz; ++z)
+        for (int i = 0; i < sx * sy; ++i)
+            if (flame[c.m[size_t(i + z * sx * sy)]]) c.m[size_t(i + z * sx * sy)] = 0;
+    uint32_t h = seed * 2654435761u + 0x9E3779B9u;
+    auto rnd = [&]() {
+        h ^= h << 13, h ^= h >> 17, h ^= h << 5;
+        return h;
+    };
+    for (int y = 0; y < sy; ++y)
+        for (int x = 0; x < sx; ++x) {
+            const size_t i = size_t(x + y * sx);
+            if (meat[i]) {
+                at(x, y, zS) = meat[i];
+                if (!at(x, y, zS - 1)) at(x, y, zS - 1) = flameId;   // the sheet under it
+                continue;
+            }
+            bool rim = false;   // next to the meat, side on
+            const int nx[4] = {x - 1, x + 1, x, x}, ny[4] = {y, y, y - 1, y + 1};
+            for (int k = 0; k < 4; ++k)
+                if (nx[k] >= 0 && nx[k] < sx && ny[k] >= 0 && ny[k] < sy && meat[size_t(nx[k] + ny[k] * sx)]) rim = true;
+            if (!rim) continue;
+            const uint32_t r = rnd() % 100u;   // none 25, under 25, beside 35, over it 15
+            const int top = r < 25u ? -1 : r < 50u ? zS - 1 : r < 85u ? zS : zS + 1;
+            for (int z = zS - 1; z <= top && z < sz; ++z)
+                if (!at(x, y, z)) at(x, y, z) = flameId;
+        }
+    *out = std::move(c);
+    return true;
+}
 bool campfireVox(VoxModel *out) {
     std::vector<VoxModel> f;
     if (!campfireFrames(&f) || f.empty()) return false;
@@ -1880,11 +1987,35 @@ void ForestApp::tickNightEyes() {
 void ForestApp::loadCampfires() {
     std::vector<VoxModel> fr;
     if (!campfireFrames(&fr)) return;
+    const size_t forcedWas = world_.forcedColour_.size();
     for (size_t f = 0; f < fr.size(); ++f) {
+        campfireFlameIsSpark(world_, fr[f]);   // (each frame's flame: one may wear an orange another does not)
         const int m = world_.addFlyerModel(fr[f], "campfire frame " + std::to_string(f), &campSx_, &campSy_, &campSz_, false, 0);
         if (m >= 0) campfireModels_.push_back(m);
     }
-    std::printf("  campfire %zu flame frames, %d x %d x %d%c", campfireModels_.size(), campSx_, campSy_, campSz_, 10);
+    // ...and each frame again with a raw steak on it (the same box, so it swaps in place)
+    {
+        VoxModel steak;
+        std::string err;
+        if (voxLoad(opt_.steak, &steak, &err))
+            for (size_t f = 0; f < fr.size(); ++f) {
+                VoxModel ck;
+                int csx = 0, csy = 0, csz = 0;
+                if (!campfireCookFrame(fr[f], steak, uint32_t(f) + 1u, &ck)) break;
+                for (int z = 0; z < ck.sz; ++z)
+                    for (int i = 0; i < ck.sx * ck.sy; ++i)
+                        if (ck.m[size_t(i + z * ck.sx * ck.sy)]) gCampCookTopVox = std::max(gCampCookTopVox, z);
+                campfireFlameIsSpark(world_, ck);
+                const int m = world_.addFlyerModel(ck, "campfire + steak " + std::to_string(f), &csx, &csy, &csz, false, 0);
+                if (m < 0 || csx != campSx_ || csy != campSy_ || csz != campSz_) break;
+                campfireCookModels_.push_back(m);
+            }
+        if (campfireCookModels_.size() != campfireModels_.size()) campfireCookModels_.clear();
+    }
+    const size_t sparkN = world_.forcedColour_.size() - forcedWas;
+    world_.forcedColour_.resize(forcedWas);
+    std::printf("  campfire %zu (+%zu with a steak) flame frames at 24 fps, %d x %d x %d, %zu orange(s) = spark material %u%c",
+                campfireModels_.size(), campfireCookModels_.size(), campSx_, campSy_, campSz_, sparkN, unsigned(world_.behaviourMtl(0)), 10);
 }
 
 bool ForestApp::placeCampfire() {
@@ -1918,8 +2049,9 @@ void ForestApp::tickCampfires() {
     if (campfireModels_.empty()) return;
     const int n = int(campfires_.size());
     const int f = int(std::fmod(simMs_ / kCampFrameMs, double(campfireModels_.size())));
-    if (f == campFrame_ && n == campShown_) return;   // (nothing new to draw: a flush a slot is a frame's cost)
-    campFrame_ = f;
+    const int fc = int(std::fmod(simMs_ / kCampCookFrameMs, double(campfireModels_.size())));   // (a steak on it)
+    if (f + 1000 * fc == campFrame_ && n == campShown_) return;   // (nothing new to draw: a flush a slot is a frame's cost)
+    campFrame_ = f + 1000 * fc;
     static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     for (int i = 0; i < kCampfireSlots; ++i) {
@@ -1928,13 +2060,154 @@ void ForestApp::tickCampfires() {
             const Vec3 r(kC[c.turn], 0.0f, kS[c.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[c.turn], 0.0f, kC[c.turn]);
             // its bottom row ONE VOXEL into the ground, so no rounding shows daylight under the logs
             const Vec3 mid(float(c.wx - ox), c.y + 0.5f * float(campSy_) * VOXEL_M - VOXEL_M, float(c.wz - oz));
-            world_.publishProp(kCampfireSlot0 + i, true, campfireModels_[size_t(f)], campSx_, campSy_, campSz_, mid, r, u, in);
+            const int model = c.steak && !campfireCookModels_.empty() ? campfireCookModels_[size_t(fc)] : campfireModels_[size_t(f)];
+            world_.publishProp(kCampfireSlot0 + i, true, model, campSx_, campSy_, campSz_, mid, r, u, in);
         } else if (i < campShown_) {
             world_.publishProp(kCampfireSlot0 + i, false, campfireModels_[0], campSx_, campSy_, campSz_, pos_, Vec3(1, 0, 0),
                                Vec3(0, 1, 0), Vec3(0, 0, 1));
         }
     }
     campShown_ = n;
+}
+
+// WHICH PLACED CAMPFIRE THE CROSSHAIR IS ON: the eye's ray against each one's box (it is drawn square, turned in
+// quarters, so the box is the same whichever way it faces), the nearest within reach
+int ForestApp::campfireUnderCrosshair(float reachM) const {
+    if (campfires_.empty() || campfireModels_.empty()) return -1;
+    const Vec3 eye = player_.eyePosition(), dir = forward();
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const float hx = 0.5f * float(std::max(campSx_, campSz_)) * VOXEL_M, hy = 0.5f * float(campSy_) * VOXEL_M;
+    int best = -1;
+    float bestT = reachM;
+    for (size_t i = 0; i < campfires_.size(); ++i) {
+        const Campfire &c = campfires_[i];
+        const Vec3 mid(float(c.wx - ox), c.y + hy - VOXEL_M, float(c.wz - oz));   // (as tickCampfires draws it)
+        const float lo[3] = {mid.x - hx, mid.y - hy, mid.z - hx}, hi[3] = {mid.x + hx, mid.y + hy, mid.z + hx};
+        const float o[3] = {eye.x, eye.y, eye.z}, d[3] = {dir.x, dir.y, dir.z};
+        float t0 = 0.0f, t1 = bestT;
+        bool hit = true;
+        for (int a = 0; a < 3 && hit; ++a) {
+            if (fabsf(d[a]) < 1e-6f) {
+                if (o[a] < lo[a] || o[a] > hi[a]) hit = false;
+                continue;
+            }
+            float ta = (lo[a] - o[a]) / d[a], tb = (hi[a] - o[a]) / d[a];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            if (t0 > t1) hit = false;
+        }
+        if (hit && t0 < bestT) bestT = t0, best = int(i);
+    }
+    return best;
+}
+
+// RMB WITH A RAW STEAK ON A CAMPFIRE: one steak off the pile, laid on the fire (user 2026-10-15)
+bool ForestApp::placeSteakOnFire() {
+    const int t = held_.selected();
+    if (steakTool_ < 0 || t != steakTool_ || !held_.tool(t).carried || campfireCookModels_.empty()) return false;
+    const int i = campfireUnderCrosshair(4.0f);
+    if (i < 0) return false;
+    rmbUsed_ = true;   // (the press is the fire's -- no bite)
+    if (campfires_[size_t(i)].steak) {
+        parrotNote_ = "there is already a steak on the fire";
+        parrotNoteAtMs_ = simMs_;
+        return true;
+    }
+    if (held_.consumeSelected() < 0) return true;
+    campfires_[size_t(i)].steak = true;
+    campFrame_ = -1;
+    toolSfx_.uiHover();
+    std::printf("v2: steak on campfire %d%c", i, 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// LMB ON A CAMPFIRE: it comes back into the kit -- and the steak on it, if any (user 2026-10-15: "when I left click
+// the campfire, I can pick it back up"). A campfire is one of a kind in the kit, so with one already carried it stays.
+bool ForestApp::pickUpCampfire() {
+    const int i = campfireUnderCrosshair(4.0f);
+    if (i < 0) return false;
+    int t = -1;
+    for (int k = 0; k < held_.count(); ++k)
+        if (std::string(held_.tool(k).name) == "campfire") t = k;
+    if (t < 0) return false;
+    if (held_.tool(t).carried) {
+        parrotNote_ = "you already carry a campfire";
+        parrotNoteAtMs_ = simMs_;
+        return true;
+    }
+    const bool steak = campfires_[size_t(i)].steak;
+    campfires_.erase(campfires_.begin() + i);
+    held_.give(t);
+    if (steak && steakTool_ >= 0) held_.give(steakTool_);
+    campFrame_ = -1;   // (tickCampfires hides the slot it leaves)
+    toolSfx_.uiHover();
+    std::printf("v2: campfire picked up%s -- %zu burning%c", steak ? " (and its steak)" : "", campfires_.size(), 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// A CAMPFIRE IN THE HAND IS A LIGHT, as the torch is (tickTorch): one bulb in the top of its flame -- the box's
+// most upright axis, a couple of voxels down from its top end
+void ForestApp::publishHeldCampfireLight(const HeldXform &hx, bool drawn) {
+    const int t = held_.selected();
+    if (!drawn || t < 0 || t >= held_.count() || !held_.tool(t).carried || std::string(held_.tool(t).name) != "campfire")
+        return;
+    const Tool &tl = held_.tool(t);
+    const Vec3 col[3] = {Vec3(hx.m[0], hx.m[3], hx.m[6]), Vec3(hx.m[1], hx.m[4], hx.m[7]), Vec3(hx.m[2], hx.m[5], hx.m[8])};
+    const int sz3[3] = {tl.sx, tl.sy, tl.sz};
+    int ax = 1;
+    float best = -1.0f;
+    for (int a = 0; a < 3; ++a) {
+        const float len = std::sqrt(col[a].x * col[a].x + col[a].y * col[a].y + col[a].z * col[a].z);
+        const float k = len > 0.0f ? fabsf(col[a].y) / len : 0.0f;
+        if (k > best) best = k, ax = a;
+    }
+    const Vec3 mid = Vec3(hx.tx, hx.ty, hx.tz) + col[0] * (0.5f * float(sz3[0])) + col[1] * (0.5f * float(sz3[1])) +
+                     col[2] * (0.5f * float(sz3[2]));
+    const float up = col[ax].y >= 0.0f ? 1.0f : -1.0f;
+    const Vec3 flame = mid + col[ax] * (up * (0.5f * float(sz3[ax]) - 2.5f));
+    if (tracer_.bulbs.size() >= size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - 1);
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    tracer_.bulbs.push_back(flame);
+    tracer_.bulbGain.push_back(kCampHeldLightGain);
+    if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // the wood: the list is all fire, so the ember's colour (publishSparkLights)
+        tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
+        tracer_.bulbRadius = 0.05f;
+        tracer_.bulbPos = tracer_.bulbs.front();
+    }
+}
+
+// THE PLACED CAMPFIRES' LIGHT, after the embers' (app_frame: publishSparkLights): one bulb a fire, the nearest first,
+// just over the top of its flame -- inside the flame the shadow ray would stop on the flame's own voxels. They come
+// before the embers when the list is full: a fire is lit for minutes, an ember for a moment.
+void ForestApp::publishCampfireLights() {
+    if (campfires_.empty() || campfireModels_.empty()) return;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    struct Near { float d2; Vec3 p; };
+    std::vector<Near> fires;
+    for (const Campfire &c : campfires_) {
+        // (a steak on it: just over its licking rim, not up where the flame's tip was)
+        const int top = c.steak && gCampCookTopVox >= 0 ? gCampCookTopVox + 1 : campSy_;
+        const Vec3 p(float(c.wx - ox), c.y + float(top) * VOXEL_M - VOXEL_M + 0.05f, float(c.wz - oz));
+        const float dx = p.x - pos_.x, dy = p.y - pos_.y, dz = p.z - pos_.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 <= kCampLightReachM * kCampLightReachM) fires.push_back(Near{d2, p});
+    }
+    if (fires.empty()) return;
+    std::sort(fires.begin(), fires.end(), [](const Near &a, const Near &b) { return a.d2 < b.d2; });
+    const size_t want = std::min(fires.size(), size_t(kBulbSlots));
+    if (tracer_.bulbs.size() + want > size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - want);
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    for (size_t i = 0; i < want; ++i) {
+        tracer_.bulbs.push_back(fires[i].p);
+        tracer_.bulbGain.push_back(kCampLightGain);
+    }
+    if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // the wood: the list is all fire, so the ember's colour (publishSparkLights)
+        tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
+        tracer_.bulbRadius = 0.05f;
+        tracer_.bulbPos = tracer_.bulbs.front();
+    }
 }
 
 struct Craftable {
@@ -1959,10 +2232,10 @@ static const Craftable kCraftables[] = {
     // THE SEEDS (user 2026-10-14: "implement the foilage voxel next to the other voxels when pressing e. add the seed.vox
     // ... make it cost 1 kb") -- the held seeds (game/assets/decoration/seeds.vox), 1 kb of the leaves' bits: the cost
     // bar shows the foliage voxel as it shows the wood's and the stone's
-    {"seeds", "seeds", {kVkLeaves, -1, -1}, {1000u, 0u, 0u}},
+    {"seeds", "seeds", {kVkLeaves, -1, -1}, {10000u, 0u, 0u}},   // 10 kb (user 2026-10-14: "make seeds cost 10 kb")
     // THE CAMPFIRE (user 2026-10-13: "put the campfire in the e menu. make it cost 1 mb of wood voxels") -- the user's
     // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
-    {"campfire", "campfire", {kVkWood, -1, -1}, {1000000u, 0u, 0u}},
+    {"campfire", "campfire", {kVkWood, -1, -1}, {500000u, 0u, 0u}},   // 500 kb (user 2026-10-14: "make the campfire cost 500 kb")
 };
 static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
 
@@ -1992,7 +2265,10 @@ void ForestApp::loadCraftItems() {
         VoxModel vm;
         std::string err;
         if (!craftShowVox(kCraftables[c], held_.tool(s.tool).path, &vm, &err)) continue;
+        const size_t forcedWas = std::string(kCraftables[c].tool) == "campfire" ? campfireFlameIsSpark(world_, vm)
+                                                                                 : world_.forcedColour_.size();
         s.model = world_.addFlyerModel(vm, std::string("craft ") + kCraftables[c].tool, &s.sx, &s.sy, &s.sz, false, 0);
+        world_.forcedColour_.resize(forcedWas);
         n += s.model >= 0;
     }
     gCraftBowIsBase = true;
@@ -2039,7 +2315,13 @@ static std::string craftBitsLabel(uint64_t n) {
     return std::to_string(n) + " " + kUnit[u];
 }
 
+// TEMPORARY, FOR TESTING (user 2026-10-15: "let me push enter on any item in the e menu, to craft it. this is just
+// temporary"): every item is affordable -- ENTER makes it whatever the voxel memory holds (takeVox takes what bits
+// there are and skips a kind you are short of). false puts the costs back.
+static constexpr bool kCraftFree = true;
+
 static bool craftAffordable(const World &w, const Craftable &c) {
+    if (kCraftFree) return true;
     for (int j = 0; j < 3; ++j)
         if (c.kind[j] >= 0 && w.voxMem(c.kind[j]) < c.bits[j]) return false;
     return true;
@@ -2339,7 +2621,7 @@ void ForestApp::pressButton(int b) {
             if (!pickForestSpawn()) break;
             const double wx = clip_.originX + double(opt_.camX), wz = clip_.originZ + double(opt_.camZ);
             if ((wx - hereX) * (wx - hereX) + (wz - hereZ) * (wz - hereZ) < kTravelMinM * kTravelMinM) continue;
-            travelWX_ = wx, travelWZ_ = wz, travelYaw_ = opt_.yaw;
+            travelWX_ = wx, travelWZ_ = wz, travelYaw_ = opt_.yaw, travelPitch_ = 0.0f;
             got = true;
         }
         opt_.camX = keepX, opt_.camZ = keepZ, opt_.yaw = keepYaw;
@@ -2352,6 +2634,40 @@ void ForestApp::pressButton(int b) {
         std::printf("v2: compass -- off to the wood at (%.0f, %.0f)\n", travelWX_, travelWZ_);
         std::fflush(stdout);
     }
+}
+
+// THE BOOT'S 3D FINISH (see bootLoading_): the view held over the spawn while the models go in, then the travel down
+void ForestApp::tickBootLoad() {
+    if (!bootLoading_) return;
+    if (bootLoadT0_ < 0.0) {   // the spawn, as the load left it
+        bootLoadT0_ = simMs_;
+        bootSpawnWX_ = clip_.originX + double(player_.pos.x), bootSpawnWZ_ = clip_.originZ + double(player_.pos.z);
+        bootSpawnYaw_ = yaw_, bootSpawnPitch_ = pitch_, bootViewYaw_ = yaw_;
+        bootWasFly_ = player_.fly;
+        std::printf("v2: boot -- the 3D finish: the models go in over the spawn (%.0f, %.0f)\n", bootSpawnWX_, bootSpawnWZ_);
+        std::fflush(stdout);
+    }
+    const double age = (simMs_ - bootLoadT0_) * 0.001;
+    const float lx = float(bootSpawnWX_ - clip_.originX), lz = float(bootSpawnWZ_ - clip_.originZ);
+    const float gy = clip_.topAt(lx, lz);
+    player_.fly = true;
+    player_.vy = 0.0f;
+    player_.pos = Vec3(lx, (gy > -1e29f ? gy : player_.pos.y) + kBootUpM, lz);
+    pos_ = player_.eyePosition();
+    yaw_ = bootViewYaw_ + float(age) * kBootTurnDegS, pitch_ = kBootPitchDeg;
+    if (!trees_.stepModels(world_, kBootBudgetMs)) return;
+    // ALL IN: the tables for the models born after the load's (the bow's lesson -- see craftBowBaseLive), and the
+    // compass's travel down to the spawn
+    world_.assignModelTables();
+    // ...AND THE FIRST REGIONS NOW, as the load did straight after the models: the band is made here, before the
+    // grass's blades are put in it (grassUpdate runs later this frame -- without the band they went nowhere)
+    trees_.update(clip_, pos_, world_);
+    bootLoading_ = false;
+    travelWX_ = bootSpawnWX_, travelWZ_ = bootSpawnWZ_, travelYaw_ = bootSpawnYaw_, travelPitch_ = bootSpawnPitch_;
+    travelWasFlying_ = bootWasFly_;
+    travelT0_ = simMs_, travelDoneMs_ = -1.0, travelMoved_ = false, travelSettled_ = 0;
+    std::printf("v2: boot -- the models went in over %.1f s; down to the spawn\n", age);
+    std::fflush(stdout);
 }
 
 float ForestApp::travelFade() const {
@@ -2375,7 +2691,7 @@ void ForestApp::tickTravel() {
             player_.pos = Vec3(lx, gy > -1e29f ? gy + 0.5f : player_.pos.y, lz);
             player_.vy = 0.0f;
             pos_ = player_.eyePosition();
-            yaw_ = travelYaw_, pitch_ = 0.0f;
+            yaw_ = travelYaw_, pitch_ = travelPitch_;
             // ...and the grass round the eye picked off the new ground (TreeStream::grassReady): the curtain
             // lifted on a bare disc that filled in at the first step
             const bool settled = clip_.settled && gmesh_.queued == 0 && trees_.pendingRegions == 0 && trees_.grassReady();

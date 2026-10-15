@@ -522,6 +522,7 @@ bool ForestApp::processInput(float dt) {
         cactT_ = kCactusHurtSec;
     }
     drainVitals();
+    tickBootLoad();   // the boot's 3D finish (ui/app_room.cpp)
     tickTravel();   // the compass's jump (ui/app_room.cpp)
 
     // -- THE GRASS UNDERFOOT ------------------------------------------
@@ -812,8 +813,10 @@ bool ForestApp::processInput(float dt) {
         // what fires it, so a still of an arrow leaving is reproducible.
         const bool scripted =
             opt_.drawHold && (opt_.shotLoose < 0 || shotFrames_ < opt_.shotLoose);
+        // (a press that laid a steak on a campfire is that and nothing else -- rmbUsed_, until the button comes up)
+        if (!in.isMouseButtonDown(Input::MouseButton::Right)) rmbUsed_ = false;
         const bool drawing = scripted || ((!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right)) &&
-                                          looking_ && !menuOpen_ && !holdLook_);
+                                          looking_ && !menuOpen_ && !holdLook_ && !rmbUsed_);
         // -- WHAT THE RIGHT BUTTON IS DOING, ON THE FRAME IT GOES DOWN ---
         //
         // (user 2026-09-20: "when right clicking the wheat in hand, the red

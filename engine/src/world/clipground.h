@@ -37,6 +37,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <chrono>
 #include <future>
 #include <unordered_map>
 #include <condition_variable>
@@ -136,6 +137,11 @@ struct ClipGround {
     bool load(const std::string &demPath, const std::string &covPath, std::string *err);
     // The texture array, and every level built round `eye` before the first frame.
     void start(const Falcor::ref<Falcor::Device> &device, Falcor::RenderContext *ctx, const Vec3 &eye);
+    // ...IN TWO HALVES (the boot pass, 2026-10-14): beginStart makes the GPU's texture and staging and builds every level
+    // on a task of its own; finishStart (on the device's thread) uploads them and starts the streaming worker. Between
+    // the two the load does other work (the trees' models) -- nothing may read the levels until finishStart.
+    void beginStart(const Falcor::ref<Falcor::Device> &device, const Vec3 &eye);
+    void finishStart(Falcor::RenderContext *ctx);
     // Once a frame: a level that has fallen behind is asked for, a finished strip uploaded.
     void update(Falcor::RenderContext *ctx, const Vec3 &eye);
     // The world moved under the local frame by (dx, dz) metres (whole kRebaseM).
@@ -159,8 +165,29 @@ struct ClipGround {
     // only ever LOWERED from its top: a column cannot hold a hole in its middle.
     using EditMap = std::unordered_map<uint64_t, int32_t>;   // world column -> its height, voxels above the datum
     static uint64_t editKey(int64_t ci, int64_t cj) { return uint64_t(uint32_t(int32_t(ci))) << 32 | uint64_t(uint32_t(int32_t(cj))); }
+    // AN EDIT'S VALUE: the column's new top in bits 0..23, and two marks over it (user 2026-10-15: "the hoe is not
+    // working now, it should be tilling dirt like it was in the past ... make sure Im able to place seeds where the
+    // tilled dirt is") -- bit 24 TILLED (the hoe turned it: one voxel down, turned earth, no grass), bits 25..26 a
+    // SEED lying on it (1..3, the held seeds' three greens). Every reader of the height masks kEditTop.
+    static constexpr int32_t kEditTop = 0x00FFFFFF, kEditTilled = 1 << 24;
+    static constexpr int kEditSeedShift = 25;
+    static int32_t editTop(int32_t v) { return v & kEditTop; }
     // A sphere of radiusVox round the LOCAL point p, out of the ground; the voxels taken
     size_t dig(const Vec3 &p, int radiusVox);
+    // ...THE HOE: a disc of radiusVox round p, each dry column's top voxel taken and the one under it turned earth --
+    // once (a turned column is not turned again). The columns turned.
+    size_t till(const Vec3 &p, int radiusVox);
+    // ...AND THE SEEDS: on the turned columns in a disc round p, three seeds (v1's three voxels, apart) -- refused
+    // whole when one there already holds a seed. The bed's columns, 0 for none / refused.
+    size_t plant(const Vec3 &p, int radiusVox, bool keep = false);
+    // ...AND TURNED EARTH GROWS BACK OVER after kTillSec (user 2026-10-15: "I want this back" -- v1.6's tillRevert):
+    // a column turned that long ago and not sown with water in reach (plant's `keep`) gets its old top back; a seed in
+    // it comes out (seedsBack: LOCAL points, one a bed) and its columns are named (keysBack: editKey) so the grass can
+    // stand there again. One compare while nothing is turned.
+    static constexpr double kTillSec = 45.0;
+    void tillRevert(std::vector<Vec3> *seedsBack, std::vector<uint64_t> *keysBack);
+    // is the LOCAL point's column turned earth?
+    bool tilledAt(float x, float z) const;
     // the lowest dug top in a WORLD rectangle (metres above the datum), +inf for none
     float editLowM(double x0, double z0, double x1, double z1) const;
     std::function<void(double, double, double, double)> onEdit;   // a dug WORLD rectangle (m): the ground mesh redoes its tiles
@@ -189,6 +216,18 @@ struct ClipGround {
     mutable std::mutex editMu_;                  // ...guards the hand-over to the worker (editsShared_)
     std::shared_ptr<const EditMap> editsShared_;
     std::vector<std::array<int64_t, 4>> editRects_;   // world level-0 column rects to rebuild, [x0, y0, x1, y1)
+    // a new snapshot handed over (dig, till, plant): the walk's, the worker's, the rect rebuilt, the mesh told
+    void publishEdits(std::shared_ptr<EditMap> m, int64_t i0, int64_t j0, int64_t i1, int64_t j1);
+    // EACH TURNED COLUMN'S RECORD, oldest first (tillRevert): what its edit was before (none: the ground's own), when
+    // it was turned (tillClockS), whether a watered sowing keeps it, whether it owes the bed's one seed back
+    struct TillRec {
+        uint64_t key = 0;
+        int32_t prev = 0;
+        bool hadPrev = false, keep = false, owed = false;
+        double t = 0.0;
+    };
+    std::vector<TillRec> tills_;
+    static double tillClockS();
     const EditMap *buildEdits_ = nullptr;        // the worker's, for the job it is building (texelAt)
   public:
     bool built[kLevels] = {};
@@ -387,6 +426,20 @@ struct ClipGround {
         double ms = 0.0;
     };
     void build(Job &j);                   // on the worker: the strip, its mips, the rectangles
+    // A WHOLE LEVEL'S INPUTS, read ahead (start: every level's at once -- the boot pass 2026-10-14): the tiles, the
+    // rocks, the shore, the bed and the far forest over its square; build(j, &p) takes them instead of reading its own
+    struct Prep {
+        DemTiles::View view;
+        RockTiles::View rv;
+        Shore shore;
+        std::vector<uint8_t> canopy;
+        bool ok = false;
+    };
+    Prep prepLevel(int k, int64_t ci, int64_t cj);
+    std::future<std::vector<Job>> startJobs_;          // beginStart's levels, built
+    std::chrono::steady_clock::time_point startT0_;
+    Vec3 startEye_;
+    void build(Job &j, Prep *pre);
     void upload(Falcor::RenderContext *ctx, const Job &j);
     bool wantCorner(int k, const Vec3 &eye, int64_t *ci, int64_t *cj) const;
     void workerLoop();

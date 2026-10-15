@@ -751,6 +751,8 @@ int HeldItem::model() const {
         const size_t i = size_t(1 + t.reloadFrames + mini(t.fireFrames - 1, int(k * float(t.fireFrames))));
         return t.models[i < t.models.size() ? i : 0];
     }
+    if (t.loopFrames > 1 && t.loopFrameMs > 0.0f)   // (the campfire's flame)
+        return t.models[size_t(int64_t(nowMs_ / double(t.loopFrameMs)) % int64_t(t.loopFrames)) % t.models.size()];
     if (!t.bow || bowFrames_ <= 0) return t.models[0];
 
     int f = 0;

@@ -115,6 +115,8 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // ray sees the ground; every bounce and shadow ray passes through it)
     // ...EXCEPT UNDER A LAKE: the mesh lies on the water's surface there (groundUnderWater),
     // so a ray refracted into the water would meet the lid and never the bed
+    // (NOT ABOVE THE QUERY, AND NOT MASKING THE GROUND OUT OF IT: that exact change crashed the NVIDIA driver on frame 1
+    //  of every launch that loaded the cached shader -- 2026-10-13, and again 2026-10-14. See nvidia-dxcache-full-crash.)
     float wTop;
     const bool wetStart = mask != MASK_WORLD && groundMeshOn() && groundUnderWater(o, wTop, /*waves=*/true);
     if (!walkedFirst && groundOn() && (mask & MASK_WORLD) != 0u && !(gClip1.w > 1.5f && mask != MASK_WORLD) &&
@@ -126,7 +128,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // instead. Under water the columns walk on to the bed (60 m) past a mesh hit.
         const bool lidHit = wetStart && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT &&
                             gInstances[q.CommittedInstanceID()].kind == KIND_GROUNDLOD;
-        const float tB = (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && !lidHit) ? q.CommittedRayT() : INF;
+        float tB = (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && !lidHit) ? q.CommittedRayT() : INF;
         float tg;
         float3 ng;
         int2 cg;
@@ -135,6 +137,25 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // (...and a ray from under water is, for a bed seen through the surface, the camera's eye: the bounce's
         // coarse cone and jump walked the bed in steps -- a lattice of light lines where the lid used to stop it)
         const bool wetSharp = wetStart && gSharpUnderwater;
+        // ...AND WHAT STANDS UNDER THE LID (user 2026-10-14: "the seaweed isnt showing through still"): the query's
+        // nearest hit WAS the lid, so the seaweed, reeds and rocks below it were never reported -- the walk found the bed
+        // behind them. The same query object goes again from the lid on, the world's instances only, as far as the walk
+        // goes; the lid is kept for a ray that finds nothing there either. (A SECOND trace after the first, the first
+        // untouched -- not the reorder that crashed the driver.)
+        uint lidTri = 0u, lidPrim = 0u;
+        float lidT = INF;
+        if (lidHit)
+        {
+            lidT = q.CommittedRayT();
+            lidTri = gInstances[q.CommittedInstanceID()].triOffset;
+            lidPrim = q.CommittedPrimitiveIndex();
+            RayDesc past = ray;
+            past.TMin = lidT;
+            past.TMax = wetSharp ? 60.0f : 20.0f;
+            q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, MASK_WORLD, past);
+            q.Proceed();
+            if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) tB = q.CommittedRayT();
+        }
         const float cone = (mask == MASK_WORLD || wetSharp) ? groundConeCamera() : groundConeBounce();
         // A BOUNCE sees the ground coarser with distance and not past kBounceGroundM
         // (2026-10-10, step 2: the bounce rays' walk was most of the trace); the
@@ -154,6 +175,8 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         gWalkCamRay = camRay;   // (see gWalkCamRay: the waves are the camera's alone)
         if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, (camRay || wetSharp) ? camJump : kBounceJump))
             return groundHit(o, d, tg, ng, cg, lg, h);
+        if (lidHit && q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            return groundLodHit(o, d, lidT, lidTri, lidPrim, h);
         // PAST THE CAMERA'S COLUMNS, THE MESH (V2_CAM_SOFT_M): one hardware query for the far ground
         if (camSoft < tB)
         {
@@ -500,7 +523,10 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // holds its own shade (255,202,96) at the spark's slot, which differs from
     // the place's entry, so a colour test put the spark out as well. The flyer
     // band keeps the id test it had before 2026-10-04; scenery never glows.
-    h.noEmit = inst.kind != KIND_FLYER;
+    // ...AND THE HAND'S, where the colour is the place's (user 2026-10-15: "make sure its using the right spark voxels
+    // while in the players hand"): a held campfire's or torch's flame is forced to the spark's id (forceModelColour) and
+    // was drawn lit, never glowing -- the hand was "scenery" here. Its own private colours still never glow.
+    h.noEmit = !(inst.kind == KIND_FLYER || (inst.kind == KIND_HELD && !h.privateColour));
     const V6Material L = gMaterials[matBase + shade];
     h.mtl = shade;
     h.mat.type = MAT_OPAQUE;

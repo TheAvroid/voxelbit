@@ -495,7 +495,7 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     if (editsMain_ && !editsMain_->empty() && wv == 0) {
         const int64_t ci = int64_t(i) + std::llround(originX / kCell0), cj = int64_t(j) + std::llround(originZ / kCell0);
         const auto it = editsMain_->find(editKey(ci, cj));
-        if (it != editsMain_->end()) *top = std::min(*top, int(it->second));
+        if (it != editsMain_->end()) *top = std::min(*top, int(editTop(it->second)));
     }
 }
 
@@ -520,25 +520,143 @@ size_t ClipGround::dig(const Vec3 &p, int radiusVox) {
             // it the dig would leave a hole inside the column, which a column cannot hold
             if (top <= bottom || double(top) > cy + h + 1.0) continue;
             removed += size_t(top - bottom);
-            (*m)[editKey(oi + li + di, oj + lj + dj)] = int32_t(bottom);
+            (*m)[editKey(oi + li + di, oj + lj + dj)] = int32_t(bottom);   // (a dig through turned earth un-turns it)
         }
     if (!removed) return 0;
+    publishEdits(m, oi + li - r, oj + lj - r, oi + li + r + 1, oj + lj + r + 1);
+    return removed;
+}
+
+void ClipGround::publishEdits(std::shared_ptr<EditMap> m, int64_t i0, int64_t j0, int64_t i1, int64_t j1) {
     editsMain_ = m;
     {
         std::lock_guard<std::mutex> l(editMu_);
         editsShared_ = m;
-        editRects_.push_back({oi + li - r, oj + lj - r, oi + li + r + 1, oj + lj + r + 1});
+        editRects_.push_back({i0, j0, i1, j1});
     }
-    if (onEdit)
-        onEdit(double(oi + li - r) * kCell0, double(oj + lj - r) * kCell0, double(oi + li + r + 1) * kCell0,
-               double(oj + lj + r + 1) * kCell0);
-    return removed;
+    if (onEdit) onEdit(double(i0) * kCell0, double(j0) * kCell0, double(i1) * kCell0, double(j1) * kCell0);
+}
+
+// THE HOE (v1.6's World::till, on the streamed ground): v1 took the surface voxel and turned the one under it -- here
+// the column drops one and is marked turned (kEditTilled); texelAt draws it as turned earth with no grass on it
+size_t ClipGround::till(const Vec3 &p, int radiusVox) {
+    if (!ok || radiusVox <= 0) return 0;
+    const int64_t oi = std::llround(originX / kCell0), oj = std::llround(originZ / kCell0);
+    const int li = int(std::floor(p.x / kCell0)), lj = int(std::floor(p.z / kCell0));
+    const int r = radiusVox;
+    auto m = editsMain_ ? std::make_shared<EditMap>(*editsMain_) : std::make_shared<EditMap>();
+    size_t turned = 0;
+    for (int dj = -r; dj <= r; ++dj)
+        for (int di = -r; di <= r; ++di) {
+            if (di * di + dj * dj > r * r) continue;
+            const uint64_t key = editKey(oi + li + di, oj + lj + dj);
+            const auto it = m->find(key);
+            if (it != m->end() && (it->second & kEditTilled)) continue;   // ONE LAYER ONLY: turned is not turned again
+            int top = 0, water = 0;
+            nearColumn(li + di, lj + dj, &top, &water, /*bodies=*/false);
+            if (water > 0 || top < 2) continue;   // a lake is not a seed bed
+            // (on a boulder's top -- the walk's ground there is the stone -- nothing turns)
+            int withBody = 0, w2 = 0;
+            nearColumn(li + di, lj + dj, &withBody, &w2, /*bodies=*/true);
+            if (withBody > top) continue;
+            TillRec rec;
+            rec.key = key, rec.t = tillClockS();
+            if (it != m->end()) rec.prev = it->second, rec.hadPrev = true;
+            tills_.push_back(rec);
+            (*m)[key] = int32_t(top - 1) | kEditTilled;
+            ++turned;
+        }
+    if (!turned) return 0;
+    publishEdits(m, oi + li - r, oj + lj - r, oi + li + r + 1, oj + lj + r + 1);
+    return turned;
+}
+
+// THE SEEDS (v1.6's World::plantAt): THREE seeds on the bed, a quarter, a half and three quarters of the way through
+// its columns in scan order (spread, not piled), each a different one of the held model's greens -- found first,
+// written after, so a bed is sown whole or not at all
+double ClipGround::tillClockS() {
+    static const auto t0 = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+}
+
+size_t ClipGround::plant(const Vec3 &p, int radiusVox, bool keep) {
+    if (!ok || radiusVox <= 0 || !editsMain_) return 0;
+    const int64_t oi = std::llround(originX / kCell0), oj = std::llround(originZ / kCell0);
+    const int li = int(std::floor(p.x / kCell0)), lj = int(std::floor(p.z / kCell0));
+    const int r = radiusVox;
+    std::vector<uint64_t> bed;
+    for (int dj = -r; dj <= r; ++dj)
+        for (int di = -r; di <= r; ++di) {
+            if (di * di + dj * dj > r * r) continue;
+            const uint64_t key = editKey(oi + li + di, oj + lj + dj);
+            const auto it = editsMain_->find(key);
+            if (it == editsMain_->end() || !(it->second & kEditTilled)) continue;
+            if ((it->second >> kEditSeedShift) & 3) return 0;   // ALREADY SOWN IS NOT SOWN AGAIN
+            bed.push_back(key);
+        }
+    if (bed.empty()) return 0;
+    auto m = std::make_shared<EditMap>(*editsMain_);
+    for (int k = 1; k <= 3; ++k) {
+        const uint64_t key = bed[(bed.size() * size_t(k)) / 4u % bed.size()];
+        (*m)[key] = ((*m)[key] & ~(3 << kEditSeedShift)) | (k << kEditSeedShift);
+        if (k == 1)   // (the bed's one seed owed back if it grows over)
+            for (TillRec &tr : tills_)
+                if (tr.key == key) tr.owed = true;
+    }
+    // WATER IN REACH KEEPS THE BED (v1.6: "a planted bed does not grow back")
+    if (keep)
+        for (TillRec &tr : tills_)
+            if (std::find(bed.begin(), bed.end(), tr.key) != bed.end()) tr.keep = true;
+    publishEdits(m, oi + li - r, oj + lj - r, oi + li + r + 1, oj + lj + r + 1);
+    return bed.size();
+}
+
+void ClipGround::tillRevert(std::vector<Vec3> *seedsBack, std::vector<uint64_t> *keysBack) {
+    if (tills_.empty() || !editsMain_) return;
+    const double now = tillClockS();
+    if (tills_.front().t + kTillSec > now) return;
+    const int64_t oi = std::llround(originX / kCell0), oj = std::llround(originZ / kCell0);
+    auto m = std::make_shared<EditMap>(*editsMain_);
+    int64_t i0 = INT64_MAX, j0 = INT64_MAX, i1 = INT64_MIN, j1 = INT64_MIN;
+    size_t n = 0, back = 0;
+    while (n < tills_.size() && tills_[n].t + kTillSec <= now) {
+        const TillRec r = tills_[n++];
+        if (r.keep) continue;
+        const auto it = m->find(r.key);
+        if (it == m->end() || !(it->second & kEditTilled)) continue;   // dug since: the dig's ground stands
+        const int64_t ci = int64_t(int32_t(uint32_t(r.key >> 32))), cj = int64_t(int32_t(uint32_t(r.key)));
+        if (r.owed && seedsBack)   // the seed that did not take comes back out, over the bed
+            seedsBack->push_back(Vec3(float(double(ci - oi) + 0.5) * kCell0, datumY + float(editTop(it->second) + 1) * kCell0,
+                                      float(double(cj - oj) + 0.5) * kCell0));
+        if (r.hadPrev) it->second = r.prev;
+        else m->erase(it);
+        if (keysBack) keysBack->push_back(r.key);
+        i0 = std::min(i0, ci), j0 = std::min(j0, cj), i1 = std::max(i1, ci + 1), j1 = std::max(j1, cj + 1);
+        ++back;
+    }
+    tills_.erase(tills_.begin(), tills_.begin() + std::ptrdiff_t(n));
+    if (back) publishEdits(m, i0, j0, i1, j1);
+}
+
+bool ClipGround::tilledAt(float x, float z) const {
+    if (!ok || !editsMain_) return false;
+    const int64_t ci = int64_t(std::floor(x / kCell0)) + std::llround(originX / kCell0);
+    const int64_t cj = int64_t(std::floor(z / kCell0)) + std::llround(originZ / kCell0);
+    const auto it = editsMain_->find(editKey(ci, cj));
+    return it != editsMain_->end() && (it->second & kEditTilled);
 }
 
 void ClipGround::restoreEdits(EditMap &&em) {
     if (em.empty()) return;
     auto m = std::make_shared<EditMap>(std::move(em));
     std::set<std::pair<int64_t, int64_t>> tiles;   // 256-column tiles touched
+    // (turned, unsown earth from the last session grows back kTillSec after this one starts; sown stays)
+    for (const auto &kv : *m)
+        if ((kv.second & kEditTilled) && !((kv.second >> kEditSeedShift) & 3)) {
+            TillRec r;
+            r.key = kv.first, r.t = tillClockS();
+            tills_.push_back(r);
+        }
     for (const auto &kv : *m) {
         const int64_t ci = int64_t(int32_t(uint32_t(kv.first >> 32))), cj = int64_t(int32_t(uint32_t(kv.first)));
         tiles.insert({ci >> 8, cj >> 8});
@@ -568,13 +686,13 @@ float ClipGround::editLowM(double x0, double z0, double x1, double z1) const {
     if ((i1 - i0 + 1) * (j1 - j0 + 1) > int64_t(m->size())) {   // few edits, a big box: walk the edits
         for (const auto &kv : *m) {
             const int64_t ci = int64_t(int32_t(uint32_t(kv.first >> 32))), cj = int64_t(int32_t(uint32_t(kv.first)));
-            if (ci >= i0 && ci <= i1 && cj >= j0 && cj <= j1) lo = std::min(lo, float(kv.second) * kCell0);
+            if (ci >= i0 && ci <= i1 && cj >= j0 && cj <= j1) lo = std::min(lo, float(editTop(kv.second)) * kCell0);
         }
     } else {
         for (int64_t cj = j0; cj <= j1; ++cj)
             for (int64_t ci = i0; ci <= i1; ++ci) {
                 const auto it = m->find(editKey(ci, cj));
-                if (it != m->end()) lo = std::min(lo, float(it->second) * kCell0);
+                if (it != m->end()) lo = std::min(lo, float(editTop(it->second)) * kCell0);
             }
     }
     return lo;
@@ -1000,9 +1118,13 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         top += long(snowVox);
     }
     // WHAT WAS DUG (level 0 only: a dig is a few columns, which the coarser levels do not resolve)
+    int32_t editMark = 0;   // kEditTilled and the seed over it (ClipGround::till / plant)
     if (k == 0 && edits && buildEdits_ && water == 0) {
         const auto it = buildEdits_->find(editKey(ci, cj));
-        if (it != buildEdits_->end()) top = std::min(top, long(it->second));
+        if (it != buildEdits_->end()) {
+            top = std::min(top, long(editTop(it->second)));
+            editMark = it->second & ~kEditTop;
+        }
     }
     const uint32_t H = uint32_t(std::clamp(top, 0L, 65535L));
     uint32_t fam = Soil;
@@ -1186,6 +1308,12 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // A WATER COLUMN: family 7, a 13-bit depth (see texelTop), the bed's own family lost
     // (a lake's bed is sand)
     if (water > 0) return H | (((water >> 10) & 7u) << 16) | (kWaterFam << 19) | ((water & 1023u) << 22);
+    // TURNED EARTH (the hoe, ClipGround::till): soil, no blade, stone, bump or snow on it -- bit 25 says turned
+    // (TraceGround.slang draws it v1's tilled brown), 26..27 a seed lying on it, one voxel over the bed
+    if (editMark & kEditTilled) {
+        const uint32_t seed = uint32_t(editMark >> kEditSeedShift) & 3u;
+        return std::min(H + (seed ? 1u : 0u), 65535u) | (uint32_t(Soil) << 19) | (1u << 25) | (seed << 26) | (photo << 29);
+    }
     // A SNOW COLUMN (bit 24, texelSnow): white all through (TraceGround.slang), no blade, stone or bump --
     // its family rock, so nothing that reads the family grows on it; one dug to the ground shows the ground
     if (snowVox > 0 && long(H) > bareTop)
@@ -1358,7 +1486,21 @@ struct WRect {   // a rectangle of WORLD columns (or world blocks, at a mip), ha
 // time or after a jump), into the mirror; every mip block over them refreshed
 // from the mirror's finer level; and the changed rectangles, split where the
 // slice wraps, copied out for the main thread to send.
-void ClipGround::build(Job &j) {
+void ClipGround::build(Job &j) { build(j, nullptr); }
+
+ClipGround::Prep ClipGround::prepLevel(int k, int64_t ci, int64_t cj) {
+    Prep p;
+    const int64_t x0 = ci, y0 = cj, x1 = ci + kN, y1 = cj + kN;   // (a whole level: build's own first rectangle)
+    p.view = viewFor(k, x0, y0, x1, y1);
+    p.rv = rockViewFor(k, x0, y0, x1, y1);
+    p.shore = shoreOf(p.view);
+    if (p.shore.any) p.shore.bed = bedViewFor(k, x0, y0, x1, y1);
+    canopyOf(k, x0, y0, x1, y1, &p.canopy);
+    p.ok = true;
+    return p;
+}
+
+void ClipGround::build(Job &j, Prep *pre) {
     const auto t0 = std::chrono::steady_clock::now();
     const int k = j.level;
     std::vector<uint32_t> &mir = mirror_[k];
@@ -1388,14 +1530,23 @@ void ClipGround::build(Job &j) {
     viewMs_ = texMs_ = mipMs_ = 0.0;
     for (const WRect &r : changed) {
         const auto tv = std::chrono::steady_clock::now();
-        const DemTiles::View view = viewFor(k, r.x0, r.y0, r.x1, r.y1);   // the tiles it reads, pinned
-        const RockTiles::View rv = rockViewFor(k, r.x0, r.y0, r.x1, r.y1);
-        const RockTiles::View *rp = rv.any ? &rv : nullptr;
-        Shore shore = shoreOf(view);
-        if (shore.any) shore.bed = bedViewFor(k, r.x0, r.y0, r.x1, r.y1);
+        // ...READ AHEAD when the caller has (a whole level's square, start's): the same inputs, already in hand
+        const bool usePre = pre && pre->ok && changed.size() == 1 && r.x0 == j.ci && r.y0 == j.cj && r.x1 == j.ci + kN &&
+                            r.y1 == j.cj + kN;
+        Prep own;
+        if (!usePre) {   // (its own rectangle, as ever -- a strip as it streams, or a square)
+            own.view = viewFor(k, r.x0, r.y0, r.x1, r.y1);
+            own.rv = rockViewFor(k, r.x0, r.y0, r.x1, r.y1);
+            own.shore = shoreOf(own.view);
+            if (own.shore.any) own.shore.bed = bedViewFor(k, r.x0, r.y0, r.x1, r.y1);
+            canopyOf(k, r.x0, r.y0, r.x1, r.y1, &own.canopy);
+        }
+        Prep &in = usePre ? *pre : own;
+        const DemTiles::View &view = in.view;   // the tiles it reads, pinned
+        const RockTiles::View *rp = in.rv.any ? &in.rv : nullptr;
+        Shore &shore = in.shore;
         // THE FAR FOREST over it (levels kCanopyLevel and out), one byte a column
-        std::vector<uint8_t> canopy;
-        canopyOf(k, r.x0, r.y0, r.x1, r.y1, &canopy);
+        const std::vector<uint8_t> &canopy = in.canopy;
         const size_t cw = size_t(r.x1 - r.x0);
         const auto tg = std::chrono::steady_clock::now();
         viewMs_ += std::chrono::duration<double, std::milli>(tg - tv).count();
@@ -1640,6 +1791,11 @@ bool ClipGround::wantCorner(int k, const Vec3 &eye, int64_t *ci, int64_t *cj) co
 }
 
 void ClipGround::start(const Falcor::ref<Falcor::Device> &device, Falcor::RenderContext *ctx, const Vec3 &eye) {
+    beginStart(device, eye);
+    finishStart(ctx);
+}
+
+void ClipGround::beginStart(const Falcor::ref<Falcor::Device> &device, const Vec3 &eye) {
     if (!ok) return;
     tex = device->createTexture2D(kN, kN, Falcor::ResourceFormat::R32Uint, kLevels, kMips, nullptr,
                                   Falcor::ResourceBindFlags::ShaderResource);
@@ -1652,14 +1808,35 @@ void ClipGround::start(const Falcor::ref<Falcor::Device> &device, Falcor::Render
     {
         pinNear(originX + eye.x, originZ + eye.z);
     }
-    // EVERY LEVEL BEFORE THE FIRST FRAME
-    const auto t0 = std::chrono::steady_clock::now();
-    for (int k = 0; k < kLevels; ++k) {
-        Job j;
-        j.level = k;
-        wantCorner(k, eye, &j.ci, &j.cj);
-        build(j);
-        upload(ctx, j);
+    // EVERY LEVEL BEFORE THE FIRST FRAME -- each level's inputs read on a task of its own, all at once (the boot pass,
+    // 2026-10-14: the tiles, the shore and the bed were 3.0 of the 4.4 s, one level after another on one core), the
+    // columns filled level by level as they arrive (build's own threads) -- all of it on a task, while the load does
+    // other work; finishStart uploads them in order
+    startT0_ = std::chrono::steady_clock::now();
+    startEye_ = eye;
+    startJobs_ = std::async(std::launch::async, [this, eye] {
+        std::vector<Job> jobs(kLevels);
+        std::future<Prep> preps[kLevels];
+        for (int k = 0; k < kLevels; ++k) {
+            jobs[size_t(k)].level = k;
+            wantCorner(k, eye, &jobs[size_t(k)].ci, &jobs[size_t(k)].cj);
+            preps[k] = std::async(std::launch::async, [this, k, ci = jobs[size_t(k)].ci, cj = jobs[size_t(k)].cj] { return prepLevel(k, ci, cj); });
+        }
+        for (int k = 0; k < kLevels; ++k) {
+            Prep p = preps[k].get();
+            build(jobs[size_t(k)], &p);
+        }
+        return jobs;
+    });
+}
+
+void ClipGround::finishStart(Falcor::RenderContext *ctx) {
+    if (!ok || !startJobs_.valid()) return;
+    const auto t0 = startT0_;
+    const Vec3 eye = startEye_;
+    {
+        std::vector<Job> jobs = startJobs_.get();
+        for (Job &j : jobs) upload(ctx, j);
     }
     std::printf("  clip     %d levels built in %.2f s (tallest %.1f m); then %d-column steps, the strip only\n",
                 kLevels, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), maxH * kCell0,

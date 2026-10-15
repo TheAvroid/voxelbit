@@ -109,14 +109,10 @@ def tile_index():
                     x, y = ll2utm(la, lo)
                     xs.append(x), ys.append(y)
             idx[t] = (os.path.join(d, 'laz', t), name, min(xs), max(xs), min(ys), max(ys), int(it.get('sizeInBytes') or 0))
-    # ONE PROJECT A PLACE: a D23 tile whose middle B22 also covers is not taken
-    b22 = [(v[2], v[3], v[4], v[5]) for v in idx.values() if v[1] == 'CA_SierraNevada_B22']
-    for t, v in list(idx.items()):
-        if v[1] == 'CA_SierraNevada_B22':
-            continue
-        mx, my = (v[2] + v[3]) / 2, (v[4] + v[5]) / 2
-        if any(a <= mx <= b and c <= my <= d for a, b, c, d in b22):
-            del idx[t]
+    # ONE PROJECT A PLACE -- PER 1 m CELL, NOT PER TILE (2026-10-14, user: "there seems to be missing lidar data here",
+    # a bare slope of Mt Rose): a D23 tile whose middle a B22 tile's BOX covered was dropped, but B22's 11SKD4847 is half
+    # flown -- its box covers a hole. Every D23 tile is taken now, and lpc2trees --fill-tag lets it fill only the cells
+    # B22 left with no return at all (where B22 flew, B22 alone, as before).
     return idx
 
 
@@ -172,7 +168,7 @@ def bake_window(i, j, ce, cn, tiles, idx):
     env = dict(os.environ)
     env['PATH'] = 'C:/msys64/mingw64/bin;' + env.get('PATH', '')
     base = [os.path.join(TOOLS, 'lpc2trees.exe'), os.path.join(wd, 'laz'), os.path.join(wd, 'blk'), '%.6f' % lat, '%.6f' % lon, str(size)]
-    tail = ['--src', 'utm', '--utm-block', str(int(e0w)), str(int(n1w)), '--utm-zone', '10', '--work', wd, '--force']   # (the block is zone 10 everywhere: lpc2trees gUtmZone)
+    tail = ['--src', 'utm', '--utm-block', str(int(e0w)), str(int(n1w)), '--utm-zone', '10', '--fill-tag', 'NV_USFSR4_D23', '--work', wd, '--force']   # (the block is zone 10 everywhere: lpc2trees gUtmZone)
     ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
     for lay, out, extra in (('trees', 'trees.vbtrees', []),
                             ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs']),

@@ -3488,6 +3488,8 @@ class World {
     int addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, int *sy, int *sz,
                       bool keepVoxels = false, int matchTol = kLifeMatch,
                       bool avoidFoliage = true);
+    // ...ITS COLOURS ONLY, claimed ahead of it in the palette (addFlyerModel's first pass -- see world_held.cpp)
+    void premintFlyerColours(const VoxModel &mo, int matchTol = kLifeMatch, bool avoidFoliage = true);
     // -- A RUN OF MODELS ON EVERY CORE (the boot pass, 2026-10-11) -------------
     // Between these two, addFlyerModel only takes each model's colours -- in order, so every id
     // is the one it always was -- and hands back the index it WILL have; its whole-world voxels
@@ -9353,6 +9355,10 @@ class World {
     void setGroundBand(const std::vector<GroundInst> &band);
     // THE STREAMED GROUND'S DIG (ClipGround::dig, set by the app): World::dig asks it
     std::function<size_t(const Vec3 &, int)> groundDig;
+    // ...ITS HOE AND ITS SEEDS (ClipGround::till / plant): World::till and World::plantAt ask them
+    std::function<size_t(const Vec3 &, int)> groundTill;
+    std::function<size_t(const Vec3 &, int, bool)> groundPlant;
+    std::function<void(std::vector<Vec3> *)> groundTillRevert;   // ClipGround::tillRevert (and the grass back)
     size_t treeInstances() const { return treeDrawn_; }
     void beginPrime(Vec3 camPos) {
         primingBlocking_ = true;
@@ -9510,6 +9516,7 @@ class World {
     };
     bool flyerDefer_ = false;
     std::unordered_map<const VoxModel *, VoxAsset> flyerPre_;
+    std::unordered_map<const VoxModel *, std::vector<uint32_t>> flyerPreCount_;   // ...and each one's colour count
     std::vector<PendingFlyer> flyerPending_;
     int finishFlyer(VoxAsset &a, const VoxMesh &mesh, std::vector<std::pair<uint8_t, MaterialLook>> &&priv, bool keepVoxels,
                     const std::string &what, const std::vector<uint8_t> &ids);

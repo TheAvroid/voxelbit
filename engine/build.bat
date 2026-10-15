@@ -240,6 +240,12 @@ if errorlevel 1 (
   echo     If the link failed, close any running v1.exe and build again.
   exit /b 1
 )
+REM ...AND THE PRE-LAUNCH LOADING SCREEN beside it (src/platform/splash_host.cpp -- run.bat shows it while it builds).
+REM Not fatal: a game without it still starts, run.bat just shows nothing while it builds.
+if /i not "%LIVE%"=="ON" (
+  "%CMAKE%" --build "%OUT%" --config %CONFIG% --target voxelbit-splash
+  if errorlevel 1 echo v1: the pre-launch loading screen did not build -- the game is fine
+)
 
 REM --- ...AND SAY WHEN THE EXE WAS WRITTEN ------------------------------------
 REM

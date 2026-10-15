@@ -572,16 +572,19 @@ std::string ForestApp::runCommand(std::string line) {
         } else {
             std::vector<Solid> sh;
             trees_.shrubsNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 40.0f, clip_.originX, clip_.originZ, &sh);
+            // (/shrubgo mush: a MUSHROOM instead -- the red and the brown are bushes to the swing too)
+            const bool mush = arg.rfind("mush", 0) == 0;
             std::vector<const Solid *> tall;
             for (const Solid &s : sh)
-                if (s.top - s.baseY >= 0.8f) tall.push_back(&s);   // (one that stands clear of the slope)
-            if (tall.empty()) return "shrubgo: no shrub 0.8 m+ within 40 m (/world shrubs?)";
+                if (mush ? trees_.isMushroomKind(s.modelIndex) : (s.top - s.baseY >= 0.8f && !trees_.isMushroomKind(s.modelIndex)))
+                    tall.push_back(&s);   // (a shrub that stands clear of the slope)
+            if (tall.empty()) return mush ? "shrubgo: no mushroom within 40 m" : "shrubgo: no shrub 0.8 m+ within 40 m (/world shrubs?)";
             const Vec3 me = player_.pos;
             std::sort(tall.begin(), tall.end(), [&](const Solid *a, const Solid *b) {
                 return (a->cx - me.x) * (a->cx - me.x) + (a->cz - me.z) * (a->cz - me.z) <
                        (b->cx - me.x) * (b->cx - me.x) + (b->cz - me.z) * (b->cz - me.z);
             });
-            const Solid &s = *tall[size_t(std::clamp(std::atoi(arg.c_str()), 0, int(tall.size()) - 1))];
+            const Solid &s = *tall[size_t(std::clamp(std::atoi(mush ? arg.c_str() + 4 : arg.c_str()), 0, int(tall.size()) - 1))];
             lastSlot = int(s.decorSlot);
             player_.placeOnGround(walkWorld(), s.cx + s.hx + 1.6f, s.cz);
             pos_ = player_.eyePosition();
@@ -613,11 +616,15 @@ std::string ForestApp::runCommand(std::string line) {
         std::vector<Solid> trunks;
         trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 30.0f, clip_.originX, clip_.originZ,
                           clip_.datumY, &trunks);
+        // (/chopgo small: the SMALLEST tree over 6 m instead -- a few swings fell it)
+        const bool smallest = arg == "small";   // (not `small`: rpcndr.h defines it as char)
         const Solid *best = nullptr;
         for (const Solid &t : trunks)
-            if (t.ownerChunk == World::kStreamTreeOwner && (!best || t.vsy > best->vsy)) best = &t;
+            if (t.ownerChunk == World::kStreamTreeOwner && (smallest ? t.vsy >= 60 && (!best || t.vsy < best->vsy) : (!best || t.vsy > best->vsy)))
+                best = &t;
         if (!best) return "chopgo: no tree within 30 m";
         const Solid &t = *best;
+        chopAtX_ = clip_.originX + t.cx, chopAtZ_ = clip_.originZ + t.cz, chopAt_ = true;
         player_.placeOnGround(walkWorld(), t.cx + t.hx + 1.1f, t.cz);
         pos_ = player_.eyePosition();
         const float dx = t.cx - pos_.x, dz = t.cz - pos_.z, aimY = pos_.y - 0.3f;
@@ -629,6 +636,15 @@ std::string ForestApp::runCommand(std::string line) {
         std::printf("v2: %s%c", buf, 10);
         std::fflush(stdout);
         return buf;
+    }
+    // /standing: the tree slots drawn on /chopgo's tree's spot now (user 2026-10-14: "a tree falling, creating a copy of
+    // itself and breaking into chunks while a copy stays behind") -- the whole tree, its carved copy, a kit's base
+    if (verb == "standing") {
+        if (!clip_.ok || !chopAt_) return "standing: /chopgo first";
+        const std::string st = "standing: " + trees_.drawnNear(chopAtX_, chopAtZ_, 1.5f);
+        std::printf("v2: %s%c", st.c_str(), 10);
+        std::fflush(stdout);
+        return st;
     }
     // /campfire: a campfire handed over and set down 2.5 m ahead, as a right click with it in hand does (the test's hand)
     if (verb == "campfire") {
@@ -642,6 +658,37 @@ std::string ForestApp::runCommand(std::string line) {
         const bool ok = placeCampfire();
         return ok ? "campfire: set down -- " + std::to_string(campfires_.size()) + " burning" : std::string("campfire: refused");
     }
+    // /steakfire: a raw steak handed over and laid on the campfire under the crosshair (the right click); /campfireup:
+    // the left click that picks the campfire back up
+    if (verb == "steakfire") {
+        if (steakTool_ < 0) return "steakfire: no steak item loaded";
+        held_.give(steakTool_);
+        held_.select(steakTool_);
+        const bool ok = placeSteakOnFire();
+        rmbUsed_ = false;
+        return ok ? std::string("steakfire: done") : std::string("steakfire: no campfire under the crosshair");
+    }
+    // /till: the stone hoe handed over, a swing at the ground 1.5 m ahead (the swing's ray, then tillGround); /sow: the
+    // seeds' right click on what the crosshair is on
+    if (verb == "till") {
+        int t = -1;
+        for (int i = 0; i < held_.count(); ++i)
+            if (held_.tool(i).takes == Takes::Earth) t = i;
+        if (t < 0) return "till: no hoe loaded";
+        held_.give(t);
+        held_.select(t);
+        pitch_ = -40.0f;
+        lastSwing_ = swingRay(wideWalkWorld(8.0f), player_.eyePosition(), forward());
+        const bool ok = tillGround();
+        return ok ? "till: turned " + std::to_string(clip_.tilledAt(lastSwing_.point.x, lastSwing_.point.z)) : std::string("till: nothing turned");
+    }
+    if (verb == "sow") {
+        if (seedsTool_ < 0) return "sow: no seeds loaded";
+        held_.give(seedsTool_);
+        held_.select(seedsTool_);
+        return plantSeed() ? std::string("sow: planted") : std::string("sow: refused");
+    }
+    if (verb == "campfireup") return pickUpCampfire() ? std::string("campfireup: done") : std::string("campfireup: no campfire under the crosshair");
     // /fellall: ONE TREE OF EVERY KIND within 120 m, its TRUNK sawn through 1 m up (a 0.6 m disc round its middle, three
     // rows -- what a run of blows at the bole does), then the fell question asked (user 2026-10-13: "this tree is clearly
     // cut in half, but is not falling down ... it looks like its a certain type of tree that doesnt fall"). With

@@ -847,6 +847,22 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             L.translucency = 0.15f;
         }
     }
+    // TURNED EARTH (ClipGround::till, user 2026-10-15: the hoe "should be tilling dirt like it was in the past"): bit 25
+    // of a dry column -- v1's tilled brown (mat::TILLED, linear 0.30 0.17 0.07), a shade a voxel and darker in every
+    // other row, the furrows; and bits 26..27 a SEED on it, its top voxel one of the held seeds' three greens (mat::SEED_0)
+    if (!gTexWet(hv0) && !canopyCol && ((hv0 >> 25) & 1u) != 0u)
+    {
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vj = frac(sin(dot(float3(vc), float3(61.13f, 17.91f, 29.37f))) * 43758.5453f);
+        float3 a = float3(0.30f, 0.17f, 0.07f) * (0.82f + 0.3f * vj) * ((vc.z & 1) != 0 ? 0.78f : 1.0f);
+        const uint seed = (hv0 >> 26) & 3u;
+        const float row = floor((pv.y - gClip0.x) / gClipLevel[0].y);
+        if (seed != 0u && row >= float(hv0 & 0xFFFFu) - 1.0f)
+            a = seed == 1u ? float3(0.407f, 1.0f, 0.072f) : seed == 2u ? float3(0.156f, 1.0f, 0.089f) : float3(0.087f, 1.0f, 0.191f);
+        L.albedo = a;
+        L.roughness = seed != 0u ? 0.92f : 0.98f;
+        L.translucency = 0.0f;
+    }
     // THE PEAKS' SNOW (gTexSnow): v1.6's matte white (mat::SNOW_0..2, voxelworld.h), one of its three a voxel
     // -- taken down to late-season snow (~0.8: v1.6's 0.93 blew the summit out to one flat sheet) and
     // mottled over ~6 m, the sun-crust brighter than the older, dustier pack, so a slope reads its shape
@@ -882,6 +898,13 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     if (wv != 0u && abs(n.y) > 0.5f && h.p.y > gClip0.x + (float(hv0 & 0xFFFFu) + 0.5f) * gClipLevel[0].y)
     {
         h.waterTop = h.p.y;
+#if V2_SMOOTH_WATER
+        // THE STILL LINE, NOT THE WAVE (user 2026-10-14: "the seaweed isnt showing through still"): the tracer pushes the
+        // refracted ray under this before it goes on, and at a crest's own height the ray started OVER the ground mesh's
+        // lid (the hydro-flattened surface) -- the lid was the structure's nearest hit, ignored, and the seaweed under it
+        // never reported: seen by a diver, invisible from above
+        if (gClip9.x > 0.5f) h.waterTop = gClip0.x + float((hv0 & 0xFFFFu) + wv) * gClipLevel[0].y;
+#endif
         h.mat.type = MAT_DIELECTRIC;
         h.mat.ior = 1.333f;
         h.mat.roughness = 0.0f;

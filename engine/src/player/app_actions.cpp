@@ -272,7 +272,9 @@ bool ForestApp::plantSeed() {
     // TILLED ONLY, NOT SEEDED. A bed that already has a seed in it is not
     // a bed to put a second one in -- and saying so here is what stops a
     // held stack draining into one square metre of dirt.
-    if (!aim.hit || aim.kind != Swing::Ground || aim.material != mat::TILLED) return false;
+    // (the streamed ground's turned earth is a mark on its column, not a material -- ClipGround::tilledAt)
+    if (!aim.hit || aim.kind != Swing::Ground) return false;
+    if (aim.material != mat::TILLED && !(clip_.ok && clip_.tilledAt(aim.point.x, aim.point.z))) return false;
 
     const bool wet = waterWithin(aim.point, kSeedWaterM);
     const size_t held = world_.plantAt(aim.point, kTillRadiusM, wet);
@@ -1419,6 +1421,10 @@ bool ForestApp::tillGround() {
     if (!lastSwing_.hit || lastSwing_.kind != Swing::Ground) return false;
     const size_t n = world_.till(lastSwing_.point, kTillRadiusM, simMs_ * 0.001);
     if (!n) return false;
+    // ...AND THE GRASS ON IT GOES NOW, not when the pool next re-picks (TreeStream::grassCut)
+    if (clip_.ok)
+        trees_.grassCut(world_, clip_.originX + double(lastSwing_.point.x), clip_.originZ + double(lastSwing_.point.z),
+                        kTillRadiusM + 0.08f);
     // THE SHOVEL'S DIRT TAKE (user 2026-09-24: "also when the hoe tills
     // dirt/grass as well") -- only once a column has turned, so a hoe on
     // ground it has already been over stays silent.

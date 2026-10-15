@@ -8,8 +8,13 @@
 #include "platform/splash.h"
 
 #include <cstdlib>
+#include <string>
 
 int main(int argc, char **argv) {
+    if (argc == 6 && std::string(argv[1]) == "bench") {   // splash_probe bench <dir> <W> <H> <frames>
+        std::printf("%.2f ms a frame\n", v2::Splash::benchFrames(argv[2], std::atoi(argv[3]), std::atoi(argv[4]), std::atoi(argv[5])));
+        return 0;
+    }
     if (argc < 7) {
         std::printf("usage: splash_probe <dir> <out.png> <W> <H> <seconds> <bar 0..1>\n");
         return 2;

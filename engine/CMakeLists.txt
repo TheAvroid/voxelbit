@@ -816,3 +816,12 @@ else()
     message(STATUS "v1: no Streamline at ${V2_STREAMLINE_DIR} "
                    "-- no Frame Generation; Ray Reconstruction still runs through NGX directly")
 endif()
+
+# THE PRE-LAUNCH LOADING SCREEN (user 2026-10-14: "as soon as I close the game and try to open up a new instance nothing
+# happens for like 20 seconds") -- src/platform/splash_host.cpp: platform/splash.h on its own, no Falcor, beside v1.exe.
+# run.bat starts a copy of it while it rebuilds a stale game.
+add_executable(voxelbit-splash WIN32 src/platform/splash_host.cpp)
+target_include_directories(voxelbit-splash PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(voxelbit-splash PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_features(voxelbit-splash PRIVATE cxx_std_20)
+set_target_properties(voxelbit-splash PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${FALCOR_RUNTIME_OUTPUT_DIRECTORY})

@@ -16,6 +16,13 @@
 //     headless Chrome), drawn dead centre at kTitleW of the screen's width;
 //   * the BAR is drawn here: a gold pill under the title.
 //
+// ...AND A VIDEO INSTEAD OF THE STILLS (user 2026-10-14: "just use the video on the desktop as the loading screen ...
+// give it a subtle cinematic camera shake like in davinci resolve ... add a 3d loading voxel bar ontop of the image"):
+// engine/assets/loading/bg_video.mp4, when it is there, plays in a loop under the title -- the loop's seam, the
+// camera shake (slow sines, a 4% zoom, all whole cycles of the loop) and the dark well behind the title are baked
+// into the file (ffmpeg, from the user's v2_edit_002.mp4). The bar is the game's own 3D voxel bar now (drawVoxelBar):
+// ten voxels, gold up to a white knob, dark glass past it, "loading..." over it in the game's face.
+//
 // ITS OWN THREAD, ITS OWN WINDOW, FROM THE FIRST LINE OF main(). The load it
 // covers is the Falcor device, Streamline, the models and the world -- the
 // main thread is busy for all of it, so nothing on it could animate a bar.
@@ -50,21 +57,172 @@ using std::min;
 #include <memory>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <vector>
 
 #include "core/loadtrace.h"
+#include "platform/mfvideo.h"   // the background VIDEO (bg_video.mp4) -- VideoReader
+#include "ui/holofont.h"        // the game's own 5 x 6 face, for the bar's words
 
+#pragma comment(lib, "mfplat.lib")
+#pragma comment(lib, "mfreadwrite.lib")
+#pragma comment(lib, "mfuuid.lib")
+#pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "msimg32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
 
 namespace v2 {
+
+// THE VIDEO, SMOOTH (user 2026-10-14: "the video is very choppy", "the video should run atleast at 60 fps"): the
+// splash.log of a launch had the loop drawing ~28-31 times a second, unevenly -- Sleep(16) sleeps 16..31 ms on the
+// default timer, each frame decoded in the drawing loop (a slow one stalled the picture), and the load holds every core
+// so normal-priority threads waited. Now: a decoder thread runs ahead into a ring (SplashVideoFeed), the upscale runs
+// on a pool of standing workers (SplashRowPool), all of it above normal priority, and the loop draws on a high-resolution
+// timer at the video's own rate (60).
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+class SplashRowPool {
+  public:
+    explicit SplashRowPool(int n) : n_(std::max(1, n)) {
+        for (int k = 1; k < n_; ++k) ts_.emplace_back([this, k] { work(k); });
+    }
+    ~SplashRowPool() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            quit_ = true;
+        }
+        cv_.notify_all();
+        for (auto &t : ts_) t.join();
+    }
+    // rows [0, H) split n ways; this thread takes the first share
+    void run(const std::function<void(int, int)> &job, int H) {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            job_ = &job, H_ = H, left_ = n_ - 1, ++gen_;
+        }
+        cv_.notify_all();
+        job(0, H / n_);
+        std::unique_lock<std::mutex> lk(mu_);
+        done_.wait(lk, [&] { return left_ == 0; });
+        job_ = nullptr;
+    }
+
+  private:
+    void work(int k) {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        uint64_t seen = 0;
+        for (;;) {
+            const std::function<void(int, int)> *job = nullptr;
+            int H = 0;
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&] { return quit_ || gen_ != seen; });
+                if (quit_) return;
+                seen = gen_, job = job_, H = H_;
+            }
+            (*job)(H * k / n_, H * (k + 1) / n_);
+            std::lock_guard<std::mutex> lk(mu_);
+            if (--left_ == 0) done_.notify_one();
+        }
+    }
+    int n_;
+    std::vector<std::thread> ts_;
+    std::mutex mu_;
+    std::condition_variable cv_, done_;
+    const std::function<void(int, int)> *job_ = nullptr;
+    int H_ = 0, left_ = 0;
+    uint64_t gen_ = 0;
+    bool quit_ = false;
+};
+
+// THE DECODER, AHEAD OF THE PICTURE: frames by a running count `seq` (the picture is seq % frames, so the loop's
+// wrap is just the next frame), up to kRing - 1 ahead of the one last asked for; one asked for that it has not reached
+// makes it skip there.
+class SplashVideoFeed {
+  public:
+    static constexpr int kRing = 8;
+    explicit SplashVideoFeed(std::unique_ptr<vb::VideoReader> rd) : rd_(std::move(rd)) {
+        n_ = std::max<int64_t>(1, rd_->frames()), fps_ = rd_->fps(), w_ = rd_->width(), h_ = rd_->height();
+        for (int i = 0; i < kRing; ++i) seq_[i] = -1;
+        th_ = std::thread([this] { loop(); });
+    }
+    ~SplashVideoFeed() {
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            quit_ = true;
+        }
+        cv_.notify_all();
+        th_.join();
+    }
+    int width() const { return w_; }
+    int height() const { return h_; }
+    double fps() const { return fps_; }
+    // the picture for `seq`, copied into `out`; false while it is not decoded yet (the last one stays up)
+    bool take(int64_t seq, std::vector<uint8_t> &out) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (seq > want_) {
+            want_ = seq;
+            cv_.notify_all();
+        }
+        const int sl = int(seq % kRing);
+        if (seq_[sl] != seq) return false;
+        out = buf_[sl];
+        return true;
+    }
+
+  private:
+    void loop() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        int64_t next = 0;
+        std::vector<uint8_t> tmp;
+        int fails = 0;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(mu_);
+                cv_.wait(lk, [&] { return quit_ || next - want_ < kRing - 1; });
+                if (quit_) return;
+                if (next < want_) next = want_;   // behind the picture: go to what it wants now
+            }
+            if (!rd_->readFrame(next % n_, tmp)) {
+                if (++fails > 50) return;   // (a broken file: the last picture stays up)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            fails = 0;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                const int sl = int(next % kRing);
+                buf_[sl].swap(tmp);
+                seq_[sl] = next;
+            }
+            ++next;
+        }
+    }
+    std::unique_ptr<vb::VideoReader> rd_;
+    int64_t n_ = 1;
+    double fps_ = 60.0;
+    int w_ = 0, h_ = 0;
+    std::thread th_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+    std::vector<uint8_t> buf_[kRing];
+    int64_t seq_[kRing];
+    int64_t want_ = 0;
+    bool quit_ = false;
+};
 
 class Splash {
   public:
@@ -79,12 +237,43 @@ class Splash {
     // game's own window is -- see followGame. Otherwise the whole monitor.
     void start(const std::string &dir, bool windowed = false, int W = 1920, int H = 1080) {
         if (th_.joinable()) return;
+        // THE VIDEO PICKS UP WHERE THE PRE-LAUNCH SCREEN LEFT IT (see startPre): its start time, if it is fresh
+        if (!pre_) {
+            std::ifstream f(preFile());
+            long long ms = 0;
+            if (f >> ms) {
+                const long long now = nowEpochMs();
+                if (ms > 0 && now - ms >= 0 && now - ms < 600000) videoOffsetS_ = double(now - ms) / 1000.0;
+            }
+            f.close();
+            std::error_code ec;
+            std::filesystem::remove(preFile(), ec);
+        }
         dir_ = dir;
         windowed_ = windowed;
         winW_ = W;
         winH_ = H;
         t0_ = std::chrono::steady_clock::now();
         th_ = std::thread([this] { run(); });
+    }
+
+    // THE PRE-LAUNCH SCREEN (user 2026-10-14: "as soon as I close the game and try to open up a new instance nothing
+    // happens for like 20 seconds"): run.bat rebuilds a stale game before starting it -- ~20 s of nothing on screen. It
+    // now starts tools' voxelbit-splash.exe first (platform/splash_host.cpp), which shows this screen at once: the bar at
+    // its start, the video running. It goes the moment the game's own screen is up (another process's window of this
+    // class), and that one carries the video on from the same frame (preFile: when it began).
+    void startPre(const std::string &dir, int W, int H) {
+        pre_ = true;
+        std::error_code ec;
+        std::filesystem::create_directories(preFile().parent_path(), ec);
+        std::ofstream f(preFile(), std::ios::trunc);
+        if (f) f << nowEpochMs() << "\n";
+        f.close();
+        start(dir, /*windowed=*/true, W, H);
+    }
+    // ...and the pre-launch screen's own process waits on it (it ends itself -- see runWindow)
+    void wait() {
+        if (th_.joinable()) th_.join();
     }
 
     // The first frame is on screen: fill the bar and go. Does not wait.
@@ -108,6 +297,25 @@ class Splash {
 
     std::thread th_;
     std::atomic<bool> done_{false};
+    bool pre_ = false;           // the pre-launch screen (startPre)
+    double videoOffsetS_ = 0.0;  // ...whose video this one carries on (seconds already played)
+    static long long nowEpochMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+    static std::filesystem::path preFile() {
+        std::error_code ec;
+        return std::filesystem::temp_directory_path(ec) / "voxelbit-cache" / "presplash.txt";
+    }
+    // ANOTHER PROCESS'S SCREEN IS UP: the game's own, over the pre-launch one
+    static bool otherSplashUp() {
+        HWND w = nullptr;
+        while ((w = FindWindowExW(nullptr, w, L"voxelbitSplash", nullptr)) != nullptr) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            if (pid != GetCurrentProcessId() && IsWindowVisible(w)) return true;
+        }
+        return false;
+    }
     std::string dir_;
     bool windowed_ = false;
     int winW_ = 1920, winH_ = 1080;
@@ -117,23 +325,45 @@ class Splash {
         std::error_code ec;
         return std::filesystem::temp_directory_path(ec) / "voxelbit-cache" / "loadtime.txt";
     }
-    // Seconds and milestones the last load took; a first launch guesses.
-    static void lastLoad(double *secs, int *marks) {
+    // Seconds and milestones the last WARM load took, and what a cold one (the shaders compiling -- see shadersCold)
+    // added on top; a first launch guesses.
+    static void lastLoad(double *secs, int *marks, double *coldExtra) {
         *secs = 25.0;
         *marks = 40;
+        *coldExtra = 25.0;
         std::ifstream f(cachePath());
-        double s = 0.0;
+        double s = 0.0, c = 0.0;
         int m = 0;
         if (f >> s >> m) {
             if (s > 2.0 && s < 600.0) *secs = s;
             if (m > 4 && m < 1000) *marks = m;
+            if (f >> c && c > 1.0 && c < 600.0) *coldExtra = c;
         }
     }
-    static void saveLoad(double secs, int marks) {
+    static void saveLoad(double secs, int marks, double coldExtra) {
         std::error_code ec;
         std::filesystem::create_directories(cachePath().parent_path(), ec);
         std::ofstream f(cachePath(), std::ios::trunc);
-        if (f) f << secs << " " << marks << "\n";
+        if (f) f << secs << " " << marks << " " << coldExtra << "\n";
+    }
+    // THE SHADERS WILL COMPILE THIS LAUNCH (user 2026-10-14: "the loading screen is still stalling on 96%" -- a shader
+    // edit's launch spent 28 s on its first frame, compiling, with the bar long since at its end): a shader beside the exe
+    // newer than the shader cache. The deploy keeps a file's time, so only a changed shader counts.
+    static bool shadersCold() {
+        wchar_t exe[MAX_PATH] = {};
+        if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return false;
+        const std::filesystem::path dir = std::filesystem::path(exe).parent_path();
+        std::error_code ec;
+        const auto cache = dir / ".shadercache";
+        if (!std::filesystem::exists(cache, ec)) return true;
+        const auto ct = std::filesystem::last_write_time(cache, ec);
+        if (ec) return false;
+        for (auto it = std::filesystem::recursive_directory_iterator(dir / "shaders", ec);
+             !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code fe;
+            if (it->is_regular_file(fe) && it->last_write_time(fe) > ct) return true;
+        }
+        return false;
     }
 
     // One background with the title laid over it, at screen size, as a DIB --
@@ -142,6 +372,7 @@ class Splash {
         HBITMAP bmp = nullptr;
         HDC dc = nullptr;
         HGDIOBJ old = nullptr;
+        void *bits = nullptr;   // the DIB's own pixels (top-down BGRA) -- the video is written straight in
     };
     static Layer makeLayer(HDC screen, int W, int H) {
         Layer l;
@@ -154,6 +385,7 @@ class Splash {
         bi.bmiHeader.biCompression = BI_RGB;
         void *bits = nullptr;
         l.bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        l.bits = bits;
         l.dc = CreateCompatibleDC(screen);
         if (l.bmp && l.dc) l.old = SelectObject(l.dc, l.bmp);
         return l;
@@ -206,6 +438,15 @@ class Splash {
         std::vector<Layer> layers;
         Layer frame;
         float bx = 0, by = 0, bw = 0, bh = 0;
+        // THE VIDEO (bg_video.mp4): its decoder, the frame on hand, and the title as a layer of its own (premultiplied
+        // alpha, its own rectangle) laid over each frame
+        std::unique_ptr<vb::VideoReader> video;   // (a preview's: read in the drawing call)
+        std::unique_ptr<SplashVideoFeed> feed;     // ...the live screen's: decoded ahead on its own thread
+        std::unique_ptr<SplashRowPool> pool;       // ...and upscaled on standing workers
+        std::vector<uint8_t> vbuf;
+        int64_t vIdx = -1;
+        Layer title;
+        int tX = 0, tY = 0, tW = 0, tH = 0;
     };
 
     static bool buildScene(const std::string &dir, int W, int H, Scene *sc) {
@@ -248,6 +489,47 @@ class Splash {
         sc->by = ty + th + float(H) * kBarGap;
 
         HDC screen = GetDC(nullptr);
+        {   // THE VIDEO, when there is one: no still is needed
+            const std::filesystem::path vp = std::filesystem::path(dir) / "bg_video.mp4";
+            std::error_code vec;
+            if (std::filesystem::exists(vp, vec)) {
+                auto vr = std::make_unique<vb::VideoReader>();
+                if (vr->open(vp.string()) && vr->frames() > 0) {
+                    sc->video = std::move(vr);
+                    bgFiles.clear();
+                    if (title) {   // the title on its own, premultiplied, over its rectangle
+                        sc->tX = int(std::floor(tx)), sc->tY = int(std::floor(ty));
+                        sc->tW = std::max(1, int(std::ceil(tw)) + 1), sc->tH = std::max(1, int(std::ceil(th)) + 1);
+                        Bitmap tb(sc->tW, sc->tH, PixelFormat32bppPARGB);
+                        {
+                            Graphics g(&tb);
+                            g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+                            g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+                            g.Clear(Color(0, 0, 0, 0));
+                            g.DrawImage(title.get(), RectF(tx - float(sc->tX), ty - float(sc->tY), tw, th));
+                        }
+                        sc->title = makeLayer(screen, sc->tW, sc->tH);
+                        BitmapData d{};
+                        Rect r(0, 0, sc->tW, sc->tH);
+                        if (sc->title.dc && tb.LockBits(&r, ImageLockModeRead, PixelFormat32bppPARGB, &d) == Ok) {
+                            BITMAPINFO bi = {};
+                            bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+                            bi.bmiHeader.biWidth = sc->tW;
+                            bi.bmiHeader.biHeight = -sc->tH;
+                            bi.bmiHeader.biPlanes = 1;
+                            bi.bmiHeader.biBitCount = 32;
+                            bi.bmiHeader.biCompression = BI_RGB;
+                            std::vector<uint8_t> px(size_t(sc->tW) * size_t(sc->tH) * 4u);
+                            for (int y = 0; y < sc->tH; ++y)
+                                std::memcpy(&px[size_t(y) * size_t(sc->tW) * 4u],
+                                            static_cast<const uint8_t *>(d.Scan0) + size_t(y) * size_t(d.Stride), size_t(sc->tW) * 4u);
+                            tb.UnlockBits(&d);
+                            SetDIBits(sc->title.dc, sc->title.bmp, 0, UINT(sc->tH), px.data(), &bi, DIB_RGB_COLORS);
+                        }
+                    }
+                }
+            }
+        }
         for (const auto &f : bgFiles) {
             std::unique_ptr<Bitmap> bg(Bitmap::FromFile(f.wstring().c_str()));
             if (!bg || bg->GetLastStatus() != Ok) continue;
@@ -276,7 +558,7 @@ class Splash {
             if (title) g.DrawImage(title.get(), RectF(tx, ty, tw, th));
             sc->layers.push_back(l);
         }
-        if (sc->layers.empty()) {   // no pictures: the title on the site's near-black
+        if (sc->layers.empty() && !sc->video) {   // no pictures: the title on the site's near-black
             Layer l = makeLayer(screen, W, H);
             if (l.dc) {
                 Graphics g(l.dc);
@@ -291,32 +573,213 @@ class Splash {
         }
         sc->frame = makeLayer(screen, W, H);
         ReleaseDC(nullptr, screen);
-        return !sc->layers.empty() && sc->frame.dc;
+        return (!sc->layers.empty() || sc->video) && sc->frame.dc;
     }
 
     static void freeScene(Scene *sc) {
         for (Layer &l : sc->layers) freeLayer(l);
         sc->layers.clear();
         freeLayer(sc->frame);
+        freeLayer(sc->title);
+        sc->pool.reset();
+        sc->feed.reset();
+        sc->video.reset();
+        sc->vbuf.clear();
+        sc->vIdx = -1;
+    }
+
+    // THE VIDEO'S FRAME, COVERING THE SCREEN -- bilinear, on 8 threads, straight into the frame's pixels. GDI's own
+    // HALFTONE stretch from the 1080p video to a 4K window was 27 of a frame's 36 ms (the video played at ~19 a second);
+    // decoding a 4K file instead was no better (34 ms). Two channels a multiply (0x00FF00FF lanes).
+    static inline uint32_t lerpPx(uint32_t a, uint32_t b, uint32_t w) {   // w 0..256
+        const uint32_t iw = 256u - w;
+        const uint32_t rb = ((((a & 0xFF00FFu) * iw) + ((b & 0xFF00FFu) * w)) >> 8) & 0xFF00FFu;
+        const uint32_t ag = ((((a >> 8) & 0xFF00FFu) * iw) + (((b >> 8) & 0xFF00FFu) * w)) & 0xFF00FF00u;
+        return rb | ag;
+    }
+    static void coverBilinear(const uint8_t *src, int sw, int sh, uint32_t *dst, int W, int H, SplashRowPool *pool = nullptr) {
+        const float sc = std::max(float(W) / float(sw), float(H) / float(sh));
+        const float ox = 0.5f * (float(W) - float(sw) * sc), oy = 0.5f * (float(H) - float(sh) * sc);
+        std::vector<int> xi(static_cast<size_t>(W));
+        std::vector<uint32_t> xw(static_cast<size_t>(W));
+        for (int X = 0; X < W; ++X) {
+            const float fx = std::clamp((float(X) + 0.5f - ox) / sc - 0.5f, 0.0f, float(sw) - 1.001f);
+            xi[size_t(X)] = int(fx);
+            xw[size_t(X)] = uint32_t((fx - float(int(fx))) * 256.0f);
+        }
+        const uint32_t *S = reinterpret_cast<const uint32_t *>(src);
+        const std::function<void(int, int)> rows = [&](int y0, int y1) {
+            std::vector<uint32_t> line(static_cast<size_t>(sw));
+            for (int Y = y0; Y < y1; ++Y) {
+                const float fy = std::clamp((float(Y) + 0.5f - oy) / sc - 0.5f, 0.0f, float(sh) - 1.001f);
+                const int j = int(fy);
+                const uint32_t wy = uint32_t((fy - float(j)) * 256.0f);
+                const uint32_t *r0 = S + size_t(j) * size_t(sw), *r1 = S + size_t(std::min(j + 1, sh - 1)) * size_t(sw);
+                for (int x = 0; x < sw; ++x) line[size_t(x)] = lerpPx(r0[x], r1[x], wy);
+                uint32_t *o = dst + size_t(Y) * size_t(W);
+                for (int X = 0; X < W; ++X) {
+                    const int i = xi[size_t(X)];
+                    o[X] = lerpPx(line[size_t(i)], line[size_t(std::min(i + 1, sw - 1))], xw[size_t(X)]) | 0xFF000000u;
+                }
+            }
+        };
+        if (pool) {
+            pool->run(rows, H);
+            return;
+        }
+        const int nt = int(std::max(1u, std::min(8u, std::thread::hardware_concurrency())));
+        std::vector<std::thread> ts;
+        for (int k = 1; k < nt; ++k) ts.emplace_back(rows, H * k / nt, H * (k + 1) / nt);
+        rows(0, H / nt);
+        for (auto &th : ts) th.join();
+    }
+
+    // THE GAME'S 3D VOXEL BAR, DRAWN (ui/app_room.cpp tickLoadBar3d's, flat on the screen): ten voxels, each a cube
+    // seen from a little above and to the right -- its face, its lit top, its shaded side -- gold behind a white knob
+    // that stands proud, dark glass past it, "loading..." over it and the share right of it in the game's 5 x 6 face,
+    // all on the rows' idle float.
+    static void voxelCube(Gdiplus::Graphics &g, float x, float y, float f, float d, const Gdiplus::Color &top,
+                          const Gdiplus::Color &face, const Gdiplus::Color &faceLo, const Gdiplus::Color &side,
+                          const Gdiplus::Color &edge) {
+        using namespace Gdiplus;
+        const PointF tp[4] = {PointF(x, y), PointF(x + d, y - d), PointF(x + f + d, y - d), PointF(x + f, y)};
+        const PointF sp[4] = {PointF(x + f, y), PointF(x + f + d, y - d), PointF(x + f + d, y + f - d), PointF(x + f, y + f)};
+        SolidBrush tb(top), sb(side);
+        g.FillPolygon(&tb, tp, 4);
+        g.FillPolygon(&sb, sp, 4);
+        LinearGradientBrush fb(PointF(x, y), PointF(x, y + f), face, faceLo);
+        g.FillRectangle(&fb, x, y, f, f);
+        Pen pe(edge, std::max(1.0f, f * 0.03f));
+        g.DrawPolygon(&pe, tp, 4);
+        g.DrawPolygon(&pe, sp, 4);
+        g.DrawRectangle(&pe, x, y, f, f);
+    }
+    static void pixelWord(Gdiplus::Graphics &g, const std::string &w, float x, float y, float cell, const Gdiplus::Color &ink) {
+        using namespace Gdiplus;
+        SolidBrush shadow(Color(110, 0, 0, 0)), br(ink);
+        for (int pass = 0; pass < 2; ++pass) {
+            const float o = pass == 0 ? cell * 0.45f : 0.0f;
+            float cx = x;
+            for (char ch : w) {
+                const HoloGlyph *gl = nullptr;
+                for (const HoloGlyph &k : kHoloFont)
+                    if (k.ch == ch) { gl = &k; break; }
+                if (gl)
+                    for (int r = 0; r < kHoloFontRows; ++r)
+                        for (int c = 0; c < kHoloFontCols && gl->row[r][c]; ++c)
+                            if (gl->row[r][c] == '#')
+                                g.FillRectangle(pass == 0 ? static_cast<Brush *>(&shadow) : static_cast<Brush *>(&br),
+                                                cx + float(c) * cell + o, y + float(r) * cell + o, cell * 1.02f, cell * 1.02f);
+                cx += float(kHoloFontAdvance) * cell;
+            }
+        }
+    }
+    static void drawVoxelBar(Gdiplus::Graphics &g, const Scene &sc, double t, float shown) {
+        using namespace Gdiplus;
+        constexpr int kN = 10;   // (kVolBarVox)
+        const float cell = sc.bw / float(kN), f = cell * 0.9f, d = f * 0.32f;
+        const float gc = cell * 0.17f;   // a glyph's cell (the game: 0.016 m against a 0.1 m voxel)
+        // UNDER THE TITLE, TOP DOWN: the words in the gap (sc.by), then the row of voxels, on the idle float
+        const float bob = float(sc.H) * 0.004f * float(std::sin(1.3 * t));
+        const float textY = sc.by + bob;
+        const float x0 = sc.bx, y0 = textY + d;   // (straight under the title: the words over it went)
+        const int stop = std::clamp(int(std::lround(double(std::clamp(shown, 0.0f, 1.0f)) * double(kN - 1))), 0, kN - 1);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        const Color edge(70, 0, 0, 0);
+        for (int i = 0; i < kN; ++i) {   // left to right: each voxel's face covers the side of the one before
+            const float x = x0 + float(i) * cell;
+            if (i < stop)
+                voxelCube(g, x, y0, f, d, Color(255, 255, 233, 168), Color(255, 249, 201, 102), Color(255, 214, 152, 56),
+                          Color(255, 168, 114, 38), edge);
+            else if (i > stop)
+                voxelCube(g, x, y0, f, d, Color(70, 255, 255, 255), Color(150, 16, 19, 25), Color(165, 8, 10, 14),
+                          Color(120, 40, 46, 56), Color(90, 255, 255, 255));
+            else   // THE KNOB, white -- FLUSH with the row (user 2026-10-14: "make the white voxel sit within the other
+                   // voxel. dont make it pop out ... make it flush with the other gold voxels"): its neighbours' size and
+                   // place, drawn in its turn so the next voxel's face covers its side as theirs do
+                voxelCube(g, x, y0, f, d, Color(255, 255, 255, 255), Color(255, 244, 244, 244), Color(255, 214, 214, 218),
+                          Color(255, 178, 178, 186), edge);
+        }
+        const Color ink(255, 255, 196, 82);
+        // (no "loading..." over it -- user 2026-10-14: "remmove the loading text from the screen"; the share stays)
+        (void)textY;
+        // THE SHARE, "62%", CENTRED UNDER THE ROW (user 2026-10-14: "put a % sign next to the loading bar number. then put
+        // the number underneath the bar in the center")
+        const std::string pct = std::to_string(int(std::clamp(shown, 0.0f, 1.0f) * 100.0f + 0.5f)) + "%";
+        // ...A QUARTER SMALLER than the face's size elsewhere (user 2026-10-14: "decrease the size of the percent number by 25%")
+        const float pc = gc * 0.75f;
+        const float pw = float(int(pct.size()) * kHoloFontAdvance - 1) * pc;
+        const float rowMid = x0 + 0.5f * (float(kN - 1) * cell + f + d);
+        pixelWord(g, pct, rowMid - 0.5f * pw, y0 + f + gc * 3.0f, pc, ink);
     }
 
     // One frame into sc->frame: the background of the moment (and the next one
     // fading in), then the bar, `shown` of the way full.
-    static void drawFrame(Scene &sc, double t, float shown) {
+    static void drawFrame(Scene &sc, double t, float shown, int64_t seq = -1) {
         using namespace Gdiplus;
         const int W = sc.W, H = sc.H;
         const size_t nl = sc.layers.size();
         const double cycle = kHoldS + kFadeS;
         const size_t cur = nl > 1 ? size_t(t / cycle) % nl : 0;
         const double into = nl > 1 ? std::fmod(t, cycle) : 0.0;
-        BitBlt(sc.frame.dc, 0, 0, W, H, sc.layers[cur].dc, 0, 0, SRCCOPY);
-        if (nl > 1 && into > kHoldS) {
+        if (sc.video || sc.feed) {
+            // THE FRAME OF THE MOMENT: the live screen's from the feed by its running count (the last stays up if the
+            // next is not decoded yet); a preview's read here on the clock. COVER as the stills are, the title over it.
+            int vw = 0, vh = 0;
+            if (sc.feed) {
+                vw = sc.feed->width(), vh = sc.feed->height();
+                const int64_t want = seq >= 0 ? seq : int64_t(t * sc.feed->fps());
+                if (want != sc.vIdx && sc.feed->take(want, sc.vbuf)) sc.vIdx = want;
+            } else {
+                vw = sc.video->width(), vh = sc.video->height();
+                const int64_t n = sc.video->frames();
+                const int64_t idx = n > 0 ? int64_t(t * sc.video->fps()) % n : 0;
+                if (idx != sc.vIdx && sc.video->readFrame(idx, sc.vbuf)) sc.vIdx = idx;
+            }
+            if (sc.vIdx >= 0 && !sc.vbuf.empty()) {
+                BITMAPINFO bi = {};
+                bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+                bi.bmiHeader.biWidth = vw;
+                bi.bmiHeader.biHeight = -vh;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                if (vw == W && vh == H) {
+                    SetDIBitsToDevice(sc.frame.dc, 0, 0, DWORD(vw), DWORD(vh), 0, 0, 0, UINT(vh), sc.vbuf.data(), &bi, DIB_RGB_COLORS);
+                } else if (sc.frame.bits) {
+                    GdiFlush();   // (GDI's queue is done with the DIB before it is written by hand)
+                    coverBilinear(sc.vbuf.data(), vw, vh, static_cast<uint32_t *>(sc.frame.bits), W, H, sc.pool.get());
+                } else {
+                    const float s = std::max(float(W) / float(vw), float(H) / float(vh));
+                    const int dw = int(std::ceil(float(vw) * s)), dh = int(std::ceil(float(vh) * s));
+                    SetStretchBltMode(sc.frame.dc, HALFTONE);
+                    SetBrushOrgEx(sc.frame.dc, 0, 0, nullptr);
+                    StretchDIBits(sc.frame.dc, (W - dw) / 2, (H - dh) / 2, dw, dh, 0, 0, vw, vh, sc.vbuf.data(), &bi,
+                                  DIB_RGB_COLORS, SRCCOPY);
+                }
+            } else {
+                PatBlt(sc.frame.dc, 0, 0, W, H, BLACKNESS);
+            }
+            if (sc.title.dc) {
+                BLENDFUNCTION tb = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+                AlphaBlend(sc.frame.dc, sc.tX, sc.tY, sc.tW, sc.tH, sc.title.dc, 0, 0, sc.tW, sc.tH, tb);
+            }
+        } else {
+            BitBlt(sc.frame.dc, 0, 0, W, H, sc.layers[cur].dc, 0, 0, SRCCOPY);
+        }
+        if (!sc.video && nl > 1 && into > kHoldS) {
             const double a = (into - kHoldS) / kFadeS;
             BLENDFUNCTION bf = {AC_SRC_OVER, 0, BYTE(std::clamp(a, 0.0, 1.0) * 255.0), 0};
             AlphaBlend(sc.frame.dc, 0, 0, W, H, sc.layers[(cur + 1) % nl].dc, 0, 0, W, H, bf);
         }
-        // THE BAR: a dark pill with a gold rim, and a gold pill in it.
+        // THE BAR: the game's voxel bar (drawVoxelBar) -- the gold pill below is kept for V2_SPLASH_PILL=1
         Graphics g(sc.frame.dc);
+        static const bool kPill = std::getenv("V2_SPLASH_PILL") != nullptr;
+        if (!kPill) {
+            drawVoxelBar(g, sc, t, shown);
+            return;
+        }
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
         GraphicsPath track;
@@ -369,8 +832,34 @@ class Splash {
         return ok;
     }
 
+    // ...AND n FRAMES IN A ROW, timed (the probe's "bench"): what one frame of the live screen costs, ms
+    static double benchFrames(const std::string &dir, int W, int H, int n) {
+        Gdiplus::GdiplusStartupInput gsi;
+        ULONG_PTR tok = 0;
+        if (Gdiplus::GdiplusStartup(&tok, &gsi, nullptr) != Gdiplus::Ok) return -1.0;
+        double ms = -1.0;
+        {
+            Scene sc;
+            if (buildScene(dir, W, H, &sc)) {
+                const auto t0 = std::chrono::steady_clock::now();
+                for (int i = 0; i < n; ++i) drawFrame(sc, 3.0 + double(i) / 30.0, float(i) / float(std::max(n, 1)));
+                ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / double(std::max(n, 1));
+            }
+            freeScene(&sc);
+        }
+        Gdiplus::GdiplusShutdown(tok);
+        return ms;
+    }
+
   private:
+    // THE LIVE SCREEN'S WORKERS: the decoder ahead (the reader handed to it) and the upscale's standing pool
+    static void startLive(Scene &sc) {
+        if (sc.video) sc.feed = std::make_unique<SplashVideoFeed>(std::move(sc.video));
+        if (!sc.pool) sc.pool = std::make_unique<SplashRowPool>(int(std::max(1u, std::min(8u, std::thread::hardware_concurrency()))));
+    }
+
     void run() {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);   // (the load holds every core)
         // PHYSICAL PIXELS: an unaware thread would get a scaled-down screen and
         // a blurry upscaled window on a 150% display.
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -391,8 +880,29 @@ class Splash {
             // one side wherever the window was last left; the jump it was
             // meant to fix is fixed by the loop instead -- it does not follow
             // a game window nobody can see.
-            const int X = windowed_ ? (SW - W) / 2 : 0, Y = windowed_ ? (SH - H) / 2 : 0;
-            if (W > 0 && H > 0 && buildScene(dir_, W, H, &sc)) runWindow(sc, X, Y);
+            int X = windowed_ ? (SW - W) / 2 : 0, Y = windowed_ ? (SH - H) / 2 : 0;
+            // ...BUT AT THE HEIGHT THE GAME WILL BE (user 2026-10-15: "when you open up the application, the loading
+            // screen is positioned to far down on the screen"): the game opens on its SAVED frame
+            // (%LOCALAPPDATA%\voxelbit-window.txt, "v2 left top w h" -- ForestApp::restoreWindowPlacement), which sits
+            // near the top of the screen, its picture under the caption -- the middle of the screen was ~15 px under
+            // it. Where that frame is over the middle (as it is unless the window was dragged aside -- the 09-29 rule
+            // above), the screen takes its picture's place: the caption's height down from its top.
+            if (windowed_)
+                if (const char *base = std::getenv("LOCALAPPDATA")) {
+                    std::FILE *f = nullptr;
+                    if (fopen_s(&f, (std::string(base) + "\\voxelbit-window.txt").c_str(), "rb") == 0 && f) {
+                        int ver = 0;
+                        long l = 0, t = 0, w = 0, h = 0;
+                        if (std::fscanf(f, "v%d %ld %ld %ld %ld", &ver, &l, &t, &w, &h) == 5 && ver == 2 && w >= W &&
+                            h >= H && std::labs(l + (w - W) / 2 - X) < 64 && t >= 0 && t + h <= SH)
+                            X = int(l + (w - W) / 2), Y = int(t + (h - H));   // (the bottom has no border on Windows 11)
+                        std::fclose(f);
+                    }
+                }
+            if (W > 0 && H > 0 && buildScene(dir_, W, H, &sc)) {
+                startLive(sc);
+                runWindow(sc, X, Y);
+            }
             freeScene(&sc);
         }
         Gdiplus::GdiplusShutdown(tok);
@@ -478,13 +988,25 @@ class Splash {
         HWND lastFg = nullptr;   // ...and every change of foreground, the moment it happens
         int frames = 0;
 
-        double lastS = 25.0;
+        double lastS = 25.0, coldExtra = 25.0;
         int lastM = 40;
-        lastLoad(&lastS, &lastM);
+        lastLoad(&lastS, &lastM, &coldExtra);
+        // ...LONGER WHEN THE SHADERS WILL COMPILE: the bar paces itself to the warm load plus what a cold one added
+        const bool cold = !pre_ && shadersCold();
+        const double expectS = lastS + (cold ? coldExtra : 0.0);
         const int marks0 = loadMarkCount().load();
         float shown = 0.0f;
         double doneAt = -1.0;
         auto prev = std::chrono::steady_clock::now();
+        // THE PACE: one picture a frame of the video (60 a second; 60 with the stills too), on a high-resolution
+        // timer -- Sleep(16) on the default 15.6 ms timer slept 16..31 ms. Frame k at tick k; a late tick skips ahead.
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!timer) timer = CreateWaitableTimerW(nullptr, TRUE, nullptr);
+        const double fpsV = sc.feed ? std::clamp(sc.feed->fps(), 24.0, 240.0) : 60.0;
+        const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / fpsV));
+        const auto tick0 = std::chrono::steady_clock::now();
+        const int64_t seqBase = int64_t(videoOffsetS_ * fpsV);   // (the pre-launch screen's frames already shown)
+        int64_t seq = seqBase - 1;
         for (;;) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -585,6 +1107,7 @@ class Splash {
                             if (resized) {
                                 freeScene(&sc);
                                 if (!buildScene(dir_, gw, gh, &sc)) break;
+                                startLive(sc);
                             }
                             if (resized || hidden || o.x != curX || o.y != curY) {
                                 SetWindowPos(hwnd, nullptr, o.x, o.y, gw, gh, SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
@@ -606,17 +1129,34 @@ class Splash {
             if (done_) {
                 if (doneAt < 0.0) {
                     doneAt = t;
-                    saveLoad(t, loadMarkCount().load() - marks0);
+                    // ONLY A REAL LOAD IS REMEMBERED (user 2026-10-14: "why does it hang on 96%"): the splash's own test
+                    // (tests/splash_hang_probe.cpp, a fake 8 s load with no milestones) wrote 9 s here, so the next real
+                    // launch ran to 96% in 9 s and sat there for the rest of its ~20. A game's load marks dozens.
+                    const int marks = loadMarkCount().load() - marks0;
+                    // (a cold launch keeps the warm time and learns what compiling added)
+                    if (marks > 4) {
+                        if (cold) saveLoad(lastS, lastM, std::clamp(t - lastS, 5.0, 300.0));
+                        else saveLoad(t, marks, coldExtra);
+                    }
                 }
                 target = 1.0f;
+            } else if (pre_) {
+                target = 0.02f * float(std::min(1.0, t / 20.0));   // (the build: the load's bar has not begun)
             } else {
-                const float byClock = float(t / lastS);
                 const float byMarks = float(loadMarkCount().load() - marks0) / float(lastM);
-                target = std::min(0.96f, std::max(byClock, byMarks));
+                // (the milestones are the load's, not the compile's: a cold launch counts them at the warm share)
+                const float est = std::max(float(t / expectS), byMarks * float(lastS / expectS));
+                // NEVER STANDING STILL: past nine tenths it eases on towards 99%, slower the longer it runs, rather than
+                // stopping dead at 96% when this load is longer than the last
+                target = est < 0.9f ? est : 0.9f + 0.09f * (1.0f - std::exp(-(est - 0.9f) * 4.0f));
             }
             shown += (target - shown) * std::min(1.0f, dt * (done_ ? 10.0f : 4.0f));
 
-            drawFrame(sc, t, shown);
+            {   // this tick's frame: the next one, or the clock's if the loop fell behind
+                const int64_t byClock = seqBase + int64_t(std::chrono::duration<double>(now - tick0).count() * fpsV);
+                seq = std::max(seq + 1, byClock);
+            }
+            drawFrame(sc, t, shown, seq);
             HDC wdc = GetDC(hwnd);
             BitBlt(wdc, 0, 0, sc.W, sc.H, sc.frame.dc, 0, 0, SRCCOPY);
             ReleaseDC(hwnd, wdc);
@@ -659,8 +1199,24 @@ class Splash {
 
             // GONE once the bar has filled after the first frame.
             if (done_ && (shown > 0.995f || t - doneAt > 0.6)) break;
-            Sleep(16);
+            // ...THE PRE-LAUNCH SCREEN, the moment the game's own is up over it (or after 5 minutes)
+            if (pre_ && ((frames % 6) == 0 && otherSplashUp() || t > 300.0)) break;
+            {   // until the next tick
+                const auto due = tick0 + period * (seq - seqBase + 1);
+                const auto left = due - std::chrono::steady_clock::now();
+                if (left > std::chrono::steady_clock::duration::zero()) {
+                    if (timer) {
+                        LARGE_INTEGER li;
+                        li.QuadPart = -std::max<long long>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(left).count() / 100);
+                        if (SetWaitableTimer(timer, &li, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 100);
+                        else Sleep(1);
+                    } else {
+                        Sleep(DWORD(std::max<long long>(1, std::chrono::duration_cast<std::chrono::milliseconds>(left).count())));
+                    }
+                }
+            }
         }
+        if (timer) CloseHandle(timer);
         if (log) std::fclose(log);
         DestroyWindow(hwnd);
         UnregisterClassW(wc.lpszClassName, wc.hInstance);

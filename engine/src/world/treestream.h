@@ -19,6 +19,7 @@
 #include "world/world_wind.h"   // TreeStream::sway reads the Flow wind
 
 #include <atomic>
+#include <functional>
 #include <future>
 #include <climits>
 #include <cstdint>
@@ -26,6 +27,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace v2 {
@@ -157,6 +159,42 @@ struct TreeStream {
     bool load(const std::string &path, double offX, double offZ, std::string *err);
     // the pine models (pinegen), once
     void loadModels(World &world);
+    // ...IN TWO HALVES (the 3D loading screen, user 2026-10-14): every model's VOXELS, grown on any thread
+    // (generateModels: pure CPU, reads only what load/loadShrubs/enable* set), and then put into the world in
+    // the same order as ever (loadModels(world, gen) -- so every colour and model index is what it was)
+    struct GenBoulder {
+        VoxModel model;
+        float len = 0, wid = 0, high = 0;
+        int ground = 0;
+        bool alongY = false;
+    };
+    struct ModelGen {
+        std::vector<VoxModel> pines, snowy, aspens, coShrubs, sgShrubs, flowers;
+        std::vector<int> aspenSlot;                 // birchgen slot of each aspen
+        std::vector<std::vector<VoxModel>> pineGrow, aspenGrow;   // each tree's growth stages, smallest first (growStages)
+        std::vector<GenBoulder> boulders;
+        std::vector<std::vector<VoxModel>> mush;    // per species
+        std::vector<std::string> mushErr;
+        bool hiveOk = false;
+        VoxModel hive;
+        std::string hiveErr;
+        bool spiderOk = false;
+        std::vector<VoxModel> spider;
+        std::string spiderErr;
+        bool webOn = false;
+        VoxModel web;
+        int webSilk = 0, webHubU = 0, webHubV = 0;
+        double ms = 0.0;                            // how long the growing took
+    };
+    ModelGen generateModels() const;
+    void loadModels(World &world, ModelGen gen);
+    // ...AND THE SECOND HALF A FEW MILLISECONDS A FRAME (the boot's 3D loading screen): beginModels takes the grown
+    // models, stepModels puts them in -- in loadModels' own order -- until budgetMs has gone, true once all are in
+    // (the sway kits too). update / grassUpdate / weedUpdate / sway wait for it (modelsLoading).
+    void beginModels(World &world, ModelGen gen);
+    bool stepModels(World &world, double budgetMs);
+    bool modelsLoading() const { return reg_ != nullptr; }
+    float modelsProgress() const;
     // THE FAR FOREST'S CROWNS (ClipGround::canopyCrowns, 2026-10-11): every lidar crown in a
     // WORLD rectangle. Read-only over the regions load() made, so the clipmap's worker may ask.
     void canopyIn(double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) const;
@@ -186,6 +224,15 @@ struct TreeStream {
     static constexpr int64_t kShrubIdBit = int64_t(1) << 61;
     // ...and a spider web's (user 2026-10-13: "let me take chunks out of the spider web")
     static constexpr int64_t kWebIdBit = int64_t(1) << 60;
+    // ...ON A KEY WITH ROOM FOR THEM (user 2026-10-14: "a tree falling, creating a copy of itself and breaking into chunks
+    // while a copy stays behind ... this has been a persistent issue for a while"): key() puts the region's x, SIGNED, in
+    // the top half -- every region west of x 0 (all of Tahoe's play) already had bits 60..63 set, so a tree, the boulder,
+    // the bush and the web of the same index in its region were ONE worked thing. A bush's region filling again (a walk
+    // took it out and back in) moved the tree's handle onto the bush's slot: the fell hid the bush, the tree stood on.
+    // An id's key is the region's with its top four bits cleared, then the layer's bit; regionOfId gives the region back.
+    static constexpr int64_t kIdTopBits = int64_t(0xF) << 60;
+    static int64_t idKey(int64_t region, int64_t layerBit) { return (region & ~kIdTopBits) | layerBit; }
+    static int64_t regionOfId(int64_t idk) { return int64_t(uint64_t(idk) << 4) >> 4; }   // (bit 59 is the sign again)
     // A SNOWY PINE'S KIND, as World sees it (kindOf, Solid::modelIndex): its kinds_ index with this bit -- baseModel,
     // regen and the chips' colours then mean the snow-dressed copy (user 2026-10-13: "when hitting a tree/baby tree with
     // snow on it, the snow dissapears immediatly")
@@ -193,6 +240,7 @@ struct TreeStream {
     // THE SHRUBS AS BUSHES for a blow (Solid::toolOnly: every tool and the fist take a bite, the walk goes through):
     // every drawn shrub within radiusM, carvable as a tree is -- for the swing's world only (wideWalkWorld)
     void shrubsNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Solid> *out) const;
+    bool isMushroomKind(int kind) const { return kind >= 0 && kind < int(kinds_.size()) && kinds_[size_t(kind)].genKind == 5; }
     void trunksNear(double wx, double wz, float radiusM, double originX, double originZ, float datumY,
                     std::vector<Solid> *out) const;
     // ...THE WHOLE TREE, for the perched birds (2026-10-10, the hummingbird): each drawn
@@ -246,6 +294,15 @@ struct TreeStream {
     // and the walk leaves the disc's blades to the pool -- bare ground until the eye walked 1.5 m. A disc with
     // holes is picked again (4 a second) until it is whole; the teleport's curtain waits on this.
     bool grassReady() const { return !grassLive_ || !grassHoles_; }
+    // THE HOE TOOK THE GRASS (user 2026-10-15: "the grass strands should dissapear instantly when the hoe tills ground
+    // underneath it"): the swaying blades on the columns within rM of WORLD (wx, wz) out at once -- the pool only
+    // re-picks every kGrassRecentreM walked, and level 0's texels (strand 0 on turned earth) come a job later -- and
+    // never picked there again (grassGone_)
+    void grassCut(World &world, double wx, double wz, float rM);
+    // ...and back where the turned earth grew over (ClipGround::tillRevert): re-picked for a few seconds, until level 0
+    // has the columns' blades again
+    void grassRestore(const std::vector<uint64_t> &keys);
+    float grassRepickUntil_ = -1.0f;
     // is a body of radius bodyM at WORLD (wx, wz) inside a trunk (the scripted walk)
     bool trunkAt(double wx, double wz, float bodyM) const;
     // -- THE TREES YOU WORK (user 2026-10-11: "import the chunking mechanics from the axe, pick, etc.
@@ -267,8 +324,16 @@ struct TreeStream {
         bool felled = false;
         std::vector<uint32_t> removed;
         bool hiveOff = false;   // (Worked::hiveOff) -- saved as "H" for a cut tree
+        double plantS = -1.0;   // (Worked::plantS) a felled tree's sapling planted then (clockS); saved as "S", its seconds grown
     };
     void savedWork(World &world, std::vector<SavedWork> *out);
+    // the regrowth's clock, seconds -- a monotonic clock, so the saved "seconds grown" is all a launch carries over
+    static double clockS();
+    // how long a sapling takes to be the tree again (V2_REGROW_S: shorter, for a test)
+    static double regrowS();
+    // THE TEST'S EYE ON A FELL (--fell-live): every tree slot drawn with its trunk within r of a WORLD point -- slot,
+    // model, and whether that is the kind's own, its kit's base or a carved copy
+    std::string drawnNear(double wx, double wz, float r) const;
     void restoreWork(std::vector<SavedWork> &&w);
     int handleForSlot(int slot);         // the tree drawn in this slot, a handle made if it has none
     int findHandle(int slot) const;      // ...or -1, making nothing
@@ -318,6 +383,9 @@ struct TreeStream {
     // the lidar crown AND the model drawn for it this tall, and the bark it touches a trunk (kWebBarkMinM..kWebBarkMaxM
     // out from the tree's middle -- less is a sapling's stick, more is a bough)
     static constexpr float kWebMinH = 12.0f;
+    // A BEEHIVE'S TREE IS A GROWN ONE (user 2026-10-14: "try to avoid putting beehives on little baby trees"): a conifer
+    // of 16 m or more (was 12), an aspen of 9 (was 6) -- by the lidar's height AND by the model fill draws for it
+    static constexpr float kHiveMinTreeM = 16.0f, kHiveMinAspenM = 9.0f;
     static constexpr float kWebBarkMinM = 0.12f, kWebBarkMaxM = 0.8f;
     int webKind_ = -1, webSilk_ = 0;              // its kinds_ index, its silk voxels (loadModels)
     VoxModel webVox_;                             // its voxels, kept (regenVoxels, genKind 4)
@@ -366,6 +434,8 @@ struct TreeStream {
     std::vector<VoxModel> boulderVox_;
     // ...AND THE SHRUBS' (genKind 3, by genSlot), so a bush bitten is grown again as it was drawn (regenVoxels)
     std::vector<VoxModel> shrubVox_;
+    // ...AND THE MUSHROOMS' (genKind 5, by genSlot): a cap bitten is the mushroom as it was drawn (shrubsNear, regenVoxels)
+    std::vector<VoxModel> mushVox_;
     // ...AND THE TREES' (pines and aspens, by kinds_ index), so a swing can be given a tree's own voxels at once -- its
     // leaves and boughs are hit, not only its trunk column -- with no regrow on the frame (user 2026-10-13: "this tree
     // for example could not be hit with the fist")
@@ -433,6 +503,7 @@ struct TreeStream {
     std::vector<float> grassLx_, grassLz_;
     double grassCx_ = 0.0, grassCz_ = 0.0;   // the disc's centre, WORLD m
     bool grassLive_ = false;
+    std::unordered_set<uint64_t> grassGone_;   // columns the hoe turned (grassCut): no blade stands on them
     bool grassHoles_ = false;   // the last pick met columns level 0 did not hold yet (grassReady)
     // THE LAKE'S BED (weedUpdate, user 2026-10-14): seaweed, boulders, clams, reeds and cattails, crayfish -- one pool
     // kBedReedFar (user 2026-10-14: "render the reeds and cattails as far as the trees"): past the near reeds' reach, out
@@ -479,10 +550,12 @@ struct TreeStream {
     // and the whole far list re-diffed with them, were ~11.5 ms on the frame every 4 m walked): the worker lists the near
     // kinds, the frame only diffs them into the pool; the far beds keep their own map, diffed when the far worker returns,
     // and the near disc's hole in them is a cheap pass over their slots
-    struct NearPick { std::vector<BedCand> cands; bool holes = false; };
+    struct NearPick { std::vector<BedCand> cands; bool holes = false; double cx = 1e30, cz = 1e30; };   // (cx, cz: where it was picked)
     std::future<NearPick> nearFuture_;
     std::unordered_map<uint64_t, int> farAt_;      // a far bed's tile -> its slot
     double visX_ = 1e30, visZ_ = 1e30;             // where the far beds' hole was last cut
+    double nearCx_ = 1e30, nearCz_ = 1e30;         // ...the middle of the near beds ON SHOW (their pick's eye)
+    bool holeDirty_ = true;
     std::future<std::vector<BedCand>> farFuture_;
     double farCx_ = 1e30, farCz_ = 1e30;
     float farPickT_ = -1e9f;
@@ -552,10 +625,19 @@ struct TreeStream {
     };
     std::unordered_map<int, ShrubOpen> shrubOpen_;   // shrub slot -> its pieces
     void shrubOpenClose(World &world, double wx, double wz);
+    void closeKitAt(World &world, int slot);   // a slot's open kit (a plant's or a tree's) closed now
     std::vector<std::pair<int, int>> pieceFree_;   // free runs of the pool (start, length)
     int allocPieces(int n);
     void freePieces(int start, int n);
     void buildKits(World &world, const std::vector<VoxModel> &src, const std::vector<int> &kindOf);
+    // ...RESUMABLE (stepModels): one call does what fits before `out` says the frame's budget is spent; true once built
+    struct KitState;
+    std::shared_ptr<KitState> kit_;
+    bool buildKitsStep(World &world, const std::vector<VoxModel> &src, const std::vector<int> &kindOf,
+                       const std::function<bool()> &out);
+    // THE MODELS GOING IN (beginModels .. stepModels): the grown models, the cursor, the counts
+    struct Reg;
+    std::shared_ptr<Reg> reg_;
     void flutterOpenClose(World &world, double wx, double wz);
     int kitPieces_ = 0;
     float swayClock_ = 0.0f;
@@ -637,7 +719,30 @@ struct TreeStream {
         uint32_t rev = 0;              // bumped by each new colTop (rockSignature: the ground patch re-samples)
         bool hiveOff = false;          // its top came down with the BEEHIVE on it (toppleHive): the hive is not drawn again
         bool snow = false;             // first hit wearing its SNOW-DRESSED copy (snowModel_): it is regrown so
+        // ITS SAPLING (user 2026-10-14: "when knocking a tree over, and it breaks into chunks, can you plant a sapling of
+        // the same tree, wait 5 minutes, and it grows back into the same tree" / "plant the sapling exactly at the location
+        // the tree was at"): a felled tree planted again (fellStreamed) -- clockS() then, -1 none. Its slot draws the
+        // growth stage its age has reached (growStages: the tree's own voxels, smaller), then kRegrowS on the tree itself.
+        double plantS = -1.0;
+        int stage = -1;                // the stage its slot draws now (-1: none drawn)
+        World::TreeSlot was;           // the tree as its slot drew it, for the day it stands again
+        float trunkR = 0.0f;           // ...and its trunk's radius (the collider the swing and the walk read)
     };
+    // ...THE GROWTH STAGES, made with the trees (generateModels): the tree's own voxels in blocks of f, the commonest colour
+    // of each block -- smallest first (a ~1.2 m sapling), each the next size up; planted kPlantVox deep as the tree is
+    static std::vector<VoxModel> growStages(const VoxModel &tree);
+    struct GrowStage {
+        int model = -1;
+        int sx = 0, sz = 0;   // its footprint (World's x and z), for the corner that puts its middle on the trunk
+    };
+    std::vector<std::vector<GrowStage>> grow_;   // by kind
+    std::vector<int> growing_;                   // handles with a sapling growing
+    void addGrowStages(World &world, int kind, const std::vector<VoxModel> &stages);
+    World::TreeSlot growSlot(const Worked &w, int stage) const;   // the stage's slot, its middle on the tree's
+    int growStageAt(const Worked &w, double nowS) const;          // the stage its age has reached
+    bool slotHolds(const Worked &w) const;                        // its slot is still its own (not streamed out)
+    void regrowTree(World &world, int handle);                    // the tree stands again, as if never touched
+    void growTick(World &world);                                  // once an update: the saplings' stages
     std::vector<Worked> worked_;          // by handle
     std::map<TreeId, int> workedOf_;      // tree -> handle
     std::map<TreeId, SavedWork> pendingWork_;   // loaded (restoreWork), its region not filled yet

@@ -265,6 +265,11 @@ struct Tool {
     //    Zero for a gun with no fire strip, which is every gun but that one.
     int fireFrames = 0;
     float fireMs = 0.0f;
+    // -- ...AND A STRIP THAT JUST LOOPS (user 2026-10-15: "make sure that the campfire is animated in the hand"):
+    //    models[0 .. loopFrames-1] stepped by the clock, loopFrameMs each, for as long as it is held. Zero for every
+    //    tool but the campfire.
+    int loopFrames = 0;
+    float loopFrameMs = 0.0f;
     // -- WHAT POINT OF THE BOX THE POSE NAMES, in the strip's own voxels. -1
     //    is "the middle of the box", which is every tool but one. A fire strip
     //    that reaches past the rest pose (the hunting rifle's bolt, drawn back)
@@ -998,6 +1003,23 @@ class HeldItem {
         t.tipHi[2] = float(t.sz);
         t.models.push_back(m);
         tools_.push_back(t);
+        return true;
+    }
+    // ...AND THE REST OF A LOOPING STRIP onto the tool addVox just added (frames[0] is the one it was given): each
+    // must come out the same box, or the pose would jump between frames -- then the strip is dropped, the still kept
+    bool addLoopFrames(World &world, int tool, const std::vector<VoxModel> &frames, const std::string &label, float frameMs) {
+        if (tool < 0 || tool >= int(tools_.size()) || frames.size() < 2) return false;
+        Tool &t = tools_[size_t(tool)];
+        std::vector<int> got{t.models[0]};
+        for (size_t f = 1; f < frames.size(); ++f) {
+            int sx = 0, sy = 0, sz = 0;
+            const int m = world.addHeldVox(frames[f], label + " frame " + std::to_string(f), &sx, &sy, &sz, 0);
+            if (m < 0 || sx != t.sx || sy != t.sy || sz != t.sz) return false;
+            got.push_back(m);
+        }
+        t.models = got;
+        t.loopFrames = int(got.size());
+        t.loopFrameMs = frameMs;
         return true;
     }
 

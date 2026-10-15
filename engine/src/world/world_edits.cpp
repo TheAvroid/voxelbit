@@ -315,19 +315,22 @@ int World::scatterShownNear(const Vec3 &p, float radiusM) const {
 }
 
 size_t World::till(const Vec3 &p, float radiusM, double nowSec) {
-    (void)p, (void)radiusM, (void)nowSec;
+    (void)nowSec;
+    // THE STREAMED GROUND (user 2026-10-15: "the hoe is not working now"): its own edit layer -- ClipGround::till
+    if (groundTill) return groundTill(p, maxi(1, int(std::ceil(radiusM / VOXEL_M))));
     // THE SEAM (2026-10-09): no ground to work since the terrain went; a new store does this
     return 0;
 }
 
 size_t World::plantAt(const Vec3 &p, float radiusM, bool keep) {
-    (void)p, (void)radiusM, (void)keep;
+    if (groundPlant) return groundPlant(p, maxi(1, int(std::ceil(radiusM / VOXEL_M))), keep);   // ClipGround::plant
     // THE SEAM (2026-10-09): no ground to work since the terrain went; a new store does this
     return 0;
 }
 
 void World::tillRevert(double nowSec, std::vector<Vec3> *seedsBack) {
-    (void)nowSec, (void)seedsBack;
+    (void)nowSec;
+    if (groundTillRevert) return groundTillRevert(seedsBack);   // the streamed ground's own clock (ClipGround)
     // THE SEAM (2026-10-09): no ground to work since the terrain went; a new store does this
 }
 

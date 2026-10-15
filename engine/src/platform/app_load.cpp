@@ -13,6 +13,8 @@
 
 namespace v2 {
 bool campfireVox(VoxModel *out);   // ui/app_room.cpp -- the campfire's base and first flame, one model
+bool campfireFrames(std::vector<VoxModel> *out);   // ...and every flame frame over the base
+size_t campfireFlameIsSpark(World &world, const VoxModel &mo);   // ui/app_room.cpp -- its orange = the sparks'
 
 // WHICH RTX GENERATION, from the adapter's name: 40 for Ada, 50 for Blackwell, 0
 // when it does not say. "NVIDIA GeForce RTX 5070 Ti Laptop GPU" -> 50. The pro
@@ -201,6 +203,43 @@ bool craftHandVox(VoxModel *out) {
     return true;
 }
 
+// THE SOUND (see audioOpen_): the device, the beds, the life's calls, the footsteps, the tools -- on the task onLoad
+// starts after world_.build. True when the device opened.
+bool ForestApp::openAudio() {
+    // (this thread's COM, as the load thread had it: the decoders and the device ask for it -- left up, the voices live on)
+    ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (!audio_.open()) return false;
+    ambience_.open(audio_, opt_.sound, opt_.ambience);
+    // ...and the desert's wind, where there is a desert to hear it in.
+    if (world_.terrain.hasDesertMap() || (world_.terrain.forced && world_.terrain.biome == Biome::Desert))
+        desertBed_.open(audio_, opt_.soundDir + "/desert_ambience.mp4", kDesertBedGain * opt_.ambience,
+                        /*palindrome=*/true);
+    // ...and the life's own calls (NPS recordings) -- see platform/lifesound.h
+    if (lifeVoices_.open(audio_, opt_.soundDir)) lifeVoices_.setGain(opt_.sfx);
+    // ...and the place's own sound: wind, water, night, swamp, snow
+    if (scape_.open(audio_, opt_.soundDir, opt_.ambience, world_.terrain.hasSwampMap()) &&
+        scape_.has("night"))
+        lifeVoices_.dropCrickets();
+    // -- AND THE FOOTSTEPS ------------------------------------
+    //
+    // v1's own level, ported as it stands: 0.372, which its note
+    // records as 0.496 x 0.75 after "lower the grass footsteps by
+    // 25%", read as AMPLITUDE. Deliberately not levelled with the
+    // rest of the SFX -- v1 says the same, and the recording arrived
+    // 56 LUFS down with 20 dB of headroom, so most of the gain it has
+    // is all there was.
+    //
+    // ...SUPERSEDED WHERE THE FOLEY IS THERE (user 2026-09-30, "high
+    // quality and dynamic footsteps ... for different materials"): a
+    // footfall per step from the ground underfoot -- player/footsteps.h.
+    // The loop stays for a clone without sound/nature, which is not in git.
+    if (!feet_.open(audio_, opt_.soundDir) &&
+        steps_.open(audio_, opt_.soundDir + "/footsteps/grass.mp4", kStepGain))
+        steps_.setFade(kStepFadePerSec, /*square=*/false);
+    toolSfx_.open(audio_, opt_.soundDir);
+    return true;
+}
+
 void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // Before anything slow, so the window is where it belongs while the
     // wood is still loading rather than jumping there afterwards.
@@ -362,6 +401,11 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         shutdown(1);
         return;
     }
+    // THE SOUND, OPENED ON A TASK FROM HERE (the boot pass, 2026-10-14: 4.3 s of a real launch, every bed and call decoded
+    // on the load thread) -- the world's biomes are known now (the desert's wind, the swamp's beds); collected at the
+    // old place below, before anything plays. Nothing else touches the sound objects until then.
+    if (opt_.soundOn && !opt_.outGiven && !opt_.background)
+        audioOpen_ = std::async(std::launch::async, [this] { return openAudio(); });
     std::printf("  models   %.2f s -- %d pines, %d rocks, %d flowers, %d mushrooms, "
                 "%d materials\n",
                 secondsSince(t0), world_.loadedPines, world_.loadedRocks,
@@ -529,6 +573,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
 
     tracer_.init(getDevice(), &world_, neural_.available(), !opt_.sharcHashGrid,
                  !opt_.nrcFreqEncoding);
+    v2::loadMark("  tracer init");
     // THE STREAMED GROUND (world/clipground.h): the DEM and cover read whole,
     // every level built round the spawn, then streamed as the eye moves
     if (opt_.clipOn) {
@@ -536,6 +581,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         std::string cov = opt_.clipDem;
         if (cov.size() > 6 && cov.compare(cov.size() - 6, 6, ".vbdem") == 0) cov.replace(cov.size() - 6, 6, ".vbcov");
         if (clip_.load(opt_.clipDem, cov, &cerr)) {
+            v2::loadMark("  clip: DEM + cover read");
             if (!opt_.camGiven) opt_.camX = opt_.camZ = 0.0f;   // the middle of the data
             // --random-spawn, unless a place was named (blink's restart-in-place resumes
             // you with --cam-x/--cam-z; kebler.bat names its own)
@@ -597,6 +643,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     trees_.enableHives(v2::asset("game/assets/decoration/beehive.vox"));
                     // ...AND SPIDER WEBS on a few trees, the user's spider on each hub (the way to get string)
                     trees_.enableWebs(v2::asset("game/assets/life/spider.vox"));
+                    // EVERY MODEL GROWN ON A WORKER FROM HERE (the 3D loading screen pass, user 2026-10-14): the
+                    // pines, aspens, shrubs, boulders, flowers, mushrooms, the hive and the web grow while the
+                    // ground's levels build below -- loadModels puts them in the world further down, unchanged
+                    treeGen_ = std::async(std::launch::async, [this] { return trees_.generateModels(); });
                     clip_.canopyCrowns = [this](double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) {
                         trees_.canopyIn(x0, z0, x1, z1, out);
                     };
@@ -604,9 +654,14 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     std::printf("  trees    OFF: %s\n", terr.c_str());
                 }
             }
+            v2::loadMark("  trees / shrubs / rocks: index files");
             // the first build already as [L]'s WORLD box has it (grass blades, the lakes)
             clip_.showStrands = opt_.showGrass, clip_.showWater = opt_.showWater;
-            clip_.start(getDevice(), ctx, eye);
+            // (beginStart + finishStart -- run back to back: overlapping the levels with the trees' models below was
+            // measured 2026-10-14 and LOST 0.3 s, both wanting every core)
+            clip_.beginStart(getDevice(), eye);
+            clip_.finishStart(ctx);
+            v2::loadMark("  clip: levels built");
             tracer_.ground = &clip_;
             tracer_.graniteSoil = opt_.graniteSoil;   // --granite (Lake Tahoe)
             // THE GROUND MESH (world/groundmesh.h): V2_NO_GMESH=1 leaves every ray on the columns
@@ -619,6 +674,14 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             // WHAT THE PLAYER DIGS (step 6, in memory only): World::dig -> the clipmap's
             // edit layer, which tells the ground mesh to redo the tiles over it
             world_.groundDig = [this](const Vec3 &p, int r) { return clip_.dig(p, r); };
+            world_.groundTill = [this](const Vec3 &p, int r) { return clip_.till(p, r); };     // the hoe
+            world_.groundPlant = [this](const Vec3 &p, int r, bool keep) { return clip_.plant(p, r, keep); };   // ...and the seeds
+            world_.groundTillRevert = [this](std::vector<Vec3> *seeds) {   // ...and turned earth growing back, its grass too
+                static std::vector<uint64_t> keys;
+                keys.clear();
+                clip_.tillRevert(seeds, &keys);
+                if (!keys.empty()) trees_.grassRestore(keys);
+            };
             clip_.onEdit = [this](double x0, double z0, double x1, double z1) { gmesh_.invalidate(x0, z0, x1, z1); };
             gmesh_.editLow = [this](double x0, double z0, double x1, double z1) { return clip_.editLowM(x0, z0, x1, z1); };
             // THE DOME: the data's middle (world 0, 0), at its lowest ground
@@ -689,14 +752,29 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     std::printf("  reserve  %d colour(s) for the first-person hand\n", n);
                 }
             }
+            v2::loadMark("  ground mesh, reserves");
             // ...their models, and the first regions round the eye on the streamed ground
             if (treesLoaded) {
-                trees_.loadModels(world_);
-                trees_.update(clip_, eye, world_);
+                TreeStream::ModelGen gen = treeGen_.valid() ? treeGen_.get() : trees_.generateModels();
+                v2::loadMark("    trees: the grown models in hand (waited for the worker)");
+                // THE 3D FINISH (see bootLoading_): the models a few milliseconds a frame, behind the voxel loading bar
+                // over the spawn -- OFF since the video loading screen (user 2026-10-14: "just use the video on the
+                // desktop as the loading screen"): the splash plays it until every model is in. V2_BOOT3D=1 brings it back.
+                const char *b3 = std::getenv("V2_BOOT3D");
+                const bool boot3d = b3 && std::atoi(b3) != 0;
+                if (boot3d) {
+                    trees_.beginModels(world_, std::move(gen));
+                    bootLoading_ = true;
+                } else {
+                    trees_.loadModels(world_, std::move(gen));
+                    v2::loadMark("  tree models + kits");
+                    trees_.update(clip_, eye, world_);
+                }
                 // ...and in every body's physics window (World::appendStreamTreeBoxes)
                 // ...AND THE BOULDERS, BY THE SAME RULE (user 2026-10-13: "the chunking mechanics should be
                 // consistent across the entire game. for example, the chunks when hit by hand, just fall through"):
                 // a chip off a rock fell through the rock -- its window held the trunks and the ground, no stone
+                v2::loadMark("  first regions");
                 world_.streamTrees.solidsNear = [this](const Vec3 &c, float reach, std::vector<Solid> *out) {
                     trees_.trunksNear(clip_.originX + c.x, clip_.originZ + c.z, reach, clip_.originX, clip_.originZ,
                                       clip_.datumY, out);
@@ -706,6 +784,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                                          clip_.originZ, clip_.datumY, out);
                 };
             }
+            clip_.finishStart(ctx);   // (idempotent: the levels in, if the trees' branch did not already)
             // THE HAZE ENDS WHERE THE GROUND DOES -- the clipmap's coarsest level,
             // 26 km out -- not where the old chunk ring did (~276 m): from 600 m
             // up that faded every hillside past the ring into the sky colour
@@ -1721,7 +1800,14 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // for what the user actually saw. HERE rather than three lines later
     // because the held tools below are the next in the queue and they were
     // the LAST thing to break this way.
+    v2::loadMark("  tail: placement, sun");
+    // ...AS ONE BATCH (the boot pass, 2026-10-14: 1.44 s): the buttons, the voxel slider and the compass's 124 frames
+    // each built, submitted, WAITED for and compacted its own structure -- one GPU round trip a model. The batch
+    // compacts them in one drain and uploads the materials once, as the life's and the trees' batches do.
+    world_.beginFlyerBatch();
     world_.prewarmRoom();
+    world_.endFlyerBatch();
+    v2::loadMark("  tail: room prewarmed");
     // --room IS NOT OPENED HERE. The panel is pinned in front of the EYE
     // when it opens, and the eye does not reach its final place until the
     // chunk under the player has streamed and placeOnGround has run -- one
@@ -1745,6 +1831,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // first R: a first take that spent 300 ms in the shader compiler would
     // start by recording a hitch.
     recorder_.init(getDevice());
+    v2::loadMark("  tail: recorder");
     // The editor that opens when a take ends borrows the recorder's NV12
     // pass for its export, and names what it writes the way takes are
     // named, into the same folder. audio_ is not open yet; the editor asks
@@ -1772,35 +1859,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // job, and none under --background, which is an instance you are meant
     // to be able to forget is running. A scripted --swing-hold run in the
     // background would otherwise chop away audibly in a minimised window.
-    if (opt_.soundOn && !opt_.outGiven && !opt_.background && audio_.open()) {
-        ambience_.open(audio_, opt_.sound, opt_.ambience);
-        // ...and the desert's wind, where there is a desert to hear it in.
-        if (world_.terrain.hasDesertMap() || (world_.terrain.forced && world_.terrain.biome == Biome::Desert))
-            desertBed_.open(audio_, opt_.soundDir + "/desert_ambience.mp4", kDesertBedGain * opt_.ambience,
-                            /*palindrome=*/true);
-        // ...and the life's own calls (NPS recordings) -- see platform/lifesound.h
-        if (lifeVoices_.open(audio_, opt_.soundDir)) lifeVoices_.setGain(opt_.sfx);
-        // ...and the place's own sound: wind, water, night, swamp, snow
-        if (scape_.open(audio_, opt_.soundDir, opt_.ambience, world_.terrain.hasSwampMap()) &&
-            scape_.has("night"))
-            lifeVoices_.dropCrickets();
-        // -- AND THE FOOTSTEPS ------------------------------------
-        //
-        // v1's own level, ported as it stands: 0.372, which its note
-        // records as 0.496 x 0.75 after "lower the grass footsteps by
-        // 25%", read as AMPLITUDE. Deliberately not levelled with the
-        // rest of the SFX -- v1 says the same, and the recording arrived
-        // 56 LUFS down with 20 dB of headroom, so most of the gain it has
-        // is all there was.
-        //
-        // ...SUPERSEDED WHERE THE FOLEY IS THERE (user 2026-09-30, "high
-        // quality and dynamic footsteps ... for different materials"): a
-        // footfall per step from the ground underfoot -- player/footsteps.h.
-        // The loop stays for a clone without sound/nature, which is not in git.
-        if (!feet_.open(audio_, opt_.soundDir) &&
-            steps_.open(audio_, opt_.soundDir + "/footsteps/grass.mp4", kStepGain))
-            steps_.setFade(kStepFadePerSec, /*square=*/false);
-        toolSfx_.open(audio_, opt_.soundDir);
+    // ...OPENED ON A TASK SINCE THE WORLD WAS BUILT (openAudio, launched in onLoad after world_.build -- the boot pass
+    // 2026-10-14: decoding every bed and call here was 4.3 s of a real launch's load); collected here
+    if (audioOpen_.valid() && audioOpen_.get()) {
         // -- AND THE WHOLE MIX AT ONCE, THROUGH THE ONE PATH ----------
         //
         // This was `toolSfx_.setGain(opt_.sfx)` and the other two gains
@@ -1823,6 +1884,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // every rock does, and none of those exist until the world has built
     // them. World::loadHeldModel does all of it and re-uploads the material
     // table for the handful of entries the tool adds.
+    v2::loadMark("  tail: audio");
     if (opt_.axeOn) {
         // ONE MATERIAL UPLOAD FOR THE WHOLE KIT, not one per held frame --
         // see World::beginMaterialBatch. Closed just before the report
@@ -2438,10 +2500,19 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // THE CAMPFIRE, a thing to carry once made (user 2026-10-13: "put the campfire in the e menu") -- stowed at
         // start like every tool; the E menu hands it over (ui/app_room.cpp: campfireVox, kCraftables)
         {
-            VoxModel cm;
-            if (campfireVox(&cm))
-                held_.addVox(world_, "campfire", cm, "campfire (decoration/campfire.vox)",
-                             HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing);
+            // ...BURNING IN THE HAND TOO (user 2026-10-15: "make sure that the campfire is animated in the hand, and also
+            // glowing in the hand"): every flame frame, looped at the placed one's pace, the flame the sparks' voxel
+            std::vector<VoxModel> cf;
+            if (campfireFrames(&cf) && !cf.empty()) {
+                const size_t forcedWas = world_.forcedColour_.size();
+                for (const VoxModel &f : cf) campfireFlameIsSpark(world_, f);   // (its flame glows in the hand too)
+                const int t = held_.count();
+                if (held_.addVox(world_, "campfire", cf[0], "campfire (decoration/campfire.vox)",
+                                 HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing) &&
+                    !held_.addLoopFrames(world_, t, cf, "campfire", float(kCampFrameMs)))
+                    std::printf("  campfire: the hand's flame frames did not load -- it is held still%c", 10);
+                world_.forcedColour_.resize(forcedWas);
+            }
         }
         loadTorch();    // the left hand's torch (user 2026-10-12) -- see torchModels_
         loadVoxMem();   // the voxel memory, as it was left (see saveVoxMem)
@@ -2599,6 +2670,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // (0, 0, 0) -- underground, four kilometres from the spawn. There is
     // nowhere better to go back to than wherever the wood had put them by
     // now, which is exactly what the key would have recorded.
+    v2::loadMark("  tail: held items and the rest");
     if (!opt_.levelMapAtStart.empty()) {
         if (const World::LevelMap *m = world_.findLevelMap(opt_.levelMapAtStart)) {
             if (!enterLevelAt(*m)) std::fprintf(stderr, "v2: --level-map: no arcade to travel to\n");
