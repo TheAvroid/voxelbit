@@ -179,6 +179,21 @@ int main(int argc, char **argv) {
     // costs one system call to install. See platform/crashlog.h for what it
     // writes and why the WER record on its own was not enough to act on.
     v2::installCrashHandler();
+    // THE CONSOLE OUTPUT INTO A FILE, WHEN THERE IS NO CONSOLE TO READ (Proton round 3, 2026-10-17):
+    // under Wine every "v2 --" startup line and every --stats line went nowhere -- the umu log holds
+    // Proton's own lines only -- so DLSS, PhysX and the frame rate could not be read off a Linux run.
+    // V2_STDOUT_FILE=<path> sends stdout and stderr there; under Wine with none given, v2-stdout.log
+    // beside the exe. Line-buffered, so a killed run keeps every line it printed.
+    {
+        std::string to;
+        if (const char *e = std::getenv("V2_STDOUT_FILE"); e && *e) to = e;
+        else if (runningUnderWine()) to = (Falcor::getRuntimeDirectory() / "v2-stdout.log").string();
+        if (!to.empty() && std::freopen(to.c_str(), "w", stdout)) {
+            std::setvbuf(stdout, nullptr, _IOLBF, 1 << 14);
+            std::freopen(to.c_str(), "a", stderr);
+            std::setvbuf(stderr, nullptr, _IONBF, 0);
+        }
+    }
     // PROVE IT WORKS, ON DEMAND. A crash reporter that has never reported a
     // crash is a guess; V2_CRASH_TEST=1 faults deliberately here and the run
     // should leave v2-crash.log and a .dmp behind and nothing else. It is an
@@ -271,12 +286,18 @@ int main(int argc, char **argv) {
     // through NGX). --sl / --no-sl decide it by hand.
     const bool hybrid = !vulkan && isHybridLaptop();
     if (hybrid) std::printf("v2: hybrid-graphics laptop\n");
-    const bool useSl = o.streamline == 1 || (o.streamline == -1 && !hybrid);
+    // ...AND NOT UNDER WINE (Proton round 3, 2026-10-17): --vulkan with Streamline hung at the end of
+    // loading in vkWaitSemaphores, a timeline value never signalled, GPU idle; --vulkan --no-sl ran and
+    // rendered the forest. Frame generation is off for a streamed session anyway, so a Linux / cloud run
+    // starts without Streamline unless --sl asks for it. Ray Reconstruction is NGX direct (dlss.h) either way.
+    const bool wine = runningUnderWine();
+    if (wine) std::printf("v2: running under Wine/Proton\n");
+    const bool useSl = o.streamline == 1 || (o.streamline == -1 && !hybrid && !wine);
     if (useSl)
         Streamline::preInit(Falcor::getRuntimeDirectory(), vulkan);   // Vulkan: slang-gfx's loader is Streamline too
     else
         std::printf("v2: Streamline off%s -- no frame generation or Reflex\n",
-                    o.streamline == 0 ? " (--no-sl)" : " (--sl turns it on)");
+                    o.streamline == 0 ? " (--no-sl)" : wine ? " (Wine/Proton; --sl turns it on)" : " (--sl turns it on)");
 
     SampleAppConfig c;
     c.deviceDesc.type = vulkan ? Falcor::Device::Type::Vulkan : Falcor::Device::Type::D3D12;
