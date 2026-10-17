@@ -9425,6 +9425,10 @@ class World {
         // build; sizeCpu is its readback copy, recorded in the same command
         // list, mapped by the drain once the fence says the group is done.
         ref<Buffer> sizeGpu, sizeCpu;
+        // VULKAN (2026-10-17): its compacted sizes come from a query pool, written by the build itself and
+        // copied into sizeGpu -- the slot emitCompactedSize's D3D12 call writes directly. One per group,
+        // recycled with the buffers and reset only then, when the GPU is done with every query in it.
+        ref<Falcor::RtAccelerationStructurePostBuildInfoPool> vkPool;
         std::vector<PendingCompact> items;
         uint64_t epoch = 0;    // highest epoch any item was recorded under
         uint64_t opened = 0;   // the epoch it started, so age can close it
@@ -10678,6 +10682,7 @@ class World {
     std::deque<CompactGroup> groups_;
     // ...and the size buffers, recycled with their group -- see CompactGroup.
     std::vector<std::pair<ref<Buffer>, ref<Buffer>>> freeSizeBufs_;
+    std::vector<ref<Falcor::RtAccelerationStructurePostBuildInfoPool>> freeVkPools_;   // ...and Vulkan's query pools
     TransientPool vertPool_, idxPool_, scratchPool_, rawPool_;
     // ...AND THE ONE A LOOSE BODY'S STRUCTURE LIVES IN -- see recordBuild.
     // Released only by sweepLoose, which is what makes it safe.
@@ -10914,6 +10919,19 @@ class World {
     void flushEmits();
 
     bool emitCompactedSize(const Staged &g, CompactGroup &grp) {
+        // VULKAN: the build already wrote the size into grp.vkPool (recordBuild) -- copy it to where D3D12's
+        // EmitRaytracingAccelerationStructurePostbuildInfo puts it, and the rest of compaction is the same
+        if (device_->getType() == Falcor::Device::Type::Vulkan) {
+            if (!grp.vkPool) return false;
+            ctx_->resourceBarrier(grp.sizeGpu.get(), Falcor::Resource::State::CopyDest);
+            ctx_->getLowLevelData()->getResourceCommandEncoder()->resolveQuery(
+                grp.vkPool->getGFXQueryPool(), gfx::GfxIndex(g.query), 1, grp.sizeGpu->getGfxBufferResource(),
+                gfx::Offset(uint64_t(g.query) * sizeof(uint64_t)));
+            ctx_->copyBufferRegion(grp.sizeCpu.get(), uint64_t(g.query) * sizeof(uint64_t),
+                                   grp.sizeGpu.get(), uint64_t(g.query) * sizeof(uint64_t),
+                                   sizeof(uint64_t));
+            return true;
+        }
         ctx_->uavBarrier(g.uncompacted.get());
         ctx_->resourceBarrier(grp.sizeGpu.get(), Falcor::Resource::State::UnorderedAccess);
         ID3D12GraphicsCommandList *base =

@@ -118,6 +118,24 @@ function Update-LivePch {
     return $true
 }
 
+# MSVC'S ENVIRONMENT, IF THE CALLER DID NOT BRING ONE (2026-10-17). run.bat and developer.bat start this
+# under vcvars64; the autobuild Stop hook does not -- and it got away with that only while the /Z7 header
+# above was fresh. The first header change after that (app.h) made it rebuild, and every build-live
+# then failed on "Cannot open include file: 'cstddef'". So the environment is taken from vcvars64 here.
+if (-not $env:INCLUDE -or -not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+    $vsw = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vs = if (Test-Path $vsw) { & $vsw -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } else { $null }
+    $vcvars = if ($vs) { Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat' } else { $null }
+    if ($vcvars -and (Test-Path $vcvars)) {
+        cmd /c "`"$vcvars`" >nul 2>nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2], 'Process') }
+        }
+        Write-Host "live-compile: MSVC environment taken from $vcvars"
+    } else {
+        Write-Host "live-compile: no MSVC environment and no vcvars64.bat found"
+    }
+}
+
 if (-not (Update-LivePch)) { exit 1 }
 
 if ($All) {

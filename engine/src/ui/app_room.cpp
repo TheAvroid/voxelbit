@@ -17,6 +17,7 @@ auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
         {"seeds", {0.0110f, 0.100f, 0.205f, 0.000f}},
         {"wheat", {0.0110f, -0.145f, 0.313f, 0.000f}},
         {"steak", {0.0110f, 0.072f, 0.349f, -0.053f}},   // re-baked 2026-09-19
+        {"cooked steak", {0.0110f, 0.072f, 0.349f, -0.053f}},   // the raw steak's (same model box, same pose -- 2026-10-15)
         // THE ARROW CARRIES A COUNT TOO -- baked 2026-09-20 off the [K]
         // card, the same way every other row here was.
         {"arrow", {0.0110f, 0.211f, 0.400f, 0.000f}},
@@ -1997,7 +1998,7 @@ void ForestApp::loadCampfires() {
     {
         VoxModel steak;
         std::string err;
-        if (voxLoad(opt_.steak, &steak, &err))
+        if (voxLoadRef(opt_.steak + "#raw", &steak, &err))
             for (size_t f = 0; f < fr.size(); ++f) {
                 VoxModel ck;
                 int csx = 0, csy = 0, csz = 0;
@@ -2047,6 +2048,25 @@ bool ForestApp::placeCampfire() {
 
 void ForestApp::tickCampfires() {
     if (campfireModels_.empty()) return;
+    // A STEAK DONE (user 2026-10-15: "after the raw steak has been on the fire for 10 seconds, have it turn into the
+    // cooked steak. have the cooked steak levitate over the fire just like a dropped item ... the player obsorbs it just
+    // like when the player absorbes chunks"): off the fire, and a cooked steak pops up out of it as a DROP -- it hovers
+    // and bobs over the flames, and comes to you on the drops' own absorb (kPickupM) when you are near
+    for (Campfire &c : campfires_) {
+        if (!c.steak || simMs_ - c.steakAtMs < kSteakCookMs) continue;
+        c.steak = false;
+        campFrame_ = -1;   // (the plain fire again, this frame)
+        if (cookedSteakTool_ < 0) continue;
+        const Tool &st = held_.tool(cookedSteakTool_);
+        if (st.models.empty()) continue;
+        const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+        const float top = c.y + float(campSy_) * VOXEL_M - VOXEL_M;   // the fire's top
+        drops_.popUp(cookedSteakTool_, st.models[0], st.sx, st.sy, st.sz, Vec3(float(c.wx - ox), top, float(c.wz - oz)),
+                     top - 0.55f);   // (its hover, kDropHoverM over this: ~35 cm over the flames)
+        toolSfx_.uiHover();
+        std::printf("v2: a steak cooked on the campfire at world (%.1f, %.1f)%c", c.wx, c.wz, 10);
+        std::fflush(stdout);
+    }
     const int n = int(campfires_.size());
     const int f = int(std::fmod(simMs_ / kCampFrameMs, double(campfireModels_.size())));
     const int fc = int(std::fmod(simMs_ / kCampCookFrameMs, double(campfireModels_.size())));   // (a steak on it)
@@ -2115,6 +2135,7 @@ bool ForestApp::placeSteakOnFire() {
     }
     if (held_.consumeSelected() < 0) return true;
     campfires_[size_t(i)].steak = true;
+    campfires_[size_t(i)].steakAtMs = simMs_;
     campFrame_ = -1;
     toolSfx_.uiHover();
     std::printf("v2: steak on campfire %d%c", i, 10);
@@ -2245,7 +2266,7 @@ static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[
 // and composed whole (voxLoad) all nine lay on top of one another
 static bool craftShowVox(const Craftable &c, const std::string &path, VoxModel *vm, std::string *err) {
     if (std::string(c.tool) == "campfire") return campfireVox(vm);   // (its log base and the first flame, not all ten frames)
-    if (std::string(c.tool) != "bow") return voxLoad(path, vm, err);
+    if (std::string(c.tool) != "bow") return voxLoadRef(path, vm, err);   // (a "file#piece" path: that piece)
     std::vector<VoxModel> all;
     if (!voxLoadAll(path, &all, err) || all.empty()) return false;
     *vm = std::move(all[0]);

@@ -154,6 +154,11 @@ struct Vitals {
     float exh = 0.0f;
     float starveT = 0.0f;
     float hurtT = 0.0f;   // 1 on the blow, down to 0 over kVitHurtFall
+    // HUNGER POINTS THAT LAST TWICE AS LONG (user 2026-10-15: "if the player eats cooked steak, it doubles the amount
+    // of time until the player recieves hunger damage ... vs the regular raw steak"): the points a cooked steak filled
+    // -- while any are left, the drain runs at half speed, and each point spent uses one up (wellFed, exhaust)
+    int slowFood = 0;
+    void wellFed(int points) { slowFood = mini(kVitFoodMax, slowFood + maxi(0, points)); }
 
     // ---- events, drained by the caller each frame ----
     int redBursts = 0;             // health points lost since the last drain
@@ -179,6 +184,7 @@ struct Vitals {
         exh = 0.0f;
         starveT = 0.0f;
         hurtT = 0.0f;
+        slowFood = 0;
         lx_ = p.x;
         lz_ = p.z;
         wasAir_ = false;
@@ -201,11 +207,13 @@ struct Vitals {
         // and the HUD flashes a point being spent that was not.
         if (!hunger || frozen) return;
         if (!(e > 0.0f) || hp <= 0) return;
+        if (slowFood > 0) e *= 0.5f;   // (a cooked steak's points: half the drain -- see slowFood)
         exh = minf(exh + e, kExhStep * 4.0f);
         for (int guard = 0; exh >= kExhStep && guard < 8; ++guard) {
             exh -= kExhStep;
             if (food > 0) {
                 --food;
+                if (slowFood > 0) --slowFood;
                 ++goldBursts;   // the burst fires HERE, where the point is spent
             }
         }
@@ -249,11 +257,13 @@ struct Vitals {
     // not "hunger is full": refusing on a full stomach alone would lock a hurt
     // player out of healing until they had run around to burn off a bar they
     // cannot spend on purpose, which is a rule the screen never explains.
-    bool eat(int gain = 1) {
-        if (gain <= 0) return false;
+    // foodGain: the hunger it fills, when that is not `gain` (a cooked steak fills two -- user 2026-10-15)
+    bool eat(int gain = 1, int foodGain = -1) {
+        if (foodGain < 0) foodGain = gain;
+        if (gain <= 0 && foodGain <= 0) return false;
         if (hp >= kVitHpMax && food >= kVitFoodMax) return false;
         hp = mini(kVitHpMax, hp + gain);
-        food = mini(kVitFoodMax, food + gain);
+        food = mini(kVitFoodMax, food + foodGain);
         starveT = 0.0f;   // a bite is never followed by the tick it had earned
         // ...AND THE HUNGER CLOCK STARTS OVER (user 2026-10-14: "make sure that when eating, it resets the hunger
         // timer"): the exhaustion banked towards the next point is dropped, so a bite is never followed straight

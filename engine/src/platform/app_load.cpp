@@ -536,7 +536,16 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // whole shader fails to compile and the engine dies at startup on an
     // error that mentions nothing about neural anything. So the capability
     // is established first and the tracer is told. See gpu/neural.h.
-    if (neural_.init(getDevice()))
+    //
+    // ...AND NOT ON VULKAN (the Vulkan backend for cloud play, 2026-10-17): there the driver offers
+    // cooperative vectors (VK_NV_cooperative_vector) that D3D12 on the same card does not (no SM 6.10),
+    // so a --vulkan run would trace a different program -- the V2_NRC variant nothing has ever been
+    // played on. The two backends render the same picture; V2_VK_NEURAL=1 lets it in for a test.
+    const bool neuralAllowed =
+        getDevice()->getType() == Falcor::Device::Type::D3D12 || std::getenv("V2_VK_NEURAL") != nullptr;
+    if (!neuralAllowed)
+        std::printf("  neural   off on Vulkan (as on D3D12 without SM 6.10; V2_VK_NEURAL=1 tries it)\n");
+    else if (neural_.init(getDevice()))
         std::printf("  neural   %s\n", neural_.status().c_str());
 
     else
@@ -2129,11 +2138,22 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // and frame 0 is the steak, so nothing about how it looks in the
         // hand moves. Its merge tolerance rides along -- see the note above
         // on why the meat's nine colours must not be snapped.
-        if (!held_.addFood(world_, "steak", opt_.steak,
+        // ...THE "raw" PIECE OF IT (user 2026-10-15: base.vox now holds "raw" and "cooked" side by side -- composed whole
+        // they lay on top of each other); a file without the names loads whole, as before
+        if (!held_.addFood(world_, "steak", opt_.steak + "#raw",
                            // Re-baked 2026-09-19 off the [K] card.
                            HeldPose{8.799f, -1.624f, 8.730f, 0.628f, 0.750f, 1.920f, 1.000f},
                            HeldItem::kSteakMergeTol))
             steakTool_ = -1;
+        // ...AND COOKED: a raw steak left 10 s on a campfire comes off it as this (ui/app_room.cpp tickCampfires), the
+        // file's "cooked" piece, held and eaten as the raw one is
+        cookedSteakTool_ = held_.count();
+        // ITS FIVE BROWNS EXACT (user 2026-10-15: "check the color pallete of the cooked steak. it looks off"): they
+        // step 6-7 apart, so the raw steak's kSteakMergeTol 12 folded them to four and snapped one to a lighter,
+        // oranger shade (150,100,77 -> 162,114,79); what the wood has no room for goes in its own table
+        if (!held_.addFood(world_, "cooked steak", opt_.steak + "#cooked",
+                           HeldPose{8.799f, -1.624f, 8.730f, 0.628f, 0.750f, 1.920f, 1.000f}, 0))
+            cookedSteakTool_ = -1;
         // -- THE APPLE AND THE ORANGE, WHICH ARE THE SAME TWO MODELS -----
         //
         // (user 2026-09-17: "import the apple/oranges pick up mechanic. so
@@ -2438,6 +2458,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (wheatTool_ >= 0) held_.stow(wheatTool_);
         if (seedsTool_ >= 0) held_.stow(seedsTool_);
         if (steakTool_ >= 0) held_.stow(steakTool_);
+        if (cookedSteakTool_ >= 0) held_.stow(cookedSteakTool_);
         // ...AND THE FRUIT, for the wheat's reason: loaded so the colours
         // are served, out of the wheel until one is picked.
         if (arrowTool_ >= 0) held_.stow(arrowTool_);
@@ -2842,13 +2863,30 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     lastTime_ = std::chrono::steady_clock::now();
 }
 
+// THE ADAPTER'S LUID, on either backend (2026-10-17): D3D12 asks the device; Vulkan has no ID3D12Device,
+// but slang-gfx read the same LUID off VkPhysicalDeviceIDProperties when it picked the GPU, and Falcor
+// keeps it. DXGI then reports the budget for that card either way -- which is what the VRAM shed and the
+// headroom guard run on, so without this a --vulkan run never handed memory back before running out.
+bool ForestApp::adapterLuid(LUID *out) {
+    if (ID3D12Device *d3d = getDevice()->getNativeHandle().as<ID3D12Device *>()) {
+        *out = d3d->GetAdapterLuid();
+        return true;
+    }
+    const Falcor::AdapterLUID &l = getDevice()->getInfo().adapterLUID;
+    if (!l.isValid()) return false;
+    static_assert(sizeof(LUID) <= sizeof(l.luid), "LUID size");
+    std::memcpy(out, l.luid.data(), sizeof(LUID));
+    return true;
+}
+
 bool ForestApp::vramNow(float *use, float *budget) {
     if (!vramAd_) {
-        ID3D12Device *d3d = getDevice()->getNativeHandle().as<ID3D12Device *>();
+        LUID luid{};
+        if (!adapterLuid(&luid)) return false;
         IDXGIFactory4 *fac = nullptr;
-        if (!d3d || FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), (void **)&fac))) return false;
+        if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), (void **)&fac))) return false;
         IDXGIAdapter1 *ad1 = nullptr;
-        if (SUCCEEDED(fac->EnumAdapterByLuid(d3d->GetAdapterLuid(), __uuidof(IDXGIAdapter1), (void **)&ad1)) && ad1) {
+        if (SUCCEEDED(fac->EnumAdapterByLuid(luid, __uuidof(IDXGIAdapter1), (void **)&ad1)) && ad1) {
             ad1->QueryInterface(__uuidof(IDXGIAdapter3), (void **)&vramAd_);
             ad1->Release();
         }
@@ -2863,12 +2901,12 @@ bool ForestApp::vramNow(float *use, float *budget) {
 }
 
 double ForestApp::vramGB(bool budget) {
-    ID3D12Device *d3d = getDevice()->getNativeHandle().as<ID3D12Device *>();
+    LUID luid{};
     IDXGIFactory4 *fac = nullptr;
     double gb = -1.0;
-    if (d3d && SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), (void **)&fac))) {
+    if (adapterLuid(&luid) && SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory4), (void **)&fac))) {
         IDXGIAdapter1 *ad1 = nullptr;
-        if (SUCCEEDED(fac->EnumAdapterByLuid(d3d->GetAdapterLuid(), __uuidof(IDXGIAdapter1), (void **)&ad1)) &&
+        if (SUCCEEDED(fac->EnumAdapterByLuid(luid, __uuidof(IDXGIAdapter1), (void **)&ad1)) &&
             ad1) {
             IDXGIAdapter3 *ad3 = nullptr;
             DXGI_QUERY_VIDEO_MEMORY_INFO vm{};

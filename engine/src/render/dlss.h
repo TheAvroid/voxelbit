@@ -51,6 +51,19 @@
 #else
 #include <nvsdk_ngx_helpers_dlssd.h>
 #endif
+// ...AND THE SAME FEATURE ON VULKAN (2026-10-17, the Vulkan backend for cloud play on Linux): one SDK,
+// one library, the _VK twins of every call. Falcor's own DLSSPass (RenderPasses/DLSSPass/NGXWrapper.cpp)
+// is the reference for the Vulkan handles.
+#if __has_include(<nvsdk_ngx_helpers_dlssd_vk.h>) && __has_include(<vulkan/vulkan.h>)
+#define V2_DLSS_VK 1
+#include <vulkan/vulkan.h>
+#include <nvsdk_ngx_vk.h>
+#include <nvsdk_ngx_helpers_vk.h>
+#include <nvsdk_ngx_helpers_dlssd_vk.h>
+#include "Core/API/NativeFormats.h"
+#else
+#define V2_DLSS_VK 0
+#endif
 #endif
 
 namespace v2 {
@@ -163,12 +176,21 @@ class Dlss {
         // lines into a function whose whole job was to fail politely.
         //
         // getType() is the question that was actually meant.
-        if (device_->getType() != Falcor::Device::Type::D3D12) {
-            status_ = "not a D3D12 device (Ray Reconstruction here is D3D12 only)";
+        //
+        // VULKAN TOO since 2026-10-17 -- vk_ picks the _VK twin of every call below.
+        vk_ = device_->getType() == Falcor::Device::Type::Vulkan;
+#if !V2_DLSS_VK
+        if (vk_) {
+            status_ = "Vulkan device, but this build has no NGX Vulkan headers";
             return false;
         }
-        ID3D12Device *d3d = device_->getNativeHandle().as<ID3D12Device *>();
-        if (!d3d) {
+#endif
+        if (!vk_ && device_->getType() != Falcor::Device::Type::D3D12) {
+            status_ = "neither a D3D12 nor a Vulkan device";
+            return false;
+        }
+        ID3D12Device *d3d = vk_ ? nullptr : device_->getNativeHandle().as<ID3D12Device *>();
+        if (!vk_ && !d3d) {
             status_ = "no D3D12 device handle";
             return false;
         }
@@ -182,14 +204,27 @@ class Dlss {
         info.PathListInfo.Path = const_cast<wchar_t **>(&pathList[0]);
         info.PathListInfo.Length = 1;
 
-        NVSDK_NGX_Result r = NVSDK_NGX_D3D12_Init(kAppId, dir.c_str(), d3d, &info);
+        NVSDK_NGX_Result r;
+#if V2_DLSS_VK
+        if (vk_)
+            r = NVSDK_NGX_VULKAN_Init(kAppId, dir.c_str(), device_->getNativeHandle(0).as<VkInstance>(),
+                                      device_->getNativeHandle(1).as<VkPhysicalDevice>(), vkDevice(), nullptr, nullptr,
+                                      &info);
+        else
+#endif
+            r = NVSDK_NGX_D3D12_Init(kAppId, dir.c_str(), d3d, &info);
         if (NVSDK_NGX_FAILED(r)) {
             status_ = "NGX init failed (" + resultString(r) + ")";
             return false;
         }
         ngxReady_ = true;
 
-        r = NVSDK_NGX_D3D12_GetCapabilityParameters(&params_);
+#if V2_DLSS_VK
+        if (vk_)
+            r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&params_);
+        else
+#endif
+            r = NVSDK_NGX_D3D12_GetCapabilityParameters(&params_);
         if (NVSDK_NGX_FAILED(r) || !params_) {
             status_ = "NGX capability query failed (" + resultString(r) + ")";
             return false;
@@ -319,10 +354,19 @@ class Dlss {
         // mapping, not linear metres. See ndcDepth() in Trace.cs.slang.
         cp.InUseHWDepth = NVSDK_NGX_DLSS_Depth_Type_HW;
 
-        ID3D12GraphicsCommandList *cmd =
-            ctx->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>();
-        const NVSDK_NGX_Result r =
-            NGX_D3D12_CREATE_DLSSD_EXT(cmd, 1, 1, &handle_, params_, &cp);
+        NVSDK_NGX_Result r;
+#if V2_DLSS_VK
+        if (vk_)
+            r = NGX_VULKAN_CREATE_DLSSD_EXT1(
+                vkDevice(), ctx->getLowLevelData()->getCommandBufferNativeHandle().as<VkCommandBuffer>(), 1, 1,
+                &handle_, params_, &cp);
+        else
+#endif
+        {
+            ID3D12GraphicsCommandList *cmd =
+                ctx->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>();
+            r = NGX_D3D12_CREATE_DLSSD_EXT(cmd, 1, 1, &handle_, params_, &cp);
+        }
         if (NVSDK_NGX_FAILED(r)) {
             handle_ = nullptr;
             status_ = "feature creation failed (" + resultString(r) + ")";
@@ -354,6 +398,9 @@ class Dlss {
 
     bool evaluate(Falcor::RenderContext *ctx, const Inputs &in) {
         if (!handle_ || !available()) return false;
+#if V2_DLSS_VK
+        if (vk_) return evaluateVk(ctx, in);
+#endif
 
         // Falcor tracks resource states itself, so every texture NGX is about
         // to touch has to be put in the state NGX expects before the raw
@@ -412,6 +459,18 @@ class Dlss {
 
     void shutdown() {
         if (!ngxReady_) return;
+#if V2_DLSS_VK
+        if (vk_) {
+            if (handle_) NVSDK_NGX_VULKAN_ReleaseFeature(handle_);
+            handle_ = nullptr;
+            if (params_) NVSDK_NGX_VULKAN_DestroyParameters(params_);
+            params_ = nullptr;
+            if (device_) NVSDK_NGX_VULKAN_Shutdown1(vkDevice());
+            ngxReady_ = false;
+            rrSupported_ = false;
+            return;
+        }
+#endif
         if (handle_) {
             NVSDK_NGX_D3D12_ReleaseFeature(handle_);
             handle_ = nullptr;
@@ -456,9 +515,78 @@ class Dlss {
         // The feature owns GPU allocations the last frames may still be
         // reading, so nothing is released until the device is idle.
         ctx->submit(true);
-        NVSDK_NGX_D3D12_ReleaseFeature(handle_);
+#if V2_DLSS_VK
+        if (vk_)
+            NVSDK_NGX_VULKAN_ReleaseFeature(handle_);
+        else
+#endif
+            NVSDK_NGX_D3D12_ReleaseFeature(handle_);
         handle_ = nullptr;
     }
+
+    bool vk_ = false;   // the device is Vulkan: every NGX call is the _VK one
+#if V2_DLSS_VK
+    VkDevice vkDevice() const { return device_->getNativeHandle(2).as<VkDevice>(); }
+
+    // A texture as NGX's Vulkan resource: its image, a view of mip 0, the format and the size. The SRV for
+    // an input, the UAV for the output -- as Falcor's DLSSPass does.
+    static NVSDK_NGX_Resource_VK vkResource(Falcor::Texture *t, bool uav) {
+        if (!t) return {};
+        const VkImageView view = uav ? t->getUAV()->getNativeHandle().as<VkImageView>()
+                                     : t->getSRV(0, 1)->getNativeHandle().as<VkImageView>();
+        const VkFormat format = Falcor::getVulkanFormat(t->getFormat());
+        VkImageSubresourceRange range = {};
+        range.aspectMask = Falcor::isDepthFormat(t->getFormat()) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        range.baseMipLevel = 0;
+        range.levelCount = 1;
+        range.baseArrayLayer = 0;
+        range.layerCount = 1;
+        return NVSDK_NGX_Create_ImageView_Resource_VK(view, t->getNativeHandle().as<VkImage>(), range, format,
+                                                      t->getWidth(), t->getHeight(), uav);
+    }
+
+    // evaluate() on Vulkan: the same inputs, the same numbers, NGX's Vulkan resources
+    bool evaluateVk(Falcor::RenderContext *ctx, const Inputs &in) {
+        ctx->resourceBarrier(in.color, Falcor::Resource::State::ShaderResource);
+        ctx->resourceBarrier(in.depth, Falcor::Resource::State::ShaderResource);
+        ctx->resourceBarrier(in.motion, Falcor::Resource::State::ShaderResource);
+        ctx->resourceBarrier(in.diffuseAlbedo, Falcor::Resource::State::ShaderResource);
+        ctx->resourceBarrier(in.specularAlbedo, Falcor::Resource::State::ShaderResource);
+        ctx->resourceBarrier(in.normalRoughness, Falcor::Resource::State::ShaderResource);
+        ctx->resourceBarrier(in.output, Falcor::Resource::State::UnorderedAccess);
+        ctx->submit(false);
+
+        NVSDK_NGX_Resource_VK color = vkResource(in.color, false), output = vkResource(in.output, true),
+                              depth = vkResource(in.depth, false), motion = vkResource(in.motion, false),
+                              diffuse = vkResource(in.diffuseAlbedo, false), specular = vkResource(in.specularAlbedo, false),
+                              normals = vkResource(in.normalRoughness, false);
+        NVSDK_NGX_VK_DLSSD_Eval_Params ep = {};
+        ep.pInColor = &color;
+        ep.pInOutput = &output;
+        ep.pInDepth = &depth;
+        ep.pInMotionVectors = &motion;
+        ep.pInDiffuseAlbedo = &diffuse;
+        ep.pInSpecularAlbedo = &specular;
+        ep.pInNormals = &normals;
+        ep.pInRoughness = nullptr;   // packed in normals.w, as on D3D12
+        ep.InJitterOffsetX = in.jitterX;
+        ep.InJitterOffsetY = in.jitterY;
+        ep.InRenderSubrectDimensions.Width = in.subW ? std::min(in.subW, renderSize_.x) : renderSize_.x;
+        ep.InRenderSubrectDimensions.Height = in.subH ? std::min(in.subH, renderSize_.y) : renderSize_.y;
+        ep.InMVScaleX = 1.0f;
+        ep.InMVScaleY = 1.0f;
+        ep.InReset = in.reset ? 1 : 0;
+
+        const NVSDK_NGX_Result r = NGX_VULKAN_EVALUATE_DLSSD_EXT(
+            ctx->getLowLevelData()->getCommandBufferNativeHandle().as<VkCommandBuffer>(), handle_, params_, &ep);
+        if (NVSDK_NGX_FAILED(r)) {
+            status_ = "evaluate failed (" + resultString(r) + ")";
+            return false;
+        }
+        ctx->submit(false);   // NGX's own pipeline and descriptor bindings, kept away from Falcor's next pass
+        return true;
+    }
+#endif
 
     static std::string resultString(NVSDK_NGX_Result r) {
         char b[32];

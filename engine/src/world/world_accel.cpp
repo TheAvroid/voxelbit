@@ -29,6 +29,16 @@ auto World::openGroup() -> CompactGroup & {
                                           ResourceBindFlags::None,
                                           Falcor::MemoryType::ReadBack);
     }
+    if (device_->getType() == Falcor::Device::Type::Vulkan) {   // its query pool -- see CompactGroup::vkPool
+        if (!freeVkPools_.empty()) {
+            g.vkPool = freeVkPools_.back();
+            freeVkPools_.pop_back();
+        } else {
+            g.vkPool = Falcor::RtAccelerationStructurePostBuildInfoPool::create(
+                device_.get(), {Falcor::RtAccelerationStructurePostBuildInfoQueryType::CompactedSize, uint32_t(kGroupSize)});
+            g.vkPool->reset(ctx_);   // a Vulkan query must be reset before its first write
+        }
+    }
     g.opened = epoch_;
     groups_.push_back(std::move(g));
     return groups_.back();
@@ -239,7 +249,16 @@ auto World::recordBuild(const VoxMesh &m, CompactGroup *group, bool ownResult,
     bd.dest = g.as.get();
     bd.scratchData = g.scratch->getGpuAddress() + g.scratchOff;
 
-    ctx_->buildAccelerationStructure(bd, 0, nullptr);
+    // VULKAN: the compacted size is a query the build writes (D3D12 emits it after -- emitCompactedSize)
+    if (compacted && group->vkPool) {
+        Falcor::RtAccelerationStructurePostBuildInfoDesc pd = {};
+        pd.type = Falcor::RtAccelerationStructurePostBuildInfoQueryType::CompactedSize;
+        pd.pool = group->vkPool.get();
+        pd.index = g.query;
+        ctx_->buildAccelerationStructure(bd, 1, &pd);
+    } else {
+        ctx_->buildAccelerationStructure(bd, 0, nullptr);
+    }
     // -- THE COMPACTED SIZE, WITHOUT A QUERY POOL -- see emitCompactedSize --
     // ...queued while a chunk batch is recorded (see emitQ_), so the builds
     // go to the device back to back instead of one barrier apart
@@ -505,6 +524,11 @@ bool World::drainCompactions(bool force, int maxItems) {
         }
         if (grp.next < grp.items.size()) break;   // the budget ran out inside this group
         if (grp.sizeGpu && grp.sizeCpu) freeSizeBufs_.push_back({grp.sizeGpu, grp.sizeCpu});
+        // its queries were all read (the drain only gets here past the group's fence): reset for reuse
+        if (grp.vkPool) {
+            grp.vkPool->reset(ctx_);
+            freeVkPools_.push_back(grp.vkPool);
+        }
         groups_.pop_front();
     }
     {   // V2_DRAIN_PROF: any drain over 4 ms, what it did (2026-10-06 1% lows pass)

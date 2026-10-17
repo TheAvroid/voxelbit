@@ -1164,7 +1164,10 @@ void loadSettings(int argc, char **argv, Options *o) {
     }
     // (V2_LOAD_SETTINGS=1: a headless BENCH run takes the player's own settings -- world layers, wind, life, DLSS mode --
     //  so it measures the game as it is played; 2026-10-14 optimisation pass)
-    if (automated && !warm && !std::getenv("V2_LOAD_SETTINGS")) return;
+    if (automated && !warm && !std::getenv("V2_LOAD_SETTINGS")) {
+        o->settingsSkipped = true;   // ...and so not saved either -- see Options::settingsSkipped
+        return;
+    }
     const std::string path = settingsFile();
     if (path.empty()) return;
     FILE *f = std::fopen(path.c_str(), "rb");

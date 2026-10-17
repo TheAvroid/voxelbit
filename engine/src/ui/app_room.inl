@@ -582,7 +582,9 @@
     // hand sets it on the ground under the crosshair (and uses it up); each burns through the user's ten flame frames.
     // In WORLD metres, so a moved origin keeps them where they were. This session only.
     // steak: a raw steak laid on it (user 2026-10-15) -- drawn by campfireCookModels_ instead
-    struct Campfire { double wx = 0.0, wz = 0.0; float y = 0.0f; int turn = 0; bool steak = false; };
+    // steakAtMs: when it went on (simMs_) -- kSteakCookMs later it comes off cooked
+    struct Campfire { double wx = 0.0, wz = 0.0; float y = 0.0f; int turn = 0; bool steak = false; double steakAtMs = 0.0; };
+    static constexpr double kSteakCookMs = 10000.0;   // (user 2026-10-15: "after the raw steak has been on the fire for 10 seconds")
     std::vector<Campfire> campfires_;
     std::vector<int> campfireModels_;   // base + flame frame f, one flyer model each
     // ...AND THE SAME FRAMES WITH A RAW STEAK ON (user 2026-10-15: "right click the campfire while holding my raw

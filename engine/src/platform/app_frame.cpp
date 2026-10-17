@@ -97,6 +97,7 @@ extern float gHeldFistT[3];
 extern bool gHeldFistOn;
 static constexpr float kFistTilt = 0.6f;   // radians
 static constexpr float kFistGrip = 0.3f;   // of the box's height, from its foot
+static constexpr float kFistToolUp = 0.52f;   // a tool's haft over the forward, radians (30 degrees)
 // ...A GUN DOWN ITS SIGHTS POINTS WHERE HE LOOKS (user 2026-10-13: "fix the third person model when aiming the gun,
 // it doesnt aim right"): turned with the forearm it pointed wherever the aiming clip left the hand; aiming, the frame
 // is the LOOK's (`look`, the camera's forward) at the same fist, and no tilt
@@ -114,6 +115,16 @@ static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *
         B[0] = r.x, B[3] = r.y, B[6] = r.z;
         B[1] = u.x, B[4] = u.y, B[7] = u.z;
         B[2] = f.x, B[5] = f.y, B[8] = f.z;
+    } else if (t.takes != Takes::Nothing) {
+        // A TOOL POINTS OUT OF THE FIST, FORWARD (user 2026-10-15: "the tools for example are sticking out the back of
+        // the hand"): the first-person pose turned in the hand's frame laid the haft along the forearm's front-to-back
+        // with the head standing up beside the arm. A tool now has its OWN hold here, as Minecraft's: the haft forward
+        // and kFistToolUp up out of the fist, its flat side to the side, an off-centre head (the axe's blade, the hoe's)
+        // hanging down-forward -- roll -90 when the head is on the +x side of the haft (the hoe), +90 when on -x (the axe)
+        pose.yaw = 0.0f;
+        pose.pitch = -kFistToolUp;
+        const float gxc = t.gripX >= 0.0f ? t.gripX : 0.5f * float(t.sx);
+        pose.roll = gxc < 0.5f * float(t.sx) ? -1.5708f : 1.5708f;
     } else {
         pose.pitch += kFistTilt;
     }
@@ -131,7 +142,11 @@ static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *
     out->m[0] = colX.x, out->m[1] = colY.x, out->m[2] = colZ.x;
     out->m[3] = colX.y, out->m[4] = colY.y, out->m[5] = colZ.y;
     out->m[6] = colX.z, out->m[7] = colY.z, out->m[8] = colZ.z;
-    const Vec3 grip = colX * (0.5f * float(t.sx)) + colY * (kFistGrip * float(t.sy)) + colZ * (0.5f * float(t.sz));
+    // (at its HANDLE across and deep -- Tool::gripX -- not the box's middle: a hoe's haft is its first column)
+    const float gx = t.gripX >= 0.0f ? t.gripX : 0.5f * float(t.sx), gz = t.gripZ >= 0.0f ? t.gripZ : 0.5f * float(t.sz);
+    // (a tool by the END of its haft -- one voxel up, the haft's end flush with the back of the fist, nothing behind it)
+    const float gy = (!sights && t.takes != Takes::Nothing) ? std::min(1.0f, kFistGrip * float(t.sy)) : kFistGrip * float(t.sy);
+    const Vec3 grip = colX * gx + colY * gy + colZ * gz;
     out->tx = F[0] - grip.x, out->ty = F[1] - grip.y, out->tz = F[2] - grip.z;
     out->show = true;
     return true;
@@ -3653,9 +3668,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         fpsFrames_ = 0;
         clock_.clock(clockText_, sizeof(clockText_));
         if (opt_.stats) {
-            std::printf("  %.1f fps  %dx%d -> %dx%d  %s  %d bounces  %s %.1f m/s"
+            // ...and what the screen SHOWED (2026-10-17): with frame generation each traced frame is
+            // presented framesPresented() times, the number DLSS-G reports, not the one asked for
+            std::printf("  %.1f fps (shown %.0f, fg %s)  %dx%d -> %dx%d  %s  %d bounces  %s %.1f m/s"
                         "  cam (%.1f %.1f %.1f)  dynres %dx%d\n",
-                        fps_, tracer_.width(), tracer_.height(),
+                        fps_, fps_ * float(sl_.framesPresented()), sl_.frameGenStatus().c_str(),
+                        tracer_.width(), tracer_.height(),
                         tracer_.outWidth(), tracer_.outHeight(),
                         tracer_.denoising() ? dlssQualityName(opt_.dlssQuality) : "accumulate", liveDepth_,
                         player_.fly ? "fly" : (player_.onGround ? "ground" : "air"),

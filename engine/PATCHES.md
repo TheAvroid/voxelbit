@@ -165,3 +165,31 @@ Why (user 2026-10-12: "why is there an instance keep popping up?"): every headle
 autobuild shader warm-up runs the game minimised, and each one put a "voxelbit [background]" button
 on the taskbar. `main.cpp` sets the variable for `--background`, `--shot` and `--shot-ui` runs; the
 swap chain still renders and captures. `app_frame.cpp` never shows such a window after loading.
+
+## 14. The Python path in native separators — `Utils/Scripting/Scripting.cpp` (`Scripting::start`)
+
+The directory holding the `falcor` package is appended to `sys.path` through `os.path.normpath`, so on
+Windows it reads `C:\voxelbit\python` instead of `C:/voxelbit/python`.
+
+Why (Linux/Proton test for cloud play, 2026-10-15): under Wine, the package path Python builds from a
+forward-slash entry mixes `/` and `\`, and Wine's LoadLibrary refuses `falcor_ext.pyd` from it ("DLL load
+failed while importing falcor_ext"). Windows accepts either. Backslashes import under both.
+
+## 15. `FALCOR_DUMP_SHADERS` — `Core/Program/ProgramManager.cpp` (the Slang request)
+
+When the environment variable is set, every program is compiled with Slang's dump-intermediates switch
+on, so the generated HLSL and the final DXIL land in the working directory.
+
+Why (cloud play, 2026-10-15): dxil-spirv, inside vkd3d-proton, recurses forever on `Trace.cs.slang`
+(dxil-spirv issue #320). Working round it means editing the shader and re-running the converter on the
+result; this is how that result is obtained on Windows, without a Linux machine.
+
+## 16. A handle of the wrong API comes back empty — `Core/API/NativeHandle.h` (`NativeHandle::as`)
+
+`as<T>()` returns `T{}` (a null pointer or handle) when the handle holds a different type, instead of
+asserting in Debug and reinterpreting the bits in Release.
+
+Why (Vulkan mode, 2026-10-17, for cloud play on Linux): the game asks for its device as `ID3D12Device*`
+in a dozen places (DRED, DLSS, DDGI, clusters, NRC SDK, the load checks). On a `--vulkan` run that
+returned the `VkDevice` handle cast to a D3D12 pointer, and the first method call through it crashed.
+With an empty answer each of those places can see that it is not on D3D12 and step aside.

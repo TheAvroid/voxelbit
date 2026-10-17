@@ -453,6 +453,13 @@ struct ClipGround {
     static constexpr uint64_t kSlotLagFrames = 8;
     Falcor::ref<Falcor::Buffer> stageBuf_;
     uint8_t *stagePtr_ = nullptr;
+    // VULKAN: the rectangles go up through a compute copy instead (shaders/ClipUpload.cs.slang) -- D3D12's
+    // CopyTextureRegion from the staging slot has no Vulkan twin here, and Falcor's sub-rectangle upload
+    // crashed inside gfx (2026-10-17). tex and stageBuf_ are then shader-visible too.
+    bool vk_ = false;
+    Falcor::ref<Falcor::Device> device_;
+    Falcor::ref<Falcor::ComputePass> vkCopy_;
+    void uploadVk(Falcor::RenderContext *ctx, const Job &j);
     uint64_t slotFrame_[kSlots] = {};
     int nextSlot_ = 0;
     int askSlot_ = -1, doneSlot_ = -1;   // the slot of the job asked for / just finished

@@ -265,6 +265,18 @@ class Drops {
     // with it -- so there is one place where a thing becomes yours rather than
     // two that can disagree.
     // -----------------------------------------------------------------------
+    // ...AND ONE THAT POPS STRAIGHT UP OUT OF SOMETHING AND HOVERS OVER IT (user 2026-10-15: the cooked steak "levitate
+    // over the fire just like a dropped item"): no sideways hop, its hover over `floorY` (the fire's), not the ground
+    void popUp(int tool, int model, int sx, int sy, int sz, const Vec3 &at, float floorY) {
+        const int slot = toss(tool, model, sx, sy, sz, at, Vec3(0.0f, 1.0f, 0.0f));
+        if (slot < 0) return;
+        Item &d = items_[size_t(slot)];
+        d.vel = Vec3(0.0f, 1.6f, 0.0f);
+        d.floorY = floorY;
+        d.leaveFirst = false;
+        d.count = 1;
+    }
+
     bool grabFrom(int tool, int model, int sx, int sy, int sz, const Vec3 &at) {
         const int slot = toss(tool, model, sx, sy, sz, at, Vec3(0.0f, 1.0f, 0.0f));
         if (slot < 0) return false;

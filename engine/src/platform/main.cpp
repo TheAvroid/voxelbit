@@ -79,6 +79,14 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 // Plain system DXGI, because this runs BEFORE Streamline is started. The
 // Microsoft Basic Render Driver (0x1414) and software adapters do not count.
 // ---------------------------------------------------------------------------
+// -- WINE / PROTON ------------------------------------------------------------
+// Wine's ntdll exports wine_get_version; Windows' never has. The one test every
+// Wine-aware Windows program uses -- see the minimised-window rule in main().
+static bool runningUnderWine() {
+    const HMODULE nt = GetModuleHandleA("ntdll.dll");
+    return nt && GetProcAddress(nt, "wine_get_version") != nullptr;
+}
+
 static bool isHybridLaptop() {
     SYSTEM_POWER_STATUS ps{};
     const bool battery =
@@ -218,11 +226,15 @@ int main(int argc, char **argv) {
     // developer's panel a player cannot open, and their defaults are the wiped world's (all off) --
     // so every layer is on. What the settings file said is kept, and written back as it was
     // (saveSettings), so a players' run never changes the developer's build-back.
+    //
+    // ...AND THE WIND (user 2026-10-16: player.bat "seems to be missing foliage sway"): the WIND box is
+    // [L]'s too, and its default is the sway-off one, so a player never saw a tree move.
     if (o.playerBuild) {
         o.worldFile = {o.showTrees, o.showShrubs, o.showBoulders, o.showFlowers, o.showGrass, o.showWater, o.lifeOn,
-                       o.showMushrooms};
+                       o.showMushrooms, o.swayOn};
         o.showTrees = o.showShrubs = o.showBoulders = o.showFlowers = o.showGrass = o.showWater = o.lifeOn = true;
         o.showMushrooms = true;
+        o.swayOn = true;
     }
     std::printf("v2: %s%s\n", o.fullscreen ? "fullscreen" : "windowed",
                 o.fullscreenGiven ? "" : o.fullscreen ? " (installed game)" : " (dev build)");
@@ -261,7 +273,7 @@ int main(int argc, char **argv) {
     if (hybrid) std::printf("v2: hybrid-graphics laptop\n");
     const bool useSl = o.streamline == 1 || (o.streamline == -1 && !hybrid);
     if (useSl)
-        Streamline::preInit(Falcor::getRuntimeDirectory());
+        Streamline::preInit(Falcor::getRuntimeDirectory(), vulkan);   // Vulkan: slang-gfx's loader is Streamline too
     else
         std::printf("v2: Streamline off%s -- no frame generation or Reflex\n",
                     o.streamline == 0 ? " (--no-sl)" : " (--sl turns it on)");
@@ -313,7 +325,12 @@ int main(int argc, char **argv) {
     // front of whoever is at the keyboard. Forgetting --background on one of
     // those is a mistake with no upside, so it is not a mistake that can be
     // made any more.
-    if (o.background || !o.shotUi.empty() || !o.shotPath.empty()) {
+    //
+    // ...EXCEPT UNDER WINE (the Linux/Proton test for cloud play, 2026-10-15). vkd3d-proton's swap
+    // chain spins forever presenting to a minimised (0x0) window, where Windows answers "occluded"
+    // and moves on, so every --shot / --background run hung at its first Present. A cloud box has
+    // nobody at the keyboard to steal a window from: there the window stays a normal one.
+    if ((o.background || !o.shotUi.empty() || !o.shotPath.empty()) && !runningUnderWine()) {
         c.windowDesc.mode = Falcor::Window::WindowMode::Minimized;
         // ...AND NOT EVEN ON THE TASKBAR (user 2026-10-12: "why is there an instance keep popping up?"):
         // every test and every autobuild shader warm-up put a "[background]" button there. The swap

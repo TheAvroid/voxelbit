@@ -866,6 +866,7 @@ bool ForestApp::processInput(float dt) {
         //    one bite a press, as it did.
         const bool eatLmb = (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Left)) &&
                             looking_ && !menuOpen_ && swingArmed_;   // not the click that took the mouse
+        const int eatingTool = held_.selected();   // (asked BEFORE the swallow: the last of a pile moves the hand)
         const bool swallowed = held_.wantEat((drawing || eatLmb) && canEat, simMs_);
         // THE CHEW GOES WITH THE BITE STARTING, not with it finishing --
         // see ToolSounds::eat. AFTER wantEat, because that is what raises
@@ -880,7 +881,11 @@ bool ForestApp::processInput(float dt) {
             // no bar for it to fill. One point of health and one of hunger,
             // v1's flat number for both; see Vitals::eat for why the
             // refusal is "nothing to gain" rather than "hunger is full".
-            const bool used = vitals_.eat(1);
+            // A COOKED STEAK FILLS TWO HUNGER (user 2026-10-15: "make the cooked steak heal 2 hunger points vs the
+            // raws one"); health one, as every food
+            const bool cooked = eatingTool >= 0 && eatingTool == cookedSteakTool_;
+            const bool used = vitals_.eat(1, cooked ? 2 : 1);
+            if (used && cooked) vitals_.wellFed(2);   // ...and those two last twice as long (Vitals::slowFood)
             std::printf("v2: ate one -- hp %d/%d, food %d/%d%s\n", vitals_.hp, kVitHpMax,
                         vitals_.food, kVitFoodMax, used ? "" : "  (nothing to gain)");
             std::fflush(stdout);

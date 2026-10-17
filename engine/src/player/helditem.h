@@ -270,6 +270,11 @@ struct Tool {
     //    tool but the campfire.
     int loopFrames = 0;
     float loopFrameMs = 0.0f;
+    // -- WHERE ITS HANDLE IS, in its box's voxels across (x) and deep (z) -- the middle of its lowest third (measureGrip).
+    //    The third-person fist grips HERE (app_frame heldInFist); -1 is "the box's middle". User 2026-10-15: "the tools
+    //    for example are sticking out the back of the hand" -- the hoe's haft is its first column, the axe's its fourth
+    //    of five, so a grip on the box's middle held the head and left the haft beside the fist.
+    float gripX = -1.0f, gripZ = -1.0f;
     // -- WHAT POINT OF THE BOX THE POSE NAMES, in the strip's own voxels. -1
     //    is "the middle of the box", which is every tool but one. A fire strip
     //    that reaches past the rest pose (the hunting rifle's bolt, drawn back)
@@ -988,9 +993,23 @@ class HeldItem {
     // -----------------------------------------------------------------------
     // A MODEL THAT WAS GROWN, NOT READ -- the wheat (see plantgen's plWheat).
     // Everything add() does, off a VoxModel in hand; `label` names it in logs.
+    // ...the handle measured off the model's own voxels (Tool::gripX) -- file-order axes: x across, y deep, z up
+    static void measureGrip(Tool &t, const VoxModel &m) {
+        if (m.sx <= 0 || m.sy <= 0 || m.sz <= 0) return;
+        const int zTop = std::max(0, int(float(m.sz) * 0.3f) - 1);
+        double ax = 0.0, ay = 0.0;
+        int n = 0;
+        for (int z = 0; z <= zTop && z < m.sz; ++z)
+            for (int y = 0; y < m.sy; ++y)
+                for (int x = 0; x < m.sx; ++x)
+                    if (m.at(x, y, z)) ax += x + 0.5, ay += y + 0.5, ++n;
+        if (!n) return;
+        t.gripX = float(ax / n), t.gripZ = float(ay / n);
+    }
     bool addVox(World &world, const char *name, const VoxModel &mo, const std::string &label,
                 const HeldPose &pose, Takes takes = Takes::Nothing) {
         Tool t;
+        measureGrip(t, mo);
         t.name = name;
         t.takes = takes;
         t.pose = pose;

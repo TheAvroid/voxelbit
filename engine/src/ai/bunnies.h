@@ -1270,6 +1270,9 @@ inline constexpr float kBearAngerSec = 30.0f, kBearChaseM = 45.0f, kBearRearSec 
 // A BEAR HUNTING YOU RUNS A QUARTER FASTER (user 2026-10-13: "make the bear run 25% faster towards the player when its
 // hunting the player"): its charge (fleeSpeed) and its legs' rate with it, only while it is provoked
 inline constexpr float kBearChaseSpeedMul = 1.25f;   // (the moose's)
+// THE BUCK AND THE DOE RUN FROM YOU A QUARTER FASTER (user 2026-10-15: "have the buck and doe run away from the player
+// 25% faster") -- every deer, mule and white-tailed, on the pace and the legs alike, while it flees
+inline constexpr float kDeerFleeSpeedMul = 1.25f;
 // ...AND A QUARTER ON TOP OF THAT FOR THE BEARS (user 2026-10-14: "increase the bears speed by 25% when hunting down the
 // player"): 1.25 x 1.25 -- the moose keeps kBearChaseSpeedMul
 inline constexpr float kBearHuntSpeedMul = kBearChaseSpeedMul * 1.25f;
@@ -4242,6 +4245,8 @@ class Bunnies {
                 playK *= kBearHuntSpeedMul;
             else if (s->kind == kMarchMoose && s->angryUntil > clock_)
                 playK *= kBearChaseSpeedMul;
+            else if (herdOf(s->kind) == 1 && (s->flee || s->hurry))   // (the deer -- see herdOf)
+                playK *= kDeerFleeSpeedMul;
             s->spd += ((resting ? 0.0f : ((s->flee || s->hurry) ? fleeSpeed_[s->kind] * playK : speed_[s->kind]) * align) - s->spd) * k;
             s->fps += ((resting ? (turnStep ? 0.6f * fps_[s->kind] : 0.0f)
                                 : maxf((s->flee ? fleeFps_[s->kind] * playK : fps_[s->kind]) * align,

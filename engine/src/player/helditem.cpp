@@ -25,6 +25,11 @@ bool HeldItem::add(World &world, const char *name, const std::string &voxPath, c
     t.path = voxPath;
     const int m = world.addHeldModel(voxPath, &t.sx, &t.sy, &t.sz, selfMergeTol);
     if (m < 0) return false;
+    {   // its handle, for the third-person fist (Tool::gripX)
+        VoxModel vm;
+        std::string gerr;
+        if (voxLoadRef(voxPath, &vm, &gerr)) measureGrip(t, vm);
+    }
     // THE BOX'S OWN MIDDLE, which is what muzzle() used to take for
     // everything. Right for a model that fills its box, and nothing here
     // is a strip -- a gun goes through addGun, which measures instead.
@@ -167,7 +172,7 @@ bool HeldItem::addFood(World &world, const char *name, const std::string &voxPat
                  const HeldPose &pose, int selfMergeTol) {
     VoxModel m;
     std::string err;
-    if (!voxLoad(voxPath, &m, &err)) {
+    if (!voxLoadRef(voxPath, &m, &err)) {   // ("base.vox#raw": one named piece of the file)
         std::fprintf(stderr, "v2: food %s: %s -- skipped\n", voxPath.c_str(),
                      err.c_str());
         return false;

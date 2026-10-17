@@ -245,7 +245,7 @@ void ForestApp::saveWindowPlacement() {
 }
 
 void ForestApp::saveSettings() {
-    if (opt_.background) return;
+    if (opt_.background || opt_.settingsSkipped) return;   // a run that never read the file never writes it
     const std::string path = settingsFile();
     if (path.empty()) return;
     // THE LIVE VALUES, which is not always opt_: the field of view and the
@@ -263,8 +263,8 @@ void ForestApp::saveSettings() {
         const Options::WorldFile wf = opt_.playerBuild ? opt_.worldFile
                                                        : Options::WorldFile{opt_.showTrees, opt_.showShrubs, opt_.showBoulders,
                                                                             opt_.showFlowers, opt_.showGrass, opt_.showWater, opt_.lifeOn,
-                                                                            opt_.showMushrooms};
-        std::fprintf(f, "wind %d\nlife %d\n", opt_.swayOn ? 1 : 0, wf.life ? 1 : 0);   // [L]'s wind and life boxes
+                                                                            opt_.showMushrooms, opt_.swayOn};
+        std::fprintf(f, "wind %d\nlife %d\n", wf.wind ? 1 : 0, wf.life ? 1 : 0);   // [L]'s wind and life boxes
         std::fprintf(f, "world_trees %d\nworld_shrubs %d\nworld_boulders %d\nworld_flowers %d\nworld_grass %d\nworld_water %d\n",
                      wf.trees ? 1 : 0, wf.shrubs ? 1 : 0, wf.boulders ? 1 : 0, wf.flowers ? 1 : 0,
                      wf.grass ? 1 : 0, wf.water ? 1 : 0);   // ...and the WORLD box

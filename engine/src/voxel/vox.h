@@ -716,6 +716,30 @@ inline bool voxLoad(const std::string &path, VoxModel *out, std::string *err) {
     return voxParse(raw, out, err);
 }
 
+// "path#name": the ONE piece of the file under the object named `name` (MagicaVoxel's object name -- the steak's
+// base.vox holds "raw" and "cooked" side by side, user 2026-10-15), alone, in its own box; a plain path -- or a file
+// with no such piece -- the whole file composed, as voxLoad
+inline bool voxLoadRef(const std::string &ref, VoxModel *out, std::string *err) {
+    const size_t h = ref.rfind('#');
+    if (h == std::string::npos) return voxLoad(ref, out, err);
+    const std::string path = ref.substr(0, h), name = ref.substr(h + 1);
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    if (voxLoadScene(path, &raw, &sc, err))
+        for (const VoxScene::Piece &pc : sc.pieces) {
+            if (pc.name != name || pc.sx <= 0 || pc.sy <= 0 || pc.sz <= 0 || !pc.voxelBytes) continue;
+            out->sx = pc.sx, out->sy = pc.sy, out->sz = pc.sz;
+            out->pal = sc.pal;
+            out->m.assign(size_t(pc.sx) * size_t(pc.sy) * size_t(pc.sz), 0);
+            for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+                const int x = pc.voxels[q], y = pc.voxels[q + 1], z = pc.voxels[q + 2];
+                if (x < pc.sx && y < pc.sy && z < pc.sz) out->m[size_t(x + y * pc.sx + z * pc.sx * pc.sy)] = pc.voxels[q + 3];
+            }
+            return true;
+        }
+    return voxLoad(path, out, err);
+}
+
 // A NUMBERED STRIP -- <dir>/00.vox .. <dir>/<frames-1>.vox -- every frame or
 // none. Critters and LakeLife each carried their own copy of this loop until
 // 2026-10-04. A missing or bad frame is reported as "v2: <what> <path>: <why>

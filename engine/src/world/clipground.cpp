@@ -1724,11 +1724,35 @@ void ClipGround::build(Job &j, Prep *pre) {
 
 // ON THE MAIN THREAD: the changed rectangles only, then the level's new corner
 // -- in the same frame, so the walk never reads a corner its texels are not at.
+// VULKAN: every rectangle by the compute copy, from the staging slot or -- a rectangle of Job::data -- from a
+// buffer of the job's own (Falcor keeps it alive until the GPU is done with it). The same texels, the same mips.
+void ClipGround::uploadVk(Falcor::RenderContext *ctx, const Job &j) {
+    if (!vkCopy_) vkCopy_ = Falcor::ComputePass::create(device_, "v1/shaders/ClipUpload.cs.slang", "main");
+    Falcor::ref<Falcor::Buffer> cpu;
+    if (!j.data.empty())
+        cpu = device_->createBuffer(j.data.size() * sizeof(uint32_t), Falcor::ResourceBindFlags::ShaderResource,
+                                    Falcor::MemoryType::DeviceLocal, j.data.data());
+    auto var = vkCopy_->getRootVar();
+    for (const Rect &rc : j.rects) {
+        if (rc.w <= 0 || rc.h <= 0) continue;
+        const bool staged = rc.pitch != 0;
+        if (!staged && !cpu) continue;
+        var["gSrc"] = staged ? stageBuf_ : cpu;
+        var["gDst"].setUav(tex->getUAV(uint32_t(rc.mip), uint32_t(j.level), 1));
+        var["gClipUploadCB"]["gOffset"] = staged ? uint32_t(j.stageOff + rc.at) : uint32_t(rc.at * sizeof(uint32_t));
+        var["gClipUploadCB"]["gPitch"] = staged ? rc.pitch : uint32_t(rc.w) * uint32_t(sizeof(uint32_t));
+        var["gClipUploadCB"]["gAt"] = Falcor::uint2(uint32_t(rc.x), uint32_t(rc.y));
+        var["gClipUploadCB"]["gSize"] = Falcor::uint2(uint32_t(rc.w), uint32_t(rc.h));
+        vkCopy_->execute(ctx, uint32_t(rc.w), uint32_t(rc.h), 1);
+    }
+}
+
 void ClipGround::upload(Falcor::RenderContext *ctx, const Job &j) {
     const auto t0 = std::chrono::steady_clock::now();
     double firstMs = 0.0;
     bool barrier = false;
-    for (size_t q = 0; q < j.rects.size(); ++q) {
+    if (vk_) uploadVk(ctx, j);
+    for (size_t q = 0; q < j.rects.size() && !vk_; ++q) {
         const Rect &rc = j.rects[q];
         if (rc.pitch) {
             // FROM THE STAGING SLOT: a copy recorded, nothing copied here
@@ -1797,10 +1821,15 @@ void ClipGround::start(const Falcor::ref<Falcor::Device> &device, Falcor::Render
 
 void ClipGround::beginStart(const Falcor::ref<Falcor::Device> &device, const Vec3 &eye) {
     if (!ok) return;
+    device_ = device;
+    vk_ = device->getType() == Falcor::Device::Type::Vulkan;   // ...the compute copy, see uploadVk
     tex = device->createTexture2D(kN, kN, Falcor::ResourceFormat::R32Uint, kLevels, kMips, nullptr,
-                                  Falcor::ResourceBindFlags::ShaderResource);
+                                  vk_ ? Falcor::ResourceBindFlags::ShaderResource | Falcor::ResourceBindFlags::UnorderedAccess
+                                      : Falcor::ResourceBindFlags::ShaderResource);
     tex->setName("v2::clipGround");
-    stageBuf_ = device->createBuffer(kSlot * kSlots, Falcor::ResourceBindFlags::None, Falcor::MemoryType::Upload);
+    stageBuf_ = device->createBuffer(kSlot * kSlots,
+                                     vk_ ? Falcor::ResourceBindFlags::ShaderResource : Falcor::ResourceBindFlags::None,
+                                     Falcor::MemoryType::Upload);
     if (stageBuf_) {
         stageBuf_->setName("v2::clipStaging");
         stagePtr_ = static_cast<uint8_t *>(stageBuf_->map());

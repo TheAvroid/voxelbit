@@ -188,8 +188,13 @@ struct Options {
     bool playerBuildGiven = false;
     // ...the WORLD/LIFE switches as the settings file had them, kept while a players' build runs with
     // every layer on (main) and written back unchanged (saveSettings)
-    struct WorldFile { bool trees, shrubs, boulders, flowers, grass, water, life, mushrooms; };
+    struct WorldFile { bool trees, shrubs, boulders, flowers, grass, water, life, mushrooms, wind; };
     WorldFile worldFile{};
+    // THE SETTINGS FILE WAS NOT READ (an automated run -- --background / --out / --render, see
+    // loadSettings), so this run's values are the defaults, not the player's: it must not write them
+    // back. 2026-10-16: one such run saved the wiped world's defaults over the player's file -- every
+    // WORLD layer, life and wind off -- and every launcher opened on bare ground.
+    bool settingsSkipped = false;
 
     // -- THE MARK IN THE MIDDLE OF THE SCREEN -------------------------------
     //

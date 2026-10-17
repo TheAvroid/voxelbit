@@ -72,12 +72,20 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
 
 #if V2_HAS_STREAMLINE
 #include <d3d12.h>
+#if __has_include(<vulkan/vulkan.h>)
+#include <vulkan/vulkan.h>
+#include "Core/API/NativeFormats.h"
+#define V2_SL_VK 1
+#else
+#define V2_SL_VK 0
+#endif
 #include <sl.h>
 #include <sl_consts.h>
 #include <sl_dlss.h>
@@ -119,7 +127,7 @@ inline int frameGenExtraFrames(FrameGen f) {
 // ---------------------------------------------------------------------------
 class Streamline {
   public:
-    static bool preInit(const std::filesystem::path &) { return false; }
+    static bool preInit(const std::filesystem::path &, bool = false) { return false; }
     static const std::string &preInitStatus() { return s_status; }
     bool init(const Falcor::ref<Falcor::Device> &) { return false; }
     bool available() const { return false; }
@@ -158,6 +166,89 @@ class Streamline {
 };
 #else
 
+// ---------------------------------------------------------------------------
+// THE VULKAN LOADER IS STREAMLINE TOO (2026-10-17, frame generation on --vulkan for cloud play).
+//
+// The D3D12 half reaches Streamline by renaming what gfx.dll loads (patch_gfx_interposer.py). That does
+// not work for Vulkan: gfx.dll loads "vulkan-1.dll" from SYSTEM32 ONLY, so a renamed shim beside the
+// exe is never found -- tried 2026-10-17, "Did not find any GPUs for device type 'Vulkan'" with the
+// shim loaded, pre-loaded, or both. So gfx.dll's own IMPORTS are redirected instead, once, before
+// Falcor makes the device: its LoadLibrary* entries answer a request for vulkan-1.dll with
+// sl.interposer.dll -- the ONE interposer slInit ran on -- and pass everything else straight through.
+// sl.interposer.dll exports the whole loader (vkGetInstanceProcAddr and 228 more) and hands out its
+// own vkCreateDevice / vkCreateSwapchainKHR / vkQueuePresentKHR, which is all frame generation needs.
+// Under Proton the interposer then loads Wine's vulkan-1.dll; nothing here names a path.
+// ---------------------------------------------------------------------------
+namespace slvk {
+using PFN_LLA = HMODULE(WINAPI *)(LPCSTR);
+using PFN_LLW = HMODULE(WINAPI *)(LPCWSTR);
+using PFN_LLExA = HMODULE(WINAPI *)(LPCSTR, HANDLE, DWORD);
+using PFN_LLExW = HMODULE(WINAPI *)(LPCWSTR, HANDLE, DWORD);
+inline PFN_LLA oLLA = nullptr;
+inline PFN_LLW oLLW = nullptr;
+inline PFN_LLExA oLLExA = nullptr;
+inline PFN_LLExW oLLExW = nullptr;
+inline int redirected = 0;   // how many times gfx.dll asked for the Vulkan loader and got Streamline
+
+template <typename C> inline bool isVulkanLoader(const C *name) {
+    if (!name) return false;
+    const C *base = name;
+    for (const C *p = name; *p; ++p)
+        if (*p == C('\\') || *p == C('/')) base = p + 1;
+    static const char kName[] = "vulkan-1.dll";
+    size_t i = 0;
+    for (; base[i] && i < sizeof kName - 1; ++i) {
+        C c = base[i];
+        if (c >= C('A') && c <= C('Z')) c = C(c - C('A') + C('a'));
+        if (c != C(kName[i])) return false;
+    }
+    return i == sizeof kName - 1 && base[i] == 0;
+}
+inline HMODULE interposer() {
+    ++redirected;
+    return LoadLibraryA("sl.interposer.dll");   // refcounted: gfx's FreeLibrary balances this
+}
+inline HMODULE WINAPI hookLLA(LPCSTR n) { return isVulkanLoader(n) ? interposer() : oLLA(n); }
+inline HMODULE WINAPI hookLLW(LPCWSTR n) { return isVulkanLoader(n) ? interposer() : oLLW(n); }
+inline HMODULE WINAPI hookLLExA(LPCSTR n, HANDLE f, DWORD fl) { return isVulkanLoader(n) ? interposer() : oLLExA(n, f, fl); }
+inline HMODULE WINAPI hookLLExW(LPCWSTR n, HANDLE f, DWORD fl) { return isVulkanLoader(n) ? interposer() : oLLExW(n, f, fl); }
+
+// Rewrites `mod`'s import slots for the four LoadLibrary functions, matched by NAME in its import table
+// (an address compare would miss a kernel32 import that resolved into KernelBase). Returns slots patched.
+inline int hookImports(HMODULE mod) {
+    if (!mod) return 0;
+    auto *base = reinterpret_cast<uint8_t *>(mod);
+    auto *dos = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
+    auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+    const IMAGE_DATA_DIRECTORY &dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!dir.VirtualAddress) return 0;
+    int patched = 0;
+    for (auto *d = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(base + dir.VirtualAddress); d->Name; ++d) {
+        if (!d->OriginalFirstThunk) continue;
+        auto *names = reinterpret_cast<IMAGE_THUNK_DATA *>(base + d->OriginalFirstThunk);
+        auto *slots = reinterpret_cast<IMAGE_THUNK_DATA *>(base + d->FirstThunk);
+        for (; names->u1.AddressOfData; ++names, ++slots) {
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+            const char *fn = reinterpret_cast<IMAGE_IMPORT_BY_NAME *>(base + names->u1.AddressOfData)->Name;
+            void *hook = nullptr;
+            void **orig = nullptr;
+            if (!std::strcmp(fn, "LoadLibraryA")) hook = reinterpret_cast<void *>(&hookLLA), orig = reinterpret_cast<void **>(&oLLA);
+            else if (!std::strcmp(fn, "LoadLibraryW")) hook = reinterpret_cast<void *>(&hookLLW), orig = reinterpret_cast<void **>(&oLLW);
+            else if (!std::strcmp(fn, "LoadLibraryExA")) hook = reinterpret_cast<void *>(&hookLLExA), orig = reinterpret_cast<void **>(&oLLExA);
+            else if (!std::strcmp(fn, "LoadLibraryExW")) hook = reinterpret_cast<void *>(&hookLLExW), orig = reinterpret_cast<void **>(&oLLExW);
+            if (!hook) continue;
+            DWORD old = 0;
+            if (!VirtualProtect(&slots->u1.Function, sizeof(void *), PAGE_READWRITE, &old)) continue;
+            if (!*orig) *orig = reinterpret_cast<void *>(slots->u1.Function);
+            slots->u1.Function = reinterpret_cast<ULONG_PTR>(hook);
+            VirtualProtect(&slots->u1.Function, sizeof(void *), old, &old);
+            ++patched;
+        }
+    }
+    return patched;
+}
+}  // namespace slvk
+
 class Streamline {
   public:
     ~Streamline() { shutdown(); }
@@ -172,9 +263,12 @@ class Streamline {
     // The module is opened BY THE NAME gfx.dll will ask for, so the two share
     // one instance -- see the note at the top of this file.
     // -----------------------------------------------------------------------
-    static bool preInit(const std::filesystem::path &exeDir) {
+    // vulkan: the --vulkan backend (2026-10-17) -- slang-gfx then loads Streamline as its Vulkan
+    // loader (gfx.dll's LoadLibrary imports redirected -- see slvk), and Streamline is told the API it will see.
+    static bool preInit(const std::filesystem::path &exeDir, bool vulkan = false) {
         if (s_tried) return s_ok;
         s_tried = true;
+        s_vulkan = vulkan;
 
         // Already loaded is fine and expected on a second call; LoadLibrary
         // refcounts by path, so this is the same module either way.
@@ -202,7 +296,7 @@ class Streamline {
         s_slGetFeatureFunction =
             reinterpret_cast<PFN_slGetFeatureFunction>(fn("slGetFeatureFunction"));
 
-        if (!s_slInit || !s_slSetD3DDevice || !s_slIsFeatureSupported ||
+        if (!s_slInit || (!s_slSetD3DDevice && !vulkan) || !s_slIsFeatureSupported ||
             !s_slGetFeatureFunction) {
             s_status = std::string(kInterposerName) +
                        " is not a Streamline interposer (missing entry points)";
@@ -250,7 +344,7 @@ class Streamline {
         // An arbitrary application id, exactly as the NGX path in dlss.h uses.
         // An unregistered integration is expected to supply one.
         pref.applicationId = 0x76366269u;  // 'v6bi'
-        pref.renderAPI = sl::RenderAPI::eD3D12;
+        pref.renderAPI = vulkan ? sl::RenderAPI::eVulkan : sl::RenderAPI::eD3D12;
         // NOT eUseManualHooking: the interposer is already underneath slang-gfx
         // by name, so device, factory and swapchain are proxied at creation and
         // there is nothing left to hook by hand.
@@ -272,12 +366,32 @@ class Streamline {
                      sl::PreferenceFlags::eLoadDownloadedPlugins |
                      sl::PreferenceFlags::eUseDXGIFactoryProxy |
                      sl::PreferenceFlags::eUseFrameBasedResourceTagging;
+        // ...not the DXGI proxy on Vulkan: no factory there; the interposer hooks vkCreateDevice and
+        // vkCreateSwapchainKHR itself, handed out through its own vkGetInstanceProcAddr
+        if (vulkan)
+            pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eAllowOTA |
+                         sl::PreferenceFlags::eLoadDownloadedPlugins |
+                         sl::PreferenceFlags::eUseFrameBasedResourceTagging;
 
         const sl::Result r = s_slInit(pref, sl::kSDKVersion);
         s_ok = (r == sl::Result::eOk);
         s_status = s_ok ? "ready" : ("slInit failed (" + std::to_string(int(r)) + ")");
+        // VULKAN: gfx.dll's loader requests now land on the interposer -- see slvk above. Before Falcor
+        // exists, which is the whole point: the device has to be created through it.
+        if (s_ok && vulkan) {
+            HMODULE gfx = GetModuleHandleA("gfx.dll");
+            if (!gfx) gfx = LoadLibraryA("gfx.dll");
+            const int n = slvk::hookImports(gfx);
+            if (n == 0) {
+                s_ok = false;
+                s_status = "could not redirect gfx.dll's Vulkan loader (no LoadLibrary imports found)";
+            }
+        }
         return s_ok;
     }
+
+    // How often gfx.dll asked for vulkan-1.dll and was handed Streamline (Vulkan runs; 0 = not through it)
+    static int vulkanLoaderRedirects() { return slvk::redirected; }
 
     static const std::string &preInitStatus() { return s_status; }
 
@@ -291,6 +405,14 @@ class Streamline {
             return false;
         }
 
+        vk_ = device_->getType() == Falcor::Device::Type::Vulkan;
+        if (vk_ && !s_vulkan) {
+            status_ = "a Vulkan device, but Streamline was started for D3D12";
+            return false;
+        }
+#if V2_SL_VK
+        if (vk_) return initVk();
+#endif
         ID3D12Device *d3d = device_->getNativeHandle().as<ID3D12Device *>();
         if (!d3d) {
             status_ = "not a D3D12 device";
@@ -332,6 +454,13 @@ class Streamline {
         adapter.deviceLUID = reinterpret_cast<uint8_t *>(const_cast<LUID *>(&luid));
         adapter.deviceLUIDSizeInBytes = sizeof(LUID);
 
+        return askFeatures(adapter);
+    }
+
+
+    // Every feature, asked against THIS adapter (a LUID on D3D12, the VkPhysicalDevice on Vulkan) -- the
+    // same questions on both backends.
+    bool askFeatures(const sl::AdapterInfo &adapter) {
         auto ask = [&](sl::Feature f, const char *name, bool *out) {
             const sl::Result rr = s_slIsFeatureSupported(f, adapter);
             *out = (rr == sl::Result::eOk);
@@ -403,6 +532,23 @@ class Streamline {
         return true;
     }
 
+#if V2_SL_VK
+    // VULKAN: no slSetD3DDevice -- the device came through the interposer at vkCreateDevice (slang-gfx
+    // asked for vulkan-1.dll and got sl.interposer.dll -- slvk), the Vulkan twin of the early D3D12 hand-over.
+    bool initVk() {
+        if (slvk::redirected == 0) {
+            status_ = "Vulkan device not created through Streamline (gfx.dll never asked for vulkan-1.dll)";
+            return false;
+        }
+        earlyDeviceHandover_ = true;
+        static VkPhysicalDevice s_pd = VK_NULL_HANDLE;
+        s_pd = device_->getNativeHandle(1).as<VkPhysicalDevice>();
+        sl::AdapterInfo adapter{};
+        adapter.vkPhysicalDevice = s_pd;
+        return askFeatures(adapter);
+    }
+#endif
+
     bool available() const { return ready_; }
     bool hasSuperResolution() const { return ready_ && hasSR_; }
     bool hasRayReconstruction() const { return ready_ && hasRR_; }
@@ -420,7 +566,9 @@ class Streamline {
     // a card that could generate frames in a differently-built engine is
     // honestly reported as unable to here rather than offered a switch that
     // silently does nothing.
-    static bool swapchainIsProxied() { return GetModuleHandleA("slgi.dll") != nullptr; }
+    static bool swapchainIsProxied() {
+        return s_vulkan ? slvk::redirected > 0 : GetModuleHandleA("slgi.dll") != nullptr;   // Vulkan: the redirected loader
+    }
 
     // True when the device reached Streamline at creation time (via the shim)
     // rather than here. DLSS-G needs the former; frame generation is silently
@@ -654,14 +802,45 @@ class Streamline {
         // Streamline reads these on the GPU timeline, so they have to be in a
         // shader-readable state and Falcor has to know it -- the same contract
         // the NGX call in dlss.h observes, for the same reason.
-        ctx->resourceBarrier(color, Falcor::Resource::State::NonPixelShader);
-        ctx->resourceBarrier(depth, Falcor::Resource::State::NonPixelShader);
-        ctx->resourceBarrier(mvec, Falcor::Resource::State::NonPixelShader);
+        // (Vulkan: ShaderResource = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, which is the layout tagged)
+        const Falcor::Resource::State readState =
+            vk_ ? Falcor::Resource::State::ShaderResource : Falcor::Resource::State::NonPixelShader;
+        ctx->resourceBarrier(color, readState);
+        ctx->resourceBarrier(depth, readState);
+        ctx->resourceBarrier(mvec, readState);
         ctx->submit(false);
 
-        auto res = [](Falcor::Texture *t, Falcor::uint2 dim) {
+        const bool vk = vk_;
+        auto res = [vk](Falcor::Texture *t, Falcor::uint2 dim) {
             sl::Resource r{};
             r.type = sl::ResourceType::eTex2d;
+#if V2_SL_VK
+            // VULKAN WANTS THE WHOLE DESCRIPTION (sl_core_types.h: "view, description etc. are MANDATORY only
+            // when using Vulkan"): the image, a view, its layout, format, extent, mips, layers and usage. No
+            // VkDeviceMemory -- slang-gfx does not hand it out, and Streamline only reads it to alias.
+            if (vk) {
+                r.native = t->getNativeHandle().as<VkImage>();
+                r.view = t->getSRV(0, 1)->getNativeHandle().as<VkImageView>();
+                r.memory = nullptr;
+                r.state = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                r.width = dim.x;
+                r.height = dim.y;
+                r.nativeFormat = uint32_t(Falcor::getVulkanFormat(t->getFormat()));
+                r.mipLevels = t->getMipCount();
+                r.arrayLayers = t->getArraySize();
+                r.flags = 0;
+                const auto bf = t->getBindFlags();
+                uint32_t usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+                if (is_set(bf, Falcor::ResourceBindFlags::ShaderResource)) usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+                if (is_set(bf, Falcor::ResourceBindFlags::UnorderedAccess)) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+                if (is_set(bf, Falcor::ResourceBindFlags::RenderTarget)) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+                if (is_set(bf, Falcor::ResourceBindFlags::DepthStencil))
+                    usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+                r.usage = usage;
+                return r;
+            }
+#endif
+            (void)vk;
             r.native = t->getNativeHandle().as<ID3D12Resource *>();
             r.state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             r.width = dim.x;
@@ -701,10 +880,14 @@ class Streamline {
         (void)rc;
         (void)outExt;
 
-        ID3D12GraphicsCommandList *cmd =
-            ctx->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>();
-        const sl::Result r =
-            s_slSetTagForFrame(*frame_, viewport_, tags, uint32_t(std::size(tags)), cmd);
+        void *cmd =
+#if V2_SL_VK
+            vk_ ? static_cast<void *>(ctx->getLowLevelData()->getCommandBufferNativeHandle().as<VkCommandBuffer>()) :
+#endif
+                  static_cast<void *>(
+                      ctx->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>());
+        const sl::Result r = s_slSetTagForFrame(*frame_, viewport_, tags, uint32_t(std::size(tags)),
+                                                static_cast<sl::CommandBuffer *>(cmd));
         lastTag_ = int(r);
         lastTagDims_[0] = renderDim.x;
         lastTagDims_[1] = renderDim.y;
@@ -911,6 +1094,7 @@ class Streamline {
 
     static inline HMODULE s_module = nullptr;
     static inline bool s_tried = false, s_ok = false;
+    static inline bool s_vulkan = false;   // preInit was told the backend is Vulkan
     static inline std::string s_status = "not initialised";
     static inline PFN_slInit s_slInit = nullptr;
     static inline PFN_slShutdown s_slShutdown = nullptr;
@@ -948,6 +1132,7 @@ class Streamline {
     // The last result from each per-frame call, for frameGenStatus().
     mutable int lastTag_ = 0, lastConstants_ = 0;
     bool earlyDeviceHandover_ = false;
+    bool vk_ = false;   // this device is Vulkan -- see initVk, tagResources
     mutable uint32_t lastTagDims_[4] = {0, 0, 0, 0};
     mutable sl::DLSSGState cachedState_{};
     mutable std::chrono::steady_clock::time_point lastPoll_{};
