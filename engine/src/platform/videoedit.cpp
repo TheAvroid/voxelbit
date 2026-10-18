@@ -1788,7 +1788,11 @@ void VideoEditor::startExport() {
     exp_.w = w;
     exp_.h = h;
     exp_.frame = 0;
-    exp_.total = endFrame();
+    // FROM THE FIRST CLIP (see ExportState::first): a timeline that starts late is not written as black up front
+    exp_.first = endFrame();
+    for (const TClip &c : clips_) exp_.first = std::min(exp_.first, c.start);
+    exp_.first = std::max<int64_t>(0, exp_.first);
+    exp_.total = endFrame() - exp_.first;
     exp_.path = path;
     exp_.t0 = std::chrono::steady_clock::now();
     exp_.active = true;
@@ -1809,7 +1813,8 @@ void VideoEditor::runExportThread() {
     std::fill(black.begin() + size_t(w) * size_t(h), black.end(), uint8_t(128));
     int lastMedia = -1;
     int64_t lastFrame = -1;   // what buf holds -- a file frame asked for again is written again, not re-read (see exRdFrame_)
-    for (int64_t f = 0; f < exp_.total && !exp_.cancel.load(); ++f) {
+    for (int64_t o = 0; o < exp_.total && !exp_.cancel.load(); ++o) {
+        const int64_t f = exp_.first + o;   // (the timeline frame; o is the file's)
         const int ci = topVideo(f);
         bool wrote = false;
         if (ci >= 0) {
@@ -1821,22 +1826,22 @@ void VideoEditor::runExportThread() {
                 rd->open(media_[size_t(c.media)]->path, /*nv12=*/true);
             }
             if (c.media == lastMedia && mf == lastFrame) {
-                exp_.writer.writeFrame(buf.data(), buf.size(), f);
+                exp_.writer.writeFrame(buf.data(), buf.size(), o);
                 wrote = true;
             } else if (rd->isOpen() && rd->readFrameNV12(mf, buf.data(), w, h)) {
                 lastMedia = c.media;
                 lastFrame = mf;
-                exp_.writer.writeFrame(buf.data(), buf.size(), f);
+                exp_.writer.writeFrame(buf.data(), buf.size(), o);
                 wrote = true;
             } else if (exp_.writer.hasLastFrame()) {
-                exp_.writer.repeatLast(f, 1);   // one picture doubled, never a frame short
+                exp_.writer.repeatLast(o, 1);   // one picture doubled, never a frame short
                 wrote = true;
             }
         }
-        if (!wrote) exp_.writer.writeFrame(black.data(), black.size(), f);   // a gap
-        writeAudioFor(f);
-        exp_.frame = f + 1;
-        exp_.progress.store(f + 1);
+        if (!wrote) exp_.writer.writeFrame(black.data(), black.size(), o);   // a gap
+        writeAudioFor(f, o);
+        exp_.frame = o + 1;
+        exp_.progress.store(o + 1);
     }
     exp_.done = true;
 }
@@ -1856,7 +1861,7 @@ void VideoEditor::stepExport(Falcor::RenderContext *ctx) {
         }
         // THE COMPOSITE, exactly: every layer's own frame decoded here, laid on the canvas, then the
         // recorder's own linear -> NV12 conversion of that canvas
-        composeExact(ctx, exp_.frame);
+        composeExact(ctx, exp_.first + exp_.frame);   // (the timeline's frame; exp_.frame is the file's)
         conv_->run(ctx, canvas_, take_.width, take_.height, exp_.nv12, exp_.w, exp_.h, /*srcIsSrgb*/ false);
         ctx->copyResource(exp_.read.get(), exp_.nv12.get());
         ctx->submit(false);
@@ -1867,7 +1872,7 @@ void VideoEditor::stepExport(Falcor::RenderContext *ctx) {
             exp_.writer.writeFrame(p, nv12Bytes(exp_.w, exp_.h), exp_.frame);
             exp_.read->unmap();
         }
-        writeAudioFor(exp_.frame);
+        writeAudioFor(exp_.first + exp_.frame, exp_.frame);
         ++exp_.frame;
     }
 }

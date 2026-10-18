@@ -1319,6 +1319,7 @@ void World::retireDebris(Physics &ph, int slot) {
     // ...AND WHAT THE VOXEL MEMORY TAKES IT AS (2026-10-13): a dirt chip born in the slot a kill's meat had just left
     // was taken as meat (V2_VOXMEM_LOG caught the same leak with a web's silk)
     d.meat = false;
+    d.wheat = false;
     // ...and the piece size with them, or a slot that had held a felled
     // oak would break the next chip of rock into the oak's chunks.
     d.chunkVox = 0;

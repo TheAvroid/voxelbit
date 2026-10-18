@@ -581,9 +581,33 @@ void ForestApp::replayDiscovery() {
 }
 
 void ForestApp::unlockAch(const char *key, const char *label) {
+    // ONCE AN INSTALL, NOT ONCE A SESSION (user 2026-10-17: "only have the discovery pop up once per install"): every
+    // discovery made is kept in %LOCALAPPDATA%\voxelbit-discoveries.txt (one key a line) -- read in on the first ask of
+    // a session, added to as each fires. Not for a headless run (a test still sees its discovery fire)
+    const bool keep = !opt_.background && opt_.shotPath.empty();
+    const char *base = std::getenv("LOCALAPPDATA");
+    const std::string file = base && *base ? std::string(base) + "\\voxelbit-discoveries.txt" : std::string();
+    static bool read = false;
+    if (keep && !read && !file.empty()) {
+        read = true;
+        if (FILE *f = std::fopen(file.c_str(), "rb")) {
+            char line[128];
+            while (std::fgets(line, sizeof line, f)) {
+                std::string k(line);
+                while (!k.empty() && (k.back() == '\n' || k.back() == '\r' || k.back() == ' ')) k.pop_back();
+                if (!k.empty()) achFired_.push_back(k);
+            }
+            std::fclose(f);
+        }
+    }
     for (const std::string &k : achFired_)
         if (k == key) return;
     achFired_.emplace_back(key);
+    if (keep && !file.empty())
+        if (FILE *f = std::fopen(file.c_str(), "ab")) {
+            std::fprintf(f, "%s\n", key);
+            std::fclose(f);
+        }
     achLabel_ = label;
     achAtMs_ = simMs_;
     toolSfx_.discovered();

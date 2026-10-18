@@ -1013,4 +1013,18 @@ inline std::vector<VoxAsset> splitAlongX(const VoxModel &mo) {
     return out;
 }
 
+// A QUARTER TURN ABOUT THE MODEL'S LENGTH (x): its depth becomes its height and its height its depth (.vox axes:
+// x along, y depth, z up) -- the bread laid on its belly for the E menu and for a dropped loaf (user 2026-10-17)
+inline VoxModel voxQuarterAboutX(const VoxModel &src) {
+    VoxModel vm;
+    vm.pal = src.pal;
+    vm.sx = src.sx, vm.sy = src.sz, vm.sz = src.sy;
+    vm.m.assign(size_t(vm.sx) * size_t(vm.sy) * size_t(vm.sz), 0);
+    for (int z = 0; z < src.sz; ++z)
+        for (int y = 0; y < src.sy; ++y)
+            for (int x = 0; x < src.sx; ++x)
+                vm.m[size_t(x) + size_t(src.sz - 1 - z) * size_t(vm.sx) + size_t(y) * size_t(vm.sx) * size_t(vm.sy)] = src.at(x, y, z);
+    return vm;
+}
+
 }  // namespace v2

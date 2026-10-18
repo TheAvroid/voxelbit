@@ -19,6 +19,9 @@ auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
         {"wheat", {0.0110f, -0.145f, 0.313f, 0.000f}},
         {"steak", {0.0110f, 0.072f, 0.349f, -0.053f}},   // re-baked 2026-09-19
         {"cooked steak", {0.0110f, 0.072f, 0.349f, -0.053f}},   // the raw steak's (same model box, same pose -- 2026-10-15)
+        // THE BREAD'S (user 2026-10-17: "I dont see the breads stack number at all" -- it had no row, and the default
+        // put the number inside the loaf): the user's bake off the [K] card
+        {"bread", {0.0110f, -0.340f, 0.400f, -0.053f, 0.000f}},
         // THE ARROW CARRIES A COUNT TOO -- baked 2026-09-20 off the [K]
         // card, the same way every other row here was.
         {"arrow", {0.0110f, 0.211f, 0.400f, 0.000f}},
@@ -2124,15 +2127,153 @@ int ForestApp::campfireUnderCrosshair(float reachM) const {
 
 // -- THE WHEAT THE SEEDS GROW INTO (user 2026-10-17) -- see Crop in ui/app_room.inl ----------------------------------
 void ForestApp::loadCrops() {
-    for (int k = 0; k < kCropModels; ++k)
-        cropModel_[k] = world_.addFlyerModel(generateWheat(opt_.r.seed + 0xC409u * uint32_t(k + 1)), "crop wheat " + std::to_string(k),
-                                             &cropSx_[k], &cropSy_[k], &cropSz_[k], false, 0);
-    std::printf("  crops    %d wheat models, %d x %d x %d, a seed grows in %.0f s%c", kCropModels, cropSx_[0], cropSy_[0], cropSz_[0],
-                ClipGround::kGrowSec, 10);
+    for (int k = 0; k < kCropModels; ++k) {
+        // TWICE AS TALL (user 2026-10-17: "double the height of the wheat"): each of plWheat's rows drawn twice
+        const VoxModel w = generateWheat(opt_.r.seed + 0xC409u * uint32_t(k + 1));
+        VoxModel &t = cropVox_[k];
+        t.sx = w.sx, t.sy = w.sy, t.sz = w.sz * 2, t.pal = w.pal;
+        t.m.assign(size_t(t.sx) * size_t(t.sy) * size_t(t.sz), 0);
+        for (int z = 0; z < t.sz; ++z)
+            for (int y = 0; y < t.sy; ++y)
+                for (int x = 0; x < t.sx; ++x) t.m[size_t(x + y * t.sx + z * t.sx * t.sy)] = w.at(x, y, z / 2);
+        // ...AND SCATTERED IN ITS OWN COLOURS (user 2026-10-17: "make the texture of the wheat have a scattered texture
+        // within the same color group. it will add texture"): each colour the plant wears (stalk greens, straw, the ear's
+        // golds, the awns) gets four shades of itself -- the same hue, 14 and 7 percent darker and lighter -- and every
+        // voxel takes one of the five at random (hashed on the voxel and the model, so a plant is the same every time)
+        {
+            int np = 0;
+            for (uint8_t v : t.m) np = std::max(np, int(v));
+            static const float kShade[4] = {0.86f, 0.93f, 1.07f, 1.14f};
+            int shadeOf[256][4] = {};
+            const int used = np;
+            for (int e = 1; e <= used && np + 4 <= 255; ++e) {
+                bool present = false;
+                for (uint8_t v : t.m) present = present || v == e;
+                if (!present) continue;
+                const auto &c = t.pal[size_t(e - 1)];
+                for (int j = 0; j < 4; ++j) {
+                    auto &d = t.pal[size_t(np)];
+                    for (int q = 0; q < 3; ++q) d[size_t(q)] = uint8_t(std::clamp(int(std::lround(float(c[size_t(q)]) * kShade[j])), 0, 255));
+                    d[3] = 255;
+                    shadeOf[e][j] = ++np;
+                }
+            }
+            for (int z = 0; z < t.sz; ++z)
+                for (int y = 0; y < t.sy; ++y)
+                    for (int x = 0; x < t.sx; ++x) {
+                        uint8_t &v = t.m[size_t(x + y * t.sx + z * t.sx * t.sy)];
+                        if (!v || !shadeOf[v][0]) continue;
+                        const uint32_t h = hashU32(uint32_t(x + 7 * y + 61 * z) * 2654435761u, 0xC409u + uint32_t(k) * 977u);
+                        const int j = int(h % 5u);   // (the fifth: the colour itself)
+                        if (j < 4) v = uint8_t(shadeOf[v][j]);
+                    }
+        }
+        cropModel_[k] = world_.addFlyerModel(t, "crop wheat " + std::to_string(k), &cropSx_[k], &cropSy_[k], &cropSz_[k], false, 0);
+        // ...AND IN BANDS (user 2026-10-17: "make sure its into multiple pieces when swaying"): the same box across, a
+        // kCropBands-th of its height each -- the reeds' cut (TreeStream::loadWeedModels)
+        for (int b = 0; b < kCropBands; ++b) {
+            const int z0 = t.sz * b / kCropBands, z1 = t.sz * (b + 1) / kCropBands;
+            VoxModel band;
+            band.sx = t.sx, band.sy = t.sy, band.sz = std::max(1, z1 - z0), band.pal = t.pal;
+            band.m.assign(size_t(band.sx) * size_t(band.sy) * size_t(band.sz), 0);
+            for (int z = z0; z < z1; ++z)
+                for (int y = 0; y < t.sy; ++y)
+                    for (int x = 0; x < t.sx; ++x) band.m[size_t(x + y * band.sx + (z - z0) * band.sx * band.sy)] = t.at(x, y, z);
+            cropBand_[k][b] = world_.addFlyerModel(band, "crop wheat band", &cropBandSx_[k][b], &cropBandSy_[k][b], &cropBandSz_[k][b],
+                                                   false, 0);
+            cropBandZ0_[k][b] = z0, cropBandH_[k][b] = z1 - z0;
+        }
+    }
+    std::printf("  crops    %d wheat models, %d x %d x %d in %d bands, a seed grows in %.0f s%c", kCropModels, cropSx_[0], cropSy_[0],
+                cropSz_[0], kCropBands, ClipGround::kGrowSec, 10);
+}
+
+void ForestApp::tickWild() {
+    if (cropModel_[0] < 0 || !clip_.ok || !trees_.ok) return;
+    const double ox = clip_.originX, oz = clip_.originZ;
+    const double ex = ox + double(pos_.x), ez = oz + double(pos_.z);
+    const double moved = std::hypot(ex - wildCx_, ez - wildCz_);
+    if (simMs_ - wildAtMs_ < 1000.0 && moved < 8.0) return;   // (once a second, or after 8 m)
+    wildAtMs_ = simMs_, wildCx_ = ex, wildCz_ = ez;
+    auto mix = [](uint64_t v) {   // splitmix64's finaliser
+        v ^= v >> 30, v *= 0xBF58476D1CE4E5B9ull, v ^= v >> 27, v *= 0x94D049BB133111EBull, v ^= v >> 31;
+        return v;
+    };
+    auto unit = [](uint64_t v, int shift) { return float((v >> shift) & 0xFFFFu) / 65535.0f; };
+    // ...THE FAR ONES GO (past kWildR + 15 m, so one at the rim is not born and dropped as you sway on the spot)
+    bool changed = false;
+    std::unordered_set<uint64_t> present;
+    for (size_t i = 0; i < crops_.size();) {
+        const Crop &c = crops_[i];
+        if (c.wild && std::hypot(c.wx - ex, c.wz - ez) > double(kWildR) + 15.0) {
+            crops_.erase(crops_.begin() + std::ptrdiff_t(i));
+            changed = true;
+            continue;
+        }
+        if (c.wild) present.insert(c.key);
+        ++i;
+    }
+    int wildN = int(present.size());
+    // ...AND THE NEAR ONES COME: every patch cell within kWildR
+    const int64_t gx0 = int64_t(std::floor((ex - kWildR) / kWildCellM)), gx1 = int64_t(std::floor((ex + kWildR) / kWildCellM));
+    const int64_t gz0 = int64_t(std::floor((ez - kWildR) / kWildCellM)), gz1 = int64_t(std::floor((ez + kWildR) / kWildCellM));
+    std::vector<Solid> block;
+    for (int64_t gz = gz0; gz <= gz1 && wildN < kWildCap; ++gz)
+        for (int64_t gx = gx0; gx <= gx1 && wildN < kWildCap; ++gx) {
+            const uint64_t cell = mix((uint64_t(uint32_t(int32_t(gx))) << 32) ^ uint64_t(uint32_t(int32_t(gz))) ^ 0x57EA7F1E1Du);
+            if (unit(cell, 0) >= kWildChance) continue;
+            const double cx = (double(gx) + 0.15 + 0.7 * unit(cell, 16)) * kWildCellM;
+            const double cz = (double(gz) + 0.15 + 0.7 * unit(cell, 32)) * kWildCellM;
+            if (std::hypot(cx - ex, cz - ez) > double(kWildR)) continue;
+            const int n = 3 + int((cell >> 48) % 12u);              // 3..14 plants
+            const float spread = 0.8f + 0.22f * float(n);           // its radius, metres: a bigger patch spreads wider
+            // (what stands there already: the trunks and the boulders a plant must not grow inside)
+            block.clear();
+            trees_.trunksNear(cx, cz, spread + 1.5f, ox, oz, clip_.datumY, &block);
+            trees_.rocksNear(cx, cz, spread + 1.5f, ox, oz, clip_.datumY, &block);
+            for (int i = 0; i < n && wildN < kWildCap && int(crops_.size()) < kCropSlots; ++i) {
+                const uint64_t key = (cell & ~uint64_t(0xF)) | uint64_t(i);
+                if (present.count(key) || wildTaken_.count(key)) continue;
+                const uint64_t ph = mix(cell + uint64_t(i) * 0x9E3779B97F4A7C15ull);
+                const float a = 6.2831853f * unit(ph, 0), r = spread * std::sqrt(unit(ph, 16));   // (even over the disc)
+                const double wx = cx + double(std::cos(a) * r), wz = cz + double(std::sin(a) * r);
+                const float lx = float(wx - ox), lz = float(wz - oz);
+                // DRY, NOT A BEACH, LEVEL (no more than 35 cm over a metre's reach), CLEAR OF WOOD AND STONE
+                if (lifeWet(lx, lz) || lifeSand(lx, lz)) continue;
+                const float g = lifeGroundM(lx, lz);
+                const float sl = std::max(std::max(std::fabs(lifeGroundM(lx + 0.5f, lz) - g), std::fabs(lifeGroundM(lx - 0.5f, lz) - g)),
+                                          std::max(std::fabs(lifeGroundM(lx, lz + 0.5f) - g), std::fabs(lifeGroundM(lx, lz - 0.5f) - g)));
+                if (sl > 0.35f) continue;
+                bool inside = false;
+                for (const Solid &so : block) {
+                    const float dx = so.cx - lx, dz = so.cz - lz, rr = std::max(so.hx, so.hz) + 0.3f;
+                    if (dx * dx + dz * dz < rr * rr) { inside = true; break; }
+                }
+                if (inside) continue;
+                Crop c;
+                c.wx = wx, c.wz = wz, c.y = g;
+                c.model = int((ph >> 40) % uint64_t(kCropModels)), c.turn = int((ph >> 44) & 3u);
+                c.wild = true, c.key = key;
+                crops_.push_back(c);
+                present.insert(key);
+                ++wildN;
+                changed = true;
+            }
+        }
+    if (changed) {
+        cropDirty_ = true;
+        static double saidMs = -1e18;
+        if (simMs_ - saidMs > 5000.0) {
+            saidMs = simMs_;
+            std::printf("v2: wild wheat -- %d plant(s) standing within %.0f m%c", wildN, double(kWildR), 10);
+            std::fflush(stdout);
+        }
+    }
 }
 
 void ForestApp::tickCrops(bool growAll) {
     if (cropModel_[0] < 0 || !clip_.ok) return;
+    tickWild();   // (the wild patches round you -- see Crop)
     cropsGrown_.clear();
     clip_.growSeeds(&cropsGrown_, growAll);
     if (!cropsGrown_.empty()) {
@@ -2143,7 +2284,10 @@ void ForestApp::tickCrops(bool growAll) {
             c.y = walkGroundM(ww, p.x, p.z);   // ON the turned earth: nothing floats
             const uint32_t h = uint32_t(int64_t(std::floor(c.wx * 10.0)) * 73856093) ^ uint32_t(int64_t(std::floor(c.wz * 10.0)) * 19349663);
             c.model = int(h % uint32_t(kCropModels)), c.turn = int((h >> 8) & 3u);
-            if (int(crops_.size()) >= kCropSlots) crops_.erase(crops_.begin());   // (the oldest goes)
+            if (int(crops_.size()) >= kCropSlots) {   // (full: a wild plant gives way first, else the oldest of yours)
+                auto w = std::find_if(crops_.begin(), crops_.end(), [](const Crop &q) { return q.wild; });
+                crops_.erase(w != crops_.end() ? w : crops_.begin());
+            }
             crops_.push_back(c);
         }
         cropDirty_ = true;
@@ -2151,22 +2295,62 @@ void ForestApp::tickCrops(bool growAll) {
         std::fflush(stdout);
     }
     if (clip_.originX != cropOx_ || clip_.originZ != cropOz_) cropDirty_ = true;   // (a moved origin: drawn again where they stand)
-    if (!cropDirty_) return;
+    // IN THE WIND (user 2026-10-17: "make the wheat subject to wind"): with [L]'s wind box on, every plant is drawn again
+    // each frame, bent; off, only when something changed (and straight)
+    const bool sway = opt_.swayOn && trees_.ok;
+    const bool animate = sway && !crops_.empty();
+    const bool settle = !animate && cropSwayed_;   // (the wind box just went off: one straight draw)
+    cropSwayed_ = animate;
+    if (!cropDirty_ && !animate && !settle) return;
     cropDirty_ = false;
     cropOx_ = clip_.originX, cropOz_ = clip_.originZ;
+    cropClock_ = simMs_ * 0.001;
+    // THE WIND: the prevailing one's heading and speed, and at each plant the shared gust (TreeStream::gustAt -- the
+    // trees, the grass and the reeds lean by the same field, so a gust crossing a field of wheat moves it with them)
+    Vec3 wv = sway ? windField().prevailing() : Vec3(0.0f, 0.0f, 0.0f);
+    wv.y = 0.0f;
+    const float speed = std::sqrt(wv.x * wv.x + wv.z * wv.z);
+    const float ux = speed > 1e-3f ? wv.x / speed : 1.0f, uz = speed > 1e-3f ? wv.z / speed : 0.0f;
+    const float reach = std::clamp(0.10f + 0.03f * speed, 0.0f, 0.32f);   // the plant's lean, metres a metre, in a full gust
     static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
     const int n = int(crops_.size());
     for (int i = 0; i < kCropSlots && (i < n || i < cropShown_); ++i) {
         if (i < n) {
             const Crop &c = crops_[size_t(i)];
             const int k = c.model;
-            const Vec3 r(kC[c.turn], 0.0f, kS[c.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[c.turn], 0.0f, kC[c.turn]);
-            // its foot ONE VOXEL into the bed, as a campfire's logs are
-            const Vec3 mid(float(c.wx - cropOx_), c.y + 0.5f * float(cropSy_[k]) * VOXEL_M - VOXEL_M, float(c.wz - cropOz_));
-            world_.publishProp(kCropSlot0 + i, true, cropModel_[k], cropSx_[k], cropSy_[k], cropSz_[k], mid, r, u, in, false);
+            const Vec3 r0(kC[c.turn], 0.0f, kS[c.turn]);
+            // ITS LEAN: the gust here, the plant's own flutter on it, a little swirl across the wind
+            float la = 0.0f, lc = 0.0f;
+            if (sway) {
+                const uint32_t h = uint32_t(int64_t(std::floor(c.wx * 10.0)) * 73856093) ^ uint32_t(int64_t(std::floor(c.wz * 10.0)) * 19349663);
+                const float hf = float(h & 1023u) / 1023.0f;
+                const float g = trees_.gustAt(c.wx, c.wz);
+                const float f = std::sin(float(cropClock_) * (2.2f + 1.4f * hf) + 6.2831853f * hf);
+                la = reach * g * (0.78f + 0.22f * f);
+                lc = 0.12f * reach * g * std::sin(float(cropClock_) * (1.3f + 0.9f * hf) + 3.1f * hf);
+            }
+            const float lx = ux * la - uz * lc, lz = uz * la + ux * lc;   // metres a metre, world x / z
+            // ...BENT IN ITS BANDS (the reeds' rule): band b of n leans 2(b + 0.5)/n of it -- little at the foot, most at
+            // the ear -- and stands on the top of the band under it, so the stalk curves rather than tipping as a rod.
+            // Its foot ONE VOXEL into the bed, as a campfire's logs are.
+            Vec3 base(float(c.wx - cropOx_), c.y - VOXEL_M, float(c.wz - cropOz_));
+            for (int b = 0; b < kCropBands; ++b) {
+                const float bl = 2.0f * (float(b) + 0.5f) / float(kCropBands);
+                Vec3 u(lx * bl, 1.0f, lz * bl);
+                u = normalize(u);
+                Vec3 r = r0 - u * dot(r0, u);
+                r = normalize(r);
+                const Vec3 in = cross(r, u);
+                const float hM = float(cropBandH_[k][b]) * VOXEL_M;
+                const Vec3 mid = base + u * (0.5f * hM);
+                world_.publishProp(kCropSlot0 + i * kCropBands + b, true, cropBand_[k][b], cropBandSx_[k][b], cropBandSy_[k][b],
+                                   cropBandSz_[k][b], mid, r, u, in, false);
+                base = base + u * hM;
+            }
         } else {
-            world_.publishProp(kCropSlot0 + i, false, cropModel_[0], cropSx_[0], cropSy_[0], cropSz_[0], pos_, Vec3(1, 0, 0),
-                               Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+            for (int b = 0; b < kCropBands; ++b)
+                world_.publishProp(kCropSlot0 + i * kCropBands + b, false, cropBand_[0][b], cropBandSx_[0][b], cropBandSy_[0][b],
+                                   cropBandSz_[0][b], pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
         }
     }
     world_.flushFlyerInstances();
@@ -2204,8 +2388,11 @@ int ForestApp::cropUnderCrosshair(float reachM) const {
     return best;
 }
 
-// LMB ON A GROWN PLANT: it comes up -- one wheat and one seed out of it, as a wild patch pays ("one patch of wheat drop
-// one seed and one wheat", user 2026-09-14) -- and the bed under it is bare turned earth again, to be sown
+// LMB ON A GROWN PLANT: IT CRUMBLES (user 2026-10-17: "when the player left clicks on the wheat, it crumbles into chunks
+// like the fellen trees") -- the plant's own voxels become one body where it stood, broken by the felled trees' shatter
+// (World::shatterFelled, the wild wheat's kWheatChunkVox pieces); every piece carries Debris::wheat, so taking it in
+// pays WHEAT VOXELS (user: "we're going to introduce wheat voxels") -- the bread's and the seeds'. Nothing else comes out
+// (no seed: "dont have wheat drop seeds, just wheat"); the bed under a farmed one is bare turned earth, to sow again.
 bool ForestApp::harvestCrop() {
     const int i = cropUnderCrosshair(4.0f);
     if (i < 0) return false;
@@ -2214,15 +2401,37 @@ bool ForestApp::harvestCrop() {
     cropDirty_ = true;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     const Vec3 at(float(c.wx - ox), c.y + 0.15f, float(c.wz - oz));
-    const float base = std::atan2(at.x, at.z);
-    for (int k = 0; k < 2; ++k) {
-        const int slot = k ? seedsTool_ : wheatTool_;
-        if (slot < 0) continue;
-        const Tool &t = held_.tool(slot);
-        if (!t.models.empty()) drops_.spill(slot, t.models[0], t.sx, t.sy, t.sz, at, base + (k ? 2.2f : -2.2f));
+    int made = 0, body = -1;
+    {
+        // THE PLANT AS A BODY: a cube n on a side (spawnDebris' layout, y up), the plant's voxels in it in the game's ids
+        // (its whole model's table), standing as it stood -- its foot a voxel into the bed
+        const int k = c.model;
+        const VoxModel &vm = cropVox_[k];
+        const int n = std::max(vm.sx, std::max(vm.sy, vm.sz));
+        std::vector<uint8_t> vol(size_t(n) * size_t(n) * size_t(n), mat::AIR);
+        const int x0 = (n - vm.sx) / 2, z0 = (n - vm.sy) / 2;
+        for (int zv = 0; zv < vm.sz; ++zv)
+            for (int yv = 0; yv < vm.sy; ++yv)
+                for (int xv = 0; xv < vm.sx; ++xv)
+                    if (const uint8_t e = vm.at(xv, yv, zv))
+                        vol[size_t(xv + x0) + size_t(yv + z0) * size_t(n) + size_t(zv) * size_t(n) * size_t(n)] =
+                            world_.flyerId(cropModel_[k], int(e));
+        const Vec3 centre(at.x, c.y - VOXEL_M + 0.5f * float(n) * VOXEL_M, at.z);
+        const Vec3 kNoVel{0.0f, 0.0f, 0.0f};
+        if (physics_.available())
+            body = world_.spawnDebris(physics_, vol, n, centre, kNoVel, kNoVel, simMs_, float(c.turn) * 1.5707963f, nullptr,
+                                      uint8_t(kDebrisSoft), kAbsorbNever, world_.flyerMatBase(cropModel_[k]), /*severed=*/false);
+        if (body >= 0) {
+            world_.markWheat(body);   // (before the shatter: the pieces inherit it)
+            world_.setFellWhy("a harvest");
+            made = world_.shatterFelled(physics_, body, simMs_, kWheatChunkVox);
+        }
     }
-    toolSfx_.uiHover();
-    std::printf("v2: wheat harvested at world (%.1f, %.1f) -- %zu standing%c", c.wx, c.wz, crops_.size(), 10);
+    // (NO SEED any more -- user 2026-10-17: "dont have wheat drop seeds, just wheat": the seeds are crafted of wheat voxels)
+    if (c.wild) wildTaken_.insert(c.key);   // (a wild plant stays gone this session)
+    toolSfx_.soil();
+    std::printf("v2: wheat harvested at world (%.1f, %.1f) -- %s, %zu standing%c", c.wx, c.wz,
+                body < 0 ? "NO BODY (physics?)" : made > 0 ? "crumbling" : "whole for now (a tree is coming apart)", crops_.size(), 10);
     std::fflush(stdout);
     return true;
 }
@@ -2514,10 +2723,15 @@ static const Craftable kCraftables[] = {
     // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
     {"bow", "bow", {kVkWood, kVkString, -1}, {1000u, 500u, 0u}},
     {"steak", "steak", {kVkMeat, -1, -1}, {1000u, 0u, 0u}},
+    // BREAD, OF WHEAT VOXELS (user 2026-10-17: "wheat voxels can be turned into bread on the e menu") -- 500 of them (user
+    // 2026-10-17: "make the bread cost 500 bits"; was 200): a plant crumbles into ~80-90, so about two beds of three a loaf
+    {"bread", "bread", {kVkWheat, -1, -1}, {500u, 0u, 0u}},
     // THE SEEDS (user 2026-10-14: "implement the foilage voxel next to the other voxels when pressing e. add the seed.vox
     // ... make it cost 1 kb") -- the held seeds (game/assets/decoration/seeds.vox), 1 kb of the leaves' bits: the cost
     // bar shows the foliage voxel as it shows the wood's and the stone's
-    {"seeds", "seeds", {kVkLeaves, -1, -1}, {10000u, 0u, 0u}},   // 10 kb (user 2026-10-14: "make seeds cost 10 kb")
+    // ...OF WHEAT VOXELS NOW (user 2026-10-17: "remove the foilage voxel to create seeds. wheat voxels will be used to
+    // create more seeds") -- 100 of them (a plant crumbles into ~80-90); was 10 kb of foliage
+    {"seeds", "seeds", {kVkWheat, -1, -1}, {100u, 0u, 0u}},
     // THE CAMPFIRE (user 2026-10-13: "put the campfire in the e menu. make it cost 1 mb of wood voxels") -- the user's
     // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
     {"campfire", "campfire", {kVkWood, -1, -1}, {500000u, 0u, 0u}},   // 500 kb (user 2026-10-14: "make the campfire cost 500 kb")
@@ -2530,6 +2744,16 @@ static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[
 // and composed whole (voxLoad) all nine lay on top of one another
 static bool craftShowVox(const Craftable &c, const std::string &path, VoxModel *vm, std::string *err) {
     if (std::string(c.tool) == "campfire") return campfireVox(vm);   // (its log base and the first flame, not all ten frames)
+    // THE BREAD LIES ON ITS BELLY (user 2026-10-17: "rotate the bread 90 degrees in the e menu so that it lays flat on its
+    // belly with the 3 wide"): the loaf is drawn standing on its side (11 long, 4 deep, 5 tall -- its flat sides the 3
+    // rows between the rounded corners), so on the showcase it is turned a quarter about its length: 4 tall, a flat side
+    // down. The hand keeps the file's way up (its pose is the user's bake)
+    if (std::string(c.tool) == "bread") {
+        VoxModel src;
+        if (!voxLoadRef(path, &src, err)) return false;
+        *vm = voxQuarterAboutX(src);   // (the dropped loaf lies the same way -- see breadTool_ in app_load.cpp)
+        return true;
+    }
     if (std::string(c.tool) != "bow") return voxLoadRef(path, vm, err);   // (a "file#piece" path: that piece)
     std::vector<VoxModel> all;
     if (!voxLoadAll(path, &all, err) || all.empty()) return false;

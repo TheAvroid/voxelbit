@@ -209,11 +209,9 @@
     }
 
     WalkWorld walkWorld();
-    // ...AND THE PLAYER'S OWN, WITH THE LIFE IN IT (user 2026-10-13: "dont let the player clip through life"): walkWorld
-    // plus a box for every ground animal near you -- the marchers and the rabbits, their drawn box turned to the world
-    // (flyerBox, flyerTransform), its feet at your level. Only the player's step asks this: the arrows, the drops and
-    // the placements keep walkWorld, so a shaft is not stopped on a box of air round a deer.
-    WalkWorld walkWorldWithLife();
+    // (walkWorldWithLife -- walkWorld plus a row of pillars down every ground animal's spine, user 2026-10-13: "dont let
+    //  the player clip through life" -- was REMOVED 2026-10-17, user: "remove the barrier between the player and the
+    //  life. remove the hitbox relationship that was implemented ealier". The player's step is walkWorld again.)
 
     #include "world/app_sun.inl"
     #include "ui/app_locate.inl"

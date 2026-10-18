@@ -443,6 +443,7 @@ void ForestApp::saveWorld() {
     }
     // ...and the wheat grown from the seeds (an older build skips the line)
     for (const Crop &c : crops_) {
+        if (c.wild) continue;   // (a wild patch is the place's, not the save's)
         std::snprintf(line, sizeof line, "h %.3f %.3f %.3f %d %d\n", c.wx, c.wz, double(c.y), c.model, c.turn);
         t += line;
     }

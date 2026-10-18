@@ -297,6 +297,13 @@ h1 .tver {
   box-shadow: 0 4.5px 15px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.55);
 }
 .dl:hover { box-shadow: 0 7.5px 19.5px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.6); }
+/* MAINTENANCE (2026-10-18): the same pill, greyed and dead -- nothing to click while the installer is rebuilt */
+.btn.off {
+  color: #2a2f36;
+  background: linear-gradient(180deg, #d9dde3 0%, #aeb5bf 46%, #8a929d 100%);
+  cursor: default;
+  pointer-events: none;
+}
 
 /* ---- the credit under the download ------------------------------------- */
 /*
@@ -416,6 +423,26 @@ h1 .tver {
    display the grey text") -- the same line, its words swapped for "rtx 4070 found" and its grey (dashes too,
    they are currentColor) turned green. Anything else leaves it exactly as it was. */
 .nv.ok { color: #7fe08f; }
+
+/* ---- the checkout note, under the social row (2026-10-18) ---------------- */
+/* .nv's face and size, in red, and allowed to wrap: it is a sentence, not a
+   label, so on a phone it breaks onto lines instead of running off the edge. */
+.note {
+  margin: 4px auto 0;
+  max-width: min(92vw, 600px);
+  text-align: center;
+  color: #ff5c5c;
+  font: 6px/1.9 'px3', Consolas, monospace;
+  letter-spacing: 2.25px;
+  word-spacing: 0.5em;
+  text-transform: lowercase;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
+  /* A DARK PANE BEHIND IT: red on the video's lit grass all but vanished */
+  background: rgba(5,7,10,0.62);
+  padding: 6px 12px;
+  border-radius: 6px;
+}
+.note a { color: #ff8a8a; text-decoration: underline; cursor: pointer; }
 
 /* ---- the social row, under the nvidia line ------------------------------ */
 
@@ -650,6 +677,8 @@ h1 .tver {
          license key, so it is off the front page. buy.php makes the Stripe Checkout and sends the browser to it
          (then thanks.php shows the key + the download; stripe-webhook.php issues/revokes; license.php is what the
          game asks). Same gold .dl class, so the button looks as before. -->
+    <!-- (2026-10-18: briefly a straight "download" of voxelbit.exe?v=13 while the fixed installer was tested,
+         then back to buying. Maintenance version, if ever needed: <span class="btn off" id="buy">down for maintenance</span>) -->
     <a class="btn dl" href="buy.php" id="buy">buy $10</a>
 
   </div>
@@ -696,6 +725,10 @@ h1 .tver {
   </a>
 
 </nav>
+<!-- THE CHECKOUT NOTE (user 2026-10-18: red text under the social icons, "bear with me ... contact the discord
+     for help" -- the wording is the professional one they picked). Take it down once payments have settled. -->
+<p class="note">checkout is newly launched. if anything goes wrong with your purchase or key, contact us on
+  <a href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer">discord</a> and we'll sort it out.</p>
 </main>
 
 <div id="copyr"><span class="cmark">c</span>2026 voxelbit - all rights reserved</div>

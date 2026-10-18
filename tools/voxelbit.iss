@@ -47,7 +47,7 @@
 ; ---------------------------------------------------------------------------
 
 #define AppName      "voxelbit"
-#define AppVersion   "1.6"
+#define AppVersion   "1.7"
 #define AppPublisher "voxelbit"
 #define AppExe       "voxelbit.exe"
 
@@ -152,19 +152,27 @@ Source: "..\dist\stage\data\*"; DestDir: "{app}\data"; \
     Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-; --tahoe IS THE WORLD (2026-10-01): with no arguments the engine opens on the
-; blank plane (VoxelTerrain::flatWorld); run.bat passes --tahoe, and so must
-; every way into the installed game. The pines and decor default to the same
-; folders run.bat names, under {app}\data.
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--tahoe --loading-window"; WorkingDir: "{app}"
+; RUN.BAT'S WORLD, word for word (2026-10-18): the 40 km tahoe40 clip ground.
+; Until then this passed --tahoe -- the old 34 x 6 km forest.* world -- while
+; the forest spawn had moved to tahoe40's (-7651, 13491), off forest's edge:
+; the player bought the game and stood over the void. Every way in (both
+; icons and the post-install run) passes the same line. The .vbdem itself is
+; not shipped -- its name is what the siblings are found off (package.py DEM).
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--tahoe --loading-window"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 ; WorkingDir IS {app} AND HAS TO BE. The engine writes screenshots and
 ; recordings relative to where it is started from.
-Filename: "{app}\{#AppExe}"; Parameters: "--tahoe --loading-window"; WorkingDir: "{app}"; \
+Filename: "{app}\{#AppExe}"; Parameters: "--loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"; \
     Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+
+[InstallDelete]
+; THE OLD WORLD, gone on an upgrade (2026-10-18): forest.* (1.2 GB) shipped
+; until the game moved to tahoe40, and [Files] no longer names it, so an
+; install over an old one would leave it there forever.
+Type: files; Name: "{app}\data\engine\assets\dem\forest.*"
 
 [UninstallDelete]
 ; THE GAME WRITES BESIDE ITSELF and none of it is in [Files], so without these

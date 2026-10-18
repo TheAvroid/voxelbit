@@ -621,11 +621,33 @@
     // ClipGround::kGrowSec becomes a plant standing on its column -- the held wheat's own generator, kCropModels of
     // them so a bed is not three copies -- drawn in kCropSlots. LMB harvests one: one wheat and one seed, as a wild patch
     // pays. In WORLD metres; kept with the world (saveWorld "h").
-    struct Crop { double wx = 0.0, wz = 0.0; float y = 0.0f; int model = 0, turn = 0; };
+    // wild: one of the WILD PATCHES (tickWild) -- not saved, its key in wildTaken_ once harvested this session
+    struct Crop { double wx = 0.0, wz = 0.0; float y = 0.0f; int model = 0, turn = 0; bool wild = false; uint64_t key = 0; };
+    // -- WILD WHEAT (user 2026-10-17: "can you have wheat grow randomly around the environment. have them bundled together
+    //    created small patches of carying amounts of wheat") -------------------------------------------------------------
+    // On a kWildCellM lattice of WORLD metres, a cell holds a patch with chance kWildChance: 3..14 plants clustered within
+    // a metre or three of a hashed middle -- the same patch every time the place is walked back into. Within kWildR of
+    // you they stand (as crops, crops_' wild ones, up to kWildCap), on dry, level ground clear of trunks and boulders, and
+    // leave past kWildR + 15 m. A harvested one stays gone for the session (wildTaken_). The vegetation-from-lidar rule
+    // does not cover this: wheat is not in the survey, and the ask is a scatter.
+    static constexpr double kWildCellM = 40.0;
+    static constexpr float kWildChance = 0.30f, kWildR = 70.0f;
+    static constexpr int kWildCap = 110;
+    std::unordered_set<uint64_t> wildTaken_;
+    double wildAtMs_ = -1e18, wildCx_ = 1e18, wildCz_ = 1e18;
+    void tickWild();
     static constexpr int kCropModels = 4;
     std::vector<Crop> crops_;
+    // ...TWICE AS TALL (user 2026-10-17: "double the height of the wheat"): plWheat's 9 rows each drawn twice, 1.8 m --
+    // cropVox_ keeps the voxels (harvestCrop builds the crumbling body from them); cropModel_ the whole plant (its
+    // colours for that body, its box for the crosshair), cropBand_ the kCropBands bands it is drawn in (the sway)
+    VoxModel cropVox_[kCropModels];
     int cropModel_[kCropModels] = {-1, -1, -1, -1};
     int cropSx_[kCropModels] = {}, cropSy_[kCropModels] = {}, cropSz_[kCropModels] = {};
+    int cropBand_[kCropModels][kCropBands] = {}, cropBandZ0_[kCropModels][kCropBands] = {}, cropBandH_[kCropModels][kCropBands] = {};
+    int cropBandSx_[kCropModels][kCropBands] = {}, cropBandSy_[kCropModels][kCropBands] = {}, cropBandSz_[kCropModels][kCropBands] = {};
+    double cropClock_ = 0.0;   // the sway's own clock (s)
+    bool cropSwayed_ = false;  // last frame drew them bent (tickCrops)
     int cropShown_ = 0;
     bool cropDirty_ = true;
     double cropOx_ = 0.0, cropOz_ = 0.0;   // the origin they were last drawn against

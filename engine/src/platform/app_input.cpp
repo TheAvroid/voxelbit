@@ -1059,9 +1059,10 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             swingArmed_ = false;
         } else if (craftOpen_ && !consoleOpen_ && !menuOpen_) {
             craftMake();   // LEFT CLICK MAKES THE ITEM ON SHOW (user 2026-10-17; was Enter) -- it flies into you (gCraftAbsorb)
-        } else if (!craftOpen_ && !menuOpen_ && (pickUpCampfire() || harvestCrop())) {
-            swingArmed_ = false;   // a campfire under the crosshair comes back into the kit, a grown wheat plant is
-                                   // harvested -- the click is not a swing
+        } else if (!craftOpen_ && !menuOpen_ && pickUpCampfire()) {
+            swingArmed_ = false;   // a campfire under the crosshair comes back into the kit -- the click is not a swing
+            // (a grown wheat plant is NOT taken here any more: the swing is, and the plant crumbles at its impact --
+            //  see the struck block in app_capture.cpp)
         }
         return true;
     }

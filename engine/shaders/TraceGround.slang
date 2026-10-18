@@ -369,6 +369,20 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         // the surface leaves it -- no crossing)
         const bool wet = S > H;
         bool crossS = wet && sheets && ((yIn > S && yOut <= S) || (yIn < S && yOut >= S));
+        bool yInSurf = false;
+        // A LEVEL'S EDGE HANDS OVER A RAY A HAIR UNDER THE SURFACE (user 2026-10-17: "finding these straight line
+        // artifacts in the water" -- long white lines with square corners across a lake, far out): each level keeps the
+        // lake's top at its own column, and the next level out can stand it a voxel or so higher than the one inside it.
+        // A grazing camera ray that was just over the water there begins this level just UNDER it, so it never crosses
+        // the surface (yIn < S on the way down) and goes on through no water to the bed -- shaded dry: a thin bright line
+        // along the level's square. A ray coming down from above the water (its origin over this surface) that is within
+        // a voxel and a half under it where it comes in is meeting the surface there.
+        if (wet && sheets && !crossS && D.y < 0.0f && yIn < S && yIn > S - 1.5f * vscale && yOut < yIn &&
+            o.y > gClip0.x + S * L.y)
+        {
+            crossS = true;
+            yInSurf = true;
+        }
 #if V2_SMOOTH_WATER
         // THE SMOOTH WATER: a camera ray crossing the sheet meets the waves round it instead
         // (see smoothWaterHit) -- or, leaving a crest down into the water, nothing here
@@ -450,7 +464,8 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         }
         else if (crossS)
         {   // the lake's surface, from above or from under it
-            tHit = (S - O.y) * invD.y;
+            // (handed over a hair under it -- see yInSurf: met where this level takes the ray up, not behind it)
+            tHit = yInSurf ? t : (S - O.y) * invD.y;
             nHit = float3(0.0f, D.y < 0.0f ? 1.0f : -1.0f, 0.0f);
         }
         else

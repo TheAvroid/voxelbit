@@ -373,7 +373,9 @@ bool ForestApp::processInput(float dt) {
         const float a = 0.35f * loopT * (1.0f - 0.006f * loopT > 0.4f ? 1.0f - 0.006f * loopT : 0.4f);
         move = Vec3(cosf(a), 0.0f, sinf(a));
     }
-    player_.update(walkWorldWithLife(), move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
+    // (the plain walk -- no animal walls since 2026-10-17, user: "remove the barrier between the player and the life. remove
+    //  the hitbox relationship that was implemented ealier": you walk through the life, as before 10-13)
+    player_.update(walkWorld(), move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
                    dead ? false : down, dead ? false : crouch, dt);
     // THE SINK WATCH (user 2026-10-13: "I just sank in the ground full body. I didnt drop out of the world ... I was
     // walking"): standing, and the feet more than 30 cm under the ground DRAWN at their column (level 0's texel) -- one
@@ -987,7 +989,11 @@ bool ForestApp::processInput(float dt) {
             const int onNow = lifeHits_.aimExact(world_, pos_, forward());
             if (onNow >= 0) recentAim_ = onNow, recentAimMs_ = simMs_;
         }
-        if (held_.struck()) {
+        // A GROWN WHEAT PLANT TAKES THE BLOW (user 2026-10-17: "when I left click the wheat with my hand, the hand doesnt
+        // swing"): the click used to harvest on the press and cancel the swing, as a campfire pickup does; now the hand
+        // swings like any blow and the plant crumbles AT THE IMPACT -- and that is all the blow does (harvestCrop: true
+        // when a plant was under the crosshair), so it never goes on into the bed behind it
+        if (held_.struck() && !harvestCrop()) {
             // THE IMPACT FRAME. What a bite would be spent on; for now it
             // is the verdict and nothing else -- see the header of
             // render/helditem.h for why there is nothing to carve.

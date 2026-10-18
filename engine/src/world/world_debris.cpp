@@ -17,7 +17,7 @@ namespace v2 {
 void World::creditAbsorbed(int slot) {
     if (slot < 0 || slot >= kDebrisInstances) return;
     const Debris &d = debris_[slot];
-    const int kind = d.meat ? kVkMeat : d.takesAs == kDebrisWood ? kVkWood : d.takesAs == kDebrisStone ? kVkStone
+    const int kind = d.wheat ? kVkWheat : d.meat ? kVkMeat : d.takesAs == kDebrisWood ? kVkWood : d.takesAs == kDebrisStone ? kVkStone
                    : d.takesAs == kDebrisSoil ? kVkDirt : d.takesAs == kDebrisSoft ? kVkPlant : -1;
     if (kind < 0) return;
     uint64_t n[kVoxKinds] = {};

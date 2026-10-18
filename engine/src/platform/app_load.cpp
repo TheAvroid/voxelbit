@@ -2063,7 +2063,12 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // first number is how far out from the eye the item sits and the
         // stalk wants 11.570 against the tools' 8.799 -- wheat is a long
         // thin thing held up, not a haft gripped at the middle.
-        wheatTool_ = held_.count();
+        // -- ...AND NOW IT IS GONE FROM THE KIT (user 2026-10-17: "remove the hand held wheat from the game that you
+        //    created"): a crumbled crop pays wheat VOXELS (Debris::wheat), and the bread is made of those -- the held
+        //    stalk had nothing left to be for. wheatTool_ stays -1; every reader of it already copes (a wild tuft's cut
+        //    drops only its seed). The notes and the call below are kept, switched off, for the day it comes back.
+        static constexpr bool kHeldWheat = false;
+        wheatTool_ = kHeldWheat ? held_.count() : -1;
         // -- ...AND IT KEEPS ALL FOUR OF ITS CREAMS NOW ----------------
         //
         // (user 2026-09-21: "the hand held wheat is still not authoring
@@ -2091,7 +2096,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         //    wheat and procedural generate wheat instead. make the tips at the
         //    top bent") -- plantgen's plWheat, four nodding ears; the hand-made
         //    decoration/wheat.vox (opt_.wheat) loads with V2_WHEAT_VOX=1.
-        if (!(std::getenv("V2_WHEAT_VOX")
+        if (kHeldWheat && !(std::getenv("V2_WHEAT_VOX")
                   ? held_.add(world_, "wheat", opt_.wheat,
                               HeldPose{11.570f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f},
                               Takes::Nothing)
@@ -2154,6 +2159,27 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (!held_.addFood(world_, "cooked steak", opt_.steak + "#cooked",
                            HeldPose{8.799f, -1.624f, 8.730f, 0.628f, 0.750f, 1.920f, 1.000f}, 0))
             cookedSteakTool_ = -1;
+        // ...AND BREAD (user 2026-10-17: "wheat voxels can be turned into bread on the e menu. find bread in the vox
+        // files" -> "use the base file in the bread file for the asset"): the piece named "base" in the user's
+        // source/wip/culinary/bread.vox -- the loaf; the slice and the jar beside it are not loaded. Food, held and eaten
+        // as the steak is (its pose a starting point)
+        breadTool_ = held_.count();
+        if (!held_.addFood(world_, "bread", asset("source/wip/culinary/bread.vox") + "#base",
+                           // THE USER'S BAKE (2026-10-17, off the [K] card)
+                           HeldPose{8.799f, -1.624f, 8.730f, -1.317f, 1.022f, 1.920f, 1.000f}, 0))
+            breadTool_ = -1;
+        // ...AND ON THE GROUND IT LIES ON ITS BELLY, as on the E menu (user 2026-10-17: "adjust the levitating bread on the
+        // terrain to match the orientation of the bread in the e menu") -- the loaf a quarter turned about its length,
+        // floated by every drop of it (Drops::setDropModel)
+        if (breadTool_ >= 0) {
+            VoxModel src;
+            std::string berr;
+            if (voxLoadRef(asset("source/wip/culinary/bread.vox") + "#base", &src, &berr)) {
+                int dsx = 0, dsy = 0, dsz = 0;
+                const int dm = world_.addHeldVox(voxQuarterAboutX(src), "bread (lying)", &dsx, &dsy, &dsz, 0);
+                if (dm >= 0) drops_.setDropModel(breadTool_, dm, dsx, dsy, dsz);
+            }
+        }
         // -- THE APPLE AND THE ORANGE, WHICH ARE THE SAME TWO MODELS -----
         //
         // (user 2026-09-17: "import the apple/oranges pick up mechanic. so
@@ -2459,6 +2485,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (seedsTool_ >= 0) held_.stow(seedsTool_);
         if (steakTool_ >= 0) held_.stow(steakTool_);
         if (cookedSteakTool_ >= 0) held_.stow(cookedSteakTool_);
+        if (breadTool_ >= 0) held_.stow(breadTool_);
         // ...AND THE FRUIT, for the wheat's reason: loaded so the colours
         // are served, out of the wheel until one is picked.
         if (arrowTool_ >= 0) held_.stow(arrowTool_);

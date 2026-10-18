@@ -601,6 +601,15 @@ std::string ForestApp::runCommand(std::string line) {
         std::fflush(stdout);
         return buf;
     }
+    // /vitals [hp] [food]: set them (a test's hand -- eating only starts when one is short); no args: read them
+    if (verb == "vitals") {
+        int hp = -1, food = -1;
+        std::sscanf(arg.c_str(), "%d %d", &hp, &food);
+        if (hp >= 0) vitals_.hp = std::min(hp, kVitHpMax);
+        if (food >= 0) vitals_.food = std::min(food, kVitFoodMax);
+        return "vitals: hp " + std::to_string(vitals_.hp) + "/" + std::to_string(kVitHpMax) + ", food " + std::to_string(vitals_.food) +
+               "/" + std::to_string(kVitFoodMax);
+    }
     // /hold <tool>: that tool handed over and in the hand (the test's hand -- e.g. "/hold stone axe")
     if (verb == "hold") {
         for (int i = 0; i < held_.count(); ++i)
@@ -708,7 +717,42 @@ std::string ForestApp::runCommand(std::string line) {
         return "hatch: " + std::to_string(was - std::min(was, eggs_.size())) + " hatched, " + std::to_string(eggs_.size()) + " waiting";
     }
     if (verb == "chickgrow") return "chickgrow: " + std::to_string(bunnies_.ageChicks(Bunnies::kChickGrowSec)) + " chick(s) grow up on the next tick";
-    if (verb == "harvest") return harvestCrop() ? std::string("harvest: done") : std::string("harvest: no wheat under the crosshair");
+    if (verb == "harvest") {
+        // (a test's hand: with no plant under the crosshair, the view turns to the nearest within 4 m first -- and with
+        //  none that near, you are stood 1.5 m off the nearest within 80 m, as /chopgo stands you at a tree)
+        if (cropUnderCrosshair(4.0f) < 0 && !crops_.empty()) {
+            const double ox0 = clip_.ok ? clip_.originX : 0.0, oz0 = clip_.ok ? clip_.originZ : 0.0;
+            const Crop *nc = nullptr;
+            float nd = 80.0f;
+            for (const Crop &c : crops_) {
+                const float d = std::hypot(float(c.wx - ox0) - player_.pos.x, float(c.wz - oz0) - player_.pos.z);
+                if (d < nd) nd = d, nc = &c;
+            }
+            if (nc && nd > 3.0f) {
+                player_.placeOnGround(walkWorld(), float(nc->wx - ox0) + 1.5f, float(nc->wz - oz0));
+                pos_ = player_.eyePosition();
+            }
+        }
+        if (cropUnderCrosshair(4.0f) < 0 && !crops_.empty()) {
+            const Vec3 eye = player_.eyePosition();
+            const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+            float bestD = 16.0f;
+            Vec3 aim;
+            bool got = false;
+            for (const Crop &c : crops_) {
+                const Vec3 mid(float(c.wx - ox), c.y + 0.5f * float(cropSy_[c.model]) * VOXEL_M, float(c.wz - oz));
+                const float d2 = lengthSq(mid - eye);
+                if (d2 < bestD) bestD = d2, aim = mid, got = true;
+            }
+            if (got) {
+                const Vec3 d = normalize(aim - eye);
+                yaw_ = std::atan2(d.x, -d.z) * 180.0f / PI;   // (yaw 0 faces -z)
+                if (yaw_ < 0.0f) yaw_ += 360.0f;
+                pitch_ = std::asin(std::clamp(d.y, -1.0f, 1.0f)) * 180.0f / PI;
+            }
+        }
+        return harvestCrop() ? std::string("harvest: done") : std::string("harvest: no wheat under the crosshair");
+    }
     if (verb == "campfireup") return pickUpCampfire() ? std::string("campfireup: done") : std::string("campfireup: no campfire under the crosshair");
     // /fellall: ONE TREE OF EVERY KIND within 120 m, its TRUNK sawn through 1 m up (a 0.6 m disc round its middle, three
     // rows -- what a run of blows at the bole does), then the fell question asked (user 2026-10-13: "this tree is clearly

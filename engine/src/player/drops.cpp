@@ -24,6 +24,11 @@ int Drops::toss(int tool, int model, int sx, int sy, int sz, const Vec3 &from, c
     }
     if (slot < 0) return -1;
 
+    // (a tool that lies its own way on the ground -- see setDropModel)
+    if (tool >= 0 && size_t(tool) < dropAs_.size() && dropAs_[size_t(tool)][0] >= 0) {
+        const std::array<int, 4> &o = dropAs_[size_t(tool)];
+        model = o[0], sx = o[1], sy = o[2], sz = o[3];
+    }
     Item &d = items_[size_t(slot)];
     d = Item{};
     d.live = true;

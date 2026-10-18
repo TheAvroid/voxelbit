@@ -121,10 +121,20 @@ ISS = os.path.join(ROOT, 'tools', 'voxelbit.iss')
 # forest's siblings (.vbtrees, .vbveg, .vbjoin) are found off the .vbdem's name
 # -- see app_load.inl -- so all five ship. The installer's shortcut passes
 # --tahoe (tools/voxelbit.iss).
+# ...AND SINCE 2026-10-18, TAHOE40 (user: "when I downloaded the launcher from the website and entered the key
+# to play the game, nothing was loaded, just an empty sky"). run.bat had moved to the 40 km clip ground
+# (--clip-dem tahoe40.vbdem --forest-spawn) and the shipped game still opened forest.* with --tahoe -- then
+# spawned at the forest spawn (-7651, 13491), which is tahoe40's and lies far off forest's 34 x 6 km, over the
+# void. What ClipGround and TreeStream open of tahoe40 ships; NOT the .vbdem (6.4 GB) or .vbcov (3.2 GB) --
+# they only bake the .vbtile, which ships (ClipGround::load bakes only when the tile is missing or older than a
+# .vbdem that exists) -- and NOT the .vbrocks (11.8 GB), read only with V2_BOULDERS=0 (the .vboutcrops +
+# .vbboulders pair replaces it). The .vbdem's NAME is still what --clip-dem gets: every sibling is found off it.
 DEM = [
-    'forest.vbdem', 'forest.vbcov',            # --tahoe: the joined world
-    'forest.vbtrees', 'forest.vbveg',          # its lidar crowns and LANDFIRE groups
-    'forest.vbjoin',                           # where its blocks are
+    'tahoe40.vbtile',                          # the ground and its cover, tiled (6.5 GB, ~1.5 GB packed)
+    'tahoe40.vboutcrops', 'tahoe40.vbboulders',  # the lidar rock: outcrops in the ground, boulders as bodies
+    'tahoe40.vbbed', 'tahoe40.vbbed.coarse',   # the lakes' surveyed beds (+ the coarse cache, newer than it)
+    'tahoe40.vbevt',                           # the stands -- the floor's moss
+    'tahoe40.vbtrees', 'tahoe40.vbshrubs',     # the lidar crowns and shrubs
 ]
 
 CONTENT = [

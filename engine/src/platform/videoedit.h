@@ -729,14 +729,15 @@ class VideoEditor {
     // THE SOUND FOR OUTPUT FRAME n IS THE MIX AT n. Both ends come from the
     // same integer ruler (sampleOf), so the pieces tile the output exactly --
     // no gap, no overlap -- and a cut moves the sound with the picture.
-    void writeAudioFor(int64_t frame) {
+    // the sound of TIMELINE frame `frame`, written as OUTPUT frame `outFrame`'s (see ExportState::first)
+    void writeAudioFor(int64_t frame, int64_t outFrame) {
         if (!exp_.writer.hasAudio()) return;
         const int64_t a0 = sampleOf(frame), a1 = sampleOf(frame + 1);
         const int64_t n = a1 - a0;
         if (n <= 0) return;
         exp_.pcm.resize(size_t(n) * 2);
         mixRange(a0, int(n), exp_.pcm.data());
-        exp_.writer.writeAudio(exp_.pcm.data(), int(n), 2, a0);
+        exp_.writer.writeAudio(exp_.pcm.data(), int(n), 2, sampleOf(outFrame));
     }
 
     int64_t exportedFrames() const { return exp_.fast ? exp_.progress.load() : exp_.frame; }
@@ -807,7 +808,11 @@ class VideoEditor {
         Falcor::ref<Falcor::Fence> fence;
         std::vector<int16_t> pcm;
         int w = 0, h = 0;
-        int64_t frame = 0, total = 0;
+        int64_t frame = 0, total = 0;   // OUTPUT frames: the file's own, from 0
+        // ...STARTING AT THE FIRST CLIP, not at the timeline's 0 (user 2026-10-17: "v2.edit_005.mp4 isnt loading its just
+        // a black screen" -- its clips began 20.5 s into the timeline, so the export opened on 20.5 s of black and
+        // silence): output frame o is timeline frame first + o
+        int64_t first = 0;
         std::string path;
         std::chrono::steady_clock::time_point t0;
         void reset() {
@@ -820,7 +825,7 @@ class VideoEditor {
             nv12 = read = nullptr;
             fence = nullptr;
             pcm.clear();
-            frame = total = 0;
+            frame = total = first = 0;
             path.clear();
         }
     };

@@ -638,16 +638,18 @@ constexpr int kCraftSlots = 9;
 // "meat" bits in the e menu next to other materials"): a kill's pieces (World::spawnCorpsePiece), last
 // ...AND STRING (user 2026-10-12: "make the bow cost 1 kb of wood and 1kb of string. make the string voxel the same
 // color as the bows strings voxels") -- the bow model's own string cream
-enum VoxKind : int { kVkWood, kVkLeaves, kVkStone, kVkDirt, kVkSand, kVkSnow, kVkPlant, kVkMeat, kVkString, kVoxKinds };
+// ...AND WHEAT (user 2026-10-17: "we're going to introduce wheat voxels. wheat voxels can be turned into bread on the e
+// menu"): a grown wheat plant crumbled with a click (ForestApp::harvestCrop) -- its pieces carry Debris::wheat
+enum VoxKind : int { kVkWood, kVkLeaves, kVkStone, kVkDirt, kVkSand, kVkSnow, kVkPlant, kVkMeat, kVkString, kVkWheat, kVoxKinds };
 inline const char *voxKindName(int k) {
     // (kVkLeaves is called "foliage" -- user 2026-10-14: "call the leaves voxel foilage"; a saved "leaves" still loads)
-    static const char *kNames[kVoxKinds] = {"wood", "foliage", "stone", "dirt", "sand", "snow", "plant", "meat", "string"};
+    static const char *kNames[kVoxKinds] = {"wood", "foliage", "stone", "dirt", "sand", "snow", "plant", "meat", "string", "wheat"};
     return k >= 0 && k < kVoxKinds ? kNames[k] : "";
 }
 // ...and the one voxel each is shown as (the grid's placed cells, the voxel bar) -- plain palette colours
 constexpr uint8_t kVoxKindRgb[kVoxKinds][3] = {{132, 92, 58},  {74, 118, 52},   {128, 128, 132}, {104, 78, 54},
                                                {214, 196, 152}, {236, 240, 246}, {178, 58, 46}, {150, 22, 24},
-                                               {255, 247, 211}};
+                                               {255, 247, 211}, {224, 180, 86}};   // (wheat: the ear's gold, plWheat's k1)
 // THE CRAFTING GRID'S REAL VOXELS: one a placed cell, then the voxel bar's three at the bottom middle of the
 // view. Last of all, after the switches, so nothing before them moves. See World::publishCraftVoxels.
 constexpr int kCraftVoxSlots = kCraftSlots + 3;
@@ -676,7 +678,10 @@ constexpr int kSpiderSlots = 2 * kSpiderMax;
 // THE WHEAT THE SEEDS GROW INTO (user 2026-10-17: "have the seeds grow into wheat after 60 seconds") -- one plant a seed,
 // three a bed, the oldest gone when they are all used. Last of all, after the spiders, so nothing before them moves.
 // See ForestApp::tickCrops.
-constexpr int kCropSlots = 96;
+constexpr int kCropSlots = 160;   // (96 -> 160 2026-10-17: the wild patches share them -- ForestApp::tickWild)
+// ...EACH IN kCropBands BANDS OF HEIGHT (user 2026-10-17: "make the wheat subject to wind. make sure its into multiple
+// pieces when swaying"): a slot a band, the bands stacked and each leaning more than the one under it
+constexpr int kCropBands = 3;
 // THE HENS' EGGS (user 2026-10-17: "program the chickens to lay eggs, then after 60 seconds the eggs hatch into chicks")
 // -- one a slot, the oldest gone when they are all used. Last of all, after the crops. See ForestApp::tickEggs.
 constexpr int kEggSlots = 32;
@@ -687,7 +692,7 @@ constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlo
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
-                                kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots + kEggSlots + kHeartSlots;
+                                kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -706,7 +711,7 @@ constexpr int kCampfireSlot0 = kTrophySlot0 + kTrophySlots;
 constexpr int kNightEyeSlot0 = kCampfireSlot0 + kCampfireSlots;
 constexpr int kSpiderSlot0 = kNightEyeSlot0 + kNightEyeSlots;
 constexpr int kCropSlot0 = kSpiderSlot0 + kSpiderSlots;
-constexpr int kEggSlot0 = kCropSlot0 + kCropSlots;
+constexpr int kEggSlot0 = kCropSlot0 + kCropSlots * kCropBands;
 constexpr int kHeartSlot0 = kEggSlot0 + kEggSlots;
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
@@ -3432,6 +3437,12 @@ class World {
     // about for a fourth time.
     // a flyer model's colour table (0: none -- its private colours read the wood's)
     uint32_t flyerMatBase(int i) const { return (i >= 0 && i < int(flyers_.size())) ? flyers_[size_t(i)].matBase : 0u; }
+    // ...and the id a flyer model's .vox palette entry e (1-based) was given (mat::AIR when none) -- a body built from
+    // the model's own voxels (ForestApp::harvestCrop) wears its colours
+    uint8_t flyerId(int i, int e) const {
+        if (i < 0 || i >= int(flyers_.size()) || e < 0 || e >= int(flyers_[size_t(i)].ids.size())) return mat::AIR;
+        return flyers_[size_t(i)].ids[size_t(e)];
+    }
     uint32_t heldMatBase(int i) const {
         return (i >= 0 && i < int(held_.size())) ? held_[size_t(i)].matBase : 0u;
     }
@@ -4923,6 +4934,7 @@ class World {
         uint32_t matBase = 0;   // the parent's colour table -- see spawnDebris
         double bornMs = 0.0;
         bool absorbNow = false;   // see Debris::absorbNow
+        bool wheat = false;       // see Debris::wheat
         // -- WHAT THE PARENT WAS, WHICH THE PIECES INHERIT -------------
         //
         // (user 2026-09-20, the FOURTH report: "the wheat still doesnt break
@@ -5013,6 +5025,7 @@ class World {
         uint32_t matBase = 0;   // the parent's colour table -- see spawnDebris
         uint8_t takesAs = 0;
         bool absorbNow = false;
+        bool wheat = false;   // see Debris::wheat
     };
 
     struct ShatterDone {
@@ -5033,6 +5046,7 @@ class World {
         uint32_t matBase = 0;   // the parent's colour table -- see spawnDebris
         uint8_t takesAs = 0;
         bool absorbNow = false;
+        bool wheat = false;   // see Debris::wheat
     };
 
     // ONE THREAD, ONE JOB AT A TIME -- the same shape as Remesher, and for the
@@ -5850,6 +5864,13 @@ class World {
     void markAbsorbNow(int slot) {
         if (slot < 0 || slot >= kDebrisInstances) return;
         debris_[slot].absorbNow = true;
+    }
+    // Debris::wheat, on the parent before the shatter as absorbNow is (the pieces inherit it)
+    void markWheat(int slot) {
+        if (slot < 0 || slot >= kDebrisInstances) return;
+        debris_[slot].wheat = true;
+        // ...AND IT COMES APART ON THE CLICK: no felled tree's five seconds lying whole first (a stump's rule, breakNow)
+        debris_[slot].breakNow = true;
     }
 
     // -----------------------------------------------------------------------
@@ -9719,8 +9740,8 @@ class World {
     int switchModel_[2] = {-1, -1};
     int meatTexModel_ = -1;   // the meat's shades, one voxel each, kept (meatShades)
     int webSilkModel_ = -1;   // the spider web's model (setWebSilkModel)
-    int voxKindModel_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};   // the voxel memory's one voxel a kind
-    int voxKindSquare_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};  // ...and its 3 x 3 square, one deep (a placed cell)
+    int voxKindModel_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // the voxel memory's one voxel a kind
+    int voxKindSquare_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};  // ...and its 3 x 3 square, one deep (a placed cell)
     uint64_t voxMem_[kVoxKinds] = {};                              // see voxMem
     int switchSx_[2] = {}, switchSy_[2] = {}, switchSz_[2] = {};
     Blas stageBlas_;
@@ -10100,6 +10121,7 @@ class World {
         // room", which is a fact about the world and does want re-asking.
         bool noBreak = false;
         bool meat = false;   // a kill's piece (spawnCorpsePiece): the memory takes it as meat
+        bool wheat = false;  // a crumbled wheat plant or a piece of one (markWheat; the shatter passes it on): wheat voxels
         // ITS POSE HALF A SECOND AGO, and whether it has gone nowhere since (updateDebris' freeze): a body the solver
         // keeps shaking or rocking in place reads fast and goes nowhere -- still, for the freeze, by its net motion
         Vec3 netRef{0.0f, 0.0f, 0.0f};

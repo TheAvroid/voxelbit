@@ -33,6 +33,7 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <array>        // Drops::dropAs_
 #include <functional>   // Drops::FloorF
 #include "core/vecmath.h"
 #include "world/world.h"
@@ -212,6 +213,15 @@ class Drops {
     // -----------------------------------------------------------------------
     // Returns the slot it went into, or -1 -- see spill(), which relaunches it.
     int toss(int tool, int model, int sx, int sy, int sz, const Vec3 &from, const Vec3 &dir);
+    // A TOOL THAT LIES DIFFERENTLY ON THE GROUND THAN IN THE HAND (user 2026-10-17: "adjust the levitating bread on the
+    // terrain to match the orientation of the bread in the e menu"): every toss of `tool` floats `model` instead of the
+    // hand's -- one call at load, and every door an item leaves by (Q, the death spill, a harvest) follows it
+    void setDropModel(int tool, int model, int sx, int sy, int sz) {
+        if (tool < 0) return;
+        if (dropAs_.size() <= size_t(tool)) dropAs_.resize(size_t(tool) + 1, {-1, 0, 0, 0});
+        dropAs_[size_t(tool)] = {model, sx, sy, sz};
+    }
+    std::vector<std::array<int, 4>> dropAs_;
 
     // -----------------------------------------------------------------------
     // ...AND ONE THAT FALLS OUT OF SOMETHING RATHER THAN OUT OF YOUR HAND.
