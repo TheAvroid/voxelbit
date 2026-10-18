@@ -177,3 +177,7 @@ game/assets/playertd/
 # from disk) and never go to GitHub. Every one loads as optional: a clone without
 # them plays the older beds and calls, silently.
 game/sound/nature/
+
+# payments (2026-10-17): the real Stripe keys and the license book live ONLY on the server, never in git
+website/vb-private/voxelbit-stripe.php
+website/vb-private/licenses.json

@@ -1898,6 +1898,10 @@ void TreeStream::mushroomsNear(double wx, double wz, float radiusM, double origi
                 so.standable = true;   // v1.6: "Rocks and mushrooms are floors"
                 so.bouncy = true;      // ...and landing on one throws you back up
                 so.modelKind = 3;      // v1.6's mushroom kind (the tools call it soft)
+                // ...BUT A BEEHIVE IS v1.6's HIVE KIND (user 2026-10-17: "import the hostile bee mechanc from v1.6? its
+                // not present in v1.7"): the hives share this layer, and as kind 3 a blow on one was a blow on a
+                // mushroom -- the swarm (bees_.anger, asked of modelKind 5) never heard it
+                if (km->second == hiveKind_) so.modelKind = 5;
                 out->push_back(so);
             }
         }
@@ -2453,12 +2457,28 @@ void TreeStream::loadWeedModels(World &world) {
     if (weedModels_) return;
     world.beginFlyerBatch();   // (structures + materials in one drain -- the boot pass 2026-10-14: a GPU wait a model)
     int sx = 0, sy = 0, sz = 0;
-    for (int h = 0; h < kWeedHeights; ++h)
+    for (int h = 0; h < kWeedHeights; ++h) {
+        // (bands about 1.2 m each: 2 for the short clumps, 5 for the 6 m ones -- see kWeedNearM)
+        weedPieces_[h] = std::clamp(kWeedH[h] / 12, 2, kWeedMaxPieces);
         for (int s = 0; s < kWeedSeeds; ++s) {
             plantgen::PlRng r(plantgen::plMix(0x5EA3EEDu, uint32_t(h * 16 + s), 0u));
-            weedModel_[h][s] = world.addFlyerModel(plantgen::plSeaweed(r, kWeedH[h]), "seaweed", &sx, &sy, &sz, false,
-                                                   World::kLifeMatch, false);
+            const VoxModel m = plantgen::plSeaweed(r, kWeedH[h]);
+            weedModel_[h][s] = world.addFlyerModel(m, "seaweed", &sx, &sy, &sz, false, World::kLifeMatch, false);
+            const int n = weedPieces_[h];
+            for (int p = 0; p < n; ++p) {   // its bands: the same box across, an nth of its height each (the reeds' cut)
+                const int z0 = m.sz * p / n, z1 = m.sz * (p + 1) / n;
+                VoxModel b;
+                b.sx = m.sx, b.sy = m.sy, b.sz = std::max(1, z1 - z0), b.pal = m.pal;
+                b.m.assign(size_t(b.sx) * size_t(b.sy) * size_t(b.sz), 0);
+                for (int z = z0; z < z1; ++z)
+                    for (int y = 0; y < m.sy; ++y)
+                        for (int x = 0; x < m.sx; ++x)
+                            b.m[size_t(x) + size_t(y) * size_t(b.sx) + size_t(z - z0) * size_t(b.sx) * size_t(b.sy)] = m.at(x, y, z);
+                weedPiece_[h][s][p] = world.addFlyerModel(b, "seaweed band", &sx, &sy, &sz, false, World::kLifeMatch, false);
+                weedPieceZ0_[h][s][p] = z0, weedPieceH_[h][s][p] = z1 - z0;
+            }
         }
+    }
     static const int kReedH[kReedModels] = {16, 19, 22, 14, 18, 22};
     for (int q = 0; q < kReedModels; ++q) {
         plantgen::PlRng r(plantgen::plMix(0xCA77A11u, uint32_t(q), 0u));
@@ -2482,7 +2502,7 @@ void TreeStream::loadWeedModels(World &world) {
         for (int dn = 0; dn < 2; ++dn)
             for (int sd = 0; sd < 2; ++sd) {
                 plantgen::PlRng r(plantgen::plMix(0xBEDu, uint32_t(ct * 4 + dn * 2 + sd), 0u));
-                const VoxModel m = plantgen::plReedBed(r, ct == 1, 18 + 4 * sd, dn ? 0.169f : 0.075f);   // (halved, then -25%: user 2026-10-14)
+                const VoxModel m = plantgen::plReedBed(r, ct == 1, 18 + 4 * sd, dn ? 0.127f : 0.056f);   // (halved, then -25%: user 2026-10-14; -25% again 2026-10-17)
                 reedBed_[ct][dn][sd] = world.addFlyerModel(m, ct ? "cattail bed" : "reed bed", &sx, &sy, &sz, false, World::kLifeMatch, false);
                 for (int p = 0; p < kReedPieces; ++p) {   // its bands, as the reeds' were
                     const int z0 = m.sz * p / kReedPieces, z1 = m.sz * (p + 1) / kReedPieces;
@@ -2536,7 +2556,9 @@ float weedNoise(double x, double z, double cell, uint32_t salt) {
 // THE BED'S KINDS: reach (m), lattice (m), depth band (m), the pool's share, the patch noise's cut, the density in it
 struct BedSpec { float r, cell, dMin, dMax; int cap; float patchCut, density; uint32_t salt; };
 constexpr BedSpec kBed[6] = {
-    {80.0f, 0.5f, 0.6f, 30.0f, 20000, 0.50f, 0.33f, 11u},   // (reach 40 -> 80 m, user 2026-10-14: "double the seaweed render distance")   // seaweed (to 30 m since 2026-10-14: "the deeper lake beds")
+    // seaweed (to 30 m since 2026-10-14: "the deeper lake beds"; reach 40 -> 80 m, user 2026-10-14: "double the seaweed render
+    // distance") -- the cap is in pool SLOTS since its near clumps came in bands (2026-10-17): 20000 -> 28000 for them
+    {80.0f, 0.5f, 0.6f, 30.0f, 28000, 0.50f, 0.33f, 11u},
     {90.0f, 5.0f, 0.3f, 14.0f, 700, 0.55f, 0.40f, 31u},    // boulders: Tahoe's granite shallows
     {25.0f, 1.2f, 0.8f, 25.0f, 1400, 0.30f, 0.20f, 41u},   // clams, strewn on the sand
     // reeds and cattails, standing out of the shallows -- half as many and a quarter nearer the bank (user 2026-10-14: "make
@@ -2807,12 +2829,28 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                         if (n == 0) for (int k = 0; k < kWeedHeights; ++k) if (float(kWeedH[k]) * float(c0n) <= room) ks[0] = k, n = 1;
                         if (n == 0) continue;
                         const int hk = ks[(hh >> 26) % uint32_t(n)];
-                        w.model = weedModel_[hk][(hh >> 3) % uint32_t(kWeedSeeds)];
+                        const int sd = int((hh >> 3) % uint32_t(kWeedSeeds));
+                        w.model = weedModel_[hk][sd];
                         w.sx = w.sz = 5, w.h = float(kWeedH[hk]) * float(c0n);
                         if (w.model < 0) continue;
                         const uint64_t key = (uint64_t(kind) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
                                              (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
-                        cand.push_back({d2, key, w});
+                        // NEAR, IN ITS BANDS (2026-10-17): each its own slot, stacked on the one under it, so the sway bends
+                        // it (the reeds' way); past kWeedNearM the whole clump. A band's key carries its index + 1, the
+                        // whole clump's 0, so a clump crossing the line swaps cleanly
+                        const int np = weedPieces_[hk];
+                        if (d2 < kWeedNearM * kWeedNearM && np > 1 && weedPiece_[hk][sd][0] >= 0) {
+                            for (int pc = 0; pc < np; ++pc) {
+                                Weed b = w;
+                                b.model = weedPiece_[hk][sd][pc], b.piece = uint8_t(pc), b.pieces = uint8_t(np);
+                                b.pz0 = float(weedPieceZ0_[hk][sd][pc]) * float(c0n);
+                                b.ph = float(weedPieceH_[hk][sd][pc]) * float(c0n);
+                                b.y = foot + b.pz0;
+                                if (b.model >= 0) cand.push_back({d2, key | (uint64_t(pc + 1) << 52), b});
+                            }
+                        } else {
+                            cand.push_back({d2, key, w});
+                        }
                     }
                 if (int(cand.size()) > sp.cap) {   // nearest first, each kind its own share of the pool
                     std::nth_element(cand.begin(), cand.begin() + sp.cap, cand.end(), [](const Cand &x, const Cand &y) { return x.d2 < y.d2; });
@@ -2924,6 +2962,18 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             const float s1 = std::sin(6.2831853f * f * weedClock_ + ph), s2 = std::sin(6.2831853f * 1.7f * f * weedClock_ + 2.0f * ph);
             along = wind * (0.06f + 0.10f * g) * (0.55f + 0.45f * s1);
             across = wind * 0.05f * (0.4f + g) * s2;
+            if (w.pieces > 1) {
+                // ...BENT IN ITS BANDS (2026-10-17, the reeds' rule): band p of n leans 2(p + 0.5)/n of the clump's lean --
+                // little at the holdfast, twice it at the tip, the same lean on the whole -- and stands on the top of the
+                // band under it: the lower bands' leans times their heights, carried up as an offset
+                const float n = float(w.pieces);
+                auto bandLean = [&](int p) { return 2.0f * (float(p) + 0.5f) / n; };
+                const float a0 = along, s0 = across, hp = w.h / n;   // (the bands are an nth of the clump each, within a voxel)
+                along = a0 * bandLean(w.piece), across = s0 * bandLean(w.piece);
+                float carry = 0.0f, carryS = 0.0f;
+                for (int p = 0; p < int(w.piece); ++p) carry += a0 * bandLean(p) * hp, carryS += s0 * bandLean(p) * hp;
+                ox = ux * carry - uz * carryS, oz = uz * carry + ux * carryS;
+            }
         } else {
             // the whole reed's lean -- THE GRASS'S WAVE (user 2026-10-14: "move the reeds like you move the grass", "in
             // terms of foilage sway by the wind"): the same gust, the same 5 m crests rolling downwind through the bed and

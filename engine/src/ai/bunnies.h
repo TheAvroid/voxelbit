@@ -825,9 +825,12 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // stot 8.2 and 9.1 -- what the grown strides slide the planted feet by.
     // (baked from WildMesh 3D's CC-BY deer -- the doe without its antlers --
     // see tools/bake_animals.py; the generated gen_deer is the fallback)
-    {"deer_doe/walk", "deer",       16,  10, 45.0f, 0xDEE7u, 1.30f, 8.2f, 11.3f, 17.0f, 14.0f, 20.0f, kWoodPine, 1,
+    // A DOE AND HER BUCK, ALWAYS (user 2026-10-17: "can you always spawn a buck and a doe together as a couple"): one doe
+    // a cell (marchPerCell), her buck born at her side (bornLitter, mateOf) and kept to her (parentOf) -- eight
+    // couples (were ten does in pairs and five lone bucks)
+    {"deer_doe/walk", "deer",       16,  8, 45.0f, 0xDEE7u, 1.30f, 8.2f, 11.3f, 17.0f, 14.0f, 20.0f, kWoodPine, 1,
      false, 0, 0.40f},
-    {"deer_buck/walk", "buck",      16,  5, 55.0f, 0xB0C4u, 1.45f, 9.1f, 11.3f, 17.0f, 16.0f, 22.0f, kWoodPine, 1,
+    {"deer_buck/walk", "buck",      16,  8, 55.0f, 0xB0C4u, 1.45f, 9.1f, 11.3f, 17.0f, 16.0f, 22.0f, kWoodPine, 1,
      false, 0, 0.40f},
     // THE BLACK BEAR: amble 0.9 m/s at 14 fps, gallop 6.5 m/s. It lets you
     // closer than a deer does, and it rears up to look before it goes.
@@ -926,9 +929,10 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // (life/whitetail_buck, tools/bake_animals.py whitetail_buck), a grey-brown
     // buck in the whitetail's winter coat. The grown pair (gen_whitetail,
     // gen_whitetailbuck) load only if those files are missing.
-    {"deer_doe/walk",      "deer",     16, 8, 45.0f, 0xD7E1u, 1.30f, 9.0f, 11.3f, 21.2f, 14.0f, 20.0f, kWoodBirch, 1,
+    // (a couple each, as the pine wood's -- six of them; were eight does and four bucks)
+    {"deer_doe/walk",      "deer",     16, 6, 45.0f, 0xD7E1u, 1.30f, 9.0f, 11.3f, 21.2f, 14.0f, 20.0f, kWoodBirch, 1,
      false, 0, 0.40f},
-    {"whitetail_buck/walk", "buck",    16, 4, 55.0f, 0xB7C5u, 1.45f, 9.0f, 11.3f, 21.2f, 16.0f, 22.0f, kWoodBirch, 1,
+    {"whitetail_buck/walk", "buck",    16, 6, 55.0f, 0xB7C5u, 1.45f, 9.0f, 11.3f, 21.2f, 16.0f, 22.0f, kWoodBirch, 1,
      false, 0, 0.40f},
     // THE WOLF BAKED (user 2026-10-04: "do the wolf"): WildMesh 3D's realistic
     // grey "Wolf_1" (tools/bake_animals.py wolf) at the grown wolf's size; its run
@@ -1041,7 +1045,9 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // FOUR (groupKind, the default groupSize) on a 40 m lattice; a flock keeps
     // together and bolts together (herdOf). By day; pecks the ground (graze) a
     // good half of it; scurries off at 2.2 m/s when you come within 6 m.
-    {"chicken/walk",    "chicken",   16, 12, 40.0f, 0xC41Cu, 0.26f, 2.2f, 9.1f, 42.4f, 6.0f, 9.0f, kWoodTropics, 1,
+    // ...AND 12 MORE, NEVER THE FILL'S (user 2026-10-17: "after 5 minutes then the chick turns into a chicken"): the
+    // tail of the run is the hens grown from chicks -- see Bunnies::wildCount and layAndGrow
+    {"chicken/walk",    "chicken",   16, 24, 40.0f, 0xC41Cu, 0.26f, 2.2f, 9.1f, 42.4f, 6.0f, 9.0f, kWoodTropics, 1,
      false, 0, 0.55f},
     // THE ROOSTER (user 2026-10-04: "add the rooster from wildmesh as well. always
     // put one rooster with the chickens. not more then 1"): WildMesh's realistic
@@ -1085,7 +1091,9 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // is not in its cell), kept at a hen's feet (parentOf, the follow in stepSkunk)
     // and scurrying off with the flock (herdOf). A little quicker than the hen at
     // a walk and at a run, so it keeps up; pecks as much as she does.
-    {"chick_gen/walk",  "baby chick", 16, 24, 40.0f, 0xC41Cu, 0.30f, 2.4f, 20.0f, 30.0f, 6.0f, 9.0f, kWoodTropics, 1,
+    // ...AND 16 MORE, NEVER THE FILL'S (user 2026-10-17: "program the chickens to lay eggs, then after 60 seconds the
+    // eggs hatch into chicks"): the tail of the run is the chicks out of eggs -- see Bunnies::hatchChick
+    {"chick_gen/walk",  "baby chick", 16, 40, 40.0f, 0xC41Cu, 0.30f, 2.4f, 20.0f, 30.0f, 6.0f, 9.0f, kWoodTropics, 1,
      false, 0, 0.55f},
     // THE WOLF'S PUPS (user 2026-10-12): ON THE WOLVES' LATTICE AND SALT, as the chick is on the hens', so a
     // pup's cell is a pack's -- one to three to a pack (pupCount), born beside an adult, never without one,
@@ -1903,6 +1911,7 @@ class Bunnies {
         cubCryTick();   // an orphaned cub's tears -- see orphanCubs
         lap(4);
         fillSkunks(player, ground);
+        layAndGrow(ground);   // the hens' eggs, the chicks grown into hens (user 2026-10-17)
         lap(5);
         collectBodies();
         lap(6);
@@ -2482,6 +2491,7 @@ class Bunnies {
         // exactly this ("it's like the SHADING is flickering").
         float dth = 0.0f;
         float age = 0.0f, dying = -1.0f;
+        float layAt = 0.0f;          // a hen's next egg (clock_; 0 until she is first seen) -- see layAndGrow
         // -- THE REPERTOIRE (the generated mammals only) -- see behave() ---
         bool spooked = false;        // the PLAYER is inside its sphere; `flee` also counts the herd
         bool wasFlee = false;        // ...last frame, for the alert on the edge
@@ -2738,7 +2748,7 @@ class Bunnies {
         // chicks go in with them.
         if (std::strcmp(sp.name, "penguin") == 0) return 6;
         if (std::strcmp(sp.name, "chick") == 0) return 4;
-        if (std::strcmp(sp.name, "deer") == 0) return 2;   // does go in pairs
+        // (does WENT in pairs; one now, her buck beside her -- user 2026-10-17, see mateOf)
         return (std::strcmp(sp.name, "flamingo") == 0) ? 2 : 1;
     }
     // ...SO THE CLAIM IS A COUNT NOW. One bird no longer closes a flamingo's
@@ -2867,6 +2877,7 @@ class Bunnies {
         if (kind == kMarchGorilla) return troopSize(cx, cz);
         if (kind == kMarchGorillaBaby) return babyCount(cx, cz);
         if (kind == kMarchChick) return broodSize(cx, cz);
+        if (doeOf(kind) >= 0) return 1;   // one buck to his doe
         if (kind == kMarchWolfPup) return pupCount(cx, cz);
         if (chaseKind(kind)) return chaseSize(kind, cx, cz);
         return groupKind(kind) ? groupSize(kind, cx, cz) : marchPerCell(kMarchSpec[kind]);
@@ -2889,7 +2900,140 @@ class Bunnies {
     };
     const std::vector<DisplayEvent> &displayEvents() const { return displayEv_; }
 
+    // -- THE HENS LAY, THE EGGS HATCH, THE CHICKS GROW UP (user 2026-10-17: "can you program the chickens to lay
+    //    eggs, then after 60 seconds the eggs hatch into chicks. also implement a chick turning into a chicken
+    //    mechanic as well. after 5 minutes then the chick turns into a chicken") ---------------------------------
+    // Every hen lays one every kLayMinSec..kLayMaxSec where she stands (not while she runs): laidEggs is this
+    // update's, LOCAL, on the ground at her tail -- the app keeps the egg and its clock (ui/app_room.cpp tickEggs)
+    // and hands it back to hatchChick when it is due. Every chick kChickGrowSec old -- wild or out of an egg --
+    // becomes a hen where it stands (layAndGrow). Hatched chicks and grown hens live in the TAIL of their runs
+    // (wildCount), so the fill can never take the room they need.
+    static constexpr float kLayMinSec = 120.0f, kLayMaxSec = 240.0f;
+    static constexpr float kChickGrowSec = 300.0f;
+    const std::vector<Vec3> &laidEggs() const { return laid_; }
+    // the console's /chickgrow: every live chick this old at once (so the next update grows them); how many
+    int ageChicks(float s) {
+        int n = 0;
+        for (March &m : marchers_)
+            if (m.live && m.kind == kMarchChick && m.dying < 0.0f) m.age = maxf(m.age, s), ++n;
+        return n;
+    }
+    // ...and /layegg: every hen lays on the next update
+    void layNow() {
+        for (March &m : marchers_)
+            if (m.live && m.kind == kMarchChicken) m.layAt = clock_;
+    }
+    // A chick out of the egg at LOCAL (x, z): one of the nearest hen's flock if one is within kHatchFlockM (her cell,
+    // her home -- the follow then takes it to her), else a flock of its own there. False when the farm's chicks are
+    // all in use (the egg waits).
+    static constexpr float kHatchFlockM = 30.0f;
+    template <typename GroundF>
+    bool hatchChick(float x, float z, const GroundF &ground) {
+        const March *hen = nullptr;
+        float best = kHatchFlockM * kHatchFlockM;
+        for (const March &m : marchers_)
+            if (m.live && m.kind == kMarchChicken && m.dying < 0.0f) {
+                const float d = (m.x - x) * (m.x - x) + (m.z - z) * (m.z - z);
+                if (d < best) best = d, hen = &m;
+            }
+        const MarchSpec &sp = kMarchSpec[kMarchChicken];
+        const int cx = hen ? hen->cx : int(floorf(x / sp.cellM)), cz = hen ? hen->cz : int(floorf(z / sp.cellM));
+        return farmBirth(kMarchChick, x, z, -1.0f, cx, cz, hen ? hen->sx : x, hen ? hen->sz : z, ground) >= 0;
+    }
+
+    // ...AND A COUPLE'S HEARTS: this update's, LOCAL, over the pair (see layAndGrow; ui/app_room.cpp tickHearts draws)
+    static constexpr float kHeartM = 4.0f, kHeartMinSec = 1.6f, kHeartMaxSec = 3.2f;
+    const std::vector<Vec3> &coupleHearts() const { return hearts_; }
+
   private:
+    std::vector<Vec3> laid_, hearts_;
+    // HOW MUCH OF A RUN THE FILL MAY USE: all of it, but for the hens and the chicks, whose tails are the farm's
+    static int wildCount(int k) {
+        if (k == kMarchChicken) return kMarchSpec[k].count - 12;
+        if (k == kMarchChick) return kMarchSpec[k].count - 16;
+        return kMarchSpec[k].count;
+    }
+    // ONE BORN INTO THE FARM'S TAIL of kind k's run, standing at (x, z) facing th (< 0: any way), of flock (cx, cz)
+    // leashed to (sx, sz). It grows in over kBunnyFadeSec, as every birth does. Its slot, or -1 when none is free.
+    template <typename GroundF>
+    int farmBirth(int k, float x, float z, float th, int cx, int cz, float sx, float sz, const GroundF &ground) {
+        if (march_[k].empty()) return -1;
+        const int lo = marchBase(k), hi = lo + kMarchSpec[k].count;
+        for (int j = lo + wildCount(k); j < hi; ++j) {
+            March &c = marchers_[size_t(j)];
+            if (c.live || marchHold_.held(j)) continue;
+            const int prevKind = curKind_;
+            curKind_ = k;
+            c = March{};
+            c.kind = k;
+            c.live = true;
+            c.cx = cx, c.cz = cz, c.sx = sx, c.sz = sz;
+            c.x = x, c.z = z;
+            c.th = th >= 0.0f ? th : rnd(uint32_t(j), 0x5A1u) * 6.2831853f;
+            c.thWant = c.th;
+            c.g = groundUnder(c.x, c.z, c.th, marchHX_[k], marchHZ_[k], ground);
+            c.y = c.g;
+            c.spd = speed_[k];
+            c.fps = fps_[k];
+            c.frame = rnd(uint32_t(j), 0x5A2u) * float(kMarchSpec[k].frames);
+            c.whimAt = clock_ + kMarchWhimMin;
+            curKind_ = prevKind;
+            return j;
+        }
+        return -1;
+    }
+    // ONCE AN UPDATE, after the fill: the hens' eggs (laid_) and the chicks old enough grown into hens
+    template <typename GroundF>
+    void layAndGrow(const GroundF &ground) {
+        laid_.clear();
+        hearts_.clear();
+        for (size_t i = 0; i < marchers_.size(); ++i) {
+            March &s = marchers_[i];
+            if (!s.live || s.dying >= 0.0f) continue;
+            if (s.kind == kMarchChicken) {
+                if (s.layAt <= 0.0f) {
+                    s.layAt = clock_ + kLayMinSec + rnd(uint32_t(i), 0xE66u) * (kLayMaxSec - kLayMinSec);
+                } else if (clock_ >= s.layAt) {
+                    s.layAt = clock_ + kLayMinSec + rnd(uint32_t(i), 0xE67u) * (kLayMaxSec - kLayMinSec);
+                    if (!s.flee) {   // (not on the run: she lays when she is settled)
+                        const float back = 0.8f * marchHZ_[kMarchChicken];
+                        const float ex = s.x - sinf(s.th) * back, ez = s.z - cosf(s.th) * back;
+                        laid_.push_back(Vec3(ex, ground(ex, ez), ez));
+                    }
+                }
+            } else if (doeOf(s.kind) >= 0 && !s.flee) {
+                // A COUPLE CLOSE TOGETHER GIVES OFF HEARTS (user 2026-10-17: "and when they are close together, create a
+                // procediral generated hearts out of voxels"): a buck within kHeartM of his doe, neither running, puts
+                // one over the pair every kHeartMinSec..kHeartMaxSec (his layAt is the clock -- a buck lays nothing)
+                const March *doe = nullptr;
+                for (const March &o : marchers_)
+                    if (o.live && o.kind == doeOf(s.kind) && o.cx == s.cx && o.cz == s.cz && o.dying < 0.0f && !o.flee) {
+                        doe = &o;
+                        break;
+                    }
+                const float dx = doe ? doe->x - s.x : 1e9f, dz = doe ? doe->z - s.z : 1e9f;
+                if (!doe || dx * dx + dz * dz > kHeartM * kHeartM) {
+                    s.layAt = 0.0f;   // (apart: the first heart comes soon after they meet again)
+                } else if (s.layAt <= 0.0f) {
+                    s.layAt = clock_ + 0.5f + rnd(uint32_t(i), 0x4EA1u) * 1.5f;
+                } else if (clock_ >= s.layAt) {
+                    s.layAt = clock_ + kHeartMinSec + rnd(uint32_t(i), 0x4EA2u) * (kHeartMaxSec - kHeartMinSec);
+                    const int dk = doe->kind;
+                    const float topM = march_[dk].empty() ? 1.6f : float(march_[dk][0].sy) * VOXEL_M;
+                    hearts_.push_back(Vec3(0.5f * (s.x + doe->x), maxf(s.g, doe->g) + topM + 0.2f, 0.5f * (s.z + doe->z)));
+                }
+            } else if (s.kind == kMarchChick && s.age >= kChickGrowSec) {
+                // (no room for one more hen: it waits, a chick a little longer)
+                if (farmBirth(kMarchChicken, s.x, s.z, s.th, s.cx, s.cz, s.sx, s.sz, ground) >= 0) {
+                    std::printf("v2: a chick grew up into a hen at (%.1f, %.1f)\n", s.x, s.z);
+                    std::fflush(stdout);
+                    const int kind = s.kind;
+                    s = March{};
+                    s.kind = kind;
+                }
+            }
+        }
+    }
     std::vector<GasEvent> gasEv_;
     std::vector<DisplayEvent> displayEv_;
     // The other of a chasing pair, or null.
@@ -3012,6 +3156,10 @@ class Bunnies {
             March &s = marchers_[i];
             if (s.live || marchHold_.held(int(i))) continue;   // see KillHold
             if (failed[s.kind] || clock_ < marchRetryAt_[s.kind]) continue;
+            // (a buck is born with his doe, never on his own -- see mateOf)
+            if (doeOf(s.kind) >= 0) continue;
+            // (the tail of the hens' and chicks' runs is the farm's -- hatched and grown, never the fill's)
+            if ((s.kind == kMarchChicken || s.kind == kMarchChick) && int(i) - marchBase(s.kind) >= wildCount(s.kind)) continue;
             curKind_ = s.kind;   // what blocked() asks for (the crab's beach)
             if (noPenguins_ && (s.kind == kMarchPenguin || s.kind == kMarchPenguinChick)) continue;   // see noPenguins_
             if (nightOnly(s.kind) && lifeclock::night(gDayHour) < 0.5f) continue;   // the wolves keep to the dark
@@ -3304,6 +3452,9 @@ class Bunnies {
             // HER LITTER IS BORN WITH HER (user 2026-10-04: "make sure all bears
             // spawn with atleast 1-3 cubs. never 0") -- see bornLitter
             if (kind == kMarchBear) bornLitter(int(i), ground);
+            // ...AND A DOE'S BUCK WITH HER (user 2026-10-17: "always spawn a buck and a doe together as a couple"), a
+            // body off her flank -- her spot has just passed the unseen test, so his beside it has too
+            if (mateOf(kind) >= 0 && kMarchSpec[mateOf(kind)].count > 0) bornLitter(int(i), ground, mateOf(kind), 1, 2.6f);
             // ...AND A FLOCK'S ONE ROOSTER IS BORN WITH ITS FIRST HEN (user
             // 2026-10-04: "always put one rooster with the chickens. not more
             // then 1") -- cellCap keeps it to one a flock
@@ -3328,7 +3479,7 @@ class Bunnies {
         const March mom = marchers_[size_t(momIdx)];
         if (want < 0) want = litterSize(mom.cx, mom.cz);
         if (march_[k].empty()) return;
-        const int lo = marchBase(k), hi = lo + kMarchSpec[k].count;
+        const int lo = marchBase(k), hi = lo + wildCount(k);   // (not the farm's tail -- see wildCount)
         const int prevKind = curKind_;
         curKind_ = k;
         for (int j = lo; j < hi; ++j) {
@@ -4402,13 +4553,22 @@ class Bunnies {
                : kind == kMarchWolfPup ? 5 : kind == kMarchElk ? 6 : (kind == kMarchChicken || kind == kMarchRooster || kind == kMarchChick) ? 7
                : kind == kMarchCow ? 8 : 0;
     }
+    // A DOE'S BUCK, and a buck's doe (user 2026-10-17: "can you always spawn a buck and a doe together as a couple"):
+    // the buck is born at her side with her (fillSkunks -> bornLitter), never on his own lattice, and keeps to her
+    static int mateOf(int kind) {
+        return kind == kMarchDeer ? int(kMarchBuck) : kind == kMarchWhitetail ? int(kMarchWhitetailBuck) : -1;
+    }
+    static int doeOf(int kind) {
+        return kind == kMarchBuck ? int(kMarchDeer) : kind == kMarchWhitetailBuck ? int(kMarchWhitetail) : -1;
+    }
     // A kind born beside another and kept to it: the chick, and the cub.
     static int parentOf(int kind) {
         return kind == kMarchPenguinChick ? int(kMarchPenguin) : kind == kMarchBearCub ? int(kMarchBear)
                : kind == kMarchRooster ? int(kMarchChicken)   // (his flock's, 2026-10-04)
                : kind == kMarchChick ? int(kMarchChicken)     // (a hen's, 2026-10-04)
                : kind == kMarchGorilla ? int(kMarchSilverback) : kind == kMarchGorillaBaby ? int(kMarchGorilla)
-               : kind == kMarchWolfPup ? int(kMarchWolf) : -1;   // (a pack's pups, 2026-10-12)
+               : kind == kMarchWolfPup ? int(kMarchWolf)   // (a pack's pups, 2026-10-12)
+               : doeOf(kind);                              // (a buck's doe, 2026-10-17 -- see mateOf)
     }
 
   public:

@@ -186,6 +186,13 @@ struct ClipGround {
     // stand there again. One compare while nothing is turned.
     static constexpr double kTillSec = 45.0;
     void tillRevert(std::vector<Vec3> *seedsBack, std::vector<uint64_t> *keysBack);
+    // ...AND A SEED IN THE GROUND GROWS INTO WHEAT (user 2026-10-17: "have the seeds grow into wheat after 60 seconds"):
+    // each of a bed's three seeds kGrowSec after it was sown -- if its bed is still turned and the seed still in it (a
+    // dry bed grows back over at kTillSec and its seed comes out first) -- leaves the column (the bed stays turned, and
+    // can be sown again) and is named in `grown` (LOCAL x, z of the column's middle) for the app to stand a plant on.
+    // all: every seed now (the console's /grow). One compare while nothing is sown.
+    static constexpr double kGrowSec = 60.0;
+    void growSeeds(std::vector<Vec3> *grown, bool all = false);
     // is the LOCAL point's column turned earth?
     bool tilledAt(float x, float z) const;
     // the lowest dug top in a WORLD rectangle (metres above the datum), +inf for none
@@ -227,6 +234,12 @@ struct ClipGround {
         double t = 0.0;
     };
     std::vector<TillRec> tills_;
+    // EACH SEED SOWN, oldest first (growSeeds): its column and when it went in (tillClockS)
+    struct SownRec {
+        uint64_t key = 0;
+        double t = 0.0;
+    };
+    std::vector<SownRec> sown_;
     static double tillClockS();
     const EditMap *buildEdits_ = nullptr;        // the worker's, for the job it is building (texelAt)
   public:

@@ -116,6 +116,8 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
     // LAST FRAME'S TREE, whose pieces are already on screen -- held for
     // kShatterHoldFrames, see the note above.
     if (shatterRetire_ >= 0 && shatterHold_ <= 0) retireShatterParent(ph);
+    if (!retireLater_.empty()) retireLaterTick(ph);   // (a parent a second reveal moved aside -- see RetireLater)
+    lyingWholeWatch(nowMs);
     // ...AND THE PARTITION, IF THE WORKER HAS FINISHED ONE. Before the
     // drain rather than after it, so the cuts it collects start draining on
     // this frame rather than the next.
@@ -556,6 +558,14 @@ void World::revealShatter(Physics &ph, double nowMs) {
     // invisible; a frame of nothing is the thing being complained about.
     const auto rv0 = std::chrono::steady_clock::now();
     const int shown = int(shatterShown_.size());
+    // (the last reveal's parent still on its hold: it keeps the frames it had left, in retireLater_ -- never dropped)
+    if (shatterRetire_ >= 0) {
+        retireLater_.push_back({shatterRetire_, shatterRetireBorn_, std::max(1, shatterHold_)});
+        std::printf("  shatter  a second reveal inside the last one's hold -- the earlier tree (slot %d) is retired on its own "
+                    "clock\n", shatterRetire_);
+        std::fflush(stdout);
+        shatterRetire_ = -1;
+    }
     shatterRetire_ = shatterParent_;
     shatterRetireBorn_ = shatterParentBorn_;
     shatterParent_ = -1;
@@ -877,6 +887,27 @@ void World::revealShatter(Physics &ph, double nowMs) {
     revealMs_ = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - rv0).count();
     revealN_ = shown;
+}
+
+void World::lyingWholeWatch(double nowMs) {
+    if (nowMs - lyingWatchMs_ < 2000.0) return;   // (every two seconds is plenty: it only reports)
+    lyingWatchMs_ = nowMs;
+    for (int i = 0; i < kDebrisInstances; ++i) {
+        const Debris &d = debris_[i];
+        if (!d.live || !d.felled || d.loot || d.unseen || d.absorbing) continue;
+        if (nowMs - d.bornMs < kBreakAfterMs + 15000.0) continue;
+        bool said = false;
+        for (const auto &w : lyingWarned_) said = said || (w.first == i && w.second == d.bornMs);
+        if (said) continue;
+        lyingWarned_.push_back({i, d.bornMs});
+        if (lyingWarned_.size() > 256) lyingWarned_.erase(lyingWarned_.begin());
+        std::printf("  shatter  WARNING: a felled body lies WHOLE %.0f s after it fell -- slot %d, %d voxels at local (%.1f, %.1f, %.1f)"
+                    "%s%s%s, tilt %d, parent %d retiring %d, %zu retiring later\n",
+                    (nowMs - d.bornMs) * 0.001, i, d.voxels, double(d.pos.x), double(d.pos.y), double(d.pos.z),
+                    d.noBreak ? ", noBreak" : "", i == shatterParent_ ? ", PARENT" : "", i == shatterRetire_ ? ", RETIRING" : "",
+                    d.tilt, shatterParent_, shatterRetire_, retireLater_.size());
+        std::fflush(stdout);
+    }
 }
 
 void World::cancelShatter(Physics &ph) {

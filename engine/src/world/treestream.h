@@ -515,6 +515,15 @@ struct TreeStream {
     // ...TALLER IN DEEP WATER (user 2026-10-14: "put seaweed in the deeper lake beds and make it taller"): to 6 m
     static constexpr int kWeedH[kWeedHeights] = {6, 9, 12, 16, 20, 24, 32, 40, 50, 60};   // voxels
     int weedModel_[kWeedHeights][kWeedSeeds] = {};
+    // ...AND THE NEAR SEAWEED IN BANDS (user 2026-10-17: "break up the seaweed into multiple peices, like the trees and
+    // everything else"): within kWeedNearM each clump is cut in weedPieces_[h] bands of height (2 for the short, up to
+    // kWeedMaxPieces for the 6 m), each its own model and slot, stacked -- the sway bends it as it does the reeds;
+    // further out the whole clump, as before
+    static constexpr int kWeedMaxPieces = 5;
+    static constexpr float kWeedNearM = 30.0f;
+    int weedPieces_[kWeedHeights] = {};
+    int weedPiece_[kWeedHeights][kWeedSeeds][kWeedMaxPieces] = {};
+    int weedPieceZ0_[kWeedHeights][kWeedSeeds][kWeedMaxPieces] = {}, weedPieceH_[kWeedHeights][kWeedSeeds][kWeedMaxPieces] = {};
     static constexpr int kReedModels = 6;   // 0..2 cattails, 3..5 reeds
     int reedModel_[kReedModels] = {}, reedH_[kReedModels] = {};
     int clamModel_[3] = {}, crayModel_ = -1;
@@ -536,7 +545,8 @@ struct TreeStream {
         uint8_t kind = kBedWeed;
         int model = -1, sx = 1, sz = 1;   // its model and footprint (voxels, world x / z, unturned)
         float y = 0;                      // its foot, LOCAL m
-        uint8_t piece = 0;    // a near reed's band (0 the foot)
+        uint8_t piece = 0;    // a near reed's or seaweed's band (0 the foot)
+        uint8_t pieces = 1;   // ...of how many (a near seaweed's: weedPieces_)
         float pz0 = 0, ph = 0;  // ...its foot over the reed's, and its height, m
         // a crayfish's walk
         double homeX = 0, homeZ = 0;

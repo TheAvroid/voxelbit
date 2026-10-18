@@ -588,7 +588,10 @@ std::string ForestApp::runCommand(std::string line) {
             lastSlot = int(s.decorSlot);
             player_.placeOnGround(walkWorld(), s.cx + s.hx + 1.6f, s.cz);
             pos_ = player_.eyePosition();
-            const float dx = s.cx - pos_.x, dz = s.cz - pos_.z, aimY = s.top - 0.2f;
+            // (/shrubgo mushstem[NN]: aimed at the stem, NN% up (33 if none) -- the blow that cuts the cap free)
+            const size_t st = arg.find("stem");
+            const float up = st == std::string::npos ? 0.0f : arg.size() > st + 4 ? float(std::atoi(arg.c_str() + st + 4)) / 100.0f : 0.33f;
+            const float dx = s.cx - pos_.x, dz = s.cz - pos_.z, aimY = st != std::string::npos ? s.baseY + up * (s.top - s.baseY) : s.top - 0.2f;
             yaw_ = std::atan2(dx, -dz) * 57.2957795f;
             pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
             std::snprintf(buf, sizeof buf, "shrubgo: slot %d, %.1f m tall, %.1f m across -- facing it", lastSlot, double(s.top - s.baseY),
@@ -688,11 +691,38 @@ std::string ForestApp::runCommand(std::string line) {
         held_.select(seedsTool_);
         return plantSeed() ? std::string("sow: planted") : std::string("sow: refused");
     }
+    // /grow: every seed in the ground grows into wheat now, not ClipGround::kGrowSec after it went in; /harvest: LMB's
+    if (verb == "grow") {
+        const size_t was = crops_.size();
+        tickCrops(true);
+        return "grow: " + std::to_string(crops_.size() - std::min(was, crops_.size())) + " grew, " + std::to_string(crops_.size()) + " standing";
+    }
+    // /layegg: every hen lays on the next tick; /hatch: every egg hatches now; /chickgrow: every chick grows up now
+    if (verb == "layegg") {
+        bunnies_.layNow();
+        return "layegg: every hen lays on the next tick";
+    }
+    if (verb == "hatch") {
+        const size_t was = eggs_.size();
+        tickEggs(true);
+        return "hatch: " + std::to_string(was - std::min(was, eggs_.size())) + " hatched, " + std::to_string(eggs_.size()) + " waiting";
+    }
+    if (verb == "chickgrow") return "chickgrow: " + std::to_string(bunnies_.ageChicks(Bunnies::kChickGrowSec)) + " chick(s) grow up on the next tick";
+    if (verb == "harvest") return harvestCrop() ? std::string("harvest: done") : std::string("harvest: no wheat under the crosshair");
     if (verb == "campfireup") return pickUpCampfire() ? std::string("campfireup: done") : std::string("campfireup: no campfire under the crosshair");
     // /fellall: ONE TREE OF EVERY KIND within 120 m, its TRUNK sawn through 1 m up (a 0.6 m disc round its middle, three
     // rows -- what a run of blows at the bole does), then the fell question asked (user 2026-10-13: "this tree is clearly
     // cut in half, but is not falling down ... it looks like its a certain type of tree that doesnt fall"). With
     // V2_FELL_WHY=1 each answer carries its loose cells and hinge row.
+    // /felled [r]: every felled body within r (default 150 m) -- WHOLE ones are trees lying unbroken (user 2026-10-17:
+    // "it falls and breaks, but theres one left behind" / "the tree is lying down"); see World::felledCensus
+    if (verb == "felled") {
+        float r = 150.0f;
+        if (std::sscanf(arg.c_str(), "%f", &r) != 1) r = 150.0f;
+        std::string cen;
+        world_.felledCensus(physics_, simMs_, player_.pos.x, player_.pos.z, r, &cen);
+        return "felled: " + cen;
+    }
     if (verb == "fellall") {
         if (!clip_.ok) return "fellall: the streamed map only";
         std::vector<Solid> trunks;

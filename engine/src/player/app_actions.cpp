@@ -275,6 +275,12 @@ bool ForestApp::plantSeed() {
     // (the streamed ground's turned earth is a mark on its column, not a material -- ClipGround::tilledAt)
     if (!aim.hit || aim.kind != Swing::Ground) return false;
     if (aim.material != mat::TILLED && !(clip_.ok && clip_.tilledAt(aim.point.x, aim.point.z))) return false;
+    // (wheat grown on the bed is harvested before the bed is sown again -- ui/app_room.cpp harvestCrop)
+    if (cropNear(aim.point, kTillRadiusM)) {
+        parrotNote_ = "harvest the wheat first";
+        parrotNoteAtMs_ = simMs_;
+        return false;
+    }
 
     const bool wet = waterWithin(aim.point, kSeedWaterM);
     const size_t held = world_.plantAt(aim.point, kTillRadiusM, wet);
@@ -289,6 +295,9 @@ bool ForestApp::plantSeed() {
                 wet ? "water in reach, the bed keeps" : "NO WATER, it will grow back over",
                 held);
     std::fflush(stdout);
+    // THE FIRST SEED IN THE GROUND IS A DISCOVERY (user 2026-10-17: "create an advancement for when the player plants
+    // the seeds in the ground. call the discovery agriculture") -- the banner, the trophy and the jingle, once (unlockAch)
+    unlockAch("agriculture", "agriculture");
     return true;
 }
 

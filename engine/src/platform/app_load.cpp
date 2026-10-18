@@ -2541,7 +2541,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         loadTrophy();       // ...and the discovery's trophy (ui/app_hud.cpp)
         loadCampfires();    // ...and a placed campfire's flame frames (ui/app_room.cpp)
         loadNightEyes();    // ...and the life's glowing eyes after dark (ui/app_room.cpp)
-        loadWorld();        // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
+        loadCrops();        // ...and the wheat a seed grows into (ui/app_room.cpp)
+        loadEggs();         // ...and the hens' eggs (ui/app_room.cpp)
+        loadHearts();       // ...and a deer couple's hearts (ui/app_room.cpp)
+        loadWorld();       // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
         // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING
         //    ELSE (user 2026-09-29: "remove all the tools in hand except
         //    the axe. so just axe and rifle") --------------------------

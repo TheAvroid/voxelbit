@@ -807,7 +807,9 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     // -- Jeffrey pine: 10..18 -----------------------------------------------------
     {kPgJeffrey, 28.0f, 0.4f, 0.95f, kPgOpen, kPgCones, "textbook open crown"},
     {kPgJeffrey, 44.0f, 0.4f, 0.95f, kPgUmbrella, kPgSnags, "old growth, broad dome of clumps"},
-    {kPgJeffrey, 38.0f, 0.42f, 0.9f, kPgOpen, kPgCandelabra, "candelabra top"},
+    // (no candelabra -- user 2026-10-17: "it has the springs sticking out the top. I thought this was fixed": the
+    //  10-13 fix took them off the red fir (slot 44) only; these thin bare leaders over the crown are the same springs)
+    {kPgJeffrey, 38.0f, 0.42f, 0.9f, kPgOpen, 0, "open crown"},
     {kPgJeffrey, 48.0f, 0.36f, 0.9f, kPgSparse, kPgCatface | kPgSnags, "fire-scarred veteran, few massive limbs"},
     {kPgJeffrey, 18.0f, 0.8f, 0.66f, kPgOpen, kPgFlag | kPgTwist | kPgLean, "wind-sculpted dome Jeffrey"},
     {kPgJeffrey, 34.0f, 0.44f, 0.8f, kPgOpen, kPgFork, "forked trunk"},
@@ -831,7 +833,7 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgWhitePine, 40.0f, 0.3f, 0.9f, kPgSpire, kPgGappy | kPgPistol, "gappy, missing whorls, pistol butt"},
     // -- sugar pine: 32..36 ---------------------------------------------------------
     {kPgSugarPine, 52.0f, 0.38f, 0.95f, kPgArms, kPgCones, "classic long-armed sugar pine"},
-    {kPgSugarPine, 55.0f, 0.4f, 0.9f, kPgArms, kPgCandelabra | kPgCones | kPgSnags, "ancient, limbs turned up as leaders"},
+    {kPgSugarPine, 55.0f, 0.4f, 0.9f, kPgArms, kPgCones | kPgSnags, "ancient, long arms"},   // (no candelabra -- the springs, 2026-10-17)
     {kPgSugarPine, 38.0f, 0.32f, 0.95f, kPgSpire, kPgCones, "young-mature, first arms"},
     {kPgSugarPine, 46.0f, 0.4f, 0.72f, kPgArms, kPgOneSide | kPgLean | kPgCones, "lopsided arms, leaning"},
     {kPgSugarPine, 42.0f, 0.38f, 0.9f, kPgArms, kPgSpike | kPgCones, "dead top above live arms"},

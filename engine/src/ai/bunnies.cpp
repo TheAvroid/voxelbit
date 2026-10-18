@@ -1368,7 +1368,7 @@ void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
         }
     }
     if (s->kind == kMarchBearCub || s->kind == kMarchGorilla || s->kind == kMarchGorillaBaby ||
-        s->kind == kMarchChick || s->kind == kMarchWolfPup) {
+        s->kind == kMarchChick || s->kind == kMarchWolfPup || doeOf(s->kind) >= 0) {   // (+ a buck to his doe, 2026-10-17)
         const March *mom = nullptr;
         float best = 1e30f;
         const int pk = parentOf(s->kind);
@@ -1384,8 +1384,9 @@ void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
             const bool chick = s->kind == kMarchChick;   // a chick at the hen's feet, running to catch her up
             const bool pup = s->kind == kMarchWolfPup;   // a pup trotting in the pack's wake (2026-10-12)
             s->fx = mom->x, s->fz = mom->z;
-            s->follow = d > (chick ? 0.9f : baby ? 2.5f : pup ? 3.0f : troop ? 6.0f : 4.0f);
-            s->hurry = d > (chick ? 2.2f : baby ? 6.0f : pup ? 8.0f : troop ? 14.0f : 9.0f);
+            const bool mate = doeOf(s->kind) >= 0;   // a buck keeping a body or two off his doe (2026-10-17)
+            s->follow = d > (chick ? 0.9f : baby ? 2.5f : pup ? 3.0f : mate ? 3.5f : troop ? 6.0f : 4.0f);
+            s->hurry = d > (chick ? 2.2f : baby ? 6.0f : pup ? 8.0f : mate ? 9.0f : troop ? 14.0f : 9.0f);
             if (s->follow) s->restT = 0.0f;
         }
     }

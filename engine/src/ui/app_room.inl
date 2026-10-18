@@ -617,6 +617,58 @@
     void tickNightEyes();
     bool placeCampfire();
     void tickCampfires();
+    // THE WHEAT THE SEEDS GROW INTO (user 2026-10-17: "have the seeds grow into wheat after 60 seconds"): a seed in a bed
+    // ClipGround::kGrowSec becomes a plant standing on its column -- the held wheat's own generator, kCropModels of
+    // them so a bed is not three copies -- drawn in kCropSlots. LMB harvests one: one wheat and one seed, as a wild patch
+    // pays. In WORLD metres; kept with the world (saveWorld "h").
+    struct Crop { double wx = 0.0, wz = 0.0; float y = 0.0f; int model = 0, turn = 0; };
+    static constexpr int kCropModels = 4;
+    std::vector<Crop> crops_;
+    int cropModel_[kCropModels] = {-1, -1, -1, -1};
+    int cropSx_[kCropModels] = {}, cropSy_[kCropModels] = {}, cropSz_[kCropModels] = {};
+    int cropShown_ = 0;
+    bool cropDirty_ = true;
+    double cropOx_ = 0.0, cropOz_ = 0.0;   // the origin they were last drawn against
+    std::vector<Vec3> cropsGrown_;
+    void loadCrops();
+    void tickCrops(bool growAll = false);
+    int cropUnderCrosshair(float reachM) const;
+    bool harvestCrop();   // LMB on a grown plant
+    bool cropNear(const Vec3 &at, float rM) const;   // a plant standing within rM of a LOCAL point (a bed being sown)
+    // THE HENS' EGGS (user 2026-10-17: "program the chickens to lay eggs, then after 60 seconds the eggs hatch into
+    // chicks"): Bunnies::laidEggs hands one over where a hen laid it (layEgg); kEggHatchMs later it hatches -- a chick
+    // out of it (Bunnies::hatchChick), the egg gone. A small cream egg, drawn in kEggSlots. In WORLD metres; this session.
+    // A COUPLE'S HEARTS (user 2026-10-17: "when they are close together, create a procediral generated hearts out of
+    // voxels"): Bunnies::coupleHearts hands one over a buck and his doe; it rises kHeartRiseMps for kHeartLifeMs,
+    // swaying, turned to face you, and is gone. A 5 x 5 voxel heart, red with a pink highlight, in kHeartSlots.
+    struct Heart { Vec3 at; double bornMs = 0.0; float phase = 0.0f; };
+    static constexpr double kHeartLifeMs = 2400.0;
+    static constexpr float kHeartRiseMps = 0.55f;
+    std::vector<Heart> hearts_;
+    int heartModel_ = -1, heartSx_ = 0, heartSy_ = 0, heartSz_ = 0, heartShown_ = 0;
+    void loadHearts();
+    void addHeart(const Vec3 &at);   // LOCAL, from Bunnies::coupleHearts after its update
+    void tickHearts();
+    // THE HOSTILE BEES (user 2026-10-17: "import the hostile bee mechanc from v1.6"): an angry bee flies at your FACE
+    // (it held station at your feet, player_.pos), and its sting is taken off your health as a bite is
+    Vec3 beeTarget() const { return player_.eyePosition() - Vec3(0.0f, 0.15f, 0.0f); }
+    void beeStings() {
+        const int n = bees_.stingsThisTick();
+        if (n <= 0) return;
+        vitals_.hurt(n * kBeeStingDmg, "the bees stung you");
+        toolSfx_.lifeHit();
+        std::printf("v2: stung by %d bee(s) (-%d of 20)\n", n, n * kBeeStingDmg);
+        std::fflush(stdout);
+    }
+    struct Egg { double wx = 0.0, wz = 0.0; float y = 0.0f; double laidMs = 0.0; int turn = 0; };
+    static constexpr double kEggHatchMs = 60000.0;
+    std::vector<Egg> eggs_;
+    int eggModel_ = -1, eggSx_ = 0, eggSy_ = 0, eggSz_ = 0, eggShown_ = 0;
+    bool eggDirty_ = true;
+    double eggOx_ = 0.0, eggOz_ = 0.0;
+    void loadEggs();
+    void layEgg(const Vec3 &at);   // LOCAL
+    void tickEggs(bool hatchAll = false);
     void loadCraftItems();
     bool craftMake();   // true when the item was made
     void cycleCraftItem(int dir);

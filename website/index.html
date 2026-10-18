@@ -124,28 +124,9 @@ body.freecur, body.freecur * { cursor: none !important; }
      rather than to a still. */
 }
 
-/* THE SCRIM, AND WHY IT IS TWO LAYERS. The cover is a bright noon sky over
-   pale water, so a flat tint dark enough to carry white text kills the shot.
-   A radial well behind the middle does the reading work where the words are
-   and leaves the corners of the frame alone; the linear pass on top only
-   weights the very bottom, for the watermark. */
-.cover::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(ellipse 78% 62% at 50% 46%,
-                    rgba(5,7,10,0.72) 0%,
-                    rgba(5,7,10,0.50) 42%,
-                    rgba(5,7,10,0.14) 72%,
-                    rgba(5,7,10,0.06) 100%),
-    linear-gradient(180deg,
-                    rgba(5,7,10,0.34) 0%,
-                    rgba(5,7,10,0.00) 26%,
-                    rgba(5,7,10,0.00) 70%,
-                    rgba(5,7,10,0.55) 100%);
-  pointer-events: none;
-}
+/* NO SCRIM (user 2026-10-17: "can you remove the darkness?" -- with the v1.7 cover). It was a radial well
+   behind the middle (0.72 -> 0.06) plus a top/bottom band (0.34 / 0.55) of rgba(5,7,10), tuned for the old noon
+   cover; the video now plays at full brightness and the words carry on their own shadows. */
 
 /* ---- the middle --------------------------------------------------------- */
 
@@ -430,6 +411,12 @@ h1 .tver {
   .nv::after { display: none; }
 }
 
+/* ---- ...GREEN WHEN THIS PC HAS THE CARD (2026-10-17) -- see the hardware check at the bottom --------------- */
+/* (user: "only display the green text instead of the grey text. if they dont have the right graphics card just
+   display the grey text") -- the same line, its words swapped for "rtx 4070 found" and its grey (dashes too,
+   they are currentColor) turned green. Anything else leaves it exactly as it was. */
+.nv.ok { color: #7fe08f; }
+
 /* ---- the social row, under the nvidia line ------------------------------ */
 
 /* IN THE MIDDLE STACK, NOT PINNED (user 2026-09-30: "put the 3 social icons
@@ -618,7 +605,12 @@ h1 .tver {
          export again (54 Mbps, 211 MB) -- re-encoded to H.264 at 2560 wide,
          8 Mbps, faststart, no audio; the cached copy of the old file would
          otherwise go on being served under the plain name. -->
-    <source src="cover.mp4?v=4" type="video/mp4">
+    <!-- ?v=6, NOT 5: the live site's 10-08 fix already used ?v=5 for the old cover, and Cloudflare keeps it.
+         (2026-10-17, user: "take v1.7 on the desktop and make that the websites video background"): the
+         v1.7 trailer, 117.5 s -- re-encoded from the 2.4 GB HEVC 3820x1990/60 export to H.264 2560x1334, 30 fps,
+         crf 23 capped at 6 Mbps, faststart, no audio, no timecode track: 85 MB. The v1.6 cover is kept at
+         C:/voxelbit/source/website-covers/cover-v1.6.mp4. -->
+    <source src="cover.mp4?v=6" type="video/mp4">
   </video>
 </div>
 
@@ -653,7 +645,12 @@ h1 .tver {
          query string is a new copy, so bumping it is the purge. Upload the exe
          FIRST, then this page -- a link opened before its file exists gets the
          404 cached for four hours. -->
-    <a class="btn dl" href="voxelbit.exe?v=10" download="voxelbit.exe">download</a>
+    <!-- BUY, NOT DOWNLOAD (user 2026-10-17: "replace the download button with the buy button" -- $10 for the
+         game). The download (voxelbit.exe?v=11, its notes above) is what a buyer gets AFTER paying, with a
+         license key, so it is off the front page. buy.php makes the Stripe Checkout and sends the browser to it
+         (then thanks.php shows the key + the download; stripe-webhook.php issues/revokes; license.php is what the
+         game asks). Same gold .dl class, so the button looks as before. -->
+    <a class="btn dl" href="buy.php" id="buy">buy $10</a>
 
   </div>
 
@@ -666,7 +663,7 @@ h1 .tver {
        higher'"). Same line, same grey, same drawn dashes: .nv styles it and
        its notes still hold -- the tail correction on the span is per LINE, not
        per word, so it is right for any text. -->
-  <p class="nv"><span>requires an nvidia 4000 series or higher</span></p>
+  <p class="nv" id="req"><span>requires an nvidia 4000 series or higher</span></p>
 
 <!-- The last item in the centred stack, under the nvidia line.
 
@@ -728,7 +725,7 @@ h1 .tver {
    finish well inside the tick; at 140 ms it measured the drum dropping 0.6).
 --------------------------------------------------------------------------- */
 (function () {
-  var VER_TO   = 1.6;    // WHAT THE DRUM COUNTS UP TO -- the one place it is written
+  var VER_TO   = 1.7;    // WHAT THE DRUM COUNTS UP TO -- the one place it is written
   var STEP_MS  = 150;    // v1's tick; the roll below must land well inside it
 
   var tver  = document.querySelector('.tver');
@@ -852,6 +849,51 @@ h1 .tver {
   // square it had when the pointer crossed the edge over a button, and comes
   // back wrong on the next entry.
   addEventListener('mouseleave', function () { el.classList.remove('sq'); });
+})();
+</script>
+
+<script>
+/* ---------------------------------------------------------------------------
+   WILL IT RUN HERE? (user 2026-10-17: "can you check their system before they buy the game that they have the
+   right hardware")
+
+   The graphics card the BROWSER reports (WebGL's unmasked renderer, e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070
+   ... Direct3D11 ...)"), read against the requirement under the button: an NVIDIA RTX 4000 series or newer, on
+   Windows.
+
+   ONLY GOOD NEWS (user 2026-10-17: "only display the green text instead of the grey text. if they dont have the
+   right graphics card just display the grey text. just have the rtx (name) found text"): an RTX 4000 series or
+   newer turns the requirement line (#req) into green "rtx 4070 found"; anything else -- an older card, AMD, a
+   laptop browser on its Intel chip, a hidden model, not Windows -- leaves the grey requirement as it is. No
+   warnings and nothing in the way of the buy button.
+--------------------------------------------------------------------------- */
+(function () {
+  var req = document.getElementById('req');
+  if (!req) return;
+
+  function renderer() {
+    try {
+      var c = document.createElement('canvas');
+      var gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+      if (!gl) return '';
+      var ext = gl.getExtension('WEBGL_debug_renderer_info');
+      return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || '');
+    } catch (e) { return ''; }
+  }
+
+  // THE CARD'S NAME when it is an RTX 4000 series or newer on Windows ("rtx 4070", "rtx 4060 laptop"), else ''
+  // (a workstation "RTX A4000" is not matched; Firefox's stand-in "..., or similar" is not trusted)
+  function goodCard(r, ua) {
+    if (!/Windows/i.test(ua) || /Windows Phone/i.test(ua) || /,\s*or similar/i.test(r)) return '';
+    var rtx = r.match(/RTX\s*(\d{4})/i);
+    if (!rtx || Math.floor(parseInt(rtx[1], 10) / 1000) < 4) return '';
+    return 'rtx ' + rtx[1] + (/laptop|mobile|max-q/i.test(r) ? ' laptop' : '');
+  }
+
+  var name = goodCard(renderer(), navigator.userAgent || '');
+  if (!name) return;
+  req.querySelector('span').textContent = name + ' found';
+  req.classList.add('ok');
 })();
 </script>
 

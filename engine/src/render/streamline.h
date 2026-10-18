@@ -334,6 +334,8 @@ class Streamline {
         const bool verbose = slLog && slLog[0] == '1';
         pref.logLevel = verbose ? sl::LogLevel::eVerbose : sl::LogLevel::eOff;
         static std::wstring logDir = (exeDir / "sl-log").wstring();
+        // (made here: Streamline writes nothing into a folder that is not there, and says nothing either)
+        if (verbose) { std::error_code ec; std::filesystem::create_directories(logDir, ec); }
         pref.pathToLogsAndData = verbose ? logDir.c_str() : nullptr;
         pref.pathsToPlugins = paths;
         pref.numPathsToPlugins = 1;

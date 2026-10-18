@@ -32,6 +32,7 @@
 #define V2_MAIN_UNIT 1
 #include "platform/app_unit.h"
 #include "platform/args.h"   // the flags -- one table, see args.cpp
+#include "platform/license.h"   // the bought key -- see licenseGate
 #include <cstdio>
 #include <ctime>
 #pragma comment(lib, "dxgi.lib")
@@ -237,6 +238,18 @@ int main(int argc, char **argv) {
         o.playerBuild = _stricmp(base, "voxelbit.exe") == 0;
     }
     if (o.playerBuild) std::printf("v2: the players' build -- no flight, console, day speed or arcade key\n");
+    // THE KEY A PLAYER BOUGHT (user 2026-10-17) -- see platform/license.h. Only the installed game (the exe named
+    // voxelbit.exe, as above) and never a headless run; V2_LICENSE_FORCE=1 asks anywhere. BEFORE the loading
+    // screen, so the key window is the first thing a new player sees and a "quit" opens nothing else.
+    {
+        char self[MAX_PATH] = {};
+        ::GetModuleFileNameA(nullptr, self, MAX_PATH);
+        const char *base = std::strrchr(self, '\\');
+        base = base ? base + 1 : self;
+        const char *force = std::getenv("V2_LICENSE_FORCE");
+        const bool shipped = _stricmp(base, "voxelbit.exe") == 0 || (force && force[0] == '1');
+        if (shipped && !o.background && o.shotPath.empty() && o.shotUi.empty() && !v2::licenseGate()) return 0;
+    }
     // THE PLAYERS' WORLD IS WHOLE (player.bat, 2026-10-11): the WORLD and LIFE boxes are [L]'s, a
     // developer's panel a player cannot open, and their defaults are the wiped world's (all off) --
     // so every layer is on. What the settings file said is kept, and written back as it was
@@ -293,6 +306,12 @@ int main(int argc, char **argv) {
     const bool wine = runningUnderWine();
     if (wine) std::printf("v2: running under Wine/Proton\n");
     const bool useSl = o.streamline == 1 || (o.streamline == -1 && !hybrid && !wine);
+    // FRAME GENERATION UNDER PROTON (round 5, 2026-10-17): --vulkan --sl hung after the first frame and the
+    // only clue was one line -- Streamline could not load Release/NvLowLatencyVk.dll (Reflex on Vulkan; the
+    // SDK's signed copy now ships beside the exe, CMakeLists). Streamline's own log is the one place that says
+    // why DLSS-G stops, and a live USB keeps nothing, so under Wine it is on by default and lands in
+    // Release/sl-log on the Windows drive. V2_SL_LOG=0 turns it off.
+    if (useSl && wine && !std::getenv("V2_SL_LOG")) _putenv_s("V2_SL_LOG", "1");
     if (useSl)
         Streamline::preInit(Falcor::getRuntimeDirectory(), vulkan);   // Vulkan: slang-gfx's loader is Streamline too
     else

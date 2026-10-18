@@ -1906,6 +1906,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         [this](float x, float z) { return lifeSand(x, z); });
         // ...AND AN ORPHANED CUB'S TEARS, the ducklings' droplet -- see Bunnies::cubCryTick
         for (const Vec3 &t : bunnies_.cubTearsThisTick()) particles_.tear(t, simMs_);
+        // ...AND A HEN'S EGG, set down where she laid it (user 2026-10-17) -- see tickEggs
+        for (const Vec3 &e : bunnies_.laidEggs()) layEgg(e);
+        // ...AND A COUPLE'S HEART over a buck and his doe (user 2026-10-17) -- see tickHearts
+        for (const Vec3 &h : bunnies_.coupleHearts()) addHeart(h);
         // ...AND WHATEVER GAS THE SKUNKS LET GO -- see render/gas.h
         // ...AND A SILVERBACK'S CHEST BEAT, from him -- see LifeVoices::display
         for (const Bunnies::DisplayEvent &dv : bunnies_.displayEvents())
@@ -2007,7 +2011,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // this engine pays once.
         if (tick30 == 24) lake_.bankSpots(uint32_t(frameTick_), 8, &banksNear_);
         lap(kLapDecorGather);
-        bees_.update(dt, player_.pos, hivesNear_, bloomsNear_, &perches_);
+        bees_.update(dt, beeTarget(), hivesNear_, bloomsNear_, &perches_);
+        beeStings();
         bees_.publish(world_, kBeeSlot0);
         lap(kLapBees);
         // -- AND THE FOUR SMALL ONES -----------------------------------
@@ -2072,7 +2077,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             const double ewx = clip_.originX + double(player_.pos.x), ewz = clip_.originZ + double(player_.pos.z);
             if (tick30 == 8) trees_.hivesNear(ewx, ewz, kBeeHiveM, clip_.originX, clip_.originZ, &hivesNear_);
             if (tick30 == 16) trees_.bloomsNear(ewx, ewz, kBeeHiveM + kBeeFlowerM, clip_.originX, clip_.originZ, &bloomsNear_);
-            bees_.update(dt, player_.pos, hivesNear_, bloomsNear_, &perches_);
+            bees_.update(dt, beeTarget(), hivesNear_, bloomsNear_, &perches_);
+            beeStings();
             bees_.publish(world_, kBeeSlot0);
             const bool frogsLive = lakeLive;
             if (!frogsLive && frogsShown_) critters_.dropFrogs();

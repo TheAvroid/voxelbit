@@ -1,0 +1,3 @@
+# A SAFETY NET: this folder belongs OUTSIDE public_html (/domains/voxelbit.net/vb-private/). If it is ever uploaded
+# into public_html by mistake, nothing in it (the secret keys, the license book) can be fetched from the web.
+Require all denied

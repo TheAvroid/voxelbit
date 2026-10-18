@@ -760,12 +760,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // settings are drawn by the tone map, into the very frame the recorder reads, so
     // the take shows them. (A text field that has the keyboard never gets here: Falcor
     // hands every key to ImGui while it wants one.)
-    // ENTER MAKES THE ITEM ON SHOW while the crafting showcase is up (user 2026-10-12) -- before the record key,
-    // which is Enter too
-    if (craftOpen_ && !consoleOpen_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter)) {
-        craftMake();   // (made: it flies into you -- see gCraftAbsorb)
-        return true;
-    }
+    // ENTER MADE THE ITEM ON SHOW (user 2026-10-12) -- LEFT CLICK does now (user 2026-10-17: "instead of pressing enter
+    // to craft something, replace it with left click"; see the mouse handler). Enter is still swallowed while the
+    // showcase is up, so the old habit does not start a recording (the record key is Enter too)
+    if (craftOpen_ && !consoleOpen_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter)) return true;
     if (bindHit(e.key, kBindRecord) && !consoleOpen_ &&
         !videoEdit_.isOpen() &&
         std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
@@ -1059,10 +1057,12 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         if (!looking_) {
             setCapture(true);
             swingArmed_ = false;
-        } else if (!craftOpen_ && !menuOpen_ && pickUpCampfire()) {
-            swingArmed_ = false;   // a campfire under the crosshair comes back into the kit -- the click is not a swing
+        } else if (craftOpen_ && !consoleOpen_ && !menuOpen_) {
+            craftMake();   // LEFT CLICK MAKES THE ITEM ON SHOW (user 2026-10-17; was Enter) -- it flies into you (gCraftAbsorb)
+        } else if (!craftOpen_ && !menuOpen_ && (pickUpCampfire() || harvestCrop())) {
+            swingArmed_ = false;   // a campfire under the crosshair comes back into the kit, a grown wheat plant is
+                                   // harvested -- the click is not a swing
         }
-        // (the crafting showcase takes no click: ENTER makes the item -- see craftMake)
         return true;
     }
     if (e.button == Input::MouseButton::Right) {
@@ -1078,7 +1078,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
                 holdLook_ = true;
                 setCapture(true);
             } else if (craftOpen_) {
-                return true;   // (the crafting showcase takes no click: ENTER makes the item)
+                return true;   // (the crafting showcase takes no right click: LEFT CLICK makes the item)
             }
             // -- ...AND WITH SEEDS IN HAND IT PLANTS (user 2026-09-14) ---
             //

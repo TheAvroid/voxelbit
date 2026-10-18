@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include "world/plantgen.h"   // the crops -- generateWheat
 
 namespace v2 {
 
@@ -2121,6 +2122,269 @@ int ForestApp::campfireUnderCrosshair(float reachM) const {
     return best;
 }
 
+// -- THE WHEAT THE SEEDS GROW INTO (user 2026-10-17) -- see Crop in ui/app_room.inl ----------------------------------
+void ForestApp::loadCrops() {
+    for (int k = 0; k < kCropModels; ++k)
+        cropModel_[k] = world_.addFlyerModel(generateWheat(opt_.r.seed + 0xC409u * uint32_t(k + 1)), "crop wheat " + std::to_string(k),
+                                             &cropSx_[k], &cropSy_[k], &cropSz_[k], false, 0);
+    std::printf("  crops    %d wheat models, %d x %d x %d, a seed grows in %.0f s%c", kCropModels, cropSx_[0], cropSy_[0], cropSz_[0],
+                ClipGround::kGrowSec, 10);
+}
+
+void ForestApp::tickCrops(bool growAll) {
+    if (cropModel_[0] < 0 || !clip_.ok) return;
+    cropsGrown_.clear();
+    clip_.growSeeds(&cropsGrown_, growAll);
+    if (!cropsGrown_.empty()) {
+        const WalkWorld ww = walkWorld();
+        for (const Vec3 &p : cropsGrown_) {
+            Crop c;
+            c.wx = clip_.originX + double(p.x), c.wz = clip_.originZ + double(p.z);
+            c.y = walkGroundM(ww, p.x, p.z);   // ON the turned earth: nothing floats
+            const uint32_t h = uint32_t(int64_t(std::floor(c.wx * 10.0)) * 73856093) ^ uint32_t(int64_t(std::floor(c.wz * 10.0)) * 19349663);
+            c.model = int(h % uint32_t(kCropModels)), c.turn = int((h >> 8) & 3u);
+            if (int(crops_.size()) >= kCropSlots) crops_.erase(crops_.begin());   // (the oldest goes)
+            crops_.push_back(c);
+        }
+        cropDirty_ = true;
+        std::printf("v2: %zu seed(s) grew into wheat -- %zu standing%c", cropsGrown_.size(), crops_.size(), 10);
+        std::fflush(stdout);
+    }
+    if (clip_.originX != cropOx_ || clip_.originZ != cropOz_) cropDirty_ = true;   // (a moved origin: drawn again where they stand)
+    if (!cropDirty_) return;
+    cropDirty_ = false;
+    cropOx_ = clip_.originX, cropOz_ = clip_.originZ;
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const int n = int(crops_.size());
+    for (int i = 0; i < kCropSlots && (i < n || i < cropShown_); ++i) {
+        if (i < n) {
+            const Crop &c = crops_[size_t(i)];
+            const int k = c.model;
+            const Vec3 r(kC[c.turn], 0.0f, kS[c.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[c.turn], 0.0f, kC[c.turn]);
+            // its foot ONE VOXEL into the bed, as a campfire's logs are
+            const Vec3 mid(float(c.wx - cropOx_), c.y + 0.5f * float(cropSy_[k]) * VOXEL_M - VOXEL_M, float(c.wz - cropOz_));
+            world_.publishProp(kCropSlot0 + i, true, cropModel_[k], cropSx_[k], cropSy_[k], cropSz_[k], mid, r, u, in, false);
+        } else {
+            world_.publishProp(kCropSlot0 + i, false, cropModel_[0], cropSx_[0], cropSy_[0], cropSz_[0], pos_, Vec3(1, 0, 0),
+                               Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        }
+    }
+    world_.flushFlyerInstances();
+    cropShown_ = n;
+}
+
+// WHICH GROWN PLANT THE CROSSHAIR IS ON: the eye's ray against each one's box, the nearest within reach
+int ForestApp::cropUnderCrosshair(float reachM) const {
+    if (crops_.empty() || cropModel_[0] < 0) return -1;
+    const Vec3 eye = player_.eyePosition(), dir = forward();
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    int best = -1;
+    float bestT = reachM;
+    for (size_t i = 0; i < crops_.size(); ++i) {
+        const Crop &c = crops_[i];
+        const int k = c.model;
+        const float hx = 0.5f * float(std::max(cropSx_[k], cropSz_[k])) * VOXEL_M, hy = 0.5f * float(cropSy_[k]) * VOXEL_M;
+        const Vec3 mid(float(c.wx - ox), c.y + hy - VOXEL_M, float(c.wz - oz));   // (as tickCrops draws it)
+        const float lo[3] = {mid.x - hx, mid.y - hy, mid.z - hx}, hi[3] = {mid.x + hx, mid.y + hy, mid.z + hx};
+        const float o[3] = {eye.x, eye.y, eye.z}, d[3] = {dir.x, dir.y, dir.z};
+        float t0 = 0.0f, t1 = bestT;
+        bool hit = true;
+        for (int a = 0; a < 3 && hit; ++a) {
+            if (fabsf(d[a]) < 1e-6f) {
+                if (o[a] < lo[a] || o[a] > hi[a]) hit = false;
+                continue;
+            }
+            float ta = (lo[a] - o[a]) / d[a], tb = (hi[a] - o[a]) / d[a];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            if (t0 > t1) hit = false;
+        }
+        if (hit && t0 < bestT) bestT = t0, best = int(i);
+    }
+    return best;
+}
+
+// LMB ON A GROWN PLANT: it comes up -- one wheat and one seed out of it, as a wild patch pays ("one patch of wheat drop
+// one seed and one wheat", user 2026-09-14) -- and the bed under it is bare turned earth again, to be sown
+bool ForestApp::harvestCrop() {
+    const int i = cropUnderCrosshair(4.0f);
+    if (i < 0) return false;
+    const Crop c = crops_[size_t(i)];
+    crops_.erase(crops_.begin() + i);
+    cropDirty_ = true;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const Vec3 at(float(c.wx - ox), c.y + 0.15f, float(c.wz - oz));
+    const float base = std::atan2(at.x, at.z);
+    for (int k = 0; k < 2; ++k) {
+        const int slot = k ? seedsTool_ : wheatTool_;
+        if (slot < 0) continue;
+        const Tool &t = held_.tool(slot);
+        if (!t.models.empty()) drops_.spill(slot, t.models[0], t.sx, t.sy, t.sz, at, base + (k ? 2.2f : -2.2f));
+    }
+    toolSfx_.uiHover();
+    std::printf("v2: wheat harvested at world (%.1f, %.1f) -- %zu standing%c", c.wx, c.wz, crops_.size(), 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// -- THE HENS' EGGS (user 2026-10-17) -- see Egg in ui/app_room.inl ---------------------------------------------------
+void ForestApp::loadEggs() {
+    // AN EGG, 3 x 3 across and 4 tall (the hens are drawn at twice life, so is the egg): round in plan, its widest a
+    // little under the middle, a darker fleck or two on the cream shell
+    VoxModel vm;
+    vm.sx = 3, vm.sy = 3, vm.sz = 4;   // (z up, as a .vox)
+    vm.m.assign(size_t(vm.sx * vm.sy * vm.sz), 0);
+    vm.pal[0] = {236, 222, 196, 255};   // the shell
+    vm.pal[1] = {214, 190, 152, 255};   // ...a fleck
+    vm.pal[2] = {246, 238, 222, 255};   // ...the light on its crown
+    auto set = [&](int x, int y, int z, uint8_t c) { vm.m[size_t(x + y * vm.sx + z * vm.sx * vm.sy)] = c; };
+    for (int z = 0; z < 4; ++z)
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 3; ++x) {
+                const bool corner = (x != 1) && (y != 1);
+                if (z == 3 && (x != 1 || y != 1)) continue;   // the narrow end: one voxel
+                if (corner && z != 1) continue;               // the widest row keeps its corners
+                set(x, y, z, z == 3 ? 3 : 1);
+            }
+    set(0, 1, 1, 2);
+    set(2, 0, 1, 2);
+    set(1, 2, 2, 2);
+    eggModel_ = world_.addFlyerModel(vm, "hen's egg", &eggSx_, &eggSy_, &eggSz_, false, 0, false);
+    std::printf("  eggs     a hen lays every %.0f-%.0f s, an egg hatches in %.0f s, a chick grows up in %.0f s%c",
+                double(Bunnies::kLayMinSec), double(Bunnies::kLayMaxSec), kEggHatchMs * 0.001, double(Bunnies::kChickGrowSec), 10);
+}
+
+void ForestApp::layEgg(const Vec3 &at) {
+    if (eggModel_ < 0) return;
+    Egg e;
+    e.wx = (clip_.ok ? clip_.originX : 0.0) + double(at.x);
+    e.wz = (clip_.ok ? clip_.originZ : 0.0) + double(at.z);
+    e.y = at.y;
+    e.laidMs = simMs_;
+    e.turn = int(uint32_t(std::floor(e.wx * 10.0) * 31.0 + std::floor(e.wz * 10.0)) & 3u);
+    if (int(eggs_.size()) >= kEggSlots) eggs_.erase(eggs_.begin());   // (the oldest goes)
+    eggs_.push_back(e);
+    eggDirty_ = true;
+    std::printf("v2: a hen laid an egg at world (%.1f, %.1f) -- %zu eggs%c", e.wx, e.wz, eggs_.size(), 10);
+    std::fflush(stdout);
+}
+
+void ForestApp::tickEggs(bool hatchAll) {
+    if (eggModel_ < 0) return;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    // HATCHED: a chick where the egg was, the egg gone -- or, every chick of the farm in use, it waits
+    for (size_t i = 0; i < eggs_.size();) {
+        const Egg &e = eggs_[i];
+        if (!hatchAll && simMs_ - e.laidMs < kEggHatchMs) {
+            ++i;
+            continue;
+        }
+        const float x = float(e.wx - ox), z = float(e.wz - oz);
+        if (!bunnies_.hatchChick(x, z, [this](float qx, float qz) { return lifeGroundM(qx, qz); })) {
+            ++i;
+            continue;
+        }
+        std::printf("v2: an egg hatched at world (%.1f, %.1f) -- a chick%c", e.wx, e.wz, 10);
+        std::fflush(stdout);
+        eggs_.erase(eggs_.begin() + std::ptrdiff_t(i));
+        eggDirty_ = true;
+    }
+    if (ox != eggOx_ || oz != eggOz_) eggDirty_ = true;
+    if (!eggDirty_) return;
+    eggDirty_ = false;
+    eggOx_ = ox, eggOz_ = oz;
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const int n = int(eggs_.size());
+    for (int i = 0; i < kEggSlots && (i < n || i < eggShown_); ++i) {
+        if (i < n) {
+            const Egg &e = eggs_[size_t(i)];
+            const Vec3 r(kC[e.turn], 0.0f, kS[e.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[e.turn], 0.0f, kC[e.turn]);
+            const Vec3 mid(float(e.wx - ox), e.y + 0.5f * float(eggSy_) * VOXEL_M, float(e.wz - oz));   // on the ground
+            world_.publishProp(kEggSlot0 + i, true, eggModel_, eggSx_, eggSy_, eggSz_, mid, r, u, in, false);
+        } else {
+            world_.publishProp(kEggSlot0 + i, false, eggModel_, eggSx_, eggSy_, eggSz_, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0),
+                               Vec3(0, 0, 1), false);
+        }
+    }
+    world_.flushFlyerInstances();
+    eggShown_ = n;
+}
+
+// -- A COUPLE'S HEARTS (user 2026-10-17) -- see Heart in ui/app_room.inl ----------------------------------------------
+void ForestApp::loadHearts() {
+    // THE HEART, row by row from the top: two lobes, a full body, narrowing to its point. One voxel thick; it is
+    // turned to face you as it rises (tickHearts), so it is never seen edge-on.
+    static const char *kRows[5] = {".X.X.", "XXXXX", "XXXXX", ".XXX.", "..X.."};
+    VoxModel vm;
+    vm.sx = 5, vm.sy = 1, vm.sz = 5;   // (z up, as a .vox)
+    vm.m.assign(size_t(vm.sx * vm.sy * vm.sz), 0);
+    vm.pal[0] = {222, 34, 62, 255};    // the red
+    vm.pal[1] = {184, 22, 48, 255};    // ...its shadowed edge
+    vm.pal[2] = {255, 150, 172, 255};  // ...the highlight on the left lobe
+    for (int r = 0; r < 5; ++r)
+        for (int x = 0; x < 5; ++x) {
+            if (kRows[r][x] != 'X') continue;
+            const int z = 4 - r;
+            uint8_t c = 1;
+            if ((r == 0 && x == 1) || (r == 1 && x == 1)) c = 3;               // the shine
+            else if (x == 4 || (r >= 3 && (x == 3 || r == 4))) c = 2;          // the right and lower edge in shadow
+            vm.m[size_t(x + z * vm.sx * vm.sy)] = c;
+        }
+    heartModel_ = world_.addFlyerModel(vm, "couple's heart", &heartSx_, &heartSy_, &heartSz_, false, 0, false);
+    std::printf("  hearts   a buck and his doe within %.0f m give off hearts every %.1f-%.1f s%c", double(Bunnies::kHeartM),
+                double(Bunnies::kHeartMinSec), double(Bunnies::kHeartMaxSec), 10);
+}
+
+void ForestApp::addHeart(const Vec3 &p) {
+    if (heartModel_ < 0) return;
+    if (int(hearts_.size()) >= kHeartSlots) hearts_.erase(hearts_.begin());
+    Heart h;
+    h.at = p;
+    h.bornMs = simMs_;
+    h.phase = float(hearts_.size()) * 1.9f + float(std::fmod(simMs_ * 0.001, 6.283));
+    hearts_.push_back(h);
+    static bool said = false;   // (the session's first, so a log shows the couples are meeting)
+    if (!said) {
+        said = true;
+        std::printf("v2: a deer couple's first heart, at (%.1f, %.1f, %.1f)\n", p.x, p.y, p.z);
+        std::fflush(stdout);
+    }
+}
+
+void ForestApp::tickHearts() {
+    if (heartModel_ < 0) return;
+    while (!hearts_.empty() && simMs_ - hearts_.front().bornMs >= kHeartLifeMs) hearts_.erase(hearts_.begin());
+    const int n = int(hearts_.size());
+    if (n == 0 && heartShown_ == 0) return;
+    const Vec3 eye = player_.eyePosition();
+    for (int i = 0; i < kHeartSlots && (i < n || i < heartShown_); ++i) {
+        if (i < n) {
+            const Heart &h = hearts_[size_t(i)];
+            const float t = float((simMs_ - h.bornMs) * 0.001);
+            const Vec3 mid(h.at.x + 0.18f * sinf(t * 3.1f + h.phase), h.at.y + kHeartRiseMps * t, h.at.z);
+            // FACING YOU: its flat side (the model's y) turned toward the eye, upright
+            Vec3 in(eye.x - mid.x, 0.0f, eye.z - mid.z);
+            in = lengthSq(in) > 1e-6f ? normalize(in) : Vec3(0.0f, 0.0f, 1.0f);
+            const Vec3 u(0.0f, 1.0f, 0.0f), r(in.z, 0.0f, -in.x);
+            world_.publishProp(kHeartSlot0 + i, true, heartModel_, heartSx_, heartSy_, heartSz_, mid, r, u, in, false);
+        } else {
+            world_.publishProp(kHeartSlot0 + i, false, heartModel_, heartSx_, heartSy_, heartSz_, pos_, Vec3(1, 0, 0),
+                               Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        }
+    }
+    world_.flushFlyerInstances();
+    heartShown_ = n;
+}
+
+bool ForestApp::cropNear(const Vec3 &at, float rM) const {
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    for (const Crop &c : crops_) {
+        const float dx = float(c.wx - ox) - at.x, dz = float(c.wz - oz) - at.z;
+        if (dx * dx + dz * dz <= rM * rM) return true;
+    }
+    return false;
+}
+
 // RMB WITH A RAW STEAK ON A CAMPFIRE: one steak off the pile, laid on the fire (user 2026-10-15)
 bool ForestApp::placeSteakOnFire() {
     const int t = held_.selected();
@@ -2336,13 +2600,9 @@ static std::string craftBitsLabel(uint64_t n) {
     return std::to_string(n) + " " + kUnit[u];
 }
 
-// TEMPORARY, FOR TESTING (user 2026-10-15: "let me push enter on any item in the e menu, to craft it. this is just
-// temporary"): every item is affordable -- ENTER makes it whatever the voxel memory holds (takeVox takes what bits
-// there are and skips a kind you are short of). false puts the costs back.
-static constexpr bool kCraftFree = true;
-
+// (2026-10-15's free crafting -- every item affordable, for testing -- was removed 2026-10-17 at the user's word:
+// an item is made only with the bits for it)
 static bool craftAffordable(const World &w, const Craftable &c) {
-    if (kCraftFree) return true;
     for (int j = 0; j < 3; ++j)
         if (c.kind[j] >= 0 && w.voxMem(c.kind[j]) < c.bits[j]) return false;
     return true;
@@ -2394,7 +2654,10 @@ bool ForestApp::craftMake() {
         parrotNoteAtMs_ = simMs_;
         return false;
     }
-    if (!craftAffordable(world_, c)) {
+    // A FULL PILE TAKES NO MORE (user 2026-10-17: "if the hand held items is maxed at 10, dont let the player craft
+    // anymore. apply the same red cancel thing that you play when theres not enough bits") -- the same refusal as below
+    const bool full = held_.tool(s.tool).carried && held_.stacks(s.tool) && held_.tool(s.tool).stack >= HeldItem::kStackMax;
+    if (full || !craftAffordable(world_, c)) {
         craftDenyMs_ = simMs_;
         toolSfx_.craftDenied();   // (the tool flashes red with it)
         return false;
@@ -2473,8 +2736,9 @@ void ForestApp::tickCraft(float dt) {
     // while you have the bits -- a held key does not flash red at you over and over
     if (craftOpen_ && !consoleOpen_ && craftItem_ >= 0 && craftItem_ < int(craftShow_.size()) &&
         simMs_ - gCraftAbsorb.t0 >= kCraftAbsorbMs + 60.0 && craftAffordable(world_, kCraftables[craftItem_])) {
+        // (LEFT CLICK HELD now -- user 2026-10-17: "replace it with left click"; was the Enter key)
         const Falcor::InputState &in = getInputState();
-        if (in.isKeyDown(Input::Key::Enter) || in.isKeyDown(Input::Key::KeypadEnter)) craftMake();
+        if (looking_ && !menuOpen_ && in.isMouseButtonDown(Input::MouseButton::Left)) craftMake();
     }
     const Vec3 up = normalize(cross(craftRight_, craftFlat_));   // the camera's up (or world up on a flat open)
     // the grid's glass is gone with it

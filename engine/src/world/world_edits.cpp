@@ -669,7 +669,7 @@ void World::decorateSwingTree(Solid &so) {
     so.msx = int16_t(pr->second.sx), so.msz = int16_t(pr->second.sz), so.vsy = int16_t(pr->second.sy);
 }
 
-uint32_t World::streamTreeMatBase(const Solid &so) {
+uint32_t World::streamTreeMatBase(const Solid &so) const {
     if (so.ownerChunk != kStreamTreeOwner || !streamTrees.baseModel) return 0u;
     const int kind = int(so.modelIndex), base = streamTrees.baseModel(kind);
     return base >= 0 && base < int(flyers_.size()) ? flyers_[size_t(base)].matBase : 0u;

@@ -441,6 +441,11 @@ void ForestApp::saveWorld() {
         std::snprintf(line, sizeof line, "c %.3f %.3f %.3f %d %d\n", c.wx, c.wz, double(c.y), c.turn, int(c.steak));
         t += line;
     }
+    // ...and the wheat grown from the seeds (an older build skips the line)
+    for (const Crop &c : crops_) {
+        std::snprintf(line, sizeof line, "h %.3f %.3f %.3f %d %d\n", c.wx, c.wz, double(c.y), c.model, c.turn);
+        t += line;
+    }
     if (t == worldSaved_) return;
     writeWhole(saveFile("voxelbit-world-" + mapName(opt_.clipDem) + ".txt"), t);
     worldSaved_ = std::move(t);
@@ -495,14 +500,23 @@ void ForestApp::loadWorld() {
                 c.steak = steak != 0;
                 if (int(campfires_.size()) < kCampfireSlots) campfires_.push_back(c), ++fires;
             }
+        } else if (ln.size() > 2 && ln[0] == 'h') {
+            Crop c;
+            float y = 0.0f;
+            if (std::sscanf(p, "h %lf %lf %f %d %d", &c.wx, &c.wz, &y, &c.model, &c.turn) == 5 && int(crops_.size()) < kCropSlots) {
+                c.y = y;
+                c.model = std::clamp(c.model, 0, kCropModels - 1), c.turn &= 3;
+                crops_.push_back(c);
+                cropDirty_ = true;
+            }
         }
     }
     const size_t cols = ground.size(), works = work.size();
     clip_.restoreEdits(std::move(ground));
     trees_.restoreWork(std::move(work));
     worldSaved_ = text;
-    std::printf("  world    as you left it: %zu dug columns, %zu worked trees / rocks / bushes / webs, %zu campfires (%s)\n", cols,
-                works, fires, path.c_str());
+    std::printf("  world    as you left it: %zu dug columns, %zu worked trees / rocks / bushes / webs, %zu campfires, %zu wheat (%s)\n",
+                cols, works, fires, crops_.size(), path.c_str());
 }
 
 void ForestApp::saveInventory() {

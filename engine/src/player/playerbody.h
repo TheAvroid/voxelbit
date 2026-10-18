@@ -531,6 +531,56 @@ class PlayerBody {
     }
 
   private:
+    // -- A BROWN LUMBERJACK BEARD (user 2026-10-17: "can you add a brown lumberjack beard to the red character in game?")
+    //    -- grown onto the worn edit in code, the user's head_torso.vox untouched. FOUND FROM THE FACE, not from fixed
+    //    cells: the two black eyes in the head band [z0, z1) (their row ey, the face one row in front of them at
+    //    ey - 1 -- the file faces -y, the nose standing out there), so it follows the head if the head is redrawn. The
+    //    chin and the jaw under the eyes turn brown, sideburns behind the eyes, and a beard grows down over the top of
+    //    the chest to a point: three free palette entries, a full beard's browns. Nothing when no two eyes are found.
+    static void addBeard(VoxModel *e, int z0, int z1) {
+        std::vector<std::array<int, 3>> eyes;
+        for (int z = std::max(0, z0); z < std::min(e->sz, z1); ++z)
+            for (int y = 0; y < e->sy; ++y)
+                for (int x = 0; x < e->sx; ++x)
+                    if (const uint8_t c = e->at(x, y, z)) {
+                        const auto &p = e->pal[size_t(c - 1)];
+                        if (p[0] < 24 && p[1] < 24 && p[2] < 24) eyes.push_back({x, y, z});
+                    }
+        if (eyes.size() != 2 || eyes[0][1] != eyes[1][1] || eyes[0][2] != eyes[1][2]) {
+            std::printf("  player   beard: no pair of eyes in the head (%zu dark voxels) -- none grown%c", eyes.size(), 10);
+            return;
+        }
+        // three palette entries no voxel of the file uses
+        bool used[256] = {};
+        for (uint8_t c : e->m) used[c] = true;
+        uint8_t ent[3] = {0, 0, 0};
+        int got = 0;
+        for (int i = 255; i >= 1 && got < 3; --i)
+            if (!used[i]) ent[got++] = uint8_t(i);
+        if (got < 3) return;
+        static const uint8_t kBrown[3][3] = {{104, 66, 38}, {88, 55, 31}, {120, 78, 45}};   // the beard, its shade, a lighter strand
+        for (int k = 0; k < 3; ++k) e->pal[size_t(ent[k] - 1)] = {kBrown[k][0], kBrown[k][1], kBrown[k][2], 255};
+        const int xa = std::min(eyes[0][0], eyes[1][0]), xb = std::max(eyes[0][0], eyes[1][0]);
+        const int ey = eyes[0][1], ez = eyes[0][2], fy = ey - 1, cx = (xa + xb) / 2;
+        auto in = [&](int x, int y, int z) { return x >= 0 && y >= 0 && z >= 0 && x < e->sx && y < e->sy && z < e->sz; };
+        auto at = [&](int x, int y, int z) -> uint8_t & { return e->m[size_t(x) + size_t(y) * e->sx + size_t(z) * e->sx * e->sy]; };
+        // paint: over the skin (onto a drawn voxel only); grow: into the air only
+        auto paint = [&](int x, int y, int z, int k) { if (in(x, y, z) && at(x, y, z)) at(x, y, z) = ent[k]; };
+        auto grow = [&](int x, int y, int z, int k) { if (in(x, y, z) && !at(x, y, z)) at(x, y, z) = ent[k]; };
+        // the jaw: the row under the eyes, from the face back to the eyes' row, brown
+        for (int x = xa; x <= xb; ++x)
+            for (int y = fy; y <= ey; ++y) paint(x, y, ez - 1, (x + y) % 3 == 0 ? 2 : 0);
+        // sideburns, behind each eye
+        paint(xa, ey + 1, ez, 1), paint(xb, ey + 1, ez, 1);
+        // ...the beard out in front of the jaw, full across
+        for (int x = xa; x <= xb; ++x) grow(x, fy, ez - 1, x == cx ? 0 : 1);
+        // ...hanging over the top of the chest, full, then to a point
+        for (int x = xa; x <= xb; ++x) grow(x, fy, ez - 2, x == cx ? 2 : 0);
+        grow(cx, fy, ez - 3, 1);
+        int n = 0;
+        for (const uint8_t c : e->m) n += c == ent[0] || c == ent[1] || c == ent[2];
+        std::printf("  player   beard: %d brown voxels under the eyes at row %d, height %d%c", n, ey, ez, 10);
+    }
     // -- THE HEAD AND TORSO, AS THE USER DREW THEM (user 2026-10-12: "can you create me a .vox file to edit the head" ->
     //    "let me edit the torso too from the editor. in the same file as the head") -----------------------------------
     // <dir>/edit/head_torso.vox (tools/player_edit.py writes it from the bake) and head_torso.txt: where its voxel
@@ -572,6 +622,8 @@ class PlayerBody {
                     regions.push_back({nm, {0, e.sx, 0, e.sy, b[4], b[5]}, false});
             }
         }
+        for (const Region &r : regions)
+            if (!r.box && r.name == "head") addBeard(&e, r.b[4], r.b[5]);
         const auto inBox = [&](int x, int y, int z) {
             for (const Region &r : regions)
                 if (r.box && x >= r.b[0] && x < r.b[1] && y >= r.b[2] && y < r.b[3] && z >= r.b[4] && z < r.b[5]) return true;

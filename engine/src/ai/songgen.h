@@ -200,7 +200,8 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
     //    included, and wholly of the night. Here: the songbird's frame at S 2.6 (the game draws its birds at about
     //    twice life), sitting up like a parrot, the head big and round on no neck, the tufts two short capsules.
     const bool owl = k == kGreatHornedOwl;
-    const float S = tou ? 2.0f : mac ? 2.0f : cock ? 1.7f : hum ? 0.78f : card ? 1.6f : owl ? 2.6f : 1.0f;   // the scale, about the feet
+    const float S = tou ? 2.0f : mac ? 2.0f : cock ? 1.7f : hum ? 0.78f : card ? 1.6f : owl ? 1.7f : 1.0f;   // the scale, about the feet
+    // (the owl 2.6 -> 1.7, user 2026-10-17: "redesign the owl, make it smaller" -- it stood 1.4 m, a real one 0.55)
     const float drop = flight ? 0.0f : perchDrop(k);                 // the hanging tail's room, metres
     // -- the grid ---------------------------------------------------------
     const float half = tou ? (flight ? 0.46f : 0.36f) * 2.3f
@@ -246,7 +247,7 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
     const CV ax = cnorm(CV{0.0f, -std::cos(tilt), std::sin(tilt)});   // toward the head
     const CV up = cnorm(ccross(CV{1.0f, 0.0f, 0.0f}, ax) * -1.0f);
     const float fat = k == kCardinal ? 1.05f : k == kPinkRobin ? 0.92f : tou ? 1.08f : mac ? 1.14f : cock ? 1.12f : hum ? 0.92f
-                    : owl ? 1.30f : 1.0f;
+                    : owl ? 1.22f : 1.0f;
     // A PARROT IS NARROW ACROSS (user 2026-10-02: "make that parrot skinnier on
     // the sides. its too fat"): the body, the folded wings' set and the head
     // drawn in side to side only -- the depth and the height are as they were.
@@ -255,7 +256,7 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
     const float sideK = par ? 0.72f : tou ? 0.62f : 1.0f, headSq = par ? 0.80f : tou ? 0.75f : 1.0f;
     const CV headC = owl ? bodyC + ax * 0.16f + up * 0.01f   // the owl's: down on its shoulders, no neck
                          : bodyC + ax * (par ? 0.17f : 0.15f) + up * (par ? 0.02f : 0.06f) + CV{0.0f, par && !flight ? -0.03f : 0.0f, 0.0f};
-    const float headR = k == kPinkRobin ? 0.078f : par ? 0.094f : owl ? 0.112f : 0.085f;
+    const float headR = k == kPinkRobin ? 0.078f : par ? 0.094f : owl ? 0.128f : 0.085f;   // (the owl's big round head)
     // the bill: along the facing, level
     const CV fwd{0.0f, -1.0f, 0.0f};
     const float billLen = k == kRobin ? 0.085f : k == kCardinal ? 0.06f : k == kBlueJay ? 0.07f : tou ? 0.22f : hum ? 0.26f
@@ -478,11 +479,13 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
                         if (owl) {
                             // THE FACIAL DISC: the front of the head rufous, ringed black; the crown and nape the
                             // body's mottle; the white throat under the bill (the eyes are drawn in, below)
+                            // (2026-10-17 redesign: the disc reaches further round and its rim is only the very
+                            //  edge, so at 10 cm the face reads as one pale round plate with a dark ring)
                             const float fr = -hr.y / headR;   // 1 at the face, -1 at the nape
                             const float rr = std::sqrt(hr.x * hr.x + hr.z * hr.z) / headR;
                             c = h < 0.5f ? main_[t] : back[t];
-                            if (fr > 0.25f) c = rr > 0.80f ? mask[t] : face[t];
-                            if (fr > 0.0f && hr.z < -headR * 0.45f && std::fabs(hr.x) < headR * 0.55f) c = white[t];
+                            if (fr > 0.05f) c = rr > 0.88f ? mask[t] : face[t];
+                            if (fr > 0.0f && hr.z < -headR * 0.55f && std::fabs(hr.x) < headR * 0.45f) c = white[t];
                         } else if (ed < 0.016f) c = eyeC[0];
                         else if (par) {
                             // THE BARE FACE: round the eye forward to the bill (a macaw's,
@@ -531,8 +534,10 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
                         }
                         if (owl) {
                             // mottled above; the pale underparts BARRED across in dark brown
+                            // (2026-10-17 redesign: FLECKED, not banded -- at 10 cm the bars were stripes three
+                            //  voxels deep that read as a belt; a dark fleck in one voxel of five reads as barring)
                             c = vert > 0.0f ? (h < 0.45f ? back[t] : main_[t]) : belly[t];
-                            if (vert <= 0.0f && std::fmod(std::fabs(along) * 28.0f + h * 0.4f, 2.0f) < 0.55f) c = bar[t];
+                            if (vert <= 0.0f && chash(x, y, z, 0x0771u) < 0.20f) c = bar[t];
                         }
                         if (tou) {
                             c = main_[t];
@@ -612,7 +617,8 @@ inline VoxModel bird(Kind k, bool flight, float flap, float yawRad, float vox, b
         // voxel's width off the middle; the short dark bill hooked down between and below them
         const uint8_t glowEye = add(kOwlEyeGlowRgb[0], kOwlEyeGlowRgb[1], kOwlEyeGlowRgb[2]);   // the spark's (see above)
         for (int e = -1; e <= 1; e += 2)
-            put(headC + CV{float(e) * headR * 0.42f, -headR * 0.86f, 0.018f}, glowEye, true);
+            put(headC + CV{float(e) * headR * 0.42f, -headR * 0.68f, 0.018f}, glowEye, true);   // (set INTO the disc --
+                                                                                                // at -0.86 it stood proud of the face and read as a yellow bill)
         line(bill0, bill1, billC[1], true);
         line(rump, rump + tailDir * tailLen, accent[1], false);
     } else if (par) {

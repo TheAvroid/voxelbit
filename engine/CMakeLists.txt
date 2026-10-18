@@ -801,7 +801,11 @@ if(EXISTS "${V2_STREAMLINE_DIR}/include/sl.h" AND
     # the one the engine was built against -- and this copy runs SECOND, so
     # Streamline's older one used to overwrite it silently. 2026-10-08: SDK
     # 310.9.1 (RR preset F) under Streamline 2.12's 310.7.
-    foreach(sldll sl.interposer sl.common sl.dlss sl.dlss_d sl.dlss_g sl.reflex sl.pcl
+    #
+    # NvLowLatencyVk IS REFLEX ON VULKAN (2026-10-17, frame generation under Proton): sl.common loads it
+    # from the plugin folder -- this one, never System32 -- and without it every Reflex call on --vulkan
+    # fails quietly. It reaches the driver through nvapi, which Proton's dxvk-nvapi provides.
+    foreach(sldll sl.interposer sl.common sl.dlss sl.dlss_d sl.dlss_g sl.reflex sl.pcl NvLowLatencyVk
                   nvngx_dlss nvngx_dlssd nvngx_dlssg)
         if(sldll STREQUAL "nvngx_dlssd" AND V2_DLSS_LIB)
             continue()

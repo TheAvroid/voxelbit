@@ -476,6 +476,9 @@ bool ForestApp::processInput(float dt) {
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
     tickCampfires();     // ...and the placed campfires' flames (ui/app_room.cpp)
+    tickCrops();         // ...and the seeds grown into wheat (ui/app_room.cpp)
+    tickEggs();          // ...and the hens' eggs hatching (ui/app_room.cpp)
+    tickHearts();        // ...and a couple's hearts rising (ui/app_room.cpp)
     tickNightEyes();     // ...and the life's eyes after dark (ui/app_room.cpp)
     tickCamPath();   // --cam-path owns the eye, after everything that moves the body
 
@@ -761,9 +764,9 @@ bool ForestApp::processInput(float dt) {
         } else {
             bulbArmed_ = true;
         }
-        // FOOD IS EATEN WITH THE LEFT BUTTON, not swung -- see the bite below.
-        const bool foodInHand = held_.holdingFood();
-        const bool swinging = !gunInHand && !bulbInHand && !foodInHand &&
+        // FOOD SWINGS TOO (user 2026-10-17: "let me hit with the raw steak or any hand held item. the seeds got it right") --
+        // it used to be eaten with the left button and so never swung; the bite is the right button's now (below)
+        const bool swinging = !gunInHand && !bulbInHand &&
             (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_ && !craftOpen_));   // (no swing over the showcase)
         // THE WIND-UP DOES THE FIRST BLOW'S HOMEWORK -- see
         // World::prepareCarve. Asked on the press, 250 ms before impact.
@@ -858,16 +861,12 @@ bool ForestApp::processInput(float dt) {
         // used to run and use the food up, and only then report "nothing
         // to gain"; now it does not start.
         const bool canEat = vitals_.hp < kVitHpMax || vitals_.food < kVitFoodMax;
-        // -- ...AND THE LEFT BUTTON, HELD, KEEPS EATING (user 2026-09-30:
-        //    "hold down left click to continously eat food until there are
-        //    no ill effects left") -- bite after bite while it is down, and
-        //    it stops by itself the moment health and hunger are both full
-        //    (canEat) or the stack runs out. The right button still takes
-        //    one bite a press, as it did.
-        const bool eatLmb = (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Left)) &&
-                            looking_ && !menuOpen_ && swingArmed_;   // not the click that took the mouse
+        // -- ...AND THE BUTTON, HELD, KEEPS EATING (user 2026-09-30: "hold down left click to continously eat food until
+        //    there are no ill effects left") -- bite after bite while it is down, and it stops by itself the moment health
+        //    and hunger are both full (canEat) or the stack runs out. THE RIGHT BUTTON ONLY since 2026-10-17: the left one
+        //    swings food like everything else in the hand (see `swinging` above).
         const int eatingTool = held_.selected();   // (asked BEFORE the swallow: the last of a pile moves the hand)
-        const bool swallowed = held_.wantEat((drawing || eatLmb) && canEat, simMs_);
+        const bool swallowed = held_.wantEat(drawing && canEat, simMs_);
         // THE CHEW GOES WITH THE BITE STARTING, not with it finishing --
         // see ToolSounds::eat. AFTER wantEat, because that is what raises
         // the edge; reading it first would play last frame's bite.
@@ -1567,8 +1566,8 @@ bool ForestApp::processInput(float dt) {
                                     ? uint8_t(kDebrisSoil)
                                     : uint8_t(kDebrisStone),
                                 lastSwing_.soft, simMs_,
-                                (lastSwing_.kind == Swing::Rock || lastSwing_.kind == Swing::Trunk)
-                                    ? world_.matBaseOf(lastSwing_.solid)
+                                (lastSwing_.kind == Swing::Rock || lastSwing_.kind == Swing::Trunk || lastSwing_.soft)
+                                    ? world_.matBaseOf(lastSwing_.solid)   // (a mushroom's cap: its own colours)
                                     : 0u);
                             // ...AND A MUSHROOM THAT CAME OFF THE GROUND
                             // STAYS ON IT. This is the body that was

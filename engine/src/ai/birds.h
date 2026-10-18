@@ -383,7 +383,8 @@ class Birds {
     // it is out past kOwlSwapM, so nothing changes under the player's eyes. `night` is set by the app.
     bool owls = false, night = false;
     static constexpr float kOwlSwapM = 30.0f;
-    static bool owlSlot(uint32_t i) { return hashU32(i * 2654435761u, 0x0771u) % 5u == 0u; }
+    // ...A TENTH since 2026-10-17 (user: "make the owls 50% more rare") -- was a fifth
+    static bool owlSlot(uint32_t i) { return hashU32(i * 2654435761u, 0x0771u) % 10u == 0u; }
     int onlySpecies_ = -1, onlySpecies2_ = -1, onlySpecies3_ = -1, onlySpecies4_ = -1;
     // the species in slot i (0 if none) -- see App::lifeKindAt
     int speciesAt(int i) const { return (i >= 0 && size_t(i) < birds_.size()) ? birds_[size_t(i)].species : 0; }

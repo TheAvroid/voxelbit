@@ -142,6 +142,12 @@ inline constexpr float kBeeAngryMul = 1.45f;
 // reaches the eye has nowhere left to fly and jitters on the spot; holding at
 // arm's length keeps it legible as a bee.
 inline constexpr float kBeeAngryHoldM = 0.75f;
+// ...AND NOW THE RAGE HAS SOMEWHERE TO LAND (user 2026-10-17: "import the hostile bee mechanc from v1.6? its not
+// present in v1.7"): the player has health now, so an angry bee that reaches your face STINGS -- once, for
+// kBeeStingDmg on the 20-point scale (half a heart), and then it goes home, as a bee that has stung is done.
+// A whole swarm is a few hearts: a reason to leave hives alone, not a death sentence for one swing.
+inline constexpr float kBeeStingM = 0.9f;   // (a little past kBeeAngryHoldM, where it holds station)
+inline constexpr int kBeeStingDmg = 1;
 inline constexpr float kBeeEase = 3.5f;      // how sharply it comes onto a new bearing
 inline constexpr float kBeeDownM = 1.2f;     // BEE_DOWN: it SETTLES onto a bloom, never snaps
 
@@ -299,10 +305,13 @@ class Bees {
             if (dx * dx + dy * dy + dz * dz > r2) continue;
             b.mode = kAngry;
             b.angryTo = clock_ + kBeeAngrySec;
+            b.stung = false;   // (its one sting, this time -- see kBeeStingM)
             ++woke;
         }
         return woke;
     }
+    // THE STINGS ON THE LAST update(), each kBeeStingDmg -- the app spends them (Vitals::hurt), as it does a bite
+    int stingsThisTick() const { return stings_; }
     // ...and how many are on the warpath right now, for the test.
     int angryCount() const {
         int n = 0;
@@ -343,6 +352,7 @@ class Bees {
         int mode = kWander;
         // When the anger runs out, on the same clock everything else here uses.
         float angryTo = 0.0f;
+        bool stung = false;   // this anger's one sting is spent -- see kBeeStingM
         // ITS HIVE, by position rather than by index: the gather is rebuilt
         // twice a second and an index into it would name a different hive the
         // moment one drops out of range. Same trap the perched birds' stale
@@ -490,6 +500,7 @@ class Bees {
     float hx_ = 0.1f, hy_ = 0.1f, hz_ = 0.1f;
     float clock_ = 0.0f;
     long modeTicks_[kModeCount] = {0, 0, 0, 0, 0, 0};
+    int stings_ = 0;   // this update's -- see stingsThisTick
     // Where the player was on the last update, so an angry bee has something to
     // fly at. Stored rather than threaded through step(): the other five modes
     // fly at fixed points and have never needed it.

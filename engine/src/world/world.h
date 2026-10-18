@@ -488,7 +488,9 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 425;   // + 8 cows, the tropics' (2026-10-04)
+constexpr int kMarchSlots = 454;   // + 12 hens grown from chicks, + 16 chicks out of eggs -- the farm; + 1, the deer
+                                   //   as couples (8 + 8 pine, 6 + 6 birch) -- 2026-10-17
+// was: constexpr int kMarchSlots = 425;   // + 8 cows, the tropics' (2026-10-04)
 // was: constexpr int kMarchSlots = 417;   // + 6 raccoons, the green woods' (2026-10-04)
 // was: constexpr int kMarchSlots = 411;   // + 8 roosters, one to a flock (2026-10-04)
 // was: constexpr int kMarchSlots = 403;   // + 12 chickens, the tropics' (2026-10-04)
@@ -671,11 +673,21 @@ inline constexpr uint8_t kNightEyeGreenRgb[3] = {70, 255, 120};   // its reserve
 // all, after the night eyes, so nothing before them moves.
 constexpr int kSpiderMax = 16;
 constexpr int kSpiderSlots = 2 * kSpiderMax;
+// THE WHEAT THE SEEDS GROW INTO (user 2026-10-17: "have the seeds grow into wheat after 60 seconds") -- one plant a seed,
+// three a bed, the oldest gone when they are all used. Last of all, after the spiders, so nothing before them moves.
+// See ForestApp::tickCrops.
+constexpr int kCropSlots = 96;
+// THE HENS' EGGS (user 2026-10-17: "program the chickens to lay eggs, then after 60 seconds the eggs hatch into chicks")
+// -- one a slot, the oldest gone when they are all used. Last of all, after the crops. See ForestApp::tickEggs.
+constexpr int kEggSlots = 32;
+// A COUPLE'S HEARTS (user 2026-10-17: "when they are close together, create a procediral generated hearts out of
+// voxels") -- rising over a buck and his doe. Last of all, after the eggs. See ForestApp::tickHearts.
+constexpr int kHeartSlots = 16;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
-                                kCampfireSlots + kNightEyeSlots + kSpiderSlots;
+                                kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots + kEggSlots + kHeartSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -693,6 +705,9 @@ constexpr int kTrophySlot0 = kPlayerBodySlot0 + kPlayerBodySlots;
 constexpr int kCampfireSlot0 = kTrophySlot0 + kTrophySlots;
 constexpr int kNightEyeSlot0 = kCampfireSlot0 + kCampfireSlots;
 constexpr int kSpiderSlot0 = kNightEyeSlot0 + kNightEyeSlots;
+constexpr int kCropSlot0 = kSpiderSlot0 + kSpiderSlots;
+constexpr int kEggSlot0 = kCropSlot0 + kCropSlots;
+constexpr int kHeartSlot0 = kEggSlot0 + kEggSlots;
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
 
@@ -5399,6 +5414,34 @@ class World {
             debris_[p].bornMs == shatterRetireBorn_)
             retireDebris(ph, p);
     }
+    // -- A SECOND REVEAL INSIDE THE FIRST ONE'S HOLD (user 2026-10-17: "it falls and breaks, but theres one left
+    //    behind" / "the tree is lying down") ---------------------------------------------------------------------
+    // shatterRetire_ holds ONE parent for kShatterHoldFrames, and the one-tree-at-a-time latch (shatterParent_) is let
+    // go AT the reveal -- so a small body waiting its turn (a stump, a little tree, a chopped log: a partition of ~15 ms
+    // and a one-frame drain) could be revealed inside those three frames, and revealShatter overwrote shatterRetire_:
+    // the first tree was never retired and lay there WHOLE beside its own pieces, for good (and its stump, waiting on
+    // that body, never came away). The earlier parent now moves here with the frames it had left, and is retired on
+    // its own clock.
+    struct RetireLater {
+        int slot = -1;
+        double born = 0.0;
+        int hold = 0;
+    };
+    std::vector<RetireLater> retireLater_;
+    void retireLaterTick(Physics &ph) {
+        for (size_t k = 0; k < retireLater_.size();) {
+            RetireLater &r = retireLater_[k];
+            if (--r.hold > 0) { ++k; continue; }
+            if (r.slot >= 0 && r.slot < kDebrisInstances && debris_[r.slot].live && debris_[r.slot].bornMs == r.born)
+                retireDebris(ph, r.slot);
+            retireLater_.erase(retireLater_.begin() + std::ptrdiff_t(k));
+        }
+    }
+    // ...AND A WATCH for any felled body still lying WHOLE well past its break (kBreakAfterMs + 15 s): one line in the
+    // log each, so another way of being left behind shows itself the next time it happens
+    std::vector<std::pair<int, double>> lyingWarned_;
+    double lyingWatchMs_ = 0.0;
+    void lyingWholeWatch(double nowMs);
 
     // Where the model load's seconds go -- see --load-trace and reportLoad().
     double loadMeshMs_ = 0.0, loadBlasMs_ = 0.0, loadUploadMs_ = 0.0, loadSideMs_ = 0.0;
@@ -7741,7 +7784,7 @@ class World {
     // lands on a leaf or a bough and not only on the trunk column -- for wideWalkWorld; the walk and the windows keep the
     // column (user 2026-10-13: "this tree for example could not be hit with the fist")
     void decorateSwingTree(Solid &so);
-    uint32_t streamTreeMatBase(const Solid &so);
+    uint32_t streamTreeMatBase(const Solid &so) const;
     // A FLYER MODEL'S MESH, REPLACED IN PLACE: a clone wears its base's colour table (matBase, no
     // private entries of its own -- the base lays them); a replaced mesh's triangles and structure
     // are handed back kFlyerReleaseFrames later, as releaseFlyerModel's are
@@ -12310,8 +12353,12 @@ private:
     // The colour table a model's ids mean -- 0 for the shared one. See the
     // note in spawnDebris.
 public:
+    // ...AND THE STREAMED WOOD'S (user 2026-10-17: "when I knocked down a red mushroom it turned purple"): a streamed
+    // tree, bush or mushroom has no modelKind -- its table is its kind's model's (streamTreeMatBase). Without it a cap cut
+    // free fell as a body on table 0 and read its private ids in the WOOD's table: purple.
     uint32_t matBaseOf(const Solid &s) const {
-        return s.modelKind >= 0 ? templateFor(s.modelKind, s.modelIndex).matBase : 0u;
+        if (s.modelKind >= 0) return templateFor(s.modelKind, s.modelIndex).matBase;
+        return s.ownerChunk == kStreamTreeOwner ? streamTreeMatBase(s) : 0u;
     }
 private:
     const ModelTemplate &templateFor(int kind, int index) const {

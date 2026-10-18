@@ -599,6 +599,7 @@ size_t ClipGround::plant(const Vec3 &p, int radiusVox, bool keep) {
     for (int k = 1; k <= 3; ++k) {
         const uint64_t key = bed[(bed.size() * size_t(k)) / 4u % bed.size()];
         (*m)[key] = ((*m)[key] & ~(3 << kEditSeedShift)) | (k << kEditSeedShift);
+        sown_.push_back({key, tillClockS()});   // (its clock to wheat -- growSeeds)
         if (k == 1)   // (the bed's one seed owed back if it grows over)
             for (TillRec &tr : tills_)
                 if (tr.key == key) tr.owed = true;
@@ -638,6 +639,29 @@ void ClipGround::tillRevert(std::vector<Vec3> *seedsBack, std::vector<uint64_t> 
     if (back) publishEdits(m, i0, j0, i1, j1);
 }
 
+void ClipGround::growSeeds(std::vector<Vec3> *grown, bool all) {
+    if (sown_.empty() || !editsMain_) return;
+    const double now = tillClockS();
+    if (!all && sown_.front().t + kGrowSec > now) return;
+    const int64_t oi = std::llround(originX / kCell0), oj = std::llround(originZ / kCell0);
+    std::shared_ptr<EditMap> m;
+    int64_t i0 = INT64_MAX, j0 = INT64_MAX, i1 = INT64_MIN, j1 = INT64_MIN;
+    size_t n = 0;
+    while (n < sown_.size() && (all || sown_[n].t + kGrowSec <= now)) {
+        const SownRec r = sown_[n++];
+        const auto was = editsMain_->find(r.key);
+        // (grown back over since, or dug: the seed is not there to grow)
+        if (was == editsMain_->end() || !(was->second & kEditTilled) || !((was->second >> kEditSeedShift) & 3)) continue;
+        if (!m) m = std::make_shared<EditMap>(*editsMain_);
+        (*m)[r.key] &= ~(3 << kEditSeedShift);   // the seed leaves the bed; the bed stays turned
+        const int64_t ci = int64_t(int32_t(uint32_t(r.key >> 32))), cj = int64_t(int32_t(uint32_t(r.key)));
+        if (grown) grown->push_back(Vec3(float(double(ci - oi) + 0.5) * kCell0, 0.0f, float(double(cj - oj) + 0.5) * kCell0));
+        i0 = std::min(i0, ci), j0 = std::min(j0, cj), i1 = std::max(i1, ci + 1), j1 = std::max(j1, cj + 1);
+    }
+    sown_.erase(sown_.begin(), sown_.begin() + std::ptrdiff_t(n));
+    if (m) publishEdits(m, i0, j0, i1, j1);
+}
+
 bool ClipGround::tilledAt(float x, float z) const {
     if (!ok || !editsMain_) return false;
     const int64_t ci = int64_t(std::floor(x / kCell0)) + std::llround(originX / kCell0);
@@ -650,12 +674,15 @@ void ClipGround::restoreEdits(EditMap &&em) {
     if (em.empty()) return;
     auto m = std::make_shared<EditMap>(std::move(em));
     std::set<std::pair<int64_t, int64_t>> tiles;   // 256-column tiles touched
-    // (turned, unsown earth from the last session grows back kTillSec after this one starts; sown stays)
+    // (turned, unsown earth from the last session grows back kTillSec after this one starts; sown stays -- and its seeds
+    // grow into wheat kGrowSec after this one starts)
     for (const auto &kv : *m)
         if ((kv.second & kEditTilled) && !((kv.second >> kEditSeedShift) & 3)) {
             TillRec r;
             r.key = kv.first, r.t = tillClockS();
             tills_.push_back(r);
+        } else if ((kv.second & kEditTilled) && ((kv.second >> kEditSeedShift) & 3)) {
+            sown_.push_back({kv.first, tillClockS()});
         }
     for (const auto &kv : *m) {
         const int64_t ci = int64_t(int32_t(uint32_t(kv.first >> 32))), cj = int64_t(int32_t(uint32_t(kv.first)));

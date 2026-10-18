@@ -845,7 +845,8 @@ bool HeldItem::update(float dt, bool swingHeld, float bobAmp, bool drawHeld,
         if (shown) swapT0_ = nowMs_;
     }
 
-    if (swingHeld && shown && !holdingBow() && nowMs_ - swingStart_ >= double(kSwingMs)) {
+    // (the bow swings too while it is not drawn -- user 2026-10-17: "let me hit with ... any hand held item")
+    if (swingHeld && shown && (!holdingBow() || (!drawing_ && !loosed_)) && nowMs_ - swingStart_ >= double(kSwingMs)) {
         swingStart_ = nowMs_;
         impactAt_ = nowMs_ + double(kImpactMs);
     }

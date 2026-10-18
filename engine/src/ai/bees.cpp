@@ -46,6 +46,7 @@ void Bees::update(float dt, const Vec3 &player, const std::vector<Vec3> &hives,
     solids_ = solids;
     clock_ += dt;
     player_ = player;   // for kAngry, which is the one mode that chases
+    stings_ = 0;
     recycle(hives, dt);
     // A bee's hive is recycled when it leaves the app's gather, and that
     // gather is a BOX -- see the disc note in fill() -- so a hive can stay
@@ -146,6 +147,14 @@ void Bees::step(Bee *b, uint32_t i, float dt, const std::vector<Vec3> &blooms) {
             }
             const float dx = player_.x - b->x, dy = player_.y - b->y, dz = player_.z - b->z;
             const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+            // AT YOUR FACE IT STINGS, once, and goes home -- see kBeeStingM
+            if (!b->stung && d <= kBeeStingM) {
+                b->stung = true;
+                ++stings_;
+                b->mode = kToHive;
+                b->until = clock_ + kBeeHiveSec;
+                break;
+            }
             if (d <= kBeeAngryHoldM) break;   // at the face; hold station
             // THROUGH THE VELOCITY, NOT STRAIGHT ONTO THE POSITION. A
             // bee has no `th` -- publish derives its heading from vx/vz
