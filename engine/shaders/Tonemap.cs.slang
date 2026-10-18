@@ -76,6 +76,10 @@ cbuffer gTextCB
     // like the words, gGlassCount of them; zero outside that menu.
     V2Glass gGlass[kGlassBoxes];
     uint gGlassCount;
+    // WHICH OF THE PACKED WORDS ARE A 3D MENU'S (user 2026-10-18: "make it where that the 3D menus show at all times?
+    // that the environments cant block it"): bit s set -- gText[s] is drawn whatever the scene has in front of it.
+    // The rest (a dropped stack's count, cinema's names) stay behind what stands nearer. The host sets it.
+    uint gTextOnTop;
     // THE 3D SETTINGS' KEYBIND LIST (2026-10-07) -- kKeyRowsMax lines of kKeyRowChars
     // characters, a byte each in keybinds.h's kKeyCharset order, built by the host
     // every frame the menu is open (rebinding changes it). See keyText.
@@ -470,9 +474,13 @@ float3 bodyFlare(float2 fc, float2 dim, float3 bodyDir, float bodyCosR, float st
 
     // TWO WEIGHTS, not one: with the doubling gone the sun-centred stack has to
     // carry alone what eight discs used to, so it takes the larger share.
+    // NO BUBBLES (user 2026-10-18: "remove the lens flare bubbles from the game"): the ghost train along the axis
+    // (ghw -- the four tinted discs strung across the view from the sun) weighs nothing now; the glare stacked on the
+    // sun itself (sgw) is kept, so looking at the sun still dazzles.
+    constexpr float kGhostW = 0.0f;   // was 0.16
     float3 add = float3(0.0f);
     for (int i = 0; i < 4; ++i)
-        add += TINT[i] * (ghw[i] * 0.16f + sgw[i] * 0.24f);
+        add += TINT[i] * (ghw[i] * kGhostW + sgw[i] * 0.24f);
     return add * sv * dayK * strength;
 }
 
@@ -559,7 +567,11 @@ float domeCover(float3 d, float sceneDist)
             for (int k = 0; k < 20; ++k)
             {
                 const float dd = dot(q, V[F[3 * k]] + V[F[3 * k + 1]] + V[F[3 * k + 2]]);
-                if (dd > fd) fd = dd, fk = k;
+                if (dd > fd)
+                {
+                    fd = dd;   // (not a comma: Slang's E41024)
+                    fk = k;
+                }
             }
         }
         for (int k = fk; k <= fk; ++k)
@@ -866,11 +878,14 @@ float textCover(int2 pix, float sceneZ, out float3 tint)
     const float2 c = float2(pix) + 0.5f;
     const float3 d0 = textRay(c);
     const float fz = max(1e-4f, dot(d0, gCamFwd));
-    const float tMax = sceneZ / fz;   // the scene's distance along this ray
+    const float tScene = sceneZ / fz;   // the scene's distance along this ray
     float cover = 0.0f;
     for (int s = 0; s < int(gTextCount); ++s)
     {
         const V2Holo hg = gText[s];
+        // a menu's words are in front of everything (gTextOnTop)
+        const bool onTop = ((gTextOnTop >> uint(s)) & 1u) != 0u;
+        const float tMax = onTop ? 1e30f : tScene;
         if (hg.pad0 > 1.5f && hg.pad0 < 2.5f)
         {
             float vh = 0.0f;
@@ -880,7 +895,7 @@ float textCover(int2 pix, float sceneZ, out float3 tint)
             {
                 const float2 o = float2((q & 1) != 0 ? 0.25f : -0.25f, (q & 2) != 0 ? 0.25f : -0.25f);
                 const float3 dq = textRay(c + o);
-                if (voxelCell(hg, dq, sceneZ / max(1e-4f, dot(dq, gCamFwd)), cq))
+                if (voxelCell(hg, dq, onTop ? 1e30f : sceneZ / max(1e-4f, dot(dq, gCamFwd)), cq))
                 {
                     vh += 0.25f;
                     vc += cq;
@@ -1123,7 +1138,9 @@ void main(uint3 tid: SV_DispatchThreadID)
         {
             const float3 d = textRay(float2(tid.xy) + 0.5f);
             float3 gt, gf;
-            const float ga = glassCover(d, sceneZ / max(1e-4f, dot(d, gCamFwd)), gt, gf);
+            // (ALL the glass is a 3D menu's -- the settings' runs and the crafting grid's cells -- so nothing the
+            //  scene has in front of it hides it: user 2026-10-18, "the environments cant block it")
+            const float ga = glassCover(d, 1e30f, gt, gf);
             if (ga > 0.0f)
                 c = lerp(c * gf, gt, ga);   // (gf: the gold glass's tint of what is behind it -- 1 for the grey)
         }

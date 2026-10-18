@@ -456,7 +456,8 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         (havePrev_ && heldPrevShown_ && heldShown_ && heldWhich_ == heldPrevWhich_) ? 1 : 0;
     // the same flag the world's held instance is shown by (app_frame handDrawn): with
     // nothing in the hand the camera's MASK_HELD trace cannot find anything, so it is skipped
-    p.heldOn = (heldShown_ || offHandOn) ? 1 : 0;
+    // ...AND WHILE A 3D MENU IS UP (World::uiSlot: its pieces carry MASK_HELD so nothing in the world hides them)
+    p.heldOn = (heldShown_ || offHandOn || (world_ && world_->uiShown())) ? 1 : 0;
     p.heldPrev0 = float4(heldPrev_[0], heldPrev_[1], heldPrev_[2], heldPrev_[9]);
     p.heldPrev1 = float4(heldPrev_[3], heldPrev_[4], heldPrev_[5], heldPrev_[10]);
     p.heldPrev2 = float4(heldPrev_[6], heldPrev_[7], heldPrev_[8], heldPrev_[11]);
@@ -1171,12 +1172,21 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     // depth mapping that lets the scene hide them. See gTextCB in Tonemap.cs.slang.
     // LIVE SLOTS PACKED TO THE FRONT, and their count: the shader loops over those
     // only, so a frame with no word costs the tone map one compare a pixel
+    // ...AND WHICH OF THEM ARE A 3D MENU'S (user 2026-10-18: the menus are never hidden by the world): every slot but
+    // a dropped stack's plain count (kHoloDrop0.., which the settings borrow for their switch strip and keybind list --
+    // pad0 > 1.5 there) and cinema's names over the animal it follows
     V2Holo live[kHoloSlots] = {};
-    uint32_t nLive = 0;
+    uint32_t nLive = 0, onTop = 0;
     for (int i = 0; i < kHoloSlots; ++i)
-        if (holo[i].cell > 0.0f && holo[i].count > 0u) live[nLive++] = holo[i];
+        if (holo[i].cell > 0.0f && holo[i].count > 0u) {
+            const bool dropWord = i >= kHoloDrop0 && i < kHoloDrop0 + kHoloDrops && holo[i].pad0 < 1.5f;
+            const bool cineName = i >= kHoloName0 && i < kHoloName0 + kHoloNames;
+            if (!dropWord && !cineName) onTop |= 1u << nLive;
+            live[nLive++] = holo[i];
+        }
     var["gTextCB"]["gText"].setBlob(live, sizeof(live));
     var["gTextCB"]["gTextCount"] = nLive;
+    var["gTextCB"]["gTextOnTop"] = onTop;
     V2Glass liveGlass[kGlassBoxes] = {};
     uint32_t nGlass = 0;
     for (int i = 0; i < kGlassBoxes; ++i)

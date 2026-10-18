@@ -3991,7 +3991,11 @@ class EditStore {
 // IS THIS MATERIAL STONE -- the question a pick asks before it bites.
 // BEDROCK is deliberately NOT stone here: it is the floor of the world and
 // nothing is meant to get through it. See mat::BEDROCK.
-inline bool isStoneMat(uint8_t m) { return m == mat::ROCK; }
+// ...AND THE STONE RAMP IS STONE (user 2026-10-18: "identify the stone in the terrain and let the pickaxe take chunks
+// out of it"): the streamed ground (clipSpoil) writes its rock as STONE_0 -- the ramp the device shades mat::ROCK over
+// -- and this answered ROCK alone, so on the Tahoe map no ground was ever stone to the pick (the hand took it only
+// because the hand takes everything).
+inline bool isStoneMat(uint8_t m) { return m == mat::ROCK || (m >= mat::STONE_0 && m < mat::STONE_0 + mat::STONE_COUNT); }
 
 // IS THIS MATERIAL SOIL -- the question a shovel asks before it bites.
 //
@@ -4065,6 +4069,15 @@ inline bool isSoilMat(uint8_t m) {
     return m == mat::DIRT || m == mat::MOSS || m == mat::SILT || m == mat::TILLED ||
            isSand(m) || isSeed(m) || isGrass(m) || isBGrass(m) || isSoil(m) ||
            isLitter(m) || isGround(m) || isSnow(m) || isIce(m);
+}
+
+// WHAT THE PICK BREAKS IN THE TERRAIN (user 2026-10-18: "anything in the terrain that is not dirt/grass. let the pick
+// take chunks out of it"): the stone, and every hard or granular ground that is not dirt or grass -- the imagery's
+// decomposed granite (GROUND), sand, snow and ice (the shovel keeps those too). Not the dirt, soil, litter, moss, silt,
+// tilled or sown earth, nor the grass. Never BEDROCK, the world's floor.
+inline bool pickTakesMat(uint8_t m) {
+    if (m == mat::AIR || m == mat::BEDROCK) return false;
+    return isStoneMat(m) || isGround(m) || isSand(m) || isSnow(m) || isIce(m);
 }
 
 // ---------------------------------------------------------------------------

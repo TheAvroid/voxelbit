@@ -1288,6 +1288,8 @@ inline constexpr float kBearHuntSpeedMul = kBearChaseSpeedMul * 1.25f;
 // moose should also run away. but if the player is close enough, have the moose hunt down the player"): inside this
 // it comes for you, struck or not; struck or shot at from further off, it runs
 inline constexpr float kMooseHuntM = 12.0f;
+// A WOLF HUNTING YOU RUNS A QUARTER SLOWER (user 2026-10-18) -- 9.8 -> 7.35 m/s, its legs with it
+inline constexpr float kWolfHuntSpeedMul = 0.75f;
 // ...AND A HIT ONE HUNTS YOU THIS FAR (user 2026-10-13: "the moose should hunt the player") -- a rifle shot is from well
 // past the bear's kBearChaseM, so 45 m let it stand down the moment it was roused
 inline constexpr float kMooseChaseM = 200.0f;
@@ -3876,7 +3878,8 @@ class Bunnies {
             const float flank = hx + kMarchBiteM * 0.6f;
             if ((mouthD2 < jaw * jaw || bx * bx + bz * bz < flank * flank) &&
                 fabsf(player.y - s->y) < kMarchBiteRiseM) {
-                s->biteAt = clock_ + kMarchBiteCool;
+                // (a wolf bites a quarter slower -- user 2026-10-18: "make the wolves attack speed 25% slower")
+                s->biteAt = clock_ + (s->kind == kMarchWolf ? kMarchBiteCool / 0.75f : kMarchBiteCool);
                 // THE WORST ONE THIS FRAME, not the sum: standing in a nest
                 // must cost a bite, not four of them at once. maxi rather than
                 // an assignment so a scorpion cannot overwrite a cobra.
@@ -4398,6 +4401,12 @@ class Bunnies {
                 playK *= kBearChaseSpeedMul;
             else if (herdOf(s->kind) == 1 && (s->flee || s->hurry))   // (the deer -- see herdOf)
                 playK *= kDeerFleeSpeedMul;
+            // A WOLF COMING FOR YOU, A QUARTER SLOWER (user 2026-10-18: "make the wolfs 25% slower when attacking the
+            // player"): a hunting pack's or a provoked wolf's charge -- the same test the bite makes (huntsYou ||
+            // angry) -- on the pace and the legs; a wolf running AWAY keeps its 9.8
+            else if (s->kind == kMarchWolf && (s->flee || s->hurry) &&
+                     (packHunts(s->kind, s->cx, s->cz) || s->angryUntil > clock_) && !gLifeIgnoresPlayer)
+                playK *= kWolfHuntSpeedMul;
             s->spd += ((resting ? 0.0f : ((s->flee || s->hurry) ? fleeSpeed_[s->kind] * playK : speed_[s->kind]) * align) - s->spd) * k;
             s->fps += ((resting ? (turnStep ? 0.6f * fps_[s->kind] : 0.0f)
                                 : maxf((s->flee ? fleeFps_[s->kind] * playK : fps_[s->kind]) * align,

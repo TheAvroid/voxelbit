@@ -67,7 +67,8 @@ inline constexpr int kVitDmgPerPoint = 4;
 // ONE POINT OF A FIVE-POINT BAR, at half pace -- v1's own arithmetic,
 // 4.0 x 4 x 2. ...AND TWICE THAT NOW (user 2026-10-13: "double the amount of time it takes to get hungry"): every
 // charge -- a step, a jump, a swing -- buys half the hunger it did.
-inline constexpr float kExhStep = 64.0f;
+// ...AND HALF AGAIN (user 2026-10-18: "make the hunger speed twice as slow as it is now"): 64 -> 128
+inline constexpr float kExhStep = 128.0f;
 
 // Per METRE travelled.
 inline constexpr float kExhWalk = 0.0f;
@@ -251,6 +252,31 @@ struct Vitals {
         // player two points from dying cannot be looking at a clear screen, so
         // there is no hidden counter to reconcile against a visible bar.
         if (hp <= 0 && !deathWhy) deathWhy = why ? why : "you died";
+    }
+
+    // ---- A HARD LANDING (user 2026-10-18: "add realistic fall damage to the player ... the higher they fall, the
+    // more damage they take") ----
+    //
+    // ...MINECRAFT'S, EXACTLY (user 2026-10-18: "can you make the fall damage the same as minecrafts height fall
+    // damages?"): damage = ceil(fall distance - 3) on its 20-point scale, a block being a metre, the distance
+    // measured from the top of the arc as Minecraft's fallDistance is. ROUNDED DOWN onto the five-point bar, not
+    // through hurt's round-up (user, same hour: "the current fall damage is way too short"): the bar loses the
+    // share of itself Minecraft's 20 hp would, in whole points -- so 7 m is the first point (4 of 20), then 11 m
+    // two, 15 m three, 19 m four, and 23 m the whole bar, exactly Minecraft's lethal fall; under 7 m costs nothing
+    // (Minecraft's under-two-hearts scrape). BYPASS: a landing charges no hunger (the note on hurt lists falling
+    // among the unblockable ones). The drop is measured by Player (lastFallM), which already leaves out water and
+    // anything a mushroom threw (Minecraft's slime block). (Was 2026-10-18 morning: free to 4 m, a point per 3 m.)
+    static constexpr float kVitFallSafeM = 3.0f;
+    static int fallDamage(float dropM) {   // Minecraft's, on its 20-point scale
+        if (!(dropM > kVitFallSafeM)) return 0;
+        return int(std::ceil(dropM - kVitFallSafeM));
+    }
+    // ...STRETCHED HALF AGAIN (user 2026-10-18: "increase the fall damage distance by 50%"): every height above
+    // reads 1.5x -- the first point at 10.5 m (was 7), then 16.5, 22.5, 28.5, and 34.5 m kills (was 23)
+    static constexpr float kVitFallStretch = 1.5f;
+    void fall(float dropM) {
+        const int points = mini(kVitHpMax, fallDamage(dropM / kVitFallStretch) / kVitDmgPerPoint);   // whole points, rounded down
+        if (points > 0) hurt(points * kVitDmgPerPoint, "you hit the ground too hard", true);
     }
 
     // ONE BITE, ONE POINT OF EACH. The refusal is "there is nothing to gain",

@@ -3736,6 +3736,27 @@ class World {
     void setFlyerInstance(int slot, int model, const float *m, float tx, float ty, float tz,
                           const float *flap, bool show, const float *spin = nullptr,
                           const float *anchor = nullptr, bool zSweep = false);
+    // THE 3D MENUS' FLYER SLOTS (user 2026-10-18: nothing in the world may block them): the ESC menu's buttons, the
+    // settings' sliders and switches (and the loading bar on the first row), the crafting grid's voxels and item, and
+    // the discovery's trophy. setFlyerInstance gives them kMaskHeld -- see the note there.
+    static bool uiSlot(int slot) {
+        return (slot >= kButtonSlot0 && slot < kButtonSlot0 + kButtonSlots) ||
+               (slot >= kSliderSlot0 && slot < kCraftVoxSlot0 + kCraftVoxSlots) ||
+               (slot >= kTrophySlot0 && slot < kTrophySlot0 + kTrophySlots);
+    }
+    // ...and whether any of them is drawn now: the tracer runs the camera's held trace for them (Tracer heldOn)
+    bool uiShown() const {
+        if (flyerBase_ < 0) return false;
+        for (int s : {kButtonSlot0, kSliderSlot0, kTrophySlot0}) {
+            const int n = s == kButtonSlot0 ? kButtonSlots
+                        : s == kSliderSlot0 ? kCraftVoxSlot0 + kCraftVoxSlots - kSliderSlot0 : kTrophySlots;
+            for (int i = 0; i < n; ++i) {
+                const size_t idx = size_t(flyerBase_ + s + i);
+                if (idx < instanceDescs_.size() && instanceDescs_[idx].instanceMask != 0) return true;
+            }
+        }
+        return false;
+    }
 
     // -----------------------------------------------------------------------
     // WHERE A DRAWN FLYER IS AND HOW BIG IT IS.
@@ -4560,6 +4581,12 @@ class World {
     int debrisBody(int slot) const {
         return (slot < 0 || slot >= kDebrisInstances) ? -1 : debris_[slot].phys;
     }
+    // (a test's read -- /stonego report) the piece's window, -1 none; its half-size, the largest axis
+    int debrisWindow(int slot) const { return (slot < 0 || slot >= kDebrisInstances) ? -1 : debris_[slot].window; }
+    float debrisHalfM(int slot) const {
+        return (slot < 0 || slot >= kDebrisInstances) ? 0.0f
+                                                      : maxf(debris_[slot].halfM[0], maxf(debris_[slot].halfM[1], debris_[slot].halfM[2]));
+    }
 
     bool debrisPose(int slot, Vec3 *p, float *quat) const {
         if (slot < 0 || slot >= kDebrisInstances || !debris_[slot].live) return false;
@@ -4935,6 +4962,7 @@ class World {
         double bornMs = 0.0;
         bool absorbNow = false;   // see Debris::absorbNow
         bool wheat = false;       // see Debris::wheat
+        bool asFoliage = false;   // see Debris::asFoliage
         // -- WHAT THE PARENT WAS, WHICH THE PIECES INHERIT -------------
         //
         // (user 2026-09-20, the FOURTH report: "the wheat still doesnt break
@@ -5026,6 +5054,7 @@ class World {
         uint8_t takesAs = 0;
         bool absorbNow = false;
         bool wheat = false;   // see Debris::wheat
+        bool asFoliage = false;   // see Debris::asFoliage
     };
 
     struct ShatterDone {
@@ -5047,6 +5076,7 @@ class World {
         uint8_t takesAs = 0;
         bool absorbNow = false;
         bool wheat = false;   // see Debris::wheat
+        bool asFoliage = false;   // see Debris::asFoliage
     };
 
     // ONE THREAD, ONE JOB AT A TIME -- the same shape as Remesher, and for the
@@ -5870,6 +5900,12 @@ class World {
         if (slot < 0 || slot >= kDebrisInstances) return;
         debris_[slot].wheat = true;
         // ...AND IT COMES APART ON THE CLICK: no felled tree's five seconds lying whole first (a stump's rule, breakNow)
+        debris_[slot].breakNow = true;
+    }
+    // ...and Debris::asFoliage the same way (a broken lily pad, user 2026-10-18: "let the lillypads be broken and absorbed")
+    void markFoliage(int slot) {
+        if (slot < 0 || slot >= kDebrisInstances) return;
+        debris_[slot].asFoliage = true;
         debris_[slot].breakNow = true;
     }
 
@@ -10122,6 +10158,7 @@ class World {
         bool noBreak = false;
         bool meat = false;   // a kill's piece (spawnCorpsePiece): the memory takes it as meat
         bool wheat = false;  // a crumbled wheat plant or a piece of one (markWheat; the shatter passes it on): wheat voxels
+        bool asFoliage = false;   // ...a broken lily pad or a piece of one (markFoliage, 2026-10-18): foliage voxels
         // ITS POSE HALF A SECOND AGO, and whether it has gone nowhere since (updateDebris' freeze): a body the solver
         // keeps shaking or rocking in place reads fast and goes nowhere -- still, for the freeze, by its net motion
         Vec3 netRef{0.0f, 0.0f, 0.0f};

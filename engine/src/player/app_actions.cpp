@@ -764,13 +764,40 @@ uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint
         case ClipGround::Rock: return mat::STONE_0;
         case ClipGround::Sand: return mat::SAND_0;
         case ClipGround::Moss: return mat::MOSS;
-        default: return mat::DIRT;   // soil, the needle duff
+        case ClipGround::Soil: {
+            // BARE GRANITE WEARING SOIL'S FAMILY IS STONE (user 2026-10-18: "not all stone that is in the terrain can be
+            // mined"): only a slope past 40 deg or a boulder is the Rock family, so the bare granite pavement of the
+            // basins -- level enough to be "soil" -- is soil drawn 60% in the photograph's colour (TraceGround), and
+            // where that colour is a light GREY the eye sees stone. Taken as stone there: a grey a pick breaks.
+            const uint32_t q = v >> 29;
+            if (int(q) < clip.rampCount && int(q) < 8) {
+                const int r0 = clip.ramp[q * 3], g0 = clip.ramp[q * 3 + 1], b0 = clip.ramp[q * 3 + 2];
+                const int mx = std::max(r0, std::max(g0, b0)), mn = std::min(r0, std::min(g0, b0));
+                if ((r0 + g0 + b0) / 3 >= 100 && mx - mn <= 20) return mat::STONE_0;
+            }
+            return mat::DIRT;
+        }
+        default: return mat::DIRT;   // the needle duff (litter barely wears the photograph)
         }
     };
     uint8_t centre = 0;
     for (int dz = -r; dz <= r; ++dz)
         for (int dx = -r; dx <= r; ++dx) {
             const int top = clip.topVox(ci + dx, cj + dz);   // the column's highest solid voxel
+            // ...ONLY WHAT THE DIG TAKES (user 2026-10-18: "the chunks mined in the stone are still falling through" /
+            // "does the chunking mechanics of the stone in the terrain match the chunking mechanics everywhere else?"):
+            // ClipGround::dig lowers a column only when its top is IN the sphere -- a column cannot hold a hole, so one
+            // standing taller than the bite (the wall behind a blow at a steep face) is left whole -- and no lake. The
+            // chunk took every voxel of the sphere under each top, those tall columns too: it carried stone still
+            // standing in the face, was born inside it, shoved out and fell through. Now the dig's own rule, so the chunk
+            // is exactly the voxels that left the ground -- as a model's chip is exactly what its carve took.
+            // (r 0 is the swing's material probe, not a chunk: no rule.)
+            if (r > 0) {
+                const double cyd = double(p.y - clip.datumY) / double(cell);   // dig's sphere middle, unfloored
+                const double h = std::sqrt(double(r * r - (dx * dx + dz * dz)));
+                if (dx * dx + dz * dz > r * r || double(top + 1) > cyd + h + 1.0) continue;   // dig: top > cy + h + 1
+                if (clip.lakeTopVox(ci + dx, cj + dz) != ClipGround::kNoLake) continue;      // dig: a lake is not dug
+            }
             const uint8_t m = matOf(ci + dx, cj + dz);
             for (int dy = -r; dy <= r; ++dy) {
                 if (dx * dx + dy * dy + dz * dz > r * r || cy + dy > top) continue;

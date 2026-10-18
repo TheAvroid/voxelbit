@@ -180,6 +180,17 @@ int main(int argc, char **argv) {
     // costs one system call to install. See platform/crashlog.h for what it
     // writes and why the WER record on its own was not enough to act on.
     v2::installCrashHandler();
+    // -- NO CONSOLE WINDOW OF ITS OWN (user 2026-10-18: "are you still launching a cmd window when the game loads?";
+    //    a friend's PC showed "an error message" -- the installed game's console, full of the log) ----------------
+    // The exe is a console program, so started from anything without a console -- a double-click on the installed
+    // game, a test run from a tool -- Windows gives it a new console window, the log scrolling in it. Hidden at once
+    // when that console is this process's ALONE (one process attached): one it shares -- a terminal someone typed the
+    // command into, run.bat's own hidden cmd -- is left as it is. Hiding is not closing: stdout still goes wherever it
+    // was going (run.log, a redirect), and nothing is lost.
+    {
+        DWORD procs[2] = {};
+        if (HWND con = GetConsoleWindow(); con && GetConsoleProcessList(procs, 2) == 1) ShowWindow(con, SW_HIDE);
+    }
     // THE CONSOLE OUTPUT INTO A FILE, WHEN THERE IS NO CONSOLE TO READ (Proton round 3, 2026-10-17):
     // under Wine every "v2 --" startup line and every --stats line went nowhere -- the umu log holds
     // Proton's own lines only -- so DLSS, PhysX and the frame rate could not be read off a Linux run.
@@ -354,7 +365,7 @@ int main(int argc, char **argv) {
     // revision, the biome it opened on when it only had one, and the renderer
     // it links -- none of which is the product. The [background] tag stays:
     // that is a state of THIS window and the only way to tell two apart.
-    c.windowDesc.title = o.background ? "voxelbit v1.6 [background]" : "voxelbit v1.6";
+    c.windowDesc.title = o.background ? "voxelbit v1.7 [background]" : "voxelbit v1.7";
     c.windowDesc.resizableWindow = true;
     // Straight to the taskbar rather than shown and then minimised: the latter
     // flashes a window across whatever the person at the keyboard is looking at.

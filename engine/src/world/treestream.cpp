@@ -1691,6 +1691,30 @@ void TreeStream::trunksNear(double wx, double wz, float radiusM, double originX,
         }
 }
 
+bool TreeStream::findSlot(double wx, double wz, float radiusM, int slot, float *tx, float *tz, float *ty, float *hM) const {
+    if (!ok || trunkGrid_.empty()) return false;
+    const int c0 = int(std::floor((wx - radiusM) / kTrunkCellM)), c1 = int(std::floor((wx + radiusM) / kTrunkCellM));
+    const int d0 = int(std::floor((wz - radiusM) / kTrunkCellM)), d1 = int(std::floor((wz + radiusM) / kTrunkCellM));
+    double best = 1e30;
+    for (int cz = d0; cz <= d1; ++cz)
+        for (int cx = c0; cx <= c1; ++cx) {
+            const auto it = trunkGrid_.find(cellKey(cx, cz));
+            if (it == trunkGrid_.end()) continue;
+            for (int s : it->second) {
+                const Trunk &t = trunks_[size_t(s)];
+                const double dx = double(t.x) - wx, dz = double(t.z) - wz, d2 = dx * dx + dz * dz;
+                if (d2 > double(radiusM) * double(radiusM) || d2 >= best) continue;
+                const World::TreeSlot &sl = slots_[size_t(s)];
+                int kind = -1;
+                if (const auto km = kindOfModel_.find(sl.model); km != kindOfModel_.end()) kind = km->second;
+                else kind = snowKindOf(snowModel_, sl.model);
+                if (kind < 0 || kinds_[size_t(kind)].genKind != 0 || kinds_[size_t(kind)].genSlot != slot) continue;
+                best = d2, *tx = t.x, *tz = t.z, *ty = t.y, *hM = kinds_[size_t(kind)].hM;
+            }
+        }
+    return best < 1e29;
+}
+
 bool TreeStream::probe(double wx, double wz, float radiusM, float *tx, float *tz, float *ty, float *ttop) const {
     if (!ok || trunkGrid_.empty()) return false;
     const int c0 = int(std::floor((wx - radiusM) / kTrunkCellM)), c1 = int(std::floor((wx + radiusM) / kTrunkCellM));
@@ -2504,6 +2528,7 @@ void TreeStream::loadWeedModels(World &world) {
                 plantgen::PlRng r(plantgen::plMix(0xBEDu, uint32_t(ct * 4 + dn * 2 + sd), 0u));
                 const VoxModel m = plantgen::plReedBed(r, ct == 1, 18 + 4 * sd, dn ? 0.127f : 0.056f);   // (halved, then -25%: user 2026-10-14; -25% again 2026-10-17)
                 reedBed_[ct][dn][sd] = world.addFlyerModel(m, ct ? "cattail bed" : "reed bed", &sx, &sy, &sz, false, World::kLifeMatch, false);
+                reedBedVox_[ct][dn][sd] = m;   // (for the crumble -- cutReed)
                 for (int p = 0; p < kReedPieces; ++p) {   // its bands, as the reeds' were
                     const int z0 = m.sz * p / kReedPieces, z1 = m.sz * (p + 1) / kReedPieces;
                     VoxModel b;
@@ -2621,6 +2646,225 @@ void TreeStream::placeWeed(int i, double originX, double originZ) {
     t.y = w.y;
 }
 
+// THE QUARTER TURNS, AS World::writeTreeSlot WRITES THEM (row-major, about the slot's CORNER): world = R * mesh + corner,
+// the mesh x the model's x, the mesh y its z (up), the mesh z its y (toWorldWhole)
+static const float kReedTurn[4][9] = {{1, 0, 0, 0, 1, 0, 0, 0, 1},
+                                      {0, 0, 1, 0, 1, 0, -1, 0, 0},
+                                      {-1, 0, 0, 0, 1, 0, 0, 0, -1},
+                                      {0, 0, -1, 0, 1, 0, 1, 0, 0}};
+
+bool TreeStream::reedBedOf(int model, int *ct, int *dn, int *sd) const {
+    if (model < 0) return false;
+    for (const auto &kv : reedEdits_)
+        if (kv.second.band[0] == model) { *ct = kv.second.ct, *dn = kv.second.dn, *sd = kv.second.sd; return true; }
+    for (int a = 0; a < 2; ++a)
+        for (int b = 0; b < 2; ++b)
+            for (int c = 0; c < 2; ++c)
+                if (reedBedPiece_[a][b][c][0] == model) { *ct = a, *dn = b, *sd = c; return true; }
+    return false;
+}
+
+TreeStream::ReedHit TreeStream::reedUnderRay(const Vec3 &eye, const Vec3 &dir, float reach) const {
+    ReedHit best;
+    for (const auto &kv : weedAt_) {
+        if ((kv.first >> 56) != uint64_t(kBedReed) || ((kv.first >> 52) & 15u) != 0u) continue;   // (a bed's foot band)
+        const int wi = kv.second;
+        const Weed &w = weeds_[size_t(wi)];
+        if (w.h <= 0.0f) continue;
+        const uint64_t tile = kv.first & kReedTileMask;
+        const World::TreeSlot &sl = slots_[size_t(kWeedBase + wi)];
+        int ct = 0, dn = 0, sd = 0;
+        // the bed this tile is (its foot band's model may be an edited one, or none when that band was emptied)
+        if (const auto e = reedEdits_.find(tile); e != reedEdits_.end()) ct = e->second.ct, dn = e->second.dn, sd = e->second.sd;
+        else if (!reedBedOf(w.model, &ct, &dn, &sd)) continue;
+        const VoxModel &vm = reedVox(tile, ct, dn, sd);
+        // INTO THE MESH'S OWN FRAME, in voxels: d = eye - corner, mesh = R^T d
+        const float *R = kReedTurn[sl.turn & 3];
+        const float dx = eye.x - sl.x, dy = eye.y - sl.y, dz = eye.z - sl.z;
+        const float o[3] = {(R[0] * dx + R[3] * dy + R[6] * dz) / VOXEL_M, (R[1] * dx + R[4] * dy + R[7] * dz) / VOXEL_M,
+                            (R[2] * dx + R[5] * dy + R[8] * dz) / VOXEL_M};
+        const float d[3] = {R[0] * dir.x + R[3] * dir.y + R[6] * dir.z, R[1] * dir.x + R[4] * dir.y + R[7] * dir.z,
+                            R[2] * dir.x + R[5] * dir.y + R[8] * dir.z};
+        const float hi[3] = {float(vm.sx), float(vm.sz), float(vm.sy)};   // mesh x, y (up), z
+        float t0 = 0.0f, t1 = reach / VOXEL_M;
+        bool in = true;
+        for (int k = 0; k < 3 && in; ++k) {
+            if (std::fabs(d[k]) < 1e-6f) {
+                if (o[k] < 0.0f || o[k] > hi[k]) in = false;
+                continue;
+            }
+            float ta = (0.0f - o[k]) / d[k], tb = (hi[k] - o[k]) / d[k];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            if (t0 > t1) in = false;
+        }
+        if (!in || (best.hit && t0 * VOXEL_M >= best.t)) continue;
+        // THROUGH ITS VOXELS, a tenth of a voxel at a time: the first solid one is the stem struck
+        for (float t = t0; t <= t1; t += 0.1f) {
+            const int gx = int(std::floor(o[0] + d[0] * t)), gh = int(std::floor(o[1] + d[1] * t)), gz = int(std::floor(o[2] + d[2] * t));
+            if (!vm.at(gx, gz, gh)) continue;
+            if (best.hit && t * VOXEL_M >= best.t) break;
+            best.hit = true, best.t = t * VOXEL_M, best.tile = tile;
+            best.ct = ct, best.dn = dn, best.sd = sd, best.vx = gx, best.vy = gz, best.vz = gh, best.weed = wi;
+            break;
+        }
+    }
+    return best;
+}
+
+bool TreeStream::nearestReed(double wx, double wz, double *mx, double *mz, float *footY, float *topY) const {
+    double bd = 1e30;
+    for (const auto &kv : weedAt_) {
+        if ((kv.first >> 56) != uint64_t(kBedReed) || ((kv.first >> 52) & 15u) != 0u) continue;
+        const Weed &w = weeds_[size_t(kv.second)];
+        if (w.h <= 0.0f) continue;
+        int ct = 0, dn = 0, sd = 0;
+        const uint64_t tile = kv.first & kReedTileMask;
+        if (const auto e = reedEdits_.find(tile); e != reedEdits_.end()) ct = e->second.ct, dn = e->second.dn, sd = e->second.sd;
+        else if (!reedBedOf(w.model, &ct, &dn, &sd)) continue;
+        const VoxModel &vm = reedVox(tile, ct, dn, sd);
+        // its DRAWN middle, WORLD m: the slot's corner plus the turned half-box (kReedTurn), and the slot is LOCAL --
+        // placeWeed set it at the weed's middle less its (turned) half footprint, which gives the origin back
+        const World::TreeSlot &sl = slots_[size_t(kWeedBase + kv.second)];
+        const bool odd = (sl.turn & 1u) != 0u;
+        const double ox = w.wx - double(sl.x) - 0.5 * double(odd ? w.sz : w.sx) * double(VOXEL_M);
+        const double oz = w.wz - double(sl.z) - 0.5 * double(odd ? w.sx : w.sz) * double(VOXEL_M);
+        const float *R = kReedTurn[sl.turn & 3];
+        const float hx = 0.5f * float(vm.sx) * VOXEL_M, hz = 0.5f * float(vm.sy) * VOXEL_M;
+        const double gx = double(sl.x + R[0] * hx + R[2] * hz) + ox, gz = double(sl.z + R[6] * hx + R[8] * hz) + oz;
+        const double d = (gx - wx) * (gx - wx) + (gz - wz) * (gz - wz);
+        if (d >= bd) continue;
+        bd = d, *mx = gx, *mz = gz, *footY = w.y, *topY = w.y + float(vm.sz) * VOXEL_M;
+    }
+    return bd < 1e29;
+}
+
+TreeStream::ReedTaken TreeStream::cutReed(World &world, const ReedHit &hit) {
+    ReedTaken out;
+    if (!hit.hit || hit.weed < 0) return out;
+    const World::TreeSlot sl = slots_[size_t(kWeedBase + hit.weed)];
+    // ITS OWN COPY of the bed, if it has none yet
+    auto ei = reedEdits_.find(hit.tile);
+    if (ei == reedEdits_.end()) {
+        ReedEdit e;
+        e.ct = hit.ct, e.dn = hit.dn, e.sd = hit.sd, e.vox = reedBedVox_[hit.ct][hit.dn][hit.sd];
+        ei = reedEdits_.emplace(hit.tile, std::move(e)).first;
+    }
+    ReedEdit &E = ei->second;
+    VoxModel &vm = E.vox;
+    if (!vm.at(hit.vx, hit.vy, hit.vz)) return out;
+    // -- ONE REED IS EVERYTHING JOINED TO THE VOXEL STRUCK: 26-way, so stems touching at a face, an edge or a corner
+    //    are one, and a stem a voxel's gap away from it is another ------------------------------------------------
+    const int SX = vm.sx, SY = vm.sy, SZ = vm.sz;
+    std::vector<uint8_t> seen(size_t(SX) * size_t(SY) * size_t(SZ), 0);
+    std::vector<int> stack, comp;
+    auto idx = [&](int x, int y, int z) { return x + y * SX + z * SX * SY; };
+    stack.push_back(idx(hit.vx, hit.vy, hit.vz));
+    seen[size_t(stack.back())] = 1;
+    int x0 = SX, x1 = -1, y0 = SY, y1 = -1, z0 = SZ, z1 = -1;
+    while (!stack.empty()) {
+        const int i = stack.back();
+        stack.pop_back();
+        comp.push_back(i);
+        const int x = i % SX, y = (i / SX) % SY, z = i / (SX * SY);
+        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y), z0 = std::min(z0, z), z1 = std::max(z1, z);
+        for (int c = -1; c <= 1; ++c)
+            for (int b = -1; b <= 1; ++b)
+                for (int a = -1; a <= 1; ++a) {
+                    const int nx = x + a, ny = y + b, nz = z + c;
+                    if (nx < 0 || ny < 0 || nz < 0 || nx >= SX || ny >= SY || nz >= SZ) continue;
+                    const int j = idx(nx, ny, nz);
+                    if (seen[size_t(j)] || !vm.m[size_t(j)]) continue;
+                    seen[size_t(j)] = 1;
+                    stack.push_back(j);
+                }
+    }
+    // the reed, in its own box, out of the bed
+    VoxModel &r = out.vox;
+    r.sx = x1 - x0 + 1, r.sy = y1 - y0 + 1, r.sz = z1 - z0 + 1, r.pal = vm.pal;
+    r.m.assign(size_t(r.sx) * size_t(r.sy) * size_t(r.sz), 0);
+    for (int i : comp) {
+        const int x = i % SX, y = (i / SX) % SY, z = i / (SX * SY);
+        r.m[size_t(x - x0) + size_t(y - y0) * size_t(r.sx) + size_t(z - z0) * size_t(r.sx) * size_t(r.sy)] = vm.m[size_t(i)];
+        vm.m[size_t(i)] = 0;
+    }
+    out.voxels = int(comp.size());
+    out.baseModel = reedBed_[E.ct][E.dn][E.sd];
+    out.turn = int(sl.turn & 3);
+    // WHERE IT STOOD: the middle of the cube the app builds round it (n on a side, the reed centred across, its foot on
+    // the cube's floor -- harvestCrop's layout), carried through the slot's turn from its corner
+    {
+        const int n = std::max(r.sx, std::max(r.sy, r.sz));
+        const float cxv = float(x0 - (n - r.sx) / 2) + 0.5f * float(n), cyv = float(y0 - (n - r.sy) / 2) + 0.5f * float(n);
+        const float chv = float(z0) + 0.5f * float(n);
+        const float p[3] = {cxv * VOXEL_M, chv * VOXEL_M, cyv * VOXEL_M};   // mesh x, y (up), z
+        const float *R = kReedTurn[sl.turn & 3];
+        out.centre = Vec3(sl.x + R[0] * p[0] + R[1] * p[1] + R[2] * p[2], sl.y + R[3] * p[0] + R[4] * p[1] + R[5] * p[2],
+                          sl.z + R[6] * p[0] + R[7] * p[1] + R[8] * p[2]);
+    }
+    out.ok = true;
+    // -- WHAT STANDS OF THE BED -------------------------------------------------------------------------------------
+    bool any = false;
+    for (uint8_t v : vm.m)
+        if (v) { any = true; break; }
+    if (!any) {
+        out.bedGone = true;
+        reedCut_.insert(hit.tile);
+        reedEdits_.erase(ei);
+        for (auto *at : {&weedAt_, &farAt_})
+            for (auto it = at->begin(); it != at->end();) {
+                const uint64_t kd = it->first >> 56;
+                if ((kd == kBedReed || kd == kBedReedFar) && (it->first & kReedTileMask) == hit.tile) {
+                    slots_[size_t(kWeedBase + it->second)] = World::TreeSlot{};
+                    weeds_[size_t(it->second)].h = 0.0f;
+                    weedFree_.push_back(it->second);
+                    reedCutFreed_.push_back(it->second);
+                    it = at->erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        return out;
+    }
+    // ...RE-MADE AS ITS OWN MODELS: the whole bed (the far ring draws it) and its bands (the near sway), cut where the
+    // bed's own bands are cut -- one material upload for the four (the batch)
+    world.beginMaterialBatch();
+    {
+        int sx = 0, sy = 0, sz = 0;
+        E.whole = world.addFlyerModel(vm, "reed bed (cut)", &sx, &sy, &sz, false, World::kLifeMatch, false);
+        for (int pc = 0; pc < kReedPieces; ++pc) {
+            const int bz0 = reedBedZ0_[E.ct][E.dn][E.sd][pc], bh = std::max(1, reedBedH_[E.ct][E.dn][E.sd][pc]);
+            VoxModel b;
+            b.sx = vm.sx, b.sy = vm.sy, b.sz = bh, b.pal = vm.pal;
+            b.m.assign(size_t(b.sx) * size_t(b.sy) * size_t(b.sz), 0);
+            bool bandAny = false;
+            for (int z = bz0; z < bz0 + bh && z < vm.sz; ++z)
+                for (int y = 0; y < vm.sy; ++y)
+                    for (int x = 0; x < vm.sx; ++x)
+                        if (const uint8_t v = vm.at(x, y, z)) {
+                            b.m[size_t(x) + size_t(y) * size_t(b.sx) + size_t(z - bz0) * size_t(b.sx) * size_t(b.sy)] = v;
+                            bandAny = true;
+                        }
+            E.band[pc] = bandAny ? world.addFlyerModel(b, "reed bed band (cut)", &sx, &sy, &sz, false, World::kLifeMatch, false) : -1;
+        }
+        world.assignModelTables();   // (a model added after the load reads the wood's table otherwise -- loadWeedModels)
+    }
+    world.endMaterialBatch();
+    // the tile's slots, near and far, onto them now
+    for (auto *at : {&weedAt_, &farAt_})
+        for (const auto &kv : *at) {
+            const uint64_t kd = kv.first >> 56;
+            if ((kd != kBedReed && kd != kBedReedFar) || (kv.first & kReedTileMask) != hit.tile) continue;
+            Weed &w = weeds_[size_t(kv.second)];
+            World::TreeSlot &t = slots_[size_t(kWeedBase + kv.second)];
+            const int m = kd == kBedReed ? E.band[(kv.first >> 52) & 15u] : E.whole;
+            w.model = m;
+            if (kd == kBedReed || t.model >= 0) t.model = m;   // (a far bed hidden in the near disc stays hidden)
+            reedCutFreed_.push_back(kv.second);
+        }
+    return out;
+}
+
 void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, float dt, bool on, bool sway) {
     dt = std::clamp(dt, 0.0f, 0.1f);
     weedSlots_.clear(), weedLx_.clear(), weedLz_.clear(), weedOx_.clear(), weedOz_.clear();
@@ -2704,6 +2948,11 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
         std::unordered_map<int, char> kept;
         kept.reserve(at.size() * 2 + 16);
         for (size_t q = 0; q < list.size(); ++q) {
+            // A CUT BED STAYS CUT (cutReed): its tile is left out of every list, near and far
+            if (!reedCut_.empty()) {
+                const uint64_t kd = list[q].key >> 56;
+                if ((kd == kBedReed || kd == kBedReedFar) && reedCut_.count(list[q].key & kReedTileMask)) continue;
+            }
             const auto it = at.find(list[q].key);
             if (it != at.end()) next.emplace(list[q].key, it->second), kept.emplace(it->second, 1);
             else fresh.push_back(q);
@@ -2721,6 +2970,12 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             else if (int(weeds_.size()) < kWeedSlots) i = int(weeds_.size()), weeds_.push_back(Weed{});
             else continue;
             weeds_[size_t(i)] = list[q].w;
+            if (!reedEdits_.empty()) {   // A BED WITH REEDS TAKEN OUT is drawn with its own models (cutReed)
+                const uint64_t kd = list[q].key >> 56;
+                if (kd == kBedReed || kd == kBedReedFar)
+                    if (const auto e = reedEdits_.find(list[q].key & kReedTileMask); e != reedEdits_.end())
+                        weeds_[size_t(i)].model = kd == kBedReed ? e->second.band[(list[q].key >> 52) & 15u] : e->second.whole;
+            }
             if (isFar) slots_[size_t(kWeedBase + i)] = World::TreeSlot{};   // (shown by the hole pass below)
             else placeWeed(i, ground.originX, ground.originZ);
             next.emplace(list[q].key, i);
@@ -2762,6 +3017,8 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             changed.push_back(i);
         }
     }
+    changed.insert(changed.end(), reedCutFreed_.begin(), reedCutFreed_.end());   // (beds cut since the last frame)
+    reedCutFreed_.clear();
     if (!changed.empty()) {
         std::sort(changed.begin(), changed.end());
         changed.erase(std::unique(changed.begin(), changed.end()), changed.end());

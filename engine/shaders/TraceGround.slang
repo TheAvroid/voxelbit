@@ -352,7 +352,12 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         if (V2_GRASS_SWAY && level == 0 && k == 0 && gClip8.z > 0.0f)
         {
             const float2 wc = (float2(c) - off + 0.5f) * L.y + float2(L.x, L.z) - gClip8.xy;
-            if (dot(wc, wc) < (gClip8.z - 0.02f) * (gClip8.z - 0.02f)) H = float(hv & 0xFFFFu), S = H + float(gTexWater(hv));
+            if (dot(wc, wc) < (gClip8.z - 0.02f) * (gClip8.z - 0.02f))
+            {
+                // (two statements, not a comma: Slang warns E41024 on the comma operator -- seen on a player's PC, 2026-10-18)
+                H = float(hv & 0xFFFFu);
+                S = H + float(gTexWater(hv));
+            }
         }
         // A BLOCK WHOLLY OUTSIDE THE LEVEL'S SQUARE IS EMPTY: its texels wrap to the
         // OPPOSITE edge, the ground a whole level away. A ray rounded one column

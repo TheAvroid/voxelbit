@@ -2436,6 +2436,90 @@ bool ForestApp::harvestCrop() {
     return true;
 }
 
+// -- A REED HIT DOWN LIKE THE WHEAT (user 2026-10-18: "let the reeds in the water able to be hit down like the wheat"
+//    + "make it count towards wheat voxels", then the fix: "when I hit a reed, it teleports to a new location ... takes
+//    chunks from another reed. make sure the distances are measured to determine whether they will be connected as
+//    one") -- the first stem voxel under the crosshair (TreeStream::reedUnderRay, voxel by voxel, placed as drawn),
+//    the reed joined to it (26-way) out of its bed, and harvestCrop's crumble on THOSE voxels where they stood: one
+//    body in the bed's own colours, marked wheat before the shatter so every piece is, absorbed as wheat (kVkWheat).
+//    The rest of the bed stands; a bed with nothing left is gone this session, as a harvested wild plant is.
+bool ForestApp::cutReed() {
+    if (!trees_.ok || !clip_.ok) return false;
+    const TreeStream::ReedHit rh = trees_.reedUnderRay(player_.eyePosition(), forward(), 4.0f);
+    if (!rh.hit) return false;
+    const TreeStream::ReedTaken rt = trees_.cutReed(world_, rh);
+    if (!rt.ok || rt.baseModel < 0) return false;
+    const VoxModel &vm = rt.vox;
+    int made = 0, body = -1;
+    {
+        const int n = std::max(vm.sx, std::max(vm.sy, vm.sz));
+        std::vector<uint8_t> vol(size_t(n) * size_t(n) * size_t(n), mat::AIR);
+        const int x0 = (n - vm.sx) / 2, z0 = (n - vm.sy) / 2;
+        for (int zv = 0; zv < vm.sz; ++zv)
+            for (int yv = 0; yv < vm.sy; ++yv)
+                for (int xv = 0; xv < vm.sx; ++xv)
+                    if (const uint8_t e = vm.at(xv, yv, zv))
+                        vol[size_t(xv + x0) + size_t(yv + z0) * size_t(n) + size_t(zv) * size_t(n) * size_t(n)] =
+                            world_.flyerId(rt.baseModel, int(e));
+        const Vec3 kNoVel{0.0f, 0.0f, 0.0f};
+        if (physics_.available())
+            body = world_.spawnDebris(physics_, vol, n, rt.centre, kNoVel, kNoVel, simMs_, float(rt.turn) * 1.5707963f, nullptr,
+                                      uint8_t(kDebrisSoft), kAbsorbNever, world_.flyerMatBase(rt.baseModel), /*severed=*/false);
+        if (body >= 0) {
+            world_.markWheat(body);   // (before the shatter: the pieces inherit it)
+            world_.setFellWhy("a reed cut");
+            made = world_.shatterFelled(physics_, body, simMs_, kWheatChunkVox);
+        }
+    }
+    toolSfx_.soil();
+    std::printf("v2: reed cut (%d voxels, %s) at local (%.1f, %.1f, %.1f), struck %.2f m off -- %s%c", rt.voxels,
+                rt.bedGone ? "its bed now empty" : "its bed still standing", double(rt.centre.x), double(rt.centre.y),
+                double(rt.centre.z), double(rh.t),
+                body < 0 ? "NO BODY (physics?)" : made > 0 ? "crumbling into wheat" : "whole for now (a tree is coming apart)", 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// -- A LILY PAD BROKEN AND ABSORBED (user 2026-10-18: "let the lillypads be broken and absorbed as well") -- the pad under
+//    the crosshair (LakeLife::padUnderRay, its leaf's disc), and harvestCrop's crumble on its voxels where it lay: one
+//    body in its own colours, marked FOLIAGE before the shatter so every piece is (a leaf is foliage -- the E menu's
+//    "foliage", what seeds were once made of), absorbed as foliage voxels. Its site stays empty this session.
+bool ForestApp::breakLilyPad() {
+    const LakeLife::PadHit ph = lake_.padUnderRay(player_.eyePosition(), forward(), 4.0f);
+    if (ph.i < 0) return false;
+    const LakeLife::PadTaken pt = lake_.breakPad(ph.i);
+    if (!pt.ok || !pt.vox || pt.model < 0) return false;
+    const VoxModel &vm = *pt.vox;
+    int made = 0, body = -1;
+    {
+        const int n = std::max(vm.sx, std::max(vm.sy, vm.sz));
+        std::vector<uint8_t> vol(size_t(n) * size_t(n) * size_t(n), mat::AIR);
+        const int x0 = (n - vm.sx) / 2, z0 = (n - vm.sy) / 2;
+        for (int zv = 0; zv < vm.sz; ++zv)
+            for (int yv = 0; yv < vm.sy; ++yv)
+                for (int xv = 0; xv < vm.sx; ++xv)
+                    if (const uint8_t e = vm.at(xv, yv, zv))
+                        vol[size_t(xv + x0) + size_t(yv + z0) * size_t(n) + size_t(zv) * size_t(n) * size_t(n)] =
+                            world_.flyerId(pt.model, int(e));
+        // the leaf on the water as it lay: the cube's floor at the water line, its middle over the pad's
+        const Vec3 centre(pt.at.x, pt.at.y + 0.5f * float(n) * VOXEL_M, pt.at.z);
+        const Vec3 kNoVel{0.0f, 0.0f, 0.0f};
+        if (physics_.available())
+            body = world_.spawnDebris(physics_, vol, n, centre, kNoVel, kNoVel, simMs_, pt.th, nullptr, uint8_t(kDebrisSoft),
+                                      kAbsorbNever, world_.flyerMatBase(pt.model), /*severed=*/false);
+        if (body >= 0) {
+            world_.markFoliage(body);   // (before the shatter: the pieces inherit it)
+            world_.setFellWhy("a lily pad broken");
+            made = world_.shatterFelled(physics_, body, simMs_, kWheatChunkVox);
+        }
+    }
+    toolSfx_.soil();
+    std::printf("v2: lily pad broken at local (%.1f, %.1f, %.1f), struck %.2f m off -- %s%c", double(pt.at.x), double(pt.at.y),
+                double(pt.at.z), double(ph.t), body < 0 ? "NO BODY (physics?)" : made > 0 ? "crumbling into foliage" : "whole for now", 10);
+    std::fflush(stdout);
+    return true;
+}
+
 // -- THE HENS' EGGS (user 2026-10-17) -- see Egg in ui/app_room.inl ---------------------------------------------------
 void ForestApp::loadEggs() {
     // AN EGG, 3 x 3 across and 4 tall (the hens are drawn at twice life, so is the egg): round in plan, its widest a
@@ -2545,7 +2629,10 @@ void ForestApp::loadHearts() {
 }
 
 void ForestApp::addHeart(const Vec3 &p) {
-    if (heartModel_ < 0) return;
+    // NO HEARTS (user 2026-10-18: "remove the hearts from the buck and deer"): the couples still pair up and keep
+    // together; nothing floats up off them any more
+    constexpr bool kDeerHearts = false;
+    if (!kDeerHearts || heartModel_ < 0) return;
     if (int(hearts_.size()) >= kHeartSlots) hearts_.erase(hearts_.begin());
     Heart h;
     h.at = p;
@@ -2826,7 +2913,12 @@ static std::string craftBitsLabel(uint64_t n) {
 
 // (2026-10-15's free crafting -- every item affordable, for testing -- was removed 2026-10-17 at the user's word:
 // an item is made only with the bits for it)
-static bool craftAffordable(const World &w, const Craftable &c) {
+// ...AND BACK, ON A KEY (user 2026-10-18: "bring back the tab to craft anything"): with TAB HELD every item is made,
+// whatever the voxel memory holds, and nothing is taken from it. `free` is the caller's tabHeld() -- and a DEVELOPER'S
+// key only (user, same day: "make sure this tab feature is only on the developer build. the player.bat build doesnt have
+// it"): never in the players' build (player.bat's --player, the installed voxelbit.exe -- Options::playerBuild).
+static bool craftAffordable(const World &w, const Craftable &c, bool free = false) {
+    if (free) return true;
     for (int j = 0; j < 3; ++j)
         if (c.kind[j] >= 0 && w.voxMem(c.kind[j]) < c.bits[j]) return false;
     return true;
@@ -2881,12 +2973,13 @@ bool ForestApp::craftMake() {
     // A FULL PILE TAKES NO MORE (user 2026-10-17: "if the hand held items is maxed at 10, dont let the player craft
     // anymore. apply the same red cancel thing that you play when theres not enough bits") -- the same refusal as below
     const bool full = held_.tool(s.tool).carried && held_.stacks(s.tool) && held_.tool(s.tool).stack >= HeldItem::kStackMax;
-    if (full || !craftAffordable(world_, c)) {
+    const bool free = tabHeld() && !opt_.playerBuild;   // (TAB held, a developer: free -- see craftAffordable)
+    if (full || !craftAffordable(world_, c, free)) {
         craftDenyMs_ = simMs_;
         toolSfx_.craftDenied();   // (the tool flashes red with it)
         return false;
     }
-    for (int j = 0; j < 3; ++j)
+    for (int j = 0; j < 3 && !free; ++j)
         if (c.kind[j] >= 0) world_.takeVox(c.kind[j], c.bits[j]);
     held_.give(s.tool);
     toolSfx_.uiHover();
@@ -2959,7 +3052,7 @@ void ForestApp::tickCraft(float dt) {
     // enter key to continously craft the item in a row"): the next as the last one lands in you (see gCraftAbsorb),
     // while you have the bits -- a held key does not flash red at you over and over
     if (craftOpen_ && !consoleOpen_ && craftItem_ >= 0 && craftItem_ < int(craftShow_.size()) &&
-        simMs_ - gCraftAbsorb.t0 >= kCraftAbsorbMs + 60.0 && craftAffordable(world_, kCraftables[craftItem_])) {
+        simMs_ - gCraftAbsorb.t0 >= kCraftAbsorbMs + 60.0 && craftAffordable(world_, kCraftables[craftItem_], tabHeld() && !opt_.playerBuild)) {
         // (LEFT CLICK HELD now -- user 2026-10-17: "replace it with left click"; was the Enter key)
         const Falcor::InputState &in = getInputState();
         if (looking_ && !menuOpen_ && in.isMouseButtonDown(Input::MouseButton::Left)) craftMake();
@@ -3069,7 +3162,7 @@ void ForestApp::tickCraft(float dt) {
     if (craftOpen_) {
         const float3 r3(R.x, R.y, R.z), u3(U.x, U.y, U.z);
         const float3 gold = goldInk(), pale = gold * 0.55f;
-        const bool can = cr && craftAffordable(world_, *cr);
+        const bool can = cr && craftAffordable(world_, *cr, tabHeld() && !opt_.playerBuild);
         for (int j = 0; j < 3; ++j) {
             V2Holo &h = tracer_.holo[kHoloMenu0 + 1 + j];
             V2Holo &hn = tracer_.holo[kHoloMenu0 + 5 + j];   // its need, over it

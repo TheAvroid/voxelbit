@@ -100,11 +100,24 @@ inline bool v2FelledVsTrees(const physx::PxFilterData &f, const physx::PxFilterD
     return f.word2 == 2u && w.word2 == 1u && w.word3 == 1u;
 }
 
+// -- ...AND A CHUNK OF THE TERRAIN AND THE GROUND PATCH (user 2026-10-18: "the stone here is still falling through"
+// -- a near-vertical granite face) --------------------------------------------------------------------------------
+// The patch is a height field sampled every kGroundPatchStep voxels; on a cliff the columns jump two metres between
+// two samples, so its surface cuts straight through the stepped stone, metres off the face, and everything under it is
+// solid to the solver. A chunk the pick cut from the face was caught between that slab and its window's true voxel
+// floor and squeezed down into the rock (measured: 0.7, 1.4, 2.5, 3.3 m under the face over two seconds). A chunk of
+// the ground (word2 4, markGroundChip) takes its floor from its window alone -- the voxels as they are -- and never
+// meets the patch (word2 3). The world's backstop (updateDebris) still catches anything that ends up under it.
+inline bool v2PatchVsGroundChip(const physx::PxFilterData &a, const physx::PxFilterData &b) {
+    return a.word2 == 4u && b.word2 == 3u;
+}
+
 inline physx::PxFilterFlags v2LooseFilter(physx::PxFilterObjectAttributes a0, physx::PxFilterData f0,
                                           physx::PxFilterObjectAttributes a1, physx::PxFilterData f1,
                                           physx::PxPairFlags &pairFlags, const void *, physx::PxU32) {
     pairFlags = physx::PxPairFlag::eCONTACT_DEFAULT;
     if (v2FelledVsTrees(f0, f1) || v2FelledVsTrees(f1, f0)) return physx::PxFilterFlag::eSUPPRESS;
+    if (v2PatchVsGroundChip(f0, f1) || v2PatchVsGroundChip(f1, f0)) return physx::PxFilterFlag::eSUPPRESS;
     if (physx::PxFilterObjectIsKinematic(a0) && physx::PxFilterObjectIsKinematic(a1))
         return physx::PxFilterFlag::eSUPPRESS;
     pairFlags |= physx::PxPairFlag::eDETECT_CCD_CONTACT;
@@ -605,6 +618,24 @@ class Physics {
 #endif
     }
 
+    // THIS BODY IS A CHUNK OF THE TERRAIN -- see v2PatchVsGroundChip: its window is its floor, the patch is not
+    void markGroundChip(int h) {
+#if V2_HAS_PHYSX
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+        physx::PxRigidDynamic *a = bodies_[size_t(h)];
+        const physx::PxU32 n = a->getNbShapes();
+        std::vector<physx::PxShape *> sh(n);
+        a->getShapes(sh.data(), n);
+        for (physx::PxShape *s : sh) {
+            physx::PxFilterData f = s->getSimulationFilterData();
+            f.word2 = 4u;
+            s->setSimulationFilterData(f);
+        }
+        if (a->getScene()) scene_->resetFiltering(*a);
+#else
+        (void)h;
+#endif
+    }
     // THIS BODY IS A FALLING TREE -- see v2FelledVsTrees.
     void markFelled(int h, bool on) {
 #if V2_HAS_PHYSX

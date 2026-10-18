@@ -418,6 +418,88 @@ std::string ForestApp::runCommand(std::string line) {
         }
         return "kill what?  " + arg;
     }
+    // FALL DAMAGE, TESTED (2026-10-18): /falltest H -- full health, then lifted H metres where you stand; the landing
+    // logs "v2: fell ..." (app_capture)
+    if (verb == "falltest") {
+        const float h = arg.empty() ? 10.0f : std::strtof(arg.c_str(), nullptr);
+        if (!(h > 0.0f)) return "falltest: a height in metres";
+        vitals_.hp = kVitHpMax;
+        player_.pos.y += h;
+        player_.vy = 0.0f;
+        player_.onGround = false;
+        pos_ = player_.eyePosition();
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "falltest: up %.1f m, hp %d", double(h), vitals_.hp);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // THE SLIDE, TESTED (2026-10-18): /steeptest -- onto the steepest terrain within 80 m (8-way drop over 0.5 m,
+    // the slide's own measure), 30 cm over it; app_capture logs the slide starting and stopping
+    // ...and /climbtest: the same spot, turned to face straight UP the slope (with --shot-walk holding W, the run
+    // shows whether a walk can climb it; app_capture logs the slide)
+    if (verb == "steeptest" || verb == "climbtest") {
+        const WalkWorld ww = walkWorld();
+        // an optional grade (rise over run) picks the spot closest to it instead of the steepest: /climbtest 1.2.
+        // MEASURED OVER 2 M as well as the slide's 0.5 m (the smaller of the two), so the spot is a real slope and
+        // not one steep voxel lip a walk steps straight off
+        // ...and an optional run-up after it: /climbtest 1.2 4 starts 4 m DOWNHILL of the spot, so a held W walks
+        // into the slope at full speed
+        const bool steepest = arg.empty();
+        char *rest = nullptr;
+        const float want = steepest ? 0.0f : std::strtof(arg.c_str(), &rest);
+        const float runUp = (rest && *rest) ? std::strtof(rest, nullptr) : 0.0f;
+        float best = 0.0f, bx = player_.pos.x, bz = player_.pos.z, bestScore = -1e30f;
+        for (int a = -80; a <= 80; ++a)
+            for (int b = -80; b <= 80; ++b) {
+                const float x = player_.pos.x + float(a), z = player_.pos.z + float(b);
+                const float h0 = walkGroundM(ww, x, z);
+                float g5 = 0.0f, g20 = 0.0f;
+                for (int k = 0; k < 8; ++k) {
+                    const float an = float(k) * 0.7853982f, c = std::cos(an), sn = std::sin(an);
+                    g5 = std::max(g5, (h0 - walkGroundM(ww, x + c * 0.5f, z + sn * 0.5f)) / 0.5f);
+                    g20 = std::max(g20, (h0 - walkGroundM(ww, x + c * 2.0f, z + sn * 2.0f)) / 2.0f);
+                }
+                const float g = std::min(g5, g20);
+                const float score = steepest ? g : -std::fabs(g - want);
+                if (score > bestScore) bestScore = score, best = g, bx = x, bz = z;
+            }
+        player_.pos = Vec3(bx, walkGroundM(ww, bx, bz) + 0.3f, bz);
+        player_.vy = 0.0f;
+        player_.onGround = false;
+        if (verb == "climbtest") {   // face uphill: the yaw whose flat forward best matches the slope's rise
+            float ux = 0.0f, uz = 0.0f;
+            const float h0 = walkGroundM(ww, bx, bz);
+            for (int k = 0; k < 8; ++k) {
+                const float an = float(k) * 0.7853982f;
+                const float rise = walkGroundM(ww, bx + std::cos(an) * 2.0f, bz + std::sin(an) * 2.0f) - h0;
+                if (rise > 0.0f) ux += std::cos(an) * rise, uz += std::sin(an) * rise;
+            }
+            float bestDot = -2.0f, bestYaw = yaw_;
+            for (int k = 0; k < 360; ++k) {
+                const float y = float(k);   // Camera::direction takes DEGREES, as yaw_ is
+                const Vec3 f = Camera::direction(y, 0.0f);
+                const float dot = (f.x * ux + f.z * uz) / std::max(1e-6f, std::sqrt(ux * ux + uz * uz));
+                if (dot > bestDot) bestDot = dot, bestYaw = y;
+            }
+            yaw_ = bestYaw;
+            pitch_ = 0.0f;
+            if (runUp > 0.0f) {
+                const float ul = std::max(1e-6f, std::sqrt(ux * ux + uz * uz));
+                const float rx = bx - ux / ul * runUp, rz = bz - uz / ul * runUp;
+                player_.pos = Vec3(rx, walkGroundM(ww, rx, rz) + 0.05f, rz);
+            }
+            std::printf("v2: climbtest faces uphill (%.2f, %.2f), forward . uphill = %.2f\n", double(ux), double(uz),
+                        double(bestDot));
+        }
+        pos_ = player_.eyePosition();
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%s: at (%.1f, %.1f), feet %.2f, grade %.2f (%.0f deg)", verb.c_str(), double(bx), double(bz),
+                      double(player_.pos.y), double(best), double(std::atan(best) * 57.29578f));
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
     // THE BARE HAND ON EVERY ROCK AND EVERY STONE GROUND NEARBY (user 2026-10-13: "hitting a rock with the hand only
     // works sometimes ... make sure that stone in the ground/terrain is able be hit/taken chunks out"): /axetest's
     // way, with the swing's own decisions (app_capture's impact: the wide world, the models re-asked, the hand's
@@ -541,6 +623,34 @@ std::string ForestApp::runCommand(std::string line) {
     // later -- where each chip lies, and how much of it is inside the stone (World::debrisInRock): FELL INTO THE ROCK
     // /treeprobe [r]: every streamed tree within r m (30) -- its kind, model, kit -- and the camera turned to the
     // tallest one's crown (user 2026-10-13: "theres a tree with weird legs artifacts coming out the top of the tree")
+    // /treeslot N (2026-10-18, a test's hand): stood 8 m off the nearest drawn pine grown from pinegen slot N (37 = the
+    // whitebark "five-stemmed clump") within 1.5 km, looking at it half way up
+    if (verb == "treeslot") {
+        if (!clip_.ok) return "treeslot: the streamed map only";
+        // `/treeslot N S`: S 0..3 picks the side it is looked at from
+        char *rest = nullptr;
+        const int slot = arg.empty() ? 37 : int(std::strtol(arg.c_str(), &rest, 10));
+        const int side = (rest && *rest) ? (std::atoi(rest) & 3) : 0;
+        float tx = 0, tz = 0, ty = 0, h = 0;
+        if (!trees_.findSlot(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), 1500.0f, slot, &tx, &tz, &ty, &h))
+            return "treeslot: none of slot " + std::to_string(slot) + " within 1.5 km";
+        const float lx = float(double(tx) - clip_.originX), lz = float(double(tz) - clip_.originZ);
+        static const float kOx[4] = {8.0f, -8.0f, 3.0f, -3.0f}, kOz[4] = {3.0f, -3.0f, -8.0f, 8.0f};
+        const float sx = lx + kOx[side], sz = lz + kOz[side];
+        player_.pos = Vec3(sx, clip_.topAt(sx, sz), sz);
+        player_.vy = 0.0f;
+        pos_ = player_.eyePosition();
+        const float wy = clip_.datumY + ty + 0.45f * h, dx = lx - pos_.x, dz = lz - pos_.z;
+        yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+        if (yaw_ < 0.0f) yaw_ += 360.0f;
+        pitch_ = std::atan2(wy - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "treeslot: slot %d at world (%.1f, %.1f), %.1f m tall -- facing it from 8.5 m", slot, double(tx),
+                      double(tz), double(h));
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
     if (verb == "treeprobe") {
         if (!clip_.ok) return "treeprobe: the streamed map only";
         const float r = arg.empty() ? 30.0f : float(std::atof(arg.c_str()));
@@ -753,6 +863,36 @@ std::string ForestApp::runCommand(std::string line) {
         }
         return harvestCrop() ? std::string("harvest: done") : std::string("harvest: no wheat under the crosshair");
     }
+    // /reedcut (2026-10-18, a test's hand): stood 1.5 m off the nearest near reed bed, the view on its middle, then the
+    // blow cutReed takes (the swing's impact, without the swing)
+    if (verb == "reedcut") {
+        if (!clip_.ok) return "reedcut: the streamed map only";
+        double mx = 0, mz = 0;
+        float foot = 0, top = 0;
+        if (!trees_.nearestReed(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, &mx, &mz, &foot, &top))
+            return "reedcut: no reed bed near";
+        const float lx = float(mx - clip_.originX), lz = float(mz - clip_.originZ);
+        player_.pos = Vec3(lx + 2.2f, std::max(walkGroundM(walkWorld(), lx + 2.2f, lz), foot), lz);
+        player_.vy = 0.0f;
+        pos_ = player_.eyePosition();
+        const Vec3 eye = player_.eyePosition();
+        const Vec3 d = normalize(Vec3(lx, std::min(top - 0.2f, std::max(foot + 0.3f, eye.y - 0.3f)), lz) - eye);
+        yaw_ = std::atan2(d.x, -d.z) * 180.0f / PI;
+        if (yaw_ < 0.0f) yaw_ += 360.0f;
+        pitch_ = std::asin(std::clamp(d.y, -1.0f, 1.0f)) * 180.0f / PI;
+        // stems are thin: the aim swept round the middle, a degree at a time, until it is on one
+        const float y0 = yaw_, p0 = pitch_;
+        bool on = false;
+        for (int ring = 0; ring <= 20 && !on; ++ring)
+            for (int k = -ring; k <= ring && !on; ++k)
+                for (int j = -ring; j <= ring && !on; ++j) {
+                    if (std::max(std::abs(k), std::abs(j)) != ring) continue;
+                    yaw_ = y0 + float(k), pitch_ = p0 + float(j);
+                    on = trees_.reedUnderRay(player_.eyePosition(), forward(), 4.0f).hit;
+                }
+        if (!on) yaw_ = y0, pitch_ = p0;
+        return cutReed() ? std::string("reedcut: done") : std::string("reedcut: missed the bed");
+    }
     if (verb == "campfireup") return pickUpCampfire() ? std::string("campfireup: done") : std::string("campfireup: no campfire under the crosshair");
     // /fellall: ONE TREE OF EVERY KIND within 120 m, its TRUNK sawn through 1 m up (a 0.6 m disc round its middle, three
     // rows -- what a run of blows at the bole does), then the fell question asked (user 2026-10-13: "this tree is clearly
@@ -766,6 +906,34 @@ std::string ForestApp::runCommand(std::string line) {
         std::string cen;
         world_.felledCensus(physics_, simMs_, player_.pos.x, player_.pos.z, r, &cen);
         return "felled: " + cen;
+    }
+    // /fellslot N (2026-10-18, a test's hand): the nearest tree grown from pinegen slot N within 120 m (37 = the whitebark
+    // "five-stemmed clump"), sawn through a metre up as /fellall saws, and the fell question asked -- with --hitch the run
+    // says what its fall cost frame by frame (user: "the birch tree that hitches extremely bad when tilting over")
+    if (verb == "fellslot") {
+        if (!clip_.ok) return "fellslot: the streamed map only";
+        const int slot = arg.empty() ? 37 : std::atoi(arg.c_str());
+        std::vector<Solid> trunks;
+        trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 120.0f, clip_.originX, clip_.originZ,
+                          clip_.datumY, &trunks);
+        const Solid *best = nullptr;
+        float bd = 1e30f;
+        for (const Solid &t : trunks) {
+            if (t.ownerChunk != World::kStreamTreeOwner || trees_.kindGenSlot(int(t.modelIndex)) != slot) continue;
+            const float d = (t.cx - player_.pos.x) * (t.cx - player_.pos.x) + (t.cz - player_.pos.z) * (t.cz - player_.pos.z);
+            if (d < bd) bd = d, best = &t;
+        }
+        if (!best) return "fellslot: no tree of slot " + std::to_string(slot) + " within 120 m";
+        const int y0 = 5 + 10;
+        const int cut = world_.sawStreamSolid(*best, y0, y0 + 2, 9);
+        const bool fell = cut > 0 && world_.fellTree(physics_, *best, Vec3{1.0f, 0.0f, 0.0f}, simMs_);
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "fellslot: slot %d (kind %d, %d x %d x %d voxels) %.1f m off: sawn %d voxels -> %s", slot,
+                      int(best->modelIndex), int(best->msx), int(best->vsy), int(best->msz), double(std::sqrt(bd)), cut,
+                      fell ? "FALLS" : "STANDS");
+        std::printf("v2: %s%c", buf, 10);
+        std::fflush(stdout);
+        return buf;
     }
     if (verb == "fellall") {
         if (!clip_.ok) return "fellall: the streamed map only";
@@ -953,6 +1121,184 @@ std::string ForestApp::runCommand(std::string line) {
     // ray across it), then the swing's own fell question (World::fellTree); `/rockcut report`: each loose body near it --
     // height, tilt off upright, voxels inside the rock (user 2026-10-13: "when cutting a rock in half, it tilts over ...
     // have it obey physics")
+    // /picktest (2026-10-18): the ground on a 1 m grid within 40 m, each spot's material as the swing reads it (clipSpoil,
+    // a voxel under the top), and whether the pick takes it (toolTakes Stone on a ground swing) -- a census by material
+    if (verb == "picktest") {
+        if (!clip_.ok) return "picktest: the streamed map only";
+        std::map<int, std::pair<int, int>> byMat;   // material -> (spots, taken by the pick)
+        for (int a = -40; a <= 40; ++a)
+            for (int b = -40; b <= 40; ++b) {
+                const float x = player_.pos.x + float(a), z = player_.pos.z + float(b);
+                const float top = clip_.topAt(x, z);
+                if (top < -1e29f) continue;
+                std::vector<uint8_t> probe;
+                int pn = 0;
+                Vec3 pa{0.0f, 0.0f, 0.0f};
+                const uint8_t m = clipSpoil(clip_, Vec3(x, top - 0.5f * ClipGround::kCell0, z), 0, &probe, &pn, &pa);
+                Swing s;
+                s.hit = true, s.kind = Swing::Ground, s.material = m;
+                auto &e = byMat[int(m)];
+                ++e.first;
+                if (toolTakes(Takes::Stone, s)) ++e.second;
+            }
+        // ...and the photograph's 8 colours, with how much SOIL / LITTER ground wears each (the grey "stone" the eye sees
+        // on a bare granite slope can be soil wearing a grey photograph)
+        {
+            int byPhoto[2][8] = {};
+            for (int a = -40; a <= 40; ++a)
+                for (int b = -40; b <= 40; ++b) {
+                    const float x = player_.pos.x + float(a), z = player_.pos.z + float(b);
+                    const int64_t ci = std::llround(clip_.originX / VOXEL_M) + int64_t(std::floor(x / VOXEL_M));
+                    const int64_t cj = std::llround(clip_.originZ / VOXEL_M) + int64_t(std::floor(z / VOXEL_M));
+                    uint32_t v = 0;
+                    if (!clip_.texel0(ci, cj, &v) || ClipGround::texelWet(v) || ClipGround::texelCanopyCol(v)) continue;
+                    const uint32_t fam = (v >> 19) & 7u;
+                    if (fam == ClipGround::Soil) ++byPhoto[0][v >> 29];
+                    else if (fam == ClipGround::Litter) ++byPhoto[1][v >> 29];
+                }
+            std::string pal = "picktest photo:";
+            for (int q = 0; q < std::min(8, clip_.rampCount); ++q)
+                pal += " [" + std::to_string(q) + "] " + std::to_string(clip_.ramp[q * 3]) + "," + std::to_string(clip_.ramp[q * 3 + 1]) + "," +
+                       std::to_string(clip_.ramp[q * 3 + 2]) + " soil " + std::to_string(byPhoto[0][q]) + " litter " + std::to_string(byPhoto[1][q]);
+            std::printf("v2: %s\n", pal.c_str());
+        }
+        // ...and how much STONE has a body's floor (bareTopVox: under a boulder, its ground line) below the drawn top
+        // (topVox) -- a chunk dug there falls to the lower one, through the stone the eye sees
+        {
+            int stone = 0, sunk = 0, worst = 0;
+            for (int a = -40; a <= 40; ++a)
+                for (int b = -40; b <= 40; ++b) {
+                    const float x = player_.pos.x + float(a), z = player_.pos.z + float(b);
+                    const float top = clip_.topAt(x, z);
+                    if (top < -1e29f) continue;
+                    std::vector<uint8_t> probe;
+                    int pn = 0;
+                    Vec3 pa{0.0f, 0.0f, 0.0f};
+                    if (!isStoneMat(clipSpoil(clip_, Vec3(x, top - 0.5f * ClipGround::kCell0, z), 0, &probe, &pn, &pa))) continue;
+                    ++stone;
+                    const int i = int(std::floor(x / VOXEL_M)), j = int(std::floor(z / VOXEL_M));
+                    const int d = clip_.topVox(i, j) - clip_.bareTopVox(i, j);
+                    if (d > 1) ++sunk, worst = std::max(worst, d);
+                }
+            std::printf("v2: picktest floors: %d stone spots, %d with a body's floor under the drawn top (worst %d voxels)%c", stone, sunk, worst, 10);
+        }
+        std::string out = "picktest:";
+        for (const auto &kv : byMat)
+            out += " mat " + std::to_string(kv.first) + " " + std::to_string(kv.second.second) + "/" + std::to_string(kv.second.first);
+        std::printf("v2: %s\n", out.c_str());
+        std::fflush(stdout);
+        return out;
+    }
+    // /stonego (2026-10-18): the stone pick in hand, stood 1.3 m off the nearest STONE ground within 60 m and looking at
+    // it (run with --swing-hold: the real swing digs there); `/stonego report`: every body within 4 m of that spot --
+    // its middle against the ground top there (BELOW = fell through)
+    if (verb == "stonego") {
+        if (!clip_.ok) return "stonego: the streamed map only";
+        static Vec3 spot{0.0f, 0.0f, 0.0f};
+        static bool have = false;
+        if (arg == "report") {
+            if (!have) return "stonego: no spot yet";
+            int n = 0, below = 0, vox = 0;
+            float worst = 0.0f;
+            for (int s = 0; s < kDebrisInstances; ++s) {
+                Vec3 p{0, 0, 0};
+                float q[4] = {0, 0, 0, 1};
+                if (!world_.debrisPose(s, &p, q)) continue;
+                if (std::fabs(p.x - spot.x) > 4.0f || std::fabs(p.z - spot.z) > 4.0f) continue;
+                ++n;
+                vox += world_.debrisVoxels(s);
+                const float top = clip_.topAt(p.x, p.z);
+                const float under = top - p.y;   // > 0: its middle is under the ground's top
+                if (under > 0.15f) ++below;
+                worst = std::max(worst, under);
+            }
+            // ...and EVERY body, wherever it went (a chunk that dropped through leaves the 4 m box at once): how many, how
+            // many under the ground at their own column, the lowest under the spot, and the stone the memory holds
+            int all = 0, allUnder = 0;
+            float lowest = 0.0f;
+            for (int s = 0; s < kDebrisInstances; ++s) {
+                Vec3 p{0, 0, 0};
+                float q[4] = {0, 0, 0, 1};
+                if (!world_.debrisPose(s, &p, q)) continue;
+                ++all;
+                // each one near the spot: its window, and its middle over the bodies' floor at its column
+                if (std::fabs(p.x - spot.x) < 6.0f && std::fabs(p.z - spot.z) < 6.0f) {
+                    const int bi = int(std::floor(p.x / VOXEL_M)), bj = int(std::floor(p.z / VOXEL_M));
+                    std::printf("  chip     slot %d window %d half %.2f m, middle %.2f m over the bodies' floor (drawn top %.2f over)%c", s,
+                                world_.debrisWindow(s), double(world_.debrisHalfM(s)),
+                                double(p.y - float(clip_.bareTopVox(bi, bj) + 1) * VOXEL_M - clip_.datumY),
+                                double(p.y - clip_.topAt(p.x, p.z)), 10);
+                }
+                const float top = clip_.topAt(p.x, p.z);
+                if (top > -1e29f && top - p.y > 0.15f) ++allUnder;
+                lowest = std::min(lowest, p.y - spot.y);
+            }
+            char buf[300];
+            std::snprintf(buf, sizeof buf, "stonego report: %d body(ies), %d voxels, %d with the middle under the ground (worst %.2f m under) | "
+                          "ALL %d bodies, %d under, lowest %.2f m below the spot | stone %llu", n, vox, below, double(worst), all, allUnder,
+                          double(lowest), static_cast<unsigned long long>(world_.voxMem(kVkStone)));
+            std::printf("v2: %s\n", buf);
+            std::fflush(stdout);
+            return buf;
+        }
+        float bd = 1e30f;
+        for (int a = -60; a <= 60; ++a)
+            for (int b = -60; b <= 60; ++b) {
+                const float x = player_.pos.x + float(a), z = player_.pos.z + float(b);
+                const float top = clip_.topAt(x, z);
+                if (top < -1e29f) continue;
+                std::vector<uint8_t> probe;
+                int pn = 0;
+                Vec3 pa{0.0f, 0.0f, 0.0f};
+                if (!isStoneMat(clipSpoil(clip_, Vec3(x, top - 0.5f * ClipGround::kCell0, z), 0, &probe, &pn, &pa))) continue;
+                // `/stonego steep`: the steepest stone face instead of the nearest stone (the rock family IS the slopes)
+                float d = float(a * a + b * b);
+                if (arg == "lump") {   // stone on a lidar boulder's LUMP: a body's floor under the drawn top
+                    const int i = int(std::floor(x / VOXEL_M)), j = int(std::floor(z / VOXEL_M));
+                    if (clip_.topVox(i, j) - clip_.bareTopVox(i, j) <= 1) continue;
+                }
+                if (arg == "down") {   // the spot with the most stone round it (2 m): a hole that can keep going
+                    int around = 0;
+                    for (int u = -2; u <= 2; ++u)
+                        for (int w = -2; w <= 2; ++w) {
+                            const float tx = x + 0.5f * float(u), tz = z + 0.5f * float(w), tt = clip_.topAt(tx, tz);
+                            if (tt > -1e29f && isStoneMat(clipSpoil(clip_, Vec3(tx, tt - 0.5f * ClipGround::kCell0, tz), 0, &probe, &pn, &pa))) ++around;
+                        }
+                    d = -float(around) * 10000.0f + d;
+                }
+                if (arg == "steep") {
+                    const float gx = clip_.topAt(x + 1.0f, z) - clip_.topAt(x - 1.0f, z), gz = clip_.topAt(x, z + 1.0f) - clip_.topAt(x, z - 1.0f);
+                    d = -(gx * gx + gz * gz);
+                }
+                if (d < bd) bd = d, spot = Vec3(x, top, z);
+            }
+        if (bd > 1e29f) return "stonego: no stone ground within 60 m";
+        if (arg == "steep") std::printf("v2: stonego: steepest face, rise %.2f m over 2 m%c", double(std::sqrt(-bd)), 10);
+        have = true;
+        for (int i = 0; i < held_.count(); ++i)
+            if (std::string(held_.tool(i).name) == "stone pick") {
+                held_.give(i);
+                held_.select(i);
+                break;
+            }
+        // `/stonego down`: stood ON it, looking straight down -- each blow deepens the same hole
+        const bool down = arg == "down";
+        const float sx = spot.x + (down ? 0.0f : 1.3f), sz = spot.z;
+        player_.pos = Vec3(sx, std::max(clip_.topAt(sx, sz), spot.y), sz);
+        player_.vy = 0.0f;
+        pos_ = player_.eyePosition();
+        const Vec3 d = normalize(Vec3(spot.x, spot.y - 0.05f, spot.z) - player_.eyePosition());
+        yaw_ = std::atan2(d.x, -d.z) * 180.0f / PI;
+        if (yaw_ < 0.0f) yaw_ += 360.0f;
+        pitch_ = std::asin(std::clamp(d.y, -1.0f, 1.0f)) * 180.0f / PI;
+        if (down) pitch_ = -80.0f;
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "stonego: at stone (%.1f, %.2f, %.1f), holding %s", double(spot.x), double(spot.y), double(spot.z),
+                      held_.tool(held_.selected()).name);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
     if (verb == "rockcut") {
         if (!clip_.ok) return "rockcut: the streamed map only";
         static Solid cutRock;
@@ -1265,6 +1611,18 @@ std::string ForestApp::runCommand(std::string line) {
     if (verb == "pause") {   // the ESC menu, as [ESC] toggles it (a test can drive it with --cmd-at)
         setRoomOpen(!pauseOpen_);
         return pauseOpen_ ? std::string("esc menu open") : std::string("esc menu closed");
+    }
+    // A KEY, PRESSED (2026-10-18, for "tom was complaining the [E] keybind was not working"): "/press e" hands the
+    // key handler the same KeyPressed event a keyboard does -- every gate in onKeyEvent applies (the players' build,
+    // the ESC menu, death...), unlike "/craft", which calls the grid straight. A letter or digit only.
+    if (verb == "press") {
+        if (arg.size() != 1 || !std::isalnum(static_cast<unsigned char>(arg[0]))) return "press: one letter or digit";
+        KeyboardEvent ev{};
+        ev.type = KeyboardEvent::Type::KeyPressed;
+        ev.key = Input::Key(uint32_t(std::toupper(static_cast<unsigned char>(arg[0]))));
+        const bool taken = onKeyEvent(ev);
+        return "press " + arg + (taken ? " (taken)" : "") + " -- crafting grid " + (craftOpen_ ? "open" : "closed") +
+               ", esc menu " + (pauseOpen_ ? "open" : "closed");
     }
     if (verb == "craft") {   // the crafting grid, as [E] toggles it (a test can drive it with --cmd-at)
         setCraftOpen(!craftOpen_);

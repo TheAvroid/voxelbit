@@ -656,6 +656,8 @@
     void tickCrops(bool growAll = false);
     int cropUnderCrosshair(float reachM) const;
     bool harvestCrop();   // LMB on a grown plant
+    bool cutReed();       // ...and on a reed or cattail bed in the shallows: it crumbles into wheat (TreeStream::cutReed)
+    bool breakLilyPad();  // ...and on a lily pad: it crumbles into foliage (LakeLife::breakPad)
     bool cropNear(const Vec3 &at, float rM) const;   // a plant standing within rM of a LOCAL point (a bed being sown)
     // THE HENS' EGGS (user 2026-10-17: "program the chickens to lay eggs, then after 60 seconds the eggs hatch into
     // chicks"): Bunnies::laidEggs hands one over where a hen laid it (layEgg); kEggHatchMs later it hatches -- a chick

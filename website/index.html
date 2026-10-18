@@ -6,6 +6,8 @@
 <title>voxelbit</title>
 <meta name="description" content="A voxel world path traced in real time. No rasteriser and no textures - every frame casts rays through a grid of 10 cm voxels on the GPU.">
 <link rel="icon" href="favicon.ico?v=round">
+<link rel="icon" type="image/png" sizes="256x256" href="icon-256.png?v=1">
+<link rel="apple-touch-icon" href="icon-256.png?v=1">
 
 <meta property="og:title" content="voxelbit">
 <meta property="og:description" content="A voxel world path traced in real time.">
@@ -424,25 +426,22 @@ h1 .tver {
    they are currentColor) turned green. Anything else leaves it exactly as it was. */
 .nv.ok { color: #7fe08f; }
 
-/* ---- the checkout note, under the social row (2026-10-18) ---------------- */
-/* .nv's face and size, in red, and allowed to wrap: it is a sentence, not a
-   label, so on a phone it breaks onto lines instead of running off the edge. */
-.note {
-  margin: 4px auto 0;
-  max-width: min(92vw, 600px);
-  text-align: center;
+/* ---- ...RED, AND THE BUY BUTTON DEAD, WHEN IT DOES NOT (2026-10-18) ------------------------------------------ */
+/* (user: "make it where it stops them from buying the game if they dont have the right card. make it say something
+   like: '(gpu) detected. game requires atleast a 4000 series card to run'. make this text red.") -- the red of the old
+   checkout note and its dark pane (red on the video's lit grass all but vanished), and allowed to wrap: it is a sentence now, so the
+   drawn dashes go. */
+.nv.bad {
   color: #ff5c5c;
-  font: 6px/1.9 'px3', Consolas, monospace;
-  letter-spacing: 2.25px;
-  word-spacing: 0.5em;
-  text-transform: lowercase;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
-  /* A DARK PANE BEHIND IT: red on the video's lit grass all but vanished */
+  max-width: min(92vw, 600px);
+  margin: 14px auto 0;
   background: rgba(5,7,10,0.62);
   padding: 6px 12px;
   border-radius: 6px;
+  line-height: 1.9;
 }
-.note a { color: #ff8a8a; text-decoration: underline; cursor: pointer; }
+.nv.bad::before,
+.nv.bad::after { display: none; }
 
 /* ---- the social row, under the nvidia line ------------------------------ */
 
@@ -725,10 +724,8 @@ h1 .tver {
   </a>
 
 </nav>
-<!-- THE CHECKOUT NOTE (user 2026-10-18: red text under the social icons, "bear with me ... contact the discord
-     for help" -- the wording is the professional one they picked). Take it down once payments have settled. -->
-<p class="note">checkout is newly launched. if anything goes wrong with your purchase or key, contact us on
-  <a href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer">discord</a> and we'll sort it out.</p>
+<!-- (2026-10-18: the red "checkout is newly launched ... contact us on discord" note that sat here was taken down,
+     user: "remove the checkout is newly launched text".) -->
 </main>
 
 <div id="copyr"><span class="cmark">c</span>2026 voxelbit - all rights reserved</div>
@@ -897,8 +894,14 @@ h1 .tver {
    ONLY GOOD NEWS (user 2026-10-17: "only display the green text instead of the grey text. if they dont have the
    right graphics card just display the grey text. just have the rtx (name) found text"): an RTX 4000 series or
    newer turns the requirement line (#req) into green "rtx 4070 found"; anything else -- an older card, AMD, a
-   laptop browser on its Intel chip, a hidden model, not Windows -- leaves the grey requirement as it is. No
-   warnings and nothing in the way of the buy button.
+   laptop browser on its Intel chip, a hidden model, not Windows -- leaves the grey requirement as it is.
+
+   ...AND NO SALE WITHOUT IT (user 2026-10-18: "make it where it stops them from buying the game if they dont have
+   the right card. make it say something like: '(gpu) detected. game requires atleast a 4000 series card to run'.
+   make this text red."): a card that is NAMED and is not an RTX 4000+ on Windows greys the buy button out (.btn.off,
+   href gone) and turns #req into red "(gpu) detected. ...". Only a card the browser will not name -- no WebGL, or
+   Firefox's NVIDIA stand-in ("..., or similar", which reports a GTX 980 for every NVIDIA card) -- is let through on
+   the grey line, since that is not knowing, not a wrong card. Client-side only: buy.php itself cannot see a GPU.
 --------------------------------------------------------------------------- */
 (function () {
   var req = document.getElementById('req');
@@ -923,10 +926,94 @@ h1 .tver {
     return 'rtx ' + rtx[1] + (/laptop|mobile|max-q/i.test(r) ? ' laptop' : '');
   }
 
-  var name = goodCard(renderer(), navigator.userAgent || '');
-  if (!name) return;
-  req.querySelector('span').textContent = name + ' found';
-  req.classList.add('ok');
+  // THE CARD AS A PERSON WOULD NAME IT: "ANGLE (NVIDIA, NVIDIA GeForce GTX 1060 6GB (0x00001C03) Direct3D11 ...)" ->
+  // "NVIDIA GeForce GTX 1060 6GB"; "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)" -> "Apple M2"
+  function cardName(r) {
+    var s = r.replace(/^ANGLE \(/i, '');
+    if (s !== r && s.indexOf(',') >= 0) s = s.slice(s.indexOf(',') + 1);
+    s = s.split(/\s*\(0x|\s+Direct3D|\s+OpenGL|\s+Vulkan|\s+vs_\d|,/i)[0];
+    return s.replace(/ANGLE Metal Renderer:\s*/i, '').replace(/\((R|TM)\)/gi, '').replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  var r = renderer(), ua = navigator.userAgent || '';
+  var name = goodCard(r, ua);
+  if (name) {
+    req.querySelector('span').textContent = name + ' found';
+    req.classList.add('ok');
+    return;
+  }
+
+  // NO SALE: the red line (and an optional second line saying how to fix it), the buy button greyed out
+  function refuse(text, tipText) {
+    var line = req.querySelector('span');
+    line.textContent = text;
+    if (tipText) {
+      var tip = document.createElement('span');
+      tip.style.cssText = 'display:block;margin-top:6px';
+      tip.textContent = tipText;
+      line.appendChild(tip);
+    }
+    req.classList.add('bad');
+    var buy = document.getElementById('buy');
+    if (buy) {
+      buy.classList.add('off');
+      buy.removeAttribute('href');
+      buy.setAttribute('aria-disabled', 'true');
+    }
+  }
+
+  // NOT A WINDOWS PC (user 2026-10-18: "apply the fix for phones"). Most visitors arrive from TikTok / Instagram on a
+  // phone, and naming its chip ("adreno 740 detected") reads as "you can't run this" to someone with a 4070 at home.
+  // Tell them where to buy instead -- the same for a Mac / iPad / Linux / Chromebook, whatever card it reports.
+  if (!/Windows/i.test(ua) || /Windows Phone/i.test(ua)) {
+    refuse('voxelbit is a windows pc game. open this page on your gaming pc to buy');
+    return;
+  }
+
+  if (!r) return;   // CANNOT TELL -> leave it be (see the header)
+
+  // FIREFOX'S NVIDIA STAND-IN (user 2026-10-18: "can you fix the firefox nvidia card?"). Firefox reports every modern
+  // NVIDIA card as "GeForce GTX 980 ..., or similar", so WebGL cannot tell a 4070 from a 1060. WebGPU's adapter info
+  // names the ARCHITECTURE instead (Chrome on the dev 4070: vendor "nvidia", architecture "lovelace"): lovelace = RTX
+  // 40, blackwell = RTX 50. A newer one is a sale, an older one is refused like any named card, and no adapter or an
+  // empty answer leaves the grey line as before. UNVERIFIED IN FIREFOX ITSELF: headless Firefox 155 hands out no
+  // WebGPU adapter at all, so only Chrome's answer to the same call has been seen.
+  if (/,\s*or similar/i.test(r) && /nvidia/i.test(r)) {
+    if (!navigator.gpu || !navigator.gpu.requestAdapter) return;
+    var NEW = { lovelace: 'rtx 4000 series', blackwell: 'rtx 5000 series', rubin: 'rtx 6000 series' };
+    var OLD = { ampere: 'rtx 3000 series', turing: 'rtx 2000 / gtx 1600 series', volta: 'titan v',
+                pascal: 'gtx 1000 series', maxwell: 'gtx 900 series', kepler: 'gtx 600 / 700 series' };
+    navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).then(function (a) {
+      var arch = String((a && a.info && a.info.architecture) || '').toLowerCase();
+      if (NEW[arch]) {
+        req.querySelector('span').textContent = 'nvidia ' + NEW[arch] + ' found';
+        req.classList.add('ok');
+      } else if (OLD[arch]) {
+        refuse('nvidia ' + OLD[arch] + ' detected. game requires at least a 4000 series card to run');
+      }
+    }, function () {});
+    return;
+  }
+
+  // THE BROWSER IS NOT ON THE GPU AT ALL (user 2026-10-18: "fix bulletpoint 2"). With hardware acceleration off, or
+  // over remote desktop, WebGL is drawn on the CPU and reports a software renderer ("Google SwiftShader", "Microsoft
+  // Basic Render Driver") whatever card is in the PC -- so say that, not "swiftshader detected".
+  if (/swiftshader|basic render|llvmpipe|softpipe|software/i.test(r)) {
+    refuse('your browser is not using your graphics card',
+      "turn on 'use graphics acceleration when available' in your browser's system settings, then reload");
+    return;
+  }
+
+  // A LAPTOP'S BUILT-IN CHIP (user 2026-10-18: "fix it for the laptop buyer"). Gaming laptops run the browser on the
+  // Intel / AMD chip inside the CPU and keep the RTX for games (Optimus), so an RTX 4070 laptop reads as "Intel UHD"
+  // here. Tell them how to hand the browser the NVIDIA card; a reload then finds it and the button comes back.
+  var card = cardName(r);
+  refuse((card ? card + ' detected. ' : '') + 'game requires at least a 4000 series card to run',
+    /intel|radeon(\s*\(tm\))?\s+graphics|vega|radeon\s+\d{3}m\b/i.test(r)
+      // (user 2026-10-18, bullet 3: a desktop with its monitor in the MOTHERBOARD runs the browser on the CPU's chip
+      // too, and the same Windows setting fixes it -- so the line no longer says only "gaming laptop")
+      ? 'on a laptop, or is your monitor plugged into the motherboard? windows settings > system > display > graphics > your browser > high performance, then reload'
+      : '');
 })();
 </script>
 

@@ -62,8 +62,13 @@ void World::setFlyerInstance(int slot, int model, const float *m, float tx, floa
     // METRES here, not voxels: a flyer is meshed at VOXEL_M so its object
     // space already is metres and its transform is a turn and a fade. See
     // addFlyerModel for why, and place() for what the half-box is for.
+    // THE 3D MENUS ARE NEVER BEHIND THE WORLD (user 2026-10-18: "the esc menu and e menu, seems to be blocked by voxels.
+    // can you make it where that the 3D menus show at all times? that the environments cant block it?"): their pieces
+    // -- see uiSlot -- carry the held tool's mask, so the camera's held trace (Trace.cs.slang, depth 0) finds them and
+    // wins the pixel whatever stands nearer, exactly as the axe does inside a trunk. Every bounce still sees them.
     const uint8_t fm = (playerBodyShadowOnly && slot >= kPlayerBodySlot0 && slot < kPlayerBodySlot0 + kPlayerBodySlots)
-                           ? kMaskShadow : kMaskWorld;   // (first person: the body's shadow only -- kMaskShadow)
+                           ? kMaskShadow   // (first person: the body's shadow only -- kMaskShadow)
+                           : uiSlot(slot) ? kMaskHeld : kMaskWorld;
     place(idx, ok ? m : kI, tx, ty, tz, fm, ok,
           0.5f * float(flyers_[mi].sx) * VOXEL_M, 0.5f * float(flyers_[mi].sy) * VOXEL_M,
           0.5f * float(flyers_[mi].sz) * VOXEL_M, true, ok ? anchor : nullptr);
@@ -1320,6 +1325,7 @@ void World::retireDebris(Physics &ph, int slot) {
     // was taken as meat (V2_VOXMEM_LOG caught the same leak with a web's silk)
     d.meat = false;
     d.wheat = false;
+    d.asFoliage = false;
     // ...and the piece size with them, or a slot that had held a felled
     // oak would break the next chip of rock into the oak's chunks.
     d.chunkVox = 0;

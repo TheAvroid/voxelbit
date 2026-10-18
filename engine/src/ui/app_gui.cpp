@@ -961,7 +961,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
         }
     }
 
-    // ---- the copyright, bottom centre, always --------------------------
+    // ---- the copyright, bottom centre, on the ESC menu (was always) ----
     //
     // The JS engine's #copyr watermark, brought over as it is written
     // there: the same wording, the same gold, the same 0.64 opacity, the
@@ -982,7 +982,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // happens in onFrameRender, upstream of the whole interface. That
     // matches the engine it comes from, whose watermark is a DOM element
     // over a canvas the recorder never sees.
-    {
+    // ...NOW ONLY ON THE ESC MENU (user 2026-10-18: "Remove "2026 voxelbit - all rights reserved" from the bottom. only
+    // have it when in the esc menu. remove it in gameplay"): the pause room, and the settings panel opened from it
+    if (pauseOpen_ || menuOpen_) {
         // Padding, and it is NOT what keeps the ring off the window's
         // clip edge -- see the PushClipRectFullScreen below. Raising this
         // was the first fix tried and it cannot work, for a reason worth

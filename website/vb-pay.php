@@ -107,15 +107,107 @@ function vb_issue_for_session(array $session): ?string {
     return $key;
 }
 
-function vb_mail_key(string $to, string $key): void {
+function vb_mail_key(string $to, string $key): bool {
     $c = vb_config();
     $body = "Thanks for buying voxelbit!\r\n\r\n"
           . "Your license key:  $key\r\n\r\n"
           . "Download the game:  {$c['download_url']}\r\n"
           . "Enter the key when the game asks for it.\r\n\r\n"
           . "Keep this email. Questions or a refund: {$c['support_email']}\r\n";
-    @mail($to, 'Your voxelbit license key', $body,
-          "From: {$c['mail_from']}\r\nReply-To: {$c['support_email']}\r\nContent-Type: text/plain; charset=utf-8");
+    return vb_send_mail($to, 'Your voxelbit license key', $body);
+}
+
+// -- THE KEY EMAIL, ACTUALLY DELIVERED (2026-10-18: a buyer "didnt get an email back when purchasing") -------------------
+// voxelbit.net's DNS says it sends NO mail -- SPF "v=spf1 -all", DMARC p=reject (strict), an empty DKIM key, no MX --
+// so every key sent "from" noreply@voxelbit.net through PHP's mail() was rejected by the buyer's provider, and the @
+// in front of mail() hid it. A mail has to leave from an address something is allowed to send for: set the SMTP
+// settings in vb-private/voxelbit-stripe.php (a real mailbox's server -- a Gmail app password, a mail service) and
+// it goes through that; unset, the old mail() is still tried, with an envelope sender. EVERY attempt, sent or not,
+// is one line in vb-private/mail.log -- a missing email is now something to look up.
+function vb_send_mail(string $to, string $subject, string $body): bool {
+    $c = vb_config();
+    $err = '';
+    $how = 'mail()';
+    if (!empty($c['smtp_host'])) {
+        $how = 'smtp ' . $c['smtp_host'];
+        $ok = vb_smtp_send($c, $to, $subject, $body, $err);
+    } else {
+        $from = (string)($c['mail_from'] ?? '');
+        $addr = preg_match('/<([^>]+)>/', $from, $m) ? $m[1] : $from;
+        $ok = mail($to, $subject, $body,
+                   "From: $from\r\nReply-To: {$c['support_email']}\r\nContent-Type: text/plain; charset=utf-8",
+                   $addr !== '' ? '-f' . $addr : '');
+        if (!$ok) $err = (string)(error_get_last()['message'] ?? 'mail() returned false');
+    }
+    vb_mail_log(($ok ? 'SENT ' : 'FAILED ') . $to . ' via ' . $how . ($err !== '' ? ' -- ' . $err : ''));
+    return $ok;
+}
+
+function vb_mail_log(string $line): void {
+    $path = dirname(__DIR__) . '/vb-private/mail.log';
+    @file_put_contents($path, gmdate('c') . ' ' . preg_replace('/[\r\n]+/', ' ', $line) . "\n", FILE_APPEND | LOCK_EX);
+}
+
+// A minimal SMTP client: SSL on 465, or STARTTLS on 587; AUTH LOGIN; one recipient, plain UTF-8 text.
+function vb_smtp_send(array $c, string $to, string $subject, string $body, string &$err): bool {
+    $host = (string)$c['smtp_host'];
+    $port = (int)($c['smtp_port'] ?? 465);
+    $user = (string)($c['smtp_user'] ?? '');
+    $pass = (string)($c['smtp_pass'] ?? '');
+    $from = (string)($c['smtp_from'] ?? $user);              // the mailbox's own address: what SPF/DKIM allow
+    $name = (string)($c['smtp_from_name'] ?? 'voxelbit');
+    $verify = (bool)($c['smtp_verify'] ?? true);   // (false only for a local test against a self-signed server)
+    $ctx = stream_context_create(['ssl' => ['verify_peer' => $verify, 'verify_peer_name' => $verify, 'allow_self_signed' => !$verify,
+                                            'peer_name' => $host]]);
+    $fp = @stream_socket_client(($port === 465 ? 'ssl://' : 'tcp://') . "$host:$port", $errno, $errstr, 20,
+                                STREAM_CLIENT_CONNECT, $ctx);
+    if (!$fp) { $err = "connect: $errstr ($errno)"; return false; }
+    stream_set_timeout($fp, 20);
+    $read = function () use ($fp): string {
+        $all = '';
+        while (($line = fgets($fp, 2048)) !== false) {
+            $all .= $line;
+            if (strlen($line) < 4 || $line[3] !== '-') break;   // the last line of a reply has a space at [3]
+        }
+        return $all;
+    };
+    $say = function (string $cmd, array $want) use ($fp, $read, &$err): bool {
+        if ($cmd !== '') fwrite($fp, $cmd . "\r\n");
+        $r = $read();
+        if (!in_array((int)substr($r, 0, 3), $want, true)) {
+            // the command as it may be logged: its verb only -- never the login's encoded name or password, never the message
+            $verb = strtoupper((string)strtok($cmd, ' :'));
+            $shown = $cmd === '' ? '(greeting)'
+                   : (in_array($verb, ['EHLO', 'STARTTLS', 'AUTH', 'MAIL', 'RCPT', 'DATA'], true) ? $verb : '(login or message)');
+            $err = 'smtp "' . $shown . '" -> ' . trim($r);
+            return false;
+        }
+        return true;
+    };
+    $ok = $say('', [220]) && $say('EHLO voxelbit.net', [250]);
+    if ($ok && $port !== 465) {
+        $ok = $say('STARTTLS', [220]) &&
+              stream_socket_enable_crypto($fp, true, STREAM_CRYPTO_METHOD_TLS_CLIENT) &&
+              $say('EHLO voxelbit.net', [250]);
+        if (!$ok && $err === '') $err = 'starttls failed';
+    }
+    $ok = $ok && $say('AUTH LOGIN', [334]) && $say(base64_encode($user), [334]) && $say(base64_encode($pass), [235]);
+    $ok = $ok && $say("MAIL FROM:<$from>", [250]) && $say("RCPT TO:<$to>", [250, 251]) && $say('DATA', [354]);
+    if ($ok) {
+        $id = bin2hex(random_bytes(8)) . '@voxelbit.net';
+        $msg = 'From: ' . '=?UTF-8?B?' . base64_encode($name) . '?=' . " <$from>\r\n"
+             . "To: <$to>\r\n"
+             . 'Reply-To: ' . (string)$c['support_email'] . "\r\n"
+             . 'Subject: =?UTF-8?B?' . base64_encode($subject) . "?=\r\n"
+             . 'Date: ' . date('r') . "\r\n"
+             . "Message-ID: <$id>\r\n"
+             . "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+             . preg_replace('/^\./m', '..', str_replace(["\r\n", "\n"], ["\n", "\r\n"], $body));   // dot-stuffed
+        $ok = $say($msg . "\r\n.", [250]);
+    }
+    @fwrite($fp, "QUIT\r\n");
+    fclose($fp);
+    return $ok;
 }
 
 function vb_h(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }

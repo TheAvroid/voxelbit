@@ -481,9 +481,24 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     *water = showWater ? wv : 0;   // (the WORLD box's water off: the dry bed, walked on)
     // UNDER A BOULDER THE GROUND IS ITS GROUND LINE (bodyBaseVox), never the lidar's lump -- which is the rock itself,
     // seen from above -- for the walk and a body alike (user 2026-10-13: "clean up the physics on the rocks")
+    // ...BUT ONLY WHERE THE BOULDER STANDS (user 2026-10-18: "its still falling through sometimes ... and the terrain isnt
+    // updating properly"): the ground line reached out past the stone, over the ring the bare-earth lump spreads to,
+    // so round a boulder there was DRAWN stone that nothing stood on -- a chunk the pick dug out of it fell to the
+    // ground line through the stone you could see, and the dig (which reads this) found the column's top under its
+    // bite and took nothing, or took it at the wrong height. Now clamped only over the boulder itself (bodyTopVox, the
+    // walk's own test of a boulder under a point): its body and the window's voxels hold what is there; past it, the
+    // drawn lump is the ground.
     if (const auto &base = bodies ? walkBaseVox : bodyBaseVox; base && wv == 0) {
         const int b = base(x, z);
-        if (b != INT_MAX && b < *top) *top = b;
+        // (a body's floor asks the column's four corners, as bodyBaseVox does -- a boulder stands off the 10 cm grid)
+        const auto onStone = [&]() {
+            if (!bodyTopVox) return true;
+            if (bodies) return bodyTopVox(x, z) != INT_MIN;
+            constexpr double e = 0.049;
+            return bodyTopVox(x - e, z - e) != INT_MIN || bodyTopVox(x + e, z - e) != INT_MIN || bodyTopVox(x - e, z + e) != INT_MIN ||
+                   bodyTopVox(x + e, z + e) != INT_MIN;
+        };
+        if (b != INT_MAX && b < *top && onStone()) *top = b;
     }
     // ...and A BOULDER'S BODY over it (bodyTopVox): its top, where the rock stands -- the walk's only; a loose body
     // has the boulder itself, voxel for voxel, in its window

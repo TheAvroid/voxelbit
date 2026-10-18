@@ -136,7 +136,9 @@ void ForestApp::drawVitals(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &t
     if (menuOpen_) return;
     // ...AND NO FOURTH STEP (user 2026-10-13: "remove the last phase of the hunger/damage. it takes up too much of the
     // screen"): both rims stop at step 3 -- the bars still run to 4 underneath, only the picture is capped
-    constexpr int kVitalsShownMax = 3;
+    // ...AND ONE STEP LESS AGAIN, BOTH (user 2026-10-18: "can you cut back the damage pixels by 1 phase?" -> "lower
+    // cap", then "I want them too look the same when they are capped out"): red and gold both stop at step 2
+    constexpr int kVitalsShownMax = 2;
     const int red = std::min(vitals_.redLevel(), kVitalsShownMax), gold = std::min(vitals_.goldLevel(), kVitalsShownMax);
     if (red <= 0 && gold <= 0) return;
     auto var = vitalsPass_->getRootVar();
@@ -377,7 +379,9 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
     drawParrotNote(pGui, cw, ch);
     // -- "you got skunked" UNDER THE CROSSHAIR, in the gas's own green,
     //    for two and a half seconds after you walk into a skunk's cloud --
-    {
+    // ...REMOVED (user 2026-10-18: "remove the you got skunked text"): the gas still hurts, the words are gone
+    constexpr bool kSkunkedNotice = false;
+    if (kSkunkedNotice) {
         const double age = simMs_ - skunkedAtMs_;
         if (age >= 0.0 && age < 2500.0) {
             const float a = age < 200.0 ? float(age / 200.0) : age > 1800.0 ? float((2500.0 - age) / 700.0) : 1.0f;
@@ -1178,7 +1182,7 @@ auto ForestApp::keyBriefAll() -> const char * {
         "f1           = help\n"
         "f3           = coordinates\n"
         "o            = arcade\n"
-        "esc          = menu, mouse, quit\n";
+        "esc          = menu (again to close)\n";
 }
 
 auto ForestApp::keyHelpText() -> const char * {
@@ -1230,8 +1234,7 @@ auto ForestApp::keyHelpText() -> const char * {
         "  O                     NUKETOWN -- a level in its own sky, and the\n"
         "                        only place the assault rifle exists;\n"
         "                        press again to come back to the wood\n"
-        "  ESC                free the mouse -- again for the PAUSE BUTTONS,\n"
-        "                        a third time to quit\n"
+        "  ESC                the menu -- again to close it and play on\n"
         "                        red quits, green returns, purple is Discord\n\n";
 }
 

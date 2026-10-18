@@ -347,7 +347,22 @@ size_t World::dig(const Vec3 &p, int radiusVox, std::vector<uint8_t> *spoil,
     (void)spoil, (void)spoilN, (void)spoilAt;
     // THE STREAMED GROUND (the Kebler prototype, 2026-10-10): its own edit layer --
     // see ClipGround::dig. No spoil body yet: the voxels are taken, not thrown.
-    if (groundDig) return groundDig(p, radiusVox);
+    // ...AND THE SOLVER IS TOLD (user 2026-10-18: "when using a pickaxe for the stone in the terrain, the chunks just
+    // fall through. give them the exact same chunking mechanics as you have given everything else"): this returned
+    // straight after the dig, so the PhysX ground patch kept the surface the bite had just taken (it is re-sampled
+    // only when marked dirty) and every window over the spot kept its copy of the voxels -- the chunk, born where its
+    // voxels were, was born UNDER that stale floor and pushed out through the bottom of it. The pick's 3-voxel bite
+    // is deep enough for that every time; the hand's 2 mostly was not. A tree's or a rock's carve already does both
+    // (carveStreamTree: thawAt world=true); the ground's dig now does the same.
+    if (groundDig) {
+        const size_t taken = groundDig(p, radiusVox);
+        if (taken) {
+            const int ci = int(std::floor(p.x / VOXEL_M)), cj = int(std::floor(p.z / VOXEL_M)), m = radiusVox + 2;
+            markGroundDirty(ci - m, cj - m, ci + m + 1, cj + m + 1);   // (the patch samples every 4 voxels: a margin)
+            thawAt(p, float(radiusVox) * VOXEL_M, /*world=*/true);
+        }
+        return taken;
+    }
     // THE SEAM (2026-10-09): no ground to work since the terrain went; a new store does this
     return 0;
 }

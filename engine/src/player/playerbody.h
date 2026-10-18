@@ -33,6 +33,7 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -327,6 +328,9 @@ class PlayerBody {
         //  flyer is, and drawn a tenth that size -- rig.txt's "voxel" line)
         const float vs = voxM_ / VOXEL_M;
         const float H[9] = {cy * vs, 0.0f, sy * vs, 0.0f, vs, 0.0f, -sy * vs, 0.0f, cy * vs};
+        // each part's placement, published after the loop (the first-person shadow's drop is known only once all are)
+        pubs_.resize(np);
+        float lowestY = 1e30f;   // the bottom of the lowest part the shadow keeps (not a shoe or a calf)
         for (size_t p = 0; p < np; ++p) {
             float R[9];
             toMat(shown_[p].q, R);
@@ -384,15 +388,37 @@ class PlayerBody {
             // FIRST PERSON (shadow only): no shoes or calves -- an unseen block standing on the ground darkens the ground
             // under it to black, two black shoe prints at your feet (user 2026-10-13: "dark feet shadow artifact")
             const bool lowLeg = parts_[p].name.rfind("foot_", 0) == 0 || parts_[p].name.rfind("calf_", 0) == 0;
-            if (parts_[p].model < 0 || (lowLeg && world.playerBodyShadowOnly))   // (drawn away in the edit -- applyEdit)
+            PubSlot &pb = pubs_[p];
+            std::memcpy(pb.m, m, sizeof pb.m);
+            pb.tx = tx, pb.ty = ty, pb.tz = tz, pb.lowLeg = lowLeg;
+            std::memcpy(pb.anchor, anchor, sizeof pb.anchor);
+            if (!lowLeg && parts_[p].model >= 0)   // its box's lowest corner (0 .. 2 mid on each of its own axes)
+                for (int k = 0; k < 8; ++k) {
+                    const float cx = (k & 1) ? 2.0f * ml[0] : 0.0f, cyy = (k & 2) ? 2.0f * ml[1] : 0.0f, cz = (k & 4) ? 2.0f * ml[2] : 0.0f;
+                    lowestY = std::fmin(lowestY, ty + m[3] * cx + m[4] * cyy + m[5] * cz);
+                }
+        }
+        // -- ...AND THAT SHADOW STANDS ON THE GROUND (user 2026-10-18: "can you move the shadow further underneath the
+        //    feet") -- with its shoes and calves gone the shadow's lowest part was the knee, half a metre up, so the
+        //    sun laid its shadow down that far off the feet (further the lower the sun). In first person the body the
+        //    shadow is cast by is let down until its lowest kept part meets the ground: the shadow starts at your
+        //    feet. Only the shadow -- third person draws him as he is.
+        const float drop = (world.playerBodyShadowOnly && lowestY < 1e29f) ? std::fmax(0.0f, lowestY - feet.y) : 0.0f;
+        for (size_t p = 0; p < np; ++p) {
+            const PubSlot &pb = pubs_[p];
+            if (parts_[p].model < 0 || (pb.lowLeg && world.playerBodyShadowOnly))   // (drawn away in the edit -- applyEdit)
                 world.setFlyerInstance(kPlayerBodySlot0 + int(p), 0, nullptr, 0, 0, 0, nullptr, false);
-            else
-                world.setFlyerInstance(kPlayerBodySlot0 + int(p), parts_[p].model, m, tx, ty, tz, nullptr, true, nullptr,
-                                       anchor);
+            else {
+                const float an[3] = {pb.anchor[0], pb.anchor[1] - drop, pb.anchor[2]};
+                world.setFlyerInstance(kPlayerBodySlot0 + int(p), parts_[p].model, pb.m, pb.tx, pb.ty - drop, pb.tz, nullptr,
+                                       true, nullptr, an);
+            }
         }
     }
 
   private:
+    struct PubSlot { float m[9]; float tx, ty, tz; float anchor[3]; bool lowLeg; };
+    std::vector<PubSlot> pubs_;   // publish's per-part placements (the shadow's drop needs all of them first)
     // -- ON THE GRID (user 2026-10-12: "rebake the man at 5cm" -> "make sure its aligned to the grid") ---------------
     // tools/bake_player.py rocketbox5cmgrid: every clip frame voxelised afresh on an axis-aligned grid at kGridYaws
     // sub-headings (game/assets/player5cm/grid/<clip>/<yaw>_<frame>.vox). Drawn the songbirds' gridLock way: the
@@ -668,6 +694,81 @@ class PlayerBody {
             pa.mid[0] = 0.5f * float(m.sx) * VOXEL_M, pa.mid[1] = 0.5f * float(m.sy) * VOXEL_M, pa.mid[2] = 0.5f * float(m.sz) * VOXEL_M;
             for (int a = 0; a < 3; ++a) pa.off[a] = org[a] + float(lo[a]) * voxM_ - pa.corner[a];
             ++used;
+        }
+        // -- ...AND HIS ARMS ARE THE ARM YOU DRAW (user 2026-10-18: "I modified the hand ... make the character have these
+        //    hands as well") ------------------------------------------------------------------------------------------
+        // The "hand" box is the first-person arm, stood up with the hand at the top (app_load.cpp bareArmVox builds it
+        // from these same rods: forearm + upper arm, sharing the elbow voxel). The body's four rods are cut back out of
+        // it -- exactly that build undone: the right forearm's hand at its x 0 and its upper arm's elbow at x 0; the
+        // left arm mirrored (its hand at the forearm's far x, the bake's +x). Only when the drawing is the rods' own size
+        // (2 x 2 across, forearm + upper - 1 long): anything else is left as baked and said so, never stretched.
+        for (const Region &rg : regions) {
+            if (!(rg.box && rg.name.empty())) continue;   // (the hand box)
+            int lo3[3] = {1 << 30, 1 << 30, 1 << 30}, hi3[3] = {-1, -1, -1};
+            for (int z = std::max(0, rg.b[4]); z < std::min(e.sz, rg.b[5]); ++z)
+                for (int y = std::max(0, rg.b[2]); y < std::min(e.sy, rg.b[3]); ++y)
+                    for (int x = std::max(0, rg.b[0]); x < std::min(e.sx, rg.b[1]); ++x)
+                        if (e.at(x, y, z)) {
+                            const int c[3] = {x, y, z};
+                            for (int a = 0; a < 3; ++a) lo3[a] = std::min(lo3[a], c[a]), hi3[a] = std::max(hi3[a], c[a]);
+                        }
+            if (hi3[0] < 0) break;
+            const int ax = hi3[0] - lo3[0] + 1, ay = hi3[1] - lo3[1] + 1, n = hi3[2] - lo3[2] + 1;   // across, across, long
+            const auto partIndex = [&](const char *nm) {
+                for (size_t p = 0; p < parts_.size(); ++p)
+                    if (parts_[p].name == nm) return int(p);
+                return -1;
+            };
+            const int fr = partIndex("lowerarm_r"), ur = partIndex("upperarm_r"), fl = partIndex("lowerarm_l"), ul = partIndex("upperarm_l");
+            if (fr < 0 || ur < 0 || fl < 0 || ul < 0) break;
+            VoxModel bf, bu;   // the baked right rods: their sizes are the arm's
+            char pth[32];
+            std::snprintf(pth, sizeof pth, "/parts/%02d.vox", fr);
+            const bool okF = voxLoad(dir + pth, &bf, &err);
+            std::snprintf(pth, sizeof pth, "/parts/%02d.vox", ur);
+            if (!okF || !voxLoad(dir + pth, &bu, &err)) break;
+            const int lf = bf.sx, lu = bu.sx;
+            if (ax != bf.sy || ay != bf.sz || n != lf + lu - 1) {
+                std::printf("  player   arms: the drawn arm is %dx%dx%d, the rods want %dx%dx%d -- arms left as baked\n", ax, ay, n, bf.sy,
+                            bf.sz, lf + lu - 1);
+                break;
+            }
+            // one rod out of the drawing: `len` voxels along x, from arm length l = l0 + (mirror ? len-1-x : x).
+            // THE ARM'S TURN ABOUT ITS LENGTH (user 2026-10-18: "rotate the arm on the character model 90 degrees on
+            // both sides" ... "they should be mirrored, so the fingers are on the sides" ... "the fingers are located on
+            // the backside currently" ... "now rotate the arms 2 more times 90 degrees"): rod (y, z) reads the drawing's
+            // (y, z). The drawn fingers stand on the drawing's y 1 half, so they land on the rod's z 1 face -- the
+            // T-pose top, which the hanging arm turns OUT from the body's side. (Rod +y is the back: the rig faces -y.
+            // A quarter turn put the fingers there; a half turn from here puts them on the inside.) A turn in the
+            // across plane commutes with the left arm's mirror along x, so both arms stay each other's mirror. The bare
+            // first-person arm (app_load.cpp bareArmVox) is the drawing as drawn, unturned.
+            const auto rod = [&](int len, int l0, bool mirror) {
+                VoxModel m;
+                m.sx = len, m.sy = ax, m.sz = ay, m.pal = e.pal;
+                m.m.assign(size_t(m.sx) * size_t(m.sy) * size_t(m.sz), 0);
+                for (int x = 0; x < len; ++x) {
+                    const int l = l0 + (mirror ? len - 1 - x : x);   // from the hand
+                    const int zd = lo3[2] + (n - 1 - l);              // the drawing's row (the hand at the top)
+                    for (int y = 0; y < m.sy; ++y)
+                        for (int z = 0; z < m.sz; ++z)
+                            m.m[size_t(x) + size_t(y) * m.sx + size_t(z) * m.sx * m.sy] =
+                                e.at(lo3[0] + y, lo3[1] + z, zd);
+                }
+                return m;
+            };
+            const struct { int p; VoxModel m; } arms[4] = {{fr, rod(lf, 0, false)}, {ur, rod(lu, lf - 1, false)},
+                                                         {fl, rod(lf, 0, true)}, {ul, rod(lu, lf - 1, true)}};
+            int made = 0;
+            for (const auto &a : arms) {
+                int sx = 0, sy = 0, sz = 0;
+                const int id = world.addFlyerModel(a.m, "player arm", &sx, &sy, &sz);
+                if (id < 0) continue;
+                parts_[size_t(a.p)].model = id;   // the rod's own size: its box, middle and placement stay the bake's
+                ++made;
+            }
+            std::printf("  player   arms: %d rod(s) cut from the drawn arm (%dx%dx%d) in %s/edit/head_torso.vox\n", made, ax, ay, n,
+                        dir.c_str());
+            break;
         }
         if (used) std::printf("  player   body: %d part(s) as drawn in %s/edit/head_torso.vox\n", used, dir.c_str());
     }

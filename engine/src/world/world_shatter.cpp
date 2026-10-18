@@ -370,6 +370,7 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
             // picked up at all.
             nb.absorbNow = c.absorbNow;
             nb.wheat = c.wheat;   // (a wheat plant's pieces are wheat -- Debris::wheat)
+            nb.asFoliage = c.asFoliage;
             nb.lifeMs = kFelledLifeMs;
             nb.noBreak = true;   // see the copy in shatterFelled
             // ...AND IT IS NOT DRAWN YET -- see Debris::unseen. The tree it
@@ -1020,6 +1021,7 @@ int World::shatterFelled(Physics &ph, int slot, double nowMs, int chunkVox) {
     j.matBase = d.matBase;
     j.absorbNow = d.absorbNow;
     j.wheat = d.wheat;
+    j.asFoliage = d.asFoliage;
     j.tint = d.tint;
     for (int k = 0; k < 4; ++k) j.quat[k] = d.quat[k];
     if (d.phys >= 0) ph.velocityOf(d.phys, &j.lin, &j.ang);
@@ -1210,6 +1212,7 @@ void World::pumpShatter(Physics &ph, double nowMs) {
         q.bornMs = nowMs;
         q.absorbNow = done.absorbNow;
         q.wheat = done.wheat;
+        q.asFoliage = done.asFoliage;
         shatterQueue_.push_back(std::move(q));
         ++made;
     }
@@ -1244,6 +1247,7 @@ void World::shatterWork(const ShatterJob &j, ShatterDone *out) {
     out->matBase = j.matBase;
     out->absorbNow = j.absorbNow;
     out->wheat = j.wheat;
+    out->asFoliage = j.asFoliage;
     const int nx = j.nx, ny = j.ny, nz = j.nz;
     const size_t plane = size_t(nx) * size_t(nz);
     auto ix = [&](int x, int y, int z) {

@@ -21,6 +21,7 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <unordered_set>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1857,7 +1858,13 @@ class LakeLife {
     // and at its jaws bites kSharkBite (one heart) once every kSharkBiteCool s. The damage this tick,
     // taken by the app (vitals) -- 0 most ticks.
     int biteThisTick() const { return bite_; }
-    static constexpr float kSharkHuntM = 25.0f, kSharkLoseM = 32.0f, kSharkChargeMps = 9.8f;
+    // (user 2026-10-18: "have the shark go 2x slower when its chasing the player. its too fast. just make it go as
+    // fast as the walking shark. also increase the circle swimming hunting radius of the shark by 2x"): the charge
+    // is its own cruise now -- kFishCruise 2.2 x the shark's fishSpeedMul 1.2 = 2.64 m/s (was the cats' 9.8) --
+    // and it notices you from twice as far (25 -> 50 m, lets go 32 -> 64)
+    // ...and a quarter faster than that (user, same day: "increase the sharks attack speed by 25%"): 3.3 m/s
+    static constexpr float kSharkHuntM = 50.0f, kSharkLoseM = 64.0f,
+                           kSharkChargeMps = kFishCruise * 1.2f * 1.25f;   // fishSpeedMul(19) x 1.25
     static constexpr float kSharkJawsM = 1.8f, kSharkBiteCool = 1.0f;
     static constexpr int kSharkBite = 2;
 
@@ -1904,6 +1911,15 @@ class LakeLife {
     // Every one HELD WHERE IT DIED -- see KillHold in core/noise.h -- at its
     // own vector's index.
     bool killSlot(int i);
+
+    // -- A LILY PAD BROKEN (user 2026-10-18: "let the lillypads be broken and absorbed as well") ------------------
+    // padUnderRay: the nearest live pad whose leaf the ray crosses within reach (its disc at mid-leaf, its own
+    // radius). breakPad: it goes, and its site stays empty this session (near and far), with what the app needs to
+    // crumble it where it lay: its voxels, its model (for the colours), its middle at the water line and its spin.
+    struct PadHit { int i = -1; float t = 0.0f; };
+    PadHit padUnderRay(const Vec3 &eye, const Vec3 &dir, float reach) const;
+    struct PadTaken { bool ok = false; const VoxModel *vox = nullptr; int model = -1; Vec3 at{0.0f, 0.0f, 0.0f}; float th = 0.0f; };
+    PadTaken breakPad(int i);
 
   private:
     // -- one creature each ---------------------------------------------------
@@ -2867,6 +2883,10 @@ class LakeLife {
     // The pads are not a strip -- three separate models, one picked per pad --
     // and they already carry their own extents in lilyHX_/lilyHZ_ below.
     std::vector<int> lily_;
+    std::vector<VoxModel> lilyVox_;   // each model's voxels, for breakPad's crumble (2026-10-18)
+    // sites whose pad was broken this session -- never refilled, near (fillPads) or far (farPadTile)
+    std::unordered_set<uint64_t> padGone_;
+    static uint64_t padSiteKey(int cx, int cz) { return (uint64_t(uint32_t(cx)) << 32) | uint64_t(uint32_t(cz)); }
     std::vector<float> lilyHalf_, lilyHX_, lilyHZ_, lilyR_;
     // Kept across pads and across frames rather than made per call: it is a
     // cache that validates itself, and consecutive rim samples of one leaf are

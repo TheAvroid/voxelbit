@@ -405,6 +405,30 @@ bool ForestApp::processInput(float dt) {
             }
         }
     }
+    // A HARD LANDING HURTS (user 2026-10-18: "add realistic fall damage") -- Player measures the drop, Vitals::fall
+    // prices it
+    if (player_.fallCount() != playerFalls_) {
+        playerFalls_ = player_.fallCount();
+        const int hp0 = vitals_.hp;
+        vitals_.fall(player_.lastFallM());
+        std::printf("v2: fell %.1f m -> %d hp lost (%d left)\n", double(player_.lastFallM()), hp0 - vitals_.hp,
+                    vitals_.hp);
+        std::fflush(stdout);
+    }
+    {   // ...and a slide down a too-steep slope, logged where it starts and stops (see Player's steep_)
+        static float slideFromY = 0.0f;
+        static bool sliding = false;
+        if (!sliding && player_.slideSpeed() > 0.0f) {
+            sliding = true;
+            slideFromY = player_.pos.y;
+            std::printf("v2: slide starts, feet %.2f\n", double(player_.pos.y));
+            std::fflush(stdout);
+        } else if (sliding && player_.slideSpeed() <= 0.0f) {
+            sliding = false;
+            std::printf("v2: slide stops, feet %.2f (%.2f m down)\n", double(player_.pos.y), double(slideFromY - player_.pos.y));
+            std::fflush(stdout);
+        }
+    }
     // THE MUSHROOM GIVES UNDER YOU -- see World::bounceMushroom
     if (player_.bounceCount() != mushBounces_) {
         mushBounces_ = player_.bounceCount();
@@ -993,7 +1017,10 @@ bool ForestApp::processInput(float dt) {
         // swing"): the click used to harvest on the press and cancel the swing, as a campfire pickup does; now the hand
         // swings like any blow and the plant crumbles AT THE IMPACT -- and that is all the blow does (harvestCrop: true
         // when a plant was under the crosshair), so it never goes on into the bed behind it
-        if (held_.struck() && !harvestCrop()) {
+        // ...AND A REED BED THE SAME (user 2026-10-18: "let the reeds in the water able to be hit down like the wheat"):
+        // cutReed crumbles it into wheat pieces and spends the blow
+        // ...and a lily pad (user 2026-10-18: "let the lillypads be broken and absorbed as well") -- breakLilyPad
+        if (held_.struck() && !harvestCrop() && !cutReed() && !breakLilyPad()) {
             // THE IMPACT FRAME. What a bite would be spent on; for now it
             // is the verdict and nothing else -- see the header of
             // render/helditem.h for why there is nothing to carve.
@@ -1181,7 +1208,7 @@ bool ForestApp::processInput(float dt) {
                 const Takes tk = held_.takes();
                 const bool wantStone =
                     tk == Takes::Stone &&
-                    !(lastSwing_.kind == Swing::Ground && isStoneMat(lastSwing_.material));
+                    !(lastSwing_.kind == Swing::Ground && pickTakesMat(lastSwing_.material));
                 // ...AND AN AXE NOW WANTS A MUSHROOM AS WELL AS A TRUNK,
                 // so the model re-ask below cannot test for Trunk alone:
                 // aim down at a cap growing on a bank and the terrain wins
@@ -1268,7 +1295,7 @@ bool ForestApp::processInput(float dt) {
             // these refused the blow -- see the NO BITE line.
             const bool stone =
                 lastSwing_.kind == Swing::Rock ||
-                (lastSwing_.kind == Swing::Ground && isStoneMat(lastSwing_.material));
+                (lastSwing_.kind == Swing::Ground && pickTakesMat(lastSwing_.material));
             const bool wood = lastSwing_.kind == Swing::Trunk;
             // ...AND THE LOOSE GROUND, WHICH IS ONLY EVER TERRAIN. Stone
             // has two homes -- a boulder and a hillside -- and needs the
@@ -1536,8 +1563,12 @@ bool ForestApp::processInput(float dt) {
                             : lastSwing_.kind == Swing::Rock  ? uint8_t(kDebrisStone)
                             : isSoilMat(lastSwing_.material)  ? uint8_t(kDebrisSoil)
                                                               : uint8_t(kDebrisStone);
-                        world_.spawnDebris(physics_, spoilVol_, spoilN_, at, kNoVel, kNoSpin,
-                                           simMs_, spoilYaw_, srcRock, spoilTakes);
+                        const int chipSlot = world_.spawnDebris(physics_, spoilVol_, spoilN_, at, kNoVel, kNoSpin,
+                                                                simMs_, spoilYaw_, srcRock, spoilTakes);
+                        // A CHUNK OF THE STREAMED GROUND stands on its window's voxels, never on the coarse patch
+                        // (user 2026-10-18 -- see v2PatchVsGroundChip in physics.h)
+                        if (chipSlot >= 0 && clip_.ok && lastSwing_.kind == Swing::Ground)
+                            physics_.markGroundChip(world_.debrisBody(chipSlot));
                     }
                     impChip = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - impT0).count();
                     // ...AND THE GROUND THE BITE UNDERCUT COMES DOWN AS A

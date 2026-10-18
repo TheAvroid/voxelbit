@@ -136,8 +136,9 @@ struct HeldPose {
 // THE BARE ARM'S POSE (see Tool::bare): low in the right of the view, the hand up toward the middle. Turned right
 // and lowered (user 2026-10-12: "angle the arm to the right more, and show a little less of it"): yaw -0.41 -> +0.30
 // (past zero: an arm aimed straight ahead from the right of the view still LEANS LEFT on screen, by perspective),
-// x 7 -> 8.2, y -5 -> -6.3
-inline constexpr HeldPose kBareArmPose{8.200f, -6.300f, 8.000f, 0.300f, -0.510f, 0.000f, 1.000f};
+// x 7 -> 8.2, y -5 -> -6.3; re-tuned live for the user's drawn arm (2026-10-18): pitch -0.51 -> -0.549, roll 0 -> 0.117,
+// then roll -> -1.322
+inline constexpr HeldPose kBareArmPose{8.200f, -6.300f, 8.000f, 0.300f, -0.549f, -1.322f, 1.000f};
 
 // ---------------------------------------------------------------------------
 // ONE TOOL: a model, the pose it hangs at, and what to call it.
@@ -784,7 +785,7 @@ inline bool toolTakes(Takes t, const Swing &s) {
         // model or the terrain, and half the stone in this world is terrain.
         case Takes::Stone:
             return s.kind == Swing::Rock ||
-                   (s.kind == Swing::Ground && isStoneMat(s.material));
+                   (s.kind == Swing::Ground && pickTakesMat(s.material));   // (stone and all but dirt/grass -- 2026-10-18)
         // ...AND SOIL HAS ONLY ONE HOME. Nothing this world places as a model
         // is made of it, so there is no Rock arm to match the one above.
         case Takes::Soil:

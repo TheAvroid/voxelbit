@@ -271,6 +271,7 @@
     bool feetWasGround_ = true;
     float feetAirVy_ = 0.0f;
     int mushBounces_ = 0;   // ...and last seen by the mushroom's squash -- see World::bounceMushroom
+    int playerFalls_ = 0;   // Player::fallCount last charged by Vitals::fall
     int feetBounces_ = 0;   // Player::bounceCount last heard -- see the mushroom in footsteps.h
     // Where a footfall sits on the SFX bus: the takes are levelled to -20 dBFS
     // RMS on their loudest 100 ms, and 0.42 puts a walk a little under the axe.

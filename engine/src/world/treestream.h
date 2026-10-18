@@ -218,6 +218,12 @@ struct TreeStream {
     // /treeprobe: every streamed tree within radiusM printed (its kind, model, kit), the tallest's trunk
     // returned (WORLD m, its top above the datum) -- false if none
     bool probe(double wx, double wz, float radiusM, float *tx, float *tz, float *ty, float *ttop) const;
+    // (a test's hand -- /treeslot) the nearest drawn pine grown from pinegen slot `slot` within radiusM: where, its foot, height
+    bool findSlot(double wx, double wz, float radiusM, int slot, float *tx, float *tz, float *ty, float *hM) const;
+    // ...and which pinegen slot a kind was grown from (-1: not a pine)
+    int kindGenSlot(int kind) const {
+        return (kind >= 0 && kind < int(kinds_.size()) && kinds_[size_t(kind)].genKind == 0) ? kinds_[size_t(kind)].genSlot : -1;
+    }
     // a boulder's TreeId lives apart from the trees' (its region key with this bit): one worked-tree table for both
     static constexpr int64_t kRockIdBit = int64_t(1) << 62;
     // ...and a shrub's, the same way (user 2026-10-13: "shrubs should be hittable though?")
@@ -605,7 +611,55 @@ struct TreeStream {
     // lean by it, so a gust crossing a meadow moves every plant in it together.
     void windTick(double eyeWX, double eyeWZ, const Vec3 &prevailing, float dt);
     float gustAt(double wx, double wz) const;
+    // -- A REED CUT DOWN (user 2026-10-18: "let the reeds in the water able to be hit down like the wheat" + "make it
+    //    count towards wheat voxels", then: "when I hit a reed, it teleports to a new location. sometimes I hit a reed
+    //    and it doesnt register. sometimes I hit a reed and it takes chunks from another reed. make sure the distances
+    //    are measured to determine whether they will be connected as one") -------------------------------------------
+    // reedUnderRay: the first STEM VOXEL the ray meets within reach, in any near bed -- walked voxel by voxel through
+    // the bed's own grid, placed exactly as the TLAS places it (World::writeTreeSlot's quarter turns about the slot's
+    // CORNER: the first version boxed the tile's middle, and a turned bed is drawn up to 2 m off that middle -- which
+    // is the teleport, the missed swing and the wrong bed). cutReed: from that voxel, every voxel joined to it (26-way:
+    // touching, edges and corners counted) is ONE REED; it comes out of that bed alone and the rest stands -- the bed
+    // re-made as its own models (whole + bands) -- or, nothing left, the tile is gone for the session. The cut voxels
+    // come back for the app's crumble (ForestApp::cutReed), with where their box's middle stood.
+    struct ReedHit {
+        bool hit = false;
+        float t = 0.0f;
+        uint64_t tile = 0;
+        int ct = 0, dn = 0, sd = 0;   // which bed
+        int vx = 0, vy = 0, vz = 0;   // the voxel struck (the model's x, y across, z up)
+        int weed = -1;                // its foot band's pool index (whose slot places it)
+    };
+    struct ReedTaken {
+        bool ok = false;
+        VoxModel vox;                 // the reed, in its own box (the bed's palette)
+        int baseModel = -1;           // the bed's model, for the colours (World::flyerId)
+        Vec3 centre{0.0f, 0.0f, 0.0f};   // the box's middle, LOCAL m
+        int turn = 0;
+        int voxels = 0;
+        bool bedGone = false;
+    };
+    ReedHit reedUnderRay(const Vec3 &eye, const Vec3 &dir, float reach) const;
+    ReedTaken cutReed(World &world, const ReedHit &hit);
+    // (a test's hand -- /reedcut) the nearest near bed's middle (WORLD m) and its foot and top (LOCAL m)
+    bool nearestReed(double wx, double wz, double *mx, double *mz, float *footY, float *topY) const;
   private:
+    VoxModel reedBedVox_[2][2][2];          // the beds' voxels, kept for the cut
+    // A BED WITH REEDS TAKEN OUT: what stands of it, and the models it is drawn with now (-1: that band is empty)
+    struct ReedEdit {
+        int ct = 0, dn = 0, sd = 0;
+        VoxModel vox;
+        int whole = -1, band[kReedPieces] = {-1, -1, -1};
+    };
+    std::unordered_map<uint64_t, ReedEdit> reedEdits_;
+    std::unordered_set<uint64_t> reedCut_;  // tiles with nothing left, this session (the key's low 52 bits: gi << 26 | gj)
+    std::vector<int> reedCutFreed_;         // pool slots cutReed changed, for the next weedUpdate's band
+    static constexpr uint64_t kReedTileMask = (1ull << 52) - 1ull;
+    const VoxModel &reedVox(uint64_t tile, int ct, int dn, int sd) const {
+        const auto it = reedEdits_.find(tile);
+        return it != reedEdits_.end() ? it->second.vox : reedBedVox_[ct][dn][sd];
+    }
+    bool reedBedOf(int model, int *ct, int *dn, int *sd) const;   // a foot band's model -> its bed
     double gAx_ = 0.0, gAz_ = 0.0;   // the field's anchor, WORLD m (re-anchored as the eye travels)
     bool gAnch_ = false;
     double gClock_ = 0.0;            // the lulls' clock, s

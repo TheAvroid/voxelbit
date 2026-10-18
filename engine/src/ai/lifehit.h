@@ -274,7 +274,9 @@ inline LifeKind lifeAtSlot(int slot) {
         s -= kParrotfishCount;
         if (s < kTriggerCount) return {"humuhumu", false, false};
         s -= kTriggerCount;
-        if (s < kSharkCount) return {"reef shark", true, false};
+        // TWO HITS, WHATEVER HITS IT (user 2026-10-18: "make the shark 2 hits to kill"): the hand and other tools
+        // (tough), arrows and the axe -- and the rifle's rounds in roundsToKill
+        if (s < kSharkCount) return {"reef shark", true, false, 2, 2, 2};
         s -= kSharkCount;
         if (s < kSeaTurtleCount) return {"sea turtle", false, false};
         s -= kSeaTurtleCount;
@@ -570,6 +572,7 @@ class LifeHits {
         if (is("wild boar") || is("jaguar") || is("panther")) return 2;
         // ...and the gorillas (user 2026-10-04: "make the gorillas take 2 shots to kill")
         if (is("gorilla") || is("silverback")) return 2;
+        if (is("reef shark")) return 2;   // (user 2026-10-18: "make the shark 2 hits to kill")
         return 1;
     }
 

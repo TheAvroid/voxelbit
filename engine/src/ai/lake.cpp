@@ -211,6 +211,7 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
         const int m = world.addFlyerModel(mo, kPads[i], &sx, &sy, &sz);
         if (m < 0) continue;
         lily_.push_back(m);
+        lilyVox_.push_back(mo);
         lilyHalf_.push_back(0.5f * float(sy) * VOXEL_M);
         // ...AND ACROSS, WHICH IS WHAT WAS MISSING. See putPad: the
         // translation handed to place() is the model's CORNER, so the half
@@ -257,6 +258,7 @@ void LakeLife::farPadTile(int tx, int tz, std::vector<FarPad> *out) {
             f.cz = tz * kFarTileCells + j;
             siteOf(kPadCellM, kPadSalt, f.cx, f.cz, &f.x, &f.z);
             if (!columnOpen(f.x, f.z, kWoodSwamp)) continue;
+            if (padGone_.count(padSiteKey(f.cx, f.cz))) continue;   // (broken this session -- breakPad)
             float top = 0.0f;
             if (!WaterField::exactTop(t, farMemo_, f.x, f.z, &top)) continue;
             if (seaColumn(top)) continue;   // fresh water only -- see gatherSites (2026-10-07)
@@ -647,6 +649,42 @@ int LakeLife::schools(char *out, size_t n, int species) const {
     return ns;
 }
 
+LakeLife::PadHit LakeLife::padUnderRay(const Vec3 &eye, const Vec3 &dir, float reach) const {
+    PadHit best;
+    for (size_t i = 0; i < pads_.size(); ++i) {
+        const Pad &p = pads_[i];
+        if (!p.live || p.dying >= 0.0f || size_t(p.model) >= lily_.size()) continue;
+        const float mid = p.y + lilyHalf_[size_t(p.model)];   // the leaf's middle (drawn from its underside at the line)
+        if (std::fabs(dir.y) < 1e-4f) continue;
+        const float t = (mid - eye.y) / dir.y;
+        if (t < 0.0f || t > reach || (best.i >= 0 && t >= best.t)) continue;
+        const float hx = eye.x + dir.x * t - p.x, hz = eye.z + dir.z * t - p.z;
+        const float r = std::max(lilyHX_[size_t(p.model)], lilyHZ_[size_t(p.model)]);
+        if (hx * hx + hz * hz > r * r) continue;
+        best.i = int(i), best.t = t;
+    }
+    return best;
+}
+
+LakeLife::PadTaken LakeLife::breakPad(int i) {
+    PadTaken out;
+    if (i < 0 || size_t(i) >= pads_.size()) return out;
+    Pad &p = pads_[size_t(i)];
+    if (!p.live || size_t(p.model) >= lilyVox_.size()) return out;
+    out.ok = true;
+    out.vox = &lilyVox_[size_t(p.model)];
+    out.model = lily_[size_t(p.model)];
+    out.at = Vec3(p.x, p.y, p.z);
+    out.th = p.th;
+    padGone_.insert(padSiteKey(p.cx, p.cz));
+    // the far ring re-asks the one tile holding this site, now without it (floor division: sites run negative)
+    const auto fdiv = [](int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); };
+    farTiles_.erase({fdiv(p.cx, kFarTileCells), fdiv(p.cz, kFarTileCells)});
+    farDirty_ = true;
+    p = Pad{};
+    return out;
+}
+
 bool LakeLife::killSlot(int i) {
     if (i < 0) return false;
     if (size_t(i) < fish_.size()) {
@@ -1030,7 +1068,7 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
     // A follower in formation swims at the speed the station controller
     // asked for; everything else swims at cruise. Fleeing overrides both,
     // because a scattering school is not a school.
-    const float spdT = f->hunting ? kSharkChargeMps   // the shark's charge -- the cats' 9.8 m/s
+    const float spdT = f->hunting ? kSharkChargeMps   // the shark's charge -- its own cruise since 2026-10-18
                      : (lead && !fleeing) ? f->schoolSpd
                                           : kFishCruise * fishSpeedMul(f->species) * (fleeing ? kFishFleeMul : 1.0f);
     f->spd += (spdT - f->spd) * (1.0f - expf(-(spdT > f->spd ? 6.0f : 1.4f) * dt));
@@ -2441,7 +2479,8 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
         uint32_t h = 0;
         int model = 0;
         while ((st = freeSite([&](int cx, int cz) {
-                    return claimed(pads_, cx, cz, [](const Pad &) { return true; });
+                    return claimed(pads_, cx, cz, [](const Pad &) { return true; }) ||
+                           padGone_.count(padSiteKey(cx, cz)) != 0;   // (broken -- breakPad)
                 })) != nullptr) {
             h = hashU32(kPadSalt ^ uint32_t(st->cx), uint32_t(st->cz));
             model = int(hashUnit(0x21u, h) * float(lily_.size())) % int(lily_.size());

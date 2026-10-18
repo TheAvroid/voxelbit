@@ -210,6 +210,9 @@ class Player {
     // kFlySpeedMin and the next one is ZERO -- hovering, not moving -- and the
     // first notch up from zero lands back on kFlySpeedMin.
     static constexpr float kFlySpeedMin = 0.05f, kFlySpeedMax = 8.0f, kFlySpeedStep = 1.25f;
+    // x10 of the walk (user 2026-10-18: "make the flight 10x walking" -- was x12; x16 for an hour that day while the
+    // walk was a quarter slower)
+    static constexpr float kFlyWalkMul = 10.0f;
     void nudgeFlySpeed(float notches) {
         if (notches < 0.0f && flySpeedMul <= kFlySpeedMin * 1.001f) { flySpeedMul = 0.0f; return; }   // the stop
         if (notches > 0.0f && flySpeedMul <= 0.0f) { flySpeedMul = kFlySpeedMin; return; }          // and off it
@@ -232,6 +235,14 @@ class Player {
     long long bounceChunk() const { return bounceChunk_; }
     int bounceSlot() const { return bounceSlot_; }
     float bounceChain() const { return (bounceMul_ - kBounceGain) / (kBounceMax - kBounceGain); }
+    // HARD LANDINGS (user 2026-10-18: "add realistic fall damage"). A count, like bounceCount, so the app cannot
+    // miss one or charge one twice; lastFallM is how far that one dropped. Only drops over kFallSafeM are counted,
+    // never the end of an arc a mushroom started, never into water. The damage itself is Vitals::fall.
+    int fallCount() const { return falls_; }
+    float slideSpeed() const { return slideV_; }   // sliding down terrain too steep to stand on, m/s (0: not)
+    float lastFallM() const { return lastFallM_; }
+    static constexpr float kFallSafeM = 3.0f;        // a drop up to this is free (== kVitFallSafeM, Minecraft's 3)
+    static constexpr float kFallTeleportM = 2.0f;    // a jump between two updates bigger than this is a teleport
 
     // THE WHOLE GAIT MOVED DOWN ONE STEP: what used to be a walk is now a run.
     //
@@ -251,6 +262,8 @@ class Player {
     // Nothing else needed touching. The head bob is expressed as a fraction of
     // `walk` (see updateBob), so the gait rescales itself, and fly mode is
     // walk * 3 and comes down with it.
+    // (a quarter slower for an hour on 2026-10-18, then back -- user: "return the running/walking speed of the player
+    // back to what it was. along with the flying")
     float walk = 4.97f;       // m/s -- old walk / sprintMul, so sprint == old walk
     float sprintMul = 1.85f;
     // -- AND A QUARTER AGAIN FOR A SPRINTING JUMP ---------------------------
@@ -617,7 +630,7 @@ class Player {
         if (fly) {
             // x12, doubled from x6 (user 2026-09-27: "also double the flight
             // speed") -- the climb and the dive with it, since vt reads spd.
-            const float spd = walk * 12.0f * flySpeedMul * (sprint ? sprintMul : 1.0f);
+            const float spd = walk * kFlyWalkMul * flySpeedMul * (sprint ? sprintMul : 1.0f);
             const float k = 1.0f - expf(-10.0f * dt);
             hvx_ += (move.x * spd - hvx_) * k;
             hvz_ += (move.z * spd - hvz_) * k;
@@ -765,18 +778,73 @@ class Player {
                 maxf(airGripMin, airGrip * expf(-(fallT_ + carryT_) / airGripFallT));
             const float gGrip = slideT_ > 0.0f ? kLandSlideGrip : groundGrip;
             const float k = 1.0f - expf(-(onGround ? gGrip : airK) * dt);
-            hvx_ += (move.x * spd - hvx_) * k;
-            hvz_ += (move.z * spd - hvz_) * k;
+            // ---- TOO STEEP TO STAND ON: YOU SLIDE (user 2026-10-18: "dont let the player do an instant wall climb
+            // up steep cliffs. if the terrain is too steep, they just slide back down") ----
+            //
+            // A BODY ON A SLOPE, NOT A WALL (user, same day, third pass: "the steep terrain seems to stop them in
+            // place. they need to be able to ride up a little bit, but fall back down in a smoother motion. no
+            // getting stuck"). The second pass refused every uphill step (steepUp on the ground) and cancelled every
+            // uphill part of the walk, so a body met the slope like a wall and stood there. Now:
+            //   * the walk's own push UP a too-steep slope is cut to kSteepPush of itself (sideways and down untouched)
+            //     -- you can still lean into it and gain a little;
+            //   * gravity pulls down the slope from ZERO, kGravity * (sin - mu cos), so the slide builds instead of
+            //     kicking in -- on a 50 deg bank it out-pulls the push in about half a second, a 75 deg face at once;
+            //   * the walk and the slide are ONE motion (one pair of moveAxis), so they never fight frame to frame;
+            //   * nothing refuses the step on the ground any more (steepUp is the AIR's only -- a jump at a cliff
+            //     must not ride up it a column at a time).
+            // So a push up a steep bank rides up a little, stalls, and slides back down; let go and you slide.
+            // (First pass: the walk out-ran a slide that kicked in at 1 m/s -- "zipping right up it".)
+            //
+            // THE SLOPE IS THE GROUND'S TILT OVER 1.5 M (central differences, +-kSteepProbeM), NOT ITS WORST 10 CM
+            // STEP: the biggest of 8 drops over half a metre read a 39 deg hill as 50 (voxel ground is jagged). The
+            // tilt must also really fall away on the downhill side (half the threshold's drop), so flat ground at a
+            // cliff's foot is not "on a slope" because the cliff is beside it. Only on the TERRAIN -- a boulder's top
+            // or a log is not a slope (feet more than 5 cm over the terrain under the body's corners are on something).
+            steep_ = false;
+            float steepTh = 0.0f;
+            if (onGround && !swimming_ && !dead && w.terrain && feetOnTerrain(w)) {
+                const float L = kSteepProbeM;
+                const float gx = (walkGroundM(w, pos.x + L, pos.z) - walkGroundM(w, pos.x - L, pos.z)) / (2.0f * L);
+                const float gz = (walkGroundM(w, pos.x, pos.z + L) - walkGroundM(w, pos.x, pos.z - L)) / (2.0f * L);
+                const float grade = sqrtf(gx * gx + gz * gz);
+                const float sx = grade > 1e-4f ? -gx / grade : 0.0f, sz = grade > 1e-4f ? -gz / grade : 0.0f;
+                const float fallAway = walkGroundM(w, pos.x, pos.z) - walkGroundM(w, pos.x + sx * L, pos.z + sz * L);
+                if (grade > kSteepTan && fallAway > 0.5f * kSteepTan * L) {
+                    steep_ = true;
+                    steepTh = atanf(grade);
+                    slideDx_ = sx, slideDz_ = sz;
+                }
+            }
+            // the walk's target, its uphill part cut to kSteepPush on a too-steep slope
+            float tx = move.x * spd, tz = move.z * spd;
+            if (steep_) {
+                const float along = tx * slideDx_ + tz * slideDz_;   // < 0: pointing uphill
+                // the push kept FADES with the steepness: kSteepPush at kSteepDeg, nothing by kSteepNoPushDeg -- a bank
+                // can be leaned up a little, a near-cliff barely at all
+                const float keep = kSteepPush * clampf((kSteepNoPushDeg - steepTh * 57.29578f) / (kSteepNoPushDeg - kSteepDeg), 0.0f, 1.0f);
+                if (along < 0.0f) tx -= (1.0f - keep) * along * slideDx_, tz -= (1.0f - keep) * along * slideDz_;
+            }
+            // ...AND THE FOOTING IS LOOSE: on a too-steep slope the walk's speed changes at kSteepGrip, not the
+            // ground's grip, so a run at the bank carries its momentum up it, slows, and the slide brings it back --
+            // a ball thrown up a slope, not a wall met at full speed
+            const float kk = steep_ ? 1.0f - expf(-kSteepGrip * dt) : k;
+            hvx_ += (tx - hvx_) * kk;
+            hvz_ += (tz - hvz_) * kk;
+            if (steep_) slideV_ += kGravity * (sinf(steepTh) - kSlideMu * cosf(steepTh)) * dt;
+            else slideV_ *= expf(-kSlideStop * dt);
+            slideV_ = clampf(slideV_, 0.0f, kSlideMaxV);
+            if (slideV_ < 0.02f) slideV_ = 0.0f;
 
             // One axis at a time, so sliding along a wall still works: blocked
-            // in x does not have to mean blocked in z.
-            moveAxis(w, 0, hvx_ * dt);
-            moveAxis(w, 2, hvz_ * dt);
+            // in x does not have to mean blocked in z. The slide rides in the same move.
+            moveAxis(w, 0, (hvx_ + slideDx_ * slideV_) * dt);
+            moveAxis(w, 2, (hvz_ + slideDz_ * slideV_) * dt);
 
             // A SWIMMER NEVER GETS A STANDING JUMP. v1 found that with the
             // shallower probe a held Space re-fired a full jump every time the
             // body came back down to the surface, which pogos.
-            if (onGround && jump && !swimming_) {
+            // ...NOR A SLIDING ONE (2026-10-18): a jump off a too-steep slope was a hop up it, a little at a time
+            if (onGround && jump && !swimming_ && !steep_) {
                 vy = jumpVel;
                 onGround = false;
             }
@@ -791,6 +859,22 @@ class Player {
             // Standing, swimming and rising all read as "not falling" and zero
             // it, which is what onGround and `vy < 0` say between them.
             fallT_ = (!onGround && !swimming_ && vy < 0.0f) ? fallT_ + dt : 0.0f;
+
+            // ---- HOW FAR THIS FALL HAS BEEN (user 2026-10-18: "add realistic fall damage to the player") ----
+            //
+            // The highest the feet have been since they last stood on something; the landing below reads the drop
+            // from it. HEIGHT, NOT SPEED: the fall's gravity winds up exponentially (fallRamp), so its impact speed
+            // is not a real one, but the height is. Re-seated on the ground, in water (a lake breaks the fall), dead,
+            // and whenever the body moved further between two updates than anything inside one can move it (a /tp, a
+            // respawn, a hop -- kFallTeleportM), so a teleport is never a fall.
+            if (onGround || swimming_ || dead) {
+                fallTopY_ = pos.y;
+                fromMushroom_ = false;
+            } else if (fabsf(pos.y - fallLastY_) > kFallTeleportM) {
+                fallTopY_ = pos.y;
+            } else {
+                fallTopY_ = maxf(fallTopY_, pos.y);
+            }
 
             // DEAD COMES FIRST, ahead of the swim arm: drowning is one of the
             // ways to die, and a corpse that kept treading water would never
@@ -860,6 +944,9 @@ class Player {
                         vy = jumpVel * bounceMul_ * kBounceBoost;
                         onGround = false;
                         ++bounces_;   // the sound's cue -- see bounceCount()
+                        // ...AND NO FALL DAMAGE off it (user 2026-10-18: "dont apply the fall damage when jumping
+                        // off a mushroom"): the landing that ends this arc, however high it went, is free
+                        fromMushroom_ = true;
                         // ...and the mushroom's: which one, so it can give
                         // under you -- see World::bounceMushroom
                         if (g.solid >= 0) {
@@ -869,6 +956,15 @@ class Player {
                             bounceSlot_ = -1;
                         }
                     } else {
+                        // FALL DAMAGE: the drop from the top of this arc -- reported, not charged; the app hands
+                        // it to Vitals::fall (see fallCount)
+                        const float drop = fallTopY_ - pos.y;
+                        if (!fromMushroom_ && drop > kFallSafeM) {
+                            lastFallM_ = drop;
+                            ++falls_;
+                        }
+                        fromMushroom_ = false;
+                        fallTopY_ = pos.y;
                         vy = 0.0f;
                         onGround = true;
                         // The chain only survives while you keep finding
@@ -883,6 +979,8 @@ class Player {
         // taken during moveAxis has already been folded in.
         stepLag_ *= expf(-stepSmooth * dt);
         if (fabsf(stepLag_) < 1e-4f) stepLag_ = 0.0f;
+
+        fallLastY_ = pos.y;   // where this update left the body -- the next one's teleport test
 
         updateBob(dt);
     }
@@ -1309,6 +1407,11 @@ public:
         vy = flyVy_ > 0.0f ? minf(flyVy_, jumpVel) : flyVy_;   // a dive is carried whole: no terminal any more
         flyVy_ = 0.0f;
         carryT_ = 2.0f;   // the grip starts at its floor (~0.45/s): the coast keeps its speed
+        // ...AND ITS LANDING IS FREE (user 2026-10-18: "when I press f to touch down back to the terrain, dont let me
+        // take fall damage"): the drop out of flight is treated as a mushroom's arc -- whatever it ends on costs
+        // nothing (it was a fall from wherever you stopped flying until then)
+        fallTopY_ = fallLastY_ = pos.y;
+        fromMushroom_ = true;
     }
 private:
     // Whether the body is swimming THIS frame. Resolved at the top of update,
@@ -1337,8 +1440,56 @@ private:
     // the moment the feet find ordinary ground.
     float bounceMul_ = 1.0f;
     int bounces_ = 0;
+    // The fall: its highest point, whether a mushroom launched it, the body's height at the end of the last
+    // update (the teleport test), and the hard landings counted so far -- see fallCount.
+    float fallTopY_ = 0.0f;
+    bool fromMushroom_ = false;
+    // On terrain too steep to stand on this update, and the slide down it: speed and downhill direction.
+    bool steep_ = false;
+    float slideV_ = 0.0f, slideDx_ = 0.0f, slideDz_ = 0.0f;
+    float fallLastY_ = 0.0f;
+    int falls_ = 0;
+    float lastFallM_ = 0.0f;
     long long bounceChunk_ = 0;
     int bounceSlot_ = -1;
+
+    // ---- TOO STEEP TO CLIMB (user 2026-10-18 -- see the slide in update) ----
+    // 45 degrees: rise over run. Measured from the FEET to the terrain kSteepClimbM ahead along the move, so a
+    // single 0.62 m lip (0.62 over a metre, 32 deg) is still a step, while a face that keeps rising is a cliff --
+    // and a cliff is refused at every column of it, not just the first. IN THE AIR ONLY since the third pass (a
+    // jump at a cliff must not ride up it); on the ground it stopped a body dead -- the slide in update handles
+    // the ground now. Never while swimming (a bank out of a lake is swimStepM's job) or flying.
+    // 40 DEG (user 2026-10-18). "make the slope steeper" was read backwards three times (45 -> 55 -> 65 -> 72,
+    // each letting MORE ground be walked up); then "steeper, im still able to go right up steep terrain" -- what
+    // was meant is that less of it can be climbed. tan 40 = 0.839
+    static constexpr float kSteepDeg = 40.0f, kSteepTan = 0.839f;
+    static constexpr float kSteepClimbM = 1.0f;
+    static constexpr float kSteepProbeM = 0.75f;   // the slide reads the tilt over twice this (central differences)
+    // The slide: a nudge to start (so it reads as slipping at once, not after a second of creep), friction
+    // 0.7 (dry dirt and scree -- why loose slopes settle near 35 deg), a top speed, and how fast it stops once
+    // the ground is walkable again.
+    static constexpr float kSlideMu = 0.7f, kSlideMaxV = 12.0f, kSlideStop = 6.0f;
+    // How much of the walk's push UP a too-steep slope is kept: enough to ride up a little before the slide wins.
+    static constexpr float kSteepPush = 0.3f;
+    static constexpr float kSteepNoPushDeg = 80.0f;   // ...and the slope at which none of it is left
+    static constexpr float kSteepGrip = 3.0f;   // /s: how fast the walk's speed changes on it (ground grip is ~14)
+    bool steepUp(const WalkWorld &w, int axis, float d) const {
+        if (fly || swimming_ || !w.terrain) return false;
+        const float s = d > 0.0f ? kSteepClimbM : -kSteepClimbM;
+        const float ax = axis == 0 ? pos.x + s : pos.x, az = axis == 0 ? pos.z : pos.z + s;
+        // FROM THE GROUND UNDER THE BODY'S MIDDLE when the feet are on the terrain: the feet stand at the highest
+        // of the four corners, already a quarter metre up the slope, which let anything under ~53 deg through
+        const float base = feetOnTerrain(w) ? walkGroundM(w, pos.x, pos.z) : pos.y;
+        return walkGroundM(w, ax, az) - base > kSteepTan * kSteepClimbM;
+    }
+    // Standing on the terrain itself, not on a boulder, a log or a building's floor over it.
+    bool feetOnTerrain(const WalkWorld &w) const {
+        float tMax = -1e9f;
+        for (int c = 0; c < 4; ++c)
+            tMax = maxf(tMax, walkGroundM(w, pos.x + ((c & 1) ? halfWidth : -halfWidth),
+                                          pos.z + ((c & 2) ? halfWidth : -halfWidth)));
+        return pos.y <= tMax + 0.05f;
+    }
 
     void moveAxis(const WalkWorld &w, int axis, float d) {
         if (d == 0.0f) return;
@@ -1400,6 +1551,7 @@ private:
             // one covered 55.2 m. It reads as the jump refusing to carry you
             // forward -- you go up, and come down where you started.
             if (g > pos.y + upMax()) return;  // a wall; a step is not
+            if (g > pos.y && steepUp(w, axis, d)) return;   // ...and a cliff is not either, jumping at it
             pos = next;
             if (g > pos.y) {
                 // Rode up onto a step in mid-air. The feet snap to it exactly

@@ -21,6 +21,7 @@ void ForestApp::onDroppedFile(const std::filesystem::path &path) {
         return;
     }
     if (quitting_ || deathAtMs_ >= 0.0) return;
+    if (opt_.playerBuild) return;   // (the video editor is a developer's -- the leftover binds, user 2026-10-18)
     vb::Take t;
     t.path = p;
     openVideoEditor(t);   // (a sound file has no picture to be a project: load says so and nothing opens)
@@ -79,29 +80,25 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
                 return true;
             }
             if (e.type == KeyboardEvent::Type::KeyReleased) {
-                if (cDownAt >= 0.0 && nowSeconds() - cDownAt < kCTapS && !consoleOpen_ && !menuOpen_) toggleCinema();
+                if (cDownAt >= 0.0 && nowSeconds() - cDownAt < kCTapS && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild)
+                    toggleCinema();
                 cDownAt = -1.0;
                 return true;
             }
             return true;   // (its repeats)
         }
     }
-    // TAB ON ITS OWN REPLAYS THE DISCOVERY (user 2026-10-13: "let me press tab, and then play the advancement") -- on the
-    // RELEASE, and only when no other key went down while it was held: Tab+R still records and plays nothing. Not
-    // consumed (tabHeld reads it), and not on the controls list ([[new-keybinds-stay-off-the-list]]).
-    {
-        static bool tabAlone = false;
-        if (e.key == Input::Key::Tab) {
-            if (e.type == KeyboardEvent::Type::KeyPressed) tabAlone = true;
-            else if (e.type == KeyboardEvent::Type::KeyReleased && tabAlone) {
-                tabAlone = false;
-                if (!consoleOpen_ && !menuOpen_ && !quitting_) replayDiscovery();
-            }
-        } else if (e.type == KeyboardEvent::Type::KeyPressed) {
-            tabAlone = false;
-        }
-    }
+    // (Tab on its own replayed the last discovery -- "stone age" when none had fired yet -- from 2026-10-13 until the
+    // user 2026-10-18: "take the stone age achievement get off of the tab button". Removed; replayDiscovery stays.)
     if (e.type != KeyboardEvent::Type::KeyPressed) return false;
+    // TAB CRAFTS, FREE -- A DEVELOPER'S KEY (user 2026-10-18: "bring back the tab to craft anything" -> "pressing tab on
+    // the crafting the item to craft it is not working" -> "only on the developer build"): with the E menu open, Tab
+    // makes the item on show whatever the voxel memory holds (craftMake asks tabHeld() -- see craftAffordable); held,
+    // its repeats make the next as each lands. Never in the players' build (Options::playerBuild).
+    if (e.key == Input::Key::Tab && craftOpen_ && !consoleOpen_ && !quitting_ && !opt_.playerBuild) {
+        craftMake();
+        return true;
+    }
     // THE PICTURE IS ALREADY COLLAPSING. Swallow everything: the program is
     // a second from gone, and a key that opened a panel or teleported the
     // player now would only be drawn into the last few frames of a shot
@@ -127,7 +124,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // a console or a menu left up under the cinema no longer swallows the C that leaves it
     // (in F5's outside views C is HELD to look round him instead -- app_frame.cpp's gFreeLook -- so it starts no cinema
     //  there; one already running it still ends)
-    if (e.key == Input::Key::C && !e.hasModifier(Input::Modifier::Ctrl) &&
+    // (NOT IN THE PLAYERS' BUILD -- user 2026-10-18: "remove any leftover bindings from the dev from the player build.
+    //  tom was complaining about leftover binds". The cinema, 6, B / ctrl+Z, K, F1, F3, F9 / ctrl+R and a dropped
+    //  file are a developer's; the player's keys are the list in keybinds.h, plus Q to drop and the F5 view's C look.)
+    if (e.key == Input::Key::C && !e.hasModifier(Input::Modifier::Ctrl) && !opt_.playerBuild &&
         (cinema_ || (!consoleOpen_ && !menuOpen_ && view_ == 0))) {
         toggleCinema();
         return true;
@@ -144,7 +144,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // frame is written from the tracer's own output -- see tickScreenshot --
     // which is taken before the crosshair and the interface are drawn over
     // it, so neither is in the file.
-    if (e.key == Input::Key::Key6 && !consoleOpen_) {
+    if (e.key == Input::Key::Key6 && !consoleOpen_ && !opt_.playerBuild) {
         screenshotAsk_ = true;
         return true;
     }
@@ -249,6 +249,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // setting on the y button. thats all that should be there") -- a panel of its own
     // -- A DEVELOPER'S KEY ONLY (user 2026-10-08: "make the y key apart of the dev
     //    tools only"): nothing in a player build, as fly, the console and the arcade
+    // (2026-10-18: opened to players for an hour -- "let the player press y for the dlss setting" -- then back: "actually
+    //  remove the y keybind from the players build". A developer's key again.)
     if (bindHit(e.key, kBindSettings) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         setCapPanelOpen(!gCapPanelOpen);
         return true;
@@ -460,18 +462,18 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         // free and three presses from anywhere is still three. Clicking back in with
         // the menu up takes the cursor again, and ESC then frees it again rather than
         // quitting -- the quit is only ever one press after a freed cursor.
+        // -- A TOGGLE NOW (user 2026-10-18: "make it where the player hits esc to open the esc menu, and esc again to
+        //    close the menu. thats it") -- no cursor rung, no quit on a third press: ESC opens the menu, ESC closes it
+        //    and you are back in the game (the green button's close, then the camera has the mouse again). The red
+        //    button is the only way out now.
         if (!pauseOpen_) {
             setRoomOpen(true);
             setMenuOpen(true);
             escRung_ = 1;
             return true;
         }
-        if (looking_) {
-            setCapture(false);
-            escRung_ = 2;
-            return true;
-        }
-        beginQuit();
+        setRoomOpen(false);
+        setCapture(true);
         return true;
     }
 
@@ -677,7 +679,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::fflush(stdout);
         return true;
     }
-    if (e.key == Input::Key::R && recChord) {
+    if (e.key == Input::Key::R && recChord && !opt_.playerBuild) {
         toggleRecording();
     }
     // -- [F9] RECORDS, AND NO MODE CAN TAKE IT --------------------------
@@ -697,7 +699,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // Falcor's own SampleApp takes F2, F5 and F12. R and ctrl+R keep every
     // meaning they had; this only adds a way in that no level, no weapon
     // and no future binding can take away.
-    if (e.key == Input::Key::F9 && !consoleOpen_) {
+    if (e.key == Input::Key::F9 && !consoleOpen_ && !opt_.playerBuild) {
         toggleRecording();
         return true;
     }
@@ -729,7 +731,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // updateBuildHolo) and hides it again; ENTER, while it is up, puts the
     // house there and closes the mode -- and takes Enter from the recorder
     // for exactly that long; CTRL+Z takes the newest one away, any time.
-    if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_) {
+    if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         if (world_.structureCount() == 0) {
             std::printf("build: no structures loaded (game/assets/build/cottage.vox)\n");
             return true;
@@ -749,7 +751,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::fflush(stdout);
         return true;
     }
-    if (e.key == Input::Key::Z && e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_) {
+    if (e.key == Input::Key::Z && e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         const bool undone = world_.undoStructure();
         std::printf("build: %s\n", undone ? "undid the last placement" : "nothing to undo");
         std::fflush(stdout);
@@ -775,7 +777,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // panel deliberately has NO key any more ("a key that keeps moving is
     // worse than no key"), and the difference is that this one was asked to
     // be reachable: "let me adjust the display number".
-    if (bindHit(e.key, kBindStack) && !consoleOpen_) {
+    if (bindHit(e.key, kBindStack) && !consoleOpen_ && !opt_.playerBuild) {
         stackPanelOpen_ = !stackPanelOpen_;
         // THE SIGHTS COME BACK DOWN WITH THE PANEL. The tick box that holds
         // them up is drawn on that card and nowhere else, so leaving it set
@@ -828,12 +830,29 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // WHERE YOU ARE -- see showCoords_. Free of the console and the menu
     // for the reason every other bare key here is: a letter typed into the
     // console must reach the console.
-    if (bindHit(e.key, kBindCoords) && !consoleOpen_) showCoords_ = !showCoords_;
-    // THE CRAFTING GRID: [E] opens it, [E] again puts it away -- see tickCraft. Not over the ESC menu.
-    if (bindHit(e.key, kBindCraft) && !consoleOpen_ && !pauseOpen_) setCraftOpen(!craftOpen_);
-    if (bindHit(e.key, kBindHelp)) printHelp();
+    if (bindHit(e.key, kBindCoords) && !consoleOpen_ && !opt_.playerBuild) showCoords_ = !showCoords_;
+    // THE CRAFTING GRID: [E] opens it, [E] again puts it away -- see tickCraft.
+    // ...AND THE ESC MENU NEVER EATS IT (user 2026-10-18: "tom was complaining the keybind was not working"): [E] over
+    // the ESC menu was ignored, and the menu stays up behind a click back into the game (that click only takes the
+    // mouse) -- in the shipped build of that morning ESC was still the three-press ladder, so a player who pressed it
+    // once and clicked back in walked on with the menu open somewhere behind them and a dead [E]. Now [E] puts the
+    // menu away (as ESC's second press does) and opens the grid.
+    if (bindHit(e.key, kBindCraft) && !consoleOpen_) {
+        if (pauseOpen_) {
+            setRoomOpen(false);
+            setCapture(true);
+        }
+        setCraftOpen(!craftOpen_);
+    }
+    if (bindHit(e.key, kBindHelp) && !opt_.playerBuild) printHelp();
     std::fflush(stdout);
-    return false;
+    // ...AND NOTHING FALLS THROUGH TO FALCOR IN THE PLAYERS' BUILD (user 2026-10-18, the leftover binds): a press
+    // answered false here goes on to SampleApp::handleKeyboardEvent, whose own keys are a developer's -- ctrl+Space
+    // FREEZES THE PICTURE (mRendererPaused; ctrl is fly-down and Space the jump, so a player can hit it), Z held is
+    // the pixel magnifier, F12 writes a screen capture, V flips vsync and resets its clock, F2 hides the UI, Space and
+    // Pause pause its clock. The game polls its own held keys (WASD, jump, sprint, crouch) from the input state, which
+    // Falcor fills BEFORE asking here, so swallowing the event costs them nothing.
+    return opt_.playerBuild;
 }
 
 #if V2_LIVE

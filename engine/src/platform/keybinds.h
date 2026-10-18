@@ -97,7 +97,7 @@ inline const KeyLine kKeyList[] = {
     {nullptr, kBindRecord, "record", false},
     {nullptr, kBindCraft, "craft", false},   // (user 2026-10-12: "add this to the players keybind list")
     {"f5", -1, "view", false},   // first / third person (user 2026-10-15: "add a keybind to the keybind list for f5")
-    {"esc", -1, "menu", false},   // (the ladder is menu, free the cursor, quit -- listed as "menu", user 2026-10-07)
+    {"esc", -1, "menu", false},   // (a toggle since 2026-10-18: open, close -- see app_input)
     {nullptr, kBindFly, "fly", true},
     {"shift+wheel", -1, "fly speed", true},
     {"x + wheel", -1, "day speed", true},

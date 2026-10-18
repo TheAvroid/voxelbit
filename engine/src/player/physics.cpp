@@ -129,7 +129,15 @@ bool Physics::setGroundPatch(const int16_t *heightVox, int n, int i0, int j0, fl
     groundActor_ = physics_->createRigidStatic(
         physx::PxTransform(physx::PxVec3(float(i0) * voxelM, 0.0f, float(j0) * voxelM)));
     groundStep_ = (stepVox < 1) ? 1 : stepVox;
-    physx::PxRigidActorExt::createExclusiveShape(*groundActor_, geo, *material_);
+    {
+        // THE PATCH SAYS WHAT IT IS (word2 3) so a terrain chunk can be kept off it -- see v2PatchVsGroundChip
+        physx::PxShape *gs = physx::PxRigidActorExt::createExclusiveShape(*groundActor_, geo, *material_);
+        if (gs) {
+            physx::PxFilterData f = gs->getSimulationFilterData();
+            f.word2 = 3u;
+            gs->setSimulationFilterData(f);
+        }
+    }
     scene_->addActor(*groundActor_);
     hf->release();   // the shape holds its own reference now
     groundI0_ = i0;

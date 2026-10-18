@@ -28,5 +28,22 @@ return [
 
     // the email a buyer gets with their key (shared hosting mail can land in spam -- the thanks page shows the key too)
     'mail_from'    => 'voxelbit <noreply@voxelbit.net>',
+    // WHERE REPLIES GO -- it must be an address that RECEIVES mail. voxelbit.net has no MX record, so support@voxelbit.net
+    // bounces everything; put a real inbox here (the same mailbox as below works)
     'support_email' => 'support@voxelbit.net',
+
+    // -- SENDING THROUGH A REAL MAILBOX (2026-10-18) -- REQUIRED for the key email to arrive ----------------------------
+    // voxelbit.net's DNS forbids all mail from it (SPF "-all", DMARC reject), so mail() "from" @voxelbit.net is rejected
+    // by every provider. Fill these in with a mailbox that may send: e.g. a Gmail account with 2-step verification on
+    // and an App Password (Google account -> Security -> App passwords): host smtp.gmail.com, port 465, user and from =
+    // the Gmail address, pass = the 16-letter app password. Every send is logged to vb-private/mail.log.
+    'smtp_host'      => '',            // '' = not set: the old mail() is tried (and logged)
+    'smtp_port'      => 465,           // 465 SSL, or 587 STARTTLS
+    'smtp_user'      => '',
+    'smtp_pass'      => '',
+    'smtp_from'      => '',            // the address mail is sent FROM -- the mailbox's own (defaults to smtp_user)
+    'smtp_from_name' => 'voxelbit',
+
+    // THE OWNER'S RESEND (vb-resend.php?token=...&email=...): a long random string, 24+ characters -- '' turns it off
+    'admin_token'    => '',
 ];
