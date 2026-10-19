@@ -92,6 +92,10 @@ static bool editedArmVox(const std::string &dir, VoxModel *out, int *usedOut) {
     return true;
 }
 
+// the ground's chunks' earth swatch (app_actions.cpp): built before the last table top-up, its ids read after
+void buildEarthSwatch(World &w, const ClipGround &clip, bool granite);
+bool earthReady(World &w);
+
 bool bareArmVox(const std::string &dir, VoxModel *out) {
     int used = 0;
     if (!editedArmVox(dir, out, &used)) {
@@ -2621,9 +2625,13 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // stays a SECOND call rather than replacing the first: that one has to
         // happen before a chunk is adopted, for the reason
         // World::assignModelTables gives about decor.
+        // THE GROUND'S CHUNKS IN THE GROUND'S OWN COLOURS (user 2026-10-18 -- see buildEarthSwatch, app_actions.cpp):
+        // the swatch is added before this top-up so it gets its table here, and its ids are read right after
+        if (clip_.ok) buildEarthSwatch(world_, clip_, opt_.graniteSoil);
         {
             const uint32_t was = world_.modelTableCount();
             const uint32_t now = world_.assignModelTables();
+            if (clip_.ok && !earthReady(world_)) std::printf("  earth    NO swatch table -- the ground's chunks keep the palette's colours\n");
             // WHICH TABLE EACH HELD MODEL ENDED UP WITH. A 0 here is the
             // held-wheat bug: the entry is minted correctly and then read
             // out of the wood's table instead. See World::heldMatBase.

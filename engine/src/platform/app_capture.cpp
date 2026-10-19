@@ -12,7 +12,10 @@
 namespace v2 {
 
 // THE STREAMED GROUND'S SPOIL AND MATERIAL (app_actions.cpp) -- the swing reads them as the shaft does
-uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at);
+uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at,
+                  uint32_t *matBase = nullptr);
+// the swing's spoil's palette table (clipSpoil's earth swatch, a loose body's own), for the chip it spawns
+static uint32_t gSpoilBase = 0u;
 // THE SWING'S WORLD (user 2026-10-13: "the players hand is still not taking out chunks of stone/rock"): the boulders
 // were only ever in wideWalkWorld -- the rounds' and arrows' -- and the swing asked walkWorld, so a blow at a
 // boulder went through it to the ground behind. Every tool's blow asks the wide world now, out this far.
@@ -1052,6 +1055,16 @@ bool ForestApp::processInput(float dt) {
                 // the cant do it sound"): a blow landing on a grass blade, or exactly on a column's top face, put the point
                 // in the air over the column -- clipSpoil found nothing solid there, the material stayed unknown, the hand
                 // took it as soil the soil rule did not know, and the blow KNOCKED (and dug nothing). Down into the top voxel.
+                // ...IN THE COLUMN THE RAY STOPPED IN (user 2026-10-18: "make the stone tools more accurate across the board.
+                // im finding that sometimes the tools are not hitting the right chunk"): the hit point lies on the struck
+                // voxel's face -- on a step's SIDE, exactly between its column and the lower one in front -- so topAt read
+                // either, and the lower one pulled the bite down into the ground under the face. The struck voxel's own
+                // middle across, its column's top for the height.
+                if (lastSwing_.gvoxOk) {
+                    lastSwing_.point.x = (float(lastSwing_.gvox[0]) + 0.5f) * VOXEL_M;
+                    lastSwing_.point.z = (float(lastSwing_.gvox[2]) + 0.5f) * VOXEL_M;
+                    lastSwing_.point.y = std::min(lastSwing_.point.y, (float(lastSwing_.gvox[1]) + 0.5f) * VOXEL_M);
+                }
                 const float top = clip_.topAt(lastSwing_.point.x, lastSwing_.point.z);
                 if (top > -1e29f && lastSwing_.point.y > top - 0.5f * ClipGround::kCell0)
                     lastSwing_.point.y = top - 0.5f * ClipGround::kCell0;
@@ -1077,8 +1090,15 @@ bool ForestApp::processInput(float dt) {
             {
                 const Vec3 eye = pos_, dir = forward();
                 DebrisHit dh;
-                if (world_.debrisRay(eye, dir, swingReachM(dir), &dh) &&
-                    (!lastSwing_.hit || dh.t < lastSwing_.dist)) {
+                // ...A CHUNK LYING ON THE GROUND WINS OVER THE GROUND UNDER IT (user 2026-10-18: "sometimes the tools are
+                // not hitting the right chunk"): a loose body rests on the solver's ground patch, sampled every 4 voxels
+                // and smoother than the drawn 10 cm columns, so it sits a little INTO them -- the ray met a column's top
+                // first and the pick dug the ground beside the chunk it was aimed at. Within kLooseOverGroundM behind a
+                // GROUND hit, the chunk is what was meant (a model or another body still wins on distance alone).
+                constexpr float kLooseOverGroundM = 0.15f;
+                const float slack = (lastSwing_.hit && lastSwing_.kind == Swing::Ground) ? kLooseOverGroundM : 0.0f;
+                if (world_.debrisRay(eye, dir, swingReachM(dir) + slack, &dh) &&
+                    (!lastSwing_.hit || dh.t < lastSwing_.dist + slack)) {
                     lastDebris_ = dh;
                     lastSwing_ = looseSwing(dh, eye, dir);
                 }
@@ -1412,7 +1432,9 @@ bool ForestApp::processInput(float dt) {
                     // World::carveDebris takes the bite out of those and
                     // then asks whether what is left is still one thing.
                     // That question is the "break": see World::breakDebris.
+                    gSpoilBase = 0u;   // the spoil's table: the wood's, unless a path below says otherwise
                     if (lastSwing_.kind == Swing::Loose) {
+                        gSpoilBase = world_.debrisMatBase(lastDebris_.slot);   // (a chip keeps its body's colours)
                         dug = world_.carveDebris(physics_, lastDebris_, handBite ? kHandRadiusVox : kDigRadiusVox, simMs_,
                                                  &spoilVol_, &spoilN_, &spoilAt_, &spoilYaw_)
                                   ? 1u
@@ -1441,7 +1463,8 @@ bool ForestApp::processInput(float dt) {
                         const int digR = handBite ? kHandRadiusVox : kDigRadiusVox;
                         // the streamed ground's chunk, read before the dig takes it -- the clipmap's dig throws
                         // nothing (World::dig), so without this a blow left a hole and no chunk (as the shaft's)
-                        if (clip_.ok) clipSpoil(clip_, lastSwing_.point, digR, &spoilVol_, &spoilN_, &spoilAt_);
+                        // (...in the ground's own colours, on the earth swatch's table -- gSpoilBase)
+                        if (clip_.ok) clipSpoil(clip_, lastSwing_.point, digR, &spoilVol_, &spoilN_, &spoilAt_, &gSpoilBase);
                         dug = world_.dig(lastSwing_.point, digR, &spoilVol_, &spoilN_, &spoilAt_);
                     }
                     // ...AND DIGGING COSTS, THE WAY SWINGING DOES. v1's
@@ -1564,7 +1587,8 @@ bool ForestApp::processInput(float dt) {
                             : isSoilMat(lastSwing_.material)  ? uint8_t(kDebrisSoil)
                                                               : uint8_t(kDebrisStone);
                         const int chipSlot = world_.spawnDebris(physics_, spoilVol_, spoilN_, at, kNoVel, kNoSpin,
-                                                                simMs_, spoilYaw_, srcRock, spoilTakes);
+                                                                simMs_, spoilYaw_, srcRock, spoilTakes, kAbsorbAnywhere,
+                                                                gSpoilBase);
                         // A CHUNK OF THE STREAMED GROUND stands on its window's voxels, never on the coarse patch
                         // (user 2026-10-18 -- see v2PatchVsGroundChip in physics.h)
                         if (chipSlot >= 0 && clip_.ok && lastSwing_.kind == Swing::Ground)

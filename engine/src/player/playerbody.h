@@ -38,6 +38,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <array>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -100,6 +102,178 @@ class PlayerBody {
         return true;
     }
 
+    // -- THE RAGDOLL (user 2026-10-18: "can you implement a ragdoll on death. then when the player starts floating
+    //    upwards, the camera is looking at the body") -----------------------------------------------------------------
+    // On the death the body lets go of its clip and FALLS as it stood: every rigid limb a tetrahedron of four
+    // particles at alternate corners of its box (held rigid by its six edges), the limbs pinned to each other at the
+    // joint they share (a ball joint, the point fixed in both), gravity, and the ground under every corner of every
+    // box. Verlet at 120 Hz, the constraints relaxed ten times a step -- the cloth way, no solver to tune. It stays
+    // where it fell while the camera rises off it (the app looks at ragdollCentre), and it goes with the respawn.
+    // `ground` is the app's: the top of the ground at a world (x, z).
+    std::function<float(float, float)> ground;
+    // From the pose last published, every part moving at `vel` plus `push` scaled by its height off the lowest (a
+    // topple, so a body standing balanced on its feet goes over). False with no posed body (the grid bake, none yet).
+    bool startRagdoll(const Vec3 &vel, const Vec3 &push) {
+        rag_ = false;
+        const size_t np = parts_.size();
+        if (grid_ || np == 0 || pubs_.size() != np) return false;
+        rx_.assign(np * 4, Vec3(0.0f, 0.0f, 0.0f));
+        rBox_.assign(np, std::array<float, 3>{0.0f, 0.0f, 0.0f});
+        rRest_.assign(np * 6, 0.0f);
+        float low = 1e30f, top = -1e30f;
+        for (size_t p = 0; p < np; ++p) {
+            const PubSlot &pb = pubs_[p];
+            const float *md = parts_[p].mid;
+            const float X = 2.0f * md[0], Y = 2.0f * md[2], Z = 2.0f * md[1];   // the model's own box (P mid, doubled)
+            rBox_[p] = {X, Y, Z};
+            const float q[4][3] = {{0, 0, 0}, {X, Y, 0}, {X, 0, Z}, {0, Y, Z}};
+            for (int k = 0; k < 4; ++k) {
+                Vec3 &x = rx_[p * 4 + size_t(k)];
+                x = Vec3(pb.tx + pb.m[0] * q[k][0] + pb.m[1] * q[k][1] + pb.m[2] * q[k][2],
+                         pb.ty + pb.m[3] * q[k][0] + pb.m[4] * q[k][1] + pb.m[5] * q[k][2],
+                         pb.tz + pb.m[6] * q[k][0] + pb.m[7] * q[k][1] + pb.m[8] * q[k][2]);
+                low = std::fmin(low, x.y), top = std::fmax(top, x.y);
+            }
+            for (int e = 0; e < 6; ++e) rRest_[p * 6 + size_t(e)] = dist(rx_[p * 4 + size_t(kEdge[e][0])], rx_[p * 4 + size_t(kEdge[e][1])]);
+        }
+        // THE JOINTS: each limb to the one it hangs from, at the point of the child's box nearest the parent's middle
+        // (the shoulder end of an upper arm, the top of a thigh, the top of a foot under its calf)
+        static const char *kJoint[][2] = {{"head", "chest"},          {"hips", "chest"},           {"upperarm_l", "chest"},
+                                          {"upperarm_r", "chest"},    {"lowerarm_l", "upperarm_l"}, {"lowerarm_r", "upperarm_r"},
+                                          {"thigh_l", "hips"},        {"thigh_r", "hips"},          {"calf_l", "thigh_l"},
+                                          {"calf_r", "thigh_r"},      {"foot_l", "calf_l"},         {"foot_r", "calf_r"}};
+        rJoint_.clear();
+        const float vs2 = (voxM_ / VOXEL_M) * (voxM_ / VOXEL_M);
+        const auto local = [&](size_t p, const Vec3 &w, float L[3]) {   // world -> the part's model space (m = vs R)
+            const PubSlot &pb = pubs_[p];
+            const float d[3] = {w.x - pb.tx, w.y - pb.ty, w.z - pb.tz};
+            for (int j = 0; j < 3; ++j) L[j] = (pb.m[0 * 3 + j] * d[0] + pb.m[1 * 3 + j] * d[1] + pb.m[2 * 3 + j] * d[2]) / vs2;
+        };
+        for (const auto &jn : kJoint) {
+            const int b = find_part(jn[0]), a = find_part(jn[1]);
+            if (a < 0 || b < 0) continue;
+            float L[3];
+            local(size_t(b), centre(size_t(a)), L);
+            const std::array<float, 3> &bb = rBox_[size_t(b)];
+            for (int j = 0; j < 3; ++j) L[j] = std::fmax(0.0f, std::fmin(bb[size_t(j)], L[j]));
+            const PubSlot &pb = pubs_[size_t(b)];
+            const Vec3 P(pb.tx + pb.m[0] * L[0] + pb.m[1] * L[1] + pb.m[2] * L[2], pb.ty + pb.m[3] * L[0] + pb.m[4] * L[1] + pb.m[5] * L[2],
+                         pb.tz + pb.m[6] * L[0] + pb.m[7] * L[1] + pb.m[8] * L[2]);
+            RagJoint J;
+            J.a = a, J.b = b;
+            tetW(size_t(b), L, J.wb);
+            float La[3];
+            local(size_t(a), P, La);
+            tetW(size_t(a), La, J.wa);
+            rJoint_.push_back(J);
+        }
+        // NO LIMB FOLDS FLAT (the first ragdoll fell into a knot, the legs through the hips): along each chain of three
+        // the outer two keep at least kRagFold of their standing distance -- a knee, an elbow, the waist bend but
+        // never close up
+        static const char *kChain[][2] = {{"chest", "lowerarm_l"}, {"chest", "lowerarm_r"}, {"hips", "calf_l"},
+                                          {"hips", "calf_r"},      {"thigh_l", "foot_l"},    {"thigh_r", "foot_r"},
+                                          {"chest", "thigh_l"},    {"chest", "thigh_r"},     {"head", "hips"}};
+        rFold_.clear();
+        for (const auto &ch : kChain) {
+            const int a = find_part(ch[0]), b = find_part(ch[1]);
+            if (a >= 0 && b >= 0) rFold_.push_back({a, b, kRagFold * dist(centre(size_t(a)), centre(size_t(b)))});
+        }
+        // ...AND NO LIMB THROUGH ANOTHER: each part a capsule down its box's longest axis; every pair that is not
+        // jointed and does not already touch standing up is kept apart (rCollide_)
+        rCollide_.clear();
+        for (size_t a = 0; a < np; ++a)
+            for (size_t b = a + 1; b < np; ++b) {
+                bool joined = false;
+                for (const RagJoint &J : rJoint_) joined = joined || (size_t(J.a) == a && size_t(J.b) == b) || (size_t(J.a) == b && size_t(J.b) == a);
+                if (joined) continue;
+                Vec3 a0, a1, b0, b1;
+                float ra, rb;
+                capsule(a, &a0, &a1, &ra);
+                capsule(b, &b0, &b1, &rb);
+                Vec3 pa, pb;
+                segClosest(a0, a1, b0, b1, &pa, &pb);
+                if (dist(pa, pb) > ra + rb) rCollide_.push_back({int(a), int(b)});
+            }
+        // THE START: last frame's pose, moving at vel, the top of him pushed (a topple) -- prev = now - v h
+        rp_.resize(rx_.size());
+        for (size_t i = 0; i < rx_.size(); ++i) {
+            const float k = top > low ? (rx_[i].y - low) / (top - low) : 0.0f;
+            rp_[i] = Vec3(rx_[i].x - (vel.x + push.x * k) * kRagH, rx_[i].y - (vel.y + push.y * k) * kRagH,
+                          rx_[i].z - (vel.z + push.z * k) * kRagH);
+        }
+        ragAcc_ = 0.0f;
+        rag_ = true;
+        return true;
+    }
+    bool ragdollOn() const { return rag_; }
+
+    // -- ...OR THE MEAT (user 2026-10-18: "keep the ragdoll physics in memory, but I want you to try another system.
+    //    when the player dies, have the exact same effect happen to the player as the animals on death. the player
+    //    should break apart into red meat chunks, just like the life") ------------------------------------------------
+    // THE BODY AS ONE VOLUME, posed as it was last drawn: every part's voxels carried into the world by its placement,
+    // then back into the body's own frame (its heading, the animals' convention -- World::shatterVolume) on the 10 cm
+    // grid. Each voxel lands as its eight sub-points (a turned part's cells would leave holes sampled at their middles
+    // alone). `vol` in a model's x + z*sx + y*sx*sz layout, `at` its middle in the world, `yaw` its turn. False with
+    // no posed body.
+    bool bakeVolume(std::vector<uint8_t> *vol, int *sx, int *sy, int *sz, Vec3 *at, float *yaw) const {
+        const size_t np = parts_.size();
+        if (grid_ || np == 0 || pubs_.size() != np || partVox_.size() != np) return false;
+        const float cy = std::cos(yaw_), sy0 = std::sin(yaw_);
+        const Vec3 ref(pubs_[0].tx, pubs_[0].ty, pubs_[0].tz);   // any point: the frame's origin
+        std::vector<std::array<int, 3>> cells;
+        for (size_t p = 0; p < np; ++p) {
+            if (parts_[p].model < 0) continue;
+            const PubSlot &pb = pubs_[p];
+            const VoxModel &mo = partVox_[p];
+            for (int z = 0; z < mo.sz; ++z)
+                for (int y = 0; y < mo.sy; ++y)
+                    for (int x = 0; x < mo.sx; ++x) {
+                        if (!mo.m[size_t(x) + size_t(y) * size_t(mo.sx) + size_t(z) * size_t(mo.sx) * size_t(mo.sy)]) continue;
+                        for (int s = 0; s < 8; ++s) {
+                            // the model's own layout is the .vox's with y and z swapped (toWorldWhole)
+                            const float L[3] = {(float(x) + ((s & 1) ? 0.75f : 0.25f)) * VOXEL_M,
+                                                (float(z) + ((s & 2) ? 0.75f : 0.25f)) * VOXEL_M,
+                                                (float(y) + ((s & 4) ? 0.75f : 0.25f)) * VOXEL_M};
+                            const float wx = pb.tx + pb.m[0] * L[0] + pb.m[1] * L[1] + pb.m[2] * L[2] - ref.x;
+                            const float wy = pb.ty + pb.m[3] * L[0] + pb.m[4] * L[1] + pb.m[5] * L[2] - ref.y;
+                            const float wz = pb.tz + pb.m[6] * L[0] + pb.m[7] * L[1] + pb.m[8] * L[2] - ref.z;
+                            // world -> the body's frame: model x is (cy, 0, -sy), model z is (sy, 0, cy)
+                            const float ux = cy * wx - sy0 * wz, uz = sy0 * wx + cy * wz;
+                            cells.push_back({int(std::floor(ux / VOXEL_M)), int(std::floor(wy / VOXEL_M)),
+                                             int(std::floor(uz / VOXEL_M))});
+                        }
+                    }
+        }
+        if (cells.empty()) return false;
+        int lo[3] = {1 << 30, 1 << 30, 1 << 30}, hi[3] = {-(1 << 30), -(1 << 30), -(1 << 30)};
+        for (const auto &c : cells)
+            for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], c[size_t(a)]), hi[a] = std::max(hi[a], c[size_t(a)]);
+        *sx = hi[0] - lo[0] + 1, *sy = hi[1] - lo[1] + 1, *sz = hi[2] - lo[2] + 1;
+        vol->assign(size_t(*sx) * size_t(*sy) * size_t(*sz), 0);
+        for (const auto &c : cells)   // (any solid id: the meat is dealt its own shades -- World::spawnCorpsePiece)
+            (*vol)[size_t(c[0] - lo[0]) + size_t(c[2] - lo[2]) * size_t(*sx) + size_t(c[1] - lo[1]) * size_t(*sx) * size_t(*sz)] = 1;
+        // the box's middle, back into the world
+        const float mx = 0.5f * float(lo[0] + hi[0] + 1) * VOXEL_M, my = 0.5f * float(lo[1] + hi[1] + 1) * VOXEL_M,
+                    mz = 0.5f * float(lo[2] + hi[2] + 1) * VOXEL_M;
+        *at = Vec3(ref.x + mx * cy + mz * sy0, ref.y + my, ref.z - mx * sy0 + mz * cy);
+        *yaw = yaw_;
+        return true;
+    }
+    // ...AND THEN HE IS GONE: nothing drawn while dead, the meat is all there is of him. `at` is where the camera
+    // looks (deadFocus) as the eye rises.
+    void shattered(const Vec3 &at) { gone_ = true, goneAt_ = at; }
+    // dead and not standing there: the ragdoll lying, or the meat
+    bool deadShown() const { return rag_ || gone_; }
+    Vec3 deadFocus() const { return rag_ ? ragdollCentre() : goneAt_; }
+    // where the camera looks while he lies there: the chest's middle (every part's, without one)
+    Vec3 ragdollCentre() const {
+        const int c = find_part("chest");
+        if (c >= 0 && size_t(c) * 4 + 3 < rx_.size()) return centre(size_t(c));
+        Vec3 s(0.0f, 0.0f, 0.0f);
+        for (const Vec3 &x : rx_) s = s + x;
+        return rx_.empty() ? s : s * (1.0f / float(rx_.size()));
+    }
+
     // every clip's name, for /anim with nothing after it
     std::string clipNames() const {
         std::string s;
@@ -158,6 +332,8 @@ class PlayerBody {
                 return false;
             }
             parts_[p].model = id;
+            partVox_.resize(parts_.size());
+            partVox_[p] = mo;   // (its voxels, for the death's meat -- bakeVolume)
             // the part's own middle, in ITS .vox metres -- what the motion vector is measured at
             parts_[p].mid[0] = 0.5f * float(mo.sx) * VOXEL_M;   // (model space: m carries the scale)
             parts_[p].mid[1] = 0.5f * float(mo.sy) * VOXEL_M;   // (model space: m carries the scale)
@@ -165,6 +341,7 @@ class PlayerBody {
         }
         applyEdit(world, dir);   // the head and torso as the user drew them, when there is a drawing
         if (int(parts_.size()) > kPlayerBodySlots) parts_.resize(size_t(kPlayerBodySlots));
+        partVox_.resize(parts_.size());
         std::printf("  player   body: %zu rigid limbs at %.0f cm, %d clips -- idle %d / walk %d (%.2f m/s) / run %d (%.2f m/s) frames\n",
                     parts_.size(), double(voxM_ * 100.0f), clipCount(), clips_[kIdle].frames, clips_[kWalk].frames,
                     double(clips_[kWalk].speed), clips_[kRun].frames, double(clips_[kRun].speed));
@@ -177,6 +354,20 @@ class PlayerBody {
     void publish(World &world, float dt, const Vec3 &feet, const Vec3 &fwd, const State &st, bool show) {
         if (!ready()) return;
         handOk_ = false;
+        // THE RAGDOLL HAS HIM while he is dead (startRagdoll) -- and lets go with the respawn
+        if (rag_ && !st.dead) rag_ = false;
+        // ...OR HE IS MEAT (shattered): nothing of him drawn until he gets up
+        if (gone_ && !st.dead) gone_ = false;
+        if (gone_) {
+            for (int s = 0; s < kPlayerBodySlots; ++s)
+                world.setFlyerInstance(kPlayerBodySlot0 + s, 0, nullptr, 0, 0, 0, nullptr, false);
+            havePrev_ = false;
+            return;
+        }
+        if (rag_) {
+            stepRagdoll(world, dt);
+            return;
+        }
         if (!show) {
             for (int s = 0; s < kPlayerBodySlots; ++s)
                 world.setFlyerInstance(kPlayerBodySlot0 + s, 0, nullptr, 0, 0, 0, nullptr, false);
@@ -419,6 +610,223 @@ class PlayerBody {
   private:
     struct PubSlot { float m[9]; float tx, ty, tz; float anchor[3]; bool lowLeg; };
     std::vector<PubSlot> pubs_;   // publish's per-part placements (the shadow's drop needs all of them first)
+
+    // -- THE RAGDOLL'S INSIDES (see startRagdoll) ----------------------------------------------------------------------
+    // A part's four particles sit at its box's corners (0,0,0), (X,Y,0), (X,0,Z), (0,Y,Z) in its model space -- a
+    // regular tetrahedron for a cube, and every point of the box is a fixed affine mix of the four (tetW).
+    static constexpr float kRagH = 1.0f / 120.0f;   // the step
+    static constexpr float kRagDamp = 0.998f;       // the air's drag a step
+    static constexpr float kRagFriction = 0.55f;    // what of its sideways speed a part on the ground keeps a step
+    static constexpr int kRagIters = 10;
+    static constexpr int kEdge[6][2] = {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}};
+    struct RagJoint {
+        int a = -1, b = -1;       // the parent and the child
+        float wa[4], wb[4];       // the joint as a mix of each one's four particles
+    };
+    std::vector<Vec3> rx_, rp_;                   // the particles, now and a step ago (4 a part)
+    std::vector<std::array<float, 3>> rBox_;      // each part's box in its model space
+    std::vector<float> rRest_;                    // each part's six edge lengths
+    std::vector<RagJoint> rJoint_;
+    std::vector<float> rGround_;                  // the ground under each part's eight corners, this step
+    static constexpr float kRagFold = 0.62f;      // the least of a chain's standing span it may fold to
+    struct RagFold { int a, b; float min; };
+    std::vector<RagFold> rFold_;
+    struct RagPair { int a, b; };
+    std::vector<RagPair> rCollide_;
+    bool rag_ = false;
+    float ragAcc_ = 0.0f;
+    std::vector<VoxModel> partVox_;   // each part's voxels as worn (load, applyEdit) -- the death's meat (bakeVolume)
+    bool gone_ = false;               // dead and broken into meat (shattered)
+    Vec3 goneAt_ = Vec3(0.0f, 0.0f, 0.0f);
+
+    static float dist(const Vec3 &a, const Vec3 &b) { return std::sqrt(dot(b - a, b - a)); }
+    Vec3 centre(size_t p) const { return (rx_[p * 4] + rx_[p * 4 + 1] + rx_[p * 4 + 2] + rx_[p * 4 + 3]) * 0.25f; }
+    int find_part(const char *name) const {
+        for (size_t p = 0; p < parts_.size(); ++p)
+            if (parts_[p].name == name) return int(p);
+        return -1;
+    }
+    // the weights of a point of part p's box (model space L) on its four particles
+    void tetW(size_t p, const float L[3], float w[4]) const {
+        const std::array<float, 3> &b = rBox_[p];
+        tetWUnit(L[0] / b[0], L[1] / b[1], L[2] / b[2], w);
+    }
+    static void tetWUnit(float u, float v, float s, float w[4]) {
+        const float a = 0.5f * (u + v - s), b = 0.5f * (u - v + s), c = 0.5f * (-u + v + s);
+        w[0] = 1.0f - a - b - c, w[1] = a, w[2] = b, w[3] = c;
+    }
+    Vec3 mixOf(size_t p, const float w[4]) const {
+        return rx_[p * 4] * w[0] + rx_[p * 4 + 1] * w[1] + rx_[p * 4 + 2] * w[2] + rx_[p * 4 + 3] * w[3];
+    }
+    // move the point (weights w) of part p by d, through its particles
+    void nudge(size_t p, const float w[4], const Vec3 &d, float s) {
+        for (int i = 0; i < 4; ++i) rx_[p * 4 + size_t(i)] += d * (w[i] / s);
+    }
+    // part p as a capsule: the segment down its box's longest axis, the radius half its thinnest side
+    void capsule(size_t p, Vec3 *s0, Vec3 *s1, float *r) const {
+        const Vec3 &x0 = rx_[p * 4], &x1 = rx_[p * 4 + 1], &x2 = rx_[p * 4 + 2], &x3 = rx_[p * 4 + 3];
+        const std::array<float, 3> &b = rBox_[p];
+        const float vs = voxM_ / VOXEL_M;
+        const Vec3 ax[3] = {(x1 + x2 - x3 - x0) * 0.5f, (x1 + x3 - x2 - x0) * 0.5f, (x2 + x3 - x1 - x0) * 0.5f};   // full edges
+        const int L = b[0] >= b[1] && b[0] >= b[2] ? 0 : (b[1] >= b[2] ? 1 : 2);
+        const float thin = std::fmin(b[(L + 1) % 3], b[(L + 2) % 3]) * vs;
+        *r = 0.5f * thin;
+        const float len = b[size_t(L)] * vs;
+        const float k = len > thin ? 0.5f * (len - thin) / len : 0.0f;   // the axis less a radius at each end
+        const Vec3 c = centre(p);
+        *s0 = c - ax[L] * k;
+        *s1 = c + ax[L] * k;
+    }
+    // the nearest points of two segments
+    static void segClosest(const Vec3 &p1, const Vec3 &q1, const Vec3 &p2, const Vec3 &q2, Vec3 *c1, Vec3 *c2) {
+        const Vec3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
+        const float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
+        float s = 0.0f, t = 0.0f;
+        if (a <= 1e-8f && e <= 1e-8f) {
+        } else if (a <= 1e-8f) {
+            t = std::fmin(1.0f, std::fmax(0.0f, f / e));
+        } else {
+            const float c = dot(d1, r);
+            if (e <= 1e-8f) {
+                s = std::fmin(1.0f, std::fmax(0.0f, -c / a));
+            } else {
+                const float bb = dot(d1, d2), den = a * e - bb * bb;
+                s = den > 1e-8f ? std::fmin(1.0f, std::fmax(0.0f, (bb * f - c * e) / den)) : 0.0f;
+                t = (bb * s + f) / e;
+                if (t < 0.0f) t = 0.0f, s = std::fmin(1.0f, std::fmax(0.0f, -c / a));
+                else if (t > 1.0f) t = 1.0f, s = std::fmin(1.0f, std::fmax(0.0f, (bb - c) / a));
+            }
+        }
+        *c1 = p1 + d1 * s;
+        *c2 = p2 + d2 * t;
+    }
+    // shift a whole part (its four particles alike)
+    void shift(size_t p, const Vec3 &d) {
+        for (int i = 0; i < 4; ++i) rx_[p * 4 + size_t(i)] += d;
+    }
+
+    void ragStep() {
+        const size_t np = parts_.size();
+        const float h = kRagH;
+        for (size_t i = 0; i < rx_.size(); ++i) {
+            const Vec3 v = (rx_[i] - rp_[i]) * kRagDamp;
+            rp_[i] = rx_[i];
+            rx_[i] = rx_[i] + v + Vec3(0.0f, -9.81f * h * h, 0.0f);
+        }
+        // the eight corners' weights (the same for every box) and the ground under each, once a step
+        static float cw[8][4];
+        static bool cwOk = false;
+        if (!cwOk) {
+            for (int k = 0; k < 8; ++k) tetWUnit(float(k & 1), float((k >> 1) & 1), float((k >> 2) & 1), cw[k]);
+            cwOk = true;
+        }
+        rGround_.resize(np * 8);
+        for (size_t p = 0; p < np; ++p)
+            for (int k = 0; k < 8; ++k) {
+                const Vec3 c = mixOf(p, cw[k]);
+                rGround_[p * 8 + size_t(k)] = ground ? ground(c.x, c.z) : -1e30f;
+            }
+        for (int it = 0; it < kRagIters; ++it) {
+            // each limb rigid: its tetrahedron's six edges at their length
+            for (size_t p = 0; p < np; ++p)
+                for (int e = 0; e < 6; ++e) {
+                    Vec3 &a = rx_[p * 4 + size_t(kEdge[e][0])], &b = rx_[p * 4 + size_t(kEdge[e][1])];
+                    const Vec3 d = b - a;
+                    const float len = std::sqrt(dot(d, d));
+                    if (len < 1e-6f) continue;
+                    const Vec3 c = d * (0.5f * (len - rRest_[p * 6 + size_t(e)]) / len);
+                    a += c;
+                    b -= c;
+                }
+            // the joints: the point each pair shares, where both say it is
+            for (const RagJoint &J : rJoint_) {
+                const Vec3 d = mixOf(size_t(J.b), J.wb) - mixOf(size_t(J.a), J.wa);
+                float s = 0.0f;
+                for (int i = 0; i < 4; ++i) s += J.wa[i] * J.wa[i] + J.wb[i] * J.wb[i];
+                nudge(size_t(J.a), J.wa, d, s);
+                nudge(size_t(J.b), J.wb, d * -1.0f, s);
+            }
+            // no chain folded flat
+            for (const RagFold &F : rFold_) {
+                const Vec3 ca = centre(size_t(F.a)), cb = centre(size_t(F.b));
+                const Vec3 d = cb - ca;
+                const float len = std::sqrt(dot(d, d));
+                if (len >= F.min || len < 1e-6f) continue;
+                const Vec3 c = d * (0.5f * (F.min - len) / len);
+                shift(size_t(F.a), c * -1.0f);
+                shift(size_t(F.b), c);
+            }
+            // no limb through another
+            for (const RagPair &P : rCollide_) {
+                Vec3 a0, a1, b0, b1, pa, pb;
+                float ra, rb;
+                capsule(size_t(P.a), &a0, &a1, &ra);
+                capsule(size_t(P.b), &b0, &b1, &rb);
+                segClosest(a0, a1, b0, b1, &pa, &pb);
+                const Vec3 d = pb - pa;
+                const float len = std::sqrt(dot(d, d));
+                if (len >= ra + rb || len < 1e-6f) continue;
+                const Vec3 c = d * (0.5f * (ra + rb - len) / len);
+                shift(size_t(P.a), c * -1.0f);
+                shift(size_t(P.b), c);
+            }
+            // the ground: no corner of any box under it
+            for (size_t p = 0; p < np; ++p)
+                for (int k = 0; k < 8; ++k) {
+                    const float gy = rGround_[p * 8 + size_t(k)];
+                    const float cy = mixOf(p, cw[k]).y;
+                    if (cy >= gy) continue;
+                    float s = 0.0f;
+                    for (int i = 0; i < 4; ++i) s += cw[k][i] * cw[k][i];
+                    nudge(p, cw[k], Vec3(0.0f, gy - cy, 0.0f), s);
+                }
+        }
+        // ...and what lies on it drags: a part with a corner on the ground keeps kRagFriction of its sideways speed
+        for (size_t p = 0; p < np; ++p) {
+            bool touch = false;
+            for (int k = 0; k < 8 && !touch; ++k) touch = mixOf(p, cw[k]).y < rGround_[p * 8 + size_t(k)] + 0.02f;
+            if (!touch) continue;
+            for (int i = 0; i < 4; ++i) {
+                const size_t q = p * 4 + size_t(i);
+                rp_[q].x = rx_[q].x - (rx_[q].x - rp_[q].x) * kRagFriction;
+                rp_[q].z = rx_[q].z - (rx_[q].z - rp_[q].z) * kRagFriction;
+            }
+        }
+    }
+
+    // step it to now and put every limb where its four particles say -- turned by its tetrahedron's frame
+    void stepRagdoll(World &world, float dt) {
+        ragAcc_ += std::fmin(std::fmax(dt, 0.0f), 0.1f);
+        for (int n = 0; ragAcc_ >= kRagH && n < 12; ++n) {
+            ragAcc_ -= kRagH;
+            ragStep();
+        }
+        if (ragAcc_ >= kRagH) ragAcc_ = 0.0f;   // (a long hitch is not caught up)
+        const float vs = voxM_ / VOXEL_M;
+        for (size_t p = 0; p < parts_.size(); ++p) {
+            if (parts_[p].model < 0) {
+                world.setFlyerInstance(kPlayerBodySlot0 + int(p), 0, nullptr, 0, 0, 0, nullptr, false);
+                continue;
+            }
+            const Vec3 &x0 = rx_[p * 4], &x1 = rx_[p * 4 + 1], &x2 = rx_[p * 4 + 2], &x3 = rx_[p * 4 + 3];
+            const std::array<float, 3> &b = rBox_[p];
+            // the box's three edges out of its corners: x1+x2-x3-x0 = 2 X e0, and so on
+            const Vec3 c0 = (x1 + x2 - x3 - x0) * (0.5f / b[0]);
+            const Vec3 c1 = (x1 + x3 - x2 - x0) * (0.5f / b[1]);
+            Vec3 e0 = c0 * (1.0f / std::fmax(1e-6f, std::sqrt(dot(c0, c0))));
+            Vec3 e1 = c1 - e0 * dot(c1, e0);
+            e1 = e1 * (1.0f / std::fmax(1e-6f, std::sqrt(dot(e1, e1))));
+            const Vec3 e2(e0.y * e1.z - e0.z * e1.y, e0.z * e1.x - e0.x * e1.z, e0.x * e1.y - e0.y * e1.x);
+            const float m[9] = {vs * e0.x, vs * e1.x, vs * e2.x, vs * e0.y, vs * e1.y, vs * e2.y, vs * e0.z, vs * e1.z, vs * e2.z};
+            const Vec3 C = centre(p);
+            const float hx = 0.5f * b[0], hy = 0.5f * b[1], hz = 0.5f * b[2];
+            const float tx = C.x - (m[0] * hx + m[1] * hy + m[2] * hz);
+            const float ty = C.y - (m[3] * hx + m[4] * hy + m[5] * hz);
+            const float tz = C.z - (m[6] * hx + m[7] * hy + m[8] * hz);
+            const float anchor[3] = {C.x, C.y, C.z};
+            world.setFlyerInstance(kPlayerBodySlot0 + int(p), parts_[p].model, m, tx, ty, tz, nullptr, true, nullptr, anchor);
+        }
+    }
     // -- ON THE GRID (user 2026-10-12: "rebake the man at 5cm" -> "make sure its aligned to the grid") ---------------
     // tools/bake_player.py rocketbox5cmgrid: every clip frame voxelised afresh on an axis-aligned grid at kGridYaws
     // sub-headings (game/assets/player5cm/grid/<clip>/<yaw>_<frame>.vox). Drawn the songbirds' gridLock way: the
@@ -691,6 +1099,7 @@ class PlayerBody {
             if (id < 0) continue;
             Part &pa = parts_[p];
             pa.model = id;
+            if (p < partVox_.size()) partVox_[p] = m;
             pa.mid[0] = 0.5f * float(m.sx) * VOXEL_M, pa.mid[1] = 0.5f * float(m.sy) * VOXEL_M, pa.mid[2] = 0.5f * float(m.sz) * VOXEL_M;
             for (int a = 0; a < 3; ++a) pa.off[a] = org[a] + float(lo[a]) * voxM_ - pa.corner[a];
             ++used;
@@ -764,6 +1173,7 @@ class PlayerBody {
                 const int id = world.addFlyerModel(a.m, "player arm", &sx, &sy, &sz);
                 if (id < 0) continue;
                 parts_[size_t(a.p)].model = id;   // the rod's own size: its box, middle and placement stay the bake's
+                if (size_t(a.p) < partVox_.size()) partVox_[size_t(a.p)] = a.m;
                 ++made;
             }
             std::printf("  player   arms: %d rod(s) cut from the drawn arm (%dx%dx%d) in %s/edit/head_torso.vox\n", made, ax, ay, n,

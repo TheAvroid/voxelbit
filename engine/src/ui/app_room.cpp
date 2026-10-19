@@ -2466,7 +2466,9 @@ bool ForestApp::cutReed() {
             body = world_.spawnDebris(physics_, vol, n, rt.centre, kNoVel, kNoVel, simMs_, float(rt.turn) * 1.5707963f, nullptr,
                                       uint8_t(kDebrisSoft), kAbsorbNever, world_.flyerMatBase(rt.baseModel), /*severed=*/false);
         if (body >= 0) {
-            world_.markWheat(body);   // (before the shatter: the pieces inherit it)
+            // STRING, NOT WHEAT (user 2026-10-18: "make reeds count towards string voxels") -- a reed's fibre is the
+            // bow's string; marked before the shatter, so the pieces inherit it (and come apart on the click, as wheat did)
+            world_.markString(body);
             world_.setFellWhy("a reed cut");
             made = world_.shatterFelled(physics_, body, simMs_, kWheatChunkVox);
         }
@@ -2475,7 +2477,7 @@ bool ForestApp::cutReed() {
     std::printf("v2: reed cut (%d voxels, %s) at local (%.1f, %.1f, %.1f), struck %.2f m off -- %s%c", rt.voxels,
                 rt.bedGone ? "its bed now empty" : "its bed still standing", double(rt.centre.x), double(rt.centre.y),
                 double(rt.centre.z), double(rh.t),
-                body < 0 ? "NO BODY (physics?)" : made > 0 ? "crumbling into wheat" : "whole for now (a tree is coming apart)", 10);
+                body < 0 ? "NO BODY (physics?)" : made > 0 ? "crumbling into string" : "whole for now (a tree is coming apart)", 10);
     std::fflush(stdout);
     return true;
 }
@@ -2802,14 +2804,15 @@ static const Craftable kCraftables[] = {
     //  600 kb of its main kind and 400 kb of the other; then "make the stone tools cost 1 mb each of each material";
     //  then 2026-10-13: "make the crafting cost of the stone tools/weapons... cost 500 kb of wood and 10 kb of stone"
     //  -> "make the stone cost just 1 kb. make the wood cost 100 kb") -> "make it cost 100 stone bits and keep the wood the same"
-    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
-    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
-    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
-    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 100000u, 0u}},
+    //  -> 2026-10-18: "make the stone tools cost 50kb of wood not 100"
+    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
+    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
+    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
+    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
     // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12) -> the string 500 bits, the wood kept at 1 kb (user
     // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
-    {"bow", "bow", {kVkWood, kVkString, -1}, {1000u, 500u, 0u}},
-    {"steak", "steak", {kVkMeat, -1, -1}, {1000u, 0u, 0u}},
+    {"bow", "bow", {kVkWood, kVkString, -1}, {50000u, 500u, 0u}},   // 50 kb of wood (user 2026-10-18: "make the bow take 50 kb wood")
+    {"steak", "steak", {kVkMeat, -1, -1}, {500u, 0u, 0u}},   // 500 bits of meat (user 2026-10-18: "make steak cost 500 bits not 1000")
     // BREAD, OF WHEAT VOXELS (user 2026-10-17: "wheat voxels can be turned into bread on the e menu") -- 500 of them (user
     // 2026-10-17: "make the bread cost 500 bits"; was 200): a plant crumbles into ~80-90, so about two beds of three a loaf
     {"bread", "bread", {kVkWheat, -1, -1}, {500u, 0u, 0u}},
@@ -3051,8 +3054,18 @@ void ForestApp::tickCraft(float dt) {
     // ENTER HELD CRAFTS ONE AFTER ANOTHER (user 2026-10-12: "implement a mechanic where the player can hold down the
     // enter key to continously craft the item in a row"): the next as the last one lands in you (see gCraftAbsorb),
     // while you have the bits -- a held key does not flash red at you over and over
+    // ...AND NOT ONTO A FULL PILE (user 2026-10-18: "when trying to craft something and the item is maxed out on the stack
+    // count, the sound effect stutters if the user holds the left click down"): affordable but full, the held button
+    // asked craftMake every frame and every frame it refused with the cancel sound. The click's own refusal still plays
+    // once (the mouse handler); holding adds nothing.
+    const auto pileFull = [&]() {
+        const int t = craftShow_[size_t(craftItem_)].tool;
+        // (and a one-of-a-kind tool already carried: the held click re-said "you already have the ..." every frame)
+        return t >= 0 && held_.tool(t).carried && (!held_.stacks(t) || held_.tool(t).stack >= HeldItem::kStackMax);
+    };
     if (craftOpen_ && !consoleOpen_ && craftItem_ >= 0 && craftItem_ < int(craftShow_.size()) &&
-        simMs_ - gCraftAbsorb.t0 >= kCraftAbsorbMs + 60.0 && craftAffordable(world_, kCraftables[craftItem_], tabHeld() && !opt_.playerBuild)) {
+        simMs_ - gCraftAbsorb.t0 >= kCraftAbsorbMs + 60.0 && !pileFull() &&
+        craftAffordable(world_, kCraftables[craftItem_], tabHeld() && !opt_.playerBuild)) {
         // (LEFT CLICK HELD now -- user 2026-10-17: "replace it with left click"; was the Enter key)
         const Falcor::InputState &in = getInputState();
         if (looking_ && !menuOpen_ && in.isMouseButtonDown(Input::MouseButton::Left)) craftMake();
@@ -3162,6 +3175,16 @@ void ForestApp::tickCraft(float dt) {
     if (craftOpen_) {
         const float3 r3(R.x, R.y, R.z), u3(U.x, U.y, U.z);
         const float3 gold = goldInk(), pale = gold * 0.55f;
+        // THE ESC MENU'S "back" GREEN (user 2026-10-18: "make the voxel text turn green (same green text as back in the esc
+        // menu). make the text turn green when the player has enough voxels to craft the item") -- World::kBtnRgb[1]
+        // linearised and normalised on its brightest channel, as setRoomLabel does, at the gold ink's level
+        float3 enough = gold;
+        {
+            float lin[3], mx = 0.0f;
+            for (int q = 0; q < 3; ++q) lin[q] = srgbToLinearF(float(World::kBtnRgb[1][q]) / 255.0f), mx = maxf(mx, lin[q]);
+            const float gb = maxf(gold.x, maxf(gold.y, gold.z));
+            if (mx > 0.0f) enough = float3(lin[0], lin[1], lin[2]) * (gb / mx);
+        }
         const bool can = cr && craftAffordable(world_, *cr, tabHeld() && !opt_.playerBuild);
         for (int j = 0; j < 3; ++j) {
             V2Holo &h = tracer_.holo[kHoloMenu0 + 1 + j];
@@ -3176,12 +3199,36 @@ void ForestApp::tickCraft(float dt) {
             // UNDER IT, WHAT YOU HAVE -- it goes down as you craft (user 2026-10-12: "make sure when crafting something, it
             // takes away to voxel count from the bottom row"), gold when it is enough; OVER IT, what the item needs
             const Vec3 lab = at[kCraftSlots + j] - U * (0.5f * VOXEL_M + 0.06f * kVoxBarFar);
-            holoSetWord(h, craftBitsLabel(have), float3(lab.x, lab.y, lab.z), r3, u3, kVoxBarCellM, have >= need ? gold : pale);
+            // (green when there is enough of it -- was gold)
+            holoSetWord(h, craftBitsLabel(have), float3(lab.x, lab.y, lab.z), r3, u3, kVoxBarCellM, have >= need ? enough : pale);
             const Vec3 top = at[kCraftSlots + j] + U * (0.5f * VOXEL_M + 0.05f * kVoxBarFar);
             // ...WHAT IT IS, over it (user 2026-10-12: "at the top of the voxel in the crafting menu, display what the voxel
             // is, like wood for example instead of the deduction")
             holoSetWord(hn, voxKindName(cr->kind[k]), float3(top.x, top.y, top.z), r3, u3, kVoxBarCellM, pale);
+            // -- ...AND, REFUSED, WHAT IT IS SHORT BY (user 2026-10-18: "if the player doesnt have the voxels, then when
+            //    the no animation plays on the tool with the sound, also display a -(number) displaying the voxels needed
+            //    to get the item") -- a red "-N" over the voxel that is short, with the red flash: it rises off the kind's
+            //    name and fades over kDenyTextMs. N is the bits still wanted, rounded UP (short by 1500 reads "-2 kb",
+            //    never a "-1 kb" that would still not be enough). In the settings' spare knob slots 9..11.
+            V2Holo &hd = tracer_.holo[kHoloMenu0 + 9 + j];
+            constexpr double kDenyTextMs = 1200.0;
+            const double since = simMs_ - craftDenyMs_;
+            if (have < need && since >= 0.0 && since < kDenyTextMs) {
+                uint64_t n = need - have;
+                static const char *kUnit[7] = {"b", "kb", "mb", "gb", "tb", "pb", "eb"};
+                int u = 0;
+                while (n >= 1000u && u < 6) n = (n + 999u) / 1000u, ++u;
+                const float t = float(since / kDenyTextMs);
+                const float fade = t < 0.6f ? 1.0f : 1.0f - (t - 0.6f) / 0.4f;
+                const float lit = std::max(gold.x, std::max(gold.y, gold.z)) * 1.25f * fade;
+                const Vec3 dp = top + U * (kVoxBarCellM * 9.0f + 0.12f * t);
+                holoSetWord(hd, "-" + std::to_string(n) + " " + kUnit[u], float3(dp.x, dp.y, dp.z), r3, u3, kVoxBarCellM,
+                            float3(1.0f, 0.07f, 0.06f) * lit);
+            } else {
+                hd = V2Holo{};
+            }
         }
+        for (int j = nb; j < 3; ++j) tracer_.holo[kHoloMenu0 + 9 + j] = V2Holo{};
         // (NO "press enter" over the cost row -- user 2026-10-14: "remove the press enter text from the e menu"; its slot
         //  kept empty)
         tracer_.holo[kHoloMenu0 + 8] = V2Holo{};
@@ -3194,7 +3241,7 @@ void ForestApp::tickCraft(float dt) {
         }
         craftShown_ = true;
     } else if (craftShown_) {
-        for (int j = 1; j <= 8; ++j) tracer_.holo[kHoloMenu0 + j] = V2Holo{};
+        for (int j = 1; j <= 11; ++j) tracer_.holo[kHoloMenu0 + j] = V2Holo{};   // (9..11: the short-by numbers)
         craftShown_ = false;
     }
 }

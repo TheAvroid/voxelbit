@@ -61,6 +61,10 @@ class Soundscape {
         float water = 0.0f;   // how near the nearest open water is (1 = in it)
         float flow = 0.0f;    // ...and whether it runs (0 lake, 1 a sloping line)
         float wide = 0.0f;    // how much of the ring round you is water
+        // HOW BIG THE STILL WATER IS (user 2026-10-18: "ocean/wave noises play on small puddles"): 0 a puddle, 1 a lake
+        // -- the app's count of wet samples round you; the lake's lapping is scaled by it, so one wet column 3 m off no
+        // longer sounds like the shore of Tahoe
+        float lakeSize = 1.0f;
         float swamp = 0.0f, desert = 0.0f;
         float snow = 0.0f;    // snow underfoot
         float high = 0.0f;    // height over the ground -- flying, or a summit
@@ -159,7 +163,7 @@ class Soundscape {
         level(kNight, night * (1.0f - 0.7f * p.desert) * (1.0f - p.swamp) * (1.0f - p.snow), dt);
         // water, split by whether it runs; a wide running line is a river
         const float river = clampf01((p.wide - 0.1f) / 0.3f);
-        level(kLake, p.water * (1.0f - p.flow), dt);
+        level(kLake, p.water * (1.0f - p.flow) * p.lakeSize, dt);
         level(kStream, p.water * p.flow * (1.0f - river), dt);
         level(kRiver, p.water * p.flow * river, dt);
         // the swamp, day and night

@@ -17,7 +17,7 @@ namespace v2 {
 void World::creditAbsorbed(int slot) {
     if (slot < 0 || slot >= kDebrisInstances) return;
     const Debris &d = debris_[slot];
-    const int kind = d.wheat ? kVkWheat : d.asFoliage ? kVkLeaves : d.meat ? kVkMeat : d.takesAs == kDebrisWood ? kVkWood : d.takesAs == kDebrisStone ? kVkStone
+    const int kind = d.asString ? kVkString : d.wheat ? kVkWheat : d.asFoliage ? kVkLeaves : d.meat ? kVkMeat : d.takesAs == kDebrisWood ? kVkWood : d.takesAs == kDebrisStone ? kVkStone
                    : d.takesAs == kDebrisSoil ? kVkDirt : d.takesAs == kDebrisSoft ? kVkPlant : -1;
     if (kind < 0) return;
     uint64_t n[kVoxKinds] = {};
@@ -66,7 +66,9 @@ void World::creditAbsorbed(int slot) {
             }
             int k = kind;
             if (kind == kVkWood && leafId[m]) k = kVkLeaves;
-            else if (kind == kVkDirt) k = isSand(m) ? kVkSand : isSnow(m) ? kVkSnow : kVkDirt;
+            // (a piece on the earth swatch's table is dirt: its ids are that table's, not the wood's sand or snow)
+            else if (kind == kVkDirt)
+                k = (earthMatBase != 0u && d.matBase == earthMatBase) ? kVkDirt : isSand(m) ? kVkSand : isSnow(m) ? kVkSnow : kVkDirt;
             ++n[k];
         }
     } else {
@@ -95,6 +97,20 @@ bool World::voxKindMaterial(int kind, uint8_t *id, uint32_t *matBase) const {
             return true;
         }
     return false;
+}
+
+bool World::modelVoxelIds(int model, std::vector<uint8_t> *ids, uint32_t *matBase) const {
+    if (model < 0 || model >= int(flyers_.size())) return false;
+    const HeldModel &fm = flyers_[size_t(model)];
+    if (fm.vol.empty()) return false;
+    ids->assign(fm.vol.size(), mat::AIR);
+    for (size_t i = 0; i < fm.vol.size(); ++i) {
+        const uint8_t e = fm.vol[i];   // the voxel's palette ENTRY (see meatMaterial)
+        if (e == 0 || e >= fm.ids.size()) return false;
+        (*ids)[i] = fm.ids[e];
+    }
+    *matBase = fm.matBase;
+    return true;
 }
 
 bool World::meatShades(uint8_t *ids, uint32_t *matBase) const {
@@ -1238,6 +1254,8 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
         bool inReach = d.absorbR >= kAbsorbAnywhere ||
                        (d.absorbR >= 0.0f &&
                         adx * adx + adz * adz <= d.absorbR * d.absorbR);
+        // (NOT WHILE THE PLAYER IS DEAD -- absorbPaused: their own meat stays where they broke apart)
+        inReach = inReach && !absorbPaused;
         // (a kill's meat: the tree's reach, and taken the moment its pop LANDS -- user 2026-10-13: "they need to get
         //  absorbed by the player quicker, just like the tree chunks"; see World::spawnCorpsePiece)
         // ...AND NOW AS A TREE'S PIECE IS, landed or not (user 2026-10-13: "halve the time it takes for the chunks to be

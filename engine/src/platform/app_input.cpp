@@ -472,6 +472,21 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             escRung_ = 1;
             return true;
         }
+        // -- ...THE DEVELOPER'S BUILD KEEPS THE OLD LADDER (user 2026-10-18: "in the developer mode, keep the old esc
+        //    menu. where its once for the menu, twice for the cursor, and three times to exit"): with the menu up, a
+        //    press frees the cursor, and the one after that quits. COUNTED (escRung_), not read off the cursor alone: a
+        //    menu that could not take the mouse (the window behind another) must not quit on the second press. Clicking
+        //    back in takes the mouse and resets the count (setCapture), so the next press frees it again. The players'
+        //    build is the toggle above and below.
+        if (!opt_.playerBuild) {
+            if (escRung_ < 2 || looking_) {
+                setCapture(false);
+                escRung_ = 2;
+            } else {
+                beginQuit();
+            }
+            return true;
+        }
         setRoomOpen(false);
         setCapture(true);
         return true;
@@ -509,7 +524,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // Q would throw away something you cannot see go.
     // ...NOR IN THE CRAFTING MENU (user 2026-10-13: "dont let the player be able to press q when in the crafting menu,
     // it drops the pencil"): the hand holds the menu's pencil there, not a thing of yours to throw
-    if (e.key == Input::Key::Q && held_.ready() && held_.shown && held_.carrying() &&
+    // ...NOR THE BARE ARM (user 2026-10-18: "I can press q to drop my arm, prevent that from happening"): the empty hand's
+    // own arm is not an item -- a respawn hands it over as carried (app_actions), which let Q throw it like a tool
+    const bool armInHand = held_.ready() && held_.tool(held_.selected()).bare >= 0 && held_.tool(held_.selected()).models.empty();
+    if (e.key == Input::Key::Q && held_.ready() && held_.shown && held_.carrying() && !armInHand &&
         looking_ && !menuOpen_ && !cinema_ && !craftOpen_) {
         const Vec3 dir = forward();
         const Vec3 from = pos_ + camRight() * lastHeld_.cam.x + camUp() * lastHeld_.cam.y +

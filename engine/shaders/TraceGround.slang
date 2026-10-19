@@ -506,6 +506,8 @@ uint gTexStrand(uint v) { return gTexWet(v) || gTexCanopyCol(v) ? 0u : ((v >> 16
 bool gTexCanopyCol(uint v) { return ((v >> 19) & 7u) == 6u; }
 // THE PEAKS' SNOW (ClipGround::texelSnow, 2026-10-11 -- v1.6's peakSnowDepth): bit 24 of a dry ground column
 bool gTexSnow(uint v) { return !gTexWet(v) && !gTexCanopyCol(v) && ((v >> 24) & 1u) != 0u; }
+// DUG (ClipGround::texelDug, 2026-10-18): a dry column cut below its own ground -- see the subsoil in groundHit
+bool gTexDug(uint v) { return !gTexWet(v) && !gTexCanopyCol(v) && ((v >> 28) & 1u) != 0u; }
 // a MIP block's far-forest class: 0 none, 1 / 2 / 3 a canopy to 21 / 42 / 63 m (ClipGround::mipOfTexel)
 uint gMipCanopyCls(uint v) { return ((v >> 30) & 2u) | ((v >> 15) & 1u); }
 uint gTexCanopyUp(uint v, float2 pl)
@@ -804,6 +806,37 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         }
         L.albedo = lerp(L.albedo, dirt, 0.8f);
         L.roughness = 0.95f;
+    }
+    // THE EARTH UNDER THE GROUND, WHERE IT WAS DUG (user 2026-10-18: "when digging into the ground with a shovel, the
+    // dirt turns much lighter"): every column wore its SURFACE all the way down -- a meadow's pale grass ramp, the
+    // granite's sun-bleached grus -- so a hole's walls and floor read lighter than the ground round it. A dug column
+    // (gTexDug: its top and its sides) and a wall the dig laid open (a side face looking into a dug column, under its
+    // own top voxel -- the turf's line stays) are the subsoil: a moist, darker brown-grey earth, a voxel a touch damper
+    // or drier than the next. Natural steps on a slope look into undug columns and keep their colours.
+    if (lvl == 0 && !gTexWet(hv0) && !canopyCol && !gTexSnow(hv0) && fam != kGroundRock && fam != kGroundSand &&
+        ((hv0 >> 25) & 1u) == 0u && !flowerHead)
+    {
+        bool sub = gTexDug(hv0);
+        if (!sub && abs(n.y) < 0.5f)
+        {
+            const int2 cn = (c + int2(int(round(n.x)), int(round(n.z)))) & int2(kClipN - 1, kClipN - 1);
+            const uint hn = gClipH.Load(int4(cn, lvl, 0));
+            const float row = floor((pv.y - gClip0.x) / gClipLevel[0].y);
+            sub = gTexDug(hn) && row < float(hv0 & 0xFFFFu) - 1.0f;
+        }
+        if (sub)
+        {
+            const int3 vc = int3(floor(pv / gClipLevel[0].y));
+            const float vj = frac(sin(dot(float3(vc), float3(47.53f, 13.37f, 91.11f))) * 43758.5453f);
+            const float vk = frac(vj * 13.17f + 0.37f);
+            // (a moist brown well under the surface's ~0.2: a hole's walls take the low sun full on their faces, and the
+            //  first cut -- 0.08..0.105, a neutral grey-brown -- still read as light as the ground round it)
+            float3 earth = lerp(float3(0.048f, 0.032f, 0.021f), float3(0.066f, 0.044f, 0.028f), vj) * (0.85f + 0.3f * vk);
+            if (vk > 0.95f) earth = float3(0.11f, 0.10f, 0.09f);   // a pale grain of the granite in it
+            L.albedo = earth;
+            L.roughness = 0.97f;
+            L.translucency = 0.0f;
+        }
     }
     // THE FLOWER'S HEAD: its species by the meadow's own patches (a ~20 m noise, so a
     // slope is mostly one or two kinds, as a real one is), the Kebler meadows' own --

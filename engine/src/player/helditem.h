@@ -587,6 +587,13 @@ struct Swing {
     Vec3 eye{0, 0, 0};
     Vec3 dir{0, 0, 0};
     float reach = 0.0f;
+
+    // THE GROUND VOXEL THE MARCH STOPPED IN (a Ground hit only -- gvoxOk): the one the player was looking at. The hit
+    // POINT lies on that voxel's face, and on a SIDE face it is exactly on the line between two columns -- read back
+    // into a column it could come out as the lower one in front (user 2026-10-18: "sometimes the tools are not hitting
+    // the right chunk"), and the bite went into the ground below the face. The app reads the voxel instead.
+    int gvox[3] = {0, 0, 0};
+    bool gvoxOk = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -842,6 +849,8 @@ inline Swing swingRay(const WalkWorld &w, const Vec3 &eye, const Vec3 &dir) {
             out.material = probe.material(vx, vz, vy);
             out.dist = t * VOXEL_M;
             out.point = eye + dir * out.dist;
+            out.gvox[0] = vx, out.gvox[1] = vy, out.gvox[2] = vz;
+            out.gvoxOk = true;
             return out;
         }
         if (tx <= ty && tx <= tz) { t = tx; tx += ax; vx += sx; }
@@ -1535,8 +1544,9 @@ class HeldItem {
 
     // ...and take it back. The hand only changes to it if it was empty, so
     // walking over a pick while swinging an axe does not swap the axe out.
-    // ...and how deep one goes. v1's STACK_MAX, which it moved from 8 to 10.
-    static constexpr int kStackMax = 10;
+    // ...and how deep one goes. v1's STACK_MAX, which it moved from 8 to 10 -- and 100 here (user 2026-10-18: "cap the
+    // items all at 100"): every pile, the crafting grid's "full" and the badge's gold read this one number
+    static constexpr int kStackMax = 100;
     std::vector<int> pendingStack_;   // see stowPile
 
     // -- A PILE DROPPED AS ONE ITEM (the death spill, 2026-09-28) -------------

@@ -15,7 +15,8 @@
 namespace v2 {
 
 // the streamed ground's spoil and material (app_actions.cpp) -- /handtest reads it as the swing does
-uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at);
+uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at,
+                  uint32_t *matBase = nullptr);
 
 std::vector<std::string> ForestApp::completions(const std::string &line) const {
     // Split off the token being typed. A trailing space means a NEW token,
@@ -420,6 +421,67 @@ std::string ForestApp::runCommand(std::string line) {
     }
     // FALL DAMAGE, TESTED (2026-10-18): /falltest H -- full health, then lifted H metres where you stand; the landing
     // logs "v2: fell ..." (app_capture)
+    // A HOLE ON ASK (2026-10-18, "when digging into the ground with a shovel, the dirt turns much lighter"): "/digtest [n]"
+    // digs n shovel bites (kDigRadiusVox) straight down into the ground 2.5 m ahead -- what the shovel's swing does
+    if (verb == "digtest") {
+        // (and "/digtest n w": a w x w grid of such holes 0.25 m apart -- a pit a player shovels out)
+        int n = 6, w = 1;
+        std::sscanf(arg.c_str(), "%d %d", &n, &w);
+        n = std::max(1, n), w = std::max(1, std::min(9, w));
+        const Vec3 f = forward();
+        const float fl = std::max(1e-4f, std::sqrt(f.x * f.x + f.z * f.z));
+        const float x0 = player_.pos.x + 2.5f * f.x / fl, z0 = player_.pos.z + 2.5f * f.z / fl;
+        size_t taken = 0;
+        for (int i = 0; i < n; ++i)
+            for (int a = 0; a < w; ++a)
+                for (int b = 0; b < w; ++b) {
+                    const float x = x0 + 0.25f * (float(a) - 0.5f * float(w - 1)), z = z0 + 0.25f * (float(b) - 0.5f * float(w - 1));
+                    const float top = walkGroundM(walkWorld(), x, z);
+                    taken += world_.dig(Vec3(x, top - 0.05f, z), kDigRadiusVox, nullptr, nullptr, nullptr);
+                }
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "digtest: %d bite(s), %zu voxels taken", n, taken);
+        return buf;
+    }
+    // A THROW AND A WALK BACK (2026-10-18, "when throwing an item on the ground, and trying to absorb it again, it doesnt"):
+    // "/droptest toss" throws a carried tool (not the bare arm) exactly as [Q] does; "away" steps 6 m off (out of
+    // kPickupM, which arms the drop); "back" stands on where it was thrown to. The log says "picked up" when it comes back.
+    if (verb == "droptest") {
+        static Vec3 sAt(0.0f, 0.0f, 0.0f);
+        if (arg == "toss") {
+            int pick = -1;
+            for (int i = 0; i < held_.count() && pick < 0; ++i) {
+                const Tool &t = held_.tool(i);
+                if (t.carried && !t.models.empty() && t.bare < 0) pick = i;
+            }
+            if (pick < 0) return "droptest: nothing carried to throw";
+            held_.select(pick);
+            held_.shown = true;
+            const Vec3 dir = forward();
+            const Vec3 from = pos_ + dir * 0.6f;
+            const Tool &t = held_.tool(pick);
+            const int model = held_.model();
+            if (held_.dropSelected() < 0) return "droptest: the drop was refused";
+            drops_.toss(pick, model, t.sx, t.sy, t.sz, from, dir);
+            sAt = player_.pos + Vec3(dir.x, 0.0f, dir.z) * 2.5f;
+            return std::string("droptest: threw the ") + t.name;
+        }
+        if (arg == "away" || arg == "back") {
+            const Vec3 to = arg == "away" ? sAt + Vec3(6.0f, 0.0f, 0.0f) : sAt;
+            player_.pos.x = to.x, player_.pos.z = to.z;
+            player_.pos.y = walkGroundM(walkWorld(), to.x, to.z);
+            player_.vy = 0.0f;
+            pos_ = player_.eyePosition();
+            return "droptest: " + arg;
+        }
+        return "droptest: toss | away | back";
+    }
+    // A DEATH ON ASK (2026-10-18, for the ragdoll): the bar emptied, as anything that kills you empties it
+    if (verb == "die") {
+        vitals_.hp = 0;
+        vitals_.deathWhy = "the console";
+        return "die: you died";
+    }
     if (verb == "falltest") {
         const float h = arg.empty() ? 10.0f : std::strtof(arg.c_str(), nullptr);
         if (!(h > 0.0f)) return "falltest: a height in metres";
@@ -1616,15 +1678,19 @@ std::string ForestApp::runCommand(std::string line) {
     // key handler the same KeyPressed event a keyboard does -- every gate in onKeyEvent applies (the players' build,
     // the ESC menu, death...), unlike "/craft", which calls the grid straight. A letter or digit only.
     if (verb == "press") {
-        if (arg.size() != 1 || !std::isalnum(static_cast<unsigned char>(arg[0]))) return "press: one letter or digit";
+        const bool esc = arg == "esc";
+        if (!esc && (arg.size() != 1 || !std::isalnum(static_cast<unsigned char>(arg[0])))) return "press: one letter or digit, or esc";
         KeyboardEvent ev{};
         ev.type = KeyboardEvent::Type::KeyPressed;
-        ev.key = Input::Key(uint32_t(std::toupper(static_cast<unsigned char>(arg[0]))));
+        ev.key = esc ? Input::Key::Escape : Input::Key(uint32_t(std::toupper(static_cast<unsigned char>(arg[0]))));
         const bool taken = onKeyEvent(ev);
         return "press " + arg + (taken ? " (taken)" : "") + " -- crafting grid " + (craftOpen_ ? "open" : "closed") +
-               ", esc menu " + (pauseOpen_ ? "open" : "closed");
+               ", esc menu " + (pauseOpen_ ? "open" : "closed") + ", cursor " + (looking_ ? "held" : "free") +
+               (quitting_ ? ", QUITTING" : "");
     }
     if (verb == "craft") {   // the crafting grid, as [E] toggles it (a test can drive it with --cmd-at)
+        // "/craft make": the item on show made, as a left click makes it -- or refused, red, with what it is short by
+        if (arg == "make") return craftMake() ? std::string("craft: made") : std::string("craft: refused");
         setCraftOpen(!craftOpen_);
         return craftOpen_ ? std::string("crafting grid open") : std::string("crafting grid closed");
     }

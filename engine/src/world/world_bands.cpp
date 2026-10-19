@@ -364,6 +364,22 @@ float World::flyerBodyDist(int slot, const Vec3 &p, float maxM) const {
 
 int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowMs,
                      uint8_t takesAs) {
+    Vec3 at{0.0f, 0.0f, 0.0f};
+    float r = 0.0f;
+    if (!flyerAt(slot, &at, &r)) return 0;
+    const int mi = flyerModel_[size_t(slot)];
+    if (mi < 0 || size_t(mi) >= flyers_.size()) return 0;
+    const HeldModel &fm = flyers_[size_t(mi)];
+    if (fm.vol.empty()) return 0;   // a model loaded without its voxels -- see HeldModel::vol
+    return shatterVolume(ph, fm.vol, fm.sx, fm.sy, fm.sz, fm.matBase, at, flyerYaw(slot), awayFrom, nowMs, takesAs);
+}
+
+// THE CORPSE ITSELF, out of any volume (user 2026-10-18: "when the player dies, have the exact same effect happen to
+// the player as the animals on death" -- the player's posed body, baked into one volume, comes apart here exactly as
+// an animal's model does): `vol` sx x sy x sz in a model's x + z*sx + y*sx*sz layout, its middle at `at`, turned by
+// `yaw`; `volBase` its palette table.
+int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, int sy, int sz, uint32_t volBase,
+                         const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs) {
     static const bool kKillProf = std::getenv("V2_KILL_PROF") != nullptr;
     const auto kt0 = std::chrono::steady_clock::now();
     killProfMesh_ = killProfBlas_ = killProfBody_ = 0.0;
@@ -391,14 +407,7 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
         }
     } killProfSplitOut{kKillProf, killProfSplit_};
     lastDebrisMs_ = nowMs;
-    Vec3 at{0.0f, 0.0f, 0.0f};
-    float r = 0.0f;
-    if (!flyerAt(slot, &at, &r)) return 0;
-    const int mi = flyerModel_[size_t(slot)];
-    if (mi < 0 || size_t(mi) >= flyers_.size()) return 0;
-    const HeldModel &fm = flyers_[size_t(mi)];
-    if (fm.vol.empty()) return 0;   // a model loaded without its voxels -- see HeldModel::vol
-    const int sx = fm.sx, sy = fm.sy, sz = fm.sz;
+    if (vol.size() != size_t(sx) * size_t(sy) * size_t(sz)) return 0;
     const int n = maxi(maxi(sx, sy), sz);
     if (n < 2) return 0;
     // -- AND NOT ONE OF THEM IS BORN INSIDE THE GROUND -----------------
@@ -434,7 +443,6 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
     // the half-box setFlyerInstance hands place(), which is what put the
     // instance where it is.
     const int ox = (n - sx) / 2, oy = (n - sy) / 2, oz = (n - sz) / 2;
-    const float yaw = flyerYaw(slot);
     const float cy = std::cos(yaw), sy2 = std::sin(yaw);
     // -- A BIG ANIMAL BREAKS LIKE A FELLED TREE (user 2026-09-29: "make
     //    the bear chunks on death smaller. it should be the same size as
@@ -463,7 +471,7 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
     // so the partition cuts solid 175-voxel lumps like every other chunk.
     VoxAsset body;
     body.sx = sx, body.sy = sy, body.sz = sz;
-    body.a = fm.vol;   // same x + z*sx + y*sx*sz layout
+    body.a = vol;   // same x + z*sx + y*sx*sz layout
     const int filled = fillCavities(&body);
     {
         int solid = 0;
@@ -494,7 +502,7 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
         }
         std::sort(vs.begin(), vs.end());
         int solidN = 0;
-        for (uint8_t v : fm.vol) solidN += v != mat::AIR;
+        for (uint8_t v : vol) solidN += v != mat::AIR;
         if (cuts.empty())
             std::printf("  shatter  life  %d voxels (+%d filled) in a %dx%dx%d box -> 8 octants\n", solidN,
                         filled, sx, sy, sz);
@@ -574,8 +582,8 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
                 for (int z = 0; z < sz; ++z)
                     for (int x = 0; x < sx; ++x) {
                         const uint8_t v =
-                            fm.vol[size_t(x) + size_t(z) * size_t(sx) +
-                                   size_t(y) * size_t(sx) * size_t(sz)];
+                            vol[size_t(x) + size_t(z) * size_t(sx) +
+                                size_t(y) * size_t(sx) * size_t(sz)];
                         if (v == mat::AIR) continue;
                         const int oct = (x * 2 >= sx ? 1 : 0) | (y * 2 >= sy ? 2 : 0) |
                                         (z * 2 >= sz ? 4 : 0);
@@ -635,7 +643,7 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
         // private to this model's table (the koi's orange, the skunk's
         // white and black), and read out of the wood's they are whatever
         // the wood happens to keep at 250 and 251. See Debris::matBase.
-        cp.matBase = fm.matBase;
+        cp.matBase = volBase;
         cp.win = cuts.empty() ? -1 : (corpseWin >= 0 ? corpseWin : -2);
         cp.killMs = nowMs;
         corpseQ_.push_back(std::move(cp));
@@ -1326,6 +1334,7 @@ void World::retireDebris(Physics &ph, int slot) {
     d.meat = false;
     d.wheat = false;
     d.asFoliage = false;
+    d.asString = false;
     // ...and the piece size with them, or a slot that had held a felled
     // oak would break the next chip of rock into the oak's chunks.
     d.chunkVox = 0;

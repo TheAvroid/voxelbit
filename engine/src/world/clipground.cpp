@@ -1161,9 +1161,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     }
     // WHAT WAS DUG (level 0 only: a dig is a few columns, which the coarser levels do not resolve)
     int32_t editMark = 0;   // kEditTilled and the seed over it (ClipGround::till / plant)
+    bool dug = false;       // DUG below its own ground (not turned): bit 28, the shader's subsoil (texelDug)
     if (k == 0 && edits && buildEdits_ && water == 0) {
         const auto it = buildEdits_->find(editKey(ci, cj));
         if (it != buildEdits_->end()) {
+            dug = long(editTop(it->second)) < top && !(it->second & kEditTilled);
             top = std::min(top, long(editTop(it->second)));
             editMark = it->second & ~kEditTop;
         }
@@ -1392,6 +1394,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         if (g > 0.12f) green = patchNoise(fx, fz, 14.0, 1319u) > 0.0f ? 1u : 2u;
         else if (g < -0.22f) green = 3u;
     }
+    // DUG (user 2026-10-18: "when digging into the ground with a shovel, the dirt turns much lighter"): bit 28 -- the
+    // shader draws the column, and the walls round it that the dig laid open, as the earth under the ground (its
+    // subsoil), not its surface's grass or sun-bleached dirt all the way down; and no blade stands on it: the turf
+    // went with the bite
+    if (dug) return std::min(H + bump, 65535u) | (fam << 19) | (1u << 28) | (photo << 29);
     return std::min(H + bump, 65535u) | (strand << 16) | (fam << 19) | (green << 22) | (photo << 29);
 }
 

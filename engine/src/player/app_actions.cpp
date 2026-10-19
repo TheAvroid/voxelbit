@@ -109,6 +109,39 @@ void ForestApp::drainVitals() {
         // to rest. Every carried tool is spilled on a bearing of its own
         // so the pack opens in a ring rather than stacking into one pile.
         player_.dead = true;
+        // -- ...AND THE BODY BREAKS INTO MEAT, AS THE LIFE DOES (user 2026-10-18: "keep the ragdoll physics in memory, but
+        //    I want you to try another system. when the player dies, have the exact same effect happen to the player as
+        //    the animals on death. the player should break apart into red meat chunks, just like the life") -- the body
+        //    as it was last drawn, baked into one volume (PlayerBody::bakeVolume), comes apart through the animals' own
+        //    shatter (World::shatterVolume: the same tree-sized pieces, the same pop, the same marbled red, the same
+        //    burst); then he is not drawn, and the camera rising off the spot looks down at it.
+        // THE RAGDOLL STAYS IN THE CODE, OFF: V2_RAGDOLL=1 lies him down instead (below).
+        static const bool kRagdoll = std::getenv("V2_RAGDOLL") != nullptr;
+        if (!kRagdoll) {
+            std::vector<uint8_t> vol;
+            int vx = 0, vy = 0, vz = 0;
+            Vec3 at;
+            float yaw = 0.0f;
+            if (playerBody_.bakeVolume(&vol, &vx, &vy, &vz, &at, &yaw)) {
+                lastPieces_ = world_.shatterVolume(physics_, vol, vx, vy, vz, 0u, at, yaw, at, simMs_);
+                particles_.deathBurst(at, simMs_);
+                playerBody_.shattered(at);
+                std::printf("v2: the body broke into %d piece(s) of meat\n", lastPieces_);
+            }
+        }
+        // -- (THE RAGDOLL, kept: user 2026-10-18: "can you implement a ragdoll on death. then when the player starts
+        //    floating upwards, the camera is looking at the body") -- the limbs let go where they stood and fall over
+        //    backwards, onto the ground they died on (groundWorld: the terrain and its edits, as the animals walk it --
+        //    not walkWorld, whose colliders follow the rising player); the camera rises off it, looking down at it
+        //    (onFrameRender, camPos). Without a posed body: the death clip, as before.
+        else {
+            const Vec3 f = forward();
+            const float fl = sqrtf(f.x * f.x + f.z * f.z);
+            const Vec3 back = fl > 1e-4f ? Vec3(-f.x / fl, 0.0f, -f.z / fl) : Vec3(0.0f, 0.0f, 1.0f);
+            const WalkWorld gw = groundWorld();
+            playerBody_.ground = [gw](float x, float z) { return walkGroundM(gw, x, z); };
+            playerBody_.startRagdoll(Vec3(0.0f, minf(0.0f, player_.vy), 0.0f), back * 2.4f);
+        }
         // ...AND NOTHING KEEPS CHASING A BODY: the provoked bear (or moose,
         // musk ox) stands down -- see Bunnies::provoke
         bunnies_.calmAll();
@@ -737,6 +770,204 @@ void ForestApp::refreshWorld(bool respawn) {
         std::fflush(stdout);
 }
 
+// -- THE GROUND'S OWN COLOUR, FOR ITS CHUNKS (user 2026-10-18: "still, when I hit the dirt with my fist, the chunks color
+//    does not match the terrains color. fix this") ------------------------------------------------------------------
+// A chunk was filled with the palette's mat::DIRT / GRASS_0 / MOSS / STONE_0, and the ground is not drawn in those: the
+// shader (TraceGround.slang, groundHit) leans each voxel toward the aerial photograph's colour, deals the granite's grus
+// by a 9 m patch, a 1.5 m mottle and a hash a voxel, darkens a meadow's floor to thatch... so a fistful of dirt came out a
+// different brown from the spot it left. groundAlbedo is that same arithmetic on the CPU, voxel for voxel (its hashes
+// are the shader's, so the chunk carries the very grains it had in the ground); the column's TOP voxel wears the
+// surface, every voxel under it the subsoil (what a dig shows of it). The chunk's voxels then take the nearest of
+// kEarthShades shades -- a swatch model clustered at load from the formula itself (buildEarthSwatch) -- on that model's
+// own table. Sand and snow keep their palette materials (the voxel memory tells them apart by id).
+namespace {
+struct EarthLook {
+    bool ok = false;
+    int model = -1;
+    std::vector<Vec3> lin;      // the swatch's linear albedos, entry by entry
+    std::vector<uint8_t> ids;   // ...and their material ids on its table
+    uint32_t matBase = 0;
+    bool granite = false;
+    bool havePhoto = false;
+    Vec3 photo[8];              // gPhoto, linear
+    Vec3 base[7];               // each family's ramp, averaged (the shader's groundShade deals within it)
+};
+EarthLook gEarth;
+constexpr int kEarthShades = 250;
+enum EarthFam { kEfRock, kEfSand, kEfSoil, kEfGrass, kEfMoss, kEfLitter, kEfTilled, kEfSubsoil };
+
+float earthHash(int x, int y, int z, float a, float b, float c, float m = 43758.5453f) {
+    const float s = std::sin(float(x) * a + float(y) * b + float(z) * c) * m;
+    return s - std::floor(s);
+}
+// the shader's value noise over a grid of `cellM` metres, its hashes on (ha, hb) * m
+float earthValue(float x, float z, float cellM, float ha, float hb, float m) {
+    const float qx = x / cellM, qz = z / cellM, ix = std::floor(qx), iz = std::floor(qz);
+    const float fx = qx - ix, fz = qz - iz, sx = fx * fx * (3.0f - 2.0f * fx), sz = fz * fz * (3.0f - 2.0f * fz);
+    auto h = [&](float a, float b) {
+        const float s = std::sin(a * ha + b * hb) * m;
+        return s - std::floor(s);
+    };
+    const float h00 = h(ix, iz), h10 = h(ix + 1.0f, iz), h01 = h(ix, iz + 1.0f), h11 = h(ix + 1.0f, iz + 1.0f);
+    return (h00 + (h10 - h00) * sx) + ((h01 + (h11 - h01) * sx) - (h00 + (h10 - h00) * sx)) * sz;
+}
+Vec3 earthLerp(const Vec3 &a, const Vec3 &b, float t) { return a + (b - a) * t; }
+
+// THE SHADER'S COLOUR OF ONE GROUND VOXEL: family, photograph entry q (-1 none), the voxel (x, y, z) in LOCAL 10 cm
+// voxels (the shader's floor(pv / cell)), and its middle in LOCAL metres for the patch noises
+Vec3 groundAlbedo(int fam, int q, int vx, int vy, int vz, float px, float pz) {
+    if (fam == kEfSubsoil) {
+        const float vj = earthHash(vx, vy, vz, 47.53f, 13.37f, 91.11f), vk = std::fmod(vj * 13.17f + 0.37f, 1.0f);
+        if (vk > 0.95f) return Vec3(0.11f, 0.10f, 0.09f);
+        return earthLerp(Vec3(0.048f, 0.032f, 0.021f), Vec3(0.066f, 0.044f, 0.028f), vj) * (0.85f + 0.3f * vk);
+    }
+    if (fam == kEfTilled) {
+        const float vj = earthHash(vx, vy, vz, 61.13f, 17.91f, 29.37f);
+        return Vec3(0.30f, 0.17f, 0.07f) * (0.82f + 0.3f * vj) * ((vz & 1) != 0 ? 0.78f : 1.0f);
+    }
+    Vec3 L = gEarth.base[fam];
+    if (gEarth.havePhoto && q >= 0 && q < 8) {
+        const float jit = 0.88f + 0.24f * earthHash(vx, vy, vz, 12.9898f, 78.233f, 37.719f);
+        const float k = fam == kEfSand ? 0.0f : fam == kEfRock ? 0.45f : (fam == kEfLitter || fam == kEfMoss) ? 0.15f : 0.6f;
+        L = earthLerp(L, gEarth.photo[q] * (0.5f * jit), k);
+        if (fam == kEfLitter) L = L * (1.0f + (jit * jit - 1.0f) * 0.7f);
+    }
+    if (fam == kEfGrass) {   // the floor between the blades: thatch and earth
+        const float vj = earthHash(vx, vy, vz, 17.231f, 63.977f, 5.413f);
+        L = earthLerp(L, Vec3(0.12f, 0.10f, 0.055f) * (0.8f + 0.4f * vj), 0.5f);
+    } else if (fam == kEfMoss) {
+        const float vj = earthHash(vx, vy, vz, 53.17f, 19.73f, 71.29f);
+        const Vec3 moss = earthLerp(Vec3(0.035f, 0.075f, 0.022f), Vec3(0.07f, 0.12f, 0.035f), vj);
+        const float f7 = vj * 7.0f - std::floor(vj * 7.0f);
+        L = earthLerp(L, moss * (0.85f + 0.3f * f7), 0.75f);
+    } else if (fam == kEfSoil) {
+        const float pn = earthValue(px, pz, 9.0f, 269.5f, 183.3f, 43758.5453f);
+        const float vj = earthHash(vx, vy, vz, 39.346f, 11.135f, 83.155f);
+        Vec3 dirt = gEarth.granite
+                        ? earthLerp(Vec3(0.20f, 0.185f, 0.16f), Vec3(0.24f, 0.205f, 0.165f), pn) * (0.85f + 0.3f * vj)
+                        : earthLerp(Vec3(0.105f, 0.085f, 0.066f), Vec3(0.15f, 0.085f, 0.055f), pn) * (0.8f + 0.4f * vj);
+        dirt = dirt * (0.82f + 0.32f * earthValue(px, pz, 1.5f, 127.1f, 311.7f, 24634.6345f));
+        const float fl = earthHash(vx, vy, vz, 71.13f, 23.71f, 9.97f, 37851.237f);
+        if (fl < 0.07f) dirt = Vec3(0.045f, 0.032f, 0.022f) * (0.8f + 2.0f * fl);
+        else if (fl > 0.955f) dirt = gEarth.granite ? Vec3(0.36f, 0.35f, 0.33f) : Vec3(0.22f, 0.19f, 0.15f);
+        L = earthLerp(L, dirt, 0.8f);
+    }
+    return L;
+}
+
+uint8_t earthNearest(const Vec3 &c) {
+    // compared as the eye does, near enough: in sRGB-ish space (the square root of linear)
+    const Vec3 s(std::sqrt(std::max(c.x, 0.0f)), std::sqrt(std::max(c.y, 0.0f)), std::sqrt(std::max(c.z, 0.0f)));
+    int best = 0;
+    float bd = 1e30f;
+    for (size_t i = 0; i < gEarth.lin.size(); ++i) {
+        const Vec3 &l = gEarth.lin[i];
+        const float dx = std::sqrt(l.x) - s.x, dy = std::sqrt(l.y) - s.y, dz = std::sqrt(l.z) - s.z;
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) bd = d, best = int(i);
+    }
+    return gEarth.ids[size_t(best)];
+}
+}  // namespace
+
+// THE SWATCH, once the ground's photograph and the palette's ramps are known (app_load, before its last table top-up):
+// the formula sampled over every family, photograph entry and a spread of voxels, clustered to kEarthShades (k-means in
+// the square-root space earthNearest compares in), and registered as one kept model on its own table
+void buildEarthSwatch(World &w, const ClipGround &clip, bool granite) {
+    gEarth = EarthLook{};
+    gEarth.granite = granite;
+    gEarth.havePhoto = clip.rampCount >= 8 && !std::getenv("V2_NO_PHOTO");
+    auto lin = [](uint8_t c) {
+        const float s = float(c) / 255.0f;
+        return s <= 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
+    };
+    for (int q = 0; q < 8 && gEarth.havePhoto; ++q)
+        gEarth.photo[q] = Vec3(lin(clip.ramp[q * 3]), lin(clip.ramp[q * 3 + 1]), lin(clip.ramp[q * 3 + 2]));
+    const auto &tab = w.palette.table();
+    auto ramp = [&](uint32_t b, uint32_t n) {
+        Vec3 s(0.0f, 0.0f, 0.0f);
+        for (uint32_t i = 0; i < n; ++i)
+            if (b + i < tab.size()) s = s + tab[b + i].albedo;
+        return s * (1.0f / float(n));
+    };
+    gEarth.base[kEfRock] = ramp(kStone0, kStoneCount);
+    gEarth.base[kEfSand] = ramp(kSand0, kSandCount);
+    gEarth.base[kEfSoil] = ramp(kSoil0, kSoilCount);
+    gEarth.base[kEfGrass] = ramp(kGrass0, kGrassCount);
+    gEarth.base[kEfMoss] = gEarth.base[kEfGrass];
+    gEarth.base[kEfLitter] = ramp(kLitter0, kLitterCount);
+    // THE SAMPLES: every family on every photograph entry, at voxels spread over a few hundred metres
+    std::vector<Vec3> pts;
+    uint32_t rng = 0x9E3779B9u;
+    auto rnd = [&]() { rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5; return rng; };
+    for (int fam = kEfRock; fam <= kEfSubsoil; ++fam) {
+        if (fam == kEfSand) continue;
+        const int qn = (fam == kEfTilled || fam == kEfSubsoil || !gEarth.havePhoto) ? 1 : 8;
+        for (int q = 0; q < qn; ++q)
+            for (int s = 0; s < 160; ++s) {
+                const int vx = int(rnd() % 6000u) - 3000, vy = int(rnd() % 400u), vz = int(rnd() % 6000u) - 3000;
+                const Vec3 c = groundAlbedo(fam, qn == 1 ? -1 : q, vx, vy, vz, (float(vx) + 0.5f) * VOXEL_M,
+                                            (float(vz) + 0.5f) * VOXEL_M);
+                pts.emplace_back(std::sqrt(std::max(c.x, 0.0f)), std::sqrt(std::max(c.y, 0.0f)), std::sqrt(std::max(c.z, 0.0f)));
+            }
+    }
+    // k-means, seeded on an even spread of the samples
+    const int k = std::min(kEarthShades, int(pts.size()));
+    std::vector<Vec3> cen(static_cast<size_t>(k), Vec3(0.0f, 0.0f, 0.0f));
+    for (int i = 0; i < k; ++i) cen[size_t(i)] = pts[size_t(i) * pts.size() / size_t(k)];
+    std::vector<int> owner(pts.size(), 0);
+    for (int it = 0; it < 12; ++it) {
+        for (size_t p = 0; p < pts.size(); ++p) {
+            float bd = 1e30f;
+            for (int c = 0; c < k; ++c) {
+                const Vec3 d = pts[p] - cen[size_t(c)];
+                const float dd = dot(d, d);
+                if (dd < bd) bd = dd, owner[p] = c;
+            }
+        }
+        std::vector<Vec3> sum(size_t(k), Vec3(0.0f, 0.0f, 0.0f));
+        std::vector<int> cnt(size_t(k), 0);
+        for (size_t p = 0; p < pts.size(); ++p) sum[size_t(owner[p])] = sum[size_t(owner[p])] + pts[p], ++cnt[size_t(owner[p])];
+        for (int c = 0; c < k; ++c)
+            if (cnt[size_t(c)] > 0) cen[size_t(c)] = sum[size_t(c)] * (1.0f / float(cnt[size_t(c)]));
+    }
+    // THE MODEL: a row of k voxels, one shade each (the palette is sRGB bytes)
+    VoxModel sw;
+    sw.sx = k, sw.sy = 1, sw.sz = 1;
+    sw.m.resize(size_t(k));
+    auto srgb = [](float l) {
+        l = std::clamp(l, 0.0f, 1.0f);
+        const float s = l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f;
+        return uint8_t(std::lround(s * 255.0f));
+    };
+    for (int i = 0; i < k; ++i) {
+        const Vec3 l(cen[size_t(i)].x * cen[size_t(i)].x, cen[size_t(i)].y * cen[size_t(i)].y, cen[size_t(i)].z * cen[size_t(i)].z);
+        sw.m[size_t(i)] = uint8_t(i + 1);
+        sw.pal[size_t(i)] = {srgb(l.x), srgb(l.y), srgb(l.z), 255};
+    }
+    int sx = 0, sy = 0, sz = 0;
+    gEarth.model = w.addFlyerModel(sw, "earth shades", &sx, &sy, &sz, /*keepVoxels=*/true, 0);
+    if (gEarth.model < 0) return;
+    // (the table is given by the load's top-up just after this; the ids are read then -- earthReady)
+    gEarth.lin.resize(size_t(k));
+    for (int i = 0; i < k; ++i) {   // what the palette byte will decode to, so the match is against what is drawn
+        const auto &p = sw.pal[size_t(i)];
+        gEarth.lin[size_t(i)] = Vec3(lin(p[0]), lin(p[1]), lin(p[2]));
+    }
+    std::printf("  earth    %d shades of the ground clustered from %zu samples (granite %d, photo %d)\n", k, pts.size(),
+                int(granite), int(gEarth.havePhoto));
+}
+// ...AFTER the model tables are given: its ids, on its table (false: the chunks keep the palette's materials)
+bool earthReady(World &w) {
+    if (gEarth.model < 0) return false;
+    uint32_t base = 0;
+    if (!w.modelVoxelIds(gEarth.model, &gEarth.ids, &base) || gEarth.ids.size() != gEarth.lin.size()) return false;
+    gEarth.matBase = base;
+    w.earthMatBase = base;
+    gEarth.ok = true;
+    return true;
+}
+
 // THE STREAMED GROUND'S CHIP (user 2026-10-12: "bring back the bullet impact when hitting objects. import from
 // v1.6. same thing for arrows"): the clipmap's dig takes the voxels out of the ground and throws nothing
 // (World::dig: "no spoil body yet"), so a round or a shaft into the ground left a hole and no impact. This is
@@ -745,7 +976,11 @@ void ForestApp::refreshWorld(bool respawn) {
 // peaks' snow), centred on that voxel. Returns the centre voxel's material (0: nothing solid there).
 // (not static: the swing reads it too -- app_capture.cpp, user 2026-10-13: "the players hand is still not taking out
 //  chunks of stone/rock")
-uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at) {
+// `matBase` (optional): the table the vol's ids are on -- the earth swatch's when the chunk wears the ground's own
+// colours (see groundAlbedo), 0 for the palette's materials. The RETURN is always the semantic material (stone, soil...).
+uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at,
+                  uint32_t *matBase = nullptr) {
+    if (matBase) *matBase = 0u;
     if (!clip.ok || r < 0) return 0;
     const float cell = ClipGround::kCell0;
     const int ci = int(std::floor(p.x / cell)), cj = int(std::floor(p.z / cell));
@@ -781,6 +1016,8 @@ uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint
         }
     };
     uint8_t centre = 0;
+    int recoloured = 0, kept = 0;
+    std::vector<std::pair<size_t, uint8_t>> semantic;   // each voxel's palette material, should the chunk go back to it
     for (int dz = -r; dz <= r; ++dz)
         for (int dx = -r; dx <= r; ++dx) {
             const int top = clip.topVox(ci + dx, cj + dz);   // the column's highest solid voxel
@@ -799,12 +1036,49 @@ uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint
                 if (clip.lakeTopVox(ci + dx, cj + dz) != ClipGround::kNoLake) continue;      // dig: a lake is not dug
             }
             const uint8_t m = matOf(ci + dx, cj + dz);
+            // ...AND ITS COLOUR, AS THE SHADER DRAWS IT (groundAlbedo): the column's family and photograph entry, its
+            // top voxel the surface (unless it was dug: then all of it is the subsoil a dig shows), under it the subsoil
+            // (only for a caller that takes the table: without it the ids would be read on the wood's)
+            uint32_t tv = 0;
+            const bool haveTv = matBase && r > 0 && gEarth.ok && clip.texel0(oi + ci + dx, oj + cj + dz, &tv);
+            int fam = -1;
+            if (haveTv && !ClipGround::texelSnow(tv)) {
+                if ((tv >> 25) & 1u) fam = kEfTilled;
+                else switch ((tv >> 19) & 7u) {
+                    case ClipGround::Grass: fam = kEfGrass; break;
+                    case ClipGround::Rock: fam = kEfRock; break;
+                    case ClipGround::Moss: fam = kEfMoss; break;
+                    case ClipGround::Soil: fam = kEfSoil; break;
+                    case ClipGround::Litter: fam = kEfLitter; break;
+                    default: fam = -1; break;   // sand, water: the palette's
+                }
+            }
+            const bool dugCol = haveTv && ClipGround::texelDug(tv);
             for (int dy = -r; dy <= r; ++dy) {
                 if (dx * dx + dy * dy + dz * dz > r * r || cy + dy > top) continue;
-                (*vol)[size_t(dx + r) + size_t(dz + r) * size_t(side) + size_t(dy + r) * size_t(side) * size_t(side)] = m;
+                uint8_t put = m;
+                if (fam >= 0) {
+                    // (rock stays rock all the way down; turned earth's top is its own, the rest subsoil)
+                    const bool surface = cy + dy == top && !dugCol;
+                    const int f = fam == kEfRock ? kEfRock : surface ? fam : kEfSubsoil;
+                    const float wy = clip.datumY + (float(cy + dy) + 0.5f) * cell;   // the voxel's middle, LOCAL metres
+                    const int vx = ci + dx, vz = cj + dz, vy = int(std::floor(wy / cell));
+                    put = earthNearest(groundAlbedo(f, int(tv >> 29), vx, vy, vz, (float(vx) + 0.5f) * cell, (float(vz) + 0.5f) * cell));
+                    ++recoloured;
+                } else if (m != mat::AIR) {
+                    ++kept;   // sand, snow: the palette's -- and then the whole chunk keeps the palette (below)
+                }
+                (*vol)[size_t(dx + r) + size_t(dz + r) * size_t(side) + size_t(dy + r) * size_t(side) * size_t(side)] = put;
+                semantic.push_back({size_t(dx + r) + size_t(dz + r) * size_t(side) + size_t(dy + r) * size_t(side) * size_t(side), m});
                 if (dx == 0 && dy == 0 && dz == 0) centre = m;
             }
         }
+    // ONE TABLE A CHUNK: a sand or snow voxel in it (the voxel memory knows those by id) puts the whole chunk back on
+    // the palette's materials
+    if (recoloured > 0 && kept > 0)
+        for (const auto &s : semantic) (*vol)[s.first] = s.second;
+    else if (recoloured > 0 && matBase)
+        *matBase = gEarth.matBase;
     return centre;
 }
 

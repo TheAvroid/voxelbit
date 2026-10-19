@@ -1830,7 +1830,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // FIRST PERSON TOO, as a SHADOW (user 2026-10-12: "I cant see my character shadow in first person"): the
         // body is always posed and published; in first person its pieces wear kMaskShadow -- the sun and the
         // bounces meet it, the camera does not (the eye is inside its head)
-        world_.playerBodyShadowOnly = view_ == 0 && !cineRig_;
+        // (...BUT NOT THE RAGDOLL: dead, the body lies where it fell and the camera rising off it looks at it)
+        world_.playerBodyShadowOnly = view_ == 0 && !cineRig_ && !(player_.dead && playerBody_.ragdollOn());
         playerBody_.publish(world_, dt, player_.pos, forward(), bs, true); gLifeProf.mark("body");
     }
     // ...and the eagles wheeling over the birch (ai/eagles.h)
@@ -2288,6 +2289,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             }
         pl.wide = float(wet) / float(rings + 1);
         pl.flow = clampf((slope - 0.003f) / 0.009f, 0.0f, 1.0f);   // 0.3 % still .. 1.2 % running
+        // ...AND HOW MUCH OF IT THERE IS (user 2026-10-18: "ocean/wave noises play on small puddles"): any one wet sample
+        // made `water` near 1 -- a puddle 3 m off read 0.93 and the lake's lapping played at full. The lapping wants
+        // water on several of the 33 samples (a lake's shore wets half of them), none to two is a puddle: silent at 1,
+        // full from 8
+        pl.lakeSize = clampf(float(wet - 1) / 7.0f, 0.0f, 1.0f);
         // ...AND OUT ON THE WATER THERE ARE NO TREES. forestGain asks the
         // band's line, which the mapped lake is not -- it read 1.00 standing
         // in Lake Tahoe -- so the ring's own answer takes the woods away:
@@ -2496,13 +2502,45 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // player's for everything else that reads them.
     Vec3 camPos = pos_, camDir = forward();
     tickCinema(dt, &camPos, &camDir);
+    // -- DEAD: THE CAMERA RISES OFF THE BODY, LOOKING AT IT (user 2026-10-18: "then when the player starts floating
+    //    upwards, the camera is looking at the body") -- from the rising eye (first person, whatever F5 was), turned
+    //    toward the ragdoll's chest: eased in from where you were looking over the first half second, then held on it
+    //    as the body falls and the eye climbs. Never quite straight down (the camera's up is the world's).
+    static Vec3 sDeadLook(0.0f, 0.0f, -1.0f);
+    static bool sDeadLookOn = false;
+    // (the ragdoll's chest, or -- broken into meat -- where the body came apart: PlayerBody::deadFocus)
+    const bool deadLook = player_.dead && playerBody_.deadShown() && !cineRig_;
+    if (deadLook) {
+        Vec3 want = playerBody_.deadFocus() - pos_;
+        const float wl = sqrtf(dot(want, want));
+        want = wl > 1e-3f ? want * (1.0f / wl) : Vec3(0.0f, -1.0f, 0.0f);
+        // (at most 85 degrees down)
+        const float hz = sqrtf(want.x * want.x + want.z * want.z), kMinHz = 0.087f;
+        if (hz < kMinHz) {
+            const Vec3 f = forward();
+            const float fl = sqrtf(f.x * f.x + f.z * f.z);
+            const float hx = hz > 1e-4f ? want.x / hz : (fl > 1e-4f ? f.x / fl : 0.0f);
+            const float hzz = hz > 1e-4f ? want.z / hz : (fl > 1e-4f ? f.z / fl : -1.0f);
+            want = Vec3(hx * kMinHz, want.y < 0.0f ? -0.9962f : 0.9962f, hzz * kMinHz);
+        }
+        if (!sDeadLookOn) sDeadLook = camDir;
+        sDeadLookOn = true;
+        const float k = 1.0f - expf(-6.0f * dt);
+        Vec3 d = sDeadLook + (want - sDeadLook) * k;
+        const float dl = sqrtf(dot(d, d));
+        sDeadLook = dl > 1e-4f ? d * (1.0f / dl) : want;
+        camPos = pos_;
+        camDir = sDeadLook;
+    } else {
+        sDeadLookOn = false;
+    }
     // -- F5: THE PLAYER SEEN FROM OUTSIDE (user 2026-10-12, "similar to how minecraft does it") --
     // 1 behind, 2 in front looking back at him; four metres off the eye along the look, as
     // Minecraft's four blocks, PULLED IN where the line meets the ground so the camera never
     // sits under the hill. The look itself is the player's: the crosshair still means the blow.
     // ...AND SHORT OF A TRUNK OR A ROCK: the first front view stood the camera inside the pine
     // in front of him and the whole frame was black.
-    if (view_ != 0 && !cineRig_) {
+    if (view_ != 0 && !cineRig_ && !deadLook) {
         const float s = view_ == 1 ? -1.0f : 1.0f;
         // (C held: the camera's look is the orbit's, round the player's held one -- see gFreeLook)
         if (gFreeLook.on)

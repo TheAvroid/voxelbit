@@ -4006,6 +4006,10 @@ class World {
     double killProfMesh_ = 0.0, killProfBlas_ = 0.0, killProfBody_ = 0.0, killProfSplit_[5] = {};
     int shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowMs,
                      uint8_t takesAs = kDebrisSoft);
+    // ...ITS CORE, for any volume (the player's own body on its death -- PlayerBody::bakeVolume): vol sx x sy x sz in a
+    // model's x + z*sx + y*sx*sz layout, its middle at `at`, turned by `yaw`
+    int shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, int sy, int sz, uint32_t volBase,
+                      const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs = kDebrisSoft);
     // -- A BIG CORPSE COMES APART OVER A FEW FRAMES (user 2026-10-11: "when I shot a moose and the
     //    red chunks appeared, my game hitched hard") ---------------------------------------------
     // The moose is 3,824 voxels = 183 tree-sized pieces (the one chunk rule), and every piece is a
@@ -4963,6 +4967,7 @@ class World {
         bool absorbNow = false;   // see Debris::absorbNow
         bool wheat = false;       // see Debris::wheat
         bool asFoliage = false;   // see Debris::asFoliage
+        bool asString = false;    // see Debris::asString
         // -- WHAT THE PARENT WAS, WHICH THE PIECES INHERIT -------------
         //
         // (user 2026-09-20, the FOURTH report: "the wheat still doesnt break
@@ -5055,6 +5060,7 @@ class World {
         bool absorbNow = false;
         bool wheat = false;   // see Debris::wheat
         bool asFoliage = false;   // see Debris::asFoliage
+        bool asString = false;    // see Debris::asString
     };
 
     struct ShatterDone {
@@ -5077,6 +5083,7 @@ class World {
         bool absorbNow = false;
         bool wheat = false;   // see Debris::wheat
         bool asFoliage = false;   // see Debris::asFoliage
+        bool asString = false;    // see Debris::asString
     };
 
     // ONE THREAD, ONE JOB AT A TIME -- the same shape as Remesher, and for the
@@ -5748,6 +5755,16 @@ class World {
     // one table -- the marbling a piece's voxels are dealt from (spawnCorpsePiece); false if the swatch is missing
     static constexpr int kMeatShades = 5;
     bool meatShades(uint8_t *ids, uint32_t *matBase) const;
+    // ANY KEPT SWATCH THE SAME WAY (the ground's chunks -- ForestApp's earth swatch, user 2026-10-18: "when I hit the dirt
+    // with my fist, the chunks color does not match the terrains color"): voxel i of `model`'s kept volume -> its
+    // material id, on the model's table (matBase); false without the voxels or a table
+    bool modelVoxelIds(int model, std::vector<uint8_t> *ids, uint32_t *matBase) const;
+    // ...that swatch's table, set by the app: a soil piece on it is dirt to the voxel memory, never sand or snow by id
+    uint32_t earthMatBase = 0;
+    // a live body's table (0 for the wood's) -- a chip carved off it keeps its colours
+    uint32_t debrisMatBase(int slot) const {
+        return slot >= 0 && slot < kDebrisInstances && debris_[size_t(slot)].live ? debris_[size_t(slot)].matBase : 0u;
+    }
     int meatLoose() const;   // how many meat pieces lie loose now (the kill test counts them)
     int spawnDebris(Physics &ph, const std::vector<uint8_t> &vol, int n, const Vec3 &centre,
                     const Vec3 &vel, const Vec3 &spin, double nowMs, float yawRad = 0.0f,
@@ -5906,6 +5923,12 @@ class World {
     void markFoliage(int slot) {
         if (slot < 0 || slot >= kDebrisInstances) return;
         debris_[slot].asFoliage = true;
+        debris_[slot].breakNow = true;
+    }
+    // ...and Debris::asString (a cut reed, user 2026-10-18: "make reeds count towards string voxels" -- it was wheat)
+    void markString(int slot) {
+        if (slot < 0 || slot >= kDebrisInstances) return;
+        debris_[slot].asString = true;
         debris_[slot].breakNow = true;
     }
 
@@ -6992,6 +7015,9 @@ class World {
     // -----------------------------------------------------------------------
     void updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                       const std::function<float(float, float)> &terrainAt);
+    // NOTHING COMES TO THE PLAYER WHILE THEY ARE DEAD (set by the app each frame): a body broken into meat on its death
+    // (PlayerBody::bakeVolume) would otherwise fly up into the eye rising off it
+    bool absorbPaused = false;
 
     // -----------------------------------------------------------------------
     // HAS THE AXE CUT THROUGH IT, AND IF SO, DOWN IT COMES.
@@ -10159,6 +10185,7 @@ class World {
         bool meat = false;   // a kill's piece (spawnCorpsePiece): the memory takes it as meat
         bool wheat = false;  // a crumbled wheat plant or a piece of one (markWheat; the shatter passes it on): wheat voxels
         bool asFoliage = false;   // ...a broken lily pad or a piece of one (markFoliage, 2026-10-18): foliage voxels
+        bool asString = false;    // ...a cut reed or a piece of one (markString, 2026-10-18): string voxels
         // ITS POSE HALF A SECOND AGO, and whether it has gone nowhere since (updateDebris' freeze): a body the solver
         // keeps shaking or rocking in place reads fast and goes nowhere -- still, for the freeze, by its net motion
         Vec3 netRef{0.0f, 0.0f, 0.0f};

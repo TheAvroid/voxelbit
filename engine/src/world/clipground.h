@@ -97,6 +97,8 @@ struct ClipGround {
     // THE PEAKS' SNOW (2026-10-11, v1.6's peakSnowDepth -- clipground.cpp peakSnowM): bit 24 of a dry
     // ground column, its family rock, its height already raised by the snow's depth
     static bool texelSnow(uint32_t v) { return !texelWet(v) && !texelCanopyCol(v) && ((v >> 24) & 1u) != 0u; }
+    // DUG (2026-10-18): bit 28 of a dry ground column cut below its own ground by a dig -- drawn as subsoil (TraceGround.slang)
+    static bool texelDug(uint32_t v) { return !texelWet(v) && !texelCanopyCol(v) && ((v >> 28) & 1u) != 0u; }
     // ...and what each green does to the blade's colour (LINEAR rgb, a multiply): the wood's
     // own, lush, deep blue-green, olive. TraceGround.slang's kBladeGreen is the same table.
     static constexpr float kBladeGreen[4][3] = {{1.0f, 1.0f, 1.0f}, {0.62f, 1.20f, 0.58f}, {0.42f, 0.82f, 0.66f}, {1.22f, 1.06f, 0.52f}};

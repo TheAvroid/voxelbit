@@ -63,6 +63,7 @@ void ForestApp::stepLoose(float dt) {
         // a feature that is otherwise nearly free.
         hStart();
         const WalkWorld ww = walkWorld();
+        world_.absorbPaused = player_.dead;   // (dead: their own meat stays put -- World::absorbPaused)
         world_.updateDebris(
             physics_, player_.eyePosition(), simMs_,
             [&](float x, float z) {
