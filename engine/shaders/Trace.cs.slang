@@ -772,6 +772,8 @@ void main(uint3 tid: SV_DispatchThreadID)
             }
             const float3 wTr = exp(waterSigma * -wDist);
             const float wSun = saturate(0.25f + gParams.sky.sunDir.y * 2.0f);
+            // (A FOG UNDER THE WATER was here 2026-10-18 -- added, halved, then removed the same evening, user:
+            // "remove the fog entirely from the water")
             if (waterOn(kWFScatter))
             {
                 // -------------------------------------------------------------

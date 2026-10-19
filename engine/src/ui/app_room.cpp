@@ -353,6 +353,17 @@ static float gToggleLift[kToggles] = {};
 // the keybind list's lifted line and how far up it is, 0..1 -- see the list below
 static float gKeyLift = 0.0f;
 static int gKeyLiftLine = -1;
+// THE ESC MENU, CARRIED (user 2026-10-19: "have it where on the esc menu, the player can left click and drag on empty
+// space to drag the ui around"): a left press on nothing -- no ball, slider, switch or keybind line under the crosshair
+// -- takes hold of the whole menu, and while it is held the menu turns with the view and rises and falls with it, so it
+// stays where you grabbed it on the screen; letting go leaves it there. Every part is laid off the two flat headings
+// (setFlat_, panelFlat_) and gMenuLift, so turning those IS the drag. A fresh ESC opens it in front of you again.
+static bool gMenuDrag = false;
+static bool gMenuHover = false;   // last frame: something of the menu under the crosshair
+static Vec3 gDragLook0, gDragSet0, gDragPanel0;
+static float gDragPitch0 = 0.0f, gDragLift0 = 0.0f;
+static float gMenuLift = 0.0f;   // metres, the whole menu up (+) or down
+static Vec3 turnY(const Vec3 &v, float c, float sn) { return Vec3(v.x * c + v.z * sn, v.y, v.z * c - v.x * sn); }
 
 void ForestApp::tickVolume3d() {
     // V2_SETTINGS3D=1: a TEST knob -- open in the 3D layout, so a headless
@@ -383,6 +394,33 @@ void ForestApp::tickVolume3d() {
         const float fl = sqrtf(f.x * f.x + f.z * f.z);
         setFlat_ = (fl > 1e-3f) ? Vec3(f.x / fl, 0.0f, f.z / fl) : Vec3(0.0f, 0.0f, -1.0f);
     }
+    // THE DRAG (see gMenuDrag): held from a press on nothing, the headings turned by the view's own turn since
+    {
+        const Falcor::InputState &dIn = getInputState();
+        const bool held = looking_ && pauseOpen_ && dIn.isMouseButtonDown(Input::MouseButton::Left);
+        const Vec3 f = forward();
+        const float fl = sqrtf(f.x * f.x + f.z * f.z);
+        const Vec3 look = fl > 1e-3f ? Vec3(f.x / fl, 0.0f, f.z / fl) : setFlat_;
+        if (!held) gMenuDrag = false;
+        else if (!gMenuDrag && dIn.isMouseButtonClicked(Input::MouseButton::Left) && volDragRow_ != -2 && !gMenuHover &&
+                 btnPend_ < 0 && buttonUnderCrosshair() < 0) {
+            gMenuDrag = true;
+            gDragLook0 = look, gDragSet0 = setFlat_, gDragPanel0 = panelFlat_;
+            gDragPitch0 = pitch_, gDragLift0 = gMenuLift;
+        }
+        if (gMenuDrag) {
+            // the turn from the heading at the press to the heading now, about the vertical
+            const float c = dot(gDragLook0, look), sn = gDragLook0.z * look.x - gDragLook0.x * look.z;
+            setFlat_ = normalize(turnY(gDragSet0, c, sn));
+            panelFlat_ = normalize(turnY(gDragPanel0, c, sn));
+            panelInto_ = panelFlat_;
+            panelRight_ = normalize(cross(panelFlat_, panelUp_));
+            const float kDeg = 0.017453293f;
+            gMenuLift = clampf(gDragLift0 + kPanelReachM * (tanf(clampf(pitch_, -60.0f, 60.0f) * kDeg) -
+                                                             tanf(clampf(gDragPitch0, -60.0f, 60.0f) * kDeg)),
+                               -2.0f, 2.0f);
+        }
+    }
     // (the camera's up for that forward: camRight's rule, then right x forward)
     const Vec3 F0 = setFlat_, U = cross(normalize(cross(F0, Vec3(0.0f, 1.0f, 0.0f))), F0);
     const Vec3 R0 = normalize(cross(F0, U));   // forward x up is the player's right -- see setRoomOpen
@@ -400,7 +438,7 @@ void ForestApp::tickVolume3d() {
     constexpr float kWingX = 1.75f, kWingD = 3.0f, kWingC = 0.70710678f;
     const Vec3 R = R0 * kWingC + F0 * kWingC;
     const Vec3 F = F0 * kWingC - R0 * kWingC;
-    const Vec3 centre = player_.eyePosition() + F0 * kWingD - R0 * kWingX;
+    const Vec3 centre = player_.eyePosition() + F0 * kWingD - R0 * kWingX + Vec3(0.0f, gMenuLift, 0.0f);
     const float barLen = float(kVolBarVox) * VOXEL_M;
     const float travel = barLen - VOXEL_M;   // the knob's centre, one end voxel to the other
     const float cell = 0.016f;
@@ -507,6 +545,7 @@ void ForestApp::tickVolume3d() {
         const int i = int(floorf((aimX - togX0) / togPitch));
         if (i >= 0 && i < kShown) togAim = i;
     }
+    gMenuHover = volAimRow_ >= 0 || togAim >= 0 || keyAimLine_ >= 0 || volDragRow_ >= 0;   // (the key line's is last frame's)
 
     // -- THE DRAG: a left press grabs the row under the crosshair (-2 is the press
     //    that only took the mouse back -- see onMouseEvent -- and grabs nothing)
@@ -682,7 +721,17 @@ void ForestApp::tickVolume3d() {
             int shownLines = 0;
             for (const KeyLine &l : kKeyList) shownLines += l.dev ? 0 : 1;
             const float listTop = 0.5f * float(shownLines) * 9.0f * keyCellM;
-            const Vec3 o = player_.eyePosition() + F0 * kWingD + R0 * kWingX + U * (listTop + bob);
+            // THE LONGEST KEY SHOWN, one space off the '=' (keybinds.h keyLead) -- a line waiting for its key
+            // ("press a key") does not move the list
+            int longest = 0;
+            for (const KeyLine &l : kKeyList)
+                if (!l.dev)
+                    longest = std::max(longest, int((l.fixedKey ? std::string(l.fixedKey) : keyName(bindKey(l.act))).size()));
+            const int lead = keyLead(longest);
+            // (started earlier along its own line by the two characters the grey "=" added to the key column -- keybinds.h
+            //  kKeyColChars 13 -> 15, 2026-10-18 -- so the actions stand where they always did, not off the screen's edge)
+            const Vec3 o = player_.eyePosition() + F0 * kWingD + R0 * kWingX + U * (listTop + bob) + Vec3(0.0f, gMenuLift, 0.0f) -
+                           rk * (float((kKeyColChars - 13 + lead) * kHoloAdvance) * keyCellM);
             k.org = float3(o.x, o.y, o.z);
             k.cell = keyCellM;
             k.right = float3(rk.x, rk.y, rk.z);
@@ -698,10 +747,7 @@ void ForestApp::tickVolume3d() {
             auto putLine = [&](const std::string &key, const char *action, int act) {
                 if (nLines >= kKeyRowsMax) return;
                 char row[kKeyRowChars];
-                std::memset(row, ' ', sizeof(row));
-                for (size_t c = 0; c < key.size() && c < size_t(kKeyColChars - 1); ++c) row[c] = key[c];
-                for (size_t c = 0; action[c] && kKeyColChars + c < size_t(kKeyRowChars); ++c)
-                    row[kKeyColChars + c] = action[c];
+                keyLineRow(row, key.c_str(), action, lead);   // (key, the grey '=', action -- keybinds.h)
                 for (int c = 0; c < kKeyRowChars; ++c) {
                     const uint32_t i = uint32_t(nLines * kKeyRowChars + c);
                     tracer_.keyText[i >> 2] |= uint32_t(keyCharCode(row[c])) << (8 * (i & 3));
@@ -1352,6 +1398,7 @@ void ForestApp::setRoomOpen(bool on) {
     panelInto_ = flat;
     panelFlat_ = flat;
     panelAt_ = player_.eyePosition() + flat * kPanelReachM;
+    gMenuLift = 0.0f, gMenuDrag = false;   // (a fresh open stands in front of you -- see gMenuDrag)
 
     captureBeforeRoom_ = looking_;
     if (!looking_) setCapture(true);
@@ -1541,7 +1588,7 @@ void ForestApp::publishPanel(bool show) {
         // THE HEADING OF THE OPEN, KEPT; THE BODY FOLLOWED -- NO SHIFT (user 2026-10-13: "when pressing esc for the
         // menu, remove the shift mechanic. like it was before"): setRoomOpen takes the flat heading, and only the
         // distance in front of the eye is re-taken here. (repositionPanel's camera follow + SHIFT pin is not used.)
-        panelAt_ = player_.eyePosition() + panelFlat_ * kPanelReachM;
+        panelAt_ = player_.eyePosition() + panelFlat_ * kPanelReachM + Vec3(0.0f, gMenuLift, 0.0f);
         // -- AND THE WORDS COME WITH THEM ---------------------------
         //
         // (user 2026-09-20: "when pressing esc to bring up the esc sphere
@@ -2805,10 +2852,11 @@ static const Craftable kCraftables[] = {
     //  then 2026-10-13: "make the crafting cost of the stone tools/weapons... cost 500 kb of wood and 10 kb of stone"
     //  -> "make the stone cost just 1 kb. make the wood cost 100 kb") -> "make it cost 100 stone bits and keep the wood the same"
     //  -> 2026-10-18: "make the stone tools cost 50kb of wood not 100"
-    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
-    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
-    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
-    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
+    //  -> 2026-10-19: "make the stone tools cost 25kb of wood instead of 50kb"
+    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {100u, 25000u, 0u}},
+    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 25000u, 0u}},
+    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 25000u, 0u}},
+    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 25000u, 0u}},
     // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12) -> the string 500 bits, the wood kept at 1 kb (user
     // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
     {"bow", "bow", {kVkWood, kVkString, -1}, {50000u, 500u, 0u}},   // 50 kb of wood (user 2026-10-18: "make the bow take 50 kb wood")
@@ -2824,7 +2872,8 @@ static const Craftable kCraftables[] = {
     {"seeds", "seeds", {kVkWheat, -1, -1}, {100u, 0u, 0u}},
     // THE CAMPFIRE (user 2026-10-13: "put the campfire in the e menu. make it cost 1 mb of wood voxels") -- the user's
     // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
-    {"campfire", "campfire", {kVkWood, -1, -1}, {500000u, 0u, 0u}},   // 500 kb (user 2026-10-14: "make the campfire cost 500 kb")
+    // 250 kb (user 2026-10-19: "make the campfire costs 250kb of wood"; was 500 kb, user 2026-10-14)
+    {"campfire", "campfire", {kVkWood, -1, -1}, {250000u, 0u, 0u}},
 };
 static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
 
@@ -3241,7 +3290,7 @@ void ForestApp::tickCraft(float dt) {
         }
         craftShown_ = true;
     } else if (craftShown_) {
-        for (int j = 1; j <= 11; ++j) tracer_.holo[kHoloMenu0 + j] = V2Holo{};   // (9..11: the short-by numbers)
+        for (int j = 1; j <= 12; ++j) tracer_.holo[kHoloMenu0 + j] = V2Holo{};   // (9..11: the short-by numbers, 12 the keys)
         craftShown_ = false;
     }
 }

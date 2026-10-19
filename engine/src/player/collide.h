@@ -713,8 +713,10 @@ inline bool solidColumnTop(const Solid &s, float wx, float wz, float voxel, floa
 // is the same "nothing to stand on" solidColumnTop returns and is what makes a
 // walk off the edge a fall.
 // ---------------------------------------------------------------------------
+// `leaf` (256 entries, nonzero = foliage): those voxels are not a floor -- a tree's needles are fallen through to the
+// bough under them (user 2026-10-19: "when I fall on a tree, I fall right thought it"). Null: every voxel is one.
 inline bool solidColumnTopBelow(const Solid &s, float wx, float wz, float ceilY, float voxel,
-                                float *outY) {
+                                float *outY, const uint8_t *leaf = nullptr) {
     if (!s.vol) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, wx, wz, &px, &pz);
@@ -727,7 +729,7 @@ inline bool solidColumnTopBelow(const Solid &s, float wx, float wz, float ceilY,
     const size_t stride = size_t(s.msx) * size_t(s.msz);
     const size_t col = size_t(mx) + size_t(mz) * size_t(s.msx);
     for (int y = my; y >= 0; --y)
-        if (s.vol[col + size_t(y) * stride]) {
+        if (const uint8_t v = s.vol[col + size_t(y) * stride]; v && !(leaf && leaf[v])) {
             // The TOP of that voxel -- a body stands on the surface, not in it.
             *outY = s.baseY + float(y + 1) * voxel;
             return true;

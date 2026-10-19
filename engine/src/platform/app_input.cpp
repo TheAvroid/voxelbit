@@ -251,7 +251,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     //    tools only"): nothing in a player build, as fly, the console and the arcade
     // (2026-10-18: opened to players for an hour -- "let the player press y for the dlss setting" -- then back: "actually
     //  remove the y keybind from the players build". A developer's key again.)
-    if (bindHit(e.key, kBindSettings) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+    // (2026-10-19, OPEN TO PLAYERS AGAIN -- user: "can you leave the y setting to adjust the dlss setting in the players
+    //  game?" -- the panel is the DLSS row only, so nothing a developer's)
+    if (bindHit(e.key, kBindSettings) && !consoleOpen_ && !menuOpen_) {
         setCapPanelOpen(!gCapPanelOpen);
         return true;
     }
@@ -622,6 +624,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::printf("v2: ray reconstruction preset %d\n", opt_.rrPreset);
         return true;
     }
+    // [\] NO LONGER TOGGLES THE UNDERWATER FOG (user 2026-10-18: "remove the fog entirely from the water") --
+    // it did for an evening; [\] is unbound again.
     // [\] NO LONGER SWAPS THE WATER (user 2026-10-12: "take the water off of the \ keybind") -- it
     // swapped the v1.6 sheet <-> the smooth FFT lake for a day (10-11); --smooth-water still starts on
     // the smooth one. [\] is unbound.

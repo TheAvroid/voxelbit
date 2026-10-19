@@ -796,6 +796,12 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                         trees_.rocksNear(clip_.originX + double(c.x), clip_.originZ + double(c.z), reach, clip_.originX,
                                          clip_.originZ, clip_.datumY, out);
                 };
+                // ...AND THE BUSHES AND MUSHROOMS (user 2026-10-19: "the chunking system should be the same across the game")
+                world_.streamTrees.plantsNear = [this](const Vec3 &c, float reach, std::vector<Solid> *out) {
+                    static const bool noPlants = std::getenv("V2_WINDOW_NO_PLANTS") != nullptr;   // the old way, for an A/B
+                    if (!noPlants)
+                        trees_.shrubsNear(clip_.originX + double(c.x), clip_.originZ + double(c.z), reach, clip_.originX, clip_.originZ, out);
+                };
             }
             clip_.finishStart(ctx);   // (idempotent: the levels in, if the trees' branch did not already)
             // THE HAZE ENDS WHERE THE GROUND DOES -- the clipmap's coarsest level,

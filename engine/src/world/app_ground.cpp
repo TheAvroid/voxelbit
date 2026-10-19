@@ -184,7 +184,7 @@ auto ForestApp::wideWalkWorld(float reachM) -> WalkWorld {
     // World::streamSolidsNear is the bodies' own: the trunks, a worked tree's carved voxels on it
     if (clip_.ok) {
         const size_t n0 = wideSolids_.size();
-        world_.streamSolidsNear(player_.pos, reachM, &wideSolids_);
+        world_.streamSolidsNear(player_.pos, reachM, &wideSolids_, /*plants=*/false);   // (the shrubs come below, as bushes)
         for (size_t q = n0; q < wideSolids_.size(); ++q) world_.decorateSwingTree(wideSolids_[q]);   // (leaves and boughs)
     }
     // ...AND THE BOULDERS (user 2026-10-12: "the bullet needs to take chunks out of everything") -- carvable as the
@@ -220,7 +220,12 @@ auto ForestApp::walkWorld() -> WalkWorld {
         trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 6.0f, clip_.originX, clip_.originZ,
                           clip_.datumY, &solids_);
         // ...a worked one's swing marches its carved voxels (World::decorateStreamSolid)
-        for (size_t q = t0; q < solids_.size(); ++q) world_.decorateStreamSolid(solids_[q]);
+        // ...AND AN UNTOUCHED ONE ITS KIND'S OWN VOXELS (user 2026-10-19: "give the trees wood hitboxes that collide with
+        // the player. the hitboxes of the wood of the tree needs to be very accurate. the hitbox needs to hug the
+        // voxels"): without them blockedAt fell back to the trunk's circle (trunksNear's t.r, sky-high). With them it is
+        // solidBoxWood on foot -- trunk and boughs stop you at the bark, the leaves are pushed through -- and
+        // solidBoxTrunk in the air. The bullets' pristine copy (decorateSwingTree), cached a kind
+        for (size_t q = t0; q < solids_.size(); ++q) world_.decorateSwingTree(solids_[q]);
         // ...AND THE MUSHROOMS, bouncy as v1.6's were (TreeStream::mushroomsNear)
         trees_.mushroomsNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 6.0f, clip_.originX, clip_.originZ, &solids_);
     }
@@ -252,6 +257,89 @@ auto ForestApp::walkWorld() -> WalkWorld {
     for (int q = 0; q < 256; ++q) foliageIds_[q] = world_.palette.isFoliage(uint8_t(q)) ? 1 : 0;
     w.foliage = foliageIds_;
     return w;
+}
+
+// THE LIFE AS WALLS, VOXEL FOR VOXEL -- see walkWorldWithLife
+namespace {
+struct LifeWallCtx {
+    const World *world;
+    const std::vector<int> *slots;
+};
+int lifeWallIn(const void *ctx, float x, float z, float feetY, float headY, float w) {
+    const LifeWallCtx &c = *static_cast<const LifeWallCtx *>(ctx);
+    const Vec3 lo(x - w, feetY, z - w), hi(x + w, headY, z + w);
+    int n = 0;
+    for (int s : *c.slots) {
+        Vec3 mid, half;
+        if (!c.world->flyerBox(s, &mid, &half)) continue;
+        if (mid.x + half.x < lo.x || mid.x - half.x > hi.x || mid.z + half.z < lo.z || mid.z - half.z > hi.z ||
+            mid.y + half.y < lo.y || mid.y - half.y > hi.y)
+            continue;   // (its drawn box misses: no voxel of it can be in)
+        n += c.world->flyerBoxCount(s, lo, hi, 1 << 20);
+    }
+    return n;
+}
+}  // namespace
+
+auto ForestApp::walkWorldWithLife() -> WalkWorld {
+    WalkWorld w = walkWorld();
+    lifeWalls_.clear();
+    if (gLifeIgnoresPlayer || player_.dead) return w;   // (cinema walks through, as the life cannot see it)
+    // the ground life: the rabbits, the marchers (deer, bears, wolves, the farm ...) and the critters
+    for (const auto &band : {std::pair<int, int>{kBunnySlot0, kBunnySlots}, std::pair<int, int>{kMarchSlot0, kMarchSlots},
+                             std::pair<int, int>{kCritterSlot0, kCritterSlots}})
+        for (int s = band.first; s < band.first + band.second; ++s) {
+            Vec3 mid, half;
+            if (!world_.flyerBox(s, &mid, &half)) continue;
+            const float dx = mid.x - player_.pos.x, dz = mid.z - player_.pos.z;
+            if (dx * dx + dz * dz > 8.0f * 8.0f) continue;
+            // (an ant, a ladybug: stepped on, not walked into)
+            if (std::max(half.x, std::max(half.y, half.z)) < 0.15f) continue;
+            // (one you are already in stays a wall: the walk lets you step OUT of it, by depth -- Player::moveAxis --
+            //  and pushOutOfLife moves you out; leaving it out here was how a bear became walk-through)
+            lifeWalls_.push_back(s);
+        }
+    if (lifeWalls_.empty()) return w;
+    static LifeWallCtx ctx;
+    ctx.world = &world_;
+    ctx.slots = &lifeWalls_;
+    w.lifeIn = &lifeWallIn;
+    w.lifeCtx = &ctx;
+    return w;
+}
+
+// AN ANIMAL THAT WALKS INTO YOU MOVES YOU (user 2026-10-19, the bear walked through): after the step, a body left in
+// an animal's voxels -- it stepped into you, or a pose put a leg in you -- is moved straight out, away from the ones it
+// is in, to the nearest spot clear of them that is not in a tree or a wall. A bear shoulders you aside; it is never
+// a thing you end up inside, and so never one you walk through.
+void ForestApp::pushOutOfLife(const WalkWorld &w) {
+    if (!w.lifeIn || player_.fly || player_.dead) return;
+    const float tall = player_.eyeHeight(), hw = player_.halfWidth, y = player_.pos.y;
+    const auto depth = [&](float x, float z) { return w.lifeIn(w.lifeCtx, x, z, y + 0.05f, y + tall, hw); };
+    if (depth(player_.pos.x, player_.pos.z) == 0) return;
+    const Vec3 lo(player_.pos.x - hw, y + 0.05f, player_.pos.z - hw), hi(player_.pos.x + hw, y + tall, player_.pos.z + hw);
+    float ax = 0.0f, az = 0.0f;
+    for (int s : lifeWalls_) {
+        Vec3 mid;
+        if (!world_.flyerBodyMid(s, &mid) || !world_.flyerBoxBody(s, lo, hi)) continue;
+        const float dx = player_.pos.x - mid.x, dz = player_.pos.z - mid.z, l = std::sqrt(dx * dx + dz * dz);
+        if (l > 1e-3f) ax += dx / l, az += dz / l;
+        else ax += 1.0f;
+    }
+    const float l = std::sqrt(ax * ax + az * az);
+    if (l < 1e-4f) return;
+    ax /= l, az /= l;
+    // straight away first, then fanned 30 / 60 degrees either side -- whichever clears in the shortest move
+    static const float kFan[5] = {0.0f, 0.5236f, -0.5236f, 1.0472f, -1.0472f};
+    for (float d = 0.02f; d <= 1.0f; d += 0.02f)
+        for (float f : kFan) {
+            const float c = cosf(f), s = sinf(f);
+            const float x = player_.pos.x + (ax * c - az * s) * d, z = player_.pos.z + (ax * s + az * c) * d;
+            if (depth(x, z) == 0 && !player_.blocked(w, x, z)) {
+                player_.pos.x = x, player_.pos.z = z;
+                return;
+            }
+        }
 }
 
 }  // namespace v2

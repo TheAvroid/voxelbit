@@ -378,8 +378,49 @@ bool ForestApp::processInput(float dt) {
     }
     // (the plain walk -- no animal walls since 2026-10-17, user: "remove the barrier between the player and the life. remove
     //  the hitbox relationship that was implemented ealier": you walk through the life, as before 10-13)
-    player_.update(walkWorld(), move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
+    // ...THE LIFE ARE WALLS AGAIN, VOXEL FOR VOXEL (user 2026-10-19) -- see walkWorldWithLife
+    const WalkWorld lifeW = walkWorldWithLife();
+    player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
                    dead ? false : down, dead ? false : crouch, dt);
+    pushOutOfLife(lifeW);
+    // A FALLING TREE HURTS (user 2026-10-19: "add a mechanic where if the tree falls down on the player, the player takes
+    // damage"): a felled tree's own voxels in your body's box, moving faster than kCrushMinV -- a log lying beside you
+    // or one you walk into is ~0 m/s and does nothing. The faster the wood, the harder: 1 point at a walking pace, a
+    // point more every kCrushPerPointV, so the top of a tall tree coming down (15 m/s and more) kills. Once a tree.
+    // Asked every frame -- World::felledCrush keeps each body's last pose for the speed.
+    {
+        static constexpr float kCrushMinV = 2.5f, kCrushPerPointV = 3.0f;
+        const float hw = player_.halfWidth;
+        const Vec3 lo(player_.pos.x - hw, player_.pos.y + 0.05f, player_.pos.z - hw);
+        const Vec3 hi(player_.pos.x + hw, player_.pos.y + player_.eyeHeight() + 0.1f, player_.pos.z + hw);
+        Vec3 at;
+        float v = 0.0f;
+        double born = 0.0;
+        const int s = world_.felledCrush(lo, hi, dt, &at, &v, &born);
+        // (V2_CRUSH_LOG=1: every frame a felled tree is near -- what the crush test saw)
+        static const bool kCrushLog = std::getenv("V2_CRUSH_LOG") != nullptr;
+        if (kCrushLog) {
+            float nearM = 0.0f;
+            const int n = world_.felledNear(player_.pos, &nearM);
+            if (n > 0 && nearM < 40.0f)
+                std::printf("v2: crush probe -- %d felled, nearest centre %.1f m; in your box: %s at %.1f m/s  (feet %.2f, hp %d)\n",
+                            n, double(nearM), s >= 0 ? "YES" : "no", double(v), double(player_.pos.y), vitals_.hp);
+        }
+        if (s >= 0 && v > kCrushMinV && !dead) {
+            bool already = false;
+            for (const auto &c : crushedBy_) already |= c.first == s && c.second == born;
+            if (!already) {
+                if (crushedBy_.size() >= 64) crushedBy_.erase(crushedBy_.begin());
+                crushedBy_.emplace_back(s, born);
+                const int points = std::min(kVitHpMax, 1 + int((v - kCrushMinV) / kCrushPerPointV));
+                const int hp0 = vitals_.hp;
+                vitals_.hurt(points * kVitDmgPerPoint, "a falling tree crushed you");
+                std::printf("v2: a falling tree hit you at %.1f m/s -> %d hp lost (%d left)\n", double(v), hp0 - vitals_.hp,
+                            vitals_.hp);
+                std::fflush(stdout);
+            }
+        }
+    }
     // THE SINK WATCH (user 2026-10-13: "I just sank in the ground full body. I didnt drop out of the world ... I was
     // walking"): standing, and the feet more than 30 cm under the ground DRAWN at their column (level 0's texel) -- one
     // line in the log, every ground under them, at most every 2 s; what it was is then in run.log
@@ -1023,7 +1064,10 @@ bool ForestApp::processInput(float dt) {
         // ...AND A REED BED THE SAME (user 2026-10-18: "let the reeds in the water able to be hit down like the wheat"):
         // cutReed crumbles it into wheat pieces and spends the blow
         // ...and a lily pad (user 2026-10-18: "let the lillypads be broken and absorbed as well") -- breakLilyPad
-        if (held_.struck() && !harvestCrop() && !cutReed() && !breakLilyPad()) {
+        // ...AND ONLY WHILE YOU ARE ALIVE (user 2026-10-18: "the player seemed to have killed the shark even on the player
+        // death"): a blow lands at the swing's impact, a quarter second after the click, and the input gate stops new
+        // swings at the death -- not one already in the air: the bite that killed you and your last blow killed each other
+        if (held_.struck() && deathAtMs_ < 0.0 && !harvestCrop() && !cutReed() && !breakLilyPad()) {
             // THE IMPACT FRAME. What a bite would be spent on; for now it
             // is the verdict and nothing else -- see the header of
             // render/helditem.h for why there is nothing to carve.
@@ -1296,7 +1340,13 @@ bool ForestApp::processInput(float dt) {
             // the bare hand's bite sounds like what it took -- wood as the axe's does, stone as the pick's
             const Takes handT = handAs(lastSwing_);
             const bool handBite = handT != Takes::Nothing;
-            Blow heard = hoeBlow ? Blow::Silent : toolSfx_.blow(handBite ? handT : held_.takes(), lastSwing_);
+            // A MUSHROOM SOUNDS LIKE ITS BOUNCE (user 2026-10-19: "give the mushroom a hit sound that matches the mushrooms
+            // jumping sound"): every blow that lands on one -- fist or tool -- plays the bounce's boing, not the knock
+            const bool mushHit = lastSwing_.hit && (lastSwing_.solid.bouncy || (lastSwing_.solid.ownerChunk == World::kStreamTreeOwner &&
+                                                                               trees_.isMushroomKind(lastSwing_.solid.modelIndex)));
+            const bool boing = mushHit && feet_.ready() && feet_.hasBounce();
+            if (boing) feet_.bounce(0.0f);
+            Blow heard = hoeBlow || boing ? Blow::Silent : toolSfx_.blow(handBite ? handT : held_.takes(), lastSwing_);
             // -- ...AND FOUR SPARKS OFF IT ---------------------------
             //
             // (user 2026-09-14: "everytime a tool hits something, play 4

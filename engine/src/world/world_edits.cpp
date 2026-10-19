@@ -630,7 +630,20 @@ void World::decorateStreamSolid(Solid &so) {
         // chunks just fall through. when they should have hitboxes in relation to each other"): a rock is small, so
         // its kind's pristine voxels are kept once (regrown as buildStreamHurt does) and a chip, a log or a corpse
         // lands on the stone itself -- not on a box round it. A tree is too big for this: its trunk column stands in.
-        if (!so.standable || !streamTrees.regen || !streamTrees.baseModel) return;
+        if (so.standable) pristineStreamSolid(so);
+        return;
+    }
+    so.vol = it->second.a.a.data();
+    so.msx = int16_t(it->second.a.sx), so.msz = int16_t(it->second.a.sz), so.vsy = int16_t(it->second.a.sy);
+    // A FELLED TREE'S STUMP holds nothing above its top row: the rows over it are air, and a window
+    // over the falling top walked all of them (appendStreamTreeBoxes -- 7 ms of the fell's frame)
+    if (it->second.stumpTop >= 0) so.vsy = int16_t(mini(it->second.a.sy, it->second.stumpTop + 1));
+}
+
+// (the boulders' since 2026-10-13; the bushes' and mushrooms' since 2026-10-19 -- every kind kept once, all small)
+void World::pristineStreamSolid(Solid &so) {
+    {
+        if (so.ownerChunk != kStreamTreeOwner || !streamTrees.regen || !streamTrees.baseModel) return;
         const int kind = int(so.modelIndex);
         auto pr = streamRockPristine_.find(kind);
         if (pr == streamRockPristine_.end()) {
@@ -650,13 +663,7 @@ void World::decorateStreamSolid(Solid &so) {
         if (pr->second.a.empty()) return;
         so.vol = pr->second.a.data();
         so.msx = int16_t(pr->second.sx), so.msz = int16_t(pr->second.sz), so.vsy = int16_t(pr->second.sy);
-        return;
     }
-    so.vol = it->second.a.a.data();
-    so.msx = int16_t(it->second.a.sx), so.msz = int16_t(it->second.a.sz), so.vsy = int16_t(it->second.a.sy);
-    // A FELLED TREE'S STUMP holds nothing above its top row: the rows over it are air, and a window
-    // over the falling top walked all of them (appendStreamTreeBoxes -- 7 ms of the fell's frame)
-    if (it->second.stumpTop >= 0) so.vsy = int16_t(mini(it->second.a.sy, it->second.stumpTop + 1));
 }
 
 void World::decorateSwingTree(Solid &so) {
@@ -745,21 +752,122 @@ void World::startStreamMesh(int handle, StreamHurt &d) {
         return;
     }
     d.remeshAgain = false;
-    d.meshF = std::async(std::launch::async, [a = d.a]() {
-        static const std::vector<uint8_t> kIdentity = [] {
-            std::vector<uint8_t> v(256);
-            for (int i = 0; i < 256; ++i) v[size_t(i)] = uint8_t(i);
-            v[0] = mat::AIR;
-            return v;
-        }();
-        return meshAsset(a, kIdentity, VOXEL_M);
-    });
+    static const std::vector<uint8_t> kIdentity = [] {
+        std::vector<uint8_t> v(256);
+        for (int i = 0; i < 256; ++i) v[size_t(i)] = uint8_t(i);
+        v[0] = mat::AIR;
+        return v;
+    }();
+    d.meshF = std::async(std::launch::async, [a = d.a]() { return meshAsset(a, kIdentity, VOXEL_M); });
+    // A BITTEN PLANT KEEPS SWAYING (user 2026-10-19: "when I hit a bush, it immediatly freezes up and stops waving"; then
+    // "fix the trees too"): the carved copy cut on its kind's own kit boxes -- each piece the carved voxels inside that
+    // piece's box, the base the rest -- meshed beside it, so the slot keeps its kit (TreeStream::setTreeModel swaps the
+    // parts in place) and the sway carries on. Only the parts whose voxels changed since the last kit are meshed.
+    if (!d.kitAsked) {
+        d.kitAsked = true;
+        if (!streamTrees.plantKit || !streamTrees.plantKit(d.kind, &d.kitSrc)) d.kitSrc.clear();
+        if (d.kitSrc.size() >= 2) {
+            d.kitModel.resize(d.kitSrc.size());
+            d.kitOwn.assign(d.kitSrc.size(), 0);
+            for (size_t i = 0; i < d.kitSrc.size(); ++i) d.kitModel[i] = d.kitSrc[i][0];   // the kind's, until a bite reaches it
+            const auto t = streamTemplates_.find(d.kind);   // the pristine voxels (keepStreamTemplate), to compare with
+            if (t != streamTemplates_.end() && t->second.sx == d.a.sx && t->second.sy == d.a.sy && t->second.sz == d.a.sz) {
+                d.kitPrev.sx = t->second.sx, d.kitPrev.sy = t->second.sy, d.kitPrev.sz = t->second.sz;
+                d.kitPrev.a = t->second.volume;
+            }
+        }
+    }
+    if (d.kitSrc.size() >= 2) {
+        std::vector<std::array<int, 6>> box;   // ox, oh, oz, sx, sy, sz -- the base's is the whole model
+        for (const auto &k : d.kitSrc) {
+            const bool ok = k[0] >= 0 && k[0] < int(flyers_.size());
+            box.push_back({k[1], k[2], k[3], ok ? flyers_[size_t(k[0])].sx : 0, ok ? flyers_[size_t(k[0])].sy : 0,
+                           ok ? flyers_[size_t(k[0])].sz : 0});
+        }
+        VoxAsset prev = std::move(d.kitPrev);
+        d.kitPrev = d.a;   // (the next kit compares with this one)
+        d.kitF = std::async(std::launch::async, [a = d.a, prev = std::move(prev), box]() {
+            const int sx = a.sx, sy = a.sy, sz = a.sz;
+            auto at = [&](int x, int y, int z) { return size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz); };
+            auto inBox = [&](size_t i, int x, int y, int z) {
+                const auto &b = box[i];
+                return x >= b[0] && x < b[0] + b[3] && y >= b[1] && y < b[1] + b[4] && z >= b[2] && z < b[2] + b[5];
+            };
+            std::vector<World::StreamHurt::KitMesh> out(box.size());
+            // WHICH PARTS CHANGED: the voxels that differ from the last kit's, each told to the piece box holding it
+            // (or the base); no last kit to compare with -- every part
+            const bool known = prev.sx == sx && prev.sy == sy && prev.sz == sz && prev.a.size() == a.a.size();
+            if (!known) {
+                for (World::StreamHurt::KitMesh &o : out) o.changed = true;
+            } else {
+                for (int y = 0; y < sy; ++y)
+                    for (int z = 0; z < sz; ++z)
+                        for (int x = 0; x < sx; ++x) {
+                            const size_t i = at(x, y, z);
+                            if (a.a[i] == prev.a[i]) continue;
+                            size_t owner = 0;
+                            for (size_t p = 1; p < box.size() && !owner; ++p)
+                                if (inBox(p, x, y, z)) owner = p;
+                            out[owner].changed = true;
+                        }
+            }
+            VoxAsset base;
+            if (out[0].changed) base = a;
+            for (size_t i = 1; i < box.size(); ++i) {
+                const auto &b = box[i];
+                if (b[3] <= 0 || b[4] <= 0 || b[5] <= 0) continue;
+                if (!out[i].changed && !out[0].changed) continue;
+                VoxAsset p;
+                p.sx = b[3], p.sy = b[4], p.sz = b[5];
+                p.a.assign(size_t(p.sx) * size_t(p.sy) * size_t(p.sz), mat::AIR);
+                for (int y = 0; y < p.sy; ++y)
+                    for (int z = 0; z < p.sz; ++z)
+                        for (int x = 0; x < p.sx; ++x) {
+                            const int wx = b[0] + x, wy = b[1] + y, wz = b[2] + z;
+                            if (wx < 0 || wy < 0 || wz < 0 || wx >= sx || wy >= sy || wz >= sz) continue;
+                            const size_t wi = at(wx, wy, wz);
+                            p.a[size_t(x) + size_t(z) * size_t(p.sx) + size_t(y) * size_t(p.sx) * size_t(p.sz)] = a.a[wi];
+                            if (out[0].changed) base.a[wi] = mat::AIR;   // (the crown's cells do not overlap -- cutKit)
+                        }
+                if (out[i].changed) out[i].mesh = meshAsset(p, kIdentity, VOXEL_M);
+            }
+            if (out[0].changed) out[0].mesh = meshAsset(base, kIdentity, VOXEL_M);
+            return out;
+        });
+    }
 }
 
 void World::pumpStreamMeshes() {
     for (auto &kv : streamHurt_) {
         StreamHurt &d = kv.second;
         if (!d.meshF.valid() || d.meshF.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
+        // (a plant's kit lands WITH it: the slot swaps to the carved copy and opens as its kit on the same frame)
+        if (d.kitF.valid() && d.kitF.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
+        if (d.kitF.valid()) {
+            const auto kT0 = std::chrono::steady_clock::now();
+            int kitMeshed = 0;
+            const std::vector<World::StreamHurt::KitMesh> km = d.kitF.get();
+            for (size_t i = 0; i < km.size() && i < d.kitModel.size(); ++i) {
+                if (!km[i].changed) continue;   // untouched: the kind's model, or the mesh it already has
+                const auto &src = d.kitSrc[i];
+                if (km[i].mesh.triCount() == 0) {   // carved to nothing: not drawn
+                    d.kitModel[i] = -1, d.kitOwn[i] = 0;
+                    continue;
+                }
+                if (!d.kitOwn[i] || d.kitModel[i] < 0) {
+                    const HeldModel &sm = flyers_[size_t(src[0])];
+                    d.kitModel[i] = cloneFlyerMesh(d.base, km[i].mesh, sm.sx, sm.sy, sm.sz);
+                    d.kitOwn[i] = d.kitModel[i] >= 0 ? 1 : 0;
+                } else {
+                    replaceFlyerMesh(d.kitModel[i], km[i].mesh);
+                }
+                ++kitMeshed;
+            }
+            if (streamTrees.setKit) streamTrees.setKit(kv.first, d.kitModel);
+            if (hitTiming())
+                std::printf("  kit      handle %d: %d of %zu parts meshed again, adopted in %.2f ms%c", kv.first, kitMeshed, km.size(),
+                            msSince(kT0), 10);
+        }
         const VoxMesh mesh = d.meshF.get();
         if (mesh.triCount() > 0) {
             if (d.model < 0)

@@ -881,15 +881,37 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
         const float d2 = hx * hx + hy * hy + hz * hz;
         if (gLifeIgnoresPlayer || !youInWater || d2 > kSharkLoseM * kSharkLoseM) f->hunting = false;
         else if (d2 < kSharkHuntM * kSharkHuntM) f->hunting = true;
-        static const bool kSharkLog = std::getenv("V2_SHARK_LOG") != nullptr;   // a TEST knob
+        if (!f->hunting) f->circleUntil = -1.0f;   // (a new hunt circles first again)
+        static const char *kSharkLogEnv = std::getenv("V2_SHARK_LOG");   // a TEST knob (2: every 30 updates, not 180)
+        static const bool kSharkLog = kSharkLogEnv != nullptr;
+        static const int kSharkLogEvery = kSharkLogEnv && kSharkLogEnv[0] == '2' ? 30 : 180;
         static int sharkTick = 0;
-        if (kSharkLog && ++sharkTick % 180 == 0)
-            std::printf("[shark] at %.0f %.0f, %.1f m from you, you %s (at %.0f %.0f, feet %.2f, water %.2f; field there %d, at the shark %d), %s\n",
+        static float huntLogAt = -1.0f;   // (a HUNTING shark every half second -- the tick rotation can miss it)
+        const bool huntLog = kSharkLog && f->hunting && clock_ - huntLogAt >= 0.5f;
+        if (huntLog) huntLogAt = clock_;
+        if (kSharkLog && (++sharkTick % kSharkLogEvery == 0 || huntLog))
+            std::printf("[shark] at %.0f %.0f, %.1f m from you, you %s (at %.0f %.0f, feet %.2f, water %.2f; field there %d, at the shark %d), %s%s\n",
                         double(f->x), double(f->z), double(std::sqrt(d2)), youInWater ? "in the water" : "dry", double(player.x), double(player.z),
                         double(player.y), double(pt), int(field_.at(player.x, player.z)), int(field_.at(f->x, f->z)),
-                        f->hunting ? "HUNTING" : "cruising");
+                        f->hunting ? "HUNTING" : "cruising",
+                        !f->hunting ? "" : (f->circleUntil < 0.0f || clock_ < f->circleUntil) ? " -- circling" : " -- CHARGING");
         if (f->hunting) {
-            huntTh = atan2f(hx, hz);
+            const float toYou = atan2f(hx, hz);
+            huntTh = toYou;
+            // -- ROUND YOU FIRST (see kSharkCircleM) -------------------------------------------------------------
+            // On the ring its clock starts (its way round by its own place: some go left, some right); until then and
+            // until the clock runs out it CIRCLES: the heading at you turned a quarter round, less as it is outside the
+            // ring (a spiral in), more as it is inside (it swings out). Then the charge, straight at you.
+            const float dh = std::sqrt(hx * hx + hz * hz);
+            if (f->circleUntil < 0.0f && dh < kSharkCircleM * 1.5f) {
+                f->circleUntil = clock_ + kSharkCircleSec;
+                f->circleDir = (hashU32(uint32_t(f->x * 7.0f), uint32_t(f->z * 11.0f)) & 1u) ? 1.0f : -1.0f;
+            }
+            const bool circling = f->circleUntil < 0.0f || clock_ < f->circleUntil;
+            if (circling) {
+                const float err = clampf((dh - kSharkCircleM) / kSharkCircleM, -1.0f, 1.0f);
+                huntTh = toYou + f->circleDir * (1.5707963f - err * 0.9f);
+            }
             f->fleeUntil = -1.0f;
             // YOUR DEPTH: the hold that puts its body at your middle, re-asked every frame
             float ft = 0.0f, fb = 0.0f;
@@ -898,10 +920,11 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
                 if (hi > lo) f->hold = clampf((bodyY - lo) / (hi - lo), 0.0f, 1.0f);
             }
             f->holdAt = clock_ + 0.5f;
-            // AT ITS JAWS, a bite -- one heart, once a second
-            if (d2 < kSharkJawsM * kSharkJawsM && clock_ >= f->biteAt) {
+            // AT ITS JAWS, a bite -- one heart, once a second -- ON THE CHARGE ONLY, and then back out to circle
+            if (!circling && d2 < kSharkJawsM * kSharkJawsM && clock_ >= f->biteAt) {
                 bite_ += kSharkBite;
                 f->biteAt = clock_ + kSharkBiteCool;
+                f->circleUntil = clock_ + kSharkReCircleSec;
             }
         }
     }

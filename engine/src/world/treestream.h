@@ -246,6 +246,18 @@ struct TreeStream {
     // THE SHRUBS AS BUSHES for a blow (Solid::toolOnly: every tool and the fist take a bite, the walk goes through):
     // every drawn shrub within radiusM, carvable as a tree is -- for the swing's world only (wideWalkWorld)
     void shrubsNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Solid> *out) const;
+    // is that plant slot open as its kit now -- and on a bitten one's own (/chiptest report)
+    bool plantKitOpen(int slot, bool *own) const {
+        const auto t = open_.find(slot);
+        const auto it = shrubOpen_.find(slot);
+        const bool open = t != open_.end() || it != shrubOpen_.end();
+        if (own) {   // on a bitten one's own kit (Worked::kit) -- whose base may still be the kind's, if the bite missed it
+            const int h = findHandle(slot);
+            const int base = t != open_.end() ? t->second.base : it != shrubOpen_.end() ? it->second.base : -2;
+            *own = open && h >= 0 && !worked_[size_t(h)].kit.empty() && worked_[size_t(h)].kit[0] == base;
+        }
+        return open;
+    }
     bool isMushroomKind(int kind) const { return kind >= 0 && kind < int(kinds_.size()) && kinds_[size_t(kind)].genKind == 5; }
     void trunksNear(double wx, double wz, float radiusM, double originX, double originZ, float datumY,
                     std::vector<Solid> *out) const;
@@ -674,6 +686,7 @@ struct TreeStream {
         int start = 0, n = 0;   // its pieces' run in the pool
         int full = -1;          // the whole tree's model, put back when it closes
         int kind = -1;
+        int base = -1;          // the kit base its slot shows (the kind's, or a bitten one's own -- Worked::kit)
         float x = 0, z = 0;     // its trunk (a slot can be given another tree)
     };
     std::unordered_map<int, Open> open_;           // tree slot -> its pieces
@@ -683,6 +696,7 @@ struct TreeStream {
     static constexpr float kPlantM = 40.0f, kPlantOutM = 46.0f;   // (doubled with kFlutterM, 2026-10-11)
     struct ShrubOpen {
         int start = 0, n = 0, full = -1, kind = -1;
+        int base = -1;              // the kit base its slot shows (the kind's, or a bitten one's own -- Worked::kit)
         float x = 0, z = 0;         // the shrub (WORLD m) -- a slot can be given another
         uint32_t seed = 0;
         std::vector<float> spr;     // per piece: the lean spring's x, z, vx, vz (voxels)
@@ -791,6 +805,9 @@ struct TreeStream {
         int stage = -1;                // the stage its slot draws now (-1: none drawn)
         World::TreeSlot was;           // the tree as its slot drew it, for the day it stands again
         float trunkR = 0.0f;           // ...and its trunk's radius (the collider the swing and the walk read)
+        // A BITTEN PLANT's OWN SWAY KIT (World::startStreamMesh, setKit): its carved voxels on its kind's boxes -- the
+        // base first, then one per Kind::pieces entry (-1: carved to nothing); empty: none (it stands still)
+        std::vector<int> kit;
     };
     // ...THE GROWTH STAGES, made with the trees (generateModels): the tree's own voxels in blocks of f, the commonest colour
     // of each block -- smallest first (a ~1.2 m sapling), each the next size up; planted kPlantVox deep as the tree is

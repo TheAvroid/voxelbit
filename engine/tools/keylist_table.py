@@ -16,7 +16,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BINDS = os.path.join(ROOT, 'src', 'platform', 'keybinds.h')
-FACE = os.path.join(ROOT, 'src', 'ui', 'holotext.h')
+FACE = os.path.join(ROOT, 'src', 'ui', 'holofont.h')   # (the face moved here from holotext.h)
 SHADER = os.path.join(ROOT, 'shaders', 'Tonemap.cs.slang')
 
 # glyphs the face does not carry (rows 0..5, row 4 the baseline)
@@ -25,6 +25,8 @@ EXTRA = {
     '(': ["...#.", "..#..", "..#..", "..#..", "...#.", "....."],
     ')': [".#...", "..#..", "..#..", "..#..", ".#...", "....."],
     ',': [".....", ".....", ".....", ".....", "..#..", ".#..."],
+    # (the grey "=" between a key and its action -- user 2026-10-18)
+    '=': [".....", "#####", ".....", "#####", ".....", "....."],
 }
 
 

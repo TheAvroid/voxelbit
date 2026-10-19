@@ -110,10 +110,32 @@ constexpr int kKeyListCount = int(sizeof(kKeyList) / sizeof(kKeyList[0]));
 // the first kKeyColChars of each (Tonemap.cs.slang reads the same three numbers)
 constexpr int kKeyRowsMax = 32;
 constexpr int kKeyRowChars = 32;
-constexpr int kKeyColChars = 13;
+constexpr int kKeyColChars = 15;
+// THE GREY "=" BETWEEN A KEY AND ITS ACTION (user 2026-10-18: "have a grey equals sign between the text on the keybinds
+// menu"): its own column, two before the action -- a key is held to the twelve before it (keyLineRow), and the tone
+// map draws this column grey (Tonemap.cs.slang, kKeyCols - 2)
+constexpr int kKeyEqCol = kKeyColChars - 2;
 
 // THE CHARACTERS THE LIST CAN DRAW, in code order (code 0 is a space)
-constexpr char kKeyCharset[] = " abcdefghijklmnopqrstuvwxyz0123456789+(),-.:";
+constexpr char kKeyCharset[] = " abcdefghijklmnopqrstuvwxyz0123456789+(),-.:=";
+
+// ONE LINE OF THE TABLE, as both lists write it (the ESC menu's and the crafting grid's): the key in the first twelve
+// characters, then " = " (the '=' at kKeyEqCol) and the action from kKeyColChars -- no '=' on a line with no action
+// (a heading, a gap). `row` is kKeyRowChars characters.
+// ...THE KEYS START `lead` IN (user 2026-10-19: "the equal sign should have equal spacing on both sides", then "a bit
+// more space between the equal signs ... the press a key text doesnt fit"): TWO spaces each side of the '=' -- the
+// list's longest key ends two before it (keyLead), the action starts two after (kKeyActCol) -- and a key may run on to
+// the column just before the '=', so "press a key" (one longer than any key shown) fits while it waits. The colours'
+// columns (Tonemap's kKeyCols: red under 15, the grey '=' at 13) are where they were.
+constexpr int kKeyActCol = kKeyEqCol + 3;
+inline void keyLineRow(char *row, const char *key, const char *action, int lead = 0) {
+    for (int c = 0; c < kKeyRowChars; ++c) row[c] = ' ';
+    for (int c = 0; key[c] && lead + c < kKeyEqCol - 1; ++c) row[lead + c] = key[c];
+    if (action[0]) row[kKeyEqCol] = '=';
+    for (int c = 0; action[c] && kKeyActCol + c < kKeyRowChars; ++c) row[kKeyActCol + c] = action[c];
+}
+// the lead for a list whose longest key is `longest` characters
+inline int keyLead(int longest) { return longest >= kKeyEqCol - 2 ? 0 : kKeyEqCol - 2 - longest; }
 inline uint8_t keyCharCode(char c) {
     if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
     for (int i = 0; kKeyCharset[i]; ++i)

@@ -212,6 +212,13 @@
     // (walkWorldWithLife -- walkWorld plus a row of pillars down every ground animal's spine, user 2026-10-13: "dont let
     //  the player clip through life" -- was REMOVED 2026-10-17, user: "remove the barrier between the player and the
     //  life. remove the hitbox relationship that was implemented ealier". The player's step is walkWorld again.)
+    // ...AND BACK, VOXEL ACCURATE (user 2026-10-19: "also give the life hitboxes too, again make them voxel accurate. we
+    // attempted the animals in the past, but the voxels were not accurate. the boxes were too big/ were not huggin the
+    // life"): walkWorld plus WalkWorld::lifeIn over the ground animals near you, each tested against its own drawn
+    // voxels (World::flyerBoxBody) -- no pillars, no boxes. Only the player's step asks it.
+    WalkWorld walkWorldWithLife();
+    void pushOutOfLife(const WalkWorld &w);   // after the step: out of any animal that walked into you
+    std::vector<int> lifeWalls_;   // the animals near you this step that you are not already inside
 
     #include "world/app_sun.inl"
     #include "ui/app_locate.inl"

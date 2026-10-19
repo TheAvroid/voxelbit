@@ -114,7 +114,7 @@ inline constexpr float kDropBobHz = 0.32f;  // sin(t * 0.002 ms) = 0.32 Hz
 inline constexpr float kPickupM = 3.2f;
 // ...but not the instant it leaves your hand. A throw that could be walked into
 // on the frame it was thrown would be a Q that does nothing.
-inline constexpr float kPickupArmSec = 0.6f;
+inline constexpr float kPickupArmSec = 0.5f;   // (was 0.6 -- user 2026-10-19: "make it .5 second")
 // -- ...AND A THROW HAS TO BE WALKED AWAY FROM BEFORE IT COMES BACK ----------
 //
 // THE DOUBLING BROKE THE ARM ABOVE, and by arithmetic: a Q toss (kTossSpeed
@@ -126,6 +126,9 @@ inline constexpr float kPickupArmSec = 0.6f;
 // by spill) arms only once you have been out of reach of it; walk back and it
 // comes to you, stand still and it stays down. A steak, a seed or a fruit that
 // the world spills beside you is not a throw and is collected as before.
+// ...AND ONE SECOND IS ENOUGH (user 2026-10-19: "let the player pick up the item after one second after dropping it.
+// the current delay is too long"): a throw arms kTossArmSec after it leaves the hand even if you never walked away
+inline constexpr float kTossArmSec = 0.5f;   // (then 2026-10-19: "make it .5 second until it can be picked up")
 
 // -- AND IT FLIES TO YOU RATHER THAN VANISHING (user 2026-09-07) ------------
 //

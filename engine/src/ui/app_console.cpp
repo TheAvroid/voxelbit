@@ -476,11 +476,110 @@ std::string ForestApp::runCommand(std::string line) {
         }
         return "droptest: toss | away | back";
     }
+    // A SHARK ON ASK (2026-10-18, the circling): one put 20 m off you at your middle's height -- V2_SHARK_LOG=1 follows it
+    // UNDER THE WATER ON ASK (2026-10-18, the [\] fog toggle): flying, eye where a live fish is
+    if (verb == "dive") {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        if (!lake_.fishAt(&x, &y, &z)) return "dive: no fish in the lake";
+        teleportTo(x, z);
+        player_.fly = true;
+        player_.pos.y = y - player_.eyeHeight();
+        player_.vy = 0.0f, player_.onGround = false;
+        pos_ = player_.eyePosition();
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "dive: %.0f, %.1f, %.0f", pos_.x, pos_.y, pos_.z);
+        return std::string(buf);
+    }
+    if (verb == "sharkhere") {
+        const Vec3 f = forward();
+        const float fl = std::max(1e-4f, std::sqrt(f.x * f.x + f.z * f.z));
+        if (!lake_.pullShark(player_.pos.x + 20.0f * f.x / fl, player_.pos.y + 0.9f, player_.pos.z + 20.0f * f.z / fl))
+            return "sharkhere: no shark in the lake";
+        return "sharkhere: a shark 20 m ahead";
+    }
     // A DEATH ON ASK (2026-10-18, for the ragdoll): the bar emptied, as anything that kills you empties it
     if (verb == "die") {
         vitals_.hp = 0;
         vitals_.deathWhy = "the console";
         return "die: you died";
+    }
+    // THE LIFE AS A WALL, TESTED (2026-10-19, user: "I can still walk right through a bear"): /lifewalk -- the biggest
+    // ground animal within 80 m, held still for the test; the player is stood 3 m off its body and walked straight at
+    // it for 3 s (the real step: walkWorldWithLife, Player::update, pushOutOfLife), then again from INSIDE it. Prints
+    // where you ended against its middle along the walk -- "through" if you came out the far side.
+    if (verb == "lifewalk") {
+        int best = -1;
+        float bestH = 0.0f;
+        for (const auto &band : {std::pair<int, int>{kBunnySlot0, kBunnySlots}, std::pair<int, int>{kMarchSlot0, kMarchSlots}})
+            for (int sl = band.first; sl < band.first + band.second; ++sl) {
+                Vec3 mid, half;
+                if (!world_.flyerBox(sl, &mid, &half)) continue;
+                const float dx = mid.x - player_.pos.x, dz = mid.z - player_.pos.z;
+                if (dx * dx + dz * dz > 80.0f * 80.0f) continue;
+                const float h = std::max(half.x, half.z);
+                if (h > bestH) bestH = h, best = sl;
+            }
+        if (best < 0) return "lifewalk: no animal within 80 m";
+        Vec3 body;
+        if (!world_.flyerBodyMid(best, &body)) return "lifewalk: no body";
+        std::string out;
+        for (int run = 0; run < 2; ++run) {
+            // from the side the player is on, 3 m out (run 1: at the body's middle)
+            float ux = player_.pos.x - body.x, uz = player_.pos.z - body.z;
+            const float ul = std::sqrt(ux * ux + uz * uz);
+            ux = ul > 1e-3f ? ux / ul : 1.0f, uz = ul > 1e-3f ? uz / ul : 0.0f;
+            const float off = run == 0 ? 3.0f : 0.0f;
+            player_.fly = false;
+            player_.pos.x = body.x + ux * off, player_.pos.z = body.z + uz * off;
+            player_.pos.y = player_.groundHeight(walkWorld(), player_.pos.x, player_.pos.z);
+            player_.vy = 0.0f;
+            player_.onGround = true;
+            const Vec3 move(-ux, 0.0f, -uz);
+            float closest = 1e9f;
+            int deepest = 0, walls = 0, insideSteps = 0, pushes = 0;
+            for (int i = 0; i < 180; ++i) {
+                const WalkWorld lw = walkWorldWithLife();
+                walls = std::max(walls, int(lifeWalls_.size()));
+                if (lw.lifeIn)
+                    deepest = std::max(deepest, lw.lifeIn(lw.lifeCtx, player_.pos.x - ux * 0.3f, player_.pos.z - uz * 0.3f,
+                                                          player_.pos.y + 0.05f, player_.pos.y + player_.eyeHeight(),
+                                                          player_.halfWidth));
+                const float a0 = (player_.pos.x - body.x) * ux + (player_.pos.z - body.z) * uz;
+                player_.update(lw, move, false, false, false, false, 1.0f / 60.0f);
+                const int inU = lw.lifeIn ? lw.lifeIn(lw.lifeCtx, player_.pos.x, player_.pos.z, player_.pos.y + 0.05f,
+                                                      player_.pos.y + player_.eyeHeight(), player_.halfWidth) : 0;
+                const float a1 = (player_.pos.x - body.x) * ux + (player_.pos.z - body.z) * uz;
+                pushOutOfLife(lw);
+                const float a2 = (player_.pos.x - body.x) * ux + (player_.pos.z - body.z) * uz;
+                (void)a0;
+                if (inU > 0 && i > 0) ++insideSteps;   // (a step that ENDED in it -- the first, from inside, is the push's)
+                if (std::fabs(a2 - a1) > 1e-4f) ++pushes;
+                const float along = (player_.pos.x - body.x) * ux + (player_.pos.z - body.z) * uz;
+                closest = std::min(closest, along);
+            }
+            const float along = (player_.pos.x - body.x) * ux + (player_.pos.z - body.z) * uz;
+            const Vec3 c(player_.pos.x, player_.pos.y + 1.0f, player_.pos.z);
+            char buf[320];
+            Vec3 bm, bh;
+            world_.flyerBox(best, &bm, &bh);
+            std::snprintf(buf, sizeof buf,
+                          "%s%s: ended %.2f m from its middle (closest %.2f), %.2f m from its voxels, feet %.2f vs its box "
+                          "y %.2f..%.2f (half %.2f %.2f %.2f), walls %d, deepest ahead %d, slid %.2f m aside, steps ended "
+                          "INSIDE it %d, pushed out %d -- %s",
+                          run ? "; " : "", run ? "from inside" : "from 3 m", double(along), double(closest),
+                          double(world_.flyerBodyDist(best, c, 3.0f)), double(player_.pos.y), double(bm.y - bh.y),
+                          double(bm.y + bh.y), double(bh.x), double(bh.y), double(bh.z), walls, deepest,
+                          double(std::fabs((player_.pos.x - body.x) * -uz + (player_.pos.z - body.z) * ux)), insideSteps,
+                          pushes, insideSteps ? "WENT INTO IT" : "never inside");
+            out += buf;
+        }
+        char hb[64];
+        std::snprintf(hb, sizeof hb, "lifewalk (slot %d, half %.2f m): ", best, double(bestH));
+        out = hb + out;
+        pos_ = player_.eyePosition();
+        std::printf("v2: %s\n", out.c_str());
+        std::fflush(stdout);
+        return out;
     }
     if (verb == "falltest") {
         const float h = arg.empty() ? 10.0f : std::strtof(arg.c_str(), nullptr);
@@ -713,6 +812,55 @@ std::string ForestApp::runCommand(std::string line) {
         std::fflush(stdout);
         return buf;
     }
+    // LANDING ON A TREE, TESTED (2026-10-19, user: "when I fall on a tree, I fall right thought it" / "the player should
+    // be able to jump on trees"): /treeland -- the tallest tree within 30 m; the player dropped from 3 m over its top,
+    // over the trunk and then 1, 2 and 3 m out from it, 4 s each (the real step). Prints where each came to rest: on the
+    // tree (how high over the ground) or on the ground under it.
+    if (verb == "treeland") {
+        if (!clip_.ok) return "treeland: the streamed map only";
+        float tx = 0, tz = 0, ty = 0, top = 0;
+        if (!trees_.probe(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), 30.0f, &tx, &tz, &ty, &top))
+            return "treeland: no trees";
+        const float lx = float(double(tx) - clip_.originX), lz = float(double(tz) - clip_.originZ);
+        std::string out = "treeland:";
+        static const float kOut[4] = {0.0f, 1.0f, 2.0f, 3.0f};
+        for (float o : kOut) {
+            player_.fly = false;
+            player_.pos.x = lx + o, player_.pos.z = lz;
+            player_.pos.y = clip_.datumY + top + 3.0f;
+            player_.vy = 0.0f;
+            player_.onGround = false;
+            for (int i = 0; i < 240; ++i) {
+                const WalkWorld lw = walkWorldWithLife();
+                player_.update(lw, Vec3(0.0f, 0.0f, 0.0f), false, false, false, false, 1.0f / 60.0f);
+            }
+            const float ground = player_.groundHeight(groundWorld(), player_.pos.x, player_.pos.z);
+            char buf[260];
+            std::snprintf(buf, sizeof buf, " [%.0f m out: %s, %.2f m over the ground, top %.1f m", double(o),
+                          player_.onGround ? (player_.pos.y - ground > 0.3f ? "ON THE TREE" : "on the ground") : "still falling",
+                          double(player_.pos.y - ground), double(top - ty));
+            out += buf;
+            // ...AND THEN THE CLIMB (2026-10-19, "the player can climb right up the tree"): 4 s walking in at the trunk,
+            // sprinting -- up the crown. How high it got over where it landed, and where it ended
+            if (player_.onGround && player_.pos.y - ground > 0.3f && o > 0.0f) {
+                const float y0 = player_.pos.y;
+                float most = 0.0f;
+                for (int i = 0; i < 240; ++i) {
+                    const WalkWorld lw = walkWorldWithLife();
+                    player_.update(lw, Vec3(-1.0f, 0.0f, 0.0f), true, false, false, false, 1.0f / 60.0f);
+                    most = std::max(most, player_.pos.y - y0);
+                }
+                std::snprintf(buf, sizeof buf, "; walked in 4 s: rose at most %.2f m, ended %+.2f m (%.2f m from the trunk)",
+                              double(most), double(player_.pos.y - y0), double(std::fabs(player_.pos.x - lx)));
+                out += buf;
+            }
+            out += "]";
+        }
+        pos_ = player_.eyePosition();
+        std::printf("v2: %s\n", out.c_str());
+        std::fflush(stdout);
+        return out;
+    }
     if (verb == "treeprobe") {
         if (!clip_.ok) return "treeprobe: the streamed map only";
         const float r = arg.empty() ? 30.0f : float(std::atof(arg.c_str()));
@@ -795,6 +943,21 @@ std::string ForestApp::runCommand(std::string line) {
     // /chopgo: stand 1.1 m off the tallest streamed tree within 30 m, facing its trunk at the chest -- a held swing
     // (--swing-hold) then chops it down as the player does (user 2026-10-13: "there is a really bad hitch right at the
     // moment the tree starts falling and tilting over")
+    // /crushgo (2026-10-19, user: "the tree damage isnt working"): the player stood on the ground where a felled tree
+    // still tipping over will bring its upper trunk down (World::felledLanding) -- the falling-tree damage, tested
+    if (verb == "crushgo") {
+        Vec3 at;
+        const float frac = arg.empty() ? 0.6f : std::strtof(arg.c_str(), nullptr);   // (how far out, of its height)
+        if (!world_.felledLanding(&at, frac)) return "crushgo: no felled tree is tipping over";
+        player_.fly = false;
+        player_.placeOnGround(walkWorld(), at.x, at.z);
+        pos_ = player_.eyePosition();
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "crushgo: stood at (%.1f, %.1f) under the fall, hp %d", double(at.x), double(at.z), vitals_.hp);
+        std::printf("v2: %s%c", buf, 10);
+        std::fflush(stdout);
+        return buf;
+    }
     if (verb == "chopgo") {
         if (!clip_.ok) return "chopgo: the streamed map only";
         std::vector<Solid> trunks;
@@ -1480,15 +1643,28 @@ std::string ForestApp::runCommand(std::string line) {
                 // bite, or on the rock, or off it on the ground, has (next to) none in it
                 int total = 0;
                 const int in = world_.debrisInRock(c.slot, c.rock, &total);
-                const bool fell = total > 0 && in * 4 > total;
+                // ...AND UNDER THE GROUND (2026-10-19, bushes + mushrooms: "the chunks are falling through again"): voxels
+                // whose centre is over a voxel below the bodies' ground at their own column
+                const World::Sink sk = world_.debrisSink(c.slot, [&](float x, float z) {
+                    const int i = int(std::floor(x / VOXEL_M)), j = int(std::floor(z / VOXEL_M));
+                    const auto &top = world_.terrain.bodyGroundTopVox ? world_.terrain.bodyGroundTopVox : world_.terrain.groundTopVox;
+                    return top ? float(top(i, j) + 1) * VOXEL_M - VOXEL_M : -1e9f;
+                });
+                const bool fell = total > 0 && (in * 4 > total || sk.under * 4 > sk.solid);
+                if (!c.rock.standable && (c.side || c.rock.toolOnly)) {   // a plant or a tree (once): still swaying, on its own carved kit?
+                    bool own = false;
+                    const bool open = trees_.plantKitOpen(int(c.rock.decorSlot), &own);
+                    std::printf("  chiptest plant slot %d: %s%c", int(c.rock.decorSlot), open ? (own ? "SWAYING (its own carved kit)" : "swaying (the kind's kit)") : "STILL (no kit open)", 10);
+                }
                 (fell ? through : on) += 1;
                 std::printf("  chiptest chip %d (%s): born y %.2f, lies y %.2f, moved %.2f m -- rock %.2f..%.2f -- %d of %d voxels "
-                            "inside the stone: %s%c",
+                            "inside the %s, %d of %d under the ground (worst %.2f m): %s%c",
                             c.slot, c.side ? "side" : "top", double(c.at.y), double(p.y),
                             double(sqrtf((p.x - c.at.x) * (p.x - c.at.x) + (p.y - c.at.y) * (p.y - c.at.y) + (p.z - c.at.z) * (p.z - c.at.z))),
-                            double(c.rock.baseY), double(c.rock.top), in, total, fell ? "FELL INTO THE ROCK" : "ok", 10);
+                            double(c.rock.baseY), double(c.rock.top), in, total, c.rock.standable ? "stone" : "plant", sk.under, sk.solid,
+                            double(sk.worst), fell ? "FELL THROUGH" : "ok", 10);
             }
-            std::snprintf(buf, sizeof buf, "chiptest: %zu chips -- %d ok, %d FELL INTO THE ROCK, %d gone", chips.size(),
+            std::snprintf(buf, sizeof buf, "chiptest: %zu chips -- %d ok, %d FELL THROUGH, %d gone", chips.size(),
                           on, through, gone);
             std::printf("v2: %s\n", buf);
             std::fflush(stdout);
@@ -1524,6 +1700,111 @@ std::string ForestApp::runCommand(std::string line) {
         }
         constexpr int kHandR = 2;   // app_capture's kHandRadiusVox
         chips.clear();
+        // `/chiptest shrub` | `/chiptest mush`: the same fist on the BUSHES or the MUSHROOMS (user 2026-10-19: "all the fixes
+        // that you made on chunking on the terrain stone, I need you to make for the bushes, and mushrooms. the chunks are
+        // falling through again") -- up to 8 of the nearest within 400 m, top and side, chips as the swing makes them
+        // `/chiptest tree`: the fist on the nearest streamed trees -- the trunk at the chest and the crown 70% up (user
+        // 2026-10-19: "fix the trees too" / "hitting a pine sapling tree completely froze it") -- then the report says
+        // whether each still sways on its own carved kit
+        if (arg == "tree") {
+            std::vector<Solid> trunks;
+            trees_.trunksNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 40.0f, clip_.originX, clip_.originZ,
+                              clip_.datumY, &trunks);
+            const Vec3 me = player_.pos;
+            std::sort(trunks.begin(), trunks.end(), [&](const Solid &a, const Solid &b) {
+                return (a.cx - me.x) * (a.cx - me.x) + (a.cz - me.z) * (a.cz - me.z) < (b.cx - me.x) * (b.cx - me.x) + (b.cz - me.z) * (b.cz - me.z);
+            });
+            int hit = 0;
+            for (const Solid &t0 : trunks) {
+                if (hit >= 8) break;
+                if (t0.ownerChunk != World::kStreamTreeOwner) continue;
+                ++hit;
+                for (int crown = 0; crown < 2; ++crown) {
+                    Solid so = t0;
+                    world_.decorateSwingTree(so);
+                    player_.placeOnGround(walkWorld(), so.cx + so.hx + (crown ? 3.0f : 1.0f), so.cz);
+                    pos_ = player_.eyePosition();
+                    const float aimY = crown ? so.baseY + 0.7f * (so.top - so.baseY) : pos_.y - 0.3f;
+                    const float dx = so.cx - pos_.x, dz = so.cz - pos_.z;
+                    yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+                    pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+                    std::vector<uint8_t> vol;
+                    int vn = 0;
+                    Vec3 at{0, 0, 0};
+                    float yawS = 0.0f;
+                    if (!world_.carveModel(so, pos_, forward(), 40.0f, kHandR, &vol, &vn, &at, &yawS) || vn <= 0) continue;
+                    const int slot = world_.spawnDebris(physics_, vol, vn, at, Vec3{0, 0, 0}, Vec3{0, 0, 0}, simMs_, yawS, &so,
+                                                        uint8_t(kDebrisWood), kAbsorbNever);
+                    if (slot >= 0) chips.push_back({slot, t0, at, crown != 0});
+                }
+                std::printf("  chiptest tree slot %d: %.1f m tall, kind %d%c", int(t0.decorSlot), double(t0.top - t0.baseY), int(t0.modelIndex), 10);
+            }
+            player_.placeOnGround(walkWorld(), me.x, me.z);
+            pos_ = player_.eyePosition();
+            std::snprintf(buf, sizeof buf, "chiptest tree: %zu chips off %d trees -- /chiptest report", chips.size(), hit);
+            std::printf("v2: %s%c", buf, 10);
+            std::fflush(stdout);
+            return buf;
+        }
+        if (arg == "shrub" || arg == "mush") {
+            const bool mush = arg == "mush";
+            auto pick = [&](const Vec3 &c, float r, std::vector<Solid> *out) {
+                std::vector<Solid> all;
+                trees_.shrubsNear(clip_.originX + c.x, clip_.originZ + c.z, r, clip_.originX, clip_.originZ, &all);
+                for (const Solid &s : all)
+                    if (mush ? trees_.isMushroomKind(s.modelIndex) : (!trees_.isMushroomKind(s.modelIndex) && s.top - s.baseY >= 0.5f))
+                        out->push_back(s);
+            };
+            std::vector<Solid> wide, near8;
+            pick(player_.pos, 400.0f, &wide);
+            if (wide.empty()) return mush ? "chiptest mush: no mushroom within 400 m" : "chiptest shrub: no bush 0.5 m+ within 400 m";
+            const Vec3 me = player_.pos;
+            auto d2 = [&](const Solid &s) { return (s.cx - me.x) * (s.cx - me.x) + (s.cz - me.z) * (s.cz - me.z); };
+            std::sort(wide.begin(), wide.end(), [&](const Solid &a, const Solid &b) { return d2(a) < d2(b); });
+            const Vec3 home{wide[0].cx + wide[0].hx + 2.0f, 0.0f, wide[0].cz};
+            for (const Solid &s : wide)
+                if ((s.cx - home.x) * (s.cx - home.x) + (s.cz - home.z) * (s.cz - home.z) < 30.0f * 30.0f && near8.size() < 8) near8.push_back(s);
+            for (const Solid &r0 : near8)
+                for (int side = 0; side < 2; ++side) {
+                    Solid so = r0;
+                    world_.decorateStreamSolid(so);   // a bitten one: its own voxels, as wideWalkWorld hands it
+                    const float ext = std::max(so.hx, so.hz);
+                    player_.placeOnGround(walkWorld(), so.cx + ext + 0.8f, so.cz);
+                    pos_ = player_.eyePosition();
+                    if (!side) pos_.y = std::max(pos_.y, so.top + 0.8f);
+                    const float aimY = side ? 0.5f * (so.baseY + so.top) : so.top - 0.1f;
+                    const float dx = so.cx - pos_.x, dz = so.cz - pos_.z;
+                    yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+                    pitch_ = std::atan2(aimY - pos_.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+                    std::vector<uint8_t> vol;
+                    int vn = 0;
+                    Vec3 at{0, 0, 0};
+                    float yawS = 0.0f;
+                    if (!world_.carveModel(so, pos_, forward(), 12.0f, kHandR, &vol, &vn, &at, &yawS) || vn <= 0) continue;
+                    const int slot = world_.spawnDebris(physics_, vol, vn, at, Vec3{0, 0, 0}, Vec3{0, 0, 0}, simMs_, yawS, &so,
+                                                        uint8_t(mush ? kDebrisSoft : kDebrisWood), kAbsorbNever);
+                    if (slot >= 0) {
+                        std::printf("  chiptest chip %d (%s) born at %.2f %.2f %.2f off a %s %.2f..%.2f%c", slot, side ? "side" : "top",
+                                    double(at.x), double(at.y), double(at.z), mush ? "mushroom" : "bush", double(so.baseY), double(so.top), 10);
+                        chips.push_back({slot, r0, at, side != 0});
+                    }
+                    // ...and what the bite cut FREE (a mushroom's cap off its stem), as the swing sends it
+                    const std::vector<uint8_t> *hv = nullptr;
+                    int hn = 0;
+                    Vec3 hat{0, 0, 0};
+                    float hyaw = 0.0f;
+                    if (world_.takeHangers(&hv, &hn, &hat, &hyaw))
+                        world_.spawnHangerBody(physics_, *hv, hn, hat, hyaw, uint8_t(mush ? kDebrisSoft : kDebrisWood), mush, simMs_,
+                                               world_.matBaseOf(so));
+                }
+            player_.placeOnGround(walkWorld(), home.x, home.z);
+            pos_ = player_.eyePosition();
+            std::snprintf(buf, sizeof buf, "chiptest %s: %zu chips knocked off %zu -- /chiptest report to see where they lie", arg.c_str(),
+                          chips.size(), near8.size());
+            std::printf("v2: %s%c", buf, 10);
+            std::fflush(stdout);
+            return buf;
+        }
         // the nearest boulder within 400 m: the test stands there (and stays, so the chips stay near the player)
         Vec3 home = player_.pos;
         std::vector<Solid> rocks;
@@ -1678,11 +1959,11 @@ std::string ForestApp::runCommand(std::string line) {
     // key handler the same KeyPressed event a keyboard does -- every gate in onKeyEvent applies (the players' build,
     // the ESC menu, death...), unlike "/craft", which calls the grid straight. A letter or digit only.
     if (verb == "press") {
-        const bool esc = arg == "esc";
-        if (!esc && (arg.size() != 1 || !std::isalnum(static_cast<unsigned char>(arg[0])))) return "press: one letter or digit, or esc";
+        const bool esc = arg == "esc", bs = arg == "backslash";
+        if (!esc && !bs && (arg.size() != 1 || !std::isalnum(static_cast<unsigned char>(arg[0])))) return "press: one letter or digit, esc or backslash";
         KeyboardEvent ev{};
         ev.type = KeyboardEvent::Type::KeyPressed;
-        ev.key = esc ? Input::Key::Escape : Input::Key(uint32_t(std::toupper(static_cast<unsigned char>(arg[0]))));
+        ev.key = esc ? Input::Key::Escape : bs ? Input::Key::Backslash : Input::Key(uint32_t(std::toupper(static_cast<unsigned char>(arg[0]))));
         const bool taken = onKeyEvent(ev);
         return "press " + arg + (taken ? " (taken)" : "") + " -- crafting grid " + (craftOpen_ ? "open" : "closed") +
                ", esc menu " + (pauseOpen_ ? "open" : "closed") + ", cursor " + (looking_ ? "held" : "free") +
@@ -1691,6 +1972,11 @@ std::string ForestApp::runCommand(std::string line) {
     if (verb == "craft") {   // the crafting grid, as [E] toggles it (a test can drive it with --cmd-at)
         // "/craft make": the item on show made, as a left click makes it -- or refused, red, with what it is short by
         if (arg == "make") return craftMake() ? std::string("craft: made") : std::string("craft: refused");
+        // "/craft next" / "/craft prev": the wheel's step through the showcase
+        if (arg == "next" || arg == "prev") {
+            cycleCraftItem(arg == "next" ? 1 : -1);
+            return "craft: " + arg;
+        }
         setCraftOpen(!craftOpen_);
         return craftOpen_ ? std::string("crafting grid open") : std::string("crafting grid closed");
     }

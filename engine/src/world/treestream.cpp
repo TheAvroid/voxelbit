@@ -2308,7 +2308,7 @@ void TreeStream::flutterOpenClose(World &world, double wx, double wz) {
         const int s = it->first;
         const Open &o = it->second;
         const Trunk &t = trunks_[size_t(s)];
-        const bool same = slots_[size_t(s)].model == kinds_[size_t(o.kind)].kitBase && t.x == o.x && t.z == o.z;
+        const bool same = slots_[size_t(s)].model == o.base && t.x == o.x && t.z == o.z;
         const double ex = double(o.x) - wx, ez = double(o.z) - wz;
         if (!same || ex * ex + ez * ez > double(kFlutterOutM) * double(kFlutterOutM)) {
             if (same) slots_[size_t(s)].model = o.full, dirty.push_back({s, s + 1});
@@ -2331,27 +2331,39 @@ void TreeStream::flutterOpenClose(World &world, double wx, double wz) {
                 const double ex = double(t.x) - wx, ez = double(t.z) - wz;
                 if (ex * ex + ez * ez > double(kFlutterM) * double(kFlutterM)) continue;
                 World::TreeSlot &sl = slots_[size_t(s)];
-                const auto km = kindOfModel_.find(sl.model);
-                if (km == kindOfModel_.end()) continue;
-                const Kind &kd = kinds_[size_t(km->second)];
-                if (kd.kitBase < 0 || sl.model != kd.model) continue;
+                if (sl.model < 0) continue;
+                // ...OR A BITTEN ONE ON ITS OWN KIT (user 2026-10-19: "fix the trees too" -- see Worked::kit)
+                const int wh = findHandle(s);
+                const Worked *wk = wh >= 0 && !worked_[size_t(wh)].felled && worked_[size_t(wh)].model == sl.model &&
+                                           !worked_[size_t(wh)].kit.empty() ? &worked_[size_t(wh)] : nullptr;
+                int kindIx = wk ? wk->kind : -1;
+                if (!wk) {
+                    const auto km = kindOfModel_.find(sl.model);
+                    if (km == kindOfModel_.end()) continue;
+                    kindIx = km->second;
+                }
+                if (kindIx < 0 || kindIx >= int(kinds_.size())) continue;
+                const Kind &kd = kinds_[size_t(kindIx)];
+                if (kd.kitBase < 0 || (!wk && sl.model != kd.model)) continue;
+                if (wk && wk->kit.size() != kd.pieces.size() + 1) continue;
                 const int n = int(kd.pieces.size());
                 const int start = allocPieces(n);
                 if (start < 0) continue;   // the pool is full: this one stays whole
                 Open o;
-                o.start = start, o.n = n, o.full = sl.model, o.kind = km->second, o.x = t.x, o.z = t.z;
+                o.start = start, o.n = n, o.full = sl.model, o.kind = kindIx, o.x = t.x, o.z = t.z;
+                o.base = wk ? wk->kit[0] : kd.kitBase;
                 const float c = kC[sl.turn & 3], sn = kS[sl.turn & 3];
                 for (int i = 0; i < n; ++i) {
                     const Kind::Piece &pc = kd.pieces[size_t(i)];
                     World::TreeSlot &ps = slots_[size_t(start + i)];
-                    ps.model = pc.model;
+                    ps.model = wk ? wk->kit[size_t(i) + 1] : pc.model;
                     ps.turn = sl.turn;
                     const float px = float(pc.ox) * VOXEL_M, pz = float(pc.oz) * VOXEL_M;
                     ps.x = sl.x + c * px + sn * pz;
                     ps.z = sl.z - sn * px + c * pz;
                     ps.y = sl.y + float(pc.oh) * VOXEL_M;
                 }
-                sl.model = kd.kitBase;
+                sl.model = o.base;
                 open_.emplace(s, o);
                 dirty.push_back({s, s + 1});
                 dirty.push_back({start, start + n});
@@ -2369,7 +2381,7 @@ void TreeStream::shrubOpenClose(World &world, double wx, double wz) {
     for (auto it = shrubOpen_.begin(); it != shrubOpen_.end();) {
         const int s = it->first;
         const ShrubOpen &o = it->second;
-        const bool same = size_t(s) < slots_.size() && slots_[size_t(s)].model == kinds_[size_t(o.kind)].kitBase;
+        const bool same = size_t(s) < slots_.size() && slots_[size_t(s)].model == o.base;
         const double ex = double(o.x) - wx, ez = double(o.z) - wz;
         if (!same || ex * ex + ez * ez > double(kPlantOutM) * double(kPlantOutM)) {
             if (same) slots_[size_t(s)].model = o.full, dirty.push_back({s, s + 1});
@@ -2400,29 +2412,40 @@ void TreeStream::shrubOpenClose(World &world, double wx, double wz) {
             if (s < 0 || size_t(s) >= slots_.size() || shrubOpen_.count(s)) continue;
             World::TreeSlot &sl = slots_[size_t(s)];
             if (sl.model < 0) continue;
-            const auto km = kindOfModel_.find(sl.model);
-            if (km == kindOfModel_.end()) continue;
-            const Kind &kd = kinds_[size_t(km->second)];
-            if (kd.kitBase < 0 || sl.model != kd.model) continue;
+            // ...OR A BITTEN ONE, WEARING ITS OWN KIT (user 2026-10-19: "when I hit a bush, it immediatly freezes up and
+            // stops waving"): its carved copy in the slot, cut on the kind's boxes (Worked::kit)
+            const int wh = findHandle(s);
+            const Worked *wk = wh >= 0 && worked_[size_t(wh)].model == sl.model && !worked_[size_t(wh)].kit.empty() ? &worked_[size_t(wh)] : nullptr;
+            int kindIx = wk ? wk->kind : -1;
+            if (!wk) {
+                const auto km = kindOfModel_.find(sl.model);
+                if (km == kindOfModel_.end()) continue;
+                kindIx = km->second;
+            }
+            if (kindIx < 0 || kindIx >= int(kinds_.size())) continue;
+            const Kind &kd = kinds_[size_t(kindIx)];
+            if (kd.kitBase < 0 || (!wk && sl.model != kd.model)) continue;
+            if (wk && wk->kit.size() != kd.pieces.size() + 1) continue;
             const int n = int(kd.pieces.size());
             const int start = allocPieces(n);
             if (start < 0) continue;   // the pool is full: this one stays whole (and still)
             ShrubOpen o;
-            o.start = start, o.n = n, o.full = sl.model, o.kind = km->second, o.x = r.x, o.z = r.z;
+            o.start = start, o.n = n, o.full = sl.model, o.kind = kindIx, o.x = r.x, o.z = r.z;
+            o.base = wk ? wk->kit[0] : kd.kitBase;
             o.seed = uint32_t(std::lround(r.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(r.z * 10.0f)) * 40503u;
             o.spr.assign(size_t(n) * 4, 0.0f);
             const float c = kC[sl.turn & 3], sn = kS[sl.turn & 3];
             for (int q = 0; q < n; ++q) {
                 const Kind::Piece &pc = kd.pieces[size_t(q)];
                 World::TreeSlot &ps = slots_[size_t(start + q)];
-                ps.model = pc.model;
+                ps.model = wk ? wk->kit[size_t(q) + 1] : pc.model;
                 ps.turn = sl.turn;
                 const float px = float(pc.ox) * VOXEL_M, pz = float(pc.oz) * VOXEL_M;
                 ps.x = sl.x + c * px + sn * pz;
                 ps.z = sl.z - sn * px + c * pz;
                 ps.y = sl.y + float(pc.oh) * VOXEL_M;
             }
-            sl.model = kd.kitBase;
+            sl.model = o.base;
             shrubOpen_.emplace(s, std::move(o));
             dirty.push_back({s, s + 1});
             dirty.push_back({start, start + n});
@@ -4648,6 +4671,24 @@ void TreeStream::setTreeModel(World &world, int handle, int model) {
     // (World::finishStreamFell, nothing left standing) landed after it -- the carved WHOLE tree put back in a slot that is
     // empty now, or that the sapling holds. And a slot the stream has given another tree since is never written.
     if (w.felled || !slotHolds(w)) return;
+    // ITS KIT OPEN AND ITS OWN KIT IN HAND: THE PARTS SWAPPED IN PLACE (user 2026-10-19: "the bushes still freeze breifly
+    // when hitting it ... pursue further fixes"): closing it and waiting for the next re-pick (half a second --
+    // flutterOpenClose / shrubOpenClose) stood it still between; now the open kit just wears the carved parts, the
+    // springs and the pool run as they were, and the carved whole is what it closes back to
+    if (model >= 0 && w.kit.size() >= 2) {
+        const int s = w.slot;
+        const auto so = shrubOpen_.find(s);
+        const auto to = open_.find(s);
+        int start = -1, n = 0;
+        if (so != shrubOpen_.end()) start = so->second.start, n = so->second.n, so->second.base = w.kit[0], so->second.full = model;
+        else if (to != open_.end()) start = to->second.start, n = to->second.n, to->second.base = w.kit[0], to->second.full = model;
+        if (start >= 0 && int(w.kit.size()) == n + 1) {
+            slots_[size_t(s)].model = w.kit[0];
+            for (int q = 0; q < n; ++q) slots_[size_t(start + q)].model = w.kit[size_t(q) + 1];
+            world.setTreeBand(slots_, {{s, s + 1}, {start, start + n}}, false, /*soft=*/true);
+            return;
+        }
+    }
     closeKitAt(world, w.slot);
     // a crown kit open on it closes by itself: the slot no longer shows the kit's base (flutterOpenClose);
     // -1 is the kind's own model again, -2 nothing for now (the stump's mesh on its way -- fellStreamTree)
@@ -4758,6 +4799,22 @@ void TreeStream::hookWorld(World &world) {
         return true;
     };
     world.streamTrees.setModel = [this, wp](int h, int model) { setTreeModel(*wp, h, model); };
+    // (a plant's kit, for its bitten copy -- see World::startStreamMesh)
+    world.streamTrees.plantKit = [this](int kind, std::vector<std::array<int, 4>> *kit) {
+        kit->clear();
+        static const bool noKit = std::getenv("V2_NO_WORKED_KIT") != nullptr;   // the old way (a bitten one stands still), for an A/B
+        if (noKit || kind < 0 || kind >= int(kinds_.size())) return false;   // (a snow-dressed kind carries kSnowKindBit: none)
+        const Kind &kd = kinds_[size_t(kind)];
+        if (kd.group == kRockGroup || kd.group == kWebGroup || kd.kitBase < 0 || kd.pieces.empty()) return false;
+        kit->push_back({kd.kitBase, 0, 0, 0});
+        for (const Kind::Piece &pc : kd.pieces) kit->push_back({pc.model, pc.ox, pc.oh, pc.oz});
+        return true;
+    };
+    world.streamTrees.setKit = [this](int h, const std::vector<int> &models) {
+        if (h < 0 || h >= int(worked_.size())) return;
+        // (a base carved to nothing has no kit: the copy stands -- as a lone whole -- until it is gone)
+        worked_[size_t(h)].kit = models.empty() || models[0] < 0 ? std::vector<int>{} : models;
+    };
     world.streamTrees.felled = [this, wp](int h) { fellStreamed(*wp, h); };
     world.streamTrees.toppleHive = [this, wp](int h, int bodySlot, float stumpTopM, Physics &ph, double nowMs) {
         toppleHive(*wp, ph, h, bodySlot, stumpTopM, nowMs);

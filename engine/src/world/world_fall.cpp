@@ -1030,7 +1030,7 @@ int World::debrisInStump(int slot) {
     std::vector<Solid> streamed;
     streamSolidsNear(d.pos, 40.0f, &streamed);
     for (const Solid &sl : streamed)
-        if (sl.vol && !sl.standable) stumps.push_back(&sl);   // (a boulder is no stump)
+        if (sl.vol && !sl.standable && !sl.toolOnly) stumps.push_back(&sl);   // (a boulder is no stump, nor a bush)
     if (stumps.empty()) return 0;
     float m[9];
     quatMat3(d.quat, m);
@@ -1272,11 +1272,21 @@ size_t World::fineLoose(const std::vector<uint8_t> &vol, int sx, int sy, int sz)
     return solid - reached;
 }
 
-void World::streamSolidsNear(const Vec3 &c, float reach, std::vector<Solid> *out) {
+void World::streamSolidsNear(const Vec3 &c, float reach, std::vector<Solid> *out, bool plants) {
     if (!streamTrees.solidsNear) return;
     const size_t n0 = out->size();
     streamTrees.solidsNear(c, reach, out);
-    for (size_t q = n0; q < out->size(); ++q) decorateStreamSolid((*out)[q]);
+    // ...THE BUSHES AND MUSHROOMS LAST (user 2026-10-19: "all the fixes that you made on chunking on the terrain stone, I
+    // need you to make for the bushes, and mushrooms. the chunks are falling through again"): a chip off a bush fell
+    // into the bush -- /chiptest shrub, 11 of 16 lay inside its leaves -- because no window held it. Now it is in every
+    // body's, as a boulder is: a bitten one's carved voxels, an untouched one its kind's pristine voxels. Last, so a
+    // window that runs out of boxes (kStaticMaxBoxes) drops plant leaves before any trunk or stone.
+    if (plants && streamTrees.plantsNear) streamTrees.plantsNear(c, reach, out);
+    for (size_t q = n0; q < out->size(); ++q) {
+        Solid &so = (*out)[q];
+        decorateStreamSolid(so);
+        if (!so.vol && so.toolOnly) pristineStreamSolid(so);
+    }
 }
 
 void World::appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &hi) {
@@ -1288,8 +1298,9 @@ void World::appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &h
         winBoxes_.push_back(w);
     };
     if (!sl.vol || sl.msx <= 0 || sl.msz <= 0 || sl.vsy <= 0) {
-        // UNTOUCHED: its trunk column, base to the top trunksNear gives it
-        if (sl.hx <= 0.0f || sl.top <= sl.baseY) return;
+        // UNTOUCHED: its trunk column, base to the top trunksNear gives it -- a plant with no voxels to hand gives
+        // nothing (its whole box would be a solid block round the leaves)
+        if (sl.toolOnly || sl.hx <= 0.0f || sl.top <= sl.baseY) return;
         VoxBox w;
         w.cx = sl.cx, w.cz = sl.cz;
         w.hx = sl.hx, w.hz = sl.hz;   // (a boulder's is not square)
@@ -1317,7 +1328,7 @@ void World::appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &h
         x1 - x0 + 1, y1 - y0 + 1, z1 - z0 + 1, Vec3{float(x0) * VOXEL_M, float(y0) * VOXEL_M, float(z0) * VOXEL_M}, VOXEL_M,
         [&](int i, int j, int k) {
             const uint8_t v = sl.vol[size_t(x0 + i) + size_t(z0 + k) * size_t(sx) + size_t(y0 + j) * size_t(sx) * size_t(sz)];
-            return v != mat::AIR && (sl.standable || !palette.isFoliage(v));
+            return v != mat::AIR && (sl.standable || sl.toolOnly || !palette.isFoliage(v));   // (a bush IS its leaves)
         },
         &mb, kStaticMaxBoxes);
     const bool swap = (sl.yaw & 1) != 0;

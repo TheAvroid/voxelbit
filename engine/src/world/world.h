@@ -640,16 +640,20 @@ constexpr int kCraftSlots = 9;
 // color as the bows strings voxels") -- the bow model's own string cream
 // ...AND WHEAT (user 2026-10-17: "we're going to introduce wheat voxels. wheat voxels can be turned into bread on the e
 // menu"): a grown wheat plant crumbled with a click (ForestApp::harvestCrop) -- its pieces carry Debris::wheat
-enum VoxKind : int { kVkWood, kVkLeaves, kVkStone, kVkDirt, kVkSand, kVkSnow, kVkPlant, kVkMeat, kVkString, kVkWheat, kVoxKinds };
+// ...AND VEGETABLE (user 2026-10-19: "call the carrot voxel a vegetable voxel"). The carrot and the onion it made
+// were taken out again the same day ("take the carrot and onion out of the field and the crafting menu"); the kind
+// stays. Nothing pays it: /vox vegetable <n>
+enum VoxKind : int { kVkWood, kVkLeaves, kVkStone, kVkDirt, kVkSand, kVkSnow, kVkPlant, kVkMeat, kVkString, kVkWheat, kVkVegetable, kVoxKinds };
 inline const char *voxKindName(int k) {
     // (kVkLeaves is called "foliage" -- user 2026-10-14: "call the leaves voxel foilage"; a saved "leaves" still loads)
-    static const char *kNames[kVoxKinds] = {"wood", "foliage", "stone", "dirt", "sand", "snow", "plant", "meat", "string", "wheat"};
+    static const char *kNames[kVoxKinds] = {"wood", "foliage", "stone", "dirt", "sand", "snow", "plant", "meat", "string", "wheat", "vegetable"};
     return k >= 0 && k < kVoxKinds ? kNames[k] : "";
 }
 // ...and the one voxel each is shown as (the grid's placed cells, the voxel bar) -- plain palette colours
 constexpr uint8_t kVoxKindRgb[kVoxKinds][3] = {{132, 92, 58},  {74, 118, 52},   {128, 128, 132}, {104, 78, 54},
                                                {214, 196, 152}, {236, 240, 246}, {178, 58, 46}, {150, 22, 24},
-                                               {255, 247, 211}, {224, 180, 86}};   // (wheat: the ear's gold, plWheat's k1)
+                                               {255, 247, 211}, {224, 180, 86},   // (wheat: the ear's gold, plWheat's k1)
+                                               {230, 120, 40}};   // (vegetable: a carrot's orange)
 // THE CRAFTING GRID'S REAL VOXELS: one a placed cell, then the voxel bar's three at the bottom middle of the
 // view. Last of all, after the switches, so nothing before them moves. See World::publishCraftVoxels.
 constexpr int kCraftVoxSlots = kCraftSlots + 3;
@@ -3907,6 +3911,14 @@ class World {
     // The near miss for a body too big to be judged by its box.
     float flyerBodyDist(int slot, const Vec3 &p, float maxM) const;
 
+    // DOES A WORLD BOX HOLD ANY OF THE ANIMAL'S VOXELS, as it is drawn now (user 2026-10-19: the player's collision
+    // with the life, "voxel accurate ... hugging the life")? lo..hi a world-axis box. Every solid voxel of the model
+    // whose cell the box's corners reach is carried through the instance's turn and scale and tested as a cube of its
+    // own drawn size about its centre -- the legs, the neck, the gap under the belly, not the box round them.
+    // ...and HOW MANY of them, up to `cap` -- the walk judges a step by whether it goes deeper (Player::moveAxis)
+    int flyerBoxCount(int slot, const Vec3 &lo, const Vec3 &hi, int cap) const;
+    bool flyerBoxBody(int slot, const Vec3 &lo, const Vec3 &hi) const { return flyerBoxCount(slot, lo, hi, 1) > 0; }
+
     // A FLYER MODEL'S BOX, in voxels (addFlyerModel's sx/sy/sz) -- false for no such model
     bool flyerModelDims(int model, int *sx, int *sy, int *sz) const {
         if (model < 0 || model >= int(flyers_.size())) return false;
@@ -4743,6 +4755,39 @@ class World {
     // all. See Debris::vox.
     // -----------------------------------------------------------------------
     bool debrisRay(const Vec3 &eye, const Vec3 &dir, float maxT, DebrisHit *out) const;
+
+    // -- A FALLING TREE ON THE PLAYER (user 2026-10-19: "add a mechanic where if the tree falls down on the player,
+    //    the player takes damage") -----------------------------------------------------------------------------------
+    // The felled body (Debris::felled) whose VOXELS are in the world box lo..hi -- the player's -- and how fast the
+    // wood there is moving, from its pose last call (so call it every frame: it keeps that pose for every felled body,
+    // in or out of the box). -1 for none. A log lying still answers ~0 m/s; a crown coming down, metres a second.
+    int felledCrush(const Vec3 &lo, const Vec3 &hi, float dt, Vec3 *point, float *speed, double *born);
+    // (the test's hand, /crushgo): a felled body still tipping over -- the ground point 60% of its height out along
+    // its fall, where its upper trunk comes down. False when none is tipping.
+    bool felledLanding(Vec3 *out, float frac = 0.6f) const {
+        for (int i = 0; i < kDebrisInstances; ++i) {
+            const Debris &d = debris_[i];
+            if (!d.live || !d.felled || d.tilt != 1 || d.unseen) continue;
+            const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};
+            *out = Vec3{d.tiltPivot.x + fall.x * frac * d.tiltH, d.tiltPivot.y, d.tiltPivot.z + fall.z * frac * d.tiltH};
+            return true;
+        }
+        return false;
+    }
+    // ...and every felled body's distance from a point, for the crush log: how many are live, the nearest's centre
+    int felledNear(const Vec3 &p, float *nearestM) const {
+        int n = 0;
+        float best = 1e30f;
+        for (int i = 0; i < kDebrisInstances; ++i) {
+            const Debris &d = debris_[i];
+            if (!d.live || !d.felled) continue;
+            ++n;
+            const float dx = d.pos.x - p.x, dy = d.pos.y - p.y, dz = d.pos.z - p.z;
+            best = std::min(best, std::sqrt(dx * dx + dy * dy + dz * dz));
+        }
+        if (nearestM) *nearestM = best;
+        return n;
+    }
 
     // -----------------------------------------------------------------------
     // A BITE OUT OF A LOOSE BODY.
@@ -7758,6 +7803,12 @@ class World {
         std::function<int(int kind)> baseModel;    // the kind's flyer model
         std::function<bool(int kind, VoxModel *out)> regen;
         std::function<void(int handle, int model)> setModel;
+        // A BITTEN PLANT KEEPS SWAYING (user 2026-10-19: "when I hit a bush, it immediatly freezes up and stops waving"):
+        // a plant kind's sway kit (TreeStream::Kind::kitBase + pieces) as {model, ox, oh, oz} -- the base first, at
+        // 0,0,0 -- so its carved copy can be cut on the same boxes (startStreamMesh); false for anything else
+        std::function<bool(int kind, std::vector<std::array<int, 4>> *kit)> plantKit;
+        // ...and that copy's own kit models (base first, -1 a piece carved to nothing) handed back as they land
+        std::function<void(int handle, const std::vector<int> &models)> setKit;
         std::function<void(int handle)> felled;    // gone from the band and the walk
         // ...its BEEHIVE onto the falling body `bodySlot`, if it hung above the stump (TreeStream::toppleHive)
         std::function<void(int handle, int bodySlot, float stumpTopM, Physics &ph, double nowMs)> toppleHive;
@@ -7769,6 +7820,9 @@ class World {
         std::function<void(int handle, std::vector<int16_t> &&colTop)> setColTop;
         // the streamed trees' trunk Solids round a LOCAL point (TreeStream::trunksNear) -- set by the app
         std::function<void(const Vec3 &c, float reach, std::vector<Solid> *out)> solidsNear;
+        // ...and the BUSHES AND MUSHROOMS round it (TreeStream::shrubsNear, toolOnly) -- every body's window holds them
+        // too, voxel for voxel (user 2026-10-19: "the chunking system should be the same across the game")
+        std::function<void(const Vec3 &c, float reach, std::vector<Solid> *out)> plantsNear;
     } streamTrees;
     // -- THE STREAMED TREES ARE IN EVERY BODY'S WINDOW (user 2026-10-11: "the chunk when taken out by the
     //    axe, it then falls through the tree. give the chunk a hitbox in relation to the tree. this should
@@ -7778,7 +7832,10 @@ class World {
     // trees in the window too -- a worked tree as its OWN carved voxels (exact, so a chip born in its bite
     // is not inside it, and the top lands on its cut face and hinges on its edge), an untouched one as its
     // trunk column (v1.6's "what stops a falling log is another trunk"). Leaves hold nothing up.
-    void streamSolidsNear(const Vec3 &c, float reach, std::vector<Solid> *out);
+    // plants: the bushes and mushrooms as well (a body's world); the swing's own world adds them itself
+    void streamSolidsNear(const Vec3 &c, float reach, std::vector<Solid> *out, bool plants = true);
+    // an UNTOUCHED small streamed solid (a boulder, a bush, a mushroom) given its kind's pristine voxels, kept once a kind
+    void pristineStreamSolid(Solid &so);
     void appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &hi);
     std::unordered_map<int, ModelTemplate> streamTemplates_;   // by kind: the pristine model (fellStreamTree)
     // by kind: an UNTOUCHED boulder's own voxels, for the bodies' windows (decorateStreamSolid) -- the drawn
@@ -7840,6 +7897,21 @@ class World {
         // when hitting the big trees with the axe") -- ~19 ms for a 26 m pine's 3.4 M-voxel box. The
         // collider is the volume and changes on the blow; the drawing follows a frame or two later.
         std::future<VoxMesh> meshF;
+        // ...AND A PLANT'S SWAY KIT, CUT FROM IT ON THE SAME WORKER (streamTrees.plantKit): the kind's boxes, the meshes
+        // of the carved voxels in each (base first), and the models they are drawn with
+        // ONLY WHAT A BITE CHANGED IS MESHED AGAIN (trees too, user 2026-10-19: "fix the trees too"): each kit part is
+        // compared with the voxels it had at the last kit (kitPrev -- the kind's pristine ones first), and an untouched
+        // one keeps the kind's own model (kitOwn false) or its last mesh -- an axe on a trunk remeshes the base alone
+        bool kitAsked = false;
+        std::vector<std::array<int, 4>> kitSrc;
+        struct KitMesh {
+            bool changed = false;
+            VoxMesh mesh;
+        };
+        std::future<std::vector<KitMesh>> kitF;
+        std::vector<int> kitModel;
+        std::vector<char> kitOwn;   // kitModel[i] is ours (cloneFlyerMesh), not the kind's
+        VoxAsset kitPrev;
         bool remeshAgain = false;   // edited while a mesh was on the worker: one more when it lands
         bool goneAfter = false;     // the stump meshed to nothing: the tree leaves when it lands
         // ...AND, ONCE FELLED, WHERE ITS STUMP STANDS -- the tilt reads it (buildTiltStump)
@@ -9802,8 +9874,8 @@ class World {
     int switchModel_[2] = {-1, -1};
     int meatTexModel_ = -1;   // the meat's shades, one voxel each, kept (meatShades)
     int webSilkModel_ = -1;   // the spider web's model (setWebSilkModel)
-    int voxKindModel_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // the voxel memory's one voxel a kind
-    int voxKindSquare_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};  // ...and its 3 x 3 square, one deep (a placed cell)
+    int voxKindModel_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // the voxel memory's one voxel a kind
+    int voxKindSquare_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};  // ...and its 3 x 3 square, one deep (a placed cell)
     uint64_t voxMem_[kVoxKinds] = {};                              // see voxMem
     int switchSx_[2] = {}, switchSy_[2] = {}, switchSz_[2] = {};
     Blas stageBlas_;
@@ -10393,6 +10465,13 @@ class World {
         Vec3 pos{0, 0, 0};
         float quat[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     };
+
+    // felledCrush's poses of each body (pos, quat, the clock when taken): an OLDER one at least kCrushSpanS behind the
+    // newer, so the speed is measured over a span the fixed physics step cannot zero (a frame on which the body did not
+    // step read 0 m/s against last frame's pose) -- and whose they were (bornMs; -1 none)
+    std::vector<std::array<float, 8>> crushOld_, crushNew_;
+    std::vector<double> crushPrevBorn_;
+    float crushClock_ = 0.0f;
 
     struct Damaged {
         std::vector<uint8_t> vol;

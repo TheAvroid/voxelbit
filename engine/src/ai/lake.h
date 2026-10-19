@@ -1858,6 +1858,18 @@ class LakeLife {
     // and at its jaws bites kSharkBite (one heart) once every kSharkBiteCool s. The damage this tick,
     // taken by the app (vitals) -- 0 most ticks.
     int biteThisTick() const { return bite_; }
+    // A TEST'S SHARK (/sharkhere, 2026-10-18 -- the circling): the first live one put at (x, y, z), its hunt reset
+    // where a live fish swims (the /dive test -- a sure spot under the water)
+    bool fishAt(float *x, float *y, float *z) const { for (const Fish &f : fish_) if (f.live && f.species != 19) { *x = f.x, *y = f.y, *z = f.z; return true; } return false; }
+    bool pullShark(float x, float y, float z) {
+        for (Fish &f : fish_)
+            if (f.live && f.species == 19) {
+                f.x = x, f.y = y, f.z = z;
+                f.hunting = false, f.circleUntil = -1.0f;
+                return true;
+            }
+        return false;
+    }
     // (user 2026-10-18: "have the shark go 2x slower when its chasing the player. its too fast. just make it go as
     // fast as the walking shark. also increase the circle swimming hunting radius of the shark by 2x"): the charge
     // is its own cruise now -- kFishCruise 2.2 x the shark's fishSpeedMul 1.2 = 2.64 m/s (was the cats' 9.8) --
@@ -1866,6 +1878,10 @@ class LakeLife {
     static constexpr float kSharkHuntM = 50.0f, kSharkLoseM = 64.0f,
                            kSharkChargeMps = kFishCruise * 1.2f * 1.25f;   // fishSpeedMul(19) x 1.25
     static constexpr float kSharkJawsM = 1.8f, kSharkBiteCool = 1.0f;
+    // IT CIRCLES BEFORE IT STRIKES (user 2026-10-18: "can you have the shark circle the player before attacking"): it
+    // spirals in to a ring kSharkCircleM round you, goes round for kSharkCircleSec, then charges straight in; after a
+    // bite it peels back out to the ring and goes round kSharkReCircleSec before the next pass. Only a charge bites.
+    static constexpr float kSharkCircleM = 6.0f, kSharkCircleSec = 7.0f, kSharkReCircleSec = 4.0f;
     static constexpr int kSharkBite = 2;
 
     // -----------------------------------------------------------------------
@@ -1955,6 +1971,8 @@ class LakeLife {
         float senseAt = 0, holdAt = 0, fleeAt = 0;
         bool hunting = false;    // the shark, after you -- see kSharkHuntM
         float biteAt = 0.0f;     // ...and when it may bite again
+        float circleUntil = -1.0f;   // ...circling you until then, then the charge (-1: not on its ring yet) -- kSharkCircleM
+        float circleDir = 1.0f;      // ...which way round
         float smTh = 0.0f;        // the heading the SCHOOL sees -- see stepFish
         float schoolErr = 0.0f;   // metres off station -- see kSchoolCloseRate
         float schoolSpd = kFishCruise;   // ...and what the station controller asked for

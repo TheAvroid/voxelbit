@@ -337,6 +337,47 @@ bool World::flyerBodyMid(int slot, Vec3 *out) const {
     return true;
 }
 
+int World::flyerBoxCount(int slot, const Vec3 &lo, const Vec3 &hi, int cap) const {
+    float m[9], t[3];
+    if (!flyerTransform(slot, m, t)) return 0;
+    int mi = -1;
+    float l[3];
+    // the box's eight corners in the model's grid: the cells it can reach
+    float a[3] = {1e30f, 1e30f, 1e30f}, b[3] = {-1e30f, -1e30f, -1e30f};
+    for (int k = 0; k < 8; ++k) {
+        const Vec3 p((k & 1) ? hi.x : lo.x, (k & 2) ? hi.y : lo.y, (k & 4) ? hi.z : lo.z);
+        if (!flyerLocalVox(slot, p, l, &mi)) return 0;
+        for (int c = 0; c < 3; ++c) a[c] = std::min(a[c], l[c]), b[c] = std::max(b[c], l[c]);
+    }
+    const HeldModel &fm = flyers_[size_t(mi)];
+    const int n[3] = {fm.sx, fm.sy, fm.sz};
+    int i0[3], i1[3];
+    for (int c = 0; c < 3; ++c) {
+        i0[c] = std::max(0, int(floorf(a[c])) - 1);
+        i1[c] = std::min(n[c] - 1, int(floorf(b[c])) + 1);
+        if (i0[c] > i1[c]) return 0;
+    }
+    // a voxel's drawn edge, in metres (the instance can be scaled -- a fade-in is drawn small)
+    const float cs[3] = {std::sqrt(m[0] * m[0] + m[3] * m[3] + m[6] * m[6]), std::sqrt(m[1] * m[1] + m[4] * m[4] + m[7] * m[7]),
+                         std::sqrt(m[2] * m[2] + m[5] * m[5] + m[8] * m[8])};
+    const float half = 0.5f * VOXEL_M * (cs[0] + cs[1] + cs[2]) / 3.0f;
+    const size_t sx = size_t(n[0]), sxz = size_t(n[0]) * size_t(n[2]);
+    int count = 0;
+    for (int y = i0[1]; y <= i1[1]; ++y)
+        for (int z = i0[2]; z <= i1[2]; ++z)
+            for (int x = i0[0]; x <= i1[0]; ++x) {
+                if (fm.vol[size_t(x) + size_t(z) * sx + size_t(y) * sxz] == 0) continue;
+                const float px = (float(x) + 0.5f) * VOXEL_M, py = (float(y) + 0.5f) * VOXEL_M, pz = (float(z) + 0.5f) * VOXEL_M;
+                const float wx = m[0] * px + m[1] * py + m[2] * pz + t[0];
+                const float wy = m[3] * px + m[4] * py + m[5] * pz + t[1];
+                const float wz = m[6] * px + m[7] * py + m[8] * pz + t[2];
+                if (wx + half > lo.x && wx - half < hi.x && wy + half > lo.y && wy - half < hi.y && wz + half > lo.z &&
+                    wz - half < hi.z && ++count >= cap)
+                    return count;
+            }
+    return count;
+}
+
 float World::flyerBodyDist(int slot, const Vec3 &p, float maxM) const {
     int mi = -1;
     float l[3];

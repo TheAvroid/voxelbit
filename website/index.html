@@ -50,7 +50,7 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
-  background: #05070a;   /* behind the video, and before it loads */
+  background: #c4c4c4;   /* the snap's own grey, so nothing flashes before it paints (2026-10-19) */
 }
 
 body {
@@ -110,20 +110,27 @@ body.freecur, body.freecur * { cursor: none !important; }
 
 /* ---- the cover ---------------------------------------------------------- */
 
+/* THE SNAP, NOT THE VIDEO (user 2026-10-19: "take my snap photo on the desktop and make the website home screen
+   that. remove the white pixel effects"): home.png is the 2048x1152 MagicaVoxel render (the apple) from the
+   desktop. Its backdrop is one flat grey, #c4c4c4 (sampled: 196 at the top, 195 below), so the cover is that grey
+   too -- object-fit: contain then shows the whole picture at any window shape, and the bars it leaves blend into
+   it instead of cropping the apple. The video (cover.mp4) and the game's hurt pixels are off the page; the
+   file is still in the folder. */
 .cover {
   position: fixed;
   inset: 0;
   overflow: hidden;
+  background: #c4c4c4;
 }
 
-.cover video {
+.cover img, .cover video {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  /* No poster (user): the first frames fall through to body's own near-black
-     rather than to a still. */
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 /* NO SCRIM (user 2026-10-17: "can you remove the darkness?" -- with the v1.7 cover). It was a radial well
@@ -292,13 +299,45 @@ h1 .tver {
   outline-offset: 3px;
 }
 
-/* the download -- the engine's own gold */
-.dl {
-  color: #241a05;
-  background: linear-gradient(180deg, #ffe9a6 0%, var(--gold) 46%, #e0a72e 100%);
-  box-shadow: 0 4.5px 15px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.55);
+/* THE BUY BUTTON, PREMIUM (user 2026-10-19: "create the buy button to have this premium feel to it. Try to copy this
+   image" -- a rose-gold "Subscribe" tile): a rounded rectangle, not a pill; champagne-to-rose metal lit from the top
+   left (a soft sheen over the gradient), a thin light rim, a little depth along its foot, and the word in a bold
+   deep violet sans. .btn.dl so it wins over .btn's pixel face; .btn.off below still greys it when the hardware check
+   says no. (Was: the engine's gold pill, px3 -- linear-gradient #ffe9a6 / --gold / #e0a72e.) */
+/* ...THEN GOLD, AT ITS OLD SIZE (user 2026-10-19: "make it gold, and make the button the same size as it was. make the
+   10% the same color as it was"): .btn's own px3 face, size and padding again, the word in the old #241a05 -- the
+   premium finish (sheen, rim, depth, the rounded corners) kept, on the engine's gold. */
+.btn.dl {
+  /* ...HUGGING THE WORD (user 2026-10-19: "the button needs to hug the text"): 10 px a side, the right one less the
+     2.25 px .btn's letter-spacing leaves after the last letter, so the word sits in the middle */
+  padding: 6px calc(7.75px + 2mm) 6px calc(10px + 2mm);   /* + 5 mm a side, then 3 mm back (user 2026-10-19: "come back 3mm on each side") */
+  border-radius: 999px;   /* a pill again (user 2026-10-19: "make it pill shapped") */
+  /* A RED GLASS PILL IN A GOLD FRAME (user 2026-10-19: "make a button like this" -- the red-and-gold bevel button):
+     the red is glossy -- lighter over the top half, a hard line across the middle where the gloss ends, deep at the
+     foot -- and the frame is a bevelled gold band (bright top, darker middle, lit again low down), thicker at the
+     bottom where the metal turns under. The word in gold on it, the red's shadow under it. */
+  color: #ffd86e;
+  text-shadow: 0 1px 0 #4a0303, 0 0 4px rgba(255, 200, 80, 0.25);
+  border: 3px solid transparent;
+  background:
+    linear-gradient(180deg, #ea3c45 0%, #d02b33 46%, #a30f14 52%, #8a0b0d 78%, #6c0707 100%) padding-box,
+    linear-gradient(180deg, #fbe7a1 0%, #e6bd4e 22%, #b8861b 50%, #d9ab3c 72%, #f6d98a 86%, #9c6c14 100%) border-box;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 190, 190, 0.45),
+    inset 0 -2px 4px rgba(40, 0, 0, 0.35),
+    0 2px 0 #9a6a14,
+    0 3px 0 #6f4a0c,
+    0 6px 14px rgba(0, 0, 0, 0.35);
 }
-.dl:hover { box-shadow: 0 7.5px 19.5px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.6); }
+.btn.dl:hover {
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 190, 190, 0.5),
+    inset 0 -2px 4px rgba(40, 0, 0, 0.35),
+    0 2px 0 #9a6a14,
+    0 3px 0 #6f4a0c,
+    0 9px 18px rgba(0, 0, 0, 0.4);
+}
 /* MAINTENANCE (2026-10-18): the same pill, greyed and dead -- nothing to click while the installer is rebuilt */
 .btn.off {
   color: #2a2f36;
@@ -442,6 +481,18 @@ h1 .tver {
 }
 .nv.bad::before,
 .nv.bad::after { display: none; }
+/* THE PURCHASER COUNT under the button (2026-10-19): the page's pixel face, a quiet grey that still reads on the
+   apple's light backdrop */
+.buyers {
+  margin: 0;
+  color: #6d737c;
+  font: clamp(6px, 0.75vw, 7.5px)/1.6 'px3', Consolas, monospace;
+  letter-spacing: 2px;
+  text-transform: lowercase;
+  user-select: none;
+}
+/* ...IN THE BUY BUTTON'S PLACE (2026-10-19): the refusal stands where the button did, under the apple */
+.nv.bad.deny { margin: 0; width: max-content; max-width: min(92vw, 600px); white-space: normal; }
 
 /* ---- the social row, under the nvidia line ------------------------------ */
 
@@ -463,6 +514,18 @@ h1 .tver {
      38% of a button and the row reads as loose dots. 30% of the badge holds
      the grouping at both ends of the range. */
   gap: clamp(9.5px, 0.95vw, 12px);
+}
+
+/* ...NOW AT THE BOTTOM OF THE SCREEN (user 2026-10-19: "put the social media buttons at the bottom of the screen
+   in the white section. keep the hovering waving effects").
+   Still a child of <main>, so the click-to-hide fade takes it with everything else; position: fixed lifts it out
+   of main's centred stack. The transform is on the ROW -- the badges' wave runs on their own translate/rotate
+   and is untouched. 50px keeps the bob clear of the watermark under it. */
+main .social {
+  position: fixed;
+  left: 50%;
+  bottom: 50px;
+  transform: translate(-50%, 50%);
 }
 
 /* THE SHARED BADGE. .dc keeps its name -- it is what the reduced-motion rule
@@ -601,6 +664,58 @@ h1 .tver {
   box-sizing: border-box;
 }
 
+/* ---- the top pair (2026-10-19) ------------------------------------------ */
+/*
+   (user, with a screenshot: "copy this to the top middle") -- a black "Download the game" pill and a pale grey
+   "Buy a key" pill, centred at the top of the screen. A plain sans, not px3: that is what the screenshot sets
+   them in. z-index over <main>, which covers the whole screen and would otherwise take their clicks.
+*/
+.top {
+  position: fixed;
+  /* CENTRED (same day: left side for a while, then "put the buttons in the middle") */
+  left: 50%;
+  top: 45px;
+  transform: translate(-50%, -50%);
+  z-index: 12;
+  display: flex;
+  gap: 10px;
+  white-space: nowrap;
+}
+.top a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  font: 500 14px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.16s ease, transform 0.16s ease;
+}
+.top a:active { transform: scale(0.97); }
+.top a:focus-visible { outline: 2px solid #111; outline-offset: 3px; }
+/* 18px (same day: "increase the icons by 50%", from 12). The icon's pixels land 1.5 screen px wide at this size,
+   so crispEdges snaps them to whole pixels rather than letting each step blur. */
+.top svg { width: 18px; height: 18px; flex: 0 0 auto; shape-rendering: crispEdges; }
+.top svg.dn { transform: rotate(90deg); }   /* the same chevron, pointing down for the download */
+.top .get { background: #111; color: #fff; }
+.top .get:hover { background: #2b2b2b; }
+.top .key { background: #f1f1f1; color: #111; }
+.top .key:hover { background: #e4e4e4; }
+/* the GPU check's no-sale state (see the hardware check at the bottom), on this pill too */
+.top .key.off { color: #9a9a9a; background: #f4f4f4; cursor: default; pointer-events: none; }
+
+/* ---- just the video (2026-10-19) ---------------------------------------- */
+/*
+   (user: "have the user left click the screen on empty space, and everything from the screen disappears except
+   the video being played") -- a click on nothing hides every word and button; a second click brings them back.
+   visibility rides the fade so the hidden buy button cannot be clicked or tabbed to, and the click that brings
+   the page back lands on the video, not on whatever button sat under the pointer.
+*/
+main, #copyr, .top { transition: opacity 0.35s ease, visibility 0.35s; }
+body.bare main, body.bare #copyr, body.bare .top { opacity: 0; visibility: hidden; }
+
 /* ---- short screens and phones ------------------------------------------- */
 
 @media (max-height: 560px) {
@@ -608,8 +723,33 @@ h1 .tver {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .btn, .dc, #curs i { transition: none; }
+  .btn, .dc, #curs i, main, #copyr, .top, .top a { transition: none; }
   .dc { animation: none; }
+}
+
+/* THE BUY SIGN ALONE (user 2026-10-19: "remove everything from the screen except the buy sign" -- the gold $10): the
+   wordmark, the socials, the copyright and the top pair hidden, not deleted -- delete this rule to bring them back.
+   The backdrop stays. */
+main h1, nav.social, #copyr, nav.top { display: none !important; }
+/* (the top bar's "Download the game" was shown again for a minute, then -- user 2026-10-19: "I dont want that button.
+    I just want grey text under the buy button that says: # copies sold") -- hidden with the rest */
+
+/* ...AND IT STANDS UNDER THE APPLE (user 2026-10-19: "move the buy sign under the apple properly"). The picture is
+   2048x1152, object-fit: contain, so it is drawn at --s CSS px a picture px, centred in the window; the apple
+   (measured: its coloured voxels x 952..1033, y 506..603) has its foot 27 px below the picture's middle and its own
+   middle 31.5 px left of it. The button hangs from that foot, a quarter of the apple's height under it (26 picture
+   px, never under 14 CSS px), centred on the apple -- at every window shape, since it rides the same scale. */
+:root { --s: min(100vw / 2048, 100vh / 1152); }
+main .row {
+  flex-direction: column;   /* (the button, the purchaser count under it) */
+  gap: 18px;                /* doubled (user 2026-10-19: "double the space between the grey text and the buy sign") */
+  position: fixed;
+  /* (the spinning apple, landing.mp4: turns about the picture's own middle, its lowest voxel 36 px under it --
+     measured over its 120 frames: x 964..1083, y 482..612) */
+  left: 50vw;
+  top: calc(50vh + 36 * var(--s) + max(14px, 26 * var(--s)));
+  transform: translateX(-50%);
+  margin: 0;
 }
 </style>
 </head>
@@ -619,25 +759,15 @@ h1 .tver {
 <div id="curs"><i class="h h1"></i><i class="h h2"></i><i class="v v1"></i><i class="v v2"></i></div>
 
 <div class="cover">
-  <!-- MUTED + PLAYSINLINE ARE NOT OPTIONAL: every browser blocks autoplay with
-       sound, and iOS takes an un-inlined video fullscreen. `loop` because the
-       cover is 15 s and a hero that stops is a hero that looks broken. -->
-  <video autoplay muted loop playsinline preload="auto">
-    <!-- ONE SOURCE. The HEVC master is gone and this is the H.264 encode
-         under its name, so there is nothing to fall back to and nothing that
-         needs a codecs string -- declaring hvc1 on an H.264 file makes a
-         browser skip the only source there is. -->
-    <!-- ?v=3: a fresh URL for Cloudflare. The 2026-10-01 upload was an HEVC
-         export again (54 Mbps, 211 MB) -- re-encoded to H.264 at 2560 wide,
-         8 Mbps, faststart, no audio; the cached copy of the old file would
-         otherwise go on being served under the plain name. -->
-    <!-- ?v=6, NOT 5: the live site's 10-08 fix already used ?v=5 for the old cover, and Cloudflare keeps it.
-         (2026-10-17, user: "take v1.7 on the desktop and make that the websites video background"): the
-         v1.7 trailer, 117.5 s -- re-encoded from the 2.4 GB HEVC 3820x1990/60 export to H.264 2560x1334, 30 fps,
-         crf 23 capped at 6 Mbps, faststart, no audio, no timecode track: 85 MB. The v1.6 cover is kept at
-         C:/voxelbit/source/website-covers/cover-v1.6.mp4. -->
-    <source src="cover.mp4?v=6" type="video/mp4">
-  </video>
+  <!-- (2026-10-19) the snap in place of the video -- see .cover. alt is empty: it is the backdrop, and the
+       wordmark over it already says what the page is. -->
+  <!-- (2026-10-19, user: "take all the frames located here: C:/voxelbit/website/apple stitch them together to make a
+       spinning apple and make that the background video for the landing page"; then the same from C:/voxelbit/website/landing:
+       landing.mp4, which replaced apple.mp4 the same afternoon): those 120 MagicaVoxel
+       frames at 30 fps -- a 4 s turn that loops -- H.264, faststart, no sound (ffmpeg -framerate 30 -i "snap... (%04d).png"
+       -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart -an). muted + playsinline are what let it
+       autoplay (phones included); home.png stands in as the poster until the first frame is up. -->
+  <video src="landing.mp4?v=1" poster="home.png?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true"></video>
 </div>
 
 <main>
@@ -678,7 +808,12 @@ h1 .tver {
          game asks). Same gold .dl class, so the button looks as before. -->
     <!-- (2026-10-18: briefly a straight "download" of voxelbit.exe?v=13 while the fixed installer was tested,
          then back to buying. Maintenance version, if ever needed: <span class="btn off" id="buy">down for maintenance</span>) -->
-    <a class="btn dl" href="buy.php" id="buy">buy $10</a>
+    <!-- (2026-10-19, user: "remove the buy sign and just have the $10") -- and "purchased" once this browser has
+         bought, see the script after the hardware check. -->
+    <a class="btn dl" href="buy.php" id="buy">$10</a>
+    <!-- THE PURCHASER COUNT (user 2026-10-19: "a live purchaser counter underneath the buy button in grey") -- filled
+         from count.php by the script at the bottom; hidden until it has a number -->
+    <p class="buyers" id="buyers" hidden></p>
 
   </div>
 
@@ -691,7 +826,11 @@ h1 .tver {
        higher'"). Same line, same grey, same drawn dashes: .nv styles it and
        its notes still hold -- the tail correction on the span is per LINE, not
        per word, so it is right for any text. -->
-  <p class="nv" id="req"><span>requires an nvidia 4000 series or higher</span></p>
+  <!-- HIDDEN, NOT DELETED (user 2026-10-19: "remove the rtx 4070 found text. dont display anymore text there"):
+       no line shows here in any state -- found, refused or unknown. The element stays because the hardware check
+       at the bottom keys off it (it returns early without #req, which would also drop the no-sale gate on the
+       buy buttons). -->
+  <p class="nv" id="req" hidden><span>requires an nvidia 4000 series or higher</span></p>
 
 <!-- The last item in the centred stack, under the nvidia line.
 
@@ -729,6 +868,18 @@ h1 .tver {
 </main>
 
 <div id="copyr"><span class="cmark">c</span>2026 voxelbit - all rights reserved</div>
+
+<!-- THE TOP PAIR (user 2026-10-19). The download is the same installer a buyer gets (?v= matches
+     vb-private/voxelbit-stripe.php -- bump both together); the game asks for a key on first run, so handing it out
+     here gives nothing away. "Buy a key" is the same checkout as the gold button. -->
+<nav class="top" aria-label="get voxelbit">
+  <!-- ONE ICON FOR BOTH (user: "use this one for both button ... just change the rotation for the other"): a pixel
+       chevron pointing right on "Buy a key", turned a quarter to point down on the download (.dn). -->
+  <a class="get" href="voxelbit.exe?v=13" download="voxelbit.exe">Download the game
+    <svg class="dn" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 13v-2h-2v2h2Zm-2-2V9h-2v2h2Zm0 4v-2h-2v2h2Zm-2-6V7h-2v2h2Zm0 8v-2h-2v2h2ZM10 7V5H8v2h2Zm0 12v-2H8v2h2Z"/></svg></a>
+  <a class="key" href="buy.php" id="buykey">Buy a key
+    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 13v-2h-2v2h2Zm-2-2V9h-2v2h2Zm0 4v-2h-2v2h2Zm-2-6V7h-2v2h2Zm0 8v-2h-2v2h2ZM10 7V5H8v2h2Zm0 12v-2H8v2h2Z"/></svg></a>
+</nav>
 
 
 <script>
@@ -884,6 +1035,26 @@ h1 .tver {
 
 <script>
 /* ---------------------------------------------------------------------------
+   CLICK ON NOTHING, SEE ONLY THE VIDEO (user 2026-10-19) -- see "just the video" in the styles.
+
+   EMPTY SPACE IS <main> ITSELF (it fills the screen above the cover) or the cover under it. A click on the
+   wordmark, the buy button, the requirement line or a social badge lands on THAT element instead, so those keep
+   doing what they did. While the page is bare <main> is hidden, so every click falls through to the cover and
+   brings it back. 'click' is the primary button only -- a right click still opens the browser's menu.
+--------------------------------------------------------------------------- */
+(function () {
+  var main = document.querySelector('main');
+  var cover = document.querySelector('.cover');
+  addEventListener('click', function (e) {
+    var t = e.target;
+    if (t !== main && t !== document.body && !(cover && cover.contains(t))) return;
+    document.body.classList.toggle('bare');
+  });
+})();
+</script>
+
+<script>
+/* ---------------------------------------------------------------------------
    WILL IT RUN HERE? (user 2026-10-17: "can you check their system before they buy the game that they have the
    right hardware")
 
@@ -943,23 +1114,33 @@ h1 .tver {
     return;
   }
 
-  // NO SALE: the red line (and an optional second line saying how to fix it), the buy button greyed out
+  // NO SALE -- AT THE CLICK, IN THE BUTTON'S PLACE (user 2026-10-19: "bring back the function of detecting their graphics
+  // card. if they try to click on the buy button, have it deny them like in the past and put the reason why in replace
+  // of the buy button"): the button looks as it always does; a press goes nowhere (no checkout) and the button is
+  // replaced by the red reason (and an optional second line saying how to fix it) -- the old .nv.bad line, where the
+  // button stood. (Before: the button greyed out at load, the reason in #req under it -- #req is hidden now.)
   function refuse(text, tipText) {
-    var line = req.querySelector('span');
-    line.textContent = text;
-    if (tipText) {
-      var tip = document.createElement('span');
-      tip.style.cssText = 'display:block;margin-top:6px';
-      tip.textContent = tipText;
-      line.appendChild(tip);
-    }
-    req.classList.add('bad');
-    var buy = document.getElementById('buy');
-    if (buy) {
-      buy.classList.add('off');
-      buy.removeAttribute('href');
-      buy.setAttribute('aria-disabled', 'true');
-    }
+    ['buy', 'buykey'].forEach(function (id) {   // the $10 button and the top pill (2026-10-19)
+      var buy = document.getElementById(id);
+      if (!buy) return;
+      buy.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var msg = document.createElement('p');
+        msg.className = 'nv bad deny';
+        msg.setAttribute('role', 'alert');
+        var line = document.createElement('span');
+        line.textContent = text;
+        if (tipText) {
+          var tip = document.createElement('span');
+          tip.style.cssText = 'display:block;margin-top:6px';
+          tip.textContent = tipText;
+          line.appendChild(tip);
+        }
+        msg.appendChild(line);
+        buy.replaceWith(msg);
+      });
+    });
   }
 
   // NOT A WINDOWS PC (user 2026-10-18: "apply the fix for phones"). Most visitors arrive from TikTok / Instagram on a
@@ -1014,6 +1195,55 @@ h1 .tver {
       // too, and the same Windows setting fixes it -- so the line no longer says only "gaming laptop")
       ? 'on a laptop, or is your monitor plugged into the motherboard? windows settings > system > display > graphics > your browser > high performance, then reload'
       : '');
+})();
+</script>
+
+<script>
+/* ---------------------------------------------------------------------------
+   "PURCHASED" ON THE GOLD BUTTON (user 2026-10-19: "when its bought, have the website say purchased in the gold
+   text").
+
+   thanks.php sets vb-purchased in this browser once Stripe has confirmed the payment and the key is shown; from
+   then on the $10 pill reads "purchased" and is a label, not a link. AFTER the hardware check on purpose: a buyer
+   whose browser cannot see their card would otherwise get a greyed button over a game they own.
+   PER BROWSER -- a buyer on another device or in a private window sees $10, and that is harmless: the key is
+   what matters and it was emailed. The top "Buy a key" pill is left alone (a second key is a fair thing to buy).
+--------------------------------------------------------------------------- */
+(function () {
+  var owned = false;
+  try { owned = localStorage.getItem('vb-purchased') === '1'; } catch (e) {}
+  var buy = document.getElementById('buy');
+  if (!owned || !buy) return;
+  buy.textContent = 'purchased';
+  buy.classList.remove('off');
+  buy.removeAttribute('href');
+  buy.removeAttribute('aria-disabled');
+  buy.style.cursor = 'default';
+  buy.style.pointerEvents = 'none';
+})();
+</script>
+
+<script>
+/* ---------------------------------------------------------------------------
+   THE PURCHASER COUNT, LIVE (user 2026-10-19: "can you place a live purchaser counter underneath the buy button in
+   grey?"). count.php answers {"count":N} -- Stripe's full-price, unrefunded payments (the owner's $1 test left out) -- and the line under the button says
+   "N copies sold", asked again every 30 s while the page is open (and at once when the tab is looked at again).
+   No answer (opened from a file, the server down): the line stays hidden. None sold yet: "0 copies sold".
+--------------------------------------------------------------------------- */
+(function () {
+  var el = document.getElementById('buyers');
+  if (!el || !window.fetch) return;
+  function ask() {
+    fetch('count.php', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      if (!j || typeof j.count !== 'number') return;   // no answer: nothing shown
+      var n = j.count;   // (0 too -- user 2026-10-19: "grey text under the buy button that says: # copies sold")
+      el.textContent = n + (n === 1 ? ' copy sold' : ' copies sold');
+      el.hidden = false;
+    }).catch(function () {});
+  }
+  ask();
+  setInterval(function () { if (!document.hidden) ask(); }, 30000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) ask(); });
 })();
 </script>
 

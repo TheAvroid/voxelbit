@@ -44,6 +44,8 @@ p { color: #b9c2cf; }
   <p><a class="btn" href="<?= vb_h($c['download_url']) ?>" download="voxelbit.exe">download voxelbit</a></p>
   <p>enter the key when the game asks for it.<?= $email !== '' ? ' we also emailed it to ' . vb_h($email) . '.' : '' ?></p>
   <p>keep it somewhere safe. questions or a refund: <?= vb_h($c['support_email']) ?></p>
+  <!-- (2026-10-19) the home page's $10 button reads "purchased" in this browser from now on -- see index.html -->
+  <script>try { localStorage.setItem('vb-purchased', '1'); } catch (e) {}</script>
 <?php else: ?>
   <h1>almost there</h1>
   <p>your payment has not gone through yet. if you were charged, refresh this page in a minute --

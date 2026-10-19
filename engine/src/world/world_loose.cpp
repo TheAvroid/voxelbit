@@ -159,6 +159,112 @@ bool World::debrisRay(const Vec3 &eye, const Vec3 &dir, float maxT, DebrisHit *o
     return any;
 }
 
+int World::felledCrush(const Vec3 &lo, const Vec3 &hi, float dt, Vec3 *point, float *speed, double *born) {
+    if (crushOld_.size() != size_t(kDebrisInstances)) {
+        crushOld_.assign(size_t(kDebrisInstances), std::array<float, 8>{});
+        crushNew_.assign(size_t(kDebrisInstances), std::array<float, 8>{});
+        crushPrevBorn_.assign(size_t(kDebrisInstances), -1.0);
+    }
+    static constexpr float kCrushSpanS = 1.0f / 30.0f;
+    crushClock_ += std::max(dt, 0.0f);
+    const Vec3 mid{0.5f * (lo.x + hi.x), 0.5f * (lo.y + hi.y), 0.5f * (lo.z + hi.z)};
+    const float boxR = 0.5f * std::sqrt((hi.x - lo.x) * (hi.x - lo.x) + (hi.y - lo.y) * (hi.y - lo.y) + (hi.z - lo.z) * (hi.z - lo.z));
+    int best = -1;
+    float bestV = -1.0f;
+    for (int i = 0; i < kDebrisInstances; ++i) {
+        const Debris &d = debris_[i];
+        if (!d.live || !d.felled || d.absorbing || d.vox.empty() || d.unseen) {
+            crushPrevBorn_[size_t(i)] = -1.0;
+            continue;
+        }
+        const std::array<float, 8> now = {d.pos.x, d.pos.y, d.pos.z, d.quat[0], d.quat[1], d.quat[2], d.quat[3], crushClock_};
+        const bool hadPrev = crushPrevBorn_[size_t(i)] == d.bornMs;
+        if (!hadPrev) crushOld_[size_t(i)] = crushNew_[size_t(i)] = now;
+        else if (crushClock_ - crushNew_[size_t(i)][7] >= kCrushSpanS) crushOld_[size_t(i)] = crushNew_[size_t(i)], crushNew_[size_t(i)] = now;
+        const std::array<float, 8> prev = crushOld_[size_t(i)];
+        crushPrevBorn_[size_t(i)] = d.bornMs;
+        // (the farthest its grid reaches from pos: a body nowhere near the box costs this and nothing else)
+        const float ext[3] = {float(d.vsx) * VOXEL_M, float(d.vsy) * VOXEL_M, float(d.vsz) * VOXEL_M};
+        const float o3[3] = {d.originOff.x, d.originOff.y, d.originOff.z};
+        float r2 = 0.0f;
+        for (int c = 0; c < 3; ++c) {
+            const float a = std::max(std::fabs(o3[c]), std::fabs(o3[c] + ext[c]));
+            r2 += a * a;
+        }
+        const float dx = mid.x - d.pos.x, dy = mid.y - d.pos.y, dz = mid.z - d.pos.z, rr = std::sqrt(r2) + boxR;
+        if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
+        float m[9];
+        quatMat3(d.quat, m);
+        // the box's corners in the body's grid (world into body is the transpose, then off the grid's corner)
+        float a[3] = {1e30f, 1e30f, 1e30f}, b[3] = {-1e30f, -1e30f, -1e30f};
+        for (int k = 0; k < 8; ++k) {
+            const float rx = ((k & 1) ? hi.x : lo.x) - d.pos.x, ry = ((k & 2) ? hi.y : lo.y) - d.pos.y,
+                        rz = ((k & 4) ? hi.z : lo.z) - d.pos.z;
+            const float l[3] = {(m[0] * rx + m[3] * ry + m[6] * rz - o3[0]) / VOXEL_M,
+                                (m[1] * rx + m[4] * ry + m[7] * rz - o3[1]) / VOXEL_M,
+                                (m[2] * rx + m[5] * ry + m[8] * rz - o3[2]) / VOXEL_M};
+            for (int c = 0; c < 3; ++c) a[c] = std::min(a[c], l[c]), b[c] = std::max(b[c], l[c]);
+        }
+        const int n[3] = {d.vsx, d.vsy, d.vsz};
+        int i0[3], i1[3];
+        bool empty = false;
+        for (int c = 0; c < 3; ++c) {
+            i0[c] = std::max(0, int(floorf(a[c])) - 1);
+            i1[c] = std::min(n[c] - 1, int(floorf(b[c])) + 1);
+            empty |= i0[c] > i1[c];
+        }
+        static const bool kCrushLog = std::getenv("V2_CRUSH_LOG") != nullptr;
+        if (kCrushLog) {
+            int solid = 0;
+            for (int y = std::max(0, i0[1]); y <= i1[1]; ++y)
+                for (int z = std::max(0, i0[2]); z <= i1[2]; ++z)
+                    for (int x = std::max(0, i0[0]); x <= i1[0]; ++x)
+                        if (x < d.vsx && y < d.vsy && z < d.vsz && d.vox[size_t(x) + size_t(z) * size_t(d.vsx) + size_t(y) * size_t(d.vsx) * size_t(d.vsz)])
+                            ++solid;
+            std::printf("    crush body %d: tilt %d phi %.2f, grid %dx%dx%d, box in grid x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f, %s, %d solid in range\n",
+                        i, d.tilt, double(d.tiltPhi), d.vsx, d.vsy, d.vsz, double(a[0]), double(b[0]), double(a[1]), double(b[1]),
+                        double(a[2]), double(b[2]), empty ? "OUTSIDE its grid" : "inside", solid);
+        }
+        if (empty) continue;
+        const float hv = 0.5f * VOXEL_M;
+        const size_t sx = size_t(d.vsx), sxz = size_t(d.vsx) * size_t(d.vsz);
+        bool hit = false;
+        Vec3 at{0, 0, 0}, loc{0, 0, 0};
+        for (int y = i0[1]; y <= i1[1] && !hit; ++y)
+            for (int z = i0[2]; z <= i1[2] && !hit; ++z)
+                for (int x = i0[0]; x <= i1[0]; ++x) {
+                    if (d.vox[size_t(x) + size_t(z) * sx + size_t(y) * sxz] == mat::AIR) continue;
+                    const float px = (float(x) + 0.5f) * VOXEL_M + o3[0], py = (float(y) + 0.5f) * VOXEL_M + o3[1],
+                                pz = (float(z) + 0.5f) * VOXEL_M + o3[2];
+                    const float wx = m[0] * px + m[1] * py + m[2] * pz + d.pos.x;
+                    const float wy = m[3] * px + m[4] * py + m[5] * pz + d.pos.y;
+                    const float wz = m[6] * px + m[7] * py + m[8] * pz + d.pos.z;
+                    if (wx + hv > lo.x && wx - hv < hi.x && wy + hv > lo.y && wy - hv < hi.y && wz + hv > lo.z && wz - hv < hi.z) {
+                        hit = true, at = Vec3{wx, wy, wz}, loc = Vec3{px, py, pz};
+                        break;
+                    }
+                }
+        if (!hit) continue;
+        // HOW FAST THAT WOOD MOVES: where the same point of the body stood last call
+        float v = 0.0f;
+        if (hadPrev && crushClock_ - prev[7] > 1e-4f) {
+            float pm[9];
+            quatMat3(&prev[3], pm);
+            const float qx = pm[0] * loc.x + pm[1] * loc.y + pm[2] * loc.z + prev[0];
+            const float qy = pm[3] * loc.x + pm[4] * loc.y + pm[5] * loc.z + prev[1];
+            const float qz = pm[6] * loc.x + pm[7] * loc.y + pm[8] * loc.z + prev[2];
+            v = std::sqrt((at.x - qx) * (at.x - qx) + (at.y - qy) * (at.y - qy) + (at.z - qz) * (at.z - qz)) / (crushClock_ - prev[7]);
+        }
+        if (v > bestV) {
+            bestV = v, best = i;
+            if (point) *point = at;
+            if (speed) *speed = v;
+            if (born) *born = d.bornMs;
+        }
+    }
+    return best;
+}
+
 bool World::carveDebris(Physics &ph, const DebrisHit &h, int radiusVox, double nowMs,
                      std::vector<uint8_t> *spoil, int *spoilN,
                      Vec3 *spoilAt, float *spoilYaw) {

@@ -967,6 +967,7 @@
     int wheatTool_ = -1, seedsTool_ = -1, steakTool_ = -1;
     int cookedSteakTool_ = -1;   // the raw steak cooked on a campfire (ui/app_room.cpp tickCampfires)
     int breadTool_ = -1;   // bread, made of wheat voxels on the E menu (user 2026-10-17) -- eaten like a steak
+    std::vector<std::pair<int, double>> crushedBy_;   // the felled trees (slot, bornMs) that already hurt you -- once each
     // [B] BUILD MODE (2026-10-04) -- see updateBuildHolo and the [B] / Enter /
     // Ctrl+Z keys in onKeyEvent. buildPlacement_ is where the house WOULD
     // stand this frame, the same Placement Enter puts down.

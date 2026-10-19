@@ -81,6 +81,13 @@ struct WalkWorld {
     // airborne body flies through these -- see Player::blockedAt. Null: every
     // voxel is a wall, which is what every caller that does not fill it gets.
     const uint8_t *foliage = nullptr;
+    // THE LIFE, TO THE PLAYER'S STEP ONLY (user 2026-10-19: "also give the life hitboxes too, again make them voxel
+    // accurate ... the boxes were too big/ were not huggin the life"): HOW MANY voxels of the animals, as drawn now,
+    // the upright box -- half-width w about (x, z), feetY to headY -- holds. A count and not a yes, so a step may be
+    // judged by whether it goes deeper (see moveAxis). Null (every other caller): no animals.
+    // See ForestApp::walkWorldWithLife and World::flyerBoxCount.
+    int (*lifeIn)(const void *ctx, float x, float z, float feetY, float headY, float w) = nullptr;
+    const void *lifeCtx = nullptr;
 };
 
 // ---------------------------------------------------------------------------
@@ -198,6 +205,7 @@ class Player {
     Vec3 pos{0.0f, 0.0f, 0.0f};
     float vy = 0.0f;
     bool onGround = false;
+    bool onTree_ = false;   // the floor under you is a tree's (its leaves walk on -- see moveAxis)
     bool fly = false;
     // THE WHEEL SETS THE FLIGHT SPEED (user 2026-09-29: "when I am flying, let
     // the scroll wheel adjust the speed of flight"). A multiplier on the x12
@@ -814,6 +822,25 @@ class Player {
                     steepTh = atanf(grade);
                     slideDx_ = sx, slideDz_ = sz;
                 }
+            } else if (onGround && onTree_ && !swimming_ && !dead) {
+                // ...AND THE SAME ON A TREE (user 2026-10-19: "it seems the player can climb right up the tree when in
+                // the tree. apply the slope effect to the trees as well to prevent the player from riding up it"): its
+                // boughs and needles are a floor now (groundInfo), and bough over bough a step apart was a stair to the
+                // top. The tilt of the TREE'S surface round the feet -- wood and leaves, up to kTreeProbeUpM over them,
+                // terrain beneath -- read as the ground's is, so a crown's flank or a climb up its boughs rides up a
+                // little and slides back, and a pine's steep tip sheds you.
+                const float L = kSteepProbeM, c = pos.y + kTreeProbeUpM;
+                const auto surf = [&](float x, float z) { return groundHeight(w, x, z, c, c); };
+                const float gx = (surf(pos.x + L, pos.z) - surf(pos.x - L, pos.z)) / (2.0f * L);
+                const float gz = (surf(pos.x, pos.z + L) - surf(pos.x, pos.z - L)) / (2.0f * L);
+                const float grade = sqrtf(gx * gx + gz * gz);
+                const float sx = grade > 1e-4f ? -gx / grade : 0.0f, sz = grade > 1e-4f ? -gz / grade : 0.0f;
+                const float fallAway = pos.y - surf(pos.x + sx * L, pos.z + sz * L);
+                if (grade > kSteepTan && fallAway > 0.5f * kSteepTan * L) {
+                    steep_ = true;
+                    steepTh = atanf(minf(grade, 20.0f));
+                    slideDx_ = sx, slideDz_ = sz;
+                }
             }
             // the walk's target, its uphill part cut to kSteepPush on a too-steep slope
             float tx = move.x * spd, tz = move.z * spd;
@@ -928,8 +955,12 @@ class Player {
                 // the jumping velocity/gravity to how it was") -- see above.
                 const float gK = expf(minf(fallT_ * fallRamp, 40.0f));
                 vy -= gravity * gK * dt;
+                // THE WHOLE DROP OF THIS STEP, NOT WHERE IT ENDED (user 2026-10-19, falling through a tree): the floor
+                // is asked from where the feet WERE, so a 10 cm bough crossed inside one step at speed is still met
+                const float wasY = pos.y;
                 pos.y += vy * dt;
-                const Ground g = groundInfo(w, pos.x, pos.z, pos.y + upMax());
+                const float reach = maxf(pos.y, wasY) + upMax();
+                const Ground g = groundInfo(w, pos.x, pos.z, reach, reach);   // (leaves and all: you land ON a tree)
                 if (pos.y <= g.y && vy <= 0.0f) {
                     pos.y = g.y;
                     if (g.bouncy) {
@@ -967,6 +998,7 @@ class Player {
                         fallTopY_ = pos.y;
                         vy = 0.0f;
                         onGround = true;
+                        onTree_ = g.solid >= 0 && !w.solids[g.solid].standable;
                         // The chain only survives while you keep finding
                         // mushrooms: touch real ground and it is spent.
                         bounceMul_ = 1.0f;
@@ -1032,7 +1064,10 @@ class Player {
     // nobody is standing there.
     static constexpr float kNoCeil = 1e30f;
 
-    Ground groundInfo(const WalkWorld &w, float x, float z, float ceilY = kNoCeil) const {
+    // leafCeilY: a tree's LEAVES are a floor too, up to this height (user 2026-10-19: "the player should be able to
+    // jump on trees instead of falling through them") -- the fall passes its whole reach, a step on a tree one voxel
+    // over the feet, a step anywhere else none (so a pine's skirt is never a stair). Default: never.
+    Ground groundInfo(const WalkWorld &w, float x, float z, float ceilY = kNoCeil, float leafCeilY = -1e30f) const {
         const float hw = halfWidth;
         Ground g;
         for (int c = 0; c < 4; ++c) {
@@ -1070,6 +1105,37 @@ class Player {
                 if (any && hit > g.y) {
                     g.y = hit;
                     g.bouncy = false;
+                }
+                continue;
+            }
+            // -- A TREE'S WOOD IS A FLOOR TOO (user 2026-10-19: "for some reason when I fall on a tree, I fall
+            //    right thought it, investigate and fix") ------------------------------------------------------------
+            // "Nothing stands on a trunk" skipped every tree here, so a fall onto a bough or a broken top found no
+            // floor in it and went on to the ground. Now its WOOD voxels are asked as the rock's are: the highest one
+            // at or below the feet plus a step (ceilY), never the top of the column -- a bough over your head is not
+            // your floor -- and the needles are fallen through to the wood under them. Only with a ceiling: a caller
+            // asking with none would be put on the crown.
+            if (!s.standable && s.vol && ceilY < kNoCeil) {
+                if (s.top <= g.y) continue;
+                float hit = -1e9f;
+                bool any = false;
+                for (int c = 0; c < 5; ++c) {
+                    const float sx = x + ((c == 4) ? 0.0f : ((c & 1) ? hw : -hw));
+                    const float sz = z + ((c == 4) ? 0.0f : ((c & 2) ? hw : -hw));
+                    float y = 0.0f;
+                    if (solidColumnTopBelow(s, sx, sz, ceilY, VOXEL_M, &y, w.foliage)) {
+                        hit = maxf(hit, y);
+                        any = true;
+                    }
+                    if (leafCeilY > -1e29f && solidColumnTopBelow(s, sx, sz, minf(ceilY, leafCeilY), VOXEL_M, &y)) {
+                        hit = maxf(hit, y);   // (the needles too, under their own ceiling)
+                        any = true;
+                    }
+                }
+                if (any && hit > g.y) {
+                    g.y = hit;
+                    g.bouncy = false;
+                    g.solid = i;
                 }
                 continue;
             }
@@ -1147,8 +1213,8 @@ class Player {
         return groundInfo(w, x, z, ceilY).y;
     }
 
-    float groundHeight(const WalkWorld &w, float x, float z, float ceilY = kNoCeil) const {
-        return groundInfo(w, x, z, ceilY).y;
+    float groundHeight(const WalkWorld &w, float x, float z, float ceilY = kNoCeil, float leafCeilY = -1e30f) const {
+        return groundInfo(w, x, z, ceilY, leafCeilY).y;
     }
 
     // True if the body at (x, z) is inside something that is a wall at every
@@ -1471,6 +1537,9 @@ private:
     static constexpr float kSlideMu = 0.7f, kSlideMaxV = 12.0f, kSlideStop = 6.0f;
     // How much of the walk's push UP a too-steep slope is kept: enough to ride up a little before the slide wins.
     static constexpr float kSteepPush = 0.3f;
+    // A tree's slope is read up to this far over the feet: a bough the next step up the climb is in it, the crown
+    // overhead mostly not (see the tree branch of the slide)
+    static constexpr float kTreeProbeUpM = 1.0f;
     static constexpr float kSteepNoPushDeg = 80.0f;   // ...and the slope at which none of it is left
     static constexpr float kSteepGrip = 3.0f;   // /s: how fast the walk's speed changes on it (ground grip is ~14)
     bool steepUp(const WalkWorld &w, int axis, float d) const {
@@ -1507,14 +1576,27 @@ private:
         const bool atBody = fly || !onGround;   // see blocked()
         const bool stuck = blockedAt(w, pos.x, pos.z, atBody);
         if (!stuck && blockedAt(w, next.x, next.z, atBody)) return;
+        // THE LIFE, BY DEPTH (user 2026-10-19: "I can still walk right through a bear for example, even though I get
+        // blocked slightly"): the `stuck` pass above let a body already in something walk on -- and an animal steps
+        // into you, or its pose swaps a leg into you, every few frames, after which the whole bear was air. So: a step
+        // that ends in no animal is free, and one that ends in one is taken only if it holds FEWER of its voxels than
+        // where you stand -- out of a bear, never into or through it. (ForestApp::pushOutOfLife moves you out.)
+        if (w.lifeIn) {
+            const float tall = eyeHeight();
+            const int then = w.lifeIn(w.lifeCtx, next.x, next.z, pos.y + 0.05f, pos.y + tall, halfWidth);
+            if (then > 0 && then >= w.lifeIn(w.lifeCtx, pos.x, pos.z, pos.y + 0.05f, pos.y + tall, halfWidth)) return;
+        }
 
         // THE BODY'S OWN HEIGHT GOES IN -- see groundInfo's ceilY. Without it the
         // "a wall, not a step" test below reads an overhang three metres over the
         // head as a surface it is being asked to climb, and refuses the move.
-        const float g = groundHeight(w, next.x, next.z, pos.y + upMax());
+        // (a tree's leaves: under you while you stand on one, a voxel's rise of them walked up -- see groundInfo)
+        const float leafCeil = pos.y + (onTree_ ? 0.11f : 0.01f);
+        const Ground gi = groundInfo(w, next.x, next.z, pos.y + upMax(), leafCeil);
+        const float g = gi.y;
 
         if (onGround) {
-            const float here = groundHeight(w, pos.x, pos.z, pos.y + upMax());
+            const float here = groundHeight(w, pos.x, pos.z, pos.y + upMax(), leafCeil);
             if (g > pos.y + upMax() && here <= pos.y + upMax()) return;  // a wall, not a step
             pos = next;
             if (g >= pos.y - stepDown) {
@@ -1531,6 +1613,7 @@ private:
                 // nothing that reads pos can tell the difference.
                 stepLag_ = clampf(stepLag_ + (pos.y - g), -stepDown, stepUp);
                 pos.y = g;
+                onTree_ = gi.solid >= 0 && !w.solids[gi.solid].standable;
             } else {
                 onGround = false;  // walked off a ledge; gravity takes it
             }

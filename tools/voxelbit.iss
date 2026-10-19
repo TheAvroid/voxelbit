@@ -158,14 +158,14 @@ Source: "..\dist\stage\data\*"; DestDir: "{app}\data"; \
 ; the player bought the game and stood over the void. Every way in (both
 ; icons and the post-install run) passes the same line. The .vbdem itself is
 ; not shipped -- its name is what the siblings are found off (package.py DEM).
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--player --loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Parameters: "--player --loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 ; WorkingDir IS {app} AND HAS TO BE. The engine writes screenshots and
 ; recordings relative to where it is started from.
-Filename: "{app}\{#AppExe}"; Parameters: "--loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"; \
+Filename: "{app}\{#AppExe}"; Parameters: "--player --loading-window --clip-dem ""{app}\data\engine\assets\dem\tahoe40.vbdem"" --no-dome --granite --forest-spawn"; WorkingDir: "{app}"; \
     Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
 
 [InstallDelete]

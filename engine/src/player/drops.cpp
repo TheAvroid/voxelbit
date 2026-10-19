@@ -259,7 +259,7 @@ int Drops::update(float dt, const WalkWorld &w, const Vec3 &player, const Vec3 &
             const float loY = minf(player.y, eye.y), hiY = maxf(player.y, eye.y);
             const Vec3 o = d.pos - Vec3(player.x, minf(hiY, maxf(loY, d.pos.y)), player.z);
             const bool inReach = lengthSq(o) < kPickupM * kPickupM;
-            if (d.leaveFirst && !inReach) d.leaveFirst = false;   // you walked away: armed
+            if (d.leaveFirst && (!inReach || d.age > kTossArmSec)) d.leaveFirst = false;   // walked away, or 1 s: armed
             if (inReach && !d.leaveFirst) {
                 d.taken = true;
                 d.fly = 0.0f;

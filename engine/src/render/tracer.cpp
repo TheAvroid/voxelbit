@@ -457,8 +457,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // the same flag the world's held instance is shown by (app_frame handDrawn): with
     // nothing in the hand the camera's MASK_HELD trace cannot find anything, so it is skipped
     // ...AND WHILE A 3D MENU IS UP (World::uiSlot: its pieces carry MASK_HELD so nothing in the world hides them)
-    p.heldOn = (heldShown_ || offHandOn || (world_ && world_->uiShown())) ? 1 : 0;
-    p.heldPrev0 = float4(heldPrev_[0], heldPrev_[1], heldPrev_[2], heldPrev_[9]);
+    p.heldOn = (heldShown_ || offHandOn || (world_ && world_->uiShown())) ? 1 : 0;    p.heldPrev0 = float4(heldPrev_[0], heldPrev_[1], heldPrev_[2], heldPrev_[9]);
     p.heldPrev1 = float4(heldPrev_[3], heldPrev_[4], heldPrev_[5], heldPrev_[10]);
     p.heldPrev2 = float4(heldPrev_[6], heldPrev_[7], heldPrev_[8], heldPrev_[11]);
     p.sky = world_->sky.gpu();
