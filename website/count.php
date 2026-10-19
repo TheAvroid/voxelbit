@@ -27,6 +27,26 @@ function vb_count_read(string $path): ?array {
 $cached = vb_count_read($cachePath);
 if ($cached && time() - (int)$cached['t'] < kPeriod) { echo json_encode(['count' => (int)$cached['n']]); exit; }
 
+// STALE: ANSWER AT ONCE, REFRESH AFTER (2026-10-19, user: "the 1 copy sold takes a second to load") -- the visitor
+// gets the last number now and the Stripe walk below runs after the reply has gone, so nobody waits on Stripe
+// (measured 2026-10-19: 5.6 s stale vs 0.2 s fresh). Only the very first count ever, with no cache yet, still waits.
+$finish = function_exists('fastcgi_finish_request') ? 'fastcgi_finish_request'
+        : (function_exists('litespeed_finish_request') ? 'litespeed_finish_request' : null);
+if ($cached) {
+    $out = json_encode(['count' => (int)$cached['n']]);
+    ignore_user_abort(true);
+    set_time_limit(120);
+    if ($finish) { echo $out; $finish(); }   // (anything echoed below now goes nowhere -- harmless)
+    else {   // mod_php: a sized reply flushed and closed does the same
+        header('Content-Length: ' . strlen($out));
+        header('Connection: close');
+        echo $out;
+        while (ob_get_level() > 0) ob_end_flush();
+        flush();
+        ob_start(function () { return ''; });   // swallow what the refresh below echoes
+    }
+}
+
 // one refresher at a time -- the others take the last number (or wait, the first time there is none)
 $lock = @fopen($cachePath . '.lock', 'c');
 if ($lock && !flock($lock, $cached ? (LOCK_EX | LOCK_NB) : LOCK_EX)) {

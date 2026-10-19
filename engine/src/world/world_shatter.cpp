@@ -641,6 +641,9 @@ void World::revealShatter(Physics &ph, double nowMs) {
         Debris &nb = debris_[slot];
         if (!nb.live || !nb.unseen) continue;
         nb.unseen = false;
+        if (par >= 0 && par < kDebrisInstances)   // (a watched tree's pieces carry its thud -- thudWatchTick)
+            for (ThudWatch &tw : thudWatch_)
+                if (tw.slot == par && tw.born == debris_[par].bornMs) tw.pieces.push_back(slot);
         // -- MOVED TO WHERE IT BELONGS ON *THIS* FRAME ------------------
         //
         // See the note above. The body is still out of the simulation here,

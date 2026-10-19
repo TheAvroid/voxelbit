@@ -159,6 +159,69 @@ bool World::debrisRay(const Vec3 &eye, const Vec3 &dir, float maxT, DebrisHit *o
     return any;
 }
 
+void World::thudWatchTick(float dt) {
+    static const bool kLog = std::getenv("V2_THUD_LOG") != nullptr;
+    for (size_t w = 0; w < thudWatch_.size();) {
+        ThudWatch &tw = thudWatch_[w];
+        tw.t += std::max(dt, 0.0f);
+        // WHERE IT IS: its pieces' middle once there are any, else its body's (the grid's middle, turned -- pos is a
+        // corner for a streamed tree)
+        Vec3 c{0, 0, 0};
+        int n = 0;
+        for (int s : tw.pieces)
+            if (debris_[s].live) c = c + debris_[s].pos, ++n;
+        const bool pieces = n > 0;
+        if (!pieces && tw.slot >= 0 && tw.slot < kDebrisInstances) {
+            {
+                const Debris &d = debris_[tw.slot];
+                if (!d.live || !d.felled || d.bornMs != tw.born) goto noBody;
+                float m[9];
+                quatMat3(d.quat, m);
+                const float lx = d.originOff.x + 0.5f * float(d.vsx) * VOXEL_M, ly = d.originOff.y + 0.5f * float(d.vsy) * VOXEL_M,
+                            lz = d.originOff.z + 0.5f * float(d.vsz) * VOXEL_M;
+                c = Vec3{d.pos.x + m[0] * lx + m[1] * ly + m[2] * lz, d.pos.y + m[3] * lx + m[4] * ly + m[5] * lz,
+                         d.pos.z + m[6] * lx + m[7] * ly + m[8] * lz};
+                n = 1;
+            }
+        noBody:;
+        }
+        const bool gone = n == 0 && (!tw.pieces.empty() || tw.t > 1.0f);   // (its pieces all gone, or it never was)
+        if (gone || tw.t > kThudGiveUpS) {
+            if (kLog) std::printf("  thudlog  %.0f m tree: no thud (%s after %.1f s)%c", double(tw.heightM), gone ? "gone" : "gave up", double(tw.t), 10);
+            thudWatch_.erase(thudWatch_.begin() + std::ptrdiff_t(w));
+            continue;
+        }
+        if (n == 0) { ++w; continue; }   // (between the body and its pieces)
+        if (pieces) c = Vec3{c.x / float(n), c.y / float(n), c.z / float(n)};
+        if (pieces != tw.onPieces) tw.onPieces = pieces, tw.hist.clear();   // (a different middle: start the samples again)
+        if (tw.y0 > 1e29f) tw.y0 = c.y;
+        const float fallen = tw.y0 - c.y;
+        tw.last = c;
+        tw.hist.push_back({tw.t, c.y});
+        while (tw.hist.size() > 2 && tw.t - tw.hist[1][0] >= kThudSpanS) tw.hist.erase(tw.hist.begin());
+        // ITS FALL SPEED over the last kThudSpanS -- not frame to frame: a frame the fixed physics step skipped would
+        // read 0 m/s, a stop that never happened
+        const float span = tw.t - tw.hist.front()[0];
+        if (span < kThudSpanS * 0.9f) { ++w; continue; }
+        const float down = (tw.hist.front()[1] - c.y) / span;
+        tw.peak = std::max(tw.peak, down);
+        if (kLog) std::printf("  thudlog  %.0f m tree %5.0f ms  %s  y %.2f (down %.2f)  falling %+.2f m/s (peak %.2f)%c",
+                              double(tw.heightM), double(tw.t) * 1000.0, pieces ? "pieces" : "body  ", double(c.y), double(fallen),
+                              double(down), double(tw.peak), 10);
+        if (tw.peak >= kThudMinV && down <= kThudDrop * tw.peak &&
+            fallen >= std::max(kThudFallMinM, kThudFallFrac * tw.heightM)) {
+            FellSound fs;
+            fs.at = c, fs.heightM = tw.heightM, fs.born = tw.born, fs.slot = tw.slot, fs.landed = true;
+            fellSounds_.push_back(fs);
+            if (kLog) std::printf("  thudlog  %.0f m tree (slot %d): THUD at %.0f ms (its middle down %.1f m, fell at %.2f m/s, now %.2f)%c",
+                                  double(tw.heightM), tw.slot, double(tw.t) * 1000.0, double(fallen), double(tw.peak), double(down), 10);
+            thudWatch_.erase(thudWatch_.begin() + std::ptrdiff_t(w));
+            continue;
+        }
+        ++w;
+    }
+}
+
 int World::felledCrush(const Vec3 &lo, const Vec3 &hi, float dt, Vec3 *point, float *speed, double *born) {
     if (crushOld_.size() != size_t(kDebrisInstances)) {
         crushOld_.assign(size_t(kDebrisInstances), std::array<float, 8>{});

@@ -8,7 +8,10 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include "platform/license.h"   // /vibe publish sends the bought key (licenseLoad)
 #include "world/world_wind.h"
+
+#include <nlohmann/json.hpp>
 
 #include <sstream>
 
@@ -32,7 +35,7 @@ std::vector<std::string> ForestApp::completions(const std::string &line) const {
         // does not accept what the parser accepts trains the user out of a
         // form that works.
         const bool slashed = tok.empty() || tok[0] == '/';
-        for (const char *v : {"tp", "where", "help"})
+        for (const char *v : {"tp", "where", "help", "mod", "vibe", "mods", "publish"})
             pool.push_back(slashed ? std::string("/") + v : std::string(v));
     } else {
         std::string verb = line.substr(0, line.find(' '));
@@ -89,7 +92,15 @@ std::string ForestApp::runCommand(std::string line) {
         while (!arg.empty() && arg.front() == ' ') arg.erase(arg.begin());
     }
     for (char &c : verb) c = char(tolower((unsigned char)c));
+    const std::string rawArg = arg;   // as typed: an API key and a player's words keep their case
     for (char &c : arg) c = char(tolower((unsigned char)c));
+
+    // PLAYER MODS (2026-10-19): /mod run <file> | stop [id] | list | error
+    if (verb == "mod") return modCommand(arg);
+    // ...and /vibe: the player's words -> Claude -> a mod, running (mods/vibeclient.h)
+    if (verb == "vibe") return vibeCommand(rawArg);
+    if (verb == "mods") return modsCommand(arg);   // the published mods: list | play <n> | stop
+    if (verb == "publish") return vibeCommand("publish");
 
     // /screenshot IS [6], typed -- the frame is written at the end of this
     // frame (tickScreenshot), game only, into the recordings folder.
@@ -2022,7 +2033,9 @@ std::string ForestApp::runCommand(std::string line) {
             maps += (maps.empty() ? "" : ", ") + m.name;
         return std::string("/tp x z  or  /tp x y z   goes to those coordinates\n"
                            "/tp <place|biome|water>   /where   "
-                           "ENTER runs and closes   ESC cancels\n") +
+                           "ENTER runs and closes   ESC cancels\n"
+                           "/vibe <what you want>   Claude makes a mod and it runs (/vibe help)\n"
+                           "/mods   play what other players made   /mod list | stop\n") +
                (maps.empty() ? std::string()
                              : "/tp <map> walks you into the arcade: " + maps + "\n") +
                "/tp <animal> takes you to the nearest one:\n" + lifeList("  ", 7) +
@@ -2031,7 +2044,399 @@ std::string ForestApp::runCommand(std::string line) {
                "\n/tp <fruit> takes you to the nearest one hanging:\n" +
                lifeList("  ", 7, true);
     }
+    // LAST, A MOD'S OWN VERB (vb.on_command) -- after every built-in, so a mod
+    // can add commands but never take one over
+    if (std::string modReply; mods_.command(verb, arg, &modReply)) return modReply;
     return std::string("unknown command '" + verb + "' -- try /help");
+}
+
+// ---------------------------------------------------------------------------
+// PLAYER MODS -- the ways into the game a Lua mod gets (mods/modhost.h)
+// ---------------------------------------------------------------------------
+void ForestApp::modsInit() {
+    if (modsReady_) return;
+    modsReady_ = true;
+    ModHooks &h = mods_.hooks;
+    h.say = [this](const std::string &s) {
+        parrotNote_ = s.substr(0, 160);
+        parrotNoteAtMs_ = simMs_;
+    };
+    h.log = [](const std::string &s) {
+        std::printf("%s\n", s.c_str());
+        std::fflush(stdout);
+    };
+    h.playerPos = [this](float *x, float *y, float *z) { *x = player_.pos.x, *y = player_.pos.y, *z = player_.pos.z; };
+    h.lookDir = [this](float *x, float *y, float *z) {
+        const Vec3 f = forward();
+        *x = f.x, *y = f.y, *z = f.z;
+    };
+    h.teleport = [this](float x, float z) {
+        if (std::isfinite(x) && std::isfinite(z)) teleportTo(x, z);
+    };
+    h.dig = [this](float x, float y, float z, int r) {
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return 0;
+        return int(world_.dig(Vec3(x, y, z), r));
+    };
+    // the drawn ground's top on the streamed map (anywhere it is loaded), else the walk's
+    h.groundY = [this](float x, float z) {
+        if (!std::isfinite(x) || !std::isfinite(z)) return 0.0f;
+        return clip_.ok ? clip_.topAt(x, z) : walkGroundM(walkWorld(), x, z);
+    };
+    h.getHour = [this] { return clock_.tday * 24.0f; };
+    h.setHour = [this](float hour) {
+        if (!std::isfinite(hour)) return;
+        const float f = std::fmod(hour, 24.0f) / 24.0f;
+        clock_.tday = f < 0.0f ? f + 1.0f : f;
+    };
+    // vb.cmd -- ONLY the console verbs that are game actions a player could
+    // take anyway. Never /mod (a mod starting mods), /restart, /world, the
+    // test and probe verbs, or anything that writes a file.
+    h.command = [this](const std::string &line) -> std::string {
+        std::string verb = line;
+        while (!verb.empty() && (verb.front() == ' ' || verb.front() == '/')) verb.erase(verb.begin());
+        verb = verb.substr(0, verb.find(' '));
+        for (char &c : verb) c = char(tolower((unsigned char)c));
+        static const char *const kAllowed[] = {"tp",    "where", "wind",    "campfire", "steakfire", "sharkhere", "layegg",
+                                               "hatch", "chickgrow", "grow", "sow",      "till",      "harvest",   "anim",
+                                               "view",  "shoot", "vitals", "mushregrow"};
+        for (const char *a : kAllowed)
+            if (verb == a) return runCommand(line);
+        return "vb.cmd: '" + verb + "' is not open to mods";
+    };
+}
+
+namespace {
+// %LOCALAPPDATA%\voxelbit\mods -- where a player's own mods live
+std::string modsDir() {
+    char buf[MAX_PATH] = {0};
+    const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return std::string();
+    return std::string(buf) + "\\voxelbit\\mods";
+}
+bool readText(const std::string &path, std::string *out) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    out->clear();
+    char chunk[4096];
+    for (size_t got; (got = std::fread(chunk, 1, sizeof chunk, f)) > 0;) {
+        out->append(chunk, got);
+        if (out->size() > (1u << 20)) break;   // a mod is a page of text, not a megabyte
+    }
+    std::fclose(f);
+    return true;
+}
+}   // namespace
+
+std::string ForestApp::modCommand(const std::string &arg) {
+    modsInit();
+    std::string sub = arg, rest;
+    if (const size_t sp = arg.find(' '); sp != std::string::npos) {
+        sub = arg.substr(0, sp);
+        rest = arg.substr(sp + 1);
+        while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+    }
+    if (sub == "run" && !rest.empty()) {
+        // the path as typed, then with .lua, then in the player's mods folder
+        const std::string dir = modsDir();
+        std::string src, used;
+        for (const std::string &p : {rest, rest + ".lua", dir + "\\" + rest, dir + "\\" + rest + ".lua"})
+            if (readText(p, &src)) {
+                used = p;
+                break;
+            }
+        if (used.empty()) return "mod: no file '" + rest + "' (looked in " + (dir.empty() ? "." : dir) + ")";
+        std::string name = used.substr(used.find_last_of("/\\") + 1);
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".lua") == 0) name.resize(name.size() - 4);
+        std::string err;
+        const int id = mods_.start(name, src, &err);
+        std::printf("[mod] run %s -> %s\n", used.c_str(), id ? ("id " + std::to_string(id)).c_str() : err.c_str());
+        std::fflush(stdout);
+        return id ? "mod " + name + " running (id " + std::to_string(id) + ")" : "mod " + name + " failed: " + err;
+    }
+    if (sub == "stop") {
+        if (rest.empty()) {
+            const size_t n = mods_.running();
+            mods_.stopAll();
+            return "mod: stopped " + std::to_string(n);
+        }
+        return mods_.stop(std::atoi(rest.c_str())) ? "mod " + rest + " stopped" : "mod: no running mod " + rest;
+    }
+    if (sub == "list") {
+        const std::string l = mods_.list();
+        return l.empty() ? "mod: none running" : l;
+    }
+    if (sub == "error") return mods_.lastError.empty() ? "mod: no errors" : mods_.lastErrorMod + ": " + mods_.lastError;
+    return "/mod run <file> | stop [id] | list | error";
+}
+
+// ---------------------------------------------------------------------------
+// /vibe -- see the note over vibe_ in app_console.inl
+// ---------------------------------------------------------------------------
+std::string ForestApp::vibeCommand(const std::string &rawArg) {
+    modsInit();
+    std::string sub = rawArg.substr(0, rawArg.find(' ')), rest;
+    if (const size_t sp = rawArg.find(' '); sp != std::string::npos) {
+        rest = rawArg.substr(sp + 1);
+        while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+    }
+    for (char &c : sub) c = char(tolower((unsigned char)c));
+    const bool busy = vibe_.state() == VibeClient::State::Busy;
+
+    if (sub.empty() || sub == "help")
+        return "/vibe <what you want> -- Claude writes a mod and it runs\n"
+               "/vibe new <...>   start a new mod instead of changing this one\n"
+               "/vibe fix   send Claude the error that stopped it\n"
+               "/vibe undo   back to the previous version\n"
+               "/vibe show | stop | model [id]\n"
+               "/vibe name <name>, then /vibe publish -- everyone can play it with /mods\n"
+               "/vibe key <your Anthropic API key>   (kept encrypted on this PC; only sent to Anthropic)";
+    if (sub == "key") {
+        // NEVER echo the key, in the reply or the log
+        if (rest.empty()) return vibeKeyLoad().empty() ? "vibe: no key -- /vibe key <your Anthropic API key>" : "vibe: a key is set";
+        if (rest == "clear") {
+            vibeKeyClear();
+            return "vibe: key removed";
+        }
+        if (rest.compare(0, 7, "sk-ant-") != 0 || rest.find(' ') != std::string::npos)
+            return "vibe: that does not look like an Anthropic API key (they start sk-ant-)";
+        return vibeKeySave(rest) ? "vibe: key saved, encrypted to this Windows user" : "vibe: could not save the key";
+    }
+    if (sub == "model") {
+        if (rest.empty()) return "vibe: model " + vibeModelLoad();
+        vibeModelSave(rest);
+        return "vibe: model " + rest;
+    }
+    if (sub == "stop") {
+        if (busy) {
+            vibe_.cancel();
+            return "vibe: cancelled";
+        }
+        if (vibeModId_ && mods_.stop(vibeModId_)) {
+            vibeModId_ = 0;
+            return "vibe: " + vibeTitle_ + " stopped";
+        }
+        return "vibe: nothing running";
+    }
+    if (sub == "show") {
+        if (vibeCode_.empty()) return "vibe: no mod yet";
+        std::printf("[vibe] ---- %s ----\n%s\n[vibe] ----\n", vibeTitle_.c_str(), vibeCode_.c_str());
+        std::fflush(stdout);
+        return "vibe: " + vibeTitle_ + " (" + std::to_string(vibeCode_.size()) + " chars, saved as " + vibeName_ + ".lua -- the code is in game.log)";
+    }
+    if (sub == "name") {
+        if (rest.empty()) {
+            const std::string h = vibeHandleLoad();
+            return h.empty() ? "vibe: no name yet -- /vibe name <3-20 letters, numbers, - or _>" : "vibe: you publish as " + h;
+        }
+        std::string h = rest;
+        for (char &c : h) c = char(tolower((unsigned char)c));
+        bool ok = h.size() >= 3 && h.size() <= 20;
+        for (char c : h) ok = ok && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_');
+        if (!ok) return "vibe: a name is 3-20 letters, numbers, - or _";
+        vibeHandleSave(h);
+        return "vibe: you publish as " + h;
+    }
+    if (sub == "publish") {
+        if (vibeCode_.empty()) return "vibe: no mod to publish -- make one with /vibe <what you want>";
+        const std::string handle = vibeHandleLoad();
+        if (handle.empty()) return "vibe: pick the name others will see first -- /vibe name <name>";
+        std::string license;
+        long long goodAt = 0;
+        if (!licenseLoad(&license, &goodAt) || license.empty()) return "vibe: publishing needs the licence key you bought the game with";
+        if (net_.busy()) return "vibe: still sending the last one";
+        const std::string code = vibeCode_, title = vibeTitle_, prompt = vibePrompts_;
+        net_.start("publish", [license, handle, title, prompt, code] {
+            NetJob::Out o;
+            std::string id, err;
+            o.ok = modsPublish(license, handle, title, prompt, code, &id, &err);
+            o.text = o.ok ? id : err;
+            return o;
+        });
+        return "vibe: publishing " + title + " as " + handle + "...";
+    }
+    if (sub == "undo") {
+        if (vibePrev_.empty()) return "vibe: nothing to go back to";
+        std::swap(vibeCode_, vibePrev_);
+        return vibeRun(vibeCode_, vibeTitle_);
+    }
+    if (busy) return "vibe: Claude is still writing (" + std::to_string(int(vibe_.secondsSoFar())) + " s) -- /vibe stop to cancel";
+
+    VibeClient::Ask ask;
+    ask.apiKey = vibeKeyLoad();
+    if (ask.apiKey.empty()) return "vibe: first set your Anthropic API key -- /vibe key sk-ant-...  (console.anthropic.com)";
+    ask.model = vibeModelLoad();
+    if (sub == "fix") {
+        if (vibeCode_.empty()) return "vibe: no mod to fix";
+        ask.currentCode = vibeCode_;
+        ask.lastError = mods_.lastErrorMod == vibeName_ ? mods_.lastError : std::string();
+        if (ask.lastError.empty()) return "vibe: " + vibeTitle_ + " has not stopped with an error";
+        ask.prompt = rest.empty() ? "Fix the error." : rest;
+    } else if (sub == "new") {
+        if (rest.empty()) return "/vibe new <what you want>";
+        ask.prompt = rest;
+        vibePrompts_.clear();
+    } else {
+        ask.currentCode = vibeCode_;   // keep shaping the same mod
+        ask.prompt = rawArg;
+        if (vibeCode_.empty()) vibePrompts_.clear();
+    }
+    if (sub != "fix") vibePrompts_ += (vibePrompts_.empty() ? "" : " / ") + ask.prompt;
+    vibe_.start(ask);
+    vibeToldAtMs_ = -1e12;
+    return std::string("vibe: asking Claude (") + ask.model + ")...";
+}
+
+std::string ForestApp::vibeRun(const std::string &code, const std::string &title) {
+    if (vibeModId_) mods_.stop(vibeModId_);
+    vibeModId_ = 0;
+    vibeTitle_ = title;
+    // a file name from the title, so /mod run <name> brings it back later
+    vibeName_.clear();
+    for (char c : title) {
+        if (std::isalnum((unsigned char)c)) vibeName_ += char(tolower((unsigned char)c));
+        else if (!vibeName_.empty() && vibeName_.back() != '-') vibeName_ += '-';
+        if (vibeName_.size() >= 40) break;
+    }
+    while (!vibeName_.empty() && vibeName_.back() == '-') vibeName_.pop_back();
+    if (vibeName_.empty()) vibeName_ = "vibe";
+    const std::string dir = vibeDataDir() + "\\mods";
+    CreateDirectoryA(dir.c_str(), nullptr);
+    if (FILE *f = std::fopen((dir + "\\" + vibeName_ + ".lua").c_str(), "wb")) {
+        std::fwrite(code.data(), 1, code.size(), f);
+        std::fclose(f);
+    }
+    std::string err;
+    vibeModId_ = mods_.start(vibeName_, code, &err);
+    std::printf("[vibe] %s -> %s\n", vibeName_.c_str(), vibeModId_ ? "running" : err.c_str());
+    std::fflush(stdout);
+    const std::string said = vibeModId_ ? title + " is running" : title + " failed: " + err + " -- /vibe fix";
+    if (!vibeModId_ || parrotNote_.empty() || simMs_ - parrotNoteAtMs_ > 100.0) {   // (the mod's own first vb.say wins)
+        parrotNote_ = said.substr(0, 160);
+        parrotNoteAtMs_ = simMs_;
+    }
+    return "vibe: " + said;
+}
+
+void ForestApp::vibePoll() {
+    const VibeClient::State s = vibe_.state();
+    if (s == VibeClient::State::Busy) {
+        if (simMs_ - vibeToldAtMs_ >= 1000.0) {   // the line lasts 2 s; refreshed each second it never drops
+            vibeToldAtMs_ = simMs_;
+            const size_t n = vibe_.charsSoFar();
+            parrotNote_ = "claude is writing your mod... " + std::to_string(int(vibe_.secondsSoFar())) + " s" +
+                          (n ? "  (" + std::to_string(n) + " chars)" : std::string());
+            parrotNoteAtMs_ = simMs_;
+        }
+        return;
+    }
+    VibeClient::Result r = vibe_.take();
+    if (s == VibeClient::State::Failed) {
+        parrotNote_ = ("vibe: " + r.error).substr(0, 160);
+        parrotNoteAtMs_ = simMs_;
+        consoleMsg_ = "vibe: " + r.error;
+        consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+        return;
+    }
+    if (!vibeCode_.empty()) vibePrev_ = vibeCode_;
+    vibeCode_ = r.code;
+    consoleMsg_ = vibeRun(r.code, r.title) + (r.note.empty() ? std::string() : "\n" + r.note.substr(0, 400));
+    consoleMsgUntil_ = nowSeconds() + 2.0 * kConsoleMsgHold;   // Claude's sentence names the mod's commands
+}
+
+// ---------------------------------------------------------------------------
+// /mods -- the published mods (the public repo; see mods/vibeclient.h)
+// ---------------------------------------------------------------------------
+std::string ForestApp::modsCommand(const std::string &arg) {
+    modsInit();
+    std::string sub = arg.substr(0, arg.find(' ')), rest;
+    if (const size_t sp = arg.find(' '); sp != std::string::npos) rest = arg.substr(sp + 1);
+    if (sub == "stop") {
+        size_t n = 0;
+        for (int id : playedMods_) n += mods_.stop(id) ? 1 : 0;
+        playedMods_.clear();
+        return "mods: stopped " + std::to_string(n);
+    }
+    if (net_.busy()) return "mods: still waiting on the network";
+    if (sub == "play" && !rest.empty()) {
+        // ALWAYS with a fresh list: a mod taken down since the last /mods must not run
+        modsPlayWant_ = rest;
+        const std::string want = rest;
+        net_.start("play", [want] {
+            NetJob::Out o;
+            std::vector<ModListing> list;
+            std::string err;
+            if (!modsFetchIndex(&list, &err)) return o.text = err, o;
+            const ModListing *m = nullptr;
+            const int n = std::atoi(want.c_str());
+            if (n >= 1 && size_t(n) <= list.size() && want.find('/') == std::string::npos) m = &list[size_t(n) - 1];
+            for (const ModListing &l : list)
+                if (!m && l.id == want) m = &l;
+            if (!m) return o.text = "no mod '" + want + "' in the list -- /mods to see it", o;
+            std::string code;
+            if (!modsFetchSource(*m, &code, &err)) return o.text = err, o;
+            // header line, then the source: "id\ttitle\tauthor\n<code>"
+            o.ok = true;
+            o.text = m->id + "\t" + m->title + "\t" + m->author + "\n" + code;
+            return o;
+        });
+        return "mods: fetching " + rest + "...";
+    }
+    if (sub.empty() || sub == "list") {
+        net_.start("list", [] {
+            NetJob::Out o;
+            std::vector<ModListing> list;
+            std::string err;
+            if (!modsFetchIndex(&list, &err)) return o.text = err, o;
+            nlohmann::json j = nlohmann::json::array();
+            for (const ModListing &l : list) j.push_back({l.id, l.title, l.author, l.sha});
+            o.ok = true;
+            o.text = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+            return o;
+        });
+        return "mods: fetching the list...";
+    }
+    return "/mods  list the published mods | /mods play <n or handle/name> | /mods stop";
+}
+
+void ForestApp::netPoll() {
+    NetJob::Out o = net_.take();
+    std::string say;
+    if (!o.ok) {
+        say = (o.tag == "publish" ? "publish: " : "mods: ") + o.text;
+    } else if (o.tag == "publish") {
+        say = "published " + o.text + " -- anyone can play it: /mods play " + o.text;
+    } else if (o.tag == "list") {
+        nlohmann::json j = nlohmann::json::parse(o.text, nullptr, false);
+        modsIndex_.clear();
+        std::string lines;
+        if (j.is_array())
+            for (const auto &e : j) {
+                if (!e.is_array() || e.size() < 4) continue;
+                modsIndex_.push_back({e[0].get<std::string>(), e[1].get<std::string>(), e[2].get<std::string>(), e[3].get<std::string>(), ""});
+                if (modsIndex_.size() <= 15)
+                    lines += std::to_string(modsIndex_.size()) + "  " + modsIndex_.back().title + "  by " + modsIndex_.back().author + "\n";
+            }
+        say = modsIndex_.empty() ? "mods: none published yet" : lines + "/mods play <n>";
+        std::printf("[mods] %zu in the list\n%s", modsIndex_.size(), lines.c_str());
+        std::fflush(stdout);
+    } else if (o.tag == "play") {
+        const size_t nl = o.text.find('\n');
+        const std::string head = o.text.substr(0, nl), code = nl == std::string::npos ? std::string() : o.text.substr(nl + 1);
+        const size_t t1 = head.find('\t'), t2 = head.find('\t', t1 + 1);
+        const std::string id = head.substr(0, t1), title = head.substr(t1 + 1, t2 - t1 - 1), author = head.substr(t2 + 1);
+        std::string err;
+        const int mid = mods_.start(id.substr(id.find('/') + 1), code, &err);
+        if (mid) playedMods_.push_back(mid);
+        say = mid ? title + " by " + author + " is running" : title + " failed: " + err;
+        std::printf("[mods] play %s -> %s\n", id.c_str(), mid ? "running" : err.c_str());
+        std::fflush(stdout);
+    }
+    std::printf("[%s] %s\n", o.tag.c_str(), say.substr(0, say.find('\n')).c_str());
+    std::fflush(stdout);
+    parrotNote_ = say.substr(0, say.find('\n')).substr(0, 160);
+    parrotNoteAtMs_ = simMs_;
+    consoleMsg_ = say;
+    consoleMsgUntil_ = nowSeconds() + 2.0 * kConsoleMsgHold;
 }
 
 }  // namespace v2

@@ -2064,6 +2064,11 @@ struct KitCut {
     VoxModel base;
     std::vector<VoxModel> pieces;
     std::vector<std::array<int, 3>> at;   // each piece's corner in the .vox (x, y, z)
+    // WHAT THE BASE KEEPS, as a rule (.vox axes): every voxel under z = rule[2], and every one within rule[3] of the
+    // trunk's axis (rule[0], rule[1]) all the way up (rule[3] < 0: no core). A carved copy is cut on the same rule
+    // (World::startStreamMesh) -- cut on the pieces' BOXES alone, the trunk inside a crown piece's box left the base
+    // and vanished (user 2026-10-19: "when hitting a tree with fist, the tree dissapears partly")
+    float rule[4] = {0.0f, 0.0f, 0.0f, -1.0f};
 };
 // plant: v1.6's PLANT kit (world_sway.cpp's cutKit for flowers and shrubs) -- the base is the
 // bottom quarter, no trunk core, and the rest in <= maxPieces blocks
@@ -2096,6 +2101,7 @@ KitCut cutKit(const VoxModel &m, int maxPieces, bool plant = false, bool web = f
     double coreR = std::sqrt(double(trunk) / 3.14159265) + 1.5;
     if (plant) zc = std::max(1, sz / 4), coreR = -1.0;
     if (web) zc = 0, coreR = -1.0;
+    k.rule[0] = float(ax), k.rule[1] = float(ay), k.rule[2] = float(zc), k.rule[3] = float(coreR);
     auto inBase = [&](int x, int y, int z) {
         if (web) return x <= 0 || (x >= sx - 2 && z <= 1);
         const double dx = x - ax, dy = y - ay;
@@ -2246,6 +2252,7 @@ bool TreeStream::buildKitsStep(World &world, const std::vector<VoxModel> &src, c
         }
         if (ps.empty()) continue;
         kd.kitBase = base;
+        for (int r = 0; r < 4; ++r) kd.kitRule[r] = cut.rule[r];
         kd.pieces = std::move(ps);
         kitPieces_ += int(kd.pieces.size());
         ++kits;
@@ -4808,6 +4815,11 @@ void TreeStream::hookWorld(World &world) {
         if (kd.group == kRockGroup || kd.group == kWebGroup || kd.kitBase < 0 || kd.pieces.empty()) return false;
         kit->push_back({kd.kitBase, 0, 0, 0});
         for (const Kind::Piece &pc : kd.pieces) kit->push_back({pc.model, pc.ox, pc.oh, pc.oz});
+        return true;
+    };
+    world.streamTrees.plantKitRule = [this](int kind, float rule[4]) {
+        if (kind < 0 || kind >= int(kinds_.size()) || kinds_[size_t(kind)].kitBase < 0) return false;
+        for (int r = 0; r < 4; ++r) rule[r] = kinds_[size_t(kind)].kitRule[r];
         return true;
     };
     world.streamTrees.setKit = [this](int h, const std::vector<int> &models) {

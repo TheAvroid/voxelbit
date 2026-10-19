@@ -814,6 +814,19 @@ main .row {
     <!-- THE PURCHASER COUNT (user 2026-10-19: "a live purchaser counter underneath the buy button in grey") -- filled
          from count.php by the script at the bottom; hidden until it has a number -->
     <p class="buyers" id="buyers" hidden></p>
+    <!-- ...AT ONCE (user 2026-10-19: "the 1 copy sold takes a second to load"): the ask starts here, the moment the
+         line exists, not after the whole page's script -- and this browser's last-seen number shows meanwhile -->
+    <script>
+    (function () {
+      var el = document.getElementById('buyers');
+      window.vbShowCount = function (n) {
+        el.textContent = n + (n === 1 ? ' copy sold' : ' copies sold');
+        el.hidden = false;
+      };
+      try { var s = localStorage.getItem('vb-count'); if (s !== null && /^\d+$/.test(s)) vbShowCount(+s); } catch (e) {}
+      if (window.fetch) window.vbCountFirst = fetch('count.php', { cache: 'no-store' });
+    })();
+    </script>
 
   </div>
 
@@ -1234,11 +1247,14 @@ main .row {
   var el = document.getElementById('buyers');
   if (!el || !window.fetch) return;
   function ask() {
-    fetch('count.php', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+    // (the first ask was started under the button, see the script there)
+    var req = window.vbCountFirst || fetch('count.php', { cache: 'no-store' });
+    window.vbCountFirst = null;
+    req.then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
       if (!j || typeof j.count !== 'number') return;   // no answer: nothing shown
       var n = j.count;   // (0 too -- user 2026-10-19: "grey text under the buy button that says: # copies sold")
-      el.textContent = n + (n === 1 ? ' copy sold' : ' copies sold');
-      el.hidden = false;
+      window.vbShowCount(n);
+      try { localStorage.setItem('vb-count', String(n)); } catch (e) {}
     }).catch(function () {});
   }
   ask();

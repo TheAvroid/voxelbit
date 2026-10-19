@@ -114,6 +114,37 @@ class LifeVoices {
             c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
             if (c >= 0) beat_[beats_++] = c, ++n;
         }
+        // A TREE COMING DOWN (user 2026-10-19: "find a high quality tree cracking noises that indicate that a tree is
+        // falling"): Soundrangers' "Foley Elements Foliage" tree_falling_04 (Sonniss GDC 2018 bundle -- royalty-free, not
+        // to be redistributed as files; sound/nature is gitignored), cut in two: the first cracks into the big one, and
+        // the big one into the splintering -- loudness matched to -16 LUFS. treeFalls() plays one from the cut.
+        for (int k = 0; k < 2; ++k) {
+            char nm[40];
+            std::snprintf(nm, sizeof(nm), "nature/tree_crack_%d", k + 1);
+            const int c = sfx_.load(path(dir, nm), kCrackGain, 3, /*optional=*/true);
+            if (c >= 0) crack_[cracks_++] = c, ++n;
+        }
+        // ...A SMALL TREE'S, AND THE THUDS (user 2026-10-19: "I need more variation in the sounds ... sounds for smaller
+        // trees that fall. also I need a thud sound when the tree hits the ground") -- from the same Sonniss bundles
+        // (scratchpad treesfx.py): small cracks = Matt Script "You Me & Debris" wood break, BlueZone "Wood" creaking
+        // tree and crushing branches, Double Trouble "Wood Impacts" soft crack, the big take's first light cracks; big
+        // thuds = Baxter "IMPACT" deep thud under Red Libraries "Bodyfall" dirt and InspectorJ "Wooden Fence" thuds,
+        // the big take's crown settling after; small thuds = BlueZone log drop / InspectorJ knock over the dirt hit
+        for (int k = 0; k < kSmallCracks; ++k) {
+            char nm[48];
+            std::snprintf(nm, sizeof(nm), "nature/tree_crack_small_%d", k + 1);
+            const int c = sfx_.load(path(dir, nm), kCrackGain, 2, /*optional=*/true);
+            if (c >= 0) smallCrack_[smallCracks_++] = c, ++n;
+        }
+        for (int k = 0; k < 2; ++k) {
+            char nm[48];
+            std::snprintf(nm, sizeof(nm), "nature/tree_thud_%d", k + 1);
+            int c = sfx_.load(path(dir, nm), kThudGain, 2, /*optional=*/true);
+            if (c >= 0) thud_[thuds_++] = c, ++n;
+            std::snprintf(nm, sizeof(nm), "nature/tree_thud_small_%d", k + 1);
+            c = sfx_.load(path(dir, nm), kThudGain, 2, /*optional=*/true);
+            if (c >= 0) smallThud_[smallThuds_++] = c, ++n;
+        }
         crickets_.open(dev, dir + "/life/crickets.mp3", kCricketGain, /*palindrome=*/true);
         std::printf("  life     %d call(s) from the NPS sound gallery -- see sound/life/CREDITS.txt\n", n);
         return n > 0;
@@ -149,6 +180,31 @@ class LifeVoices {
         // from the animal, and WITH it as it comes at you -- see follow_
         const int id = sfx_.playAt(set[roarNext_ % count], 1.0f, p, kRoarRangeM, /*floor=*/0.25f);
         if (id) follow_.push_back({id, ape ? &kApeVoice : &kRoarVoice, at});
+    }
+    // A TREE STARTS TO FALL, from where it was cut -- the next take each time, heard to kCrackRangeM (a felled tree's
+    // crack carries; the level falls off with distance and turns with you, as the calls do -- see Sfx::playAt)
+    // A tree under kSmallTreeM is a small one: a lighter crack (and thud), heard less far. Returns the crack's voice,
+    // for treeLands to stop (0: none).
+    int treeFalls(const Vec3 &at, float heightM) {
+        const bool little = heightM < kSmallTreeM && smallCracks_ > 0;
+        const int count = little ? smallCracks_ : cracks_;
+        if (count == 0) return 0;
+        int &next = little ? smallCrackNext_ : crackNext_;
+        next = (next + 1) % count;
+        const float p[3] = {at.x, at.y, at.z};
+        return sfx_.playAt(little ? smallCrack_[next] : crack_[next], 1.0f, p, little ? kSmallRangeM : kCrackRangeM,
+                           /*floor=*/0.1f);
+    }
+    // ...AND IT MEETS THE GROUND: the crack stops (a quick fade, Sfx::stopLive), the thud from where the trunk lies
+    void treeLands(const Vec3 &at, float heightM, int crackVoice) {
+        if (crackVoice) sfx_.stopLive(crackVoice);
+        const bool little = heightM < kSmallTreeM && smallThuds_ > 0;
+        const int count = little ? smallThuds_ : thuds_;
+        if (count == 0) return;
+        int &next = little ? smallThudNext_ : thudNext_;
+        next = (next + 1) % count;
+        const float p[3] = {at.x, at.y, at.z};
+        sfx_.playAt(little ? smallThud_[next] : thud_[next], 1.0f, p, little ? kSmallRangeM : kCrackRangeM, /*floor=*/0.1f);
     }
     // THE SILVERBACK'S DISPLAY: the cupped hands on his chest -- the hollow
     // drumming carries a kilometre in a forest (Wikipedia), so a long range
@@ -294,6 +350,9 @@ class LifeVoices {
     static constexpr float kTickSec = 0.25f;
     static constexpr float kCricketGain = 0.35f;
     static constexpr float kRoarGain = 1.0f, kRoarRangeM = 140.0f, kBeatRangeM = 180.0f;
+    static constexpr float kCrackGain = 1.0f, kCrackRangeM = 160.0f;
+    static constexpr float kThudGain = 1.0f, kSmallRangeM = 110.0f, kSmallTreeM = 15.0f;
+    static constexpr int kSmallCracks = 4;
     static constexpr float kAmbientRangeM = 150.0f, kAmbientG = 1.1f;
     // How far a calling animal may have moved between two frames and still be
     // taken for the same one -- a charging bear is ~10 m/s, so this is ample.
@@ -306,6 +365,12 @@ class LifeVoices {
     std::vector<Follow> follow_;
     static inline const Voice kRoarVoice{{"bear", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
     int roar_[3] = {-1, -1, -1};
+    int crack_[2] = {-1, -1};
+    int cracks_ = 0, crackNext_ = 0;
+    int smallCrack_[kSmallCracks] = {-1, -1, -1, -1};
+    int smallCracks_ = 0, smallCrackNext_ = 0;
+    int thud_[2] = {-1, -1}, smallThud_[2] = {-1, -1};
+    int thuds_ = 0, thudNext_ = 0, smallThuds_ = 0, smallThudNext_ = 0;
     int roars_ = 0, roarNext_ = 0;
     static inline const Voice kApeVoice{{"silverback", "gorilla", nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
     int apeRoar_[2] = {-1, -1}, beat_[2] = {-1, -1};

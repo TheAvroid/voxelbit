@@ -710,7 +710,7 @@
     std::chrono::steady_clock::time_point consoleClosedAt_{};   // the Enter that ran a command -- see app_input
     bool consoleFocus_ = false;          // grab the caret on the frame it opens
     bool consoleCapture_ = false;        // was the mouse captured before it opened
-    char consoleBuf_[160] = {0};
+    char consoleBuf_[1024] = {0};   // (was 160 -- a /vibe request is a sentence or three, 2026-10-19)
     std::string consoleMsg_;             // the last reply, drawn after the box shuts
     double consoleMsgUntil_ = 0.0;       // steady-clock seconds; 0 means nothing to draw
     static constexpr double kConsoleMsgHold = 5.0;  // how long the reply stays up

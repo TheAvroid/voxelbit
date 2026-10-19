@@ -1762,6 +1762,17 @@ bool World::fellWhole(Physics &ph, const Solid &so, Chunk &c, const ModelTemplat
             d.window = buildSolidWindow(ph, d.winLo, d.winHi, d.felled, /*reachGround=*/true, &d.winLo);
         }
     }
+    if (!breakAtOnce && fellSounds_.size() < 32) {
+        FellSound fs;
+        fs.at = Vec3{so.cx, so.top > so.baseY ? so.baseY + 1.5f : so.top, so.cz};
+        fs.heightM = float(sy) * VOXEL_M, fs.born = nowMs, fs.slot = slot;
+        fellSounds_.push_back(fs);
+        if (thudWatch_.size() < 32) {
+            ThudWatch tw;
+            tw.born = fs.born, tw.slot = fs.slot, tw.heightM = fs.heightM;
+            thudWatch_.push_back(std::move(tw));
+        }
+    }
     std::printf("  fell     whole, cropped to %d x %d x %d of %d x %d x %d  (%d voxels, "
                 "%.1f ms)\n",
                 cx, cy, cz, sx, sy, sz, solid,
@@ -2295,6 +2306,17 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
         }
     }
     fwMark(2);   // the physics window
+    if (!p.stump && fellSounds_.size() < 32) {   // (the crack -- see FellSound)
+        FellSound fs;
+        fs.at = Vec3{so.cx, so.baseY + 1.5f, so.cz};
+        fs.heightM = float(so.vsy) * VOXEL_M, fs.born = d.bornMs, fs.slot = slot;
+        fellSounds_.push_back(fs);
+        if (thudWatch_.size() < 32) {
+            ThudWatch tw;
+            tw.born = fs.born, tw.slot = fs.slot, tw.heightM = fs.heightM;
+            thudWatch_.push_back(std::move(tw));
+        }
+    }
     std::printf("  fell     streamed tree %d: %ld voxels fall, %ld stay (%s), collider %zu boxes, %.1f ms on the frame%c", handle,
                 j.fallN, j.stayN, p.hinged ? "the hinge gave" : "cut through", d.boxes.size(), p.testMs + fwT[2], 10);
     std::printf("  fell     stages: test %.1f | worker: split %.1f  mesh %.1f  boxes %.1f | blas %.1f  body %.1f  window %.1f ms%c",

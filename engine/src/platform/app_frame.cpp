@@ -838,6 +838,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (ca.first >= 0 && shotFrames_ == ca.first && !ca.second.empty())
             std::printf("[cmd-at %d] %s -> %s\n", ca.first, ca.second.c_str(), runCommand(ca.second).c_str());
     tickPendingTp();   // a /tp <animal> still waiting for one to be born
+    if (vibe_.state() != VibeClient::State::Idle) vibePoll();   // a /vibe reply arriving (app_console.cpp)
+    if (net_.ready()) netPoll();                                  // ...a publish or a /mods download done
+    if (mods_.running()) mods_.tick(dt);   // player mods (mods/modhost.h): timers + on_tick, ~4 ms cap each
     if (opt_.hurtFrame >= 0 && shotFrames_ == opt_.hurtFrame) {
         int best = -1;
         float bestD = 1e30f;
@@ -2344,6 +2347,37 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                          clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f));
     }
     desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f));
+    // A TREE COMING DOWN CRACKS, AND THUDS WHEN IT LANDS (user 2026-10-19) -- life on or off (World::takeFellSounds):
+    // its crack from the cut, small trees their own; at the ground the crack stops and the thud plays where it lies
+    {
+        struct Cracking { double born; int slot; int voice; };
+        static std::vector<FellSound> fells;
+        static std::vector<Cracking> cracking;
+        world_.thudWatchTick(dt);   // (the thuds: each tree's fall arrested -- see World::thudWatchTick)
+        world_.takeFellSounds(&fells);
+        if (!fells.empty()) lifeVoices_.setListener(pos_, forward());
+        for (const FellSound &f : fells) {
+            if (!f.landed) {
+                const int v = lifeVoices_.treeFalls(f.at, f.heightM);
+                if (cracking.size() >= 32) cracking.erase(cracking.begin());
+                cracking.push_back({f.born, f.slot, v});
+                std::printf("v2: a %.0f m tree cracks as it goes\n", double(f.heightM));
+            } else {
+                int v = 0;
+                bool matched = false;
+                for (size_t i = 0; i < cracking.size(); ++i)
+                    if (cracking[i].born == f.born && cracking[i].slot == f.slot) {
+                        v = cracking[i].voice, matched = true;
+                        cracking.erase(cracking.begin() + std::ptrdiff_t(i));
+                        break;
+                    }
+                lifeVoices_.treeLands(f.at, f.heightM, v);
+                std::printf("v2: a %.0f m tree hits the ground -- thud%s\n", double(f.heightM),
+                            !matched ? " (no crack heard for it)" : v ? ", its crack stopped" : ", its crack (silent here) stopped");
+            }
+        }
+        if (!fells.empty()) std::fflush(stdout);
+    }
 
     // Simulation is over: the camera is where it is going to be and the ring
     // has streamed. Everything after this is the GPU's frame.

@@ -766,6 +766,8 @@ void World::startStreamMesh(int handle, StreamHurt &d) {
     if (!d.kitAsked) {
         d.kitAsked = true;
         if (!streamTrees.plantKit || !streamTrees.plantKit(d.kind, &d.kitSrc)) d.kitSrc.clear();
+        if (d.kitSrc.size() >= 2 && (!streamTrees.plantKitRule || !streamTrees.plantKitRule(d.kind, d.kitRule)))
+            d.kitRule[2] = -1.0f;
         if (d.kitSrc.size() >= 2) {
             d.kitModel.resize(d.kitSrc.size());
             d.kitOwn.assign(d.kitSrc.size(), 0);
@@ -786,8 +788,19 @@ void World::startStreamMesh(int handle, StreamHurt &d) {
         }
         VoxAsset prev = std::move(d.kitPrev);
         d.kitPrev = d.a;   // (the next kit compares with this one)
-        d.kitF = std::async(std::launch::async, [a = d.a, prev = std::move(prev), box]() {
+        const std::array<float, 4> rule = {d.kitRule[0], d.kitRule[1], d.kitRule[2], d.kitRule[3]};
+        d.kitF = std::async(std::launch::async, [a = d.a, prev = std::move(prev), box, rule]() {
             const int sx = a.sx, sy = a.sy, sz = a.sz;
+            // THE BASE'S OWN VOXELS STAY IN THE BASE, whatever box they sit in -- cutKit's rule (KitCut::rule, .vox axes:
+            // its y is this model's z, its z this model's height). The trunk core runs up through the crown pieces' boxes;
+            // cut on the boxes alone, a re-meshed base lost it there while the untouched piece never had it -- the trunk
+            // gone in flat-edged blocks (user 2026-10-19: "when hitting a tree with fist, the tree dissapears partly")
+            const bool hasRule = rule[2] >= 0.0f;
+            auto baseKeeps = [&](int x, int y, int z) {
+                if (!hasRule) return false;
+                const float dx = float(x) - rule[0], dy = float(z) - rule[1];
+                return float(y) < rule[2] || (rule[3] > 0.0f && dx * dx + dy * dy <= rule[3] * rule[3]);
+            };
             auto at = [&](int x, int y, int z) { return size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz); };
             auto inBox = [&](size_t i, int x, int y, int z) {
                 const auto &b = box[i];
@@ -806,7 +819,7 @@ void World::startStreamMesh(int handle, StreamHurt &d) {
                             const size_t i = at(x, y, z);
                             if (a.a[i] == prev.a[i]) continue;
                             size_t owner = 0;
-                            for (size_t p = 1; p < box.size() && !owner; ++p)
+                            for (size_t p = 1; p < box.size() && !owner && !baseKeeps(x, y, z); ++p)
                                 if (inBox(p, x, y, z)) owner = p;
                             out[owner].changed = true;
                         }
@@ -825,6 +838,7 @@ void World::startStreamMesh(int handle, StreamHurt &d) {
                         for (int x = 0; x < p.sx; ++x) {
                             const int wx = b[0] + x, wy = b[1] + y, wz = b[2] + z;
                             if (wx < 0 || wy < 0 || wz < 0 || wx >= sx || wy >= sy || wz >= sz) continue;
+                            if (baseKeeps(wx, wy, wz)) continue;   // (the base's -- see above)
                             const size_t wi = at(wx, wy, wz);
                             p.a[size_t(x) + size_t(z) * size_t(p.sx) + size_t(y) * size_t(p.sx) * size_t(p.sz)] = a.a[wi];
                             if (out[0].changed) base.a[wi] = mat::AIR;   // (the crown's cells do not overlap -- cutKit)
@@ -832,6 +846,18 @@ void World::startStreamMesh(int handle, StreamHurt &d) {
                 if (out[i].changed) out[i].mesh = meshAsset(p, kIdentity, VOXEL_M);
             }
             if (out[0].changed) out[0].mesh = meshAsset(base, kIdentity, VOXEL_M);
+            // (V2_HIT_TIMING: the base's voxels standing inside piece boxes -- what the box-only cut used to lose)
+            if (World::hitTiming() && hasRule) {
+                size_t kept = 0;
+                for (int y = 0; y < sy; ++y)
+                    for (int z = 0; z < sz; ++z)
+                        for (int x = 0; x < sx; ++x) {
+                            if (a.a[at(x, y, z)] == mat::AIR || !baseKeeps(x, y, z)) continue;
+                            for (size_t q = 1; q < box.size(); ++q)
+                                if (inBox(q, x, y, z)) { ++kept; break; }
+                        }
+                std::printf("  kit      cut on the base's rule: %zu trunk voxel(s) inside piece boxes kept in the base%c", kept, 10);
+            }
             return out;
         });
     }

@@ -110,6 +110,8 @@
 #include "player/playerbody.h"
 #include "ai/bunnies.h"
 #include "ui/assetedit.h"
+#include "mods/modhost.h"   // player mods: Lua in a sandbox (2026-10-19)
+#include "mods/vibeclient.h"   // ...written by Claude from the player's words (/vibe)
 #include "ai/lake.h"
 #include "player/toolsound.h"
 #include "platform/lifesound.h"

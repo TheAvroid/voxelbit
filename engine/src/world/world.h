@@ -981,6 +981,18 @@ inline float densityOfTakes(uint8_t takes) {
 // The first loose body under a ray, and the voxel of it that was struck. The
 // VOXEL and not the point: re-deriving one from the other is a rounding away
 // from the cell in front or the one behind -- carveModel's own note.
+// A TREE STARTS TO FALL, OR MEETS THE GROUND (World::takeFellSounds) -- the app plays its crack, then stops it and
+// plays the thud (user 2026-10-19: "I need a thud sound when the tree hits the ground, then which the crackling sound
+// stops"). `born` names the tree (its body's bornMs) so the landing finds its crack; `heightM` picks a small tree's
+// sounds from a big one's.
+struct FellSound {
+    Vec3 at{0, 0, 0};
+    float heightM = 0.0f;
+    double born = 0.0;
+    int slot = -1;   // ...and its body's slot: trees felled on one frame (/fellall) share a bornMs
+    bool landed = false;
+};
+
 struct DebrisHit {
     int slot = -1;
     float t = 0.0f;            // metres from the eye
@@ -4762,6 +4774,24 @@ class World {
     // wood there is moving, from its pose last call (so call it every frame: it keeps that pose for every felled body,
     // in or out of the box). -1 for none. A log lying still answers ~0 m/s; a crown coming down, metres a second.
     int felledCrush(const Vec3 &lo, const Vec3 &hi, float dt, Vec3 *point, float *speed, double *born);
+    // -- A TREE STARTS TO GO (user 2026-10-19: "find a high quality tree cracking noises that indicate that a tree is
+    //    falling. so when the tree fells a tree it plays the sound") ----------------------------------------------------
+    // Each tree that started down since the last call (from its cut, a man's height up), and each that has met the
+    // ground (from the middle of its trunk lying there) -- see FellSound. A stump coming away is not one.
+    // -- THE THUD IS WHEN IT STOPS FALLING (user 2026-10-19: "the "thud" still isnt at the right time. it needs to
+    //    happen right as the tree hits the ground") --------------------------------------------------------------------
+    // The tilt's "met the terrain" was the wrong moment: the FIRST point of the tree's whole outline to touch -- a
+    // bough on a rise, the crown on a slope -- and a 7 m tree measured "landing" at 12 degrees, with all of its fall
+    // still to come under the solver. So every felled tree is watched instead (thudWatch_, from its fell): the middle of
+    // its body, then of its pieces once it has broken, and its fall speed over kThudSpanS -- the thud is the frame that
+    // speed collapses after a real fall (kThudMinV, to under kThudDrop of its peak) once its middle has come down at
+    // least kThudFallFrac of its height (a notched top settling onto its stump stops too, a few cm in). One that never falls that hard
+    // (a stump dropping into its notch) never thuds; one watched past kThudGiveUpS is let go silent.
+    void thudWatchTick(float dt);
+    void takeFellSounds(std::vector<FellSound> *out) {
+        out->swap(fellSounds_);
+        fellSounds_.clear();
+    }
     // (the test's hand, /crushgo): a felled body still tipping over -- the ground point 60% of its height out along
     // its fall, where its upper trunk comes down. False when none is tipping.
     bool felledLanding(Vec3 *out, float frac = 0.6f) const {
@@ -7807,6 +7837,8 @@ class World {
         // a plant kind's sway kit (TreeStream::Kind::kitBase + pieces) as {model, ox, oh, oz} -- the base first, at
         // 0,0,0 -- so its carved copy can be cut on the same boxes (startStreamMesh); false for anything else
         std::function<bool(int kind, std::vector<std::array<int, 4>> *kit)> plantKit;
+        // ...and the rule its base was cut on (TreeStream KitCut::rule: .vox axes -- x, y = the world's z, z = up)
+        std::function<bool(int kind, float rule[4])> plantKitRule;
         // ...and that copy's own kit models (base first, -1 a piece carved to nothing) handed back as they land
         std::function<void(int handle, const std::vector<int> &models)> setKit;
         std::function<void(int handle)> felled;    // gone from the band and the walk
@@ -7912,6 +7944,7 @@ class World {
         std::vector<int> kitModel;
         std::vector<char> kitOwn;   // kitModel[i] is ours (cloneFlyerMesh), not the kind's
         VoxAsset kitPrev;
+        float kitRule[4] = {0.0f, 0.0f, -1.0f, -1.0f};   // the base's rule (plantKitRule); zc < 0: none -- boxes alone
         bool remeshAgain = false;   // edited while a mesh was on the worker: one more when it lands
         bool goneAfter = false;     // the stump meshed to nothing: the tree leaves when it lands
         // ...AND, ONCE FELLED, WHERE ITS STUMP STANDS -- the tilt reads it (buildTiltStump)
@@ -10469,6 +10502,20 @@ class World {
     // felledCrush's poses of each body (pos, quat, the clock when taken): an OLDER one at least kCrushSpanS behind the
     // newer, so the speed is measured over a span the fixed physics step cannot zero (a frame on which the body did not
     // step read 0 m/s against last frame's pose) -- and whose they were (bornMs; -1 none)
+    std::vector<FellSound> fellSounds_;   // see takeFellSounds
+    struct ThudWatch {
+        double born = 0.0;
+        int slot = -1;                     // its body (with born: see FellSound::slot)
+        float heightM = 0.0f, t = 0.0f, peak = 0.0f;
+        float y0 = 1e30f;                  // its middle's height when first seen -- the fall is measured from it
+        std::vector<int> pieces;           // its pieces, once revealed (revealShatter)
+        bool onPieces = false;             // ...and whether the samples below are theirs (a switch restarts them)
+        std::vector<std::array<float, 2>> hist;   // (t, centre y), the last kThudSpanS and a little
+        Vec3 last{0, 0, 0};
+    };
+    std::vector<ThudWatch> thudWatch_;
+    static constexpr float kThudSpanS = 0.05f, kThudMinV = 1.0f, kThudDrop = 0.35f, kThudGiveUpS = 10.0f;
+    static constexpr float kThudFallFrac = 0.1f, kThudFallMinM = 0.5f;
     std::vector<std::array<float, 8>> crushOld_, crushNew_;
     std::vector<double> crushPrevBorn_;
     float crushClock_ = 0.0f;

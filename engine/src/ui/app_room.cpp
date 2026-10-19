@@ -2852,11 +2852,12 @@ static const Craftable kCraftables[] = {
     //  then 2026-10-13: "make the crafting cost of the stone tools/weapons... cost 500 kb of wood and 10 kb of stone"
     //  -> "make the stone cost just 1 kb. make the wood cost 100 kb") -> "make it cost 100 stone bits and keep the wood the same"
     //  -> 2026-10-18: "make the stone tools cost 50kb of wood not 100"
-    //  -> 2026-10-19: "make the stone tools cost 25kb of wood instead of 50kb"
-    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {100u, 25000u, 0u}},
-    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 25000u, 0u}},
-    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 25000u, 0u}},
-    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 25000u, 0u}},
+    //  -> 2026-10-19: "make the stone tools cost 25kb of wood instead of 50kb" -> same day: "restore the wood prices for
+    //  the tools made recently" -- back to 50 kb
+    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
+    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
+    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
+    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
     // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12) -> the string 500 bits, the wood kept at 1 kb (user
     // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
     {"bow", "bow", {kVkWood, kVkString, -1}, {50000u, 500u, 0u}},   // 50 kb of wood (user 2026-10-18: "make the bow take 50 kb wood")

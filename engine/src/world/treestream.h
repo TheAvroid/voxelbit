@@ -435,6 +435,7 @@ struct TreeStream {
             float f = 1.2f, ph = 0.0f;    // its own flutter
         };
         int kitBase = -1;
+        float kitRule[4] = {0.0f, 0.0f, 0.0f, -1.0f};   // what its kit base keeps (KitCut::rule, .vox axes)
         std::vector<Piece> pieces;
         // how to grow its voxels again (regenVoxels): 0 pinegen::pgTree, 1 birchgen::growBirch; -1 none
         int genKind = -1, genSlot = -1;
