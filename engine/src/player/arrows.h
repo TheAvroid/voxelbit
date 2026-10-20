@@ -279,7 +279,8 @@ class Arrows {
         return -1;
     }
 
-    void launch(const Vec3 &from, const Vec3 &vel);
+    // `shots`: how many of this draw it takes to kill (user 2026-10-20 -- see bowShots), handed to hitLife
+    void launch(const Vec3 &from, const Vec3 &vel, int shots = 1);
 
     // -----------------------------------------------------------------------
     // One tick of every shaft, at the JS engine's 5 ms.
@@ -308,7 +309,7 @@ class Arrows {
     // segment between them.
     // -1 missed; -2 hit, and the animal is gone (killed) -- the shaft drops;
     // otherwise the slot of the animal it is now standing in.
-    using LifeF = std::function<int(const Vec3 &, const Vec3 &)>;
+    using LifeF = std::function<int(const Vec3 &, const Vec3 &, int shots)>;   // (shots: launch's, for that shaft)
 
     void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr);
 

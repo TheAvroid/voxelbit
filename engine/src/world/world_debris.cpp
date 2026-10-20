@@ -2309,7 +2309,7 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
     if (!p.stump && fellSounds_.size() < 32) {   // (the crack -- see FellSound)
         FellSound fs;
         fs.at = Vec3{so.cx, so.baseY + 1.5f, so.cz};
-        fs.heightM = float(so.vsy) * VOXEL_M, fs.born = d.bornMs, fs.slot = slot;
+        fs.heightM = float(so.vsy) * VOXEL_M, fs.born = d.bornMs, fs.slot = slot, fs.kind = so.modelIndex;
         fellSounds_.push_back(fs);
         if (thudWatch_.size() < 32) {
             ThudWatch tw;

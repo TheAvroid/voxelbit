@@ -615,6 +615,20 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // OFF since the same afternoon (user: "just make the old dlss the default and
     // remove dlss 4.5 from the toggle. keep the code though") -- E is the default
     // and [\] does nothing; --rr-preset 6 still runs F.
+    // [\] LETS IT SNOW (user 2026-10-19: "add falling snow. I want to be able to toggle the snow with \ keybind") --
+    // 10 cm flakes falling off the grid, turning slowly, carried by the wind (snowFlake in Trace.cs.slang). NOT in
+    // kKeyList, on purpose (see [[new-keybinds-stay-off-the-list]]); [\] is in bindReserved, so no rebind takes it.
+    // ...OFF THE KEY (user 2026-10-20: "take snow off of the \ keybind"): the weather still brings it (app_frame's
+    // spell); the toggle is kept, as the RR swap below is, behind `false &&`. [\] is unbound again.
+    if (false && e.key == Input::Key::Backslash && !consoleOpen_) {
+        snowOn_ = !snowOn_;
+        if (snowOn_) snowFallClock_ = 0.0f;   // (its lay waits out this fall's first seconds -- see kSnowLayDelay)
+        parrotNote_ = snowOn_ ? "snow: falling" : "snow: off";
+        parrotNoteAtMs_ = simMs_;
+        std::printf("v2: snow %s\n", snowOn_ ? "on" : "off");
+        std::fflush(stdout);
+        return true;
+    }
     if (false && e.key == Input::Key::Backslash && !consoleOpen_) {
         opt_.rrPreset = opt_.rrPreset == kDlssPresetF ? kDlssPresetE : kDlssPresetF;
         dlss_.preset = opt_.rrPreset;

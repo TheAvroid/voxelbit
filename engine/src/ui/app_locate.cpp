@@ -143,6 +143,8 @@ auto ForestApp::lifeNames() -> const std::vector<LifeName> & {
         // THE RACCOON: 13 m, outside its 8-12 m flight (pine, birch and oak)
         {"raccoon",   "racoon",    Life::Raccoon,   13.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
         {"cow",       "cows",      Life::Cow,       20.0f, kWoodTropics, false},
+        // THE HORSE (user 2026-10-19: "make sure to give me a /tp horse command"): 20 m, outside its 16-24 m flight
+        {"horse",     "horses",    Life::Horse,     20.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
         // THE BOUNDARY WATERS' (2026-09-30), each stood off outside its flight:
         // the wolf breaks at 25 m, the others far closer. The BEAVER is a
         // waterside row -- it is only ever born within 15 m of the water.
@@ -484,6 +486,7 @@ bool ForestApp::nearestLife(Life k, Vec3 *at) const {
         case Life::Chick:     return bunnies_.nearestSkunk(kMarchChick, pos_, at, &d);
         case Life::Raccoon:   return bunnies_.nearestSkunk(kMarchRaccoon, pos_, at, &d);
         case Life::Cow:       return bunnies_.nearestSkunk(kMarchCow, pos_, at, &d);
+        case Life::Horse:     return bunnies_.nearestSkunk(kMarchHorse, pos_, at, &d);
         case Life::Orangutan: return bunnies_.nearestSkunk(kMarchOrangutan, pos_, at, &d);
         case Life::Jaguar:    return bunnies_.nearestSkunk(kMarchJaguar, pos_, at, &d);
         case Life::Panther:   return bunnies_.nearestSkunk(kMarchPanther, pos_, at, &d);

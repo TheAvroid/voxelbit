@@ -116,6 +116,22 @@ class SkunkGas {
 
     // Is `p` inside the gas right now -- within a cloud's own reach of one?
     // For the player's reaction (see App).
+    // ...ANY BUBBLE TOUCHING A BOX -- the player's whole body, feet to crown (user 2026-10-19: "take damage on first
+    // contact with the skunk bubbles"): a bubble at the knees counts as one at the face
+    bool touchesBox(const Vec3 &lo, const Vec3 &hi, double nowMs) const {
+        for (const P &q : p_) {
+            if (!q.live) continue;
+            const float t = float((nowMs - q.born) * 0.001);
+            int sz = 0, lv = 0;
+            stage(q, t, &sz, &lv);
+            const Vec3 w = pos(q, t);
+            const float r = 0.25f + 0.1f * float(sz);
+            const float cx = std::clamp(w.x, lo.x, hi.x), cy = std::clamp(w.y, lo.y, hi.y), cz = std::clamp(w.z, lo.z, hi.z);
+            const float dx = w.x - cx, dy = w.y - cy, dz = w.z - cz;
+            if (dx * dx + dy * dy + dz * dz < r * r) return true;
+        }
+        return false;
+    }
     bool inCloud(const Vec3 &p, double nowMs) const {
         for (const P &q : p_) {
             if (!q.live) continue;

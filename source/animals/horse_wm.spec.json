@@ -1,0 +1,49 @@
+{
+ "exclude": [],
+ "exclude_materials": [
+  "M_Saddle1",
+  "M_Saddle2"
+ ],
+ "alpha_cut": {
+  "M_Hair": 0.5
+ },
+ "surface_materials": [
+  "M_Hair"
+ ],
+ "material_tint": {
+  "M_Body": [0.82, 0.50, 0.29],
+  "M_Hair": [0.22, 0.18, 0.16]
+ },
+ "legCoverage": 0.04,
+ "marks": {
+  "eyeL": "eye_l",
+  "eyeR": "eye_r"
+ },
+ "clips": {
+  "walk": {
+   "action": "Horse|Horse|G0_Walk",
+   "frames": 16
+  },
+  "run": {
+   "action": "Horse|Horse|G3_Gallop",
+   "frames": 12
+  },
+  "idle": {
+   "action": "Horse|Horse|Idle",
+   "frames": 48
+  },
+  "graze": {
+   "action": "Horse|Horse|Idle_Fidget_01",
+   "frames": 48
+  },
+  "drink": {
+   "action": "Horse|Horse|Idle_Fidget_09",
+   "frames": 40
+  },
+  "alert": {
+   "action": "Horse|Horse|Idle_03",
+   "frames": 24,
+   "loop": false
+  }
+ }
+}

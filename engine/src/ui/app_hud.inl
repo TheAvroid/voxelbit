@@ -426,6 +426,7 @@
     float trophySpin_ = 0.0f;
     void loadTrophy();
     void tickDiscovery(float dt);   // the words and the trophy, before the frame is traced (app_capture)
+    void tickConsole3d();           // the T console's line (or its reply) as words at the bottom left of the view
     void replayDiscovery();         // the last one again (or "stone age"), jingle and all -- Tab on its own
 
     void makeCrosshair();

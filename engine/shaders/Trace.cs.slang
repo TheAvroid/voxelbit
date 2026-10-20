@@ -230,6 +230,106 @@ RWTexture2D<float> gStarVis;   // how much sky the primary ray saw: the tone map
 // ---------------------------------------------------------------------------
 // One camera path, start to finish.
 // ---------------------------------------------------------------------------
+// ===========================================================================
+// FALLING SNOW (user 2026-10-19: "add falling snow ... toggle the snow with \ ...
+// obey the 10cm voxel rule ... fall off the grid to allow for smooth motion (like
+// the water particles) ... rotate slowly through the air ... subject to wind").
+//
+// Every flake is a 10 cm cube -- the voxel rule -- placed OFF the grid, as the
+// water's floating particles are (waterParticleVoxel), and found the same way: the
+// camera's own ray, against a field of them, nothing instanced. The field is a
+// lattice of kSnowCellM cells in SNOW SPACE -- the world moved by everything the
+// snow has done (snowOffset: the wind the app integrated, plus the fall) -- so a
+// flake keeps its cell while the whole fall drifts and gusts as one. A share of
+// cells (snowVel.w) holds one, anchored inside the middle of its cell; on that it
+// FLUTTERS (a slow wander, < the cell's margin, so it never leaves its cell and the
+// cell walk below stays exact) and it TURNS about its own axis at its own slow rate.
+// The ray walks the cells front to back (Amanatides-Woo) and stops at the first
+// flake it meets -- one a cell, each inside its own, so the first is the nearest.
+// Returns the distance (< 0: none), the face normal it hit, and how far that point
+// moved this frame (fall, wind, flutter and turn) for the motion guide.
+// ===========================================================================
+static const float kSnowCellM = 1.2f, kSnowHalfM = 0.05f, kSnowRangeM = 32.0f, kSnowFlutterM = 0.17f, kSnowNearM = 1.0f;
+static const float3 kSnowAlbedo = float3(0.88f, 0.90f, 0.94f);
+static const float kSnowShare = 0.35f;   // the share of cells that hold a flake (snowVel.w is the overcast now)
+
+float snowHash(float3 c, float k)
+{
+    return frac(sin(dot(c, float3(12.9898f, 78.233f, 37.719f)) + k * 17.17f) * 43758.5453f);
+}
+// rotation by `a` about the unit axis `u` (Rodrigues), rows
+float3x3 snowRot(float3 u, float a)
+{
+    const float s = sin(a), c = cos(a), t = 1.0f - c;
+    return float3x3(t * u.x * u.x + c, t * u.x * u.y - s * u.z, t * u.x * u.z + s * u.y,
+                    t * u.x * u.y + s * u.z, t * u.y * u.y + c, t * u.y * u.z - s * u.x,
+                    t * u.x * u.z - s * u.y, t * u.y * u.z + s * u.x, t * u.z * u.z + c);
+}
+// a flake's middle (world) and turn at time t, the snow moved by S
+void snowPose(float3 cell, float t, float3 S, out float3 mid, out float3 axis, out float ang)
+{
+    const float3 h = float3(snowHash(cell, 1.0f), snowHash(cell, 2.0f), snowHash(cell, 3.0f));
+    const float3 g = float3(snowHash(cell, 4.0f), snowHash(cell, 5.0f), snowHash(cell, 6.0f));
+    const float3 anchor = (cell + 0.3f + 0.4f * h) * kSnowCellM;
+    const float3 flutter = kSnowFlutterM * float3(sin(t * (0.6f + 0.6f * g.x) + h.y * 6.283f),
+                                                  0.5f * sin(t * (0.5f + 0.5f * g.y) + h.z * 6.283f),
+                                                  sin(t * (0.6f + 0.6f * g.z) + h.x * 6.283f));
+    mid = anchor + S + flutter;
+    axis = normalize(float3(g.x, g.y, g.z) * 2.0f - 1.0f + float3(0.0f, 0.01f, 0.0f));
+    ang = g.x * 6.283f + t * gParams.snowInfo.w * (0.5f + g.y);
+}
+float snowFlake(float3 o, float3 d, float segM, out float3 nOut, out float3 movedOut)
+{
+    nOut = float3(0.0f, 1.0f, 0.0f);
+    movedOut = float3(0.0f);
+    const float t = gParams.snowInfo.y, dt = gParams.snowInfo.z;
+    const float3 S = gParams.snowOffset.xyz;
+    const float3 q = o - S;   // the ray in snow space (the same direction: it is a translation)
+    float3 cell = floor(q / kSnowCellM);
+    const float3 stp = float3(d.x >= 0.0f ? 1.0f : -1.0f, d.y >= 0.0f ? 1.0f : -1.0f, d.z >= 0.0f ? 1.0f : -1.0f);
+    const float3 ad = max(abs(d), float3(1e-6f));
+    const float3 tDelta = kSnowCellM / ad;
+    float3 tMax = ((cell + max(stp, float3(0.0f))) * kSnowCellM - q) / (stp * ad);
+    float tEnter = 0.0f;
+    [loop]
+    for (int i = 0; i < 96; ++i)
+    {
+        if (tEnter > segM) break;
+        if (snowHash(cell, 0.0f) < kSnowShare)
+        {
+            float3 mid, axis;
+            float ang;
+            snowPose(cell, t, S, mid, axis, ang);
+            const float3x3 R = snowRot(axis, ang);   // flake -> world
+            const float3 lo = mul(transpose(R), o - mid), ld = mul(transpose(R), d);
+            const float3 ild = 1.0f / float3(abs(ld.x) < 1e-6f ? 1e-6f : ld.x, abs(ld.y) < 1e-6f ? 1e-6f : ld.y,
+                                             abs(ld.z) < 1e-6f ? 1e-6f : ld.z);
+            const float3 t0 = (-kSnowHalfM - lo) * ild, t1 = (kSnowHalfM - lo) * ild;
+            const float3 tn = min(t0, t1), tf = max(t0, t1);
+            const float tin = max(max(tn.x, tn.y), tn.z), tout = min(min(tf.x, tf.y), tf.z);
+            if (tin <= tout && tin > kSnowNearM && tin < segM)   // (none nearer: a flake at the lens fills the view)
+            {
+                const float3 nl = tn.x >= tn.y && tn.x >= tn.z ? float3(-sign(ld.x), 0.0f, 0.0f)
+                                : tn.y >= tn.z ? float3(0.0f, -sign(ld.y), 0.0f) : float3(0.0f, 0.0f, -sign(ld.z));
+                nOut = mul(R, nl);
+                // WHERE THIS POINT OF THE FLAKE WAS last frame: the same point of it, on its pose then
+                const float3 p = o + d * tin;
+                float3 midP, axisP;
+                float angP;
+                snowPose(cell, t - dt, S - gParams.snowVel.xyz * dt, midP, axisP, angP);
+                const float3 pPrev = midP + mul(snowRot(axisP, angP), mul(transpose(R), p - mid));
+                movedOut = p - pPrev;
+                return tin;
+            }
+        }
+        // the next cell along the ray
+        if (tMax.x < tMax.y && tMax.x < tMax.z) { tEnter = tMax.x; tMax.x += tDelta.x; cell.x += stp.x; }
+        else if (tMax.y < tMax.z) { tEnter = tMax.y; tMax.y += tDelta.y; cell.y += stp.y; }
+        else { tEnter = tMax.z; tMax.z += tDelta.z; cell.z += stp.z; }
+    }
+    return -1.0f;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 tid: SV_DispatchThreadID)
 {
@@ -585,6 +685,11 @@ void main(uint3 tid: SV_DispatchThreadID)
                 h.waterTop = 0.0f;
                 h.foam = 0.0f;
                 h.held = false;
+                h.kind = KIND_FLYER;   // (a falling flake: no snow lies on it)
+                h.blade = false;
+                h.voxP = h.p;
+                h.voxTop = h.p;
+                h.shelter = 1.0f;
                 h.hurt = 0.0f;
                 // -- ...AND HOW FAR IT MOVED SINCE LAST FRAME ------------
                 //
@@ -603,6 +708,56 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // clock, so where the flake WAS is not an estimate: it is the
                 // same arithmetic one snowStep earlier.
                 h.moved = flakeMoved();
+            }
+        }
+
+        // -- ...AND THE [\] SNOW'S FLAKES, THE SAME WAY (snowFlake, above) ---
+        //
+        // (user 2026-10-19: "I want the full pass on the snow flakes")
+        //
+        // They were lit by a lighting model of their own -- the sky straight
+        // up, the sun with its shadow, written as emission and the path ended
+        // -- so a flake under the crowns was as bright as one in the open, no
+        // moon or campfire lit one, and nothing bounced onto it. Now a flake
+        // the camera's ray meets IS that ray's surface, spliced into the hit
+        // before anything shades it, exactly as the overlay's above: the BSDF
+        // shades it, the sun, the moon and every light are sampled at it, its
+        // path bounces on from it, the fog fogs it at its own depth, and the
+        // guides carry its depth, its face and how it moved. Its material is
+        // the snow's own entry (mat::SNOW_0), nothing added. PRIMARY ONLY and
+        // never in the water, for the overlay's reasons.
+        if (depth == 0 && gParams.snowInfo.x > 0.5f && !inWater)
+        {
+            float3 sn, smoved;
+            const float ts = snowFlake(o, d, min(h.hit ? h.t : 1e30f, kSnowRangeM), sn, smoved);
+            if (ts > 0.0f)
+            {
+                const V6Material fm = gMaterials[gParams.matBase + kSnow0];
+                h.hit = true;
+                h.t = ts;
+                h.p = o + d * ts;
+                h.ng = sn;
+                h.ns = sn;
+                h.mtl = kSnow0;
+                h.privateColour = false;
+                h.noEmit = true;          // (a flake is never a lamp)
+                h.mat.type = MAT_OPAQUE;
+                h.mat.albedo = fm.albedo;
+                h.mat.roughness = fm.roughness;
+                h.mat.specular = fm.specular;
+                h.mat.translucency = fm.translucency;
+                h.mat.alpha = 1.0f;
+                h.mat.ior = 0.0f;
+                h.waterTop = 0.0f;
+                h.foam = 0.0f;
+                h.held = false;
+                h.kind = KIND_FLYER;      // (a falling flake: nothing lies on it)
+                h.blade = false;
+                h.voxP = h.p;
+                h.voxTop = h.p;
+                h.shelter = 1.0f;
+                h.hurt = 0.0f;
+                h.moved = smoved;         // (the guides' motion -- its fall and its drift, exact)
             }
         }
 
@@ -948,6 +1103,10 @@ void main(uint3 tid: SV_DispatchThreadID)
             }
         }
 
+        // (THE SNOW THAT LAY AS PAINT IS GONE -- user 2026-10-19: "it seems like you are recoloring the tree voxels to
+        //  white. DO NOT RECOLOR VOXELS TO WHITE". Snow is only ever voxels of its own now: the ground's piles
+        //  (snowPileRows in TraceGround.slang) and the pines' snow-dressed copies (TreeStream::setWorldSnow).)
+
         if (!h.hit)
         {
 #ifdef V2_NRCSDK
@@ -1056,6 +1215,11 @@ void main(uint3 tid: SV_DispatchThreadID)
                 sky = sky * (1.0f - deck.a) + deck.rgb;
                 starVis *= 1.0f - deck.a;
             }
+            // THE SNOW'S OVERCAST (snowVel.w, 0..1 -- user 2026-10-19: "make the sky dark and cloudy when it snows"): the
+            // deck alone keeps blue between its cells however thick it is set, so the sky itself goes to a cold grey --
+            // seen, and as the light it gives everything it falls on (a bounce that escapes reads it here too)
+            if (gParams.snowVel.w > 0.0f)
+                sky = lerp(sky, dot(sky, float3(0.2126f, 0.7152f, 0.0722f)) * float3(0.86f, 0.89f, 0.94f), 0.85f * gParams.snowVel.w);
             L += beta * sky;
             // The sky down the PRIMARY ray is modulated by no surface at all,
             // so it is emission. Deeper than that it arrived through the

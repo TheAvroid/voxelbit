@@ -699,6 +699,7 @@ void World::writeTreeSlot(size_t s, bool keepPlace) {
         d.accelerationStructure = hm->blas.as->getGpuAddress();
         info.triOffset = hm->tri;
         info.matBase = hm->matBase;
+        if (size_t(ts.model) < grassModelFlag_.size() && grassModelFlag_[size_t(ts.model)]) info.treeFlags |= 8u;   // a blade
     } else {
         static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         static const float kZ[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};

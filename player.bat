@@ -6,10 +6,11 @@ REM --player: the same streamed world and the same exe (engine\build\bin\Release
 REM as engine\build.bat last built it), but the developer's keys do nothing and are
 REM left out of the controls list:
 REM   F  flight           T  the console        X + wheel  the day speed
-REM   O  the arcade       Y  the frame-cap panel
+REM   O  the arcade
 REM   L  the water / wind / life / world panel     \  the water swap
 REM   I  the asset editor  [ ]  the bounces        - =  the exposure
 REM   Ctrl+G  the world refresh
+REM Y is a PLAYER'S key since 2026-10-19: the DLSS mode and (2026-10-20) frame generation.
 REM Every WORLD layer and the life are on (a player cannot open [L]); your own [L]
 REM switches in the settings file are left exactly as they were.
 REM The game's log goes to engine\build\player.log. Arguments pass through.

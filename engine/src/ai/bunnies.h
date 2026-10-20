@@ -281,6 +281,9 @@ enum MarchKind {
     // ...AND THE WOLF'S PUPS (user 2026-10-12: "import the wolf from v1.6? spawn cubs with the wolf. spawn
     // them in packs like in v1.6") -- mammalgen's kWolfPup, grown
     kMarchWolfPup,
+    // ...AND THE HORSE (user 2026-10-19: "go ahead and voxelize me the horse. make sure to give me a /tp horse command")
+    // -- WildMesh's realistic horse, baked (tools/bake_animals.py horse)
+    kMarchHorse,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -293,7 +296,7 @@ inline constexpr bool mammalMarcher(int k) {
            k == kMarchMonkey || k == kMarchGorilla || k == kMarchSilverback || k == kMarchOrangutan || k == kMarchJaguar ||
            k == kMarchPanther || k == kMarchGorillaBaby || k == kMarchCrab || k == kMarchIguana || k == kMarchWildBoar ||
            k == kMarchElk || k == kMarchChicken || k == kMarchRooster || k == kMarchRaccoon || k == kMarchWolfPup ||
-           k == kMarchCow || k == kMarchChick;
+           k == kMarchCow || k == kMarchChick || k == kMarchHorse;
 }
 
 struct MarchSpec {
@@ -1101,6 +1104,14 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // scramble, its frames twice the adult's rate for half the stride. Shyer than its parents (12 m).
     {"wolfpup_gen/walk", "wolf pup", 16, 8, 90.0f, 0x3017u, 0.85f, 6.0f, 17.5f, 37.5f, 12.0f, 18.0f, kWoodBirch, 1,
      false, 0, 0.45f},
+    // THE HORSE (user 2026-10-19): WildMesh's realistic "Horse", baked by tools/bake_animals.py horse (2.8 m at the
+    // withers, its saddles left out) -- the Virginia Range's wild horses, over the hill from Tahoe. Six at once in BANDS
+    // of one to four (groupKind) on an 80 m lattice in the pine, birch and oak; an elk's wariness, breaking at 16 m and
+    // galloping off -- the clip's measured pace stands over these numbers. Grazes (its head-down fidget) a good while.
+    // (2026-10-20: it was the CARIBOU -- the bake had written clips.json and no frames, so baked_ fell back to the
+    //  grown one. Re-baked, and back in.)
+    {"horse/walk",      "horse",     16, 6, 80.0f, 0x4025u, 1.6f, 10.5f, 11.3f, 21.2f, 16.0f, 24.0f,
+     uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
 };
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
@@ -1126,7 +1137,8 @@ static_assert(kMarchSpec[kMarchAlligator].name[0] == 'a' && kMarchSpec[kMarchTur
                   kMarchSpec[kMarchIguana].name[0] == 'i' && kMarchSpec[kMarchWildBoar].name[0] == 'w' &&
                   kMarchSpec[kMarchElk].name[0] == 'e' && kMarchSpec[kMarchChicken].name[1] == 'h' &&
                   kMarchSpec[kMarchRooster].name[1] == 'o' && kMarchSpec[kMarchRaccoon].name[1] == 'a' &&
-                  kMarchSpec[kMarchCow].salt == 0xC0A5u && kMarchSpec[kMarchChick].name[5] == 'c',
+                  kMarchSpec[kMarchCow].salt == 0xC0A5u && kMarchSpec[kMarchChick].name[5] == 'c' &&
+                  kMarchSpec[kMarchHorse].salt == 0x4025u,
               "kMarchSpec rows must follow the MarchKind enum's order");
 
 // -- THE SWAMP'S ROSTER IS BY NAME (user 2026-09-28: "rmeove all the other
@@ -1152,7 +1164,7 @@ inline float marchActivity(int k, float h) {
     case kMarchGorilla: case kMarchSilverback: case kMarchOrangutan: case kMarchGorillaBaby: return lifeclock::diurnal(h);
     case kMarchJaguar: case kMarchPanther: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
     case kMarchWildBoar: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
-    case kMarchIguana: case kMarchChicken: case kMarchRooster: case kMarchCow: case kMarchChick: return lifeclock::diurnal(h);
+    case kMarchIguana: case kMarchChicken: case kMarchRooster: case kMarchCow: case kMarchChick: case kMarchHorse: return lifeclock::diurnal(h);
     case kMarchSkunk: case kMarchArmadillo: case kMarchPorcupine: case kMarchMouse: case kMarchRaccoon:
         return lifeclock::nocturnal(h);
     case kMarchAlligator: return 1.25f - 0.8f * lifeclock::bump(h, 13.0f, 6.0f);   // basks at midday
@@ -1930,7 +1942,7 @@ class Bunnies {
             return maxf(g, waterTop(x, z) - kSwimSinkM);
         };
         for (size_t i = 0; i < marchers_.size(); ++i)
-            if (marchers_[i].live) {
+            if (marchers_[i].live && int(i) != ridden_) {   // (the ridden horse goes where its rider does -- rideTo)
                 if (swims(marchers_[i].kind))
                     stepSkunk(&marchers_[i], uint32_t(i), dt, player, swimGround);
                 else
@@ -2694,6 +2706,7 @@ class Bunnies {
     void recycleSkunks(const Vec3 &player, float dt) {
         for (March &s : marchers_) {
             if (!s.live) continue;
+            if (ridden_ >= 0 && &s == &marchers_[size_t(ridden_)]) { s.age += dt; continue; }   // (ridden: it stays)
             const float dx = s.sx - player.x, dz = s.sz - player.z;
             const float keepM = isColony(s.kind)                 ? kColonyKeepM
                                 : farRing(s.kind) && !bigSpawnOld() ? kBigKeepM
@@ -2804,6 +2817,7 @@ class Bunnies {
                kind == kMarchElk ||         // (a herd of one to four, 2026-10-02)
                kind == kMarchChicken ||     // (a flock of one to four, 2026-10-04)
                kind == kMarchCow ||         // (a herd of two to four, 2026-10-04)
+               kind == kMarchHorse ||       // (a band of one to four, 2026-10-19)
                kind == kMarchCamel;         // (one to three, likewise)
     }
     static int groupSize(int kind, int cx, int cz) {
@@ -2818,6 +2832,7 @@ class Bunnies {
         if (kind == kMarchAlligator || kind == kMarchCamel || kind == kMarchMonkey) return u < 0.35f ? 1 : u < 0.75f ? 2 : 3;
         if (kind == kMarchWildBoar) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // a sow and her young
         if (kind == kMarchCow) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // (user: "groups of 2-4")
+        if (kind == kMarchHorse) return 3;   // ONE OF EACH COAT (user 2026-10-20: "spawn in 3 horses") -- see coatOf
         return u < 0.15f ? 1 : u < 0.45f ? 2 : u < 0.75f ? 3 : 4;
     }
     // -- ...AND THE FOX AND THE SQUIRREL, ALONE, OR ONE TIME IN TWENTY A PAIR
@@ -3902,6 +3917,9 @@ class Bunnies {
         // "if a deer is shot by an arrow, have it run away"). Spooked, not only
         // fleeing, so the herd's alarm goes with it.
         if (clock_ < s->woundedUntil) s->spooked = true;
+        // A HORSE IS NOT STARTLED BY YOU AT ALL -- only a blow (woundedUntil) moves it: unspooked, it raises no
+        // alarm for its band either (behave), and it does not freeze to stare (user 2026-10-20: "make the horses neutral")
+        else if (s->kind == kMarchHorse) s->spooked = false;
         s->flee = s->spooked;
         // -- THE NEUTRAL BEAR: it notices you and does not run; provoked, it
         //    comes for you (user 2026-09-28) -- see provoke() ------------------
@@ -4534,7 +4552,11 @@ class Bunnies {
     static bool neutral(int kind) {
         return kind == kMarchBear || kind == kMarchBearCub || kind == kMarchMuskOx || kind == kMarchPolarBear ||
                kind == kMarchMoose || kind == kMarchGorilla || kind == kMarchSilverback ||
-               kind == kMarchGorillaBaby;   // (not the cats: they hunt you -- see their rows)
+               kind == kMarchGorillaBaby ||   // (not the cats: they hunt you -- see their rows)
+               // THE HORSE (user 2026-10-20: "dont let the horse run away when the player gets near. make the horses
+               // nuetral. if the player hits the horse, THEN it runs away") -- a blow wounds it (provoke: herdOf), and
+               // a wounded neutral runs; it does not fight back (fights() leaves it out)
+               kind == kMarchHorse;
     }
     // THE FAR RING: born far off and unseen, kept far, drawn whole (never grown
     // in) -- every big animal, and every GENERATED one whatever its size.
@@ -4560,7 +4582,7 @@ class Bunnies {
         return (kind == kMarchDeer || kind == kMarchBuck || kind == kMarchWhitetail || kind == kMarchWhitetailBuck) ? 1
                : kind == kMarchCaribou ? 2 : kind == kMarchFox ? 3 : kind == kMarchWalrus ? 4 : kind == kMarchWolf ? 5
                : kind == kMarchWolfPup ? 5 : kind == kMarchElk ? 6 : (kind == kMarchChicken || kind == kMarchRooster || kind == kMarchChick) ? 7
-               : kind == kMarchCow ? 8 : 0;
+               : kind == kMarchCow ? 8 : kind == kMarchHorse ? 9 : 0;
     }
     // A DOE'S BUCK, and a buck's doe (user 2026-10-17: "can you always spawn a buck and a doe together as a couple"):
     // the buck is born at her side with her (fillSkunks -> bornLitter), never on his own lattice, and keeps to her
@@ -4595,6 +4617,64 @@ class Bunnies {
     // wounded clock, running from the player -- so a miss sends it off and a
     // hit has killed it anyway. The bears are not startled: provoking one is
     // being struck by it, and a shot that missed has not.
+    // -- RIDDEN (user 2026-10-20: "let the player right click the horse to ride ontop of it. now when pressing the wasds,
+    //    they can go") -- one horse at a time is the rider's: out of its own step and never recycled, placed each frame
+    //    by rideTo where the rider puts it, its legs on the walk or the run by the pace
+    int ridden() const { return ridden_; }
+    bool mount(int i) {
+        if (i < 0 || i >= int(marchers_.size())) return false;
+        March &s = marchers_[size_t(i)];
+        if (!s.live || s.dying >= 0.0f || s.kind != kMarchHorse) return false;
+        ridden_ = i;
+        s.flee = s.spooked = false, s.woundedUntil = 0.0f, s.alertT = 0.0f, s.restT = 0.0f, s.seek = false;
+        return true;
+    }
+    void dismount() {
+        if (ridden_ >= 0 && ridden_ < int(marchers_.size())) {
+            March &s = marchers_[size_t(ridden_)];
+            s.spd = 0.0f, s.clip = kClipIdle, s.cf = 0.0f, s.restT = 4.0f;   // (it stands where you left it a while)
+        }
+        ridden_ = -1;
+    }
+    bool marchPose(int i, Vec3 *at, float *th) const {
+        if (i < 0 || i >= int(marchers_.size()) || !marchers_[size_t(i)].live) return false;
+        const March &s = marchers_[size_t(i)];
+        *at = Vec3(s.x, s.y, s.z), *th = s.th;
+        return true;
+    }
+    // where the ridden one stands and faces (its feet, local metres; th as March::th) and how fast it is going: the
+    // clip by the pace -- standing under kRideWalkFrom, walking under kRideRunFrom, running above -- each played at
+    // the rate its feet were animated for (speed_ / fleeSpeed_, from the bake's clips.json), so the hooves hold
+    static constexpr float kRideWalkFrom = 0.3f, kRideRunFrom = 2.5f;
+    void rideTo(float x, float y, float z, float th, float speed, float dt) {
+        if (ridden_ < 0 || ridden_ >= int(marchers_.size()) || !marchers_[size_t(ridden_)].live) {
+            ridden_ = -1;
+            return;
+        }
+        March &s = marchers_[size_t(ridden_)];
+        const int k = s.kind;
+        float d = th - s.th;
+        while (d > 3.14159265f) d -= 6.2831853f;
+        while (d < -3.14159265f) d += 6.2831853f;
+        s.dth = d, s.th = s.thWant = th;
+        s.x = x, s.y = y, s.z = z, s.g = y;
+        s.sx = x, s.sz = z;   // (leashed where it is: the far-off recycle never comes for it)
+        s.stuck = 0.0f, s.dying = -1.0f, s.flee = s.spooked = false, s.woundedUntil = 0.0f;
+        s.spd = speed;
+        const auto wrap = [](float f, int n) { return n > 0 ? std::fmod(std::fmax(0.0f, f), float(n)) : 0.0f; };
+        if (speed < kRideWalkFrom || march_[k].empty()) {
+            const int n = int(clips_[k][kClipIdle].size());
+            s.clip = n > 0 ? kClipIdle : kClipWalk;
+            s.cf = wrap(s.cf + dt * std::fmax(1.0f, clipSpec_[k][kClipIdle].fps), n);
+        } else if (speed < kRideRunFrom || clips_[k][kClipRun].empty()) {
+            s.clip = kClipWalk;
+            s.frame = wrap(s.frame + dt * fps_[k] * speed / std::fmax(0.05f, speed_[k]), int(march_[k].size()));
+        } else {
+            s.clip = kClipRun;
+            s.cf = wrap(s.cf + dt * fleeFps_[k] * speed / std::fmax(0.05f, fleeSpeed_[k]), int(clips_[k][kClipRun].size()));
+        }
+    }
+
     int hearShot(const Vec3 &at, float radiusM) {
         int n = 0;
         for (March &d : marchers_) {
@@ -5026,6 +5106,11 @@ class Bunnies {
                 if (d < 1e-4f) dx = ddx + 1e-3f, dz = ddz, d = sqrtf(dx * dx + dz * dz) + 1e-6f;
                 const float nx = dx / d, nz = dz / d, wa = Bq.w / (A.w + Bq.w + 1e-6f);
                 auto push = [&](Body &b, float k) {
+                    // THE RIDDEN HORSE IS NOT SHOVED (user 2026-10-20, a screenshot of the rider on a bay's neck: "you
+                    // didnt fix the players postion on every horse ... the white one was fine"): its band stands
+                    // together, and a herd-mate overlapping it pushed it out from under its rider, who stayed where
+                    // the keys put him. Whatever it touches gives way instead.
+                    if (b.who >= 0 && b.who == ridden_) return false;
                     const float mx = b.x + nx * pen * k, mz = b.z + nz * pen * k;
                     float *X, *Z, *G, hx, hz;
                     if (b.who >= 0) {
@@ -5552,7 +5637,7 @@ class Bunnies {
     // cows in open pasture. same thing with chickens"). Set by the app; see
     // grazer() and blocked().
     std::function<bool(float, float)> pasture;
-    static bool grazer(int k) { return k == kMarchCow || k == kMarchChicken || k == kMarchRooster || k == kMarchChick; }
+    static bool grazer(int k) { return k == kMarchCow || k == kMarchChicken || k == kMarchRooster || k == kMarchChick || k == kMarchHorse; }
   private:
     const std::vector<Solid> &solidList() const {
         static const std::vector<Solid> kNone;
@@ -5625,6 +5710,13 @@ class Bunnies {
     // wearing the last one's shoulders -- the bug loadStrip's out-params were
     // added to prevent when there were two of them.
     std::vector<Frame> march_[kMarchKinds];
+    // THE HORSE'S OTHER COATS (user 2026-10-20: "can you also give the horses different textures? the current brown one
+    // is fine, but white and black would also be good colors"): every bay frame's white [0] and black [1] twin, made at
+    // load from the bay bake's own voxels -- see addCoats -- and worn by the horse whose cell picks it (coatOf)
+    std::unordered_map<int, std::array<int, 2>> coatModel_;
+    int ridden_ = -1;   // the marcher the player is riding, or -1 -- see mount
+    void addCoats(World &world, const VoxModel &bay, int bayModel, const char *what, int matchTol);
+    int coatOf(const March &s) const;   // 0 bay, 1 white, 2 black -- its place in its band
     std::vector<Vec3> cubTears_;   // see cubCryTick
     // ...AND THE OTHER CLIPS, for a species that has them (kClipWalk is
     // march_ and stays empty here). See ai/mammalgen.h.
@@ -5668,7 +5760,7 @@ class Bunnies {
     // sets it BEFORE load since 2026-10-11, so the kinds it never bears are not grown at all --
     // the boot pass: the whole table took ~3 s; V2_ALL_LIFE=1 grows every kind again)
     void setStreamKinds() {
-        setOnlyKinds({kMarchElk, kMarchMoose, kMarchBuck, kMarchDeer, kMarchBear, kMarchBearCub, kMarchChicken,
+        setOnlyKinds({kMarchElk, kMarchHorse /* (+ user 10-19) */, kMarchMoose, kMarchBuck, kMarchDeer, kMarchBear, kMarchBearCub, kMarchChicken,
                       kMarchRooster, kMarchChick, kMarchSkunk, kMarchSquirrel,     // (+ skunk, squirrel: user 10-10)
                       kMarchRedFox,     // (+ v1.6's baked red fox: user 10-11)
                       // (+ user 2026-10-12: "add the chipmunk. add the mouse. add back the garter snake. add

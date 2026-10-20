@@ -3197,6 +3197,20 @@ inline VoxMesh meshVolume(const std::vector<uint8_t> &vol, int sx, int sy, int s
 //     is exactly the mesh one walk makes (the rebasing below is the `base` a
 //     single walk would have had). The load meshes a batch of models on every
 //     core, and a batch used to wait on its one biggest tree meshing alone.
+// WHEN A VOXEL OF A TREE'S SNOW COMES (user 2026-10-19: "it needs to be one snow voxel at a time accumulatively"):
+// the snow's voxels are mat::SNOW_0..2, the row over the surface they lie on (TreeStream::addSnowStages), and each is
+// shown once the cover x 196608 passes this -- its column's (x, z in the model) arrival in the first 70% of the fall,
+// then its rows in order. INTEGER, and the tracer's treeSnowMoment (TraceRadiance.slang) is the same arithmetic, so the
+// mesher and the tracer never disagree about which of two neighbours comes first.
+inline uint32_t treeSnowMoment(int x, int z, int row) {
+    uint32_t h = uint32_t(x) * 73856093u ^ uint32_t(z) * 19349663u;
+    h = (h ^ (h >> 16)) * 0x7FEB352Du;
+    h = (h ^ (h >> 15)) * 0x846CA68Bu;
+    h ^= h >> 16;
+    const uint32_t arrive = ((h & 0xFFFFu) * 7u) / 10u;   // 0..45874 of 65536
+    return 3u * arrive + uint32_t(row) * (65536u - arrive);
+}
+
 inline VoxMesh meshAsset(const VoxAsset &a, const std::vector<uint8_t> &idOfEntry, float scale) {
     const float s = scale;
     const int sx = a.sx, sy = a.sy, sz = a.sz;
@@ -3238,13 +3252,29 @@ inline VoxMesh meshAsset(const VoxAsset &a, const std::vector<uint8_t> &idOfEntr
                     const uint8_t v = row[x];
                     const uint8_t id = lut[v];
                     if (id != mat::AIR) {
+                        // A TREE'S SNOW COMES A VOXEL AT A TIME (user 2026-10-19: "it needs to be one snow voxel at a time
+                        // accumulatively"): its voxels (mat::SNOW_0..2, which no model colour reaches but the trees'
+                        // forced snow -- TreeStream::addSnowStages) are shown by the tracer only from their own moment
+                        // (treeSnowMoment), so a face is hidden only by a neighbour that is ALWAYS there when it is:
+                        // the bough keeps its face under snow not yet come, and of two snow voxels side by side only
+                        // the one that comes FIRST keeps its face between them (user, same day: "some voxels seem to be
+                        // missing sides") -- the later one is never seen without it, and no two faces share a plane
+                        const bool selfSnow = isSnow(id);
+                        const uint32_t selfAt = selfSnow ? treeSnowMoment(x, z, id - mat::SNOW_0) : 0u;
+                        auto covers = [&](int X, int Y, int Z) -> bool {
+                            if (!solid(X, Y, Z)) return false;
+                            const uint8_t n = lut[vol[size_t(X) + size_t(Z) * size_t(sx) + size_t(Y) * plane]];
+                            if (!isSnow(n)) return true;    // the wood, the stone: always there
+                            if (!selfSnow) return false;    // snow over the wood: the wood keeps its face
+                            return selfAt >= treeSnowMoment(X, Z, n - mat::SNOW_0);
+                        };
                         unsigned f = 0;
-                        if (!solid(x, y + 1, z)) f |= 1u;
-                        if (!solid(x, y - 1, z)) f |= 2u;
-                        if (!solid(x + 1, y, z)) f |= 4u;
-                        if (!solid(x - 1, y, z)) f |= 8u;
-                        if (!solid(x, y, z + 1)) f |= 16u;
-                        if (!solid(x, y, z - 1)) f |= 32u;
+                        if (!covers(x, y + 1, z)) f |= 1u;
+                        if (!covers(x, y - 1, z)) f |= 2u;
+                        if (!covers(x + 1, y, z)) f |= 4u;
+                        if (!covers(x - 1, y, z)) f |= 8u;
+                        if (!covers(x, y, z + 1)) f |= 16u;
+                        if (!covers(x, y, z - 1)) f |= 32u;
                         if (f) visit(x, y, z, id, f);
                     }
                     ++x;

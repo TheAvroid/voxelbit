@@ -494,6 +494,19 @@ struct Hit
     // and refraction. Folded into albedo it would be foam seen THROUGH the
     // water. See the foam block in the dielectric branch.
     float foam;
+    // WHAT WAS HIT AND WHICH VOXEL OF IT, for the snow that lies (snowLies in Trace.cs.slang, user 2026-10-19): the
+    // instance's KIND_* (KIND_TERRAIN for the marched ground), whether it is a grass BLADE (a ground strand's voxel,
+    // or a swaying grass instance -- treeFlags bit 8), and a point inside the hit voxel in the MODEL's own frame
+    // (the world's for the ground) -- so a swaying crown's snow stays on its own voxels instead of crawling
+    uint kind;
+    bool blade;
+    float3 voxP;
+    // ...and the middle of that voxel's TOP, in the world (through the instance's own placement, sway and all): the
+    // snow asks straight up from here whether anything stands on the voxel and whether the sky is over it
+    float3 voxTop;
+    // ...and how much of the snow reaches it, 0..1 -- the ground's floor (the forest's litter and moss lie under
+    // crowns: a quarter, like the piles -- snowPileRows), 1 for everything else
+    float shelter;
     Surface mat;
 };
 

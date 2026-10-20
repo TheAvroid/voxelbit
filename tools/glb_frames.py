@@ -269,8 +269,22 @@ if spec.get('material_textures'):
         print('TEXTURE', mname, '->', rel, tuple(img.size))
 # -- the static topology and the colours, from the rest pose -----------------
 EXCL_MATS = set(spec.get('exclude_materials', []))
+ALPHA_CUT = dict(spec.get('alpha_cut', {}))
+alpha_dropped = [0]
+
+
+def sample_alpha(img, uv):   # the texture's alpha at uv, 1 for an image with none -- see "alpha_cut"
+    sample(img, uv)   # (fills pix_cache)
+    a = pix_cache[img.name]
+    if a.shape[2] < 4:
+        return 1.0
+    h, w = a.shape[0], a.shape[1]
+    return float(a[int((uv[1] % 1.0) * (h - 1)), int((uv[0] % 1.0) * (w - 1)), 3])
+
+
 dg = bpy.context.evaluated_depsgraph_get()
 tris, rgb, tobj, offsets = [], [], [], []
+tmat, mat_names = [], []
 # "tri_uv": true -- every triangle's three corners' UVs and its image as well (tri_uv (T,3,2), tri_img (T,) -1 for
 # none, img_<k> each image's pixels, row 0 the bottom as Blender keeps them), so a bake finer than the triangles
 # can read the texture at each voxel (the 1 cm player, 2026-10-12) rather than one colour a triangle
@@ -291,8 +305,18 @@ for oi, o in enumerate(meshes):
         # the pack does not ship
         if mat is not None and mat.name in EXCL_MATS:
             continue
-        tris.append([voff + v for v in lt.vertices])
         img, flat = base_image(mat)
+        # "alpha_cut": {material: cut} -- a triangle of a HAIR CARD kept only where its texture is hair: the mean
+        # alpha at its three corners and its middle under the cut drops it (user 2026-10-20, the WildMesh horse:
+        # "weird square artifacts hanging from their neck" -- M_Hair's cards are 75% clear, and voxelised whole each
+        # card was a solid sheet)
+        if mat is not None and mat.name in ALPHA_CUT and img is not None and uvl is not None:
+            uvs = [uvl[l].uv[:] for l in lt.loops]
+            uvs.append(tuple(np.mean(uvs, axis=0)))
+            if np.mean([sample_alpha(img, uv) for uv in uvs]) < ALPHA_CUT[mat.name]:
+                alpha_dropped[0] += 1
+                continue
+        tris.append([voff + v for v in lt.vertices])
         if WANT_UV:
             if img is not None and uvl is not None:
                 if img.name not in [i.name for i in imgs]:
@@ -314,10 +338,18 @@ for oi, o in enumerate(meshes):
             c = np.where(c <= 0.0031308, c * 12.92, 1.055 * np.power(np.clip(c, 0, 1), 1 / 2.4) - 0.055)
         rgb.append(np.clip(c * 255 + 0.5, 0, 255).astype(np.uint8))
         tobj.append(oi)
+        # ...AND ITS MATERIAL, by name (tri_mat into mats), for the bake's "material_tint"
+        mname = mat.name if mat is not None else ''
+        if mname not in mat_names:
+            mat_names.append(mname)
+        tmat.append(mat_names.index(mname))
     offsets.append(voff)
     voff += len(me.vertices)
 
-result = {'tris': np.array(tris, np.int32), 'tri_rgb': np.array(rgb, np.uint8),
+if ALPHA_CUT:
+    print('ALPHA CUT', alpha_dropped[0], 'triangles dropped of', ', '.join(ALPHA_CUT), '--', len(tris), 'kept')
+result = {'tri_mat': np.array(tmat, np.int32), 'mats': np.array(mat_names),
+          'tris': np.array(tris, np.int32), 'tri_rgb': np.array(rgb, np.uint8),
           'tri_obj': np.array(tobj, np.int32), 'objs': np.array([o.name for o in meshes])}
 if WANT_UV:
     result['tri_uv'] = np.array(tuv, np.float32)

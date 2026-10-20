@@ -883,6 +883,8 @@ float textCover(int2 pix, float sceneZ, out float3 tint)
     for (int s = 0; s < int(gTextCount); ++s)
     {
         const V2Holo hg = gText[s];
+        if (hg.pad0 > 5.5f)
+            continue;   // the T console's pill -- drawn under the words by pillCover
         // a menu's words are in front of everything (gTextOnTop)
         const bool onTop = ((gTextOnTop >> uint(s)) & 1u) != 0u;
         const float tMax = onTop ? 1e30f : tScene;
@@ -1065,6 +1067,42 @@ float glassCover(float3 d, float tMax, out float3 tint, out float3 filter)
     return a;
 }
 
+// THE T CONSOLE'S PILL (pad0 = 6, user 2026-10-19: "create a pill box around the text box. make it a translucent grey
+// box"): a rectangle with round ends on the slot's plane -- org its CENTRE, cell its radius (half its height), pad1 half
+// its length, bits[0].x its opacity (asfloat) -- in the 3D settings' glass grey with a thin lighter rim where the glass
+// has its seams. A menu's, so nothing in the world hides it. Soft by one pixel's footprint on the plane.
+float pillCover(float3 d, out float3 tint)
+{
+    tint = float3(0.0f);
+    float a = 0.0f;
+    for (int s = 0; s < int(gTextCount); ++s)
+    {
+        const V2Holo hg = gText[s];
+        if (hg.pad0 < 5.5f)
+            continue;
+        const float3 n = cross(hg.right, hg.up);
+        const float dn = dot(d, n);
+        if (abs(dn) < 1e-6f)
+            continue;
+        const float t = dot(hg.org - gTextEye, n) / dn;
+        if (t <= 1e-4f)
+            continue;
+        const float3 lp = gTextEye + d * t - hg.org;
+        const float2 p = float2(dot(lp, hg.right), dot(lp, hg.up));
+        const float r = hg.cell;
+        const float2 q = abs(p) - float2(max(hg.pad1 - r, 0.0f), 0.0f);
+        const float sd = length(max(q, float2(0.0f))) + min(max(q.x, q.y), 0.0f) - r;
+        const float px = t * 2.0f * gTanH / float(gDim.y);
+        const float cov = saturate(0.5f - sd / px);
+        if (cov <= 0.0f)
+            continue;
+        const float rim = 1.0f - smoothstep(0.75f * px, 2.0f * px, abs(sd));
+        tint = kGlassBody + kGlassSeam * rim;
+        a = max(a, cov * asfloat(hg.bits[0].x));
+    }
+    return a;
+}
+
 [numthreads(8, 8, 1)]
 void main(uint3 tid: SV_DispatchThreadID)
 {
@@ -1147,6 +1185,14 @@ void main(uint3 tid: SV_DispatchThreadID)
             const float ga = glassCover(d, 1e30f, gt, gf);
             if (ga > 0.0f)
                 c = lerp(c * gf, gt, ga);   // (gf: the gold glass's tint of what is behind it -- 1 for the grey)
+        }
+        // THE T CONSOLE'S PILL, over the glass and under the words -- see pillCover
+        if (gTextCount > 0u)
+        {
+            float3 pt;
+            const float pa = pillCover(textRay(float2(tid.xy) + 0.5f), pt);
+            if (pa > 0.0f)
+                c = lerp(c, pt, pa);
         }
         float3 tint = float3(0.0f);
         const float cover = gTextCount > 0u ? textCover(int2(tid.xy), sceneZ, tint) : 0.0f;

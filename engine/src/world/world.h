@@ -488,7 +488,8 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 454;   // + 12 hens grown from chicks, + 16 chicks out of eggs -- the farm; + 1, the deer
+constexpr int kMarchSlots = 460;   // + 6 horses (2026-10-19)
+// was: constexpr int kMarchSlots = 454;   // + 12 hens grown from chicks, + 16 chicks out of eggs -- the farm; + 1, the deer
                                    //   as couples (8 + 8 pine, 6 + 6 birch) -- 2026-10-17
 // was: constexpr int kMarchSlots = 425;   // + 8 cows, the tropics' (2026-10-04)
 // was: constexpr int kMarchSlots = 417;   // + 6 raccoons, the green woods' (2026-10-04)
@@ -991,6 +992,7 @@ struct FellSound {
     double born = 0.0;
     int slot = -1;   // ...and its body's slot: trees felled on one frame (/fellall) share a bornMs
     bool landed = false;
+    int kind = -1;   // a streamed one's kind (Solid::modelIndex -- TreeStream's), so the app can tell a mushroom from a tree
 };
 
 struct DebrisHit {
@@ -9564,6 +9566,13 @@ class World {
     // refit takes them; a full rebuild is still taken, at most every kSoftRebuildFrames
     void setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<std::pair<int, int>> &dirty, bool all,
                      bool soft = false);
+    // THE GRASS BLADES' MODELS (TreeStream's swaying grass): their slots carry treeFlags bit 8, so the snow that lies
+    // passes over them (Hit::blade). Marked once, at load.
+    void markGrassModel(int m) {
+        if (m < 0) return;
+        if (grassModelFlag_.size() <= size_t(m)) grassModelFlag_.resize(size_t(m) + 1, 0);
+        grassModelFlag_[size_t(m)] = 1;
+    }
     // the tree band's slots [a, b) copied into the LIVE instance buffers (false: no live band)
     bool putTreeRangeLive(size_t a, size_t b);
     // THE TREES SWAY (Lake Tahoe, 2026-10-10, user: "can you also port v1.6 wind from nvidia
@@ -9761,6 +9770,7 @@ class World {
     std::vector<int> treeModels_;                 // the models the band uses
     std::vector<uint64_t> treeAsSeen_;            // their structures' addresses when written (compaction moves them)
     uint32_t tlasCount_ = 0;                      // instances in the last build (the refit's count)
+    std::vector<char> grassModelFlag_;   // see markGrassModel
     void writeTreeSlot(size_t s, bool keepPlace = false);   // keepPlace: an emptied slot stays where it was (a refit)
     std::vector<float> treeLeanX_, treeLeanZ_;   // see swayTrees: each slot's lean, metres a metre
     std::vector<float> treeOffX_, treeOffZ_;     // ...and its shift, metres (a crown piece)

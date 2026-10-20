@@ -73,12 +73,20 @@ static void swapCraftHandLive(World &world, HeldItem &held, int tool) {
 static float gBodySwingT = 9.0f;
 static int gBodyHp = -1;
 static int gBodyPunch = 0;
+float rideSeatM();     // player/app_actions.cpp -- the horse's saddle over its hooves
+float rideHeading();   // ...and which way the ridden one faces
+
+// THE CAMERA AS LAST DRAWN -- where it stood and looked, F5's outside views and the free look included. File scope:
+// tickConsole3d (ui/app_hud.cpp) lays the T console's words on the view the player actually sees.
+Vec3 gViewPos{0.0f, 0.0f, 0.0f}, gViewDir{0.0f, 0.0f, -1.0f};
+
 static void bodyActs(PlayerBody &body, const HeldItem &held, int hp) {
     const float st = held.ready() ? held.swingT() : 9.0f;
     if (st < gBodySwingT && st < 0.2f && held.ready() && held.shown) {
         const Tool &t = held.tool(held.selected());
         if (t.models.empty()) body.act((gBodyPunch++ & 1) ? "punch_cross" : "punch_jab", true, 0.5f);
-        else if (t.takes != Takes::Nothing) body.act("sword_attack", true, kSwingMs * 0.001f);
+        // (a TOOL's swing is no act any more: PlayerBody::poseSwing lays the first-person hand's own curve on his arm --
+        //  State::swing, user 2026-10-20 "its too quick and violent")
     }
     gBodySwingT = st;
     if (gBodyHp >= 0 && hp < gBodyHp && hp > 0) body.act((hp & 1) ? "hit_head" : "hit_chest", true);
@@ -106,6 +114,28 @@ static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *
     if (!held.ready() || !held.shown || !body.hand(B, F)) return false;
     const Tool &t = held.tool(held.drawnTool());
     if (t.models.empty()) return false;
+    // -- THE BOW, IN THE OTHER FIST AND AT ITS TRUE SIZE (user 2026-10-20: "the bow is much too big, adjust the size
+    //    to be correct") -- it was drawn at the first-person pose's 1.593 (16 cm voxels: a 1.4 m bow with a 2.9 m
+    //    arrow box on a 2 m man); out here it is 10 cm voxels like everything else ([[ten-cm-voxel-rule]]), 0.9 m.
+    //    Upright, its front along the bow arm's aim (PlayerBody::bowFist), gripped at the riser (Tool::bowGrip).
+    float aim[3];
+    if (t.bow && t.bowGrip >= 0.0f && body.bowFist(F, aim)) {
+        const Vec3 f = normalize(Vec3(aim[0], aim[1], aim[2]));
+        Vec3 r = cross(f, Vec3(0.0f, 1.0f, 0.0f));
+        r = lengthSq(r) > 1e-8f ? normalize(r) : Vec3(1.0f, 0.0f, 0.0f);
+        // its height DOWN the world, as the first-person pose holds it (pitch 1.57 lays the model's y along the
+        // view's down) -- up turned the arrow upside down (user 2026-10-20: "the arrow seems to be upside down")
+        const Vec3 colY = cross(f, r) * VOXEL_M;
+        const Vec3 colZ = f * (t.bowFront * VOXEL_M);      // its depth, the front forward
+        const Vec3 colX = cross(colY, colZ) * (1.0f / VOXEL_M);   // (right-handed, still one voxel long)
+        out->m[0] = colX.x, out->m[1] = colY.x, out->m[2] = colZ.x;
+        out->m[3] = colX.y, out->m[4] = colY.y, out->m[5] = colZ.y;
+        out->m[6] = colX.z, out->m[7] = colY.z, out->m[8] = colZ.z;
+        const Vec3 grip = colX * (0.5f * float(t.sx)) + colY * (0.5f * float(t.sy)) + colZ * t.bowGrip;
+        out->tx = F[0] - grip.x, out->ty = F[1] - grip.y, out->tz = F[2] - grip.z;
+        out->show = true;
+        return true;
+    }
     HeldPose pose = t.pose;
     const bool sights = look && t.ads && held.adsAmount() > 0.5f && lengthSq(*look) > 1e-8f;
     if (sights) {
@@ -137,7 +167,8 @@ static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *
     const Vec3 az(sy, -cy * sp, cy * cp);
     const Vec3 hr(B[0], B[3], B[6]), hu(B[1], B[4], B[7]), hf(B[2], B[5], B[8]);
     const auto dir = [&](const Vec3 &v) { return hr * v.x + hu * v.y + hf * v.z; };
-    const float voxel = pose.scale * VOXEL_M;
+    // (a bow that gets here -- no bow fist this frame -- is still drawn at its true size: see the bow's branch above)
+    const float voxel = t.bow ? VOXEL_M : pose.scale * VOXEL_M;
     const Vec3 colX = dir(ax) * voxel, colY = dir(az) * voxel, colZ = dir(ay) * voxel;   // width, height, depth
     out->m[0] = colX.x, out->m[1] = colY.x, out->m[2] = colZ.x;
     out->m[3] = colX.y, out->m[4] = colY.y, out->m[5] = colZ.y;
@@ -1252,6 +1283,105 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         waveClock_ += dt;
         tracer_.waterTime = waveClock_;
 
+        // FALLING SNOW ([\], user 2026-10-19): the wind where you stand (the Flow field, gusts and all, a little over
+        // your head), eased so a gust carries the fall rather than jerking it, integrated into how far the snow has
+        // been carried -- with its fall -- for the shader's snow space (snowFlake). Its clock runs only while it snows.
+        {
+            // (1.5 m/s and the wind at kSnowWindShare -- user 2026-10-19: "make the snow come more at a downwards angle":
+            //  at 0.9 m/s under a few m/s of wind it flew nearly sideways)
+            static constexpr float kSnowFallMs = 1.5f, kSnowSpin = 0.35f, kSnowShare = 0.35f, kSnowWindEase = 1.5f;
+            static constexpr float kSnowWindShare = 0.45f;
+            // ON THE DAY'S CLOCK (user 2026-10-19: "let the snow fall faster with the x + scroll wheel so it goes with the
+            // speed of the day as well"): every step of the snow -- its fall, its drift, its flutter and turn, how fast it
+            // lies and melts, how fast the sky closes -- is the day's simulated time, dt x cycleSpeed: X + scroll speeds it
+            // up, a pause holds it in the air, a rewind runs it back UP (and un-lays it). The motion guide takes the same
+            // step (snowInfo.z), so a fast fall stays sharp.
+            const float sdt = clock_.paused ? 0.0f : dt * clock_.cycleSpeed;
+            const float adt = std::fabs(sdt);
+            // THE WEATHER (user 2026-10-19: "let the ratio of snow be 2 minute for every 10 minutes"): on the day's clock
+            // (so X + scroll speeds it too), the first kSnowSpellSec of every kSnowCycleSec snows, from the 10-minute mark
+            // on (user, same day: "make it start at the 10 minute mark") -- 10:00-12:00, 20:00-22:00, ... -- the fall
+            // starting as the spell opens and stopping as it closes. [\] still turns it on or off by hand, until the
+            // weather's next turn.
+            {
+                static constexpr float kSnowCycleSec = 600.0f, kSnowSpellSec = 120.0f;
+                snowWeatherClock_ = std::max(0.0f, snowWeatherClock_ + sdt);   // (the day's seconds since the launch)
+                const bool spell = snowWeatherClock_ >= kSnowCycleSec && std::fmod(snowWeatherClock_, kSnowCycleSec) < kSnowSpellSec;
+                if (spell != snowWeatherWas_) {
+                    snowWeatherWas_ = spell;
+                    if (spell != snowOn_) {
+                        snowOn_ = spell;
+                        if (snowOn_) snowFallClock_ = 0.0f;   // (its lay waits out the fall's first seconds -- kSnowLayDelay)
+                        std::printf("v2: snow %s (the weather, %.0f s in)%c", snowOn_ ? "on" : "off",
+                                    double(snowWeatherClock_), 10);
+                        std::fflush(stdout);
+                    }
+                }
+            }
+            if (snowOn_) {
+                snowFallClock_ += sdt;
+                WindField &wf = windField();
+                Vec3 w = wf.running() ? wf.sample(pos_.x, pos_.y + 2.0f, pos_.z) * kSnowWindShare : Vec3(0.0f, 0.0f, 0.0f);
+                w.y *= 0.3f;   // (the air's updraughts, gently -- snow is carried along, not lifted away)
+                const float k = 1.0f - std::exp(-kSnowWindEase * adt);
+                snowWind_ = snowWind_ + (w - snowWind_) * k;
+                snowDrift_ = snowDrift_ + snowWind_ * sdt;
+                snowDrift_.y -= kSnowFallMs * sdt;
+            }
+            tracer_.snowInfo[0] = snowOn_ ? 1.0f : 0.0f;
+            tracer_.snowInfo[1] = snowFallClock_;
+            tracer_.snowInfo[2] = snowOn_ ? sdt : 0.0f;
+            tracer_.snowInfo[3] = kSnowSpin;
+            tracer_.snowOffset[0] = snowDrift_.x, tracer_.snowOffset[1] = snowDrift_.y, tracer_.snowOffset[2] = snowDrift_.z;
+            // ...AND IT LIES (user 2026-10-19: "let the snow accumulate on the ground and trees/all terrain"): full in
+            // kSnowLaySec of falling, gone again kSnowMeltSec after it stops -- snowLies turns whole voxels white by it
+            // (user 2026-10-19: "the snow already seems to be on the ground before the snow falls" / "snow accumulation
+            //  does not work": it took 4 min to lie at all and 10 to melt, so a short fall showed nothing and an old one
+            //  was still lying at the next) -- it starts lying kSnowLayDelay after the fall begins, is full in
+            //  kSnowLaySec, and is gone kSnowMeltSec after it stops
+            static constexpr float kSnowLaySec = 90.0f, kSnowMeltSec = 120.0f, kSnowLayDelay = 4.0f;
+            snowLain_ = clampf(snowLain_ + (snowOn_ ? ((sdt < 0.0f || snowFallClock_ > kSnowLayDelay) ? sdt / kSnowLaySec : 0.0f)
+                                                    : -sdt / kSnowMeltSec),
+                               0.0f, 1.0f);
+            // ...AND THE SKY CLOSES OVER IT (user 2026-10-19: "make the sky dark and cloudy when it snows"): over
+            // kSnowSkySec the deck thickens to overcast (Clouds::cut, rebaked a step at a time, kept on screen meanwhile
+            // -- everFilled) and the light goes grey: the sun's scale, which is the dome's too (the atmosphere is
+            // integrated with it) and the clouds' (lit by it), down to kSnowSkySun. Back the same way when it stops.
+            static constexpr float kSnowSkySec = 20.0f, kSnowSkyCut = 0.03f, kSnowSkySun = 0.56f;   // (0.12 was 88% darker; user 10-19: "reduce the darkness of overcast by 50%" -> 44% darker)
+            const float skyWas = snowSky_;
+            snowSky_ = clampf(snowSky_ + (snowOn_ ? adt : -adt) / kSnowSkySec, 0.0f, 1.0f);
+            if (snowSky_ > 0.0f || skyWas > 0.0f) {
+                if (snowSkyBaseCut_ < 0.0f) snowSkyBaseCut_ = clouds_.cut, snowSkyBaseSun_ = world_.sky.sunScale;
+                const float e = snowSky_ * snowSky_ * (3.0f - 2.0f * snowSky_);
+                const float cutWant = snowSkyBaseCut_ + (kSnowSkyCut - snowSkyBaseCut_) * e;
+                if (clouds_.available() && clouds_.filled() && std::fabs(clouds_.cut - cutWant) > 0.02f) {
+                    clouds_.cut = cutWant;
+                    clouds_.rebuild();
+                }
+                const float sunWant = snowSkyBaseSun_ + (kSnowSkySun - snowSkyBaseSun_) * e;
+                if (std::fabs(world_.sky.sunScale - sunWant) > 0.005f || (snowSky_ == 0.0f && world_.sky.sunScale != snowSkyBaseSun_)) {
+                    world_.sky.sunScale = snowSky_ == 0.0f ? snowSkyBaseSun_ : sunWant;
+                    applySun(true);
+                }
+                if (snowSky_ == 0.0f && clouds_.available() && clouds_.filled() && clouds_.cut != snowSkyBaseCut_) {
+                    clouds_.cut = snowSkyBaseCut_;   // (exactly back)
+                    clouds_.rebuild();
+                }
+            }
+            tracer_.snowOffset[3] = snowLain_;
+            // ...AND THE PINES TAKE THEIR SNOW AS IT LIES (TreeStream::setWorldSnow: their snow-dressed copies, voxels of
+            // snow of their own -- user 2026-10-19: "DO NOT RECOLOR VOXELS TO WHITE"), asked each time it moves a step
+            {
+                static float pinesAt = 0.0f;
+                if (clip_.ok && trees_.ok && std::fabs(snowLain_ - pinesAt) >= 0.01f) {
+                    pinesAt = snowLain_;
+                    trees_.setWorldSnow(world_, snowLain_);
+                }
+            }
+            tracer_.snowVel[0] = snowWind_.x, tracer_.snowVel[1] = snowWind_.y - kSnowFallMs, tracer_.snowVel[2] = snowWind_.z;
+            tracer_.snowVel[3] = snowSky_ * snowSky_ * (3.0f - 2.0f * snowSky_);   // the overcast (the sky's grey -- Trace.cs.slang)
+        }
+
         // THE SWELL AS GEOMETRY, staggered a chunk at a time -- see
         // World::tickWaves. The shader clock above still drives the
         // caustics; the surface itself is voxels now and moves by being
@@ -1388,7 +1518,55 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // would be the wrong trade entirely.
     // WHERE IT WAS AND WHERE IT IS GOING -- see Arrows::LifeF, and
     // LifeHits::along for what is done with the pair.
-    const auto onLife = [this](const Vec3 &a, const Vec3 &b) { return arrowKill(a, b); };
+    // ...AND THE PLAYER (user 2026-10-19: "let the player injur himself if they shoot themselves with an arrow ... have an
+    // arrow do 1 damage"): a shaft that comes INTO the body's box from outside -- one shot straight up, falling back --
+    // takes one point and drops at your feet (-2: spent, as off a kill). Loosed from the eye, a shaft starts INSIDE the
+    // box, so it never hits you on the way out, and one shot at your own feet goes out through you and does not count.
+    const auto onLife = [this](const Vec3 &a, const Vec3 &b, int shots) {
+        if (vitals_.hp > 0 && !player_.fly) {
+            const float hw = player_.halfWidth;
+            const Vec3 lo(player_.pos.x - hw, player_.pos.y, player_.pos.z - hw);
+            const Vec3 hi(player_.pos.x + hw, player_.pos.y + player_.eyeHeight() + 0.1f, player_.pos.z + hw);
+            const auto inBox = [&](const Vec3 &p) {
+                return p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z && p.z <= hi.z;
+            };
+            // (V2_ARROW_SELF_LOG=1: where a falling shaft crosses your middle -- /arrowself)
+            static const bool kSelfLog = std::getenv("V2_ARROW_SELF_LOG") != nullptr;
+            const float midY = 0.5f * (lo.y + hi.y);
+            if (kSelfLog && a.y >= midY && b.y < midY) {
+                const float f = (a.y - midY) / (a.y - b.y);
+                const float dx = a.x + (b.x - a.x) * f - player_.pos.x, dz = a.z + (b.z - a.z) * f - player_.pos.z;
+                std::printf("v2: arrow down past you: %.2f m off your middle (x %.2f, z %.2f; the box is +-%.2f)\n",
+                            double(std::sqrt(dx * dx + dz * dz)), double(dx), double(dz), double(hw));
+                std::fflush(stdout);
+            }
+            if (!inBox(a)) {
+                // the segment against the box (slabs)
+                float t0 = 0.0f, t1 = 1.0f;
+                const float o[3] = {a.x, a.y, a.z}, d[3] = {b.x - a.x, b.y - a.y, b.z - a.z};
+                const float l[3] = {lo.x, lo.y, lo.z}, h[3] = {hi.x, hi.y, hi.z};
+                bool hit = true;
+                for (int k = 0; k < 3 && hit; ++k) {
+                    if (std::fabs(d[k]) < 1e-9f) {
+                        hit = o[k] >= l[k] && o[k] <= h[k];
+                        continue;
+                    }
+                    float ta = (l[k] - o[k]) / d[k], tb = (h[k] - o[k]) / d[k];
+                    if (ta > tb) std::swap(ta, tb);
+                    t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+                    hit = t0 <= t1;
+                }
+                if (hit) {
+                    const int hp0 = vitals_.hp;
+                    vitals_.hurt(kVitDmgPerPoint, "your own arrow came down on you");
+                    std::printf("v2: an arrow hit you -> %d hp lost (%d left)\n", hp0 - vitals_.hp, vitals_.hp);
+                    std::fflush(stdout);
+                    return -2;
+                }
+            }
+        }
+        return arrowKill(a, b, false, shots);
+    };
     if (arrows_.inFlight() > 0) {
         const WalkWorld aw = wideWalkWorld(kArrowSolidsM);
         arrows_.update(dt, aw, onLife);
@@ -1830,11 +2008,33 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         bs.crouch = player_.proneAmount() > 0.0f ? 1.0f : player_.crouchAmount();
         bs.gun = held_.ready() && held_.carrying() && held_.tool(held_.selected()).ads;
         bs.aiming = bs.gun && held_.adsAmount() > 0.5f;
+        // THE BOW IN F5 (user 2026-10-20: "create a correct bow/draw back animation when in 3rd person")
+        // ...ON THE TOOL IN THE HAND, NOT THE ONE CHOSEN (user 2026-10-20: "when switching the bow to the hand in 3rd
+        // person, it seems to get much bigger very briefly"): a scroll off the bow chose the next slot at once while
+        // the bow was still leaving the fist, so the arms let go of it and heldInFist drew it the tools' way, at the
+        // first-person 1.593 -- four frames of a 1.4 m bow hanging from his right hand
+        bs.bow = held_.ready() && held_.tool(held_.drawnTool()).bow && held_.tool(held_.drawnTool()).carried;
+        bs.draw = bs.bow ? held_.bowDraw() : 0.0f;
+        // THE TOOL'S SWING, the hand's own clock (HeldItem::swingT) -- see PlayerBody::poseSwing
+        {
+            const bool tool = held_.ready() && held_.shown && !held_.tool(held_.drawnTool()).models.empty() &&
+                              held_.tool(held_.drawnTool()).takes != Takes::Nothing;
+            bs.swing = tool ? held_.swingT() : -1.0f;
+        }
         // FIRST PERSON TOO, as a SHADOW (user 2026-10-12: "I cant see my character shadow in first person"): the
         // body is always posed and published; in first person its pieces wear kMaskShadow -- the sun and the
         // bounces meet it, the camera does not (the eye is inside its head)
         // (...BUT NOT THE RAGDOLL: dead, the body lies where it fell and the camera rising off it looks at it)
         world_.playerBodyShadowOnly = view_ == 0 && !cineRig_ && !(player_.dead && playerBody_.ragdollOn());
+        // ON A HORSE (tickRide): seated on its saddle, facing the way it goes
+        tickRide(dt);
+        bs.riding = bunnies_.ridden() >= 0;
+        if (bs.riding) {
+            bs.airborne = false;
+            const float th = rideHeading();
+            playerBody_.publish(world_, dt, player_.pos + Vec3(0.0f, rideSeatM(), 0.0f), Vec3(std::sin(th), 0.0f, std::cos(th)),
+                                bs, true);
+        } else
         playerBody_.publish(world_, dt, player_.pos, forward(), bs, true); gLifeProf.mark("body");
     }
     // ...and the eagles wheeling over the birch (ai/eagles.h)
@@ -2081,6 +2281,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             const double ewx = clip_.originX + double(player_.pos.x), ewz = clip_.originZ + double(player_.pos.z);
             if (tick30 == 8) trees_.hivesNear(ewx, ewz, kBeeHiveM, clip_.originX, clip_.originZ, &hivesNear_);
             if (tick30 == 16) trees_.bloomsNear(ewx, ewz, kBeeHiveM + kBeeFlowerM, clip_.originX, clip_.originZ, &bloomsNear_);
+            // A HIVE CAME DOWN WITH ITS TREE (user 2026-10-19: "have the bees become hostile and start attacking the
+            // player as a swarm"): the bees round it turn on you, and every free bee of the band pours out of it, angry
+            for (const Vec3 &h : trees_.takeHivesDown()) {
+                const int woke = bees_.anger(h, kBeeAngerM);
+                const int out = bees_.swarm(h);
+                std::printf("v2: a hive came down -- the swarm is up: %d angered, %d out of the hive\n", woke, out);
+                std::fflush(stdout);
+            }
             bees_.update(dt, beeTarget(), hivesNear_, bloomsNear_, &perches_);
             beeStings();
             bees_.publish(world_, kBeeSlot0);
@@ -2126,9 +2334,15 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // Vitals::hurt takes, and at one a second the five went in five
             // seconds -- a skunk would be deadlier than the bear. Flight is
             // spared by Vitals::hurt, as for all damage.
-            const Vec3 eye = player_.eyePosition();
-            const Vec3 chest = (eye + player_.pos) * 0.5f;
-            const bool inGas = gas_.inCloud(eye, simMs_) || gas_.inCloud(chest, simMs_);
+            // ...NOW ON FIRST CONTACT, ANYWHERE, AND EVERY SECOND AFTER, AS DROWNING (user 2026-10-19: "when the player
+            // gets skunked make the player take damage on first contact with the skunk bubbles. if the player stays in
+            // the skunk gas, they will continue to take damage, similar to that of drowning"): any bubble touching the
+            // body's box (it was the eye and the chest only -- a cloud round the legs never counted), one heart at once,
+            // then one every kDrownEverySec while any still touches
+            const float hw = player_.halfWidth;
+            const Vec3 bodyLo(player_.pos.x - hw, player_.pos.y, player_.pos.z - hw);
+            const Vec3 bodyHi(player_.pos.x + hw, player_.pos.y + player_.eyeHeight() + 0.1f, player_.pos.z + hw);
+            const bool inGas = gas_.touchesBox(bodyLo, bodyHi, simMs_);
             // ONCE A GAME (user 2026-09-30: "only have the 'you got
             // skunked' text only happen once per game") -- it was once
             // every 6 s spell; the gas still hurts every time
@@ -2138,7 +2352,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 std::printf("v2: skunked\n");
                 std::fflush(stdout);
             }
-            if (inGas && simMs_ - gasHurtAtMs_ >= 2000.0) {
+            if (inGas && simMs_ - gasHurtAtMs_ >= double(kDrownEverySec) * 1000.0) {
                 gasHurtAtMs_ = simMs_;
                 vitals_.hurt(1, "the skunk's gas got you");
                 std::printf("v2: the skunk's gas got you (-1 heart)\n");
@@ -2358,6 +2572,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (!fells.empty()) lifeVoices_.setListener(pos_, forward());
         for (const FellSound &f : fells) {
             if (!f.landed) {
+                // ...NOT A MUSHROOM'S (user 2026-10-20: "you applied the tilting tree sound to the mushrooms as well.
+                // remove that sound from the mushrooms") -- a cut one goes over through the same fell, silently
+                if (trees_.isMushroomKind(f.kind)) continue;
                 const int v = lifeVoices_.treeFalls(f.at, f.heightM);
                 if (cracking.size() >= 32) cracking.erase(cracking.begin());
                 cracking.push_back({f.born, f.slot, v});
@@ -2604,6 +2821,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     Camera cam;
     cam.origin = camPos;
     cam.target = camPos + camDir * 50.0f;
+    gViewPos = camPos, gViewDir = camDir;   // (the T console's words are laid on THIS view -- see tickConsole3d)
     cam.fovDeg = viewFov();   // zoomed down the sights -- see adsZoom
     held_.viewZoom = adsZoom();
     // A PINHOLE, AND IT WENT BACK TO BEING ONE ON PURPOSE. The viewer did
@@ -3192,6 +3410,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 std::printf("fg: the window is back in front -- frame generation re-declared\n");
                 std::fflush(stdout);
             }
+        }
+        // ...NEVER MORE THAN THE CARD CAN (user 2026-10-20: "dont let the player select 4x/6x frame generation if they
+        // only have a 4000 series card"): a saved or --fg multiplier past DLSS-G's own maximum comes down to the most
+        // the card does -- so the [Y] row, which offers only those, shows what is really running
+        {
+            const int mx = sl_.maxGeneratedFrames();
+            if (mx >= 1 && frameGenExtraFrames(opt_.frameGen) > mx)
+                opt_.frameGen = mx >= 5 ? FrameGen::On6x : mx >= 3 ? FrameGen::On4x : mx >= 2 ? FrameGen::On3x : FrameGen::On2x;
         }
         if (refocused || slFgDim_.x != renderDim.x || slFgDim_.y != renderDim.y ||
             slFgOut_.x != outDim.x || slFgOut_.y != outDim.y ||

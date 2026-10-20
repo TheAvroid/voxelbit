@@ -901,7 +901,7 @@ void ForestApp::runKillTest() {
             arrows_.launch(pos_, dir * 40.0f);
             for (int f = 0; f < 60; ++f) {
                 arrows_.update(1.0f / 60.0f, walkWorld(),
-                               [this](const Vec3 &qa, const Vec3 &qb) { return arrowKill(qa, qb); });
+                               [this](const Vec3 &qa, const Vec3 &qb, int shots) { return arrowKill(qa, qb, false, shots); });
                 arrows_.lifeStep([this](int s, float *m9, float *t3) {
                     float im[9], it[3];
                     if (!world_.flyerTransform(s, im, it)) return false;
@@ -1396,7 +1396,7 @@ void ForestApp::runKillTest() {
                 const int loose0 = world_.looseCount();
                 for (int f = 0; f < 30 && !arrowKilled; ++f) {
                     arrows_.update(1.0f / 60.0f, walkWorld(),
-                                   [this](const Vec3 &qa, const Vec3 &qb) { return arrowKill(qa, qb); });
+                                   [this](const Vec3 &qa, const Vec3 &qb, int shots) { return arrowKill(qa, qb, false, shots); });
                     // WHERE IT STOPPED, IF IT STOPPED SHORT -- captured in
                     // the loop because landedThisTick is cleared by the
                     // next update. A survivor is two different faults and

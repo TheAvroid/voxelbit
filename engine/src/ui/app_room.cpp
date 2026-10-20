@@ -2652,7 +2652,36 @@ void ForestApp::tickEggs(bool hatchAll) {
     eggShown_ = n;
 }
 
+// -- PULLING UP A CARROT (user 2026-10-20: "have it where when the player left clicks the carrot, the player picks it
+//    up") -- the one under the crosshair within the hand's reach (TreeStream::takeCarrot) comes out of the ground and
+//    pops up as a DROP of the carrot food -- root and all -- which comes to you on the drops' own absorb, as the cooked
+//    steak off a campfire does. True when the click was the carrot's.
+// ...AND AN ONION THE SAME WAY (user 2026-10-20: "apply all the mechanics to the onion as you did the carrot") --
+// takeVeg says which it was, and that food is the drop. EATEN as every food is (the right button held, the bites off
+// the model, one health and one hunger a mouthful -- user: "let the carrot restore one health/damage point").
+bool ForestApp::pickCarrot() {
+    if (!clip_.ok) return false;
+    Vec3 at;
+    const int veg = trees_.takeVeg(world_, pos_, forward(), kLifeReachM, &at);
+    if (veg < 0) return false;
+    const int tool = veg == TreeStream::kVegOnion ? onionTool_ : carrotTool_;
+    // ...AND IT COMES TO YOUR HAND SMOOTHLY (user 2026-10-20: "have the pop out transition be smooth instead of jerky
+    // like it currently is"): it was tossed up 1.6 m/s from 40 cm over where it stood, fell back under gravity and was
+    // then snatched to you. Now it is taken as a picked fruit is (Drops::grabFrom): from where it stood, its own middle,
+    // straight onto the pickup's eased curve to your chest -- no jump, no fall, no snatch.
+    if (tool >= 0) {
+        const Tool &t = held_.tool(tool);
+        if (!t.models.empty()) drops_.grabFrom(tool, t.models[0], t.sx, t.sy, t.sz, at + Vec3(0.0f, 0.5f * float(t.sy) * VOXEL_M, 0.0f));
+    }
+    toolSfx_.uiHover();
+    std::printf("v2: pulled up %s at (%.1f, %.1f, %.1f)%c", veg == TreeStream::kVegOnion ? "an onion" : "a carrot", at.x, at.y,
+                at.z, 10);
+    std::fflush(stdout);
+    return true;
+}
+
 // -- A COUPLE'S HEARTS (user 2026-10-17) -- see Heart in ui/app_room.inl ----------------------------------------------
+
 void ForestApp::loadHearts() {
     // THE HEART, row by row from the top: two lobes, a full body, narrowing to its point. One voxel thick; it is
     // turned to face you as it rises (tickHearts), so it is never seen edge-on.
@@ -2860,7 +2889,7 @@ static const Craftable kCraftables[] = {
     {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
     // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12) -> the string 500 bits, the wood kept at 1 kb (user
     // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
-    {"bow", "bow", {kVkWood, kVkString, -1}, {50000u, 500u, 0u}},   // 50 kb of wood (user 2026-10-18: "make the bow take 50 kb wood")
+    {"bow", "bow", {kVkWood, kVkString, -1}, {50000u, 250u, 0u}},   // 50 kb of wood (user 2026-10-18: "make the bow take 50 kb wood"); 250 string bits (user 2026-10-19: "make the string cost 250 string bits")
     {"steak", "steak", {kVkMeat, -1, -1}, {500u, 0u, 0u}},   // 500 bits of meat (user 2026-10-18: "make steak cost 500 bits not 1000")
     // BREAD, OF WHEAT VOXELS (user 2026-10-17: "wheat voxels can be turned into bread on the e menu") -- 500 of them (user
     // 2026-10-17: "make the bread cost 500 bits"; was 200): a plant crumbles into ~80-90, so about two beds of three a loaf
@@ -3249,18 +3278,15 @@ void ForestApp::tickCraft(float dt) {
             // UNDER IT, WHAT YOU HAVE -- it goes down as you craft (user 2026-10-12: "make sure when crafting something, it
             // takes away to voxel count from the bottom row"), gold when it is enough; OVER IT, what the item needs
             const Vec3 lab = at[kCraftSlots + j] - U * (0.5f * VOXEL_M + 0.06f * kVoxBarFar);
-            // (green when there is enough of it -- was gold)
-            holoSetWord(h, craftBitsLabel(have), float3(lab.x, lab.y, lab.z), r3, u3, kVoxBarCellM, have >= need ? enough : pale);
             const Vec3 top = at[kCraftSlots + j] + U * (0.5f * VOXEL_M + 0.05f * kVoxBarFar);
             // ...WHAT IT IS, over it (user 2026-10-12: "at the top of the voxel in the crafting menu, display what the voxel
             // is, like wood for example instead of the deduction")
             holoSetWord(hn, voxKindName(cr->kind[k]), float3(top.x, top.y, top.z), r3, u3, kVoxBarCellM, pale);
-            // -- ...AND, REFUSED, WHAT IT IS SHORT BY (user 2026-10-18: "if the player doesnt have the voxels, then when
-            //    the no animation plays on the tool with the sound, also display a -(number) displaying the voxels needed
-            //    to get the item") -- a red "-N" over the voxel that is short, with the red flash: it rises off the kind's
-            //    name and fades over kDenyTextMs. N is the bits still wanted, rounded UP (short by 1500 reads "-2 kb",
-            //    never a "-1 kb" that would still not be enough). In the settings' spare knob slots 9..11.
-            V2Holo &hd = tracer_.holo[kHoloMenu0 + 9 + j];
+            // -- ...AND, REFUSED, WHAT IT IS SHORT BY (user 2026-10-18: "...display a -(number) displaying the voxels
+            //    needed to get the item") -- a red "-N" for kDenyTextMs, N the bits still wanted, rounded UP (short by 1500
+            //    reads "-2 kb", never a "-1 kb" that would still not be enough). IN PLACE OF WHAT YOU HAVE, not floating
+            //    over the name (user 2026-10-19: "instead of the text popping up, have it replace the amount of voxel text
+            //    instead breifly") -- then your count again.
             constexpr double kDenyTextMs = 1200.0;
             const double since = simMs_ - craftDenyMs_;
             if (have < need && since >= 0.0 && since < kDenyTextMs) {
@@ -3268,15 +3294,14 @@ void ForestApp::tickCraft(float dt) {
                 static const char *kUnit[7] = {"b", "kb", "mb", "gb", "tb", "pb", "eb"};
                 int u = 0;
                 while (n >= 1000u && u < 6) n = (n + 999u) / 1000u, ++u;
-                const float t = float(since / kDenyTextMs);
-                const float fade = t < 0.6f ? 1.0f : 1.0f - (t - 0.6f) / 0.4f;
-                const float lit = std::max(gold.x, std::max(gold.y, gold.z)) * 1.25f * fade;
-                const Vec3 dp = top + U * (kVoxBarCellM * 9.0f + 0.12f * t);
-                holoSetWord(hd, "-" + std::to_string(n) + " " + kUnit[u], float3(dp.x, dp.y, dp.z), r3, u3, kVoxBarCellM,
+                const float lit = std::max(gold.x, std::max(gold.y, gold.z)) * 1.25f;
+                holoSetWord(h, "-" + std::to_string(n) + " " + kUnit[u], float3(lab.x, lab.y, lab.z), r3, u3, kVoxBarCellM,
                             float3(1.0f, 0.07f, 0.06f) * lit);
             } else {
-                hd = V2Holo{};
+                // (green when there is enough of it -- was gold)
+                holoSetWord(h, craftBitsLabel(have), float3(lab.x, lab.y, lab.z), r3, u3, kVoxBarCellM, have >= need ? enough : pale);
             }
+            tracer_.holo[kHoloMenu0 + 9 + j] = V2Holo{};   // (slots 9..11 held the old floating "-N": unused now)
         }
         for (int j = nb; j < 3; ++j) tracer_.holo[kHoloMenu0 + 9 + j] = V2Holo{};
         // (NO "press enter" over the cost row -- user 2026-10-14: "remove the press enter text from the e menu"; its slot

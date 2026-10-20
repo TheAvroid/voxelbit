@@ -80,7 +80,13 @@
     // `certain`: a round, not a shaft -- it kills whatever it hits, however
     // many arrows or blows that animal would take (user 2026-09-29: "make the
     // rifle kill all of life in 1 hit").
-    int arrowKill(const Vec3 &from, const Vec3 &p, bool certain = false);
+    int arrowKill(const Vec3 &from, const Vec3 &p, bool certain = false, int shots = 1);   // shots: the arrow's draw (bowShots)
+    // RIDING A HORSE (user 2026-10-20) -- see rideClick in player/app_actions.cpp
+    bool rideClick();        // the right button's press: off the horse you are on, or onto the one you aim at
+    bool rideMount(int i);   // ...onto marcher i (a horse) -- rideClick's, and /ride's
+    void dismountHorse();    // ...set down beside it
+    void tickRide(float dt); // each frame: the horse under you, where you are going
+    Vec3 rideMove(bool w, bool s, bool a, bool d, float dt);   // the keys on a horse: the reins, not the look
 
     // -----------------------------------------------------------------------
     // A SHAFT TAKES A CHIP OUT OF WHAT IT HIT -- v1's arrowChop.

@@ -706,16 +706,6 @@ main .social {
 /* the GPU check's no-sale state (see the hardware check at the bottom), on this pill too */
 .top .key.off { color: #9a9a9a; background: #f4f4f4; cursor: default; pointer-events: none; }
 
-/* ---- just the video (2026-10-19) ---------------------------------------- */
-/*
-   (user: "have the user left click the screen on empty space, and everything from the screen disappears except
-   the video being played") -- a click on nothing hides every word and button; a second click brings them back.
-   visibility rides the fade so the hidden buy button cannot be clicked or tabbed to, and the click that brings
-   the page back lands on the video, not on whatever button sat under the pointer.
-*/
-main, #copyr, .top { transition: opacity 0.35s ease, visibility 0.35s; }
-body.bare main, body.bare #copyr, body.bare .top { opacity: 0; visibility: hidden; }
-
 /* ---- short screens and phones ------------------------------------------- */
 
 @media (max-height: 560px) {
@@ -1043,26 +1033,6 @@ main .row {
   // square it had when the pointer crossed the edge over a button, and comes
   // back wrong on the next entry.
   addEventListener('mouseleave', function () { el.classList.remove('sq'); });
-})();
-</script>
-
-<script>
-/* ---------------------------------------------------------------------------
-   CLICK ON NOTHING, SEE ONLY THE VIDEO (user 2026-10-19) -- see "just the video" in the styles.
-
-   EMPTY SPACE IS <main> ITSELF (it fills the screen above the cover) or the cover under it. A click on the
-   wordmark, the buy button, the requirement line or a social badge lands on THAT element instead, so those keep
-   doing what they did. While the page is bare <main> is hidden, so every click falls through to the cover and
-   brings it back. 'click' is the primary button only -- a right click still opens the browser's menu.
---------------------------------------------------------------------------- */
-(function () {
-  var main = document.querySelector('main');
-  var cover = document.querySelector('.cover');
-  addEventListener('click', function (e) {
-    var t = e.target;
-    if (t !== main && t !== document.body && !(cover && cover.contains(t))) return;
-    document.body.classList.toggle('bare');
-  });
 })();
 </script>
 

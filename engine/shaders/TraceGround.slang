@@ -295,10 +295,11 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
             // counted -- so every refracted ray started on the 10 cm columns and climbed a mip a
             // step. Water does not stop a ray; the loop below still meets the sheet (crossS).
             const uint reach = gMipCanopyCls(hv0) * 210u;   // (any far forest's reach)
-            if (y0 > float(((hv0 >> 16) & 0x7FFFu) + reach) * vscale + 1.0f)   // (the block's tallest SOLID top: bits 16..30)
+            const float pile = k == 0 && gWalkCamRay ? snowPileReach(vscale) : 0.0f;   // (the snow's piles stand over it -- snowPileRows)
+            if (y0 > float(((hv0 >> 16) & 0x7FFFu) + reach) * vscale + 1.0f + pile)   // (the block's tallest SOLID top: bits 16..30)
             {
                 // ...and a ray RISING above the whole level -- water and all -- never comes down into it
-                if (m == kClipTopMip && D.y >= 0.0f && y0 > float((hv0 & 0x7FFFu) + reach) * vscale + 1.0f) return false;
+                if (m == kClipTopMip && D.y >= 0.0f && y0 > float((hv0 & 0x7FFFu) + reach) * vscale + 1.0f + pile) return false;
                 level = m;
                 break;
             }
@@ -326,6 +327,14 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         // tallest top, water's surface included, in 0..15 -- so a ray under a lake and over
         // its bed skips a whole block, not a column at a time (2026-10-10: 57 ms under water)
         float H = float(level == 0 ? (hv & 0xFFFFu) + gTexStrand(hv) : ((hv >> 16) & 0x7FFFu)) * vscale;
+        // THE SNOW'S PILES on the finest columns (snowPileRows): the column stands to its ground plus the taller of its
+        // blade and its snow -- the blade pokes out of a shallow pile, a deep one buries it
+        uint pileRows = 0u;
+        if (level == 0 && k == 0 && gWalkCamRay && gParams.snowOffset.w > 0.0f)
+        {
+            pileRows = snowPileRows(hv, (float2(c) - off + 0.5f) * L.y + float2(L.x, L.z));
+            if (pileRows > 0u) H = float((hv & 0xFFFFu) + max(gTexStrand(hv), pileRows)) * vscale;
+        }
         // THE FAR FOREST'S COLUMN stands only where the tree models are not drawn (gTexCanopyUp)
         if (level == 0 && gTexCanopyCol(hv))
             H += float(gTexCanopyUp(hv, (float2(c) - off + 0.5f) * L.y + float2(L.x, L.z))) * vscale;
@@ -355,7 +364,7 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
             if (dot(wc, wc) < (gClip8.z - 0.02f) * (gClip8.z - 0.02f))
             {
                 // (two statements, not a comma: Slang warns E41024 on the comma operator -- seen on a player's PC, 2026-10-18)
-                H = float(hv & 0xFFFFu);
+                H = float((hv & 0xFFFFu) + pileRows);
                 S = H + float(gTexWater(hv));
             }
         }
@@ -431,8 +440,13 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
             gWalkStopM = t * L.y;
             return false;
         }
-        bool skip = min(yIn, yOut) > (canopyBlk ? max(S, H + float(cls * 210u) * vscale) : S) ||
-                    (wet && !canopyBlk && min(yIn, yOut) > H && !crossS);
+        // (a coarse block near the eye -- one this ray will go down through to the finest columns -- may hold snow piled
+        //  over its tallest ground: it is skipped only above that too. Far off, where the hit is taken on the block
+        //  itself, nothing piles, so nothing is added)
+        const float pad = (k == 0 && level > 0 && gWalkCamRay && clamp(int(floor(log2(max(t * coneCells, 1.0f)))), 0, 6) == 0)
+                              ? snowPileReach(vscale) : 0.0f;
+        bool skip = min(yIn, yOut) > (canopyBlk ? max(S, H + float(cls * 210u) * vscale) : S) + pad ||
+                    (wet && !canopyBlk && min(yIn, yOut) > H + pad && !crossS);
         const int lodB = clamp(int(floor(log2(max(t * coneCells, 1.0f)))), 0, 6);
         if (!skip && canopyBlk && level <= lodB + int(gClip10.z))
         {
@@ -520,6 +534,54 @@ uint gTexCanopyUp(uint v, float2 pl)
     }
     return ((v >> 22) & 63u) * 10u;
 }
+
+// -- SNOW THAT PILES (user 2026-10-19: "the snow only seems to paint the ground white. I want to see white voxels to start
+//    to pile up on the terrain like it does naturally") ---------------------------------------------------------------------
+// WHOLE VOXELS OF SNOW STACKED ON THE GROUND, in the march itself: a finest column (clip level 0's own 10 cm columns -- the
+// ground round the eye) stands snowPileRows voxels taller while snow has lain (gParams.snowOffset.w), so the piles occlude,
+// cast shadows and bury the grass's feet like any ground -- no mesh, no upload. How many: the cover times kSnowPileRows,
+// times a ~6 m DRIFT (deeper here, shallower there), times the floor's SHELTER -- the forest's litter and moss lie under
+// crowns and get a quarter, bare rock 70% -- plus each column's own fraction of a voxel, so the first rows come one column
+// at a time and the surface stays a voxel-rough blanket, never a slab. Nothing on water or the far forest's columns. The
+// coarser levels (farther off) have none -- nothing is ever recoloured white (user 2026-10-19).
+// THE CAMERA'S RAYS ONLY (gWalkCamRay): a pile is 10-30 cm, and every shadow and bounce ray starts at the ground, inside
+// the piles' reach, where the march skips least -- they are spared it. (The cost measured was the skip margin, not this:
+// see snowPileReach.) A pile casts no shadow of its own and a bounce sees the ground under it (painted white).
+static const float kSnowPileRows = 3.0f;
+uint snowPileHash(int2 c)
+{
+    uint h = uint(c.x) * 374761393u + uint(c.y) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+float snowPileNoise(float2 x)   // value noise, 0..1
+{
+    const float2 i = floor(x), f = x - i, u = f * f * (3.0f - 2.0f * f);
+    const int2 ii = int2(i);
+    const float a = float(snowPileHash(ii + int2(7001, 0)) & 0xFFFFu), b = float(snowPileHash(ii + int2(7002, 0)) & 0xFFFFu);
+    const float c = float(snowPileHash(ii + int2(7001, 1)) & 0xFFFFu), e = float(snowPileHash(ii + int2(7002, 1)) & 0xFFFFu);
+    return lerp(lerp(a, b, u.x), lerp(c, e, u.x), u.y) / 65535.0f;
+}
+// the voxels of snow on the finest column at local metres pl (any point inside it), texel v
+uint snowPileRows(uint v, float2 pl)
+{
+    const float cover = gParams.snowOffset.w;
+    if (cover <= 0.0f || gTexWet(v) || gTexCanopyCol(v)) return 0u;
+    const uint fam = (v >> 19) & 7u;   // (kGroundLitter 1, kGroundRock 3, kGroundMoss 5 -- see groundHit)
+    const float shelter = (fam == 1u || fam == 5u) ? 0.25f : fam == 3u ? 0.7f : 1.0f;
+    const int2 col = int2(floor((pl + gClip10.xy) / gClipLevel[0].y));   // (the world's column: gClip10 re-bases the local frame)
+    // (the DRIFT off the texel itself -- which of the photograph's colours its metre wears, bits 29..31, patches that
+    //  already follow the ground -- not a noise: four hashes a step of every camera ray cost ~1.7 ms)
+    const float drift = 0.35f + 0.65f * float((v >> 29) & 7u) / 7.0f;
+    const float own = float(snowPileHash(col) & 0xFFFFu) / 65536.0f;
+    return uint(floor(cover * kSnowPileRows * shelter * drift + own));
+}
+// THE MARGIN A COARSE BLOCK NEAR THE EYE IS SKIPPED BY, over its tallest ground, in a level's height units: ONE voxel.
+// Measured at full cover (2026-10-19, scale 0.5): the whole pile's reach (4) cost 1.4 ms -- a ray near the ground could no
+// longer skip anything -- 2 cost 0.8, 1 costs 0.45, none 0.2. A grass block's tallest is its blades (3-7 voxels), over any
+// pile; the forest floor's piles are a voxel at most. So one covers all but a 2-3 voxel drift on the very highest column of
+// a bare block, seen at a graze.
+float snowPileReach(float vscale) { return gParams.snowOffset.w > 0.0f ? 1.0f * vscale : 0.0f; }
 
 // IS p UNDER A LAKE (the streamed ground's own water column there)? top: that lake's surface y.
 // (2026-10-11, "make it transparent, make it have caustics": the ground MESH is the
@@ -695,6 +757,24 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             packed = kGrass0 | ((1u + (ground >> kStrandRowShift) % kStrandPhases) << kTriStrandShift);
         // A FLOWER (strand 6 / 7, ClipGround::texelAt): its top voxel is the head
         if (strandLen >= 6u && row >= float(ground + strandLen - 1u)) flowerHead = true;
+    }
+    // (for the snow that lies -- see Hit::kind: the ground, a blade if a strand's voxel, the voxel in the world)
+    // A VOXEL OF THE SNOW'S PILE (snowPileRows): over the ground and under the pile's top -- snow, not a blade
+    bool pileSnow = false;
+    if (lvl == 0 && gWalkCamRay && gParams.snowOffset.w > 0.0f)
+    {
+        const uint rows = snowPileRows(hv0, pv.xz);
+        const float rowP = floor((pv.y - gClip0.x) / gClipLevel[0].y);
+        pileSnow = rows > 0u && rowP >= float(hv0 & 0xFFFFu) && rowP < float((hv0 & 0xFFFFu) + rows);
+        if (pileSnow) packed = packed & ~(kTriStrandMask << kTriStrandShift);
+    }
+    h.kind = KIND_TERRAIN;
+    h.shelter = (fam == kGroundLitter || fam == kGroundMoss) ? 0.25f : fam == kGroundRock ? 0.7f : 1.0f;   // (as snowPileRows)
+    h.blade = ((packed >> kTriStrandShift) & kTriStrandMask) != 0u;
+    h.voxP = pv;
+    {   // (its top: the ground's rows stand on gClip0.x, a row a voxel)
+        const float s = gClipLevel[0].y;
+        h.voxTop = float3(pv.x, gClip0.x + (floor((pv.y - gClip0.x) / s) + 1.0f) * s, pv.z);
     }
     const uint shade = groundShade(packed, h.p, n);
     V6Material L = gMaterials[gParams.matBase + shade];
@@ -919,7 +999,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // THE PEAKS' SNOW (gTexSnow): v1.6's matte white (mat::SNOW_0..2, voxelworld.h), one of its three a voxel
     // -- taken down to late-season snow (~0.8: v1.6's 0.93 blew the summit out to one flat sheet) and
     // mottled over ~6 m, the sun-crust brighter than the older, dustier pack, so a slope reads its shape
-    if (gTexSnow(hv0))
+    if (gTexSnow(hv0) || pileSnow)
     {
         const int3 vc = int3(floor(pv / gClipLevel[0].y));
         const float vj = frac(sin(dot(float3(vc), float3(27.17f, 91.31f, 43.73f))) * 43758.5453f);

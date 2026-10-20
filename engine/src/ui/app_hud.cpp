@@ -575,6 +575,163 @@ void ForestApp::tickDiscovery(float dt) {
     world_.publishTrophy(true, trophyModel_, trophySx_, trophySy_, trophySz_, tc, tilt(tr), tilt(U), tilt(ti));
 }
 
+// THE T CONSOLE IN THE WORLD (user 2026-10-19: "have the text box appear in the top middle of the screen" -> "and put
+// the text in 3d space like the rest of the 3D ui"): the typed line, its caret, the completion's ghost and, after Enter,
+// the reply -- holo words 3 m out at the bottom left of the view, re-laid each frame on the view as the discovery is.
+// The ImGui box (app_gui.cpp) still takes the keys -- focus, Tab, Enter, Escape -- but draws nothing.
+//
+// THE LINE IS kConLine GLYPHS (three slots) AND WRAPS, up to kConLines, the last ones showing when it is longer (a /vibe
+// request is a sentence or three). Left-aligned in a box in the corner, so typing grows rightward and the text
+// never slides; the reply is word-wrapped, left-aligned too. kHoloCons slots, all a menu's (in front of the world).
+extern Vec3 gViewPos, gViewDir;   // the camera as last drawn (platform/app_frame.cpp)
+int gConsoleCaret = 0;   // the caret's byte in consoleBuf_, kept by the box's CallbackAlways
+void ForestApp::tickConsole3d() {
+    V2Holo *slot = &tracer_.holo[kHoloCon0];
+    for (int i = 0; i < kHoloCons; ++i) slot[i] = V2Holo{};
+    const double now = nowSeconds();
+    const bool open = consoleOpen_;
+    const bool reply = !open && !consoleMsg_.empty() && now < consoleMsgUntil_;
+    if (!open && !reply) return;
+    constexpr int kConLine = 36, kConLines = 3;
+    constexpr float kReach = 3.0f, kCell = 0.012f;   // (a glyph 7 cm tall 3 m out; the discovery's name is 0.018)
+    const float pitch = float(kHoloAdvance) * kCell, lineH = float(kHoloRows + 3) * kCell;
+    // ON THE CAMERA, NOT THE EYE (user 2026-10-20: "the command box doesnt open in the right place or the right
+    // dimensions when in 3rd person"): F5 puts the camera 4 m behind the eye (or in front of it, looking back), so
+    // words laid kReach out from the EYE stood 7 m from the camera -- small, off the corner -- or behind it. The view
+    // as last drawn (gViewPos/gViewDir, app_frame.cpp), its right and up as camRight/camUp make them.
+    const bool outside = view_ != 0 && lengthSq(gViewDir) > 1e-6f;
+    const Vec3 F = outside ? normalize(gViewDir) : forward();
+    Vec3 R = cross(F, Vec3(0.0f, 1.0f, 0.0f));
+    R = lengthSq(R) > 1e-6f ? normalize(R) : camRight();
+    const Vec3 U = cross(R, F);
+    const Vec3 viewEye = outside ? gViewPos : player_.eyePosition();
+    // BOTTOM LEFT AGAIN (user 2026-10-20: "put the text command box at the bottom left again"; it was the top middle,
+    // then the middle): the pill's corner kConMarginPx in from the view's own bottom-left at kReach -- the camera's
+    // fov (viewFov, the sights' zoom included) and the frame's aspect, as Camera::gpu frames it. `top` is the first
+    // line's top centre, set by anchor() once the box's size is known, so the box grows UPWARD and the caret never moves
+    constexpr float kConMarginPx = 24.0f, kPillPad = 2.5f;
+    const Falcor::ref<Fbo> &fbo = getTargetFbo();
+    const float fbW = fbo ? float(fbo->getWidth()) : 1280.0f, fbH = fbo ? maxf(1.0f, float(fbo->getHeight())) : 720.0f;
+    const float halfH = std::tan(0.5f * viewFov() * PI / 180.0f) * kReach, halfW = halfH * fbW / fbH;
+    const float marginM = kConMarginPx / fbH * 2.0f * halfH;
+    const Vec3 corner = viewEye + F * kReach - R * (halfW - marginM) - U * (halfH - marginM);
+    Vec3 top = corner;
+    const auto anchor = [&](float wide, int rows) {
+        const float inkH = float(rows - 1) * lineH + float(kHoloRows) * kCell;
+        const float r = 0.5f * inkH + kPillPad * kCell;
+        top = corner + R * (0.5f * wide + r) + U * (inkH + kPillPad * kCell);
+    };
+    const float3 r3(R.x, R.y, R.z), u3(U.x, U.y, U.z);
+    const float k = 0.8f * 4.0f;   // the menus' ink (goldInk / the labels' white)
+    const float3 white(k, k, k), gold(k, k * 0.72f, k * 0.25f);
+    int used = 0;
+    // `s` on line `row` from column `col` of a line starting at `left`, cut into slot-sized words (blank ones skipped;
+    // the last slot is the pill's)
+    const auto run = [&](const Vec3 &left, int row, int col, const std::string &s, const float3 &tint) {
+        for (size_t at = 0; at < s.size() && used < kHoloCons - 1; at += size_t(kHoloMaxGlyphs)) {
+            const std::string part = s.substr(at, size_t(kHoloMaxGlyphs));
+            if (part.find_first_not_of(' ') == std::string::npos) continue;
+            const float w = float(holoWidthCells(part)) * kCell;
+            const Vec3 m = left + R * (float(col + int(at)) * pitch + 0.5f * w) -
+                           U * (float(row) * lineH + 0.5f * float(kHoloRows) * kCell);
+            holoSetWord(slot[used++], part, float3(m.x, m.y, m.z), r3, u3, kCell, tint);
+        }
+    };
+    // THE PILL (user 2026-10-19: "create a pill box around the text box. make it a translucent grey box"): the glass
+    // grey, round-ended, around `rows` lines `wide` metres across centred on the view, kPillPad cells clear of the ink
+    // above and below and a radius clear at each end. Its own slot, the last, drawn under the words (Tonemap pillCover)
+    const auto pill = [&](float wide, int rows, float alpha) {
+        const float inkH = float(rows - 1) * lineH + float(kHoloRows) * kCell;
+        const float r = 0.5f * inkH + kPillPad * kCell;
+        const Vec3 c = top - U * (0.5f * inkH);
+        V2Holo &h = slot[kHoloCons - 1];
+        h = V2Holo{};
+        h.org = float3(c.x, c.y, c.z);
+        h.right = r3;
+        h.up = u3;
+        h.cell = r;
+        h.pad1 = 0.5f * wide + r;
+        h.pad0 = 6.0f;
+        h.count = 1u;   // (a slot with no glyphs is not live)
+        std::memcpy(&h.bits[0].x, &alpha, sizeof alpha);
+    };
+
+    if (reply) {
+        // Solid first and only fading over the last kConsoleMsgFade seconds, so a reply still being read does not dim
+        const float left = float(consoleMsgUntil_ - now);
+        const float a = left >= kConsoleMsgFade ? 1.0f : left / kConsoleMsgFade;
+        std::vector<std::string> lines;
+        size_t p = 0;
+        while (p <= consoleMsg_.size() && int(lines.size()) < kConLines) {
+            size_t e = consoleMsg_.find('\n', p);
+            if (e == std::string::npos) e = consoleMsg_.size();
+            std::string para = consoleMsg_.substr(p, e - p);
+            while (!para.empty() && (para.back() == '\r' || para.back() == ' ')) para.pop_back();
+            // greedy word wrap at kConLine; a word longer than a line is cut
+            while (!para.empty() && int(lines.size()) < kConLines) {
+                size_t cut = para.size();
+                if (cut > size_t(kConLine)) {
+                    cut = para.find_last_of(' ', size_t(kConLine));
+                    if (cut == std::string::npos || cut == 0) cut = size_t(kConLine);
+                }
+                lines.push_back(para.substr(0, cut));
+                para = para.substr(cut);
+                while (!para.empty() && para[0] == ' ') para.erase(0, 1);
+            }
+            p = e + 1;
+        }
+        if (lines.empty()) return;
+        // LEFT-ALIGNED in the corner's box, as wide as its widest line
+        int widest = 0;
+        for (const std::string &l : lines) widest = std::max(widest, int(l.size()));
+        const float wide = float(widest * kHoloAdvance - (kHoloAdvance - kHoloCols)) * kCell;
+        anchor(wide, int(lines.size()));
+        const Vec3 ll = top - R * (0.5f * wide);
+        for (size_t i = 0; i < lines.size(); ++i) run(ll, int(i), 0, lines[i], white * a);
+        pill(wide, int(lines.size()), 0.5f * a);
+        return;
+    }
+
+    // THE LINE: "> " and what is typed, in fixed kConLine-glyph rows from a left edge half a full row left of centre
+    const std::string buf(consoleBuf_);
+    const std::string text = "> " + buf;
+    const int caret = 2 + std::max(0, std::min(gConsoleCaret, int(buf.size())));
+    const int total = std::max(int(text.size()), caret + 1);
+    const int rows = (total + kConLine - 1) / kConLine;
+    const int first = std::min(std::max(0, rows - kConLines), caret / kConLine);   // the last rows, unless the caret is above them
+    // the box is the full kConLine wide whatever is typed, as tall as the rows showing
+    const float lineW = float(kConLine * kHoloAdvance - (kHoloAdvance - kHoloCols)) * kCell;
+    anchor(lineW, std::min(kConLines, rows - first));
+    const Vec3 left = top - R * (0.5f * lineW);
+    for (int r = first; r < first + kConLines && r * kConLine < int(text.size()); ++r)
+        run(left, r - first, 0, text.substr(size_t(r * kConLine), size_t(kConLine)), white);
+    pill(lineW, std::min(kConLines, rows - first), 0.5f);
+    // THE CARET, an underscore under the character it sits before, gold and blinking
+    if (std::fmod(now, 1.0) < 0.6 && caret / kConLine - first < kConLines)
+        run(left, caret / kConLine - first, caret % kConLine, "_", gold);
+    // THE GHOST -- the rest of the best match, dimmed straight after the text, and how many there are when more than one.
+    // Only while something is typed: an empty line would otherwise show "/locate" as though it had been
+    if (!buf.empty()) {
+        const std::vector<std::string> hits = completions(buf);
+        if (!hits.empty()) {
+            const size_t cut = buf.find_last_of(' ');
+            const size_t tokStart = (cut == std::string::npos) ? 0 : cut + 1;
+            std::string rest = hits[0].substr(std::min(hits[0].size(), buf.size() - tokStart));
+            if (rest.size() > size_t(kHoloMaxGlyphs)) rest.resize(size_t(kHoloMaxGlyphs));
+            const int end = int(text.size());
+            const int row = end / kConLine - first;
+            if (!rest.empty() && row >= 0 && row < kConLines) {
+                run(left, row, end % kConLine, rest, white * 0.3f);
+                if (hits.size() > 1) {
+                    char tb[48];
+                    std::snprintf(tb, sizeof tb, " (%d matches, tab)", int(hits.size()));
+                    run(left, row, end % kConLine + int(rest.size()), tb, white * 0.22f);
+                }
+            }
+        }
+    }
+}
+
 void ForestApp::replayDiscovery() {
     if (achLabel_.empty()) achLabel_ = "stone age";   // (none yet this session: show the one there is to earn)
     achAtMs_ = simMs_;
@@ -645,7 +802,9 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // ...BUT IT IS THE POINTER IN THE 3D SETTINGS (2026-10-07) -- see setMenuOpen
     // ...AND NONE OVER THE CRAFTING SHOWCASE (user 2026-10-12: "remove the crosshair in the e menu"): its item is
     // where the crosshair would be (tickCraft)
-    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || quitting_) return;
+    // ...AND NONE WHILE THE T BOX IS OPEN (user 2026-10-19: "move the text box to be in the middle of the screen and
+    // remove the cursor from the screen when the text box is open") -- the box is where it would be (tickConsole3d)
+    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || consoleOpen_ || quitting_) return;
 
     const float w = float(target->getWidth()), h = float(target->getHeight());
     // v2's sizes, and v2's whole-number scaling rule with them: 32 px across

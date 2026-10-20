@@ -424,6 +424,9 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     }
     for (int i = 0; i < kHoloSlots; ++i) p.holo[i] = holo[i];
     p.waterTime = waterTime;
+    p.snowInfo = float4(snowInfo[0], snowInfo[1], snowInfo[2], snowInfo[3]);
+    p.snowOffset = float4(snowOffset[0], snowOffset[1], snowOffset[2], snowOffset[3]);
+    p.snowVel = float4(snowVel[0], snowVel[1], snowVel[2], snowVel[3]);
     p.waterFlags = waterFlags;
     // On the very first frame there is no previous camera; using this one
     // makes every motion vector zero, which is exactly right -- there is no
@@ -599,7 +602,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // filled a band of slices at a time over the first few frames, and a
     // march against a half-written volume shows as the sky growing clouds
     // in from one end.
-    p.clouds = (clouds_ && clouds_->active() && clouds_->filled() && !indoors) ? 1 : 0;
+    p.clouds = (clouds_ && clouds_->active() && clouds_->everFilled() && !indoors) ? 1 : 0;
     p.cloudWindT = clouds_ ? clouds_->windT() : 0.0f;
     p.cloudSun = clouds_ ? clouds_->sunStrength : 2.2f;
     p.cloudAmb = clouds_ ? clouds_->ambStrength : 0.55f;
@@ -1180,7 +1183,8 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
         if (holo[i].cell > 0.0f && holo[i].count > 0u) {
             const bool dropWord = i >= kHoloDrop0 && i < kHoloDrop0 + kHoloDrops && holo[i].pad0 < 1.5f;
             const bool cineName = i >= kHoloName0 && i < kHoloName0 + kHoloNames;
-            if (!dropWord && !cineName) onTop |= 1u << nLive;
+            // (the mask is 32 bits and kHoloSlots is past that: a live slot beyond the 32nd is depth-tested)
+            if (!dropWord && !cineName && nLive < 32u) onTop |= 1u << nLive;
             live[nLive++] = holo[i];
         }
     var["gTextCB"]["gText"].setBlob(live, sizeof(live));

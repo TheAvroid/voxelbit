@@ -185,6 +185,10 @@ inline constexpr float kSfxDeathBase = 0.437f;
 // -13.9 LUFS integrated and hit.wav -13.0, so 0.0989 and 0.0891.
 inline constexpr float kSfxLifeKillBase = 0.0989f;
 inline constexpr float kSfxLifeHitBase = 0.0891f;
+// ...AND YOU, HURT (user 2026-10-19: "add a damage sound to the player. make it this file: Ui Retro 8 Bit Close Back Quit
+// 13 ... adjust the audio to match the rest of the game, it may be a little loud"): the same file, at the levelling
+// pass's -34 LUFS like every cue -- 0.0989 of the raw take, which is -13.9 LUFS on its own
+inline constexpr float kSfxPlayerHurtBase = 0.0989f;
 
 // Five takes each, and two voices per take. BOTH numbers are that engine's and
 // the second is the one that is easy to think optional: a held swing repeats
@@ -261,6 +265,7 @@ class ToolSounds {
         // twos and threes, so one voice would cut its own tail off.
         lifeHit_ = sfx_.load(dir + "/life/hit.wav", kSfxLifeHitBase, 2);
         lifeKill_ = sfx_.load(dir + "/life/kill.wav", kSfxLifeKillBase, 2);
+        playerHurt_ = sfx_.load(dir + "/life/kill.wav", kSfxPlayerHurtBase, 2);   // (its own voices: a kill and a bite at once)
         if (block_ >= 0) ++loaded;
         if (stretch_ >= 0) ++loaded;
         if (swish_ >= 0) ++loaded;
@@ -445,6 +450,8 @@ class ToolSounds {
     // sound when the player presses enter in the e menu, and the tool turns red if the player doesnt have the right
     // amount of bits")
     void craftDenied() { sfx_.play(lifeKill_); }
+    // ...AND THE PLAYER LOSING HEALTH, from anything (Vitals::redBursts -- see App's vitals drain)
+    void playerHurt() { sfx_.play(playerHurt_); }
 
     // -- ...AND A ROUND GOING IN IS THE SANDBOX'S OWN PICKUP ---------------
     //
@@ -483,7 +490,7 @@ class ToolSounds {
     int soil_[kSfxSoilTakes] = {-1, -1, -1, -1, -1};
     int block_ = -1, stretch_ = -1, swish_ = -1, impact_ = -1, reload_ = -1, pickUp_ = -1;
     int eat_ = -1, bullet_ = -1, discovery_ = -1, uiHover_ = -1, menuOpen_ = -1, death_ = -1;
-    int lifeHit_ = -1, lifeKill_ = -1;
+    int lifeHit_ = -1, lifeKill_ = -1, playerHurt_ = -1;
     // Seeded apart, or the two sets would walk the same permutation and a
     // chop-then-mine would repeat the same index in both.
     vb::SfxBag woodBag_{kSfxTakes, 0x51ED270Bu};

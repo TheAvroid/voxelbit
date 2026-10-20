@@ -1073,6 +1073,7 @@ const Flag kFlags[] = {
             o->frameGen = (m == "2x")   ? FrameGen::On2x
                           : (m == "3x") ? FrameGen::On3x
                           : (m == "4x") ? FrameGen::On4x
+                          : (m == "6x") ? FrameGen::On6x
                                         : FrameGen::Off;
             o->frameGenGiven = true;
         }
@@ -1214,6 +1215,11 @@ void loadSettings(int argc, char **argv, Options *o) {
         else if (k == "dlss_mode") {
             o->dlssQuality = DlssQuality(std::clamp(int(v), int(DlssQuality::UltraPerformance), int(DlssQuality::Dlaa)));
             o->dlssQualityGiven = o->dlssQualityPicked = true;
+        }
+        // THE FRAME GENERATION picked on [Y] (2026-10-20) -- written only once picked, as "dlss_mode" is
+        else if (k == "frame_gen") {
+            o->frameGen = FrameGen(std::clamp(int(v), int(FrameGen::Off), int(FrameGen::On6x)));
+            o->frameGenGiven = o->frameGenPicked = true;
         }
         else if (k == "volume") o->volume = v;
         else if (k == "ambience") o->ambience = v;

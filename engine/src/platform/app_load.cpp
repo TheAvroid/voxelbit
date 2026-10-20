@@ -654,6 +654,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     trees_.enableMushrooms(v2::asset("game/assets/foilage/amanita"));
                     // ...AND v1.6's BEEHIVES in their layer, on the aspens and a few tall conifers (the bees' homes)
                     trees_.enableHives(v2::asset("game/assets/decoration/beehive.vox"));
+                    trees_.enableCarrots(v2::asset("game/assets/culinary/carrot.vox"));   // (user 2026-10-20: patches of 3-7)
+                    trees_.enableVeg(TreeStream::kVegOnion, v2::asset("game/assets/culinary/onion.vox"));   // ...and onions
                     // ...AND SPIDER WEBS on a few trees, the user's spider on each hub (the way to get string)
                     trees_.enableWebs(v2::asset("game/assets/life/spider.vox"));
                     // EVERY MODEL GROWN ON A WORKER FROM HERE (the 3D loading screen pass, user 2026-10-14): the
@@ -2242,6 +2244,17 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (!held_.addFood(world_, "apple", opt_.apple,
                            HeldPose{8.799f, -1.577f, 8.730f, 0.040f, -1.420f, 1.231f, 1.000f}))
             appleTool_ = -1;
+        // THE CARROT (user 2026-10-20: "have it where when the player left clicks the carrot, the player picks it
+        // up"): the whole carrot, root and all, as a food -- what a patch's carrot is pulled up as (pickCarrot). Held as
+        // the apple is.
+        carrotTool_ = held_.count();
+        if (!held_.addFood(world_, "carrot", v2::asset("game/assets/culinary/carrot.vox"),
+                           HeldPose{8.799f, -1.577f, 8.730f, 0.040f, -1.420f, 1.231f, 1.000f}))
+            carrotTool_ = -1;
+        onionTool_ = held_.count();   // ...AND THE ONION, likewise
+        if (!held_.addFood(world_, "onion", v2::asset("game/assets/culinary/onion.vox"),
+                           HeldPose{8.799f, -1.577f, 8.730f, 0.040f, -1.420f, 1.231f, 1.000f}))
+            onionTool_ = -1;
         orangeTool_ = held_.count();
         if (!held_.addFood(world_, "orange", opt_.orange,
                            HeldPose{8.799f, -1.577f, 8.730f, 0.040f, -1.420f, 1.231f, 1.000f}))

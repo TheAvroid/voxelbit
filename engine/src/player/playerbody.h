@@ -68,6 +68,10 @@ class PlayerBody {
         float crouch = 0.0f;     // 0 standing .. 1 crouched (prone counts as crouched)
         bool gun = false;        // the rifle in the hand...
         bool aiming = false;     // ...and down its sights
+        bool bow = false;        // the bow in the hand (poseBow)...
+        float draw = 0.0f;       // ...and how far its string is back, 0..1 (HeldItem::bowDraw)
+        float swing = -1.0f;     // a tool's swing, 0..1 through it (HeldItem::swingT), < 0 or >= 1 none (poseSwing)
+        bool riding = false;     // on a horse: `feet` is then the SADDLE, and he sits on it (poseRide)
     };
 
     // A ONE-SHOT laid over whatever he is doing: a punch, a swing, the shot, a flinch. `upper`: the arms, head and
@@ -99,6 +103,13 @@ class PlayerBody {
         if (!handOk_) return false;
         for (int i = 0; i < 9; ++i) basis[i] = handB_[i];
         for (int i = 0; i < 3; ++i) fist[i] = handP_[i];
+        return true;
+    }
+    // THE BOW'S FIST, his LEFT (lowerarm_r -- the mirror, see hand()), and the way the bow arm aims, in the world --
+    // while poseBow has his arms this frame. False otherwise.
+    bool bowFist(float fist[3], float aim[3]) const {
+        if (!bowOn_ || !handLOk_) return false;
+        for (int i = 0; i < 3; ++i) fist[i] = handLP_[i], aim[i] = bowAimW_[i];
         return true;
     }
 
@@ -353,7 +364,7 @@ class PlayerBody {
     // horizontal part is used), `st` what he is doing, `show` false in first person.
     void publish(World &world, float dt, const Vec3 &feet, const Vec3 &fwd, const State &st, bool show) {
         if (!ready()) return;
-        handOk_ = false;
+        handOk_ = false, handLOk_ = false;
         // THE RAGDOLL HAS HIM while he is dead (startRagdoll) -- and lets go with the respawn
         if (rag_ && !st.dead) rag_ = false;
         // ...OR HE IS MEAT (shattered): nothing of him drawn until he gets up
@@ -407,7 +418,14 @@ class PlayerBody {
         float rate = 1.0f;
         const int jump = find("jump"), swimF = find("swim_fwd"), swimI = find("swim_idle"), death = find("death01");
         const int crouchF = find("crouch_fwd"), crouchI = find("crouch_idle"), sprint = find("sprint");
-        if (st.dead && has(death)) {
+        // RIDING (user 2026-10-20: "make the 3rd person model looks right when riding the horse"): the library's own
+        // sitting_idle, whatever the ground speed -- the horse is doing the walking -- with his legs opened round the
+        // horse's barrel (poseRide) and his hips set down on the saddle (see the placement below)
+        const int sitIdle = find("sitting_idle");
+        if (st.riding && !st.dead && has(sitIdle)) {
+            c = sitIdle;
+            emote_ = -1;
+        } else if (st.dead && has(death)) {
             c = death;
         } else if (st.swimming && has(swimI)) {
             c = speed_ > kWalkFrom && has(swimF) ? swimF : swimI;
@@ -493,6 +511,13 @@ class PlayerBody {
                 }
             }
         }
+        // -- THE BOW (user 2026-10-20: "theres no animation in 3rd person. so create a correct bow/draw back animation")
+        bowOn_ = st.bow && !st.dead && !st.swimming;
+        bowW_ = bowOn_ ? std::fmin(1.0f, bowW_ + dt / kBowInS) : 0.0f;
+        bowUp_ += ((st.draw > 0.0f ? 1.0f : 0.0f) - bowUp_) * (1.0f - std::exp(-(st.draw > 0.0f ? 14.0f : 5.0f) * dt));
+        if (st.riding && !st.dead) poseRide();
+        if (bowOn_) poseBow(fwd, st.draw);
+        else if (st.swing >= 0.0f && st.swing < 1.0f && !st.dead && !st.swimming) poseSwing(st.swing, fwd);
         // -- ...AND THE ONE-SHOT OVER IT (act): eased in and out, on the upper body alone or the whole of him ------
         if (act_ >= 0) {
             const ClipData &ac = clips_[size_t(act_)];
@@ -509,6 +534,17 @@ class PlayerBody {
                 if (kLog && u >= 0.5f && u - dt * actRate_ / std::fmax(0.05f, ac.seconds) < 0.5f)
                     std::printf("body: %s half way -- weight %.2f on %d of %zu parts\n", ac.name.c_str(), double(w), laid, np),
                         std::fflush(stdout);
+            }
+        }
+        // ...SEATED: `feet` is the saddle, and the hips' underside goes on it -- the whole of him let down by where
+        // the sitting clip has his hips over its own floor
+        Vec3 base = feet;
+        if (st.riding && !st.dead) {
+            const int hp = partIndex("hips");
+            if (hp >= 0) {
+                const float vs0 = voxM_ / VOXEL_M;
+                const float *md = parts_[size_t(hp)].mid;
+                base.y -= placed(hp, Vec3(md[0] * vs0, md[1] * vs0, 0.0f)).z;
             }
         }
         // INTO THE WORLD: the bake's space is .vox (x, y, z up) and the model's is
@@ -537,9 +573,9 @@ class PlayerBody {
                                 shown_[p].t[1] + R[3] * o[0] + R[4] * o[1] + R[5] * o[2],
                                 shown_[p].t[2] + R[6] * o[0] + R[7] * o[1] + R[8] * o[2]};
             const float pt[3] = {t[0] / vs, t[2] / vs, t[1] / vs};   // P t (metres -- H carries vs, so not scaled)
-            const float tx = feet.x + H[0] * pt[0] + H[1] * pt[1] + H[2] * pt[2];
-            const float ty = feet.y + H[3] * pt[0] + H[4] * pt[1] + H[5] * pt[2];
-            const float tz = feet.z + H[6] * pt[0] + H[7] * pt[1] + H[8] * pt[2];
+            const float tx = base.x + H[0] * pt[0] + H[1] * pt[1] + H[2] * pt[2];
+            const float ty = base.y + H[3] * pt[0] + H[4] * pt[1] + H[5] * pt[2];
+            const float tz = base.z + H[6] * pt[0] + H[7] * pt[1] + H[8] * pt[2];
             // the motion anchor: the part's own middle, where it is this frame
             const float *md = parts_[p].mid;
             const float ml[3] = {md[0], md[2], md[1]};   // P mid -- the model's own layout
@@ -576,6 +612,14 @@ class PlayerBody {
                 }
                 handOk_ = parts_[p].model >= 0;
             }
+            // ...AND THE LEFT FIST, the bow's (bowFist): lowerarm_r reaches out along -x, so its hand end is its box's
+            // NEAR x -- the middle of its first voxel
+            if (parts_[p].name == "lowerarm_r") {
+                const float lp[3] = {0.5f * VOXEL_M, ml[1], ml[2]};
+                for (int i = 0; i < 3; ++i)
+                    handLP_[i] = (i == 0 ? tx : i == 1 ? ty : tz) + m[i * 3 + 0] * lp[0] + m[i * 3 + 1] * lp[1] + m[i * 3 + 2] * lp[2];
+                handLOk_ = parts_[p].model >= 0;
+            }
             // FIRST PERSON (shadow only): no shoes or calves -- an unseen block standing on the ground darkens the ground
             // under it to black, two black shoe prints at your feet (user 2026-10-13: "dark feet shadow artifact")
             const bool lowLeg = parts_[p].name.rfind("foot_", 0) == 0 || parts_[p].name.rfind("calf_", 0) == 0;
@@ -594,7 +638,12 @@ class PlayerBody {
         //    sun laid its shadow down that far off the feet (further the lower the sun). In first person the body the
         //    shadow is cast by is let down until its lowest kept part meets the ground: the shadow starts at your
         //    feet. Only the shadow -- third person draws him as he is.
-        const float drop = (world.playerBodyShadowOnly && lowestY < 1e29f) ? std::fmax(0.0f, lowestY - feet.y) : 0.0f;
+        // (not on a horse: he is up there on purpose, and his shadow with him)
+        const float drop = (world.playerBodyShadowOnly && !st.riding && lowestY < 1e29f) ? std::fmax(0.0f, lowestY - feet.y) : 0.0f;
+        // ...AND THE FISTS COME DOWN WITH IT (user 2026-10-20: "when walking, the tools shadow is not connected to the
+        // player"): the tool's shadow is placed at hand() (heldInFist -> gHeldFist*), and the drop -- which changes
+        // with every stride as the knees swing -- had let the body's shadow down without it
+        handP_[1] -= drop, handLP_[1] -= drop;
         for (size_t p = 0; p < np; ++p) {
             const PubSlot &pb = pubs_[p];
             if (parts_[p].model < 0 || (pb.lowLeg && world.playerBodyShadowOnly))   // (drawn away in the edit -- applyEdit)
@@ -1244,6 +1293,205 @@ class PlayerBody {
     }
     static constexpr float kAimFullPitch = 0.8f;   // radians of look up or down at which aim_up / aim_down is whole
 
+    // -- THE ARCHER (user 2026-10-20: "theres no animation in 3rd person. so create a correct bow/draw back animation")
+    // The library has no bow clip, so his arms are POSED: two bones each, solved to two points, over whatever the
+    // legs and chest are doing. All in the bake's space (x his right on screen -- the mirror, see hand() -- -y
+    // forward, z up), from the shoulders where the clip has them this frame:
+    //   THE BOW ARM, his left (_r): straight out along the aim, the fist on the ARROW'S LINE -- the line from his
+    //     cheek along the aim -- so the arrow runs from the bow to his face as a drawn arrow does, not off to his left.
+    //   THE DRAW ARM, his right (_l): its fist on the string, kBowStringM behind the bow at rest and back to the cheek
+    //     at a full pull (HeldItem::bowDraw -- the draw frames' own clock, so the hand and the string move as one).
+    // Not drawing, the aim is let down to kBowLowPitch below level (bowUp_): the bow carried low in front of him,
+    // still nocked, until the pull raises it to the look.
+    static constexpr float kBowInS = 0.15f;        // the pose's ease in over the clip's arms
+    static constexpr float kBowLowPitch = -0.75f;  // radians: the aim while he only carries it
+    static constexpr float kBowStringM = 0.16f;    // the string at rest, behind the riser
+    static constexpr float kBowCheekUpM = 0.20f;   // the anchor (his cheek) over the shoulders' middle...
+    static constexpr float kBowCheekOutM = 0.10f;  // ...and out to the draw side (0.05 ran the string through his head)
+    static constexpr float kBowReach = 0.96f;      // of the arm's whole length: the bow arm not quite locked
+    int partIndex(const char *nm) const {
+        for (size_t i = 0; i < parts_.size(); ++i)
+            if (parts_[i].name == nm) return int(i);
+        return -1;
+    }
+    // a limb's own end, in its box (real metres, before `off`): the inner end (the joint it hangs from) or the outer;
+    // an _l limb reaches along +x, an _r one along -x
+    Vec3 limbEnd(int p, bool inner) const {
+        const float vs = voxM_ / VOXEL_M;
+        const float *md = parts_[size_t(p)].mid;
+        const bool left = parts_[size_t(p)].name.back() == 'l';
+        const float x = (left == inner) ? 0.0f : 2.0f * md[0];
+        return Vec3(x * vs, md[1] * vs, md[2] * vs);
+    }
+    Vec3 placed(int p, const Vec3 &local) const {   // a point of part p, where shown_ has it (the bake's space)
+        float R[9];
+        toMat(shown_[size_t(p)].q, R);
+        const float *o = parts_[size_t(p)].off;
+        const Vec3 l = local + Vec3(o[0], o[1], o[2]);
+        const float *t = shown_[size_t(p)].t;
+        return Vec3(t[0] + R[0] * l.x + R[1] * l.y + R[2] * l.z, t[1] + R[3] * l.x + R[4] * l.y + R[5] * l.z,
+                    t[2] + R[6] * l.x + R[7] * l.y + R[8] * l.z);
+    }
+    // part p laid along `dir` with its inner joint at `joint`, its flat side kept to the up (z) where it can be
+    Pose limbPose(int p, const Vec3 &joint, const Vec3 &dir) const {
+        const bool left = parts_[size_t(p)].name.back() == 'l';
+        const Vec3 ex = left ? dir : dir * -1.0f;
+        Vec3 up(0.0f, 0.0f, 1.0f);
+        if (std::fabs(dot(ex, up)) > 0.95f) up = Vec3(0.0f, -1.0f, 0.0f);
+        const Vec3 ez = normalize(up - ex * dot(ex, up)), ey = cross(ez, ex);
+        const float R[9] = {ex.x, ey.x, ez.x, ex.y, ey.y, ez.y, ex.z, ey.z, ez.z};
+        Pose r;
+        fromMat(R, r.q);
+        const float *o = parts_[size_t(p)].off;
+        const Vec3 l = limbEnd(p, true) + Vec3(o[0], o[1], o[2]);
+        r.t[0] = joint.x - (R[0] * l.x + R[1] * l.y + R[2] * l.z);
+        r.t[1] = joint.y - (R[3] * l.x + R[4] * l.y + R[5] * l.z);
+        r.t[2] = joint.z - (R[6] * l.x + R[7] * l.y + R[8] * l.z);
+        return r;
+    }
+    // two bones from the shoulder `s` to the fist `want`, the elbow bent toward `pole`
+    void poseArm(int upper, int lower, const Vec3 &s, const Vec3 &want, const Vec3 &pole, float w) {
+        const float vs = voxM_ / VOXEL_M;
+        const float l1 = 2.0f * parts_[size_t(upper)].mid[0] * vs;
+        const float l2 = (2.0f * parts_[size_t(lower)].mid[0] - 0.5f * VOXEL_M) * vs;   // elbow to the fist (hand())
+        const Vec3 d = want - s;
+        const float len = std::fmax(1e-4f, length(d));
+        const Vec3 n = d * (1.0f / len);
+        const float reach = std::fmin(std::fmax(len, std::fabs(l1 - l2) + 1e-3f), (l1 + l2) * 0.999f);
+        const float ca = std::fmax(-1.0f, std::fmin(1.0f, (l1 * l1 + reach * reach - l2 * l2) / (2.0f * l1 * reach)));
+        const float sa = std::sqrt(std::fmax(0.0f, 1.0f - ca * ca));
+        Vec3 bend = pole - n * dot(pole, n);
+        bend = length(bend) > 1e-4f ? normalize(bend) : Vec3(0.0f, 0.0f, -1.0f);
+        const Vec3 elbow = s + n * (l1 * ca) + bend * (l1 * sa);
+        const Vec3 fist = s + n * reach;
+        const Pose pu = limbPose(upper, s, normalize(elbow - s));
+        const Pose pl = limbPose(lower, elbow, normalize(fist - elbow));
+        shown_[size_t(upper)] = w < 1.0f ? mix(shown_[size_t(upper)], pu, smooth(w)) : pu;
+        shown_[size_t(lower)] = w < 1.0f ? mix(shown_[size_t(lower)], pl, smooth(w)) : pl;
+    }
+    void poseBow(const Vec3 &fwd, float draw) {
+        const int ul = partIndex("upperarm_l"), fl = partIndex("lowerarm_l"), ur = partIndex("upperarm_r"),
+                  fr = partIndex("lowerarm_r");
+        if (ul < 0 || fl < 0 || ur < 0 || fr < 0) return;
+        // the look in the bake's space: the heading undone, then P (y and z swapped)
+        const float cy = std::cos(yaw_), sy = std::sin(yaw_);
+        Vec3 look(cy * fwd.x - sy * fwd.z, sy * fwd.x + cy * fwd.z, fwd.y);
+        look = length(look) > 1e-4f ? normalize(look) : Vec3(0.0f, -1.0f, 0.0f);
+        const float hl = std::sqrt(look.x * look.x + look.y * look.y);
+        const float hx = hl > 1e-4f ? look.x / hl : 0.0f, hy = hl > 1e-4f ? look.y / hl : -1.0f;
+        const float pitch = kBowLowPitch + (std::atan2(look.z, hl) - kBowLowPitch) * smooth(bowUp_);
+        const Vec3 aim(hx * std::cos(pitch), hy * std::cos(pitch), std::sin(pitch));
+        // the shoulders, where the clip put them, and the cheek over them
+        const Vec3 sl = placed(ul, limbEnd(ul, true)), sr = placed(ur, limbEnd(ur, true));
+        const Vec3 cheek = (sl + sr) * 0.5f + Vec3(kBowCheekOutM, 0.0f, kBowCheekUpM);
+        // THE BOW FIST: on the arrow's line (cheek + aim d), the bow arm's reach from his left shoulder
+        const float vs = voxM_ / VOXEL_M;
+        const float armR =
+            (2.0f * parts_[size_t(ur)].mid[0] + 2.0f * parts_[size_t(fr)].mid[0] - 0.5f * VOXEL_M) * vs * kBowReach;
+        const Vec3 cs = cheek - sr;
+        const float b = dot(aim, cs), c = dot(cs, cs) - armR * armR, disc = b * b - c;
+        const float along = disc > 0.0f ? std::fmax(0.2f, -b + std::sqrt(disc)) : 0.5f;
+        const Vec3 bowFist = cheek + aim * along;
+        // THE STRING FIST: at rest a string's width behind the bow, at a full pull at the cheek
+        const float k = smooth(std::fmin(1.0f, std::fmax(0.0f, draw)));
+        const Vec3 rest = bowFist - aim * kBowStringM;
+        const Vec3 drawFist = rest + (cheek - aim * 0.02f - rest) * k;
+        poseArm(ur, fr, sr, bowFist, Vec3(-1.0f, 0.0f, -0.6f), bowW_);   // the elbow out to his left and down
+        poseArm(ul, fl, sl, drawFist, Vec3(1.0f, 0.6f, -0.1f), bowW_);   // the elbow out to his right and back
+        // ...and that aim into the world, for the bow itself (bowFist): P, then the heading
+        const Vec3 e(aim.x, aim.z, aim.y);
+        bowAimW_[0] = cy * e.x + sy * e.z, bowAimW_[1] = e.y, bowAimW_[2] = -sy * e.x + cy * e.z;
+    }
+    // -- THE TOOL'S SWING, MINECRAFT'S (user 2026-10-20: "the swing animation is still terrible, try again to match the
+    //    first person swing. better yet try to match the minecraft swing") -- ModelBiped's own arithmetic, f the swing
+    //    0..1 on the first-person hand's clock (HeldItem::swingT over kSwingMs, so the two stay in step):
+    //      the BODY turns   sin(sqrt(f) 2pi) * 0.2 about the up axis -- the tool side back, then through
+    //      the ARM rises     sin(pi (1 - (1-f)^4)) * 1.2  +  sin(pi f) (pitch + 0.7) 0.75   forward about the shoulder
+    //                        (up fast, down slow; higher the more he looks up -- `pitch` the look's, up positive)
+    //      ...turns          the body's turn again (Minecraft's arm takes twice the body's)
+    //      ...and rolls in   sin(pi f) * 0.4 across his front
+    //    The arm is turned WHOLE about its shoulder -- upper and lower as one, Minecraft's one-piece arm -- over what the
+    //    clip has it doing, and the turn of the body carries the chest, head and both arms about the waist with it, so
+    //    nothing comes apart. (The two cuts before were solved arm IK: a wind-up over the shoulder, then a push.)
+    static constexpr float kSwingRaise = 1.2f, kSwingLook = 0.75f, kSwingTwist = 0.2f, kSwingRoll = 0.4f;
+    // -- ASTRIDE (see State::riding): the sitting clip has his thighs straight out in front, knees together, as on a
+    //    chair. Each leg -- thigh, calf and foot as one, about the top of its thigh -- is opened kRideSplay round the
+    //    vertical (the knee out to his side: either side of the horse) and let down kRideDrop (the leg hangs round the
+    //    barrel instead of lying along its back)
+    static constexpr float kRideSplay = 0.50f, kRideDrop = 0.60f;
+    void poseRide() {
+        const float vs = voxM_ / VOXEL_M;
+        // down: a forward (-y) thigh toward -z is +drop about +x
+        const float cb = std::cos(kRideDrop), sb = std::sin(kRideDrop);
+        const float Mx[9] = {1.0f, 0.0f, 0.0f, 0.0f, cb, -sb, 0.0f, sb, cb};
+        for (int side = 0; side < 2; ++side) {
+            const int th = partIndex(side ? "thigh_r" : "thigh_l"), ca = partIndex(side ? "calf_r" : "calf_l"),
+                      ft = partIndex(side ? "foot_r" : "foot_l");
+            if (th < 0) continue;
+            const float *md = parts_[size_t(th)].mid;
+            const Vec3 hip = placed(th, Vec3(md[0] * vs, md[1] * vs, 2.0f * md[2] * vs));   // the top of the thigh
+            // out: the bake's +x is his right on screen; a forward (-y) thigh turns toward +x by +splay about +z (_l),
+            // toward -x by -splay (_r)
+            const float a = side ? -kRideSplay : kRideSplay, c = std::cos(a), sn = std::sin(a);
+            const float Mz[9] = {c, -sn, 0.0f, sn, c, 0.0f, 0.0f, 0.0f, 1.0f};
+            float M[9];
+            mul3(Mz, Mx, M);
+            for (int q : {th, ca, ft})
+                if (q >= 0) turnAbout(q, M, hip);
+        }
+    }
+    // the turn M about the point c, laid onto part p's pose (the bake's space): R' = M R, t' = M (t - c) + c
+    void turnAbout(int p, const float *M, const Vec3 &c) {
+        Pose &q = shown_[size_t(p)];
+        float R[9], N[9];
+        toMat(q.q, R);
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) N[i * 3 + j] = M[i * 3 + 0] * R[0 + j] + M[i * 3 + 1] * R[3 + j] + M[i * 3 + 2] * R[6 + j];
+        fromMat(N, q.q);
+        const float d[3] = {q.t[0] - c.x, q.t[1] - c.y, q.t[2] - c.z};
+        q.t[0] = c.x + M[0] * d[0] + M[1] * d[1] + M[2] * d[2];
+        q.t[1] = c.y + M[3] * d[0] + M[4] * d[1] + M[5] * d[2];
+        q.t[2] = c.z + M[6] * d[0] + M[7] * d[1] + M[8] * d[2];
+    }
+    static void mul3(const float *A, const float *B, float *out) {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) out[i * 3 + j] = A[i * 3 + 0] * B[0 + j] + A[i * 3 + 1] * B[3 + j] + A[i * 3 + 2] * B[6 + j];
+    }
+    void poseSwing(float f, const Vec3 &look) {
+        const int ul = partIndex("upperarm_l"), fl = partIndex("lowerarm_l"), ch = partIndex("chest");
+        if (ul < 0 || fl < 0) return;
+        const float pi = 3.14159265f;
+        const float lookPitch = std::atan2(look.y, std::fmax(1e-4f, std::sqrt(look.x * look.x + look.z * look.z)));
+        const float twist = std::sin(std::sqrt(f) * 2.0f * pi) * kSwingTwist;
+        const float e = 1.0f - std::pow(1.0f - f, 4.0f);
+        const float raise = std::sin(e * pi) * kSwingRaise + std::sin(f * pi) * std::fmax(0.0f, lookPitch + 0.7f) * kSwingLook;
+        const float roll = std::sin(f * pi) * kSwingRoll;
+        // (the bake's space: +x his right -- the tool side -- -y forward, +z up)
+        // THE BODY'S TURN, about the up axis through the chest's foot: + takes his right shoulder BACK (+y)
+        const float ct = std::cos(twist), st = std::sin(twist);
+        const float Mz[9] = {ct, -st, 0.0f, st, ct, 0.0f, 0.0f, 0.0f, 1.0f};
+        if (ch >= 0) {
+            const float *md = parts_[size_t(ch)].mid;
+            const float vs = voxM_ / VOXEL_M;
+            const Vec3 waist = placed(ch, Vec3(md[0] * vs, md[1] * vs, 0.0f));
+            for (size_t p = 0; p < parts_.size(); ++p)
+                if (upper(p)) turnAbout(int(p), Mz, waist);
+        }
+        // THE ARM, whole, about its shoulder (where the turn just put it): forward (a hanging arm's -z toward -y is a
+        // turn of -raise about +x), rolled in across him (+roll about +y takes the right arm's -z toward -x), turned
+        // with the body again
+        const float cr = std::cos(-raise), sr = std::sin(-raise);
+        const float Mx[9] = {1.0f, 0.0f, 0.0f, 0.0f, cr, -sr, 0.0f, sr, cr};
+        const float cl = std::cos(roll), sl = std::sin(roll);
+        const float My[9] = {cl, 0.0f, sl, 0.0f, 1.0f, 0.0f, -sl, 0.0f, cl};
+        float A[9], M[9];
+        mul3(My, Mx, A);
+        mul3(Mz, A, M);
+        const Vec3 s = placed(ul, limbEnd(ul, true));
+        turnAbout(ul, M, s);
+        turnAbout(fl, M, s);
+    }
+
     // the upper body, for an act() that leaves the legs to the clip under it
     bool upper(size_t p) const {
         const std::string &n = parts_[p].name;
@@ -1375,6 +1623,12 @@ class PlayerBody {
     bool wasAir_ = false;          // the jump's take-off and landing
     float airT_ = 0.0f;
     bool handOk_ = false;          // the right fist this frame (hand())
+    bool handLOk_ = false;         // ...and the left, the bow's (bowFist)
+    float handLP_[3] = {0, 0, 0};
+    bool bowOn_ = false;           // poseBow has his arms this frame
+    float bowW_ = 0.0f;            // its weight over the clip's arms, eased in over kBowInS
+    float bowUp_ = 0.0f;           // 0 the bow held low, 1 raised to the look (eased, up while drawing)
+    float bowAimW_[3] = {0, 0, -1};   // the bow arm's aim, in the world (bowFist)
     float handB_[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, handP_[3] = {0, 0, 0};
     static constexpr int kGridYawsMax = 8;
     bool grid_ = false;                       // ON THE GRID (loadGrid)

@@ -223,6 +223,10 @@ struct Tool {
     int sx = 0, sy = 0, sz = 0;  // the strip's shared box, in its own voxels
     // Whether the draw clock drives which frame is shown.
     bool bow = false;
+    // ...AND WHERE A HAND TAKES IT, for the body in F5 (user 2026-10-20: "adjust the bow in 3rd person"): the riser,
+    // measured in addBow -- its depth in the strip's box (model z, voxel units, the voxel's middle) and which way
+    // along z the bow's FRONT faces (+1 high z, -1 low z), so the arrow points where he aims.
+    float bowGrip = -1.0f, bowFront = 1.0f;
     // -- CAN THE RIGHT BUTTON BRING THIS UP TO THE EYE ---------------------
     //
     // (user 2026-09-17: "when right clicking, have the gun aim down sights".)
@@ -366,7 +370,12 @@ struct Tool {
 inline constexpr float kEatMs = 900.0f;
 inline constexpr int kEatFrames = 21;
 
-inline constexpr float kBowDrawMs = 260.0f;
+// A FULL DRAW TAKES A SECOND (user 2026-10-19: "increase the arrow distance feature based on the time of the draw back?
+// right now even if the player holds right click for a short period of time, the arrow goes flying"): it was 260 ms, so
+// a click was already most of a full shot. The pull's frames step over the same second, so what you see is what it's
+// worth -- and the worth rises as (f*f + 2f)/3 of it (Minecraft's bow), so a snatched shot is a lob: a quarter second
+// a fifth of the speed, half a second 42%, the whole second all of it.
+inline constexpr float kBowDrawMs = 1000.0f;
 // The loose and the return to rest -- TWICE the speed of the pull.
 inline constexpr float kBowRelMs = 130.0f;
 
@@ -2014,6 +2023,11 @@ class HeldItem {
     // ...and whether the release that just happened was long enough to count.
     // The JS engine will not loose on a tap: BOW_DRAW_MS * 0.5.
     bool drawing() const { return drawing_; }
+    // HOW FAR THE STRING IS BACK, 0 at rest .. 1 at a full pull (kBowDrawMs) -- the draw frames' own clock, for the
+    // body's draw arm in F5 (PlayerBody::State::draw). 0 once loosed.
+    float bowDraw() const {
+        return drawing_ ? clampf(float((nowMs_ - bowT0_) / double(kBowDrawMs)), 0.0f, 1.0f) : 0.0f;
+    }
 
     // Where in the swing we are, 0..1, and >= 1 when nothing is swinging. Only
     // the menu's readout reads this; the pose below computes its own.

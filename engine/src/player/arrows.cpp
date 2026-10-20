@@ -9,7 +9,13 @@
 
 namespace v2 {
 
-void Arrows::launch(const Vec3 &from, const Vec3 &vel) {
+// EACH SHAFT'S WORTH, by its slot (user 2026-10-20: "create 3 different damage values for the bow and arrow that
+// correspond the amount of time the player holds back the bow"): how many of its draw kill, set by launch, read by the
+// hit. FILE SCOPE, beside the class rather than a Shaft field, so a live reload does not change a shaft's size under
+// the ones already in flight.
+static int gArrowShots[kArrowSlots] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+
+void Arrows::launch(const Vec3 &from, const Vec3 &vel, int shots) {
     if (!ready()) return;
     int slot = -1;
     float oldest = -1.0f;
@@ -19,6 +25,7 @@ void Arrows::launch(const Vec3 &from, const Vec3 &vel) {
     }
     if (slot < 0) return;
     Shaft &a = shafts_[size_t(slot)];
+    gArrowShots[slot] = shots;
     a = Shaft{};
     a.pos = from;
     a.vel = vel;
@@ -117,7 +124,7 @@ void Arrows::update(float dt, const WalkWorld &w, const LifeF &hitLife) {
             // in the air. Now the hit takes almost all its speed and the
             // shaft drops from there, to land in the ground like any other.
             // ...AND IF IT LIVES, THE SHAFT STAYS IN IT -- see lifeStep.
-            const int hl = (!a.spent && hitLife) ? hitLife(a.pos, next) : -1;
+            const int hl = (!a.spent && hitLife) ? hitLife(a.pos, next, gArrowShots[size_t(&a - shafts_.data()) % size_t(kArrowSlots)]) : -1;
             if (hl >= 0) {
                 a.live = false;
                 a.stuck = true;

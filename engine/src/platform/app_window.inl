@@ -900,7 +900,7 @@
     // v1's sparks and its death smoke. See render/particles.h.
     Particles particles_;
     SkunkGas gas_;                 // the skunks' puffs and sprays -- see render/gas.h
-    double gasHurtAtMs_ = -1e12;   // the gas's last heart of damage -- one per 2 s
+    double gasHurtAtMs_ = -1e12;   // the gas's last heart of damage -- one at first contact, then one a second (as drowning)
     double skunkedAtMs_ = -1e12;   // when the player last walked into the gas -- see drawNoticeGui
     bool skunkedShown_ = false;    // the notice has had its one showing this game
     // ...and what a blow does to a living thing. See render/lifehit.h.
@@ -967,6 +967,21 @@
     int wheatTool_ = -1, seedsTool_ = -1, steakTool_ = -1;
     int cookedSteakTool_ = -1;   // the raw steak cooked on a campfire (ui/app_room.cpp tickCampfires)
     int breadTool_ = -1;   // bread, made of wheat voxels on the E menu (user 2026-10-17) -- eaten like a steak
+    // FALLING SNOW ([\], user 2026-10-19 -- see snowFlake in Trace.cs.slang): on/off, its clock, the wind it is being
+    // carried by (smoothed), and how far it has been carried and has fallen -- the shader's snow space
+    bool snowOn_ = false;
+    float snowFallClock_ = 0.0f;   // (not snowClock_ -- that is the old winter overlay's, app_ground.inl)
+    // THE WEATHER'S CLOCK (app_frame: snow 2 minutes of every 10, from 10:00), the day's simulated seconds since launch, and
+    // whether the last frame was in its snowy spell
+    float snowWeatherClock_ = 0.0f;
+    bool snowWeatherWas_ = false;
+    Vec3 snowWind_{0.0f, 0.0f, 0.0f};
+    Vec3 snowDrift_{0.0f, 0.0f, 0.0f};
+    float snowLain_ = 0.0f;   // how much snow lies on the ground and the trees, 0..1 (snowLies in Trace.cs.slang)
+    // THE SNOW'S SKY (user 2026-10-19: "make the sky dark and cloudy when it snows"): 0 clear .. 1 the full overcast, eased;
+    // and the deck's cover and the sun's scale it eases from (taken when it first moves -- whatever the options set)
+    float snowSky_ = 0.0f;
+    float snowSkyBaseCut_ = -1.0f, snowSkyBaseSun_ = -1.0f;
     std::vector<std::pair<int, double>> crushedBy_;   // the felled trees (slot, bornMs) that already hurt you -- once each
     // [B] BUILD MODE (2026-10-04) -- see updateBuildHolo and the [B] / Enter /
     // Ctrl+Z keys in onKeyEvent. buildPlacement_ is where the house WOULD
@@ -989,6 +1004,7 @@
     // ...AND THE TWO FRUIT, which are kit slots on exactly the wheat's terms:
     // loaded at start-up, stowed, and given by picking one in the world.
     int appleTool_ = -1, orangeTool_ = -1;
+    int carrotTool_ = -1, onionTool_ = -1;   // the pulled-up carrot and onion (pickCarrot)
     // ...AND THE SHAFT YOU WALK OVER. Stowed like the rest until one is
     // recovered -- see the arrow impact.
     int arrowTool_ = -1;

@@ -19,6 +19,10 @@
 #include <atomic>
 
 namespace v2 {
+static VoxModel snowDress(const VoxModel &m, uint32_t seed, int cap);   // (addSnowStages, below)
+// THE FALLING SNOW'S OWN COLOURS, one per row over the surface it lies on: forced to mat::SNOW_0..2 (addSnowStages),
+// which no other model colour can reach, so the tracer knows a voxel of it and its row (treeSnowHidden)
+static const uint8_t kTreeSnowRgb[3][3] = {{246, 248, 251}, {246, 248, 252}, {246, 248, 253}};
 
 bool TreeStream::readRecs(const std::string &path, std::vector<float> *rec, std::string *err) {
     FILE *f = std::fopen(path.c_str(), "rb");
@@ -111,6 +115,11 @@ float flNoise(double x, double z, double cell, uint32_t s) {   // 0..1, smooth, 
 // inside colonies (a 9 m noise) and nothing outside them; each colony is one or
 // two kinds (a 21 m noise picks them) from what that ground grows. plantgen's
 // slots: 0 shooting star, 1 pussypaws, 2 penstemon, 3 lupine, 4 mule's ears, 5 paintbrush.
+// (the vegetables -- see enableVeg, below with the hives)
+extern std::string gVegPath[2];
+bool carrotPicked(double x, double z);
+bool vegPlanted(int veg, VoxModel *out);
+
 void TreeStream::genFlowers(ClipGround &ground, int64_t k) {
     std::vector<Rec> &out = lay_[kFlowerL].regions[k];
     out.clear();
@@ -156,6 +165,45 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k) {
             r.group = uint8_t(kFlowerGroup + (((h >> 28) & 7u) < 5u ? a : b));
             out.push_back(r);
         }
+    // -- THE CARROTS' PATCHES (see enableCarrots): a kCarrotCellM lattice, one cell in kCarrotPatchOdds a patch -- on
+    //    the woods' floor, the meadow and the aspens, never in water or the peaks' snow -- of 3 to 7 carrots strewn
+    //    kCarrotSpreadM round its middle, each a hash of the cell; and one patch always at the first spawn (world
+    //    -7651, 13491: the carrot planted there first). A carrot pulled up stays pulled (gCarrotPicked).
+    for (int veg = 0; veg < kVegKinds; ++veg) {
+        if (gVegPath[veg].empty()) continue;
+        static constexpr double kCarrotCellM = 16.0, kCarrotSpreadM = 0.9;
+        static constexpr uint32_t kCarrotPatchOdds = 40;
+        const uint32_t salt = veg == kVegOnion ? 0x0410Au : 0u;   // (the onions' patches are their own)
+        const auto patch = [&](double cx, double cz, uint32_t h) {
+            const int n = 3 + int((h >> 8) % 5u);
+            for (int c = 0; c < n; ++c) {
+                const uint32_t hc = flHash(int(h & 0xFFFFu) + c * 7919, int(h >> 16) - c * 104729, 0xCA770u ^ salt);
+                const double ang = 6.283185307 * double(hc & 1023u) / 1024.0;
+                const double rad = kCarrotSpreadM * std::sqrt(double((hc >> 10) & 1023u) / 1024.0);
+                const double x = cx + std::cos(ang) * rad, z = cz + std::sin(ang) * rad;
+                if (x < x0 || z < z0 || x >= x0 + kRegionM || z >= z0 + kRegionM) continue;   // (the next region's own)
+                if (carrotPicked(x, z)) continue;
+                const int cls = v.cover(x, z) >> 4;
+                if (cls != 1 && cls != 2 && cls != 8) continue;
+                if (ground.peakSnowAt(v, x, z) >= 0.05f) continue;
+                Rec r;
+                r.x = float(x), r.z = float(z), r.h = 0.0f, r.r = 0.0f;
+                r.group = uint8_t(kFlowerGroup + kCarrotFlower + veg);
+                out.push_back(r);
+            }
+        };
+        const int c0x = int(std::floor(x0 / kCarrotCellM)), c0z = int(std::floor(z0 / kCarrotCellM));
+        const int c1x = int(std::floor((x0 + kRegionM) / kCarrotCellM)), c1z = int(std::floor((z0 + kRegionM) / kCarrotCellM));
+        for (int cz = c0z; cz <= c1z; ++cz)
+            for (int cx = c0x; cx <= c1x; ++cx) {
+                const uint32_t h = flHash(cx, cz, 0xCA7707u ^ salt);
+                if (h % kCarrotPatchOdds != 0u) continue;
+                patch((cx + 0.2 + 0.6 * double((h >> 12) & 255u) / 255.0) * kCarrotCellM,
+                      (cz + 0.2 + 0.6 * double((h >> 20) & 255u) / 255.0) * kCarrotCellM, h);
+            }
+        if (veg == kVegCarrot) patch(-7651.0, 13491.0, 0x5EED0007u);   // (the first carrot's patch)
+        else patch(-7643.0, 13497.0, 0x5EED0011u);                       // (...and an onion patch beside it)
+    }
 }
 
 namespace {
@@ -164,6 +212,100 @@ bool gHiveTreesShown = true;    // the trees' switch the hives were last placed 
 }
 
 void TreeStream::enableHives(const std::string &voxPath) { gHivePath = voxPath; }
+
+// -- THE VEGETABLES -- see enableVeg -----------------------------------------------------------------------------
+// vegPlanted: the .vox as it stands in the ground, its bottom kVegBuryRows rows sunk under the soil. (Its green was
+// the grass blades' ramp for an hour -- "make the green stem of the carrot match the grass strands" -- and is the
+// model's own again: "match the color stem of the hand held carrot like before".)
+std::string gVegPath[2];
+std::unordered_set<int64_t> gCarrotPicked;   // the vegetables pulled up this session, by world decimetre
+// how many rows of each sit in the soil -- ONE coloured row out (user 2026-10-20): the carrot's root 4 of its 5 (its
+// orange shoulder showing), the onion's bulb 2 of its 3 (its top)
+static constexpr int kVegBuryRows[2] = {4, 2};
+static int64_t carrotKey(double x, double z) { return (int64_t(std::llround(x * 10.0)) << 32) ^ int64_t(uint32_t(std::llround(z * 10.0))); }
+bool carrotPicked(double x, double z) { return gCarrotPicked.count(carrotKey(x, z)) > 0; }
+// ...WHOLE AND IN ITS OWN COLOURS, SUNK (user 2026-10-20: "make the carrots in the terrain match the color stem of the
+// hand held carrot like before" + "the onions are flickering in the ground"): the .vox as it is -- the green the hand
+// holds -- and its buried rows LEFT ON and sunk into the ground (fill: kVegBuryRows under the footing) rather than
+// cut off. Cut, its bottom row stood exactly on the ground's top face, the onion's whole bulb coplanar with it: the two
+// surfaces fought for every pixel. Sunk, that row is inside the ground and nothing is shared.
+bool vegPlanted(int veg, VoxModel *out) {
+    if (veg < 0 || veg > 1 || gVegPath[veg].empty()) return false;
+    std::string err;
+    if (!voxLoad(gVegPath[veg], out, &err) || out->sz <= kVegBuryRows[veg]) {
+        std::printf("  veg      %s not loaded: %s%c", gVegPath[veg].c_str(), err.c_str(), 10);
+        return false;
+    }
+    std::printf("  veg      %s: %d x %d x %d, %d rows of it sunk into the ground%c", gVegPath[veg].c_str(), out->sx, out->sy,
+                out->sz, kVegBuryRows[veg], 10);
+    return true;
+}
+void TreeStream::enableVeg(int veg, const std::string &voxPath) {
+    if (veg >= 0 && veg < kVegKinds) gVegPath[veg] = voxPath;
+}
+
+int TreeStream::takeVeg(World &world, const Vec3 &eye, const Vec3 &dir, float reachM, Vec3 *at) {
+    const Layer &L = lay_[kFlowerL];
+    if (!L.on) return -1;
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    int best = -1, bestVeg = -1;
+    float bestT = 1e30f;
+    Vec3 bestAt{0, 0, 0};
+    double bestWx = 0.0, bestWz = 0.0;
+    for (const auto &kv : L.active) {
+        const auto rit = L.regions.find(kv.first);
+        if (rit == L.regions.end()) continue;
+        const std::vector<Rec> &rs = rit->second;
+        for (int i = 0; i < kv.second.n && i < int(rs.size()); ++i) {
+            const Rec &r = rs[size_t(i)];
+            if (r.group < kFlowerGroup + kCarrotFlower || r.group >= kFlowerGroup + kCarrotFlower + kVegKinds) continue;
+            const int s = kv.second.start + i;
+            if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) continue;
+            const World::TreeSlot &sl = slots_[size_t(s)];
+            const auto km = kindOfModel_.find(sl.model);
+            if (km == kindOfModel_.end()) continue;
+            const Kind &k = kinds_[size_t(km->second)];
+            const float hx = 0.5f * float(k.sx) * VOXEL_M, hz = 0.5f * float(k.sz) * VOXEL_M;
+            const float c = kC[sl.turn & 3u], sn = kS[sl.turn & 3u];
+            const float sunk = float(kVegBuryRows[int(r.group) - (kFlowerGroup + kCarrotFlower)]) * VOXEL_M;   // (see vegPlanted)
+            const Vec3 mid(sl.x + (c * hx + sn * hz), sl.y + sunk + 0.5f * (k.hM - sunk), sl.z + (-sn * hx + c * hz));
+            // the ray against a ball the leaves' size round the middle
+            const Vec3 o = mid - eye;
+            const float t = dot(o, dir);
+            if (t < 0.0f || t > reachM) continue;
+            const Vec3 q = o - dir * t;
+            if (dot(q, q) > 0.32f * 0.32f) continue;
+            if (t < bestT)
+                bestT = t, best = s, bestAt = Vec3(mid.x, sl.y + sunk, mid.z), bestWx = r.x, bestWz = r.z,
+                bestVeg = int(r.group) - (kFlowerGroup + kCarrotFlower);
+        }
+    }
+    if (best < 0) return -1;
+    gCarrotPicked.insert(carrotKey(bestWx, bestWz));
+    slots_[size_t(best)] = World::TreeSlot{};
+    world.setTreeBand(slots_, {{best, best + 1}}, false);
+    *at = bestAt;
+    return bestVeg;
+}
+
+bool TreeStream::nearestVeg(int veg, const Vec3 &from, Vec3 *at) const {
+    const Layer &L = lay_[kFlowerL];
+    float bd = 1e30f;
+    for (const auto &kv : L.active) {
+        const auto rit = L.regions.find(kv.first);
+        if (rit == L.regions.end()) continue;
+        const std::vector<Rec> &rs = rit->second;
+        for (int i = 0; i < kv.second.n && i < int(rs.size()); ++i) {
+            if (rs[size_t(i)].group != kFlowerGroup + kCarrotFlower + veg) continue;
+            const int s = kv.second.start + i;
+            if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) continue;
+            const World::TreeSlot &sl = slots_[size_t(s)];
+            const float dx = sl.x - from.x, dz = sl.z - from.z, d = dx * dx + dz * dz;
+            if (d < bd) bd = d, *at = Vec3(sl.x, sl.y + float(kVegBuryRows[veg]) * VOXEL_M, sl.z);
+        }
+    }
+    return bd < 1e29f;
+}
 
 namespace {
 std::string gSpiderPath;   // enableWebs: the user's spider.vox
@@ -644,9 +786,13 @@ TreeStream::ModelGen TreeStream::generateModels() const {
     ModelGen g;
     g.pines = generatePines(0x9A1E5EEDu);
     // ...AND EACH PINE SNOW-DRESSED (see snowModel_), meshed beside the bare ones
+    // -- every stage of it (kSnowStages: the snow growing in, column by column -- snowDress)
     if (!(std::getenv("V2_TREE_SNOW") && std::atoi(std::getenv("V2_TREE_SNOW")) == 0))
         for (int i = 0; i < pinegen::kPgLiveCount && i < int(g.pines.size()); ++i)
-            g.snowy.push_back(pgSnowDressed(g.pines[size_t(i)], 0x5A0B0000u + uint32_t(i)));
+        {
+            g.snowy.push_back(snowDress(g.pines[size_t(i)], 0x5A0B0000u + uint32_t(i), 3));
+            g.peak.push_back(pgSnowDressed(g.pines[size_t(i)], 0x5A0B0000u + uint32_t(i)));   // (the peaks' own)
+        }
     if (aspens_ > 0)
         for (int i = 0; i < birchgen::kCount; ++i)
             if (birchgen::kSlots[size_t(i)].kind == birchgen::kAspen) {
@@ -680,7 +826,12 @@ TreeStream::ModelGen TreeStream::generateModels() const {
             gb.len = b.len, gb.wid = b.wid, gb.high = b.high, gb.ground = b.ground, gb.alongY = b.alongY;
             g.boulders.push_back(std::move(gb));
         }
-    if (lay_[kFlowerL].on) g.flowers = generateFlowers(0xF10E5u);
+    if (lay_[kFlowerL].on) {
+        g.flowers = generateFlowers(0xF10E5u);
+        VoxModel cm;
+        for (int veg = 0; veg < kVegKinds; ++veg)   // (in order: a kind's slot is kCarrotFlower + veg)
+            if (g.flowers.size() == size_t(kCarrotFlower + veg) && vegPlanted(veg, &cm)) g.flowers.push_back(std::move(cm));
+    }
     if (lay_[kMushL].on) {
         g.mush.resize(size_t(plantgen::kShKinds));
         for (int sp = 0; sp < plantgen::kShKinds; ++sp) {
@@ -757,7 +908,7 @@ void TreeStream::beginModels(World &world, ModelGen gen) {
             for (const GenBoulder &b : g.boulders)
                 if (b.len > 0.0f && b.high > 0.0f) world.premintFlyerColours(b.model, tol, false);
         if (lay_[kFlowerL].on)
-            for (size_t i = 0; i < g.flowers.size() && i < 6; ++i) world.premintFlyerColours(g.flowers[i], tol, false);
+            for (size_t i = 0; i < g.flowers.size() && i < size_t(kCarrotFlower + kVegKinds); ++i) world.premintFlyerColours(g.flowers[i], tol, false);
         if (lay_[kMushL].on) {
             for (const auto &mu : g.mush)
                 for (const VoxModel &m : mu) world.premintFlyerColours(m, tol, false);
@@ -812,6 +963,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             std::vector<const VoxModel *> pre;
             for (const VoxModel &m : r.gen.pines) pre.push_back(&m);
             for (const VoxModel &m : r.gen.snowy) pre.push_back(&m);
+            for (const VoxModel &m : r.gen.peak) pre.push_back(&m);
             for (const auto &st : r.gen.pineGrow)
                 for (const VoxModel &m : st) pre.push_back(&m);
             for (const auto &st : r.gen.aspenGrow)
@@ -846,14 +998,21 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         kindOfModel_[k.model] = int(kinds_.size());
         kitSrc.push_back(pines[size_t(i)]), kitKind.push_back(int(kinds_.size()));
         treeVox_[int(kinds_.size())] = pines[size_t(i)];   // (kept: regenVoxels, the swing's voxels)
-        {   // ...and its snowy copy, standing where the bare one does (the cap grows it upward only)
-            int ssx = 0, ssy = 0, ssz = 0, sm = -1;
-            if (i < int(snowy.size()))
-                sm = world.addFlyerModel(snowy[size_t(i)], "pine snow " + std::to_string(i), &ssx, &ssy, &ssz,
-                                         /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
-            if (sm >= 0 && (ssx != k.sx || ssz != k.sz)) sm = -1;   // a footprint that moved would shift the tree
-            snowModel_.resize(kinds_.size() + 1, -1);
-            snowModel_[kinds_.size()] = sm;
+        // ...and its snow's stages, standing where the bare one does (the snow grows it upward only)
+        addSnowStages(world, pines[size_t(i)], k, int(kinds_.size()), "pine " + std::to_string(i),
+                      size_t(i + 1) * kSnowStages <= snowy.size() ? &snowy[size_t(i) * kSnowStages] : nullptr);
+        {   // ...and the peaks' always-white copy
+            int psx = 0, psy = 0, psz = 0;
+            const int pm = size_t(i) < gen.peak.size()
+                               ? world.addFlyerModel(gen.peak[size_t(i)], "pine peak snow " + std::to_string(i), &psx, &psy, &psz,
+                                                     /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false)
+                               : -1;
+            const size_t ix = kinds_.size();
+            if (peakModel_.size() < ix + 1) peakModel_.resize(ix + 1, -1);
+            if (pm >= 0 && psx == k.sx && psz == k.sz) {
+                peakModel_[ix] = pm;
+                kindOfSnow_[pm] = int(ix), stageOfSnow_[pm] = kPeakStage;
+            }
         }
         kinds_.push_back(k);
         if (size_t(i) < gen.pineGrow.size()) addGrowStages(world, int(kinds_.size()) - 1, gen.pineGrow[size_t(i)]);
@@ -886,6 +1045,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             k.hM = float(k.sy) * VOXEL_M;
             k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
             k.bark = barkOf(am);   // (a beehive's bark -- fill)
+            addSnowStages(world, am, k, int(kinds_.size()), "aspen " + std::to_string(i));
             treeVox_[int(kinds_.size())] = am;   // (kept: regenVoxels, the swing's voxels)
             kitSrc.push_back(std::move(am)), kitKind.push_back(int(kinds_.size()));
             kinds_.push_back(k);
@@ -917,6 +1077,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             kitSrc.push_back(sh[i]);
             kitKind.push_back(int(kinds_.size()));
             k.genKind = 3, k.genSlot = int(shrubVox_.size());   // regenVoxels: kept (a bush is bitten -- shrubsNear)
+            addSnowStages(world, sh[i], k, int(kinds_.size()), "shrub " + std::to_string(i));
             shrubVox_.push_back(sh[i]);
             kinds_.push_back(k);
             ++nShrub;
@@ -940,6 +1101,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
                 kitSrc.push_back(ss[i]);
                 kitKind.push_back(int(kinds_.size()));
                 k.genKind = 3, k.genSlot = int(shrubVox_.size());   // regenVoxels: kept (shrubsNear)
+                addSnowStages(world, ss[i], k, int(kinds_.size()), "sierra shrub " + std::to_string(i));
                 shrubVox_.push_back(ss[i]);
                 kinds_.push_back(k);
                 ++nShrub;
@@ -1003,6 +1165,8 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             k.hM = b.high, k.rM = 0.5f * b.len;
             k.lenM = b.len, k.widM = b.wid, k.groundVox = b.ground, k.alongZ = b.alongY;
             k.genKind = 2, k.genSlot = int(i);   // regenVoxels: the boulder library's i'th (a shot carves its copy)
+            // ...AND ITS SNOW (user 2026-10-19: "also let snow accumulate ontop of rocks"), as the plants'
+            addSnowStages(world, b.model, k, int(kinds_.size()), "boulder " + std::to_string(i));
             boulderVox_[i] = b.model;
             // its column tops (the walk stands on them -- rockTopVox): world column (x, z) is vox (x, y)
             const VoxModel &vm = b.model;
@@ -1023,13 +1187,16 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
     case 4: {   // v1.6's FLOWERS
     if (lay_[kFlowerL].on) {
         const std::vector<VoxModel> &fl = gen.flowers;
-        for (; r.i < fl.size() && r.i < 6; ++r.i) {
+        for (; r.i < fl.size() && r.i < size_t(kCarrotFlower + kVegKinds); ++r.i) {
             if (out()) return false;
             ++r.done;
             const size_t i = r.i;
             Kind k;
             k.group = kFlowerGroup + int(i);
-            k.model = world.addFlyerModel(fl[i], std::string("flower ") + plantgen::plFlowerName(int(i)), &k.sx, &k.sy, &k.sz,
+            k.model = world.addFlyerModel(fl[i], i == size_t(kCarrotFlower) ? std::string("carrot")
+                                                 : i == size_t(kCarrotFlower + kVegOnion) ? std::string("onion")
+                                                                            : std::string("flower ") + plantgen::plFlowerName(int(i)),
+                                          &k.sx, &k.sy, &k.sz,
                                           /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
             if (k.model < 0) continue;
             k.hM = float(k.sy) * VOXEL_M;
@@ -1067,6 +1234,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
                 k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
                 k.colTop = colTopOf(mu[size_t(i)], k.sx, k.sy, k.sz);   // the walk lands on them (mushroomsNear)
                 k.genKind = 5, k.genSlot = int(mushVox_.size());           // regenVoxels: kept (a cap is bitten -- shrubsNear)
+                addSnowStages(world, mu[size_t(i)], k, int(kinds_.size()), "mushroom " + std::to_string(sp) + " " + std::to_string(i));
                 mushVox_.push_back(mu[size_t(i)]);
                 // ...AND THE BUSHES' SWAY KIT (user 2026-10-11: "are the mushrooms on the same sway pattern
                 // as the bushes? if not make it so"): v1.6's plant cut -- a still base, up to kPlantPieces
@@ -1172,6 +1340,18 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
     for (size_t i = 0; i < kinds_.size(); ++i) {   // every kind (sway, crownsNear) -- and a kit's base wears its tree's
         kindOfModel_[kinds_[i].model] = int(i);
         if (kinds_[i].kitBase >= 0) kindOfModel_[kinds_[i].kitBase] = int(i);
+        if (i < snowModel_.size() && snowModel_[i] >= 0) kindOfSnow_[snowModel_[i]] = int(i);   // (and its snowy copy)
+    }
+    {   // EVERY PLANT WEARS SNOW (user 2026-10-19: "100% of trees/bushes and mushrooms"): say so, or name the ones that don't
+        int dressed = 0, bare = 0;
+        for (size_t i = 0; i < kinds_.size(); ++i) {
+            const int li = layerOfGroup(kinds_[i].group);
+            const bool plant = li == kTreeL || li == kShrubL || li == kRockL || (li == kMushL && kinds_[i].genKind == 5);
+            if (!plant) continue;
+            if (i < snowModel_.size() && snowModel_[i] >= 0) ++dressed;
+            else ++bare, std::printf("  snow     kind %zu (layer %d, group %d) has NO snow-dressed copy%c", i, li, kinds_[i].group, 10);
+        }
+        std::printf("  snow     %d of %d tree/bush/mushroom/rock kinds wear %d snow stages%c", dressed, dressed + bare, kSnowStages, 10);
     }
     if (nFlower) std::printf("  flowers  %d of v1.6's flower models, grown from the cover to %.0f m\n", nFlower, double(lay_[kFlowerL].radius));
     if (nMush) setMushBuiltRev(kMushGenRev);   // grown by this revision (see kMushGenRev)
@@ -1387,6 +1567,9 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
                     else if (wk.model >= 0) t.model = wk.model;
                 } else if (fillSaved(ts, slotTree_[size_t(ts)], pick)) {
                     t = World::TreeSlot{};   // (broken up last time: the save keeps it gone)
+                } else if (const int st = snowStageFor(worldSnow_, idKey(k, kRockIdBit), int32_t(i));
+                           st >= 0 && snowModelAt(pick, st) >= 0) {
+                    t.model = snowModelAt(pick, st);   // (the snow on it, as far as it has grown -- setWorldSnow)
                 }
             }
             continue;
@@ -1413,6 +1596,12 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
         // a FLY AGARIC's foot one voxel in the ground (the scan's stem ends at its ground line), so
         // no rounding of the ground leaves daylight under it
         if (layer == kMushL) y -= VOXEL_M;
+        // a VEGETABLE's buried rows in the ground -- see vegPlanted -- under the ground AT ITS MIDDLE, not the
+        // footprint's lowest corner (user 2026-10-20: "you have the entire carrot in the ground. let the carrot pop out
+        // of the ground and show one layer or orange. same for the onion": on a slope the low corner sank it whole)
+        if (layer == kFlowerL && r.group >= kFlowerGroup + kCarrotFlower && r.group < kFlowerGroup + kCarrotFlower + kVegKinds)
+            y = std::round(v.heightM(r.x, r.z) / ClipGround::kCell0) * ClipGround::kCell0 -
+                float(kVegBuryRows[r.group - (kFlowerGroup + kCarrotFlower)]) * VOXEL_M;
         // A BEEHIVE hangs on its tree's trunk (genMushrooms) -- and is not there while its tree is not:
         // the trees switched off, or that one felled (fellStreamed hides it as it falls)
         if (layer == kMushL && r.group == kHiveGroup) {
@@ -1563,10 +1752,20 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
         }
         World::TreeSlot &t = slots_[size_t(a.start + i)];
         t.model = kd.model;
-        // A PINE IN THE PEAKS' SNOW wears its snow-dressed copy (snowModel_), as v1.6's did
-        if (layer == kTreeL && size_t(best) < snowModel_.size() && snowModel_[size_t(best)] >= 0 &&
-            ground.peakSnowAt(v, r.x, r.z) >= 0.05f)
-            t.model = snowModel_[size_t(best)];
+        // A PINE IN THE PEAKS' SNOW wears its snow-dressed copy (snowModel_), as v1.6's did -- ...AND ONE THE FALLING
+        // SNOW HAS REACHED (setWorldSnow), by the same threshold
+        // -- EVERY PLANT THAT HAS A COPY (a bush, a mushroom too -- user 2026-10-19: "100% of trees/bushes and mushrooms"),
+        // by the id setWorldSnow reads back (slotTree_, below)
+        {
+            const bool dressed = size_t(best) < snowModel_.size() && snowModel_[size_t(best)] >= 0;
+            const bool peak = layer == kTreeL && dressed && ground.peakSnowAt(v, r.x, r.z) >= 0.05f;
+            if (slotPeakSnow_.size() < slots_.size()) slotPeakSnow_.resize(slots_.size(), 0);
+            slotPeakSnow_[size_t(a.start + i)] = peak ? 1 : 0;
+            const int64_t idBit = layer == kShrubL ? kShrubIdBit : layer == kMushL ? kWebIdBit : 0;
+            const int st = snowStageFor(worldSnow_, idKey(k, idBit), int32_t(i));
+            if (peak && size_t(best) < peakModel_.size() && peakModel_[size_t(best)] >= 0) t.model = peakModel_[size_t(best)];
+            else if (dressed && st >= 0 && snowModelAt(best, st) >= 0) t.model = snowModelAt(best, st);
+        }
         t.turn = uint8_t((uint32_t(std::lround(r.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(r.z * 10.0f))) >> 30);
         if (hiveTurn >= 0) t.turn = uint8_t(hiveTurn);   // (a hive on its bark: turned as its tree, see above)
         // the model's corner, so its middle stands on the trunk point after the turn
@@ -1634,16 +1833,140 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
                     hivesGuessed), std::fflush(stdout);
 }
 
-// THE AXE'S KIND OF A SNOW-DRESSED PINE (snowModel_): its bare pine's -- it is kept out of kindOfModel_
+// THE SNOW ON ANY PLANT OR STONE (snowDressKind): pgSnowDressed's rule for how deep it lies -- on every surface the sky
+// sees, less under a thin shelter, none under a thick one -- held to `cap` voxels (a mushroom 1, a bush 2, a tree or a
+// stone 3), and THE GROUND'S RULE FOR HOW IT COMES IN (snowPileRows -- user 2026-10-19: "it needs to accumulate the snow
+// like the terrain does. same system"): at `cover` 0..1 a column's first voxel has come once cover passes its own
+// moment (0..0.7), the rest of its depth row by row after -- the first voxels one column at a time. cover 1 is the
+// whole depth. Only empty cells are put; nothing already there changes. Every stage is the same size (sz + cap), so it
+// stands exactly where the bare one does. An empty model when its palette has no room for the white.
+static VoxModel snowDress(const VoxModel &m, uint32_t seed, int cap) {
+    VoxModel s;
+    int row[3] = {0, 0, 0}, got = 0;   // three free palette entries: the rows' colours (kTreeSnowRgb)
+    for (int i = 0; i < 255 && got < 3; ++i)
+        if (!m.pal[size_t(i)][3]) row[got++] = i + 1;
+    if (got < 3 || m.sx <= 0 || m.sy <= 0 || m.sz <= 0) return s;
+    s.sx = m.sx, s.sy = m.sy, s.sz = m.sz + cap;
+    s.pal = m.pal;
+    for (int r = 0; r < 3; ++r) s.pal[size_t(row[r] - 1)] = {kTreeSnowRgb[r][0], kTreeSnowRgb[r][1], kTreeSnowRgb[r][2], 255};
+    s.m.assign(size_t(s.sx) * s.sy * s.sz, 0);
+    const size_t layer = size_t(m.sx) * m.sy;
+    std::copy(m.m.begin(), m.m.begin() + ptrdiff_t(layer * size_t(m.sz)), s.m.begin());
+    for (int y = 0; y < m.sy; ++y)
+        for (int x = 0; x < m.sx; ++x) {
+            int above = 0;
+            for (int z = m.sz - 1; z >= 0; --z) {
+                if (!m.at(x, y, z)) continue;
+                if (z + 1 >= m.sz || !m.at(x, y, z + 1)) {
+                    const float h = pinegen::pgHashF(pinegen::pgHash3(x, y, z, seed));
+                    int depth = above == 0 ? (h < 0.35f ? 3 : h < 0.85f ? 2 : 1) : above <= 3 ? (h < 0.7f ? 1 : 0) : 0;
+                    depth = std::min(depth, cap);
+                    for (int k = 1; k <= depth; ++k) {
+                        uint8_t &c = s.m[size_t(x) + size_t(y) * s.sx + size_t(z + k) * layer];
+                        if (!c) c = uint8_t(row[k - 1]);
+                    }
+                }
+                ++above;
+            }
+        }
+    return s;
+}
+
+// A DRESSED COPY'S SNOW, ONLY AS FAR AS IT HAS COME at this cover: every voxel of the forced snow colours (kTreeSnowRgb,
+// its row by which) whose moment (treeSnowMoment -- the tracer's own test, treeSnowHidden) the cover has not passed goes.
+// The model's x, y are the mesh's x, z (toWorldWhole), so the same voxels the tracer hides are the ones taken.
+static void stripSnowNotCome(VoxModel &m, float cover) {
+    int rowOf[256];
+    for (int e = 0; e < 256; ++e) rowOf[e] = -1;
+    for (int e = 1; e <= 255; ++e)
+        for (int r = 0; r < 3; ++r)
+            if (m.pal[size_t(e - 1)][3] && m.pal[size_t(e - 1)][0] == kTreeSnowRgb[r][0] &&
+                m.pal[size_t(e - 1)][1] == kTreeSnowRgb[r][1] && m.pal[size_t(e - 1)][2] == kTreeSnowRgb[r][2])
+                rowOf[e] = r;
+    const float at = cover * 196608.0f;
+    const size_t layer = size_t(m.sx) * size_t(m.sy);
+    for (int z = 0; z < m.sz; ++z)
+        for (int y = 0; y < m.sy; ++y)
+            for (int x = 0; x < m.sx; ++x) {
+                uint8_t &v = m.m[size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * layer];
+                if (v && rowOf[v] >= 0 && !(at > float(treeSnowMoment(x, y, rowOf[v])))) v = 0;
+            }
+}
+
+VoxModel TreeStream::snowDressKind(const Kind &k, int kindIx, const VoxModel &bare, int stage) const {
+    (void)stage;   // (one copy: the whole depth -- the tracer shows it a voxel at a time)
+    if (k.genKind == 0) return snowDress(bare, 0x5A0B0000u + uint32_t(k.genSlot), 3);   // (a pine: as generateModels)
+    const int li = layerOfGroup(k.group);
+    const int cap = li == kMushL ? 1 : li == kShrubL ? 2 : 3;
+    return snowDress(bare, 0x5A0C0000u + uint32_t(kindIx), cap);
+}
+
+void TreeStream::addSnowStages(World &world, const VoxModel &bare, const Kind &k, int kindIx, const std::string &name,
+                               const VoxModel *pre) {
+    if (snowModel_.size() < size_t(kindIx) + 1) snowModel_.resize(size_t(kindIx) + 1, -1);
+    if (snowStage_.size() < size_t(kindIx) + 1) {
+        std::array<int, kSnowStages> none;
+        none.fill(-1);
+        snowStage_.resize(size_t(kindIx) + 1, none);
+    }
+    snowModel_[size_t(kindIx)] = -1;
+    snowStage_[size_t(kindIx)].fill(-1);
+    if (std::getenv("V2_TREE_SNOW") && std::atoi(std::getenv("V2_TREE_SNOW")) == 0) return;
+    if (kindIx > kSnowKindMask) return;   // (past what a snowy kind's code can carry: it stays bare)
+    if (!snowForced_) {   // its colours are the place's snow, and nothing else's (see kTreeSnowRgb)
+        for (int r = 0; r < 3; ++r)
+            world.forceModelColour(kTreeSnowRgb[r][0], kTreeSnowRgb[r][1], kTreeSnowRgb[r][2], uint8_t(mat::SNOW_0 + r));
+        snowForced_ = true;
+    }
+    std::array<int, kSnowStages> got;
+    for (int st = 0; st < kSnowStages; ++st) {
+        VoxModel own;
+        if (!pre) own = snowDressKind(k, kindIx, bare, st);
+        const VoxModel &sm = pre ? pre[st] : own;
+        if (sm.sx <= 0) return;
+        int sx = 0, sy = 0, sz = 0;
+        const int m = world.addFlyerModel(sm, name + " snow " + std::to_string(st + 1), &sx, &sy, &sz, /*keepVoxels=*/false,
+                                          World::kLifeMatch, /*avoidFoliage=*/false);
+        if (m < 0 || sx != k.sx || sz != k.sz) return;   // a footprint that moved would shift it: none at all
+        got[size_t(st)] = m;
+    }
+    snowStage_[size_t(kindIx)] = got;
+    snowModel_[size_t(kindIx)] = got[kSnowStages - 1];
+    for (int st = 0; st < kSnowStages; ++st) kindOfSnow_[got[size_t(st)]] = kindIx, stageOfSnow_[got[size_t(st)]] = st;
+}
+
+int TreeStream::snowModelAt(int kind, int stage) const {
+    if (stage == kPeakStage) return kind >= 0 && size_t(kind) < peakModel_.size() ? peakModel_[size_t(kind)] : -1;
+    if (kind < 0 || size_t(kind) >= snowStage_.size() || stage < 0 || stage >= kSnowStages) return -1;
+    return snowStage_[size_t(kind)][size_t(stage)];
+}
+
+// THE COPY A PLANT OR STONE WEARS AT THIS MUCH SNOW: its dressed one as soon as any snow lies -- every voxel of that
+// snow hidden until the cover reaches it (treeSnowHidden in TraceRadiance.slang), so it comes in one voxel at a time
+int TreeStream::snowStageFor(float share, int64_t idK, int32_t idI) const {
+    (void)idK, (void)idI;
+    return share > 0.0f ? 0 : -1;
+}
+
+int TreeStream::kindOfDrawn(int model, bool *snowy, int *stage) const {
+    if (snowy) *snowy = false;
+    if (stage) *stage = -1;
+    if (const auto km = kindOfModel_.find(model); km != kindOfModel_.end()) return km->second;
+    if (const auto ks = kindOfSnow_.find(model); ks != kindOfSnow_.end()) {
+        if (snowy) *snowy = true;
+        if (stage) {
+            const auto ss = stageOfSnow_.find(model);
+            *stage = ss != stageOfSnow_.end() ? ss->second : kSnowStages - 1;
+        }
+        return ks->second;
+    }
+    return -1;
+}
+
+// THE AXE ON A SNOWY TREE (kindOfDrawn, kindOfSnow_): a snow stage is kept out of kindOfModel_
 // (no flutter kit, no perch), and without this its trunk carried no tree and the axe did nothing to it
 // (user 2026-10-12: "the axe isnt working any more on trees"). The carve regrows it SNOW-DRESSED (kSnowKindBit), so
 // the first blow no longer knocks its snow off (user 2026-10-13).
-static int snowKindOf(const std::vector<int> &snowModel, int model) {
-    if (model < 0) return -1;
-    for (size_t i = 0; i < snowModel.size(); ++i)
-        if (snowModel[i] == model) return int(i);
-    return -1;
-}
 
 void TreeStream::trunksNear(double wx, double wz, float radiusM, double originX, double originZ, float datumY,
                             std::vector<Solid> *out) const {
@@ -1669,18 +1992,20 @@ void TreeStream::trunksNear(double wx, double wz, float radiusM, double originX,
                 // stays -1: these are not chunk decor, and nothing may look them up as such.
                 const World::TreeSlot &sl = slots_[size_t(s)];
                 int kind = -1;
-                bool snowy = false;   // (its snow-dressed copy drawn -- kSnowKindBit)
+                bool snowy = false;   // (its snow-dressed copy drawn -- kSnowKindBit, at its stage)
+                int snowStageOut = -1;
                 {
-                    const auto km = kindOfModel_.find(sl.model);
-                    if (km != kindOfModel_.end()) kind = km->second;
-                    else if (const int h = findHandle(s); h >= 0) kind = worked_[size_t(h)].kind, snowy = worked_[size_t(h)].snow;
-                    else kind = snowKindOf(snowModel_, sl.model), snowy = kind >= 0;
+                    int stage = -1;
+                    kind = kindOfDrawn(sl.model, &snowy, &stage);
+                    if (kind >= 0 && snowy) snowStageOut = stage;
+                    else if (const int h = findHandle(s); kind < 0 && h >= 0)
+                        kind = worked_[size_t(h)].kind, snowy = worked_[size_t(h)].snow, snowStageOut = worked_[size_t(h)].snowStage;
                 }
                 if (kind >= 0 && kinds_[size_t(kind)].genKind >= 0) {
                     const Kind &kd = kinds_[size_t(kind)];
                     so.ownerChunk = World::kStreamTreeOwner;
                     so.decorSlot = int32_t(s);
-                    so.modelIndex = int16_t(kind | (snowy ? kSnowKindBit : 0));
+                    so.modelIndex = int16_t(snowCode(kind, snowy ? std::max(snowStageOut, 0) : -1));
                     so.tx = sl.x, so.tz = sl.z;
                     so.yaw = uint8_t(sl.turn & 3u);
                     so.baseY = sl.y;
@@ -1689,6 +2014,51 @@ void TreeStream::trunksNear(double wx, double wz, float radiusM, double originX,
                 out->push_back(so);
             }
         }
+}
+
+void TreeStream::setWorldSnow(World &world, float share) {
+    worldSnow_ = share;
+    if (!ok) return;
+    std::vector<std::pair<int, int>> dirty;
+    int turned = 0, seen = 0, worked = 0;
+    for (const int li : {kTreeL, kShrubL, kMushL, kRockL})
+        for (const auto &kv : lay_[li].active)
+            for (int s = kv.second.start; s < kv.second.start + kv.second.n; ++s) {
+                if (s < 0 || size_t(s) >= slots_.size() || size_t(s) >= slotTree_.size() || slotTree_[size_t(s)].i < 0) continue;
+                if (size_t(s) < slotPeakSnow_.size() && slotPeakSnow_[size_t(s)]) continue;   // (the peaks' own: always)
+                if (findHandle(s) >= 0) { ++worked; continue; }                              // (worked: as it was left)
+                World::TreeSlot &sl = slots_[size_t(s)];
+                // its plant: drawn whole, drawn snowy, or open as a kit (the kit's base in its slot -- open_, shrubOpen_)
+                const auto op = open_.find(s);
+                const auto so = shrubOpen_.find(s);
+                const int drawn = op != open_.end() ? op->second.full : so != shrubOpen_.end() ? so->second.full : sl.model;
+                if (drawn < 0) continue;
+                int stage = -1;
+                const int kind = kindOfDrawn(drawn, nullptr, &stage);
+                if (kind < 0 || snowModelAt(kind, kSnowStages - 1) < 0) continue;
+                ++seen;
+                const int want = snowStageFor(share, slotTree_[size_t(s)].k, slotTree_[size_t(s)].i);
+                if (want == stage) continue;
+                // the kit closes: a snowy plant stands still (flutterOpenClose / shrubOpenClose never open one)
+                if (op != open_.end()) {
+                    freePieces(op->second.start, op->second.n);
+                    dirty.push_back({op->second.start, op->second.start + op->second.n});
+                    open_.erase(op);
+                }
+                if (so != shrubOpen_.end()) {
+                    freePieces(so->second.start, so->second.n);
+                    dirty.push_back({so->second.start, so->second.start + so->second.n});
+                    shrubOpen_.erase(so);
+                }
+                sl.model = want >= 0 ? snowModelAt(kind, want) : kinds_[size_t(kind)].model;
+                dirty.push_back({s, s + 1});
+                ++turned;
+            }
+    if (!dirty.empty()) world.setTreeBand(slots_, dirty, false, /*soft=*/true);
+    static const bool kLog = std::getenv("V2_SNOW_LOG") != nullptr;
+    if (kLog && turned)
+        std::printf("  snow     %d plant(s)/stone(s) changed stage of %d dressable (lain %.2f; %d worked, left as they were)%c",
+                    turned, seen, double(share), worked, 10);
 }
 
 bool TreeStream::findSlot(double wx, double wz, float radiusM, int slot, float *tx, float *tz, float *ty, float *hM) const {
@@ -1705,9 +2075,7 @@ bool TreeStream::findSlot(double wx, double wz, float radiusM, int slot, float *
                 const double dx = double(t.x) - wx, dz = double(t.z) - wz, d2 = dx * dx + dz * dz;
                 if (d2 > double(radiusM) * double(radiusM) || d2 >= best) continue;
                 const World::TreeSlot &sl = slots_[size_t(s)];
-                int kind = -1;
-                if (const auto km = kindOfModel_.find(sl.model); km != kindOfModel_.end()) kind = km->second;
-                else kind = snowKindOf(snowModel_, sl.model);
+                const int kind = kindOfDrawn(sl.model);
                 if (kind < 0 || kinds_[size_t(kind)].genKind != 0 || kinds_[size_t(kind)].genSlot != slot) continue;
                 best = d2, *tx = t.x, *tz = t.z, *ty = t.y, *hM = kinds_[size_t(kind)].hM;
             }
@@ -1729,9 +2097,7 @@ bool TreeStream::probe(double wx, double wz, float radiusM, float *tx, float *tz
                 const double dx = double(t.x) - wx, dz = double(t.z) - wz;
                 if (dx * dx + dz * dz > double(radiusM) * double(radiusM)) continue;
                 const World::TreeSlot &sl = slots_[size_t(s)];
-                int kind = -1;
-                if (const auto km = kindOfModel_.find(sl.model); km != kindOfModel_.end()) kind = km->second;
-                else kind = snowKindOf(snowModel_, sl.model);
+                const int kind = kindOfDrawn(sl.model);
                 const auto op = open_.find(s);
                 if (kind < 0) {
                     std::printf("  treeprobe slot %d at (%.1f, %.1f) %.1f m off: model %d -- NO KIND (snow? worked?)%c", s, double(t.x),
@@ -1739,7 +2105,7 @@ bool TreeStream::probe(double wx, double wz, float radiusM, float *tx, float *tz
                     continue;
                 }
                 const Kind &kd = kinds_[size_t(kind)];
-                const bool snow = kind < int(snowModel_.size()) && snowModel_[size_t(kind)] == sl.model;
+                const bool snow = stageOfSnow_.count(sl.model) != 0;
                 std::printf("  treeprobe slot %d at (%.1f, %.1f) %.1f m off: kind %d group %d species %d gen %d/%d  %.1f m tall  "
                             "%dx%dx%d  model %d (%s)%s  slot y %.2f trunk y %.2f%c",
                             s, double(t.x), double(t.z), std::sqrt(dx * dx + dz * dz), kind, kd.group, kd.species, kd.genKind,
@@ -1768,9 +2134,10 @@ void TreeStream::rocksNear(double wx, double wz, float radiusM, double originX, 
             // (a worked one whose new mesh is on the way draws nothing for a frame or two -- it is still there: a cut
             //  piece's window built then had no stone under it and the piece fell into its own stump)
             if (sl.model < 0 && !(h >= 0 && !worked_[size_t(h)].felled)) continue;
-            int kind = -1;
-            if (const auto km = kindOfModel_.find(sl.model); km != kindOfModel_.end()) kind = km->second;
-            else if (h >= 0) kind = worked_[size_t(h)].kind;
+            bool snowy = false;   // (its snow drawn: a shot regrows it with its snow -- kSnowKindBit, at its stage)
+            int stage = -1;
+            int kind = kindOfDrawn(sl.model, &snowy, &stage);
+            if (kind < 0 && h >= 0) kind = worked_[size_t(h)].kind, snowy = worked_[size_t(h)].snow, stage = worked_[size_t(h)].snowStage;
             if (kind < 0 || kinds_[size_t(kind)].group != kRockGroup || kinds_[size_t(kind)].genKind < 0) continue;
             const Kind &kd = kinds_[size_t(kind)];
             // its middle (the slot is its corner, turned -- rebuildRockNear's arithmetic), local metres
@@ -1788,7 +2155,7 @@ void TreeStream::rocksNear(double wx, double wz, float radiusM, double originX, 
             so.standable = true;   // (a Rock to the swing: the pick's, and stone chips)
             so.ownerChunk = World::kStreamTreeOwner;
             so.decorSlot = int32_t(s);
-            so.modelIndex = int16_t(kind);
+            so.modelIndex = int16_t(snowCode(kind, snowy ? std::max(stage, 0) : -1));
             so.tx = sl.x, so.tz = sl.z;
             so.yaw = uint8_t(sl.turn & 3u);
             so.baseY = sl.y;
@@ -1814,9 +2181,10 @@ void TreeStream::shrubsNear(double wx, double wz, float radiusM, double originX,
             const World::TreeSlot &sl = slots_[size_t(s)];
             const int h = findHandle(s);
             if (sl.model < 0 && !(h >= 0 && !worked_[size_t(h)].felled)) continue;   // (a bitten one's mesh on its way)
-            int kind = -1;
-            if (const auto km = kindOfModel_.find(sl.model); km != kindOfModel_.end()) kind = km->second;
-            else if (h >= 0) kind = worked_[size_t(h)].kind;
+            bool snowy = false;   // (its snow-dressed copy drawn: the bite regrows it with its snow -- kSnowKindBit, its stage)
+            int stage = -1;
+            int kind = kindOfDrawn(sl.model, &snowy, &stage);
+            if (kind < 0 && h >= 0) kind = worked_[size_t(h)].kind, snowy = worked_[size_t(h)].snow, stage = worked_[size_t(h)].snowStage;
             if (kind < 0 || layerOfGroup(kinds_[size_t(kind)].group) != li || kinds_[size_t(kind)].genKind < 0) continue;
             if (li == kMushL && kinds_[size_t(kind)].genKind != 5) continue;   // (a mushroom -- not a hive, not a web)
             const Kind &kd = kinds_[size_t(kind)];
@@ -1834,7 +2202,7 @@ void TreeStream::shrubsNear(double wx, double wz, float radiusM, double originX,
             so.toolOnly = true;     // a bush: every tool and the fist bite it, the walk goes through (Solid::toolOnly)
             so.ownerChunk = World::kStreamTreeOwner;
             so.decorSlot = int32_t(s);
-            so.modelIndex = int16_t(kind);
+            so.modelIndex = int16_t(snowCode(kind, snowy ? std::max(stage, 0) : -1));
             so.tx = sl.x, so.tz = sl.z;
             so.yaw = uint8_t(sl.turn & 3u);
             so.baseY = sl.y;
@@ -1905,9 +2273,9 @@ void TreeStream::mushroomsNear(double wx, double wz, float radiusM, double origi
                 if (s < 0 || size_t(s) >= slots_.size()) continue;
                 const World::TreeSlot &sl = slots_[size_t(s)];
                 if (sl.model < 0) continue;
-                const auto km = kindOfModel_.find(sl.model);
-                if (km == kindOfModel_.end()) continue;
-                const Kind &kd = kinds_[size_t(km->second)];
+                const int kindIx = kindOfDrawn(sl.model);   // (bare or snowy: the cap is the same)
+                if (kindIx < 0) continue;
+                const Kind &kd = kinds_[size_t(kindIx)];
                 if (kd.colTop.empty()) continue;
                 Solid so;
                 // the slot's corner and quarter turn ARE the Solid's placement (as crownsNear's)
@@ -1925,7 +2293,7 @@ void TreeStream::mushroomsNear(double wx, double wz, float radiusM, double origi
                 // ...BUT A BEEHIVE IS v1.6's HIVE KIND (user 2026-10-17: "import the hostile bee mechanc from v1.6? its
                 // not present in v1.7"): the hives share this layer, and as kind 3 a blow on one was a blow on a
                 // mushroom -- the swarm (bees_.anger, asked of modelKind 5) never heard it
-                if (km->second == hiveKind_) so.modelKind = 5;
+                if (kindIx == hiveKind_) so.modelKind = 5;
                 out->push_back(so);
             }
         }
@@ -2499,6 +2867,7 @@ void TreeStream::loadGrassModels(World &world, const ClipGround &ground) {
             }
             int sx = 0, sy = 0, sz = 0;
             grassModel_[L - 2][ph][gr] = world.addFlyerModel(m, "grass blade", &sx, &sy, &sz, false, /*matchTol=*/0, false);
+            world.markGrassModel(grassModel_[L - 2][ph][gr]);   // (no snow lies on a blade -- Hit::blade)
         }
     world.endFlyerBatch();
     // ...AND THEIR COLOUR TABLES: a model added after the load's assignModelTables read its
@@ -3969,6 +4338,9 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             kd.kitBase = -1, kd.pieces.clear();   // its kit is cut again from the new model, below
             kitSrc.push_back(vm), kitKind.push_back(int(q));
             kindOfModel_[m] = int(q);
+            for (int st = 0; st < kSnowStages; ++st)
+                if (const int old = snowModelAt(int(q), st); old >= 0) kindOfSnow_.erase(old), stageOfSnow_.erase(old);
+            addSnowStages(world, vm, kd, int(q), std::string(plantgen::plShroomName(sp)) + " " + std::to_string(kd.species));
             ++regrown;
         }
         buildKits(world, kitSrc, kitKind);
@@ -4229,8 +4601,8 @@ void TreeStream::rebuildRockNear(const ClipGround &ground, double ex, double ez)
             //  a cut, and dropping it then took its stone out from under the walk and every body's ground)
             if (t.model < 0 && !(wk && !wk->felled)) continue;
             int kindIx = -1;
-            if (const auto km = kindOfModel_.find(t.model); km != kindOfModel_.end()) kindIx = km->second;
-            else if (wk) kindIx = wk->kind;   // (a carved boulder)
+            kindIx = kindOfDrawn(t.model);   // (bare or snowy)
+            if (kindIx < 0 && wk) kindIx = wk->kind;   // (a carved boulder)
             if (kindIx < 0) continue;
             const Kind &kd = kinds_[size_t(kindIx)];
             if (kd.colTop.empty()) continue;
@@ -4599,13 +4971,16 @@ int TreeStream::findHandle(int slot) const {
 int TreeStream::handleForSlot(int slot) {
     if (const int h = findHandle(slot); h >= 0) return h;
     if (slot < 0 || size_t(slot) >= slotTree_.size() || slotTree_[size_t(slot)].i < 0) return -1;
-    const auto km = kindOfModel_.find(slots_[size_t(slot)].model);   // the kind's model, or its kit's base
-    const int kind = km != kindOfModel_.end() ? km->second : snowKindOf(snowModel_, slots_[size_t(slot)].model);
+    bool snowy = false;   // the kind's model or its kit's base -- or its snow-dressed copy, at a stage
+    int stage = -1;
+    const int kind = kindOfDrawn(slots_[size_t(slot)].model, &snowy, &stage);
+    if (kind < 0) return -1;
     if (kind < 0 || kinds_[size_t(kind)].genKind < 0) return -1;
     Worked w;
     w.id = slotTree_[size_t(slot)];
     w.kind = kind;
-    w.snow = km == kindOfModel_.end();   // (drawn as its snow-dressed copy: regrown with its snow -- kSnowKindBit)
+    w.snow = snowy;   // (drawn as its snow-dressed copy: regrown with its snow -- kSnowKindBit)
+    if (snowy) w.snowStage = std::max(stage, 0);
     w.slot = slot;
     worked_.push_back(w);
     workedOf_[w.id] = int(worked_.size()) - 1;
@@ -4699,8 +5074,7 @@ void TreeStream::setTreeModel(World &world, int handle, int model) {
     closeKitAt(world, w.slot);
     // a crown kit open on it closes by itself: the slot no longer shows the kit's base (flutterOpenClose);
     // -1 is the kind's own model again, -2 nothing for now (the stump's mesh on its way -- fellStreamTree)
-    const int own = w.snow && size_t(w.kind) < snowModel_.size() && snowModel_[size_t(w.kind)] >= 0 ? snowModel_[size_t(w.kind)]
-                                                                                                    : kinds_[size_t(w.kind)].model;
+    const int own = w.snow && snowModelAt(w.kind, w.snowStage) >= 0 ? snowModelAt(w.kind, w.snowStage) : kinds_[size_t(w.kind)].model;
     slots_[size_t(w.slot)].model = model >= 0 ? model : model == -1 ? own : -1;
     world.setTreeBand(slots_, {{w.slot, w.slot + 1}}, false);
 }
@@ -4735,8 +5109,7 @@ void TreeStream::fellStreamed(World &world, int handle) {
     const bool isTree = w.kind >= 0 && size_t(w.kind) < kinds_.size() && (kinds_[size_t(w.kind)].genKind == 0 || kinds_[size_t(w.kind)].genKind == 1);
     if (isTree && slotHolds(w) && w.kind >= 0 && size_t(w.kind) < grow_.size() && !grow_[size_t(w.kind)].empty()) {
         w.was = slots_[size_t(s)];
-        w.was.model = w.snow && size_t(w.kind) < snowModel_.size() && snowModel_[size_t(w.kind)] >= 0 ? snowModel_[size_t(w.kind)]
-                                                                                                    : kinds_[size_t(w.kind)].model;
+        w.was.model = w.snow && snowModelAt(w.kind, w.snowStage) >= 0 ? snowModelAt(w.kind, w.snowStage) : kinds_[size_t(w.kind)].model;
         w.trunkR = trunks_[size_t(s)].r;
         w.plantS = clockS();
         w.stage = 0;
@@ -4778,6 +5151,13 @@ void TreeStream::toppleHive(World &world, Physics &ph, int handle, int bodySlot,
         if (sl.y + 0.5f * kinds_[size_t(hiveKind_)].hM < cutY) continue;   // on the stump: it stays
         world.rideHive(ph, hiveVox_, kinds_[size_t(hiveKind_)].model, sl.x, sl.z, sl.y, int(sl.turn & 3u), bodySlot, nowMs);
         w.hiveOff = true;   // (even if there was no room for the body: it is not left in the air)
+        {   // ...AND ITS BEES COME FOR YOU (takeHivesDown): its middle, the slot's corner turned as fill placed it
+            static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+            const Kind &hk = kinds_[size_t(hiveKind_)];
+            const float hx = 0.5f * float(hk.sx) * VOXEL_M, hz = 0.5f * float(hk.sz) * VOXEL_M;
+            const float c = kC[sl.turn & 3u], sn = kS[sl.turn & 3u];
+            hivesDown_.push_back(Vec3(sl.x + (c * hx + sn * hz), sl.y + 0.5f * float(hk.sy) * VOXEL_M, sl.z + (-sn * hx + c * hz)));
+        }
         slots_[size_t(hs)] = World::TreeSlot{};
         world.setTreeBand(slots_, {{hs, hs + 1}}, false);
     }
@@ -4789,20 +5169,27 @@ void TreeStream::hookWorld(World &world) {
     world.streamTrees.findHandle = [this](int slot) { return findHandle(slot); };
     world.streamTrees.kindOf = [this](int h) {
         if (h < 0 || h >= int(worked_.size())) return -1;
-        return worked_[size_t(h)].kind | (worked_[size_t(h)].snow ? kSnowKindBit : 0);
+        return snowCode(worked_[size_t(h)].kind, worked_[size_t(h)].snow ? worked_[size_t(h)].snowStage : -1);
     };
     // (a kind with kSnowKindBit: the pine's SNOW-DRESSED copy -- its model, and its voxels grown as loadModels dressed them)
     world.streamTrees.baseModel = [this](int kind) {
-        const int k = kind & ~kSnowKindBit;
+        const int k = snowCodeKind(kind), st = snowCodeStage(kind);
         if (k < 0 || k >= int(kinds_.size())) return -1;
-        if ((kind & kSnowKindBit) && size_t(k) < snowModel_.size() && snowModel_[size_t(k)] >= 0) return snowModel_[size_t(k)];
+        if (st >= 0 && snowModelAt(k, st) >= 0) return snowModelAt(k, st);
         return kinds_[size_t(k)].model;
     };
     world.streamTrees.regen = [this](int kind, VoxModel *out) {
-        const int k = kind & ~kSnowKindBit;
+        const int k = snowCodeKind(kind), st = snowCodeStage(kind);
         if (!regenVoxels(k, out)) return false;
-        if ((kind & kSnowKindBit) && kinds_[size_t(k)].genKind == 0)
-            *out = pgSnowDressed(*out, 0x5A0B0000u + uint32_t(kinds_[size_t(k)].genSlot));   // (loadModels' own seed)
+        if (st == kPeakStage && snowModelAt(k, st) >= 0 && kinds_[size_t(k)].genKind == 0)
+            *out = pgSnowDressed(*out, 0x5A0B0000u + uint32_t(kinds_[size_t(k)].genSlot));   // (the peaks' own, all of it)
+        else if (st >= 0 && snowModelAt(k, st) >= 0) {
+            *out = snowDressKind(kinds_[size_t(k)], k, *out, st);   // (as loadModels dressed it -- the same seed, depth)
+            // ...LESS WHAT HAS NOT COME YET (user 2026-10-19: "when hit, more of the tree chunk that breaks off turns more
+            // white then it should"): the tracer shows a snow voxel only from its moment (treeSnowHidden), and this copy is
+            // what the hit carves, regrows and breaks off -- so it keeps exactly the snow that was showing, no more
+            stripSnowNotCome(*out, worldSnow_);
+        }
         return true;
     };
     world.streamTrees.setModel = [this, wp](int h, int model) { setTreeModel(*wp, h, model); };
@@ -4833,7 +5220,8 @@ void TreeStream::hookWorld(World &world) {
     };
     // A FELLED TREE'S STUMP: its trunk collider stands only as tall as what is left
     world.streamTrees.isRockKind = [this](int kind) {
-        return kind >= 0 && kind < int(kinds_.size()) && kinds_[size_t(kind)].group == kRockGroup;
+        const int k = snowCodeKind(kind);   // (a snowy stone is a stone)
+        return kind >= 0 && k < int(kinds_.size()) && kinds_[size_t(k)].group == kRockGroup;
     };
     world.streamTrees.setColTop = [this](int h, std::vector<int16_t> &&colTop) {
         if (h < 0 || h >= int(worked_.size())) return;

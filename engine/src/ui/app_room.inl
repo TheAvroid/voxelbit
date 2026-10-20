@@ -670,6 +670,8 @@
     static constexpr float kHeartRiseMps = 0.55f;
     std::vector<Heart> hearts_;
     int heartModel_ = -1, heartSx_ = 0, heartSy_ = 0, heartSz_ = 0, heartShown_ = 0;
+    // THE CARROTS (user 2026-10-20) -- TreeStream's patches (enableCarrots); a left click pulls one up -- pickCarrot
+    bool pickCarrot();
     void loadHearts();
     void addHeart(const Vec3 &at);   // LOCAL, from Bunnies::coupleHearts after its update
     void tickHearts();

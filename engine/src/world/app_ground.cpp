@@ -295,6 +295,8 @@ auto ForestApp::walkWorldWithLife() -> WalkWorld {
             if (dx * dx + dz * dz > 8.0f * 8.0f) continue;
             // (an ant, a ladybug: stepped on, not walked into)
             if (std::max(half.x, std::max(half.y, half.z)) < 0.15f) continue;
+            // (the horse you are riding: you are on it, not in it)
+            if (bunnies_.ridden() >= 0 && s == kMarchSlot0 + bunnies_.ridden()) continue;
             // (one you are already in stays a wall: the walk lets you step OUT of it, by depth -- Player::moveAxis --
             //  and pushOutOfLife moves you out; leaving it out here was how a bear became walk-through)
             lifeWalls_.push_back(s);

@@ -37,6 +37,38 @@ static bool gSharpUnderwater = true;
 // a pale middle inside it. It measured no gain either. The view's ray into a lake looks 60 m again, as before it.
 static bool gViewWaterRay = false;
 static const float kUnderwaterViewM = 60.0f;   // (see traceRadiance; Trace.cs thickens the view to fade by it)
+// -- A TREE'S SNOW, ONE VOXEL AT A TIME (user 2026-10-19: "it needs to be one snow voxel at a time accumulatively") ----
+// The tree band's dressed copies (TreeStream::addSnowStages) carry their snow as voxels of mat::SNOW_0..2 -- the row
+// over the surface it lies on, 0 lowest -- and nothing else in a model can be those ids. A voxel of it is there only
+// once the cover (gParams.snowOffset.w, the ground's own -- snowPileRows) passes ITS moment (treeSnowMoment): its column's
+// (the model's own x, z) arrival in the first 70% of the fall, its rows after that in order, so a
+// row never stands on a gap. Continuous in the cover: the snow comes in a voxel at a time, and goes the same way.
+// (the mesher's own arithmetic -- treeSnowMoment in voxelworld.h; keep the two the same)
+uint treeSnowMoment(int x, int z, uint row)
+{
+    uint h = uint(x) * 73856093u ^ uint(z) * 19349663u;
+    h = (h ^ (h >> 16)) * 0x7FEB352Du;
+    h = (h ^ (h >> 15)) * 0x846CA68Bu;
+    h ^= h >> 16;
+    const uint arrive = ((h & 0xFFFFu) * 7u) / 10u;
+    return 3u * arrive + row * (65536u - arrive);
+}
+bool treeSnowHidden(uint instId, uint prim, float3 objO, float3 objD, float t, float3x4 o2w)
+{
+    const float cover = gParams.snowOffset.w;
+    if (cover >= 1.0f) return false;
+    const V6Instance inst = gInstances[instId];
+    if (inst.kind != KIND_TREE) return false;
+    const uint packed = loadPackedTri(inst.triOffset, prim);
+    const uint m = triMaterial(packed);
+    if (m < kSnow0 || m > kSnow0 + 2u) return false;
+    // the voxel the face belongs to: half a voxel in from it, against its own outward normal (a face met from inside
+    // -- the ray already past a hidden voxel's front -- is still that voxel's)
+    const float3 pObj = objO + objD * t - faceNormal(triDir(packed)) * (0.5f * kVoxelM);
+    const int3 cell = int3(floor(pObj / kVoxelM));
+    return cover * 196608.0f <= float(treeSnowMoment(cell.x, cell.z, m - kSnow0));
+}
+
 Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 {
     Hit h;
@@ -46,6 +78,11 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     h.ng = float3(0.0f, 1.0f, 0.0f);
     h.ns = float3(0.0f, 1.0f, 0.0f);
     h.held = false;
+    h.kind = KIND_TERRAIN;
+    h.blade = false;
+    h.voxP = float3(0.0f);
+    h.voxTop = float3(0.0f);
+    h.shelter = 1.0f;
     h.mtl = 0u;
     h.privateColour = false;
     h.noEmit = true;
@@ -105,6 +142,20 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, ray);
     q.Proceed(); // opaque by construction: nothing to run, one call is enough
+    // A TREE'S SNOW THAT HAS NOT COME YET (treeSnowHidden): the ray goes on past it, to the bough under it (the mesher
+    // keeps that face -- meshAsset) or whatever is beyond. The same query again from just past it, a few times at most.
+    // (24: a ray across a deep hidden drift crosses a face at each voxel -- 8 ran out and stopped on one, seen from inside)
+    for (int sk = 0; sk < 24 && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT; ++sk)
+    {
+        if (!treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
+                            q.CommittedObjectRayDirection(), q.CommittedRayT(), q.CommittedObjectToWorld3x4()))
+            break;
+        RayDesc past = ray;
+        past.TMin = q.CommittedRayT() + 1e-4f;
+        if (past.TMin >= past.TMax) break;
+        q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, past);
+        q.Proceed();
+    }
     if (walkedFirst && groundFirst && q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
         return groundHit(o, d, gfT, gfN, gfC, gfL, h);
 
@@ -308,6 +359,16 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     h.ng = ng;
     h.ns = ng;
     h.held = (inst.kind == KIND_HELD);
+    h.kind = inst.kind;
+    h.blade = inst.kind == KIND_TREE && (inst.treeFlags & 8u) != 0u;
+    // (the hit voxel, in the model's own metres: half a voxel in along the face, through the inverse placement)
+    {
+        const float3x4 w2o = q.CommittedWorldToObject3x4();
+        const float3 pIn = h.p - ng * (0.5f * kVoxelM);
+        h.voxP = mul(w2o, float4(pIn, 1.0f));
+        const float3 topObj = (floor(h.voxP / kVoxelM) + 0.5f) * kVoxelM + float3(0.0f, 0.5f * kVoxelM, 0.0f);
+        h.voxTop = mul(o2w, float4(topObj, 1.0f));
+    }
     h.hurt = inst.hurt;
     // HOW FAR THIS SURFACE'S INSTANCE TRAVELLED SINCE THE LAST FRAME, and no
     // test on the kind: the host derives this for everything it PLACES and
@@ -646,31 +707,8 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
                 h.mat.albedo *= float3(0.44f, 0.50f, 0.40f);
         }
 
-        // -- SNOW ON THE BOUGHS (user 2026-09-27: "can you put snow on the
-        //    trees as well on top of the mountains where the snow currently
-        //    is") --------------------------------------------------------------
-        //
-        // treeFlags BIT 2, set on the host for a tree whose foot stands in the
-        // peaks' snowpack (World::makeInstance asks VoxelTerrain::snowDepthM).
-        // Snow lies where it can LAND: on the upward face of a voxel, not on
-        // its sides or under it -- so this looks only at faces whose world
-        // normal points up, which on a conifer is the top of every whorl and
-        // every bough, and that is exactly the white-shelved look of a snowy
-        // fir. Per VOXEL, not per face, and not all of them: about five in six,
-        // so the load is lumpy and the green shows through in places, as it
-        // does on a real tree. Bark and needles alike -- a limb carries snow.
-        if ((inst.treeFlags & 4u) != 0u && ng.y > 0.5f)
-        {
-            const int3 sv = int3(floor((h.p - ng * (0.5f * kVoxelM)) / kVoxelM));
-            const uint sh = hashVoxel(sv + int3(7919, 104729, 1299709));
-            if ((sh & 255u) < 214u)
-            {
-                const float v = 0.93f + float((sh >> 8) & 255u) * (0.05f / 255.0f);
-                h.mat.albedo = float3(0.90f, 0.92f, 0.95f) * v;
-                h.mat.translucency = 0.0f;
-                h.mat.roughness = max(h.mat.roughness, 0.75f);
-            }
-        }
+        // (SNOW ON THE BOUGHS, treeFlags bit 2, painted the peaks' trees' upward faces white -- GONE, user 2026-10-19:
+        //  "DO NOT RECOLOR VOXELS TO WHITE". The peaks' pines wear real snow voxels instead -- TreeStream::peakModel_.)
     }
 
     // -- ...AND AN ANIMAL THAT HAS JUST BEEN HIT IS RED ---------------------
@@ -797,7 +835,27 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
                          RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, kShadowMask,
                          ray);
         q.Proceed();
-        return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+        if (!treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
+                            q.CommittedObjectRayDirection(), q.CommittedRayT(), q.CommittedObjectToWorld3x4()))
+            return true;
+        // ...A TREE'S SNOW NOT YET COME (treeSnowHidden) casts nothing: the nearest hits instead, in order, past it
+        RayDesc sr = ray;
+        for (int sk = 0; sk < 24; ++sk)
+        {
+            RayQuery<RAY_FLAG_FORCE_OPAQUE> qn;
+            qn.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, kShadowMask, sr);
+            qn.Proceed();
+            if (qn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+            if (!treeSnowHidden(qn.CommittedInstanceID(), qn.CommittedPrimitiveIndex(), qn.CommittedObjectRayOrigin(),
+                                qn.CommittedObjectRayDirection(), qn.CommittedRayT(), qn.CommittedObjectToWorld3x4()))
+                return true;
+            sr.TMin = qn.CommittedRayT() + 1e-4f;
+            if (sr.TMin >= sr.TMax) return false;
+        }
+        // RUN OUT INSIDE SNOW NOT YET COME: LIT, not shadowed (user 2026-10-19: "the shadows are very black" -- a sun ray
+        // up through a deep hidden drift crossed more faces than the loop had, and called the bough under it dark)
+        return false;
     }
 
     // A lake is a shell, not a solid: the mesher emits its top, its bed-facing

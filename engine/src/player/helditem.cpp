@@ -222,6 +222,28 @@ bool HeldItem::addBow(World &world, const char *name, const std::string &voxPath
         t.models.push_back(i);
     }
     bowFrames_ = strip.frames;
+    // THE RISER, FOUND BY LOOKING (see Tool::bowGrip): the draw moves the STRING and the front stands still (bow.h's
+    // "the front is fixed"), so of the bare bow's two ends along the shaft (the file's y, the model's z) the one that
+    // does not move between rest and the full pull is the front -- and the hand closes on it.
+    {
+        const auto span = [](const VoxModel &m, int *lo, int *hi) {
+            *lo = 1 << 30, *hi = -1;
+            for (int z = 0; z < m.sz; ++z)
+                for (int y = 0; y < m.sy; ++y)
+                    for (int x = 0; x < m.sx; ++x)
+                        if (m.at(x, y, z)) *lo = std::min(*lo, y), *hi = std::max(*hi, y);
+        };
+        int lo0 = 0, hi0 = 0, lo2 = 0, hi2 = 0;
+        span(strip.bowOnly[0], &lo0, &hi0);
+        span(strip.bowOnly[size_t(std::min(2, strip.frames - 1))], &lo2, &hi2);
+        if (hi0 >= 0) {
+            const bool frontHigh = hi0 == hi2 && lo0 != lo2;
+            t.bowFront = frontHigh ? 1.0f : -1.0f;
+            t.bowGrip = float(frontHigh ? hi0 : lo0) + 0.5f;
+            std::printf("v2: bow grip at depth %.1f of %d, front toward %s z%c", double(t.bowGrip), t.sz,
+                        frontHigh ? "high" : "low", 10);
+        }
+    }
     tools_.push_back(t);
     std::printf("v2: bow %s  %d frames, %dx%dx%d\n", voxPath.c_str(), strip.frames, t.sx,
                 t.sy, t.sz);
@@ -829,7 +851,10 @@ bool HeldItem::update(float dt, bool swingHeld, float bobAmp, bool drawHeld,
         // HOW FAR IT WAS PULLED, and the shot is worth exactly that: the
         // JS engine's dk, clamped 0..1 over the same kBowDrawMs the frames
         // step through, so a snatched release carries less than a held one.
-        if (draw) *draw = clampf(float((nowMs_ - bowT0_) / double(kBowDrawMs)), 0.0f, 1.0f);
+        if (draw) {
+            const float f = clampf(float((nowMs_ - bowT0_) / double(kBowDrawMs)), 0.0f, 1.0f);
+            *draw = (f * f + 2.0f * f) / 3.0f;   // (see kBowDrawMs)
+        }
     }
     // Back at rest: the bow is nocked again and the arrow is on it.
     if (loosed_ && !drawing_ && nowMs_ - bowRel_ >= double(kBowRelMs)) {

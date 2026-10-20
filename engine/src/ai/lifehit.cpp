@@ -201,7 +201,7 @@ int LifeHits::along(const World &w, const Vec3 &from, const Vec3 &to) const {
 }
 
 auto LifeHits::strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow,
-                bool certain) -> Blow {
+                bool certain, int arrowShots) -> Blow {
     Blow b;
     b.slot = slot;
     b.kind = kind;
@@ -229,15 +229,24 @@ auto LifeHits::strike(const World &w, int slot, const LifeKind &kind, bool oneBl
         if (w.flyerAt(kBunnySlot0 + i, &ba, &br) && br > bunnyR_) bunnyR_ = br;
     }
     const float smallR = std::max(kSmallLifeM, kBunnyAlikeR * bunnyR_);
+    // THE BOW'S THREE (user 2026-10-20: "if the player holds the bow the longest time, it kills like in 1 shot. the
+    // shortest time will take 3 shots to kill. make little one shot kill life ... then the middle value as well for 2
+    // shots"): an arrow with a worth kills in that many -- 3, 2 or 1 by the draw -- and anything the bunny's size, or
+    // frail, in one whatever the draw
+    const bool little = kind.frail || r <= smallR;
     const int need = certain ? roundsToKill(kind.name)
+                     : (arrow && arrowShots > 0)    ? (little ? 1 : arrowShots)
                      : (arrow && kind.arrows > 0)   ? kind.arrows
                      : (oneBlow && !arrow && kind.axe > 0) ? kind.axe
                      : kind.tough > 0 ? (oneBlow ? (kind.tough + 1) / 2 : kind.tough)
                      : (oneBlow || kind.frail || (!arrow && r <= smallR)) ? 1 : kHitsToKill;
-    q.hits += 1;
-    b.hits = q.hits;
+    // A WOUND IS PARTS OF A KILL, kWoundWhole of them, and a blow is its weapon's share (kWoundWhole / need) -- so
+    // blows of different worths add up: a short draw and a middling one kill what three short ones would. (Every
+    // need there is -- 1 to 8 -- divides it.)
+    q.hits += kWoundWhole / std::max(1, std::min(need, kWoundWhole));
+    b.hits = (q.hits * need + kWoundWhole - 1) / kWoundWhole;
     b.needed = need;
-    if (q.hits < need) return b;   // wounded, not dead
+    if (q.hits < kWoundWhole) return b;   // wounded, not dead
     q.dying = true;
     b.killed = true;
     return b;

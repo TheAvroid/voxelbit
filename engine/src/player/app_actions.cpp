@@ -40,6 +40,8 @@ void ForestApp::drainVitals() {
                          pos_.z + cosf(yaw_) * cp * 0.22f};
         for (int i = 0; i < vitals_.redBursts; ++i) particles_.hitSparks(chest, simMs_, true);
         vitals_.redBursts = 0;
+        // ...AND IT SOUNDS (user 2026-10-19: "add a damage sound to the player") -- once a drain, however many points
+        toolSfx_.playerHurt();
     }
     // -- ...AND A HUNGER POINT THROWS THE SAME FOUR IN GOLD -----------
     //
@@ -345,14 +347,141 @@ bool ForestApp::waterWithin(const Vec3 &at, float reachM) {
     return false;
 }
 
-int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain) {
+// -- RIDING (user 2026-10-20: "let the player right click the horse to ride ontop of it. now when pressing the wasds,
+//    they can go. the speed travels at twice the speed the player does when the player is riding the horse. make the
+//    3rd person model looks right when riding the horse") ------------------------------------------------------------
+// The RIGHT button's press, on a horse within the crosshair's reach (lifeHits_.aim, kLifeReachM), puts you on its back:
+// the horse leaves its own step (Bunnies::mount) and every frame stands under you (tickRide) -- you walk as ever on
+// WASD, at TWICE your pace (Player::walk, sprint and all), and it goes where you go, turning to your travel, its legs
+// on the walk or the run by your speed. Your eye rides kRideLiftM up (Player::rideLift), and in F5 you sit on the
+// saddle, kRideSeatM over its hooves, astride (PlayerBody::poseRide). The same press again -- or flying, swimming,
+// dying -- sets you down beside it, and it goes back to its grazing.
+// FILE SCOPE (gRideTh, gRidePrev*): the horse's heading and your last place, which tickRide differences for your pace
+// (user 2026-10-20, a screenshot: "the player is too far up on the horse" -- he sat over the withers, 0.4 m ahead of the
+//  box's middle, which the head and neck pull forward of the barrel: now 0.2 m BEHIND it, on the saddle's place, and a
+//  hand lower)
+static constexpr float kRideSeatM = 2.50f;   // its back over its hooves (the bake's withers are 2.8 m)
+static constexpr float kRideLiftM = 1.75f;   // your eye over where it stands on foot: the seat, less your hips' 0.7 + 2.0 eye
+static constexpr float kRideFwdM = -0.20f;   // you sit this far ahead of its box's middle (behind it: the saddle)
+// THE REINS (user 2026-10-20: "in third person when riding the horse, the w and s button are backwards"): the horse
+// went where you LOOKED, turning to your travel -- so with the camera swung round in F5, W rode it the way the camera
+// faced, back past its own tail. Now the keys drive the HORSE: W on along its heading, S back (kRideBackMul of the
+// pace), A and D turn it (kRideSteer rad/s); the mouse only looks. See rideMove.
+static constexpr float kRideSteer = 2.2f, kRideBackMul = 0.5f;
+static float gRideTh = 0.0f;
+static double gRidePrevX = 1e30, gRidePrevZ = 1e30;
+
+bool ForestApp::rideClick() {
+    if (bunnies_.ridden() >= 0) {
+        dismountHorse();
+        return true;
+    }
+    if (player_.fly || player_.swimming() || player_.dead || world_.levelOn()) return false;
+    const int slot = lifeHits_.aim(world_, pos_, forward(), -1);
+    if (slot < kMarchSlot0 || slot >= kMarchSlot0 + kMarchSlots) return false;
+    return rideMount(slot - kMarchSlot0);
+}
+
+bool ForestApp::rideMount(int i) {
+    Vec3 at;
+    float th = 0.0f;
+    if (!bunnies_.marchPose(i, &at, &th) || !bunnies_.mount(i)) return false;
+    gRideTh = th;
+    player_.pos.x = at.x + std::sin(th) * kRideFwdM;
+    player_.pos.z = at.z + std::cos(th) * kRideFwdM;
+    player_.pos.y = at.y;
+    player_.vy = 0.0f;
+    player_.walk = opt_.speed * 2.0f;   // TWICE YOUR PACE ("the speed travels at twice the speed the player does")
+    player_.rideLift = kRideLiftM;
+    gRidePrevX = 1e30;
+    pos_ = player_.eyePosition();
+    std::printf("v2: on the horse (marcher %d) -- right click again to get down%c", i, 10);
+    std::fflush(stdout);
+    return true;
+}
+
+void ForestApp::dismountHorse() {
+    const int i = bunnies_.ridden();
+    if (i < 0) return;
+    // DOWN ON ITS LEFT (or its right, if that side is a tree), a body's width clear of its flank
+    const float sx = std::cos(gRideTh), sz = -std::sin(gRideTh);   // its left, as it faces (sin th, cos th)
+    const WalkWorld w = walkWorld();
+    for (float sideSign : {1.0f, -1.0f}) {
+        const float x = player_.pos.x + sx * 1.4f * sideSign, z = player_.pos.z + sz * 1.4f * sideSign;
+        if (!player_.blocked(w, x, z)) {
+            player_.pos.x = x, player_.pos.z = z;
+            break;
+        }
+    }
+    bunnies_.dismount();
+    player_.walk = opt_.speed;
+    player_.rideLift = 0.0f;
+    pos_ = player_.eyePosition();
+    std::printf("v2: off the horse%c", 10);
+    std::fflush(stdout);
+}
+
+void ForestApp::tickRide(float dt) {
+    if (bunnies_.ridden() < 0) return;
+    if (player_.dead || player_.fly || player_.swimming() || world_.levelOn()) {
+        dismountHorse();
+        return;
+    }
+    // YOUR PACE, off your own travel -- a jump of more than kRideJumpM (a teleport, the frame re-basing) is no pace
+    static constexpr float kRideJumpM = 20.0f;
+    const double wx = clip_.originX + double(player_.pos.x), wz = clip_.originZ + double(player_.pos.z);
+    float speed = 0.0f;
+    if (gRidePrevX < 1e29 && dt > 0.0f) {
+        const float dx = float(wx - gRidePrevX), dz = float(wz - gRidePrevZ);
+        const float d = std::sqrt(dx * dx + dz * dz);
+        if (d < kRideJumpM) speed = d / dt;   // (the heading is the reins' -- rideMove)
+    }
+    gRidePrevX = wx, gRidePrevZ = wz;
+    {   // V2_RIDE_LOG: a TEST knob -- the look, the travel, the heading and the DRAWN turn, the ridden horse beside a free one
+        static const bool kLog = std::getenv("V2_RIDE_LOG") != nullptr;
+        static int n = 0;
+        if (kLog && (n++ % 30) == 0) {
+            const Vec3 f = forward();
+            const int rs = kMarchSlot0 + bunnies_.ridden();
+            std::printf("[ride] look (%.2f %.2f)  speed %.1f  th (%.2f %.2f)  drawn yaw %.2f  th %.2f", f.x, f.z, speed,
+                        std::sin(gRideTh), std::cos(gRideTh), world_.flyerYaw(rs), gRideTh);
+            for (int i = 0; i < kMarchSlots; ++i) {
+                Vec3 at;
+                float th = 0.0f;
+                if (i == bunnies_.ridden() || !bunnies_.marchPose(i, &at, &th)) continue;
+                const LifeKind lk = lifeKindAt(kMarchSlot0 + i);
+                if (!lk.name || std::strcmp(lk.name, "horse") != 0) continue;
+                std::printf("  | free horse th %.2f drawn yaw %.2f", th, world_.flyerYaw(kMarchSlot0 + i));
+                break;
+            }
+            std::printf("%c", 10);
+        }
+    }
+    bunnies_.rideTo(player_.pos.x - std::sin(gRideTh) * kRideFwdM, player_.pos.y,
+                    player_.pos.z - std::cos(gRideTh) * kRideFwdM, gRideTh, std::fmin(speed, 40.0f), dt);
+}
+// THE KEYS ON A HORSE -- see kRideSteer: the walk's `move` (world, horizontal) from W/S along the horse's heading, and
+// the heading turned by A/D first. Increasing th turns it LEFT ((sin th, cos th) turns toward (cos th, -sin th) -- the
+// walk's -right), so D takes it down.
+Vec3 ForestApp::rideMove(bool w, bool s, bool a, bool d, float dt) {
+    if (a) gRideTh += kRideSteer * dt;
+    if (d) gRideTh -= kRideSteer * dt;
+    const Vec3 f(std::sin(gRideTh), 0.0f, std::cos(gRideTh));
+    return f * ((w ? 1.0f : 0.0f) - (s ? kRideBackMul : 0.0f));
+}
+// (the seat and the heading for the body in F5 -- app_frame.cpp's body block)
+float rideSeatM() { return kRideSeatM; }
+float rideHeading() { return gRideTh; }
+
+int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shots) {
     if (!world_.flyersLoaded()) return -1;
     const int slot = lifeHits_.along(world_, from, p);
     if (slot < 0) return -1;
     const LifeKind kind = lifeKindAt(slot);
     if (!kind.alive()) return -1;
-    // ONE SHOT, WHATEVER IT IS. v1's arrow count is 1 for everything.
-    const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true, certain);
+    // ONE SHOT, WHATEVER IT IS, was v1's arrow; now the draw's worth -- see bowShots (a round: roundsToKill)
+    const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true, certain,
+                                              certain ? 0 : shots);
     if (!b.landed) return -1;
     if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.provoke(slot - kMarchSlot0)) {
         // ...AND IT ROARS AT YOU as it rears -- see LifeVoices::roar
@@ -361,6 +490,15 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain) {
         if (world_.flyerAt(slot, &at, &rr)) lifeVoices_.roar(at, length(at - pos_), kind.name);
     }
     particles_.hitSparks(b.at, simMs_, /*red=*/true);
+    // ...AND THE DEER RUN (user 2026-10-20: "when the player shoots an arrow at deer, make sure the deer runaway, much
+    // like they do with a rifle shot"): the struck one and the herd round it, as Bunnies::hearShot sends them from a
+    // shot -- from where the arrow went in, and only kArrowHeardM round it (a bowstring is no rifle: the wood past
+    // that does not hear it). A round has already been heard from the muzzle (fire).
+    if (!certain && !world_.levelOn()) {
+        static constexpr float kArrowHeardM = 30.0f;
+        const int ran = bunnies_.hearShot(b.at, kArrowHeardM);
+        if (ran > 0 && opt_.swingLog) std::printf("v2: the arrow sent %d animal(s) running\n", ran);
+    }
     // SWINGING IS HOW AN ACTIVE PLAYER GETS HUNGRY -- v1's vitOnAttack, on
     // every landed blow. See player/vitals.h.
     vitals_.onAttack();
@@ -1392,6 +1530,9 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         // THE ARCTIC'S BIG TWO take the big three's rules; the fox the
         // default's.
         case kMarchCaribou:    return {"caribou", true, false, 10, 3, 3, 2};
+        // THE FOXES, ONE HIT -- whatever hits them (user 2026-10-19: "have the fox one hit"); still a steak each
+        case kMarchRedFox:     return {"red fox", true, true};
+        case kMarchFox:        return {"arctic fox", true, true};
         case kMarchMuskOx:     return {"muskox", true, false, 10, 3, 3, 2};
         case kMarchPolarBear:  return {"polar bear", true, false, 10, 3, 3, 2};
         case kMarchWalrus:     return {"walrus", true, false, 10, 3, 3, 2};
@@ -1400,6 +1541,7 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         case kMarchMoose:      return {"moose", true, false, 10, 3, 3, 2};
         // THE ELK (2026-10-02): the big game's rules, as the moose
         case kMarchElk:        return {"elk", true, false, 10, 3, 3, 2};
+        case kMarchHorse:      return {"horse", true, false, 10, 3, 3, 2};   // (the big game's rules, as the elk -- 2026-10-19)
         case kMarchChicken:    return {"chicken", true, true};   // one blow, one steak (2026-10-04)
         case kMarchRooster:    return {"rooster", true, true};
         case kMarchChick:      return {"chick", false, true};   // one blow; no meat on it

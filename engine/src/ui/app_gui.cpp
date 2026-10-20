@@ -11,6 +11,8 @@
 
 namespace v2 {
 
+extern int gConsoleCaret;   // the T box's caret, for the line in the world (ui/app_hud.cpp)
+
 // THE KEYBIND PILLS' HOVER, 0..1 per pill (two a row) -- see the keybinds card in
 // onGuiRender. At FILE scope, zero-filled, no initializer to run: a static inside
 // that function is one blink cannot add to a running game.
@@ -105,6 +107,26 @@ static void dlssModeRow(Gui::Window &cw, DlssQuality &q, bool &picked, Tracer &t
     q = DlssQuality(mode);
     picked = true;   // saved from now on -- see Options::dlssQualityPicked
     tracer.setQuality(q);
+}
+
+// -- FRAME GENERATION, UNDER THE DLSS MODE ON [Y] (user 2026-10-20: "on the y settings menu, I need you to add frame
+//    generation settings. have an off option, 2x, 4x, and 6x") -- DLSS-G's multiplier, applied on the next frame (the
+//    frame re-declares it when opt_.frameGen changes -- see slFgAsked_) and saved as "frame_gen". A card that cannot do
+//    the pick gets the most it can (Streamline::setFrameGeneration clamps): 4x and 6x need an RTX 50-series. A --fg 3x
+//    from the command line is shown while it is the mode. A function of its own for the reason dlssModeRow is.
+// ...ONLY WHAT THE CARD CAN DO (user 2026-10-20: "dont let the player select 4x/6x frame generation if they only have
+// a 4000 series card"): `maxGen` is DLSS-G's own numFramesToGenerateMax (Streamline::maxGeneratedFrames) -- 1 on an
+// RTX 40 (2x), 3 for 4x, 5 for 6x, 0 with no frame generation at all -- and a multiplier past it is not offered.
+static void frameGenRow(Gui::Window &cw, FrameGen &fg, bool &picked, bool &given, int maxGen) {
+    Falcor::Gui::DropdownList dl = {{uint32_t(FrameGen::Off), "off"}};
+    if (maxGen >= 1) dl.push_back({uint32_t(FrameGen::On2x), "2x"});
+    if (maxGen >= 3) dl.push_back({uint32_t(FrameGen::On4x), "4x"});
+    if (maxGen >= 5) dl.push_back({uint32_t(FrameGen::On6x), "6x"});
+    if (fg == FrameGen::On3x) dl.push_back({uint32_t(FrameGen::On3x), "3x"});
+    uint32_t mode = uint32_t(fg);
+    if (!cw.dropdown("frame generation", dl, mode)) return;
+    fg = FrameGen(mode);
+    picked = given = true;   // saved from now on, and the per-card raise at load leaves it alone
 }
 
 #if V2_LIVE
@@ -220,6 +242,8 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // THE FRAME CAP ROW IS GONE (user 2026-10-13: "remove frame cap from y") -- off, unsaved; --fps-cap N at launch
         // is the one way to set it now. The DLSS mode stays.
         dlssModeRow(cw, opt_.dlssQuality, opt_.dlssQualityPicked, tracer_);   // ...and the DLSS mode -- see dlssModeRow
+        frameGenRow(cw, opt_.frameGen, opt_.frameGenPicked, opt_.frameGenGiven,   // ...and frame generation under it
+                    sl_.hasFrameGeneration() ? sl_.maxGeneratedFrames() : 0);
     }
     if (waterPanelOpen_) {
         styleV2 style(pGui, px3_, 1.0f, fbH);
@@ -1273,22 +1297,26 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // separate surfaces and either may be up without the other.
     if (consoleOpen_) {
         const float cw = fbW > 0 ? float(fbW) : 1280.0f;
-        const float ch = fbH > 0 ? float(fbH) : 720.0f;
         const float margin = 12.0f;  // the HUD's inset, so the two line up
         const float boxW = minf(cw - margin * 2.0f, 720.0f);
-        // BOTTOM LEFT, ANCHORED BY ITS BOTTOM EDGE. The pivot is what
-        // makes that work: this window is AlwaysAutoResize, so it grows
-        // downward by a line the moment a command prints a reply, and
-        // positioning its top-left would push the prompt off the bottom of
-        // the screen. Pivot (0,1) pins the BOTTOM-left corner instead, so
-        // the reply opens upward and the caret never moves.
-        ImGui::SetNextWindowPos(ImVec2(margin, ch - margin), ImGuiCond_Always,
-                                ImVec2(0.0f, 1.0f));
+        // THE BOX DRAWS NOTHING ANY MORE (user 2026-10-19: "put the text in
+        // 3d space like the rest of the 3D ui"). The line, its caret, the
+        // ghost and the reply are holo words at the bottom left of the view
+        // -- see tickConsole3d (ui/app_hud.cpp). This window is only the
+        // keyboard: focus, Tab, Enter and Escape all still come through it.
+        // INVISIBLE BY ALPHA SET INSIDE IT, NOT BEFORE: ImGui hides (and
+        // skips the items of) a window whose Begin sees alpha 0, which
+        // would take the text field with it. No background or border, so
+        // Begin itself draws nothing either.
+        ImGui::SetNextWindowPos(ImVec2(cw * 0.5f, margin), ImGuiCond_Always,
+                                ImVec2(0.5f, 0.0f));
         ImGui::SetNextWindowSize(ImVec2(boxW, 0.0f), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::Begin("##v2console", nullptr,
                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
-                         ImGuiWindowFlags_NoSavedSettings);
+                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground);
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, 0.0f);
     // PUSHED BY HAND HERE, because the console is the one surface that is
     // not a Gui::Window inside a styleV2 -- it is a bare ImGui window with
     // its own End() below, and the pop has to happen before that End.
@@ -1318,6 +1346,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // `l` back and the ghost shows what the first match would be. A
         // completion that guesses is worse than one that waits.
         auto completeCb = [](ImGuiInputTextCallbackData *d) -> int {
+            // EVERY FRAME (CallbackAlways): where the caret is, for the 3D line's underscore
+            gConsoleCaret = d->CursorPos;
+            if (d->EventFlag != ImGuiInputTextFlags_CallbackCompletion) return 0;
             auto *self = static_cast<ForestApp *>(d->UserData);
             const std::string line(d->Buf, d->Buf + d->BufTextLen);
             const std::vector<std::string> hits = self->completions(line);
@@ -1335,7 +1366,8 @@ void ForestApp::onGuiRender(Gui *pGui) {
         };
         if (ImGui::InputText("##cmd", consoleBuf_, sizeof(consoleBuf_),
                              ImGuiInputTextFlags_EnterReturnsTrue |
-                                 ImGuiInputTextFlags_CallbackCompletion,
+                                 ImGuiInputTextFlags_CallbackCompletion |
+                                 ImGuiInputTextFlags_CallbackAlways,
                              completeCb, this)) {
             consoleMsg_ = runCommand(std::string(consoleBuf_));
             consoleBuf_[0] = 0;
@@ -1347,42 +1379,8 @@ void ForestApp::onGuiRender(Gui *pGui) {
             consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
             submitted = true;
         }
-        // ------------------------------------------------ THE GHOST
-        // The rest of the best match, drawn dimmed at exactly the caret's
-        // x so it reads as the word completing itself rather than as a
-        // separate hint. Drawn AFTER InputText so it lands on top, and only
-        // while the box holds something -- an empty line would otherwise
-        // show "/locate" as though it had been typed.
-        {
-            const std::string line(consoleBuf_);
-            if (!line.empty()) {
-                const std::vector<std::string> hits = completions(line);
-                if (!hits.empty()) {
-                    const size_t cut = line.find_last_of(' ');
-                    const size_t tokStart = (cut == std::string::npos) ? 0 : cut + 1;
-                    const std::string rest = hits[0].substr(
-                        std::min(hits[0].size(), line.size() - tokStart));
-                    if (!rest.empty()) {
-                        const ImVec2 rmin = ImGui::GetItemRectMin();
-                        const ImVec2 pad = ImGui::GetStyle().FramePadding;
-                        const float tw = ImGui::CalcTextSize(line.c_str()).x;
-                        ImGui::GetWindowDrawList()->AddText(
-                            ImVec2(rmin.x + pad.x + tw, rmin.y + pad.y),
-                            IM_COL32(150, 150, 150, 160), rest.c_str());
-                        if (hits.size() > 1) {
-                            char tb[96];
-                            std::snprintf(tb, sizeof tb, "  (%d matches, Tab)",
-                                          int(hits.size()));
-                            ImGui::GetWindowDrawList()->AddText(
-                                ImVec2(rmin.x + pad.x + tw +
-                                           ImGui::CalcTextSize(rest.c_str()).x,
-                                       rmin.y + pad.y),
-                                IM_COL32(120, 120, 120, 130), tb);
-                        }
-                    }
-                }
-            }
-        }
+        // (THE GHOST -- the rest of the best match, dimmed after the caret --
+        //  is drawn in the world with the line now: tickConsole3d.)
 
         // ---- ESC CLOSES IT, AND IT HAS TO BE ASKED HERE ----------------
         //
@@ -1409,7 +1407,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // its KeysDown indices are Falcor's own key codes, not ImGui's.
         const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape);
         if (px3_) ImGui::PopFont();
+        ImGui::PopStyleVar();   // the alpha pushed inside the window
         ImGui::End();
+        ImGui::PopStyleVar();   // ...and the border pushed before it
         // Closed AFTER End(), because setConsoleOpen may hand the mouse
         // back and the window still has to be finished either way. Escape
         // throws the line away and takes the old reply with it; Enter has
@@ -1420,37 +1420,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
         } else if (submitted) {
             setConsoleOpen(false);
         }
-    } else if (!consoleMsg_.empty() && nowSeconds() < consoleMsgUntil_) {
-        // ---- WHAT THE COMMAND SAID, AFTER THE BOX HAS GONE -------------
-        //
-        // Same corner, same font, no prompt and no input, so the reply
-        // reads as the tail of the line you just typed rather than as a
-        // second surface. NoInputs because the mouse is back on the camera
-        // the instant Enter lands -- a window sitting there taking clicks
-        // would steal the look for as long as it was up.
-        const float cw = fbW > 0 ? float(fbW) : 1280.0f;
-        const float ch = fbH > 0 ? float(fbH) : 720.0f;
-        const float margin = 12.0f;
-        const float boxW = minf(cw - margin * 2.0f, 720.0f);
-        // Solid first and only fading over the last kConsoleMsgFade
-        // seconds, so a reply you are still reading does not dim under you.
-        const float left = float(consoleMsgUntil_ - nowSeconds());
-        const float alpha = left >= kConsoleMsgFade ? 1.0f : left / kConsoleMsgFade;
-        ImGui::SetNextWindowPos(ImVec2(margin, ch - margin), ImGuiCond_Always,
-                                ImVec2(0.0f, 1.0f));
-        ImGui::SetNextWindowSize(ImVec2(boxW, 0.0f), ImGuiCond_Always);
-        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
-        ImGui::Begin("##v2consolemsg", nullptr,
-                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
-                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
-                         ImGuiWindowFlags_NoFocusOnAppearing);
-        if (px3_) ImGui::PushFont(px3_);
-        ImGui::TextUnformatted(consoleMsg_.c_str());
-        if (px3_) ImGui::PopFont();
-        ImGui::End();
-        ImGui::PopStyleVar();
     }
+    // (WHAT THE COMMAND SAID, after the box has gone, is drawn in the world
+    //  too, where the line was: tickConsole3d.)
 
     // THE NOTICE, BEFORE THE EARLY RETURN. The settings panel is the one
     // thing that suppresses it and drawNoticeGui makes that decision

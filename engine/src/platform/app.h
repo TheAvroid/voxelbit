@@ -386,6 +386,9 @@ struct Options {
     int fpsCap = 0;
     // --fg was given: main() then leaves frameGen alone on a hybrid laptop.
     bool frameGenGiven = false;
+    // ...or picked on [Y] (user 2026-10-20): saved as "frame_gen" from then on, as the DLSS mode is -- until then the
+    // per-card default (2x, 4x on an RTX 50) stays the default
+    bool frameGenPicked = false;
     // Streamline: -1 decide (off on a hybrid laptop), 0 --no-sl, 1 --sl.
     int streamline = -1;
 

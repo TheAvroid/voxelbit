@@ -122,6 +122,8 @@
         // arrival and --locate-test) comes with it, and the one thing it needs
         // that no animal did is the `fruit` flag below.
         Apple, Orange,
+        // ...and the horse, 2026-10-19 (last, so no row above moves)
+        Horse,
     };
 
     struct LifeName {

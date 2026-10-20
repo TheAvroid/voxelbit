@@ -182,6 +182,11 @@ ANIMALS = {
     # THE COW (user 2026-10-04: "use wildmesh's cow model and put it in the tropics. put
     # them in groups of 2-4") -- Kualoa is a working cattle ranch
     'cow':       ('wildmesh100/WildMesh3D/Realistic Animals/Cow/SK_Cow.fbx', 'cow_wm.spec.json', 2.50, [], 2.0),
+    # THE HORSE (user 2026-10-19: "go ahead and voxelize me the horse. make sure to give me a /tp horse command"):
+    # WildMesh 3D's realistic "Horse" (54 actions: walk, trot, canter, gallop, idles and fidgets), its two saddles
+    # left out -- the Virginia Range's wild horses, over the hill from Tahoe. 2.8 m at the withers, between the elk
+    # (2.6) and the moose (2.9), as the big game is drawn. No grazing clip in the pack: graze is its head-down fidget.
+    'horse':     ('wildmesh100/WildMesh3D/Realistic Animals/Horse/SK_Horse.fbx', 'horse_wm.spec.json', 2.80, [], 2.0),
     'chicken':   ('wildmesh100/WildMesh3D/Realistic Animals/Chicken/SK_Chicken.fbx', 'chicken_wm.spec.json', ('length', 1.00), [], 2.0),
     # ...AND ONE ROOSTER TO EACH FLOCK (user 2026-10-04: "add the rooster from
     # wildmesh as well. always put one rooster with the chickens. not more then
@@ -678,6 +683,48 @@ def paint_cat(name, Pm, F, Frgb, d, size):
         name, len(F), int((fl & (mk > 0)).sum()), int(pale.sum()), int(head.sum()), int(tail.sum()), int(legs.sum())))
 
 
+# BAKE_PREVIEW=clip:frame:out.png -- ONE frame voxelised and drawn, side and front, to a PNG (hair-card voxels -- most
+# of their nearest triangles "surface_materials" or M_Hair -- in magenta), and nothing written to the game's assets: a
+# bake checked before its 40 minutes are spent (user 2026-10-20: "before you rebake the horse you need to confirm
+# with a png that the artifact is gone")
+PREVIEW = None
+if os.environ.get('BAKE_PREVIEW'):
+    _pc, _pf, _pp = os.environ['BAKE_PREVIEW'].split(':', 2)
+    PREVIEW = (_pc, int(_pf), _pp)
+
+
+def preview_png(vox, dims, F, P, tm, mats, tree):
+    from PIL import Image
+    hair = [mats.index(m) for m in mats if 'Hair' in m]
+    S = 8
+    SX, SY, SZ = dims
+    side = Image.new('RGB', (SY * S, SZ * S), (40, 44, 52))
+    front = Image.new('RGB', (SX * S, SZ * S), (40, 44, 52))
+    best_s, best_f = {}, {}
+    for (x, y, z), col in vox.items():
+        if (y, z) not in best_s or x < best_s[(y, z)][0]:
+            best_s[(y, z)] = (x, col, (x, y, z))
+        if (x, z) not in best_f or y < best_f[(x, z)][0]:
+            best_f[(x, z)] = (y, col, (x, y, z))
+    def tint(k, col):
+        q = np.array([(k[0] + 0.5) * V, (k[1] + 0.5) * V, (k[2] + 0.5) * V])
+        _, idx = tree.query(q, k=6)
+        if hair and np.isin(tm[idx], hair).sum() >= 4:
+            return (255, 0, 255)
+        return tuple(int(v) for v in col)
+    from PIL import ImageDraw
+    ds, df = ImageDraw.Draw(side), ImageDraw.Draw(front)
+    for (y, z), (_, col, k) in best_s.items():
+        ds.rectangle([y * S, (SZ - 1 - z) * S, y * S + S - 2, (SZ - 1 - z) * S + S - 2], fill=tint(k, col))
+    for (x, z), (_, col, k) in best_f.items():
+        df.rectangle([x * S, (SZ - 1 - z) * S, x * S + S - 2, (SZ - 1 - z) * S + S - 2], fill=tint(k, col))
+    out = Image.new('RGB', (side.width + front.width + S * 2, SZ * S), (20, 20, 24))
+    out.paste(side, (0, 0))
+    out.paste(front, (side.width + S * 2, 0))
+    out.save(PREVIEW[2])
+    print('PREVIEW', PREVIEW[0], PREVIEW[1], len(vox), 'voxels ->', PREVIEW[2])
+
+
 def bake(name, only_clip=None, meta_only=False):
     src, spec, withers, drop, size = ANIMALS[name]
     d = export_frames(src, spec)
@@ -686,6 +733,23 @@ def bake(name, only_clip=None, meta_only=False):
     keep = np.array([objs[o] not in drop for o in tobj])
     F = tris[keep]
     Frgb = trgb[keep].astype(np.float64)
+    # "material_tint": {material: [r, g, b]} -- each multiplies its triangles' texture colour, as the pack's own
+    # materials do: WildMesh's realistic horse ships GREY masks (body 156, hair a flat 180) meant to be tinted, so
+    # untinted every horse came out grey (user 2026-10-20: "bake the horses with the correct color"). Needs tri_mat
+    # (glb_frames.py, 2026-10-20).
+    mats = [str(m) for m in d['mats']] if 'mats' in d else []
+    tm = d['tri_mat'][keep] if 'tri_mat' in d else np.zeros(len(F), np.int32)
+    # "surface_materials": [material, ...] -- OPEN SHEETS (hair cards) kept out of the inside vote and drawn as the
+    # voxels their surface passes through instead (user 2026-10-20: "the square artifact is still hanging off the
+    # neck" -- the inside vote counts crossings, and a ray through one open card flips inside and out, so the horse's
+    # mane cards filled a solid block beyond them whatever the alpha cut kept)
+    sheet = np.isin(tm, [mats.index(m) for m in specj.get('surface_materials', []) if m in mats])
+    if specj.get('material_tint') and 'tri_mat' in d:
+        for mname, tint in specj['material_tint'].items():
+            if mname in mats:
+                sel = tm == mats.index(mname)
+                Frgb[sel] = np.clip(Frgb[sel] * np.array(tint, np.float64), 0, 255)
+                print('           tint %s x(%.2f %.2f %.2f) on %d triangles' % ((mname,) + tuple(tint) + (int(sel.sum()),)))
     clips = [c for c in specj['clips'] if 'clip_' + c in d]
     # -- ORIENTATION AND SIZE, from the first frame of the idle (or walk) ----
     ref = d['clip_' + ('idle' if 'idle' in clips else 'walk')][0]
@@ -852,8 +916,9 @@ def bake(name, only_clip=None, meta_only=False):
     man['body'] = {'hx': round(float(np.percentile(np.abs(Pi[:, 0] - Pi[:, 0].mean()), 97)), 3),
                    'hz': round(float((Pi[:, 1].max() - Pi[:, 1].min()) * 0.5), 3),
                    'withers': float(withers[1] if isinstance(withers, tuple) else withers), 'scale': round(float(k), 4)}
-    os.makedirs('%s/%s' % (LIFE, name), exist_ok=True)
-    json.dump(man, open('%s/%s/clips.json' % (LIFE, name), 'w'), indent=1)
+    if not PREVIEW:
+        os.makedirs('%s/%s' % (LIFE, name), exist_ok=True)
+        json.dump(man, open('%s/%s/clips.json' % (LIFE, name), 'w'), indent=1)
     print('           ' + ', '.join('%s %.1f fps%s' % (c, m['fps'], (' %.2f m/s' % m['speed']) if m['speed'] else '')
                                      for c, m in man.items() if c != 'body'))
     if meta_only:
@@ -868,8 +933,10 @@ def bake(name, only_clip=None, meta_only=False):
         fr = d['clip_' + c]
         out = []
         for f in range(len(fr)):
+            if PREVIEW and (c != PREVIEW[0] or f != PREVIEW[1]):
+                continue
             P = place(fr[f]) + off
-            cov = coverage(P, F, dims)
+            cov = coverage(P, F[~sheet] if sheet.any() else F, dims)
             cen = P[F].mean(1)
             tree = cKDTree(cen)
             vox = {}
@@ -908,11 +975,16 @@ def bake(name, only_clip=None, meta_only=False):
                 pad = np.pad(keepm & front, 3)
                 keepm |= _bc(pad, structure=np.ones((1, 5, 5), bool))[3:-3, 3:-3, 3:-3] & front
                 keepm = solidify(keepm)
+            if sheet.any():
+                keepm |= surface_mask(P, F[sheet], dims)
             for x, y, z in zip(*np.nonzero(keepm)):
                 q = np.array([(x + 0.5) * V, (y + 0.5) * V, (z + 0.5) * V])
                 _, idx = tree.query(q, k=6)
                 col = Frgb[idx].mean(0)
                 vox[(int(x), int(y), int(z))] = col
+            if PREVIEW:
+                preview_png(vox, dims, F, P, tm, mats, tree)
+                return None
             if src == 'gator_b':   # the untextured model's painted coat
                 paint_alligator(vox)
             # MARKS (spec "markColour", user 2026-10-02: "add black eyes to this

@@ -133,21 +133,54 @@ inline constexpr float kBeeSpeed = 5.6f;
 inline constexpr float kBeeAngerM = 18.0f;
 // HOW LONG THEY STAY ANGRY. Long enough to be a consequence and short enough
 // that a wood is not permanently hostile because of one swing an hour ago.
-inline constexpr float kBeeAngrySec = 12.0f;
+// ...A MINUTE (user 2026-10-20: "after 60 seconds of the bees chasing the player, they will stop chasing the player and
+// fly away") -- then home, or, a felled hive's band with no home, kLeave: up and away from you, gone out of sight.
+inline constexpr float kBeeAngrySec = 60.0f;
+inline constexpr float kBeeLeaveM = 40.0f;      // where a homeless bee flies off to, out from you...
+inline constexpr float kBeeLeaveUpM = 12.0f;    // ...and up
+inline constexpr float kBeeLeaveGoneM = 30.0f;  // it fades only past this far from you, never at your face
+inline constexpr float kBeeLeaveSec = 20.0f;    // (or after this long, if something keeps it near)
 // FASTER WHEN ANGRY, which is most of what makes it read as an attack rather
 // than as bees drifting toward you. v1's own hunt multiplier on the marchers is
 // the same idea.
-inline constexpr float kBeeAngryMul = 1.45f;
+// ...BUT A SPRINT OUTRUNS THEM (user 2026-10-20: "slow their attack speed a bit. the player should be able to out
+// run them"): 1.45 was 8.1 m/s against the sprint's 9.19 (Player::walk x sprintMul) -- barely. 1.15 is 6.4 m/s:
+// they catch a walk (4.97), and a sprint leaves them behind at ~2.8 m/s until the anger runs out.
+// ...AND SLOWER AGAIN (user 2026-10-20: "the bees are still too fast ... the player still cant"): 6.4 m/s kept up in
+// the woods, where a sprint is over roots and slopes and round trunks, not the flat 9.19. 0.7 is 3.9 m/s -- UNDER
+// even the walk, so walking away gains a metre a second and a sprint leaves the swarm well behind.
+// ...WHICH IT NEVER WAS: an angry bee MOVED TWICE a tick -- its own chase, then the shared flight under the switch
+// eased toward a stale target and moved it again -- about double every number above. kAngry now only sets the
+// target and the pace, and the shared flight moves it once (through flySlide, so not through the wood either).
+// With that, 0.85 is a TRUE 4.8 m/s: about a walk (4.97), and any run gets away.
+inline constexpr float kBeeAngryMul = 0.85f;
+// THE SWARM'S CLOUD round your face (user 2026-10-20: "they attack stacked on top of each other"): each angry bee
+// keeps its own place kBeeCloudInnerM..kBeeCloudOuterM out, circling at kBeeCloudSpin rad/s, eased onto it at
+// kBeeCloudEase x the gap (per second) -- see Bees::step's kAngry.
+inline constexpr float kBeeCloudInnerM = 0.7f;
+inline constexpr float kBeeCloudOuterM = 1.5f;
+inline constexpr float kBeeCloudSpin = 1.1f;
+inline constexpr float kBeeCloudEase = 5.0f;
 // ...AND THEY STOP SHORT RATHER THAN SITTING INSIDE THE CAMERA. A bee that
 // reaches the eye has nowhere left to fly and jitters on the spot; holding at
 // arm's length keeps it legible as a bee.
 inline constexpr float kBeeAngryHoldM = 0.75f;
 // ...AND NOW THE RAGE HAS SOMEWHERE TO LAND (user 2026-10-17: "import the hostile bee mechanc from v1.6? its not
 // present in v1.7"): the player has health now, so an angry bee that reaches your face STINGS -- once, for
-// kBeeStingDmg on the 20-point scale (half a heart), and then it goes home, as a bee that has stung is done.
+// kBeeStingDmg on the 20-point scale (a heart: hurt rounds up) -- and (since 2026-10-20) back into the cloud to rest, see kBeeStingRestSec.
 // A whole swarm is a few hearts: a reason to leave hives alone, not a death sentence for one swing.
 inline constexpr float kBeeStingM = 0.9f;   // (a little past kBeeAngryHoldM, where it holds station)
 inline constexpr int kBeeStingDmg = 1;
+// ...ONE AT A TIME (user 2026-10-20: "when knocking over a tree, the bees instantly killed me ... it should only
+// attack in steps, not instantly"): a felled hive's whole band reached the face within four frames, and every
+// frame's stings cost at least a heart (Vitals::hurt rounds UP to a point of the five) -- five hearts gone at
+// once. Now the swarm shares ONE sting clock: the first bee there stings, the rest keep their places in the cloud
+// and wait their turn, a heart every kBeeStingGapSec -- time to see it coming and run.
+inline constexpr float kBeeStingGapSec = 1.5f;
+// ...AND A BEE THAT HAS STUNG STAYS IN THE SWARM (user 2026-10-20: "the bees seem to just dissapapear when they are
+// attacking the player. dont let the bees dissapear"): it went home, and a felled hive's bee has no home, so it
+// faded at your face. Now it rejoins the cloud and rests kBeeStingRestSec before it may dive again.
+inline constexpr float kBeeStingRestSec = 5.0f;
 inline constexpr float kBeeEase = 3.5f;      // how sharply it comes onto a new bearing
 inline constexpr float kBeeDownM = 1.2f;     // BEE_DOWN: it SETTLES onto a bloom, never snaps
 
@@ -305,10 +338,33 @@ class Bees {
             if (dx * dx + dy * dy + dz * dz > r2) continue;
             b.mode = kAngry;
             b.angryTo = clock_ + kBeeAngrySec;
-            b.stung = false;   // (its one sting, this time -- see kBeeStingM)
+            b.restTo = 0.0f;
             ++woke;
         }
         return woke;
+    }
+    // A HIVE KNOCKED DOWN (user 2026-10-19: "when the player knocks over a tree with a beehive on it, have the bees
+    // become hostile and start attacking the player as a swarm"): every free slot of the band comes out of it at
+    // once, ANGRY -- with anger(at) for the ones already round it, the whole band is on you. Returns how many came out.
+    int swarm(const Vec3 &at) {
+        int out = 0;
+        for (size_t i = 0; i < bees_.size(); ++i) {
+            Bee &b = bees_[i];
+            if (b.live || hold_.held(int(i))) continue;
+            b = Bee{};
+            b.live = true;
+            b.hx = b.cx = at.x, b.hy = b.cy = at.y, b.hz = b.cz = at.z;
+            b.orbit = rnd(uint32_t(i), 0xBEE1u) * 6.2831853f;
+            b.phase = rnd(uint32_t(i), 0xBEE2u) * 6.2831853f;
+            b.frame = rnd(uint32_t(i), 0xBEE3u) * float(kBeeFrames);
+            b.x = at.x + sinf(b.orbit) * 0.3f;
+            b.y = at.y + (rnd(uint32_t(i), 0xBEE6u) - 0.5f) * 0.3f;
+            b.z = at.z + cosf(b.orbit) * 0.3f;
+            b.mode = kAngry;
+            b.angryTo = clock_ + kBeeAngrySec;
+            ++out;
+        }
+        return out;
     }
     // THE STINGS ON THE LAST update(), each kBeeStingDmg -- the app spends them (Vitals::hurt), as it does a bite
     int stingsThisTick() const { return stings_; }
@@ -345,14 +401,14 @@ class Bees {
   private:
     KillHold hold_;
 
-    enum Mode { kWander = 0, kToFlower, kSit, kToHive, kOrbit, kAngry, kModeCount };
+    enum Mode { kWander = 0, kToFlower, kSit, kToHive, kOrbit, kAngry, kLeave, kModeCount };
 
     struct Bee {
         bool live = false;
         int mode = kWander;
         // When the anger runs out, on the same clock everything else here uses.
         float angryTo = 0.0f;
-        bool stung = false;   // this anger's one sting is spent -- see kBeeStingM
+        float restTo = 0.0f;   // stung, and resting until this -- see kBeeStingRestSec
         // ITS HIVE, by position rather than by index: the gather is rebuilt
         // twice a second and an index into it would name a different hive the
         // moment one drops out of range. Same trap the perched birds' stale
@@ -432,8 +488,15 @@ class Bees {
         for (Bee &b : bees_) {
             if (!b.live) continue;
             const float dx = b.x - b.cx, dz = b.z - b.cz;
-            const bool gone = !hiveAlive(b, hives) ||
-                              dx * dx + dz * dz > kBeeDropM * kBeeDropM;
+            // (AN ANGRY BEE IS NOT HOMELESS: its hive coming down with its tree is WHY it is angry -- user
+            //  2026-10-19, see swarm -- so it chases on until its anger runs out, and fades after)
+            // ...AND A LEAVING ONE GOES ONLY OUT OF SIGHT (kLeave), and one flying home after a chase is not cut off
+            // for having been dragged past kBeeDropM (user 2026-10-20: "dont let the bees dissapear")
+            const float px = b.x - player_.x, pz = b.z - player_.z;
+            const bool gone = b.mode == kLeave
+                                  ? (px * px + pz * pz > kBeeLeaveGoneM * kBeeLeaveGoneM || clock_ > b.until)
+                                  : b.mode != kAngry && (!hiveAlive(b, hives) ||
+                                                         (b.mode != kToHive && dx * dx + dz * dz > kBeeDropM * kBeeDropM));
             b.age += dt;
             if (gone && b.dying < 0.0f) b.dying = 0.0f;
             if (!gone && b.dying >= 0.0f) b.dying = -1.0f;
@@ -499,14 +562,17 @@ class Bees {
     std::vector<Bee> bees_;
     float hx_ = 0.1f, hy_ = 0.1f, hz_ = 0.1f;
     float clock_ = 0.0f;
-    long modeTicks_[kModeCount] = {0, 0, 0, 0, 0, 0};
+    long modeTicks_[kModeCount] = {0, 0, 0, 0, 0, 0, 0};
     int stings_ = 0;   // this update's -- see stingsThisTick
+    float stingAt_ = 0.0f;   // the swarm's next sting, on clock_ -- see kBeeStingGapSec
+    int diver_ = -1;         // the one bee whose turn it is to sting, or -1
     // Where the player was on the last update, so an angry bee has something to
     // fly at. Stored rather than threaded through step(): the other five modes
     // fly at fixed points and have never needed it.
     Vec3 player_{0.0f, 0.0f, 0.0f};
     bool ready_ = false;
     const std::vector<Solid> *solids_ = nullptr;
+    const std::vector<Vec3> *hives_ = nullptr;   // this update's gather, for kAngry's calm-down (hiveAlive)
 };
 
 }  // namespace v2

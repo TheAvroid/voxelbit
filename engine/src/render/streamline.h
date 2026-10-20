@@ -100,13 +100,17 @@ namespace v2 {
 // What the settings menu offers for frame generation. Mirrors sl::DLSSGMode,
 // kept as its own enum so app.h and the bake in defaults.h do not have to
 // include Streamline's headers to name a mode.
-enum class FrameGen { Off, On2x, On3x, On4x };
+// ...AND 6x (user 2026-10-20: "on the y settings menu, I need you to add frame generation settings. have an off option,
+// 2x, 4x, and 6x") -- DLSS 4.5's multi-frame generation, numFramesToGenerate 5 (sl_dlss_g.h: "On devices supporting up
+// to a 6x multiplier: numFramesToGenerateMax is 5"). LAST, so every saved number before it keeps its meaning.
+enum class FrameGen { Off, On2x, On3x, On4x, On6x };
 
 inline const char *frameGenName(FrameGen f) {
     switch (f) {
         case FrameGen::On2x: return "2x";
         case FrameGen::On3x: return "3x";
         case FrameGen::On4x: return "4x";
+        case FrameGen::On6x: return "6x";
         default: return "off";
     }
 }
@@ -115,6 +119,7 @@ inline int frameGenExtraFrames(FrameGen f) {
         case FrameGen::On2x: return 1;
         case FrameGen::On3x: return 2;
         case FrameGen::On4x: return 3;
+        case FrameGen::On6x: return 5;
         default: return 0;
     }
 }
@@ -613,6 +618,10 @@ class Streamline {
         // Off call built the obvious way fails, and the failure is reported
         // against the call that was only trying to shut the feature down.
         o.numFramesToGenerate = uint32_t(std::max(1, frameGenExtraFrames(f)));
+        // ...NEVER PAST WHAT THIS CARD CAN (6x on a 40-series): DLSS-G clamped a 4x on the 4070, but sl_dlss_g.h says
+        // the count "cannot exceed numFramesToGenerateMax" -- so once the card's own maximum is known, ask for no more
+        if (cachedValid_ && cachedMaxGen_ >= 1)
+            o.numFramesToGenerate = std::min(o.numFramesToGenerate, uint32_t(cachedMaxGen_));
         o.flags = sl::DLSSGFlags::eRetainResourcesWhenOff;
         o.onErrorCallback = &onApiError;
         // The swapchain Falcor built. DLSS-G needs to know how many back

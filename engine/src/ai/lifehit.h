@@ -138,6 +138,7 @@ inline constexpr double kStickyMs = 400.0;
 // why not shorter: an 83 ms flash is inside the temporal filter's own blend and
 // is very nearly invisible on screen. The same is true here, more so.
 inline constexpr int kHitsToKill = 3;
+inline constexpr int kWoundWhole = 840;   // a kill, in parts (Wound::hits) -- 840 is every need 1..8's multiple
 // ...BUT ONE FOR SMALL LIFE, struck by hand or tool (user 2026-10-13: "make smaller life a 1 hit kill with a fist. like
 // skunks for example"): an animal whose drawn size -- World::flyerAt's r, its mean half extent -- is this or under
 // (a skunk, a rabbit, a snake, a mouse; not a penguin, a fox, a wolf or a deer). Arrows and rounds keep their own rules.
@@ -378,6 +379,7 @@ struct Wound {
     int hits = 0;
     double flashT0 = -1e9;
     bool dying = false;
+    bool zero = false;   // cleared mid-flash: publish writes the slot's red back to 0 -- see LifeHits::clear
     Vec3 lastAt{0.0f, 0.0f, 0.0f};
 };
 
@@ -566,7 +568,7 @@ class LifeHits {
         if (!name) return 1;
         auto is = [name](const char *n) { return std::strcmp(name, n) == 0; };
         if (is("moose") || is("bear") || is("polar bear")) return 3;
-        if (is("deer") || is("buck") || is("camel") || is("elk")) return 2;   // (the camel: user 2026-09-30, "2 shots to kill")
+        if (is("deer") || is("buck") || is("camel") || is("elk") || is("horse")) return 2;   // (the camel: user 2026-09-30, "2 shots to kill")
         // the tropics' fighters (user 2026-10-04: "make the wild boars, make the
         // panther and jaguar all 2 shot")
         if (is("wild boar") || is("jaguar") || is("panther")) return 2;
@@ -576,14 +578,22 @@ class LifeHits {
         return 1;
     }
 
+    // `arrowShots` (an arrow's, > 0): how many of ITS draw kill this -- the bow's three (user 2026-10-20), 1 for
+    // little life whatever the draw
     Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow = false,
-                bool certain = false);
+                bool certain = false, int arrowShots = 0);
 
     // The flash is over and the slot is free again. Called once the kill has
     // been carried out, so a recycled slot starts clean.
+    //
+    // ...AND THE SLOT'S RED GOES BACK TO ZERO WITH IT (user 2026-10-20: "if a player hits an animal, it glows red and
+    // stays red even after 30 seconds"). A kill cleared the wound mid-flash, so publish never reached the e >= 1 that
+    // writes the 0 -- the slot kept the kill's red, and the next animal the population put in it was born pink and
+    // stayed so. clear has no World to write with, so it leaves the slot to publish's next pass (zero).
     void clear(int slot) {
         if (slot < 0 || slot >= kFlyerInstances) return;
         w_[size_t(slot)] = Wound{};
+        w_[size_t(slot)].zero = true;
     }
 
     // -----------------------------------------------------------------------
@@ -596,6 +606,10 @@ class LifeHits {
     void publish(World &world, double nowMs) {
         for (int i = 0; i < kFlyerInstances; ++i) {
             Wound &q = w_[size_t(i)];
+            if (q.zero) {   // a cleared slot -- see clear
+                world.setFlyerHurt(i, 0.0f);
+                q.zero = false;
+            }
             if (q.flashT0 < -1e8) continue;
             const double e = (nowMs - q.flashT0) / kHurtMs;
             if (e < 0.0 || e >= 1.0) {

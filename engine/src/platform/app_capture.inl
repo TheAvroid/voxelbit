@@ -63,8 +63,16 @@
     // gMenuCross is set. Everything else goes straight through to GLFW.
     // -----------------------------------------------------------------------
     static inline std::atomic<bool> gMenuCross{false};
+    // ...AND NO POINTER AT ALL while the T box is open (user 2026-10-19: "remove the cursor from the screen when the
+    // text box is open") -- the box frees the mouse so the look does not turn under the typing, which used to bring up
+    // the arrow; answered the same way, with no cursor
+    static inline std::atomic<bool> gHideCursor{false};
     static inline WNDPROC gGlfwProc = nullptr;
     static LRESULT CALLBACK crossProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gHideCursor.load()) {
+            ::SetCursor(nullptr);
+            return TRUE;
+        }
         if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gMenuCross.load()) {
             ::SetCursor(::LoadCursor(nullptr, IDC_CROSS));
             return TRUE;

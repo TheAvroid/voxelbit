@@ -14,8 +14,12 @@
 //   invalid (refunded)    -> the window again, saying so
 //   no answer (offline)   -> play, if it was found good within kLicenseOfflineDays -- a player on a plane still
 //                            plays; past that, the window, saying the server could not be reached
+//   taken (another PC)    -> the window, saying so
 // Honest ceiling: a local check can be patched out of any exe. This stops casual sharing of the download link,
 // which is what it is for.
+//
+// ONE KEY, ONE PC (user 2026-10-19: "have 1 key to 1 PC"): every check carries &pc=, this computer's id (licensePcId),
+// and the first PC to check a key in owns it -- see license.php. Another PC with the same key is told "taken".
 // ---------------------------------------------------------------------------
 #pragma once
 
@@ -23,6 +27,7 @@
 #include <commctrl.h>   // EM_SETCUEBANNER
 #include <shellapi.h>
 #include <winhttp.h>
+#include <bcrypt.h>
 
 #include <cctype>
 #include <cstdio>
@@ -32,6 +37,8 @@
 #include <string>
 
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace v2 {
 
@@ -39,7 +46,32 @@ inline constexpr int kLicenseOfflineDays = 30;
 inline constexpr const wchar_t *kLicenseHost = L"voxelbit.net";
 inline constexpr const char *kLicenseBuyUrl = "https://voxelbit.net/buy.php";
 
-enum class LicenseAnswer { Valid, Invalid, NoAnswer };
+enum class LicenseAnswer { Valid, Invalid, Taken, NoAnswer };
+
+// THIS PC'S ID, as license.php keeps it: 32 hex of SHA-256("voxelbit-pc-1:" + Windows' MachineGuid) -- the same on
+// every launch and every install of the game, new only when Windows itself is reinstalled. Hashed so the raw id never
+// leaves the machine. (The system drive's volume serial when the registry will not say; "" if neither, which the
+// server treats as an old game -- see license.php.)
+inline std::string licensePcId() {
+    std::string id;
+    wchar_t guid[128] = {};
+    DWORD bytes = sizeof guid;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography", L"MachineGuid",
+                     RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, guid, &bytes) == ERROR_SUCCESS)
+        for (const wchar_t *p = guid; *p; ++p) id += char(*p < 128 ? *p : '?');
+    if (id.empty()) {
+        DWORD serial = 0;
+        if (GetVolumeInformationW(L"C:\\", nullptr, 0, &serial, nullptr, nullptr, nullptr, 0)) id = "vol:" + std::to_string(serial);
+    }
+    if (id.empty()) return "";
+    const std::string msg = "voxelbit-pc-1:" + id;
+    unsigned char h[32] = {};
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)msg.data(), ULONG(msg.size()), h, sizeof h) != 0) return "";
+    static const char *kHex = "0123456789abcdef";
+    std::string out;
+    for (int i = 0; i < 16; ++i) out += kHex[h[i] >> 4], out += kHex[h[i] & 15];
+    return out;
+}
 
 // THE KEY AS TYPED, MADE CANONICAL: upper case, spaces gone, the dashes put back if they were left out.
 // "" when it cannot be a key at all (the alphabet is buy.php's 31 unambiguous symbols: no 0 O 1 I L).
@@ -62,8 +94,9 @@ inline LicenseAnswer licenseAsk(const std::string &key) {
     WinHttpSetTimeouts(ses, 5000, 5000, 6000, 6000);
     HINTERNET con = WinHttpConnect(ses, kLicenseHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
     // (a changing query, so no cache between here and the server can answer for it)
-    const std::wstring path = L"/license.php?key=" + std::wstring(key.begin(), key.end()) + L"&t=" +
-                              std::to_wstring(unsigned(GetTickCount()));
+    static const std::string pc = licensePcId();
+    const std::wstring path = L"/license.php?key=" + std::wstring(key.begin(), key.end()) + L"&pc=" +
+                              std::wstring(pc.begin(), pc.end()) + L"&t=" + std::to_wstring(unsigned(GetTickCount()));
     HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                              WINHTTP_FLAG_SECURE)
                         : nullptr;
@@ -82,6 +115,7 @@ inline LicenseAnswer licenseAsk(const std::string &key) {
         // ONLY A REAL ANSWER COUNTS: a 200 that says one or the other. A proxy page, a 5xx or a captive
         // portal is "no answer", never "invalid" -- a hotel's wifi must not cost a player their key
         if (status == 200 && body.find("\"valid\":true") != std::string::npos) out = LicenseAnswer::Valid;
+        else if (status == 200 && body.find("\"taken\":true") != std::string::npos) out = LicenseAnswer::Taken;
         else if (status == 200 && body.find("\"valid\":false") != std::string::npos) out = LicenseAnswer::Invalid;
     }
     if (req) WinHttpCloseHandle(req);
@@ -112,6 +146,10 @@ inline void licenseSave(const std::string &key, long long goodAt) {
         std::fclose(f);
     }
 }
+
+// ...WHAT A KEY ALREADY ON ANOTHER PC IS TOLD (the support address is the site's support_email)
+inline constexpr const wchar_t *kLicenseTakenMsg =
+    L"That key is already used on another PC -- a key plays on one PC. New PC? Email voxelbitmail@gmail.com to move it.";
 
 // -- THE WINDOW -------------------------------------------------------------------------------------------------
 struct LicenseDialog {
@@ -190,6 +228,8 @@ struct LicenseDialog {
         EnableWindow(play, TRUE);
         if (a == LicenseAnswer::Valid) {
             key = k, ok = true, done = true;
+        } else if (a == LicenseAnswer::Taken) {
+            say(kLicenseTakenMsg);
         } else if (a == LicenseAnswer::Invalid) {
             say(L"That key isn't valid (or it was refunded). Check it against your receipt page.");
         } else {
@@ -279,9 +319,10 @@ inline bool licenseGate() {
             return true;
         }
         why = a == LicenseAnswer::Invalid ? L"Your saved key is no longer valid (was it refunded?). Enter a valid key to play."
+            : a == LicenseAnswer::Taken   ? kLicenseTakenMsg
                                           : L"Your key hasn't been checked in a while and voxelbit.net can't be reached. Connect to the internet, then Play.";
         // (a saved key the server could not be asked about stays in the box -- one click once online)
-        if (a == LicenseAnswer::Invalid) key.clear();
+        if (a == LicenseAnswer::Invalid || a == LicenseAnswer::Taken) key.clear();
     }
     LicenseDialog d;
     if (!d.run(why, key)) {

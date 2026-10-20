@@ -124,6 +124,23 @@ struct TreeStream {
     // same reach, no sway kit, nothing to stand on). Hidden with its tree (felled, or the trees off).
     // The bees (ai/bees.h) fly from hivesNear and forage the flowers bloomsNear finds.
     void enableHives(const std::string &voxPath);
+    // THE CARROTS (user 2026-10-20: "make the carrot sway in the wind like everything else. also put them in groups of
+    // 3-7 around the terrain. also make the green stem of the carrot match the grass strands of the terrain" ...
+    // "have it where when the player left clicks the carrot, the player picks it up"): the user's carrot.vox, planted
+    // as the flowers' seventh kind (kFlowerGroup + kCarrotFlower) -- so it streams and sways as they do -- in patches of
+    // 3 to 7 (genFlowers). Call before the models are made.
+    // ...AND THE ONIONS (user 2026-10-20: "can you also add onions around the map just like you did carrots. apply all
+    // the mechanics to the onion as you did the carrot") -- the eighth kind, kCarrotFlower + kVegOnion. A VEGETABLE is
+    // one of these (kVegCarrot, kVegOnion): the same patches, sway, grass-green stalk and pulling up.
+    static constexpr int kVegCarrot = 0, kVegOnion = 1, kVegKinds = 2;
+    void enableVeg(int veg, const std::string &voxPath);
+    void enableCarrots(const std::string &voxPath) { enableVeg(kVegCarrot, voxPath); }
+    static constexpr int kCarrotFlower = 6;   // the first vegetable's flower slot; the onion's is 7
+    // the vegetable along the ray from `eye` (local) within reachM, taken out of the ground for good (this session):
+    // which one (kVeg*, -1 none) and where it stood (local, its middle at the ground)
+    int takeVeg(World &world, const Vec3 &eye, const Vec3 &dir, float reachM, Vec3 *at);
+    // ...and the nearest one of a kind standing, local (the /tp)
+    bool nearestVeg(int veg, const Vec3 &from, Vec3 *at) const;
     void hivesNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const;
     // -- SPIDER WEBS ON THE LIDAR TREES (user 2026-10-13: "add spider webs to the world. with one spider in each of
     //    them. find my spider in my vox files" -- the way to get STRING) ------------------------------------------
@@ -169,7 +186,7 @@ struct TreeStream {
         bool alongY = false;
     };
     struct ModelGen {
-        std::vector<VoxModel> pines, snowy, aspens, coShrubs, sgShrubs, flowers;
+        std::vector<VoxModel> pines, snowy, peak, aspens, coShrubs, sgShrubs, flowers;
         std::vector<int> aspenSlot;                 // birchgen slot of each aspen
         std::vector<std::vector<VoxModel>> pineGrow, aspenGrow;   // each tree's growth stages, smallest first (growStages)
         std::vector<GenBoulder> boulders;
@@ -243,6 +260,20 @@ struct TreeStream {
     // regen and the chips' colours then mean the snow-dressed copy (user 2026-10-13: "when hitting a tree/baby tree with
     // snow on it, the snow dissapears immediatly")
     static constexpr int kSnowKindBit = 0x4000;
+    // ...AND HOW DEEP ITS SNOW HAS GROWN (user 2026-10-19: "it needs to accumulate the snow like the terrain does. same
+    // system"): every dressed kind wears kSnowStages copies, each column's snow coming in at its own moment as the cover
+    // rises (snowDress -- the ground's snowPileRows rule); the stage rides in bits 10..13 of a snowy kind's code (so a
+    // kind with snow is one under 1024). 8, not 4 (user 2026-10-19: "THERE ARE still some trees that are accumulating
+    // snow instantly"): a quarter of a big pine's snow came in one swap
+    // ONE, since the voxels themselves come one at a time (user 2026-10-19: "it needs to be one snow voxel at a time
+    // accumulatively"): every kind wears ONE fully dressed copy as soon as snow lies, and the tracer shows each of
+    // its snow voxels once the cover passes that voxel's own moment (treeSnowHidden in TraceRadiance.slang)
+    static constexpr int kSnowStages = 1, kSnowKindMask = 0x03FF;
+    // ...and the PEAKS' always-white copy rides as stage 1 (peakModel_): a hit regrows it as it was, its snow all there
+    static constexpr int kPeakStage = 1;
+    static int snowCode(int kind, int stage) { return stage < 0 ? kind : (kind | kSnowKindBit | (stage << 10)); }
+    static int snowCodeKind(int code) { return code & kSnowKindMask; }
+    static int snowCodeStage(int code) { return (code & kSnowKindBit) ? ((code >> 10) & 15) : -1; }
     // THE SHRUBS AS BUSHES for a blow (Solid::toolOnly: every tool and the fist take a bite, the walk goes through):
     // every drawn shrub within radiusM, carvable as a tree is -- for the swing's world only (wideWalkWorld)
     void shrubsNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Solid> *out) const;
@@ -357,6 +388,20 @@ struct TreeStream {
     int findHandle(int slot) const;      // ...or -1, making nothing
     bool regenVoxels(int kind, VoxModel *out) const;   // the kind's voxels again (pinegen / birchgen)
     void setTreeModel(World &world, int handle, int model);
+    // THE FALLING SNOW ON THE PINES (user 2026-10-19: "DO NOT RECOLOR VOXELS TO WHITE" -- snow is voxels of its own):
+    // `share` 0..1 how much snow has lain ([\\]'s snowLain_). Each pine on the band whose own threshold (a hash of
+    // its TreeId, 0.15..0.85) it has passed wears its SNOW-DRESSED copy (snowModel_ -- pgSnowDressed: new voxels on
+    // every surface open to the sky, nothing recoloured), one tree after another as it lies, back as it melts; a
+    // swaying kit closes first (a snowy pine stands still, as the peaks' always have); a worked tree and a pine in
+    // the peaks' own snow are left as they are. fill() takes the same rule for what streams in.
+    void setWorldSnow(World &world, float share);
+    // THE HIVES THAT CAME DOWN WITH THEIR TREES since the last ask (toppleHive), LOCAL metres, their middles -- the app
+    // sends the bees at you from each (Bees::anger + Bees::swarm)
+    std::vector<Vec3> takeHivesDown() {
+        std::vector<Vec3> v;
+        v.swap(hivesDown_);
+        return v;
+    }
     void fellStreamed(World &world, int handle);
     // -- THE BEEHIVE GOES WITH ITS TREE (user 2026-10-14: "when knocking over a tree with a beehive, the beehive just
     //    floats and does not go with the tree") -- a fell that leaves a stump never called fellStreamed, so the hive
@@ -385,7 +430,7 @@ struct TreeStream {
     // a shrub's group: kShrubGroup + its shrubgen::CoSpecies
     static constexpr uint8_t kShrubGroup = 10;
     static constexpr uint8_t kSierraGroup = 20;   // + shrubgen::SgSpecies (v1.6's Sierra chaparral)
-    static constexpr uint8_t kFlowerGroup = 40;   // + plantgen's flower slot (0..5)
+    static constexpr uint8_t kFlowerGroup = 40;   // + plantgen's flower slot (0..5), the carrot (6) and the onion (7)
     static constexpr uint8_t kMushGroup = 50;     // + plantgen's PlShroom species (Kind::species = the variant, by age)
     // which layer a model group belongs to
     static constexpr uint8_t kRockGroup = 60;     // a boulder (generateBoulderLibrary)
@@ -467,6 +512,24 @@ struct TreeStream {
     // snowy tree opens no flutter kit (whose pieces are the bare tree's) and hosts no perched bird.
     // V2_TREE_SNOW=0 leaves them bare.
     std::vector<int> snowModel_;
+    // ...AND EVERY OTHER PLANT'S (user 2026-10-19: "make sure 100% of trees/bushes and mushrooms get snow on top"): the
+    // aspens, the bushes and the mushrooms wear one too (addSnowCopy -- snowDressKind: voxels of snow ADDED over what the
+    // sky sees, as deep as the plant is big: 3 on a tree, 2 on a bush, 1 on a mushroom; nothing recoloured)
+    std::unordered_map<int, int> kindOfSnow_;    // a snow stage's World model -> its kinds_ index (kindOfDrawn)
+    std::unordered_map<int, int> stageOfSnow_;   // ...and which stage it is, 0..kSnowStages-1
+    std::vector<std::array<int, kSnowStages>> snowStage_;   // per kind: its stages' models (-1: none); snowModel_ = the last
+    // A PINE IN THE PEAKS' SNOW (fill): v1.6's always-white copy (pgSnowDressed, an ordinary colour -- never hidden by
+    // the falling snow's cover), by kinds_ index, -1 none
+    std::vector<int> peakModel_;
+    bool snowForced_ = false;
+    std::vector<Vec3> hivesDown_;   // see takeHivesDown   // the falling snow's three colours sent to mat::SNOW_0..2 (addSnowStages)
+    // a slot's model -> its kind, bare or snowy (-1: neither); *stage its snow stage (-1 bare)
+    int kindOfDrawn(int model, bool *snowy = nullptr, int *stage = nullptr) const;
+    int snowModelAt(int kind, int stage) const;   // a kind's snow stage's model (-1: none)
+    int snowStageFor(float share, int64_t idK, int32_t idI) const;   // the stage a plant wears at this cover (-1 bare)
+    VoxModel snowDressKind(const Kind &k, int kindIx, const VoxModel &bare, int stage) const;
+    void addSnowStages(World &world, const VoxModel &bare, const Kind &k, int kindIx, const std::string &name,
+                       const VoxModel *pre = nullptr);
     struct SwayState {
         float x = 0, z = 0;           // the trunk it belongs to (a slot can be given another tree)
         float ax = 0, az = 0;         // the spring's lean, metres a metre
@@ -734,6 +797,8 @@ struct TreeStream {
     };
     static constexpr int kShrubL = 0, kTreeL = 1, kFlowerL = 2, kRockL = 3, kMushL = 4, kLayers = 5;
     Layer lay_[kLayers];
+    float worldSnow_ = 0.0f;           // see setWorldSnow
+    std::vector<char> slotPeakSnow_;   // a tree slot's pine stands in the peaks' snow (fill)
     bool shown_[kLayers] = {true, true, true, true, true};   // see setShown
     std::string mushDir_;   // enableMushrooms: the baked scan's folder (V2_MUSHROOM_SCAN=1)
     int mushCount_[4] = {};   // variants loaded per species (loadModels), so genMushrooms picks only real ones
@@ -798,6 +863,7 @@ struct TreeStream {
         uint32_t rev = 0;              // bumped by each new colTop (rockSignature: the ground patch re-samples)
         bool hiveOff = false;          // its top came down with the BEEHIVE on it (toppleHive): the hive is not drawn again
         bool snow = false;             // first hit wearing its SNOW-DRESSED copy (snowModel_): it is regrown so
+        int snowStage = kSnowStages - 1;   // ...at the stage it wore (snowStage_)
         // ITS SAPLING (user 2026-10-14: "when knocking a tree over, and it breaks into chunks, can you plant a sapling of
         // the same tree, wait 5 minutes, and it grows back into the same tree" / "plant the sapling exactly at the location
         // the tree was at"): a felled tree planted again (fellStreamed) -- clockS() then, -1 none. Its slot draws the

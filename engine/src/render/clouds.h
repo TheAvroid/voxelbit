@@ -134,6 +134,10 @@ class Clouds {
     // a volume that is still half zeroes -- it would show as the deck growing
     // in from one end over the first few frames.
     bool filled() const { return nextSlice_ >= CloudVol::kY; }
+    // ...AND WHETHER IT EVER WAS: a REbuild (the snow's sky closing the deck -- user 2026-10-19, "make the sky dark and
+    // cloudy when it snows") writes over a cache that already holds a sky, a few slices a frame, so the march keeps
+    // reading it meanwhile -- the deck changes over ~8 frames instead of vanishing for them
+    bool everFilled() const { return everFilled_; }
 
     // Either knob above changes what the graph produces, so the cache no longer
     // describes the sky it was filled for and every slice has to be written
@@ -165,6 +169,7 @@ class Clouds {
         ctx->uavBarrier(vol_.get());
 
         nextSlice_ = begin + count;
+        if (filled()) everFilled_ = true;
     }
 
   private:
@@ -173,6 +178,7 @@ class Clouds {
     Falcor::ref<Falcor::Texture> vol_;
     Falcor::ref<Falcor::Sampler> sampler_;
     uint32_t nextSlice_ = 0;
+    bool everFilled_ = false;
     float windT_ = 0.0f;
     bool ready_ = false;
     std::string status_ = "not initialised";

@@ -129,9 +129,11 @@ void ForestApp::updateMenuCursor() {
     if (!gGlfwProc)
         gGlfwProc = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
                                                                  reinterpret_cast<LONG_PTR>(&crossProc)));
-    const bool want = !looking_ && (biomeMenu_ || menuOpen_);
-    if (want == gMenuCross.load()) return;
+    const bool hide = !looking_ && consoleOpen_;   // the T box: no pointer (gHideCursor)
+    const bool want = !hide && !looking_ && (biomeMenu_ || menuOpen_);
+    if (want == gMenuCross.load() && hide == gHideCursor.load()) return;
     gMenuCross = want;
+    gHideCursor = hide;
     POINT p{};
     RECT rc{};
     if (::GetCursorPos(&p)) {
@@ -147,7 +149,7 @@ void ForestApp::updateMenuCursor() {
             // WM_SETCURSOR at once (crossProc answers it).
             if (want)
                 while (::ShowCursor(TRUE) < 0) {}
-            ::SetCursor(::LoadCursor(nullptr, want ? IDC_CROSS : IDC_ARROW));
+            ::SetCursor(hide ? nullptr : ::LoadCursor(nullptr, want ? IDC_CROSS : IDC_ARROW));
             ::SetCursorPos(p.x, p.y);
         }
     }
@@ -247,6 +249,16 @@ bool ForestApp::applyMouseLook() {
     return true;
 }
 
+// THE DRAW'S WORTH (user 2026-10-20: "3 different damage values for the bow and arrow that correspond the amount of time
+// the player holds back the bow ... least amount of time = 3 shots. most amount of time is one shot. then the middle
+// value as well for 2 shots"): by how long the string was held, on the bow's own three draw frames -- under a third of
+// kBowDrawMs (frame 00) 3 shots to kill, under two thirds (01) 2, the full pull on screen (02) 1. `draw` is
+// HeldItem::update's (f^2 + 2f)/3 of the held fraction f; this undoes it.
+static int bowShots(float draw) {
+    const float f = -1.0f + std::sqrt(1.0f + 3.0f * std::max(0.0f, draw));
+    return f < 1.0f / 3.0f ? 3 : f < 2.0f / 3.0f ? 2 : 1;
+}
+
 bool ForestApp::loose(float draw) {
     const float k = clampf(draw, 0.0f, 1.0f);
     if (k <= 0.0f) return false;
@@ -266,18 +278,30 @@ bool ForestApp::loose(float draw) {
     const float l = sqrtf(maxf(1e-8f, lengthSq(v)));
     v = v * (kArrowSpeed * k / l);
     v.y += kArrowUp * k;
+    // STRAIGHT UP COMES STRAIGHT DOWN (user 2026-10-19: "sometimes it hits and sometimes it doesnt"): looking within
+    // kArrowZenithDeg of the sky, the shaft goes up the vertical through your head, at the shot's own speed. Measured
+    // before (/arrowself): the bow's place off to the right and the last degree the mouse cannot reach (pitch stops at
+    // 89) brought a full draw down 9.8 m away and even a weak one 0.6 m off a body 0.52 m wide -- it hit only if you had
+    // walked under it. Now it lands on you unless you move.
+    static constexpr float kArrowZenithDeg = 5.0f;
+    Vec3 from2 = from;
+    if (dir.y >= cosf(kArrowZenithDeg * PI / 180.0f)) {
+        from2 = Vec3(pos_.x, pos_.y + kArrowLaunchM, pos_.z);
+        v = Vec3(0.0f, sqrtf(lengthSq(v)), 0.0f);
+    }
     // POINT BLANK (user 2026-10-14: "when I shot a bear with an arrow, it didnt seem to register"): the shaft leaves
     // kArrowLaunchM out from the eye, and a bear biting you has its head nearer than that -- the flight began inside
     // or past it and never crossed its voxels. What stands between the eye and the launch point takes the shot.
-    if (const int hit = arrowKill(pos_, from); hit != -1) {
+    const int shots = bowShots(draw);
+    if (const int hit = arrowKill(pos_, from, false, shots); hit != -1) {
         std::printf("v2: arrow away  draw %.2f  -- point blank, %s\n", double(k), hit == -2 ? "a kill" : "a hit");
         std::fflush(stdout);
         return true;
     }
-    arrows_.launch(from, v);
+    arrows_.launch(from2, v, shots);
     if (true) {
-        std::printf("v2: arrow away  draw %.2f  %.1f m/s\n", double(k),
-                    double(kArrowSpeed * k));
+        std::printf("v2: arrow away  draw %.2f  %.1f m/s  -- %d shot%s to kill\n", double(k),
+                    double(kArrowSpeed * k), shots, shots == 1 ? "" : "s");
         std::fflush(stdout);
     }
     return true;
@@ -352,6 +376,10 @@ bool ForestApp::processInput(float dt) {
         if (in.isKeyDown(Input::Key::D)) move += r;
     }
     if (lengthSq(move) > 1e-6f) move = normalize(move);
+    // ON A HORSE THE KEYS ARE THE REINS (user 2026-10-20: "the w and s button are backwards") -- see rideMove
+    if (bunnies_.ridden() >= 0 && !typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer())
+        move = rideMove(in.isKeyDown(Input::Key::W), in.isKeyDown(Input::Key::S), in.isKeyDown(Input::Key::A),
+                        in.isKeyDown(Input::Key::D), dt);
 
     // -- AND A DEAD BODY ANSWERS TO WASD AND NOTHING ELSE ------------
     //
@@ -545,6 +573,7 @@ bool ForestApp::processInput(float dt) {
     pos_ = player_.eyePosition();
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
+    tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
     tickCampfires();     // ...and the placed campfires' flames (ui/app_room.cpp)
     tickCrops();         // ...and the seeds grown into wheat (ui/app_room.cpp)
     tickEggs();          // ...and the hens' eggs hatching (ui/app_room.cpp)
@@ -836,6 +865,15 @@ bool ForestApp::processInput(float dt) {
         }
         // FOOD SWINGS TOO (user 2026-10-17: "let me hit with the raw steak or any hand held item. the seeds got it right") --
         // it used to be eaten with the left button and so never swung; the bite is the right button's now (below)
+        // A LEFT CLICK ON A CARROT PULLS IT UP (user 2026-10-20: "have it where when the player left clicks the carrot,
+        // the player picks it up" -- "not right click"): on the press, before any swing -- and the press is that and
+        // nothing else (swingArmed_, until the button comes up)
+        {
+            static bool carrotLmbWas = false;
+            const bool press = lmb && !carrotLmbWas && !opt_.swingHold && looking_ && !menuOpen_ && !craftOpen_;
+            carrotLmbWas = lmb;
+            if (press && pickCarrot()) swingArmed_ = false;
+        }
         const bool swinging = !gunInHand && !bulbInHand &&
             (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_ && !craftOpen_));   // (no swing over the showcase)
         // THE WIND-UP DOES THE FIRST BLOW'S HOMEWORK -- see
@@ -888,6 +926,15 @@ bool ForestApp::processInput(float dt) {
             opt_.drawHold && (opt_.shotLoose < 0 || shotFrames_ < opt_.shotLoose);
         // (a press that laid a steak on a campfire is that and nothing else -- rmbUsed_, until the button comes up)
         if (!in.isMouseButtonDown(Input::MouseButton::Right)) rmbUsed_ = false;
+        // THE PRESS THAT GETS ON A HORSE, OR OFF IT (user 2026-10-20) -- rideClick; and then it is that press's only
+        // job (rmbUsed_: no draw, no bite, no sights)
+        {
+            static bool rideRmbWas = false;
+            const bool rideRmb = !cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 &&
+                                 in.isMouseButtonDown(Input::MouseButton::Right) && looking_ && !menuOpen_;
+            if (rideRmb && !rideRmbWas && !rmbUsed_ && rideClick()) rmbUsed_ = true;
+            rideRmbWas = rideRmb;
+        }
         const bool drawing = scripted || ((!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right)) &&
                                           looking_ && !menuOpen_ && !holdLook_ && !rmbUsed_);
         // -- WHAT THE RIGHT BUTTON IS DOING, ON THE FRAME IT GOES DOWN ---

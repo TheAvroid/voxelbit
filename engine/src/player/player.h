@@ -565,9 +565,12 @@ class Player {
     // stepLag_ is carried here and NOT in pos, so the physics still sees the
     // feet exactly on the ground while the eye is still catching up.
     Vec3 eyePosition() const {
-        return Vec3(pos.x, pos.y + eyeHeight() + camBobY + stepLag_, pos.z);
+        return Vec3(pos.x, pos.y + eyeHeight() + camBobY + stepLag_ + rideLift, pos.z);
     }
     float speed() const { return sqrtf(hvx_ * hvx_ + hvz_ * hvz_); }
+    // ON A HORSE (ForestApp::rideClick): the eye sits this much higher -- a rider's, over the saddle. The feet, and the
+    // walk's collisions with them, stay on the ground where the horse's hooves are.
+    float rideLift = 0.0f;
 
     // Put the body on the ground at (x, z), stepping aside first if that spot
     // is inside a trunk. The start position is a fixed point on a procedural

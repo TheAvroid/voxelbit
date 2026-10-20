@@ -44,9 +44,14 @@ void Bees::update(float dt, const Vec3 &player, const std::vector<Vec3> &hives,
                 const std::vector<Solid> *solids) {
     if (!ready_) return;
     solids_ = solids;
+    hives_ = &hives;
     clock_ += dt;
     player_ = player;   // for kAngry, which is the one mode that chases
     stings_ = 0;
+    // the diver's slot died or was recycled under it -- the turn goes back to the swarm
+    if (diver_ >= 0 && (size_t(diver_) >= bees_.size() || !bees_[size_t(diver_)].live ||
+                        bees_[size_t(diver_)].mode != kAngry))
+        diver_ = -1;
     recycle(hives, dt);
     // A bee's hive is recycled when it leaves the app's gather, and that
     // gather is a BOX -- see the disc note in fill() -- so a hive can stay
@@ -125,6 +130,7 @@ void Bees::fill(const Vec3 &player, const std::vector<Vec3> &hives) {
 
 void Bees::step(Bee *b, uint32_t i, float dt, const std::vector<Vec3> &blooms) {
     if (b->mode >= 0 && b->mode < kModeCount) ++modeTicks_[b->mode];
+    float pace = -1.0f;   // kAngry's own speed for the shared flight below; -1 is the house kBeeSpeed
     switch (b->mode) {
         // -- STRAIGHT AT THE PLAYER -- see kBeeAngerM -----------------
         //
@@ -139,39 +145,66 @@ void Bees::step(Bee *b, uint32_t i, float dt, const std::vector<Vec3> &blooms) {
         // other four share.
         case kAngry: {
             if (clock_ >= b->angryTo) {
-                // Calmed down. Back to the hive it came from, which is
-                // where a bee that has lost its errand belongs.
-                b->mode = kToHive;
-                b->until = clock_ + kBeeHiveSec;
+                // CALMED DOWN (kBeeAngrySec, a minute): back to the hive it came from -- or, when that hive is gone
+                // (felled with its tree: the swarm's own bees) or out of the gather, UP AND AWAY from you (kLeave),
+                // to fade out of sight, never at your face (user 2026-10-20: "dont let the bees dissapear")
+                if (diver_ == int(i)) diver_ = -1;
+                if (hives_ && hiveAlive(*b, *hives_)) {
+                    b->mode = kToHive;
+                    b->until = clock_ + kBeeAngrySec;   // (it may have been dragged far from home -- see recycle)
+                } else {
+                    float ax = b->x - player_.x, az = b->z - player_.z;
+                    const float al = sqrtf(ax * ax + az * az);
+                    if (al < 0.05f) ax = sinf(b->orbit), az = cosf(b->orbit);
+                    else ax /= al, az /= al;
+                    b->mode = kLeave;
+                    b->tx = player_.x + ax * kBeeLeaveM;
+                    b->ty = player_.y + kBeeLeaveUpM;
+                    b->tz = player_.z + az * kBeeLeaveM;
+                    b->until = clock_ + kBeeLeaveSec;
+                }
                 break;
             }
-            const float dx = player_.x - b->x, dy = player_.y - b->y, dz = player_.z - b->z;
-            const float d = sqrtf(dx * dx + dy * dy + dz * dz);
-            // AT YOUR FACE IT STINGS, once, and goes home -- see kBeeStingM
-            if (!b->stung && d <= kBeeStingM) {
-                b->stung = true;
+            const float fx = player_.x - b->x, fy = player_.y - b->y, fz = player_.z - b->z;
+            const float face = sqrtf(fx * fx + fy * fy + fz * fz);
+            // ONE DIVER AT A TIME, and only when the swarm's sting clock says so (kBeeStingGapSec): the first rested
+            // bee in the cloud when the clock comes round takes the turn, and the rest keep their places round you.
+            if (diver_ < 0 && clock_ >= b->restTo && clock_ >= stingAt_ && face <= kBeeCloudOuterM + 0.5f)
+                diver_ = int(i);
+            const bool diving = diver_ == int(i);
+            // AT YOUR FACE IT STINGS -- see kBeeStingM -- and goes back into the cloud to rest (kBeeStingRestSec)
+            if (diving && face <= kBeeStingM) {
+                b->restTo = clock_ + kBeeStingRestSec;
                 ++stings_;
-                b->mode = kToHive;
-                b->until = clock_ + kBeeHiveSec;
-                break;
+                stingAt_ = clock_ + kBeeStingGapSec;
+                diver_ = -1;
             }
-            if (d <= kBeeAngryHoldM) break;   // at the face; hold station
-            // THROUGH THE VELOCITY, NOT STRAIGHT ONTO THE POSITION. A
-            // bee has no `th` -- publish derives its heading from vx/vz
-            // (see the note there) -- so writing the step directly would
-            // move an insect that went on facing the way it last flew.
-            // Setting the velocity turns it and moves it with one number,
-            // which is what every other mode here does.
-            const float inv = 1.0f / maxf(0.001f, d);
-            const float sp = kBeeSpeed * kBeeAngryMul;
-            b->vx = dx * inv * sp;
-            b->vy = dy * inv * sp;
-            b->vz = dz * inv * sp;
-            b->x += b->vx * dt;
-            b->y += b->vy * dt;
-            b->z += b->vz * dt;
+            // A CLOUD, NOT A STACK (user 2026-10-20: "they attack stacked on top of each other. they need to attack
+            // in the shape of a swarm"): every bee but the diver flies at ITS OWN place round your face -- its
+            // birth's orbit/phase pick the bearing, height and distance, and the place circles and breathes so the
+            // cloud churns. The diver flies at the face itself.
+            b->tx = player_.x, b->ty = player_.y, b->tz = player_.z;
+            if (diver_ != int(i)) {
+                const float spin = (b->phase < 3.14159265f ? 1.0f : -1.0f) * kBeeCloudSpin;
+                const float az = b->orbit + clock_ * spin;
+                const float el = sinf(b->phase * 1.7f) * 0.7f + sinf(clock_ * 1.3f + b->phase) * 0.25f;
+                const float r = kBeeCloudInnerM + (kBeeCloudOuterM - kBeeCloudInnerM) * (0.5f + 0.5f * sinf(b->phase * 3.1f)) +
+                                0.15f * sinf(clock_ * 2.9f + b->orbit);
+                b->tx += sinf(az) * cosf(el) * r;
+                b->ty += sinf(el) * r;
+                b->tz += cosf(az) * cosf(el) * r;
+            }
+            // ONLY THE TARGET AND THE PACE: the shared flight below moves it, ONCE (see kBeeAngryMul -- this case
+            // used to move the bee itself and then fall through to that flight, which moved it again). The pace
+            // eases down near its place (kBeeCloudEase x the gap) so it keeps up with the churn without overshooting.
+            const float dx = b->tx - b->x, dy = b->ty - b->y, dz = b->tz - b->z;
+            pace = minf(kBeeSpeed * kBeeAngryMul, sqrtf(dx * dx + dy * dy + dz * dz) * kBeeCloudEase);
             break;
         }
+        // -- FLYING OFF AFTER A CHASE, with no hive to go to -- see kAngry's calm-down. The target was set there and
+        // stays put; recycle fades it once it is kBeeLeaveGoneM out from you.
+        case kLeave:
+            break;
         case kWander:
             // Drifting near the hive, looking. The look is on a clock so a
             // bee that finds nothing is not searching every frame.
@@ -277,7 +310,7 @@ void Bees::step(Bee *b, uint32_t i, float dt, const std::vector<Vec3> &blooms) {
     // -- so the last of the approach reads as a landing.
     const float ex = b->tx - b->x, ey = b->ty - b->y, ez = b->tz - b->z;
     const float d = sqrtf(ex * ex + ey * ey + ez * ez);
-    const float want = (b->mode == kSit) ? kBeeDownM : kBeeSpeed;
+    const float want = (b->mode == kSit) ? kBeeDownM : pace >= 0.0f ? pace : kBeeSpeed;
     const float k = minf(1.0f, dt * kBeeEase);
     if (d > 1e-3f) {
         const float s = minf(want, d / maxf(dt, 1e-4f));

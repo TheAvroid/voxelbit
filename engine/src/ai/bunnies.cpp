@@ -190,6 +190,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
         if (!baked_[kMarchIguana]) body(kMarchIguana, 0.25f, 0.95f);
         if (!baked_[kMarchWildBoar]) body(kMarchWildBoar, 0.34f, 1.20f);
         if (!baked_[kMarchElk]) body(kMarchElk, 0.46f, 1.90f);   // (the caribou's, its fallback)
+        if (!baked_[kMarchHorse]) body(kMarchHorse, 0.46f, 1.90f);   // (likewise)
         for (int k = 0; k < kMarchKinds; ++k)
             if (baked_[k] && manBodyHX_[k] > 0.0f) marchHX_[k] = manBodyHX_[k], marchHZ_[k] = manBodyHZ_[k];
         // ...BUT THE BAKED IGUANA'S BOX IS ITS SPRAWL: the measured half-width is
@@ -797,6 +798,7 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
            : kind == kMarchRooster ? mammalgen::kGrouse
            : kind == kMarchRaccoon ? mammalgen::kSkunk   // (no grown raccoon: the skunk, if the bake is missing)
            : kind == kMarchCow ? mammalgen::kCaribou     // (no grown cow: the caribou, likewise)
+           : kind == kMarchHorse ? mammalgen::kCaribou   // (no grown horse: the caribou, likewise)
                                    : mammalgen::kDoe;
 }
 
@@ -1092,6 +1094,7 @@ auto Bunnies::genDirOf(int k) -> const char * {
         case kMarchElk: return "gen_caribou";   // (the fallback only -- the elk is baked)
         case kMarchChicken: return "gen_grouse";   // (the fallback only -- the chicken is baked)
         case kMarchCow: return "gen_caribou";      // (the fallback only -- the cow is baked)
+        case kMarchHorse: return "gen_caribou";    // (the fallback only -- the horse is baked)
         case kMarchRooster: return "gen_grouse";
         case kMarchRaccoon: return "gen_skunk";   // (the fallback only -- the raccoon is baked)
         case kMarchAlligator: return "alligator";   // the hand-made strip
@@ -1127,6 +1130,7 @@ void Bunnies::loadBakedClip(World &world, const std::string &base, int clip, std
         // EXACT colours (tolerance 1): the coat as the artist painted it
         const int m = world.addFlyerModel(mo, what, &sx, &sy, &sz, true, 1, true);
         if (m < 0) { out->clear(); return; }
+        addCoats(world, mo, m, what, 1);   // (the horse's white and black -- see addCoats)
         Frame fr;
         fr.model = m, fr.sx = sx, fr.sy = sy, fr.sz = sz;
         out->push_back(fr);
@@ -1260,7 +1264,10 @@ void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
     // spooked raises the alarm -- counting ones the alarm itself set off
     // would let two deer keep each other running for ever.
     const int herd = herdOf(s->kind);
-    if (!s->flee && herd)
+    // ...NOT A NEUTRAL ONE THAT IS UNHURT (user 2026-10-20: "the horses still run away when the player gets near. make
+    // the horses neutral" / "if the player hits them, then they run away"): a band-mate's alarm moved it as surely as
+    // you did -- each horse near you raised it for the others
+    if (!s->flee && herd && !(neutral(s->kind) && clock_ >= s->woundedUntil))
         for (const March &o : marchers_) {
             if (!o.live || &o == s || !o.spooked) continue;
             if (herdOf(o.kind) != herd) continue;
@@ -1558,6 +1565,46 @@ void Bunnies::advanceClip(March *s, float dt, bool open, bool turnStep) {
     }
 }
 
+// THE HORSE'S COATS -- see coatModel_. NO RE-BAKE: the bay frames are recoloured as they load, entry by entry of each
+// frame's palette, keeping each shade's light and dark (its luminance over the bay coat's own mean, ~83): the COAT (any
+// entry brighter than the mane) to white-grey or to black, the MANE AND TAIL (the bake's near-black hair, under
+// kManeLum) to a light grey on the white horse and to black on the black one. The eyes are marks the bake set darker
+// still -- they stay. Each copy is a model of its own (the shared palette is full: it takes its own table, as the
+// rest of the life does).
+void Bunnies::addCoats(World &world, const VoxModel &bay, int bayModel, const char *what, int matchTol) {
+    if (std::strcmp(what, "horse") != 0 || bayModel < 0) return;
+    static constexpr float kBayLum = 83.0f, kManeLum = 52.0f, kEyeLum = 14.0f;
+    static const float kCoat[2][3] = {{232.0f, 228.0f, 220.0f}, {40.0f, 34.0f, 31.0f}};   // white, black
+    static const float kMane[2][3] = {{206.0f, 204.0f, 198.0f}, {20.0f, 18.0f, 17.0f}};
+    std::array<int, 2> twins{-1, -1};
+    for (int c = 0; c < 2; ++c) {
+        VoxModel v = bay;
+        for (auto &e : v.pal) {
+            const float lum = 0.299f * e[0] + 0.587f * e[1] + 0.114f * e[2];
+            if (lum < kEyeLum) continue;   // (the eyes)
+            const bool mane = lum < kManeLum;
+            const float k = mane ? std::clamp(lum / 33.0f, 0.6f, 1.4f) : std::clamp(lum / kBayLum, 0.55f, 1.35f);
+            const float *to = mane ? kMane[c] : kCoat[c];
+            for (int q = 0; q < 3; ++q) e[size_t(q)] = uint8_t(std::clamp(to[q] * k, 0.0f, 255.0f));
+        }
+        int sx = 0, sy = 0, sz = 0;
+        twins[size_t(c)] = world.addFlyerModel(v, c ? "horse (black)" : "horse (white)", &sx, &sy, &sz, true, matchTol, true);
+    }
+    coatModel_[bayModel] = twins;
+}
+// WHICH COAT A HORSE WEARS: ONE OF EACH IN EVERY BAND (user 2026-10-20: "did you add a white horse? I dont see it. just
+// everytime you spawn in horses, spawn in 3 horses. one white, brown, and black horse") -- the bands are three now
+// (groupSize), and a horse's coat is its place among its cell's live horses, by slot: bay, white, black. (It was a
+// hash -- half bay -- and two horses in sight could easily both be bay.)
+int Bunnies::coatOf(const March &s) const {
+    int rank = 0;
+    for (const March &o : marchers_) {
+        if (&o == &s) break;
+        if (o.live && o.kind == kMarchHorse && o.cx == s.cx && o.cz == s.cz) ++rank;
+    }
+    return rank % 3;
+}
+
 void Bunnies::putSkunk(World &world, int slot, const March &s) const {
     if (!s.live || march_[s.kind].empty()) {
         world.setFlyerInstance(slot, 0, nullptr, 0, 0, 0, nullptr, false);
@@ -1611,7 +1658,14 @@ void Bunnies::putSkunk(World &world, int slot, const March &s) const {
     //
     // THE TURN IS NO LONGER HANDED IN: it is in p.m, and setFlyerInstance
     // derives it from there, about this same anchor (user 2026-09-24).
-    world.setFlyerInstance(slot, p.model, p.m, p.tx, p.ty, p.tz, nullptr, true, nullptr,
+    // ...IN ITS OWN COAT (the horse -- see addCoats)
+    int model = p.model;
+    if (s.kind == kMarchHorse && !coatModel_.empty()) {
+        const int coat = coatOf(s);
+        const auto it = coat > 0 ? coatModel_.find(p.model) : coatModel_.end();
+        if (it != coatModel_.end() && it->second[size_t(coat - 1)] >= 0) model = it->second[size_t(coat - 1)];
+    }
+    world.setFlyerInstance(slot, model, p.m, p.tx, p.ty, p.tz, nullptr, true, nullptr,
                            anchor);
 }
 
@@ -1760,6 +1814,7 @@ void Bunnies::loadStrip(World &world, const std::string &dir, int frames, std::v
                                           matchTol > 0 ? matchTol : Palette::kModelMatch,
                                           /*avoidFoliage=*/true);
         if (m < 0) { out->clear(); return; }
+        addCoats(world, mo[size_t(f)], m, what, matchTol > 0 ? matchTol : Palette::kModelMatch);
         // MEASURED, NOT ASSUMED. Only the horizontal half is wanted and it
         // is the same in every frame of every strip -- the frames differ in
         // HEIGHT (8 and 10 rows), which is precisely why the vertical half

@@ -271,6 +271,7 @@ void ForestApp::saveSettings() {
         std::fprintf(f, "world_fungi %d\n", wf.mushrooms ? 1 : 0);   // (see Options::showMushrooms)
         // only a mode the player chose -- otherwise the per-card default stays the default
         if (opt_.dlssQualityPicked) std::fprintf(f, "dlss_mode %d\n", int(opt_.dlssQuality));
+        if (opt_.frameGenPicked) std::fprintf(f, "frame_gen %d\n", int(opt_.frameGen));   // (likewise -- see Options)
         // THE PLAYER'S KEYS, only the ones moved off their default -- see keybinds.h
         for (int a = 0; a < kBindActs; ++a)
             if (opt_.binds[a]) std::fprintf(f, "bind_%s %u\n", bindSaveName(a), unsigned(opt_.binds[a]));

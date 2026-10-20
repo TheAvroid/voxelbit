@@ -736,8 +736,10 @@ static const float3 kHurtRed = float3(1.0f, 0.07f, 0.055f);
 // an animal is a few hundred, so the same radiance would be a flare.
 static const float kHurtNits = 6.0f;
 
-static const int kHoloSlots = 27;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen + the discovery's two
+static const int kHoloSlots = 41;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen + the discovery's two + the console's fourteen
 static const int kHoloAch0 = 25;      // THE DISCOVERY in the world (user 2026-10-13): "discovery", then its name under it
+static const int kHoloCon0 = 27;      // THE T CONSOLE in the world (user 2026-10-19: "put the text in 3d space like the rest of the 3D ui"):
+static const int kHoloCons = 14;      // ...three 36-glyph lines (three slots each) + the caret + the ghost + the matches hint, and LAST its pill (pad0 = 6, Tonemap pillCover)
 static const int kHoloMenu0 = 11;     // the 3D settings (2026-10-07): seven knob numbers, then seven row labels
 static const int kHoloMenus = 14;     // (three controls rows and four sound rows -- kSliderRows on the host)
 static const int kHoloHand = 4;       // ...and which one the hand's is
@@ -1314,6 +1316,21 @@ struct V6Params
     // significant height (m), z 1 while it runs (kWFOcean), w unused.
     float4 waterGrid[3];
     float4 oceanInfo;
+
+    // -----------------------------------------------------------------------
+    // FALLING SNOW ([\], 2026-10-19 -- see snowFlake in Trace.cs.slang): 10 cm
+    // cubes off the grid, falling, blown by the wind and turning slowly.
+    //   snowInfo    x 1 while it snows, y its clock (s), z this frame's dt (s),
+    //               w the spin (rad/s, each flake 0.5-1.5 of it)
+    //   snowOffset  xyz how far the snow has moved so far -- the wind
+    //               integrated plus the fall -- metres; w how much has LAIN
+    //               (0..1, see snowLies: it builds while it snows, melts after)
+    //   snowVel     xyz its velocity now (wind + fall), w the OVERCAST (0..1:
+    //               the sky greys under the snow -- see the miss branch)
+    // -----------------------------------------------------------------------
+    float4 snowInfo;
+    float4 snowOffset;
+    float4 snowVel;
 };
 
 // No bulb. See V6Params::bulbMtl.
@@ -1478,7 +1495,8 @@ static_assert(sizeof(V2Holo) == 112, "V2Holo must fill whole 16-byte rows");
 // + 32: the wave spectrum's waveInfo and waveGust (2026-10-06).
 // + 16: the simulated lake's square, waterSim (2026-10-06).
 // + 64: water v3's three grid levels and the ocean (2026-10-06).
-static_assert(sizeof(V6Params) == 704 + 64 + 112 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
+// + 48: the falling snow's snowInfo, snowOffset and snowVel (2026-10-19).
+static_assert(sizeof(V6Params) == 704 + 64 + 112 + 48 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
               "V6Params must fill whole 16-byte rows");
 static_assert(sizeof(V6DdgiConsts) == 112, "V6DdgiConsts must fill whole 16-byte rows");
 } // namespace v2

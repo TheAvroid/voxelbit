@@ -417,6 +417,10 @@ class Tracer {
     // of them by default; the [I] panel is the only thing that clears any.
     uint32_t waterFlags = 0x2BBu;  // all on but reflect, swell, foam, spectrum and ocean -- see app.h
     float waterTime = 0.0f;
+    // FALLING SNOW ([\] -- see V2Params::snowInfo): set by the app every frame
+    float snowInfo[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float snowOffset[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float snowVel[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     // Auto-exposure and bloom live in their own module because they share a
     // resolution and a number; this is how the command line reaches their

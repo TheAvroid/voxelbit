@@ -227,6 +227,22 @@ std::string ForestApp::runCommand(std::string line) {
         // has to do what [O] does first -- including saving where you were,
         // or leaving by [O] later drops you at the origin, underground.
         // That is app_input.inl's note and this is the same trap.
+        // THE CARROT IN THE PINES (user 2026-10-20: "then let me /tp to it") -- see tickCarrot: 3 m south of it, facing
+        // it and looking down onto it, so you arrive with it in front of you rather than standing in it
+        // ...THE NEAREST ONE STANDING, now there are patches of them (TreeStream::nearestVeg) -- and /tp onion
+        if (arg == "carrot" || arg == "carrots" || arg == "onion" || arg == "onions") {
+            const bool onion = arg[0] == 'o';
+            Vec3 c;
+            if (!trees_.nearestVeg(onion ? TreeStream::kVegOnion : TreeStream::kVegCarrot, player_.pos, &c))
+                return onion ? std::string("tp: no onion near enough to find yet") : std::string("tp: no carrot near enough to find yet");
+            const float cx = c.x, cy = c.y, cz = c.z;
+            teleportTo(cx, cz + 3.0f);
+            yaw_ = 0.0f;      // (north, -z: toward it)
+            pitch_ = -30.0f;  // (down onto it)
+            char buf[96];
+            std::snprintf(buf, sizeof(buf), "the %s -- %.0f, %.0f, %.0f", onion ? "onion" : "carrot", cx, cy, cz);
+            return std::string(buf);
+        }
         if (const World::LevelMap *m = world_.findLevelMap(arg)) {
             if (!enterLevelAt(*m))
                 return std::string("the arcade has no geometry built -- run "
@@ -391,6 +407,26 @@ std::string ForestApp::runCommand(std::string line) {
         if (!playerBody_.emote(arg.c_str())) return "anim: no clip \"" + arg + "\" -- /anim lists them";
         return arg == "stop" ? std::string("anim: stopped") : "anim: " + arg + (view_ == 0 ? " (F5 to see it)" : "");
     }
+    // /ride -- onto the nearest horse within 30 m, or off the one you are on (a TEST door to rideClick's mount: a
+    // headless run has no mouse to aim and press with)
+    if (verb == "ride") {
+        if (bunnies_.ridden() >= 0) {
+            dismountHorse();
+            return std::string("ride: off the horse");
+        }
+        int best = -1;
+        float bd = 30.0f;
+        for (int i = 0; i < kMarchSlots; ++i) {
+            Vec3 at;
+            float th = 0.0f;
+            if (lifeKindAt(kMarchSlot0 + i).name == nullptr || std::strcmp(lifeKindAt(kMarchSlot0 + i).name, "horse") != 0) continue;
+            if (!bunnies_.marchPose(i, &at, &th)) continue;
+            const float d = length(at - player_.pos);
+            if (d < bd) bd = d, best = i;
+        }
+        if (best < 0) return std::string("ride: no horse within 30 m -- /tp horse first");
+        return rideMount(best) ? std::string("ride: on the horse") : std::string("ride: could not get on");
+    }
     if (verb == "view") {   // F5's view, by number (a test can drive it with --cmd-at): 0 first person, 1 behind, 2 front
         view_ = arg.empty() ? (view_ + 1) % 3 : ((std::atoi(arg.c_str()) % 3) + 3) % 3;
         static const char *kViews[3] = {"first person", "third person (behind)", "third person (front)"};
@@ -509,6 +545,18 @@ std::string ForestApp::runCommand(std::string line) {
         return "sharkhere: a shark 20 m ahead";
     }
     // A DEATH ON ASK (2026-10-18, for the ragdoll): the bar emptied, as anything that kills you empties it
+    // /snowlay [0..1] (2026-10-19, the lying snow tested): sets how much snow has lain (snowLain_ -- see snowLies in
+    // Trace.cs.slang) and prints it with the wind the falling snow is carried by
+    if (verb == "snowlay") {
+        if (!arg.empty()) snowLain_ = clampf(std::strtof(arg.c_str(), nullptr), 0.0f, 1.0f);
+        char buf[256];
+        std::snprintf(buf, sizeof buf, "snowlay: %.2f lain, snow %s, wind (%.2f, %.2f, %.2f) m/s; sky %.2f (cloud cut %.3f, sun x%.2f)",
+                      double(snowLain_), snowOn_ ? "falling" : "off", double(snowWind_.x), double(snowWind_.y), double(snowWind_.z),
+                      double(snowSky_), double(clouds_.cut), double(world_.sky.sunScale));
+        std::printf("v2: %s%c", buf, 10);
+        std::fflush(stdout);
+        return buf;
+    }
     if (verb == "die") {
         vitals_.hp = 0;
         vitals_.deathWhy = "the console";
@@ -591,6 +639,61 @@ std::string ForestApp::runCommand(std::string line) {
         std::printf("v2: %s\n", out.c_str());
         std::fflush(stdout);
         return out;
+    }
+    // AN ARROW ON YOURSELF, TESTED (2026-10-19): /arrowup [m/s] -- full health, a shaft loosed straight up from 30 cm over
+    // your head (outside your box, as one that has left the bow), to come back down on you; app_frame logs the hit
+    if (verb == "arrowup") {
+        const float v = arg.empty() ? 15.0f : std::strtof(arg.c_str(), nullptr);
+        if (!(v > 0.0f)) return "arrowup: a speed in m/s";
+        vitals_.hp = kVitHpMax;
+        arrows_.launch(player_.pos + Vec3(0.0f, player_.eyeHeight() + 0.4f, 0.0f), Vec3(0.0f, v, 0.0f));
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "arrowup: loosed straight up at %.1f m/s, hp %d", double(v), vitals_.hp);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // ...AND AS THE BOW LOOSES IT: /arrowself [draw 0..1] -- full health, the view straight up as far as the mouse goes
+    // (89 degrees), and the real shot (loose); V2_ARROW_SELF_LOG=1 says where it comes back down past you
+    if (verb == "arrowself") {
+        const float k = arg.empty() ? 1.0f : std::strtof(arg.c_str(), nullptr);
+        vitals_.hp = kVitHpMax;
+        pitch_ = 89.0f;
+        const bool ok = loose(k);
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "arrowself: draw %.2f straight up -- %s, hp %d", double(k), ok ? "loosed" : "NOT loosed",
+                      vitals_.hp);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // THE DRAW'S WORTH, TESTED (2026-10-19): /arrowrange [hold s] -- the shot a hold of that long looses (HeldItem's
+    // curve, kBowDrawMs), 20 degrees up; --swing-log prints where it lands ("arrow stuck at")
+    if (verb == "arrowrange") {
+        const float s = arg.empty() ? 1.0f : std::strtof(arg.c_str(), nullptr);
+        const float f = clampf(s * 1000.0f / kBowDrawMs, 0.0f, 1.0f);
+        const float k = (f * f + 2.0f * f) / 3.0f;
+        pitch_ = 20.0f;
+        const Vec3 at = pos_;
+        const bool ok = loose(k);
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "arrowrange: held %.2f s -> worth %.2f, 20 deg up from %.1f %.1f %.1f -- %s", double(s),
+                      double(k), double(at.x), double(at.y), double(at.z), ok ? "loosed" : "NOT loosed");
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
+    // THE SKUNK'S GAS, TESTED (2026-10-19): /skunked [puffs] -- full health and a slow cloud let go at your knees; app_frame
+    // logs each heart it takes ("the skunk's gas got you")
+    if (verb == "skunked") {
+        const int n = arg.empty() ? 12 : std::max(1, std::atoi(arg.c_str()));
+        vitals_.hp = kVitHpMax;
+        gas_.emit(player_.pos + Vec3(0.0f, 0.5f, 0.0f), 1.0f, 0.0f, n, 0.1f, simMs_);
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "skunked: %d puffs at your knees, hp %d", n, vitals_.hp);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
     }
     if (verb == "falltest") {
         const float h = arg.empty() ? 10.0f : std::strtof(arg.c_str(), nullptr);
@@ -956,6 +1059,27 @@ std::string ForestApp::runCommand(std::string line) {
     // moment the tree starts falling and tilting over")
     // /crushgo (2026-10-19, user: "the tree damage isnt working"): the player stood on the ground where a felled tree
     // still tipping over will bring its upper trunk down (World::felledLanding) -- the falling-tree damage, tested
+    // A HIVE DOWN, TESTED (2026-10-19): /hivedown -- full health, stood 3 m from the nearest hive, and the swarm let out of
+    // it as a tree coming down lets it out (TreeStream::takeHivesDown -> Bees::anger + Bees::swarm, app_frame)
+    if (verb == "hivedown") {
+        if (hivesNear_.empty()) return "hivedown: no hive near";
+        const Vec3 *best = nullptr;
+        for (const Vec3 &h : hivesNear_)
+            if (!best || lengthSq(h - player_.pos) < lengthSq(*best - player_.pos)) best = &h;
+        const Vec3 h = *best;
+        vitals_.hp = kVitHpMax;
+        player_.fly = false;
+        player_.placeOnGround(walkWorld(), h.x + 3.0f, h.z);
+        pos_ = player_.eyePosition();
+        const int woke = bees_.anger(h, kBeeAngerM);
+        const int out = bees_.swarm(h);
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "hivedown: hive at (%.1f, %.1f, %.1f) -- %d angered, %d out, hp %d", double(h.x), double(h.y),
+                      double(h.z), woke, out, vitals_.hp);
+        std::printf("v2: %s\n", buf);
+        std::fflush(stdout);
+        return buf;
+    }
     if (verb == "crushgo") {
         Vec3 at;
         const float frac = arg.empty() ? 0.6f : std::strtof(arg.c_str(), nullptr);   // (how far out, of its height)
