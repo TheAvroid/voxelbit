@@ -113,6 +113,7 @@ function vb_mail_key(string $to, string $key): bool {
           . "Your license key:  $key\r\n\r\n"
           . "Download the game:  {$c['download_url']}\r\n"
           . "Enter the key when the game asks for it.\r\n\r\n"
+          . "Contact:  https://discord.gg/AtW5fWZtSG\r\n\r\n"
           . "Keep this email. Questions or a refund: {$c['support_email']}\r\n";
     return vb_send_mail($to, 'Your voxelbit license key', $body);
 }

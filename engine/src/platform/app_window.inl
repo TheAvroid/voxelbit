@@ -778,6 +778,10 @@
     int keyAimLine_ = -1;
     bool recHintSpent_ = false;
     bool recStarted_ = false;  // --rec has fired; see the scripted take
+    // The recorded frame WITH the red/gold vitals rims on it -- only made while a take runs and a rim shows (see the
+    // recorder block in app_frame.cpp)
+    Falcor::ref<Texture> recFeed_;
+    Falcor::ref<Fbo> recFeedFbo_;
     // The take that finished most recently, and when, for the on-screen
     // acknowledgement in onGuiRender. Cleared once it has faded.
     vb::Take savedTake_;
@@ -971,6 +975,7 @@
     // carried by (smoothed), and how far it has been carried and has fallen -- the shader's snow space
     bool snowOn_ = false;
     float snowFallClock_ = 0.0f;   // (not snowClock_ -- that is the old winter overlay's, app_ground.inl)
+    float snowLayClock_ = 0.0f;    // the DAY's seconds since this fall began (the lay's kSnowLayDelay); snowFallClock_ is real time
     // THE WEATHER'S CLOCK (app_frame: snow 2 minutes of every 10, from 10:00), the day's simulated seconds since launch, and
     // whether the last frame was in its snowy spell
     float snowWeatherClock_ = 0.0f;

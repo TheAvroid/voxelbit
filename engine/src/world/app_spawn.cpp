@@ -299,9 +299,13 @@ bool ForestApp::pickForestSpawn() {
 // ...A RANDOM SPOT AROUND IT (user, minutes later: "actually spawn the player in a random location around 541 1030
 // 1203 coords"): within kFirstSpawnR of it, on dry ground no steeper than ~30 degrees over 2 m (pickRandomSpawn's
 // test), facing north-west -- the first session's spawn AND every respawn (app_actions); later launches resume.
-static constexpr double kFirstSpawnX = -7651.0, kFirstSpawnZ = 13491.0, kFirstSpawnR = 250.0;
-static constexpr float kFirstSpawnYaw = -45.0f;
-bool ForestApp::pickFirstSpawn() {
+// ...NOW HOME (user 2026-10-20, see kHomeWorldX in app_spawn.inl): the first session lands ON it, facing south-west;
+// a respawn is still a random spot within kFirstSpawnR, now round home. (Was world -7651, 13491, yaw -45.)
+// ...THEN HOME 2 (user 2026-10-20: "make the player spawn default at home 2"): kHome2WorldX, facing south; a respawn
+// rolls round it. /home itself still goes to home 1.
+bool ForestApp::pickFirstSpawn(bool exact) {
+    constexpr double kFirstSpawnX = kHome2WorldX, kFirstSpawnZ = kHome2WorldZ, kFirstSpawnR = 250.0;
+    constexpr float kFirstSpawnYaw = kHome2Yaw;
     if (!clip_.ok) return false;
     auto *dt = clip_.demTilesForMesh();
     if (!dt) return false;
@@ -314,7 +318,7 @@ bool ForestApp::pickFirstSpawn() {
         return double((z ^ (z >> 31)) >> 11) * (1.0 / 9007199254740992.0);
     };
     double wx = kFirstSpawnX, wz = kFirstSpawnZ;
-    for (int tries = 0; tries < 200; ++tries) {
+    for (int tries = 0; tries < (exact ? 0 : 200); ++tries) {
         const double a = unit() * 6.283185307179586, r = kFirstSpawnR * std::sqrt(unit());   // (uniform over the disc)
         const double x = kFirstSpawnX + std::cos(a) * r, z = kFirstSpawnZ + std::sin(a) * r;
         const DemTiles::View v = dt->view(0, x - 3.0, z - 3.0, x + 3.0, z + 3.0);
@@ -333,7 +337,7 @@ bool ForestApp::pickFirstSpawn() {
     opt_.camZ = float(wz - clip_.originZ);
     opt_.yaw = kFirstSpawnYaw;
     opt_.pitch = 0.0f;
-    std::printf("  spawn    near the start: %.0f, %.0f (%.0f m from it) facing north-west\n", wx, wz,
+    std::printf("  spawn    near home 2: %.0f, %.0f (%.0f m from it) facing south\n", wx, wz,
                 std::hypot(wx - kFirstSpawnX, wz - kFirstSpawnZ));
     return true;
 }
@@ -374,7 +378,7 @@ bool ForestApp::resumeLastPos() {
 }
 
 void ForestApp::saveLastPos() {
-    if (opt_.background || !clip_.ok) return;
+    if (opt_.background || !clip_.ok || freshEachLaunch()) return;
     if (bootLoading_ || travelT0_ >= 0.0) return;   // (the boot's view over the spawn, or a jump under way: not a place)
     const std::string path = lastPosFile();
     if (path.empty()) return;
@@ -415,7 +419,7 @@ static std::string readWhole(const std::string &path) {
 }
 
 void ForestApp::saveWorld() {
-    if (!clip_.ok || !trees_.ok || opt_.background || !opt_.shotPath.empty()) return;
+    if (!clip_.ok || !trees_.ok || opt_.background || !opt_.shotPath.empty() || freshEachLaunch()) return;
     std::string t = "voxelbit-world 1\n";
     char line[128];
     // the dug ground: world column, its new top
@@ -521,7 +525,7 @@ void ForestApp::loadWorld() {
 }
 
 void ForestApp::saveInventory() {
-    if (!held_.ready() || opt_.background || !opt_.shotPath.empty()) return;
+    if (!held_.ready() || opt_.background || !opt_.shotPath.empty() || freshEachLaunch()) return;
     std::string t = "voxelbit-inventory 1\n";
     int sel = held_.selected();
     if (sel == featherTool_) sel = craftPrevTool_;   // (the E menu's pencil is the menu's, not yours)

@@ -1303,34 +1303,44 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // on (user, same day: "make it start at the 10 minute mark") -- 10:00-12:00, 20:00-22:00, ... -- the fall
             // starting as the spell opens and stopping as it closes. [\] still turns it on or off by hand, until the
             // weather's next turn.
+            // ...5 OF EVERY 30 (user 2026-10-20: "make it snow for 2 minutes out of every 20" -> "actually make it every 30
+            // minutes, for 5 minutes"): 30:00-35:00, 60:00-65:00, ...
             {
-                static constexpr float kSnowCycleSec = 600.0f, kSnowSpellSec = 120.0f;
+                static constexpr float kSnowCycleSec = 1800.0f, kSnowSpellSec = 300.0f;
                 snowWeatherClock_ = std::max(0.0f, snowWeatherClock_ + sdt);   // (the day's seconds since the launch)
                 const bool spell = snowWeatherClock_ >= kSnowCycleSec && std::fmod(snowWeatherClock_, kSnowCycleSec) < kSnowSpellSec;
                 if (spell != snowWeatherWas_) {
                     snowWeatherWas_ = spell;
                     if (spell != snowOn_) {
                         snowOn_ = spell;
-                        if (snowOn_) snowFallClock_ = 0.0f;   // (its lay waits out the fall's first seconds -- kSnowLayDelay)
+                        if (snowOn_) snowFallClock_ = snowLayClock_ = 0.0f;   // (its lay waits out the fall's first seconds -- kSnowLayDelay)
                         std::printf("v2: snow %s (the weather, %.0f s in)%c", snowOn_ ? "on" : "off",
                                     double(snowWeatherClock_), 10);
                         std::fflush(stdout);
                     }
                 }
             }
+            // ...BUT THE FLAKES FALL IN REAL TIME (user 2026-10-20: "when the snow falls, if the user is making time go
+            // faster, dont effect the snow speed. have the snow speed fall regular"): their fall, drift, flutter and turn
+            // (and the motion guide) take the frame's own dt -- X + scroll no longer whirls them. When it snows, how it
+            // lies and melts and the sky stay on the day's clock above and below (sdt, snowLayClock_).
+            // DEVELOPER RUNS ONLY (user, same day: "make sure not to apply these changes to player.bat"): the players'
+            // build keeps the flakes on the day's clock (fdt = sdt) -- and the old signed lay/melt below
+            const float fdt = opt_.playerBuild ? sdt : dt;
             if (snowOn_) {
-                snowFallClock_ += sdt;
+                snowFallClock_ += fdt;
+                snowLayClock_ += sdt;
                 WindField &wf = windField();
                 Vec3 w = wf.running() ? wf.sample(pos_.x, pos_.y + 2.0f, pos_.z) * kSnowWindShare : Vec3(0.0f, 0.0f, 0.0f);
                 w.y *= 0.3f;   // (the air's updraughts, gently -- snow is carried along, not lifted away)
-                const float k = 1.0f - std::exp(-kSnowWindEase * adt);
+                const float k = 1.0f - std::exp(-kSnowWindEase * std::fabs(fdt));
                 snowWind_ = snowWind_ + (w - snowWind_) * k;
-                snowDrift_ = snowDrift_ + snowWind_ * sdt;
-                snowDrift_.y -= kSnowFallMs * sdt;
+                snowDrift_ = snowDrift_ + snowWind_ * fdt;
+                snowDrift_.y -= kSnowFallMs * fdt;
             }
             tracer_.snowInfo[0] = snowOn_ ? 1.0f : 0.0f;
             tracer_.snowInfo[1] = snowFallClock_;
-            tracer_.snowInfo[2] = snowOn_ ? sdt : 0.0f;
+            tracer_.snowInfo[2] = snowOn_ ? fdt : 0.0f;
             tracer_.snowInfo[3] = kSnowSpin;
             tracer_.snowOffset[0] = snowDrift_.x, tracer_.snowOffset[1] = snowDrift_.y, tracer_.snowOffset[2] = snowDrift_.z;
             // ...AND IT LIES (user 2026-10-19: "let the snow accumulate on the ground and trees/all terrain"): full in
@@ -1340,8 +1350,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             //  was still lying at the next) -- it starts lying kSnowLayDelay after the fall begins, is full in
             //  kSnowLaySec, and is gone kSnowMeltSec after it stops
             static constexpr float kSnowLaySec = 90.0f, kSnowMeltSec = 120.0f, kSnowLayDelay = 4.0f;
-            snowLain_ = clampf(snowLain_ + (snowOn_ ? ((sdt < 0.0f || snowFallClock_ > kSnowLayDelay) ? sdt / kSnowLaySec : 0.0f)
-                                                    : -sdt / kSnowMeltSec),
+            // ...BY TIME PASSED, EITHER WAY (user 2026-10-20: "when I scroll back in time, it snows instantly"): it was
+            // signed, so a rewind with no snow falling ran the MELT backwards -- the ground and the pines went white at
+            // the rewind's speed. Now a fall lays and dry weather melts, whichever way the clock runs (adt); a rewind
+            // only brings snow back by running back into a spell of the weather
+            // (the players' build: signed, as before -- see fdt above)
+            const float ldt = opt_.playerBuild ? sdt : adt;
+            snowLain_ = clampf(snowLain_ + (snowOn_ ? ((sdt < 0.0f || snowLayClock_ > kSnowLayDelay) ? ldt / kSnowLaySec : 0.0f)
+                                                    : -ldt / kSnowMeltSec),
                                0.0f, 1.0f);
             // ...AND THE SKY CLOSES OVER IT (user 2026-10-19: "make the sky dark and cloudy when it snows"): over
             // kSnowSkySec the deck thickens to overcast (Clouds::cut, rebaked a step at a time, kept on screen meanwhile
@@ -3479,8 +3495,27 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // take is unaffected by the window being resized or by the blit.
     {
         const double nowSec = std::chrono::duration<double>(now.time_since_epoch()).count();
-        recorder_.tick(ctx, tracer_.display(), tracer_.displayWidth(),
-                       tracer_.displayHeight(), nowSec);
+        // ...EXCEPT THE VITALS (user 2026-10-20: "display the yellow and red pixel ui on the screen when recording. it
+        // currently is not"): the hurt/hunger rims are the game, not interface, so a take carries them -- the clean
+        // frame copied into recFeed_ and the rims drawn on that copy (display_ itself stays clean: DLSS-G reads it)
+        Falcor::ref<Texture> recSrc = tracer_.display();
+        const int recW = tracer_.displayWidth(), recH = tracer_.displayHeight();
+        if (recorder_.recording() && !cinema_ && !menuOpen_ && recW > 0 && recH > 0 &&
+            (vitals_.redLevel() > 0 || vitals_.goldLevel() > 0)) {
+            if (!recFeed_ || int(recFeed_->getWidth()) != recW || int(recFeed_->getHeight()) != recH) {
+                recFeed_ = getDevice()->createTexture2D(uint32_t(recW), uint32_t(recH), Falcor::ResourceFormat::RGBA16Float,
+                                                        1, 1, nullptr,
+                                                        Falcor::ResourceBindFlags::ShaderResource |
+                                                            Falcor::ResourceBindFlags::RenderTarget);
+                recFeed_->setName("v2::recFeed");
+                recFeedFbo_ = Fbo::create(getDevice(), {recFeed_});
+            }
+            ctx->blit(tracer_.display()->getSRV(), recFeedFbo_->getRenderTargetView(0),
+                      Falcor::uint4(0, 0, uint32_t(recW), uint32_t(recH)));
+            drawVitals(ctx, recFeedFbo_);
+            recSrc = recFeed_;
+        }
+        recorder_.tick(ctx, recSrc, recW, recH, nowSec);
         vb::Take take;
         if (recorder_.poll(take)) onTakeSaved(take, nowSec);
         // The editor decodes, plays and exports here, on the render

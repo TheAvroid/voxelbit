@@ -604,9 +604,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             // ... its a random spawnpoint"); a death rolls a spot deep in the wood (pickForestSpawn, app_actions)
             if (!opt_.camGiven) {
                 if (opt_.randomSpawn) {
-                    if (!resumeLastPos()) pickRandomSpawn();
-                } else if (!resumeLastPos()) {
-                    if (!pickFirstSpawn()) pickForestSpawn();
+                    if (freshEachLaunch() || !resumeLastPos()) pickRandomSpawn();
+                } else if (freshEachLaunch() || !resumeLastPos()) {   // (a developer launch: home, always)
+                    if (!pickFirstSpawn(/*exact=*/true)) pickForestSpawn();   // (home itself -- see kHomeWorldX)
                 }
             }
             // V2_SPAWN_AIR=<m>: a TEST knob -- start that high over the ground instead
@@ -2586,7 +2586,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             }
         }
         loadTorch();    // the left hand's torch (user 2026-10-12) -- see torchModels_
-        loadVoxMem();   // the voxel memory, as it was left (see saveVoxMem)
+        if (!freshEachLaunch()) loadVoxMem();   // the voxel memory, as it was left (see saveVoxMem)
         loadCraftItems();   // ...and the crafting showcase's models, off the tools just loaded
         loadTrophy();       // ...and the discovery's trophy (ui/app_hud.cpp)
         loadCampfires();    // ...and a placed campfire's flame frames (ui/app_room.cpp)
@@ -2594,7 +2594,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         loadCrops();        // ...and the wheat a seed grows into (ui/app_room.cpp)
         loadEggs();         // ...and the hens' eggs (ui/app_room.cpp)
         loadHearts();       // ...and a deer couple's hearts (ui/app_room.cpp)
-        loadWorld();       // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
+        if (!freshEachLaunch()) loadWorld();   // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
         // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING
         //    ELSE (user 2026-09-29: "remove all the tools in hand except
         //    the axe. so just axe and rifle") --------------------------
@@ -2620,7 +2620,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             else if (opt_.tool > 0 && opt_.tool < held_.count()) held_.give(opt_.tool);
         }
         held_.select(opt_.tool);
-        loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
+        if (!freshEachLaunch()) loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
         // -- AND *NOW* EVERY MODEL HAS A TABLE. THE EARLIER CALL DOES NOT. --
         //
         // (user 2026-09-20: "when I eat the steak, the voxels turn green".)

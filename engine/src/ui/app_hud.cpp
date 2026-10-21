@@ -745,7 +745,10 @@ void ForestApp::unlockAch(const char *key, const char *label) {
     // ONCE AN INSTALL, NOT ONCE A SESSION (user 2026-10-17: "only have the discovery pop up once per install"): every
     // discovery made is kept in %LOCALAPPDATA%\voxelbit-discoveries.txt (one key a line) -- read in on the first ask of
     // a session, added to as each fires. Not for a headless run (a test still sees its discovery fire)
-    const bool keep = !opt_.background && opt_.shotPath.empty();
+    // ...AND ONLY FOR THE PLAYERS' BUILD (user 2026-10-20: "make the discovery acheivements work when running run.bat
+    // ... first try I mean"): a developer run (run.bat, developer.bat) is once a SESSION again, so every launch's
+    // first stone/shot/sowing shows its discovery -- the file had them all marked from earlier play
+    const bool keep = opt_.playerBuild && !opt_.background && opt_.shotPath.empty();
     const char *base = std::getenv("LOCALAPPDATA");
     const std::string file = base && *base ? std::string(base) + "\\voxelbit-discoveries.txt" : std::string();
     static bool read = false;

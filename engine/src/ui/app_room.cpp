@@ -3103,7 +3103,7 @@ void ForestApp::loadVoxMem() {
 }
 
 void ForestApp::saveVoxMem() const {
-    if (opt_.background || !opt_.shotPath.empty()) return;
+    if (opt_.background || !opt_.shotPath.empty() || freshEachLaunch()) return;
     const std::string path = voxMemFile();
     if (path.empty()) return;
     if (FILE *f = std::fopen(path.c_str(), "wb")) {

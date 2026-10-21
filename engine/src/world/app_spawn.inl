@@ -186,7 +186,28 @@
     bool pickForestSpawn();
     // THE FIRST SESSION'S SPAWN (user 2026-10-13: "spawn at 541 1030 1203 facing north west ... on the very first
     // session"): world (-7651, 13491), yaw -45 -- when there is no last position for the map; later launches resume
-    bool pickFirstSpawn();
+    // ...MOVED TO HOME (user 2026-10-20: "save the coords -237 977 -542. facing southwest. this is where the play should
+    // initially spawn" -> "save it to /home"): local -237, -542 under the origin world (-8192, 12288) = world (-8429,
+    // 11746), the eye at 977; south-west is yaw -135. `exact` (the very first session) = that spot itself; a respawn
+    // rolls a random dry spot round it. /home goes here too (app_console)
+    static constexpr double kHomeWorldX = -8429.0, kHomeWorldZ = 11746.0;
+    static constexpr float kHomeEyeY = 977.0f, kHomeYaw = -135.0f;
+    // /home 2 (user 2026-10-20: "save -401 989 -703 facing south as /home 2"): local under the same origin = world
+    // (-8593, 11585), eye 989, south = yaw 180. Not a spawn, only the teleport
+    static constexpr double kHome2WorldX = -8593.0, kHome2WorldZ = 11585.0;
+    static constexpr float kHome2EyeY = 989.0f, kHome2Yaw = 180.0f;
+    bool pickFirstSpawn(bool exact = false);
+    // A FRESH GAME EVERY DEVELOPER LAUNCH (user 2026-10-20: "can you reset the game each time I login. just for
+    // developer" + "and run.bat"): run.bat / developer.bat (not the players' build) neither load nor write the saves --
+    // the last position, the world's digs and worked trees, the kit, the voxel memory -- so every launch starts as a
+    // first session, at home, empty-handed, and player.bat's saves are left alone. Settings are still remembered.
+    // V2_LOAD_SAVES=1 (a test's knob) loads them as before.
+    bool freshEachLaunch() const { return !opt_.playerBuild && !std::getenv("V2_LOAD_SAVES"); }
+    // [\] = A FIRST BOOT, WITHOUT THE BOOT (user 2026-10-21: "make the \ key reset the game as if the player first booted
+    // up the game ... spawn in its starting position, all of the discoveries reset ... starts at the start time" ->
+    // "only apply this to run.bat"): run.bat only -- the plain engine\build exe (not V2_LIVE, developer.bat's build-live)
+    // and not the players' build. See player/app_actions.cpp.
+    void resetToFirstBoot();
     // ...BUT A LAUNCH PICKS UP WHERE YOU LEFT OFF (user 2026-10-10: "when I start the game
     // make sure the game remembers the last position it was at"): the feet's WORLD position,
     // yaw and pitch, beside the settings (voxelbit-lastpos.txt), every ~10 s and at exit;

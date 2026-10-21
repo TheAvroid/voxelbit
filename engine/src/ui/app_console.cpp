@@ -159,6 +159,26 @@ std::string ForestApp::runCommand(std::string line) {
         return hopPending() ? "respawn -- loading the destination first" : "respawned";
     }
 
+    // /home (user 2026-10-20: "save the coords: -255 997 -634. call the teleport /home. only available for run and
+    // developer.bat"): /tp to that spot, x y z as /where prints them. Never in the players' build (player.bat's
+    // --player, the installed voxelbit.exe) -- there it is an unknown verb like any other
+    // ...MOVED (user 2026-10-20: "save the coords -237 977 -542. facing southwest" -> "save it to /home"): the spawn's
+    // home (kHomeWorldX, app_spawn.inl), kept as a WORLD point so it holds whatever the origin has re-based to; you
+    // arrive facing south-west
+    // ...and /home 2, the second spot (kHome2WorldX)
+    if (verb == "home" && !opt_.playerBuild) {
+        if (!arg.empty() && arg != "1" && arg != "2") return "home: /home or /home 2";
+        const bool two = arg == "2";
+        const double hx = two ? kHome2WorldX : kHomeWorldX, hz = two ? kHome2WorldZ : kHomeWorldZ;
+        char tp[96];
+        std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", clip_.ok ? hx - clip_.originX : (two ? -401.0 : -237.0),
+                      double(two ? kHome2EyeY : kHomeEyeY), clip_.ok ? hz - clip_.originZ : (two ? -703.0 : -542.0));
+        const std::string at = runCommand(tp);
+        yaw_ = two ? kHome2Yaw : kHomeYaw;
+        pitch_ = 0.0f;
+        return at;
+    }
+
     // /tp REPLACED /locate (user 2026-09-27: "replace the /locate command
     // with the /tp command. let the player /tp to specific coords"). It is
     // the same verb with one more form: numbers first, then every name

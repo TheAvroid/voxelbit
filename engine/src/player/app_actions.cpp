@@ -1998,6 +1998,57 @@ bool ForestApp::pickFruit() {
     return true;
 }
 
+// [\]: THE GAME AS IT OPENS (see app_spawn.inl) -- the first session's spawn, full bars, the bare hand and an empty
+// voxel memory, every discovery to make again, the clock at the start time with the weather's from zero (no snow lying,
+// the sky clear), and no campfire standing. The world's digs and felled trees stay as they are.
+void ForestApp::resetToFirstBoot() {
+    if (!clip_.ok || world_.levelOn() || deathAtMs_ >= 0.0 || travelT0_ >= 0.0) return;   // (not mid-death or mid-jump)
+    // where it opens: home 2, facing south
+    if (pickFirstSpawn(/*exact=*/true)) {
+        player_.fly = false;
+        teleportTo(opt_.camX, opt_.camZ);
+        yaw_ = opt_.yaw;
+        pitch_ = 0.0f;
+    }
+    vitals_.reset(player_.pos);
+    // the kit: the bare arm alone (app_load's opening kit), nothing in the voxel memory
+    int bareSlot = -1;
+    for (int i = 0; i < held_.count(); ++i) {
+        if (held_.tool(i).bare >= 0) bareSlot = i;
+        else held_.stow(i);
+    }
+    if (bareSlot >= 0) held_.select(bareSlot);
+    for (int k = 0; k < kVoxKinds; ++k) world_.setVoxMem(k, 0);
+    // the discoveries, every one to make again (the banner up now goes too)
+    achFired_.clear();
+    achLabel_.clear();
+    achAtMs_ = -1.0;
+    // the clock and the weather from the top
+    clock_.tday = opt_.timeOfDay;
+    clock_.cycleSpeed = opt_.cycleSpeed;
+    clock_.paused = false;
+    clock_.days = 0.0f;
+    snowWeatherClock_ = 0.0f;
+    snowWeatherWas_ = snowOn_ = false;
+    snowLain_ = 0.0f;
+    if (snowSky_ > 0.0f && snowSkyBaseCut_ >= 0.0f) {   // (the overcast put straight back, not eased)
+        if (clouds_.available() && clouds_.filled() && clouds_.cut != snowSkyBaseCut_) {
+            clouds_.cut = snowSkyBaseCut_;
+            clouds_.rebuild();
+        }
+        world_.sky.sunScale = snowSkyBaseSun_;
+        applySun(true);
+    }
+    snowSky_ = 0.0f;
+    campfires_.clear();
+    tracer_.resetHistory();
+    parrotNote_ = "a fresh start";
+    parrotNoteAtMs_ = simMs_;
+    std::printf("v2: reset -- a fresh start at %.0f, %.0f, %02d:%02d%c", double(clip_.originX + player_.pos.x),
+                double(clip_.originZ + player_.pos.z), int(opt_.timeOfDay * 24.0f), int(opt_.timeOfDay * 1440.0f) % 60, 10);
+    std::fflush(stdout);
+}
+
 void ForestApp::updateBuildHolo() {
     // HEADLESS CHECK: V2_BUILD_TEST=holo keeps the hologram up from the
     // first frame; =place also puts the house down at frame 40, so a --shot

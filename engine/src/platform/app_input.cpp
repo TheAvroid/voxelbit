@@ -620,9 +620,18 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // kKeyList, on purpose (see [[new-keybinds-stay-off-the-list]]); [\] is in bindReserved, so no rebind takes it.
     // ...OFF THE KEY (user 2026-10-20: "take snow off of the \ keybind"): the weather still brings it (app_frame's
     // spell); the toggle is kept, as the RR swap below is, behind `false &&`. [\] is unbound again.
+    // ...NOW A FRESH START (user 2026-10-21: "make the \ key reset the game as if the player first booted up the game" ->
+    // "only apply this to run.bat"): run.bat's exe only -- not V2_LIVE (developer.bat) and not the players' build. Still
+    // off the controls list.
+#if !V2_LIVE
+    if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+        resetToFirstBoot();
+        return true;
+    }
+#endif
     if (false && e.key == Input::Key::Backslash && !consoleOpen_) {
         snowOn_ = !snowOn_;
-        if (snowOn_) snowFallClock_ = 0.0f;   // (its lay waits out this fall's first seconds -- see kSnowLayDelay)
+        if (snowOn_) snowFallClock_ = snowLayClock_ = 0.0f;   // (its lay waits out this fall's first seconds -- see kSnowLayDelay)
         parrotNote_ = snowOn_ ? "snow: falling" : "snow: off";
         parrotNoteAtMs_ = simMs_;
         std::printf("v2: snow %s\n", snowOn_ ? "on" : "off");

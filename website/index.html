@@ -338,6 +338,30 @@ h1 .tver {
     0 3px 0 #6f4a0c,
     0 9px 18px rgba(0, 0, 0, 0.4);
 }
+/* THE GOLD PIXEL ICON beside it: out of the flow, so the centred row still centres the button alone */
+.buywrap { position: relative; display: inline-flex; }
+.buyicon {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: calc(clamp(7.5px, 1.125vw, 9.75px) * 2.6);
+  height: auto;
+  display: block;   /* a link to the discord now (user 2026-10-20: "link the discord link to that button") */
+  line-height: 0;
+  shape-rendering: crispEdges;
+  /* the hover's brighter gold IS the colour (user 2026-10-20: "the color of the icon when hovering over it, I want
+     that to be the default color. then dont change the color when the player hovers over it") */
+  filter: brightness(1.08) drop-shadow(0 1px 0 rgba(0, 0, 0, 0.45));
+  transition: transform 0.16s ease, filter 0.16s ease;
+}
+/* ...LIFTS LIKE THE BUTTON (user 2026-10-20: "give the icon a hovering effect when the cursor is over it") */
+.buyicon:hover {
+  transform: translateY(calc(-50% - 3px));
+  filter: brightness(1.08) drop-shadow(0 4px 3px rgba(0, 0, 0, 0.4));   /* same gold, only the lift's deeper shadow */
+}
+.buyicon svg { display: block; width: 100%; height: auto; }
+.buyicon:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 /* MAINTENANCE (2026-10-18): the same pill, greyed and dead -- nothing to click while the installer is rebuilt */
 .btn.off {
   color: #2a2f36;
@@ -713,7 +737,7 @@ main .social {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .btn, .dc, #curs i, main, #copyr, .top, .top a { transition: none; }
+  .btn, .buyicon, .dc, #curs i, main, #copyr, .top, .top a { transition: none; }
   .dc { animation: none; }
 }
 
@@ -800,7 +824,10 @@ main .row {
          then back to buying. Maintenance version, if ever needed: <span class="btn off" id="buy">down for maintenance</span>) -->
     <!-- (2026-10-19, user: "remove the buy sign and just have the $10") -- and "purchased" once this browser has
          bought, see the script after the hardware check. -->
-    <a class="btn dl" href="buy.php" id="buy">$10</a>
+    <!-- THE GOLD PIXEL ICON (user 2026-10-20: "a gold pixel icon next to the 10 dollar button, dont move the button
+         ... put the icon to the right of it ... a gold gradient"): the wrap is exactly the button's box, the icon hangs
+         off its right edge, absolutely placed, so the button stays centred where it was -->
+    <span class="buywrap"><a class="btn dl" href="buy.php" id="buy">$10</a><a class="buyicon" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
     <!-- THE PURCHASER COUNT (user 2026-10-19: "a live purchaser counter underneath the buy button in grey") -- filled
          from count.php by the script at the bottom; hidden until it has a number -->
     <p class="buyers" id="buyers" hidden></p>
