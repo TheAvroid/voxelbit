@@ -683,7 +683,7 @@ constexpr int kSpiderSlots = 2 * kSpiderMax;
 // THE WHEAT THE SEEDS GROW INTO (user 2026-10-17: "have the seeds grow into wheat after 60 seconds") -- one plant a seed,
 // three a bed, the oldest gone when they are all used. Last of all, after the spiders, so nothing before them moves.
 // See ForestApp::tickCrops.
-constexpr int kCropSlots = 160;   // (96 -> 160 2026-10-17: the wild patches share them -- ForestApp::tickWild)
+constexpr int kCropSlots = 400;   // (96 -> 160 2026-10-17: the wild patches share them -- ForestApp::tickWild; -> 400 2026-10-21: out to 150 m)
 // ...EACH IN kCropBands BANDS OF HEIGHT (user 2026-10-17: "make the wheat subject to wind. make sure its into multiple
 // pieces when swaying"): a slot a band, the bands stacked and each leaning more than the one under it
 constexpr int kCropBands = 3;
@@ -4034,8 +4034,11 @@ class World {
                      uint8_t takesAs = kDebrisSoft);
     // ...ITS CORE, for any volume (the player's own body on its death -- PlayerBody::bakeVolume): vol sx x sy x sz in a
     // model's x + z*sx + y*sx*sz layout, its middle at `at`, turned by `yaw`
+    // chunkVox: the pieces' target (the partition every felled tree goes through); a body under two of them breaks in
+    // octants. The player's own is smaller (kPlayerChunkVox -- see the death in app_actions.cpp)
     int shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, int sy, int sz, uint32_t volBase,
-                      const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs = kDebrisSoft);
+                      const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs = kDebrisSoft,
+                      int chunkVox = kFellChunkVox);
     // -- A BIG CORPSE COMES APART OVER A FEW FRAMES (user 2026-10-11: "when I shot a moose and the
     //    red chunks appeared, my game hitched hard") ---------------------------------------------
     // The moose is 3,824 voxels = 183 tree-sized pieces (the one chunk rule), and every piece is a
@@ -7180,7 +7183,10 @@ class World {
     // ...THE SAME QUESTION OFF A LIST OF THE SHAPE'S SOLID VOXELS, rows
     // ascending (a mirror flip keeps y, and a footprint's width is the same
     // either way round). See fellTree.
-    static bool toppleShapeIx(const std::vector<uint32_t> &ix, int sx, int sz, float *ratio);
+    // ...ON THE BOLE (bole = {x, z, r^2} in voxels, a streamed tree's trunk -- user 2026-10-21, a ground-sweeping fir:
+    // "this tree never tilted over when cut down"): the footing and the height are taken from the TRUNK's cut face, not
+    // from the lowest voxels of all -- its drooping bough tips hung below the cut and spread the footing over the skirt
+    static bool toppleShapeIx(const std::vector<uint32_t> &ix, int sx, int sz, float *ratio, const float *bole = nullptr);
 
     // -- A BIG FELLED TREE'S TWO MESHES, WHEN THE WORKER HAS THEM -------------
     //
@@ -7388,6 +7394,17 @@ class World {
     void clearDebris(Physics &ph) {
         for (int i = 0; i < kDebrisInstances; ++i)
             if (debris_[i].live) retireDebris(ph, i);
+    }
+    // ...AND EVERYTHING ON ITS WAY TO BEING LOOSE ([\]'s fresh start -- user 2026-10-21: "it needs to reset the world as
+    // if the player first opened it. any chunks on the ground need to be cleaned up"): a shatter being made, the fells
+    // and stumps queued, the parents held for retiring -- then every body, falling or lying, and every piece
+    void clearLoose(Physics &ph) {
+        cancelShatter(ph);
+        pendingFells_.clear();   // (waits out a fell job still running)
+        stumpQueue_.clear();
+        retireLater_.clear();
+        shatterRetire_ = -1;
+        clearDebris(ph);
     }
 
     // ---------------------------------------------------------------------

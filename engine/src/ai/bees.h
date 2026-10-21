@@ -153,7 +153,10 @@ inline constexpr float kBeeLeaveSec = 20.0f;    // (or after this long, if somet
 // eased toward a stale target and moved it again -- about double every number above. kAngry now only sets the
 // target and the pace, and the shared flight moves it once (through flySlide, so not through the wood either).
 // With that, 0.85 is a TRUE 4.8 m/s: about a walk (4.97), and any run gets away.
-inline constexpr float kBeeAngryMul = 0.85f;
+// ...WHICH NEVER CAUGHT ANYONE (user 2026-10-21: "the bees dont seem to cause any damage when the player tilts over a
+// tree with a beehive"): 4.8 is UNDER the walk, so stepping back from the falling tree was enough -- the swarm never
+// came within its sting. 1.0 is 5.6 m/s: it catches a walk (gaining ~0.6 m/s), and a sprint (9.19) still leaves it.
+inline constexpr float kBeeAngryMul = 1.0f;
 // THE SWARM'S CLOUD round your face (user 2026-10-20: "they attack stacked on top of each other"): each angry bee
 // keeps its own place kBeeCloudInnerM..kBeeCloudOuterM out, circling at kBeeCloudSpin rad/s, eased onto it at
 // kBeeCloudEase x the gap (per second) -- see Bees::step's kAngry.
@@ -365,6 +368,15 @@ class Bees {
             ++out;
         }
         return out;
+    }
+    // EVERY BEE GONE ([\]'s fresh start -- user 2026-10-21: "I tilted over a tree with a beehive. the bees starting
+    // attacking, then when I reset, the bees were still attacking"): the swarm and its sting clock let go; fill brings
+    // the hives' own five back out, calm, as at boot
+    void clearAll() {
+        for (Bee &b : bees_) b = Bee{};
+        diver_ = -1;
+        stingAt_ = 0.0f;
+        stings_ = 0;
     }
     // THE STINGS ON THE LAST update(), each kBeeStingDmg -- the app spends them (Vitals::hurt), as it does a bite
     int stingsThisTick() const { return stings_; }

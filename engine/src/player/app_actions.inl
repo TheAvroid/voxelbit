@@ -86,6 +86,9 @@
     bool rideMount(int i);   // ...onto marcher i (a horse) -- rideClick's, and /ride's
     void dismountHorse();    // ...set down beside it
     void tickRide(float dt); // each frame: the horse under you, where you are going
+    Vec3 rideSeatShift() const;   // the saddle as the horse stands less over your feet (its pitch on a slope)
+    Vec3 rideViewShift(float dt); // ...plus the eased mount / dismount: added to the eye and the body each frame
+    Vec3 rideShift_{0.0f, 0.0f, 0.0f};   // this frame's rideViewShift (app_capture), the body's too (app_frame)
     Vec3 rideMove(bool w, bool s, bool a, bool d, float dt);   // the keys on a horse: the reins, not the look
 
     // -----------------------------------------------------------------------

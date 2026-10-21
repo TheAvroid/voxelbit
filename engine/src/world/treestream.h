@@ -384,6 +384,12 @@ struct TreeStream {
     // model, and whether that is the kind's own, its kit's base or a carved copy
     std::string drawnNear(double wx, double wz, float r) const;
     void restoreWork(std::vector<SavedWork> &&w);
+    // [\]'s FRESH START (ForestApp::resetToFirstBoot, developer runs -- user 2026-10-21: "can you reset this as well",
+    // the felled trees and the digs): everything worked this session forgotten -- felled, cut, carved, saplings, rocks,
+    // webs, mushrooms -- and every region dropped, so update streams them all in again as the data has them, nearest
+    // first, as at boot. The hoe's bare columns grow grass again, cut reeds stand, pulled vegetables are back.
+    void forgetWork();
+    size_t workedCount() const { return workedOf_.size(); }   // (the things worked this session, standing or not)
     int handleForSlot(int slot);         // the tree drawn in this slot, a handle made if it has none
     int findHandle(int slot) const;      // ...or -1, making nothing
     bool regenVoxels(int kind, VoxModel *out) const;   // the kind's voxels again (pinegen / birchgen)
@@ -400,6 +406,14 @@ struct TreeStream {
     std::vector<Vec3> takeHivesDown() {
         std::vector<Vec3> v;
         v.swap(hivesDown_);
+        return v;
+    }
+    // ...AND THE WEBS (user 2026-10-21: "if the player knocks down a tree with a web, make sure they get the string voxels
+    // stored" / "make sure the web comes down with the tree if the player fells it"): a felled tree's web, still drawn,
+    // for the app to break as a blow would (breakWeb: its silk pieces fall and are absorbed as STRING, its spider drops)
+    std::vector<Web> takeWebsDown() {
+        std::vector<Web> v;
+        v.swap(websDown_);
         return v;
     }
     void fellStreamed(World &world, int handle);
@@ -439,9 +453,15 @@ struct TreeStream {
     static constexpr int kHiveConiferN = 40;      // ...and one conifer of 12 m or more in this many (400 left most
                                                   //  256 m regions with none -- 216 tall conifers in one at Tahoe)
     static constexpr uint8_t kWebGroup = 56;      // a spider web (enableWebs), in the mushrooms' layer
-    static constexpr int kWebTreeN = 80;          // one tree of kWebMinH or more in this many (30 -> 60, user 2026-10-13:
-                                                  //  "make the spider web twice as rare"; 60 -> 80, "decrease the web
-                                                  //  frequency by another 25%")
+    static constexpr int kWebTreeN = 34;          // one tree in this many holds a web (12 m+ only since 2026-10-21; V2_WEB_COUNT measured: ~40% of the picks hang in the boughs -> 420 = the old ~0.22 webs a region; six spots sampled at 420: 2.0 webs within 300 m, the old count -> 340 for the +25% -> 272, another +25% ("increase the webs by another 25%") -> 181, +50% ("increase the webs by another 50%") -> 40 -> 34, as common as the hives ("make the webs as common as hives": six spots at 40 counted 123 webs to 144 hives) -- user: "increase the spider web frequency by 25%") (was: of kWebMinH or more, conifer or
+                                                  //  aspen -- 30 -> 60, "make the spider web twice as rare"; 60 -> 80, "decrease
+                                                  //  the web frequency by another 25%"); since 2026-10-21 any tree of
+                                                  //  kWebMinTreeH and any bush (kWebBushN), tuned to the same count
+    static constexpr int kWebBushN = 9360;        // ...and one bush in this many (both tuned on what HANGS: the old rule's fill kept
+                                                  //  ~1 pick in 20, the orb almost every one -- 2 webs within 300 m of the start
+                                                  //  then, 24 at 155 / 780: x12)
+    static constexpr float kWebMinTreeH = 12.0f;  // ONLY THE LARGER TREES (user 2026-10-21: "only have the spider webs in the larger trees.
+                                                  //  avoid bushes and tiny trees"): the lidar crown AND the model drawn this tall
     // GROWN TREES ONLY (user 2026-10-13: "avoid putting webs on little trees" -- a 5 m pine's web hung in its low boughs):
     // the lidar crown AND the model drawn for it this tall, and the bark it touches a trunk (kWebBarkMinM..kWebBarkMaxM
     // out from the tree's middle -- less is a sapling's stick, more is a bough)
@@ -450,6 +470,7 @@ struct TreeStream {
     // of 16 m or more (was 12), an aspen of 9 (was 6) -- by the lidar's height AND by the model fill draws for it
     static constexpr float kHiveMinTreeM = 16.0f, kHiveMinAspenM = 9.0f;
     static constexpr float kWebBarkMinM = 0.12f, kWebBarkMaxM = 0.8f;
+    static constexpr float kWebLeafMinM = 0.9f, kWebLeafMaxM = 4.0f;   // a bough's reach -- where a tree's web hangs (fill)
     int webKind_ = -1, webSilk_ = 0;              // its kinds_ index, its silk voxels (loadModels)
     VoxModel webVox_;                             // its voxels, kept (regenVoxels, genKind 4)
     VoxModel hiveVox_;                            // the beehive's voxels, kept (toppleHive: it falls with its tree)
@@ -522,6 +543,7 @@ struct TreeStream {
     // the falling snow's cover), by kinds_ index, -1 none
     std::vector<int> peakModel_;
     bool snowForced_ = false;
+    std::vector<Web> websDown_;     // see takeWebsDown
     std::vector<Vec3> hivesDown_;   // see takeHivesDown   // the falling snow's three colours sent to mat::SNOW_0..2 (addSnowStages)
     // a slot's model -> its kind, bare or snowy (-1: neither); *stage its snow stage (-1 bare)
     int kindOfDrawn(int model, bool *snowy = nullptr, int *stage = nullptr) const;

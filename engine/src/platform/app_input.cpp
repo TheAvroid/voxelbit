@@ -620,15 +620,23 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // kKeyList, on purpose (see [[new-keybinds-stay-off-the-list]]); [\] is in bindReserved, so no rebind takes it.
     // ...OFF THE KEY (user 2026-10-20: "take snow off of the \ keybind"): the weather still brings it (app_frame's
     // spell); the toggle is kept, as the RR swap below is, behind `false &&`. [\] is unbound again.
+    // [CAPS] GETS YOU DOWN OFF A HORSE -- beside it, as the right click does (dismountHorse). (Was shift, user 2026-10-21:
+    // "if the player is riding the horse let the player press shift to dismount" -> the same day: "when riding a horse,
+    // make shift to sprint with the horse. caps should dismount from the horse" -- the crouch key, caps unless rebound;
+    // shift is the sprint again, which the ride's pace already doubles: Player::walk)
+    if (bindHit(e.key, kBindCrouch) && bunnies_.ridden() >= 0 && !consoleOpen_ && !menuOpen_ && !cinema_) {
+        dismountHorse();
+        return true;
+    }
     // ...NOW A FRESH START (user 2026-10-21: "make the \ key reset the game as if the player first booted up the game" ->
     // "only apply this to run.bat"): run.bat's exe only -- not V2_LIVE (developer.bat) and not the players' build. Still
     // off the controls list.
-#if !V2_LIVE
+    // ...AND developer.bat's TOO (user 2026-10-21, the digs and felled trees with it: "only apply this to developer and
+    // run.bat. leave player.bat alone"): every build but the players'.
     if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         resetToFirstBoot();
         return true;
     }
-#endif
     if (false && e.key == Input::Key::Backslash && !consoleOpen_) {
         snowOn_ = !snowOn_;
         if (snowOn_) snowFallClock_ = snowLayClock_ = 0.0f;   // (its lay waits out this fall's first seconds -- see kSnowLayDelay)
@@ -811,7 +819,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // to craft something, replace it with left click"; see the mouse handler). Enter is still swallowed while the
     // showcase is up, so the old habit does not start a recording (the record key is Enter too)
     if (craftOpen_ && !consoleOpen_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter)) return true;
-    if (bindHit(e.key, kBindRecord) && !consoleOpen_ &&
+    // (NOT IN THE PLAYERS' BUILD -- user 2026-10-21: "double check that player.bat doesnt have any developer tooling":
+    //  ctrl+R and F9 were already a developer's; Enter, the third record key, had been left open)
+    if (bindHit(e.key, kBindRecord) && !consoleOpen_ && !opt_.playerBuild &&
         !videoEdit_.isOpen() &&
         std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
         toggleRecording();

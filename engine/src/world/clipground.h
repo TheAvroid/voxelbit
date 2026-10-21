@@ -206,6 +206,9 @@ struct ClipGround {
     // ground mesh redone over them (in 25.6 m tiles, not one rect a column)
     EditMap editsCopy() const { return editsMain_ ? *editsMain_ : EditMap{}; }
     void restoreEdits(EditMap &&m);
+    // ...AND ALL FORGOTTEN ([\]'s fresh start, developer runs): every dug, turned and sown column back as the data has it,
+    // the levels and the ground mesh redone over them (in 25.6 m tiles, as restoreEdits)
+    void clearEdits();
     ~ClipGround();
 
     bool ok = false;

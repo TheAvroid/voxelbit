@@ -114,6 +114,7 @@ inline constexpr float kDropBobHz = 0.32f;  // sin(t * 0.002 ms) = 0.32 Hz
 inline constexpr float kPickupM = 3.2f;
 // ...but not the instant it leaves your hand. A throw that could be walked into
 // on the frame it was thrown would be a Q that does nothing.
+inline constexpr float kDropRiseSec = 0.8f;    // a lifted-out drop's rise to its hover (Drops::liftOut)
 inline constexpr float kPickupArmSec = 0.5f;   // (was 0.6 -- user 2026-10-19: "make it .5 second")
 // -- ...AND A THROW HAS TO BE WALKED AWAY FROM BEFORE IT COMES BACK ----------
 //
@@ -176,6 +177,9 @@ class Drops {
         bool flying = true;
         float rest = 0.0f;     // seconds since it landed
         float groundY = 0.0f;  // the terrain under where it landed
+        // LIFTED OUT OF THE GROUND (liftOut): seconds into its rise (-1: not rising) and where it rose from
+        float riseT = -1.0f;
+        Vec3 riseFrom{0, 0, 0};
         // -- ...OR THE SURFACE IT WAS TOLD TO LAND ON INSTEAD ---------------
         //
         // (user 2026-09-15: "when killing a fish have the raw steak float above
@@ -288,6 +292,25 @@ class Drops {
         d.floorY = floorY;
         d.leaveFirst = false;
         d.count = 1;
+    }
+
+    // ...AND ONE LIFTED OUT OF THE GROUND (user 2026-10-21: "I just want the carrot to levitate above the ground when the
+    // person left clicks it. then the player can pick it up (absorb it)"): from where it stood, eased straight up over
+    // kDropRiseSec onto its hover over `groundY` -- no toss, no fall, no snap -- and from there an ordinary floating drop,
+    // absorbed when you come within kPickupM (not before it has risen)
+    void liftOut(int tool, int model, int sx, int sy, int sz, const Vec3 &at, float groundY) {
+        const int slot = toss(tool, model, sx, sy, sz, at, Vec3(0.0f, 1.0f, 0.0f));
+        if (slot < 0) return;
+        Item &d = items_[size_t(slot)];
+        d.pos = at;
+        d.vel = Vec3(0.0f, 0.0f, 0.0f);
+        d.flying = false;
+        d.rest = 0.0f;
+        d.groundY = d.floorY = groundY;
+        d.leaveFirst = false;
+        d.count = 1;
+        d.riseT = 0.0f;
+        d.riseFrom = at;
     }
 
     bool grabFrom(int tool, int model, int sx, int sy, int sz, const Vec3 &at) {

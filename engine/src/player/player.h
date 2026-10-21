@@ -568,6 +568,8 @@ class Player {
         return Vec3(pos.x, pos.y + eyeHeight() + camBobY + stepLag_ + rideLift, pos.z);
     }
     float speed() const { return sqrtf(hvx_ * hvx_ + hvz_ * hvz_); }
+    // the eye's ease over the ground's steps (stepLag_) -- feet + this is where the eye's smooth ride says the feet are
+    float stepLag() const { return stepLag_; }
     // ON A HORSE (ForestApp::rideClick): the eye sits this much higher -- a rider's, over the saddle. The feet, and the
     // walk's collisions with them, stay on the ground where the horse's hooves are.
     float rideLift = 0.0f;

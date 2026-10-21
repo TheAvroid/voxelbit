@@ -125,7 +125,12 @@ void ForestApp::drainVitals() {
             Vec3 at;
             float yaw = 0.0f;
             if (playerBody_.bakeVolume(&vol, &vx, &vy, &vz, &at, &yaw)) {
-                lastPieces_ = world_.shatterVolume(physics_, vol, vx, vy, vz, 0u, at, yaw, at, simMs_);
+                // ...IN TREE-SIZED PIECES (user 2026-10-21: "When the player dies, can you make the chunks smaller. they need
+                // to match the shunk size of the trees"): a ~360-voxel body is under the partition's two-piece floor
+                // (2 x kFellChunkVox) and broke in OCTANTS -- 3 pieces of a third of you. At kPlayerChunkVox it goes through
+                // the trees' own partition and comes apart in the ~20-70 voxel pieces a felled tree's run.log reports
+                static constexpr int kPlayerChunkVox = 45;
+                lastPieces_ = world_.shatterVolume(physics_, vol, vx, vy, vz, 0u, at, yaw, at, simMs_, kDebrisSoft, kPlayerChunkVox);
                 particles_.deathBurst(at, simMs_);
                 playerBody_.shattered(at);
                 std::printf("v2: the body broke into %d piece(s) of meat\n", lastPieces_);
@@ -362,7 +367,13 @@ bool ForestApp::waterWithin(const Vec3 &at, float reachM) {
 //  hand lower)
 static constexpr float kRideSeatM = 2.50f;   // its back over its hooves (the bake's withers are 2.8 m)
 static constexpr float kRideLiftM = 1.75f;   // your eye over where it stands on foot: the seat, less your hips' 0.7 + 2.0 eye
-static constexpr float kRideFwdM = -0.20f;   // you sit this far ahead of its box's middle (behind it: the saddle)
+// ...AND FURTHER BACK, TO THE MIDDLE OF ITS BACK (user 2026-10-21, a screenshot: "make the player sit towards the
+// middle of the horse. currently the players position is riding the horse neck. also make sure all the horses have the
+// same exact player positions"): measured off the bake (every coat is the bay's voxels, one 23 x 77 x 37 box for every
+// clip): the head is the box's front, the forelegs rows 33-38, the hind legs 52-58 -- the back's middle is row ~45.5,
+// 7 voxels behind the box's middle (38.5). -0.2 sat at row 40.5, where the neck meets the withers. One number, so
+// every horse seats you the same.
+static constexpr float kRideFwdM = -0.70f;   // you sit this far ahead of its box's middle (behind it: the saddle)
 // THE REINS (user 2026-10-20: "in third person when riding the horse, the w and s button are backwards"): the horse
 // went where you LOOKED, turning to your travel -- so with the camera swung round in F5, W rode it the way the camera
 // faced, back past its own tail. Now the keys drive the HORSE: W on along its heading, S back (kRideBackMul of the
@@ -370,6 +381,13 @@ static constexpr float kRideFwdM = -0.20f;   // you sit this far ahead of its bo
 static constexpr float kRideSteer = 2.2f, kRideBackMul = 0.5f;
 static float gRideTh = 0.0f;
 static double gRidePrevX = 1e30, gRidePrevZ = 1e30;
+// ON AND OFF SMOOTHLY (user 2026-10-21: "when left clicking on a horse to ride them, have the transition smooth instead
+// of instant. same thing for when dismounting as well"): the eye and the body were put on the saddle (or beside the
+// horse) in one frame. Now the jump is kept as an offset -- where you were less where you went -- that eases out over
+// kRideEaseSec, so the view and the body glide there while the walk and the horse are already where they belong
+static constexpr float kRideEaseSec = 0.45f;
+static Vec3 gRideEaseOff{0.0f, 0.0f, 0.0f};
+static float gRideEaseT = -1.0f;
 
 bool ForestApp::rideClick() {
     if (bunnies_.ridden() >= 0) {
@@ -385,6 +403,7 @@ bool ForestApp::rideClick() {
 bool ForestApp::rideMount(int i) {
     Vec3 at;
     float th = 0.0f;
+    const Vec3 eyeWas = pos_;   // (the view as it was -- see gRideEaseOff)
     if (!bunnies_.marchPose(i, &at, &th) || !bunnies_.mount(i)) return false;
     gRideTh = th;
     player_.pos.x = at.x + std::sin(th) * kRideFwdM;
@@ -394,8 +413,11 @@ bool ForestApp::rideMount(int i) {
     player_.walk = opt_.speed * 2.0f;   // TWICE YOUR PACE ("the speed travels at twice the speed the player does")
     player_.rideLift = kRideLiftM;
     gRidePrevX = 1e30;
-    pos_ = player_.eyePosition();
-    std::printf("v2: on the horse (marcher %d) -- right click again to get down%c", i, 10);
+    pos_ = player_.eyePosition() + rideSeatShift();
+    gRideEaseOff = eyeWas - pos_;
+    gRideEaseT = 0.0f;
+    pos_ = eyeWas;
+    std::printf("v2: on the horse (marcher %d) -- right click again or caps to get down%c", i, 10);
     std::fflush(stdout);
     return true;
 }
@@ -403,6 +425,7 @@ bool ForestApp::rideMount(int i) {
 void ForestApp::dismountHorse() {
     const int i = bunnies_.ridden();
     if (i < 0) return;
+    const Vec3 eyeWas = pos_;   // (the view on the saddle -- it glides down from here: gRideEaseOff)
     // DOWN ON ITS LEFT (or its right, if that side is a tree), a body's width clear of its flank
     const float sx = std::cos(gRideTh), sz = -std::sin(gRideTh);   // its left, as it faces (sin th, cos th)
     const WalkWorld w = walkWorld();
@@ -417,6 +440,9 @@ void ForestApp::dismountHorse() {
     player_.walk = opt_.speed;
     player_.rideLift = 0.0f;
     pos_ = player_.eyePosition();
+    gRideEaseOff = eyeWas - pos_;
+    gRideEaseT = 0.0f;
+    pos_ = eyeWas;
     std::printf("v2: off the horse%c", 10);
     std::fflush(stdout);
 }
@@ -440,11 +466,20 @@ void ForestApp::tickRide(float dt) {
     {   // V2_RIDE_LOG: a TEST knob -- the look, the travel, the heading and the DRAWN turn, the ridden horse beside a free one
         static const bool kLog = std::getenv("V2_RIDE_LOG") != nullptr;
         static int n = 0;
+        // ...and the worst jolt of the horse's height in the last 30 frames: |second difference|, raw feet vs eased
+        static float rawP[2] = {0, 0}, smP[2] = {0, 0}, rawJ = 0.0f, smJ = 0.0f;
+        if (kLog) {
+            const float raw = player_.pos.y, sm = player_.pos.y + player_.stepLag();
+            if (n > 2) rawJ = std::fmax(rawJ, std::fabs(raw - 2.0f * rawP[0] + rawP[1])), smJ = std::fmax(smJ, std::fabs(sm - 2.0f * smP[0] + smP[1]));
+            rawP[1] = rawP[0], rawP[0] = raw, smP[1] = smP[0], smP[0] = sm;
+            if ((n % 30) == 0) std::printf("[ride] height jolt over 30 frames: raw feet %.3f m, the horse now %.3f m%c", rawJ, smJ, 10), rawJ = smJ = 0.0f;
+        }
         if (kLog && (n++ % 30) == 0) {
             const Vec3 f = forward();
             const int rs = kMarchSlot0 + bunnies_.ridden();
-            std::printf("[ride] look (%.2f %.2f)  speed %.1f  th (%.2f %.2f)  drawn yaw %.2f  th %.2f", f.x, f.z, speed,
-                        std::sin(gRideTh), std::cos(gRideTh), world_.flyerYaw(rs), gRideTh);
+            const Vec3 sh = rideSeatShift();
+            std::printf("[ride] look (%.2f %.2f)  speed %.1f  th (%.2f %.2f)  drawn yaw %.2f  th %.2f  seat shift (%.2f %.2f %.2f)",
+                        f.x, f.z, speed, std::sin(gRideTh), std::cos(gRideTh), world_.flyerYaw(rs), gRideTh, sh.x, sh.y, sh.z);
             for (int i = 0; i < kMarchSlots; ++i) {
                 Vec3 at;
                 float th = 0.0f;
@@ -457,8 +492,33 @@ void ForestApp::tickRide(float dt) {
             std::printf("%c", 10);
         }
     }
-    bunnies_.rideTo(player_.pos.x - std::sin(gRideTh) * kRideFwdM, player_.pos.y,
-                    player_.pos.z - std::cos(gRideTh) * kRideFwdM, gRideTh, std::fmin(speed, 40.0f), dt);
+    static const std::function<float(float, float)> kGround = [this](float x, float z) { return lifeGroundM(x, z); };
+    // ...ON THE EYE'S SMOOTH GROUND, NOT THE FEET'S STEPS (user 2026-10-21: "make riding the horse a smoother experience
+    // when navigating terrain. its very jittery ... while the player walking on the terrain is smooth"): the walk's feet
+    // drop and climb the ground's 10 cm columns a step at a time and only the EYE eases over them (Player::stepLag);
+    // the horse stood on the raw feet, so at twice the walk's pace it jolted 10 cm a column under a smooth view. It
+    // stands where the eye's ride puts the feet now -- the seat (rideSeatShift) and the body (app_frame) with it
+    const float feetY = player_.pos.y + player_.stepLag();
+    bunnies_.rideTo(player_.pos.x - std::sin(gRideTh) * kRideFwdM, feetY,
+                    player_.pos.z - std::cos(gRideTh) * kRideFwdM, gRideTh, std::fmin(speed, 40.0f), dt, &kGround);
+}
+// THE SADDLE AS THE HORSE STANDS, less where the walk keeps you (straight over your feet): zero on flat ground, up to a
+// metre along its back on a hill -- see Bunnies::riddenSeat. Added to the eye and the body while you ride.
+Vec3 ForestApp::rideSeatShift() const {
+    Vec3 seat;
+    if (bunnies_.ridden() < 0 || !bunnies_.riddenSeat(-kRideFwdM, kRideSeatM, &seat)) return Vec3(0.0f, 0.0f, 0.0f);
+    return seat - (player_.pos + Vec3(0.0f, kRideSeatM + player_.stepLag(), 0.0f));   // (the eye carries stepLag already)
+}
+// ...and the eased mount / dismount on top: how far the view and the body still lag where they belong (gRideEaseOff)
+Vec3 ForestApp::rideViewShift(float dt) {
+    Vec3 off = rideSeatShift();
+    if (gRideEaseT >= 0.0f) {
+        gRideEaseT += dt;
+        const float k = std::fmin(1.0f, gRideEaseT / kRideEaseSec), e = 1.0f - k * k * (3.0f - 2.0f * k);
+        off = off + gRideEaseOff * e;
+        if (k >= 1.0f) gRideEaseT = -1.0f;
+    }
+    return off;
 }
 // THE KEYS ON A HORSE -- see kRideSteer: the walk's `move` (world, horizontal) from W/S along the horse's heading, and
 // the heading turned by A/D first. Increasing th turns it LEFT ((sin th, cos th) turns toward (cos th, -sin th) -- the
@@ -1707,6 +1767,17 @@ void ForestApp::breakWebAt(size_t q) {
 void ForestApp::tickWebs() {
     const float dt = std::clamp(float((simMs_ - websMs_) * 0.001), 0.0f, 0.1f);
     websMs_ = simMs_;
+    // A FELLED TREE'S WEB COMES DOWN WITH IT (user 2026-10-21: "make sure the web comes down with the tree if the player
+    // fells it" / "make sure they get the string voxels stored" -- TreeStream::takeWebsDown): broken where it hung, as a
+    // blow breaks it -- its silk falls in pieces you absorb as STRING, and its spider drops dead
+    if (trees_.ok)
+        for (const TreeStream::Web &w : trees_.takeWebsDown()) {
+            if (!trees_.breakWeb(world_, physics_, w, simMs_)) continue;
+            const auto sp = spiders_.find({w.k, w.i});
+            if (sp != spiders_.end()) sp->second.falling = true, sp->second.vy = 0.0f;
+            std::printf("v2: a felled tree brought its spider web down -- %d silk voxels in pieces%c", w.silk, 10);
+            std::fflush(stdout);
+        }
     if (!clip_.ok || !trees_.ok) {
         websNear_.clear();
     } else if (frameTick_ % 15 == 3) {
@@ -1747,11 +1818,22 @@ void ForestApp::tickSpiders(float dt) {
             it = spiders_.erase(it);
             continue;
         }
-        if (s.falling) {   // its web broke: it drops to the web's foot, lies a moment, and is gone
+        // ITS WEB BROKE: IT FALLS DEAD TO THE GROUND (user 2026-10-21: "when I knocked down a spider web, the spider was
+        // floating. make the spider die fall down on the ground when the player hits the web"): it dropped to the web's
+        // FOOT, which was the ground while the web was a triangle hung from it -- an orb in a tree's boughs has its foot
+        // in the air. Now down to the ground under it, where it lies flat (drawn below), and is gone after kSpiderDeadSec
+        if (s.falling) {
+            static constexpr float kSpiderDeadSec = 6.0f;
             s.vy -= 9.8f * dt;
             s.at.y += s.vy * dt;
-            if (s.at.y <= s.web.y + 0.05f) s.at.y = s.web.y + 0.05f, s.vy = 0.0f, s.restT += dt;
-            if (s.restT > 3.0f) {
+            const float g = lifeGroundM(s.at.x, s.at.z) + 0.5f * VOXEL_M;   // (its body's middle, lying, on the ground)
+            if (s.at.y <= g) {
+                if (s.restT == 0.0f)
+                    std::printf("v2: a spider fell dead to the ground at (%.1f, %.1f, %.1f), from its web %.1f m up%c", s.at.x, g, s.at.z,
+                                double(s.web.y - g), 10);
+                s.at.y = g, s.vy = 0.0f, s.restT += dt;
+            }
+            if (s.restT > kSpiderDeadSec) {
                 it = spiders_.erase(it);
                 continue;
             }
@@ -1829,9 +1911,13 @@ void ForestApp::tickSpiders(float dt) {
         const Vec3 F = U * float(-s.fu) + V * float(-s.fv), Sd = U * float(s.fv) + V * float(-s.fu);
         if (!s.falling)
             s.at = Vec3(w.x, w.y, w.z) + U * ((s.u + 0.5f) * VOXEL_M) + V * ((s.v + 0.5f) * VOXEL_M) + N * (w.d + 0.5f * VOXEL_M);
-        const Vec3 legAt = s.at + F * ((kSpiderLegX - 0.5f) * VOXEL_M) + Sd * (-1.5f * VOXEL_M);
-        world_.publishProp(kSpiderSlot0 + 2 * slot, true, body, 2, 2, 1, s.at, F, Sd, N, false);
-        world_.publishProp(kSpiderSlot0 + 2 * slot + 1, true, leg, 1, 1, 1, legAt, F, Sd, N, false);
+        // ...DOWN, IT LIES FLAT: its body turned out of the web's plane onto the ground -- the web's out and through as
+        // its two sides, its back to the sky (U x N is straight down: a turn, not a mirror)
+        const bool lying = s.falling && s.restT > 0.0f;
+        const Vec3 bF = lying ? U : F, bS = lying ? N : Sd, bN = lying ? Vec3(0.0f, -1.0f, 0.0f) : N;
+        const Vec3 legAt = s.at + bF * ((kSpiderLegX - 0.5f) * VOXEL_M) + bS * (-1.5f * VOXEL_M);
+        world_.publishProp(kSpiderSlot0 + 2 * slot, true, body, 2, 2, 1, s.at, bF, bS, bN, false);
+        world_.publishProp(kSpiderSlot0 + 2 * slot + 1, true, leg, 1, 1, 1, legAt, bF, bS, bN, false);
         ++slot;
     }
     for (int q = slot; q < spidersShown_; ++q) {   // (the ones gone since last frame, hidden)
@@ -2000,7 +2086,10 @@ bool ForestApp::pickFruit() {
 
 // [\]: THE GAME AS IT OPENS (see app_spawn.inl) -- the first session's spawn, full bars, the bare hand and an empty
 // voxel memory, every discovery to make again, the clock at the start time with the weather's from zero (no snow lying,
-// the sky clear), and no campfire standing. The world's digs and felled trees stay as they are.
+// the sky clear), and no campfire standing.
+// ...AND THE WORLD AS THE DATA HAS IT (user 2026-10-21: "can you reset this as well? only apply this to developer and
+// run.bat"): every dig, turned bed and seed undone (ClipGround::clearEdits), every felled or cut tree, bush, rock, web
+// and mushroom standing again (TreeStream::forgetWork -- the regions stream back in round you, nearest first).
 void ForestApp::resetToFirstBoot() {
     if (!clip_.ok || world_.levelOn() || deathAtMs_ >= 0.0 || travelT0_ >= 0.0) return;   // (not mid-death or mid-jump)
     // where it opens: home 2, facing south
@@ -2041,11 +2130,21 @@ void ForestApp::resetToFirstBoot() {
     }
     snowSky_ = 0.0f;
     campfires_.clear();
+    const size_t dug = clip_.editColumns(), worked = trees_.ok ? trees_.workedCount() : 0;
+    clip_.clearEdits();
+    if (trees_.ok) trees_.forgetWork();
+    world_.clearLoose(physics_);   // every felled tree, stump, chunk and loose body -- falling or lying
+    drops_.clearAll();             // ...and every item on the ground
+    bees_.clearAll();              // ...and every bee, an angry swarm too (the hives send theirs out again, calm)
+    bees_.publish(world_, kBeeSlot0);
+    drops_.publish(world_);
+    if (physics_.available()) rebuildGroundPatch();
     tracer_.resetHistory();
     parrotNote_ = "a fresh start";
     parrotNoteAtMs_ = simMs_;
-    std::printf("v2: reset -- a fresh start at %.0f, %.0f, %02d:%02d%c", double(clip_.originX + player_.pos.x),
-                double(clip_.originZ + player_.pos.z), int(opt_.timeOfDay * 24.0f), int(opt_.timeOfDay * 1440.0f) % 60, 10);
+    std::printf("v2: reset -- a fresh start at %.0f, %.0f, %02d:%02d (%zu dug columns and %zu worked plants undone)%c",
+                double(clip_.originX + player_.pos.x), double(clip_.originZ + player_.pos.z), int(opt_.timeOfDay * 24.0f),
+                int(opt_.timeOfDay * 1440.0f) % 60, dug, worked, 10);
     std::fflush(stdout);
 }
 

@@ -39,6 +39,16 @@ inline float crepuscular(float h) { return 0.3f + 0.7f * std::fmax(bump(h, 6.5f,
 inline float chorus(float h) { return std::fmax(0.08f, std::fmax(1.0f * bump(h, 6.0f, 3.0f), 0.55f * bump(h, 13.0f, 12.0f))); }
 // how much of the night it is, 0 day .. 1 deep night
 inline float night(float h) { return std::fmin(1.0f, std::fmax(0.0f, 1.0f - diurnal(h)) / 0.75f); }
+// ...AND STRICTLY AFTER DARK (user 2026-10-21: "only have the owl sounds play at night, not during day"): night() above is
+// soft -- 0.35 still at 08:30, 0 only near noon -- so an owl hooted through the morning. dark() is 0 from 06:00 to 19:30,
+// 1 from 20:30 to 05:00, eased across the hour of dusk and of dawn between
+inline float dark(float h) {
+    h = std::fmod(std::fmod(h, 24.0f) + 24.0f, 24.0f);
+    if (h >= 20.5f || h < 5.0f) return 1.0f;
+    if (h >= 19.5f) return h - 19.5f;    // dusk, 19:30 -> 20:30
+    if (h < 6.0f) return 6.0f - h;       // dawn, 05:00 -> 06:00
+    return 0.0f;
+}
 
 }  // namespace lifeclock
 }  // namespace v2

@@ -205,8 +205,8 @@
     bool freshEachLaunch() const { return !opt_.playerBuild && !std::getenv("V2_LOAD_SAVES"); }
     // [\] = A FIRST BOOT, WITHOUT THE BOOT (user 2026-10-21: "make the \ key reset the game as if the player first booted
     // up the game ... spawn in its starting position, all of the discoveries reset ... starts at the start time" ->
-    // "only apply this to run.bat"): run.bat only -- the plain engine\build exe (not V2_LIVE, developer.bat's build-live)
-    // and not the players' build. See player/app_actions.cpp.
+    // "only apply this to run.bat"; later the same day, with the digs and felled trees: "only apply this to developer and
+    // run.bat"): run.bat and developer.bat, never the players' build. See player/app_actions.cpp.
     void resetToFirstBoot();
     // ...BUT A LAUNCH PICKS UP WHERE YOU LEFT OFF (user 2026-10-10: "when I start the game
     // make sure the game remembers the last position it was at"): the feet's WORLD position,

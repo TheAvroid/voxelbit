@@ -2048,10 +2048,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (bs.riding) {
             bs.airborne = false;
             const float th = rideHeading();
-            playerBody_.publish(world_, dt, player_.pos + Vec3(0.0f, rideSeatM(), 0.0f), Vec3(std::sin(th), 0.0f, std::cos(th)),
-                                bs, true);
+            // (on the saddle as the horse stands, and gliding onto it -- rideShift_, the eye's own)
+            playerBody_.publish(world_, dt, player_.pos + Vec3(0.0f, rideSeatM() + player_.stepLag(), 0.0f) + rideShift_,
+                                Vec3(std::sin(th), 0.0f, std::cos(th)), bs, true);
         } else
-        playerBody_.publish(world_, dt, player_.pos, forward(), bs, true); gLifeProf.mark("body");
+        playerBody_.publish(world_, dt, player_.pos + rideShift_, forward(), bs, true); gLifeProf.mark("body");   // (+ the glide down off a horse)
     }
     // ...and the eagles wheeling over the birch (ai/eagles.h)
     const bool eaglesFlush = (!arcadeLife || streamLife) && eagles_.ready();

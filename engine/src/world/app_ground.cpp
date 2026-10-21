@@ -294,7 +294,11 @@ auto ForestApp::walkWorldWithLife() -> WalkWorld {
             const float dx = mid.x - player_.pos.x, dz = mid.z - player_.pos.z;
             if (dx * dx + dz * dz > 8.0f * 8.0f) continue;
             // (an ant, a ladybug: stepped on, not walked into)
-            if (std::max(half.x, std::max(half.y, half.z)) < 0.15f) continue;
+            // ...AND EVERY SMALL ANIMAL (user 2026-10-21: "dont let the player collide with the smaller animals/life"):
+            // under kLifeWallMinTallM drawn -- a rabbit, a hen, a fox, a raccoon, a frog -- you walk through; the deer,
+            // elk, horses, bears and moose stay walls
+            static constexpr float kLifeWallMinTallM = 1.0f;
+            if (2.0f * half.y < kLifeWallMinTallM) continue;
             // (the horse you are riding: you are on it, not in it)
             if (bunnies_.ridden() >= 0 && s == kMarchSlot0 + bunnies_.ridden()) continue;
             // (one you are already in stays a wall: the walk lets you step OUT of it, by depth -- Player::moveAxis --

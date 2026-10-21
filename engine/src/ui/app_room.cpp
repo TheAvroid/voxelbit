@@ -2247,66 +2247,88 @@ void ForestApp::tickWild() {
         return v;
     };
     auto unit = [](uint64_t v, int shift) { return float((v >> shift) & 0xFFFFu) / 65535.0f; };
-    // ...THE FAR ONES GO (past kWildR + 15 m, so one at the rim is not born and dropped as you sway on the spot)
-    bool changed = false;
-    std::unordered_set<uint64_t> present;
-    for (size_t i = 0; i < crops_.size();) {
-        const Crop &c = crops_[i];
-        if (c.wild && std::hypot(c.wx - ex, c.wz - ez) > double(kWildR) + 15.0) {
-            crops_.erase(crops_.begin() + std::ptrdiff_t(i));
-            changed = true;
-            continue;
-        }
-        if (c.wild) present.insert(c.key);
-        ++i;
-    }
-    int wildN = int(present.size());
-    // ...AND THE NEAR ONES COME: every patch cell within kWildR
+    // WHICH PLANTS STAND: every patch cell within kWildR, NEAREST FIRST, until kWildCap -- the ones already standing
+    // keep their place without being asked again; the rest are tested where they would grow. Then what is not wanted
+    // goes (past the reach, or given way to a nearer patch) and what is wanted and missing comes
     const int64_t gx0 = int64_t(std::floor((ex - kWildR) / kWildCellM)), gx1 = int64_t(std::floor((ex + kWildR) / kWildCellM));
     const int64_t gz0 = int64_t(std::floor((ez - kWildR) / kWildCellM)), gz1 = int64_t(std::floor((ez + kWildR) / kWildCellM));
-    std::vector<Solid> block;
-    for (int64_t gz = gz0; gz <= gz1 && wildN < kWildCap; ++gz)
-        for (int64_t gx = gx0; gx <= gx1 && wildN < kWildCap; ++gx) {
+    struct Cell { double d, cx, cz; uint64_t h; };
+    std::vector<Cell> cells;
+    for (int64_t gz = gz0; gz <= gz1; ++gz)
+        for (int64_t gx = gx0; gx <= gx1; ++gx) {
             const uint64_t cell = mix((uint64_t(uint32_t(int32_t(gx))) << 32) ^ uint64_t(uint32_t(int32_t(gz))) ^ 0x57EA7F1E1Du);
             if (unit(cell, 0) >= kWildChance) continue;
             const double cx = (double(gx) + 0.15 + 0.7 * unit(cell, 16)) * kWildCellM;
             const double cz = (double(gz) + 0.15 + 0.7 * unit(cell, 32)) * kWildCellM;
-            if (std::hypot(cx - ex, cz - ez) > double(kWildR)) continue;
-            const int n = 3 + int((cell >> 48) % 12u);              // 3..14 plants
-            const float spread = 0.8f + 0.22f * float(n);           // its radius, metres: a bigger patch spreads wider
-            // (what stands there already: the trunks and the boulders a plant must not grow inside)
-            block.clear();
-            trees_.trunksNear(cx, cz, spread + 1.5f, ox, oz, clip_.datumY, &block);
-            trees_.rocksNear(cx, cz, spread + 1.5f, ox, oz, clip_.datumY, &block);
-            for (int i = 0; i < n && wildN < kWildCap && int(crops_.size()) < kCropSlots; ++i) {
-                const uint64_t key = (cell & ~uint64_t(0xF)) | uint64_t(i);
-                if (present.count(key) || wildTaken_.count(key)) continue;
-                const uint64_t ph = mix(cell + uint64_t(i) * 0x9E3779B97F4A7C15ull);
-                const float a = 6.2831853f * unit(ph, 0), r = spread * std::sqrt(unit(ph, 16));   // (even over the disc)
-                const double wx = cx + double(std::cos(a) * r), wz = cz + double(std::sin(a) * r);
-                const float lx = float(wx - ox), lz = float(wz - oz);
-                // DRY, NOT A BEACH, LEVEL (no more than 35 cm over a metre's reach), CLEAR OF WOOD AND STONE
-                if (lifeWet(lx, lz) || lifeSand(lx, lz)) continue;
-                const float g = lifeGroundM(lx, lz);
-                const float sl = std::max(std::max(std::fabs(lifeGroundM(lx + 0.5f, lz) - g), std::fabs(lifeGroundM(lx - 0.5f, lz) - g)),
-                                          std::max(std::fabs(lifeGroundM(lx, lz + 0.5f) - g), std::fabs(lifeGroundM(lx, lz - 0.5f) - g)));
-                if (sl > 0.35f) continue;
-                bool inside = false;
-                for (const Solid &so : block) {
-                    const float dx = so.cx - lx, dz = so.cz - lz, rr = std::max(so.hx, so.hz) + 0.3f;
-                    if (dx * dx + dz * dz < rr * rr) { inside = true; break; }
-                }
-                if (inside) continue;
-                Crop c;
-                c.wx = wx, c.wz = wz, c.y = g;
-                c.model = int((ph >> 40) % uint64_t(kCropModels)), c.turn = int((ph >> 44) & 3u);
-                c.wild = true, c.key = key;
-                crops_.push_back(c);
-                present.insert(key);
-                ++wildN;
-                changed = true;
-            }
+            const double d = std::hypot(cx - ex, cz - ez);
+            if (d <= double(kWildR) + 15.0) cells.push_back({d, cx, cz, cell});   // (+15: see the rim, below)
         }
+    std::sort(cells.begin(), cells.end(), [](const Cell &p, const Cell &q) { return p.d < q.d; });
+    std::unordered_set<uint64_t> standing;   // the wild plants up now
+    for (const Crop &c : crops_)
+        if (c.wild) standing.insert(c.key);
+    const int ownN = int(crops_.size()) - int(standing.size());   // (your own beds keep their slots)
+    std::unordered_set<uint64_t> want;
+    std::vector<Crop> fresh;
+    std::vector<Solid> block;
+    for (const Cell &ce : cells) {
+        if (int(want.size()) >= kWildCap || int(want.size()) + ownN >= kCropSlots) break;
+        const uint64_t cell = ce.h;
+        const double cx = ce.cx, cz = ce.cz;
+        const int n = 3 + int((cell >> 48) % 12u);              // 3..14 plants
+        const float spread = 0.8f + 0.22f * float(n);           // its radius, metres: a bigger patch spreads wider
+        bool asked = false;
+        for (int i = 0; i < n && int(want.size()) < kWildCap && int(want.size()) + ownN < kCropSlots; ++i) {
+            const uint64_t key = (cell & ~uint64_t(0xF)) | uint64_t(i);
+            if (wildTaken_.count(key)) continue;
+            if (standing.count(key)) {   // (it grew here before: it stands)
+                want.insert(key);
+                continue;
+            }
+            // THE RIM: past kWildR one that stands stays (to kWildR + 15 m), none is born -- so a patch at the edge is not
+            // born and dropped as you sway on the spot
+            if (ce.d > double(kWildR)) continue;
+            if (!asked) {   // (what stands there already: the trunks and the boulders a plant must not grow inside)
+                asked = true;
+                block.clear();
+                trees_.trunksNear(cx, cz, spread + 1.5f, ox, oz, clip_.datumY, &block);
+                trees_.rocksNear(cx, cz, spread + 1.5f, ox, oz, clip_.datumY, &block);
+            }
+            const uint64_t ph = mix(cell + uint64_t(i) * 0x9E3779B97F4A7C15ull);
+            const float a = 6.2831853f * unit(ph, 0), r = spread * std::sqrt(unit(ph, 16));   // (even over the disc)
+            const double wx = cx + double(std::cos(a) * r), wz = cz + double(std::sin(a) * r);
+            const float lx = float(wx - ox), lz = float(wz - oz);
+            // DRY, NOT A BEACH, LEVEL (no more than 35 cm over a metre's reach), CLEAR OF WOOD AND STONE
+            if (lifeWet(lx, lz) || lifeSand(lx, lz)) continue;
+            const float g = lifeGroundM(lx, lz);
+            const float sl = std::max(std::max(std::fabs(lifeGroundM(lx + 0.5f, lz) - g), std::fabs(lifeGroundM(lx - 0.5f, lz) - g)),
+                                      std::max(std::fabs(lifeGroundM(lx, lz + 0.5f) - g), std::fabs(lifeGroundM(lx, lz - 0.5f) - g)));
+            if (sl > 0.35f) continue;
+            bool inside = false;
+            for (const Solid &so : block) {
+                const float dx = so.cx - lx, dz = so.cz - lz, rr = std::max(so.hx, so.hz) + 0.3f;
+                if (dx * dx + dz * dz < rr * rr) { inside = true; break; }
+            }
+            if (inside) continue;
+            Crop c;
+            c.wx = wx, c.wz = wz, c.y = g;
+            c.model = int((ph >> 40) % uint64_t(kCropModels)), c.turn = int((ph >> 44) & 3u);
+            c.wild = true, c.key = key;
+            fresh.push_back(c);
+            want.insert(key);
+        }
+    }
+    bool changed = false;
+    for (size_t i = 0; i < crops_.size();) {
+        if (crops_[i].wild && !want.count(crops_[i].key)) {
+            crops_.erase(crops_.begin() + std::ptrdiff_t(i));
+            changed = true;
+            continue;
+        }
+        ++i;
+    }
+    for (const Crop &c : fresh) crops_.push_back(c), changed = true;
+    const int wildN = int(want.size());
     if (changed) {
         cropDirty_ = true;
         static double saidMs = -1e18;
@@ -2669,9 +2691,14 @@ bool ForestApp::pickCarrot() {
     // like it currently is"): it was tossed up 1.6 m/s from 40 cm over where it stood, fell back under gravity and was
     // then snatched to you. Now it is taken as a picked fruit is (Drops::grabFrom): from where it stood, its own middle,
     // straight onto the pickup's eased curve to your chest -- no jump, no fall, no snatch.
+    // ...AND NOW IT RISES AND WAITS (user 2026-10-21: "when the person left clicks, it currently just picks up the item
+    // and goes straight to the inventory. I just want the carrot to levitate above the ground when the person left clicks
+    // it. then the player can pick it up (absorb it)"): Drops::liftOut -- eased up out of the ground onto a dropped
+    // item's hover over where it stood, then absorbed as any floating drop is, once you are within kPickupM
     if (tool >= 0) {
         const Tool &t = held_.tool(tool);
-        if (!t.models.empty()) drops_.grabFrom(tool, t.models[0], t.sx, t.sy, t.sz, at + Vec3(0.0f, 0.5f * float(t.sy) * VOXEL_M, 0.0f));
+        if (!t.models.empty())
+            drops_.liftOut(tool, t.models[0], t.sx, t.sy, t.sz, at + Vec3(0.0f, 0.5f * float(t.sy) * VOXEL_M, 0.0f), at.y);
     }
     toolSfx_.uiHover();
     std::printf("v2: pulled up %s at (%.1f, %.1f, %.1f)%c", veg == TreeStream::kVegOnion ? "an onion" : "a carrot", at.x, at.y,
@@ -2882,14 +2909,16 @@ static const Craftable kCraftables[] = {
     //  -> "make the stone cost just 1 kb. make the wood cost 100 kb") -> "make it cost 100 stone bits and keep the wood the same"
     //  -> 2026-10-18: "make the stone tools cost 50kb of wood not 100"
     //  -> 2026-10-19: "make the stone tools cost 25kb of wood instead of 50kb" -> same day: "restore the wood prices for
-    //  the tools made recently" -- back to 50 kb
-    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
-    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
-    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
-    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {100u, 50000u, 0u}},
+    //  the tools made recently" -- back to 50 kb -> 2026-10-21: "make it cost 25kb of wood to get a stone tool. any recipe
+    //  that costs 50kb of wood, make it 25kb" -- 25 kb (the bow's 50 kb too)
+    //  -> same day: "make stone cost 250 bits ... to make a stone tool" -- 250 stone bits (was 100)
+    {"stone pick", "stone pick", {kVkStone, kVkWood, -1}, {250u, 25000u, 0u}},
+    {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {250u, 25000u, 0u}},
+    {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {250u, 25000u, 0u}},
+    {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {250u, 25000u, 0u}},
     // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12) -> the string 500 bits, the wood kept at 1 kb (user
     // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
-    {"bow", "bow", {kVkWood, kVkString, -1}, {50000u, 250u, 0u}},   // 50 kb of wood (user 2026-10-18: "make the bow take 50 kb wood"); 250 string bits (user 2026-10-19: "make the string cost 250 string bits")
+    {"bow", "bow", {kVkWood, kVkString, -1}, {25000u, 250u, 0u}},   // 25 kb of wood (user 2026-10-21: every 50 kb of wood -> 25 kb; was 50 kb, user 2026-10-18); 250 string bits (user 2026-10-19: "make the string cost 250 string bits")
     {"steak", "steak", {kVkMeat, -1, -1}, {500u, 0u, 0u}},   // 500 bits of meat (user 2026-10-18: "make steak cost 500 bits not 1000")
     // BREAD, OF WHEAT VOXELS (user 2026-10-17: "wheat voxels can be turned into bread on the e menu") -- 500 of them (user
     // 2026-10-17: "make the bread cost 500 bits"; was 200): a plant crumbles into ~80-90, so about two beds of three a loaf

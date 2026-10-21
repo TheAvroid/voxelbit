@@ -69,6 +69,12 @@ bool treeSnowHidden(uint instId, uint prim, float3 objO, float3 objD, float t, f
     return cover * 196608.0f <= float(treeSnowMoment(cell.x, cell.z, m - kSnow0));
 }
 
+// A TIE BETWEEN THE GROUND AND A MODEL GOES TO THE MODEL (user 2026-10-21, the rocks: "the shimmering is better but its
+// still happening. also it looks like these voxels between the rock and terrain are unaligned"): a boulder now stands
+// on the ground's own 10 cm grid (TreeStream::fill), so where the bare-earth lump inside it reaches its surface the
+// column's face and the boulder's are the SAME plane -- and two different walks (the columns' DDA, the triangles) put
+// it a hair apart either way, pixel by pixel. A model hit up to kGroundTieM behind the ground wins, every time.
+static const float kGroundTieM = 0.002f;
 Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 {
     Hit h;
@@ -137,7 +143,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         gWalkCamRay = true;
         groundFirst = traceGround(o, d, ray.TMin, ray.TMax, groundConeCamera(), /*sheets=*/true, gfT, gfN, gfC, gfL,
                                   gClip5.x * groundConeCamera());
-        if (groundFirst) ray.TMax = gfT;
+        if (groundFirst) ray.TMax = gfT + kGroundTieM;   // (a model's face on the ground's own plane is the model's)
     }
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, ray);
@@ -215,8 +221,8 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // (UNDER A LAKE only 60 m: past that clear water has taken ~97% of the light, the deep
         // water's own in-scatter is the answer, and a walk to Tahoe's 500 m bed was the cost --
         // the perf pass 2026-10-11)
-        const float tGround = camRay ? min(tB, ray.TMax)
-                            : min(tB, wetStart ? (wetSharp ? 60.0f : 20.0f) : kBounceGroundM);
+        const float tGround = camRay ? min(tB - kGroundTieM, ray.TMax)   // (the ground must be NEARER than a model to win)
+                            : min(tB - kGroundTieM, wetStart ? (wetSharp ? 60.0f : 20.0f) : kBounceGroundM);
         // THE CAMERA'S BANDS TOO (2026-10-10, the Kebler gate: walking at the mountains its
         // walk was most of a 9 ms trace): a level serves a camera ray only while its column
         // is finer than gClip5.x of the pixel's footprint -- past that the next level out,

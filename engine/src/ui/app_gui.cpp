@@ -245,8 +245,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
         frameGenRow(cw, opt_.frameGen, opt_.frameGenPicked, opt_.frameGenGiven,   // ...and frame generation under it
                     sl_.hasFrameGeneration() ? sl_.maxGeneratedFrames() : 0);
         // ...AND THE EXACT TIME OF DAY (user 2026-10-20: "let me see the exact time on the y settings"): the day clock,
-        // to the second, live -- X + scroll runs it fast or back, a pause holds it
-        {
+        // to the second, live -- X + scroll runs it fast or back, a pause holds it. A developer's (the players' [Y] is the
+        // DLSS rows only -- user 2026-10-21: "double check that player.bat doesnt have any developer tooling")
+        if (!opt_.playerBuild) {
             const int s = int(clock_.tday * 86400.0f) % 86400;
             char tb[48];
             std::snprintf(tb, sizeof tb, "time %02d:%02d:%02d%s", s / 3600, s / 60 % 60, s % 60, clock_.paused ? " (paused)" : "");

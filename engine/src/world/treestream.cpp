@@ -269,12 +269,30 @@ int TreeStream::takeVeg(World &world, const Vec3 &eye, const Vec3 &dir, float re
             const float c = kC[sl.turn & 3u], sn = kS[sl.turn & 3u];
             const float sunk = float(kVegBuryRows[int(r.group) - (kFlowerGroup + kCarrotFlower)]) * VOXEL_M;   // (see vegPlanted)
             const Vec3 mid(sl.x + (c * hx + sn * hz), sl.y + sunk + 0.5f * (k.hM - sunk), sl.z + (-sn * hx + c * hz));
-            // the ray against a ball the leaves' size round the middle
-            const Vec3 o = mid - eye;
-            const float t = dot(o, dir);
-            if (t < 0.0f || t > reachM) continue;
-            const Vec3 q = o - dir * t;
-            if (dot(q, q) > 0.32f * 0.32f) continue;
+            // THE RAY AGAINST THE WHOLE PLANT (user 2026-10-21: "when IM CLEARLY clicking the carrot with the left mouse
+            // buttton, but its not registering ... the hit detection is inconsistent"): it was a 0.32 m ball round the
+            // plant's middle, so its leafy top, the root at the ground and a stalk swayed aside all missed. Now a box
+            // from the ground to the top of its leaves, as wide as its footprint (and never under kVegHitHalfM a side),
+            // with kVegHitPadM round it for the sway
+            static constexpr float kVegHitHalfM = 0.20f, kVegHitPadM = 0.08f;
+            const float bh = std::max(kVegHitHalfM, std::max(hx, hz)) + kVegHitPadM;
+            const Vec3 lo(mid.x - bh, sl.y + sunk - kVegHitPadM, mid.z - bh), hi(mid.x + bh, sl.y + k.hM + kVegHitPadM, mid.z + bh);
+            float t0 = 0.0f, t1 = reachM;
+            bool miss = false;
+            for (int ax = 0; ax < 3 && !miss; ++ax) {
+                const float o = ax == 0 ? eye.x : ax == 1 ? eye.y : eye.z, dd = ax == 0 ? dir.x : ax == 1 ? dir.y : dir.z;
+                const float a = ax == 0 ? lo.x : ax == 1 ? lo.y : lo.z, b = ax == 0 ? hi.x : ax == 1 ? hi.y : hi.z;
+                if (std::fabs(dd) < 1e-6f) {
+                    if (o < a || o > b) miss = true;
+                    continue;
+                }
+                float ta = (a - o) / dd, tb = (b - o) / dd;
+                if (ta > tb) std::swap(ta, tb);
+                t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+                if (t0 > t1) miss = true;
+            }
+            if (miss) continue;
+            const float t = t0;
             if (t < bestT)
                 bestT = t, best = s, bestAt = Vec3(mid.x, sl.y + sunk, mid.z), bestWx = r.x, bestWz = r.z,
                 bestVeg = int(r.group) - (kFlowerGroup + kCarrotFlower);
@@ -311,69 +329,56 @@ namespace {
 std::string gSpiderPath;   // enableWebs: the user's spider.vox
 
 // A SPIDER WEB, grown (one generation rule: this is the web's only grower). A .vox (z up) one voxel thick, in its
-// x (out from the bark) and z (up): a triangle of frame threads -- along the bark from the ground to the top, the
-// BRIDGE from the bark's top down to the anchor on the ground kWebW out, and the lower frame from the bark at kWebLow
-// to the same anchor -- so it hangs from the trunk and the ground and nothing else. In it the orb, at the triangle's
-// incentre: kWebSpokes spokes from a free zone round the hub out to the frame, and two rings. 10 cm voxels, so a web
-// you can read is a big one (3 m out, 3.4 m up): the spokes and rings are one voxel each (Bresenham, midpoint circle)
-// or they merged into a felt. Palette entry 1 is the silk -- the string voxel's own cream (kVoxKindRgb[kVkString]). The
-// spider is NOT in it: it walks the threads as its own two models (spiderPart, ForestApp::tickSpiders); hubU/V its rest.
-// Prototyped in scratch (web4.py) at 30 x 34, rings 0.42 / 0.78 of the incircle: ~200 silk voxels.
-constexpr int kWebW = 30, kWebH = 34, kWebLow = 3, kWebSpokes = 8;
+// x (out from the bark) and z (up): AN ORB (user 2026-10-21: "instead of making the spider webs a triangle ... make the
+// spider web circular on trees ... make the web 50% smaller" -- the triangle hung from bark and ground, 3 x 3.4 m, is
+// gone): a frame ring kWebD across (1.7 m) touching the bark at its middle, two guy threads from the ring out to the
+// bark above and below that, kWebSpokes spokes from a free zone round the hub out to the ring, and one ring inside.
+// One voxel each (Bresenham, midpoint circles) or they merge into a felt. Palette entry 1 is the silk -- the string
+// voxel's own cream (kVoxKindRgb[kVkString]). The spider is NOT in it: it walks the threads as its own two models
+// (spiderPart, ForestApp::tickSpiders); hubU/V its rest, the orb's middle.
+constexpr int kWebD = 17, kWebSpokes = 8;
 VoxModel webModel(int *silk, int *hubU, int *hubV) {
     VoxModel vm;
-    vm.sx = kWebW, vm.sy = 1, vm.sz = kWebH;
-    vm.m.assign(size_t(kWebW) * size_t(kWebH), 0);
+    vm.sx = kWebD, vm.sy = 1, vm.sz = kWebD;
+    vm.m.assign(size_t(kWebD) * size_t(kWebD), 0);
     vm.pal[0] = {kVoxKindRgb[kVkString][0], kVoxKindRgb[kVkString][1], kVoxKindRgb[kVkString][2], 255};
-    auto put = [&](int x, int z, uint8_t e) {
-        if (x < 0 || z < 0 || x >= kWebW || z >= kWebH) return;
-        uint8_t &v = vm.m[size_t(x) + size_t(z) * size_t(kWebW)];
-        if (v == 0) v = e;
+    auto put = [&](int x, int z) {
+        if (x < 0 || z < 0 || x >= kWebD || z >= kWebD) return;
+        vm.m[size_t(x) + size_t(z) * size_t(kWebD)] = 1;
     };
     auto line = [&](int x0, int z0, int x1, int z1) {
         const int dx = std::abs(x1 - x0), dz = -std::abs(z1 - z0), sx = x0 < x1 ? 1 : -1, sz = z0 < z1 ? 1 : -1;
         int e = dx + dz;
         for (;;) {
-            put(x0, z0, 1);
+            put(x0, z0);
             if (x0 == x1 && z0 == z1) return;
             const int e2 = 2 * e;
             if (e2 >= dz) e += dz, x0 += sx;
             if (e2 <= dx) e += dx, z0 += sz;
         }
     };
-    const int top = kWebH - 1, ax = kWebW - 1;
-    line(0, 0, 0, top);           // along the bark
-    line(0, top, ax, 0);          // the bridge, to the ground anchor
-    line(0, kWebLow, ax, 0);      // the lower frame, to the same anchor
-    // the triangle (0, low) (0, top) (ax, 0): its incentre and inradius
-    const double Ax = 0, Az = kWebLow, Bx = 0, Bz = top, Cx = ax, Cz = 0;
-    const double a = std::hypot(Bx - Cx, Bz - Cz), b = std::hypot(Ax - Cx, Az - Cz), c = std::hypot(Ax - Bx, Az - Bz);
-    const double cx = (a * Ax + b * Bx + c * Cx) / (a + b + c), cz = (a * Az + b * Bz + c * Cz) / (a + b + c);
-    const double rin = 0.5 * std::fabs((Bx - Ax) * (Cz - Az) - (Cx - Ax) * (Bz - Az)) / (0.5 * (a + b + c));
-    auto inside = [&](int x, int z) {
-        const double f = 1.0 - double(x) / double(ax);
-        return x > 0 && double(z) > kWebLow * f && double(z) < top * f;
-    };
-    constexpr double kFree = 1.5;   // the hub's free zone, voxels
-    for (int k = 0; k < kWebSpokes; ++k) {
-        const double ang = 6.283185307 * double(k) / kWebSpokes + 0.25;
-        double r = kFree;
-        while (r < 200.0 && inside(int(std::lround(cx + r * std::cos(ang))), int(std::lround(cz + r * std::sin(ang))))) r += 0.25;
-        line(int(std::lround(cx + kFree * std::cos(ang))), int(std::lround(cz + kFree * std::sin(ang))),
-             int(std::lround(cx + r * std::cos(ang))), int(std::lround(cz + r * std::sin(ang))));
-    }
-    const int hx = int(std::lround(cx)), hz = int(std::lround(cz));
-    for (const double f : {0.42, 0.78}) {   // midpoint circles, clipped to the frame
-        int x = int(std::lround(f * rin)), z = 0, e = 1 - x;
+    auto circle = [&](int cx, int cz, int r) {   // midpoint
+        int x = r, z = 0, e = 1 - x;
         while (x >= z) {
             const int px[8] = {x, z, -z, -x, -x, -z, z, x}, pz[8] = {z, x, x, z, -z, -x, -x, -z};
-            for (int q = 0; q < 8; ++q)
-                if (inside(hx + px[q], hz + pz[q])) put(hx + px[q], hz + pz[q], 1);
+            for (int q = 0; q < 8; ++q) put(cx + px[q], cz + pz[q]);
             ++z;
             if (e < 0) e += 2 * z + 1;
             else --x, e += 2 * (z - x) + 1;
         }
+    };
+    const int R = kWebD / 2, hx = R, hz = R;   // the hub, the orb's middle; the ring meets the bark (x 0) there
+    circle(hx, hz, R);
+    // the guy threads: from the ring's upper and lower left out to the bark, so it hangs from the wood along an edge
+    line(int(std::lround(hx - R * 0.7071)), int(std::lround(hz + R * 0.7071)), 0, hz + R - 1);
+    line(int(std::lround(hx - R * 0.7071)), int(std::lround(hz - R * 0.7071)), 0, hz - R + 1);
+    constexpr double kFree = 1.5;   // the hub's free zone, voxels
+    for (int k = 0; k < kWebSpokes; ++k) {
+        const double ang = 6.283185307 * double(k) / kWebSpokes + 0.2;
+        line(int(std::lround(hx + kFree * std::cos(ang))), int(std::lround(hz + kFree * std::sin(ang))),
+             int(std::lround(hx + R * std::cos(ang))), int(std::lround(hz + R * std::sin(ang))));
     }
+    circle(hx, hz, int(std::lround(0.55 * R)));   // ONE ring inside (two at 17 voxels ran together into a felt)
     int n = 0;
     for (const uint8_t v : vm.m) n += v == 1;
     if (silk) *silk = n;
@@ -502,23 +507,39 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
             out.push_back(r);
         }
     }
-    // ...AND THE SPIDER WEBS (see enableWebs): one tree in kWebTreeN of kWebMinH or more, conifer or aspen; its tree's
-    // index in r.r (fill hangs it on that tree's bark, and hides it while the tree is not there). Never on the lake,
-    // never in the peaks' snow.
-    if (webKind_ >= 0)
-        for (size_t ti = 0; ti < trees.size(); ++ti) {
-            const Rec &t = trees[ti];
-            if ((t.group != kConifer && t.group != kAspen) || t.h < kWebMinH) continue;
-            const uint32_t h = flHash(int(std::lround(t.x * 10.0f)), int(std::lround(t.z * 10.0f)), 0x5B1Du);
-            if (h % uint32_t(kWebTreeN) != 0u) continue;
-            if ((v.cover(t.x, t.z) >> 4) == 5 || ground.peakSnowAt(v, t.x, t.z) >= 0.05f) continue;
+    // ...AND THE SPIDER WEBS (see enableWebs) -- ON ANY TREE OR BUSH (user 2026-10-21: "these web can go on any tree and
+    // bush. keep them at the same rarity as they are now"): one tree in kWebTreeN, one bush in kWebBushN -- tuned so as
+    // many stand as when only one 12 m+ conifer or aspen in 80 held one (V2_WEB_COUNT prints both counts). The host's
+    // index in r.r, its layer in r.h (0 a tree, 1 a bush): fill hangs it on that plant, and hides it while it is not
+    // there. Never on the lake, never in the peaks' snow.
+    if (webKind_ >= 0) {
+        static const bool kCount = std::getenv("V2_WEB_COUNT") != nullptr;
+        static long nOld = 0, nNew = 0, nRegions = 0;
+        auto host = [&](const Rec &t, int n, uint32_t salt, float layer, size_t ti) {
+            const uint32_t h = flHash(int(std::lround(t.x * 10.0f)), int(std::lround(t.z * 10.0f)), salt);
+            if (h % uint32_t(n) != 0u) return;
+            if ((v.cover(t.x, t.z) >> 4) == 5 || ground.peakSnowAt(v, t.x, t.z) >= 0.05f) return;
             Rec r;
-            r.x = t.x, r.z = t.z, r.h = 0.0f;
+            r.x = t.x, r.z = t.z, r.h = layer;
             r.r = float(ti);
             r.group = kWebGroup;
-            r.sp = uint8_t(h >> 24);   // which bare side it takes, when two are as good (fill)
+            r.sp = uint8_t(h >> 24);   // its own pick of height and side (fill)
             out.push_back(r);
+            ++nNew;
+        };
+        for (size_t ti = 0; ti < trees.size(); ++ti) {
+            const Rec &t = trees[ti];
+            if (kCount && (t.group == kConifer || t.group == kAspen) && t.h >= 12.0f &&
+                flHash(int(std::lround(t.x * 10.0f)), int(std::lround(t.z * 10.0f)), 0x5B1Du) % 80u == 0u)
+                ++nOld;   // (the old rule's pick, for the count only)
+            if (t.h < kWebMinTreeH) continue;
+            host(t, kWebTreeN, 0x5B1Du, 0.0f, ti);
         }
+        // (NO BUSHES -- user 2026-10-21, the same day: "only have the spider webs in the larger trees. avoid bushes and tiny
+        //  trees": fill still knows how to hang one on a bush, r.h 1, should they come back)
+        if (kCount && (++nRegions % 20) == 0)
+            std::printf("  webs     %ld regions: %ld webs by the old rule, %ld now%c", nRegions, nOld, nNew, 10);
+    }
     // ...AND v1.6's BEEHIVES (see enableHives): on the trunk's side, under the crown -- its height
     // in r.h (fill hangs it there), its tree's index in the region in r.r (hidden when that tree falls)
     int hiveKind = -1;
@@ -1077,6 +1098,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             kitSrc.push_back(sh[i]);
             kitKind.push_back(int(kinds_.size()));
             k.genKind = 3, k.genSlot = int(shrubVox_.size());   // regenVoxels: kept (a bush is bitten -- shrubsNear)
+            k.bark = barkOf(sh[i]);   // (a spider web's -- fill hangs one on a bush too, user 2026-10-21)
             addSnowStages(world, sh[i], k, int(kinds_.size()), "shrub " + std::to_string(i));
             shrubVox_.push_back(sh[i]);
             kinds_.push_back(k);
@@ -1101,6 +1123,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
                 kitSrc.push_back(ss[i]);
                 kitKind.push_back(int(kinds_.size()));
                 k.genKind = 3, k.genSlot = int(shrubVox_.size());   // regenVoxels: kept (shrubsNear)
+                k.bark = barkOf(ss[i]);   // (a spider web's -- see the chaparral's, above)
                 addSnowStages(world, ss[i], k, int(kinds_.size()), "sierra shrub " + std::to_string(i));
                 shrubVox_.push_back(ss[i]);
                 kinds_.push_back(k);
@@ -1312,8 +1335,8 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             webKind_ = int(kinds_.size());
             kitSrc.push_back(vm), kitKind.push_back(webKind_);   // ITS KIT: the frame still, the silk in pieces (cutKit's web)
             kinds_.push_back(k);
-            std::printf("  webs     one on a tree in %d (>= %.0f m), %d silk voxels each, the spider %s\n", kWebTreeN, double(kWebMinH),
-                        webSilk_, spiderBodyModel >= 0 ? "walking its threads" : "missing");
+            std::printf("  webs     orbs %d voxels across, on one tree in %d (>= %.0f m) and one bush in %d, %d silk voxels each, the spider %s\n",
+                        kWebD, kWebTreeN, double(kWebMinTreeH), kWebBushN, webSilk_, spiderBodyModel >= 0 ? "walking its threads" : "missing");
         }
     }
     r.phase = 8;
@@ -1550,8 +1573,14 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
             y = std::floor(y / ClipGround::kCell0) * ClipGround::kCell0 - float(kd.groundVox) * ClipGround::kCell0;
             const float hx = 0.5f * float(kd.sx) * VOXEL_M, hz = 0.5f * float(kd.sz) * VOXEL_M;
             const float c = kC[t.turn], s = kS[t.turn];
-            t.x = float(double(r.x) - ground.originX) - (c * hx + s * hz);
-            t.z = float(double(r.z) - ground.originZ) - (-s * hx + c * hz);
+            // ON THE GROUND'S OWN GRID (user 2026-10-21, a close-up: "it looks like these voxels between the rock and
+            // terrain are unaligned which is odd"): the corner was the lidar middle less half the model, anywhere --
+            // its voxels sat at a fraction of a voxel to the columns round them. Snapped to the 10 cm columns (the
+            // origin is on them, so local is too), as its height already is; a quarter turn keeps it on them. Where a
+            // face now meets a column's face exactly, the model wins the tie (kGroundTieM, TraceRadiance.slang)
+            const float cell = ClipGround::kCell0;
+            t.x = std::round((float(double(r.x) - ground.originX) - (c * hx + s * hz)) / cell) * cell;
+            t.z = std::round((float(double(r.z) - ground.originZ) - (-s * hx + c * hz)) / cell) * cell;
             t.y = ground.datumY + y;
             // ...ITS WORKED STATE: a boulder shot or struck before draws its own carved copy, or nothing once it
             // broke up (World::carveStreamTree / fellStreamTree, as the trees')
@@ -1672,59 +1701,77 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
                 }
             }
         }
-        // A SPIDER WEB hangs on its tree as a hive does (see enableWebs) -- and is gone while its tree is (the trees off,
-        // that one felled); a web carved to nothing is gone by its own worked state (below). Its bark edge goes one voxel into the trunk's barest side
-        // over its lowest 1.5 m (Kind::bark), its +x out from there, its anchor on the ground kWebW voxels out: the web
-        // stands on the lower of the tree's ground and the anchor's, so neither end of its threads is in the air. Where
-        // the ground falls more than 60 cm across it, or no side is bare wood, no web.
+        // A SPIDER WEB hangs ON ITS TREE OR BUSH (see enableWebs), and is gone while its plant is (the layer off, that
+        // one felled); a web carved to nothing is gone by its own worked state (below). ANYWHERE ON IT (user 2026-10-21:
+        // "put the web ON the tree in various locations. its not locked to one location like it is currently"): its own
+        // hash picks a height -- from 30 cm off the ground to 60% of a tree (6 m at most), anywhere up a bush -- and a
+        // side; the ring's edge goes one voxel into that side of the plant (Kind::bark) at the orb's middle row, its
+        // +x out from there. A side that is a bough there (a tree's reach past kWebBarkMaxM), or air, is passed over for
+        // the hash's next pick; none of a dozen fits, no web.
         if (layer == kMushL && r.group == kWebGroup) {
             bool placed = false;
-            const auto tr = lay_[kTreeL].regions.find(k);
-            if (shown_[kTreeL] && !treeGone(TreeId{idKey(k, 0), int32_t(r.r)}) &&
-                tr != lay_[kTreeL].regions.end() && int(r.r) >= 0 && size_t(r.r) < tr->second.size()) {
+            const bool onBush = r.h > 0.5f;
+            const int hostL = onBush ? kShrubL : kTreeL;
+            const auto tr = lay_[hostL].regions.find(k);
+            if (shown_[hostL] && !treeGone(TreeId{idKey(k, onBush ? kShrubIdBit : 0), int32_t(r.r)}) &&
+                tr != lay_[hostL].regions.end() && int(r.r) >= 0 && size_t(r.r) < tr->second.size()) {
                 const Rec &tre = tr->second[size_t(r.r)];
-                const Kind &tk = kinds_[size_t(kindFor(tre, kTreeL))];
-                float tg = 1e30f;   // the tree's ground, as the tree layer finds it (as the hive's, above)
-                const float tR = std::max(0.3f, std::clamp(0.012f * tk.hM, 0.08f, 0.6f));
+                const Kind &tk = kinds_[size_t(kindFor(tre, hostL))];
+                float tg = 1e30f;   // the plant's ground, as its layer finds it (as the hive's, above)
+                const float tR = onBush ? 0.3f : std::max(0.3f, std::clamp(0.012f * tk.hM, 0.08f, 0.6f));
                 for (int s8 = 0; s8 < 8; ++s8) {
                     const float ox = s8 < 4 ? ((s8 & 1) ? tR : -tR) : (s8 == 4 ? tR : s8 == 5 ? -tR : 0.0f);
                     const float oz = s8 < 4 ? ((s8 & 2) ? tR : -tR) : (s8 == 6 ? tR : s8 == 7 ? -tR : 0.0f);
                     tg = std::min(tg, std::round(v.heightM(tre.x + ox, tre.z + oz) / ClipGround::kCell0) * ClipGround::kCell0);
                 }
-                const int row0 = 5, row1 = row0 + 15;   // (the tree is planted 5 voxels deep: row 5 is its ground)
-                int side = -1;
-                float reach = 1e30f;
-                for (int d0 = 0; d0 < 4; ++d0) {
-                    const int d = (d0 + int(r.sp)) & 3;   // (a tie goes to the web's own pick)
-                    float m = -1e9f;
-                    bool wood = !tk.bark.empty();
-                    for (int row = row0; row <= row1 && wood; ++row) {
-                        if (size_t(row) >= tk.bark.size() || tk.bark[size_t(row)][d] < -1e8f) wood = false;
-                        else m = std::max(m, tk.bark[size_t(row)][d]);
+                const float foot = tg - 5.0f * VOXEL_M;   // (the plant is planted 5 voxels deep: row 5 is its ground)
+                const int half = kd.sy / 2;               // the orb's middle row, over its bottom
+                // IN THE FOLIAGE, NOT ON THE TRUNK (user 2026-10-21: "avoid having the spider webs on the trunks of trees. I
+                // want them more in the leaves/foilage of the trees"): a tree's web hangs off the end of a BOUGH -- a row
+                // whose wood reaches kWebLeafMinM..kWebLeafMaxM out (a bare trunk reads under kWebBarkMaxM), from 2 m up
+                // to 70% of the tree (9 m at most) -- its ring's edge a voxel into the needles there
+                const int rowLo = onBush ? 5 + 3 + half : 5 + int(2.0f / VOXEL_M);
+                const int rowHi = onBush ? int(tk.bark.size()) - 2
+                                         : std::min(int(tk.bark.size()) - 2, 5 + int(std::min(0.7f * tk.hM, 9.0f) / VOXEL_M));
+                // EVERY (row, side) IN RANGE THAT IS A BOUGH, and the web's own hash picks one of them (picking rows at
+                // random missed: a conifer's boughs come in whorls, and most rows between them read bare trunk)
+                std::vector<std::pair<int, int>> fits;
+                const bool tallEnough = onBush || tk.hM >= kWebMinTreeH;   // (a little tree drawn for a tall lidar crown: none)
+                for (int row = rowLo; tallEnough && row <= rowHi; ++row)
+                    for (int side = 0; side < 4; ++side) {
+                        if (size_t(row) >= tk.bark.size()) continue;
+                        const float reach = tk.bark[size_t(row)][side];
+                        if (reach < -1e8f) continue;   // (no wood at the middle there)
+                        if (onBush ? (reach < 0.0f || reach > 2.5f) : (reach < kWebLeafMinM || reach > kWebLeafMaxM)) continue;
+                        fits.push_back({row, side});
                     }
-                    if (wood && m < reach) reach = m, side = d;
-                }
-                if (side >= 0 && (tk.hM < kWebMinH || reach < kWebBarkMinM || reach > kWebBarkMaxM)) side = -1;   // (a little tree)
-                if (side >= 0) {
+                if (!fits.empty()) {
+                    const uint32_t hh = flHash(int(std::lround(tre.x * 10.0f)), int(std::lround(tre.z * 10.0f)), 0x0B1Bu + r.sp);
+                    const int row = fits[size_t(hh % uint32_t(fits.size()))].first, side = fits[size_t(hh % uint32_t(fits.size()))].second;
+                    const float reach = tk.bark[size_t(row)][side];
                     const int tt = int((uint32_t(std::lround(tre.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(tre.z * 10.0f))) >> 30);
                     const float mdx = side == 0 ? 1.0f : side == 1 ? -1.0f : 0.0f, mdz = side == 2 ? 1.0f : side == 3 ? -1.0f : 0.0f;
                     const float wdx = kC[tt] * mdx + kS[tt] * mdz, wdz = -kS[tt] * mdx + kC[tt] * mdz;   // (fill's corner turn)
-                    int turn = -1;   // the web's turn: its model +x, (c, -s), out from the bark
+                    int turn = -1;   // the web's turn: its model +x, (c, -s), out from the plant
                     for (int q = 0; q < 4; ++q)
                         if (std::fabs(kC[q] - wdx) < 0.5f && std::fabs(-kS[q] - wdz) < 0.5f) turn = q;
-                    const float out = std::max(0.0f, reach - VOXEL_M);   // its bark edge, a voxel into the wood
-                    const float across = float(kd.sx) * VOXEL_M;
-                    const float anc = out + across - 0.5f * VOXEL_M;     // the anchor's voxel, out from the trunk's middle
-                    const float ag = std::round(v.heightM(tre.x + wdx * anc, tre.z + wdz * anc) / ClipGround::kCell0) * ClipGround::kCell0;
-                    if (turn >= 0 && std::fabs(ag - tg) <= 0.6f) {
+                    if (turn >= 0) {
+                        const float out = std::max(0.0f, reach - VOXEL_M);   // the ring's edge, a voxel into the plant
+                        const float across = float(kd.sx) * VOXEL_M;
                         Rec &wr = lay_[kMushL].regions[k][size_t(i)];   // (r: websNear reads its middle)
                         wr.x = float(double(tre.x) + double(wdx * (out + 0.5f * across)));
                         wr.z = float(double(tre.z) + double(wdz * (out + 0.5f * across)));
-                        y = std::min(tg, ag) - VOXEL_M;
+                        y = foot + float(row - half) * VOXEL_M;
                         hiveTurn = turn;
                         placed = true;
                     }
                 }
+            }
+            {   // V2_WEB_COUNT: how many of the picks hang, and why the rest do not
+                static const bool kCount = std::getenv("V2_WEB_COUNT") != nullptr;
+                static long tried = 0, hung = 0;
+                ++tried, hung += placed ? 1 : 0;
+                if (kCount && (tried % 10) == 0) std::printf("  webs     fill: %ld of %ld picks hung%c", hung, tried, 10);
             }
             if (!placed) {
                 slots_[size_t(a.start + i)] = World::TreeSlot{};
@@ -2369,17 +2416,16 @@ void TreeStream::websNear(double wx, double wz, float radiusM, double originX, d
     (void)originX, (void)originZ;
 }
 
-// In the web's own frame -- u out from the bark edge, v up from its bottom, t through it -- the threads' triangle
-// (webModel: the bark edge, the bridge from its top to the ground anchor, the lower frame) grown by padM
+// In the web's own frame -- u out from the bark edge, v up from its bottom, t through it -- the orb's disc (webModel:
+// the frame ring, its middle the box's) grown by padM
 bool TreeStream::webHolds(const Web &w, const Vec3 &p, float padM) {
     static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
     const float c = kC[w.turn & 3], s = kS[w.turn & 3];
     const float rx = p.x - w.x, rz = p.z - w.z;
     const float u = rx * c - rz * s, t = rx * s + rz * c, v = p.y - w.y;   // (the model's +x is (c, -s), its +z (s, c))
-    if (t < -padM || t > w.d + padM || u < -padM || u > w.w + padM) return false;
-    const float f = 1.0f - std::clamp(u / std::max(w.w, 0.1f), 0.0f, 1.0f);
-    const float low = float(kWebLow) * VOXEL_M * f - padM, high = w.h * f + padM;
-    return v >= low && v <= high;
+    if (t < -padM || t > w.d + padM) return false;
+    const float du = u - 0.5f * w.w, dv = v - 0.5f * w.h, rr = 0.5f * std::max(w.w, w.h) + padM;
+    return du * du + dv * dv <= rr * rr;
 }
 
 // ONE BLOW (see breakWeb in treestream.h): its handle made, its voxels as a felled body that breaks at once, its slot
@@ -2471,7 +2517,7 @@ KitCut cutKit(const VoxModel &m, int maxPieces, bool plant = false, bool web = f
     if (web) zc = 0, coreR = -1.0;
     k.rule[0] = float(ax), k.rule[1] = float(ay), k.rule[2] = float(zc), k.rule[3] = float(coreR);
     auto inBase = [&](int x, int y, int z) {
-        if (web) return x <= 0 || (x >= sx - 2 && z <= 1);
+        if (web) return x <= 0;   // (the guy threads' ends on the bark -- the orb has no ground anchor)
         const double dx = x - ax, dy = y - ay;
         return z < zc || (coreR > 0.0 && dx * dx + dy * dy <= coreR * coreR);
     };
@@ -3733,6 +3779,13 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
         struct Cand { float d2; int64_t ci, cj; uint32_t v; };
         std::vector<Cand> cand;
         cand.reserve(size_t(kGrassSlots) * 2);
+        // NONE UNDER A BOULDER (user 2026-10-21: "THE GRASS Strands is rendering through the rock. prevent that from
+        // happening"): a column with a boulder standing over it (rockTopVox) grows no blade -- the blade stood on the
+        // ground inside the stone and its tip came out through the rock's skin. Asked per 4 m cell first (the rocks'
+        // own grid), so a column only looks up the stones where a cell holds one
+        const RockNear *rn = rockNear_.load(std::memory_order_acquire);
+        int64_t rockCell = INT64_MIN;
+        bool rockHere = false;
         for (int64_t cj = cj0; cj <= cj1; ++cj)
             for (int64_t ci = ci0; ci <= ci1; ++ci) {
                 const double dx = (double(ci) + 0.5) * c0 - ewx, dz = (double(cj) + 0.5) * c0 - ewz;
@@ -3748,6 +3801,12 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
                     continue;   // turned by the hoe (grassCut)
                 const uint32_t len = ClipGround::texelStrand(v);
                 if (len < 2u || len > 5u) continue;   // a blade (6, 7 were the strand flowers)
+                if (rn) {   // (under a boulder: see above)
+                    const double cwx = (double(ci) + 0.5) * c0, cwz = (double(cj) + 0.5) * c0;
+                    const int64_t ck = cellKey(int(std::floor(cwx / 4.0)), int(std::floor(cwz / 4.0)));
+                    if (ck != rockCell) rockCell = ck, rockHere = rn->grid.count(ck) != 0;
+                    if (rockHere && rockTopVox(cwx, cwz) != INT_MIN) continue;
+                }
                 cand.push_back({d2, ci, cj, v});
             }
         // nearest first, if the pool cannot hold them all -- the disc then ends where it fills
@@ -4875,6 +4934,35 @@ void TreeStream::regrowTree(World &world, int handle) {
     w.felled = false, w.plantS = -1.0, w.stage = -1, w.slot = -1;
 }
 
+void TreeStream::forgetWork() {
+    for (Worked &w : worked_) {   // (handles stay valid indices, dead -- as regrowTree leaves one)
+        w.id.i = -1;
+        w.felled = false, w.plantS = -1.0, w.stage = -1, w.slot = -1, w.model = -1;
+        w.hiveOff = false;
+        w.colTop.reset();
+        w.kit.clear();
+    }
+    workedOf_.clear();
+    pendingWork_.clear();
+    restoreSlots_.clear();
+    growing_.clear();
+    grassRestore(std::vector<uint64_t>(grassGone_.begin(), grassGone_.end()));
+    reedCut_.clear();
+    gCarrotPicked.clear();
+    // every region out (update's own way out, all at once) -- the next updates fill them again
+    for (Layer &L : lay_) {
+        for (const auto &kv : L.active) {
+            freeBlock(L, kv.second.start, kv.second.n);
+            pendDirty_.push_back({kv.second.start, kv.second.start + kv.second.n});
+        }
+        L.active.clear();
+    }
+    trunkGrid_.clear();
+    activeRegions = activeTrees = activeShrubs = activeFlowers = activeRocks = activeMushrooms = 0;
+    pendAll_ = true;
+    rockNearDirty_ = true;
+}
+
 void TreeStream::growTick(World &world) {
     static bool said = false;
     if (!said && !grow_.empty()) {
@@ -5088,7 +5176,9 @@ void TreeStream::fellStreamed(World &world, int handle) {
     if (s < 0 || size_t(s) >= slots_.size()) return;
     closeKitAt(world, s);
     // ...AND THE BEEHIVE HUNG ON IT goes with it, as v1.6's did (World's "hide the cones and hives") -- and its web
-    if (size_t(s) < slotTree_.size()) {
+    // (a TREE's only: a web or a bush felled has no hive -- and r.r is its host's index, which a web's own index could
+    //  have matched, taking another tree's hive or web with it)
+    if (size_t(s) < slotTree_.size() && (slotTree_[size_t(s)].k & (kRockIdBit | kShrubIdBit | kWebIdBit)) == 0) {
         const TreeId id = slotTree_[size_t(s)];
         const Layer &M = lay_[kMushL];
         const auto ai = M.active.find(regionOfId(id.k));
@@ -5097,7 +5187,21 @@ void TreeStream::fellStreamed(World &world, int handle) {
             for (int i = 0; i < ai->second.n && i < int(ri->second.size()); ++i) {
                 const Rec &r = ri->second[size_t(i)];
                 if ((r.group != kHiveGroup && r.group != kWebGroup) || int32_t(r.r) != id.i) continue;
+                if (r.group == kWebGroup && r.h > 0.5f) continue;   // (a web on a BUSH of that index: not this tree's)
                 const int hs = ai->second.start + i;
+                // ITS WEB COMES DOWN WITH IT (takeWebsDown): left drawn for the app to break as a blow does
+                if (r.group == kWebGroup && webKind_ >= 0 && slots_[size_t(hs)].model >= 0) {
+                    const Kind &kd = kinds_[size_t(webKind_)];
+                    const World::TreeSlot &sl = slots_[size_t(hs)];
+                    Web wd;
+                    wd.x = sl.x, wd.z = sl.z, wd.y = sl.y;
+                    wd.turn = uint8_t(sl.turn & 3u);
+                    wd.w = float(kd.sx) * VOXEL_M, wd.h = float(kd.sy) * VOXEL_M, wd.d = float(kd.sz) * VOXEL_M;
+                    wd.k = ai->first, wd.i = int32_t(i);
+                    wd.silk = webSilk_;
+                    websDown_.push_back(wd);
+                    continue;
+                }
                 slots_[size_t(hs)] = World::TreeSlot{};
                 world.setTreeBand(slots_, {{hs, hs + 1}}, false);
             }

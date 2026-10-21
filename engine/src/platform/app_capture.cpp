@@ -244,7 +244,12 @@ bool ForestApp::applyMouseLook() {
     const float sens = opt_.sensitivity / adsZoom();
     yaw_ = fmodf(yaw_ + rx * sens, 360.0f);
     if (yaw_ < 0.0f) yaw_ += 360.0f;
-    pitch_ = clampf(pitch_ + ry * sens, -89.0f, 89.0f);
+    // ...UPSIDE DOWN FACING YOURSELF (user 2026-10-21: "WHEN LOOKING up and down in third person when riding the horse,
+    // the mouse direction is inverted"): F5's front view sets the camera out along your look and turns it back at you
+    // (app_frame) -- so a look up put it overhead looking DOWN, and the view tilted against the mouse. Facing yourself
+    // the vertical is taken the other way, and the picture follows the hand
+    const float pitchSign = view_ == 2 ? -1.0f : 1.0f;
+    pitch_ = clampf(pitch_ + pitchSign * ry * sens, -89.0f, 89.0f);
     moving_ = true;
     return true;
 }
@@ -571,6 +576,9 @@ bool ForestApp::processInput(float dt) {
     holdInDome();   // the Kebler prototype's dome -- after every move, the scripted walk included
     tickButtons(dt);
     pos_ = player_.eyePosition();
+    // ON A HORSE: the eye on the saddle as the horse stands, and gliding on or off it (rideViewShift)
+    rideShift_ = rideViewShift(dt);
+    pos_ = pos_ + rideShift_;
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
@@ -868,12 +876,8 @@ bool ForestApp::processInput(float dt) {
         // A LEFT CLICK ON A CARROT PULLS IT UP (user 2026-10-20: "have it where when the player left clicks the carrot,
         // the player picks it up" -- "not right click"): on the press, before any swing -- and the press is that and
         // nothing else (swingArmed_, until the button comes up)
-        {
-            static bool carrotLmbWas = false;
-            const bool press = lmb && !carrotLmbWas && !opt_.swingHold && looking_ && !menuOpen_ && !craftOpen_;
-            carrotLmbWas = lmb;
-            if (press && pickCarrot()) swingArmed_ = false;
-        }
+        // ...NOW ON THE BLOW, NOT THE PRESS (user 2026-10-21: "let the player hit the carrot first, and then the carrot
+        // pops up"): the press swings as any other, and the impact lifts it -- see spentOnLife below
         const bool swinging = !gunInHand && !bulbInHand &&
             (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_ && !craftOpen_));   // (no swing over the showcase)
         // THE WIND-UP DOES THE FIRST BLOW'S HOMEWORK -- see
@@ -1230,7 +1234,10 @@ bool ForestApp::processInput(float dt) {
             // inferred from an empty struct, which is the mistake above in
             // one word.
             // (...or on a spider web in front of it -- strikeWeb: the blow tears it down, nothing else)
-            const bool spentOnLife = strikeLife() || strikeWeb();
+            // ...OR ON A CARROT OR AN ONION (user 2026-10-21: "let the player hit the carrot first, and then the carrot
+            // pops up. currently its instant and the player never swings its fist"): the blow lifts it out to hover
+            // (pickCarrot), on the impact frame, and nothing behind it is dug
+            const bool spentOnLife = strikeLife() || strikeWeb() || pickCarrot();
             if (spentOnLife) lastSwing_ = Swing{};
             // -- AND A CHUNK COMES OUT OF IT ------------------------------
             //

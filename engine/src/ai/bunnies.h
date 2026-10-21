@@ -4646,7 +4646,8 @@ class Bunnies {
     // clip by the pace -- standing under kRideWalkFrom, walking under kRideRunFrom, running above -- each played at
     // the rate its feet were animated for (speed_ / fleeSpeed_, from the bake's clips.json), so the hooves hold
     static constexpr float kRideWalkFrom = 0.3f, kRideRunFrom = 2.5f;
-    void rideTo(float x, float y, float z, float th, float speed, float dt) {
+    void rideTo(float x, float y, float z, float th, float speed, float dt,
+                const std::function<float(float, float)> *ground = nullptr) {
         if (ridden_ < 0 || ridden_ >= int(marchers_.size()) || !marchers_[size_t(ridden_)].live) {
             ridden_ = -1;
             return;
@@ -4661,6 +4662,16 @@ class Bunnies {
         s.sx = x, s.sz = z;   // (leashed where it is: the far-off recycle never comes for it)
         s.stuck = 0.0f, s.dying = -1.0f, s.flee = s.spooked = false, s.woundedUntil = 0.0f;
         s.spd = speed;
+        // ...LAID ALONG THE SLOPE AS IT GOES (user 2026-10-21: "theres a lack of consistency" -- the rider "sometimes" in
+        // the saddle): the step that pitches a big body to the ground under its front and back is skipped for the ridden
+        // one, so it kept the pitch it was mounted with wherever it was ridden. The same rule here, every frame
+        if (ground && *ground) {
+            const float sn = sinf(s.th), c = cosf(s.th), rf = marchHZ_[k] * 0.8f;
+            const float gF = (*ground)(s.x + sn * rf, s.z + c * rf), gB = (*ground)(s.x - sn * rf, s.z - c * rf);
+            const float wantP = clampf(atan2f(gF - gB, 2.0f * rf), -0.45f, 0.45f);
+            s.tiltP += (wantP - s.tiltP) * (1.0f - expf(-8.0f * dt));
+            s.tiltR = 0.0f;
+        }
         const auto wrap = [](float f, int n) { return n > 0 ? std::fmod(std::fmax(0.0f, f), float(n)) : 0.0f; };
         if (speed < kRideWalkFrom || march_[k].empty()) {
             const int n = int(clips_[k][kClipIdle].size());
@@ -4673,6 +4684,20 @@ class Bunnies {
             s.clip = kClipRun;
             s.cf = wrap(s.cf + dt * fleeFps_[k] * speed / std::fmax(0.05f, fleeSpeed_[k]), int(clips_[k][kClipRun].size()));
         }
+    }
+
+    // THE SADDLE AS THE HORSE STANDS (user 2026-10-21: "theres a lack of consistency"): `back` metres behind its middle
+    // and `up` over its feet, through its heading AND its pitch along the slope -- poseOf's matrix (H about the heading,
+    // the nose at local -z; Rx the pitch; no roll, a big body is held upright). A horse laid along a hill swings its back
+    // ~2.5 m up by up to 2.5 sin(0.45) = 1.1 m along its length: the rider is set on this point, not over the ground
+    bool riddenSeat(float back, float up, Vec3 *out) const {
+        if (ridden_ < 0 || ridden_ >= int(marchers_.size()) || !marchers_[size_t(ridden_)].live) return false;
+        const March &s = marchers_[size_t(ridden_)];
+        const float c = cosf(s.th + 3.14159265f), sn = sinf(s.th + 3.14159265f);
+        const float cp = cosf(s.tiltP), sp = sinf(s.tiltP);
+        const float ly = cp * up - sp * back, lz = sp * up + cp * back;
+        *out = Vec3(s.x + sn * lz, s.y + ly, s.z + c * lz);
+        return true;
     }
 
     int hearShot(const Vec3 &at, float radiusM) {

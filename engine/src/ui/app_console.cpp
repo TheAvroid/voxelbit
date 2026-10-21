@@ -250,6 +250,9 @@ std::string ForestApp::runCommand(std::string line) {
         // THE CARROT IN THE PINES (user 2026-10-20: "then let me /tp to it") -- see tickCarrot: 3 m south of it, facing
         // it and looking down onto it, so you arrive with it in front of you rather than standing in it
         // ...THE NEAREST ONE STANDING, now there are patches of them (TreeStream::nearestVeg) -- and /tp onion
+        // /tp spider (user 2026-10-21: "let me type /tp spider to go to the nearest web"): /webgo's -- stood 3 m off the
+        // nearest web's face, looking at its hub
+        if (arg == "spider" || arg == "spiders" || arg == "web" || arg == "webs") return runCommand("webgo 0 3");
         if (arg == "carrot" || arg == "carrots" || arg == "onion" || arg == "onions") {
             const bool onion = arg[0] == 'o';
             Vec3 c;
@@ -429,6 +432,9 @@ std::string ForestApp::runCommand(std::string line) {
     }
     // /ride -- onto the nearest horse within 30 m, or off the one you are on (a TEST door to rideClick's mount: a
     // headless run has no mouse to aim and press with)
+    // /pull (2026-10-21, a test's hand): the left click on a carrot or an onion -- the one under the crosshair, lifted out
+    // to hover (pickCarrot)
+    if (verb == "pull") return pickCarrot() ? std::string("pull: lifted out") : std::string("pull: no carrot or onion under the crosshair");
     if (verb == "ride") {
         if (bunnies_.ridden() >= 0) {
             dismountHorse();
@@ -1374,6 +1380,45 @@ std::string ForestApp::runCommand(std::string line) {
     }
     // /webgo [n] [m]: stand m (4) in front of the n'th nearest spider web (within 300 m), facing its hub (user 2026-10-13:
     // "add spider webs to the world"; TreeStream::enableWebs) -- a swing from there breaks it (ForestApp::strikeWeb)
+    // /webbreak (2026-10-21, a test's hand): the nearest web of websNear_ broken as a blow breaks it -- its spider falls
+    if (verb == "webbreak") {
+        if (websNear_.empty()) return "webbreak: no web near";
+        size_t best = 0;
+        float bd = 1e30f;
+        for (size_t q = 0; q < websNear_.size(); ++q) {
+            const float dx = websNear_[q].x - player_.pos.x, dz = websNear_[q].z - player_.pos.z;
+            if (dx * dx + dz * dz < bd) bd = dx * dx + dz * dz, best = q;
+        }
+        const size_t was = websNear_.size();
+        breakWebAt(best);
+        return websNear_.size() < was ? "webbreak: broke the nearest web" : "webbreak: it would not break";
+    }
+    // /webfell (2026-10-21, a test's hand): the tree nearest the nearest web, sawn through a metre up as /fellall saws --
+    // its web should come down with it (TreeStream::takeWebsDown) and its silk be string
+    if (verb == "webfell") {
+        if (!clip_.ok || websNear_.empty()) return "webfell: no web near";
+        const TreeStream::Web *wb = nullptr;
+        float bd = 1e30f;
+        for (const TreeStream::Web &w : websNear_) {
+            const float dx = w.x - player_.pos.x, dz = w.z - player_.pos.z;
+            if (dx * dx + dz * dz < bd) bd = dx * dx + dz * dz, wb = &w;
+        }
+        const float mx = wb->x + 0.5f * wb->w, mz = wb->z + 0.5f * wb->w;   // (about its middle -- the turn aside)
+        std::vector<Solid> trunks;
+        trees_.trunksNear(clip_.originX + mx, clip_.originZ + mz, 12.0f, clip_.originX, clip_.originZ, clip_.datumY, &trunks);
+        const Solid *best = nullptr;
+        bd = 1e30f;
+        for (const Solid &t : trunks) {
+            if (t.ownerChunk != World::kStreamTreeOwner) continue;
+            const float d = (t.cx - mx) * (t.cx - mx) + (t.cz - mz) * (t.cz - mz);
+            if (d < bd) bd = d, best = &t;
+        }
+        if (!best) return "webfell: no tree by the web";
+        const int y0 = 5 + 10;
+        const int cut = world_.sawStreamSolid(*best, y0, y0 + 2, 9);
+        const bool fell = cut > 0 && world_.fellTree(physics_, *best, Vec3{1.0f, 0.0f, 0.0f}, simMs_);
+        return std::string("webfell: the tree ") + (fell ? "FALLS" : "STANDS") + " (" + std::to_string(int(std::sqrt(bd))) + " m from the web)";
+    }
     if (verb == "webgo") {
         if (!clip_.ok) return "webgo: the streamed map only";
         int nth = 0;
@@ -1384,9 +1429,9 @@ std::string ForestApp::runCommand(std::string line) {
                         clip_.originZ, &wv);
         if (wv.empty()) return "webgo: no webs within 300 m (/world trees mushrooms?)";
         static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
-        auto hub = [&](const TreeStream::Web &w) {   // a third out, a third up, in its plane (about the orb's hub)
-            const float c = kC[w.turn & 3], s = kS[w.turn & 3], u = 0.3f * w.w, t = 0.5f * w.d;
-            return Vec3(w.x + c * u + s * t, w.y + 0.31f * w.h, w.z - s * u + c * t);
+        auto hub = [&](const TreeStream::Web &w) {   // the orb's middle, in its plane (webModel: the hub is the box's middle)
+            const float c = kC[w.turn & 3], s = kS[w.turn & 3], u = 0.5f * w.w, t = 0.5f * w.d;
+            return Vec3(w.x + c * u + s * t, w.y + 0.5f * w.h, w.z - s * u + c * t);
         };
         const Vec3 me = player_.pos;
         std::sort(wv.begin(), wv.end(), [&](const TreeStream::Web &a, const TreeStream::Web &b) {

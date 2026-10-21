@@ -631,8 +631,12 @@
     // leave past kWildR + 15 m. A harvested one stays gone for the session (wildTaken_). The vegetation-from-lidar rule
     // does not cover this: wheat is not in the survey, and the ask is a scatter.
     static constexpr double kWildCellM = 40.0;
-    static constexpr float kWildChance = 0.30f, kWildR = 70.0f;
-    static constexpr int kWildCap = 110;
+    // ...OUT TO kWildR 150 m, NEAREST FIRST (user 2026-10-21: "I saw the wheat appear right in front of me. expand its
+    // render distance to match the reeds"): it was 70 m, and the cells were taken corner to corner until kWildCap -- a
+    // patch beside you could wait for its turn while far ones held the cap. (~110 plants stand within 150 m: the cap
+    // and kCropSlots have room.)
+    static constexpr float kWildChance = 0.30f, kWildR = 150.0f;
+    static constexpr int kWildCap = 260;
     std::unordered_set<uint64_t> wildTaken_;
     double wildAtMs_ = -1e18, wildCx_ = 1e18, wildCz_ = 1e18;
     void tickWild();

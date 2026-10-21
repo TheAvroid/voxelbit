@@ -1546,22 +1546,39 @@ bool World::toppleShape(const std::vector<uint8_t> &v, int sx, int sy, int sz,
     return *ratio > kToppleRatio;
 }
 
-bool World::toppleShapeIx(const std::vector<uint32_t> &ix, int sx, int sz, float *ratio) {
+bool World::toppleShapeIx(const std::vector<uint32_t> &ix, int sx, int sz, float *ratio, const float *bole) {
     *ratio = 0.0f;
     if (ix.empty()) return false;
     const size_t plane = size_t(sx) * size_t(sz);
-    const int yLo = int(ix.front() / plane);
+    auto inBole = [&](uint32_t i, int y) {
+        if (!bole) return true;
+        const int r = int(i - size_t(y) * plane);
+        const float dx = float(r % sx) + 0.5f - bole[0], dz = float(r / sx) + 0.5f - bole[1];
+        return dx * dx + dz * dz <= bole[2];
+    };
+    // the foot: the lowest row -- of the bole's voxels, when there is a bole (else the lowest of all, as before)
+    int yLo = int(ix.front() / plane);
+    if (bole) {
+        int lo = INT_MAX;
+        for (const uint32_t i : ix) {
+            const int y = int(i / plane);
+            if (y < lo && inBole(i, y)) lo = y;
+        }
+        if (lo == INT_MAX) bole = nullptr;   // (no trunk in what falls: the old rule)
+        else yLo = lo;
+    }
     double sumY = 0.0;
     int x0 = sx, x1 = -1, z0 = sz, z1 = -1;
     for (const uint32_t i : ix) {
         const int y = int(i / plane);
         sumY += double(y) + 0.5;
-        if (y >= yLo + kToppleFootRows) continue;
+        if (y < yLo || y >= yLo + kToppleFootRows || !inBole(i, y)) continue;
         const int r = int(i - size_t(y) * plane);
         const int z = r / sx, x = r - z * sx;
         x0 = mini(x0, x); x1 = maxi(x1, x);
         z0 = mini(z0, z); z1 = maxi(z1, z);
     }
+    if (x1 < x0) return false;
     const float half = maxf(0.5f * VOXEL_M, 0.25f * float((x1 - x0 + 1) + (z1 - z0 + 1)) * VOXEL_M);
     const float comH = float(sumY / double(ix.size()) - double(yLo)) * VOXEL_M;
     *ratio = comH / half;
@@ -1868,7 +1885,27 @@ World::StreamFellJob World::computeStreamFell(StreamFellIn in) {
     const auto t2 = std::chrono::steady_clock::now();
     // ---- ...and as a collider: its WOOD (leaves hold nothing up), and the bole however thin
     const bool leafRule = j.woodLo <= j.woodHi;
-    j.topples = toppleShapeIx(j.fallIx, sx, sz, &j.toppleRatio);
+    // ...MEASURED ON THE TRUNK (user 2026-10-21: "this tree never tilted over when cut down" -- a ground-sweeping fir
+    // read 2.5, "it stands"): the bole's disc as hingeRow finds it -- what stands within 1.5 m of the model's middle a
+    // few rows up its foot, its own area's radius plus two voxels -- so the footing is the cut trunk, not the skirt
+    float boleDisc[3] = {0.0f, 0.0f, -1.0f};
+    if (sy > 8) {
+        const int yb = mini(sy - 1, 7);
+        const size_t bpl = size_t(sx) * size_t(sz);
+        double ax = 0.0, az = 0.0;
+        int an = 0;
+        for (int z = 0; z < sz; ++z)
+            for (int x = 0; x < sx; ++x) {
+                const float ddx = float(x) + 0.5f - 0.5f * float(sx), ddz = float(z) + 0.5f - 0.5f * float(sz);
+                if (ddx * ddx + ddz * ddz > 225.0f || vol[size_t(x) + size_t(z) * size_t(sx) + size_t(yb) * bpl] == mat::AIR) continue;
+                ax += x + 0.5, az += z + 0.5, ++an;
+            }
+        if (an > 0) {
+            const float r = std::sqrt(float(an) / 3.14159265f) + 2.0f;
+            boleDisc[0] = float(ax / an), boleDisc[1] = float(az / an), boleDisc[2] = r * r;
+        }
+    }
+    j.topples = toppleShapeIx(j.fallIx, sx, sz, &j.toppleRatio, boleDisc[2] > 0.0f ? boleDisc : nullptr);
     const int boleTop = j.woodLo <= j.woodHi ? j.woodLo + (j.woodHi - j.woodLo) / 2 : -1;
     // THE COLLIDER REACHES THE CUT (user 2026-10-11: "when the tree tilts, it first clips through the bottom
     // trunk"): v1.6's 1 m let the bole pass sit out a 0.9 m gap on the streamed pines -- --fell-test measured

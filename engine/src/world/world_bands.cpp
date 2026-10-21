@@ -419,8 +419,70 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
 // the player as the animals on death" -- the player's posed body, baked into one volume, comes apart here exactly as
 // an animal's model does): `vol` sx x sy x sz in a model's x + z*sx + y*sx*sz layout, its middle at `at`, turned by
 // `yaw`; `volBase` its palette table.
+// ONE PIECE, ONE LUMP (user 2026-10-21: "theres still one chunk of the player on death that seems to be tied to another
+// chunk"): the partition grows each piece from a seed by distance, and on a thin body (an arm beside the chest) a piece
+// can take voxels on BOTH sides of a gap -- two lumps flying as one rigid body, held a hand apart in the air. Each cut
+// is flood-filled by its face-sharing voxels and every lump becomes its own piece (a lone voxel is not a chunk, as in
+// the partition itself).
+static void splitLumps(std::vector<World::ShatterCut> *cuts) {
+    std::vector<World::ShatterCut> out;
+    out.reserve(cuts->size() + 4);
+    for (World::ShatterCut &c : *cuts) {
+        const int sx = c.sx, sy = c.sy, sz = c.sz;
+        const size_t n = c.vox.size();
+        std::vector<int> lump(n, -1);
+        std::vector<std::vector<uint32_t>> lumps;
+        std::vector<uint32_t> stack;
+        for (size_t s0 = 0; s0 < n; ++s0) {
+            if (c.vox[s0] == mat::AIR || lump[s0] >= 0) continue;
+            const int id = int(lumps.size());
+            lumps.emplace_back();
+            stack.assign(1, uint32_t(s0));
+            lump[s0] = id;
+            while (!stack.empty()) {
+                const uint32_t q = stack.back();
+                stack.pop_back();
+                lumps.back().push_back(q);
+                const int x = int(q % uint32_t(sx)), z = int((q / uint32_t(sx)) % uint32_t(sz)), y = int(q / (uint32_t(sx) * uint32_t(sz)));
+                const int nb[6][3] = {{x - 1, y, z}, {x + 1, y, z}, {x, y - 1, z}, {x, y + 1, z}, {x, y, z - 1}, {x, y, z + 1}};
+                for (const auto &p : nb) {
+                    if (p[0] < 0 || p[0] >= sx || p[1] < 0 || p[1] >= sy || p[2] < 0 || p[2] >= sz) continue;
+                    const size_t k = size_t(p[0]) + size_t(p[2]) * size_t(sx) + size_t(p[1]) * size_t(sx) * size_t(sz);
+                    if (c.vox[k] == mat::AIR || lump[k] >= 0) continue;
+                    lump[k] = id;
+                    stack.push_back(uint32_t(k));
+                }
+            }
+        }
+        if (lumps.size() <= 1) {
+            out.push_back(std::move(c));
+            continue;
+        }
+        for (const std::vector<uint32_t> &L : lumps) {
+            if (L.size() < 2) continue;
+            int x0 = sx, x1 = -1, y0 = sy, y1 = -1, z0 = sz, z1 = -1;
+            for (uint32_t q : L) {
+                const int x = int(q % uint32_t(sx)), z = int((q / uint32_t(sx)) % uint32_t(sz)), y = int(q / (uint32_t(sx) * uint32_t(sz)));
+                x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y), z0 = std::min(z0, z), z1 = std::max(z1, z);
+            }
+            World::ShatterCut d;
+            d.sx = x1 - x0 + 1, d.sy = y1 - y0 + 1, d.sz = z1 - z0 + 1;
+            d.n = int(L.size());
+            d.wood = c.wood;
+            d.off = Vec3{c.off.x + float(x0) * VOXEL_M, c.off.y + float(y0) * VOXEL_M, c.off.z + float(z0) * VOXEL_M};
+            d.vox.assign(size_t(d.sx) * size_t(d.sy) * size_t(d.sz), mat::AIR);
+            for (uint32_t q : L) {
+                const int x = int(q % uint32_t(sx)), z = int((q / uint32_t(sx)) % uint32_t(sz)), y = int(q / (uint32_t(sx) * uint32_t(sz)));
+                d.vox[size_t(x - x0) + size_t(z - z0) * size_t(d.sx) + size_t(y - y0) * size_t(d.sx) * size_t(d.sz)] = c.vox[q];
+            }
+            out.push_back(std::move(d));
+        }
+    }
+    *cuts = std::move(out);
+}
+
 int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, int sy, int sz, uint32_t volBase,
-                         const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs) {
+                         const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs, int chunkVox) {
     static const bool kKillProf = std::getenv("V2_KILL_PROF") != nullptr;
     const auto kt0 = std::chrono::steady_clock::now();
     killProfMesh_ = killProfBlas_ = killProfBody_ = 0.0;
@@ -519,15 +581,18 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
         for (uint8_t v : body.a)
             if (v != mat::AIR) ++solid;
         const int room = mini(debrisFree() - kFellSlotsKeep, kFellSlotsShare);
-        if (solid >= 2 * kFellChunkVox && room >= 2) {
+        if (solid >= 2 * chunkVox && room >= 2) {
             ShatterJob j;
             j.vox = body.a;   // same x + z*sx + y*sx*sz layout shatterWork reads
             j.nx = sx; j.ny = sy; j.nz = sz;
             j.room = room;
-            j.chunkVox = kFellChunkVox;
+            j.chunkVox = chunkVox;
             ShatterDone done;
             shatterEven(j, &done);   // the one chunk rule -- see shatterEven
-            if (!done.noBreak && done.cuts.size() >= 2) cuts = std::move(done.cuts);
+            if (!done.noBreak && done.cuts.size() >= 2) {
+                cuts = std::move(done.cuts);
+                splitLumps(&cuts);   // (a piece in two lumps is two pieces -- see splitLumps)
+            }
         }
     }
     const int pieces = cuts.empty() ? 8 : int(cuts.size());

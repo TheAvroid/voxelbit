@@ -177,6 +177,14 @@ int Drops::update(float dt, const WalkWorld &w, const Vec3 &player, const Vec3 &
             const float low = d.groundY + half + kDropFloorM;
             const float air = d.groundY + kDropHoverM;
             d.pos.y = maxf(low, air + (low - air) * e + bob * (1.0f - e));
+            // ...RISING TO IT, when it was lifted out of the ground (liftOut): eased from where it stood
+            if (d.riseT >= 0.0f) {
+                d.riseT += h;
+                const float k = minf(1.0f, d.riseT / kDropRiseSec);
+                const float s = k * k * (3.0f - 2.0f * k);
+                d.pos.y = d.riseFrom.y + (d.pos.y - d.riseFrom.y) * s;
+                if (k >= 1.0f) d.riseT = -1.0f;
+            }
             const float was = d.spin;
             d.spin += kDropSpin * h * settle(d);
             d.dspin = d.spin - was;
@@ -218,7 +226,7 @@ int Drops::update(float dt, const WalkWorld &w, const Vec3 &player, const Vec3 &
         // returned ONE tool index, so even with concurrent flights only one
         // arrival per frame could be reported and the rest would be
         // absorbed into nothing. See arrivedThisTick.
-        if (d.age > kPickupArmSec) {
+        if (d.age > kPickupArmSec && d.riseT < 0.0f) {   // (a lifted one, once it has risen)
             // -- THE REACH IS THE WHOLE BODY, NOT THE SOLES OF THE FEET --
             //
             // (user 2026-09-18: "I cant pick up steak when its floating in

@@ -715,6 +715,28 @@ void ClipGround::restoreEdits(EditMap &&em) {
                    double((t.second + 1) << 8) * kCell0);
 }
 
+void ClipGround::clearEdits() {
+    tills_.clear();
+    sown_.clear();
+    if (!editsMain_ || editsMain_->empty()) return;
+    std::set<std::pair<int64_t, int64_t>> tiles;   // 256-column tiles touched
+    for (const auto &kv : *editsMain_) {
+        const int64_t ci = int64_t(int32_t(uint32_t(kv.first >> 32))), cj = int64_t(int32_t(uint32_t(kv.first)));
+        tiles.insert({ci >> 8, cj >> 8});
+    }
+    auto m = std::make_shared<EditMap>();
+    editsMain_ = m;
+    {
+        std::lock_guard<std::mutex> l(editMu_);
+        editsShared_ = m;
+        for (const auto &t : tiles) editRects_.push_back({t.first << 8, t.second << 8, (t.first + 1) << 8, (t.second + 1) << 8});
+    }
+    if (onEdit)
+        for (const auto &t : tiles)
+            onEdit(double(t.first << 8) * kCell0, double(t.second << 8) * kCell0, double((t.first + 1) << 8) * kCell0,
+                   double((t.second + 1) << 8) * kCell0);
+}
+
 float ClipGround::editLowM(double x0, double z0, double x1, double z1) const {
     std::shared_ptr<const EditMap> m;
     {

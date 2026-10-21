@@ -52,7 +52,7 @@ namespace v2 {
 
 class LifeVoices {
   public:
-    enum When : uint8_t { kAny, kDay, kNight, kDawnDusk, kDawn };
+    enum When : uint8_t { kAny, kDay, kNight, kDawnDusk, kDawn, kDark };   // (kDark: strictly after dark -- the owls')
     struct Voice {
         const char *what[4];   // census names that speak with it
         const char *file[4];   // takes, under game/sound/life
@@ -342,6 +342,7 @@ class LifeVoices {
         switch (w) {
         case kDay: return lifeclock::diurnal(h) * lifeclock::chorus(h) * 1.4f;
         case kNight: return lifeclock::night(h);
+        case kDark: return lifeclock::dark(h);
         case kDawnDusk: return lifeclock::crepuscular(h);
         case kDawn: return lifeclock::bump(h, 6.0f, 2.5f);
         default: return 1.0f;
@@ -411,7 +412,7 @@ class LifeVoices {
         // hoots, from where it sits -- the male's deep "hoo h'HOO hoo hoo", four takes off two xeno-canto
         // recordings (CREDITS.txt), carrying far through a still night wood
         {{"owl", nullptr, nullptr, nullptr}, {"great_horned_owl_1", "great_horned_owl_2", "great_horned_owl_3", "great_horned_owl_4"},
-         {}, 0, 1.2f, 260.0f, kNight, 0.70f, 14.0f, 0},
+         {}, 0, 1.2f, 260.0f, kDark, 0.70f, 14.0f, 0},   // (kDark, user 2026-10-21: "only ... at night, not during day")
         // THE TROPICS' TWO (2026-10-01): the spider monkey's whinnies and squeaks
         // (a troop calling its members to fruit) and the keel-billed toucan's
         // croaking "rrrk" series, by day. Freesound CC0 -- see CREDITS.txt.
@@ -436,7 +437,7 @@ class LifeVoices {
     };
     Ambient ambient_[12] = {
         // (the woods' owl off in the dark: the great horned owl since 2026-10-12, was the barred owl's "owl")
-        {{"great_horned_owl_1", "great_horned_owl_3", "great_horned_owl_4"}, {}, 0, 1.5f, kNight, 0.50f, 0},
+        {{"great_horned_owl_1", "great_horned_owl_3", "great_horned_owl_4"}, {}, 0, 1.5f, kDark, 0.50f, 0},
         {{"woodpecker"}, {}, 0, 1.0f, kDay, 0.5f, 0},
         {{"raven"}, {}, 0, 0.4f, kDay, 0.45f, 3},
         {{"anhinga"}, {}, 0, 1.0f, kDay, 0.5f, 1},
@@ -448,7 +449,7 @@ class LifeVoices {
         {{"nature/creak_1", "nature/creak_2", "nature/creak_3"}, {}, 0, 0.8f, kAny, 0.45f, 0},
         {{"nature/geese_1", "nature/geese_2"}, {}, 0, 0.5f, kDay, 0.5f, 5},
         {{"nature/nighthawk_1", "nature/nighthawk_2", "nature/nighthawk_3"}, {}, 0, 1.2f, kDawnDusk, 0.4f, 4},
-        {{"nature/barn_owl_1", "nature/barn_owl_2"}, {}, 0, 0.6f, kNight, 0.45f, 4},
+        {{"nature/barn_owl_1", "nature/barn_owl_2"}, {}, 0, 0.6f, kDark, 0.45f, 4},
     };
 };
 

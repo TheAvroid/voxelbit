@@ -68,7 +68,8 @@ inline constexpr int kVitDmgPerPoint = 4;
 // 4.0 x 4 x 2. ...AND TWICE THAT NOW (user 2026-10-13: "double the amount of time it takes to get hungry"): every
 // charge -- a step, a jump, a swing -- buys half the hunger it did.
 // ...AND HALF AGAIN (user 2026-10-18: "make the hunger speed twice as slow as it is now"): 64 -> 128
-inline constexpr float kExhStep = 128.0f;
+// ...AND A QUARTER BACK (user 2026-10-21: "decrease the amount of time it takes to get hungry by 25%"): 128 -> 96
+inline constexpr float kExhStep = 96.0f;
 
 // Per METRE travelled.
 inline constexpr float kExhWalk = 0.0f;
@@ -273,7 +274,10 @@ struct Vitals {
     }
     // ...STRETCHED HALF AGAIN (user 2026-10-18: "increase the fall damage distance by 50%"): every height above
     // reads 1.5x -- the first point at 10.5 m (was 7), then 16.5, 22.5, 28.5, and 34.5 m kills (was 23)
-    static constexpr float kVitFallStretch = 1.5f;
+    // ...AND A QUARTER SHORTER (user 2026-10-21: "decrease the fall damage height by 25%. so the player has to fall 25% a
+    // shorter distance to die"): 1.5 -> 1.125 -- the first point past 6.75 m, then 11.25, 15.75, 20.25, and past 24.75 m
+    // kills (was past 33 m). Checked with /falltest: 7 -> 1, 9 -> 1, 20 -> 3, 24 -> 4, 27 -> dead
+    static constexpr float kVitFallStretch = 1.125f;
     void fall(float dropM) {
         const int points = mini(kVitHpMax, fallDamage(dropM / kVitFallStretch) / kVitDmgPerPoint);   // whole points, rounded down
         if (points > 0) hurt(points * kVitDmgPerPoint, "you hit the ground too hard", true);
