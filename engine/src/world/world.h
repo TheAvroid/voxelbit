@@ -4427,10 +4427,40 @@ class World {
         const size_t base = size_t(flyerBase_);
         const size_t n = std::min(size_t(kFlyerInstances), instanceDescs_.size() - base);
         if (n == 0) return;
-        ctx_->updateBuffer(instanceDescBuf_.get(), &instanceDescs_[base],
-                           base * sizeof(RtInstanceDesc), n * sizeof(RtInstanceDesc));
+        withStageMask([&] {
+            ctx_->updateBuffer(instanceDescBuf_.get(), &instanceDescs_[base],
+                               base * sizeof(RtInstanceDesc), n * sizeof(RtInstanceDesc));
+        });
         ctx_->updateBuffer(instanceInfo_.get(), &instanceInfos_[base], base * sizeof(V6Instance),
                            n * sizeof(V6Instance));
+    }
+
+    // -- THE DECK IS A LEVEL OF ITS OWN (user 2026-10-23: "there are life and wheat and other assets in the asset
+    //    editor? ... There should be nothing in the asset editor other then the platform, and the trees") ------------
+    // The life, the wheat, the campfires, the bees... publish into this band round the PLAYER, and the player is on the
+    // deck. While staged, every flyer slot but the deck's tree (kBunnySlot0), the player's own body (F5) and the 3D
+    // menus goes to the device MASKED OFF -- the host copy keeps its mask, so stepping off the deck shows them again
+    // with no republish (setStage rebuilds, and the rebuild uploads the host copy whole).
+    static bool stageSlot(int slot) {
+        return slot == kBunnySlot0 || uiSlot(slot) ||
+               (slot >= kPlayerBodySlot0 && slot < kPlayerBodySlot0 + kPlayerBodySlots);
+    }
+    template <class F>
+    void withStageMask(F &&upload) {
+        if (!stage_ || flyerBase_ < 0) {
+            upload();
+            return;
+        }
+        std::vector<std::pair<size_t, uint32_t>> kept;
+        for (int s = 0; s < kFlyerInstances; ++s) {
+            const size_t i = size_t(flyerBase_ + s);
+            if (i >= instanceDescs_.size()) break;
+            if (stageSlot(s) || instanceDescs_[i].instanceMask == 0) continue;
+            kept.push_back({i, uint32_t(instanceDescs_[i].instanceMask)});
+            instanceDescs_[i].instanceMask = 0;
+        }
+        upload();
+        for (const auto &k : kept) instanceDescs_[k.first].instanceMask = k.second;
     }
 
     // -----------------------------------------------------------------------

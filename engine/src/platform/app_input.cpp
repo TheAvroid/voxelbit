@@ -21,7 +21,8 @@ void ForestApp::onDroppedFile(const std::filesystem::path &path) {
         return;
     }
     if (quitting_ || deathAtMs_ >= 0.0) return;
-    if (opt_.playerBuild) return;   // (the video editor is a developer's -- the leftover binds, user 2026-10-18)
+    // (the video editor was a developer's -- the leftover binds, user 2026-10-18 -- and is the players' too since
+    //  2026-10-23: "add the recording/ video player into player.bat")
     vb::Take t;
     t.path = p;
     openVideoEditor(t);   // (a sound file has no picture to be a project: load says so and nothing opens)
@@ -737,7 +738,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::fflush(stdout);
         return true;
     }
-    if (e.key == Input::Key::R && recChord && !opt_.playerBuild) {
+    // (ALL THREE RECORD KEYS ARE THE PLAYERS' TOO since 2026-10-23, user: "the player.bat doesnt have the recording
+    //  function? add the recording/ video player into player.bat" -- the take opens in the video editor as ever)
+    if (e.key == Input::Key::R && recChord) {
         toggleRecording();
     }
     // -- [F9] RECORDS, AND NO MODE CAN TAKE IT --------------------------
@@ -757,7 +760,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // Falcor's own SampleApp takes F2, F5 and F12. R and ctrl+R keep every
     // meaning they had; this only adds a way in that no level, no weapon
     // and no future binding can take away.
-    if (e.key == Input::Key::F9 && !consoleOpen_ && !opt_.playerBuild) {
+    if (e.key == Input::Key::F9 && !consoleOpen_) {
         toggleRecording();
         return true;
     }
@@ -829,7 +832,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     if (craftOpen_ && !consoleOpen_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter)) return true;
     // (NOT IN THE PLAYERS' BUILD -- user 2026-10-21: "double check that player.bat doesnt have any developer tooling":
     //  ctrl+R and F9 were already a developer's; Enter, the third record key, had been left open)
-    if (bindHit(e.key, kBindRecord) && !consoleOpen_ && !opt_.playerBuild &&
+    // ...AND BACK IN IT, all three (user 2026-10-23: "add the recording/ video player into player.bat")
+    if (bindHit(e.key, kBindRecord) && !consoleOpen_ &&
         !videoEdit_.isOpen() &&
         std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
         toggleRecording();

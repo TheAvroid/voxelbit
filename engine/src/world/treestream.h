@@ -361,6 +361,16 @@ struct TreeStream {
     // ...and back where the turned earth grew over (ClipGround::tillRevert): re-picked for a few seconds, until level 0
     // has the columns' blades again
     void grassRestore(const std::vector<uint64_t> &keys);
+    // THE GROUND WAS DUG (user 2026-10-23: "when taking out of chunks of dirt, the grass strands float above it breifly
+    // before dissapearing"): a blade is placed at its column's top ONCE, when picked, and the pool re-picks only every
+    // kGrassRecentreM walked -- so the blades over a fresh hole stood at the old top, in the air, until you moved on.
+    // Now the blades within rM of WORLD (wx, wz) go at once, and their columns are kept out of the pick while level 0
+    // still holds the texel they had (the repaint comes a job later); a changed texel (or kGrassDugHoldS) lets the
+    // column in again, at its new top, if it still grows a blade. Not the hoe's grassGone_: dug ground may grass over.
+    void grassDug(World &world, ClipGround &ground, double wx, double wz, float rM);
+    struct DugCol { uint32_t texel; float at; };
+    std::unordered_map<uint64_t, DugCol> grassDug_;
+    static constexpr float kGrassDugHoldS = 5.0f;
     float grassRepickUntil_ = -1.0f;
     // is a body of radius bodyM at WORLD (wx, wz) inside a trunk (the scripted walk)
     bool trunkAt(double wx, double wz, float bodyM) const;

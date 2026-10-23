@@ -1573,6 +1573,10 @@ bool ForestApp::processInput(float dt) {
                         // (...in the ground's own colours, on the earth swatch's table -- gSpoilBase)
                         if (clip_.ok) clipSpoil(clip_, lastSwing_.point, digR, &spoilVol_, &spoilN_, &spoilAt_, &gSpoilBase);
                         dug = world_.dig(lastSwing_.point, digR, &spoilVol_, &spoilN_, &spoilAt_);
+                        // ...AND THE SWAYING BLADES OVER THE HOLE GO WITH IT, not left in the air (TreeStream::grassDug)
+                        if (dug && clip_.ok)
+                            trees_.grassDug(world_, clip_, clip_.originX + double(lastSwing_.point.x),
+                                            clip_.originZ + double(lastSwing_.point.z), float(digR) * VOXEL_M + 0.1f);
                     }
                     // ...AND DIGGING COSTS, THE WAY SWINGING DOES. v1's
                     // vitOnMine, a twentieth of a blow's charge -- see

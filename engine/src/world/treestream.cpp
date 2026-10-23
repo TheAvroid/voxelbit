@@ -3731,6 +3731,48 @@ void TreeStream::grassRestore(const std::vector<uint64_t> &keys) {
     grassRepickUntil_ = grassClock_ + 3.0f;
 }
 
+void TreeStream::grassDug(World &world, ClipGround &ground, double wx, double wz, float rM) {
+    // V2_GRASS_DUG=0: a MEASURING switch -- the old way (the blades wait for the re-pick), for an A/B
+    static const bool kOff = std::getenv("V2_GRASS_DUG") && std::atoi(std::getenv("V2_GRASS_DUG")) == 0;
+    if (kOff) return;
+    const double c0 = double(ClipGround::kCell0);
+    const int64_t ci0 = int64_t(std::floor((wx - rM) / c0)), ci1 = int64_t(std::floor((wx + rM) / c0));
+    const int64_t cj0 = int64_t(std::floor((wz - rM) / c0)), cj1 = int64_t(std::floor((wz + rM) / c0));
+    for (auto it = grassDug_.begin(); it != grassDug_.end();)   // (the old holds, never picked over again: let go)
+        it = (grassClock_ - it->second.at >= kGrassDugHoldS || grassClock_ < it->second.at) ? grassDug_.erase(it) : std::next(it);
+    std::vector<int> changed;
+    for (int64_t cj = cj0; cj <= cj1; ++cj)
+        for (int64_t ci = ci0; ci <= ci1; ++ci) {
+            const double dx = (double(ci) + 0.5) * c0 - wx, dz = (double(cj) + 0.5) * c0 - wz;
+            if (dx * dx + dz * dz > double(rM) * double(rM)) continue;
+            const uint64_t k = (uint64_t(uint32_t(int32_t(ci))) << 32) | uint64_t(uint32_t(int32_t(cj)));
+            uint32_t v = 0;
+            if (ground.texel0(ci, cj, &v)) grassDug_[k] = DugCol{v, grassClock_};   // held out until this changes
+            const auto it = bladeAt_.find(k);
+            if (it == bladeAt_.end()) continue;
+            slots_[size_t(kPieceSlots + it->second)] = World::TreeSlot{};
+            blades_[size_t(it->second)].len = 0.0f;
+            bladeFree_.push_back(it->second);
+            changed.push_back(it->second);
+            bladeAt_.erase(it);
+        }
+    grassRepickUntil_ = grassClock_ + kGrassDugHoldS;   // picked again while standing, once level 0 has the new tops
+    // V2_GRASS_LOG=1: a MEASURING print -- what the dig took out, and (in grassUpdate) when its columns are let back
+    static const bool kLog = std::getenv("V2_GRASS_LOG") != nullptr;
+    if (kLog) std::printf("grass: dug at (%.1f, %.1f) r %.2f m -- %zu blades out, %zu columns held\n", wx, wz, double(rM),
+                          changed.size(), grassDug_.size());
+    if (changed.empty()) return;
+    std::sort(changed.begin(), changed.end());
+    std::vector<std::pair<int, int>> runs;
+    for (int i : changed) {
+        if (!runs.empty() && i - runs.back().second <= 32) runs.back().second = i + 1;
+        else runs.push_back({i, i + 1});
+    }
+    for (auto &r : runs) r.first += kPieceSlots, r.second += kPieceSlots;
+    world.setTreeBand(slots_, runs, false, /*soft=*/true);
+    grassBlades = int(bladeAt_.size());
+}
+
 void TreeStream::grassCut(World &world, double wx, double wz, float rM) {
     const double c0 = double(ClipGround::kCell0);
     const int64_t ci0 = int64_t(std::floor((wx - rM) / c0)), ci1 = int64_t(std::floor((wx + rM) / c0));
@@ -3817,6 +3859,20 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
                 if (ClipGround::texelWet(v)) continue;
                 if (!grassGone_.empty() && grassGone_.count((uint64_t(uint32_t(int32_t(ci))) << 32) | uint64_t(uint32_t(int32_t(cj)))))
                     continue;   // turned by the hoe (grassCut)
+                if (!grassDug_.empty()) {   // just dug (grassDug): out while level 0 still shows the old top
+                    const auto dg = grassDug_.find((uint64_t(uint32_t(int32_t(ci))) << 32) | uint64_t(uint32_t(int32_t(cj))));
+                    if (dg != grassDug_.end()) {
+                        if (dg->second.texel == v && grassClock_ - dg->second.at < kGrassDugHoldS &&
+                            grassClock_ >= dg->second.at)
+                            continue;
+                        static const bool kLog = std::getenv("V2_GRASS_LOG") != nullptr;
+                        if (kLog)
+                            std::printf("grass: column (%lld, %lld) let back after %.2f s -- top %u -> %u, blade %u\n",
+                                        (long long)ci, (long long)cj, double(grassClock_ - dg->second.at),
+                                        dg->second.texel & 0xFFFFu, v & 0xFFFFu, ClipGround::texelStrand(v));
+                        grassDug_.erase(dg);
+                    }
+                }
                 const uint32_t len = ClipGround::texelStrand(v);
                 if (len < 2u || len > 5u) continue;   // a blade (6, 7 were the strand flowers)
                 if (rn) {   // (under a boulder: see above)

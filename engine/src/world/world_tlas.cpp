@@ -486,7 +486,8 @@ void World::rebuildTlasNow() {
                      "v2::instanceDescs");
         if (instanceDescBuf_.get() != was) treeAll = true;   // a new buffer holds nothing yet
     }
-    upload(instanceDescBuf_.get(), instanceDescs_.data(), uint64_t(n0) * sizeof(RtInstanceDesc));
+    // (on the deck, the flyer band goes up with only the deck's own slots showing -- see withStageMask)
+    withStageMask([&] { upload(instanceDescBuf_.get(), instanceDescs_.data(), uint64_t(n0) * sizeof(RtInstanceDesc)); });
 
     if (!instanceInfo_ || instanceInfo_->getElementCount() < ni) {
         // HALF AGAIN, so a ring that grows by a chunk does not reallocate

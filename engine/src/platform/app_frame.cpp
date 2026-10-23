@@ -4105,6 +4105,7 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
                 const Vec3 at = at0 + flat * (0.3f * float(b));
                 const float y = clip_.topAt(at.x, at.z);
                 total += world_.dig(Vec3(at.x, y, at.z), 6, nullptr, nullptr, nullptr);
+                trees_.grassDug(world_, clip_, clip_.originX + double(at.x), clip_.originZ + double(at.z), 0.7f);   // as a swing's
             }
             std::printf("dig test: 5 bites at (%.1f, %.1f): %zu voxels taken; the column's top %d -> %d; %zu columns edited\n",
                         double(at0.x), double(at0.z), total, before, clip_.topVox(ci, cj), clip_.editColumns());

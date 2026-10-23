@@ -827,21 +827,29 @@ main .row {
     <!-- THE GOLD PIXEL ICON (user 2026-10-20: "a gold pixel icon next to the 10 dollar button, dont move the button
          ... put the icon to the right of it ... a gold gradient"): the wrap is exactly the button's box, the icon hangs
          off its right edge, absolutely placed, so the button stays centred where it was -->
-    <span class="buywrap"><a class="btn dl" href="buy.php" id="buy">$10</a><a class="buyicon" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
+    <!-- DOWNLOAD AGAIN (user 2026-10-23: "change the websites button to say download"): the gold button hands out
+         the installer, as the top pair's "Download the game" does (same ?v=, bump them together); the game asks for a
+         key on first run, and "Buy a key" up top is the checkout. Was: <a class="btn dl" href="buy.php" id="buy">$10</a> -->
+    <span class="buywrap"><a class="btn dl" href="voxelbit.exe?v=14" download="voxelbit.exe" id="buy">download</a><a class="buyicon" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
     <!-- THE PURCHASER COUNT (user 2026-10-19: "a live purchaser counter underneath the buy button in grey") -- filled
          from count.php by the script at the bottom; hidden until it has a number -->
-    <p class="buyers" id="buyers" hidden></p>
+    <!-- ...NOW THE DOWNLOAD COUNT (user 2026-10-23: "change the text underneath to say '(#) copies downloaded'"):
+         downloads.php, and ALWAYS SHOWN -- "actually display that text in my index.html in my local files": opened
+         as a file there is no server to ask, so it reads this browser's last-seen number, or 1 (the one buyer) -->
+    <p class="buyers" id="buyers"></p>
     <!-- ...AT ONCE (user 2026-10-19: "the 1 copy sold takes a second to load"): the ask starts here, the moment the
          line exists, not after the whole page's script -- and this browser's last-seen number shows meanwhile -->
     <script>
     (function () {
       var el = document.getElementById('buyers');
       window.vbShowCount = function (n) {
-        el.textContent = n + (n === 1 ? ' copy sold' : ' copies sold');
+        el.textContent = n + (n === 1 ? ' copy downloaded' : ' copies downloaded');
         el.hidden = false;
       };
-      try { var s = localStorage.getItem('vb-count'); if (s !== null && /^\d+$/.test(s)) vbShowCount(+s); } catch (e) {}
-      if (window.fetch) window.vbCountFirst = fetch('count.php', { cache: 'no-store' });
+      var n0 = 1;   // (the one buyer before the counter -- downloads.php's kBefore; user 2026-10-23)
+      try { var s = localStorage.getItem('vb-downloads'); if (s !== null && /^\d+$/.test(s)) n0 = +s; } catch (e) {}
+      vbShowCount(n0);
+      if (window.fetch && location.protocol !== 'file:') window.vbCountFirst = fetch('downloads.php', { cache: 'no-store' });
     })();
     </script>
 
@@ -1130,12 +1138,15 @@ main .row {
   // replaced by the red reason (and an optional second line saying how to fix it) -- the old .nv.bad line, where the
   // button stood. (Before: the button greyed out at load, the reason in #req under it -- #req is hidden now.)
   function refuse(text, tipText) {
+    // ...AND A REFUSED DOWNLOAD IS NOT A DOWNLOAD (user 2026-10-23: "if they dont have the right hardware to download
+    // the game, then they cant download the game and it shouldnt count"): the count's click handler reads this
+    window.vbRefused = true;
     ['buy', 'buykey'].forEach(function (id) {   // the $10 button and the top pill (2026-10-19)
       var buy = document.getElementById(id);
       if (!buy) return;
       buy.addEventListener('click', function (e) {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         var msg = document.createElement('p');
         msg.className = 'nv bad deny';
         msg.setAttribute('role', 'alert');
@@ -1157,7 +1168,7 @@ main .row {
   // phone, and naming its chip ("adreno 740 detected") reads as "you can't run this" to someone with a 4070 at home.
   // Tell them where to buy instead -- the same for a Mac / iPad / Linux / Chromebook, whatever card it reports.
   if (!/Windows/i.test(ua) || /Windows Phone/i.test(ua)) {
-    refuse('voxelbit is a windows pc game. open this page on your gaming pc to buy');
+    refuse('voxelbit is a windows pc game. open this page on your gaming pc to download');
     return;
   }
 
@@ -1223,6 +1234,8 @@ main .row {
   var owned = false;
   try { owned = localStorage.getItem('vb-purchased') === '1'; } catch (e) {}
   var buy = document.getElementById('buy');
+  // OFF while the gold button is the DOWNLOAD (2026-10-23): a buyer must still be able to click it
+  if (buy && buy.hasAttribute('download')) return;
   if (!owned || !buy) return;
   buy.textContent = 'purchased';
   buy.classList.remove('off');
@@ -1242,18 +1255,39 @@ main .row {
 --------------------------------------------------------------------------- */
 (function () {
   var el = document.getElementById('buyers');
-  if (!el || !window.fetch) return;
+  if (!el || !window.fetch || location.protocol === 'file:') return;   // (a local file: the line keeps its number)
+  function show(j) {
+    if (!j || typeof j.count !== 'number') return;   // no answer: the last number stays
+    window.vbShowCount(j.count);
+    try { localStorage.setItem('vb-downloads', String(j.count)); } catch (e) {}
+  }
   function ask() {
     // (the first ask was started under the button, see the script there)
-    var req = window.vbCountFirst || fetch('count.php', { cache: 'no-store' });
+    var req = window.vbCountFirst || fetch('downloads.php', { cache: 'no-store' });
     window.vbCountFirst = null;
-    req.then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-      if (!j || typeof j.count !== 'number') return;   // no answer: nothing shown
-      var n = j.count;   // (0 too -- user 2026-10-19: "grey text under the buy button that says: # copies sold")
-      window.vbShowCount(n);
-      try { localStorage.setItem('vb-count', String(n)); } catch (e) {}
-    }).catch(function () {});
+    req.then(function (r) { return r.ok ? r.json() : null; }).then(show).catch(function () {});
   }
+  // A DOWNLOAD CLICKED IS ONE MORE (2026-10-23): told to downloads.php as it starts -- keepalive, so leaving the page
+  // for the download does not cancel it; the gold button and the top "Download the game" alike
+  // ...ONCE PER PLAYER (user 2026-10-23): download as often as you like -- a browser already counted does not ask again
+  // (vb-dl-counted), and downloads.php counts each internet address once, ever
+  var links = document.querySelectorAll('a[download]');
+  for (var i = 0; i < links.length; ++i)
+    links[i].addEventListener('click', function () {
+      if (window.vbRefused) return;   // the hardware check stopped this download (see refuse): not a download
+      var counted = false;
+      try { counted = localStorage.getItem('vb-dl-counted') === '1'; } catch (e) {}
+      if (counted) return;
+      // ...AND ONLY FROM A WINDOWS PC (user 2026-10-23: "the phone cant download it, but it still counted towards
+      // it. fix this across all devices") -- downloads.php checks the same
+      var ua = navigator.userAgent || '';
+      if (!/Windows NT/i.test(ua) || /Mobile|Phone|Android|Xbox|iPhone|iPad/i.test(ua)) return;
+      fetch('downloads.php', { method: 'POST', keepalive: true, cache: 'no-store' })
+        .then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+          if (j) try { localStorage.setItem('vb-dl-counted', '1'); } catch (e) {}
+          show(j);
+        }).catch(function () {});
+    });
   ask();
   setInterval(function () { if (!document.hidden) ask(); }, 30000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) ask(); });

@@ -1563,6 +1563,10 @@ auto ForestApp::looseSwing(const DebrisHit &h, const Vec3 &eye, const Vec3 &dir)
 
 void ForestApp::clampToStage() {
     if (!world_.staged()) return;
+    // FLYING, THE DECK HAS NO FENCE (user 2026-10-23: "let me fly outside of the grid platform") -- round a tree, under
+    // the deck, anywhere. Flight off puts the walker back on it: the fence below takes the nearest point of the deck, and
+    // a body below the floor is lifted onto it, so landing off the edge is never a fall into nothing.
+    if (player_.fly) return;
     const float r = 0.32f;   // shoulders -- clampToRoom's number
     Vec3 p = player_.pos;
     p.x = clampf(p.x, World::stageMinX() + r, World::stageMaxX() - r);

@@ -1421,6 +1421,10 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
             if (m) sw.material = m;
         }
         dug = world_.dig(sw.point, chipVox, &vol, &n, &spoilAt);
+        // ...and the swaying blades over the hole with it (TreeStream::grassDug -- the swing's own note)
+        if (dug && clip_.ok)
+            trees_.grassDug(world_, clip_, clip_.originX + double(sw.point.x), clip_.originZ + double(sw.point.z),
+                            float(chipVox) * VOXEL_M + 0.1f);
     }
     // -- ...AND IF THAT CUT IT THROUGH, THE TREE COMES DOWN -------------
     //
