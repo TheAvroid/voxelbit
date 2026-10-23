@@ -1092,7 +1092,8 @@ void ForestApp::standOnDeck() {
     // A COUPLE OF METRES OFF EACH OF THE TWO NEAR CORNERS, which is what
     // gives the three-quarter view a gizmo needs: at yaw 0 the Z arrow
     // points straight at the eye and cannot be dragged at all.
-    const float back = 2.35f;
+    // 4.5 since 2026-10-23 (was 2.35): the deck is 11.3 m now and a tree stands on it, whose crown reaches metres out
+    const float back = 4.5f;
     // -- ON ITS FEET, NOT HOVERING --------------------------------------
     //
     // "let the player stand on the asset editor platform." It used to
@@ -1132,8 +1133,16 @@ void ForestApp::stageSubject() {
     bees_.publish(world_, kBeeSlot0);
     critters_.despawnAll();
     critters_.publish(world_, kCritterSlot0);
-    edit_.enter(world_, c);
+    // THE TREES, NOT THE TOUCAN (user 2026-10-23): the editor is not entered, so its toucan, its handles and its keys
+    // stay down (AssetEdit::on false); its publish with nothing on clears its slots, then the tree takes the first
+    deckTrees_ = trees_.modelsLoading() ? std::vector<TreeStream::DeckTree>{} : trees_.deckTrees();
+    if (deckTree_ >= int(deckTrees_.size())) deckTree_ = 0;
+    std::printf("v2: asset editor -- %zu trees on the deck (, and . to step)\n", deckTrees_.size());
     edit_.publish(world_, kBunnySlot0);
+    publishDeckTree();
+    // ...and the eye on it: a tree is tall, so the aim is a third of the way up it (at most 6 m) rather than its foot
+    if (!deckTrees_.empty())
+        lookAt(Vec3(c.x, c.y + std::min(6.0f, 0.33f * deckTrees_[size_t(deckTree_)].hM), c.z));
     // -- AND NOTHING ELSE STANDS ON IT ------------------------------
     //
     // The cardinal is gone (user 2026-09-13: "remove the cardinal from the
@@ -1145,6 +1154,37 @@ void ForestApp::stageSubject() {
     //
     // unstage() still runs on the way out, so a cardinal placed by an older
     // build cannot be left standing on an empty deck.
+}
+
+// THE DECK'S TREE: its model's own origin at the translation, so the trunk's middle on the deck's is half its footprint
+// back; standing on the deck's top (stageCentre's y). Every frame on the deck, as the editor's subject was.
+void ForestApp::publishDeckTree() {
+    static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    // (the deck can open before the boot's tree models are in -- --stage, or [I] in the first seconds: take them then)
+    if (deckTrees_.empty() && !trees_.modelsLoading()) {
+        deckTrees_ = trees_.deckTrees();
+        if (deckTree_ >= int(deckTrees_.size())) deckTree_ = 0;
+    }
+    if (deckTrees_.empty()) return;
+    const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];
+    const Vec3 c = World::stageCentre();
+    world_.setFlyerInstance(kBunnySlot0, t.model, kI, c.x - 0.5f * float(t.sx) * VOXEL_M, c.y,
+                            c.z - 0.5f * float(t.sz) * VOXEL_M, nullptr, true);
+    world_.flushFlyerInstances();
+}
+
+// [,] the tree before, [.] the next, round the list
+bool ForestApp::deckTreeKey(const Falcor::KeyboardEvent &e) {
+    if (e.type != Falcor::KeyboardEvent::Type::KeyPressed) return false;
+    const int d = e.key == Falcor::Input::Key::Comma ? -1 : e.key == Falcor::Input::Key::Period ? 1 : 0;
+    if (d == 0) return false;
+    const int n = int(deckTrees_.size());
+    if (n == 0) return true;
+    deckTree_ = (deckTree_ + d + n) % n;
+    const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];
+    std::printf("v2: deck tree %d/%d -- %s, %.1f m\n", deckTree_ + 1, n, t.name, double(t.hM));
+    publishDeckTree();
+    return true;
 }
 
 void ForestApp::leaveStage() {

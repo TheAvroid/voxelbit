@@ -170,16 +170,31 @@ class SplashVideoFeed {
     int width() const { return w_; }
     int height() const { return h_; }
     double fps() const { return fps_; }
-    // the picture for `seq`, copied into `out`; false while it is not decoded yet (the last one stays up)
+    // the picture for `seq`, copied into `out` -- or, when that one is not decoded yet, the NEWEST one that is (false
+    // only before the first). IT WAS EXACT-OR-NOTHING (user 2026-10-21: "the loading screen was black at the
+    // begginning up to 30% loaded"): with the boot on every core the decoder ran under 60 a second, every frame it
+    // finished was one the clock had already passed, and the screen stayed black until the load let go of the cores
+    // -- a probe with the cores busy twice over drew 0 pictures in 10 s. A late picture beats a black one.
     bool take(int64_t seq, std::vector<uint8_t> &out) {
         std::lock_guard<std::mutex> lk(mu_);
         if (seq > want_) {
             want_ = seq;
             cv_.notify_all();
         }
-        const int sl = int(seq % kRing);
-        if (seq_[sl] != seq) return false;
-        out = buf_[sl];
+        int best = -1, ahead = -1;   // the newest decoded at or before `seq`; the oldest after it
+        for (int i = 0; i < kRing; ++i) {
+            const int64_t s = seq_[i];
+            if (s < 0) continue;
+            if (s <= seq) {
+                if (best < 0 || s > seq_[best]) best = i;
+            } else if (ahead < 0 || s < seq_[ahead]) {
+                ahead = i;
+            }
+        }
+        if (best < 0 && shown_ < 0) best = ahead;   // (before the first picture, anything decoded)
+        if (best < 0 || seq_[best] == shown_) return false;   // (the last one stays up)
+        shown_ = seq_[best];
+        out = buf_[best];
         return true;
     }
 
@@ -194,7 +209,11 @@ class SplashVideoFeed {
                 std::unique_lock<std::mutex> lk(mu_);
                 cv_.wait(lk, [&] { return quit_ || next - want_ < kRing - 1; });
                 if (quit_) return;
-                if (next < want_) next = want_;   // behind the picture: go to what it wants now
+                // behind the picture: go to what it wants now -- but NOT BY A SEEK. The file's keyframes are 250
+                // frames apart, so a seek re-decodes up to 249 pictures, by which time the clock is further on and the
+                // next one seeks again; past kSeekAhead the reader would seek, so it reads on from where it is and
+                // take() shows the newest it has
+                if (next < want_ && (next == 0 || want_ - next <= kNoSeek)) next = want_;
             }
             if (!rd_->readFrame(next % n_, tmp)) {
                 if (++fails > 50) return;   // (a broken file: the last picture stays up)
@@ -221,6 +240,8 @@ class SplashVideoFeed {
     std::vector<uint8_t> buf_[kRing];
     int64_t seq_[kRing];
     int64_t want_ = 0;
+    int64_t shown_ = -1;   // the last one take() handed out
+    static constexpr int64_t kNoSeek = 60;   // under VideoReader's kSeekAhead (90): a skip this far reads forward
     bool quit_ = false;
 };
 
@@ -445,6 +466,8 @@ class Splash {
         std::unique_ptr<SplashRowPool> pool;       // ...and upscaled on standing workers
         std::vector<uint8_t> vbuf;
         int64_t vIdx = -1;
+        // ...AND ITS FIRST FRAME AS A STILL, under the title, until the decoder hands one over (poster.jpg -- see draw)
+        Layer poster;
         Layer title;
         int tX = 0, tY = 0, tW = 0, tH = 0;
     };
@@ -497,6 +520,19 @@ class Splash {
                 if (vr->open(vp.string()) && vr->frames() > 0) {
                     sc->video = std::move(vr);
                     bgFiles.clear();
+                    // THE POSTER (user 2026-10-21: "the loading screen was black at the begginning"): the video's frame 0
+                    // (ffmpeg -i bg_video.mp4 -frames:v 1 -q:v 2 poster.jpg), COVER as the video is. Not bg_*, so it is
+                    // never a still of its own; a JPEG through GDI+ is up long before the decoder's first picture
+                    // under the boot's load (2-4 s measured with every core busy)
+                    std::unique_ptr<Bitmap> pb(Bitmap::FromFile((std::filesystem::path(dir) / "poster.jpg").wstring().c_str()));
+                    if (pb && pb->GetLastStatus() == Ok && (sc->poster = makeLayer(screen, W, H)).dc) {
+                        Graphics g(sc->poster.dc);
+                        g.SetInterpolationMode(InterpolationModeHighQualityBilinear);
+                        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+                        const float s = std::max(float(W) / float(pb->GetWidth()), float(H) / float(pb->GetHeight()));
+                        const float dw = float(pb->GetWidth()) * s, dh = float(pb->GetHeight()) * s;
+                        g.DrawImage(pb.get(), RectF(0.5f * (float(W) - dw), 0.5f * (float(H) - dh), dw, dh));
+                    }
                     if (title) {   // the title on its own, premultiplied, over its rectangle
                         sc->tX = int(std::floor(tx)), sc->tY = int(std::floor(ty));
                         sc->tW = std::max(1, int(std::ceil(tw)) + 1), sc->tH = std::max(1, int(std::ceil(th)) + 1);
@@ -581,6 +617,7 @@ class Splash {
         sc->layers.clear();
         freeLayer(sc->frame);
         freeLayer(sc->title);
+        freeLayer(sc->poster);
         sc->pool.reset();
         sc->feed.reset();
         sc->video.reset();
@@ -758,6 +795,8 @@ class Splash {
                     StretchDIBits(sc.frame.dc, (W - dw) / 2, (H - dh) / 2, dw, dh, 0, 0, vw, vh, sc.vbuf.data(), &bi,
                                   DIB_RGB_COLORS, SRCCOPY);
                 }
+            } else if (sc.poster.dc) {
+                BitBlt(sc.frame.dc, 0, 0, W, H, sc.poster.dc, 0, 0, SRCCOPY);   // (no picture decoded yet)
             } else {
                 PatBlt(sc.frame.dc, 0, 0, W, H, BLACKNESS);
             }

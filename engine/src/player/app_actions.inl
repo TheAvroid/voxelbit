@@ -537,9 +537,19 @@
     // height, so trees and grass do not catch it), and never so near that the
     // player would be standing inside it -- its middle stays half a footprint
     // and two metres out along the view. Looking at the sky it sits 15 m ahead.
-    // buildPlacement_ is then exactly what Enter puts down (World::
-    // structurePlacement), and the tracer draws the model there, see-through.
+    // buildCorner_ is then exactly what Enter puts down (placeHouse), and the
+    // tracer draws the model there, see-through.
     void updateBuildHolo();
+    // The cottage, loaded on --build-mode only (run.bat): one flyer model with its voxels kept
+    void loadBuildHouse();
+    // Where its corner stands with its middle over (x, z): on the LOWEST ground under the footprint, its foot
+    // kStructureFootVox into it (nothing floats), raised by the wheel
+    Vec3 houseCornerAt(float x, float z);
+    void placeHouse();
+    bool undoHouse();   // Ctrl+Z: the newest one away; false when there is none
+    void tickHouses();  // their slots, re-published when one comes or goes
+    // The placed ones within reachM of the player, as building colliders (Solid::interior) -- see walkWorld
+    void houseSolids(std::vector<Solid> *out, float reachM);
 
     bool breakWheat();
 

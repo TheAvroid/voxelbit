@@ -693,11 +693,15 @@ constexpr int kEggSlots = 32;
 // A COUPLE'S HEARTS (user 2026-10-17: "when they are close together, create a procediral generated hearts out of
 // voxels") -- rising over a buck and his doe. Last of all, after the eggs. See ForestApp::tickHearts.
 constexpr int kHeartSlots = 16;
+// THE PLACED COTTAGES (user 2026-10-21: "bring the blue cottage back to the b keybind only on run.bat") -- one a slot,
+// the oldest gone when they are all used. Last of all, after the hearts. See ForestApp::tickHouses.
+constexpr int kHouseSlots = 8;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
-                                kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots;
+                                kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
+                                kHouseSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -718,6 +722,7 @@ constexpr int kSpiderSlot0 = kNightEyeSlot0 + kNightEyeSlots;
 constexpr int kCropSlot0 = kSpiderSlot0 + kSpiderSlots;
 constexpr int kEggSlot0 = kCropSlot0 + kCropSlots * kCropBands;
 constexpr int kHeartSlot0 = kEggSlot0 + kEggSlots;
+constexpr int kHouseSlot0 = kHeartSlot0 + kHeartSlots;
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
 
@@ -3455,6 +3460,12 @@ class World {
     // about for a fourth time.
     // a flyer model's colour table (0: none -- its private colours read the wood's)
     uint32_t flyerMatBase(int i) const { return (i >= 0 && i < int(flyers_.size())) ? flyers_[size_t(i)].matBase : 0u; }
+    // ...and its kept voxels (addFlyerModel keepVoxels; empty otherwise), x + z*sx + y*sx*sz -- the [B] cottage's
+    // hologram and its walls (ForestApp::loadBuildHouse)
+    const std::vector<uint8_t> &flyerVoxels(int i) const {
+        static const std::vector<uint8_t> kNone;
+        return (i >= 0 && i < int(flyers_.size())) ? flyers_[size_t(i)].vol : kNone;
+    }
     // ...and the id a flyer model's .vox palette entry e (1-based) was given (mat::AIR when none) -- a body built from
     // the model's own voxels (ForestApp::harvestCrop) wears its colours
     uint8_t flyerId(int i, int e) const {
@@ -9901,7 +9912,13 @@ class World {
     // floor is the one thing on an asset stage that is never the subject. The
     // gridlines are still a metre apart, so it is eight of them a side and you
     // can read a model's size straight off the deck.
-    static constexpr int kStageVox = 80;           // 8 m square
+    // ...AND ABOUT TWICE THAT FLOOR AGAIN (user 2026-10-23: "double the surface area of the asset editor platform"),
+    // for the trees that stand on it now -- 111 voxels, NOT 113: "the platform should only be made out of squares", and
+    // 113 left a 3-voxel strip at the far edge. 111 = eleven whole metre squares a side, ruled on all four edges (a
+    // line every 10 voxels, 0 through 110): 123 m2 against 64, 1.9x.
+    // ...AND DOUBLED AGAIN (user 2026-10-23: "double the surface area of the platform again"): 161 = sixteen whole
+    // squares a side, 259 m2 against 123 (2.1x; fifteen would be 228, 1.85x).
+    static constexpr int kStageVox = 161;          // 16.1 m square
     static constexpr float kStageAtX = 4096.0f;    // well clear of the wood
     // -- ...SUSPENDED IN THE SKY, UNDER THE CLOUDS ------------------------
     //

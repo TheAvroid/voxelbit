@@ -989,11 +989,21 @@
     float snowSkyBaseCut_ = -1.0f, snowSkyBaseSun_ = -1.0f;
     std::vector<std::pair<int, double>> crushedBy_;   // the felled trees (slot, bornMs) that already hurt you -- once each
     // [B] BUILD MODE (2026-10-04) -- see updateBuildHolo and the [B] / Enter /
-    // Ctrl+Z keys in onKeyEvent. buildPlacement_ is where the house WOULD
-    // stand this frame, the same Placement Enter puts down.
+    // Ctrl+Z keys in onKeyEvent.
     bool buildMode_ = false;
     bool buildModelSent_ = false;   // the hologram's voxels are on the GPU
-    Placement buildPlacement_{};
+    // ...BACK ON run.bat (user 2026-10-21: "bring the blue cottage back to the b keybind only on run.bat"): the
+    // terrain rip took World::structures_ and the chunk decor it was placed into, so the cottage is a flyer model
+    // now -- drawn a slot each (kHouseSlot0, tickHouses), its own voxels the walk's building collider (houseSolids).
+    // buildCorner_ is where the hologram's (0,0,0) voxel corner stands this frame, which is what Enter puts down.
+    struct House { double wx = 0.0, wz = 0.0; float baseY = 0.0f; };   // that corner: world x / z, local y
+    std::vector<House> houses_;
+    std::vector<int16_t> houseColTop_;   // each column's top voxel + 1 (0 empty) -- Solid::col
+    int houseModel_ = -1, houseSx_ = 0, houseSy_ = 0, houseSz_ = 0;
+    int houseSnowModel_ = -1, houseSnowSy_ = 0;   // ...and its snow-dressed copy, what is drawn (loadBuildHouse)
+    bool housesDirty_ = false;
+    int housesShown_ = 0;
+    Vec3 buildCorner_{0.0f, 0.0f, 0.0f};
     // How far the wheel has raised (or lowered) the house off its ground, in
     // voxels (user 2026-10-04: "when Im using the scroll wheel, I want to have
     // the vox model go up and down the y axis"). STATIC, so adding it did not
@@ -1107,7 +1117,7 @@
     }
     void tickCamPath();   // --cam-path, platform/app_capture.cpp
     void holdInDome() {
-        if (!domeOn()) return;
+        if (!domeOn() || world_.staged() || world_.levelOn()) return;   // (the deck and the level: not the wood's dome)
         const Vec3 c = domeLocal();
         const Vec3 v = player_.pos - c;
         const float l = length(v), r = opt_.domeRadius - kDomeSkinM;

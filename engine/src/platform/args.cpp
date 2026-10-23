@@ -362,6 +362,7 @@ const Flag kFlags[] = {
     {{"--windowed"}, V2_FLAG { o->fullscreen = false; o->fullscreenGiven = true; return Took; }},
     {{"--player"}, V2_FLAG { o->playerBuild = true; o->playerBuildGiven = true; return Took; }},
     {{"--dev"}, V2_FLAG { o->playerBuild = false; o->playerBuildGiven = true; return Took; }},
+    {{"--build-mode"}, V2_FLAG { o->buildMode = true; return Took; }},
     {{"--desert"}, V2_FLAG { o->desertOnly = true; return Took; }},
     {{"--arctic"}, V2_FLAG { o->arcticOnly = true; return Took; }},
     {{"--no-arctic-dem"}, V2_FLAG { o->arcticDemPath.clear(); return Took; }},

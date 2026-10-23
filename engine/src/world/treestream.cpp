@@ -406,6 +406,18 @@ VoxModel spiderPart(const VoxModel &p) {
 
 void TreeStream::enableWebs(const std::string &spiderVox) { gSpiderPath = spiderVox; }
 
+std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
+    std::vector<DeckTree> out;
+    for (const Kind &k : kinds_) {
+        if (k.model < 0 || layerOfGroup(k.group) != kTreeL) continue;
+        DeckTree d;
+        d.model = k.model, d.sx = k.sx, d.sy = k.sy, d.sz = k.sz, d.hM = k.hM;
+        d.name = k.group == kAspen ? "quaking aspen" : k.species >= 0 ? pinegen::pgKindName(k.species) : "conifer";
+        out.push_back(d);
+    }
+    return out;
+}
+
 namespace {
 // A TREE MODEL'S BARK (Kind::bark): each height row's reach from the model's middle out to the first air along the
 // model's +x, -x, +z and -z (the .vox's x, x, y, y -- its z is up), metres (a trunk off the middle reads less than
@@ -1938,6 +1950,12 @@ static void stripSnowNotCome(VoxModel &m, float cover) {
                 uint8_t &v = m.m[size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * layer];
                 if (v && rowOf[v] >= 0 && !(at > float(treeSnowMoment(x, y, rowOf[v])))) v = 0;
             }
+}
+
+VoxModel treeSnowDressed(const VoxModel &m, uint32_t seed, int cap) { return snowDress(m, seed, cap); }
+void forceTreeSnowColours(World &world) {
+    for (int r = 0; r < 3; ++r)
+        world.forceModelColour(kTreeSnowRgb[r][0], kTreeSnowRgb[r][1], kTreeSnowRgb[r][2], uint8_t(mat::SNOW_0 + r));
 }
 
 VoxModel TreeStream::snowDressKind(const Kind &k, int kindIx, const VoxModel &bare, int stage) const {

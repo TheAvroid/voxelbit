@@ -713,7 +713,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // reason, and it is what makes coming back one TLAS rebuild rather than
     // a re-stream of everything you were looking at a moment ago.
     tickClip(ctx);   // the streamed ground: re-base, stream, upload (world/clipground.h)
-    const Vec3 streamAt = world_.levelOn() ? woodPos_ : pos_;
+    const Vec3 streamAt = (world_.levelOn() || world_.staged()) ? woodPos_ : pos_;
     segEnd(kSegPre);
     const auto streamT0 = std::chrono::steady_clock::now();
     {
@@ -2071,8 +2071,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // y 512, so a tick here would spawn ten rabbits on whatever hillside
     // happens to lie under the stage and hold nine slots showing them.
     if (world_.staged()) {
-        edit_.update(dt);
-        edit_.publish(world_, kBunnySlot0);
+        // the deck's tree (user 2026-10-23: trees, not the toucan -- see stageSubject); the editor stays down
+        publishDeckTree();
     } else {
       if (!arcadeLife || streamLife) {   // see arcadeLife -- the populations through the critters
         { const Vec3 f = forward(); bunnies_.setFacing(f.x, f.z); }   // see colonyOrder
@@ -2989,7 +2989,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // approach"): the blades near the eye are TreeStream's instances, leaned with the trees'
         // (TreeStream::grassUpdate); the walk leaves their disc to them (tracer_.grassWind).
         // Always on (user 2026-10-11, the [\] toggle removed); V2_GRASS_SWAY=0 turns it off for a test.
-        if (clip_.ok) {
+        // (not on the deck or in the level -- see tickClip: the wood waits as you left it)
+        const bool inWood = clip_.ok && !world_.staged() && !world_.levelOn();
+        if (inWood) {
             // OFF (user 2026-10-11: "turn off all foilage sway" -- trees, bushes, flowers and grass alike;
             // TreeStream's V2_TREE_SWAY=1 and this V2_GRASS_SWAY=1 bring them back)
             // ...SWITCHED ON [L]'s wind box (opt_.swayOn); V2_GRASS_SWAY=1 forces it on (a test)
@@ -3036,7 +3038,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             clip_.showStrands = opt_.showGrass, clip_.showWater = opt_.showWater;
             clip_.repaintAll();
         }
-        if (clip_.ok && !trees_.modelsLoading())
+        if (inWood && !trees_.modelsLoading())
             trees_.sway(world_, pos_, clip_.originX, clip_.originZ, clip_.datumY, windField().view(), float(dt));
         world_.refitTlas();
     }
@@ -4035,6 +4037,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
 // clipmap's own frame: a finished slice uploaded, a stale one asked for.
 void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     if (!clip_.ok) return;
+    // THE DECK AND THE LEVEL ARE PLACES OF THEIR OWN (user 2026-10-23: "pressing i to open the asset editor completely
+    // crashes the game. theres no ui, and theres no platform. ALSO its very laggy"). They stand at fixed LOCAL metres
+    // (World::kStageAtX 4096, kLevelAtX -4096), past kRebaseM -- so the re-base below fired, moved the player back
+    // 4096 m, the deck's fence (clampToStage) put them on it again, and it fired again: EVERY frame (300 re-bases in
+    // 300 frames, the origin run off to 1,114 km, the clipmap rebuilt each time). Away from the wood the ground is not
+    // re-based, streamed or traced; the local frame stays as the wood left it, so woodPos_ is still where you were.
+    if (world_.staged() || world_.levelOn()) {
+        tracer_.ground = nullptr;
+        tracer_.dome = Falcor::float4(0.0f);
+        return;
+    }
+    tracer_.ground = &clip_;
     const double R = ClipGround::kRebaseM;
     if (std::abs(player_.pos.x) > R || std::abs(player_.pos.z) > R) {
         const double dx = std::round(double(player_.pos.x) / R) * R, dz = std::round(double(player_.pos.z) / R) * R;

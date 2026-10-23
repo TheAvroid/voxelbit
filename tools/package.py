@@ -153,6 +153,11 @@ CONTENT = [
     # The one file the engine reads out of the authoring tree -- the level's
     # light bulb. See World::kLevelBulbVox.
     ('source/wip/technology/lightbulb.vox', 'data/source/wip/technology/lightbulb.vox'),
+    # ...AND THE BREAD AND THE TORCH, read from there too (user 2026-10-21: "the bread isnt in the crafting menu"): the
+    # installed game had no bread.vox, so the loaf never loaded and the E menu had nothing to show for it -- and no
+    # torch.vox, so no torch in the left hand. Every asset("source/...") the engine reads must be listed here.
+    ('source/wip/culinary/bread.vox', 'data/source/wip/culinary/bread.vox'),
+    ('source/wip/technology/torch.vox', 'data/source/wip/technology/torch.vox'),
     # THE LOADING SCREEN -- the backgrounds and the title, see
     # engine/src/platform/splash.h. A new biome shot is a new bg_*.jpg here.
     ('engine/assets/loading', 'data/engine/assets/loading'),

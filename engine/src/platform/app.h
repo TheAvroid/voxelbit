@@ -188,6 +188,10 @@ struct Options {
     //    dev build's is v1.exe. --player / --dev override.
     bool playerBuild = false;
     bool playerBuildGiven = false;
+    // [B] BUILD MODE, run.bat's only (user 2026-10-21: "bring the blue cottage back to the b keybind only on
+    // run.bat") -- --build-mode loads game/assets/build/cottage.vox and opens [B]; developer.bat and player.bat
+    // never pass it. See ForestApp::loadBuildHouse.
+    bool buildMode = false;
     // ...the WORLD/LIFE switches as the settings file had them, kept while a players' build runs with
     // every layer on (main) and written back unchanged (saveSettings)
     struct WorldFile { bool trees, shrubs, boulders, flowers, grass, water, life, mushrooms, wind; };

@@ -237,6 +237,11 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // reason -- a key cannot mean two things at once in one mode -- and the
     // recorder gets it back the moment you step off the deck.
     // -----------------------------------------------------------------
+    // ...[,] AND [.] STEP THROUGH THE DECK'S TREES (user 2026-10-23), the toucan's frame keys before them
+    if (world_.staged() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ && deckTreeKey(e)) {
+        std::fflush(stdout);
+        return true;
+    }
     if (world_.staged() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ &&
         edit_.key(e)) {
         std::fflush(stdout);
@@ -784,9 +789,11 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // updateBuildHolo) and hides it again; ENTER, while it is up, puts the
     // house there and closes the mode -- and takes Enter from the recorder
     // for exactly that long; CTRL+Z takes the newest one away, any time.
+    // ...RUN.BAT'S ONLY since the terrain rip (user 2026-10-21: "bring the blue cottage back to the b keybind only on
+    // run.bat"): the cottage loads on --build-mode, which only run.bat passes -- see ForestApp::loadBuildHouse.
     if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
-        if (world_.structureCount() == 0) {
-            std::printf("build: no structures loaded (game/assets/build/cottage.vox)\n");
+        if (houseModel_ < 0) {
+            std::printf("build: no cottage loaded -- [B] is run.bat's (--build-mode)\n");
             return true;
         }
         buildMode_ = !buildMode_;
@@ -797,15 +804,16 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     }
     if (buildMode_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter) && !consoleOpen_ &&
         !menuOpen_ && std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
-        world_.placeStructure(buildPlacement_);
+        placeHouse();
         buildMode_ = false;
-        std::printf("build: placed at %.1f %.1f (%d standing; ctrl z undoes)\n", double(buildPlacement_.ci) * VOXEL_M,
-                    double(buildPlacement_.cj) * VOXEL_M, world_.placedCount());
+        std::printf("build: placed at %.1f %.1f (%zu standing; ctrl z undoes)\n", double(buildCorner_.x), double(buildCorner_.z),
+                    houses_.size());
         std::fflush(stdout);
         return true;
     }
-    if (e.key == Input::Key::Z && e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
-        const bool undone = world_.undoStructure();
+    if (e.key == Input::Key::Z && e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild &&
+        houseModel_ >= 0) {
+        const bool undone = undoHouse();
         std::printf("build: %s\n", undone ? "undid the last placement" : "nothing to undo");
         std::fflush(stdout);
         return true;

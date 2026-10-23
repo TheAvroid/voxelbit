@@ -380,6 +380,7 @@ bool ForestApp::resumeLastPos() {
 void ForestApp::saveLastPos() {
     if (opt_.background || !clip_.ok || freshEachLaunch()) return;
     if (bootLoading_ || travelT0_ >= 0.0) return;   // (the boot's view over the spawn, or a jump under way: not a place)
+    if (world_.staged() || world_.levelOn()) return;   // (the deck and the level are not places in the wood)
     const std::string path = lastPosFile();
     if (path.empty()) return;
     if (FILE *f = std::fopen(path.c_str(), "wb")) {

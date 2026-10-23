@@ -41,7 +41,8 @@ if not exist "%EXE%" (
 set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe40.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%ENGINE%\build\bin\Release"
-"%EXE%" --loading-window --load-trace %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
+REM --build-mode: [B] places the blue cottage -- run.bat's only (user 2026-10-21)
+"%EXE%" --loading-window --load-trace --build-mode %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
 popd
 exit /b 0
 

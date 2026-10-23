@@ -131,6 +131,14 @@
 
     void stageSubject();
 
+    // -- THE TREES ON THE DECK (user 2026-10-23: "setup trees on the asset editor instead of the toucan. I want to be
+    //    able to switch between the trees using the keybinds , to go backwards and . to go forwards"): one tree kind at
+    //    a time, standing in the deck's middle (TreeStream::deckTrees, read when the deck opens).
+    std::vector<TreeStream::DeckTree> deckTrees_;
+    int deckTree_ = 0;   // which of them -- kept across visits, so [I] brings you back to the tree you left
+    void publishDeckTree();
+    bool deckTreeKey(const Falcor::KeyboardEvent &e);
+
     void leaveStage();
 
     // -----------------------------------------------------------------------

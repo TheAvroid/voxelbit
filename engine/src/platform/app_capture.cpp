@@ -412,7 +412,9 @@ bool ForestApp::processInput(float dt) {
     // (the plain walk -- no animal walls since 2026-10-17, user: "remove the barrier between the player and the life. remove
     //  the hitbox relationship that was implemented ealier": you walk through the life, as before 10-13)
     // ...THE LIFE ARE WALLS AGAIN, VOXEL FOR VOXEL (user 2026-10-19) -- see walkWorldWithLife
-    const WalkWorld lifeW = walkWorldWithLife();
+    WalkWorld lifeW = walkWorldWithLife();
+    // ON THE DECK THE DECK IS THE FLOOR (clampToStage): the Tahoe ground under its x/z can stand above it
+    if (world_.staged()) lifeW.terrain = nullptr, lifeW.edits = nullptr;
     player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
                    dead ? false : down, dead ? false : crouch, dt);
     pushOutOfLife(lifeW);
@@ -583,6 +585,7 @@ bool ForestApp::processInput(float dt) {
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
     tickCampfires();     // ...and the placed campfires' flames (ui/app_room.cpp)
+    tickHouses();        // ...and [B]'s placed cottages (player/app_actions.cpp)
     tickCrops();         // ...and the seeds grown into wheat (ui/app_room.cpp)
     tickEggs();          // ...and the hens' eggs hatching (ui/app_room.cpp)
     tickHearts();        // ...and a couple's hearts rising (ui/app_room.cpp)

@@ -25,9 +25,13 @@ here.
 
 2. WHAT YOU MAY DO
 
-   a. Download the released game (voxelbit.exe, from https://voxelbit.net) and
-      install and play it on your own computers, for your own non-commercial
-      use. This does not extend to redistributing it; see section 3.
+   a. Having bought a licence key from https://voxelbit.net, download the
+      released game (voxelbit.exe) and install and play it on ONE computer, for
+      your own non-commercial use. A key is personal: it is bound to the first
+      computer that uses it, it may not be shared, sold or transferred, and a
+      refunded purchase revokes it. Moving it to a new computer is at the
+      copyright holder's discretion, on request. This does not extend to
+      redistributing the game; see section 3.
    b. Record and share videos, streams and screenshots of yourself playing the
       game, including monetised ones, provided they show the game as played
       and do not distribute the game itself or its files.
@@ -208,12 +212,12 @@ here.
    commercial use and redistribution provided the creator is credited, and this
    notice is that credit.
 
-   ── The animal models (CC BY 4.0) ──────────────────────────────────────────
-   Four animals were voxelised from Sketchfab models published under the
-   Creative Commons Attribution 4.0 International licence (CC BY 4.0,
+   ── The animal and mushroom models (CC BY 4.0) ─────────────────────────────
+   These were voxelised from Sketchfab models published under the Creative
+   Commons Attribution 4.0 International licence (CC BY 4.0,
    https://creativecommons.org/licenses/by/4.0/):
 
-     the deer and the buck   "Deer Animated Cel Shading 3D Model" by WildMesh 3D
+     the deer (the doe)      "Deer Animated Cel Shading 3D Model" by WildMesh 3D
                              https://sketchfab.com/3d-models/f798cc7ee1214ddcb3417329636c4433
      the bear and its cub    "Realistic Animated Bear 3D Model" by WildMesh 3D
                              https://sketchfab.com/3d-models/bffc3c87d2d148ff8533e1cc8a11c9f1
@@ -221,21 +225,50 @@ here.
                              https://sketchfab.com/3d-models/99af7daa5baf450ea7b809937937e6d5
      the alligator           "Alligator Animated" by Muhammad
                              https://sketchfab.com/3d-models/27e81ddf2910456d8f2e5474d006ca6c
+     the red fox             "Animated Red Fox - 3D Animal Model" by AnimalMesh 3D
+                             https://sketchfab.com/3d-models/eab32d36b86e4ee78633fd69d2bec6a5
+     the macaws and cockatoo "Scarlet Macaw" by Mateus Schwaab; "Blue and Yellow
+                             Macaw (Ara ararauna)" by The Watt Institution;
+                             "Parrot" by SDPM Esare; "Sulphur-Crested Cockatoo"
+                             by AlexGiardiniere; "Scarlet Macaw in Flight -
+                             Rigged Bird" by Pigcraft
+     the northern cardinal   "Cardenal Amarillo / Yellow cardinal on a wrench"
+                             by creativedploy
+     the common dolphin      "Dolphin - animated - marine mammals series" by nolanfa
+     the great white shark   "Animated Swimming Great White Shark Loop" by
+                             LasquetiSpice
+     the sea turtle          "Sea Turtle" by Eloi (@Eloiart)
+     the fly agarics         "Amanita Muscaria" by diffdaff (a photogrammetry
+                             scan at Salt Point State Park, California)
 
    Changes: posed from their animations, rescaled, re-oriented and voxelised at
-   10 cm, with colours sampled from the textures and reduced to a palette. The
-   full list of changes is in game/assets/life/CREDITS.txt, which ships with the
-   game. The voxelised results are covered by CC BY 4.0 as adaptations; section
-   3 of this licence does not restrict what CC BY 4.0 permits for them.
+   10 cm, with colours sampled from the textures and reduced to a palette; some
+   were recoloured per species or cut from their stands or scanned ground. Each
+   model's link and the full list of changes are in
+   game/assets/life/CREDITS.txt and game/assets/foilage/amanita/CREDITS.txt,
+   which ship with the game. The voxelised results are covered by CC BY 4.0 as
+   adaptations; section 3 of this licence does not restrict what CC BY 4.0
+   permits for them.
 
-   ── The creature calls (game/sound/life) ───────────────────────────────────
+   ── The other animal models and the player's body ──────────────────────────
+   The moose, the buck, the elk, the wild boar, the jaguar and black panther,
+   the toucan and some of the parrots were voxelised from models PURCHASED from
+   WildMesh 3D under its standard licence; the green iguana from "Iguana" by
+   satishasc, under Sketchfab's Free Standard licence. Those models are not the
+   copyright holder's to relicense, so sections 3d and 3h apply to them in full.
+   The player's body is voxelised from Quaternius' "Universal Base Characters"
+   and "Universal Animation Library" (https://quaternius.com), CC0 1.0 -- public
+   domain, credited in game/assets/player/CREDITS.txt as a courtesy.
+
+   ── The creature calls (game/sound/life, game/sound/animal sounds) ─────────
    Recordings from the U.S. National Park Service Sound Gallery (public domain)
    and from Wikimedia Commons -- most of them xeno-canto recordings, the rest
    from the British Library and BioAcoustica -- under CC BY and CC BY-SA
    licences. Each was trimmed, isolated and levelled. Who recorded each one,
-   its licence and what was changed are in game/sound/life/CREDITS.txt, which
-   ships with the game; the adapted CC BY-SA files remain under CC BY-SA, and
-   section 3 does not restrict what their licences permit for them.
+   its licence and what was changed are in the CREDITS.txt in each of those two
+   folders, which ship with the game; the adapted CC BY-SA files remain under
+   CC BY-SA, and section 3 does not restrict what their licences permit for
+   them.
 
    ── The nature sounds and footsteps (game/sound/nature) ────────────────────
    Cut, looped, layered and levelled from the Sonniss.com GDC Game Audio
@@ -245,7 +278,14 @@ here.
    files -- so section 3d and 3h apply to them in full.
 
    ── Terrain data ───────────────────────────────────────────────────────────
-   The Arctic island is Deception Island, cut from the Copernicus DEM GLO-30:
+   Lake Tahoe -- the world the game ships -- is built from USGS 3DEP lidar and
+   elevation, with the tree, boulder and shrub positions measured from that
+   lidar and the species read from LANDFIRE's existing-vegetation map
+   (USGS / U.S. Forest Service). These are U.S. government works in the public
+   domain.
+
+   The Arctic island in the repository is Deception Island, cut from the
+   Copernicus DEM GLO-30:
 
      produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus
      Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European
@@ -257,6 +297,31 @@ here.
 
    The United States terrain comes from USGS 3DEP elevation and USDA NAIP
    imagery, which are in the public domain.
+
+   ── Lua ────────────────────────────────────────────────────────────────────
+   The engine compiles Lua 5.4.7 (https://www.lua.org) into voxelbit.exe, its
+   C source unmodified in engine/src/mods/lua, for scripts run in a sandbox.
+   Lua is used under the MIT licence, whose notice follows:
+
+     Copyright (C) 1994-2024 Lua.org, PUC-Rio.
+
+     Permission is hereby granted, free of charge, to any person obtaining a
+     copy of this software and associated documentation files (the "Software"),
+     to deal in the Software without restriction, including without limitation
+     the rights to use, copy, modify, merge, publish, distribute, sublicense,
+     and/or sell copies of the Software, and to permit persons to whom the
+     Software is furnished to do so, subject to the following conditions:
+
+     The above copyright notice and this permission notice shall be included in
+     all copies or substantial portions of the Software.
+
+     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+     IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+     FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+     AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+     FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+     DEALINGS IN THE SOFTWARE.
 
    ── The browser denoiser (game/assets/oidn) ────────────────────────────────
    A leftover of the retired browser engine; the native engine does not load

@@ -637,6 +637,31 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // The key list is under it, out of AssetEdit::help, so the panel and F1
     // cannot describe two different sets of bindings.
     // -------------------------------------------------------------------
+    // THE DECK'S TREES (user 2026-10-23) -- which one, and the two keys
+    if (world_.staged() && !edit_.on() && !waterPanelOpen_) {
+        styleV2 style(pGui, px3_, 1.0f, fbH);
+        ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
+        Gui::Window ew(pGui, "asset editor##v2", {0, 0}, {0, 0}, kBare);
+        px3Font face(px3_);
+        ImGui::SetWindowFontScale(style.scale);
+        ew.text("ASSET EDITOR  [I]");
+        ew.separator();
+        if (deckTrees_.empty()) {
+            ew.text("no trees -- the models are still loading");
+        } else {
+            const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];
+            char line[96];
+            std::snprintf(line, sizeof(line), "tree %d / %d", deckTree_ + 1, int(deckTrees_.size()));
+            ew.text(line);
+            std::snprintf(line, sizeof(line), "%s   %.1f m tall", t.name, double(t.hM));
+            ew.text(line);
+        }
+        ew.separator();
+        ew.text(",   previous tree");
+        ew.text(".   next tree");
+        const ImVec2 esz = ImGui::GetWindowSize();
+        ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - esz.x - 12.0f), 12.0f));
+    }
     if (edit_.on() && !waterPanelOpen_) {
         std::vector<std::string> rows;
         edit_.hudLines(&rows);

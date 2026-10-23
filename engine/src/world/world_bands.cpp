@@ -118,6 +118,8 @@ void World::setFlyerInstance(int slot, int model, const float *m, float tx, floa
     // between species, and a stale bit here would read one animal's flap
     // in another one's convention.
     instanceInfos_[idx].treeFlags = zSweep ? 1u : 0u;
+    // bit 4: [B]'S COTTAGES -- their snow comes with the cover as a tree's does (treeSnowHidden, ForestApp::loadBuildHouse)
+    if (slot >= kHouseSlot0 && slot < kHouseSlot0 + kHouseSlots) instanceInfos_[idx].treeFlags |= 16u;
 
     // -- ...AND HOW THE TRANSFORM ITSELF TURNED -------------------------
     //

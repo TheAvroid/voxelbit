@@ -238,6 +238,8 @@ auto ForestApp::walkWorld() -> WalkWorld {
         Solid lv;
         if (world_.levelSolid(&lv)) solids_.push_back(lv);
     }
+    // ...AND [B]'S PLACED COTTAGES, buildings the same way (ForestApp::houseSolids)
+    houseSolids(&solids_, 6.0f);
     WalkWorld w;
     // -- NO WOOD UNDER THE ARCADE (user 2026-09-29: "in the arcade, im
     //    still spawning on top of the invisible cieling") ----------------

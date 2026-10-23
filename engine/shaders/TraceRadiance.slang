@@ -58,7 +58,9 @@ bool treeSnowHidden(uint instId, uint prim, float3 objO, float3 objD, float t, f
     const float cover = gParams.snowOffset.w;
     if (cover >= 1.0f) return false;
     const V6Instance inst = gInstances[instId];
-    if (inst.kind != KIND_TREE) return false;
+    // ...AND [B]'S COTTAGES, a flyer prop with treeFlags bit 4 (user 2026-10-21: "let snow land and accumulate on the
+    // blue cottage just like everything else" -- World::setFlyerInstance, ForestApp::loadBuildHouse)
+    if (inst.kind != KIND_TREE && !(inst.kind == KIND_FLYER && (inst.treeFlags & 16u) != 0u)) return false;
     const uint packed = loadPackedTri(inst.triOffset, prim);
     const uint m = triMaterial(packed);
     if (m < kSnow0 || m > kSnow0 + 2u) return false;

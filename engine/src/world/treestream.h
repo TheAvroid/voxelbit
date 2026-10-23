@@ -241,6 +241,16 @@ struct TreeStream {
     int kindGenSlot(int kind) const {
         return (kind >= 0 && kind < int(kinds_.size()) && kinds_[size_t(kind)].genKind == 0) ? kinds_[size_t(kind)].genSlot : -1;
     }
+    // THE ASSET EDITOR'S TREES (user 2026-10-23: "setup trees on the asset editor instead of the toucan"): every tree
+    // kind (the conifers and the aspens, kinds_ order), its whole model, its size in voxels (world axes, sy the height)
+    // and a name. Empty until the boot's models are in (modelsLoading).
+    struct DeckTree {
+        int model = -1;
+        int sx = 0, sy = 0, sz = 0;
+        float hM = 0.0f;
+        const char *name = "";
+    };
+    std::vector<DeckTree> deckTrees() const;
     // a boulder's TreeId lives apart from the trees' (its region key with this bit): one worked-tree table for both
     static constexpr int64_t kRockIdBit = int64_t(1) << 62;
     // ...and a shrub's, the same way (user 2026-10-13: "shrubs should be hittable though?")
@@ -944,5 +954,12 @@ struct TreeStream {
     void freeBlock(Layer &L, int start, int n);
     void fill(ClipGround &ground, int layer, int64_t k, const Active &a);
 };
+
+// THE WOOD'S SNOW ON A MODEL OF SOMEONE ELSE'S (user 2026-10-21: "let snow land and accumulate on the blue cottage just
+// like everything else"): snowDress's copy -- up to `cap` voxels of the snow's three colours on every surface the sky
+// sees, an empty model when the palette has no room -- and those colours forced to mat::SNOW_0..2 for the next
+// addFlyerModel, so the tracer brings it in a voxel at a time (treeSnowHidden). See ForestApp::loadBuildHouse.
+VoxModel treeSnowDressed(const VoxModel &m, uint32_t seed, int cap);
+void forceTreeSnowColours(World &world);
 
 }  // namespace v2

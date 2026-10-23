@@ -2160,10 +2160,13 @@ std::string ForestApp::runCommand(std::string line) {
     // the ESC menu, death...), unlike "/craft", which calls the grid straight. A letter or digit only.
     if (verb == "press") {
         const bool esc = arg == "esc", bs = arg == "backslash";
-        if (!esc && !bs && (arg.size() != 1 || !std::isalnum(static_cast<unsigned char>(arg[0])))) return "press: one letter or digit, esc or backslash";
+        const bool comma = arg == "comma", period = arg == "period";   // (the deck's trees, 2026-10-23)
+        if (!esc && !bs && !comma && !period && (arg.size() != 1 || !std::isalnum(static_cast<unsigned char>(arg[0]))))
+            return "press: one letter or digit, esc, backslash, comma or period";
         KeyboardEvent ev{};
         ev.type = KeyboardEvent::Type::KeyPressed;
-        ev.key = esc ? Input::Key::Escape : bs ? Input::Key::Backslash : Input::Key(uint32_t(std::toupper(static_cast<unsigned char>(arg[0]))));
+        ev.key = esc ? Input::Key::Escape : bs ? Input::Key::Backslash : comma ? Input::Key::Comma : period ? Input::Key::Period
+                                                                       : Input::Key(uint32_t(std::toupper(static_cast<unsigned char>(arg[0]))));
         const bool taken = onKeyEvent(ev);
         return "press " + arg + (taken ? " (taken)" : "") + " -- crafting grid " + (craftOpen_ ? "open" : "closed") +
                ", esc menu " + (pauseOpen_ ? "open" : "closed") + ", cursor " + (looking_ ? "held" : "free") +

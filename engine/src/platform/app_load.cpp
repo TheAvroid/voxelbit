@@ -2590,6 +2590,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         loadCraftItems();   // ...and the crafting showcase's models, off the tools just loaded
         loadTrophy();       // ...and the discovery's trophy (ui/app_hud.cpp)
         loadCampfires();    // ...and a placed campfire's flame frames (ui/app_room.cpp)
+        loadBuildHouse();   // ...and [B]'s cottage, run.bat's only (--build-mode, player/app_actions.cpp)
         loadNightEyes();    // ...and the life's glowing eyes after dark (ui/app_room.cpp)
         loadCrops();        // ...and the wheat a seed grows into (ui/app_room.cpp)
         loadEggs();         // ...and the hens' eggs (ui/app_room.cpp)

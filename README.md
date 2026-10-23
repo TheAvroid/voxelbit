@@ -4,9 +4,14 @@ A voxel world path traced in real time. No rasteriser and no textures — every 
 casts rays through a grid of 10 cm voxels on the GPU, and what you see is where the
 light actually went.
 
-**One file: `voxelbit.exe`.** Download it and run it. It is an installer — it asks
-where to put the game, puts it there, and adds a Start menu entry and an uninstaller.
-No admin rights, and nothing to install first.
+**$10 from [voxelbit.net](https://voxelbit.net).** Checkout is Stripe; a licence key
+comes back on the thanks page and by email, with the download. The download is one file,
+`voxelbit.exe` — an installer that asks where to put the game, puts it there, and adds a
+Start menu entry and an uninstaller. No admin rights, and nothing to install first. The
+game asks for the key once, on its first launch, and remembers it. **One key is one PC:**
+the first computer to use a key keeps it; for a new PC, email voxelbitmail@gmail.com or
+ask on the Discord. A refund
+revokes the key.
 
 The world is a real place, measured: **Lake Tahoe**, a 40 × 40 km block of the Sierra
 Nevada streamed around you at true scale. The ground is lidar at 1 m. Every tree, boulder
@@ -26,7 +31,10 @@ and nothing floats.
 **An NVIDIA RTX card.** Ray tracing, DLSS Ray Reconstruction, Frame Generation and the
 neural radiance cache all go through the NVIDIA stack, so this is not a portable
 renderer and was never meant to be one. An RTX 4070 is the lowest that has been
-measured. Windows 10 or 11, 16 GB of RAM, about 3 GB of disk once installed.
+measured. Windows 10 or 11, 16 GB of RAM, and about 20 GB of disk once installed —
+the download is about 2 GB, and most of what it unpacks is the streamed Lake Tahoe block.
+An internet connection is needed for the first launch (the key check); after that the
+game plays offline for 30 days between checks.
 
 The game sets itself up for the card it finds: an RTX 40-series runs DLSS Ultra
 Performance with 2× Frame Generation, a 50-series Performance with 4×.
@@ -56,19 +64,25 @@ signing certificate is the only thing that removes it.
 - **Real terrain, streamed.** Lidar and USGS 3DEP elevation baked into a clipmap that
   streams from disk as you move, with the trees, boulders and shrubs placed where the
   survey measured them. `--clip-dem FILE` loads another baked block.
-- **Wildlife** — deer, rabbits, wolves, a red fox, an owl, songbirds, fish, frogs and bees
-  — and a soundscape to go with it.
+- **Wildlife** — deer, black bears, wolves, a red fox, rabbits, horses you can ride, owls,
+  songbirds, fish, frogs and bees that defend their hives — and a soundscape to go with it.
 
 ## Playing it
 
 WASD to walk, mouse to look, left click to swing what you are holding (or punch, with
-an empty hand), scroll to change tools. **E** opens the crafting grid — wood and stone
-you have collected become tools, and your first stone tool unlocks the Stone Age.
-**F5** cycles first person, behind and in front. **Y** for settings, **T** for the console,
-**C** for cinema mode, **G** to respawn, **O** for the arcade level, **I** for the asset
-editor, **R** to record, **ESC** for the menu. **F1** prints every key. In the console,
-**/locate** takes you to anything in the world — a species, a summit, a lake by its real
-name.
+an empty hand), scroll to change tools. **Shift** sprints, **Space** jumps, **Caps Lock**
+crouches. **E** opens the crafting grid — wood and stone you have collected become
+tools, and your first stone tool unlocks the Stone Age. **F5** cycles first person,
+behind and in front. **Y** for the DLSS and frame generation settings, **G** to respawn,
+**R** to reload, **Q** to drop, **ESC** for the menu. Right click a horse to ride it —
+Shift gallops, Caps Lock gets off. Sprint, jump, crouch and craft can be rebound from the
+key list in the menu.
+
+The developer's build (`run.bat`, `developer.bat`) adds the tools the players' build
+leaves out: **F** to fly, **T** for the console, **C** for cinema mode, **O** for the
+arcade level, **I** for the asset editor, **Enter** to record, **F1** for every key. In
+the console, **/locate** takes you to anything in the world — a species, a summit, a lake
+by its real name.
 
 There are no hearts or hunger icons: damage and hunger show as pixels creeping in from
 the edge of the screen — red for health, gold for hunger. Eat to fill up.
@@ -104,10 +118,15 @@ python tools\package.py --check       # is the shipped exe older than the engine
 `package.py` lays the engine and the content out under `dist/stage`, then hands that tree
 to [Inno Setup](https://jrsoftware.org/isinfo.php) — `tools/voxelbit.iss` — which
 compresses it with LZMA2 and writes `voxelbit.exe` into [`website/`](website/), which is
-where the download link points. The installer is about 900 MiB now — over the 512 MiB
-Cloudflare's free plan will cache, so downloads come uncached from the origin and are
-slower than they should be. `dist/` is swept
-afterwards; `--stage-only` keeps it.
+where the download link points. The installer is about 2.1 GB now, most of it the
+Tahoe block's streamed files — far over the 512 MiB Cloudflare's free plan will cache,
+so downloads come uncached from the origin and are slower than they should be. `dist/`
+is swept afterwards; `--stage-only` keeps it.
+
+Whatever world `run.bat` launches has to be what `tools/voxelbit.iss` launches and what
+`package.py` ships, or a buyer starts over empty sky; and every `asset("source/...")`
+the engine reads needs a line in `package.py`'s content list, or it is missing from the
+installed game.
 
 Inno Setup 6 has to be installed — `package.py` finds `ISCC.exe` in the usual places
 and on `PATH`, and says so if it cannot.
@@ -165,8 +184,10 @@ There is a Discord: **https://discord.gg/AtW5fWZtSG**.
 
 ## Licence
 
-Source-available, **not** open source. You may read the code, and you may download and
-play the released game. You may not use, copy, redistribute or build on any of it
-without permission. Outside contributions are not accepted, so pull requests will not
-be merged; bug reports are welcome on the Discord. See [license](license) for the exact
-terms, including the third-party components that carry their own.
+Proprietary and closed source. The source code is private; the game is released only as
+the compiled `voxelbit.exe`, sold from voxelbit.net. Buying a key lets you install and
+play it on one PC, and record, stream and share videos of yourself playing it. You may
+not copy, redistribute, modify, decompile or rip anything out of it without permission.
+Outside contributions are not accepted; bug reports are welcome on the Discord. See
+[LICENSE](LICENSE) for the exact terms, including the third-party components that carry
+their own.
