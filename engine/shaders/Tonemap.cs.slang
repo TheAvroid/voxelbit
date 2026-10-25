@@ -1163,8 +1163,11 @@ void main(uint3 tid: SV_DispatchThreadID)
         c = c * (1.0f - hg.a) + hg.rgb;   // premultiplied, so a filtered edge fades instead of darkening
     }
     // THE WORDS (stack counts, ammo, the sound sliders' numbers, cinema names) --
-    // see gTextCB. Emitters as they were traced: the tint IS the radiance, so it
-    // goes in before the curve at the same exposure as everything else.
+    // see gTextCB. ...MADE OF THE CROSSHAIR'S STUFF (user 2026-10-25: "make the text in the ui follow the same
+    // patterns as the crosshair? made of the same material?"): Crosshair.ps.slang inverts whatever the window shows
+    // under it, so the words now do too -- their coverage is kept here and spent on the FINISHED picture at the very
+    // end (after the curve, the flare, the vignette), never as a tint of light before the curve.
+    float textInv = 0.0f;
     if (gTextCount > 0u || gGlassCount > 0u)
     {
         uint dw, dh;
@@ -1194,10 +1197,8 @@ void main(uint3 tid: SV_DispatchThreadID)
             if (pa > 0.0f)
                 c = lerp(c, pt, pa);
         }
-        float3 tint = float3(0.0f);
-        const float cover = gTextCount > 0u ? textCover(int2(tid.xy), sceneZ, tint) : 0.0f;
-        if (cover > 0.0f)
-            c = lerp(c, tint * exposure, cover);
+        float3 tint = float3(0.0f);   // (the words' own colours go unused now -- the picture under them is the colour)
+        textInv = gTextCount > 0u ? textCover(int2(tid.xy), sceneZ, tint) : 0.0f;
     }
 
     // THE DOME, behind whatever the trace found nearer -- see domeCover
@@ -1256,6 +1257,9 @@ void main(uint3 tid: SV_DispatchThreadID)
     // phosphor rather than as a bright picture.
     if (gCrt > 0.0f)
         outc = lerp(outc * crt.gain, float3(1.0f, 1.0f, 0.97f) * crt.gain, crt.white);
+    // THE WORDS, LASTER STILL: one minus what is shown, the crosshair's OneMinusDstColor blend -- see textInv above
+    if (textInv > 0.0f)
+        outc = lerp(outc, 1.0f - saturate(outc), saturate(textInv));
 
     gDst[tid.xy] = float4(outc, 1.0f);
 }

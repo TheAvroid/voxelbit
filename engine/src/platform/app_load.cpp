@@ -185,6 +185,30 @@ bool bareArmVox(const std::string &dir, VoxModel *out) {
 // something"): 1 x 1 x 5, standing up the haft's way, so the hammer's pose holds it. Mirrored across as the hammer was
 // (user 2026-10-12: "flip the hammer around in the hand when pressing e. its backwards") -- the button faces the
 // player, the hand holds it the other way round. The load's, and the live swap's (app_frame).
+// ...ANY OF ITS PIECES (0 hammer, 4 pencil, 5 pliers), mirrored the same way -- the inventory's own (user 2026-10-25:
+// "put the feather, pencil, hammer, clippers, and compass in the inventory")
+bool workbenchPieceVox(int piece, VoxModel *out) {
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    std::string err;
+    if (!voxLoadScene(v2::asset("game/assets/stone_tools/workbench.vox"), &raw, &sc, &err) ||
+        int(sc.pieces.size()) <= piece) {
+        std::fprintf(stderr, "v2: workbench.vox piece %d: %s\n", piece, err.c_str());
+        return false;
+    }
+    const VoxScene::Piece &pc = sc.pieces[size_t(piece)];
+    out->sx = pc.sx, out->sy = pc.sy, out->sz = pc.sz;
+    out->pal = sc.pal;
+    out->m.assign(size_t(pc.sx) * size_t(pc.sy) * size_t(pc.sz), 0);
+    for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+        const int x = pc.voxels[q], y = pc.voxels[q + 1], z = pc.voxels[q + 2];
+        if (x >= pc.sx || y >= pc.sy || z >= pc.sz) continue;
+        out->m[size_t(pc.sx - 1 - x) + size_t(y) * size_t(pc.sx) + size_t(z) * size_t(pc.sx) * size_t(pc.sy)] =
+            pc.voxels[q + 3];
+    }
+    return true;
+}
+bool compassVoxModels(std::vector<VoxModel> *models, std::vector<uint8_t> *seq, float pivot[3], std::string *err);   // world_arcade.cpp
 bool craftHandVox(VoxModel *out) {
     std::vector<uint8_t> raw;
     VoxScene sc;
@@ -2596,6 +2620,56 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         }
         loadRod();      // the fishing rod and the stone spear (user 2026-10-24) -- see rodTool_
         loadTorch();    // the left hand's torch (user 2026-10-12) -- see torchModels_
+        // THE ESC MENU'S THINGS, TO CARRY (user 2026-10-25: "put the feather, pencil, hammer, clippers, and compass in
+        // the inventory"): the feather's own .vox, the workbench's pencil, hammer and pliers (the menu's buttons), and
+        // the compass's first frame with its gold -- stowed with the rest below, the opening kit hands them over
+        // (giveRodKit). The pencil is a second one: featherTool_'s stays the crafting menu's own hand.
+        {
+            const HeldPose flat{8.799f, -0.910f, 8.730f, 0.040f, -1.809f, 1.658f, 1.000f};   // (the menu pencil's)
+            const HeldPose held{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f};   // (the spear's)
+            held_.add(world_, "feather", opt_.feather, held, Takes::Nothing);
+            static const char *const kPiece[3] = {"pencil", "hammer", "clippers"};
+            static const int kPieceAt[3] = {4, 0, 5};
+            for (int k = 0; k < 3; ++k) {
+                VoxModel vm;
+                if (workbenchPieceVox(kPieceAt[k], &vm))
+                    held_.addVox(world_, kPiece[k], vm, std::string(kPiece[k]) + " (workbench.vox)", flat, Takes::Nothing);
+            }
+            std::vector<VoxModel> cm;
+            std::vector<uint8_t> seq;
+            float pivot[3] = {};
+            std::string err;
+            // (the user's bake, 2026-10-25)
+            const HeldPose compassPose{9.659f, -3.511f, 8.730f, -0.311f, -2.879f, 3.142f, 1.000f};
+            if (compassVoxModels(&cm, &seq, pivot, &err) && !seq.empty()) {
+                compassTool_ = held_.count();
+                if (!held_.addVox(world_, "compass", cm[seq[0]], "compass (compass.vox)", compassPose, Takes::Nothing))
+                    compassTool_ = -1;
+            }
+            // ...AND EVERY NEEDLE, WITH WHERE ITS RED END POINTS (see compassModels_): the red voxels' middle less the
+            // dial's, across the file's x/y -- only a needle boxed as the first is (or the hand's pose would jump)
+            for (size_t k = 0; compassTool_ >= 0 && k < cm.size(); ++k) {
+                const VoxModel &mo = cm[k];
+                double rx = 0.0, ry = 0.0;
+                int rn = 0;
+                for (int z = 0; z < mo.sz; ++z)
+                    for (int y = 0; y < mo.sy; ++y)
+                        for (int x = 0; x < mo.sx; ++x) {
+                            const uint8_t c = mo.at(x, y, z);
+                            if (!c) continue;
+                            const auto &p = mo.pal[size_t(c - 1)];   // (entry c is pal[c - 1])
+                            if (p[0] > 150 && p[1] < 100 && p[2] < 100) rx += x + 0.5, ry += y + 0.5, ++rn;
+                        }
+                if (!rn) continue;
+                int sx = 0, sy = 0, sz = 0;
+                const int md = world_.addHeldVox(mo, "compass needle " + std::to_string(k), &sx, &sy, &sz, 0);
+                const Tool &ct = held_.tool(compassTool_);
+                if (md < 0 || sx != ct.sx || sy != ct.sy || sz != ct.sz) continue;
+                compassModels_.push_back(md);
+                compassRed_.push_back({float(rx / rn) - pivot[0], float(ry / rn) - pivot[1]});
+            }
+            std::printf("  compass  %d needles that point north in the hand\n", int(compassModels_.size()));
+        }
         if (!freshEachLaunch()) loadVoxMem();   // the voxel memory, as it was left (see saveVoxMem)
         loadCraftItems();   // ...and the crafting showcase's models, off the tools just loaded
         loadTrophy();       // ...and the discovery's trophy (ui/app_hud.cpp)

@@ -340,9 +340,10 @@
     // kMapPx square that reaches past the data to the circle round it -- so the circle holds every corner of the map;
     // drawn each frame in the top right with where you are and which way you face, and the old 40 km map's bounds
     // as a hologram square of blue voxels. [M] toggles it (listed as "m = map" among the dev keys); run.bat / developer.bat only.
-    // ...OFF FOR GOOD (user 2026-10-25: "instead of the map in the right corner of the screen, when the player presses m,
-    // the map pans to a high veiwpoint in the sky"): [M] is the MAP VIEW now (mapView_); the square's code is kept, unshown
-    bool minimapOn_ = false;
+    // ...OFF (user 2026-10-25: "instead of the map in the right corner of the screen, when the player presses m, the map pans
+    // to a high veiwpoint in the sky": [M] is the MAP VIEW, mapView_) -- and BACK, ALWAYS UP, the same afternoon ("bring
+    // back my map in the right corner permanently for now"): no key toggles it, [M] stays the map view
+    bool minimapOn_ = true;
     // THE MAP VIEW (user 2026-10-25: "... the camera is facing down on the terrain very high in the sky. remove the clouds
     // for this. only in m mode remove the clouds. show the player as a red dot on the ground. the player can still move
     // even in m mode"): the camera kMapViewM over the player looking down, north up (app_frame's camera); the clouds off
@@ -350,6 +351,10 @@
     // drawMapDot. The player walks, turns and flies as ever under it. run.bat / developer.bat only, as the square was.
     static constexpr float kMapViewM = 1500.0f;
     bool mapView_ = false;
+    // F5'S DISTANCE, ON THE WHEEL (user 2026-10-25: "let me zoom out with the scroll wheel in 3rd person"): the camera this
+    // far off the eye in an outside view, kThirdPersonM to start, kThirdMinM..kThirdMaxM (app_input's wheel)
+    static constexpr float kThirdMinM = 2.0f, kThirdMaxM = 20.0f;
+    float thirdDistM_ = kThirdPersonM;
     int mapPrevView_ = 0;
     bool mapCloudsWas_ = true;
     // ...A SMOOTH RISE AND FALL (user 2026-10-25: "have the transition be smooth though when pressing m"): 0 the player's

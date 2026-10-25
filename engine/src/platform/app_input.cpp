@@ -98,12 +98,26 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     }
     // (Tab on its own replayed the last discovery -- "stone age" when none had fired yet -- from 2026-10-13 until the
     // user 2026-10-18: "take the stone age achievement get off of the tab button". Removed; replayDiscovery stays.)
+    // X: TAPPED, THE CRAFTING MENU (user 2026-10-25: "put the crafting key on x" -- kBindCraft's default); HELD with the
+    // wheel turned, the developer's day speed as ever (xWheeled_, the wheel handler) -- so it opens on the RELEASE of a
+    // press no wheel turned under. (The craft key rebound elsewhere is the press handler's, below.)
+    if (e.key == Input::Key::X && !consoleOpen_ && !quitting_) {
+        if (e.type == KeyboardEvent::Type::KeyPressed) xWheeled_ = false;
+        else if (e.type == KeyboardEvent::Type::KeyReleased && !xWheeled_ && bindHit(e.key, kBindCraft)) {
+            if (pauseOpen_) {
+                setRoomOpen(false);
+                setCapture(true);
+            }
+            openShowcase(false);
+        }
+        return true;
+    }
     if (e.type != KeyboardEvent::Type::KeyPressed) return false;
     // TAB CRAFTS, FREE -- A DEVELOPER'S KEY (user 2026-10-18: "bring back the tab to craft anything" -> "pressing tab on
     // the crafting the item to craft it is not working" -> "only on the developer build"): with the E menu open, Tab
     // makes the item on show whatever the voxel memory holds (craftMake asks tabHeld() -- see craftAffordable); held,
     // its repeats make the next as each lands. Never in the players' build (Options::playerBuild).
-    if (e.key == Input::Key::Tab && craftOpen_ && !consoleOpen_ && !quitting_ && !opt_.playerBuild) {
+    if (e.key == Input::Key::Tab && craftOpen_ && !invMode_ && !consoleOpen_ && !quitting_ && !opt_.playerBuild) {
         craftMake();
         return true;
     }
@@ -919,12 +933,21 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // mouse) -- in the shipped build of that morning ESC was still the three-press ladder, so a player who pressed it
     // once and clicked back in walked on with the menu open somewhere behind them and a dead [E]. Now [E] puts the
     // menu away (as ESC's second press does) and opens the grid.
-    if (bindHit(e.key, kBindCraft) && !consoleOpen_) {
+    // ...[X] SINCE 2026-10-25 (the tap -- above); a craft key rebound to another lands here. And [E] THE INVENTORY, the
+    // same showcase in its other mode (openShowcase)
+    if (bindHit(e.key, kBindCraft) && e.key != Input::Key::X && !consoleOpen_) {
         if (pauseOpen_) {
             setRoomOpen(false);
             setCapture(true);
         }
-        setCraftOpen(!craftOpen_);
+        openShowcase(false);
+    }
+    if (bindHit(e.key, kBindInventory) && !consoleOpen_) {
+        if (pauseOpen_) {
+            setRoomOpen(false);
+            setCapture(true);
+        }
+        openShowcase(true);
     }
     if (bindHit(e.key, kBindHelp) && !opt_.playerBuild) printHelp();
     std::fflush(stdout);
@@ -982,6 +1005,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // The input state reports the key's state now, and a window without
         // focus reports it released.
         if (getInputState().isKeyDown(Input::Key::X) && !opt_.playerBuild) {
+            xWheeled_ = true;   // (not a tap: the crafting menu stays as it is -- see the X key)
             clock_.nudgeSpeed(e.wheelDelta.y > 0.0f);
             char lbl[24];
             clock_.speedLabel(lbl, sizeof(lbl));
@@ -1031,7 +1055,9 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // scroll to the top section of the crafting menu. as well as the future bottom section") -- up the wheel, up a
         // row; flying or not (the flight speed waits for the menu to close)
         if (craftOpen_ && shiftHeld && !consoleOpen_ && !menuOpen_ && !cinema_) {
-            if (e.wheelDelta.y != 0.0f) cycleCraftRow(e.wheelDelta.y > 0.0f ? 1 : -1, false);
+            // ...ROUND AND ROUND (user 2026-10-25: "let the player endlessly scroll up/down and recycle the rows in the e
+            // menu"): past the top row the bottom one, as the 3 x 3 grid draws them (it stopped at the ends)
+            if (e.wheelDelta.y != 0.0f) cycleCraftRow(e.wheelDelta.y > 0.0f ? 1 : -1, true);
             return true;
         }
         if (player_.fly && (cinema_ || (shiftHeld && !menuOpen_))) {
@@ -1045,8 +1071,18 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             cycleCraftItem(e.wheelDelta.y > 0.0f ? 1 : -1);
             return true;
         }
+        // ...AND IN F5 THE BARE WHEEL IS THE CAMERA'S DISTANCE (user 2026-10-25: "let me zoom out with the scroll wheel in
+        // 3rd person"): up comes in, down goes out, a seventh a notch, kThirdMinM..kThirdMaxM -- CTRL + the wheel changes
+        // the tool there (there are no number keys for it)
+        const bool ctrlHeld = getInputState().isKeyDown(Input::Key::LeftControl) ||
+                              getInputState().isKeyDown(Input::Key::RightControl);
+        if (view_ != 0 && !mapView_ && !cinema_ && !menuOpen_ && !ctrlHeld) {
+            if (e.wheelDelta.y != 0.0f)
+                thirdDistM_ = clampf(thirdDistM_ * (e.wheelDelta.y > 0.0f ? 1.0f / 1.15f : 1.15f), kThirdMinM, kThirdMaxM);
+            return true;
+        }
         if (held_.ready() && !menuOpen_) {
-            held_.cycle(e.wheelDelta.y > 0.0f ? 1 : -1);
+            cycleHandInRow(e.wheelDelta.y > 0.0f ? 1 : -1);   // (the held item's inventory row -- see cycleHandInRow)
             std::printf("v2: hand %s\n", held_.name());
             std::fflush(stdout);
         }
@@ -1171,7 +1207,10 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             setCapture(true);
             swingArmed_ = false;
         } else if (craftOpen_ && !consoleOpen_ && !menuOpen_) {
-            craftMake();   // LEFT CLICK MAKES THE ITEM ON SHOW (user 2026-10-17; was Enter) -- it flies into you (gCraftAbsorb)
+            // LEFT CLICK MAKES THE ITEM ON SHOW (user 2026-10-17; was Enter) -- it flies into you (gCraftAbsorb); over the
+            // INVENTORY it takes it into the hand (invTake)
+            if (invMode_) invTake();
+            else craftMake();
         } else if (!craftOpen_ && !menuOpen_ && pickUpCampfire()) {
             swingArmed_ = false;   // a campfire under the crosshair comes back into the kit -- the click is not a swing
             // (a grown wheat plant is NOT taken here any more: the swing is, and the plant crumbles at its impact --

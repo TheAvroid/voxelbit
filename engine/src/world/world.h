@@ -640,7 +640,10 @@ constexpr int kSliderSlots = 2 * kSliderRows;
 constexpr int kSwitchSlots = 6;
 // THE CRAFTING GRID's cells (user 2026-10-12) -- nine, drawn as tone-map GLASS like the sliders' (kGlassCraft0
 // in Shared.slang), not flyers. See ForestApp::tickCraft.
-constexpr int kCraftSlots = 9;
+// ...TWENTY-ONE since the inventory's rows of seven (user 2026-10-25: "have each row be able to hold 7 items in the
+// inventory. so 21 in total") -- three rows of seven; the crafting still draws its nine of them. (The tone map's own
+// GLASS boxes stayed nine: Shared.slang kGlassBoxes -- tickCraft clears those nine.)
+constexpr int kCraftSlots = 21;
 // -- THE VOXEL MEMORY (user 2026-10-12: "create voxel memory in the inventory. when I fell a tree to get voxels
 //    for example, I want you to keep track of exactly how many voxels were absorbed by the player. each voxel
 //    will be represented as a bit") -- what an absorbed piece was made of, by kind: World::creditAbsorbed counts

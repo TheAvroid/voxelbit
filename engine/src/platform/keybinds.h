@@ -41,7 +41,8 @@ enum BindAct : int {
     kBindRecord,
     kBindHelp,
     kBindCoords,
-    kBindCraft,     // the crafting grid (user 2026-10-12)
+    kBindCraft,     // the crafting grid (user 2026-10-12) -- on X since 2026-10-25
+    kBindInventory, // ...and the INVENTORY, the same showcase of what you carry, on E (user 2026-10-25)
     kBindFly,       // the dev keys from here down
     kBindConsole,
     kBindArcade,
@@ -60,7 +61,10 @@ inline Falcor::Input::Key bindDefault(int a) {
     case kBindRecord: return K::Enter;
     case kBindHelp: return K::F1;
     case kBindCoords: return K::F3;
-    case kBindCraft: return K::E;
+    // (user 2026-10-25: "put the crafting key on x and the inventory menu on e") -- X tapped (held, X + the wheel is
+    // still a developer's day speed: app_input)
+    case kBindCraft: return K::X;
+    case kBindInventory: return K::E;
     case kBindFly: return K::F;
     case kBindConsole: return K::T;
     case kBindArcade: return K::O;
@@ -71,7 +75,7 @@ inline Falcor::Input::Key bindDefault(int a) {
 // the settings file's name for each ("bind_<name>")
 inline const char *bindSaveName(int a) {
     static const char *kNames[kBindActs] = {"sprint", "jump", "crouch", "settings", "stack", "editor", "record",
-                                            "help",   "coords", "craft", "fly",     "console", "arcade"};
+                                            "help",   "coords", "craft", "inventory", "fly", "console", "arcade"};
     return a >= 0 && a < kBindActs ? kNames[a] : "";
 }
 
@@ -99,6 +103,7 @@ inline const KeyLine kKeyList[] = {
     {nullptr, kBindCrouch, "crouch", false},
     {nullptr, kBindRecord, "record", false},
     {nullptr, kBindCraft, "craft", false},   // (user 2026-10-12: "add this to the players keybind list")
+    {nullptr, kBindInventory, "inventory", false},   // (user 2026-10-25: "add e = inventory in the keybinds list on the esc menu")
     {"f5", -1, "view", false},   // first / third person (user 2026-10-15: "add a keybind to the keybind list for f5")
     {"esc", -1, "menu", false},   // (a toggle since 2026-10-18: open, close -- see app_input)
     {nullptr, kBindFly, "fly", true},

@@ -1373,9 +1373,11 @@ std::string ForestApp::runCommand(std::string line) {
                           clip_.datumY, &trunks);
         std::vector<int> seenKind;
         int kinds = 0, falls = 0, stands = 0;
+        const int onlyKind = arg.empty() ? -1 : std::atoi(arg.c_str());   // "/fellall 45": that kind alone (one tree)
         std::string standing;
         for (const Solid &t : trunks) {
             if (t.ownerChunk != World::kStreamTreeOwner || t.vsy < 40) continue;
+            if (onlyKind >= 0 && int(t.modelIndex) != onlyKind) continue;
             if (std::find(seenKind.begin(), seenKind.end(), int(t.modelIndex)) != seenKind.end()) continue;
             seenKind.push_back(int(t.modelIndex));
             ++kinds;
@@ -2225,8 +2227,17 @@ std::string ForestApp::runCommand(std::string line) {
             cycleCraftItem(arg == "next" ? 1 : -1);
             return "craft: " + arg;
         }
-        setCraftOpen(!craftOpen_);
+        openShowcase(false);   // ([X] since 2026-10-25)
         return craftOpen_ ? std::string("crafting grid open") : std::string("crafting grid closed");
+    }
+    // "/inventory": [E]'s inventory, as the key opens it (a test's -- see ForestApp::invMode_); "/inventory take" the left click
+    if (verb == "inventory") {
+        if (arg == "take") {
+            invTake();
+            return std::string("inventory: take");
+        }
+        openShowcase(true);
+        return craftOpen_ ? std::string("inventory open") : std::string("inventory closed");
     }
     // THE VOXEL MEMORY, by hand (a developer's -- and a test's, with --cmd-at): "/vox <kind> <n>" adds n voxels
     // of a kind (wood leaves stone dirt sand snow plant); "/vox" lists what there is

@@ -34,80 +34,94 @@ static double gCompassT0 = -1.0;
 static float gCompassPivot[3] = {};   // the dial's middle, in the model's own voxels
 static constexpr double kCompassFps = 10.0;
 
+// THE COMPASS'S MODELS, off the file: its distinct frames (each with the gold bar laid in), the order they play in
+// (indices into them) and the dial's middle -- the pause menu's flyers, and since 2026-10-25 the inventory's held
+// compass (app_load.cpp; user: "put the feather, pencil, hammer, clippers, and compass in the inventory")
+bool compassVoxModels(std::vector<VoxModel> *models, std::vector<uint8_t> *seq, float pivot[3], std::string *err) {
+    models->clear(), seq->clear();
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    if (!voxLoadScene(asset("game/assets/stone_tools/compass.vox"), &raw, &sc, err)) return false;
+    // THE ANIMATED NODE: the shape with the most pieces
+    std::map<int, int> per;
+    for (const VoxScene::Piece &p : sc.pieces) ++per[p.shape];
+    int shape = -1, most = 0;
+    for (const auto &kv : per)
+        if (kv.second > most) shape = kv.first, most = kv.second;
+    // -- ...AND THE GOLD PIECE, IN EVERY FRAME (user 2026-10-07: "also add the gold
+    //    voxels to the compass") -- the file's other node, a 2x1x4 gold bar authored
+    //    TURNED (_r 40: x stays, y = -z, z = y), which voxLoadScene does not apply
+    //    (translation only -- see the note over it). Turned here about MagicaVoxel's
+    //    integer pivot (size / 2), and laid into each frame in file space.
+    struct FileVox {
+        long long x, y, z;
+        uint8_t c;
+    };
+    std::vector<FileVox> extra;
+    for (const VoxScene::Piece &p : sc.pieces) {
+        if (p.shape == shape) continue;
+        const long long tx = p.ox + p.sx / 2, ty = p.oy + p.sy / 2, tz = p.oz + p.sz / 2;
+        for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
+            const long long x = p.voxels[q] - p.sx / 2, y = p.voxels[q + 1] - p.sy / 2,
+                            z = p.voxels[q + 2] - p.sz / 2;
+            extra.push_back({tx + x, ty - z, tz + y, p.voxels[q + 3]});
+        }
+    }
+    const uint8_t *seen[16] = {};
+    int distinct = 0;
+    for (const VoxScene::Piece &p : sc.pieces) {
+        if (p.shape != shape || seq->size() >= 256) continue;
+        int id = -1;
+        for (int k = 0; k < distinct; ++k)
+            if (seen[k] == p.voxels) id = k;
+        if (id < 0 && distinct < 16) {
+            // the frame and the gold, boxed together in file space
+            long long lo[3] = {p.ox, p.oy, p.oz}, hi[3] = {p.ox + p.sx, p.oy + p.sy, p.oz + p.sz};
+            for (const FileVox &v : extra) {
+                const long long c[3] = {v.x, v.y, v.z};
+                for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], c[a]), hi[a] = std::max(hi[a], c[a] + 1);
+            }
+            VoxModel mo;
+            mo.sx = int(hi[0] - lo[0]), mo.sy = int(hi[1] - lo[1]), mo.sz = int(hi[2] - lo[2]);
+            mo.pal = sc.pal;
+            mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
+            auto put = [&](long long x, long long y, long long z, uint8_t c) {
+                x -= lo[0], y -= lo[1], z -= lo[2];
+                uint8_t &dst = mo.m[size_t(x) + size_t(y) * size_t(mo.sx) + size_t(z) * size_t(mo.sx) * size_t(mo.sy)];
+                if (!dst) dst = c;   // the dial wins where the two touch
+            };
+            for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
+                const int x = p.voxels[q], y = p.voxels[q + 1], z = p.voxels[q + 2];
+                if (x >= p.sx || y >= p.sy || z >= p.sz) continue;
+                put(p.ox + x, p.oy + y, p.oz + z, p.voxels[q + 3]);
+            }
+            for (const FileVox &v : extra) put(v.x, v.y, v.z, v.c);
+            // THE DIAL'S MIDDLE, in this model's voxels: what sits on the button's
+            // centre, so the gold hangs off the side instead of shifting the dial
+            pivot[0] = float(p.ox - lo[0]) + 0.5f * float(p.sx);
+            pivot[1] = float(p.oy - lo[1]) + 0.5f * float(p.sy);
+            pivot[2] = float(p.oz - lo[2]) + 0.5f * float(p.sz);
+            models->push_back(std::move(mo));
+            seen[distinct] = p.voxels;
+            id = distinct++;
+        }
+        if (id >= 0) seq->push_back(uint8_t(id));
+    }
+    return !models->empty();
+}
+
 void World::loadPauseCompass() {
     if (gCompassTried) return;
     gCompassTried = true;
-    std::vector<uint8_t> raw;
-    VoxScene sc;
+    std::vector<VoxModel> models;
+    std::vector<uint8_t> seq;
     std::string err;
-    if (voxLoadScene(asset("game/assets/stone_tools/compass.vox"), &raw, &sc, &err)) {
-        // THE ANIMATED NODE: the shape with the most pieces
-        std::map<int, int> per;
-        for (const VoxScene::Piece &p : sc.pieces) ++per[p.shape];
-        int shape = -1, most = 0;
-        for (const auto &kv : per)
-            if (kv.second > most) shape = kv.first, most = kv.second;
-        // -- ...AND THE GOLD PIECE, IN EVERY FRAME (user 2026-10-07: "also add the gold
-        //    voxels to the compass") -- the file's other node, a 2x1x4 gold bar authored
-        //    TURNED (_r 40: x stays, y = -z, z = y), which voxLoadScene does not apply
-        //    (translation only -- see the note over it). Turned here about MagicaVoxel's
-        //    integer pivot (size / 2), and laid into each frame in file space.
-        struct FileVox {
-            long long x, y, z;
-            uint8_t c;
-        };
-        std::vector<FileVox> extra;
-        for (const VoxScene::Piece &p : sc.pieces) {
-            if (p.shape == shape) continue;
-            const long long tx = p.ox + p.sx / 2, ty = p.oy + p.sy / 2, tz = p.oz + p.sz / 2;
-            for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
-                const long long x = p.voxels[q] - p.sx / 2, y = p.voxels[q + 1] - p.sy / 2,
-                                z = p.voxels[q + 2] - p.sz / 2;
-                extra.push_back({tx + x, ty - z, tz + y, p.voxels[q + 3]});
-            }
-        }
-        const uint8_t *seen[16] = {};
-        int distinct = 0;
-        for (const VoxScene::Piece &p : sc.pieces) {
-            if (p.shape != shape || gCompassFrames >= 256) continue;
-            int id = -1;
-            for (int k = 0; k < distinct; ++k)
-                if (seen[k] == p.voxels) id = k;
-            if (id < 0 && distinct < 16) {
-                // the frame and the gold, boxed together in file space
-                long long lo[3] = {p.ox, p.oy, p.oz}, hi[3] = {p.ox + p.sx, p.oy + p.sy, p.oz + p.sz};
-                for (const FileVox &v : extra) {
-                    const long long c[3] = {v.x, v.y, v.z};
-                    for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], c[a]), hi[a] = std::max(hi[a], c[a] + 1);
-                }
-                VoxModel mo;
-                mo.sx = int(hi[0] - lo[0]), mo.sy = int(hi[1] - lo[1]), mo.sz = int(hi[2] - lo[2]);
-                mo.pal = sc.pal;
-                mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
-                auto put = [&](long long x, long long y, long long z, uint8_t c) {
-                    x -= lo[0], y -= lo[1], z -= lo[2];
-                    uint8_t &dst = mo.m[size_t(x) + size_t(y) * size_t(mo.sx) + size_t(z) * size_t(mo.sx) * size_t(mo.sy)];
-                    if (!dst) dst = c;   // the dial wins where the two touch
-                };
-                for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
-                    const int x = p.voxels[q], y = p.voxels[q + 1], z = p.voxels[q + 2];
-                    if (x >= p.sx || y >= p.sy || z >= p.sz) continue;
-                    put(p.ox + x, p.oy + y, p.oz + z, p.voxels[q + 3]);
-                }
-                for (const FileVox &v : extra) put(v.x, v.y, v.z, v.c);
-                // THE DIAL'S MIDDLE, in this model's voxels: what sits on the button's
-                // centre, so the gold hangs off the side instead of shifting the dial
-                gCompassPivot[0] = float(p.ox - lo[0]) + 0.5f * float(p.sx);
-                gCompassPivot[1] = float(p.oy - lo[1]) + 0.5f * float(p.sy);
-                gCompassPivot[2] = float(p.oz - lo[2]) + 0.5f * float(p.sz);
-                gCompassModel[distinct] = addFlyerModel(mo, "pause compass", &gCompassSx[distinct],
-                                                        &gCompassSy[distinct], &gCompassSz[distinct], false, 0);
-                seen[distinct] = p.voxels;
-                id = distinct++;
-            }
-            if (id >= 0) gCompassSeq[gCompassFrames++] = uint8_t(id);
-        }
-        std::printf("  room     compass.vox: %d frames of %d distinct models\n", gCompassFrames, distinct);
+    if (compassVoxModels(&models, &seq, gCompassPivot, &err)) {
+        for (size_t k = 0; k < models.size(); ++k)
+            gCompassModel[k] = addFlyerModel(models[k], "pause compass", &gCompassSx[k], &gCompassSy[k], &gCompassSz[k],
+                                             false, 0);
+        for (const uint8_t id : seq) gCompassSeq[gCompassFrames++] = id;
+        std::printf("  room     compass.vox: %d frames of %d distinct models\n", gCompassFrames, int(models.size()));
     } else {
         std::printf("  room     compass.vox: %s -- the wrench's slot stays empty\n", err.c_str());
     }

@@ -605,6 +605,14 @@
     // frame 0 at the same pace (user 2026-10-25: "make sure when its reeled in, the reel handle resumes back to its
     // starting position") -- rodCrankAtMs_ is when the reeling last turned it
     std::vector<int> rodPoleFrames_;
+    // THE HELD COMPASS WORKS (user 2026-10-25: "make the compass in game work. the red part should face toward north"):
+    // compass.vox's needle positions, each a held model (compassModels_), and where each one's RED end points across
+    // the dial in the file's x/y (compassRed_) -- heldDrawModel shows the one whose red end lies nearest north (world
+    // -z) as the hand holds it this frame; compassAt_ the one shown (kept until another is clearly nearer)
+    int compassTool_ = -1;
+    std::vector<int> compassModels_;
+    std::vector<std::pair<float, float>> compassRed_;
+    mutable int compassAt_ = 0;
     float rodCrank_ = 0.0f;
     double rodCrankAtMs_ = -1e9;
     // ...AND THE OTHER WAY ON THE CAST (user 2026-10-25: "when the player ... lets go to launch the string, have the reel
@@ -680,6 +688,7 @@
     //    release past kSpearMinS throws it at SPEAR_V = 0.62 of the arrow's speed x (0.55 + 0.45 of the wind-up), lift by
     //    the wind-up; it leaves the hand and is picked up where it lands (Arrows::launchSpear)
     float spearCockS_ = 0.0f;
+    double spearThrowAtMs_ = -1e9;   // when the last spear left the hand (the third person's throw -- PlayerBody::poseSpear)
     static constexpr float kSpearWindS = 0.32f, kSpearMinS = 0.09f;
     bool throwSpear(float windup);
     // THE KIT'S .vox FILES, READ AGAIN WHEN THEY CHANGE (user 2026-10-24: "reload the vox files. located here:
@@ -696,7 +705,7 @@
     void loadRod();
     void giveRodKit();
     // the right hand's model this frame: the pole alone while the line is drawn beside it
-    int heldDrawModel() const;
+    int heldDrawModel(const float *xf = nullptr) const;   // xf: the transform it is drawn with (the compass's needle)
     void tickRodLine(const V6Camera &cam, const HeldXform &hx, const HeldXform &fist, bool firstPerson, bool inFist,
                      float dt);
     // PLACED CAMPFIRES (user 2026-10-13: "make it placeable with the flame animating"): right click with the campfire in
@@ -828,6 +837,18 @@
     void saveVoxMem() const;
     float craftClock_ = 0.0f;
     void setCraftOpen(bool on);
+    // THE INVENTORY (user 2026-10-25: "put the crafting key on x and the inventory menu on e. the inventory menu matches
+    // the crafting menu. it starts out empty, but as the player gathers items it should start feeling the 3x3 grid menu.
+    // all of the controls of the inventory menu should match the crafting menu"): the crafting showcase in a second mode
+    // -- the same grid, wheel, shift + wheel and right click -- holding only what the hand carries (refreshInv), three
+    // to a row in the order they are listed; a left click takes the one in the middle into the hand
+    bool invMode_ = false;
+    bool xWheeled_ = false;   // the wheel turned while X was down (X + the wheel: the day's speed -- not a tap)
+    void openShowcase(bool inventory);   // X / E: open it in that mode, switch to it, or put it away
+    void refreshInv();
+    void cycleHandInRow(int d);   // the wheel in the hand: round the inventory row the held item is on
+    void invTake();
+    void showcaseHand();   // the pencil over the crafting, the bare arm over the inventory
     void tickCraft(float dt);
 
     // 0 pliers = quit, 1 hammer = back to the wood, 2 pencil = the Discord

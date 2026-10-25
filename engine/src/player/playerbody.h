@@ -72,6 +72,8 @@ class PlayerBody {
         float draw = 0.0f;       // ...and how far its string is back, 0..1 (HeldItem::bowDraw)
         float swing = -1.0f;     // a tool's swing, 0..1 through it (HeldItem::swingT), < 0 or >= 1 none (poseSwing)
         bool riding = false;     // on a horse: `feet` is then the SADDLE, and he sits on it (poseRide)
+        float spearCock = -1.0f;   // the spear wound up, 0..1 (the hand's own wind-up), < 0 none (poseSpear)
+        float spearThrow = -1.0f;  // ...and thrown, 0..1 through the throw, < 0 or >= 1 none
     };
 
     // A ONE-SHOT laid over whatever he is doing: a punch, a swing, the shot, a flinch. `upper`: the arms, head and
@@ -99,6 +101,8 @@ class PlayerBody {
     // person" -> "make sure the hand is connected to the hand held items"): `fist` the world point in the middle of
     // the forearm rod's end voxel, `basis` row-major with the body's right, up and forward as its COLUMNS -- turned
     // with the forearm, so it is the body's own frame while the arm hangs as in idle. False when he is not drawn.
+    // ...AND HOW FAR THE SPEAR IS IN ITS THROW'S HOLD, 0..1 (poseSpear): the fist points it where he looks at 1
+    float spearHold() const { return spearHold_; }
     bool hand(float basis[9], float fist[3]) const {
         if (!handOk_) return false;
         for (int i = 0; i < 9; ++i) basis[i] = handB_[i];
@@ -516,7 +520,10 @@ class PlayerBody {
         bowW_ = bowOn_ ? std::fmin(1.0f, bowW_ + dt / kBowInS) : 0.0f;
         bowUp_ += ((st.draw > 0.0f ? 1.0f : 0.0f) - bowUp_) * (1.0f - std::exp(-(st.draw > 0.0f ? 14.0f : 5.0f) * dt));
         if (st.riding && !st.dead) poseRide();
+        spearHold_ = 0.0f;
         if (bowOn_) poseBow(fwd, st.draw);
+        else if (st.spearThrow >= 0.0f && st.spearThrow < 1.0f && !st.dead && !st.swimming) poseSpear(1.0f, st.spearThrow);
+        else if (st.spearCock > 0.0f && !st.dead && !st.swimming) poseSpear(st.spearCock, -1.0f);
         else if (st.swing >= 0.0f && st.swing < 1.0f && !st.dead && !st.swimming) poseSwing(st.swing, fwd);
         // -- ...AND THE ONE-SHOT OVER IT (act): eased in and out, on the upper body alone or the whole of him ------
         if (act_ >= 0) {
@@ -1492,6 +1499,54 @@ class PlayerBody {
         turnAbout(fl, M, s);
     }
 
+    // -- THE SPEAR (user 2026-10-25: "THERES NO animation for the spear being thrown by the player in 3rd person fix this")
+    //    -- poseSwing's way, the tool arm turned WHOLE about its shoulder and the body about its waist, on the hand's own
+    //    clocks: WOUND UP (`cock` 0..1, the right button held -- the first person's spear rises over the shoulder) the arm
+    //    goes up and back, over and behind the shoulder (kSpearBack about +x: a hanging arm's -z toward +y and up), the
+    //    tool shoulder turned back (kSpearTwist); THROWN (`thr` 0..1 over kSpearThrowMs, the release) it whips over the top
+    //    and through to forward and a little down (kSpearThrough), quick out of the wind-up and easing at the end, the body
+    //    turning through with it
+    static constexpr float kSpearBack = 2.5f, kSpearThrough = -1.4f, kSpearTwist = 0.35f, kSpearTwistThrough = -0.25f;
+    void poseSpear(float cock, float thr) {
+        const int ul = partIndex("upperarm_l"), fl = partIndex("lowerarm_l"), ch = partIndex("chest");
+        if (ul < 0 || fl < 0) return;
+        float angle, twist;
+        if (thr >= 0.0f) {
+            const float e = 1.0f - std::pow(1.0f - std::fmin(1.0f, thr), 3.0f);
+            angle = kSpearBack + (kSpearThrough - kSpearBack) * e;
+            twist = kSpearTwist + (kSpearTwistThrough - kSpearTwist) * e;
+            // (let back to the clip's arms over the throw's last fifth)
+            const float out = smooth(std::fmax(0.0f, (thr - 0.8f) / 0.2f));
+            angle *= 1.0f - out, twist *= 1.0f - out;
+            spearHold_ = 1.0f - out;
+        } else {
+            const float w = smooth(std::fmin(1.0f, std::fmax(0.0f, cock)));
+            angle = kSpearBack * w, twist = kSpearTwist * w;
+            spearHold_ = w;
+        }
+        // THE BODY'S TURN, about the up axis through the chest's foot: + takes his right shoulder BACK (+y)
+        const float ct = std::cos(twist), st = std::sin(twist);
+        const float Mz[9] = {ct, -st, 0.0f, st, ct, 0.0f, 0.0f, 0.0f, 1.0f};
+        if (ch >= 0) {
+            const float *md = parts_[size_t(ch)].mid;
+            const float vs = voxM_ / VOXEL_M;
+            const Vec3 waist = placed(ch, Vec3(md[0] * vs, md[1] * vs, 0.0f));
+            for (size_t p = 0; p < parts_.size(); ++p)
+                if (upper(p)) turnAbout(int(p), Mz, waist);
+        }
+        // THE ARM, whole, about its shoulder: + angle about +x takes a hanging arm back and up, - forward -- in the
+        // TURNED body's frame (Mz Mx Mz^T: the arm already wears the twist above; Mz Mx alone twisted it twice)
+        const float ca = std::cos(angle), sa = std::sin(angle);
+        const float Mx[9] = {1.0f, 0.0f, 0.0f, 0.0f, ca, -sa, 0.0f, sa, ca};
+        const float MzT[9] = {ct, st, 0.0f, -st, ct, 0.0f, 0.0f, 0.0f, 1.0f};
+        float A[9], M[9];
+        mul3(Mz, Mx, A);
+        mul3(A, MzT, M);
+        const Vec3 s = placed(ul, limbEnd(ul, true));
+        turnAbout(ul, M, s);
+        turnAbout(fl, M, s);
+    }
+
     // the upper body, for an act() that leaves the legs to the clip under it
     bool upper(size_t p) const {
         const std::string &n = parts_[p].name;
@@ -1630,6 +1685,7 @@ class PlayerBody {
     float bowUp_ = 0.0f;           // 0 the bow held low, 1 raised to the look (eased, up while drawing)
     float bowAimW_[3] = {0, 0, -1};   // the bow arm's aim, in the world (bowFist)
     float handB_[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, handP_[3] = {0, 0, 0};
+    float spearHold_ = 0.0f;   // see spearHold
     static constexpr int kGridYawsMax = 8;
     bool grid_ = false;                       // ON THE GRID (loadGrid)
     int gridYaws_ = 4;

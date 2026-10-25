@@ -398,11 +398,24 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
         farD = shoreD + (c - shoreD) * t * t * (3.0f - 2.0f * t);
     }
     auto rule = [&](float d) {
-        const float edge = std::min((kShelfDepthM - 0.15f) / (0.3f * mul), kShelfMaxEdgeM);
-        if (d <= edge || reach <= edge + 1.0f) return std::min(30.0f, shelfDepthM(d, 0.3f, mul));
-        const float deep = std::clamp(0.2f * reach, std::max(6.0f, kShelfDepthM + 1.0f), 30.0f);
+        // (the shelf NO WIDER THAN 45% OF THE WAY TO THE MIDDLE, 2026-10-25: widened to 96 m it was the whole of a 200 m
+        //  lake bar its last few metres -- 3 m deep from bank to middle, no room for a fish; a pond keeps its old shelf)
+        const float wide = std::min((kShelfDepthM - 0.15f) / (0.3f * mul), kShelfMaxEdgeM);
+        // (...and 25%, the same evening -- a screenshot of its lakes: "I need you to make lakes deeper")
+        const float edge = reach > wide + 1.0f ? std::min(wide, std::max(6.0f, 0.25f * reach)) : wide;
+        if (reach <= edge + 1.0f) return std::min(30.0f, shelfDepthM(d, 0.3f, mul));
+        if (d <= edge) return 0.15f + (kShelfDepthM - 0.15f) * d / edge;   // (the shelf, down to its 3 m at its edge)
+        // ...DEEPER ON AVERAGE (user 2026-10-25: "can you make the water in lakes deeper on average, they seem to shallow.
+        // I dont see any fish currently" -- a fish needs 3 m of open water, ai/lake.cpp kOpenFishMinDepthM): the middle
+        // 0.35 x its reach, 10..40 m (was 0.2, 6..30), and past the shelf the bed falls away FIRST and eases into the
+        // middle (an ease-out, was a smoothstep that stayed near the shelf's 3 m for the first stretch) -- the turquoise
+        // shelf before it as wide as it was, up to 45% of the way in (above)
+        // (...deeper again the same evening: 0.5 x the reach, 15..60 m -- the drop past the shelf kept the quadratic ease-out,
+        //  a cubic's first stretch is a 60 degree wall in a 200 m lake)
+        const float deep = std::clamp(0.5f * reach, std::max(15.0f, kShelfDepthM + 1.0f), 60.0f);
         const float t = std::clamp((farD - edge) / std::max(reach - edge, 1.0f), 0.0f, 1.0f);
-        return kShelfDepthM + (deep - kShelfDepthM) * t * t * (3.0f - 2.0f * t);
+        const float u = 1.0f - (1.0f - t) * (1.0f - t);
+        return kShelfDepthM + (deep - kShelfDepthM) * u;
     };
     auto held = [&](float d) { return shelfDepthM(d, kShoreSlope, mul); };             // the survey's shore slope
     // NOT THE SURVEYED LAKE (its surface is not the survey's lake's: Fallen Leaf, a pond, a creek): its own rule
@@ -445,6 +458,7 @@ DemTiles::View ClipGround::viewFor(int k, int64_t i0, int64_t j0, int64_t i1, in
 // lake, its BED) and the water over it, voxels -- the same rules as texelAt, off
 // the player's window, so the body stands, swims and sinks where the eye sees
 float ClipGround::peakSnowAt(const DemTiles::View &v, double wx, double wz) const {
+    if (desertAt(wx, wz)) return 0.0f;   // (no peak snow in the desert -- see texelAt)
     return peakSnowM([&v](double x, double z) { return v.heightM(x, z); }, wx, wz, v.heightM(wx, wz), tiles_.datum);
 }
 
@@ -478,7 +492,7 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     const float hM = pondL >= 0.0f ? pondL : nearHeightM(x, z);
     *top = int(std::lround(hM / kCell0)) + rock - wv;
     // THE PEAKS' SNOW, walked on (texelAt adds the same)
-    if (wv == 0)
+    if (wv == 0 && !desertAt(x, z))   // (none in the desert -- see texelAt)
         *top += int(std::lround(peakSnowM([this](double px, double pz) { return nearHeightM(px, pz); }, x, z, hM, tiles_.datum) / kCell0));
     *water = showWater ? wv : 0;   // (the WORLD box's water off: the dry bed, walked on)
     // UNDER A BOULDER THE GROUND IS ITS GROUND LINE (bodyBaseVox), never the lidar's lump -- which is the rock itself,
@@ -1185,7 +1199,10 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // THE PEAKS' SNOW (peakSnowM): the column stands that much taller -- before the dig, so a dig goes into it
     uint32_t snowVox = 0;
     const long bareTop = top;
-    if (water == 0 && dryBed == 0) {
+    // ...NOT IN THE DESERT (user 2026-10-25, a desert mountain white on top: "get the snow off of mountains in the
+    // desert"): Organ Pipe's ranges stand over Tahoe's snow line where the east's ground rose to them; the desert's
+    // squares (desertAt) hold none -- drawn, walked on (nearColumn) and asked (peakSnowAt) alike
+    if (water == 0 && dryBed == 0 && !desertAt(wx, wz)) {
         const float sm = peakSnowM([&](double x, double z) { return v.heightM(x, z); }, wx, wz, asl, tiles_.datum);
         snowVox = uint32_t(std::lround(sm / kCell0));
         top += long(snowVox);

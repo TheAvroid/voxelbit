@@ -2024,6 +2024,13 @@ bool World::fellStreamTree(Physics &ph, const Solid &so, const Vec3 &swingDir, d
     if (!streamTrees.findHandle) return false;
     const int handle = streamTrees.findHandle(int(so.decorSlot));
     if (handle < 0 || fellPending(handle)) return false;
+    // ITS STUMP IS ALREADY COMING (user 2026-10-25: "when toppling this tree type... the trunk doesnt break until much
+    // later after the top part breaks"): a swing at a stump whose top is still on its way down cut a 2 m piece of trunk
+    // off as a fell of its own (run.log: kind 45, 154 voxels), and the queued stump waited on it -- 2.8 s for that piece
+    // to break, then 2.2 more for its own: five seconds behind the top, against 17 ms without the stray blow (/fellall
+    // 45). Not felled again: it comes away with its top (pumpStumps)
+    for (const PendingStump &q : stumpQueue_)
+        if (q.chunk == kStreamTreeOwner && q.slot == handle) return false;
     auto hit = streamHurt_.find(handle);
     if (hit == streamHurt_.end()) return false;
     StreamHurt &sh = hit->second;

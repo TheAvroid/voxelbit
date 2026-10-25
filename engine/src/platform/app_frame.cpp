@@ -169,7 +169,25 @@ static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *
     const auto dir = [&](const Vec3 &v) { return hr * v.x + hu * v.y + hf * v.z; };
     // (a bow that gets here -- no bow fist this frame -- is still drawn at its true size: see the bow's branch above)
     const float voxel = t.bow ? VOXEL_M : pose.scale * VOXEL_M;
-    const Vec3 colX = dir(ax) * voxel, colY = dir(az) * voxel, colZ = dir(ay) * voxel;   // width, height, depth
+    Vec3 colX = dir(ax) * voxel, colY = dir(az) * voxel, colZ = dir(ay) * voxel;   // width, height, depth
+    // THE SPEAR POINTS WHERE HE LOOKS AS HE THROWS IT (user 2026-10-25: "fix the 3rd person throw spear animation"):
+    // turned with the forearm, the hold tuned for the hanging arm laid it down his back once the arm was up over the
+    // shoulder -- wound up and thrown (PlayerBody::spearHold) its length turns onto the look, the tip forward, the
+    // way the first person's goes over the shoulder; let go again as the arm comes back
+    const float jav = std::string(t.name ? t.name : "") == "stone spear" && look && lengthSq(*look) > 1e-8f
+                          ? body.spearHold() : 0.0f;
+    if (jav > 0.0f) {
+        const Vec3 f = normalize(*look);
+        Vec3 r = cross(f, Vec3(0.0f, 1.0f, 0.0f));
+        r = lengthSq(r) > 1e-8f ? normalize(r) : Vec3(1.0f, 0.0f, 0.0f);
+        const float k = jav * jav * (3.0f - 2.0f * jav);
+        Vec3 y = colY * ((1.0f - k) / voxel) + f * k;
+        y = lengthSq(y) > 1e-4f ? normalize(y) : f;   // (a hold pointing straight back: no half-way -- the look's)
+        Vec3 x = colX * ((1.0f - k) / voxel) + r * k;
+        x = x - y * dot(x, y);
+        x = lengthSq(x) > 1e-4f ? normalize(x) : normalize(cross(y, Vec3(0.0f, 1.0f, 0.0f)) + Vec3(1e-4f, 0.0f, 0.0f));
+        colX = x * voxel, colY = y * voxel, colZ = cross(x, y) * voxel;
+    }
     out->m[0] = colX.x, out->m[1] = colY.x, out->m[2] = colZ.x;
     out->m[3] = colX.y, out->m[4] = colY.y, out->m[5] = colZ.y;
     out->m[6] = colX.z, out->m[7] = colY.z, out->m[8] = colZ.z;
@@ -2065,6 +2083,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                               held_.tool(held_.drawnTool()).takes != Takes::Nothing;
             bs.swing = tool ? held_.swingT() : -1.0f;
         }
+        // THE SPEAR IN F5 (user 2026-10-25: "THERES NO animation for the spear being thrown by the player in 3rd person"):
+        // the wind-up on the hand's own clock (spearCockS_ over kSpearWindS), the throw over kSpearThrowMs from the
+        // release (throwSpear) -- see PlayerBody::poseSpear
+        {
+            constexpr double kSpearThrowMs = 380.0;
+            const bool spearSel = spearTool_ >= 0 && held_.ready() && held_.carrying() && held_.selected() == spearTool_;
+            bs.spearCock = spearSel && spearCockS_ > 0.0f ? std::min(1.0f, spearCockS_ / kSpearWindS) : -1.0f;
+            const double since = simMs_ - spearThrowAtMs_;
+            bs.spearThrow = since >= 0.0 && since < kSpearThrowMs ? float(since / kSpearThrowMs) : -1.0f;
+        }
         // FIRST PERSON TOO, as a SHADOW (user 2026-10-12: "I cant see my character shadow in first person"): the
         // body is always posed and published; in first person its pieces wear kMaskShadow -- the sun and the
         // bounces meet it, the camera does not (the eye is inside its head)
@@ -2855,7 +2883,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             camDir = Camera::direction(gFreeLook.yaw + gFreeLook.oy, clampf(gFreeLook.pitch + gFreeLook.op, -89.0f, 89.0f));
         const Vec3 eye = pos_;
         std::vector<Solid> nearby;
-        world_.collidersNear(eye, kThirdPersonM + 2.0f, &nearby);
+        world_.collidersNear(eye, thirdDistM_ + 2.0f, &nearby);   // (the wheel's distance -- thirdDistM_)
         auto blocked = [&](const Vec3 &p) {
             if (p.y < walkGroundM(walkWorld(), p.x, p.z) + 0.3f) return true;
             if (clip_.ok && trees_.trunkAt(double(p.x) + clip_.originX, double(p.z) + clip_.originZ, 0.35f))
@@ -2864,8 +2892,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 if (solidAtWorld(so, p.x, p.y, p.z, VOXEL_M)) return true;
             return false;
         };
-        float d = kThirdPersonM;
-        for (float t = 0.3f; t <= kThirdPersonM; t += 0.1f) {
+        float d = thirdDistM_;
+        for (float t = 0.3f; t <= thirdDistM_; t += 0.1f) {
             const Vec3 p = eye + camDir * (s * t);
             if (blocked(p)) {
                 d = maxf(0.3f, t - 0.2f);
@@ -2988,9 +3016,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         // (heldDrawModel: the fishing rod's pole alone -- its line is drawn row by row by tickRodLine, below)
         if (view_ != 0 && inFist)
-            world_.setHeldInstance(heldDrawModel(), fist.m, fist.tx, fist.ty, fist.tz, true, /*inWorld*/ true);
+            world_.setHeldInstance(heldDrawModel(fist.m), fist.m, fist.tx, fist.ty, fist.tz, true, /*inWorld*/ true);
         else
-            world_.setHeldInstance(heldDrawModel(), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
+            world_.setHeldInstance(heldDrawModel(hx.m), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
         tickRodLine(gcam, hx, fist, handDrawn, inFist, float(dt));   // ...and its line, swinging in the wind (ui/app_room.cpp)
         world_.flushFlyerInstances();   // (the band went up at the flock's flush; the fist's shadow slot after it)
         tickTorch(gcam, dt);   // ...and the LEFT hand's torch, at night in the ESC menu or the crafting grid

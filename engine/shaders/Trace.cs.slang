@@ -1039,7 +1039,8 @@ void main(uint3 tid: SV_DispatchThreadID)
                         const float2 up = float2(p.x, p.z) +
                                           float2(gParams.sky.sunDir.x, gParams.sky.sunDir.z) *
                                               (dBelow / sinEl);
-                        caW = 0.45f + 1.75f * waterCaustic(up, gParams.waterTime,
+                        // (on the bed's 10 cm grid, as the bed's own -- "pixelate the caustics", 2026-10-25)
+                        caW = 0.45f + 1.75f * waterCaustic((floor(up / kVoxelM) + 0.5f) * kVoxelM, gParams.waterTime,
                                                            1.11f / featureSizeM(tw, 1.11f));
                     }
                     acc += scatC * wSun * caW * lightT * exp(waterSigma * -tw) *
@@ -1129,12 +1130,15 @@ void main(uint3 tid: SV_DispatchThreadID)
                 const float sun = waterOn(kWFCaustic)
                                       ? saturate(gParams.sky.sunDir.y * 8.0f)
                                       : 0.0f;
+                // PIXELATED (user 2026-10-25: "can you pixelate the caustics in the water"): read once per 10 cm voxel
+                // cell -- its middle -- so every voxel's top wears one flat brightness of the web, blocky as the world is
+                const float2 cauP = (floor(h.p.xz / kVoxelM) + 0.5f) * kVoxelM;
                 if (sun > 0.0f)
                     // The webs are about 1.1 m across as authored; held to
                     // kFeaturePx pixels so they do not wash out at range.
                     h.mat.albedo *=
                         1.0f + 1.6f * sun *
-                                   waterCaustic(float2(h.p.x, h.p.z), gParams.waterTime,
+                                   waterCaustic(cauP, gParams.waterTime,
                                                 1.11f / featureSizeM(h.t, 1.11f));
             }
         }
