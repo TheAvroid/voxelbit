@@ -361,6 +361,8 @@ constexpr uint8_t kMaskGround = 0x04;   // world/groundmesh.h
 // SEEN BY SHADOW AND BOUNCE RAYS, NOT THE CAMERA'S (user 2026-10-12: "I cant see my character shadow in first
 // person"): the player's body in first person -- its shadow on the ground, the eye inside its head unseen
 constexpr uint8_t kMaskShadow = 0x08;
+// THE E MENU'S GLASS ITEMS (setFlyerFade > 0): out of the camera's world and held traces, drawn by their own pass
+constexpr uint8_t kMaskGlass = 0x10;
 
 // HOW MANY SHAFTS CAN BE IN THE AIR, as instances the structure reserves. It
 // is here rather than in render/arrows.h because the STRUCTURE is what the
@@ -4008,6 +4010,14 @@ class World {
         if (flyerBase_ < 0 || slot < 0 || slot >= kFlyerInstances) return;
         const size_t idx = size_t(flyerBase_ + slot);
         if (idx >= instanceInfos_.size()) return;
+        // ...AND A FADED ONE ON THE GLASS MASK (user 2026-10-25: "the transparent items ... very jittery"): the camera's
+        // traces never meet it -- its own unjittered pass draws it (Trace.cs.slang, MASK_GLASS). Every frame: the
+        // slot's publish has just put back its usual mask. A hidden slot (mask 0) stays hidden.
+        if (k > 0.0f && idx < instanceDescs_.size() && instanceDescs_[idx].instanceMask != 0 &&
+            instanceDescs_[idx].instanceMask != kMaskGlass) {
+            instanceDescs_[idx].instanceMask = kMaskGlass;
+            flyersDirty_ = true;
+        }
         if (instanceInfos_[idx].fade == k) return;
         instanceInfos_[idx].fade = k;
         flyersDirty_ = true;

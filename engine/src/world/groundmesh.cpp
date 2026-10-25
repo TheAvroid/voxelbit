@@ -394,4 +394,25 @@ void GroundMesh::publish(World &world, double originX, double originZ) {
     framesSincePublish_ = 0;
 }
 
+int GroundMesh::holesAround(double x, double z, double radiusM, double stepM, double *nearestM) const {
+    int holes = 0;
+    double best = 1e30;
+    const int n = int(radiusM / stepM);
+    for (int b = -n; b <= n; ++b)
+        for (int a = -n; a <= n; ++a) {
+            const double px = x + a * stepM, pz = z + b * stepM;
+            bool covered = false;
+            for (int r = 0; r < kRings && !covered; ++r) {
+                const double T = tileM(r);
+                const auto it = live_.find(Key{r, int64_t(std::floor(px / T)), int64_t(std::floor(pz / T))});
+                covered = it != live_.end() && slots_[size_t(it->second)].live;
+            }
+            if (covered) continue;
+            ++holes;
+            best = std::min(best, std::sqrt((px - x) * (px - x) + (pz - z) * (pz - z)));
+        }
+    if (nearestM) *nearestM = best;
+    return holes;
+}
+
 }  // namespace v2

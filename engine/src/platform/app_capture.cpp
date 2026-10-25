@@ -130,7 +130,9 @@ void ForestApp::updateMenuCursor() {
         gGlfwProc = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
                                                                  reinterpret_cast<LONG_PTR>(&crossProc)));
     const bool hide = !looking_ && consoleOpen_;   // the T box: no pointer (gHideCursor)
-    const bool want = !hide && !looking_ && (biomeMenu_ || menuOpen_);
+    // (and over [M]'s map: its freed pointer is the cross -- user 2026-10-25, "let the current cursor in map mode become the
+    //  cross crosshair")
+    const bool want = !hide && !looking_ && (biomeMenu_ || menuOpen_ || mapView_);
     if (want == gMenuCross.load() && hide == gHideCursor.load()) return;
     gMenuCross = want;
     gHideCursor = hide;
@@ -323,9 +325,12 @@ bool ForestApp::processInput(float dt) {
     // THE ARROWS NO LONGER SCRUB THE CLOCK (user 2026-10-13: "my fn key + wasds seem to adjust the sun? remove this" --
     // Fn + WASD is the arrows on their keyboard). They held Left/Right 1.5 h a second, Up/Down six times that.
 
-    const bool sprint = bindDown(in, kBindSprint);   // the player's keys -- see platform/keybinds.h
+    // (none of them while [M]'s map is up -- user 2026-10-25: "dont let the player handle any of the player controls
+    //  while in map mode like the wasds")
+    const bool mapHolds = mapView_;
+    const bool sprint = bindDown(in, kBindSprint) && !mapHolds;   // the player's keys -- see platform/keybinds.h
     // Space is the editor's play key while it is up.
-    const bool jump = bindDown(in, kBindJump) && !videoEdit_.isOpen() && !v2::licenseUnlock().blocking();
+    const bool jump = bindDown(in, kBindJump) && !videoEdit_.isOpen() && !v2::licenseUnlock().blocking() && !mapHolds;
     // -- CROUCH IS CAPS LOCK, AND IT IS HELD --------------------------
     //
     // Straight off the JS engine's DEFBINDS, which has read
@@ -345,7 +350,7 @@ bool ForestApp::processInput(float dt) {
     // run around still just like the home screen ui") -- the keys walk you unless a
     // settings field is taking typed text
     const bool typing = menuOpen_ && ImGui::GetIO().WantTextInput;
-    const bool crouch = bindDown(in, kBindCrouch) && !typing;
+    const bool crouch = bindDown(in, kBindCrouch) && !typing && !mapHolds;
     // Q HAS MOVED TO DROP (user 2026-09-07), which is where the JS engine
     // has always had it -- its DEFBINDS name KeyQ as `drop`. Control alone
     // descends in fly mode now; it was always the other half of that pair
@@ -354,7 +359,7 @@ bool ForestApp::processInput(float dt) {
     // calls the row "crouch / fly down" rather than "crouch". Control keeps
     // the job it was given on 2026-09-07; this is a second way down, not a
     // replacement for it.
-    const bool down = in.isKeyDown(Input::Key::LeftControl) || crouch;
+    const bool down = (in.isKeyDown(Input::Key::LeftControl) && !mapHolds) || crouch;
 
     // WASD in the horizontal plane only -- looking up must not walk you
     // into the sky. The forward vector is flattened and renormalised rather
@@ -375,7 +380,7 @@ bool ForestApp::processInput(float dt) {
     // ...and nothing while the cinema rig has the camera: a body you cannot
     // see, walking off somewhere the camera then has to fly back to.
     // ...nor behind the buy panel (drawBuyPanel), which holds the world still until it is paid for
-    if (!typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer() && !v2::licenseUnlock().blocking()) {
+    if (!typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer() && !v2::licenseUnlock().blocking() && !mapHolds) {
         if (in.isKeyDown(Input::Key::W)) move += flat;
         if (in.isKeyDown(Input::Key::S)) move -= flat;
         if (in.isKeyDown(Input::Key::A)) move -= r;
@@ -383,7 +388,7 @@ bool ForestApp::processInput(float dt) {
     }
     if (lengthSq(move) > 1e-6f) move = normalize(move);
     // ON A HORSE THE KEYS ARE THE REINS (user 2026-10-20: "the w and s button are backwards") -- see rideMove
-    if (bunnies_.ridden() >= 0 && !typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer())
+    if (bunnies_.ridden() >= 0 && !typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer() && !mapHolds)
         move = rideMove(in.isKeyDown(Input::Key::W), in.isKeyDown(Input::Key::S), in.isKeyDown(Input::Key::A),
                         in.isKeyDown(Input::Key::D), dt);
 
@@ -674,6 +679,15 @@ bool ForestApp::processInput(float dt) {
         // audio rather than of the rate.
         steps_.setRate(speed > player_.walk * 1.35f ? 2.0f : 1.0f);
         steps_.update(dt, (afoot && grass) ? 1.0f : 0.0f);
+    }
+
+    // -- THE FISHING REEL (user 2026-10-25): heard while its crank turns -- forward, reeling in (right button: tickRodLine
+    //    sets rodCrankDir_ 1), the reel's own crank; back, a cast pulling line off it (-1), the clicker running. A crank
+    //    last turned over 90 ms ago is still: both fade out (also when the rod is put away mid-reel)
+    {
+        const bool turning = simMs_ - rodCrankAtMs_ < 90.0;
+        if (reelIn_.active()) reelIn_.update(dt, turning && rodCrankDir_ > 0 ? 1.0f : 0.0f);
+        if (reelOut_.active()) reelOut_.update(dt, turning && rodCrankDir_ < 0 ? 1.0f : 0.0f);
     }
 
     // -- ...OR A FOOTFALL PER STEP (player/footsteps.h) -----------------

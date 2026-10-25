@@ -376,6 +376,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 if (go && bootReadyT_ >= 0.0)
                     std::printf("v2: the loading screen goes %.2f s after the world was resident (%s)\n", now - bootReadyT_,
                                 settledRun >= 8 ? "settled" : "the cap"), std::fflush(stdout);
+                // ...AND AT THE CAP, WHAT WAS STILL UNSETTLED (the loading screen pass, 2026-10-25: every run.bat launch
+                // of the day went at the cap -- which of the four keeps it up)
+                if (go && bootReadyT_ >= 0.0 && settledRun < 8)
+                    std::printf("v2:   unsettled at the cap: ground %s, mesh queue %d, regions pending %d, grass %s\n",
+                                clip_.settled ? "settled" : "BUILDING", int(gmesh_.queued), int(trees_.pendingRegions),
+                                trees_.grassReady() ? "ready" : "NOT READY"), std::fflush(stdout);
                 if (go && bootReadyT_ < 0.0)
                     std::printf("v2: the loading screen timed out with %d chunks still to come\n", missing);
             }
@@ -2830,7 +2836,19 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // sits under the hill. The look itself is the player's: the crosshair still means the blow.
     // ...AND SHORT OF A TRUNK OR A ROCK: the first front view stood the camera inside the pine
     // in front of him and the whole frame was black.
-    if (view_ != 0 && !cineRig_ && !deadLook) {
+    // [M]'s RISE AND FALL, the clock and which view (see the map view's block below): run first, so the F5 camera here
+    // knows whether it is the player's own or only the map's. view_ is the map's 1 (the body drawn) only once the camera
+    // is a few metres up -- under that the player's own view, so the swap is never seen; and a first-person player's
+    // camera rises from, and comes back down to, the EYE itself -- not F5's camera four metres back, which the fall used
+    // to end at and then jump in from ("when the transition comes back down and resumes the players pov, the transition is
+    // a little jerky", user 2026-10-25)
+    mapBlend_ = clampf(mapBlend_ + (mapView_ ? dt : -dt) / kMapBlendS, 0.0f, 1.0f);
+    if (mapViewHeld_) {
+        view_ = mapBlend_ > 0.04f ? 1 : mapPrevView_;
+        if (!mapView_ && mapBlend_ <= 0.0f) mapViewHeld_ = false;
+    }
+    const bool mapFromEye = mapViewHeld_ && mapPrevView_ == 0;
+    if (view_ != 0 && !cineRig_ && !deadLook && !mapFromEye) {
         const float s = view_ == 1 ? -1.0f : 1.0f;
         // (C held: the camera's look is the orbit's, round the player's held one -- see gFreeLook)
         if (gFreeLook.on)
@@ -2856,6 +2874,38 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         camPos = eye + camDir * (s * d);
         if (view_ == 2) camDir = camDir * -1.0f;
+    }
+    // -- [M], THE MAP VIEW (user 2026-10-25, see mapView_): kMapViewM straight up over the player, looking down -- tipped a
+    //    fiftieth toward -z so the camera's up (the world's, crossed) is north at the top of the screen
+    // ...RISING TO IT AND FALLING BACK SMOOTHLY ("have the transition be smooth though when pressing m"): mapBlend_ runs to
+    //    1 or 0 over kMapBlendS, and the camera is the player's own view (as built above) eased to the map's by a
+    //    smoothstep of it -- position and look alike; the player's view (view_) put back once it is all the way down
+    {
+        if (mapBlend_ > 0.0f && !cineRig_ && !deadLook) {
+            const float e = mapBlend_ * mapBlend_ * (3.0f - 2.0f * mapBlend_);
+            const float tt = clampf(mapBlend_ / kMapTurnShare, 0.0f, 1.0f);   // (the heading's: low down only)
+            const float te = tt * tt * (3.0f - 2.0f * tt);
+            const Vec3 overPos = pos_ + Vec3(0.0f, kMapViewM, 0.0f);
+            // THE HEIGHT ON A CURVE THAT ZOOMS OUT AT A STEADY RATE (user 2026-10-25: "it blurred when going into the map
+            // but seems fine when coming back down"): the picture is rebuilt from the frames before it, which takes a
+            // zoom IN in its stride and smears a fast zoom OUT -- and a straight climb doubled the height every frame
+            // for its first few metres (export v2_edit_001: sharpness 2700 -> 43 on the way up, ~2000 on the way down).
+            // Exponential in height: about the same small zoom out a frame all the way up, the same 1.2 s to the top.
+            constexpr float kMapRiseFromM = 3.0f;
+            const float kz = std::log(1.0f + kMapViewM / kMapRiseFromM);
+            const float up = (std::exp(e * kz) - 1.0f) / (std::exp(kz) - 1.0f);
+            camPos = Vec3(camPos.x + (overPos.x - camPos.x) * e, camPos.y + (overPos.y - camPos.y) * up,
+                          camPos.z + (overPos.z - camPos.z) * e);
+            // THE LOOK AS A HEADING AND A PITCH, each eased on its own (the direction blended straight to "down, north up"
+            // kept the player's heading until the last moment and then spun the map round to north in a few frames):
+            // the pitch down by the rise's clock, the heading round to north (yaw 0) in its low part (kMapTurnShare)
+            const float yawB = std::atan2(camDir.x, -camDir.z) * (180.0f / PI);
+            const float pitchB = std::asin(clampf(camDir.y, -1.0f, 1.0f)) * (180.0f / PI);
+            float dYaw = std::fmod(0.0f - yawB, 360.0f);
+            if (dYaw > 180.0f) dYaw -= 360.0f;
+            if (dYaw < -180.0f) dYaw += 360.0f;
+            camDir = Camera::direction(yawB + dYaw * te, pitchB + (-89.5f - pitchB) * e);
+        }
     }
     Camera cam;
     cam.origin = camPos;
@@ -3463,15 +3513,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             if (mx >= 1 && frameGenExtraFrames(opt_.frameGen) > mx)
                 opt_.frameGen = mx >= 5 ? FrameGen::On6x : mx >= 3 ? FrameGen::On4x : mx >= 2 ? FrameGen::On3x : FrameGen::On2x;
         }
+        // (frame generation was switched off under the video editor and [M]'s map for an hour, 2026-10-25, for a blurry
+        //  playback -- "the playback is still blurry so frame generation still isnt the problem. you can bring that back")
+        const FrameGen fgWant = opt_.frameGen;
         if (refocused || slFgDim_.x != renderDim.x || slFgDim_.y != renderDim.y ||
             slFgOut_.x != outDim.x || slFgOut_.y != outDim.y ||
-            slFgAsked_ != opt_.frameGen) {
+            slFgAsked_ != fgWant) {
             slFgDim_ = renderDim;
             slFgOut_ = outDim;
-            slFgAsked_ = opt_.frameGen;
+            slFgAsked_ = fgWant;
             // (Reflex is NOT switched on with it: the user asked for 2x with
             // Reflex off, 2026-10-04 -- the two are independent settings.)
-            sl_.setFrameGeneration(opt_.frameGen, renderDim, outDim);
+            sl_.setFrameGeneration(fgWant, renderDim, outDim);
         }
         // THE FRAME CAP -- see Options::fpsCap: frames SHOWN a second. Reflex's
         // limiter already counts SHOWN frames while DLSS-G runs -- the first cut
@@ -4159,8 +4212,12 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
                     trees_.activeTrees, trees_.activeRegions, trees_.slotsUsed, trees_.changes, trees_.updateWorstMs,
                     trees_.activeShrubs);
         if (gmesh_.ok) {
-            std::printf("gmesh: %d tiles live, %d built this second (worst %.2f ms to record), %d queued\n",
-                        gmesh_.tilesLive, gmesh_.builds, gmesh_.buildWorstMs, gmesh_.queued);
+            double holeM = 0.0;
+            const int holes = gmesh_.holesAround(clip_.originX + pos_.x, clip_.originZ + pos_.z, 3000.0, 32.0, &holeM);
+            std::printf("gmesh: %d tiles live, %d built this second (worst %.2f ms to record), %d queued | holes %d "
+                        "(nearest %.0f m)\n",
+                        gmesh_.tilesLive, gmesh_.builds, gmesh_.buildWorstMs, gmesh_.queued, holes,
+                        holes ? holeM : 0.0);
             gmesh_.builds = 0;
             gmesh_.buildWorstMs = 0.0;
         }

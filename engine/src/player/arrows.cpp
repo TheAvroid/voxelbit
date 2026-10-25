@@ -32,6 +32,8 @@ int Arrows::takeSpearsGot() {
     return n;
 }
 
+bool Arrows::isSpear(int slot) { return slot >= 0 && slot < kArrowSlots && gShaftModel[slot] >= 0; }
+
 void Arrows::launchSpear(const Vec3 &from, const Vec3 &vel, int model, int sx, int sy, int sz) {
     if (!ready() || model < 0) return;
     launch(from, vel, 1);

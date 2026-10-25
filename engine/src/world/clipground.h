@@ -306,8 +306,13 @@ struct ClipGround {
     static bool isDesertEvt(int code, double wx) {
         (void)wx;
         if (!place().desert) return false;
-        return code == 7109 || code == 7090 || code == 7091;   // Paloverde-Mixed Cacti, Granite Outcrop, Mid-Elevation Scrub
+        return code == 7109 || code == 7090 || code == 7091 ||   // Paloverde-Mixed Cacti, Granite Outcrop, Mid-Elevation Scrub
+               code == kOasisEvt;
     }
+    // THE OASIS (user 2026-10-25: "add a custom oasis to the desert ... a small lush tropical island spot"): not a
+    // LANDFIRE type -- tools/tahoe_oasis.py writes this code over its 30 m squares. It IS desert (the desert's life,
+    // no snow, the desert's groups) whose plants are Kualoa's (TreeStream::oasisAt)
+    static constexpr int kOasisEvt = 9901;
     bool desertAt(double x, double z) const;   // ...at world x, z (its 30 m square)
    private:
     bool builtWaterGone(double x, double z, float hM) const {

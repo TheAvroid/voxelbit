@@ -721,6 +721,13 @@ bool traceGround(float3 o, float3 d, float tMin, float tMax, float cone, bool sh
 
 // THE FAMILIES (ClipGround::Family) -> the ground's materials (groundHit, below)
 static const uint kGroundGrass = 0u, kGroundLitter = 1u, kGroundSoil = 2u, kGroundRock = 3u, kGroundSand = 4u;
+// THE DESERT'S OWN PHOTOGRAPH COLOURS (user 2026-10-25: "allow more color to the desert terrain. I want to see darker
+// browns in the terrain"): Organ Pipe's eight (its bake's ramp -- source/places/sonoran/bake/world.vbcov), which a desert
+// column's colour index (bits 29..31) names -- tools/tahoe_desert_east.py keeps it; Tahoe's eight are greys and beiges
+static const float3 kDesertPhoto[8] = {
+    float3(163.0f, 142.0f, 107.0f) / 255.0f, float3(153.0f, 134.0f, 100.0f) / 255.0f, float3(141.0f, 125.0f, 90.0f) / 255.0f,
+    float3(127.0f, 114.0f, 79.0f) / 255.0f,  float3(169.0f, 150.0f, 117.0f) / 255.0f, float3(108.0f, 100.0f, 66.0f) / 255.0f,
+    float3(177.0f, 160.0f, 133.0f) / 255.0f, float3(80.0f, 82.0f, 51.0f) / 255.0f};
 // MOSS (2026-10-10, v1.6's floor moss under the firs): the wood's grass ramp, a shade a
 // voxel (groundShade on kGrass0), and no blades on it
 static const uint kGroundMoss = 5u;
@@ -788,7 +795,10 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // metre (texel bits 29..31), every voxel a touch lighter or darker than the next,
     // so a hillside carries its real dry patches, green swales, roads and scree
     {
-        const float4 pc = gTexWet(hv0) ? float4(0.0f) : gPhoto[hv0 >> 29];
+        // (a BLADE on the desert's floor -- the oasis's sward, class 11 -- leans to the wood's own green photograph colour,
+        //  not the desert's tan under it: user 2026-10-25, "the grass doesnt seem to be colored correctly ... it only
+        //  colors within distance" -- the swaying blades near the eye take the same, TreeStream::grassUpdate)
+        const float4 pc = gTexWet(hv0) ? float4(0.0f) : gPhoto[(h.blade && gTexNoSnow(hv0)) ? 2u : (hv0 >> 29)];
         if (pc.w > 0.5f && !flowerHead)
         {
             const int3 vc = int3(floor(pv / gClipLevel[0].y));
@@ -797,13 +807,46 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             // (litter lightly: over a wood the photograph is the CANOPY, not the floor)
             // (SAND none: a sand column is a lake's BED, and over a lake the photograph is the WATER -- a
             //  drained lake, the WORLD box's water off, wore it as a black floor, 2026-10-11)
-            const float k = fam == kGroundSand ? 0.0f : fam == kGroundRock ? 0.45f : (fam == kGroundLitter || fam == kGroundMoss) ? 0.15f : (blade ? 0.25f : 0.6f);
+            // (GRASS GROUND as its blades: user 2026-10-25, "make the terrain baked grass match the grass strands laying
+            //  ontop of it" -- it leaned 0.6 to the photograph, its blades 0.25)
+            float k = fam == kGroundSand ? 0.0f : fam == kGroundRock ? 0.45f : (fam == kGroundLitter || fam == kGroundMoss) ? 0.15f
+                    : (blade || fam == kGroundGrass) ? 0.25f : 0.6f;
+            // (the OASIS'S grass far off -- a class-11 column past level 0 is grass, ClipGround -- its own lime green, as
+            //  its blades and the palms' leaves: user 2026-10-25, "make the olive green terrain at a distance a lighter
+            //  lime green like the grass in the pine forest or the leaves of the palm tree")
+            if (fam == kGroundGrass && gTexNoSnow(hv0)) k = 0.0f;
             // (the photograph is DISPLAY-stretched -- a tan slope reads near white -- so
             // its colour is taken at about half, the brightness real soil and grass have)
             L.albedo = lerp(L.albedo, pc.rgb * 0.5f * jit, k);
             // and the litter, which barely leans to the canopy's colour, its own grain
             if (fam == kGroundLitter) L.albedo *= lerp(1.0f, jit * jit, 0.7f);
         }
+    }
+    // ...AND ITS FLOOR AS v1.5's WAS (user 2026-10-25, v1.5's desert as the picture: "heres the desert we want"): the
+    // SAND stays the pale cream sand, a breath of the photograph through it; the EARTH -- the hills, where Organ Pipe's
+    // photograph is its browns -- takes that colour (kDesertPhoto, at about half: the photograph is display-stretched,
+    // as Tahoe's); the darker browns are the pavement's pebbles and the rock (the volcanic block below)
+    // (not its BLADES: the oasis's sward stands on the desert's own floor, user 2026-10-25: "keep it the desert terrain.
+    //  just add grass on top" -- a blade is the grass's green)
+    if ((fam == kGroundSand || fam == kGroundSoil) && gTexNoSnow(hv0) && !flowerHead && !h.blade)
+    {
+        const float3 dc = kDesertPhoto[(hv0 >> 29) & 7u];
+        // (its shade by soft ~1.5 m patches, not voxel to voxel: "no jittery noise in the terrain", 2026-10-25)
+        if (fam == kGroundSoil) L.albedo = lerp(L.albedo, dc * (0.48f + 0.14f * wNoise2(h.p.xz / 1.5f)), 0.8f);
+        else L.albedo = lerp(L.albedo, dc * 0.62f, 0.15f);
+    }
+    // THE DESERT'S ROCK IS VOLCANIC (user 2026-10-25: "add rocks to the desert. but the rocks are different then the pine
+    // forest"): its outcrops and talus are the Ajo Range's rhyolite and andesite (v1.5's world/desertstone.h, the
+    // boulders' own palette) -- pink-buff where freshly broken, dark brown-black under desert varnish, by ~2 m patches and
+    // voxel to voxel -- not the Sierra's granite grey the photograph's ramp gives (it has no warm desert tones)
+    if (fam == kGroundRock && gTexNoSnow(hv0) && !flowerHead)
+    {
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vh = frac(sin(dot(float3(vc), float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+        const float varnish = saturate(0.68f + 0.9f * (wNoise2(h.p.xz / 2.2f) - 0.5f) + 0.25f * (vh - 0.5f));   // (mostly dark)
+        const float3 fresh = lerp(float3(0.62f, 0.48f, 0.38f), float3(0.50f, 0.44f, 0.46f), vh * vh);   // rhyolite, andesite
+        const float3 dark = lerp(float3(0.17f, 0.13f, 0.11f), float3(0.32f, 0.21f, 0.14f), vh);        // the varnish
+        L.albedo = lerp(fresh, dark, varnish) * (0.9f + 0.2f * vh);
     }
     // THE LAKE'S BED AS TAHOE'S IS (user 2026-10-14: "add ... deep water moss beds"): a wet column's bed (sand by its
     // family) is MOSS 50..150 m down, Tahoe's deep-water moss beds, in patches -- dark greens no diver's light has bleached.
@@ -823,7 +866,11 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     }
     // ...AND ITS PATCH'S GREEN (2026-10-11, "multiple color patches of different green shades"):
     // texel bits 22..23 -- ClipGround::texelGreen / kBladeGreen, the swaying blades' own tint
-    if (fam == kGroundGrass && !flowerHead && !gTexWet(hv0) && ((packed >> kTriStrandShift) & kTriStrandMask) != 0u)
+    // (and a blade on the desert's floor -- the oasis's sward, 2026-10-25 -- as any meadow's; and the GROUND under a
+    //  blade, its own column's patch green, so the sward and its turf are one colour -- "make the terrain baked grass match
+    //  the grass strands laying ontop of it")
+    if ((fam == kGroundGrass || (h.blade && gTexNoSnow(hv0))) && !flowerHead && !gTexWet(hv0) &&
+        (h.blade || (lvl == 0 && gTexStrand(hv0) != 0u)))
     {
         const uint g = (hv0 >> 22) & 3u;
         if (g == 1u) L.albedo *= float3(0.62f, 1.20f, 0.58f);
@@ -836,7 +883,9 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // ~9 m patch, each voxel a touch damper or drier than the next
     // ...AND THE FLOOR BETWEEN THE BLADES is thatch and earth, not the photograph's
     // bright straw: a dry meadow's open floor read as sand (2026-10-10)
-    if (fam == kGroundGrass && !flowerHead && ((packed >> kTriStrandShift) & kTriStrandMask) == 0u)
+    // ...TAKEN OFF (user 2026-10-25: "make the terrain baked grass match the grass strands laying ontop of it"): the grass
+    // ground is its blades' colour now -- this thatch-and-earth lean (2026-10-10) kept it darker and browner than them
+    if (false && fam == kGroundGrass && !flowerHead && ((packed >> kTriStrandShift) & kTriStrandMask) == 0u && !gTexNoSnow(hv0))
     {
         const int3 vc = int3(floor(pv / gClipLevel[0].y));
         const float vj = frac(sin(dot(float3(vc), float3(17.231f, 63.977f, 5.413f))) * 43758.5453f);
@@ -854,7 +903,9 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         L.albedo = lerp(L.albedo, moss * (0.85f + 0.3f * frac(vj * 7.0f)), 0.75f);
         L.roughness = 0.92f;
     }
-    if (fam == kGroundSoil && !flowerHead)
+    // (the EARTH, not a blade standing on it: the oasis's sward grows on the desert's earth, user 2026-10-25 -- "the grass
+    //  doesnt seem to be colored correctly": every blade there wore this dirt)
+    if (fam == kGroundSoil && !flowerHead && !h.blade)
     {
         const float2 q = h.p.xz / 9.0f;
         const float2 qi = floor(q);

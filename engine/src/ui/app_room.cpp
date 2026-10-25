@@ -720,13 +720,13 @@ void ForestApp::tickVolume3d() {
             // middle on the right side. it needs to come down a bit to be center") -- it
             // was hung from 0.70 m and, trimmed to eight lines, sat high
             int shownLines = 0;
-            for (const KeyLine &l : kKeyList) shownLines += l.dev ? 0 : 1;
+            for (const KeyLine &l : kKeyList) shownLines += l.dev || (l.devBuild && opt_.playerBuild) ? 0 : 1;
             const float listTop = 0.5f * float(shownLines) * 9.0f * keyCellM;
             // THE LONGEST KEY SHOWN, one space off the '=' (keybinds.h keyLead) -- a line waiting for its key
             // ("press a key") does not move the list
             int longest = 0;
             for (const KeyLine &l : kKeyList)
-                if (!l.dev)
+                if (!l.dev && !(l.devBuild && opt_.playerBuild))
                     longest = std::max(longest, int((l.fixedKey ? std::string(l.fixedKey) : keyName(bindKey(l.act))).size()));
             const int lead = keyLead(longest);
             // (started earlier along its own line by the two characters the grey "=" added to the key column -- keybinds.h
@@ -767,6 +767,7 @@ void ForestApp::tickVolume3d() {
                 }
                 for (const KeyLine &l : kKeyList) {
                     if (l.dev != (dev != 0)) continue;
+                    if (l.devBuild && opt_.playerBuild) continue;   // (a developer's build's key: not in player.bat's list)
                     const std::string key = l.fixedKey ? std::string(l.fixedKey)
                                             : rebindAct_ == l.act ? std::string("press a key")
                                                                   : keyName(bindKey(l.act));
@@ -2020,9 +2021,16 @@ void ForestApp::tickRodLine(const V6Camera &cam, const HeldXform &hx, const Held
     (void)cam;
     // THE CRANK HOME: not turned by the reeling this frame, it finishes its turn to frame 0 (see rodCrank_)
     if (!rodPoleFrames_.empty() && simMs_ - rodCrankAtMs_ > 50.0 && rodCrank_ > 0.0f) {
-        const float n = float(rodPoleFrames_.size()), home = std::ceil(rodCrank_ / n) * n;
-        rodCrank_ += kRodCrankFps * dt;
-        if (rodCrank_ >= home) rodCrank_ = 0.0f;
+        const float n = float(rodPoleFrames_.size());
+        if (rodCrankDir_ >= 0) {
+            const float home = std::ceil(rodCrank_ / n) * n;
+            rodCrank_ += kRodCrankFps * dt;
+            if (rodCrank_ >= home) rodCrank_ = 0.0f;
+        } else {   // (turned back by a cast: home backward)
+            const float home = std::floor(rodCrank_ / n) * n;
+            rodCrank_ -= kRodCrankFps * dt;
+            if (rodCrank_ <= home) rodCrank_ = 0.0f;
+        }
     }
     const int nRows = int(rodRows_.size());
     const bool rodDrawn = rodPole_ >= 0 && nRows > 0 && held_.ready() && held_.drawnTool() == rodTool_;
@@ -2112,7 +2120,7 @@ void ForestApp::tickRodLine(const V6Camera &cam, const HeldXform &hx, const Held
             rodLineM_ = std::max(restLen, rodLineM_ - kRodReelMps * dt);
             nP += 0.04f * std::sin(float(simMs_) * 0.025f);
             rodCrank_ = std::fmod(rodCrank_ + kRodCrankFps * dt, 64.0f);   // (the crank turning -- rodPoleFrames_)
-            rodCrankAtMs_ = simMs_;
+            rodCrankAtMs_ = simMs_, rodCrankDir_ = 1;
             // ...ALL THE WAY IN, whatever the float is doing (user 2026-10-24, a screenshot: "I cant reel in all the
             // way" -- over deep water the line was in to its last half metre and the float still sat on the water
             // below the tip): the line at its shortest kRodReelDoneS is in
@@ -2269,7 +2277,12 @@ void ForestApp::tickRodLine(const V6Camera &cam, const HeldXform &hx, const Held
             // ...PAID OUT AS IT FLIES, every step: the line as long as the bobber is far, up to what the draw allowed
             // (the points follow next frame, a voxel every 10 cm)
             if (flying) {
+                const float was = rodLineM_;
                 rodLineM_ = std::min(rodCastMaxM_, std::max(rodLineM_, length(r.p[N] - r.p[0]) + 0.05f));
+                if (rodLineM_ > was) {   // (line off the reel: the crank backward, a frame a metre -- rodCrankDir_)
+                    rodCrank_ = std::fmod(rodCrank_ - (rodLineM_ - was) + 64.0f, 64.0f);
+                    rodCrankAtMs_ = simMs_, rodCrankDir_ = -1;
+                }
                 seg = std::max(L * 0.25f, rodLineM_ / float(N));
             }
             for (int it = 0; it < iters; ++it)
@@ -3191,6 +3204,9 @@ void ForestApp::tickWild() {
             const float lx = float(wx - ox), lz = float(wz - oz);
             // DRY, NOT A BEACH, LEVEL (no more than 35 cm over a metre's reach), CLEAR OF WOOD AND STONE
             if (lifeWet(lx, lz) || lifeSand(lx, lz)) continue;
+            // ...AND NOT IN THE DESERT (user 2026-10-25: "the wheat is still in the desert which needs to be removed") --
+            // the LANDFIRE desert the cacti, the birds and the snow all go by (TreeStream::desertAt, world metres)
+            if (trees_.desertAt(float(wx), float(wz))) continue;
             const float g = lifeGroundM(lx, lz);
             const float sl = std::max(std::max(std::fabs(lifeGroundM(lx + 0.5f, lz) - g), std::fabs(lifeGroundM(lx - 0.5f, lz) - g)),
                                       std::max(std::fabs(lifeGroundM(lx, lz + 0.5f) - g), std::fabs(lifeGroundM(lx, lz - 0.5f) - g)));
@@ -3982,6 +3998,28 @@ void ForestApp::cycleCraftItem(int dir) {
     if (craftShow_.empty()) return;
     const int n = int(craftShow_.size());
     const int row = craftItem_ >= 0 && craftItem_ < kCraftableN ? kCraftables[craftItem_].row : 0;
+    // ON PAST THE ROW'S END INTO THE NEXT ROW (user 2026-10-25: "let me keeping scrolling up or down in the e menu to keep
+    // scrolling to the next section"): forward past the last item is the row UNDER it from its first, back past the first
+    // the row OVER it from its last -- round all the rows that have items; a menu of one row goes round itself as before
+    if (dir != 0) {
+        const std::vector<int> items = craftRowItems(craftShow_, row);
+        const int p = int(std::find(items.begin(), items.end(), craftItem_) - items.begin());
+        if (p < int(items.size()) && (p + dir < 0 || p + dir >= int(items.size()))) {
+            const int span = kCraftRowHi - kCraftRowLo + 1;
+            for (int step = 1; step < span; ++step) {
+                const int to = ((row - dir * step - kCraftRowLo) % span + span) % span + kCraftRowLo;
+                const std::vector<int> next = craftRowItems(craftShow_, to);
+                if (next.empty()) continue;
+                craftRowPick(row) = craftItem_;
+                craftItem_ = dir > 0 ? next.front() : next.back();
+                gCraftRowSlide = float(to - row) * (fabsf(gCraftRowSlide) < 0.15f ? 1.0f : 0.25f);
+                craftItemSlide_ = 0.0f;
+                craftDenyMs_ = -1e9;
+                toolSfx_.uiHover();
+                return;
+            }
+        }
+    }
     for (int step = 1; step <= n; ++step) {   // the next one there is a model for, in this row
         const int k = ((craftItem_ + dir * step) % n + n) % n;
         if (craftShow_[size_t(k)].model < 0 || k >= kCraftableN || kCraftables[k].row != row) continue;
@@ -4166,7 +4204,7 @@ void ForestApp::tickCraft(float dt) {
     constexpr float reach = 3.75f;
     constexpr float kCraftItemPitchM = 1.45f;   // across: the widest item (the rod, 1.1 m) turning clear of the next
     constexpr float kCraftRowPitchM = 1.6f;     // up: the tallest (1.1 m) and the main item's name over it
-    constexpr float kCraftSideFade = 0.5f;      // "50% transparent"
+    constexpr float kCraftSideFade = 0.25f;     // "25% transparent" (user 2026-10-25: "cut it in half"; was 50%)
     static int cellItem[kCraftSlots] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};   // what each cell drew last frame
     int nowItem[kCraftSlots];
     for (int k = 0; k < kCraftSlots; ++k) nowItem[k] = -1;
@@ -4180,7 +4218,12 @@ void ForestApp::tickCraft(float dt) {
         int nv = 0;
         const int selRow = cr->row;
         // (the row in the middle and the one over and under it: three rows of three is the nine cells)
-        for (int row = std::max(kCraftRowLo, selRow - 1); row <= std::min(kCraftRowHi, selRow + 1); ++row) {
+        // ...ONE ROW ON SCREEN (user 2026-10-25: "only have the e crafting menu have one line of objects in the middle,
+        // remove the top row from the screen, but still let the player switch to it ... I only want to see one section at
+        // a time"): the selected row alone, in the middle; right click (cycleCraftRow) still changes it, the new row
+        // easing in from where the old one stood (gCraftRowSlide). (The rows over and under it came back the same day
+        // with a solid-to-clear fade, and went again: "actually revert the e menu transparency change".)
+        for (int row = selRow; row <= selRow; ++row) {
             const std::vector<int> items = craftRowItems(craftShow_, row);
             const int n = int(items.size());
             if (!n) continue;
@@ -4282,12 +4325,18 @@ void ForestApp::tickCraft(float dt) {
     }
     for (int k = 0; k < kCraftSlots; ++k)   // every cell nothing is drawn in, hidden
         if (nowItem[k] < 0) world_.publishCraftItem(false, -1, 0, 0, 0, pos_, R, U, F, k);
+    tracer_.glassItems = has;   // (the side items' own pass -- see MASK_GLASS)
     for (int k = 0; k < kCraftSlots; ++k) cellItem[k] = nowItem[k];
     // ...AND ITS WORDS: the item's name over it (gold when you can make it, with how), under each cost voxel what you
     // have of what it needs -- in the 3D settings' knob slots (free while it is up: the ESC menu puts it away first)
     if (craftOpen_) {
         const float3 r3(R.x, R.y, R.z), u3(U.x, U.y, U.z);
-        const float3 gold = goldInk(), pale = gold * 0.55f;
+        // WHITE, NOT GOLD (user 2026-10-25: "make the text in the e crafting menu white not gold"): the gold ink's
+        // brightness, no colour -- the name white when you can make it, a dim white when not; the counts' green and the
+        // short-by red keep their colours (at the same level, below)
+        const float3 gold = goldInk();
+        const float inkL = std::max(gold.x, std::max(gold.y, gold.z));
+        const float3 ink(inkL, inkL, inkL), pale = ink * 0.55f;
         // THE ESC MENU'S "back" GREEN (user 2026-10-18: "make the voxel text turn green (same green text as back in the esc
         // menu). make the text turn green when the player has enough voxels to craft the item") -- World::kBtnRgb[1]
         // linearised and normalised on its brightest channel, as setRoomLabel does, at the gold ink's level
@@ -4344,7 +4393,7 @@ void ForestApp::tickCraft(float dt) {
         V2Holo &nm = tracer_.holo[kHoloMenu0 + 4];
         if (cr) {
             const float cell = kVoxBarCellM * 1.6f;
-            holoSetWord(nm, cr->label, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, cell, can ? gold : pale);
+            holoSetWord(nm, cr->label, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, cell, can ? ink : pale);
         } else {
             holoSetWord(nm, "nothing to make", float3(barMid.x, barMid.y, barMid.z), r3, u3, kVoxBarCellM, pale);
         }

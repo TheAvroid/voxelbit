@@ -288,6 +288,7 @@ class Arrows {
     //    those, for the kit to be handed the spear back. The v1 web game's SPEAR_V / throwSpear, in this flight.
     void launchSpear(const Vec3 &from, const Vec3 &vel, int model, int sx, int sy, int sz);
     static int takeSpearsGot();
+    static bool isSpear(int slot);   // the shaft in this slot is a thrown spear (the player's -- it is never lost)
 
     // -----------------------------------------------------------------------
     // One tick of every shaft, at the JS engine's 5 ms.
@@ -518,6 +519,19 @@ class Arrows {
                 // ...AND IT GOES THE WAY AN ARROW IN A DEAD ANIMAL GOES. Two
                 // misses, not one -- see Shaft::rideMiss.
                 if (++a.rideMiss < 2) continue;
+                // ...BUT A SPEAR FALLS (user 2026-10-25: "when I threw my spear at a camel, the spear dissapeared. dont
+                // let that happen"): the camel came apart into meat, the spear rode a chunk, and the chunk's 5 s clock
+                // retired it -- and the spear with it, gone from the world and never back to the hand. It drops from
+                // where the body was and lands again like any loosed shaft, to be picked up.
+                if (isSpear(int(&a - shafts_.data()))) {
+                    a.ride = -1;
+                    a.rideMiss = 0;
+                    a.stuck = false;
+                    a.live = true;
+                    a.spent = true;
+                    a.vel = Vec3(0.0f, -0.5f, 0.0f);
+                    continue;
+                }
                 a = Shaft{};
                 continue;
             }

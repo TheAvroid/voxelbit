@@ -241,6 +241,12 @@ bool ForestApp::openAudio() {
         steps_.open(audio_, opt_.soundDir + "/footsteps/grass.mp4", kStepGain))
         steps_.setFade(kStepFadePerSec, /*square=*/false);
     toolSfx_.open(audio_, opt_.soundDir);
+    // ...AND THE FISHING REEL'S TWO LOOPS (silent until the crank turns -- see tickReelSound), each played forward then
+    // back so the seam is a sample meeting itself
+    if (reelIn_.open(audio_, opt_.soundDir + "/fishing/reel_in.wav", kReelGain * opt_.sfx, /*palindrome=*/true))
+        reelIn_.setFade(kReelFadePerSec, /*square=*/false);
+    if (reelOut_.open(audio_, opt_.soundDir + "/fishing/line_out.wav", kReelGain * opt_.sfx, /*palindrome=*/true))
+        reelOut_.setFade(kReelFadePerSec, /*square=*/false);
     return true;
 }
 
@@ -604,9 +610,11 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             // west. this is the default spawn point on the very first session ... from then on, if the player dies
             // ... its a random spawnpoint"); a death rolls a spot deep in the wood (pickForestSpawn, app_actions)
             if (!opt_.camGiven) {
+                // (a developer launch too, since 2026-10-25: "rememer my position when I leave the game" -- its own file;
+                //  the very first, or with none, home)
                 if (opt_.randomSpawn) {
-                    if (freshEachLaunch() || !resumeLastPos()) pickRandomSpawn();
-                } else if (freshEachLaunch() || !resumeLastPos()) {   // (a developer launch: home, always)
+                    if (!resumeLastPos()) pickRandomSpawn();
+                } else if (!resumeLastPos()) {
                     if (!pickFirstSpawn(/*exact=*/true)) pickForestSpawn();   // (home itself -- see kHomeWorldX)
                 }
             }

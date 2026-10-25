@@ -347,10 +347,13 @@ bool ForestApp::pickFirstSpawn(bool exact) {
     return true;
 }
 
-static std::string lastPosFile() {
+// ...A DEVELOPER LAUNCH'S OWN (user 2026-10-25: "rememer my position when I leave the game"): run.bat and developer.bat
+// start fresh (freshEachLaunch -- no world, kit or voxel saves) but keep WHERE YOU WERE, in a file of their own so it
+// never meets the players' build's save
+static std::string lastPosFile(bool dev) {
     const char *base = std::getenv("LOCALAPPDATA");
     if (!base || !*base) return std::string();
-    return std::string(base) + "\\voxelbit-lastpos.txt";
+    return std::string(base) + (dev ? "\\voxelbit-lastpos-dev.txt" : "\\voxelbit-lastpos.txt");
 }
 static std::string mapName(const std::string &dem) {
     const size_t s = dem.find_last_of("/\\");
@@ -358,7 +361,7 @@ static std::string mapName(const std::string &dem) {
 }
 
 bool ForestApp::resumeLastPos() {
-    const std::string path = lastPosFile();
+    const std::string path = lastPosFile(!opt_.playerBuild);
     if (path.empty() || !clip_.ok) return false;
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -383,10 +386,10 @@ bool ForestApp::resumeLastPos() {
 }
 
 void ForestApp::saveLastPos() {
-    if (opt_.background || !clip_.ok || freshEachLaunch()) return;
+    if (opt_.background || !clip_.ok) return;   // (a developer launch too -- its own file, lastPosFile)
     if (bootLoading_ || travelT0_ >= 0.0) return;   // (the boot's view over the spawn, or a jump under way: not a place)
     if (world_.staged() || world_.levelOn()) return;   // (the deck and the level are not places in the wood)
-    const std::string path = lastPosFile();
+    const std::string path = lastPosFile(!opt_.playerBuild);
     if (path.empty()) return;
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
         std::fprintf(f, "%s %.2f %.2f %.2f %.2f %.2f %d\n", mapName(opt_.clipDem).c_str(), double(player_.pos.x) + clip_.originX,

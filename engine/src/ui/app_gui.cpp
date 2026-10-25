@@ -1467,7 +1467,8 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // itself -- putting it after this line would mean the banner only ever
     // showed with the menu open, which is exactly backwards.
     drawNoticeGui(pGui);
-    drawMinimap();   // the map in the top right, [M] (ui/app_hud.cpp)
+    drawMinimap();   // the map in the top right (off since 2026-10-25 -- [M] is the map view: ui/app_hud.cpp)
+    drawMapDot();    // ...and the map view's red dot where the player stands
 
     if (!menuOpen_) return;
     // THE 3D LAYOUT DRAWS NO CARDS (user 2026-10-07: "when I press \ to switch,

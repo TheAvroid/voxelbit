@@ -196,6 +196,11 @@ std::string ForestApp::runCommand(std::string line) {
     // with the /tp command. let the player /tp to specific coords"). It is
     // the same verb with one more form: numbers first, then every name
     // /locate knew, in the order it knew them.
+    // /mapview -- [M]'s map view on or off (the tests drive it with --cmd-at; see setMapView)
+    if (verb == "mapview") {
+        setMapView(!mapView_);
+        return mapView_ ? std::string("map view on") : std::string("map view off");
+    }
     if (verb == "tp") {
         if (arg.empty()) return locateMenu("tp where?  x z  |  x y z  |  a name:");
         // /tp east (user 2026-10-24: "give me a /tp east command"): the east ocean's coast (tools/tahoe_ocean.py), on land
@@ -242,6 +247,19 @@ std::string ForestApp::runCommand(std::string line) {
                 if (!std::isfinite(tx) || !std::isfinite(tz) ||
                     (got == 3 && !std::isfinite(v[1])))
                     return std::string("tp: not a number");
+                // ...NEVER OFF THE MAP (user 2026-10-25: "when I tp to the oasis, the terrain dissapears along with
+                // everything else" -- /tp 18610 1780 typed out east: LOCAL numbers, so the origin under them took it
+                // past the block's edge, where there is no ground, no trees, nothing): refused, with the way to say it
+                if (clip_.ok) {
+                    const DemTiles &dt = clip_.demTiles();
+                    const double wx = double(tx) + clip_.originX, wz = double(tz) + clip_.originZ;
+                    if (std::abs(wx) > 0.5 * dt.w0 - 50.0 || std::abs(wz) > 0.5 * dt.h0 - 50.0) {
+                        char why[192];
+                        std::snprintf(why, sizeof(why), "tp: (%.0f, %.0f) in the world is off the map -- %s", wx, wz,
+                                      world ? "it is 60 km across, -30000 .. 30000" : "/tp world x z for world metres");
+                        return std::string(why);
+                    }
+                }
                 teleportTo(tx, tz);
                 if (got == 3) {
                     const float feet = v[1] - player_.eyeHeight();

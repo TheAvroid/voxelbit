@@ -95,7 +95,11 @@ ECO_MARGIN = 3000.0
 ECO_TREELINE_M = 1950.0    # the woods' lower edge on the range's dry side, about
 ECO_REACH_M = 3000.0
 ECO_FEATHER = 0.6
-ECO_WEST_M, ECO_EAST_M = 1500.0, 6000.0
+ECO_WEST_M, ECO_EAST_M = 1500.0, 3500.0
+# THE POCKETS PULLED IN (user 2026-10-25: "bring the furthest out pockets of pine forest biome within the desert back in
+# more. they are too far out into the desert"): past ECO_PULL_M east of the crest the forest needs ever better ground --
+# s rises by 1 every ECO_PULL_RATE m -- so the last pockets thin out by themselves well before ECO_EAST_M's hard edge
+ECO_PULL_M, ECO_PULL_RATE = 2000.0, 700.0
 
 
 class Ecotone:
@@ -134,7 +138,7 @@ class Ecotone:
             j1 = min(nz, j0 + 1000)
             XX, ZZ = np.meshgrid(X, np.arange(j0, j1) * ECO_CELL)
             d = XX - line[np.clip(ZZ.astype(np.int64), 0, W - 1)]
-            s = sample(s30, XX, ZZ) + 0.12 * naturalize.fbm(XX, ZZ, 60.0, 317)
+            s = sample(s30, XX, ZZ) + 0.12 * naturalize.fbm(XX, ZZ, 60.0, 317) + np.clip((d - ECO_PULL_M) / ECO_PULL_RATE, 0.0, None)
             t = np.clip(s / (2 * ECO_FEATHER) + 0.5, 0.0, 1.0)
             t = t * t * (3 - 2 * t)
             v = t - naturalize.uniform(XX, ZZ, 90.0, 311)
@@ -215,6 +219,24 @@ def ramp_map():
 
 
 DESERT_FLOOR = 10   # the cover's desert-floor class (engine ClipGround: sand and bare earth, no grass)
+ROCK_RELIEF_M = 0.25   # the desert's rock out of the lidar DEM (see ground): ~5% of the hills, ~0 of the flats
+ROCK_SLOPE = 0.6       # ~31 degrees
+ROCK_NDVI = 140        # NDVI byte (128 + 128 NDVI): ~0.09, bare
+# THE DESERT'S BOULDERS OUT OF ITS GROUND (user 2026-10-25: "I want more rocks on the desert terrain, I dont really see
+# any"): Organ Pipe's survey classes its rocks as GROUND, so a boulder there is a knob in the 1 m DEM, not a rock return.
+# A bare metre standing BOULDER_RELIEF_M over its BOULDER_WIN m surroundings is lifted OFF the terrain (ground) and laid
+# back as a ROCK CELL of the same height (rocks): rock2boulders parts those into boulder BODIES -- the desert's volcanic
+# stones, real places and real sizes -- and keeps the big ones as outcrops.
+BOULDER_RELIEF_M = 0.4
+BOULDER_WIN = 15
+BOULDER_MAX_M = 4.0
+BOULDER_MARGIN = 8     # rows/columns read round a block so the window sees the same ground everywhere
+
+
+def son_bump(S, N):
+    """Organ Pipe's ground (1 m, float) and NDVI bytes -> the boulders' heights over it, m (0 none)."""
+    relief = S - ndimage.uniform_filter(S, BOULDER_WIN, mode='nearest')
+    return np.where((relief > BOULDER_RELIEF_M) & (N < ROCK_NDVI), np.minimum(relief, BOULDER_MAX_M), 0.0)
 
 
 def ground(line, eco):
@@ -236,6 +258,8 @@ def ground(line, eco):
     X = np.arange(x0, W, dtype=np.float64) + 0.5
     sx = np.arange(x0, W) - OX
     lo_h, hi_h = 1e9, -1e9
+    rock_px = 0
+    bump_px = [0]
     for j0 in range(0, W, STRIP):
         j1 = min(W, j0 + STRIP)
         Z = np.arange(j0, j1, dtype=np.float64) + 0.5
@@ -243,22 +267,47 @@ def ground(line, eco):
         a, b = int(sz.min()), int(sz.max()) + 1
         S = np.array(son[a:b, sx[0]:sx[-1] + 1], np.float64)[sz - a]
         XX, ZZ = np.meshgrid(X, Z)
+        des = eco.desert(XX, ZZ)
+        # ...ITS BOULDERS LIFTED OFF IT (son_bump -- laid back as rocks): read with BOULDER_MARGIN rows either side so the
+        # window sees the ground the rocks step's tiles see
+        jj = np.arange(max(0, j0 - BOULDER_MARGIN), min(W, j1 + BOULDER_MARGIN))
+        szz = son_z(jj)
+        a2, b2 = int(szz.min()), int(szz.max()) + 1
+        Sm = np.array(son[a2:b2, sx[0]:sx[-1] + 1], np.float64)[szz - a2]
+        Nm = np.array(sndv[a2:b2, sx[0]:sx[-1] + 1])[szz - a2]
+        bump = son_bump(Sm, Nm)[j0 - jj[0]:j0 - jj[0] + (j1 - j0)]
+        bump = np.where(des, bump, 0.0)
+        bump_px[0] += int((bump > 0).sum())
+        Sflat = S - bump
         east = XX > line[j0:j1, None]
         w = np.clip((XX - line[j0:j1, None]) / RAMP, 0.0, 1.0)
         w = w * w * (3 - 2 * w)
         T = np.array(dem[j0:j1, x0:], np.float64)
         ts = sample(Ts, XX, ZZ)
         ss = sample(Ss, XX - OX, son_z(ZZ.astype(np.int64)).astype(np.float64) + 0.5)
-        new = ts + w * (S - ss - lift) + (1 - w) * (T - ts)
+        new = ts + w * (Sflat - ss - lift) + (1 - w) * (T - ts)
         new = np.where(east, np.maximum(new, FLOOR), T).astype(np.float32)
         dem[j0:j1, x0:] = new
         lo_h, hi_h = min(lo_h, float(new[east].min()) if east.any() else lo_h), max(hi_h, float(new[east].max()) if east.any() else hi_h)
         # ...ITS FLOOR WHERE THE ECOTONE SAYS DESERT: Organ Pipe's colour (as the nearest of Tahoe's eight), the desert
         # floor's class (its rock stays rock; its "water" -- a playa -- and every other class is the floor), no shore
-        des = eco.desert(XX, ZZ)
         c0 = np.array(cov[0, j0:j1, x0:])
         s0 = np.array(scov[0, a:b, sx[0]:sx[-1] + 1])[sz - a]
-        sc0 = np.where((s0 >> 4) == 3, np.uint8(3 << 4), np.uint8(DESERT_FLOOR << 4)) | lut[s0 & 15]
+        sn = np.array(sndv[a:b, sx[0]:sx[-1] + 1])[sz - a]
+        # ...AND ITS ROCK OUT OF ITS OWN LIDAR (user 2026-10-25: "the desert seems to be missing rocks? ... look to the same
+        # lidar data of the desert you got, and add the correct rocks to the terrain"): Organ Pipe's survey classes its
+        # bare rock as GROUND, so its outcrops, ledges and talus are in the 1 m bare-earth DEM, not the boulder layer --
+        # a metre standing ROCK_RELIEF_M over its 5 m surroundings, or steeper than ROCK_SLOPE, and bare in the
+        # photograph (NDVI byte under ROCK_NDVI) is rock (the cover's class 3: the ground's Rock family, which the
+        # engine draws in the desert's volcanic colours -- TraceGround.slang)
+        relief = S - ndimage.uniform_filter(S, 5, mode='nearest')
+        gz, gx = np.gradient(S)
+        rocky = ((relief > ROCK_RELIEF_M) | (gx * gx + gz * gz > ROCK_SLOPE * ROCK_SLOPE)) & (sn < ROCK_NDVI)
+        # (ITS OWN COLOUR INDEX, not the nearest of Tahoe's eight -- user 2026-10-25: "allow more color to the desert
+        #  terrain. I want to see darker browns": the engine draws a desert column with Organ Pipe's own eight photograph
+        #  colours, TraceGround.slang's kDesertPhoto, tans to dark browns -- Tahoe's eight have none of them)
+        sc0 = np.where(((s0 >> 4) == 3) | rocky, np.uint8(3 << 4), np.uint8(DESERT_FLOOR << 4)) | (s0 & 15)
+        rock_px += int((rocky & des).sum())
         c0[des] = sc0[des]
         cov[0, j0:j1, x0:] = c0
         c1 = np.array(cov[1, j0:j1, x0:])
@@ -270,7 +319,8 @@ def ground(line, eco):
         if j0 % 10000 == 0:
             log('ground: row %d km' % (j0 // 1000))
     dem.flush(), cov.flush(), ndv.flush()
-    log('the ground east of the crest: %.0f .. %.0f m' % (lo_h, hi_h))
+    log('the ground east of the crest: %.0f .. %.0f m; %.1f km2 of the desert is rock out of its lidar, %.2f km2 of it boulders lifted off the ground' %
+        (lo_h, hi_h, rock_px / 1e6, bump_px[0] / 1e6))
 
 
 def plants(line, eco):
@@ -329,6 +379,8 @@ def _rock_init(eco_path, xa, line_path):
     e.xa, e.s = xa, np.load(eco_path, mmap_mode='r')
     _W['eco'], _W['line'] = e, np.load(line_path)
     _W['src'], _W['son'] = read_rocks(SRC + '.vbrocks'), read_rocks(SON + '.vbrocks')
+    _W['sdem'] = np.memmap(SON + '.vbdem', np.float32, 'r', DEM_HDR, (SW, SW))
+    _W['sndv'] = np.memmap(SON + '.vbndvi', np.uint8, 'r', NDVI_HDR, (SW, SW))
 
 
 def _rock_rows(job):
@@ -351,7 +403,7 @@ def _rock_rows(job):
                              np.frombuffer(bb[tc * tc * 2:], np.uint8).reshape(tc, tc))
         return stiles[k]
 
-    out, gone, laid = [], 0, 0
+    out, gone, laid, bumps = [], 0, 0, 0
     xmin = float(eco.xa)
     with open(part, 'wb') as fo:
         for j0 in range(r0, r1):
@@ -400,6 +452,20 @@ def _rock_rows(job):
                             hh[rr, cc] = hv
                             ee[rr, cc] = t[1][cj[rr], ci[cc]]
                             laid += int((hv > 0).sum())
+                    # ...AND THE BOULDERS THE GROUND STEP LIFTED OFF THE TERRAIN (son_bump), back as rock this tall
+                    sXc = np.clip((bx - OX).astype(np.int64), 0, SW - 1)
+                    sZc = son_z(np.clip(bz.astype(np.int64), 0, W - 1))
+                    zb0, zb1 = max(0, int(sZc.min()) - BOULDER_MARGIN), min(SW, int(sZc.max()) + 1 + BOULDER_MARGIN)
+                    xb0, xb1 = max(0, int(sXc.min()) - BOULDER_MARGIN), min(SW, int(sXc.max()) + 1 + BOULDER_MARGIN)
+                    blk = son_bump(np.array(_W['sdem'][zb0:zb1, xb0:xb1], np.float64), np.array(_W['sndv'][zb0:zb1, xb0:xb1]))
+                    bcm = np.rint(blk[(sZc - zb0)[:, None], (sXc - xb0)[None, :]] * 100.0).astype(np.int64)
+                    put = east & (bcm > 0)
+                    if put.any():
+                        hh[put] = np.maximum(hh[put], np.minimum(bcm[put], 65535).astype(np.uint16))
+                        bumps += int(put.sum())
+                    if (hh > 0).any():   # (every rock cell's distance to its rock's edge, cm -- rock2boulders reads it)
+                        e = ndimage.distance_transform_edt(hh > 0) * cell * 100.0 - 0.5 * cell * 100.0
+                        ee = np.clip(np.rint(e), 0, 255).astype(np.uint8) * (hh > 0)
                 if not hh.any():
                     continue
                 out.append((k, fo.tell()))
@@ -407,7 +473,7 @@ def _rock_rows(job):
                 fo.write(ee.tobytes())
             if len(stiles) > 2000:
                 stiles.clear()
-    return part, out, gone, laid
+    return part, out, gone, laid, bumps
 
 
 def rocks(line, eco):
@@ -418,7 +484,7 @@ def rocks(line, eco):
     t0 = time.time()
     step = max(1, ty // (ROCK_JOBS * 6))
     jobs = [(r, min(ty, r + step), DST + '.rocks_part%04d' % n) for n, r in enumerate(range(0, ty, step))]
-    gone = laid = 0
+    gone = laid = bumps = 0
     results = []
     with concurrent.futures.ProcessPoolExecutor(ROCK_JOBS, initializer=_rock_init,
                                                 initargs=(eco_path, eco.xa, line_path)) as ex:
@@ -426,13 +492,14 @@ def rocks(line, eco):
             results.append(r)
             gone += r[2]
             laid += r[3]
+            bumps += r[4]
     # ...THE PARTS JOINED, in tile order (the jobs are in row order), their offsets moved to the whole file's
     out = DST + '.vbrocks'
     newOff = np.zeros(tx * ty, np.int64)
     with open(out + '.part', 'wb') as fo:
         fo.write(h)
         fo.write(b'\0' * (8 * tx * ty))
-        for part, tiles, _, _ in results:
+        for part, tiles, _, _, _ in results:
             base = fo.tell()
             with open(part, 'rb') as fp:
                 shutil.copyfileobj(fp, fo, 64 << 20)
@@ -443,8 +510,8 @@ def rocks(line, eco):
         fo.write(newOff.tobytes())
     os.replace(out + '.part', out)
     os.remove(eco_path)
-    log("rocks: %d of Tahoe's cells on the desert side emptied, %d of Organ Pipe's laid (%d jobs, %.0f s)" %
-        (gone, laid, ROCK_JOBS, time.time() - t0))
+    log("rocks: %d of Tahoe's cells on the desert side emptied, %d of Organ Pipe's laid, %d of its ground's boulders "
+        "(%d jobs, %.0f s)" % (gone, laid, bumps, ROCK_JOBS, time.time() - t0))
     r = subprocess.run([os.path.join(TOOLS, 'rock2boulders.exe'), out, DST + '_split'], capture_output=True, text=True)
     log('rock2boulders exit %d' % r.returncode)
     os.replace(DST + '_split.vbboulders', DST + '.vbboulders')

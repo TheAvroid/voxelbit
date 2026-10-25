@@ -340,7 +340,36 @@
     // kMapPx square that reaches past the data to the circle round it -- so the circle holds every corner of the map;
     // drawn each frame in the top right with where you are and which way you face, and the old 40 km map's bounds
     // as a hologram square of blue voxels. [M] toggles it (listed as "m = map" among the dev keys); run.bat / developer.bat only.
-    bool minimapOn_ = true;
+    // ...OFF FOR GOOD (user 2026-10-25: "instead of the map in the right corner of the screen, when the player presses m,
+    // the map pans to a high veiwpoint in the sky"): [M] is the MAP VIEW now (mapView_); the square's code is kept, unshown
+    bool minimapOn_ = false;
+    // THE MAP VIEW (user 2026-10-25: "... the camera is facing down on the terrain very high in the sky. remove the clouds
+    // for this. only in m mode remove the clouds. show the player as a red dot on the ground. the player can still move
+    // even in m mode"): the camera kMapViewM over the player looking down, north up (app_frame's camera); the clouds off
+    // while it is up and back as they were after; the body drawn as F5's (view_ 1, put back after); the red dot -- see
+    // drawMapDot. The player walks, turns and flies as ever under it. run.bat / developer.bat only, as the square was.
+    static constexpr float kMapViewM = 1500.0f;
+    bool mapView_ = false;
+    int mapPrevView_ = 0;
+    bool mapCloudsWas_ = true;
+    // ...A SMOOTH RISE AND FALL (user 2026-10-25: "have the transition be smooth though when pressing m"): 0 the player's
+    // own view, 1 the map's, eased between over kMapBlendS -- app_frame lerps the camera by it; the player's view
+    // (mapPrevView_) comes back only when the fall is over
+    static constexpr float kMapBlendS = 1.6f;   // (1.2 until the turn moved low, 2026-10-25 -- see mapTurn_)
+    float mapBlend_ = 0.0f;
+    // ...AND THE TURN TO NORTH IN THE LOW PART OF THE CLIMB (user 2026-10-25: "make the rotation towards the north much
+    // slower. its too quick" -> a 3 s turn of its own -> "it blurs on playback only when the camera is panning towards
+    // the north after the player initally goes into map mode"): a kilometre and a half up every tree is under a pixel,
+    // and the picture's frame-to-frame sharpening cannot hold anything that moves there -- so the heading turns in the
+    // first kMapTurnShare of the rise (under ~170 m, as sharp as turning the mouse) and the top is still from arrival
+    static constexpr float kMapTurnShare = 0.6f;
+    bool mapViewHeld_ = false;   // view_ is the map's 1 and mapPrevView_ is owed back
+    // ...THE PLAYER'S CONTROLS OFF (user 2026-10-25: "dont let the player handle any of the player controls while in map
+    // mode like the wasds, or mouse buttons"): the cursor freed while the map is up; the keys but [M], Esc and the
+    // console, every mouse event, and the walk are the map's, not the player's. (A left drag slid the map round for a
+    // few minutes the same day -- "actually remove the dragging feature".)
+    void setMapView(bool on);
+    void drawMapDot();
     bool mapAsked_ = false;
     double mapHalfM_ = 0.0;   // world metres from the map's middle (world 0) to the texture's edge
     std::future<std::vector<uint8_t>> mapJob_;

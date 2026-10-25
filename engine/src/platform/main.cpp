@@ -344,6 +344,13 @@ int main(int argc, char **argv) {
     // compile without touching bin/Release/.shadercache), V2_SHADER_LOG=1 prints Falcor's
     // "Created program version/kernels in N s" line per program.
     if (const char *sc = std::getenv("V2_SHADER_CACHE_DIR"); sc && *sc) c.deviceDesc.shaderCachePath = sc;
+    // ROOM FOR EVERY LAUNCH'S SHADERS (the loading screen pass, user 2026-10-25: "optimize the loading screen to make the
+    // loading screen faster"): Falcor keeps 1000 entries and evicts the least recently used, and the folder held 997 --
+    // run.bat's programs, the autobuild's --warm-shaders --player, the headless tests' each a few hundred, so whichever
+    // ran last pushed another's out and run.bat met a cold Trace compile (35-41 s on its first frame) after builds that
+    // changed no shader. 8000 (~220 KB an entry: under 2 GB at the very most). V2_SHADER_CACHE_MAX overrides.
+    c.deviceDesc.maxShaderCacheEntryCount = 8000;
+    if (const char *sm = std::getenv("V2_SHADER_CACHE_MAX"); sm && std::atoi(sm) > 0) c.deviceDesc.maxShaderCacheEntryCount = uint32_t(std::atoi(sm));
     if (const char *sl = std::getenv("V2_SHADER_LOG"); sl && *sl == '1') Falcor::Logger::setVerbosity(Falcor::Logger::Level::Debug);
     // THE NVIDIA ADAPTER, NOT ADAPTER 0 -- see NvOptimusEnablement above. On a
     // desktop with one card this picks the same GPU it always did; on a hybrid

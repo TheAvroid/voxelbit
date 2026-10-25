@@ -71,6 +71,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // THE BUY PANEL HOLDS THE WORLD (drawBuyPanel): no key is the game's while it is up. Its key box is ImGui's, and
     // ImGui has the keys before this does while a text field is active.
     if (v2::licenseUnlock().blocking()) return true;
+    // THE MAP VIEW TAKES THE KEYS (user 2026-10-25: "dont let the player handle any of the player controls while in map
+    // mode"): every one but [M] (out again -- below), Esc (the menu) and the console's
+    if (mapView_ && !consoleOpen_ && e.key != Input::Key::M && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole))
+        return true;
     // F5: C TAPPED IS THE CINEMA, C HELD LOOKS ROUND HIM (user 2026-10-12: "cinema still doesnt work in f5. fix"): in an
     // outside view C's press only notes the time -- app_frame.cpp's gFreeLook orbits while it is down -- and a release
     // within kCTapS starts the cinema; a longer hold was a look round, and starts nothing. (A cinema already running
@@ -906,7 +910,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     if (bindHit(e.key, kBindCoords) && !consoleOpen_ && !opt_.playerBuild) showCoords_ = !showCoords_;
     // THE MAP, top right (user 2026-10-24: "let me toggle with the m keybind") -- on the keybind list's dev lines since
     // 2026-10-25 ("m = map")
-    if (e.key == Input::Key::M && !consoleOpen_ && !opt_.playerBuild) minimapOn_ = !minimapOn_;
+    // ...THE MAP VIEW SINCE 2026-10-25 ("when the player presses m, the map pans to a high veiwpoint in the sky") -- see
+    // setMapView
+    if (e.key == Input::Key::M && !consoleOpen_ && !opt_.playerBuild) setMapView(!mapView_);
     // THE CRAFTING GRID: [E] opens it, [E] again puts it away -- see tickCraft.
     // ...AND THE ESC MENU NEVER EATS IT (user 2026-10-18: "tom was complaining the keybind was not working"): [E] over
     // the ESC menu was ignored, and the menu stays up behind a click back into the game (that click only takes the
@@ -952,6 +958,9 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
     // The editor's window covers the screen, so ImGui has every event it
     // wants already; whatever it passed on is not the game's either.
     if (videoEdit_.isOpen()) return true;
+    // THE MAP VIEW TAKES THE MOUSE (user 2026-10-25: "dont let the player handle any of the player controls while in map
+    // mode like the wasds, or mouse buttons"): no button, wheel or look is the player's while it is up
+    if (mapView_ && !menuOpen_ && !consoleOpen_) return true;
     // AN `if` WITH NO BODY BINDS TO THE NEXT STATEMENT, and the next
     // statement here is the whole wheel. There used to be a
     //

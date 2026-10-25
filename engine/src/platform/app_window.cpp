@@ -320,6 +320,9 @@ void ForestApp::onShutdown() {
     // go first and the device last.
     ambience_.stop();
     desertBed_.stop();
+    steps_.stop();
+    reelIn_.stop();   // (the fishing reel's two loops -- 2026-10-25)
+    reelOut_.stop();
     toolSfx_.close();
     lifeVoices_.close();
     scape_.close();
@@ -406,6 +409,8 @@ void ForestApp::applyVolumes() {
     scape_.setMasterGain(opt_.ambience * m);
     scape_.setSfxGain(opt_.sfx * m);
     steps_.setMasterGain(kStepGain * opt_.sfx * opt_.footsteps * m);
+    reelIn_.setMasterGain(kReelGain * opt_.sfx * m);
+    reelOut_.setMasterGain(kReelGain * opt_.sfx * m);
     feet_.setGain(kFootGain * opt_.sfx * opt_.footsteps * m);
     toolSfx_.setGain(opt_.sfx * m);
     lifeVoices_.setGain(opt_.sfx * m);

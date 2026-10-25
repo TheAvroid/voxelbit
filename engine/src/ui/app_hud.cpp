@@ -807,7 +807,10 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // where the crosshair would be (tickCraft)
     // ...AND NONE WHILE THE T BOX IS OPEN (user 2026-10-19: "move the text box to be in the middle of the screen and
     // remove the cursor from the screen when the text box is open") -- the box is where it would be (tickConsole3d)
-    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || consoleOpen_ || quitting_) return;
+    // ...AND NONE OVER [M]'s MAP (user 2026-10-25: "remove the crosshair in map mode, and let the current cursor in map mode
+    // become the cross crosshair") -- the freed pointer is the cross there (updateMenuCursor), from the moment it rises
+    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || consoleOpen_ || quitting_ || mapView_)
+        return;
 
     const float w = float(target->getWidth()), h = float(target->getHeight());
     // v2's sizes, and v2's whole-number scaling rule with them: 32 px across
@@ -1611,6 +1614,49 @@ static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
                 wz0 * 0.001, wz1 * 0.001, 10);
     std::fflush(stdout);
     return px;
+}
+
+// -- [M], THE MAP VIEW ON AND OFF (see mapView_) -----------------------------------------------------------------------
+void ForestApp::setMapView(bool on) {
+    if (on == mapView_) return;
+    mapView_ = on;
+    // (the rise and the fall themselves are app_frame's: mapBlend_ -- only the switches are here)
+    if (on) {
+        if (!mapViewHeld_) mapPrevView_ = view_, mapViewHeld_ = true;   // (not again if pressed mid-fall)
+        mapCloudsWas_ = clouds_.enabled;
+        // (view_ goes to 1 -- the body drawn, the tool in its fist, not the first person's hand over the map -- once the
+        //  camera is a few metres up: app_frame, by mapBlend_)
+        clouds_.enabled = false;   // "remove the clouds for this. only in m mode" -- gone as the camera rises
+        setCapture(false);         // (the cursor, not the look: no control of the player's while it is up)
+    } else {
+        clouds_.enabled = mapCloudsWas_;   // ...and back as it starts down: it falls through them
+        if (!menuOpen_) setCapture(true);   // the look again
+    }
+}
+
+// ...AND THE PLAYER ON IT, A RED DOT ON THE GROUND (user 2026-10-25): the feet projected through this frame's camera
+// (gViewPos / gViewDir, the camera app_frame built), a red disc ringed white with a soft shadow -- a few pixels across
+// whatever the height, as a mark on a map is. Over the frame, under every window.
+void ForestApp::drawMapDot() {
+    if (mapBlend_ < 0.6f || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0) return;
+    const int al = int(255.0f * std::min(1.0f, (mapBlend_ - 0.6f) / 0.3f));   // (in as the camera arrives)
+    const Vec3 f = gViewDir;
+    Vec3 r = cross(f, Vec3(0.0f, 1.0f, 0.0f));
+    const float rl = length(r);
+    if (rl < 1e-6f) return;
+    r = r * (1.0f / rl);
+    const Vec3 u = cross(r, f);
+    const Vec3 v = player_.pos - gViewPos;
+    const float z = dot(v, f);
+    if (z <= 1.0f) return;
+    const float W = ImGui::GetIO().DisplaySize.x, H = ImGui::GetIO().DisplaySize.y;
+    const float t = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f);   // (the vertical field, as Camera reads it)
+    const ImVec2 c(0.5f * W + dot(v, r) / z / t * 0.5f * H, 0.5f * H - dot(v, u) / z / t * 0.5f * H);
+    const float s = std::max(1.0f, H / 1080.0f);
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    dl->AddCircleFilled(ImVec2(c.x + 1.5f * s, c.y + 2.0f * s), 8.0f * s, IM_COL32(0, 0, 0, 90 * al / 255), 24);
+    dl->AddCircleFilled(c, 8.0f * s, IM_COL32(255, 255, 255, 235 * al / 255), 24);
+    dl->AddCircleFilled(c, 6.0f * s, IM_COL32(225, 30, 30, al), 24);
 }
 
 void ForestApp::drawMinimap() {

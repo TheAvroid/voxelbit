@@ -532,6 +532,39 @@ void main(uint3 tid: SV_DispatchThreadID)
     NrcQuery nrcQ;
 #endif
 
+    // -- THE E MENU'S GLASS ITEMS (V6Instance::fade, MASK_GLASS -- user 2026-10-25: "make the items 50% transparent on
+    //    either side" -> "very noisy.. make them look more like glass" -> "very jittery ... 25% transparent") --------
+    // Their own camera pass, into gHolo: the image the tone map lays over the picture AFTER the denoiser, as the build
+    // hologram is. No camera trace of the world or the hand meets them (their mask is MASK_GLASS alone), so the path,
+    // the guides and Ray Reconstruction's history are only ever what is behind them -- nothing to be noisy. And NOT
+    // JITTERED: the frame's Halton offset is what the denoiser takes back out of the picture, and nothing takes it out of
+    // gHolo -- the last cut, traced down the jittered ray, shook a fraction of a pixel every frame. Four fixed points of
+    // the pixel instead (a rotated grid), averaged: the same every frame, with soft edges. Each face: its own colour lit
+    // by the sun at (1 - fade), and a Fresnel rim and sheen toward the edges, as glass catches the light.
+    if (gParams.glassOn != 0u)
+    {
+        const float2 kGlassTap[4] = {float2(-0.125f, -0.375f), float2(0.375f, -0.125f), float2(0.125f, 0.375f),
+                                     float2(-0.375f, 0.125f)};
+        float4 glass = float4(0.0f);
+        [unroll] for (int s = 0; s < 4; ++s)
+        {
+            const float gx = (2.0f * (float(pix.x) + 0.5f + kGlassTap[s].x) / float(gParams.dim.x) - 1.0f) * c.halfW;
+            const float gy = (1.0f - 2.0f * (float(pix.y) + 0.5f + kGlassTap[s].y) / float(gParams.dim.y)) * c.halfH;
+            const float3 gd = normalize(c.w + c.u * gx + c.v * gy);
+            const Hit g = traceRadiance(c.pos, gd, MASK_GLASS);
+            if (!g.hit || g.fade <= 0.0f) continue;
+            const float3 ng = dot(g.ns, gd) > 0.0f ? -g.ns : g.ns;   // (the side facing the camera)
+            const float cv = saturate(dot(ng, -gd));
+            const float fres = 0.04f + 0.96f * pow(1.0f - cv, 5.0f);   // Schlick, glass's F0
+            const float lit = 0.45f + 0.55f * saturate(dot(ng, gParams.sky.sunDir));
+            const float body = saturate(1.0f - g.fade);
+            const float rim = saturate(0.55f * fres + 0.25f * pow(1.0f - cv, 2.0f));
+            glass += float4(g.mat.albedo * lit * body * (1.0f - rim) + float3(0.85f, 0.9f, 1.0f) * lit * rim,
+                            saturate(body * (1.0f - rim) + rim));   // premultiplied
+        }
+        gHolo[pix] = glass * 0.25f;
+    }
+
     for (int depth = 0; depth < gParams.maxDepth; ++depth)
     {
         Hit h;
@@ -805,35 +838,6 @@ void main(uint3 tid: SV_DispatchThreadID)
         // THE CAP IS THREE. Two wings and a margin; past that the ray takes the
         // surface whatever its alpha, which is invisible at any thickness a
         // wing has and bounds the worst case.
-        // -- AN INSTANCE SEEN AS GLASS (V6Instance::fade: the E menu's side items, user 2026-10-25: "make the items 50%
-        //    transparent on either side" -> "the transparency ... very noisy.. can you make them look more like glass? it
-        //    shouldnt look noisy") -- the primary ray only. Its FIRST face goes into gHolo, the image the tone map lays
-        //    over the picture AFTER the denoiser (as the build hologram does): the face's own colour, lit by the sun, at
-        //    (1 - fade), and a Fresnel rim and sheen that grow toward the edges, as glass catches the light at a grazing
-        //    angle. The ray itself then carries on through every faded surface, so the path, the guides and Ray
-        //    Reconstruction's history are only ever what is behind it -- no coin, no dither, nothing to be noisy.
-        //    (The first cut skipped the item on an ordered dither of the pixels: it read as grain.)
-        if (depth == 0 && h.hit && h.fade > 0.0f)
-        {
-            const float3 ng = dot(h.ns, d) > 0.0f ? -h.ns : h.ns;   // (the side facing the camera)
-            const float cv = saturate(dot(ng, -d));
-            const float fres = 0.04f + 0.96f * pow(1.0f - cv, 5.0f);   // Schlick, glass's F0
-            const float lit = 0.45f + 0.55f * saturate(dot(ng, gParams.sky.sunDir));
-            const float body = saturate(1.0f - h.fade);
-            const float rim = saturate(0.55f * fres + 0.25f * pow(1.0f - cv, 2.0f));
-            const float a = saturate(body * (1.0f - rim) + rim);
-            const float3 rgb = h.mat.albedo * lit * body * (1.0f - rim) + float3(0.85f, 0.9f, 1.0f) * lit * rim;
-            gHolo[pix] = float4(rgb, a);   // premultiplied
-            float skipped = 0.0f;
-            [loop] for (int pass = 0; pass < 16; ++pass)
-            {
-                if (!h.hit || h.fade <= 0.0f) break;
-                const float3 through = h.p + d * 0.004f;
-                skipped += h.t + 0.004f;
-                h = traceRadiance(through, d, MASK_WORLD);
-            }
-            h.t += skipped;
-        }
 
         if (h.hit && h.mat.alpha < 1.0f)
         {

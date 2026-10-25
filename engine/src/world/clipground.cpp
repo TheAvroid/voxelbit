@@ -1230,9 +1230,26 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // the east"): sand and bare earth by ~12 m patches -- no blade, no moss, no litter. A class of the GROUND's own, a
     // metre a cell, so the desert's ragged edge against the forest (user 2026-10-25: "make the transition much more
     // smoother") is the grass's edge too -- it was the 30 m species grid's (desertAt), squares in a clumpy edge.
-    case 10:
-        fam = patchNoise(fx, fz, 12.0, 1451u) + 0.4f * patchNoise(fx, fz, 3.0, 1453u) > -0.1f ? Sand : Soil;
+    // ...SAND WHERE ORGAN PIPE'S PHOTOGRAPH IS PALE, EARTH WHERE IT IS DARK (user 2026-10-25, v1.5's desert as the
+    // picture: pale sand flats, brown hills): its colour index (TraceGround.slang's kDesertPhoto) -- 3, 5 and 7 are its
+    // darker browns and olives, 2 the middle, split by a ~12 m patch
+    // ...AND THE OASIS'S FLOOR (tools/tahoe_oasis.py, user 2026-10-25: "in the oasis dont change the terrain color. keep it
+    // the desert terrain. just add grass on top"): class 11 -- the desert's own sand and earth, as 10, with a sward of
+    // blades standing on it (the strands, below)
+    case 10: case 11: {
+        const uint32_t pi = uint32_t(cv & 7u);
+        const bool darkPhoto = pi == 3u || pi == 5u || pi == 7u ||
+                               (pi == 2u && patchNoise(fx, fz, 12.0, 1451u) + 0.4f * patchNoise(fx, fz, 3.0, 1453u) < 0.0f);
+        // ...THE TWO SWAPPED (user 2026-10-25: "reverse the sand color and the gravel color. make the sand the more
+        // dominant color in the desert"): the photograph's browns (TraceGround's Soil block) on its pale ~70%, the pale
+        // pavement on the darker ~30%
+        fam = darkPhoto ? Sand : Soil;
+        // ...THE OASIS'S SWARD FROM AFAR (user 2026-10-25: "at a distance the grass seeems to be uncolored in the oasis"):
+        // the blades stand on level 0 alone, so past it a class-11 column showed its bare desert floor; a coarser level
+        // draws it as the grass it is covered in, as a meadow's far columns are
+        if (cls == 11 && k > 0) fam = Grass;
         break;
+    }
     default: fam = Soil; break;    // bare: dirt, trails, the road
     }
     // A DRAINED LAKE'S BED (the WORLD box's water off) is the slopes' own decomposed granite, not the
@@ -1344,13 +1361,14 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         }
         photo = uint32_t(best);
     }
-    if (k == 0 && fam == Grass && !kNoStrands && showStrands) {
+    if (k == 0 && (fam == Grass || cls == 11) && !kNoStrands && showStrands) {
         float p = 0.15f + 0.55f * (warpNoise(int(ci), int(cj), 307u) + 0.5f);
         if (cls == 7) p *= 0.6f;          // a dry meadow: thin
         else if (cls == 8) p *= 1.25f;    // under aspens: thick
+        else if (cls == 11) p *= 1.3f;    // the oasis: a full sward (its floor's photograph is the desert's tan -- not asked)
         // ...AND THE GRASS AS GREEN AS THE PHOTOGRAPH IS: a lush swale thick with
         // blades, a dry tan slope thin (the colour's green over its red and blue)
-        if (rampCount >= 8) {
+        if (rampCount >= 8 && cls != 11) {
             const float pr = ramp[photo * 3], pg = ramp[photo * 3 + 1], pb = ramp[photo * 3 + 2];
             const float green = (pg - 0.5f * (pr + pb)) / 255.0f;
             p *= std::clamp(0.35f + green * 9.0f, 0.15f, 1.35f);
@@ -1384,9 +1402,12 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // A STONE now and then at 10 cm, by the class: gravel on bare ground and the
     // road, a pebble in a dry meadow, the odd stone in the duff (colour only: the
     // walk and the column keep one height)
-    if (k == 0 && water == 0 && strand == 0 && fam != Rock && fam != Sand) {
-        const float stoneP = cls == 6 ? 0.07f : cls == 7 ? 0.02f : cls == 1 ? 0.012f : 0.004f;
-        if (float(hashVoxel(int(ci), int(cj), 907) & 1023u) * (1.0f / 1023.0f) < stoneP) fam = Rock;
+    // ...AND THE DESERT'S PAVEMENT (user 2026-10-25: "the desert seems to be missing rocks"): its floor (class 10, sand
+    // and earth alike) a tenth stones -- the bajada's angular gravel, in the volcanic colours (TraceGround.slang)
+    bool pebble = false;   // (a desert pavement stone: it stands a voxel proud -- the bump below)
+    if (k == 0 && water == 0 && strand == 0 && fam != Rock && (fam != Sand || cls == 10)) {
+        const float stoneP = cls == 10 ? 0.09f : cls == 6 ? 0.07f : cls == 7 ? 0.02f : cls == 1 ? 0.012f : 0.004f;
+        if (float(hashVoxel(int(ci), int(cj), 907) & 1023u) * (1.0f / 1023.0f) < stoneP) fam = Rock, pebble = cls == 10;
     }
     // A WATER COLUMN: family 7, a 13-bit depth (see texelTop), the bed's own family lost
     // (a lake's bed is sand)
@@ -1407,11 +1428,15 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // ~0.6 m wavelength bent by a 6 m noise), on dirt in small clumps and the odd lone
     // grain -- so bare ground is a rough surface, not a smooth sheet. Not where it was
     // dug. (The walk reads the DEM's own height: it does not feel the 10 cm.)
+    // ...THE DESERT'S FLOOR AS THE WOOD'S DIRT (user 2026-10-25: "smooth out the desert terrain. make the terrain pattern
+    // match that of the dirt in the pine forest. no jittery noise in the terrain"): its sand and earth take the dirt's
+    // soft clumps, not the beach's wind ripples and lone grains, and its pebbles lie flat (colour only, as the wood's)
+    (void)pebble;
     uint32_t bump = 0;
     if (k == 0 && strand == 0 && (fam == Sand || fam == Soil) &&
         !(edits && buildEdits_ && buildEdits_->count(editKey(ci, cj)))) {
         const float u = float(hashVoxel(int(ci), int(cj), 941) & 1023u) * (1.0f / 1023.0f);
-        if (fam == Sand) {
+        if (fam == Sand && cls != 10 && cls != 11) {
             const double ph = (fx * 0.83 + fz * 0.56) / 0.6 + 3.0 * patchNoise(fx, fz, 6.0, 947u);
             const float rip = float(ph - std::floor(ph));
             bump = (rip < 0.2f && u < 0.55f) || u < 0.03f ? 1u : 0u;
@@ -1439,7 +1464,8 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // went with the bite
     // NO SNOW ON THE DESERT'S SHRUB LAND (user 2026-10-24: "dont let it snow in the shrubland"): bit 27 (free off the
     // turned earth, where it is a seed's) -- TraceGround.slang's snowPileRows lays no pile on it
-    const uint32_t noSnow = k == 0 && desertAt(wx, wz) ? (1u << 27) : 0u;
+    // ...AT EVERY LEVEL (2026-10-25): the desert's rock wears its own volcanic colours far off too (TraceGround.slang)
+    const uint32_t noSnow = desertAt(wx, wz) ? (1u << 27) : 0u;
     if (dug) return std::min(H + bump, 65535u) | (fam << 19) | noSnow | (1u << 28) | (photo << 29);
     return std::min(H + bump, 65535u) | (strand << 16) | (fam << 19) | (green << 22) | noSnow | (photo << 29);
 }

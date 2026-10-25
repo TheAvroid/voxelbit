@@ -263,6 +263,12 @@
     // THE GRASS UNDERFOOT -- v1's sound/footsteps/grass.mp4, the same looping
     // element faded by gain. See the footstep block in app_capture.inl.
     vb::Ambience steps_;
+    // THE FISHING REEL (user 2026-10-25: "find a high quality reel sound for the fishing rod. when the rod releases the
+    // string and reels back in, play that sound ... almost sounds like a compass ticking"): two looping elements faded by
+    // gain as the footsteps are -- sound/fishing/reel_in.wav (a reel cranked in, AudioPapkin, Pixabay) while the crank
+    // turns forward, line_out.wav (a fly reel's clicker running, Pixabay) while a cast pulls line off it. See SOURCES.txt.
+    vb::Ambience reelIn_, reelOut_;
+    static constexpr float kReelGain = 0.42f, kReelFadePerSec = 14.0f;
     // ...or, where sound/nature/steps is there, a footfall per step from the
     // ground underfoot -- player/footsteps.h. stepPhase_ is how far into the
     // current stride you are; the two after it catch a landing.
@@ -809,7 +815,7 @@
     // The wood an animal may stand in (LOCAL x, z): the DESERT in the sagebrush (TreeStream::desertAt) -- the forest's
     // kinds leave it, v1.5's desert kinds (camel, cobra, scorpion, gecko) live only there
     uint8_t lifeWood(float x, float z) {
-        if (clip_.ok && trees_.desertAt(float(double(x) + clip_.originX), float(double(z) + clip_.originZ))) return kWoodDesert;
+        if (clip_.ok && trees_.desertLifeAt(float(double(x) + clip_.originX), float(double(z) + clip_.originZ))) return kWoodDesert;
         return world_.terrain.woodBit(x, z);
     }
     bool lifeSand(float x, float z) { return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z); }

@@ -16,3 +16,4 @@
 #include "ai/fishgen.h"
 #include "ai/songgen.h"
 #include "world/pinegen.h"   // the streamed trees' models
+#include "world/palmgen.h"     // the oasis palms (2026-10-25: v1.7 Kualoa's, back for the desert oasis)

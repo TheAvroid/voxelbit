@@ -186,10 +186,13 @@ struct TreeStream {
         float len = 0, wid = 0, high = 0;
         int ground = 0;
         bool alongY = false;
+        bool desert = false;   // one of the desert's volcanic stones (world/desertstone.h), not the Sierra's granite
+        bool basalt = false;   // one of the oasis's Kualoa lava rocks (world/basaltgen.h)
     };
     struct ModelGen {
         std::vector<VoxModel> pines, snowy, peak, aspens, coShrubs, sgShrubs, flowers;
         std::vector<VoxModel> desertTrees, desertCacti, desertShrubs;   // desertgen's three sets (the desert's crowns)
+        std::vector<VoxModel> oasisPalms, oasisBroad;   // the oasis's: palmgen's live slots, islandgen's broadleaves
         std::vector<int> aspenSlot;                 // birchgen slot of each aspen
         std::vector<std::vector<VoxModel>> pineGrow, aspenGrow;   // each tree's growth stages, smallest first (growStages)
         std::vector<GenBoulder> boulders;
@@ -470,6 +473,11 @@ struct TreeStream {
     static constexpr uint8_t kDesertTree = 2;
     static constexpr uint8_t kDesertShrubGroup = 30;
     static constexpr int kDesertSp = 100;
+    // ...AND ITS OASIS (user 2026-10-25: "a small lush tropical island spot in the desert"; v1.7's Kualoa): Kualoa's
+    // palms (world/palmgen.h: coconut, loulu, royal, hala -- 0..3) and broadleaves (world/islandgen.h: kukui, hau,
+    // monkeypod, ironwood, 'ohi'a -- 4..8) on the desert's two groups, where the species map says oasis
+    // (ClipGround::kOasisEvt); species = kOasisSp + that
+    static constexpr int kOasisSp = 140;
     // a shrub's group: kShrubGroup + its shrubgen::CoSpecies
     static constexpr uint8_t kShrubGroup = 10;
     static constexpr uint8_t kSierraGroup = 20;   // + shrubgen::SgSpecies (v1.6's Sierra chaparral)
@@ -511,6 +519,8 @@ struct TreeStream {
     static uint8_t desertTreeSpecies(float h, float r, uint32_t hash);   // a desert crown's plant (kDesertSp + DgSpecies)
     static uint8_t desertShrubSpecies(uint32_t hash);                    // ...a desert shrub's
     static const char *desertName(int species);
+    static uint8_t oasisTreeSpecies(float h, float r, uint32_t hash);   // an oasis crown's (kOasisSp + ...)
+    static uint8_t oasisShrubSpecies(float h, uint32_t hash);           // ...an oasis shrub's
     struct Kind {
         int group = kConifer;
         int species = -1;   // pinegen's PgKind for a pine; -1 otherwise
@@ -523,6 +533,8 @@ struct TreeStream {
         float lenM = 0.0f, widM = 0.0f;
         int groundVox = 0;
         bool alongZ = false;
+        bool desertStone = false;   // a boulder of the desert's own (GenBoulder::desert) -- drawn where desertAt
+        bool basaltStone = false;   // ...of the oasis's (GenBoulder::basalt) -- drawn where oasisAt
         // THE SWAY KIT (v1.6's world_sway.cpp, for the streamed wood): the tree as a fixed
         // BASE -- the trunk, the lowest boughs, and a core up through the crown -- the full
         // model's size, so it takes the tree's own slot; and the rest of the crown cut into
@@ -887,6 +899,8 @@ struct TreeStream {
     uint8_t speciesAt(float x, float z, uint32_t hash) const; // the species of a lidar conifer there (pinegen's PgKind)
 public:
     bool desertAt(float x, float z) const;   // sagebrush / desert scrub (LANDFIRE) at WORLD x, z -- no life there
+    bool desertLifeAt(float x, float z) const;
+    bool oasisAt(float x, float z) const;    // the desert's oasis (ClipGround::kOasisEvt) at WORLD x, z   // desertAt, or a woods' pocket with desert all round -- the desert's life
 private:
     int speciesCount_[32] = {};   // conifers drawn by species, at load (the log)
     // <name>.vbevt beside the .vbtrees (tools/evt2raw.py), if any
@@ -896,6 +910,7 @@ private:
     bool loadSpecies(const std::string &path);
     uint8_t groupAt(float x, float z, uint32_t hash) const;
     int aspens_ = 0;   // trees the map puts in an aspen stand
+    int oasisTrees_ = 0, oasisShrubs_ = 0;    // ...of them the oasis's
     int desertTrees_ = 0, desertShrubs_ = 0;   // crowns and shrubs the map puts in the desert (groupAt / shrubAt)
     static int64_t key(int rx, int rz) { return int64_t(rx) << 32 | int64_t(uint32_t(rz)); }
     std::vector<World::TreeSlot> slots_;

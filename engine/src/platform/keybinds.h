@@ -81,6 +81,9 @@ struct KeyLine {
     int act;                // -1: not rebindable
     const char *action;
     bool dev;               // a developer's key: listed under "dev", left out of a player build
+    // ...LISTED WITH THE PLAYER'S, BUT ONLY IN A DEVELOPER'S BUILD (the dev lines themselves are not shown -- app_room
+    // kDevShown): a key that works in run.bat / developer.bat and does nothing in player.bat's
+    bool devBuild = false;
 };
 
 // (NOT LISTED since 2026-10-07 -- user: "remove the f3, asset editor, stack count,
@@ -103,7 +106,9 @@ inline const KeyLine kKeyList[] = {
     {"x + wheel", -1, "day speed", true},
     {nullptr, kBindConsole, "console", true},
     {nullptr, kBindArcade, "arcade", true},
-    {"m", -1, "map", true},   // the minimap (user 2026-10-25: "add the m keybind to the keybind list ... so m = map")
+    // the minimap (user 2026-10-25: "add the m keybind to the keybind list ... so m = map"; then, as the dev lines are not
+    // shown, "add m to the keybinds menu"): with the player's keys, a developer's build only (the minimap is dev only)
+    {"m", -1, "map", false, true},
 };
 constexpr int kKeyListCount = int(sizeof(kKeyList) / sizeof(kKeyList[0]));
 

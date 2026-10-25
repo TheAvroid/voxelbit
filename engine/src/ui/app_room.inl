@@ -549,8 +549,12 @@
     // ...AND 25% SMALLER ON SCREEN (user 2026-10-12: "decrease this voxel size by 25%" -- the bar's voxel): a voxel is
     // 10 cm whatever, so the bar stands a third further out, its spacing, drop and words scaled with it -- the same
     // place and the same words on screen, the voxels three quarters the size
-    static constexpr float kVoxBarFar = 4.0f / 3.0f;
-    static constexpr float kVoxBarReachM = 0.9f * kVoxBarFar, kVoxBarDropM = 0.6f * kVoxBarFar,
+    // ...AND 25% SMALLER AGAIN, AND LOWER (user 2026-10-25: "make the voxel at the bottom that represent the materials in
+    // inventory... make it 25 smaller. then move it down a bit to the bottom of the screen. to allow for room for the
+    // bottom row"): a third further out once more (4/3 -> 16/9; its words the same on screen), and ~38 degrees under the
+    // view's middle instead of ~34 (drop 0.6 -> 0.7 of the reach) -- clear of a row under the tools (~23 degrees)
+    static constexpr float kVoxBarFar = 16.0f / 9.0f;
+    static constexpr float kVoxBarReachM = 0.9f * kVoxBarFar, kVoxBarDropM = 0.7f * kVoxBarFar,
                            kVoxBarPitchM = 0.24f * kVoxBarFar, kVoxBarCellM = 0.0045f * kVoxBarFar;
     static constexpr float kCraftHoverM = 0.10f;   // the lift: the panel's 8 cm
     bool craftOpen_ = false;
@@ -603,6 +607,10 @@
     std::vector<int> rodPoleFrames_;
     float rodCrank_ = 0.0f;
     double rodCrankAtMs_ = -1e9;
+    // ...AND THE OTHER WAY ON THE CAST (user 2026-10-25: "when the player ... lets go to launch the string, have the reel
+    // lever animation go the opposite way, vs when it reels in the fish"): the line paying out turns it back a frame a
+    // metre; -1 then, and the crank goes home backward too
+    int rodCrankDir_ = 1;
     static constexpr float kRodCrankFps = 16.0f;   // 8 frames a turn: two turns a second
     std::vector<int> rodRows_;        // model per line row, top (under the tip) first
     std::vector<float> rodRowY_;      // ...the row's height in the box (file z), for its rest place

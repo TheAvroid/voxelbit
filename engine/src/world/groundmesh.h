@@ -99,6 +99,9 @@ struct GroundMesh {
     Falcor::ref<Falcor::Buffer> verts;   // every slot's vertices, float3, slot-major (the shader's gGroundVerts)
     // -- the measure (printed with the clipmap's line)
     int tilesLive = 0, builds = 0, queued = 0;
+    // HOLES IN THE MESH round WORLD (x, z) out to radiusM, a sample every stepM: the samples no live tile of any ring
+    // covers, and the nearest one's distance (user 2026-10-25, a video: square pits ahead when flying fast)
+    int holesAround(double x, double z, double radiusM, double stepM, double *nearestM) const;
     double buildWorstMs = 0.0;
     uint64_t blasBytes = 0;
 

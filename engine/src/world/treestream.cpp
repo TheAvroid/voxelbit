@@ -9,6 +9,10 @@
 #include "world/shrubgen.h"  // ...and the Colorado shrubs
 #include "world/plantgen.h"  // ...and v1.6's flowers
 #include "world/stonegen.h"  // ...and the boulders (generateBoulderLibrary)
+#include "world/desertstone.h"   // ...and the desert's volcanic stones (v1.5's, restored 2026-10-25)
+#include "world/palmgen.h"       // the oasis's palms and hala (v1.7's Kualoa, back 2026-10-25)
+#include "world/islandgen.h"     // ...its broadleaves: kukui, hau, monkeypod, ironwood, 'ohi'a
+#include "world/basaltgen.h"     // ...and its lava rock
 
 #include <algorithm>
 #include <array>
@@ -585,6 +589,42 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
     }
 }
 
+// THE INDEX FILES' RECORDS OVER EVERY CORE (the loading screen pass, user 2026-10-25: "optimize the loading screen to
+// make the loading screen faster"): 17 million shrubs and 30 million crowns each asked the LANDFIRE map for their plant
+// on the load thread -- 2 s of the boot. fn(i0, i1) runs on contiguous slices; it must only read the stream and write
+// its own slice of the caller's arrays.
+template <class Fn>
+static void parallelRange(int n, Fn &&fn) {
+    const int nt = int(std::max(1u, std::min(32u, std::thread::hardware_concurrency())));
+    if (n < 65536 || nt == 1) {
+        fn(0, n);
+        return;
+    }
+    const int per = (n + nt - 1) / nt;
+    std::vector<std::thread> ts;
+    for (int t = 0; t < nt; ++t) {
+        const int a = t * per, b = std::min(n, a + per);
+        if (a < b) ts.emplace_back([&fn, a, b] { fn(a, b); });
+    }
+    for (auto &t : ts) t.join();
+}
+
+// ...AND INTO THEIR REGIONS IN FILE ORDER (as one loop did it -- the regions' contents are identical), the last region
+// kept in hand: the lidar comes window by window, so most records land where the one before did and skip the hash
+// lookup (an unordered_map's elements stay put when it grows). (Bucketing on every core as well was measured
+// 2026-10-25 and gained nothing -- the time left here is memory, not the lookups.)
+template <class Map, class Rec, class KeyFn>
+static void bucketInOrder(Map &regions, std::vector<Rec> &recs, KeyFn &&keyOf) {
+    int64_t lastK = 0;
+    std::vector<Rec> *lastV = nullptr;
+    for (const Rec &r : recs) {
+        const int64_t k = keyOf(r);
+        if (!lastV || k != lastK) lastV = &regions[k], lastK = k;
+        lastV->push_back(r);
+    }
+    std::vector<Rec>().swap(recs);
+}
+
 bool TreeStream::loadShrubs(const std::string &path, double offX, double offZ, std::string *err) {
     std::vector<float> rec;
     if (!readRecs(path, &rec, err)) return false;
@@ -597,16 +637,23 @@ bool TreeStream::loadShrubs(const std::string &path, double offX, double offZ, s
     }
     Layer &L = lay_[kShrubL];
     const int n = int(rec.size() / 4);
-    for (int i = 0; i < n; ++i) {
-        Rec r;
-        r.x = float(double(rec[size_t(i) * 4 + 0]) + offX);
-        r.z = float(double(rec[size_t(i) * 4 + 1]) + offZ);
-        r.h = rec[size_t(i) * 4 + 2];
-        r.r = rec[size_t(i) * 4 + 3];
-        r.group = shrubAt(r.x, r.z, uint32_t(i) * 2654435761u);
-        if (r.group == kDesertShrubGroup) r.sp = desertShrubSpecies(uint32_t(i) * 2246822519u + 0x9E3779B9u), ++desertShrubs_;
-        L.regions[key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM)))].push_back(r);
-    }
+    std::vector<Rec> recs(static_cast<size_t>(n));
+    parallelRange(n, [&](int i0, int i1) {   // (each shrub's plant, from the map -- see parallelRange)
+        for (int i = i0; i < i1; ++i) {
+            Rec &r = recs[size_t(i)];
+            r.x = float(double(rec[size_t(i) * 4 + 0]) + offX);
+            r.z = float(double(rec[size_t(i) * 4 + 1]) + offZ);
+            r.h = rec[size_t(i) * 4 + 2];
+            r.r = rec[size_t(i) * 4 + 3];
+            r.group = shrubAt(r.x, r.z, uint32_t(i) * 2654435761u);
+            if (r.group == kDesertShrubGroup)
+                r.sp = oasisAt(r.x, r.z) ? oasisShrubSpecies(r.h, uint32_t(i) * 2246822519u + 0x9E3779B9u)
+                                         : desertShrubSpecies(uint32_t(i) * 2246822519u + 0x9E3779B9u);
+        }
+    });
+    std::vector<float>().swap(rec);
+    for (const Rec &r : recs) desertShrubs_ += r.group == kDesertShrubGroup, oasisShrubs_ += r.group == kDesertShrubGroup && r.sp >= kOasisSp;
+    bucketInOrder(L.regions, recs, [](const Rec &r) { return key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM))); });
     double densest = 0.0;
     for (const auto &kv : L.regions) densest = std::max(densest, double(kv.second.size()));
     const double perM2 = densest / double(kRegionM * kRegionM);
@@ -720,6 +767,28 @@ bool TreeStream::desertAt(float x, float z) const {
     return ClipGround::isDesertEvt(evt_[size_t(j) * size_t(evtW_) + size_t(i)], double(x));
 }
 
+// ...AND THE WOODS' POCKETS OUT IN IT (user 2026-10-25: "take the life out of these small pockets of pine forest biome
+// within the desert"): a stand of pines the ecotone left on a north slope or a gully far into the desert is no forest for
+// life -- where 13 of 16 points 250 m and 500 m round are desert, it is the desert's. (The ecotone's own ragged edge,
+// about half desert round, keeps the forest's life.)
+bool TreeStream::oasisAt(float x, float z) const {
+    if (evt_.empty()) return false;
+    const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
+    if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return false;
+    return evt_[size_t(j) * size_t(evtW_) + size_t(i)] == ClipGround::kOasisEvt && place().desert;
+}
+
+bool TreeStream::desertLifeAt(float x, float z) const {
+    if (desertAt(x, z)) return true;
+    if (evt_.empty()) return false;
+    static const float kDir[8][2] = {{1, 0}, {0.7071f, 0.7071f}, {0, 1}, {-0.7071f, 0.7071f},
+                                     {-1, 0}, {-0.7071f, -0.7071f}, {0, -1}, {0.7071f, -0.7071f}};
+    int n = 0;
+    for (float r : {250.0f, 500.0f})
+        for (const auto &d : kDir) n += desertAt(x + r * d[0], z + r * d[1]) ? 1 : 0;
+    return n >= 13;
+}
+
 // LANDFIRE EVT -> the shrub there. BY NAME, from LANDFIRE's own table (LF2025_EVT.csv,
 // 2026-10-10 -- the number ranges guessed before had 9016 / 9018, alpine BEDROCK and
 // cliff, as "riparian": willows on bare rock at Kebler). Two sets:
@@ -801,22 +870,30 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         if (ep.size() > 8 && ep.compare(ep.size() - 8, 8, ".vbtrees") == 0) ep.replace(ep.size() - 8, 8, ".vbevt");
         if (loadSpecies(ep)) std::printf("  trees    species from %s (%d x %d at %.0f m)\n", ep.c_str(), evtW_, evtH_, double(evtCell_));
     }
-    for (int i = 0; i < n; ++i) {
-        Rec r;
-        r.x = float(double(rec[size_t(i) * 4 + 0]) + offX);
-        r.z = float(double(rec[size_t(i) * 4 + 1]) + offZ);
-        r.h = rec[size_t(i) * 4 + 2];
-        r.r = rec[size_t(i) * 4 + 3];
-        r.group = groupAt(r.x, r.z, uint32_t(i) * 2654435761u);
-        aspens_ += r.group == kAspen;
-        if (r.group == kDesertTree) r.sp = desertTreeSpecies(r.h, r.r, uint32_t(i) * 2246822519u + 0x9E3779B9u), ++desertTrees_;
-        if (r.group == kConifer) {
-            r.sp = speciesAt(r.x, r.z, uint32_t(i) * 2246822519u + 0x9E3779B9u);
-            if (r.sp < 32) ++speciesCount_[r.sp];
+    std::vector<Rec> recs(static_cast<size_t>(n));
+    parallelRange(int(n), [&](int i0, int i1) {   // (each crown's group and species, from the map -- see parallelRange)
+        for (int i = i0; i < i1; ++i) {
+            Rec &r = recs[size_t(i)];
+            r.x = float(double(rec[size_t(i) * 4 + 0]) + offX);
+            r.z = float(double(rec[size_t(i) * 4 + 1]) + offZ);
+            r.h = rec[size_t(i) * 4 + 2];
+            r.r = rec[size_t(i) * 4 + 3];
+            r.group = groupAt(r.x, r.z, uint32_t(i) * 2654435761u);
+            if (r.group == kDesertTree)
+                r.sp = oasisAt(r.x, r.z) ? oasisTreeSpecies(r.h, r.r, uint32_t(i) * 2246822519u + 0x9E3779B9u)
+                                         : desertTreeSpecies(r.h, r.r, uint32_t(i) * 2246822519u + 0x9E3779B9u);
+            if (r.group == kConifer) r.sp = speciesAt(r.x, r.z, uint32_t(i) * 2246822519u + 0x9E3779B9u);
         }
-        const int rx = int(std::floor(r.x / kRegionM)), rz = int(std::floor(r.z / kRegionM));
-        lay_[kTreeL].regions[key(rx, rz)].push_back(r);
+    });
+    std::vector<float>().swap(rec);
+    for (const Rec &r : recs) {   // (the counts, as the one loop kept them)
+        aspens_ += r.group == kAspen;
+        desertTrees_ += r.group == kDesertTree;
+        oasisTrees_ += r.group == kDesertTree && r.sp >= kOasisSp;
+        if (r.group == kConifer && r.sp < 32) ++speciesCount_[r.sp];
     }
+    bucketInOrder(lay_[kTreeL].regions, recs,
+                  [](const Rec &r) { return key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM))); });
     // THE RADIUS THE BAND CAN HOLD: the densest 3 x 3 regions' crowns a square
     // metre, and the disc that many would fill to 80% of the slots
     {
@@ -911,7 +988,40 @@ uint8_t TreeStream::desertShrubSpecies(uint32_t hash) {
     return uint8_t(kDesertSp + kDgCreosote);
 }
 
+// THE OASIS'S PLANT FOR A LIDAR CROWN (Kualoa's own crowns, tools/tahoe_oasis.py): by the crown's shape, as the
+// desert's are -- a SLENDER one (radius under 0.28 of its height) a coconut mostly, now and then a royal palm or an
+// ironwood; a short middling one hala, hau, loulu or kukui; a BROAD one monkeypod, hau or kukui; a tall middling one
+// half coconut, the rest ironwood, kukui and monkeypod. The palms first: it is the oasis's look.
+uint8_t TreeStream::oasisTreeSpecies(float h, float r, uint32_t hash) {
+    enum { kCoco = 0, kLoulu, kRoyal, kHala, kKukui, kHau, kMonkey, kIron, kOhia };
+    const float u = float(hash >> 8) * (1.0f / 16777216.0f);
+    int s;
+    if (r < 0.28f * h && h >= 6.0f)
+        s = u < 0.78f ? kCoco : u < 0.88f && h >= 12.0f ? kRoyal : kIron;
+    else if (h < 9.0f && r < 0.5f * h)
+        s = u < 0.35f ? kHala : u < 0.6f ? kCoco : u < 0.75f ? kHau : u < 0.88f ? kLoulu : kKukui;
+    else if (r >= 0.5f * h)
+        s = u < 0.4f ? kMonkey : u < 0.7f ? kHau : u < 0.85f ? kKukui : kCoco;
+    else
+        s = u < 0.5f ? kCoco : u < 0.68f ? kIron : u < 0.84f ? kKukui : kMonkey;
+    return uint8_t(kOasisSp + s);
+}
+
+// ...AND FOR A SHRUB: the understorey's young hala, hau thicket, sprouted coconuts, loulu and 'ohi'a -- each a species
+// with models small enough for the shrub layer (loadModels' oasis items)
+uint8_t TreeStream::oasisShrubSpecies(float h, uint32_t hash) {
+    (void)h;
+    const uint32_t u = (hash >> 8) % 100u;
+    return uint8_t(kOasisSp + (u < 30u ? 3 : u < 58u ? 5 : u < 82u ? 0 : u < 92u ? 1 : 8));
+}
+
 const char *TreeStream::desertName(int species) {
+    if (species >= kOasisSp) {
+        static const char *kOasis[] = {"coconut palm", "loulu", "royal palm", "hala", "kukui", "hau", "monkeypod",
+                                       "ironwood", "'ohi'a"};
+        const int s = species - kOasisSp;
+        return s < int(sizeof(kOasis) / sizeof(kOasis[0])) ? kOasis[s] : "oasis plant";
+    }
     static const char *kNames[] = {"saguaro", "saguaro ribs", "organ pipe", "teddy-bear cholla", "chain-fruit cholla",
                                    "prickly pear", "barrel cactus", "ocotillo", "creosote", "bursage", "brittlebush", "jojoba",
                                    "galleta", "palo verde", "ironwood", "mesquite"};
@@ -959,6 +1069,23 @@ TreeStream::ModelGen TreeStream::generateModels() const {
         std::printf("  desert   v1.5's Sonoran plants (%zu trees, %zu cacti, %zu shrubs) for %d lidar crowns and %d shrubs\n",
                     g.desertTrees.size(), g.desertCacti.size(), g.desertShrubs.size(), desertTrees_, desertShrubs_);
     }
+    // THE OASIS'S (v1.7's Kualoa, 2026-10-25): every live palm slot and every broadleaf slot, where the map has one
+    if ((oasisTrees_ > 0 || oasisShrubs_ > 0) && !std::getenv("V2_NO_DESERT")) {
+        g.oasisPalms.resize(size_t(palmgen::kLive)), g.oasisBroad.resize(size_t(islandgen::kCount));
+        std::atomic<int> next{0};
+        const int n = palmgen::kLive + islandgen::kCount;
+        std::vector<std::thread> ts;
+        for (int t = 0; t < std::max(1, std::min(8, int(std::thread::hardware_concurrency()))); ++t)
+            ts.emplace_back([&] {
+                for (int i; (i = next.fetch_add(1)) < n;) {
+                    if (i < palmgen::kLive) g.oasisPalms[size_t(i)] = palmgen::grow(0x0A515u, i);
+                    else g.oasisBroad[size_t(i - palmgen::kLive)] = islandgen::grow(0x0A515u, i - palmgen::kLive);
+                }
+            });
+        for (auto &t : ts) t.join();
+        std::printf("  oasis    Kualoa's plants (%zu palms, %zu broadleaves) for %d lidar crowns and %d shrubs\n",
+                    g.oasisPalms.size(), g.oasisBroad.size(), oasisTrees_, oasisShrubs_);
+    }
     if (aspens_ > 0)
         for (int i = 0; i < birchgen::kCount; ++i)
             if (birchgen::kSlots[size_t(i)].kind == birchgen::kAspen) {
@@ -992,6 +1119,63 @@ TreeStream::ModelGen TreeStream::generateModels() const {
             gb.len = b.len, gb.wid = b.wid, gb.high = b.high, gb.ground = b.ground, gb.alongY = b.alongY;
             g.boulders.push_back(std::move(gb));
         }
+    // THE DESERT'S OWN STONES (user 2026-10-25: "the desert seems to be missing rocks? add rocks to the desert. but the
+    // rocks are different then the pine forest ... we already did this once in v1.5"): v1.5's desertstone.h -- the Ajo
+    // Range's volcanic rock, rhyolite, andesite and tuff, as jointed angular blocks, talus, tuff ledges with tafoni,
+    // columns and pavement plates, under desert varnish, a rubified underside and a caliche rind -- every one of its 26
+    // slots, two seeds, measured as the granite library is (its ground line, then up to its shoulders; what stands over
+    // it). A lidar boulder where desertAt picks the nearest of THESE by size (fill), the forest's the granite.
+    // (a stone's ground line, then up to its shoulders; its length, width and height over it -- measured as the
+    //  granite library's are)
+    auto measure = [](GenBoulder &B, int sink) {
+        const VoxModel &m = B.model;
+        if (m.sx <= 0) return;
+        B.ground = std::min(sink, m.sz - 1);
+        std::vector<int> row(size_t(m.sz), 0);
+        int widest = 1, top = B.ground;
+        for (int z = B.ground; z < m.sz; ++z) {
+            for (int y = 0; y < m.sy; ++y)
+                for (int x = 0; x < m.sx; ++x) row[size_t(z)] += m.at(x, y, z) ? 1 : 0;
+            widest = std::max(widest, row[size_t(z)]);
+            if (row[size_t(z)] > 0) top = z;
+        }
+        const int cap = B.ground + int(0.4f * float(top - B.ground));
+        while (B.ground < cap && float(row[size_t(B.ground)]) < 0.6f * float(widest)) ++B.ground;
+        int x0 = m.sx, x1 = -1, y0 = m.sy, y1 = -1, z1 = -1;
+        for (int z = B.ground; z < m.sz; ++z)
+            for (int y = 0; y < m.sy; ++y)
+                for (int x = 0; x < m.sx; ++x)
+                    if (m.at(x, y, z)) {
+                        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+                        z1 = std::max(z1, z);
+                    }
+        const float ex = float(std::max(0, x1 - x0 + 1)) * 0.1f, ey = float(std::max(0, y1 - y0 + 1)) * 0.1f;
+        B.alongY = ey > ex;
+        B.len = std::max(ex, ey), B.wid = std::min(ex, ey);
+        B.high = float(std::max(0, z1 - B.ground + 1)) * 0.1f;
+    };
+    if (lay_[kRockL].on && place().desert) {
+        std::vector<GenBoulder> ds(size_t(stonegen::kSgSlots) * 2);
+        for (int i = 0; i < int(ds.size()); ++i) {   // (one at a time: dsGenerateOne is on every core itself)
+            const int k = i % stonegen::kSgSlots;
+            GenBoulder &B = ds[size_t(i)];
+            B.model = desertstone::dsGenerateOne(k, 0xD5E57u + uint32_t(i / stonegen::kSgSlots) * 0x9E37u);
+            B.desert = true;
+            measure(B, stonegen::sgSink(k));
+        }
+        for (GenBoulder &b : ds) g.boulders.push_back(std::move(b));
+    }
+    // ...AND THE OASIS'S LAVA ROCK (v1.7's Kualoa shore, world/basaltgen.h): its 18 slots, three seeds each, where the
+    // map has an oasis -- a lidar boulder where oasisAt picks the nearest of THESE
+    if (lay_[kRockL].on && place().desert && (oasisTrees_ > 0 || oasisShrubs_ > 0)) {
+        for (int i = 0; i < basaltgen::kCount * 3; ++i) {
+            GenBoulder B;
+            B.model = basaltgen::grow(i % basaltgen::kCount, 0xBA5A17u + uint32_t(i / basaltgen::kCount) * 0x9E37u);
+            B.basalt = true;
+            measure(B, 1);   // (its z = 0 row is the ground: a voxel of it under, so no seam shows)
+            g.boulders.push_back(std::move(B));
+        }
+    }
     if (lay_[kFlowerL].on) {
         g.flowers = generateFlowers(0xF10E5u);
         VoxModel cm;
@@ -1066,7 +1250,7 @@ void TreeStream::beginModels(World &world, ModelGen gen) {
             if (i < g.snowy.size()) world.premintFlyerColours(g.snowy[i], tol, false);
         }
         for (const VoxModel &m : g.aspens) world.premintFlyerColours(m, tol, false);
-        for (const auto *set : {&g.desertTrees, &g.desertCacti, &g.desertShrubs})
+        for (const auto *set : {&g.desertTrees, &g.desertCacti, &g.desertShrubs, &g.oasisPalms, &g.oasisBroad})
             for (const VoxModel &m : *set) world.premintFlyerColours(m, tol, false);
         if (lay_[kShrubL].on) {
             for (size_t i = 0; i < g.coShrubs.size() && i < shrubgen::kCoSlots.size(); ++i) world.premintFlyerColours(g.coShrubs[i], tol, false);
@@ -1098,7 +1282,8 @@ void TreeStream::beginModels(World &world, ModelGen gen) {
                         r.gen.coShrubs.size() + r.gen.sgShrubs.size() + mush;
     r.total = int(std::min(r.gen.pines.size(), size_t(pinegen::kPgLiveCount)) + r.gen.aspens.size() + r.gen.coShrubs.size() +
                   r.gen.sgShrubs.size() + r.gen.boulders.size() + r.gen.flowers.size() + mush + 2 + kits) + 4 +
-              int(r.gen.desertTrees.size() + r.gen.desertCacti.size() + r.gen.desertShrubs.size());
+              int(r.gen.desertTrees.size() + r.gen.desertCacti.size() + r.gen.desertShrubs.size()) +
+              int(2 * (r.gen.oasisPalms.size() + r.gen.oasisBroad.size()));
 }
 
 float TreeStream::modelsProgress() const {
@@ -1235,6 +1420,19 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             items.push_back({&gen.desertCacti[q], desertgen::cactusSpeciesOf(int(q)), desertgen::kCactusSlots[q].heightM >= 2.0f});
         for (size_t q = 0; q < gen.desertShrubs.size(); ++q)
             items.push_back({&gen.desertShrubs[q], desertgen::shrubSpeciesOf(int(q)), false});
+        // THE OASIS'S (kOasisSp - kDesertSp + its species: desertName's oasis names): every palm and broadleaf on the
+        // tree layer, the ones 4.5 m and under on the shrub layer as well (the understorey's young hala, hau, sprouted
+        // nuts -- oasisShrubSpecies)
+        for (size_t q = 0; q < gen.oasisPalms.size(); ++q) {
+            const int sp = kOasisSp - kDesertSp + palmgen::kSlots[q].species;
+            items.push_back({&gen.oasisPalms[q], sp, true});
+            if (palmgen::kSlots[q].hM <= 4.5f) items.push_back({&gen.oasisPalms[q], sp, false});
+        }
+        for (size_t q = 0; q < gen.oasisBroad.size(); ++q) {
+            const int sp = kOasisSp - kDesertSp + 4 + islandgen::kindOf(int(q));
+            items.push_back({&gen.oasisBroad[q], sp, true});
+            if (islandgen::heightM(int(q)) <= 4.5f) items.push_back({&gen.oasisBroad[q], sp, false});
+        }
         for (; r.d < items.size(); ++r.d) {
             if (out()) return false;
             ++r.done;
@@ -1372,6 +1570,8 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             if (k.model < 0) continue;
             k.hM = b.high, k.rM = 0.5f * b.len;
             k.lenM = b.len, k.widM = b.wid, k.groundVox = b.ground, k.alongZ = b.alongY;
+            k.desertStone = b.desert;
+            k.basaltStone = b.basalt;
             k.genKind = 2, k.genSlot = int(i);   // regenVoxels: the boulder library's i'th (a shot carves its copy)
             // ...AND ITS SNOW (user 2026-10-19: "also let snow accumulate ontop of rocks"), as the plants'
             addSnowStages(world, b.model, k, int(kinds_.size()), "boulder " + std::to_string(i));
@@ -1641,7 +1841,7 @@ int TreeStream::kindFor(const Rec &r, int layer) const {
 }
 
 void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a) {
-    struct RockLog { int q; float l, w, h; };
+    struct RockLog { int q; float l, w, h; bool desert, basalt; };
     std::vector<RockLog> rockLogs;   // (the boulder kinds' size logs, built on the first rock of this fill)
     const std::vector<Rec> &rs = lay_[layer].regions[k];
     if (rs.empty() || kinds_.empty()) return;
@@ -1711,10 +1911,19 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
                 for (int q = 0; q < int(kinds_.size()); ++q) {
                     const Kind &kk = kinds_[size_t(q)];
                     if (kk.group != kRockGroup || kk.lenM <= 0.0f) continue;
-                    rockLogs.push_back({q, std::log(kk.lenM), std::log(std::max(kk.widM, 0.1f)), std::log(std::max(kk.hM, 0.1f))});
+                    rockLogs.push_back({q, std::log(kk.lenM), std::log(std::max(kk.widM, 0.1f)), std::log(std::max(kk.hM, 0.1f)),
+                                        kk.desertStone, kk.basaltStone});
                 }
             const float lL = std::log(len), lW = std::log(wid), lH = std::log(high);
+            // (the desert's stones where the desert is, the granite elsewhere -- GenBoulder::desert; the oasis's lava
+            //  where the oasis is -- GenBoulder::basalt)
+            bool desertStones = false, basaltStones = false;
+            if (oasisAt(r.x, r.z))
+                for (const RockLog &rl : rockLogs) basaltStones = basaltStones || rl.basalt;
+            if (!basaltStones && desertAt(r.x, r.z))
+                for (const RockLog &rl : rockLogs) desertStones = desertStones || rl.desert;
             for (const RockLog &rl : rockLogs) {
+                if (rl.desert != desertStones || rl.basalt != basaltStones) continue;
                 const int q = rl.q;
                 const float e = std::fabs(rl.l - lL) + 0.7f * std::fabs(rl.w - lW) + std::fabs(rl.h - lH);
                 for (int m = 0; m < 3; ++m)
@@ -3171,7 +3380,7 @@ void TreeStream::loadWeedModels(World &world) {
         for (int dn = 0; dn < 2; ++dn)
             for (int sd = 0; sd < 2; ++sd) {
                 plantgen::PlRng r(plantgen::plMix(0xBEDu, uint32_t(ct * 4 + dn * 2 + sd), 0u));
-                const VoxModel m = plantgen::plReedBed(r, ct == 1, 18 + 4 * sd, dn ? 0.127f : 0.056f);   // (halved, then -25%: user 2026-10-14; -25% again 2026-10-17)
+                const VoxModel m = plantgen::plReedBed(r, ct == 1, 18 + 4 * sd, dn ? 0.071f : 0.032f);   // (halved, then -25%: user 2026-10-14; -25% again 2026-10-17; and twice 10-25)
                 reedBed_[ct][dn][sd] = world.addFlyerModel(m, ct ? "cattail bed" : "reed bed", &sx, &sy, &sz, false, World::kLifeMatch, false);
                 reedBedVox_[ct][dn][sd] = m;   // (for the crumble -- cutReed)
                 for (int p = 0; p < kReedPieces; ++p) {   // its bands, as the reeds' were
@@ -3234,7 +3443,10 @@ constexpr BedSpec kBed[6] = {
     // reeds and cattails, standing out of the shallows -- half as many and a quarter nearer the bank (user 2026-10-14: "make
     // the reeds 50% thinner across the board", "bring them closer to the shore by 25%": 0.8 -> 0.6 m of water); the cap
     // is in pool slots, three a reed (its bands)
-    {55.0f, 0.4f, 0.05f, 0.6f, 12300, 0.45f, 0.325f, 51u},
+    // ...AND A QUARTER FEWER AGAIN (user 2026-10-25: "reduce the reed map wide by 25%"): 0.325 -> 0.244, the far beds' stalks
+    // with them (plReedBed's densities below); and ANOTHER quarter the same hour ("reduce the reeds map wide by another
+    // 25%"): 0.244 -> 0.183
+    {55.0f, 0.4f, 0.05f, 0.6f, 12300, 0.45f, 0.183f, 51u},
     {30.0f, 7.0f, 0.6f, 20.0f, 60, 0.30f, 0.35f, 61u},     // crayfish, on the rocks and the sand
     {2400.0f, 2.0f, 0.0f, 0.6f, 40000, 0.45f, 1.0f, 51u},   // the far reed BEDS (to the trees' radius_), 2 x 2 m tiles -- the near reeds' 0.6 m
 };
@@ -4111,7 +4323,10 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
             b.len = float(len) * float(c0);
             b.h = uint32_t(c.ci) * 73856093u ^ uint32_t(c.cj) * 19349663u;
             World::TreeSlot &t = slots_[size_t(kPieceSlots + i)];
-            t.model = grassModel_[len - 2][c.v >> 29][ClipGround::texelGreen(c.v)];   // its length, the photograph's colour, its green
+            // (on the desert's floor -- bit 27, not a seed's -- the wood's green photograph colour, as TraceGround's still
+            //  blades: the oasis's sward one colour near and far, user 2026-10-25)
+            const uint32_t ph = ((c.v >> 27) & 1u) && !((c.v >> 25) & 1u) ? 2u : (c.v >> 29);
+            t.model = grassModel_[len - 2][ph][ClipGround::texelGreen(c.v)];   // its length, the photograph's colour, its green
             t.turn = 0;
             t.x = float(double(c.ci) * c0 - ground.originX);
             t.z = float(double(c.cj) * c0 - ground.originZ);

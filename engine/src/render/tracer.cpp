@@ -522,7 +522,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.buildOn = buildOn_ ? 1u : 0u;
     p.buildMatBase = buildMatBase_;
     p.buildAlpha = 0.5f;   // (user: "make the hologram voxel 50% opacity")
-    p.buildPad0 = 0u;
+    p.glassOn = glassItems ? 1u : 0u;
     // THE GUIDES ARE NOT ONLY FOR THE DENOISER any more. Demodulation
     // divides the specular channel by gGuideSpecular, and NRD reads the
     // normal, depth and motion guides directly -- so the guide block has to

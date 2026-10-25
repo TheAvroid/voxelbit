@@ -302,6 +302,9 @@ static const uint MASK_HELD = 0x02;
 static const uint MASK_GROUND = 0x04;
 // the player's body in first person: SHADOW rays meet it; the camera's (MASK_WORLD) and, since 2026-10-14, the bounces do not
 static const uint MASK_SHADOW = 0x08;
+// THE E MENU'S SEE-THROUGH ITEMS (V6Instance::fade > 0): no camera trace of the world or the hand meets them -- the
+// camera draws them into gHolo from their own unjittered pass (Trace.cs.slang, gParams.glassOn) -- and the bounces do
+static const uint MASK_GLASS = 0x10;
 
 // ---------------------------------------------------------------------------
 // The camera, as the tracer wants it: a basis and two half-extents, with none
@@ -1294,7 +1297,9 @@ struct V6Params
     uint buildOn;
     uint buildMatBase;
     float buildAlpha;
-    uint buildPad0;
+    // THE E MENU'S GLASS ITEMS ARE UP (user 2026-10-25) -- the camera's MASK_GLASS pass into gHolo runs only then.
+    // Was buildPad0.
+    uint glassOn;
 
     // -----------------------------------------------------------------------
     // THE WAVE SPECTRUM (2026-10-06, user: "more realistic water movements ...

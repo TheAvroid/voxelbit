@@ -408,6 +408,9 @@ class Tracer {
     // THE 3D SETTINGS SLIDERS' GLASS (2026-10-07) -- the run right of each knob,
     // written by App::tickVolume3d, drawn by the tone map. n = 0 is off. See V2Glass.
     V2Glass glass[kGlassBoxes] = {};
+    // THE E MENU'S GLASS ITEMS ARE UP (user 2026-10-25) -- the camera's own MASK_GLASS pass runs (V6Params::glassOn);
+    // set by App::tickCraft while the showcase is open
+    bool glassItems = false;
     // THE 3D SETTINGS' KEYBIND LIST (2026-10-07) -- 32 lines of 32 characters, a byte
     // each (platform/keybinds.h's kKeyCharset codes), written by App::tickVolume3d and
     // read by the tone map as gKeyText. Only read while a pad0 = 5 slot is live.

@@ -1218,7 +1218,10 @@ class HeldItem {
     // only the pinks collapse, which is seven entries and costs nothing anybody
     // can see. Nine exact does not fit: it takes the palette past 255 and the
     // wheat starts losing voxels.
-    static constexpr int kSteakMergeTol = 12;
+    // ...NOW 0, EXACT (user 2026-10-25, a raw steak lying on the sand: "The raw steaks color pallete is not correct"): with
+    // the wood's table full (255 of 255) a 12 tolerance let the fat's pink (255,150,165) snap to a grey-purple
+    // (118,88,96), a shift of 137 -- the per-model tables (below) take what the wood refuses, as the cooked steak's do
+    static constexpr int kSteakMergeTol = 0;
     // -- AND THE GUN IS NOT ON THIS LIST, WHICH IT WAS FOR A DAY ------------
     //
     // ("the guns color pallete is off", user 2026-09-17.)
