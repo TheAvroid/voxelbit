@@ -368,6 +368,15 @@ constexpr uint8_t kMaskShadow = 0x08;
 // are, so the slots have to exist from the first build whether or not anything
 // has been shot. See the note over the arrow block in rebuildTlas.
 constexpr int kArrowInstances = 12;
+// THE FISHING ROD'S LINE (user 2026-10-24: "make the light yellow string bendy like the grass and foilage when swaying
+// in the wind"): one slot a row of it -- the string, the bobber, the hook -- after the left hand's, each placed by
+// World::setLinePieceInstance where ForestApp::tickRodLine's rope has swung it
+// ...AND A CAST'S WORTH OF IT (user 2026-10-24: "hold right click on the fishing rod to cast ... the string voxels should
+// create more voxels to represent more string line"): a voxel of line every 10 cm out to kRodCastMaxM, the bobber and
+// the hook on the end -- written into the arrays and sent up once a frame (flushLinePieces)
+// (650: 63 m of line at 10 cm and the bobber -- user 2026-10-24: "go 3x the current distance", then "3x the
+// distance more", then "make the fishing rod line in half", then "in half again")
+constexpr int kLinePieceInstances = 650;
 
 // ...AND HOW MANY BUTTERFLIES, for exactly the same reason and at exactly the
 // same cost. The flock is a fixed pool of slots that are filled and emptied as
@@ -3994,6 +4003,16 @@ class World {
         flyersDirty_ = true;
     }
 
+    // ...and how much of it the camera sees through (V6Instance::fade, 0 solid -- the E menu's side items)
+    void setFlyerFade(int slot, float k) {
+        if (flyerBase_ < 0 || slot < 0 || slot >= kFlyerInstances) return;
+        const size_t idx = size_t(flyerBase_ + slot);
+        if (idx >= instanceInfos_.size()) return;
+        if (instanceInfos_[idx].fade == k) return;
+        instanceInfos_[idx].fade = k;
+        flyersDirty_ = true;
+    }
+
     // The quarter turn the slot is drawn with. Only the yaw: see shatterFlyer.
     float flyerYaw(int slot) const {
         if (slot < 0 || slot >= kFlyerInstances || flyerBase_ < 0) return 0.0f;
@@ -4041,15 +4060,17 @@ class World {
     // V2_KILL_PROF=1 (2026-10-04, user: "when killing life ... really bad
     // hitching"): where a shatterFlyer's milliseconds go -- see spawnPiece.
     double killProfMesh_ = 0.0, killProfBlas_ = 0.0, killProfBody_ = 0.0, killProfSplit_[5] = {};
+    // whole: NOT broken -- the animal as one loot body in its own colours (a fish landed on the rod, user 2026-10-24:
+    // "when the player catches a fish, dont break it up into meat peices, keep it in its fish form")
     int shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowMs,
-                     uint8_t takesAs = kDebrisSoft);
+                     uint8_t takesAs = kDebrisSoft, bool whole = false);
     // ...ITS CORE, for any volume (the player's own body on its death -- PlayerBody::bakeVolume): vol sx x sy x sz in a
     // model's x + z*sx + y*sx*sz layout, its middle at `at`, turned by `yaw`
     // chunkVox: the pieces' target (the partition every felled tree goes through); a body under two of them breaks in
     // octants. The player's own is smaller (kPlayerChunkVox -- see the death in app_actions.cpp)
     int shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, int sy, int sz, uint32_t volBase,
                       const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs = kDebrisSoft,
-                      int chunkVox = kFellChunkVox);
+                      int chunkVox = kFellChunkVox, bool whole = false);
     // -- A BIG CORPSE COMES APART OVER A FEW FRAMES (user 2026-10-11: "when I shot a moose and the
     //    red chunks appeared, my game hitched hard") ---------------------------------------------
     // The moose is 3,824 voxels = 183 tree-sized pieces (the one chunk rule), and every piece is a
@@ -4067,6 +4088,7 @@ class World {
         uint32_t matBase = 0;
         int win = -1;          // the corpse's shared window (-2: none needed) -- see spawnPiece
         double killMs = 0.0;   // its bleeding starts at the kill, not at its build (corpseFade)
+        bool ownColours = false;   // the whole animal (shatterVolume's whole): loot as meat is, NOT recoloured red
     };
     std::deque<CorpsePiece> corpseQ_;
     std::unordered_map<int, int> corpseWinLeft_;   // window -> its pieces still queued (the queue's hold)
@@ -4509,6 +4531,12 @@ class World {
     // THE LEFT HAND (user 2026-10-12: the torch): one held model in its own slot after the shafts -- see
     // rebuildTlas. Same 64-byte write and refit as the right hand's.
     void setOffHandInstance(int model, const float *m, float tx, float ty, float tz, bool show);
+    // ...AND ONE ROW OF THE ROD'S LINE (see kLinePieceInstances): MASK_HELD with the first-person tool, MASK_WORLD with
+    // the tool in the F5 body's fist (inWorld, as setHeldInstance's)
+    void setLinePieceInstance(int slot, int model, const float *m, float tx, float ty, float tz, bool show,
+                              bool inWorld);
+    // ...the band's slots [0, n) to the GPU in one write each (the set above only fills the arrays)
+    void flushLinePieces(int n);
 
     // -----------------------------------------------------------------------
     // Fold this frame's writes into the structure.
@@ -8414,9 +8442,11 @@ class World {
     void publishCraftVoxels(const int *kind, const Vec3 *centre, const Vec3 &right, const Vec3 &up, const Vec3 &into);
     // THE CRAFTING SHOWCASE'S ITEM (ForestApp::tickCraft): `model` (sx x sy x sz voxels) by its middle at `centre`,
     // turned to right / up / into, in the grid's old middle slot; and its red flash (0..1, the animals' hurt)
+    // ...IN ANY OF THE OLD GRID'S kCraftSlots CELLS (user 2026-10-25: three items a row, two rows): `cell` 0..8, `fade`
+    // the camera's see-through share (V6Instance::fade: 0.5 the side items, 0 the main one)
     void publishCraftItem(bool show, int model, int sx, int sy, int sz, const Vec3 &centre, const Vec3 &right,
-                          const Vec3 &up, const Vec3 &into);
-    void setCraftItemHurt(float k) { setFlyerHurt(kCraftVoxSlot0 + 4, k); }
+                          const Vec3 &up, const Vec3 &into, int cell = 4, float fade = 0.0f);
+    void setCraftItemHurt(float k, int cell = 4) { setFlyerHurt(kCraftVoxSlot0 + cell, k); }
     // ...and the voxel bar's j-th voxel (0..2), the same red (ForestApp::tickCraft: only a kind there is not enough of)
     void setCraftBarHurt(int j, float k) {
         if (j >= 0 && j < kCraftVoxSlots - kCraftSlots) setFlyerHurt(kCraftVoxSlot0 + kCraftSlots + j, k);
@@ -10842,6 +10872,7 @@ class World {
     int heldModel_ = -1;  // which of them the slot currently points at
     bool heldInWorld_ = false;   // the slot is the third person's tool in the fist (setHeldInstance inWorld)
     int offHandIdx_ = -1;  // the left hand's instance slot (setOffHandInstance), -1 until a rebuild reserves it
+    int linePieceIdx_ = -1;  // ...and the rod line's first (setLinePieceInstance), kLinePieceInstances of them
     // Set on the frame the held slot changes model, cleared by the reader.
     // See setHeldInstance and what it is for.
     // EVERY FRAME OF EVERY COLOUR the flock can wear: six colours of eight, so

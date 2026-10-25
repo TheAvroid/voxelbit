@@ -1531,4 +1531,194 @@ std::string ForestApp::bakeDefaults() {
 #endif
 }
 
+// -- THE MAP (see minimapOn_) -----------------------------------------------------------------------------------------
+// One RGBA8 square, kMapPx a side, over world [-half, half]^2 -- north up (world z runs south, like the DEM's rows):
+// the DEM at 32 m (DemTiles level 5) sampled at each pixel's middle; land tinted by height across the block's own
+// range (the low sage flats tan, the forest green, the high ground grey, the tops snow) and shaded from the north-west
+// (the slope exaggerated x3, a pixel being ~170 m); lakes blue; past the data's edge (the circle's corners) dark.
+static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
+    std::vector<uint8_t> px(size_t(N) * size_t(N) * 4, 0);
+    if (!dt || dt->w0 <= 0 || dt->h0 <= 0) return px;
+    const double hx = 0.5 * double(dt->w0), hz = 0.5 * double(dt->h0);
+    DemTiles::View v = dt->view(5, -hx, -hz, hx, hz);
+    const double step = 2.0 * half / double(N);
+    std::vector<float> h(size_t(N) * size_t(N), 0.0f);
+    std::vector<uint8_t> wet(size_t(N) * size_t(N), 0), in(size_t(N) * size_t(N), 0);
+    float lo = 1e30f, hi = -1e30f;
+    for (int j = 0; j < N; ++j)
+        for (int i = 0; i < N; ++i) {
+            const double wx = -half + (double(i) + 0.5) * step, wz = -half + (double(j) + 0.5) * step;
+            const size_t k = size_t(j) * size_t(N) + size_t(i);
+            h[k] = v.heightM(wx, wz);
+            in[k] = std::abs(wx) <= hx && std::abs(wz) <= hz;
+            wet[k] = in[k] && (v.cover(wx, wz) >> 4) == 5;
+            if (in[k] && !wet[k]) lo = std::min(lo, h[k]), hi = std::max(hi, h[k]);
+        }
+    if (hi <= lo) hi = lo + 1.0f;
+    struct Stop { float t, r, g, b; };
+    static const Stop kRamp[] = {{0.00f, 150, 142, 96},  {0.18f, 128, 132, 84}, {0.30f, 62, 98, 56},
+                                 {0.55f, 48, 84, 50},    {0.72f, 104, 108, 88}, {0.86f, 150, 146, 138},
+                                 {0.93f, 226, 230, 236}, {1.00f, 248, 250, 252}};
+    static constexpr int kStops = int(sizeof kRamp / sizeof kRamp[0]);
+    auto ramp = [&](float t, float *c) {
+        t = std::min(1.0f, std::max(0.0f, t));
+        int s = 0;
+        while (s + 2 < kStops && t > kRamp[s + 1].t) ++s;
+        const Stop &a = kRamp[s], &b = kRamp[s + 1];
+        const float u = std::min(1.0f, std::max(0.0f, (t - a.t) / std::max(1e-6f, b.t - a.t)));
+        c[0] = a.r + (b.r - a.r) * u, c[1] = a.g + (b.g - a.g) * u, c[2] = a.b + (b.b - a.b) * u;
+    };
+    const float L[3] = {-0.577f, 0.577f, -0.577f};   // the light from the north-west and above (x east, y up, z south)
+    for (int j = 0; j < N; ++j)
+        for (int i = 0; i < N; ++i) {
+            const size_t k = size_t(j) * size_t(N) + size_t(i);
+            const int i0 = std::max(0, i - 1), i1 = std::min(N - 1, i + 1), j0 = std::max(0, j - 1), j1 = std::min(N - 1, j + 1);
+            const float dx = (h[size_t(j) * N + i1] - h[size_t(j) * N + i0]) / float(double(i1 - i0) * step) * 3.0f;
+            const float dz = (h[size_t(j1) * N + i] - h[size_t(j0) * N + i]) / float(double(j1 - j0) * step) * 3.0f;
+            const float nl = 1.0f / std::sqrt(dx * dx + 1.0f + dz * dz);
+            const float lit = std::max(0.0f, (-dx * L[0] + L[1] - dz * L[2]) * nl);
+            const float shade = 0.45f + 0.75f * lit;
+            float c[3];
+            if (wet[k]) {
+                c[0] = 34, c[1] = 82, c[2] = 136;   // a lake, flat
+            } else {
+                ramp((h[k] - lo) / (hi - lo), c);
+                for (float &q : c) q *= shade;
+            }
+            if (!in[k])
+                for (float &q : c) q = q * 0.22f + 6.0f;   // past the data: the dark round the map
+            uint8_t *o = &px[k * 4];
+            for (int q = 0; q < 3; ++q) o[q] = uint8_t(std::min(255.0f, std::max(0.0f, c[q])));
+            o[3] = 255;
+        }
+    // (NORTH UP, checked: the lake down the map's middle runs from Crystal Bay ~15 km north of the middle to Stateline
+    //  ~17 km south -- so its wet rows should span about z -15 .. +17 km)
+    // (the one stretch of water through the map's middle, walked out both ways from it)
+    double wz0 = 0.0, wz1 = 0.0;
+    {
+        const int mj = N / 2, mi = N / 2;
+        auto wetAt = [&](int j) { return j >= 0 && j < N && wet[size_t(j) * size_t(N) + size_t(mi)]; };
+        if (wetAt(mj)) {
+            int j0 = mj, j1 = mj;
+            while (wetAt(j0 - 1)) --j0;
+            while (wetAt(j1 + 1)) ++j1;
+            wz0 = -half + (j0 + 0.5) * step, wz1 = -half + (j1 + 0.5) * step;
+        }
+    }
+    std::printf("v2: map: %d x %d over +-%.1f km (the data +-%.1f x %.1f km), ground %.0f..%.0f m, lake on the middle "
+                "column z %.1f .. %.1f km%c",
+                N, N, half * 0.001, hx * 0.001, hz * 0.001, double(lo + dt->datum), double(hi + dt->datum),
+                wz0 * 0.001, wz1 * 0.001, 10);
+    std::fflush(stdout);
+    return px;
+}
+
+void ForestApp::drawMinimap() {
+    if (!minimapOn_ || opt_.playerBuild || !clip_.ok || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0)
+        return;
+    // THE BAKE, once, off the main thread; the texture the frame it is done
+    if (!mapAsked_) {
+        mapAsked_ = true;
+        DemTiles *dt = clip_.demTilesForMesh();
+        if (!dt || dt->w0 <= 0) return;
+        // (the data's own square -- user 2026-10-24: "remove the circle around the square map"; it was the circle round
+        // it, every corner inside, x sqrt 2)
+        mapHalfM_ = 0.5 * double(std::max(dt->w0, dt->h0));
+        const double half = mapHalfM_;
+        mapJob_ = std::async(std::launch::async, [dt, half] { return bakeMapPixels(dt, half, kMapPx); });
+    }
+    if (!mapTex_) {
+        if (!mapJob_.valid() || mapJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        const std::vector<uint8_t> px = mapJob_.get();
+        mapTex_ = getDevice()->createTexture2D(uint32_t(kMapPx), uint32_t(kMapPx), Falcor::ResourceFormat::RGBA8UnormSrgb,
+                                               1, 1, px.data(), Falcor::ResourceBindFlags::ShaderResource);
+        if (!mapTex_) return;
+    }
+    // UNDER THE PANELS (user 2026-10-24: "when pressing k, let the k settings display over the map"): the background
+    // list -- over the frame, under every window -- not the foreground one, which is drawn over all of them
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    const float W = ImGui::GetIO().DisplaySize.x, H = ImGui::GetIO().DisplaySize.y;
+    const float u = std::max(1.0f, H / 1080.0f);   // a pixel at 1080p
+    const float R = std::round(H * 0.13f), m = std::round(H * 0.025f);
+    const ImVec2 c(W - m - R, m + R);
+    const float t = float(simMs_ * 0.001);
+    // the square: a shadow, the map (no disc round it any more)
+    dl->AddRectFilled(ImVec2(c.x - R + 2 * u, c.y - R + 3 * u), ImVec2(c.x + R + 2 * u, c.y + R + 3 * u), IM_COL32(0, 0, 0, 90),
+                      3 * u);
+    dl->AddImage(reinterpret_cast<ImTextureID>(mapTex_.get()), ImVec2(c.x - R, c.y - R), ImVec2(c.x + R, c.y + R));
+    auto toMap = [&](double wx, double wz) {
+        return ImVec2(c.x + float(wx / mapHalfM_) * R, c.y + float(wz / mapHalfM_) * R);
+    };
+
+    // -- THE OLD 40 km MAP, A HOLOGRAM: faint blue scan lines drifting down inside it, a bright band sweeping through,
+    //    and its edge as blue voxels that shimmer, each with a glow behind it
+    const ImVec2 a = toMap(-kMap40HalfM, -kMap40HalfM), b = toMap(kMap40HalfM, kMap40HalfM);
+    dl->AddRectFilled(a, b, IM_COL32(40, 140, 255, 14));
+    const float gap = std::max(3.0f, 3.0f * u);
+    const float drift = std::fmod(t * 6.0f * u, gap);
+    for (float y = a.y + drift; y < b.y; y += gap) dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), IM_COL32(90, 180, 255, 26), u);
+    {
+        const float sy = a.y + std::fmod(t * 0.35f, 1.0f) * (b.y - a.y);
+        dl->AddRectFilledMultiColor(ImVec2(a.x, std::max(a.y, sy - 6 * u)), ImVec2(b.x, sy), IM_COL32(90, 190, 255, 0),
+                                    IM_COL32(90, 190, 255, 0), IM_COL32(110, 200, 255, 60), IM_COL32(110, 200, 255, 60));
+    }
+    const float vox = std::max(2.0f, std::round(2.0f * u));
+    const float pitch = vox + std::max(1.0f, std::round(u));
+    auto voxelEdge = [&](ImVec2 p0, ImVec2 p1, int seed) {
+        const float len = std::sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
+        const int n = std::max(1, int(len / pitch));
+        for (int k = 0; k <= n; ++k) {
+            const float f = float(k) / float(n);
+            const float x = std::round(p0.x + (p1.x - p0.x) * f), y = std::round(p0.y + (p1.y - p0.y) * f);
+            const float fl = 0.70f + 0.30f * std::sin(t * 5.3f + float(k + seed) * 0.61f);
+            dl->AddRectFilled(ImVec2(x - vox * 1.5f, y - vox * 1.5f), ImVec2(x + vox * 1.5f, y + vox * 1.5f),
+                              IM_COL32(60, 160, 255, int(40.0f * fl)));   // the glow
+            dl->AddRectFilled(ImVec2(x - vox * 0.5f, y - vox * 0.5f), ImVec2(x + vox * 0.5f, y + vox * 0.5f),
+                              IM_COL32(120, 205, 255, int(235.0f * fl)));
+        }
+    };
+    voxelEdge(a, ImVec2(b.x, a.y), 0);
+    voxelEdge(ImVec2(b.x, a.y), b, 97);
+    voxelEdge(b, ImVec2(a.x, b.y), 211);
+    voxelEdge(ImVec2(a.x, b.y), a, 353);
+    {
+        const char *lab = "40 km";
+        const float fs = std::max(10.0f, 11.0f * u);
+        ImFont *f = ImGui::GetFont();
+        const ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0.0f, lab);
+        dl->AddText(f, fs, ImVec2(std::round(a.x + 3 * u), std::round(a.y - ts.y - 2 * u)), IM_COL32(130, 210, 255, 230), lab);
+    }
+
+    // -- WHERE YOU ARE: an arrow the way you face, outlined (off the map: held on its edge)
+    {
+        const double gx = clip_.originX + double(pos_.x), gz = clip_.originZ + double(pos_.z);
+        ImVec2 p = toMap(gx, gz);
+        p.x = std::clamp(p.x, c.x - R + 6 * u, c.x + R - 6 * u), p.y = std::clamp(p.y, c.y - R + 6 * u, c.y + R - 6 * u);
+        const Vec3 f = forward();
+        float fx = f.x, fz = f.z;
+        const float fl = std::sqrt(fx * fx + fz * fz);
+        if (fl > 1e-4f) fx /= fl, fz /= fl;
+        else fx = 0.0f, fz = -1.0f;
+        const float s = 7.0f * u;
+        auto rot = [&](float ang, float len) {
+            const float ca = std::cos(ang), sa = std::sin(ang);
+            return ImVec2(p.x + (fx * ca - fz * sa) * len, p.y + (fx * sa + fz * ca) * len);
+        };
+        const ImVec2 tip = rot(0.0f, s), l = rot(2.5f, s * 0.8f), rr = rot(-2.5f, s * 0.8f);
+        dl->AddTriangleFilled(tip, l, rr, IM_COL32(255, 255, 255, 255));
+        dl->AddTriangle(tip, l, rr, IM_COL32(10, 14, 22, 255), 1.5f * u);
+    }
+    // its edge, and north
+    dl->AddRect(ImVec2(c.x - R, c.y - R), ImVec2(c.x + R, c.y + R), IM_COL32(12, 18, 28, 255), 0.0f, 0, 2.0f * u);
+    {
+        const float fs = std::max(10.0f, 12.0f * u);
+        ImFont *f = ImGui::GetFont();
+        const ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0.0f, "N");
+        const ImVec2 at(std::round(c.x - ts.x * 0.5f), std::round(c.y - R + 3 * u));
+        dl->AddRectFilled(ImVec2(at.x - 3 * u, at.y - 1 * u), ImVec2(at.x + ts.x + 3 * u, at.y + ts.y + 1 * u),
+                          IM_COL32(10, 14, 22, 200), 3 * u);
+        dl->AddText(f, fs, at, IM_COL32(235, 240, 248, 255), "N");
+    }
+}
+
 }  // namespace v2

@@ -196,6 +196,9 @@
     // (-8593, 11585), eye 989, south = yaw 180. Not a spawn, only the teleport
     static constexpr double kHome2WorldX = -8593.0, kHome2WorldZ = 11585.0;
     static constexpr float kHome2EyeY = 989.0f, kHome2Yaw = 180.0f;
+    // ...BOTH EYES ARE tahoe40's HEIGHTS: world y there is metres above its datum, this many metres above sea level (its
+    // .vbtile header). Another block (the 100 km one) re-bases world y on its own lowest ground; /home adds the difference
+    static constexpr double kTahoe40DatumAsl = 1397.275146484375;
     bool pickFirstSpawn(bool exact = false);
     // A FRESH GAME EVERY DEVELOPER LAUNCH (user 2026-10-20: "can you reset the game each time I login. just for
     // developer" + "and run.bat"): run.bat / developer.bat (not the players' build) neither load nor write the saves --

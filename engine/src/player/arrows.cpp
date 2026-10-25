@@ -14,6 +14,39 @@ namespace v2 {
 // hit. FILE SCOPE, beside the class rather than a Shaft field, so a live reload does not change a shaft's size under
 // the ones already in flight.
 static int gArrowShots[kArrowSlots] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+// ...AND WHICH SLOTS HOLD A THROWN SPEAR (launchSpear): its model and box, or -1 for an arrow
+static int gShaftModel[kArrowSlots] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+static int gShaftBox[kArrowSlots][3] = {};
+static int gSpearsGot = 0;   // spears that reached the hand since takeSpearsGot last asked
+static bool gShaftSlid[kArrowSlots] = {};   // the shaft has slid in once already (see the footing check in update)
+// A SPEAR GOES IN BY ITS TIP, NOT ITS MIDDLE (user 2026-10-25: "too much of the spear gets eaten by the ground when thrown
+// into it. just have the tip of the stone spear hit the ground. dont let half the spear get absorbed by terrain"): its
+// shaft's point (pos) is the stone head's tip, the model drawn behind it with kSpearTipInVox of the head past it -- it
+// was drawn about its middle, so the point that struck was half a spear deep; a strike settles the point on the
+// surface (no chip, no slide in -- an arrow's way)
+static constexpr float kSpearTipInVox = 2.0f;
+
+int Arrows::takeSpearsGot() {
+    const int n = gSpearsGot;
+    gSpearsGot = 0;
+    return n;
+}
+
+void Arrows::launchSpear(const Vec3 &from, const Vec3 &vel, int model, int sx, int sy, int sz) {
+    if (!ready() || model < 0) return;
+    launch(from, vel, 1);
+    // (launch took the slot it put the shaft in: the newest live one at `from`)
+    for (int i = 0; i < kArrowSlots; ++i)
+        if (shafts_[size_t(i)].live && shafts_[size_t(i)].age == 0.0f && gShaftModel[i] < 0 &&
+            lengthSq(shafts_[size_t(i)].pos - from) < 1e-6f) {
+            gShaftModel[i] = model;
+            gShaftBox[i][0] = sx, gShaftBox[i][1] = sy, gShaftBox[i][2] = sz;
+            // (its point half a spear ahead of the hand: drawn where it always was, the head leading -- see kSpearTipInVox)
+            const float l = sqrtf(maxf(1e-8f, lengthSq(vel)));
+            shafts_[size_t(i)].pos = from + vel * ((0.5f * float(sy) - kSpearTipInVox) * VOXEL_M / l);
+            break;
+        }
+}
 
 void Arrows::launch(const Vec3 &from, const Vec3 &vel, int shots) {
     if (!ready()) return;
@@ -21,11 +54,14 @@ void Arrows::launch(const Vec3 &from, const Vec3 &vel, int shots) {
     float oldest = -1.0f;
     for (int i = 0; i < kArrowSlots; ++i) {
         if (!shafts_[i].live && !shafts_[i].stuck) { slot = i; break; }
+        if (gShaftModel[i] >= 0) continue;   // (a spear is the player's: it waits to be picked up)
         if (shafts_[i].age > oldest) { oldest = shafts_[i].age; slot = i; }
     }
     if (slot < 0) return;
     Shaft &a = shafts_[size_t(slot)];
     gArrowShots[slot] = shots;
+    gShaftModel[slot] = -1;
+    gShaftSlid[slot] = false;
     a = Shaft{};
     a.pos = from;
     a.vel = vel;
@@ -58,7 +94,8 @@ void Arrows::update(float dt, const WalkWorld &w, const LifeF &hitLife) {
         if (!a.live && !a.stuck) continue;
         a.age += dt;
         if (a.stuck) {
-            if (a.age > kArrowRestSec) { a = Shaft{}; continue; }
+            // (a spear stands until it is picked up -- see launchSpear)
+            if (a.age > kArrowRestSec && gShaftModel[size_t(&a - shafts_.data())] < 0) { a = Shaft{}; continue; }
             // -- NOTHING FLOATS, ARROWS INCLUDED (user 2026-09-28: "arrows
             //    should not float peroid") ------------------------------
             //
@@ -73,9 +110,38 @@ void Arrows::update(float dt, const WalkWorld &w, const LifeF &hitLife) {
                 if (a.checkT >= 0.2f) {
                     a.checkT = 0.0f;
                     bool held = false;
+                    const WalkWorld fw = footingWorld ? footingWorld(a.pos) : w;   // (round the shaft, not you)
                     for (float t = 0.04f; t <= 0.32f && !held; t += 0.07f)
-                        held = insideWorld(w, a.pos + a.dir * t);
+                        held = insideWorld(fw, a.pos + a.dir * t);
+                    // ...UNLESS IT CAN GO IN FURTHER (user 2026-10-24: "I want the arrow and spear to get stuck where
+                    // they land. the chunk gets uprooted though still"): its own chip took what it stood in, so it
+                    // slides on along its own line into what is behind -- up to kSlideM, once -- and stands there
+                    const size_t si = size_t(&a - shafts_.data());
+                    static constexpr float kSlideM = 0.6f;
+                    if (!held && !gShaftSlid[si]) {
+                        for (float s = 0.05f; s <= kSlideM && !held; s += 0.05f)
+                            if (insideWorld(fw, a.pos + a.dir * (s + 0.04f))) {
+                                a.pos = a.pos + a.dir * s;
+                                held = true;
+                                if (log) std::printf("v2: shaft seated %.2f m further in (its chip took its footing)\n", s);
+                            }
+                        // ...OR DOWN INTO THE PIT ITS CHIP LEFT: a shallow throw into the ground runs along the bottom
+                        // of its own hole, so the tip is let down -- up to kSeatDownM -- till it is in the floor of it
+                        static constexpr float kSeatDownM = 0.4f;
+                        for (float s = 0.05f; s <= kSeatDownM && !held; s += 0.05f)
+                            if (insideWorld(fw, a.pos + a.dir * 0.08f + Vec3(0.0f, -s, 0.0f))) {
+                                a.pos.y -= s;
+                                held = true;
+                                if (log) std::printf("v2: shaft seated %.2f m down, in its own pit\n", s);
+                            }
+                        gShaftSlid[si] = true;
+                    }
                     if (!held) {
+                        if (log)
+                            std::printf("v2: shaft lost its footing at (%.2f %.2f %.2f) dir (%.2f %.2f %.2f) -- ground top "
+                                        "%.2f, %d solids round it\n",
+                                        a.pos.x, a.pos.y, a.pos.z, a.dir.x, a.dir.y, a.dir.z,
+                                        fw.terrain ? walkGroundM(fw, a.pos.x, a.pos.z) : -1e9f, fw.solidCount);
                         a.stuck = false;
                         a.live = true;
                         a.spent = true;
@@ -258,7 +324,21 @@ void Arrows::update(float dt, const WalkWorld &w, const LifeF &hitLife) {
                 // At 48 m/s a 5 ms substep is 24 cm, so the two are more
                 // than two voxels apart and chipping at the resting place
                 // would carve the AIR in front of the hole.
-                impacts_.push_back(Impact{next, a.dir});
+                // ...A SPEAR'S POINT ON THE SURFACE ITSELF (kSpearTipInVox): the step halved down to where it went in,
+                // and no chip -- it stands where it struck
+                const size_t si = size_t(&a - shafts_.data());
+                if (gShaftModel[si] >= 0) {
+                    Vec3 lo = a.pos, hi = next;
+                    for (int k = 0; k < 10; ++k) {
+                        const Vec3 mid = (lo + hi) * 0.5f;
+                        if (insideWorld(w, mid)) hi = mid;
+                        else lo = mid;
+                    }
+                    a.pos = lo;
+                    gShaftSlid[si] = true;
+                } else {
+                    impacts_.push_back(Impact{next, a.dir});
+                }
                 if (log) {
                     std::printf("v2: arrow stuck at %.1f %.1f %.1f\n", double(a.pos.x),
                                 double(a.pos.y), double(a.pos.z));
@@ -274,6 +354,9 @@ void Arrows::update(float dt, const WalkWorld &w, const LifeF &hitLife) {
             // nothing can be struck on the way back down for a while.
             if (a.pos.y < -50.0f || a.age > 20.0f) {
                 a = Shaft{};
+                // (a spear lost so is not lost: it comes back to the hand -- see takeSpearsGot)
+                const size_t si = size_t(&a - shafts_.data());
+                if (gShaftModel[si] >= 0) ++gSpearsGot, gShaftModel[si] = -1;
                 break;
             }
         }
@@ -325,7 +408,9 @@ int Arrows::stepGrabs(const Vec3 &eye, float dt) {
         a.roll += kArrowRoll * dt;
         if (k >= 1.0f) {
             a = Shaft{};   // both flags cleared -- see publish
-            ++got;
+            if (gShaftModel[i] >= 0) ++gSpearsGot;   // a spear, back to the hand (takeSpearsGot)
+            else ++got;
+            gShaftModel[i] = -1;
         }
     }
     return got;
@@ -337,6 +422,26 @@ void Arrows::publish(World &world) const {
         const Shaft &a = shafts_[size_t(i)];
         if (!a.live && !a.stuck) {
             world.setArrowInstance(i, model_, nullptr, 0.0f, 0.0f, 0.0f, false);
+            continue;
+        }
+        // A THROWN SPEAR (launchSpear): its haft up the model's HEIGHT (local y) and the stone head at the top, so the
+        // flight goes in the second column, head first; the first is across, the third their cross (a rotation)
+        if (gShaftModel[i] >= 0) {
+            const Vec3 f = a.dir;
+            Vec3 up(0.0f, 1.0f, 0.0f);
+            if (fabsf(f.y) > 0.99f) up = Vec3(1.0f, 0.0f, 0.0f);
+            Vec3 r = cross(f, up);
+            r = r * (1.0f / sqrtf(maxf(1e-8f, lengthSq(r))));
+            const float cr = cosf(a.roll * 0.25f), sr = sinf(a.roll * 0.25f);   // (a slow turn about the haft)
+            const Vec3 u0 = cross(r, f);
+            const Vec3 rr = r * cr + u0 * sr;
+            const Vec3 zz = cross(rr, f);
+            const float s = VOXEL_M;
+            const float m[9] = {rr.x * s, f.x * s, zz.x * s, rr.y * s, f.y * s, zz.y * s, rr.z * s, f.z * s, zz.z * s};
+            const int *b = gShaftBox[i];
+            const Vec3 corner = a.pos - (rr * (0.5f * float(b[0]) * s) + f * ((float(b[1]) - kSpearTipInVox) * s) +
+                                         zz * (0.5f * float(b[2]) * s));   // (the head's tip kSpearTipInVox past pos)
+            world.setArrowInstance(i, gShaftModel[i], m, corner.x, corner.y, corner.z, true);
             continue;
         }
         // THE SHAFT RUNS DOWN THE MODEL'S LOCAL Z, POINT AT THE LOW END.

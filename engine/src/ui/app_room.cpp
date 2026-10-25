@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
 #include "world/plantgen.h"   // the crops -- generateWheat
+#include <filesystem>         // reloadStoneTools: the .vox files' times
 
 namespace v2 {
 
@@ -1093,7 +1094,8 @@ void ForestApp::standOnDeck() {
     // gives the three-quarter view a gizmo needs: at yaw 0 the Z arrow
     // points straight at the eye and cannot be dragged at all.
     // 4.5 since 2026-10-23 (was 2.35): the deck is 11.3 m now and a tree stands on it, whose crown reaches metres out
-    const float back = 4.5f;
+    // (V2_DECK_BACK=m: nearer or further, for a headless look at a shrub)
+    const float back = std::getenv("V2_DECK_BACK") ? float(std::atof(std::getenv("V2_DECK_BACK"))) : 4.5f;
     // -- ON ITS FEET, NOT HOVERING --------------------------------------
     //
     // "let the player stand on the asset editor platform." It used to
@@ -1137,6 +1139,9 @@ void ForestApp::stageSubject() {
     // stay down (AssetEdit::on false); its publish with nothing on clears its slots, then the tree takes the first
     deckTrees_ = trees_.modelsLoading() ? std::vector<TreeStream::DeckTree>{} : trees_.deckTrees();
     if (deckTree_ >= int(deckTrees_.size())) deckTree_ = 0;
+    // V2_DECK_TREE=n: open on tree n (1-based) -- a headless look at one model without fifty presses of [.]
+    if (const char *e = std::getenv("V2_DECK_TREE"); e && !deckTrees_.empty())
+        deckTree_ = std::clamp(std::atoi(e) - 1, 0, int(deckTrees_.size()) - 1);
     std::printf("v2: asset editor -- %zu trees on the deck (, and . to step)\n", deckTrees_.size());
     edit_.publish(world_, kBunnySlot0);
     publishDeckTree();
@@ -1827,6 +1832,848 @@ void ForestApp::tickTorch(const V6Camera &cam, float dt) {
     }
     if (kProbe) std::printf("[torch] light at (%.2f %.2f %.2f), %zu lights\n", flame.x, flame.y, flame.z,
                             tracer_.bulbs.size());
+}
+
+// THE FISHING ROD AND THE STONE SPEAR (see rodTool_), at the END of the kit so no tool's index moves (the tests'
+// --tool N). fishing_rod.vox: the pole along x, the handle at high x, the line down a column from the tip -- creams of
+// string, the red and white bobber, the grey hook. (It was 11 x 1 x 10 with the pole on the top row; 10-25 it is
+// 11 x 5 x 11 with a REEL on the pole whose crank, eight frames, stands a voxel above it and hangs one below.)
+// THE ROD CUT IN TWO: the pole -- its longest row and everything on it, the reel and its crank above or below -- and
+// the line hung under the tip, a row a model, top first -- each in the file's own box so one transform places them
+// all. The line is the column with the longest run under the pole and what stands within kRodLineReach of it on each
+// row (the hook beside the bobber); the reel is further along the pole and stays with it. `stringN`: how many of those
+// rows, from the tip down, are STRING -- the light creams (255,246,206 .. 255,244,194), warm and pale, not the bobber's
+// white or red or the hook's greys. poleZ / poleY: the pole's row and depth in the box (the fist's grip -- setGrip).
+// (10-25, user video "it is completely glitched and messed up": the old cut took the box's TOP row for the pole, which
+// the new crank had become -- the pole and the reel were hung on the rope as ten rows of "line".)
+struct RodSplit {
+    VoxModel pole;
+    std::vector<VoxModel> rows;
+    std::vector<float> rowY;
+    float lineX = 0.5f, lineZ = 0.5f;
+    int stringN = 0;
+    int poleZ = 0, poleY = 0;
+};
+static constexpr int kRodLineReach = 2;
+// THE REEL ON THE LEFT, AS DRAWN (user 2026-10-25: "you put the reel on the right side instead of the left side"): the
+// held tool's box puts the file's y (depth) the other way round from MagicaVoxel's view, so the rod is mirrored across
+// it as it loads -- the whole rod in the kit slot, its pole and line, every crank frame -- and the reel the user built
+// on the left of the pole is on the left in the hand
+static void mirrorRodY(VoxModel &vm) {
+    for (int z = 0; z < vm.sz; ++z)
+        for (int x = 0; x < vm.sx; ++x)
+            for (int y = 0; y < vm.sy / 2; ++y)
+                std::swap(vm.m[size_t(x + y * vm.sx + z * vm.sx * vm.sy)],
+                          vm.m[size_t(x + (vm.sy - 1 - y) * vm.sx + z * vm.sx * vm.sy)]);
+}
+static bool splitRod(const VoxModel &vm, RodSplit *out) {
+    if (vm.sz < 2) return false;
+    // the pole's row: the most voxels in one z (the highest of a tie), its depth the commonest y on it
+    int best = -1;
+    for (int z = 0; z < vm.sz; ++z) {
+        int n = 0;
+        for (int y = 0; y < vm.sy; ++y)
+            for (int x = 0; x < vm.sx; ++x) n += vm.at(x, y, z) != 0;
+        if (n >= best) best = n, out->poleZ = z;
+    }
+    if (out->poleZ < 1) return false;
+    {
+        std::vector<int> ys(size_t(vm.sy), 0);
+        for (int y = 0; y < vm.sy; ++y)
+            for (int x = 0; x < vm.sx; ++x) ys[size_t(y)] += vm.at(x, y, out->poleZ) != 0;
+        out->poleY = int(std::max_element(ys.begin(), ys.end()) - ys.begin());
+    }
+    // the line's column: the longest unbroken run down from the row under the pole
+    int lx = -1, ly = -1, run = 0;
+    for (int y = 0; y < vm.sy; ++y)
+        for (int x = 0; x < vm.sx; ++x) {
+            int n = 0;
+            for (int z = out->poleZ - 1; z >= 0 && vm.at(x, y, z); --z) ++n;
+            if (n > run) run = n, lx = x, ly = y;
+        }
+    if (run < 1) return false;
+    out->lineX = float(lx) + 0.5f, out->lineZ = float(ly) + 0.5f;
+    auto inLine = [&](int x, int y, int z) {
+        return z < out->poleZ && std::abs(x - lx) <= kRodLineReach && std::abs(y - ly) <= kRodLineReach;
+    };
+    out->pole = vm;
+    for (int z = 0; z < out->poleZ; ++z)
+        for (int y = 0; y < vm.sy; ++y)
+            for (int x = 0; x < vm.sx; ++x)
+                if (inLine(x, y, z)) out->pole.m[size_t(x + y * vm.sx + z * vm.sx * vm.sy)] = 0;
+    for (int z = out->poleZ - 1; z >= 0 && int(out->rows.size()) < kLinePieceInstances; --z) {
+        VoxModel row = vm;
+        std::fill(row.m.begin(), row.m.end(), uint8_t(0));
+        int n = 0;
+        bool cream = true;
+        for (int y = 0; y < vm.sy; ++y)
+            for (int x = 0; x < vm.sx; ++x) {
+                const uint8_t v = vm.at(x, y, z);
+                if (!v || !inLine(x, y, z)) continue;
+                row.m[size_t(x + y * vm.sx + z * vm.sx * vm.sy)] = v, ++n;
+                const auto &c = vm.pal[size_t(v - 1)];
+                if (!(c[0] >= 200 && c[1] >= 200 && c[2] >= 140 && int(c[2]) <= int(c[0]) - 20)) cream = false;
+            }
+        if (!n) break;   // (the line ends where a row is empty)
+        if (cream && out->stringN == int(out->rows.size())) ++out->stringN;
+        out->rows.push_back(std::move(row));
+        out->rowY.push_back(float(z));
+    }
+    if (out->stringN <= 0) out->stringN = int(out->rows.size());   // (no cream found: the whole line bends)
+    return !out->rows.empty();
+}
+
+void ForestApp::loadRod() {
+    // the rod: the pole up and away from the hand at the lower right, its tip right of the crosshair, the line hanging
+    // under it -- solved for that framing (no shot taken); tune it live (Y) and bake the copy row back here
+    // (the user's tuned rows, 2026-10-25: x 3.188 -> 4.674, then x 5.789, z 11.233, roll 1.540 for the reel)
+    static const HeldPose kRodPose{5.789f, -4.993f, 11.233f, 0.060f, -2.077f, 1.540f, 1.000f};
+    rodTool_ = held_.count();
+    if (!held_.add(world_, "fishing rod", opt_.rod, kRodPose, Takes::Nothing)) {
+        rodTool_ = -1;
+    } else {
+        VoxModel vm;
+        std::string err;
+        RodSplit rs;
+        bool read = voxLoadRef(opt_.rod, &vm, &err);
+        if (read) {
+            mirrorRodY(vm);   // (the reel on the left -- see mirrorRodY)
+            int sx = 0, sy = 0, sz = 0;
+            world_.replaceHeldVox(held_.tool(rodTool_).models[0], vm, opt_.rod, &sx, &sy, &sz);
+        }
+        if (read && splitRod(vm, &rs)) {
+            int sx = 0, sy = 0, sz = 0;
+            rodPole_ = world_.addHeldVox(rs.pole, "fishing rod pole", &sx, &sy, &sz, 0);
+            for (size_t j = 0; j < rs.rows.size(); ++j) {
+                const int m = world_.addHeldVox(rs.rows[j], "fishing rod line " + std::to_string(int(rs.rowY[j])), &sx,
+                                                &sy, &sz, 0);
+                if (m < 0) break;
+                rodRows_.push_back(m);
+                rodRowY_.push_back(rs.rowY[j]);
+            }
+            rodLineX_ = rs.lineX, rodLineZ_ = rs.lineZ;
+            rodStringN_ = std::min(rs.stringN, int(rodRows_.size()));
+            if (rodPole_ < 0 || rodRows_.empty()) rodPole_ = -1, rodRows_.clear(), rodRowY_.clear();
+            // ...and the crank's other frames: MagicaVoxel's animation, every frame a model of its own under the one shape
+            // (voxLoadShapeFrames -- voxParse composes only the first; voxLoadAll would take orphaned models too), each
+            // the pole of its frame
+            std::vector<VoxModel> frames;
+            if (rodPole_ >= 0 && voxLoadShapeFrames(opt_.rod, &frames, &err)) {
+                rodPoleFrames_.assign(1, rodPole_);
+                for (size_t f = 1; f < frames.size(); ++f) {
+                    RodSplit fs;
+                    mirrorRodY(frames[f]);
+                    if (frames[f].sx != vm.sx || frames[f].sy != vm.sy || frames[f].sz != vm.sz || !splitRod(frames[f], &fs))
+                        break;
+                    const int m = world_.addHeldVox(fs.pole, "fishing rod pole " + std::to_string(f), &sx, &sy, &sz, 0);
+                    if (m < 0) break;
+                    rodPoleFrames_.push_back(m);
+                }
+            }
+            // ...and the F5 fist takes it by the handle: a voxel in from the pole's end, on the top row
+            held_.setGrip(rodTool_, float(vm.sx) - 1.5f, float(rs.poleZ) + 0.5f, float(rs.poleY) + 0.5f);
+        }
+        std::printf("  rod      fishing rod (slot %d), its line %zu rows (%d string, the rest rigid), %zu crank frame(s)%s\n",
+                    rodTool_, rodRows_.size(), rodStringN_, rodPoleFrames_.size(),
+                    rodPole_ >= 0 ? "" : " -- NOT split: drawn whole and still");
+    }
+    // THE SPEAR, the axe's bake (a haft long up z, as the axe's); it takes nothing from the ground -- it is for life
+    // (strikeLife: any life in one blow)
+    spearTool_ = held_.count();
+    if (!held_.add(world_, "stone spear", opt_.spear,
+                   HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing))
+        spearTool_ = -1;
+}
+
+// the opening kit on run.bat / developer.bat (rodKit): the rod in hand and the spear beside it -- nothing else
+// carried (the empty hand's slot stays, as keepBareArmSlot keeps it)
+void ForestApp::giveRodKit() {
+    if (rodTool_ < 0 && spearTool_ < 0) return;
+    for (int i = 0; i < held_.count(); ++i)
+        if (held_.tool(i).bare < 0) held_.stow(i);
+    if (spearTool_ >= 0) held_.give(spearTool_);
+    if (rodTool_ >= 0) held_.give(rodTool_);
+    held_.select(rodTool_ >= 0 ? rodTool_ : spearTool_);
+    held_.shown = true;
+}
+
+int ForestApp::heldDrawModel() const {
+    const int m = held_.model();
+    if (rodPole_ >= 0 && rodTool_ >= 0 && held_.ready() && held_.drawnTool() == rodTool_ && m >= 0)
+        return rodPoleFrames_.empty() ? rodPole_ : rodPoleFrames_[size_t(rodCrank_) % rodPoleFrames_.size()];
+    return m;
+}
+
+// THE LINE, A FRAME: a rope of points hung off the tip -- gravity, the grass's wind (the prevailing wind times the shared
+// gust at the player, TreeStream::gustAt, so a gust that bends the meadow bends the line with it, plus a flutter of its
+// own) as a drag, and the walk, the turn, the jump and the swing through the tip it hangs from. IN THE WORLD, first
+// person too (user 2026-10-24: "make the string react to the movement of the player as well"). Only the STRING bends
+// (rodStringN_ rows): the bobber and the hook ride its end as one piece (user: "the white voxels and the red voxel ...
+// need to be sturdy").
+// ...AND CAST (rodCast_, user 2026-10-24): the LEFT button draws the rod back, the release flicks it out and throws
+// the bobber off the tip, the line paying out a voxel every 10 cm behind it -- out to rodCastMaxM_, which the hold
+// sets -- until it lands on the ground or floats on a lake; the RIGHT button reels it back in, a voxel at a time.
+// Hanging, each row is drawn on the rod's own transform, moved (the camera's held trace in first person); cast, every
+// voxel of line is a thing in the world, upright, where its stretch of rope is.
+void ForestApp::tickRodLine(const V6Camera &cam, const HeldXform &hx, const HeldXform &fist, bool firstPerson,
+                            bool inFist, float dt) {
+    (void)cam;
+    // THE CRANK HOME: not turned by the reeling this frame, it finishes its turn to frame 0 (see rodCrank_)
+    if (!rodPoleFrames_.empty() && simMs_ - rodCrankAtMs_ > 50.0 && rodCrank_ > 0.0f) {
+        const float n = float(rodPoleFrames_.size()), home = std::ceil(rodCrank_ / n) * n;
+        rodCrank_ += kRodCrankFps * dt;
+        if (rodCrank_ >= home) rodCrank_ = 0.0f;
+    }
+    const int nRows = int(rodRows_.size());
+    const bool rodDrawn = rodPole_ >= 0 && nRows > 0 && held_.ready() && held_.drawnTool() == rodTool_;
+    const bool inWorld = rodDrawn && view_ != 0 && inFist;
+    const bool on = rodDrawn && (inWorld || (firstPerson && view_ == 0));
+    auto hideFrom = [&](int from) {
+        for (int i = from; i < rodPiecesWas_; ++i) world_.setLinePieceInstance(i, -1, nullptr, 0.0f, 0.0f, 0.0f, false, false);
+        world_.flushLinePieces(rodPiecesWas_);
+        rodPiecesWas_ = std::min(rodPiecesWas_, from);
+    };
+    if (!on || held_.selected() != rodTool_) {   // (put away, or scrolled off: the line comes back with it)
+        if (rodCast_ != 0) std::printf("v2: fishing rod: the line is in (put away)%c", 10);
+        if (rodFish_ == 5) rodLandFish();   // (a fish already on the line is taken, not lost)
+        else if (rodFish_ != 0) rodFishLost("the rod was put away");
+        rodCast_ = 0;
+        if (held_.nudgeTool == rodTool_) held_.nudgeTool = -1;
+    }
+    if (!on) {
+        if (rodLineWas_) hideFrom(0);
+        rodLineWas_ = false;
+        rodRope_.on = false;
+        return;
+    }
+    const HeldXform &x = inWorld ? fist : hx;
+    const Vec3 colX(x.m[0], x.m[3], x.m[6]), colY(x.m[1], x.m[4], x.m[7]), colZ(x.m[2], x.m[5], x.m[8]);
+    const Vec3 T(x.tx, x.ty, x.tz);
+    auto toW = [&](float lx, float ly, float lz) { return T + colX * lx + colY * ly + colZ * lz; };
+
+    const Vec3 tipW = toW(rodLineX_, rodRowY_[0] + 1.0f, rodLineZ_);   // the bottom of the tip's voxel
+    // THE ROPE LIVES ROUND AN ANCHOR NEAR THE TIP (r.o), not in the world's own numbers (user 2026-10-24: the hanging
+    // line "keeps swinging in a slow circle"): a kilometre out a float steps 0.12 mm, and a step's damping on a swinging
+    // line is ~0.04 mm -- rounded away every step, so a swing never lost its energy (and a still line froze a few degrees
+    // off plumb). Everything below is anchor-relative; the world is asked (surfaceAt, topAt), the fish told and the
+    // pieces drawn at +O. Re-anchored, every point moved with it, once the tip is kRodAnchorM from it
+    RodRope &r = rodRope_;
+    if (!r.on) {
+        r.o = tipW;
+    } else if (lengthSq(tipW - r.o) > kRodAnchorM * kRodAnchorM) {
+        const Vec3 sh = tipW - r.o;
+        for (int k = 0; k <= r.n; ++k) r.p[k] = r.p[k] - sh, r.q[k] = r.q[k] - sh;
+        r.tipWas = r.tipWas - sh;
+        r.o = tipW;
+    }
+    const Vec3 O = r.o;
+    const Vec3 tip = tipW - O;
+    auto surfaceL = [&](const Vec3 &p, bool *wet) { return surfaceAt(p.x + O.x, p.z + O.z, wet) - O.y; };
+    const float L = std::max(1e-3f, length(colY));                  // one row of line
+    const Vec3 g(0.0f, -9.8f, 0.0f);
+    const int nS = std::max(1, std::min(rodStringN_, nRows));        // the string's rows; the rest ride its end
+    const int nTail = nRows - nS;
+    // the rope's points: one every row of line up to kRodMaxNodes, then further apart -- the DRAWING still puts a voxel
+    // every 10 cm along it (see below), so a 250 m cast is 400 points to move and 2,500 voxels to show
+    const int maxString = std::min(kRodMaxNodes, kLinePieceInstances - nTail);
+    const float restLen = L * float(nS);
+
+    // -- THE CAST: drawn back, flicked out, reeled in --------------------------------------------------------------
+    float nP = 0.0f, nY = 0.0f, nZ = 0.0f;
+    bool launched = false;
+    if (rodCast_ == 0 && rodCastBtn_) rodCast_ = 1, rodChargeS_ = 0.0f;
+    if (rodCast_ == 1) {
+        rodChargeS_ += dt;
+        rodCharge_ = std::min(1.0f, rodChargeS_ / kRodChargeS);
+        const float e = rodCharge_ * rodCharge_ * (3.0f - 2.0f * rodCharge_);
+        nP = -0.95f * e, nY = 1.6f * e, nZ = -1.2f * e;   // the tip up and back over the shoulder
+        if (!rodCastBtn_) {
+            if (rodChargeS_ < 0.12f) {
+                rodCast_ = 0;   // (a tap: nothing thrown)
+            } else {
+                rodCast_ = 2, rodFlickS_ = 0.0f, rodLanded_ = rodWet_ = false, launched = true;
+                rodPullSm_ = rodDipSm_ = 0.0f;   // (a new cast carries no pull of the last fish)
+                rodCastMaxM_ = kRodCastMinM + (kRodCastMaxM - kRodCastMinM) * rodCharge_;
+                rodLineM_ = std::max(restLen, length((r.on ? r.p[r.n] : tip) - tip));
+                std::printf("v2: fishing rod: cast -- drawn %.0f%%, up to %.1f m of line%c", rodCharge_ * 100.0f,
+                            rodCastMaxM_, 10);
+            }
+        }
+    }
+    if (rodCast_ == 2) {
+        rodFlickS_ += dt;
+        // the flick: from drawn back to out past level in kFlick, then easing to the fishing hold
+        static constexpr float kFlick = 0.16f;
+        const float k = std::min(1.0f, rodFlickS_ / kFlick), ke = k * k * (3.0f - 2.0f * k);
+        const float back = -0.95f * (rodCharge_ * rodCharge_ * (3.0f - 2.0f * rodCharge_));
+        const float out = 0.30f;
+        nP = back + (out - back) * ke, nY = 1.6f * (1.0f - ke) * (back < 0.0f ? 1.0f : 0.0f), nZ = 0.6f * ke;
+        if (rodReelBtn_ && rodFlickS_ > kFlick) {   // REELING: the line in, the rod ticking with each turn of the reel
+            rodLineM_ = std::max(restLen, rodLineM_ - kRodReelMps * dt);
+            nP += 0.04f * std::sin(float(simMs_) * 0.025f);
+            rodCrank_ = std::fmod(rodCrank_ + kRodCrankFps * dt, 64.0f);   // (the crank turning -- rodPoleFrames_)
+            rodCrankAtMs_ = simMs_;
+            // ...ALL THE WAY IN, whatever the float is doing (user 2026-10-24, a screenshot: "I cant reel in all the
+            // way" -- over deep water the line was in to its last half metre and the float still sat on the water
+            // below the tip): the line at its shortest kRodReelDoneS is in
+            rodReelInS_ = rodLineM_ <= restLen + 1e-4f ? rodReelInS_ + dt : 0.0f;
+            if (rodLineM_ <= restLen + 1e-4f &&
+                (!r.on || length(r.p[r.n] - tip) <= restLen * 1.3f || rodReelInS_ >= kRodReelDoneS)) {
+                rodReelInS_ = 0.0f;
+                rodCast_ = 0, rodLanded_ = rodWet_ = false;
+                r.on = false;   // (hangs again from the tip)
+                rodReeledIn_ = true;   // (a fish on the hook is landed -- tickRodFish)
+                std::printf("v2: fishing rod: reeled in%c", 10);
+            }
+        }
+        // ...AND A FISH ON IT PULLS THE TIP DOWN toward it, jerking (rodPull_, tickRodFish's)
+        // (a slow nod, not a twitch: a 3.7 Hz jerk moved the tip at 1-2 m/s and tore the long line apart behind it)
+        nP += rodPullSm_ * (0.22f + 0.04f * std::sin(float(simMs_) * 0.007f));
+    }
+    if (rodCast_ != 0) {
+        held_.nudgeTool = rodTool_;
+        held_.nudgeX = 0.0f, held_.nudgeY = nY, held_.nudgeZ = nZ, held_.nudgePitch = nP;
+    } else if (held_.nudgeTool == rodTool_) {
+        held_.nudgeTool = -1;
+    }
+    const bool out = rodCast_ == 2;
+
+    // -- THE ROPE: how many points, and how far apart ----------------------------------------------------------------
+    const int want = out ? std::max(nS, std::min(maxString, int(std::ceil(rodLineM_ / L)))) : nS;
+    // (a teleport, a respawn, a hop: hung again where the tip now is rather than flung across the map)
+    if (!r.on || lengthSq(tip - r.tipWas) > 9.0f || (!out && r.n != nS)) {
+        r.n = nS, r.on = true;
+        for (int k = 0; k <= nS; ++k) r.p[k] = r.q[k] = tip + Vec3(0.0f, -L * float(k), 0.0f);
+        r.tipWas = tip;
+        if (out && !launched) rodCast_ = 0;   // (a cast line does not survive a jump across the map)
+    }
+    while (r.n < want) {   // PAYING OUT: a new point off the reel, just below the tip
+        for (int k = r.n + 1; k >= 2; --k) r.p[k] = r.p[k - 1], r.q[k] = r.q[k - 1];
+        r.p[1] = (r.p[0] + r.p[2]) * 0.5f, r.q[1] = (r.q[0] + r.q[2]) * 0.5f;
+        ++r.n;
+    }
+    while (r.n > want) {   // REELED: the point nearest the tip goes onto the reel
+        for (int k = 1; k < r.n; ++k) r.p[k] = r.p[k + 1], r.q[k] = r.q[k + 1];
+        --r.n;
+    }
+    const int N = r.n;
+    float seg = out ? std::max(L * 0.25f, rodLineM_ / float(N)) : L;
+
+    // THE WIND, the grass's: the prevailing wind by the gust where you stand ([L]'s wind box off: still air)
+    Vec3 wind(0.0f, 0.0f, 0.0f);
+    if (opt_.swayOn && trees_.ok) {
+        const Vec3 pw = windField().prevailing();
+        const float gust = trees_.gustAt(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z));
+        wind = Vec3(pw.x, 0.0f, pw.z) * (0.35f + 1.3f * gust);
+        const float s = length(wind);
+        if (s > 12.0f) wind = wind * (12.0f / s);
+    }
+    const Vec3 across = normalize(cross(Vec3(0.0f, 1.0f, 0.0f), lengthSq(wind) > 1e-6f ? wind : Vec3(1, 0, 0)));
+    const float t = float(simMs_ * 0.001);
+    const float wspeed = length(wind);
+    static constexpr float kDrag = 1.2f;    // 1/s against the AIR: a 4 m/s wind (or a 4 m/s walk) leans it ~26 degrees
+    static constexpr float kCalm = 4.0f;    // 1/s against the TIP: a swing a turn starts settles in about a third of a second
+    static constexpr float kTailW = 0.25f;  // the bobber and the hook: four times a row of string, so the end hangs heavy
+    // ...and thrown, a free body: the line follows it, not it the line. 0.03 let 170 points of line (each weighing one)
+    // drag a full cast back from 17 m to 14 -- a line off a reel weighs next to nothing and runs out freely
+    static constexpr float kFlyW = 0.0005f;
+    static constexpr float kFlyLineDrag = 0.08f;   // (the line's own drag in the air while it pays out, of kDrag)
+    // ...AND NEVER OVER THE TOP: each stretch of string within kMaxBend of hanging straight -- a step up or a hop
+    // threw it over the tip (149 degrees measured on the scripted walk); a string swings out, it does not flip
+    static constexpr float kMaxBend = 70.0f * 3.14159265f / 180.0f;
+    const float idt = dt > 1e-4f ? 1.0f / dt : 0.0f;
+    const Vec3 tipV = (tip - r.tipWas) * idt;
+    const bool flying = out && !rodLanded_;
+    // THE LINE PULLS (user 2026-10-24: "instead of the text ... have the string line pull"): a fish biting or on the
+    // hook holds the end (it does not give to the line) and runs with it, taking line off the reel up to the cast's
+    // length -- the line always as long as the straight way to it, so it goes TAUT from the tip; reeling, the end
+    // comes in again (it gives as a weight does) and the reel wins
+    // ...EASED IN, NOT SNAPPED (user 2026-10-24: "when a fish seems to make contact, the line completely glitches out"):
+    // a cast line lies round the lake bed, metres longer than the straight way, and setting it to the straight way in
+    // one frame threw every point at once (and the bed stopped it falling through: see below); the tip and the float
+    // follow rodPullSm_ / rodDipSm_, the pull smoothed over ~1/8 s
+    rodPullSm_ += (rodPull_ - rodPullSm_) * (1.0f - std::exp(-8.0f * dt));
+    if (rodPull_ <= 0.0f && rodPullSm_ < 0.01f) rodPullSm_ = 0.0f;
+    const bool pulled = out && rodLanded_ && rodPullSm_ > 0.0f;
+    // ...AND REELING DRAWS IT TIGHT TOO (user 2026-10-24, a screenshot while reeling: the line dropped plumb from the
+    // tip to the water, a white pillar): a reel takes up a slack line, so while the reel turns the line is straightened
+    // as a pulling fish's is -- rodReelSm_ the reel, eased like the pull
+    rodReelSm_ += ((out && rodLanded_ && rodReelBtn_ ? 1.0f : 0.0f) - rodReelSm_) * (1.0f - std::exp(-8.0f * dt));
+    if (!(out && rodLanded_)) rodReelSm_ = 0.0f;
+    const float tautW = out && rodLanded_ ? std::max(rodPullSm_, rodReelSm_) : 0.0f;
+    const bool taut = tautW > 0.01f;
+    const float endW = flying ? kFlyW : pulled && !rodReelBtn_ ? 0.0f : (nTail > 0 ? kTailW : 1.0f);
+    // ...AND THE FISH DRAWS IT TIGHT, the line is never shortened under it: shortening a line that lay along the lake
+    // bed (the bed holding it) stretched it to three times its stretches and dragged the float in. The fish swims off
+    // with the float instead -- the slack lifts and straightens behind it -- and only a STRAIGHT line runs off the reel
+    // ...AND IT GOES TIGHT (user 2026-10-24: "the string on the fishing rod still doesnt pull tight when a fish has
+    // bitten"): the swim alone took seconds to lift metres of slack off the bed, so the slack is taken up at kRodTautMps
+    // -- never shorter than the straight way to the float, so the float is not dragged in -- and while it pulls the bed
+    // does not hold the line (no drag, no grip: see the water below) and the stretches get more passes to straighten
+    if (pulled && dt > 0.0f) {
+        if (!rodReelBtn_) {
+            Vec3 away(r.p[N].x - tip.x, 0.0f, r.p[N].z - tip.z);
+            const float al = length(away);
+            if (al > 1e-3f) {
+                const float run = rodPullSm_ * kRodFishRunMps * dt * (0.6f + 0.4f * std::sin(float(simMs_) * 0.0017f));
+                const Vec3 step = away * (run / al);
+                r.p[N] = r.p[N] + step, r.q[N] = r.q[N] + step;
+            }
+        }
+        const float straight = std::max(restLen, length(r.p[N] - tip));
+        if (rodLineM_ > straight) rodLineM_ = std::max(straight, rodLineM_ - kRodTautMps * rodPullSm_ * dt);   // the slack
+        else if (!rodReelBtn_) rodLineM_ = std::min(rodCastMaxM_, straight);   // ...or, tight, line run off the reel
+        seg = std::max(L * 0.25f, rodLineM_ / float(N));   // (this frame's stretches, not the length before)
+    }
+    if (launched) {   // THROWN: off the tip along the look, faster and higher by the draw
+        const Vec3 f = forward();
+        const Vec3 v = (f * (6.0f + 16.0f * rodCharge_) + Vec3(0.0f, 2.5f + 3.0f * rodCharge_, 0.0f)) * kRodThrowGain + tipV;
+        const float h0 = 1.0f / 120.0f;
+        r.q[N] = r.p[N] - v * h0;
+        for (int k = 1; k < N; ++k) r.q[k] = r.p[k] - v * (h0 * float(k) / float(N));
+    }
+    // A FIXED STEP, kRodStepS (user 2026-10-24: after a reel-in "the hanging line keeps swinging in a slow circle even
+    // with no wind"): the step was the frame's dt cut into 1..8 pieces -- 4 to 8 ms, a different length every frame --
+    // and Verlet carries the last step's motion into this one as if it were as long, so an uneven frame rate pumped any
+    // swing it was given: a line hung dead still until something moved it, then never settled. Whole steps of the one
+    // length now, the frame's remainder carried to the next (r.acc); a frame with none still moves the tip
+    r.acc += std::min(dt, 0.1f);
+    int steps = int(r.acc / kRodStepS);
+    if (steps > 12) steps = 12, r.acc = 0.0f;   // (a long stall: caught up, not replayed)
+    else r.acc -= float(steps) * kRodStepS;
+    if (steps == 0) r.p[0] = r.q[0] = tip;
+    if (steps > 0) {
+        const float h = kRodStepS;
+        const Vec3 tip0 = r.tipWas;
+        const int iters = taut ? 32 : out ? 12 : 6;
+        for (int s = 0; s < steps; ++s) {
+            r.p[0] = r.q[0] = tip0 + (tip - tip0) * (float(s + 1) / float(steps));
+            for (int k = 1; k <= N; ++k) {
+                const Vec3 v = (r.p[k] - r.q[k]) * (1.0f / h);
+                Vec3 a = g;
+                if (k == N && flying) {
+                    a = a - v * 0.15f;   // the bobber through the air
+                } else {
+                    // its own flutter, along and across the wind, lower down the more (a blade's tip moves the most)
+                    const float fk = float(k) / float(N);
+                    const float fl = (0.22f * std::sin(t * 2.3f + 0.7f * float(k)) + 0.12f * std::sin(t * 5.1f + 1.9f * float(k))) * fk;
+                    const Vec3 wk = wind * (1.0f + fl) + across * (wspeed * 0.25f * std::sin(t * 1.7f + 0.9f * float(k)) * fk);
+                    const float heavy = k == N && nTail > 0 ? kTailW : 1.0f;   // (the weight feels the air less)
+                    a = a + (wk - v) * (kDrag * heavy * (flying ? kFlyLineDrag : 1.0f));
+                    if (!out) a = a - (v - tipV) * kCalm;
+                }
+                const Vec3 nxt = r.p[k] + (r.p[k] - r.q[k]) + a * (h * h);
+                r.q[k] = r.p[k];
+                r.p[k] = nxt;
+            }
+            // ...PAID OUT AS IT FLIES, every step: the line as long as the bobber is far, up to what the draw allowed
+            // (the points follow next frame, a voxel every 10 cm)
+            if (flying) {
+                rodLineM_ = std::min(rodCastMaxM_, std::max(rodLineM_, length(r.p[N] - r.p[0]) + 0.05f));
+                seg = std::max(L * 0.25f, rodLineM_ / float(N));
+            }
+            for (int it = 0; it < iters; ++it)
+                for (int k = 0; k < N; ++k) {
+                    const Vec3 d = r.p[k + 1] - r.p[k];
+                    const float len = length(d);
+                    if (len < 1e-6f) continue;
+                    const Vec3 c = d * ((len - seg) / len);
+                    // by inverse mass: the tip holds, the end (the weight, or the thrown bobber) gives less
+                    const float wa = k == 0 ? 0.0f : 1.0f, wb = k + 1 == N ? endW : 1.0f;
+                    if (wa + wb <= 0.0f) continue;
+                    r.p[k] = r.p[k] + c * (wa / (wa + wb)), r.p[k + 1] = r.p[k + 1] - c * (wb / (wa + wb));
+                }
+            // NO FURTHER FROM THE TIP THAN ITS LINE: point k within k stretches of it -- what makes a reel PULL
+            for (int k = 1; k <= N; ++k) {
+                const Vec3 d = r.p[k] - r.p[0];
+                const float lim = seg * float(k), len = length(d);
+                if (len > lim && len > 1e-6f) r.p[k] = r.p[0] + d * (lim / len);
+            }
+            if (!out)
+                for (int k = 1; k <= N; ++k) {   // (the bend's limit, from the tip down)
+                    const Vec3 d = r.p[k] - r.p[k - 1];
+                    if (-d.y >= seg * std::cos(kMaxBend)) continue;
+                    const float hl = std::sqrt(d.x * d.x + d.z * d.z);
+                    const float ux = hl > 1e-6f ? d.x / hl : 0.0f, uz = hl > 1e-6f ? d.z / hl : 0.0f;
+                    const float o = seg * std::sin(kMaxBend);
+                    r.p[k] = r.p[k - 1] + Vec3(ux * o, -seg * std::cos(kMaxBend), uz * o);
+                }
+        }
+        // ON THE GROUND OR ON THE WATER, once a frame: the line lies on what it meets, the bobber floats (its red top
+        // out of the water, the white and the hook under) or lies where it came down
+        if (out) {
+            for (int k = 1; k <= N; ++k) {
+                bool wet = false;
+                float sy = surfaceL(r.p[k], &wet) + (k == N && wet ? 0.1f : 0.0f);
+                // ...THE LINE SINKS (user 2026-10-24: "have the string from the pole sink into the water"): in the water every
+                // point but the bobber goes on down -- the water slowing it (half its speed gone a frame) -- to the bed under
+                // it (topAt: the solid top, the lake's bed); the bobber still floats and the line hangs from it into the depth
+                if (wet && k < N) {
+                    if (r.p[k].y < sy) {
+                        if (!taut) r.q[k] = r.q[k] + (r.p[k] - r.q[k]) * 0.5f;   // (the water's drag: it sinks slowly)
+                        sy = clip_.topAt(r.p[k].x + O.x, r.p[k].z + O.z) - O.y;
+                    } else {
+                        continue;   // (still in the air over the water)
+                    }
+                }
+                if (r.p[k].y >= sy) continue;
+                r.p[k].y = sy;
+                if (!taut || !wet) {   // (it drags: the water and the ground hold it -- not a line a fish has tight in
+                                         //  the water; on the bank it does, or a reeled fish whips over the tip)
+                    r.q[k].x += (r.p[k].x - r.q[k].x) * 0.35f;
+                    r.q[k].z += (r.p[k].z - r.q[k].z) * 0.35f;
+                }
+                r.q[k].y = sy;
+                if (k == N && !rodLanded_) {
+                    rodLanded_ = true, rodWet_ = wet;
+                    std::printf("v2: fishing rod: the bobber %s %.1f m out%c", wet ? "is floating" : "came down",
+                                length(Vec3(r.p[N].x - tip.x, 0.0f, r.p[N].z - tip.z)), 10);
+                }
+            }
+            if (rodLanded_ && rodWet_) {   // a float bobs
+                bool wet = false;
+                const float sy = surfaceL(r.p[N], &wet);
+                // (...and a fish at it pulls it down: rodDip_, tickRodFish's -- the bob stills while it does)
+                rodDipSm_ += (rodDip_ - rodDipSm_) * (1.0f - std::exp(-10.0f * dt));
+                // (q as well: set alone, the float's height was a fall speed to the next step -- it dropped every
+                // frame, pulled the line's last stretch down to the bed with it, and was set back up: a flicker)
+                // ...BUT A REEL LIFTS IT OFF (the screenshot above): reeling, the water holds the float UP, never down
+                const float fy = sy + 0.1f - rodDipSm_ + 0.015f * std::sin(t * 2.6f) * (rodDip_ > 0.0f ? 0.0f : 1.0f);
+                if (wet) r.p[N].y = r.q[N].y = rodReelBtn_ && rodFish_ != 3 ? std::max(r.p[N].y, fy) : fy;
+            }
+        }
+    }
+    // ...TIGHT, SAID OUTRIGHT: a line of two hundred stretches only has to be 5% long to sag two metres, and the solver
+    // never gets 200 points under gravity that close -- so while a fish pulls, every point is eased onto the straight
+    // way from the tip to the float (a shallow 1% belly), by the pull, its speed going with it (no whip on release)
+    if (out && taut && dt > 0.0f) {
+        const float w = (1.0f - std::exp(-12.0f * dt)) * std::min(1.0f, tautW);
+        const Vec3 a = r.p[0], b = r.p[N];
+        const float D = length(b - a);
+        for (int k = 1; k < N; ++k) {
+            const float u = float(k) / float(N);
+            const Vec3 tgt = a + (b - a) * u + Vec3(0.0f, -0.04f * D * u * (1.0f - u), 0.0f);
+            Vec3 np = r.p[k] + (tgt - r.p[k]) * w;
+            np.y = std::max(np.y, clip_.topAt(np.x + O.x, np.z + O.z) - O.y);   // (over a rise, not through it)
+            r.q[k] = np - (r.p[k] - r.q[k]) * (1.0f - w);
+            r.p[k] = np;
+        }
+    }
+    // V2_ROD_TRACE=1 (a MEASURING switch): every frame for 4 s after a reel-in -- dt, the steps, the end against the tip
+    if (static const bool kTrace = std::getenv("V2_ROD_TRACE") != nullptr; kTrace) {
+        static double reelAt = -1e18;
+        if (rodReeledIn_) reelAt = simMs_;
+        if (simMs_ - reelAt < 4000.0) {
+            const Vec3 e = r.p[N] - r.p[0], eq = r.q[N] - r.p[0];
+            std::printf("[trace] %.0f ms dt %.4f steps %d N %d out %d  end (%.4f %.4f %.4f) q (%.4f %.4f %.4f) tipV %.3f%c",
+                        simMs_ - reelAt, dt, steps, N, int(out), e.x, e.y, e.z, eq.x, eq.y, eq.z, length(tipV), 10);
+        }
+    }
+    r.tipWas = tip;
+    tickRodFish(dt, r.p[N] + O);
+
+    // -- DRAWN ---------------------------------------------------------------------------------------------------------
+    int used = 0;
+    const Vec3 endNow = r.p[N] + O;   // (in the world, as everything drawn)
+    if (!out) {   // hanging: the rod's own transform, moved; the held trace in first person
+        const Vec3 endRest = toW(rodLineX_, rodRowY_[size_t(nS - 1)], rodLineZ_);   // the last string row's foot, at rest
+        for (int j = 0; j < nRows; ++j) {
+            const Vec3 rest = toW(rodLineX_, rodRowY_[size_t(j)] + 0.5f, rodLineZ_);
+            const Vec3 d = j < nS ? (r.p[j] + r.p[j + 1]) * 0.5f + O - rest : endNow - endRest;
+            world_.setLinePieceInstance(used++, rodRows_[size_t(j)], x.m, x.tx + d.x, x.ty + d.y, x.tz + d.z, true,
+                                        inWorld);
+        }
+    } else {   // cast: upright voxels in the world, the string's five creams over and over down the line
+        const float V = VOXEL_M;
+        const float M[9] = {V, 0, 0, 0, V, 0, 0, 0, V};
+        int vox = 0;   // (the creams in order down the whole line, not restarting at each point)
+        for (int j = 0; j < N && used < kLinePieceInstances - nTail; ++j) {
+            const Vec3 a = r.p[j] + O, b = r.p[j + 1] + O;
+            const int cnt = std::max(1, int(std::lround(length(b - a) / L)));   // a voxel every row's length of it
+            for (int i = 0; i < cnt && used < kLinePieceInstances - nTail; ++i, ++vox) {
+                const int row = vox % nS;
+                const Vec3 c = a + (b - a) * ((float(i) + 0.5f) / float(cnt));
+                const Vec3 lc(rodLineX_, rodRowY_[size_t(row)] + 0.5f, rodLineZ_);
+                world_.setLinePieceInstance(used++, rodRows_[size_t(row)], M, c.x - V * lc.x, c.y - V * lc.y,
+                                            c.z - V * lc.z, true, true);
+            }
+        }
+        // the bobber and the hook, one piece under the line's end: its top at the end
+        const Vec3 foot(rodLineX_, rodRowY_[size_t(nS - 1)], rodLineZ_);
+        for (int j = nS; j < nRows; ++j)
+            world_.setLinePieceInstance(used++, rodRows_[size_t(j)], M, endNow.x - V * foot.x, endNow.y - V * foot.y,
+                                        endNow.z - V * foot.z, true, true);
+    }
+    for (int i = used; i < rodPiecesWas_; ++i) world_.setLinePieceInstance(i, -1, nullptr, 0.0f, 0.0f, 0.0f, false, false);
+    world_.flushLinePieces(std::max(used, rodPiecesWas_));
+    rodPiecesWas_ = used;
+    rodLineWas_ = true;
+    // V2_ROD_PROBE=1: the line's end against the tip (m, world), the tip's speed, the wind, the bend, the cast, each second
+    static const bool kProbe = std::getenv("V2_ROD_PROBE") != nullptr;
+    static double lastProbe = -1e9;
+    static float tipMaxV = 0.0f;   // (the tip's fastest over the second, not just the probe's own frame)
+    tipMaxV = std::max(tipMaxV, length(tipV));
+    if (kProbe && simMs_ - lastProbe >= 1000.0) {
+        lastProbe = simMs_;
+        std::printf("[rod] tip at (%.4f %.4f %.4f), its fastest this second %.3f m/s%c", tipW.x, tipW.y, tipW.z, tipMaxV, 10);
+        tipMaxV = 0.0f;
+        const Vec3 hk = r.p[N] - r.p[0];
+        if (out) {   // ...and the line's shape: points under the ground (or the bed), its worst stretch, its lowest point
+            int under = 0;
+            float worst = 0.0f, low = 1e30f, sag = 0.0f;
+            int worstK = 0;
+            const Vec3 sAx = r.p[N] - r.p[0];
+            const float sAl2 = std::max(1e-6f, lengthSq(sAx));
+            for (int k = 1; k <= N; ++k) {
+                if (r.p[k].y < clip_.topAt(r.p[k].x + O.x, r.p[k].z + O.z) - O.y - 0.05f) ++under;
+                const float st = length(r.p[k] - r.p[k - 1]) / std::max(1e-4f, seg);
+                const Vec3 rel = r.p[k] - r.p[0];
+                sag = std::max(sag, length(rel - sAx * (dot(rel, sAx) / sAl2)));   // (off the tip-to-float line)
+                if (st > worst) worst = st, worstK = k;
+                low = std::min(low, r.p[k].y - r.p[0].y);
+            }
+            const Vec3 wa = r.p[worstK - 1] - r.p[0], wb = r.p[worstK] - r.p[0];
+            std::printf("[rod] line: %d of %d points under the ground, worst stretch x%.2f at %d (%.2f %.2f %.2f)-(%.2f %.2f %.2f),"
+                        " lowest %.2f m under the tip, sag %.2f m, pull %.2f dip %.2f fish %d%c", under, N, worst, worstK, wa.x,
+                        wa.y, wa.z, wb.x, wb.y, wb.z, -low, sag, rodPullSm_, rodDipSm_, rodFish_, 10);
+        }
+        std::printf("[rod] %s end-tip (%.3f %.3f %.3f) tip speed %.2f m/s wind %.2f m/s, bend %.1f deg | cast %d line %.1f m"
+                    " (%d pts) %s%s\n",
+                    inWorld ? "fist" : "eye", hk.x, hk.y, hk.z, length(tipV), wspeed,
+                    std::acos(clampf(dot(normalize(hk), normalize(g)), -1.0f, 1.0f)) * 57.2958f, rodCast_, rodLineM_, N,
+                    rodLanded_ ? "landed" : "", rodWet_ ? " wet" : "");
+    }
+}
+
+// the ground's top under a local point, or a lake's surface over it when there is one -- whichever is higher
+float ForestApp::surfaceAt(float x, float z, bool *wet) const {
+    if (wet) *wet = false;
+    if (!clip_.ok) return -1e30f;
+    float y = clip_.topAt(x, z);
+    const int lt = clip_.lakeTopVox(int(std::floor(x / ClipGround::kCell0)), int(std::floor(z / ClipGround::kCell0)));
+    if (lt != ClipGround::kNoLake && clip_.showWater) {
+        const float wy = clip_.datumY + float(lt + 1) * ClipGround::kCell0;
+        if (wy > y) {
+            y = wy;
+            if (wet) *wet = true;
+        }
+    }
+    return y;
+}
+
+// CATCHING (see rodFish_), once a frame after the rope has moved: `bobber` is the line's end, where the float is
+void ForestApp::tickRodFish(float dt, const Vec3 &bobber) {
+    auto rnd = [&]() {
+        rodRng_ = rodRng_ * 1664525u + 1013904223u;
+        return float(rodRng_ >> 8) * (1.0f / 16777216.0f);
+    };
+    const bool floating = rodCast_ == 2 && rodLanded_ && rodWet_ && lakeShown_;
+    if (rodCast_ != 2 || rodFish_ == 5) {   // the line is in: a hooked fish LANDED if reeled all the way, else lost
+        const bool reeled = rodReeledIn_;
+        rodReeledIn_ = false;
+        if (rodFish_ == 4 && reeled) {
+            // ON THE LINE, WHOLE (user 2026-10-24: "keep the fish in tact when reeling it" + "3 seconds after it has
+            // been completely reeled in, have the player absorb it"): it hangs from the hook kRodLandedS, then is taken
+            rodFish_ = 5, rodFishS_ = kRodLandedS;
+            std::printf("v2: fishing rod: landed -- the fish hangs on the line%c", 10);
+            std::fflush(stdout);
+        }
+        if (rodFish_ == 5) {
+            lake_.setLure(bobber + Vec3(0.0f, -0.1f, 0.0f), true);   // (under the hook, as the line hangs)
+            if ((rodFishS_ -= dt) <= 0.0f || rodCast_ != 0) rodLandFish();   // (a new cast takes it at once)
+            return;
+        }
+        if (rodFish_ != 0) rodFishLost("the line came in");
+        rodFishS_ = 0.0f;
+        return;
+    }
+    rodReeledIn_ = false;
+    if (!floating) {   // (in the air, or on the ground: nothing to bite -- but a hooked fish rides the line to the bank)
+        if (rodFish_ == 4) lake_.setLure(bobber + Vec3(0.0f, 0.3f, 0.0f), true);
+        else if (rodFish_ != 0) rodFishLost("the float left the water");
+        if (rodFish_ == 0) rodFishS_ = 3.0f + 7.0f * rnd();   // (the wait starts again on the water)
+        return;
+    }
+    const float t = float(simMs_ * 0.001);
+    rodDip_ = rodPull_ = 0.0f;
+    switch (rodFish_) {
+        case 0:   // WAITING for one to notice it
+            if ((rodFishS_ -= dt) > 0.0f) break;
+            rodFishIdx_ = lake_.lureFish(bobber, kRodLureM);
+            if (rodFishIdx_ < 0) {
+                rodFishS_ = 4.0f;   // (none near: look again in a while)
+                static const bool kSay = std::getenv("V2_FISH_TEST") != nullptr;
+                if (kSay) {
+                    Vec3 at{0, 0, 0};
+                    float d = -1.0f;
+                    lake_.nearestFish(bobber, -1, &at, &d);
+                    std::printf("[fish] none within %.0f m of the float -- the nearest %.0f m off%c", kRodLureM, d, 10);
+                    std::fflush(stdout);
+                }
+                break;
+            }
+            rodFish_ = 1, rodFishS_ = 25.0f;   // ...and it has this long to get there
+            std::printf("v2: fishing rod: a fish is coming to the float%c", 10);
+            std::fflush(stdout);
+            break;
+        case 1:   // COMING: it swims to the float; reeling scares it
+            lake_.setLure(bobber, false);
+            if (rodReelBtn_) { rodFishLost("reeled before it bit"); break; }
+            if (lake_.lureDist() < 0.0f || (rodFishS_ -= dt) <= 0.0f) { rodFishLost("it never came"); break; }
+            if (lake_.lureDist() < 0.5f) rodFish_ = 2, rodFishS_ = 1.0f + 2.5f * rnd();
+            break;
+        case 2:   // NIBBLING: the float twitches, then the bite
+            lake_.setLure(bobber, false);
+            if (rodReelBtn_) { rodFishLost("reeled before it bit"); break; }
+            rodDip_ = 0.05f * std::pow(std::max(0.0f, std::sin(t * 7.0f)), 6.0f);
+            if ((rodFishS_ -= dt) <= 0.0f) {
+                rodFish_ = 3, rodFishS_ = kRodBiteS;
+                particles_.splash(bobber, simMs_);
+                std::printf("v2: fishing rod: a bite%c", 10);
+                std::fflush(stdout);
+            }
+            break;
+        case 3:   // THE BITE: the float under -- hook it now or it is gone
+            lake_.setLure(bobber, false);
+            rodDip_ = 0.3f, rodPull_ = 1.0f;   // (the line goes taut and the tip dips: the bite, seen)
+            if (rodReelBtn_) {
+                rodFish_ = 4;
+                particles_.splash(bobber, simMs_);
+                std::printf("v2: fishing rod: hooked%c", 10);
+                std::fflush(stdout);
+            } else if ((rodFishS_ -= dt) <= 0.0f) {
+                rodFishLost("too slow -- it got away");
+            }
+            break;
+        case 4:   // HOOKED: under the float, thrashing, wherever the line takes it
+            rodDip_ = 0.15f + 0.08f * std::sin(t * 13.0f);
+            rodPull_ = 0.6f + 0.4f * std::max(0.0f, std::sin(t * 2.1f));   // (it fights in runs)
+            lake_.setLure(bobber, true);
+            if (lake_.lureDist() < 0.0f) rodFishLost("it is gone");
+            break;
+    }
+}
+
+// THE CATCH TAKEN (see rodFish_ 5): the fish comes off the hook WHOLE (user 2026-10-24: "dont break it up into meat
+// peices, keep it in its fish form") -- one body in its own colours, absorbed at once (Debris::absorbNow), as the meat is
+void ForestApp::rodLandFish() {
+    const int slot = kButterflySlots + kBirdSlots + rodFishIdx_;
+    const int species = lake_.lureSpecies();
+    const LifeKind kind = lifeKindAt(slot);
+    static const char *const kFirstSix[6] = {"salmon", "bass", "koi", "minnow", "catfish", "bluegill"};
+    const char *name = kind.name && std::strcmp(kind.name, "fish") == 0 && species >= 0 && species < 6
+                           ? kFirstSix[species]
+                           : kind.name ? kind.name : "fish";
+    v2::crumbAction("landing the %s on the rod", name);
+    const int pieces = kind.alive() && rodFishIdx_ >= 0 ? world_.shatterFlyer(physics_, slot, pos_, simMs_, kDebrisSoft, /*whole=*/true) : 0;
+    if (rodFishIdx_ >= 0) killLifeAt(slot), lifeHits_.clear(slot);
+    toolSfx_.pickedUp();
+    std::printf("v2: fishing rod: CAUGHT a %s -- whole, absorbed (%d body)%c", name, pieces, 10);
+    std::fflush(stdout);
+    rodFish_ = 0, rodFishIdx_ = -1, rodDip_ = rodPull_ = 0.0f, rodFishS_ = 0.0f;
+}
+
+void ForestApp::rodFishLost(const char *why) {
+    lake_.freeLure();
+    std::printf("v2: fishing rod: no fish -- %s%c", why, 10);
+    std::fflush(stdout);
+    rodFish_ = 0, rodFishIdx_ = -1, rodDip_ = rodPull_ = 0.0f;
+    rodFishS_ = 4.0f + 6.0f * float((rodRng_ >> 8) & 1023u) / 1023.0f;
+}
+
+// THE SPEAR THROWN (see spearCockS_): from the hand's own place carried out along the view, aimed at the crosshair far
+// off (loose's rule), at the web game's SPEAR_V -- 0.62 of the arrow -- by the wind-up; it leaves the hand
+bool ForestApp::throwSpear(float windup) {
+    if (spearTool_ < 0 || !held_.carrying() || held_.selected() != spearTool_ || !arrows_.ready()) return false;
+    const Tool &t = held_.tool(spearTool_);
+    if (t.models.empty()) return false;
+    const float wk = clampf(windup, 0.0f, 1.0f);
+    const Vec3 dir = forward();
+    const Vec3 ho = lastHeld_.cam;
+    const float carry = kArrowLaunchM / maxf(0.02f, ho.z);
+    const Vec3 from = pos_ + camRight() * (ho.x * carry) + camUp() * (ho.y * carry) + dir * kArrowLaunchM;
+    Vec3 v = (pos_ + dir * kArrowAimM) - from;
+    const float speed = kArrowSpeed * 0.62f * (0.55f + 0.45f * wk);
+    v = v * (speed / sqrtf(maxf(1e-8f, lengthSq(v))));
+    v.y += kArrowUp * wk;
+    // point blank: what stands between the eye and the launch point takes it (loose's rule) -- and the spear stays
+    if (const int hit = arrowKill(pos_, from, false, 1); hit != -1) {
+        std::printf("v2: spear -- point blank, %s%c", hit == -2 ? "a kill" : "a hit", 10);
+        return true;
+    }
+    arrows_.launchSpear(from, v, t.models[0], t.sx, t.sy, t.sz);
+    held_.consumeSelected();   // ...out of the hand: it is picked up where it lands
+    toolSfx_.loosed();   // (the bow's whoosh: something left the hand)
+    std::printf("v2: spear thrown -- wind-up %.0f%%, %.1f m/s%c", wk * 100.0f, speed, 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// THE STONE TOOLS FROM DISK AGAIN (see stoneVoxStamp_): once a second, every kit tool read from a stone_tools .vox
+// (the axe, pick, shovel, hoe, rod, spear -- not the bow's strip) whose file time moved is read again and its model
+// rebuilt in place (World::replaceHeldVox, as the pencil's swap does) -- the rod's pole and line rows with it. The
+// first look records the times and reads nothing.
+void ForestApp::reloadStoneTools() {
+    if (simMs_ - stoneVoxCheckMs_ < 1000.0) return;
+    stoneVoxCheckMs_ = simMs_;
+    if (stoneVoxStamp_.size() < size_t(held_.count())) stoneVoxStamp_.resize(size_t(held_.count()), -1);
+    for (int i = 0; i < held_.count(); ++i) {
+        const Tool &t = held_.tool(i);
+        if (t.models.empty() || t.bow || t.food || t.path.find("stone_tools/") == std::string::npos ||
+            t.path.size() < 4 || t.path.compare(t.path.size() - 4, 4, ".vox") != 0)
+            continue;
+        std::error_code ec;
+        const auto ft = std::filesystem::last_write_time(std::filesystem::path(t.path), ec);
+        if (ec) continue;
+        const long long stamp = (long long)ft.time_since_epoch().count();
+        long long &was = stoneVoxStamp_[size_t(i)];
+        if (was == stamp) continue;
+        const bool first = was == -1;
+        was = stamp;
+        if (first) continue;
+        VoxModel vm;
+        std::string err;
+        int sx = 0, sy = 0, sz = 0;
+        const bool read = voxLoadRef(t.path, &vm, &err);
+        if (read && i == rodTool_) mirrorRodY(vm);   // (the reel on the left -- see mirrorRodY)
+        if (!read || !world_.replaceHeldVox(t.models[0], vm, t.path, &sx, &sy, &sz)) {
+            std::printf("v2: %s: %s changed but did not read again (%s)\n", t.name, t.path.c_str(), err.c_str());
+            continue;
+        }
+        const char *name = t.name;
+        held_.reshape(i, name, sx, sy, sz);
+        if (i == rodTool_) {
+            RodSplit rs;
+            bool ok = splitRod(vm, &rs) && rodPole_ >= 0 && rs.rows.size() == rodRows_.size();
+            ok = ok && world_.replaceHeldVox(rodPole_, rs.pole, "fishing rod pole", &sx, &sy, &sz);
+            for (size_t j = 0; ok && j < rs.rows.size(); ++j)
+                ok = world_.replaceHeldVox(rodRows_[j], rs.rows[j], "fishing rod line", &sx, &sy, &sz);
+            if (ok) {
+                rodRowY_ = rs.rowY;
+                rodLineX_ = rs.lineX, rodLineZ_ = rs.lineZ;
+                rodStringN_ = rs.stringN;
+                rodRope_.on = false;   // (hung again)
+                held_.setGrip(rodTool_, float(vm.sx) - 1.5f, float(rs.poleZ) + 0.5f, float(rs.poleY) + 0.5f);
+                // ...and the crank's frames again (see rodPoleFrames_)
+                std::vector<VoxModel> frames;
+                if (voxLoadShapeFrames(t.path, &frames, &err))
+                    for (size_t f = 1; f < frames.size() && f < rodPoleFrames_.size(); ++f) {
+                        RodSplit fs;
+                        mirrorRodY(frames[f]);
+                        if (splitRod(frames[f], &fs))
+                            world_.replaceHeldVox(rodPoleFrames_[f], fs.pole, "fishing rod pole", &sx, &sy, &sz);
+                    }
+            } else {
+                std::printf("v2: fishing rod: its line's rows changed in number -- relaunch for the new line%c", 10);
+            }
+        } else {
+            Tool g;
+            HeldItem::measureGrip(g, vm);
+            held_.setGrip(i, g.gripX, -1.0f, g.gripZ);
+        }
+        std::printf("v2: %s read again from %s (%d x %d x %d)\n", name, t.path.c_str(), sx, sy, sz);
+        std::fflush(stdout);
+    }
 }
 
 // THE BIT COUNT AS IT READS (user 2026-10-12: "each voxel will be represented as a bit. once a 1000 bits have been
@@ -2945,6 +3792,10 @@ struct Craftable {
     const char *label;
     int kind[3];
     uint64_t bits[3];
+    // THE SHOWCASE'S ROW (user 2026-10-25: "add another row on top of the current row ... add steak, bread, seeds, and
+    // the campfire to the top row"): 0 the tools and weapons, dead ahead; 1 the food, the seeds and the fire, over them;
+    // -1 (and -2) the rows under the tools, for what comes later -- SHIFT + the wheel goes up and down them (cycleCraftRow)
+    int row = 0;
 };
 static const Craftable kCraftables[] = {
     // (user 2026-10-12: "make the steak cost 1 kb. make the stone tools/weapons cost 1 mb" -- a weapon 1 mb in all,
@@ -2960,23 +3811,28 @@ static const Craftable kCraftables[] = {
     {"stone axe", "stone axe", {kVkStone, kVkWood, -1}, {250u, 25000u, 0u}},
     {"stone shovel", "stone shovel", {kVkStone, kVkWood, -1}, {250u, 25000u, 0u}},
     {"stone hoe", "stone hoe", {kVkStone, kVkWood, -1}, {250u, 25000u, 0u}},
+    // the spear with them, at their price (user 2026-10-24: "add the spear to the stone tools lineup in the e crafting
+    // menu. make it cost the same as the rest of the tools")
+    {"stone spear", "stone spear", {kVkStone, kVkWood, -1}, {250u, 25000u, 0u}},
     // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12) -> the string 500 bits, the wood kept at 1 kb (user
     // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
+    // the fishing rod at the bow's price (user 2026-10-24: "make the fishing rod cost as much as the bow")
+    {"fishing rod", "fishing rod", {kVkWood, kVkString, -1}, {25000u, 250u, 0u}},
     {"bow", "bow", {kVkWood, kVkString, -1}, {25000u, 250u, 0u}},   // 25 kb of wood (user 2026-10-21: every 50 kb of wood -> 25 kb; was 50 kb, user 2026-10-18); 250 string bits (user 2026-10-19: "make the string cost 250 string bits")
-    {"steak", "steak", {kVkMeat, -1, -1}, {500u, 0u, 0u}},   // 500 bits of meat (user 2026-10-18: "make steak cost 500 bits not 1000")
+    {"steak", "steak", {kVkMeat, -1, -1}, {500u, 0u, 0u}, 1},   // 500 bits of meat (user 2026-10-18: "make steak cost 500 bits not 1000")
     // BREAD, OF WHEAT VOXELS (user 2026-10-17: "wheat voxels can be turned into bread on the e menu") -- 500 of them (user
     // 2026-10-17: "make the bread cost 500 bits"; was 200): a plant crumbles into ~80-90, so about two beds of three a loaf
-    {"bread", "bread", {kVkWheat, -1, -1}, {500u, 0u, 0u}},
+    {"bread", "bread", {kVkWheat, -1, -1}, {500u, 0u, 0u}, 1},
     // THE SEEDS (user 2026-10-14: "implement the foilage voxel next to the other voxels when pressing e. add the seed.vox
     // ... make it cost 1 kb") -- the held seeds (game/assets/decoration/seeds.vox), 1 kb of the leaves' bits: the cost
     // bar shows the foliage voxel as it shows the wood's and the stone's
     // ...OF WHEAT VOXELS NOW (user 2026-10-17: "remove the foilage voxel to create seeds. wheat voxels will be used to
     // create more seeds") -- 100 of them (a plant crumbles into ~80-90); was 10 kb of foliage
-    {"seeds", "seeds", {kVkWheat, -1, -1}, {100u, 0u, 0u}},
+    {"seeds", "seeds", {kVkWheat, -1, -1}, {100u, 0u, 0u}, 1},
     // THE CAMPFIRE (user 2026-10-13: "put the campfire in the e menu. make it cost 1 mb of wood voxels") -- the user's
     // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
     // 250 kb (user 2026-10-19: "make the campfire costs 250kb of wood"; was 500 kb, user 2026-10-14)
-    {"campfire", "campfire", {kVkWood, -1, -1}, {250000u, 0u, 0u}},
+    {"campfire", "campfire", {kVkWood, -1, -1}, {250000u, 0u, 0u}, 1},
 };
 static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
 
@@ -3079,12 +3935,56 @@ static bool craftAffordable(const World &w, const Craftable &c, bool free = fals
     return true;
 }
 
+// THE ROWS (user 2026-10-25): Craftable.row, 0 the tools dead ahead, +1 over them, -1 under them ("the future bottom
+// section") -- any row from kCraftRowLo to kCraftRowHi that has an item. Each row's items in kCraftables order (those
+// with a model), the one each row last had in the middle, and the rows' slide -- the vertical twin of craftItemSlide_
+// (in rows: +1 the row now in the middle was one row up a moment ago)
+static constexpr int kCraftRowLo = -2, kCraftRowHi = 2;
+static int gCraftRowPick[kCraftRowHi - kCraftRowLo + 1] = {-1, -1, -1, -1, -1};
+static int &craftRowPick(int row) { return gCraftRowPick[row - kCraftRowLo]; }
+static float gCraftRowSlide = 0.0f;
+
+template <class Show>
+static std::vector<int> craftRowItems(const std::vector<Show> &show, int row) {
+    std::vector<int> out;
+    for (int c = 0; c < kCraftableN && c < int(show.size()); ++c)
+        if (kCraftables[c].row == row && show[size_t(c)].model >= 0) out.push_back(c);
+    return out;
+}
+
+// THE NEXT ROW UP (dir +1) OR DOWN (-1) THAT HAS ITEMS -- SHIFT + WHEEL (user 2026-10-25: "when the player presses shift
+// + scroll to scroll to the top section of the crafting menu. as well as the future bottom section"): up the wheel goes
+// up, and it stops at the top and the bottom (`wrap` false); RIGHT CLICK goes round them all (`wrap` true). The row comes
+// back with the item it had in the middle.
+void ForestApp::cycleCraftRow(int dir, bool wrap) {
+    if (craftShow_.empty() || craftItem_ < 0 || craftItem_ >= kCraftableN || dir == 0) return;
+    const int from = kCraftables[craftItem_].row, span = kCraftRowHi - kCraftRowLo + 1;
+    for (int step = 1; step < span; ++step) {
+        int to = from + dir * step;
+        if (to < kCraftRowLo || to > kCraftRowHi) {
+            if (!wrap) return;   // (the top or the bottom: nothing past it)
+            to = ((to - kCraftRowLo) % span + span) % span + kCraftRowLo;
+        }
+        const std::vector<int> items = craftRowItems(craftShow_, to);
+        if (items.empty()) continue;
+        craftRowPick(from) = craftItem_;
+        const int keep = craftRowPick(to);
+        craftItem_ = std::find(items.begin(), items.end(), keep) != items.end() ? keep : items.front();
+        gCraftRowSlide = float(to - from) * (fabsf(gCraftRowSlide) < 0.15f ? 1.0f : 0.25f);
+        craftItemSlide_ = 0.0f;
+        craftDenyMs_ = -1e9;
+        toolSfx_.uiHover();
+        return;
+    }
+}
+
 void ForestApp::cycleCraftItem(int dir) {
     if (craftShow_.empty()) return;
     const int n = int(craftShow_.size());
-    for (int step = 1; step <= n; ++step) {   // the next one there is a model for
+    const int row = craftItem_ >= 0 && craftItem_ < kCraftableN ? kCraftables[craftItem_].row : 0;
+    for (int step = 1; step <= n; ++step) {   // the next one there is a model for, in this row
         const int k = ((craftItem_ + dir * step) % n + n) % n;
-        if (craftShow_[size_t(k)].model < 0) continue;
+        if (craftShow_[size_t(k)].model < 0 || k >= kCraftableN || kCraftables[k].row != row) continue;
         if (k != craftItem_) {
             toolSfx_.uiHover();
             // A STEP FROM REST SLIDES IN FROM A WHOLE STEP OVER; ONE WHILE IT IS STILL SLIDING ONLY NUDGES IT (user
@@ -3248,65 +4148,124 @@ void ForestApp::tickCraft(float dt) {
     // bottom row rotate slowly as well, like the tools")
     const float spin = kCraftSpinRad * craftClock_;
     world_.publishCraftVoxels(kind, at, R * cosf(spin) + F * sinf(spin), U, F * cosf(spin) - R * sinf(spin));
-    // -- THE ITEM: dead ahead, as far out as its size wants (a voxel is 10 cm whatever: a rifle stands further off
-    //    than a pick), bobbing, turning slowly about the view's up, sliding in from the side the wheel turned
+    // -- THE ITEMS: TWO ROWS OF THREE (user 2026-10-25: "have 3 items total on display instead of 1. one item on either
+    //    side of the main item. make the items 50% transparent on either side. make the main item in front of the
+    //    player 100% solid" + "add another row on top of the current row" -- the tools dead ahead, the food, the seeds
+    //    and the fire over them). The main item dead ahead, its row's neighbours either side and the other row's three
+    //    above or below it at kCraftSideFade (V6Instance::fade); each bobbing, turning slowly about the view's up, the
+    //    row sliding in from the side the wheel turned and the rows from the one the right click left. Each in one of
+    //    the old grid's nine cells, an item kept on its cell while it stays in view (a cell that changes hands has a
+    //    frame of wrong motion -- the ghost the grid's middle cell once had)
     craftItemSlide_ *= expf(-9.0f * dt);
     if (fabsf(craftItemSlide_) < 0.002f) craftItemSlide_ = 0.0f;
+    gCraftRowSlide *= expf(-9.0f * dt);
+    if (fabsf(gCraftRowSlide) < 0.002f) gCraftRowSlide = 0.0f;
     Vec3 itemTop = pos_ + craftFlat_ * 3.0f;
+    // EVERY ITEM AT ONE DISTANCE (user 2026-10-12: "make sure all items are the same distance from the player in the
+    // crafting menu") -- 3.75 m (user 2026-10-25: "move the crafting menu items 25% further away from the player"; was 3)
+    constexpr float reach = 3.75f;
+    constexpr float kCraftItemPitchM = 1.45f;   // across: the widest item (the rod, 1.1 m) turning clear of the next
+    constexpr float kCraftRowPitchM = 1.6f;     // up: the tallest (1.1 m) and the main item's name over it
+    constexpr float kCraftSideFade = 0.5f;      // "50% transparent"
+    static int cellItem[kCraftSlots] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};   // what each cell drew last frame
+    int nowItem[kCraftSlots];
+    for (int k = 0; k < kCraftSlots; ++k) nowItem[k] = -1;
     if (has) {
-        const CraftShow &s = craftShow_[size_t(craftItem_)];
-        // EVERY ITEM AT ONE DISTANCE (user 2026-10-12: "make sure all items are the same distance from the player in
-        // the crafting menu") -- a rifle is simply bigger than a pick
-        constexpr float reach = 3.0f;
-        const Vec3 c = player_.eyePosition() + craftFlat_ * reach + craftRight_ * (craftItemSlide_ * 0.9f * reach) +
-                       up * (0.04f * reach * sinf(1.6f * craftClock_));
-        const float a = kCraftSpinRad * craftClock_;   // slowly round
-        Vec3 r = craftRight_ * cosf(a) + craftFlat_ * sinf(a);
-        Vec3 in = craftFlat_ * cosf(a) - craftRight_ * sinf(a);
-        Vec3 iu = up;
-        // THE STEAK LIES TILTED TOWARDS YOU, 45 degrees about the view's right, its top coming at you (user 2026-10-12:
-        // "can you also tilt the steak towards the player at a 45 degree angle"): the turned frame, turned again
-        if (std::string(cr->tool) == "steak") {
-            const float t = 0.78539816f, ct = cosf(t), st = sinf(t);
-            const Vec3 k = craftRight_;
-            const auto tilt = [&](const Vec3 &v) { return v * ct + cross(k, v) * st + k * (dot(k, v) * (1.0f - ct)); };
-            r = tilt(r), iu = tilt(iu), in = tilt(in);
+        struct Shown {
+            int item;
+            float x, y;
+            bool main;
+        };
+        Shown vis[kCraftSlots];
+        int nv = 0;
+        const int selRow = cr->row;
+        // (the row in the middle and the one over and under it: three rows of three is the nine cells)
+        for (int row = std::max(kCraftRowLo, selRow - 1); row <= std::min(kCraftRowHi, selRow + 1); ++row) {
+            const std::vector<int> items = craftRowItems(craftShow_, row);
+            const int n = int(items.size());
+            if (!n) continue;
+            const int mid = row == selRow ? craftItem_ : craftRowPick(row);
+            int p = int(std::find(items.begin(), items.end(), mid) - items.begin());
+            if (p >= n) p = 0;
+            const int lo = n >= 3 ? -1 : 0, hi = n >= 2 ? 1 : 0;   // (no item twice in a short row)
+            for (int o = lo; o <= hi && nv < kCraftSlots; ++o)
+                vis[nv++] = {items[size_t(((p + o) % n + n) % n)],
+                             (float(o) + (row == selRow ? craftItemSlide_ : 0.0f)) * kCraftItemPitchM,
+                             (float(row - selRow) + gCraftRowSlide) * kCraftRowPitchM, row == selRow && o == 0};
         }
-        gCraftItemAt = c;
-        // ...UNLESS THE LAST ONE MADE IS STILL FLYING IN (see gCraftAbsorb): that one is drawn in the slot instead
+        int cellOf[kCraftSlots];
+        bool used[kCraftSlots] = {};
+        for (int v = 0; v < nv; ++v) {
+            cellOf[v] = -1;
+            for (int k = 0; k < kCraftSlots; ++k)
+                if (!used[k] && cellItem[k] == vis[v].item) {
+                    cellOf[v] = k, used[k] = true;
+                    break;
+                }
+        }
+        for (int v = 0; v < nv; ++v)
+            for (int k = 0; k < kCraftSlots && cellOf[v] < 0; ++k)
+                if (!used[k]) cellOf[v] = k, used[k] = true;
+        const float a = kCraftSpinRad * craftClock_;   // slowly round
         const double fly = (simMs_ - gCraftAbsorb.t0) / kCraftAbsorbMs;
-        if (fly >= 0.0 && fly < 1.0 && gCraftAbsorb.item >= 0 && gCraftAbsorb.item < int(craftShow_.size()) &&
-            craftShow_[size_t(gCraftAbsorb.item)].model >= 0) {
-            const CraftShow &fs = craftShow_[size_t(gCraftAbsorb.item)];
-            const float u = float(fly), e = u * u;   // quickening
-            const Vec3 to = player_.eyePosition() - up * 0.45f;   // the chest
-            const Vec3 flyAt = gCraftAbsorb.from + (to - gCraftAbsorb.from) * e;
-            const float sa = a + 9.0f * e;            // and spinning up
-            const Vec3 fr = craftRight_ * cosf(sa) + craftFlat_ * sinf(sa), fi = craftFlat_ * cosf(sa) - craftRight_ * sinf(sa);
-            world_.publishCraftItem(true, fs.model, fs.sx, fs.sy, fs.sz, flyAt, fr, up, fi);
-        } else {
-            if (!gCraftAbsorb.landed && fly >= 1.0) {
+        int mainCell = -1;
+        Vec3 mainAt = itemTop;
+        for (int v = 0; v < nv; ++v) {
+            const int cell = cellOf[v];
+            nowItem[cell] = vis[v].item;
+            const CraftShow &s = craftShow_[size_t(vis[v].item)];
+            const Craftable &ci = kCraftables[vis[v].item];
+            const Vec3 c = player_.eyePosition() + craftFlat_ * reach + craftRight_ * vis[v].x +
+                           up * (vis[v].y + 0.04f * reach * sinf(1.6f * craftClock_));
+            Vec3 r = craftRight_ * cosf(a) + craftFlat_ * sinf(a);
+            Vec3 in = craftFlat_ * cosf(a) - craftRight_ * sinf(a);
+            Vec3 iu = up;
+            // THE STEAK LIES TILTED TOWARDS YOU, 45 degrees about the view's right, its top coming at you (user
+            // 2026-10-12: "can you also tilt the steak towards the player at a 45 degree angle"): the turned frame, turned
+            // again
+            if (std::string(ci.tool) == "steak") {
+                const float t = 0.78539816f, ct = cosf(t), st = sinf(t);
+                const Vec3 k = craftRight_;
+                const auto tilt = [&](const Vec3 &w) { return w * ct + cross(k, w) * st + k * (dot(k, w) * (1.0f - ct)); };
+                r = tilt(r), iu = tilt(iu), in = tilt(in);
+            }
+            if (vis[v].main) mainCell = cell, mainAt = c, gCraftItemAt = c;
+            // ...THE MAIN ONE UNLESS THE LAST ONE MADE IS STILL FLYING IN (see gCraftAbsorb): that one is drawn in its
+            // cell instead
+            if (vis[v].main && fly >= 0.0 && fly < 1.0 && gCraftAbsorb.item >= 0 &&
+                gCraftAbsorb.item < int(craftShow_.size()) && craftShow_[size_t(gCraftAbsorb.item)].model >= 0) {
+                const CraftShow &fs = craftShow_[size_t(gCraftAbsorb.item)];
+                const float u = float(fly), e = u * u;   // quickening
+                const Vec3 to = player_.eyePosition() - up * 0.45f;   // the chest
+                const Vec3 flyAt = gCraftAbsorb.from + (to - gCraftAbsorb.from) * e;
+                const float sa = a + 9.0f * e;            // and spinning up
+                const Vec3 fr = craftRight_ * cosf(sa) + craftFlat_ * sinf(sa), fi = craftFlat_ * cosf(sa) - craftRight_ * sinf(sa);
+                world_.publishCraftItem(true, fs.model, fs.sx, fs.sy, fs.sz, flyAt, fr, up, fi, cell, 0.0f);
+                continue;
+            }
+            if (vis[v].main && !gCraftAbsorb.landed && fly >= 1.0) {
                 gCraftAbsorb.landed = true;
                 toolSfx_.pickedUp();   // the pick-up's sound, as it reaches you
             }
             // THE CAMPFIRE BURNS ON THE SHOWCASE TOO (user 2026-10-13: "also make the campfire animate in the e menu"): its
             // ten flame frames (campfireModels_, one box with the item's) at a placed one's pace
             int shown = s.model;
-            if (std::string(cr->tool) == "campfire" && !campfireModels_.empty() && campSx_ == s.sx && campSy_ == s.sy && campSz_ == s.sz)
+            if (std::string(ci.tool) == "campfire" && !campfireModels_.empty() && campSx_ == s.sx && campSy_ == s.sy && campSz_ == s.sz)
                 shown = campfireModels_[size_t(int(std::fmod(simMs_ / kCampFrameMs, double(campfireModels_.size()))))];
             static bool campSaid = false;   // (once: whether it burns there, or why not)
-            if (!campSaid && std::string(cr->tool) == "campfire") {
+            if (!campSaid && std::string(ci.tool) == "campfire") {
                 campSaid = true;
                 std::printf("v2: campfire on the showcase: %s (%zu frames, %dx%dx%d vs %dx%dx%d)%c",
                             shown != s.model ? "burning" : "STILL", campfireModels_.size(), campSx_, campSy_, campSz_, s.sx, s.sy, s.sz, 10);
             }
-            world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r, iu, in);
+            world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r, iu, in, cell, vis[v].main ? 0.0f : kCraftSideFade);
         }
         // ...AND RED, BRIEFLY, WITHOUT THE BITS (user 2026-10-12: "if the player does not have the right amount of
-        // bits, the item will flash a solid red brefly")
+        // bits, the item will flash a solid red brefly") -- the main item only
         const double since = simMs_ - craftDenyMs_;
         const float red = since < 350.0 ? 0.02f : 0.0f;
-        world_.setCraftItemHurt(red);   // (any hurt is the red surface; this little is no glow)   // SOLID red for a third of a second: the surface red, the glow low (pink when blown out)
+        for (int k = 0; k < kCraftSlots; ++k)
+            world_.setCraftItemHurt(k == mainCell ? red : 0.0f, k);   // (any hurt is the red surface; this little is no glow)
         // ...AND THE VOXEL UNDER IT THAT IS SHORT, red with it (user 2026-10-13: "if the voxel store at the bottom doesnt
         // have enough voxels, make it turn red like the object itself. but only for the voxel that doesnt have enough")
         for (int j = 0; j < kCraftVoxSlots - kCraftSlots; ++j) {
@@ -3315,13 +4274,15 @@ void ForestApp::tickCraft(float dt) {
         }
         // (the steak's words over its TILTED top -- its long side leans up by the 45 degrees, user 2026-10-12: "raise
         //  the steak text up a little")
+        const CraftShow &s = craftShow_[size_t(craftItem_)];
         const bool steak = std::string(cr->tool) == "steak";
         const float halfUp = steak ? 0.5f * VOXEL_M * (float(s.sy) * 0.7071f + float(std::max(s.sx, s.sz)) * 0.7071f)
                                    : 0.5f * float(s.sy) * VOXEL_M;
-        itemTop = c + up * (halfUp + (steak ? 0.04f : 0.06f) * reach);   // ("bring it down a little")
-    } else {
-        world_.publishCraftItem(false, -1, 0, 0, 0, pos_, R, U, F);
+        itemTop = mainAt + up * (halfUp + (steak ? 0.04f : 0.06f) * 3.0f);   // ("bring it down a little" -- the 3 m gap)
     }
+    for (int k = 0; k < kCraftSlots; ++k)   // every cell nothing is drawn in, hidden
+        if (nowItem[k] < 0) world_.publishCraftItem(false, -1, 0, 0, 0, pos_, R, U, F, k);
+    for (int k = 0; k < kCraftSlots; ++k) cellItem[k] = nowItem[k];
     // ...AND ITS WORDS: the item's name over it (gold when you can make it, with how), under each cost voxel what you
     // have of what it needs -- in the 3D settings' knob slots (free while it is up: the ESC menu puts it away first)
     if (craftOpen_) {

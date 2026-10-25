@@ -158,6 +158,11 @@ inline constexpr float kSongRingLo = 0.78f, kSongRingHi = 0.94f;
 class BirdFlock {
   public:
     bool ready() const { return ready_; }
+    // ...AND NONE IN THE DESERT (user 2026-10-24: "remove the song birds and butterflies from the desert in the east"):
+    // set by the app on the streamed map -- true where the ground is the Sonoran desert (ForestApp::lifeWood). A spawn
+    // there is refused; a bird already flying is recycled once it is properly out over it (40 m in every way -- the
+    // kSongDesertOut idea: no invisible wall at the crest). Empty: none.
+    std::function<bool(float, float)> barren;
 
     // -----------------------------------------------------------------------
     // One flight strip per species. A species whose strip is missing is simply
@@ -431,6 +436,9 @@ class BirdFlock {
             //  user 2026-10-12, "I also dont really see any song birds flying in the air")
             if (terrain_ && !terrain_->groundTopVox && terrain_->standDensity(b->x, b->z) < kSongTreeOut)
                 b->live = false;
+            if (barren && barren(b->x, b->z) && barren(b->x + 40.0f, b->z) && barren(b->x - 40.0f, b->z) &&
+                barren(b->x, b->z + 40.0f) && barren(b->x, b->z - 40.0f))
+                b->live = false;
         }
         if (!b->live) {
             // A KILLED ONE IS NOT RE-ROLLED until you have left -- KillHold.
@@ -443,7 +451,7 @@ class BirdFlock {
             b->z = player.z + cosf(a) * r;
             // ...nor rolled onto the ring where one was shot. Refused the way
             // the desert is below: the slot stays empty and rolls again.
-            if (hold_.within(b->x, b->z, kKillQuietM)) {
+            if (hold_.within(b->x, b->z, kKillQuietM) || (barren && barren(b->x, b->z))) {
                 b->live = false;
                 return;
             }

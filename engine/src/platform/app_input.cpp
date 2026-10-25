@@ -68,6 +68,9 @@ bool ForestApp::keyBody(const KeyboardEvent &e) {
 #else
 bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
 #endif
+    // THE BUY PANEL HOLDS THE WORLD (drawBuyPanel): no key is the game's while it is up. Its key box is ImGui's, and
+    // ImGui has the keys before this does while a text field is active.
+    if (v2::licenseUnlock().blocking()) return true;
     // F5: C TAPPED IS THE CINEMA, C HELD LOOKS ROUND HIM (user 2026-10-12: "cinema still doesnt work in f5. fix"): in an
     // outside view C's press only notes the time -- app_frame.cpp's gFreeLook orbits while it is down -- and a release
     // within kCTapS starts the cinema; a longer hold was a look round, and starts nothing. (A cinema already running
@@ -639,10 +642,13 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // off the controls list.
     // ...AND developer.bat's TOO (user 2026-10-21, the digs and felled trees with it: "only apply this to developer and
     // run.bat. leave player.bat alone"): every build but the players'.
-    if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+    // ...AND OFF THE KEY (user 2026-10-24: "remove the current \ keybind"): kept behind `false &&`, as the toggles
+    // below are. [\] is unbound again.
+    if (false && e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         resetToFirstBoot();
         return true;
     }
+    // [N] IS UNBOUND AGAIN (user 2026-10-25: "remove the n toggle"): the trees stay twice as far (TreeStream::kSlots).
     if (false && e.key == Input::Key::Backslash && !consoleOpen_) {
         snowOn_ = !snowOn_;
         if (snowOn_) snowFallClock_ = snowLayClock_ = 0.0f;   // (its lay waits out this fall's first seconds -- see kSnowLayDelay)
@@ -898,6 +904,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // for the reason every other bare key here is: a letter typed into the
     // console must reach the console.
     if (bindHit(e.key, kBindCoords) && !consoleOpen_ && !opt_.playerBuild) showCoords_ = !showCoords_;
+    // THE MAP, top right (user 2026-10-24: "let me toggle with the m keybind") -- on the keybind list's dev lines since
+    // 2026-10-25 ("m = map")
+    if (e.key == Input::Key::M && !consoleOpen_ && !opt_.playerBuild) minimapOn_ = !minimapOn_;
     // THE CRAFTING GRID: [E] opens it, [E] again puts it away -- see tickCraft.
     // ...AND THE ESC MENU NEVER EATS IT (user 2026-10-18: "tom was complaining the keybind was not working"): [E] over
     // the ESC menu was ignored, and the menu stays up behind a click back into the game (that click only takes the
@@ -935,6 +944,8 @@ bool ForestApp::mouseBody(const MouseEvent &e) {
 #else
 bool ForestApp::onMouseEvent(const MouseEvent &e) {
 #endif
+    // ...NOR ANY MOUSE EVENT behind the buy panel (its buttons are ImGui's, which sees the mouse first)
+    if (v2::licenseUnlock().blocking()) return true;
     // ...AND NO MOUSE BUTTON OR WHEEL EITHER while dead (the look is the cursor, not an event)
     if (deathAtMs_ >= 0.0 && e.type != MouseEvent::Type::Move) return true;
     if (quitting_) return true;   // see onKeyEvent
@@ -1007,6 +1018,13 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // the speed, modifier or not.
         const bool shiftHeld = getInputState().isKeyDown(Input::Key::LeftShift) ||
                                getInputState().isKeyDown(Input::Key::RightShift);
+        // ...BUT WITH THE CRAFTING MENU UP, SHIFT + THE WHEEL GOES BETWEEN ITS ROWS (user 2026-10-25: "shift + scroll to
+        // scroll to the top section of the crafting menu. as well as the future bottom section") -- up the wheel, up a
+        // row; flying or not (the flight speed waits for the menu to close)
+        if (craftOpen_ && shiftHeld && !consoleOpen_ && !menuOpen_ && !cinema_) {
+            if (e.wheelDelta.y != 0.0f) cycleCraftRow(e.wheelDelta.y > 0.0f ? 1 : -1, false);
+            return true;
+        }
         if (player_.fly && (cinema_ || (shiftHeld && !menuOpen_))) {
             player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
             std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
@@ -1165,7 +1183,10 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
                 holdLook_ = true;
                 setCapture(true);
             } else if (craftOpen_) {
-                return true;   // (the crafting showcase takes no right click: LEFT CLICK makes the item)
+                // RIGHT CLICK GOES TO THE OTHER ROW (user 2026-10-25: a second row over the first -- the wheel goes
+                // along a row, LEFT CLICK makes the item)
+                if (!consoleOpen_ && !menuOpen_) cycleCraftRow(1, true);
+                return true;
             }
             // -- ...AND WITH SEEDS IN HAND IT PLANTS (user 2026-09-14) ---
             //

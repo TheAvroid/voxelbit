@@ -3168,6 +3168,22 @@ class Bunnies {
         // looking (see kBirthMinM), and BirthGate's waiver after a jump lasts a
         // second -- sixty frames, far longer than this ever needs.
         int born = 0;
+        if (const char *w = std::getenv("V2_FILL_WHY")) {   // (the named kind's gates, every ~2 s -- see V2_FILL_WHY below)
+            static float nextAt = 0.0f;
+            if (clock_ >= nextAt) {
+                nextAt = clock_ + 2.0f;
+                for (int k = 0; k < kMarchKinds; ++k)
+                    if (std::strcmp(kMarchSpec[k].name, w) == 0) {
+                        int live = 0;
+                        for (const March &m : marchers_) live += m.live && m.kind == k;
+                        std::printf("[fill] %s gates: live %d of %d, retry in %.1f s, only %d, frames %d, doe %d, night %d\n",
+                                    w, live, kMarchSpec[k].count, double(marchRetryAt_[k] - clock_),
+                                    onlyKinds_.empty() ? -1 : int(onlyKinds_[size_t(k)]), int(march_[k].size()), doeOf(k),
+                                    int(nightOnly(k)));
+                        break;
+                    }
+            }
+        }
         for (size_t i = 0; i < marchers_.size(); ++i) {
             if (born >= kMarchBirthsPerFrame) break;
             March &s = marchers_[i];
@@ -3189,6 +3205,10 @@ class Bunnies {
 
             const bool colony = isColony(s.kind);
             const bool big = !colony && farRing(s.kind);
+            // V2_FILL_WHY=<name>: why that kind's sites were refused, each time it looks (the reasons tallied below)
+            static const std::string kWhy = std::getenv("V2_FILL_WHY") ? std::getenv("V2_FILL_WHY") : "";
+            const bool why = !kWhy.empty() && kWhy == kMarchSpec[s.kind].name;
+            int nWhy[8] = {};
             const float spawnM = colony ? kColonySpawnM : big && !bigSpawnOld() ? kBigSpawnM : kBunnySpawnM;
             const int r = int(spawnM / sp.cellM) + 1;
             const int c0x = int(floorf(player.x / sp.cellM));
@@ -3283,7 +3303,7 @@ class Bunnies {
                     // across the seam afterwards and that is fine -- what would
                     // not be fine is a population that thins out every time one
                     // of them crosses it.
-                    if (siteWoods(s.kind) != kWoodAll && wood_ && !(wood_(sx, sz) & siteWoods(s.kind))) continue;
+                    if (siteWoods(s.kind) != kWoodAll && wood_ && !(wood_(sx, sz) & siteWoods(s.kind))) { ++nWhy[0]; continue; }
                     // A WALRUS HAULS OUT: only within ~30 m of the water.
                     if (s.kind == kMarchWalrus && !nearWater(sx, sz, 30.0f)) continue;
                     // ...AND THE SWAMP'S TURTLE BASKS AT IT, the cottonmouth
@@ -3298,9 +3318,8 @@ class Bunnies {
                                                fabsf(ground(sx - 1.0f, sz) - g0)),
                                           maxf(fabsf(ground(sx, sz + 1.0f) - g0),
                                                fabsf(ground(sx, sz - 1.0f) - g0)));
-                    if (sl > kBunnyStepM) continue;
-                    if (blocked(sx, sz, g0, marchHX_[s.kind], marchHZ_[s.kind]))
-                        continue;   // water included
+                    if (sl > kBunnyStepM) { ++nWhy[1]; continue; }
+                    if (blocked(sx, sz, g0, marchHX_[s.kind], marchHZ_[s.kind])) { ++nWhy[2]; continue; }   // water included
                     best = ord;
                     bcx = cx;
                     bcz = cz;
@@ -3308,6 +3327,9 @@ class Bunnies {
                     bz = sz;
                     found = true;
                 }
+            if (why)
+                std::printf("[fill] %s: %s -- wood %d, slope %d, blocked %d (wood here %d)\n", kMarchSpec[s.kind].name,
+                            found ? "BORN" : "nothing", nWhy[0], nWhy[1], nWhy[2], wood_ ? int(wood_(player.x, player.z)) : -1);
             if (!found) {
                 failed[s.kind] = true;
                 marchRetryAt_[s.kind] = clock_ + kMarchRetrySec;
@@ -5796,7 +5818,12 @@ class Bunnies {
                       kMarchWolf, kMarchWolfPup,
                       // (+ user 2026-10-14: "can you port the worm from v1.6" -- its row as v1.6 has it: six on a 7 m
                       //  lattice, crawling the forest floor)
-                      kMarchWorm});
+                      kMarchWorm,
+                      // (+ user 2026-10-24: "add all the desert life from ... v1.5. the camel ... a scorpion, snake, and brown
+                      //  lizard" -- v1.5's desert set: the camel, the cobra, the scorpion and the banded gecko; its desert
+                      //  mouse is the mouse above, which takes the sand too. They live in the 60 km block's sagebrush --
+                      //  ForestApp::lifeWood hands out kWoodDesert there -- and nowhere else: see siteWoods)
+                      kMarchCamel, kMarchCobra, kMarchScorpion, kMarchGecko});
         // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
         // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
         streamRabbits_ = true;
@@ -5809,7 +5836,9 @@ class Bunnies {
     std::vector<bool> onlyKinds_;
     bool streamRabbits_ = false;   // see setStreamKinds
     uint8_t siteWoods(int k) const {
-        return onlyKinds_.empty() ? marchSiteWoods(k) : uint8_t(marchSiteWoods(k) | kWoodPine);
+        // (a desert-only kind stays in the desert: the pine is every OTHER kind's wood in the streamed world)
+        if (onlyKinds_.empty() || marchSiteWoods(k) == kWoodDesert) return marchSiteWoods(k);
+        return uint8_t(marchSiteWoods(k) | kWoodPine);
     }
     float clock_ = 0.0f;
     float hx_ = 0.25f, hz_ = 0.4f;   // half the body, across and along -- see loadStrip

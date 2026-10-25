@@ -86,6 +86,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -319,6 +320,9 @@ class Butterflies {
     // The app sets this from Options::butterflies at load (12, halved on
     // request 2026-09-14); this default is what a caller that never asks gets.
     int wanted = 12;
+    // ...AND NONE IN THE DESERT (user 2026-10-24: "remove the song birds and butterflies from the desert in the east"):
+    // set by the app on the streamed map -- true where the ground is the Sonoran desert (ForestApp::lifeWood). Empty: none.
+    std::function<bool(float, float)> barren;
     // Where a butterfly may START being. See kBirthMinM in core/noise.h.
     BirthGate birth_;
     // ...and where one was KILLED. See KillHold, beside it.

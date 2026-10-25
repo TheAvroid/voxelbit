@@ -370,6 +370,7 @@
     // ...and the wide gather's own, so the two cannot tread on each
     // other. See wideWalkWorld.
     std::vector<Solid> wideSolids_;  // decor near the player, regathered each tick
+    std::vector<Solid> footSolids_;  // ...and round a stuck shaft, for its footing check (Arrows::footingWorld)
     uint8_t foliageIds_[256] = {};   // Palette::isFoliage as a table -- see WalkWorld::foliage
 
     Vec3 pos_{0, 2, 0};  // the EYE, derived from the player every frame
@@ -805,6 +806,12 @@
     std::unordered_map<long long, float> waterTopCache_;
     double waterTopAtMs_ = 0.0;
     bool lifeWet(float x, float z) { return colCacheOn() ? colCache_.wet(world_.terrain, x, z) : wetColumnAt(x, z); }
+    // The wood an animal may stand in (LOCAL x, z): the DESERT in the sagebrush (TreeStream::desertAt) -- the forest's
+    // kinds leave it, v1.5's desert kinds (camel, cobra, scorpion, gecko) live only there
+    uint8_t lifeWood(float x, float z) {
+        if (clip_.ok && trees_.desertAt(float(double(x) + clip_.originX), float(double(z) + clip_.originZ))) return kWoodDesert;
+        return world_.terrain.woodBit(x, z);
+    }
     bool lifeSand(float x, float z) { return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z); }
     bool captureBeforeEdit_ = false;
     int editStage_ = 0;          // --edit / --edit-test: 0 waiting, 1 open, 2 done

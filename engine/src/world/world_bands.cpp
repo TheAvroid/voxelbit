@@ -406,7 +406,7 @@ float World::flyerBodyDist(int slot, const Vec3 &p, float maxM) const {
 }
 
 int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowMs,
-                     uint8_t takesAs) {
+                     uint8_t takesAs, bool whole) {
     Vec3 at{0.0f, 0.0f, 0.0f};
     float r = 0.0f;
     if (!flyerAt(slot, &at, &r)) return 0;
@@ -414,7 +414,21 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
     if (mi < 0 || size_t(mi) >= flyers_.size()) return 0;
     const HeldModel &fm = flyers_[size_t(mi)];
     if (fm.vol.empty()) return 0;   // a model loaded without its voxels -- see HeldModel::vol
-    return shatterVolume(ph, fm.vol, fm.sx, fm.sy, fm.sz, fm.matBase, at, flyerYaw(slot), awayFrom, nowMs, takesAs);
+    // ITS OWN SKIN, WHOLE (user 2026-10-24: "when the fish gets absorbed by the player, dont change the skin"): `vol`
+    // holds the model's palette ENTRIES, which `ids` turns into materials (see voxKindMaterial) -- a corpse never
+    // noticed, every voxel of it is recoloured meat; a whole one keeps its voxels, so they are mapped here, or entry
+    // n was read as material n and the fish came out in some other thing's colours
+    if (whole) {
+        std::vector<uint8_t> own(fm.vol.size(), uint8_t(mat::AIR));
+        for (size_t i = 0; i < own.size(); ++i) {
+            const uint8_t e = fm.vol[i];
+            if (e != 0 && e < fm.ids.size()) own[i] = fm.ids[e];
+        }
+        return shatterVolume(ph, own, fm.sx, fm.sy, fm.sz, fm.matBase, at, flyerYaw(slot), awayFrom, nowMs, takesAs,
+                             kFellChunkVox, whole);
+    }
+    return shatterVolume(ph, fm.vol, fm.sx, fm.sy, fm.sz, fm.matBase, at, flyerYaw(slot), awayFrom, nowMs, takesAs,
+                         kFellChunkVox, whole);
 }
 
 // THE CORPSE ITSELF, out of any volume (user 2026-10-18: "when the player dies, have the exact same effect happen to
@@ -484,7 +498,8 @@ static void splitLumps(std::vector<World::ShatterCut> *cuts) {
 }
 
 int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, int sy, int sz, uint32_t volBase,
-                         const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs, int chunkVox) {
+                         const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs, int chunkVox,
+                         bool whole) {
     static const bool kKillProf = std::getenv("V2_KILL_PROF") != nullptr;
     const auto kt0 = std::chrono::steady_clock::now();
     killProfMesh_ = killProfBlas_ = killProfBody_ = 0.0;
@@ -583,7 +598,7 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
         for (uint8_t v : body.a)
             if (v != mat::AIR) ++solid;
         const int room = mini(debrisFree() - kFellSlotsKeep, kFellSlotsShare);
-        if (solid >= 2 * chunkVox && room >= 2) {
+        if (!whole && solid >= 2 * chunkVox && room >= 2) {
             ShatterJob j;
             j.vox = body.a;   // same x + z*sx + y*sx*sz layout shatterWork reads
             j.nx = sx; j.ny = sy; j.nz = sz;
@@ -597,7 +612,7 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
             }
         }
     }
-    const int pieces = cuts.empty() ? 8 : int(cuts.size());
+    const int pieces = whole ? 1 : cuts.empty() ? 8 : int(cuts.size());   // (whole: the one body, all of it)
     // -- THE REPORT A TREE ALREADY PRINTS, for an animal: how many, how
     //    big, how long -- so "the camel's chunks are bigger" is a number.
     {
@@ -612,8 +627,8 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
         int solidN = 0;
         for (uint8_t v : vol) solidN += v != mat::AIR;
         if (cuts.empty())
-            std::printf("  shatter  life  %d voxels (+%d filled) in a %dx%dx%d box -> 8 octants\n", solidN,
-                        filled, sx, sy, sz);
+            std::printf("  shatter  life  %d voxels (+%d filled) in a %dx%dx%d box -> %s\n", solidN,
+                        filled, sx, sy, sz, whole ? "whole" : "8 octants");
         else
             std::printf("  shatter  life  %d voxels (+%d filled) in a %dx%dx%d box -> %d pieces, %d..%d voxels "
                         "(p50 %d), longest edge %d\n",
@@ -695,7 +710,7 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
                         if (v == mat::AIR) continue;
                         const int oct = (x * 2 >= sx ? 1 : 0) | (y * 2 >= sy ? 2 : 0) |
                                         (z * 2 >= sz ? 4 : 0);
-                        if (oct != q) continue;
+                        if (!whole && oct != q) continue;
                         cube[size_t(x + ox) + size_t(z + oz) * size_t(n) +
                              size_t(y + oy) * size_t(n) * size_t(n)] = v;
                         ++count;
@@ -754,6 +769,11 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
         cp.matBase = volBase;
         cp.win = cuts.empty() ? -1 : (corpseWin >= 0 ? corpseWin : -2);
         cp.killMs = nowMs;
+        cp.ownColours = whole;
+        if (whole) {   // (it drops off the hook: a small hop, a slow turn -- no burst)
+            cp.vel = Vec3{jitter(0.3f), 1.2f, jitter(0.3f)};
+            cp.spin = Vec3{jitter(2.0f), jitter(2.0f), jitter(2.0f)};
+        }
         corpseQ_.push_back(std::move(cp));
         ++made;
     }
@@ -782,13 +802,14 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
     // THE MEAT (see meatMaterial): every voxel of the piece the meat voxel's solid red, on its table
     uint8_t meatId = mat::AIR;
     uint32_t meatBase = 0;
-    const bool meat = meatMaterial(&meatId, &meatBase);
+    const bool recolour = !cp.ownColours && meatMaterial(&meatId, &meatBase);
+    const bool meat = recolour || cp.ownColours;   // (a whole one is loot as the meat is, in its own colours)
     // ...MARBLED (user 2026-10-12: "it needs more texture"): each voxel one of the meat's shades, dealt by a hash of
     // where it is -- lean red mostly, darker and brighter through it, a pale streak of fat here and there
     uint8_t shade[kMeatShades];
     uint32_t shadeBase = 0;
-    const bool marbled = meat && meatShades(shade, &shadeBase);
-    if (meat)
+    const bool marbled = recolour && meatShades(shade, &shadeBase);
+    if (recolour)
         for (size_t j = 0; j < cp.cube.size(); ++j) {
             uint8_t &v = cp.cube[j];
             if (v == mat::AIR) continue;
@@ -804,7 +825,7 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
     // ...AND THE MEAT IS BUILT AS A TREE'S PIECE IS (user 2026-10-13: "model the mechanics after them? there really
     // should be one shared physics system across the game"): makeLooseBody's boxes off its own voxels, not a hull --
     // a hull of a thin slab cooked to nothing and rolled on its rim -- with the pop as its birth velocity
-    const int got = meat ? spawnLootBody(ph, cp, marbled ? shadeBase : meatBase, nowMs)
+    const int got = meat ? spawnLootBody(ph, cp, cp.ownColours ? cp.matBase : marbled ? shadeBase : meatBase, nowMs)
                          : spawnDebris(ph, cp.cube, cp.m, cp.mid, cp.vel, cp.spin, nowMs, cp.yaw, nullptr, cp.takesAs, kAbsorbAnywhere,
                                        cp.matBase, /*severed=*/false);
     pieceWindow_ = -1;
@@ -841,6 +862,7 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
         d.hurtT0 = -1e9;
         d.sinkT0 = -1e9;
         d.restT0 = -1e9;
+        d.absorbNow = cp.ownColours;   // (a landed fish: taken the moment it comes off the hook)
         return got;
     }
     markScenery(got);
@@ -1703,6 +1725,34 @@ void World::setOffHandInstance(int model, const float *m, float tx, float ty, fl
     instanceInfos_[idx].matBase = held_[mi].matBase;
     ctx_->updateBuffer(instanceInfo_.get(), &instanceInfos_[idx], idx * sizeof(V6Instance), sizeof(V6Instance));
     ctx_->updateBuffer(instanceDescBuf_.get(), &inst, idx * sizeof(RtInstanceDesc), sizeof(RtInstanceDesc));
+}
+
+void World::setLinePieceInstance(int slot, int model, const float *m, float tx, float ty, float tz, bool show,
+                                 bool inWorld) {
+    if (held_.empty() || !tlas_ || linePieceIdx_ < 0 || slot < 0 || slot >= kLinePieceInstances) return;
+    const size_t idx = size_t(linePieceIdx_ + slot);
+    if (idx >= instanceDescs_.size()) return;
+    if (model < 0 || model >= int(held_.size())) show = false;
+    const size_t mi = size_t(model >= 0 && model < int(held_.size()) ? model : 0);
+    static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    place(idx, m ? m : kI, tx, ty, tz, inWorld ? kMaskWorld : kMaskHeld, show && m, 0.5f * float(held_[mi].sx),
+          0.5f * float(held_[mi].sy), 0.5f * float(held_[mi].sz));
+    RtInstanceDesc &inst = instanceDescs_[idx];
+    inst.accelerationStructure = held_[mi].blas.as->getGpuAddress();
+    // the info record every frame: place() just wrote this frame's motion into it (see setArrowInstance)
+    instanceInfos_[idx].triOffset = held_[mi].tri;
+    instanceInfos_[idx].matBase = held_[mi].matBase;
+    // (sent up by flushLinePieces, the whole band in two writes -- a cast is a few hundred of these)
+}
+
+void World::flushLinePieces(int n) {
+    if (held_.empty() || !tlas_ || linePieceIdx_ < 0 || n <= 0) return;
+    n = std::min(n, kLinePieceInstances);
+    const size_t idx = size_t(linePieceIdx_);
+    if (idx + size_t(n) > instanceDescs_.size() || idx + size_t(n) > instanceInfos_.size()) return;
+    ctx_->updateBuffer(instanceInfo_.get(), &instanceInfos_[idx], idx * sizeof(V6Instance), size_t(n) * sizeof(V6Instance));
+    ctx_->updateBuffer(instanceDescBuf_.get(), &instanceDescs_[idx], idx * sizeof(RtInstanceDesc),
+                       size_t(n) * sizeof(RtInstanceDesc));
 }
 
 void World::refitTlas() {

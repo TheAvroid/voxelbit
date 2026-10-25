@@ -38,7 +38,7 @@ if not exist "%EXE%" (
   taskkill /f /im voxelbit-splash-run.exe >nul 2>&1
   exit /b 1
 )
-set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe40.vbdem --no-dome --granite --forest-spawn"
+set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe60.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the blue cottage -- run.bat's only (user 2026-10-21)

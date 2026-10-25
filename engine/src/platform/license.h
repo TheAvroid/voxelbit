@@ -7,14 +7,14 @@
 // test main.cpp uses for fullscreen and the players' build), and never a headless run. V2_LICENSE_FORCE=1 asks
 // anywhere, for testing.
 //
-// THE FIRST LAUNCH asks for the key in a small window (before the loading screen), checks it with
+// THE FIRST LAUNCH runs the game and then holds it behind the buy panel (see LicenseUnlock below), checks a key with
 // https://voxelbit.net/license.php and keeps it in %LOCALAPPDATA%\voxelbit-license.txt with the time it was last
-// found good. EVERY LAUNCH AFTER checks it again quietly:
+// found good. EVERY LAUNCH AFTER checks it again quietly while the world loads:
 //   valid                 -> play (the time is renewed)
-//   invalid (refunded)    -> the window again, saying so
+//   invalid (refunded)    -> the panel again, saying so
 //   no answer (offline)   -> play, if it was found good within kLicenseOfflineDays -- a player on a plane still
-//                            plays; past that, the window, saying the server could not be reached
-//   taken (another PC)    -> the window, saying so
+//                            plays; past that, the panel, saying the server could not be reached
+//   taken (another PC)    -> the panel, saying so
 // Honest ceiling: a local check can be patched out of any exe. This stops casual sharing of the download link,
 // which is what it is for.
 //
@@ -24,17 +24,20 @@
 #pragma once
 
 #include <windows.h>
-#include <commctrl.h>   // EM_SETCUEBANNER
 #include <shellapi.h>
 #include <winhttp.h>
 #include <bcrypt.h>
 
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
@@ -48,29 +51,39 @@ inline constexpr const char *kLicenseBuyUrl = "https://voxelbit.net/buy.php";
 
 enum class LicenseAnswer { Valid, Invalid, Taken, NoAnswer };
 
+// A NEW CUSTOMER, FOR TESTING ON A PC THAT HAS BOUGHT (V2_LICENSE_FORCE=new, tools/buy-test.bat; user 2026-10-24: "can
+// we test this system for myself"): the saved key is not read and not written, and this run's PC id is a fresh one
+// (licensePcId), so the server knows nothing of it -- the whole first-launch path, buy included, as a stranger sees it.
+inline bool gLicenseNewCustomer = false;
+
 // THIS PC'S ID, as license.php keeps it: 32 hex of SHA-256("voxelbit-pc-1:" + Windows' MachineGuid) -- the same on
 // every launch and every install of the game, new only when Windows itself is reinstalled. Hashed so the raw id never
 // leaves the machine. (The system drive's volume serial when the registry will not say; "" if neither, which the
 // server treats as an old game -- see license.php.)
 inline std::string licensePcId() {
-    std::string id;
-    wchar_t guid[128] = {};
-    DWORD bytes = sizeof guid;
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography", L"MachineGuid",
-                     RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, guid, &bytes) == ERROR_SUCCESS)
-        for (const wchar_t *p = guid; *p; ++p) id += char(*p < 128 ? *p : '?');
-    if (id.empty()) {
-        DWORD serial = 0;
-        if (GetVolumeInformationW(L"C:\\", nullptr, 0, &serial, nullptr, nullptr, nullptr, 0)) id = "vol:" + std::to_string(serial);
-    }
-    if (id.empty()) return "";
-    const std::string msg = "voxelbit-pc-1:" + id;
-    unsigned char h[32] = {};
-    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)msg.data(), ULONG(msg.size()), h, sizeof h) != 0) return "";
-    static const char *kHex = "0123456789abcdef";
-    std::string out;
-    for (int i = 0; i < 16; ++i) out += kHex[h[i] >> 4], out += kHex[h[i] & 15];
-    return out;
+    static const std::string once = [] {
+        std::string id;
+        wchar_t guid[128] = {};
+        DWORD bytes = sizeof guid;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Cryptography", L"MachineGuid",
+                         RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, nullptr, guid, &bytes) == ERROR_SUCCESS)
+            for (const wchar_t *p = guid; *p; ++p) id += char(*p < 128 ? *p : '?');
+        if (id.empty()) {
+            DWORD serial = 0;
+            if (GetVolumeInformationW(L"C:\\", nullptr, 0, &serial, nullptr, nullptr, nullptr, 0)) id = "vol:" + std::to_string(serial);
+        }
+        if (id.empty()) return std::string();
+        if (gLicenseNewCustomer) id += ":new:" + std::to_string(GetTickCount64());   // (a stranger, new every run)
+        const std::string msg = "voxelbit-pc-1:" + id;
+        unsigned char h[32] = {};
+        if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)msg.data(), ULONG(msg.size()), h, sizeof h) != 0)
+            return std::string();
+        static const char *kHex = "0123456789abcdef";
+        std::string out;
+        for (int i = 0; i < 16; ++i) out += kHex[h[i] >> 4], out += kHex[h[i] & 15];
+        return out;
+    }();   // (once a run: the new customer's id has to be the same id at the buy and at every ask after it)
+    return once;
 }
 
 // THE KEY AS TYPED, MADE CANONICAL: upper case, spaces gone, the dashes put back if they were left out.
@@ -86,43 +99,69 @@ inline std::string licenseNormalize(const std::string &in) {
     return "VXB-" + s.substr(3, 4) + "-" + s.substr(7, 4) + "-" + s.substr(11, 4) + "-" + s.substr(15, 4);
 }
 
-// ASK THE SERVER, with short timeouts so a dead network is a few seconds and not a hang
-inline LicenseAnswer licenseAsk(const std::string &key) {
-    LicenseAnswer out = LicenseAnswer::NoAnswer;
+// ONE GET OF license.php?<query>, with short timeouts so a dead network is a few seconds and not a hang. The status
+// and up to 4 KB of the body; false when nothing came back at all.
+inline bool licenseGet(const std::string &query, DWORD *status, std::string *body) {
+    *status = 0;
+    body->clear();
     HINTERNET ses = WinHttpOpen(L"voxelbit", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!ses) return out;
+    if (!ses) return false;
     WinHttpSetTimeouts(ses, 5000, 5000, 6000, 6000);
     HINTERNET con = WinHttpConnect(ses, kLicenseHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
     // (a changing query, so no cache between here and the server can answer for it)
-    static const std::string pc = licensePcId();
-    const std::wstring path = L"/license.php?key=" + std::wstring(key.begin(), key.end()) + L"&pc=" +
-                              std::wstring(pc.begin(), pc.end()) + L"&t=" + std::to_wstring(unsigned(GetTickCount()));
+    const std::string q = "/license.php?" + query + "&t=" + std::to_string(unsigned(GetTickCount()));
+    const std::wstring path(q.begin(), q.end());
     HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                              WINHTTP_FLAG_SECURE)
                         : nullptr;
+    bool got = false;
     if (req && WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(req, nullptr)) {
-        DWORD status = 0, len = sizeof status;
-        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len,
+        got = true;
+        DWORD len = sizeof *status;
+        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, status, &len,
                             WINHTTP_NO_HEADER_INDEX);
-        std::string body;
-        for (DWORD avail = 0; WinHttpQueryDataAvailable(req, &avail) && avail > 0 && body.size() < 4096;) {
+        for (DWORD avail = 0; WinHttpQueryDataAvailable(req, &avail) && avail > 0 && body->size() < 4096;) {
             std::string chunk(avail, '\0');
-            DWORD got = 0;
-            if (!WinHttpReadData(req, chunk.data(), avail, &got) || got == 0) break;
-            body.append(chunk.data(), got);
+            DWORD n = 0;
+            if (!WinHttpReadData(req, chunk.data(), avail, &n) || n == 0) break;
+            body->append(chunk.data(), n);
         }
-        // ONLY A REAL ANSWER COUNTS: a 200 that says one or the other. A proxy page, a 5xx or a captive
-        // portal is "no answer", never "invalid" -- a hotel's wifi must not cost a player their key
-        if (status == 200 && body.find("\"valid\":true") != std::string::npos) out = LicenseAnswer::Valid;
-        else if (status == 200 && body.find("\"taken\":true") != std::string::npos) out = LicenseAnswer::Taken;
-        else if (status == 200 && body.find("\"valid\":false") != std::string::npos) out = LicenseAnswer::Invalid;
     }
     if (req) WinHttpCloseHandle(req);
     if (con) WinHttpCloseHandle(con);
     WinHttpCloseHandle(ses);
-    return out;
+    return got;
 }
+
+// IS THIS KEY A PAID COPY, ON THIS PC?
+inline LicenseAnswer licenseAsk(const std::string &key) {
+    static const std::string pc = licensePcId();
+    DWORD status = 0;
+    std::string body;
+    if (!licenseGet("key=" + key + "&pc=" + pc, &status, &body)) return LicenseAnswer::NoAnswer;
+    // ONLY A REAL ANSWER COUNTS: a 200 that says one or the other. A proxy page, a 5xx or a captive
+    // portal is "no answer", never "invalid" -- a hotel's wifi must not cost a player their key
+    if (status == 200 && body.find("\"valid\":true") != std::string::npos) return LicenseAnswer::Valid;
+    if (status == 200 && body.find("\"taken\":true") != std::string::npos) return LicenseAnswer::Taken;
+    if (status == 200 && body.find("\"valid\":false") != std::string::npos) return LicenseAnswer::Invalid;
+    return LicenseAnswer::NoAnswer;
+}
+
+// THE KEY THIS PC BOUGHT FROM THE GAME (the panel's buy button opens buy.php?pc=<this id>, and the key the payment
+// makes is bound to it -- see license.php): "" until the payment has gone through
+inline std::string licenseClaim() {
+    static const std::string pc = licensePcId();
+    if (pc.empty()) return "";
+    DWORD status = 0;
+    std::string body;
+    if (!licenseGet("pc=" + pc, &status, &body) || status != 200) return "";
+    const size_t at = body.find("\"key\":\"");
+    if (body.find("\"valid\":true") == std::string::npos || at == std::string::npos) return "";
+    const size_t from = at + 7, to = body.find('"', from);
+    return to == std::string::npos ? "" : licenseNormalize(body.substr(from, to - from));
+}
+inline std::string licenseBuyUrl() { return std::string(kLicenseBuyUrl) + "?pc=" + licensePcId(); }
 
 inline std::string licenseFile() {
     const char *base = std::getenv("LOCALAPPDATA");
@@ -148,190 +187,128 @@ inline void licenseSave(const std::string &key, long long goodAt) {
 }
 
 // ...WHAT A KEY ALREADY ON ANOTHER PC IS TOLD (the support address is the site's support_email)
-inline constexpr const wchar_t *kLicenseTakenMsg =
-    L"That key is already used on another PC -- a key plays on one PC. New PC? Email voxelbitmail@gmail.com to move it.";
+inline constexpr const char *kLicenseTakenMsg =
+    "that key is already used on another pc -- a key plays on one pc. new pc? email voxelbitmail@gmail.com to move it.";
 
-// -- THE WINDOW -------------------------------------------------------------------------------------------------
-struct LicenseDialog {
-    HWND wnd = nullptr, edit = nullptr, status = nullptr, play = nullptr;
-    HFONT font = nullptr, big = nullptr;
-    HBRUSH bg = nullptr;   // the window's own dark, behind every label (a black box round each one otherwise)
-    bool done = false, ok = false;
-    std::string key;
-    // TEST ONLY: drawn off-screen, never activated, captured to this .bmp and closed (scratch harness)
-    std::string shot;
-    void capture() {
-        RECT r;
-        GetWindowRect(wnd, &r);
-        const int w = r.right - r.left, h = r.bottom - r.top;
-        HDC sdc = GetDC(nullptr), mdc = CreateCompatibleDC(sdc);
-        BITMAPINFO bi = {};
-        bi.bmiHeader.biSize = sizeof bi.bmiHeader, bi.bmiHeader.biWidth = w, bi.bmiHeader.biHeight = h;
-        bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32;
-        void *bits = nullptr;
-        HBITMAP bmp = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-        HGDIOBJ old = SelectObject(mdc, bmp);
-        PrintWindow(wnd, mdc, 0x2 /*PW_RENDERFULLCONTENT*/);
-        if (FILE *f = std::fopen(shot.c_str(), "wb")) {
-            BITMAPFILEHEADER fh = {};
-            fh.bfType = 0x4D42, fh.bfOffBits = sizeof fh + sizeof bi.bmiHeader, fh.bfSize = fh.bfOffBits + DWORD(w * h * 4);
-            std::fwrite(&fh, sizeof fh, 1, f), std::fwrite(&bi.bmiHeader, sizeof bi.bmiHeader, 1, f), std::fwrite(bits, 4, size_t(w * h), f);
-            std::fclose(f);
-        }
-        SelectObject(mdc, old), DeleteObject(bmp), DeleteDC(mdc), ReleaseDC(nullptr, sdc);
+// -- THE UNLOCK, IN THE GAME ------------------------------------------------------------------------------------
+//
+// (user 2026-10-24: "they can download the game, the game make sure it works on the players machine. then it has a
+// stripe prompt within the game.") The download is free. The game loads and runs as it always does -- the player sees
+// it working on their own PC, at their own frame rate -- and only then is the world held behind the buy panel
+// (drawBuyPanel, ui/app_gui.cpp). Its buy button opens Stripe in the browser with this PC's id (licenseBuyUrl); while it
+// waits the game asks license.php?pc= every kLicensePollS and unlocks itself the moment the payment lands. A key bought
+// on the website is typed in instead. (Until 10-23 a Win32 window asked for the key BEFORE the loading screen, so a
+// player paid before they knew the game would run.)
+//
+// THE ASKING IS ON A WORKER, a few seconds at worst (licenseGet's timeouts), so a frame never waits on the network.
+// The worker holds the state by shared_ptr and is detached: a quit mid-question does not wait for it.
+inline constexpr double kLicensePollS = 4.0;
+
+class LicenseUnlock {
+  public:
+    enum class State { Unlocked, Checking, Locked };
+
+    // THE SAVED KEY, ASKED QUIETLY while the world loads: valid (or offline within kLicenseOfflineDays) -> Unlocked,
+    // and a returning player never sees the panel. No key -> the PC's own (bought from the game on an earlier
+    // install), then Locked.
+    void start() {
+        s_->state = State::Checking;
+        run([](Shared &s) {
+            std::string key;
+            long long goodAt = 0;
+            const long long now = static_cast<long long>(std::time(nullptr));
+            if (!gLicenseNewCustomer && licenseLoad(&key, &goodAt)) {
+                const LicenseAnswer a = licenseAsk(key);
+                if (a == LicenseAnswer::Valid) return s.unlock(key, "v2: license ok\n");
+                if (a == LicenseAnswer::NoAnswer && goodAt > 0 && now - goodAt < 86400LL * kLicenseOfflineDays) {
+                    std::printf("v2: license server unreachable -- playing offline on a key checked %lld day(s) ago\n",
+                                (now - goodAt) / 86400);
+                    s.state = State::Unlocked;
+                    return;
+                }
+                s.say(a == LicenseAnswer::Invalid ? "your saved key is no longer valid (was it refunded?)"
+                      : a == LicenseAnswer::Taken ? kLicenseTakenMsg
+                                                  : "voxelbit.net can't be reached -- connect to the internet to check your key");
+            }
+            const std::string mine = licenseClaim();
+            if (!mine.empty()) return s.unlock(mine, "v2: license found for this pc\n");
+            std::printf("v2: no license -- the buy panel shows once the world is up\n");
+            s.state = State::Locked;
+        });
+    }
+    void holdForTest() { s_->state = State::Locked; }   // (V2_LICENSE_FORCE=panel -- see main.cpp)
+    State state() const { return s_->state; }
+    bool blocking() const { return s_->state != State::Unlocked; }
+    bool busy() const { return s_->busy; }
+    bool waiting() const { return s_->waiting; }   // the browser was sent to Stripe; asking for the key
+    std::string message() const {
+        std::lock_guard<std::mutex> l(s_->m);
+        return s_->msg;
     }
 
-    static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-        LicenseDialog *d = reinterpret_cast<LicenseDialog *>(GetWindowLongPtrW(h, GWLP_USERDATA));
-        switch (m) {
-            case WM_COMMAND:
-                if (!d) break;
-                if (LOWORD(w) == 1 || (LOWORD(w) == IDOK)) d->tryKey();
-                else if (LOWORD(w) == 2) ShellExecuteA(nullptr, "open", kLicenseBuyUrl, nullptr, nullptr, SW_SHOWNORMAL);
-                else if (LOWORD(w) == 3 || LOWORD(w) == IDCANCEL) d->done = true;
-                return 0;
-            case WM_CTLCOLORSTATIC: {
-                HDC dc = reinterpret_cast<HDC>(w);
-                SetBkMode(dc, TRANSPARENT);
-                SetTextColor(dc, d && reinterpret_cast<HWND>(l) == d->status ? RGB(255, 196, 92) : RGB(232, 236, 242));
-                return reinterpret_cast<LRESULT>(d && d->bg ? d->bg : GetStockObject(BLACK_BRUSH));
-            }
-            case WM_ERASEBKGND: {
-                RECT r;
-                GetClientRect(h, &r);
-                FillRect(reinterpret_cast<HDC>(w), &r, d && d->bg ? d->bg : static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-                return 1;
-            }
-            case WM_CLOSE:
-                if (d) d->done = true;
-                return 0;
-        }
-        return DefWindowProcW(h, m, w, l);
+    // THE BUY BUTTON: Stripe in the browser, and from now on the key is asked for every kLicensePollS (tick)
+    void buy() {
+        ShellExecuteA(nullptr, "open", licenseBuyUrl().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        s_->waiting = true;
+        s_->say("finish paying in your browser -- the game unlocks by itself");
+        nextPoll_ = GetTickCount64() + ULONGLONG(kLicensePollS * 1000.0);
     }
-    void say(const wchar_t *s) {
-        SetWindowTextW(status, s);
-        UpdateWindow(wnd);
+    // A KEY TYPED IN THE PANEL (bought on the website, or on this PC before Windows was reinstalled)
+    void submit(const std::string &typed) {
+        const std::string key = licenseNormalize(typed);
+        if (key.empty()) return s_->say("that isn't a key -- it looks like VXB-XXXX-XXXX-XXXX-XXXX");
+        s_->say("checking...");
+        run([key](Shared &s) {
+            const LicenseAnswer a = licenseAsk(key);
+            if (a == LicenseAnswer::Valid) return s.unlock(key, "v2: license accepted and saved\n");
+            s.say(a == LicenseAnswer::Invalid ? "that key isn't valid -- check it against your email"
+                  : a == LicenseAnswer::Taken ? kLicenseTakenMsg
+                                              : "voxelbit.net can't be reached -- check your internet and try again");
+        });
     }
-    void tryKey() {
-        wchar_t buf[96] = {};
-        GetWindowTextW(edit, buf, 95);
-        std::string typed;
-        for (const wchar_t *p = buf; *p; ++p) typed += char(*p < 128 ? *p : '?');
-        const std::string k = licenseNormalize(typed);
-        if (k.empty()) {
-            say(L"That doesn't look like a key -- it's VXB- and 16 letters/numbers, from your receipt page.");
-            return;
-        }
-        say(L"Checking your key with voxelbit.net ...");
-        EnableWindow(play, FALSE);
-        const LicenseAnswer a = licenseAsk(k);
-        EnableWindow(play, TRUE);
-        if (a == LicenseAnswer::Valid) {
-            key = k, ok = true, done = true;
-        } else if (a == LicenseAnswer::Taken) {
-            say(kLicenseTakenMsg);
-        } else if (a == LicenseAnswer::Invalid) {
-            say(L"That key isn't valid (or it was refunded). Check it against your receipt page.");
-        } else {
-            say(L"Couldn't reach voxelbit.net -- check your internet connection and try again.");
-        }
+    // EACH FRAME, ON THE GAME'S THREAD: the next payment check when one is due
+    void tick() {
+        if (!s_->waiting || s_->state != State::Locked || s_->busy || GetTickCount64() < nextPoll_) return;
+        nextPoll_ = GetTickCount64() + ULONGLONG(kLicensePollS * 1000.0);
+        run([](Shared &s) {
+            const std::string key = licenseClaim();
+            if (!key.empty()) s.unlock(key, "v2: paid -- license found for this pc\n");
+        });
     }
-    bool run(const wchar_t *why, const std::string &prefill) {
-        HINSTANCE inst = GetModuleHandleW(nullptr);
-        WNDCLASSW wc = {};
-        wc.lpfnWndProc = proc;
-        wc.hInstance = inst;
-        wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
-        wc.hIcon = LoadIcon(inst, MAKEINTRESOURCE(1));
-        wc.lpszClassName = L"voxelbitLicense";
-        RegisterClassW(&wc);
-        const int W = 560, H = 300;
-        RECT r = {0, 0, W, H};
-        const DWORD style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-        AdjustWindowRect(&r, style, FALSE);
-        const int ww = r.right - r.left, wh = r.bottom - r.top;
-        wnd = CreateWindowExW(0, wc.lpszClassName, L"voxelbit", style, (GetSystemMetrics(SM_CXSCREEN) - ww) / 2,
-                              (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh, nullptr, nullptr, inst, nullptr);
-        if (!wnd) return false;
-        bg = CreateSolidBrush(RGB(14, 16, 20));
-        SetWindowLongPtrW(wnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
-        font = CreateFontW(-17, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-        big = CreateFontW(-26, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-        auto mk = [&](const wchar_t *cls, const wchar_t *text, DWORD st, int x, int y, int w, int h, int id, HFONT f) {
-            HWND c = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | st, x, y, w, h, wnd,
-                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), inst, nullptr);
-            SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
-            return c;
-        };
-        mk(L"STATIC", L"Enter your license key", 0, 32, 26, 496, 34, 0, big);
-        mk(L"STATIC", why, 0, 32, 66, 496, 44, 0, font);
-        edit = mk(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_UPPERCASE | ES_AUTOHSCROLL, 32, 118, 496, 34, 0, big);
-        SendMessageW(edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"VXB-XXXX-XXXX-XXXX-XXXX"));
-        if (!prefill.empty()) SetWindowTextW(edit, std::wstring(prefill.begin(), prefill.end()).c_str());
-        status = mk(L"STATIC", L"", 0, 32, 162, 496, 44, 0, font);
-        play = mk(L"BUTTON", L"Play", WS_TABSTOP | BS_DEFPUSHBUTTON, 32, 226, 150, 40, 1, font);
-        mk(L"BUTTON", L"Buy a key ($10)", WS_TABSTOP, 196, 226, 180, 40, 2, font);
-        mk(L"BUTTON", L"Quit", WS_TABSTOP, 390, 226, 138, 40, 3, font);
-        MSG msg;
-        if (!shot.empty()) {   // (test: off-screen, not activated, one capture)
-            SetWindowPos(wnd, nullptr, -4000, -4000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            ShowWindow(wnd, SW_SHOWNOACTIVATE);
-            for (int i = 0; i < 20; ++i)
-                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) TranslateMessage(&msg), DispatchMessageW(&msg);
-            if (!prefill.empty()) tryKey();   // (and the status line a typed key gets)
-            RedrawWindow(wnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW | RDW_ALLCHILDREN);
-            capture();
-            done = true;
-        } else {
-            ShowWindow(wnd, SW_SHOW);
-            SetForegroundWindow(wnd);
-            SetFocus(edit);
+
+  private:
+    struct Shared {
+        std::atomic<State> state{State::Unlocked};   // (never started = not the shipped game: nothing to unlock)
+        std::atomic<bool> busy{false}, waiting{false};
+        std::mutex m;
+        std::string msg;
+        void say(const std::string &t) {
+            std::lock_guard<std::mutex> l(m);
+            msg = t;
         }
-        while (!done && GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (IsDialogMessageW(wnd, &msg)) continue;   // (Tab between the controls, Enter = Play, Esc = Quit)
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        void unlock(const std::string &key, const char *log) {
+            if (!gLicenseNewCustomer) licenseSave(key, static_cast<long long>(std::time(nullptr)));
+            std::printf("%s", log);
+            say("");
+            state = State::Unlocked;
         }
-        DestroyWindow(wnd);
-        DeleteObject(font);
-        DeleteObject(big);
-        DeleteObject(bg);
-        UnregisterClassW(wc.lpszClassName, inst);
-        return ok;
+    };
+    template <class F> void run(F fn) {
+        if (s_->busy.exchange(true)) return;
+        std::thread([s = s_, fn] {
+            fn(*s);
+            std::fflush(stdout);
+            s->busy = false;
+        }).detach();
     }
+    std::shared_ptr<Shared> s_ = std::make_shared<Shared>();
+    ULONGLONG nextPoll_ = 0;
 };
 
-// THE GATE: true to play, false to quit. Prints what it decided (never the key).
-inline bool licenseGate() {
-    std::string key;
-    long long goodAt = 0;
-    const long long now = static_cast<long long>(std::time(nullptr));
-    const wchar_t *why = L"It's on the page you saw after buying. You only need to enter it once.";
-    if (licenseLoad(&key, &goodAt)) {
-        const LicenseAnswer a = licenseAsk(key);
-        if (a == LicenseAnswer::Valid) {
-            licenseSave(key, now);
-            std::printf("v2: license ok\n");
-            return true;
-        }
-        if (a == LicenseAnswer::NoAnswer && goodAt > 0 && now - goodAt < 86400LL * kLicenseOfflineDays) {
-            std::printf("v2: license server unreachable -- playing offline on a key checked %lld day(s) ago\n", (now - goodAt) / 86400);
-            return true;
-        }
-        why = a == LicenseAnswer::Invalid ? L"Your saved key is no longer valid (was it refunded?). Enter a valid key to play."
-            : a == LicenseAnswer::Taken   ? kLicenseTakenMsg
-                                          : L"Your key hasn't been checked in a while and voxelbit.net can't be reached. Connect to the internet, then Play.";
-        // (a saved key the server could not be asked about stays in the box -- one click once online)
-        if (a == LicenseAnswer::Invalid || a == LicenseAnswer::Taken) key.clear();
-    }
-    LicenseDialog d;
-    if (!d.run(why, key)) {
-        std::printf("v2: no license -- quitting\n");
-        return false;
-    }
-    licenseSave(d.key, now);
-    std::printf("v2: license accepted and saved\n");
-    return true;
+// THE ONE UNLOCK: started in main.cpp for the shipped game only, read by the panel and by the input it holds back
+inline LicenseUnlock &licenseUnlock() {
+    static LicenseUnlock u;
+    return u;
 }
 
 }  // namespace v2

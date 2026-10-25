@@ -65,6 +65,9 @@ struct RockTiles {
   private:
     FILE *f_ = nullptr;
     std::vector<int64_t> off_;   // a tile's offset in the file (0: none)
+    // VBROCKS2 (world/tilepack.h): each stored tile a packed blob of len_ bytes at off_
+    bool packed_ = false;
+    std::vector<uint32_t> len_;
     std::mutex mu_, fileMu_;
     struct Entry {
         std::shared_ptr<const Tile> tile;

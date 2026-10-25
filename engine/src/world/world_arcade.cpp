@@ -238,7 +238,8 @@ void World::publishCraftVoxels(const int *kind, const Vec3 *centre, const Vec3 &
         // (NOT THE MIDDLE CELL: the crafting showcase's item is drawn there -- publishCraftItem -- and placing it
         //  hidden at the origin first, every frame, made its last-frame pose the origin's: the motion vectors said it
         //  flew in from there and Ray Reconstruction smeared it as it turned -- the ghosting, user 2026-10-12)
-        if (i == 4) continue;
+        // ...NOR ANY GRID CELL now: the showcase's items are drawn in all nine (user 2026-10-25: two rows of three)
+        if (i < kCraftSlots) continue;
         const int k = kind ? kind[i] : -1;
         // the grid's cells wear the kind's 3 x 3 SQUARE, the voxel bar its one voxel
         const bool square = i < kCraftSlots;
@@ -258,16 +259,17 @@ void World::publishCraftVoxels(const int *kind, const Vec3 *centre, const Vec3 &
 }
 
 void World::publishCraftItem(bool show, int model, int sx, int sy, int sz, const Vec3 &centre, const Vec3 &right,
-                             const Vec3 &up, const Vec3 &into) {
-    if (voxKindModel_[0] < 0) return;
+                             const Vec3 &up, const Vec3 &into, int cell, float fade) {
+    if (voxKindModel_[0] < 0 || cell < 0 || cell >= kCraftSlots) return;
     const bool vis = show && model >= 0;
     const float m[9] = {right.x, up.x, into.x, right.y, up.y, into.y, right.z, up.z, into.z};
     const float hx = 0.5f * float(sx) * VOXEL_M, hy = 0.5f * float(sy) * VOXEL_M, hz = 0.5f * float(sz) * VOXEL_M;
     const float ox = m[0] * hx + m[1] * hy + m[2] * hz, oy = m[3] * hx + m[4] * hy + m[5] * hz,
                 oz = m[6] * hx + m[7] * hy + m[8] * hz;
     const float anchor[3] = {centre.x, centre.y, centre.z};
-    setFlyerInstance(kCraftVoxSlot0 + 4, vis ? model : voxKindModel_[0], m, centre.x - ox, centre.y - oy, centre.z - oz,
-                     nullptr, vis, nullptr, anchor);
+    setFlyerInstance(kCraftVoxSlot0 + cell, vis ? model : voxKindModel_[0], m, centre.x - ox, centre.y - oy,
+                     centre.z - oz, nullptr, vis, nullptr, anchor);
+    setFlyerFade(kCraftVoxSlot0 + cell, vis ? fade : 0.0f);
     flushFlyerInstances();
 }
 

@@ -1374,6 +1374,7 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     static const float kCanopyLod = std::getenv("V2_CANOPY_LOD") ? float(std::atof(std::getenv("V2_CANOPY_LOD"))) : 0.0f;
     var["gClipCB"]["gClip10"] = ground ? Falcor::float4(float(ground->originX), float(ground->originZ), kCanopyLod, 0.0f)
                                        : Falcor::float4(0.0f);
+    var["gClipCB"]["gClip11"] = ground ? oldEdge : Falcor::float4(0.0f);
     const bool on = ground && ground->ok && ground->tex;
     if (on) {
         var["gClipH"].setTexture(ground->tex);

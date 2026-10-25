@@ -33,6 +33,7 @@
 #include "world/demtiles.h"
 #include "world/rocktiles.h"
 #include "world/bedtiles.h"
+#include "world/place.h"
 
 #include <array>
 #include <atomic>
@@ -295,6 +296,20 @@ struct ClipGround {
     // there are buildings (no raise), and water there that is not the big lake's level is a pool or an ornamental pond
     // (ground). hM: the column's ground/surface, metres above the datum.
     bool builtAt(double x, double z) const { return devAt(x, z) > 0.5f; }
+   public:
+    // THE DESERT (user 2026-10-24: "remove everything in the east side, and recreate the cactus biome from v1.5. no
+    // gRASS" -> real Sonoran lidar east of the Carson Range crest): LANDFIRE's Sonoran types, which the map's species
+    // grid carries only where tools/tahoe_desert_east.py laid Organ Pipe's ground and plants -- v1.5's cactus biome
+    // there (world/desertgen.h: saguaro, cholla, organ pipe, palo verde, creosote), no grass (texelAt), no snow, no
+    // forest life. (It was the sagebrush and desert scrub, then everything east of world x 10 km, the same day.)
+    // ...TAHOE'S ONLY (world/place.h: a place says whether it has the desert)
+    static bool isDesertEvt(int code, double wx) {
+        (void)wx;
+        if (!place().desert) return false;
+        return code == 7109 || code == 7090 || code == 7091;   // Paloverde-Mixed Cacti, Granite Outcrop, Mid-Elevation Scrub
+    }
+    bool desertAt(double x, double z) const;   // ...at world x, z (its 30 m square)
+   private:
     bool builtWaterGone(double x, double z, float hM) const {
         return builtAt(x, z) && !(bed_.levelM > -1.0e8f && std::fabs(hM - bed_.levelM) < 2.0f);
     }

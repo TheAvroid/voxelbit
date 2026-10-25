@@ -12,7 +12,7 @@
 //
 // GPU-free, header-only, stdlib only, deterministic in `seed`.
 //
-//     std::vector<VoxModel> generatePines(uint32_t seed);   // exactly kPgPineCount (58: 50 live + 8 snags), slot order
+//     std::vector<VoxModel> generatePines(uint32_t seed);   // exactly kPgPineCount (65: 57 live + 8 snags), slot order
 //     VoxModel generatePinecone(uint32_t seed);              // one 3x3x5 cone
 //     std::vector<VoxModel> generateBirches(uint32_t seed); // exactly 16, slot order
 //     bool pineGenSelfCheck(const VoxModel &, std::string *why);
@@ -525,8 +525,31 @@ enum PgKind : int {
     kPgHau = 17,         // Hibiscus tiliaceus: low, sprawling, tangled, big glossy heart leaves
     kPgMonkeypod = 18,   // Samanea saman: the great umbrella, far wider than tall
     kPgIronwood = 19,    // Casuarina equisetifolia: the shore's weeping grey-green "needles"
-    kPgOhia = 20         // Metrosideros polymorpha, 'ohi'a lehua: gnarled, small grey-green leaves
+    kPgOhia = 20,        // Metrosideros polymorpha, 'ohi'a lehua: gnarled, small grey-green leaves
+    // THE GREAT BASIN'S EDGE (user 2026-10-23, the 60 km Tahoe: the desert east of the Carson Range -- "make them"):
+    // the pinyon-juniper woodland's two trees, grown as conifers (pgTree's whorls, whitebark's upswept limbs), every
+    // colour one the world's table already holds (the palette is full)
+    kPgPinyon = 21,      // Pinus monophylla, singleleaf pinyon: a low rounded crown of grey-green, often many-stemmed
+    kPgJuniper = 22,     // Juniperus osteosperma, Utah juniper: a twisted many-stemmed bush-tree, shredding bark, berries
+    // THE ROCKIES (user 2026-10-24, the Elk Mountains: "make sure to get new data on the trees in colorado"): the
+    // subalpine forest LANDFIRE maps over a third of the block (7055/7056 spruce-fir), its limber pine ridges (7057),
+    // the montane mixed conifer (7051) and the streamside spruce (9022). Sizes and forms from the USDA Fire Effects
+    // Information System (FEIS: Picea engelmannii, Abies lasiocarpa, Pinus flexilis -- read 2026-10-24); every colour one
+    // the world's table already holds (the palette is full).
+    kPgEngSpruce = 23,   // Picea engelmannii: dominants 14-40 m, 38-76 cm; a NARROW PYRAMID, crown 50-70% of the height
+                         // (to the ground in the open); thin purplish-brown to russet bark in loose scales; deep
+                         // blue-green needles; light brown cones hanging in the upper crown; krummholz above treeline
+    kPgSubFir = 24,      // Abies lasiocarpa: 18-30 m, 46-61 cm; an EXTREMELY narrow, dense crown of short branches, the
+                         // lower ones drooping to the ground in openings; smooth grey bark with resin blisters; dark
+                         // cones ERECT on the top; flag trees, krummholz mats and layered clumps at timberline
+    kPgDougFir = 25,     // Pseudotsuga menziesii var. glauca: the montane mixed conifer's -- a broader pyramid, thick
+                         // corky red-brown bark in deep furrows, blue-green needles, hanging cones
+    kPgLimber = 26,      // Pinus flexilis: rarely over 15 m; irregular, often many-stemmed (nutcracker caches), long
+                         // upswept flexible limbs; on steep rocky windswept ridges; can live past 1,000 years
+    kPgBlueSpruce = 27   // Picea pungens: the streamside spruce, a full symmetric silver-blue cone
 };
+inline bool pgIsBasin(int k) { return k == kPgPinyon || k == kPgJuniper; }
+inline bool pgIsRockies(int k) { return k >= kPgEngSpruce && k <= kPgBlueSpruce; }
 inline bool pgIsOak(int k) { return k >= kPgWhiteOak && k <= kPgOhia; }
 inline bool pgIsTropics(int k) { return k >= kPgKukui && k <= kPgOhia; }
 
@@ -553,6 +576,13 @@ inline const char *pgKindName(int k) {
         case kPgMonkeypod: return "monkeypod";
         case kPgIronwood: return "ironwood";
         case kPgOhia: return "'ohi'a lehua";
+        case kPgPinyon: return "singleleaf pinyon";
+        case kPgJuniper: return "Utah juniper";
+        case kPgEngSpruce: return "Engelmann spruce";
+        case kPgSubFir: return "subalpine fir";
+        case kPgDougFir: return "Douglas-fir";
+        case kPgLimber: return "limber pine";
+        case kPgBlueSpruce: return "blue spruce";
         default: return "?";
     }
 }
@@ -737,6 +767,40 @@ inline PgSp pgSp(int kind) {
         case kPgOhia:       // gnarled, twisting, the crown irregular
             return {0.12f, kPgBrOak, 0.22f, 0.36f, 4.0f, 6.5f, 1, 3, 0.25f, 0.4f, 0.9f, 0.2f, 1.0f,
                     0.25f, 0.2f, 0.25f, 2.8f, 2.2f, 2.2f, 12, 0.3f, 0.07f, 0.25f, 0.45f, 1, 3};
+        // THE GREAT BASIN'S EDGE: whitebark's upswept limbs on a stout, low-branched stem. Pinyon: a dense rounded
+        // crown nearly to the ground, 5-12 m; juniper: shorter (3-8 m), stouter, the foliage in thick scale-leaf
+        // clumps (big tufts) and more dead wood. (Lanner 1981, The Pinon Pine; USFS FEIS Pinus monophylla /
+        // Juniperus osteosperma.)
+        // (pinyon's limbs are the PINE whorl's, held near level and upturned at the tips -- whitebark's upswept
+        //  ones swept its low limbs up into the crown and left a lollipop on a bare pole, 2026-10-23 deck render)
+        case kPgPinyon:
+            return {0.26f, kPgBrPine, 0.02f, 0.08f, 3.5f, 5.0f, 4, 6, 0.12f, 0.75f, 1.1f, 0.0f, 0.35f,
+                    0.12f, 0.35f, 0.6f, 2.4f, 1.8f, 3.4f, 16, 0.35f, 0.09f, 0.18f, 0.35f, 1, 3};
+        case kPgJuniper:
+            return {0.32f, kPgBrUp, 0.02f, 0.10f, 2.6f, 4.0f, 3, 5, 0.2f, 0.6f, 1.15f, 0.1f, 0.6f,
+                    0.08f, 0.2f, 0.4f, 2.0f, 1.6f, 3.6f, 18, 0.35f, 0.09f, 0.25f, 0.45f, 2, 4};
+        // THE ROCKIES. The spruces and the firs grow on the fir's branch (short, compact, the needles in sprays); the
+        // limber pine on the whitebark's upswept limbs. Crown bases: spruce 50-70% crown (FEIS) -> 0.30-0.50 a stand
+        // tree, lower for the open-grown forms -- but drawn from 0.10-0.22 (2026-10-24 deck render: 0.30-0.48 and the
+        // dead lower limbs left a 34 m spruce a palm, its crown from 60% up; FEIS: the dead lower limbs PERSIST, so the
+        // crown reads from low on the stem); subalpine fir's lower limbs reach the ground in the open, an overstory
+        // one is clear 20-30% up; the trunks from the measured DBH at the dominant height (spruce ~60 cm at 30 m, fir
+        // ~50 cm at 24 m, a 12 m limber pine stout and old).
+        case kPgEngSpruce:   // short compact limbs, the branchlets hanging, the tips turned up
+            return {0.10f, kPgBrFir, 0.10f, 0.22f, 4.5f, 6.5f, 5, 6, 0.06f, 0.75f, 1.05f, -0.25f, 0.18f,
+                    0.10f, 0.16f, 0.18f, 4.2f, 2.2f, 2.0f, 0, 0.1f, 0.036f, 0.12f, 0.5f, 3, 6};
+        case kPgSubFir:      // the shortest limbs of all, dense, the lowest drooping
+            return {0.10f, kPgBrFir, 0.06f, 0.24f, 3.8f, 5.5f, 5, 6, 0.04f, 0.82f, 1.05f, -0.34f, 0.10f,
+                    0.12f, 0.10f, 0.08f, 3.8f, 2.0f, 2.0f, 0, 0.1f, 0.03f, 0.15f, 0.5f, 2, 4};
+        case kPgDougFir:     // longer, irregular limbs, the sprays drooping
+            return {0.13f, kPgBrFir, 0.15f, 0.28f, 6.0f, 8.5f, 4, 6, 0.12f, 0.7f, 1.12f, -0.28f, 0.25f,
+                    0.10f, 0.14f, 0.2f, 4.6f, 2.4f, 2.2f, 0, 0.15f, 0.05f, 0.15f, 0.45f, 2, 5};
+        case kPgLimber:      // whitebark's upswept limbs on a taller, single or few-stemmed tree
+            return {0.18f, kPgBrUp, 0.10f, 0.26f, 4.0f, 5.5f, 3, 5, 0.18f, 0.65f, 1.1f, 0.12f, 0.5f,
+                    0.06f, 0.3f, 0.75f, 2.4f, 2.0f, 3.4f, 14, 0.45f, 0.08f, 0.22f, 0.45f, 1, 3};
+        case kPgBlueSpruce:  // full to the ground, stiff level limbs
+            return {0.11f, kPgBrFir, 0.04f, 0.14f, 4.5f, 6.5f, 5, 6, 0.05f, 0.7f, 1.08f, -0.15f, 0.2f,
+                    0.10f, 0.16f, 0.2f, 4.2f, 2.2f, 2.0f, 0, 0.1f, 0.04f, 0.12f, 0.4f, 1, 3};
         default:  // mountain hemlock
             return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
                     0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
@@ -784,7 +848,9 @@ struct PgSlotSpec {
 // set was fifty, and a separate roll turns a measured tree into the snag
 // nearest its height (ChunkMesher::snagFor). Appended rather than interleaved
 // so every live slot keeps its index, its seed and so its shape.
-inline constexpr int kPgLiveCount = 50;
+// (the Great Basin's seven, 2026-10-23, are live slots 50..56: the snags moved up, and every slot before them kept
+//  its index, its seed and so its shape; the Rockies' eighteen, 2026-10-24, are 57..74 the same way)
+inline constexpr int kPgLiveCount = 75;
 inline constexpr int kPgSnagCount = 8;
 inline constexpr int kPgPineCount = kPgLiveCount + kPgSnagCount;
 inline constexpr int kPgYoungCount = 5;
@@ -855,7 +921,40 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgHemlock, 26.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "classic nodding leader"},
     {kPgHemlock, 30.0f, 0.24f, 0.9f, kPgColumn, kPgNod | kPgDroop | kPgLichen, "old columnar hemlock"},
     {kPgHemlock, 16.0f, 0.56f, 0.72f, kPgSpire, kPgTwin | kPgLean | kPgDroop | kPgNod, "treeline twin, skirted"},
-    // -- SNAGS: 50..57 ------------------------------------------------------------------
+    // -- singleleaf pinyon: 50..53 (the pinyon-juniper woodland east of the Carson Range) --------------------------
+    {kPgPinyon, 7.0f, 0.9f, 0.9f, kPgFull, kPgDense | kPgCones, "rounded open-grown pinyon, green to the ground"},
+    {kPgPinyon, 10.0f, 0.85f, 0.85f, kPgFull, kPgCones | kPgGappy, "irregular broad crown, low limbs"},
+    {kPgPinyon, 5.0f, 1.0f, 0.8f, kPgDome, kPgMulti | kPgStunted | kPgTwist, "many-stemmed pinyon on a rocky slope"},
+    // (9 m and as wide, a dome: 12 m and narrow grew a spindly pole, 2026-10-23 render -- an old pinyon spreads)
+    {kPgPinyon, 9.0f, 1.0f, 0.85f, kPgDome, kPgFork | kPgSnags | kPgCones, "old forked pinyon, dead stubs"},
+    // -- Utah juniper: 54..56 --------------------------------------------------------------------------------------
+    {kPgJuniper, 4.0f, 1.0f, 0.85f, kPgDome, kPgMulti | kPgTwist | kPgDense, "bushy many-stemmed juniper"},
+    {kPgJuniper, 6.0f, 0.9f, 0.8f, kPgDome, kPgStunted | kPgTwist | kPgCones, "twisted old juniper, blue berries"},
+    {kPgJuniper, 8.0f, 0.9f, 0.8f, kPgDome, kPgMulti | kPgDeadStem | kPgTwist | kPgCones, "ancient juniper, one silver dead stem"},
+    // -- Engelmann spruce: 57..63 (the Elk Mountains' subalpine forest, 2026-10-24) --------------------------------------
+    {kPgEngSpruce, 34.0f, 0.26f, 0.95f, kPgSpire, kPgCones, "old-growth spire, cones hanging at the top"},
+    {kPgEngSpruce, 26.0f, 0.32f, 0.92f, kPgFull, kPgDense, "open-grown, skirted to the ground"},
+    {kPgEngSpruce, 18.0f, 0.3f, 0.95f, kPgSpire, 0, "young-mature narrow pyramid"},
+    {kPgEngSpruce, 38.0f, 0.22f, 0.9f, kPgColumn, kPgLichen | kPgSnags, "old column, dead lower limbs, hanging lichen"},
+    {kPgEngSpruce, 14.0f, 0.42f, 0.7f, kPgSpire, kPgFlag | kPgLean, "timberline flag tree over its mat"},
+    {kPgEngSpruce, 6.0f, 1.0f, 0.62f, kPgSpire, kPgMulti | kPgFlag | kPgStunted, "krummholz above treeline"},
+    {kPgEngSpruce, 30.0f, 0.28f, 0.9f, kPgSpire, kPgSpike | kPgCones, "dead spike top over a new leader"},
+    // -- subalpine fir: 64..68 ---------------------------------------------------------------------------------------
+    {kPgSubFir, 22.0f, 0.16f, 0.95f, kPgColumn, kPgCones, "church spire, dark cones upright on top"},
+    {kPgSubFir, 15.0f, 0.2f, 0.95f, kPgSpire, kPgDense, "narrow dense spire"},
+    {kPgSubFir, 26.0f, 0.18f, 0.9f, kPgColumn, kPgSpike | kPgLichen, "old fir, dead spire top"},
+    {kPgSubFir, 10.0f, 0.34f, 0.9f, kPgFull, kPgDroop | kPgDense, "open-grown, lower limbs layering to the ground"},
+    {kPgSubFir, 4.0f, 1.0f, 0.66f, kPgSpire, kPgMulti | kPgFlag | kPgDroop, "layered krummholz mat"},
+    // -- Douglas-fir: 69..70 ----------------------------------------------------------------------------------------------
+    {kPgDougFir, 30.0f, 0.34f, 0.92f, kPgSpire, kPgCones, "Rocky Mountain Douglas-fir, broad pyramid"},
+    {kPgDougFir, 22.0f, 0.4f, 0.85f, kPgOpen, kPgSnags | kPgGappy, "dry-slope Douglas-fir, irregular crown"},
+    // -- limber pine: 71..73 (the windswept ridges) ------------------------------------------------------------------------
+    {kPgLimber, 12.0f, 0.85f, 0.85f, kPgDome, kPgMulti | kPgCones, "many-stemmed limber pine from one nutcracker cache"},
+    {kPgLimber, 8.0f, 0.95f, 0.62f, kPgOpen, kPgFlag | kPgTwist | kPgStunted, "wind-twisted ridge veteran"},
+    {kPgLimber, 14.0f, 0.6f, 0.9f, kPgOpen, kPgCones | kPgSnags, "single stem, long upswept limbs"},
+    // -- blue spruce: 74 (the streams) ------------------------------------------------------------------------------------
+    {kPgBlueSpruce, 22.0f, 0.36f, 0.95f, kPgFull, kPgDense | kPgCones, "streamside blue spruce, silver-blue to the ground"},
+    // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
     // (fir engraver) and the low-elevation sugar pines. Narrow boxes: a snag
@@ -898,6 +997,13 @@ inline float pgMatureM(int kind) {
         case kPgMonkeypod: return 18.0f;
         case kPgIronwood: return 20.0f;
         case kPgOhia: return 12.0f;
+        case kPgPinyon: return 9.0f;
+        case kPgJuniper: return 6.0f;
+        case kPgEngSpruce: return 30.0f;
+        case kPgSubFir: return 22.0f;
+        case kPgDougFir: return 28.0f;
+        case kPgLimber: return 12.0f;
+        case kPgBlueSpruce: return 24.0f;
         default: return 28.0f;
     }
 }
@@ -1154,7 +1260,9 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     const float twoPi = 2.0f * kPgPi;
     PgRng r(seed);
     PgSp sp = pgSp(kind);
-    const bool fir = kind == kPgRedFir, hem = kind == kPgHemlock;
+    // (the Rockies' spruces, firs and Douglas-fir grow on the fir's sprays; the limber pine as the whitebark)
+    const bool fir = kind == kPgRedFir || (pgIsRockies(kind) && kind != kPgLimber), hem = kind == kPgHemlock;
+    const bool upPine = kind == kPgWhitebark || pgIsBasin(kind) || kind == kPgLimber;
     const bool broad = kind == kPgBirch || kind == kPgQAspen;
     // THE OAK WOOD (oakgen.h): every place an oak or a hickory differs from a
     // pine or a birch is an `oak` branch. No line a pine or a birch reaches
@@ -1300,6 +1408,48 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             cFis = pal.add(PgCol{76, 66, 62});
             cLimb = cA, cDead = cC;
             break;
+        case kPgPinyon:   // grey, breaking into small scaly red-brown plates; small round brown cones
+            cA = pal.add(kPgGrey), cB = pal.add(kPgW1), cC = pal.add(kPgRedBrown), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgPaleBark), cCone = pal.add(kPgW3);
+            cLimb = cA, cPale = cDead, cChar = cFis, cCone2 = cB, cFleck = cC;
+            break;
+        // THE ROCKIES' BARKS (FEIS): spruce thin, purplish-brown to russet, in loose scales; subalpine fir smooth grey,
+        // resin-blistered; Douglas-fir thick, corky, red-brown, deep furrows; limber pine dark grey-brown blocks on an
+        // old stem, the pale smooth grey above; blue spruce grey-brown scales
+        case kPgEngSpruce:
+            // (grey-brown scales with the purplish cast -- the sugar pine's purple-brown and the Jeffrey's red-brown
+            //  read pink and orange in the sun, 2026-10-24 deck render)
+            cA = pal.add(kPgGrey), cB = pal.add(kPgW1), cC = pal.add(kPgSugarBark), cFis = pal.add(kPgFissure);
+            cDead = cA, cPale = pal.add(kPgPaleBark), cCone = pal.add(kPgW3);
+            cLimb = pal.add(kPgW0), cChar = cFis, cCone2 = cB, cFleck = cC;
+            break;
+        case kPgSubFir:
+            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cDead = cB, cCone = pal.add(kPgSugarBark);
+            cLimb = cA, cPale = cB, cChar = cFis, cCone2 = cCone, cFleck = cC;
+            break;
+        case kPgDougFir:
+            cA = pal.add(kPgRedBrown), cB = pal.add(kPgW0), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cCone = pal.add(kPgW3);
+            cLimb = cB, cPale = cDead, cChar = cFis, cCone2 = cC, cFleck = cC;
+            break;
+        case kPgLimber:
+            cA = pal.add(kPgW0), cB = pal.add(kPgGrey), cC = pal.add(kPgPaleBark), cFis = pal.add(kPgFissure);
+            cDead = cC, cCone = pal.add(kPgW3);
+            cLimb = cB, cPale = cC, cChar = cFis, cCone2 = cCone, cFleck = cB;
+            break;
+        case kPgBlueSpruce:
+            cA = pal.add(kPgGrey), cB = pal.add(kPgW1), cC = pal.add(kPgPaleBark), cFis = pal.add(kPgFissure);
+            cDead = cC, cCone = pal.add(kPgW3);
+            cLimb = cB, cPale = cC, cChar = cFis, cCone2 = cCone, cFleck = cB;
+            break;
+        case kPgJuniper:  // grey-brown fibrous bark shredding in long strips, grey dead wood; the BERRIES blue-grey
+            // (brown and grey, the pale only in streaks: the whitebark's pale bark and chalk as the plates read as a
+            //  birch's white in the sun, 2026-10-23 deck render)
+            cA = pal.add(kPgW1), cB = pal.add(kPgGrey), cC = pal.add(kPgPaleBark), cFis = pal.add(kPgFissure);
+            cDead = cB, cCone = pal.add(kPgGlaucous);
+            cLimb = cB, cPale = cDead, cChar = cFis, cCone2 = cCone, cFleck = cC;
+            break;
         default:  // hemlock
             cA = pal.add(kPgHemBark), cB = pal.add(kPgW0), cFis = pal.add(kPgFissure), cDead = pal.add(kPgGrey);
             cCone = pal.add(kPgW1);
@@ -1373,6 +1523,17 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         case kPgOhia:          // small grey-green leaves, the new growth red-tinged
             greens = {pal.add(PgCol{72, 98, 64}), pal.add(PgCol{86, 112, 74}), pal.add(PgCol{102, 126, 86}), pal.add(PgCol{118, 138, 98})};
             break;
+        // pinyon: dark grey-green to the bluish (the single needles are glaucous); juniper: the scale leaves' dull
+        // olive, dark to yellow-green (its berries took the glaucous; the lodgepole's bright greens read as a broadleaf)
+        case kPgPinyon: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous)}; break;
+        case kPgJuniper: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgN1)}; break;
+        // the Rockies: spruce deep blue-green, subalpine fir dark blue-green (silvery beneath), Douglas-fir blue-green,
+        // limber pine dark green (whitebark's), blue spruce the silver-blue
+        case kPgEngSpruce: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous)}; break;
+        case kPgSubFir: greens = {pal.add(kPgBG0), pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous)}; break;
+        case kPgDougFir: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB4), pal.add(kPgGlaucous)}; break;
+        case kPgLimber: greens = {pal.add(kPgN1), pal.add(kPgBG0), pal.add(kPgB4), pal.add(kPgBG1)}; break;
+        case kPgBlueSpruce: greens = {pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgGlaucous)}; break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
     const bool lichen = has(kPgLichen);
@@ -1642,7 +1803,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                     [&](float z) { return base + dir * (m.rad(zs) * 0.5f + D * bend((z - zs) / span)); },
                     [&](float z) { return 0.3f + (rs - 0.3f) * std::pow(1.0f - std::clamp((z - zs) / (top - zs), 0.0f, 1.0f), 0.9f); });
                 b.cLo = zs + span * (kind == kPgSugarPine ? 0.35f : 0.55f), b.cHi = top - 1.0f;
-                b.rx = b.ry = halfMin * (cand ? (kind == kPgWhitebark ? r.range(0.3f, 0.4f) : r.range(0.14f, 0.2f)) : r.range(0.3f, 0.45f));
+                b.rx = b.ry = halfMin * (cand ? (upPine ? r.range(0.3f, 0.4f) : r.range(0.14f, 0.2f)) : r.range(0.3f, 0.45f));
                 b.awayAz = phi, b.away = cand ? 0.6f : 0.3f;
                 ax.push_back(std::move(b));
             }
@@ -1792,6 +1953,13 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         case kPgMonkeypod: ps = {2.6f, 9.0f, 0.34f, 0.12f}; break;          // deep furrows
         case kPgIronwood: ps = {2.2f, 14.0f, 0.24f, 0.08f}; break;          // long flaking strips
         case kPgOhia: ps = {2.4f, 20.0f, 0.22f, 0.06f}; break;              // shaggy, papery
+        case kPgPinyon: ps = {2.4f, 3.2f, 0.26f, 0.22f}; break;             // small irregular scaly plates
+        case kPgJuniper: ps = {1.8f, 24.0f, 0.24f, 0.04f}; break;           // long fibrous strips
+        case kPgEngSpruce: ps = {2.0f, 2.8f, 0.2f, 0.22f}; break;           // thin loose scales
+        case kPgDougFir: ps = {4.2f, 16.0f, 0.36f, 0.07f}; break;           // thick corky ridges, deep furrows
+        case kPgLimber: ps = {3.0f, 4.2f, 0.26f, 0.2f}; break;              // dark blocks on an old stem
+        case kPgBlueSpruce: ps = {2.4f, 3.4f, 0.24f, 0.2f}; break;          // grey-brown scales
+        // (subalpine fir: smooth, the default -- grey with pale resin-blister streaks)
         default: plates = false; break;                                      // lodgepole scales, whitebark smooth
     }
     // The birch's eyes -- shed-branch scars on each bole below its crown --
@@ -1995,6 +2163,10 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                 if (fleck < 0.06f) return cC;
                 return hp < 0.6f ? cA : (hp < 0.88f ? cB : cC);
             case kPgHemlock: return hp < 0.62f ? cA : (hp < 0.9f ? cB : cDead);
+            case kPgPinyon: return hp < 0.5f ? cA : (hp < 0.85f ? cB : cC);
+            case kPgJuniper:
+                if (fleck < 0.1f) return cC;
+                return hp < 0.55f ? cA : (hp < 0.88f ? cB : cC);
             default:  // red fir
                 if (fleck < 0.06f) return cC;
                 return hp < 0.62f ? cA : (hp < 0.9f ? cB : cC);
@@ -2292,7 +2464,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     // big limbs carry the trunk's bark a little way out
     const uint8_t cLimbBig = oak ? cA   // an oak's limbs are its trunk's bark
                              : (kind == kPgJeffrey && !young) ? cB
-                             : (kind == kPgSugarPine || kind == kPgRedFir || kind == kPgWhitebark || hem) ? cA
+                             : (kind == kPgSugarPine || kind == kPgRedFir || upPine || pgIsRockies(kind) || hem) ? cA
                                                                                                            : cLimb;
     auto foliage = [&](PgV3 p, PgV3 e, PgV3 td, float bright, float tl) {
         hs = pgHash(hs + 1u);
@@ -2352,6 +2524,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                           : broad                                      ? 0.45f   // a broadleaf's crown is rounded
                           : oak                                        ? (openOak ? 0.12f : 0.4f)
                           : kind == kPgJeffrey || kind == kPgWhitebark ? 0.65f
+                          : pgIsBasin(kind) || kind == kPgLimber       ? 0.5f    // the pinyon's, juniper's, limber's rounded tops
                                                                        : 0.8f;   // the pointed species
     const uint32_t capSeed = pgHash(seed ^ 0xc4b5u);
     auto capZ = [&](PgV3 p) {
@@ -2523,13 +2696,24 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                     if (u > 0.55f && cr < (many ? 0.45f : 0.12f)) hangCone(B, r.irange(2, 3), false);
                     break;
                 case kPgRedFir:
+                case kPgSubFir:   // (FEIS: "erect, borne near the top of the crown")
                     if (u > 0.72f && cr < (many ? 0.6f : 0.12f)) uprightCone(atArc(total * r.range(0.3f, 0.6f), nullptr));
+                    break;
+                case kPgEngSpruce:
+                case kPgBlueSpruce:   // light brown cones hanging in the upper crown
+                    if (u > 0.6f && cr < (many ? 0.4f : 0.08f)) hangCone(B, 2, false);
                     break;
                 case kPgJeffrey:
                     if (!young && u > 0.45f && cr < (many ? 0.35f : 0.1f)) hangCone(B, 2, true);
                     break;
                 case kPgWhitebark:
                     if (u > 0.4f && cr < (many ? 0.15f : 0.04f)) uprightCone(B);
+                    break;
+                case kPgPinyon:    // small round cones at the shoot tips
+                    if (u > 0.4f && cr < (many ? 0.25f : 0.06f)) uprightCone(B);
+                    break;
+                case kPgJuniper:   // the berries, many and small, all through the outer crown
+                    if (cr < (many ? 0.45f : 0.12f)) uprightCone(B);
                     break;
                 default:
                     if (u > 0.4f && cr < 0.2f) hangCone(B, 2, false);
@@ -2703,7 +2887,9 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         // stands above the winter snow, and the snow shields what is under it
         // -- so a flagged whitebark keeps a dense mat all round its foot and
         // flags only above it.
-        const bool skirt = ((flag && (kind == kPgWhitebark || hem)) || (hem && has(kPgTwin))) && u < 0.28f;
+        // (...and the Rockies' FLAG FORM -- FEIS, subalpine fir: "an upright trunk rises above a krummholz-like mat,
+        //  branches only on the leeward side" -- the spruces and firs flag over a mat too)
+        const bool skirt = ((flag && (upPine || hem || (fir && pgIsRockies(kind)))) || (hem && has(kPgTwin))) && u < 0.28f;
         const float m = skirt ? 1.0f : maskAz(a, az);
         bool dead = a.dead || z > a.deadAbove;
         if (mode == 0 && m < 0.12f) {
@@ -3185,7 +3371,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                 const std::vector<PgV3> P{a.at(float(a.z1) - 8.0f), top};
                 pad(P, 0, top - PgV3{0, 0, 3.0f}, 7.0f * padS, 4.0f * padS, 0.7f, a.rad(float(a.z1) - 8.0f));
             }
-            if (kind == kPgWhitebark) tuft(tip - PgV3{0, 0, sp.tuftLen + 2.5f}, PgV3{0.5f, 0, 0.8f}, sp.tuftLen, sp.tuftN, 0.7f, hs ^ 5u);
+            if (upPine) tuft(tip - PgV3{0, 0, sp.tuftLen + 2.5f}, PgV3{0.5f, 0, 0.8f}, sp.tuftLen, sp.tuftN, 0.7f, hs ^ 5u);
         }
     }
     // the dead spike and a dead stem carry grey stubs of their old whorls
@@ -3853,14 +4039,17 @@ inline VoxModel pgBirch(uint32_t seed, const PgBirchSlot &sl) {
 // each tree has its own seed and its own grid, so the order they finish in
 // changes nothing and the set is as deterministic as it was single-threaded.
 #if V2_GEN_DECL_ONLY
-std::vector<VoxModel> generatePines(uint32_t seed);   // defined in platform/gen.cpp -- see core/gensplit.h
+std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true);   // defined in platform/gen.cpp -- see core/gensplit.h
 #else
-V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed) {
+// (rockies false: the Rockies' slots are left EMPTY -- a map with none of their types never draws them, so Lake Tahoe
+//  does not grow, mesh and hold eighteen trees it cannot use; every other slot keeps its index and seed)
+V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies) {
     using namespace pinegen;
     std::vector<VoxModel> out(kPgSlots.size());
     std::atomic<size_t> next{0};
     auto work = [&] {
         for (size_t i = next++; i < kPgSlots.size(); i = next++) {
+            if (!rockies && pgIsRockies(kPgSlots[i].kind)) continue;
             out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));
         }
     };

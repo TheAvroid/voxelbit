@@ -4,6 +4,7 @@
 #include "world/treestream.h"
 #include "world/clipground.h"
 #include "world/pinegen.h"   // generatePines -- the tree models
+#include "world/desertgen.h"   // v1.5's Sonoran desert plants (the makeshift desert, 2026-10-24)
 #include "world/birchgen.h"  // ...and the quaking aspens (the Kebler prototype)
 #include "world/shrubgen.h"  // ...and the Colorado shrubs
 #include "world/plantgen.h"  // ...and v1.6's flowers
@@ -408,11 +409,17 @@ void TreeStream::enableWebs(const std::string &spiderVox) { gSpiderPath = spider
 
 std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
     std::vector<DeckTree> out;
+    // V2_DECK_SHRUBS=1: the shrubs after the trees (a look at the shrub models, one at a time)
+    static const bool shrubs = std::getenv("V2_DECK_SHRUBS") && std::atoi(std::getenv("V2_DECK_SHRUBS")) != 0;
     for (const Kind &k : kinds_) {
-        if (k.model < 0 || layerOfGroup(k.group) != kTreeL) continue;
+        const int layer = layerOfGroup(k.group);
+        if (k.model < 0 || (layer != kTreeL && !(shrubs && layer == kShrubL))) continue;
         DeckTree d;
         d.model = k.model, d.sx = k.sx, d.sy = k.sy, d.sz = k.sz, d.hM = k.hM;
-        d.name = k.group == kAspen ? "quaking aspen" : k.species >= 0 ? pinegen::pgKindName(k.species) : "conifer";
+        d.name = k.species >= kDesertSp ? desertName(k.species)
+                 : layer == kShrubL ? (k.group < kSierraGroup ? shrubgen::coSpeciesName(k.group - kShrubGroup)
+                                                            : shrubgen::sgSpeciesName(k.group - kSierraGroup))
+                 : k.group == kAspen ? "quaking aspen" : k.species >= 0 ? pinegen::pgKindName(k.species) : "conifer";
         out.push_back(d);
     }
     return out;
@@ -597,6 +604,7 @@ bool TreeStream::loadShrubs(const std::string &path, double offX, double offZ, s
         r.h = rec[size_t(i) * 4 + 2];
         r.r = rec[size_t(i) * 4 + 3];
         r.group = shrubAt(r.x, r.z, uint32_t(i) * 2654435761u);
+        if (r.group == kDesertShrubGroup) r.sp = desertShrubSpecies(uint32_t(i) * 2246822519u + 0x9E3779B9u), ++desertShrubs_;
         L.regions[key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM)))].push_back(r);
     }
     double densest = 0.0;
@@ -623,7 +631,9 @@ bool TreeStream::loadShrubs(const std::string &path, double offX, double offZ, s
 // borrows the nearest form: WHITE FIR -> red fir (one genus, one shape), INCENSE CEDAR
 // -> sugar pine's share, PONDEROSA -> Jeffrey (its twin), the Rockies' ENGELMANN SPRUCE
 // and SUBALPINE FIR -> red fir and hemlock spires, DOUGLAS-FIR -> red fir, LIMBER and
-// BRISTLECONE -> whitebark and white pine, PINYON -> whitebark's low rounded crowns.
+// BRISTLECONE -> whitebark and white pine. THE GREAT BASIN (2026-10-23, the 60 km block's desert side): SINGLELEAF
+// PINYON and UTAH JUNIPER are pinegen's own now -- the pinyon-juniper woodland, and the odd tree out in the sagebrush,
+// on the cliffs and in the mahogany are those two (and a Jeffrey), not the Sierra's firs.
 uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
     using namespace pinegen;
     int c = 0;
@@ -642,6 +652,31 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
         }
         return uint8_t(ws.begin()->sp);
     };
+    // THE ROCKIES' OWN (user 2026-10-24, the Elk Mountains: "make sure to get new data on the trees in colorado"):
+    // on a Rockies map (rockies_: LANDFIRE's Rocky Mountain spruce-fir on it, no Sierra types) every Rocky Mountain
+    // type draws pinegen's Rockies species, weighted from the USFS's own descriptions -- FEIS Picea engelmannii: in the
+    // central and southern Rockies "Engelmann spruce commonly makes up about 70 percent of overstory trees, while
+    // subalpine fir dominates the understory" (the lidar's crowns are mostly the overstory: spruce 60 / fir 35); the
+    // LANDFIRE BpS 10550 dry-mesic spruce-fir: lodgepole on its drier sites; 7057: the Elk Mountains' limber pine
+    // ridges (their bristlecone is the Mosquito and Sangre ranges'), spruce krummholz above them; 7051 the montane
+    // mixed conifer: Douglas-fir with spruce, fir and blue spruce; 9022 the riparian woodland's conifer: blue spruce;
+    // the alpine and meadow types' odd crowns: the timberline's spruce, fir and limber pine.
+    if (rockies_) switch (c) {
+        case 7055: return pick({{kPgEngSpruce, 58}, {kPgSubFir, 35}, {kPgLodgepole, 7}});        // dry-mesic spruce-fir
+        case 7056: return pick({{kPgEngSpruce, 62}, {kPgSubFir, 38}});                          // mesic-wet spruce-fir
+        case 7057: return pick({{kPgLimber, 75}, {kPgEngSpruce, 25}});                          // limber-bristlecone
+        case 7050: return pick({{kPgLodgepole, 80}, {kPgSubFir, 12}, {kPgEngSpruce, 8}});       // lodgepole forest
+        case 7051: case 7052:
+            return pick({{kPgDougFir, 50}, {kPgEngSpruce, 20}, {kPgSubFir, 15}, {kPgBlueSpruce, 10}, {kPgLodgepole, 5}});
+        case 7061: case 7011: return pick({{kPgEngSpruce, 45}, {kPgSubFir, 45}, {kPgDougFir, 10}});   // aspen's conifers
+        case 9019: case 9022: case 9021: case 9017: return pick({{kPgBlueSpruce, 60}, {kPgEngSpruce, 40}});   // streamside
+        case 7054: return pick({{kPgDougFir, 60}, {kPgJeffrey, 40}});                           // ponderosa (rare here)
+        case 9016: case 9018: case 7143: case 7144: case 7070: case 7735:
+            return pick({{kPgEngSpruce, 50}, {kPgSubFir, 30}, {kPgLimber, 20}});                // above treeline, on rock
+        case 7145: case 7146: case 7107: case 7126: case 7299: case 7296:
+            return pick({{kPgEngSpruce, 45}, {kPgSubFir, 35}, {kPgDougFir, 10}, {kPgLodgepole, 10}});   // meadows' edges
+        default: return pick({{kPgEngSpruce, 55}, {kPgSubFir, 35}, {kPgLodgepole, 10}});
+    }
     switch (c) {
     // -- the Sierra
     case 7031: return pick({{kPgJeffrey, 82}, {kPgRedFir, 10}, {kPgSugarPine, 5}, {kPgLodgepole, 3}});        // Jeffrey (ponderosa) woodland
@@ -651,7 +686,12 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
     case 7058: return pick({{kPgLodgepole, 85}, {kPgRedFir, 10}, {kPgWhitePine, 5}});                         // Sierra subalpine lodgepole
     case 7044: return pick({{kPgHemlock, 50}, {kPgRedFir, 20}, {kPgWhitePine, 20}, {kPgLodgepole, 10}});      // mesic subalpine woodland
     case 7033: return pick({{kPgWhitebark, 40}, {kPgHemlock, 25}, {kPgWhitePine, 20}, {kPgLodgepole, 15}});   // subalpine woodland
-    case 7019: return pick({{kPgWhitebark, 55}, {kPgJeffrey, 45}});                                           // Great Basin pinyon-juniper
+    case 7019: return pick({{kPgPinyon, 50}, {kPgJuniper, 40}, {kPgJeffrey, 10}});                             // Great Basin pinyon-juniper
+    case 7062: return pick({{kPgJuniper, 60}, {kPgPinyon, 40}});                                              // curl-leaf mountain mahogany woodland
+    case 7079: case 7080: case 7124: case 7125: case 7126: case 7127: case 7081: case 7135: case 9336: case 9328:
+    case 9308: case 9309: case 9307: case 7103:
+        return pick({{kPgJuniper, 45}, {kPgPinyon, 30}, {kPgJeffrey, 25}});                                  // sagebrush, desert scrub and steppe
+    case 9006: return pick({{kPgPinyon, 40}, {kPgJuniper, 40}, {kPgJeffrey, 20}});                           // Great Basin cliff and canyon
     case 9125: case 9213: return pick({{kPgJeffrey, 40}, {kPgWhitebark, 30}, {kPgLodgepole, 30}});           // scree and cliff: a few hardy pines
     case 9129: case 9272: case 7137: return pick({{kPgLodgepole, 80}, {kPgRedFir, 20}});                    // riparian, wet and subalpine meadows
     // -- the Rockies (Kebler)
@@ -665,6 +705,19 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
     }
     if (sierra_) return pick({{kPgJeffrey, 45}, {kPgRedFir, 35}, {kPgLodgepole, 20}});   // developed, unmapped: the lake's commonest
     return 255;   // anything else: any pine, by size, as before
+}
+
+// THE DESERT, NO LIFE (user 2026-10-24: "take all of the life out of the current desert shrubs land"): LANDFIRE's
+// sagebrush, desert scrub and the cheatgrass and grassland that replaced them, and the farm land and towns of the Great
+// Basin side (east of tahoe40's square, world x > 20 km: Carson City, Minden, the valleys tools/naturalize.py laid as
+// sagebrush). Every animal that asks for a wood gets the DESERT here: the forest's kinds do not spawn or walk in,
+// v1.5's desert kinds (user, same day: the camel, cobra, scorpion, gecko) live only here. The pinyon-juniper woodland is
+// a wood, not shrub land: it keeps the forest's life.
+bool TreeStream::desertAt(float x, float z) const {
+    if (evt_.empty()) return false;
+    const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
+    if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return false;
+    return ClipGround::isDesertEvt(evt_[size_t(j) * size_t(evtW_) + size_t(i)], double(x));
 }
 
 // LANDFIRE EVT -> the shrub there. BY NAME, from LANDFIRE's own table (LF2025_EVT.csv,
@@ -693,20 +746,34 @@ uint8_t TreeStream::shrubAt(float x, float z, uint32_t hash) const {
         const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
         if (i >= 0 && j >= 0 && i < evtW_ && j < evtH_) c = evt_[size_t(j) * size_t(evtW_) + size_t(i)];
     }
+    if (desertAt(x, z)) return kDesertShrubGroup;   // (the makeshift desert -- desertShrubSpecies picks the plant)
     const float u = float(hash >> 8) * (1.0f / 16777216.0f);
     auto co = [](int s) { return uint8_t(kShrubGroup + s); };
     auto sg = [](int s) { return uint8_t(kSierraGroup + s); };
     switch (c) {
     // -- the Great Basin, either side of the country
-    case 7079: case 7080: case 7124: case 7125: case 7126: return co(kCoSagebrush);
-    case 7019: return u < 0.6f ? co(kCoSagebrush) : co(kCoJuniper);
+    // (bitterbrush, sagebrush's partner on the dry slopes, and curl-leaf mountain mahogany, 2026-10-23)
+    case 7079: case 7080: case 7124: case 7125: case 7126: case 7127: case 7135: case 9336: case 9328: case 9308: case 9309:
+    case 9307:
+        return u < 0.7f ? co(kCoSagebrush) : co(kCoBitterbrush);
+    case 7081: return co(kCoSagebrush);                                                   // salt desert scrub
+    case 7019: return u < 0.45f ? co(kCoSagebrush) : u < 0.7f ? co(kCoBitterbrush) : u < 0.85f ? co(kCoMahogany) : co(kCoJuniper);
+    case 7062: return u < 0.7f ? co(kCoMahogany) : co(kCoBitterbrush);
+    case 7103: return u < 0.5f ? co(kCoMahogany) : u < 0.8f ? co(kCoBitterbrush) : co(kCoSagebrush);   // semi-desert chaparral
+    case 9006: return u < 0.4f ? co(kCoSagebrush) : u < 0.7f ? co(kCoBitterbrush) : co(kCoMahogany);  // cliff and canyon
+    case 9011: case 9005: case 9503: case 9003: case 9629: case 9829: return u < 0.85f ? co(kCoWillow) : co(kCoSnowberry);   // marsh, riparian
     // -- Colorado
     case 7107: return co(kCoGambelOak);
     case 7011: case 7061: return u < 0.85f ? co(kCoSnowberry) : co(kCoGambelOak);
     case 7050: case 7051: case 7052: case 7054: case 7055: case 7056: case 7057:
         return u < 0.6f ? co(kCoJuniper) : co(kCoSnowberry);
     case 9019: case 9022: return u < 0.8f ? co(kCoWillow) : co(kCoSnowberry);
-    case 7144: case 7145: case 7146: return u < 0.45f ? co(kCoSagebrush) : u < 0.8f ? co(kCoSnowberry) : co(kCoWillow);
+    // (the ALPINE types, 2026-10-24 -- the Elk Mountains' tundra at 3,500-4,300 m: its shrubs are the dwarf willows
+    //  and common juniper, not the sagebrush the first cut put there; the montane grassland keeps its sagebrush)
+    case 7144: case 7143: case 7070: return u < 0.65f ? co(kCoWillow) : co(kCoJuniper);
+    case 7145: return u < 0.45f ? co(kCoWillow) : u < 0.8f ? co(kCoSnowberry) : co(kCoSagebrush);
+    case 7146: return u < 0.45f ? co(kCoSagebrush) : u < 0.8f ? co(kCoSnowberry) : co(kCoWillow);
+    case 9017: case 9021: return u < 0.85f ? co(kCoWillow) : co(kCoSnowberry);   // alpine wet meadow, riparian shrubland
     case 9016: case 9018: return co(kCoJuniper);
     // -- the Sierra
     case 7098: return u < 0.45f ? sg(kSgGreenleafManzanita) : u < 0.7f ? sg(kSgHuckleberryOak) : u < 0.9f ? sg(kSgWhitethorn) : sg(kSgBushChinquapin);
@@ -742,6 +809,7 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         r.r = rec[size_t(i) * 4 + 3];
         r.group = groupAt(r.x, r.z, uint32_t(i) * 2654435761u);
         aspens_ += r.group == kAspen;
+        if (r.group == kDesertTree) r.sp = desertTreeSpecies(r.h, r.r, uint32_t(i) * 2246822519u + 0x9E3779B9u), ++desertTrees_;
         if (r.group == kConifer) {
             r.sp = speciesAt(r.x, r.z, uint32_t(i) * 2246822519u + 0x9E3779B9u);
             if (r.sp < 32) ++speciesCount_[r.sp];
@@ -793,8 +861,14 @@ bool TreeStream::loadSpecies(const std::string &path) {
     if (!good) { evt_.clear(); return false; }
     evtW_ = wh[0], evtH_ = wh[1], evtX0_ = g[0], evtZ0_ = g[1], evtCell_ = g[2];
     // THE SIERRA when its own types are on the map (chaparral, red fir, Sierra lodgepole, mixed conifer)
-    for (int16_t c : evt_)
+    bool spruceFir = false;
+    for (int16_t c : evt_) {
         if (c == 7098 || c == 7032 || c == 7058 || c == 7028) { sierra_ = true; break; }
+        spruceFir |= c == 7055 || c == 7056;
+    }
+    // ...THE ROCKIES when theirs are and the Sierra's are not (the Elk Mountains, 2026-10-24)
+    rockies_ = spruceFir && !sierra_;
+    if (rockies_) std::printf("  trees    the Rockies' species (Engelmann spruce, subalpine fir, Douglas-fir, limber pine, blue spruce)\n");
     return true;
 }
 
@@ -802,12 +876,60 @@ bool TreeStream::loadSpecies(const std::string &path) {
 // conifer (half and half, by the tree's own hash); 9019 / 9022 riparian woodland
 // and 7107 Gambel oak shrubland -- broadleaf, drawn as aspen. Everything else that
 // carries a lidar crown is conifer: spruce-fir, lodgepole, mixed conifer, ponderosa.
+// THE DESERT'S PLANT FOR A LIDAR CROWN (v1.5's desertLidarPlant, its rule kept): a SLENDER crown (its radius under a
+// fifth of its height) is a column cactus -- saguaro mostly, organ pipe, ocotillo, now and then a dead saguaro's ribs;
+// a broad one a desert tree (palo verde, mesquite, ironwood) or, a third of the time, still a saguaro, the bajada's
+// landmark. desertgen's species, + kDesertSp.
+uint8_t TreeStream::desertTreeSpecies(float h, float r, uint32_t hash) {
+    using namespace desertgen;
+    const float u = float(hash >> 8) * (1.0f / 16777216.0f);
+    int s;
+    if (r < 0.2f * h)
+        s = u < 0.66f ? kDgSaguaro : u < 0.82f ? kDgOrganPipe : u < 0.94f ? kDgOcotillo : kDgSaguaroRibs;
+    else if (h < 2.6f)
+        s = u < 0.55f ? kDgChainCholla : kDgPaloVerde;
+    else
+        s = u < 0.32f ? kDgSaguaro : u < 0.56f ? kDgPaloVerde : u < 0.78f ? kDgMesquite : u < 0.92f ? kDgIronwood : kDgOcotillo;
+    return uint8_t(kDesertSp + s);
+}
+
+// ...AND FOR A LIDAR SHRUB: the bajada's mix (Organ Pipe's own lists), creosote and bursage most, the small cacti
+// through them -- the shrub then takes the model of that species nearest its size
+// ...NO GALLETA (user 2026-10-25: "remove wheat from the desert"): its straw-coloured tussocks read as wheat
+uint8_t TreeStream::desertShrubSpecies(uint32_t hash) {
+    using namespace desertgen;
+    struct Wt { int s, w; };
+    static const Wt kMix[] = {{kDgCreosote, 26}, {kDgBursage, 22}, {kDgBrittlebush, 12}, {kDgJojoba, 6},
+                              {kDgTeddyCholla, 9}, {kDgChainCholla, 4}, {kDgPricklyPear, 7}, {kDgBarrel, 4}, {kDgSaguaro, 2}};
+    int total = 0;
+    for (const Wt &w : kMix) total += w.w;
+    int u = int((hash >> 8) % uint32_t(total));
+    for (const Wt &w : kMix) {
+        if (u < w.w) return uint8_t(kDesertSp + w.s);
+        u -= w.w;
+    }
+    return uint8_t(kDesertSp + kDgCreosote);
+}
+
+const char *TreeStream::desertName(int species) {
+    static const char *kNames[] = {"saguaro", "saguaro ribs", "organ pipe", "teddy-bear cholla", "chain-fruit cholla",
+                                   "prickly pear", "barrel cactus", "ocotillo", "creosote", "bursage", "brittlebush", "jojoba",
+                                   "galleta", "palo verde", "ironwood", "mesquite"};
+    const int s = species - kDesertSp;
+    return s >= 0 && s < int(sizeof(kNames) / sizeof(kNames[0])) ? kNames[s] : "desert plant";
+}
+
 uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
     if (evt_.empty()) return kConifer;
+    if (desertAt(x, z)) return kDesertTree;   // (the makeshift desert -- see ClipGround::isDesertEvt)
     const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
     if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return kConifer;
     const int c = evt_[size_t(j) * size_t(evtW_) + size_t(i)];
+    // (on a Rockies map the streamside woods are half BLUE SPRUCE, half the broadleaves -- narrowleaf cottonwood,
+    //  drawn as aspen like the rest)
+    if (rockies_ && (c == 9019 || c == 9022)) return (hash >> 31) ? kAspen : kConifer;
     if (c == 7011 || c == 9019 || c == 9022 || c == 7107) return kAspen;
+    if (c == 9003) return kAspen;   // Great Basin riparian woodland: cottonwood, drawn as aspen like the rest
     if (c == 7061) return (hash >> 31) ? kAspen : kConifer;
     return kConifer;
 }
@@ -817,15 +939,26 @@ uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
 TreeStream::ModelGen TreeStream::generateModels() const {
     const auto t0 = std::chrono::steady_clock::now();
     ModelGen g;
-    g.pines = generatePines(0x9A1E5EEDu);
+    g.pines = generatePines(0x9A1E5EEDu, rockies_);   // (the Rockies' trees only on a Rockies map -- loadSpecies)
     // ...AND EACH PINE SNOW-DRESSED (see snowModel_), meshed beside the bare ones
     // -- every stage of it (kSnowStages: the snow growing in, column by column -- snowDress)
     if (!(std::getenv("V2_TREE_SNOW") && std::atoi(std::getenv("V2_TREE_SNOW")) == 0))
         for (int i = 0; i < pinegen::kPgLiveCount && i < int(g.pines.size()); ++i)
         {
+            if (g.pines[size_t(i)].sx <= 0) {   // (a slot this map does not grow: empty copies keep the indices)
+                g.snowy.push_back(VoxModel{}), g.peak.push_back(VoxModel{});
+                continue;
+            }
             g.snowy.push_back(snowDress(g.pines[size_t(i)], 0x5A0B0000u + uint32_t(i), 3));
             g.peak.push_back(pgSnowDressed(g.pines[size_t(i)], 0x5A0B0000u + uint32_t(i)));   // (the peaks' own)
         }
+    if ((desertTrees_ > 0 || desertShrubs_ > 0) && !std::getenv("V2_NO_DESERT")) {   // v1.5's Sonoran plants, where the map has a desert
+        g.desertTrees = desertgen::generateDesertTrees(0xDE5E7u);
+        g.desertCacti = desertgen::generateDesertCacti(0xDE5E7u);
+        g.desertShrubs = desertgen::generateDesertShrubs(0xDE5E7u);
+        std::printf("  desert   v1.5's Sonoran plants (%zu trees, %zu cacti, %zu shrubs) for %d lidar crowns and %d shrubs\n",
+                    g.desertTrees.size(), g.desertCacti.size(), g.desertShrubs.size(), desertTrees_, desertShrubs_);
+    }
     if (aspens_ > 0)
         for (int i = 0; i < birchgen::kCount; ++i)
             if (birchgen::kSlots[size_t(i)].kind == birchgen::kAspen) {
@@ -905,6 +1038,7 @@ struct TreeStream::Reg {
     size_t i = 0, j = 0;
     bool entered = false;
     int nAspen = 0, nShrub = 0, nRock = 0, nFlower = 0, nMush = 0;
+    size_t d = 0;   // the desert's plants put in (case 1)
     bool hive = false;
     int done = 0, total = 1;
     std::chrono::steady_clock::time_point t0;
@@ -932,6 +1066,8 @@ void TreeStream::beginModels(World &world, ModelGen gen) {
             if (i < g.snowy.size()) world.premintFlyerColours(g.snowy[i], tol, false);
         }
         for (const VoxModel &m : g.aspens) world.premintFlyerColours(m, tol, false);
+        for (const auto *set : {&g.desertTrees, &g.desertCacti, &g.desertShrubs})
+            for (const VoxModel &m : *set) world.premintFlyerColours(m, tol, false);
         if (lay_[kShrubL].on) {
             for (size_t i = 0; i < g.coShrubs.size() && i < shrubgen::kCoSlots.size(); ++i) world.premintFlyerColours(g.coShrubs[i], tol, false);
             if (sierra_)
@@ -961,7 +1097,8 @@ void TreeStream::beginModels(World &world, ModelGen gen) {
     const size_t kits = std::min(r.gen.pines.size(), size_t(pinegen::kPgLiveCount)) + r.gen.aspens.size() +
                         r.gen.coShrubs.size() + r.gen.sgShrubs.size() + mush;
     r.total = int(std::min(r.gen.pines.size(), size_t(pinegen::kPgLiveCount)) + r.gen.aspens.size() + r.gen.coShrubs.size() +
-                  r.gen.sgShrubs.size() + r.gen.boulders.size() + r.gen.flowers.size() + mush + 2 + kits) + 4;
+                  r.gen.sgShrubs.size() + r.gen.boulders.size() + r.gen.flowers.size() + mush + 2 + kits) + 4 +
+              int(r.gen.desertTrees.size() + r.gen.desertCacti.size() + r.gen.desertShrubs.size());
 }
 
 float TreeStream::modelsProgress() const {
@@ -994,9 +1131,9 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         world.beginFlyerBatch();
         {   // ...AND THEIR VOXELS AND MESHES ON EVERY CORE (World::beginFlyerDefer)
             std::vector<const VoxModel *> pre;
-            for (const VoxModel &m : r.gen.pines) pre.push_back(&m);
-            for (const VoxModel &m : r.gen.snowy) pre.push_back(&m);
-            for (const VoxModel &m : r.gen.peak) pre.push_back(&m);
+            for (const VoxModel &m : r.gen.pines) if (m.sx > 0) pre.push_back(&m);
+            for (const VoxModel &m : r.gen.snowy) if (m.sx > 0) pre.push_back(&m);
+            for (const VoxModel &m : r.gen.peak) if (m.sx > 0) pre.push_back(&m);
             for (const auto &st : r.gen.pineGrow)
                 for (const VoxModel &m : st) pre.push_back(&m);
             for (const auto &st : r.gen.aspenGrow)
@@ -1008,6 +1145,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         if (out()) return false;
         ++r.done;
         const int i = int(r.i);
+        if (pines[size_t(i)].sx <= 0) continue;   // (not grown for this map -- generatePines)
         Kind k;
         k.model = world.addFlyerModel(pines[size_t(i)], "pine " + std::to_string(i), &k.sx, &k.sy, &k.sz,
                                       /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
@@ -1051,10 +1189,9 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         if (size_t(i) < gen.pineGrow.size()) addGrowStages(world, int(kinds_.size()) - 1, gen.pineGrow[size_t(i)]);
     }
     {
-        static const char *kName[7] = {"Jeffrey", "lodgepole", "white pine", "red fir", "sugar pine", "whitebark", "hemlock"};
         std::printf("  trees    species by LANDFIRE:");
-        for (int s = 0; s < 7; ++s)
-            if (speciesCount_[s]) std::printf(" %s %d", kName[s], speciesCount_[s]);
+        for (int s = 0; s < 32; ++s)
+            if (speciesCount_[s]) std::printf(" %s %d", pinegen::pgKindName(s), speciesCount_[s]);
         std::printf("\n");
     }
     r.phase = 1, r.i = 0, r.entered = false;
@@ -1084,6 +1221,42 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             kinds_.push_back(k);
             if (ai < gen.aspenGrow.size()) addGrowStages(world, int(kinds_.size()) - 1, gen.aspenGrow[ai]);
             ++nAspen;
+        }
+    }
+    // THE DESERT'S PLANTS (v1.5's, world/desertgen.h): the trees and the column cacti on the tree layer (a desert tree
+    // can be felled -- its voxels kept in treeVox_), the shrubs and the small cacti on the shrub layer (kept in
+    // shrubVox_ to be bitten). No snow stages and no sway kits: the desert has neither.
+    {
+        struct DItem { const VoxModel *m; int species; bool tall; };
+        std::vector<DItem> items;
+        for (size_t q = 0; q < gen.desertTrees.size(); ++q)
+            items.push_back({&gen.desertTrees[q], desertgen::treeSpeciesOf(int(q)), true});
+        for (size_t q = 0; q < gen.desertCacti.size(); ++q)
+            items.push_back({&gen.desertCacti[q], desertgen::cactusSpeciesOf(int(q)), desertgen::kCactusSlots[q].heightM >= 2.0f});
+        for (size_t q = 0; q < gen.desertShrubs.size(); ++q)
+            items.push_back({&gen.desertShrubs[q], desertgen::shrubSpeciesOf(int(q)), false});
+        for (; r.d < items.size(); ++r.d) {
+            if (out()) return false;
+            ++r.done;
+            const DItem &it = items[r.d];
+            if (!it.tall && !lay_[kShrubL].on) continue;
+            Kind k;
+            k.group = it.tall ? kDesertTree : kDesertShrubGroup;
+            k.species = kDesertSp + it.species;
+            k.model = world.addFlyerModel(*it.m, std::string(desertName(k.species)) + " " + std::to_string(r.d), &k.sx, &k.sy, &k.sz,
+                                          /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
+            if (k.model < 0) continue;
+            k.hM = float(k.sy) * VOXEL_M;
+            k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
+            k.bark = barkOf(*it.m);
+            if (it.tall) {
+                k.genKind = 1, k.genSlot = -1;   // regenVoxels: treeVox_ (kept here)
+                treeVox_[int(kinds_.size())] = *it.m;
+            } else {
+                k.genKind = 3, k.genSlot = int(shrubVox_.size());   // regenVoxels: kept (shrubsNear)
+                shrubVox_.push_back(*it.m);
+            }
+            kinds_.push_back(k);
         }
     }
     hookWorld(world);   // the worked trees -- see handleForSlot
@@ -1600,6 +1773,8 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
                 const int ts = a.start + i;
                 if (slotTree_.size() < slots_.size()) slotTree_.resize(slots_.size());
                 slotTree_[size_t(ts)] = TreeId{idKey(k, kRockIdBit), int32_t(i)};
+                if (slotDesert_.size() < slots_.size()) slotDesert_.resize(slots_.size(), 0);
+                slotDesert_[size_t(ts)] = desertAt(r.x, r.z) ? 1 : 0;
                 const auto w = workedOf_.find(slotTree_[size_t(ts)]);
                 if (w != workedOf_.end()) {
                     Worked &wk = worked_[size_t(w->second)];
@@ -1609,7 +1784,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
                 } else if (fillSaved(ts, slotTree_[size_t(ts)], pick)) {
                     t = World::TreeSlot{};   // (broken up last time: the save keeps it gone)
                 } else if (const int st = snowStageFor(worldSnow_, idKey(k, kRockIdBit), int32_t(i));
-                           st >= 0 && snowModelAt(pick, st) >= 0) {
+                           st >= 0 && snowModelAt(pick, st) >= 0 && !slotDesert_[size_t(ts)]) {
                     t.model = snowModelAt(pick, st);   // (the snow on it, as far as it has grown -- setWorldSnow)
                 }
             }
@@ -1822,8 +1997,13 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
             slotPeakSnow_[size_t(a.start + i)] = peak ? 1 : 0;
             const int64_t idBit = layer == kShrubL ? kShrubIdBit : layer == kMushL ? kWebIdBit : 0;
             const int st = snowStageFor(worldSnow_, idKey(k, idBit), int32_t(i));
+            // (not on the desert's shrub land -- user 2026-10-24: "dont let it snow in the shrubland"; remembered for
+            //  the slot, so setWorldSnow keeps it bare as the cover grows)
+            if (slotDesert_.size() < slots_.size()) slotDesert_.resize(slots_.size(), 0);
+            const bool desert = desertAt(r.x, r.z);
+            slotDesert_[size_t(a.start + i)] = desert ? 1 : 0;
             if (peak && size_t(best) < peakModel_.size() && peakModel_[size_t(best)] >= 0) t.model = peakModel_[size_t(best)];
-            else if (dressed && st >= 0 && snowModelAt(best, st) >= 0) t.model = snowModelAt(best, st);
+            else if (dressed && st >= 0 && snowModelAt(best, st) >= 0 && !desert) t.model = snowModelAt(best, st);
         }
         t.turn = uint8_t((uint32_t(std::lround(r.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(r.z * 10.0f))) >> 30);
         if (hiveTurn >= 0) t.turn = uint8_t(hiveTurn);   // (a hive on its bark: turned as its tree, see above)
@@ -2102,7 +2282,9 @@ void TreeStream::setWorldSnow(World &world, float share) {
                 const int kind = kindOfDrawn(drawn, nullptr, &stage);
                 if (kind < 0 || snowModelAt(kind, kSnowStages - 1) < 0) continue;
                 ++seen;
-                const int want = snowStageFor(share, slotTree_[size_t(s)].k, slotTree_[size_t(s)].i);
+                // (the desert's shrub land stays bare -- slotDesert_, fill)
+                const bool bare = size_t(s) < slotDesert_.size() && slotDesert_[size_t(s)];
+                const int want = bare ? -1 : snowStageFor(share, slotTree_[size_t(s)].k, slotTree_[size_t(s)].i);
                 if (want == stage) continue;
                 // the kit closes: a snowy plant stands still (flutterOpenClose / shrubOpenClose never open one)
                 if (op != open_.end()) {
@@ -3371,7 +3553,8 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
          weedClock_ < farPickT_)) {
         farCx_ = ewx, farCz_ = ewz, farPickT_ = weedClock_;
         const ClipGround *gp = &ground;
-        const float farR = std::max(radius_, kReedNearM + 50.0f);   // AS FAR AS THE TREES (their own radius)
+        // AS FAR AS THE TREES (their own radius) -- as far as they WERE: the trees' doubling (2026-10-24) is theirs only
+        const float farR = std::max(std::min(radius_, 1600.0f), kReedNearM + 50.0f);
         farFuture_ = std::async(std::launch::async, [this, gp, ewx, ewz, farR]() {
             std::vector<BedCand> out;
             const BedSpec &sp = kBed[kBedReedFar];

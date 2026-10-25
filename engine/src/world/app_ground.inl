@@ -188,6 +188,8 @@
     // ITS OWN VECTOR, so a wide gather cannot leave the walk's list holding
     // half the wood for the rest of the frame.
     WalkWorld wideWalkWorld(float reachM);
+    // ...the same gather round any point, into `out` (a stuck arrow's or spear's footing, asked where IT is)
+    WalkWorld walkWorldRound(const Vec3 &c, float reachM, std::vector<Solid> *out);
 
     // -- THE GROUND ONLY, WITH NO COLLIDER QUERY ----------------------
     //

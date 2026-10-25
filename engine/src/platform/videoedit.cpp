@@ -1161,15 +1161,16 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
         if (ctl("##add", picking_ ? "adding..." : "add file", !busy && !picking_)) openPicker();
 
         // THE SELECTED CLIP'S NUMBERS, between the time and the buttons: a
-        // picture's size and opacity, a sound's volume. (Looked up again:
-        // delete or cut just above may have changed the list.)
+        // picture's size, a sound's volume. (Looked up again: delete or cut
+        // just above may have changed the list.) NO OPACITY PILL (user
+        // 2026-10-24: "remove the opacity button on the video editor") -- a
+        // clip's opacity stays in its data and in the compositor, and reset
+        // still puts it back to whole.
         if (const int sj = clipIndex(selId_); sj >= 0 && !busy) {
             TClip &c = clips_[size_t(sj)];
             const float vy = cy;
             if (!c.audio) {
                 lx += valuePill("##size", "size %d%%", c.scale, 0.05f, 4.0f, 1.0f, c.scale * 100.0f,
-                                ImVec2(lx, vy), btnH, dt) + 8.0f * u;
-                lx += valuePill("##opac", "opacity %d%%", c.opacity, 0.0f, 1.0f, 1.0f, c.opacity * 100.0f,
                                 ImVec2(lx, vy), btnH, dt) + 8.0f * u;
                 const float rw = ImGui::CalcTextSize("reset").x + 28.0f * u;
                 const bool moved = c.scale != 1.0f || c.x != 0.0f || c.y != 0.0f || c.opacity != 1.0f;

@@ -47,7 +47,7 @@ $trees = @(
     @{ Name = 'build';      Exe = "$eng\build\bin\Release\v1.exe";      Arg = '';     Live = $false; Warm = @('--player') },       # player.bat (developer.bat runs build-live since 2026-10-11)
     @{ Name = 'build-live'; Exe = "$eng\build-live\bin\Release\v1.exe"; Arg = 'live'; Live = $true;  Warm = @('') }              # developer.bat (blink)
 )
-$world = "--clip-dem $eng\assets\dem\tahoe40.vbdem --no-dome --granite --random-spawn"   # the launchers' WORLD
+$world = "--clip-dem $eng\assets\dem\tahoe60.vbdem --no-dome --granite --random-spawn"   # the launchers' WORLD
 function NewestSourceTicks {
     $t = 0L
     foreach ($i in @(Get-ChildItem "$eng\src", "$eng\shaders" -Recurse -File -ErrorAction SilentlyContinue) +

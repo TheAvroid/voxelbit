@@ -1158,6 +1158,7 @@ Hit waterColumnHit(float3 o, float3 d, float t, float3 n, Hit h, float tEnd = 1.
     h.ns = n;
     h.held = false;
     h.hurt = 0.0f;
+    h.fade = 0.0f;
     h.moved = float3(0.0f);
     h.mtl = 0u;
     // THE SURFACE THE MEDIUM IS MEASURED FROM: this column's own top

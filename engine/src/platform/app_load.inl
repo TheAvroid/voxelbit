@@ -25,7 +25,8 @@
     // See [[v2-palette-is-full]].
     std::vector<std::string> kitPrewarm() const {
         std::vector<std::string> out = {opt_.axe,   opt_.pick,  opt_.shovel, opt_.arrow,
-                                        opt_.steak, opt_.seeds, opt_.rifle,  opt_.pistol};
+                                        opt_.steak, opt_.seeds, opt_.rifle,  opt_.pistol,
+                                        opt_.rod,   opt_.spear};
         for (const std::string &p : HeldItem::stripFiles(opt_.pistolReload)) out.push_back(p);
         return out;
     }

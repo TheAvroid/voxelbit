@@ -169,10 +169,23 @@ std::string ForestApp::runCommand(std::string line) {
     if (verb == "home" && !opt_.playerBuild) {
         if (!arg.empty() && arg != "1" && arg != "2") return "home: /home or /home 2";
         const bool two = arg == "2";
+        // A PLACE'S OWN HOME (world/place.h -- Colorado's): onto the ground there, facing its way (both /home and /home 2)
+        if (place().home && clip_.ok) {
+            char tp[96];
+            std::snprintf(tp, sizeof tp, "tp %.2f %.2f", place().homeX - clip_.originX, place().homeZ - clip_.originZ);
+            const std::string at = runCommand(tp);
+            yaw_ = place().homeYaw;
+            pitch_ = 0.0f;
+            return at;
+        }
         const double hx = two ? kHome2WorldX : kHomeWorldX, hz = two ? kHome2WorldZ : kHomeWorldZ;
+        // THE EYE WAS READ IN tahoe40's HEIGHTS (world y = metres above ITS datum, 1397.275 m ASL): a block that reaches
+        // lower ground (the 100 km block, 2026-10-23) has a lower datum, so the same eye stands that much higher in it
+        const double eyeY = double(two ? kHome2EyeY : kHomeEyeY) +
+                            (clip_.ok ? kTahoe40DatumAsl - double(clip_.demTiles().datum) : 0.0);
         char tp[96];
-        std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", clip_.ok ? hx - clip_.originX : (two ? -401.0 : -237.0),
-                      double(two ? kHome2EyeY : kHomeEyeY), clip_.ok ? hz - clip_.originZ : (two ? -703.0 : -542.0));
+        std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", clip_.ok ? hx - clip_.originX : (two ? -401.0 : -237.0), eyeY,
+                      clip_.ok ? hz - clip_.originZ : (two ? -703.0 : -542.0));
         const std::string at = runCommand(tp);
         yaw_ = two ? kHome2Yaw : kHomeYaw;
         pitch_ = 0.0f;
@@ -185,6 +198,14 @@ std::string ForestApp::runCommand(std::string line) {
     // /locate knew, in the order it knew them.
     if (verb == "tp") {
         if (arg.empty()) return locateMenu("tp where?  x z  |  x y z  |  a name:");
+        // /tp east (user 2026-10-24: "give me a /tp east command"): the east ocean's coast (tools/tahoe_ocean.py), on land
+        // 40 m from the water level with the lake's middle, facing out to sea
+        if (arg == "east") {
+            const std::string at = runCommand("tp world 15623 0");
+            yaw_ = 90.0f;
+            pitch_ = 0.0f;
+            return at;
+        }
         // ------------------------------------------ COORDINATES
         //
         // `x z` or `x y z`, commas allowed, in the numbers /where prints --
@@ -195,6 +216,11 @@ std::string ForestApp::runCommand(std::string line) {
         // or three numbers is a name and goes on to the tables below.
         {
             std::string nums = arg;
+            // `world x z` / `world x y z` (user 2026-10-24: a /tp read off a map landed 35 km past the edge -- the
+            // readout's numbers are LOCAL, and the origin under them moves every 4 km you travel): WORLD metres, x
+            // east and z south of the 60 km block's middle, the same wherever you stand
+            bool world = false;
+            if (nums.rfind("world ", 0) == 0) world = true, nums = nums.substr(6);
             for (char &c : nums)
                 if (c == ',') c = ' ';
             float v[4];
@@ -211,7 +237,8 @@ std::string ForestApp::runCommand(std::string line) {
                 cur = end;
             }
             if (!bad && (got == 2 || got == 3)) {
-                const float tx = v[0], tz = got == 3 ? v[2] : v[1];
+                const float tx = world ? float(double(v[0]) - clip_.originX) : v[0];
+                const float tz = world ? float(double(got == 3 ? v[2] : v[1]) - clip_.originZ) : got == 3 ? v[2] : v[1];
                 if (!std::isfinite(tx) || !std::isfinite(tz) ||
                     (got == 3 && !std::isfinite(v[1])))
                     return std::string("tp: not a number");

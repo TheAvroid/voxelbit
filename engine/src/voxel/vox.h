@@ -740,6 +740,35 @@ inline bool voxLoadRef(const std::string &ref, VoxModel *out, std::string *err) 
     return voxLoad(path, out, err);
 }
 
+// ONE SHAPE'S MODELS, in the shape's own order -- MagicaVoxel's animation frames (_f 0, 1, ...) -- each alone in its own
+// box. Not voxLoadAll: that is every XYZI in the file, and a file keeps models no shape uses (2026-10-25: the re-saved
+// fishing_rod.vox held a 9th, orphaned model 0 in front of the shape's 8 -- the crank read 9 frames, frame 0 twice).
+// The shape is the file's first piece's.
+inline bool voxLoadShapeFrames(const std::string &path, std::vector<VoxModel> *out, std::string *err) {
+    out->clear();
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    if (!voxLoadScene(path, &raw, &sc, err)) return false;
+    if (sc.pieces.empty()) {
+        if (err) *err = path + ": no shape";
+        return false;
+    }
+    const int shape = sc.pieces.front().shape;
+    for (const VoxScene::Piece &pc : sc.pieces) {
+        if (pc.shape != shape || pc.sx <= 0 || pc.sy <= 0 || pc.sz <= 0 || !pc.voxelBytes) continue;
+        VoxModel m;
+        m.sx = pc.sx, m.sy = pc.sy, m.sz = pc.sz;
+        m.pal = sc.pal;
+        m.m.assign(size_t(pc.sx) * size_t(pc.sy) * size_t(pc.sz), 0);
+        for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+            const int x = pc.voxels[q], y = pc.voxels[q + 1], z = pc.voxels[q + 2];
+            if (x < pc.sx && y < pc.sy && z < pc.sz) m.m[size_t(x + y * pc.sx + z * pc.sx * pc.sy)] = pc.voxels[q + 3];
+        }
+        out->push_back(std::move(m));
+    }
+    return !out->empty();
+}
+
 // A NUMBERED STRIP -- <dir>/00.vox .. <dir>/<frames-1>.vox -- every frame or
 // none. Critters and LakeLife each carried their own copy of this loop until
 // 2026-10-04. A missing or bad frame is reported as "v2: <what> <path>: <why>

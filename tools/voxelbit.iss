@@ -47,7 +47,7 @@
 ; ---------------------------------------------------------------------------
 
 #define AppName      "voxelbit"
-#define AppVersion   "1.7"
+#define AppVersion   "1.8"
 #define AppPublisher "voxelbit"
 #define AppExe       "voxelbit.exe"
 

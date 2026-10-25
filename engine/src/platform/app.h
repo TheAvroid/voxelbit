@@ -863,6 +863,14 @@ struct Options {
     std::string hoe = asset("game/assets/stone_tools/stone_hoe.vox");
     std::string bow = asset("game/assets/stone_tools/bow_arrow/bow/base.vox");
     std::string arrow = asset("game/assets/stone_tools/bow_arrow/arrow.vox");
+    // THE FISHING ROD AND THE STONE SPEAR (user 2026-10-24: "retrieve fishing_rod.vox ... put it in the players hand",
+    // "import the stone_spear vox file and put it in the players hand") -- see ForestApp::loadRod
+    std::string rod = asset("game/assets/stone_tools/fishing_rod.vox");
+    std::string spear = asset("game/assets/stone_tools/stone_spear.vox");
+    // ...AND THEY ARE THE WHOLE OPENING KIT on run.bat and developer.bat (user 2026-10-24: "on run.bat the player should
+    // spawn with a rod and nothing else" + "make sure all of this works on developer.bat as well"): every dev launch
+    // that is not headless. --rod-kit forces it (a --background test), --no-rod-kit keeps the bare arm. See rodKit().
+    int rodKit = -1;   // -1 by the launch, 0 off, 1 on
     bool axeOn = true;
 
     // ---- what is flying through it (render/butterflies.h) ----------------

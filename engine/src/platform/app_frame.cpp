@@ -176,7 +176,8 @@ static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *
     // (at its HANDLE across and deep -- Tool::gripX -- not the box's middle: a hoe's haft is its first column)
     const float gx = t.gripX >= 0.0f ? t.gripX : 0.5f * float(t.sx), gz = t.gripZ >= 0.0f ? t.gripZ : 0.5f * float(t.sz);
     // (a tool by the END of its haft -- one voxel up, the haft's end flush with the back of the fist, nothing behind it)
-    const float gy = (!sights && t.takes != Takes::Nothing) ? std::min(1.0f, kFistGrip * float(t.sy)) : kFistGrip * float(t.sy);
+    const float gy = t.gripY >= 0.0f ? t.gripY
+                     : (!sights && t.takes != Takes::Nothing) ? std::min(1.0f, kFistGrip * float(t.sy)) : kFistGrip * float(t.sy);
     const Vec3 grip = colX * gx + colY * gy + colZ * gz;
     out->tx = F[0] - grip.x, out->ty = F[1] - grip.y, out->tz = F[2] - grip.z;
     out->show = true;
@@ -417,7 +418,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         HWND gw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
         if (nowSeconds() > bootCaptureUntil) {
             bootCaptureUntil = 0.0;
-        } else if (gw && ::GetForegroundWindow() == gw && !::IsIconic(gw) && !looking_ && !menuOpen_ && !pauseOpen_) {
+        } else if (gw && ::GetForegroundWindow() == gw && !::IsIconic(gw) && !looking_ && !menuOpen_ && !pauseOpen_ &&
+                   !v2::licenseUnlock().blocking()) {   // (the buy panel keeps the pointer: drawBuyPanel)
             setCapture(true);
             bootCaptureUntil = 0.0;
         }
@@ -1338,7 +1340,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 snowDrift_ = snowDrift_ + snowWind_ * fdt;
                 snowDrift_.y -= kSnowFallMs * fdt;
             }
-            tracer_.snowInfo[0] = snowOn_ ? 1.0f : 0.0f;
+            // (no flakes round you on the desert's shrub land -- user 2026-10-24: "dont let it snow in the shrubland")
+            const bool flakesHere = snowOn_ && !(clip_.ok && trees_.desertAt(float(double(pos_.x) + clip_.originX),
+                                                                              float(double(pos_.z) + clip_.originZ)));
+            tracer_.snowInfo[0] = flakesHere ? 1.0f : 0.0f;
             tracer_.snowInfo[1] = snowFallClock_;
             tracer_.snowInfo[2] = snowOn_ ? fdt : 0.0f;
             tracer_.snowInfo[3] = kSnowSpin;
@@ -1583,6 +1588,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         return arrowKill(a, b, false, shots);
     };
+    if (!arrows_.footingWorld)
+        arrows_.footingWorld = [this](const Vec3 &p) { return walkWorldRound(p, 2.0f, &footSolids_); };
     if (arrows_.inFlight() > 0) {
         const WalkWorld aw = wideWalkWorld(kArrowSolidsM);
         arrows_.update(dt, aw, onLife);
@@ -1630,8 +1637,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // OUTSIDE what it hit, so it is always a little proud of the surface;
     // half a metre covers that without letting it grab a piece it is
     // merely near.
+    // ...BUT NOT WITH THE CHUNK ITS OWN HIT KNOCKED LOOSE (user 2026-10-24: "when shooting an arrow or spear, into
+    // something, it sticks into the chunk and the chunk falls into the ground. remove this behavior. I want the arrow
+    // and spear to get stuck where they land. the chunk gets uprooted though still"): a body born this tick is the
+    // chip, and the shaft stays where it struck -- seated in what is behind the chip (Arrows::update's slide). A body
+    // that was already loose (a log rolling, a falling trunk) still carries what lands in it.
     arrows_.attachRides([this](const Vec3 &p, double *gen, Vec3 *pos, float *q) {
         const int b = world_.bodyNear(p, 0.5f, gen);
+        if (b >= 0 && simMs_ - *gen < 250.0) return -1;   // (the chip)
         if (b >= 0) world_.bodyPose(b, *gen, pos, q);
         return b;
     });
@@ -1742,6 +1755,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // it at all for the time being"): the shaft still comes to you and goes, the kit is not given one
         for (int n = arrows_.stepGrabs(pos_, dt); n > 0; --n) toolSfx_.pickedUp();
     }
+    // ...AND A THROWN SPEAR COMES BACK TO THE KIT (Arrows::launchSpear) -- walked over, or lost off the world
+    for (int n = Arrows::takeSpearsGot(); n > 0; --n)
+        if (spearTool_ >= 0) {
+            held_.give(spearTool_);
+            toolSfx_.pickedUp();
+        }
     for (const Bullets::Impact &im : bullets_.impactsThisTick()) {
         if (opt_.swingLog) {
             std::printf("v2: round hit (%.2f %.2f %.2f)\n", im.at.x, im.at.y, im.at.z);
@@ -1887,6 +1906,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         birds_.ground = [this](float x, float z) { return lifeGroundM(x, z); };
         birds_.wet = [this](float x, float z) { return lifeWet(x, z); };
     }
+    // NO SONGBIRDS OR BUTTERFLIES IN THE DESERT (user 2026-10-24) -- the perched birds, the flying flock, the butterflies
+    if (clip_.ok && !birds_.barren)
+        birds_.barren = flock_.barren = flock2_.barren = [this](float x, float z) { return lifeWood(x, z) == kWoodDesert; };
     birds_.night = world_.sky.sunDir().y < -0.05f;   // the owls' hour: the sun ~3 degrees under (Birds::owlSlot)
     if (!arcadeLife || streamLife) birds_.update(dt, perches_, player_.pos); gLifeProf.mark("birds");
     lap(kLapBirds);
@@ -1899,7 +1921,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // WHICH WOOD -- the betta is the cherry's own fish, see LakeLife::wood.
     // Set once rather than per frame would be enough, but this is where the
     // lake's other per-frame knob is and one place is easier to keep right.
-    if (!lake_.wood) lake_.wood = [this](float x, float z) { return world_.terrain.woodBit(x, z); };
+    if (!lake_.wood) lake_.wood = [this](float x, float z) { return lifeWood(x, z); };
     lake_.padReachM =
         float(maxi(1, world_.viewChunks)) * float(CHUNK_VOX) * VOXEL_M;
     // ...and the still ones to the far ring's edge (user 2026-09-30: "give
@@ -2122,7 +2144,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         // The generator's own band weight, not a threshold:
                         // the fill is the only caller and it makes its own
                         // decision about where the seam is.
-                        [this](float x, float z) { return world_.terrain.woodBit(x, z); },
+                        [this](float x, float z) { return lifeWood(x, z); },
                         // ...AND NOT ON THE BEACH -- see Bunnies::blocked.
                         [this](float x, float z) { return lifeSand(x, z); });
         // ...AND AN ORPHANED CUB'S TEARS, the ducklings' droplet -- see Bunnies::cubCryTick
@@ -2273,7 +2295,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         critters_.update(dt, player_.pos,
                          [this](float x, float z) { return lifeGroundM(x, z); },   // see colcache.h
                          [this](float x, float z) { return lifeWet(x, z); },
-                         [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_,
+                         [this](float x, float z) { return lifeWood(x, z); }, banksNear_,
                          perches_,
                          // AFTER DARK. v1 swaps its flyer band on the sun's
                          // own sign; this is the same test in degrees, a
@@ -2318,7 +2340,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 critters_.frogsOnly = true;
                 critters_.update(dt, player_.pos, [this](float x, float z) { return lifeGroundM(x, z); },
                                  [this](float x, float z) { return lifeWet(x, z); },
-                                 [this](float x, float z) { return world_.terrain.woodBit(x, z); }, banksNear_, perches_,
+                                 [this](float x, float z) { return lifeWood(x, z); }, banksNear_, perches_,
                                  isNight(), forward(), [this](float x, float z) { return waterTopAt(x, z); },
                                  [this](float x, float z) { return lifeSand(x, z); });
                 critters_.publish(world_, kCritterSlot0); gLifeProf.mark("critters");
@@ -2871,6 +2893,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     segEnd(kSegSetup);
     keepBareArmSlot(held_, world_.levelOn());
     swapCraftHandLive(world_, held_, featherTool_);
+    reloadStoneTools();   // a stone_tools .vox saved since: read again into the hand (ui/app_room.cpp)
     {
         const HeldXform hx = held_.xform(gcam, player_.bobPhase, player_.bobAmp);
         // KEPT FOR THE NEXT FRAME'S RELEASE. loose() runs in processInput,
@@ -2913,10 +2936,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             for (int k = 0; k < 9; ++k) gHeldFistM[k] = fist.m[k];
             gHeldFistT[0] = fist.tx, gHeldFistT[1] = fist.ty, gHeldFistT[2] = fist.tz;
         }
+        // (heldDrawModel: the fishing rod's pole alone -- its line is drawn row by row by tickRodLine, below)
         if (view_ != 0 && inFist)
-            world_.setHeldInstance(held_.model(), fist.m, fist.tx, fist.ty, fist.tz, true, /*inWorld*/ true);
+            world_.setHeldInstance(heldDrawModel(), fist.m, fist.tx, fist.ty, fist.tz, true, /*inWorld*/ true);
         else
-            world_.setHeldInstance(held_.model(), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
+            world_.setHeldInstance(heldDrawModel(), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
+        tickRodLine(gcam, hx, fist, handDrawn, inFist, float(dt));   // ...and its line, swinging in the wind (ui/app_room.cpp)
         world_.flushFlyerInstances();   // (the band went up at the flock's flush; the fist's shadow slot after it)
         tickTorch(gcam, dt);   // ...and the LEFT hand's torch, at night in the ESC menu or the crafting grid
         publishHeldCampfireLight(hx, handDrawn);   // ...and a campfire in the right hand (ui/app_room.cpp)
@@ -4089,6 +4114,16 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     // the far forest's start: where the drawn trees end (none drawn: the floor is the canopy everywhere)
     tracer_.groundFar = trees_.ok ? Falcor::float4(trees_.radius() - 150.0f, pos_.x, pos_.z, 150.0f)
                                   : Falcor::float4(1.0f, pos_.x, pos_.z, 1.0f);
+    // THE OLD 40 km EDGE ON THE GROUND (user 2026-10-24: the minimap's blue square, "just do the glowing ground line"):
+    // on a Tahoe block bigger than the old map, the minimap's own square (kMap40HalfM), a 1.2 m half width, 6 nits.
+    // V2_OLD_EDGE=0 off.
+    {
+        static const bool kOff = std::getenv("V2_OLD_EDGE") && std::atoi(std::getenv("V2_OLD_EDGE")) == 0;
+        const DemTiles *dt = clip_.ok ? &clip_.demTiles() : nullptr;
+        const bool bigger = dt && std::max(dt->w0, dt->h0) > int(2.0 * kMap40HalfM) + 1000;
+        tracer_.oldEdge = (!kOff && bigger && place().name == "tahoe") ? Falcor::float4(float(kMap40HalfM), 1.2f, 6.0f, 0.0f)
+                                                                       : Falcor::float4(0.0f);
+    }
     {   // V2_DIG_AT=<frame>: a MEASURING switch -- five bites dug 3 m ahead at that frame,
         // through World::dig as a tool would, and the column before and after (step 6)
         static const int kDigAt = std::getenv("V2_DIG_AT") ? std::atoi(std::getenv("V2_DIG_AT")) : -1;

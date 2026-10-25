@@ -691,6 +691,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 h.voxTop = h.p;
                 h.shelter = 1.0f;
                 h.hurt = 0.0f;
+                h.fade = 0.0f;
                 // -- ...AND HOW FAR IT MOVED SINCE LAST FRAME ------------
                 //
                 // (user 2026-09-20: "stop making the snow flicker.")
@@ -757,6 +758,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 h.voxTop = h.p;
                 h.shelter = 1.0f;
                 h.hurt = 0.0f;
+                h.fade = 0.0f;
                 h.moved = smoved;         // (the guides' motion -- its fall and its drift, exact)
             }
         }
@@ -803,6 +805,36 @@ void main(uint3 tid: SV_DispatchThreadID)
         // THE CAP IS THREE. Two wings and a margin; past that the ray takes the
         // surface whatever its alpha, which is invisible at any thickness a
         // wing has and bounds the worst case.
+        // -- AN INSTANCE SEEN AS GLASS (V6Instance::fade: the E menu's side items, user 2026-10-25: "make the items 50%
+        //    transparent on either side" -> "the transparency ... very noisy.. can you make them look more like glass? it
+        //    shouldnt look noisy") -- the primary ray only. Its FIRST face goes into gHolo, the image the tone map lays
+        //    over the picture AFTER the denoiser (as the build hologram does): the face's own colour, lit by the sun, at
+        //    (1 - fade), and a Fresnel rim and sheen that grow toward the edges, as glass catches the light at a grazing
+        //    angle. The ray itself then carries on through every faded surface, so the path, the guides and Ray
+        //    Reconstruction's history are only ever what is behind it -- no coin, no dither, nothing to be noisy.
+        //    (The first cut skipped the item on an ordered dither of the pixels: it read as grain.)
+        if (depth == 0 && h.hit && h.fade > 0.0f)
+        {
+            const float3 ng = dot(h.ns, d) > 0.0f ? -h.ns : h.ns;   // (the side facing the camera)
+            const float cv = saturate(dot(ng, -d));
+            const float fres = 0.04f + 0.96f * pow(1.0f - cv, 5.0f);   // Schlick, glass's F0
+            const float lit = 0.45f + 0.55f * saturate(dot(ng, gParams.sky.sunDir));
+            const float body = saturate(1.0f - h.fade);
+            const float rim = saturate(0.55f * fres + 0.25f * pow(1.0f - cv, 2.0f));
+            const float a = saturate(body * (1.0f - rim) + rim);
+            const float3 rgb = h.mat.albedo * lit * body * (1.0f - rim) + float3(0.85f, 0.9f, 1.0f) * lit * rim;
+            gHolo[pix] = float4(rgb, a);   // premultiplied
+            float skipped = 0.0f;
+            [loop] for (int pass = 0; pass < 16; ++pass)
+            {
+                if (!h.hit || h.fade <= 0.0f) break;
+                const float3 through = h.p + d * 0.004f;
+                skipped += h.t + 0.004f;
+                h = traceRadiance(through, d, MASK_WORLD);
+            }
+            h.t += skipped;
+        }
+
         if (h.hit && h.mat.alpha < 1.0f)
         {
             float skipped = 0.0f;
@@ -1340,6 +1372,25 @@ void main(uint3 tid: SV_DispatchThreadID)
             const float3 he = kHurtRed * (kHurtNits * h.hurt);
             L += beta * he;
             Lemit += beta * he;
+        }
+        // THE OLD 40 km EDGE, A GLOWING BLUE LINE ON THE GROUND (user 2026-10-24: "put the blue lines in the actual world
+        // and on the map" -> "just do the glowing ground line"): the minimap's blue square, where it is in the world --
+        // light added over the surface, a soft core and a wider glow, the minimap's own blue
+        if (gClip11.x > 0.0f && emissiveHere)
+        {
+            const float2 pw = h.p.xz + gClip10.xy;
+            const float half = gClip11.x, wl = gClip11.y;
+            const float2 a = abs(pw);
+            float d = 1e30f;
+            if (a.y <= half + wl) d = min(d, abs(a.x - half));
+            if (a.x <= half + wl) d = min(d, abs(a.y - half));
+            if (d < 4.0f * wl)
+            {
+                const float core = saturate(1.0f - d / wl), glow = saturate(1.0f - d / (4.0f * wl));
+                const float3 edge = float3(0.24f, 0.63f, 1.0f) * (gClip11.z * (core * core + 0.25f * glow * glow));
+                L += beta * edge;
+                Lemit += beta * edge;
+            }
         }
         if (!h.noEmit && h.mtl == gParams.glowMtl && gParams.glowMtl != kNoBulb)
         {

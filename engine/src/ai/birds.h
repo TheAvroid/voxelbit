@@ -267,6 +267,9 @@ class Birds {
     // water. Left empty (the offline census, the tests) no bird goes down.
     std::function<float(float, float)> ground;
     std::function<bool(float, float)> wet;
+    // ...AND NONE IN THE DESERT (user 2026-10-24: "remove the song birds and butterflies from the desert in the east"):
+    // set by the app on the streamed map -- true where the ground is the Sonoran desert (ForestApp::lifeWood). Empty: none.
+    std::function<bool(float, float)> barren;
 
     void startle(const Vec3 &at, float radiusM) {
         startleAt_ = at;

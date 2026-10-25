@@ -32,7 +32,7 @@
 #define V2_MAIN_UNIT 1
 #include "platform/app_unit.h"
 #include "platform/args.h"   // the flags -- one table, see args.cpp
-#include "platform/license.h"   // the bought key -- see licenseGate
+#include "platform/license.h"   // the bought key -- see LicenseUnlock
 #include <cstdio>
 #include <ctime>
 #pragma comment(lib, "dxgi.lib")
@@ -249,9 +249,12 @@ int main(int argc, char **argv) {
         o.playerBuild = _stricmp(base, "voxelbit.exe") == 0;
     }
     if (o.playerBuild) std::printf("v2: the players' build -- no flight, console, day speed or arcade key\n");
-    // THE KEY A PLAYER BOUGHT (user 2026-10-17) -- see platform/license.h. Only the installed game (the exe named
-    // voxelbit.exe, as above) and never a headless run; V2_LICENSE_FORCE=1 asks anywhere. BEFORE the loading
-    // screen, so the key window is the first thing a new player sees and a "quit" opens nothing else.
+    // THE KEY IS ASKED FOR IN THE GAME NOW (user 2026-10-24: "they can download the game, the game make sure it works
+    // on the players machine. then it has a stripe prompt within the game") -- the Win32 window that asked here, before
+    // the loading screen, went 10-23. The saved key is checked on a worker while the world loads; with none, the buy
+    // panel holds the running world once it is up (drawBuyPanel). Only the installed game (the exe named
+    // voxelbit.exe, as above) and never a headless run; V2_LICENSE_FORCE=1 asks anywhere, and V2_LICENSE_FORCE=panel
+    // shows the panel without asking (a --shot-ui run can photograph it on a PC that already holds a key).
     {
         char self[MAX_PATH] = {};
         ::GetModuleFileNameA(nullptr, self, MAX_PATH);
@@ -259,7 +262,11 @@ int main(int argc, char **argv) {
         base = base ? base + 1 : self;
         const char *force = std::getenv("V2_LICENSE_FORCE");
         const bool shipped = _stricmp(base, "voxelbit.exe") == 0 || (force && force[0] == '1');
-        if (shipped && !o.background && o.shotPath.empty() && o.shotUi.empty() && !v2::licenseGate()) return 0;
+        // ...and V2_LICENSE_FORCE=new is a NEW CUSTOMER on this PC (gLicenseNewCustomer, tools/buy-test.bat)
+        v2::gLicenseNewCustomer = force && std::strcmp(force, "new") == 0;
+        if (force && std::strcmp(force, "panel") == 0) v2::licenseUnlock().holdForTest();
+        else if ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty())
+            v2::licenseUnlock().start();
     }
     // THE PLAYERS' WORLD IS WHOLE (player.bat, 2026-10-11): the WORLD and LIFE boxes are [L]'s, a
     // developer's panel a player cannot open, and their defaults are the wiped world's (all off) --
@@ -365,7 +372,7 @@ int main(int argc, char **argv) {
     // revision, the biome it opened on when it only had one, and the renderer
     // it links -- none of which is the product. The [background] tag stays:
     // that is a state of THIS window and the only way to tell two apart.
-    c.windowDesc.title = o.background ? "voxelbit v1.7 [background]" : "voxelbit v1.7";
+    c.windowDesc.title = o.background ? "voxelbit v1.8 [background]" : "voxelbit v1.8";
     c.windowDesc.resizableWindow = true;
     // Straight to the taskbar rather than shown and then minimised: the latter
     // flashes a window across whatever the person at the keyboard is looking at.

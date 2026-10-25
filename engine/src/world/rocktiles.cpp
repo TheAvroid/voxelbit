@@ -2,6 +2,7 @@
 // rocktiles.cpp -- see rocktiles.h.
 // ---------------------------------------------------------------------------
 #include "world/rocktiles.h"
+#include "world/tilepack.h"   // VBROCKS2's tiles
 
 #include <algorithm>
 #include <cmath>
@@ -18,7 +19,9 @@ bool RockTiles::open(const std::string &path, std::string *err) {
     char mg[8] = {};
     float hd[3] = {};
     int32_t ti[3] = {};
-    if (std::fread(mg, 8, 1, f_) != 1 || std::memcmp(mg, "VBROCKS1", 8) != 0 || std::fread(hd, 4, 3, f_) != 3 ||
+    const bool read = std::fread(mg, 8, 1, f_) == 1;
+    packed_ = read && std::memcmp(mg, "VBROCKS2", 8) == 0;   // packed a tile at a time (world/tilepack.h)
+    if (!read || (!packed_ && std::memcmp(mg, "VBROCKS1", 8) != 0) || std::fread(hd, 4, 3, f_) != 3 ||
         std::fread(ti, 4, 3, f_) != 3 || ti[0] <= 0 || ti[1] <= 0 || ti[2] <= 0) {
         if (err) *err = path + " is not a .vbrocks";
         std::fclose(f_);
@@ -28,7 +31,9 @@ bool RockTiles::open(const std::string &path, std::string *err) {
     x0 = hd[0], z0 = hd[1], cell = hd[2];
     tc = ti[0], tilesX = ti[1], tilesY = ti[2];
     off_.resize(size_t(tilesX) * size_t(tilesY));
-    if (std::fread(off_.data(), 8, off_.size(), f_) != off_.size()) {
+    if (packed_) len_.resize(off_.size());   // VBROCKS2: the offsets, then each blob's length
+    if (std::fread(off_.data(), 8, off_.size(), f_) != off_.size() ||
+        (packed_ && std::fread(len_.data(), 4, len_.size(), f_) != len_.size())) {
         if (err) *err = path + ": short index";
         std::fclose(f_);
         f_ = nullptr;
@@ -61,7 +66,19 @@ std::shared_ptr<const RockTiles::Tile> RockTiles::tile(int a, int b) {
     const size_t n = size_t(tc) * size_t(tc);
     t->cm.resize(n);
     t->e.resize(n);
-    {
+    if (packed_) {   // VBROCKS2: the blob read under the file's lock, unpacked outside it
+        std::vector<uint8_t> blob(len_[size_t(b) * size_t(tilesX) + size_t(a)]);
+        {
+            std::lock_guard<std::mutex> fl(fileMu_);
+            if (_fseeki64(f_, o, SEEK_SET) != 0 || std::fread(blob.data(), 1, blob.size(), f_) != blob.size()) blob.clear();
+        }
+        thread_local std::vector<uint8_t> raw;
+        raw.resize(n * 3);
+        if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size())) {
+            std::memcpy(t->cm.data(), raw.data(), n * 2);
+            std::memcpy(t->e.data(), raw.data() + n * 2, n);
+        }
+    } else {
         std::lock_guard<std::mutex> fl(fileMu_);
         if (_fseeki64(f_, o, SEEK_SET) == 0) {
             std::fread(t->cm.data(), 2, n, f_);

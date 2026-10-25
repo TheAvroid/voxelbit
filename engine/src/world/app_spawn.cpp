@@ -17,7 +17,9 @@ float ForestApp::forestGain() const {
     const float x = pos_.x, z = pos_.z;
     // THE STREAMED GROUND has no band, no stand field and no biome mixes (the facade
     // answers 0): its woods are the lidar crowns counted round the player -- streamWoods_
-    if (clip_.ok) return streamWoods_;
+    // ...AND NO BIRDSONG IN ITS DESERT (user 2026-10-24: "remove the song birds ... from the desert in the east"): its
+    // cacti and palo verde count as crowns there
+    if (clip_.ok) return trees_.desertAt(float(double(x) + clip_.originX), float(double(z) + clip_.originZ)) ? 0.0f : streamWoods_;
 
     // The band's line. A dry band answers kNoWater, so `above` comes out
     // enormous and the gain saturates -- which is what "nowhere near water"
@@ -220,6 +222,7 @@ bool ForestApp::pickForestSpawn() {
         return false;
     }
     constexpr double kForestInLo = 400.0, kForestInHi = 3000.0, kStepM = 25.0;
+    const bool lake = place().lake;   // (a place with no lake in its middle: any stand -- world/place.h)
     // the trees' file is in the DEM's sample grid: world = file - (w - 1) / 2 (see app_load)
     const double ox = -0.5 * (double(clip_.demTiles().w0) - 1.0), oz = -0.5 * (double(clip_.demTiles().h0) - 1.0);
     uint64_t seed = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^ 0xF0E57u;
@@ -245,8 +248,8 @@ bool ForestApp::pickForestSpawn() {
         // HOW FAR IN FROM THE LAKE: toward the centre until the lake's cover
         const double len = std::sqrt(wx * wx + wz * wz);
         if (len < 1.0) continue;
-        double in = -1.0;
-        for (double d = 0.0; d <= kForestInHi; d += kStepM)
+        double in = lake ? -1.0 : kForestInLo;
+        for (double d = 0.0; lake && d <= kForestInHi; d += kStepM)
             if (lakeAt(wx - wx / len * d, wz - wz / len * d)) {
                 in = d;
                 break;
@@ -303,9 +306,11 @@ bool ForestApp::pickForestSpawn() {
 // a respawn is still a random spot within kFirstSpawnR, now round home. (Was world -7651, 13491, yaw -45.)
 // ...THEN HOME 2 (user 2026-10-20: "make the player spawn default at home 2"): kHome2WorldX, facing south; a respawn
 // rolls round it. /home itself still goes to home 1.
+// ...A PLACE'S OWN HOME (world/place.h: the Elk Mountains' is by Maroon Lake, facing the Bells) when it has one.
 bool ForestApp::pickFirstSpawn(bool exact) {
-    constexpr double kFirstSpawnX = kHome2WorldX, kFirstSpawnZ = kHome2WorldZ, kFirstSpawnR = 250.0;
-    constexpr float kFirstSpawnYaw = kHome2Yaw;
+    const double kFirstSpawnX = place().home ? place().homeX : kHome2WorldX;
+    const double kFirstSpawnZ = place().home ? place().homeZ : kHome2WorldZ, kFirstSpawnR = 250.0;
+    const float kFirstSpawnYaw = place().home ? place().homeYaw : kHome2Yaw;
     if (!clip_.ok) return false;
     auto *dt = clip_.demTilesForMesh();
     if (!dt) return false;
@@ -337,8 +342,8 @@ bool ForestApp::pickFirstSpawn(bool exact) {
     opt_.camZ = float(wz - clip_.originZ);
     opt_.yaw = kFirstSpawnYaw;
     opt_.pitch = 0.0f;
-    std::printf("  spawn    near home 2: %.0f, %.0f (%.0f m from it) facing south\n", wx, wz,
-                std::hypot(wx - kFirstSpawnX, wz - kFirstSpawnZ));
+    std::printf("  spawn    near %s's home: %.0f, %.0f (%.0f m from it) facing %.0f\n", place().name.c_str(), wx, wz,
+                std::hypot(wx - kFirstSpawnX, wz - kFirstSpawnZ), double(kFirstSpawnYaw));
     return true;
 }
 

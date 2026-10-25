@@ -329,32 +329,102 @@ template <class F> static void parallelRows(int H, F fn) {
     for (auto &t : ts) t.join();
 }
 
-int main(int argc, char **argv) {
+// -- THE BLOCK IN STRIPS (user 2026-10-23, the 100 km block: "go ahead and build out the entire thing") ------------
+// A whole block is held in RAM several times over (the DEM's floats, the photograph's bytes, their blur, the classes,
+// the shore's distances): 40 km was ~30 GB, 100 km would be ~190 GB. --strip ROWS bakes it ROWS at a time, each strip
+// read with --margin rows more on either side (default 300: the shore distance is capped at 255 m, the blur reaches
+// 5 m, the water's clean-up 4) so what a strip keeps is exactly what the whole-block bake would have made -- and
+// written straight into the block's files at its rows. TWO NUMBERS ARE THE WHOLE BLOCK'S and a strip cannot measure
+// them: the open ground's luminance (--lum) and the photograph's eight colours (--ramp-from a .vbcov) -- given, every
+// strip classes and shades by the same rule. (Given from tahoe40's own bake, the 40 km inside comes out as it was.)
+struct Opt {
     std::string demDir, naipDir, fillDir, out, evtPath, bathyPath;
     int epsg = 26913, W = 0, H = 0;
     double e0 = 0, n1 = 0, evtE = 0, evtN = 0;
-    for (int i = 1; i + 1 < argc; ++i) {
-        const std::string a = argv[i];
-        if (a == "--dem-dir") demDir = argv[++i];
-        else if (a == "--naip-dir") naipDir = argv[++i];
-        else if (a == "--fill-dir") fillDir = argv[++i];
-        else if (a == "--evt") evtPath = argv[++i];
-        else if (a == "--bathy") bathyPath = argv[++i];
-        else if (a == "--evt-nw" && i + 2 < argc) { evtE = std::atof(argv[++i]); evtN = std::atof(argv[++i]); }
-        else if (a == "--out") out = argv[++i];
-        else if (a == "--epsg") epsg = std::atoi(argv[++i]);
-        else if (a == "--e0") e0 = std::atof(argv[++i]);
-        else if (a == "--n1") n1 = std::atof(argv[++i]);
-        else if (a == "--w") W = std::atoi(argv[++i]);
-        else if (a == "--h") H = std::atoi(argv[++i]);
+    int strip = 0, margin = 300;
+    float lum = 0.0f;              // --lum: the open ground's luminance (0: measured, the whole-block way)
+    int rampCount = 0;             // --ramp-from: the eight colours (0: k-means of this bake's own photograph)
+    uint8_t ramp[30] = {};
+};
+
+// THE BLOCK'S FILES, written a strip's rows at a time: .vbdem (header, W x H floats), .vbcov (header, the cover
+// bytes, the shore bytes), .vbndvi ("VBNDVI1", W, H, a byte a cell). The headers go last (finish), once the
+// ground's lowest and highest are known.
+struct Sink {
+    FILE *dem = nullptr, *cov = nullptr, *ndvi = nullptr;
+    int W = 0, H = 0;
+    float lo = 1e9f, hi = -1e9f;
+    static constexpr long kDemHdr = 8 + 8 + 6 * 8 + 8 + 8 * 4, kCovHdr = 8 + 8 + 6 * 8 + 4 + 30 + 28 * 4;
+    bool open(const Opt &o) {
+        W = o.W, H = o.H;
+        dem = std::fopen((o.out + ".vbdem").c_str(), "wb");
+        cov = std::fopen((o.out + ".vbcov").c_str(), "wb");
+        return dem && cov;
     }
-    if (demDir.empty() || out.empty() || W <= 0 || H <= 0) {
-        std::fprintf(stderr, "usage: geobake --dem-dir D [--naip-dir N] --epsg 26913 --e0 E --n1 N --w W --h H --out PREFIX\n");
-        return 1;
+    static void at(FILE *f, uint64_t off) { _fseeki64(f, int64_t(off), SEEK_SET); }
+    void rows(const float *d, const uint8_t *c, const uint8_t *shore, int row0, int nr) {
+        for (int r = 0; r < nr; ++r)
+            for (int i = 0; i < W; ++i) {
+                const float v = d[size_t(r) * W + i];
+                lo = std::min(lo, v), hi = std::max(hi, v);
+            }
+        at(dem, uint64_t(kDemHdr) + uint64_t(row0) * W * 4);
+        std::fwrite(d, 4, size_t(W) * nr, dem);
+        at(cov, uint64_t(kCovHdr) + uint64_t(row0) * W);
+        std::fwrite(c, 1, size_t(W) * nr, cov);
+        at(cov, uint64_t(kCovHdr) + uint64_t(W) * H + uint64_t(row0) * W);
+        std::fwrite(shore, 1, size_t(W) * nr, cov);
     }
-    const int zone = epsg % 100;
-    GDALAllRegister();
-    CPLSetConfigOption("GDAL_CACHEMAX", "2048");
+    void ndviRows(const std::string &out, const uint8_t *nd, int row0, int nr) {
+        if (!ndvi) {
+            ndvi = std::fopen((out + ".vbndvi").c_str(), "wb");
+            if (!ndvi) return;
+            std::fwrite("VBNDVI1", 8, 1, ndvi);
+            const int32_t wh[2] = {W, H};
+            std::fwrite(wh, 4, 2, ndvi);
+        }
+        at(ndvi, 16 + uint64_t(row0) * W);
+        std::fwrite(nd, 1, size_t(W) * nr, ndvi);
+    }
+    void finish(const Opt &o, const uint8_t *ramp, int K) {
+        const int zone = o.epsg % 100;
+        double latNW, lonNW, latSE, lonSE;
+        utm2ll(o.e0, o.n1, zone, &latNW, &lonNW);
+        utm2ll(o.e0 + W, o.n1 - H, zone, &latSE, &lonSE);
+        const double slon = (lonSE - lonNW) / W, slat = (latNW - latSE) / H;
+#pragma pack(push, 1)
+        struct { char magic[8]; int32_t w, h; double olon, olat, slon, slat, mx, my; float minM, maxM; int32_t pad[8]; } dh{};
+        struct { char magic[8]; int32_t w, h; double olon, olat, slon, slat, mx, my; int32_t rampCount; uint8_t ramp[30]; int32_t pad[28]; } ch{};
+#pragma pack(pop)
+        static_assert(sizeof dh == kDemHdr && sizeof ch == kCovHdr, "the block's headers");
+        std::memcpy(dh.magic, "VBDEM01", 8);
+        dh.w = W; dh.h = H; dh.olon = lonNW; dh.olat = latNW; dh.slon = slon; dh.slat = slat;
+        dh.mx = 1.0; dh.my = 1.0; dh.minM = lo; dh.maxM = hi;
+        std::memcpy(ch.magic, "VBCOV03", 8);
+        ch.w = W; ch.h = H; ch.olon = lonNW; ch.olat = latNW; ch.slon = slon; ch.slat = slat;
+        ch.mx = 1.0; ch.my = 1.0; ch.rampCount = K;
+        std::memcpy(ch.ramp, ramp, sizeof ch.ramp);
+        at(dem, 0);
+        std::fwrite(&dh, sizeof dh, 1, dem);
+        at(cov, 0);
+        std::fwrite(&ch, sizeof ch, 1, cov);
+        std::fclose(dem), std::fclose(cov);
+        if (ndvi) std::fclose(ndvi);
+        dem = cov = ndvi = nullptr;
+        std::printf("corners  NW %.6f, %.6f  SE %.6f, %.6f  (UTM %d: E %.0f..%.0f, N %.0f..%.0f)\n", latNW, lonNW, latSE,
+                    lonSE, zone, o.e0, o.e0 + W, o.n1 - H, o.n1);
+        std::printf("ground   %.1f .. %.1f m\n", double(lo), double(hi));
+        std::printf("wrote    %s.vbdem / .vbcov  %d x %d at 1 m\n", o.out.c_str(), W, H);
+    }
+};
+
+// ONE BAKE of the block's rows [rowTop, rowTop + H) -- its NW corner at northing n1 -- keeping rows [keepA, keepB)
+// of it into the sink (the whole block: rowTop 0, H the block's, keep all). *rampOut gets the eight colours used.
+static int bake(const Opt &o, double n1, int H, int rowTop, int keepA, int keepB, Sink &sink, uint8_t *rampOut) {
+    const std::string &demDir = o.demDir, &naipDir = o.naipDir, &fillDir = o.fillDir, &out = o.out,
+                      &evtPath = o.evtPath, &bathyPath = o.bathyPath;
+    const int epsg = o.epsg, W = o.W;
+    const double e0 = o.e0, evtE = o.evtE, evtN = o.evtN;
     const size_t n = size_t(W) * size_t(H);
     const double step = 1.0;
 
@@ -583,11 +653,15 @@ int main(int argc, char **argv) {
                 }
             });
         for (auto &th : ts) th.join();
-        std::vector<float> lum;
-        lum.reserve(n / 7 + 1);
-        for (size_t k = 0; k < n; k += 7) lum.push_back(0.3f * blur[k * 3] + 0.55f * blur[k * 3 + 1] + 0.15f * blur[k * 3 + 2]);
-        std::nth_element(lum.begin(), lum.begin() + std::ptrdiff_t(lum.size() * 8 / 10), lum.end());
-        lumThr = lum[lum.size() * 8 / 10];   // the brightest fifth is open ground
+        if (o.lum > 0.0f) {
+            lumThr = o.lum;   // the whole block's, given (--lum: a strip cannot measure it)
+        } else {
+            std::vector<float> lum;
+            lum.reserve(n / 7 + 1);
+            for (size_t k = 0; k < n; k += 7) lum.push_back(0.3f * blur[k * 3] + 0.55f * blur[k * 3 + 1] + 0.15f * blur[k * 3 + 2]);
+            std::nth_element(lum.begin(), lum.begin() + std::ptrdiff_t(lum.size() * 8 / 10), lum.end());
+            lumThr = lum[lum.size() * 8 / 10];   // the brightest fifth is open ground
+        }
         std::printf("blur     %d m box, open-ground luminance %.1f\n", 2 * rr + 1, double(lumThr));
     }
     std::atomic<long> cnt[9];
@@ -691,19 +765,12 @@ int main(int argc, char **argv) {
         for (size_t k = 0; k < n; k += 101) sm.push_back(ndviAt(k));
         std::sort(sm.begin(), sm.end());
         std::printf("ndvi     p10 %.2f  p50 %.2f  p90 %.2f\n", sm[sm.size() / 10], sm[sm.size() / 2], sm[sm.size() * 9 / 10]);
-        FILE *f = std::fopen((out + ".vbndvi").c_str(), "wb");
-        if (f) {
-            std::fwrite("VBNDVI1", 8, 1, f);
-            const int32_t wh[2] = {W, H};
-            std::fwrite(wh, 4, 2, f);
-            std::vector<uint8_t> row(static_cast<size_t>(W));
-            for (int j = 0; j < H; ++j) {
-                for (int i = 0; i < W; ++i)
-                    row[size_t(i)] = uint8_t(std::clamp(std::lround((ndviAt(size_t(j) * W + i) + 1.0f) * 127.5f), 0L, 255L));
-                std::fwrite(row.data(), 1, row.size(), f);
-            }
-            std::fclose(f);
-        }
+        // the kept rows only, into the block's .vbndvi at their own rows (Sink)
+        std::vector<uint8_t> rows(size_t(W) * size_t(std::max(0, keepB - keepA)));
+        for (int j = keepA; j < keepB; ++j)
+            for (int i = 0; i < W; ++i)
+                rows[size_t(j - keepA) * W + i] = uint8_t(std::clamp(std::lround((ndviAt(size_t(j) * W + i) + 1.0f) * 127.5f), 0L, 255L));
+        sink.ndviRows(out, rows.data(), rowTop + keepA, keepB - keepA);
         nir.clear();
         nir.shrink_to_fit();
     }
@@ -715,7 +782,9 @@ int main(int argc, char **argv) {
     //    them. (rocky2vb's was ten colours of the bare ground only.)
     constexpr int K = 8;
     uint8_t ramp[30] = {};   // the header's 30 bytes: K colours, the rest zero
-    {
+    if (o.rampCount == K) {   // the whole block's, given (--ramp-from: a strip cannot measure it)
+        std::memcpy(ramp, o.ramp, sizeof ramp);
+    } else {
         std::vector<std::array<float, 3>> samp;
         for (size_t k = 0; k < n; k += 131)
             if (gotC) samp.push_back({float(rgb[k * 3]), float(rgb[k * 3 + 1]), float(rgb[k * 3 + 2])});
@@ -808,35 +877,72 @@ int main(int argc, char **argv) {
     dist.clear();
     dist.shrink_to_fit();
 
-    // -- HEADERS (rocky2vb's) ----------------------------------------------------
-    double latNW, lonNW, latSE, lonSE;
-    utm2ll(e0, n1, zone, &latNW, &lonNW);
-    utm2ll(e0 + W, n1 - H, zone, &latSE, &lonSE);
-    const double slon = (lonSE - lonNW) / W, slat = (latNW - latSE) / H;
-#pragma pack(push, 1)
-    struct { char magic[8]; int32_t w, h; double olon, olat, slon, slat, mx, my; float minM, maxM; int32_t pad[8]; } dh{};
-    struct { char magic[8]; int32_t w, h; double olon, olat, slon, slat, mx, my; int32_t rampCount; uint8_t ramp[30]; int32_t pad[28]; } ch{};
-#pragma pack(pop)
-    std::memcpy(dh.magic, "VBDEM01", 8);
-    dh.w = W; dh.h = H; dh.olon = lonNW; dh.olat = latNW; dh.slon = slon; dh.slat = slat;
-    dh.mx = step; dh.my = step; dh.minM = lo; dh.maxM = hi;
-    std::memcpy(ch.magic, "VBCOV03", 8);
-    ch.w = W; ch.h = H; ch.olon = lonNW; ch.olat = latNW; ch.slon = slon; ch.slat = slat;
-    ch.mx = step; ch.my = step; ch.rampCount = K;
-    std::memcpy(ch.ramp, ramp, sizeof ramp);
-    FILE *f = std::fopen((out + ".vbdem").c_str(), "wb");
-    if (!f) { std::fprintf(stderr, "geobake: cannot write %s.vbdem\n", out.c_str()); return 1; }
-    std::fwrite(&dh, sizeof dh, 1, f);
-    std::fwrite(dem.data(), 4, n, f);
-    std::fclose(f);
-    f = std::fopen((out + ".vbcov").c_str(), "wb");
-    if (!f) return 1;
-    std::fwrite(&ch, sizeof ch, 1, f);
-    std::fwrite(cls.data(), 1, n, f);
-    std::fwrite(water.data(), 1, n, f);
-    std::fclose(f);
-    std::printf("corners  NW %.6f, %.6f  SE %.6f, %.6f  (UTM %d: E %.0f..%.0f, N %.0f..%.0f)\n", latNW, lonNW, latSE,
-                lonSE, zone, e0, e0 + W, n1 - H, n1);
-    std::printf("wrote    %s.vbdem / .vbcov  %d x %d at 1 m\n", out.c_str(), W, H);
+    // -- THE KEPT ROWS into the block's files (Sink; the headers when the last strip is in) ------------------------
+    sink.rows(dem.data() + size_t(keepA) * W, cls.data() + size_t(keepA) * W, water.data() + size_t(keepA) * W,
+              rowTop + keepA, keepB - keepA);
+    std::memcpy(rampOut, ramp, sizeof ramp);
+    (void)lo, (void)hi;
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    Opt o;
+    std::string rampFrom;
+    for (int i = 1; i + 1 < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--dem-dir") o.demDir = argv[++i];
+        else if (a == "--naip-dir") o.naipDir = argv[++i];
+        else if (a == "--fill-dir") o.fillDir = argv[++i];
+        else if (a == "--evt") o.evtPath = argv[++i];
+        else if (a == "--bathy") o.bathyPath = argv[++i];
+        else if (a == "--evt-nw" && i + 2 < argc) { o.evtE = std::atof(argv[++i]); o.evtN = std::atof(argv[++i]); }
+        else if (a == "--out") o.out = argv[++i];
+        else if (a == "--epsg") o.epsg = std::atoi(argv[++i]);
+        else if (a == "--e0") o.e0 = std::atof(argv[++i]);
+        else if (a == "--n1") o.n1 = std::atof(argv[++i]);
+        else if (a == "--w") o.W = std::atoi(argv[++i]);
+        else if (a == "--h") o.H = std::atoi(argv[++i]);
+        else if (a == "--strip") o.strip = std::atoi(argv[++i]);
+        else if (a == "--margin") o.margin = std::atoi(argv[++i]);
+        else if (a == "--lum") o.lum = float(std::atof(argv[++i]));
+        else if (a == "--ramp-from") rampFrom = argv[++i];
+    }
+    if (o.demDir.empty() || o.out.empty() || o.W <= 0 || o.H <= 0) {
+        std::fprintf(stderr, "usage: geobake --dem-dir D [--naip-dir N] --epsg 26913 --e0 E --n1 N --w W --h H --out PREFIX\n"
+                             "               [--strip ROWS [--margin M] --lum L --ramp-from BLOCK.vbcov]\n");
+        return 1;
+    }
+    if (!rampFrom.empty()) {   // the eight colours of another bake's photograph (VBCOV03's header)
+        FILE *f = std::fopen(rampFrom.c_str(), "rb");
+        uint8_t hd[Sink::kCovHdr] = {};
+        if (!f || std::fread(hd, sizeof hd, 1, f) != 1 || std::memcmp(hd, "VBCOV03", 7) != 0) {
+            std::fprintf(stderr, "geobake: %s is not a VBCOV03\n", rampFrom.c_str());
+            return 1;
+        }
+        std::fclose(f);
+        std::memcpy(&o.rampCount, hd + 8 + 8 + 6 * 8, 4);
+        std::memcpy(o.ramp, hd + 8 + 8 + 6 * 8 + 4, 30);
+        std::printf("ramp     from %s (%d colours)\n", rampFrom.c_str(), o.rampCount);
+    }
+    if (o.strip > 0 && (o.lum <= 0.0f || o.rampCount != 8)) {
+        std::fprintf(stderr, "geobake: --strip needs --lum and --ramp-from (the whole block's numbers)\n");
+        return 1;
+    }
+    GDALAllRegister();
+    CPLSetConfigOption("GDAL_CACHEMAX", "2048");
+    Sink sink;
+    if (!sink.open(o)) {
+        std::fprintf(stderr, "geobake: cannot write %s.vbdem / .vbcov\n", o.out.c_str());
+        return 1;
+    }
+    uint8_t ramp[30] = {};
+    const int rows = o.strip > 0 ? o.strip : o.H;
+    for (int s0 = 0; s0 < o.H; s0 += rows) {
+        const int s1 = std::min(o.H, s0 + rows);
+        const int a = o.strip > 0 ? std::max(0, s0 - o.margin) : 0, b = o.strip > 0 ? std::min(o.H, s1 + o.margin) : o.H;
+        if (o.strip > 0) std::printf("== strip rows %d..%d of %d (read %d..%d)\n", s0, s1, o.H, a, b);
+        if (bake(o, o.n1 - a, b - a, a, s0 - a, s1 - a, sink, ramp) != 0) return 1;
+    }
+    sink.finish(o, ramp, 8);
     return 0;
 }

@@ -42,7 +42,7 @@ p { color: #b9c2cf; }
   <p>your license key</p>
   <div class="key"><?= vb_h($key) ?></div>
   <p><a class="btn" href="<?= vb_h($c['download_url']) ?>" download="voxelbit.exe">download voxelbit</a></p>
-  <p>enter the key when the game asks for it.<?= $email !== '' ? ' we also emailed it to ' . vb_h($email) . '.' : '' ?></p>
+  <p>bought from the game? it unlocks by itself -- go back to it. otherwise enter the key when the game asks.<?= $email !== '' ? ' we also emailed it to ' . vb_h($email) . '.' : '' ?></p>
   <p>keep it somewhere safe. questions or a refund: <?= vb_h($c['support_email']) ?></p>
   <!-- (2026-10-19) the home page's $10 button reads "purchased" in this browser from now on -- see index.html -->
   <script>try { localStorage.setItem('vb-purchased', '1'); } catch (e) {}</script>

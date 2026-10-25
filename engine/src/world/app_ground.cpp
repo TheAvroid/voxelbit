@@ -176,39 +176,42 @@ void ForestApp::rebuildGroundPatch(bool recentre) {
     }
 }
 
-auto ForestApp::wideWalkWorld(float reachM) -> WalkWorld {
-    world_.collidersNear(player_.pos, reachM, &wideSolids_, /*withToolOnly=*/true);
+auto ForestApp::wideWalkWorld(float reachM) -> WalkWorld { return walkWorldRound(player_.pos, reachM, &wideSolids_); }
+
+// ...ROUND ANY POINT, into its own list (a stuck shaft's footing -- see Arrows::footingWorld)
+auto ForestApp::walkWorldRound(const Vec3 &c, float reachM, std::vector<Solid> *out) -> WalkWorld {
+    world_.collidersNear(c, reachM, out, /*withToolOnly=*/true);
     // ...AND THE STREAMED WOOD'S TRUNKS (user 2026-10-12: "the bullets are not taking chunks out of the environment
     // like it was done in v1.6"): the rounds and the arrows fly in THIS world, and it held only the chunk colliders --
     // none on the streamed map -- so every shot went through every Tahoe tree. walkWorld has always added them (6 m);
     // World::streamSolidsNear is the bodies' own: the trunks, a worked tree's carved voxels on it
     if (clip_.ok) {
-        const size_t n0 = wideSolids_.size();
-        world_.streamSolidsNear(player_.pos, reachM, &wideSolids_, /*plants=*/false);   // (the shrubs come below, as bushes)
-        for (size_t q = n0; q < wideSolids_.size(); ++q) world_.decorateSwingTree(wideSolids_[q]);   // (leaves and boughs)
+        const size_t n0 = out->size();
+        world_.streamSolidsNear(c, reachM, out, /*plants=*/false);   // (the shrubs come below, as bushes)
+        for (size_t q = n0; q < out->size(); ++q) world_.decorateSwingTree((*out)[q]);   // (leaves and boughs)
     }
     // ...AND THE BOULDERS (user 2026-10-12: "the bullet needs to take chunks out of everything") -- carvable as the
     // trees are; here only: the walk keeps standing on their voxel tops (ClipGround::bodyTopVox)
     if (clip_.ok && trees_.ok)
-        trees_.rocksNear(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), reachM,
-                         clip_.originX, clip_.originZ, clip_.datumY, &wideSolids_);
+        trees_.rocksNear(clip_.originX + double(c.x), clip_.originZ + double(c.z), reachM,
+                         clip_.originX, clip_.originZ, clip_.datumY, out);
     // ...AND THE SHRUBS, as bushes (user 2026-10-13: "shrubs should be hittable though?"): Solid::toolOnly -- the fist
     // and every tool bite them, the walk and the bodies never meet them; a bitten one is its own voxels (decorate)
     if (clip_.ok && trees_.ok) {
-        const size_t n0 = wideSolids_.size();
-        trees_.shrubsNear(clip_.originX + double(player_.pos.x), clip_.originZ + double(player_.pos.z), reachM, clip_.originX,
-                          clip_.originZ, &wideSolids_);
-        for (size_t q = n0; q < wideSolids_.size(); ++q) world_.decorateStreamSolid(wideSolids_[q]);
+        const size_t n0 = out->size();
+        trees_.shrubsNear(clip_.originX + double(c.x), clip_.originZ + double(c.z), reachM, clip_.originX,
+                          clip_.originZ, out);
+        for (size_t q = n0; q < out->size(); ++q) world_.decorateStreamSolid((*out)[q]);
     }
     if (world_.levelOn()) {
         Solid lv;
-        if (world_.levelSolid(&lv)) wideSolids_.push_back(lv);
+        if (world_.levelSolid(&lv)) out->push_back(lv);
     }
     WalkWorld w;
     w.terrain = (world_.levelOn() || (world_.terrain.groundless && !world_.terrain.groundTopVox)) ? nullptr : &world_.terrain;   // no ground: see VoxelTerrain::groundless   // see walkWorld
     w.edits = &world_.editStore();
-    w.solids = wideSolids_.data();
-    w.solidCount = int(wideSolids_.size());
+    w.solids = out->data();
+    w.solidCount = int(out->size());
     return w;
 }
 

@@ -281,6 +281,13 @@ class Arrows {
 
     // `shots`: how many of this draw it takes to kill (user 2026-10-20 -- see bowShots), handed to hitLife
     void launch(const Vec3 &from, const Vec3 &vel, int shots = 1);
+    // -- ...OR A THROWN SPEAR (user 2026-10-24: "hold down the right mouse button to bring the spear back to throw, then
+    //    when the players releases, the spear flies") -- a shaft like any, drawn as the SPEAR's own held model (its
+    //    haft long up the model's height, the stone head at the top, which leads), killing in one, never retired
+    //    while it stands, and not recycled for an arrow. Walked over, it comes to the hand: takeSpearsGot counts
+    //    those, for the kit to be handed the spear back. The v1 web game's SPEAR_V / throwSpear, in this flight.
+    void launchSpear(const Vec3 &from, const Vec3 &vel, int model, int sx, int sy, int sz);
+    static int takeSpearsGot();
 
     // -----------------------------------------------------------------------
     // One tick of every shaft, at the JS engine's 5 ms.
@@ -312,6 +319,11 @@ class Arrows {
     using LifeF = std::function<int(const Vec3 &, const Vec3 &, int shots)>;   // (shots: launch's, for that shaft)
 
     void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr);
+    // A STUCK SHAFT'S FOOTING, ASKED ROUND THE SHAFT (user 2026-10-24: "the spear still isnt sticking into the
+    // trees/terrain. it just falling down to the ground"): update's `w` is gathered round the PLAYER -- six metres
+    // once nothing is in flight -- so a spear in a trunk twenty metres off found no trunk at its first footing check
+    // (0.2 s after it struck) and fell. The app sets this to a world gathered round the point; unset, `w` is asked.
+    std::function<WalkWorld(const Vec3 &)> footingWorld;
 
     // -----------------------------------------------------------------------
     // Put every slot on the pipeline. Slots with nothing in them are written

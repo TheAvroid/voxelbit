@@ -102,6 +102,7 @@
 // --work/las_tmp and deleted as soon as it is read. The rasters are cached in
 // --work/lpc2trees.cache so a second run (--reuse) re-detects without the LAZ.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -834,6 +835,12 @@ int main(int argc, char **argv) {
     if (const char *xp = std::strchr(argv[5], 'x')) sizeZ = std::atof(xp + 1);
     const std::string outPath = argv[6];
     double joinDx = 0, shiftX = 0, shiftZ = 0, minMulti = 0.10, minMultiSteep = 0.20, maxDz = 0.5, maxChm = 60.0;
+    // --min-ndvi: a bush's leaves against bare ground and rock (the shrubs and rocks layers). 0.15 is the Sierra's green
+    // brush; the Great Basin's grey sagebrush reads lower (user 2026-10-24: "its like theres no lidar data in the east
+    // of the map" -- 68,151 of a Carson Valley window's tops fell under it)
+    // (--min-ndvi-rock: the cut on ROCK cover, kept at the old 0.15 -- the Sierra's granite reads 0.05-0.15 too, and a
+    //  boulder there must stay a boulder)
+    double minNdvi = 0.15, minNdviRock = 0.15;
     std::string joined, csvPath;
     std::vector<std::string> demTifs;
     fs::path work = lazDir.parent_path();
@@ -856,6 +863,8 @@ int main(int argc, char **argv) {
         else if (s == "--wet-crowns") wetCrowns = true;
         else if (s == "--shift" && a + 2 < argc) { shiftX = std::atof(argv[++a]); shiftZ = std::atof(argv[++a]); }
         else if (s == "--min-multi" && a + 1 < argc) minMulti = std::atof(argv[++a]);
+        else if (s == "--min-ndvi" && a + 1 < argc) minNdvi = std::atof(argv[++a]);
+        else if (s == "--min-ndvi-rock" && a + 1 < argc) minNdviRock = std::atof(argv[++a]);
         else if (s == "--max-chm" && a + 1 < argc) maxChm = std::atof(argv[++a]);
         else if (s == "--min-multi-steep" && a + 1 < argc) minMultiSteep = std::atof(argv[++a]);
         else if (s == "--max-dz" && a + 1 < argc) maxDz = std::atof(argv[++a]);
@@ -1374,7 +1383,7 @@ int main(int argc, char **argv) {
                 if (G.water[k1] > 0) continue;
                 ++c0;
                 const float nd = B.nd(gx, gz, 1);
-                if (nd > -1.5f && nd >= 0.15f) { ++c1; continue; }
+                if (nd > -1.5f && nd >= float(c == Rock ? minNdviRock : minNdvi)) { ++c1; continue; }
                 const float multi = G.nNG[k1] ? float(G.nMulti[k1]) / float(G.nNG[k1]) : 0.0f;
                 if (multi >= 0.25f) { ++c2; continue; }
                 cm[size_t(j) * size_t(bw) + size_t(i)] = uint16_t(std::lround(h * 100.0f));
@@ -1411,6 +1420,7 @@ int main(int argc, char **argv) {
     struct Tree { float gx, gz, h, r, ground, multi; int cls; };
     std::vector<std::vector<Tree>> rows(static_cast<size_t>(H5));
     std::atomic<long> onWater{0}, lowMulti{0}, lowMultiSteep{0}, outside{0};
+    std::array<std::atomic<long>, 8> ndHist{};   // (the shrubs layer: every land top's NDVI, 0.05 bins from 0 -- the log)
     parallelRows(H5, [&](int j) {
         if (j < 2 || j >= H5 - 2) return;
         for (int i = 2; i < W5 - 2; ++i) {
@@ -1473,7 +1483,9 @@ int main(int argc, char **argv) {
             // 1.3-1.5 (over 50 deg) -- cliff steps against the ground at their foot.
             if (layer == "shrubs" && !B.ndvi.empty()) {
                 // A BUSH IS LEAVES: the photograph's infrared round the top (see --layer)
-                if (B.nd(gx, gz, 1) < 0.15f) { ++lowMulti; continue; }
+                const float nd = B.nd(gx, gz, 1);
+                ++ndHist[size_t(std::clamp(int(std::floor(nd / 0.05f)), 0, 7))];
+                if (nd < float(cls == Rock ? minNdviRock : minNdvi)) { ++lowMulti; continue; }
                 if (slopeAt(gx, gz) > 0.8) { ++lowMultiSteep; continue; }
             } else {
                 if (multi < minMulti) { ++lowMulti; continue; }
@@ -1488,6 +1500,11 @@ int main(int argc, char **argv) {
     std::printf("tops     %zu kept; dropped %ld on water, %ld with multi-return share < %.2f, %ld < %.2f on rock or slope > 0.6,"
                 " %ld in the padding\n", trees.size(), onWater.load(), lowMulti.load(), minMulti, lowMultiSteep.load(), minMultiSteep,
                 outside.load());
+    if (layer == "shrubs" && !B.ndvi.empty()) {   // (for the shrubs, that second count is the NDVI test's: < --min-ndvi)
+        std::printf("ndvi     tops by NDVI (cut %.2f):", minNdvi);
+        for (int q = 0; q < 8; ++q) std::printf(" %s%.2f:%ld", q == 7 ? ">=" : "", 0.05 * q, ndHist[size_t(q)].load());
+        std::printf("\n");
+    }
 
     // -- 6. STATISTICS ----------------------------------------------------------
     // GAPS: 1 m cells of the block's land with no return at all, and the

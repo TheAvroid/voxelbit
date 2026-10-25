@@ -97,7 +97,9 @@ float warpOf(int cx, int cz, int axis) {
 template <typename HeightFn>
 float peakSnowM(const HeightFn &hM, double x, double z, float h0, float datum) {
     static const bool kOff = std::getenv("V2_PEAK_SNOW") && std::atoi(std::getenv("V2_PEAK_SNOW")) == 0;
-    static const float kLine = std::getenv("V2_SNOWLINE") ? float(std::atof(std::getenv("V2_SNOWLINE"))) : 2706.0f;
+    // (the place's line -- world/place.h: Tahoe's 2,706 m, the Elk Mountains' 3,800)
+    static const char *kLineEnv = std::getenv("V2_SNOWLINE");
+    const float kLine = kLineEnv ? float(std::atof(kLineEnv)) : place().snowLineAsl;
     constexpr float kFadeM = 45.0f, kAspectM = 140.0f, kHollowM = 900.0f, kDeepM = 1.2f;
     if (kOff) return 0.0f;
     const float asl = datum + h0;
@@ -1142,6 +1144,13 @@ namespace {
 std::atomic<uint64_t> gMossProbe[2];   // V2_MOSS_PROBE: level-0 columns in a fir stand, and moss
 }
 
+bool ClipGround::desertAt(double x, double z) const {
+    if (evt_.empty()) return false;
+    const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
+    if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return false;
+    return isDesertEvt(evt_[size_t(j) * size_t(evtW_) + size_t(i)], x);
+}
+
 uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View &v, const RockTiles::View *r,
                              const Shore *sh, bool edits) const {
     const double s = double(cellM(k));
@@ -1216,6 +1225,14 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     case 2: case 7: case 8: fam = Grass; break;   // meadow, dry meadow, the grass and forbs under aspens
     case 3: case 4: fam = Rock; break;
     case 5: fam = Sand; break;     // water: a dry bed (no water here yet)
+    case 9: fam = Sand; break;     // a BEACH (tools/tahoe_ocean.py, user 2026-10-24: "add beaches to the east side")
+    // THE DESERT'S FLOOR (tools/tahoe_desert_east.py, user 2026-10-24: "no gRASS" / "remove the grass in the desert in
+    // the east"): sand and bare earth by ~12 m patches -- no blade, no moss, no litter. A class of the GROUND's own, a
+    // metre a cell, so the desert's ragged edge against the forest (user 2026-10-25: "make the transition much more
+    // smoother") is the grass's edge too -- it was the 30 m species grid's (desertAt), squares in a clumpy edge.
+    case 10:
+        fam = patchNoise(fx, fz, 12.0, 1451u) + 0.4f * patchNoise(fx, fz, 3.0, 1453u) > -0.1f ? Sand : Soil;
+        break;
     default: fam = Soil; break;    // bare: dirt, trails, the road
     }
     // A DRAINED LAKE'S BED (the WORLD box's water off) is the slopes' own decomposed granite, not the
@@ -1420,8 +1437,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // shader draws the column, and the walls round it that the dig laid open, as the earth under the ground (its
     // subsoil), not its surface's grass or sun-bleached dirt all the way down; and no blade stands on it: the turf
     // went with the bite
-    if (dug) return std::min(H + bump, 65535u) | (fam << 19) | (1u << 28) | (photo << 29);
-    return std::min(H + bump, 65535u) | (strand << 16) | (fam << 19) | (green << 22) | (photo << 29);
+    // NO SNOW ON THE DESERT'S SHRUB LAND (user 2026-10-24: "dont let it snow in the shrubland"): bit 27 (free off the
+    // turned earth, where it is a seed's) -- TraceGround.slang's snowPileRows lays no pile on it
+    const uint32_t noSnow = k == 0 && desertAt(wx, wz) ? (1u << 27) : 0u;
+    if (dug) return std::min(H + bump, 65535u) | (fam << 19) | noSnow | (1u << 28) | (photo << 29);
+    return std::min(H + bump, 65535u) | (strand << 16) | (fam << 19) | (green << 22) | noSnow | (photo << 29);
 }
 
 // A MIP BLOCK, PACKED (2026-10-10, user: "the water is extrememly laggy underwater"): the

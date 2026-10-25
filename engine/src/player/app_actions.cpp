@@ -1684,7 +1684,12 @@ bool ForestApp::strikeLife() {
     const LifeKind kind = lifeKindAt(slot);
     if (!kind.alive()) return false;
     const bool axe = held_.ready() && held_.carrying() && held_.takes() == Takes::Wood;
-    const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, axe, simMs_);
+    // THE STONE SPEAR KILLS ANY LIFE IN ONE BLOW (user 2026-10-24: "have the spear one hit all life"): struck as a
+    // one-shot arrow (arrowShots 1 -- `need` is 1 for every kind, a bear's and a shark's too; the rifle's `certain` is
+    // NOT, it keeps roundsToKill's 2s and 3s). It takes nothing from the trees.
+    const bool spear = held_.ready() && held_.carrying() && spearTool_ >= 0 && held_.selected() == spearTool_;
+    const LifeHits::Blow b = spear ? lifeHits_.strike(world_, slot, kind, true, simMs_, /*arrow*/ true, false, /*arrowShots*/ 1)
+                                   : lifeHits_.strike(world_, slot, kind, axe, simMs_);
     lastKilled_ = b.killed;
     if (!b.landed) return false;
     // ...AND A BEAR ANSWERS IT -- see Bunnies::provoke.
@@ -2111,6 +2116,7 @@ void ForestApp::resetToFirstBoot() {
         else held_.stow(i);
     }
     if (bareSlot >= 0) held_.select(bareSlot);
+    if (rodKit()) giveRodKit();   // ...the fishing rod and the spear on run.bat / developer.bat (user 2026-10-24)
     for (int k = 0; k < kVoxKinds; ++k) world_.setVoxMem(k, 0);
     // the discoveries, every one to make again (the banner up now goes too)
     achFired_.clear();

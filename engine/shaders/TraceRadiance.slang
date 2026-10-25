@@ -378,6 +378,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         h.voxTop = mul(o2w, float4(topObj, 1.0f));
     }
     h.hurt = inst.hurt;
+    h.fade = inst.fade;
     // HOW FAR THIS SURFACE'S INSTANCE TRAVELLED SINCE THE LAST FRAME, and no
     // test on the kind: the host derives this for everything it PLACES and
     // leaves it at zero for everything it builds once, so the wood, the water

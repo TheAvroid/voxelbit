@@ -545,6 +545,13 @@ bool Bunnies::blocked(float x, float z, float feetY, float hx, float hz) const {
     } else if (sand_ && !sandOk_ && sand_(x, z)) {
         return true;
     }
+    // ...AND IN THE STREAMED WORLD EACH KIND KEEPS TO ITS WOODS (user 2026-10-24: "Im also seeing the pine forest life
+    // in the shrub land"): the site rule only placed them -- a deer born at the forest's edge walked on into the
+    // sagebrush. Now the desert is a wall to the forest's kinds, and the forest to the desert's -- a destination rule like
+    // the bank's: one a step over the line still has the headings back open; one deep in it is boxed until recycled
+    if (!onlyKinds_.empty() && wood_ && curKind_ >= 0 && curKind_ < kMarchKinds && siteWoods(curKind_) != kWoodAll &&
+        !(wood_(x, z) & siteWoods(curKind_)))
+        return true;
     // ...AND THE COWS AND CHICKENS KEEP TO OPEN PASTURE (2026-10-04) the same way:
     // the forest is shut to them -- at the site, in the whisker fan, every step
     if (grazer(curKind_) && pasture && !pasture(x, z)) return true;

@@ -1861,6 +1861,37 @@ class LakeLife {
     // A TEST'S SHARK (/sharkhere, 2026-10-18 -- the circling): the first live one put at (x, y, z), its hunt reset
     // where a live fish swims (the /dive test -- a sure spot under the water)
     bool fishAt(float *x, float *y, float *z) const { for (const Fish &f : fish_) if (f.live && f.species != 19) { *x = f.x, *y = f.y, *z = f.z; return true; } return false; }
+    // -- THE FISHING ROD'S BOBBER (user 2026-10-24: "build catching") -------------------------------------------------
+    // lureFish: the nearest live fish within r of the bobber (not the shark, the sea turtle or the dolphin) is sent for
+    // it -- its fish_ index (= its slot in the lake's run of the band), or -1. setLure: where the bobber is now, and
+    // whether it is on the hook (held under the bobber, thrashing) or still coming (swims there under the surface).
+    // lureDist: how far the lured fish is from the bobber (-1: none, or it is gone). freeLure: let go, it swims on.
+    int lureFish(const Vec3 &at, float r) {
+        freeLure();
+        float best = r * r;
+        for (size_t i = 0; i < fish_.size(); ++i) {
+            const Fish &f = fish_[i];
+            if (!f.live || f.dying >= 0.0f || f.jumpOn || f.species == 19 || f.species == 20 || f.species == 21) continue;
+            const float d = (f.x - at.x) * (f.x - at.x) + (f.z - at.z) * (f.z - at.z);
+            if (d < best) best = d, lure_ = int(i);
+        }
+        lureAt_ = at, lureHooked_ = false;
+        return lure_;
+    }
+    void setLure(const Vec3 &at, bool hooked) { lureAt_ = at, lureHooked_ = hooked; }
+    float lureDist() const {
+        if (lure_ < 0 || !fish_[size_t(lure_)].live) return -1.0f;
+        const Fish &f = fish_[size_t(lure_)];
+        return sqrtf((f.x - lureAt_.x) * (f.x - lureAt_.x) + (f.z - lureAt_.z) * (f.z - lureAt_.z));
+    }
+    int lureSpecies() const { return lure_ >= 0 ? fish_[size_t(lure_)].species : -1; }
+    void freeLure() {
+        if (lure_ >= 0 && fish_[size_t(lure_)].live) {   // (it bolts, away from the bobber)
+            Fish &f = fish_[size_t(lure_)];
+            f.fleeUntil = clock_ + 3.0f, f.thrX = lureAt_.x, f.thrZ = lureAt_.z;
+        }
+        lure_ = -1, lureHooked_ = false;
+    }
     bool pullShark(float x, float y, float z) {
         for (Fish &f : fish_)
             if (f.live && f.species == 19) {
@@ -2181,6 +2212,10 @@ class LakeLife {
     std::vector<Vec3> tears_;
     std::vector<Vec3> splashes_;   // see splashesThisTick
     int bite_ = 0;                 // see biteThisTick
+    int lure_ = -1;                // the fish the rod's bobber has, coming or hooked -- see lureFish
+    Vec3 lureAt_{0.0f, 0.0f, 0.0f};
+    bool lureHooked_ = false;
+    void stepLured(float dt);
 
     // IS A LILY PAD IN THIS CIRCLE? Asked of every live leaf, which is
     // twenty-four distance tests -- the pads are a flat array and there is

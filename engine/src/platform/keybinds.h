@@ -103,6 +103,7 @@ inline const KeyLine kKeyList[] = {
     {"x + wheel", -1, "day speed", true},
     {nullptr, kBindConsole, "console", true},
     {nullptr, kBindArcade, "arcade", true},
+    {"m", -1, "map", true},   // the minimap (user 2026-10-25: "add the m keybind to the keybind list ... so m = map")
 };
 constexpr int kKeyListCount = int(sizeof(kKeyList) / sizeof(kKeyList[0]));
 
@@ -216,6 +217,7 @@ inline bool bindReserved(Falcor::Input::Key k) {
     case K::LeftControl: case K::RightControl: case K::Backslash: case K::C: case K::B:
     case K::G: case K::R: case K::L: case K::X: case K::Q: case K::Key6: case K::F9:
     case K::Left: case K::Right: case K::Up: case K::Down: case K::F2: case K::F5: case K::F12:
+    case K::M:   // the map (user 2026-10-24)
     case K::Unknown: return true;
     default: return false;
     }

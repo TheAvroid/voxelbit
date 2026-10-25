@@ -93,12 +93,17 @@ function vb_issue_for_session(array $session): ?string {
     $sid = (string)$session['id'];
     $email = (string)($session['customer_details']['email'] ?? '');
     $pi = (string)($session['payment_intent'] ?? '');
+    // BOUGHT FROM THE GAME (buy.php?pc=): the key is that PC's from the start, so the game waiting on license.php?pc=
+    // finds it -- see buy.php
+    $pc = strtolower((string)($session['client_reference_id'] ?? ''));
+    if (!preg_match('/^[0-9a-f]{32}$/', $pc)) $pc = '';
     $fresh = false;
-    $key = vb_with_book(function (array &$book) use ($sid, $email, $pi, &$fresh) {
+    $key = vb_with_book(function (array &$book) use ($sid, $email, $pi, $pc, &$fresh) {
         if (isset($book['sessions'][$sid])) return $book['sessions'][$sid];
         do { $k = vb_new_key(); } while (isset($book['keys'][$k]));
         $book['keys'][$k] = ['email' => $email, 'session' => $sid, 'payment_intent' => $pi,
                              'created' => gmdate('c'), 'revoked' => false];
+        if ($pc !== '') { $book['keys'][$k]['pc'] = $pc; $book['keys'][$k]['bound'] = gmdate('c'); }
         $book['sessions'][$sid] = $k;
         $fresh = true;
         return $k;

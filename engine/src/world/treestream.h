@@ -37,12 +37,14 @@ struct CanopyCrown;
 
 struct TreeStream {
     static constexpr float kRegionM = 256.0f;
-    static constexpr float kRadiusM = 2400.0f;   // a region whose middle is within this is drawn (doubled 2026-10-09)
+    // DOUBLED AGAIN (user 2026-10-24: "I want to double the render distance of the trees"): the slots x4 (the band was
+    // full at 1,581 m on Tahoe's densest lidar -- see radius_), so the radius doubles with them, and the cap with it
+    static constexpr float kRadiusM = 4800.0f;   // a region whose middle is within this is drawn (doubled 2026-10-09, 10-24)
     // ...AS FAR AS THE SLOTS GO (the Kebler prototype, 2026-10-10): its lidar is
     // ~170 crowns a hectare -- 2400 m of it is ~3 M trees, six times the band. The
     // radius is set at load from the density (radius_, V2_TREE_RADIUS overrides).
     float radius_ = kRadiusM;
-    static constexpr int kSlots = 524288;          // 4x the area: 4x the slots
+    static constexpr int kSlots = 2097152;         // 4x the area: 4x the slots (x4 again 2026-10-24: twice the distance)
     static constexpr int kFillsPerUpdate = 6;      // regions filled a frame, nearest first (a 256 m step brings ~60)
     uint32_t regionTick_ = 0, lastPublish_ = 0;    // see update: the regions' slots go up every kRegionEvery-th frame
     std::vector<std::pair<int, int>> pendDirty_;   // ...written since, not yet handed to the World
@@ -187,6 +189,7 @@ struct TreeStream {
     };
     struct ModelGen {
         std::vector<VoxModel> pines, snowy, peak, aspens, coShrubs, sgShrubs, flowers;
+        std::vector<VoxModel> desertTrees, desertCacti, desertShrubs;   // desertgen's three sets (the desert's crowns)
         std::vector<int> aspenSlot;                 // birchgen slot of each aspen
         std::vector<std::vector<VoxModel>> pineGrow, aspenGrow;   // each tree's growth stages, smallest first (growStages)
         std::vector<GenBoulder> boulders;
@@ -461,6 +464,12 @@ struct TreeStream {
     // vegetation type at each lidar crown picks the model set -- the aspen stands
     // get birchgen's quaking aspens, everything else pinegen's conifers
     static constexpr uint8_t kConifer = 0, kAspen = 1;
+    // THE DESERT'S (v1.5's Sonoran plants, world/desertgen.h -- the makeshift desert, 2026-10-24): its trees and tall
+    // cacti on the tree layer, its shrubs and small cacti on the shrub layer; Kind::species and Rec::sp = kDesertSp +
+    // desertgen's DgSpecies
+    static constexpr uint8_t kDesertTree = 2;
+    static constexpr uint8_t kDesertShrubGroup = 30;
+    static constexpr int kDesertSp = 100;
     // a shrub's group: kShrubGroup + its shrubgen::CoSpecies
     static constexpr uint8_t kShrubGroup = 10;
     static constexpr uint8_t kSierraGroup = 20;   // + shrubgen::SgSpecies (v1.6's Sierra chaparral)
@@ -499,6 +508,9 @@ struct TreeStream {
         return g >= kRockGroup ? kRockL : g >= kMushGroup ? kMushL : g >= kFlowerGroup ? kFlowerL : g >= kShrubGroup ? kShrubL : kTreeL;
     }
     bool sierra_ = false;   // the species map has the Sierra's codes (loadSpecies)
+    static uint8_t desertTreeSpecies(float h, float r, uint32_t hash);   // a desert crown's plant (kDesertSp + DgSpecies)
+    static uint8_t desertShrubSpecies(uint32_t hash);                    // ...a desert shrub's
+    static const char *desertName(int species);
     struct Kind {
         int group = kConifer;
         int species = -1;   // pinegen's PgKind for a pine; -1 otherwise
@@ -841,6 +853,8 @@ struct TreeStream {
     Layer lay_[kLayers];
     float worldSnow_ = 0.0f;           // see setWorldSnow
     std::vector<char> slotPeakSnow_;   // a tree slot's pine stands in the peaks' snow (fill)
+    std::vector<char> slotDesert_;
+    bool rockies_ = false;   // the map is the Rockies' (loadSpecies: its spruce-fir, no Sierra types) -- speciesAt     // ...a slot's plant or stone stands on the desert's shrub land: no snow (fill)
     bool shown_[kLayers] = {true, true, true, true, true};   // see setShown
     std::string mushDir_;   // enableMushrooms: the baked scan's folder (V2_MUSHROOM_SCAN=1)
     int mushCount_[4] = {};   // variants loaded per species (loadModels), so genMushrooms picks only real ones
@@ -871,6 +885,9 @@ struct TreeStream {
     void genMushrooms(ClipGround &ground, int64_t k); // a region's fly agarics, under its lidar conifers
     uint8_t shrubAt(float x, float z, uint32_t hash) const;   // the species of a lidar shrub there
     uint8_t speciesAt(float x, float z, uint32_t hash) const; // the species of a lidar conifer there (pinegen's PgKind)
+public:
+    bool desertAt(float x, float z) const;   // sagebrush / desert scrub (LANDFIRE) at WORLD x, z -- no life there
+private:
     int speciesCount_[32] = {};   // conifers drawn by species, at load (the log)
     // <name>.vbevt beside the .vbtrees (tools/evt2raw.py), if any
     std::vector<int16_t> evt_;
@@ -879,6 +896,7 @@ struct TreeStream {
     bool loadSpecies(const std::string &path);
     uint8_t groupAt(float x, float z, uint32_t hash) const;
     int aspens_ = 0;   // trees the map puts in an aspen stand
+    int desertTrees_ = 0, desertShrubs_ = 0;   // crowns and shrubs the map puts in the desert (groupAt / shrubAt)
     static int64_t key(int rx, int rz) { return int64_t(rx) << 32 | int64_t(uint32_t(rz)); }
     std::vector<World::TreeSlot> slots_;
     struct Trunk {

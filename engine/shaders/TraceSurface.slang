@@ -438,6 +438,8 @@ struct Hit
     // only the emission at the bottom of the path loop reads. See
     // V6Instance::hurt.
     float hurt;
+    // ...and its instance's fade (V6Instance::fade -- 0 solid): only the primary ray's see-through block reads it
+    float fade;
     // ...and how far this surface's instance travelled since the last frame,
     // which the motion vector is the only reader of as well. Zero for all of
     // the wood; a butterfly is the only thing in this scene that moves through

@@ -425,7 +425,7 @@ void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
     // which is what a fish would do.
     for (size_t i = 0; i < fish_.size(); ++i) {
         Fish &f = fish_[i];
-        if (!f.live || !inField(f.x, f.z)) continue;
+        if (!f.live || !inField(f.x, f.z) || int(i) == lure_) continue;   // (the rod's fish: stepLured)
         const Fish *ld = nullptr;
         if (f.lead >= 0 && size_t(f.lead) < fish_.size()) {
             const Fish &L = fish_[size_t(f.lead)];
@@ -463,9 +463,12 @@ void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
     // Prevention is the arc validation in stepFish; this is the net under
     // it, because a lake can also drain out from under a fish when the
     // field is rebuilt somewhere new.
-    for (Fish &f : fish_)
-        if (f.live && !field_.at(f.x, f.z) && field_.covers(f.x, f.z))
+    for (size_t i = 0; i < fish_.size(); ++i) {
+        Fish &f = fish_[i];
+        if (f.live && int(i) != lure_ && !field_.at(f.x, f.z) && field_.covers(f.x, f.z))
             recoverFish(&f, dt);
+    }
+    stepLured(dt);
     // A PAD ALREADY ON THE SEA LETS GO (2026-10-07, lily pads are fresh water --
     // see gatherSites): its slot refills on a stream or a pond
     for (Pad &p : pads_) if (p.live && seaColumn(p.y)) p.live = false;
@@ -690,6 +693,7 @@ bool LakeLife::killSlot(int i) {
     if (size_t(i) < fish_.size()) {
         Fish &f = fish_[size_t(i)];
         if (!f.live) return false;
+        if (i == lure_) lure_ = -1, lureHooked_ = false;   // (the rod's fish, landed: its slot is not the next one's)
         fishHold_.hold(i, f.x, f.z);
         // -- AND ITS SCHOOL TAKES THE LOSS --------------------------------
         //
@@ -761,6 +765,43 @@ bool LakeLife::killSlot(int i) {
         return true;
     }
     return false;
+}
+
+// THE ROD'S FISH (user 2026-10-24: "build catching"), stepped here instead of by stepFish: coming, it swims straight to
+// just under the bobber, slowing as it gets there, and noses about it; hooked, it is held under the bobber wherever the
+// line takes it -- over the bank too -- thrashing. Gone (killed, aged out), the lure is let go.
+void LakeLife::stepLured(float dt) {
+    if (lure_ < 0) return;
+    Fish &f = fish_[size_t(lure_)];
+    if (!f.live || f.dying >= 0.0f) {
+        lure_ = -1, lureHooked_ = false;
+        return;
+    }
+    const float thWas = f.th;
+    f.jumpOn = false, f.vy = 0.0f;
+    if (lureHooked_) {
+        const float s = sinf(clock_ * 13.0f), c = cosf(clock_ * 9.0f);
+        f.x = lureAt_.x + 0.12f * s, f.z = lureAt_.z + 0.12f * c, f.y = lureAt_.y - 0.3f;
+        f.th += 6.3f * sinf(clock_ * 14.0f) * dt;   // (its head swung ~0.45 rad either way)
+        f.pitch = 0.35f * sinf(clock_ * 11.0f);
+        f.spd = kFishCruise * 2.0f;   // (the tail beats hard)
+        f.animClk += dt * kFishAnimFps * 3.0f;
+    } else {
+        const float ex = lureAt_.x - f.x, ez = lureAt_.z - f.z, d = sqrtf(ex * ex + ez * ez);
+        if (d > 0.05f) {
+            const float want = atan2f(ex, ez), dth = atan2f(sinf(want - f.th), cosf(want - f.th));
+            f.th += dth * (1.0f - expf(-5.0f * dt));
+        }
+        const float sp = clampf(d * 1.2f, 0.0f, kFishCruise * 0.8f);
+        const float step = minf(sp * dt, d);
+        f.x += sinf(f.th) * step, f.z += cosf(f.th) * step;
+        f.y += ((lureAt_.y - 0.35f) - f.y) * (1.0f - expf(-2.0f * dt));
+        f.pitch += (0.0f - f.pitch) * (1.0f - expf(-4.0f * dt));
+        f.spd = maxf(sp, 0.3f);
+        f.animClk += dt * kFishAnimFps * (0.5f + sp / kFishCruise);
+    }
+    const float dth = f.th - thWas;
+    f.dth = atan2f(sinf(dth), cosf(dth));
 }
 
 void LakeLife::separateFish() {
@@ -2335,8 +2376,8 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
     at += kBluegillCount;
     // ...AND THE CHERRY WOOD'S OWN, which schools like the salmon and is
     // the only fish here that belongs to a band -- see kBettaCount.
-    fillFish(player, at, at + kBettaCount, 6, betta_, kBettaCellM, kBettaSalt, true,
-             kWoodCherry);
+    // ...NOT ANY MORE (user 2026-10-24: "remove the pink beta fish from the map"): its run of fish_ and of the band
+    // is kept (every slot after it keeps its place) and simply never filled
     at += kBettaCount;
     // ...AND THE ARCTIC SEA'S -- see kCodCount.
     fillFish(player, at, at + kCodCount, 7, cod_, kCodCellM, kCodSalt, true, kWoodArctic);

@@ -179,6 +179,10 @@
     // the name is a widget. Dragging survives: ImGui moves a window from
     // anywhere in its body unless io.ConfigWindowsMoveFromTitleBarOnly is set,
     // and nothing in this engine or in Falcor sets it.
+    // THE BUY PANEL over the running world while the game is not yet paid for -- true when it drew (and nothing else
+    // should); see LicenseUnlock in platform/license.h
+    bool drawBuyPanel(Gui *pGui, float fbW, float fbH);
+
     static ImGuiWindowFlags cardWinFlags() {
         return ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
                ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |

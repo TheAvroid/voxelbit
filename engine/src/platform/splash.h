@@ -197,6 +197,17 @@ class SplashVideoFeed {
         out = buf_[best];
         return true;
     }
+    // `seq` decoded and waiting in the ring (the run loop advances the picture only onto one that is -- see run)
+    bool ready(int64_t seq) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (seq > want_) {   // (asked for: the decoder works toward it)
+            want_ = seq;
+            cv_.notify_all();
+        }
+        for (int i = 0; i < kRing; ++i)
+            if (seq_[i] == seq) return true;
+        return false;
+    }
 
   private:
     void loop() {
@@ -1046,6 +1057,7 @@ class Splash {
         const auto tick0 = std::chrono::steady_clock::now();
         const int64_t seqBase = int64_t(videoOffsetS_ * fpsV);   // (the pre-launch screen's frames already shown)
         int64_t seq = seqBase - 1;
+        int64_t tick = -1;   // the pace's own count (the picture's `seq` may hold on a tick -- see below)
         for (;;) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -1192,8 +1204,15 @@ class Splash {
             shown += (target - shown) * std::min(1.0f, dt * (done_ ? 10.0f : 4.0f));
 
             {   // this tick's frame: the next one, or the clock's if the loop fell behind
-                const int64_t byClock = seqBase + int64_t(std::chrono::duration<double>(now - tick0).count() * fpsV);
-                seq = std::max(seq + 1, byClock);
+                const int64_t byClock = int64_t(std::chrono::duration<double>(now - tick0).count() * fpsV);
+                tick = std::max(tick + 1, byClock);
+                // THE VIDEO NEVER RACES (user 2026-10-24: "the video seems to play extremely quickly"): it followed the
+                // clock, and under a load holding every core its decoder fell seconds behind -- then, as the load eased,
+                // decoded flat out and take() showed every frame it passed, the clip fast-forwarding to catch the
+                // clock. Now the picture moves ONE frame a tick at most, and only onto a frame that is decoded: a
+                // busy machine holds it a moment (slower), it is never sped up. The stills keep the clock.
+                if (!sc.feed) seq = std::max(seq + 1, seqBase + byClock);
+                else if (seq < seqBase || sc.feed->ready(seq + 1)) seq = std::max(seq + 1, seqBase);
             }
             drawFrame(sc, t, shown, seq);
             HDC wdc = GetDC(hwnd);
@@ -1241,7 +1260,7 @@ class Splash {
             // ...THE PRE-LAUNCH SCREEN, the moment the game's own is up over it (or after 5 minutes)
             if (pre_ && ((frames % 6) == 0 && otherSplashUp() || t > 300.0)) break;
             {   // until the next tick
-                const auto due = tick0 + period * (seq - seqBase + 1);
+                const auto due = tick0 + period * (tick + 1);
                 const auto left = due - std::chrono::steady_clock::now();
                 if (left > std::chrono::steady_clock::duration::zero()) {
                     if (timer) {

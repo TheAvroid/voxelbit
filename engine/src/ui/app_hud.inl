@@ -333,6 +333,22 @@
     // -----------------------------------------------------------------------
     void drawNoticeGui(Gui *pGui);
 
+    // -- THE MAP (user 2026-10-24: "create a map in the top right of the screen. make it a circle map. have it show
+    //    the entire map. let me toggle with the m keybind" + "draw hologram lines on the map ... a blue voxel square
+    //    thats a hologram on the map indicating 40km on the original map") -----------------------------------------
+    // The whole streamed block, baked ONCE off its DEM tiles on a worker (elevation tint, hillshade, the lakes) into a
+    // kMapPx square that reaches past the data to the circle round it -- so the circle holds every corner of the map;
+    // drawn each frame in the top right with where you are and which way you face, and the old 40 km map's bounds
+    // as a hologram square of blue voxels. [M] toggles it (listed as "m = map" among the dev keys); run.bat / developer.bat only.
+    bool minimapOn_ = true;
+    bool mapAsked_ = false;
+    double mapHalfM_ = 0.0;   // world metres from the map's middle (world 0) to the texture's edge
+    std::future<std::vector<uint8_t>> mapJob_;
+    Falcor::ref<Falcor::Texture> mapTex_;
+    static constexpr int kMapPx = 512;
+    static constexpr double kMap40HalfM = 20000.0;   // the original map, tahoe40: +-20 km round the same middle
+    void drawMinimap();
+
     // The first-boot marker for the tab hint -- see above. Empty path (no
     // %LOCALAPPDATA%) reads as seen, so a machine we cannot write to is never
     // shown it on every launch.

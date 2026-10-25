@@ -77,6 +77,8 @@ target_sources(v1 PRIVATE
     src/world/demtiles.cpp     # the ground's data from disk, in tiles
     src/world/rocktiles.h
     src/world/rocktiles.cpp    # the lidar rocks from disk, in tiles
+    src/world/tilepack.h
+    src/world/tilepack.cpp     # ...both packed a tile at a time (VBTILE2 / VBROCKS2, Windows' Compression API)
     src/world/bedtiles.h
     src/world/bedtiles.cpp     # a lake's bed from disk, in tiles (Lake Tahoe)
     src/world/treestream.h
@@ -252,6 +254,8 @@ target_sources(v1 PRIVATE
 # feature of this build.
 # ---------------------------------------------------------------------------
 target_link_libraries(v1 PRIVATE mfplat.lib mfreadwrite.lib mfuuid.lib mf.lib shell32.lib)
+# the world's packed tiles (src/world/tilepack.cpp): Windows' Compression API, cabinet.dll -- nothing to ship
+target_link_libraries(v1 PRIVATE Cabinet.lib)
 
 # ---------------------------------------------------------------------------
 # The forest ambience (src/platform/audio.h).

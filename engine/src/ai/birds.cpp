@@ -913,6 +913,7 @@ void Birds::tryPerch(Bird *b, const std::vector<Solid> &trees, const Vec3 &playe
         const uint32_t h = hashU32(seed, uint32_t(attempt));
         const Solid &s = trees[size_t(h % uint32_t(trees.size()))];
         if (!s.col || s.msx <= 0 || s.msz <= 0) continue;
+        if (barren && barren(s.cx, s.cz)) continue;   // (a cactus is no songbird's perch -- see barren)
         // THE TRUNK'S OWN CENTRE identifies the tree -- the same pair the
         // perch is measured from below. A bird already sitting within
         // kBirdOneTreeM of this trunk IS in this tree.

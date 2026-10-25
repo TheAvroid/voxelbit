@@ -11,7 +11,7 @@
 Both are public domain (USGS, USDA). Files already present at full size are
 skipped, so it resumes. Writes OUTDIR/done at the end.
 """
-import json, os, sys, urllib.parse, urllib.request
+import concurrent.futures, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
 TNM = ("https://tnmaccess.nationalmap.gov/api/v1/products?datasets="
        + urllib.parse.quote("Digital Elevation Model (DEM) 1 meter") + "&bbox={bbox}&outputFormat=JSON&max=200")
@@ -91,13 +91,37 @@ def main():
         y = int(sys.argv[sys.argv.index("--naip-year") + 1])
         newest = {st: y for st in newest}
     feats = [f for f in feats if int(f["properties"]["naip:year"]) == newest.get(f["properties"].get("naip:state", "?"))]
-    token = json.load(get(PC_TOKEN))["token"]
+    token = [json.load(get(PC_TOKEN))["token"]]
     print("naip: %d quarter-quads (%s)" % (len(feats), ", ".join("%s %d" % kv for kv in sorted(newest.items()))), flush=True)
-    for f in feats:
+
+    def one(f):
         href = f["assets"]["image"]["href"]
         dst = os.path.join(out, "naip", os.path.basename(urllib.parse.urlparse(href).path))
-        if fetch(href + "?" + token, dst):
+        # THE TOKEN RUNS OUT (Tahoe 60 km, 2026-10-23: a 403 an hour in killed the run) -- a fresh one and again; other
+        # failures a few tries, a minute apart
+        for attempt in range(5):
+            try:
+                got = fetch(href + "?" + token[0], dst)
+                break
+            except urllib.error.HTTPError as ex:
+                if attempt == 4:
+                    raise
+                if ex.code == 403:
+                    token[0] = json.load(get(PC_TOKEN))["token"]
+                else:
+                    time.sleep(60)
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(60)
+        if got:
             print("  naip %s %.0f MB" % (f["id"], os.path.getsize(dst) / 1e6), flush=True)
+
+    # --jobs N AT ONCE (Colorado 2026-10-24: its 2023 NAIP is 0.3 m, 2.2 GB a tile, ~5 MB/s a connection -- 20 tiles
+    # one at a time took two hours)
+    jobs = int(sys.argv[sys.argv.index("--jobs") + 1]) if "--jobs" in sys.argv else 1
+    with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
+        list(ex.map(one, feats))
     open(os.path.join(out, "done"), "w").write("ok\n")
     print("done", flush=True)
 

@@ -161,6 +161,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // time; see bakePx3 for why the frame is then given up.
     if (bakePx3(pGui, fbH)) return;
 
+    // THE BUY PANEL, AND NOTHING ELSE while the game is not yet paid for -- see drawBuyPanel
+    if (drawBuyPanel(pGui, fbW, fbH)) return;
+
     // THE VIDEO EDITOR, AND NOTHING ELSE. It covers the screen and dims the
     // game, so a readout or a crosshair drawn after it would sit on top of
     // a modal; drawn before it they would only be dimmed clutter.
@@ -1464,6 +1467,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // itself -- putting it after this line would mean the banner only ever
     // showed with the menu open, which is exactly backwards.
     drawNoticeGui(pGui);
+    drawMinimap();   // the map in the top right, [M] (ui/app_hud.cpp)
 
     if (!menuOpen_) return;
     // THE 3D LAYOUT DRAWS NO CARDS (user 2026-10-07: "when I press \ to switch,
@@ -2556,6 +2560,153 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // spanning the panel. It was written when there WAS a panel for it to
     // span and a tab bar hiding two thirds of the settings from anyone who
     // did not know to look; neither is true now. Both keys still work.
+}
+
+// ---- THE BUY PANEL ------------------------------------------------------------------------------------------------
+// (user 2026-10-24: "they can download the game, the game make sure it works on the players machine. then it has a
+// stripe prompt within the game") -- see LicenseUnlock in platform/license.h for the asking. Drawn over the RUNNING
+// world once the loading screen has gone, so what is behind it is the proof: this PC's card, at the frame rate it is
+// managing right now. The world goes on (wind, life, the sky); the player is held still and the pointer is free.
+
+// THE WEBSITE'S GOLD BUTTON (.dl), as the teleport pills drew it: a vertical gradient #ffe9a6 -> #ffd76a (46%) ->
+// #e0a72e pill, dark #241a05 text, a soft drop shadow, a white line under its top edge and a 3 px lift on hover.
+static bool goldPill(const char *text, float bw, float bh, float &ease) {
+    const ImVec2 c0 = ImGui::GetCursorScreenPos();
+    const bool hit = ImGui::InvisibleButton(text, ImVec2(bw, bh));
+    ease += ((ImGui::IsItemHovered() ? 1.0f : 0.0f) - ease) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.05f));
+    const float hv = ease, sc = bh / 30.0f;   // (the site's px, scaled to this pill)
+    auto lerpCol = [](const float *a, const float *b, float t) {
+        return IM_COL32(int(a[0] + (b[0] - a[0]) * t), int(a[1] + (b[1] - a[1]) * t), int(a[2] + (b[2] - a[2]) * t), 255);
+    };
+    static const float kTop[3] = {255, 233, 166}, kMid[3] = {255, 215, 106}, kBot[3] = {224, 167, 46};
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    const float lift = -3.0f * sc * hv;
+    const float x0 = c0.x, x1 = c0.x + bw, y0 = c0.y + lift, y1 = y0 + bh, r = bh * 0.5f;
+    const float sy = (4.5f + 3.0f * hv) * sc, blur = (15.0f + 4.5f * hv) * sc, sa = 0.45f + 0.05f * hv;
+    for (int k = 6; k >= 1; --k) {
+        const float e = blur * float(k) / 12.0f;
+        dl->AddRectFilled(ImVec2(x0 - e, y0 + sy - e), ImVec2(x1 + e, y1 + sy + e), IM_COL32(0, 0, 0, int(255.0f * sa / 6.0f)),
+                          r + e);
+    }
+    const int rows = maxi(2, int(bh));
+    for (int y = 0; y < rows; ++y) {
+        const float t = (float(y) + 0.5f) / float(rows);
+        const float dy = (float(y) + 0.5f) - r;
+        const float in = r - sqrtf(maxf(0.0f, r * r - dy * dy));
+        const ImU32 col = t < 0.46f ? lerpCol(kTop, kMid, t / 0.46f) : lerpCol(kMid, kBot, (t - 0.46f) / 0.54f);
+        dl->AddRectFilled(ImVec2(x0 + in, y0 + float(y)), ImVec2(x1 - in, y0 + float(y) + 1.0f), col);
+    }
+    dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), IM_COL32(224, 167, 46, 150), r, 0, 1.0f);
+    {
+        const float dy = 1.5f - r, in = r - sqrtf(maxf(0.0f, r * r - dy * dy));
+        dl->AddRectFilled(ImVec2(x0 + in, y0 + 1.0f), ImVec2(x1 - in, y0 + 2.0f), IM_COL32(255, 255, 255, 140));
+    }
+    const ImVec2 ts = ImGui::CalcTextSize(text, nullptr, true);
+    dl->AddText(ImVec2(x0 + (bw - ts.x) * 0.5f, y0 + (bh - ts.y) * 0.5f), IM_COL32(36, 26, 5, 255), text,
+                ImGui::FindRenderedTextEnd(text));
+    return hit;
+}
+
+bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
+    v2::LicenseUnlock &u = v2::licenseUnlock();
+    u.tick();
+    static double shownAt = -1.0, unlockedAt = -1.0;
+    const double now = nowSeconds();
+    if (!bootShown_) return false;
+    if (!u.blocking()) {
+        // PAID, WHILE IT WAS UP: the pointer goes back into the game and a thank-you fades over ~3 s
+        if (shownAt >= 0.0 && unlockedAt < 0.0) {
+            unlockedAt = now;
+            setCapture(true);
+        }
+        const float a = unlockedAt < 0.0 ? 0.0f : clampf(1.0f - float(now - unlockedAt - 2.0) / 1.0f, 0.0f, 1.0f);
+        if (a > 0.0f) {
+            px3Font face(px3_);
+            const char *t = "thank you -- enjoy voxelbit";
+            const ImVec2 ts = ImGui::CalcTextSize(t);
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            const ImVec2 at(floorf((fbW - ts.x) * 0.5f), floorf(fbH * 0.42f));
+            dl->AddText(ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, int(200 * a)), t);
+            dl->AddText(at, ImGui::GetColorU32(ImVec4(1.0f, 0.843f, 0.416f, a)), t);
+        }
+        return false;
+    }
+    if (shownAt < 0.0) shownAt = now;
+    if (looking_) setCapture(false);
+    holdLook_ = false;
+
+    // THE WORLD BEHIND, DIMMED A LITTLE -- still plainly the game, running
+    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(fbW, fbH), IM_COL32(5, 7, 10, 110));
+
+    styleV2 style(pGui, px3_, 1.0f, fbH);
+    cardSkin skin;
+    ImGui::SetNextWindowPos(ImVec2(fbW * 0.5f, fbH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    px3Font face(px3_);
+    ImGui::Begin("##v2buy", nullptr, cardWinFlags() | ImGuiWindowFlags_NoMove);
+    ImGui::SetWindowFontScale(style.scale);
+    const float w = maxf(420.0f, fbH * 0.34f);
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
+
+    if (u.state() == v2::LicenseUnlock::State::Checking) {
+        cardHead("voxelbit");
+        ImGui::Dummy(ImVec2(w, 0.0f));
+        ImGui::TextUnformatted("checking your key...");
+    } else {
+        // -- DOES IT RUN HERE: the card and the frame rate on the screen now (rendered + generated, as the readout
+        //    counts them), after a couple of seconds for the number to settle
+        const float shown = fps_ + genFps_;
+        const bool measured = now - shownAt > 2.0 && shown > 0.0f;
+        std::string gpu = getDevice()->getInfo().adapterName;
+        for (char &c : gpu) c = char(std::tolower(static_cast<unsigned char>(c)));
+        cardHead(measured && shown < 25.0f ? "voxelbit on your pc" : "voxelbit runs on your pc");
+        ImGui::Dummy(ImVec2(w, 0.0f));
+        char line[192];
+        if (measured) std::snprintf(line, sizeof line, "%s  --  %d fps", gpu.c_str(), int(shown + 0.5f));
+        else std::snprintf(line, sizeof line, "%s  --  measuring...", gpu.c_str());
+        const ImVec4 col = !measured        ? ImVec4(0.75f, 0.78f, 0.82f, 1.0f)
+                           : shown >= 45.0f ? ImVec4(0.498f, 0.878f, 0.561f, 1.0f)   // the site's "rtx 4070 found" green
+                           : shown >= 25.0f ? ImVec4(1.0f, 0.78f, 0.35f, 1.0f)
+                                            : ImVec4(1.0f, 0.45f, 0.40f, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Text, col);
+        ImGui::TextUnformatted(line);
+        ImGui::PopStyleColor();
+        if (measured)
+            ImGui::TextUnformatted(shown >= 45.0f   ? "it runs well here. buy it once and it's yours."
+                                   : shown >= 25.0f ? "it runs here, a little slowly. buy it once and it's yours."
+                                                    : "it struggles on this pc -- it is made for an rtx 4070 or better.");
+        ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight() * 0.6f));
+
+        // -- BUY: Stripe in the browser, and the game unlocks itself when the payment lands
+        static float buyEase = 0.0f;
+        const float bh = ImGui::GetFrameHeight() * 1.5f;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (w - w * 0.6f) * 0.5f);
+        if (goldPill(u.waiting() ? "open checkout again##buy" : "buy  $10##buy", w * 0.6f, bh, buyEase)) u.buy();
+        ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight() * 0.3f));
+
+        const std::string msg = u.message();
+        if (!msg.empty()) ImGui::TextUnformatted(msg.c_str());
+
+        // -- A KEY FROM THE WEBSITE
+        static bool keyOpen = false, keyFocus = false;
+        static char keyBuf[48] = {};
+        if (!keyOpen) {
+            if (ImGui::SmallButton("i have a key")) keyOpen = keyFocus = true;
+            ImGui::SameLine();
+        } else {
+            ImGui::SetNextItemWidth(w * 0.62f);
+            if (keyFocus) ImGui::SetKeyboardFocusHere(), keyFocus = false;   // (the caret, on the frame it appears)
+            const bool enter = ImGui::InputTextWithHint("##key", "VXB-XXXX-XXXX-XXXX-XXXX", keyBuf, sizeof keyBuf,
+                                                        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsUppercase);
+            ImGui::SameLine();
+            if ((ImGui::SmallButton("ok") || enter) && !u.busy()) u.submit(keyBuf);
+            ImGui::SameLine();
+        }
+        if (ImGui::SmallButton("quit")) beginQuit();
+    }
+    ImGui::PopTextWrapPos();
+    cardEdge();
+    ImGui::End();
+    return true;
 }
 
 }  // namespace v2

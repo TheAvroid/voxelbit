@@ -249,6 +249,21 @@ void World::rebuildTlasNow() {
             oi.tint = float3(1.0f, 1.0f, 1.0f);
             push(oh, oi);
         }
+        // -- ...AND THE ROD'S LINE, A ROW A SLOT (user 2026-10-24) -- reserved like the left hand's, masked off until
+        //    setLinePieceInstance shows one
+        linePieceIdx_ = int(instanceDescs_.size());
+        for (int i = 0; i < kLinePieceInstances; ++i) {
+            RtInstanceDesc lp = {};
+            writeTransform(lp, kI, 0.0f, 0.0f, 0.0f);
+            lp.instanceMask = 0;
+            lp.accelerationStructure = held_[m].blas.as->getGpuAddress();
+            V6Instance li{};
+            li.triOffset = held_[m].tri;
+            li.matBase = held_[m].matBase;
+            li.kind = KIND_FLYER;
+            li.tint = float3(1.0f, 1.0f, 1.0f);
+            push(lp, li);
+        }
     }
 
     // -- AND WHAT HAS BEEN DROPPED ------------------------------------

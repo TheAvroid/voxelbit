@@ -357,6 +357,7 @@ void Butterflies::fill(World &world, const Vec3 &player) {
             // v1 keeps its butterfly out too. Its desert band flies the
             // fly, the bee and the ladybug (DES_FLYER) and nothing else.
             if (world.terrain.desertMix(hm.x, hm.z) >= 0.5f) continue;
+            if (barren && barren(hm.x, hm.z)) continue;   // (the streamed map's desert -- see barren)
             // ...and nothing flutters over the ice at all.
             if (world.terrain.arcticAny(hm.x, hm.z) >= 0.5f) continue;
             if (world.terrain.swampMix(hm.x, hm.z) >= 0.5f) continue;   // not on the swamp's roster (2026-09-28)

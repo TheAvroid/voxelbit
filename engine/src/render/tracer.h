@@ -213,6 +213,8 @@ class Tracer {
     Falcor::ref<Falcor::Buffer> groundMeshVerts;
     // THE FAR FOREST: (the trees' drawn radius m, eye local x, z, fade m) -- see groundHit
     Falcor::float4 groundFar = Falcor::float4(0.0f);
+    // the old 40 km edge as a glowing line on the ground (gClip11: half side world m, half width m, nits; x 0 = off)
+    Falcor::float4 oldEdge = Falcor::float4(0.0f);
     bool graniteSoil = false;   // --granite (TraceGround.slang's dirt, gClip6.y)
     // THE SWAYING GRASS'S DISC (TreeStream's grass instances): gClip8 = (centre x, z local m,
     // radius m; 0 = no sway) -- the walk leaves the disc's blades to the instances

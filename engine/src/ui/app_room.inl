@@ -586,6 +586,111 @@
     static constexpr double kTorchFrameMs = 1000.0 / 24.0;   // the flame's five frames at 24 a second (user 2026-10-13; was 8)
     void loadTorch();
     void tickTorch(const V6Camera &cam, float dt);
+    // -- THE FISHING ROD AND ITS LINE (user 2026-10-24: "retrieve fishing_rod.vox ... put it in the players hand. I want
+    //    you to make the light yellow string bendy like the grass and foilage when swaying in the wind") ------------
+    // The kit slot's model is the WHOLE rod (a drop, the F5 fist's shadow, the crafting showcase); the hand draws
+    // rodPole_ -- the rod with the rows under its pole taken out -- and each of those rows (the string, the bobber, the
+    // hook) is its own model in the same box, hung off the tip on a little rope (gravity, the Flow wind, the hand's bob
+    // and swing) and translated smoothly where the rope has swung it, a row a slot (World::setLinePieceInstance).
+    // A smooth sway, as the grass and the trees' ([[wind-sway-on-grid-rule]] superseded 10-05: SMOOTH only).
+    int rodTool_ = -1, spearTool_ = -1;
+    int rodPole_ = -1;
+    // ...THE REEL'S CRANK TURNING (user 2026-10-25: "now theres a handle on the left side that animates. play that
+    // animation when the player reels in"): fishing_rod.vox's keyframes, each split as rodPole_ is (frame 0 IS rodPole_);
+    // rodCrank_ counts frames while the right button reels (kRodCrankFps); not reeling, it finishes its turn home to
+    // frame 0 at the same pace (user 2026-10-25: "make sure when its reeled in, the reel handle resumes back to its
+    // starting position") -- rodCrankAtMs_ is when the reeling last turned it
+    std::vector<int> rodPoleFrames_;
+    float rodCrank_ = 0.0f;
+    double rodCrankAtMs_ = -1e9;
+    static constexpr float kRodCrankFps = 16.0f;   // 8 frames a turn: two turns a second
+    std::vector<int> rodRows_;        // model per line row, top (under the tip) first
+    std::vector<float> rodRowY_;      // ...the row's height in the box (file z), for its rest place
+    float rodLineX_ = 0.5f, rodLineZ_ = 0.5f;   // the line's column across and deep, the voxel's middle
+    // ...HOW MANY OF THE ROWS ARE STRING (user 2026-10-24: "the white voxels and the red voxel on the fishing rod need
+    // to be sturdy, it was just the string voxels"): the creams from the tip down bend; the bobber and the hook below
+    // them are one rigid weight on the string's end
+    int rodStringN_ = 0;
+    // p, q, tipWas: round the anchor o (see tickRodLine), not in the world's own numbers
+    struct RodRope { Vec3 p[kLinePieceInstances + 1], q[kLinePieceInstances + 1], tipWas{0, 0, 0}, o{0, 0, 0}; int n = 0; bool on = false; float acc = 0.0f; };
+    static constexpr float kRodAnchorM = 16.0f;   // the tip this far from the rope's anchor: re-anchored
+    static constexpr float kRodStepS = 1.0f / 120.0f;   // the rope's one step length (see tickRodLine's fixed step)
+    // -- THE CAST (user 2026-10-24: "let the player hold right click on the fishing rod to cast it back. the longer the
+    //    player holds the further the string goes ... then the player reels in by holding left click") --------------
+    // 0 the line hangs; 1 drawn back (the cast button held: rodChargeS_ the hold); 2 the line is out -- the bobber flew
+    // off the tip, line paying out behind it to rodCastMaxM_ (by the hold), landed on the ground or floating; the reel
+    // button reels it in at kRodReelMps until it hangs again. The buttons are read in processInput (rodCastBtn_ /
+    // rodReelBtn_): the LEFT casts, the RIGHT reels (user 2026-10-24: "actually make it to hold down left click to
+    // flint the fishing rod. make reeling in holding right click" -- it was right to cast, left to reel).
+    int rodCast_ = 0;
+    float rodChargeS_ = 0.0f, rodCharge_ = 0.0f, rodFlickS_ = 0.0f, rodLineM_ = 0.0f, rodCastMaxM_ = 0.0f;
+    bool rodLanded_ = false, rodWet_ = false, rodCastBtn_ = false, rodReelBtn_ = false;
+    int rodPiecesWas_ = 0;   // line slots drawn last frame (the rest hidden once)
+    // -- CATCHING (user 2026-10-24: "build catching" + "add an indication that fish has been caught") ---------------
+    // The bobber floating on a lake, a while later the nearest fish (LakeLife::lureFish) swims up under it and noses
+    // it (the float twitching), then BITES -- the float pulled under, a splash, the line taut and the tip pulled down
+    // (rodPull_) -- and holding the reel inside kRodBiteS sets the hook; hooked it fights, running line off the reel;
+    // reeled all the way in, it is LANDED: the pick-up sound, and it drops off the hook at the tip WHOLE, in its own
+    // colours (World::shatterFlyer's whole), picked up as the meat is. Too slow, or reeling before the bite: it bolts.
+    // rodFish_: 0 waiting (rodFishS_ to the next look), 1 a fish coming, 2 nibbling (rodFishS_ to the bite), 3 the
+    // bite (rodFishS_ left to hook it), 4 hooked, 5 landed -- hanging on the line (rodFishS_ to its absorb)
+    int rodFish_ = 0, rodFishIdx_ = -1;
+    float rodFishS_ = 0.0f, rodDip_ = 0.0f;
+    bool rodReeledIn_ = false;   // (set where the line comes all the way in: a hooked fish is landed, not lost)
+    uint32_t rodRng_ = 0x9e3779b9u;
+    // the bite's window to set the hook (user 2026-10-24: "keep the window to reel in at 5 seconds"; was 1.2)
+    static constexpr float kRodLureM = 30.0f, kRodBiteS = 5.0f;
+    // NO WORDS ON THE SCREEN (user 2026-10-24: "instead of the text ... have the string line pull. remove the ... text"):
+    // a bite and a hooked fish PULL -- rodPull_ 0..1, the line taut from the tip, the tip dipped toward it, the end run
+    // off with (tickRodLine)
+    float rodPull_ = 0.0f, rodPullSm_ = 0.0f, rodDipSm_ = 0.0f, rodReelSm_ = 0.0f;
+    float rodReelInS_ = 0.0f;                        // the line held at its shortest, reeling (see kRodReelDoneS)
+    static constexpr float kRodReelDoneS = 0.4f;    // ...this long and it is in, wherever the float has got to   // (...the pull and the float's dip, eased)
+    static constexpr float kRodFishRunMps = 1.2f;   // how fast a fish on the line swims off with the float
+    static constexpr float kRodTautMps = 20.0f;     // ...and how fast its bite takes up the slack
+    static constexpr float kRodLandedS = 3.0f;      // a landed fish hangs on the line this long, then is absorbed
+    void rodLandFish();
+    void tickRodFish(float dt, const Vec3 &bobber);
+    void rodFishLost(const char *why);
+    static constexpr float kRodChargeS = 1.2f;    // a full draw: the longest cast
+    // the line out: a tap .. a full draw -- THREE TIMES what it was (user 2026-10-24: "I need the fishing rod string go
+    // 3x the current distance when the string gets launched"; was 3 .. 28)
+    // ...AND THREE TIMES AGAIN (user 2026-10-24: "yea make it go 3x the distance more"; was 9 .. 84)
+    // ...AND THEN HALF OF THAT (user 2026-10-24: "make the fishing rod line in half when flung out": a full draw had
+    // landed 57 m out; was 27 .. 252)
+    // ...AND HALF AGAIN (user 2026-10-24: "also reduce the length of the flug string in half again"; was 13.5 .. 126)
+    static constexpr float kRodCastMinM = 6.75f, kRodCastMaxM = 63.0f;
+    // ...and the throw: with the paid-out line weightless in the air (kFlyW), 1.732 landed a full draw 57 m out (3.0
+    // flew it ~240 m); each half of the range is sqrt(1/2) the speed -- a range goes as the speed squared: 1.2247, then
+    // 0.866 (~14 m)
+    static constexpr float kRodThrowGain = 0.866f;
+    static constexpr int kRodMaxNodes = 400;       // the rope's points at most (the drawing fills 10 cm voxels between)
+    static constexpr float kRodReelMps = 16.0f;    // (user 2026-10-24: "make reeling in 4x faster"; was 4)
+    float surfaceAt(float x, float z, bool *wet) const;   // the ground's top or a lake's, whichever is higher
+    // -- THE SPEAR THROWN (user 2026-10-24: "hold down the right mouse button to bring the spear back to throw, then
+    //    when the players releases, the spear flies") -- the v1 web game's: cocked over the shoulder in kSpearWindS, a
+    //    release past kSpearMinS throws it at SPEAR_V = 0.62 of the arrow's speed x (0.55 + 0.45 of the wind-up), lift by
+    //    the wind-up; it leaves the hand and is picked up where it lands (Arrows::launchSpear)
+    float spearCockS_ = 0.0f;
+    static constexpr float kSpearWindS = 0.32f, kSpearMinS = 0.09f;
+    bool throwSpear(float windup);
+    // THE KIT'S .vox FILES, READ AGAIN WHEN THEY CHANGE (user 2026-10-24: "reload the vox files. located here:
+    // C:\voxelbit\game\assets\stone_tools"): each stone_tools model's file time, checked once a second -- an edit in
+    // MagicaVoxel shows in the hand without a relaunch (reloadStoneTools)
+    std::vector<long long> stoneVoxStamp_;
+    double stoneVoxCheckMs_ = -1e18;
+    void reloadStoneTools();
+    RodRope rodRope_;
+    bool rodLineWas_ = false;
+    // THE OPENING KIT IS THE ROD (in hand) AND THE SPEAR on run.bat and developer.bat -- any launch that is not
+    // player.bat and not headless -- unless --rod-kit / --no-rod-kit says otherwise (see Options::rodKit)
+    bool rodKit() const { return opt_.rodKit >= 0 ? opt_.rodKit == 1 : (!opt_.playerBuild && !opt_.background); }
+    void loadRod();
+    void giveRodKit();
+    // the right hand's model this frame: the pole alone while the line is drawn beside it
+    int heldDrawModel() const;
+    void tickRodLine(const V6Camera &cam, const HeldXform &hx, const HeldXform &fist, bool firstPerson, bool inFist,
+                     float dt);
     // PLACED CAMPFIRES (user 2026-10-13: "make it placeable with the flame animating"): right click with the campfire in
     // hand sets it on the ground under the crosshair (and uses it up); each burns through the user's ten flame frames.
     // In WORLD metres, so a moved origin keeps them where they were. This session only.
@@ -710,6 +815,7 @@
     void loadCraftItems();
     bool craftMake();   // true when the item was made
     void cycleCraftItem(int dir);
+    void cycleCraftRow(int dir, bool wrap);   // shift + wheel (up/down, stops at the ends), right click (round)
     void loadVoxMem();
     void saveVoxMem() const;
     float craftClock_ = 0.0f;

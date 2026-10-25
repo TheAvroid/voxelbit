@@ -325,7 +325,7 @@ bool ForestApp::processInput(float dt) {
 
     const bool sprint = bindDown(in, kBindSprint);   // the player's keys -- see platform/keybinds.h
     // Space is the editor's play key while it is up.
-    const bool jump = bindDown(in, kBindJump) && !videoEdit_.isOpen();
+    const bool jump = bindDown(in, kBindJump) && !videoEdit_.isOpen() && !v2::licenseUnlock().blocking();
     // -- CROUCH IS CAPS LOCK, AND IT IS HELD --------------------------
     //
     // Straight off the JS engine's DEFBINDS, which has read
@@ -374,7 +374,8 @@ bool ForestApp::processInput(float dt) {
     }
     // ...and nothing while the cinema rig has the camera: a body you cannot
     // see, walking off somewhere the camera then has to fly back to.
-    if (!typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer()) {
+    // ...nor behind the buy panel (drawBuyPanel), which holds the world still until it is paid for
+    if (!typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer() && !v2::licenseUnlock().blocking()) {
         if (in.isKeyDown(Input::Key::W)) move += flat;
         if (in.isKeyDown(Input::Key::S)) move -= flat;
         if (in.isKeyDown(Input::Key::A)) move -= r;
@@ -881,7 +882,143 @@ bool ForestApp::processInput(float dt) {
         // nothing else (swingArmed_, until the button comes up)
         // ...NOW ON THE BLOW, NOT THE PRESS (user 2026-10-21: "let the player hit the carrot first, and then the carrot
         // pops up"): the press swings as any other, and the impact lifts it -- see spentOnLife below
-        const bool swinging = !gunInHand && !bulbInHand &&
+        // -- THE FISHING ROD'S BUTTONS AND THE SPEAR'S THROW (user 2026-10-24) -------------------------------------
+        // The rod: the LEFT button draws it back and flings it on the release, the RIGHT reels the line in while it is
+        // out (user 2026-10-24: "hold down left click to flint the fishing rod. make reeling in holding right click");
+        // the rod does not swing -- tickRodLine reads these. The spear: the right button cocks it over the shoulder,
+        // the release throws it (throwSpear); the left still stabs.
+        const bool handFree = !cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && looking_ && !menuOpen_ && !craftOpen_;
+        const bool rmbHeld = handFree && in.isMouseButtonDown(Input::MouseButton::Right) && !rmbUsed_;
+        const bool rodSel = rodTool_ >= 0 && held_.ready() && held_.carrying() && held_.selected() == rodTool_;
+        rodCastBtn_ = rodSel && handFree && lmb;
+        rodReelBtn_ = rodSel && rmbHeld;
+        // V2_ROD_TEST=1: a TEST knob -- the buttons scripted from the first frame the rod is in hand: the cast held
+        // 10-11.3 s (a full draw) and let go, the reel held 16-30 s, then the spear taken up at 32 s and
+        // cocked 33-33.4 s and thrown -- so a headless run casts, reels and throws exactly as the mouse would
+        bool spearTestRmb = false;
+        if (static const bool kRodTest = std::getenv("V2_ROD_TEST") != nullptr; kRodTest) {
+            static double t0 = -1.0;
+            if (t0 < 0.0 && rodSel) t0 = simMs_;
+            const double s = t0 < 0.0 ? -1.0 : (simMs_ - t0) * 0.001;
+            if (rodSel) rodCastBtn_ = s >= 10.0 && s < 11.3, rodReelBtn_ = s >= 16.0 && s < 30.0;
+            static bool took = false;
+            if (!took && s >= 32.0 && spearTool_ >= 0) took = true, held_.select(spearTool_);
+            spearTestRmb = s >= 33.0 && s < 33.4;
+        }
+        // V2_FISH_TEST=1: a TEST knob -- a full cast 10-11.3 s after the rod is in hand, then the reel held only once a
+        // fish has bitten (rodFish_ 3: the hook set; 4: reeled in) -- a headless run fishes as a player would
+        // -- and first, 3 s in, it walks you to the nearest lake shore it can see (rings out to 2 km), 3 m back from the
+        // water's edge, facing the water; the cast is 10 s after that
+        if (static const bool kFishTest = std::getenv("V2_FISH_TEST") != nullptr; kFishTest && rodSel) {
+            static double t0 = -1.0;
+            static bool moved = false;
+            if (t0 < 0.0) t0 = simMs_;
+            static double nextLook = 3000.0;
+            if (!moved && simMs_ - t0 > nextLook && lakeShown_ && clip_.showWater) {   // (once the water is on)
+                nextLook += 2000.0;
+                // the nearest column that is not like yours: water from the land, the land from the water
+                bool found = false, here = false;
+                surfaceAt(pos_.x, pos_.z, &here);
+                float qx = 0.0f, qz = 0.0f;
+                for (float rr = 10.0f; rr <= 2000.0f && !found; rr += 10.0f)
+                    for (int k = 0, n = std::max(8, int(rr * 0.6f)); k < n && !found; ++k) {
+                        const float a = 6.2831853f * float(k) / float(n);
+                        bool wet = false;
+                        surfaceAt(pos_.x + rr * std::cos(a), pos_.z + rr * std::sin(a), &wet);
+                        if (wet != here) found = true, qx = pos_.x + rr * std::cos(a), qz = pos_.z + rr * std::sin(a);
+                    }
+                if (found) {
+                    const float wx = here ? pos_.x : qx, wz = here ? pos_.z : qz;   // a point of water
+                    const float lx = here ? qx : pos_.x, lz = here ? qz : pos_.z;   // ...and one of land
+                    const float dx = lx - wx, dz = lz - wz, d = std::max(1e-3f, std::sqrt(dx * dx + dz * dz));
+                    float sx = wx, sz = wz;
+                    for (float m = 0.0f; m < d; m += 0.5f) {   // from the water toward the land: its first dry ground
+                        bool wet = true;
+                        sx = wx + dx / d * m, sz = wz + dz / d * m;
+                        surfaceAt(sx, sz, &wet);
+                        if (!wet) break;
+                    }
+                    // (V2_FISH_TEST=edge: at the very edge, the float to come in from under the tip -- and reeled at
+                    // once, no fish: the reel that could not finish, 2026-10-24)
+                    const float back = std::strcmp(std::getenv("V2_FISH_TEST"), "edge") == 0 ? 0.3f : 3.0f;
+                    sx += dx / d * back, sz += dz / d * back;
+                    teleportTo(sx, sz);
+                    yaw_ = std::atan2(-dx, dz) * 57.29578f, pitch_ = 5.0f;
+                    std::printf("[fish] water at %.0f %.0f -- standing at %.1f %.1f facing it%c", wx, wz, sx, sz, 10);
+                    moved = true, t0 = simMs_;
+                } else {
+                    std::printf("[fish] no lake within 2 km (yet)%c", 10);
+                }
+                std::fflush(stdout);
+            }
+            const double s = moved ? (simMs_ - t0) * 0.001 : 0.0;
+            // ...the bite left to pull 3 s before the hook is set, and the hooked fish let fight 3 s before the reel
+            static int stWas = 0;
+            static double stAt = 0.0;
+            if (rodFish_ != stWas) stWas = rodFish_, stAt = simMs_;
+            rodCastBtn_ = s >= 10.0 && s < 11.3, rodReelBtn_ = rodFish_ >= 3 && simMs_ - stAt > 3000.0;
+            if (std::strcmp(std::getenv("V2_FISH_TEST"), "edge") == 0) rodReelBtn_ = s >= 13.0 && rodCast_ == 2;
+        }
+        // V2_SPEAR_TEST=1: a TEST knob -- 5 s after the kit is in hand, the nearest trunk 3..25 m off is faced (a metre
+        // and a half up it), the spear taken up and thrown (cocked 6-6.4 s), and where every shaft is printed at 9 s and
+        // 14 s -- "stuck" both times is a spear that stays in the tree
+        if (static const bool kSpearTest = std::getenv("V2_SPEAR_TEST") != nullptr; kSpearTest && held_.ready()) {
+            static double t0 = -1.0;
+            static int said = 0;
+            if (t0 < 0.0) t0 = simMs_, arrows_.log = true;
+            const double s = (simMs_ - t0) * 0.001;
+            static bool aimed = false;
+            if (!aimed && s >= 5.0 && clip_.ok && trees_.ok && spearTool_ >= 0) {
+                aimed = true;
+                std::vector<Solid> tr;
+                trees_.trunksNear(clip_.originX + pos_.x, clip_.originZ + pos_.z, 25.0f, clip_.originX, clip_.originZ,
+                                  clip_.datumY, &tr);
+                float best = 1e30f;
+                Vec3 at{0, 0, 0};
+                for (const Solid &q : tr) {
+                    const float d2 = (q.cx - pos_.x) * (q.cx - pos_.x) + (q.cz - pos_.z) * (q.cz - pos_.z);
+                    if (d2 < 9.0f || d2 >= best) continue;
+                    best = d2, at = Vec3(q.cx, surfaceAt(q.cx, q.cz, nullptr) + 1.5f, q.cz);
+                }
+                if (std::strcmp(std::getenv("V2_SPEAR_TEST"), "ground") == 0) {   // (=ground: a shallow throw at the ground)
+                    pitch_ = -14.0f;
+                    held_.select(spearTool_);
+                    std::printf("[spear] throwing at the ground ahead, 14 deg down%c", 10);
+                } else if (best < 1e29f) {
+                    const float dx = at.x - pos_.x, dz = at.z - pos_.z, h = std::sqrt(dx * dx + dz * dz);
+                    yaw_ = std::atan2(dx, -dz) * 57.29578f, pitch_ = std::atan2(at.y - pos_.y, h) * 57.29578f;
+                    held_.select(spearTool_);
+                    std::printf("[spear] aiming at the trunk at %.1f %.1f %.1f, %.1f m off%c", at.x, at.y, at.z, h, 10);
+                } else {
+                    std::printf("[spear] no trunk within 25 m%c", 10);
+                }
+                std::fflush(stdout);
+            }
+            spearTestRmb = spearTestRmb || (s >= 6.0 && s < 6.4);
+            if ((said == 0 && s >= 9.0) || (said == 1 && s >= 14.0)) {
+                std::printf("[spear] %.0f s:%c", s, 10);
+                arrows_.describe();
+                std::fflush(stdout);
+                ++said;
+            }
+        }
+        const bool spearSel = spearTool_ >= 0 && held_.ready() && held_.carrying() && held_.selected() == spearTool_;
+        if (spearSel && (rmbHeld || spearTestRmb)) {
+            spearCockS_ += float(dt);
+        } else {
+            if (spearSel && spearCockS_ >= kSpearMinS) throwSpear(std::min(1.0f, spearCockS_ / kSpearWindS));
+            spearCockS_ = 0.0f;
+        }
+        {   // ...the spear up over the shoulder, eased (the web game's spE): its head levels forward, lifted and reaching
+            const float w = std::min(1.0f, spearCockS_ / kSpearWindS), e = w * w * (3.0f - 2.0f * w);
+            if (spearSel && e > 0.0f) {
+                held_.nudgeTool = spearTool_;
+                held_.nudgeX = 0.0f, held_.nudgeY = 4.2f * e, held_.nudgeZ = 1.45f * e, held_.nudgePitch = 1.15f * e;
+            } else if (held_.nudgeTool == spearTool_) {
+                held_.nudgeTool = -1;
+            }
+        }
+        const bool swinging = !gunInHand && !bulbInHand && !rodSel && spearCockS_ <= 0.0f &&   // (the rod's left casts)
             (opt_.swingHold || (lmb && swingArmed_ && looking_ && !menuOpen_ && !craftOpen_));   // (no swing over the showcase)
         // THE WIND-UP DOES THE FIRST BLOW'S HOMEWORK -- see
         // World::prepareCarve. Asked on the press, 250 ms before impact.

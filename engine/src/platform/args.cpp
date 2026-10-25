@@ -477,6 +477,8 @@ const Flag kFlags[] = {
     {{"--draw-hold"}, V2_FLAG { o->drawHold = true; return Took; }},
     {{"--shot-loose"}, V2_FLAG { argInt(argc, argv, i, &o->shotLoose); return Took; }},
     {{"--no-axe"}, V2_FLAG { o->axeOn = false; return Took; }},
+    {{"--rod-kit"}, V2_FLAG { o->rodKit = 1; return Took; }},
+    {{"--no-rod-kit"}, V2_FLAG { o->rodKit = 0; return Took; }},
     {{"--swing-log"}, V2_FLAG { o->swingLog = true; return Took; }},
     {{"--fell-test"}, V2_FLAG { o->fellTest = true; return Took; }},
     {{"--float-test"}, V2_FLAG { o->floatTest = true; return Took; }},

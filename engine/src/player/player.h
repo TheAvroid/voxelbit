@@ -217,7 +217,8 @@ class Player {
     // untill it stops. then I can scroll up again"): the notches run down to
     // kFlySpeedMin and the next one is ZERO -- hovering, not moving -- and the
     // first notch up from zero lands back on kFlySpeedMin.
-    static constexpr float kFlySpeedMin = 0.05f, kFlySpeedMax = 8.0f, kFlySpeedStep = 1.25f;
+    // (the top x12, was x8 -- user 2026-10-24: "increase the max fly speed by 50%")
+    static constexpr float kFlySpeedMin = 0.05f, kFlySpeedMax = 12.0f, kFlySpeedStep = 1.25f;
     // x10 of the walk (user 2026-10-18: "make the flight 10x walking" -- was x12; x16 for an hour that day while the
     // walk was a quarter slower)
     static constexpr float kFlyWalkMul = 10.0f;

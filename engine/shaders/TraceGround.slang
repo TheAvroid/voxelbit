@@ -53,6 +53,8 @@ cbuffer gClipCB
     float4 gClip9;          // THE SMOOTH WATER (see V2_SMOOTH_WATER): x on, y the waves' reach either side of the
                             // still line (m), z the depth a wave comes to full height at (m), w the camera's march steps
     float4 gClip10;         // ...xy the local frame's WORLD origin (x, z) -- the waves stay put when the frame re-bases
+    float4 gClip11;         // THE OLD 40 km EDGE, GLOWING ON THE GROUND (the minimap's blue square, in the world): x the
+                            // square's half side (world m, 0: off), y the line's half width (m), z its brightness (nits)
 };
 
 static const int kClipN = 2048;
@@ -522,6 +524,8 @@ bool gTexCanopyCol(uint v) { return ((v >> 19) & 7u) == 6u; }
 bool gTexSnow(uint v) { return !gTexWet(v) && !gTexCanopyCol(v) && ((v >> 24) & 1u) != 0u; }
 // DUG (ClipGround::texelDug, 2026-10-18): a dry column cut below its own ground -- see the subsoil in groundHit
 bool gTexDug(uint v) { return !gTexWet(v) && !gTexCanopyCol(v) && ((v >> 28) & 1u) != 0u; }
+// the desert's shrub land: no snow lies there (ClipGround::texelAt, bit 27 -- a seed's on turned earth, bit 25)
+bool gTexNoSnow(uint v) { return !gTexWet(v) && !gTexCanopyCol(v) && ((v >> 25) & 1u) == 0u && ((v >> 27) & 1u) != 0u; }
 // a MIP block's far-forest class: 0 none, 1 / 2 / 3 a canopy to 21 / 42 / 63 m (ClipGround::mipOfTexel)
 uint gMipCanopyCls(uint v) { return ((v >> 30) & 2u) | ((v >> 15) & 1u); }
 uint gTexCanopyUp(uint v, float2 pl)
@@ -566,7 +570,7 @@ float snowPileNoise(float2 x)   // value noise, 0..1
 uint snowPileRows(uint v, float2 pl)
 {
     const float cover = gParams.snowOffset.w;
-    if (cover <= 0.0f || gTexWet(v) || gTexCanopyCol(v)) return 0u;
+    if (cover <= 0.0f || gTexWet(v) || gTexCanopyCol(v) || gTexNoSnow(v)) return 0u;
     const uint fam = (v >> 19) & 7u;   // (kGroundLitter 1, kGroundRock 3, kGroundMoss 5 -- see groundHit)
     const float shelter = (fam == 1u || fam == 5u) ? 0.25f : fam == 3u ? 0.7f : 1.0f;
     const int2 col = int2(floor((pl + gClip10.xy) / gClipLevel[0].y));   // (the world's column: gClip10 re-bases the local frame)
@@ -739,6 +743,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // hit voxel itself -- the strand rows below already do this.
     const float3 pv = h.p - n * (0.5f * gClipLevel[0].y);
     h.hurt = 0.0f;
+    h.fade = 0.0f;
     h.moved = float3(0.0f);   // the ground never moves: the static reprojection is exact
     const uint hv0 = gClipH.Load(int4(c, lvl, 0));
     // (a FAR-FOREST column, family 6, keeps its ground's own family in bits 16..18)

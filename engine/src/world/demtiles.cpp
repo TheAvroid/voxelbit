@@ -2,6 +2,7 @@
 // demtiles.cpp -- see demtiles.h.
 // ---------------------------------------------------------------------------
 #include "world/demtiles.h"
+#include "world/tilepack.h"   // VBTILE2's records
 
 #include <algorithm>
 #include <chrono>
@@ -148,19 +149,36 @@ bool DemTiles::open(const std::string &path, std::string *err) {
         return false;
     }
     TileHeader th{};
-    if (std::fread(&th, sizeof th, 1, f_) != 1 || std::memcmp(th.magic, "VBTILE1", 7) != 0 || th.levels != kLevels ||
-        th.tile != kTile) {
-        if (err) *err = "not a VBTILE1 file of this layout";
+    const bool read = std::fread(&th, sizeof th, 1, f_) == 1;
+    packed_ = read && std::memcmp(th.magic, "VBTILE2", 7) == 0;   // packed a record at a time (world/tilepack.h)
+    if (!read || (!packed_ && std::memcmp(th.magic, "VBTILE1", 7) != 0) || th.levels != kLevels || th.tile != kTile) {
+        if (err) *err = "not a VBTILE1/VBTILE2 file of this layout";
         std::fclose(f_);
         f_ = nullptr;
         return false;
     }
     w0 = th.w0, h0 = th.h0, datum = th.datum, rampCount = th.rampCount;
     std::memcpy(ramp, th.ramp, sizeof ramp);
-    uint64_t at = sizeof th;
+    uint64_t at = sizeof th, rec = 0;
     for (int d = 0; d < kLevels; ++d) {
         levelBase_[d] = at;
+        levelFirst_[d] = rec;
+        rec += uint64_t(tilesX(d)) * uint64_t(tilesY(d));
         at += uint64_t(tilesX(d)) * uint64_t(tilesY(d)) * kRecord;
+    }
+    if (packed_) {   // THE TABLE: the record count, then rec + 1 file offsets (the last one the end of the last blob)
+        uint64_t n = 0;
+        packOff_.clear();
+        if (std::fread(&n, 8, 1, f_) == 1 && n == rec) {
+            packOff_.resize(size_t(n) + 1);
+            if (std::fread(packOff_.data(), 8, packOff_.size(), f_) != packOff_.size()) packOff_.clear();
+        }
+        if (packOff_.empty()) {
+            if (err) *err = "a VBTILE2 file with a bad record table";
+            std::fclose(f_);
+            f_ = nullptr;
+            return false;
+        }
     }
     return true;
 }
@@ -183,7 +201,22 @@ std::shared_ptr<const DemTiles::Tile> DemTiles::tile(int d, int tx, int ty) {
     auto t = std::make_shared<Tile>();
     t->h.resize(size_t(kTile) * kTile);
     t->c.resize(size_t(kTile) * kTile);
-    {
+    if (packed_) {   // VBTILE2: the blob read under the file's lock, unpacked outside it
+        const uint64_t r = levelFirst_[d] + uint64_t(ty) * uint64_t(tilesX(d)) + uint64_t(tx);
+        std::vector<uint8_t> blob;
+        if (r + 1 < packOff_.size() && packOff_[size_t(r) + 1] > packOff_[size_t(r)]) {
+            blob.resize(size_t(packOff_[size_t(r) + 1] - packOff_[size_t(r)]));
+            std::lock_guard<std::mutex> fl(fileMu_);
+            if (_fseeki64(f_, int64_t(packOff_[size_t(r)]), SEEK_SET) != 0 || std::fread(blob.data(), 1, blob.size(), f_) != blob.size())
+                blob.clear();
+        }
+        thread_local std::vector<uint8_t> raw;
+        raw.resize(kRecord);
+        if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size())) {
+            std::memcpy(t->h.data(), raw.data(), t->h.size() * 2);
+            std::memcpy(t->c.data(), raw.data() + t->h.size() * 2, t->c.size());
+        }
+    } else {
         std::lock_guard<std::mutex> fl(fileMu_);
         const uint64_t off = levelBase_[d] + (uint64_t(ty) * uint64_t(tilesX(d)) + uint64_t(tx)) * kRecord;
         if (_fseeki64(f_, int64_t(off), SEEK_SET) == 0) {

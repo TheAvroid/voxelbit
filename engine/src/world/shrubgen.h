@@ -1427,14 +1427,25 @@ inline bool shrubGenSelfCheck(const VoxModel &m, std::string *why) {
 //                      the spruce and fir, blue-green.
 //   SNOWBERRY / SERVICEBERRY  The aspens' understory shrubs: a loose green
 //                      mound; the snowberry carries its white berries.
+//   ANTELOPE BITTERBRUSH  Purshia tridentata (user 2026-10-23, the Great Basin
+//                      side of the 60 km Tahoe). Sagebrush's partner on the dry
+//                      east slopes: an irregular, open, many-stemmed shrub
+//                      0.6-2.5 m, wider than tall, small dull olive leaves grey
+//                      underneath.
+//   CURL-LEAF MOUNTAIN MAHOGANY  Cercocarpus ledifolius. A small tree or tall
+//                      shrub 2-6 m on the rocky ridges above the sagebrush: a
+//                      few upright twisted stems, a rounded crown of dark
+//                      leathery leaves, silvery feathered seed plumes.
+// Every colour one the world's table already holds (the palette is full).
 // All grown by the huckleberry oak's space colonisation above (sgOak), with
 // the species' own envelope, stem angles and colours; the contract
 // (shrubGenSelfCheck) is the same.
 // ============================================================================
 namespace shrubgen {
 
-enum CoSpecies : int { kCoGambelOak = 0, kCoSagebrush = 1, kCoWillow = 2, kCoJuniper = 3, kCoSnowberry = 4 };
-inline constexpr int kCoSpeciesCount = 5;
+enum CoSpecies : int { kCoGambelOak = 0, kCoSagebrush = 1, kCoWillow = 2, kCoJuniper = 3, kCoSnowberry = 4,
+                       kCoBitterbrush = 5, kCoMahogany = 6 };
+inline constexpr int kCoSpeciesCount = 7;
 
 struct CoLook {
     SgCol twig[3];
@@ -1473,6 +1484,16 @@ inline const CoLook &coLook(int sp) {
         {{{104, 90, 78}, {128, 112, 96}, {86, 74, 66}},
          {{66, 98, 44}, {82, 114, 52}, {100, 130, 62}, {118, 144, 76}},
          {238, 228, 226}, 0.04f, 0.6f, 1.15f, 0.3f, 1.0f, 0.4f, 0.5f, 1.8f, 0.24f, 1.2f, 5, 8, 0.9f},
+        // ANTELOPE BITTERBRUSH: sagebrush's twigs, the leaves olive and grey (the oak's and the sagebrush's own)
+        // (dull grey-green, dark to a grey top -- the common juniper's and the sagebrush's own; olive beside grey read
+        //  as camouflage and the olive snapped to lime, 2026-10-23 renders)
+        {{{96, 88, 80}, {120, 112, 100}, {86, 74, 66}},
+         {{58, 88, 70}, {72, 102, 84}, {88, 116, 100}, {112, 128, 104}},
+         {0, 0, 0}, 0.0f, 0.6f, 1.15f, 0.1f, 0.6f, 0.45f, 0.55f, 1.6f, 0.28f, 0.9f, 5, 8, 1.0f},
+        // CURL-LEAF MOUNTAIN MAHOGANY: a few upright stems, a dark leathery crown, the silver seed plumes
+        {{{92, 80, 72}, {116, 102, 90}, {86, 74, 66}},
+         {{46, 74, 60}, {50, 78, 34}, {58, 88, 70}, {64, 94, 42}},
+         {178, 175, 184}, 0.05f, 1.15f, 1.4f, 0.1f, 0.5f, 0.6f, 0.72f, 1.4f, 0.12f, 1.0f, 2, 4, 0.95f},
     };
     return k[std::clamp(sp, 0, kCoSpeciesCount - 1)];
 }
@@ -1483,6 +1504,8 @@ inline const char *coSpeciesName(int sp) {
         case kCoSagebrush: return "big sagebrush";
         case kCoWillow: return "willow";
         case kCoJuniper: return "common juniper";
+        case kCoBitterbrush: return "antelope bitterbrush";
+        case kCoMahogany: return "curl-leaf mountain mahogany";
         default: return "snowberry";
     }
 }
@@ -1491,13 +1514,16 @@ struct CoSlot {
     int species;
     float hM, wM;
 };
-inline constexpr std::array<CoSlot, 19> kCoSlots{{
+// (bitterbrush and mahogany, 2026-10-23, appended: every slot before them keeps its index and its seed)
+inline constexpr std::array<CoSlot, 27> kCoSlots{{
     {kCoGambelOak, 0.8f, 1.4f},  {kCoGambelOak, 1.2f, 1.9f},  {kCoGambelOak, 1.6f, 2.4f},  {kCoGambelOak, 2.1f, 2.8f},
     {kCoSagebrush, 0.5f, 0.8f},  {kCoSagebrush, 0.7f, 1.1f},  {kCoSagebrush, 0.9f, 1.4f},  {kCoSagebrush, 1.2f, 1.7f},
     {kCoWillow, 1.0f, 1.0f},     {kCoWillow, 1.5f, 1.4f},     {kCoWillow, 2.1f, 1.9f},
     {kCoJuniper, 0.4f, 1.4f},    {kCoJuniper, 0.6f, 2.0f},    {kCoJuniper, 0.8f, 2.6f},
     {kCoSnowberry, 0.6f, 0.9f},  {kCoSnowberry, 0.9f, 1.3f},  {kCoSnowberry, 1.3f, 1.8f},  {kCoSnowberry, 1.8f, 2.2f},
     {kCoSnowberry, 2.2f, 2.4f},
+    {kCoBitterbrush, 0.6f, 1.0f}, {kCoBitterbrush, 0.9f, 1.5f}, {kCoBitterbrush, 1.3f, 2.0f}, {kCoBitterbrush, 1.8f, 2.6f},
+    {kCoMahogany, 2.0f, 2.0f},    {kCoMahogany, 3.0f, 2.8f},    {kCoMahogany, 4.0f, 3.5f},    {kCoMahogany, 5.0f, 4.2f},
 }};
 
 inline VoxModel coShrub(uint32_t seed, const CoSlot &sl) {
@@ -1520,6 +1546,11 @@ inline VoxModel coShrub(uint32_t seed, const CoSlot &sl) {
     e.rx = (float(hx) - 0.3f) * k.narrow, e.ry = (float(hy) - 0.3f) * k.narrow;
     e.zc = H * r.range(k.zcLo, k.zcHi), e.up = H - e.zc + 0.2f, e.down = std::max(0.5f, e.zc - 0.3f);
     e.ezUp = k.ezUp, e.zMin = 1.0f;
+    // A MOUNTAIN MAHOGANY IS A SMALL TREE (user 2026-10-23: "fix the three weak ones" -- it grew as a green egg on the
+    // ground): its crown is the top 60-65% of it, open and lumpy, on a few bare twisted stems
+    const bool tree = sl.species == kCoMahogany;
+    const SgEnv eStem = e;   // (the stems climb through the whole shape -- the crown's envelope stopped them at the foot)
+    if (tree) e.zMin = H * 0.36f, e.down = std::max(0.5f, e.zc - e.zMin);
     sgBurl(g, 1.0f + H * 0.04f, 0, t0, t1, hs);
     std::vector<SgNode> nodes;
     const int ns = r.irange(k.stemsLo, k.stemsHi);
@@ -1528,9 +1559,12 @@ inline VoxModel coShrub(uint32_t seed, const CoSlot &sl) {
         const float az = phi0 + 2.0f * kSgPi * float(s) / float(ns) + r.range(-0.3f, 0.3f);
         const float rr = r.range(k.rrLo, k.rrHi);
         sgMainStem(nodes, r, SgV3{std::cos(az) * rr, std::sin(az) * rr, 0.0f}, az, r.range(k.elLo, k.elHi),
-                   std::max(2.0f, H * 0.4f), 0.25f, s, e, 0.95f, 0.0f);
+                   std::max(2.0f, H * (tree ? 0.6f : 0.4f)), tree ? 0.32f : 0.25f, s, tree ? eStem : e, 0.95f, 0.0f);
     }
-    const auto attr = sgAttractors(r, e, 0.75f, k.dens, [](SgV3) { return true; });
+    // (the tree's crown in clumps: attraction only where a coarse noise is high)
+    const auto attr = sgAttractors(r, e, tree ? 1.0f : 0.75f, k.dens, [&](SgV3 q) {
+        return !tree || sgNoise3(q.x * 0.22f, q.y * 0.22f, q.z * 0.22f, hs ^ 0x3Au) > 0.42f;
+    });
     SgGrow gp;
     gp.step = 1.0f, gp.influence = std::max(3.5f, 0.3f * float(std::max(hx, hy))), gp.kill = 1.3f;
     gp.bias = {0, 0, sl.species == kCoWillow ? 0.25f : 0.05f}, gp.wiggle = 0.35f, gp.jitter = 0.2f, gp.stiff = 0.2f;
@@ -1548,8 +1582,9 @@ inline VoxModel coShrub(uint32_t seed, const CoSlot &sl) {
     for (size_t i = 0; i < nodes.size(); ++i) {
         const SgNode &n = nodes[i];
         if (n.depth < 2 || n.tips > 30) continue;
+        if (tree && n.p.z < e.zMin) continue;   // (no leaves on the bare stems)
         const float rh = r.range(k.leafR * 0.8f, k.leafR * 1.25f);
-        sgCluster(g, n.p, rh, rh * 0.85f, 0.85f, hs ^ uint32_t(i * 2654435761u), &e, 1.06f,
+        sgCluster(g, n.p, rh, rh * 0.85f, tree ? 0.7f : 0.85f, hs ^ uint32_t(i * 2654435761u), &e, 1.06f,
                   [&](int z, float dzn, uint32_t h) {
                       if (acc && sgHashF(sgHash(h ^ 0xACC5u)) < k.accentP) return acc;
                       return gr.at(0.12f + 0.55f * float(z) / H + 0.25f * dzn + (sgHashF(h) - 0.5f) * 0.5f);

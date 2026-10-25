@@ -280,6 +280,9 @@ struct Tool {
     //    for example are sticking out the back of the hand" -- the hoe's haft is its first column, the axe's its fourth
     //    of five, so a grip on the box's middle held the head and left the haft beside the fist.
     float gripX = -1.0f, gripZ = -1.0f;
+    // ...and how HIGH, in the box's voxels from its foot; -1 is heldInFist's own (kFistGrip of the height). The fishing
+    // rod's handle is its top row (its line hangs below it), so it says so -- see HeldItem::setGrip.
+    float gripY = -1.0f;
     // -- WHAT POINT OF THE BOX THE POSE NAMES, in the strip's own voxels. -1
     //    is "the middle of the box", which is every tool but one. A fire strip
     //    that reaches past the rest pose (the hunting rifle's bolt, drawn back)
@@ -977,6 +980,12 @@ class HeldItem {
     // the same place on screen, sights still on the crosshair; only the world is magnified.
     float viewZoom = 1.0f;
 
+    // -- A POSE NUDGED FOR ONE TOOL, set by the game each frame (user 2026-10-24): the fishing rod drawn back to cast and
+    //    flicked out (ForestApp::tickRodLine), the spear cocked over the shoulder to throw (app_capture) -- added to that
+    //    tool's pose in xform while it is the one drawn. -1: none.
+    int nudgeTool = -1;
+    float nudgeX = 0.0f, nudgeY = 0.0f, nudgeZ = 0.0f, nudgePitch = 0.0f;
+
     // -------------------------------------------------------------------
     // HOW MUCH THE HAND MOVES, as a gain over the stride and the breath in
     // xform(). 1.0 is what the constants down there describe; defaults::
@@ -1084,6 +1093,12 @@ class HeldItem {
         t.takes = Takes::Nothing;
         tools_.push_back(t);
         return true;
+    }
+    // ...WHERE A FIST TAKES IT, given rather than measured (Tool::gripX/gripY/gripZ) -- the fishing rod's handle
+    void setGrip(int tool, float gx, float gy, float gz) {
+        if (tool < 0 || tool >= int(tools_.size())) return;
+        Tool &t = tools_[size_t(tool)];
+        t.gripX = gx, t.gripY = gy, t.gripZ = gz;
     }
     // ...AND THE ARM IT SHOWS (see Tool::bare): the box and the pose are the slot's own, as any tool's
     void setBare(int tool, int model, int sx, int sy, int sz, const HeldPose &pose) {

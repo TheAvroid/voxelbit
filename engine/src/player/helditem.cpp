@@ -931,6 +931,12 @@ auto HeldItem::xform(const V6Camera &cam, float bobPhase, float bobAmp) const ->
         posed.roll = mix(tool.pose.roll, a.roll);
         posed.scale = mix(tool.pose.scale, a.scale);
     }
+    if (nudgeTool >= 0 && nudgeTool == drawnTool()) {   // the rod's cast, the spear's throw -- see nudgeTool
+        posed.x += nudgeX;
+        posed.y += nudgeY;
+        posed.z += nudgeZ;
+        posed.pitch += nudgePitch;
+    }
     const HeldPose &pose = posed;
     // AND THE HAND GOES STILL WHILE IT IS UP. The stride bob and the idle
     // breath are what make a carried thing read as carried; down the sights

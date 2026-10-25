@@ -607,7 +607,12 @@ struct V6Instance
     // voxel tall. See the flap branch in Trace.cs.slang. The two kinds never
     // share an instance, so the one word serves both.
     uint treeFlags;
-    float hurtPad;
+    // -- ...AND HOW MUCH OF IT THE CAMERA SEES THROUGH (user 2026-10-25: the E menu's side items "50% transparent",
+    // the main one "100% solid"). 0 solid; f > 0 lets the PRIMARY ray pass the whole instance on a fraction f of the
+    // pixels -- an ordered 4x4 dither that steps every frame (Trace.cs.slang), so Ray Reconstruction's own history
+    // averages it into a steady f, with no random speckle (the reason material alpha was given up). Shadows and
+    // bounces still see it whole. Was hurtPad (unused); V6Instance stays 64 bytes.
+    float fade;
 };
 
 // ---------------------------------------------------------------------------

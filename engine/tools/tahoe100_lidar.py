@@ -1,0 +1,1053 @@
+"""THE BLOCK'S LIDAR (60 km first, then 100) -- fetched, baked and thrown away window by window (user 2026-10-23: "lets just choost to
+increase the map size to 100kmx100km" -> "go ahead and build out the entire thing").
+
+    python tools/tahoe100_lidar.py plan              what it would fetch: tiles and GB by survey
+    python tools/tahoe100_lidar.py run [--jobs N]    fetch + bake + delete until every window is baked (resumes)
+    python tools/tahoe100_lidar.py status            windows baked / ready / waiting, LAZ on disk
+    python tools/tahoe100_lidar.py merge             the baked windows' trees, shrubs and rocks into the block's files
+
+tahoe_lidar.py's way for the 40 km block, grown: THE BLOCK is geobake's tahoe100 (UTM 10N, E 706000..806000,
+N 4281000..4381000, the same middle as tahoe40), cut into 20 x 20 windows of 5 km (100 m of pad).
+
+ONE SURVEY A PLACE, as before -- by the km: CA_SierraNevada_B22 wherever it flew (6,645 of the 10,000 km), and where it
+did not, the first of NV_USFSR4_D23, NV_WestCentral_EarthMRI_2020_D20, NV_Reno_Carson_Urban_Lidar_2017_B17 that did
+(1,849 / 1,229 / 277 km); only that survey's tiles are fetched there. lpc2trees --fill-tag _NV_ lets the Nevada
+tiles fill only the 1 m cells B22 left with no return (Mt Rose's half-flown tile, 2026-10-14). The dense 2019
+Eldorado survey (1 TB here) is never fetched: B22 flew all of it.
+
+THE DISK CANNOT HOLD IT (~1.1 TB of LAZ, ~1 TB free): tiles come in nearest-the-spawn window first, at most
+--budget GB on disk (default 250), and a tile is deleted the moment every window that needs it is baked. tahoe40's
+1,358 tiles are hard-linked in (tahoe40 keeps its own links), not fetched again.
+
+rockyweb THROTTLES EACH CONNECTION (~155 KB/s, lpcfetch's note), so --jobs (default 64) fetch at once.
+A window bakes once its tiles are in AND the ground is (bake/tahoe100.vbdem/.vbcov/.vbndvi, geobake --strip).
+"""
+import collections, concurrent.futures, json, math, os, shutil, struct, subprocess, sys, threading, time, urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from places import P, TAHOE   # (--place NAME: tools/places.py -- the block's zone, middle, folders and surveys)
+
+# THE BLOCK'S SIZE, km a side (--km, default 60 -- user 2026-10-23: "can you just expand it to 60kmx60km? we can do
+# it in steps"): always round tahoe40's middle (UTM 10 E 756000, N 4331000), so every size holds the last one.
+KM = int(sys.argv[sys.argv.index('--km') + 1]) if '--km' in sys.argv else P['km']
+W = KM * 1000
+ZONE = P['zone']
+E0, N1 = float(P['ce']) - W / 2, float(P['cn']) + W / 2
+CORE, PAD = 5000, 100
+NW = W // CORE
+PLACE = P['dir']
+OLD = 'C:/voxelbit/source/places/tahoe40'
+BAKE = PLACE + '/bake/%s%d' % (P['prefix'], KM)
+WORK = PLACE + '/trees'
+LAZ = PLACE + '/lpc/laz'
+ASSETS = 'C:/voxelbit/engine/assets/dem'
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+INVENTORY = PLACE + '/tnm_lpc_100km.json'
+SPAWN = P['spawn']   # world x, z the windows are baked nearest-first from (Tahoe's: /home 2)
+MAIN = 'CA_SierraNevada_B22'
+FILLERS = ['NV_USFSR4_D23', 'NV_WestCentral_EarthMRI_2020_D20', 'NV_Reno_Carson_Urban_Lidar_2017_B17']
+FILL_TAG = P['fill_tag']   # every filler's file name has it, the main survey's never does (lpc2trees --fill-tag is a substring)
+
+A, F = 6378137.0, 1 / 298.257222101
+E2 = F * (2 - F)
+
+
+def ll2utm(lat, lon, zone=None):
+    zone = zone or ZONE
+    k0 = 0.9996
+    lon0 = math.radians((zone - 1) * 6 - 180 + 3)
+    phi, lam = math.radians(lat), math.radians(lon)
+    ep2 = E2 / (1 - E2)
+    N = A / math.sqrt(1 - E2 * math.sin(phi) ** 2)
+    T = math.tan(phi) ** 2
+    C = ep2 * math.cos(phi) ** 2
+    Aa = math.cos(phi) * (lam - lon0)
+    M = A * ((1 - E2 / 4 - 3 * E2 ** 2 / 64 - 5 * E2 ** 3 / 256) * phi - (3 * E2 / 8 + 3 * E2 ** 2 / 32 + 45 * E2 ** 3 / 1024) * math.sin(2 * phi)
+             + (15 * E2 ** 2 / 256 + 45 * E2 ** 3 / 1024) * math.sin(4 * phi) - (35 * E2 ** 3 / 3072) * math.sin(6 * phi))
+    x = k0 * N * (Aa + (1 - T + C) * Aa ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * Aa ** 5 / 120) + 500000
+    y = k0 * (M + N * math.tan(phi) * (Aa * Aa / 2 + (5 - T + 9 * C + 4 * C * C) * Aa ** 4 / 24
+                                       + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * Aa ** 6 / 720))
+    return x, y
+
+
+def utm2ll(x, y, zone=None):
+    zone = zone or ZONE
+    k0 = 0.9996
+    x -= 500000.0
+    m = y / k0
+    mu = m / (A * (1 - E2 / 4 - 3 * E2 ** 2 / 64 - 5 * E2 ** 3 / 256))
+    e1 = (1 - math.sqrt(1 - E2)) / (1 + math.sqrt(1 - E2))
+    p = mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * math.sin(2 * mu) + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * math.sin(4 * mu) \
+        + (151 * e1 ** 3 / 96) * math.sin(6 * mu)
+    ep2 = E2 / (1 - E2)
+    C = ep2 * math.cos(p) ** 2
+    T = math.tan(p) ** 2
+    Nn = A / math.sqrt(1 - E2 * math.sin(p) ** 2)
+    R = A * (1 - E2) / (1 - E2 * math.sin(p) ** 2) ** 1.5
+    D = x / (Nn * k0)
+    lat = p - (Nn * math.tan(p) / R) * (D * D / 2 - (5 + 3 * T + 10 * C - 4 * C * C - 9 * ep2) * D ** 4 / 24
+                                       + (61 + 90 * T + 298 * C + 45 * T * T - 252 * ep2 - 3 * C * C) * D ** 6 / 720)
+    lon = (D - (1 + 2 * T + C) * D ** 3 / 6 + (5 - 2 * C + 28 * T - 3 * C * C + 8 * ep2 + 24 * T * T) * D ** 5 / 120) / math.cos(p)
+    return math.degrees(lat), (zone - 1) * 6 - 180 + 3 + math.degrees(lon)
+
+
+# -- THE 40 km STAYS AS IT IS (user 2026-10-23: "your only expanding from 40 to [60] km? are you rebaking the entire
+#    world?") -- a window wholly inside tahoe40's square (UTM E 736000..776000, N 4311000..4351000) is not baked again:
+#    its trees, shrubs and rocks are tahoe40's own (engine/assets/dem/tahoe40.*, every hand edit in them), laid into the
+#    block by merge; only the ring outside is fetched and baked.
+T40 = 'C:/voxelbit/engine/assets/dem/tahoe40'
+T40_E0, T40_N1, T40_W = 736000.0, 4351000.0, 40000
+
+
+def inner(ce, cn):
+    if not TAHOE:   # (another place has no tahoe40 square in it)
+        return False
+    return ce >= T40_E0 and ce + CORE <= T40_E0 + T40_W and cn <= T40_N1 and cn - CORE >= T40_N1 - T40_W
+
+
+def windows():
+    out = []
+    for j in range(NW):
+        for i in range(NW):
+            ce, cn = E0 + i * CORE, N1 - j * CORE
+            wx, wz = ce - E0 + CORE / 2 - W / 2, N1 - cn + CORE / 2 - W / 2
+            # A WINDOW IS NAMED BY ITS UTM km (its NW corner), not its place in the block: a window baked for the 60 km
+            # block is the same window in the 100 km one (its trees are kept window-local, its rocks world-placed)
+            out.append((math.hypot(wx - SPAWN[0], wz - SPAWN[1]), int(ce // 1000), int(cn // 1000), ce, cn))
+    out.sort()
+    return [(i, j, ce, cn) for _, i, j, ce, cn in out]
+
+
+def survey(title):
+    return title.replace('USGS Lidar Point Cloud ', '').rsplit(' ', 1)[0]
+
+
+def tile_index():
+    """The tiles to use: name -> (url, survey, e0, e1, n0, n1 in UTM 10, bytes). B22 everywhere it flew; the first
+    filler that flew a km B22 did not, only there."""
+    items = json.load(open(INVENTORY))
+    boxes = []
+    for it in items:
+        s = survey(it['title'])
+        if s != MAIN and s not in FILLERS:
+            continue
+        b = it['boundingBox']
+        xs, ys = [], []
+        for la in (b['minY'], b['maxY']):
+            for lo in (b['minX'], b['maxX']):
+                x, y = ll2utm(la, lo)
+                xs.append(x), ys.append(y)
+        boxes.append((os.path.basename(it['downloadURL']), it['downloadURL'], s, min(xs), max(xs), min(ys), max(ys),
+                      int(it.get('sizeInBytes') or 0)))
+    # which surveys cover each km's middle
+    cov = collections.defaultdict(set)
+    for t, url, s, x0, x1, y0, y1, n in boxes:
+        for i in range(max(0, int((x0 - E0) // 1000)), min(KM, int((x1 - E0) // 1000) + 1)):
+            for j in range(max(0, int((N1 - y1) // 1000)), min(KM, int((N1 - y0) // 1000) + 1)):
+                cx, cy = E0 + i * 1000 + 500, N1 - j * 1000 - 500
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    cov[(i, j)].add(s)
+    pick = {}
+    for c, ss in cov.items():
+        if MAIN in ss:
+            continue
+        pick[c] = next((s for s in FILLERS if s in ss), None)
+    idx = {}
+    for t, url, s, x0, x1, y0, y1, n in boxes:
+        if s != MAIN:
+            # a filler's tile only where it is that km's chosen filler
+            km = [(i, j) for i in range(max(0, int((x0 - E0) // 1000)), min(KM, int((x1 - E0) // 1000) + 1))
+                  for j in range(max(0, int((N1 - y1) // 1000)), min(KM, int((N1 - y0) // 1000) + 1))]
+            if not any(pick.get(c) == s for c in km):
+                continue
+        if t not in idx:
+            idx[t] = (url, s, x0, x1, y0, y1, n)
+    return idx
+
+
+def need(idx, ce, cn):
+    e0, e1, n0, n1 = ce - PAD - 50, ce + CORE + PAD + 50, cn - CORE - PAD - 50, cn + PAD + 50
+    return [t for t, v in idx.items() if v[3] > e0 and v[2] < e1 and v[5] > n0 and v[4] < n1]
+
+
+def path(t):
+    return os.path.join(LAZ, t)
+
+
+def have(idx, t):
+    p = path(t)
+    return os.path.exists(p) and (not idx[t][6] or os.path.getsize(p) == idx[t][6])
+
+
+def baked(i, j):
+    wd = os.path.join(WORK, 'win_%d_%d' % (i, j))
+    return all(os.path.exists(os.path.join(wd, f)) for f in ('trees.vbtrees', 'shrubs.vbtrees', 'rocks.vbrock'))
+
+
+def ground_ready():
+    """Every section of the block has its ground (tools/tahoe_sections.py bake writes the marker)."""
+    return os.path.exists(PLACE + '/bake/sections%d.done' % KM)
+
+
+def link_old():
+    """tahoe40's tiles, hard-linked in (the same names): never fetched twice."""
+    os.makedirs(LAZ, exist_ok=True)
+    n = 0
+    if not TAHOE:
+        return n
+    for d in (OLD + '/lpc/laz', OLD + '/lpc_nv/laz'):
+        if not os.path.isdir(d):
+            continue
+        for f in os.listdir(d):
+            if f.endswith('.laz') and not os.path.exists(path(f)):
+                os.link(os.path.join(d, f), path(f))
+                n += 1
+    return n
+
+
+def fetch(url, dst, want):
+    if os.path.exists(dst) and (not want or os.path.getsize(dst) == want):
+        return 0
+    tmp = dst + '.part'
+    for attempt in range(6):
+        try:
+            have_b = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+            hdr = {'Range': 'bytes=%d-' % have_b} if have_b else {}
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=300) as r:
+                mode = 'ab' if have_b and r.status == 206 else 'wb'
+                with open(tmp, mode) as f:
+                    while True:
+                        b = r.read(1 << 20)
+                        if not b:
+                            break
+                        f.write(b)
+            if want and os.path.getsize(tmp) != want:
+                raise IOError('%d bytes, TNM says %d' % (os.path.getsize(tmp), want))
+            os.replace(tmp, dst)
+            return want or os.path.getsize(dst)
+        except Exception as e:   # a dropped connection: resume from what came
+            print('  retry %s (%s)' % (os.path.basename(dst), e), flush=True)
+            time.sleep(5 * (attempt + 1))
+    return -1
+
+
+def laz_bytes():
+    return sum(os.path.getsize(os.path.join(LAZ, f)) for f in os.listdir(LAZ)) if os.path.isdir(LAZ) else 0
+
+
+def cut(wd, e0w, n1w, size):
+    """The window's ground, cover and NDVI -- FROM THE SECTIONS (tools/tahoe_sections.py, user 2026-10-23: "we dont want
+    to rebake the entire terrain everytime we want an expansion"): the window's own square and its 100 m of pad read from
+    the eight round it; a neighbour with no ground (the world's edge) gives its own edge row/column again."""
+    return cut_sections(wd, e0w, n1w, size)
+
+
+def cut_sections(wd, e0w, n1w, size):
+    def sec(e, n):
+        d = os.path.join(WORK, 'win_%d_%d' % (e // 1000, n // 1000))
+        return d if os.path.exists(os.path.join(d, 'ground.vbdem')) else None
+    ce, cn = int(e0w + PAD), int(n1w - PAD)
+    outs = []
+    for ext, hdr, planes, bpc, fill in (('.vbdem', 104, 1, 4, b'\0\0\0\0'), ('.vbcov', 210, 2, 1, b'\0'), ('.vbndvi', 16, 1, 1, b'\x7f')):
+        files = {}
+        head = None
+        for dj in (-1, 0, 1):
+            for di in (-1, 0, 1):
+                d = sec(ce + di * CORE, cn - dj * CORE)
+                if d:
+                    files[(di, dj)] = open(os.path.join(d, 'ground' + ext), 'rb')
+                    if (di, dj) == (0, 0):
+                        head = bytearray(files[(di, dj)].read(hdr))
+        planes_out = []
+        for pl in range(planes):
+            out = bytearray(fill * (size * size))
+            for j in range(size):
+                yy = j - PAD                       # metres south of the window's own NW corner
+                dj = -1 if yy < 0 else (1 if yy >= CORE else 0)
+                ry = yy - dj * CORE
+                for (di, xa, xb) in ((-1, 0, PAD), (0, PAD, PAD + CORE), (1, PAD + CORE, size)):
+                    f = files.get((di, dj)) or files.get((0, dj)) or files.get((0, 0))
+                    # missing neighbour: the nearest section's own edge, repeated
+                    src_di = di if (di, dj) in files else 0
+                    src_dj = dj if (di if (di, dj) in files else 0, dj) in files else 0
+                    f = files[(src_di, src_dj)]
+                    rr = ry if src_dj == dj else (0 if yy < 0 else CORE - 1)
+                    xs = [x - PAD - src_di * CORE for x in range(xa, xb)]
+                    if src_di == di:
+                        c0 = xa - PAD - di * CORE
+                        f.seek(hdr + pl * CORE * CORE * bpc + (rr * CORE + c0) * bpc)
+                        out[(j * size + xa) * bpc:(j * size + xb) * bpc] = f.read((xb - xa) * bpc)
+                    else:   # (the edge column of the section that is there, once per sample)
+                        cx = 0 if di < 0 else CORE - 1
+                        f.seek(hdr + pl * CORE * CORE * bpc + (rr * CORE + cx) * bpc)
+                        v = f.read(bpc)
+                        out[(j * size + xa) * bpc:(j * size + xb) * bpc] = v * (xb - xa)
+            planes_out.append(out)
+        for f in files.values():
+            f.close()
+        head[8:16] = struct.pack('<ii', size, size)
+        if ext == '.vbndvi':
+            open(os.path.join(wd, 'blk.vbndvi'), 'wb').write(b'VBNDVI1\0' + struct.pack('<ii', size, size) + bytes(planes_out[0]))
+        else:
+            open(os.path.join(wd, 'blk' + ext), 'wb').write(bytes(head) + b''.join(bytes(p) for p in planes_out))
+
+
+def cut_block(wd, e0w, n1w, size):
+    """The window's ground, cover and NDVI, cut from the block bake's rows (tahoe_lidar.py's)."""
+    i0, j0 = int(e0w - E0), int(N1 - n1w)
+
+    def rows(src, hdr, bpc, planes, fill):
+        with open(src, 'rb') as f:
+            h = f.read(hdr)
+            bw, bh = struct.unpack('<ii', h[8:16])
+            outs = []
+            for pl in range(planes):
+                out = bytearray(fill * (size * size))
+                for j in range(size):
+                    bj = min(max(j0 + j, 0), bh - 1)
+                    a, b = max(0, i0), min(bw, i0 + size)
+                    f.seek(hdr + pl * bw * bh * bpc + (bj * bw + a) * bpc)
+                    out[(j * size + (a - i0)) * bpc:(j * size + (b - i0)) * bpc] = f.read((b - a) * bpc)
+                outs.append(out)
+            return h, outs
+    h, (dem,) = rows(BAKE + '.vbdem', 104, 4, 1, b'\0\0\0\0')
+    hd = bytearray(h)
+    hd[8:16] = struct.pack('<ii', size, size)
+    open(os.path.join(wd, 'blk.vbdem'), 'wb').write(bytes(hd) + bytes(dem))
+    h, (cov, shore) = rows(BAKE + '.vbcov', 210, 1, 2, b'\0')
+    hc = bytearray(h)
+    hc[8:16] = struct.pack('<ii', size, size)
+    open(os.path.join(wd, 'blk.vbcov'), 'wb').write(bytes(hc) + bytes(cov) + bytes(shore))
+    h, (nd,) = rows(BAKE + '.vbndvi', 16, 1, 1, b'\x7f')
+    open(os.path.join(wd, 'blk.vbndvi'), 'wb').write(b'VBNDVI1\0' + struct.pack('<ii', size, size) + bytes(nd))
+
+
+def bake_window(i, j, ce, cn, tiles):
+    name = 'win_%d_%d' % (i, j)
+    wd = os.path.join(WORK, name)
+    os.makedirs(os.path.join(wd, 'laz'), exist_ok=True)
+    for t in tiles:
+        dst = os.path.join(wd, 'laz', t)
+        if not os.path.exists(dst):
+            os.link(path(t), dst)
+    e0w, n1w, size = ce - PAD, cn + PAD, CORE + 2 * PAD
+    cut(wd, e0w, n1w, size)
+    lat, lon = utm2ll(e0w + size / 2, n1w - size / 2)
+    env = dict(os.environ)
+    env['PATH'] = 'C:/msys64/mingw64/bin;' + env.get('PATH', '')
+    base = [os.path.join(TOOLS, 'lpc2trees.exe'), os.path.join(wd, 'laz'), os.path.join(wd, 'blk'), '%.6f' % lat, '%.6f' % lon, str(size)]
+    tail = ['--src', 'utm', '--utm-block', str(int(e0w)), str(int(n1w)), '--utm-zone', str(ZONE), '--fill-tag', FILL_TAG, '--work', wd, '--force']
+    if 'min_ndvi' in P:   # (a place's grey scrub: the desert's creosote reads below the 0.15 default -- the new exe's flag)
+        base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
+        tail += ['--min-ndvi', str(P['min_ndvi']), '--min-ndvi-rock', str(P['min_ndvi'])]
+    ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
+    ok = True
+    for lay, out, extra in (('trees', 'trees.vbtrees', []),
+                            ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs']),
+                            ('rocks', 'rocks.vbrock', ['--reuse', '--layer', 'rocks', '--origin', str(ox), str(oz)])):
+        dst = os.path.join(wd, out)
+        if os.path.exists(dst):
+            continue
+        if lay != 'trees' and not os.path.exists(os.path.join(wd, 'lpc2trees.cache')):
+            ok = False
+            break
+        r = subprocess.run(base + [dst] + tail + extra, env=env, stdout=open(os.path.join(wd, 'lpc2%s.log' % lay), 'w'),
+                           stderr=subprocess.STDOUT, creationflags=0x00004000)   # BELOW_NORMAL: the PC stays usable
+        print('%s %s exit %d' % (name, lay, r.returncode), flush=True)
+        if r.returncode != 0:
+            ok = False
+            break
+    # THE RAW LIDAR GOES as soon as the window is baked: its links here, and (in run) every tile no window still needs.
+    # The cache (~750 MB a window) goes too: the shrubs and rocks are made, and a re-bake fetches again.
+    # ...ITS BUILDINGS KEPT FIRST (keep_buildings): the cities are made from them later
+    if ok:
+        lz = os.path.join(wd, 'laz')
+        nb = keep_buildings([os.path.join(lz, f) for f in sorted(os.listdir(lz))], os.path.join(wd, 'buildings.npy'), wd, e0w, n1w, size)
+        print('%s buildings: %d returns kept' % (name, nb), flush=True)
+        shutil.rmtree(os.path.join(wd, 'laz'), ignore_errors=True)
+        for f in ('lpc2trees.cache', 'blk.vbdem', 'blk.vbcov', 'blk.vbndvi'):
+            try:
+                os.remove(os.path.join(wd, f))
+            except OSError:
+                pass
+    return ok
+
+
+def empty_window(i, j):
+    wd = os.path.join(WORK, 'win_%d_%d' % (i, j))
+    os.makedirs(wd, exist_ok=True)
+    for f in ('trees.vbtrees', 'shrubs.vbtrees'):
+        open(os.path.join(wd, f), 'wb').write(b'VBTREE1\0' + struct.pack('<i', 0))
+    open(os.path.join(wd, 'rocks.vbrock'), 'wb').write(b'')
+
+
+def plan():
+    idx = tile_index()
+    by = collections.Counter()
+    gb = collections.Counter()
+    for t, v in idx.items():
+        by[v[1]] += 1
+        gb[v[1]] += v[6]
+    linked = sum(1 for t in idx if os.path.exists(path(t)))
+    for s in [MAIN] + FILLERS:
+        print('%-45s %6d tiles %7.0f GB' % (s, by[s], gb[s] / 1e9))
+    print('total %d tiles, %.0f GB; %d already here' % (len(idx), sum(gb.values()) / 1e9, linked))
+
+
+def status():
+    idx = tile_index()
+    b = r = w = 0
+    for i, j, ce, cn in windows():
+        if baked(i, j):
+            b += 1
+            continue
+        tiles = need(idx, ce, cn)
+        if all(have(idx, t) for t in tiles):
+            r += 1
+        else:
+            w += 1
+    print('windows: %d baked, %d ready, %d waiting (of %d); LAZ on disk %.0f GB; ground %s' %
+          (b, r, w, NW * NW, laz_bytes() / 1e9, 'ready' if ground_ready() else 'NOT baked yet'), flush=True)
+
+
+def run(jobs, budget_gb):
+    print('linked from tahoe40: %d tiles' % link_old(), flush=True)
+    idx = tile_index()
+    order = windows()
+    needs = {(i, j): need(idx, ce, cn) for i, j, ce, cn in order}
+    users = collections.Counter()
+    for (i, j), ts in needs.items():
+        if not baked(i, j):
+            for t in ts:
+                users[t] += 1
+    # every tile in window order (nearest the spawn first), each once
+    queue, seen = [], set()
+    for i, j, ce, cn in order:
+        if baked(i, j):
+            continue
+        for t in needs[(i, j)]:
+            if t not in seen and not have(idx, t):
+                seen.add(t)
+                queue.append(t)
+    print('to fetch: %d tiles, %.0f GB (budget %d GB on disk at once)' %
+          (len(queue), sum(idx[t][6] for t in queue) / 1e9, budget_gb), flush=True)
+    lock = threading.Lock()
+    pending = collections.deque(queue)
+    stop = threading.Event()
+
+    def worker():
+        while not stop.is_set():
+            with lock:
+                if not pending:
+                    return
+                if laz_bytes() > budget_gb * 1e9 or shutil.disk_usage(PLACE).free < 120e9:
+                    t = None
+                else:
+                    t = pending.popleft()
+            if t is None:
+                time.sleep(20)   # the disk is full of tiles: wait for a bake to free some
+                continue
+            got = fetch(idx[t][0], path(t), idx[t][6])
+            if got < 0:
+                print('  GAVE UP on %s (next run tries again)' % t, flush=True)
+
+    pool = [threading.Thread(target=worker, daemon=True) for _ in range(jobs)]
+    for th in pool:
+        th.start()
+    # THE BAKER: the nearest window whose tiles are in, once the ground is
+    left = [(i, j, ce, cn) for i, j, ce, cn in order if not baked(i, j)]
+    while left:
+        if not ground_ready():
+            time.sleep(60)
+            continue
+        progressed = False
+        for w_ in list(left):
+            i, j, ce, cn = w_
+            ts = needs[(i, j)]
+            if not ts:
+                empty_window(i, j)
+            elif all(have(idx, t) for t in ts):
+                if not bake_window(i, j, ce, cn, ts):
+                    print('win_%d_%d FAILED -- left for the next run' % (i, j), flush=True)
+                    left.remove(w_)
+                    continue
+            else:
+                continue
+            left.remove(w_)
+            progressed = True
+            for t in ts:   # a tile no window still needs goes
+                users[t] -= 1
+                if users[t] <= 0 and os.path.exists(path(t)):
+                    os.remove(path(t))
+            print('[%s] win_%d_%d baked -- %d windows left, LAZ on disk %.0f GB' %
+                  (time.strftime('%H:%M'), i, j, len(left), laz_bytes() / 1e9), flush=True)
+            break   # the order again from the nearest
+        if not progressed:
+            if not any(th.is_alive() for th in pool) and not pending:
+                print('nothing more can be fetched: %d windows wait on tiles that failed' % len(left), flush=True)
+                break
+            time.sleep(30)
+    stop.set()
+    print('run done', flush=True)
+
+
+# -- THE SAME SURVEYS FROM AMAZON (user 2026-10-23: "switch to amazons public lidar copy") -----------------------------
+# rockyweb gives a connection ~120 KB/s and refuses (HTTP 429) past ~24 of them: ~1.8 MB/s, ~6 days for the block.
+# USGS's Entwine copy (s3 usgs-lidar-public, EPT: an octree of small LAZ nodes in EPSG:3857, LAS format 1 + one extra
+# byte) is not throttled. The names differ -- B22 is CA_SierraNevada_1..14, D23 NV_USFSR4_1/2_D23, D20
+# NV_WestCentralEarthMRI_1..6_2020, B17 USGS_LPC_NV_Reno_Carson_QL1/QL2_2017_LAS_2018 -- and a window takes every node
+# that meets it, at every depth (the full density, as the TNM tiles hold).
+EPT_BASE = 'https://s3-us-west-2.amazonaws.com/usgs-lidar-public/'
+EPT_DIR = PLACE + '/ept'
+EPT_OF = {MAIN: ('CA_SierraNevada_',), 'NV_USFSR4_D23': ('NV_USFSR4_',), 'NV_WestCentral_EarthMRI_2020_D20':
+          ('NV_WestCentralEarthMRI_',), 'NV_Reno_Carson_Urban_Lidar_2017_B17': ('USGS_LPC_NV_Reno_Carson_',)}
+MERC_R = 6378137.0
+
+
+def merc(lat, lon):
+    return math.radians(lon) * MERC_R, math.log(math.tan(math.pi / 4 + math.radians(lat) / 2)) * MERC_R
+
+
+def ept_resources():
+    g = json.load(open(EPT_DIR + '/resources.geojson'))
+    out = {}
+    for f in g['features']:
+        p = f['properties']
+        xs, ys = [], []
+
+        def walk(c):
+            if isinstance(c[0], (int, float)):
+                xs.append(c[0]), ys.append(c[1])
+            else:
+                for q in c:
+                    walk(q)
+        walk(f['geometry']['coordinates'])
+        out[p['name']] = (p['url'].rsplit('/', 1)[0] + '/', min(xs), max(xs), min(ys), max(ys))   # lon/lat box
+    return out
+
+
+def window_box(ce, cn):
+    """The window (with its pad) as an EPSG:3857 box, and as a lon/lat box."""
+    e0w, n1w, size = ce - PAD, cn + PAD, CORE + 2 * PAD
+    ll = [utm2ll(e, n) for e in (e0w, e0w + size) for n in (n1w - size, n1w)]
+    mm = [merc(la, lo) for la, lo in ll]
+    return (min(m[0] for m in mm) - 20, max(m[0] for m in mm) + 20, min(m[1] for m in mm) - 20, max(m[1] for m in mm) + 20), \
+           (min(l[1] for l in ll), max(l[1] for l in ll), min(l[0] for l in ll), max(l[0] for l in ll))
+
+
+def ept_surveys(ce, cn, res, gapPick):
+    """(EPT name, is a filler) for the window: B22's parts where B22 flew any of its km, the chosen fillers' where not."""
+    _, (lo0, lo1, la0, la1) = window_box(ce, cn)
+    if not TAHOE:   # another place: its main surveys where they meet the window, its fillers (fill only) as well
+        return sorted(set((name, not name.startswith(P['main'])) for name, (url, x0, x1, y0, y1) in res.items()
+                          if name.startswith(P['main'] + P['fillers']) and x1 > lo0 and x0 < lo1 and y1 > la0 and y0 < la1))
+    i0, j0 = int((ce - E0) // 1000), int((N1 - cn) // 1000)
+    kms = [(i, j) for i in range(i0, i0 + CORE // 1000) for j in range(j0, j0 + CORE // 1000)]
+    tnm = set()
+    for c in kms:
+        if c in gapPick:
+            tnm.add(gapPick[c])
+        else:   # (no tile listed: every survey whose box meets the window -- B22 first, the rest fill what it left)
+            tnm.update((MAIN,) + tuple(FILLERS))
+    tnm.discard(None)
+    out = []
+    for s in tnm:
+        for name, (url, x0, x1, y0, y1) in res.items():
+            if name.startswith(EPT_OF[s]) and x1 > lo0 and x0 < lo1 and y1 > la0 and y0 < la1:
+                out.append((name, s != MAIN))
+    return sorted(set(out))
+
+
+_hcache_lock = threading.Lock()
+
+
+def ept_info(name, url):
+    d = os.path.join(EPT_DIR, name)
+    os.makedirs(os.path.join(d, 'h'), exist_ok=True)
+    p = os.path.join(d, 'ept.json')
+    if not os.path.exists(p):
+        open(p, 'wb').write(urllib.request.urlopen(url + 'ept.json', timeout=120).read())
+    return json.load(open(p))
+
+
+def ept_page(name, url, key):
+    p = os.path.join(EPT_DIR, name, 'h', key + '.json')
+    if not os.path.exists(p):
+        for attempt in range(6):
+            try:
+                data = urllib.request.urlopen(url + 'ept-hierarchy/' + key + '.json', timeout=120).read()
+                open(p + '.part', 'wb').write(data)
+                os.replace(p + '.part', p)
+                break
+            except Exception:
+                time.sleep(3 * (attempt + 1))
+    return json.load(open(p))
+
+
+def ept_nodes(name, url, box):
+    """Every node of the survey that meets the 3857 box and holds points: [(key, count)]. The hierarchy's pages are
+    read only where the box reaches (a whole survey's index is thousands of pages), several at a time."""
+    info = ept_info(name, url)
+    b = info['bounds']
+    root = b[3] - b[0]
+    H = dict(ept_page(name, url, '0-0-0-0'))
+    found, frontier = [], ['0-0-0-0']
+    with concurrent.futures.ThreadPoolExecutor(16) as ex:
+        while frontier:
+            # the pages under this level's sub-page keys, fetched together
+            need_p = [k for k in frontier if H.get(k) == -1]
+            for k, page in zip(need_p, ex.map(lambda k: ept_page(name, url, k), need_p)):
+                H.update(page)
+            nxt = []
+            for k in frontier:
+                d, x, y, z = map(int, k.split('-'))
+                s = root / (1 << d)
+                nx0, ny0 = b[0] + x * s, b[1] + y * s
+                if nx0 > box[1] or nx0 + s < box[0] or ny0 > box[3] or ny0 + s < box[2]:
+                    continue
+                c = H.get(k, 0)
+                if c > 0:
+                    found.append((k, c))
+                for dx in (0, 1):
+                    for dy in (0, 1):
+                        for dz in (0, 1):
+                            ck = '%d-%d-%d-%d' % (d + 1, 2 * x + dx, 2 * y + dy, 2 * z + dz)
+                            if ck in H:
+                                nxt.append(ck)
+            frontier = nxt
+    return found
+
+
+def ept_fetch_node(url, key, dst):
+    if os.path.exists(dst) and os.path.getsize(dst) > 0:
+        return 0
+    for attempt in range(8):
+        try:
+            data = urllib.request.urlopen(url + 'ept-data/' + key + '.laz', timeout=120).read()
+            open(dst + '.part', 'wb').write(data)
+            os.replace(dst + '.part', dst)
+            return len(data)
+        except Exception:
+            time.sleep(2 * (attempt + 1))
+    return -1
+
+
+def ept_to_las(nodes, out):
+    """The nodes' points as one plain LAS 1.2, point format 1 (lpc2trees reads it; its LAZ reader dies on EPT's extra
+    byte), every format-1 field copied by name -- the survey's own scale and offset, which every node shares."""
+    import numpy as np
+    import laspy
+    hdr = None
+    w = None
+    n = 0
+    for f in nodes:
+        with laspy.open(f, laz_backend=laspy.LazBackend.Lazrs) as r:
+            if hdr is None:
+                hdr = laspy.LasHeader(point_format=1, version='1.2')
+                hdr.scales, hdr.offsets = r.header.scales.copy(), r.header.offsets.copy()
+                w = laspy.open(out + '.part', mode='w', header=hdr)
+            same = np.allclose(r.header.scales, hdr.scales) and np.allclose(r.header.offsets, hdr.offsets)
+            for pts in r.chunk_iterator(2_000_000):
+                rec = laspy.ScaleAwarePointRecord.zeros(len(pts), header=hdr)
+                for nm in rec.array.dtype.names:
+                    if nm in ('X', 'Y', 'Z') and not same:
+                        continue
+                    rec.array[nm] = pts.array[nm]
+                if not same:
+                    rec.x, rec.y, rec.z = pts.x, pts.y, pts.z
+                w.write_points(rec)
+                n += len(pts)
+    if w is None:
+        return 0
+    w.close()
+    os.replace(out + '.part', out)
+    return n
+
+
+# Amazon connections a window's nodes come down on (--conn; user 2026-10-23: "raise the parallel connection to amazon")
+CONN = int(sys.argv[sys.argv.index('--conn') + 1]) if '--conn' in sys.argv else 96
+
+
+def ept_prepare(i, j, ce, cn, res, gapPick):
+    """Fetch the window's nodes and make its LAS (one file a survey, a filler's named so --fill-tag _NV_ finds it).
+    Returns the LAS dir, or None if nothing came."""
+    wd = os.path.join(WORK, 'win_%d_%d' % (i, j))
+    las = os.path.join(wd, 'las')
+    if os.path.exists(os.path.join(wd, 'las.done')):
+        return las
+    os.makedirs(las, exist_ok=True)
+    box, _ = window_box(ce, cn)
+    total = 0
+    for name, filler in ept_surveys(ce, cn, res, gapPick):
+        url = res[name][0]
+        nodes = ept_nodes(name, url, box)
+        if not nodes:
+            continue
+        nd = os.path.join(wd, 'ept', name)
+        os.makedirs(nd, exist_ok=True)
+        with concurrent.futures.ThreadPoolExecutor(CONN) as ex:
+            got = list(ex.map(lambda kc: ept_fetch_node(url, kc[0], os.path.join(nd, kc[0] + '.laz')), nodes))
+        if any(g < 0 for g in got):
+            print('win_%d_%d: %d nodes of %s did not come -- tried again next run' % (i, j, sum(g < 0 for g in got), name), flush=True)
+            return None
+        files = [os.path.join(nd, kc[0] + '.laz') for kc in nodes]
+        total += sum(os.path.getsize(f) for f in files)
+        n = ept_to_las(files, os.path.join(las, 'ept_%s.las' % name))
+        shutil.rmtree(nd, ignore_errors=True)   # the nodes, once their points are in the LAS
+        print('  win_%d_%d %s%s: %d nodes, %d points' % (i, j, name, ' (fill)' if filler else '', len(nodes), n), flush=True)
+    shutil.rmtree(os.path.join(wd, 'ept'), ignore_errors=True)
+    open(os.path.join(wd, 'las.done'), 'w').write('%d\n' % total)
+    return las
+
+
+def bake_window_ept(i, j, ce, cn, lasdir):
+    """bake_window for Amazon's points: the same three layers, --src merc (EPSG:3857), the window's ground cut first."""
+    name = 'win_%d_%d' % (i, j)
+    wd = os.path.join(WORK, name)
+    e0w, n1w, size = ce - PAD, cn + PAD, CORE + 2 * PAD
+    cut(wd, e0w, n1w, size)
+    lat, lon = utm2ll(e0w + size / 2, n1w - size / 2)
+    env = dict(os.environ)
+    env['PATH'] = 'C:/msys64/mingw64/bin;' + env.get('PATH', '')
+    base = [os.path.join(TOOLS, 'lpc2trees.exe'), lasdir, os.path.join(wd, 'blk'), '%.6f' % lat, '%.6f' % lon, str(size)]
+    tail = ['--src', 'merc', '--utm-block', str(int(e0w)), str(int(n1w)), '--utm-zone', str(ZONE), '--fill-tag', FILL_TAG, '--work', wd, '--force']
+    if 'min_ndvi' in P:   # (a place's grey scrub: the desert's creosote reads below the 0.15 default -- the new exe's flag)
+        base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
+        tail += ['--min-ndvi', str(P['min_ndvi']), '--min-ndvi-rock', str(P['min_ndvi'])]
+    ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
+    ok = True
+    for lay, out, extra in (('trees', 'trees.vbtrees', []),
+                            ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs']),
+                            ('rocks', 'rocks.vbrock', ['--reuse', '--layer', 'rocks', '--origin', str(ox), str(oz)])):
+        dst = os.path.join(wd, out)
+        if os.path.exists(dst):
+            continue
+        r = subprocess.run(base + [dst] + tail + extra, env=env, stdout=open(os.path.join(wd, 'lpc2%s.log' % lay), 'w'),
+                           stderr=subprocess.STDOUT, creationflags=0x00004000)
+        print('%s %s exit %d' % (name, lay, r.returncode), flush=True)
+        if r.returncode != 0:
+            ok = False
+            break
+    if ok:   # (its buildings kept first -- see bake_window)
+        nb = keep_buildings([os.path.join(lasdir, f) for f in sorted(os.listdir(lasdir))], os.path.join(wd, 'buildings.npy'), wd, e0w, n1w, size)
+        print('%s buildings: %d returns kept' % (name, nb), flush=True)
+        shutil.rmtree(lasdir, ignore_errors=True)
+        for f in ('lpc2trees.cache', 'blk.vbdem', 'blk.vbcov', 'blk.vbndvi', 'las.done'):
+            try:
+                os.remove(os.path.join(wd, f))
+            except OSError:
+                pass
+    return ok
+
+
+# -- THE CITIES' BUILDINGS, KEPT BEFORE THE POINTS GO (user 2026-10-23: "include the cities") ---------------------------
+# The lidar classes a roof's returns 6 (building). A window's raw points are deleted the moment it is baked, so its
+# building returns are kept first: buildings.npy, float32 [east - E0, N1 - north, z] (UTM 10 metres, z the survey's
+# metres), every class-6 return -- what the cities are built from later, with no second download.
+def src_of(f):
+    """A file's projection by its name: Amazon's are EPSG:3857; TNM's B22 tiles UTM 10 or 11 (their USNG zone), D23's
+    Conus Albers (EPSG:5070) -- as lpc2trees reads them."""
+    b = os.path.basename(f)
+    if b.startswith('ept_'):
+        return 'merc'
+    if 'NV_USFSR4_D23' in b:
+        return 'albers'
+    return 'utm11' if '_11S' in b else 'utm10'
+
+
+def keep_buildings(files, out, wd=None, e0w=0.0, n1w=0.0, size=0):
+    """...AND THE SURFACE'S HEIGHT (B22 does not class its roofs -- South Lake Tahoe's tile 11SQD6113: classes 1, 2, 7,
+    17, 18, 20 only, the roofs in 1 with the trees): with `wd`, every 1 m cell of the window's highest return that is
+    not ground, water or noise, above the window's ground (its blk.vbdem), in 10 cm (uint16, 0 none) -> surface.npz.
+    A building's footprint (a city's outlines) reads its roof's height from it."""
+    import numpy as np
+    import laspy
+    parts = []
+    surf = None
+    if wd:
+        with open(os.path.join(wd, 'blk.vbdem'), 'rb') as f:
+            f.seek(104)
+            ground = np.frombuffer(f.read(size * size * 4), np.float32).reshape(size, size)
+        surf = np.zeros((size, size), np.uint16)
+    for f in files:
+        src = src_of(f)
+        try:
+            with laspy.open(f, laz_backend=laspy.LazBackend.Lazrs) as r:
+                for pts in r.chunk_iterator(4_000_000):
+                    cl = np.asarray(pts.classification)
+                    if surf is not None:
+                        k = ~np.isin(cl, (2, 7, 9, 18))
+                        if k.any():
+                            sx, sy, sz = np.asarray(pts.x)[k], np.asarray(pts.y)[k], np.asarray(pts.z)[k]
+                            if src == 'merc':
+                                lon = np.degrees(sx / MERC_R)
+                                lat = np.degrees(2 * np.arctan(np.exp(sy / MERC_R)) - np.pi / 2)
+                                sx, sy = ll2utm_np(lat, lon)
+                            elif src == 'utm11':
+                                la, lo = utm2ll_np(sx, sy, 11)
+                                sx, sy = ll2utm_np(la, lo)
+                            elif src == 'albers':
+                                la, lo = albers2ll_np(sx, sy)
+                                sx, sy = ll2utm_np(la, lo)
+                            ci = np.floor(sx - e0w).astype(np.int64)
+                            cj = np.floor(n1w - sy).astype(np.int64)
+                            ok = (ci >= 0) & (cj >= 0) & (ci < size) & (cj < size)
+                            ci, cj, sz = ci[ok], cj[ok], sz[ok]
+                            hv = np.clip(np.rint((sz - ground[cj, ci]) * 10.0), 0, 65535).astype(np.uint16)
+                            sky = hv <= 1200   # (over 120 m is air the survey left unclassed -- birds, haze: 2.5 km seen)
+                            np.maximum.at(surf, (cj[sky], ci[sky]), hv[sky])
+                    m = cl == 6
+                    if not m.any():
+                        continue
+                    x, y, z = np.asarray(pts.x)[m], np.asarray(pts.y)[m], np.asarray(pts.z)[m]
+                    if src == 'merc':   # EPSG:3857 -> lon/lat -> UTM 10
+                        lon = np.degrees(x / MERC_R)
+                        lat = np.degrees(2 * np.arctan(np.exp(y / MERC_R)) - np.pi / 2)
+                        x, y = ll2utm_np(lat, lon)
+                    elif src == 'utm11':
+                        lat, lon = utm2ll_np(x, y, 11)
+                        x, y = ll2utm_np(lat, lon)
+                    elif src == 'albers':
+                        lat, lon = albers2ll_np(x, y)
+                        x, y = ll2utm_np(lat, lon)
+                    parts.append(np.stack([x - E0, N1 - y, z], axis=1).astype(np.float32))
+        except Exception as e:
+            print('  buildings: %s unreadable (%s)' % (os.path.basename(f), e), flush=True)
+    a = np.concatenate(parts) if parts else np.zeros((0, 3), np.float32)
+    np.save(out, a)
+    if surf is not None:   # the window's NW corner (UTM) rides along, so it needs no block to be read
+        np.savez_compressed(os.path.join(wd, 'surface.npz'), h=surf, e0=np.float64(e0w), n1=np.float64(n1w))
+    return len(a)
+
+
+def ll2utm_np(lat, lon, zone=None):
+    import numpy as np
+    zone = zone or ZONE
+    k0 = 0.9996
+    lon0 = np.radians((zone - 1) * 6 - 180 + 3)
+    phi, lam = np.radians(lat), np.radians(lon)
+    ep2 = E2 / (1 - E2)
+    N = A / np.sqrt(1 - E2 * np.sin(phi) ** 2)
+    T = np.tan(phi) ** 2
+    C = ep2 * np.cos(phi) ** 2
+    Aa = np.cos(phi) * (lam - lon0)
+    M = A * ((1 - E2 / 4 - 3 * E2 ** 2 / 64 - 5 * E2 ** 3 / 256) * phi - (3 * E2 / 8 + 3 * E2 ** 2 / 32 + 45 * E2 ** 3 / 1024) * np.sin(2 * phi)
+             + (15 * E2 ** 2 / 256 + 45 * E2 ** 3 / 1024) * np.sin(4 * phi) - (35 * E2 ** 3 / 3072) * np.sin(6 * phi))
+    x = k0 * N * (Aa + (1 - T + C) * Aa ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * Aa ** 5 / 120) + 500000
+    y = k0 * (M + N * np.tan(phi) * (Aa * Aa / 2 + (5 - T + 9 * C + 4 * C * C) * Aa ** 4 / 24
+                                     + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * Aa ** 6 / 720))
+    return x, y
+
+
+def albers2ll_np(x, y):
+    """EPSG:5070 (NAD83 / Conus Albers: standard parallels 29.5 and 45.5, origin 23 N 96 W) -> lat, lon (Snyder 14)."""
+    import numpy as np
+    e = math.sqrt(E2)
+    p1, p2, p0, l0 = map(math.radians, (29.5, 45.5, 23.0, -96.0))
+
+    def m(p):
+        return math.cos(p) / math.sqrt(1 - E2 * math.sin(p) ** 2)
+
+    def q(p):
+        s = math.sin(p)
+        return (1 - E2) * (s / (1 - E2 * s * s) - (1 / (2 * e)) * math.log((1 - e * s) / (1 + e * s)))
+    n = (m(p1) ** 2 - m(p2) ** 2) / (q(p2) - q(p1))
+    Cc = m(p1) ** 2 + n * q(p1)
+    rho0 = A * math.sqrt(Cc - n * q(p0)) / n
+    rho = np.sqrt(x * x + (rho0 - y) ** 2)
+    th = np.arctan2(x, rho0 - y)
+    qq = (Cc - (rho * n / A) ** 2) / n
+    phi = np.arcsin(qq / 2)
+    for _ in range(6):   # the iteration for the latitude
+        s = np.sin(phi)
+        phi = phi + (1 - E2 * s * s) ** 2 / (2 * np.cos(phi)) * (qq / (1 - E2) - s / (1 - E2 * s * s) +
+                                                                  (1 / (2 * e)) * np.log((1 - e * s) / (1 + e * s)))
+    return np.degrees(phi), np.degrees(l0 + th / n)
+
+
+def utm2ll_np(x, y, zone):
+    import numpy as np
+    k0 = 0.9996
+    x = x - 500000.0
+    m = y / k0
+    mu = m / (A * (1 - E2 / 4 - 3 * E2 ** 2 / 64 - 5 * E2 ** 3 / 256))
+    e1 = (1 - math.sqrt(1 - E2)) / (1 + math.sqrt(1 - E2))
+    p = mu + (3 * e1 / 2 - 27 * e1 ** 3 / 32) * np.sin(2 * mu) + (21 * e1 ** 2 / 16 - 55 * e1 ** 4 / 32) * np.sin(4 * mu) \
+        + (151 * e1 ** 3 / 96) * np.sin(6 * mu)
+    ep2 = E2 / (1 - E2)
+    C = ep2 * np.cos(p) ** 2
+    T = np.tan(p) ** 2
+    Nn = A / np.sqrt(1 - E2 * np.sin(p) ** 2)
+    R = A * (1 - E2) / (1 - E2 * np.sin(p) ** 2) ** 1.5
+    D = x / (Nn * k0)
+    lat = p - (Nn * np.tan(p) / R) * (D * D / 2 - (5 + 3 * T + 10 * C - 4 * C * C - 9 * ep2) * D ** 4 / 24
+                                     + (61 + 90 * T + 298 * C + 45 * T * T - 252 * ep2 - 3 * C * C) * D ** 6 / 720)
+    lon = (D - (1 + 2 * T + C) * D ** 3 / 6 + (5 - 2 * C + 28 * T - 3 * C * C + 8 * ep2 + 24 * T * T) * D ** 5 / 120) / np.cos(p)
+    return np.degrees(lat), (zone - 1) * 6 - 180 + 3 + np.degrees(lon)
+
+
+def gap_pick():
+    """km -> MAIN where B22 flew it, else the TNM filler chosen there (tile_index's rule; None: none of ours). A km the
+    inventory lists NO tile for is left out -- ept_surveys takes every survey there (the 60 km's empty Nevada windows,
+    10-24: such a km fell back to B22, whose EPT boxes reach into Nevada with no points)."""
+    items = json.load(open(INVENTORY))
+    cov = collections.defaultdict(set)
+    for it in items:
+        s = survey(it['title'])
+        if s != MAIN and s not in FILLERS:
+            continue
+        b = it['boundingBox']
+        pts = [ll2utm(la, lo) for la in (b['minY'], b['maxY']) for lo in (b['minX'], b['maxX'])]
+        x0, x1 = min(p[0] for p in pts), max(p[0] for p in pts)
+        y0, y1 = min(p[1] for p in pts), max(p[1] for p in pts)
+        for i in range(max(0, int((x0 - E0) // 1000)), min(KM, int((x1 - E0) // 1000) + 1)):
+            for j in range(max(0, int((N1 - y1) // 1000)), min(KM, int((N1 - y0) // 1000) + 1)):
+                cx, cy = E0 + i * 1000 + 500, N1 - j * 1000 - 500
+                if x0 <= cx <= x1 and y0 <= cy <= y1:
+                    cov[(i, j)].add(s)
+    return {c: MAIN if MAIN in ss else next((s for s in FILLERS if s in ss), None) for c, ss in cov.items()}
+
+
+def run_ept(ahead, fetchers=3, bakers=2):
+    """Every window: from the TNM tiles already here (tahoe40's) when it has them all, else from Amazon. `fetchers`
+    threads prepare up to `ahead` windows (nodes -> LAS) while `bakers` threads bake, nearest the spawn first.
+    ...SEVERAL AT ONCE BOTH WAYS (user 2026-10-25: "could we also download more lidar data in paralel to speed it up?"
+    -> "yes"): Organ Pipe's 18 windows took ~4.5 min each -- a fetch 7-9 min with two at once, a bake ~3 min one at a
+    time, its single big LAS read on one core. --fetchers N (3) and --bake-jobs N (2): two bakes are ~2 x 5 GB of RAM
+    and two windows' LAS on the disk beside the fetched ones (--ahead)."""
+    link_old()
+    idx = tile_index() if TAHOE else {}   # (TNM's tiles and gap picks: Tahoe's inventory; another place is all Amazon)
+    res = ept_resources()
+    pick = gap_pick() if TAHOE else {}
+    order = [w_ for w_ in windows() if not baked(w_[0], w_[1]) and not inner(w_[2], w_[3])]
+    local = {(i, j) for i, j, ce, cn in order if need(idx, ce, cn) and all(have(idx, t) for t in need(idx, ce, cn))}
+    print('windows to bake: %d (%d from the tiles already here, %d from Amazon); %d inside tahoe40 kept as they are' %
+          (len(order), len(local), len(order) - len(local), sum(1 for w_ in windows() if inner(w_[2], w_[3]))), flush=True)
+    ready = {}
+    cv = threading.Condition()
+
+    todo = iter([w_ for w_ in order if (w_[0], w_[1]) not in local])
+
+    def fetcher():   # two of them, taking the windows in order: one converts its nodes while the other downloads
+        while True:
+            with cv:
+                while len(ready) >= ahead:
+                    cv.wait()
+                i, j, ce, cn = next(todo, (None,) * 4)
+            if i is None:
+                return
+            t0 = time.time()
+            las = ept_prepare(i, j, ce, cn, res, pick)
+            with cv:
+                ready[(i, j)] = las if las else 'FAILED'
+                cv.notify_all()
+            if las:
+                print('[%s] win_%d_%d fetched in %.0f s' % (time.strftime('%H:%M'), i, j, time.time() - t0), flush=True)
+
+    for _ in range(max(1, fetchers)):
+        threading.Thread(target=fetcher, daemon=True).start()
+    queue = iter(order)
+    done = [0]
+    qlock = threading.Lock()
+
+    def baker():   # takes the windows in order, as each is fetched
+        while True:
+            with qlock:
+                w_ = next(queue, None)
+            if w_ is None:
+                return
+            i, j, ce, cn = w_
+            while not ground_ready():
+                time.sleep(60)
+            if (i, j) in local:
+                ok = bake_window(i, j, ce, cn, need(idx, ce, cn))
+            else:
+                with cv:
+                    while (i, j) not in ready:
+                        cv.wait()
+                    las = ready.pop((i, j))
+                    cv.notify_all()
+                if las == 'FAILED':
+                    print('win_%d_%d skipped (fetch failed) -- the next run tries again' % (i, j), flush=True)
+                    continue
+                ok = bake_window_ept(i, j, ce, cn, las)
+            with qlock:
+                done[0] += 1
+                left = len(order) - done[0]
+            print('[%s] win_%d_%d %s -- %d of %d left' % (time.strftime('%H:%M'), i, j, 'baked' if ok else 'FAILED', left,
+                                                           len(order)), flush=True)
+
+    bt = [threading.Thread(target=baker) for _ in range(max(1, bakers))]
+    for t in bt:
+        t.start()
+    for t in bt:
+        t.join()
+    print('run done', flush=True)
+
+
+def merge_trees(fname, dst, t40=None):
+    recs = []
+    if t40 and os.path.exists(t40):   # tahoe40's own, as shipped: block metres from ITS corner -> from this block's
+        b = open(t40, 'rb').read()
+        n = struct.unpack('<i', b[8:12])[0]
+        ox, oz = T40_E0 - E0, N1 - T40_N1
+        for k in range(n):
+            x, z, h, r = struct.unpack('<4f', b[12 + 16 * k:28 + 16 * k])
+            recs.append((x + ox, z + oz, h, r))
+        print('  %s: %d from tahoe40' % (fname, n), flush=True)
+    for i, j, ce, cn in windows():
+        if inner(ce, cn):
+            continue
+        p = os.path.join(WORK, 'win_%d_%d' % (i, j), fname)
+        if not os.path.exists(p):
+            continue
+        b = open(p, 'rb').read()
+        n = struct.unpack('<i', b[8:12])[0]
+        ox, oz = (ce - PAD) - E0, N1 - (cn + PAD)
+        for k in range(n):
+            x, z, h, r = struct.unpack('<4f', b[12 + 16 * k:28 + 16 * k])
+            bx, bz = x + ox, z + oz
+            if ce - E0 <= bx < ce - E0 + CORE and N1 - cn <= bz < N1 - cn + CORE:
+                recs.append((bx, bz, h, r))
+    with open(dst, 'wb') as f:
+        f.write(b'VBTREE1\0')
+        f.write(struct.pack('<i', len(recs)))
+        f.write(b''.join(struct.pack('<4f', *r) for r in recs))
+    return len(recs)
+
+
+def merge():
+    os.makedirs(PLACE + '/bake', exist_ok=True)
+    nt = merge_trees('trees.vbtrees', BAKE + '.vbtrees', T40 + '.vbtrees')
+    ns = merge_trees('shrubs.vbtrees', BAKE + '.vbshrubs', T40 + '.vbshrubs')
+    nb = sum(1 for i, j, ce, cn in windows() if baked(i, j))
+    print('merged: %d trees, %d shrubs from %d of %d windows' % (nt, ns, nb, NW * NW), flush=True)
+    rocks = [os.path.join(WORK, 'win_%d_%d' % (i, j), 'rocks.vbrock') for i, j, ce, cn in windows()]
+    rocks = [p for p in rocks if os.path.exists(p) and os.path.getsize(p) > 28]
+    if rocks:
+        r = subprocess.run([os.path.join(TOOLS, 'rock2tiles.exe'), BAKE + '.vbrocks', '0', '0', str(-W / 2), str(-W / 2), str(W),
+                            str(CORE)] + rocks, capture_output=True, text=True)
+        print('rocks: %d windows -> exit %d %s' % (len(rocks), r.returncode,
+                                                   r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ''), flush=True)
+
+
+if __name__ == '__main__':
+    cmd = sys.argv[1] if len(sys.argv) > 1 else 'status'
+    jobs = int(sys.argv[sys.argv.index('--jobs') + 1]) if '--jobs' in sys.argv else 64
+    budget = int(sys.argv[sys.argv.index('--budget') + 1]) if '--budget' in sys.argv else 250
+    if cmd == 'plan':
+        plan()
+    elif cmd == 'status':
+        status()
+    elif cmd == 'run':
+        run(jobs, budget)
+    elif cmd == 'ept':   # Amazon's copy (the default since 2026-10-23); --ahead N windows prepared at once
+        run_ept(int(sys.argv[sys.argv.index('--ahead') + 1]) if '--ahead' in sys.argv else 6,
+                int(sys.argv[sys.argv.index('--fetchers') + 1]) if '--fetchers' in sys.argv else 3,
+                int(sys.argv[sys.argv.index('--bake-jobs') + 1]) if '--bake-jobs' in sys.argv else 2)
+    elif cmd == 'ept-one':   # a test: fetch + convert one window's points, I J
+        i_, j_ = int(sys.argv[2]), int(sys.argv[3])
+        ce_, cn_ = i_ * 1000.0, j_ * 1000.0   # (the window's UTM km, as named)
+        print(ept_prepare(i_, j_, ce_, cn_, ept_resources(), gap_pick() if TAHOE else {}))
+    elif cmd == 'merge':
+        merge()

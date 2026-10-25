@@ -106,6 +106,11 @@ struct DemTiles {
     std::mutex fileMu_;   // the file -- reads only
     float sampleAt(int d, int sx, int sy);   // one level-d sample (locked cache, no window)
     uint64_t levelBase_[kLevels] = {};   // file offset of each level's first tile
+    // VBTILE2 (world/tilepack.h): every record its own packed blob -- packOff_[r] .. packOff_[r + 1] in the file, r
+    // counted level by level as the raw file lays them out (levelFirst_[d] = level d's first record)
+    bool packed_ = false;
+    std::vector<uint64_t> packOff_;
+    uint64_t levelFirst_[kLevels] = {};
     struct Entry {
         std::shared_ptr<const Tile> tile;
         std::list<uint64_t>::iterator lru;

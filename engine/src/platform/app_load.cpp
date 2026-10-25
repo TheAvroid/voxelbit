@@ -593,6 +593,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         std::string cerr;
         std::string cov = opt_.clipDem;
         if (cov.size() > 6 && cov.compare(cov.size() - 6, 6, ".vbdem") == 0) cov.replace(cov.size() - 6, 6, ".vbcov");
+        loadPlace(opt_.clipDem);   // (world/place.h: its snow line, desert, home -- before any ground is built)
         if (clip_.load(opt_.clipDem, cov, &cerr)) {
             v2::loadMark("  clip: DEM + cover read");
             if (!opt_.camGiven) opt_.camX = opt_.camZ = 0.0f;   // the middle of the data
@@ -2585,6 +2586,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 world_.forcedColour_.resize(forcedWas);
             }
         }
+        loadRod();      // the fishing rod and the stone spear (user 2026-10-24) -- see rodTool_
         loadTorch();    // the left hand's torch (user 2026-10-12) -- see torchModels_
         if (!freshEachLaunch()) loadVoxMem();   // the voxel memory, as it was left (see saveVoxMem)
         loadCraftItems();   // ...and the crafting showcase's models, off the tools just loaded
@@ -2609,6 +2611,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         //    the hand in front, the rifle one slot over in the wheel.
         // -- ...AND NOT EVEN THAT (user 2026-10-13, later: "remove the rifle from the players inventory by default"):
         //    the bare arm alone. (A respawn's kit is kitTool's, unchanged.)
+        const bool toolNamed = opt_.tool != 0;   // (--tool N: a test's own hand -- see the rod kit below)
         {
             int bareSlot = -1;
             for (int i = 0; i < held_.count(); ++i)
@@ -2621,6 +2624,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             else if (opt_.tool > 0 && opt_.tool < held_.count()) held_.give(opt_.tool);
         }
         held_.select(opt_.tool);
+        // -- ...AND ON run.bat AND developer.bat, THE FISHING ROD (user 2026-10-24: "on run.bat the player should spawn
+        //    with a rod and nothing else" + "make sure all of this works on developer.bat as well"): the rod in the
+        //    hand, the spear beside it (asked for in the same breath) -- unless a test named its own --tool
+        if (rodKit() && !toolNamed) giveRodKit();
         if (!freshEachLaunch()) loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
         // -- AND *NOW* EVERY MODEL HAS A TABLE. THE EARLIER CALL DOES NOT. --
         //
