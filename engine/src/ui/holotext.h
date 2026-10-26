@@ -110,4 +110,22 @@ inline void holoSetWord(V2Holo &h, const std::string &word, const float3 &mid,
         h.bits[i >> 2][i & 3] = holoPackGlyph(word[size_t(i)]);
 }
 
+// ...A WORD LONGER THAN A SLOT, OVER TWO (2026-10-26, user: "rename the flint and steel in the menu to flint & steel" --
+// thirteen glyphs, a slot twelve): the first kHoloMaxGlyphs in `a`, the rest in `b` straight after them on the same line,
+// the whole centred on `mid` as one word; a word that fits leaves `b` off
+inline void holoSetWord2(V2Holo &a, V2Holo &b, const std::string &word, const float3 &mid, const float3 &right,
+                         const float3 &up, float cellM, const float3 &tint) {
+    if (int(word.size()) <= kHoloMaxGlyphs) {
+        holoSetWord(a, word, mid, right, up, cellM, tint);
+        b = V2Holo{};
+        return;
+    }
+    const std::string w1 = word.substr(0, size_t(kHoloMaxGlyphs)), w2 = word.substr(size_t(kHoloMaxGlyphs));
+    const float all = float(int(word.size()) * kHoloAdvance - (kHoloAdvance - kHoloCols));
+    const float3 left = mid - right * (0.5f * all * cellM);
+    holoSetWord(a, w1, left + right * (0.5f * float(holoWidthCells(w1)) * cellM), right, up, cellM, tint);
+    holoSetWord(b, w2, left + right * ((float(kHoloMaxGlyphs * kHoloAdvance) + 0.5f * float(holoWidthCells(w2))) * cellM), right,
+                up, cellM, tint);
+}
+
 }  // namespace v2

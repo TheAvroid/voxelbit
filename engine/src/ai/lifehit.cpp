@@ -233,9 +233,12 @@ auto LifeHits::strike(const World &w, int slot, const LifeKind &kind, bool oneBl
     // shortest time will take 3 shots to kill. make little one shot kill life ... then the middle value as well for 2
     // shots"): an arrow with a worth kills in that many -- 3, 2 or 1 by the draw -- and anything the bunny's size, or
     // frail, in one whatever the draw
+    // ...THREE FOR THE BIGGER LIFE, WHATEVER THE DRAW (user 2026-10-26: "currently the bow one shots life. make the bow take
+    // 3 shots to kill the bigger life. keep the smaller life one shot still"): kBigArrowHits; the little still one
+    constexpr int kBigArrowHits = 3;
     const bool little = kind.frail || r <= smallR;
     const int need = certain ? roundsToKill(kind.name)
-                     : (arrow && arrowShots > 0)    ? (little ? 1 : arrowShots)
+                     : (arrow && arrowShots > 0)    ? (little ? 1 : kBigArrowHits)
                      : (arrow && kind.arrows > 0)   ? kind.arrows
                      : (oneBlow && !arrow && kind.axe > 0) ? kind.axe
                      : kind.tough > 0 ? (oneBlow ? (kind.tough + 1) / 2 : kind.tough)

@@ -613,6 +613,24 @@
     std::vector<int> compassModels_;
     std::vector<std::pair<float, float>> compassRed_;
     mutable int compassAt_ = 0;
+    // THE FLINT AND STEEL (user 2026-10-26: "load in flint and steel into the game along with the animations" -- "when the
+    // user holds right click, the flint and steel should play through its animations"): flint_steel.vox's frames, each a
+    // held model (flintFrames_, flintSteelFrames); while the right button is held with it in hand (flintStriking_, read
+    // with the rod's buttons) heldDrawModel steps through them from flintStrikeAtMs_, kFlintFrameMs a frame, round and
+    // round; let go, the first. Its orange spark wears the sparks' own material (campfireFlameIsSpark)
+    int flintTool_ = -1;
+    std::vector<int> flintFrames_;
+    bool flintStriking_ = false;
+    double flintStrikeAtMs_ = 0.0;
+    static constexpr double kFlintFrameMs = 1000.0 / 24.0;   // 24 fps (user 2026-10-26: "play the flint and steel at 24 fps")
+    // ...ITS MOVING PIECES, frame by frame (flintSteelFrames' `parts`), the frame on show (heldDrawModel) and the one
+    // before -- a change between them hands the tracer each piece's box and step (Tracer::setHeldPart, user 2026-10-26:
+    // "apply motion vectors to prevent ghosting when the flint and steel is animating")
+    std::vector<std::array<float, 14>> flintParts_;
+    mutable int flintShown_ = -1;
+    int flintPrevShown_ = -1;
+    // ...and its SPARK per frame: the orange voxel's middle in object space (voxels: x, height, depth), w 1 when it is out
+    std::vector<std::array<float, 4>> flintSparkAt_;
     float rodCrank_ = 0.0f;
     double rodCrankAtMs_ = -1e9;
     // ...AND THE OTHER WAY ON THE CAST (user 2026-10-25: "when the player ... lets go to launch the string, have the reel
@@ -739,6 +757,7 @@
     // ...and the one in your hand lights the way the torch does (user 2026-10-15: "glowing in the hand")
     static constexpr float kCampHeldLightGain = 0.5f;
     void publishHeldCampfireLight(const HeldXform &hx, bool drawn);
+    void publishHeldFlintLight(const HeldXform &hx, bool drawn);   // the flint and steel's spark, a bulb (ui/app_room.cpp)
     // THE LIFE'S EYES AT NIGHT (see kNightEyeSlots): a glowing cube each, green (behaviourMtl(4), an emitter) or the
     // wolves' red (the ember's); hidden by day
     int nightEyeModel_[2] = {-1, -1};   // green, red
@@ -846,6 +865,7 @@
     bool xWheeled_ = false;   // the wheel turned while X was down (X + the wheel: the day's speed -- not a tap)
     void openShowcase(bool inventory);   // X / E: open it in that mode, switch to it, or put it away
     void refreshInv();
+    bool carriedItem(int c) const;   // the inventory holds kCraftables[c] (its tool carried, a stack with something on it)
     void cycleHandInRow(int d);   // the wheel in the hand: round the inventory row the held item is on
     void invTake();
     void showcaseHand();   // the pencil over the crafting, the bare arm over the inventory

@@ -662,6 +662,19 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // run.bat. leave player.bat alone"): every build but the players'.
     // ...AND OFF THE KEY (user 2026-10-24: "remove the current \ keybind"): kept behind `false &&`, as the toggles
     // below are. [\] is unbound again.
+    // [\] THE OLD WATER AND THE NEW (user 2026-10-26: "make the water 25% more transparent. then let me toggle between the
+    // old water and the new water with \"): Tracer::waterClear 0.75 (the new, a quarter clearer) or 1 (the old). A
+    // developer's key (not the players' build), off the controls list
+    // ...OFF THE KEY (user 2026-10-26: "remove the clear water and keep it on old as default then take it off of \"):
+    // behind `false &&` as the others are; [\] is unbound again
+    if (false && e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+        tracer_.waterClear = tracer_.waterClear < 0.9f ? 1.0f : Tracer::kWaterClearNew;
+        parrotNote_ = tracer_.waterClear < 0.9f ? "water: new (clearer)" : "water: old";
+        parrotNoteAtMs_ = simMs_;
+        std::printf("v2: water clarity %.2f\n", double(tracer_.waterClear));
+        std::fflush(stdout);
+        return true;
+    }
     if (false && e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         resetToFirstBoot();
         return true;

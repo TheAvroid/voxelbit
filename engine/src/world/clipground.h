@@ -314,6 +314,7 @@ struct ClipGround {
     // no snow, the desert's groups) whose plants are Kualoa's (TreeStream::oasisAt)
     static constexpr int kOasisEvt = 9901;
     bool desertAt(double x, double z) const;   // ...at world x, z (its 30 m square)
+    bool beachAt(double wx, double wz) const;  // cover class 9 there (world m) -- the life's sand
    private:
     bool builtWaterGone(double x, double z, float hM) const {
         return builtAt(x, z) && !(bed_.levelM > -1.0e8f && std::fabs(hM - bed_.levelM) < 2.0f);

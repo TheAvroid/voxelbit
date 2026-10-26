@@ -5823,7 +5823,10 @@ class Bunnies {
                       //  lizard" -- v1.5's desert set: the camel, the cobra, the scorpion and the banded gecko; its desert
                       //  mouse is the mouse above, which takes the sand too. They live in the 60 km block's sagebrush --
                       //  ForestApp::lifeWood hands out kWoodDesert there -- and nowhere else: see siteWoods)
-                      kMarchCamel, kMarchCobra, kMarchScorpion, kMarchGecko});
+                      kMarchCamel, kMarchCobra, kMarchScorpion, kMarchGecko,
+                      // (+ user 2026-10-26: "get life off of the beaches and put crabs" -- the tropics' ghost crab, on the
+                      //  beach class and nowhere else: see blocked and siteWoods)
+                      kMarchCrab});
         // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
         // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
         streamRabbits_ = true;
@@ -5838,6 +5841,7 @@ class Bunnies {
     uint8_t siteWoods(int k) const {
         // (a desert-only kind stays in the desert: the pine is every OTHER kind's wood in the streamed world)
         if (onlyKinds_.empty() || marchSiteWoods(k) == kWoodDesert) return marchSiteWoods(k);
+        if (k == kMarchCrab) return kWoodAll;   // (the beach keeps it -- the east's sea beaches lie in the desert's wood)
         return uint8_t(marchSiteWoods(k) | kWoodPine);
     }
     float clock_ = 0.0f;

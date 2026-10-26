@@ -451,6 +451,31 @@ void ForestApp::onGuiRender(Gui *pGui) {
             // but anything other than 1.000 no longer matches the grid the
             // world is built on.
             hw.slider("  size", held_.pose().scale, 0.25f, 2.0f, false, "%.3f");
+            // FLIP IT ACROSS ITS OWN X, Y OR Z (user 2026-10-26: "in the k settings. let me flip the obejct across the x, y,
+            // and z axies" -- was "flip over" / "turn round" on the roll and the yaw): half a turn about the model's own
+            // axis -- the .vox file's x (width), y (depth), z (height) -- composed onto the pose and read back as the
+            // three sliders. The pose is R = Rx(pitch) Ry(yaw) Rz(roll) (HeldItem's), its columns the file's axes; a half
+            // turn about one keeps that column and negates the other two, and yaw = asin(R02), pitch = atan2(-R12, R22),
+            // roll = atan2(-R01, R00) give the angles back (yaw inside +-90 degrees: the same turn)
+            {
+                auto flip = [&](int axis) {
+                    HeldPose &p = held_.pose();
+                    const float cy = cosf(p.yaw), sy = sinf(p.yaw), cp = cosf(p.pitch), sp = sinf(p.pitch);
+                    const float cr = cosf(p.roll), sr = sinf(p.roll);
+                    Vec3 ax(cr * cy, sr * cp + cr * sy * sp, sr * sp - cr * sy * cp);
+                    Vec3 ay(-sr * cy, cr * cp - sr * sy * sp, cr * sp + sr * sy * cp);
+                    Vec3 az(sy, -cy * sp, cy * cp);
+                    if (axis != 0) ax = ax * -1.0f;
+                    if (axis != 1) ay = ay * -1.0f;
+                    if (axis != 2) az = az * -1.0f;
+                    p.yaw = asinf(std::max(-1.0f, std::min(1.0f, az.x)));
+                    p.pitch = atan2f(-az.y, az.z);
+                    p.roll = atan2f(-ay.x, ax.x);
+                };
+                if (hw.button("flip x")) flip(0);
+                if (hw.button("flip y")) flip(1);
+                if (hw.button("flip z")) flip(2);
+            }
             // ---- WHERE THE ARROW SITS ON THE STRING ------------------
             //
             // IN WHOLE VOXELS -- the arrow is voxels stamped into the bow's

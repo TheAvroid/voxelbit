@@ -54,7 +54,8 @@ cbuffer gClipCB
                             // still line (m), z the depth a wave comes to full height at (m), w the camera's march steps
     float4 gClip10;         // ...xy the local frame's WORLD origin (x, z) -- the waves stay put when the frame re-bases
     float4 gClip11;         // THE OLD 40 km EDGE, GLOWING ON THE GROUND (the minimap's blue square, in the world): x the
-                            // square's half side (world m, 0: off), y the line's half width (m), z its brightness (nits)
+                            // square's half side (world m, 0: off), y the line's half width (m), z its brightness (nits),
+                            // w the old 60 km map's half side, a second line (0: none)
 };
 
 static const int kClipN = 2048;

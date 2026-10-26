@@ -438,7 +438,15 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // the old zero left out. See V6Params::heldPrev0.
     if (inst.kind == KIND_HELD && gParams.heldPrevValid != 0)
     {
-        const float3 op = mul(q.CommittedWorldToObject3x4(), float4(h.p, 1.0f));
+        float3 op = mul(q.CommittedWorldToObject3x4(), float4(h.p, 1.0f));
+        // (a piece that moved inside the model since last frame -- see V6Params::heldPartLo: back by its step first)
+        [unroll] for (int pk = 0; pk < 2; ++pk)
+            if (gParams.heldPartLo[pk].w > 0.5f && all(op >= gParams.heldPartLo[pk].xyz - 0.01f) &&
+                all(op <= gParams.heldPartHi[pk].xyz + 0.01f))
+            {
+                op -= gParams.heldPartD[pk].xyz;
+                break;
+            }
         const float3 was = float3(dot(gParams.heldPrev0, float4(op, 1.0f)),
                                   dot(gParams.heldPrev1, float4(op, 1.0f)),
                                   dot(gParams.heldPrev2, float4(op, 1.0f)));

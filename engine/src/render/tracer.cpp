@@ -463,6 +463,11 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.heldOn = (heldShown_ || offHandOn || (world_ && world_->uiShown())) ? 1 : 0;    p.heldPrev0 = float4(heldPrev_[0], heldPrev_[1], heldPrev_[2], heldPrev_[9]);
     p.heldPrev1 = float4(heldPrev_[3], heldPrev_[4], heldPrev_[5], heldPrev_[10]);
     p.heldPrev2 = float4(heldPrev_[6], heldPrev_[7], heldPrev_[8], heldPrev_[11]);
+    for (int k = 0; k < 2; ++k) {   // (the held model's moving pieces -- setHeldPart)
+        p.heldPartLo[k] = float4(heldPartLo_[k][0], heldPartLo_[k][1], heldPartLo_[k][2], heldPartOn_[k] ? 1.0f : 0.0f);
+        p.heldPartHi[k] = float4(heldPartHi_[k][0], heldPartHi_[k][1], heldPartHi_[k][2], 0.0f);
+        p.heldPartD[k] = float4(heldPartD_[k][0], heldPartD_[k][1], heldPartD_[k][2], 0.0f);
+    }
     p.sky = world_->sky.gpu();
     // The atmosphere's two borrowed words, patched in per frame rather than
     // baked by the Perez fit. Neither is a function of the sun, so making
@@ -514,7 +519,8 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.giStrength = cfg.giStrength;
     p.blueNoise = blueNoise ? 1 : 0;
     p.skyTime = skyTime;
-    p.skyPad1 = p.skyPad2 = 0.0f;   // (skyPad0 is heldOn now -- set with heldPrevValid above)
+    p.waterClear = waterClear;   // (skyPad1 was -- see V6Params::waterClear)
+    p.skyPad2 = 0.0f;   // (skyPad0 is heldOn now -- set with heldPrevValid above)
     // THE BUILD HOLOGRAM -- see setBuildHolo
     p.buildRow0 = float4(buildRows_[0], buildRows_[1], buildRows_[2], buildRows_[3]);
     p.buildRow1 = float4(buildRows_[4], buildRows_[5], buildRows_[6], buildRows_[7]);

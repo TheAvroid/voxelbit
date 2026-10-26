@@ -918,6 +918,11 @@ void main(uint3 tid: SV_DispatchThreadID)
             // dimmer than any surface, and scaled by the sun because a lake at
             // night does not glow.
             waterMediumAt(o.x, waterSigma, waterScat);
+            // ...A QUARTER CLEARER (user 2026-10-26: "make the water 25% more transparent. then let me toggle between the old
+            // water and the new water with \"): V6Params::waterClear scales the absorption and the in-scatter alike -- the
+            // same colour, seen a third further; 1 is the old water
+            waterSigma *= gParams.waterClear;
+            waterScat *= gParams.waterClear;
             // THE WATER AS IT IS, before the view's tint thickens it below -- the SUN reaches the bed (and the seaweed on
             // it) through this, not through the tint (user 2026-10-14: "I cant even see the seaweed underwater": lit
             // through the thickened water and then seen through it, seaweed 5 m down kept ~2% of its colour)
@@ -1384,14 +1389,22 @@ void main(uint3 tid: SV_DispatchThreadID)
         // THE OLD 40 km EDGE, A GLOWING BLUE LINE ON THE GROUND (user 2026-10-24: "put the blue lines in the actual world
         // and on the map" -> "just do the glowing ground line"): the minimap's blue square, where it is in the world --
         // light added over the surface, a soft core and a wider glow, the minimap's own blue
+        // ...AND THE OLD 60 km EDGE BESIDE IT (user 2026-10-26: "create another blue line for 60km"): gClip11.w, the same
+        // line round the 60 km map's square (0: none)
         if (gClip11.x > 0.0f && emissiveHere)
         {
             const float2 pw = h.p.xz + gClip10.xy;
-            const float half = gClip11.x, wl = gClip11.y;
+            const float wl = gClip11.y;
             const float2 a = abs(pw);
             float d = 1e30f;
-            if (a.y <= half + wl) d = min(d, abs(a.x - half));
-            if (a.x <= half + wl) d = min(d, abs(a.y - half));
+            [unroll] for (int e2 = 0; e2 < 2; ++e2)
+            {
+                const float half = e2 == 0 ? gClip11.x : gClip11.w;
+                if (half <= 0.0f)
+                    continue;
+                if (a.y <= half + wl) d = min(d, abs(a.x - half));
+                if (a.x <= half + wl) d = min(d, abs(a.y - half));
+            }
             if (d < 4.0f * wl)
             {
                 const float core = saturate(1.0f - d / wl), glow = saturate(1.0f - d / (4.0f * wl));

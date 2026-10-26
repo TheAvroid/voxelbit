@@ -906,6 +906,14 @@ bool ForestApp::processInput(float dt) {
         const bool rodSel = rodTool_ >= 0 && held_.ready() && held_.carrying() && held_.selected() == rodTool_;
         rodCastBtn_ = rodSel && handFree && lmb;
         rodReelBtn_ = rodSel && rmbHeld;
+        // THE FLINT AND STEEL STRIKES while the right button is held (user 2026-10-26) -- see flintFrames_
+        {
+            static const bool kFlintTest = std::getenv("V2_FLINT_TEST") != nullptr;   // a TEST knob: struck from the start
+            const bool strike = flintTool_ >= 0 && held_.ready() && held_.carrying() && held_.selected() == flintTool_ &&
+                                (rmbHeld || kFlintTest);
+            if (strike && !flintStriking_) flintStrikeAtMs_ = simMs_;
+            flintStriking_ = strike;
+        }
         // V2_ROD_TEST=1: a TEST knob -- the buttons scripted from the first frame the rod is in hand: the cast held
         // 10-11.3 s (a full draw) and let go, the reel held 16-30 s, then the spear taken up at 32 s and
         // cocked 33-33.4 s and thrown -- so a headless run casts, reels and throws exactly as the mouse would

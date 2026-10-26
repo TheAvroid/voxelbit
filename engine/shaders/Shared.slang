@@ -1119,7 +1119,10 @@ struct V6Params
     // 1 while a tool is drawn in the hand. 0 = the camera skips its held-tool trace
     // (2026-10-11 GPU Trace: -0.26 ms with empty hands). TOOK skyPad0: same row, same size.
     int heldOn;
-    float skyPad1, skyPad2;
+    // THE WATER'S CLARITY (2026-10-26): its absorption and in-scatter scaled by this -- 0.5625 the clearer water, 1 the old,
+    // [\] between them (ForestApp, Tracer::waterClear). TOOK skyPad1: same row, same size.
+    float waterClear;
+    float skyPad2;
 
     // -----------------------------------------------------------------------
     // WHERE THE TOOL WAS, as its own object-to-world of the PREVIOUS frame --
@@ -1153,6 +1156,14 @@ struct V6Params
     // the tracer then writes the zero it always used to.
     // -----------------------------------------------------------------------
     float4 heldPrev0, heldPrev1, heldPrev2;
+    // -- ...AND A PIECE THAT MOVED INSIDE IT (2026-10-26, user: "apply motion vectors to prevent ghosting when the flint
+    //    and steel is animating") -------------------------------------------------------------------------------------
+    // A tool drawn as a run of frame models -- the flint and steel's strike -- moves a PIECE between frames while the
+    // transform holds still: a pose swap, which heldPrev cannot see, so the striker's old place blended under its new.
+    // Up to two pieces, in the held model's OBJECT space (voxels; x, the height, the depth): the box the piece fills
+    // THIS frame (lo.xyz, w = 1 when in use; hi.xyz) and how far it moved since the last (d.xyz). A held hit inside one
+    // is taken back by d before heldPrev. Zero w on every frame the shown model did not change.
+    float4 heldPartLo[2], heldPartHi[2], heldPartD[2];
 
     // -----------------------------------------------------------------------
     // THE WATER, AND THE CLOCK IT MOVES ON.
@@ -1506,7 +1517,8 @@ static_assert(sizeof(V2Holo) == 112, "V2Holo must fill whole 16-byte rows");
 // + 16: the simulated lake's square, waterSim (2026-10-06).
 // + 64: water v3's three grid levels and the ocean (2026-10-06).
 // + 48: the falling snow's snowInfo, snowOffset and snowVel (2026-10-19).
-static_assert(sizeof(V6Params) == 704 + 64 + 112 + 48 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
+// + 96: the held model's two moving pieces, heldPartLo/Hi/D (2026-10-26).
+static_assert(sizeof(V6Params) == 704 + 64 + 112 + 48 + 96 + kEmitSlots * 16 + kBulbSlots * 16 + kHoloSlots * 112,
               "V6Params must fill whole 16-byte rows");
 static_assert(sizeof(V6DdgiConsts) == 112, "V6DdgiConsts must fill whole 16-byte rows");
 } // namespace v2

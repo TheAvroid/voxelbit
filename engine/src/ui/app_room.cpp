@@ -7,6 +7,7 @@
 // move, 2026-10-04). Declarations, comments and default arguments stayed in
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
+#include <map>
 #include "platform/app_unit.h"
 #include "world/plantgen.h"   // the crops -- generateWheat
 #include <filesystem>         // reloadStoneTools: the .vox files' times
@@ -26,6 +27,7 @@ auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
         // THE ARROW CARRIES A COUNT TOO -- baked 2026-09-20 off the [K]
         // card, the same way every other row here was.
         {"arrow", {0.0110f, 0.211f, 0.400f, 0.000f}},
+        {"feather", {0.0110f, 0.100f, 0.385f, 0.000f, 0.000f}},   // the user's bake off the [K] card (2026-10-26)
         // THE TWO FRUIT, OFF THE [K] CARD, and one line serves both for the
         // same reason one HeldPose does: they are the same shape at the
         // same scale, so a badge placed against one is placed against the
@@ -2015,7 +2017,8 @@ void ForestApp::giveRodKit() {
         if (food >= 0) held_.give(food);
     // ...and the Esc menu's things (user 2026-10-25: "put the feather, pencil, hammer, clippers, and compass in the
     // inventory") -- the pencil the second one, not featherTool_ (the crafting menu's hand)
-    for (const char *kit : {"feather", "pencil", "hammer", "clippers", "compass"})
+    // ...and the flint and steel (user 2026-10-26)
+    for (const char *kit : {"feather", "pencil", "hammer", "clippers", "compass", "flint and steel"})
         for (int i = 0; i < held_.count(); ++i)
             if (i != featherTool_ && std::string(held_.tool(i).name) == kit) held_.give(i);
     if (spearTool_ >= 0) held_.give(spearTool_);
@@ -2026,6 +2029,7 @@ void ForestApp::giveRodKit() {
 
 int ForestApp::heldDrawModel(const float *xf) const {
     const int m = held_.model();
+    flintShown_ = -1;   // (the flint and steel's frame on show, -1 none -- its pieces' motion, app_frame)
     if (rodPole_ >= 0 && rodTool_ >= 0 && held_.ready() && held_.drawnTool() == rodTool_ && m >= 0)
         return rodPoleFrames_.empty() ? rodPole_ : rodPoleFrames_[size_t(rodCrank_) % rodPoleFrames_.size()];
     // THE COMPASS, ITS RED END NORTH (see compassModels_): the file's x is the instance's first column and its y the
@@ -2044,6 +2048,12 @@ int ForestApp::heldDrawModel(const float *xf) const {
             if (const float f = facing(k); f > bestF) best = k, bestF = f;
         compassAt_ = best;
         return compassModels_[size_t(best)];
+    }
+    // THE FLINT AND STEEL (see flintFrames_): at rest its first frame; the right button held, the strike round and round
+    if (flintTool_ >= 0 && !flintFrames_.empty() && held_.ready() && held_.drawnTool() == flintTool_ && m >= 0) {
+        const int f = !flintStriking_ ? 0 : int(std::max(0.0, simMs_ - flintStrikeAtMs_) / kFlintFrameMs) % int(flintFrames_.size());
+        flintShown_ = f;
+        return flintFrames_[size_t(f)];
     }
     return m;
 }
@@ -2906,6 +2916,106 @@ bool campfireFrames(std::vector<VoxModel> *out) {
         for (const VoxScene::Piece *pc : still) put(pc);
         put(fr);
         out->push_back(std::move(mo));
+    }
+    return true;
+}
+
+// THE FLINT AND STEEL'S STRIKE (user 2026-10-26: "load in flint and steel into the game along with the animations"):
+// game/assets/technology/flint_steel.vox is keyframed -- the striker swept across over frames 0-5, the spark's shape an
+// empty model at 0 and the orange voxel from 1, flying off -- so each frame is composed at its own keys (voxWantFrame,
+// and voxShapeByFrame for the spark's swap), every one in ONE box (the union of all frames: the hand's pose holds still)
+// ...AND WHERE ITS MOVING PIECES ARE, frame by frame (`parts`, the hand's motion vectors -- V6Params::heldPartLo): per
+// frame, up to two pieces whose place changes (the striker, the spark) as 7 floats each -- the box they fill in the HELD
+// MODEL'S OBJECT SPACE (voxels: the model's x, its height, its depth -- toWorldWhole), lo then hi, and 1 if it is there
+bool flintSteelFrames(std::vector<VoxModel> *out, bool turned = true, std::vector<std::array<float, 14>> *parts = nullptr) {
+    out->clear();
+    const std::string path = v2::asset("game/assets/technology/flint_steel.vox");
+    struct Vx { long long x, y, z; uint8_t c; };
+    std::vector<std::vector<Vx>> frames;
+    struct Box { long long lo[3], hi[3]; };
+    std::vector<std::map<int, Box>> shapeBox;   // per frame: each shape's voxels' box (file space)
+    std::array<std::array<uint8_t, 4>, 255> pal{};
+    long long lo[3] = {1LL << 40, 1LL << 40, 1LL << 40}, hi[3] = {-(1LL << 40), -(1LL << 40), -(1LL << 40)};
+    const int wasFrame = voxWantFrame();
+    const bool wasByFrame = voxShapeByFrame();
+    voxShapeByFrame() = true;
+    voxMaxFrame() = 0;
+    int last = 0;
+    for (int f = 0; f <= last && f < 64; ++f) {
+        voxWantFrame() = f;
+        std::vector<uint8_t> raw;
+        VoxScene sc;
+        std::string err;
+        if (!voxLoadScene(path, &raw, &sc, &err) || sc.pieces.empty()) break;
+        if (f == 0) last = voxMaxFrame(), pal = sc.pal;
+        std::vector<Vx> vs;
+        std::map<int, Box> boxes;
+        for (const VoxScene::Piece &pc : sc.pieces)
+            for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+                const Vx v{pc.ox + pc.voxels[q], pc.oy + pc.voxels[q + 1], pc.oz + pc.voxels[q + 2], pc.voxels[q + 3]};
+                vs.push_back(v);
+                auto it = boxes.find(pc.shape);
+                if (it == boxes.end()) boxes[pc.shape] = Box{{v.x, v.y, v.z}, {v.x, v.y, v.z}};
+                else {
+                    Box &b = it->second;
+                    b.lo[0] = std::min(b.lo[0], v.x), b.lo[1] = std::min(b.lo[1], v.y), b.lo[2] = std::min(b.lo[2], v.z);
+                    b.hi[0] = std::max(b.hi[0], v.x), b.hi[1] = std::max(b.hi[1], v.y), b.hi[2] = std::max(b.hi[2], v.z);
+                }
+                lo[0] = std::min(lo[0], v.x), lo[1] = std::min(lo[1], v.y), lo[2] = std::min(lo[2], v.z);
+                hi[0] = std::max(hi[0], v.x), hi[1] = std::max(hi[1], v.y), hi[2] = std::max(hi[2], v.z);
+            }
+        frames.push_back(std::move(vs));
+        shapeBox.push_back(std::move(boxes));
+    }
+    voxWantFrame() = wasFrame;
+    voxShapeByFrame() = wasByFrame;
+    if (frames.empty() || hi[0] < lo[0]) return false;
+    for (const std::vector<Vx> &vs : frames) {
+        VoxModel mo;
+        mo.sx = int(hi[0] - lo[0] + 1), mo.sy = int(hi[1] - lo[1] + 1), mo.sz = int(hi[2] - lo[2] + 1);
+        mo.pal = pal;
+        mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
+        // TURNED HALF ROUND, FOR THE HAND (user 2026-10-26: "flip the flint steel so that the iron peice is on the other
+        // side facing the player"): x and z reversed, nothing mirrored -- the file's z is its UP, so this is also upside
+        // down, which the hand's pose (the user's bake on this model) answers; the showcase reads it unturned
+        for (const Vx &v : vs)
+            mo.m[size_t((turned ? hi[0] - v.x : v.x - lo[0]) + (v.y - lo[1]) * mo.sx +
+                        (turned ? hi[2] - v.z : v.z - lo[2]) * mo.sx * mo.sy)] = v.c;
+        out->push_back(std::move(mo));
+    }
+    if (parts) {
+        // the shapes that move: any whose box is not the same on every frame (or that is missing from one)
+        std::vector<int> moving;
+        std::map<int, int> seen;
+        for (const auto &fb : shapeBox)
+            for (const auto &kv : fb) seen[kv.first]++;
+        for (const auto &kv : seen) {
+            bool moves = kv.second != int(shapeBox.size());
+            const Box *first = nullptr;
+            for (const auto &fb : shapeBox) {
+                const auto it = fb.find(kv.first);
+                if (it == fb.end()) continue;
+                if (!first) first = &it->second;
+                else
+                    for (int a = 0; a < 3; ++a) moves = moves || it->second.lo[a] != first->lo[a] || it->second.hi[a] != first->hi[a];
+            }
+            if (moves && moving.size() < 2) moving.push_back(kv.first);
+        }
+        parts->assign(shapeBox.size(), std::array<float, 14>{});
+        for (size_t f = 0; f < shapeBox.size(); ++f)
+            for (size_t k = 0; k < moving.size(); ++k) {
+                const auto it = shapeBox[f].find(moving[k]);
+                if (it == shapeBox[f].end()) continue;
+                const Box &b = it->second;
+                // the model's own cells (turned as above), then object space: x, height (file z), depth (file y)
+                const long long mx0 = turned ? hi[0] - b.hi[0] : b.lo[0] - lo[0], mx1 = turned ? hi[0] - b.lo[0] : b.hi[0] - lo[0];
+                const long long my0 = b.lo[1] - lo[1], my1 = b.hi[1] - lo[1];
+                const long long mz0 = turned ? hi[2] - b.hi[2] : b.lo[2] - lo[2], mz1 = turned ? hi[2] - b.lo[2] : b.hi[2] - lo[2];
+                float *o = (*parts)[f].data() + k * 7;
+                o[0] = float(mx0), o[1] = float(mz0), o[2] = float(my0);
+                o[3] = float(mx1 + 1), o[4] = float(mz1 + 1), o[5] = float(my1 + 1);
+                o[6] = 1.0f;
+            }
     }
     return true;
 }
@@ -3818,6 +3928,26 @@ void ForestApp::publishHeldCampfireLight(const HeldXform &hx, bool drawn) {
     }
 }
 
+// THE FLINT AND STEEL'S SPARK LIGHTS, as the torch's flame does (user 2026-10-26: "the spark voxel on the flint and steel
+// isnt emitting light like the torch voxels"): the spark material only draws the voxel bright -- the light is a bulb, at
+// the spark's own voxel on each strike frame it is out (flintSparkAt_), the torch's strength
+void ForestApp::publishHeldFlintLight(const HeldXform &hx, bool drawn) {
+    if (!drawn || flintShown_ < 0 || flintShown_ >= int(flintSparkAt_.size()) || flintSparkAt_[size_t(flintShown_)][3] < 0.5f)
+        return;
+    const std::array<float, 4> &sp = flintSparkAt_[size_t(flintShown_)];
+    const Vec3 col[3] = {Vec3(hx.m[0], hx.m[3], hx.m[6]), Vec3(hx.m[1], hx.m[4], hx.m[7]), Vec3(hx.m[2], hx.m[5], hx.m[8])};
+    const Vec3 at = Vec3(hx.tx, hx.ty, hx.tz) + col[0] * sp[0] + col[1] * sp[1] + col[2] * sp[2];
+    if (tracer_.bulbs.size() >= size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - 1);
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    tracer_.bulbs.push_back(at);
+    tracer_.bulbGain.push_back(kSparkLightGain);
+    if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // the wood: the list is all fire, so the ember's colour (publishSparkLights)
+        tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
+        tracer_.bulbRadius = 0.05f;
+        tracer_.bulbPos = tracer_.bulbs.front();
+    }
+}
+
 // THE PLACED CAMPFIRES' LIGHT, after the embers' (app_frame: publishSparkLights): one bulb a fire, the nearest first,
 // just over the top of its flame -- inside the flame the shadow ray would stop on the flame's own voxels. They come
 // before the embers when the list is full: a fire is lit for minutes, an ember for a moment.
@@ -3907,6 +4037,9 @@ static const Craftable kCraftables[] = {
     {"hammer", "hammer", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
     {"clippers", "clippers", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
     {"compass", "compass", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
+    // THE FLINT AND STEEL (user 2026-10-26: "place it in the players inventory and let me select it to put in my hand") --
+    // carried, not made; the right button strikes it (flintFrames_)
+    {"flint and steel", "flint & steel", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},   // (13 glyphs: over two slots, holoSetWord2)
 };
 static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
 
@@ -3929,6 +4062,34 @@ static bool craftShowVox(const Craftable &c, const std::string &path, VoxModel *
         return true;
     }
     if (std::string(c.tool) == "campfire") return campfireVox(vm);   // (its log base and the first flame, not all ten frames)
+    // the flint and steel at rest: its strike's first frame, the file's own way up (user 2026-10-26: "the flint and steel
+    // is upside down in the inventory" -- the hand's frames are turned, see flintSteelFrames) and cut to ITS voxels -- the
+    // frames' box holds the spark's whole flight, and the showcase spun and flew it round that box's middle, off to one
+    // side ("when grabbing the flint and steel from the inventory ... the center of gravity is off. it wobbles")
+    if (n == "flint and steel") {
+        std::vector<VoxModel> ff;
+        if (!flintSteelFrames(&ff, /*turned=*/false) || ff.empty()) return false;
+        const VoxModel &f0 = ff[0];
+        int lo[3] = {f0.sx, f0.sy, f0.sz}, hi[3] = {-1, -1, -1};
+        for (int z = 0; z < f0.sz; ++z)
+            for (int y = 0; y < f0.sy; ++y)
+                for (int x = 0; x < f0.sx; ++x)
+                    if (f0.at(x, y, z)) {
+                        lo[0] = std::min(lo[0], x), lo[1] = std::min(lo[1], y), lo[2] = std::min(lo[2], z);
+                        hi[0] = std::max(hi[0], x), hi[1] = std::max(hi[1], y), hi[2] = std::max(hi[2], z);
+                    }
+        if (hi[0] < 0) return false;
+        VoxModel cut;
+        cut.sx = hi[0] - lo[0] + 1, cut.sy = hi[1] - lo[1] + 1, cut.sz = hi[2] - lo[2] + 1;
+        cut.pal = f0.pal;
+        cut.m.assign(size_t(cut.sx) * size_t(cut.sy) * size_t(cut.sz), 0);
+        for (int z = 0; z < cut.sz; ++z)
+            for (int y = 0; y < cut.sy; ++y)
+                for (int x = 0; x < cut.sx; ++x)
+                    cut.m[size_t(x + y * cut.sx + z * cut.sx * cut.sy)] = f0.at(x + lo[0], y + lo[1], z + lo[2]);
+        *vm = std::move(cut);
+        return true;
+    }
     // THE BREAD LIES ON ITS BELLY (user 2026-10-17: "rotate the bread 90 degrees in the e menu so that it lays flat on its
     // belly with the 3 wide"): the loaf is drawn standing on its side (11 long, 4 deep, 5 tall -- its flat sides the 3
     // rows between the rounded corners), so on the showcase it is turned a quarter about its length: 4 tall, a flat side
@@ -3946,6 +4107,9 @@ static bool craftShowVox(const Craftable &c, const std::string &path, VoxModel *
     return true;
 }
 static bool gCraftBowIsBase = false;   // set by a load that ran this code; a running game's boot did not (tickCraft)
+static std::vector<int> gCraftCompassModels;      // the showcase's compass needles (loadCraftItems), -1 one that would not box
+static std::vector<uint8_t> gCraftCompassSeq;     // ...and the order they swing in, the Esc menu's
+static constexpr double kCraftCompassFps = 10.0;  // (World's kCompassFps -- the Esc menu's pace)
 static bool gCraftBowTabled = false;
 
 void ForestApp::loadCraftItems() {
@@ -3966,6 +4130,26 @@ void ForestApp::loadCraftItems() {
         n += s.model >= 0;
     }
     gCraftBowIsBase = true;
+    // THE COMPASS'S NEEDLE SWINGS ON THE SHOWCASE, AS ON THE ESC MENU (user 2026-10-26: "make the compass item work while
+    // its in the inventory or crafting menu. just like it does on the esc menu"): every needle frame a model of its own,
+    // played in the file's order at the menu's pace (World::publishButtons, kCompassFps) -- one boxed as the item is
+    gCraftCompassModels.clear(), gCraftCompassSeq.clear();
+    for (int c = 0; c < kCraftableN; ++c) {
+        const CraftShow &s = craftShow_[size_t(c)];
+        if (std::string(kCraftables[c].tool) != "compass" || s.model < 0) continue;
+        std::vector<VoxModel> cm;
+        std::vector<uint8_t> seq;
+        float pivot[3] = {};
+        std::string err;
+        if (!compassVoxModels(&cm, &seq, pivot, &err)) break;
+        for (size_t k = 0; k < cm.size(); ++k) {
+            int sx = 0, sy = 0, sz = 0;
+            const int m = world_.addFlyerModel(cm[k], "craft compass " + std::to_string(k), &sx, &sy, &sz, false, 0);
+            gCraftCompassModels.push_back(m >= 0 && sx == s.sx && sy == s.sy && sz == s.sz ? m : -1);
+        }
+        gCraftCompassSeq = seq;
+        std::printf("  craft    the compass swings on the showcase: %zu needles, %zu frames\n", cm.size(), seq.size());
+    }
     std::printf("  craft    %d of %d items on show\n", n, kCraftableN);
 }
 
@@ -4035,21 +4219,45 @@ static int &craftRowPick(int row) { return gCraftRowPick[std::clamp(row - kCraft
 // amout of items go past 7, a new row is created" -- "keep the crafting menu the same"): a new row each seven
 // ...FIVE since (user 2026-10-25: "make the inventory and crafting rows 5 long"): five to a row, four rows (twenty --
 // kCraftSlots holds them)
-static constexpr int kInvPerRow = 5, kInvRowsMax = 4;
+// ...SEVEN TO A ROW, THREE ROWS, BOTH MENUS, FILLED MIDDLE - TOP - BOTTOM (user 2026-10-26: "stack items to be 5 across
+// first, and then start stacking on the top row and eventually bottom row" -- "make it 7 items in a row, not 5. totaling
+// 21 unique items" -- "organize the items correctly. for example all the stone tools on one row"): packRows lays what is
+// shown (carried / makeable) by GROUP -- the stone tools, the stone weapons and the rod, the food and the fire, the
+// esc menu's kit -- seven to a row, the middle row (0) first, then the top (+1), then the bottom (-1); a group that will
+// not fit what is left of a row and would fit a whole one starts the next
+static constexpr int kInvPerRow = 7, kInvRowsMax = 3;
+static constexpr int kInvShown = 5;   // ...of which a row SHOWS five at a time, round the middle one (see tickCraft)
+static constexpr int kPackRow[kInvRowsMax] = {0, 1, -1};
 static int gInvRow[kCraftableN];
-static int gInvRows = 0;
+static int gCraftRow[kCraftableN];
 static bool gInvMode = false;
+static int craftGroup(int c) {
+    const Craftable &k = kCraftables[c];
+    return k.invOnly ? 3 : k.row == 0 ? 0 : k.row < 0 ? 1 : 2;
+}
+template <class Has>
+static void packRows(Has has, int *rowOf) {
+    int r = 0, used = 0;
+    for (int c = 0; c < kCraftableN; ++c) rowOf[c] = -1000;
+    for (int g = 0; g < 4; ++g) {
+        int n = 0;
+        for (int c = 0; c < kCraftableN; ++c) n += craftGroup(c) == g && has(c);
+        if (!n) continue;
+        if (used > 0 && used + n > kInvPerRow && n <= kInvPerRow) ++r, used = 0;
+        for (int c = 0; c < kCraftableN && r < kInvRowsMax; ++c) {
+            if (craftGroup(c) != g || !has(c)) continue;
+            if (used == kInvPerRow && ++r >= kInvRowsMax) break;
+            if (used == kInvPerRow) used = 0;
+            rowOf[c] = kPackRow[r], ++used;
+        }
+    }
+}
 // ...AND THE CRAFTING SHOWS ONLY WHAT CAN BE MADE (user 2026-10-25: "in the crafting menu, only show items that can be
 // crafted with the current voxels"): refreshInv's, each frame -- what the voxel memory holds enough of for
 static bool gCraftOk[kCraftableN];
-static int itemRow(int c) {
-    return c < 0 || c >= kCraftableN ? -1000
-           : gInvMode                ? gInvRow[c]
-           : kCraftables[c].invOnly || !gCraftOk[c] ? -1000
-                                                    : kCraftables[c].row;
-}
-static int rowLo() { return gInvMode ? 0 : kCraftRowLo; }
-static int rowHi() { return gInvMode ? std::max(0, gInvRows - 1) : kCraftRowHi; }
+static int itemRow(int c) { return c < 0 || c >= kCraftableN ? -1000 : gInvMode ? gInvRow[c] : gCraftRow[c]; }
+static int rowLo() { return -1; }
+static int rowHi() { return 1; }
 static float gCraftRowSlide = 0.0f;
 
 template <class Show>
@@ -4131,19 +4339,12 @@ static Vec3 gCraftItemAt{0.0f, 0.0f, 0.0f};   // where the showcase's item was d
 //    things are gathered and made
 void ForestApp::refreshInv() {
     gInvMode = invMode_;
-    int n = 0, first = -1;
-    for (int c = 0; c < kCraftableN; ++c) {
-        gInvRow[c] = -1000;
-        if (c >= int(craftShow_.size()) || !held_.ready()) continue;
-        const CraftShow &s = craftShow_[size_t(c)];
-        if (s.model < 0 || s.tool < 0) continue;
-        if (!held_.tool(s.tool).carried || (held_.stacks(s.tool) && held_.tool(s.tool).stack <= 0)) continue;
-        if (n >= kInvPerRow * kInvRowsMax) continue;   // (kInvRowsMax rows of kInvPerRow, all there is room for)
-        gInvRow[c] = n / kInvPerRow, ++n;
-        if (first < 0) first = c;
-    }
-    gInvRows = (n + kInvPerRow - 1) / kInvPerRow;
-    if (invMode_ && first >= 0 && (craftItem_ < 0 || craftItem_ >= kCraftableN || gInvRow[craftItem_] < 0)) craftItem_ = first;
+    packRows([&](int c) { return carriedItem(c); }, gInvRow);
+    int first = -1;
+    for (int r : kPackRow)
+        for (int c = 0; c < kCraftableN && first < 0; ++c)
+            if (gInvRow[c] == r) first = c;
+    if (invMode_ && first >= 0 && (craftItem_ < 0 || craftItem_ >= kCraftableN || gInvRow[craftItem_] < -1)) craftItem_ = first;
     // THE CRAFTING'S: what the voxels can make now (gCraftOk -- TAB's free crafting, a developer's, makes everything);
     // the item in the middle, once it cannot be made (the last one just made it), gives way to the next that can on its
     // own row, else the first that can anywhere -- none: the menu shows nothing
@@ -4153,11 +4354,13 @@ void ForestApp::refreshInv() {
         gCraftOk[c] = !kCraftables[c].invOnly && craftAffordable(world_, kCraftables[c], free);
         if (gCraftOk[c] && firstOk < 0) firstOk = c;
     }
-    if (!invMode_ && firstOk >= 0 && (craftItem_ < 0 || craftItem_ >= kCraftableN || !gCraftOk[craftItem_])) {
+    // (the row the middle one was on, before this frame's packing moves anything)
+    const int wasRow = craftItem_ >= 0 && craftItem_ < kCraftableN ? gCraftRow[craftItem_] : -1000;
+    packRows([&](int c) { return gCraftOk[c] && c < int(craftShow_.size()) && craftShow_[size_t(c)].model >= 0; }, gCraftRow);
+    if (!invMode_ && firstOk >= 0 && (craftItem_ < 0 || craftItem_ >= kCraftableN || gCraftRow[craftItem_] < -1)) {
         int pick = firstOk;
-        if (craftItem_ >= 0 && craftItem_ < kCraftableN)
-            for (int c = 0; c < kCraftableN; ++c)
-                if (gCraftOk[c] && kCraftables[c].row == kCraftables[craftItem_].row) { pick = c; break; }
+        for (int c = 0; c < kCraftableN; ++c)
+            if (gCraftRow[c] >= -1 && gCraftRow[c] == wasRow) { pick = c; break; }
         craftItem_ = pick;
     }
 }
@@ -4168,30 +4371,41 @@ void ForestApp::refreshInv() {
 // ...AND THE EMPTY HAND ON EVERY ROW (user 2026-10-25: "always have the hand be an empty space on every row"): the bare
 // arm's slot last in each row's turn, the row it was reached from kept (gHandRow) so the wheel goes on round that one;
 // anything else in the hand (the menu's pencil, a level's gun) walks the whole kit as before
+// ...ITS ROWS THE INVENTORY'S OWN (packRows, user 2026-10-26: seven to a row, by group)
 static int gHandRow = 0;
+bool ForestApp::carriedItem(int c) const {
+    if (c < 0 || c >= int(craftShow_.size()) || !held_.ready()) return false;
+    const CraftShow &s = craftShow_[size_t(c)];
+    if (s.model < 0 || s.tool < 0) return false;
+    return held_.tool(s.tool).carried && !(held_.stacks(s.tool) && held_.tool(s.tool).stack <= 0);
+}
 void ForestApp::cycleHandInRow(int d) {
-    std::vector<int> kit;   // the inventory's order: tool indices
-    for (int c = 0; c < kCraftableN && c < int(craftShow_.size()); ++c) {
-        const CraftShow &s = craftShow_[size_t(c)];
-        if (s.model < 0 || s.tool < 0 || s.tool == featherTool_) continue;
-        if (!held_.tool(s.tool).carried || (held_.stacks(s.tool) && held_.tool(s.tool).stack <= 0)) continue;
-        if (int(kit.size()) >= kInvPerRow * kInvRowsMax) break;
-        kit.push_back(s.tool);
-    }
+    int rowOf[kCraftableN];
+    packRows([&](int c) { return carriedItem(c); }, rowOf);
+    auto rowTools = [&](int r) {   // the row's tools, in the inventory's order (the menu's pencil, the feather, not)
+        std::vector<int> out;
+        for (int c = 0; c < kCraftableN; ++c)
+            if (rowOf[c] == r && craftShow_[size_t(c)].tool != featherTool_) out.push_back(craftShow_[size_t(c)].tool);
+        return out;
+    };
     int bare = -1;
     for (int i = 0; i < held_.count() && bare < 0; ++i)
         if (held_.tool(i).bare >= 0) bare = i;
     const int sel = held_.selected();
-    const int at = int(std::find(kit.begin(), kit.end(), sel) - kit.begin());
-    const int rows = (int(kit.size()) + kInvPerRow - 1) / kInvPerRow;
-    if (at < int(kit.size())) gHandRow = at / kInvPerRow;
-    else if (sel != bare || bare < 0 || rows == 0) {
+    int selRow = -1000;
+    for (int c = 0; c < kCraftableN && c < int(craftShow_.size()); ++c)
+        if (rowOf[c] >= -1 && craftShow_[size_t(c)].tool == sel && sel != featherTool_) selRow = rowOf[c];
+    bool anyRow = false;
+    for (int r : kPackRow) anyRow = anyRow || !rowTools(r).empty();
+    if (selRow >= -1) gHandRow = selRow;
+    else if (sel != bare || bare < 0 || !anyRow) {
         held_.cycle(d);
         return;
     }
-    if (gHandRow >= rows) gHandRow = rows - 1;
-    std::vector<int> row(kit.begin() + gHandRow * kInvPerRow,
-                         kit.begin() + std::min(int(kit.size()), (gHandRow + 1) * kInvPerRow));
+    if (rowTools(gHandRow).empty())
+        for (int r : kPackRow)
+            if (!rowTools(r).empty()) { gHandRow = r; break; }
+    std::vector<int> row = rowTools(gHandRow);
     if (bare >= 0) {
         held_.give(bare);   // (its slot is always there to go to)
         row.push_back(bare);
@@ -4238,7 +4452,9 @@ void ForestApp::openShowcase(bool inventory) {
 // craftPrevTool_ back as it closes -- this one now)
 void ForestApp::invTake() {
     refreshInv();
-    if (!craftOpen_ || !invMode_ || craftItem_ < 0 || craftItem_ >= int(craftShow_.size()) || gInvRow[craftItem_] < 0) {
+    // (-1000: not carried -- the bottom row is -1 since packRows, and its things were refused: "I cant left click on
+    //  everything in the inventory like the feather", user 2026-10-26)
+    if (!craftOpen_ || !invMode_ || craftItem_ < 0 || craftItem_ >= int(craftShow_.size()) || gInvRow[craftItem_] <= -1000) {
         toolSfx_.craftDenied();
         return;
     }
@@ -4458,7 +4674,9 @@ void ForestApp::tickCraft(float dt) {
             //  consist of a 3x3 grid. currently keep the tools on one line but only show 3 tools at a time")
             // ...FIVE ACROSS since, both menus (user 2026-10-25: "make the inventory and crafting rows 5 long"): a short
             //  row all of it, round the middle one
-            const int wide = std::min(n, kInvPerRow), lo = -(wide - 1) / 2, hi = wide - 1 + lo;
+            // ...FIVE SHOWN OF A ROW'S SEVEN (user 2026-10-26: "only have the rows show 5 slots, not 7. theres 7 available
+            //  slots, but it only shows 5 at a time"): the wheel turns the other two in
+            const int wide = std::min(n, kInvShown), lo = -(wide - 1) / 2, hi = wide - 1 + lo;
             for (int o = lo; o <= hi && nv < kCraftSlots; ++o)
                 vis[nv++] = {items[size_t(((p + o) % n + n) % n)],
                              (float(o) + (row == selRow ? craftItemSlide_ : 0.0f)) * kCraftItemPitchM,   // (the inventory too -- user 2026-10-25: "have the inventory spacing match the same spacing as the crafting menu")
@@ -4530,6 +4748,11 @@ void ForestApp::tickCraft(float dt) {
             int shown = s.model;
             if (std::string(ci.tool) == "campfire" && !campfireModels_.empty() && campSx_ == s.sx && campSy_ == s.sy && campSz_ == s.sz)
                 shown = campfireModels_[size_t(int(std::fmod(simMs_ / kCampFrameMs, double(campfireModels_.size()))))];
+            if (std::string(ci.tool) == "compass" && !gCraftCompassSeq.empty()) {   // (its needle swinging -- see gCraftCompassSeq)
+                const size_t f = gCraftCompassSeq[size_t(static_cast<long long>(simMs_ * 0.001 * kCraftCompassFps) %
+                                                         static_cast<long long>(gCraftCompassSeq.size()))];
+                if (f < gCraftCompassModels.size() && gCraftCompassModels[f] >= 0) shown = gCraftCompassModels[f];
+            }
             static bool campSaid = false;   // (once: whether it burns there, or why not)
             if (!campSaid && std::string(ci.tool) == "campfire") {
                 campSaid = true;
@@ -4631,10 +4854,12 @@ void ForestApp::tickCraft(float dt) {
             const int t = craftShow_[size_t(craftItem_)].tool;
             std::string w = cr->label;
             if (t >= 0 && held_.stacks(t) && held_.tool(t).stack > 1) w += " x" + std::to_string(held_.tool(t).stack);
-            holoSetWord(nm, w, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, kVoxBarCellM * 1.6f, ink);
+            // (a name past twelve glyphs runs on into slot 9 -- free since the cost row's numbers left it; holoSetWord2)
+            holoSetWord2(nm, tracer_.holo[kHoloMenu0 + 9], w, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, kVoxBarCellM * 1.6f, ink);
         } else if (cr) {
             const float cell = kVoxBarCellM * 1.6f;
-            holoSetWord(nm, cr->label, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, cell, can ? ink : pale);
+            holoSetWord2(nm, tracer_.holo[kHoloMenu0 + 9], cr->label, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, cell,
+                         can ? ink : pale);
         } else if (invMode_) {
             holoSetWord(nm, "empty", float3(barMid.x, barMid.y, barMid.z), r3, u3, kVoxBarCellM, pale);
         } else {
@@ -4647,7 +4872,11 @@ void ForestApp::tickCraft(float dt) {
             // ...HALF AS FAR OVER THE MENU'S TOP (user 2026-10-25: "bring the big text words closer down to the top of the
             //  menu. halve the distance on both menus")
             const float viewTopM = reach * tanf(0.5f * viewFov() * 3.14159265f / 180.0f) * 0.86f;
-            const float topM = menuTopM + std::max(0.25f, 0.5f * (viewTopM - menuTopM));
+            // ...AT ONE HEIGHT FOR BOTH MENUS (user 2026-10-26: "put the crafting text as high up as the inventory text on
+            //  the screen"): measured from the grid's top with its rows over the middle one up (kCraftRowPitchM), not from
+            //  what this menu shows -- the crafting's fewer rows had put its title lower
+            const float fullTopM = std::max(menuTopM, kCraftRowPitchM + 0.55f);
+            const float topM = fullTopM + std::max(0.25f, 0.5f * (viewTopM - fullTopM));
             const Vec3 tAt = pos_ + craftFlat_ * reach + up * topM;
             holoSetWord(tracer_.holo[kHoloMenu0 + 13], invMode_ ? "inventory" : "crafting", float3(tAt.x, tAt.y, tAt.z), r3,
                         u3, kVoxBarCellM * 1.6f * 3.0f, ink);

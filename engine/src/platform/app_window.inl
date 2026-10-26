@@ -818,7 +818,11 @@
         if (clip_.ok && trees_.desertLifeAt(float(double(x) + clip_.originX), float(double(z) + clip_.originZ))) return kWoodDesert;
         return world_.terrain.woodBit(x, z);
     }
-    bool lifeSand(float x, float z) { return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z); }
+    bool lifeSand(float x, float z) {
+        // (the streamed world: the beach class -- the old terrain's sand answers nothing there)
+        if (clip_.ok) return clip_.beachAt(double(x) + clip_.originX, double(z) + clip_.originZ);
+        return colCacheOn() ? colCache_.sand(world_.terrain, x, z) : sandAt(x, z);
+    }
     bool captureBeforeEdit_ = false;
     int editStage_ = 0;          // --edit / --edit-test: 0 waiting, 1 open, 2 done
     double editScriptT0_ = 0.0;  // --edit-test's preview script: 0 not begun, its start, -1 done (tickEditArgs)

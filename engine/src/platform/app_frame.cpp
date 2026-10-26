@@ -3023,6 +3023,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         world_.flushFlyerInstances();   // (the band went up at the flock's flush; the fist's shadow slot after it)
         tickTorch(gcam, dt);   // ...and the LEFT hand's torch, at night in the ESC menu or the crafting grid
         publishHeldCampfireLight(hx, handDrawn);   // ...and a campfire in the right hand (ui/app_room.cpp)
+        publishHeldFlintLight(hx, handDrawn);      // ...and the flint and steel's spark (ui/app_room.cpp)
         // -- AND NOTHING IS RESET HERE. READ THIS BEFORE ADDING IT BACK --
         //
         // (user 2026-09-20: "when pulling the bow back or switching weapons
@@ -3068,6 +3069,20 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // and telling the tracer the new one's name there would throw away
         // a perfectly good vector for every frame of the drop.
         tracer_.setHeldXform(hx.m, hx.tx, hx.ty, hx.tz, handDrawn, held_.drawnTool());
+        // THE FLINT AND STEEL'S PIECES (V6Params::heldPartLo): on a frame its strike stepped, each piece's box now and how
+        // far it moved since the frame shown before -- the striker's sweep and the spark's flight get motion vectors
+        {
+            const int fNow = handDrawn ? flintShown_ : -1, fWas = flintPrevShown_;
+            for (int k = 0; k < 2; ++k) tracer_.setHeldPart(k, false);
+            if (fNow >= 0 && fWas >= 0 && fNow != fWas && fNow < int(flintParts_.size()) && fWas < int(flintParts_.size()))
+                for (int k = 0; k < 2; ++k) {
+                    const float *c = flintParts_[size_t(fNow)].data() + k * 7, *p = flintParts_[size_t(fWas)].data() + k * 7;
+                    if (c[6] < 0.5f || p[6] < 0.5f) continue;   // (the spark's first frame: nothing to come from)
+                    const float d[3] = {c[0] - p[0], c[1] - p[1], c[2] - p[2]};
+                    tracer_.setHeldPart(k, true, c, c + 3, d);
+                }
+            flintPrevShown_ = fNow;
+        }
         hStart();
         arrows_.publish(world_);
         bullets_.publish(world_);
@@ -4240,7 +4255,11 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
         static const bool kOff = std::getenv("V2_OLD_EDGE") && std::atoi(std::getenv("V2_OLD_EDGE")) == 0;
         const DemTiles *dt = clip_.ok ? &clip_.demTiles() : nullptr;
         const bool bigger = dt && std::max(dt->w0, dt->h0) > int(2.0 * kMap40HalfM) + 1000;
-        tracer_.oldEdge = (!kOff && bigger && place().name == "tahoe") ? Falcor::float4(float(kMap40HalfM), 1.2f, 6.0f, 0.0f)
+        // ...and the old 60 km map's edge too, on a block bigger than that (user 2026-10-26: "create another blue line for
+        //  60km") -- gClip11.w
+        const bool bigger60 = dt && std::max(dt->w0, dt->h0) > int(2.0 * kMap60HalfM) + 1000;
+        tracer_.oldEdge = (!kOff && bigger && place().name == "tahoe")
+                              ? Falcor::float4(float(kMap40HalfM), 1.2f, 6.0f, bigger60 ? float(kMap60HalfM) : 0.0f)
                                                                        : Falcor::float4(0.0f);
     }
     {   // V2_DIG_AT=<frame>: a MEASURING switch -- five bites dug 3 m ahead at that frame,

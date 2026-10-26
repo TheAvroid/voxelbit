@@ -15,6 +15,7 @@ namespace v2 {
 bool campfireVox(VoxModel *out);   // ui/app_room.cpp -- the campfire's base and first flame, one model
 bool campfireFrames(std::vector<VoxModel> *out);   // ...and every flame frame over the base
 size_t campfireFlameIsSpark(World &world, const VoxModel &mo);   // ui/app_room.cpp -- its orange = the sparks'
+bool flintSteelFrames(std::vector<VoxModel> *out, bool turned = true, std::vector<std::array<float, 14>> *parts = nullptr);   // ui/app_room.cpp -- the strike, a model a frame (and its moving pieces)
 
 // WHICH RTX GENERATION, from the adapter's name: 40 for Ada, 50 for Blackwell, 0
 // when it does not say. "NVIDIA GeForce RTX 5070 Ti Laptop GPU" -> 50. The pro
@@ -815,6 +816,19 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                                                                             /*exact=*/true, 0, false) != v2::mat::AIR)
                             ++n;
                     std::printf("  reserve  %d colour(s) for the held compass\n", n);
+                }
+                // ...AND THE FLINT AND STEEL'S (2026-10-26), for the compass's reason
+                std::vector<VoxModel> ff;
+                if (flintSteelFrames(&ff) && !ff.empty()) {
+                    std::vector<uint8_t> seen(256, 0);
+                    for (const VoxModel &m : ff)
+                        for (uint8_t v : m.m) seen[v] = 1;
+                    int n = 0;
+                    for (int e = 1; e < 256; ++e)
+                        if (seen[size_t(e)] && world_.palette.forModelColor(ff[0].pal[size_t(e) - 1], /*conifer=*/false,
+                                                                            /*exact=*/true, 0, false) != v2::mat::AIR)
+                            ++n;
+                    std::printf("  reserve  %d colour(s) for the flint and steel\n", n);
                 }
             }
             v2::loadMark("  ground mesh, reserves");
@@ -2644,7 +2658,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         {
             const HeldPose flat{8.799f, -0.910f, 8.730f, 0.040f, -1.809f, 1.658f, 1.000f};   // (the menu pencil's)
             const HeldPose held{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f};   // (the spear's)
-            held_.add(world_, "feather", opt_.feather, held, Takes::Nothing);
+            // (the feather's own, the user's bake off the [K] card, 2026-10-26)
+            held_.add(world_, "feather", opt_.feather, HeldPose{8.799f, -2.768f, 8.730f, 0.040f, -1.459f, -0.093f, 1.000f},
+                      Takes::Nothing);
             static const char *const kPiece[3] = {"pencil", "hammer", "clippers"};
             static const int kPieceAt[3] = {4, 0, 5};
             for (int k = 0; k < 3; ++k) {
@@ -2686,6 +2702,41 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 compassRed_.push_back({float(rx / rn) - pivot[0], float(ry / rn) - pivot[1]});
             }
             std::printf("  compass  %d needles that point north in the hand\n", int(compassModels_.size()));
+            // THE FLINT AND STEEL (user 2026-10-26) -- see flintFrames_: every frame a held model in one box, the orange
+            // spark the sparks' own voxel ("apply the spark voxel properties to the orange voxel in the file")
+            std::vector<VoxModel> ff;
+            if (flintSteelFrames(&ff, true, &flintParts_) && !ff.empty()) {
+                const size_t forcedWas = world_.forcedColour_.size();
+                for (const VoxModel &f : ff) campfireFlameIsSpark(world_, f);
+                flintTool_ = held_.count();
+                // (the user's bake, 2026-10-26)
+                const HeldPose flintPose{7.058f, -3.511f, 9.454f, -0.195f, 1.790f, 1.936f, 1.000f};
+                if (!held_.addVox(world_, "flint and steel", ff[0], "flint and steel (technology/flint_steel.vox)", flintPose, Takes::Nothing))
+                    flintTool_ = -1;
+                for (size_t k = 0; flintTool_ >= 0 && k < ff.size(); ++k) {
+                    int sx = 0, sy = 0, sz = 0;
+                    const int md = world_.addHeldVox(ff[k], "flint and steel " + std::to_string(k), &sx, &sy, &sz, 0);
+                    const Tool &ft = held_.tool(flintTool_);
+                    if (md < 0 || sx != ft.sx || sy != ft.sy || sz != ft.sz) break;
+                    flintFrames_.push_back(md);
+                }
+                world_.forcedColour_.resize(forcedWas);
+                // the spark's voxel in each frame (its orange -- the sparks' colour family), for its light
+                for (const VoxModel &f : ff) {
+                    std::array<float, 4> at{0.0f, 0.0f, 0.0f, 0.0f};
+                    for (int z = 0; z < f.sz && at[3] < 0.5f; ++z)
+                        for (int y = 0; y < f.sy && at[3] < 0.5f; ++y)
+                            for (int x = 0; x < f.sx && at[3] < 0.5f; ++x) {
+                                const uint8_t v = f.at(x, y, z);
+                                if (!v) continue;
+                                const auto &c = f.pal[size_t(v) - 1];
+                                if (c[0] > 200 && c[1] > 110 && c[1] < 220 && c[2] < 130)   // (object space: x, height, depth)
+                                    at = {float(x) + 0.5f, float(z) + 0.5f, float(y) + 0.5f, 1.0f};
+                            }
+                    flintSparkAt_.push_back(at);
+                }
+                std::printf("  flint    flint and steel, %d strike frames (right button)\n", int(flintFrames_.size()));
+            }
         }
         if (!freshEachLaunch()) loadVoxMem();   // the voxel memory, as it was left (see saveVoxMem)
         loadCraftItems();   // ...and the crafting showcase's models, off the tools just loaded

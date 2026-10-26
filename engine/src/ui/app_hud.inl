@@ -381,6 +381,7 @@
     Falcor::ref<Falcor::Texture> mapTex_;
     static constexpr int kMapPx = 512;
     static constexpr double kMap40HalfM = 20000.0;   // the original map, tahoe40: +-20 km round the same middle
+    static constexpr double kMap60HalfM = 30000.0;   // ...and the 60 km map, tahoe60 (2026-10-26: its own blue edge)
     void drawMinimap();
 
     // The first-boot marker for the tab hint -- see above. Empty path (no

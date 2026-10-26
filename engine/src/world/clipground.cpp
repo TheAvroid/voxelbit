@@ -225,6 +225,14 @@ float ClipGround::nearHeightM(double wx, double wz) const {
     return const_cast<DemTiles &>(tiles_).heightM(wx, wz);   // off the window: the cache, locked
 }
 
+// A BEACH (cover class 9 -- tahoe_ocean.py's sea beaches, the lakes' sand): what the life asks (user 2026-10-26: "get
+// life off of the beaches and put crabs") -- the near window's cover, else the tile cache's (locked)
+bool ClipGround::beachAt(double wx, double wz) const {
+    const NearWin *w = nearRaw_.load(std::memory_order_acquire);
+    if (w && std::abs(wx - w->x) < kNearHalfM - 2.0 && std::abs(wz - w->z) < kNearHalfM - 2.0) return (w->v.cover(wx, wz) >> 4) == 9;
+    return (const_cast<DemTiles &>(tiles_).coverAt(wx, wz) >> 4) == 9;
+}
+
 int ClipGround::nearRockVox(double wx, double wz) const {
     const NearWin *w = nearRaw_.load(std::memory_order_acquire);
     if (!w || std::abs(wx - w->x) >= kNearHalfM - 2.0 || std::abs(wz - w->z) >= kNearHalfM - 2.0) return 0;
@@ -1453,7 +1461,12 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     if (k == 0 && strand == 0 && (fam == Sand || fam == Soil) &&
         !(edits && buildEdits_ && buildEdits_->count(editKey(ci, cj)))) {
         const float u = float(hashVoxel(int(ci), int(cj), 941) & 1023u) * (1.0f / 1023.0f);
-        if (fam == Sand && cls != 10 && cls != 11) {
+        // ...BUT A BEACH LIES SMOOTH (user 2026-10-26: "make the sandy beaches smooth terrain, you seem to have voxels
+        // scattered everywhere causing alot of noise in the terrain. apply this to the east side as well"): class 9 --
+        // the lakes' and the east sea's beaches alike -- has no ripple and no lone grain
+        if (cls == 9) {
+            bump = 0;
+        } else if (fam == Sand && cls != 10 && cls != 11) {
             const double ph = (fx * 0.83 + fz * 0.56) / 0.6 + 3.0 * patchNoise(fx, fz, 6.0, 947u);
             const float rip = float(ph - std::floor(ph));
             bump = (rip < 0.2f && u < 0.55f) || u < 0.03f ? 1u : 0u;

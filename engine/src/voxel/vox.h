@@ -156,7 +156,16 @@ struct VoxNode {
     int tx = 0, ty = 0, tz = 0;
     std::vector<int> kids;  // child node ids, or model indices when kind is Shp
     std::string name;       // an nTRN's "_name" (MagicaVoxel's object name), else empty
+    std::vector<int> kidFrame;   // a Shp's models' "_f" keys (-1: none) -- see voxShapeByFrame
 };
+
+// A SHAPE THAT SWAPS ITS MODEL BY FRAME (2026-10-26, flint_steel.vox: the spark's shape is an empty model at frame 0 and
+// the spark at 1): with this set, a shape whose models carry "_f" keys places only the one keyed at or last before
+// voxWantFrame(). Off by default -- the campfire's and the bow's frames share a shape and are read all at once.
+inline bool &voxShapeByFrame() {
+    thread_local bool on = false;
+    return on;
+}
 
 // Walk a MagicaVoxel DICT: an int32 count, then that many (STRING key, STRING
 // value) pairs, each STRING an int32 length followed by its bytes. Returns the
@@ -272,6 +281,10 @@ inline bool voxParseNode(const std::vector<uint8_t> &raw, const uint8_t *id, siz
             if (o + 4 > end) return false;
             node->kids.push_back(i32le(raw.data(), o));
             o += 4;
+            std::string fr;
+            voxSkipDict(raw, o, end, "_f", &fr);
+            node->kidFrame.push_back(fr.empty() ? -1 : std::atoi(fr.c_str()));
+            if (!fr.empty()) voxMaxFrame() = std::max(voxMaxFrame(), node->kidFrame.back());
             o = voxSkipDict(raw, o, end, nullptr, nullptr);  // per-model attributes
             if (!o) return false;
         }
@@ -439,9 +452,21 @@ inline bool voxParseScene(const std::vector<uint8_t> &raw, VoxScene *out, std::s
             const int tx = cur[1] + n.tx, ty = cur[2] + n.ty, tz = cur[3] + n.tz;
             const int named = (n.kind == VoxNode::Trn && !n.name.empty()) ? int(idx) : cur[4];
             if (n.kind == VoxNode::Shp) {
-                for (int m : n.kids)
+                // (voxShapeByFrame: the one model keyed at or last before the wanted frame, else the first)
+                int pick = -1;
+                if (voxShapeByFrame()) {
+                    int bestF = -1;
+                    for (size_t q = 0; q < n.kids.size() && q < n.kidFrame.size(); ++q)
+                        if (n.kidFrame[q] >= 0 && n.kidFrame[q] <= voxWantFrame() && n.kidFrame[q] >= bestF)
+                            bestF = n.kidFrame[q], pick = int(q);
+                    if (pick < 0 && !n.kidFrame.empty() && n.kidFrame[0] >= 0) pick = 0;
+                }
+                for (size_t q = 0; q < n.kids.size(); ++q) {
+                    const int m = n.kids[q];
+                    if (pick >= 0 && int(q) != pick) continue;
                     if (m >= 0 && m < int(models.size()))
                         placed.push_back({m, tx, ty, tz, n.id, named});
+                }
             } else {
                 for (int k : n.kids) stack.push_back({k, tx, ty, tz, named});
             }

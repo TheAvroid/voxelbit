@@ -77,9 +77,12 @@ def main():
     # the fill tiles: every 60 m tile with corridor in it, and its donor -- the nearest clean, treed tile within 300 m
     k = T // C
     nt = W // T
-    cT = corr.reshape(nt, k, nt, k).any(axis=(1, 3))
-    tT = treed.reshape(nt, k, nt, k).mean(axis=(1, 3))
-    bad = (corr | water).reshape(nt, k, nt, k).any(axis=(1, 3))
+    # (WHOLE TILES ONLY, 2026-10-26: the 70 km is 7000 cells of 10 m -- not a whole number of 60 m tiles, and the
+    #  reshape refused it; the last part-tile strip along two edges, 40 m, takes no fill)
+    e = nt * k
+    cT = corr[:e, :e].reshape(nt, k, nt, k).any(axis=(1, 3))
+    tT = treed[:e, :e].reshape(nt, k, nt, k).mean(axis=(1, 3))
+    bad = (corr | water)[:e, :e].reshape(nt, k, nt, k).any(axis=(1, 3))
     good = (tT >= 0.9) & ~bad
     gj, gi = np.nonzero(good)
     donorKD = cKDTree(np.stack([gi, gj], 1))
@@ -94,7 +97,8 @@ def main():
     # PLANTS: the donor tile's records moved by the tile offset, kept in the corridor and in the gaps
     byTile = {}
     for name, a in lay.items():
-        key = (a[:, 1] // T).astype(np.int64) * nt + (a[:, 0] // T).astype(np.int64)
+        # (a row stride of nt + 1: a plant in the part-tile strip is column nt, not the next row's column 0)
+        key = (a[:, 1] // T).astype(np.int64) * (nt + 1) + (a[:, 0] // T).astype(np.int64)
         order = np.argsort(key, kind='stable')
         byTile[name] = (order, key[order])
     treeKD = cKDTree(lay['trees'][:, :2])
@@ -104,7 +108,7 @@ def main():
         out = []
         for t in range(len(tj)):
             sj, si = gj[src[t]], gi[src[t]]
-            kk = sj * nt + si
+            kk = sj * (nt + 1) + si
             lo, hi = np.searchsorted(ks, kk), np.searchsorted(ks, kk, side='right')
             if hi <= lo:
                 continue

@@ -352,6 +352,7 @@ class Splash {
     bool windowed_ = false;
     int winW_ = 1920, winH_ = 1080;
     std::chrono::steady_clock::time_point t0_;
+    int64_t handoverSeq_ = -1;   // the video frame this screen came up on, taking over from the pre-launch one (runWindow)
 
     static std::filesystem::path cachePath() {
         std::error_code ec;
@@ -499,6 +500,14 @@ class Splash {
         std::sort(bgFiles.begin(), bgFiles.end());
         std::unique_ptr<Bitmap> title(Bitmap::FromFile((std::filesystem::path(dir) / "title.png").wstring().c_str()));
         if (title && title->GetLastStatus() != Ok) title.reset();
+        // THE SPINNING APPLE (bg_video.mp4 -- user 2026-10-26: "make the spinning apple thats on the website also the
+        // loading screen for the game. make it repeat", the website's landing frames played backward: "make it spin the
+        // other way"): NO WORDMARK over it ("on the loading screen remove the voxelbit text"), and the bar's voxels half
+        // their size, under the apple's foot ("make the loading cubes 50% smaller, and move it below the apple") -- a still
+        // keeps the title dead centre and the bar under it
+        std::error_code tvec;
+        const bool overVideo = std::filesystem::exists(std::filesystem::path(dir) / "bg_video.mp4", tvec);
+        if (overVideo) title.reset();
 
         // THE TITLE, DEAD CENTRE -- AND THE WORD AS LONG AS THE BAR (user
         // 2026-09-28: "shrink the voxelbit text on the loading screen to be the
@@ -517,10 +526,17 @@ class Splash {
         }
         const float th = title ? tw * float(title->GetHeight()) / float(std::max(1u, title->GetWidth())) : 0.0f;
         const float ty = 0.5f * (float(H) - th);
-        sc->bw = float(W) * kBarW;
+        sc->bw = float(W) * kBarW * (overVideo ? 0.5f : 1.0f);
         sc->bh = std::max(6.0f, float(H) * kBarH);
         sc->bx = 0.5f * (float(W) - sc->bw);
         sc->by = ty + th + float(H) * kBarGap;
+        if (overVideo) {
+            // the apple's lowest voxel is kAppleFootPx under the middle of its 2048 x 1152 picture (the website's note), and
+            // the picture COVERS the screen -- so its foot is at the middle plus that many pixels at the cover's scale
+            constexpr float kAppleW = 2048.0f, kAppleH = 1152.0f, kAppleFootPx = 36.0f, kUnderFoot = 0.035f;
+            const float s = std::max(float(W) / kAppleW, float(H) / kAppleH);
+            sc->by = 0.5f * float(H) + kAppleFootPx * s + kUnderFoot * float(H);
+        }
 
         HDC screen = GetDC(nullptr);
         {   // THE VIDEO, when there is one: no still is needed
@@ -1018,6 +1034,28 @@ class Splash {
         HWND hwnd = CreateWindowExW(ex, wc.lpszClassName, L"voxelbit", WS_POPUP, X, Y, sc.W, sc.H, nullptr,
                                     nullptr, wc.hInstance, nullptr);
         if (!hwnd) return;
+        // THE HANDOVER ON THE FRAME (user 2026-10-26: "the spinning apple on the loading screen glitched out in the
+        // beggining of the load"): the pre-launch screen goes the moment this window is VISIBLE (otherSplashUp), and this
+        // one used to come up at once on its poster (frame 0) while its decoder sought the frame it carries on from -- the
+        // apple snapped to the poster's turn and back. So it stays hidden until the frame the pre-launch screen will be on
+        // kLeadS from now is decoded, then until that screen's clock reaches it, and comes up ON it (handoverSeq_); never
+        // more than kMaxWaitS, so a slow decoder only shows the old way
+        if (!pre_ && sc.feed && videoOffsetS_ > 0.0) {
+            constexpr double kLeadS = 0.4, kMaxWaitS = 2.0;
+            const double fpsH = std::clamp(sc.feed->fps(), 24.0, 240.0);
+            const auto w0 = std::chrono::steady_clock::now();
+            auto clockSeq = [&] {   // the pre-launch screen's frame now, by its clock
+                return (videoOffsetS_ + std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count()) * fpsH;
+            };
+            auto waited = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count(); };
+            int64_t target = int64_t(clockSeq() + kLeadS * fpsH);
+            while (!sc.feed->ready(target) && waited() < kMaxWaitS) {
+                if (clockSeq() >= double(target)) target = int64_t(clockSeq() + kLeadS * fpsH);   // (it slipped past: further on)
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+            while (clockSeq() < double(target) && waited() < kMaxWaitS) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            handoverSeq_ = target;
+        }
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         int curX = X, curY = Y;
         bool hidden = false;
@@ -1055,7 +1093,8 @@ class Splash {
         const double fpsV = sc.feed ? std::clamp(sc.feed->fps(), 24.0, 240.0) : 60.0;
         const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / fpsV));
         const auto tick0 = std::chrono::steady_clock::now();
-        const int64_t seqBase = int64_t(videoOffsetS_ * fpsV);   // (the pre-launch screen's frames already shown)
+        // (the pre-launch screen's frames already shown -- or the frame the handover came up on, above)
+        const int64_t seqBase = handoverSeq_ >= 0 ? handoverSeq_ : int64_t(videoOffsetS_ * fpsV);
         int64_t seq = seqBase - 1;
         int64_t tick = -1;   // the pace's own count (the picture's `seq` may hold on a tick -- see below)
         for (;;) {

@@ -528,6 +528,21 @@ class Tracer {
         heldShown_ = show;
         heldWhich_ = which;
     }
+    // A PIECE OF THE HELD MODEL THAT MOVED INSIDE IT this frame (k 0 or 1) -- see V6Params::heldPartLo: its box in the
+    // model's object space (voxels) and its step since the last frame; off, nothing moved
+    void setHeldPart(int k, bool on, const float *lo = nullptr, const float *hi = nullptr, const float *d = nullptr) {
+        if (k < 0 || k > 1) return;
+        heldPartOn_[k] = on;
+        for (int a = 0; a < 3 && on; ++a) heldPartLo_[k][a] = lo[a], heldPartHi_[k][a] = hi[a], heldPartD_[k][a] = d[a];
+    }
+    // THE WATER'S CLARITY (V6Params::waterClear): 1 the old water -- [\] (app_input). 0.75 a quarter clearer (user
+    // 2026-10-26), then another quarter ("make the water another 25% clearer"): 0.75 x 0.75
+    // ...AND BACK TO THE OLD (user 2026-10-26: "remove the clear water and keep it on old as default then take it off of
+    // \"): 1, the key unbound -- kWaterClearNew kept for a look back
+    static constexpr float kWaterClearNew = 0.5625f;
+    float waterClear = 1.0f;
+    bool heldPartOn_[2] = {false, false};
+    float heldPartLo_[2][3] = {}, heldPartHi_[2][3] = {}, heldPartD_[2][3] = {};
     // THE LEFT HAND IS DRAWN (World::setOffHandInstance, the torch): it carries MASK_HELD too, so the camera's
     // held trace has to run for it even with the right hand empty -- see heldOn
     bool offHandOn = false;

@@ -1199,6 +1199,19 @@ void main(uint3 tid: SV_DispatchThreadID)
         }
         float3 tint = float3(0.0f);   // (the words' own colours go unused now -- the picture under them is the colour)
         textInv = gTextCount > 0u ? textCover(int2(tid.xy), sceneZ, tint) : 0.0f;
+        // ...BUT A COLOURED WORD KEEPS ITS COLOUR (user 2026-10-26: "on the keybinds menu in esc menu, restore the
+        // color. the left side was red and the right side was a green, keep the equal color the same"): a tint with
+        // real colour in it -- the keybind list's red keys and green actions, a hovered line's gold -- is laid on as it
+        // was before the crosshair's stuff (in light, through the exposure); a grey or white word (the "=") inverts
+        if (textInv > 0.0f)
+        {
+            const float tMax = max(tint.r, max(tint.g, tint.b)), tMin = min(tint.r, min(tint.g, tint.b));
+            if (tMax > 1e-4f && (tMax - tMin) / tMax > 0.35f)
+            {
+                c = lerp(c, tint * exposure, textInv);
+                textInv = 0.0f;
+            }
+        }
     }
 
     // THE DOME, behind whatever the trace found nearer -- see domeCover

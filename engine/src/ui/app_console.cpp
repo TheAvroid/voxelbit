@@ -211,6 +211,14 @@ std::string ForestApp::runCommand(std::string line) {
             pitch_ = 0.0f;
             return at;
         }
+        // /tp west (user 2026-10-26: "give me coords where the new trees are located" -> "then let me tp to it with /tp
+        // west"): the middle of the 70 km's biggest west-slope mixed conifer (LANDFIRE 7028, 113 km2 at ~1600 m) -- the
+        // white fir, the west's Douglas-fir, incense cedar, sugar pine, ponderosa and black oak together (speciesAt)
+        if (arg == "west") {
+            const std::string at = runCommand("tp world -32879 16747");
+            pitch_ = 0.0f;
+            return at;
+        }
         // ------------------------------------------ COORDINATES
         //
         // `x z` or `x y z`, commas allowed, in the numbers /where prints --
@@ -254,9 +262,11 @@ std::string ForestApp::runCommand(std::string line) {
                     const DemTiles &dt = clip_.demTiles();
                     const double wx = double(tx) + clip_.originX, wz = double(tz) + clip_.originZ;
                     if (std::abs(wx) > 0.5 * dt.w0 - 50.0 || std::abs(wz) > 0.5 * dt.h0 - 50.0) {
-                        char why[192];
+                        char why[192], size[96];
+                        const int half = int(0.5 * dt.w0);   // (the map's own size -- it was "60 km" in words)
+                        std::snprintf(size, sizeof(size), "it is %d km across, -%d .. %d", (2 * half + 500) / 1000, half, half);
                         std::snprintf(why, sizeof(why), "tp: (%.0f, %.0f) in the world is off the map -- %s", wx, wz,
-                                      world ? "it is 60 km across, -30000 .. 30000" : "/tp world x z for world metres");
+                                      world ? size : "/tp world x z for world metres");
                         return std::string(why);
                     }
                 }
