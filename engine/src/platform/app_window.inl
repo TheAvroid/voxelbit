@@ -936,7 +936,9 @@
     // came apart unless somebody counts.
     int lastPieces_ = 0;
     // THE LOADING SCREEN'S HOLD -- see the top of onFrameRender.
-    static constexpr double kBootSettleS = 2.0;    // after the ring is in, as the [G] hop
+    // ...15 s since 2026-10-25 (was 2: every launch went at that cap with regions and meshes still streaming, and they
+    // streamed in the player's first seconds -- the user's start-up hitch); it goes as soon as 8 frames run settled
+    static constexpr double kBootSettleS = 15.0;   // after the ring is in, the most it waits for the world to settle
     static constexpr double kBootHoldMaxS = 45.0;  // after the first frame, whatever is left
     bool bootShown_ = false;
     double bootHoldT0_ = -1.0, bootReadyT_ = -1.0;

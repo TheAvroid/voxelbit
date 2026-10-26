@@ -3810,9 +3810,46 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             p.insert(dot == std::string::npos ? p.size() : dot, suf);
             tracer_.writePng(ctx, p);
         }
+        // V2_DECK_SEQ="n,n,...": a TEST knob -- the asset deck's trees by their V2_DECK_TREE numbers, ONE LAUNCH FOR A
+        // LINE-UP (user 2026-10-25: "take pngs of the new trees and shrubs ... while they are on the asset editor"): the
+        // first at --shot-frame, each next one kDeckGap frames after it is put up, into V2_DECK_OUT (a printf pattern of
+        // the picture's number, from V2_DECK_NUM, and the tree's name); the run ends after the last
+        static const char *deckSeq = std::getenv("V2_DECK_SEQ");
+        if (deckSeq && !opt_.shotPath.empty() && world_.staged()) {
+            constexpr int kDeckGap = 150;
+            static std::vector<int> seq;
+            static size_t at = 0;
+            static int due = -1;
+            if (seq.empty())
+                for (const char *p = deckSeq; *p;) {
+                    seq.push_back(std::atoi(p));
+                    while (*p && *p != ',') ++p;
+                    if (*p == ',') ++p;
+                }
+            if (due < 0) due = opt_.shotFrame;
+            if (shotFrames_ >= due && at < seq.size() && !deckTrees_.empty()) {
+                const char *out = std::getenv("V2_DECK_OUT");
+                std::string name = deckTrees_[size_t(deckTree_)].name;
+                for (char &ch : name) if (!std::isalnum(static_cast<unsigned char>(ch))) ch = '_';
+                char path[700];
+                std::snprintf(path, sizeof(path), out ? out : "deck_%02d_%s.png",
+                              (std::getenv("V2_DECK_NUM") ? std::atoi(std::getenv("V2_DECK_NUM")) : 1) + int(at), name.c_str());
+                if (tracer_.writePng(ctx, path))
+                    std::printf("v2: deck %d (%s, %.1f m) -> %s\n", deckTree_ + 1, deckTrees_[size_t(deckTree_)].name,
+                                double(deckTrees_[size_t(deckTree_)].hM), path);
+                std::fflush(stdout);
+                if (++at < seq.size()) {
+                    _putenv_s("V2_DECK_TREE", std::to_string(seq[at]).c_str());   // (stageSubject reads it)
+                    stageSubject();
+                    due = shotFrames_ + kDeckGap;
+                } else {
+                    askShutdown(0);
+                }
+            }
+        }
         // --shot-ui does its own capture at the TOP of a frame, so it must
         // not be shut down from here before it gets there.
-        if (shotFrames_ >= opt_.shotFrame && opt_.shotUi.empty()) {
+        else if (shotFrames_ >= opt_.shotFrame && opt_.shotUi.empty()) {
             // -- WHAT WAS STANDING THERE WHEN THE SHUTTER WENT ---------
             //
             // (user 2026-09-20, the fifth "skunks everywhere": the census
@@ -4184,6 +4221,7 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     } else {
         tracer_.dome = Falcor::float4(0.0f);
     }
+    trees_.bootRush = !bootShown_;   // (the loading screen still up: fill faster -- see TreeStream::bootRush)
     if (!trees_.modelsLoading()) trees_.update(clip_, pos_, world_);   // regions in and out: a top-level rebuild when the band changed
     tickWebs();                           // ...and the spider webs on them you walk through
     if (kClipProf) {

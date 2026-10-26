@@ -14,6 +14,13 @@
 # ---------------------------------------------------------------------------
 
 add_falcor_executable(v1)
+# A WINDOWS PROGRAM, NOT A CONSOLE ONE (user 2026-10-25: "theres a terminal box that pops up ... make sure these terminal
+# boxes DO NOT pop up across all .bats and exe's"): as a console program every launch without a console of its own --
+# the installed game's double-click, a `start` from a .bat -- got a new console window, hidden by main() only once the
+# process was up. A windows program never gets one. Its main() stays main() (the entry below); its output still goes
+# wherever a launcher redirects it (run.log, player.log), and from a terminal main.cpp attaches to that terminal.
+set_target_properties(v1 PROPERTIES WIN32_EXECUTABLE TRUE)
+target_link_options(v1 PRIVATE /ENTRY:mainCRTStartup)
 
 target_sources(v1 PRIVATE
     # THE EXE'S OWN ICON -- see src/platform/voxelbit.rc for why this is a

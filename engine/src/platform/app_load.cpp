@@ -799,6 +799,23 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                             ++n;
                     std::printf("  reserve  %d colour(s) for the first-person hand\n", n);
                 }
+                // ...AND THE HELD COMPASS'S (2026-10-25: the Sierra's new trees and shrubs filled the table and five
+                // needles came back with a colour AIR -- "PALETTE FULL" at load): its needles and gold, the same way
+                std::vector<VoxModel> cm;
+                std::vector<uint8_t> seq;
+                float pivot[3] = {};
+                std::string cerr2;
+                if (compassVoxModels(&cm, &seq, pivot, &cerr2)) {
+                    std::vector<uint8_t> seen(256, 0);
+                    for (const VoxModel &m : cm)
+                        for (uint8_t v : m.m) seen[v] = 1;
+                    int n = 0;
+                    for (int e = 1; e < 256; ++e)
+                        if (seen[size_t(e)] && world_.palette.forModelColor(cm[0].pal[size_t(e) - 1], /*conifer=*/false,
+                                                                            /*exact=*/true, 0, false) != v2::mat::AIR)
+                            ++n;
+                    std::printf("  reserve  %d colour(s) for the held compass\n", n);
+                }
             }
             v2::loadMark("  ground mesh, reserves");
             // ...their models, and the first regions round the eye on the streamed ground

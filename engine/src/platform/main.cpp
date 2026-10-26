@@ -191,6 +191,17 @@ int main(int argc, char **argv) {
         DWORD procs[2] = {};
         if (HWND con = GetConsoleWindow(); con && GetConsoleProcessList(procs, 2) == 1) ShowWindow(con, SW_HIDE);
     }
+    // ...A WINDOWS PROGRAM SINCE 2026-10-25 (CMakeLists: WIN32_EXECUTABLE -- no console window at all, ever): with nothing
+    // redirected (typed into a terminal) the log goes to the terminal that started it, if there is one; a redirect
+    // (run.log, player.log, a test's capture) is already this process's stdout and is left alone
+    {
+        const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if ((out == nullptr || out == INVALID_HANDLE_VALUE) && AttachConsole(ATTACH_PARENT_PROCESS)) {
+            FILE *f = nullptr;
+            freopen_s(&f, "CONOUT$", "w", stdout);
+            freopen_s(&f, "CONOUT$", "w", stderr);
+        }
+    }
     // THE CONSOLE OUTPUT INTO A FILE, WHEN THERE IS NO CONSOLE TO READ (Proton round 3, 2026-10-17):
     // under Wine every "v2 --" startup line and every --stats line went nowhere -- the umu log holds
     // Proton's own lines only -- so DLSS, PhysX and the frame rate could not be read off a Linux run.

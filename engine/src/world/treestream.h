@@ -453,6 +453,10 @@ struct TreeStream {
     int activeRegions = 0, activeTrees = 0, slotsUsed = 0, changes = 0;
     int activeShrubs = 0, activeFlowers = 0, activeRocks = 0, activeMushrooms = 0;
     int pendingRegions = 0;   // regions wanted round the eye and not filled yet, every layer (a respawn waits on 0)
+    // ...AND WHILE THE LOADING SCREEN HIDES THE FRAMES, FILLED 8x FASTER (user 2026-10-25: "there was an inital hitch when
+    // first starting the game within the first 5 seconds" -- the splash went at its cap with 94 regions still to come,
+    // and they came in the player's first seconds): set by app_frame until the world is shown
+    bool bootRush = false;
     double updateWorstMs = 0.0;
 
   private:
@@ -481,6 +485,16 @@ struct TreeStream {
     // a shrub's group: kShrubGroup + its shrubgen::CoSpecies
     static constexpr uint8_t kShrubGroup = 10;
     static constexpr uint8_t kSierraGroup = 20;   // + shrubgen::SgSpecies (v1.6's Sierra chaparral)
+    // ...the CoSpecies past the first seven (the Sierra's own, 2026-10-25) take 31.. -- 20.. is the chaparral's, 30 the
+    // desert's; still the shrub layer (layerOfGroup)
+    static constexpr uint8_t kWestShrubGroup = 31;
+    static constexpr int kCoFirstWest = 7;
+    static uint8_t coGroup(int s) { return uint8_t(s < kCoFirstWest ? kShrubGroup + s : kWestShrubGroup + (s - kCoFirstWest)); }
+    static int coSpeciesOfGroup(int g) {
+        return g >= kWestShrubGroup && g < kFlowerGroup ? kCoFirstWest + (g - kWestShrubGroup)
+               : g >= kShrubGroup && g < kSierraGroup  ? g - kShrubGroup
+                                                       : -1;
+    }
     static constexpr uint8_t kFlowerGroup = 40;   // + plantgen's flower slot (0..5), the carrot (6) and the onion (7)
     static constexpr uint8_t kMushGroup = 50;     // + plantgen's PlShroom species (Kind::species = the variant, by age)
     // which layer a model group belongs to
@@ -897,12 +911,26 @@ struct TreeStream {
     void genMushrooms(ClipGround &ground, int64_t k); // a region's fly agarics, under its lidar conifers
     uint8_t shrubAt(float x, float z, uint32_t hash) const;   // the species of a lidar shrub there
     uint8_t speciesAt(float x, float z, uint32_t hash) const; // the species of a lidar conifer there (pinegen's PgKind)
+    // THE WEST SLOPE (2026-10-25): west of the Tahoe basin's crest -- world x under ~-13 km (Desolation's crest at ~-10 km,
+    // Granite Chief's at ~-21 km), dithered over 3 km by the plant's own hash so no line is drawn -- where the ponderosa,
+    // the west's Douglas-fir, the black oak and the mountain misery grow, rare to absent in the basin itself
+    // THE TOWNS' GROUND IS THE FOREST ROUND IT (2026-10-25, the census): LANDFIRE's developed, road, urban and open-water
+    // cells hold the trees and shrubs the naturalising filled them with from the woods beside them, so they draw the
+    // nearest NATURAL type within 300 m (a ring search on the 30 m grid) -- not one fixed lake-shore mix
+    static bool devCode(int c) { return c == 7292 || (c >= 7296 && c <= 7299) || (c >= 7900 && c <= 7924); }
+    int naturalCode(int c, float x, float z) const;
+    static bool westSlope(float x, uint32_t hash) { return x < -11500.0f - 3000.0f * float((hash >> 4) & 1023u) / 1023.0f; }
 public:
     bool desertAt(float x, float z) const;   // sagebrush / desert scrub (LANDFIRE) at WORLD x, z -- no life there
     bool desertLifeAt(float x, float z) const;
     bool oasisAt(float x, float z) const;    // the desert's oasis (ClipGround::kOasisEvt) at WORLD x, z   // desertAt, or a woods' pocket with desert all round -- the desert's life
 private:
-    int speciesCount_[32] = {};   // conifers drawn by species, at load (the log)
+    int speciesCount_[48] = {};   // conifers drawn by species, at load (the log) -- 48 since the Sierra's own (36)
+    // V2_SPECIES_CENSUS=1 (2026-10-25, user: "make sure all the trees and shrubbery are in the right place"): every lidar
+    // crown's and shrub's species as the load gave it, counted by ZONE -- the desert, the west slope (westSlope), the
+    // rest (the basin and its high country) -- with any west-slope-only species found outside it flagged, and the
+    // commonest LANDFIRE types' species mixes; recs are the load's own (Rec: x, z, group, sp)
+    template <class R> void speciesCensus(const std::vector<R> &recs, bool shrubs) const;
     // <name>.vbevt beside the .vbtrees (tools/evt2raw.py), if any
     std::vector<int16_t> evt_;
     int evtW_ = 0, evtH_ = 0;

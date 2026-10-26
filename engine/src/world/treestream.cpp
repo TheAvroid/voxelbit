@@ -11,6 +11,7 @@
 #include "world/stonegen.h"  // ...and the boulders (generateBoulderLibrary)
 #include "world/desertstone.h"   // ...and the desert's volcanic stones (v1.5's, restored 2026-10-25)
 #include "world/palmgen.h"       // the oasis's palms and hala (v1.7's Kualoa, back 2026-10-25)
+#include <map>   // (the species census)
 #include "world/islandgen.h"     // ...its broadleaves: kukui, hau, monkeypod, ironwood, 'ohi'a
 #include "world/basaltgen.h"     // ...and its lava rock
 
@@ -421,8 +422,8 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
         DeckTree d;
         d.model = k.model, d.sx = k.sx, d.sy = k.sy, d.sz = k.sz, d.hM = k.hM;
         d.name = k.species >= kDesertSp ? desertName(k.species)
-                 : layer == kShrubL ? (k.group < kSierraGroup ? shrubgen::coSpeciesName(k.group - kShrubGroup)
-                                                            : shrubgen::sgSpeciesName(k.group - kSierraGroup))
+                 : layer == kShrubL ? (coSpeciesOfGroup(k.group) >= 0 ? shrubgen::coSpeciesName(coSpeciesOfGroup(k.group))
+                                                                     : shrubgen::sgSpeciesName(k.group - kSierraGroup))
                  : k.group == kAspen ? "quaking aspen" : k.species >= 0 ? pinegen::pgKindName(k.species) : "conifer";
         out.push_back(d);
     }
@@ -653,6 +654,7 @@ bool TreeStream::loadShrubs(const std::string &path, double offX, double offZ, s
     });
     std::vector<float>().swap(rec);
     for (const Rec &r : recs) desertShrubs_ += r.group == kDesertShrubGroup, oasisShrubs_ += r.group == kDesertShrubGroup && r.sp >= kOasisSp;
+    if (std::getenv("V2_SPECIES_CENSUS")) speciesCensus(recs, true);
     bucketInOrder(L.regions, recs, [](const Rec &r) { return key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM))); });
     double densest = 0.0;
     for (const auto &kv : L.regions) densest = std::max(densest, double(kv.second.size()));
@@ -688,6 +690,7 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
         const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
         if (i >= 0 && j >= 0 && i < evtW_ && j < evtH_) c = evt_[size_t(j) * size_t(evtW_) + size_t(i)];
     }
+    c = naturalCode(c, x, z);   // (a town's cell: the woods round it)
     struct W { int sp; int w; };
     auto pick = [&](std::initializer_list<W> ws) -> uint8_t {
         int total = 0;
@@ -726,21 +729,61 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
     }
     switch (c) {
     // -- the Sierra
-    case 7031: return pick({{kPgJeffrey, 82}, {kPgRedFir, 10}, {kPgSugarPine, 5}, {kPgLodgepole, 3}});        // Jeffrey (ponderosa) woodland
-    case 7027: return pick({{kPgJeffrey, 45}, {kPgRedFir, 30}, {kPgSugarPine, 15}, {kPgLodgepole, 10}});      // dry-mesic mixed conifer
-    case 7028: return pick({{kPgRedFir, 45}, {kPgSugarPine, 25}, {kPgJeffrey, 20}, {kPgWhitePine, 10}});      // mesic mixed conifer
-    case 7032: return pick({{kPgRedFir, 75}, {kPgWhitePine, 15}, {kPgLodgepole, 10}});                        // red fir forest
+    // NO STAND-INS (user 2026-10-25: "I want you to use real trees for the right places" / "make sure that there are no
+    // stand ins for the trees"): each type's real canopy, from LANDFIRE's BpS descriptions and FEIS -- the mixed conifer
+    // is WHITE FIR's (it drew red fir), with incense cedar, sugar pine and Jeffrey; on the WEST SLOPE (westSlope: west
+    // of the basin's crest, lower) ponderosa, the west's Douglas-fir and California black oak join it -- in the Tahoe
+    // basin those three are rare to absent.
+    case 7031:   // Jeffrey-(ponderosa) woodland
+        return westSlope(x, hash) ? pick({{kPgJeffrey, 45}, {kPgPonderosa, 25}, {kPgWhiteFir, 12}, {kPgIncenseCedar, 10}, {kPgCalBlackOak, 5}, {kPgSugarPine, 3}})
+                                  : pick({{kPgJeffrey, 72}, {kPgWhiteFir, 14}, {kPgIncenseCedar, 5}, {kPgRedFir, 5}, {kPgLodgepole, 4}});
+    case 7027:   // dry-mesic mixed conifer
+        return westSlope(x, hash) ? pick({{kPgPonderosa, 25}, {kPgWhiteFir, 20}, {kPgIncenseCedar, 18}, {kPgSugarPine, 12}, {kPgDouglasFirW, 10}, {kPgCalBlackOak, 10}, {kPgJeffrey, 5}})
+                                  : pick({{kPgJeffrey, 38}, {kPgWhiteFir, 30}, {kPgIncenseCedar, 14}, {kPgSugarPine, 10}, {kPgRedFir, 5}, {kPgLodgepole, 3}});
+    case 7028:   // mesic mixed conifer
+        return westSlope(x, hash) ? pick({{kPgWhiteFir, 36}, {kPgDouglasFirW, 16}, {kPgSugarPine, 14}, {kPgIncenseCedar, 14}, {kPgRedFir, 8}, {kPgPonderosa, 6}, {kPgCalBlackOak, 6}})
+                                  : pick({{kPgWhiteFir, 45}, {kPgRedFir, 18}, {kPgSugarPine, 13}, {kPgJeffrey, 12}, {kPgIncenseCedar, 8}, {kPgWhitePine, 4}});
+    // (THE WEST SLOPE'S OWN TYPES -- the basin's odd cell of them draws the basin's trees, user 2026-10-25: "are they
+    //  actual trees in the lake taho forest?": the ponderosa, Douglas-fir, black oak and canyon live oak are not)
+    case 7030:   // lower montane conifer
+        if (!westSlope(x, hash)) return pick({{kPgJeffrey, 50}, {kPgWhiteFir, 30}, {kPgIncenseCedar, 20}});
+        return pick({{kPgPonderosa, 32}, {kPgDouglasFirW, 20}, {kPgIncenseCedar, 20}, {kPgCalBlackOak, 14}, {kPgCanyonOak, 8}, {kPgSugarPine, 6}});
+    case 7261:   // lower montane black oak-conifer
+        if (!westSlope(x, hash)) return pick({{kPgJeffrey, 50}, {kPgWhiteFir, 30}, {kPgIncenseCedar, 20}});
+        return pick({{kPgCalBlackOak, 42}, {kPgPonderosa, 20}, {kPgIncenseCedar, 15}, {kPgDouglasFirW, 12}, {kPgWhiteFir, 11}});
+    case 7029:   // mixed oak woodland
+        if (!westSlope(x, hash)) return pick({{kPgJeffrey, 50}, {kPgWhiteFir, 30}, {kPgIncenseCedar, 20}});
+        return pick({{kPgCalBlackOak, 45}, {kPgCanyonOak, 35}, {kPgPonderosa, 10}, {kPgIncenseCedar, 10}});
+    case 7098:   // montane woodland and chaparral: its scattered trees -- the basin's Jeffrey and white fir (its oak is the
+                 //  shrubby huckleberry oak), the west slope's canyon live oak and black oak
+        if (!westSlope(x, hash)) return pick({{kPgJeffrey, 45}, {kPgWhiteFir, 25}, {kPgIncenseCedar, 10}, {kPgRedFir, 10}, {kPgLodgepole, 10}});
+        return pick({{kPgJeffrey, 35}, {kPgWhiteFir, 20}, {kPgCanyonOak, 15}, {kPgIncenseCedar, 12}, {kPgRedFir, 10}, {kPgCalBlackOak, 8}});   // (no Sierra juniper -- user 2026-10-25: "remove all of the sierra juniper trees from the map. they look bad")
+    case 7105: case 7097:   // chaparral
+        if (!westSlope(x, hash)) return pick({{kPgJeffrey, 60}, {kPgWhiteFir, 25}, {kPgIncenseCedar, 15}});
+        return pick({{kPgCanyonOak, 45}, {kPgCalBlackOak, 20}, {kPgPonderosa, 20}, {kPgIncenseCedar, 15}});
+    case 7032: return pick({{kPgRedFir, 70}, {kPgWhiteFir, 12}, {kPgWhitePine, 8}, {kPgLodgepole, 7}, {kPgJeffrey, 3}});   // red fir forest
     case 7058: return pick({{kPgLodgepole, 85}, {kPgRedFir, 10}, {kPgWhitePine, 5}});                         // Sierra subalpine lodgepole
     case 7044: return pick({{kPgHemlock, 50}, {kPgRedFir, 20}, {kPgWhitePine, 20}, {kPgLodgepole, 10}});      // mesic subalpine woodland
-    case 7033: return pick({{kPgWhitebark, 40}, {kPgHemlock, 25}, {kPgWhitePine, 20}, {kPgLodgepole, 15}});   // subalpine woodland
+    case 7033:   // subalpine woodland: the Sierra juniper on its granite with the whitebark and hemlock
+        return pick({{kPgWhitebark, 35}, {kPgHemlock, 20}, {kPgWhitePine, 15}, {kPgLodgepole, 20}, {kPgRedFir, 10}});   // (no Sierra juniper -- above)
     case 7019: return pick({{kPgPinyon, 50}, {kPgJuniper, 40}, {kPgJeffrey, 10}});                             // Great Basin pinyon-juniper
     case 7062: return pick({{kPgJuniper, 60}, {kPgPinyon, 40}});                                              // curl-leaf mountain mahogany woodland
     case 7079: case 7080: case 7124: case 7125: case 7126: case 7127: case 7081: case 7135: case 9336: case 9328:
     case 9308: case 9309: case 9307: case 7103:
         return pick({{kPgJuniper, 45}, {kPgPinyon, 30}, {kPgJeffrey, 25}});                                  // sagebrush, desert scrub and steppe
     case 9006: return pick({{kPgPinyon, 40}, {kPgJuniper, 40}, {kPgJeffrey, 20}});                           // Great Basin cliff and canyon
-    case 9125: case 9213: return pick({{kPgJeffrey, 40}, {kPgWhitebark, 30}, {kPgLodgepole, 30}});           // scree and cliff: a few hardy pines
-    case 9129: case 9272: case 7137: return pick({{kPgLodgepole, 80}, {kPgRedFir, 20}});                    // riparian, wet and subalpine meadows
+    case 9125: case 9213: return pick({{kPgJeffrey, 40}, {kPgWhitebark, 30}, {kPgLodgepole, 30}});   // scree and cliff (no Sierra juniper -- above)
+    // the riparian woodland's trees: white alder and black cottonwood on the creeks, with the lodgepole, white fir and
+    // incense cedar of the banks (it drew lodgepole and red fir)
+    // (the alpine dwarf-shrubland's few trees are timberline krummholz -- it drew the lake shore's Jeffrey and white fir)
+    case 7071: return pick({{kPgWhitebark, 50}, {kPgLodgepole, 25}, {kPgHemlock, 15}, {kPgWhitePine, 10}});
+    // (white alder is the lower west slope's -- the basin's creeks have the shrub-sized mountain alder and the cottonwood;
+    //  the riparian SHRUBLAND's trees are the woodland's)
+    case 9129: case 9629:
+        if (!westSlope(x, hash)) return pick({{kPgCottonwood, 30}, {kPgLodgepole, 35}, {kPgWhiteFir, 15}, {kPgJeffrey, 10}, {kPgIncenseCedar, 10}});
+        return pick({{kPgWhiteAlder, 30}, {kPgCottonwood, 22}, {kPgLodgepole, 22}, {kPgWhiteFir, 13}, {kPgIncenseCedar, 8}, {kPgJeffrey, 5}});
+    case 9003: return pick({{kPgCottonwood, 85}, {kPgJeffrey, 15}});                   // Great Basin riparian woodland
+    case 9272: case 7137: return pick({{kPgLodgepole, 85}, {kPgRedFir, 8}, {kPgWhitePine, 7}});             // wet and subalpine meadows' edges
     // -- the Rockies (Kebler)
     case 7050: return pick({{kPgLodgepole, 85}, {kPgRedFir, 15}});                                            // lodgepole forest
     case 7054: return pick({{kPgJeffrey, 85}, {kPgRedFir, 15}});                                              // ponderosa woodland
@@ -750,7 +793,8 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
     case 7061: return pick({{kPgRedFir, 60}, {kPgLodgepole, 40}});                                            // aspen-mixed conifer (its conifers)
     default: break;
     }
-    if (sierra_) return pick({{kPgJeffrey, 45}, {kPgRedFir, 35}, {kPgLodgepole, 20}});   // developed, unmapped: the lake's commonest
+    // developed, unmapped: the lake's commonest -- Jeffrey and WHITE fir round the shore (it drew red fir)
+    if (sierra_) return pick({{kPgJeffrey, 45}, {kPgWhiteFir, 30}, {kPgLodgepole, 15}, {kPgIncenseCedar, 10}});
     return 255;   // anything else: any pine, by size, as before
 }
 
@@ -808,6 +852,89 @@ bool TreeStream::desertLifeAt(float x, float z) const {
 //     juniper (sagebrush and juniper).
 // Anything else: what the block's region would grow (Sierra when the map has its
 // codes), sagebrush and snowberry otherwise.
+int TreeStream::naturalCode(int c, float x, float z) const {
+    if (!devCode(c) || evt_.empty()) return c;
+    const int i0 = int(std::floor((x - evtX0_) / evtCell_)), j0 = int(std::floor((z - evtZ0_) / evtCell_));
+    for (int rr = 1; rr <= 10; ++rr)   // (10 cells: 300 m)
+        for (int dj = -rr; dj <= rr; ++dj)
+            for (int di = -rr; di <= rr; ++di) {
+                if (std::max(std::abs(di), std::abs(dj)) != rr) continue;   // (the ring only)
+                const int i = i0 + di, j = j0 + dj;
+                if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) continue;
+                const int q = evt_[size_t(j) * size_t(evtW_) + size_t(i)];
+                if (!devCode(q) && q > 0) return q;
+            }
+    return c;
+}
+
+// THE CENSUS (see speciesCensus in treestream.h). The zone a plant is in is decided with the SAME hash its species
+// was (the trees' species hash, the shrubs' group hash), so westSlope's dither agrees with the pick it made.
+template <class R> void TreeStream::speciesCensus(const std::vector<R> &recs, bool shrubs) const {
+    enum { kDes = 0, kWest = 1, kRest = 2 };
+    static const char *kZone[3] = {"desert", "west slope", "basin + high country"};
+    auto nameOf = [&](const R &r) -> std::string {
+        if (shrubs) {
+            if (r.group == kDesertShrubGroup) return "desert shrub";
+            const int co = coSpeciesOfGroup(r.group);
+            if (co >= 0) return shrubgen::coSpeciesName(co);
+            if (r.group >= kSierraGroup && r.group < kSierraGroup + 8) return shrubgen::sgSpeciesName(r.group - kSierraGroup);
+            return "group " + std::to_string(r.group);
+        }
+        if (r.group == kAspen) return "quaking aspen";
+        if (r.group == kDesertTree) return "desert tree";
+        return r.sp < 48 ? pinegen::pgKindName(r.sp) : "conifer (any)";
+    };
+    // what grows only on the west slope (the basin's crowns of these would be wrong)
+    auto westOnly = [&](const std::string &n) {
+        static const char *k[] = {"Douglas-fir", "ponderosa pine", "California black oak", "canyon live oak", "white alder",
+                                  "mountain misery", "deer brush", "whiteleaf manzanita", "chamise"};
+        for (const char *w : k) if (n == w) return true;
+        return false;
+    };
+    std::map<std::string, long long> by[3];
+    std::map<int, std::map<std::string, long long>> byCode;
+    long long tot[3] = {};
+    for (size_t i = 0; i < recs.size(); ++i) {
+        const R &r = recs[i];
+        const uint32_t h = shrubs ? uint32_t(i) * 2654435761u : uint32_t(i) * 2246822519u + 0x9E3779B9u;
+        const int z = desertAt(r.x, r.z) ? kDes : westSlope(r.x, h) ? kWest : kRest;
+        const std::string n = nameOf(r);
+        ++by[z][n], ++tot[z];
+        int c = 0;
+        const int ei = int(std::floor((r.x - evtX0_) / evtCell_)), ej = int(std::floor((r.z - evtZ0_) / evtCell_));
+        if (!evt_.empty() && ei >= 0 && ej >= 0 && ei < evtW_ && ej < evtH_) c = evt_[size_t(ej) * size_t(evtW_) + size_t(ei)];
+        if (z != kDes) ++byCode[c][n];
+    }
+    std::printf("\n  == CENSUS: %s by zone (%zu) ==\n", shrubs ? "SHRUBS" : "TREES", recs.size());
+    for (int z = 0; z < 3; ++z) {
+        std::vector<std::pair<long long, std::string>> v;
+        for (const auto &kv : by[z]) v.push_back({kv.second, kv.first});
+        std::sort(v.rbegin(), v.rend());
+        std::printf("  -- %s: %lld\n", kZone[z], tot[z]);
+        for (const auto &e : v)
+            std::printf("     %-30s %10lld  %5.1f%%%s\n", e.second.c_str(), e.first, 100.0 * double(e.first) / double(std::max(1LL, tot[z])),
+                        z == kRest && westOnly(e.second) ? "   <-- WEST-SLOPE SPECIES OUTSIDE THE WEST SLOPE" : "");
+    }
+    std::vector<std::pair<long long, int>> codes;
+    for (const auto &kv : byCode) {
+        long long n = 0;
+        for (const auto &s : kv.second) n += s.second;
+        codes.push_back({n, kv.first});
+    }
+    std::sort(codes.rbegin(), codes.rend());
+    std::printf("  -- the 25 commonest LANDFIRE types outside the desert, and what they draw:\n");
+    for (size_t k = 0; k < codes.size() && k < 25; ++k) {
+        std::printf("     %5d %9lld :", codes[k].second, codes[k].first);
+        std::vector<std::pair<long long, std::string>> v;
+        for (const auto &s : byCode[codes[k].second]) v.push_back({s.second, s.first});
+        std::sort(v.rbegin(), v.rend());
+        for (size_t q = 0; q < v.size() && q < 7; ++q)
+            std::printf(" %s %.0f%%", v[q].second.c_str(), 100.0 * double(v[q].first) / double(codes[k].first));
+        std::printf("\n");
+    }
+    std::fflush(stdout);
+}
+
 uint8_t TreeStream::shrubAt(float x, float z, uint32_t hash) const {
     using namespace shrubgen;
     int c = 0;
@@ -815,9 +942,10 @@ uint8_t TreeStream::shrubAt(float x, float z, uint32_t hash) const {
         const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
         if (i >= 0 && j >= 0 && i < evtW_ && j < evtH_) c = evt_[size_t(j) * size_t(evtW_) + size_t(i)];
     }
+    c = naturalCode(c, x, z);   // (a town's cell: the woods round it)
     if (desertAt(x, z)) return kDesertShrubGroup;   // (the makeshift desert -- desertShrubSpecies picks the plant)
     const float u = float(hash >> 8) * (1.0f / 16777216.0f);
-    auto co = [](int s) { return uint8_t(kShrubGroup + s); };
+    auto co = [](int s) { return coGroup(s); };
     auto sg = [](int s) { return uint8_t(kSierraGroup + s); };
     switch (c) {
     // -- the Great Basin, either side of the country
@@ -830,10 +958,15 @@ uint8_t TreeStream::shrubAt(float x, float z, uint32_t hash) const {
     case 7062: return u < 0.7f ? co(kCoMahogany) : co(kCoBitterbrush);
     case 7103: return u < 0.5f ? co(kCoMahogany) : u < 0.8f ? co(kCoBitterbrush) : co(kCoSagebrush);   // semi-desert chaparral
     case 9006: return u < 0.4f ? co(kCoSagebrush) : u < 0.7f ? co(kCoBitterbrush) : co(kCoMahogany);  // cliff and canyon
-    case 9011: case 9005: case 9503: case 9003: case 9629: case 9829: return u < 0.85f ? co(kCoWillow) : co(kCoSnowberry);   // marsh, riparian
+    case 9629: return u < 0.5f ? co(kCoWillow) : u < 0.75f ? co(kCoMtnAlder) : u < 0.92f ? co(kCoDogwood) : co(kCoSnowberry);   // the Sierra's riparian shrubland
+    case 9011: case 9005: case 9503: case 9003: case 9829: return u < 0.85f ? co(kCoWillow) : co(kCoSnowberry);   // marsh, riparian
     // -- Colorado
     case 7107: return co(kCoGambelOak);
-    case 7011: case 7061: return u < 0.85f ? co(kCoSnowberry) : co(kCoGambelOak);
+    // (the aspens' understory: Gambel oak is the Rockies' -- it does not grow in the Sierra, where the aspen groves hold
+    //  snowberry, willow and bitter cherry, 2026-10-25)
+    case 7011: case 7061:
+        if (!rockies_) return u < 0.6f ? co(kCoSnowberry) : u < 0.85f ? co(kCoWillow) : co(kCoBitterCherry);
+        return u < 0.85f ? co(kCoSnowberry) : co(kCoGambelOak);
     case 7050: case 7051: case 7052: case 7054: case 7055: case 7056: case 7057:
         return u < 0.6f ? co(kCoJuniper) : co(kCoSnowberry);
     case 9019: case 9022: return u < 0.8f ? co(kCoWillow) : co(kCoSnowberry);
@@ -844,17 +977,47 @@ uint8_t TreeStream::shrubAt(float x, float z, uint32_t hash) const {
     case 7146: return u < 0.45f ? co(kCoSagebrush) : u < 0.8f ? co(kCoSnowberry) : co(kCoWillow);
     case 9017: case 9021: return u < 0.85f ? co(kCoWillow) : co(kCoSnowberry);   // alpine wet meadow, riparian shrubland
     case 9016: case 9018: return co(kCoJuniper);
-    // -- the Sierra
-    case 7098: return u < 0.45f ? sg(kSgGreenleafManzanita) : u < 0.7f ? sg(kSgHuckleberryOak) : u < 0.9f ? sg(kSgWhitethorn) : sg(kSgBushChinquapin);
-    case 7027: case 7028: case 7031: case 7032:
-        return u < 0.35f ? sg(kSgGreenleafManzanita) : u < 0.6f ? sg(kSgWhitethorn) : u < 0.8f ? sg(kSgBushChinquapin) : sg(kSgHuckleberryOak);
+    // -- the Sierra, NO STAND-INS (user 2026-10-25: "check the shrubs too, no stand in shrubs either"): the montane
+    //    chaparral's tobacco brush and bitter cherry beside its manzanita, huckleberry oak, whitethorn and chinquapin; the
+    //    conifer floor of the west slope (westSlope: below the crest, west of the basin) its mountain misery carpets and
+    //    deer brush; the creeks and wet meadows willow, mountain alder and creek dogwood (red heather is the rocky
+    //    subalpine's, not a creek's); the dry chaparral at the west end whiteleaf manzanita, chamise and deer brush; the
+    //    alpine dwarf-shrubland pinemat, heather and the dwarf willows. (CalVeg / LANDFIRE BpS descriptions.)
+    case 7098:
+        return u < 0.30f ? sg(kSgGreenleafManzanita) : u < 0.55f ? co(kCoTobaccoBrush) : u < 0.75f ? sg(kSgHuckleberryOak)
+               : u < 0.87f ? sg(kSgWhitethorn) : u < 0.95f ? sg(kSgBushChinquapin) : co(kCoBitterCherry);
+    // (THE RED FIR FOREST'S FLOOR, 2026-10-25 census: its own, sparse -- whitethorn, chinquapin, pinemat and greenleaf
+    //  manzanita; the mountain misery the west-slope set gave it grows below ~2000 m, the red fir above)
+    case 7032:
+        return u < 0.30f ? sg(kSgWhitethorn) : u < 0.55f ? sg(kSgBushChinquapin) : u < 0.75f ? sg(kSgPinematManzanita)
+               : u < 0.90f ? sg(kSgGreenleafManzanita) : co(kCoTobaccoBrush);
+    case 7027: case 7028: case 7031: case 7030: case 7261:
+        if (westSlope(x, hash))
+            return u < 0.30f ? co(kCoMisery) : u < 0.50f ? co(kCoDeerBrush) : u < 0.65f ? sg(kSgGreenleafManzanita)
+                   : u < 0.75f ? co(kCoWhiteleafMz) : u < 0.85f ? sg(kSgWhitethorn) : u < 0.95f ? sg(kSgBushChinquapin)
+                                                                  : co(kCoTobaccoBrush);
+        return u < 0.25f ? sg(kSgGreenleafManzanita) : u < 0.45f ? sg(kSgWhitethorn) : u < 0.60f ? co(kCoTobaccoBrush)
+               : u < 0.75f ? sg(kSgBushChinquapin) : u < 0.90f ? sg(kSgHuckleberryOak) : co(kCoBitterCherry);
+    // (the oak woodland's and the low chaparral's west-slope shrubs on the west slope only -- 2026-10-25 census: 18,500 of
+    //  them stood in the basin; there its odd cell draws the basin's chaparral)
+    case 7029: case 7105: case 7097:
+        if (!westSlope(x, hash))
+            return u < 0.35f ? sg(kSgGreenleafManzanita) : u < 0.6f ? co(kCoTobaccoBrush) : u < 0.8f ? sg(kSgHuckleberryOak)
+                   : u < 0.92f ? sg(kSgWhitethorn) : co(kCoBitterCherry);
+        if (c == 7029) return u < 0.35f ? co(kCoWhiteleafMz) : u < 0.6f ? co(kCoDeerBrush) : u < 0.8f ? co(kCoMisery) : co(kCoBitterCherry);
+        return u < 0.35f ? co(kCoWhiteleafMz) : u < 0.6f ? co(kCoChamise) : u < 0.8f ? co(kCoDeerBrush)
+               : u < 0.9f ? sg(kSgGreenleafManzanita) : sg(kSgHuckleberryOak);
     case 7033: case 7044: case 7058:
         return u < 0.4f ? sg(kSgPinematManzanita) : u < 0.7f ? sg(kSgRedHeather) : sg(kSgHuckleberryOak);
+    case 7071: return u < 0.4f ? sg(kSgPinematManzanita) : u < 0.75f ? sg(kSgRedHeather) : co(kCoWillow);
     case 9125: case 9213: return u < 0.6f ? sg(kSgPinematManzanita) : sg(kSgHuckleberryOak);
-    case 7137: case 9272: case 9129: return u < 0.8f ? co(kCoWillow) : sg(kSgRedHeather);
+    case 7137: case 9272: return u < 0.75f ? co(kCoWillow) : co(kCoMtnAlder);
+    case 9129: return u < 0.45f ? co(kCoWillow) : u < 0.7f ? co(kCoMtnAlder) : u < 0.9f ? co(kCoDogwood) : co(kCoSnowberry);
     default: break;
     }
-    if (sierra_) return u < 0.5f ? sg(kSgGreenleafManzanita) : u < 0.8f ? sg(kSgWhitethorn) : sg(kSgHuckleberryOak);
+    if (sierra_)
+        return u < 0.4f ? sg(kSgGreenleafManzanita) : u < 0.65f ? sg(kSgWhitethorn) : u < 0.85f ? co(kCoTobaccoBrush)
+                                                                                     : sg(kSgHuckleberryOak);
     return u < 0.5f ? co(kCoSagebrush) : co(kCoSnowberry);
 }
 
@@ -890,8 +1053,9 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         aspens_ += r.group == kAspen;
         desertTrees_ += r.group == kDesertTree;
         oasisTrees_ += r.group == kDesertTree && r.sp >= kOasisSp;
-        if (r.group == kConifer && r.sp < 32) ++speciesCount_[r.sp];
+        if (r.group == kConifer && r.sp < 48) ++speciesCount_[r.sp];
     }
+    if (std::getenv("V2_SPECIES_CENSUS")) speciesCensus(recs, false);
     bucketInOrder(lay_[kTreeL].regions, recs,
                   [](const Rec &r) { return key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM))); });
     // THE RADIUS THE BAND CAN HOLD: the densest 3 x 3 regions' crowns a square
@@ -1034,12 +1198,12 @@ uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
     if (desertAt(x, z)) return kDesertTree;   // (the makeshift desert -- see ClipGround::isDesertEvt)
     const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
     if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return kConifer;
-    const int c = evt_[size_t(j) * size_t(evtW_) + size_t(i)];
+    const int c = naturalCode(evt_[size_t(j) * size_t(evtW_) + size_t(i)], x, z);   // (a town's cell: the woods round it)
     // (on a Rockies map the streamside woods are half BLUE SPRUCE, half the broadleaves -- narrowleaf cottonwood,
     //  drawn as aspen like the rest)
     if (rockies_ && (c == 9019 || c == 9022)) return (hash >> 31) ? kAspen : kConifer;
     if (c == 7011 || c == 9019 || c == 9022 || c == 7107) return kAspen;
-    if (c == 9003) return kAspen;   // Great Basin riparian woodland: cottonwood, drawn as aspen like the rest
+    // (9003, the Great Basin riparian woodland: its cottonwoods are pinegen's own now -- speciesAt; drew aspen)
     if (c == 7061) return (hash >> 31) ? kAspen : kConifer;
     return kConifer;
 }
@@ -1375,7 +1539,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
     }
     {
         std::printf("  trees    species by LANDFIRE:");
-        for (int s = 0; s < 32; ++s)
+        for (int s = 0; s < 48; ++s)
             if (speciesCount_[s]) std::printf(" %s %d", pinegen::pgKindName(s), speciesCount_[s]);
         std::printf("\n");
     }
@@ -1469,7 +1633,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             ++r.done;
             const size_t i = r.i;
             Kind k;
-            k.group = kShrubGroup + shrubgen::kCoSlots[i].species;
+            k.group = coGroup(shrubgen::kCoSlots[i].species);
             k.model = world.addFlyerModel(sh[i], std::string("shrub ") + shrubgen::coSpeciesName(shrubgen::kCoSlots[i].species), &k.sx,
                                           &k.sy, &k.sz, /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
             if (k.model < 0) continue;
@@ -4976,7 +5140,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         std::sort(in.begin(), in.end());
         int fills = 0;
         for (const auto &q : in) {
-            if (fills >= kFillsPerUpdate) break;
+            if (fills >= (bootRush ? 8 * kFillsPerUpdate : kFillsPerUpdate)) break;   // (bootRush: nobody sees these frames)
             Active a;
             const auto tf0 = std::chrono::steady_clock::now();
             if (li == kFlowerL && !L.regions.count(q.second)) genFlowers(ground, q.second);

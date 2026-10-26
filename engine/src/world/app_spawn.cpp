@@ -347,10 +347,16 @@ bool ForestApp::pickFirstSpawn(bool exact) {
     return true;
 }
 
+// (see the note over freshEachLaunch in app_spawn.inl)
+bool ForestApp::freshEachLaunch() const {
+    return v2::gLicenseNewCustomer || (!opt_.playerBuild && !std::getenv("V2_LOAD_SAVES"));
+}
+
 // ...A DEVELOPER LAUNCH'S OWN (user 2026-10-25: "rememer my position when I leave the game"): run.bat and developer.bat
 // start fresh (freshEachLaunch -- no world, kit or voxel saves) but keep WHERE YOU WERE, in a file of their own so it
 // never meets the players' build's save
 static std::string lastPosFile(bool dev) {
+    if (v2::gLicenseNewCustomer) return std::string();   // (a new customer's test: home, and nothing written -- above)
     const char *base = std::getenv("LOCALAPPDATA");
     if (!base || !*base) return std::string();
     return std::string(base) + (dev ? "\\voxelbit-lastpos-dev.txt" : "\\voxelbit-lastpos.txt");

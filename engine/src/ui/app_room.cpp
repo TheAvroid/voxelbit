@@ -1144,10 +1144,23 @@ void ForestApp::stageSubject() {
     if (const char *e = std::getenv("V2_DECK_TREE"); e && !deckTrees_.empty())
         deckTree_ = std::clamp(std::atoi(e) - 1, 0, int(deckTrees_.size()) - 1);
     std::printf("v2: asset editor -- %zu trees on the deck (, and . to step)\n", deckTrees_.size());
+    // V2_DECK_LIST=1: every one of them by its 1-based number (the shots' V2_DECK_TREE)
+    if (std::getenv("V2_DECK_LIST"))
+        for (size_t i = 0; i < deckTrees_.size(); ++i)
+            std::printf("  deck %3zu  %-30s %5.1f m\n", i + 1, deckTrees_[i].name, double(deckTrees_[i].hM));
     edit_.publish(world_, kBunnySlot0);
     publishDeckTree();
     // ...and the eye on it: a tree is tall, so the aim is a third of the way up it (at most 6 m) rather than its foot
-    if (!deckTrees_.empty())
+    // V2_DECK_FIT=1: THE WHOLE TREE IN THE FRAME (a 58 m Douglas-fir does not fit from the deck's corner) -- flying (the
+    // deck's fence is the walker's: clampToStage), stood off along the same diagonal by its height, the eye at its middle
+    if (!deckTrees_.empty() && std::getenv("V2_DECK_FIT")) {
+        const float h = deckTrees_[size_t(deckTree_)].hM, b = std::max(4.5f, 0.8f * h + 2.0f);
+        player_.fly = true;
+        player_.pos = Vec3(c.x - b, c.y + std::max(0.0f, 0.5f * h - 2.0f), c.z + b);
+        pos_ = player_.eyePosition();   // (lookAt aims from the eye: from the old corner it looked up into the sky)
+        held_.shown = false;            // (a picture of the tree, not of the hand)
+        lookAt(Vec3(c.x, c.y + 0.5f * h, c.z));
+    } else if (!deckTrees_.empty())
         lookAt(Vec3(c.x, c.y + std::min(6.0f, 0.33f * deckTrees_[size_t(deckTree_)].hM), c.z));
     // -- AND NOTHING ELSE STANDS ON IT ------------------------------
     //
@@ -1170,6 +1183,9 @@ void ForestApp::publishDeckTree() {
     if (deckTrees_.empty() && !trees_.modelsLoading()) {
         deckTrees_ = trees_.deckTrees();
         if (deckTree_ >= int(deckTrees_.size())) deckTree_ = 0;
+        if (std::getenv("V2_DECK_LIST"))   // (see stageSubject's)
+            for (size_t i = 0; i < deckTrees_.size(); ++i)
+                std::printf("  deck %3zu  %-30s %5.1f m\n", i + 1, deckTrees_[i].name, double(deckTrees_[i].hM));
     }
     if (deckTrees_.empty()) return;
     const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];
@@ -4023,8 +4039,14 @@ static constexpr int kInvPerRow = 5, kInvRowsMax = 4;
 static int gInvRow[kCraftableN];
 static int gInvRows = 0;
 static bool gInvMode = false;
+// ...AND THE CRAFTING SHOWS ONLY WHAT CAN BE MADE (user 2026-10-25: "in the crafting menu, only show items that can be
+// crafted with the current voxels"): refreshInv's, each frame -- what the voxel memory holds enough of for
+static bool gCraftOk[kCraftableN];
 static int itemRow(int c) {
-    return c < 0 || c >= kCraftableN ? -1000 : gInvMode ? gInvRow[c] : kCraftables[c].invOnly ? -1000 : kCraftables[c].row;
+    return c < 0 || c >= kCraftableN ? -1000
+           : gInvMode                ? gInvRow[c]
+           : kCraftables[c].invOnly || !gCraftOk[c] ? -1000
+                                                    : kCraftables[c].row;
 }
 static int rowLo() { return gInvMode ? 0 : kCraftRowLo; }
 static int rowHi() { return gInvMode ? std::max(0, gInvRows - 1) : kCraftRowHi; }
@@ -4122,6 +4144,22 @@ void ForestApp::refreshInv() {
     }
     gInvRows = (n + kInvPerRow - 1) / kInvPerRow;
     if (invMode_ && first >= 0 && (craftItem_ < 0 || craftItem_ >= kCraftableN || gInvRow[craftItem_] < 0)) craftItem_ = first;
+    // THE CRAFTING'S: what the voxels can make now (gCraftOk -- TAB's free crafting, a developer's, makes everything);
+    // the item in the middle, once it cannot be made (the last one just made it), gives way to the next that can on its
+    // own row, else the first that can anywhere -- none: the menu shows nothing
+    const bool free = tabHeld() && !opt_.playerBuild;
+    int firstOk = -1;
+    for (int c = 0; c < kCraftableN; ++c) {
+        gCraftOk[c] = !kCraftables[c].invOnly && craftAffordable(world_, kCraftables[c], free);
+        if (gCraftOk[c] && firstOk < 0) firstOk = c;
+    }
+    if (!invMode_ && firstOk >= 0 && (craftItem_ < 0 || craftItem_ >= kCraftableN || !gCraftOk[craftItem_])) {
+        int pick = firstOk;
+        if (craftItem_ >= 0 && craftItem_ < kCraftableN)
+            for (int c = 0; c < kCraftableN; ++c)
+                if (gCraftOk[c] && kCraftables[c].row == kCraftables[craftItem_].row) { pick = c; break; }
+        craftItem_ = pick;
+    }
 }
 
 // THE WHEEL IN THE HAND, ROUND ITS ROW (user 2026-10-25: "when the player is on a specific row in the inventory. only
@@ -4377,7 +4415,8 @@ void ForestApp::tickCraft(float dt) {
     constexpr float reach = 3.75f;
     constexpr float kCraftItemPitchM = 1.45f;   // across: the widest item (the rod, 1.1 m) turning clear of the next
     constexpr float kCraftRowPitchM = 1.6f;     // up: the tallest (1.1 m) and the main item's name over it
-    constexpr float kCraftSideFade = 0.25f;     // "25% transparent" (user 2026-10-25: "cut it in half"; was 50%)
+    // ...SOLID SINCE (user 2026-10-25: "make all the items fully solid and not transparent at all in all the menus")
+    constexpr float kCraftSideFade = 0.0f;      // (was 0.25: "25% transparent")
     static int cellItem[kCraftSlots];   // what each cell drew last frame
     static bool cellInit = false;
     if (!cellInit) cellInit = true, std::fill(cellItem, cellItem + kCraftSlots, -1);
@@ -4596,9 +4635,10 @@ void ForestApp::tickCraft(float dt) {
         } else if (cr) {
             const float cell = kVoxBarCellM * 1.6f;
             holoSetWord(nm, cr->label, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, cell, can ? ink : pale);
+        } else if (invMode_) {
+            holoSetWord(nm, "empty", float3(barMid.x, barMid.y, barMid.z), r3, u3, kVoxBarCellM, pale);
         } else {
-            holoSetWord(nm, invMode_ ? "empty" : "nothing to make", float3(barMid.x, barMid.y, barMid.z), r3,
-                        u3, kVoxBarCellM, pale);
+            nm = V2Holo{};   // (no "nothing to make" -- user 2026-10-25: "remove the nothing to m text in the crafting menu")
         }
         // THE MENU'S NAME, TOP MIDDLE (user 2026-10-25: "have inventory in 3x text sizr at the top middle of the ui. have
         // crafting text over on the crafting menu"): three times the item's name, at the items' distance, near the top

@@ -915,12 +915,18 @@ void ForestApp::printHitch() {
     // THE FIRST SECOND IS THE PRIME, not the walk. Every chunk in the
     // starting disc arrives at once there; including it would report the
     // load as though it were something you feel while strolling.
-    const size_t skip = std::min<size_t>(hitch_.size() / 4, 120);
+    // (V2_HITCH_SKIP=0 keeps them -- 2026-10-25, the user's hitch in the first five seconds)
+    const size_t skip = std::getenv("V2_HITCH_SKIP") ? std::min<size_t>(hitch_.size(), size_t(std::atoi(std::getenv("V2_HITCH_SKIP"))))
+                                                     : std::min<size_t>(hitch_.size() / 4, 120);
     std::vector<HitchFrame> f(hitch_.begin() + long(skip), hitch_.end());
     // V2_HITCH_CSV=<path>: every frame as a row, for a distribution the
     // percentiles cannot show (2026-10-04 pass: p95 sat at twice the median).
-    if (const char *csv = std::getenv("V2_HITCH_CSV"))
-        if (FILE *fp = std::fopen(csv, "w")) {
+    const char *csvAt = std::getenv("V2_HITCH_CSV");
+    if (csvAt) std::printf("  hitch csv -> %s\n", csvAt);
+    if (const char *csv = csvAt)
+        if (FILE *fp = std::fopen(csv, "w"); !fp) {
+            std::printf("  hitch csv: could not open it (errno %d)\n", errno);
+        } else {
             std::fprintf(fp, "frame,total,pre,stream,life,phys,tlas,gpu,vram,budget,bigtris,bigcx,bigcz,bigfar,passes%c", 10);
             for (size_t i = 0; i < f.size(); ++i) {
                 const HitchFrame &h = f[i];

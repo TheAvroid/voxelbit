@@ -546,11 +546,48 @@ enum PgKind : int {
                          // corky red-brown bark in deep furrows, blue-green needles, hanging cones
     kPgLimber = 26,      // Pinus flexilis: rarely over 15 m; irregular, often many-stemmed (nutcracker caches), long
                          // upswept flexible limbs; on steep rocky windswept ridges; can live past 1,000 years
-    kPgBlueSpruce = 27   // Picea pungens: the streamside spruce, a full symmetric silver-blue cone
+    kPgBlueSpruce = 27,  // Picea pungens: the streamside spruce, a full symmetric silver-blue cone
+    // THE SIERRA'S OWN, NO STAND-INS (user 2026-10-25: "I want you to use real trees for the right places" -- "make sure
+    // that there are no stand ins for the trees"): what LANDFIRE maps west of the Carson crest -- the mesic and dry-mesic
+    // mixed conifer (7028, 7027: the most of the 70 km's new ring), the lower montane conifer and the black oak-conifer
+    // (7030, 7261), the oak woodland (7029), the montane chaparral's trees (7098), the riparian woodland (9129) and the
+    // subalpine granite (7033) -- drew red fir for white fir and Douglas-fir, sugar pine for incense cedar, Jeffrey for
+    // ponderosa and lodgepole for the alders and cottonwoods. Sizes and forms from the USFS Fire Effects Information
+    // System (FEIS: Abies concolor, Calocedrus decurrens, Quercus kelloggii, Quercus chrysolepis -- read 2026-10-25), the
+    // Gymnosperm Database (Juniperus grandis) and Trees of Yosemite (Alnus rhombifolia).
+    kPgWhiteFir = 28,       // Abies concolor var. lowiana: 43-55 m, 1-2 m DBH; a NARROW, near-cylindrical spire, sharp-
+                            // pointed young, round-topped old; short stout limbs in whorls of 4-5, flat sprays, the lower
+                            // ones DROOPING and kept; smooth grey resin-blistered bark young, thick deeply furrowed
+                            // ash-grey ridges old; silvery blue-green needles curving up; cones ERECT on the top
+    kPgIncenseCedar = 29,   // Calocedrus decurrens: 20-57 m, to 1.2 m DBH; a dense symmetric PYRAMID young with limbs to
+                            // the ground, open and irregular old, often a dead top; thick fibrous CINNAMON-RED bark
+                            // shredding in long ridges; bright yellow-green scale leaves in flat drooping sprays
+    kPgDouglasFirW = 30,    // Pseudotsuga menziesii var. menziesii, the west slope's: to 60 m; a broad pyramid of long
+                            // irregular drooping limbs, a long clear bole in the stand; very thick corky dark brown bark
+                            // in deep furrows; dark yellow-green needles; cones hanging
+    kPgPonderosa = 31,      // Pinus ponderosa: 30-55 m; Jeffrey's twin -- an open crown of long-needled tufts, a straight
+                            // bole of large YELLOW-ORANGE plates in black fissures; YELLOW-green needles (Jeffrey's are
+                            // blue-green), smaller prickly cones
+    kPgSierraJuniper = 32,  // Juniperus grandis: 10-15 (to 26) m, a STOUT trunk 0.3-1 (to 3) m; pyramidal young, rounded
+                            // and irregular old, on the granite with red fir, whitebark, lodgepole and Jeffrey; reddish-
+                            // brown bark peeling in thin strips; grey-green scale leaves, blue berries
+    kPgCalBlackOak = 33,    // Quercus kelloggii, California black oak: 9-25 (36) m, 0.3-1.4 m DBH; a broad rounded crown
+                            // on a clean bole in the open, narrow in the stand and irregularly broad old; often forked
+                            // and multi-stemmed from root-crown sprouts; dark grey bark, smooth young, platy old; deeply
+                            // lobed bright yellow-green leaves (winter-deciduous)
+    kPgCanyonOak = 34,      // Quercus chrysolepis, canyon live oak: 5-30 m; a dense, WIDE-SPREADING crown nearly to the
+                            // ground in the open; a shrub on the rocky ridges, a tree in the canyons; thin light grey
+                            // scaly bark; thick leathery dark green leaves, golden-grey beneath
+    kPgCottonwood = 35,     // Populus trichocarpa, black cottonwood: 25-45 m along the rivers; a straight bole and a narrow
+                            // to rounded crown of ascending limbs; deeply furrowed grey bark old; dark green leaves,
+                            // silvery-white beneath
+    kPgWhiteAlder = 36      // Alnus rhombifolia: 9-25 m on the streams; a rounded open crown, often several stems, the low
+                            // limbs over the water; pale ash-grey smooth bark, scaly at the foot, white lichens; dark green
 };
+inline bool pgIsWestSierra(int k) { return k >= kPgWhiteFir && k <= kPgWhiteAlder; }
 inline bool pgIsBasin(int k) { return k == kPgPinyon || k == kPgJuniper; }
 inline bool pgIsRockies(int k) { return k >= kPgEngSpruce && k <= kPgBlueSpruce; }
-inline bool pgIsOak(int k) { return k >= kPgWhiteOak && k <= kPgOhia; }
+inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgWhiteAlder); }
 inline bool pgIsTropics(int k) { return k >= kPgKukui && k <= kPgOhia; }
 
 inline const char *pgKindName(int k) {
@@ -583,6 +620,15 @@ inline const char *pgKindName(int k) {
         case kPgDougFir: return "Douglas-fir";
         case kPgLimber: return "limber pine";
         case kPgBlueSpruce: return "blue spruce";
+        case kPgWhiteFir: return "white fir";
+        case kPgIncenseCedar: return "incense cedar";
+        case kPgDouglasFirW: return "Douglas-fir";
+        case kPgPonderosa: return "ponderosa pine";
+        case kPgSierraJuniper: return "Sierra juniper";
+        case kPgCalBlackOak: return "California black oak";
+        case kPgCanyonOak: return "canyon live oak";
+        case kPgCottonwood: return "black cottonwood";
+        case kPgWhiteAlder: return "white alder";
         default: return "?";
     }
 }
@@ -801,6 +847,40 @@ inline PgSp pgSp(int kind) {
         case kPgBlueSpruce:  // full to the ground, stiff level limbs
             return {0.11f, kPgBrFir, 0.04f, 0.14f, 4.5f, 6.5f, 5, 6, 0.05f, 0.7f, 1.08f, -0.15f, 0.2f,
                     0.10f, 0.16f, 0.2f, 4.2f, 2.2f, 2.0f, 0, 0.1f, 0.04f, 0.12f, 0.4f, 1, 3};
+        // THE SIERRA'S OWN (2026-10-25). White fir: the red fir's sprays, the lower limbs drooping and kept low on the
+        // stem; incense cedar: long flat sprays drooping with upturned tips, the crown to the ground young; the west
+        // slope's Douglas-fir: longer, more irregular limbs than the Rockies' and a higher crown in the stand; ponderosa:
+        // the Jeffrey's whorls, the crown a little higher, the tufts longer (needles 13-25 cm); Sierra juniper: the Utah
+        // juniper's upswept limbs on a far stouter, taller stem
+        case kPgWhiteFir:
+            return {0.12f, kPgBrFir, 0.08f, 0.18f, 4.8f, 6.8f, 4, 5, 0.06f, 0.78f, 1.08f, -0.38f, 0.10f,
+                    0.14f, 0.10f, 0.06f, 4.8f, 2.4f, 2.0f, 0, 0.1f, 0.04f, 0.14f, 0.5f, 2, 4};
+        case kPgIncenseCedar:
+            return {0.14f, kPgBrFir, 0.06f, 0.20f, 5.5f, 8.0f, 4, 6, 0.1f, 0.7f, 1.12f, -0.30f, 0.25f,
+                    0.10f, 0.20f, 0.25f, 5.2f, 2.6f, 2.4f, 0, 0.12f, 0.05f, 0.15f, 0.5f, 2, 5};
+        case kPgDouglasFirW:
+            return {0.13f, kPgBrFir, 0.18f, 0.32f, 6.5f, 9.0f, 4, 6, 0.12f, 0.7f, 1.14f, -0.32f, 0.22f,
+                    0.12f, 0.16f, 0.12f, 5.0f, 2.6f, 2.4f, 0, 0.15f, 0.05f, 0.15f, 0.45f, 2, 5};
+        case kPgPonderosa:
+            return {0.125f, kPgBrPine, 0.40f, 0.52f, 7.5f, 11.0f, 3, 5, 0.33f, 0.55f, 1.12f, -0.2f, 0.6f,
+                    0.15f, 0.32f, 0.7f, 3.4f, 3.4f, 5.2f, 16, 0.5f, 0.057f, 0.10f, 0.35f, 3, 6};
+        case kPgSierraJuniper:
+            return {0.40f, kPgBrUp, 0.04f, 0.14f, 3.0f, 4.5f, 3, 5, 0.2f, 0.6f, 1.15f, 0.05f, 0.55f,
+                    0.08f, 0.2f, 0.4f, 2.2f, 1.6f, 3.6f, 18, 0.35f, 0.10f, 0.25f, 0.45f, 2, 4};
+        // ...and its broadleaves on the oak crown: the black oak's crown in the top half in a stand; the canyon live oak
+        // low and spreading; the cottonwood's ascending limbs high on a tall bole; the alder rounded and open
+        case kPgCalBlackOak:
+            return {0.12f, kPgBrOak, 0.35f, 0.50f, 6.0f, 9.5f, 1, 3, 0.25f, 0.4f, 0.9f, 0.2f, 1.0f,
+                    0.2f, 0.25f, 0.25f, 3.4f, 2.5f, 2.4f, 12, 0.3f, 0.08f, 0.25f, 0.35f, 0, 2};
+        case kPgCanyonOak:
+            return {0.13f, kPgBrOak, 0.12f, 0.25f, 4.5f, 7.0f, 1, 3, 0.2f, 0.5f, 0.95f, 0.05f, 0.7f,
+                    0.25f, 0.25f, 0.2f, 3.0f, 2.2f, 2.2f, 12, 0.3f, 0.09f, 0.2f, 0.35f, 0, 2};
+        case kPgCottonwood:
+            return {0.10f, kPgBrOak, 0.45f, 0.58f, 6.0f, 9.0f, 1, 2, 0.2f, 0.45f, 0.85f, 0.6f, 1.4f,
+                    0.1f, 0.3f, 0.4f, 3.6f, 2.5f, 2.6f, 12, 0.3f, 0.07f, 0.2f, 0.35f, 0, 2};
+        case kPgWhiteAlder:
+            return {0.10f, kPgBrOak, 0.30f, 0.45f, 5.0f, 7.5f, 1, 2, 0.2f, 0.45f, 0.85f, 0.45f, 1.2f,
+                    0.12f, 0.25f, 0.3f, 3.0f, 2.2f, 2.3f, 12, 0.3f, 0.05f, 0.15f, 0.3f, 0, 2};
         default:  // mountain hemlock
             return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
                     0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
@@ -849,8 +929,9 @@ struct PgSlotSpec {
 // nearest its height (ChunkMesher::snagFor). Appended rather than interleaved
 // so every live slot keeps its index, its seed and so its shape.
 // (the Great Basin's seven, 2026-10-23, are live slots 50..56: the snags moved up, and every slot before them kept
-//  its index, its seed and so its shape; the Rockies' eighteen, 2026-10-24, are 57..74 the same way)
-inline constexpr int kPgLiveCount = 75;
+//  its index, its seed and so its shape; the Rockies' eighteen, 2026-10-24, are 57..74 the same way; the Sierra's own
+//  thirty-nine, 2026-10-25, 75..113)
+inline constexpr int kPgLiveCount = 114;
 inline constexpr int kPgSnagCount = 8;
 inline constexpr int kPgPineCount = kPgLiveCount + kPgSnagCount;
 inline constexpr int kPgYoungCount = 5;
@@ -954,6 +1035,55 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgLimber, 14.0f, 0.6f, 0.9f, kPgOpen, kPgCones | kPgSnags, "single stem, long upswept limbs"},
     // -- blue spruce: 74 (the streams) ------------------------------------------------------------------------------------
     {kPgBlueSpruce, 22.0f, 0.36f, 0.95f, kPgFull, kPgDense | kPgCones, "streamside blue spruce, silver-blue to the ground"},
+    // -- THE SIERRA'S OWN: 75..113 (2026-10-25 -- no stand-ins) ---------------------------------------------------------
+    // -- white fir: 75..79
+    {kPgWhiteFir, 45.0f, 0.24f, 0.95f, kPgSpire, kPgCones, "old-growth white fir, narrow spire, cones erect on the top"},
+    {kPgWhiteFir, 30.0f, 0.30f, 0.92f, kPgSpire, kPgDense | kPgDroop, "young-mature white fir, lower limbs drooping to the ground"},
+    {kPgWhiteFir, 52.0f, 0.22f, 0.9f, kPgColumn, kPgSpike | kPgLichen, "veteran white fir column, dead spike top, wolf lichen"},
+    {kPgWhiteFir, 18.0f, 0.36f, 0.95f, kPgFull, kPgDense, "understory white fir, dense to the ground"},
+    {kPgWhiteFir, 38.0f, 0.30f, 0.8f, kPgSpire, kPgOneSide | kPgSnags, "one-sided white fir, dead lower limbs"},
+    // -- incense cedar: 80..83
+    {kPgIncenseCedar, 35.0f, 0.32f, 0.95f, kPgSpire, kPgDense, "dense pyramid incense cedar, sprays to the ground"},
+    {kPgIncenseCedar, 48.0f, 0.30f, 0.9f, kPgOpen, kPgSpike | kPgSnags, "old incense cedar, open irregular crown, dead top"},
+    {kPgIncenseCedar, 22.0f, 0.36f, 0.92f, kPgFull, kPgDense, "young incense cedar, full cone"},
+    {kPgIncenseCedar, 40.0f, 0.28f, 0.85f, kPgSpire, kPgCatface | kPgLean, "fire-scarred leaning incense cedar"},
+    // -- Douglas-fir (the west slope's): 84..87
+    {kPgDouglasFirW, 50.0f, 0.30f, 0.92f, kPgSpire, kPgCones | kPgDroop, "tall Douglas-fir, drooping sprays, cones hanging"},
+    {kPgDouglasFirW, 58.0f, 0.32f, 0.9f, kPgSparse, kPgSnags | kPgSpike, "old-growth Douglas-fir, few heavy limbs"},
+    {kPgDouglasFirW, 32.0f, 0.34f, 0.92f, kPgSpire, kPgDense, "young-mature Douglas-fir pyramid"},
+    {kPgDouglasFirW, 42.0f, 0.36f, 0.8f, kPgOpen, kPgFork | kPgGappy, "forked Douglas-fir, irregular crown"},
+    // -- ponderosa pine: 88..92
+    {kPgPonderosa, 36.0f, 0.40f, 0.95f, kPgOpen, kPgCones, "textbook ponderosa, open crown"},
+    {kPgPonderosa, 50.0f, 0.38f, 0.9f, kPgUmbrella, kPgSnags, "old-growth yellow-bark ponderosa, flat-topped dome"},
+    {kPgPonderosa, 26.0f, 0.34f, 0.95f, kPgSpire, kPgDense, "young-mature ponderosa cone"},
+    {kPgPonderosa, 44.0f, 0.36f, 0.85f, kPgSparse, kPgCatface | kPgSnags, "fire-scarred veteran ponderosa"},
+    {kPgPonderosa, 16.0f, 0.50f, 0.9f, kPgFull, kPgDense, "open-grown young ponderosa"},
+    // -- Sierra juniper: 93..96
+    {kPgSierraJuniper, 12.0f, 0.85f, 0.85f, kPgDome, kPgStunted | kPgTwist | kPgSnags, "ancient granite juniper, massive cinnamon trunk"},
+    {kPgSierraJuniper, 8.0f, 0.90f, 0.7f, kPgDome, kPgStunted | kPgFlag | kPgDeadStem, "wind-flagged ridge juniper, a silver dead stem"},
+    {kPgSierraJuniper, 16.0f, 0.60f, 0.9f, kPgOpen, kPgStunted | kPgCones, "tall Sierra juniper, blue berries"},
+    {kPgSierraJuniper, 5.0f, 1.0f, 0.8f, kPgDome, kPgMulti | kPgTwist, "low many-stemmed juniper in a granite crack"},
+    // -- California black oak: 97..101
+    {kPgCalBlackOak, 20.0f, 0.70f, 0.9f, kPgOpen, 0, "forest black oak, rounded crown"},
+    {kPgCalBlackOak, 15.0f, 1.0f, 0.9f, kPgDome, kPgLowLimb, "open-grown black oak, broad dome"},
+    {kPgCalBlackOak, 24.0f, 0.60f, 0.85f, kPgOpen, kPgFork | kPgDeadLimb, "old forked black oak, a dead limb"},
+    {kPgCalBlackOak, 10.0f, 0.80f, 0.85f, kPgDome, kPgMulti, "sprout-clump black oak, many stems"},
+    {kPgCalBlackOak, 28.0f, 0.55f, 0.85f, kPgOpen, kPgLean | kPgOneSide, "black oak leaning out of the conifers' shade"},
+    // -- canyon live oak: 102..105
+    {kPgCanyonOak, 14.0f, 1.1f, 0.85f, kPgDome, kPgLowLimb, "canyon live oak, spreading dome"},
+    {kPgCanyonOak, 8.0f, 1.0f, 0.8f, kPgDome, kPgMulti | kPgTwist, "shrubby canyon live oak on the rock"},
+    {kPgCanyonOak, 20.0f, 0.85f, 0.9f, kPgUmbrella, kPgDeadLimb, "big canyon-bottom live oak"},
+    {kPgCanyonOak, 11.0f, 0.90f, 0.7f, kPgOpen, kPgLean | kPgTwist, "cliff live oak, leaning out"},
+    // -- black cottonwood: 106..109
+    {kPgCottonwood, 32.0f, 0.50f, 0.9f, kPgOpen, 0, "riverside black cottonwood, straight bole"},
+    {kPgCottonwood, 40.0f, 0.55f, 0.85f, kPgUmbrella, kPgDeadLimb | kPgSnags, "old cottonwood, broken limbs"},
+    {kPgCottonwood, 22.0f, 0.42f, 0.9f, kPgOpen, kPgThin, "young cottonwood, ascending limbs"},
+    {kPgCottonwood, 28.0f, 0.60f, 0.8f, kPgOpen, kPgTwin | kPgLean, "twin-stemmed bank cottonwood, leaning to the water"},
+    // -- white alder: 110..113
+    {kPgWhiteAlder, 18.0f, 0.50f, 0.9f, kPgOpen, 0, "white alder, rounded open crown"},
+    {kPgWhiteAlder, 12.0f, 0.60f, 0.85f, kPgDome, kPgMulti, "many-stemmed streamside alder"},
+    {kPgWhiteAlder, 24.0f, 0.45f, 0.85f, kPgOpen, kPgLean, "tall alder leaning over the creek"},
+    {kPgWhiteAlder, 9.0f, 0.55f, 0.9f, kPgOpen, kPgThin, "young alder"},
     // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
@@ -1004,6 +1134,15 @@ inline float pgMatureM(int kind) {
         case kPgDougFir: return 28.0f;
         case kPgLimber: return 12.0f;
         case kPgBlueSpruce: return 24.0f;
+        case kPgWhiteFir: return 45.0f;
+        case kPgIncenseCedar: return 35.0f;
+        case kPgDouglasFirW: return 50.0f;
+        case kPgPonderosa: return 40.0f;
+        case kPgSierraJuniper: return 12.0f;
+        case kPgCalBlackOak: return 20.0f;
+        case kPgCanyonOak: return 14.0f;
+        case kPgCottonwood: return 32.0f;
+        case kPgWhiteAlder: return 18.0f;
         default: return 28.0f;
     }
 }
@@ -1090,6 +1229,12 @@ inline float pgDbhM(int kind, float hM) {
     if (kind == kPgMonkeypod) return 0.06f * hM;
     if (kind == kPgIronwood) return 0.028f * hM;
     if (kind == kPgOhia) return 0.045f * hM;
+    // THE SIERRA'S (FEIS): a 20 m California black oak ~0.6 m, a 14 m canyon live oak ~0.7 m (stout, spreading), a
+    // 32 m black cottonwood ~1 m, an 18 m white alder ~0.35 m
+    if (kind == kPgCalBlackOak) return 0.032f * hM;
+    if (kind == kPgCanyonOak) return 0.05f * hM;
+    if (kind == kPgCottonwood) return 0.03f * hM;
+    if (kind == kPgWhiteAlder) return 0.02f * hM;
     if (pgIsOak(kind)) {
         const PgCurtisArney c = pgOakHd(kind);
         const float hft = std::min(hM * 3.2808f - 4.5f, c.p2 * 0.97f);
@@ -1261,8 +1406,11 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     PgRng r(seed);
     PgSp sp = pgSp(kind);
     // (the Rockies' spruces, firs and Douglas-fir grow on the fir's sprays; the limber pine as the whitebark)
-    const bool fir = kind == kPgRedFir || (pgIsRockies(kind) && kind != kPgLimber), hem = kind == kPgHemlock;
-    const bool upPine = kind == kPgWhitebark || pgIsBasin(kind) || kind == kPgLimber;
+    // (...and the Sierra's white fir, incense cedar and Douglas-fir on the same sprays, its juniper as the Utah one)
+    const bool fir = kind == kPgRedFir || (pgIsRockies(kind) && kind != kPgLimber) || kind == kPgWhiteFir ||
+                     kind == kPgIncenseCedar || kind == kPgDouglasFirW,
+               hem = kind == kPgHemlock;
+    const bool upPine = kind == kPgWhitebark || pgIsBasin(kind) || kind == kPgLimber || kind == kPgSierraJuniper;
     const bool broad = kind == kPgBirch || kind == kPgQAspen;
     // THE OAK WOOD (oakgen.h): every place an oak or a hickory differs from a
     // pine or a birch is an `oak` branch. No line a pine or a birch reaches
@@ -1443,6 +1591,53 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             cDead = cC, cCone = pal.add(kPgW3);
             cLimb = cB, cPale = cC, cChar = cFis, cCone2 = cCone, cFleck = cB;
             break;
+        // THE SIERRA'S OWN BARKS (2026-10-25), every colour one the world's table holds (the palette is full):
+        // white fir ash-grey furrowed ridges, the young smooth grey in the streaks; incense cedar cinnamon-red fibrous
+        // ridges (the hemlock's purplish red-brown and the Jeffrey's red-brown); the west's Douglas-fir thick dark brown
+        // corky ridges; ponderosa the yellow-orange plates in black fissures; Sierra juniper reddish-brown peeling strips
+        case kPgWhiteFir:
+            cA = pal.add(kPgGrey), cB = pal.add(kPgW1), cC = pal.add(kPgPaleBark), cFis = pal.add(kPgFissure);
+            cDead = cA, cCone = pal.add(kPgW3);
+            cLimb = cA, cPale = cC, cChar = cFis, cCone2 = cB, cFleck = cC;
+            break;
+        case kPgIncenseCedar:
+            cA = pal.add(kPgRedBrown), cB = pal.add(kPgHemBark), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cCone = pal.add(kPgW3);
+            cLimb = cC, cPale = cDead, cChar = has(kPgCatface) ? pal.add(kPgChar) : cFis, cCone2 = cC, cFleck = cB;
+            break;
+        case kPgDouglasFirW:
+            cA = pal.add(kPgW0), cB = pal.add(kPgRedBrown), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cCone = pal.add(kPgW3);
+            cLimb = cA, cPale = cDead, cChar = cFis, cCone2 = cC, cFleck = cB;
+            break;
+        case kPgPonderosa:
+            cA = pal.add(kPgOrange), cB = pal.add(kPgW3), cC = pal.add(kPgRedBrown), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cLimb = pal.add(kPgW0), cCone = pal.add(kPgW2), cCone2 = cC, cFleck = cC;
+            cPale = cDead, cChar = has(kPgCatface) ? pal.add(kPgChar) : cFis;
+            break;
+        case kPgSierraJuniper:
+            cA = pal.add(kPgRedBrown), cB = pal.add(kPgHemBark), cC = pal.add(kPgPaleBark), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cCone = pal.add(kPgGlaucous);
+            cLimb = cB, cPale = cC, cChar = cFis, cCone2 = cCone, cFleck = cC;
+            break;
+        // ...and its broadleaves': black oak dark grey plates; canyon live oak light grey scales; cottonwood grey,
+        // deeply furrowed; white alder pale ash-grey, smooth, the chalk of its white lichens in the flecks
+        case kPgCalBlackOak:
+            cA = pal.add(kPgGrey), cB = pal.add(kPgChar), cC = pal.add(kPgW0), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = pal.add(kPgPaleBark);
+            break;
+        case kPgCanyonOak:
+            cA = pal.add(kPgPaleBark), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgCottonwood:
+            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cLimb = cB, cDead = cB;
+            break;
+        case kPgWhiteAlder:
+            cA = pal.add(kPgPaleBark), cB = pal.add(kPgGrey), cC = pal.add(kPgChalk), cFis = pal.add(kPgGrey);
+            cLimb = cA, cDead = cB;
+            break;
         case kPgJuniper:  // grey-brown fibrous bark shredding in long strips, grey dead wood; the BERRIES blue-grey
             // (brown and grey, the pale only in streaks: the whitebark's pale bark and chalk as the plates read as a
             //  birch's white in the sun, 2026-10-23 deck render)
@@ -1534,6 +1729,28 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         case kPgDougFir: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgB4), pal.add(kPgGlaucous)}; break;
         case kPgLimber: greens = {pal.add(kPgN1), pal.add(kPgBG0), pal.add(kPgB4), pal.add(kPgBG1)}; break;
         case kPgBlueSpruce: greens = {pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgGlaucous)}; break;
+        // the Sierra's own (2026-10-25): white fir silvery blue-green; incense cedar bright yellow-green sprays; the
+        // west's Douglas-fir dark yellow-green; ponderosa YELLOW-green (the Jeffrey's are blue-green); Sierra juniper
+        // grey-green; black oak bright yellow-green; canyon live oak dark leathery green, the golden-grey undersides in
+        // the light; cottonwood dark green, the silvery undersides; alder dark green (the chinquapin's and the huckleberry
+        // oak's greens are the shrubs', already in the table)
+        case kPgWhiteFir: greens = {pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB0), pal.add(kPgGlaucous)}; break;
+        case kPgIncenseCedar: greens = {pal.add(kPgN1), pal.add(kPgB4), pal.add(kPgN2), pal.add(PgCol{105, 143, 51})}; break;
+        case kPgDouglasFirW: greens = {pal.add(kPgN0), pal.add(kPgBG1), pal.add(kPgN1), pal.add(kPgB4)}; break;
+        case kPgPonderosa: greens = {pal.add(kPgN0), pal.add(kPgN1), pal.add(kPgN2), pal.add(kPgN4)}; break;
+        case kPgSierraJuniper: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous)}; break;
+        case kPgCalBlackOak:
+            greens = {pal.add(kPgB4), pal.add(PgCol{105, 143, 51}), pal.add(kPgB2), pal.add(PgCol{134, 167, 89})};
+            break;
+        case kPgCanyonOak:
+            greens = {pal.add(PgCol{52, 72, 30}), pal.add(PgCol{66, 88, 36}), pal.add(PgCol{72, 88, 64}), pal.add(PgCol{90, 106, 80})};
+            break;
+        case kPgCottonwood:
+            greens = {pal.add(PgCol{52, 72, 30}), pal.add(kPgB4), pal.add(PgCol{105, 143, 51}), pal.add(PgCol{120, 152, 136})};
+            break;
+        case kPgWhiteAlder:
+            greens = {pal.add(PgCol{52, 72, 30}), pal.add(PgCol{66, 88, 36}), pal.add(kPgB4), pal.add(PgCol{105, 143, 51})};
+            break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
     const bool lichen = has(kPgLichen);
@@ -2523,8 +2740,8 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                           : form == kPgArms                           ? 0.4f
                           : broad                                      ? 0.45f   // a broadleaf's crown is rounded
                           : oak                                        ? (openOak ? 0.12f : 0.4f)
-                          : kind == kPgJeffrey || kind == kPgWhitebark ? 0.65f
-                          : pgIsBasin(kind) || kind == kPgLimber       ? 0.5f    // the pinyon's, juniper's, limber's rounded tops
+                          : kind == kPgJeffrey || kind == kPgWhitebark || kind == kPgPonderosa ? 0.65f   // (ponderosa: Jeffrey's twin)
+                          : pgIsBasin(kind) || kind == kPgLimber || kind == kPgSierraJuniper ? 0.5f    // the pinyon's, juniper's, limber's rounded tops
                                                                        : 0.8f;   // the pointed species
     const uint32_t capSeed = pgHash(seed ^ 0xc4b5u);
     auto capZ = [&](PgV3 p) {
@@ -4050,6 +4267,10 @@ V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies) {
     auto work = [&] {
         for (size_t i = next++; i < kPgSlots.size(); i = next++) {
             if (!rockies && pgIsRockies(kPgSlots[i].kind)) continue;
+            if (rockies && pgIsWestSierra(kPgSlots[i].kind)) continue;   // (and the Sierra's own not on the Rockies')
+            // (NOR THE SIERRA JUNIPER, anywhere -- user 2026-10-25: "remove all of the sierra juniper trees from the map. they
+            //  look bad": its slots stay, empty, so every other keeps its index and seed)
+            if (kPgSlots[i].kind == kPgSierraJuniper) continue;
             out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));
         }
     };

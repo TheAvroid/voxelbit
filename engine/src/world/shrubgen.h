@@ -1443,9 +1443,25 @@ inline bool shrubGenSelfCheck(const VoxModel &m, std::string *why) {
 // ============================================================================
 namespace shrubgen {
 
+// ...AND THE SIERRA'S OWN, NO STAND-INS (user 2026-10-25: "check the shrubs too, no stand in shrubs either"): what the
+// chaparral, the conifer floor, the creeks and the low west slope really grow, where the set above lent its nearest:
+//   TOBACCO BRUSH      Ceanothus velutinus, "sticky laurel" -- Tahoe's commonest chaparral shrub: a dense rounded mound
+//                      1-2 m, wider than tall, glossy dark green varnished leaves, a few white flower heads.
+//   BITTER CHERRY      Prunus emarginata. Thickets 1-5 m of slender upright reddish-brown stems, bright green leaves.
+//   MOUNTAIN MISERY    Chamaebatia foliolosa, "bear clover": a low carpet 0.2-0.6 m under the west slope's pines,
+//                      fern-like resinous yellow-green leaves.
+//   DEER BRUSH         Ceanothus integerrimus. Open, arching, 1-4 m, light green stems and leaves, pale flower plumes.
+//   MOUNTAIN ALDER     Alnus incana ssp. tenuifolia. Clumps 2-9 m of smooth grey stems on the creeks and wet meadows,
+//                      dark green leaves.
+//   CREEK DOGWOOD      Cornus sericea, red-osier: 1.5-4 m, many stems of bright RED twigs, green leaves, white berries.
+//   WHITELEAF MANZANITA  Arctostaphylos viscida. 1-4 m, smooth twisted red-mahogany stems, pale glaucous grey leaves.
+//   CHAMISE            Adenostoma fasciculatum. 0.6-2.5 m, many stiff stems, dark olive needle-like leaf clusters,
+//                      white flower sprays -- the dry chaparral at the west end.
+// Every colour one the world's table already holds (the Sierra chaparral's and the pines' own).
 enum CoSpecies : int { kCoGambelOak = 0, kCoSagebrush = 1, kCoWillow = 2, kCoJuniper = 3, kCoSnowberry = 4,
-                       kCoBitterbrush = 5, kCoMahogany = 6 };
-inline constexpr int kCoSpeciesCount = 7;
+                       kCoBitterbrush = 5, kCoMahogany = 6, kCoTobaccoBrush = 7, kCoBitterCherry = 8, kCoMisery = 9,
+                       kCoDeerBrush = 10, kCoMtnAlder = 11, kCoDogwood = 12, kCoWhiteleafMz = 13, kCoChamise = 14 };
+inline constexpr int kCoSpeciesCount = 15;
 
 struct CoLook {
     SgCol twig[3];
@@ -1494,6 +1510,38 @@ inline const CoLook &coLook(int sp) {
         {{{92, 80, 72}, {116, 102, 90}, {86, 74, 66}},
          {{46, 74, 60}, {50, 78, 34}, {58, 88, 70}, {64, 94, 42}},
          {178, 175, 184}, 0.05f, 1.15f, 1.4f, 0.1f, 0.5f, 0.6f, 0.72f, 1.4f, 0.12f, 1.0f, 2, 4, 0.95f},
+        // TOBACCO BRUSH: a dense rounded mound, the glossy dark leaves (the red heather's and pinemat's greens), white heads
+        {{{86, 68, 58}, {112, 86, 70}, {118, 104, 96}},
+         {{34, 70, 38}, {46, 88, 46}, {56, 88, 44}, {60, 104, 54}},
+         {236, 228, 222}, 0.03f, 0.5f, 1.1f, 0.2f, 0.8f, 0.45f, 0.55f, 1.8f, 0.32f, 1.2f, 5, 9, 1.0f},
+        // BITTER CHERRY: upright slender reddish stems, a thicket, bright green leaves
+        {{{118, 62, 44}, {86, 46, 36}, {112, 86, 70}},
+         {{88, 122, 46}, {105, 143, 51}, {112, 146, 58}, {136, 166, 70}},
+         {0, 0, 0}, 0.0f, 1.15f, 1.4f, 0.2f, 0.9f, 0.55f, 0.7f, 1.5f, 0.18f, 1.0f, 6, 10, 0.8f},
+        // MOUNTAIN MISERY: a low flat carpet of fern-like yellow-green
+        {{{86, 68, 58}, {112, 86, 70}, {134, 108, 90}},
+         {{98, 118, 54}, {105, 143, 51}, {112, 146, 58}, {136, 166, 70}},
+         {0, 0, 0}, 0.0f, 0.15f, 0.4f, 0.3f, 1.2f, 0.35f, 0.5f, 2.6f, 0.45f, 1.0f, 6, 10, 1.0f},
+        // DEER BRUSH: open, arching, light green, pale flower plumes
+        {{{118, 104, 96}, {142, 128, 122}, {112, 86, 70}},
+         {{112, 146, 58}, {136, 166, 70}, {160, 186, 90}, {134, 167, 89}},
+         {244, 242, 250}, 0.06f, 0.9f, 1.3f, 0.3f, 1.0f, 0.55f, 0.65f, 1.4f, 0.16f, 1.0f, 4, 7, 0.95f},
+        // MOUNTAIN ALDER: smooth grey stems in a clump, dark green leaves
+        {{{112, 104, 110}, {146, 140, 150}, {74, 74, 79}},
+         {{52, 72, 30}, {66, 88, 36}, {82, 115, 47}, {82, 104, 44}},
+         {0, 0, 0}, 0.0f, 1.1f, 1.4f, 0.2f, 0.9f, 0.55f, 0.7f, 1.5f, 0.16f, 1.4f, 5, 9, 0.85f},
+        // CREEK DOGWOOD: many bright red stems, green leaves, white berries
+        {{{118, 62, 44}, {124, 40, 30}, {164, 68, 46}},
+         {{88, 122, 46}, {82, 115, 47}, {112, 146, 58}, {105, 143, 51}},
+         {236, 228, 222}, 0.03f, 1.0f, 1.35f, 0.2f, 1.0f, 0.5f, 0.62f, 1.6f, 0.20f, 1.2f, 8, 12, 0.9f},
+        // WHITELEAF MANZANITA: twisted red-mahogany stems, pale glaucous grey leaves, a few pink bells
+        {{{124, 40, 30}, {164, 68, 46}, {82, 30, 26}},
+         {{100, 132, 116}, {120, 152, 136}, {140, 170, 156}, {128, 142, 112}},
+         {228, 146, 170}, 0.03f, 0.7f, 1.2f, 0.2f, 0.7f, 0.5f, 0.6f, 1.5f, 0.22f, 1.1f, 3, 5, 1.0f},
+        // CHAMISE: many stiff stems, dark olive needle-leaf clusters, white flower sprays
+        {{{92, 80, 76}, {118, 104, 96}, {86, 68, 58}},
+         {{42, 72, 36}, {56, 88, 44}, {66, 88, 36}, {72, 88, 64}},
+         {236, 228, 222}, 0.04f, 0.95f, 1.3f, 0.1f, 0.6f, 0.5f, 0.6f, 1.6f, 0.20f, 0.9f, 8, 14, 0.9f},
     };
     return k[std::clamp(sp, 0, kCoSpeciesCount - 1)];
 }
@@ -1506,6 +1554,14 @@ inline const char *coSpeciesName(int sp) {
         case kCoJuniper: return "common juniper";
         case kCoBitterbrush: return "antelope bitterbrush";
         case kCoMahogany: return "curl-leaf mountain mahogany";
+        case kCoTobaccoBrush: return "tobacco brush";
+        case kCoBitterCherry: return "bitter cherry";
+        case kCoMisery: return "mountain misery";
+        case kCoDeerBrush: return "deer brush";
+        case kCoMtnAlder: return "mountain alder";
+        case kCoDogwood: return "creek dogwood";
+        case kCoWhiteleafMz: return "whiteleaf manzanita";
+        case kCoChamise: return "chamise";
         default: return "snowberry";
     }
 }
@@ -1514,8 +1570,9 @@ struct CoSlot {
     int species;
     float hM, wM;
 };
-// (bitterbrush and mahogany, 2026-10-23, appended: every slot before them keeps its index and its seed)
-inline constexpr std::array<CoSlot, 27> kCoSlots{{
+// (bitterbrush and mahogany, 2026-10-23, appended: every slot before them keeps its index and its seed; the Sierra's
+//  own eight, 2026-10-25, the same way)
+inline constexpr std::array<CoSlot, 53> kCoSlots{{
     {kCoGambelOak, 0.8f, 1.4f},  {kCoGambelOak, 1.2f, 1.9f},  {kCoGambelOak, 1.6f, 2.4f},  {kCoGambelOak, 2.1f, 2.8f},
     {kCoSagebrush, 0.5f, 0.8f},  {kCoSagebrush, 0.7f, 1.1f},  {kCoSagebrush, 0.9f, 1.4f},  {kCoSagebrush, 1.2f, 1.7f},
     {kCoWillow, 1.0f, 1.0f},     {kCoWillow, 1.5f, 1.4f},     {kCoWillow, 2.1f, 1.9f},
@@ -1524,6 +1581,14 @@ inline constexpr std::array<CoSlot, 27> kCoSlots{{
     {kCoSnowberry, 2.2f, 2.4f},
     {kCoBitterbrush, 0.6f, 1.0f}, {kCoBitterbrush, 0.9f, 1.5f}, {kCoBitterbrush, 1.3f, 2.0f}, {kCoBitterbrush, 1.8f, 2.6f},
     {kCoMahogany, 2.0f, 2.0f},    {kCoMahogany, 3.0f, 2.8f},    {kCoMahogany, 4.0f, 3.5f},    {kCoMahogany, 5.0f, 4.2f},
+    {kCoTobaccoBrush, 0.8f, 1.2f}, {kCoTobaccoBrush, 1.3f, 1.9f}, {kCoTobaccoBrush, 1.8f, 2.6f}, {kCoTobaccoBrush, 2.4f, 3.2f},
+    {kCoBitterCherry, 1.5f, 1.4f}, {kCoBitterCherry, 2.5f, 2.2f}, {kCoBitterCherry, 3.5f, 2.8f},
+    {kCoMisery, 0.3f, 1.6f},       {kCoMisery, 0.45f, 2.2f},      {kCoMisery, 0.6f, 3.0f},
+    {kCoDeerBrush, 1.2f, 1.4f},    {kCoDeerBrush, 2.0f, 2.2f},    {kCoDeerBrush, 3.0f, 3.0f},
+    {kCoMtnAlder, 2.0f, 2.0f},     {kCoMtnAlder, 3.5f, 3.0f},     {kCoMtnAlder, 5.0f, 4.0f},
+    {kCoDogwood, 1.2f, 1.4f},      {kCoDogwood, 2.0f, 2.0f},      {kCoDogwood, 3.0f, 2.8f},
+    {kCoWhiteleafMz, 1.0f, 1.2f},  {kCoWhiteleafMz, 1.8f, 2.0f},  {kCoWhiteleafMz, 2.8f, 2.8f},  {kCoWhiteleafMz, 3.8f, 3.4f},
+    {kCoChamise, 0.8f, 1.0f},      {kCoChamise, 1.4f, 1.6f},      {kCoChamise, 2.2f, 2.2f},
 }};
 
 inline VoxModel coShrub(uint32_t seed, const CoSlot &sl) {
