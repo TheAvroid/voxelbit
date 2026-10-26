@@ -181,3 +181,6 @@ game/sound/nature/
 # payments (2026-10-17): the real Stripe keys and the license book live ONLY on the server, never in git
 website/vb-private/voxelbit-stripe.php
 website/vb-private/licenses.json
+
+# THE LAUNCHER UPDATE STORE (tools/publish_update.py): every published piece -- gigabytes, uploaded to the site, never pushed
+release-update/

@@ -51,7 +51,7 @@ inline constexpr const char *kLicenseBuyUrl = "https://voxelbit.net/buy.php";
 
 enum class LicenseAnswer { Valid, Invalid, Taken, NoAnswer };
 
-// A NEW CUSTOMER, FOR TESTING ON A PC THAT HAS BOUGHT (V2_LICENSE_FORCE=new, tools/buy-test.bat; user 2026-10-24: "can
+// A NEW CUSTOMER, FOR TESTING ON A PC THAT HAS BOUGHT (V2_LICENSE_FORCE=new, tools/launcher-buy-test.lnk; user 2026-10-24: "can
 // we test this system for myself"): the saved key is not read and not written, and this run's PC id is a fresh one
 // (licensePcId), so the server knows nothing of it -- the whole first-launch path, buy included, as a stranger sees it.
 inline bool gLicenseNewCustomer = false;

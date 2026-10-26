@@ -205,7 +205,7 @@
     // the last position, the world's digs and worked trees, the kit, the voxel memory -- so every launch starts as a
     // first session, at home, empty-handed, and player.bat's saves are left alone. Settings are still remembered.
     // V2_LOAD_SAVES=1 (a test's knob) loads them as before.
-    // ...AND A NEW CUSTOMER'S TEST (V2_LICENSE_FORCE=new: tools/trial-test.bat, buy-test.bat -- user 2026-10-25: "make sure
+    // ...AND A NEW CUSTOMER'S TEST (V2_LICENSE_FORCE=new: tools/trial-test.bat, tools/launcher-buy-test.lnk -- user 2026-10-25: "make sure
     // that a new player always gets spawned in the correct starting postion"): the players' build, as a first session --
     // none of this PC's saves read or written, the last position included (lastPosFile). world/app_spawn.cpp.
     bool freshEachLaunch() const;

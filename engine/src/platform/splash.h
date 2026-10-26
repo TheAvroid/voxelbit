@@ -44,6 +44,7 @@
 #include <algorithm>
 #include <windows.h>
 #include <objidl.h>
+#include <mmsystem.h>   // PlaySoundW -- the bar's voxel tick
 // gdiplus.h uses min and max unqualified, and NOMINMAX (Falcor's) takes the
 // macros away.
 namespace Gdiplus {
@@ -66,6 +67,7 @@ using std::min;
 #include <thread>
 #include <condition_variable>
 #include <functional>
+#include <iterator>
 #include <mutex>
 #include <vector>
 
@@ -81,6 +83,7 @@ using std::min;
 #pragma comment(lib, "msimg32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "winmm.lib")
 
 namespace v2 {
 
@@ -286,7 +289,11 @@ class Splash {
         winW_ = W;
         winH_ = H;
         t0_ = std::chrono::steady_clock::now();
-        th_ = std::thread([this] { run(); });
+        up_ = true;
+        th_ = std::thread([this] {
+            run();
+            up_ = false;
+        });
     }
 
     // THE PRE-LAUNCH SCREEN (user 2026-10-14: "as soon as I close the game and try to open up a new instance nothing
@@ -307,6 +314,22 @@ class Splash {
     void wait() {
         if (th_.joinable()) th_.join();
     }
+
+    // THE LAUNCHER'S SCREEN (updater/updater.cpp, user 2026-10-26: "I really don't want the player to interact with the
+    // launcher at all ... if they receive an update, then the loading screen just takes a bit longer. have the text
+    // display updating... in green text"): the pre-launch screen's bar follows the download instead of its own creep
+    // (0..1; below 0 = its own), and a word in green under the share ("" = none -- "only when they receive an update
+    // should the text updating... display")
+    void setProgress(float f) { extProgress_ = f; }
+    void setWord(const std::string &w) {
+        std::lock_guard<std::mutex> lk(wordMu_);
+        word_ = w;
+    }
+
+    // ...still on screen (the pre-launch screen ends itself when the game's is up -- the launcher waits on that)
+    bool up() const { return up_; }
+    // ...and gone NOW, the bar left as it is (the launcher: an error to show, or a newer launcher taking over)
+    void close() { closeNow_ = true; }
 
     // The first frame is on screen: fill the bar and go. Does not wait.
     void finish() { done_ = true; }
@@ -329,6 +352,10 @@ class Splash {
 
     std::thread th_;
     std::atomic<bool> done_{false};
+    std::atomic<bool> up_{false}, closeNow_{false};   // up, close
+    std::atomic<float> extProgress_{-1.0f};   // setProgress
+    std::mutex wordMu_;
+    std::string word_;                        // setWord
     bool pre_ = false;           // the pre-launch screen (startPre)
     double videoOffsetS_ = 0.0;  // ...whose video this one carries on (seconds already played)
     static long long nowEpochMs() {
@@ -738,16 +765,21 @@ class Splash {
             }
         }
     }
-    static void drawVoxelBar(Gdiplus::Graphics &g, const Scene &sc, double t, float shown) {
+    static constexpr int kBarVox = 10;   // (kVolBarVox)
+    // the voxel the knob is on -- the gold ones are those before it
+    static int barStop(float shown) {
+        return std::clamp(int(std::lround(double(std::clamp(shown, 0.0f, 1.0f)) * double(kBarVox - 1))), 0, kBarVox - 1);
+    }
+    static void drawVoxelBar(Gdiplus::Graphics &g, const Scene &sc, double t, float shown, const std::string &word = {}) {
         using namespace Gdiplus;
-        constexpr int kN = 10;   // (kVolBarVox)
+        constexpr int kN = kBarVox;
         const float cell = sc.bw / float(kN), f = cell * 0.9f, d = f * 0.32f;
         const float gc = cell * 0.17f;   // a glyph's cell (the game: 0.016 m against a 0.1 m voxel)
         // UNDER THE TITLE, TOP DOWN: the words in the gap (sc.by), then the row of voxels, on the idle float
         const float bob = float(sc.H) * 0.004f * float(std::sin(1.3 * t));
         const float textY = sc.by + bob;
         const float x0 = sc.bx, y0 = textY + d;   // (straight under the title: the words over it went)
-        const int stop = std::clamp(int(std::lround(double(std::clamp(shown, 0.0f, 1.0f)) * double(kN - 1))), 0, kN - 1);
+        const int stop = barStop(shown);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
         const Color edge(70, 0, 0, 0);
@@ -776,11 +808,16 @@ class Splash {
         const float pw = float(int(pct.size()) * kHoloFontAdvance - 1) * pc;
         const float rowMid = x0 + 0.5f * (float(kN - 1) * cell + f + d);
         pixelWord(g, pct, rowMid - 0.5f * pw, y0 + f + gc * 3.0f, pc, ink);
+        // THE WORD, GREEN, centred under the share (setWord: the launcher's "updating...")
+        if (!word.empty()) {
+            const float ww = float(int(word.size()) * kHoloFontAdvance - 1) * pc;
+            pixelWord(g, word, rowMid - 0.5f * ww, y0 + f + gc * 3.0f + pc * float(kHoloFontRows + 3), pc, Color(255, 96, 224, 96));
+        }
     }
 
     // One frame into sc->frame: the background of the moment (and the next one
     // fading in), then the bar, `shown` of the way full.
-    static void drawFrame(Scene &sc, double t, float shown, int64_t seq = -1) {
+    static void drawFrame(Scene &sc, double t, float shown, int64_t seq = -1, const std::string &word = {}) {
         using namespace Gdiplus;
         const int W = sc.W, H = sc.H;
         const size_t nl = sc.layers.size();
@@ -843,7 +880,7 @@ class Splash {
         Graphics g(sc.frame.dc);
         static const bool kPill = std::getenv("V2_SPLASH_PILL") != nullptr;
         if (!kPill) {
-            drawVoxelBar(g, sc, t, shown);
+            drawVoxelBar(g, sc, t, shown, word);
             return;
         }
         g.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -869,7 +906,7 @@ class Splash {
     // ONE FRAME TO A PNG, WITH NO WINDOW -- how the screen is checked without
     // putting anything on anybody's desktop (tests/splash_probe.cpp).
     static bool renderPreview(const std::string &dir, const std::string &outPng, int W, int H, double t,
-                              float shown) {
+                              float shown, const std::string &word = {}) {
         using namespace Gdiplus;
         GdiplusStartupInput gsi;
         ULONG_PTR tok = 0;
@@ -878,7 +915,7 @@ class Splash {
         {
             Scene sc;
             if (buildScene(dir, W, H, &sc)) {
-                drawFrame(sc, t, shown);
+                drawFrame(sc, t, shown, -1, word);
                 Bitmap out(sc.frame.bmp, nullptr);
                 UINT num = 0, size = 0;
                 GetImageEncodersSize(&num, &size);
@@ -1097,6 +1134,13 @@ class Splash {
         const int64_t seqBase = handoverSeq_ >= 0 ? handoverSeq_ : int64_t(videoOffsetS_ * fpsV);
         int64_t seq = seqBase - 1;
         int64_t tick = -1;   // the pace's own count (the picture's `seq` may hold on a tick -- see below)
+        // the voxel tick (see the bar below): the whole .wav in memory, and the knob's voxel last heard
+        std::vector<char> tickWav;
+        {
+            std::ifstream tf(std::filesystem::path(dir_) / "tick.wav", std::ios::binary);
+            if (tf) tickWav.assign(std::istreambuf_iterator<char>(tf), std::istreambuf_iterator<char>());
+        }
+        int lastStop = barStop(0.0f);
         for (;;) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -1230,6 +1274,8 @@ class Splash {
                     }
                 }
                 target = 1.0f;
+            } else if (pre_ && extProgress_.load() >= 0.0f) {
+                target = std::min(1.0f, extProgress_.load());   // (the launcher's download -- setProgress)
             } else if (pre_) {
                 target = 0.02f * float(std::min(1.0, t / 20.0));   // (the build: the load's bar has not begun)
             } else {
@@ -1253,7 +1299,24 @@ class Splash {
                 if (!sc.feed) seq = std::max(seq + 1, seqBase + byClock);
                 else if (seq < seqBase || sc.feed->ready(seq + 1)) seq = std::max(seq + 1, seqBase);
             }
-            drawFrame(sc, t, shown, seq);
+            {
+                std::string word;
+                {
+                    std::lock_guard<std::mutex> lk(wordMu_);
+                    word = word_;
+                }
+                drawFrame(sc, t, shown, seq, word);
+            }
+            // A TICK FOR EVERY VOXEL THE BAR GAINS (user 2026-10-26: "play a sound effect everytime the progress bar
+            // moves a voxel? play the same sound as when switching between items in the inventory and crafting menus"):
+            // ToolSounds::uiHover's ui.mp4 at its level, as tick.wav beside the video -- through winmm, the game's own
+            // audio is not up yet. Async: the next voxel's cuts the last off, as one voice does
+            {
+                const int stop = barStop(shown);
+                if (stop > lastStop && !tickWav.empty())
+                    PlaySoundW(reinterpret_cast<LPCWSTR>(tickWav.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+                lastStop = std::max(lastStop, stop);
+            }
             HDC wdc = GetDC(hwnd);
             BitBlt(wdc, 0, 0, sc.W, sc.H, sc.frame.dc, 0, 0, SRCCOPY);
             ReleaseDC(hwnd, wdc);
@@ -1296,8 +1359,10 @@ class Splash {
 
             // GONE once the bar has filled after the first frame.
             if (done_ && (shown > 0.995f || t - doneAt > 0.6)) break;
+            if (closeNow_) break;
             // ...THE PRE-LAUNCH SCREEN, the moment the game's own is up over it (or after 5 minutes)
-            if (pre_ && ((frames % 6) == 0 && otherSplashUp() || t > 300.0)) break;
+            // (NOT on the clock while the launcher drives it: a first download runs far past five minutes)
+            if (pre_ && ((frames % 6) == 0 && otherSplashUp() || (t > 300.0 && extProgress_.load() < 0.0f))) break;
             {   // until the next tick
                 const auto due = tick0 + period * (tick + 1);
                 const auto left = due - std::chrono::steady_clock::now();
@@ -1314,6 +1379,7 @@ class Splash {
             }
         }
         if (timer) CloseHandle(timer);
+        if (!tickWav.empty()) PlaySoundW(nullptr, nullptr, 0);   // (a tick still sounding reads tickWav: stopped first)
         if (log) std::fclose(log);
         DestroyWindow(hwnd);
         UnregisterClassW(wc.lpszClassName, wc.hInstance);

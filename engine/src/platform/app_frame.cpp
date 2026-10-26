@@ -409,6 +409,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 // THE FIRST FRAME HAS BEEN PRESENTED: the loading screen
                 // fills its bar and goes (platform/splash.h).
                 v2::Splash::get().finish();
+                // ...TO THE DISCOVERY TUNE (user 2026-10-26: "when the loading screeen is finished play the same sound
+                // effect as the discovery tune") -- a launch somebody sees, never a test's
+                if (!opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty()) toolSfx_.discovered();
                 // THE GAME'S WINDOW, HIDDEN SINCE IT WAS MADE -- see
                 // FALCOR_WINDOW_START_HIDDEN in main.cpp. It has a frame on
                 // it now, so it comes up with the picture, not white.
@@ -425,6 +428,29 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         // on exit and came back every launch
                         restoreWindowPlacement();
                         ::SetForegroundWindow(gw);
+                        // ...AND REALLY IN FRONT (user 2026-10-26: "when the player first boots up the game, and the buy
+                        // pop up happens. if they are not clicked into the game the game is unfocused and the fps is much
+                        // lower"): Windows refuses SetForegroundWindow to a process that is not in front itself -- the
+                        // game started by the launcher (which has no window) after a load of half a minute is one -- and
+                        // a window behind presents only its rendered frames (frame generation off: the fps drop). Joined
+                        // to the input of whatever IS in front for the call, it is allowed. Not over a player who is
+                        // typing into another program this very moment.
+                        if (::GetForegroundWindow() != gw) {
+                            HWND fg = ::GetForegroundWindow();
+                            LASTINPUTINFO li = {sizeof(li)};
+                            const bool busyElsewhere = fg && ::GetLastInputInfo(&li) && ::GetTickCount() - li.dwTime < 1000;
+                            if (!busyElsewhere) {
+                                const DWORD me = ::GetCurrentThreadId(), fgThread = fg ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+                                const bool joined = fgThread && fgThread != me && ::AttachThreadInput(me, fgThread, TRUE);
+                                ::BringWindowToTop(gw);
+                                ::SetForegroundWindow(gw);
+                                ::SetActiveWindow(gw);
+                                if (joined) ::AttachThreadInput(me, fgThread, FALSE);
+                            }
+                            std::printf("fg: the window %s in front after the load%s\n",
+                                        ::GetForegroundWindow() == gw ? "IS" : "is NOT", busyElsewhere ? " (the player is busy elsewhere)" : "");
+                            std::fflush(stdout);
+                        }
                     }
                 }
                 bootCaptureUntil = now + kBootCaptureS;   // ...and the mouse with it -- see below

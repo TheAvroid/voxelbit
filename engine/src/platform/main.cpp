@@ -273,7 +273,7 @@ int main(int argc, char **argv) {
         base = base ? base + 1 : self;
         const char *force = std::getenv("V2_LICENSE_FORCE");
         const bool shipped = _stricmp(base, "voxelbit.exe") == 0 || (force && force[0] == '1');
-        // ...and V2_LICENSE_FORCE=new is a NEW CUSTOMER on this PC (gLicenseNewCustomer, tools/buy-test.bat)
+        // ...and V2_LICENSE_FORCE=new is a NEW CUSTOMER on this PC (gLicenseNewCustomer, tools/launcher-buy-test.lnk)
         v2::gLicenseNewCustomer = force && std::strcmp(force, "new") == 0;
         if (force && std::strcmp(force, "panel") == 0) v2::licenseUnlock().holdForTest();
         else if ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty())
