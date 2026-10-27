@@ -1,0 +1,3 @@
+Fishing reel sounds (game/sound/fishing), Pixabay Content License (free, commercial use, no attribution required):
+  reel_in.wav  <- "Fishing reel" by AudioPapkin, https://pixabay.com/sound-effects/film-special-effects-fishing-reel-302355/ (0.5-28.5 s, loudness -20 LUFS)
+  line_out.wav <- "Old fishing reel fast rewinding fishing line" by AudioPapkin, https://pixabay.com/sound-effects/film-special-effects-old-fishing-reel-fast-rewinding-fishing-line-297884/ (0.15-3.85 s, -21 LUFS) -- replaced the fly-reel clicker 2026-10-25 (user: "find a new sound for when the fishing rod lets the string go into the water")

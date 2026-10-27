@@ -1,0 +1,7 @@
+Cave shapes (tools/cave_scan.py -> *.vbcave):
+  elaphes.vbcave -- the Creux des Elaphes (Bauges massif, Savoie, France), terrestrial laser scan by EDYTEM / USMB / CNRS
+  (contact Stephane Jaillet), released under the Etalab Licence Ouverte v2.0: https://dataset-dl.liris.cnrs.fr/elaphes-cave/
+  Converted to 10 cm cells of air (shape only; the scan's colours are not used), laid 1.5x its size in the game.
+Cave placement (tools/cave_karst.py, tools/cave_sites.py):
+  Weary, D.J., and Doctor, D.H., 2014, Karst in the United States: A digital map compilation and database:
+  U.S. Geological Survey Open-File Report 2014-1156 (public domain), https://pubs.usgs.gov/of/2014/1156/

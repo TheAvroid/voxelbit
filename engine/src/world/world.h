@@ -598,7 +598,11 @@ constexpr int kParticleFlash = 6;
 // and with one ring the second wiped the first in mid-air. See Particles::splash.
 constexpr int kSplashRing = 8;
 constexpr int kParticleSplash = 4 * kSplashRing;
-constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash;
+// -- ...AND THE FLINT'S FALLING SPARKS (user 2026-10-26: "observe where the spark is on the flint and steel ... create
+// your own using the same positions except have the spark continue downwards onto the terrain") -- each strike's spark
+// thrown from the file's own spark voxel down onto the ground, where it lies glowing a moment. See Particles::fallingEmber.
+constexpr int kParticleEmbers = 12;
+constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers;
 // -- ...AND THE ROUNDS THE RIFLE THROWS (see render/bullets.h) -------------
 //
 // The band lives here with the others rather than in bullets.h because THIS is
@@ -710,12 +714,24 @@ constexpr int kHeartSlots = 16;
 // THE PLACED COTTAGES (user 2026-10-21: "bring the blue cottage back to the b keybind only on run.bat") -- one a slot,
 // the oldest gone when they are all used. Last of all, after the hearts. See ForestApp::tickHouses.
 constexpr int kHouseSlots = 8;
+// THE CAVES (user 2026-10-26: "we need caves to our terrain ... lush and green with light sources") -- one voxel model a
+// cave that IS the ground over its columns (world/cavegen.h), in the flyer band so its glow worms and mushrooms glow.
+// Last of all, after the cottages. See ForestApp::tickCaves.
+// (A TILE A SLOT since 2026-10-26 -- user: "let me use all the stone tools to manipulate the environments within the
+//  caves": one 3.2 M-triangle model could not be re-meshed under a blow; 32 x 32 columns a tile, re-meshed alone)
+constexpr int kCaveSlots = 1024;
+// ...AND THEIR LIFE (user 2026-10-26: "add ... mice and bats to the insides of caves"): a bat or a mouse a slot, after the
+// caves' -- and their water's drops and splats ("add water that drips from the caves cieling"). See ForestApp::tickCaveLife.
+constexpr int kCaveLifeSlots = 96;
+// ...AND THEIR PLANTS, each its own swaying piece (user 2026-10-26: "give the vines and the foilage in the caves motion
+// sway like the leaves of the trees"): a vine, fern, mushroom or blossom a slot, after the life's. See tickCaveFlora.
+constexpr int kCaveFloraSlots = 1536;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
-                                kHouseSlots;
+                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -737,6 +753,9 @@ constexpr int kCropSlot0 = kSpiderSlot0 + kSpiderSlots;
 constexpr int kEggSlot0 = kCropSlot0 + kCropSlots * kCropBands;
 constexpr int kHeartSlot0 = kEggSlot0 + kEggSlots;
 constexpr int kHouseSlot0 = kHeartSlot0 + kHeartSlots;
+constexpr int kCaveSlot0 = kHouseSlot0 + kHouseSlots;
+constexpr int kCaveLifeSlot0 = kCaveSlot0 + kCaveSlots;
+constexpr int kCaveFloraSlot0 = kCaveLifeSlot0 + kCaveLifeSlots;
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
 
@@ -3569,6 +3588,12 @@ class World {
     int endFlyerDefer();   // the models finished; how many
 
     bool flyersLoaded() const { return !flyers_.empty(); }
+    size_t flyerTris(int model) const { return model >= 0 && model < int(flyers_.size()) ? flyers_[size_t(model)].triCount : 0; }   // (its mesh: what the BLAS holds)
+    // ...its palette ENTRY -> material id table (HeldModel::ids), for a caller that meshes the model again itself (meshAsset
+    // with it, then replaceFlyerMesh -- the caves' dug tiles, world/app_cave.cpp); null for no such model
+    const std::vector<uint8_t> *flyerEntryIds(int model) const { return model >= 0 && model < int(flyers_.size()) ? &flyers_[size_t(model)].ids : nullptr; }
+    // ...and the structure built again next frame (a replaced mesh is a new BLAS -- pumpStreamMeshes does the same)
+    void requestTlasRebuild() { tlasWanted_ = true; }
 
     // -- GIVE A FLYER MODEL'S GPU MEMORY BACK (2026-10-04) --------------------
     // (user: "Load a model 2 only when you press backslash", "Keep only the

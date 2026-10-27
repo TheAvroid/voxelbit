@@ -416,8 +416,20 @@ class Splash {
         std::error_code ec;
         const auto cache = dir / ".shadercache";
         if (!std::filesystem::exists(cache, ec)) return true;
-        const auto ct = std::filesystem::last_write_time(cache, ec);
+        // ...ITS NEWEST FILE, NOT THE FOLDER'S OWN DATE (user 2026-10-26: "when the games loading screen is only on 33% it
+        // automatically loads me in the game"): a folder's date moves only when a file is added or taken away, so a cache
+        // compiled over again in place stayed "older" than the shaders and every launch after a build was paced as a
+        // cold one -- 29 s of load plus 98 s of compiling it never did
+        auto ct = std::filesystem::last_write_time(cache, ec);
         if (ec) return false;
+        for (auto it = std::filesystem::recursive_directory_iterator(cache, ec);
+             !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+            std::error_code fe;
+            if (it->is_regular_file(fe)) {
+                const auto t = it->last_write_time(fe);
+                if (!fe && t > ct) ct = t;
+            }
+        }
         for (auto it = std::filesystem::recursive_directory_iterator(dir / "shaders", ec);
              !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
             std::error_code fe;
@@ -975,8 +987,8 @@ class Splash {
             // WINDOWED: the game's size, centred, until the game's window is
             // there to follow. The picture is re-cropped from its middle at
             // whatever size that turns out to be -- see buildScene's COVER.
-            const int W = windowed_ ? std::min(winW_, SW) : SW;
-            const int H = windowed_ ? std::min(winH_, SH) : SH;
+            int W = windowed_ ? std::min(winW_, SW) : SW;
+            int H = windowed_ ? std::min(winH_, SH) : SH;
             // IN THE MIDDLE OF THE SCREEN, and it stays there (user 2026-09-29:
             // "it should fit the middle of my screen like it has been"). It
             // opened on the game's SAVED frame for one build and landed off to
@@ -996,9 +1008,13 @@ class Splash {
                     if (fopen_s(&f, (std::string(base) + "\\voxelbit-window.txt").c_str(), "rb") == 0 && f) {
                         int ver = 0;
                         long l = 0, t = 0, w = 0, h = 0;
-                        if (std::fscanf(f, "v%d %ld %ld %ld %ld", &ver, &l, &t, &w, &h) == 5 && ver == 2 && w >= W &&
-                            h >= H && std::labs(l + (w - W) / 2 - X) < 64 && t >= 0 && t + h <= SH)
-                            X = int(l + (w - W) / 2), Y = int(t + (h - H));   // (the bottom has no border on Windows 11)
+                        // THE GAME'S WHOLE FRAME, CAPTION AND ALL (user 2026-10-26: "can you adjust the loading screen box to
+                        // fit in the same dimensions as the game. with the same rounded corners as the game?"): the saved
+                        // frame is the window's visible one (DWM's extended frame bounds -- restoreWindowPlacement), and
+                        // the loading screen now IS that box, not the picture under its caption
+                        if (std::fscanf(f, "v%d %ld %ld %ld %ld", &ver, &l, &t, &w, &h) == 5 && ver == 2 && w >= 320 &&
+                            h >= 200 && w <= SW && t >= 0 && t + h <= SH)
+                            X = int(l), Y = int(t), W = int(w), H = int(h);
                         std::fclose(f);
                     }
                 }
@@ -1009,6 +1025,21 @@ class Splash {
             freeScene(&sc);
         }
         Gdiplus::GdiplusShutdown(tok);
+    }
+
+    // DWM, LOOKED UP (dwmapi is not linked by the game nor by the launcher, which both compile this): a window's visible
+    // frame, and Windows 11's own rounded corners asked for -- the corners the game's captioned window has (a popup like
+    // this one gets square ones unless it asks)
+    static bool frameBounds(HWND w, RECT *r) {
+        using Fn = HRESULT(WINAPI *)(HWND, DWORD, PVOID, DWORD);
+        static const Fn get = reinterpret_cast<Fn>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmGetWindowAttribute"));
+        return get && SUCCEEDED(get(w, 9 /*DWMWA_EXTENDED_FRAME_BOUNDS*/, r, sizeof(RECT))) && r->right > r->left;
+    }
+    static void roundLikeAWindow(HWND w) {
+        using Fn = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+        static const Fn set = reinterpret_cast<Fn>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute"));
+        const int round = 2;   // DWMWCP_ROUND
+        if (set) set(w, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &round, sizeof(round));
     }
 
     // THE GAME'S OWN WINDOW, once Falcor has made it: a visible top-level
@@ -1056,6 +1087,7 @@ class Splash {
         return q.found;
     }
 
+  private:
     void runWindow(Scene &sc, int X, int Y) {
         WNDCLASSW wc = {};
         wc.lpfnWndProc = DefWindowProcW;
@@ -1071,6 +1103,7 @@ class Splash {
         HWND hwnd = CreateWindowExW(ex, wc.lpszClassName, L"voxelbit", WS_POPUP, X, Y, sc.W, sc.H, nullptr,
                                     nullptr, wc.hInstance, nullptr);
         if (!hwnd) return;
+        if (windowed_) roundLikeAWindow(hwnd);   // (the game's window's corners -- full screen has none)
         // THE HANDOVER ON THE FRAME (user 2026-10-26: "the spinning apple on the loading screen glitched out in the
         // beggining of the load"): the pre-launch screen goes the moment this window is VISIBLE (otherSplashUp), and this
         // one used to come up at once on its poster (frame 0) while its decoder sought the frame it carries on from -- the
@@ -1121,7 +1154,7 @@ class Splash {
         const double expectS = lastS + (cold ? coldExtra : 0.0);
         const int marks0 = loadMarkCount().load();
         float shown = 0.0f;
-        double doneAt = -1.0;
+        double doneAt = -1.0, marksDoneAt = -1.0;
         auto prev = std::chrono::steady_clock::now();
         // THE PACE: one picture a frame of the video (60 a second; 60 with the stills too), on a high-resolution
         // timer -- Sleep(16) on the default 15.6 ms timer slept 16..31 ms. Frame k at tick k; a late tick skips ahead.
@@ -1231,10 +1264,16 @@ class Splash {
                         if (!hidden) ShowWindow(hwnd, SW_HIDE);
                         hidden = true;
                     } else {
+                        // ITS WHOLE VISIBLE FRAME, caption and all (the box -- see the saved frame above): DWM's extended
+                        // frame bounds, which leave out Windows 11's invisible resize borders
                         RECT rc = {};
-                        GetClientRect(game, &rc);
                         POINT o = {0, 0};
-                        ClientToScreen(game, &o);
+                        if (frameBounds(game, &rc)) {
+                            o.x = rc.left, o.y = rc.top;
+                        } else {
+                            GetClientRect(game, &rc);
+                            ClientToScreen(game, &o);
+                        }
                         const int gw = rc.right - rc.left, gh = rc.bottom - rc.top;
                         if (gw >= 320 && gh >= 200) {   // never shrink to a stray
                             const bool resized = gw != sc.W || gh != sc.H;
@@ -1279,9 +1318,14 @@ class Splash {
             } else if (pre_) {
                 target = 0.02f * float(std::min(1.0, t / 20.0));   // (the build: the load's bar has not begun)
             } else {
-                const float byMarks = float(loadMarkCount().load() - marks0) / float(lastM);
-                // (the milestones are the load's, not the compile's: a cold launch counts them at the warm share)
-                const float est = std::max(float(t / expectS), byMarks * float(lastS / expectS));
+                const float byMarks = std::min(1.0f, float(loadMarkCount().load() - marks0) / float(lastM));
+                // THE MILESTONES CARRY IT TO 85%, WHATEVER THE CLOCK THINKS (the same report: a launch taken for a cold
+                // one counted them at 29/127 of their worth -- every one of the load's steps done and the bar at a
+                // quarter); past the last one it eases on over the world's settling (kBootSettleS, ~15 s) towards 97%
+                const float est0 = std::max(float(t / expectS), byMarks * 0.85f);
+                if (byMarks >= 1.0f && marksDoneAt < 0.0) marksDoneAt = t;
+                const float est = marksDoneAt >= 0.0 ? std::max(est0, 0.85f + 0.12f * float(1.0 - std::exp(-(t - marksDoneAt) / 6.0)))
+                                                     : est0;
                 // NEVER STANDING STILL: past nine tenths it eases on towards 99%, slower the longer it runs, rather than
                 // stopping dead at 96% when this load is longer than the last
                 target = est < 0.9f ? est : 0.9f + 0.09f * (1.0f - std::exp(-(est - 0.9f) * 4.0f));

@@ -62,10 +62,22 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDif
     float bulbGain = 1.0f;
     {
         float best = 1e30f;
+        // THE LIST IS IN ORDER OF DISTANCE FROM bulbs[0] (Tracer::render: the one nearest the eye), so a bulb dc from it
+        // is at least dc - dp from this point (dp: the point from it) -- and every one after it further still: once that
+        // bound, over the largest gain any bulb has, cannot beat the best, none after it can (user 2026-10-26: a cave's
+        // 97 lights, each scanned at every point on the screen, were ~5 ms of the frame at its mouth)
+        static const float kBulbGainMax = 2.0f;   // (the cave's 1.25, a fire's 1.0 -- raise with any gain over it)
+        const float3 bulbRef = gParams.bulbs[0].xyz;
+        const float dpRef = length(h.p - bulbRef);
         for (int bi = 0; bi < kBulbSlots; ++bi)
         {
             if (gParams.bulbs[bi].w < 0.0f)
                 break;   // filled from 0 up; the first empty slot ends the list
+            {
+                const float dc = length(gParams.bulbs[bi].xyz - bulbRef);
+                if (dc > dpRef && (dc - dpRef) * (dc - dpRef) >= best * kBulbGainMax)
+                    break;
+            }
             const float3 dq = gParams.bulbs[bi].xyz - h.p;
             // WEIGHTED BY THE GAIN, so a dim ember three metres away does not
             // outvote the lamp overhead simply by being closer. This is the
@@ -307,9 +319,59 @@ float3 sampleSun(Hit h, Frame fr, float3 wo, inout Rng rng, int depth, bool inWa
 // drew, because the escape path asks it the reverse question: "could the light
 // sampler have found the direction the BSDF chose?" Without an answer to that
 // there is no MIS weight, and without the weight the dome gets counted twice.
-float skyDomePdf(float3 ns, float3 wWorld)
+// THE CAVE'S MOUTH AS A WINDOW (user 2026-10-26: "the cave is still very noisy"). From a cave's air the sky is the
+// little of it seen through the mouth, so a cosine draw found it one sample in many -- a bright blue-white speck on
+// black, every speck the denoiser's blotch (the raw frame walking in: the shade was all of them). A share of the
+// samples (gClip13.w) aims at a point on the mouth's rectangle instead (the cave's own air beside the dug way in --
+// loadCaves) and the rest stays cosine, so wherever else the sky reaches it is still found; the pdf is the mixture of
+// the two, asked the same way by the escape path's weight. Only where the point is in the hollow and some of the mouth
+// is in front of its surface -- the same test both ways, so the weights agree.
+float cavePortalShare(float3 p, float3 ng, float3 ns)
 {
-    return max(0.0f, dot(ns, wWorld)) * INV_PI;
+    // (asked 5 cm off the surface, in its air: the point itself is on the rock's face, and as often in the rock's
+    //  column as in the hollow's -- the way traceOccluded asks it of its offset origin)
+    if (!(gClip13.w > 0.0f) || !inCaveHollow(p + ng * 0.05f))
+        return 0.0f;
+    const float3 q = gClip13.xyz - p, A = gClip14.xyz, B = gClip15.xyz;
+    if (dot(ns, q + A + B) <= 0.0f && dot(ns, q + A - B) <= 0.0f && dot(ns, q - A + B) <= 0.0f &&
+        dot(ns, q - A - B) <= 0.0f)
+        return 0.0f;
+    return gClip13.w;
+}
+
+// the solid-angle pdf of the mouth's draw for w: where p's ray along w crosses the rectangle, its distance squared over
+// the rectangle's area seen at that angle; 0 where it misses it
+float cavePortalPdf(float3 p, float3 w)
+{
+    const float3 A = gClip14.xyz, B = gClip15.xyz;
+    const float3 n = normalize(cross(A, B));
+    const float dn = dot(w, n);
+    if (abs(dn) < 1e-4f)
+        return 0.0f;
+    const float t = dot(gClip13.xyz - p, n) / dn;
+    if (t <= 0.0f)
+        return 0.0f;
+    const float3 r = p + w * t - gClip13.xyz;
+    if (abs(dot(r, A)) > dot(A, A) || abs(dot(r, B)) > dot(B, B))
+        return 0.0f;
+    return t * t / (4.0f * length(A) * length(B) * abs(dn));
+}
+
+// ...AND WITH THE DOME'S OWN SAMPLING OFF (gParams.skyRays 0, the default since the 2026-10-10 Kebler gate -- the sky
+// left to the bounces that escape to it), the cave's air still samples its mouth: every sample through it, so out
+// there nothing changes and in the cave the sky is no longer only the bounce that happened to find the way out
+// (...at the surface seen and the first bounce only, with the dome's own sampling off: every vertex of every path was
+//  2.7 ms of the camera pass walking in at 3840x2000, 9.0 -> 11.7; the deeper ones' sky is left to their escapes --
+//  Trace.cs's skyPdfPrev asks the same depth)
+static const int kCavePortalDepth = 0;
+
+float skyDomePdf(float3 p, float3 ng, float3 ns, float3 wWorld)
+{
+    const float share = cavePortalShare(p, ng, ns);
+    if (gParams.skyRays <= 0)
+        return share > 0.0f ? cavePortalPdf(p, wWorld) : 0.0f;
+    const float cosPdf = max(0.0f, dot(ns, wWorld)) * INV_PI;
+    return share > 0.0f ? (1.0f - share) * cosPdf + share * cavePortalPdf(p, wWorld) : cosPdf;
 }
 
 void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int depth,
@@ -317,8 +379,13 @@ void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
 {
     sumDiff = float3(0.0f);
     sumSpec = float3(0.0f);
+    float portal = cavePortalShare(h.p, h.ng, h.ns);   // (in a cave: this share through its mouth)
     if (gParams.skyRays <= 0)
-        return;
+    {
+        if (portal <= 0.0f || depth > kCavePortalDepth)
+            return;
+        portal = 1.0f;   // (the dome's own sampling off: the mouth only -- skyDomePdf)
+    }
 
     // The same staircase the sun uses, and for the same reason: by the second
     // bounce the throughput is small enough that this vertex's variance does
@@ -329,12 +396,27 @@ void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
     {
         // Drawn in the local frame, so the sample is already the direction the
         // diffuse lobe cares about and no rotation is needed to get its pdf.
-        const float3 wi = sampleCosineHemisphere(bn.next2DIf(i < 8, kBnDimSky + uint(i), rng));
-        const float lightPdf = wi.z * INV_PI;
+        // ...or at a point on a cave's mouth (cavePortalShare), and its pdf the two draws' mixture
+        const float2 u2 = bn.next2DIf(i < 8, kBnDimSky + uint(i), rng);
+        float3 wi, wWorld;
+        float lightPdf;
+        if (portal > 0.0f)
+        {
+            if (rng.nextFloat() < portal)
+                wWorld = normalize(gClip13.xyz + gClip14.xyz * (2.0f * u2.x - 1.0f) + gClip15.xyz * (2.0f * u2.y - 1.0f) - h.p);
+            else
+                wWorld = fr.toWorld(sampleCosineHemisphere(u2));
+            wi = fr.toLocal(wWorld);
+            lightPdf = skyDomePdf(h.p, h.ng, h.ns, wWorld);
+        }
+        else
+        {
+            wi = sampleCosineHemisphere(u2);
+            lightPdf = wi.z * INV_PI;
+            wWorld = fr.toWorld(wi);
+        }
         if (lightPdf <= 1e-6f)
             continue;
-
-        const float3 wWorld = fr.toWorld(wi);
 
         float pdf = 0.0f;
         float3 fD, fS;
@@ -349,7 +431,9 @@ void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         // THE SKY'S RAY ASKS THE GROUND MESH, NOT THE COLUMNS (2026-10-10, the Kebler
         // gate: these go every way there is, and their 2 m of exact column walk was ~2 ms
         // a frame) -- the sun's rays keep the 10 cm contact shadow (gClip5.w: V2_GROUND_SKYSOFT)
-        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater, gClip5.w, heldSkip(h)))
+        // (from a cave's air, 150 m: what can stop a ray out of the mouth towards the sky is the hill and the trees
+        //  over the way in -- not the whole forest's structure out to the horizon)
+        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, portal > 0.0f ? 150.0f : INF, inWater, gClip5.w, heldSkip(h)))
             continue;
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);

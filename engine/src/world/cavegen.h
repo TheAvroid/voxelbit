@@ -1,0 +1,915 @@
+// ---------------------------------------------------------------------------
+// cavegen.h -- THE CAVES (user 2026-10-26: "we need caves to our terrain. We need natural caves. caves that are lush and
+// green with light sources. caves full of life ... we attempted caves in the past but failed" -> "yes" to ONE prototype
+// cave near spawn, judged in motion before any spread; then "make the cave twice as big. make the entrance have 2x the
+// current circumference" and "put mushrooms in the caves").
+//
+// WHY A MODEL AND NOT THE GROUND: the streamed ground (world/clipground.h) is a HEIGHT per 10 cm column -- a dig only
+// ever lowers it -- so it cannot hold a roof over air, and that is all a cave is. (The 09-10 caves were a carve field in
+// the old chunk world; the terrain rip took that world away.) So a cave is ONE VOXEL MODEL in the flyer band, as [B]'s
+// cottage is, and the ground lets it be seen:
+//   * a ROOF column -- the cave lies under it -- keeps the ground's own top (its grass, colours, snow and trees) and holds
+//     a HOLLOW, [lo, hi) voxels above the datum the ground tracer takes as air (TraceGround.slang, gCaveVoid); the model
+//     is only the rock SHELL round the air in it, a few voxels past the hollow every way, so no ray in the cave can meet
+//     the ground's own face flush with the model's;
+//   * a FULL column -- where the cave comes out: the mouth, the skylight shaft, and a ring round them -- is dug to the
+//     cave's bottom for real (ClipGround::carveColumns) and the model is the whole column, up to the ground's top or the
+//     CAP (a little over the cave's highest roof) if that is lower -- over the cap a shaft is a plain hole in the ground.
+// (The first cut was the model whole under every column, its own top the hillside's -- 10 cm stairs lit white and
+// blue, a patch laid over the hill. The ground stays on top now.)
+//
+// THE SHAPE: a rock shelter scooped into the foot of a steep face, a passage winding down from it into a chamber under
+// the hill, a side gallery, and a SKYLIGHT shaft from the chamber's roof to the surface -- the sunbeam a lush cave lives
+// on. Each piece a distance (a tube with a flat floor, a squashed ellipsoid, a near-vertical shaft); the union cut where
+// the distance plus 3D noise is under zero -- the noise is what bulges the walls and pinches the passages like rock.
+//
+// THE DRESSING, all voxels of the model: granite walls (three greys, quartz specks, darker and wet low down), moss on
+// the floors and creeping up the walls where light reaches (the skylight, the mouth), ferns on the moss, MUSHROOMS in
+// clumps (browns, tans, a few red-and-white), vines round the shaft, roots through the passage's roof, GLOW WORMS on the
+// dark roofs (a silk thread and a green emitter tip -- behaviourMtl(4), the night eyes' glow), glow lichen, GLOW
+// MUSHROOMS in clusters (the sparks' warm emitter, behaviourMtl(0)) -- and a light (a bulb, ForestApp::publishCaveLights)
+// on every glowing cluster: an emitter only glows itself, a bulb lights the walls.
+//
+// The ground is read through two functions so this file needs nothing of the engine's: the column's top (10 cm voxels
+// above the datum, INT_MIN for water) and its colour.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+#include "core/noise.h"
+#include "voxel/vox.h"
+
+namespace v2 {
+namespace cave {
+
+// THE PALETTE (1-based entries of the model's own table)
+enum : uint8_t {
+    kGraniteA = 1, kGraniteB, kGraniteC, kGraniteWet, kQuartz, kSoil, kGravel, kMossDark, kMoss, kMossBright,
+    kFern, kFernLight, kVine, kVineLeaf, kRoot, kGlowWorm, kThread, kStem, kGlowCap, kDrip,
+    kShroomStem, kShroomBrown, kShroomTan, kShroomRed, kShroomSpot,
+    kGlowBerry, kBlossomPink, kBlossomLight, kBlossomLeaf, kBlossomBud,
+    kSurface0 = 32   // ...the ground's own colours from here, kSurfaceN of them
+};
+constexpr int kSurfaceN = 24;
+constexpr int kShroomPal0 = kSurface0 + kSurfaceN;   // ...and the forest's mushrooms' from here to the table's end (build)
+// the glowing ones' colours -- ForestApp sends them to their emitters (World::forceModelColour) while the model loads
+inline constexpr uint8_t kGlowWormRgb[3] = {70, 255, 120};    // = kNightEyeGreenRgb: behaviourMtl(4)
+inline constexpr uint8_t kGlowCapRgb[3] = {255, 176, 72};     // the sparks' warm ember: behaviourMtl(0)
+inline constexpr uint8_t kGlowBerryRgb[3] = {255, 150, 40};   // the glow berries' (Minecraft's lush caves): behaviourMtl(0) too
+
+inline void fillPalette(VoxModel *m, const uint8_t surface[kSurfaceN][3]) {
+    static const uint8_t base[][3] = {
+        {170, 164, 154}, {138, 132, 124}, {108, 104, 98}, {74, 72, 68}, {214, 210, 200}, {92, 72, 52}, {122, 112, 100},
+        {44, 82, 30}, {68, 116, 40}, {100, 146, 54}, {56, 112, 38}, {86, 144, 54}, {42, 78, 28}, {68, 108, 38},
+        {104, 78, 52}, {kGlowWormRgb[0], kGlowWormRgb[1], kGlowWormRgb[2]}, {206, 214, 208}, {222, 214, 196},
+        {kGlowCapRgb[0], kGlowCapRgb[1], kGlowCapRgb[2]}, {196, 190, 176},
+        {232, 224, 206}, {128, 82, 46}, {184, 146, 98}, {190, 38, 30}, {244, 240, 230},
+        {kGlowBerryRgb[0], kGlowBerryRgb[1], kGlowBerryRgb[2]}, {226, 92, 156}, {246, 156, 200}, {74, 124, 46}, {178, 54, 112}};
+    for (size_t i = 0; i < sizeof(base) / sizeof(base[0]); ++i) m->pal[i] = {base[i][0], base[i][1], base[i][2], 255};
+    for (int i = 0; i < kSurfaceN; ++i) m->pal[size_t(kSurface0 - 1 + i)] = {surface[i][0], surface[i][1], surface[i][2], 255};
+}
+
+// 3D VALUE NOISE: trilinear smoothstep over the integer hash (core/noise.h's ihash3), 0..1, one unit a cell
+inline float vnoise3(float x, float y, float z) {
+    const float fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
+    const int32_t ix = int32_t(fx), iy = int32_t(fy), iz = int32_t(fz);
+    float tx = x - fx, ty = y - fy, tz = z - fz;
+    tx = tx * tx * (3 - 2 * tx), ty = ty * ty * (3 - 2 * ty), tz = tz * tz * (3 - 2 * tz);
+    auto L = [](float a, float b, float t) { return a + (b - a) * t; };
+    const float c00 = L(ihash3(ix, iy, iz), ihash3(ix + 1, iy, iz), tx), c10 = L(ihash3(ix, iy + 1, iz), ihash3(ix + 1, iy + 1, iz), tx);
+    const float c01 = L(ihash3(ix, iy, iz + 1), ihash3(ix + 1, iy, iz + 1), tx);
+    const float c11 = L(ihash3(ix, iy + 1, iz + 1), ihash3(ix + 1, iy + 1, iz + 1), tx);
+    return L(L(c00, c10, ty), L(c01, c11, ty), tz);
+}
+
+// THE SHAPE, in the cave's own frame: u metres INTO the hill from the mouth, v metres to its left, y metres above the
+// mouth's ground
+struct Tube {   // a passage: a floor line a..b, an elliptic bore (rh across, rv up) standing on it
+    float ua, va, fa, ub, vb, fb, rh, rv;
+};
+struct Room {   // a chamber: a squashed ellipsoid, its floor flat at `floor`
+    float u, v, y, ru, rv, ry, floor;
+};
+struct Shaft {  // a skylight: a near-vertical bore from y0 up past the surface
+    float u0, v0, y0, u1, v1, y1, r;
+};
+// A REAL CAVE'S SCAN (user 2026-10-26: "Convert one or two real scans (Elaphes first) into voxels as cave shapes ... instead
+// of the shapes I generated"): tools/cave_scan.py's .vbcave -- the scan's AIR at its own cell, x along the cave, y across,
+// z up -- and how far each column is from the nearest air column (the `across` test)
+struct Scan {
+    int nx = 0, ny = 0, nz = 0;
+    float cell = 0.1f;               // metres a cell, as scanned
+    std::vector<uint8_t> air;        // x + y*nx + z*nx*ny: 1 air
+    std::vector<float> foot;         // x + y*nx: cells to the nearest column holding air (0 in one)
+    int zLo = 0, zHi = 0;            // the air's lowest and one past its highest cell
+    bool at(int x, int y, int z) const {
+        return x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz && air[size_t(x) + size_t(y) * nx + size_t(z) * nx * ny] != 0;
+    }
+};
+// 'VBCAVE01' | int32 nx ny nz | float32 cell | float32 ox oy oz | int32 nPal | nPal*3 | cells (0 rock, 1 air, 2+ wall)
+inline bool loadScan(const std::string &path, Scan *s) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[8];
+    int32_t dims[3] = {0, 0, 0}, npal = 0;
+    float cell = 0.0f, org[3];
+    bool ok = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "VBCAVE01", 8) == 0 && std::fread(dims, 4, 3, f) == 3 &&
+              std::fread(&cell, 4, 1, f) == 1 && std::fread(org, 4, 3, f) == 3 && std::fread(&npal, 4, 1, f) == 1 && npal >= 0 &&
+              npal < 256 && std::fseek(f, long(npal) * 3, SEEK_CUR) == 0;
+    if (ok) {
+        s->nx = dims[0], s->ny = dims[1], s->nz = dims[2], s->cell = cell;
+        const size_t n = size_t(s->nx) * size_t(s->ny) * size_t(s->nz);
+        s->air.resize(n);
+        ok = s->nx > 0 && s->ny > 0 && s->nz > 0 && std::fread(s->air.data(), 1, n, f) == n;
+        for (uint8_t &c : s->air) c = c == 1 ? 1 : 0;
+    }
+    std::fclose(f);
+    if (!ok) return false;
+    // the footprint's distance, cells (two-pass chamfer, 1 and 1.414)
+    const int nx = s->nx, ny = s->ny;
+    s->foot.assign(size_t(nx) * size_t(ny), 1e9f);
+    s->zLo = s->nz, s->zHi = 0;
+    for (int z = 0; z < s->nz; ++z)
+        for (int y = 0; y < ny; ++y)
+            for (int x = 0; x < nx; ++x)
+                if (s->air[size_t(x) + size_t(y) * nx + size_t(z) * nx * ny]) {
+                    s->foot[size_t(x) + size_t(y) * nx] = 0.0f;
+                    s->zLo = std::min(s->zLo, z), s->zHi = std::max(s->zHi, z + 1);
+                }
+    auto F = [&](int x, int y) -> float & { return s->foot[size_t(x) + size_t(y) * nx]; };
+    for (int y = 0; y < ny; ++y)
+        for (int x = 0; x < nx; ++x) {
+            float &d = F(x, y);
+            if (x > 0) d = std::min(d, F(x - 1, y) + 1.0f);
+            if (y > 0) d = std::min(d, F(x, y - 1) + 1.0f);
+            if (x > 0 && y > 0) d = std::min(d, F(x - 1, y - 1) + 1.4142f);
+            if (x + 1 < nx && y > 0) d = std::min(d, F(x + 1, y - 1) + 1.4142f);
+        }
+    for (int y = ny - 1; y >= 0; --y)
+        for (int x = nx - 1; x >= 0; --x) {
+            float &d = F(x, y);
+            if (x + 1 < nx) d = std::min(d, F(x + 1, y) + 1.0f);
+            if (y + 1 < ny) d = std::min(d, F(x, y + 1) + 1.0f);
+            if (x + 1 < nx && y + 1 < ny) d = std::min(d, F(x + 1, y + 1) + 1.4142f);
+            if (x > 0 && y + 1 < ny) d = std::min(d, F(x - 1, y + 1) + 1.4142f);
+        }
+    return true;
+}
+// ...LAID IN THE FRAME (tools/cave_sites.py's line): its entry cell (ex, ey -- as scanned) at u0 along the way in, on the
+// frame's middle line; its cell z 0 at yfloor metres over the mouth's ground; `scale` times its size; turned half round
+// (rot180) when its far end is the one toward the mouth
+struct ScanPlace {
+    const Scan *scan = nullptr;
+    float u0 = 0.0f, yfloor = 0.0f, scale = 1.0f, ex = 0.0f, ey = 0.0f;
+    bool rot180 = false;
+    float cs() const { return scan ? scan->cell * scale : 1.0f; }
+    // frame metres -> the scan's continuous cell coordinates (cell middles at +0.5)
+    void toScan(float u, float v, float y, float *x, float *yy, float *z) const {
+        const float exr = rot180 ? float(scan->nx - 1) - ex : ex, eyr = rot180 ? float(scan->ny - 1) - ey : ey;
+        float xr = exr + 0.5f + (u - u0) / cs(), yr = eyr + 0.5f + v / cs();
+        if (rot180) xr = float(scan->nx) - xr, yr = float(scan->ny) - yr;
+        *x = xr, *yy = yr, *z = (y - yfloor) / cs();
+    }
+    // ...and back: a cell's middle in the frame
+    void toFrame(float x, float y, float z, float *u, float *v, float *yy) const {
+        const float exr = rot180 ? float(scan->nx - 1) - ex : ex, eyr = rot180 ? float(scan->ny - 1) - ey : ey;
+        const float xr = rot180 ? float(scan->nx - 1) - x : x, yr = rot180 ? float(scan->ny - 1) - y : y;
+        *u = u0 + (xr - exr) * cs(), *v = (yr - eyr) * cs(), *yy = yfloor + (z + 0.5f) * cs();
+    }
+    // how much of the air is at a frame point, 0..1 -- trilinear over the cells, so a cell blown up `scale` times is not
+    // a staircase of cubes
+    float occ(float u, float v, float y) const {
+        float x, yy, z;
+        toScan(u, v, y, &x, &yy, &z);
+        x -= 0.5f, yy -= 0.5f, z -= 0.5f;
+        const int x0 = int(std::floor(x)), y0 = int(std::floor(yy)), z0 = int(std::floor(z));
+        if (x0 < -1 || y0 < -1 || z0 < -1 || x0 >= scan->nx || y0 >= scan->ny || z0 >= scan->nz) return 0.0f;
+        const float fx = x - float(x0), fy = yy - float(y0), fz = z - float(z0);
+        float o = 0.0f;
+        for (int c = 0; c < 8; ++c) {
+            const int dx = c & 1, dy = (c >> 1) & 1, dz = (c >> 2) & 1;
+            if (scan->at(x0 + dx, y0 + dy, z0 + dz)) o += (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
+        }
+        return o;
+    }
+    // metres from the frame column (u, v) to the nearest column with air
+    float footM(float u, float v) const {
+        float x, yy, z;
+        toScan(u, v, 0.0f, &x, &yy, &z);
+        const float cx = std::clamp(x, 0.0f, float(scan->nx - 1)), cy = std::clamp(yy, 0.0f, float(scan->ny - 1));
+        const float out = std::sqrt((x - cx) * (x - cx) + (yy - cy) * (yy - cy));
+        return (out + scan->foot[size_t(int(cx)) + size_t(int(cy)) * scan->nx]) * cs();
+    }
+};
+struct Shape {
+    std::vector<Tube> tubes;
+    std::vector<Room> rooms;
+    std::vector<Shaft> shafts;
+    float u0 = -8, u1 = 48, v0 = -18, v1 = 18;   // where any of it can be (the frame's rectangle)
+    ScanPlace scan;                              // a real cave's air (scanShape), or none
+    float hallU = -1.0f;                         // how far in the cave's heart is (the dressing's dark), -1: rooms.front()'s
+    float tpU = 0.0f, tpV = 0.0f, tpFloor = 0.0f;   // where /tp cave in stands you (the frame; the floor over the mouth)
+};
+
+// THE FIRST CAVE'S SHAPE, at `k` times its first size (user 2026-10-26: "make the cave twice as big. make the entrance
+// have 2x the current circumference" -- every length doubled, the shelter's mouth with it): a ROCK SHELTER at the foot of
+// the face (an alcove scooped into the hill, open in front, its back under an overhang), a passage winding gently down
+// into the chamber (rooms.front(): /tp cave in) under the hill, a gallery off its left side ending in a small room, and a
+// skylight shaft from the chamber's roof up past the face
+inline Shape firstShape(float k = 2.0f) {
+    Shape s;
+    s.tubes = {{4.0f, 0.0f, -0.7f, 9.0f, 0.9f, -1.0f, 1.9f, 1.7f},
+               {9.0f, 0.9f, -1.0f, 15.0f, -1.2f, -1.4f, 1.8f, 1.6f},
+               {15.0f, -1.2f, -1.4f, 22.0f, 0.4f, -1.9f, 1.9f, 1.7f},
+               {22.0f, 0.4f, -1.9f, 27.0f, 0.0f, -2.2f, 2.3f, 2.0f},
+               {31.0f, 6.0f, -2.0f, 35.0f, 11.0f, -1.4f, 1.7f, 1.6f},     // the gallery
+               {35.0f, 11.0f, -1.4f, 39.0f, 15.0f, -0.8f, 1.5f, 1.4f}};
+    s.rooms = {{31.0f, 0.0f, 1.4f, 10.0f, 8.5f, 4.3f, -2.3f},             // the chamber
+               {2.6f, 0.0f, 0.9f, 3.6f, 3.4f, 2.5f, -0.6f},               // the shelter at the mouth
+               {39.5f, 15.5f, -0.1f, 3.2f, 3.0f, 2.0f, -0.9f}};         // the gallery's end, a small room
+    // (NO SKYLIGHT since 2026-10-26 -- user: "theres a hole in the ground above the cave which should not be there"; it was
+    //  {28.5, -3.0, 4.0, 27.0, -4.5, 48.0, 1.7}: a shaft from the chamber's roof out through the hill. The cave is shut
+    //  but for its mouth, and dressed as dark past the mouth's light)
+    s.shafts = {};
+    s.u0 = -6.0f;
+    for (Tube &t : s.tubes) t.ua *= k, t.va *= k, t.fa *= k, t.ub *= k, t.vb *= k, t.fb *= k, t.rh *= k, t.rv *= k;
+    for (Room &r : s.rooms) r.u *= k, r.v *= k, r.y *= k, r.ru *= k, r.rv *= k, r.ry *= k, r.floor *= k;
+    for (Shaft &h : s.shafts) h.u0 *= k, h.v0 *= k, h.y0 *= k, h.u1 *= k, h.v1 *= k, h.r *= k, h.y1 = 120.0f;   // (to well past the face)
+    s.u0 *= k, s.u1 *= k, s.v0 *= k, s.v1 *= k;
+    return s;
+}
+
+// A SCANNED CAVE'S SHAPE: the scan laid as `pl` says, and from the mouth the first cave's ROCK SHELTER (k times its first
+// size) and a walkable passage from it to the scan's entry and on into its first cells (a real cave's entry is often a
+// crawl), its floor following the scan's. tpU/tpV/tpFloor: the scan's biggest room, where it is tallest
+inline Shape scanShape(const ScanPlace &pl, float k = 1.5f) {
+    Shape s;
+    s.scan = pl;
+    const Scan &sc = *pl.scan;
+    const float cs = pl.cs();
+    s.rooms = {{2.6f * k, 0.0f, 0.9f * k, 3.6f * k, 3.4f * k, 2.5f * k, -0.6f * k}};   // the shelter at the mouth
+    // the passage: the shelter's back, the entry, then 6 m on along the scan's own floor
+    auto floorAt = [&](float u) {   // the scan's lowest air within a metre of the middle line at u (frame metres)
+        float best = 1e9f;
+        for (float v = -1.0f; v <= 1.0f; v += cs)
+            for (int z = sc.zLo; z < sc.zHi; ++z) {
+                float x, yy, zz;
+                pl.toScan(u, v, pl.yfloor + (float(z) + 0.5f) * cs, &x, &yy, &zz);
+                if (sc.at(int(std::floor(x)), int(std::floor(yy)), z)) {
+                    best = std::min(best, pl.yfloor + float(z) * cs);
+                    break;
+                }
+            }
+        return best;
+    };
+    float fEntry = floorAt(pl.u0 + 0.5f), fIn = floorAt(pl.u0 + 6.0f);
+    if (fEntry > 1e8f) fEntry = -0.7f * k;
+    if (fIn > 1e8f) fIn = fEntry;
+    s.tubes = {{4.0f * k, 0.0f, -0.7f * k, pl.u0, 0.0f, fEntry, 1.6f, 1.9f},
+               {pl.u0, 0.0f, fEntry, pl.u0 + 6.0f, 0.0f, fIn, 1.5f, 1.8f}};
+    // the frame's rectangle: the shelter, the passage, and the scan's whole footprint
+    float umin = -6.0f, umax = pl.u0 + 8.0f, vmin = -8.0f, vmax = 8.0f;
+    for (int c = 0; c < 4; ++c) {
+        float u, v, y;
+        pl.toFrame((c & 1) ? float(sc.nx - 1) : 0.0f, (c & 2) ? float(sc.ny - 1) : 0.0f, 0.0f, &u, &v, &y);
+        umin = std::min(umin, u), umax = std::max(umax, u), vmin = std::min(vmin, v), vmax = std::max(vmax, v);
+    }
+    s.u0 = umin - 3.0f, s.u1 = umax + 3.0f, s.v0 = vmin - 3.0f, s.v1 = vmax + 3.0f;
+    // THE HEART: the slice across with the most air; in it the tallest column; its floor
+    int bestX = 0;
+    size_t bestN = 0;
+    for (int x = 0; x < sc.nx; ++x) {
+        size_t n = 0;
+        for (int z = sc.zLo; z < sc.zHi; ++z)
+            for (int y = 0; y < sc.ny; ++y) n += sc.air[size_t(x) + size_t(y) * sc.nx + size_t(z) * sc.nx * sc.ny];
+        if (n > bestN) bestN = n, bestX = x;
+    }
+    int bestY = 0, bestH = -1, bestZ = 0;
+    for (int y = 0; y < sc.ny; ++y) {
+        int zl = -1, zh = -1;
+        for (int z = sc.zLo; z < sc.zHi; ++z)
+            if (sc.at(bestX, y, z)) zh = z, zl = zl < 0 ? z : zl;
+        if (zl >= 0 && zh - zl > bestH) bestH = zh - zl, bestY = y, bestZ = zl;
+    }
+    float tu, tv, ty;
+    pl.toFrame(float(bestX), float(bestY), float(bestZ), &tu, &tv, &ty);
+    s.hallU = tu;
+    s.tpU = tu, s.tpV = tv, s.tpFloor = ty - 0.5f * cs;
+    return s;
+}
+
+struct Out {
+    VoxModel model;                       // x, y (world z), z (height) -- MagicaVoxel's order, for addFlyerModel
+    std::vector<uint8_t> walk;            // the walk's voxels, VoxAsset order (x + z*sx + y*sx*sz): 1 solid
+    std::vector<int16_t> colTop;          // ...each column's highest walk voxel + 1 (0 none), x + z*sx
+    std::vector<int> surf;                // ...each column's own ground top before the cave (INT_MIN: not the cave's)
+    std::vector<std::pair<int64_t, int64_t>> owned;   // the WORLD columns the cave owns (the walk's cut, inside)
+    std::vector<std::pair<int64_t, int64_t>> dug;     // ...those whose ground is dug to its bottom (FULL)
+    std::vector<uint32_t> hollow;         // ...over the model's box (x + z*sx): lo | hi << 16 voxels above the datum, 0 none
+    int64_t ci0 = 0, cj0 = 0;             // the model's corner column (x 0, z 0), world
+    int sx = 0, sy = 0, sz = 0;           // VoxAsset dims: sy the height
+    int baseVox = 0;                      // the model's bottom, 10 cm voxels above the datum
+    std::vector<std::array<double, 3>> lights;   // a glow-mushroom cluster's light: world x, voxels above the datum, world z
+    long carved = 0, glowWorms = 0, ferns = 0, vines = 0, mushrooms = 0;
+    // ITS LIFE'S PLACES (user 2026-10-26: "add ... mice and bats to the insides of caves. let the bats stick to cielings
+    // and hang upside down"), model voxels (x, height, z): a roost is a bare ceiling voxel in the dark with 2 m of air
+    // under it (the bat hangs from its underside); a run a floor voxel with air over it (the mice scurry between them)
+    std::vector<std::array<int, 3>> roosts, runs;
+    // ...AND WHERE WATER DRIPS (user 2026-10-26: "add water that drips from the caves cieling"): the air voxel under a
+    // stalactite's tip, or under a bare stretch of ceiling with 1.5 m of air below it
+    std::vector<std::array<int, 3>> drips;
+    // ...AND EACH MUSHROOM'S HITBOX (user 2026-10-26: "the mushrooms dont seem to have hitboxes. they should be the same
+    // mushrooms in the pine forest"): its footprint's corner (model voxels x0, z0), w x d columns, the floor it stands on
+    // (y0) and each column's top over that (x + z*w, 0 none) -- ForestApp::caveSolids makes the forest's standable,
+    // bouncy Solid of it (TreeStream::mushroomsNear's)
+    struct Shroom {
+        int x0 = 0, z0 = 0, w = 0, d = 0, y0 = 0, h = 0;
+        std::vector<int16_t> top;
+    };
+    std::vector<Shroom> shrooms;
+    // ...AND EVERY PLANT AS ITS OWN PIECE (user 2026-10-26: "give the vines and the foilage in the caves motion sway like
+    // the leaves of the trees ... the mushrooms in the caves should have foilage sway too"): a vine, a fern, a mushroom or
+    // a blossom's voxels (model voxels x, height, z, palette entry) -- taken back OUT of the model, so ForestApp draws
+    // each as its own swaying instance -- and the voxel it swings about (a hanger's top, a plant's foot)
+    enum FloraKind : uint8_t { kFloraVine = 0, kFloraFern, kFloraShroom, kFloraBlossom };
+    struct Flora {
+        uint8_t kind = 0;
+        int px = 0, py = 0, pz = 0;
+        std::vector<std::array<int, 4>> cells;
+    };
+    std::vector<Flora> flora;
+    long blossoms = 0, berries = 0;
+};
+
+// topVox(ci, cj): the WORLD column's ground top, voxels above the datum (INT_MIN: water -- never cut)
+// look(ci, cj): its colour as the ground draws it, an index 0..kSurfaceN-1 into `surface`
+// mouth (wx, wz) world metres, (ux, uz) the unit direction into the hill
+inline bool build(double wx, double wz, float ux, float uz, const std::function<int(int64_t, int64_t)> &topVox,
+                  const std::function<int(int64_t, int64_t)> &look, const uint8_t surface[kSurfaceN][3], Out *o,
+                  const Shape &S = firstShape(), const std::vector<VoxModel> *shrooms = nullptr) {
+    constexpr double kVox = 0.1;
+    constexpr int DILATE = 4, SHELL = 10, MARGIN = 2;
+    const float lx = -uz, lz = ux;   // the frame's v axis: to the left looking in
+    const int64_t mci = int64_t(std::floor(wx / kVox)), mcj = int64_t(std::floor(wz / kVox));
+    const int mouthTop = topVox(mci, mcj);
+    if (mouthTop == INT_MIN || S.rooms.empty()) return false;
+    const double mouthY = double(mouthTop) * kVox;   // the frame's y 0, metres above the datum
+    // the frame's rectangle, as world columns
+    double xmin = 1e30, xmax = -1e30, zmin = 1e30, zmax = -1e30;
+    for (int c = 0; c < 4; ++c) {
+        const float u = (c & 1) ? S.u1 : S.u0, v = (c & 2) ? S.v1 : S.v0;
+        const double x = wx + u * ux + v * lx, z = wz + u * uz + v * lz;
+        xmin = std::min(xmin, x), xmax = std::max(xmax, x), zmin = std::min(zmin, z), zmax = std::max(zmax, z);
+    }
+    const int64_t bi0 = int64_t(std::floor(xmin / kVox)), bj0 = int64_t(std::floor(zmin / kVox));
+    const int bw = int(std::ceil(xmax / kVox)) - int(bi0), bd = int(std::ceil(zmax / kVox)) - int(bj0);
+    std::vector<int> top(size_t(bw) * size_t(bd));
+    for (int j = 0; j < bd; ++j)
+        for (int i = 0; i < bw; ++i) top[size_t(j) * bw + i] = topVox(bi0 + i, bj0 + j);
+    // THE CARVE: < 0 is air. Metres, the frame's own; the noise bends every wall up to ~0.9 m
+    constexpr float kNoiseM = 0.9f;
+    auto carve = [&](float u, float v, float y) {
+        // THE SCAN'S AIR is air, exactly as scanned -- no noise on a real wall
+        if (S.scan.scan && S.scan.occ(u, v, y) > 0.5f) return -1.0f;
+        float d = 1e9f;
+        for (const Tube &t : S.tubes) {
+            const float du = t.ub - t.ua, dv = t.vb - t.va, L2 = du * du + dv * dv;
+            const float s = std::clamp(((u - t.ua) * du + (v - t.va) * dv) / std::max(L2, 1e-6f), 0.0f, 1.0f);
+            const float cu = t.ua + du * s, cv = t.va + dv * s, fl = t.fa + (t.fb - t.fa) * s;
+            const float dh = std::sqrt((u - cu) * (u - cu) + (v - cv) * (v - cv)), dy = y - (fl + 0.85f * t.rv);
+            float k = (std::sqrt((dh / t.rh) * (dh / t.rh) + (dy / t.rv) * (dy / t.rv)) - 1.0f) * std::min(t.rh, t.rv);
+            k = std::max(k, fl - y);   // (its floor flat)
+            d = std::min(d, k);
+        }
+        for (const Room &r : S.rooms) {
+            const float a = (u - r.u) / r.ru, b = (v - r.v) / r.rv, c = (y - r.y) / r.ry;
+            float k = (std::sqrt(a * a + b * b + c * c) - 1.0f) * std::min(r.ru, std::min(r.rv, r.ry));
+            k = std::max(k, r.floor - y);
+            d = std::min(d, k);
+        }
+        for (const Shaft &h : S.shafts) {
+            if (y < h.y0 - 2.0f || y > h.y1) continue;
+            const float t = std::clamp((y - h.y0) / (h.y1 - h.y0), 0.0f, 1.0f);
+            const float cu = h.u0 + (h.u1 - h.u0) * t, cv = h.v0 + (h.v1 - h.v0) * t;
+            const float r = h.r * (1.0f + 0.35f * t);
+            d = std::min(d, std::max(std::sqrt((u - cu) * (u - cu) + (v - cv) * (v - cv)) - r, h.y0 - 2.0f - y));
+        }
+        if (d > 1.2f) return d;   // (nowhere near: no noise)
+        const float n = 0.62f * (vnoise3(u * 0.42f, y * 0.55f, v * 0.42f) - 0.5f) * 2.0f +
+                        0.24f * (vnoise3(u * 1.15f + 17.3f, y * 1.3f, v * 1.15f - 5.1f) - 0.5f) * 2.0f;
+        return d + n;
+    };
+    // ...AND HOW NEAR A COLUMN COMES TO ANY OF IT, across (metres; > 0 is clear of every piece) -- the columns far from
+    // the cave are never walked up
+    auto across = [&](float u, float v) {
+        float d = 1e9f;
+        for (const Tube &t : S.tubes) {
+            const float du = t.ub - t.ua, dv = t.vb - t.va, L2 = du * du + dv * dv;
+            const float s = std::clamp(((u - t.ua) * du + (v - t.va) * dv) / std::max(L2, 1e-6f), 0.0f, 1.0f);
+            d = std::min(d, std::sqrt((u - t.ua - du * s) * (u - t.ua - du * s) + (v - t.va - dv * s) * (v - t.va - dv * s)) - t.rh);
+        }
+        for (const Room &r : S.rooms) {
+            const float a = (u - r.u) / r.ru, b = (v - r.v) / r.rv;
+            d = std::min(d, (std::sqrt(a * a + b * b) - 1.0f) * std::min(r.ru, r.rv));
+        }
+        if (S.scan.scan) d = std::min(d, S.scan.footM(u, v));
+        for (const Shaft &h : S.shafts) {   // (it leans: the segment its axis sweeps, at its widest)
+            const float du = h.u1 - h.u0, dv = h.v1 - h.v0, L2 = du * du + dv * dv;
+            const float s = std::clamp(((u - h.u0) * du + (v - h.v0) * dv) / std::max(L2, 1e-6f), 0.0f, 1.0f);
+            d = std::min(d, std::sqrt((u - h.u0 - du * s) * (u - h.u0 - du * s) + (v - h.v0 - dv * s) * (v - h.v0 - dv * s)) - 1.35f * h.r);
+        }
+        return d;
+    };
+    auto frame = [&](int64_t ci, int64_t cj, float *u, float *v) {
+        const double x = (double(ci) + 0.5) * kVox - wx, z = (double(cj) + 0.5) * kVox - wz;
+        *u = float(x * ux + z * uz), *v = float(x * lx + z * lz);
+    };
+    // THE VERTICAL RANGE: from 2 m under the lowest floor to the CAP -- SHELL over the highest roof of anything but a
+    // shaft (a shaft over the cap is a hole in the ground, not the model's)
+    float floorLo = 1e9f, roofHi = -1e9f;
+    for (const Tube &t : S.tubes) floorLo = std::min(floorLo, std::min(t.fa, t.fb)), roofHi = std::max(roofHi, std::max(t.fa, t.fb) + 1.85f * t.rv);
+    for (const Room &r : S.rooms) floorLo = std::min(floorLo, r.floor), roofHi = std::max(roofHi, r.y + r.ry);
+    if (S.scan.scan) {
+        floorLo = std::min(floorLo, S.scan.yfloor + float(S.scan.scan->zLo) * S.scan.cs());
+        roofHi = std::max(roofHi, S.scan.yfloor + float(S.scan.scan->zHi) * S.scan.cs());
+    }
+    const int lo = mouthTop + int(std::floor((floorLo - kNoiseM) / kVox)) - 2;
+    const int capVox = mouthTop + int(std::ceil((roofHi + kNoiseM) / kVox)) + SHELL;
+    const int bh = capVox - lo;
+    if (bh <= 0) return false;
+    // THE AIR, A BIT A VOXEL over the box, rows on every core
+    const size_t nAir = size_t(bw) * size_t(bd) * size_t(bh);
+    std::vector<uint64_t> air((nAir + 63) / 64, 0);
+    auto airIdx = [&](int i, int j, int k) { return size_t(i) + size_t(j) * bw + size_t(k - lo) * bw * bd; };
+    std::vector<int> colLow(size_t(bw) * size_t(bd), INT_MAX), colHigh(size_t(bw) * size_t(bd), INT_MIN);
+    {
+        std::atomic<int> next{0};
+        std::vector<std::thread> ts;
+        const unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+        // (a row's bits are its own words only if a row is a whole number of words: rows taken a layer-plane apart
+        //  share words -- so each thread owns whole ROWS of j and sets its bits with an atomic or)
+        auto setBit = [&](size_t b) {
+            reinterpret_cast<std::atomic<uint64_t> *>(&air[b >> 6])->fetch_or(uint64_t(1) << (b & 63), std::memory_order_relaxed);
+        };
+        for (unsigned t = 0; t < nt; ++t)
+            ts.emplace_back([&] {
+                for (int j; (j = next++) < bd;)
+                    for (int i = 0; i < bw; ++i) {
+                        const int T = top[size_t(j) * bw + i];
+                        if (T == INT_MIN) continue;
+                        float u, v;
+                        frame(bi0 + i, bj0 + j, &u, &v);
+                        if (u < S.u0 || u > S.u1 || v < S.v0 || v > S.v1 || across(u, v) > kNoiseM + 0.3f) continue;
+                        for (int k = lo; k < std::min(T, capVox); ++k) {
+                            const float y = float(double(k) * kVox + 0.5 * kVox - mouthY);
+                            if (carve(u, v, y) < 0.0f) {
+                                setBit(airIdx(i, j, k));
+                                colLow[size_t(j) * bw + i] = std::min(colLow[size_t(j) * bw + i], k);
+                                colHigh[size_t(j) * bw + i] = std::max(colHigh[size_t(j) * bw + i], k);
+                            }
+                        }
+                    }
+            });
+        for (auto &t : ts) t.join();
+    }
+    auto airAt = [&](int i, int j, int k) {
+        if (i < 0 || j < 0 || i >= bw || j >= bd || k < lo || k >= capVox) return false;
+        const size_t b = airIdx(i, j, k);
+        return (air[b >> 6] >> (b & 63) & 1u) != 0;
+    };
+    // THE COLUMNS THE CAVE OWNS: every one with air under its ground, and DILATE round them
+    std::vector<uint8_t> own(size_t(bw) * size_t(bd), 0);
+    int lowest = INT_MAX;
+    for (int j = 0; j < bd; ++j)
+        for (int i = 0; i < bw; ++i) {
+            if (colLow[size_t(j) * bw + i] == INT_MAX) continue;
+            lowest = std::min(lowest, colLow[size_t(j) * bw + i]);
+            for (int b = std::max(0, j - DILATE); b <= std::min(bd - 1, j + DILATE); ++b)
+                for (int a = std::max(0, i - DILATE); a <= std::min(bw - 1, i + DILATE); ++a)
+                    if (top[size_t(b) * bw + a] != INT_MIN && (a - i) * (a - i) + (b - j) * (b - j) <= DILATE * DILATE)
+                        own[size_t(b) * bw + a] = 1;
+        }
+    if (lowest == INT_MAX) return false;
+    // WHERE THE CAVE COMES OUT -- OPEN: the cave's air within 8 voxels of this column's ground, its own or any within
+    // DILATE (on a slope a neighbour's air can stand level with this column's top), or a SHAFT going on up past the cap
+    // under it. FULL: those and a ring of DILATE round them; every other owned column a ROOF. (Every air within DILATE of
+    // a roof column then lies inside its hollow with rock to spare.)
+    std::vector<uint8_t> full(size_t(bw) * size_t(bd), 0);
+    for (int j = 0; j < bd; ++j)
+        for (int i = 0; i < bw; ++i) {
+            const int T = top[size_t(j) * bw + i];
+            if (T == INT_MIN) continue;
+            bool open = false;
+            for (int b = std::max(0, j - DILATE); b <= std::min(bd - 1, j + DILATE) && !open; ++b)
+                for (int a = std::max(0, i - DILATE); a <= std::min(bw - 1, i + DILATE) && !open; ++a) {
+                    const int h = colHigh[size_t(b) * bw + a];
+                    open = h != INT_MIN && (h >= T - 8 || h >= capVox - 1);
+                }
+            if (!open) continue;
+            for (int b = std::max(0, j - DILATE); b <= std::min(bd - 1, j + DILATE); ++b)
+                for (int a = std::max(0, i - DILATE); a <= std::min(bw - 1, i + DILATE); ++a)
+                    if (top[size_t(b) * bw + a] != INT_MIN && (a - i) * (a - i) + (b - j) * (b - j) <= DILATE * DILATE)
+                        full[size_t(b) * bw + a] = own[size_t(b) * bw + a] = 1;
+        }
+    const int base = lowest - 20;   // 2 m of rock under the lowest floor
+    // EACH OWNED COLUMN'S MODEL VOXELS [kLo, kHi): a full one from the bottom to its top or the cap; a roof one the
+    // shell its neighbourhood's air needs (DILATE across, SHELL up and down) -- and its hollow MARGIN inside that
+    std::vector<int> kLoOf(size_t(bw) * size_t(bd), 0), kHiOf(size_t(bw) * size_t(bd), 0);
+    int oi0 = INT_MAX, oj0 = INT_MAX, oi1 = INT_MIN, oj1 = INT_MIN, maxHi = INT_MIN;
+    for (int j = 0; j < bd; ++j)
+        for (int i = 0; i < bw; ++i) {
+            const size_t c = size_t(j) * bw + i;
+            if (!own[c]) continue;
+            const int T = top[c];
+            if (full[c]) {
+                kLoOf[c] = base, kHiOf[c] = std::min(T, capVox);
+            } else {
+                int nbLow = INT_MAX, nbHigh = INT_MIN;
+                for (int b = std::max(0, j - DILATE); b <= std::min(bd - 1, j + DILATE); ++b)
+                    for (int a = std::max(0, i - DILATE); a <= std::min(bw - 1, i + DILATE); ++a)
+                        if (colLow[size_t(b) * bw + a] != INT_MAX)
+                            nbLow = std::min(nbLow, colLow[size_t(b) * bw + a]), nbHigh = std::max(nbHigh, colHigh[size_t(b) * bw + a]);
+                if (nbLow == INT_MAX) { own[c] = 0; continue; }
+                kLoOf[c] = std::max(base, nbLow - SHELL), kHiOf[c] = std::min(T - 3, nbHigh + SHELL + 1);
+            }
+            oi0 = std::min(oi0, i), oi1 = std::max(oi1, i), oj0 = std::min(oj0, j), oj1 = std::max(oj1, j);
+            maxHi = std::max(maxHi, kHiOf[c]);
+        }
+    o->ci0 = bi0 + oi0, o->cj0 = bj0 + oj0;
+    o->sx = oi1 - oi0 + 1, o->sz = oj1 - oj0 + 1, o->sy = maxHi - base;
+    o->baseVox = base;
+    const int SX = o->sx, SY = o->sy, SZ = o->sz;
+    // the model's volume, VoxAsset order (x + z*SX + y*SX*SZ) -- which is MagicaVoxel's too with its y = SZ
+    std::vector<uint8_t> vol(size_t(SX) * size_t(SY) * size_t(SZ), 0);
+    auto at = [&](int x, int y, int z) -> uint8_t & { return vol[size_t(x) + size_t(z) * SX + size_t(y) * SX * SZ]; };
+    auto isAir = [&](int x, int y, int z) {   // air INSIDE the cave (not the sky over the ground)
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return false;
+        return airAt(x + oi0, z + oj0, y + base);
+    };
+    o->hollow.assign(size_t(SX) * size_t(SZ), 0u);
+    o->surf.assign(size_t(SX) * size_t(SZ), INT_MIN);
+    o->walk.assign(vol.size(), 0);
+    o->colTop.assign(size_t(SX) * size_t(SZ), 0);
+    for (int z = 0; z < SZ; ++z)
+        for (int x = 0; x < SX; ++x) {
+            const int i = x + oi0, j = z + oj0;
+            const size_t c = size_t(j) * bw + i;
+            if (!own[c]) continue;
+            o->owned.push_back({bi0 + i, bj0 + j});
+            const int T = top[c], kLo = kLoOf[c], kHi = kHiOf[c];
+            o->surf[size_t(x) + size_t(z) * SX] = T;
+            if (full[c]) o->dug.push_back({bi0 + i, bj0 + j});
+            else if (kHi - MARGIN > kLo + MARGIN)
+                o->hollow[size_t(x) + size_t(z) * SX] = uint32_t(kLo + MARGIN) | uint32_t(kHi - MARGIN) << 16;
+            const int surfC = std::clamp(look(bi0 + i, bj0 + j), 0, kSurfaceN - 1);
+            float u, v;
+            frame(bi0 + i, bj0 + j, &u, &v);
+            for (int k = kLo; k < kHi; ++k) {
+                const int y = k - base;
+                if (isAir(x, y, z)) {
+                    ++o->carved;
+                    continue;
+                }
+                // (the walk's: the same rock -- the plants laid below are never in it)
+                o->walk[size_t(x) + size_t(z) * SX + size_t(y) * SX * SZ] = 1;
+                o->colTop[size_t(x) + size_t(z) * SX] = int16_t(y + 1);
+                uint8_t m;
+                if (full[c] && k >= T - 2) {
+                    m = uint8_t(kSurface0 + surfC);
+                } else {
+                    const float yy = float(double(k) * kVox - mouthY);
+                    const float n = vnoise3(u * 0.6f, yy * 0.9f, v * 0.6f);
+                    m = n < 0.36f ? kGraniteC : n < 0.66f ? kGraniteB : kGraniteA;
+                    if (hashUnit(uint32_t(i * 7919 + k), uint32_t(j * 104729)) < 0.025f) m = kQuartz;
+                }
+                at(x, y, z) = m;
+            }
+        }
+    // -- THE DRESSING ---------------------------------------------------------------------------------------------
+    const float hallU = S.hallU > 0.0f ? S.hallU : S.rooms.front().u;   // (the cave's heart, how far in)
+    auto light = [&](float u, float v, float y) {   // how much daylight reaches here, 0..1: the mouth's, and any shaft's
+        float L = 0.8f * std::exp(-std::max(0.0f, u + 2.0f) / 9.0f);
+        for (const Shaft &sky : S.shafts) {
+            const float t = std::clamp((y - sky.y0) / (sky.y1 - sky.y0), 0.0f, 1.0f);
+            const float su = sky.u0 + (sky.u1 - sky.u0) * t, sv = sky.v0 + (sky.v1 - sky.v0) * t;
+            const float ds = std::sqrt((u - su) * (u - su) + (v - sv) * (v - sv));
+            L += std::exp(-ds / (6.5f * sky.r / 3.4f));
+        }
+        return std::clamp(L, 0.0f, 1.0f);
+    };
+    auto rnd = [](int x, int y, int z, uint32_t salt) {
+        return hashUnit(uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ salt, uint32_t(z) * 83492791u + salt);
+    };
+    const float deep = 0.55f * hallU;   // past this far in it is the cave's dark: glow worms, glow mushrooms
+    std::vector<std::array<int, 3>> glowSpots, shroomSpots;
+    for (int z = 1; z < SZ - 1; ++z)
+        for (int x = 1; x < SX - 1; ++x)
+            for (int y = 1; y < SY - 1; ++y) {
+                const uint8_t m = at(x, y, z);
+                if (!m || m >= kSurface0) continue;   // (the hillside's own top is left alone)
+                float u, v;
+                frame(o->ci0 + x, o->cj0 + z, &u, &v);
+                const float yy = float(double(y + base) * kVox - mouthY);
+                const float L = light(u, v, yy);
+                const bool airUp = isAir(x, y + 1, z), airDown = isAir(x, y - 1, z);
+                const bool airSide = isAir(x + 1, y, z) || isAir(x - 1, y, z) || isAir(x, y, z + 1) || isAir(x, y, z - 1);
+                if (airUp) {   // A FLOOR
+                    const float moss = 0.5f + 0.9f * L + 0.3f * (vnoise3(u * 0.8f, 0.0f, v * 0.8f) - 0.5f);
+                    const bool mossy = rnd(x, y, z, 1) < moss;
+                    if (mossy) {
+                        const float s = vnoise3(u * 1.7f, 3.0f, v * 1.7f);
+                        at(x, y, z) = s < 0.35f ? kMossDark : s < 0.75f ? kMoss : kMossBright;
+                    } else {
+                        at(x, y, z) = rnd(x, y, z, 2) < 0.5f ? kSoil : kGravel;
+                    }
+                    if (u > deep && L < 0.55f && rnd(x, y, z, 3) < 0.0035f) glowSpots.push_back({x, y + 1, z});
+                    if (u > 2.0f && rnd(x, y, z, 51) < 0.003f && isAir(x, y + 2, z) && isAir(x, y + 3, z))
+                        o->runs.push_back({x, y + 1, z});   // (a mouse's run: room over it)
+                    // ...THE MUSHROOMS' CLUMPS (user 2026-10-26: "put mushrooms in the caves"): on the damp moss, more of
+                    // them in the half-light than in the sun or the dark (a quarter as many since -- "reduce the mushrom
+                    // frequency by 50% in caves", then "reduce the mushrooms by another 50%", the same day)
+                    if (mossy && rnd(x, y, z, 7) < 0.0004f * (0.4f + std::min(1.0f, 2.0f * L) * (1.2f - L)))
+                        shroomSpots.push_back({x, y + 1, z});
+                } else if (airDown) {   // A ROOF
+                    at(x, y, z) = (vnoise3(u * 0.7f, yy, v * 0.7f) < 0.5f) ? kGraniteB : kGraniteC;
+                    if (u > 0.35f * hallU && L < 0.6f && rnd(x, y, z, 50) < 0.004f) {   // ...a bat's roost?
+                        bool open = true;
+                        for (int d = 1; d <= 20 && open; ++d) open = isAir(x, y - d, z);
+                        if (open) o->roosts.push_back({x, y, z});
+                    }
+                } else if (airSide) {   // A WALL: wet and dark low down, moss creeping up it in the light
+                    float fl = 0.0f;   // how far over the floor below
+                    for (int d = 1; d < 30 && (isAir(x + 1, y - d, z) || isAir(x - 1, y - d, z) || isAir(x, y - d, z + 1) || isAir(x, y - d, z - 1)); ++d)
+                        fl = float(d) * 0.1f;
+                    if (fl < 0.35f) at(x, y, z) = kGraniteWet;
+                    const float creep = (fl < 0.9f ? 0.45f : fl < 2.5f ? 0.18f : 0.04f) + 0.8f * L;
+                    if (rnd(x, y, z, 4) < creep * vnoise3(u * 0.5f, yy * 0.5f, v * 0.5f) * 1.6f)
+                        at(x, y, z) = rnd(x, y, z, 5) < 0.5f ? kMoss : kMossDark;
+                    // (no glow lichen since 2026-10-26: "remove the green emmisive lights in the cave and replace them
+                    //  with emmisve glowberries hanging off the vines")
+                }
+            }
+    // THE PLANT BEING MADE (Out::Flora): put() hands it every voxel it lays, while one is open
+    Out::Flora floraNow;
+    bool floraOn = false;
+    auto put = [&](int x, int y, int z, uint8_t m) {
+        if (isAir(x, y, z) && at(x, y, z) == 0) {
+            at(x, y, z) = m;
+            if (floraOn) floraNow.cells.push_back({x, y, z, int(m)});
+        }
+    };
+    auto floraBegin = [&](uint8_t kind, int px, int py, int pz) {
+        floraNow = Out::Flora{};
+        floraNow.kind = kind, floraNow.px = px, floraNow.py = py, floraNow.pz = pz;
+        floraOn = true;
+    };
+    auto floraEnd = [&]() {
+        floraOn = false;
+        if (!floraNow.cells.empty()) o->flora.push_back(std::move(floraNow));
+    };
+    for (int z = 1; z < SZ - 1; ++z)
+        for (int x = 1; x < SX - 1; ++x)
+            for (int y = 1; y < SY - 1; ++y) {
+                const uint8_t m = at(x, y, z);
+                if (!m) continue;
+                float u, v;
+                frame(o->ci0 + x, o->cj0 + z, &u, &v);
+                const float yy = float(double(y + base) * kVox - mouthY);
+                const float L = light(u, v, yy);
+                // FERNS on the moss: a stem and its fronds leaning out four ways
+                if ((m == kMoss || m == kMossBright) && isAir(x, y + 1, z) && rnd(x, y, z, 10) < 0.018f * (0.3f + L)) {
+                    floraBegin(Out::kFloraFern, x, y + 1, z);
+                    const int h = 3 + int(rnd(x, y, z, 11) * 5.0f);
+                    for (int k = 1; k <= h; ++k) {
+                        put(x, y + k, z, kFern);
+                        if (k >= 2) {
+                            const int r = std::min(3, (h - k) / 2 + 1);
+                            for (int q = 1; q <= r; ++q) {
+                                const uint8_t c = (k + q) % 2 ? kFernLight : kFern;
+                                put(x + q, y + k - (q > 1), z, c), put(x - q, y + k - (q > 1), z, c);
+                                put(x, y + k - (q > 1), z + q, c), put(x, y + k - (q > 1), z - q, c);
+                            }
+                        }
+                    }
+                    floraEnd();
+                    ++o->ferns;
+                }
+                if (!isAir(x, y - 1, z)) continue;
+                // A ROOF'S HANGERS: vines down from it all through the cave -- half of them hung with GLOW BERRIES (user
+                // 2026-10-26: "I want glow berries to be hanging off the vines in the caves ... and the vines are hanging
+                // off the cieling"; they took the glow worms' place) -- roots through the passage's roof, now and then a
+                // pink BLOSSOM ("add a pink lotus flower in the caves like minecraft has": its spore blossom), and a
+                // drip of stone
+                const float r0 = rnd(x, y, z, 20);
+                if ((L > 0.25f && r0 < 0.05f * L) || (u > 0.5f && r0 > 0.40f && r0 < 0.4016f)) {
+                    const int n = 6 + int(rnd(x, y, z, 21) * 36.0f);
+                    const bool berried = rnd(x, y, z, 25) < 0.55f;
+                    floraBegin(Out::kFloraVine, x, y - 1, z);
+                    int lit = 0;
+                    for (int k = 1; k <= n && isAir(x, y - k - 3, z); ++k) {
+                        put(x, y - k, z, kVine);
+                        const int sx = (k / 3) % 2 ? 1 : -1;
+                        if (k % 3 == 0) put(x + sx, y - k, z + (k % 2), kVineLeaf);
+                        // the berries: on the vine's other side, every few voxels down its lower two thirds, now and
+                        // then two together
+                        if (berried && k > n / 3 && (k + int(x)) % 4 == 1) {
+                            put(x - sx, y - k, z, kGlowBerry);
+                            if ((k & 4) != 0) put(x - sx, y - k - 1, z, kGlowBerry);
+                            ++o->berries, lit = k;
+                        }
+                    }
+                    floraEnd();
+                    // (a berried vine's light, among its berries: the bulbs go to the nearest -- publishCaveLights)
+                    if (lit > 0)
+                        o->lights.push_back({(double(o->ci0 + x) + 0.5) * kVox, double(base + y - lit), (double(o->cj0 + z) + 0.5) * kVox});
+                    ++o->vines;
+                } else if (u > 3.0f && r0 > 0.60f && r0 < 0.6003f && isAir(x, y - 12, z)) {
+                    // THE BLOSSOM: a little rosette of leaves against the rock, eight pink petals fanning out and down
+                    // from it, the bud in the middle
+                    floraBegin(Out::kFloraBlossom, x, y - 1, z);
+                    for (int a = -1; a <= 1; ++a)
+                        for (int b = -1; b <= 1; ++b) put(x + a, y - 1, z + b, (a == 0 && b == 0) ? kBlossomBud : kBlossomLeaf);
+                    for (int dx = -1; dx <= 1; ++dx)
+                        for (int dz = -1; dz <= 1; ++dz) {
+                            if (!dx && !dz) continue;
+                            for (int k = 1; k <= 3; ++k)
+                                put(x + dx * (k + 1), y - 1 - (k >= 2) - (k == 3), z + dz * (k + 1), k == 3 ? kBlossomLight : kBlossomPink);
+                        }
+                    put(x, y - 2, z, kBlossomBud), put(x, y - 3, z, kBlossomPink);
+                    floraEnd();
+                    ++o->blossoms;
+                } else if (u > -1.0f && u < deep && r0 > 0.992f) {
+                    const int n = 2 + int(rnd(x, y, z, 22) * 9.0f);
+                    for (int k = 1; k <= n && isAir(x, y - k - 4, z); ++k) put(x + (k > 4 && (x & 1)), y - k, z, kRoot);
+                } else if (u > deep && r0 > 0.5f && r0 < 0.5022f) {
+                    const int n = 5 + int(rnd(x, y, z, 24) * 14.0f);
+                    int tip = 0;
+                    for (int k = 1; k <= n && isAir(x, y - k - 8, z); ++k) {
+                        put(x, y - k, z, kDrip);
+                        if (k < n / 2) put(x + 1, y - k, z, kDrip), put(x, y - k, z + 1, kDrip);
+                        tip = k;
+                    }
+                    if (tip > 0) o->drips.push_back({x, y - tip - 1, z});   // (the water runs down it and off its tip)
+                } else if (u > 2.0f && rnd(x, y, z, 52) < 0.0025f) {
+                    bool open = true;
+                    for (int d = 1; d <= 15 && open; ++d) open = isAir(x, y - d, z);
+                    if (open) o->drips.push_back({x, y - 1, z});
+                }
+            }
+    // THE FOREST'S OWN MUSHROOMS (user 2026-10-26: "for the mushroom use the same assets from the pine forest terrain"):
+    // plantgen's fly agarics, kings, slippery jacks and honey tufts (`shrooms`, grown by the caller as the forest's), their
+    // colours from kShroomPal0 on -- each model's entries to the cave's own, one entry a colour
+    std::vector<std::array<uint8_t, 256>> shroomMap;
+    std::vector<std::array<uint8_t, 3>> shroomPal;
+    if (shrooms)
+        for (const VoxModel &m : *shrooms) {
+            std::array<uint8_t, 256> mp{};
+            for (uint8_t v : m.m) {
+                if (!v || mp[v]) continue;
+                const auto &c = m.pal[size_t(v) - 1];
+                size_t e = 0;
+                while (e < shroomPal.size() && !(shroomPal[e][0] == c[0] && shroomPal[e][1] == c[1] && shroomPal[e][2] == c[2])) ++e;
+                if (e == shroomPal.size()) {
+                    if (shroomPal.size() >= size_t(256 - kShroomPal0)) continue;   // (full: that colour's voxels stay out)
+                    shroomPal.push_back({c[0], c[1], c[2]});
+                }
+                mp[v] = uint8_t(kShroomPal0 + int(e));
+            }
+            shroomMap.push_back(mp);
+        }
+    // ONE OF THEM stood on the floor at (x, y, z), a quarter turn by the hash; a glowing one's cap tops (each column's
+    // highest voxel in the model's upper half) the ember's. Its top row back.
+    // ...AND WHETHER IT FITS THERE (user 2026-10-26: "your also spawning brown mushrooms inside of brown mushrooms"): every
+    // voxel of it in the cave's empty air, a voxel clear of anything already put -- a cap through a neighbour's is refused
+    auto fits = [&](int x, int y, int z, int mi, uint32_t h) {
+        const VoxModel &m = (*shrooms)[size_t(mi)];
+        const int turn = int(h & 3u);
+        for (int mz = 0; mz < m.sz; ++mz)
+            for (int my = 0; my < m.sy; ++my)
+                for (int mx = 0; mx < m.sx; ++mx) {
+                    if (!m.at(mx, my, mz)) continue;
+                    const int a = mx - m.sx / 2, b = my - m.sy / 2;
+                    const int dx = turn == 0 ? a : turn == 1 ? -b : turn == 2 ? -a : b;
+                    const int dz = turn == 0 ? b : turn == 1 ? a : turn == 2 ? -b : -a;
+                    const int X = x + dx, Y = y + mz, Z = z + dz;
+                    if (!isAir(X, Y, Z) || at(X, Y, Z) != 0) return false;
+                    for (int q = 0; q < 4; ++q) {   // (a voxel clear round it, across -- the floor under it may touch)
+                        const int nx = X + (q == 0) - (q == 1), nz = Z + (q == 2) - (q == 3);
+                        if (isAir(nx, Y, nz) && at(nx, Y, nz) != 0) return false;
+                    }
+                }
+        return true;
+    };
+    auto stamp = [&](int x, int y, int z, int mi, bool glow, uint32_t h) {
+        const VoxModel &m = (*shrooms)[size_t(mi)];
+        const std::array<uint8_t, 256> &mp = shroomMap[size_t(mi)];
+        const int turn = int(h & 3u);
+        std::vector<std::array<int, 3>> cells;   // (where it went: its hitbox, below)
+        for (int mz = 0; mz < m.sz; ++mz)
+            for (int my = 0; my < m.sy; ++my)
+                for (int mx = 0; mx < m.sx; ++mx) {
+                    const uint8_t v = m.at(mx, my, mz);
+                    if (!v || !mp[v]) continue;
+                    const int a = mx - m.sx / 2, b = my - m.sy / 2;
+                    const int dx = turn == 0 ? a : turn == 1 ? -b : turn == 2 ? -a : b;
+                    const int dz = turn == 0 ? b : turn == 1 ? a : turn == 2 ? -b : -a;
+                    const bool capTop = glow && mz * 2 >= m.sz && !m.at(mx, my, mz + 1);
+                    put(x + dx, y + mz, z + dz, capTop ? uint8_t(kGlowCap) : mp[v]);
+                    cells.push_back({x + dx, mz, z + dz});
+                }
+        if (!cells.empty()) {
+            Out::Shroom sh;
+            int x0 = 1 << 30, z0 = 1 << 30, x1 = -(1 << 30), z1 = -(1 << 30);
+            for (const auto &c : cells) x0 = std::min(x0, c[0]), x1 = std::max(x1, c[0]), z0 = std::min(z0, c[2]), z1 = std::max(z1, c[2]);
+            sh.x0 = x0, sh.z0 = z0, sh.w = x1 - x0 + 1, sh.d = z1 - z0 + 1, sh.y0 = y;
+            sh.top.assign(size_t(sh.w) * size_t(sh.d), 0);
+            for (const auto &c : cells) {
+                int16_t &t = sh.top[size_t(c[0] - x0) + size_t(c[2] - z0) * size_t(sh.w)];
+                t = int16_t(std::max(int(t), c[1] + 1));
+                sh.h = std::max(sh.h, c[1] + 1);
+            }
+            o->shrooms.push_back(std::move(sh));
+        }
+        return y + m.sz;
+    };
+    // A CLUSTER: n mushrooms within `spread` voxels of a spot, each down to the floor there -- a stem and a cap
+    auto clump = [&](const std::array<int, 3> &c, int n, int spread, bool glow, uint32_t salt) {
+        int capY = c[1];
+        for (int q = 0; q < n; ++q) {
+            const int x = c[0] + int((rnd(c[0], q, c[2], salt + 2) - 0.5f) * float(2 * spread));
+            const int z = c[2] + int((rnd(c[0], q, c[2], salt + 3) - 0.5f) * float(2 * spread));
+            int y = c[1] + 3;   // down to the floor here
+            while (y > 1 && isAir(x, y - 1, z) && at(x, y - 1, z) == 0) --y;
+            if (!isAir(x, y, z) || y < c[1] - 6) continue;
+            if (!shroomMap.empty()) {   // the forest's -- where one fits (fits), else none
+                const int mi = std::min(int(shroomMap.size()) - 1, int(rnd(x, q, z, salt + 7) * float(shroomMap.size())));
+                const uint32_t h = uint32_t(rnd(x, q, z, salt + 8) * 4096.0f);
+                if (!fits(x, y, z, mi, h)) continue;
+                floraBegin(Out::kFloraShroom, x, y, z);
+                capY = std::max(capY, stamp(x, y, z, mi, glow, h));
+                floraEnd();
+                if (!glow) ++o->mushrooms;
+                continue;
+            }
+            const float sz = rnd(x, q, z, salt + 4);
+            const int h = 2 + int(sz * (glow ? 5.0f : 4.0f)), r = h > 4 ? 2 : 1;
+            for (int k = 0; k < h; ++k) put(x, y + k, z, glow ? kStem : kShroomStem);
+            // THE CAP: a glowing one's the ember's; else a brown, a tan, or now and then a red one spotted white
+            const float kind = rnd(x, q, z, salt + 5);
+            const uint8_t cap = glow ? kGlowCap : kind < 0.45f ? kShroomBrown : kind < 0.85f ? kShroomTan : kShroomRed;
+            for (int a = -r; a <= r; ++a)
+                for (int b = -r; b <= r; ++b)
+                    if (a * a + b * b <= r * r + (r > 1)) {
+                        const bool spot = cap == kShroomRed && ((a + b) & 1) && rnd(x + a, y + h, z + b, salt + 6) < 0.6f;
+                        put(x + a, y + h, z + b, spot ? kShroomSpot : cap);
+                    }
+            put(x, y + h + 1, z, cap);
+            capY = std::max(capY, y + h + 1);
+            if (!glow) ++o->mushrooms;
+        }
+        return capY;
+    };
+    // THE GLOW MUSHROOMS: a few clusters in the dark, never two within 4 m, a light over each
+    std::sort(glowSpots.begin(), glowSpots.end(), [&](const auto &a, const auto &b) { return rnd(a[0], a[1], a[2], 30) < rnd(b[0], b[1], b[2], 30); });
+    std::vector<std::array<int, 3>> clusters;
+    for (const auto &p : glowSpots) {
+        bool crowded = false;   // (not `near`: a Windows macro)
+        for (const auto &c : clusters)
+            if ((p[0] - c[0]) * (p[0] - c[0]) + (p[2] - c[2]) * (p[2] - c[2]) < 40 * 40) crowded = true;
+        if (crowded) continue;
+        clusters.push_back(p);
+        if (clusters.size() >= 10) break;
+    }
+    for (const auto &c : clusters) {
+        const int capY = clump(c, 4 + int(rnd(c[0], c[1], c[2], 31) * 5.0f), 6, true, 31);
+        o->lights.push_back({(double(o->ci0 + c[0]) + 0.5) * kVox, double(base + capY) + 3.0, (double(o->cj0 + c[2]) + 0.5) * kVox});
+    }
+    // ...AND THE PLAIN ONES, clumps of three to nine over the moss
+    for (const auto &p : shroomSpots) clump(p, 3 + int(rnd(p[0], p[1], p[2], 40) * 7.0f), 5, false, 41);
+    // THE PLANTS OUT OF THE MODEL: each is drawn as its own swaying piece (Out::flora)
+    for (const Out::Flora &f : o->flora)
+        for (const auto &c : f.cells) at(c[0], c[1], c[2]) = 0;
+    // THE MODEL in MagicaVoxel's order (x, y = world z, z = height) -- which, laid out x + y*sx + z*sx*sy with sy = SZ,
+    // is the very same bytes: moved, not copied
+    o->model.sx = SX, o->model.sy = SZ, o->model.sz = SY;
+    o->model.m = std::move(vol);
+    fillPalette(&o->model, surface);
+    for (size_t e = 0; e < shroomPal.size(); ++e)
+        o->model.pal[size_t(kShroomPal0 - 1) + e] = {shroomPal[e][0], shroomPal[e][1], shroomPal[e][2], 255};
+    return true;
+}
+
+}   // namespace cave
+}   // namespace v2

@@ -20,6 +20,10 @@
 // ---------------------------------------------------------------------------
 
 Texture2DArray<uint> gClipH;
+// THE CAVES' HOLLOW (world/cavegen.h, ClipGround::setHollow -- user 2026-10-26: "we need caves to our terrain"): a column
+// a cave lies under keeps its own top, and [lo, hi) voxels above the datum inside it are AIR (lo | hi << 16; 0 none) --
+// the cave's own model is the rock round that air. Over gClip12's box of level 0's columns.
+Texture2D<uint> gCaveVoid;
 // V2_GROUND_STATS=1 (gClip3.y): rays, steps and levels walked, by kind -- camera,
 // bounce, sun -- 3 uints each, read back once a second (Tracer::groundStats)
 RWByteAddressBuffer gGroundStats;
@@ -56,6 +60,12 @@ cbuffer gClipCB
     float4 gClip11;         // THE OLD 40 km EDGE, GLOWING ON THE GROUND (the minimap's blue square, in the world): x the
                             // square's half side (world m, 0: off), y the line's half width (m), z its brightness (nits),
                             // w the old 60 km map's half side, a second line (0: none)
+    float4 gClip12;         // THE CAVES' HOLLOW (gCaveVoid): xy its corner in level 0's walk frame (the column `c` of
+                            // walkClipLevel), zw its columns across (z 0: no cave)
+    float4 gClip13;         // THE CAVE'S MOUTH, THE SKY'S WINDOW INTO IT (TraceLights' cavePortal*): xyz its middle (local
+                            // m), w the share of the sky's samples sent through it from the cave's air (0: none)
+    float4 gClip14;         // ...xyz its half width (a vector across the way in)
+    float4 gClip15;         // ...xyz its half height
 };
 
 static const int kClipN = 2048;
@@ -87,6 +97,13 @@ bool groundMeshOn() { return gClip3.z > 0.5f; }
 #endif
 // WHERE A WALK GAVE UP (metres; 0: it did not) -- see the step cap's note in walkClipLevel
 static float gWalkStopM = 0.0f;
+// A RAY IN A CAVE'S AIR, ITS END IN THE CAVE (traceGroundWalk sets gCaveEndIn; walkClipLevel sets gCaveDone): a ray that
+// comes into the hollow's air -- from the mouth, say -- having met no ground on the way, and whose end (the cave's own
+// rock, the structure's hit) is inside the cave's box, meets no ground first: the walk stops there. (Walked a column a
+// step instead, a look from the mouth to the back was ~1,000 steps -- user 2026-10-26: "have the far back of the cave
+// be visible from the entrance")
+static bool gCaveEndIn = false;
+static bool gCaveDone = false;
 // IS THIS WALK THE CAMERA'S OWN RAY (TraceRadiance sets it per walk, 2026-10-14): a ray refracted into a lake is walked
 // with the camera's CONE (the bed seen sharp), so the cone could not tell them apart -- and the refracted ray took the
 // camera's smooth-wave branch, met the waves again from inside and was taken for a ray leaving the water: the bare bed,
@@ -308,7 +325,13 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
             }
         }
     }
-    const int maxSteps = cone == groundConeCamera() ? 384 : int(gClip3.x);
+    // (a ray in a cave's hollow walks it a column a step at the finest level -- a diagonal down a 30 m passage is ~420)
+    // (every ray's, near a cave: a bounce that ran out handed on to the next level out, where the hollow is rock -- and
+    //  2048, not 768, since 2026-10-26: "have the far back of the cave be visible from the entrance ... it changes
+    //  instantly": a look from the mouth to the back crosses the hollow a column a step, ~1,000 of them on a diagonal;
+    //  out of steps it went on at the next level out, where the hollow is rock -- the far back black until you walked
+    //  close enough, then there at once)
+    const int maxSteps = gClip12.z > 0.0f && k == 0 ? max(2048, int(gClip3.x)) : cone == groundConeCamera() ? 384 : int(gClip3.x);
     [loop]
     for (int i = 0; i < maxSteps; ++i)
     {
@@ -479,6 +502,58 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
             --level;
             continue;
         }
+        // ...AND A BLOCK OVER A CAVE'S HOLLOW IS ASKED ON THE COLUMNS THEMSELVES (user 2026-10-26: "theres a dark cut off
+        // in the cave"): only level 0 knows the hollow, so a coarse block there was solid ground -- unlit rock where the
+        // chamber went on, a black wall a few metres out
+        if (k == 0 && level > 0 && gClip12.z > 0.0f && yIn <= H)
+        {
+            const int2 bc = c * int(s) - int2(gClip12.xy);
+            if (all(bc + int(s) > int2(0, 0)) && all(bc < int2(gClip12.zw)))
+            {
+                --level;
+                continue;
+            }
+        }
+        // IN A CAVE'S HOLLOW (gCaveVoid): the ground is air from lo to hi in this column. A ray that comes in inside it
+        // meets the ground only where it leaves the hollow within the column -- its roof going up, its floor going down
+        // (both behind the cave's own rock, which the model draws) -- or else goes on to the next column, at this level
+        if (k == 0 && level == 0 && gClip12.z > 0.0f && yIn <= H)
+        {
+            const int2 cc = c - int2(gClip12.xy);
+            if (all(cc >= int2(0, 0)) && cc.x < int(gClip12.z) && cc.y < int(gClip12.w))
+            {
+                const uint hv2 = gCaveVoid.Load(int3(cc, 0));
+                const float lo = float(hv2 & 0xFFFFu), hi = float(hv2 >> 16);
+                if (hv2 != 0u && yIn >= lo && yIn < hi)
+                {
+                    if (gCaveEndIn)
+                    {   // (in the cave's air, its end in the cave: nothing of the ground comes first -- see gCaveEndIn)
+                        gCaveDone = true;
+                        return false;
+                    }
+                    if (D.y > 0.0f && yOut >= hi)
+                    {
+                        tHit = (hi - O.y) * invD.y * L.y;
+                        nHit = float3(0.0f, -1.0f, 0.0f);
+                        cHit = c & (kClipN - 1);
+                        gWalkCanopy = false;
+                        return true;
+                    }
+                    if (D.y < 0.0f && yOut < lo)
+                    {
+                        tHit = (lo - O.y) * invD.y * L.y;
+                        nHit = float3(0.0f, 1.0f, 0.0f);
+                        cHit = c & (kClipN - 1);
+                        gWalkCanopy = false;
+                        return true;
+                    }
+                    if (last) return false;
+                    t = tOut;
+                    axis = ax;
+                    continue;
+                }
+            }
+        }
         if (yIn <= H)
         {
             tHit = t;
@@ -621,6 +696,19 @@ bool groundUnderWater(float3 p, out float top, bool waves = false)
     return p.y < top + 0.02f;
 }
 
+// IN A CAVE'S AIR (gClip12, gCaveVoid): o is over the cave's box and within its column's hollow -- the ground there is
+// air, the cave's own model the rock round it
+bool inCaveHollow(float3 o)
+{
+    if (!(gClip12.z > 0.0f) || gClipLevel[0].w < 0.5f) return false;
+    const float4 L0 = gClipLevel[0];
+    const int2 cc = int2(floor((o.xz - L0.xz) / L0.y + gClipOff[0].xy)) - int2(gClip12.xy);
+    if (any(cc < int2(0, 0)) || cc.x >= int(gClip12.z) || cc.y >= int(gClip12.w)) return false;
+    const uint hv2 = gCaveVoid.Load(int3(cc, 0));
+    const float yv = (o.y - gClip0.x) / L0.y;
+    return hv2 != 0u && yv >= float(hv2 & 0xFFFFu) && yv < float(hv2 >> 16);
+}
+
 bool traceGroundWalk(float3 o, float3 d, float tMin, float tMax, float cone, bool sheets, out float tHit,
                      out float3 nHit, out int2 cHit, out int lvl, float jump, inout uint steps, inout uint walked)
 {
@@ -641,6 +729,27 @@ bool traceGroundWalk(float3 o, float3 d, float tMin, float tMax, float cone, boo
         if (L.w > 0.5f && o.x >= L.x && o.z >= L.z && o.x < L.x + span && o.z < L.z + span) break;
     }
     float t = tMin;
+    // A CAVE'S RAYS (gClip12, gCaveVoid): one leaving the cave's air that the cave's own rock stops inside the cave's box
+    // meets no ground first -- the model is that rock -- so it walks none (most rays in a cave, the perf pass 2026-10-26:
+    // "optimize the cave to reach 100+ fps"). Any other ray through the box keeps level 0 there (tCaveOut: no band
+    // hands it out early), the only level that knows the hollow.
+    float tCaveOut = -1.0f;
+    gCaveEndIn = false;
+    gCaveDone = false;
+    if (gClip12.z > 0.0f && gClipLevel[0].w > 0.5f)
+    {
+        const float4 L0 = gClipLevel[0];
+        const float2 bLo = (gClip12.xy - gClipOff[0].xy) * L0.y + L0.xz, bHi = bLo + gClip12.zw * L0.y;
+        const float2 Dxz = float2(abs(d.x) < 1e-7f ? 1e-7f : d.x, abs(d.z) < 1e-7f ? 1e-7f : d.z);
+        const float2 ta = (bLo - o.xz) / Dxz, tb = (bHi - o.xz) / Dxz;
+        const float tIn = max(max(min(ta.x, tb.x), min(ta.y, tb.y)), tMin), tOut = min(max(ta.x, tb.x), max(ta.y, tb.y));
+        if (tIn < min(tOut, tMax))
+        {
+            tCaveOut = tOut;
+            gCaveEndIn = tOut >= tMax;   // (the ray's end -- the cave's rock it was traced to -- is inside the box)
+            if (tOut >= tMax && inCaveHollow(o)) return false;   // (starts in its air, and its rock -- or its end -- is in the box)
+        }
+    }
     [loop]
     for (; k < levels; ++k)
     {
@@ -669,7 +778,8 @@ bool traceGroundWalk(float3 o, float3 d, float tMin, float tMax, float cone, boo
         bool banded = false;
         if (jump > 0.0f && k + 1 < levels && gClipLevel[k + 1].w > 0.5f)
         {
-            const float tSw = gClipLevel[k + 1].y / jump;   // where the next level's column is fine enough
+            float tSw = gClipLevel[k + 1].y / jump;   // where the next level's column is fine enough
+            if (k == 0 && tCaveOut > tSw) tSw = tCaveOut;   // (not inside a cave's box -- see tCaveOut)
             if (tA >= tSw)
             {
                 continue;   // already past this level's band: straight on to the next
@@ -687,6 +797,7 @@ bool traceGroundWalk(float3 o, float3 d, float tMin, float tMax, float cone, boo
             lvl = k;
             return true;
         }
+        if (gCaveDone) return false;   // (into the cave's air, its end in the cave -- see gCaveEndIn)
         if (banded)
         {
             t = max(t, tEnd);

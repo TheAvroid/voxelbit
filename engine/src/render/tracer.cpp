@@ -8,6 +8,8 @@
 #include "render/tracer.h"
 #include "world/clipground.h"
 
+#include <algorithm>
+
 namespace v2 {
 
 void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool coopVec,
@@ -415,12 +417,30 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
                                emitters[i].radiance.z, emitters[i].mtl);
     // Filled from 0 up and terminated by a negative w, exactly as the
     // emitters are and for the same reason -- see V6Params::bulbs.
-    for (int i = 0; i < kBulbSlots; ++i) {
-        if (size_t(i) < bulbs.size())
-            p.bulbs[i] = float4(bulbs[size_t(i)].x, bulbs[size_t(i)].y, bulbs[size_t(i)].z,
-                                size_t(i) < bulbGain.size() ? bulbGain[size_t(i)] : 1.0f);
-        else
-            p.bulbs[i] = float4(0.0f, 0.0f, 0.0f, -1.0f);
+    // ...IN ORDER OF DISTANCE FROM THE ONE NEAREST THE EYE, which goes first (user 2026-10-26: a cave's 97 lights lit at
+    // once, and every shading point scanned all of them -- ~5 ms at the mouth). TraceLights reads bulbs[0] as the
+    // reference and stops as soon as no later one can be nearer to its point than the best it has (see kBulbGainMax).
+    {
+        const size_t n = std::min(bulbs.size(), size_t(kBulbSlots));
+        std::vector<size_t> order(n);
+        for (size_t i = 0; i < n; ++i) order[i] = i;
+        if (n > 1) {
+            const Vec3 eye(cam.pos.x, cam.pos.y, cam.pos.z);
+            auto d2 = [](const Vec3 &a, const Vec3 &b) { return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z); };
+            size_t ref = 0;
+            for (size_t i = 1; i < n; ++i)
+                if (d2(bulbs[i], eye) < d2(bulbs[ref], eye)) ref = i;
+            const Vec3 R = bulbs[ref];
+            std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return d2(bulbs[a], R) < d2(bulbs[b], R); });
+        }
+        for (int i = 0; i < kBulbSlots; ++i) {
+            if (size_t(i) < n) {
+                const size_t k = order[size_t(i)];
+                p.bulbs[i] = float4(bulbs[k].x, bulbs[k].y, bulbs[k].z, k < bulbGain.size() ? bulbGain[k] : 1.0f);
+            } else {
+                p.bulbs[i] = float4(0.0f, 0.0f, 0.0f, -1.0f);
+            }
+        }
     }
     for (int i = 0; i < kHoloSlots; ++i) p.holo[i] = holo[i];
     p.waterTime = waterTime;
@@ -1381,7 +1401,31 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip10"] = ground ? Falcor::float4(float(ground->originX), float(ground->originZ), kCanopyLod, 0.0f)
                                        : Falcor::float4(0.0f);
     var["gClipCB"]["gClip11"] = ground ? oldEdge : Falcor::float4(0.0f);
+    if (!groundNone_) {
+        const uint32_t zero = 0;
+        groundNone_ = device_->createTexture2D(1, 1, Falcor::ResourceFormat::R32Uint, 1, 1, &zero,
+                                               Falcor::ResourceBindFlags::ShaderResource);
+    }
     const bool on = ground && ground->ok && ground->tex;
+    // THE CAVES' HOLLOW (ClipGround::setHollow -- TraceGround.slang's gCaveVoid): uploaded once a change; its corner in
+    // level 0's walk frame every frame, that frame moving with the eye (gClip12: x, y the corner, z, w its size; z 0 none)
+    if (on && ground->hollowW > 0 && ground->hollow.size() == size_t(ground->hollowW) * size_t(ground->hollowD)) {
+        if (!caveHollowTex_ || caveHollowVer_ != ground->hollowVer) {
+            caveHollowTex_ = device_->createTexture2D(uint32_t(ground->hollowW), uint32_t(ground->hollowD),
+                                                      Falcor::ResourceFormat::R32Uint, 1, 1, ground->hollow.data(),
+                                                      Falcor::ResourceBindFlags::ShaderResource);
+            caveHollowVer_ = ground->hollowVer;
+        }
+        var["gCaveVoid"].setTexture(caveHollowTex_);
+        var["gClipCB"]["gClip12"] = Falcor::float4(ground->hollowC0(), ground->hollowC1(), float(ground->hollowW),
+                                                   float(ground->hollowD));
+    } else {
+        var["gCaveVoid"].setTexture(groundNone_);
+        var["gClipCB"]["gClip12"] = Falcor::float4(0.0f);
+    }
+    var["gClipCB"]["gClip13"] = Falcor::float4(cavePortalC.x, cavePortalC.y, cavePortalC.z, cavePortalShare);
+    var["gClipCB"]["gClip14"] = Falcor::float4(cavePortalA.x, cavePortalA.y, cavePortalA.z, 0.0f);
+    var["gClipCB"]["gClip15"] = Falcor::float4(cavePortalB.x, cavePortalB.y, cavePortalB.z, 0.0f);
     if (on) {
         var["gClipH"].setTexture(ground->tex);
         for (int k = 0; k < ClipGround::kLevels; ++k)
@@ -1405,11 +1449,6 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
                                                : Falcor::float4(0.0f);
         }
         return;
-    }
-    if (!groundNone_) {
-        const uint32_t zero = 0;
-        groundNone_ = device_->createTexture2D(1, 1, Falcor::ResourceFormat::R32Uint, 1, 1, &zero,
-                                               Falcor::ResourceBindFlags::ShaderResource);
     }
     var["gClipH"].setTexture(groundNone_);
     var["gClipCB"]["gClip7"] = Falcor::float4(0.0f);   // no data: no rim

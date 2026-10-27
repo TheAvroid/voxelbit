@@ -63,6 +63,7 @@ target_sources(v1 PRIVATE
     src/ui/app_locate.cpp
     src/ui/app_room.cpp
     src/world/app_ground.cpp
+    src/world/app_cave.cpp
     src/world/app_spawn.cpp
     src/world/app_sun.cpp
 
@@ -149,6 +150,8 @@ target_sources(v1 PRIVATE
     src/ui/app_locate.inl
     src/ui/app_room.inl
     src/world/app_ground.inl
+    src/world/app_cave.inl
+    src/world/cavegen.h
     src/world/app_spawn.inl
     src/world/app_sun.inl
 

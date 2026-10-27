@@ -725,7 +725,12 @@ static const int kEmitSlots = 4;
 // room lit by two of its own bulbs at once, which no room in this map has.
 //
 // TWELVE. The map measures eight and a slot is 16 bytes.
-static const int kBulbSlots = 12;
+// (64 since 2026-10-26 -- user: "when walking through the cave there seems to be a distance factor when the emmisve berries
+//  light up" -> "just have the on 24/7": the cave's glow berries and mushrooms, merged a few metres apart, are ~60 lights,
+//  every one lit at once -- with 10 of 12 slots only the nearest few lit anything and the rest came on as you walked up)
+// (128 since the same day -- user: "the lighting deeper within the cave changes instantly": 97 lights and 60 slots, so the
+//  nearest 60 changed as you walked and a light leaving or joining them went out or came on at once. Every one fits now)
+static const int kBulbSlots = 128;
 
 // How much of the shadow ray nearest a lamp is ignored, in metres -- enough to
 // clear the whole fitting and not just the glass. See sampleBulbSplit, where

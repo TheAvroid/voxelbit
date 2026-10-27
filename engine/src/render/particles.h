@@ -417,6 +417,49 @@ class Particles {
     // -----------------------------------------------------------------------
     void deathBurst(const Vec3 &at, double nowMs);
 
+    // -----------------------------------------------------------------------
+    // ONE FLINT SPARK, FALLING (user 2026-10-26: "observe where the spark is on the flint and steel... detect it, then
+    // create your own using the same positings except have the spark continue downwards onto the terrain"): the ember
+    // from `at` (where the strike's own spark voxel is) at `v`, under the one gravity, down to the ground -- `groundY(x,
+    // z)`, metres -- where it stops and lies glowing kEmberRestS before it goes out. Its own band (kParticleEmbers): a
+    // free slot, else the one that landed longest ago; never one still falling.
+    // -----------------------------------------------------------------------
+    static constexpr float kEmberRestS = 1.4f;
+    template <class G>
+    void fallingEmber(const Vec3 &at, const Vec3 &v, const G &groundY, double nowMs) {
+        if (spark_ < 0) return;
+        const int base = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash;
+        int slot = -1;
+        double oldest = 1e300;
+        for (int i = base; i < base + kParticleEmbers; ++i) {
+            const P &q = p_[size_t(i)];
+            if (!q.live) { slot = i; break; }
+            const double landed = q.born + double(q.stopT) * 1000.0;
+            if (nowMs >= landed && landed < oldest) oldest = landed, slot = i;
+        }
+        if (slot < 0) return;
+        P &q = p_[size_t(slot)];
+        q = P{};
+        q.live = true;
+        q.p0 = at;
+        q.v = v;
+        q.born = nowMs;
+        q.ph = rnd() * 2.0f * PI;
+        q.spin = kSparkSpin;
+        // WHEN IT REACHES THE GROUND: y0 + vy t - (g/2) t^2 = the ground (its middle half a voxel over it) -- asked
+        // where it comes down, twice, so a slope under the arc is met where the spark is and not where it started
+        const float a = 0.5f * kSparkG;
+        float t = 0.0f, gx = at.x, gz = at.z;
+        for (int it = 0; it < 3; ++it) {
+            const float drop = at.y - (groundY(gx, gz) + 0.5f * VOXEL_M);
+            if (drop <= 0.0f) { t = 0.0f; break; }
+            t = (v.y + std::sqrt(v.y * v.y + 4.0f * a * drop)) / (2.0f * a);
+            gx = at.x + v.x * t, gz = at.z + v.z * t;
+        }
+        q.stopT = t;
+        q.life = t + kEmberRestS;
+    }
+
     // Retire whatever has run out. Kept apart from publish() so the count is
     // true whether or not anything drew this frame.
     void update(double nowMs) {

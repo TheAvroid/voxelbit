@@ -3915,8 +3915,12 @@ class Bunnies {
             const float flank = hx + kMarchBiteM * 0.6f;
             if ((mouthD2 < jaw * jaw || bx * bx + bz * bz < flank * flank) &&
                 fabsf(player.y - s->y) < kMarchBiteRiseM) {
-                // (a wolf bites a quarter slower -- user 2026-10-18: "make the wolves attack speed 25% slower")
-                s->biteAt = clock_ + (s->kind == kMarchWolf ? kMarchBiteCool / 0.75f : kMarchBiteCool);
+                // (a wolf bites a quarter slower -- user 2026-10-18: "make the wolves attack speed 25% slower"; and every
+                // bear, the black bear, its cub and the polar bear -- user 2026-10-26: "slow down the bears attack speed
+                // by 25%")
+                const bool slower = s->kind == kMarchWolf || s->kind == kMarchBear || s->kind == kMarchBearCub ||
+                                    s->kind == kMarchPolarBear;
+                s->biteAt = clock_ + (slower ? kMarchBiteCool / 0.75f : kMarchBiteCool);
                 // THE WORST ONE THIS FRAME, not the sum: standing in a nest
                 // must cost a bite, not four of them at once. maxi rather than
                 // an assignment so a scorpion cannot overwrite a cobra.

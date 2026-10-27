@@ -2119,7 +2119,8 @@ void main(uint3 tid: SV_DispatchThreadID)
         // direction is not one any light sampler could have drawn, so the
         // escape branch must pay it in full.
         skyPdfPrev =   // (only where this vertex DID sample the sky -- V2_SKY_NEE_DEPTH, gClip6.x)
-            (gParams.skyRays > 0 && !bs.specular && float(depth) <= gClip6.x) ? skyDomePdf(h.ns, wi) : 0.0f;
+            (!bs.specular && float(depth) <= gClip6.x && (gParams.skyRays > 0 || depth <= kCavePortalDepth))
+                ? skyDomePdf(h.p, h.ng, h.ns, wi) : 0.0f;   // (0 with the dome's sampling off, but in a cave's air -- its mouth)
 
         // -- A FAR PIXEL STOPS AFTER ONE BOUNCE (2026-09-27) ----------------
         //

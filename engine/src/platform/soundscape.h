@@ -68,6 +68,9 @@ class Soundscape {
         float swamp = 0.0f, desert = 0.0f;
         float snow = 0.0f;    // snow underfoot
         float high = 0.0f;    // height over the ground -- flying, or a summit
+        // IN A CAVE (user 2026-10-26: "take the nature sounds out of the caves" + "find a more ambient cave sound thats
+        // high quality") -- ForestApp::caveInside_: every bed of the outdoors goes, the cave's own comes in
+        float cave = 0.0f;
     };
 
     bool open(vb::AudioDevice &dev, const std::string &soundDir, float master, bool swampBeds) {
@@ -124,6 +127,8 @@ class Soundscape {
     // How much of the snowy wood's bed is playing -- the bird bed gives way to
     // it, since winter/ carries its own ravens and chickadees.
     float winter() const { return winter_; }
+    // How far into a cave's quiet the listener is, 0..1 (the bird bed and the life's calls give way to it)
+    float cave() const { return cave_; }
 
     void update(float dt, const Place &p, float hour, bool under) {
         // -- UNDER THE SURFACE ------------------------------------------------
@@ -147,6 +152,11 @@ class Soundscape {
             if (i != kUnderwater) beds_[i].bed.setMuffle(muffleHz_);
         // ...and the world above is mostly lost through the water
         above_ = 1.0f - 0.75f * under_;
+        // ...AND IN A CAVE THE OUTDOORS GOES ALTOGETHER, over a couple of seconds as you walk in, and the cave's own bed
+        // comes in -- its air and its drips
+        cave_ += (p.cave - cave_) * (1.0f - std::exp(-1.5f * dt));
+        beds_[kCave].bed.update(dt, cave_ * (1.0f - under_));
+        above_ *= 1.0f - cave_;
 
         const float night = lifeclock::night(hour);
         const float day = 1.0f - night;
@@ -185,7 +195,7 @@ class Soundscape {
         return float(rng_ & 0xFFFFFFu) / 16777216.0f;
     }
 
-    enum { kWindTrees, kWindOpen, kWindHigh, kNight, kLake, kStream, kRiver, kSwampDay, kSwampNight, kWinter, kUnderwater, kBeds };
+    enum { kWindTrees, kWindOpen, kWindHigh, kNight, kLake, kStream, kRiver, kSwampDay, kSwampNight, kWinter, kUnderwater, kCave, kBeds };
     struct Bed {
         const char *file;
         float gain;          // under the birds -- see the header
@@ -205,9 +215,12 @@ class Soundscape {
         {"swamp_night", 1.16f, true}, // Soundrangers, swamp at night                 -3 dB
         {"winter", 1.3f},         // Articulated Sounds, Laurentian winter forest     -2 dB
         {"underwater", 1.3f},     // Ivo Vicic, underwater textures 81                -2 dB
+        // the cave (2026-10-26): Pachamedias' San Pedro caves, Sorata, Bolivia (the air, its 62 Hz hum taken out) under
+        // Soundrangers' cave drips -- tools/cave_bed.py
+        {"cave", 1.0f},           //                                                 -4 dB
     };
     float master_ = 1.0f;
-    float winter_ = 0.0f;
+    float winter_ = 0.0f, cave_ = 0.0f;
     vb::Sfx splash_;
     int plunge_ = -1, bubbles_[2] = {-1, -1};
     float under_ = 0.0f, above_ = 1.0f, muffleHz_ = 0.0f, bubbleIn_ = 0.0f;

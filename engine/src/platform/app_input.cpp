@@ -71,6 +71,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // THE BUY PANEL HOLDS THE WORLD (drawBuyPanel): no key is the game's while it is up. Its key box is ImGui's, and
     // ImGui has the keys before this does while a text field is active.
     if (v2::licenseUnlock().blocking()) return true;
+    // ...NOR IN THE SECOND AFTER THE LOAD PUT THE WINDOW IN FRONT (fgKeysHeldUntil_, app_frame.cpp -- user 2026-10-26:
+    // "when loading in the game it loads me into the asset editor": words being typed into another window landed here)
+    if (e.type == KeyboardEvent::Type::KeyPressed && nowSeconds() < fgKeysHeldUntil_) return true;
     // THE MAP VIEW TAKES THE KEYS (user 2026-10-25: "dont let the player handle any of the player controls while in map
     // mode"): every one but [M] (out again -- below), Esc (the menu) and the console's
     if (mapView_ && !consoleOpen_ && e.key != Input::Key::M && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole))
@@ -1024,6 +1027,12 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             clock_.speedLabel(lbl, sizeof(lbl));
             std::printf("v2: day/night %s\n", lbl);
             std::fflush(stdout);
+            return true;
+        }
+        // THE ASSET EDITOR'S DECK: THE WHEEL STEPS THROUGH ITS TREES (user 2026-10-26: "let me scroll the wheel to select a
+        // different one on the platform") -- see stepDeckTree
+        if (world_.staged() && !consoleOpen_ && !menuOpen_) {
+            if (e.wheelDelta.y != 0.0f) stepDeckTree(e.wheelDelta.y > 0.0f ? 1 : -1);
             return true;
         }
         // [B] BUILD MODE: THE WHEEL RAISES AND LOWERS THE HOUSE (user

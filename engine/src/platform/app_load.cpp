@@ -2721,20 +2721,34 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     flintFrames_.push_back(md);
                 }
                 world_.forcedColour_.resize(forcedWas);
-                // the spark's voxel in each frame (its orange -- the sparks' colour family), for its light
+                // THE STRIKE, BY THE WHITE PIECE (user 2026-10-26: "time the sparks correctly to the timing of the white
+                // piece on the flint and steel"): its voxels' middle on each frame (object space: x, height, depth), and
+                // the frame it is furthest from where it starts -- the end of its stroke across the steel (frame 3 of the
+                // file's 8). The sparks fly from it there and only there; the file's own spark is gone (flintSteelFrames).
+                std::vector<std::array<float, 4>> white;
                 for (const VoxModel &f : ff) {
-                    std::array<float, 4> at{0.0f, 0.0f, 0.0f, 0.0f};
-                    for (int z = 0; z < f.sz && at[3] < 0.5f; ++z)
-                        for (int y = 0; y < f.sy && at[3] < 0.5f; ++y)
-                            for (int x = 0; x < f.sx && at[3] < 0.5f; ++x) {
+                    double sx = 0.0, sy = 0.0, sz = 0.0;
+                    int n = 0;
+                    for (int z = 0; z < f.sz; ++z)
+                        for (int y = 0; y < f.sy; ++y)
+                            for (int x = 0; x < f.sx; ++x) {
                                 const uint8_t v = f.at(x, y, z);
                                 if (!v) continue;
                                 const auto &c = f.pal[size_t(v) - 1];
-                                if (c[0] > 200 && c[1] > 110 && c[1] < 220 && c[2] < 130)   // (object space: x, height, depth)
-                                    at = {float(x) + 0.5f, float(z) + 0.5f, float(y) + 0.5f, 1.0f};
+                                if (c[0] > 240 && c[1] > 240 && c[2] > 240) sx += x + 0.5, sy += z + 0.5, sz += y + 0.5, ++n;
                             }
-                    flintSparkAt_.push_back(at);
+                    white.push_back(n ? std::array<float, 4>{float(sx / n), float(sy / n), float(sz / n), 1.0f}
+                                      : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
                 }
+                int strike = -1;
+                float far2 = 0.0f;
+                for (size_t k = 1; k < white.size(); ++k) {
+                    if (white[k][3] < 0.5f || white[0][3] < 0.5f) continue;
+                    const float dx = white[k][0] - white[0][0], dy = white[k][1] - white[0][1], dz = white[k][2] - white[0][2];
+                    if (dx * dx + dy * dy + dz * dz > far2 + 1e-3f) far2 = dx * dx + dy * dy + dz * dz, strike = int(k);
+                }
+                flintSparkAt_.assign(ff.size(), std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
+                if (strike >= 0) flintSparkAt_[size_t(strike)] = white[size_t(strike)];
                 std::printf("  flint    flint and steel, %d strike frames (right button)\n", int(flintFrames_.size()));
             }
         }
@@ -2748,6 +2762,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         loadEggs();         // ...and the hens' eggs (ui/app_room.cpp)
         loadHearts();       // ...and a deer couple's hearts (ui/app_room.cpp)
         if (!freshEachLaunch()) loadWorld();   // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
+        loadCaves();        // ...and the caves, after the saved digs (they take the ground from under themselves -- world/app_cave.cpp)
         // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING
         //    ELSE (user 2026-09-29: "remove all the tools in hand except
         //    the axe. so just axe and rifle") --------------------------

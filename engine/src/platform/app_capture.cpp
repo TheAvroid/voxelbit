@@ -592,6 +592,7 @@ bool ForestApp::processInput(float dt) {
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
     tickCampfires();     // ...and the placed campfires' flames (ui/app_room.cpp)
     tickHouses();        // ...and [B]'s placed cottages (player/app_actions.cpp)
+    tickCaves();         // ...and the caves' slots (world/app_cave.cpp)
     tickCrops();         // ...and the seeds grown into wheat (ui/app_room.cpp)
     tickEggs();          // ...and the hens' eggs hatching (ui/app_room.cpp)
     tickHearts();        // ...and a couple's hearts rising (ui/app_room.cpp)
@@ -1343,6 +1344,9 @@ bool ForestApp::processInput(float dt) {
             // walk on and nothing about the debris band -- and because the
             // answer is compared on DISTANCE like any other: a log in front
             // of a rock wins, a rock in front of a log does not.
+            // ...AND THE CAVE'S ROCK, nearer than whatever that found (world/app_cave.cpp: "I cant use any of the stone
+            // tools on the cave walls") -- its own voxels, which neither the ground's march nor the models' pass sees
+            caveSwing(&lastSwing_);
             lastDebris_ = DebrisHit{};
             {
                 const Vec3 eye = pos_, dir = forward();
@@ -1724,6 +1728,13 @@ bool ForestApp::processInput(float dt) {
                                                 &spoilAt_, &spoilYaw_)
                                   ? 1u
                                   : 0u;
+                    } else if (caveHit_.on && lastSwing_.kind == Swing::Ground &&
+                               std::fabs(lastSwing_.point.x - caveHit_.point.x) + std::fabs(lastSwing_.point.y - caveHit_.point.y) +
+                                       std::fabs(lastSwing_.point.z - caveHit_.point.z) < 1e-4f) {
+                        // A CAVE'S ROCK (caveSwing): its own voxels, its own chunk -- on the palette's materials
+                        spoilYaw_ = 0.0f;
+                        gSpoilBase = 0u;
+                        dug = caveDig(handBite ? kHandRadiusVox : kDigRadiusVox, &spoilVol_, &spoilN_, &spoilAt_) ? 1u : 0u;
                     } else {
                         spoilYaw_ = 0.0f;   // terrain is not turned
                         const int digR = handBite ? kHandRadiusVox : kDigRadiusVox;

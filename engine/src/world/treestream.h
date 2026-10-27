@@ -98,6 +98,11 @@ struct TreeStream {
     static constexpr int kMushSlots = 16384;
     static constexpr float kMushRadiusM = 160.0f;
     void enableMushrooms(const std::string &dir);
+    // THE CAVES' DUG GROUND (world/app_cave.cpp -- user 2026-10-26: "you have rocks floating at the cave entrance"): those
+    // columns are taken down to the cave's floor, and a boulder, plant or stick stood on the DEM's height over them -- in
+    // the air over the mouth. Columns [i0, i0 + w) x [j0, j0 + d) of 10 cm, mask nonzero = dug; nothing streamed stands
+    // with any of its footprint on one (fill), and the regions already filled are filled again (update).
+    void addNoPlace(int64_t i0, int64_t j0, int w, int d, std::vector<uint8_t> &&mask);
     // v1.6's MUSHROOM BOUNCE (user 2026-10-11: "make sure to also import the mushroom bounce mechanics
     // from v1.6"): every drawn mushroom within radiusM of WORLD (wx, wz) as v1.6's world_far made one --
     // standable, BOUNCY, its own voxel tops (colTop) the surface -- appended to `out`, LOCAL metres.
@@ -877,6 +882,14 @@ struct TreeStream {
     };
     static constexpr int kShrubL = 0, kTreeL = 1, kFlowerL = 2, kRockL = 3, kMushL = 4, kLayers = 5;
     Layer lay_[kLayers];
+    struct NoPlace {
+        int64_t i0 = 0, j0 = 0;
+        int w = 0, d = 0;
+        std::vector<uint8_t> m;
+    };
+    std::vector<NoPlace> noPlace_;   // see addNoPlace
+    bool noPlaceDirty_ = false;      // ...the filled regions over one still to fill again
+    bool noPlaceAt(double wx, double wz, float rM) const;   // any of a footprint rM round (wx, wz) on a dug column
     float worldSnow_ = 0.0f;           // see setWorldSnow
     std::vector<char> slotPeakSnow_;   // a tree slot's pine stands in the peaks' snow (fill)
     std::vector<char> slotDesert_;

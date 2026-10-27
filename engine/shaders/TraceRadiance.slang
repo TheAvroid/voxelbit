@@ -104,6 +104,12 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     h.mat.alpha = 1.0f;   // a miss is opaque; nothing may see through nothing
     h.mat.ior = 1.0f;
 
+    // A BOUNCE FROM A CAVE'S AIR LEAVES THE GROUND'S MESH OUT (user 2026-10-26: "theres still a dark cut off at the cave
+    // entrace"): the mesh (groundmesh.h) knows the dug mouth but not the hollow -- where the dug columns meet the hill's
+    // own a wall of it stood across the passage, and no light from the mouth came past it: a straight dark line in.
+    // The columns answer for it instead (they know the hollow, and walk none inside the cave -- traceGroundWalk).
+    const bool caveAir = mask != MASK_WORLD && groundMeshOn() && inCaveHollow(o);
+    if (caveAir) mask &= ~MASK_GROUND;
     RayDesc ray;
     ray.Origin = o;
     ray.Direction = d;
@@ -179,7 +185,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     float wTop;
     const bool wetStart = mask != MASK_WORLD && groundMeshOn() && groundUnderWater(o, wTop, /*waves=*/true);
     if (!walkedFirst && groundOn() && (mask & MASK_WORLD) != 0u && !(gClip1.w > 1.5f && mask != MASK_WORLD) &&
-        !(groundMeshOn() && mask != MASK_WORLD && !wetStart))   // a bounce traces the ground MESH (groundmesh.h)
+        !(groundMeshOn() && mask != MASK_WORLD && !wetStart && !caveAir))   // a bounce traces the ground MESH (groundmesh.h)
     {
         // ...AND FROM UNDER WATER THE MESH IS NOT THE GROUND (user 2026-10-13, a dark straight-edged band in a pond
         // at -1191 -327): the mesh lies on the hydro-flattened DEM -- the water's surface -- so a refracted ray met
@@ -822,6 +828,12 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
         // with the MESH up the columns answer only the first gClip3.w metres -- the
         // contact shadow a 10 cm column casts; the mesh (in gScene) does the rest
         float tSoft = groundMeshOn() ? min(tmax, softM >= 0.0f ? softM : gClip3.w) : tmax;
+        // ...FROM A CAVE'S AIR not the mesh (caveAir in traceRadiance: the mesh's wall across the passage where the dug mouth
+        // meets the hill) -- and NOT the columns all the way either (the perf pass, user 2026-10-26: "the caves are
+        // extrememly laggy"): walked to tmax, a sun ray from the cave's air took the camera pass from 4 to 15 ms at
+        // 1280x667 (the slow rays hundreds of steps, a warp waiting on each). The columns' usual few metres, then the
+        // structure -- whose cave rock is all there is between the cave's air and the sky but its mouth
+        if (groundMeshOn() && softM != 0.0f && inCaveHollow(o)) skip |= MASK_GROUND;
         // UNDER A LAKE the columns answer until the ray is out of the water, and the structure
         // only past that: the mesh lies ON the surface (groundUnderWater) and shadowed the bed --
         // no sun on it, no caustics, the lake dark however clear its water

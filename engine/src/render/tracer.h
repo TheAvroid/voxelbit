@@ -327,6 +327,11 @@ class Tracer {
     // why a point light rather than an emissive material.
     Vec3 bulbPos{0.0f, 0.0f, 0.0f};
     Vec3 bulbRadiance{0.0f, 0.0f, 0.0f};
+    // A CAVE'S MOUTH, THE SKY'S WINDOW INTO IT (TraceLights' cavePortalShare -- gClip13-15): its middle (local m), half
+    // width and half height, and the share of the sky's samples from the cave's air sent through it (0: none). Set each
+    // frame by ForestApp::publishCaveLights.
+    Vec3 cavePortalC{0.0f, 0.0f, 0.0f}, cavePortalA{0.0f, 0.0f, 0.0f}, cavePortalB{0.0f, 0.0f, 0.0f};
+    float cavePortalShare = 0.0f;
     float bulbRadius = 0.3f;
     uint32_t bulbMtl = 0xFFFFFFFFu;   // kNoBulb
     // ...AND EVERY OTHER PENDANT IN THE PLACE. Empty means "use bulbPos", which
@@ -960,6 +965,8 @@ class Tracer {
     Falcor::ref<Falcor::Texture> lipNone_;   // no barrels: water v5's lip texture with no water module
     Falcor::ref<Falcor::Texture> gridNone_;   // no grid: one dry column
     Falcor::ref<Falcor::Texture> groundNone_;   // no ground: a 1x1x1 zero for gClipH
+    Falcor::ref<Falcor::Texture> caveHollowTex_;   // the caves' hollow (ClipGround::hollow), uploaded once a change
+    uint32_t caveHollowVer_ = 0;
     Falcor::ref<Falcor::Buffer> groundStats_;   // V2_GROUND_STATS: see groundStats
     void bindGround(const Falcor::ShaderVar &var, float pixelCone);
     Falcor::ref<Falcor::Texture> simNone_;   // no square: one dry column

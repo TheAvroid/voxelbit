@@ -138,6 +138,7 @@
     int deckTree_ = 0;   // which of them -- kept across visits, so [I] brings you back to the tree you left
     void publishDeckTree();
     bool deckTreeKey(const Falcor::KeyboardEvent &e);
+    void stepDeckTree(int d);   // d trees on, round the list ([,] [.] and the wheel)
 
     void leaveStage();
 
@@ -585,6 +586,7 @@
     // models (loaded in the kit block); tickTorch puts one in the left hand's slot (World::setOffHandInstance).
     std::vector<int> torchModels_;
     int torchSx_ = 0, torchSy_ = 0, torchSz_ = 0;
+    int torchTool_ = -1;   // ...and the one carried in the right hand (loadTorch: a looping held tool, run.bat's kit)
     double torchClockMs_ = 0.0;
     bool torchWasOn_ = false;
     static constexpr double kTorchFrameMs = 1000.0 / 24.0;   // the flame's five frames at 24 a second (user 2026-10-13; was 8)
@@ -631,6 +633,7 @@
     int flintPrevShown_ = -1;
     // ...and its SPARK per frame: the orange voxel's middle in object space (voxels: x, height, depth), w 1 when it is out
     std::vector<std::array<float, 4>> flintSparkAt_;
+    int flintEmberFrame_ = -1;   // the strike frame the last falling ember was thrown on (publishHeldFlintLight)
     float rodCrank_ = 0.0f;
     double rodCrankAtMs_ = -1e9;
     // ...AND THE OTHER WAY ON THE CAST (user 2026-10-25: "when the player ... lets go to launch the string, have the reel

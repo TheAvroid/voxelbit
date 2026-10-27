@@ -109,8 +109,8 @@ static const float kGlowSigma = 0.030f;
 
 float3 pointLightGlow(float3 ro, float3 dir, float dist)
 {
-    if (isBlack(gParams.bulbRadiance) || gParams.bulbs[0].w < 0.0f)
-        return float3(0.0f);
+    if (isBlack(gParams.bulbRadiance) || gParams.bulbs[0].w < 0.0f || gParams.sparkGlow <= 0.0f)
+        return float3(0.0f);   // (no halo asked for -- a cave's lights, publishCaveLights: not 64 lamps a pixel for nothing)
     const float t1 = min(dist, 60.0f);   // past this a lamp adds nothing visible
     if (t1 <= 0.0f)
         return float3(0.0f);

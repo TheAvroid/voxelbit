@@ -211,6 +211,41 @@ std::string ForestApp::runCommand(std::string line) {
             pitch_ = 0.0f;
             return at;
         }
+        // /tp cave (user 2026-10-26: the first cave, world/app_cave.cpp): on the flat 5 m short of its mouth, looking in
+        // ...and /tp cave in: dropped onto the chamber's floor under the hill, looking on into it
+        if (arg == "cave" || arg == "cave in") {
+            if (caves_.empty()) return std::string("tp: no cave in this world");
+            const CaveLive &c = caves_.front();
+            char cmd[128];
+            if (arg == "cave in") clip_.walkCutOn = true;   // (inside: the hillside's top must not lift the landing onto it)
+            if (arg == "cave in")
+                std::snprintf(cmd, sizeof cmd, "tp world %.1f %.2f %.1f", c.mouthX + c.roomU * c.inX - c.roomV * c.inZ,
+                              double(clip_.datumY) + double(c.mouthTopVox) * VOXEL_M + double(c.roomFloorM) + 2.2,
+                              c.mouthZ + c.roomU * c.inZ + c.roomV * c.inX);
+            else
+                std::snprintf(cmd, sizeof cmd, "tp world %.1f %.1f", c.mouthX - 5.0 * c.inX, c.mouthZ - 5.0 * c.inZ);
+            const std::string at = runCommand(cmd);
+            yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f;   // (yaw 0 north, -z; 90 east)
+            pitch_ = 0.0f;
+            return at;
+        }
+        // /tp cave bat, /tp cave mouse (the cave's life, app_cave.cpp): 3 m short of the first one (toward the mouth), looking
+        // at it -- a bat up at its ceiling, a mouse on the floor
+        if ((arg == "cave bat" && !caveBats_.empty()) || (arg == "cave mouse" && !caveMice_.empty())) {
+            const CaveLive &c = caves_.front();
+            const bool bat = arg == "cave bat";
+            const double tx = bat ? caveBats_.front().wx : caveMice_.front().wx, tz = bat ? caveBats_.front().wz : caveMice_.front().wz;
+            const double ty = bat ? double(clip_.datumY) + double(caveBats_.front().at.y) - 0.7
+                                  : double(clip_.datumY) + double(c.baseVox + caveMice_.front().yVox) * VOXEL_M + 0.4;
+            const double eyeY = bat ? ty - 1.9 : ty + 1.3;
+            clip_.walkCutOn = true;
+            char cmd[128];
+            std::snprintf(cmd, sizeof cmd, "tp world %.1f %.2f %.1f", tx - 3.0 * c.inX, eyeY, tz - 3.0 * c.inZ);
+            const std::string at = runCommand(cmd);
+            yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f;
+            pitch_ = float(std::atan2(ty - eyeY, 3.0) * 57.29578);
+            return at;
+        }
         // /tp west (user 2026-10-26: "give me coords where the new trees are located" -> "then let me tp to it with /tp
         // west"): the middle of the 70 km's biggest west-slope mixed conifer (LANDFIRE 7028, 113 km2 at ~1600 m) -- the
         // white fir, the west's Douglas-fir, incense cedar, sugar pine, ponderosa and black oak together (speciesAt)
@@ -635,6 +670,35 @@ std::string ForestApp::runCommand(std::string line) {
                       double(snowLain_), snowOn_ ? "falling" : "off", double(snowWind_.x), double(snowWind_.y), double(snowWind_.z),
                       double(snowSky_), double(clouds_.cut), double(world_.sky.sunScale));
         std::printf("v2: %s%c", buf, 10);
+        std::fflush(stdout);
+        return buf;
+    }
+    // /cavedig [n]: n blows (default 1) at the cave's rock under the crosshair, as a tool's (caveSwing + caveDig, the
+    // pick's radius) -- what each took and what the re-mesh cost (world/app_cave.cpp, the tools in the cave)
+    if (verb == "cavedig") {
+        // ("/cavedig down [n]": at the floor in front of you)
+        std::string a = arg;
+        if (a.rfind("down", 0) == 0) pitch_ = -60.0f, a = a.size() > 4 ? a.substr(5) : std::string();
+        const int n = a.empty() ? 1 : std::max(1, std::atoi(a.c_str()));
+        int blows = 0, voxels = 0;
+        double ms = 0.0;
+        for (int k = 0; k < n; ++k) {
+            Swing s;
+            caveSwing(&s);
+            if (!caveHit_.on) break;
+            std::vector<uint8_t> vol;
+            int vn = 0;
+            Vec3 at;
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!caveDig(kDigRadiusVox, &vol, &vn, &at)) break;
+            ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ++blows;
+            for (uint8_t v : vol) voxels += v != mat::AIR;
+        }
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "cavedig: %d blow(s), %d voxels taken, %.1f ms a blow on the main thread (the re-mesh is a worker's)", blows, voxels,
+                      blows ? ms / blows : 0.0);
+        std::printf("v2: %s\n", buf);
         std::fflush(stdout);
         return buf;
     }

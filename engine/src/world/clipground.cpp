@@ -536,6 +536,21 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
         const auto it = editsMain_->find(editKey(ci, cj));
         if (it != editsMain_->end()) *top = std::min(*top, int(editTop(it->second)));
     }
+    // ...AND A CAVE UNDER IT, to the walk: its own voxels stand there instead (setWalkCut)
+    if (walkCut_ && walkCutOn && wv == 0) {
+        const int64_t ci = int64_t(i) + std::llround(originX / kCell0), cj = int64_t(j) + std::llround(originZ / kCell0);
+        const auto it = walkCut_->find(editKey(ci, cj));
+        if (it != walkCut_->end()) *top = std::min(*top, int(it->second));
+    }
+}
+
+void ClipGround::setWalkCut(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox) {
+    auto m = walkCut_ ? std::make_shared<EditMap>(*walkCut_) : std::make_shared<EditMap>();
+    for (const auto &c : cols) {
+        const auto it = m->find(editKey(c.first, c.second));
+        (*m)[editKey(c.first, c.second)] = it != m->end() ? std::min(it->second, int32_t(topVox)) : int32_t(topVox);
+    }
+    walkCut_ = m;
 }
 
 size_t ClipGround::dig(const Vec3 &p, int radiusVox) {
@@ -564,6 +579,25 @@ size_t ClipGround::dig(const Vec3 &p, int radiusVox) {
     if (!removed) return 0;
     publishEdits(m, oi + li - r, oj + lj - r, oi + li + r + 1, oj + lj + r + 1);
     return removed;
+}
+
+int ClipGround::groundTopVox(int64_t ci, int64_t cj) const {
+    int top = 0, water = 0;
+    nearColumn(int(ci - std::llround(originX / kCell0)), int(cj - std::llround(originZ / kCell0)), &top, &water, /*bodies=*/false);
+    return water > 0 ? INT_MIN : top;
+}
+
+void ClipGround::carveColumns(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox, int64_t i0, int64_t j0,
+                              int64_t i1, int64_t j1) {
+    if (!ok || cols.empty()) return;
+    auto m = editsMain_ ? std::make_shared<EditMap>(*editsMain_) : std::make_shared<EditMap>();
+    for (const auto &c : cols) {
+        int32_t v = int32_t(topVox);
+        const auto it = m->find(editKey(c.first, c.second));
+        if (it != m->end()) v = std::min(v, editTop(it->second));
+        (*m)[editKey(c.first, c.second)] = v;
+    }
+    publishEdits(m, i0, j0, i1, j1);
 }
 
 void ClipGround::publishEdits(std::shared_ptr<EditMap> m, int64_t i0, int64_t j0, int64_t i1, int64_t j1) {

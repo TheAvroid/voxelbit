@@ -1202,13 +1202,21 @@ bool ForestApp::deckTreeKey(const Falcor::KeyboardEvent &e) {
     if (e.type != Falcor::KeyboardEvent::Type::KeyPressed) return false;
     const int d = e.key == Falcor::Input::Key::Comma ? -1 : e.key == Falcor::Input::Key::Period ? 1 : 0;
     if (d == 0) return false;
+    stepDeckTree(d);
+    return true;
+}
+
+// ...AND THE WHEEL (user 2026-10-26: "put every tree in the world in the asset editor cycle. let me scroll the wheel to
+// select a different one on the platform"): a notch a tree, up the next, as the hand's items go -- round the list, which
+// is every tree model the world has (TreeStream::deckTrees: the conifers, the aspens, the Sierra's and the Great
+// Basin's species, the desert's cacti and palo verdes)
+void ForestApp::stepDeckTree(int d) {
     const int n = int(deckTrees_.size());
-    if (n == 0) return true;
-    deckTree_ = (deckTree_ + d + n) % n;
+    if (n == 0 || d == 0) return;
+    deckTree_ = ((deckTree_ + d) % n + n) % n;
     const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];
     std::printf("v2: deck tree %d/%d -- %s, %.1f m\n", deckTree_ + 1, n, t.name, double(t.hM));
     publishDeckTree();
-    return true;
 }
 
 void ForestApp::leaveStage() {
@@ -1783,6 +1791,7 @@ void ForestApp::loadTorch() {
     VoxModel mo;
     mo.sx = int(hi[0] - lo[0] + 1), mo.sy = int(hi[1] - lo[1] + 1), mo.sz = int(hi[2] - lo[2] + 1);
     mo.pal = sc.pal;
+    std::vector<VoxModel> held;   // ...each frame kept for the right hand's torch below
     for (size_t f = 0; f < frames.size(); ++f) {
         mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
         auto put = [&](const VoxScene::Piece *pc) {
@@ -1797,6 +1806,20 @@ void ForestApp::loadTorch() {
         put(frames[f]);
         const int m = world_.addHeldVox(mo, "torch.vox frame " + std::to_string(f), &torchSx_, &torchSy_, &torchSz_, 0);
         if (m >= 0) torchModels_.push_back(m);
+        held.push_back(mo);
+    }
+    // ...AND ONE TO CARRY (user 2026-10-26: "put the torch in the inventory along with everything else in run.bat make sure
+    // its animated as well"): a tool in the right hand, its flame looping through the same frames at the same 24 a second
+    // (Held::addLoopFrames, as the carried campfire's) and lit (publishHeldCampfireLight). Stowed with the rest; the opening
+    // kit hands it over (giveRodKit). The pose is the left hand's, mirrored -- upright, the flame up
+    if (!held.empty()) {
+        const int t = held_.count();
+        if (held_.addVox(world_, "torch", held[0], "torch (technology/torch.vox)",
+                         HeldPose{8.0f, -2.0f, 8.73f, 0.12f, -1.42f, 0.0f, 1.0f}, Takes::Nothing)) {
+            torchTool_ = t;
+            if (!held_.addLoopFrames(world_, t, held, "torch", float(kTorchFrameMs)))
+                std::printf("  torch: the hand's flame frames did not load -- it is held still%c", 10);
+        }
     }
     world_.forcedColour_.resize(forcedWas);
     std::printf("v2: torch: %zu frames, %d x %d x %d, flame = spark material %u\n", torchModels_.size(), mo.sx, mo.sy,
@@ -2017,8 +2040,9 @@ void ForestApp::giveRodKit() {
         if (food >= 0) held_.give(food);
     // ...and the Esc menu's things (user 2026-10-25: "put the feather, pencil, hammer, clippers, and compass in the
     // inventory") -- the pencil the second one, not featherTool_ (the crafting menu's hand)
-    // ...and the flint and steel (user 2026-10-26)
-    for (const char *kit : {"feather", "pencil", "hammer", "clippers", "compass", "flint and steel"})
+    // ...and the flint and steel (user 2026-10-26), and the torch ("put the torch in the inventory along with everything
+    // else in run.bat")
+    for (const char *kit : {"feather", "pencil", "hammer", "clippers", "compass", "flint and steel", "torch"})
         for (int i = 0; i < held_.count(); ++i)
             if (i != featherTool_ && std::string(held_.tool(i).name) == kit) held_.give(i);
     if (spearTool_ >= 0) held_.give(spearTool_);
@@ -2953,6 +2977,13 @@ bool flintSteelFrames(std::vector<VoxModel> *out, bool turned = true, std::vecto
         for (const VoxScene::Piece &pc : sc.pieces)
             for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
                 const Vx v{pc.ox + pc.voxels[q], pc.oy + pc.voxels[q + 1], pc.oz + pc.voxels[q + 2], pc.voxels[q + 3]};
+                // THE FILE'S OWN SPARK OUT (user 2026-10-26: "remove the spark that comes with the flint and steel vox file.
+                // just time the sparks correctly to the timing of the white piece"): its orange voxel is left out of every
+                // frame; the game's sparks fly from the white piece where it strikes (ForestApp::flintSparkAt_)
+                if (v.c) {
+                    const auto &c = sc.pal[size_t(v.c) - 1];
+                    if (c[0] > 200 && c[1] > 110 && c[1] < 220 && c[2] < 130) continue;
+                }
                 vs.push_back(v);
                 auto it = boxes.find(pc.shape);
                 if (it == boxes.end()) boxes[pc.shape] = Box{{v.x, v.y, v.z}, {v.x, v.y, v.z}};
@@ -3901,8 +3932,11 @@ bool ForestApp::pickUpCampfire() {
 // most upright axis, a couple of voxels down from its top end
 void ForestApp::publishHeldCampfireLight(const HeldXform &hx, bool drawn) {
     const int t = held_.selected();
-    if (!drawn || t < 0 || t >= held_.count() || !held_.tool(t).carried || std::string(held_.tool(t).name) != "campfire")
-        return;
+    if (!drawn || t < 0 || t >= held_.count() || !held_.tool(t).carried) return;
+    // ...AND THE TORCH IN THE RIGHT HAND (user 2026-10-26: "put the torch in the inventory ... make sure its animated as
+    // well"), its flame lit as the left hand's is (tickTorch: the ember's strength, three voxels down from the top)
+    const bool torch = t == torchTool_;
+    if (!torch && std::string(held_.tool(t).name) != "campfire") return;
     const Tool &tl = held_.tool(t);
     const Vec3 col[3] = {Vec3(hx.m[0], hx.m[3], hx.m[6]), Vec3(hx.m[1], hx.m[4], hx.m[7]), Vec3(hx.m[2], hx.m[5], hx.m[8])};
     const int sz3[3] = {tl.sx, tl.sy, tl.sz};
@@ -3916,11 +3950,11 @@ void ForestApp::publishHeldCampfireLight(const HeldXform &hx, bool drawn) {
     const Vec3 mid = Vec3(hx.tx, hx.ty, hx.tz) + col[0] * (0.5f * float(sz3[0])) + col[1] * (0.5f * float(sz3[1])) +
                      col[2] * (0.5f * float(sz3[2]));
     const float up = col[ax].y >= 0.0f ? 1.0f : -1.0f;
-    const Vec3 flame = mid + col[ax] * (up * (0.5f * float(sz3[ax]) - 2.5f));
+    const Vec3 flame = mid + col[ax] * (up * (0.5f * float(sz3[ax]) - (torch ? 3.0f : 2.5f)));
     if (tracer_.bulbs.size() >= size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - 1);
     tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
     tracer_.bulbs.push_back(flame);
-    tracer_.bulbGain.push_back(kCampHeldLightGain);
+    tracer_.bulbGain.push_back(torch ? kSparkLightGain : kCampHeldLightGain);
     if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // the wood: the list is all fire, so the ember's colour (publishSparkLights)
         tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
         tracer_.bulbRadius = 0.05f;
@@ -3932,11 +3966,32 @@ void ForestApp::publishHeldCampfireLight(const HeldXform &hx, bool drawn) {
 // isnt emitting light like the torch voxels"): the spark material only draws the voxel bright -- the light is a bulb, at
 // the spark's own voxel on each strike frame it is out (flintSparkAt_), the torch's strength
 void ForestApp::publishHeldFlintLight(const HeldXform &hx, bool drawn) {
-    if (!drawn || flintShown_ < 0 || flintShown_ >= int(flintSparkAt_.size()) || flintSparkAt_[size_t(flintShown_)][3] < 0.5f)
+    if (!drawn || flintShown_ < 0 || flintShown_ >= int(flintSparkAt_.size()) || flintSparkAt_[size_t(flintShown_)][3] < 0.5f) {
+        flintEmberFrame_ = -1;   // (no spark out: the next one that shows throws its ember)
         return;
+    }
     const std::array<float, 4> &sp = flintSparkAt_[size_t(flintShown_)];
     const Vec3 col[3] = {Vec3(hx.m[0], hx.m[3], hx.m[6]), Vec3(hx.m[1], hx.m[4], hx.m[7]), Vec3(hx.m[2], hx.m[5], hx.m[8])};
     const Vec3 at = Vec3(hx.tx, hx.ty, hx.tz) + col[0] * sp[0] + col[1] * sp[1] + col[2] * sp[2];
+    // ...AND IT FLIES OFF, DOWN TO THE GROUND (user 2026-10-26: "observe where the spark is on the flint and steel...
+    // detect it, then create your own using the same positings except have the spark continue downwards onto the
+    // terrain"): on the strike frame (the white piece at the end of its stroke -- flintSparkAt_; the file's own spark is
+    // gone, user 2026-10-26), a few embers from the white piece -- thrown a little forward and out the way the steel
+    // strikes, falling under the one gravity onto the ground under it (Particles::fallingEmber)
+    if (flintShown_ != flintEmberFrame_) {
+        flintEmberFrame_ = flintShown_;
+        const Vec3 f = forward();
+        const float fl = std::sqrt(f.x * f.x + f.z * f.z);
+        const Vec3 fw = fl > 1e-4f ? Vec3(f.x / fl, 0.0f, f.z / fl) : Vec3(0.0f, 0.0f, -1.0f);
+        const Vec3 side(-fw.z, 0.0f, fw.x);
+        const WalkWorld g = groundWorld();
+        const int n = 2 + std::rand() % 3;   // (a strike throws a few -- two to four)
+        for (int q = 0; q < n; ++q) {
+            const float r0 = float(std::rand()) / float(RAND_MAX) - 0.5f, r1 = float(std::rand()) / float(RAND_MAX);
+            const Vec3 v = fw * (0.5f + 0.9f * r1) + side * (0.8f * r0) + Vec3(0.0f, -0.4f - 0.6f * r1, 0.0f);
+            particles_.fallingEmber(at, v, [&](float x, float z) { return walkGroundM(g, x, z); }, simMs_);
+        }
+    }
     if (tracer_.bulbs.size() >= size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - 1);
     tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
     tracer_.bulbs.push_back(at);
@@ -4860,10 +4915,11 @@ void ForestApp::tickCraft(float dt) {
             const float cell = kVoxBarCellM * 1.6f;
             holoSetWord2(nm, tracer_.holo[kHoloMenu0 + 9], cr->label, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, cell,
                          can ? ink : pale);
-        } else if (invMode_) {
-            holoSetWord(nm, "empty", float3(barMid.x, barMid.y, barMid.z), r3, u3, kVoxBarCellM, pale);
         } else {
-            nm = V2Holo{};   // (no "nothing to make" -- user 2026-10-25: "remove the nothing to m text in the crafting menu")
+            // NOTHING TO SHOW: "empty" where the item would stand, the middle of the view, at a name's size (user
+            // 2026-10-26: "have the empty text appear more in the middle of the screen on the inventory menu. also have the
+            // empty text in the crafting menu as well" -- it sat low, on the voxel bar's row; the crafting showed nothing)
+            holoSetWord(nm, "empty", float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, kVoxBarCellM * 1.6f, pale);
         }
         // THE MENU'S NAME, TOP MIDDLE (user 2026-10-25: "have inventory in 3x text sizr at the top middle of the ui. have
         // crafting text over on the crafting menu"): three times the item's name, at the items' distance, near the top

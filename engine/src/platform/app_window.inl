@@ -946,6 +946,7 @@
     static constexpr double kBootHoldMaxS = 45.0;  // after the first frame, whatever is left
     bool bootShown_ = false;
     double bootHoldT0_ = -1.0, bootReadyT_ = -1.0;
+    double fgKeysHeldUntil_ = -1.0;   // the load put the window in front: no key acted on before this (nowSeconds)
     // WHERE THE HIVES AND THE BLOOMS ARE, gathered off World::decorNear twice a
     // second rather than per bee per frame -- the same clock and the same
     // reasoning as the perched birds' tree list, and for the same kind of

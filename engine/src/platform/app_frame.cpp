@@ -435,10 +435,15 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         // a window behind presents only its rendered frames (frame generation off: the fps drop). Joined
                         // to the input of whatever IS in front for the call, it is allowed. Not over a player who is
                         // typing into another program this very moment.
+                        // ...NOR OVER ONE WHO HAS BEEN, THESE FIVE SECONDS (user 2026-10-26: "when loading in the game it
+                        // loads me into the asset editor": a second was not enough -- typing in another window as the load
+                        // ended, the window came in front mid-word and the rest of the words went to the game: the I key
+                        // opened the editor, F flew, the rod cast...). And for a moment after, keys are not acted on
+                        // (fgKeysHeldUntil_, the key handler).
                         if (::GetForegroundWindow() != gw) {
                             HWND fg = ::GetForegroundWindow();
                             LASTINPUTINFO li = {sizeof(li)};
-                            const bool busyElsewhere = fg && ::GetLastInputInfo(&li) && ::GetTickCount() - li.dwTime < 1000;
+                            const bool busyElsewhere = fg && ::GetLastInputInfo(&li) && ::GetTickCount() - li.dwTime < 5000;
                             if (!busyElsewhere) {
                                 const DWORD me = ::GetCurrentThreadId(), fgThread = fg ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
                                 const bool joined = fgThread && fgThread != me && ::AttachThreadInput(me, fgThread, TRUE);
@@ -446,6 +451,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                 ::SetForegroundWindow(gw);
                                 ::SetActiveWindow(gw);
                                 if (joined) ::AttachThreadInput(me, fgThread, FALSE);
+                                fgKeysHeldUntil_ = nowSeconds() + 1.0;
                             }
                             std::printf("fg: the window %s in front after the load%s\n",
                                         ::GetForegroundWindow() == gw ? "IS" : "is NOT", busyElsewhere ? " (the player is busy elsewhere)" : "");
@@ -2537,6 +2543,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // ...AND THE EMBERS JOIN THEM. See publishSparkLights.
         publishSparkLights();
         publishCampfireLights();   // ...and the placed campfires (ui/app_room.cpp)
+        publishCaveLights();       // ...and the caves' glow mushrooms (world/app_cave.cpp)
         // (THE MENU LAMP -- a headlamp, then a torch's flame -- is gone: user 2026-10-12, "remove the torch")
     }
 
@@ -2551,7 +2558,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // are its toucans and parrots, heard from where they sit (LifeVoices)
     ambience_.update(dt, forestGain() * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
                              (1.0f - 0.8f * scape_.winter()) *
-                             (1.0f - clampf(world_.terrain.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f)));
+                             (1.0f - clampf(world_.terrain.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f)) *
+                             (1.0f - scape_.cave()));   // (none in a cave -- user 2026-10-26: "take the nature sounds out of the caves")
     // -- THE PLACE, MEASURED FOR THE SOUNDSCAPE ----------------------------
     //
     // Four times a second, and the beds ease between readings (each is a
@@ -2625,6 +2633,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                             pl.snow, pl.high, gDayHour, streamCrowns_);
         }
     }
+    scapeAt_.cave = caveInside_ ? 1.0f : 0.0f;   // (every frame: the probe's four a second would lag the doorway)
     scape_.update(dt, scapeAt_, gDayHour, player_.submerged());
     // ...and under the surface the rest of the mix is heard through water
     {
@@ -2655,11 +2664,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         const float woods = clip_.ok ? scapeAt_.woods
                                      : clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
         lifeVoices_.setListener(pos_, forward());   // every call placed against the eye -- see Sfx::playAt
-        lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f),
-                         clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f), scapeAt_.water,
-                         clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f));
+        // (IN A CAVE THE OUTDOORS' CALLS ARE NOT HEARD -- the woods', the swamp's, the desert's, the water's birds all
+        //  read nothing there; an animal in the cave with you is still heard)
+        const float out = 1.0f - scape_.cave();
+        lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out,
+                         clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out, scapeAt_.water * out,
+                         clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out);
     }
-    desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f));
+    desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * (1.0f - scape_.cave()));
     // A TREE COMING DOWN CRACKS, AND THUDS WHEN IT LANDS (user 2026-10-19) -- life on or off (World::takeFellSounds):
     // its crack from the cut, small trees their own; at the ground the crack stops and the thud plays where it lies
     {

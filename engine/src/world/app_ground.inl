@@ -222,6 +222,8 @@
     void pushOutOfLife(const WalkWorld &w);   // after the step: out of any animal that walked into you
     std::vector<int> lifeWalls_;   // the animals near you this step that you are not already inside
 
+    #include "world/app_cave.inl"
+
     #include "world/app_sun.inl"
     #include "ui/app_locate.inl"
     #include "platform/app_capture.inl"

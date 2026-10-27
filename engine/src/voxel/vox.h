@@ -1020,6 +1020,95 @@ inline int fillCavities(VoxAsset *a) {
     return filled;
 }
 
+// -- WRITING ONE (user 2026-10-26: "also update the folder with all the tree .vox files in it" -- TreeStream's
+//    V2_EXPORT_TREES) ---------------------------------------------------------------------------------------------
+// A model of any size as MagicaVoxel blocks of at most 256 a side (its own limit -- a 60 m pine is 600 tall), each
+// placed by an nTRN at its CENTRE: voxLoadScene's rule, a piece's corner its translation less half its size, truncated.
+// One palette. MagicaVoxel opens it as one object; voxLoad reads it back voxel for voxel.
+inline bool voxSave(const std::string &path, const VoxModel &m) {
+    if (m.sx <= 0 || m.sy <= 0 || m.sz <= 0) return false;
+    auto u32 = [](std::vector<uint8_t> &b, uint32_t v) {
+        for (int k = 0; k < 4; ++k) b.push_back(uint8_t(v >> (8 * k)));
+    };
+    auto str = [&](std::vector<uint8_t> &b, const std::string &s) {
+        u32(b, uint32_t(s.size()));
+        b.insert(b.end(), s.begin(), s.end());
+    };
+    auto chunk = [&](std::vector<uint8_t> &b, const char *id, const std::vector<uint8_t> &content,
+                     const std::vector<uint8_t> &kids = {}) {
+        b.insert(b.end(), id, id + 4);
+        u32(b, uint32_t(content.size()));
+        u32(b, uint32_t(kids.size()));
+        b.insert(b.end(), content.begin(), content.end());
+        b.insert(b.end(), kids.begin(), kids.end());
+    };
+    constexpr int kB = 256;
+    struct Blk { int ox, oy, oz, sx, sy, sz; };
+    std::vector<Blk> blocks;
+    std::vector<uint8_t> main;
+    for (int oz = 0; oz < m.sz; oz += kB)
+        for (int oy = 0; oy < m.sy; oy += kB)
+            for (int ox = 0; ox < m.sx; ox += kB) {
+                const Blk b{ox, oy, oz, std::min(kB, m.sx - ox), std::min(kB, m.sy - oy), std::min(kB, m.sz - oz)};
+                std::vector<uint8_t> xyzi;
+                uint32_t n = 0;
+                for (int z = 0; z < b.sz; ++z)
+                    for (int y = 0; y < b.sy; ++y)
+                        for (int x = 0; x < b.sx; ++x)
+                            if (const uint8_t v = m.at(b.ox + x, b.oy + y, b.oz + z)) {
+                                xyzi.push_back(uint8_t(x)), xyzi.push_back(uint8_t(y)), xyzi.push_back(uint8_t(z)), xyzi.push_back(v);
+                                ++n;
+                            }
+                if (!n) continue;   // (an empty block is no model)
+                std::vector<uint8_t> size, data;
+                u32(size, uint32_t(b.sx)), u32(size, uint32_t(b.sy)), u32(size, uint32_t(b.sz));
+                u32(data, n);
+                data.insert(data.end(), xyzi.begin(), xyzi.end());
+                chunk(main, "SIZE", size);
+                chunk(main, "XYZI", data);
+                blocks.push_back(b);
+            }
+    if (blocks.empty()) return false;
+    // THE SCENE: nTRN 0 -> nGRP 1 -> (nTRN 2k+2 -> nSHP 2k+3 -> model k)
+    {
+        std::vector<uint8_t> c;
+        u32(c, 0), u32(c, 0), u32(c, 1), u32(c, 0xFFFFFFFFu), u32(c, 0xFFFFFFFFu), u32(c, 1), u32(c, 0);
+        chunk(main, "nTRN", c);
+        std::vector<uint8_t> g;
+        u32(g, 1), u32(g, 0), u32(g, uint32_t(blocks.size()));
+        for (size_t k = 0; k < blocks.size(); ++k) u32(g, uint32_t(2 + 2 * k));
+        chunk(main, "nGRP", g);
+    }
+    for (size_t k = 0; k < blocks.size(); ++k) {
+        const Blk &b = blocks[k];
+        std::vector<uint8_t> t;
+        u32(t, uint32_t(2 + 2 * k)), u32(t, 0), u32(t, uint32_t(3 + 2 * k)), u32(t, 0xFFFFFFFFu), u32(t, 0), u32(t, 1);
+        u32(t, 1);   // the frame's dictionary: one pair, "_t"
+        str(t, "_t");
+        str(t, std::to_string(b.ox + b.sx / 2) + " " + std::to_string(b.oy + b.sy / 2) + " " + std::to_string(b.oz + b.sz / 2));
+        chunk(main, "nTRN", t);
+        std::vector<uint8_t> s;
+        u32(s, uint32_t(3 + 2 * k)), u32(s, 0), u32(s, 1), u32(s, uint32_t(k)), u32(s, 0);
+        chunk(main, "nSHP", s);
+    }
+    {
+        std::vector<uint8_t> rgba;
+        for (int e = 0; e < 255; ++e)
+            for (int c = 0; c < 4; ++c) rgba.push_back(m.pal[size_t(e)][size_t(c)]);
+        for (int c = 0; c < 4; ++c) rgba.push_back(0);
+        chunk(main, "RGBA", rgba);
+    }
+    std::vector<uint8_t> file;
+    file.insert(file.end(), {'V', 'O', 'X', ' '});
+    u32(file, 150);
+    chunk(file, "MAIN", {}, main);
+    FILE *f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(file.data(), 1, file.size(), f) == file.size();
+    std::fclose(f);
+    return ok;
+}
+
 inline VoxAsset toWorldWhole(const VoxModel &mo) {
     VoxAsset out;
     out.sx = mo.sx;

@@ -412,6 +412,37 @@ VoxModel spiderPart(const VoxModel &p) {
 
 void TreeStream::enableWebs(const std::string &spiderVox) { gSpiderPath = spiderVox; }
 
+namespace {
+// THE TREE PACK, AGAIN (user 2026-10-26: "also update the folder with all the tree .vox files in it" -- the CC BY pack,
+// source/tree-pack/voxelbit-tahoe-trees, last made 10-17 with 79 trees): V2_EXPORT_TREES=<folder> writes every model
+// the world registers as a TREE -- what the asset editor's deck cycles through -- as <species>_<height>m_<n>.vox
+// (voxSave), then reads each back with voxLoad and counts the voxels that differ (0 or it says so).
+void exportTree(const VoxModel &m, const std::string &species) {
+    static const char *dir = std::getenv("V2_EXPORT_TREES");
+    if (!dir || m.sx <= 0) return;
+    static std::map<std::string, int> seen;
+    std::string name = species;
+    for (char &c : name) c = (c == ' ' || c == '\'') ? '-' : char(std::tolower(static_cast<unsigned char>(c)));
+    char file[256];
+    std::snprintf(file, sizeof file, "%s_%02dm_%02d.vox", name.c_str(), int(std::lround(double(m.sz) * VOXEL_M)), seen[name]++);
+    const std::string path = std::string(dir) + "/" + file;
+    if (!voxSave(path, m)) {
+        std::printf("  export   %s -- could not be written\n", path.c_str());
+        return;
+    }
+    VoxModel back;
+    std::string err;
+    long diff = 0;
+    if (!voxLoad(path, &back, &err)) diff = -1;
+    else if (back.sx != m.sx || back.sy != m.sy || back.sz != m.sz) diff = -2;
+    else
+        for (size_t k = 0; k < m.m.size(); ++k)
+            if ((m.m[k] != 0) != (back.m[k] != 0) || (m.m[k] && m.pal[size_t(m.m[k] - 1)] != back.pal[size_t(back.m[k] - 1)])) ++diff;
+    std::printf("  export   %-40s %d x %d x %d%s\n", file, m.sx, m.sy, m.sz,
+                diff == 0 ? "" : diff == -1 ? (" -- READ BACK FAILED: " + err).c_str() : diff == -2 ? " -- READ BACK A DIFFERENT SIZE" : " -- VOXELS DIFFER");
+}
+}   // namespace
+
 std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
     std::vector<DeckTree> out;
     // V2_DECK_SHRUBS=1: the shrubs after the trees (a look at the shrub models, one at a time)
@@ -1503,6 +1534,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
         k.species = pinegen::kPgSlotSpecs[size_t(i)].kind;
         k.genKind = 0, k.genSlot = i;   // regenVoxels: pinegen::pgTree, slot i
+        exportTree(pines[size_t(i)], pinegen::pgKindName(k.species));
         k.bark = barkOf(pines[size_t(i)]);   // (a beehive's bark -- fill)
         {   // the column tops, for the perched birds (crownsNear) -- the .vox is z-up and
             // toWorldWhole puts its y on the world's z: world column (x, z) is vox (x, y)
@@ -1558,6 +1590,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             k.group = kAspen;
             k.genKind = 1, k.genSlot = i;   // regenVoxels: birchgen::growBirch, slot i
             VoxModel am = std::move(gen.aspens[ai]);
+            exportTree(am, "quaking aspen");
             k.model = world.addFlyerModel(am, "aspen " + std::to_string(i), &k.sx, &k.sy, &k.sz,
                                           /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
             if (k.model < 0) continue;
@@ -1605,6 +1638,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             Kind k;
             k.group = it.tall ? kDesertTree : kDesertShrubGroup;
             k.species = kDesertSp + it.species;
+            if (it.tall) exportTree(*it.m, desertName(k.species));
             k.model = world.addFlyerModel(*it.m, std::string(desertName(k.species)) + " " + std::to_string(r.d), &k.sx, &k.sy, &k.sz,
                                           /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
             if (k.model < 0) continue;
@@ -2004,6 +2038,30 @@ int TreeStream::kindFor(const Rec &r, int layer) const {
     return best;
 }
 
+void TreeStream::addNoPlace(int64_t i0, int64_t j0, int w, int d, std::vector<uint8_t> &&mask) {
+    if (w <= 0 || d <= 0 || mask.size() != size_t(w) * size_t(d)) return;
+    NoPlace np;
+    np.i0 = i0, np.j0 = j0, np.w = w, np.d = d;
+    np.m = std::move(mask);
+    noPlace_.push_back(std::move(np));
+    noPlaceDirty_ = true;
+}
+
+bool TreeStream::noPlaceAt(double wx, double wz, float rM) const {
+    // the middle, and two rings (half way and the edge) of eight
+    for (int q = 0; q < 17; ++q) {
+        const float rr = q == 0 ? 0.0f : q <= 8 ? 0.5f * rM : rM;
+        const float ang = float(q % 8) * 0.78539816f;
+        const int64_t ci = int64_t(std::floor((wx + double(rr * std::cos(ang))) / ClipGround::kCell0));
+        const int64_t cj = int64_t(std::floor((wz + double(rr * std::sin(ang))) / ClipGround::kCell0));
+        for (const NoPlace &np : noPlace_) {
+            const int64_t x = ci - np.i0, z = cj - np.j0;
+            if (x >= 0 && z >= 0 && x < np.w && z < np.d && np.m[size_t(x) + size_t(z) * size_t(np.w)]) return true;
+        }
+    }
+    return false;
+}
+
 void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a) {
     struct RockLog { int q; float l, w, h; bool desert, basalt; };
     std::vector<RockLog> rockLogs;   // (the boulder kinds' size logs, built on the first rock of this fill)
@@ -2022,6 +2080,12 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
     for (int i = 0; i < a.n; ++i) {
         const Rec &r = rs[size_t(i)];
         int hiveTurn = -1;   // a hive hung on its tree's bark takes the tree's turn (see the beehive below)
+        // OVER A CAVE'S DUG MOUTH: nothing (see addNoPlace) -- a boulder by its whole footprint
+        if (!noPlace_.empty() &&
+            noPlaceAt(r.x, r.z, layer == kRockL ? 0.75f * std::max(0.3f, 2.0f * r.r) : layer == kTreeL ? 0.6f : 0.3f)) {
+            slots_[size_t(a.start + i)] = World::TreeSlot{};
+            continue;
+        }
         // -- A BOULDER (see kRockSlots): the library's nearest three by long side, short side and
         //    height (a ratio each way), one of them by the rock's own hash; turned so the model's
         //    long side runs the way the rock's does (a quarter turn, the 10 cm grid kept), either
@@ -5073,6 +5137,29 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             if (w.plantS >= 0.0) w.was.x -= dx, w.was.z -= dz;
         placedOX_ = ground.originX, placedOZ_ = ground.originZ;
         changed = all = true;
+    }
+    // A CAVE'S DUG GROUND CAME (addNoPlace): the regions over it filled again, without what stood there
+    if (noPlaceDirty_) {
+        noPlaceDirty_ = false;
+        for (int li = 0; li < kLayers; ++li)
+            for (const auto &kv : lay_[li].active) {
+                const int rx = int(kv.first >> 32), rz = int(int32_t(uint32_t(kv.first)));
+                bool over = false;
+                for (const NoPlace &np : noPlace_) {
+                    const double x0 = double(np.i0) * ClipGround::kCell0 - 8.0, x1 = double(np.i0 + np.w) * ClipGround::kCell0 + 8.0;
+                    const double z0 = double(np.j0) * ClipGround::kCell0 - 8.0, z1 = double(np.j0 + np.d) * ClipGround::kCell0 + 8.0;
+                    over = over || (rx * kRegionM < x1 && (rx + 1) * kRegionM > x0 && rz * kRegionM < z1 && (rz + 1) * kRegionM > z0);
+                }
+                if (!over) continue;
+                if (li == kTreeL) {   // (its trunks out of the grid first -- fill puts them back)
+                    const int per = int(kRegionM / kTrunkCellM);
+                    for (int gz = rz * per; gz < (rz + 1) * per; ++gz)
+                        for (int gx = rx * per; gx < (rx + 1) * per; ++gx) trunkGrid_.erase(cellKey(gx, gz));
+                }
+                fill(ground, li, kv.first, kv.second);
+                dirty.push_back({kv.second.start, kv.second.start + kv.second.n});
+                changed = true;
+            }
     }
     lay_[kTreeL].radius = radius_;
     // THE TREES SWITCHED ON OR OFF: the beehives hung on them come or go with them (see fill)

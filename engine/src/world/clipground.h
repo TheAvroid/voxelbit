@@ -177,6 +177,32 @@ struct ClipGround {
     static int32_t editTop(int32_t v) { return v & kEditTop; }
     // A sphere of radiusVox round the LOCAL point p, out of the ground; the voxels taken
     size_t dig(const Vec3 &p, int radiusVox);
+    // THE CAVES (user 2026-10-26, world/cavegen.h -- a cave is a voxel model that IS the ground over its columns):
+    // a WORLD column's own top as the walk has it -- no boulders, no digs -- 10 cm voxels above the datum (INT_MIN:
+    // water); its level-0 texel off a viewWorld view (the family, the photograph's colour); and the model's columns
+    // taken down to `topVox` at once, one snapshot, its rectangle [i0,i1) x [j0,j1) rebuilt
+    int groundTopVox(int64_t ci, int64_t cj) const;
+    uint32_t groundTexel(int64_t ci, int64_t cj, const DemTiles::View &v) const { return texelAt(0, ci, cj, v, nullptr, nullptr, false); }
+    void carveColumns(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox, int64_t i0, int64_t j0, int64_t i1,
+                      int64_t j1);
+    // ...THE WALK'S ONLY (the ground drawn as it is -- its hollow below): every height the walk, the rounds and a body
+    // ask over these columns is `topVox` at most (nearColumn), where the cave's own voxels take over (ForestApp::caveSolids)
+    void setWalkCut(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox);
+    bool walkCutOn = false;   // ...in force (ForestApp::tickCaves: only while the player is inside a cave)
+    // ...AND THE HOLLOW the ground tracer leaves as air (TraceGround.slang, gCaveVoid): over WORLD columns
+    // [i0, i0 + w) x [j0, j0 + d), each lo | hi << 16 voxels above the datum (0: none). One at a time (the prototype);
+    // hollowVer counts the changes, so the tracer uploads it once
+    void setHollow(int64_t i0, int64_t j0, int w, int d, std::vector<uint32_t> &&grid) {
+        hollowI0 = i0, hollowJ0 = j0, hollowW = w, hollowD = d, hollow = std::move(grid);
+        ++hollowVer;
+    }
+    std::vector<uint32_t> hollow;
+    int64_t hollowI0 = 0, hollowJ0 = 0;
+    int hollowW = 0, hollowD = 0;
+    uint32_t hollowVer = 0;
+    // its corner in level 0's walk frame (TraceGround's column `c`: world column - the level's corner + its offset)
+    float hollowC0() const { return float(hollowI0 - int64_t(cornerI[0]) + int64_t(offI(0))); }
+    float hollowC1() const { return float(hollowJ0 - int64_t(cornerJ[0]) + int64_t(offJ(0))); }
     // ...THE HOE: a disc of radiusVox round p, each dry column's top voxel taken and the one under it turned earth --
     // once (a turned column is not turned again). The columns turned.
     size_t till(const Vec3 &p, int radiusVox);
@@ -226,6 +252,7 @@ struct ClipGround {
     int64_t cornerI[kLevels] = {}, cornerJ[kLevels] = {};
   private:
     std::shared_ptr<const EditMap> editsMain_;   // the main thread's snapshot (dig, the walk, editLowM)
+    std::shared_ptr<const EditMap> walkCut_;     // the caves' walk-only cut (setWalkCut) -- never the worker's
     mutable std::mutex editMu_;                  // ...guards the hand-over to the worker (editsShared_)
     std::shared_ptr<const EditMap> editsShared_;
     std::vector<std::array<int64_t, 4>> editRects_;   // world level-0 column rects to rebuild, [x0, y0, x1, y1)
