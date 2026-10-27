@@ -183,8 +183,12 @@ struct LifeKind {
 // file's own publish() writes them. Every count below is the same constant that
 // publish uses, never a literal -- a population that grows moves this with it.
 // ---------------------------------------------------------------------------
+// THE CAVE'S MICE (user 2026-10-27: "hitting rats in the caves dont work? fix it"): their run of the cave life's slots is
+// only known once the cave has placed them (ForestApp::loadCaveLife sets these) -- meat, as the woods' mouse
+inline int gCaveMiceSlot0 = -1, gCaveMiceN = 0;
 inline LifeKind lifeAtSlot(int slot) {
     if (slot < 0 || slot >= kFlyerInstances) return {};
+    if (gCaveMiceSlot0 >= 0 && slot >= gCaveMiceSlot0 && slot < gCaveMiceSlot0 + gCaveMiceN) return {"mouse", true, false};
     int s = slot;
     // -- butterflies (render/butterflies.h) -- v1's FLY_0 band: one hit -----
     if (s < kButterflySlots) return {"butterfly", false, true};

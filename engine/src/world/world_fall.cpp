@@ -1364,6 +1364,9 @@ int World::buildWindow(Physics &ph, const Vec3 &centre) {
     // ...AND THE STREAMED WOOD: a chip off a tree lands in that tree's own voxels (a worked tree is
     // decorated with them -- streamSolidsNear); an untouched one has none to sample and is left out
     streamSolidsNear(centre, 12.0f, &winSolids_);
+    // ...AND WHAT ELSE THE WALK STANDS ON -- the mushrooms, the woods' and a cave's (VoxelTerrain::bodyFloorSolids): a chip
+    // fell through every cap, which only has its column tops (sampled by solidAtWorldAny below)
+    if (terrain.bodyFloorSolids && !level_) terrain.bodyFloorSolids(centre, 12.0f, &winSolids_);
     // THE LEVEL IS NOT IN A CHUNK, so collidersNear cannot find it -- the
     // same gap App::walkWorld fills by hand for the walk. Without this a
     // chip shot out of a wall in the level has nothing under it and falls
@@ -1375,7 +1378,7 @@ int World::buildWindow(Physics &ph, const Vec3 &centre) {
     const float wx1 = o.x + span * 2.0f, wy1 = o.y + span * 2.0f, wz1 = o.z + span * 2.0f;
     winNear_.clear();
     for (const Solid &sl : winSolids_) {
-        if (!sl.vol || sl.hx <= 0.0f) continue;
+        if ((!sl.vol && !sl.col) || sl.hx <= 0.0f) continue;   // (voxels, or a mushroom's column tops)
         if (sl.baseY > wy1 || sl.top < o.y) continue;
         // The model's own box, put into the world. A quarter turn takes a
         // box to a box, so its two opposite corners are the whole answer.
@@ -1396,7 +1399,7 @@ int World::buildWindow(Physics &ph, const Vec3 &centre) {
                 const float y = o.y + (float(j) + 0.5f) * VOXEL_M;
                 const float z = o.z + (float(k) + 0.5f) * VOXEL_M;
                 for (const Solid *sl : winNear_)
-                    if (solidAtWorld(*sl, x, y, z, VOXEL_M)) return true;
+                    if (solidAtWorldAny(*sl, x, y, z, VOXEL_M)) return true;
                 return false;
             },
             &winBoxes_);
@@ -1419,9 +1422,10 @@ int World::buildWindow(Physics &ph, const Vec3 &centre) {
         const int oi = int(std::floor(o.x / VOXEL_M + 0.5f)), oj = int(std::floor(o.z / VOXEL_M + 0.5f));
         constexpr int W = kWindowCells + 2;   // a column of margin all round, for the neighbours
         std::vector<int> tops(size_t(W) * size_t(W));
+        const int cyVox = int(std::floor(centre.y / VOXEL_M));   // (in a cave, the floor under the body -- bodyCaveTopVox)
         for (int k = -1; k <= kWindowCells; ++k)
             for (int i = -1; i <= kWindowCells; ++i)
-                tops[size_t(i + 1) + size_t(k + 1) * size_t(W)] = bodyTerrainTopAt(oi + i, oj + k, memo);
+                tops[size_t(i + 1) + size_t(k + 1) * size_t(W)] = bodyTerrainTopAt(oi + i, oj + k, memo, cyVox);
         const auto topAtC = [&](int i, int k) { return tops[size_t(i + 1) + size_t(k + 1) * size_t(W)]; };
         for (int k = 0; k < kWindowCells && winBoxes_.size() < kStaticMaxBoxes; ++k) {
             int s0 = 0;

@@ -707,7 +707,9 @@ struct V6DdgiConsts
 // See V6Params::emitters. Four: v1's amber ember, the red one a blow on a
 // living thing throws, and two spare -- this is the table that stops the next
 // emissive particle being a fourth copy of the firefly's two fields.
-static const int kEmitSlots = 4;
+// EIGHT since 2026-10-27 (user: "yes make the crystal tips glow" -- the caves' amethyst): the four were spark, red
+// spark, smoke and the tear, and the night eyes' green already asked for a fifth that addEmitter refused.
+static const int kEmitSlots = 8;
 
 // -- ...AND HOW MANY PENDANTS A PLACE MAY HANG ---------------------------
 //

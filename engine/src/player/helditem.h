@@ -571,6 +571,12 @@ struct Swing {
     bool soft = false;
     // A BUSH (Solid::toolOnly): every tool takes it, not only the axe.
     bool anyTool = false;
+    // A CAVE'S COAL OR IRON (ForestApp::caveSwing; user 2026-10-27: "make sure that the fist cant mine ores"): a tool
+    // takes it, the bare hand does not
+    bool ore = false;
+    // A PLANT (a cave's vine, fern, mushroom, blossom, web -- caveSwing): the blow sounds of leaves, not of what the
+    // tool takes (user 2026-10-27: "when hitting the vines, it plays the rock sounds. play a foilage sound instead")
+    bool foliage = false;
 
     // WHAT A LOOSE BODY IS MADE OF, on a Loose hit and only then.
     //

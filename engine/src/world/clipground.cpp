@@ -597,6 +597,11 @@ void ClipGround::carveColumns(const std::vector<std::pair<int64_t, int64_t>> &co
         if (it != m->end()) v = std::min(v, editTop(it->second));
         (*m)[editKey(c.first, c.second)] = v;
     }
+    // ...AND SEEN FROM AFAR (user 2026-10-27: "at a distance the cave entrance dissapears ... the cave wall should appear
+    // at any render distance"): a player's dig is level 0's alone, but a cave's mouth is metres across -- every coarser
+    // level reads these columns (texelAt) and is repainted once now, so the hill does not close over it with distance
+    caveDugRect_[0] = i0, caveDugRect_[1] = j0, caveDugRect_[2] = i1, caveDugRect_[3] = j1;
+    refreshMask_ |= ((1u << kLevels) - 1u) & ~1u;
     publishEdits(m, i0, j0, i1, j1);
 }
 
@@ -1258,6 +1263,13 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             dug = long(editTop(it->second)) < top && !(it->second & kEditTilled);
             top = std::min(top, long(editTop(it->second)));
             editMark = it->second & ~kEditTop;
+        }
+    } else if (k > 0 && edits && buildEdits_ && water == 0 && caveDugRect_[2] > caveDugRect_[0]) {
+        // (a cave's mouth at a coarse level: the column under the cell's middle -- carveColumns)
+        const int64_t fi = int64_t(std::floor(wx / kCell0)), fj = int64_t(std::floor(wz / kCell0));
+        if (fi >= caveDugRect_[0] && fi < caveDugRect_[2] && fj >= caveDugRect_[1] && fj < caveDugRect_[3]) {
+            const auto it = buildEdits_->find(editKey(fi, fj));
+            if (it != buildEdits_->end() && long(editTop(it->second)) < top) dug = true, top = long(editTop(it->second));
         }
     }
     const uint32_t H = uint32_t(std::clamp(top, 0L, 65535L));

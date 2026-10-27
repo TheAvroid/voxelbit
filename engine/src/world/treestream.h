@@ -878,6 +878,7 @@ struct TreeStream {
         std::vector<std::pair<int, int>> free;   // (start, length), sorted by start
         float radius = 0.0f;
         int base = 0, slots = 0;
+        int slab = 0;   // > 0: every region takes a block this long (see allocBlock)
         bool on = false;
     };
     static constexpr int kShrubL = 0, kTreeL = 1, kFlowerL = 2, kRockL = 3, kMushL = 4, kLayers = 5;

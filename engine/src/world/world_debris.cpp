@@ -268,7 +268,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 Vec3 bl{0, 0, 0}, bh{0, 0, 0};
                 if (ph.boundsOf(d.phys, &bl, &bh)) {
                     const auto groundAt = [&](float x, float z) {
-                        return level_ ? levelFloorBelowM(x, bh.y, z) : terrainAt(x, z);
+                        return level_ ? levelFloorBelowM(x, bh.y, z) : caveOrTerrainM(x, bh.y, z, terrainAt);
                     };
                     const float ix = maxf(0.0f, 0.5f * (bh.x - bl.x) - 0.02f);
                     const float iz = maxf(0.0f, 0.5f * (bh.z - bl.z) - 0.02f);
@@ -421,7 +421,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 // shaft-test argument, unchanged: one column is the wrong
                 // question on behalf of a body that has width.
                 const auto at = [&](float x, float z) {
-                    return level_ ? levelFloorBelowM(x, d.pos.y, z) : terrainAt(x, z);
+                    return level_ ? levelFloorBelowM(x, d.pos.y, z) : caveOrTerrainM(x, d.pos.y, z, terrainAt);
                 };
                 float g = at(d.pos.x, d.pos.z);
                 g = minf(g, at(d.pos.x - px, d.pos.z - pz));

@@ -821,6 +821,8 @@ bool ForestApp::fireGun() {
 void ForestApp::publishSparkLights() {
     tracer_.bulbGain.assign(tracer_.bulbs.size(), 1.0f);
     if (!particles_.ready() && bullets_.inFlight() <= 0 && !critters_.sharesSpark()) return;
+    // (in a cave too: a spark's light is ADDED to the cave's bulb now -- TraceLights' sampleBulbSplit takes the best lamp
+    //  and the best ember apart, user 2026-10-27; it used to take one of them, and printed a dark disc round every blow)
 
     // The nearest few, by distance from the eye -- a spark across the wood
     // lights nothing anybody is looking at, and the slots are scarce.
@@ -1671,6 +1673,16 @@ bool ForestApp::killLifeAt(int slot) {
     if (s < kCritterSlots) return critters_.killSlot(s);
     // ...and the eagles, at the very end of the band (ai/eagles.h)
     if (slot >= kEagleSlot0 && slot < kEagleSlot0 + kEagleSlots) return eagles_.killSlot(slot - kEagleSlot0);
+    // ...and a cave's mouse (world/app_cave.cpp -- user 2026-10-27: "hitting rats in the caves dont work"): marked dead,
+    // its slot hidden (the shatter already made its meat)
+    if (gCaveMiceSlot0 >= 0 && slot >= gCaveMiceSlot0 && slot < gCaveMiceSlot0 + gCaveMiceN) {
+        const size_t i = size_t(slot - gCaveMiceSlot0);
+        if (i >= caveMice_.size() || caveMice_[i].dead) return false;
+        caveMice_[i].dead = true;
+        world_.publishProp(slot, false, caveMouseFrames_.empty() ? -1 : caveMouseFrames_[0], caveMouseDims_[0], caveMouseDims_[1],
+                           caveMouseDims_[2], Vec3(0.0f, -1.0e4f, 0.0f), Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
+        return true;
+    }
     return false;   // the particles
 }
 
@@ -1806,10 +1818,42 @@ void ForestApp::tickSpiders(float dt) {
     const int W = trees_.webMaskW, H = trees_.webMaskH;
     const std::vector<uint8_t> &mask = trees_.webMask;
     auto silk = [&](int u, int v) { return u >= 0 && v >= 0 && u < W && v < H && mask[size_t(u) + size_t(v) * size_t(W)] != 0; };
+    // ...AND THE CAVES' WEBS, THE SAME ORB (user 2026-10-27: "also make sure to put spiders in the web like in the pine
+    // forest"): each a TreeStream::Web of its own frame (CaveLive::webAt) -- k -1 - the cave, i its plant -- the corner and
+    // the quarter turn whose out (U) is the orb's u and whose through (N) the face the spider walks; the nearest of
+    // them and the trees' share the kSpiderMax spiders
+    std::vector<TreeStream::Web> webs = websNear_;
+    {
+        const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+        for (size_t ci = 0; ci < caves_.size(); ++ci) {
+            const CaveLive &c = caves_[ci];
+            for (const CaveLive::WebAt &wa : c.webAt) {
+                if (wa.plant < 0 || wa.plant >= int(c.plants.size()) || c.plants[size_t(wa.plant)].gone) continue;
+                // U (c, 0, -s), N (s, 0, c): turn 0 U +x, 1 U -z, 2 U -x, 3 U +z
+                const int turn = wa.ux > 0 ? 0 : wa.uz < 0 ? 1 : wa.ux < 0 ? 2 : 3;
+                const float tc = kC[turn], ts = kS[turn];
+                const Vec3 Uv(tc, 0.0f, -ts), Nv(ts, 0.0f, tc);
+                const Vec3 cell0(float((double(c.ci0 + wa.x) + 0.5) * double(VOXEL_M) - ox), 0.0f,
+                                 float((double(c.cj0 + wa.z) + 0.5) * double(VOXEL_M) - oz));
+                const Vec3 corner = cell0 - Uv * (0.5f * VOXEL_M) - Nv * (0.5f * VOXEL_M);
+                const float dx = corner.x - pos_.x, dz = corner.z - pos_.z;
+                if (dx * dx + dz * dz > kSpiderSeeM * kSpiderSeeM) continue;
+                TreeStream::Web w;
+                w.x = corner.x, w.z = corner.z, w.y = clip_.datumY + float(c.baseVox + wa.y) * VOXEL_M;
+                w.turn = uint8_t(turn);
+                w.w = float(W) * VOXEL_M, w.h = float(H) * VOXEL_M, w.d = VOXEL_M;
+                w.k = int64_t(-1 - int64_t(ci)), w.i = int32_t(wa.plant);
+                webs.push_back(w);
+            }
+        }
+        std::sort(webs.begin(), webs.end(), [&](const TreeStream::Web &a, const TreeStream::Web &b) {
+            return (a.x - pos_.x) * (a.x - pos_.x) + (a.z - pos_.z) * (a.z - pos_.z) < (b.x - pos_.x) * (b.x - pos_.x) + (b.z - pos_.z) * (b.z - pos_.z);
+        });
+    }
     // the drawn webs' spiders: born resting on the hub, kept while their web is round you
-    const int n = std::min(int(websNear_.size()), kSpiderMax);
+    const int n = std::min(int(webs.size()), kSpiderMax);
     for (int q = 0; q < n; ++q) {
-        const TreeStream::Web &w = websNear_[size_t(q)];
+        const TreeStream::Web &w = webs[size_t(q)];
         SpiderWalk &s = spiders_[{w.k, w.i}];
         if (s.seen == 0) {
             s.u = float(trees_.webHubU), s.v = float(trees_.webHubV);
@@ -1835,7 +1879,12 @@ void ForestApp::tickSpiders(float dt) {
             static constexpr float kSpiderDeadSec = 6.0f;
             s.vy -= 9.8f * dt;
             s.at.y += s.vy * dt;
-            const float g = lifeGroundM(s.at.x, s.at.z) + 0.5f * VOXEL_M;   // (its body's middle, lying, on the ground)
+            float g = lifeGroundM(s.at.x, s.at.z) + 0.5f * VOXEL_M;   // (its body's middle, lying, on the ground)
+            if (s.web.k < 0) {   // (a cave's web: the cave's floor under it, not the hillside over the cave)
+                const int top = caveBodyTopVox(int(std::floor(s.at.x / VOXEL_M)), int(std::floor(s.at.z / VOXEL_M)),
+                                               int(std::floor(s.at.y / VOXEL_M)));
+                if (top != INT_MIN) g = float(top + 1) * VOXEL_M + 0.5f * VOXEL_M;
+            }
             if (s.at.y <= g) {
                 if (s.restT == 0.0f)
                     std::printf("v2: a spider fell dead to the ground at (%.1f, %.1f, %.1f), from its web %.1f m up%c", s.at.x, g, s.at.z,
@@ -2160,7 +2209,9 @@ void ForestApp::resetToFirstBoot() {
 
 void ForestApp::loadBuildHouse() {
     // ONLY run.bat's (--build-mode), never a players' build
-    if (!opt_.buildMode || opt_.playerBuild) return;
+    // ...AND NOT AT ALL since 2026-10-27 (user: "remove the cottage from the b keybind"): no cottage loads, so [B] has
+    // nothing to raise (its handler, app_input.cpp, is gone too). V2_BUILD_COTTAGE=1 with --build-mode brings it back.
+    if (!opt_.buildMode || opt_.playerBuild || !std::getenv("V2_BUILD_COTTAGE")) return;
     VoxModel mo;
     std::string err;
     if (!voxLoad(v2::asset("game/assets/build/cottage.vox"), &mo, &err)) {

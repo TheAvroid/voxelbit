@@ -965,6 +965,29 @@ class Player {
                 // is asked from where the feet WERE, so a 10 cm bough crossed inside one step at speed is still met
                 const float wasY = pos.y;
                 pos.y += vy * dt;
+                // THE ROCK OVERHEAD STOPS A RISE (user 2026-10-27: "when I jump on a mushroom, I can clip through the
+                // cieling and walls" -- a cave's): nothing here asked about a ceiling, which in the open was the sky;
+                // a mushroom's throw carried the head up into the cave's roof and on into the rock. A building's or a
+                // cave's voxels (Solid::interior) over the body's corners and middle: the head stops under the lowest
+                // one it would have entered this step, and the rise is spent
+                if (vy > 0.0f) {
+                    const float tall = eyeHeight(), hw = halfWidth;
+                    float roof = 1e30f;
+                    for (int i = 0; i < w.solidCount; ++i) {
+                        const Solid &s = w.solids[i];
+                        if (!s.interior || !s.vol || !overModel(s, pos.x, pos.z, VOXEL_M, hw)) continue;
+                        for (int c = 0; c < 5; ++c) {
+                            const float sx = pos.x + ((c == 4) ? 0.0f : ((c & 1) ? hw : -hw));
+                            const float sz = pos.z + ((c == 4) ? 0.0f : ((c & 2) ? hw : -hw));
+                            float cy = 0.0f;
+                            if (solidCeilingAbove(s, sx, sz, wasY + tall, pos.y + tall, VOXEL_M, &cy)) roof = minf(roof, cy);
+                        }
+                    }
+                    if (roof < 1e29f) {
+                        pos.y = maxf(wasY, roof - tall - 0.01f);
+                        vy = 0.0f;
+                    }
+                }
                 const float reach = maxf(pos.y, wasY) + upMax();
                 const Ground g = groundInfo(w, pos.x, pos.z, reach, reach);   // (leaves and all: you land ON a tree)
                 if (pos.y <= g.y && vy <= 0.0f) {

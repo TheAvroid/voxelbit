@@ -424,6 +424,7 @@ bool ForestApp::processInput(float dt) {
     player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
                    dead ? false : down, dead ? false : crouch, dt);
     pushOutOfLife(lifeW);
+    caveKeepOut();   // ...and never inside a cave's rock (world/app_cave.cpp)
     // A FALLING TREE HURTS (user 2026-10-19: "add a mechanic where if the tree falls down on the player, the player takes
     // damage"): a felled tree's own voxels in your body's box, moving faster than kCrushMinV -- a log lying beside you
     // or one you walk into is ~0 m/s and does nothing. The faster the wood, the harder: 1 point at a walking pace, a
@@ -465,7 +466,9 @@ bool ForestApp::processInput(float dt) {
     // THE SINK WATCH (user 2026-10-13: "I just sank in the ground full body. I didnt drop out of the world ... I was
     // walking"): standing, and the feet more than 30 cm under the ground DRAWN at their column (level 0's texel) -- one
     // line in the log, every ground under them, at most every 2 s; what it was is then in run.log
-    if (clip_.ok && !player_.fly && !dead && player_.onGround) {
+    // (...NOT IN A CAVE, where the feet are under the drawn hillside by design -- it fired every 2 s there, each time
+    //  gathering every collider near for its report: a hitch every 2 s, user 2026-10-27 "Im experiencing hitching")
+    if (clip_.ok && !player_.fly && !dead && player_.onGround && !caveInside_) {
         static double lastSinkMs = -1e9;
         const int fi = int(std::floor(player_.pos.x / VOXEL_M)), fj = int(std::floor(player_.pos.z / VOXEL_M));
         uint32_t tv = 0;
@@ -1482,7 +1485,7 @@ bool ForestApp::processInput(float dt) {
                     case Swing::Rock: return (s.soft || s.anyTool) ? Takes::Wood : Takes::Stone;
                     case Swing::Loose: return s.takesAs != Takes::Nothing ? s.takesAs : Takes::Stone;
                     case Swing::Ground:
-                        if (s.material == mat::BEDROCK) return Takes::Nothing;
+                        if (s.material == mat::BEDROCK || s.ore) return Takes::Nothing;   // (a cave's ore: a tool's -- caveSwing)
                         return isStoneMat(s.material) ? Takes::Stone : Takes::Soil;
                     default: return Takes::Nothing;
                 }
@@ -1566,7 +1569,13 @@ bool ForestApp::processInput(float dt) {
                                                                                trees_.isMushroomKind(lastSwing_.solid.modelIndex)));
             const bool boing = mushHit && feet_.ready() && feet_.hasBounce();
             if (boing) feet_.bounce(0.0f);
-            Blow heard = hoeBlow || boing ? Blow::Silent : toolSfx_.blow(handBite ? handT : held_.takes(), lastSwing_);
+            // (...and with no bounce take to play -- a clone without sound/nature, a headless run -- still a soft blow, never
+            //  the tool's rock or wood take: user 2026-10-27, "mushroom are not playing the right sound either")
+            Swing mushSoft = lastSwing_;
+            mushSoft.foliage = true;
+            Blow heard = hoeBlow || boing ? Blow::Silent
+                       : mushHit         ? toolSfx_.blow(held_.takes(), mushSoft)
+                                         : toolSfx_.blow(handBite ? handT : held_.takes(), lastSwing_);
             // -- ...AND FOUR SPARKS OFF IT ---------------------------
             //
             // (user 2026-09-14: "everytime a tool hits something, play 4
@@ -1731,10 +1740,13 @@ bool ForestApp::processInput(float dt) {
                     } else if (caveHit_.on && lastSwing_.kind == Swing::Ground &&
                                std::fabs(lastSwing_.point.x - caveHit_.point.x) + std::fabs(lastSwing_.point.y - caveHit_.point.y) +
                                        std::fabs(lastSwing_.point.z - caveHit_.point.z) < 1e-4f) {
-                        // A CAVE'S ROCK (caveSwing): its own voxels, its own chunk -- on the palette's materials
+                        // A CAVE'S ROCK (caveSwing): its own voxels, its own chunk -- on the hit tile's own colour table
                         spoilYaw_ = 0.0f;
                         gSpoilBase = 0u;
-                        dug = caveDig(handBite ? kHandRadiusVox : kDigRadiusVox, &spoilVol_, &spoilN_, &spoilAt_) ? 1u : 0u;
+                        dug = caveDig(handBite ? kHandRadiusVox : kDigRadiusVox, &spoilVol_, &spoilN_, &spoilAt_, /*ore=*/!handBite,
+                                      &gSpoilBase)
+                                  ? 1u
+                                  : 0u;
                     } else {
                         spoilYaw_ = 0.0f;   // terrain is not turned
                         const int digR = handBite ? kHandRadiusVox : kDigRadiusVox;
@@ -1957,7 +1969,7 @@ bool ForestApp::processInput(float dt) {
 
             if (opt_.swingLog) {
                 static const char *kWhat[] = {"air", "ground", "trunk", "rock", "loose"};
-                static const char *kHeard[] = {"silent", "wood", "rock", "knock", "soil"};
+                static const char *kHeard[] = {"silent", "wood", "rock", "knock", "soil", "leaf"};   // (Blow's order)
                 // The FRAME, so a --swing-log run can be replayed one frame
                 // at a time with --shot-frame and the terrain compared
                 // across the blow. Correlating them by eye does not work:
@@ -1970,7 +1982,12 @@ bool ForestApp::processInput(float dt) {
                 if (world_.lastRemesh)
                     std::printf("  [remesh %d chunks]", world_.lastRemesh);
                 if (lastSwing_.hit) std::printf("  %.2f m", lastSwing_.dist);
-                std::printf("  %s -> %s", held_.name(), kHeard[int(heard)]);
+                if (caveInside_) {   // (where from, which way, and whether the cave's own pass claimed it)
+                    const Vec3 fw = forward();
+                    std::printf("  [eye %.2f %.2f %.2f dir %.2f %.2f %.2f%s]", pos_.x, pos_.y, pos_.z, fw.x, fw.y, fw.z,
+                                caveHit_.on ? (caveHit_.plant >= 0 ? " cave plant" : " cave rock") : " not the cave");
+                }
+                std::printf("  %s -> %s%s", held_.name(), boing ? "boing" : kHeard[int(heard)], mushHit && !boing ? " (a mushroom; no bounce take loaded)" : "");
                 if (dug) std::printf("  DUG %zu chunk(s)", dug);
                 if (felled_) std::printf("  TIMBER");
                 // WHY NOTHING HAPPENED, when nothing happened. "the pick is

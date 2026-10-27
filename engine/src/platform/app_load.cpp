@@ -10,6 +10,7 @@
 #include "platform/app_unit.h"
 #include "world/world_wind.h"
 #include "world/plantgen.h"   // the held wheat -- see generateWheat
+#include "world/cavegen.h"    // the cave's amethyst colours, reserved early (cave::kAmethystRgb)
 
 namespace v2 {
 bool campfireVox(VoxModel *out);   // ui/app_room.cpp -- the campfire's base and first flame, one model
@@ -750,6 +751,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             // ...and a loose body's: the same less the boulders' tops (the bodies' windows hold the boulders)
             if (!std::getenv("V2_WINDOW_NO_ROCKS")) {   // (the old way, for /chiptest's A/B)
                 world_.terrain.bodyGroundTopVox = [this](int i, int j) { return clip_.bareTopVox(i, j); };
+                // ...and the floors the walk has that the world does not -- the mushrooms (ForestApp::bodyFloorSolids)
+                world_.terrain.bodyFloorSolids = [this](const Vec3 &c, float r, std::vector<Solid> *out) { bodyFloorSolids(c, r, out); };
                 world_.terrain.boulderBaseNear = [this](int i, int j, int rVox) {
                     if (!trees_.ok) return INT_MAX;
                     return trees_.rockBaseNear(clip_.originX + (double(i) + 0.5) * VOXEL_M, clip_.originZ + (double(j) + 0.5) * VOXEL_M,
@@ -829,6 +832,14 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                                                                             /*exact=*/true, 0, false) != v2::mat::AIR)
                             ++n;
                     std::printf("  reserve  %d colour(s) for the flint and steel\n", n);
+                }
+                // ...AND THE CAVE'S POLISHED AMETHYST (2026-10-27): its three colours get entries of their own at the cave's
+                // load (ForestApp::loadCaves) -- by which time the wood had filled the table ("0 of 3")
+                if (!opt_.playerBuild && opt_.clipDem.find("tahoe") != std::string::npos) {
+                    int n = 0;
+                    for (const auto &c : cave::kAmethystRgb)
+                        n += world_.palette.forModelColor({c[0], c[1], c[2], 255}, /*conifer=*/false, /*exact=*/true, 0, false) != v2::mat::AIR;
+                    std::printf("  reserve  %d colour(s) for the cave's amethyst\n", n);
                 }
             }
             v2::loadMark("  ground mesh, reserves");
@@ -2763,6 +2774,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         loadHearts();       // ...and a deer couple's hearts (ui/app_room.cpp)
         if (!freshEachLaunch()) loadWorld();   // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
         loadCaves();        // ...and the caves, after the saved digs (they take the ground from under themselves -- world/app_cave.cpp)
+        caveResume();       // ...and a launch that left off inside one, put back in it (not on the hillside over it)
         // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING
         //    ELSE (user 2026-09-29: "remove all the tools in hand except
         //    the axe. so just axe and rifle") --------------------------
@@ -2794,6 +2806,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         //    hand, the spear beside it (asked for in the same breath) -- unless a test named its own --tool
         if (rodKit() && !toolNamed) giveRodKit();
         if (!freshEachLaunch()) loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
+        else if (!toolNamed) resumeHeldTool();     // ...or, on a fresh kit (run.bat, developer.bat), the tool you left holding
         // -- AND *NOW* EVERY MODEL HAS A TABLE. THE EARLIER CALL DOES NOT. --
         //
         // (user 2026-09-20: "when I eat the steak, the voxels turn green".)

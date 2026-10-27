@@ -10,6 +10,7 @@
 #include "platform/app_unit.h"
 #include "platform/license.h"   // /vibe publish sends the bought key (licenseLoad)
 #include "world/world_wind.h"
+#include "world/cavegen.h"   // (/tp cave stal, /cavedig stal: the stalactites' palette entries)
 
 #include <nlohmann/json.hpp>
 
@@ -245,6 +246,65 @@ std::string ForestApp::runCommand(std::string line) {
             yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f;
             pitch_ = float(std::atan2(ty - eyeY, 3.0) * 57.29578);
             return at;
+        }
+        // /tp cave stal (2026-10-27, the falling stalactites tested): beside a stalactite whose root a swing can reach --
+        // 1 m off it on the floor under it, facing it (then "/cavedig stal")
+        if (arg == "cave stal" && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            auto vox = [&](int x, int y, int z) {
+                return (x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz)
+                           ? uint8_t(1) : c.vox[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * size_t(c.sx) * size_t(c.sz)];
+            };
+            for (const auto &d : c.drips) {
+                int y = d[1] + 1, top = -1;
+                while (y < c.sy && (vox(d[0], y, d[2]) >= cave::kStalTan && vox(d[0], y, d[2]) <= cave::kStalTanDeep)) top = y++;
+                if (top < 0 || top - d[1] < 8) continue;
+                int fl = d[1];
+                while (fl > 0 && !vox(d[0], fl - 1, d[2])) --fl;   // (the floor under its tip)
+                if (top - fl > 30) continue;                         // (its root over a swing's reach)
+                static const int kOff[4][2] = {{10, 0}, {-10, 0}, {0, 10}, {0, -10}};
+                for (const auto &o : kOff) {
+                    const int X = d[0] + o[0], Z = d[2] + o[1];
+                    bool room = vox(X, fl - 1, Z) != 0;   // (floor under the spot, air for a body over it)
+                    for (int k = 0; k < 19 && room; ++k) room = vox(X, fl + k, Z) == 0;
+                    if (!room) continue;
+                    clip_.walkCutOn = true;
+                    char cmd[128];
+                    std::snprintf(cmd, sizeof cmd, "tp world %.1f %.2f %.1f", (double(c.ci0 + X) + 0.5) * VOXEL_M,
+                                  double(clip_.datumY) + double(c.baseVox + fl) * VOXEL_M + 1.7, (double(c.cj0 + Z) + 0.5) * VOXEL_M);
+                    const std::string at = runCommand(cmd);
+                    yaw_ = std::atan2(float(-o[0]), float(o[1])) * 57.29578f;
+                    pitch_ = 20.0f;
+                    return at;
+                }
+            }
+            return std::string("tp: no stalactite with a root in reach");
+        }
+        // /tp cave coal, /tp cave iron, /tp cave amethyst (user 2026-10-27, the ore "somewhat obvious ... not hidden away"):
+        // the first such deposit on a wall, stood up to 2 m out from it in the passage's air, facing it
+        if ((arg == "cave coal" || arg == "cave iron" || arg == "cave amethyst") && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            const int kind = arg == "cave coal" ? 0 : arg == "cave iron" ? 1 : 2;
+            for (const auto &d : c.deposits) {
+                if (d[3] != kind || d[5] != 0 || (d[4] == 0 && d[6] == 0)) continue;   // (a wall's: its air sideways)
+                auto walkAt = [&](int x, int y, int z) {
+                    return x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz ||
+                           c.walk[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * size_t(c.sx) * size_t(c.sz)] != 0;
+                };
+                int out = 0;   // voxels out from the face, while the passage's air lasts (up to 2 m)
+                while (out < 20 && !walkAt(d[0] + d[4] * (out + 1), d[1], d[2] + d[6] * (out + 1))) ++out;
+                if (out < 8) continue;   // (too tight to stand back and look)
+                const double fx = (double(c.ci0 + d[0]) + 0.5) * VOXEL_M, fz = (double(c.cj0 + d[2]) + 0.5) * VOXEL_M;
+                const double eyeY = double(clip_.datumY) + double(c.baseVox + d[1]) * VOXEL_M + 0.2;
+                clip_.walkCutOn = true;
+                char cmd[128];
+                std::snprintf(cmd, sizeof cmd, "tp world %.1f %.2f %.1f", fx + double(d[4] * out) * VOXEL_M, eyeY, fz + double(d[6] * out) * VOXEL_M);
+                const std::string at = runCommand(cmd);
+                yaw_ = std::atan2(float(-d[4]), float(d[6])) * 57.29578f;   // (facing back along the air's way, at the face)
+                pitch_ = 0.0f;
+                return at;
+            }
+            return std::string("tp: no ") + arg.substr(5) + " on a wall with room to stand back from it";
         }
         // /tp west (user 2026-10-26: "give me coords where the new trees are located" -> "then let me tp to it with /tp
         // west"): the middle of the 70 km's biggest west-slope mixed conifer (LANDFIRE 7028, 113 km2 at ~1600 m) -- the
@@ -676,31 +736,393 @@ std::string ForestApp::runCommand(std::string line) {
     // /cavedig [n]: n blows (default 1) at the cave's rock under the crosshair, as a tool's (caveSwing + caveDig, the
     // pick's radius) -- what each took and what the re-mesh cost (world/app_cave.cpp, the tools in the cave)
     if (verb == "cavedig") {
-        // ("/cavedig down [n]": at the floor in front of you)
+        // ("/cavedig down [n]": at the floor in front of you; "/cavedig coal|iron|amethyst [fist] [n]": aimed at the
+        //  nearest such deposit's face, a tool's blow -- or the bare hand's, which leaves coal and iron in -- 2026-10-27)
+        // ("/cavedig report": every loose body within 60 m -- its middle over the cave's floor under it (caveBodyTopVox);
+        //  a chunk that fell through reads negative, or is gone off under the cave -- "the chunks are falling through")
+        // ("/cavedig bury": the body moved sideways into the nearest rock at chest height -- caveKeepOut's test)
+        if (arg == "bury") {
+            for (int r = 1; r <= 40; ++r)
+                for (int k = 0; k < 16; ++k) {
+                    const float a = float(k) * 0.3927f, d = float(r) * VOXEL_M;
+                    const Vec3 p(player_.pos.x + d * std::cos(a), player_.pos.y, player_.pos.z + d * std::sin(a));
+                    if (!caveBodyInRock(p)) continue;
+                    player_.pos = p, player_.vy = 0.0f;
+                    pos_ = player_.eyePosition();
+                    char buf[120];
+                    std::snprintf(buf, sizeof buf, "cavedig bury: moved %.1f m into the rock (body in the rock: %s)", double(d),
+                                  caveBodyInRock(player_.pos) ? "yes" : "no");
+                    return std::string(buf);
+                }
+            return std::string("cavedig bury: no rock within 4 m");
+        }
+        if (arg == "report") {
+            int n = 0, through = 0;
+            float lowest = 1e9f;
+            for (int s = 0; s < kDebrisInstances; ++s) {
+                Vec3 p{0, 0, 0};
+                float q[4] = {0, 0, 0, 1};
+                if (!world_.debrisPose(s, &p, q)) continue;
+                if (std::fabs(p.x - pos_.x) > 60.0f || std::fabs(p.z - pos_.z) > 60.0f) continue;
+                const int fl = caveBodyTopVox(int(std::floor(p.x / VOXEL_M)), int(std::floor(p.z / VOXEL_M)), int(std::floor(p.y / VOXEL_M)));
+                const float over = fl == INT_MIN ? -99.0f : p.y - float(fl + 1) * VOXEL_M;
+                ++n, through += over < -0.05f, lowest = std::min(lowest, over);
+                std::printf("  chip     slot %d: %d voxels, middle %.2f m over the cave floor under it, %.2f m under your eye\n", s,
+                            world_.debrisVoxels(s), double(over), double(pos_.y - p.y));
+            }
+            // ...and whether the EYE is in the cave's rock ("I got stuck in the walls and only saw black")
+            const int eyeVox = int(std::floor(pos_.y / VOXEL_M));
+            const int eyeTop = caveBodyTopVox(int(std::floor(pos_.x / VOXEL_M)), int(std::floor(pos_.z / VOXEL_M)), eyeVox);
+            const bool eyeInRock = eyeTop != INT_MIN && eyeTop >= eyeVox;
+            char buf[240];
+            std::snprintf(buf, sizeof buf, "cavedig report: %d chunk(s) within 60 m, %d under the floor, lowest %.2f m over it; the eye %s, "
+                          "the body %s", n, through, n ? double(lowest) : 0.0, eyeInRock ? "IN THE ROCK" : "in the air",
+                          caveBodyInRock(player_.pos) ? "IN THE ROCK" : "clear");
+            std::printf("v2: %s\n", buf);
+            std::fflush(stdout);
+            return buf;
+        }
         std::string a = arg;
         if (a.rfind("down", 0) == 0) pitch_ = -60.0f, a = a.size() > 4 ? a.substr(5) : std::string();
+        int aimKind = -1;
+        for (int k = 0; k < 3; ++k) {
+            const char *nm = k == 0 ? "coal" : k == 1 ? "iron" : "amethyst";
+            if (a.rfind(nm, 0) == 0) aimKind = k, a = a.size() > std::strlen(nm) ? a.substr(std::strlen(nm) + 1) : std::string();
+        }
+        // ("/cavedig plant [fist] [n]": aimed at the nearest of the cave's plants -- a vine, fern, mushroom or blossom;
+        //  "/cavedig shroom ...": the nearest MUSHROOM, its cap's middle)
+        // ("/cavedig web|vine|crystal ...": the nearest cave SPIDER WEB, VINE or CRYSTAL, the same way)
+        const bool webOnly = a.rfind("web", 0) == 0, vineOnly = a.rfind("vine", 0) == 0, crystalOnly = a.rfind("crystal", 0) == 0;
+        const bool shroomOnly = a.rfind("shroom", 0) == 0 || webOnly || vineOnly || crystalOnly;
+        const uint8_t onlyKind = webOnly ? cave::Out::kFloraWeb : vineOnly ? cave::Out::kFloraVine
+                               : crystalOnly ? cave::Out::kFloraCrystal : cave::Out::kFloraShroom;
+        if (shroomOnly) a = "plant" + a.substr(webOnly ? 3 : vineOnly ? 4 : crystalOnly ? 7 : 6);
+        if (a.rfind("plant", 0) == 0 && !caves_.empty()) {
+            a = a.size() > 5 ? a.substr(6) : std::string();
+            const CaveLive &c = caves_.front();
+            const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+            double best = 1e30;
+            const CaveLive::Plant *nearPl = nullptr;
+            for (const CaveLive::Plant &pl : c.plants) {
+                if (pl.gone || (shroomOnly && pl.kind != onlyKind)) continue;
+                const double dx = pl.cx - ox - double(pos_.x), dy = double(clip_.datumY + pl.cy) - double(pos_.y), dz = pl.cz - oz - double(pos_.z);
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 >= best) continue;
+                best = d2, nearPl = &pl;
+                yaw_ = float(std::atan2(dx, -dz) * 57.29578);
+                pitch_ = float(std::atan2(dy, std::sqrt(dx * dx + dz * dz)) * 57.29578);
+            }
+            // (a mushroom: stood a metre off it on its floor -- caveKeepOut moves you clear if that is in a wall -- and
+            //  looking at its cap, in a swing's reach)
+            if (shroomOnly && nearPl) {
+                // (its voxel box's middle, two thirds up -- the cap -- in world metres; stood on the box's floor)
+                const Vec3 cap(float((double(c.ci0) + nearPl->bx0 + nearPl->bw * 0.5) * VOXEL_M - ox),
+                               clip_.datumY + (float(c.baseVox) + float(nearPl->by0) + float(nearPl->bh) * (webOnly ? 0.5f : 0.67f)) * VOXEL_M,
+                               float((double(c.cj0) + nearPl->bz0 + nearPl->bd * 0.5) * VOXEL_M - oz));
+                // (round it, 1-1.6 m off, the first spot whose floor stands you with a clear sight of the cap -- the floor
+                //  can rise between you and a small mushroom)
+                const auto voxAt = [&](const Vec3 &p) -> int {   // 0 air, 1 rock, 2 this mushroom, 3 another plant
+                    const int X = int(std::floor((double(p.x) + ox) / VOXEL_M - double(c.ci0)));
+                    const int Y = int(std::floor((p.y - clip_.datumY) / VOXEL_M - float(c.baseVox)));
+                    const int Z = int(std::floor((double(p.z) + oz) / VOXEL_M - double(c.cj0)));
+                    if (X < 0 || Y < 0 || Z < 0 || X >= c.sx || Y >= c.sy || Z >= c.sz) return 1;
+                    if (c.vox[size_t(X) + size_t(Z) * size_t(c.sx) + size_t(Y) * size_t(c.sx) * size_t(c.sz)]) return 1;
+                    const auto it = c.plantAt.find(CaveLive::plantKey(X, Y, Z));
+                    if (it == c.plantAt.end()) return 0;
+                    return &c.plants[size_t(it->second)] == nearPl ? 2 : 3;
+                };
+                bool spFound = false;
+                for (float spR = 1.0f; spR <= 1.61f && !spFound; spR += 0.3f)
+                    for (int spK = 0; spK < 16 && !spFound; ++spK) {
+                        const float ang = float(spK) * 0.3927f;
+                        Vec3 spFeet(cap.x + spR * std::sin(ang), cap.y, cap.z - spR * std::cos(ang));
+                        int spUp = 0;
+                        while (spUp < 30 && voxAt(spFeet) != 0) spFeet.y += VOXEL_M, ++spUp;   // (out of rock, up)
+                        int spDown = 0;
+                        while (spDown < 40 && voxAt(spFeet - Vec3(0.0f, VOXEL_M, 0.0f)) == 0) spFeet.y -= VOXEL_M, ++spDown;
+                        if (spUp >= 30 || spDown >= 40) continue;
+                        player_.pos = Vec3(spFeet.x, spFeet.y + 0.02f, spFeet.z);
+                        const Vec3 spEye = player_.eyePosition(), spTo = cap - spEye;
+                        const float spLen = std::sqrt(spTo.x * spTo.x + spTo.y * spTo.y + spTo.z * spTo.z);
+                        bool spClear = voxAt(spEye) == 0;
+                        int spLast = 0;
+                        for (float st = 0.05f; spClear && st < spLen + 0.3f; st += 0.05f) {
+                            spLast = voxAt(spEye + spTo * (st / spLen));
+                            if (spLast == 2) break;
+                            if (spLast != 0) spClear = false;
+                        }
+                        spFound = spClear && spLast == 2;
+                    }
+                if (!spFound) player_.pos = Vec3(cap.x - 1.0f, clip_.datumY + (float(c.baseVox) + float(nearPl->by0)) * VOXEL_M + 0.05f, cap.z);
+                player_.vy = 0.0f;
+                pos_ = player_.eyePosition();
+                const Vec3 d = cap - pos_;
+                yaw_ = std::atan2(d.x, -d.z) * 57.29578f;
+                pitch_ = std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z)) * 57.29578f;
+                std::printf("v2: cavedig shroom: cap %.2f %.2f %.2f, box %dx%dx%d, eye %.2f %.2f %.2f (%s)\n", cap.x, cap.y, cap.z,
+                            nearPl->bw, nearPl->bd, nearPl->bh, pos_.x, pos_.y, pos_.z, spFound ? "clear sight" : "NO clear spot");
+            }
+        }
+        // ("/cavedig mouse": the nearest live cave mouse, the eye a metre off it and on it, strikeLife -- your blows' own
+        //  code -- up to five times: "hitting rats in the caves dont work", 2026-10-27)
+        if (a == "mouse" && !caveMice_.empty() && !caves_.empty()) {
+            const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+            int best = -1;
+            double bd = 1e30;
+            for (size_t i = 0; i < caveMice_.size(); ++i) {
+                if (caveMice_[i].dead) continue;
+                const double dx = caveMice_[i].wx - ox - double(player_.pos.x), dz = caveMice_[i].wz - oz - double(player_.pos.z);
+                if (dx * dx + dz * dz < bd) bd = dx * dx + dz * dz, best = int(i);
+            }
+            if (best < 0) return std::string("cavedig mouse: none alive");
+            const CaveMouse &m = caveMice_[size_t(best)];
+            const CaveLive &c = caves_[size_t(m.cave)];
+            const float my = clip_.datumY + float(c.baseVox + m.yVox) * VOXEL_M;
+            const Vec3 target(float(m.wx - ox), my + 0.05f, float(m.wz - oz));
+            pos_ = Vec3(target.x - 1.0f, my + 0.8f, target.z);
+            const Vec3 d = target - pos_;
+            yaw_ = std::atan2(d.x, -d.z) * 57.29578f;
+            pitch_ = std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z)) * 57.29578f;
+            int blows = 0;
+            bool killed = false;
+            for (; blows < 5 && !killed; ++blows) {
+                if (!strikeLife()) break;
+                killed = caveMice_[size_t(best)].dead;
+            }
+            char buf[160];
+            std::snprintf(buf, sizeof buf, "cavedig mouse: slot %d is life: %s; %d blow(s) landed, %s", gCaveMiceSlot0 + best,
+                          lifeAtSlot(gCaveMiceSlot0 + best).alive() ? "yes" : "NO", blows, killed ? "KILLED" : "still alive");
+            return std::string(buf);
+        }
+        // ("/cavedig stalcut": one bite of 4 voxels ON the nearest stalactite's axis just under its root -- through it in
+        //  one, as a few blows of a pick would -- by the real caveDig, so what it leaves hanging is cut loose and falls)
+        if (a == "stalcut" && !caves_.empty()) {
+            CaveLive &c = caves_.front();
+            auto vox = [&](int x, int y, int z) {
+                return (x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz)
+                           ? uint8_t(0) : c.vox[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * size_t(c.sx) * size_t(c.sz)];
+            };
+            double best = 1e30;
+            int bx = -1, by = 0, bz = 0;
+            const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+            for (const auto &d : c.drips) {
+                int y = d[1] + 1, top = -1;
+                while (y < c.sy && (vox(d[0], y, d[2]) >= cave::kStalTan && vox(d[0], y, d[2]) <= cave::kStalTanDeep)) top = y++;
+                if (top < 0 || top - d[1] < 12) continue;
+                const double dx = (double(c.ci0 + d[0]) + 0.5) * VOXEL_M - ox - double(pos_.x), dz = (double(c.cj0 + d[2]) + 0.5) * VOXEL_M - oz - double(pos_.z);
+                if (dx * dx + dz * dz < best) best = dx * dx + dz * dz, bx = d[0], by = top - 4, bz = d[2];
+            }
+            if (bx < 0) return std::string("cavedig stalcut: no stalactite");
+            caveHit_ = CaveHit{};
+            caveHit_.on = true, caveHit_.cave = 0, caveHit_.x = bx, caveHit_.y = by, caveHit_.z = bz;
+            std::vector<uint8_t> vol;
+            int vn = 0;
+            Vec3 at;
+            uint32_t base = 0;
+            const bool dug = caveDig(4, &vol, &vn, &at, true, &base);
+            return std::string("cavedig stalcut: ") + (dug ? "cut" : "nothing taken") + " (see the 'cut loose' line)";
+        }
+        // ("/cavedig stal [n]": aimed just under the root of the nearest stalactite -- a drip point under its tip, walked
+        //  up its tan voxels -- so the blows cut it from the roof and it falls)
+        if (a.rfind("stal", 0) == 0 && !caves_.empty()) {
+            a = a.size() > 4 ? a.substr(5) : std::string();
+            const CaveLive &c = caves_.front();
+            const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+            auto vox = [&](int x, int y, int z) {
+                return (x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz)
+                           ? uint8_t(0) : c.vox[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * size_t(c.sx) * size_t(c.sz)];
+            };
+            double best = 1e30;
+            for (const auto &d : c.drips) {
+                int y = d[1] + 1, top = -1;
+                while (y < c.sy && (vox(d[0], y, d[2]) >= cave::kStalTan && vox(d[0], y, d[2]) <= cave::kStalTanDeep)) top = y++;
+                if (top < 0 || top - d[1] < 8) continue;   // (a bare-ceiling drip, or a stub)
+                const double wx = (double(c.ci0 + d[0]) + 0.5) * VOXEL_M - ox, wz = (double(c.cj0 + d[2]) + 0.5) * VOXEL_M - oz;
+                const double wy = double(clip_.datumY) + (double(c.baseVox + top - 3) + 0.5) * VOXEL_M;
+                const double dx = wx - double(pos_.x), dy = wy - double(pos_.y), dz = wz - double(pos_.z);
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 >= best || d2 > 3.0 * 3.0) continue;   // (within a swing's reach)
+                best = d2;
+                yaw_ = float(std::atan2(dx, -dz) * 57.29578);
+                pitch_ = float(std::atan2(dy, std::sqrt(dx * dx + dz * dz)) * 57.29578);
+            }
+            if (best > 1e29) return std::string("cavedig stal: no stalactite within 3 m");
+        }
+        const bool fist = a.rfind("fist", 0) == 0;
+        if (fist) a = a.size() > 4 ? a.substr(5) : std::string();
+        const bool lookOnly = a.rfind("look", 0) == 0;   // ("/cavedig amethyst look": aimed at it, nothing dug)
+        if (aimKind >= 0 && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+            double best = 1e30;
+            for (const auto &d : c.deposits) {
+                if (d[3] != aimKind) continue;
+                const double dx = (double(c.ci0 + d[0]) + 0.5) * VOXEL_M - ox - double(pos_.x);
+                const double dy = double(clip_.datumY) + (double(c.baseVox + d[1]) + 0.5) * VOXEL_M - double(pos_.y);
+                const double dz = (double(c.cj0 + d[2]) + 0.5) * VOXEL_M - oz - double(pos_.z);
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 >= best) continue;
+                best = d2;
+                yaw_ = float(std::atan2(dx, -dz) * 57.29578);
+                pitch_ = float(std::atan2(dy, std::sqrt(dx * dx + dz * dz)) * 57.29578);
+            }
+        }
+        // ("/cavedig orecheck": every ore voxel you can see -- one face on the cave's air -- and how many of them caveDig's
+        //  rule would refuse to take: user 2026-10-27, "when mining iron in the ground, it did nothing")
+        if (a == "orecheck" && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            const size_t plane = size_t(c.sx) * size_t(c.sz);
+            auto vox = [&](int x, int y, int z) -> uint8_t {
+                return (x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz) ? uint8_t(1) : c.vox[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * plane];
+            };
+            auto diggable = [&](int x, int y, int z) {
+                const size_t col = size_t(x) + size_t(z) * size_t(c.sx);
+                if (col < c.dugMask.size() && c.dugMask[col]) return true;
+                const uint32_t hv = col < c.hollow.size() ? c.hollow[col] : 0u;
+                if (!hv) return false;
+                const int yAbs = c.baseVox + y;
+                return yAbs >= int(hv & 0xFFFFu) && yAbs < int(hv >> 16);
+            };
+            int seen[3] = {}, refused[3] = {}, under[3] = {}, over[3] = {}, noHollow[3] = {};
+            for (int y = 0; y < c.sy; ++y)
+                for (int z = 0; z < c.sz; ++z)
+                    for (int x = 0; x < c.sx; ++x) {
+                        const uint8_t v = vox(x, y, z);
+                        const int k = v == cave::kCoal || v == cave::kCoalShine ? 0 : v >= cave::kIronRust && v <= cave::kIronDark ? 1
+                                    : v >= cave::kAmethystDark && v <= cave::kAmethystTip ? 2 : -1;
+                        if (k < 0) continue;
+                        if (vox(x + 1, y, z) && vox(x - 1, y, z) && vox(x, y + 1, z) && vox(x, y - 1, z) && vox(x, y, z + 1) && vox(x, y, z - 1)) continue;
+                        ++seen[k];
+                        if (diggable(x, y, z)) continue;
+                        ++refused[k];
+                        const size_t col = size_t(x) + size_t(z) * size_t(c.sx);
+                        const uint32_t hv = col < c.hollow.size() ? c.hollow[col] : 0u;
+                        if (!hv) ++noHollow[k];
+                        else if (c.baseVox + y < int(hv & 0xFFFFu)) ++under[k];
+                        else ++over[k];
+                    }
+            char ob[400];
+            std::snprintf(ob, sizeof ob, "cavedig orecheck: seen coal %d iron %d amethyst %d; REFUSED coal %d iron %d amethyst %d "
+                          "(under the hollow %d/%d/%d, over it %d/%d/%d, a column with none %d/%d/%d)", seen[0], seen[1], seen[2],
+                          refused[0], refused[1], refused[2], under[0], under[1], under[2], over[0], over[1], over[2], noHollow[0],
+                          noHollow[1], noHollow[2]);
+            std::printf("v2: %s\n", ob);
+            return std::string(ob);
+        }
+        // ("/cavedig coal|iron|amethyst stand": the nearest voxel of it ON the cave's air, the walker stood where the eye
+        //  sees it first along a clear line, a metre or two off -- for --swing-hold's real blows)
+        if (aimKind >= 0 && a == "stand" && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+            const size_t plane = size_t(c.sx) * size_t(c.sz);
+            auto vox = [&](int x, int y, int z) -> uint8_t {
+                return (x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz) ? uint8_t(1) : c.vox[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * plane];
+            };
+            auto kindOf = [&](uint8_t v) {
+                return v == cave::kCoal || v == cave::kCoalShine ? 0 : v >= cave::kIronRust && v <= cave::kIronDark ? 1
+                     : v >= cave::kAmethystDark && v <= cave::kAmethystTip ? 2 : -1;
+            };
+            auto cellOf = [&](const Vec3 &p, int *X, int *Y, int *Z) {
+                *X = int(std::floor((double(p.x) + ox) / VOXEL_M - double(c.ci0)));
+                *Y = int(std::floor((p.y - clip_.datumY) / VOXEL_M - float(c.baseVox)));
+                *Z = int(std::floor((double(p.z) + oz) / VOXEL_M - double(c.cj0)));
+            };
+            int px, py, pz;
+            cellOf(player_.pos, &px, &py, &pz);
+            // the exposed ones, nearest the walker first (a box 30 m round him)
+            std::vector<std::array<int, 4>> cand;
+            for (int y = std::max(0, py - 150); y < std::min(c.sy, py + 150); ++y)
+                for (int z = std::max(0, pz - 300); z < std::min(c.sz, pz + 300); ++z)
+                    for (int x = std::max(0, px - 300); x < std::min(c.sx, px + 300); ++x) {
+                        if (kindOf(vox(x, y, z)) != aimKind) continue;
+                        if (vox(x + 1, y, z) && vox(x - 1, y, z) && vox(x, y + 1, z) && vox(x, y - 1, z) && vox(x, y, z + 1) && vox(x, y, z - 1)) continue;
+                        const int d2 = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz);
+                        cand.push_back({d2, x, y, z});
+                    }
+            std::sort(cand.begin(), cand.end());
+            int tried = 0;
+            for (const auto &cd : cand) {
+                if (++tried > 400) break;
+                const Vec3 tgt(float((double(c.ci0 + cd[1]) + 0.5) * VOXEL_M - ox), clip_.datumY + (float(c.baseVox + cd[2]) + 0.5f) * VOXEL_M,
+                               float((double(c.cj0 + cd[3]) + 0.5) * VOXEL_M - oz));
+                for (float r = 1.0f; r <= 1.81f; r += 0.4f)
+                    for (int k = 0; k < 12; ++k) {
+                        const float ang = float(k) * 0.5236f;
+                        Vec3 feet(tgt.x + r * std::sin(ang), tgt.y, tgt.z - r * std::cos(ang));
+                        int X, Y, Z, up = 0, down = 0;
+                        for (cellOf(feet, &X, &Y, &Z); up < 20 && vox(X, Y, Z); ++up) feet.y += VOXEL_M, cellOf(feet, &X, &Y, &Z);
+                        for (cellOf(feet - Vec3(0.0f, VOXEL_M, 0.0f), &X, &Y, &Z); down < 40 && !vox(X, Y, Z); ++down)
+                            feet.y -= VOXEL_M, cellOf(feet - Vec3(0.0f, VOXEL_M, 0.0f), &X, &Y, &Z);
+                        if (up >= 20 || down >= 40) continue;
+                        player_.pos = Vec3(feet.x, feet.y + 0.02f, feet.z);
+                        const Vec3 eye = player_.eyePosition(), to = tgt - eye;
+                        const float len = length(to);
+                        if (len > 2.6f) continue;
+                        bool ok = false;
+                        for (float st = 0.05f; st < len + 0.2f; st += 0.025f) {
+                            cellOf(eye + to * (st / len), &X, &Y, &Z);
+                            if (!vox(X, Y, Z)) continue;
+                            ok = X == cd[1] && Y == cd[2] && Z == cd[3];
+                            break;
+                        }
+                        if (!ok) continue;
+                        player_.vy = 0.0f;
+                        pos_ = eye;
+                        yaw_ = std::atan2(to.x, -to.z) * 57.29578f;
+                        pitch_ = std::atan2(to.y, std::sqrt(to.x * to.x + to.z * to.z)) * 57.29578f;
+                        char sb[200];
+                        std::snprintf(sb, sizeof sb, "cavedig stand: the voxel (%d %d %d), entry %d, %.2f m off, in sight", cd[1], cd[2], cd[3],
+                                      int(vox(cd[1], cd[2], cd[3])), double(len));
+                        std::printf("v2: %s\n", sb);
+                        return std::string(sb);
+                    }
+            }
+            return std::string("cavedig stand: none in sight within 30 m");
+        }
+        if (lookOnly) return std::string("cavedig: looking at it");
         const int n = a.empty() ? 1 : std::max(1, std::atoi(a.c_str()));
-        int blows = 0, voxels = 0;
+        int blows = 0, voxels = 0, oreVox = 0, oreHits = 0, plantHits = 0;
+        uint32_t spoilBase = 0;
         double ms = 0.0;
         for (int k = 0; k < n; ++k) {
             Swing s;
             caveSwing(&s);
             if (!caveHit_.on) break;
+            oreHits += s.ore;
+            plantHits += caveHit_.plant >= 0;
+            if (fist && s.ore) continue;   // (app_capture's handAs: the bare hand takes no ore -- nothing dug)
             std::vector<uint8_t> vol;
             int vn = 0;
             Vec3 at;
             const auto t0 = std::chrono::steady_clock::now();
-            if (!caveDig(kDigRadiusVox, &vol, &vn, &at)) break;
+            uint32_t base = 0;
+            if (!caveDig(fist ? 2 : kDigRadiusVox, &vol, &vn, &at, !fist, &base)) break;
             ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             ++blows;
             for (uint8_t v : vol) voxels += v != mat::AIR;
+            oreVox += caveDigOre_;
+            spoilBase = base;
         }
-        char buf[160];
-        std::snprintf(buf, sizeof buf, "cavedig: %d blow(s), %d voxels taken, %.1f ms a blow on the main thread (the re-mesh is a worker's)", blows, voxels,
-                      blows ? ms / blows : 0.0);
+        char buf[240];
+        std::snprintf(buf, sizeof buf, "cavedig: %d blow(s)%s, %d voxels taken (%d of them ore or amethyst; %d swing(s) met ore, %d a plant), "
+                      "chunk table %u, %.1f ms a blow on the main thread", blows, fist ? " by the fist" : "", voxels, oreVox, oreHits,
+                      plantHits, unsigned(spoilBase), blows ? ms / blows : 0.0);
         std::printf("v2: %s\n", buf);
         std::fflush(stdout);
         return buf;
+    }
+    // /give <tool> (user 2026-10-27: "can you put the torch in my inventory"): a tool by its name ("torch", "stone pick",
+    // "flint and steel" ...) into the wheel and into the hand -- run.bat and developer.bat only, never the players' build
+    if (verb == "give") {
+        if (opt_.playerBuild) return std::string("give: not in this build");
+        if (arg.empty()) return std::string("give: a tool's name -- torch, stone pick, stone axe, flint and steel ...");
+        for (int i = 0; i < held_.count(); ++i)
+            if (i != featherTool_ && held_.tool(i).name && arg == held_.tool(i).name) {
+                if (!held_.tool(i).carried) held_.give(i);
+                held_.select(i);
+                return std::string("give: ") + arg + " -- in your hand";
+            }
+        return std::string("give: no tool called '") + arg + "'";
     }
     if (verb == "die") {
         vitals_.hp = 0;

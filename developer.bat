@@ -169,7 +169,7 @@ REM block, streamed -- and its data lives in the main tree's engine\assets\dem
 set "VOXELBIT_DATA=C:\voxelbit"
 REM ...and its takes and screenshots go to C:\voxelbit\recordings
 set "VOXELBIT_HOME=C:\voxelbit"
-set "WORLD=--clip-dem C:\voxelbit\engine\assets\dem\tahoe70.vbdem --no-dome --granite --forest-spawn"
+set "WORLD=--clip-dem C:\voxelbit\engine\assets\dem\tahoe80.vbdem --no-dome --granite --forest-spawn"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 set "GAMEARGS=--loading-window %WORLD% %ARGS%"
 if not "%PINES%"=="" set "GAMEARGS=--pines "%PINES%" --decor "%DECOR%" %GAMEARGS%"

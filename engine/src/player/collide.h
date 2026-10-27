@@ -406,6 +406,20 @@ inline bool solidAtWorld(const Solid &s, float wx, float wy, float wz, float vox
     return solidVoxel(s, int(floorf(px / voxel)), int(floorf((wy - s.baseY) / voxel)),
                       int(floorf(pz / voxel)));
 }
+// ...AND A SOLID THAT HAS ONLY ITS COLUMN TOPS (a mushroom's hitbox -- TreeStream::mushroomsNear, a cave's Shroom):
+// solid from its base to its column's top. What the walk stands on, a loose body lands on (user 2026-10-27: "the chunks
+// are falling through on the mushrooms ... this needs to be fixed across the entire game and also on any future
+// implementations" -- World::buildWindow asks this of every solid it is handed, voxels or columns)
+inline bool solidAtWorldAny(const Solid &s, float wx, float wy, float wz, float voxel) {
+    if (s.vol) return solidAtWorld(s, wx, wy, wz, voxel);
+    if (!s.col || wy < s.baseY) return false;
+    float px = 0.0f, pz = 0.0f;
+    solidModelSpace(s, wx, wz, &px, &pz);
+    const int mx = int(floorf(px / voxel)), mz = int(floorf(pz / voxel));
+    if (mx < 0 || mz < 0 || mx >= int(s.msx) || mz >= int(s.msz)) return false;
+    const int16_t h = s.col[size_t(mx) + size_t(mz) * size_t(s.msx)];
+    return h > 0 && wy < s.baseY + float(h) * voxel;
+}
 
 // Does an upright box -- half-width w about (x, z), from feetY to headY --
 // contain any solid voxel of this model?
@@ -732,6 +746,27 @@ inline bool solidColumnTopBelow(const Solid &s, float wx, float wz, float ceilY,
         if (const uint8_t v = s.vol[col + size_t(y) * stride]; v && !(leaf && leaf[v])) {
             // The TOP of that voxel -- a body stands on the surface, not in it.
             *outY = s.baseY + float(y + 1) * voxel;
+            return true;
+        }
+    return false;
+}
+
+// ...AND THE ROCK OVERHEAD (user 2026-10-27: "when I jump on a mushroom, I can clip through the cieling and walls" -- a
+// cave's): the BOTTOM of the lowest solid voxel whose bottom lies in (fromY, toY] in this column -- what a head rising
+// from fromY to toY meets first. False: nothing in the way.
+inline bool solidCeilingAbove(const Solid &s, float wx, float wz, float fromY, float toY, float voxel, float *outY) {
+    if (!s.vol || toY <= fromY) return false;
+    float px = 0.0f, pz = 0.0f;
+    solidModelSpace(s, wx, wz, &px, &pz);
+    const int mx = int(floorf(px / voxel));
+    const int mz = int(floorf(pz / voxel));
+    if (mx < 0 || mz < 0 || mx >= int(s.msx) || mz >= int(s.msz)) return false;
+    const int y0 = maxi(0, int(floorf((fromY - s.baseY) / voxel)) + 1), y1 = mini(int(s.vsy) - 1, int(floorf((toY - s.baseY) / voxel)));
+    const size_t stride = size_t(s.msx) * size_t(s.msz);
+    const size_t col = size_t(mx) + size_t(mz) * size_t(s.msx);
+    for (int y = y0; y <= y1; ++y)
+        if (s.vol[col + size_t(y) * stride]) {
+            *outY = s.baseY + float(y) * voxel;   // (its BOTTOM: the head stops under it)
             return true;
         }
     return false;

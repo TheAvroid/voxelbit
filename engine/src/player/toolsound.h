@@ -43,13 +43,14 @@
 // ---------------------------------------------------------------------------
 // WHAT DID NOT COME ACROSS, AND WHY
 //
-// THE LEAF TAKE. sound/impact_sounds/leaf/00.mp4 is the third family and it has
+// THE LEAF TAKE. sound/impact_sounds/leaf/00.mp4 is the third family and it had
 // no trigger here. In that engine a swing carves voxels and can therefore land
 // on a fern frond or a canopy leaf; in v2 a tree is one collider the width of
 // its trunk (scene/collide.h) and the swing's whole vocabulary is ground, trunk
-// and rock. There is nothing that could report foliage, so wiring the file
-// would mean inventing a hit that cannot happen. It is one `load` and one arm
-// on the chain in `blow` the day a foliage probe exists.
+// and rock. There was nothing that could report foliage -- until the caves'
+// plants (user 2026-10-27: "when hitting the vines, it plays the rock sounds.
+// play a foilage sound instead"): ForestApp::caveSwing marks a vine, fern,
+// mushroom, blossom or web Swing::foliage, and `blow` plays this for any tool.
 //
 // THE BOUNCE DUCK. That engine plays the material take at BLOCK_DUCK when the
 // RIGHT tool fails to bite -- out of reach, or the carve sphere caught nothing.
@@ -93,6 +94,7 @@ namespace v2 {
 inline constexpr float kSfxWoodBase = 0.5888f;    // impact_sounds/wood/0N.mp4
 inline constexpr float kSfxRockBase = 0.3674f;    // impact_sounds/rock/0N.mp4, trimmed
 inline constexpr float kSfxBlockBase = 0.0902f;   // block.mp4
+inline constexpr float kSfxLeafBase = 0.5888f;    // impact_sounds/leaf/00.mp4 -- the wood's level (see THE LEAF TAKE)
 // impact_sounds/soil/0N.mp4 -- THE SHOVEL IN DIRT (user 2026-09-24: "take the
 // 2026-09-24 09-46-50 located in videos and make those shovel sounds the
 // shovel sound when digging in the dirt ... isolate each sound bite").
@@ -209,7 +211,7 @@ inline constexpr int kSfxGunVoices = 4;
 // print it beside what the swing hit: "trunk" and "wood" on one line is the
 // whole rule, visible, and the one way to check a tool is wired to the right
 // material without standing in the wood listening.
-enum class Blow { Silent, Wood, Rock, Knock, Soil };
+enum class Blow { Silent, Wood, Rock, Knock, Soil, Leaf };
 
 // ---------------------------------------------------------------------------
 class ToolSounds {
@@ -235,6 +237,7 @@ class ToolSounds {
             if (soil_[i] >= 0) ++loaded;
         }
         block_ = sfx_.load(dir + "/block.mp4", kSfxBlockBase, kSfxTakeVoices);
+        leaf_ = sfx_.load(dir + "/impact_sounds/leaf/00.mp4", kSfxLeafBase, kSfxTakeVoices, /*optional=*/true);
         stretch_ = sfx_.load(dir + "/bow/stretch.mp4", kSfxStretchBase, 1);
         swish_ = sfx_.load(dir + "/bow/swish.mp4", kSfxSwishBase, 1);
         impact_ = sfx_.load(dir + "/bow/impact.mp4", kSfxImpactBase, kSfxImpactVoices);
@@ -324,6 +327,11 @@ class ToolSounds {
 
     Blow blow(Takes takes, const Swing &s) {
         if (!s.hit) return Blow::Silent;  // a whiff is silent over there too
+        // A PLANT, WHATEVER TOOL (a cave's vine, fern, mushroom, blossom or web -- see THE LEAF TAKE)
+        if (s.foliage) {
+            sfx_.play(leaf_);
+            return Blow::Leaf;
+        }
         // A mushroom cap is one of the materials that engine never recorded,
         // and softness is the audio's own question -- see toolTakes, which
         // deliberately does not ask it.
@@ -489,6 +497,7 @@ class ToolSounds {
     int rock_[kSfxTakes] = {-1, -1, -1, -1, -1};
     int soil_[kSfxSoilTakes] = {-1, -1, -1, -1, -1};
     int block_ = -1, stretch_ = -1, swish_ = -1, impact_ = -1, reload_ = -1, pickUp_ = -1;
+    int leaf_ = -1;   // impact_sounds/leaf/00.mp4 (a plant's blow)
     int eat_ = -1, bullet_ = -1, discovery_ = -1, uiHover_ = -1, menuOpen_ = -1, death_ = -1;
     int lifeHit_ = -1, lifeKill_ = -1, playerHurt_ = -1;
     // Seeded apart, or the two sets would walk the same permutation and a

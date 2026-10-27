@@ -1754,6 +1754,8 @@ void ForestApp::setCraftOpen(bool on) {
 // pieces is the animation; every other piece stands in each frame. One box round all of them, so the frames line up.
 // Its ORANGE is the sparks' own voxel -- a forced colour (World::forceModelColour), off the list again once the
 // frames are in so no later model of the same colour catches it.
+static VoxModel gTorchShowVox;   // the torch's first frame, for the inventory's showcase (craftShowVox)
+
 void ForestApp::loadTorch() {
     torchModels_.clear();
     std::vector<uint8_t> raw;
@@ -1813,6 +1815,7 @@ void ForestApp::loadTorch() {
     // (Held::addLoopFrames, as the carried campfire's) and lit (publishHeldCampfireLight). Stowed with the rest; the opening
     // kit hands it over (giveRodKit). The pose is the left hand's, mirrored -- upright, the flame up
     if (!held.empty()) {
+        gTorchShowVox = held[0];
         const int t = held_.count();
         if (held_.addVox(world_, "torch", held[0], "torch (technology/torch.vox)",
                          HeldPose{8.0f, -2.0f, 8.73f, 0.12f, -1.42f, 0.0f, 1.0f}, Takes::Nothing)) {
@@ -4095,6 +4098,9 @@ static const Craftable kCraftables[] = {
     // THE FLINT AND STEEL (user 2026-10-26: "place it in the players inventory and let me select it to put in my hand") --
     // carried, not made; the right button strikes it (flintFrames_)
     {"flint and steel", "flint & steel", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},   // (13 glyphs: over two slots, holoSetWord2)
+    // THE TORCH (user 2026-10-27: "the torch is still not in the inventory" -- "put it on the same line as the seeds"):
+    // carried, not made, but on the food-and-fire row (row 1, craftGroup), after the campfire
+    {"torch", "torch", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},
 };
 static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
 
@@ -4117,6 +4123,11 @@ static bool craftShowVox(const Craftable &c, const std::string &path, VoxModel *
         return true;
     }
     if (std::string(c.tool) == "campfire") return campfireVox(vm);   // (its log base and the first flame, not all ten frames)
+    if (n == "torch") {   // (loadTorch's first frame -- the hand's torch is built from torch.vox's pieces, not a path)
+        if (gTorchShowVox.m.empty()) return false;
+        *vm = gTorchShowVox;
+        return true;
+    }
     // the flint and steel at rest: its strike's first frame, the file's own way up (user 2026-10-26: "the flint and steel
     // is upside down in the inventory" -- the hand's frames are turned, see flintSteelFrames) and cut to ITS voxels -- the
     // frames' box holds the spark's whole flight, and the showcase spun and flew it round that box's middle, off to one
@@ -4178,8 +4189,9 @@ void ForestApp::loadCraftItems() {
         VoxModel vm;
         std::string err;
         if (!craftShowVox(kCraftables[c], held_.tool(s.tool).path, &vm, &err)) continue;
-        const size_t forcedWas = std::string(kCraftables[c].tool) == "campfire" ? campfireFlameIsSpark(world_, vm)
-                                                                                 : world_.forcedColour_.size();
+        const std::string ct(kCraftables[c].tool);
+        const size_t forcedWas = ct == "campfire" || ct == "torch" ? campfireFlameIsSpark(world_, vm)   // (the flame lit)
+                                                                   : world_.forcedColour_.size();
         s.model = world_.addFlyerModel(vm, std::string("craft ") + kCraftables[c].tool, &s.sx, &s.sy, &s.sz, false, 0);
         world_.forcedColour_.resize(forcedWas);
         n += s.model >= 0;
@@ -4288,7 +4300,7 @@ static int gCraftRow[kCraftableN];
 static bool gInvMode = false;
 static int craftGroup(int c) {
     const Craftable &k = kCraftables[c];
-    return k.invOnly ? 3 : k.row == 0 ? 0 : k.row < 0 ? 1 : 2;
+    return k.invOnly && k.row == 0 ? 3 : k.row == 0 ? 0 : k.row < 0 ? 1 : 2;   // (an invOnly on a row of its own: that row's group -- the torch)
 }
 template <class Has>
 static void packRows(Has has, int *rowOf) {

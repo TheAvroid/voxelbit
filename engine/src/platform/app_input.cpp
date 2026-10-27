@@ -834,11 +834,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // for exactly that long; CTRL+Z takes the newest one away, any time.
     // ...RUN.BAT'S ONLY since the terrain rip (user 2026-10-21: "bring the blue cottage back to the b keybind only on
     // run.bat"): the cottage loads on --build-mode, which only run.bat passes -- see ForestApp::loadBuildHouse.
-    if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
-        if (houseModel_ < 0) {
-            std::printf("build: no cottage loaded -- [B] is run.bat's (--build-mode)\n");
-            return true;
-        }
+    // ...AND [B] LEFT UNBOUND since 2026-10-27 (user: "remove the cottage from the b keybind"): with no cottage loaded
+    // (loadBuildHouse, V2_BUILD_COTTAGE) the key falls through -- nothing happens and nothing is printed
+    if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild &&
+        houseModel_ >= 0) {
         buildMode_ = !buildMode_;
         if (buildMode_) buildLiftVox_ = 0;   // each house starts on its ground
         std::printf("build: %s\n", buildMode_ ? "hologram up -- enter to place, b to cancel" : "cancelled");

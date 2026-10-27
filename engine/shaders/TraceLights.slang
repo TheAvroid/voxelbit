@@ -26,73 +26,24 @@
 // the thing it stands for, so it is clamped there rather than allowed to
 // produce one white pixel if the player ever flies into it.
 // ---------------------------------------------------------------------------
-void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDiff,
-                     out float3 sumSpec)
+// ONE LIGHT'S SHARE AT THIS POINT, ADDED: its BRDF, its falloff and its one shadow ray (sampleBulbSplit below chooses
+// which -- the body of what was sampleBulbSplit's second half)
+// A LIGHT'S COLOUR (user 2026-10-27: "Im not 100 percent sure that the purple crystals are emmitting any light like the
+// berries are off the vines"): a slot's w is its gain + 100 x its TINT (ForestApp::publishCaveLights) -- 0 the list's
+// own bulbRadiance (a fire, a cap, a berry), 1 the amethyst's violet at the same brightness
+float bulbGainOf(float w) { return w - 100.0f * floor(w / 100.0f); }
+float3 bulbTintOf(float w)
 {
-    sumDiff = float3(0.0f);
-    sumSpec = float3(0.0f);
-    // -- THE LIST IS THE SWITCH NOW, NOT THE MATERIAL --------------------
-    //
-    // (user 2026-09-17: "can you make the spark voxel emit volumetric light
-    //  like the lightbulbs?")
-    //
-    // This used to return unless bulbMtl named a material, which was right
-    // while every point light in the game was a pendant with glass on it. A
-    // SPARK HAS NO SUCH MATERIAL -- it is an emitter (see V6Params::emitters)
-    // and it lives in the wood, where bulbMtl is deliberately kNoBulb so a
-    // level's id cannot light a pine. Gated on the material, a spark could
-    // never light anything anywhere it actually exists.
-    //
-    // So the LIST decides: a filled slot is a light, whatever drew it.
-    if (isBlack(gParams.bulbRadiance))
-        return;
-    if (gParams.bulbMtl == kNoBulb && gParams.bulbs[0].w < 0.0f)
-        return;
+    if (w < 100.0f)
+        return gParams.bulbRadiance;
+    static const float3 kLuma = float3(0.2126f, 0.7152f, 0.0722f);
+    static const float3 kViolet = float3(0.62f, 0.36f, 1.0f);
+    return kViolet * (dot(gParams.bulbRadiance, kLuma) / dot(kViolet, kLuma));
+}
 
-    // WHICH LAMP LIGHTS THIS POINT: the nearest one to the SHADING POINT, and
-    // not to the camera -- see kBulbSlots, where the difference is the whole
-    // bug this array exists to fix. The loop only CHOOSES; there is still
-    // exactly one shadow ray below, and a place with no array set falls back to
-    // the single bulbPos the pause room used.
-    float3 bulbAt = gParams.bulbPos;
-    // ...AND HOW BRIGHT THAT ONE IS. w is a per-light gain now (see
-    // V6Params::bulbs): 1 for a lamp, a fraction for an ember. Carried out of
-    // the loop with the position, or the nearest light would be chosen from
-    // the list and then lit at the lamp's intensity.
-    float bulbGain = 1.0f;
-    {
-        float best = 1e30f;
-        // THE LIST IS IN ORDER OF DISTANCE FROM bulbs[0] (Tracer::render: the one nearest the eye), so a bulb dc from it
-        // is at least dc - dp from this point (dp: the point from it) -- and every one after it further still: once that
-        // bound, over the largest gain any bulb has, cannot beat the best, none after it can (user 2026-10-26: a cave's
-        // 97 lights, each scanned at every point on the screen, were ~5 ms of the frame at its mouth)
-        static const float kBulbGainMax = 2.0f;   // (the cave's 1.25, a fire's 1.0 -- raise with any gain over it)
-        const float3 bulbRef = gParams.bulbs[0].xyz;
-        const float dpRef = length(h.p - bulbRef);
-        for (int bi = 0; bi < kBulbSlots; ++bi)
-        {
-            if (gParams.bulbs[bi].w < 0.0f)
-                break;   // filled from 0 up; the first empty slot ends the list
-            {
-                const float dc = length(gParams.bulbs[bi].xyz - bulbRef);
-                if (dc > dpRef && (dc - dpRef) * (dc - dpRef) >= best * kBulbGainMax)
-                    break;
-            }
-            const float3 dq = gParams.bulbs[bi].xyz - h.p;
-            // WEIGHTED BY THE GAIN, so a dim ember three metres away does not
-            // outvote the lamp overhead simply by being closer. This is the
-            // one shadow ray in the frame; it should be spent on whichever
-            // light actually delivers the most here.
-            const float qd = dot(dq, dq) / max(gParams.bulbs[bi].w, 1e-4f);
-            if (qd < best)
-            {
-                best = qd;
-                bulbAt = gParams.bulbs[bi].xyz;
-                bulbGain = gParams.bulbs[bi].w;
-            }
-        }
-    }
-
+void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 bulbE, inout float3 sumDiff,
+                inout float3 sumSpec)
+{
     const float3 toL = bulbAt - h.p;
     const float d2 = dot(toL, toL);
     if (d2 < 1e-8f)
@@ -141,9 +92,105 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDif
         return;
 
     const float r = gParams.bulbRadius;
-    const float3 E = gParams.bulbRadiance * bulbGain * (abs(wi.z) / max(d2, r * r));
-    sumDiff = fD * E;
-    sumSpec = fS * E;
+    const float3 E = bulbE * (abs(wi.z) / max(d2, r * r));
+    sumDiff += fD * E;
+    sumSpec += fS * E;
+}
+
+void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDiff,
+                     out float3 sumSpec)
+{
+    sumDiff = float3(0.0f);
+    sumSpec = float3(0.0f);
+    // -- THE LIST IS THE SWITCH NOW, NOT THE MATERIAL --------------------
+    //
+    // (user 2026-09-17: "can you make the spark voxel emit volumetric light
+    //  like the lightbulbs?")
+    //
+    // This used to return unless bulbMtl named a material, which was right
+    // while every point light in the game was a pendant with glass on it. A
+    // SPARK HAS NO SUCH MATERIAL -- it is an emitter (see V6Params::emitters)
+    // and it lives in the wood, where bulbMtl is deliberately kNoBulb so a
+    // level's id cannot light a pine. Gated on the material, a spark could
+    // never light anything anywhere it actually exists.
+    //
+    // So the LIST decides: a filled slot is a light, whatever drew it.
+    if (isBlack(gParams.bulbRadiance))
+        return;
+    if (gParams.bulbMtl == kNoBulb && gParams.bulbs[0].w < 0.0f)
+        return;
+
+    // WHICH LAMP LIGHTS THIS POINT: the nearest one to the SHADING POINT, and
+    // not to the camera -- see kBulbSlots, where the difference is the whole
+    // bug this array exists to fix. The loop only CHOOSES; there is still
+    // exactly one shadow ray below, and a place with no array set falls back to
+    // the single bulbPos the pause room used.
+    // ...AND THE EMBERS APART FROM THE LAMPS (user 2026-10-27, a pick on a cave wall: "the spark voxels are creating these
+    // circular shadows" -- then "they should still emmit light like they usually do"). One light a point, chosen from
+    // all of them, let a spark against the rock it struck outbid the cave's own bulb for every point within a metre: a
+    // dark disc lit by an ember at grazing angles, its edge where the bulb won again. Now the best LAMP (w >= 0.5: a
+    // pendant, a campfire, a cave's light) and the best EMBER (w < 0.5: a spark, a round, a firefly) each light it, one
+    // shadow ray each, ADDED -- a spark is a warm flash over the wall's own light, never a hole in it. An ember further
+    // than kEmberReachM lights nothing worth a ray (0.2 / 9 at 3 m), which keeps the scan's early stop below.
+    float3 lampAt = gParams.bulbPos;
+    float lampGain = 1.0f;
+    float lampW = 1.0f;   // (its slot's w as sent: the tint with it -- bulbTintOf)
+    bool haveLamp = false;
+    float3 emberAt = float3(0.0f);
+    float emberGain = 0.0f;
+    {
+        static const float kEmberReachM = 3.0f;
+        float bestLamp = 1e30f;
+        float bestEmber = kEmberReachM * kEmberReachM;   // (d^2 itself: compared before the gain, below)
+        // THE LIST IS IN ORDER OF DISTANCE FROM bulbs[0] (Tracer::render: the one nearest the eye), so a bulb dc from it
+        // is at least dc - dp from this point (dp: the point from it) -- and every one after it further still: once that
+        // bound, over the largest gain any bulb has, cannot beat the best lamp, nor reach an ember, none after it can
+        // (user 2026-10-26: a cave's 97 lights, each scanned at every point on the screen, were ~5 ms of the frame)
+        static const float kBulbGainMax = 2.0f;   // (the cave's 1.25, a fire's 1.0 -- raise with any gain over it)
+        const float3 bulbRef = gParams.bulbs[0].xyz;
+        const float dpRef = length(h.p - bulbRef);
+        for (int bi = 0; bi < kBulbSlots; ++bi)
+        {
+            if (gParams.bulbs[bi].w < 0.0f)
+                break;   // filled from 0 up; the first empty slot ends the list
+            {
+                const float dc = length(gParams.bulbs[bi].xyz - bulbRef);
+                const float lo2 = (dc - dpRef) * (dc - dpRef);
+                if (dc > dpRef && lo2 >= bestLamp * kBulbGainMax && lo2 >= kEmberReachM * kEmberReachM)
+                    break;
+            }
+            const float3 dq = gParams.bulbs[bi].xyz - h.p;
+            const float d2q = dot(dq, dq);
+            const float wSent = gParams.bulbs[bi].w;
+            const float w = bulbGainOf(wSent);
+            if (w < 0.5f)
+            {   // an ember: the nearest within reach
+                if (d2q < bestEmber)
+                {
+                    bestEmber = d2q;
+                    emberAt = gParams.bulbs[bi].xyz;
+                    emberGain = w;
+                }
+                continue;
+            }
+            // WEIGHTED BY THE GAIN, so a dim lamp three metres away does not
+            // outvote the lamp overhead simply by being closer.
+            const float qd = d2q / max(w, 1e-4f);
+            if (qd < bestLamp)
+            {
+                bestLamp = qd;
+                lampAt = gParams.bulbs[bi].xyz;
+                lampGain = w;
+                lampW = wSent;
+                haveLamp = true;
+            }
+        }
+    }
+    // (no lamp in the list: the single bulbPos, where a level hangs one -- the pause room's)
+    if (haveLamp || gParams.bulbMtl != kNoBulb)
+        addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * lampGain, sumDiff, sumSpec);
+    if (emberGain > 0.0f)
+        addOneBulb(h, fr, wo, inWater, emberAt, gParams.bulbRadiance * emberGain, sumDiff, sumSpec);
 }
 
 float3 sampleBulb(Hit h, Frame fr, float3 wo, bool inWater)

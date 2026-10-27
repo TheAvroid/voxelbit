@@ -62,6 +62,8 @@
 
 namespace v2 {
 
+struct Solid;   // (player/collide.h -- VoxelTerrain::bodyFloorSolids hands them by pointer)
+
 // THE COVER CACHE'S CODE KEY, set by the app before the terrain loads -- a hash
 // of the cover's source (core/srcstamp.h) when it can vouch that the running
 // exe was built from it, empty otherwise, and then loadCover falls back to the
@@ -4376,6 +4378,16 @@ struct RegionHit {
     // themselves, voxel for voxel, in its window (World::streamSolidsNear), and their tops as ground were a second,
     // coarse floor that lifted every chip on a rock off the stone. Unset: groundTopVox. See World::bodyGroundTopVox.
     std::function<int(int, int)> bodyGroundTopVox;
+    // ...AND IN A CAVE, WHICH ONE HEIGHT A COLUMN CANNOT SAY (user 2026-10-27: "when hitting rock in the caves, the chunks
+    // are falling through ... the chunk should stay in place like it does in the rest of the game"): column (i, j) asked
+    // from height yVox -- the top of the cave's rock under it if yVox is in the cave's air, the top of the rock it is in if
+    // it is in the rock (a wall); INT_MIN where no cave is (the column's ground answers). World::bodyTerrainTopAt
+    std::function<int(int, int, int)> bodyCaveTopVox;
+    // ...AND EVERYTHING ELSE THE WALK STANDS ON (user 2026-10-27: "the chunks are falling through on the mushrooms ... this
+    // needs to be fixed across the entire game and also on any future implementations"): the app's standable solids near
+    // a LOCAL point (the woods' mushrooms, a cave's), handed to every loose body's window (World::buildWindow) as the
+    // walk is handed them. A new kind of floor joins this one list -- ForestApp::bodyFloorSolids -- and chunks land on it
+    std::function<void(const Vec3 &, float, std::vector<Solid> *)> bodyFloorSolids;
     // ...and whether a boulder stands on LOCAL column (i, j) -- a body's window lays its floor there column by column
     // (World::buildSolidWindow). Cheap: a grid lookup (TreeStream::rockBaseVox).
     std::function<bool(int, int)> underBoulder;

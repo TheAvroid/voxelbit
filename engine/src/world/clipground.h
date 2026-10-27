@@ -132,6 +132,8 @@ struct ClipGround {
     bool showStrands = true, showWater = true;
     void repaintAll() { refreshMask_ = (1u << kLevels) - 1u; }
     uint32_t refreshMask_ = 0;
+    // A CAVE'S DUG MOUTH, as WORLD columns [x0, x1) x [z0, z1) (carveColumns): read at the coarse levels too (texelAt)
+    int64_t caveDugRect_[4] = {0, 0, 0, 0};
     bool refreshInit_ = false;
     static bool bouldersOn() { return !(std::getenv("V2_BOULDERS") && std::atoi(std::getenv("V2_BOULDERS")) == 0); }
     static constexpr int kCanopyLevel = 3;   // 80 cm columns and out (the trees are drawn to ~1.6 km)

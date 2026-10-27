@@ -371,6 +371,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (traced >= 2 && !bootShown_) {
             const double now = nowSeconds();
             if (bootHoldT0_ < 0.0) bootHoldT0_ = now;
+            // THE LAST KEY TYPED ANYWHERE WHILE IT LOADS -- the "busy elsewhere" test below. The KEYBOARD only
+            // (user 2026-10-27: the buy panel came up with the game behind and the fps low until a click):
+            // GetLastInputInfo counts the mouse too, and a new player wiggling it over the loading screen was
+            // "busy", so the window was never put in front. (VK 0x08 up: the mouse buttons are 0x01-0x06.)
+            static double lastKeyAt = -1.0e9;   // (a static, not a member: blink reloads this function while the game runs)
+            for (int vk = 0x08; vk <= 0xFE; ++vk)
+                if (::GetAsyncKeyState(vk) & 0x8000) {
+                    lastKeyAt = now;
+                    break;
+                }
             bool go = true;
             if (v2::Splash::get().active()) {
                 // NO CHUNK RING SINCE THE TERRAIN WENT (2026-10-09): ringMissingAt
@@ -442,8 +452,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         // (fgKeysHeldUntil_, the key handler).
                         if (::GetForegroundWindow() != gw) {
                             HWND fg = ::GetForegroundWindow();
-                            LASTINPUTINFO li = {sizeof(li)};
-                            const bool busyElsewhere = fg && ::GetLastInputInfo(&li) && ::GetTickCount() - li.dwTime < 5000;
+                            const bool busyElsewhere = fg && nowSeconds() - lastKeyAt < 5.0;   // (keys, not the mouse)
                             if (!busyElsewhere) {
                                 const DWORD me = ::GetCurrentThreadId(), fgThread = fg ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
                                 const bool joined = fgThread && fgThread != me && ::AttachThreadInput(me, fgThread, TRUE);
@@ -451,6 +460,28 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                 ::SetForegroundWindow(gw);
                                 ::SetActiveWindow(gw);
                                 if (joined) ::AttachThreadInput(me, fgThread, FALSE);
+                                // ...AND IF WINDOWS STILL SAID NO, AN ALT TAP FIRST (user 2026-10-27: "could you just
+                                // automatically load the players cursor into the game upon launch?"): the foreground lock
+                                // gives way to the process that made the last input, and the tap makes it ours. Its two
+                                // keys land inside fgKeysHeldUntil_ below, so the game acts on neither.
+                                if (::GetForegroundWindow() != gw) {
+                                    INPUT alt[2] = {};
+                                    alt[0].type = alt[1].type = INPUT_KEYBOARD;
+                                    alt[0].ki.wVk = alt[1].ki.wVk = VK_MENU;
+                                    alt[1].ki.dwFlags = KEYEVENTF_KEYUP;
+                                    ::SendInput(2, alt, sizeof(INPUT));
+                                    ::SetForegroundWindow(gw);
+                                }
+                                // ...THE CURSOR ONTO IT, mid-window (the buy panel's middle), as the player's click would
+                                // have left it -- the panel keeps the pointer free; an unlocked game takes it below
+                                if (::GetForegroundWindow() == gw) {
+                                    RECT rc;
+                                    if (::GetClientRect(gw, &rc)) {
+                                        POINT mid = {(rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2};
+                                        ::ClientToScreen(gw, &mid);
+                                        ::SetCursorPos(mid.x, mid.y);
+                                    }
+                                }
                                 fgKeysHeldUntil_ = nowSeconds() + 1.0;
                             }
                             std::printf("fg: the window %s in front after the load%s\n",
@@ -838,9 +869,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     if (!spawnSettled_ && !world_.staged() && !world_.levelOn() &&
         world_.chunkAt(player_.pos)) {
         spawnSettled_ = true;
-        nudgeOutOfSolids();
-        player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
-        pos_ = player_.eyePosition();
+        // (not in a cave -- caveResume put the feet on its floor, and the ground's top here is the hillside over it)
+        if (!caveInside_) {
+            nudgeOutOfSolids();
+            player_.placeOnGround(walkWorld(), opt_.camX, opt_.camZ);
+            pos_ = player_.eyePosition();
+        }
         // ...AND --room OPENS HERE, on the first frame there is a settled
         // eye to hang it in front of. See the note over prewarmRoom.
         if (opt_.roomAtStart) setRoomOpen(true);

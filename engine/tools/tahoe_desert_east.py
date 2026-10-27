@@ -371,6 +371,8 @@ def read_rocks(path):
 # in order and their offsets moved), and a tile wholly past the ecotone's held edges (ECO_WEST_M, ECO_EAST_M) skips the
 # per-cell question: all forest is left as it is, all desert takes Organ Pipe's whole.
 ROCK_JOBS = max(1, min(24, (os.cpu_count() or 4) - 2))
+# (VB_ROCK_JOBS: fewer -- 24 workers ran a 32 GB PC out of memory beside an open game, 10-27)
+ROCK_JOBS = int(os.environ.get('VB_ROCK_JOBS', ROCK_JOBS))
 _W = {}   # a worker's own: the ecotone grid (memory-mapped), the crest line, the two rasters
 
 

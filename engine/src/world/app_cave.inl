@@ -13,6 +13,7 @@
         std::vector<int16_t> colTop;
         std::vector<int> surf;                        // each column's own ground top before the cave (INT_MIN: not its)
         std::vector<std::array<double, 3>> lights;    // world x, voxels above the datum, world z
+        std::vector<uint8_t> lightTint;               // ...each one's colour: 0 the ember's (caps, berries), 1 the amethyst's
         double mouthX = 0.0, mouthZ = 0.0;            // world m, and the way in
         float inX = 0.0f, inZ = 0.0f;
         int mouthTopVox = 0;                          // the mouth's ground before the cave took it, voxels above the datum
@@ -24,6 +25,7 @@
         float portalY = 0.0f;
         Vec3 portalA{0.0f, 0.0f, 0.0f}, portalB{0.0f, 0.0f, 0.0f};
         std::vector<std::array<int, 3>> roosts, runs; // its life's places, model voxels (cave::Out)
+        std::vector<std::array<int, 7>> deposits;     // its ore and amethyst (cave::Out): /tp cave coal | iron | amethyst
         // ITS VOXELS, KEPT -- THE TOOLS DIG THEM (user 2026-10-26: "I cant use any of the stone tools on the cave walls"):
         // the model (x + z*sx + y*sx*sz, palette entries of `pal`), drawn as kCaveTile x kCaveTile-column TILES, each its
         // own flyer model in its own slot so a blow re-meshes only what it touched; and what may be dug -- a dug column
@@ -41,6 +43,11 @@
         };
         int tilesX = 0, tilesZ = 0;
         std::vector<Tile> tiles;
+        // WHAT LIES ROUND IT, per column (caveTileInput -- a face toward any of it is never seen): 0 a column off the cave
+        // (the ground to gTop), 1 a roof column (the hill over colHi, the ground under colLo), 2 a dug one (the ground under
+        // colLo, the sky over colHi) -- model voxels
+        std::vector<uint8_t> colKind;
+        std::vector<int16_t> colLo, colHi, gTop;
         std::vector<std::array<int, 3>> drips;        // ...and where water drips from its ceiling
         struct Shroom {                               // a mushroom's hitbox (cave::Out::Shroom): model voxels
             int x0 = 0, z0 = 0, w = 0, d = 0, y0 = 0, h = 0;
@@ -55,14 +62,56 @@
             double cx = 0.0, cz = 0.0, px = 0.0, pz = 0.0;
             float cy = 0.0f, py = 0.0f;
             float swingRad = 0.0f, phase = 0.0f;
+            // ITS VOXELS, for the tools (user 2026-10-27: "let the player take chunks out of the vines or anything else in
+            // the caves"): its box in the cave's model voxels (corner, width x depth x height), the voxels in MagicaVoxel's
+            // order (x + z*bw + y*bw*bd, the cave's palette entries), its entry -> id table; gone once cut to nothing
+            int bx0 = 0, by0 = 0, bz0 = 0, bw = 0, bd = 0, bh = 0;
+            std::vector<uint8_t> m, ids;
+            bool gone = false;
         };
         std::vector<Plant> plants;
+        // ITS SPIDER WEBS' FRAMES (the trees' orb, hung out from a wall -- cavegen's webCell): the plant, the orb's u (out
+        // from the rock) as a model axis (ux, uz: one of them +-1), and its cell (u 0, v 0) in model voxels -- what the
+        // pines' spider walk needs to stand one on it (ForestApp::tickSpiders, a TreeStream::Web made of it)
+        struct WebAt {
+            int plant = -1, ux = 0, uz = 0, x = 0, y = 0, z = 0;
+        };
+        std::vector<WebAt> webAt;
+        std::unordered_map<uint64_t, int> plantAt;   // a plant's voxel (model x | y << 20 | z << 40) -> its index in plants
+        static uint64_t plantKey(int x, int y, int z) { return uint64_t(uint32_t(x)) | uint64_t(uint32_t(y)) << 20 | uint64_t(uint32_t(z)) << 40; }
+        // MOVE-ONLY: the tiles' futures can't be copied, and plantAt's move isn't noexcept, so without this caves_ grows
+        // by COPYING (move_if_noexcept) and the build fails
+        CaveLive() = default;
+        CaveLive(CaveLive &&) = default;
+        CaveLive &operator=(CaveLive &&) = default;
+        CaveLive(const CaveLive &) = delete;
+        CaveLive &operator=(const CaveLive &) = delete;
     };
     std::vector<CaveLive> caves_;
     double caveOriginX_ = 1e30, caveOriginZ_ = 1e30;   // the clip origin the slots were last published under
     float caveGlowWas_ = -1.0f;   // the lamps' air glow (RenderSettings::sparkGlow) put by while the eye is in a cave (-1: not)
     bool caveInside_ = false;     // the player is in a cave: under its ground's own top (caveInsideNow, each frame)
+    uint8_t caveAmethystMtl_ = 0; // the amethyst tips' own glowing material (loadCaves; 0: none -- they stay plain)
     bool caveInsideNow() const;
+    // A LAUNCH THAT LEFT OFF IN A CAVE (user 2026-10-27: "when I spawn back in from being in the cave, Its not putting me
+    // back into the cave"): the walker is placed before the caves load, on the ground's top -- the hillside over it. After
+    // loadCaves this puts him back at the saved height when that is under a cave column's own top. True if it did.
+    bool caveResume();
+    // A LOOSE BODY'S FLOOR IN A CAVE (VoxelTerrain::bodyCaveTopVox): LOCAL column (i, j) asked from World voxel height
+    // yVox -- the top of the walk's rock under it, or of the rock it is in; INT_MIN off the caves
+    int caveBodyTopVox(int i, int j, int yVox) const;
+    // NEVER IN THE ROCK (user 2026-10-27: "I also still can clip through the caves walls and cieling. really prevent this
+    // from happening"): after every step, a body overlapping a cave's walk voxels is moved to the nearest place within
+    // a metre where it overlaps none -- or, with none, back to where it last stood clear. Its fall is stopped.
+    void caveKeepOut();
+    // EVERY FLOOR THE WALK HAS THAT THE WORLD DOES NOT KNOW (VoxelTerrain::bodyFloorSolids): the woods' mushrooms
+    // (TreeStream::mushroomsNear) and a cave's, near the LOCAL point -- a loose body's window lands on them as you do.
+    // A new standable thing the app adds to the walk is added HERE too (user 2026-10-27: "... and also on any future
+    // implementations")
+    void bodyFloorSolids(const Vec3 &centre, float reachM, std::vector<Solid> *out) const;
+    bool caveBodyInRock(const Vec3 &feet);   // the walls' box at those feet overlaps a cave's walk voxels
+    Vec3 caveClearPos_{0.0f, 0.0f, 0.0f};
+    bool caveClearHave_ = false;
     void loadCaves();                                   // at load (app_load.cpp), after the world's saved digs
     void tickCaves();                                   // their slots, again whenever the local origin moves
     void caveSolids(std::vector<Solid> *out, float reachM);   // within reachM of the footprint: a building collider
@@ -96,6 +145,7 @@
         float yaw = 0.0f, phase = 0.0f, pause = 0.0f;
         double tx = 0.0, tz = 0.0;   // where it is going (world metres)
         bool going = false, fleeing = false;
+        bool dead = false;   // killed (ForestApp::killLifeAt): no longer drawn or moved
     };
     // THE DRIPS (user 2026-10-26: "add water that drips from the caves cieling"): kCaveDrips drops at once, each from one
     // of the cave's drip points near you (cave::Out::drips) straight down under the one gravity to the walk's floor under
@@ -133,15 +183,33 @@
     struct CaveHit {
         bool on = false;
         int cave = -1, x = 0, y = 0, z = 0;   // the struck voxel, model voxels
+        int plant = -1;                       // ...a plant's (CaveLive::plants), not the rock's
         Vec3 point{0.0f, 0.0f, 0.0f};
     };
     CaveHit caveHit_;
     void caveSwing(Swing *s);
-    bool caveDig(int radiusVox, std::vector<uint8_t> *spoil, int *n, Vec3 *at);
+    // ore: whether the bite may take coal and iron (false for the bare hand -- "make sure that the fist cant mine ores").
+    // spoilBase: the chunk's colour table -- the hit tile's own, its voxels that tile's ids, so a chunk is the colours it
+    // was cut from ("when mining the ores with the pick, the chunks are grey instead of the ore color")
+    bool caveDig(int radiusVox, std::vector<uint8_t> *spoil, int *n, Vec3 *at, bool ore = true, uint32_t *spoilBase = nullptr);
+    int caveDigOre_ = 0;   // coal, iron and amethyst voxels the last caveDig took (/cavedig's report)
     void caveTileBuild(CaveLive &c, int ti);            // (re)make a tile's model from c.vox (the glow colours forced round it)
+    // THE CAVE'S OWN MESHER (user 2026-10-27: "pursue futher optimizations within the cave. Im experiencing hitching"): a
+    // tile meshed as a box on its own walled every side where its rock met the next tile's, and the 2 m shell's outside
+    // faced the hill -- millions of triangles no ray from the cave can reach. A tile is meshed against the cave round it
+    // and what lies past it (colKind): a face toward rock or the buried ground is left out. Its input is copied (a voxel
+    // of apron round it) so a worker can mesh while the main thread digs
+    struct CaveTileIn {
+        int w = 0, d = 0, h = 0;
+        std::vector<uint8_t> vox;   // the tile's voxels, x + z*w + y*w*d
+        std::vector<uint8_t> occ;   // (w+2) x (d+2) x (h+2) round it: 1 where a face toward it is never seen
+    };
+    CaveTileIn caveTileInput(const CaveLive &c, int x0, int y0, int z0, int w, int h, int d) const;
+    static VoxMesh meshCaveTile(const CaveTileIn &in, const std::vector<uint8_t> &ids);
     void caveTilePublish(const CaveLive &c, int ti);
     void caveTileRemesh(CaveLive &c, int ti);           // a dug tile meshed again on a worker, its box kept (no hitch)
     void pumpCaveMeshes();                              // each frame (tickCaves): the finished ones swapped in
+    void caveFloraLean(const CaveLive::Plant &pl, float t, float *ax, float *az);   // its sway now (drawn and struck alike)
     void tickCaveFlora();                               // each frame (tickCaves): the plants' sway near you
     double caveFloraOX_ = 1e30, caveFloraOZ_ = 1e30;    // the origin the far plants were last published under
     void tickCaveLife();                                // each frame (tickCaves)

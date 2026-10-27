@@ -236,6 +236,11 @@
     int worldSaveTick_ = 0;
     bool resumeFly_ = false;   // resumeLastPos: the player was flying, at resumeY_ (feet, world y)
     float resumeY_ = 0.0f;
+    bool resumeHasY_ = false;   // ...the file held the height (a walker under a cave's roof is put back there -- caveResume)
+    // ...AND THE TOOL IN HAND (user 2026-10-27: "also make sure to remember the tool in hand"): its name, the line's last
+    // field. run.bat/developer.bat's kit starts fresh (freshEachLaunch), so resumeHeldTool hands that one back and holds it
+    std::string resumeTool_;
+    void resumeHeldTool();
 
     // A spawn inside a trunk is a spawn you cannot walk out of: a tree is a
     // wall at every height, so the collision resolver has nowhere to push you.

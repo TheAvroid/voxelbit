@@ -5930,7 +5930,7 @@ class World {
     // just like the tree when it falls and breaks into chunks"): the web's voxels `vm` (.vox axes, its drawn model's
     // entries) as a FELLED body where its slot drew it -- corner (tx, tz) LOCAL, bottom baseY, quarter turn `turn` --
     // that breaks at once (Debris::breakNow) into a tree's loot pieces. False if there was no room.
-    bool shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, double nowMs);
+    bool shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, double nowMs, bool silk = false);
     // ...AND A BEEHIVE RIDES ITS FALLING TREE (user 2026-10-14: "when knocking over a tree with a beehive, the beehive
     // just floats and does not go with the tree"): the hive's voxels as a body where its slot drew it (as shatterWeb),
     // out of the solver and posed every frame with the felled body in debris slot `rideOn` (updateDebris) -- until that
@@ -9485,7 +9485,21 @@ class World {
     // ...AS A LOOSE BODY'S WINDOW LAYS IT (user 2026-10-13: "clean up the physics on the rocks"): the ground without
     // the boulders' tops the walk stands on (VoxelTerrain::bodyGroundTopVox) -- the window holds the boulders
     // themselves; their tops as a metre-deep floor box were born inside a rock's cut-off top and held it in the air
-    int bodyTerrainTopAt(int i, int j, TerrainMemo &memo) const {
+    // ...a body's floor in metres from height y: a cave's under it (bodyCaveTopVox) where there is one, else `terrainAt`'s
+    // (updateDebris' backstop -- the column's ground in a cave is the hillside over it, and lifted chips onto nothing)
+    float caveOrTerrainM(float x, float y, float z, const std::function<float(float, float)> &terrainAt) const {
+        if (terrain.bodyCaveTopVox) {
+            const int c = terrain.bodyCaveTopVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M)), int(std::floor(y / VOXEL_M)));
+            if (c != INT_MIN) return float(c + 1) * VOXEL_M;
+        }
+        return terrainAt(x, z);
+    }
+    // (yVox: the body's height, when it is known -- in a cave the floor is the one under it, VoxelTerrain::bodyCaveTopVox)
+    int bodyTerrainTopAt(int i, int j, TerrainMemo &memo, int yVox = INT_MIN) const {
+        if (yVox != INT_MIN && terrain.bodyCaveTopVox && !level_) {
+            const int c = terrain.bodyCaveTopVox(i, j, yVox);
+            if (c != INT_MIN) return c;
+        }
         return terrain.bodyGroundTopVox ? terrain.bodyGroundTopVox(i, j) : terrainTopAt(i, j, memo);
     }
 

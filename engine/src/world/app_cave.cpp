@@ -7,6 +7,7 @@
 #include "platform/app_unit.h"
 #include <map>
 #include <set>
+#include <unordered_set>
 #include <future>
 #include "world/cavegen.h"
 #include "world/plantgen.h"
@@ -68,9 +69,9 @@ void ForestApp::loadCaves() {
         const uint8_t grass[3] = {uint8_t(r * 8 / 10), uint8_t(std::min(255, g * 105 / 100)), uint8_t(b * 7 / 10)};
         for (int c = 0; c < 3; ++c) surface[p][c] = rock[c], surface[8 + p][c] = soil[c], surface[16 + p][c] = grass[c];
     }
-    // YOUR CAVE BY DEFAULT (user 2026-10-26: "can you revert changes, bring back my old cave"): the generated first cave
-    // (cave::firstShape) at its own site, the foot of a 45-50 degree face 220 m east-north-east of home 2, the way in
-    // north-east. The karst-placed SCAN (the real Elaphes, tools/cave_sites.py's .vbcaves) only with V2_CAVE_SCAN=1.
+    // YOUR CAVE'S SITE (user 2026-10-26: "can you revert changes, bring back my old cave"): the foot of a 45-50 degree face
+    // 220 m east-north-east of home 2, the way in north-east -- its shape the noise-laid one since 2026-10-27 (below). The
+    // karst-placed SCAN (the real Elaphes, tools/cave_sites.py's .vbcaves) only with V2_CAVE_SCAN=1.
     const bool useScan = std::getenv("V2_CAVE_SCAN") != nullptr;
     const std::vector<CaveSite> sites = useScan ? readCaveSites(opt_.clipDem) : std::vector<CaveSite>{};
     if (useScan && sites.empty()) {
@@ -103,7 +104,15 @@ void ForestApp::loadCaves() {
     };
     cave::Out out;
     const int mouthTop = clip_.groundTopVox(int64_t(std::floor(kCave1X / VOXEL_M)), int64_t(std::floor(kCave1Z / VOXEL_M)));
-    const cave::Shape shape = useScan ? cave::scanShape(place, site.scale) : cave::firstShape();
+    // THE NOISE-LAID CAVE BY DEFAULT (user 2026-10-27: "go with bullet point 2" -- cavegen.h's Net): the same mouth and way
+    // in, FastNoiseLite laying the passages and chambers past it; V2_CAVE_SEED=n another (13: since the cave went deeper
+    // and longer, the branchiest of 16 tried -- ~6000 m3, its far end 28 m under the mouth), V2_CAVE_FIRST=1 the hand-laid
+    // first cave as it was
+    const char *seedEnv = std::getenv("V2_CAVE_SEED");
+    const int netSeed = seedEnv ? std::atoi(seedEnv) : 13;
+    const cave::Shape shape = useScan                           ? cave::scanShape(place, site.scale)
+                              : std::getenv("V2_CAVE_FIRST") ? cave::firstShape()
+                                                             : cave::noiseShape(netSeed);
     // THE FOREST'S MUSHROOMS (user 2026-10-26: "for the mushroom use the same assets from the pine forest terrain"): four
     // ages of each of the four, on the forest's own seeds (treestream.cpp's mushModel) -- the same models you meet there
     std::vector<VoxModel> shrooms;
@@ -114,20 +123,70 @@ void ForestApp::loadCaves() {
                                                   [sp, i](plantgen::PlRng &r, bool full) { return plantgen::plShroomRaw(sp, i, r, full); });
             if (m.sx > 0) shrooms.push_back(std::move(m));
         }
-    if (!cave::build(kCave1X, kCave1Z, kCave1InX, kCave1InZ, topVox, look, surface, &out, shape, &shrooms)) {
+    // ...AND THE TREES' SPIDER WEB, hung from its walls (user 2026-10-27: "add spider webs to the caves" -> "same ones on
+    // the trees"): orbWebModel, the same 17-voxel orb
+    const VoxModel orb = orbWebModel(nullptr, nullptr, nullptr);
+    if (!cave::build(kCave1X, kCave1Z, kCave1InX, kCave1InZ, topVox, look, surface, &out, shape, &shrooms, &orb)) {
         std::printf("  caves    the first cave did not build (no ground there?)\n");
         return;
     }
     const double genMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    // THE AMETHYST'S TIPS GLOW (user 2026-10-27: "yes make the crystal tips glow" -- under the berries' amber bulbs the
+    // purple read as black): the tip colour minted its own id, kept from every other model (setNoShare), and made an
+    // emitter -- it renders violet and lights nothing, so no bulb slot and nothing to switch on or off
+    if (!caveAmethystMtl_) {
+        const uint8_t id = world_.palette.forModelColor(
+            {cave::kAmethystGlowRgb[0], cave::kAmethystGlowRgb[1], cave::kAmethystGlowRgb[2], 255}, /*conifer=*/false, /*exact=*/true);
+        if (id != mat::AIR && tracer_.addEmitter(id, Vec3(1.6f, 0.75f, 3.2f))) {
+            world_.noteHeldMtl(id);
+            world_.palette.setNoShare(id);
+            world_.uploadMaterials();
+            caveAmethystMtl_ = id;
+        } else {
+            std::printf("  caves    the amethyst's glow: %s -- its tips stay plain\n", id == mat::AIR ? "no palette room" : "no emitter slot");
+        }
+    }
+    std::printf("  caves    %zu glowing amethyst tips (material %u)\n",
+                size_t(std::count(out.model.m.begin(), out.model.m.end(), uint8_t(cave::kAmethystTip))), unsigned(caveAmethystMtl_));
+    // THE AMETHYST POLISHED (user 2026-10-27, offered see-through glass three ways -- the overlay's shook and dropped out
+    // under frame generation -- chose "Polished crystal"): the crystals' three colours minted entries of their own, kept
+    // from every other model (setNoShare) and made smooth and bright-sheened (World::setMaterialGlass: opaque, roughness
+    // 0.05, F0 0.08 -- quartz's is ~0.045, a little more so the cave's lights catch in it), sent to them while the crystals
+    // load (below). The geode's lining in the rock keeps entries of its own: the same colours, a stone's surface
+    uint8_t crystalMtl[3] = {0, 0, 0};
+    {
+        const uint8_t entries[3] = {cave::kAmethystDark, cave::kAmethyst, cave::kAmethystLight};
+        for (int k = 0; k < 3; ++k) {
+            const uint8_t id = world_.palette.forModelColor(out.model.pal[size_t(entries[k]) - 1], /*conifer=*/false, /*exact=*/true);
+            if (id == mat::AIR) continue;
+            world_.noteHeldMtl(id);
+            world_.palette.setNoShare(id);
+            world_.setMaterialGlass(id, 1.0f, 0.05f, 0.08f, 1.0f);
+            crystalMtl[k] = id;
+        }
+        std::printf("  caves    the amethyst polished: %d of 3 colours on entries of their own\n",
+                    int(crystalMtl[0] != 0) + int(crystalMtl[1] != 0) + int(crystalMtl[2] != 0));
+    }
     // ITS GLOW: the worms' green and the mushrooms' warm caps go to their emitters (the night eyes', the sparks'), off the
     // list again once the model is in -- as the torch's flame
     const size_t forcedWas = world_.forcedColour_.size();
     world_.forceModelColour(cave::kGlowWormRgb[0], cave::kGlowWormRgb[1], cave::kGlowWormRgb[2], world_.behaviourMtl(4));
     world_.forceModelColour(cave::kGlowCapRgb[0], cave::kGlowCapRgb[1], cave::kGlowCapRgb[2], world_.behaviourMtl(0));
     world_.forceModelColour(cave::kGlowBerryRgb[0], cave::kGlowBerryRgb[1], cave::kGlowBerryRgb[2], world_.behaviourMtl(0));
+    if (caveAmethystMtl_)   // (the amethyst is a piece of its own -- its tips glow still)
+        world_.forceModelColour(cave::kAmethystGlowRgb[0], cave::kAmethystGlowRgb[1], cave::kAmethystGlowRgb[2], caveAmethystMtl_);
+    {   // ...and its body polished (above)
+        const uint8_t entries[3] = {cave::kAmethystDark, cave::kAmethyst, cave::kAmethystLight};
+        for (int k = 0; k < 3; ++k)
+            if (crystalMtl[k]) {
+                const auto &col = out.model.pal[size_t(entries[k]) - 1];
+                world_.forceModelColour(col[0], col[1], col[2], crystalMtl[k]);
+            }
+    }
     // ...AND EVERY PLANT ITS OWN MODEL (cave::Out::flora -- see tickCaveFlora): its voxels in their own box, the cave's
     // palette; its middle at rest and the point it swings about
     std::vector<CaveLive::Plant> plants;
+    std::vector<CaveLive::WebAt> webAt;
     for (const cave::Out::Flora &f : out.flora) {
         if (int(plants.size()) >= kCaveFloraSlots) break;
         int x0 = 1 << 30, y0 = 1 << 30, z0 = 1 << 30, x1 = -(1 << 30), y1 = -(1 << 30), z1 = -(1 << 30);
@@ -151,12 +210,27 @@ void ForestApp::loadCaves() {
         const bool hangs = f.kind == cave::Out::kFloraVine || f.kind == cave::Out::kFloraBlossom;
         pl.px = (double(out.ci0 + f.px) + 0.5) * double(VOXEL_M), pl.pz = (double(out.cj0 + f.pz) + 0.5) * double(VOXEL_M);
         pl.py = float(out.baseVox + f.py + (hangs ? 1 : 0)) * VOXEL_M;
+        // (a SPIDER WEB hangs from its top edge's middle -- it billows through its face from there, tickCaveFlora)
+        if (f.kind == cave::Out::kFloraWeb) pl.px = pl.cx, pl.pz = pl.cz, pl.py = float(out.baseVox + y1 + 1) * VOXEL_M;
         // HOW FAR: a long vine a little less per metre than a short one, a fern more, a mushroom's cap a touch
         const float len = float(y1 - y0 + 1) * VOXEL_M;
         pl.swingRad = f.kind == cave::Out::kFloraVine ? std::min(0.07f, 0.05f / std::max(0.6f, std::sqrt(len)))
-                    : f.kind == cave::Out::kFloraFern ? 0.07f : f.kind == cave::Out::kFloraBlossom ? 0.05f : 0.025f;
+                    : f.kind == cave::Out::kFloraFern ? 0.07f : f.kind == cave::Out::kFloraBlossom ? 0.05f
+                    : f.kind == cave::Out::kFloraCrystal ? 0.0f : f.kind == cave::Out::kFloraWeb ? 0.06f : 0.025f;   // (a web: ~10 cm at its foot, the pines' push)
         pl.phase = float((uint32_t(f.px) * 73856093u ^ uint32_t(f.pz) * 19349663u ^ uint32_t(f.py) * 83492791u) % 6283u) * 0.001f;
-        plants.push_back(pl);
+        // ...and its voxels kept, for the tools (CaveLive::Plant)
+        pl.bx0 = x0, pl.by0 = y0, pl.bz0 = z0, pl.bw = pm.sx, pl.bd = pm.sy, pl.bh = pm.sz;
+        pl.m = std::move(pm.m);
+        if (const std::vector<uint8_t> *ids = world_.flyerEntryIds(pl.model)) pl.ids = *ids;
+        if (f.kind == cave::Out::kFloraWeb && orb.sz > 0) {   // (its frame, for its spider -- CaveLive::webAt)
+            CaveLive::WebAt w;
+            w.plant = int(plants.size());
+            if (pm.sy == 1) w.ux = f.px == x0 ? 1 : -1;   // (a sheet across x: its u along x, out from the rock)
+            else w.uz = f.pz == z0 ? 1 : -1;
+            w.x = f.px, w.y = f.py - orb.sz / 2, w.z = f.pz;
+            webAt.push_back(w);
+        }
+        plants.push_back(std::move(pl));
     }
     world_.forcedColour_.resize(forcedWas);
     // THE GROUND, THREE WAYS (cavegen.h, Out): dug to the cave's bottom where it comes out (the shelter's mouth, the
@@ -188,10 +262,20 @@ void ForestApp::loadCaves() {
     c.lights = std::move(out.lights);
     c.mouthX = kCave1X, c.mouthZ = kCave1Z, c.inX = kCave1InX, c.inZ = kCave1InZ;
     c.mouthTopVox = mouthTop;
-    if (useScan) c.roomU = shape.tpU, c.roomV = shape.tpV, c.roomFloorM = shape.tpFloor;
+    if (useScan || shape.net.on) c.roomU = shape.tpU, c.roomV = shape.tpV, c.roomFloorM = shape.tpFloor;
     else c.roomU = shape.rooms.front().u - 6.0f, c.roomV = 0.0f, c.roomFloorM = shape.rooms.front().floor;   // (6 m short of the chamber's middle)
     c.roosts = std::move(out.roosts), c.runs = std::move(out.runs), c.drips = std::move(out.drips);
+    c.deposits = out.deposits;
     c.plants = std::move(plants);
+    c.webAt = std::move(webAt);
+    for (int pi = 0; pi < int(c.plants.size()); ++pi) {   // (each plant voxel -> its plant: caveSwing's ray meets them)
+        const CaveLive::Plant &pl = c.plants[size_t(pi)];
+        for (int y = 0; y < pl.bh; ++y)
+            for (int z = 0; z < pl.bd; ++z)
+                for (int x = 0; x < pl.bw; ++x)
+                    if (pl.m[size_t(x) + size_t(z) * size_t(pl.bw) + size_t(y) * size_t(pl.bw) * size_t(pl.bd)])
+                        c.plantAt[CaveLive::plantKey(pl.bx0 + x, pl.by0 + y, pl.bz0 + z)] = pi;
+    }
     // THE MOUTH AS THE SKY'S WINDOW (user 2026-10-26: "the cave is still very noisy" -- TraceLights' cavePortalShare): the
     // cave's air (no voxel, rock over it in its column) that has open air beside it (over that column's top), which is
     // where the sky comes in, within 60 m of the mouth; fitted with a rectangle across the way in at their mean depth
@@ -250,15 +334,54 @@ void ForestApp::loadCaves() {
     // all inside the cave": the middle of a vine on one wall and a cluster on the other, or of a floor and a ceiling 8 m
     // over it -- the cells were flat -- stood in mid-air or INSIDE the rock, and a bulb in the rock reached the cave only
     // through the cracks between its voxels: sparkles of light, and every bounce off them as grain)
+    // ...AND NEVER MORE THAN THE SLOTS HOLD (the noise cave, 2026-10-27: a bigger cave has more berried vines): the cube
+    // grows a metre at a time until every light fits in publishCaveLights' kBulbSlots - 4 -- past that the nearest set
+    // would change as you walk, the lights switching on and off the user asked never to see
+    // ...AND THE AMETHYST LIGHTS ITS GEODE (user 2026-10-27: "Im not 100 percent sure that the purple crystals are emmitting
+    // any light like the berries are off the vines. double check this" -- they were not: the tips' emitter glows only
+    // itself). A light at each crystal's glowing tip, VIOLET (tint 1 -- publishCaveLights, TraceLights' bulbTintOf),
+    // merged with the rest but never into an amber one: its own cubes
+    c.lightTint.assign(c.lights.size(), uint8_t(0));
     {
-        constexpr double kCellM = 5.0;
-        std::map<std::array<int64_t, 3>, std::vector<std::array<double, 3>>> cell;
-        for (const auto &l : c.lights)
-            cell[{int64_t(std::floor(l[0] / kCellM)), int64_t(std::floor(l[1] * double(VOXEL_M) / kCellM)), int64_t(std::floor(l[2] / kCellM))}]
-                .push_back(l);
+        int tips = 0;
+        for (const CaveLive::Plant &pl : c.plants) {
+            if (pl.kind != cave::Out::kFloraCrystal) continue;
+            double sx = 0.0, sy = 0.0, sz = 0.0;
+            int n = 0;
+            for (int y = 0; y < pl.bh; ++y)
+                for (int z = 0; z < pl.bd; ++z)
+                    for (int x = 0; x < pl.bw; ++x)
+                        if (pl.m[size_t(x) + size_t(z) * size_t(pl.bw) + size_t(y) * size_t(pl.bw) * size_t(pl.bd)] == cave::kAmethystTip)
+                            sx += x + 0.5, sy += y + 0.5, sz += z + 0.5, ++n;
+            if (!n) continue;
+            const int X = pl.bx0 + int(sx / n), Y = pl.by0 + int(sy / n), Z = pl.bz0 + int(sz / n);
+            if (X >= 0 && Y >= 0 && Z >= 0 && X < c.sx && Y < c.sy && Z < c.sz &&
+                c.vox[size_t(X) + size_t(Z) * size_t(c.sx) + size_t(Y) * size_t(c.sx) * size_t(c.sz)])
+                continue;   // (a tip in the rock lights only its cracks -- the grain)
+            c.lights.push_back({(double(c.ci0) + pl.bx0 + sx / n) * double(VOXEL_M), double(c.baseVox) + pl.by0 + sy / n,
+                                (double(c.cj0) + pl.bz0 + sz / n) * double(VOXEL_M)});
+            c.lightTint.push_back(uint8_t(1));
+            ++tips;
+        }
+        std::printf("  caves    %d amethyst lights (violet), one at each crystal's glowing tip\n", tips);
+    }
+    {
+        double kCellM = 5.0;
+        std::map<std::array<int64_t, 4>, std::vector<std::array<double, 3>>> cell;   // (tint, cube)
+        for (;; kCellM += 1.0) {
+            cell.clear();
+            for (size_t li = 0; li < c.lights.size(); ++li) {
+                const auto &l = c.lights[li];
+                cell[{int64_t(c.lightTint[li]), int64_t(std::floor(l[0] / kCellM)), int64_t(std::floor(l[1] * double(VOXEL_M) / kCellM)),
+                      int64_t(std::floor(l[2] / kCellM))}]
+                    .push_back(l);
+            }
+            if (cell.size() <= size_t(kBulbSlots) - 4 || kCellM > 40.0) break;
+        }
         const size_t was = c.lights.size();
         int inRock = 0;   // (how many the middles would have buried)
         c.lights.clear();
+        c.lightTint.clear();
         for (const auto &kv : cell) {
             double mx = 0.0, my = 0.0, mz = 0.0;
             for (const auto &l : kv.second) mx += l[0], my += l[1], mz += l[2];
@@ -278,12 +401,34 @@ void ForestApp::loadCaves() {
                 if (d < bd) bd = d, best = &l;
             }
             c.lights.push_back(*best);
+            c.lightTint.push_back(uint8_t(kv.first[0]));
         }
-        std::printf("  caves    %zu lights merged into %zu (one a 5 m cube, at one of its own -- %d middles would have stood in the rock)\n",
-                    was, c.lights.size(), inRock);
+        std::printf("  caves    %zu lights merged into %zu (one a %.0f m cube, at one of its own -- %d middles would have stood in the rock)\n",
+                    was, c.lights.size(), kCellM, inRock);
     }
     for (cave::Out::Shroom &sh : out.shrooms)
         c.shrooms.push_back(CaveLive::Shroom{sh.x0, sh.z0, sh.w, sh.d, sh.y0, sh.h, std::move(sh.top)});
+    // WHAT LIES ROUND IT (CaveLive::colKind ...): each column's kind, its model's lowest and highest voxel, and off the
+    // cave the ground's own top -- what caveTileInput reads to leave out the faces nobody can see
+    {
+        const size_t cols = size_t(c.sx) * size_t(c.sz);
+        c.colKind.assign(cols, 0), c.colLo.assign(cols, int16_t(32767)), c.colHi.assign(cols, int16_t(-1)), c.gTop.assign(cols, 0);
+        for (int y = 0; y < c.sy; ++y) {
+            const uint8_t *row = c.vox.data() + size_t(y) * cols;
+            for (size_t i = 0; i < cols; ++i)
+                if (row[i]) c.colLo[i] = std::min(c.colLo[i], int16_t(y)), c.colHi[i] = int16_t(y);
+        }
+        for (int z = 0; z < c.sz; ++z)
+            for (int x = 0; x < c.sx; ++x) {
+                const size_t i = size_t(x) + size_t(z) * size_t(c.sx);
+                if (c.surf[i] != INT_MIN) {
+                    c.colKind[i] = (i < c.dugMask.size() && c.dugMask[i]) ? 2 : 1;
+                } else {
+                    const int g = clip_.groundTopVox(c.ci0 + x, c.cj0 + z);
+                    c.gTop[i] = int16_t(std::clamp(g == INT_MIN ? -1 : g - c.baseVox, -1, 32000));
+                }
+            }
+    }
     // THE TILES (CaveLive::tiles): kCaveTile x kCaveTile columns each, the rows they hold
     c.tilesX = (c.sx + kCaveTile - 1) / kCaveTile, c.tilesZ = (c.sz + kCaveTile - 1) / kCaveTile;
     c.tiles.clear(), c.tiles.resize(size_t(c.tilesX) * size_t(c.tilesZ));   // (resize: a tile holds a future, never copied)
@@ -295,12 +440,23 @@ void ForestApp::loadCaves() {
     }
     caves_.push_back(std::move(c));
     caveOriginX_ = caveOriginZ_ = 1e30;   // (published on the next tick)
+    // ...AND A LOOSE BODY IN IT STANDS ON ITS ROCK (a chunk cut in the cave fell through: its window and the backstop
+    // asked the column's ground, which over a cave is the hillside -- VoxelTerrain::bodyCaveTopVox)
+    world_.terrain.bodyCaveTopVox = [this](int i, int j, int yVox) { return caveBodyTopVox(i, j, yVox); };
     const CaveLive &k = caves_.back();
     std::printf("  caves    the model's mesh: %zu triangles in %d tiles of %d x %d columns; %zu swaying plants (%ld glow "
                 "berries, %ld blossoms)\n", tris, shown, kCaveTile, kCaveTile, k.plants.size(), out.berries, out.blossoms);
+    if (k.tiles.size() > size_t(kCaveSlots))
+        std::printf("  caves    WARNING: %zu tiles, only %d slots -- the cave past them is not drawn\n", k.tiles.size(), kCaveSlots);
     if (useScan)
         std::printf("  caves    the scan %s (%d x %d x %d cells of %.0f cm, laid %.1fx) in the karst\n", site.scan.c_str(), scan.nx,
                     scan.ny, scan.nz, double(scan.cell) * 100.0, double(site.scale));
+    if (shape.net.on)
+        std::printf("  caves    noise-laid (FastNoiseLite, seed %d): %.0f m3 of passages and chambers reached from the way in, "
+                    "%.0f m3 cut off and left rock, %ld voxels of pinched-off pockets sealed; its heart %.0f m in\n",
+                    netSeed, double(shape.net.kept) * 0.125, double(shape.net.dropped) * 0.125, out.sealed, double(shape.tpU));
+    std::printf("  caves    deposits: %ld coal, %ld iron, %ld amethyst geodes; %ld spider webs\n", out.coal, out.iron, out.amethyst,
+                out.webs);
     std::printf("  caves    the first cave at world %.0f %.0f: %d x %d x %d voxels, %ld carved, %zu columns under it "
                 "(%zu dug open), %zu glow-mushroom lights, %ld glow worms, %ld ferns, %ld vines (%.0f ms to grow, %.0f ms in "
                 "all) -- /tp cave, /tp cave in\n",
@@ -322,6 +478,122 @@ bool ForestApp::caveInsideNow() const {
         if (s != INT_MIN && player_.pos.y < clip_.datumY + float(s) * VOXEL_M - 0.5f) return true;
     }
     return false;
+}
+
+// (see app_cave.inl) -- the saved feet height, under the cave's own column top by half a metre or more: the walk's cut on
+// (as /tp cave in), the feet back where they were, a hair over so they settle onto the floor
+bool ForestApp::caveResume() {
+    if (caves_.empty() || !resumeHasY_ || resumeFly_) return false;
+    const Vec3 was = player_.pos;
+    player_.pos = Vec3(opt_.camX, resumeY_ + 0.05f, opt_.camZ);
+    if (!caveInsideNow()) {
+        player_.pos = was;
+        return false;
+    }
+    clip_.walkCutOn = caveInside_ = true;
+    player_.fly = false, player_.vy = 0.0f, player_.onGround = false;
+    pos_ = player_.eyePosition();
+    std::printf("  spawn    back in the cave where you left off (feet %.1f m, the hillside's top over you)\n", double(resumeY_));
+    return true;
+}
+
+int ForestApp::caveBodyTopVox(int i, int j, int yVox) const {
+    if (caves_.empty() || !clip_.ok) return INT_MIN;
+    const int64_t ci = int64_t(i) + std::llround(clip_.originX / double(VOXEL_M)), cj = int64_t(j) + std::llround(clip_.originZ / double(VOXEL_M));
+    const int datumVox = int(std::lround(double(clip_.datumY) / double(VOXEL_M)));   // (World voxels = datum voxels + this)
+    for (const CaveLive &c : caves_) {
+        const int64_t x = ci - c.ci0, z = cj - c.cj0;
+        if (x < 0 || z < 0 || x >= c.sx || z >= c.sz || c.surf[size_t(x) + size_t(z) * size_t(c.sx)] == INT_MIN) continue;
+        const int y = yVox - datumVox - c.baseVox;
+        if (y < 0 || y >= c.sy) return INT_MIN;   // (under or over the cave's rock: the column's ground)
+        const size_t col = size_t(x) + size_t(z) * size_t(c.sx), plane = size_t(c.sx) * size_t(c.sz);
+        auto solid = [&](int k) { return c.walk[col + size_t(k) * plane] != 0; };
+        int t = y;
+        if (solid(t)) {
+            while (t + 1 < c.sy && solid(t + 1)) ++t;   // in the rock: its top (a wall stands to it)
+        } else {
+            while (t >= 0 && !solid(t)) --t;           // in the air: the floor under it
+            if (t < 0) return INT_MIN;
+        }
+        return t + c.baseVox + datumVox;
+    }
+    return INT_MIN;
+}
+
+void ForestApp::bodyFloorSolids(const Vec3 &centre, float reachM, std::vector<Solid> *out) const {
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    // THE WOODS' MUSHROOMS, as the walk has them (App::walkWorld's mushroomsNear)
+    if (trees_.ok) trees_.mushroomsNear(double(centre.x) + ox, double(centre.z) + oz, reachM, ox, oz, out);
+    // ...AND A CAVE'S (caveSolids' Shroom hitboxes, round this point rather than the player)
+    for (const CaveLive &c : caves_) {
+        const float tx = float(double(c.ci0) * double(VOXEL_M) - ox), tz = float(double(c.cj0) * double(VOXEL_M) - oz);
+        for (const CaveLive::Shroom &sh : c.shrooms) {
+            Solid so;
+            so.tx = tx + float(sh.x0) * VOXEL_M, so.tz = tz + float(sh.z0) * VOXEL_M;
+            so.hx = 0.5f * float(sh.w) * VOXEL_M, so.hz = 0.5f * float(sh.d) * VOXEL_M;
+            so.cx = so.tx + so.hx, so.cz = so.tz + so.hz;
+            const float dx = std::max(0.0f, std::fabs(centre.x - so.cx) - so.hx);
+            const float dz = std::max(0.0f, std::fabs(centre.z - so.cz) - so.hz);
+            if (dx * dx + dz * dz > reachM * reachM) continue;
+            so.yaw = 0;
+            so.baseY = clip_.datumY + float(c.baseVox + sh.y0) * VOXEL_M;
+            so.top = so.baseY + float(sh.h) * VOXEL_M;
+            so.col = sh.top.data();
+            so.msx = int16_t(sh.w), so.msz = int16_t(sh.d);
+            so.standable = true;
+            so.bouncy = true;
+            so.modelKind = 3;
+            out->push_back(so);
+        }
+    }
+}
+
+bool ForestApp::caveBodyInRock(const Vec3 &feet) {
+    std::vector<Solid> sol;
+    caveSolids(&sol, 0.0f);
+    const float hw = player_.halfWidth, lo = player_.stepUp, hi = kBodyHeightM;
+    for (const Solid &s : sol)
+        if (s.interior && solidBoxOverlap(s, feet.x, feet.y + lo, feet.z, feet.y + hi, hw, VOXEL_M)) return true;
+    return false;
+}
+
+void ForestApp::caveKeepOut() {
+    if (caves_.empty() || player_.fly || player_.dead) return;
+    std::vector<Solid> sol;
+    caveSolids(&sol, 0.0f);   // (over a cave's box only: its walk voxels, Solid::interior -- and any mushroom under you)
+    // THE BODY'S BOX as the walls test it (Player::blockedAt): from the step-up to kBodyHeightM, its half width -- a bump
+    // under the step-up is walked over, not "in the rock"
+    const float hw = player_.halfWidth, lo = player_.stepUp, hi = kBodyHeightM;
+    auto inRock = [&](const Vec3 &p) {
+        for (const Solid &s : sol)
+            if (s.interior && solidBoxOverlap(s, p.x, p.y + lo, p.z, p.y + hi, hw, VOXEL_M)) return true;
+        return false;
+    };
+    if (sol.empty()) return;
+    const Vec3 at = player_.pos;
+    if (!inRock(at)) {
+        caveClearPos_ = at, caveClearHave_ = true;
+        return;
+    }
+    // THE NEAREST PLACE OUT: down first (a head in the roof), then up (feet in a ledge), then the eight ways across, and
+    // across with a lift -- 5 cm a ring, out to a metre
+    static const float kDirs[][3] = {{0, -1, 0}, {0, 1, 0},  {1, 0, 0},  {-1, 0, 0}, {0, 0, 1},  {0, 0, -1},
+                                     {0.7071f, 0, 0.7071f}, {-0.7071f, 0, 0.7071f}, {0.7071f, 0, -0.7071f}, {-0.7071f, 0, -0.7071f},
+                                     {0.7071f, 0.7071f, 0}, {-0.7071f, 0.7071f, 0}, {0, 0.7071f, 0.7071f}, {0, 0.7071f, -0.7071f}};
+    for (float r = 0.05f; r <= 1.0f; r += 0.05f)
+        for (const auto &d : kDirs) {
+            const Vec3 p(at.x + d[0] * r, at.y + d[1] * r, at.z + d[2] * r);
+            if (inRock(p)) continue;
+            player_.pos = p;
+            player_.vy = std::min(player_.vy, 0.0f);
+            pos_ = player_.eyePosition();
+            return;
+        }
+    if (caveClearHave_) {   // (nothing clear within a metre: back where it last was)
+        player_.pos = caveClearPos_;
+        player_.vy = 0.0f;
+        pos_ = player_.eyePosition();
+    }
 }
 
 void ForestApp::tickCaves() {
@@ -359,6 +631,63 @@ void ForestApp::caveTilePublish(const CaveLive &c, int ti) {
                        /*flush=*/false);
 }
 
+ForestApp::CaveTileIn ForestApp::caveTileInput(const CaveLive &c, int x0, int y0, int z0, int w, int h, int d) const {
+    CaveTileIn in;
+    in.w = w, in.h = h, in.d = d;
+    const size_t plane = size_t(c.sx) * size_t(c.sz);
+    auto vox = [&](int x, int y, int z) { return c.vox[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * plane]; };
+    in.vox.resize(size_t(w) * size_t(d) * size_t(h));
+    for (int y = 0; y < h; ++y)
+        for (int z = 0; z < d; ++z)
+            for (int x = 0; x < w; ++x) in.vox[size_t(x) + size_t(z) * size_t(w) + size_t(y) * size_t(w) * size_t(d)] = vox(x0 + x, y0 + y, z0 + z);
+    // WHAT COVERS A FACE: rock, or an empty cell that is buried -- the ground under the cave, the hill over a roof column,
+    // a column off the cave under its own ground. The cave's air, the sky over a dug column and past the model's box: seen
+    const int W = w + 2, D = d + 2;
+    in.occ.assign(size_t(W) * size_t(D) * size_t(h + 2), 0);
+    for (int zz = 0; zz < D; ++zz)
+        for (int xx = 0; xx < W; ++xx) {
+            const int X = x0 + xx - 1, Z = z0 + zz - 1;
+            const bool inBox = X >= 0 && Z >= 0 && X < c.sx && Z < c.sz;
+            const size_t ci = inBox ? size_t(X) + size_t(Z) * size_t(c.sx) : 0;
+            for (int yy = 0; yy < h + 2; ++yy) {
+                const int Y = y0 + yy - 1;
+                bool o = false;
+                if (!inBox) o = false;
+                else if (Y < 0) o = true;
+                else if (Y < c.sy && vox(X, Y, Z)) o = true;
+                else if (c.colKind[ci] == 1) o = Y < c.colLo[ci] || Y > c.colHi[ci];
+                else if (c.colKind[ci] == 2) o = Y < c.colLo[ci];
+                else o = Y < c.gTop[ci];
+                in.occ[size_t(xx) + size_t(zz) * size_t(W) + size_t(yy) * size_t(W) * size_t(D)] = o ? 1 : 0;
+            }
+        }
+    return in;
+}
+
+VoxMesh ForestApp::meshCaveTile(const CaveTileIn &in, const std::vector<uint8_t> &ids) {
+    VoxMesh m;
+    const float s = VOXEL_M;
+    const int W = in.w + 2, D = in.d + 2;
+    auto covered = [&](int x, int y, int z) { return in.occ[size_t(x + 1) + size_t(z + 1) * size_t(W) + size_t(y + 1) * size_t(W) * size_t(D)] != 0; };
+    for (int y = 0; y < in.h; ++y)
+        for (int z = 0; z < in.d; ++z)
+            for (int x = 0; x < in.w; ++x) {
+                const uint8_t v = in.vox[size_t(x) + size_t(z) * size_t(in.w) + size_t(y) * size_t(in.w) * size_t(in.d)];
+                if (!v || v >= ids.size()) continue;
+                const uint8_t id = ids[v];
+                if (id == mat::AIR) continue;
+                const float x0 = float(x) * s, x1 = x0 + s, y0 = float(y) * s, y1 = y0 + s, z0 = float(z) * s, z1 = z0 + s;
+                // (wound as meshAsset's: counter-clockwise seen from outside)
+                if (!covered(x, y + 1, z)) m.addQuad({x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, id, face::POS_Y);
+                if (!covered(x, y - 1, z)) m.addQuad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, id, face::NEG_Y);
+                if (!covered(x + 1, y, z)) m.addQuad({x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1}, id, face::POS_X);
+                if (!covered(x - 1, y, z)) m.addQuad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, id, face::NEG_X);
+                if (!covered(x, y, z + 1)) m.addQuad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, id, face::POS_Z);
+                if (!covered(x, y, z - 1)) m.addQuad({x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {x1, y0, z0}, id, face::NEG_Z);
+            }
+    return m;
+}
+
 void ForestApp::caveTileBuild(CaveLive &c, int ti) {
     static const bool kTime = std::getenv("V2_CAVE_TILE_TIME") != nullptr;   // (a measuring switch: a re-mesh's steps)
     const auto tt0 = std::chrono::steady_clock::now();
@@ -387,6 +716,8 @@ void ForestApp::caveTileBuild(CaveLive &c, int ti) {
         world_.forceModelColour(cave::kGlowWormRgb[0], cave::kGlowWormRgb[1], cave::kGlowWormRgb[2], world_.behaviourMtl(4));
         world_.forceModelColour(cave::kGlowCapRgb[0], cave::kGlowCapRgb[1], cave::kGlowCapRgb[2], world_.behaviourMtl(0));
         world_.forceModelColour(cave::kGlowBerryRgb[0], cave::kGlowBerryRgb[1], cave::kGlowBerryRgb[2], world_.behaviourMtl(0));
+        if (caveAmethystMtl_)
+            world_.forceModelColour(cave::kAmethystGlowRgb[0], cave::kAmethystGlowRgb[1], cave::kAmethystGlowRgb[2], caveAmethystMtl_);
         const auto tt1 = std::chrono::steady_clock::now();
         t.model = world_.addFlyerModel(m, "cave tile", &t.msx, &t.msy, &t.msz, /*keepVoxels=*/false, /*matchTol=*/0);
         if (kTime)
@@ -396,6 +727,12 @@ void ForestApp::caveTileBuild(CaveLive &c, int ti) {
         world_.forcedColour_.resize(forcedWas);
         t.y0 = y0, t.h = y1 - y0 + 1;
         if (const std::vector<uint8_t> *ids = world_.flyerEntryIds(t.model)) t.ids = *ids;
+        // ...ITS SEEN FACES ONLY (meshCaveTile): the loader's mesh walls the tile's every side and the shell's outside
+        static const bool kAllFaces = std::getenv("V2_CAVE_ALL_FACES") != nullptr;   // (an A/B switch: the old mesh)
+        if (t.model >= 0 && !t.ids.empty() && !kAllFaces) {
+            const VoxMesh mesh = meshCaveTile(caveTileInput(c, x0, y0, z0, w, t.h, d), t.ids);
+            if (mesh.triCount() > 0) world_.replaceFlyerMesh(t.model, mesh);
+        }
     }
     if (old >= 0) world_.releaseFlyerModel(old);   // (frames from now: the new one is published before then)
 }
@@ -477,14 +814,16 @@ void ForestApp::publishCaveLights() {
     struct Near {
         float d2;
         Vec3 p;
+        uint8_t tint;
     };
     std::vector<Near> lit;
     for (const CaveLive &c : caves_)
-        for (const auto &l : c.lights) {
+        for (size_t li = 0; li < c.lights.size(); ++li) {
+            const auto &l = c.lights[li];
             const Vec3 p(float(l[0] - ox), clip_.datumY + float(l[1]) * VOXEL_M, float(l[2] - oz));
             const float dx = p.x - pos_.x, dy = p.y - pos_.y, dz = p.z - pos_.z;
             const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 <= kReachM * kReachM) lit.push_back(Near{d2, p});
+            if (d2 <= kReachM * kReachM) lit.push_back(Near{d2, p, li < c.lightTint.size() ? c.lightTint[li] : uint8_t(0)});
         }
     // NO AIR GLOW WHILE THEY ARE LIT (user 2026-10-26: "remove this circle above the lanters" -- the bulb's halo,
     // RenderSettings::sparkGlow): none at all while a cave's bulbs are in the list, the [Y] slider's own value back the
@@ -498,7 +837,7 @@ void ForestApp::publishCaveLights() {
     tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
     for (size_t i = 0; i < want; ++i) {
         tracer_.bulbs.push_back(lit[i].p);
-        tracer_.bulbGain.push_back(kGain);
+        tracer_.bulbGain.push_back(kGain + 100.0f * float(lit[i].tint));   // (its colour: Shared.slang's bulbTintOf)
     }
     if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // the wood: the list is all fire, so the ember's colour (publishSparkLights)
         tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
@@ -725,6 +1064,8 @@ void ForestApp::loadCaveLife() {
     }
     if (int(caveBats_.size() + caveMice_.size()) > kCaveLifeSlots)
         caveMice_.resize(size_t(std::max(0, kCaveLifeSlots - int(caveBats_.size()))));
+    // (their run of slots, for the blows and the arrows -- lifeAtSlot: "hitting rats in the caves dont work")
+    gCaveMiceSlot0 = kCaveLifeSlot0 + int(caveBats_.size()), gCaveMiceN = int(caveMice_.size());
     caveLifeMs_ = -1.0;
     std::printf("  caves    their life: %zu bats hanging from %zu roosts, %zu mice on %zu runs; %zu drops at once from %zu drip "
                 "points\n", caveBats_.size(), caves_.front().roosts.size(), caveMice_.size(), caves_.front().runs.size(),
@@ -878,6 +1219,7 @@ void ForestApp::tickCaveLife() {
     // THE MICE: from run to run, a pause at each; away from you at a run when you come within kCaveMouseFleeM
     for (size_t i = 0; i < caveMice_.size(); ++i) {
         CaveMouse &m = caveMice_[i];
+        if (m.dead) continue;   // (killed -- killLifeAt; its slot hidden there, its meat the shatter's)
         const CaveLive &c = caves_[size_t(m.cave)];
         const double fx = m.wx - px, fz = m.wz - pz;
         const double fd = std::sqrt(fx * fx + fz * fz);
@@ -942,6 +1284,25 @@ void ForestApp::tickCaveLife() {
 // turned a little about the point it hangs or stands from -- two slow sines a way, its own phase, as a draught through
 // the cave would move it (SMOOTH: a rotation of the whole piece, never a step). Only those within kCaveFloraNearM are
 // moved each frame; the rest keep the pose they were last put in (all of them again when the origin moves).
+// A PLANT'S LEAN AT TIME t (radians: about x, a lean along z; about z, a lean along x) -- the one sway both the drawing
+// (tickCaveFlora) and the tools' ray (caveSwing) read, so a blow lands on the plant where it is DRAWN, not where it rests
+// (user 2026-10-27: "sometimes when I hit the spider web it does not register" -- "double check the accuracy")
+void ForestApp::caveFloraLean(const CaveLive::Plant &pl, float t, float *ax, float *az) {
+    const float ph = pl.phase;
+    *ax = pl.swingRad * (0.62f * std::sin(t * 0.83f + ph) + 0.38f * std::sin(t * 1.71f + 2.3f * ph));
+    *az = pl.swingRad * (0.62f * std::sin(t * 0.71f + 1.7f * ph) + 0.38f * std::sin(t * 1.53f + 0.6f * ph));
+    // A SPIDER WEB BILLOWS, as the pines' do (user 2026-10-27: "the spider webs in caves dont sway in the wind ... make
+    // them match the webs in the pine forest" -- TreeStream's web: pushed THROUGH its face, never along itself, a slow
+    // draught and a quick 2-3.5 Hz flutter as strong): about the axis in its sheet, from its top
+    if (pl.kind == cave::Out::kFloraWeb) {
+        const float flutHz = 2.0f + 1.5f * (ph / 6.2831853f);
+        const float lean = pl.swingRad * (0.7f * std::sin(t * 0.9f + ph) + 0.3f * std::sin(t * 1.9f + 2.1f * ph)) +
+                           0.35f * pl.swingRad * std::sin(6.2831853f * flutHz * t + 1.3f * ph);
+        const bool thinX = pl.bw <= pl.bd;   // (its face's normal: the box's thin side)
+        *ax = thinX ? 0.0f : lean, *az = thinX ? -lean : 0.0f;
+    }
+}
+
 void ForestApp::tickCaveFlora() {
     constexpr float kCaveFloraNearM = 45.0f;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
@@ -954,15 +1315,19 @@ void ForestApp::tickCaveFlora() {
         for (const CaveLive::Plant &pl : c.plants) {
             const int s = slot++;
             if (s >= kCaveFloraSlot0 + kCaveFloraSlots) return;
+            if (pl.gone) {   // (cut to nothing by a tool -- caveDig)
+                if (all) world_.publishProp(s, false, pl.model, pl.sx, pl.sy, pl.sz, Vec3(0.0f, -1.0e4f, 0.0f), Vec3(1, 0, 0), Vec3(0, 1, 0),
+                                            Vec3(0, 0, 1), false);
+                continue;
+            }
             const double dx = pl.cx - px, dz = pl.cz - pz;
             const bool nearYou = dx * dx + dz * dz < double(kCaveFloraNearM * kCaveFloraNearM);
             if (!nearYou && !all && world_.flyerAt(s, nullptr, nullptr)) continue;
             // the two small angles: about x (a lean along z) and about z (a lean along x)
-            const float ph = pl.phase;
             static const bool kStill = std::getenv("V2_CAVE_NO_SWAY") != nullptr;   // (a measuring switch: the sway's part in what the eye sees)
             if (kStill && !all && world_.flyerAt(s, nullptr, nullptr)) continue;
-            const float ax = nearYou && !kStill ? pl.swingRad * (0.62f * std::sin(t * 0.83f + ph) + 0.38f * std::sin(t * 1.71f + 2.3f * ph)) : 0.0f;
-            const float az = nearYou && !kStill ? pl.swingRad * (0.62f * std::sin(t * 0.71f + 1.7f * ph) + 0.38f * std::sin(t * 1.53f + 0.6f * ph)) : 0.0f;
+            float ax = 0.0f, az = 0.0f;
+            if (nearYou && !kStill) caveFloraLean(pl, t, &ax, &az);
             const float cxr = std::cos(ax), sxr = std::sin(ax), czr = std::cos(az), szr = std::sin(az);
             // R = Rz(az) * Rx(ax): its columns are where the piece's own x, up and z go
             const Vec3 right(czr, szr, 0.0f);
@@ -987,11 +1352,15 @@ uint8_t caveMatOf(uint8_t v) {
     }
     switch (v) {
     case cave::kGraniteA: case cave::kGraniteB: case cave::kGraniteC: case cave::kGraniteWet: case cave::kQuartz: case cave::kDrip:
+    case cave::kCoal: case cave::kCoalShine: case cave::kIronRust: case cave::kIronOrange: case cave::kIronDark:
+    case cave::kAmethystDark: case cave::kAmethyst: case cave::kAmethystLight: case cave::kAmethystTip:
+    case cave::kStalTan: case cave::kStalTanDark: case cave::kStalTanLight: case cave::kStalTanDeep:
         return mat::STONE_0;
     case cave::kMossDark: case cave::kMoss: case cave::kMossBright: return mat::MOSS;
     default: return mat::DIRT;
     }
 }
+bool caveIsOre(uint8_t v) { return v >= cave::kCoal && v <= cave::kIronDark; }   // (coal and iron: not for the fist)
 }   // namespace
 
 void ForestApp::caveSwing(Swing *s) {
@@ -1008,6 +1377,88 @@ void ForestApp::caveSwing(Swing *s) {
         const double ez = (double(eye.z) + oz) / double(VOXEL_M) - double(c.cj0);
         const double reachV = double(best) / double(VOXEL_M);
         if (ex < -reachV || ez < -reachV || ex > c.sx + reachV || ez > c.sz + reachV || ey < -reachV || ey > c.sy + reachV) continue;
+        // A PLANT in the air before the rock (user 2026-10-27: "let the player take chunks out of the vines or anything
+        // else in the caves"): any tool or the hand. WHERE IT IS DRAWN -- the ray taken into the plant's own swayed frame
+        // (caveFloraLean, tickCaveFlora's) and marched through its voxels, not its rest pose: a vine's sway is 20 cm at its
+        // foot, and a web billows (user 2026-10-27: "sometimes when I hit the spider web it does not register" -- "double
+        // check the accuracy of the tools and hand"). A SPIDER WEB is struck anywhere on its sheet, gaps and all, as the
+        // pines' web is on its disc (strikeWeb): it is 1 voxel thick and mostly air
+        int plantPi = -1, plantX = 0, plantY = 0, plantZ = 0;
+        float plantDist = best;
+        {
+            const float tNow = float(simMs_ * 0.001);
+            for (int pi = 0; pi < int(c.plants.size()); ++pi) {
+                const CaveLive::Plant &pl = c.plants[size_t(pi)];
+                if (pl.gone || pl.model < 0) continue;
+                const Vec3 mid(float(pl.cx - ox), clip_.datumY + pl.cy, float(pl.cz - oz));
+                const float half = 0.5f * VOXEL_M * std::sqrt(float(pl.bw * pl.bw + pl.bd * pl.bd + pl.bh * pl.bh)) + 0.3f;
+                const Vec3 em = mid - eye;
+                const float along = dot(em, dir);
+                if (along < -half || along > plantDist + half) continue;
+                const Vec3 perp = em - dir * along;
+                if (dot(perp, perp) > half * half) continue;
+                float lx = 0.0f, lz = 0.0f;
+                caveFloraLean(pl, tNow, &lx, &lz);
+                const float cxr = std::cos(lx), sxr = std::sin(lx), czr = std::cos(lz), szr = std::sin(lz);
+                const Vec3 rgt(czr, szr, 0.0f), upv(-szr * cxr, czr * cxr, sxr), inn(szr * sxr, -czr * sxr, cxr);
+                const Vec3 piv(float(pl.px - ox), clip_.datumY + pl.py, float(pl.pz - oz));
+                const Vec3 e0 = piv + Vec3(dot(rgt, eye - piv), dot(upv, eye - piv), dot(inn, eye - piv));
+                const Vec3 d0(dot(rgt, dir), dot(upv, dir), dot(inn, dir));
+                // (a rest-frame point -> the cave model's voxel)
+                auto cell = [&](const Vec3 &p, int *X, int *Y, int *Z) {
+                    *X = int(std::floor((double(p.x) + ox) / double(VOXEL_M) - double(c.ci0)));
+                    *Y = int(std::floor(double(p.y - clip_.datumY) / double(VOXEL_M) - double(c.baseVox)));
+                    *Z = int(std::floor((double(p.z) + oz) / double(VOXEL_M) - double(c.cj0)));
+                };
+                if (pl.kind == cave::Out::kFloraWeb) {   // (...and its threads by the march below too: edge-on, a sheet is never crossed)
+                    const bool thinX = pl.bw <= pl.bd;
+                    const double plane = thinX ? (double(c.ci0) + pl.bx0 + 0.5 * pl.bw) * double(VOXEL_M) - ox
+                                               : (double(c.cj0) + pl.bz0 + 0.5 * pl.bd) * double(VOXEL_M) - oz;
+                    const float dn = thinX ? d0.x : d0.z, en = thinX ? e0.x : e0.z;
+                    const float tw = std::fabs(dn) < 1e-5f ? -1.0f : float((plane - double(en)) / double(dn));
+                    if (tw >= 0.0f && tw < plantDist) {
+                        int X, Y, Z;
+                        cell(e0 + d0 * tw, &X, &Y, &Z);
+                        // (on its sheet: inside its box's ellipse, with a pad)
+                        const float u = thinX ? (float(Z - pl.bz0) + 0.5f) / float(pl.bd) - 0.5f : (float(X - pl.bx0) + 0.5f) / float(pl.bw) - 0.5f;
+                        const float w = (float(Y - pl.by0) + 0.5f) / float(pl.bh) - 0.5f;
+                        if (u * u + w * w <= 0.3f) {
+                            plantPi = pi, plantDist = tw;
+                            plantX = std::clamp(X, pl.bx0, pl.bx0 + pl.bw - 1), plantY = std::clamp(Y, pl.by0, pl.by0 + pl.bh - 1);
+                            plantZ = std::clamp(Z, pl.bz0, pl.bz0 + pl.bd - 1);
+                        }
+                    }
+                }
+                // (its voxels: 2.5 cm steps, a quarter voxel -- the march finds a 1-voxel strand at any angle)
+                for (float st = std::max(0.0f, along - half); st < std::min(plantDist, along + half); st += 0.025f) {
+                    int X, Y, Z;
+                    cell(e0 + d0 * st, &X, &Y, &Z);
+                    const auto it = c.plantAt.find(CaveLive::plantKey(X, Y, Z));
+                    if (it == c.plantAt.end() || it->second != pi) continue;
+                    plantPi = pi, plantDist = st, plantX = X, plantY = Y, plantZ = Z;
+                    break;
+                }
+            }
+        }
+        auto hitPlant = [&]() {
+            *s = Swing{};
+            s->hit = true;
+            s->kind = Swing::Ground;
+            s->dist = plantDist;
+            s->point = eye + dir * plantDist;
+            // (the amethyst is stone, to the ear as to the chunk; a MUSHROOM is the woods' mushroom -- its bounce's boing,
+            //  as app_capture's mushHit plays for any bouncy solid (user 2026-10-27: "mushroom are not playing the right
+            //  sound either when being hit"); every other plant leaves)
+            const uint8_t pk = c.plants[size_t(plantPi)].kind;
+            const bool crystal = pk == cave::Out::kFloraCrystal, shroom = pk == cave::Out::kFloraShroom;
+            s->material = crystal ? mat::STONE_0 : mat::GRASS_0;
+            s->anyTool = true, s->soft = !crystal, s->foliage = !crystal && !shroom;
+            s->solid.bouncy = shroom;
+            s->eye = eye, s->dir = dir, s->reach = swingReachM(dir);
+            caveHit_.on = true, caveHit_.cave = int(ci), caveHit_.x = plantX, caveHit_.y = plantY, caveHit_.z = plantZ;
+            caveHit_.plant = plantPi;
+            caveHit_.point = s->point;
+        };
         int vx = int(std::floor(ex)), vy = int(std::floor(ey)), vz = int(std::floor(ez));
         const int sx = dir.x > 0.0f ? 1 : -1, sy = dir.y > 0.0f ? 1 : -1, sz = dir.z > 0.0f ? 1 : -1;
         const double kInf = 1e30;
@@ -1023,6 +1474,7 @@ void ForestApp::caveSwing(Swing *s) {
                 const uint8_t v = c.vox[size_t(vx) + size_t(vz) * size_t(c.sx) + size_t(vy) * size_t(c.sx) * size_t(c.sz)];
                 if (v) {
                     const float dist = float(t) * VOXEL_M;
+                    if (plantPi >= 0 && plantDist <= dist) break;   // (a plant before the rock: below)
                     if (s->hit && dist >= s->dist) break;
                     *s = Swing{};
                     s->hit = true;
@@ -1031,6 +1483,7 @@ void ForestApp::caveSwing(Swing *s) {
                     s->point = eye + dir * dist;
                     s->material = caveMatOf(v);
                     s->anyTool = true;   // (every tool works the cave: "let me use all the stone tools")
+                    s->ore = caveIsOre(v);   // ...but not the bare hand its ore
                     s->eye = eye, s->dir = dir, s->reach = swingReachM(dir);
                     caveHit_.on = true, caveHit_.cave = int(ci), caveHit_.x = vx, caveHit_.y = vy, caveHit_.z = vz;
                     caveHit_.point = s->point;
@@ -1041,19 +1494,197 @@ void ForestApp::caveSwing(Swing *s) {
             else if (ty <= tz) t = ty, ty += ay, vy += sy;
             else t = tz, tz += az, vz += sz;
         }
+        if (plantPi >= 0 && (!s->hit || plantDist < s->dist)) {
+            hitPlant();
+            return;
+        }
     }
 }
 
-bool ForestApp::caveDig(int r, std::vector<uint8_t> *spoil, int *n, Vec3 *at) {
+bool ForestApp::caveDig(int r, std::vector<uint8_t> *spoil, int *n, Vec3 *at, bool ore, uint32_t *spoilBase) {
     if (!caveHit_.on || caveHit_.cave < 0 || caveHit_.cave >= int(caves_.size()) || r < 0) return false;
     CaveLive &c = caves_[size_t(caveHit_.cave)];
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     const int cx = caveHit_.x, cy = caveHit_.y, cz = caveHit_.z;
+    // THE CHUNK IN THE ROCK'S OWN COLOURS (user 2026-10-27: "when mining the ores with the pick, the chunks are grey
+    // instead of the ore color"): the hit tile's table and its entry -> id map, as a chip keeps its body's (debrisMatBase).
+    // An entry that tile does not hold (a bite across into the next) falls back to its stuff's material, the old grey
+    const std::vector<uint8_t> *ids = nullptr;
+    {
+        const int ti = (cx / kCaveTile) + (cz / kCaveTile) * c.tilesX;
+        if (ti >= 0 && ti < int(c.tiles.size()) && c.tiles[size_t(ti)].model >= 0 && !c.tiles[size_t(ti)].ids.empty()) {
+            ids = &c.tiles[size_t(ti)].ids;
+            if (spoilBase) *spoilBase = world_.flyerMatBase(c.tiles[size_t(ti)].model);
+        }
+    }
+    auto spoilOf = [&](uint8_t v) { return ids && v < ids->size() && (*ids)[v] ? (*ids)[v] : caveMatOf(v); };
+    caveDigOre_ = 0;
     const int side = 2 * r + 1;
     spoil->assign(size_t(side) * size_t(side) * size_t(side), mat::AIR);
     *n = side;
     *at = Vec3(float((double(c.ci0 + cx) + 0.5) * double(VOXEL_M) - ox), clip_.datumY + (float(c.baseVox + cy) + 0.5f) * VOXEL_M,
                float((double(c.cj0 + cz) + 0.5) * double(VOXEL_M) - oz));
+    // A PLANT'S BITE (user 2026-10-27: "let the player take chunks out of the vines or anything else in the caves"): its
+    // voxels within the bite out of it -- the chunk in its own colours (its model's table and ids, kept: only the mesh is
+    // made again, as a tile's) -- and the plant meshed again at once (a few hundred voxels), or hidden once nothing is left
+    if (caveHit_.plant >= 0 && caveHit_.plant < int(c.plants.size())) {
+        const int pi = caveHit_.plant;
+        CaveLive::Plant &pl = c.plants[size_t(pi)];
+        if (pl.gone || pl.model < 0) return false;
+        // A PLANT'S VOXELS AS A BODY where they hang (model cells; its own colours, its own table) -- the cut-loose rock
+        // piece's way below, for a plant: the web whole, a vine's foot, a crystal's tip
+        const uint32_t plantBase = world_.flyerMatBase(pl.model);
+        auto plantBody = [&](const std::vector<std::array<int, 3>> &cells, uint8_t takesAs, float absorbR) -> int {
+            if (cells.empty() || !physics_.available()) return -1;
+            int lo[3] = {INT_MAX, INT_MAX, INT_MAX}, hi[3] = {INT_MIN, INT_MIN, INT_MIN};
+            for (const auto &q : cells)
+                for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], q[a]), hi[a] = std::max(hi[a], q[a]);
+            const int nn = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) + 1;
+            std::vector<uint8_t> vol(size_t(nn) * size_t(nn) * size_t(nn), mat::AIR);
+            for (const auto &q : cells) {
+                const size_t li = size_t(q[0] - pl.bx0) + size_t(q[2] - pl.bz0) * size_t(pl.bw) + size_t(q[1] - pl.by0) * size_t(pl.bw) * size_t(pl.bd);
+                const uint8_t v = li < pl.m.size() ? pl.m[li] : 0;
+                vol[size_t(q[0] - lo[0]) + size_t(q[2] - lo[2]) * size_t(nn) + size_t(q[1] - lo[1]) * size_t(nn) * size_t(nn)] =
+                    v < pl.ids.size() && pl.ids[v] ? pl.ids[v] : mat::GRASS_0;
+            }
+            const Vec3 mid(float((double(c.ci0 + lo[0]) + 0.5 * double(nn)) * double(VOXEL_M) - ox),
+                           clip_.datumY + (float(c.baseVox + lo[1]) + 0.5f * float(nn)) * VOXEL_M,
+                           float((double(c.cj0 + lo[2]) + 0.5 * double(nn)) * double(VOXEL_M) - oz));
+            const Vec3 still(0.0f, 0.0f, 0.0f);
+            return world_.spawnDebris(physics_, vol, nn, mid, still, still, simMs_, 0.0f, nullptr, takesAs, absorbR, plantBase,
+                                      /*severed=*/false);
+        };
+        // A SPIDER WEB GOES WHOLE AT ONE BLOW, as the trees' do, and its silk is STRING. IN PIECES AT ONCE (user
+        // 2026-10-27: "they dont drop anything, just dissapear" -> "when I hit it with my hand, it fell down in tact, then
+        // clipped through the floor"): a cut REED's way (app_room's cutReed) -- one soft body, marked string, shattered
+        // on the blow itself (shatterFelled now, not a felled body's queued break that can wait and fall whole: a sheet
+        // one voxel thick went through the floor), each piece falling and string when the hand takes it
+        if (pl.kind == cave::Out::kFloraWeb) {
+            std::vector<std::array<int, 3>> cells;
+            for (int y = 0; y < pl.bh; ++y)
+                for (int z = 0; z < pl.bd; ++z)
+                    for (int x = 0; x < pl.bw; ++x)
+                        if (pl.m[size_t(x) + size_t(z) * size_t(pl.bw) + size_t(y) * size_t(pl.bw) * size_t(pl.bd)])
+                            cells.push_back({pl.bx0 + x, pl.by0 + y, pl.bz0 + z});
+            const int body = plantBody(cells, uint8_t(kDebrisSoft), kAbsorbNever);
+            int made = 0;
+            if (body >= 0) {
+                world_.markString(body);   // (before the shatter: the pieces inherit it)
+                world_.setFellWhy("a cave web broken");
+                made = world_.shatterFelled(physics_, body, simMs_, 24);
+            }
+            for (const auto &q : cells) c.plantAt.erase(CaveLive::plantKey(q[0], q[1], q[2]));
+            std::fill(pl.m.begin(), pl.m.end(), uint8_t(0));
+            pl.gone = true;
+            {   // ...AND ITS SPIDER DROPS DEAD, as the pines' (breakWebAt): a cave web's key is (-1 - cave, plant)
+                const auto sp = spiders_.find({int64_t(-1 - caveHit_.cave), int32_t(pi)});
+                if (sp != spiders_.end()) sp->second.falling = true, sp->second.vy = 0.0f;
+            }
+            if (body < 0) world_.giveVox(kVkString, uint64_t(cells.size()));   // (no debris slot free: the silk straight to the memory)
+            caveFloraOX_ = 1e30;   // (hidden next tick)
+            std::printf("  caves    a spider web broken: %zu silk voxels, %d piece(s)%s\n", cells.size(), made,
+                        body < 0 ? " -- no slot, credited" : made ? "" : " -- whole (the shatter refused)");
+            return true;   // (the spoil all air: no chunk of its own -- the pieces are the web's)
+        }
+        if (spoilBase) *spoilBase = plantBase;
+        int taken = 0;
+        for (int dy = -r; dy <= r; ++dy)
+            for (int dz = -r; dz <= r; ++dz)
+                for (int dx = -r; dx <= r; ++dx) {
+                    if (dx * dx + dy * dy + dz * dz > r * r) continue;
+                    const int X = cx + dx, Y = cy + dy, Z = cz + dz;
+                    const auto it = c.plantAt.find(CaveLive::plantKey(X, Y, Z));
+                    if (it == c.plantAt.end() || it->second != pi) continue;
+                    const size_t li = size_t(X - pl.bx0) + size_t(Z - pl.bz0) * size_t(pl.bw) + size_t(Y - pl.by0) * size_t(pl.bw) * size_t(pl.bd);
+                    const uint8_t v = li < pl.m.size() ? pl.m[li] : 0;
+                    c.plantAt.erase(it);
+                    if (!v) continue;
+                    (*spoil)[size_t(dx + r) + size_t(dz + r) * size_t(side) + size_t(dy + r) * size_t(side) * size_t(side)] =
+                        v < pl.ids.size() && pl.ids[v] ? pl.ids[v] : mat::GRASS_0;
+                    pl.m[li] = 0;
+                    ++taken;
+                }
+        if (!taken) return false;
+        // ...AND WHAT THE BITE CUT OFF FALLS (user 2026-10-27: "NOW WHEN i HIT VINES, THEY DONT FALL" -- "also the crystals
+        // are not subject to gravity when cut off"; the stalactite's rule, below: what leaves the static world is a body).
+        // Flooded from what holds it -- the row it grows from (a hanger's top, a plant's foot), and for a CRYSTAL any voxel
+        // against the rock it grew out of -- each piece that reaches none leaves the plant as a body where it hung
+        {
+            const bool hangs = pl.kind == cave::Out::kFloraVine || pl.kind == cave::Out::kFloraBlossom;
+            const bool crystal = pl.kind == cave::Out::kFloraCrystal;
+            const int rootY = int(std::lround(double(pl.py) / double(VOXEL_M))) - c.baseVox - (hangs ? 1 : 0);
+            const size_t W = size_t(pl.bw), D = size_t(pl.bd);
+            auto li = [&](int x, int y, int z) { return size_t(x) + size_t(z) * W + size_t(y) * W * D; };
+            auto rock = [&](int X, int Y, int Z) {
+                if (X < 0 || Y < 0 || Z < 0 || X >= c.sx || Y >= c.sy || Z >= c.sz) return false;
+                return c.vox[size_t(X) + size_t(Z) * size_t(c.sx) + size_t(Y) * size_t(c.sx) * size_t(c.sz)] != 0;
+            };
+            std::vector<uint8_t> mark(pl.m.size(), 0);   // 1 held
+            std::vector<std::array<int, 3>> q;
+            for (int y = 0; y < pl.bh; ++y)
+                for (int z = 0; z < pl.bd; ++z)
+                    for (int x = 0; x < pl.bw; ++x) {
+                        if (!pl.m[li(x, y, z)]) continue;
+                        const int X = pl.bx0 + x, Y = pl.by0 + y, Z = pl.bz0 + z;
+                        bool root = Y == rootY;
+                        if (!root && crystal)
+                            root = rock(X + 1, Y, Z) || rock(X - 1, Y, Z) || rock(X, Y + 1, Z) || rock(X, Y - 1, Z) || rock(X, Y, Z + 1) ||
+                                   rock(X, Y, Z - 1);
+                        if (root) mark[li(x, y, z)] = 1, q.push_back({x, y, z});
+                    }
+            auto flood = [&](std::vector<std::array<int, 3>> &list, uint8_t tag) {
+                for (size_t k = 0; k < list.size(); ++k)
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dz = -1; dz <= 1; ++dz)
+                            for (int dx = -1; dx <= 1; ++dx) {
+                                const int x = list[k][0] + dx, y = list[k][1] + dy, z = list[k][2] + dz;
+                                if (x < 0 || y < 0 || z < 0 || x >= pl.bw || y >= pl.bh || z >= pl.bd) continue;
+                                const size_t j2 = li(x, y, z);
+                                if (!pl.m[j2] || mark[j2]) continue;
+                                mark[j2] = tag, list.push_back({x, y, z});
+                            }
+            };
+            if (!q.empty()) flood(q, 1);
+            int pieces = 0;
+            uint8_t tag = 2;
+            for (int y = 0; y < pl.bh; ++y)
+                for (int z = 0; z < pl.bd; ++z)
+                    for (int x = 0; x < pl.bw; ++x) {
+                        if (!pl.m[li(x, y, z)] || mark[li(x, y, z)]) continue;
+                        std::vector<std::array<int, 3>> piece{{x, y, z}};
+                        mark[li(x, y, z)] = tag;
+                        flood(piece, tag);
+                        tag = uint8_t(tag == 255 ? 2 : tag + 1);
+                        std::vector<std::array<int, 3>> cells;
+                        for (const auto &pc : piece) cells.push_back({pl.bx0 + pc[0], pl.by0 + pc[1], pl.bz0 + pc[2]});
+                        const int body = plantBody(cells, crystal ? uint8_t(kDebrisStone) : uint8_t(kDebrisSoft), kAbsorbAnywhere);
+                        if (body >= 0) {
+                            if (!crystal && pl.kind != cave::Out::kFloraShroom) world_.markFoliage(body);   // (a leaf's, to the memory)
+                            physics_.markGroundChip(world_.debrisBody(body));   // (its floor the cave's -- bodyCaveTopVox)
+                        }
+                        for (const auto &pc : piece) {
+                            c.plantAt.erase(CaveLive::plantKey(pl.bx0 + pc[0], pl.by0 + pc[1], pl.bz0 + pc[2]));
+                            pl.m[li(pc[0], pc[1], pc[2])] = 0;
+                        }
+                        ++pieces;
+                    }
+            if (pieces) std::printf("  caves    a plant cut: %d piece(s) of it cut loose and falling\n", pieces);
+        }
+        bool any = false;
+        for (uint8_t v : pl.m) any = any || v != 0;
+        if (!any) {
+            pl.gone = true;   // (tickCaveFlora hides its slot)
+        } else if (!pl.ids.empty()) {
+            VoxModel pm;
+            pm.sx = pl.bw, pm.sy = pl.bd, pm.sz = pl.bh;
+            pm.m = pl.m;
+            const VoxMesh mesh = meshAsset(toWorldWhole(pm), pl.ids, VOXEL_M);
+            if (mesh.triCount() > 0) world_.replaceFlyerMesh(pl.model, mesh), world_.requestTlasRebuild();
+            else pl.gone = true;
+        }
+        caveFloraOX_ = 1e30;   // (every plant published again next tick -- the cut one with its new mesh, or hidden)
+        return true;
+    }
     // WHAT MAY GO: a dug column anywhere; a hollow one only inside its hollow -- the 2 voxels of rock past it stay (past
     // them the ground is drawn, and the ground's tracer skips it for a ray from the cave's air: a hole there was the sky)
     auto diggable = [&](int x, int y, int z) {
@@ -1075,8 +1706,9 @@ bool ForestApp::caveDig(int r, std::vector<uint8_t> *spoil, int *n, Vec3 *at) {
                 if (x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz) continue;
                 const size_t i = size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * size_t(c.sx) * size_t(c.sz);
                 const uint8_t v = c.vox[i];
-                if (!v || !diggable(x, y, z)) continue;
-                (*spoil)[size_t(dx + r) + size_t(dz + r) * size_t(side) + size_t(dy + r) * size_t(side) * size_t(side)] = caveMatOf(v);
+                if (!v || !diggable(x, y, z) || (!ore && caveIsOre(v))) continue;   // (the fist's bite leaves the ore in)
+                (*spoil)[size_t(dx + r) + size_t(dz + r) * size_t(side) + size_t(dy + r) * size_t(side) * size_t(side)] = spoilOf(v);
+                caveDigOre_ += v >= cave::kCoal && v <= cave::kAmethystTip;
                 c.vox[i] = 0;
                 if (i < c.walk.size()) c.walk[i] = 0;
                 tiles.insert((x / kCaveTile) + (z / kCaveTile) * c.tilesX);
@@ -1084,6 +1716,75 @@ bool ForestApp::caveDig(int r, std::vector<uint8_t> *spoil, int *n, Vec3 *at) {
                 ++taken;
             }
     if (!taken) return false;
+    // ...AND WHAT THE BITE LEFT HANGING FALLS (user 2026-10-27: "when the stalagtites break away from the cieling caused
+    // by the player it should be subjected to gravity but instead it floats in the air" -- the rule: what leaves the
+    // static world is a body). From the rock round the bite, a flood through the cave's voxels: a piece of under
+    // kLooseMax voxels that never reaches the cave's rock beyond (its column's first or last voxel: past them is the hill)
+    // is cut loose -- out of the cave, a body where it hung, in the rock's own colours
+    {
+        constexpr size_t kLooseMax = 4000;
+        const size_t plane = size_t(c.sx) * size_t(c.sz);
+        auto idx = [&](int x, int y, int z) { return size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * plane; };
+        std::unordered_set<size_t> anchored;
+        const int rr = r + 2;
+        for (int dy = -rr; dy <= rr; ++dy)
+            for (int dz = -rr; dz <= rr; ++dz)
+                for (int dx = -rr; dx <= rr; ++dx) {
+                    const int sx0 = cx + dx, sy0 = cy + dy, sz0 = cz + dz;
+                    if (sx0 < 0 || sy0 < 0 || sz0 < 0 || sx0 >= c.sx || sy0 >= c.sy || sz0 >= c.sz || !c.vox[idx(sx0, sy0, sz0)]) continue;
+                    if (anchored.count(idx(sx0, sy0, sz0))) continue;
+                    std::vector<std::array<int, 3>> piece{{sx0, sy0, sz0}};
+                    std::unordered_set<size_t> seen{idx(sx0, sy0, sz0)};
+                    bool held = false;
+                    for (size_t q = 0; q < piece.size() && !held; ++q) {
+                        const auto p = piece[q];
+                        const size_t col = size_t(p[0]) + size_t(p[2]) * size_t(c.sx);
+                        // (its column's end: the hill's rock past it -- or the ground under a dug one)
+                        if (c.colKind[col] != 0 && (p[1] <= c.colLo[col] || (c.colKind[col] == 1 && p[1] >= c.colHi[col]))) held = true;
+                        if (piece.size() > kLooseMax) held = true;
+                        static const int kN[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+                        for (const auto &d : kN) {
+                            const int X = p[0] + d[0], Y = p[1] + d[1], Z = p[2] + d[2];
+                            if (X < 0 || Y < 0 || Z < 0 || X >= c.sx || Y >= c.sy || Z >= c.sz) { held = true; continue; }
+                            const size_t j = idx(X, Y, Z);
+                            if (!c.vox[j] || seen.count(j)) continue;
+                            if (anchored.count(j)) { held = true; continue; }
+                            seen.insert(j), piece.push_back({X, Y, Z});
+                        }
+                    }
+                    if (held) {
+                        static const bool kLooseLog = std::getenv("V2_CAVE_LOOSE_LOG") != nullptr;   // (a test's switch)
+                        if (kLooseLog && piece.size() < kLooseMax)
+                            std::printf("  caves    loose check: a piece of %zu voxels held (its column's end, or the box's)\n", piece.size());
+                        anchored.insert(seen.begin(), seen.end());
+                        continue;
+                    }
+                    // CUT LOOSE: its box, a cube of its ids (the chunk's own layout -- x + z*n + y*n*n), a body there
+                    int lo[3] = {INT_MAX, INT_MAX, INT_MAX}, hi[3] = {INT_MIN, INT_MIN, INT_MIN};
+                    for (const auto &p : piece)
+                        for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], p[a]), hi[a] = std::max(hi[a], p[a]);
+                    const int nn = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]}) + 1;
+                    std::vector<uint8_t> vol(size_t(nn) * size_t(nn) * size_t(nn), mat::AIR);
+                    for (const auto &p : piece) {
+                        const size_t j = idx(p[0], p[1], p[2]);
+                        vol[size_t(p[0] - lo[0]) + size_t(p[2] - lo[2]) * size_t(nn) + size_t(p[1] - lo[1]) * size_t(nn) * size_t(nn)] =
+                            spoilOf(c.vox[j]);
+                        c.vox[j] = 0;
+                        if (j < c.walk.size()) c.walk[j] = 0;
+                        tiles.insert((p[0] / kCaveTile) + (p[2] / kCaveTile) * c.tilesX);
+                        cols.insert({p[0], p[2]});
+                    }
+                    // (the cube's middle: the piece's corner + half the cube, in LOCAL metres)
+                    const Vec3 mid(float((double(c.ci0 + lo[0]) + 0.5 * double(nn)) * double(VOXEL_M) - ox),
+                                   clip_.datumY + (float(c.baseVox + lo[1]) + 0.5f * float(nn)) * VOXEL_M,
+                                   float((double(c.cj0 + lo[2]) + 0.5 * double(nn)) * double(VOXEL_M) - oz));
+                    const int slot = world_.spawnDebris(physics_, vol, nn, mid, Vec3(0.0f, 0.0f, 0.0f), Vec3(0.0f, 0.0f, 0.0f), simMs_,
+                                                        0.0f, nullptr, kDebrisStone, kAbsorbAnywhere,
+                                                        spoilBase ? *spoilBase : 0u);
+                    if (slot >= 0) physics_.markGroundChip(world_.debrisBody(slot));   // (its floor the cave's -- bodyCaveTopVox)
+                    std::printf("  caves    a piece of %zu voxels cut loose and falling\n", piece.size());
+                }
+    }
     // ...THE WALK'S COLUMN TOPS where it took any
     for (const auto &cz2 : cols) {
         int top = 0;
@@ -1108,15 +1809,10 @@ void ForestApp::caveTileRemesh(CaveLive &c, int ti) {
         return;
     }
     t.again = false;
-    VoxModel m;
-    m.sx = t.w, m.sy = t.d, m.sz = t.h;   // (MagicaVoxel's: x, depth, up -- as caveTileBuild cut it)
-    m.m.assign(size_t(m.sx) * size_t(m.sy) * size_t(m.sz), 0);
-    for (int y = 0; y < t.h; ++y)
-        for (int z = 0; z < t.d; ++z)
-            for (int x = 0; x < t.w; ++x)
-                m.m[size_t(x) + size_t(z) * size_t(t.w) + size_t(y) * size_t(t.w) * size_t(t.d)] =
-                    c.vox[size_t(t.x0 + x) + size_t(t.z0 + z) * size_t(c.sx) + size_t(t.y0 + y) * size_t(c.sx) * size_t(c.sz)];
-    t.meshF = std::async(std::launch::async, [a = toWorldWhole(m), ids = t.ids]() { return meshAsset(a, ids, VOXEL_M); });
+    // (its seen faces only, as caveTileBuild -- the input copied here, the mesh made on the worker)
+    t.meshF = std::async(std::launch::async, [in = caveTileInput(c, t.x0, t.y0, t.z0, t.w, t.h, t.d), ids = t.ids]() {
+        return meshCaveTile(in, ids);
+    });
 }
 
 void ForestApp::pumpCaveMeshes() {

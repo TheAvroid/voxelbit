@@ -935,7 +935,7 @@ int World::spawnLootBody(Physics &ph, CorpsePiece &cp, uint32_t matBase, double 
     return slot;
 }
 
-bool World::shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, double nowMs) {
+bool World::shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, double nowMs, bool silk) {
     if (model < 0 || model >= int(flyers_.size())) return false;
     const HeldModel &wm = flyers_[size_t(model)];
     VoxAsset a = toWorldWhole(vm);
@@ -960,6 +960,9 @@ bool World::shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, flo
     d.matBase = wm.matBase;
     d.breakNow = true;      // no five seconds: it comes apart on the blow (a stump's rule)
     d.chunkVox = 24;        // ~10 pieces of a web's ~220 silk voxels
+    // (a web that is not the trees' -- a cave's, its own model and table, so setWebSilkModel's id does not know it -- has
+    //  every piece counted string outright: Debris::asString, which the shatter hands each piece)
+    if (silk) d.asString = true;
     debrisDirty_ = true;
     return true;
 }

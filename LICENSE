@@ -323,6 +323,12 @@ here.
      FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
      DEALINGS IN THE SOFTWARE.
 
+   ── FastNoiseLite ──────────────────────────────────────────────────────────
+   The caves' passages and chambers are laid out with FastNoiseLite 1.1.1
+   (https://github.com/Auburn/FastNoiseLite), its single header unmodified in
+   engine/src/core/FastNoiseLite.h, under the MIT licence above (the same
+   terms), Copyright (c) 2023 Jordan Peck and Contributors.
+
    ── The browser denoiser (game/assets/oidn) ────────────────────────────────
    A leftover of the retired browser engine; the native engine does not load
    it, but the folder is still in game/assets and so still ships. It holds

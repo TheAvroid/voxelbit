@@ -376,8 +376,21 @@ bool ForestApp::resumeLastPos() {
     float yaw = 0.0f, pitch = 0.0f, y = 0.0f;
     int fly = 0;
     const int got = std::fscanf(f, "%259s %lf %lf %f %f %f %d", name, &wx, &wz, &yaw, &pitch, &y, &fly);
+    // ...and the tool in hand, the rest of the line (a name can hold spaces; an older file has none)
+    char tool[128] = {};
+    if (got >= 7 && std::fgets(tool, sizeof tool, f)) {
+        std::string t(tool);
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) t.pop_back();
+        while (!t.empty() && t.front() == ' ') t.erase(t.begin());
+        resumeTool_ = t;
+    }
     std::fclose(f);
-    if (got < 5 || mapName(opt_.clipDem) != name) return false;
+    // THE SAME WORLD, WHATEVER ITS FILE (user 2026-10-27: "if they autoupdate the game then it should also remember the
+    // items in hand, as well as the location"): every Tahoe map shares the world's frame -- tahoe40, 60, 70, 80 put
+    // world 0 and every saved coordinate in the one place -- so an update that ships a bigger Tahoe keeps the spot
+    const auto tahoe = [](const std::string &m) { return m.rfind("tahoe", 0) == 0; };
+    const std::string now = mapName(opt_.clipDem);
+    if (got < 5 || (now != name && !(tahoe(now) && tahoe(name)))) return false;
     opt_.camX = float(wx - clip_.originX);
     opt_.camZ = float(wz - clip_.originZ);
     opt_.yaw = yaw, opt_.pitch = pitch;
@@ -386,6 +399,8 @@ bool ForestApp::resumeLastPos() {
     // put back in the air where he was (a walker on the ground under him, as before)
     resumeFly_ = got >= 7 && fly != 0;
     resumeY_ = y;
+    resumeHasY_ = got >= 6;
+    if (now != name) resumeFly_ = resumeHasY_ = false;   // (another map's heights stand on another datum: on the ground here)
     std::printf("  spawn    where you left off: %.0f, %.0f%s, facing %.0f, pitch %.0f (%s)\n", wx, wz,
                 resumeFly_ ? " (flying)" : "", double(yaw), double(pitch), path.c_str());
     return true;
@@ -397,12 +412,28 @@ void ForestApp::saveLastPos() {
     if (world_.staged() || world_.levelOn()) return;   // (the deck and the level are not places in the wood)
     const std::string path = lastPosFile(!opt_.playerBuild);
     if (path.empty()) return;
+    // the tool in hand, by name, last (saveInventory's rule: the E menu's pencil is the menu's, not yours)
+    int sel = held_.ready() ? held_.selected() : -1;
+    if (sel == featherTool_) sel = craftPrevTool_;
+    const char *tool = sel >= 0 && sel < held_.count() && held_.tool(sel).name ? held_.tool(sel).name : "";
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
-        std::fprintf(f, "%s %.2f %.2f %.2f %.2f %.2f %d\n", mapName(opt_.clipDem).c_str(), double(player_.pos.x) + clip_.originX,
+        std::fprintf(f, "%s %.2f %.2f %.2f %.2f %.2f %d %s\n", mapName(opt_.clipDem).c_str(), double(player_.pos.x) + clip_.originX,
                      double(player_.pos.z) + clip_.originZ, double(yaw_), double(pitch_), double(player_.pos.y),
-                     player_.fly ? 1 : 0);
+                     player_.fly ? 1 : 0, tool);
         std::fclose(f);
     }
+}
+
+void ForestApp::resumeHeldTool() {
+    if (resumeTool_.empty() || !held_.ready()) return;
+    for (int i = 0; i < held_.count(); ++i) {
+        if (i == featherTool_ || !held_.tool(i).name || resumeTool_ != held_.tool(i).name) continue;
+        if (!held_.tool(i).carried) held_.give(i);   // (a fresh kit may not carry it: handed back, as --tool does)
+        held_.select(i);
+        std::printf("  kit      in hand as you left it: %s\n", resumeTool_.c_str());
+        return;
+    }
+    std::printf("  kit      the tool you left holding (%s) is not in this build\n", resumeTool_.c_str());
 }
 
 // -- THE WORLD AND THE KIT KEPT BETWEEN LAUNCHES (see saveWorld in app_spawn.inl) ---------------------------------

@@ -410,6 +410,10 @@ VoxModel spiderPart(const VoxModel &p) {
 }
 }   // namespace
 
+// THE SAME ORB FOR THE CAVES (user 2026-10-27: "add spider webs to the caves" -> "same ones on the trees") --
+// cave::build hangs it from their walls (declared in world/cavegen.h)
+VoxModel orbWebModel(int *silk, int *hubU, int *hubV) { return webModel(silk, hubU, hubV); }
+
 void TreeStream::enableWebs(const std::string &spiderVox) { gSpiderPath = spiderVox; }
 
 namespace {
@@ -1098,8 +1102,12 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         radius_ = kRadiusM;
         if (perM2 > 0.0) radius_ = float(std::min(double(kRadiusM), std::sqrt(0.8 * kSlots / (perM2 * 3.14159265))));
         if (const char *e = std::getenv("V2_TREE_RADIUS")) radius_ = float(std::atof(e));
-        std::printf("  trees    drawn to %.0f m (densest region %.0f crowns a hectare, %d slots)\n", double(radius_),
-                    perM2 * 1e4, kSlots);
+        // ...IN SLABS when as many of the densest region's blocks fit as there can be regions in the disc (their
+        // middles within it: under pi (r/R + 0.71)^2) -- else each region's own length, as before
+        const double most = 3.14159265 * std::pow(double(radius_) / kRegionM + 0.71, 2.0);
+        lay_[kTreeL].slab = densest > 0.0 && double(kSlots) / densest >= most ? int(densest) : 0;
+        std::printf("  trees    drawn to %.0f m (densest region %.0f crowns a hectare, %d slots%s)\n", double(radius_),
+                    perM2 * 1e4, kSlots, lay_[kTreeL].slab ? ", one slab a region" : "");
     }
     // THE BAND: the shrubs' slots (if any) first, then the trees'
     Layer &T = lay_[kTreeL];
@@ -1977,8 +1985,12 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
     return true;
 }
 
+// A SLAB LAYER (L.slab > 0) hands every region a block of the same length, so a freed block fits whichever region
+// comes next. Blocks of each region's own length fragmented the band (user 2026-10-27: bald patches in the 80 km's
+// forest): flown about, the free space was there but cut in pieces shorter than a dense region, and it waited.
 int TreeStream::allocBlock(Layer &L, int n) {
     auto &fr = L.free;
+    if (L.slab > 0 && n > 0) n = std::max(n, L.slab);
     for (size_t q = 0; q < fr.size(); ++q)
         if (fr[q].second >= n) {
             const int s = fr[q].first;
@@ -2002,7 +2014,7 @@ void TreeStream::freeBlock(Layer &L, int start, int n) {
         }
     }
     auto it = std::lower_bound(fr.begin(), fr.end(), std::make_pair(start, 0));
-    it = fr.insert(it, {start, n});
+    it = fr.insert(it, {start, L.slab > 0 && n > 0 ? std::max(n, L.slab) : n});
     // merge with the neighbours
     const size_t q = size_t(it - fr.begin());
     if (q + 1 < fr.size() && fr[q].first + fr[q].second == fr[q + 1].first) {
