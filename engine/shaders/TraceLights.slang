@@ -30,7 +30,8 @@
 // which -- the body of what was sampleBulbSplit's second half)
 // A LIGHT'S COLOUR (user 2026-10-27: "Im not 100 percent sure that the purple crystals are emmitting any light like the
 // berries are off the vines"): a slot's w is its gain + 100 x its TINT (ForestApp::publishCaveLights) -- 0 the list's
-// own bulbRadiance (a fire, a cap, a berry), 1 the amethyst's violet at the same brightness
+// own bulbRadiance (a fire, a cap, a berry), 1 the amethyst's violet at the same brightness, 2 the diamonds' cyan
+// (user 2026-10-28: "make them glow a cyan color similar to the purple crystals")
 float bulbGainOf(float w) { return w - 100.0f * floor(w / 100.0f); }
 float3 bulbTintOf(float w)
 {
@@ -38,7 +39,9 @@ float3 bulbTintOf(float w)
         return gParams.bulbRadiance;
     static const float3 kLuma = float3(0.2126f, 0.7152f, 0.0722f);
     static const float3 kViolet = float3(0.62f, 0.36f, 1.0f);
-    return kViolet * (dot(gParams.bulbRadiance, kLuma) / dot(kViolet, kLuma));
+    static const float3 kCyan = float3(0.28f, 0.95f, 1.0f);
+    const float3 tint = w < 200.0f ? kViolet : kCyan;
+    return tint * (dot(gParams.bulbRadiance, kLuma) / dot(tint, kLuma));
 }
 
 void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 bulbE, inout float3 sumDiff,

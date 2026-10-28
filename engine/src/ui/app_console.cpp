@@ -351,24 +351,74 @@ std::string ForestApp::runCommand(std::string line) {
         }
         // /tp cave coal, /tp cave iron, /tp cave amethyst (user 2026-10-27, the ore "somewhat obvious ... not hidden away"):
         // the first such deposit on a wall, stood up to 2 m out from it in the passage's air, facing it
-        if ((arg == "cave coal" || arg == "cave iron" || arg == "cave amethyst" || arg == "cave gold") && !caves_.empty()) {
+        // /tp cave glow (2026-10-28, the diamonds' cyan light looked at): stood on the floor 2.5 m from the first diamond
+        // light (tint 2) with room, facing it
+        if (arg == "cave glow" && !caves_.empty()) {
             const CaveLive &c = caves_.front();
-            const int kind = arg == "cave coal" ? 0 : arg == "cave iron" ? 1 : arg == "cave amethyst" ? 2 : 3;
+            const size_t plane = size_t(c.sx) * size_t(c.sz);
+            auto walkAt = [&](int x, int y, int z) {
+                return x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz || c.walk[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * plane] != 0;
+            };
+            for (size_t li = 0; li < c.lights.size(); ++li) {
+                if (li >= c.lightTint.size() || c.lightTint[li] != 2) continue;
+                const auto &l = c.lights[li];
+                const int lx = int(std::floor(l[0] / VOXEL_M)) - int(c.ci0), lz = int(std::floor(l[2] / VOXEL_M)) - int(c.cj0);
+                const int ly = int(std::floor(l[1])) - c.baseVox;
+                for (int k = 0; k < 16; ++k) {
+                    const double a = 6.2831853 * k / 16.0;
+                    const int sx = lx + int(std::lround(25.0 * std::sin(a))), sz = lz - int(std::lround(25.0 * std::cos(a)));
+                    int y = std::min(ly + 10, c.sy - 1);
+                    while (y > 0 && !walkAt(sx, y - 1, sz)) --y;
+                    if (y <= 0 || ly - y > 40) continue;
+                    bool room = true;
+                    for (int dy = 1; dy < 20 && room; ++dy) room = !walkAt(sx, y + dy, sz);
+                    if (!room) continue;
+                    const double wx = (double(c.ci0 + sx) + 0.5) * VOXEL_M, wz = (double(c.cj0 + sz) + 0.5) * VOXEL_M;
+                    clip_.walkCutOn = true;
+                    char cmd[128];
+                    std::snprintf(cmd, sizeof cmd, "tp world %.2f %.2f", wx, wz);
+                    const std::string at = runCommand(cmd);
+                    player_.pos.y = clip_.datumY + float(c.baseVox + y) * VOXEL_M + 0.02f;
+                    player_.vy = 0.0f, player_.onGround = true;
+                    pos_ = player_.eyePosition();
+                    yaw_ = std::atan2(float(l[0] - wx), -float(l[2] - wz)) * 57.29578f;
+                    const double lightM = l[1] * VOXEL_M, eyeM = double(c.baseVox + y) * VOXEL_M + 1.6;   // (over the datum)
+                    pitch_ = std::atan2(float(lightM - eyeM), 2.5f) * 57.29578f;
+                    return at + " -- facing a diamond's light";
+                }
+            }
+            return std::string("tp: no diamond light with room by it");
+        }
+        if ((arg == "cave coal" || arg == "cave iron" || arg == "cave amethyst" || arg == "cave gold" || arg == "cave diamond") && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            const int kind = arg == "cave coal" ? 0 : arg == "cave iron" ? 1 : arg == "cave amethyst" ? 2 : arg == "cave gold" ? 3 : 4;
             for (const auto &d : c.deposits) {
                 if (d[3] != kind || d[5] != 0 || (d[4] == 0 && d[6] == 0)) continue;   // (a wall's: its air sideways)
                 auto walkAt = [&](int x, int y, int z) {
                     return x < 0 || y < 0 || z < 0 || x >= c.sx || y >= c.sy || z >= c.sz ||
                            c.walk[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * size_t(c.sx) * size_t(c.sz)] != 0;
                 };
-                int out = 0;   // voxels out from the face, while the passage's air lasts (up to 2 m)
-                while (out < 20 && !walkAt(d[0] + d[4] * (out + 1), d[1], d[2] + d[6] * (out + 1))) ++out;
-                if (out < 8) continue;   // (too tight to stand back and look)
+                int out = 0;   // voxels out from the face, while the passage's air lasts (up to 3 m)
+                while (out < 30 && !walkAt(d[0] + d[4] * (out + 1), d[1], d[2] + d[6] * (out + 1))) ++out;
+                if (out < 12) continue;   // (too tight to stand back and look)
+                out -= 3;                 // (a little short of the far wall: the body's half width)
                 const double fx = (double(c.ci0 + d[0]) + 0.5) * VOXEL_M, fz = (double(c.cj0 + d[2]) + 0.5) * VOXEL_M;
                 const double eyeY = double(clip_.datumY) + double(c.baseVox + d[1]) * VOXEL_M + 0.2;
                 clip_.walkCutOn = true;
                 char cmd[128];
                 std::snprintf(cmd, sizeof cmd, "tp world %.1f %.2f %.1f", fx + double(d[4] * out) * VOXEL_M, eyeY, fz + double(d[6] * out) * VOXEL_M);
                 const std::string at = runCommand(cmd);
+                // (tp lands on the highest floor and only ever raises you -- under the twice-as-deep cave's second leg that
+                //  was the first leg's floor over it, 2026-10-28: the feet put on the floor by the deposit instead)
+                {
+                    const int sxm = d[0] + d[4] * out, szm = d[2] + d[6] * out;
+                    int y = std::min(d[1] + 5, c.sy - 1);
+                    while (y > 0 && !walkAt(sxm, y - 1, szm)) --y;
+                    player_.pos.y = clip_.datumY + float(c.baseVox + y) * VOXEL_M + 0.02f;
+                    player_.vy = 0.0f;
+                    player_.onGround = true;
+                    pos_ = player_.eyePosition();
+                }
                 yaw_ = std::atan2(float(-d[4]), float(d[6])) * 57.29578f;   // (facing back along the air's way, at the face)
                 pitch_ = 0.0f;
                 return at;
@@ -804,6 +854,44 @@ std::string ForestApp::runCommand(std::string line) {
     }
     // /cavedig [n]: n blows (default 1) at the cave's rock under the crosshair, as a tool's (caveSwing + caveDig, the
     // pick's radius) -- what each took and what the re-mesh cost (world/app_cave.cpp, the tools in the cave)
+    // /cavewalkcheck (user 2026-10-28: "I'm still hitting random hitboxes in the caves ... its on the ground somewhere"):
+    // every walk voxel of the live cave with nothing drawn there -- not the model's rock, not a live plant's voxel --
+    // counted, the first few listed (world x z, metres under the column's own ground) with their heights over the floor
+    if (verb == "cavewalkcheck") {
+        if (caves_.empty()) return std::string("cavewalkcheck: no cave grown");
+        const CaveLive &c = caves_.front();
+        const size_t plane = size_t(c.sx) * size_t(c.sz);
+        long orphan = 0, walkN = 0, voxNoWalk = 0, plantSolid = 0;
+        std::string first;
+        int listed = 0;
+        for (int y = 0; y < c.sy; ++y)
+            for (int z = 0; z < c.sz; ++z)
+                for (int x = 0; x < c.sx; ++x) {
+                    const size_t i = size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * plane;
+                    const bool w = c.walk[i] != 0, v = c.vox[i] != 0;
+                    walkN += w;
+                    if (v && !w) ++voxNoWalk;
+                    if (!w || v) continue;
+                    const auto it = c.plantAt.find(CaveLive::plantKey(x, y, z));
+                    if (it != c.plantAt.end() && !c.plants[size_t(it->second)].gone && c.plants[size_t(it->second)].model >= 0) {
+                        ++plantSolid;
+                        continue;
+                    }
+                    ++orphan;
+                    if (listed < 12) {
+                        char b[160];
+                        const size_t col = size_t(x) + size_t(z) * size_t(c.sx);
+                        std::snprintf(b, sizeof b, "\n  world %.1f %.1f, %.1f m under its ground%s", (double(c.ci0 + x) + 0.5) * VOXEL_M,
+                                      (double(c.cj0 + z) + 0.5) * VOXEL_M, double(c.surf[col] - (c.baseVox + y)) * VOXEL_M,
+                                      it != c.plantAt.end() ? " (a plant's, not drawn)" : "");
+                        first += b, ++listed;
+                    }
+                }
+        char out[256];
+        std::snprintf(out, sizeof out, "cavewalkcheck: %ld walk voxels; %ld drawn by a live plant; %ld solid with NOTHING drawn; %ld drawn but walked through",
+                      walkN, plantSolid, orphan, voxNoWalk);
+        return std::string(out) + first;
+    }
     if (verb == "cavedig") {
         // ("/cavedig down [n]": at the floor in front of you; "/cavedig coal|iron|amethyst [fist] [n]": aimed at the
         //  nearest such deposit's face, a tool's blow -- or the bare hand's, which leaves coal and iron in -- 2026-10-27)

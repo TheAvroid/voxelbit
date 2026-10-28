@@ -1126,7 +1126,15 @@ class Player {
                     const float sx = x + ((c == 4) ? 0.0f : ((c & 1) ? hw : -hw));
                     const float sz = z + ((c == 4) ? 0.0f : ((c & 2) ? hw : -hw));
                     float y = 0.0f;
-                    if (solidColumnTopBelow(s, sx, sz, pos.y + upMax(), VOXEL_M, &y)) {
+                    // ...A FLOOR HAS ROOM OVER IT (user 2026-10-28: "Im still getting stuck on the terrain within the
+                    // caves" -- a walk in one rose 125 m up through the rock): a corner of the body over a WALL found the
+                    // wall's own voxels a step up as its floor, lifted the body onto them, and the next ask a step higher
+                    // again -- up the face and on through the rock. A top with rock again within kFloorRoomM over it is a
+                    // wall's, not a stair's
+                    constexpr float kFloorRoomM = 1.2f;
+                    float roofY = 0.0f;
+                    if (solidColumnTopBelow(s, sx, sz, pos.y + upMax(), VOXEL_M, &y) &&
+                        !solidCeilingAbove(s, sx, sz, y, y + kFloorRoomM, VOXEL_M, &roofY)) {
                         hit = maxf(hit, y);
                         any = true;
                     }
@@ -1177,6 +1185,12 @@ class Player {
             // it through the stone. Anything without a column heightfield has
             // no better answer available and keeps the old test.
             if (s.col ? !overModel(s, x, z, VOXEL_M, hw) : !touches(s, x, z, hw)) continue;
+            // -- A MODEL WHOLLY OVER THE ASKER IS NOT ITS FLOOR (user 2026-10-28: "I'm still hitting random hitboxes in
+            //    the caves ... its on the ground somewhere") ------------------------------------------------------------
+            // A heightfield-only model (a mushroom: no voxels) answers with its column's top wherever you stand -- so a
+            // mushroom in the cave's passage OVER yours, or a forest one on the hill over the cave, came back as a floor
+            // metres overhead, the step refused it, and the body stopped at nothing. Its base above the reach: not ours.
+            if (!s.vol && s.col && ceilY < kNoCeil && s.baseY > ceilY) continue;
 
             // -- THE STONE UNDER THE FEET, NOT THE STONE OVERHEAD -------------
             //
@@ -1396,6 +1410,9 @@ class Player {
             // No voxels: the ellipse has no height, so in the air it at least
             // ends at the model's top rather than at the sky.
             if (atBody && pos.y > s.top) continue;
+            // ...nor UNDER its base (user 2026-10-28, "random hitboxes" in the caves): a tree on the hill over a cave
+            // passage was a wall down there too, the ellipse reaching below its roots to any depth
+            if (pos.y + kBodyHeightM < s.baseY - 0.5f) continue;
             if (touches(s, x, z, halfWidth)) return true;
         }
         return false;

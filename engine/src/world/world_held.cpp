@@ -901,6 +901,7 @@ int World::cloneFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz)
     if (base < 0 || base >= int(flyers_.size()) || mesh.triCount() == 0) return -1;
     HeldModel fm;
     fm.matBase = flyers_[size_t(base)].matBase;   // the base's table -- it lays the private entries
+    fm.tableBorrowed = true;
     fm.ids = flyers_[size_t(base)].ids;
     fm.tri = pool_.upload(ctx_, mesh.tri);
     fm.triCount = mesh.tri.size();

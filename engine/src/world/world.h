@@ -725,7 +725,7 @@ constexpr int kCaveSlots = 1024;
 constexpr int kCaveLifeSlots = 96;
 // ...AND THEIR PLANTS, each its own swaying piece (user 2026-10-26: "give the vines and the foilage in the caves motion
 // sway like the leaves of the trees"): a vine, fern, mushroom or blossom a slot, after the life's. See tickCaveFlora.
-constexpr int kCaveFloraSlots = 1536;
+constexpr int kCaveFloraSlots = 2048;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
@@ -3618,7 +3618,10 @@ class World {
                 fm.released = true;
                 // ...AND ITS COLOUR TABLE FOR THE NEXT MODEL (user 2026-10-27, the caves streamed in and out: each
                 // visit's hundreds of models took new tables and the material buffer only grew) -- assignModelTables
-                if (fm.matBase != 0u) freeTables_.push_back(fm.matBase), fm.matBase = 0u;
+                // (never a table BORROWED from a base -- cloneFlyerMesh: the base and every other clone still read it, and
+                //  the next model given it would recolour all of them -- the caves' tiles, 2026-10-28)
+                if (fm.matBase != 0u && !fm.tableBorrowed) freeTables_.push_back(fm.matBase);
+                fm.matBase = 0u;
             }
             flyerRelease_[k] = flyerRelease_.back();
             flyerRelease_.pop_back();
@@ -8106,6 +8109,12 @@ class World {
     // private entries of its own -- the base lays them); a replaced mesh's triangles and structure
     // are handed back kFlyerReleaseFrames later, as releaseFlyerModel's are
     int cloneFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz);
+    // A CLONE'S BUILD BORROWS A LooseRing SLOT (recordLooseBuild) and the ring never waits: past kLooseRing builds in one
+    // device frame a slot is reused -- its buffers rewritten or regrown -- under a build not yet run, and the device is
+    // removed ("INVALID CALL", 2026-10-28: the caves' tiles and plants cloned a few hundred a frame). Callers keep to
+    // kLooseBuildsPerFrame a frame; at LOAD time only, loadSyncPoint lets them go on (everything recorded run, waited for)
+    static constexpr int kLooseBuildsPerFrame = 24;
+    void loadSyncPoint() { syncPoint(); }
     void replaceFlyerMesh(int model, const VoxMesh &mesh);
     struct RetiredMesh {
         uint64_t frame = 0;
@@ -10895,6 +10904,7 @@ class World {
         uint32_t tri = TriPool::kInvalid;
         size_t triCount = 0;     // what pool_.release hands back -- see releaseFlyerModel
         bool released = false;   // its GPU memory given back (releaseFlyerModel)
+        bool tableBorrowed = false;   // matBase is its base's (cloneFlyerMesh): never handed on when it goes
         bool sway = false;       // a sway kit's piece -- its slots re-read it every frame
         int sx = 0, sy = 0, sz = 0;
         // -- AND THE VOXELS THEMSELVES, FOR THE ONES THAT CAN DIE ----------

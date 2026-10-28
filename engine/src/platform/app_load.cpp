@@ -839,7 +839,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     int n = 0;
                     for (const auto &c : cave::kAmethystRgb)
                         n += world_.palette.forModelColor({c[0], c[1], c[2], 255}, /*conifer=*/false, /*exact=*/true, 0, false) != v2::mat::AIR;
-                    std::printf("  reserve  %d colour(s) for the cave's amethyst\n", n);
+                    for (int k = 1; k < 3; ++k)   // (and the diamond ore's two gem colours, 2026-10-28)
+                        n += world_.palette.forModelColor({cave::kDiamondRgb[k][0], cave::kDiamondRgb[k][1], cave::kDiamondRgb[k][2], 255},
+                                                          /*conifer=*/false, /*exact=*/true, 0, false) != v2::mat::AIR;
+                    std::printf("  reserve  %d colour(s) for the cave's amethyst and diamonds\n", n);
                 }
             }
             v2::loadMark("  ground mesh, reserves");

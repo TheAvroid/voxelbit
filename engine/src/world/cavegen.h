@@ -78,7 +78,12 @@ enum : uint8_t {
     // GOLD, DEEP DOWN (user 2026-10-27: "I want you to put gold ore deeper down in the caves"): the metal, its bright
     // glint and its darker body -- ore (caveIsOre: the pick's, never the fist's)
     kGold, kGoldShine, kGoldDark,
-    kSurface0 = 48   // ...the ground's own colours from here, kSurfaceN of them
+    // DIAMONDS, DEEPEST OF ALL (user 2026-10-28: "start putting in diamonds deeper in the caves. make them glow a cyan
+    // color" -> "make the diamond ore look more like real diamond ore. keep it glowing though"): KIMBERLITE, the dark
+    // blue-grey pipe rock diamonds come up in, with small glassy gems set through it and a few proud of the face -- the
+    // gems polished, the brightest glowing
+    kDiamondDark /* kimberlite */, kDiamond /* gem */, kDiamondLight /* gem, pale */, kDiamondTip /* gem, glowing */,
+    kSurface0 = 52   // ...the ground's own colours from here, kSurfaceN of them
 };
 constexpr int kSurfaceN = 24;
 constexpr int kShroomPal0 = kSurface0 + kSurfaceN;   // ...and the forest's mushrooms' from here to the table's end (build)
@@ -92,6 +97,10 @@ inline constexpr uint8_t kAmethystGlowRgb[3] = {226, 198, 254};
 // ...and the crystals' three, polished (loadCaves) -- reserved on the palette at the start of the load (app_load.cpp,
 // beside the hand's), or the wood's models have filled it by the time the cave asks
 inline constexpr uint8_t kAmethystRgb[3][3] = {{84, 40, 140}, {138, 78, 210}, {186, 140, 246}};
+// ...THE DIAMOND ORE'S (2026-10-28): the kimberlite, then the gem and its paler face (those two polished -- loadCaves),
+// and the glowing gem's own emitter
+inline constexpr uint8_t kDiamondRgb[3][3] = {{58, 70, 80}, {150, 226, 242}, {216, 248, 255}};
+inline constexpr uint8_t kDiamondGlowRgb[3] = {196, 255, 255};
 
 inline void fillPalette(VoxModel *m, const uint8_t surface[kSurfaceN][3]) {
     static const uint8_t base[][3] = {
@@ -111,7 +120,11 @@ inline void fillPalette(VoxModel *m, const uint8_t surface[kSurfaceN][3]) {
         {197, 164, 131}, {150, 122, 94},   // the stalactites: the iron's #c5a483, and its darker at the root
         {224, 198, 168}, {118, 92, 68},   // ...its wet sheen and its mineral streaks
         {240, 236, 220},                    // the webs' silk (build sets it from the orb's own when it has one)
-        {212, 168, 44}, {250, 216, 92}, {150, 108, 26}};   // gold: the metal, its glint, its shadowed body
+        {212, 168, 44}, {250, 216, 92}, {150, 108, 26},   // gold: the metal, its glint, its shadowed body
+        {kDiamondRgb[0][0], kDiamondRgb[0][1], kDiamondRgb[0][2]},   // diamond ore: the kimberlite, the gem, its pale face
+        {kDiamondRgb[1][0], kDiamondRgb[1][1], kDiamondRgb[1][2]},
+        {kDiamondRgb[2][0], kDiamondRgb[2][1], kDiamondRgb[2][2]},
+        {kDiamondGlowRgb[0], kDiamondGlowRgb[1], kDiamondGlowRgb[2]}};   // ...and the glowing tip
     for (size_t i = 0; i < sizeof(base) / sizeof(base[0]); ++i) m->pal[i] = {base[i][0], base[i][1], base[i][2], 255};
     for (int i = 0; i < kSurfaceN; ++i) m->pal[size_t(kSurface0 - 1 + i)] = {surface[i][0], surface[i][1], surface[i][2], 255};
 }
@@ -445,9 +458,12 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
     // face, and coverM keeps the air under it; the floor's descent takes the far end ~50 m down -- user 2026-10-27: "keep
     // the caves going deeper and deeper into the ground"; was 14..96 and 36 m, ~28 m down). The frame's rectangle with the
     // shelter: its tiles stay under kCaveSlots
+    // ...TWICE AS DEEP (user 2026-10-28: "make the caves keep going downwards twice as deep in the ground"): the box goes
+    // to 120 m under the mouth's ground, and the trunk DOUBLES BACK under itself at the far end (its second leg, below)
+    // -- the same 22 degree floor all the way, so the deep end is ~90 m down and still walked out of
     Net &n = s.net;
-    n.on = true, n.cell = 0.5f, n.u0 = 14.0f, n.v0 = -20.0f, n.y0 = -66.0f;
-    n.nu = int(126.0f / n.cell) + 1, n.nv = int(40.0f / n.cell) + 1, n.ny = int(78.0f / n.cell) + 1;
+    n.on = true, n.cell = 0.5f, n.u0 = 14.0f, n.v0 = -20.0f, n.y0 = -120.0f;
+    n.nu = int(126.0f / n.cell) + 1, n.nv = int(40.0f / n.cell) + 1, n.ny = int(132.0f / n.cell) + 1;
     s.u0 = -12.0f, s.u1 = n.u1(), s.v0 = n.v0, s.v1 = n.v1();
     // THE FIELDS, over the plan (u, v): the passages are the EDGES of warped Voronoi cells -- cellular noise's F2 - F1 is
     // zero on an edge and grows ~2 cell-units a cell-unit off it, so (F2 - F1) / 2 / cellF is metres to the nearest one, and
@@ -485,10 +501,45 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
                             7.0f * std::sin(0.045f * 34.0f + trunkPh1) - 3.0f * std::sin(0.11f * 34.0f + trunkPh2));
     };
     const float trunkU0 = 28.0f, trunkU1 = n.u1() - 4.0f;
+    // THE SECOND LEG (twice as deep, 2026-10-28): from the far end back toward the mouth, right under the first along the
+    // same winding line, its floor going on down at the same rate -- a hairpin where they meet (the two floors one ramp
+    // there), ~0.8 m apart more for every metre back, so past ~9 m they are two passages, one over the other
+    const float leg2U0 = 40.0f;
+    auto floorTrunk = [&](float u) { return T.floor0 - T.descent * std::max(0.0f, u - T.descendFrom); };
+    auto floorLeg2 = [&](float u) { return floorTrunk(trunkU1) - T.descent * std::max(0.0f, trunkU1 - u); };
+    // SIDE TUNNELS OFF THE MAIN ONE (user 2026-10-28: "also create other tunnels off of the main tunnel"): every 14-20 m
+    // along both legs, one leaving at 40-80 degrees to the trunk's way, left or right as the seed falls, 10-22 m long --
+    // kept 3 m inside the box -- its floor from the trunk's going gently up or down, half of them ending in a little room
+    struct Branch { float ua, va, ub, vb, fa, fb, rh, rv, room; };
+    std::vector<Branch> branches;
+    {
+        uint32_t h = uint32_t(seed) * 2654435761u + 0x9E37u;
+        auto rndB = [&h]() { h ^= h << 13, h ^= h >> 17, h ^= h << 5; return float(h & 0xFFFFFFu) / float(0x1000000); };
+        for (int leg = 0; leg < 2; ++leg)
+            for (float u = 42.0f + 6.0f * rndB(); u < trunkU1 - 10.0f; u += 14.0f + 6.0f * rndB()) {
+                const float v = trunkV(u);
+                const float dirU = leg == 0 ? 1.0f : -1.0f;              // (the leg's own way on)
+                const float side = rndB() < 0.5f ? -1.0f : 1.0f;
+                const float ang = (40.0f + 40.0f * rndB()) * 0.0174533f;
+                const float du = dirU * std::cos(ang), dv = side * std::sin(ang);
+                float len = 10.0f + 12.0f * rndB();
+                // (kept 3 m inside the box: shortened, or skipped when too little is left)
+                for (; len > 6.0f; len -= 1.0f) {
+                    const float ub = u + du * len, vb = v + dv * len;
+                    if (ub > n.u0 + 3.0f && ub < n.u1() - 3.0f && vb > n.v0 + 3.0f && vb < n.v1() - 3.0f) break;
+                }
+                if (len <= 6.0f) continue;
+                const float fa = leg == 0 ? floorTrunk(u) : floorLeg2(u);
+                const float fb = fa + (rndB() - 0.6f) * 0.3f * len;   // (mostly a little down, some a little up)
+                const float rh = T.passR + 0.3f, rv = (T.passH + 0.2f) / 1.85f;
+                branches.push_back({u, v, u + du * len, v + dv * len, fa, fb, rh, rv, rndB() < 0.5f ? 3.0f + 1.5f * rndB() : 0.0f});
+            }
+    }
     const size_t N = size_t(n.nu) * size_t(n.nv) * size_t(n.ny);
     n.d.assign(N, 0.0f);
     std::vector<float> prim(N);   // (the way in's own distance: where the flood starts)
-    for (int b = 0; b < n.nv; ++b)
+    // (ON EVERY CORE, a row of v a thread at a time -- each cell its own; 2026-10-28, "make it instant": 0.6 s on one core)
+    auto netRow = [&](int b) {
         for (int a = 0; a < n.nu; ++a) {
             const float u = n.u0 + float(a) * n.cell, v = n.v0 + float(b) * n.cell;
             float x = u, z = v;
@@ -501,6 +552,18 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
             const float fl = T.floor0 + T.floorM * floorN.GetNoise(u, v) - T.descent * std::max(0.0f, u - T.descendFrom);
             // (rock within 2 m of the box's sides, so nothing is cut flat against them)
             const float side = std::max({n.u0 + 2.0f - u, u - (n.u1() - 2.0f), n.v0 + 2.0f - v, v - (n.v1() - 2.0f)});
+            // (the side tunnels near this column: how far across, how far along, and its floor there)
+            struct Near { const Branch *b; float d, fl, tEnd; };
+            Near nearB[8];
+            int nNear = 0;
+            for (const Branch &br : branches) {
+                const float du = br.ub - br.ua, dv = br.vb - br.va, L2 = du * du + dv * dv;
+                const float t = std::clamp(((u - br.ua) * du + (v - br.va) * dv) / std::max(L2, 1e-6f), 0.0f, 1.0f);
+                const float pu = br.ua + du * t - u, pv = br.va + dv * t - v;
+                const float d = std::sqrt(pu * pu + pv * pv);
+                const float L = std::sqrt(L2);
+                if (d < std::max(br.rh, br.room) + 1.0f && nNear < 8) nearB[nNear++] = {&br, d, br.fa + (br.fb - br.fa) * t, (1.0f - t) * L};
+            }
             for (int c = 0; c < n.ny; ++c) {
                 const float y = n.y0 + float(c) * n.cell;
                 float bore = 1e9f;
@@ -516,12 +579,37 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
                     // (twice a passage's size -- the hole that goes on down, user 2026-10-27: "double wide and tall")
                     const float tr = 2.0f * (T.passR + 0.6f) + 0.5f * swell * T.roomR;
                     const float tv = (2.0f * (T.passH + 0.4f) + 0.5f * swell * T.roomH) / 1.85f, tvTop = tv * (1.0f + T.roofM * roof.GetNoise(u, v));
-                    const float ends = std::min(u - trunkU0, trunkU1 - u);   // (its last metres narrow to a dead end)
+                    const float ends = u - trunkU0;   // (its first metres narrow from the junction; the far end turns -- leg 2)
                     const float trh = tr * std::clamp(ends / 3.0f + 0.3f, 0.3f, 1.0f);
                     const float dyT = y - (fl + 0.85f * tv), ryT = dyT > 0.0f ? tvTop : tv;
                     const float across = (v - trunkV(u)) / trh;
                     float t = (std::sqrt(across * across + (dyT / ryT) * (dyT / ryT)) - 1.0f) * std::min(trh, ryT);
                     t = std::max(t, fl - y);
+                    bore = std::min(bore, t);
+                }
+                if (u >= leg2U0 && u <= trunkU1 + 2.0f) {   // THE SECOND LEG, under the first (the same bore; a dead end at u 40)
+                    const float fl2 = floorLeg2(u) + T.floorM * floorN.GetNoise(u + 211.0f, v);
+                    const float tr = 2.0f * (T.passR + 0.6f) + 0.5f * swell * T.roomR;
+                    const float tv = (2.0f * (T.passH + 0.4f) + 0.5f * swell * T.roomH) / 1.85f, tvTop = tv * (1.0f + T.roofM * roof.GetNoise(u, v));
+                    const float trh = tr * std::clamp((u - leg2U0) / 3.0f + 0.3f, 0.3f, 1.0f);
+                    const float dyT = y - (fl2 + 0.85f * tv), ryT = dyT > 0.0f ? tvTop : tv;
+                    const float across = (v - trunkV(u)) / trh;
+                    float t = (std::sqrt(across * across + (dyT / ryT) * (dyT / ryT)) - 1.0f) * std::min(trh, ryT);
+                    t = std::max(t, fl2 - y);
+                    bore = std::min(bore, t);
+                }
+                for (int q = 0; q < nNear; ++q) {   // THE SIDE TUNNELS (and their end rooms)
+                    const Near &nb = nearB[q];
+                    const Branch &br = *nb.b;
+                    const float brh = br.rh * std::clamp(nb.tEnd / 3.0f + 0.35f, 0.35f, 1.0f);   // (narrowing to its end)
+                    const float dy = y - (nb.fl + 0.85f * br.rv);
+                    float t = (std::sqrt((nb.d / brh) * (nb.d / brh) + (dy / br.rv) * (dy / br.rv)) - 1.0f) * std::min(brh, br.rv);
+                    t = std::max(t, nb.fl - y);
+                    if (br.room > 0.0f) {   // (a little room at its far end: a squat dome on the tunnel's floor)
+                        const float eu = u - br.ub, ev = v - br.vb, ey = (y - br.fb) / (0.8f * br.room);
+                        const float r = (std::sqrt((eu * eu + ev * ev) / (br.room * br.room) + ey * ey) - 1.0f) * br.room * 0.8f;
+                        t = std::min(t, std::max(r, br.fb - y));
+                    }
                     bore = std::min(bore, t);
                 }
                 const float box = std::max({side, n.y0 + 2.0f - y, y - (n.y1() - 2.0f)});
@@ -530,6 +618,17 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
                 prim[i] = shapeD(s, u, v, y);
             }
         }
+    };
+    {
+        std::atomic<int> nextB{0};
+        std::vector<std::thread> ts;
+        const unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+        for (unsigned t = 0; t < nt; ++t)
+            ts.emplace_back([&] {
+                for (int b; (b = nextB++) < n.nv;) netRow(b);
+            });
+        for (auto &t : ts) t.join();
+    }
     // THE FLOOD from the way in (six faces), through cells with passM of air round them
     std::vector<uint8_t> seen(N, 0);
     std::vector<size_t> stack;
@@ -595,7 +694,8 @@ struct Out {
     long headLifted = 0;
     long dugShort = 0;                    // dug columns whose ground stood over the cap (the model short of it), and by how much
     int dugShortMax = 0;                  // air voxels lifted into low ceilings for the body's headroom (build's HEADROOM)
-    long coal = 0, iron = 0, amethyst = 0;   // the deposits laid (cavegen's ore pass)
+    long coal = 0, iron = 0, amethyst = 0, diamonds = 0;   // the deposits laid (cavegen's ore pass)
+    long floorShaved = 0, floorFilled = 0;                   // ...and the floors' voxels smoothed (shaved off, filled in)
     long gold = 0;                           // ...and the gold veins, deep down
     std::string laps;                        // build's own steps, ms each (the log's -- where a cave's growing goes)
     long webs = 0;                           // ...and the spider webs hung
@@ -604,7 +704,7 @@ struct Out {
     int floorLoweredMouth = 0;               //    ...the most in front of the mouth's line (a step in from outside)
     long mouthBoulders = 0, mouthRock = 0;   // ...and the rocky mouth's boulders, and its voxels (with the flagstones)
     long mouthLoose = 0;                     // ...and its voxels left out, joined to no rock or ground (they would float)
-    std::vector<std::array<int, 7>> deposits;   // ...each: model voxels x y z, kind (0 coal, 1 iron, 2 amethyst, 3 gold), the air's way
+    std::vector<std::array<int, 7>> deposits;   // ...each: model voxels x y z, kind (0 coal, 1 iron, 2 amethyst, 3 gold, 4 diamond), the air's way
     // ITS LIFE'S PLACES (user 2026-10-26: "add ... mice and bats to the insides of caves. let the bats stick to cielings
     // and hang upside down"), model voxels (x, height, z): a roost is a bare ceiling voxel in the dark with 2 m of air
     // under it (the bat hangs from its underside); a run a floor voxel with air over it (the mice scurry between them)
@@ -619,6 +719,7 @@ struct Out {
     struct Shroom {
         int x0 = 0, z0 = 0, w = 0, d = 0, y0 = 0, h = 0;
         std::vector<int16_t> top;
+        std::vector<uint8_t> vol;   // ...and its voxels, x + z*w + y*w*d (2026-10-28: a hitbox that hugs the stem and the cap)
     };
     std::vector<Shroom> shrooms;
     // ...AND EVERY PLANT AS ITS OWN PIECE (user 2026-10-26: "give the vines and the foilage in the caves motion sway like
@@ -759,13 +860,25 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                         frame(bi0 + i, bj0 + j, &u, &v);
                         if (u < S.u0 || u > S.u1 || v < S.v0 || v > S.v1 || across(u, v) > kNoiseM + 0.3f) continue;
                         const float ceilY = float(double(T) * kVox - mouthY) - S.net.coverM;
-                        for (int k = lo; k < std::min(T, capVox); ++k) {
-                            const float y = float(double(k) * kVox + 0.5 * kVox - mouthY);
-                            if (carve(u, v, y, ceilY) < 0.0f) {
-                                setBit(airIdx(i, j, k));
-                                colLow[size_t(j) * bw + i] = std::min(colLow[size_t(j) * bw + i], k);
-                                colHigh[size_t(j) * bw + i] = std::max(colHigh[size_t(j) * bw + i], k);
-                            }
+                        // (EVERY OTHER VOXEL up the column, the one between asked only when the two round it are near a
+                        //  wall or on either side of one -- carve is metres to the rock give or take its noise, which
+                        //  moves under 0.35 m in a voxel; 2026-10-28, "make the caves generate like the rest of the world")
+                        auto yAt = [&](int k) { return float(double(k) * kVox + 0.5 * kVox - mouthY); };
+                        auto mark = [&](int k) {
+                            setBit(airIdx(i, j, k));
+                            colLow[size_t(j) * bw + i] = std::min(colLow[size_t(j) * bw + i], k);
+                            colHigh[size_t(j) * bw + i] = std::max(colHigh[size_t(j) * bw + i], k);
+                        };
+                        const int kEnd = std::min(T, capVox);
+                        float ca = lo < kEnd ? carve(u, v, yAt(lo), ceilY) : 1.0f;
+                        for (int k = lo; k < kEnd; k += 2) {
+                            if (ca < 0.0f) mark(k);
+                            if (k + 1 >= kEnd) break;
+                            const bool haveB = k + 2 < kEnd;
+                            const float cb = haveB ? carve(u, v, yAt(k + 2), ceilY) : 1.0f;
+                            const bool sure = haveB && (ca < 0.0f) == (cb < 0.0f) && std::fabs(ca) > 0.35f && std::fabs(cb) > 0.35f;
+                            if (sure ? ca < 0.0f : carve(u, v, yAt(k + 1), ceilY) < 0.0f) mark(k + 1);
+                            ca = cb;
                         }
                     }
             });
@@ -1459,9 +1572,99 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
         *ya = std::max(1, lo2 - base - 1), *yb = std::min(SY - 2, hi2 - base + 1);
         return *ya <= *yb;
     };
+    // THE FLOORS SMOOTHED (user 2026-10-28: "Im still getting stuck on the terrain within the caves. just make the player
+    // be able to traverse the cave easier and smoother while walking and running on the ground"): the carve's noise roughs
+    // the floors as it does the walls -- single-voxel spikes and pits underfoot, ledges the step catches on. Three passes:
+    // a floor voxel higher than all eight round it is shaved, one lower than all eight filled (2.5 m of air kept over it),
+    // and one standing 2 or more over (under) their mean shaved (filled) -- a voxel a pass, so a ledge becomes a ramp.
+    // Plain rock only (never an ore, a plant, the mouth's stones); the walk and the cave's air with it
+    {
+        auto setAir = [&](int x, int y, int z, bool on) {
+            const int i = x + oi0, j = z + oj0, k = y + base;
+            if (i < 0 || j < 0 || i >= bw || j >= bd || k < lo || k >= capVox) return;
+            const size_t b = airIdx(i, j, k);
+            if (on) air[b >> 6] |= uint64_t(1) << (b & 63);
+            else air[b >> 6] &= ~(uint64_t(1) << (b & 63));
+        };
+        auto plainRock = [&](uint8_t m) { return m >= kGraniteA && m <= kGravel; };
+        auto floorNear = [&](int x, int y, int z) {   // the floor in column (x, z) within 6 voxels of y: rock with air over it
+            for (int d = 0; d <= 6; ++d)
+                for (int sgn = 1; sgn >= -1; sgn -= 2) {
+                    const int yy = y + sgn * d;
+                    if (yy >= 1 && yy < SY - 1 && at(x, yy, z) && isAir(x, yy + 1, z)) return yy;
+                    if (d == 0) break;
+                }
+            return INT_MIN;
+        };
+        long shaved = 0, filled = 0;
+        for (int pass = 0; pass < 3; ++pass) {
+            std::vector<std::vector<std::array<int, 4>>> editsZ(static_cast<size_t>(SZ));
+            std::atomic<int> nextZ{1};
+            std::vector<std::thread> ts;
+            const unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+            for (unsigned t = 0; t < nt; ++t)
+                ts.emplace_back([&] {
+                    for (int z; (z = nextZ++) < SZ - 1;)
+                        for (int x = 1; x < SX - 1; ++x) {
+                            int ya = 0, yb = -1;
+                            if (!airSpan(x, z, &ya, &yb)) continue;
+                            for (int y = ya; y <= yb; ++y) {
+                                if (!at(x, y, z) || !isAir(x, y + 1, z) || !isAir(x, y + 2, z)) continue;
+                                int n = 0, over = 0, under = 0, sum = 0;
+                                for (int dz = -1; dz <= 1; ++dz)
+                                    for (int dx = -1; dx <= 1; ++dx) {
+                                        if (!dx && !dz) continue;
+                                        const int h = floorNear(x + dx, y, z + dz);
+                                        if (h == INT_MIN) continue;
+                                        ++n, sum += h, over += h > y, under += h < y;
+                                    }
+                                if (n < 6) continue;   // (a floor's edge, at a wall: left)
+                                const float mean = float(sum) / float(n);
+                                if ((under == n || mean <= float(y) - 2.0f) && plainRock(at(x, y, z))) {
+                                    editsZ[size_t(z)].push_back({x, y, z, -1});
+                                } else if (over == n || mean >= float(y) + 2.0f) {
+                                    bool room = true;   // (2.5 m of air left over the filled voxel)
+                                    for (int d = 2; d <= 26 && room; ++d) room = isAir(x, y + d, z);
+                                    if (room) editsZ[size_t(z)].push_back({x, y, z, 1});
+                                }
+                            }
+                        }
+                });
+            for (auto &t : ts) t.join();
+            for (const auto &row : editsZ)
+                for (const auto &e : row) {
+                    const int x = e[0], y = e[1], z = e[2];
+                    const size_t wi = size_t(x) + size_t(z) * SX;
+                    if (e[3] < 0) {
+                        if (!at(x, y, z)) continue;
+                        at(x, y, z) = 0, o->walk[wi + size_t(y) * SX * SZ] = 0, setAir(x, y, z, true), ++shaved;
+                        if (o->colTop[wi] == int16_t(y + 1)) {   // (it was the column's top: the next rock down)
+                            int t = y;
+                            while (t > 0 && !o->walk[wi + size_t(t - 1) * SX * SZ]) --t;
+                            o->colTop[wi] = int16_t(t);
+                        }
+                    } else {
+                        if (at(x, y + 1, z) || !isAir(x, y + 1, z)) continue;
+                        at(x, y + 1, z) = kGraniteC, o->walk[wi + size_t(y + 1) * SX * SZ] = 1, setAir(x, y + 1, z, false), ++filled;
+                        o->colTop[wi] = int16_t(std::max(int(o->colTop[wi]), y + 2));
+                    }
+                }
+        }
+        o->floorShaved = shaved, o->floorFilled = filled;
+    }
+    lap("floors");
     std::vector<std::array<int, 3>> shroomSpots;
     std::vector<std::array<int, 6>> oreSpots;   // a bare face voxel the ore may come out of: x y z, and the air's way dx dy dz
-    for (int z = 1; z < SZ - 1; ++z)
+    // (ON EVERY CORE, a z row a thread at a time -- each voxel reads only the air and recolours only itself; each row's
+    //  finds in lists of its own, joined in z order after, so they are what they were. 2026-10-28: the twice-as-deep cave
+    //  spent 1.3 s here on one core)
+    struct DressRow {
+        std::vector<std::array<int, 3>> runs, shrooms, roosts;
+        std::vector<std::array<int, 6>> ores;
+    };
+    std::vector<DressRow> dressZ(static_cast<size_t>(SZ));
+    auto dressRow = [&](int z) {
+        DressRow &R = dressZ[size_t(z)];
         for (int x = 1; x < SX - 1; ++x) {
             int ya = 0, yb = -1;
             if (!airSpan(x, z, &ya, &yb)) continue;
@@ -1487,20 +1690,20 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                         at(x, y, z) = rnd(x, y, z, 2) < 0.5f ? kSoil : kGravel;
                     }
                     if (u > 2.0f && rnd(x, y, z, 51) < 0.003f && isAir(x, y + 2, z) && isAir(x, y + 3, z))
-                        o->runs.push_back({x, y + 1, z});   // (a mouse's run: room over it)
+                        R.runs.push_back({x, y + 1, z});   // (a mouse's run: room over it)
                     // ...THE MUSHROOMS' CLUMPS (user 2026-10-26: "put mushrooms in the caves"): on the damp moss, more of
                     // them in the half-light than in the sun or the dark (a quarter as many since -- "reduce the mushrom
                     // frequency by 50% in caves", then "reduce the mushrooms by another 50%", the same day)
                     if (mossy && rnd(x, y, z, 7) < 0.0004f * (0.4f + std::min(1.0f, 2.0f * L) * (1.2f - L)))
-                        shroomSpots.push_back({x, y + 1, z});
-                    if (u > 6.0f && rnd(x, y, z, 61) < 0.0015f) oreSpots.push_back({x, y, z, 0, 1, 0});
+                        R.shrooms.push_back({x, y + 1, z});
+                    if (u > 6.0f && rnd(x, y, z, 61) < 0.0015f) R.ores.push_back({x, y, z, 0, 1, 0});
                 } else if (airDown) {   // A ROOF
                     at(x, y, z) = (vnoise3(u * 0.7f, yy, v * 0.7f) < 0.5f) ? kGraniteB : kGraniteC;
-                    if (u > 6.0f && rnd(x, y, z, 62) < 0.0015f) oreSpots.push_back({x, y, z, 0, -1, 0});
+                    if (u > 6.0f && rnd(x, y, z, 62) < 0.0015f) R.ores.push_back({x, y, z, 0, -1, 0});
                     if (u > 0.35f * hallU && L < 0.6f && rnd(x, y, z, 50) < 0.004f) {   // ...a bat's roost?
                         bool open = true;
                         for (int d = 1; d <= 20 && open; ++d) open = isAir(x, y - d, z);
-                        if (open) o->roosts.push_back({x, y, z});
+                        if (open) R.roosts.push_back({x, y, z});
                     }
                 } else if (airSide) {   // A WALL: wet and dark low down, moss creeping up it in the light
                     float fl = 0.0f;   // how far over the floor below
@@ -1513,13 +1716,31 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                     if (u > 6.0f && fl > 0.3f && rnd(x, y, z, 60) < 0.003f) {   // (an ore's face: the air's side of it)
                         const int ax = isAir(x + 1, y, z) ? 1 : isAir(x - 1, y, z) ? -1 : 0;
                         const int az = ax ? 0 : isAir(x, y, z + 1) ? 1 : -1;
-                        oreSpots.push_back({x, y, z, ax, 0, az});
+                        R.ores.push_back({x, y, z, ax, 0, az});
                     }
                     // (no glow lichen since 2026-10-26: "remove the green emmisive lights in the cave and replace them
                     //  with emmisve glowberries hanging off the vines")
                 }
             }
         }
+    };
+    {
+        std::atomic<int> nextZ{1};
+        std::vector<std::thread> ts;
+        const unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+        for (unsigned t = 0; t < nt; ++t)
+            ts.emplace_back([&] {
+                for (int z; (z = nextZ++) < SZ - 1;) dressRow(z);
+            });
+        for (auto &t : ts) t.join();
+        for (int z = 1; z < SZ - 1; ++z) {
+            DressRow &R = dressZ[size_t(z)];
+            o->runs.insert(o->runs.end(), R.runs.begin(), R.runs.end());
+            shroomSpots.insert(shroomSpots.end(), R.shrooms.begin(), R.shrooms.end());
+            o->roosts.insert(o->roosts.end(), R.roosts.begin(), R.roosts.end());
+            oreSpots.insert(oreSpots.end(), R.ores.begin(), R.ores.end());
+        }
+    }
     lap("dressing");
     // THE PLANT BEING MADE (Out::Flora): put() hands it every voxel it lays, while one is open
     Out::Flora floraNow;
@@ -1751,6 +1972,9 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 t = int16_t(std::max(int(t), c[1] + 1));
                 sh.h = std::max(sh.h, c[1] + 1);
             }
+            sh.vol.assign(size_t(sh.w) * size_t(sh.d) * size_t(sh.h), 0);
+            for (const auto &c : cells)
+                sh.vol[size_t(c[0] - x0) + size_t(c[2] - z0) * size_t(sh.w) + size_t(c[1]) * size_t(sh.w) * size_t(sh.d)] = 1;
             o->shrooms.push_back(std::move(sh));
         }
         return y + m.sz;
@@ -1819,10 +2043,12 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             const float depth = std::clamp(downM / 30.0f, 0.0f, 1.0f);   // 0 at the mouth, 1 at 30 m down
             // 0 coal, 1 iron, 2 amethyst: past 9 m down 30% are geodes; the rest iron 20% at the mouth to 60% at 30 m
             // ...3 GOLD past 30 m down, a third of the spots there (user 2026-10-27: "put gold ore deeper down" -> "make the gold DEEPER")
-            const int kind = (downM > 30.0f && rnd(x, y, z, 93) < 0.35f) ? 3
+            // ...4 DIAMONDS past 55 m down, a third of the spots there (2026-10-28: the deepest -- the caves go to ~90 m now)
+            const int kind = (downM > 55.0f && rnd(x, y, z, 94) < 0.33f) ? 4
+                             : (downM > 30.0f && rnd(x, y, z, 93) < 0.35f) ? 3
                              : (depth > 0.3f && rnd(x, y, z, 71) < 0.30f) ? 2 : rnd(x, y, z, 82) < 0.2f + 0.4f * depth ? 1 : 0;
-            const long have = kind == 0 ? o->coal : kind == 1 ? o->iron : kind == 2 ? o->amethyst : o->gold;
-            if (have >= (kind == 0 ? 70 : kind == 1 ? 50 : kind == 2 ? 30 : 25)) continue;
+            const long have = kind == 0 ? o->coal : kind == 1 ? o->iron : kind == 2 ? o->amethyst : kind == 3 ? o->gold : o->diamonds;
+            if (have >= (kind == 0 ? 70 : kind == 1 ? 50 : kind == 2 ? 30 : kind == 3 ? 25 : 20)) continue;
             placed.push_back({x, y, z});
             o->deposits.push_back({x, y, z, kind, sp[3], sp[4], sp[5]});
             if (kind != 2) {
@@ -1835,12 +2061,18 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 // few rounded LUMPS of it standing a hand proud of the face where the seam comes out, so it still reads
                 // from across a passage
                 const bool coal = kind == 0;
+                // (DIAMOND ORE IN CHUNKS as the coal and the iron are -- user 2026-10-28: "make the diamonds look like chunks
+                //  like the coal and iron ore": a vein broken into nodules of the gem, glowing ones among them, in a thin
+                //  halo of dark kimberlite as the gold's is of quartz)
+                const bool dia = kind == 4;
                 float nx = rnd(x, y, z, 83) - 0.5f, ny = rnd(x, y, z, 84) - 0.5f, nz = rnd(x, y, z, 85) - 0.5f;
                 if (coal) nx *= 0.6f, ny = 1.0f, nz *= 0.6f;   // (a bed: tilted a little)
                 const float nl = std::max(1e-3f, std::sqrt(nx * nx + ny * ny + nz * nz));
                 nx /= nl, ny /= nl, nz /= nl;
-                const int R = coal ? 12 + int(rnd(x, y, z, 86) * 9.0f) : gold ? 7 + int(rnd(x, y, z, 86) * 6.0f) : 8 + int(rnd(x, y, z, 86) * 7.0f);
-                const float th = coal ? 1.4f + rnd(x, y, z, 87) * 1.4f : gold ? 0.6f + rnd(x, y, z, 87) * 0.7f : 0.9f + rnd(x, y, z, 87) * 1.0f;
+                const int R = coal ? 12 + int(rnd(x, y, z, 86) * 9.0f) : gold ? 7 + int(rnd(x, y, z, 86) * 6.0f)
+                            : dia ? 8 + int(rnd(x, y, z, 86) * 6.0f) : 8 + int(rnd(x, y, z, 86) * 7.0f);
+                const float th = coal ? 1.4f + rnd(x, y, z, 87) * 1.4f : gold ? 0.6f + rnd(x, y, z, 87) * 0.7f
+                               : dia ? 0.8f + rnd(x, y, z, 87) * 0.8f : 0.9f + rnd(x, y, z, 87) * 1.0f;
                 std::vector<std::array<int, 3>> face;   // (the seam's voxels with air beside them: where a lump can sit)
                 for (int c = -R; c <= R; ++c)
                     for (int b = -R; b <= R; ++b)
@@ -1862,21 +2094,46 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                             if (off < thr * 1.6f && node) {
                                 at(X, Y, Z) = coal ? (q < 0.85f ? kCoal : kCoalShine)
                                             : gold ? (q < 0.55f ? kGold : q < 0.8f ? kGoldDark : kGoldShine)
+                                            : dia  ? (q < 0.5f ? kDiamond : q < 0.8f ? kDiamondLight : kDiamondTip)
                                                    : (q < 0.5f ? kIronRust : q < 0.8f ? kIronOrange : kIronDark);
                                 if (isAir(X + 1, Y, Z) || isAir(X - 1, Y, Z) || isAir(X, Y + 1, Z) || isAir(X, Y - 1, Z) ||
                                     isAir(X, Y, Z + 1) || isAir(X, Y, Z - 1))
                                     face.push_back({X, Y, Z});
                             } else if (gold && off < thr + 1.8f && q < 0.7f) {
                                 at(X, Y, Z) = kQuartz;     // (the quartz the gold runs in)
+                            } else if (dia && off < thr + 1.6f && q < 0.75f) {
+                                at(X, Y, Z) = kDiamondDark;   // (the kimberlite the diamonds come up in)
                             } else if (!coal && !gold && off < thr + 1.6f && q < 0.45f) {
                                 at(X, Y, Z) = kIronDark;   // (the rust bleeding into the rock beside the vein)
                             }
                         }
-                // THE LUMPS: round, 2-3 voxels, on the seam's own face
-                const int lumps = face.empty() ? 0 : 3 + int(rnd(x, y, z, 88) * 4.0f);
+                // ...STANDING OUT OF THE ROCK (user 2026-10-28: "make all the ores pop out of the stone walls more instead
+                // of being flush with it to make it more obvious to see"): every ore voxel of the seam's face grows a voxel
+                // or two out into the passage -- out of a wall or down from a roof, never up off a floor (the walk: a floor
+                // stays flush, nothing to trip on)
+                auto oreOut = [&](uint8_t v) { return v == kQuartz || v == kDiamondDark ? false : (v >= kCoal && v <= kIronDark) ||
+                                                                                                  (v >= kGold && v <= kGoldDark) ||
+                                                                                                  (v >= kDiamond && v <= kDiamondTip); };
+                static const int kOutDir[5][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}};
+                for (const auto &f : face) {
+                    const uint8_t v = at(f[0], f[1], f[2]);
+                    if (!oreOut(v)) continue;
+                    for (const auto &d : kOutDir) {
+                        const int X = f[0] + d[0], Y = f[1] + d[1], Z = f[2] + d[2];
+                        if (!isAir(X, Y, Z) || at(X, Y, Z) != 0 || rnd(X, Y, Z, 96) > 0.8f) continue;
+                        putSolid(X, Y, Z, v);
+                        if (rnd(X, Y, Z, 97) < 0.4f && isAir(X + d[0], Y + d[1], Z + d[2])) putSolid(X + d[0], Y + d[1], Z + d[2], v);
+                    }
+                }
+                // THE LUMPS: round, 2-4 voxels, on the seam's own face -- more of them, bigger (the same ask) -- never on a
+                // floor (a face with air only over it)
+                const int lumps = face.empty() ? 0 : 6 + int(rnd(x, y, z, 88) * 5.0f);
                 for (int k = 0; k < lumps; ++k) {
                     const auto &f = face[size_t(rnd(x, k, z, 89) * float(face.size())) % face.size()];
-                    const int lr = gold ? 1 + int(rnd(x, k, z, 90) * 2.0f) : 2 + int(rnd(x, k, z, 90) * 2.0f);   // (nuggets: smaller)
+                    if (!isAir(f[0] + 1, f[1], f[2]) && !isAir(f[0] - 1, f[1], f[2]) && !isAir(f[0], f[1], f[2] + 1) &&
+                        !isAir(f[0], f[1], f[2] - 1) && !isAir(f[0], f[1] - 1, f[2]))
+                        continue;
+                    const int lr = gold || dia ? 1 + int(rnd(x, k, z, 90) * 3.0f) : 2 + int(rnd(x, k, z, 90) * 3.0f);   // (nuggets, stones: smaller)
                     for (int c = -lr; c <= lr; ++c)
                         for (int b = -lr; b <= lr; ++b)
                             for (int a = -lr; a <= lr; ++a)
@@ -1885,14 +2142,18 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                                     putSolid(f[0] + a, f[1] + b, f[2] + c,
                                              coal ? (q < 0.75f ? kCoal : kCoalShine)
                                              : gold ? (q < 0.5f ? kGold : q < 0.8f ? kGoldShine : kGoldDark)
+                                             : dia  ? (q < 0.45f ? kDiamond : q < 0.75f ? kDiamondLight : kDiamondTip)
                                                     : (q < 0.55f ? kIronRust : q < 0.85f ? kIronOrange : kIronDark));
                                 }
                 }
-                ++(coal ? o->coal : gold ? o->gold : o->iron);
+                ++(coal ? o->coal : gold ? o->gold : dia ? o->diamonds : o->iron);
                 continue;
             }
             // THE AMETHYST'S GEODE: the face's rock within 4-7 voxels its lining -- big enough to read from across a
-            // passage in the berries' warm light, which turns every grey the same amber
+            // passage in the berries' warm light, which turns every grey the same amber (A DIAMOND'S the same, in cyan)
+            const bool dia = kind == 4;
+            const uint8_t gDark = dia ? kDiamondDark : kAmethystDark, gMid = dia ? kDiamond : kAmethyst;
+            const uint8_t gLight = dia ? kDiamondLight : kAmethystLight, gTip = dia ? kDiamondTip : kAmethystTip;
             const int pr = 4 + int(rnd(x, y, z, 72) * 4.0f);
             for (int c = -pr; c <= pr; ++c)
                 for (int b = -pr; b <= pr; ++b)
@@ -1900,7 +2161,7 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                         if (a * a + b * b + c * c > pr * pr) continue;
                         const int X = x + a, Y = y + b, Z = z + c;
                         if (X < 0 || Y < 0 || Z < 0 || X >= SX || Y >= SY || Z >= SZ || isAir(X, Y, Z) || !rock(at(X, Y, Z))) continue;
-                        at(X, Y, Z) = rnd(X, Y, Z, 73) < 0.6f ? kAmethystDark : kAmethyst;
+                        at(X, Y, Z) = rnd(X, Y, Z, 73) < 0.6f ? gDark : gMid;
                     }
             // THE CRYSTALS out of it, leaning off the face's way
             // (a quarter of the first count: "decrase the amethyst shards by 50%", then "DECREASE THE amthsyst crystals by
@@ -1923,12 +2184,12 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 for (int s = 0; s < 6 && !isAir(sx2, sy2, sz2); ++s)
                     sx2 += int(std::lround(dx)), sy2 += int(std::lround(dy)), sz2 += int(std::lround(dz));
                 if (!isAir(sx2, sy2, sz2)) continue;
-                spike(sx2, sy2, sz2, dx, dy, dz, len, 1.3f + rnd(x, k, z, 82) * 1.0f, [](int t, int len2, int, int, int) {
-                    return uint8_t(t + 2 >= len2 ? kAmethystTip : t * 3 < len2 ? kAmethystDark : t * 3 < 2 * len2 ? kAmethyst : kAmethystLight);
+                spike(sx2, sy2, sz2, dx, dy, dz, len, 1.3f + rnd(x, k, z, 82) * 1.0f, [&](int t, int len2, int, int, int) {
+                    return uint8_t(t + 2 >= len2 ? gTip : t * 3 < len2 ? gDark : t * 3 < 2 * len2 ? gMid : gLight);
                 });
             }
             floraEnd();
-            ++o->amethyst;
+            ++(dia ? o->diamonds : o->amethyst);
         }
     }
     lap("ore");

@@ -53,6 +53,7 @@
         struct Shroom {                               // a mushroom's hitbox (cave::Out::Shroom): model voxels
             int x0 = 0, z0 = 0, w = 0, d = 0, y0 = 0, h = 0;
             std::vector<int16_t> top;
+            std::vector<uint8_t> vol;                 // ...its voxels, x + z*w + y*w*d: the walk hugs the stem and the cap
         };
         std::vector<Shroom> shrooms;
         // ITS PLANTS, each its own swaying piece (cave::Out::Flora): the model, its dims, where its middle rests and the
@@ -121,10 +122,13 @@
     static std::shared_ptr<CaveGrown> caveGrow(const CaveSiteRec &site, const CaveLoad &L, const CaveShared &sh);
     void caveUnload();               // the live cave out: its models, the hill whole again, its life
     bool caveLifeModels_ = false;    // the bats', the mice's and the drips' models made (once)
+    int caveTileBase_ = -1;          // the template every cave tile is cloned off (its colour table and ids -- caveLoadStep)
+    int cavePlantBase_ = -1;         // ...and every cave plant (all 255 entries, the glow and polish colours forced)
     double caveOriginX_ = 1e30, caveOriginZ_ = 1e30;   // the clip origin the slots were last published under
     float caveGlowWas_ = -1.0f;   // the lamps' air glow (RenderSettings::sparkGlow) put by while the eye is in a cave (-1: not)
     bool caveInside_ = false;     // the player is in a cave: under its ground's own top (caveInsideNow, each frame)
     uint8_t caveAmethystMtl_ = 0; // the amethyst tips' own glowing material (loadCaves; 0: none -- they stay plain)
+    uint8_t caveDiamondMtl_ = 0;  // ...and the diamonds' cyan one (2026-10-28)
     bool caveInsideNow() const;
     // A LAUNCH THAT LEFT OFF IN A CAVE (user 2026-10-27: "when I spawn back in from being in the cave, Its not putting me
     // back into the cave"): the walker is placed before the caves load, on the ground's top -- the hillside over it. After

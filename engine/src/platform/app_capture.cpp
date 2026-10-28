@@ -424,7 +424,16 @@ bool ForestApp::processInput(float dt) {
     player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
                    dead ? false : down, dead ? false : crouch, dt);
     pushOutOfLife(lifeW);
-    caveKeepOut();   // ...and never inside a cave's rock (world/app_cave.cpp)
+    {   // V2_PLAYER_TRACE=1: a MEASURING switch -- each frame the body's height, its rise, its footing and bounces, the
+        // cave keep-out's move (2026-10-28: a walk in a cave rose 125 m up through the rock)
+        static const bool kTrace = std::getenv("V2_PLAYER_TRACE") != nullptr;
+        const float yWas = player_.pos.y;
+        caveKeepOut();   // ...and never inside a cave's rock (world/app_cave.cpp)
+        if (kTrace)
+            std::printf("  ptrace   t %.0f ms feet %.2f vy %.2f onGround %d bounces %d inside %d step %.2f keepOut %+.2f\n",
+                        double(simMs_), double(player_.pos.y), double(player_.vy), int(player_.onGround),
+                        player_.bounceCount(), int(caveInside_), double(player_.stepUp), double(player_.pos.y - yWas));
+    }
     // A FALLING TREE HURTS (user 2026-10-19: "add a mechanic where if the tree falls down on the player, the player takes
     // damage"): a felled tree's own voxels in your body's box, moving faster than kCrushMinV -- a log lying beside you
     // or one you walk into is ~0 m/s and does nothing. The faster the wood, the harder: 1 point at a walking pace, a
