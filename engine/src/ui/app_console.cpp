@@ -214,8 +214,64 @@ std::string ForestApp::runCommand(std::string line) {
         }
         // /tp cave (user 2026-10-26: the first cave, world/app_cave.cpp): on the flat 5 m short of its mouth, looking in
         // ...and /tp cave in: dropped onto the chamber's floor under the hill, looking on into it
+        // ...ALL OVER THE MAP NOW (user 2026-10-27, world/app_cave.cpp's sites -- one grown at a time, near you): /tp cave the
+        // NEAREST site's mouth (its cave grows round you in ~10 s if it is not the one grown), /tp cave next the next nearest
+        // one past the cave you are at, /tp cave <n> site n (0 the first cave)
+        if (arg == "cave next" || (arg.rfind("cave ", 0) == 0 && arg.size() > 5 && std::isdigit(uint8_t(arg[5])))) {
+            if (caveSites_.empty()) return std::string("tp: no cave sites on this map");
+            const double px = double(player_.pos.x) + clip_.originX, pz = double(player_.pos.z) + clip_.originZ;
+            int pick = -1;
+            if (arg == "cave next") {
+                double here = 0.0;
+                const int at = caveNearestSite(px, pz, &here);
+                double bd = 1e300;
+                for (int i = 0; i < int(caveSites_.size()); ++i) {
+                    if (i == at) continue;
+                    const double d = std::hypot(caveSites_[size_t(i)].x - px, caveSites_[size_t(i)].z - pz);
+                    if (d < bd) bd = d, pick = i;
+                }
+            } else {
+                pick = std::atoi(arg.c_str() + 5);
+            }
+            if (pick < 0 || pick >= int(caveSites_.size())) return std::string("tp: no such cave site");
+            const CaveSiteRec &s = caveSites_[size_t(pick)];
+            char cmd[128];
+            std::snprintf(cmd, sizeof cmd, "tp world %.1f %.1f", s.x - 5.0 * s.ux, s.z - 5.0 * s.uz);
+            const std::string at = runCommand(cmd);
+            yaw_ = std::atan2(s.ux, -s.uz) * 57.29578f;
+            pitch_ = 0.0f;
+            return at + " -- cave site " + std::to_string(pick) + " of " + std::to_string(caveSites_.size());
+        }
+        // /tp cave top (2026-10-27, the patch over a mouth looked at): 30 m over the ground 4 m in from the mouth, straight down
+        if (arg == "cave top" && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            char cmd[128];
+            std::snprintf(cmd, sizeof cmd, "tp world %.1f %.2f %.1f", c.mouthX + 4.0 * c.inX,
+                          double(clip_.datumY) + double(c.mouthTopVox) * VOXEL_M + 30.0, c.mouthZ + 4.0 * c.inZ);
+            const std::string at = runCommand(cmd);
+            yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f;
+            pitch_ = -89.0f;
+            return at;
+        }
+        // /tp cave door, /tp cave doorout (2026-10-27, the doorway's headroom looked at): 4 m in from the mouth, dropped onto
+        // its floor (the walk's cut on), facing in -- or back out at the opening
+        if ((arg == "cave door" || arg == "cave doorout") && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            clip_.walkCutOn = true;
+            char cmd[128];
+            std::snprintf(cmd, sizeof cmd, "tp world %.1f %.2f %.1f", c.mouthX + 4.0 * c.inX,
+                          double(clip_.datumY) + double(c.mouthTopVox) * VOXEL_M + 1.0, c.mouthZ + 4.0 * c.inZ);
+            const std::string at = runCommand(cmd);
+            yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f + (arg == "cave doorout" ? 180.0f : 0.0f);
+            pitch_ = 0.0f;
+            return at;
+        }
         if (arg == "cave" || arg == "cave in") {
-            if (caves_.empty()) return std::string("tp: no cave in this world");
+            if (caves_.empty()) {
+                if (caveSites_.empty() || arg == "cave in") return std::string("tp: no cave grown here (/tp cave goes to the nearest site)");
+                const double px = double(player_.pos.x) + clip_.originX, pz = double(player_.pos.z) + clip_.originZ;
+                return runCommand("tp cave " + std::to_string(caveNearestSite(px, pz, nullptr)));
+            }
             const CaveLive &c = caves_.front();
             char cmd[128];
             if (arg == "cave in") clip_.walkCutOn = true;   // (inside: the hillside's top must not lift the landing onto it)
@@ -246,6 +302,19 @@ std::string ForestApp::runCommand(std::string line) {
             yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f;
             pitch_ = float(std::atan2(ty - eyeY, 3.0) * 57.29578);
             return at;
+        }
+        // /tp cave frog (2026-10-27, the frogs deep in): a metre and a half short of the first one, looking at it
+        if (arg == "cave frog" && !caveFrogs_.empty() && !caves_.empty()) {
+            const CaveFrog &fr = caveFrogs_.front();
+            const CaveLive &c = caves_[size_t(fr.cave)];
+            const double ty = double(clip_.datumY) + double(c.baseVox + fr.yVox) * VOXEL_M + 0.1;
+            clip_.walkCutOn = true;
+            char cmd[128];
+            std::snprintf(cmd, sizeof cmd, "tp world %.1f %.2f %.1f", fr.wx - 1.5 * c.inX, ty + 1.6, fr.wz - 1.5 * c.inZ);
+            const std::string at = runCommand(cmd);
+            yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f;
+            pitch_ = -45.0f;
+            return at + " -- a cave frog";
         }
         // /tp cave stal (2026-10-27, the falling stalactites tested): beside a stalactite whose root a swing can reach --
         // 1 m off it on the floor under it, facing it (then "/cavedig stal")
@@ -282,9 +351,9 @@ std::string ForestApp::runCommand(std::string line) {
         }
         // /tp cave coal, /tp cave iron, /tp cave amethyst (user 2026-10-27, the ore "somewhat obvious ... not hidden away"):
         // the first such deposit on a wall, stood up to 2 m out from it in the passage's air, facing it
-        if ((arg == "cave coal" || arg == "cave iron" || arg == "cave amethyst") && !caves_.empty()) {
+        if ((arg == "cave coal" || arg == "cave iron" || arg == "cave amethyst" || arg == "cave gold") && !caves_.empty()) {
             const CaveLive &c = caves_.front();
-            const int kind = arg == "cave coal" ? 0 : arg == "cave iron" ? 1 : 2;
+            const int kind = arg == "cave coal" ? 0 : arg == "cave iron" ? 1 : arg == "cave amethyst" ? 2 : 3;
             for (const auto &d : c.deposits) {
                 if (d[3] != kind || d[5] != 0 || (d[4] == 0 && d[6] == 0)) continue;   // (a wall's: its air sideways)
                 auto walkAt = [&](int x, int y, int z) {

@@ -391,8 +391,13 @@ class Drops {
     // caller wants.
     using FloorF = std::function<float(float, float, float)>;
 
+    // ...AND A WALL (user 2026-10-27, a cave's rock: an item tossed at it flew through into the passage under it): true
+    // where a LOCAL point is solid. A toss whose next step goes in stops going across there and falls; rising into it, it
+    // stops rising. Null: nothing stands in the way (the wood's toss flies over the terrain)
+    using WallF = std::function<bool(float, float, float)>;
+
     int update(float dt, const WalkWorld &w, const Vec3 &player, const Vec3 &eye,
-               const FloorF &floorAt = nullptr);
+               const FloorF &floorAt = nullptr, const WallF &wallAt = nullptr);
 
     // The tools that reached the chest this tick, in the order they landed.
     // Empty on almost every frame; never more than kDropSlots long.

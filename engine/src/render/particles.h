@@ -437,6 +437,11 @@ class Particles {
             const double landed = q.born + double(q.stopT) * 1000.0;
             if (nowMs >= landed && landed < oldest) oldest = landed, slot = i;
         }
+        if (slot < 0) {   // (every one still in the air: the oldest goes -- a strike always throws, user 2026-10-27)
+            double first = 1e300;
+            for (int i = base; i < base + kParticleEmbers; ++i)
+                if (p_[size_t(i)].born < first) first = p_[size_t(i)].born, slot = i;
+        }
         if (slot < 0) return;
         P &q = p_[size_t(slot)];
         q = P{};

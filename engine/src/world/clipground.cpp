@@ -587,13 +587,25 @@ int ClipGround::groundTopVox(int64_t ci, int64_t cj) const {
     return water > 0 ? INT_MIN : top;
 }
 
+int ClipGround::groundTopVoxRock(int64_t ci, int64_t cj, const RockTiles::View &rv) const {
+    const int t = groundTopVox(ci, cj);
+    if (t == INT_MIN) return t;
+    const double x = (double(ci) + 0.5) * kCell0, z = (double(cj) + 0.5) * kCell0;
+    const NearWin *w = nearRaw_.load(std::memory_order_acquire);
+    if (w && std::abs(x - w->x) < kNearHalfM - 2.0 && std::abs(z - w->z) < kNearHalfM - 2.0) return t;   // (counted already)
+    if (!evt_.empty() && builtAt(x, z)) return t;   // (texelAt's rule: no building-rocks)
+    return t + int(std::lround(rv.raiseM(x, z) / kCell0));
+}
+
 void ClipGround::carveColumns(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox, int64_t i0, int64_t j0,
-                              int64_t i1, int64_t j1) {
+                              int64_t i1, int64_t j1, std::vector<std::pair<uint64_t, int64_t>> *undo) {
     if (!ok || cols.empty()) return;
     auto m = editsMain_ ? std::make_shared<EditMap>(*editsMain_) : std::make_shared<EditMap>();
+    if (undo) undo->clear(), undo->reserve(cols.size());
     for (const auto &c : cols) {
         int32_t v = int32_t(topVox);
         const auto it = m->find(editKey(c.first, c.second));
+        if (undo) undo->push_back({editKey(c.first, c.second), it != m->end() ? int64_t(it->second) : kNoEdit});
         if (it != m->end()) v = std::min(v, editTop(it->second));
         (*m)[editKey(c.first, c.second)] = v;
     }
@@ -602,6 +614,19 @@ void ClipGround::carveColumns(const std::vector<std::pair<int64_t, int64_t>> &co
     // level reads these columns (texelAt) and is repainted once now, so the hill does not close over it with distance
     caveDugRect_[0] = i0, caveDugRect_[1] = j0, caveDugRect_[2] = i1, caveDugRect_[3] = j1;
     refreshMask_ |= ((1u << kLevels) - 1u) & ~1u;
+    publishEdits(m, i0, j0, i1, j1);
+}
+
+void ClipGround::uncarveColumns(const std::vector<std::pair<uint64_t, int64_t>> &undo, int64_t i0, int64_t j0, int64_t i1,
+                                int64_t j1) {
+    if (!ok) return;
+    auto m = editsMain_ ? std::make_shared<EditMap>(*editsMain_) : std::make_shared<EditMap>();
+    for (const auto &u : undo) {
+        if (u.second == kNoEdit) m->erase(u.first);
+        else (*m)[u.first] = int32_t(u.second);
+    }
+    caveDugRect_[0] = caveDugRect_[1] = caveDugRect_[2] = caveDugRect_[3] = 0;
+    refreshMask_ |= ((1u << kLevels) - 1u) & ~1u;   // (the coarse levels drawn over it again: the hill whole)
     publishEdits(m, i0, j0, i1, j1);
 }
 

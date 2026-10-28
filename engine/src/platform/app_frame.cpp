@@ -1565,13 +1565,27 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // the pack it just spilled, and at the old reach it re-absorbed the
         // lot before the respawn. Asked from nowhere until it is alive.
         const Vec3 kNowhere(0.0f, -1.0e6f, 0.0f);
-        drops_.update(dt, walkWorld(), player_.dead ? kNowhere : player_.pos,
+        // ...AND A CAVE'S FLOOR UNDER IT IN A CAVE (user 2026-10-27: "WHEN DROPPING a hand held item on the ground in the
+        // caves, it went straight through the ground"): the terrain there is the hillside -- or, with the walk's cut on,
+        // the cut down to the cave's bottom -- and the floor is the cave's own rock, a chunk's (World::caveOrTerrainM: the
+        // item's own y picks it) -- and its walls stop a toss (Drops::WallF, caveSolidAt)
+        const WalkWorld dropWorld = walkWorld();
+        drops_.update(dt, dropWorld, player_.dead ? kNowhere : player_.pos,
                       player_.dead ? kNowhere : player_.eyePosition(),
                       world_.levelOn()
                           ? Drops::FloorF([this](float x, float y, float z) {
                                 return world_.levelFloorBelowM(x, y, z);
                             })
-                          : Drops::FloorF());
+                      : !caves_.empty() && dropWorld.terrain
+                          ? Drops::FloorF([this, terrain = dropWorld.terrain](float x, float y, float z) {
+                                return world_.caveOrTerrainM(x, y, z, [terrain](float tx, float tz) {
+                                    TerrainMemo tm;
+                                    return terrain->heightM(tx, tz, tm);
+                                });
+                            })
+                          : Drops::FloorF(),
+                      caves_.empty() ? Drops::WallF()
+                                     : Drops::WallF([this](float x, float y, float z) { return caveSolidAt(x, y, z); }));
         // THE SOUND GOES WITH THE SNATCH, so it lands on the frame the item
         // leaves the ground rather than 360 ms later when the flight
         // arrives -- see ToolSounds::pickedUp for that engine's own note
@@ -2692,6 +2706,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             eagles_.livePoints(&lifeHeard_);
             birds_.livePoints(&lifeHeard_);
             lake_.livePoints(&lifeHeard_);
+            caveLifePoints(&lifeHeard_);   // ...and the cave's frogs, deep in (world/app_cave.cpp)
         }
         const VoxelTerrain &tt = world_.terrain;
         // (the streamed ground has no stand field: the probe's woods, crowns faded by water)
@@ -3094,8 +3109,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         tickRodLine(gcam, hx, fist, handDrawn, inFist, float(dt));   // ...and its line, swinging in the wind (ui/app_room.cpp)
         world_.flushFlyerInstances();   // (the band went up at the flock's flush; the fist's shadow slot after it)
         tickTorch(gcam, dt);   // ...and the LEFT hand's torch, at night in the ESC menu or the crafting grid
-        publishHeldCampfireLight(hx, handDrawn);   // ...and a campfire in the right hand (ui/app_room.cpp)
-        publishHeldFlintLight(hx, handDrawn);      // ...and the flint and steel's spark (ui/app_room.cpp)
+        // ...AND IN THIRD PERSON, WHERE THE BODY'S FIST HOLDS IT (user 2026-10-27: "in third person, when holding a torch, I
+        // don't see any emmissive light"): handDrawn is the camera's hand only, so out in F5's views the flame and the
+        // spark lit nothing -- there they are lit from the fist's pose, the one the item is drawn in
+        const bool fistDrawn = view_ != 0 && inFist && !cinema_ && !bootLoading_;
+        const HeldXform &litAt = fistDrawn ? fist : hx;
+        publishHeldCampfireLight(litAt, handDrawn || fistDrawn);   // ...and a campfire in the right hand (ui/app_room.cpp)
+        publishHeldFlintLight(litAt, handDrawn || fistDrawn);      // ...and the flint and steel's spark (ui/app_room.cpp)
         // -- AND NOTHING IS RESET HERE. READ THIS BEFORE ADDING IT BACK --
         //
         // (user 2026-09-20: "when pulling the bow back or switching weapons
@@ -4035,13 +4055,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 float clear = 0.0f;
                 Vec3 at{0, 0, 0};
                 for (int i = 0; i < kDropSlots; ++i)
-                    if (drops_.clearance(i, &clear) && drops_.position(i, &at))
+                    if (!drops_.clearance(i, &clear) && drops_.position(i, &at))
+                        std::printf("v2: drop %d not resting -- at (%.2f, %.2f, %.2f), your feet %.2f\n", i, double(at.x),
+                                    double(at.y), double(at.z), double(player_.pos.y));
+                    else if (drops_.clearance(i, &clear) && drops_.position(i, &at))
                         std::printf("v2: drop %d clears %.3f m (%.1f voxels), %.2f m from you "
-                                    "(reach %.1f)\n",
+                                    "(reach %.1f) -- at y %.2f, your feet %.2f\n",
                                     i, double(clear), double(clear / VOXEL_M),
                                     double(sqrtf((at.x - player_.pos.x) * (at.x - player_.pos.x) +
                                                  (at.z - player_.pos.z) * (at.z - player_.pos.z))),
-                                    double(kPickupM));
+                                    double(kPickupM), double(at.y), double(player_.pos.y));
             }
             std::fflush(stdout);
             askShutdown(0);
@@ -4327,11 +4350,9 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
         static const bool kOff = std::getenv("V2_OLD_EDGE") && std::atoi(std::getenv("V2_OLD_EDGE")) == 0;
         const DemTiles *dt = clip_.ok ? &clip_.demTiles() : nullptr;
         const bool bigger = dt && std::max(dt->w0, dt->h0) > int(2.0 * kMap40HalfM) + 1000;
-        // ...and the old 60 km map's edge too, on a block bigger than that (user 2026-10-26: "create another blue line for
-        //  60km") -- gClip11.w
-        const bool bigger60 = dt && std::max(dt->w0, dt->h0) > int(2.0 * kMap60HalfM) + 1000;
-        tracer_.oldEdge = (!kOff && bigger && place().name == "tahoe")
-                              ? Falcor::float4(float(kMap40HalfM), 1.2f, 6.0f, bigger60 ? float(kMap60HalfM) : 0.0f)
+        // (the old 60 km map's edge, gClip11.w, is OFF since 2026-10-28: "remove the 60 km line from the minimap but also
+        //  from the terrain map as well keep the 40km" -- 0 is none to the shader)
+        tracer_.oldEdge = (!kOff && bigger && place().name == "tahoe") ? Falcor::float4(float(kMap40HalfM), 1.2f, 6.0f, 0.0f)
                                                                        : Falcor::float4(0.0f);
     }
     {   // V2_DIG_AT=<frame>: a MEASURING switch -- five bites dug 3 m ahead at that frame,

@@ -39,6 +39,7 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -47,6 +48,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "core/FastNoiseLite.h"
@@ -73,7 +75,10 @@ enum : uint8_t {
     // ...and its texture (user 2026-10-27: "add more texture to the stalagtites"): a pale, wet sheen and a deep mineral
     kStalTanLight, kStalTanDeep,
     kWebSilk,        // the spider webs' silk -- the trees' orb's own cream (orbWebModel's palette entry 1)
-    kSurface0 = 45   // ...the ground's own colours from here, kSurfaceN of them
+    // GOLD, DEEP DOWN (user 2026-10-27: "I want you to put gold ore deeper down in the caves"): the metal, its bright
+    // glint and its darker body -- ore (caveIsOre: the pick's, never the fist's)
+    kGold, kGoldShine, kGoldDark,
+    kSurface0 = 48   // ...the ground's own colours from here, kSurfaceN of them
 };
 constexpr int kSurfaceN = 24;
 constexpr int kShroomPal0 = kSurface0 + kSurfaceN;   // ...and the forest's mushrooms' from here to the table's end (build)
@@ -105,7 +110,8 @@ inline void fillPalette(VoxModel *m, const uint8_t surface[kSurfaceN][3]) {
         {kAmethystGlowRgb[0], kAmethystGlowRgb[1], kAmethystGlowRgb[2]},   // ...and the glowing tip
         {197, 164, 131}, {150, 122, 94},   // the stalactites: the iron's #c5a483, and its darker at the root
         {224, 198, 168}, {118, 92, 68},   // ...its wet sheen and its mineral streaks
-        {240, 236, 220}};                   // the webs' silk (build sets it from the orb's own when it has one)
+        {240, 236, 220},                    // the webs' silk (build sets it from the orb's own when it has one)
+        {212, 168, 44}, {250, 216, 92}, {150, 108, 26}};   // gold: the metal, its glint, its shadowed body
     for (size_t i = 0; i < sizeof(base) / sizeof(base[0]); ++i) m->pal[i] = {base[i][0], base[i][1], base[i][2], 255};
     for (int i = 0; i < kSurfaceN; ++i) m->pal[size_t(kSurface0 - 1 + i)] = {surface[i][0], surface[i][1], surface[i][2], 255};
 }
@@ -427,15 +433,21 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
     constexpr float k = 2.0f;   // (the first cave's size, as firstShape's default)
     s.rooms = {{2.6f * k, 0.0f, 0.9f * k, 3.6f * k, 3.4f * k, 2.5f * k, -0.6f * k},   // the shelter at the mouth
                {34.0f, -2.0f, -1.0f, 5.5f, 5.0f, 3.2f, -3.4f}};                        // the junction, inside the box
+    // THE WAYS ON DOWN OUT OF THE ENTRANCE, DOUBLED (user 2026-10-27: "double the size of the entrances within the main
+    // cave entrance. the holes that go further down" -> "make the holes deeper in the cave entrance double wide and tall.
+    // dont make the main entrance bigger"): the first leg, from the mouth, as it was; the second leg and the way into the
+    // junction twice as wide and twice as high (kTubeX) -- and the trunk on down from there (noiseShape's trunk)
+    constexpr float kTubeX = 2.0f;
     s.tubes = {{4.0f * k, 0.0f, -0.7f * k, 9.0f * k, 0.9f * k, -1.0f * k, 1.9f * k, 1.7f * k},
-               {9.0f * k, 0.9f * k, -1.0f * k, 15.0f * k, -1.2f * k, -1.4f * k, 1.8f * k, 1.6f * k},
-               {30.0f, -2.4f, -2.8f, 34.0f, -2.0f, -3.4f, 3.4f, 3.0f}};
-    // THE BOX: 14..96 m in, 20 m either side, 36 m under the mouth's ground to 12 m over it (the hill rises behind the
-    // face, and coverM keeps the air under it; the floor's descent takes the far end ~30 m down). The frame's rectangle
-    // with the shelter: its tiles stay under kCaveSlots
+               {9.0f * k, 0.9f * k, -1.0f * k, 15.0f * k, -1.2f * k, -1.4f * k, 1.8f * k * kTubeX, 1.6f * k * kTubeX},
+               {30.0f, -2.4f, -2.8f, 34.0f, -2.0f, -3.4f, 3.4f * kTubeX, 3.0f * kTubeX}};
+    // THE BOX: 14..140 m in, 20 m either side, 66 m under the mouth's ground to 12 m over it (the hill rises behind the
+    // face, and coverM keeps the air under it; the floor's descent takes the far end ~50 m down -- user 2026-10-27: "keep
+    // the caves going deeper and deeper into the ground"; was 14..96 and 36 m, ~28 m down). The frame's rectangle with the
+    // shelter: its tiles stay under kCaveSlots
     Net &n = s.net;
-    n.on = true, n.cell = 0.5f, n.u0 = 14.0f, n.v0 = -20.0f, n.y0 = -36.0f;
-    n.nu = int(82.0f / n.cell) + 1, n.nv = int(40.0f / n.cell) + 1, n.ny = int(48.0f / n.cell) + 1;
+    n.on = true, n.cell = 0.5f, n.u0 = 14.0f, n.v0 = -20.0f, n.y0 = -66.0f;
+    n.nu = int(126.0f / n.cell) + 1, n.nv = int(40.0f / n.cell) + 1, n.ny = int(78.0f / n.cell) + 1;
     s.u0 = -12.0f, s.u1 = n.u1(), s.v0 = n.v0, s.v1 = n.v1();
     // THE FIELDS, over the plan (u, v): the passages are the EDGES of warped Voronoi cells -- cellular noise's F2 - F1 is
     // zero on an edge and grows ~2 cell-units a cell-unit off it, so (F2 - F1) / 2 / cellF is metres to the nearest one, and
@@ -460,6 +472,19 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
         const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
         return t * t * (3.0f - 2.0f * t);
     };
+    // THE TRUNK (user 2026-10-27: "keep the caves going deeper and deeper into the ground" -- the box went to 140 m in and
+    // 66 m down, but the keep noise had cut the net into islands: two thirds of its air never reached from the way in, the
+    // heart ~40 m in and ~6 m down): ONE passage the keep noise never cuts, from the junction to the box's far end along a
+    // winding line (two sines, the seed's phases), on the same descending floor -- so every cave reaches its deep end, and
+    // the net's branches hang off it
+    const float trunkPh1 = float((uint32_t(seed) * 2654435761u) % 6283u) * 0.001f;
+    const float trunkPh2 = float((uint32_t(seed) * 40503u + 977u) % 6283u) * 0.001f;
+    auto trunkV = [&](float u) {   // (out of the junction room's middle -- v -2 at u 34 -- then winding from 50 m in)
+        const float w = std::clamp((u - 34.0f) / 16.0f, 0.0f, 1.0f);
+        return -2.0f + w * (7.0f * std::sin(0.045f * u + trunkPh1) + 3.0f * std::sin(0.11f * u + trunkPh2) -
+                            7.0f * std::sin(0.045f * 34.0f + trunkPh1) - 3.0f * std::sin(0.11f * 34.0f + trunkPh2));
+    };
+    const float trunkU0 = 28.0f, trunkU1 = n.u1() - 4.0f;
     const size_t N = size_t(n.nu) * size_t(n.nv) * size_t(n.ny);
     n.d.assign(N, 0.0f);
     std::vector<float> prim(N);   // (the way in's own distance: where the flood starts)
@@ -486,6 +511,18 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
                     const float dy = y - (fl + 0.85f * rv), ry = dy > 0.0f ? rvTop : rv;
                     bore = (std::sqrt((edgeM / rh) * (edgeM / rh) + (dy / ry) * (dy / ry)) - 1.0f) * std::min(rh, ry);
                     bore = std::max(bore, fl - y);
+                }
+                if (u >= trunkU0 && u <= trunkU1) {   // THE TRUNK's bore (see trunkV): never cut, a little wider than a passage
+                    // (twice a passage's size -- the hole that goes on down, user 2026-10-27: "double wide and tall")
+                    const float tr = 2.0f * (T.passR + 0.6f) + 0.5f * swell * T.roomR;
+                    const float tv = (2.0f * (T.passH + 0.4f) + 0.5f * swell * T.roomH) / 1.85f, tvTop = tv * (1.0f + T.roofM * roof.GetNoise(u, v));
+                    const float ends = std::min(u - trunkU0, trunkU1 - u);   // (its last metres narrow to a dead end)
+                    const float trh = tr * std::clamp(ends / 3.0f + 0.3f, 0.3f, 1.0f);
+                    const float dyT = y - (fl + 0.85f * tv), ryT = dyT > 0.0f ? tvTop : tv;
+                    const float across = (v - trunkV(u)) / trh;
+                    float t = (std::sqrt(across * across + (dyT / ryT) * (dyT / ryT)) - 1.0f) * std::min(trh, ryT);
+                    t = std::max(t, fl - y);
+                    bore = std::min(bore, t);
                 }
                 const float box = std::max({side, n.y0 + 2.0f - y, y - (n.y1() - 2.0f)});
                 const size_t i = size_t(a) + size_t(b) * n.nu + size_t(c) * n.nu * n.nv;
@@ -547,6 +584,7 @@ struct Out {
     std::vector<int> surf;                // ...each column's own ground top before the cave (INT_MIN: not the cave's)
     std::vector<std::pair<int64_t, int64_t>> owned;   // the WORLD columns the cave owns (the walk's cut, inside)
     std::vector<std::pair<int64_t, int64_t>> dug;     // ...those whose ground is dug to its bottom (FULL)
+    std::vector<std::pair<int64_t, int64_t>> rocky;   // ...and the columns the rocky mouth's boulders and flagstones stand on
     std::vector<uint32_t> hollow;         // ...over the model's box (x + z*sx): lo | hi << 16 voxels above the datum, 0 none
     int64_t ci0 = 0, cj0 = 0;             // the model's corner column (x 0, z 0), world
     int sx = 0, sy = 0, sz = 0;           // VoxAsset dims: sy the height
@@ -554,9 +592,19 @@ struct Out {
     std::vector<std::array<double, 3>> lights;   // a glow-mushroom cluster's light: world x, voxels above the datum, world z
     long carved = 0, glowWorms = 0, ferns = 0, vines = 0, mushrooms = 0;
     long sealed = 0;                      // air voxels the way in never reached, turned back to rock
+    long headLifted = 0;
+    long dugShort = 0;                    // dug columns whose ground stood over the cap (the model short of it), and by how much
+    int dugShortMax = 0;                  // air voxels lifted into low ceilings for the body's headroom (build's HEADROOM)
     long coal = 0, iron = 0, amethyst = 0;   // the deposits laid (cavegen's ore pass)
+    long gold = 0;                           // ...and the gold veins, deep down
+    std::string laps;                        // build's own steps, ms each (the log's -- where a cave's growing goes)
     long webs = 0;                           // ...and the spider webs hung
-    std::vector<std::array<int, 7>> deposits;   // ...each: model voxels x y z, kind (0 coal, 1 iron, 2 amethyst), the air's way
+    long floorLowered = 0;                   // ...columns past the mouth whose floor went down under the sealed roof
+    int floorLoweredMax = 0;                 //    (voxels, the most)
+    int floorLoweredMouth = 0;               //    ...the most in front of the mouth's line (a step in from outside)
+    long mouthBoulders = 0, mouthRock = 0;   // ...and the rocky mouth's boulders, and its voxels (with the flagstones)
+    long mouthLoose = 0;                     // ...and its voxels left out, joined to no rock or ground (they would float)
+    std::vector<std::array<int, 7>> deposits;   // ...each: model voxels x y z, kind (0 coal, 1 iron, 2 amethyst, 3 gold), the air's way
     // ITS LIFE'S PLACES (user 2026-10-26: "add ... mice and bats to the insides of caves. let the bats stick to cielings
     // and hang upside down"), model voxels (x, height, z): a roost is a bare ceiling voxel in the dark with 2 m of air
     // under it (the bat hangs from its underside); a run a floor voxel with air over it (the mice scurry between them)
@@ -593,6 +641,21 @@ struct Out {
 // topVox(ci, cj): the WORLD column's ground top, voxels above the datum (INT_MIN: water -- never cut)
 // look(ci, cj): its colour as the ground draws it, an index 0..kSurfaceN-1 into `surface`
 // mouth (wx, wz) world metres, (ux, uz) the unit direction into the hill
+// THE FRAME'S RECTANGLE, as world columns [bi0, bi0 + bw) x [bj0, bj0 + bd): every column build asks topVox and look of --
+// what a caller copies the ground over before it builds off the main thread (ForestApp's cave streaming)
+inline void frameRect(double wx, double wz, float ux, float uz, const Shape &S, int64_t *bi0, int64_t *bj0, int *bw, int *bd) {
+    constexpr double kVox = 0.1;
+    const float lx = -uz, lz = ux;
+    double xmin = 1e30, xmax = -1e30, zmin = 1e30, zmax = -1e30;
+    for (int c = 0; c < 4; ++c) {
+        const float u = (c & 1) ? S.u1 : S.u0, v = (c & 2) ? S.v1 : S.v0;
+        const double x = wx + u * ux + v * lx, z = wz + u * uz + v * lz;
+        xmin = std::min(xmin, x), xmax = std::max(xmax, x), zmin = std::min(zmin, z), zmax = std::max(zmax, z);
+    }
+    *bi0 = int64_t(std::floor(xmin / kVox)), *bj0 = int64_t(std::floor(zmin / kVox));
+    *bw = int(std::ceil(xmax / kVox)) - int(*bi0), *bd = int(std::ceil(zmax / kVox)) - int(*bj0);
+}
+
 inline bool build(double wx, double wz, float ux, float uz, const std::function<int(int64_t, int64_t)> &topVox,
                   const std::function<int(int64_t, int64_t)> &look, const uint8_t surface[kSurfaceN][3], Out *o,
                   const Shape &S = firstShape(), const std::vector<VoxModel> *shrooms = nullptr, const VoxModel *web = nullptr) {
@@ -606,17 +669,19 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
     if (mouthTop == INT_MIN || S.rooms.empty()) return false;
     const double mouthY = double(mouthTop) * kVox;   // the frame's y 0, metres above the datum
     // the frame's rectangle, as world columns
-    double xmin = 1e30, xmax = -1e30, zmin = 1e30, zmax = -1e30;
-    for (int c = 0; c < 4; ++c) {
-        const float u = (c & 1) ? S.u1 : S.u0, v = (c & 2) ? S.v1 : S.v0;
-        const double x = wx + u * ux + v * lx, z = wz + u * uz + v * lz;
-        xmin = std::min(xmin, x), xmax = std::max(xmax, x), zmin = std::min(zmin, z), zmax = std::max(zmax, z);
-    }
-    const int64_t bi0 = int64_t(std::floor(xmin / kVox)), bj0 = int64_t(std::floor(zmin / kVox));
-    const int bw = int(std::ceil(xmax / kVox)) - int(bi0), bd = int(std::ceil(zmax / kVox)) - int(bj0);
+    int64_t bi0 = 0, bj0 = 0;
+    int bw = 0, bd = 0;
+    frameRect(wx, wz, ux, uz, S, &bi0, &bj0, &bw, &bd);
     std::vector<int> top(size_t(bw) * size_t(bd));
     for (int j = 0; j < bd; ++j)
         for (int i = 0; i < bw; ++i) top[size_t(j) * bw + i] = topVox(bi0 + i, bj0 + j);
+    auto lapT = std::chrono::steady_clock::now();
+    auto lap = [&](const char *name) {
+        const auto now = std::chrono::steady_clock::now();
+        char b[64];
+        std::snprintf(b, sizeof b, "%s %.0f, ", name, std::chrono::duration<double, std::milli>(now - lapT).count());
+        o->laps += b, lapT = now;
+    };
     // THE CARVE: < 0 is air. Metres, the frame's own; the noise bends every wall up to ~0.9 m. ceilY: the frame height
     // the noise-laid air stays under in this column (coverM under its ground)
     constexpr float kNoiseM = 0.9f;
@@ -706,6 +771,7 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             });
         for (auto &t : ts) t.join();
     }
+    lap("air");
     // ONLY THE AIR THE WAY IN REACHES (the noise cave, 2026-10-27): a flood from the shelter's air (frame u < 4 m) through
     // the six faces -- a bubble the walls' noise pinched off is rock again (no faces inside the rock to draw, no roost or
     // light in a pocket nobody can reach), and each column's lowest and highest air counted again from what it reached
@@ -742,11 +808,159 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             for (size_t w = 0; w < air.size(); ++w) o->sealed += long(std::bitset<64>(air[w] & ~seen[w]).count()), air[w] &= seen[w];
         }
     }
+    lap("flood");
+    // HEADROOM (user 2026-10-27: "make the entrance of caves deeper within the caves have a higher ceiling? the player cant
+    // fit into it"): over every floor the cave's air stands on, kHeadVox of air at least -- a ceiling the noise pressed
+    // lower (the walls' wobble, coverM under a low hill) is lifted to it, never into the coverM under the ground
+    {
+        constexpr int kHeadVox = 26;   // 2.6 m: the body's 2.0 (collide.h kBodyHeightM) and a jump's room
+        const int coverVox = int(std::lround(double(S.net.coverM) / kVox));
+        auto isAirBit = [&](int i, int j, int k) {
+            if (k < lo || k >= capVox) return false;
+            const size_t b = airIdx(i, j, k);
+            return (air[b >> 6] >> (b & 63) & 1u) != 0;
+        };
+        long lifted = 0;
+        for (int j = 0; j < bd; ++j)
+            for (int i = 0; i < bw; ++i) {
+                const size_t c = size_t(j) * bw + i;
+                if (colLow[c] == INT_MAX || top[c] == INT_MIN) continue;
+                const int lim = std::min(capVox, top[c] - coverVox);
+                for (int k = colLow[c]; k <= colHigh[c]; ++k) {
+                    if (!isAirBit(i, j, k) || isAirBit(i, j, k - 1)) continue;   // (a floor: air over rock)
+                    int e = k;
+                    while (e < capVox && isAirBit(i, j, e)) ++e;                  // (the first rock over it)
+                    const int want = std::min(k + kHeadVox, lim);
+                    for (int q = e; q < want; ++q) {
+                        const size_t b = airIdx(i, j, q);
+                        air[b >> 6] |= uint64_t(1) << (b & 63);
+                        ++lifted;
+                    }
+                    colHigh[c] = std::max(colHigh[c], want - 1);
+                    k = std::max(e, want);
+                }
+            }
+        o->headLifted = lifted;
+    }
+    // NO HOLE IN THE HILL BUT THE MOUTH (user 2026-10-27, a shot from over a cave: "CAN YOU REMOVE THIS patch" -- the
+    // shelter's roof and the first leg's broke out through the hilltop behind the mouth wherever the hill stood lower than
+    // they do, an open pit there; then "patch the area above the cave entrance with regular grass and shrubery or trees").
+    // Past kMouthU in from the mouth, a column whose air comes within kRoofVox of its ground is SEALED -- the air cleared
+    // to kRoofVox under the ground, so it stays a roof column: the hill's own grass, shrubs and trees on it -- wherever
+    // that still leaves kHeadVox over the floor under it. Where it would not (the first cut cleared them all: "now the cave
+    // top is much too low ... the player cant even fit through it. raise it back to what it was before but with rocks"),
+    // the air stays as it was and a ROCK ROOF is built up over it out of the hill (roofTop, below)
+    constexpr float kMouthU = 3.0f;
+    constexpr int kRoofVox = 10;   // (1 m of rock under the ground)
+    // THE SHELTER'S FOOTPRINT (S.rooms.front(), the room at the mouth) and a margin: not sealed -- "the entrance opening
+    // still has not changed; MAKE IT much larger like it was before" (user 2026-10-27): the seal took the shelter's roof
+    // down under the hill and left the mouth a slot. Its full height stays; where it stands out of the hill, the DOME
+    // closes it over (THE ROCKY MOUTH)
+    const Room shelter = S.rooms.front();
+    constexpr float kDomeThick = 0.24f;   // (the dome's shell, of the shelter's own radii)
+    auto inShelter = [&](float u, float v, int T) {   // ...only where the DOME will stand over this column's ground
+        const float a = (u - shelter.u) / shelter.ru, b = (v - shelter.v) / shelter.rv;
+        if (a * a + b * b >= 1.0f) return false;
+        const float domeTop = shelter.y + shelter.ry * (std::sqrt(1.0f - a * a - b * b) + kDomeThick);
+        return float(double(T) * kVox - mouthY) < domeTop;
+    };
+    {
+        constexpr int kHeadKeep = 26;
+        constexpr float kRampVox = 0.5f;   // (the lowered floor's slope: half a voxel a column, 27 degrees -- the walk's slide is 40)
+        auto bit = [&](int i, int j, int k) {
+            const size_t q = airIdx(i, j, k);
+            return (air[q >> 6] >> (q & 63) & 1u) != 0;
+        };
+        auto runFloor = [&](int i, int j, size_t c) {   // the lowest air of the run under the column's highest
+            int f = colHigh[c];
+            while (f - 1 >= colLow[c] && bit(i, j, f - 1)) --f;
+            return f;
+        };
+        // 1. SEALED: each column past the mouth with air within kRoofVox of its ground -- the floor it would need (tgt)
+        //    where the roof leaves less than kHeadKeep
+        std::vector<float> G(size_t(bw) * size_t(bd), 1e9f);
+        for (int j = 0; j < bd; ++j)
+            for (int i = 0; i < bw; ++i) {
+                const size_t c = size_t(j) * bw + i;
+                const int T = top[c];
+                if (T == INT_MIN || colLow[c] == INT_MAX || colHigh[c] < T - kRoofVox) continue;
+                float u, v;
+                frame(bi0 + i, bj0 + j, &u, &v);
+                if (u <= kMouthU || inShelter(u, v, T)) continue;   // (the shelter keeps its height -- its DOME, below)
+                const int f = runFloor(i, j, c);
+                // (too thin for that over the floor as it is: the FLOOR goes down instead, kHeadKeep under the new roof --
+                //  the ground stays the hill's, grass and trees on it, and the body still fits: "now the cave top is much
+                //  too low ... raise it back" then "patch the area above the cave entrance with regular grass and shrubery")
+                const int want = std::max(lo, T - kRoofVox - kHeadKeep);
+                if (want < f) G[c] = float(want);
+                for (int k = std::max(lo, T - kRoofVox); k <= std::min(capVox - 1, colHigh[c]); ++k) {
+                    const size_t q = airIdx(i, j, k);
+                    air[q >> 6] &= ~(uint64_t(1) << (q & 63));
+                }
+                int h = std::min(colHigh[c], T - kRoofVox - 1);
+                while (h >= colLow[c] && !bit(i, j, h)) --h;
+                if (h < colLow[c]) colLow[c] = INT_MAX, colHigh[c] = INT_MIN;
+                else colHigh[c] = h;
+            }
+        // 2. ...AS A RAMP, NEVER A PIT (a floor 3.5 m down beside one as it was is a hole you cannot climb out of): the
+        //    floor every air column may keep is the lowered ones' plus kRampVox a column away from them -- two chamfer
+        //    sweeps through the air's columns
+        const float d1 = kRampVox, d2 = kRampVox * 1.41421356f;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int j = 0; j < bd; ++j)
+                for (int i = 0; i < bw; ++i) {
+                    const size_t c = size_t(j) * bw + i;
+                    if (colLow[c] == INT_MAX) continue;
+                    float g = G[c];
+                    if (i > 0) g = std::min(g, G[c - 1] + d1);
+                    if (j > 0) {
+                        g = std::min(g, G[c - size_t(bw)] + d1);
+                        if (i > 0) g = std::min(g, G[c - size_t(bw) - 1] + d2);
+                        if (i + 1 < bw) g = std::min(g, G[c - size_t(bw) + 1] + d2);
+                    }
+                    G[c] = g;
+                }
+            for (int j = bd - 1; j >= 0; --j)
+                for (int i = bw - 1; i >= 0; --i) {
+                    const size_t c = size_t(j) * bw + i;
+                    if (colLow[c] == INT_MAX) continue;
+                    float g = G[c];
+                    if (i + 1 < bw) g = std::min(g, G[c + 1] + d1);
+                    if (j + 1 < bd) {
+                        g = std::min(g, G[c + size_t(bw)] + d1);
+                        if (i + 1 < bw) g = std::min(g, G[c + size_t(bw) + 1] + d2);
+                        if (i > 0) g = std::min(g, G[c + size_t(bw) - 1] + d2);
+                    }
+                    G[c] = g;
+                }
+        }
+        // 3. each air column's floor down to it
+        for (int j = 0; j < bd; ++j)
+            for (int i = 0; i < bw; ++i) {
+                const size_t c = size_t(j) * bw + i;
+                if (colLow[c] == INT_MAX || G[c] > 1e8f) continue;
+                const int f = runFloor(i, j, c);
+                const int g = std::max(lo, int(std::ceil(G[c])));
+                if (g >= f) continue;
+                ++o->floorLowered, o->floorLoweredMax = std::max(o->floorLoweredMax, f - g);
+                {
+                    float uu, vv;
+                    frame(bi0 + i, bj0 + j, &uu, &vv);
+                    if (uu <= 0.0f) o->floorLoweredMouth = std::max(o->floorLoweredMouth, f - g);   // (at the doorway's front)
+                }
+                for (int k = g; k < f; ++k) {
+                    const size_t q = airIdx(i, j, k);
+                    air[q >> 6] |= uint64_t(1) << (q & 63);
+                }
+                colLow[c] = std::min(colLow[c], g);
+            }
+    }
     auto airAt = [&](int i, int j, int k) {
         if (i < 0 || j < 0 || i >= bw || j >= bd || k < lo || k >= capVox) return false;
         const size_t b = airIdx(i, j, k);
         return (air[b >> 6] >> (b & 63) & 1u) != 0;
     };
+    lap("headroom");
     // THE COLUMNS THE CAVE OWNS: every one within WALL of a column with air under its ground -- and the air's lowest and
     // highest over that square (nbLow/nbHigh: the shell each needs), two separable passes of a sliding min/max.
     // WALL was DILATE (4 voxels) until 2026-10-27 (user: "hitting stone doesnt work in every area of the caves, its
@@ -786,17 +1000,48 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             const int T = top[size_t(j) * bw + i];
             if (T == INT_MIN) continue;
             bool open = false;
-            for (int b = std::max(0, j - DILATE); b <= std::min(bd - 1, j + DILATE) && !open; ++b)
-                for (int a = std::max(0, i - DILATE); a <= std::min(bw - 1, i + DILATE) && !open; ++a) {
+            // (a neighbour's air only AT THE MOUTH -- user 2026-10-27, "patch the area above the cave entrance with regular
+            //  grass": past it, on a hillside of 45 degrees or more, the column up the slope had its sealed air within 8
+            //  voxels of THIS one's ground, so 18 000 columns behind the mouth were dug open, the hill's grass and trees gone)
+            float uHere, vHere;
+            frame(bi0 + i, bj0 + j, &uHere, &vHere);
+            const int reach = uHere <= kMouthU ? DILATE : 0;
+            for (int b = std::max(0, j - reach); b <= std::min(bd - 1, j + reach) && !open; ++b)
+                for (int a = std::max(0, i - reach); a <= std::min(bw - 1, i + reach) && !open; ++a) {
                     const int h = colHigh[size_t(b) * bw + a];
-                    open = h != INT_MIN && (h >= T - 8 || h >= capVox - 1);
+                    // (the cap's rule is a SHAFT's -- one going on up out of the ground. Without one, air at the cap under a
+                    //  hill standing higher is still under the hill: marked open, its column was dug from the cap up to
+                    //  the ground, the pit by the mouth)
+                    open = h != INT_MIN && (h >= T - 8 || (h >= capVox - 1 && !S.shafts.empty()));
                 }
             if (!open) continue;
+            // (...NEVER A RING COLUMN WHOSE GROUND STANDS OVER THE CAP -- user 2026-10-27, "theres a chunk missing here":
+            //  a full column is dug to the cave's bottom and its model only goes up to the cap, so on a steep face beside
+            //  the mouth the hill between the cap and its ground stood dug out, a flat-floored, flat-walled pit. Such a
+            //  column stays a roof, its ground drawn, the cave hollowed under it)
             for (int b = std::max(0, j - DILATE); b <= std::min(bd - 1, j + DILATE); ++b)
                 for (int a = std::max(0, i - DILATE); a <= std::min(bw - 1, i + DILATE); ++a)
-                    if (top[size_t(b) * bw + a] != INT_MIN && (a - i) * (a - i) + (b - j) * (b - j) <= DILATE * DILATE)
+                    if (top[size_t(b) * bw + a] != INT_MIN && (a - i) * (a - i) + (b - j) * (b - j) <= DILATE * DILATE &&
+                        (top[size_t(b) * bw + a] <= capVox || (a == i && b == j)))
                         full[size_t(b) * bw + a] = own[size_t(b) * bw + a] = 1;
         }
+    if (std::getenv("V2_CAVE_DUG_LOG")) {   // (a test's: the dug columns past the mouth, and why)
+        long n = 0, nWithAir = 0, nOwnAir = 0;
+        float uMax = -1e9f;
+        for (int j = 0; j < bd; ++j)
+            for (int i = 0; i < bw; ++i) {
+                const size_t c = size_t(j) * bw + i;
+                if (!full[c]) continue;
+                float u, v;
+                frame(bi0 + i, bj0 + j, &u, &v);
+                if (u <= kMouthU) continue;
+                ++n, uMax = std::max(uMax, u);
+                if (colHigh[c] != INT_MIN) ++nWithAir;
+                if (colHigh[c] != INT_MIN && colHigh[c] >= top[c] - 8) ++nOwnAir;
+            }
+        std::printf("  cavegen  dug past the mouth: %ld columns (to u %.1f m), %ld with air, %ld with air within 8 of the ground\n", n,
+                    double(uMax), nWithAir, nOwnAir);
+    }
     const int base = lowest - SHELL - 2;   // SHELL of rock under the lowest floor, and a little
     // EACH OWNED COLUMN'S MODEL VOXELS [kLo, kHi): a full one from the bottom to its top or the cap; a roof one the
     // shell its neighbourhood's air needs (WALL across, SHELL up and down) -- and its hollow MARGIN inside that
@@ -809,6 +1054,7 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             const int T = top[c];
             if (full[c]) {
                 kLoOf[c] = base, kHiOf[c] = std::min(T, capVox);
+                if (T > capVox) ++o->dugShort, o->dugShortMax = std::max(o->dugShortMax, T - capVox);
             } else {
                 const int nbLow = nbLowOf[c], nbHigh = nbHighOf[c];
                 if (nbLow == INT_MAX) { own[c] = 0; continue; }
@@ -818,6 +1064,245 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             oi0 = std::min(oi0, i), oi1 = std::max(oi1, i), oj0 = std::min(oj0, j), oj1 = std::max(oj1, j);
             maxHi = std::max(maxHi, kHiOf[c]);
         }
+    lap("owned");
+    // THE ROCKY MOUTH (user 2026-10-27: "fix the exterior of the cave entrance. make it a rocky entrance" -- with a photo:
+    // an arch of big mossy boulders round the opening, a floor of flagstones before it). The opening as seen from in front,
+    // a 20 cm cell (v across, y up) each, marched in along u from the frame's front: OPEN where the march meets the cave's
+    // air before the hill, else faceU is where the hill stopped it. Boulders on the hill's face round the opening's rim --
+    // never on the threshold under it -- every voxel over its column's ground (the ground drawn under it), never in front
+    // of the opening where it would be walked into; flagstones one voxel over the ground before the threshold. All rock
+    // to the walk; the columns kept clear of the woods' streamed things (Out::rocky)
+    std::vector<std::array<int, 4>> rocky;   // frame columns i, j, voxel k, palette entry
+    {
+        constexpr float kOC = 0.2f, kOV0 = -14.0f, kOY0 = -3.0f;
+        constexpr int OW = 140, OH = 80;
+        std::vector<uint8_t> opn(size_t(OW) * OH, 0);
+        std::vector<float> faceU(size_t(OW) * OH, 1e9f);
+        auto colOf = [&](float u, float v, int *i, int *j) {
+            const double x = wx + double(u) * ux + double(v) * lx, z = wz + double(u) * uz + double(v) * lz;
+            *i = int(std::floor(x / kVox) - double(bi0)), *j = int(std::floor(z / kVox) - double(bj0));
+            return *i >= 0 && *j >= 0 && *i < bw && *j < bd;
+        };
+        for (int b = 0; b < OH; ++b)
+            for (int a = 0; a < OW; ++a) {
+                const float v = kOV0 + (float(a) + 0.5f) * kOC, y = kOY0 + (float(b) + 0.5f) * kOC;
+                const int k = int(std::floor((mouthY + double(y)) / kVox));
+                for (float u = S.u0; u < 20.0f; u += 0.1f) {
+                    int i = 0, j = 0;
+                    if (!colOf(u, v, &i, &j)) continue;
+                    const int T = top[size_t(j) * bw + i];
+                    if (T == INT_MIN || k >= T) continue;   // (water, or the open sky over the ground here)
+                    opn[size_t(b) * OW + a] = airAt(i, j, k) ? 1 : 0;
+                    faceU[size_t(b) * OW + a] = u;
+                    break;
+                }
+            }
+        auto isOpen = [&](int a, int b) { return a >= 0 && b >= 0 && a < OW && b < OH && opn[size_t(b) * OW + a] != 0; };
+        // the opening's floor under each v (its lowest open cell), its middle, and its threshold (the floor row's)
+        std::vector<int> bottom(OW, INT_MAX);
+        double sv = 0.0, sy = 0.0;
+        int nOpen = 0, bMin = INT_MAX;
+        for (int b = 0; b < OH; ++b)
+            for (int a = 0; a < OW; ++a)
+                if (isOpen(a, b)) bottom[a] = std::min(bottom[a], b), sv += a, sy += b, ++nOpen, bMin = std::min(bMin, b);
+        if (nOpen >= 40) {
+            const float vc = kOV0 + (float(sv / nOpen) + 0.5f) * kOC, yc = kOY0 + (float(sy / nOpen) + 0.5f) * kOC;
+            // (an open cell walked through: 2.8 m over the opening's floor there, or more than 0.6 m in from its rim)
+            auto keepClear = [&](int a, int b) {
+                if (!isOpen(a, b)) return false;
+                if (float(b - bottom[a]) * kOC < 2.8f) return true;
+                for (int db = -3; db <= 3; ++db)
+                    for (int da = -3; da <= 3; ++da)
+                        if (!isOpen(a + da, b + db)) return false;
+                return true;
+            };
+            float vL = 1e9f, vR = -1e9f, uDoor = 1e9f;
+            for (int a = 0; a < OW; ++a)
+                if (bottom[a] != INT_MAX && bottom[a] <= bMin + 4) {
+                    const float v = kOV0 + (float(a) + 0.5f) * kOC;
+                    vL = std::min(vL, v), vR = std::max(vR, v), uDoor = std::min(uDoor, faceU[size_t(bottom[a]) * OW + a]);
+                }
+            // THE BOULDERS: on the rim's cells, 1.3 m apart at least, in the hash's order
+            struct Boulder { float u, v, y, ru, rv, ry; uint32_t seed; };
+            std::vector<Boulder> bs;
+            std::vector<std::array<int, 2>> rim;
+            for (int b = 0; b < OH; ++b)
+                for (int a = 0; a < OW; ++a) {
+                    if (isOpen(a, b) || faceU[size_t(b) * OW + a] > 19.0f) continue;
+                    bool nearO = false, under = false;
+                    for (int db = -2; db <= 2 && !nearO; ++db)
+                        for (int da = -2; da <= 2 && !nearO; ++da) nearO = isOpen(a + da, b + db);
+                    for (int db = 1; db <= 6 && nearO && !under; ++db) under = isOpen(a, b + db);   // (the threshold: open straight over it)
+                    if (nearO && !under && b >= bMin) rim.push_back({a, b});
+                }
+            std::sort(rim.begin(), rim.end(), [](const auto &p, const auto &q) {
+                return hashUnit(uint32_t(p[0]) * 7919u, uint32_t(p[1]) + 0xB0u) < hashUnit(uint32_t(q[0]) * 7919u, uint32_t(q[1]) + 0xB0u);
+            });
+            // (NO RIM BOULDERS since the dome, 2026-10-27: round the slot the seal left they hung across the opening --
+            //  "the entrance opening still has not changed; MAKE IT much larger". The dome is the arch now)
+            constexpr bool kRimBoulders = false;
+            for (const auto &rc : rim) {
+                if (!kRimBoulders) break;
+                const float v = kOV0 + (float(rc[0]) + 0.5f) * kOC, y = kOY0 + (float(rc[1]) + 0.5f) * kOC;
+                bool room = true;
+                for (const Boulder &q : bs) room = room && (q.v - v) * (q.v - v) + (q.y - y) * (q.y - y) >= 1.3f * 1.3f;
+                if (!room || bs.size() >= 48) continue;
+                const uint32_t h = uint32_t(rc[0]) * 92821u + uint32_t(rc[1]) * 68917u;
+                const float hiF = std::clamp((y - yc) / 4.0f, 0.0f, 1.0f);   // (smaller up over the arch)
+                const float r = (0.8f + 0.9f * hashUnit(h, 1u)) * (1.0f - 0.35f * hiF);
+                float ov = v - vc, oy = y - yc;
+                const float ol = std::max(0.01f, std::sqrt(ov * ov + oy * oy));
+                ov /= ol, oy /= ol;
+                const Boulder bo{faceU[size_t(rc[1]) * OW + rc[0]] - 0.15f * r, v + 0.3f * r * ov, y + 0.3f * r * oy,
+                                 r * (0.8f + 0.3f * hashUnit(h, 2u)), r * (0.9f + 0.4f * hashUnit(h, 3u)), r * (0.7f + 0.3f * hashUnit(h, 4u)), h};
+                bs.push_back(bo);
+                if (hashUnit(h, 5u) < 0.6f) {   // (a second one behind it and out: a pile, not a ring)
+                    const float r2 = 0.7f * r;
+                    bs.push_back({bo.u + 0.5f * r, bo.v + 0.6f * r * ov, bo.y + 0.6f * r * oy + 0.3f * r, r2 * 0.9f, r2 * 1.1f, r2 * 0.8f, h ^ 0x9E37u});
+                }
+            }
+            // ...AND THE DOORWAY'S FLANKS: three big ones stacked down each side of the threshold, on the ground (the photo's
+            // two heaps the arch stands on)
+            if (vL < vR && uDoor < 19.0f) {
+                const float yFloor = kOY0 + (float(bMin) + 0.5f) * kOC;
+                for (int sgn = -1; sgn <= 1; sgn += 2)
+                    for (int n = 0; n < 3; ++n) {
+                        const uint32_t h = uint32_t(sgn + 7) * 40503u + uint32_t(n) * 2654435u;
+                        const float r = (1.6f - 0.3f * float(n)) * (0.85f + 0.3f * hashUnit(h, 6u));
+                        bs.push_back({uDoor - 0.4f + 0.5f * float(n), (sgn < 0 ? vL : vR) + float(sgn) * (0.6f + 0.6f * r + 1.3f * float(n)),
+                                      yFloor + 0.35f * r + 0.4f * float(n), r * 0.9f, r * 1.1f, r * 0.8f, h});
+                    }
+            }
+            // their voxels, over the ground only, never where the way in is kept clear
+            std::unordered_map<uint64_t, uint8_t> rput;
+            auto key = [](int i, int j, int k) { return uint64_t(uint32_t(i)) | uint64_t(uint32_t(j)) << 21 | uint64_t(uint32_t(k)) << 42; };
+            for (const Boulder &bo : bs) {
+                const float R = std::max(bo.ru, bo.rv) * 1.4f;
+                const double cx = wx + double(bo.u) * ux + double(bo.v) * lx, cz = wz + double(bo.u) * uz + double(bo.v) * lz;
+                const int i0 = int(std::floor((cx - R) / kVox) - double(bi0)), i1 = int(std::ceil((cx + R) / kVox) - double(bi0));
+                const int j0 = int(std::floor((cz - R) / kVox) - double(bj0)), j1 = int(std::ceil((cz + R) / kVox) - double(bj0));
+                const int k0 = int(std::floor((mouthY + double(bo.y - 1.4f * bo.ry)) / kVox));
+                const int k1 = int(std::ceil((mouthY + double(bo.y + 1.4f * bo.ry)) / kVox));
+                const float sd = float(bo.seed % 997u) * 0.37f;
+                for (int j = std::max(0, j0); j <= std::min(bd - 1, j1); ++j)
+                    for (int i = std::max(0, i0); i <= std::min(bw - 1, i1); ++i) {
+                        const int T = top[size_t(j) * bw + i];
+                        if (T == INT_MIN) continue;
+                        float u, v;
+                        frame(bi0 + i, bj0 + j, &u, &v);
+                        for (int k = std::max(k0, T); k <= k1; ++k) {
+                            const float yy = float(double(k) * kVox + 0.5 * kVox - mouthY);
+                            const float du = (u - bo.u) / bo.ru, dv = (v - bo.v) / bo.rv, dy = (yy - bo.y) / bo.ry;
+                            const float q = std::sqrt(du * du + dv * dv + dy * dy) + 0.5f * (vnoise3(u * 1.1f + sd, yy * 1.1f, v * 1.1f) - 0.5f) +
+                                            0.15f * (vnoise3(u * 3.3f, yy * 3.3f + sd, v * 3.3f) - 0.5f);
+                            if (q >= 1.0f) continue;
+                            const int a = int(std::floor((v - kOV0) / kOC)), b = int(std::floor((yy - kOY0) / kOC));
+                            if (isOpen(a, b) && u < faceU[size_t(b) * OW + a] + 0.5f && keepClear(a, b)) continue;
+                            rput[key(i, j, k)] = 1;
+                        }
+                    }
+            }
+            // THE DOME (user 2026-10-27: "MAKE IT much larger like it was before" -- with the rocks asked for over it): the
+            // shelter's own ellipsoid, a shell of rock 1-1.5 m thick and lumpy, wherever it stands over the hill's ground --
+            // the room's full height under it -- cut open at the front (kDomeCut in from the mouth, a ragged edge): one big
+            // rock arch, the hill closed over behind it. Its voxels go in with the boulders' (their colours: moss on top)
+            {
+                const Room &R = shelter;
+                constexpr float kDomeCut = 0.5f, kThick = kDomeThick;
+                const float reachN = 1.0f + kThick + 0.15f;
+                const int kTop = int(std::ceil((mouthY + double(R.y + R.ry * reachN)) / kVox));
+                for (int j = 0; j < bd; ++j)
+                    for (int i = 0; i < bw; ++i) {
+                        const int T = top[size_t(j) * bw + i];
+                        if (T == INT_MIN || T >= kTop) continue;
+                        float u, v;
+                        frame(bi0 + i, bj0 + j, &u, &v);
+                        const float a = (u - R.u) / R.ru, b = (v - R.v) / R.rv;
+                        if (a * a + b * b > reachN * reachN) continue;
+                        const float cut = kDomeCut + 0.9f * (vnoise3(v * 0.7f, 2.0f, 9.0f) - 0.5f);
+                        for (int k = T; k < kTop; ++k) {
+                            const float yy = float(double(k) * kVox + 0.5 * kVox - mouthY);
+                            if (yy < R.floor) continue;
+                            const float cN = (yy - R.y) / R.ry;
+                            const float q = std::sqrt(a * a + b * b + cN * cN);
+                            const float qIn = 1.0f + 0.06f * (vnoise3(u * 1.3f, yy * 1.3f, v * 1.3f) - 0.5f);
+                            const float qOut = 1.0f + kThick + 0.3f * (vnoise3(u * 0.8f + 4.0f, yy * 0.8f, v * 0.8f) - 0.5f) +
+                                               0.08f * (vnoise3(u * 2.9f, yy * 2.9f + 7.0f, v * 2.9f) - 0.5f);
+                            if (q < qIn || q > qOut) continue;
+                            if (u < cut + 0.6f * (vnoise3(yy * 0.8f, v * 0.8f, 3.0f) - 0.5f)) continue;   // (the arch's ragged front)
+                            rput[key(i, j, k)] = 1;
+                        }
+                    }
+            }
+            // THE FLAGSTONES: before the threshold, out 6 m and fanning, a voxel over the ground -- stones ~0.7 m (the
+            // nearest of jittered points), moss and soil in the joints, a stone missing here and there
+            if (vL < vR && uDoor < 19.0f)
+                for (int j = 0; j < bd; ++j)
+                    for (int i = 0; i < bw; ++i) {
+                        float u, v;
+                        frame(bi0 + i, bj0 + j, &u, &v);
+                        if (u > uDoor + 0.5f || u < uDoor - 4.5f) continue;
+                        const float outF = std::clamp((uDoor - u) / 6.0f, 0.0f, 1.0f);
+                        const float half = std::min(0.5f * (vR - vL), 1.8f) + 0.5f * outF + 0.5f * (vnoise3(u * 0.9f, 7.0f, v * 0.9f) - 0.5f);
+                        if (std::fabs(v - 0.5f * (vL + vR)) > half) continue;
+                        const int T = top[size_t(j) * bw + i];
+                        if (T == INT_MIN || airAt(i, j, T - 1) || airAt(i, j, T - 2)) continue;   // (the cave under: the threshold's own)
+                        constexpr float kStone = 0.7f;
+                        const int gu = int(std::floor(u / kStone)), gv = int(std::floor(v / kStone));
+                        float d1 = 1e9f, d2 = 1e9f;
+                        uint32_t id = 0;
+                        for (int dg = -1; dg <= 1; ++dg)
+                            for (int dh = -1; dh <= 1; ++dh) {
+                                const uint32_t ch = uint32_t(gu + dg) * 73856093u ^ uint32_t(gv + dh) * 19349663u;
+                                const float pu = (float(gu + dg) + 0.15f + 0.7f * hashUnit(ch, 11u)) * kStone;
+                                const float pv = (float(gv + dh) + 0.15f + 0.7f * hashUnit(ch, 12u)) * kStone;
+                                const float d = std::sqrt((u - pu) * (u - pu) + (v - pv) * (v - pv));
+                                if (d < d1) d2 = d1, d1 = d, id = ch;
+                                else if (d < d2) d2 = d;
+                            }
+                        if (hashUnit(id, 13u) < 0.08f + 0.45f * outF * outF) continue;   // (a stone missing: the ground)
+                        const bool joint = d2 - d1 < 0.12f;
+                        const float hs = hashUnit(id, 14u);
+                        const uint8_t m = joint ? (hashUnit(uint32_t(i), uint32_t(j) + 15u) < 0.6f ? kMossDark : kSoil)
+                                                : (hs < 0.45f ? kGraniteC : hs < 0.93f ? kGraniteWet : kMossDark);   // (the sun makes the cave's greys white)
+                        rput.emplace(key(i, j, T), uint8_t(m + 100));   // (+100: a stone's own colour, not a boulder's)
+                    }
+            // THE BOULDERS' COLOURS: granite as the cave's, wet at the foot, moss over their tops
+            for (const auto &kv : rput) {
+                const int i = int(kv.first & 0x1FFFFFu), j = int(kv.first >> 21 & 0x1FFFFFu), k = int(kv.first >> 42);
+                uint8_t m = kv.second;
+                if (m >= 100) {
+                    m = uint8_t(m - 100);
+                } else {
+                    float u, v;
+                    frame(bi0 + i, bj0 + j, &u, &v);
+                    const float yy = float(double(k) * kVox - mouthY);
+                    const bool topOpen = !rput.count(key(i, j, k + 1)), top2 = !rput.count(key(i, j, k + 2));
+                    const float n = vnoise3(u * 0.8f, yy * 0.8f, v * 0.8f), mn = vnoise3(u * 0.5f + 11.0f, yy * 0.5f, v * 0.5f);
+                    const uint32_t hh = uint32_t(i) * 7919u + uint32_t(k);
+                    if ((topOpen && mn > 0.3f) || (top2 && mn > 0.55f && hashUnit(hh, uint32_t(j) + 21u) < 0.6f)) {
+                        const float t2 = vnoise3(u * 1.7f, yy * 1.7f + 3.0f, v * 1.7f);
+                        m = t2 < 0.5f ? kMossDark : t2 < 0.85f ? kMoss : kMossBright;
+                    } else {
+                        m = n < 0.45f ? kGraniteWet : n < 0.85f ? kGraniteC : kGraniteB;   // (darker than the cave's: in the sun)
+                        if (k - top[size_t(j) * bw + i] < 3 && hashUnit(hh, uint32_t(j) + 22u) < 0.5f) m = kGraniteWet;
+                        if (hashUnit(hh, uint32_t(j) + 23u) < 0.02f) m = kQuartz;
+                    }
+                }
+                rocky.push_back({i, j, k, int(m)});
+            }
+            std::sort(rocky.begin(), rocky.end());
+            std::vector<uint8_t> seenCol(size_t(bw) * size_t(bd), 0);
+            for (const auto &r : rocky) {
+                oi0 = std::min(oi0, r[0]), oi1 = std::max(oi1, r[0]), oj0 = std::min(oj0, r[1]), oj1 = std::max(oj1, r[1]);
+                maxHi = std::max(maxHi, r[2] + 1);
+                uint8_t &sc = seenCol[size_t(r[1]) * bw + r[0]];
+                if (!sc) sc = 1, o->rocky.push_back({bi0 + r[0], bj0 + r[1]});
+            }
+            o->mouthBoulders = long(bs.size()), o->mouthRock = long(rocky.size());
+        }
+    }
+    lap("rocky mouth");
     o->ci0 = bi0 + oi0, o->cj0 = bj0 + oj0;
     o->sx = oi1 - oi0 + 1, o->sz = oj1 - oj0 + 1, o->sy = maxHi - base;
     o->baseVox = base;
@@ -833,15 +1318,21 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
     o->surf.assign(size_t(SX) * size_t(SZ), INT_MIN);
     o->walk.assign(vol.size(), 0);
     o->colTop.assign(size_t(SX) * size_t(SZ), 0);
-    for (int z = 0; z < SZ; ++z)
+    // (ON EVERY CORE, a row of z a thread at a time -- user 2026-10-27: "when teleporting to a cave, the cave generation was
+    //  still very delayed": this pass was a second of the growing on one core. Each row's owned and dug columns its own
+    //  list, joined in z order after, so the lists are what they were)
+    std::vector<std::vector<std::pair<int64_t, int64_t>>> ownedZ(static_cast<size_t>(SZ)), dugZ(static_cast<size_t>(SZ));
+    std::atomic<long> carvedN{0};
+    auto fillRow = [&](int z) {
+        long carvedHere = 0;
         for (int x = 0; x < SX; ++x) {
             const int i = x + oi0, j = z + oj0;
             const size_t c = size_t(j) * bw + i;
             if (!own[c]) continue;
-            o->owned.push_back({bi0 + i, bj0 + j});
+            ownedZ[size_t(z)].push_back({bi0 + i, bj0 + j});
             const int T = top[c], kLo = kLoOf[c], kHi = kHiOf[c];
             o->surf[size_t(x) + size_t(z) * SX] = T;
-            if (full[c]) o->dug.push_back({bi0 + i, bj0 + j});
+            if (full[c]) dugZ[size_t(z)].push_back({bi0 + i, bj0 + j});
             else if (kHi - MARGIN > kLo + MARGIN)
                 o->hollow[size_t(x) + size_t(z) * SX] = uint32_t(kLo + MARGIN) | uint32_t(kHi - MARGIN) << 16;
             const int surfC = std::clamp(look(bi0 + i, bj0 + j), 0, kSurfaceN - 1);
@@ -850,7 +1341,7 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             for (int k = kLo; k < kHi; ++k) {
                 const int y = k - base;
                 if (isAir(x, y, z)) {
-                    ++o->carved;
+                    ++carvedHere;
                     continue;
                 }
                 // (the walk's: the same rock -- the plants laid below are never in it)
@@ -868,6 +1359,72 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 at(x, y, z) = m;
             }
         }
+        carvedN += carvedHere;
+    };
+    {
+        std::atomic<int> nextZ{0};
+        std::vector<std::thread> ts;
+        const unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+        for (unsigned t = 0; t < nt; ++t)
+            ts.emplace_back([&] {
+                for (int z; (z = nextZ++) < SZ;) fillRow(z);
+            });
+        for (auto &t : ts) t.join();
+        for (int z = 0; z < SZ; ++z) {
+            o->owned.insert(o->owned.end(), ownedZ[size_t(z)].begin(), ownedZ[size_t(z)].end());
+            o->dug.insert(o->dug.end(), dugZ[size_t(z)].begin(), dugZ[size_t(z)].end());
+        }
+        o->carved += carvedN.load();
+    }
+    lap("fill");
+    // (the rocky mouth's voxels, over the ground: rock to the walk)
+    // ...NONE OF IT FLOATING (user 2026-10-28: "theres a rock floating in the middle of an cave entrace"): the dome and the
+    // boulders stand from each column's OLD ground up, and over a column dug open that ground is gone -- a piece of the
+    // dome's ragged front was left hanging in the doorway. Kept: what joins (6 ways) a voxel touching the cave's rock, or
+    // one sat on ground still there (its column's top, with no cave air under it); the rest is never put
+    std::vector<uint8_t> rockyKeep(rocky.size(), 0);
+    {
+        auto rkey = [](int i, int j, int k) { return uint64_t(uint32_t(i)) | uint64_t(uint32_t(j)) << 21 | uint64_t(uint32_t(k)) << 42; };
+        std::unordered_map<uint64_t, size_t> rIdx;
+        rIdx.reserve(rocky.size() * 2);
+        for (size_t q = 0; q < rocky.size(); ++q) rIdx.emplace(rkey(rocky[q][0], rocky[q][1], rocky[q][2]), q);
+        auto modelRock = [&](int i, int j, int k) {   // (the cave's own rock there, before the mouth's went in)
+            const int x = i - oi0, z = j - oj0, y = k - base;
+            return x >= 0 && z >= 0 && y >= 0 && x < SX && z < SZ && y < SY && at(x, y, z) != 0;
+        };
+        static const int d6[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        std::vector<size_t> todo;
+        for (size_t q = 0; q < rocky.size(); ++q) {
+            const int i = rocky[q][0], j = rocky[q][1], k = rocky[q][2];
+            bool held = false;
+            if (i >= 0 && j >= 0 && i < bw && j < bd) {
+                const int T = top[size_t(j) * bw + i];
+                held = T != INT_MIN && k == T && !airAt(i, j, T - 1);
+            }
+            for (int d = 0; d < 6 && !held; ++d) held = modelRock(i + d6[d][0], j + d6[d][1], k + d6[d][2]);
+            if (held) rockyKeep[q] = 1, todo.push_back(q);
+        }
+        while (!todo.empty()) {
+            const size_t q = todo.back();
+            todo.pop_back();
+            for (int d = 0; d < 6; ++d) {
+                const auto it = rIdx.find(rkey(rocky[q][0] + d6[d][0], rocky[q][1] + d6[d][1], rocky[q][2] + d6[d][2]));
+                if (it != rIdx.end() && !rockyKeep[it->second]) rockyKeep[it->second] = 1, todo.push_back(it->second);
+            }
+        }
+        for (size_t q = 0; q < rocky.size(); ++q) o->mouthLoose += rockyKeep[q] ? 0 : 1;
+    }
+    for (size_t q = 0; q < rocky.size(); ++q) {
+        const auto &r = rocky[q];
+        const int x = r[0] - oi0, z = r[1] - oj0, y = r[2] - base;
+        if (!rockyKeep[q]) continue;
+        if (x < 0 || z < 0 || y < 0 || x >= SX || z >= SZ || y >= SY || at(x, y, z) != 0) continue;
+        at(x, y, z) = uint8_t(r[3]);
+        o->walk[size_t(x) + size_t(z) * SX + size_t(y) * SX * SZ] = 1;
+        int16_t &ct = o->colTop[size_t(x) + size_t(z) * SX];
+        ct = int16_t(std::max(int(ct), y + 1));
+    }
+    lap("stamp");
     // -- THE DRESSING ---------------------------------------------------------------------------------------------
     const float hallU = S.hallU > 0.0f ? S.hallU : S.rooms.front().u;   // (the cave's heart, how far in)
     auto light = [&](float u, float v, float y) {   // how much daylight reaches here, 0..1: the mouth's, and any shaft's
@@ -884,19 +1441,42 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
         return hashUnit(uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ salt, uint32_t(z) * 83492791u + salt);
     };
     const float deep = 0.55f * hallU;   // past this far in it is the cave's dark: glow worms, glow mushrooms
+    // A COLUMN'S AIR SPAN, model voxels: the lowest and highest of the cave's air in it and the four beside it, a voxel
+    // either way -- the only heights the dressing and the plants can touch (a voxel with no air over, under or beside it
+    // is skipped by both). The loops keep their order, z x then y, within it: the box's whole height a column was a
+    // stride of a plane a step, seconds of the growing (user 2026-10-27, "the cave generation was still very delayed")
+    auto airSpan = [&](int x, int z, int *ya, int *yb) {
+        int lo2 = INT_MAX, hi2 = INT_MIN;
+        const int nx[5] = {x, x + 1, x - 1, x, x}, nz[5] = {z, z, z, z + 1, z - 1};
+        for (int q = 0; q < 5; ++q) {
+            const int i = nx[q] + oi0, j = nz[q] + oj0;
+            if (i < 0 || j < 0 || i >= bw || j >= bd) continue;
+            const size_t c = size_t(j) * bw + i;
+            if (colLow[c] == INT_MAX) continue;
+            lo2 = std::min(lo2, colLow[c]), hi2 = std::max(hi2, colHigh[c]);
+        }
+        if (lo2 == INT_MAX) return false;
+        *ya = std::max(1, lo2 - base - 1), *yb = std::min(SY - 2, hi2 - base + 1);
+        return *ya <= *yb;
+    };
     std::vector<std::array<int, 3>> shroomSpots;
     std::vector<std::array<int, 6>> oreSpots;   // a bare face voxel the ore may come out of: x y z, and the air's way dx dy dz
     for (int z = 1; z < SZ - 1; ++z)
-        for (int x = 1; x < SX - 1; ++x)
-            for (int y = 1; y < SY - 1; ++y) {
+        for (int x = 1; x < SX - 1; ++x) {
+            int ya = 0, yb = -1;
+            if (!airSpan(x, z, &ya, &yb)) continue;
+            for (int y = ya; y <= yb; ++y) {
                 const uint8_t m = at(x, y, z);
                 if (!m || m >= kSurface0) continue;   // (the hillside's own top is left alone)
+                // (the air round it asked FIRST -- a voxel with none is never dressed, and the rock is most of the box:
+                //  its frame and light were three seconds of the growing, user 2026-10-27 "still very delayed")
+                const bool airUp = isAir(x, y + 1, z), airDown = isAir(x, y - 1, z);
+                const bool airSide = isAir(x + 1, y, z) || isAir(x - 1, y, z) || isAir(x, y, z + 1) || isAir(x, y, z - 1);
+                if (!airUp && !airDown && !airSide) continue;
                 float u, v;
                 frame(o->ci0 + x, o->cj0 + z, &u, &v);
                 const float yy = float(double(y + base) * kVox - mouthY);
                 const float L = light(u, v, yy);
-                const bool airUp = isAir(x, y + 1, z), airDown = isAir(x, y - 1, z);
-                const bool airSide = isAir(x + 1, y, z) || isAir(x - 1, y, z) || isAir(x, y, z + 1) || isAir(x, y, z - 1);
                 if (airUp) {   // A FLOOR
                     const float moss = 0.5f + 0.9f * L + 0.3f * (vnoise3(u * 0.8f, 0.0f, v * 0.8f) - 0.5f);
                     const bool mossy = rnd(x, y, z, 1) < moss;
@@ -939,6 +1519,8 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                     //  with emmisve glowberries hanging off the vines")
                 }
             }
+        }
+    lap("dressing");
     // THE PLANT BEING MADE (Out::Flora): put() hands it every voxel it lays, while one is open
     Out::Flora floraNow;
     bool floraOn = false;
@@ -983,10 +1565,13 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
         }
     };
     for (int z = 1; z < SZ - 1; ++z)
-        for (int x = 1; x < SX - 1; ++x)
-            for (int y = 1; y < SY - 1; ++y) {
+        for (int x = 1; x < SX - 1; ++x) {
+            int ya = 0, yb = -1;
+            if (!airSpan(x, z, &ya, &yb)) continue;
+            for (int y = ya; y <= yb; ++y) {
                 const uint8_t m = at(x, y, z);
                 if (!m) continue;
+                if (!isAir(x, y + 1, z) && !isAir(x, y - 1, z)) continue;   // (neither a fern's nor a hanger's: skipped first)
                 float u, v;
                 frame(o->ci0 + x, o->cj0 + z, &u, &v);
                 const float yy = float(double(y + base) * kVox - mouthY);
@@ -1056,10 +1641,11 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 } else if (u > 1.0f && r0 > 0.5f && r0 < 0.5012f) {
                     // A STALACTITE: a thick stone point (no roots since 2026-10-27 -- "the stalagtites that are brown
                     // strings hanging off the cave cieling ... make them more of a thicker point ... more of a shard"):
-                    // 0.6-2.2 m, 0.3-0.6 m across at the roof, as long as the air under it allows with a metre to spare
+                    // 0.6-2.2 m, 0.3-0.6 m across at the roof, as long as the air under it allows with ROOM FOR YOU under
+                    // its tip (user 2026-10-27: "the player cant fit into it" -- it was a metre, the body is 2: 2.6 m now)
                     int room = 0;
-                    while (room < 40 && isAir(x, y - room - 1, z)) ++room;
-                    const int n = std::min(6 + int(rnd(x, y, z, 24) * 17.0f), room - 10);
+                    while (room < 50 && isAir(x, y - room - 1, z)) ++room;
+                    const int n = std::min(6 + int(rnd(x, y, z, 24) * 17.0f), room - 26);
                     if (n >= 6) {
                         // ITS SURFACE (user 2026-10-27: "add more texture to the stalagtites"): growth RINGS round it, each
                         // wobbling a voxel or two (vnoise3), a shade darker; drip STREAKS down it, a column at a time, pale
@@ -1083,6 +1669,8 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                     if (open) o->drips.push_back({x, y - 1, z});
                 }
             }
+        }
+    lap("flora");
     // THE FOREST'S OWN MUSHROOMS (user 2026-10-26: "for the mushroom use the same assets from the pine forest terrain"):
     // plantgen's fly agarics, kings, slippery jacks and honey tufts (`shrooms`, grown by the caller as the forest's), their
     // colours from kShroomPal0 on -- each model's entries to the cave's own, one entry a colour
@@ -1097,8 +1685,16 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 size_t e = 0;
                 while (e < shroomPal.size() && !(shroomPal[e][0] == c[0] && shroomPal[e][1] == c[1] && shroomPal[e][2] == c[2])) ++e;
                 if (e == shroomPal.size()) {
-                    if (shroomPal.size() >= size_t(256 - kShroomPal0)) continue;   // (full: that colour's voxels stay out)
-                    shroomPal.push_back({c[0], c[1], c[2]});
+                    if (shroomPal.size() >= size_t(256 - kShroomPal0)) {   // (full -- every age of every kind since 2026-10-27:
+                        int best = INT_MAX;                                //  the nearest colour already in, never a hole)
+                        for (size_t q = 0; q < shroomPal.size(); ++q) {
+                            const int dr = shroomPal[q][0] - c[0], dg = shroomPal[q][1] - c[1], db = shroomPal[q][2] - c[2];
+                            if (dr * dr + dg * dg + db * db < best) best = dr * dr + dg * dg + db * db, e = q;
+                        }
+                        if (shroomPal.empty()) continue;
+                    } else {
+                        shroomPal.push_back({c[0], c[1], c[2]});
+                    }
                 }
                 mp[v] = uint8_t(kShroomPal0 + int(e));
             }
@@ -1201,6 +1797,7 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
     //  light over each. The cave's light is its glow berries alone now; clump's `glow` stays for a later use)
     // THE MUSHROOMS, clumps of three to nine over the moss
     for (const auto &p : shroomSpots) clump(p, 3 + int(rnd(p[0], p[1], p[2], 40) * 7.0f), 5, false, 41);
+    lap("mushrooms");
     // THE ORE AND THE AMETHYST (user 2026-10-27: "put iron and coal into the caves. make it somewhat obvious that the ore
     // is there, and not hidden away. make them into chards. also can you put amethyst in the caves? shards"): coal and iron
     // a seam through the wall with lumps proud of it (shards first, then "more natural instead of shards"), amethyst a
@@ -1218,14 +1815,20 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             for (const auto &q : placed)
                 if ((x - q[0]) * (x - q[0]) + (y - q[1]) * (y - q[1]) + (z - q[2]) * (z - q[2]) < 25 * 25) { crowded = true; break; }
             if (crowded) continue;
-            const float depth = std::clamp(-float(double(y + base) * kVox - mouthY) / 30.0f, 0.0f, 1.0f);   // 0 at the mouth, 1 at 30 m down
+            const float downM = -float(double(y + base) * kVox - mouthY);           // metres under the mouth
+            const float depth = std::clamp(downM / 30.0f, 0.0f, 1.0f);   // 0 at the mouth, 1 at 30 m down
             // 0 coal, 1 iron, 2 amethyst: past 9 m down 30% are geodes; the rest iron 20% at the mouth to 60% at 30 m
-            const int kind = (depth > 0.3f && rnd(x, y, z, 71) < 0.30f) ? 2 : rnd(x, y, z, 82) < 0.2f + 0.4f * depth ? 1 : 0;
-            const long have = kind == 0 ? o->coal : kind == 1 ? o->iron : o->amethyst;
-            if (have >= (kind == 0 ? 70 : kind == 1 ? 50 : 30)) continue;
+            // ...3 GOLD past 30 m down, a third of the spots there (user 2026-10-27: "put gold ore deeper down" -> "make the gold DEEPER")
+            const int kind = (downM > 30.0f && rnd(x, y, z, 93) < 0.35f) ? 3
+                             : (depth > 0.3f && rnd(x, y, z, 71) < 0.30f) ? 2 : rnd(x, y, z, 82) < 0.2f + 0.4f * depth ? 1 : 0;
+            const long have = kind == 0 ? o->coal : kind == 1 ? o->iron : kind == 2 ? o->amethyst : o->gold;
+            if (have >= (kind == 0 ? 70 : kind == 1 ? 50 : kind == 2 ? 30 : 25)) continue;
             placed.push_back({x, y, z});
             o->deposits.push_back({x, y, z, kind, sp[3], sp[4], sp[5]});
             if (kind != 2) {
+                // (GOLD as a vein too: thinner than iron's, in a halo of milky QUARTZ -- gold's own rock in granite -- with
+                //  small nuggets proud of the face)
+                const bool gold = kind == 3;
                 // COAL AND IRON AS THE ROCK HOLDS THEM (user 2026-10-27: "can you make the iron and coal look more natural
                 // instead of shards"): a SEAM through the wall -- coal a near-level bed, iron a vein at any slant --
                 // wavering a couple of voxels either way and thinning to its ends; iron stains the rock round it; and a
@@ -1236,8 +1839,8 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 if (coal) nx *= 0.6f, ny = 1.0f, nz *= 0.6f;   // (a bed: tilted a little)
                 const float nl = std::max(1e-3f, std::sqrt(nx * nx + ny * ny + nz * nz));
                 nx /= nl, ny /= nl, nz /= nl;
-                const int R = coal ? 12 + int(rnd(x, y, z, 86) * 9.0f) : 8 + int(rnd(x, y, z, 86) * 7.0f);
-                const float th = coal ? 1.4f + rnd(x, y, z, 87) * 1.4f : 0.9f + rnd(x, y, z, 87) * 1.0f;
+                const int R = coal ? 12 + int(rnd(x, y, z, 86) * 9.0f) : gold ? 7 + int(rnd(x, y, z, 86) * 6.0f) : 8 + int(rnd(x, y, z, 86) * 7.0f);
+                const float th = coal ? 1.4f + rnd(x, y, z, 87) * 1.4f : gold ? 0.6f + rnd(x, y, z, 87) * 0.7f : 0.9f + rnd(x, y, z, 87) * 1.0f;
                 std::vector<std::array<int, 3>> face;   // (the seam's voxels with air beside them: where a lump can sit)
                 for (int c = -R; c <= R; ++c)
                     for (int b = -R; b <= R; ++b)
@@ -1251,12 +1854,21 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                                                        4.4f * (vnoise3(float(X) * 0.17f, float(Y) * 0.17f, float(Z) * 0.17f) - 0.5f));
                             const float thr = th * (0.35f + 0.65f * std::sqrt(1.0f - float(r2) / float(R * R)));
                             const float q = rnd(X, Y, Z, 73);
-                            if (off < thr) {
-                                at(X, Y, Z) = coal ? (q < 0.85f ? kCoal : kCoalShine) : (q < 0.5f ? kIronRust : q < 0.8f ? kIronOrange : kIronDark);
+                            // ...IN SEPARATE CHUNKS ALONG IT, not one solid piece (user 2026-10-27: "CAN YOU HAVE THE coal as
+                            // seperated chunks, not one solid peice. same thing for the iron ... and gold"): a third noise
+                            // breaks the seam into nodules -- each a little fatter than the seam was -- with the plain rock
+                            // between them
+                            const bool node = vnoise3(float(X) * 0.3f + 11.3f, float(Y) * 0.3f, float(Z) * 0.3f - 7.1f) > 0.52f;
+                            if (off < thr * 1.6f && node) {
+                                at(X, Y, Z) = coal ? (q < 0.85f ? kCoal : kCoalShine)
+                                            : gold ? (q < 0.55f ? kGold : q < 0.8f ? kGoldDark : kGoldShine)
+                                                   : (q < 0.5f ? kIronRust : q < 0.8f ? kIronOrange : kIronDark);
                                 if (isAir(X + 1, Y, Z) || isAir(X - 1, Y, Z) || isAir(X, Y + 1, Z) || isAir(X, Y - 1, Z) ||
                                     isAir(X, Y, Z + 1) || isAir(X, Y, Z - 1))
                                     face.push_back({X, Y, Z});
-                            } else if (!coal && off < thr + 1.6f && q < 0.45f) {
+                            } else if (gold && off < thr + 1.8f && q < 0.7f) {
+                                at(X, Y, Z) = kQuartz;     // (the quartz the gold runs in)
+                            } else if (!coal && !gold && off < thr + 1.6f && q < 0.45f) {
                                 at(X, Y, Z) = kIronDark;   // (the rust bleeding into the rock beside the vein)
                             }
                         }
@@ -1264,17 +1876,19 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 const int lumps = face.empty() ? 0 : 3 + int(rnd(x, y, z, 88) * 4.0f);
                 for (int k = 0; k < lumps; ++k) {
                     const auto &f = face[size_t(rnd(x, k, z, 89) * float(face.size())) % face.size()];
-                    const int lr = 2 + int(rnd(x, k, z, 90) * 2.0f);
+                    const int lr = gold ? 1 + int(rnd(x, k, z, 90) * 2.0f) : 2 + int(rnd(x, k, z, 90) * 2.0f);   // (nuggets: smaller)
                     for (int c = -lr; c <= lr; ++c)
                         for (int b = -lr; b <= lr; ++b)
                             for (int a = -lr; a <= lr; ++a)
                                 if (a * a + b * b + c * c <= lr * lr - (rnd(f[0] + a, f[1] + b, f[2] + c, 91) < 0.3f)) {
                                     const float q = rnd(f[0] + a, f[1] + b, f[2] + c, 92);
                                     putSolid(f[0] + a, f[1] + b, f[2] + c,
-                                             coal ? (q < 0.75f ? kCoal : kCoalShine) : (q < 0.55f ? kIronRust : q < 0.85f ? kIronOrange : kIronDark));
+                                             coal ? (q < 0.75f ? kCoal : kCoalShine)
+                                             : gold ? (q < 0.5f ? kGold : q < 0.8f ? kGoldShine : kGoldDark)
+                                                    : (q < 0.55f ? kIronRust : q < 0.85f ? kIronOrange : kIronDark));
                                 }
                 }
-                ++(coal ? o->coal : o->iron);
+                ++(coal ? o->coal : gold ? o->gold : o->iron);
                 continue;
             }
             // THE AMETHYST'S GEODE: the face's rock within 4-7 voxels its lining -- big enough to read from across a
@@ -1317,6 +1931,7 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             ++o->amethyst;
         }
     }
+    lap("ore");
     // SPIDER WEBS (user 2026-10-27: "add spider webs to the caves" -> "same ones on the trees"): the trees' orb (`web`,
     // orbWebModel), standing out from a wall as it stands out from the bark -- its x 0 edge on the rock, its plane across
     // the face and up -- where every voxel of it is the cave's free air, never two within 4 m, in from the mouth's light
@@ -1371,6 +1986,7 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
     if (web && web->sx > 0) o->model.pal[size_t(kWebSilk) - 1] = web->pal[0];   // (the orb's own silk, exactly)
     for (size_t e = 0; e < shroomPal.size(); ++e)
         o->model.pal[size_t(kShroomPal0 - 1) + e] = {shroomPal[e][0], shroomPal[e][1], shroomPal[e][2], 255};
+    lap("the rest");
     return true;
 }
 

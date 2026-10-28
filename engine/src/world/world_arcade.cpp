@@ -709,8 +709,15 @@ uint32_t World::assignModelTables() {
     // error -- it is the neighbouring model's colours.
     const uint32_t stride = uint32_t(palette.table().size());
     uint32_t slot = modelTables_;
+    bool reused = false;
     auto take = [&](uint32_t &dst) {
         if (dst != 0u) return;              // already has one
+        if (!freeTables_.empty()) {         // a released model's first (drainFlyerReleases)
+            dst = freeTables_.back();
+            freeTables_.pop_back();
+            reused = true;
+            return;
+        }
         dst = (2u + slot) * stride;
         ++slot;
     };
@@ -726,7 +733,10 @@ uint32_t World::assignModelTables() {
     if (terrain.hasArcticMap() && terrain.joinRamp("arctic")) take(arcticTable_);
     // ...AND THE ISLAND'S SAND AND LITTER (2026-10-01).
     if (terrain.hasTropicsMap() && terrain.joinRamp("tropics")) take(tropicsTable_);
-    if (slot == modelTables_) return modelTables_;   // nothing new to do
+    if (slot == modelTables_) {
+        if (reused) uploadMaterials();   // (a reused table filled with its new model's colours)
+        return modelTables_;             // nothing new to do
+    }
     modelTables_ = slot;
     // THE CAPACITY CHANGES HERE AND ONLY HERE, which is what lets
     // uploadMaterials keep its in-place fast path for every later caller.

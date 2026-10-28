@@ -184,12 +184,23 @@ struct ClipGround {
     // water); its level-0 texel off a viewWorld view (the family, the photograph's colour); and the model's columns
     // taken down to `topVox` at once, one snapshot, its rectangle [i0,i1) x [j0,j1) rebuilt
     int groundTopVox(int64_t ci, int64_t cj) const;
+    // ...WITH ITS ROCK WHEREVER IT IS (user 2026-10-27, "theres still a chunk missing out of the cave"): groundTopVox adds
+    // the outcrops' raise only inside the near window, and a cave grown at the launch (no window yet) or streamed in from
+    // 900 m was laid on the bare ground -- its dug mouth filled to under the rock the hill is drawn with, a box-shaped
+    // notch. `rv` the rocks over those columns (rockViewFor(0, ...))
+    int groundTopVoxRock(int64_t ci, int64_t cj, const RockTiles::View &rv) const;
+    RockTiles::View rocksOverColumns(int64_t i0, int64_t j0, int64_t i1, int64_t j1) { return rockViewFor(0, i0, j0, i1, j1); }
     uint32_t groundTexel(int64_t ci, int64_t cj, const DemTiles::View &v) const { return texelAt(0, ci, cj, v, nullptr, nullptr, false); }
     void carveColumns(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox, int64_t i0, int64_t j0, int64_t i1,
-                      int64_t j1);
+                      int64_t j1, std::vector<std::pair<uint64_t, int64_t>> *undo = nullptr);
+    // ...AND PUT BACK (a cave streamed out -- ForestApp::caveUnload): each column what it held before the carve (undo:
+    // editKey -> its old edit, kNoEdit none), the rectangle no longer read at the coarse levels
+    static constexpr int64_t kNoEdit = INT64_MIN;
+    void uncarveColumns(const std::vector<std::pair<uint64_t, int64_t>> &undo, int64_t i0, int64_t j0, int64_t i1, int64_t j1);
     // ...THE WALK'S ONLY (the ground drawn as it is -- its hollow below): every height the walk, the rounds and a body
     // ask over these columns is `topVox` at most (nearColumn), where the cave's own voxels take over (ForestApp::caveSolids)
     void setWalkCut(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox);
+    void clearWalkCut() { walkCut_.reset(), walkCutOn = false; }   // (the one cave streamed out)
     bool walkCutOn = false;   // ...in force (ForestApp::tickCaves: only while the player is inside a cave)
     // ...AND THE HOLLOW the ground tracer leaves as air (TraceGround.slang, gCaveVoid): over WORLD columns
     // [i0, i0 + w) x [j0, j0 + d), each lo | hi << 16 voxels above the datum (0: none). One at a time (the prototype);

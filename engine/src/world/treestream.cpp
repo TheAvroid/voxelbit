@@ -2059,6 +2059,17 @@ void TreeStream::addNoPlace(int64_t i0, int64_t j0, int w, int d, std::vector<ui
     noPlaceDirty_ = true;
 }
 
+void TreeStream::removeNoPlace(int64_t i0, int64_t j0) {
+    for (size_t k = 0; k < noPlace_.size();) {
+        if (noPlace_[k].i0 != i0 || noPlace_[k].j0 != j0) { ++k; continue; }
+        NoPlace gone;
+        gone.i0 = noPlace_[k].i0, gone.j0 = noPlace_[k].j0, gone.w = noPlace_[k].w, gone.d = noPlace_[k].d;
+        noPlaceGone_.push_back(std::move(gone));
+        noPlace_.erase(noPlace_.begin() + ptrdiff_t(k));
+        noPlaceDirty_ = true;
+    }
+}
+
 bool TreeStream::noPlaceAt(double wx, double wz, float rM) const {
     // the middle, and two rings (half way and the edge) of eight
     for (int q = 0; q < 17; ++q) {
@@ -5157,7 +5168,8 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             for (const auto &kv : lay_[li].active) {
                 const int rx = int(kv.first >> 32), rz = int(int32_t(uint32_t(kv.first)));
                 bool over = false;
-                for (const NoPlace &np : noPlace_) {
+                for (const auto *list : {&noPlace_, &noPlaceGone_})
+                for (const NoPlace &np : *list) {
                     const double x0 = double(np.i0) * ClipGround::kCell0 - 8.0, x1 = double(np.i0 + np.w) * ClipGround::kCell0 + 8.0;
                     const double z0 = double(np.j0) * ClipGround::kCell0 - 8.0, z1 = double(np.j0 + np.d) * ClipGround::kCell0 + 8.0;
                     over = over || (rx * kRegionM < x1 && (rx + 1) * kRegionM > x0 && rz * kRegionM < z1 && (rz + 1) * kRegionM > z0);
@@ -5172,6 +5184,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 dirty.push_back({kv.second.start, kv.second.start + kv.second.n});
                 changed = true;
             }
+        noPlaceGone_.clear();
     }
     lay_[kTreeL].radius = radius_;
     // THE TREES SWITCHED ON OR OFF: the beehives hung on them come or go with them (see fill)

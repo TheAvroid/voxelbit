@@ -633,7 +633,7 @@
     int flintPrevShown_ = -1;
     // ...and its SPARK per frame: the orange voxel's middle in object space (voxels: x, height, depth), w 1 when it is out
     std::vector<std::array<float, 4>> flintSparkAt_;
-    int flintEmberFrame_ = -1;   // the strike frame the last falling ember was thrown on (publishHeldFlintLight)
+    int flintEmberFrame_ = -1;   // the strike CYCLE the last falling embers were thrown on (publishHeldFlintLight; -1 none yet)
     float rodCrank_ = 0.0f;
     double rodCrankAtMs_ = -1e9;
     // ...AND THE OTHER WAY ON THE CAST (user 2026-10-25: "when the player ... lets go to launch the string, have the reel

@@ -48,7 +48,7 @@ int Drops::toss(int tool, int model, int sx, int sy, int sz, const Vec3 &from, c
 }
 
 int Drops::update(float dt, const WalkWorld &w, const Vec3 &player, const Vec3 &eye,
-               const FloorF &floorAt) {
+               const FloorF &floorAt, const WallF &wallAt) {
     arrived_.clear();
     snatched_ = false;
     const float h = minf(dt, 0.25f);
@@ -89,8 +89,14 @@ int Drops::update(float dt, const WalkWorld &w, const Vec3 &player, const Vec3 &
                 left -= s;
                 const float nvy = d.vel.y + kTossG * s;
                 const Vec3 step(d.vel.x * s, (d.vel.y + nvy) * 0.5f * s, d.vel.z * s);
-                const Vec3 next = d.pos + step;
+                Vec3 next = d.pos + step;
                 d.vel.y = nvy;
+                // ...AND A WALL STOPS IT (WallF -- a cave's rock): across no further, and no higher
+                if (wallAt && wallAt(next.x, next.y, next.z) && !wallAt(d.pos.x, d.pos.y, d.pos.z)) {
+                    d.vel.x = d.vel.z = 0.0f;
+                    next.x = d.pos.x, next.z = d.pos.z;
+                    if (d.vel.y > 0.0f && wallAt(next.x, next.y, next.z)) d.vel.y = 0.0f, next.y = d.pos.y;
+                }
 
                 // -- THE ARC ENDS AT THE HOVER LINE, NOT AT THE GROUND ---
                 //

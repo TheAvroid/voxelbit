@@ -730,6 +730,8 @@ class Critters {
     }
     // The hop strip, for the asset editor's deck -- see Bunnies::setFrogStrip.
     const auto &frogHopFrames() const { return frogHop_; }   // auto: Frame is declared below
+    // ...the grown red-eyed tree frog's (froggen.h) -- every frog in the woods wears it (fillFrogs); the cave frogs too
+    const auto &frogHopStrip() const { return genHop_.empty() ? frogHop_ : genHop_; }
     void frogCycleShare(long *out4) const {
         for (int k = 0; k < 4; ++k) out4[k] = frogTicks_[k];
     }

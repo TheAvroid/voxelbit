@@ -805,6 +805,10 @@
         return on;
     }
     float lifeGroundM(float x, float z) {
+        // (OVER A CAVE'S DUG MOUTH the ground is cut to the cave's bottom and its rock model is the floor -- user
+        //  2026-10-27: "i SAW A MOUSE glitching in front of the cave entrance": the woods' animals take its top there)
+        const float cave = caveDugTopM(x, z);
+        if (!std::isnan(cave)) return cave;
         return colCacheOn() ? colCache_.groundM(world_.terrain, &world_.editStore(), x, z)
                             : walkGroundM(groundWorld(), x, z);
     }

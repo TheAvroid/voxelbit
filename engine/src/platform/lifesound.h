@@ -380,7 +380,7 @@ class LifeVoices {
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[20] = {
+    Voice voices_[21] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
@@ -434,6 +434,9 @@ class LifeVoices {
         // from the panther and jaguar"): both cats are silent -- no call, no snarl.
         // The row was
         //   {{"panther", ...}, {"jaguar_1", "jaguar_2", "jaguar_3", nullptr}, {}, 0, 0.3f, 220.0f, kAny, 0.80f, 20.0f, 0}
+        // THE CAVE FROGS (user 2026-10-27: "put frogs deeper in the caves" -- "include their sound files"): the woods frog's
+        // three ribbit takes, from the cave frogs (ForestApp::caveLifePoints) -- day or night, the cave is always dark
+        {{"cave frog", nullptr, nullptr, nullptr}, {"frog_ribbit_1", "frog_ribbit_2", "frog_ribbit_3", nullptr}, {}, 0, 3.0f, 35.0f, kAny, 0.55f, 2.0f, 0},
     };
     Ambient ambient_[12] = {
         // (the woods' owl off in the dark: the great horned owl since 2026-10-12, was the barred owl's "owl")

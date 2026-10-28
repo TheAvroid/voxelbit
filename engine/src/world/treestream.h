@@ -103,6 +103,8 @@ struct TreeStream {
     // the air over the mouth. Columns [i0, i0 + w) x [j0, j0 + d) of 10 cm, mask nonzero = dug; nothing streamed stands
     // with any of its footprint on one (fill), and the regions already filled are filled again (update).
     void addNoPlace(int64_t i0, int64_t j0, int w, int d, std::vector<uint8_t> &&mask);
+    // ...TAKEN AWAY (the cave streamed out): the mask cornered at (i0, j0) gone, the regions over it filled again whole
+    void removeNoPlace(int64_t i0, int64_t j0);
     // v1.6's MUSHROOM BOUNCE (user 2026-10-11: "make sure to also import the mushroom bounce mechanics
     // from v1.6"): every drawn mushroom within radiusM of WORLD (wx, wz) as v1.6's world_far made one --
     // standable, BOUNCY, its own voxel tops (colTop) the surface -- appended to `out`, LOCAL metres.
@@ -890,6 +892,7 @@ struct TreeStream {
     };
     std::vector<NoPlace> noPlace_;   // see addNoPlace
     bool noPlaceDirty_ = false;      // ...the filled regions over one still to fill again
+    std::vector<NoPlace> noPlaceGone_;   // ...and over the ones taken away (removeNoPlace), once
     bool noPlaceAt(double wx, double wz, float rM) const;   // any of a footprint rM round (wx, wz) on a dug column
     float worldSnow_ = 0.0f;           // see setWorldSnow
     std::vector<char> slotPeakSnow_;   // a tree slot's pine stands in the peaks' snow (fill)

@@ -1740,20 +1740,8 @@ void ForestApp::drawMinimap() {
         const ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0.0f, lab);
         dl->AddText(f, fs, ImVec2(std::round(a.x + 3 * u), std::round(a.y - ts.y - 2 * u)), IM_COL32(130, 210, 255, 230), lab);
     }
-    // ...AND THE OLD 60 km MAP'S EDGE (user 2026-10-26: "create another blue line for 60km"): the same shimmering voxels and
-    // label, on a map bigger than it (the ground's own line is gClip11.w -- app_frame)
-    if (mapHalfM_ > kMap60HalfM + 500.0) {
-        const ImVec2 a6 = toMap(-kMap60HalfM, -kMap60HalfM), b6 = toMap(kMap60HalfM, kMap60HalfM);
-        voxelEdge(a6, ImVec2(b6.x, a6.y), 17);
-        voxelEdge(ImVec2(b6.x, a6.y), b6, 131);
-        voxelEdge(b6, ImVec2(a6.x, b6.y), 257);
-        voxelEdge(ImVec2(a6.x, b6.y), a6, 401);
-        const char *lab = "60 km";
-        const float fs = std::max(10.0f, 11.0f * u);
-        ImFont *f = ImGui::GetFont();
-        const ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0.0f, lab);
-        dl->AddText(f, fs, ImVec2(std::round(a6.x + 3 * u), std::round(a6.y - ts.y - 2 * u)), IM_COL32(130, 210, 255, 230), lab);
-    }
+    // (NO 60 km EDGE since 2026-10-28: "remove the 60 km line from the minimap but also from the terrain map as well keep
+    //  the 40km" -- the ground's line, gClip11.w, is off too in app_frame)
 
     // -- WHERE YOU ARE: an arrow the way you face, outlined (off the map: held on its edge)
     {

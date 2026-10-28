@@ -3616,6 +3616,9 @@ class World {
                 fm.blas = Blas{};
                 std::vector<uint8_t>().swap(fm.vol);
                 fm.released = true;
+                // ...AND ITS COLOUR TABLE FOR THE NEXT MODEL (user 2026-10-27, the caves streamed in and out: each
+                // visit's hundreds of models took new tables and the material buffer only grew) -- assignModelTables
+                if (fm.matBase != 0u) freeTables_.push_back(fm.matBase), fm.matBase = 0u;
             }
             flyerRelease_[k] = flyerRelease_.back();
             flyerRelease_.pop_back();
@@ -11026,6 +11029,7 @@ class World {
     long long oakSeen_ = 0, oakDark_ = 0;
     long long tlasTreeFlagged_ = 0;
     uint32_t modelTables_ = 0;
+    std::vector<uint32_t> freeTables_;   // released flyers' tables (matBase), handed out again first -- assignModelTables
     // -- THE DESERT'S GROUND IS ITS OWN (2026-09-28) --------------------------
     //
     // The measured Sonoran block kept its OWN ten ground colours through the

@@ -37,6 +37,7 @@
         struct Tile {
             int model = -1, x0 = 0, z0 = 0, y0 = 0, w = 0, d = 0, h = 0;   // model voxels; h the rows it holds from y0
             int msx = 0, msy = 0, msz = 0;                                   // the flyer model's dims (msy its height)
+            int slot = -1;                                                   // its flyer slot past kCaveSlot0 (-1: none)
             std::vector<uint8_t> ids;                                        // its model's entry -> material table (re-meshing)
             std::future<VoxMesh> meshF;                                      // a re-mesh on a worker (caveDig), and
             bool again = false;                                              // ...another blow landed while it ran
@@ -68,6 +69,11 @@
             int bx0 = 0, by0 = 0, bz0 = 0, bw = 0, bd = 0, bh = 0;
             std::vector<uint8_t> m, ids;
             bool gone = false;
+            // A SPIDER WEB IN PIECES (user 2026-10-27: "you have the spider web swaying as one chunk but it should be
+            // seperated into multiple chunks like the pine forest web"): each patch of its sheet a plant of its own,
+            // the web they make up (-1: not a web's), and which way its sheet faces -- the whole web's
+            int web = -1;
+            bool webThinX = false;
         };
         std::vector<Plant> plants;
         // ITS SPIDER WEBS' FRAMES (the trees' orb, hung out from a wall -- cavegen's webCell): the plant, the orb's u (out
@@ -87,7 +93,34 @@
         CaveLive(const CaveLive &) = delete;
         CaveLive &operator=(const CaveLive &) = delete;
     };
-    std::vector<CaveLive> caves_;
+    std::vector<CaveLive> caves_;   // the one grown now (0 or 1 -- caveStream)
+    // -- CAVES ALL OVER THE MAP, SOMEWHAT RARE (user 2026-10-27: "Can you put the caves all over the map?" + "keep them
+    //    somewhat rare"): the map's sites (<map>.vbcavesites, tools/cave_spread.py -- 4 km apart at least), ONE grown at a
+    //    time, the nearest, once you come near its mouth: its shape and the cave on workers, the ground copied for them and
+    //    its models put in a few a frame (caveLoadStep), the hill opened last; taken out again when you are far (caveUnload)
+    struct CaveSiteRec {
+        double x = 0.0, z = 0.0;     // the mouth, world metres
+        float ux = 1.0f, uz = 0.0f;  // the way in
+        int seed = 13;               // its noise (cavegen.h's Net)
+        std::string scan;            // V2_CAVE_SCAN: the scan laid there, and how (tools/cave_sites.py)
+        float u0 = 0.0f, yfloor = 0.0f, scale = 1.0f, ex = 0.0f, ey = 0.0f;
+        bool rot = false;
+    };
+    std::vector<CaveSiteRec> caveSites_;
+    int caveLiveSite_ = -1;   // the site caves_ holds (-1: none)
+    struct CaveShared;        // what every cave shares (app_cave.cpp)
+    struct CaveLoad;          // a cave on its way in
+    struct CaveGrown;         // ...grown on its worker
+    std::shared_ptr<CaveShared> caveShared_;
+    std::shared_ptr<CaveLoad> caveLoad_;
+    std::vector<std::pair<uint64_t, int64_t>> caveCarveUndo_;   // the live cave's mouth as the ground had it (uncarveColumns)
+    void caveSharedInit();
+    int caveNearestSite(double wx, double wz, double *dist) const;
+    void caveStream();               // each frame (tickCaves)
+    bool caveLoadStep(bool wait);    // the load's next steps (wait: all of them now -- the launch's); true once it is done
+    static std::shared_ptr<CaveGrown> caveGrow(const CaveSiteRec &site, const CaveLoad &L, const CaveShared &sh);
+    void caveUnload();               // the live cave out: its models, the hill whole again, its life
+    bool caveLifeModels_ = false;    // the bats', the mice's and the drips' models made (once)
     double caveOriginX_ = 1e30, caveOriginZ_ = 1e30;   // the clip origin the slots were last published under
     float caveGlowWas_ = -1.0f;   // the lamps' air glow (RenderSettings::sparkGlow) put by while the eye is in a cave (-1: not)
     bool caveInside_ = false;     // the player is in a cave: under its ground's own top (caveInsideNow, each frame)
@@ -109,6 +142,8 @@
     // A new standable thing the app adds to the walk is added HERE too (user 2026-10-27: "... and also on any future
     // implementations")
     void bodyFloorSolids(const Vec3 &centre, float reachM, std::vector<Solid> *out) const;
+    float caveDugTopM(float x, float z) const;   // a dug mouth column's floor to the woods' animals (NaN: not one)
+    bool caveSolidAt(float x, float y, float z) const;   // a cave's rock at a LOCAL point (a dropped item's wall)
     bool caveBodyInRock(const Vec3 &feet);   // the walls' box at those feet overlaps a cave's walk voxels
     Vec3 caveClearPos_{0.0f, 0.0f, 0.0f};
     bool caveClearHave_ = false;
@@ -158,6 +193,22 @@
         int shown = -1;                // 0 drop, 1 splat, -1 nothing published (hidden)
     };
     std::vector<CaveDrip> caveDrips_;
+    // THE FROGS, DEEP IN (user 2026-10-27: "I want you to put frogs deeper in the caves" -- "include their sound files"):
+    // the pine forest's frog -- the grown red-eyed tree frog (Critters::frogHopStrip; user: "not my .vox file frogs. I meant the pine forest frogs"), kFrogHopBake's rise and leap on the floor runs kCaveFrogDepthM or more under
+    // the mouth -- sitting, then a hop forward (away from you when you come near), its ribbit the woods frog's
+    // (lifesound.h's "cave frog", caveLifePoints). Their slots after the drips'
+    struct CaveFrog {
+        int cave = 0;
+        double wx = 0.0, wz = 0.0;     // where it sits (a hop's start), world metres
+        int yVox = 0;                  // the floor under it, model voxels
+        float yaw = 0.0f;              // the way it faces: atan2 of its travel (x, z)
+        double tx = 0.0, tz = 0.0;     // a hop's landing...
+        int tyVox = 0;                 // ...and its floor
+        float frame = -1.0f;           // the hop's frame (-1 sitting)
+        float wait = 0.0f;             // seconds till it hops
+    };
+    std::vector<CaveFrog> caveFrogs_;
+    void caveLifePoints(std::vector<LifeAt> *out) const;   // the cave's life to the ear (lifesound.h): the frogs
     int caveDropModel_ = -1, caveSplatModel_ = -1;
     int caveDropDims_[3] = {0, 0, 0}, caveSplatDims_[3] = {0, 0, 0};
     std::vector<CaveBat> caveBats_;
@@ -188,12 +239,13 @@
     };
     CaveHit caveHit_;
     void caveSwing(Swing *s);
+    bool caveStrikeWeb();   // a blow on a cave web breaks it, whatever the hand holds (beside strikeWeb)
     // ore: whether the bite may take coal and iron (false for the bare hand -- "make sure that the fist cant mine ores").
     // spoilBase: the chunk's colour table -- the hit tile's own, its voxels that tile's ids, so a chunk is the colours it
     // was cut from ("when mining the ores with the pick, the chunks are grey instead of the ore color")
     bool caveDig(int radiusVox, std::vector<uint8_t> *spoil, int *n, Vec3 *at, bool ore = true, uint32_t *spoilBase = nullptr);
     int caveDigOre_ = 0;   // coal, iron and amethyst voxels the last caveDig took (/cavedig's report)
-    void caveTileBuild(CaveLive &c, int ti);            // (re)make a tile's model from c.vox (the glow colours forced round it)
+    void caveTileBuild(CaveLive &c, int ti, bool trim = true);   // (re)make a tile's model from c.vox (the glow colours forced round it); trim: its own mesh at once
     // THE CAVE'S OWN MESHER (user 2026-10-27: "pursue futher optimizations within the cave. Im experiencing hitching"): a
     // tile meshed as a box on its own walled every side where its rock met the next tile's, and the 2 m shell's outside
     // faced the hill -- millions of triangles no ray from the cave can reach. A tile is meshed against the cave round it

@@ -1406,7 +1406,7 @@ bool ForestApp::processInput(float dt) {
             // ...OR ON A CARROT OR AN ONION (user 2026-10-21: "let the player hit the carrot first, and then the carrot
             // pops up. currently its instant and the player never swings its fist"): the blow lifts it out to hover
             // (pickCarrot), on the impact frame, and nothing behind it is dug
-            const bool spentOnLife = strikeLife() || strikeWeb() || pickCarrot();
+            const bool spentOnLife = strikeLife() || strikeWeb() || caveStrikeWeb() || pickCarrot();
             if (spentOnLife) lastSwing_ = Swing{};
             // -- AND A CHUNK COMES OUT OF IT ------------------------------
             //
