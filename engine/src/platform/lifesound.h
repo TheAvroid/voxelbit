@@ -171,6 +171,7 @@ class LifeVoices {
         if (distM > kRoarRangeM) return;
         const std::string w = what ? what : "bear";
         if (w == "jaguar" || w == "panther") return;   // the cats are silent (2026-10-04)
+        if (w == "wolf") { howl(at, distM); return; }   // a struck wolf howls, not a bear's roar (2026-10-28)
         const bool ape = w == "silverback" || w == "gorilla";
         const int *set = ape ? apeRoar_ : roar_;
         const int count = ape ? apeRoars_ : roars_;
@@ -214,6 +215,22 @@ class LifeVoices {
         const float p[3] = {at.x, at.y, at.z};
         const int id = sfx_.playAt(beat_[beatNext_], 1.0f, p, kBeatRangeM, /*floor=*/0.2f);
         if (id) follow_.push_back({id, &kApeVoice, at});
+    }
+    // A HUNTING PACK HOWLS AT YOU before it comes (user 2026-10-28: "make them howl near the player before they
+    // attack") -- the night chorus's own wolf takes, from the pack and with it; the whole pack howls on one frame, so
+    // one call (kHowlGapSec) for all of them
+    void howl(const Vec3 &at, float distM) {
+        if (t_ < howlQuietUntil_) return;
+        for (const Voice &v : voices_) {
+            if (v.takes == 0 || !named(v, "wolf")) continue;
+            if (distM > v.rangeM) return;
+            howlNext_ = (howlNext_ + 1) % v.takes;
+            const float p[3] = {at.x, at.y, at.z};
+            const int id = sfx_.playAt(v.cue[howlNext_], 1.0f, p, v.rangeM, /*floor=*/0.25f);
+            if (id) follow_.push_back({id, &v, at});
+            howlQuietUntil_ = t_ + kHowlGapSec;
+            return;
+        }
     }
     // WHERE YOU ARE LISTENING FROM -- the eye and the way it looks; every call
     // below is placed against it (user 2026-09-30: "make it surround sound")
@@ -373,6 +390,9 @@ class LifeVoices {
     int thud_[2] = {-1, -1}, smallThud_[2] = {-1, -1};
     int thuds_ = 0, thudNext_ = 0, smallThuds_ = 0, smallThudNext_ = 0;
     int roars_ = 0, roarNext_ = 0;
+    static constexpr float kHowlGapSec = 4.0f;   // see howl
+    float howlQuietUntil_ = -1.0f;
+    int howlNext_ = 0;
     static inline const Voice kApeVoice{{"silverback", "gorilla", nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
     int apeRoar_[2] = {-1, -1}, beat_[2] = {-1, -1};
     int apeRoars_ = 0, beats_ = 0, beatNext_ = 0;
@@ -380,7 +400,7 @@ class LifeVoices {
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[21] = {
+    Voice voices_[23] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
@@ -437,6 +457,12 @@ class LifeVoices {
         // THE CAVE FROGS (user 2026-10-27: "put frogs deeper in the caves" -- "include their sound files"): the woods frog's
         // three ribbit takes, from the cave frogs (ForestApp::caveLifePoints) -- day or night, the cave is always dark
         {{"cave frog", nullptr, nullptr, nullptr}, {"frog_ribbit_1", "frog_ribbit_2", "frog_ribbit_3", nullptr}, {}, 0, 3.0f, 35.0f, kAny, 0.55f, 2.0f, 0},
+        // THE CANYON'S RAVENS (user 2026-10-30: "crreate me raven in game in the canyons"): the soaring ravens' croaks
+        // from where they fly (Eagles, ravens) -- Discover Oregon's wild high-desert ravens, tools/canyon_sound.py
+        {{"raven", nullptr, nullptr, nullptr}, {"nature/raven_1", "nature/raven_2", nullptr, nullptr}, {}, 0, 0.8f, 300.0f, kDay, 0.75f, 12.0f, 0},
+        // ...AND ITS FLIES (user 2026-10-30: "add a single fly ... that flies around"): a real house fly's buzz (Audionym
+        // "The Fly", tools/canyon_sound.py), only close -- a fly is heard at a few metres, not across the canyon
+        {{"fly", nullptr, nullptr, nullptr}, {"nature/fly_buzz_1", "nature/fly_buzz_2", "nature/fly_buzz_3", "nature/fly_buzz_4"}, {}, 0, 5.0f, 8.0f, kAny, 0.5f, 1.5f, 0},
     };
     Ambient ambient_[12] = {
         // (the woods' owl off in the dark: the great horned owl since 2026-10-12, was the barred owl's "owl")

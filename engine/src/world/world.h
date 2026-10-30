@@ -636,7 +636,14 @@ constexpr int kEagleSlots = 3;
 // sensitivity, fov and time, then the four sound rows. Must match kGlassBoxes and
 // kHoloMenus / 2 in Shared.slang.
 constexpr int kSliderRows = 7;
-constexpr int kSliderSlots = 2 * kSliderRows;
+// ...THREE A ROW since (user 2026-10-28: "the sliders transparent voxels do not look right sitting next to solid voxels"):
+// the bar, the knob, and the GLASS right of the knob -- traced voxels in the camera's glass pass (MASK_GLASS, faded), no
+// longer the tone map's box laid over the finished picture
+constexpr int kSliderSlots = 3 * kSliderRows;
+// THE MENUS' DARK GLASS: the sliders' run past the knob and the inventory's empty squares (user 2026-10-28: "restore the
+// empty squares to transparent dark voxels") -- one colour, seen through by kMenuGlassFade (V6Instance::fade: 0 solid)
+inline constexpr uint8_t kMenuGlassRgb[3] = {46, 48, 54};
+inline constexpr float kMenuGlassFade = 0.5f;
 // THE 3D SETTINGS' SWITCHES (user 2026-10-07: "make those voxels the same material
 // as the gold") -- one real voxel each, red off and green on, lit like the bars.
 // Last of all, after the sliders, so nothing before them moves. See
@@ -662,17 +669,20 @@ constexpr int kCraftSlots = 21;
 // ...AND VEGETABLE (user 2026-10-19: "call the carrot voxel a vegetable voxel"). The carrot and the onion it made
 // were taken out again the same day ("take the carrot and onion out of the field and the crafting menu"); the kind
 // stays. Nothing pays it: /vox vegetable <n>
-enum VoxKind : int { kVkWood, kVkLeaves, kVkStone, kVkDirt, kVkSand, kVkSnow, kVkPlant, kVkMeat, kVkString, kVkWheat, kVkVegetable, kVoxKinds };
+// ...AND COAL (user 2026-10-29: "let the player craft a torch with 100 bits of coal and 100 bits of wood"): the caves' coal
+// ore, taken with a pick -- its voxels counted as coal, not stone (World::noteCoalId, creditAbsorbed)
+enum VoxKind : int { kVkWood, kVkLeaves, kVkStone, kVkDirt, kVkSand, kVkSnow, kVkPlant, kVkMeat, kVkString, kVkWheat, kVkVegetable, kVkCoal, kVoxKinds };
 inline const char *voxKindName(int k) {
     // (kVkLeaves is called "foliage" -- user 2026-10-14: "call the leaves voxel foilage"; a saved "leaves" still loads)
-    static const char *kNames[kVoxKinds] = {"wood", "foliage", "stone", "dirt", "sand", "snow", "plant", "meat", "string", "wheat", "vegetable"};
+    static const char *kNames[kVoxKinds] = {"wood", "foliage", "stone", "dirt", "sand", "snow", "plant", "meat", "string", "wheat", "vegetable", "coal"};
     return k >= 0 && k < kVoxKinds ? kNames[k] : "";
 }
 // ...and the one voxel each is shown as (the grid's placed cells, the voxel bar) -- plain palette colours
 constexpr uint8_t kVoxKindRgb[kVoxKinds][3] = {{132, 92, 58},  {74, 118, 52},   {128, 128, 132}, {104, 78, 54},
                                                {214, 196, 152}, {236, 240, 246}, {178, 58, 46}, {150, 22, 24},
                                                {255, 247, 211}, {224, 180, 86},   // (wheat: the ear's gold, plWheat's k1)
-                                               {230, 120, 40}};   // (vegetable: a carrot's orange)
+                                               {230, 120, 40},    // (vegetable: a carrot's orange)
+                                               {28, 27, 29}};     // (coal: the caves' near-black coal, cavegen's kCoal)
 // THE CRAFTING GRID'S REAL VOXELS: one a placed cell, then the voxel bar's three at the bottom middle of the
 // view. Last of all, after the switches, so nothing before them moves. See World::publishCraftVoxels.
 constexpr int kCraftVoxSlots = kCraftSlots + 3;
@@ -726,12 +736,16 @@ constexpr int kCaveLifeSlots = 96;
 // ...AND THEIR PLANTS, each its own swaying piece (user 2026-10-26: "give the vines and the foilage in the caves motion
 // sway like the leaves of the trees"): a vine, fern, mushroom or blossom a slot, after the life's. See tickCaveFlora.
 constexpr int kCaveFloraSlots = 2048;
+// THE ASSET DECK'S TREE IN PIECES (user 2026-10-29: "the foilage isnt moving right in the asset editor"): its crown kit's
+// pieces, each fluttering on its own as a near tree's in the wood do -- the still base takes kBunnySlot0. Last of all.
+// >= TreeStream::kKitPieces. See ForestApp::publishDeckTree.
+constexpr int kDeckKitSlots = 64;
 constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
-                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots;
+                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -756,6 +770,7 @@ constexpr int kHouseSlot0 = kHeartSlot0 + kHeartSlots;
 constexpr int kCaveSlot0 = kHouseSlot0 + kHouseSlots;
 constexpr int kCaveLifeSlot0 = kCaveSlot0 + kCaveSlots;
 constexpr int kCaveFloraSlot0 = kCaveLifeSlot0 + kCaveLifeSlots;
+constexpr int kDeckKitSlot0 = kCaveFloraSlot0 + kCaveFloraSlots;
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
 
@@ -4508,7 +4523,7 @@ class World {
     // menus goes to the device MASKED OFF -- the host copy keeps its mask, so stepping off the deck shows them again
     // with no republish (setStage rebuilds, and the rebuild uploads the host copy whole).
     static bool stageSlot(int slot) {
-        return slot == kBunnySlot0 || uiSlot(slot) ||
+        return slot == kBunnySlot0 || (slot >= kDeckKitSlot0 && slot < kDeckKitSlot0 + kDeckKitSlots) || uiSlot(slot) ||
                (slot >= kPlayerBodySlot0 && slot < kPlayerBodySlot0 + kPlayerBodySlots);
     }
     template <class F>
@@ -8482,6 +8497,8 @@ class World {
         Vec3 bar, knob;
         Vec3 right, up, into;
         int gold = kVolBarVox;
+        Vec3 glass{0.0f, 0.0f, 0.0f};   // the glass run's centre, past the knob (2026-10-28) --
+        int glassN = 0;                 // ...and its voxels: 0, none (the loading bar keeps the tone map's)
     };
     void publishVolumeSliders(bool show, const SliderRow *rows, int n);
     // THE SWITCHES' VOXELS: `n` one-voxel bodies by their centres, on[i] picking
@@ -9899,9 +9916,16 @@ class World {
     // that hold something, not its every slot -- each pool (pieces, grass, flowers, shrubs) is sized
     // for its worst case and mostly empty. A slot's instance ID (its info) stays treeBase_ + slot;
     // its desc sits at treeBase_ + treePos_[slot] (-1: not in the top level). V2_TLAS_PACK=0: off.
-    std::vector<std::pair<uint32_t, uint32_t>> treeRuns_;   // [a, b) slot runs in the top level, in order
+    // ...KEPT WHERE THEY ARE (user 2026-10-28: "when flying over the last map in colorado, it was very laggy"): a run
+    // found since the last build goes on the END of the packed descs, a run gone empty stays (a hole of mask-0 descs)
+    // -- re-packing in slot order shifted every desc after the first change, and flying (fills and frees every frame)
+    // that was the whole band up every rebuild, ~600k descs, 3.2 ms of the main thread. Packed afresh only when the
+    // holes pass a quarter of it.
+    std::vector<std::pair<uint32_t, uint32_t>> treeRuns_;   // [a, b) slot runs in the top level, in slot order
     std::vector<int32_t> treePos_;
     std::vector<uint8_t> treeLive_;               // per slot: drawn (writeTreeSlot keeps it)
+    size_t treeLiveN_ = 0;                        // ...how many
+    std::vector<uint32_t> treeUncovered_;         // slots drawn since the last build that no run holds
     // -- see beginFlyerDefer --
     struct PendingFlyer {
         VoxAsset a;
@@ -9917,7 +9941,8 @@ class World {
     int finishFlyer(VoxAsset &a, const VoxMesh &mesh, std::vector<std::pair<uint8_t, MaterialLook>> &&priv, bool keepVoxels,
                     const std::string &what, const std::vector<uint8_t> &ids);
     uint32_t treePacked_ = 0;                     // descs the runs hold
-    bool repackTrees();                           // the runs from the slots; true when they changed
+    // the runs from the slots: 0 unchanged, 1 runs added at the end (*fresh: theirs, to go up whole), 2 packed afresh
+    int repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh);
     void uploadTreeDescs(size_t a, size_t b, const std::function<void(uint64_t, const void *, uint64_t)> &put);
     std::vector<int> treeModels_;                 // the models the band uses
     std::vector<uint64_t> treeAsSeen_;            // their structures' addresses when written (compaction moves them)
@@ -10070,13 +10095,22 @@ class World {
     // (index = voxels, 1..kVolBarVox; 0 unused) and the knob
     int volBarModel_[kVolBarVox + 1] = {}, volKnobModel_ = -1;
     int volBarSx_[kVolBarVox + 1] = {}, volBarSy_[kVolBarVox + 1] = {}, volBarSz_[kVolBarVox + 1] = {};
+    // ...and the GLASS run past the knob at every length (2026-10-28 -- kMenuGlassRgb, drawn faded)
+    int volGlassModel_[kVolBarVox + 1] = {};
+    int volGlassSx_[kVolBarVox + 1] = {}, volGlassSy_[kVolBarVox + 1] = {}, volGlassSz_[kVolBarVox + 1] = {};
     int volKnobSx_ = 0, volKnobSy_ = 0, volKnobSz_ = 0;
     // ...and the switches' two: [0] red (off), [1] green (on)
     int switchModel_[2] = {-1, -1};
     int meatTexModel_ = -1;   // the meat's shades, one voxel each, kept (meatShades)
     int webSilkModel_ = -1;   // the spider web's model (setWebSilkModel)
-    int voxKindModel_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // the voxel memory's one voxel a kind
-    int voxKindSquare_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};  // ...and its 3 x 3 square, one deep (a placed cell)
+    int voxKindModel_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // the voxel memory's one voxel a kind
+    int voxKindSquare_[kVoxKinds] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};  // ...and its 3 x 3 square, one deep (a placed cell)
+    // THE COAL'S IDS (caveDig: the coal ore's ids on the hit tile's colour table) -- matBase << 8 | id; a stone piece's
+    // voxel with one of them is coal to the memory (creditAbsorbed)
+    std::unordered_set<uint64_t> coalIds_;
+  public:
+    void noteCoalId(uint32_t matBase, uint8_t id) { coalIds_.insert(uint64_t(matBase) << 8 | id); }
+  private:
     uint64_t voxMem_[kVoxKinds] = {};                              // see voxMem
     int switchSx_[2] = {}, switchSy_[2] = {}, switchSz_[2] = {};
     Blas stageBlas_;
@@ -12966,3 +13000,5 @@ private:
 };
 
 }  // namespace v2
+
+// (2026-10-30 12:40: a full recompile forced -- a first-frame crash after lock-failed links, see stale-objects-after-lock-failures)

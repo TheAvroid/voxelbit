@@ -148,7 +148,7 @@ float RockTiles::View::raiseM(double wx, double wz) const {
         for (int dx = -1; dx <= 2; ++dx) {
             const int qx = ix + dx, qz = iz + dz;
             const float ddx = float(qx) - float(fx), ddz = float(qz) - float(fz);
-            const float wq = std::exp(-(ddx * ddx + ddz * ddz) * (1.0f / (2.0f * 0.81f)));
+            const float wq = std::exp(-(ddx * ddx + ddz * ddz) * (1.0f / (2.0f * 1.21f)));   // (sigma 1.1 cells: softer, 2026-10-29)
             wall += wq;
             if (qx < 0 || qz < 0 || qx >= w || qz >= h) continue;
             const size_t k = size_t(qz) * size_t(w) + size_t(qx);
@@ -162,7 +162,7 @@ float RockTiles::View::raiseM(double wx, double wz) const {
     const float H = hs / ws;
     // the distance in from the outline, less how far this point sits outside the rock's core
     const float din = std::max(0.0f, es / ws - (1.0f - cover) * 1.2f * cell);
-    const float shoulder = std::clamp(1.0f * H, 0.3f, 1.8f);
+    const float shoulder = std::clamp(1.5f * H, 0.45f, 2.7f);   // (half again as wide: rounder, 2026-10-29 -- "way more rounder")
     const float t = std::min(1.0f, din / shoulder + 0.1f);
     const float round = std::sqrt(std::max(0.0f, 1.0f - (1.0f - t) * (1.0f - t)));
     const float r = std::min(H * round, 1.2f * (din + 0.1f));

@@ -38,19 +38,27 @@ class Eagles {
   public:
     std::function<float(float, float)> ground;    // the terrain's height
     std::function<uint8_t(float, float)> wood;    // VoxelTerrain::woodBit
+    // RAVENS, NOT EAGLES (the Grand Canyon -- a .vbplace with 'life songbirds', user 2026-10-30: "crreate me raven in
+    // game in the canyons"): the same soaring birds grown as common ravens (songgen::ravenFrame), on tighter circles,
+    // beating quicker and more often, and held at about the PLAYER'S height and a little over -- wheeling along the rim
+    // and out over the gorge -- not 45-80 m over whatever ground is under them (a 1,400 m deep canyon would carry them
+    // down into the gorge and up again). Set before load. A SECOND population beside the eagles (ForestApp::ravens_ --
+    // user, same day: "keep the bald eagles in the canyons"), so both soar there.
+    bool ravens = false;
 
     bool load(World &world) {
         models_.clear();
         for (int f = 0; f < songgen::kEagleFrames; ++f) {
-            const VoxModel mo = songgen::eagleFrame(f);
+            const VoxModel mo = ravens ? songgen::ravenFrame(f) : songgen::eagleFrame(f);
             int sx = 0, sy = 0, sz = 0;
-            const int m = world.addFlyerModel(mo, "eagle", &sx, &sy, &sz, true, 1);
+            const int m = world.addFlyerModel(mo, ravens ? "raven" : "eagle", &sx, &sy, &sz, true, 1);
             if (m < 0) { models_.clear(); return false; }
             models_.push_back(m);
             hx_[f] = 0.5f * float(sx) * VOXEL_M, hy_[f] = 0.5f * float(sy) * VOXEL_M, hz_[f] = 0.5f * float(sz) * VOXEL_M;
         }
         eagles_.assign(size_t(kEagleSlots), Eagle{});
-        std::printf("  eagles   %d bald eagles, %zu grown frames (a soar and a wing beat)\n", kEagleSlots, models_.size());
+        std::printf("  eagles   %d %s, %zu grown frames (a soar and a wing beat)\n", kEagleSlots, ravens ? "common ravens" : "bald eagles",
+                    models_.size());
         return true;
     }
     bool ready() const { return !models_.empty(); }
@@ -92,22 +100,25 @@ class Eagles {
             const float omWant = e.dir * kSoarMs / e.r;
             e.om += (omWant - e.om) * (1.0f - std::exp(-2.0f * dt));   // eased in after a birth
             // HIGH OVER THE GROUND UNDER IT, eased so a ridge does not jolt it
-            const float want = std::max(ground(e.x, e.z), ground(e.cx, e.cz)) + e.alt;
+            // (a raven: about the player's height and a little over, never under 20 m off the ground -- see ravens)
+            const float want = ravens ? std::max(std::max(ground(e.x, e.z), ground(e.cx, e.cz)) + 20.0f, player.y + e.alt)
+                                      : std::max(ground(e.x, e.z), ground(e.cx, e.cz)) + e.alt;
             e.y += (want - e.y) * (1.0f - std::exp(-0.3f * dt));
             // A FEW BEATS now and then, else the soar: WHOLE beats, so the last
             // one ends on frame 0 -- the soar -- and the wings come to rest
             // without a jump (see songgen::eagleFrame)
             if (clock_ >= e.nextFlap) {
                 e.flapFrom = clock_;
-                e.flapUntil = clock_ + float(2 + int(u01(uint32_t(i), 0xEA7Du) * 2.0f)) / kBeatHz;
-                e.nextFlap = clock_ + 12.0f + 20.0f * u01(uint32_t(i), 0xEA74u);
+                e.flapUntil = clock_ + float(2 + int(u01(uint32_t(i), 0xEA7Du) * (ravens ? 4.0f : 2.0f))) / beatHz();
+                e.nextFlap = clock_ + (ravens ? 4.0f + 8.0f * u01(uint32_t(i), 0xEA74u) : 12.0f + 20.0f * u01(uint32_t(i), 0xEA74u));
             }
         }
     }
 
-    void publish(World &world) {
+    // (slot0: the eagles' own run; the canyon's ravens -- a second Eagles -- ride the butterflies' run, see app_frame)
+    void publish(World &world, int slot0 = kEagleSlot0) {
         if (!ready()) return;
-        for (size_t i = 0; i < eagles_.size(); ++i) put(world, kEagleSlot0 + int(i), eagles_[i]);
+        for (size_t i = 0; i < eagles_.size(); ++i) put(world, slot0 + int(i), eagles_[i]);
         world.flushFlyerInstances();
     }
 
@@ -123,7 +134,7 @@ class Eagles {
     // For the life census (the calls) and /tp.
     void livePoints(std::vector<LifeAt> *out) const {
         for (const Eagle &e : eagles_)
-            if (e.live) out->push_back({Vec3(e.x, e.y, e.z), "eagle", 1.0f, false, false});
+            if (e.live) out->push_back({Vec3(e.x, e.y, e.z), ravens ? "raven" : "eagle", 1.0f, false, false});
     }
     bool nearest(const Vec3 &p, Vec3 *at, float *dist) const {
         float best = 1e30f;
@@ -147,6 +158,7 @@ class Eagles {
     };
     static constexpr float kSoarMs = 8.5f, kDriftMs = 1.5f, kGoneM = 320.0f;
     static constexpr float kBeatHz = 1.1f;   // a slow deep beat -- 1.1 a second
+    float beatHz() const { return ravens ? 2.2f : kBeatHz; }   // (a raven's beat is quicker and shallower in the eye)
 
     float u01(uint32_t i, uint32_t salt) const {
         uint32_t h = (i + 1u) * 2654435761u ^ salt * 2246822519u ^ uint32_t(clock_ * 97.0f) * 3266489917u;
@@ -163,14 +175,14 @@ class Eagles {
         *e = Eagle{};
         e->live = true;
         e->cx = e->tx = cx, e->cz = e->tz = cz;
-        e->r = 25.0f + 30.0f * u01(i, 0xEA77u);
+        e->r = ravens ? 15.0f + 25.0f * u01(i, 0xEA77u) : 25.0f + 30.0f * u01(i, 0xEA77u);
         e->dir = u01(i, 0xEA78u) < 0.5f ? -1.0f : 1.0f;
-        e->alt = 45.0f + 35.0f * u01(i, 0xEA79u);
+        e->alt = ravens ? 8.0f + 37.0f * u01(i, 0xEA79u) : 45.0f + 35.0f * u01(i, 0xEA79u);
         e->ph = u01(i, 0xEA7Au) * 6.2831853f;
         e->x = cx + e->r * std::sin(e->ph), e->z = cz + e->r * std::cos(e->ph);
         e->th = std::atan2(e->dir * std::cos(e->ph), -e->dir * std::sin(e->ph));
         e->om = e->dir * kSoarMs / e->r;
-        e->y = ground(cx, cz) + e->alt;
+        e->y = ravens ? std::max(ground(cx, cz) + 20.0f, player.y + e->alt) : ground(cx, cz) + e->alt;
         e->nextDrift = clock_ + 30.0f + 40.0f * u01(i, 0xEA7Bu);
         e->nextFlap = clock_ + 5.0f + 15.0f * u01(i, 0xEA7Cu);
     }
@@ -184,7 +196,7 @@ class Eagles {
         }
         int f = songgen::kEagleSoar;
         if (clock_ < e.flapUntil && e.flapFrom >= 0.0f)
-            f = int((clock_ - e.flapFrom) * kBeatHz * float(songgen::kEagleFrames)) % songgen::kEagleFrames;
+            f = int((clock_ - e.flapFrom) * beatHz() * float(songgen::kEagleFrames)) % songgen::kEagleFrames;
         const float Fx = std::sin(e.th), Fz = std::cos(e.th);
         const float ax = Fz, az = -Fx;
         const float bank = std::fmax(-0.6f, std::fmin(0.6f, kSoarMs * e.om / 9.81f));

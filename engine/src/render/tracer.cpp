@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 #include "render/tracer.h"
 #include "world/clipground.h"
+#include "world/place.h"
 
 #include <algorithm>
 
@@ -1392,13 +1393,18 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     static const float kSkySoft = std::getenv("V2_GROUND_SKYSOFT") ? float(std::atof(std::getenv("V2_GROUND_SKYSOFT"))) : -1.0f;   // -1: as the sun (measured: the mesh-only sky saved nothing)
     var["gClipCB"]["gClip5"] = Falcor::float4(kJumpC, kStartMip, kCamSoft, kSkySoft);
     static const float kSkyDepth = std::getenv("V2_SKY_NEE_DEPTH") ? float(std::atof(std::getenv("V2_SKY_NEE_DEPTH"))) : 99.0f;
-    var["gClipCB"]["gClip6"] = Falcor::float4(kSkyDepth, graniteSoil ? 1.0f : 0.0f, 0.0f, 0.0f);
+    // (w: the ground's datum, m ASL -- the canyon's strata are colours by height above the sea, TraceGround.slang)
+    var["gClipCB"]["gClip6"] = Falcor::float4(kSkyDepth, graniteSoil ? 1.0f : 0.0f, float(place().rock),
+                                              ground ? ground->demTiles().datum : 0.0f);
     var["gClipCB"]["gClip8"] = grassWind;      // the swaying grass's disc -- see grassWind
     var["gClipCB"]["gClip9"] = smoothWater;    // the smooth water -- see smoothWater
     // ...zw: THE FAR FOREST's level-of-detail bias (V2_CANOPY_LOD, a MEASURING switch: the camera takes a
     // block of canopy whole this many mips sooner than it would bare ground)
     static const float kCanopyLod = std::getenv("V2_CANOPY_LOD") ? float(std::atof(std::getenv("V2_CANOPY_LOD"))) : 0.0f;
-    var["gClipCB"]["gClip10"] = ground ? Falcor::float4(float(ground->originX), float(ground->originZ), kCanopyLod, 0.0f)
+    // ...w: how far the far forest reaches, in the tree models' radii (TraceGround gTexCanopyUp; V2_CANOPY_FAR, 2 = the
+    // trees' distance doubled, 0 = to the horizon)
+    // (canopyFar: app_frame's, grown out from the models' edge to V2_CANOPY_FAR after a load or a jump -- 0 until it runs)
+    var["gClipCB"]["gClip10"] = ground ? Falcor::float4(float(ground->originX), float(ground->originZ), kCanopyLod, canopyFar)
                                        : Falcor::float4(0.0f);
     var["gClipCB"]["gClip11"] = ground ? oldEdge : Falcor::float4(0.0f);
     if (!groundNone_) {
@@ -1424,6 +1430,19 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
         var["gClipCB"]["gClip12"] = Falcor::float4(0.0f);
     }
     var["gClipCB"]["gClip13"] = Falcor::float4(cavePortalC.x, cavePortalC.y, cavePortalC.z, cavePortalShare);
+    // THE FAR FOREST'S HAND-OFF MAP (treeFilled -- TraceGround's gTreeFilled, gClip16): uploaded once a change
+    if (on && treeFilledC.z > 0.0f && treeFilled.size() == size_t(treeFilledC.z) * size_t(treeFilledC.z)) {
+        if (!treeFilledTex_ || treeFilledTexVer_ != treeFilledVer) {
+            treeFilledTex_ = device_->createTexture2D(uint32_t(treeFilledC.z), uint32_t(treeFilledC.z), Falcor::ResourceFormat::R32Uint,
+                                                      1, 1, treeFilled.data(), Falcor::ResourceBindFlags::ShaderResource);
+            treeFilledTexVer_ = treeFilledVer;
+        }
+        var["gTreeFilled"].setTexture(treeFilledTex_);
+        var["gClipCB"]["gClip16"] = treeFilledC;
+    } else {
+        var["gTreeFilled"].setTexture(groundNone_);
+        var["gClipCB"]["gClip16"] = Falcor::float4(0.0f);
+    }
     var["gClipCB"]["gClip14"] = Falcor::float4(cavePortalA.x, cavePortalA.y, cavePortalA.z, 0.0f);
     var["gClipCB"]["gClip15"] = Falcor::float4(cavePortalB.x, cavePortalB.y, cavePortalB.z, 0.0f);
     if (on) {

@@ -7,6 +7,7 @@
 // move, 2026-10-04). Declarations, comments and default arguments stayed in
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
+#include "world/mapstream.h"
 #include "platform/app_unit.h"
 #include "world/world_wind.h"
 #include "world/plantgen.h"   // the held wheat -- see generateWheat
@@ -623,6 +624,15 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // every level built round the spawn, then streamed as the eye moves
     if (opt_.clipOn) {
         std::string cerr;
+        // THE MAP STREAMED (world/mapstream.h, user 2026-10-28: "make sure this is being streamed"): its small files into
+        // the disk cache, its ground left on the server and read a tile at a time -- the engine pointed at the cache
+        if (opt_.mapUrl.empty())
+            if (const char *e = std::getenv("V2_MAP_URL")) opt_.mapUrl = e;
+        if (!opt_.mapUrl.empty()) {
+            std::string local, merr;
+            if (mapstream::prepare(opt_.mapUrl, &local, &merr)) opt_.clipDem = local;
+            else std::printf("  map      NOT STREAMED: %s -- the installed map instead%c", merr.c_str(), 10);
+        }
         std::string cov = opt_.clipDem;
         if (cov.size() > 6 && cov.compare(cov.size() - 6, 6, ".vbdem") == 0) cov.replace(cov.size() - 6, 6, ".vbcov");
         loadPlace(opt_.clipDem);   // (world/place.h: its snow line, desert, home -- before any ground is built)
@@ -639,7 +649,11 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 // (a developer launch too, since 2026-10-25: "rememer my position when I leave the game" -- its own file;
                 //  the very first, or with none, home)
                 if (opt_.randomSpawn) {
-                    if (!resumeLastPos()) pickRandomSpawn();
+                    // (...but a place's OWN home on its very first launch -- user 2026-10-29, the Maroon Bells: "that
+                    //  intial view is so important": the launchers' --forest-spawn dropped a new map's first session in
+                    //  a random wood, not on the view its home was fitted to)
+                    // (...or the home YOU set -- /sethome, user 2026-10-30)
+                    if (!resumeLastPos() && !((place().home || setHome().on) && pickFirstSpawn(/*exact=*/true))) pickRandomSpawn();
                 } else if (!resumeLastPos()) {
                     if (!pickFirstSpawn(/*exact=*/true)) pickForestSpawn();   // (home itself -- see kHomeWorldX)
                 }
@@ -659,6 +673,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 // ...AND THE LIDAR SHRUBS beside them (<name>.vbshrubs), first: their
                 // slots lead the band (TreeStream::loadShrubs)
                 trees_.enableFlowers();   // v1.6's flowers: their slots lead the band
+                trees_.setStreamCenter(double(opt_.camX) + clip_.originX, double(opt_.camZ) + clip_.originZ);   // (a streamed map: its squares round the spawn first)
                 if (!std::getenv("V2_NO_TREES") && !std::getenv("V2_NO_SHRUBS")) {
                     std::string sp = tp, serr;
                     sp.replace(sp.size() - 8, 8, ".vbshrubs");
@@ -686,9 +701,13 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                             std::printf("  rocks    bodies OFF: %s\n", berr.c_str());
                     }
                     // ...AND THE FLY AGARICS under the conifers (their slots end the band: after the rocks)
-                    trees_.enableMushrooms(v2::asset("game/assets/foilage/amanita"));
                     // ...AND v1.6's BEEHIVES in their layer, on the aspens and a few tall conifers (the bees' homes)
-                    trees_.enableHives(v2::asset("game/assets/decoration/beehive.vox"));
+                    // (neither in a songbirds' place -- the Grand Canyon is no pine wood, user 2026-10-30 "take all of the
+                    //  pine forest life out of the canyons" -> "go for it": the mushrooms; its bees are already gone)
+                    if (!place().songbirdsOnly) {
+                        trees_.enableMushrooms(v2::asset("game/assets/foilage/amanita"));
+                        trees_.enableHives(v2::asset("game/assets/decoration/beehive.vox"));
+                    }
                     trees_.enableCarrots(v2::asset("game/assets/culinary/carrot.vox"));   // (user 2026-10-20: patches of 3-7)
                     trees_.enableVeg(TreeStream::kVegOnion, v2::asset("game/assets/culinary/onion.vox"));   // ...and onions
                     // ...AND SPIDER WEBS on a few trees, the user's spider on each hub (the way to get string)
@@ -845,6 +864,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     std::printf("  reserve  %d colour(s) for the cave's amethyst and diamonds\n", n);
                 }
             }
+            // ...AND THE DIAMONDS' CYAN GLOW, every launch (user 2026-10-28: "make the squares emmisve cyan like the
+            // diamonds" -- the menus' empty squares wear it too): minted at the cave's load it found the table full
+            // ("no palette room") and the diamonds' tips stayed plain; here there is still room (diamondGlowMtl)
+            std::printf("  reserve  the diamonds' cyan glow: %u\n", unsigned(diamondGlowMtl()));
             v2::loadMark("  ground mesh, reserves");
             // ...their models, and the first regions round the eye on the streamed ground
             if (treesLoaded) {
@@ -1441,6 +1464,16 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             return uint8_t(world_.terrain.woodBit(x, z) | (clip_.ok ? uint8_t(kWoodBirch) : uint8_t(0)));
         };
         eagles_.load(world_);
+        // ...and the Grand Canyon's ravens beside them (Eagles::ravens) and its flies, each on its own (ai/flies.h), user
+        // 2026-10-30 -- only there
+        if (place().songbirdsOnly) {
+            ravens_.ground = eagles_.ground;
+            ravens_.wood = eagles_.wood;
+            ravens_.ravens = true;
+            ravens_.load(world_);
+            flies_.ground = [this](float x, float z) { return lifeGroundM(x, z); };
+            flies_.load(world_);
+        }
         // ...and the player's own body, for F5's third person (player/playerbody.h, 2026-10-12)
         // A TEARDOWN CHARACTER by default (user 2026-10-12: "find the player model in the teardown files. then import it
         // into the game"): Sven Lagom out of the user's own Teardown install, 5 cm voxels, rigid limbs on Rocketbox's
@@ -1464,7 +1497,18 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // every flyer-band model has to be registered before anything is
         // built. opt_.birdDir is assets/life, which is where they live.
         // the streamed world bears only its own kinds: the rest are not grown (see setStreamKinds)
-        if (clip_.ok) bunnies_.setStreamKinds();
+        if (clip_.ok) {
+            // (a place with 'life songbirds' -- the Grand Canyon -- bears the chipmunk, the cobra and the green gecko
+            //  alone, on any of its ground: user 2026-10-30, "take all of the pine forest life out of the canyons. besides
+            //  the song birds" -> "keep the chipmunk" -> "put the cobra in the grand canyon, as well as the green lizard.
+            //  none from my vox files" -- both are grown, gen_cobra and gen_greengecko)
+            if (place().songbirdsOnly) {
+                bunnies_.setOnlyKinds({kMarchChipmunk, kMarchCobra, kMarchGreenGecko});
+                bunnies_.anyWood = true;
+            } else {
+                bunnies_.setStreamKinds();
+            }
+        }
         bunnies_.load(world_, opt_.birdDir + "/bunny");
         v2::loadMark("  life: bunnies");
         v2::loadMark("  life: the player's body");
@@ -2639,13 +2683,22 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             // ...THE ESC MENU'S OWN HAMMER since (user 2026-10-12: "the hammer in the hand when pressing e is not the
             // right hammer. it should be the hammer located in the esc menu"), and ITS PENCIL since -- see
             // craftHandVox; the grown hammer above only if the file will not read
+            // ...AND THE HAMMER AGAIN (user 2026-10-28: "when pressing x for crafting, place a hammer in the right hand as
+            // before"): the workbench's piece 0, mirrored as the pencil was, on the same pose (the pencil had the hammer's)
             {
                 VoxModel wm;
-                if (craftHandVox(&wm)) hm = std::move(wm);
+                if (workbenchPieceVox(0, &wm)) hm = std::move(wm);
             }
-            if (!held_.addVox(world_, "pencil", hm, "pencil (workbench.vox)",
-                                HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.809f, 1.658f, 1.000f}, Takes::Nothing)) featherTool_ = -1;   // (the user's bake 2026-10-12)
+            if (!held_.addVox(world_, "hammer", hm, "hammer (workbench.vox)",
+                                HeldPose{10.657f, -3.139f, 8.730f, 0.040f, -1.809f, 1.658f, 1.000f}, Takes::Nothing)) featherTool_ = -1;   // (the user's bake 2026-10-28, off the [K] card)
         }
+        // THE INVENTORY'S HAND, THE FEATHER (user 2026-10-28: "when pressing e for inventory, place the feather"): a
+        // feather of the menu's own on the carried feather's pose -- giving and stowing the one you carry would change
+        // what you carry. Before the kit's feather, so a lookup by name that keeps the last match finds that one
+        invHandTool_ = held_.count();
+        if (!held_.add(world_, "feather", opt_.feather, HeldPose{8.799f, -2.768f, 8.730f, 0.040f, -1.459f, -0.093f, 1.000f},
+                       Takes::Nothing))
+            invHandTool_ = -1;
         // THE CAMPFIRE, a thing to carry once made (user 2026-10-13: "put the campfire in the e menu") -- stowed at
         // start like every tool; the E menu hands it over (ui/app_room.cpp: campfireVox, kCraftables)
         {
@@ -2668,7 +2721,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // THE ESC MENU'S THINGS, TO CARRY (user 2026-10-25: "put the feather, pencil, hammer, clippers, and compass in
         // the inventory"): the feather's own .vox, the workbench's pencil, hammer and pliers (the menu's buttons), and
         // the compass's first frame with its gold -- stowed with the rest below, the opening kit hands them over
-        // (giveRodKit). The pencil is a second one: featherTool_'s stays the crafting menu's own hand.
+        // (giveRodKit). The hammer and the feather are second ones: featherTool_'s and invHandTool_'s are the menus' own hands.
         {
             const HeldPose flat{8.799f, -0.910f, 8.730f, 0.040f, -1.809f, 1.658f, 1.000f};   // (the menu pencil's)
             const HeldPose held{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f};   // (the spear's)
@@ -2778,6 +2831,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (!freshEachLaunch()) loadWorld();   // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
         loadCaves();        // ...and the caves, after the saved digs (they take the ground from under themselves -- world/app_cave.cpp)
         caveResume();       // ...and a launch that left off inside one, put back in it (not on the hillside over it)
+        houseResume();      // ...and one that left off up in a placed cabin, on its floor (not at its foot)
         // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING
         //    ELSE (user 2026-09-29: "remove all the tools in hand except
         //    the axe. so just axe and rifle") --------------------------

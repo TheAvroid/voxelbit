@@ -167,9 +167,37 @@ std::string ForestApp::runCommand(std::string line) {
     // home (kHomeWorldX, app_spawn.inl), kept as a WORLD point so it holds whatever the origin has re-based to; you
     // arrive facing south-west
     // ...and /home 2, the second spot (kHome2WorldX)
+    // /sethome (user 2026-10-30: "let me type /sethome in the game on run.bat. dont let the player do this on
+    // player.bat. then remember that for the spawn point"): here and the way you face -- saveSetHome, app_spawn.cpp
+    if (verb == "sethome" && !opt_.playerBuild) return saveSetHome();
     if (verb == "home" && !opt_.playerBuild) {
         if (!arg.empty() && arg != "1" && arg != "2") return "home: /home or /home 2";
         const bool two = arg == "2";
+        // ...THE CABIN FIRST (user 2026-10-30: "let me type /home to go to the cabin spawn"): the newest one placed here,
+        // on its floor, looking out of its window (findHouseSpot)
+        Vec3 cf;
+        float cyaw = 0.0f;
+        if (!two && clip_.ok && !houses_.empty() && cabinSpot(houses_.back(), &cf, &cyaw)) {
+            char tp[96];
+            std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", double(cf.x), double(cf.y + player_.eyeHeight() + 0.05f), double(cf.z));
+            const std::string at = runCommand(tp);
+            yaw_ = cyaw;
+            pitch_ = 0.0f;
+            return at + " -- the cabin";
+        }
+        // ...THE HOME YOU SET (/sethome) next
+        if (const SetHome mine = setHome(); mine.on && !two && clip_.ok) {
+            char tp[96];
+            if (mine.hasY)   // (its height too: tp's y is the eye, and a cabin's floor is over the ground)
+                std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", mine.x - clip_.originX, double(mine.y + player_.eyeHeight() + 0.1f),
+                              mine.z - clip_.originZ);
+            else
+                std::snprintf(tp, sizeof tp, "tp %.2f %.2f", mine.x - clip_.originX, mine.z - clip_.originZ);
+            const std::string at = runCommand(tp);
+            yaw_ = mine.yaw;
+            pitch_ = 0.0f;
+            return at;
+        }
         // A PLACE'S OWN HOME (world/place.h -- Colorado's): onto the ground there, facing its way (both /home and /home 2)
         if (place().home && clip_.ok) {
             char tp[96];
@@ -251,6 +279,16 @@ std::string ForestApp::runCommand(std::string line) {
             const std::string at = runCommand(cmd);
             yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f;
             pitch_ = -89.0f;
+            return at;
+        }
+        // /tp cave view (2026-10-28, the entrance types looked at): on the ground 16 m out from the mouth, facing it
+        if (arg == "cave view" && !caves_.empty()) {
+            const CaveLive &c = caves_.front();
+            char cmd[128];
+            std::snprintf(cmd, sizeof cmd, "tp world %.1f %.1f", c.mouthX - 16.0 * c.inX, c.mouthZ - 16.0 * c.inZ);
+            const std::string at = runCommand(cmd);
+            yaw_ = std::atan2(c.inX, -c.inZ) * 57.29578f;
+            pitch_ = 4.0f;
             return at;
         }
         // /tp cave door, /tp cave doorout (2026-10-27, the doorway's headroom looked at): 4 m in from the mouth, dropped onto
@@ -892,6 +930,109 @@ std::string ForestApp::runCommand(std::string line) {
                       walkN, plantSolid, orphan, voxNoWalk);
         return std::string(out) + first;
     }
+    // /cavereach (2026-10-28, the cave TYPES walked): from the floor under you, every floor a walker gets to -- a step up
+    // 0.95 m at most (the cave's stepUp), a drop 3 m at most, 1.8 m of air over every one -- and how far in and how deep
+    // that is, against all the cave's floors
+    if (verb == "cavereach") {
+        if (caves_.empty()) return std::string("cavereach: no cave grown");
+        const CaveLive &c = caves_.front();
+        const size_t plane = size_t(c.sx) * size_t(c.sz);
+        constexpr int kHead = 18, kUp = 9, kDown = 30;
+        auto solid = [&](int x, int y, int z) { return y < 0 || (y < c.sy && c.walk[size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * plane] != 0); };
+        auto standable = [&](int x, int y, int z) {
+            if (y <= 0 || y + kHead > c.sy || !solid(x, y - 1, z)) return false;
+            for (int k = 0; k < kHead; ++k)
+                if (solid(x, y + k, z)) return false;
+            return true;
+        };
+        // every column's floors, low to high (CSR)
+        std::vector<uint32_t> first(plane + 1, 0);
+        std::vector<int16_t> fl;
+        for (size_t col = 0; col < plane; ++col) {
+            first[col] = uint32_t(fl.size());
+            const int x = int(col % size_t(c.sx)), z = int(col / size_t(c.sx));
+            for (int y = 1; y + kHead <= c.sy; ++y)
+                if (standable(x, y, z)) fl.push_back(int16_t(y));
+        }
+        first[plane] = uint32_t(fl.size());
+        const int px = int(std::floor((double(player_.pos.x) + clip_.originX) / VOXEL_M)) - int(c.ci0);
+        const int pz = int(std::floor((double(player_.pos.z) + clip_.originZ) / VOXEL_M)) - int(c.cj0);
+        const int py = int(std::floor((double(player_.pos.y) - double(clip_.datumY)) / VOXEL_M)) - c.baseVox + 3;
+        if (px < 0 || pz < 0 || px >= c.sx || pz >= c.sz) return std::string("cavereach: you are off the cave's box");
+        int start = -1;
+        for (uint32_t k = first[size_t(px) + size_t(pz) * size_t(c.sx)]; k < first[size_t(px) + size_t(pz) * size_t(c.sx) + 1]; ++k)
+            if (fl[k] <= py) start = int(k);
+        if (start < 0) return std::string("cavereach: no floor under you in the cave's walk");
+        std::vector<uint8_t> seen(fl.size(), 0);
+        std::vector<uint32_t> q{uint32_t(start)};
+        seen[size_t(start)] = 1;
+        auto colOf = [&](uint32_t k) { return size_t(std::upper_bound(first.begin(), first.end(), k) - first.begin()) - 1; };
+        double uMin = 1e9, uMax = -1e9;
+        int yLow = INT_MAX, yHigh = INT_MIN;
+        while (!q.empty()) {
+            const uint32_t k = q.back();
+            q.pop_back();
+            const size_t col = colOf(k);
+            const int x = int(col % size_t(c.sx)), z = int(col / size_t(c.sx)), y = fl[k];
+            const double wx = (double(c.ci0 + x) + 0.5) * VOXEL_M - c.mouthX, wz = (double(c.cj0 + z) + 0.5) * VOXEL_M - c.mouthZ;
+            const double u = wx * c.inX + wz * c.inZ;
+            uMin = std::min(uMin, u), uMax = std::max(uMax, u), yLow = std::min(yLow, y);
+            if (c.surf[col] != INT_MIN && y + c.baseVox < c.surf[col] - 30) yHigh = std::max(yHigh, y);
+            static const int kD[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (const auto &d : kD) {
+                const int nx = x + d[0], nz = z + d[1];
+                if (nx < 0 || nz < 0 || nx >= c.sx || nz >= c.sz) continue;
+                const size_t nc = size_t(nx) + size_t(nz) * size_t(c.sx);
+                for (uint32_t n = first[nc]; n < first[nc + 1]; ++n) {
+                    if (seen[n] || fl[n] - y > kUp || y - fl[n] > kDown) continue;
+                    bool clear = true;   // (stepping up: the head's room over where you stand too)
+                    for (int h = y + kHead; h < fl[n] + kHead && clear; ++h) clear = !solid(x, h, z);
+                    if (!clear) continue;
+                    seen[n] = 1, q.push_back(n);
+                }
+            }
+        }
+        long got = 0, under = 0, gotUnder = 0;
+        int yAll = INT_MAX;
+        for (size_t k = 0; k < fl.size(); ++k) {
+            got += seen[k];
+            const size_t col = colOf(uint32_t(k));
+            if (c.surf[col] != INT_MIN && fl[k] + c.baseVox < c.surf[col] - 30) ++under, gotUnder += seen[k], yAll = std::min(yAll, int(fl[k]));
+        }
+        char out[384];
+        std::snprintf(out, sizeof out, "cavereach: %ld of %zu floor cells reached (%ld of the %ld under the hill); in %.0f..%.0f m; "
+                      "deepest reached %.1f m under the mouth, the cave's deepest %.1f m; the highest reached under the hill %.1f m "
+                      "OVER the mouth",
+                      got, fl.size(), gotUnder, under, uMin, uMax, double(c.mouthTopVox - (c.baseVox + yLow)) * VOXEL_M,
+                      double(c.mouthTopVox - (c.baseVox + yAll)) * VOXEL_M,
+                      yHigh == INT_MIN ? 0.0 : double(c.baseVox + yHigh - c.mouthTopVox) * VOXEL_M);
+        // ...AND ITS PLAN (/cavereach <file.ppm>, 2026-10-28 -- the kit caves' joins looked at): from above, a column with a
+        // floor reached green, one with floors under the hill none of them reached red, the rest of the cave's grey
+        if (!arg.empty()) {
+            const int W = c.sx, H = c.sz;
+            std::vector<uint8_t> img(size_t(W) * size_t(H) * 3, 20);
+            for (int z = 0; z < H; ++z)
+                for (int x = 0; x < W; ++x) {
+                    const size_t col = size_t(x) + size_t(z) * size_t(c.sx);
+                    bool any = false, hit = false;
+                    for (uint32_t k = first[col]; k < first[col + 1]; ++k) {   // (a floor with rock over it: the cave's own)
+                        bool roofed = false;
+                        for (int h = fl[k] + 18; h < c.sy && !roofed; ++h) roofed = solid(x, h, z);
+                        if (roofed) any = true, hit = hit || seen[k];
+                    }
+                    uint8_t *p = &img[(size_t(H - 1 - z) * size_t(W) + size_t(x)) * 3];
+                    if (hit) p[0] = 60, p[1] = 220, p[2] = 90;
+                    else if (any) p[0] = 230, p[1] = 50, p[2] = 40;
+                    else if (c.colTop[col] > 0) p[0] = p[1] = p[2] = 80;
+                }
+            if (FILE *f = std::fopen(arg.c_str(), "wb")) {
+                std::fprintf(f, "P6\n%d %d\n255\n", W, H);
+                std::fwrite(img.data(), 1, img.size(), f);
+                std::fclose(f);
+            }
+        }
+        return std::string(out);
+    }
     if (verb == "cavedig") {
         // ("/cavedig down [n]": at the floor in front of you; "/cavedig coal|iron|amethyst [fist] [n]": aimed at the
         //  nearest such deposit's face, a tool's blow -- or the bare hand's, which leaves coal and iron in -- 2026-10-27)
@@ -1274,7 +1415,7 @@ std::string ForestApp::runCommand(std::string line) {
         if (opt_.playerBuild) return std::string("give: not in this build");
         if (arg.empty()) return std::string("give: a tool's name -- torch, stone pick, stone axe, flint and steel ...");
         for (int i = 0; i < held_.count(); ++i)
-            if (i != featherTool_ && held_.tool(i).name && arg == held_.tool(i).name) {
+            if (!menuHandTool(i) && held_.tool(i).name && arg == held_.tool(i).name) {
                 if (!held_.tool(i).carried) held_.give(i);
                 held_.select(i);
                 return std::string("give: ") + arg + " -- in your hand";
@@ -2916,7 +3057,17 @@ std::string ForestApp::runCommand(std::string line) {
         if (!craftOpen_) return "craftmake: open the crafting showcase first (/craft)";
         if (arg == "next" || arg == "prev") {
             cycleCraftItem(arg == "next" ? 1 : -1);
-            return "showing item " + std::to_string(craftItem_);
+            return "showing " + craftWhere();
+        }
+        // ...and "up|down": SHIFT + the wheel's row step (2026-10-28 -- the empty rows too)
+        if (arg == "up" || arg == "down") {
+            cycleCraftRow(arg == "up" ? 1 : -1, true);
+            return "showing " + craftWhere();
+        }
+        // ...and "move": [caps] -- lift the item in the middle, or put the lifted one down there (2026-10-28)
+        if (arg == "move") {
+            craftMoveKey();
+            return "move -- showing " + craftWhere();
         }
         return craftMake() ? std::string("craftmake: made it -- it flies into you")   // (see gCraftAbsorb)
                            : std::string("craftmake: refused (not enough bits -- the red flash -- or already owned)");

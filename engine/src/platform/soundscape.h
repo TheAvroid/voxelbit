@@ -73,11 +73,19 @@ class Soundscape {
         float cave = 0.0f;
     };
 
+    // THE GRAND CANYON'S OWN (a .vbplace with 'life songbirds' -- user 2026-10-30: "replace the ambient sound files in the
+    // grand canyon and play high quality grand canyon type ambient sounds instead"): the pine wood's beds go -- its wind
+    // in the trees and over the grass -- and the canyon's come in: a real desert canyon's air by day (its wind and its few
+    // birds ringing off the walls), an open desert wind always, ravens calling now and then by day. The night keeps the
+    // crickets, the river its own bed, height its high wind. tools/canyon_sound.py made the files. Opened by enableCanyon
+    // once the place is known (the audio opens on its own task, before the map's .vbplace is read), never elsewhere.
     bool open(vb::AudioDevice &dev, const std::string &soundDir, float master, bool swampBeds) {
         master_ = master;
+        dev_ = &dev, soundDir_ = soundDir;
         int n = 0;
         for (Bed &b : beds_) {
             if (b.swampOnly && !swampBeds) continue;   // the swamp's 20 MB only where there is a swamp
+            if (b.canyonOnly) continue;                // ...the canyon's in the canyon (enableCanyon)
             // Quietly optional: the folder is not in git (see the header).
             const std::string path = soundDir + "/nature/" + b.file + ".mp3";
             if (!fileExists(path)) continue;
@@ -98,6 +106,22 @@ class Soundscape {
         }
         std::printf("  nature   %d bed(s) -- see sound/nature (Sonniss GDC bundles)\n", n);
         return n > 0;
+    }
+    // THE CANYON'S BEDS AND RAVENS, opened the first frame the place says so (see open) -- once
+    void enableCanyon() {
+        if (canyon_ || !dev_) return;
+        canyon_ = true;
+        int n = 0;
+        for (Bed &b : beds_) {
+            if (!b.canyonOnly) continue;
+            const std::string path = soundDir_ + "/nature/" + b.file + ".mp3";
+            if (fileExists(path)) n += b.bed.open(*dev_, path, b.gain * master_);
+        }
+        for (int i = 0; i < 2; ++i) {
+            const std::string path = soundDir_ + "/nature/raven_" + std::to_string(i + 1) + ".mp3";
+            ravens_[i] = fileExists(path) ? splash_.load(path, 0.5f, 2, /*optional=*/true) : -1;
+        }
+        std::printf("  nature   the canyon's own: %d bed(s), ravens %s\n", n, ravens_[0] >= 0 ? "yes" : "none");
     }
     bool any() const {
         for (const Bed &b : beds_)
@@ -129,6 +153,8 @@ class Soundscape {
     float winter() const { return winter_; }
     // How far into a cave's quiet the listener is, 0..1 (the bird bed and the life's calls give way to it)
     float cave() const { return cave_; }
+    // The canyon's beds are playing (the app takes the wood's bird bed, its woods calls and the desert bed away)
+    bool canyon() const { return canyon_; }
 
     void update(float dt, const Place &p, float hour, bool under) {
         // -- UNDER THE SURFACE ------------------------------------------------
@@ -166,8 +192,20 @@ class Soundscape {
 
         // wind: in the trees, over the open, and at height -- the three sum,
         // so standing at a wood's edge hears both halves of it
-        level(kWindTrees, p.woods * dry * (1.0f - 0.5f * p.swamp) * wet, dt);
-        level(kWindOpen, (1.0f - p.woods) * dry * (1.0f - p.swamp) * wet, dt);
+        // (the canyon: neither of the wood's two -- its own air and wind instead, and a raven every minute or two by day)
+        const float notCanyon = canyon_ ? 0.0f : 1.0f;
+        level(kWindTrees, p.woods * dry * (1.0f - 0.5f * p.swamp) * wet * notCanyon, dt);
+        level(kWindOpen, (1.0f - p.woods) * dry * (1.0f - p.swamp) * wet * notCanyon, dt);
+        if (canyon_) {
+            level(kCanyonDay, day * wet, dt);
+            level(kCanyonWind, (0.55f + 0.45f * night) * wet, dt);   // (the day's own bed carries a wind of its own)
+            ravenIn_ -= dt * day * above_;
+            if (ravenIn_ <= 0.0f) {
+                const int k = ravens_[rand01() < 0.5f ? 0 : 1];
+                if (k >= 0) splash_.play(k, 0.35f + 0.45f * rand01());   // near or far off down the walls
+                ravenIn_ = 40.0f + 80.0f * rand01();
+            }
+        }
         level(kWindHigh, clampf01(p.high + 0.35f * p.snow), dt);
         // the night: crickets everywhere it is warm and dry enough to have them
         level(kNight, night * (1.0f - 0.7f * p.desert) * (1.0f - p.swamp) * (1.0f - p.snow), dt);
@@ -195,11 +233,13 @@ class Soundscape {
         return float(rng_ & 0xFFFFFFu) / 16777216.0f;
     }
 
-    enum { kWindTrees, kWindOpen, kWindHigh, kNight, kLake, kStream, kRiver, kSwampDay, kSwampNight, kWinter, kUnderwater, kCave, kBeds };
+    enum { kWindTrees, kWindOpen, kWindHigh, kNight, kLake, kStream, kRiver, kSwampDay, kSwampNight, kWinter, kUnderwater, kCave,
+           kCanyonDay, kCanyonWind, kBeds };
     struct Bed {
         const char *file;
         float gain;          // under the birds -- see the header
         bool swampOnly = false;
+        bool canyonOnly = false;
         vb::Ambience bed;
     };
     // Same order as the enum.
@@ -218,11 +258,19 @@ class Soundscape {
         // the cave (2026-10-26): Pachamedias' San Pedro caves, Sorata, Bolivia (the air, its 62 Hz hum taken out) under
         // Soundrangers' cave drips -- tools/cave_bed.py
         {"cave", 1.0f},           //                                                 -4 dB
+        // the Grand Canyon (2026-10-30, tools/canyon_sound.py): Faunethic's desert canyon in Jordan, its air and birds in
+        // the walls' reverb -- the bird bed's place, so as loud as it; Soundrangers' desert wind under it
+        {"canyon_day", 1.3f, false, true},    //                                     -2 dB
+        {"canyon_wind", 0.65f, false, true},  //                                     -8 dB
     };
     float master_ = 1.0f;
     float winter_ = 0.0f, cave_ = 0.0f;
+    bool canyon_ = false;
+    float ravenIn_ = 20.0f;   // the first raven ~20 s in
+    vb::AudioDevice *dev_ = nullptr;   // (kept for enableCanyon)
+    std::string soundDir_;
     vb::Sfx splash_;
-    int plunge_ = -1, bubbles_[2] = {-1, -1};
+    int plunge_ = -1, bubbles_[2] = {-1, -1}, ravens_[2] = {-1, -1};
     float under_ = 0.0f, above_ = 1.0f, muffleHz_ = 0.0f, bubbleIn_ = 0.0f;
     bool wasUnder_ = false;
     uint32_t rng_ = 0x2545F491u;

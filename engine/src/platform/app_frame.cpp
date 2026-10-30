@@ -47,25 +47,6 @@ static void keepBareArmSlot(HeldItem &held, bool level) {
         if (held.tool(i).bare >= 0 && !held.tool(i).carried) held.give(i);
 }
 
-// THE E MENU'S PENCIL INTO A RUNNING GAME (user 2026-10-12: "instead of the hammer, do the pencil when crafting
-// something"): a session that loaded the hammer has its model rebuilt as the pencil in place, once (craftHandVox,
-// app_load.cpp). A fresh load names it "pencil" and this does nothing (craftHandVox lives in app_load's object:
-// linked live in the same reload as this, blink refused the call as unresolved -- app_load had to go in first).
-bool craftHandVox(VoxModel *out);
-static bool gCraftHandSwapTried = false;
-static void swapCraftHandLive(World &world, HeldItem &held, int tool) {
-    if (gCraftHandSwapTried || tool < 0 || tool >= held.count()) return;
-    gCraftHandSwapTried = true;
-    const Tool &t = held.tool(tool);
-    if (std::string(t.name) != "hammer" || t.models.empty()) return;
-    VoxModel vm;
-    int sx = 0, sy = 0, sz = 0;
-    if (!craftHandVox(&vm) || !world.replaceHeldVox(t.models[0], vm, "pencil (workbench.vox)", &sx, &sy, &sz)) return;
-    held.reshape(tool, "pencil", sx, sy, sz);
-    std::printf("live: the E menu's hammer is the pencil now (%dx%dx%d)\n", sx, sy, sz);
-    std::fflush(stdout);
-}
-
 // THE BODY'S ONE-SHOTS (user 2026-10-12: "add all of those animations to the player model"), from what the hand
 // and the vitals did since the last frame: a new swing (HeldItem::swingT starts over) is a punch with the bare arm --
 // jab and cross by turns -- or a tool's swing over the hand's own 570 ms; a hit point lost is a flinch. File scope:
@@ -1935,12 +1916,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         world_.hideFlyerBand(kCritterSlot0, kCritterSlots);      // the small ones
     }
     lifeShown_ = !lifeOff;
+    // THE SONGBIRDS' PLACE (.vbplace 'life songbirds' -- the Grand Canyon, user 2026-10-30: "take all of the pine forest
+    // life out of the canyons. besides the song birds", "keep the chipmunk", "put the cobra ... as well as the green
+    // lizard"): the flying flock and the perched songbirds, and on the ground the chipmunk, the cobra and the green
+    // gecko (app_load), the eagles with ravens beside them (ravens_), the flies -- no butterflies, owls, fish, frogs or bees: none
+    // of them ticks, so none is ever born
+    const bool songOnly = place().songbirdsOnly;
     if (streamLife && !streamLifeSet_) {
         streamLifeSet_ = true;
-        bunnies_.setStreamKinds();   // elk .. red fox, chipmunk, mouse, snake, beaver -- see setStreamKinds
+        if (!songOnly) bunnies_.setStreamKinds();   // elk .. red fox, chipmunk, mouse, snake, beaver -- see setStreamKinds
         // the hummingbird, and v1.6's hand-made cardinal, robin and blue bird (user 2026-10-11)
         birds_.setOnlySpecies(kBirdHummingbird, 2 /*cardinal*/, 1 /*robin*/, 0 /*blue bird*/);
-        birds_.owls = true;   // ...and the great horned owl by night (user 2026-10-12 -- see Birds::owlSlot)
+        birds_.owls = !songOnly;   // ...and the great horned owl by night (user 2026-10-12 -- see Birds::owlSlot)
     }
     // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
     gLifeIgnoresPlayer = cinema_;
@@ -1953,7 +1940,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
     }
     // (and on the streamed map: user 2026-10-12, "import the butterflies ... from v1.6")
-    if (!arcadeLife || streamLife) flock_.update(dt, world_, player_.pos); gLifeProf.mark("flock");
+    if ((!arcadeLife || streamLife) && !songOnly) flock_.update(dt, world_, player_.pos); gLifeProf.mark("flock");
+    // ...and in their place in the Grand Canyon, its flies -- in the butterflies' run of the flyer band (ai/flies.h)
+    if ((!arcadeLife || streamLife) && songOnly && flies_.ready()) {
+        flies_.update(dt, player_.pos);
+        flies_.publish(world_, 0);
+    }
     lap(kLapButterflies);
     // -- PERCHES ARE LOOKED FOR FURTHER OUT THAN COLLISION IS ----------
     //
@@ -2011,7 +2003,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         birds_.wet = [this](float x, float z) { return lifeWet(x, z); };
     }
     // NO SONGBIRDS OR BUTTERFLIES IN THE DESERT (user 2026-10-24) -- the perched birds, the flying flock, the butterflies
-    if (clip_.ok && !birds_.barren)
+    // (not in a songbirds' place -- the canyon's scrub is where they ARE: see songOnly)
+    if (clip_.ok && !birds_.barren && !songOnly)
         birds_.barren = flock_.barren = flock2_.barren = [this](float x, float z) { return lifeWood(x, z) == kWoodDesert; };
     birds_.night = world_.sky.sunDir().y < -0.05f;   // the owls' hour: the sun ~3 degrees under (Birds::owlSlot)
     if (!arcadeLife || streamLife) birds_.update(dt, perches_, player_.pos); gLifeProf.mark("birds");
@@ -2040,7 +2033,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (clipRepaintWas_ && !clip_.refreshMask_) lake_.remeasure();
         clipRepaintWas_ = clip_.refreshMask_ != 0u;
     }
-    const bool lakeLive = (!arcadeLife && !streamLife) || (streamLife && opt_.showWater);
+    const bool lakeLive = ((!arcadeLife && !streamLife) || (streamLife && opt_.showWater)) && !songOnly;   // (and the frogs)
     if (!lakeLive && lakeShown_) world_.hideFlyerBand(kButterflySlots + kBirdSlots, kLakeSlots);
     lakeShown_ = lakeLive;
     if (lakeLive) lake_.update(dt, world_.terrain, player_.pos, forward());
@@ -2191,8 +2184,15 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         playerBody_.publish(world_, dt, player_.pos + rideShift_, forward(), bs, true); gLifeProf.mark("body");   // (+ the glide down off a horse)
     }
     // ...and the eagles wheeling over the birch (ai/eagles.h)
+    // (a songbirds' place keeps them -- "keep the bald eagles in the canyons", user 2026-10-30 -- and has its RAVENS
+    //  beside them: ravens_, Eagles::ravens, "crreate me raven in game in the canyons")
     const bool eaglesFlush = (!arcadeLife || streamLife) && eagles_.ready();
     if (!arcadeLife || streamLife) {   // (the streamed map's too: user 2026-10-12 -- see eagles_.wood)
+        // (the Grand Canyon's ravens first: eagles_.publish flushes the band)
+        if (ravens_.ready()) {
+            ravens_.update(dt, player_.pos);
+            ravens_.publish(world_, kRavenBand0);
+        }
         eagles_.update(dt, player_.pos);
         eagles_.publish(world_); gLifeProf.mark("eagles");
     }
@@ -2208,7 +2208,23 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // happens to lie under the stage and hold nine slots showing them.
     if (world_.staged()) {
         // the deck's tree (user 2026-10-23: trees, not the toucan -- see stageSubject); the editor stays down
+        // ...IN THE WOOD'S WIND (user 2026-10-29: "wind doesnt seem to work on the trees in the asset editor"): the
+        // shared gust moves on where the wood was left (windTick, which the wood's own branch skips here), and the
+        // tree leans by it as a tree there would (TreeStream::deckLean; publishDeckTree draws it)
+        deckLeanX_ = deckLeanZ_ = 0.0f;
+        deckPieceX_.clear(), deckPieceZ_.clear();
+        if (clip_.ok && !trees_.modelsLoading()) {
+            trees_.windTick(clip_.originX + double(woodPos_.x), clip_.originZ + double(woodPos_.z), windField().prevailing(),
+                            float(dt));
+            if (!deckTrees_.empty() && deckTrees_[size_t(deckTree_)].sways)
+                trees_.deckLean(deckTrees_[size_t(deckTree_)], float(dt), &deckLeanX_, &deckLeanZ_, &deckPieceX_, &deckPieceZ_);
+        }
         publishDeckTree();
+        // ...and the bare hand, whatever the kit holds (see deckHandWas_)
+        if (held_.ready() && held_.bareTool() >= 0) {
+            if (deckHandWas_ < 0) deckHandWas_ = held_.selected();
+            held_.select(held_.bareTool());
+        }
     } else {
       if (!arcadeLife || streamLife) {   // see arcadeLife -- the populations through the critters
         { const Vec3 f = forward(); bunnies_.setFacing(f.x, f.z); }   // see colonyOrder
@@ -2269,8 +2285,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         for (const Vec3 &h : bunnies_.coupleHearts()) addHeart(h);
         // ...AND WHATEVER GAS THE SKUNKS LET GO -- see render/gas.h
         // ...AND A SILVERBACK'S CHEST BEAT, from him -- see LifeVoices::display
+        // ...AND A HUNTING PACK'S HOWL before it comes (user 2026-10-28) -- see kWolfHowlSec
         for (const Bunnies::DisplayEvent &dv : bunnies_.displayEvents())
-            lifeVoices_.display(dv.at, length(dv.at - player_.pos));
+            if (dv.kind == kMarchWolf) lifeVoices_.howl(dv.at, length(dv.at - player_.pos));
+            else lifeVoices_.display(dv.at, length(dv.at - player_.pos));
         for (const Bunnies::GasEvent &g : bunnies_.gasEvents()) {
             gas_.emit(g.at, g.bx, g.bz, g.n, g.power, simMs_);
             static const bool gasLog = std::getenv("V2_GAS_LOG") != nullptr;   // a TEST knob
@@ -2437,14 +2455,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // A HIVE CAME DOWN WITH ITS TREE (user 2026-10-19: "have the bees become hostile and start attacking the
             // player as a swarm"): the bees round it turn on you, and every free bee of the band pours out of it, angry
             for (const Vec3 &h : trees_.takeHivesDown()) {
+                if (songOnly) continue;   // (no bees in a songbirds' place -- see songOnly)
                 const int woke = bees_.anger(h, kBeeAngerM);
                 const int out = bees_.swarm(h);
                 std::printf("v2: a hive came down -- the swarm is up: %d angered, %d out of the hive\n", woke, out);
                 std::fflush(stdout);
             }
-            bees_.update(dt, beeTarget(), hivesNear_, bloomsNear_, &perches_);
-            beeStings();
-            bees_.publish(world_, kBeeSlot0);
+            if (!songOnly) {
+                bees_.update(dt, beeTarget(), hivesNear_, bloomsNear_, &perches_);
+                beeStings();
+                bees_.publish(world_, kBeeSlot0);
+            }
             const bool frogsLive = lakeLive;
             if (!frogsLive && frogsShown_) critters_.dropFrogs();
             frogsShown_ = frogsLive;
@@ -2604,7 +2625,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // ...AND NOT IN THE TROPICS (user 2026-10-02: "get rid of the songbirds from
     // the tropics"): the bed is a temperate wood's songbirds; the tropics' birds
     // are its toucans and parrots, heard from where they sit (LifeVoices)
-    ambience_.update(dt, forestGain() * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
+    // ...AND NOT IN THE GRAND CANYON (a 'life songbirds' place, user 2026-10-30: "replace the ambient sound files in the
+    // grand canyon"): its own beds and ravens instead (Soundscape::enableCanyon) -- the wood's birds, its woods calls and
+    // the desert's wind all go
+    if (place().songbirdsOnly) scape_.enableCanyon();
+    const float notCanyon = scape_.canyon() ? 0.0f : 1.0f;
+    ambience_.update(dt, notCanyon * forestGain() * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
                              (1.0f - 0.8f * scape_.winter()) *
                              (1.0f - clampf(world_.terrain.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f)) *
                              (1.0f - scape_.cave()));   // (none in a cave -- user 2026-10-26: "take the nature sounds out of the caves")
@@ -2704,6 +2730,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             bunnies_.livePoints(&lifeHeard_);
             flock2_.livePoints(&lifeHeard_);
             eagles_.livePoints(&lifeHeard_);
+            ravens_.livePoints(&lifeHeard_);
+            flies_.livePoints(&lifeHeard_);
             birds_.livePoints(&lifeHeard_);
             lake_.livePoints(&lifeHeard_);
             caveLifePoints(&lifeHeard_);   // ...and the cave's frogs, deep in (world/app_cave.cpp)
@@ -2716,11 +2744,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // (IN A CAVE THE OUTDOORS' CALLS ARE NOT HEARD -- the woods', the swamp's, the desert's, the water's birds all
         //  read nothing there; an animal in the cave with you is still heard)
         const float out = 1.0f - scape_.cave();
-        lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out,
-                         clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out, scapeAt_.water * out,
+        lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out * notCanyon, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out,
+                         clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * notCanyon, scapeAt_.water * out,
                          clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out);
     }
-    desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * (1.0f - scape_.cave()));
+    desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * (1.0f - scape_.cave()) * notCanyon);
     // A TREE COMING DOWN CRACKS, AND THUDS WHEN IT LANDS (user 2026-10-19) -- life on or off (World::takeFellSounds):
     // its crack from the cut, small trees their own; at the ground the crack stops and the thud plays where it lies
     {
@@ -2959,7 +2987,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // a little jerky", user 2026-10-25)
     mapBlend_ = clampf(mapBlend_ + (mapView_ ? dt : -dt) / kMapBlendS, 0.0f, 1.0f);
     if (mapViewHeld_) {
-        view_ = mapBlend_ > 0.04f ? 1 : mapPrevView_;
+        // (THE HAND STAYS ON THE PLAYER, user 2026-10-30: "dont take the object with you. keep it on the player. just when
+        //  the camera pans upwards, dont have the hand object instantly dissapear": a first-person player's hand and its
+        //  tool stay where his eye is -- posed off his own camera, drawn as a thing in the world (below, the held
+        //  instance) -- while the camera rises away from them; the body's view (1, the tool in its fist) only once the
+        //  camera is well up (kMapBodyAt), where the swap is a few pixels. It was the body from 4 % of the rise: the hand
+        //  vanished the moment the camera moved, and popped back the moment it was home.)
+        view_ = mapBlend_ > (mapPrevView_ == 0 ? kMapBodyAt : 0.04f) ? 1 : mapPrevView_;
         if (!mapView_ && mapBlend_ <= 0.0f) mapViewHeld_ = false;
     }
     const bool mapFromEye = mapViewHeld_ && mapPrevView_ == 0;
@@ -2995,6 +3029,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // ...RISING TO IT AND FALLING BACK SMOOTHLY ("have the transition be smooth though when pressing m"): mapBlend_ runs to
     //    1 or 0 over kMapBlendS, and the camera is the player's own view (as built above) eased to the map's by a
     //    smoothstep of it -- position and look alike; the player's view (view_) put back once it is all the way down
+    mapEyePos_ = camPos, mapEyeDir_ = camDir;   // (the player's own camera, before the map takes it -- the hand stays on it)
     {
         if (mapBlend_ > 0.0f && !cineRig_ && !deadLook) {
             const float e = mapBlend_ * mapBlend_ * (3.0f - 2.0f * mapBlend_);
@@ -3057,10 +3092,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // every --out image.
     segEnd(kSegSetup);
     keepBareArmSlot(held_, world_.levelOn());
-    swapCraftHandLive(world_, held_, featherTool_);
     reloadStoneTools();   // a stone_tools .vox saved since: read again into the hand (ui/app_room.cpp)
     {
-        const HeldXform hx = held_.xform(gcam, player_.bobPhase, player_.bobAmp);
+        // ([M] rising from a first-person player: the hand posed off HIS camera, not the one going up -- see kMapBodyAt)
+        const bool mapHand = mapViewHeld_ && mapPrevView_ == 0 && mapBlend_ > 0.0f && view_ == 0;
+        V6Camera eyeG = gcam;
+        if (mapHand) {
+            Camera ec = cam;
+            ec.origin = mapEyePos_, ec.target = mapEyePos_ + mapEyeDir_ * 50.0f;
+            eyeG = ec.gpu(tracer_.activeWidth(), tracer_.activeHeight());
+        }
+        const HeldXform hx = held_.xform(mapHand ? eyeG : gcam, player_.bobPhase, player_.bobAmp);
         // KEPT FOR THE NEXT FRAME'S RELEASE. loose() runs in processInput,
         // before the hand is placed, so what it can read is where the bow
         // was last frame -- which is what the JS engine reads too, off its
@@ -3105,7 +3147,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (view_ != 0 && inFist)
             world_.setHeldInstance(heldDrawModel(fist.m), fist.m, fist.tx, fist.ty, fist.tz, true, /*inWorld*/ true);
         else
-            world_.setHeldInstance(heldDrawModel(hx.m), hx.m, hx.tx, hx.ty, hx.tz, handDrawn);
+            world_.setHeldInstance(heldDrawModel(hx.m), hx.m, hx.tx, hx.ty, hx.tz, handDrawn, /*inWorld*/ mapHand);
         tickRodLine(gcam, hx, fist, handDrawn, inFist, float(dt));   // ...and its line, swinging in the wind (ui/app_room.cpp)
         world_.flushFlyerInstances();   // (the band went up at the flock's flush; the fist's shadow slot after it)
         tickTorch(gcam, dt);   // ...and the LEFT hand's torch, at night in the ESC menu or the crafting grid
@@ -4343,6 +4385,46 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     // the far forest's start: where the drawn trees end (none drawn: the floor is the canopy everywhere)
     tracer_.groundFar = trees_.ok ? Falcor::float4(trees_.radius() - 150.0f, pos_.x, pos_.z, 150.0f)
                                   : Falcor::float4(1.0f, pos_.x, pos_.z, 1.0f);
+    // ...HANDED OFF TO THE MODELS REGION BY REGION, AND GROWN OUT, NOT POPPED IN (user 2026-10-30: "the further out tree
+    // band just instantly appears. it needs to load in smoothly like the inner rings. also sometimes it loads and then
+    // unloads itself and then loads again"): the regions whose models are in go up as a map (TreeStream::filledMap ->
+    // gTreeFilled) -- the canopy stands on a region until its trees do; and how far it stands (canopyFar, in the models'
+    // radii) runs out from the models' edge to V2_CANOPY_FAR at kCanopyGrowMps once the near regions are in, and back
+    // to the edge after a jump, so the band comes in from the near side outward the way the trees do
+    if (trees_.ok && clip_.ok) {
+        static std::vector<uint32_t> was;
+        static int wasX = -2147483647, wasZ = -2147483647;
+        int rx0 = 0, rz0 = 0;
+        float filledR = 0.0f;
+        const double ewx = clip_.originX + double(pos_.x), ewz = clip_.originZ + double(pos_.z);
+        trees_.filledMap(ewx, ewz, &tracer_.treeFilled, &rx0, &rz0, &filledR);
+        if (tracer_.treeFilled != was || rx0 != wasX || rz0 != wasZ) {
+            was = tracer_.treeFilled, wasX = rx0, wasZ = rz0;
+            ++tracer_.treeFilledVer;
+        }
+        tracer_.treeFilledC = Falcor::float4(float(rx0), float(rz0), float(TreeStream::kFilledN), filledR);
+        static const float kFar = std::getenv("V2_CANOPY_FAR") ? float(std::atof(std::getenv("V2_CANOPY_FAR"))) : 2.0f;
+        constexpr float kCanopyGrowMps = 250.0f;   // (700 read as a pop -- user 2026-10-30)
+        static double lastX = 1e300, lastZ = 1e300;
+        static float reveal = 1.0f;
+        static auto lastT = std::chrono::steady_clock::now();   // (tickClip has no frame time of its own)
+        const auto nowT = std::chrono::steady_clock::now();
+        const float gdt = std::min(0.1f, std::chrono::duration<float>(nowT - lastT).count());
+        lastT = nowT;
+        if (std::hypot(ewx - lastX, ewz - lastZ) > 600.0) reveal = 1.0f;   // a jump (or the first frame): from the edge again
+        lastX = ewx, lastZ = ewz;
+        const float treeR = std::max(1.0f, trees_.radius());
+        if (filledR >= treeR - 1.0f) reveal = std::min(kFar, reveal + gdt * kCanopyGrowMps / treeR);   // the near ones in: grow
+        tracer_.canopyFar = kFar > 0.0f ? reveal : 0.0f;
+        static const bool kLog = std::getenv("V2_CANOPY_LOG") != nullptr;   // (a TEST: the hand-off, twice a second)
+        static auto logT = nowT;
+        if (kLog && std::chrono::duration<float>(nowT - logT).count() > 0.5f) {
+            logT = nowT;
+            std::printf("canopy: models in to %.0f of %.0f m, %d regions waiting, the band out to %.0f m (x%.2f)\n", double(filledR),
+                        double(treeR), trees_.pendingRegions, double(reveal * treeR), double(reveal));
+            std::fflush(stdout);
+        }
+    }
     // THE OLD 40 km EDGE ON THE GROUND (user 2026-10-24: the minimap's blue square, "just do the glowing ground line"):
     // on a Tahoe block bigger than the old map, the minimap's own square (kMap40HalfM), a 1.2 m half width, 6 nits.
     // V2_OLD_EDGE=0 off.

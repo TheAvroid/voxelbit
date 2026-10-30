@@ -281,6 +281,7 @@ void ForestApp::saveSettings() {
 
 void ForestApp::onShutdown() {
     const auto t0 = std::chrono::steady_clock::now();
+    v2::onlineBye();   // off the website's players online at once (license.h)
     saveLastPos();   // where you were, for the next launch -- see resumeLastPos
     saveVoxMem();    // ...and the voxel memory -- see ForestApp::saveVoxMem
     saveInventory(); // ...and the kit, and the world as you leave it -- see ForestApp::saveWorld

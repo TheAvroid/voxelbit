@@ -813,6 +813,7 @@ struct V2Holo
 // way it draws the words: see glassCover in Tonemap.cs.slang. n = 0 is off.
 // one a slider row (kSliderRows on the host), then the crafting grid's nine cells (2026-10-12, user: "make
 // the voxels have the same properties as the transparent glass voxels on the right side of the slider")
+// (the menus' empty slots were fifteen more of these for a day, 2026-10-28 -- traced voxels now, tickCraft's gSlotModel)
 static const int kGlassBoxes = 7 + 9;
 static const int kGlassCraft0 = 7;
 struct V2Glass

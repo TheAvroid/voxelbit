@@ -559,6 +559,14 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shot
         const int ran = bunnies_.hearShot(b.at, kArrowHeardM);
         if (ran > 0 && opt_.swingLog) std::printf("v2: the arrow sent %d animal(s) running\n", ran);
     }
+    // ...AND THE SWARM ANSWERS A SHOT BEE TOO (user 2026-10-29: "when killing a bee, the rest of the nearby bees
+    // should attack the player"): only strikeLife's blow woke them, so a bee taken by an arrow, a round or a thrown
+    // spear died alone -- the same anger, from where it was hit
+    if (kind.name && std::strcmp(kind.name, "bee") == 0) {
+        const int woke = bees_.anger(b.at, kBeeAngerM);
+        if (woke > 1)
+            std::printf("v2: the swarm is up -- %d bees\n", woke);
+    }
     // SWINGING IS HOW AN ACTIVE PLAYER GETS HUNGRY -- v1's vitOnAttack, on
     // every landed blow. See player/vitals.h.
     vitals_.onAttack();
@@ -1700,7 +1708,7 @@ bool ForestApp::strikeLife() {
     // one-shot arrow (arrowShots 1 -- `need` is 1 for every kind, a bear's and a shark's too; the rifle's `certain` is
     // NOT, it keeps roundsToKill's 2s and 3s). It takes nothing from the trees.
     const bool spear = held_.ready() && held_.carrying() && spearTool_ >= 0 && held_.selected() == spearTool_;
-    const LifeHits::Blow b = spear ? lifeHits_.strike(world_, slot, kind, true, simMs_, /*arrow*/ true, false, /*arrowShots*/ 1)
+    const LifeHits::Blow b = spear ? lifeHits_.strike(world_, slot, kind, true, simMs_, /*arrow*/ true, false, LifeHits::kSpearShots)
                                    : lifeHits_.strike(world_, slot, kind, axe, simMs_);
     lastKilled_ = b.killed;
     if (!b.landed) return false;
@@ -2209,22 +2217,26 @@ void ForestApp::resetToFirstBoot() {
 
 void ForestApp::loadBuildHouse() {
     // ONLY run.bat's (--build-mode), never a players' build
-    // ...AND NOT AT ALL since 2026-10-27 (user: "remove the cottage from the b keybind"): no cottage loads, so [B] has
-    // nothing to raise (its handler, app_input.cpp, is gone too). V2_BUILD_COTTAGE=1 with --build-mode brings it back.
-    if (!opt_.buildMode || opt_.playerBuild || !std::getenv("V2_BUILD_COTTAGE")) return;
+    // ...NOT AT ALL 2026-10-27 to 10-29 (user: "remove the cottage from the b keybind"); THE CABIN SINCE (user
+    // 2026-10-29: "take cabin.vox in downloads... and put it on the b keybind to place" -- a fire lookout on a stone
+    // foundation, flattened by tools/flatten_vox.py into game/assets/build/cabin.vox). V2_BUILD_COTTAGE=1: the cottage.
+    if (!opt_.buildMode || opt_.playerBuild) return;
+    const bool cottage = std::getenv("V2_BUILD_COTTAGE") != nullptr;
+    const char *houseName = cottage ? "cottage" : "cabin";
+    const std::string houseFile = std::string("game/assets/build/") + houseName + ".vox";
     VoxModel mo;
     std::string err;
-    if (!voxLoad(v2::asset("game/assets/build/cottage.vox"), &mo, &err)) {
-        std::printf("  build: game/assets/build/cottage.vox did not load (%s) -- [B] has nothing to place%c", err.c_str(), 10);
+    if (!voxLoad(v2::asset(houseFile), &mo, &err)) {
+        std::printf("  build: %s did not load (%s) -- [B] has nothing to place%c", houseFile.c_str(), err.c_str(), 10);
         return;
     }
     // ITS VOXELS KEPT: the hologram is drawn from them (setBuildModel) and the walls are them (houseSolids). Exact colours
     // (matchTol 0), as the campfire's: it has its own table
-    houseModel_ = world_.addFlyerModel(mo, "cottage", &houseSx_, &houseSy_, &houseSz_, /*keepVoxels=*/true, 0);
+    houseModel_ = world_.addFlyerModel(mo, houseName, &houseSx_, &houseSy_, &houseSz_, /*keepVoxels=*/true, 0);
     const std::vector<uint8_t> &v = world_.flyerVoxels(houseModel_);
     if (houseModel_ < 0 || v.size() != size_t(houseSx_) * size_t(houseSy_) * size_t(houseSz_)) {
         houseModel_ = -1;
-        std::printf("  build: the cottage did not load as a model -- [B] has nothing to place%c", 10);
+        std::printf("  build: the %s did not load as a model -- [B] has nothing to place%c", houseName, 10);
         return;
     }
     const size_t plane = size_t(houseSx_) * size_t(houseSz_);
@@ -2232,6 +2244,7 @@ void ForestApp::loadBuildHouse() {
     for (int y = 0; y < houseSy_; ++y)
         for (size_t k = 0; k < plane; ++k)
             if (v[k + size_t(y) * plane] != 0) houseColTop_[k] = int16_t(y + 1);
+    findHouseSpot(v);
     // ...AND ITS SNOW (user 2026-10-21: "let snow land and accumulate on the blue cottage just like everything else"):
     // the trees' dressed copy -- up to 3 voxels of snow on every roof, sill and step the sky sees -- drawn in place of
     // the bare one; its snow voxels come with the ground's cover a voxel at a time, as a tree's do (treeSnowHidden, the
@@ -2250,17 +2263,21 @@ void ForestApp::loadBuildHouse() {
         int sx = 0, sy = 0, sz = 0;
         const size_t forcedWas = world_.forcedColour_.size();
         forceTreeSnowColours(world_);
-        const int m = snowy.sx > 0 ? world_.addFlyerModel(snowy, "cottage snow", &sx, &sy, &sz, false, 0, /*avoidFoliage=*/false) : -1;
+        // (avoidFoliage TRUE, as the bare one's -- user 2026-10-30, a video of the placed cabin: "the roof is artifacting":
+        //  false let the shingles' browns take a pine's foliage entries of the same colour, and foliage is drawn
+        //  see-through, so the roof stood as a checkerboard of holes; the snow's own colours are forced either way)
+        const int m = snowy.sx > 0 ? world_.addFlyerModel(snowy, cottage ? "cottage snow" : "cabin snow", &sx, &sy, &sz, false, 0, /*avoidFoliage=*/true) : -1;
         world_.forcedColour_.resize(forcedWas);
         if (m >= 0 && sx == houseSx_ && sz == houseSz_ && sy >= houseSy_) {
             houseSnowModel_ = m;
             houseSnowSy_ = sy;
         } else {
-            std::printf("  build: the cottage's snow did not load -- it stays bare%c", 10);
+            std::printf("  build: the %s's snow did not load -- it stays bare%c", houseName, 10);
         }
     }
-    std::printf("  build: cottage %d x %d x %d voxels%s -- [B] to place%c", houseSx_, houseSy_, houseSz_,
+    std::printf("  build: %s %d x %d x %d voxels%s -- [B] to place%c", houseName, houseSx_, houseSy_, houseSz_,
                 houseSnowModel_ >= 0 ? " (+ its snow)" : "", 10);
+    loadHouses();   // (and the ones you put down last time -- saveHouses)
 }
 
 Vec3 ForestApp::houseCornerAt(float x, float z) {
@@ -2293,19 +2310,160 @@ void ForestApp::placeHouse() {
     h.baseY = buildCorner_.y;
     houses_.push_back(h);
     housesDirty_ = true;
+    saveHouses();
 }
 
 bool ForestApp::undoHouse() {
     if (houses_.empty()) return false;
     houses_.pop_back();
     housesDirty_ = true;
+    saveHouses();
     return true;
 }
 
-void ForestApp::tickHouses() {
-    if (houseModel_ < 0 || !housesDirty_) return;
-    housesDirty_ = false;
+void ForestApp::findHouseSpot(const std::vector<uint8_t> &v) {
+    houseSpotOk_ = false;
+    const int sx = houseSx_, sy = houseSy_, sz = houseSz_;
+    const size_t plane = size_t(sx) * size_t(sz);
+    auto at = [&](int x, int y, int z) {
+        return x >= 0 && z >= 0 && y >= 0 && x < sx && z < sz && y < sy && v[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane] != 0;
+    };
+    // the top floor: the highest layer more than half solid
+    int yf = -1;
+    for (int y = sy - 1; y >= 0 && yf < 0; --y) {
+        size_t n = 0;
+        for (size_t k = 0; k < plane; ++k) n += v[k + size_t(y) * plane] != 0;
+        if (n * 2 > plane) yf = y;
+    }
+    if (yf < 0) return;
+    constexpr int kHead = 19, kEye = 16, kBody = 3;   // voxels: headroom, the eye, the body's reach each way
+    const int dx4[4] = {1, -1, 0, 0}, dz4[4] = {0, 0, 1, -1};
+    const float yaw4[4] = {90.0f, -90.0f, 180.0f, 0.0f};   // +x east, -x west, +z south, -z north (yaw = atan2(x, -z))
+    float best = -1e30f;
+    for (int z = kBody; z < sz - kBody; ++z)
+        for (int x = kBody; x < sx - kBody; ++x) {
+            bool ok = true;
+            for (int c = -kBody; c <= kBody && ok; ++c)
+                for (int r = -kBody; r <= kBody && ok; ++r) {
+                    if (!at(x + r, yf, z + c)) ok = false;
+                    for (int h = 1; h <= kHead && ok; ++h) ok = !at(x + r, yf + h, z + c);
+                }
+            if (!ok) continue;
+            // ...INSIDE THE ROOM: a wall above the windows' tops every way round (the band from just over the head to
+            // ~0.6 m higher) -- not out on the balcony, whose eaves cover it but whose rail is under the eye
+            bool inside = true;
+            for (int d = 0; d < 4 && inside; ++d) {
+                bool wall = false;
+                for (int s = 1; !wall; ++s) {
+                    const int px = x + dx4[d] * s, pz = z + dz4[d] * s;
+                    if (px < 0 || pz < 0 || px >= sx || pz >= sz) break;
+                    for (int h = yf + kHead + 6; h <= yf + kHead + 12 && !wall; ++h) wall = at(px, h, pz);   // (2.5-3.1 m: under the eaves, +3.4)
+                }
+                inside = wall;
+            }
+            if (!inside) continue;
+            for (int d = 0; d < 4; ++d) {
+                // ...and out of a window: at the eye (and a hand above and below it), nothing to the model's edge
+                int s = 1;
+                bool clear = true;
+                for (;; ++s) {
+                    const int px = x + dx4[d] * s, pz = z + dz4[d] * s;
+                    if (px < 0 || pz < 0 || px >= sx || pz >= sz) break;
+                    if (at(px, yf + kEye, pz) || at(px, yf + kEye - 3, pz) || at(px, yf + kEye + 3, pz)) { clear = false; break; }
+                }
+                if (!clear) continue;
+                // ...A STEP BACK FROM THE WINDOW, in the side's middle: the room's wall that way (over the window's top --
+                // the same band as `inside`) ~1.2 m off, never in its plane (it stood in the opening between two posts)
+                int wd = 1;
+                for (bool wall = false; !wall; ++wd) {
+                    const int px = x + dx4[d] * wd, pz = z + dz4[d] * wd;
+                    if (px < 0 || pz < 0 || px >= sx || pz >= sz) break;
+                    for (int h = yf + kHead + 6; h <= yf + kHead + 12 && !wall; ++h) wall = at(px, h, pz);
+                }
+                if (wd < 8) continue;
+                const float lat = d < 2 ? std::fabs(float(z) - 0.5f * float(sz)) : std::fabs(float(x) - 0.5f * float(sx));
+                const float score = -std::fabs(float(wd) - 12.0f) - 0.25f * lat;
+                if (score > best) {
+                    best = score;
+                    houseSpotX_ = (float(x) + 0.5f) * VOXEL_M, houseSpotZ_ = (float(z) + 0.5f) * VOXEL_M;
+                    houseSpotYaw_ = yaw4[d];
+                }
+            }
+        }
+    if (best <= -1e29f) return;
+    houseSpotY_ = float(yf + 1) * VOXEL_M;
+    houseSpotOk_ = true;
+    std::printf("  build: its spawn %.1f, %.1f m in, on the floor %.1f m up, facing %.0f\n", double(houseSpotX_),
+                double(houseSpotZ_), double(houseSpotY_), double(houseSpotYaw_));
+}
+
+bool ForestApp::cabinSpot(const House &h, Vec3 *feet, float *yaw) const {
+    if (!houseSpotOk_) return false;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    *feet = Vec3(float(h.wx - ox) + houseSpotX_, h.baseY + houseSpotY_, float(h.wz - oz) + houseSpotZ_);
+    *yaw = houseSpotYaw_;
+    return true;
+}
+
+static std::string housesFile() {
+    const char *base = std::getenv("LOCALAPPDATA");
+    return base && *base ? std::string(base) + "\\voxelbit-houses-dev.txt" : std::string();
+}
+
+void ForestApp::saveHouses() {
+    const std::string path = housesFile();
+    if (path.empty() || opt_.playerBuild) return;
+    std::string keep;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {   // every other place's houses
+        char line[256];
+        while (std::fgets(line, sizeof line, f)) {
+            char name[128] = {};
+            if (std::sscanf(line, "%127s", name) == 1 && place().name != name) keep += line;
+        }
+        std::fclose(f);
+    }
+    for (const House &h : houses_) {
+        char line[160];
+        std::snprintf(line, sizeof line, "%s %.2f %.2f %.2f\n", place().name.c_str(), h.wx, h.wz, double(h.baseY));
+        keep += line;
+    }
+    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        std::fputs(keep.c_str(), f);
+        std::fclose(f);
+    }
+}
+
+void ForestApp::loadHouses() {
+    const std::string path = housesFile();
+    FILE *f = path.empty() || houseModel_ < 0 ? nullptr : std::fopen(path.c_str(), "rb");
+    if (!f) return;
+    char name[128];
+    House h;
+    while (std::fscanf(f, "%127s %lf %lf %f", name, &h.wx, &h.wz, &h.baseY) == 4)
+        if (place().name == name && int(houses_.size()) < kHouseSlots) houses_.push_back(h);
+    std::fclose(f);
+    if (!houses_.empty()) {
+        housesDirty_ = true;
+        std::printf("  build: %zu %s(s) standing where you left them (%s)%c", houses_.size(), "cabin", path.c_str(), 10);
+    }
+}
+
+void ForestApp::tickHouses() {
+    if (houseModel_ < 0 || bootLoading_) return;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    // ...AND AGAIN WHEN THE LOCAL FRAME RE-BASES (2026-10-30: the houses kept between launches -- loadHouses -- were put
+    // up at load, under the origin before the spawn's; the frame moved and they stood kilometres off, out of sight)
+    static double shownOx = 1e300, shownOz = 1e300;
+    if (ox != shownOx || oz != shownOz) housesDirty_ = true, shownOx = ox, shownOz = oz;
+    // ...AND A FEW TIMES MORE IN THE FIRST SECONDS: a house put up on the first frame (loaded) was lost to the band's
+    // first builds -- one placed at frame 40 stood (the campfires redraw every flame frame, so never met it)
+    static int ticks = 0;
+    ++ticks;
+    if (ticks == 30 || ticks == 120 || ticks == 300) housesDirty_ = true;
+    if (!housesDirty_) return;
+    housesDirty_ = false;
+    if (std::getenv("V2_HOUSE_LOG"))
+        std::printf("houses: %zu published under origin %.0f %.0f (frame %d)\n", houses_.size(), ox, oz, shotFrames_), std::fflush(stdout);
     // the snowy copy when it loaded: the same footprint, its snow on top, so it stands on the same bottom corner
     const int model = houseSnowModel_ >= 0 ? houseSnowModel_ : houseModel_;
     const int sy = houseSnowModel_ >= 0 ? houseSnowSy_ : houseSy_;

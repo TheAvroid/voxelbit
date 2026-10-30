@@ -24,6 +24,17 @@ set "EXE=%ENGINE%\build\bin\Release\v1.exe"
 set "LOG=%ENGINE%\build\run.log"
 set "VOXELBIT_DATA=%~dp0."
 set "VOXELBIT_HOME=%~dp0."
+REM EVERY TREE ON THE ASSET EDITOR'S DECK (2026-10-29: "put all the trees in the asset editor ... I can cycle through
+REM them using , and ."): [I] opens it, , and . step round every species, whatever the map grows
+set "V2_DECK_ALL=1"
+REM THE TREES TWICE AS FAR, WITH A LEVEL OF DETAIL (user 2026-10-30: "double the tree render distance again. but create LODs
+REM for the trees ... compare lod trees against no lod trees" -> chose the mix): the full models to ~4 km (the band's
+REM slots x2.25), then the far forest -- a column a lidar crown, in the ground's far levels -- out to ~5.3 km (1.334 x).
+REM Measured on tahoe80N 400 m up: 86.6 fps mean / 84.8 min (today's 2.7 km: 88.4 / 79.5; full models to 5.3 km: 79.8 /
+REM 66.4 with the video memory at its limit)
+set "V2_TREE_SLOTS=4718592"
+set "V2_CANOPY=1"
+set "V2_CANOPY_FAR=1.334"
 echo run: %date% %time% -- no blink > "%LOG%"
 if "%VOXELBIT_NOBUILD%"=="1" goto :built
 powershell -NoProfile -Command "$e = $env:ENGINE; $exe = $env:EXE; if (-not (Test-Path $exe)) { exit 1 }; $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if ($src | Where-Object { $_.LastWriteTime -gt $t }) { exit 1 } else { exit 0 }"
@@ -38,10 +49,20 @@ if not exist "%EXE%" (
   taskkill /f /im voxelbit-splash-run.exe >nul 2>&1
   exit /b 1
 )
-set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80.vbdem --no-dome --granite --forest-spawn"
+REM THE ISLAND, STREAMED (user 2026-10-28: "make a 20kmx20km version of the map ... turn it into a 20kmx20km island with
+REM sandy beaches. make sure this is being streamed"): engine\tools\mapserve.py serves maps\island20 on this PC (the
+REM stand-in for voxelbit.net) -- started here, hidden, if nothing listens on 8765 -- and the game reads it through
+REM --map-url: its small files cached once, its ground a tile at a time. --clip-dem stays the fallback (no server, no cache)
+netstat -an | findstr /r /c:"127.0.0.1:8765 .*LISTENING" >nul || start "" /b "C:\Users\mrwbh\AppData\Local\Programs\Python\Python313\pythonw.exe" "%ENGINE%\tools\mapserve.py" serve --port 8765
+REM (2026-10-30: LAKE TAHOE AGAIN, user: "can you put lake tahoe back on run.bat?" -- the 80 km map from disk, as
+REM 10-27's run.bat had it; was Desolation's des10 (--map-url http://127.0.0.1:8765/maps/des10/), the Maroon Bells' mar10,
+REM Trinity Lake's tri20 and the Weminuche's wem20 before it)
+REM (...THE LAKE MADE LAND, user 2026-10-30: "can you fill in lake tahoe with natural land and trees, shrub, rock, etc?" --
+REM tahoe80N (10-30: mountains on it, no desert or road donors, slopes held to 35 deg, openings planted), tools/tahoe_fill_lake.py --dst tahoe80N; the lake's own map, tahoe80, is untouched beside it)
+set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80N.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%ENGINE%\build\bin\Release"
-REM --build-mode: [B] places the blue cottage -- run.bat's only (user 2026-10-21)
+REM --build-mode: [B] places the cabin (was the blue cottage -- user 2026-10-21, 10-29); developer.bat passes it too
 "%EXE%" --loading-window --load-trace --build-mode %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
 popd
 exit /b 0

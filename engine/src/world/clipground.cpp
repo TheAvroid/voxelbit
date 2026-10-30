@@ -2,6 +2,7 @@
 // clipground.cpp -- see clipground.h. The column grids, built on a worker and
 // uploaded a slice at a time.
 // ---------------------------------------------------------------------------
+#include "world/place.h"
 #include "world/clipground.h"
 
 #include "Core/API/NativeHandleTraits.h"   // the staging copies are native D3D12
@@ -164,6 +165,9 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
         if (!DemTiles::bake(demPath, covPath, tp, kFloorM, err)) return false;
     }
     if (!tiles_.open(tp, err)) return false;
+    // AN ISLAND'S SEA (world/place.h): past the map's edge the ground eases to the sea's own height, the cover there the
+    // edge's (the sea's) -- the water on to the horizon
+    if (place().seaAsl > 0.0f) tiles_.plainM = place().seaAsl - tiles_.datum;
     {   // THE LIDAR ROCKS, optional: <name>.vbrocks (tools/rock2tiles) -- or, when its boulders stand
         // as bodies (<name>.vbboulders, TreeStream), only its outcrops: <name>.vboutcrops (rock2boulders)
         std::string rp = tp.substr(0, tp.size() - 7) + ".vbrocks";
@@ -207,6 +211,16 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
         }
         if (loadStands(ep))
             std::printf("  stands   %s: %d x %d at %.0f m (moss under the firs)\n", ep.c_str(), evtW_, evtH_, double(evtCell_));
+    }
+    {   // THE MOSS, SCANNED, optional: <name>.vbmoss (tools/moss_scan.py) -- in place of the stands' rule
+        const std::string mp = tp.substr(0, tp.size() - 7) + ".vbmoss";
+        std::error_code mec;
+        if (std::filesystem::exists(mp, mec) && loadMoss(mp)) {
+            size_t on = 0;
+            for (const auto &t : moss_) on += !t.empty();
+            std::printf("  moss     %s: %d x %d at %.0f m, %zu of %zu tiles with moss (scanned: the lidar's floor)\n", mp.c_str(),
+                        mossW_, mossH_, double(mossCell_), on, moss_.size());
+        }
     }
     datumY = 0.0f;   // world y = height above the datum
     rampCount = tiles_.rampCount;
@@ -1213,6 +1227,49 @@ float ClipGround::firAt(double x, double z) const {
            (share(bx, bz + 1) * (1.0f - tx) + share(bx + 1, bz + 1) * tx) * tz;
 }
 
+bool ClipGround::loadMoss(const std::string &path) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[8] = {};
+    int32_t wh[2] = {}, t3[3] = {};
+    double xz[2] = {};
+    float cell = 0.0f;
+    bool good = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "VBMOSS1", 7) == 0 && std::fread(wh, 4, 2, f) == 2 &&
+              std::fread(xz, 8, 2, f) == 2 && std::fread(&cell, 4, 1, f) == 1 && std::fread(t3, 4, 3, f) == 3 &&
+              t3[0] > 0 && t3[1] > 0 && t3[2] > 0 && cell > 0.0f;
+    std::vector<uint64_t> offs;
+    if (good) {
+        offs.resize(size_t(t3[1]) * size_t(t3[2]));
+        good = std::fread(offs.data(), 8, offs.size(), f) == offs.size();
+    }
+    std::vector<std::vector<uint8_t>> tiles(offs.size());
+    const size_t tb = size_t(t3[0]) * size_t(t3[0]);
+    for (size_t q = 0; good && q < offs.size(); ++q) {
+        if (!offs[q]) continue;
+        tiles[q].resize(tb);
+        good = _fseeki64(f, int64_t(offs[q]), SEEK_SET) == 0 && std::fread(tiles[q].data(), 1, tb, f) == tb;
+    }
+    std::fclose(f);
+    if (!good) return false;
+    moss_.swap(tiles);
+    mossW_ = wh[0], mossH_ = wh[1], mossX0_ = xz[0], mossZ0_ = xz[1], mossCell_ = cell;
+    mossTile_ = t3[0], mossTX_ = t3[1], mossTY_ = t3[2];
+    return true;
+}
+
+float ClipGround::mossAt(double x, double z) const {
+    if (moss_.empty()) return 0.0f;
+    auto at = [&](int i, int j) -> float {
+        if (i < 0 || j < 0 || i >= mossW_ || j >= mossH_) return 0.0f;
+        const std::vector<uint8_t> &t = moss_[size_t(j / mossTile_) * size_t(mossTX_) + size_t(i / mossTile_)];
+        return t.empty() ? 0.0f : float(t[size_t(j % mossTile_) * size_t(mossTile_) + size_t(i % mossTile_)]) * (1.0f / 255.0f);
+    };
+    const double fx = (x - mossX0_) / mossCell_ - 0.5, fz = (z - mossZ0_) / mossCell_ - 0.5;
+    const int bx = int(std::floor(fx)), bz = int(std::floor(fz));
+    const float tx = float(fx - bx), tz = float(fz - bz);
+    return (at(bx, bz) * (1.0f - tx) + at(bx + 1, bz) * tx) * (1.0f - tz) + (at(bx, bz + 1) * (1.0f - tx) + at(bx + 1, bz + 1) * tx) * tz;
+}
+
 float ClipGround::devAt(double x, double z) const {
     if (evt_.empty()) return 0.0f;
     auto dev = [&](int i, int j) -> float {
@@ -1402,7 +1459,23 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // takes it too, a little thinner the more open it is.
     const float mossCls = cls == 1 ? 1.0f : (cls == 2 || cls == 8) ? 0.85f : cls == 7 ? 0.7f : cls == 6 ? 0.5f : 0.0f;
     static const bool kNoMoss = std::getenv("V2_NO_MOSS") != nullptr;   // the A/B
-    if (water == 0 && mossCls > 0.0f && fam != Rock && !evt_.empty() && !kNoMoss) {
+    // ...OR WHERE THE LIDAR SAW IT (moss_, tools/moss_scan.py): the scan's own outline -- its 2 m cells broken up only
+    // at the edge and into the same clumps and single-voxel holes, never moved or patterned (no stand, no noise patch)
+    if (water == 0 && fam != Rock && fam != Sand && !moss_.empty() && !kNoMoss) {
+        const float scan = mossAt(wx + 0.8 * patchNoise(wx, wz, 3.0, 811u), wz + 0.8 * patchNoise(wx, wz, 3.0, 821u));
+        if (k == 0) gMossProbe[0].fetch_add(scan > 0.0f ? 1u : 0u, std::memory_order_relaxed);
+        const float inside = std::clamp((scan + 0.15f * patchNoise(fx, fz, 1.4, 853u) - 0.45f) / 0.12f, 0.0f, 1.0f);
+        if (k == 0) {
+            const float clump = 0.5f + patchNoise(fx, fz, 0.4, 857u);
+            const float fine = float(hashVoxel(int(ci), int(cj), 863) & 1023u) * (1.0f / 1023.0f);
+            if (inside > 0.0f && clump < 0.45f + 0.35f * inside && fine < 0.82f * inside + 0.05f) {
+                fam = Moss;
+                gMossProbe[1].fetch_add(1u, std::memory_order_relaxed);
+            }
+        } else if (inside > 0.6f) {
+            fam = Moss;
+        }
+    } else if (water == 0 && mossCls > 0.0f && fam != Rock && !evt_.empty() && !kNoMoss) {
         const double jx = wx + 7.0 * patchNoise(wx, wz, 22.0, 811u), jz = wz + 7.0 * patchNoise(wx, wz, 22.0, 821u);
         const float fir = firAt(jx, jz);
         const float mossW = mossCls * (fir > 0.35f ? [](float t) { return t * t * (3.0f - 2.0f * t); }(std::min(1.0f, (fir - 0.35f) / 0.3f)) : 0.0f);
@@ -2039,6 +2112,7 @@ void ClipGround::start(const Falcor::ref<Falcor::Device> &device, Falcor::Render
 
 void ClipGround::beginStart(const Falcor::ref<Falcor::Device> &device, const Vec3 &eye) {
     if (!ok) return;
+    tiles_.prefetchWait(originX + eye.x, originZ + eye.z, 30.0);   // (a streamed map: the spawn's tiles all at once first)
     device_ = device;
     vk_ = device->getType() == Falcor::Device::Type::Vulkan;   // ...the compute copy, see uploadVk
     tex = device->createTexture2D(kN, kN, Falcor::ResourceFormat::R32Uint, kLevels, kMips, nullptr,
@@ -2124,6 +2198,7 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
     settled = false;
     {   // THE PLAYER'S WINDOW, re-pinned as the eye nears its edge -- on a worker
         const double ex = originX + eye.x, ez = originZ + eye.z;
+        tiles_.prefetch(ex, ez);   // (a streamed map's tiles round the eye and ahead of it, fetched in the background)
         if (nearPending_.valid() && nearPending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
             installNear(nearPending_.get());
         const NearWin *w = nearRaw_.load(std::memory_order_acquire);

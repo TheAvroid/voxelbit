@@ -350,7 +350,7 @@ bool ForestApp::processInput(float dt) {
     // run around still just like the home screen ui") -- the keys walk you unless a
     // settings field is taking typed text
     const bool typing = menuOpen_ && ImGui::GetIO().WantTextInput;
-    const bool crouch = bindDown(in, kBindCrouch) && !typing && !mapHolds;
+    const bool crouch = bindDown(in, kBindCrouch) && !typing && !mapHolds && !craftOpen_;   // (caps moves things in the menus)
     // Q HAS MOVED TO DROP (user 2026-09-07), which is where the JS engine
     // has always had it -- its DEFBINDS name KeyQ as `drop`. Control alone
     // descends in fly mode now; it was always the other half of that pair
@@ -1721,6 +1721,7 @@ bool ForestApp::processInput(float dt) {
                     // then asks whether what is left is still one thing.
                     // That question is the "break": see World::breakDebris.
                     gSpoilBase = 0u;   // the spoil's table: the wood's, unless a path below says otherwise
+                    bool caveDug = false;   // (the cave arm's -- see the undermine ask below)
                     if (lastSwing_.kind == Swing::Loose) {
                         gSpoilBase = world_.debrisMatBase(lastDebris_.slot);   // (a chip keeps its body's colours)
                         dug = world_.carveDebris(physics_, lastDebris_, handBite ? kHandRadiusVox : kDigRadiusVox, simMs_,
@@ -1756,6 +1757,7 @@ bool ForestApp::processInput(float dt) {
                                       &gSpoilBase)
                                   ? 1u
                                   : 0u;
+                        caveDug = true;
                     } else {
                         spoilYaw_ = 0.0f;   // terrain is not turned
                         const int digR = handBite ? kHandRadiusVox : kDigRadiusVox;
@@ -1806,7 +1808,12 @@ bool ForestApp::processInput(float dt) {
                     // not a model" and now would also mean a body -- and
                     // asking what a felled log has undermined is asking the
                     // terrain about a hole that is not in it.
-                    else if (dug && physics_.available() &&
+                    // ...NOT A CAVE'S (user 2026-10-29: "when hitting the purple crystals in a cave, it was playing the
+                    // mushroom sound and also the tree hitting the floor sound"): a cave dig is a Swing::Ground too, and
+                    // over a cave the walk cut takes every column to the cave's bottom -- so the woods' mushroom on the
+                    // hillside overhead read as standing on nothing and was felled by a blow on a crystal below it, its
+                    // landing thud heard in the cave. caveDig drops what its own bite cut loose (its flood)
+                    else if (dug && physics_.available() && !caveDug &&
                              lastSwing_.kind == Swing::Ground) {
                         world_.dropUndermined(physics_, lastSwing_.point, simMs_);
                         // ...AND THE SCATTER, WHICH THAT ONE CANNOT SEE.

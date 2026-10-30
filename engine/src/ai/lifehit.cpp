@@ -235,9 +235,13 @@ auto LifeHits::strike(const World &w, int slot, const LifeKind &kind, bool oneBl
     // frail, in one whatever the draw
     // ...THREE FOR THE BIGGER LIFE, WHATEVER THE DRAW (user 2026-10-26: "currently the bow one shots life. make the bow take
     // 3 shots to kill the bigger life. keep the smaller life one shot still"): kBigArrowHits; the little still one
-    constexpr int kBigArrowHits = 3;
+    // ...NOW TWO (user 2026-10-28: "make an arrow take 2 shots to kill max instead of 3")
+    constexpr int kBigArrowHits = 2;
     const bool little = kind.frail || r <= smallR;
+    // ...AND THE SPEAR ONE FOR EVERYTHING (user 2026-10-28: "the spear should one shot everything" -- kBigArrowHits had
+    // caught it too, stabbed and thrown, both struck as a one-shot arrow): kSpearShots
     const int need = certain ? roundsToKill(kind.name)
+                     : (arrow && arrowShots == kSpearShots) ? 1
                      : (arrow && arrowShots > 0)    ? (little ? 1 : kBigArrowHits)
                      : (arrow && kind.arrows > 0)   ? kind.arrows
                      : (oneBlow && !arrow && kind.axe > 0) ? kind.axe

@@ -278,6 +278,10 @@ int main(int argc, char **argv) {
         if (force && std::strcmp(force, "panel") == 0) v2::licenseUnlock().holdForTest();
         else if ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty())
             v2::licenseUnlock().start();
+        // ...AND THE SAME GAME COUNTS AS A PLAYER ONLINE on the website (onlineTick); V2_ONLINE_FORCE=1 from any build
+        const char *onlineForce = std::getenv("V2_ONLINE_FORCE");
+        v2::gOnlineOn = ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty()) ||
+                        (onlineForce && onlineForce[0] == '1');
     }
     // THE PLAYERS' WORLD IS WHOLE (player.bat, 2026-10-11): the WORLD and LIFE boxes are [L]'s, a
     // developer's panel a player cannot open, and their defaults are the wiped world's (all off) --

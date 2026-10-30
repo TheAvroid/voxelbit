@@ -99,17 +99,19 @@ inline std::string licenseNormalize(const std::string &in) {
     return "VXB-" + s.substr(3, 4) + "-" + s.substr(7, 4) + "-" + s.substr(11, 4) + "-" + s.substr(15, 4);
 }
 
-// ONE GET OF license.php?<query>, with short timeouts so a dead network is a few seconds and not a hang. The status
-// and up to 4 KB of the body; false when nothing came back at all.
-inline bool licenseGet(const std::string &query, DWORD *status, std::string *body) {
+// ONE GET OF voxelbit.net/<script>?<query>, with short timeouts so a dead network is a few seconds and not a hang
+// (`timeoutMs` shorter still, for the quit's goodbye). The status and up to 4 KB of the body; false when nothing came
+// back at all.
+inline bool voxelbitGet(const char *script, const std::string &query, DWORD *status, std::string *body, int timeoutMs = 0) {
     *status = 0;
     body->clear();
     HINTERNET ses = WinHttpOpen(L"voxelbit", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!ses) return false;
-    WinHttpSetTimeouts(ses, 5000, 5000, 6000, 6000);
+    if (timeoutMs > 0) WinHttpSetTimeouts(ses, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
+    else WinHttpSetTimeouts(ses, 5000, 5000, 6000, 6000);
     HINTERNET con = WinHttpConnect(ses, kLicenseHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
     // (a changing query, so no cache between here and the server can answer for it)
-    const std::string q = "/license.php?" + query + "&t=" + std::to_string(unsigned(GetTickCount()));
+    const std::string q = std::string("/") + script + "?" + query + "&t=" + std::to_string(unsigned(GetTickCount()));
     const std::wstring path(q.begin(), q.end());
     HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                              WINHTTP_FLAG_SECURE)
@@ -132,6 +134,44 @@ inline bool licenseGet(const std::string &query, DWORD *status, std::string *bod
     if (con) WinHttpCloseHandle(con);
     WinHttpCloseHandle(ses);
     return got;
+}
+inline bool licenseGet(const std::string &query, DWORD *status, std::string *body) {
+    return voxelbitGet("license.php", query, status, body);
+}
+
+// -- PLAYERS ONLINE (user 2026-10-29: "do # players online" under the website's download button) ----------------------
+// The installed game says it is running: online.php?pc=<licensePcId> once the world is up and every kOnlinePingS after,
+// on a detached worker (a frame never waits on the network). The site counts a PC online while its last word is under
+// 75 s old -- see online.php. Only where the licence is asked (main.cpp: the shipped game, never a headless run);
+// V2_ONLINE_FORCE=1 pings from any build, for testing.
+// ...AND GONE THE MOMENT IT QUITS (user 2026-10-29: "how long does it take for the player online to go back to 0? ...
+// could we speed it up?"): onlineBye, from onShutdown, says so (&off=1) -- one ask of at most kOnlineByeMs, so a
+// dead network never holds the quit. A crash or a pulled cable still drops off when the 75 s run out; the asks
+// went from 60 s to 30 s apart so that window could shrink from 150 s.
+inline constexpr double kOnlinePingS = 30.0;
+inline constexpr int kOnlineByeMs = 1500;
+inline std::atomic<bool> gOnlineOn{false};
+inline std::atomic<bool> gOnlineSaid{false};   // a ping has gone out (no goodbye for a PC the site never heard from)
+inline void onlineTick() {
+    static ULONGLONG next = 0;
+    static std::atomic<bool> busy{false};
+    const ULONGLONG now = GetTickCount64();
+    if (!gOnlineOn || now < next || busy.exchange(true)) return;
+    next = now + ULONGLONG(kOnlinePingS * 1000.0);
+    gOnlineSaid = true;
+    std::thread([] {
+        DWORD status = 0;
+        std::string body;
+        voxelbitGet("online.php", "pc=" + licensePcId(), &status, &body);
+        busy = false;
+    }).detach();
+}
+inline void onlineBye() {
+    if (!gOnlineOn || !gOnlineSaid) return;
+    gOnlineOn = false;   // (no ping after it)
+    DWORD status = 0;
+    std::string body;
+    voxelbitGet("online.php", "pc=" + licensePcId() + "&off=1", &status, &body, kOnlineByeMs);
 }
 
 // IS THIS KEY A PAID COPY, ON THIS PC?

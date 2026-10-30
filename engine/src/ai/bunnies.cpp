@@ -816,7 +816,8 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
 // ...AND THE WILD BOAR (user 2026-10-07: "make the wild boar attack instantly when
 // the player hits it, just like the bear does") -- and its sounder with it.
 static bool chargesAtOnce(int kind) {
-    return kind == kMarchMoose || kind == kMarchBear || kind == kMarchPolarBear || kind == kMarchWildBoar;
+    return kind == kMarchMoose || kind == kMarchBear || kind == kMarchPolarBear || kind == kMarchWildBoar ||
+           kind == kMarchWolf;   // (a wolf does not rear -- 2026-10-28)
 }
 
 bool Bunnies::provoke(int i) {
@@ -839,7 +840,9 @@ bool Bunnies::provoke(int i) {
     }
     const March &hit = marchers_[size_t(i)];
     for (March &m : marchers_) {
-        if (!m.live || !fights(m.kind)) continue;
+        // (and a struck wolf comes for you, day or night -- the neutral wolf, 2026-10-28; not in fights(), which would
+        //  have it rear like a bear on seeing you)
+        if (!m.live || !(fights(m.kind) || m.kind == kMarchWolf)) continue;
         const bool self = &m == &hit;
         const bool mother = (m.kind == kMarchBear && hit.kind == kMarchBearCub && m.cx == hit.cx && m.cz == hit.cz) ||
                             // ...AND THE SILVERBACK HIS FEMALES (2026-10-02)

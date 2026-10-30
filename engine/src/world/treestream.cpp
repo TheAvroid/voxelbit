@@ -9,6 +9,7 @@
 #include "world/shrubgen.h"  // ...and the Colorado shrubs
 #include "world/plantgen.h"  // ...and v1.6's flowers
 #include "world/stonegen.h"  // ...and the boulders (generateBoulderLibrary)
+#include "world/place.h"     // ...and the map's place (Yosemite's own trees -- generateModels)
 #include "world/desertstone.h"   // ...and the desert's volcanic stones (v1.5's, restored 2026-10-25)
 #include "world/palmgen.h"       // the oasis's palms and hala (v1.7's Kualoa, back 2026-10-25)
 #include <map>   // (the species census)
@@ -22,6 +23,10 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include "world/mapstream.h"
 #include <atomic>
 
 namespace v2 {
@@ -447,19 +452,91 @@ void exportTree(const VoxModel &m, const std::string &species) {
 }
 }   // namespace
 
+// THE MAP'S OWN LIDAR STONES (tools/rock2boulders --shapes: <name>.vbbshapes beside its .vbboulders, user 2026-10-29) --
+// set by loadRocks before generateModels runs; none: the grown library
+static std::vector<stonegen::LidarShape> gRockShapes;
+
+// A DECK TREE'S VOXELS, grown again (V2_DECK_ALL's species the map has no model for): slot < 1000 a pinegen slot, as
+// generatePines grows it; 1000 + i the birchgen aspen slot i, as generateModels does
+VoxModel TreeStream::deckVoxels(int slot) {
+    if (slot >= 1000) return birchgen::growBirch(0xA5BE17u, slot - 1000);
+    return pinegen::pgTree(pinegen::pgHash(0x9A1E5EEDu * 31u + 0x5100u + uint32_t(slot)), slot);
+}
+
 std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
     std::vector<DeckTree> out;
+    // V2_DECK_ALL=1 (run.bat, user 2026-10-29: "put all the trees in the asset editor ... I can cycle through them using
+    // , and ."): EVERY species' every slot, in pinegen's order, then the aspens -- the map's own model where it grew one,
+    // the rest grown on the deck when stepped to (ForestApp::publishDeckTree) and let go when stepped off
+    static const bool all = std::getenv("V2_DECK_ALL") && std::atoi(std::getenv("V2_DECK_ALL")) != 0;
+    // a map's tree on the deck wears the kit the wood's near trees open (see DeckTree::kit)
+    auto takeKit = [](DeckTree &d, const Kind &k) {
+        if (k.kitBase < 0 || k.pieces.empty()) return;
+        d.kitBase = k.kitBase;
+        for (const Kind::Piece &pc : k.pieces) d.kit.push_back({pc.model, pc.ox, pc.oh, pc.oz, pc.f, pc.ph});
+    };
+    if (all) {
+        auto have = [&](int genKind, int slot) -> const Kind * {
+            for (const Kind &k : kinds_)
+                if (k.model >= 0 && k.genKind == genKind && k.genSlot == slot && layerOfGroup(k.group) == kTreeL) return &k;
+            return nullptr;
+        };
+        for (int i = 0; i < pinegen::kPgLiveCount; ++i) {
+            const int kind = pinegen::kPgSlotSpecs[size_t(i)].kind;
+            if (kind == pinegen::kPgSierraJuniper) continue;   // (gone from the game -- generatePines)
+            if (kind == pinegen::kPgSequoia) continue;         // (off the deck -- user 2026-10-29: "remove the giant sequoia trees from the asset editor")
+            if (pinegen::pgIsRemovedSlot(i)) continue;          // (out of the game -- pgIsRemovedSlot)
+            DeckTree d;
+            d.name = pinegen::pgKindName(kind), d.hM = pinegen::kPgSlotSpecs[size_t(i)].hM, d.slot = i;
+            if (pinegen::pgIsYosemiteSlot(i)) {   // (labelled -- user 2026-10-29: "make sure to label them yosemite")
+                static std::array<std::string, size_t(pinegen::kPgYosemiteN)> names;
+                std::string &nm = names[size_t(i - pinegen::kPgYosemite0)];
+                if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Yosemite)";
+                d.name = nm.c_str();
+            } else if (kind == pinegen::kPgWhiteFir || kind == pinegen::kPgIncenseCedar || kind == pinegen::kPgDouglasFirW ||
+                       kind == pinegen::kPgPonderosa || kind == pinegen::kPgCalBlackOak || kind == pinegen::kPgCanyonOak ||
+                       kind == pinegen::kPgWhiteAlder || kind == pinegen::kPgCottonwood) {
+                // (labelled -- user 2026-10-29, Calaveras: "put the new trees in the asset editor and make sure to label
+                //  them nevada": the Sierra Nevada's west-slope pine belt, the trees Calaveras draws that Tahoe does not)
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
+                std::string &nm = names[size_t(i)];
+                if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Sierra Nevada)";
+                d.name = nm.c_str();
+            }
+            if (const Kind *k = have(0, i)) d.model = k->model, d.sx = k->sx, d.sy = k->sy, d.sz = k->sz, d.hM = k->hM, d.slot = -1, takeKit(d, *k);
+            out.push_back(d);
+        }
+        for (int i = 0; i < birchgen::kCount; ++i) {
+            if (birchgen::kSlots[size_t(i)].kind != birchgen::kAspen) continue;
+            DeckTree d;
+            d.name = "quaking aspen", d.slot = 1000 + i;
+            if (const Kind *k = have(1, i)) d.model = k->model, d.sx = k->sx, d.sy = k->sy, d.sz = k->sz, d.hM = k->hM, d.slot = -1, takeKit(d, *k);
+            out.push_back(d);
+        }
+        return out;
+    }
     // V2_DECK_SHRUBS=1: the shrubs after the trees (a look at the shrub models, one at a time)
     static const bool shrubs = std::getenv("V2_DECK_SHRUBS") && std::atoi(std::getenv("V2_DECK_SHRUBS")) != 0;
+    // V2_DECK_ROCKS=1: the boulders after them (2026-10-29: the lidar-shaped granite stones, a look at one at a time)
+    static const bool rocks = std::getenv("V2_DECK_ROCKS") && std::atoi(std::getenv("V2_DECK_ROCKS")) != 0;
     for (const Kind &k : kinds_) {
         const int layer = layerOfGroup(k.group);
-        if (k.model < 0 || (layer != kTreeL && !(shrubs && layer == kShrubL))) continue;
+        if (k.model < 0 || (layer != kTreeL && !(shrubs && layer == kShrubL) && !(rocks && layer == kRockL))) continue;
+        if (layer == kRockL) {
+            DeckTree d;
+            d.model = k.model, d.sx = k.sx, d.sy = k.sy, d.sz = k.sz, d.hM = k.hM, d.groundVox = k.groundVox;
+            d.sways = false;
+            d.name = gRockShapes.empty() ? "granite boulder" : "granite boulder (lidar shape)";
+            out.push_back(d);
+            continue;
+        }
         DeckTree d;
         d.model = k.model, d.sx = k.sx, d.sy = k.sy, d.sz = k.sz, d.hM = k.hM;
         d.name = k.species >= kDesertSp ? desertName(k.species)
                  : layer == kShrubL ? (coSpeciesOfGroup(k.group) >= 0 ? shrubgen::coSpeciesName(coSpeciesOfGroup(k.group))
                                                                      : shrubgen::sgSpeciesName(k.group - kSierraGroup))
                  : k.group == kAspen ? "quaking aspen" : k.species >= 0 ? pinegen::pgKindName(k.species) : "conifer";
+        if (layer == kTreeL) takeKit(d, k);
         out.push_back(d);
     }
     return out;
@@ -663,7 +740,7 @@ static void bucketInOrder(Map &regions, std::vector<Rec> &recs, KeyFn &&keyOf) {
 
 bool TreeStream::loadShrubs(const std::string &path, double offX, double offZ, std::string *err) {
     std::vector<float> rec;
-    if (!readRecs(path, &rec, err)) return false;
+    if (!(std::filesystem::exists(path) ? readRecs(path, &rec, err) : readSectioned(0, path, offX, offZ, &rec, err))) return false;
     v2::loadMark("    index: shrubs read");
     if (evt_.empty()) {   // the species map: <name>.vbevt beside it
         std::string ep = path;
@@ -693,6 +770,7 @@ bool TreeStream::loadShrubs(const std::string &path, double offX, double offZ, s
     bucketInOrder(L.regions, recs, [](const Rec &r) { return key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM))); });
     double densest = 0.0;
     for (const auto &kv : L.regions) densest = std::max(densest, double(kv.second.size()));
+    if (sec_[0].on) densest = std::max(densest, double(sec_[0].densest));   // (the squares not in yet: their densest too)
     const double perM2 = densest / double(kRegionM * kRegionM);
     L.radius = kShrubRadiusM;
     if (perM2 > 0.0) L.radius = float(std::min(double(kShrubRadiusM), std::sqrt(0.8 * shrubSlots() / (perM2 * 3.14159265))));
@@ -718,7 +796,7 @@ bool TreeStream::loadShrubs(const std::string &path, double offX, double offZ, s
 // BRISTLECONE -> whitebark and white pine. THE GREAT BASIN (2026-10-23, the 60 km block's desert side): SINGLELEAF
 // PINYON and UTAH JUNIPER are pinegen's own now -- the pinyon-juniper woodland, and the odd tree out in the sagebrush,
 // on the cliffs and in the mahogany are those two (and a Jeffrey), not the Sierra's firs.
-uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
+uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash, float hM) const {
     using namespace pinegen;
     int c = 0;
     if (!evt_.empty()) {
@@ -763,6 +841,15 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
         default: return pick({{kPgEngSpruce, 55}, {kPgSubFir, 35}, {kPgLodgepole, 10}});
     }
     switch (c) {
+    // -- A GIANT SEQUOIA GROVE (tools/burn_groves.py, EVT 9990 -- the 2023 grove outlines, user 2026-10-29): the tallest
+    //    crowns in a grove are the sequoias (they stand 20-30 m over the white fir and sugar pine round them -- FEIS, the
+    //    Giant Forest's stand tables), a share of the mid-storey are young ones, and the rest the grove's mixed conifer
+    case 9990: {
+        const uint32_t u = (hash >> 4) % 100u;
+        const uint32_t seqPct = hM >= 55.0f ? 90u : (hM >= 42.0f ? 45u : (hM >= 20.0f ? 12u : 6u));
+        if (u < seqPct) return uint8_t(kPgSequoia);
+        return pick({{kPgWhiteFir, 38}, {kPgSugarPine, 22}, {kPgIncenseCedar, 18}, {kPgRedFir, 10}, {kPgPonderosa, 6}, {kPgCalBlackOak, 6}});
+    }
     // -- the Sierra
     // NO STAND-INS (user 2026-10-25: "I want you to use real trees for the right places" / "make sure that there are no
     // stand ins for the trees"): each type's real canopy, from LANDFIRE's BpS descriptions and FEIS -- the mixed conifer
@@ -796,6 +883,17 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash) const {
     case 7105: case 7097:   // chaparral
         if (!westSlope(x, hash)) return pick({{kPgJeffrey, 60}, {kPgWhiteFir, 25}, {kPgIncenseCedar, 15}});
         return pick({{kPgCanyonOak, 45}, {kPgCalBlackOak, 20}, {kPgPonderosa, 20}, {kPgIncenseCedar, 15}});
+    // -- the Klamath (Trinity Lake, 2026-10-28; LANDFIRE's BpS descriptions and FEIS)
+    case 7043:   // Mediterranean California mixed evergreen: Douglas-fir over tanoak and madrone, canyon live oak
+        return pick({{kPgDouglasFirW, 40}, {kPgTanoak, 22}, {kPgMadrone, 16}, {kPgCanyonOak, 10}, {kPgPonderosa, 5}, {kPgSugarPine, 4}, {kPgIncenseCedar, 3}});
+    case 7021: case 7022: case 7023:   // Klamath-Siskiyou serpentine mixed conifer: Jeffrey, incense cedar, Douglas-fir
+        return pick({{kPgJeffrey, 40}, {kPgIncenseCedar, 25}, {kPgDouglasFirW, 15}, {kPgSugarPine, 12}, {kPgPonderosa, 8}});
+    case 7170:   // Klamath-Siskiyou serpentine savanna: scattered Jeffrey and incense cedar
+        return pick({{kPgJeffrey, 70}, {kPgIncenseCedar, 30}});
+    case 7260:   // lower montane black oak forest
+        return pick({{kPgCalBlackOak, 60}, {kPgPonderosa, 15}, {kPgDouglasFirW, 15}, {kPgCanyonOak, 10}});
+    case 9110:   // Klamath-Siskiyou cliff and outcrop: the rock's few -- canyon live oak, Jeffrey, Douglas-fir
+        return pick({{kPgCanyonOak, 45}, {kPgJeffrey, 30}, {kPgDouglasFirW, 25}});
     case 7032: return pick({{kPgRedFir, 70}, {kPgWhiteFir, 12}, {kPgWhitePine, 8}, {kPgLodgepole, 7}, {kPgJeffrey, 3}});   // red fir forest
     case 7058: return pick({{kPgLodgepole, 85}, {kPgRedFir, 10}, {kPgWhitePine, 5}});                         // Sierra subalpine lodgepole
     case 7044: return pick({{kPgHemlock, 50}, {kPgRedFir, 20}, {kPgWhitePine, 20}, {kPgLodgepole, 10}});      // mesic subalpine woodland
@@ -1060,7 +1158,7 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
     ok = false;
     std::vector<float> rec;
     v2::loadMark("    index: shrubs sorted");
-    if (!readRecs(path, &rec, err)) return false;
+    if (!(std::filesystem::exists(path) ? readRecs(path, &rec, err) : readSectioned(1, path, offX, offZ, &rec, err))) return false;
     v2::loadMark("    index: trees read");
     const int32_t n = int32_t(rec.size() / 4);
     {   // the species map, beside the trees
@@ -1080,7 +1178,7 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
             if (r.group == kDesertTree)
                 r.sp = oasisAt(r.x, r.z) ? oasisTreeSpecies(r.h, r.r, uint32_t(i) * 2246822519u + 0x9E3779B9u)
                                          : desertTreeSpecies(r.h, r.r, uint32_t(i) * 2246822519u + 0x9E3779B9u);
-            if (r.group == kConifer) r.sp = speciesAt(r.x, r.z, uint32_t(i) * 2246822519u + 0x9E3779B9u);
+            if (r.group == kConifer) r.sp = speciesAt(r.x, r.z, uint32_t(i) * 2246822519u + 0x9E3779B9u, r.h);
         }
     });
     std::vector<float>().swap(rec);
@@ -1098,6 +1196,7 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
     {
         double densest = 0.0;
         for (const auto &kv : lay_[kTreeL].regions) densest = std::max(densest, double(kv.second.size()));
+        if (sec_[1].on) densest = std::max(densest, double(sec_[1].densest));   // (the squares not in yet: their densest too)
         const double perM2 = densest / double(kRegionM * kRegionM);
         radius_ = kRadiusM;
         if (perM2 > 0.0) radius_ = float(std::min(double(kRadiusM), std::sqrt(0.8 * kSlots / (perM2 * 3.14159265))));
@@ -1142,6 +1241,8 @@ bool TreeStream::loadSpecies(const std::string &path) {
     evtW_ = wh[0], evtH_ = wh[1], evtX0_ = g[0], evtZ0_ = g[1], evtCell_ = g[2];
     // THE SIERRA when its own types are on the map (chaparral, red fir, Sierra lodgepole, mixed conifer)
     bool spruceFir = false;
+    for (int16_t c : evt_) sequoias_ |= c == 9990;   // (a giant sequoia grove: tools/burn_groves.py)
+    if (const char *e = std::getenv("V2_SEQUOIAS")) sequoias_ = std::atoi(e) != 0;   // (a test's: the asset editor's deck anywhere)
     for (int16_t c : evt_) {
         if (c == 7098 || c == 7032 || c == 7058 || c == 7028) { sierra_ = true; break; }
         spruceFir |= c == 7055 || c == 7056;
@@ -1252,7 +1353,7 @@ uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
 TreeStream::ModelGen TreeStream::generateModels() const {
     const auto t0 = std::chrono::steady_clock::now();
     ModelGen g;
-    g.pines = generatePines(0x9A1E5EEDu, rockies_);   // (the Rockies' trees only on a Rockies map -- loadSpecies)
+    g.pines = generatePines(0x9A1E5EEDu, rockies_, sequoias_, false, place().name == "yosemite");   // (Yosemite's own trees on its map)   // (the Rockies' trees only on a Rockies map, the giant sequoias where there is a grove -- loadSpecies)
     // ...AND EACH PINE SNOW-DRESSED (see snowModel_), meshed beside the bare ones
     // -- every stage of it (kSnowStages: the snow growing in, column by column -- snowDress)
     if (!(std::getenv("V2_TREE_SNOW") && std::atoi(std::getenv("V2_TREE_SNOW")) == 0))
@@ -1315,10 +1416,22 @@ TreeStream::ModelGen TreeStream::generateModels() const {
         g.coShrubs = generateColoradoShrubs(0xC0105EEDu);
         if (sierra_) g.sgShrubs = generateSierraShrubs(0x5EE0A5u);
     }
+    // (the map's OWN lidar stones when it ships them -- <name>.vbbshapes, loadRocks; else the grown library)
     if (lay_[kRockL].on)
-        for (stonegen::Boulder &b : stonegen::generateBoulderLibrary(0xB01D5EEDu)) {
+        for (stonegen::Boulder &b : gRockShapes.empty() ? stonegen::generateBoulderLibrary(0xB01D5EEDu)
+                                                        : stonegen::boulderLibraryFromLidar(gRockShapes, 0xB01D5EEDu)) {
             GenBoulder gb;
             gb.model = std::move(b.model);
+            // RED-BED STONES ON A RED-BED MAP (user 2026-10-29, the Maroon Bells: "what about the rocks" -- grey granite
+            // boulders under the Maroon Formation's cliffs): the granite's stone entries take the cliffs' mauve-maroon
+            // (TraceGround's red beds, a shade lighter), light to dark as they were; lichen, moss and soil keep theirs
+            if (place().rock == 1) {
+                static const uint8_t kRed[][4] = {{1, 150, 112, 104}, {2, 128, 92, 86},  {3, 104, 72, 68},  {4, 158, 124, 116},
+                                                  {5, 126, 96, 90},   {6, 94, 70, 66},   {12, 150, 90, 72}, {19, 164, 130, 120},
+                                                  {20, 156, 120, 110}};
+                for (const auto &c : kRed)
+                    if (size_t(c[0] - 1) < gb.model.pal.size()) gb.model.pal[size_t(c[0] - 1)] = {c[1], c[2], c[3], 255};
+            }
             gb.len = b.len, gb.wid = b.wid, gb.high = b.high, gb.ground = b.ground, gb.alongY = b.alongY;
             g.boulders.push_back(std::move(gb));
         }
@@ -4659,6 +4772,11 @@ void TreeStream::grassTip(double wx, double wz, uint32_t h, float *tx, float *tz
     *tz = fade * (uz * tipA + vz * tipC);
 }
 
+// THE TREES' GIVE AND ROCK (sway, and the asset editor's tree -- deckLean)
+constexpr float kTreeSwayLean = 0.0012f;               // the steady lean, metres a metre per m/s (a 30 m fir: 18 cm at 5 m/s)
+constexpr float kTreeSwayGive = 2.0f * kTreeSwayLean;  // ...IN A FULL GUST twice that (gustAt averages ~0.45, so the mean lean is about what it was)
+constexpr float kTreeSwayRock = 0.0016f;               // the rock's swing, metres a metre, at a light wind
+
 // A TREE'S OR A SHRUB'S LEAN IN THE SHARED GUST, along and across the wind (metres a metre):
 // `give` a metre per m/s at a full gust, and its own rock round it (st: phase and rate) -- the
 // rock as strong as the gust too, so a lull stills a wood and a gust works it
@@ -4717,6 +4835,60 @@ float TreeStream::gustAt(double wx, double wz) const {
     return lull * (0.30f + 0.70f * g1 * (0.45f + 0.55f * g2));
 }
 
+void TreeStream::deckLean(const DeckTree &t, float dt, float *lx, float *lz, std::vector<float> *pieceX,
+                          std::vector<float> *pieceZ) {
+    *lx = *lz = 0.0f;
+    pieceX->assign(t.kit.size(), 0.0f), pieceZ->assign(t.kit.size(), 0.0f);
+    if (!treeSwayOn) return;
+    dt = std::clamp(dt, 0.0f, 0.05f);
+    deckClock_ += dt;
+    if (deckClock_ > 3600.0f) deckClock_ -= 3600.0f;
+    // the middle of sway()'s 0.30-0.55 Hz rock, slower the taller
+    deckSway_.f = 0.42f * std::clamp(std::sqrt(25.0f / std::max(2.0f, t.hM)), 0.6f, 1.6f);
+    float sp, along, across;
+    treeLean(gAx_, gAz_, deckSway_, dt, kTreeSwayGive, kTreeSwayRock, &sp, &along, &across);
+    *lx = grassHx_ * along - grassHz_ * across;
+    *lz = grassHz_ * along + grassHx_ * across;
+    // ...and the crown's pieces, as sway() moves an open tree's: its own flutter along the wind and a little across it,
+    // larger the stronger the wind and the higher up the crown (the lean that carries them is the caller's turn)
+    const float g = gustAt(gAx_, gAz_), ux = grassHx_, uz = grassHz_;
+    const float amp0 = (0.018f + 0.006f * std::min(sp, 12.0f)) * (0.4f + 1.2f * g);   // metres
+    for (size_t i = 0; i < t.kit.size(); ++i) {
+        const DeckTree::Piece &pc = t.kit[i];
+        const float up = std::clamp(float(pc.oh) * VOXEL_M / std::max(t.hM, 1.0f), 0.2f, 1.0f);
+        const float ph = pc.ph + 6.2831853f * pc.f * deckClock_;
+        const float al = amp0 * up * std::sin(ph), ac = 0.5f * amp0 * up * std::sin(1.37f * ph + 2.1f);
+        (*pieceX)[i] = ux * al - uz * ac;
+        (*pieceZ)[i] = uz * al + ux * ac;
+    }
+}
+
+bool TreeStream::deckKit(World &world, const VoxModel &vm, DeckTree *d) {
+    d->kitBase = -1, d->kit.clear();
+    const KitCut cut = cutKit(vm, kKitPieces);
+    if (cut.pieces.empty()) return false;
+    int bx = 0, by = 0, bz = 0;
+    const int base = world.addFlyerModel(cut.base, "deck kit base", &bx, &by, &bz, false, World::kLifeMatch, false);
+    if (base < 0) return false;
+    if (bx != d->sx || by != d->sy || bz != d->sz) {   // the base must stand where the tree did (buildKitsStep's rule)
+        world.releaseFlyerModel(base);
+        return false;
+    }
+    d->kitBase = base;
+    for (size_t p = 0; p < cut.pieces.size(); ++p) {
+        DeckTree::Piece pc;
+        int px = 0, py = 0, pz = 0;
+        pc.model = world.addFlyerModel(cut.pieces[p], "deck kit piece", &px, &py, &pz, false, World::kLifeMatch, false);
+        if (pc.model < 0) continue;
+        pc.ox = cut.at[p][0], pc.oz = cut.at[p][1], pc.oh = cut.at[p][2];   // (the .vox's z is up)
+        const uint32_t h = uint32_t(p * 104729u + 7919u) * 2654435761u;
+        pc.f = 0.9f + 1.0f * float(h & 1023u) / 1023.0f;   // (a tree's piece: 0.9-1.9 Hz)
+        pc.ph = 6.2831853f * float((h >> 10) & 1023u) / 1023.0f;
+        d->kit.push_back(pc);
+    }
+    return true;
+}
+
 void TreeStream::sway(World &world, const Vec3 &eye, double originX, double originZ, float datumY,
                       const WindField::View &wind, float dt) {
     // (not "|| trunkGrid_.empty()" -- with [L]'s trees switched off the grid is empty, and that
@@ -4729,10 +4901,7 @@ void TreeStream::sway(World &world, const Vec3 &eye, double originX, double orig
     if (plantsWere && !plantSwayOn) shrubOpenClose(world, 1e12, 1e12);
     treesWere = treeSwayOn, plantsWere = plantSwayOn;
     constexpr float kSwayM = 150.0f;    // v1.6's kSwayTreeMaxM: past it the motion does not read
-    constexpr float kLean = 0.0012f;    // the steady lean, metres a metre per m/s (a 30 m fir: 18 cm at 5 m/s)
-    // ...IN A FULL GUST twice that (gustAt averages ~0.45, so the mean lean is about what it was)
-    constexpr float kTreeGive = 2.0f * kLean;
-    constexpr float kRock = 0.0016f;    // the rock's swing, metres a metre, at a light wind
+    constexpr float kTreeGive = kTreeSwayGive, kRock = kTreeSwayRock;   // (file scope: the deck's tree takes them too)
     dt = std::clamp(dt, 0.0f, 0.05f);
     swayClock_ += dt;
     const double wx = originX + double(eye.x), wz = originZ + double(eye.z);
@@ -5071,12 +5240,77 @@ bool TreeStream::trunkAt(double wx, double wz, float bodyM) const {
 
 static double gFillMs[5] = {}, gRockNearMs = 0.0, gPublishMs = 0.0;   // (the hitch trace, below)
 static int gFillN[5] = {};
+void TreeStream::filledMap(double wx, double wz, std::vector<uint32_t> *out, int *rx0, int *rz0, float *filledR) const {
+    constexpr int N = kFilledN;
+    out->assign(size_t(N) * N, 0u);
+    const int cx = int(std::floor(wx / kRegionM)), cz = int(std::floor(wz / kRegionM));
+    *rx0 = cx - N / 2, *rz0 = cz - N / 2;
+    const Layer &L = lay_[kTreeL];
+    for (const auto &kv : L.active) {
+        const int q = int(kv.first >> 32) - *rx0, r = int(int32_t(uint32_t(kv.first))) - *rz0;
+        if (q >= 0 && r >= 0 && q < N && r < N) (*out)[size_t(r) * N + size_t(q)] = 1u;
+    }
+    // ...and how far out every region the disc wants (it has crowns, its middle within the radius) is in
+    double best = L.radius;
+    const int span = int(std::ceil(L.radius / kRegionM)) + 1;
+    for (int dz = -span; dz <= span; ++dz)
+        for (int dx = -span; dx <= span; ++dx) {
+            const double mx = (cx + dx + 0.5) * kRegionM - wx, mz = (cz + dz + 0.5) * kRegionM - wz;
+            const double d = std::sqrt(mx * mx + mz * mz);
+            if (d > L.radius || d >= best) continue;
+            const int64_t k = key(cx + dx, cz + dz);
+            if (L.regions.count(k) && !L.active.count(k)) best = d;
+        }
+    *filledR = float(best);
+}
+
 bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     if (!ok || kinds_.empty() || !ground.ok) return false;
     const auto t0 = std::chrono::steady_clock::now();
     const double ex = ground.originX + eye.x, ez = ground.originZ + eye.z;
     bool changed = false, all = false;
     std::vector<std::pair<int, int>> dirty;   // the slot blocks written: only they go up
+    // A STREAMED MAP'S SQUARES COME IN (readSectioned, startSections): their records into their regions; a region already
+    // standing (it straddles a square's edge, half of it in) let go -- filled again whole on this pass
+    secX_ = ex, secZ_ = ez;
+    if (sec_[0].on || sec_[1].on) {
+        startSections();
+        std::vector<std::pair<int, std::vector<Rec>>> got;
+        {
+            std::lock_guard<std::mutex> l(secMu_);
+            got.swap(secPending_);
+        }
+        for (auto &g : got) {
+            const int li = g.first == 1 ? kTreeL : kShrubL;
+            Layer &L = lay_[li];
+            std::unordered_set<int64_t> touched;
+            {
+                std::unique_lock<std::shared_mutex> wl(regionsMu_);
+                for (const Rec &r : g.second) {
+                    const int64_t k = key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM)));
+                    L.regions[k].push_back(r);
+                    touched.insert(k);
+                }
+            }
+            for (const int64_t k : touched) {
+                const auto it = L.active.find(k);
+                if (it == L.active.end()) continue;
+                if (li == kTreeL) {
+                    const int rx = int(k >> 32), rz = int(int32_t(uint32_t(k)));
+                    const int per = int(kRegionM / kTrunkCellM);
+                    for (int gz = rz * per; gz < (rz + 1) * per; ++gz)
+                        for (int gx = rx * per; gx < (rx + 1) * per; ++gx) trunkGrid_.erase(cellKey(gx, gz));
+                    activeTrees -= it->second.n;
+                } else {
+                    activeShrubs -= it->second.n;
+                }
+                freeBlock(L, it->second.start, it->second.n);
+                dirty.push_back({it->second.start, it->second.start + it->second.n});
+                L.active.erase(it);
+                changed = true;
+            }
+        }
+    }
     // THE SAVED CUTS (see restoreWork): the slots last frame's fills found with one -- regrown and cut again; the model
     // follows a frame or two later off the mesher, as a blow's does (World::restoreStreamHurt)
     for (const int s : restoreSlots_) {
@@ -5251,8 +5485,21 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         }
         std::sort(in.begin(), in.end());
         int fills = 0;
+        // ...AND A FEW THOUSAND RECORDS A FRAME, NOT ONLY A FEW REGIONS (user 2026-10-28: "when flying ... it was very
+        // laggy"): a streamed square's regions, released and filled again together, were 7-11k trees a frame, 16-22 ms;
+        // flying at 110 m/s the wood's edge wants ~230 a frame. The nearest region always goes in.
+        constexpr int kFillRecs = 4000;
+        int recs = 0;
         for (const auto &q : in) {
             if (fills >= (bootRush ? 8 * kFillsPerUpdate : kFillsPerUpdate)) break;   // (bootRush: nobody sees these frames)
+            if (!bootRush && fills > 0 && recs >= kFillRecs) break;
+            {   // A STREAMED MAP'S GROUND NOT HERE YET: asked for, and this region waits (DemTiles::ready) -- never fetched
+                // on this thread (the colorado flight's 170-840 ms frames)
+                const int rx = int(q.second >> 32), rz = int(int32_t(uint32_t(q.second)));
+                const double pad = 32.0;
+                if (!ground.viewReady(rx * kRegionM - pad, rz * kRegionM - pad, (rx + 1) * kRegionM + pad, (rz + 1) * kRegionM + pad))
+                    continue;
+            }
             Active a;
             const auto tf0 = std::chrono::steady_clock::now();
             if (li == kFlowerL && !L.regions.count(q.second)) genFlowers(ground, q.second);
@@ -5268,6 +5515,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             count += a.n;
             changed = true;
             ++fills;
+            recs += a.n;
         }
         pendingNow += int(in.size()) - fills;
     }
@@ -5320,7 +5568,113 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
 }
 
 
+// -- A STREAMED MAP'S TREES AND SHRUBS BY 5 km SQUARE (world/mapstream.h, tools/mapserve.py's sections) --------------
+TreeStream::~TreeStream() {
+    secQuit_ = true;
+    if (secWorker_.valid()) secWorker_.wait();
+}
+
+// a block's records -> Recs, as load()/loadShrubs() make them (salt: the square's, so each crown's species draw is its own)
+void TreeStream::toRecs(int which, const std::vector<float> &rec, double offX, double offZ, uint32_t salt, std::vector<Rec> *out) const {
+    const int n = int(rec.size() / 4);
+    out->resize(size_t(n));
+    for (int i = 0; i < n; ++i) {
+        Rec &r = (*out)[size_t(i)];
+        const uint32_t h = uint32_t(i) + salt;
+        r.x = float(double(rec[size_t(i) * 4 + 0]) + offX);
+        r.z = float(double(rec[size_t(i) * 4 + 1]) + offZ);
+        r.h = rec[size_t(i) * 4 + 2];
+        r.r = rec[size_t(i) * 4 + 3];
+        if (which == 1) {
+            r.group = groupAt(r.x, r.z, h * 2654435761u);
+            if (r.group == kDesertTree)
+                r.sp = oasisAt(r.x, r.z) ? oasisTreeSpecies(r.h, r.r, h * 2246822519u + 0x9E3779B9u)
+                                         : desertTreeSpecies(r.h, r.r, h * 2246822519u + 0x9E3779B9u);
+            if (r.group == kConifer) r.sp = speciesAt(r.x, r.z, h * 2246822519u + 0x9E3779B9u, r.h);
+        } else {
+            r.group = shrubAt(r.x, r.z, h * 2654435761u);
+            if (r.group == kDesertShrubGroup)
+                r.sp = oasisAt(r.x, r.z) ? oasisShrubSpecies(r.h, h * 2246822519u + 0x9E3779B9u)
+                                         : desertShrubSpecies(h * 2246822519u + 0x9E3779B9u);
+        }
+    }
+}
+
+bool TreeStream::readSectioned(int which, const std::string &path, double offX, double offZ, std::vector<float> *rec, std::string *err) {
+    std::ifstream idx(path + ".idx");
+    std::string magic, word;
+    SecLayer &S = sec_[which];
+    if (!idx || !std::getline(idx, magic) || magic != "VBSECT1") {
+        if (err) *err = "no " + path + " and no squares of it (.idx)";
+        return false;
+    }
+    idx >> word >> S.sectM >> word >> S.densest;
+    S.dir = path + ".sec", S.offX = offX, S.offZ = offZ, S.on = true;
+    // THE SQUARES NEAR THE STREAM CENTRE NOW (their records as one file's), the rest to the worker
+    const double nearM = which == 1 ? 4500.0 : 1500.0;   // (the trees' draw distance and a square; the shrubs' 484 m and more)
+    std::vector<std::array<int, 2>> now;
+    int i = 0, j = 0, cnt = 0;
+    while (idx >> i >> j >> cnt) {
+        const double x0 = double(i) * S.sectM + offX, z0 = double(j) * S.sectM + offZ;
+        const double dx = std::max({x0 - secX_.load(), 0.0, secX_.load() - (x0 + S.sectM)});
+        const double dz = std::max({z0 - secZ_.load(), 0.0, secZ_.load() - (z0 + S.sectM)});
+        (dx * dx + dz * dz <= nearM * nearM ? now : S.rest).push_back({i, j});
+    }
+    std::vector<std::future<std::vector<float>>> got;
+    for (const auto &q : now)
+        got.push_back(std::async(std::launch::async, [&S, q]() {
+            const std::string lp = S.dir + "/" + std::to_string(q[0]) + "_" + std::to_string(q[1]) + ".vbtrees";
+            std::vector<float> part;
+            std::string e;
+            if (!mapstream::onDemand(lp, &e) || !readRecs(lp, &part, &e)) std::printf("  trees    WARNING: square %s -- %s\n", lp.c_str(), e.c_str());
+            return part;
+        }));
+    for (auto &f : got) {
+        const std::vector<float> part = f.get();
+        rec->insert(rec->end(), part.begin(), part.end());
+    }
+    std::printf("  %s   streamed by 5 km square: %zu round you now, %zu to come as you go (densest region %d)\n",
+                which == 1 ? "trees " : "shrubs", now.size(), S.rest.size(), S.densest);
+    return true;
+}
+
+// THE REST, NEAREST THE EYE FIRST, on a worker: a square fetched, read and made Recs, handed to update
+void TreeStream::startSections() {
+    if (secWorker_.valid() || (sec_[0].rest.empty() && sec_[1].rest.empty())) return;
+    secWorker_ = std::async(std::launch::async, [this]() {
+        for (;;) {
+            if (secQuit_) return;
+            int bw = -1;
+            size_t bi = 0;
+            double bd = 1e300;
+            for (int w = 0; w < 2; ++w)
+                for (size_t k = 0; k < sec_[w].rest.size(); ++k) {
+                    const SecLayer &S = sec_[w];
+                    const double cx = (sec_[w].rest[k][0] + 0.5) * S.sectM + S.offX, cz = (sec_[w].rest[k][1] + 0.5) * S.sectM + S.offZ;
+                    const double d = std::hypot(cx - secX_.load(), cz - secZ_.load()) * (w == 0 ? 3.0 : 1.0);   // (trees first)
+                    if (d < bd) bd = d, bw = w, bi = k;
+                }
+            if (bw < 0) return;
+            SecLayer &S = sec_[bw];
+            const std::array<int, 2> q = S.rest[bi];
+            S.rest.erase(S.rest.begin() + std::ptrdiff_t(bi));
+            const std::string lp = S.dir + "/" + std::to_string(q[0]) + "_" + std::to_string(q[1]) + ".vbtrees";
+            std::vector<float> part;
+            std::string e;
+            if (!mapstream::onDemand(lp, &e) || !readRecs(lp, &part, &e)) {
+                std::printf("  trees    WARNING: square %s -- %s\n", lp.c_str(), e.c_str());
+                continue;
+            }
+            std::vector<Rec> recs;
+            toRecs(bw, part, S.offX, S.offZ, uint32_t(q[0] * 7919 + q[1] * 104729) * 1000003u, &recs);
+            std::lock_guard<std::mutex> l(secMu_);
+            secPending_.push_back({bw, std::move(recs)});
+        }
+    });
+}
+
 void TreeStream::canopyIn(double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) const {
+    std::shared_lock<std::shared_mutex> rl(regionsMu_);   // (update's merge of a streamed square writes them)
     out->clear();
     const Layer &T = lay_[kTreeL];
     if (!T.on) return;
@@ -5361,6 +5715,14 @@ bool TreeStream::loadRocks(const std::string &path, std::string *err) {
         return false;
     }
     v2::loadMark("    index: trees sorted, rocks read");
+    {
+        std::string sp = path;
+        if (sp.size() > 11 && sp.compare(sp.size() - 11, 11, ".vbboulders") == 0) sp.replace(sp.size() - 11, 11, ".vbbshapes");
+        if (const char *e = std::getenv("V2_ROCK_SHAPES")) sp = e;   // (a test's: another map's lidar stones)
+        gRockShapes.clear();
+        if (sp != path && std::filesystem::exists(sp) && !stonegen::loadLidarShapes(sp, &gRockShapes)) gRockShapes.clear();
+        if (!gRockShapes.empty()) std::printf("  rocks    %zu stones from the map's own lidar boulders (%s)\n", gRockShapes.size(), sp.c_str());
+    }
     Layer &L = lay_[kRockL];
     for (const B &b : bs) {
         Rec r;

@@ -1699,6 +1699,7 @@ class HeldItem {
     bool ready() const { return !tools_.empty(); }
     int count() const { return int(tools_.size()); }
     int selected() const { return sel_; }
+    int bareTool() const { return bareTool_; }   // the bare arm's slot (setBare), -1 none
     // -- ...AND WHAT IS ACTUALLY ON SCREEN, WHICH IS NOT ALWAYS THE SAME -----
     //
     // For the render alone -- the model, the pose and the motion vector's

@@ -141,11 +141,20 @@ class Sky {
     }
 
     float moonPhase() const { return phase_; }
-    Vec3 moonDir() const { return Vec3(-sunDir_.x, -sunDir_.y, -sunDir_.z); }
+    Vec3 moonDir() const { return moonOwn_ ? moonDir_ : Vec3(-sunDir_.x, -sunDir_.y, -sunDir_.z); }
+    // THE MOON'S OWN PLACE (DayNight::moonAzimuthDeg -- the sun's path, half a day on): before setSun, which bakes it in.
+    // Never called: the sun's antipode, as it always was
+    void setMoon(float azimuthDeg, float elevationDeg) {
+        const float az = azimuthDeg * PI / 180.0f, el = elevationDeg * PI / 180.0f;
+        moonDir_ = normalize(Vec3(cosf(el) * cosf(az), sinf(el), cosf(el) * sinf(az)));
+        moonOwn_ = true;
+    }
 
   private:
     V6Sky g_{};
     Vec3 sunDir_{0.0f, 1.0f, 0.0f};
+    Vec3 moonDir_{0.0f, -1.0f, 0.0f};
+    bool moonOwn_ = false;
     float azDeg_ = 38.0f, elDeg_ = 24.0f;
     float phase_ = 0.0f;
 
@@ -313,7 +322,7 @@ class Sky {
         float mf = (sunDir_.y - 0.02f) / -0.08f;
         mf = mf < 0.0f ? 0.0f : (mf > 1.0f ? 1.0f : mf);
         const float nightFade = mf * mf * (3.0f - 2.0f * mf);
-        g_.moonDir = float3(-sunDir_.x, -sunDir_.y, -sunDir_.z);
+        { const Vec3 md = moonDir(); g_.moonDir = float3(md.x, md.y, md.z); }
         g_.moonPhase = phase_;
         // Cool white: moonlight is sunlight off a grey rock, and it reads cold
         // because the eye is dark-adapted, not because the spectrum is blue.

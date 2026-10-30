@@ -583,7 +583,8 @@ class LifeHits {
     }
 
     // `arrowShots` (an arrow's, > 0): how many of ITS draw kill this -- the bow's three (user 2026-10-20), 1 for
-    // little life whatever the draw
+    // little life whatever the draw; kSpearShots: the stone spear's, stabbed or thrown -- one for everything
+    static constexpr int kSpearShots = -1;
     Blow strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow = false,
                 bool certain = false, int arrowShots = 0);
 

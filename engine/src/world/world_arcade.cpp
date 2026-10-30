@@ -207,12 +207,19 @@ void World::publishVolumeSliders(bool show, const SliderRow *rows, int n) {
     static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     for (int r = 0; r < kSliderRows; ++r) {
         const bool on = show && rows && r < n;
-        const int bar = kSliderSlot0 + 2 * r, knob = bar + 1;
+        const int bar = kSliderSlot0 + 3 * r, knob = bar + 1, glass = bar + 2;
         // hidden (or no gold: the knob at the left end): the slot keeps a live model and goes dark
         const int g = on ? mini(maxi(rows[r].gold, 0), kVolBarVox) : 0;
         if (!on || g == 0)
             put(bar, volBarModel_[full], volBarSx_[full], volBarSy_[full], volBarSz_[full], Vec3(0.0f, 0.0f, 0.0f),
                 kI, false);
+        // the glass past the knob (2026-10-28): its run, faded -- or hidden, its slot keeping a live model
+        const int gn = on ? mini(maxi(rows[r].glassN, 0), kVolBarVox) : 0;
+        if (gn == 0 || volGlassModel_[1] <= 0) {
+            put(glass, volBarModel_[full], volBarSx_[full], volBarSy_[full], volBarSz_[full], Vec3(0.0f, 0.0f, 0.0f), kI,
+                false);
+            setFlyerFade(glass, 0.0f);
+        }
         if (!on) {
             put(knob, volKnobModel_, volKnobSx_, volKnobSy_, volKnobSz_, Vec3(0.0f, 0.0f, 0.0f), kI, false);
             continue;
@@ -223,6 +230,10 @@ void World::publishVolumeSliders(bool show, const SliderRow *rows, int n) {
                             s.right.z, s.up.z, s.into.z};
         if (g > 0) put(bar, volBarModel_[g], volBarSx_[g], volBarSy_[g], volBarSz_[g], s.bar, m, true);
         put(knob, volKnobModel_, volKnobSx_, volKnobSy_, volKnobSz_, s.knob, m, true);
+        if (gn > 0 && volGlassModel_[1] > 0) {
+            put(glass, volGlassModel_[gn], volGlassSx_[gn], volGlassSy_[gn], volGlassSz_[gn], s.glass, m, true);
+            setFlyerFade(glass, kMenuGlassFade);
+        }
     }
     flushFlyerInstances();
 }

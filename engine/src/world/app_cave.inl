@@ -14,6 +14,8 @@
         std::vector<int> surf;                        // each column's own ground top before the cave (INT_MIN: not its)
         std::vector<std::array<double, 3>> lights;    // world x, voxels above the datum, world z
         std::vector<uint8_t> lightTint;               // ...each one's colour: 0 the ember's (caps, berries), 1 the amethyst's
+        std::vector<std::vector<uint32_t>> lightGems; // ...a diamond's (tint 2): the gem voxels in sight of it when grown (model
+                                                      //    voxel indices -- what you see as the diamond; empty for others)
         double mouthX = 0.0, mouthZ = 0.0;            // world m, and the way in
         float inX = 0.0f, inZ = 0.0f;
         int mouthTopVox = 0;                          // the mouth's ground before the cave took it, voxels above the datum
@@ -41,6 +43,11 @@
             std::vector<uint8_t> ids;                                        // its model's entry -> material table (re-meshing)
             std::future<VoxMesh> meshF;                                      // a re-mesh on a worker (caveDig), and
             bool again = false;                                              // ...another blow landed while it ran
+            // THE KIT'S (cavekit.h, V2_CAVE_KIT=1): model is a kit piece's own tile, SHARED with every cave that has that
+            // piece -- drawn turned rot quarters, never released or re-meshed in place (a blow gives the tile a model of
+            // its own: pumpCaveMeshes)
+            bool shared = false;
+            int rot = 0;
         };
         int tilesX = 0, tilesZ = 0;
         std::vector<Tile> tiles;
@@ -123,17 +130,26 @@
     void caveUnload();               // the live cave out: its models, the hill whole again, its life
     bool caveLifeModels_ = false;    // the bats', the mice's and the drips' models made (once)
     int caveTileBase_ = -1;          // the template every cave tile is cloned off (its colour table and ids -- caveLoadStep)
+    // THE CAVE KIT (cavekit.h -- V2_CAVE_KIT=1; user 2026-10-28, "Placed like trees (instanced)"): its pieces grown once on a
+    // worker, every piece's tiles meshed and put in as models every cave shares
+    struct CaveKit;
+    std::shared_ptr<CaveKit> caveKit_;
+    void caveKitStart();
+    bool caveKitStep(bool wait);     // true once the kit's models are all in
+    void caveEnsureMaterials(const std::array<std::array<uint8_t, 4>, 255> &pal);   // the polish, the tile template (once)
     int cavePlantBase_ = -1;         // ...and every cave plant (all 255 entries, the glow and polish colours forced)
     double caveOriginX_ = 1e30, caveOriginZ_ = 1e30;   // the clip origin the slots were last published under
     float caveGlowWas_ = -1.0f;   // the lamps' air glow (RenderSettings::sparkGlow) put by while the eye is in a cave (-1: not)
     bool caveInside_ = false;     // the player is in a cave: under its ground's own top (caveInsideNow, each frame)
     uint8_t caveAmethystMtl_ = 0; // the amethyst tips' own glowing material (loadCaves; 0: none -- they stay plain)
     uint8_t caveDiamondMtl_ = 0;  // ...and the diamonds' cyan one (2026-10-28)
+    uint8_t diamondGlowMtl();     // ...made if it is not yet, and given -- the menus' empty squares glow with it too
     bool caveInsideNow() const;
     // A LAUNCH THAT LEFT OFF IN A CAVE (user 2026-10-27: "when I spawn back in from being in the cave, Its not putting me
     // back into the cave"): the walker is placed before the caves load, on the ground's top -- the hillside over it. After
     // loadCaves this puts him back at the saved height when that is under a cave column's own top. True if it did.
     bool caveResume();
+    bool houseResume();   // ...and a launch that left off in a placed cabin, on its floor (world/app_cave.cpp)
     // A LOOSE BODY'S FLOOR IN A CAVE (VoxelTerrain::bodyCaveTopVox): LOCAL column (i, j) asked from World voxel height
     // yVox -- the top of the walk's rock under it, or of the rock it is in; INT_MIN off the caves
     int caveBodyTopVox(int i, int j, int yVox) const;

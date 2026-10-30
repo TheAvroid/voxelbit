@@ -48,6 +48,7 @@
 #include "Utils/UI/InputState.h"
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <map>
 #include <set>
@@ -107,6 +108,7 @@
 #include "ui/holotext.h"
 #include "ai/birdflock.h"
 #include "ai/eagles.h"
+#include "ai/flies.h"
 #include "player/playerbody.h"
 #include "ai/bunnies.h"
 #include "ui/assetedit.h"
@@ -606,6 +608,7 @@ struct Options {
     // --random-spawn: a random spot in the lidar wood every spawn -- see pickRandomSpawn
     bool randomSpawn = false;
     std::string clipDem = asset("engine/assets/dem/forest.vbdem");
+    std::string mapUrl;   // --map-url / V2_MAP_URL: the map STREAMED from a server (world/mapstream.h) -- clipDem becomes its cache
     // A MEASURED WORLD WAS ASKED FOR BY NAME (--dem, --acadia, --ouachita,
     // --lauterbrunnen): its DEM loads and the blank plane stands aside.
     bool measuredWorld = false;
@@ -1597,3 +1600,4 @@ class ForestApp : public SampleApp {
 
     #include "platform/app_load.inl"
     #include "platform/app_frame.inl"
+// (2026-10-30 12:40: a full recompile forced -- see world.h's last line)

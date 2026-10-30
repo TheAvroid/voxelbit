@@ -66,6 +66,8 @@ void World::creditAbsorbed(int slot) {
             }
             int k = kind;
             if (kind == kVkWood && leafId[m]) k = kVkLeaves;
+            // (the caves' COAL, taken with the rock round it: its ids on that tile's table -- World::noteCoalId)
+            else if (kind == kVkStone && !coalIds_.empty() && coalIds_.count(uint64_t(d.matBase) << 8 | m)) k = kVkCoal;
             // (a piece on the earth swatch's table is dirt: its ids are that table's, not the wood's sand or snow)
             else if (kind == kVkDirt)
                 k = (earthMatBase != 0u && d.matBase == earthMatBase) ? kVkDirt : isSand(m) ? kVkSand : isSnow(m) ? kVkSnow : kVkDirt;

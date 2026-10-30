@@ -362,6 +362,11 @@
     // (mapPrevView_) comes back only when the fall is over
     static constexpr float kMapBlendS = 1.6f;   // (1.2 until the turn moved low, 2026-10-25 -- see mapTurn_)
     float mapBlend_ = 0.0f;
+    // ...THE HAND LEFT ON THE PLAYER (user 2026-10-30): a first-person player's hand and tool, posed off his own camera
+    // (mapEyePos_/Dir_: this frame's, before the map takes it), stay in the world at his eye until the rise is this far
+    // (~20 m up), then the body's view holds the tool in its fist
+    static constexpr float kMapBodyAt = 0.3f;
+    Vec3 mapEyePos_{0.0f, 0.0f, 0.0f}, mapEyeDir_{0.0f, 0.0f, -1.0f};
     // ...AND THE TURN TO NORTH IN THE LOW PART OF THE CLIMB (user 2026-10-25: "make the rotation towards the north much
     // slower. its too quick" -> a 3 s turn of its own -> "it blurs on playback only when the camera is panning towards
     // the north after the player initally goes into map mode"): a kilometre and a half up every tree is under a pixel,

@@ -915,6 +915,9 @@
     // different state -- see render/birdflock.h.
     BirdFlock flock2_;
     Eagles eagles_;   // the bald eagles over the birch -- ai/eagles.h
+    Flies flies_;     // the Grand Canyon's flies, each on its own -- ai/flies.h
+    Eagles ravens_;   // ...and its ravens, beside the eagles (Eagles::ravens; the butterflies' run, slots kRavenBand0..)
+    static constexpr int kRavenBand0 = 8;   // (the flies take 0..Flies::wanted-1 of the butterflies' run)
     // THE PLAYER SEEN FROM OUTSIDE (user 2026-10-12) -- player/playerbody.h. view_ is F5's:
     // 0 first person, 1 third person from behind, 2 from the front (Minecraft's order).
     PlayerBody playerBody_;
@@ -1021,6 +1024,20 @@
     // buildCorner_ is where the hologram's (0,0,0) voxel corner stands this frame, which is what Enter puts down.
     struct House { double wx = 0.0, wz = 0.0; float baseY = 0.0f; };   // that corner: world x / z, local y
     std::vector<House> houses_;
+    // ...KEPT BETWEEN LAUNCHES (user 2026-10-30: "can you rememeber the location of the building when I leave the game"):
+    // %LOCALAPPDATA%\voxelbit-houses-dev.txt, a line a house -- its place, world x / z, local y -- written on every
+    // place and undo, read once the cabin is in (loadBuildHouse); other places' lines kept
+    void saveHouses();
+    void loadHouses();
+    // THE CABIN'S SPAWN (user 2026-10-30: "you spawned me through the floor. make sure to spawn the player on the floor,
+    // look out the window. let me type /home to go to the cabin spawn"): a spot on the model's top floor (a layer over
+    // half solid) with solid floor all round the body and a man's headroom over it, facing the side whose wall is open
+    // at eye height (a window), a step or two back from it -- found once from the voxels (findHouseSpot, loadBuildHouse);
+    // houseSpotX_/Z_ metres from the corner, Y the floor's top over the base, Yaw the look. The middle was the stairwell
+    bool houseSpotOk_ = false;
+    float houseSpotX_ = 0.0f, houseSpotZ_ = 0.0f, houseSpotY_ = 0.0f, houseSpotYaw_ = 0.0f;
+    void findHouseSpot(const std::vector<uint8_t> &v);
+    bool cabinSpot(const House &h, Vec3 *feet, float *yaw) const;   // h's spot, the feet in this frame's local metres
     std::vector<int16_t> houseColTop_;   // each column's top voxel + 1 (0 empty) -- Solid::col
     int houseModel_ = -1, houseSx_ = 0, houseSy_ = 0, houseSz_ = 0;
     int houseSnowModel_ = -1, houseSnowSy_ = 0;   // ...and its snow-dressed copy, what is drawn (loadBuildHouse)
@@ -1064,7 +1081,10 @@
     // The lamp you place them with -- see the kit block. Immediately after the
     // rifle in the wheel, which is the whole of "scroll up from the rifle".
     int bulbTool_ = -1;
-    int featherTool_ = -1;   // held while the crafting grid is open -- see setCraftOpen
+    int featherTool_ = -1;   // held while the crafting grid is open -- see setCraftOpen (the hammer, since 2026-10-28)
+    int invHandTool_ = -1;   // ...and the inventory's: a feather of the menu's own, not the one you carry (2026-10-28)
+    // the menus' own hand tools -- never yours: not saved, not in the inventory's rows, not given by name
+    bool menuHandTool(int i) const { return i >= 0 && (i == featherTool_ || i == invHandTool_); }
     // EDGE-TRIGGERED, unlike the swing -- see the bulb block. Cleared while no
     // button is down and consumed by the press, so one click is one lamp.
     bool bulbArmed_ = true;

@@ -184,6 +184,7 @@
     // DEEP IN THE WOOD ROUND THE LAKE (user 2026-10-13: "spawn the player deeper in the forest"; --forest-spawn, the
     // launchers' default): beside a random lidar tree 400 m - 3 km in from the lake, at launch and every respawn
     bool pickForestSpawn();
+    bool pickForestSpawnIn(const std::string &treesFile);   // (one file of records: the map's, or a streamed square)
     // THE FIRST SESSION'S SPAWN (user 2026-10-13: "spawn at 541 1030 1203 facing north west ... on the very first
     // session"): world (-7651, 13491), yaw -45 -- when there is no last position for the map; later launches resume
     // ...MOVED TO HOME (user 2026-10-20: "save the coords -237 977 -542. facing southwest. this is where the play should
@@ -200,6 +201,13 @@
     // .vbtile header). Another block (the 100 km one) re-bases world y on its own lowest ground; /home adds the difference
     static constexpr double kTahoe40DatumAsl = 1397.275146484375;
     bool pickFirstSpawn(bool exact = false);
+    // /sethome (user 2026-10-30: "let me type /sethome in the game on run.bat. dont let the player do this on player.bat.
+    // then remember that for the spawn point"): where you stand and the way you face, a WORLD point per map, in
+    // %LOCALAPPDATA%\voxelbit-home-dev.txt (developer launches only -- never the players' build). Once set it is the
+    // spawn: the first session's, every death's and [\]'s (exactly there, no random roll), and /home's
+    struct SetHome { bool on = false; double x = 0.0, z = 0.0; float yaw = 0.0f; bool hasY = false; float y = 0.0f; };   // (y: the feet, local -- a home up in a cabin)
+    SetHome setHome() const;               // this map's, read from the file (on false: none set)
+    std::string saveSetHome();             // /sethome: here, now -- the console's reply
     // A FRESH GAME EVERY DEVELOPER LAUNCH (user 2026-10-20: "can you reset the game each time I login. just for
     // developer" + "and run.bat"): run.bat / developer.bat (not the players' build) neither load nor write the saves --
     // the last position, the world's digs and worked trees, the kit, the voxel memory -- so every launch starts as a
@@ -237,6 +245,7 @@
     bool resumeFly_ = false;   // resumeLastPos: the player was flying, at resumeY_ (feet, world y)
     float resumeY_ = 0.0f;
     bool resumeHasY_ = false;   // ...the file held the height (a walker under a cave's roof is put back there -- caveResume)
+    bool resumedHere_ = false;  // resumeLastPos found THIS map's line (false: its first launch -- houseResume puts you in the cabin)
     // ...AND THE TOOL IN HAND (user 2026-10-27: "also make sure to remember the tool in hand"): its name, the line's last
     // field. run.bat/developer.bat's kit starts fresh (freshEachLaunch), so resumeHeldTool hands that one back and holds it
     std::string resumeTool_;

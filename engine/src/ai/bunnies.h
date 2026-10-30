@@ -1302,6 +1302,14 @@ inline constexpr float kBearHuntSpeedMul = kBearChaseSpeedMul * 1.25f;
 inline constexpr float kMooseHuntM = 12.0f;
 // A WOLF HUNTING YOU RUNS A QUARTER SLOWER (user 2026-10-18) -- 9.8 -> 7.35 m/s, its legs with it
 inline constexpr float kWolfHuntSpeedMul = 0.75f;
+// ...AND EVERY WOLF A QUARTER SLOWER AGAIN (user 2026-10-28: "make the wolves 25% slower"): walk, run and charge, pups
+// too, its legs with it -- the charge 9.8 x 0.75 x 0.75 = 5.5 m/s
+// ...THEN A QUARTER FASTER (user 2026-10-29: "increase the wolves speed by 25%"): 0.75 x 1.25 -- the charge 6.9 m/s
+inline constexpr float kWolfSpeedMul = 0.9375f;
+// THE PACK HOWLS BEFORE IT COMES (user 2026-10-28: "make them howl near the player before they attack"): a hunting
+// pack that first closes to its sphere stands and howls this long, then charges; it will not howl again for
+// kWolfHowlCoolSec (a fresh approach after that howls again)
+inline constexpr float kWolfHowlSec = 2.5f, kWolfHowlCoolSec = 30.0f;
 // ...AND A HIT ONE HUNTS YOU THIS FAR (user 2026-10-13: "the moose should hunt the player") -- a rifle shot is from well
 // past the bear's kBearChaseM, so 45 m let it stand down the moment it was roused
 inline constexpr float kMooseChaseM = 200.0f;
@@ -2528,6 +2536,7 @@ class Bunnies {
         float tiltP = 0.0f, tiltR = 0.0f;   // a big body laid along the slope -- see the floor
         float angryUntil = 0.0f;     // provoked: it hunts you until then -- see provoke()
         float woundedUntil = 0.0f;   // hit: a deer runs until then -- see provoke()
+        float howlCool = 0.0f;       // a hunting wolf howls on closing only past this -- see kWolfHowlSec
         bool wasSpooked = false;     // the neutral bear's "noticed you" edge
         bool sawPlayer = false;      // ...and the bear's "it can see you" edge -- see kBearSeeM
         bool follow = false, hurry = false;   // a cub going to its mother
@@ -2701,7 +2710,9 @@ class Bunnies {
     // Its slot is given up when its SITE leaves range, exactly as the rabbit's
     // is, and it shrinks out rather than vanishing.
     // THE NIGHT'S OWN (user 2026-10-12: "have the wolves only come out at night"): born only after dark, gone by day
-    static bool nightOnly(int k) { return k == kMarchWolf || k == kMarchWolfPup; }
+    // ...OUT BY DAY TOO NOW (user 2026-10-28: "spawn them in the daytime if they arent already") -- NEUTRAL by day, a
+    // hunting pack only after dark: see packHunts and neutral. Nothing is night-only; the gate is kept, answering no
+    static bool nightOnly(int k) { return false && (k == kMarchWolf || k == kMarchWolfPup); }
     static constexpr float kNightOnlyGoneM = 40.0f;
     void recycleSkunks(const Vec3 &player, float dt) {
         for (March &s : marchers_) {
@@ -2879,8 +2890,11 @@ class Bunnies {
     //    player"): decided once per pack, off its cell -- every wolf in it agrees, and it stays decided --
     //    and a hunting pack runs the jaguar's charge (MarchSpec::hunts) instead of v1.6's flight. The
     //    pups never hunt; they keep to the adults.
+    // ...AND ONLY AT NIGHT (user 2026-10-28: "a wolf bit me in day light, they should only be hostile at night. in the
+    // daytime they are neutral") -- the dawn used to take them before they could, but one within kNightOnlyGoneM of
+    // you stayed, and hunted on in the sun
     static bool packHunts(int kind, int cx, int cz) {
-        return kind == kMarchWolf &&
+        return kind == kMarchWolf && lifeclock::night(gDayHour) >= 0.5f &&
                hashUnit(0x3019u, hashU32(uint32_t(cx) * 839u + 59u, uint32_t(cz) * 853u + 61u)) < 0.5f;
     }
     // ...AND ITS INFANTS: one, or two when there are two mothers or more
@@ -2888,7 +2902,13 @@ class Bunnies {
         const float u = hashUnit(0x601Cu, hashU32(uint32_t(cx) * 809u + 31u, uint32_t(cz) * 811u + 37u));
         return troopSize(cx, cz) >= 2 && u < 0.5f ? 2 : 1;
     }
+    // HALF AS MANY WOLVES (user 2026-10-28: "make wolves 50% less frequent"): half the wolf cells hold no pack -- its
+    // pups' cell with it (the same lattice and salt) -- off a pure hash of the cell, so it stays decided
+    static bool wolfCell(int cx, int cz) {
+        return hashUnit(0x301Au, hashU32(uint32_t(cx) * 857u + 67u, uint32_t(cz) * 859u + 71u)) < 0.5f;
+    }
     int cellCap(int kind, int cx, int cz) const {
+        if ((kind == kMarchWolf || kind == kMarchWolfPup) && !wolfCell(cx, cz)) return 0;
         if (kind == kMarchBearCub) return litterSize(cx, cz);
         if (kind == kMarchRooster) return 1;   // one rooster to a flock, never more
         if (kind == kMarchGorilla) return troopSize(cx, cz);
@@ -3320,6 +3340,17 @@ class Bunnies {
                                                fabsf(ground(sx, sz - 1.0f) - g0)));
                     if (sl > kBunnyStepM) { ++nWhy[1]; continue; }
                     if (blocked(sx, sz, g0, marchHX_[s.kind], marchHZ_[s.kind])) { ++nWhy[2]; continue; }   // water included
+                    // ...AND NOT ON A SPECK OF LAND IN THE LAKE (user 2026-10-29, a deer grazing a few square metres of
+                    // islet in Trinity Lake's shallows: "dont spawn life on these little patches of land in the water"):
+                    // water at 5 or more of 8 points 25 m round it is an islet, not the shore -- the water's own kinds
+                    // (the beaver, turtle, cottonmouth, alligator, walrus, crab) are let be
+                    if (wet_ && s.kind != kMarchBeaver && s.kind != kMarchTurtle && s.kind != kMarchCottonmouth &&
+                        s.kind != kMarchAlligator && s.kind != kMarchWalrus && s.kind != kMarchCrab) {
+                        int wetDirs = 0;
+                        for (int q = 0; q < 8; ++q)
+                            wetDirs += wet_(sx + 25.0f * std::cos(float(q) * 0.7853982f), sz + 25.0f * std::sin(float(q) * 0.7853982f));
+                        if (wetDirs >= 5) { ++nWhy[2]; continue; }
+                    }
                     best = ord;
                     bcx = cx;
                     bcz = cz;
@@ -3957,6 +3988,17 @@ class Bunnies {
         } else if (neutral(s->kind) && clock_ >= s->woundedUntil) {   // (a wounded one runs -- the moose, see provoke)
             s->flee = false;
         }
+        // A HUNTING PACK HOWLS BEFORE IT COMES (kWolfHowlSec): closing on you for the first time in kWolfHowlCoolSec,
+        // it stands facing you and howls (the alert -- behave counts it down and turns it to you; walk into it and
+        // it comes at once), then charges. Each wolf in it at once -- the app's howl keeps it to one call.
+        if (s->kind == kMarchWolf && s->flee && !angry && packHunts(s->kind, s->cx, s->cz) && !gLifeIgnoresPlayer &&
+            s->dying < 0.0f) {
+            if (clock_ >= s->howlCool) {
+                s->alertT = kWolfHowlSec, s->restT = 0.0f;
+                displayEv_.push_back({Vec3(s->x, s->y + 0.8f, s->z), s->kind});   // (LifeVoices::howl)
+            }
+            s->howlCool = clock_ + kWolfHowlCoolSec;   // (kept up while it hunts you: one howl an approach)
+        }
         // THE MOOSE COMES FOR YOU when you are close (kMooseHuntM) -- unless it is already running from a wound --
         // and hunts on as a provoked bear does (kBearAngerSec, let go past kBearChaseM); from the next frame
         // ...NOT ANY MORE (user 2026-10-13: "dont have the moose attack the player automatically. only if the player
@@ -4451,9 +4493,10 @@ class Bunnies {
             else if (s->kind == kMarchWolf && (s->flee || s->hurry) &&
                      (packHunts(s->kind, s->cx, s->cz) || s->angryUntil > clock_) && !gLifeIgnoresPlayer)
                 playK *= kWolfHuntSpeedMul;
-            s->spd += ((resting ? 0.0f : ((s->flee || s->hurry) ? fleeSpeed_[s->kind] * playK : speed_[s->kind]) * align) - s->spd) * k;
+            const float wolfK = (s->kind == kMarchWolf || s->kind == kMarchWolfPup) ? kWolfSpeedMul : 1.0f;   // (see kWolfSpeedMul)
+            s->spd += ((resting ? 0.0f : ((s->flee || s->hurry) ? fleeSpeed_[s->kind] * playK : speed_[s->kind]) * wolfK * align) - s->spd) * k;
             s->fps += ((resting ? (turnStep ? 0.6f * fps_[s->kind] : 0.0f)
-                                : maxf((s->flee ? fleeFps_[s->kind] * playK : fps_[s->kind]) * align,
+                                : maxf((s->flee ? fleeFps_[s->kind] * playK : fps_[s->kind]) * wolfK * align,
                                        fabsf(turnErr) > 0.2f ? 0.6f * fps_[s->kind] : 0.0f)) - s->fps) * k;
             s->frame = fmodf(s->frame + dt * s->fps, float(maxi(1, int(march_[s->kind].size()))));
         }
@@ -4582,7 +4625,10 @@ class Bunnies {
                // THE HORSE (user 2026-10-20: "dont let the horse run away when the player gets near. make the horses
                // nuetral. if the player hits the horse, THEN it runs away") -- a blow wounds it (provoke: herdOf), and
                // a wounded neutral runs; it does not fight back (fights() leaves it out)
-               kind == kMarchHorse;
+               kind == kMarchHorse ||
+               // THE WOLVES BY DAY (user 2026-10-28: "in the daytime they are neutral") -- they neither run from you
+               // nor come for you; struck, one comes (fights)
+               ((kind == kMarchWolf || kind == kMarchWolfPup) && lifeclock::night(gDayHour) < 0.5f);
     }
     // THE FAR RING: born far off and unseen, kept far, drawn whole (never grown
     // in) -- every big animal, and every GENERATED one whatever its size.
@@ -5798,6 +5844,10 @@ class Bunnies {
     bool noPenguins_ = false;
   public:
     void setNoPenguins(bool v) { noPenguins_ = v; }
+    // ...ON ANY GROUND AT ALL (the Grand Canyon, user 2026-10-30: "keep the chipmunk", "put the cobra in the grand
+    // canyon, as well as the green lizard"): a 'life songbirds' place's few kinds stand wherever it has ground -- the
+    // canyon's LANDFIRE scrub is neither the pine nor Organ Pipe's Sonoran desert, which the cobra keeps to elsewhere
+    bool anyWood = false;
     // THE STREAMED WORLD'S OWN SET (Lake Tahoe, 2026-10-10, user: "import the elk, the
     // moose, the buck, and deer into this new pine forest ... also the bear and the cubs",
     // "import the chickens and the chicks"): when set, ONLY these kinds are born -- the
@@ -5843,6 +5893,7 @@ class Bunnies {
     std::vector<bool> onlyKinds_;
     bool streamRabbits_ = false;   // see setStreamKinds
     uint8_t siteWoods(int k) const {
+        if (anyWood) return kWoodAll;   // (see anyWood)
         // (a desert-only kind stays in the desert: the pine is every OTHER kind's wood in the streamed world)
         if (onlyKinds_.empty() || marchSiteWoods(k) == kWoodDesert) return marchSiteWoods(k);
         if (k == kMarchCrab) return kWoodAll;   // (the beach keeps it -- the east's sea beaches lie in the desert's wood)

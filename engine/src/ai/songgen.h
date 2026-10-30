@@ -945,6 +945,127 @@ V2_GEN_INLINE VoxModel eagleFrame(int f) {
     return m;
 }
 #endif
+// ---------------------------------------------------------------------------
+// THE COMMON RAVEN (user 2026-10-30: "crreate me raven in game in the canyons") -- the Grand Canyon's own black bird,
+// soaring the walls in pairs and tumbling on the updrafts. Wikipedia / Sibley: 56-69 cm long, a 1.0-1.5 m wingspan, glossy
+// black all over with a blue-purple sheen, a heavy black bill, a shaggy throat, and -- its mark against a crow in the air
+// -- a WEDGE-SHAPED tail, longest in the middle. Built as the eagle is (eagleFrame, above): its own metres (a 1.3 m span)
+// at 5 cm a voxel, so drawn at the game's 10 cm at twice life with the rest; the same sixteen-frame beat, frame 0 the
+// soar; wings sampled as solid plates two voxels thick, five fingered primaries at the tips (a raven's are as splayed).
+// ---------------------------------------------------------------------------
+#if V2_GEN_DECL_ONLY
+VoxModel ravenFrame(int f);   // defined in platform/gen.cpp -- see core/gensplit.h
+#else
+V2_GEN_INLINE VoxModel ravenFrame(int f) {
+    const float flap = eagleFlapOf(f);
+    constexpr float vox = 0.05f;
+    const float half = 0.74f, lenY = 0.80f, H = 1.30f;
+    const int SX = int(2.0f * half / vox + 0.5f), SY = int(lenY / vox + 0.5f), SZ = int(H / vox + 0.5f);
+    const float fx = 0.5f * float(SX) * vox, fz = 0.5f * float(SZ) * vox;
+    auto toGrid = [&](CV b) { return CV{fx + b.x, b.y, fz + b.z}; };   // bird: x across, y nose->tail, z up
+
+    VoxModel m;
+    m.sx = SX, m.sy = SY, m.sz = SZ;
+    m.m.assign(size_t(SX) * SY * SZ, 0);
+    int np = 0;
+    auto add = [&](int r, int g, int b) {
+        m.pal[size_t(np)] = {uint8_t(r), uint8_t(g), uint8_t(b), 255};
+        return uint8_t(++np);
+    };
+    // glossy black: three blacks, one with the blue-purple sheen; the bill a duller black; the eye black (all life's eyes)
+    const uint8_t black0 = add(16, 16, 20), black1 = add(24, 22, 32), black2 = add(10, 10, 13), sheen = add(34, 36, 58);
+    const uint8_t billC = add(22, 21, 22), eyeC = add(6, 6, 6), tip = add(12, 12, 15);
+    auto put = [&](CV b, uint8_t c, bool over) {
+        const CV g = toGrid(b);
+        const int x = int(std::floor(g.x / vox)), y = int(std::floor(g.y / vox)), z = int(std::floor(g.z / vox));
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
+        uint8_t &v = m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY];
+        if (over || !v) v = c;
+    };
+    // -- the body, the head with its shaggy throat, the heavy bill, the wedge tail
+    const CV bodyC{0.0f, 0.30f, 0.0f}, headC{0.0f, 0.11f, 0.025f}, throatC{0.0f, 0.15f, -0.025f};
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                const CV g{(float(x) + 0.5f) * vox, (float(y) + 0.5f) * vox, (float(z) + 0.5f) * vox};
+                const CV p{g.x - fx, g.y, g.z - fz};
+                if (std::fabs(p.x) > 0.16f) continue;   // the wings are drawn below
+                const float dB = sdEllipsoid(p, bodyC, CV{0.075f, 0.20f, 0.07f});
+                const float dH = clen(p - headC) - 0.058f;
+                const float dThroat = sdEllipsoid(p, throatC, CV{0.045f, 0.05f, 0.04f});   // the shaggy hackles
+                // the heavy bill: thick at the base, deep, a little down-curved at the end
+                const float dBill = sdCapsule(p, CV{0.0f, 0.075f, 0.024f}, CV{0.0f, 0.005f, 0.012f}, 0.026f, 0.010f);
+                // the WEDGE: a flat tail from the body's end, widening to ~0.11 m and then drawn to a point at its tip
+                float dT = 1e9f;
+                if (p.y > 0.44f && p.y < 0.72f) {
+                    const float t = (p.y - 0.44f) / 0.28f;
+                    const float w = 0.11f * std::min(1.0f, t / 0.35f) * (1.0f - std::max(0.0f, (t - 0.55f) / 0.45f) * 0.85f);
+                    dT = std::max(std::fabs(p.x) - w, std::fabs(p.z + 0.01f) - 0.022f);
+                }
+                float d = smin(dB, dH, 0.04f);
+                d = std::min(d, smin(dThroat, dH, 0.02f));
+                d = std::min(d, dT);
+                d = std::min(d, dBill);
+                if (d > 0.0f) continue;
+                const float h = chash(x, y, z, 0x2A7Eu);
+                uint8_t c = h < 0.35f ? black0 : h < 0.65f ? black1 : h < 0.9f ? black2 : sheen;
+                if (dBill <= std::min(dB, std::min(dH, dT))) c = billC;
+                m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
+            }
+    // -- the eyes, either side of the head (black on black, as a raven's are), the dark feet tucked under the tail
+    for (int s = -1; s <= 1; s += 2) {
+        put(CV{float(s) * 0.052f, 0.095f, 0.04f}, eyeC, true);
+        put(CV{float(s) * 0.03f, 0.47f, -0.06f}, billC, false);
+    }
+    // -- THE WINGS: as the eagle's, smaller and a touch narrower -- the shoulder, a broad plate swept back a little,
+    //    five fingers at the tip; the sheen along the coverts near the body
+    struct WingF { CV root, span, chordAx, nrm; };
+    WingF wf[2];
+    const float L = 0.56f, halfT = 0.05f;
+    for (int s = 0; s < 2; ++s) {
+        const float sx = s ? 1.0f : -1.0f;
+        wf[s].root = CV{sx * 0.06f, 0.26f, 0.025f};
+        wf[s].span = cnorm(CV{sx * std::cos(flap), 0.0f, std::sin(flap)});
+        wf[s].chordAx = CV{0.0f, 1.0f, 0.0f};
+        wf[s].nrm = cnorm(ccross(wf[s].span, wf[s].chordAx));
+    }
+    for (int z = 0; z < SZ; ++z)
+        for (int y = 0; y < SY; ++y)
+            for (int x = 0; x < SX; ++x) {
+                uint8_t &cell = m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY];
+                if (cell) continue;
+                const CV p{(float(x) + 0.5f) * vox - fx, (float(y) + 0.5f) * vox, (float(z) + 0.5f) * vox - fz};
+                for (int s = 0; s < 2; ++s) {
+                    const WingF &w = wf[s];
+                    const CV r = p - w.root;
+                    const float u = cdot(r, w.span);
+                    if (u < -0.02f || u > L + 0.13f) continue;
+                    const float t = std::fabs(cdot(r, w.nrm));
+                    const float un = std::clamp(u / L, 0.0f, 1.0f);
+                    const float v = cdot(r, w.chordAx) - 0.06f * un;   // swept back toward the tip
+                    if (u <= L) {
+                        const float chord = 0.24f * (1.0f - un) + 0.16f * un;
+                        if (t > halfT || std::fabs(v) > 0.5f * chord) continue;
+                        const float h = chash(int(u * 25.0f), int((v + 0.3f) * 25.0f), s, 0x2A7Fu);
+                        cell = (un < 0.35f && v < 0.0f && h < 0.45f) ? sheen : v > 0.30f * chord ? black2 : (h < 0.5f ? black0 : black1);
+                    } else {
+                        // THE FINGERS: five primaries splayed across the tip, curling up a little
+                        const float du = u - L;
+                        for (int k = 0; k < 5; ++k) {
+                            const float fv = -0.08f + 0.04f * float(k) + 0.12f * du * (float(k) - 2.0f) / 2.0f;
+                            const float curl = (0.08f + 0.02f * float(k)) * du;
+                            if (std::fabs(v - fv) < 0.025f && std::fabs(cdot(r, w.nrm) - curl) < halfT) {
+                                cell = tip;
+                                break;
+                            }
+                        }
+                    }
+                    if (cell) break;
+                }
+            }
+    return m;
+}
+#endif
 
 inline constexpr int kGridYaws = 4;
 inline float snapGrid(float v) {

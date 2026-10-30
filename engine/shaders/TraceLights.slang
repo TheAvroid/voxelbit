@@ -100,7 +100,7 @@ void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 
     sumSpec += fS * E;
 }
 
-void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDiff,
+void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, out float3 sumDiff,
                      out float3 sumSpec)
 {
     sumDiff = float3(0.0f);
@@ -135,19 +135,33 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDif
     // pendant, a campfire, a cave's light) and the best EMBER (w < 0.5: a spark, a round, a firefly) each light it, one
     // shadow ray each, ADDED -- a spark is a warm flash over the wall's own light, never a hole in it. An ember further
     // than kEmberReachM lights nothing worth a ray (0.2 / 9 at 3 m), which keeps the scan's early stop below.
+    // ...AND THE LAMP DRAWN, NOT THE NEAREST (user 2026-10-29, a cave: "theres still some dark shadows in the caves with
+    // a hard cut off"): the nearest lamp by d^2 / gain lit each point, one shadow ray -- where that lamp stood behind
+    // rock the point went black though another lamp saw it plainly, and the line where "nearest" changed hands is a
+    // plane between two lamps: a straight, hard edge across the cave wall. Now every lamp in reach is weighed by what
+    // it could give this point (gain x the surface's cosine / d^2, the same falloff floor addOneBulb uses) and ONE is
+    // drawn in proportion (a one-slot reservoir), its light scaled by sum / its own weight -- on average every lamp's
+    // light, so no edge; the noise of the draw is the denoiser's, as every other light's sampling is.
     float3 lampAt = gParams.bulbPos;
     float lampGain = 1.0f;
     float lampW = 1.0f;   // (its slot's w as sent: the tint with it -- bulbTintOf)
     bool haveLamp = false;
+    float lampSum = 0.0f;    // every weighed lamp's weight
+    float lampPick = 0.0f;   // ...and the drawn one's
+    const float rr = gParams.bulbRadius * gParams.bulbRadius;
+    const bool bothSides = h.mat.translucency > 0.0f;
+    bool listHasLamp = false;   // (a lamp in the list at all, drawn or not -- else the level's own bulbPos)
     float3 emberAt = float3(0.0f);
     float emberGain = 0.0f;
     {
         static const float kEmberReachM = 3.0f;
-        float bestLamp = 1e30f;
+        // A LAMP PAST THIS SHARE OF WHAT IS ALREADY WEIGHED is not worth weighing: the scan's early stop below
+        static const float kLampTail = 0.01f;
         float bestEmber = kEmberReachM * kEmberReachM;   // (d^2 itself: compared before the gain, below)
         // THE LIST IS IN ORDER OF DISTANCE FROM bulbs[0] (Tracer::render: the one nearest the eye), so a bulb dc from it
         // is at least dc - dp from this point (dp: the point from it) -- and every one after it further still: once that
-        // bound, over the largest gain any bulb has, cannot beat the best lamp, nor reach an ember, none after it can
+        // bound, at the largest gain any bulb has, would weigh under kLampTail of the lamps already weighed, and cannot
+        // reach an ember, none after it is weighed
         // (user 2026-10-26: a cave's 97 lights, each scanned at every point on the screen, were ~5 ms of the frame)
         static const float kBulbGainMax = 2.0f;   // (the cave's 1.25, a fire's 1.0 -- raise with any gain over it)
         const float3 bulbRef = gParams.bulbs[0].xyz;
@@ -159,7 +173,8 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDif
             {
                 const float dc = length(gParams.bulbs[bi].xyz - bulbRef);
                 const float lo2 = (dc - dpRef) * (dc - dpRef);
-                if (dc > dpRef && lo2 >= bestLamp * kBulbGainMax && lo2 >= kEmberReachM * kEmberReachM)
+                if (dc > dpRef && lampSum > 0.0f && kBulbGainMax < kLampTail * lampSum * max(lo2, rr) &&
+                    lo2 >= kEmberReachM * kEmberReachM)
                     break;
             }
             const float3 dq = gParams.bulbs[bi].xyz - h.p;
@@ -176,12 +191,18 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDif
                 }
                 continue;
             }
-            // WEIGHTED BY THE GAIN, so a dim lamp three metres away does not
-            // outvote the lamp overhead simply by being closer.
-            const float qd = d2q / max(w, 1e-4f);
-            if (qd < bestLamp)
+            // WEIGHED BY THE GAIN, so a dim lamp three metres away does not
+            // outvote the lamp overhead simply by being closer -- and by the
+            // surface's cosine, so a lamp behind the wall is not drawn for it
+            const float cosG = dot(h.ng, dq) * rsqrt(max(d2q, 1e-8f));
+            const float wq = w * (bothSides ? 1.0f : max(cosG, 0.0f)) / max(d2q, rr);
+            listHasLamp = true;
+            if (wq <= 0.0f)
+                continue;
+            lampSum += wq;
+            if (rng.nextFloat() * lampSum < wq)
             {
-                bestLamp = qd;
+                lampPick = wq;
                 lampAt = gParams.bulbs[bi].xyz;
                 lampGain = w;
                 lampW = wSent;
@@ -190,16 +211,18 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, bool inWater, out float3 sumDif
         }
     }
     // (no lamp in the list: the single bulbPos, where a level hangs one -- the pause room's)
-    if (haveLamp || gParams.bulbMtl != kNoBulb)
+    if (haveLamp)   // (scaled by 1 / its chance of being drawn)
+        addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * (lampGain * lampSum / lampPick), sumDiff, sumSpec);
+    else if (gParams.bulbMtl != kNoBulb && !listHasLamp)
         addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * lampGain, sumDiff, sumSpec);
     if (emberGain > 0.0f)
         addOneBulb(h, fr, wo, inWater, emberAt, gParams.bulbRadiance * emberGain, sumDiff, sumSpec);
 }
 
-float3 sampleBulb(Hit h, Frame fr, float3 wo, bool inWater)
+float3 sampleBulb(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater)
 {
     float3 a, b;
-    sampleBulbSplit(h, fr, wo, inWater, a, b);
+    sampleBulbSplit(h, fr, wo, rng, inWater, a, b);
     return a + b;
 }
 

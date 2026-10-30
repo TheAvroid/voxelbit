@@ -11,7 +11,7 @@
 Both are public domain (USGS, USDA). Files already present at full size are
 skipped, so it resumes. Writes OUTDIR/done at the end.
 """
-import concurrent.futures, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import concurrent.futures, http.client, json, os, sys, time, urllib.error, urllib.parse, urllib.request
 
 TNM = ("https://tnmaccess.nationalmap.gov/api/v1/products?datasets="
        + urllib.parse.quote("Digital Elevation Model (DEM) 1 meter") + "&bbox={bbox}&outputFormat=JSON&max=200")
@@ -28,12 +28,28 @@ def fetch(url, dst):
     if os.path.exists(dst) and os.path.getsize(dst) > 0:
         return False
     tmp = dst + ".part"
-    with get(url) as r, open(tmp, "wb") as f:
-        while True:
-            b = r.read(1 << 20)
-            if not b:
-                break
-            f.write(b)
+    # A DROPPED CONNECTION TRIES AGAIN FROM WHERE IT GOT TO (2026-10-29: one read timeout on a Desolation DEM tile after
+    # 3 hours took the whole fetch -- and the chain -- down with it)
+    for attempt in range(10):
+        try:
+            # A .part LEFT BY A STOPPED RUN GOES ON FROM WHERE IT STOPPED (user 2026-10-29: Maroon's five photos started
+            # over from nothing twice, ~1 GB each time) -- a Range request; a server that answers 200 sends it all again
+            have = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+            with get(url, headers={"Range": "bytes=%d-" % have} if have else None) as r, \
+                    open(tmp, "ab" if have and r.status == 206 else "wb") as f:
+                while True:
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+            break
+        except (OSError, http.client.HTTPException) as e:
+            # (a 403 is the photo token run out -- straight back to the caller for a fresh one; retried here it waited
+            #  ~30 min on a dead token, Grand Canyon 2026-10-30)
+            if attempt == 9 or (isinstance(e, urllib.error.HTTPError) and e.code == 403):
+                raise
+            print("  retry %s (%s)" % (os.path.basename(dst), e), flush=True)
+            time.sleep(min(300, 15 * 2 ** attempt))
     os.replace(tmp, dst)
     return True
 
@@ -63,10 +79,18 @@ def main():
         if key not in best or rank > (best[key].get("sizeInBytes", 0) or 0, best[key].get("publicationDate", "")):
             best[key] = it
     print("dem: %d tiles" % len(best), flush=True)
-    for key, it in sorted(best.items()):
+    # (--jobs at once, 2026-10-28: The National Map sends ~1.6 MB/s a connection -- the Weminuche's 15 tiles one by one
+    #  were an hour)
+    demJobs = int(sys.argv[sys.argv.index("--jobs") + 1]) if "--jobs" in sys.argv else 1
+
+    def one(kv):
+        key, it = kv
         dst = os.path.join(out, "dem", os.path.basename(it["downloadURL"]))
         if fetch(it["downloadURL"], dst):
             print("  dem %s %s %.0f MB" % (key, it.get("publicationDate", ""), os.path.getsize(dst) / 1e6), flush=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max(1, demJobs)) as ex:
+        list(ex.map(one, sorted(best.items())))
 
     # -- NAIP: newest year's quarter-quads ------------------------------------
     # EVERY PAGE (a box over several years has more than one page of results), and

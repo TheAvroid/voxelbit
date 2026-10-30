@@ -33,7 +33,7 @@ TAG = sys.argv[sys.argv.index('--tag') + 1] if '--tag' in sys.argv else ''
 BAKE = PLACE + '/bake/%s%d%s' % (P['prefix'], KM, TAG)
 T40 = 'C:/voxelbit/engine/assets/dem/tahoe40'
 CE, CN = P['ce'], P['cn']
-TC, CELL = 256, 0.5                      # rock2tiles' tile: 256 cells of 0.5 m = 128 m
+TC, CELL = 256, P.get('rock_cell', 0.5)  # rock2tiles' tile: 256 cells of 0.5 m = 128 m (a place's rock_cell: 0.25 -> 64 m)
 TILE_M = TC * CELL
 
 
@@ -427,8 +427,13 @@ def rocks_place(naturalize, out):
         os.remove(out + '.raw')
         log('rocks: %d tiles, %d town rock cells dropped -> %s' % (kept, dropped, out))
     if not os.path.exists(BAKE + '.vboutcrops') or not os.path.exists(BAKE + '.vbboulders'):
-        run([os.path.join(TOOLS, 'rock2boulders.exe'), out, BAKE + '_split'], 'finish_rock2boulders%d.log' % KM)
+        # (a rock_cell place -- Sequoia, user 2026-10-29: "implement all 3 bullet points for the rocks": the boulders' own
+        #  lidar shapes for the engine's stones (.vbbshapes), and the low wide slabs up to 14 m stood as bodies too)
+        extra = ['--shapes', '360', '--slab-len', '14', '--slab-area', '100', '--slab-h', '1.5'] if P.get('rock_cell') else []
+        run([os.path.join(TOOLS, 'rock2boulders.exe'), out, BAKE + '_split'] + extra, 'finish_rock2boulders%d.log' % KM)
         os.replace(BAKE + '_split.vbboulders', BAKE + '.vbboulders')
+        if os.path.exists(BAKE + '_split.vbbshapes'):
+            os.replace(BAKE + '_split.vbbshapes', BAKE + '.vbbshapes')
         run([os.path.join(TOOLS, 'vbpack.exe'), BAKE + '_split.vboutcrops', BAKE + '.vboutcrops'], 'finish_vbpack%d.log' % KM)
         os.remove(BAKE + '_split.vboutcrops')   # (unpacked: nothing reads it -- vbpack's .vboutcrops is the game's)
     log('rocks: boulders and outcrops written')
@@ -445,6 +450,10 @@ def beside():
                 f.write('# %s -- tools/places.py (%s), written by tahoe_finish\n' % (os.path.basename(BAKE), P_NAME))
                 for k in ('name', 'snowline', 'desert', 'lake'):
                     f.write('%-9s %s\n' % (k, pl[k]))
+                if 'rock' in pl:
+                    f.write('rock      %s\n' % pl['rock'])
+                if 'life' in pl:   # ('songbirds': the songbirds and a few kinds only -- the Grand Canyon, 2026-10-30)
+                    f.write('life      %s\n' % pl['life'])
                 f.write('home      %g %g %g\n' % tuple(pl['home']))
         log('species map and place beside them')
         return

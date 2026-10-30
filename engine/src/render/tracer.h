@@ -213,6 +213,13 @@ class Tracer {
     Falcor::ref<Falcor::Buffer> groundMeshVerts;
     // THE FAR FOREST: (the trees' drawn radius m, eye local x, z, fade m) -- see groundHit
     Falcor::float4 groundFar = Falcor::float4(0.0f);
+    // ...ITS HAND-OFF TO THE MODELS (TreeStream::filledMap, 2026-10-30): the regions whose models are in round the eye,
+    // treeFilledC = (corner region x, z, side, the radius every wanted region is in to); a new treeFilledVer re-uploads.
+    // canopyFar: how far the far forest stands, in the models' radii -- grown out from 1 after a load or a jump
+    std::vector<uint32_t> treeFilled;
+    Falcor::float4 treeFilledC = Falcor::float4(0.0f);
+    uint32_t treeFilledVer = 0;
+    float canopyFar = 0.0f;
     // the old 40 km edge as a glowing line on the ground (gClip11: half side world m, half width m, nits; x 0 = off)
     Falcor::float4 oldEdge = Falcor::float4(0.0f);
     bool graniteSoil = false;   // --granite (TraceGround.slang's dirt, gClip6.y)
@@ -966,6 +973,8 @@ class Tracer {
     Falcor::ref<Falcor::Texture> gridNone_;   // no grid: one dry column
     Falcor::ref<Falcor::Texture> groundNone_;   // no ground: a 1x1x1 zero for gClipH
     Falcor::ref<Falcor::Texture> caveHollowTex_;   // the caves' hollow (ClipGround::hollow), uploaded once a change
+    Falcor::ref<Falcor::Texture> treeFilledTex_;   // the far forest's hand-off map (treeFilled), uploaded once a change
+    uint32_t treeFilledTexVer_ = ~0u;
     uint32_t caveHollowVer_ = 0;
     Falcor::ref<Falcor::Buffer> groundStats_;   // V2_GROUND_STATS: see groundStats
     void bindGround(const Falcor::ShaderVar &var, float pixelCone);

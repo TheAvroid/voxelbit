@@ -40,6 +40,7 @@ bool ForestApp::applySun(bool force) {
     sunAz_ = az;
     moonPh_ = ph;
     world_.sky.setMoonPhase(ph * Sky::MOON_PERIOD_DAYS);
+    world_.sky.setMoon(clock_.moonAzimuthDeg(), clock_.moonElevationDeg());   // (the sun's path, half a day on)
     world_.sky.setSun(az, el);
     // AFTER setSun, because it needs the direction setSun just computed --
     // and then setSun again, because the colour it produces is baked by the

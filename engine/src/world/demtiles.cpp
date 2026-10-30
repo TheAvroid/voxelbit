@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
 // demtiles.cpp -- see demtiles.h.
 // ---------------------------------------------------------------------------
+#include "world/mapstream.h"
 #include "world/demtiles.h"
 #include "world/tilepack.h"   // VBTILE2's records
 
@@ -45,7 +46,161 @@ static_assert(sizeof(TileHeader) == 128, "vbtile header");
 }  // namespace
 
 DemTiles::~DemTiles() {
+    {
+        std::lock_guard<std::mutex> l(pfMu_);
+        pfQuit_ = true;
+    }
+    pfCv_.notify_all();
+    for (std::thread &t : pfWorkers_)
+        if (t.joinable()) t.join();
     if (f_) std::fclose(f_);
+}
+
+// THE PREFETCH'S WORKERS: the nearest record queued, its blob into the disk cache (mapstream::range keeps it)
+void DemTiles::pfWork() {
+    for (;;) {
+        uint32_t r = 0;
+        {
+            std::unique_lock<std::mutex> l(pfMu_);
+            pfCv_.wait(l, [&] { return pfQuit_ || !pfQueue_.empty(); });
+            if (pfQuit_) return;
+            r = pfQueue_.front();
+            pfQueue_.erase(pfQueue_.begin());
+            ++pfBusy_;
+        }
+        if (size_t(r) + 1 >= packOff_.size() || packOff_[r + 1] <= packOff_[r]) {
+            --pfBusy_;
+            continue;
+        }
+        std::vector<uint8_t> b;
+        std::string err;
+        if (mapstream::range(url_, tileCache_, packOff_[r], packOff_[r + 1] - packOff_[r], &b, &err)) {
+            ++pfDone_;
+            std::lock_guard<std::mutex> l(pfMu_);
+            pfHave_.insert(r);
+        } else {   // (not had: let a later pass ask again)
+            std::lock_guard<std::mutex> l(pfMu_);
+            pfKnown_.erase(r);
+        }
+        --pfBusy_;
+    }
+}
+
+bool DemTiles::prefetchWait(double wx, double wz, double timeoutS) {
+    if (!remote_ || !packed_) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    pfX_ = 1e30, pfT_ = {};   // (asked now, whatever was asked before)
+    prefetch(wx, wz);
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> l(pfMu_);
+            if (pfQueue_.empty() && pfBusy_.load() == 0) break;
+        }
+        if (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > timeoutS) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::printf("  map      %zu tiles round the spawn fetched before the first build (%.1f s)%c", pfDone_.load(),
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 10);
+    return true;
+}
+
+bool DemTiles::ready(int d, double x0, double z0, double x1, double z1) {
+    if (!remote_ || !packed_) return true;
+    // (the tiles view() would read for this rectangle)
+    const double s = double(1 << d);
+    auto sx = [&](double x) { return (x + w0 * 0.5) / s - 0.5; };
+    auto sy = [&](double z) { return (z + h0 * 0.5) / s - 0.5; };
+    const int a0 = std::clamp(int(std::floor(sx(x0))) - 1, 0, levelW(d) - 1), a1 = std::clamp(int(std::floor(sx(x1))) + 2, 0, levelW(d) - 1);
+    const int b0 = std::clamp(int(std::floor(sy(z0))) - 1, 0, levelH(d) - 1), b1 = std::clamp(int(std::floor(sy(z1))) + 2, 0, levelH(d) - 1);
+    std::vector<uint32_t> missing;
+    for (int ty = b0 / kTile; ty <= b1 / kTile; ++ty)
+        for (int tx = a0 / kTile; tx <= a1 / kTile; ++tx) {
+            const uint32_t r = uint32_t(levelFirst_[d] + uint64_t(ty) * uint64_t(tilesX(d)) + uint64_t(tx));
+            if (size_t(r) + 1 >= packOff_.size() || packOff_[r + 1] <= packOff_[r]) continue;   // (no blob: nothing to wait for)
+            {
+                std::lock_guard<std::mutex> l(pfMu_);
+                if (pfHave_.count(r)) continue;
+            }
+            {
+                std::lock_guard<std::mutex> l(mu_);
+                if (cache_.count(key(d, tx, ty))) continue;
+            }
+            bool asked = false;
+            {
+                std::lock_guard<std::mutex> l(pfMu_);
+                asked = pfKnown_.count(r) != 0;
+            }
+            // (on disk from an earlier session -- once looked for, remembered)
+            if (!asked && mapstream::rangeCached(tileCache_, packOff_[r], packOff_[r + 1] - packOff_[r])) {
+                std::lock_guard<std::mutex> l(pfMu_);
+                pfHave_.insert(r);
+                continue;
+            }
+            missing.push_back(r);
+        }
+    if (missing.empty()) return true;
+    {
+        std::lock_guard<std::mutex> l(pfMu_);
+        for (const uint32_t r : missing)
+            if (pfKnown_.insert(r).second) pfQueue_.insert(pfQueue_.begin(), r);   // (wanted now: ahead of the ring)
+        if (pfWorkers_.empty())
+            for (int i = 0; i < 32; ++i) pfWorkers_.emplace_back([this] { pfWork(); });
+    }
+    pfCv_.notify_all();
+    return false;
+}
+
+void DemTiles::prefetch(double wx, double wz) {
+    if (!remote_ || !packed_) return;
+    // (level 0 to 1.7 km round the eye, each coarser level twice as far: what the clipmap's levels read -- its finest
+    //  five are 205 m .. 3.3 km across at under 2 m a column, level 0's samples; each next one the next DEM level)
+    constexpr double kAheadM = 1700.0, kLeadS = 6.0, kLeadMaxM = 1500.0;
+    const auto now = std::chrono::steady_clock::now();
+    const double moved = std::hypot(wx - pfX_, wz - pfZ_);
+    const double dt = std::chrono::duration<double>(now - pfT_).count();
+    if (moved < 16.0 && dt < 0.25) return;   // (asked again only every 16 m or quarter second)
+    if (pfX_ < 1e29 && dt > 0.0 && dt < 5.0) {   // its pace, smoothed
+        const double vx = (wx - pfX_) / dt, vz = (wz - pfZ_) / dt;
+        pfVx_ = 0.7 * pfVx_ + 0.3 * vx, pfVz_ = 0.7 * pfVz_ + 0.3 * vz;
+    }
+    pfX_ = wx, pfZ_ = wz, pfT_ = now;
+    double ax = pfVx_ * kLeadS, az = pfVz_ * kLeadS;
+    const double lead = std::hypot(ax, az);
+    if (lead > kLeadMaxM) ax *= kLeadMaxM / lead, az *= kLeadMaxM / lead;
+    const double hx = wx + ax, hz = wz + az;   // (where it will be)
+    // every level's tiles round the eye and round where it is heading, by how near (a coarse tile counts as nearer)
+    std::vector<std::pair<double, uint32_t>> want;
+    {
+        std::lock_guard<std::mutex> cl(mu_);
+        std::lock_guard<std::mutex> pl(pfMu_);
+        for (int d = 0; d < kLevels; ++d) {
+            const double T = double(kTile << d), R = kAheadM * double(1 << d);
+            const double ox = 0.5 * double(w0), oz = 0.5 * double(h0);   // (world 0 is the DEM's middle)
+            const double cx[2] = {wx, hx}, cz[2] = {wz, hz};
+            for (int k = 0; k < 2; ++k) {
+                if (k == 1 && lead < 32.0) break;
+                const int tx0 = std::max(0, int(std::floor((cx[k] - R + ox) / T))), tx1 = std::min(tilesX(d) - 1, int(std::floor((cx[k] + R + ox) / T)));
+                const int ty0 = std::max(0, int(std::floor((cz[k] - R + oz) / T))), ty1 = std::min(tilesY(d) - 1, int(std::floor((cz[k] + R + oz) / T)));
+                for (int ty = ty0; ty <= ty1; ++ty)
+                    for (int tx = tx0; tx <= tx1; ++tx) {
+                        const uint32_t r = uint32_t(levelFirst_[d] + uint64_t(ty) * uint64_t(tilesX(d)) + uint64_t(tx));
+                        if (pfKnown_.count(r) || cache_.count(key(d, tx, ty))) continue;
+                        const double mx = (tx + 0.5) * T - ox, mz = (ty + 0.5) * T - oz;
+                        want.push_back({std::hypot(mx - wx, mz - wz) / double(1 << d), r});
+                    }
+            }
+        }
+        if (want.empty()) return;
+        std::sort(want.begin(), want.end());
+        // (the queue made again: the nearest first, what is no longer near let go to be asked for later)
+        for (uint32_t r : pfQueue_) pfKnown_.erase(r);
+        pfQueue_.clear();
+        for (const auto &w : want)
+            if (pfKnown_.insert(w.second).second) pfQueue_.push_back(w.second);
+        if (pfWorkers_.empty())
+            for (int i = 0; i < 32; ++i) pfWorkers_.emplace_back([this] { pfWork(); });   // (the wire's wait, not the CPU's)
+    }
+    pfCv_.notify_all();
 }
 
 // THE BAKE: the whole DEM and cover read once (this is the data step, not the
@@ -142,18 +297,39 @@ bool DemTiles::bake(const std::string &demPath, const std::string &covPath, cons
     return true;
 }
 
+bool DemTiles::readAt(uint64_t off, void *dst, size_t len) {
+    if (remote_) {
+        std::vector<uint8_t> b;
+        std::string rerr;
+        if (!mapstream::range(url_, tileCache_, off, len, &b, &rerr)) {
+            std::printf("  map      WARNING: %s%c", rerr.c_str(), 10);
+            return false;
+        }
+        std::memcpy(dst, b.data(), len);
+        return true;
+    }
+    std::lock_guard<std::mutex> fl(fileMu_);
+    return _fseeki64(f_, int64_t(off), SEEK_SET) == 0 && std::fread(dst, 1, len, f_) == len;
+}
+
 bool DemTiles::open(const std::string &path, std::string *err) {
-    f_ = std::fopen(path.c_str(), "rb");
-    if (!f_) {
-        if (err) *err = "cannot open the .vbtile";
-        return false;
+    // STREAMED (world/mapstream.h): a stub in place of the file -- its URL, and a folder of its tiles as they come
+    remote_ = mapstream::readStub(path, &url_, nullptr, nullptr);
+    if (remote_) {
+        tileCache_ = path + ".tiles";
+    } else {
+        f_ = std::fopen(path.c_str(), "rb");
+        if (!f_) {
+            if (err) *err = "cannot open the .vbtile";
+            return false;
+        }
     }
     TileHeader th{};
-    const bool read = std::fread(&th, sizeof th, 1, f_) == 1;
+    const bool read = readAt(0, &th, sizeof th);
     packed_ = read && std::memcmp(th.magic, "VBTILE2", 7) == 0;   // packed a record at a time (world/tilepack.h)
     if (!read || (!packed_ && std::memcmp(th.magic, "VBTILE1", 7) != 0) || th.levels != kLevels || th.tile != kTile) {
         if (err) *err = "not a VBTILE1/VBTILE2 file of this layout";
-        std::fclose(f_);
+        if (f_) std::fclose(f_);
         f_ = nullptr;
         return false;
     }
@@ -169,13 +345,13 @@ bool DemTiles::open(const std::string &path, std::string *err) {
     if (packed_) {   // THE TABLE: the record count, then rec + 1 file offsets (the last one the end of the last blob)
         uint64_t n = 0;
         packOff_.clear();
-        if (std::fread(&n, 8, 1, f_) == 1 && n == rec) {
+        if (readAt(sizeof th, &n, 8) && n == rec) {
             packOff_.resize(size_t(n) + 1);
-            if (std::fread(packOff_.data(), 8, packOff_.size(), f_) != packOff_.size()) packOff_.clear();
+            if (!readAt(sizeof th + 8, packOff_.data(), packOff_.size() * 8)) packOff_.clear();
         }
         if (packOff_.empty()) {
             if (err) *err = "a VBTILE2 file with a bad record table";
-            std::fclose(f_);
+            if (f_) std::fclose(f_);
             f_ = nullptr;
             return false;
         }
@@ -206,9 +382,7 @@ std::shared_ptr<const DemTiles::Tile> DemTiles::tile(int d, int tx, int ty) {
         std::vector<uint8_t> blob;
         if (r + 1 < packOff_.size() && packOff_[size_t(r) + 1] > packOff_[size_t(r)]) {
             blob.resize(size_t(packOff_[size_t(r) + 1] - packOff_[size_t(r)]));
-            std::lock_guard<std::mutex> fl(fileMu_);
-            if (_fseeki64(f_, int64_t(packOff_[size_t(r)]), SEEK_SET) != 0 || std::fread(blob.data(), 1, blob.size(), f_) != blob.size())
-                blob.clear();
+            if (!readAt(packOff_[size_t(r)], blob.data(), blob.size())) blob.clear();
         }
         thread_local std::vector<uint8_t> raw;
         raw.resize(kRecord);
@@ -217,12 +391,9 @@ std::shared_ptr<const DemTiles::Tile> DemTiles::tile(int d, int tx, int ty) {
             std::memcpy(t->c.data(), raw.data() + t->h.size() * 2, t->c.size());
         }
     } else {
-        std::lock_guard<std::mutex> fl(fileMu_);
         const uint64_t off = levelBase_[d] + (uint64_t(ty) * uint64_t(tilesX(d)) + uint64_t(tx)) * kRecord;
-        if (_fseeki64(f_, int64_t(off), SEEK_SET) == 0) {
-            std::fread(t->h.data(), 2, t->h.size(), f_);
-            std::fread(t->c.data(), 1, t->c.size(), f_);
-        }
+        readAt(off, t->h.data(), t->h.size() * 2);
+        readAt(off + t->h.size() * 2, t->c.data(), t->c.size());
     }
     std::lock_guard<std::mutex> l(mu_);
     auto it = cache_.find(k);   // another thread may have read it meanwhile: theirs stands

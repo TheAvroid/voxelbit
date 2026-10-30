@@ -9,7 +9,9 @@
 #include <set>
 #include <unordered_set>
 #include <future>
+#include <filesystem>
 #include "world/cavegen.h"
+#include "world/cavekit.h"
 #include "world/plantgen.h"
 #include "ai/batgen.h"
 #include "ai/mammalgen.h"
@@ -46,6 +48,7 @@ struct ForestApp::CaveShared {
     bool scanOk = false;
     uint8_t crystalMtl[6] = {0, 0, 0, 0, 0, 0};   // the amethyst's three polished colours, then the diamond's
     bool crystalTried = false;   // (minted off the first cave's palette -- caveLoadStep)
+    const std::vector<cave::KitPiece> *kit = nullptr;   // the cave kit's pieces, once it is in (caveKitStep)
 };
 
 // A CAVE ON ITS WAY IN (caveLoadStep): 0 its shape on a worker, 1 the ground over its frame read (a few rows a frame),
@@ -87,6 +90,19 @@ struct ForestApp::CaveLoad {
         for (auto &f : plantWork)
             if (f.valid()) f.wait();
     }
+    // A KIT CAVE (cavekit.h): its layout, laid in step 0 under the hill as a coarse copy of it has it (every kCoarse-th
+    // column, round the mouth) -- the shape the ground is copied for and grown is only its way in
+    bool kit = false;
+    cave::KitLayout K;
+    static constexpr int kCoarse = 8;
+    std::vector<int> coarse;
+    int64_t cgx0 = 0, cgz0 = 0;
+    int cgn = 0;
+    int coarseTop(int64_t ci, int64_t cj) const {
+        const int64_t a = std::clamp<int64_t>((ci - cgx0 + kCoarse / 2) / kCoarse, 0, cgn - 1);
+        const int64_t b = std::clamp<int64_t>((cj - cgz0 + kCoarse / 2) / kCoarse, 0, cgn - 1);
+        return coarse[size_t(b) * size_t(cgn) + size_t(a)];
+    }
 };
 struct ForestApp::CaveGrown {
     bool ok = false;
@@ -96,7 +112,193 @@ struct ForestApp::CaveGrown {
     std::vector<uint32_t> hollow;
     std::vector<uint8_t> dugMask;
     double genMs = 0.0;
+    std::vector<int> tileKit, tileY0;   // a kit cave's: each tile's kit tile (| its turn << 16) or -1, and its bottom row
 };
+
+// THE CAVE KIT ON ITS WAY IN (caveKitStart, caveKitStep): its pieces grown on a worker, then every piece's 16 tiles meshed on
+// every core against the tile template and put in as clones of it -- the models every kit cave's tiles ARE
+struct ForestApp::CaveKit {
+    std::future<void> grow;
+    std::vector<cave::KitPiece> pieces;
+    std::array<std::array<uint8_t, 4>, 255> pal{};
+    struct T { int model = -1, h = 0; VoxMesh mesh; };
+    std::vector<T> tiles;   // piece * 16 + its row * 4 + its column
+    std::unique_ptr<std::atomic<uint8_t>[]> done;
+    std::vector<std::future<void>> work;
+    int stage = 0, next = 0;
+    std::chrono::steady_clock::time_point t0;
+    double growMs = 0.0;
+};
+
+// THE GEMS A DIAMOND'S LIGHT SEES: diamond voxels with air beside them within 2.5 m of model voxel (lx, ly, lz) -- grown,
+// then after each bite that takes one (caveDig: under half of what it saw grown, the deposit is mined and it goes dark)
+template <class Cave> static int caveGemsInSight(const Cave &c, int lx, int ly, int lz, std::vector<uint32_t> *cells = nullptr) {
+    constexpr int R = 25;
+    const size_t plane = size_t(c.sx) * size_t(c.sz);
+    auto at = [&](int X, int Y, int Z) { return c.vox[size_t(X) + size_t(Z) * size_t(c.sx) + size_t(Y) * plane]; };
+    auto open = [&](int X, int Y, int Z) { return X >= 0 && Y >= 0 && Z >= 0 && X < c.sx && Y < c.sy && Z < c.sz && at(X, Y, Z) == 0; };
+    int n = 0;
+    for (int y = std::max(0, ly - R); y <= std::min(c.sy - 1, ly + R); ++y)
+        for (int z = std::max(0, lz - R); z <= std::min(c.sz - 1, lz + R); ++z)
+            for (int x = std::max(0, lx - R); x <= std::min(c.sx - 1, lx + R); ++x) {
+                const uint8_t g = at(x, y, z);
+                if (g < cave::kDiamond || g > cave::kDiamondTip) continue;
+                if (open(x + 1, y, z) || open(x - 1, y, z) || open(x, y + 1, z) || open(x, y - 1, z) || open(x, y, z + 1) || open(x, y, z - 1)) {
+                    ++n;
+                    if (cells) cells->push_back(uint32_t(size_t(x) + size_t(z) * size_t(c.sx) + size_t(y) * plane));
+                }
+            }
+    return n;
+}
+
+void ForestApp::caveKitStart() {
+    // (OFF by default since 2026-10-29 -- user: "the caves have really small tunnels. restore the previous caves": every
+    //  cave grown whole from the noise again; V2_CAVE_KIT=1 the kit, as 10-28)
+    const char *kitEnv = std::getenv("V2_CAVE_KIT");
+    if (caveKit_ || !(kitEnv && kitEnv[0] == '1') || !caveShared_) return;
+    caveKit_ = std::make_shared<CaveKit>();
+    CaveKit *K = caveKit_.get();
+    std::shared_ptr<const CaveShared> sh = caveShared_;
+    K->t0 = std::chrono::steady_clock::now();
+    K->pieces.resize(size_t(cave::kKitKinds) * cave::kKitBands);
+    K->grow = std::async(std::launch::async, [K, sh]() {
+        for (int k = 0; k < cave::kKitKinds; ++k)
+            for (int b = 0; b < cave::kKitBands; ++b)
+                cave::kitBuild(k, b, sh->surface, &sh->shrooms, &sh->orb, &K->pieces[size_t(cave::kitPieceIndex(k, b))], &K->pal);
+        K->growMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - K->t0).count();
+    });
+    std::printf("  caves    the kit: %d pieces growing (V2_CAVE_KIT=1)\n", cave::kKitKinds * cave::kKitBands);
+}
+
+bool ForestApp::caveKitStep(bool wait) {
+    if (!caveKit_) return true;
+    CaveKit &K = *caveKit_;
+    if (K.stage == 2) return true;
+    if (K.stage == 0) {
+        if (!wait && K.grow.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        K.grow.get();
+        caveEnsureMaterials(K.pal);
+        if (caveTileBase_ < 0) {
+            std::printf("  caves    WARNING: the kit has no tile template -- kit caves off\n");
+            caveKit_.reset();
+            return true;
+        }
+        const std::vector<uint8_t> ids = *world_.flyerEntryIds(caveTileBase_);
+        const int nT = int(K.pieces.size()) * 16;
+        K.tiles.assign(size_t(nT), {});
+        K.done.reset(new std::atomic<uint8_t>[size_t(nT)]);
+        for (int i = 0; i < nT; ++i) K.done[size_t(i)] = 0;
+        auto next = std::make_shared<std::atomic<int>>(0);
+        CaveKit *kp = &K;
+        const unsigned nt = std::max(2u, std::thread::hardware_concurrency() - 1u);
+        for (unsigned w = 0; w < nt; ++w)
+            K.work.push_back(std::async(std::launch::async, [kp, next, ids, nT]() {
+                constexpr int N = cave::kKitCell, kT = 32;
+                for (int k; (k = (*next)++) < nT;) {
+                    const cave::KitPiece &P = kp->pieces[size_t(k / 16)];
+                    const int tx0 = (k % 4) * kT, tz0 = ((k % 16) / 4) * kT;
+                    // ITS SEEN FACES (meshCaveTile): every voxel off the piece's block is rock -- the next piece's, or the hill's
+                    CaveTileIn in;
+                    in.w = kT, in.h = P.h, in.d = kT;
+                    in.vox.resize(size_t(kT) * kT * size_t(P.h));
+                    for (int y = 0; y < P.h; ++y)
+                        for (int z = 0; z < kT; ++z)
+                            for (int x = 0; x < kT; ++x)
+                                in.vox[size_t(x) + size_t(z) * kT + size_t(y) * kT * kT] =
+                                    P.vox[size_t(tx0 + x) + size_t(tz0 + z) * N + size_t(y) * N * N];
+                    const int W = kT + 2;
+                    in.occ.assign(size_t(W) * W * size_t(P.h + 2), 1);
+                    for (int yy = 0; yy < P.h + 2; ++yy)
+                        for (int zz = 0; zz < W; ++zz)
+                            for (int xx = 0; xx < W; ++xx) {
+                                const int X = tx0 + xx - 1, Y = yy - 1, Z = tz0 + zz - 1;
+                                if (X < 0 || Z < 0 || Y < 0 || X >= N || Z >= N || Y >= P.h) continue;
+                                in.occ[size_t(xx) + size_t(zz) * W + size_t(yy) * W * W] = P.vox[size_t(X) + size_t(Z) * N + size_t(Y) * N * N] ? 1 : 0;
+                            }
+                    kp->tiles[size_t(k)].h = P.h;
+                    kp->tiles[size_t(k)].mesh = meshCaveTile(in, ids);
+                    kp->done[size_t(k)].store(1, std::memory_order_release);
+                }
+            }));
+        K.stage = 1;
+    }
+    int clones = 0;
+    for (; K.next < int(K.tiles.size()); ++K.next) {
+        if (!wait && K.done[size_t(K.next)].load(std::memory_order_acquire) == 0) return false;
+        if (wait) while (K.done[size_t(K.next)].load(std::memory_order_acquire) == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (clones >= World::kLooseBuildsPerFrame) {
+            if (!wait) return false;
+            world_.loadSyncPoint(), clones = 0;
+        }
+        CaveKit::T &t = K.tiles[size_t(K.next)];
+        if (t.mesh.triCount() > 0) {
+            t.model = world_.cloneFlyerMesh(caveTileBase_, t.mesh, 32, t.h, 32);
+            clones += t.model >= 0;
+        }
+        t.mesh = VoxMesh{};
+    }
+    for (auto &f : K.work) f.wait();
+    K.work.clear();
+    world_.requestTlasRebuild();
+    world_.assignModelTables();
+    caveShared_->kit = &K.pieces;
+    K.stage = 2;
+    size_t tris = 0;
+    int models = 0;
+    for (const CaveKit::T &t : K.tiles)
+        if (t.model >= 0) tris += world_.flyerTris(t.model), ++models;
+    std::printf("  caves    the kit: %zu pieces grown in %.0f ms; %d tile models (%zu triangles) shared by every cave, %.0f ms in all\n",
+                K.pieces.size(), K.growMs, models, tris,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - K.t0).count());
+    return true;
+}
+
+// THE POLISH AND THE TILE TEMPLATE (once, off the first cave's palette or the kit's -- see caveLoadStep's steps 3 and 4)
+void ForestApp::caveEnsureMaterials(const std::array<std::array<uint8_t, 4>, 255> &pal) {
+        if (!caveShared_->crystalTried) {
+            caveShared_->crystalTried = true;
+            const uint8_t entries[6] = {cave::kAmethystDark, cave::kAmethyst, cave::kAmethystLight,
+                                        cave::kDiamond, cave::kDiamondLight, cave::kDiamond};   // (the gems: the last a repeat, unused)
+            for (int k = 0; k < 5; ++k) {
+                const uint8_t id = world_.palette.forModelColor(pal[size_t(entries[k]) - 1], /*conifer=*/false, /*exact=*/true);
+                if (id == mat::AIR) continue;
+                world_.noteHeldMtl(id);
+                world_.palette.setNoShare(id);
+                world_.setMaterialGlass(id, 1.0f, 0.05f, 0.08f, 1.0f);
+                caveShared_->crystalMtl[k] = id;
+            }
+            int got = 0;
+            for (uint8_t m : caveShared_->crystalMtl) got += m != 0;
+            std::printf("  caves    the amethyst and the diamonds polished: %d of 5 colours on entries of their own\n", got);
+        }
+        if (caveTileBase_ < 0) {   // THE TEMPLATE (once): one voxel of every entry a tile can hold, the glow colours forced as caveTileBuild's
+            VoxModel m;
+            const int nE = cave::kSurface0 + cave::kSurfaceN - 1;
+            m.sx = nE, m.sy = 1, m.sz = 1;
+            m.pal = pal;
+            m.m.resize(size_t(nE));
+            for (int e = 0; e < nE; ++e) m.m[size_t(e)] = uint8_t(e + 1);
+            const size_t forcedWas = world_.forcedColour_.size();
+            world_.forceModelColour(cave::kGlowWormRgb[0], cave::kGlowWormRgb[1], cave::kGlowWormRgb[2], world_.behaviourMtl(4));
+            world_.forceModelColour(cave::kGlowCapRgb[0], cave::kGlowCapRgb[1], cave::kGlowCapRgb[2], world_.behaviourMtl(0));
+            world_.forceModelColour(cave::kGlowBerryRgb[0], cave::kGlowBerryRgb[1], cave::kGlowBerryRgb[2], world_.behaviourMtl(0));
+            if (caveAmethystMtl_)
+                world_.forceModelColour(cave::kAmethystGlowRgb[0], cave::kAmethystGlowRgb[1], cave::kAmethystGlowRgb[2], caveAmethystMtl_);
+            if (caveDiamondMtl_)
+                world_.forceModelColour(cave::kDiamondGlowRgb[0], cave::kDiamondGlowRgb[1], cave::kDiamondGlowRgb[2], caveDiamondMtl_);
+            // (the diamond ore's gems are in the rock: polished as the amethyst's crystals are -- crystalMtl 3, 4)
+            for (int k = 3; k < 5; ++k)
+                if (caveShared_->crystalMtl[k]) {
+                    const auto &col = pal[size_t(k == 3 ? cave::kDiamond : cave::kDiamondLight) - 1];
+                    world_.forceModelColour(col[0], col[1], col[2], caveShared_->crystalMtl[k]);
+                }
+            int sx = 0, sy = 0, sz = 0;
+            caveTileBase_ = world_.addFlyerModel(m, "cave tile template", &sx, &sy, &sz, /*keepVoxels=*/false, /*matchTol=*/0);
+            world_.forcedColour_.resize(forcedWas);
+            world_.assignModelTables();
+            if (caveTileBase_ < 0) std::printf("  caves    WARNING: the tiles' template did not load -- no tiles\n");
+        }
+}
 
 void ForestApp::caveSharedInit() {
     if (caveShared_) return;
@@ -142,19 +344,25 @@ void ForestApp::caveSharedInit() {
         }
     }
     // ...AND THE DIAMONDS' (user 2026-10-28: "make them glow a cyan color similar to the purple crystals"): the same, cyan
-    if (!caveDiamondMtl_) {
-        const uint8_t id = world_.palette.forModelColor(
-            {cave::kDiamondGlowRgb[0], cave::kDiamondGlowRgb[1], cave::kDiamondGlowRgb[2], 255}, /*conifer=*/false, /*exact=*/true);
-        if (id != mat::AIR && tracer_.addEmitter(id, Vec3(0.9f, 2.9f, 3.2f))) {
-            world_.noteHeldMtl(id);
-            world_.palette.setNoShare(id);
-            world_.uploadMaterials();
-            caveDiamondMtl_ = id;
-        } else {
-            std::printf("  caves    the diamonds' glow: %s -- their tips stay plain\n", id == mat::AIR ? "no palette room" : "no emitter slot");
-        }
-    }
+    diamondGlowMtl();
     caveShared_ = sh;
+}
+
+// THE DIAMONDS' CYAN GLOW, minted once (see caveSharedInit) -- and asked for by the menus' empty squares too (user
+// 2026-10-28: "make the squares emmisve cyan like the diamonds"), whichever comes first. 0: no room for it
+uint8_t ForestApp::diamondGlowMtl() {
+    if (caveDiamondMtl_) return caveDiamondMtl_;
+    const uint8_t id = world_.palette.forModelColor(
+        {cave::kDiamondGlowRgb[0], cave::kDiamondGlowRgb[1], cave::kDiamondGlowRgb[2], 255}, /*conifer=*/false, /*exact=*/true);
+    if (id != mat::AIR && tracer_.addEmitter(id, Vec3(0.9f, 2.9f, 3.2f))) {
+        world_.noteHeldMtl(id);
+        world_.palette.setNoShare(id);
+        world_.uploadMaterials();
+        caveDiamondMtl_ = id;
+    } else {
+        std::printf("  caves    the diamonds' glow: %s -- their tips stay plain\n", id == mat::AIR ? "no palette room" : "no emitter slot");
+    }
+    return caveDiamondMtl_;
 }
 
 int ForestApp::caveNearestSite(double wx, double wz, double *dist) const {
@@ -171,8 +379,13 @@ int ForestApp::caveNearestSite(double wx, double wz, double *dist) const {
 void ForestApp::loadCaves() {
     caves_.clear(), caveSites_.clear(), caveLoad_.reset(), caveLiveSite_ = -1;
     if (opt_.playerBuild || !clip_.ok || std::getenv("V2_NO_CAVES")) return;
-    // (Tahoe's: the sites are places on its map)
-    if (opt_.clipDem.find("tahoe") == std::string::npos) return;
+    // (a map's own sites, <map>.vbcavesites -- tools/cave_spread.py; Tahoe's also its first cave with none: 2026-10-28,
+    //  the Weminuche has its own 27)
+    const bool tahoeMap = opt_.clipDem.find("tahoe") != std::string::npos;
+    if (!tahoeMap) {
+        const size_t dot = opt_.clipDem.rfind(".vbdem");
+        if (dot == std::string::npos || !std::filesystem::exists(opt_.clipDem.substr(0, dot) + ".vbcavesites")) return;
+    }
     auto readCaveSpread = [](const std::string &demPath) {
         std::vector<CaveSiteRec> out;
         const size_t dot = demPath.rfind(".vbdem");
@@ -213,10 +426,11 @@ void ForestApp::loadCaves() {
         caveSites_ = readCaveSpread(opt_.clipDem);
         // YOUR CAVE'S SITE (user 2026-10-26: "can you revert changes, bring back my old cave"): the foot of a 45-50 degree
         // face 220 m east-north-east of home 2, the way in north-east -- always the first
-        if (caveSites_.empty()) caveSites_.push_back(CaveSiteRec{-8377.0, 11529.0, 0.70710678f, -0.70710678f, 13});
+        if (caveSites_.empty() && tahoeMap) caveSites_.push_back(CaveSiteRec{-8377.0, 11529.0, 0.70710678f, -0.70710678f, 13});
         if (const char *e = std::getenv("V2_CAVE_SEED")) caveSites_.front().seed = std::atoi(e);
     }
     caveSharedInit();
+    if (!useScan) caveKitStart();
     if (useScan && !caveShared_->scanOk) {
         caveShared_->scanOk = cave::loadScan(v2::asset("game/assets/caves/" + caveSites_.front().scan + ".vbcave"), &caveShared_->scan);
         if (!caveShared_->scanOk) {
@@ -288,7 +502,7 @@ bool ForestApp::caveLoadStep(bool wait) {
                 for (const CaveLive::Plant &pl : L.g->c.plants)
                     if (pl.model >= 0) world_.releaseFlyerModel(pl.model);
                 for (const CaveLive::Tile &t : L.g->c.tiles)
-                    if (t.model >= 0) world_.releaseFlyerModel(t.model);
+                    if (t.model >= 0 && !t.shared) world_.releaseFlyerModel(t.model);
             }
             std::printf("  caves    site %d let go on its way in (you went far)\n", L.site);
             caveLoad_.reset();
@@ -301,7 +515,67 @@ bool ForestApp::caveLoadStep(bool wait) {
     // 0. ITS SHAPE, on a worker: the noise-laid cave (cavegen.h's Net) on the site's own seed; V2_CAVE_FIRST=1 the
     //    hand-laid first cave there; the scan placed (V2_CAVE_SCAN)
     if (L.stage == 0) {
-        if (!L.shapeF.valid()) {
+        // A KIT CAVE (V2_CAVE_KIT): the kit in first; then its layout under the hill's coarse copy, and its way in the shape
+        const bool kitOn = caveKit_ && !useScan && !std::getenv("V2_CAVE_FIRST");
+        if (kitOn && !caveKitStep(wait)) return false;
+        if (kitOn && caveKit_ && !L.kit && !L.shapeF.valid()) {
+            L.t0 = std::chrono::steady_clock::now();
+            constexpr int kHalf = 1300;   // (130 m every way round the mouth)
+            L.cgn = 2 * kHalf / CaveLoad::kCoarse + 1;
+            const int64_t mci = int64_t(std::floor(site.x / VOXEL_M)), mcj = int64_t(std::floor(site.z / VOXEL_M));
+            L.cgx0 = mci - kHalf, L.cgz0 = mcj - kHalf;
+            L.coarse.resize(size_t(L.cgn) * size_t(L.cgn));
+            for (int b = 0; b < L.cgn; ++b)
+                for (int a = 0; a < L.cgn; ++a)
+                    L.coarse[size_t(b) * size_t(L.cgn) + size_t(a)] =
+                        clip_.groundTopVox(L.cgx0 + int64_t(a) * CaveLoad::kCoarse, L.cgz0 + int64_t(b) * CaveLoad::kCoarse);
+            const RockTiles::View rocks = clip_.rocksOverColumns(mci, mcj, mci + 1, mcj + 1);
+            const int mouthTop = clip_.groundTopVoxRock(mci, mcj, rocks);
+            const CaveLoad *lp = &L;
+            auto top = [lp](int64_t ci, int64_t cj) { return lp->coarseTop(ci, cj); };
+            const int span = (L.cgn - 1) * CaveLoad::kCoarse;
+            if (mouthTop != INT_MIN && cave::kitLayout(site.seed, site.x, site.z, site.ux, site.uz, mouthTop, top, L.cgx0, L.cgz0, span, span, &L.K)) {
+                L.kit = true;
+                L.shape = cave::kitMouthShape(L.K, site.x, site.z, site.ux, site.uz, mouthTop);
+                // /tp cave in: the last room laid (else the last piece), on its floor
+                const cave::KitPlace *best = &L.K.cells.back();
+                for (const cave::KitPlace &c : L.K.cells)
+                    if (c.kind == cave::kKitRoomEnd || c.kind == cave::kKitRoomThrough || c.kind == cave::kKitRoomTee) best = &c;
+                const double cx = (double(L.K.gx0) + best->cx * cave::kKitCell + cave::kKitCell / 2) * VOXEL_M - site.x;
+                const double cz = (double(L.K.gz0) + best->cz * cave::kKitCell + cave::kKitCell / 2) * VOXEL_M - site.z;
+                L.shape.tpU = float(cx * site.ux + cz * site.uz), L.shape.tpV = float(cx * -site.uz + cz * site.ux);
+                L.shape.tpFloor = float(best->bottom + cave::kKitFloor - mouthTop) * VOXEL_M;
+                if (std::getenv("V2_CAVE_KIT_LOG")) {   // (each piece's top against the REAL ground over every column of it)
+                    int worst = INT_MAX, bad = 0;
+                    for (const cave::KitPlace &c : L.K.cells) {
+                        const int topV = c.bottom + cave::kitH(c.kind);
+                        int w = INT_MAX;
+                        for (int b = 0; b < cave::kKitCell; ++b)
+                            for (int a = 0; a < cave::kKitCell; ++a) {
+                                const int T = clip_.groundTopVox(L.K.gx0 + int64_t(c.cx) * cave::kKitCell + a, L.K.gz0 + int64_t(c.cz) * cave::kKitCell + b);
+                                w = std::min(w, T == INT_MIN ? -9999 : T - topV);
+                            }
+                        worst = std::min(worst, w), bad += w < 0;
+                        if (w < 10) std::printf("  caves    kit cover: piece %s at %d %d, %.1f m of hill over it at the least%c", cave::kitName(c.kind), c.cx, c.cz, w * 0.1, 10);
+                    }
+                    std::printf("  caves    kit cover: the least over any piece %.1f m; %d pieces OUT of the hill%c", worst * 0.1, bad, 10);
+                }
+                std::string kinds;
+                for (const cave::KitPlace &c : L.K.cells) kinds += std::string(kinds.empty() ? "" : ", ") + cave::kitName(c.kind);
+                std::printf("  caves    site %d laid from the kit: %zu pieces (%s), the first %.1f m under the mouth%c", L.site,
+                            L.K.cells.size(), kinds.c_str(), double(mouthTop - L.K.floor0) * VOXEL_M, 10);
+                if (std::getenv("V2_CAVE_KIT_LOG")) {
+                    const cave::KitPlace &c0 = L.K.cells.front();
+                    std::printf("  caves    kit: way in (%.3f %.3f), in from side %d; opening %.1f %.1f (%.1f %.1f off the mouth); first piece %s rot %d; "
+                                "the way in's tube ends u %.1f v %.1f floor %.1f%c", site.ux, site.uz, L.K.inDir, L.K.openX, L.K.openZ,
+                                L.K.openX - site.x, L.K.openZ - site.z, cave::kitName(c0.kind), c0.rot, L.shape.tubes.front().ub,
+                                L.shape.tubes.front().vb, L.shape.tubes.front().fb, 10);
+                }
+            } else {
+                std::printf("  caves    site %d: no kit layout fits its hill -- grown as before%c", L.site, 10);
+            }
+        }
+        if (!L.kit && !L.shapeF.valid()) {
             L.t0 = std::chrono::steady_clock::now();
             const bool first = std::getenv("V2_CAVE_FIRST") != nullptr;
             std::shared_ptr<const CaveShared> sh = caveShared_;
@@ -316,8 +590,10 @@ bool ForestApp::caveLoadStep(bool wait) {
                 return first ? cave::firstShape() : cave::noiseShape(site.seed);
             });
         }
-        if (!wait && L.shapeF.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-        L.shape = L.shapeF.get();
+        if (!L.kit) {
+            if (!wait && L.shapeF.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+            L.shape = L.shapeF.get();
+        }
         cave::frameRect(site.x, site.z, site.ux, site.uz, L.shape, &L.bi0, &L.bj0, &L.bw, &L.bd);
         L.top.assign(size_t(L.bw) * size_t(L.bd), INT_MIN);
         L.look.assign(size_t(L.bw) * size_t(L.bd), 0);
@@ -398,22 +674,7 @@ bool ForestApp::caveLoadStep(bool wait) {
         // roughness 0.05, F0 0.08 -- quartz's is ~0.045, a little more so the cave's lights catch in it), sent to them while
         // the crystals load (below) -- once, off the first cave's palette. The geode's lining in the rock keeps entries of
         // its own: the same colours, a stone's surface
-        if (!caveShared_->crystalTried) {
-            caveShared_->crystalTried = true;
-            const uint8_t entries[6] = {cave::kAmethystDark, cave::kAmethyst, cave::kAmethystLight,
-                                        cave::kDiamond, cave::kDiamondLight, cave::kDiamond};   // (the gems: the last a repeat, unused)
-            for (int k = 0; k < 5; ++k) {
-                const uint8_t id = world_.palette.forModelColor(c.pal[size_t(entries[k]) - 1], /*conifer=*/false, /*exact=*/true);
-                if (id == mat::AIR) continue;
-                world_.noteHeldMtl(id);
-                world_.palette.setNoShare(id);
-                world_.setMaterialGlass(id, 1.0f, 0.05f, 0.08f, 1.0f);
-                caveShared_->crystalMtl[k] = id;
-            }
-            int got = 0;
-            for (uint8_t m : caveShared_->crystalMtl) got += m != 0;
-            std::printf("  caves    the amethyst and the diamonds polished: %d of 5 colours on entries of their own\n", got);
-        }
+        caveEnsureMaterials(c.pal);
         const size_t forcedWas = world_.forcedColour_.size();
         world_.forceModelColour(cave::kGlowWormRgb[0], cave::kGlowWormRgb[1], cave::kGlowWormRgb[2], world_.behaviourMtl(4));
         world_.forceModelColour(cave::kGlowCapRgb[0], cave::kGlowCapRgb[1], cave::kGlowCapRgb[2], world_.behaviourMtl(0));
@@ -513,33 +774,7 @@ bool ForestApp::caveLoadStep(bool wait) {
     //    user 2026-10-28, "make the caves generate like the rest of the world"): a model loaded per tile in a flyer
     //    batch was a device wait every frame and the tile meshed twice; 3.7 s of a teleport's 9
     if (L.stage == 4) {
-        if (caveTileBase_ < 0) {   // THE TEMPLATE (once): one voxel of every entry a tile can hold, the glow colours forced as caveTileBuild's
-            VoxModel m;
-            const int nE = cave::kSurface0 + cave::kSurfaceN - 1;
-            m.sx = nE, m.sy = 1, m.sz = 1;
-            m.pal = c.pal;
-            m.m.resize(size_t(nE));
-            for (int e = 0; e < nE; ++e) m.m[size_t(e)] = uint8_t(e + 1);
-            const size_t forcedWas = world_.forcedColour_.size();
-            world_.forceModelColour(cave::kGlowWormRgb[0], cave::kGlowWormRgb[1], cave::kGlowWormRgb[2], world_.behaviourMtl(4));
-            world_.forceModelColour(cave::kGlowCapRgb[0], cave::kGlowCapRgb[1], cave::kGlowCapRgb[2], world_.behaviourMtl(0));
-            world_.forceModelColour(cave::kGlowBerryRgb[0], cave::kGlowBerryRgb[1], cave::kGlowBerryRgb[2], world_.behaviourMtl(0));
-            if (caveAmethystMtl_)
-                world_.forceModelColour(cave::kAmethystGlowRgb[0], cave::kAmethystGlowRgb[1], cave::kAmethystGlowRgb[2], caveAmethystMtl_);
-            if (caveDiamondMtl_)
-                world_.forceModelColour(cave::kDiamondGlowRgb[0], cave::kDiamondGlowRgb[1], cave::kDiamondGlowRgb[2], caveDiamondMtl_);
-            // (the diamond ore's gems are in the rock: polished as the amethyst's crystals are -- crystalMtl 3, 4)
-            for (int k = 3; k < 5; ++k)
-                if (caveShared_->crystalMtl[k]) {
-                    const auto &col = c.pal[size_t(k == 3 ? cave::kDiamond : cave::kDiamondLight) - 1];
-                    world_.forceModelColour(col[0], col[1], col[2], caveShared_->crystalMtl[k]);
-                }
-            int sx = 0, sy = 0, sz = 0;
-            caveTileBase_ = world_.addFlyerModel(m, "cave tile template", &sx, &sy, &sz, /*keepVoxels=*/false, /*matchTol=*/0);
-            world_.forcedColour_.resize(forcedWas);
-            world_.assignModelTables();
-            if (caveTileBase_ < 0) std::printf("  caves    WARNING: the tiles' template did not load -- no tiles\n");
-        }
+        caveEnsureMaterials(c.pal);
         // (copied -- see the plants': the clones below grow World's flyers_ under any pointer into it)
         const std::vector<uint8_t> *baseIdsP = caveTileBase_ >= 0 ? world_.flyerEntryIds(caveTileBase_) : nullptr;
         const std::vector<uint8_t> baseIdsCopy = baseIdsP ? *baseIdsP : std::vector<uint8_t>{};
@@ -570,6 +805,10 @@ bool ForestApp::caveLoadStep(bool wait) {
                     const size_t plane = size_t(cv.sx) * size_t(cv.sz);
                     for (int k; (k = (*next)++) < int(lp->tileOrder.size());) {
                         const int ti = lp->tileOrder[size_t(k)];
+                        if (ti < int(lp->g->tileKit.size()) && lp->g->tileKit[size_t(ti)] >= 0) {   // (the kit's: nothing to mesh)
+                            lp->tileDone[size_t(ti)].store(1, std::memory_order_release);
+                            continue;
+                        }
                         const int x0 = (ti % cv.tilesX) * kCaveTile, z0 = (ti / cv.tilesX) * kCaveTile;
                         const int w2 = std::min(kCaveTile, cv.sx - x0), d2 = std::min(kCaveTile, cv.sz - z0);
                         int y0 = cv.sy, y1 = -1;
@@ -612,7 +851,16 @@ bool ForestApp::caveLoadStep(bool wait) {
             t.x0 = (ti % c.tilesX) * kCaveTile, t.z0 = (ti / c.tilesX) * kCaveTile;
             t.w = std::min(kCaveTile, c.sx - t.x0), t.d = std::min(kCaveTile, c.sz - t.z0);
             t.y0 = out.y0, t.h = out.h;
-            if (out.h > 0 && out.mesh.triCount() > 0) {
+            const int kref = ti < int(L.g->tileKit.size()) ? L.g->tileKit[size_t(ti)] : -1;
+            if (kref >= 0 && caveKit_) {   // THE KIT'S OWN TILE, shared, turned (cavekit.h)
+                const CaveKit::T &kt = caveKit_->tiles[size_t(kref & 0xFFFF)];
+                if (kt.model >= 0) {
+                    t.model = kt.model, t.shared = true, t.rot = kref >> 16;
+                    t.y0 = L.g->tileY0[size_t(ti)], t.h = kt.h;
+                    t.msx = 32, t.msy = kt.h, t.msz = 32;
+                    t.ids = baseIdsCopy;
+                }
+            } else if (out.h > 0 && out.mesh.triCount() > 0) {
                 t.model = world_.cloneFlyerMesh(caveTileBase_, out.mesh, t.w, t.h, t.d);
                 clones += t.model >= 0;
                 if (t.model >= 0) {
@@ -626,7 +874,10 @@ bool ForestApp::caveLoadStep(bool wait) {
             // undrawn): the slots handed out in order, a tile past them given back (counted, the log says)
             if (t.model >= 0 && t.slot < 0) {
                 if (L.slots < kCaveSlots) t.slot = L.slots++;
-                else world_.releaseFlyerModel(t.model), t.model = -1, ++L.noSlot;
+                else {
+                    if (!t.shared) world_.releaseFlyerModel(t.model);
+                    t.model = -1, ++L.noSlot;
+                }
             }
             const double am = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
             L.tileMs += am, L.worstMs = std::max(L.worstMs, am);
@@ -709,7 +960,7 @@ void ForestApp::caveUnload() {
         if (t.meshF.valid()) t.meshF.wait();   // (a re-mesh on its worker: had, never used)
         if (t.model < 0) continue;
         if (t.slot >= 0) world_.publishProp(kCaveSlot0 + t.slot, false, t.model, t.msx, t.msy, t.msz, away, X, Y, Z, false);
-        world_.releaseFlyerModel(t.model);
+        if (!t.shared) world_.releaseFlyerModel(t.model);   // (the kit's stay: every kit cave's)
     }
     for (int pi = 0; pi < int(c.plants.size()) && pi < kCaveFloraSlots; ++pi) {
         const CaveLive::Plant &pl = c.plants[size_t(pi)];
@@ -751,7 +1002,47 @@ std::shared_ptr<ForestApp::CaveGrown> ForestApp::caveGrow(const CaveSiteRec &sit
     auto lookAt = [&](int64_t ci, int64_t cj) { return snapAt(snapLook, ci, cj); };
     cave::Out out;
     const int mouthTop = topVox(int64_t(std::floor(site.x / VOXEL_M)), int64_t(std::floor(site.z / VOXEL_M)));
-    if (!cave::build(site.x, site.z, site.ux, site.uz, topVox, lookAt, shared.surface, &out, shape, &shared.shrooms, &shared.orb)) return G;
+    if (L.kit && shared.kit) {
+        // A KIT CAVE: its way in grown for its hillside, the pieces set in round it (cavekit.h)
+        cave::Out mouth;
+        if (!cave::build(site.x, site.z, site.ux, site.uz, topVox, lookAt, shared.surface, &mouth, shape, &shared.shrooms, &shared.orb)) return G;
+        const std::function<int(int64_t, int64_t)> topAny = [&](int64_t ci, int64_t cj) {
+            const bool in = ci >= L.bi0 && cj >= L.bj0 && ci < L.bi0 + L.bw && cj < L.bj0 + L.bd;
+            return in ? snapAt(snapTop, ci, cj) : L.coarseTop(ci, cj);
+        };
+        cave::kitAssemble(L.K, *shared.kit, mouth, &out, &G->tileKit, &G->tileY0, topAny);
+        out.laps = mouth.laps, out.headLifted = mouth.headLifted, out.floorShaved = mouth.floorShaved, out.floorFilled = mouth.floorFilled;
+        out.floorLowered = mouth.floorLowered, out.floorLoweredMax = mouth.floorLoweredMax, out.floorLoweredMouth = mouth.floorLoweredMouth;
+        out.islandVox = mouth.islandVox;
+        if (std::getenv("V2_CAVE_KIT_LOG")) {   // (the way in's join looked at: air along the line mouth -> opening, a metre over the floor)
+            std::string line;
+            for (int m = 0; m <= 26; ++m) {
+                const double t = double(m) / 22.0;
+                const double wx = site.x + (L.K.openX - site.x) * t, wz = site.z + (L.K.openZ - site.z) * t;
+                const int x = int(std::floor(wx / VOXEL_M)) - int(out.ci0), z = int(std::floor(wz / VOXEL_M)) - int(out.cj0);
+                char ch = '?';
+                if (x >= 0 && z >= 0 && x < out.sx && z < out.sz) {
+                    int air = 0, first = -1;
+                    for (int y = 0; y < out.sy; ++y) {
+                        const bool w = out.walk[size_t(x) + size_t(z) * size_t(out.sx) + size_t(y) * size_t(out.sx) * size_t(out.sz)] != 0;
+                        if (!w && y > 0 && out.walk[size_t(x) + size_t(z) * size_t(out.sx) + size_t(y - 1) * size_t(out.sx) * size_t(out.sz)] && first < 0) first = y;
+                        air += !w;
+                    }
+                    (void)air;
+                    char b2[32];
+                    std::snprintf(b2, sizeof b2, " %.1f", first < 0 ? -99.0 : double(out.baseVox + first - L.K.floor0) * VOXEL_M);
+                    line += b2;
+                    continue;
+                }
+                line += " ?";
+                (void)ch;
+            }
+            std::printf("  caves    kit join: lowest floor (m over the first piece's) along mouth -> opening, every %.1f m:%s%c",
+                        std::hypot(L.K.openX - site.x, L.K.openZ - site.z) / 22.0, line.c_str(), 10);
+        }
+    } else if (!cave::build(site.x, site.z, site.ux, site.uz, topVox, lookAt, shared.surface, &out, shape, &shared.shrooms, &shared.orb)) {
+        return G;
+    }
     G->genMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::printf("  caves    grown: %.0f m3 of air, %ld voxels of it lifted for headroom (2.6 m over every floor)%c",
                 double(out.carved) * 0.001, out.headLifted, 10);
@@ -762,6 +1053,7 @@ std::shared_ptr<ForestApp::CaveGrown> ForestApp::caveGrow(const CaveSiteRec &sit
     std::printf("  caves    its growing, ms a step: %s%c", out.laps.c_str(), 10);
     std::printf("  caves    the roof sealed under the hill past the mouth: %ld columns' floors lowered (up to %.1f m; %.1f m at the doorway's front)%c",
                 out.floorLowered, double(out.floorLoweredMax) * 0.1, double(out.floorLoweredMouth) * 0.1, 10);
+    std::printf("  caves    floating rock taken out: %ld voxels held up by nothing%c", out.islandVox, 10);
     if (shape.net.on)
         std::printf("  caves    its noise: %.0f m3 reached of the box, %.0f m3 cut off; its heart %.0f m in, its floor %.0f m under the mouth%c",
                     double(shape.net.kept) * 0.125, double(shape.net.dropped) * 0.125, double(shape.tpU), double(-shape.tpFloor), 10);
@@ -910,7 +1202,7 @@ std::shared_ptr<ForestApp::CaveGrown> ForestApp::caveGrow(const CaveSiteRec &sit
     c.lights = std::move(out.lights);
     c.mouthX = site.x, c.mouthZ = site.z, c.inX = site.ux, c.inZ = site.uz;
     c.mouthTopVox = mouthTop;
-    if (!site.scan.empty() || shape.net.on) c.roomU = shape.tpU, c.roomV = shape.tpV, c.roomFloorM = shape.tpFloor;
+    if (!site.scan.empty() || shape.net.on || L.kit) c.roomU = shape.tpU, c.roomV = shape.tpV, c.roomFloorM = shape.tpFloor;
     else c.roomU = shape.rooms.front().u - 6.0f, c.roomV = 0.0f, c.roomFloorM = shape.rooms.front().floor;   // (6 m short of the chamber's middle)
     c.roosts = std::move(out.roosts), c.runs = std::move(out.runs), c.drips = std::move(out.drips);
     c.deposits = out.deposits;
@@ -1060,6 +1352,12 @@ std::shared_ptr<ForestApp::CaveGrown> ForestApp::caveGrow(const CaveSiteRec &sit
         }
         std::printf("  caves    %zu lights merged into %zu (one a %.0f m cube, at one of its own -- %d middles would have stood in the rock)\n",
                     was, c.lights.size(), kCellM, inRock);
+        // (each diamond light's gems in sight, grown: the mark its going dark is measured against -- caveDig)
+        c.lightGems.assign(c.lights.size(), {});
+        for (size_t li = 0; li < c.lights.size(); ++li)
+            if (c.lightTint[li] == 2)
+                caveGemsInSight(c, int(std::floor(c.lights[li][0] / VOXEL_M)) - int(c.ci0), int(std::floor(c.lights[li][1])) - c.baseVox,
+                                int(std::floor(c.lights[li][2] / VOXEL_M)) - int(c.cj0), &c.lightGems[li]);
     }
     for (cave::Out::Shroom &sh : out.shrooms)
         c.shrooms.push_back(CaveLive::Shroom{sh.x0, sh.z0, sh.w, sh.d, sh.y0, sh.h, std::move(sh.top), std::move(sh.vol)});
@@ -1120,6 +1418,50 @@ bool ForestApp::caveResume() {
     pos_ = player_.eyePosition();
     std::printf("  spawn    back in the cave where you left off (feet %.1f m, the hillside's top over you)\n", double(resumeY_));
     return true;
+}
+
+// ...AND IN A PLACED CABIN (user 2026-10-30: "spawn me in the cabin"): the saved feet over one of [B]'s houses -- inside its
+// footprint, half a metre or more over its base -- are put back there, a hair over, so they settle onto its floor (the
+// house's walls and floors are walkWorld's solids: houseSolids). It was "on the ground under him", at the tower's foot
+bool ForestApp::houseResume() {
+    if (houses_.empty() || houseModel_ < 0 || !clip_.ok) return false;
+    auto stand = [&](const Vec3 &feet, float yaw, const char *why, float pitch = 0.0f) {
+        player_.pos = Vec3(feet.x, feet.y + 0.05f, feet.z);
+        player_.fly = false, player_.vy = 0.0f, player_.onGround = false;
+        pos_ = player_.eyePosition();
+        yaw_ = yaw, pitch_ = pitch;
+        std::printf("  spawn    %s (feet %.1f m), facing %.0f\n", why, double(feet.y), double(yaw));
+        return true;
+    };
+    // THE MAP'S FIRST LAUNCH ONLY (user 2026-10-30: "only spawn the player in the cabin on the first launch. then from there
+    // it saves the players position"): no line of this map's own -- the newest cabin's spot, on its floor, looking out of
+    // its window (findHouseSpot; the footprint's middle was the stairwell: "you spawned me through the floor")
+    Vec3 feet;
+    float yaw = 0.0f;
+    if (!resumedHere_) return cabinSpot(houses_.back(), &feet, &yaw) && stand(feet, yaw, "in the cabin, the map's first launch");
+    if (!resumeHasY_ || resumeFly_) return false;
+    // ...AFTER THAT, WHERE YOU WERE -- in a cabin too (the saved feet over its footprint, half a metre or more over its
+    // base): exactly there when there is floor under them, else (a stair's well, an old save) its spot
+    const double wx = double(opt_.camX) + clip_.originX, wz = double(opt_.camZ) + clip_.originZ;
+    const std::vector<uint8_t> &v = world_.flyerVoxels(houseModel_);
+    for (const House &h : houses_) {
+        if (wx < h.wx || wz < h.wz || wx > h.wx + houseSx_ * VOXEL_M || wz > h.wz + houseSz_ * VOXEL_M) continue;
+        if (resumeY_ < h.baseY + 0.5f || resumeY_ > h.baseY + houseSy_ * VOXEL_M) continue;
+        const int lx = int((wx - h.wx) / VOXEL_M), lz = int((wz - h.wz) / VOXEL_M);
+        const int ly = int(std::lround((resumeY_ - h.baseY) / VOXEL_M)) - 1;   // the voxel under the feet
+        const size_t plane = size_t(houseSx_) * size_t(houseSz_);
+        bool floor = false;
+        for (int y = ly - 1; y <= ly + 1 && !floor; ++y)
+            for (int c = -1; c <= 1 && !floor; ++c)
+                for (int r = -1; r <= 1 && !floor; ++r) {
+                    const int x = lx + r, z = lz + c;
+                    floor = x >= 0 && z >= 0 && y >= 0 && x < houseSx_ && z < houseSz_ && y < houseSy_ &&
+                            v.size() == plane * size_t(houseSy_) && v[size_t(x) + size_t(z) * size_t(houseSx_) + size_t(y) * plane] != 0;
+                }
+        if (floor) return stand(Vec3(opt_.camX, resumeY_, opt_.camZ), opt_.yaw, "back in the cabin where you left off", opt_.pitch);
+        if (cabinSpot(h, &feet, &yaw)) return stand(feet, yaw, "in the cabin, on its floor (no floor where you left off)");
+    }
+    return false;
 }
 
 int ForestApp::caveBodyTopVox(int i, int j, int yVox) const {
@@ -1312,8 +1654,14 @@ void ForestApp::caveTilePublish(const CaveLive &c, int ti) {
                    clip_.datumY + (float(c.baseVox + t.y0) + 0.5f * float(t.h)) * VOXEL_M,
                    float((double(c.cj0 + t.z0) + 0.5 * t.d) * double(VOXEL_M) - oz));
     static const bool kHide = std::getenv("V2_CAVE_HIDE") != nullptr;   // (a measuring switch: the model's cost)
-    world_.publishProp(kCaveSlot0 + t.slot, !kHide, t.model, t.msx, t.msy, t.msz, mid, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1),
-                       /*flush=*/false);
+    // (a kit tile turned rot quarters about its middle -- cavekit.h's kitRot: its own x to the world's +z at one quarter)
+    Vec3 X(1, 0, 0), Z(0, 0, 1);
+    if (t.shared) {
+        if ((t.rot & 3) == 1) X = Vec3(0, 0, 1), Z = Vec3(-1, 0, 0);
+        else if ((t.rot & 3) == 2) X = Vec3(-1, 0, 0), Z = Vec3(0, 0, -1);
+        else if ((t.rot & 3) == 3) X = Vec3(0, 0, -1), Z = Vec3(1, 0, 0);
+    }
+    world_.publishProp(kCaveSlot0 + t.slot, !kHide, t.model, t.msx, t.msy, t.msz, mid, X, Vec3(0, 1, 0), Z, /*flush=*/false);
 }
 
 ForestApp::CaveTileIn ForestApp::caveTileInput(const CaveLive &c, int x0, int y0, int z0, int w, int h, int d) const {
@@ -2522,6 +2870,7 @@ bool ForestApp::caveDig(int r, std::vector<uint8_t> *spoil, int *n, Vec3 *at, bo
     std::set<int> tiles;
     std::set<std::pair<int, int>> cols;
     int taken = 0;
+    bool gemTaken = false;   // (a diamond's gem in the bite: its light asked again at the end -- caveDiamondLightsOut)
     for (int dy = -r; dy <= r; ++dy)
         for (int dz = -r; dz <= r; ++dz)
             for (int dx = -r; dx <= r; ++dx) {
@@ -2532,7 +2881,11 @@ bool ForestApp::caveDig(int r, std::vector<uint8_t> *spoil, int *n, Vec3 *at, bo
                 const uint8_t v = c.vox[i];
                 if (!v || !diggable(x, y, z) || (!ore && caveIsOre(v))) continue;   // (the fist's bite leaves the ore in)
                 (*spoil)[size_t(dx + r) + size_t(dz + r) * size_t(side) + size_t(dy + r) * size_t(side) * size_t(side)] = spoilOf(v);
-                caveDigOre_ += (v >= cave::kCoal && v <= cave::kAmethystTip) || (v >= cave::kGold && v <= cave::kGoldDark);
+                // (COAL TO THE MEMORY when its chunk is taken: its id on this tile's table noted -- the torch's recipe)
+                if ((v == cave::kCoal || v == cave::kCoalShine) && spoilBase && *spoilBase) world_.noteCoalId(*spoilBase, spoilOf(v));
+                caveDigOre_ += (v >= cave::kCoal && v <= cave::kAmethystTip) || (v >= cave::kGold && v <= cave::kGoldDark) ||
+                               (v >= cave::kDiamondDark && v <= cave::kDiamondTip);
+                gemTaken = gemTaken || (v >= cave::kDiamond && v <= cave::kDiamondTip);
                 c.vox[i] = 0;
                 if (i < c.walk.size()) c.walk[i] = 0;
                 tiles.insert((x / kCaveTile) + (z / kCaveTile) * c.tilesX);
@@ -2620,6 +2973,34 @@ bool ForestApp::caveDig(int r, std::vector<uint8_t> *spoil, int *n, Vec3 *at, bo
     // whole path was ~52 ms a tile on the main thread, a hitch a blow (the first cut, 2026-10-26)
     for (int ti : tiles)
         if (ti >= 0 && ti < int(c.tiles.size())) caveTileRemesh(c, ti);
+    // ...AND A DIAMOND MINED OUT GOES DARK (user 2026-10-28: "when mining the diamond, the leds should go out when the
+    // diamond is mined"): every cyan light (tint 2) within 4 m of the bite asks the rock within kGemReachVox of it for a
+    // gem still there -- none, and it is taken out of the cave's lights (publishCaveLights reads them every frame)
+    if (gemTaken) {
+        for (size_t li = 0; li < c.lights.size();) {
+            if (li >= c.lightTint.size() || c.lightTint[li] != 2) { ++li; continue; }
+            const int lx = int(std::floor(c.lights[li][0] / VOXEL_M)) - int(c.ci0), lz = int(std::floor(c.lights[li][2] / VOXEL_M)) - int(c.cj0);
+            const int ly = int(std::floor(c.lights[li][1])) - c.baseVox;
+            if ((lx - cx) * (lx - cx) + (ly - cy) * (ly - cy) + (lz - cz) * (lz - cz) > 40 * 40) { ++li; continue; }
+            // (MINED: under half of the gems it saw when grown -- THOSE voxels, what you see as the diamond -- still there.
+            //  Counting what is in sight now did not work: a dig into the vein opens buried gems, and the count rose)
+            const std::vector<uint32_t> *was = li < c.lightGems.size() ? &c.lightGems[li] : nullptr;
+            int still = 0;
+            if (was)
+                for (uint32_t q : *was)
+                    if (q < c.vox.size() && c.vox[q] >= cave::kDiamond && c.vox[q] <= cave::kDiamondTip) ++still;
+            const int grown = was ? int(was->size()) : 0;
+            if (grown > 0 && 2 * still >= grown) {
+                std::printf("  caves    a diamond's light stays on: %d of its %d gem voxels left\n", still, grown);
+                ++li;
+                continue;
+            }
+            std::printf("  caves    a diamond mined out: its light goes dark\n");
+            c.lights.erase(c.lights.begin() + std::ptrdiff_t(li));
+            c.lightTint.erase(c.lightTint.begin() + std::ptrdiff_t(li));
+            if (li < c.lightGems.size()) c.lightGems.erase(c.lightGems.begin() + std::ptrdiff_t(li));
+        }
+    }
     return true;
 }
 
@@ -2665,7 +3046,15 @@ void ForestApp::pumpCaveMeshes() {
             if (!t.meshF.valid() || t.meshF.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
             const VoxMesh mesh = t.meshF.get();
             if (mesh.triCount() > 0) {
-                world_.replaceFlyerMesh(t.model, mesh);
+                if (t.shared) {   // (a kit tile's first blow: its own model now -- the kit's is every other cave's too)
+                    const int own = caveTileBase_ >= 0 ? world_.cloneFlyerMesh(caveTileBase_, mesh, t.w, t.h, t.d) : -1;
+                    if (own >= 0) {
+                        t.model = own, t.shared = false, t.rot = 0, t.msx = t.w, t.msy = t.h, t.msz = t.d;
+                        world_.assignModelTables();
+                    }
+                } else {
+                    world_.replaceFlyerMesh(t.model, mesh);
+                }
                 world_.requestTlasRebuild();
                 caveTilePublish(c, ti);   // (the slot's instance takes the new structure)
             } else {   // dug to nothing

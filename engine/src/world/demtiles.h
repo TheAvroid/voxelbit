@@ -19,6 +19,11 @@
 #pragma once
 
 #include <algorithm>
+#include <unordered_set>
+#include <thread>
+#include <condition_variable>
+#include <chrono>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -100,8 +105,42 @@ struct DemTiles {
     // -- the cache's own measure
     size_t cachedBytes = 0, loads = 0, hits = 0;
 
+    // STREAMED (world/mapstream.h): the .vbtile here is a stub naming its URL -- every read a range request, cached
+    bool remote() const { return remote_; }
+    // THE TILES AHEAD (a streamed map; user 2026-10-28, "fetching tiles in the background ahead of the player"): the eye's
+    // world point every frame; round it -- level 0 within kAheadM, each coarser level twice as far, and the same again
+    // round where it will be in kLeadS at its pace -- 32 background workers fetch every tile not yet on disk into the cache,
+    // nearest first, before anything asks for it (a read then is the disk's, never the wire's)
+    void prefetch(double wx, double wz);
+    size_t prefetched() const { return pfDone_.load(); }
+    // ...AND AT THE START (the first build reads hundreds of tiles one after another -- at 80 ms a request that was 20 s):
+    // every tile round the spawn fetched at once, waited for (timeoutS at most); false: the map is not streamed
+    bool prefetchWait(double wx, double wz, double timeoutS);
+    // ...AND NEVER WAITED FOR ON THE MAIN THREAD (user 2026-10-28: "when flying over the last map in colorado, it was
+    // very laggy"): every level-d tile under the world rectangle in memory or on disk? -- if not, the missing ones go to
+    // the FRONT of the prefetch queue and it says no, so the caller (a wood region's fill) tries again a frame later
+    // instead of reading them over the wire (80 ms a tile: a 256 m region's fill was 170-840 ms a frame). Always true
+    // for a map on disk.
+    bool ready(int d, double x0, double z0, double x1, double z1);
+
   private:
     FILE *f_ = nullptr;
+    bool remote_ = false;
+    std::string url_, tileCache_;
+    bool readAt(uint64_t off, void *dst, size_t len);   // the file's or the server's bytes
+    // (the prefetch's: its workers, the records queued nearest first, those already asked for or on disk)
+    std::vector<std::thread> pfWorkers_;
+    std::mutex pfMu_;
+    std::condition_variable pfCv_;
+    std::vector<uint32_t> pfQueue_;
+    std::unordered_set<uint32_t> pfKnown_;
+    std::unordered_set<uint32_t> pfHave_;   // (records known to be on disk: fetched here, or found there by ready)
+    bool pfQuit_ = false;
+    std::atomic<size_t> pfDone_{0};
+    std::atomic<int> pfBusy_{0};   // (records being fetched this moment)
+    double pfX_ = 1e30, pfZ_ = 1e30, pfVx_ = 0.0, pfVz_ = 0.0;
+    std::chrono::steady_clock::time_point pfT_{};
+    void pfWork();
     std::mutex mu_;       // the cache -- never held across a read
     std::mutex fileMu_;   // the file -- reads only
     float sampleAt(int d, int sx, int sy);   // one level-d sample (locked cache, no window)

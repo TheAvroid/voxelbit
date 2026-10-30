@@ -171,7 +171,9 @@ REM ...and its takes and screenshots go to C:\voxelbit\recordings
 set "VOXELBIT_HOME=C:\voxelbit"
 set "WORLD=--clip-dem C:\voxelbit\engine\assets\dem\tahoe80.vbdem --no-dome --granite --forest-spawn"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
-set "GAMEARGS=--loading-window %WORLD% %ARGS%"
+REM --build-mode: [B] places the cabin (game\assets\build\cabin.vox) -- here too since 2026-10-29 ("also put the new
+REM cabin in the developer.bat with lake tahoe as well"); player.bat never
+set "GAMEARGS=--loading-window --build-mode %WORLD% %ARGS%"
 if not "%PINES%"=="" set "GAMEARGS=--pines "%PINES%" --decor "%DECOR%" %GAMEARGS%"
 
 REM What blink runs when a file under engine\src changes: the compile of the

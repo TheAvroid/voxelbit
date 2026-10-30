@@ -17,14 +17,18 @@
 
 #include "world/world.h"
 #include "world/world_wind.h"   // TreeStream::sway reads the Flow wind
+#include "world/place.h"        // westSlope: which place the slope is
 
 #include <atomic>
 #include <functional>
 #include <future>
 #include <climits>
 #include <cstdint>
+#include <cstdlib>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -39,12 +43,20 @@ struct TreeStream {
     static constexpr float kRegionM = 256.0f;
     // DOUBLED AGAIN (user 2026-10-24: "I want to double the render distance of the trees"): the slots x4 (the band was
     // full at 1,581 m on Tahoe's densest lidar -- see radius_), so the radius doubles with them, and the cap with it
-    static constexpr float kRadiusM = 4800.0f;   // a region whose middle is within this is drawn (doubled 2026-10-09, 10-24)
+    // (9600 since 2026-10-30: only a cap -- the density sets the radius; V2_TREE_SLOTS x4 lets it double for the no-LOD A/B)
+    static constexpr float kRadiusM = 9600.0f;   // a region whose middle is within this is drawn (doubled 2026-10-09, 10-24)
     // ...AS FAR AS THE SLOTS GO (the Kebler prototype, 2026-10-10): its lidar is
     // ~170 crowns a hectare -- 2400 m of it is ~3 M trees, six times the band. The
     // radius is set at load from the density (radius_, V2_TREE_RADIUS overrides).
     float radius_ = kRadiusM;
-    static constexpr int kSlots = 2097152;         // 4x the area: 4x the slots (x4 again 2026-10-24: twice the distance)
+    // 4x the area: 4x the slots (x4 again 2026-10-24: twice the distance). V2_TREE_SLOTS=<n> (2026-10-30, user: "double
+    // the tree render distance again ... compare lod trees against no lod trees"): a MEASURING switch -- 8388608 draws
+    // every model twice as far again, the no-LOD side of that comparison (the band's arrays are all sized from it)
+    static int slotsFromEnv() {
+        const char *e = std::getenv("V2_TREE_SLOTS");
+        return e && std::atoi(e) > 0 ? std::atoi(e) : 2097152;
+    }
+    inline static const int kSlots = slotsFromEnv();
     static constexpr int kFillsPerUpdate = 6;      // regions filled a frame, nearest first (a 256 m step brings ~60)
     uint32_t regionTick_ = 0, lastPublish_ = 0;    // see update: the regions' slots go up every kRegionEvery-th frame
     std::vector<std::pair<int, int>> pendDirty_;   // ...written since, not yet handed to the World
@@ -231,6 +243,10 @@ struct TreeStream {
     // Once a frame: regions in and out by the eye (LOCAL) and the ground's origin;
     // true when the band changed (the World rebuilds the top level)
     bool update(ClipGround &ground, const Vec3 &eye, World &world);
+    // A STREAMED MAP'S TREES AND SHRUBS BY 5 km SQUARE (world/mapstream.h; user 2026-10-28): the world point the squares
+    // round it are fetched first -- set before load(), the eye's after (update)
+    void setStreamCenter(double wx, double wz) { secX_ = wx, secZ_ = wz; }
+    ~TreeStream();
 
     bool ok = false;
     float radius() const { return radius_; }
@@ -261,9 +277,32 @@ struct TreeStream {
         int model = -1;
         int sx = 0, sy = 0, sz = 0;
         float hM = 0.0f;
+        int groundVox = 0;   // a boulder's: its buried rows under the deck's top (the tree's 0)
+        int slot = -1;       // V2_DECK_ALL: no model of the map's -- the slot deckVoxels grows (model -1 until then)
+        bool sways = true;   // leans in the wind on the deck (deckLean) -- a boulder does not
         const char *name = "";
+        // ITS CROWN KIT (user 2026-10-29: "the foilage isnt moving right in the asset editor"): the wood's Kind::kitBase
+        // and pieces -- the still base in the tree's place, the crown's pieces each fluttering on its own (deckLean).
+        // A grown tree's is cut for it (deckKit) and let go with it. kitBase -1: none, the whole tree leans as one.
+        struct Piece {
+            int model = -1;
+            int ox = 0, oh = 0, oz = 0;   // voxels, in the world model's axes (Kind::Piece)
+            float f = 1.2f, ph = 0.0f;    // its own flutter
+        };
+        int kitBase = -1;
+        std::vector<Piece> kit;
     };
     std::vector<DeckTree> deckTrees() const;
+    // THE FAR FOREST'S HAND-OFF (user 2026-10-30: "the further out tree band just instantly appears ... sometimes it loads
+    // and then unloads itself and then loads again"): the regions whose MODELS ARE IN, a kFilledN-square map round world
+    // (wx, wz) -- *rx0, *rz0 its corner region -- and the radius out to which every wanted region is in. The canopy
+    // columns stand on a region until its models are in (TraceGround gTexCanopyUp), not by distance: at the radius's edge
+    // a region entered the disc (canopy off) a few frames before its trees were filled (nearest first), and stood empty
+    static constexpr int kFilledN = 64;
+    void filledMap(double wx, double wz, std::vector<uint32_t> *out, int *rx0, int *rz0, float *filledR) const;
+    static VoxModel deckVoxels(int slot);
+    // a deck tree grown from vm (deckVoxels) its crown kit, cut as the wood's are (cutKit; false: none -- no crown)
+    static bool deckKit(World &world, const VoxModel &vm, DeckTree *d);
     // a boulder's TreeId lives apart from the trees' (its region key with this bit): one worked-tree table for both
     static constexpr int64_t kRockIdBit = int64_t(1) << 62;
     // ...and a shrub's, the same way (user 2026-10-13: "shrubs should be hittable though?")
@@ -330,6 +369,12 @@ struct TreeStream {
     void sway(World &world, const Vec3 &eye, double originX, double originZ, float datumY, const WindField::View &wind,
               float dt);
     int swaying = 0;   // trees moved by the last sway
+    // THE ASSET EDITOR'S TREE IN THE SAME WIND (user 2026-10-29: "wind doesnt seem to work on the trees in the asset
+    // editor"): the lean (metres a metre, world x and z) a tree hM tall takes in the shared gust at the field's anchor --
+    // sway()'s give and rock, so the deck's tree moves as the wood's do. 0 with the trees' sway switched off.
+    // ...AND ITS CROWN PIECES' FLUTTER (t.kit): each piece's own shift, metres (world x and z), on top of the lean --
+    // sway()'s open-kit flutter word for word. 0 with the sway off.
+    void deckLean(const DeckTree &t, float dt, float *lx, float *lz, std::vector<float> *pieceX, std::vector<float> *pieceZ);
     // LIVE SWITCHES ([L]'s wind box, app_frame): the trees (their lean and crown kits), and the shrubs
     // and flowers. A group switched off has its kits closed and stands up straight the next frame.
     bool treeSwayOn = false, plantSwayOn = false;
@@ -624,6 +669,8 @@ struct TreeStream {
         float ph = 0, f = 0.4f;       // the rock's phase and frequency
     };
     std::unordered_map<int, SwayState> sway_;   // by slot
+    SwayState deckSway_;                        // the asset editor's tree (deckLean)
+    float deckClock_ = 0.0f;                    // ...its pieces' flutter clock
     std::vector<int> swayPrev_;                 // the slots last frame's sway moved -- one that stops is stood straight
     std::vector<uint32_t> swayMark_;            // per slot: the frame that last moved it
     uint32_t swayFrame_ = 0;
@@ -897,6 +944,7 @@ struct TreeStream {
     float worldSnow_ = 0.0f;           // see setWorldSnow
     std::vector<char> slotPeakSnow_;   // a tree slot's pine stands in the peaks' snow (fill)
     std::vector<char> slotDesert_;
+    bool sequoias_ = false;  // the map has a giant sequoia grove (loadSpecies: EVT 9990, tools/burn_groves.py) -- generateModels
     bool rockies_ = false;   // the map is the Rockies' (loadSpecies: its spruce-fir, no Sierra types) -- speciesAt     // ...a slot's plant or stone stands on the desert's shrub land: no snow (fill)
     bool shown_[kLayers] = {true, true, true, true, true};   // see setShown
     std::string mushDir_;   // enableMushrooms: the baked scan's folder (V2_MUSHROOM_SCAN=1)
@@ -927,7 +975,7 @@ struct TreeStream {
     void genFlowers(ClipGround &ground, int64_t k);   // a region's flowers, from the cover
     void genMushrooms(ClipGround &ground, int64_t k); // a region's fly agarics, under its lidar conifers
     uint8_t shrubAt(float x, float z, uint32_t hash) const;   // the species of a lidar shrub there
-    uint8_t speciesAt(float x, float z, uint32_t hash) const; // the species of a lidar conifer there (pinegen's PgKind)
+    uint8_t speciesAt(float x, float z, uint32_t hash, float hM = 0.0f) const;   // (hM: the crown's height -- a sequoia grove's) // the species of a lidar conifer there (pinegen's PgKind)
     // THE WEST SLOPE (2026-10-25): west of the Tahoe basin's crest -- world x under ~-13 km (Desolation's crest at ~-10 km,
     // Granite Chief's at ~-21 km), dithered over 3 km by the plant's own hash so no line is drawn -- where the ponderosa,
     // the west's Douglas-fir, the black oak and the mountain misery grow, rare to absent in the basin itself
@@ -936,7 +984,11 @@ struct TreeStream {
     // nearest NATURAL type within 300 m (a ring search on the 30 m grid) -- not one fixed lake-shore mix
     static bool devCode(int c) { return c == 7292 || (c >= 7296 && c <= 7299) || (c >= 7900 && c <= 7924); }
     int naturalCode(int c, float x, float z) const;
-    static bool westSlope(float x, uint32_t hash) { return x < -11500.0f - 3000.0f * float((hash >> 4) & 1023u) / 1023.0f; }
+    // (TAHOE's west slope: west of the basin's crest. Another California place is ALL of it -- the Klamath's Trinity
+    //  Lake, 2026-10-28: its mixed conifer is the west slope's, ponderosa, Douglas-fir and black oak, not the basin's)
+    static bool westSlope(float x, uint32_t hash) {
+        return place().name != "tahoe" || x < -11500.0f - 3000.0f * float((hash >> 4) & 1023u) / 1023.0f;
+    }
 public:
     bool desertAt(float x, float z) const;   // sagebrush / desert scrub (LANDFIRE) at WORLD x, z -- no life there
     bool desertLifeAt(float x, float z) const;
@@ -1038,6 +1090,26 @@ private:
     static int64_t cellKey(int cx, int cz) { return int64_t(cx) << 32 | int64_t(uint32_t(cz)); }
     double placedOX_ = 0.0, placedOZ_ = 0.0;  // the ground's origin the slots were written for
     static bool readRecs(const std::string &path, std::vector<float> *rec, std::string *err);
+    // ...BY SQUARE: <path> absent and <path>.idx there (mapserve.py publish) -- the squares within kSecNearM of the stream
+    // centre read now (in *rec, as one file's), the rest left to a worker (startSections) that fetches them nearest the
+    // eye first and hands their records to update (secPending_), which puts them in their regions
+    struct SecLayer {
+        std::string dir;                              // <path>.sec, the cache's
+        int sectM = 5000, densest = 0;
+        double offX = 0.0, offZ = 0.0;                // the records' block metres -> world
+        std::vector<std::array<int, 2>> rest;         // the squares still to come
+        bool on = false;
+    };
+    SecLayer sec_[2];   // (0 the shrubs, 1 the trees)
+    std::atomic<double> secX_{0.0}, secZ_{0.0};
+    std::mutex secMu_;
+    std::vector<std::pair<int, std::vector<Rec>>> secPending_;   // (layer, its records)
+    std::future<void> secWorker_;
+    std::atomic<bool> secQuit_{false};
+    mutable std::shared_mutex regionsMu_;   // canopyIn (the clipmap's worker) against update's merge
+    bool readSectioned(int which, const std::string &path, double offX, double offZ, std::vector<float> *rec, std::string *err);
+    void startSections();
+    void toRecs(int which, const std::vector<float> &rec, double offX, double offZ, uint32_t salt, std::vector<Rec> *out) const;
     int allocBlock(Layer &L, int n);
     void freeBlock(Layer &L, int start, int n);
     void fill(ClipGround &ground, int layer, int64_t k, const Active &a);

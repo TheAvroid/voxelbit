@@ -5,6 +5,7 @@
 //  the lidar, outcrops kept in the terrain).
 //
 //   rock2boulders IN.vbrocks OUT_PREFIX [--max-len M] [--max-area M2] [--min-h M]
+//                 [--shapes N] [--slab-len M --slab-area M2 --slab-h M]
 //
 // Reads a VBROCKS1 (tools/rock2tiles: 128 m tiles of 0.5 m cells, each cell the rock's top over
 // the ground in cm and its distance to the rock's edge), labels every 8-connected patch of rock
@@ -19,6 +20,11 @@
 // first cell; one touching the 3 x 3 window's rim is far too big to be a boulder (outcrop).
 // Both outputs come from ONE .vbrocks, so they always agree (the lidar watcher rewrites the
 // .vbrocks as windows bake; the engine reads these two instead when they are there).
+// ...THE BOULDERS' OWN SHAPES (user 2026-10-29, Sequoia: "implement all 3 bullet points for the rocks"): --shapes N
+// picks N of the boulders across their spread of sizes (long axis, width for its length, height for its length) and
+// writes each one's top over the ground on a grid along its long axis -- OUT_PREFIX.vbbshapes, the engine's stones
+// grown from real rocks (stonegen sgFromLidar) instead of made-up ones. --slab-*: a LOW WIDE SLAB (no longer than
+// --slab-len, no more than --slab-area, no taller than --slab-h) is a body too, not a bump in the terrain.
 // ---------------------------------------------------------------------------
 #include <algorithm>
 #include <cmath>
@@ -41,11 +47,16 @@ int main(int argc, char **argv) {
         return 2;
     }
     const std::string inPath = argv[1], outPrefix = argv[2];
-    double maxLen = 8.0, maxArea = 40.0, minH = 0.3;
+    double maxLen = 8.0, maxArea = 40.0, minH = 0.3, slabLen = 0.0, slabArea = 0.0, slabH = 0.0;
+    int wantShapes = 0;
     for (int i = 3; i + 1 < argc; ++i) {
         if (!std::strcmp(argv[i], "--max-len")) maxLen = std::atof(argv[++i]);
         else if (!std::strcmp(argv[i], "--max-area")) maxArea = std::atof(argv[++i]);
         else if (!std::strcmp(argv[i], "--min-h")) minH = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--shapes")) wantShapes = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--slab-len")) slabLen = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--slab-area")) slabArea = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--slab-h")) slabH = std::atof(argv[++i]);
     }
     FILE *f = std::fopen(inPath.c_str(), "rb");
     if (!f) { std::fprintf(stderr, "cannot open %s\n", inPath.c_str()); return 1; }
@@ -79,6 +90,10 @@ int main(int argc, char **argv) {
     };
     struct Boulder { float x, z, len, wid, yaw, hMax, hMean, area; };
     std::vector<Boulder> boulders;
+    // (--shapes: every boulder's top on a grid along its long axis -- the candidates the library is picked from)
+    struct Shape { float len, wid, high; int gw, gh; std::vector<uint16_t> cm; size_t b; };
+    std::vector<Shape> cands;
+    long slabs = 0;
     // per tile, the cells to clear (the boulders'), in tile-local index
     std::vector<std::vector<uint32_t>> clear(off.size());
     const int W = 3 * tc;
@@ -137,7 +152,8 @@ int main(int argc, char **argv) {
                     }
                     if (!ownFirst) continue;
                     const double area = double(cells.size()) * cell * cell;
-                    if (rim || area > maxArea) { ++outcrops; continue; }
+                    const bool slabOk = slabLen > 0.0 && area <= slabArea;
+                    if (rim || (area > maxArea && !slabOk)) { ++outcrops; continue; }
                     // its shape: the cells' spread (PCA), extents along the long and short axes
                     double mx = 0, mz = 0, hs = 0;
                     int hmax = 0;
@@ -161,11 +177,32 @@ int main(int argc, char **argv) {
                     }
                     const double len = (a1 - a0 + 1.0) * cell, wid = (b1 - b0 + 1.0) * cell;
                     const double hMaxM = hmax * 0.01;
-                    if (len > maxLen || hMaxM < minH) {
-                        if (len > maxLen) ++outcrops; else ++small;
-                        if (len > maxLen) continue;
-                        // too low to stand up as a body: it stays a bump in the ground
+                    // (a low wide slab: a body too -- --slab-*)
+                    const bool slab = slabOk && len <= slabLen && hMaxM <= slabH && (len > maxLen || area > maxArea);
+                    if ((len > maxLen || area > maxArea) && !slab) { ++outcrops; continue; }
+                    if (hMaxM < minH) {
+                        ++small;   // too low to stand up as a body: it stays a bump in the ground
                         continue;
+                    }
+                    slabs += slab;
+                    // (a shape only from a real rock: 4 cells or more, no taller than 1.6 times its length -- a lone cell
+                    //  4 m up is a stump or a post the rock rule let through)
+                    if (wantShapes > 0 && cells.size() >= 4 && hMaxM <= 1.6 * len) {   // ITS TOP along its long axis, a cell a step (each step the nearest rock cell)
+                        Shape sh;
+                        sh.gw = int(std::lround(a1 - a0)) + 1, sh.gh = int(std::lround(b1 - b0)) + 1;
+                        if (sh.gw <= 256 && sh.gh <= 256) {
+                            sh.len = float(len), sh.wid = float(wid), sh.high = float(hMaxM), sh.b = boulders.size();
+                            sh.cm.assign(size_t(sh.gw) * sh.gh, 0);
+                            for (int ib = 0; ib < sh.gh; ++ib)
+                                for (int ia = 0; ia < sh.gw; ++ia) {
+                                    const double pa = a0 + ia, pb = b0 + ib;
+                                    const int ci = int(std::lround(mx + pa * ux - pb * uz)), cj = int(std::lround(mz + pa * uz + pb * ux));
+                                    if (ci < 0 || cj < 0 || ci >= W || cj >= W) continue;
+                                    const size_t kk = size_t(cj) * W + ci;
+                                    if (lab[kk] == id) sh.cm[size_t(ib) * sh.gw + ia] = win[kk];
+                                }
+                            cands.push_back(std::move(sh));
+                        }
                     }
                     Boulder bd;
                     // window cell -> world: the window's corner is tile (a-1, b-1)'s
@@ -196,6 +233,56 @@ int main(int argc, char **argv) {
         std::fwrite(boulders.data(), sizeof(Boulder), boulders.size(), o);
         std::fclose(o);
     }
+    // -- THE SHAPES (--shapes): N of the candidates across the spread -- 10 lengths (log) x 2 widths for the length x 3
+    //    heights for the length; each bucket's share by the square root of how many it holds (the rare ones still in),
+    //    its members by a hash of where they stand
+    if (wantShapes > 0 && !cands.empty()) {
+        float lmin = 1e9f, lmax = 0.0f;
+        for (const Shape &c : cands) lmin = std::min(lmin, c.len), lmax = std::max(lmax, c.len);
+        const float l0 = std::log(std::max(lmin, 0.1f)), l1 = std::log(std::max(lmax, lmin + 0.1f));
+        auto bucketOf = [&](const Shape &c) {
+            const int bl = std::clamp(int((std::log(std::max(c.len, 0.1f)) - l0) / std::max(l1 - l0, 1e-3f) * 10.0f), 0, 9);
+            const int bw = c.wid / std::max(c.len, 0.01f) < 0.6f ? 0 : 1;
+            const float hr = c.high / std::max(c.len, 0.01f);
+            const int bh = hr < 0.2f ? 0 : (hr < 0.45f ? 1 : 2);
+            return (bl * 2 + bw) * 3 + bh;
+        };
+        std::vector<std::vector<size_t>> bk(60);
+        for (size_t i = 0; i < cands.size(); ++i) bk[size_t(bucketOf(cands[i]))].push_back(i);
+        double tot = 0.0;
+        for (const auto &v : bk) tot += std::sqrt(double(v.size()));
+        std::vector<size_t> pick;
+        for (auto &v : bk) {
+            if (v.empty()) continue;
+            const int q = std::max(1, int(std::lround(double(wantShapes) * std::sqrt(double(v.size())) / tot)));
+            auto h = [&](size_t i) {
+                const Boulder &bd = boulders[cands[i].b];
+                uint32_t x = uint32_t(int32_t(bd.x * 4.0f)) * 73856093u ^ uint32_t(int32_t(bd.z * 4.0f)) * 19349663u;
+                x ^= x >> 16, x *= 0x7feb352du, x ^= x >> 15;
+                return x;
+            };
+            std::sort(v.begin(), v.end(), [&](size_t a, size_t b) { return h(a) < h(b); });
+            for (int k = 0; k < q && k < int(v.size()); ++k) pick.push_back(v[size_t(k)]);
+        }
+        const std::string p = outPrefix + ".vbbshapes";
+        FILE *o = std::fopen(p.c_str(), "wb");
+        if (!o) { std::fprintf(stderr, "cannot write %s\n", p.c_str()); return 1; }
+        std::fwrite("VBBSHP1", 8, 1, o);
+        const int32_t cnt = int32_t(pick.size());
+        std::fwrite(&cnt, 4, 1, o);
+        for (size_t i : pick) {
+            const Shape &c = cands[i];
+            const float h4[4] = {c.len, c.wid, c.high, float(cell)};
+            const int32_t g2[2] = {c.gw, c.gh};
+            std::fwrite(h4, 4, 4, o);
+            std::fwrite(g2, 4, 2, o);
+            std::fwrite(c.cm.data(), 2, c.cm.size(), o);
+        }
+        std::fclose(o);
+        std::printf("shapes   %d of %zu boulders' own tops -> %s (from %zu buckets)\n", cnt, cands.size(), p.c_str(),
+                    size_t(std::count_if(bk.begin(), bk.end(), [](const std::vector<size_t> &v) { return !v.empty(); })));
+    }
+    if (slabLen > 0.0) std::printf("slabs    %ld low wide slabs stood as bodies\n", slabs);
     // -- THE OUTCROPS: the same tiles, the boulders' cells cleared
     {
         const std::string p = outPrefix + ".vboutcrops";

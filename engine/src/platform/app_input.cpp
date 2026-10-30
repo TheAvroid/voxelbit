@@ -654,6 +654,14 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // "if the player is riding the horse let the player press shift to dismount" -> the same day: "when riding a horse,
     // make shift to sprint with the horse. caps should dismount from the horse" -- the crouch key, caps unless rebound;
     // shift is the sprint again, which the ride's pace already doubles: Player::walk)
+    // [CAPS] OVER THE INVENTORY OR THE CRAFTING MOVES THINGS (user 2026-10-28: "when pressing caps lock in the UIs,
+    // implement a mechanics where the item selected can be moved to a blank square or swapped with another object"): the
+    // first press lifts the item in the middle, the second puts it down on the place in the middle then -- an empty one,
+    // or swapped with what is there (craftMoveKey). The crouch key, so caps unless rebound; no crouch while a menu is up
+    if (bindHit(e.key, kBindCrouch) && craftOpen_ && !consoleOpen_ && !menuOpen_ && !cinema_) {
+        craftMoveKey();
+        return true;
+    }
     if (bindHit(e.key, kBindCrouch) && bunnies_.ridden() >= 0 && !consoleOpen_ && !menuOpen_ && !cinema_) {
         dismountHorse();
         return true;
@@ -836,6 +844,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // run.bat"): the cottage loads on --build-mode, which only run.bat passes -- see ForestApp::loadBuildHouse.
     // ...AND [B] LEFT UNBOUND since 2026-10-27 (user: "remove the cottage from the b keybind"): with no cottage loaded
     // (loadBuildHouse, V2_BUILD_COTTAGE) the key falls through -- nothing happens and nothing is printed
+    // ...AND THE CABIN ON IT SINCE 2026-10-29 (user: "take cabin.vox in downloads... and put it on the b keybind")
     if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild &&
         houseModel_ >= 0) {
         buildMode_ = !buildMode_;
@@ -1028,12 +1037,9 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             std::fflush(stdout);
             return true;
         }
-        // THE ASSET EDITOR'S DECK: THE WHEEL STEPS THROUGH ITS TREES (user 2026-10-26: "let me scroll the wheel to select a
-        // different one on the platform") -- see stepDeckTree
-        if (world_.staged() && !consoleOpen_ && !menuOpen_) {
-            if (e.wheelDelta.y != 0.0f) stepDeckTree(e.wheelDelta.y > 0.0f ? 1 : -1);
-            return true;
-        }
+        // THE ASSET EDITOR'S DECK: THE WHEEL DOES NOTHING (user 2026-10-29: "remove the scroll wheel from the asset
+        // editor"; it stepped the trees from 10-26) -- [,] [.] step them, and the hand stays bare (see deckHandWas_)
+        if (world_.staged() && !consoleOpen_ && !menuOpen_) return true;
         // [B] BUILD MODE: THE WHEEL RAISES AND LOWERS THE HOUSE (user
         // 2026-10-04: "when Im in build mode, when Im using the scroll
         // wheel, I want to have the vox model go up and down the y axis
@@ -1075,10 +1081,14 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // ...BUT WITH THE CRAFTING MENU UP, SHIFT + THE WHEEL GOES BETWEEN ITS ROWS (user 2026-10-25: "shift + scroll to
         // scroll to the top section of the crafting menu. as well as the future bottom section") -- up the wheel, up a
         // row; flying or not (the flight speed waits for the menu to close)
+        // ...AND A SHIFTED WHEEL MAY COME SIDEWAYS (user 2026-10-28: "shift + scroll doesnt work anymore in the menus"):
+        // Windows and a mouse's own software turn Shift + the wheel into a horizontal scroll -- wheelDelta.x, y zero --
+        // which this read as no notch (and the bare branch below as a step LEFT). The menus take either axis.
+        const float menuNotch = e.wheelDelta.y != 0.0f ? e.wheelDelta.y : e.wheelDelta.x;
         if (craftOpen_ && shiftHeld && !consoleOpen_ && !menuOpen_ && !cinema_) {
             // ...ROUND AND ROUND (user 2026-10-25: "let the player endlessly scroll up/down and recycle the rows in the e
             // menu"): past the top row the bottom one, as the 3 x 3 grid draws them (it stopped at the ends)
-            if (e.wheelDelta.y != 0.0f) cycleCraftRow(e.wheelDelta.y > 0.0f ? 1 : -1, true);
+            if (menuNotch != 0.0f) cycleCraftRow(menuNotch > 0.0f ? 1 : -1, true);
             return true;
         }
         if (player_.fly && (cinema_ || (shiftHeld && !menuOpen_))) {
@@ -1089,7 +1099,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         }
         // THE CRAFTING SHOWCASE: the wheel steps through what can be made -- see cycleCraftItem
         if (craftOpen_) {
-            cycleCraftItem(e.wheelDelta.y > 0.0f ? 1 : -1);
+            if (menuNotch != 0.0f) cycleCraftItem(menuNotch > 0.0f ? 1 : -1);
             return true;
         }
         // ...AND IN F5 THE BARE WHEEL IS THE CAMERA'S DISTANCE (user 2026-10-25: "let me zoom out with the scroll wheel in

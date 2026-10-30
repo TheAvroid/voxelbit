@@ -24,6 +24,7 @@ Texture2DArray<uint> gClipH;
 // a cave lies under keeps its own top, and [lo, hi) voxels above the datum inside it are AIR (lo | hi << 16; 0 none) --
 // the cave's own model is the rock round that air. Over gClip12's box of level 0's columns.
 Texture2D<uint> gCaveVoid;
+Texture2D<uint> gTreeFilled;   // THE FAR FOREST'S HAND-OFF: 1 where a region's tree models are in (gClip16 -- gTexCanopyUp)
 // V2_GROUND_STATS=1 (gClip3.y): rays, steps and levels walked, by kind -- camera,
 // bounce, sun -- 3 uints each, read back once a second (Tracer::groundStats)
 RWByteAddressBuffer gGroundStats;
@@ -50,6 +51,8 @@ cbuffer gClipCB
                             // asks the ground MESH (V2_CAM_SOFT_M; a 10 cm column is a third of a pixel at ~250 m);
                             // w: the SKY's shadow rays' column reach (m, V2_GROUND_SKYSOFT; 0 = the mesh only)
     float4 gClip6;          // x: the deepest vertex that samples the sky as a light (V2_SKY_NEE_DEPTH; 99 = all)
+                            // y: --granite's dirt; z: the cliff faces' rock (the .vbplace's rock: 0 granite, 1 red beds, 2 rhyolite,
+                            // 3 the Grand Canyon's strata); w: the ground's datum, m ASL (asl = y - gClip0.x + w)
     float4 gPhoto[8];       // THE PHOTOGRAPH'S 8 COLOURS (linear; w 1 when there are) -- texel bits 29..31
     float4 gClip7;          // THE DATA'S RECTANGLE, local metres (x0, z0, x1, z1; x1 <= x0: none) -- see aerialTerms
     float4 gClip8;          // THE SWAYING GRASS'S DISC (TreeStream's grass): xy its centre (local m), z its radius
@@ -66,6 +69,8 @@ cbuffer gClipCB
                             // m), w the share of the sky's samples sent through it from the cave's air (0: none)
     float4 gClip14;         // ...xyz its half width (a vector across the way in)
     float4 gClip15;         // ...xyz its half height
+    float4 gClip16;         // THE FAR FOREST'S HAND-OFF (gTreeFilled, TreeStream::filledMap): xy its corner region (world,
+                            // 256 m), z its side (0: none -- by distance, as before), w the radius every drawn region is in to
 };
 
 static const int kClipN = 2048;
@@ -373,7 +378,8 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         bool canopyBlk = false, canopyRim = false;
         if (cls != 0u)
         {
-            const float R = gClip4.x > 0.0f ? gClip4.x + gClip4.w : 0.0f;
+            float R = gClip4.x > 0.0f ? gClip4.x + gClip4.w : 0.0f;
+            if (gClip16.z > 0.0f && R > 0.0f) R = min(R, gClip16.w);   // (only as far as every region's models are in)
             const float2 bm = (b0 + 0.5f * s - off) * L.y + float2(L.x, L.z) - gClip4.yz;
             const float dist = length(bm), halfD = 0.7072f * s * L.y;   // the block's middle from the eye; its half-diagonal
             // (a region is drawn when its middle is within R, so every point within R - 181 m is in a drawn one)
@@ -609,8 +615,39 @@ uint gTexCanopyUp(uint v, float2 pl)
     const float R = gClip4.x > 0.0f ? gClip4.x + gClip4.w : 0.0f;
     if (R > 0.0f)
     {
-        const float2 mid = (floor((pl + gClip10.xy) / 256.0f) + 0.5f) * 256.0f - gClip10.xy - gClip4.yz;
-        if (dot(mid, mid) <= R * R) return 0u;
+        const float2 wr = floor((pl + gClip10.xy) / 256.0f);   // the world region
+        const float2 mid = (wr + 0.5f) * 256.0f - gClip10.xy - gClip4.yz;
+        // ...NOT WHERE THE REGION'S TREE MODELS ARE IN (user 2026-10-30: "sometimes it loads and then unloads itself and
+        // then loads again"): by the hand-off map, not by distance -- a region inside the radius whose trees are not filled
+        // yet keeps its columns until they are
+        if (gClip16.z > 0.0f)
+        {
+            const int2 q = int2(wr - gClip16.xy);
+            if (all(q >= 0) && all(q < int2(int(gClip16.z))) && gTreeFilled.Load(int3(q, 0)) != 0u) return 0u;
+        }
+        else if (dot(mid, mid) <= R * R) return 0u;
+        // ...AND NO FARTHER THAN gClip10.w TIMES THAT (user 2026-10-30: "double the tree render distance again. but
+        // create LODs for the trees": the far forest IS the trees' far level of detail -- a column a crown, from the
+        // lidar's own crowns -- out to twice the models' radius; 0 = to the horizon, as it was)
+        // ...ITS OUTER EDGE FADED IN, NOT A LINE (user 2026-10-30: "the most outter ring still loads in instantly. it needs
+        // to load in smoothly like everything else"): it was cut by REGION (whole 256 m squares came in a frame); now by
+        // the COLUMN's own distance, and over the last kCanopyFadeM each column stands only once its hash is under how
+        // far in it is -- the far forest comes in a crown at a time as you near it, the way the trees do
+        if (gClip10.w > 0.0f)
+        {
+            const float kCanopyFadeM = 600.0f;
+            const float far = R * gClip10.w, d = length(pl - gClip4.yz);
+            if (d > far) return 0u;
+            const float f = saturate((far - d) / kCanopyFadeM);
+            if (f < 1.0f)
+            {
+                const int2 wc = int2(floor((pl + gClip10.xy) / 1.6f));   // (a crown's column, world -- holds on re-base)
+                uint h = uint(wc.x) * 374761393u + uint(wc.y) * 668265263u + 0x9E37u;
+                h = (h ^ (h >> 13)) * 1274126177u;
+                h ^= h >> 16;
+                if (float(h & 1023u) * (1.0f / 1023.0f) > f) return 0u;
+            }
+        }
     }
     return ((v >> 22) & 63u) * 10u;
 }
@@ -843,6 +880,26 @@ static const float3 kDesertPhoto[8] = {
 // MOSS (2026-10-10, v1.6's floor moss under the firs): the wood's grass ramp, a shade a
 // voxel (groundShade on kGrass0), and no blades on it
 static const uint kGroundMoss = 5u;
+
+// THE GRAND CANYON, ORANGE TO MAROON (the .vbplace's rock 'strata', gClip6.z 3 -- user 2026-10-30: "the color of the
+// grand canyon isnt correct" + a sunset photograph from the rim -> the beds by height, Kaibab..Vishnu, came out pale and
+// patchy -> "colors still dont look good. make an orange gradient on the terrain. it goes from orange to a darker orange
+// almost a maroon color towards the top of the highest points of the terrain"): ONE gradient by height above the sea --
+// orange at the river (~750 m), a darker burnt orange through the middle walls, near maroon on the rim and the temples'
+// tops (~2300 m, Brahma Temple 2303 m). (The 2021 NAIP is no help here: a late-October flight, its walls pale grey-tan and
+// whole slopes in blue-black shadow.) Linear albedo.
+float canyonAsl(float3 p) { return p.y - gClip0.x + gClip6.w; }
+float3 canyonStrata(float3 p, float along, float vj)
+{
+    const float t = saturate((canyonAsl(p) - 750.0f) / (2300.0f - 750.0f));
+    const float3 orange = float3(0.560f, 0.170f, 0.035f), burnt = float3(0.380f, 0.085f, 0.020f),
+                 maroon = float3(0.170f, 0.030f, 0.018f);
+    float3 c = t < 0.5f ? lerp(orange, burnt, t * 2.0f) : lerp(burnt, maroon, (t - 0.5f) * 2.0f);
+    // (not one flat sheet: level bands a shade apart a metre or two thick, as a canyon wall's beds, and a voxel a touch
+    //  lighter or darker than the next)
+    c *= (0.9f + 0.2f * wNoise2(float2(along / 50.0f, canyonAsl(p) / 2.2f))) * (0.93f + 0.14f * vj);
+    return c;
+}
 
 // A ground hit, shaded the way the meshed ground was: the family through
 // groundShade (one shade per voxel), the place's material table.
@@ -1147,6 +1204,89 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             L.roughness = 0.9f;
             L.translucency = 0.15f;
         }
+    }
+    // THE CLIFF FACE IS ROCK (user 2026-10-29, Yosemite: "can you make cliff faces voxel bodies?" -> step 1, "go ahead"):
+    // a column's SIDE more than 1.2 m under its own top is a cliff's face, and it wore its top's photograph colour all the
+    // way down -- one colour smeared tens of metres down every wall in vertical bands. Now the face is the Sierra's granite:
+    // pale and grey by ~6 m patches, dark water / lichen streaks running down it (long vertical noise), vertical cracks and
+    // the exfoliation sheets' joints across it, a warm iron stain now and then, a touch lighter or darker a voxel. Its own
+    // coordinate along the face (x on a z-facing side, z on an x-facing one) and its height. Small steps (a natural slope's
+    // 10-40 cm risers) keep their colours; not a dug wall (the subsoil above), the desert's volcanic rock, a canopy's side,
+    // snow or a lake
+    if (abs(n.y) < 0.5f && !canopyCol && !gTexWet(hv0) && !gTexSnow(hv0) && !gTexNoSnow(hv0) && !gTexDug(hv0) && !flowerHead &&
+        ((hv0 >> 25) & 1u) == 0u)
+    {
+        const float colTop = gClip0.x + float(hv0 & 0xFFFFu) * gClipLevel[0].y;
+        const float depth = colTop - pv.y;
+        // (...and three times the level's column wide: a far level's columns are metres across, and a plain 45-degree
+        //  hillside's risers there stand well over 1.2 m -- only a face steeper than ~72 degrees is a cliff at any range;
+        //  the first test, on Trinity Dam's grassed fill, would have painted every far hillside granite)
+        if (depth > max(1.2f, 3.0f * gClipLevel[lvl].y))
+        {
+            const float along = abs(n.x) > 0.5f ? pv.z : pv.x;
+            const int3 vc = int3(floor(pv / gClipLevel[0].y));
+            const float vj = frac(sin(dot(float3(vc), float3(29.71f, 83.17f, 11.93f))) * 43758.5453f);
+            const int rockKind = int(gClip6.z + 0.5f);
+            const bool redBeds = rockKind == 1, rhyolite = rockKind == 2;
+            float3 rock;
+            if (rhyolite)
+            {   // YELLOWSTONE'S CANYON RHYOLITE (user 2026-10-29, the Grand Canyon of the Yellowstone): the hot springs
+                // rotted the lava to soft clay in blotches, not beds -- pale cream and yellow ochre by ~15 m patches,
+                // orange and salmon-pink washes where the iron came through, a whiter streak of the unaltered rock
+                const float patch = wNoise2(float2(along, pv.y) / 15.0f);
+                rock = lerp(float3(0.42f, 0.30f, 0.12f), float3(0.55f, 0.47f, 0.30f), patch) * (0.92f + 0.16f * vj);
+                const float iron = wNoise2(float2(along, pv.y * 0.7f) / 25.0f + 5.7f);
+                rock = lerp(rock, float3(0.46f, 0.19f, 0.09f), 0.75f * saturate((iron - 0.68f) * 4.0f));
+                const float pale = wNoise2(float2(along / 8.0f, pv.y / 30.0f) + 1.9f);
+                rock = lerp(rock, float3(0.60f, 0.57f, 0.50f), 0.6f * saturate((pale - 0.8f) * 6.0f));
+            }
+            else if (redBeds)
+            {   // THE MAROON FORMATION (user 2026-10-29, the Maroon Bells: "the cliff faces are red mudstone, not granite"):
+                // maroon mudstone and siltstone laid in beds a metre or two thick -- the colour runs in level bands, each
+                // bed a shade of its own wavering slowly along the face; a pale grey-tan sandstone bed now and then
+                // (MUTED, user 2026-10-29 "that intial view is so important": the noon photograph from Maroon Lake reads
+                //  mauve-grey with a maroon cast, not brick -- the saturated red it had would glow on the postcard)
+                const float bed = wNoise2(float2(along / 40.0f, pv.y / 1.8f));
+                rock = lerp(float3(0.12f, 0.06f, 0.055f), float3(0.24f, 0.14f, 0.12f), bed) * (0.92f + 0.16f * vj);
+                const float sand = wNoise2(float2(along / 60.0f, pv.y / 4.5f) + 3.1f);
+                rock = lerp(rock, float3(0.28f, 0.24f, 0.19f), 0.7f * saturate((sand - 0.8f) * 6.0f));
+            }
+            else
+            {
+                const float patch = wNoise2(float2(along, pv.y) / 6.0f);
+                rock = lerp(float3(0.22f, 0.215f, 0.20f), float3(0.31f, 0.30f, 0.285f), patch) * (0.92f + 0.16f * vj);
+            }
+            // the streaks: tall thin dark runs down the face (where water and lichen run off the rim)
+            const float streak = wNoise2(float2(along / 1.3f, pv.y / 16.0f));
+            rock *= lerp(1.0f, rhyolite ? 0.7f : 0.42f, saturate((streak - 0.62f) * 4.0f));   // (the soft rhyolite's fainter)
+            // a warm iron stain now and then (granite's only: the red beds and the rhyolite are all iron)
+            const float stain = wNoise2(float2(along, pv.y) / 11.0f + 7.3f);
+            if (rockKind == 0) rock = lerp(rock, float3(0.30f, 0.22f, 0.15f), 0.6f * saturate((stain - 0.78f) * 6.0f));
+            // vertical cracks and the sheets' joints (wavering a little), a voxel or two wide -- the red beds' joints
+            // sparser, their bedding planes closer and straighter; the rhyolite's few, the clay crumbles instead
+            const float vcr = frac(along / (redBeds ? 9.0f : rhyolite ? 14.0f : 5.3f) + 0.25f * wNoise2(float2(pv.y / 9.0f, along / 30.0f)));
+            const float hcr = frac(pv.y / (redBeds ? 1.6f : rhyolite ? 11.0f : 3.7f) +
+                                   (redBeds ? 0.08f : 0.35f) * wNoise2(float2(along / 7.0f, pv.y / 40.0f)));
+            if (vcr < 0.022f || hcr < (redBeds ? 0.03f : 0.018f)) rock *= rhyolite ? 0.7f : 0.5f;
+            // (its top metre blends from the column's own surface: the rim keeps its grass or litter lip)
+            L.albedo = lerp(L.albedo, rock, saturate((depth - 1.2f) / 0.8f));
+            L.roughness = 0.85f;
+            L.translucency = 0.0f;
+        }
+    }
+    // THE GRAND CANYON'S ORANGE OVER ALL ITS GROUND (rock 'strata' -- canyonStrata, above; user 2026-10-30: "make an
+    // orange gradient on the terrain"): every wall, step and top, the rim's too -- all but the blades standing on it (and a
+    // lake, snow, a dug hole, tilled earth, a far forest's canopy, which keep theirs)
+    if (int(gClip6.z + 0.5f) == 3 && !canopyCol && !gTexWet(hv0) && !gTexSnow(hv0) && !gTexDug(hv0) && !flowerHead &&
+        !h.blade && ((hv0 >> 25) & 1u) == 0u)
+    {
+        const bool face = abs(n.y) < 0.5f;
+        const float along = face ? (abs(n.x) > 0.5f ? pv.z : pv.x) : pv.x + 0.6f * pv.z;
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vj = frac(sin(dot(float3(vc), float3(29.71f, 83.17f, 11.93f))) * 43758.5453f);
+        L.albedo = canyonStrata(pv, along, vj);
+        L.roughness = 0.85f;
+        L.translucency = 0.0f;
     }
     // TURNED EARTH (ClipGround::till, user 2026-10-15: the hoe "should be tilling dirt like it was in the past"): bit 25
     // of a dry column -- v1's tilled brown (mat::TILLED, linear 0.30 0.17 0.07), a shade a voxel and darker in every

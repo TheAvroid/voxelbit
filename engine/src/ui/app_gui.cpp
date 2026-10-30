@@ -2639,6 +2639,7 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
     static double shownAt = -1.0, unlockedAt = -1.0;
     const double now = nowSeconds();
     if (!bootShown_) return false;
+    v2::onlineTick();   // (the world is up: a player online on the website -- see onlineTick)
     if (!u.blocking()) {
         // PAID, WHILE IT WAS UP: the pointer goes back into the game and a thank-you fades over ~3 s
         if (shownAt >= 0.0 && unlockedAt < 0.0) {

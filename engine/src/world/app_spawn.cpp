@@ -9,6 +9,8 @@
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
 #include <filesystem>   // the saves' swap
+#include <fstream>
+#include "world/mapstream.h"
 
 namespace v2 {
 
@@ -213,6 +215,48 @@ bool ForestApp::pickForestSpawn() {
     if (!dt) return false;
     std::string tp = opt_.clipDem;
     if (tp.size() > 6 && tp.compare(tp.size() - 6, 6, ".vbdem") == 0) tp.replace(tp.size() - 6, 6, ".vbtrees");
+    // ...A STREAMED MAP HAS NO WHOLE .vbtrees (user 2026-10-29: "the teleport icon from the esc menu doesnt work" -- on
+    // Trinity Lake the compass found no file and did nothing): its 5 km squares are the same VBTREE1 files, so a few
+    // of them, picked at random by their trees (mapserve's .idx), each fetched if the cache has not got it yet
+    std::vector<std::string> files;
+    std::error_code fec;
+    if (std::filesystem::exists(tp, fec)) {
+        files.push_back(tp);
+    } else {
+        std::ifstream idx(tp + ".idx");
+        std::string magic, word;
+        int sectM = 0, densest = 0, i = 0, j = 0, cnt = 0;
+        std::vector<std::pair<std::string, int>> squares;
+        int64_t all = 0;
+        if (idx && std::getline(idx, magic) && magic == "VBSECT1" && (idx >> word >> sectM >> word >> densest))
+            while (idx >> i >> j >> cnt)
+                if (cnt > 0) squares.push_back({tp + ".sec/" + std::to_string(i) + "_" + std::to_string(j) + ".vbtrees", cnt}), all += cnt;
+        uint64_t pick = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) * 0x9E3779B97F4A7C15ull;
+        for (int k = 0; k < 4 && all > 0; ++k) {
+            pick = pick * 6364136223846793005ull + 1442695040888963407ull;
+            int64_t at = int64_t((pick >> 17) % uint64_t(all));
+            for (const auto &q : squares)
+                if ((at -= q.second) < 0) {
+                    files.push_back(q.first);
+                    break;
+                }
+        }
+    }
+    for (const std::string &path : files) {
+        std::string e;
+        if (path != tp && !mapstream::onDemand(path, &e)) {
+            std::printf("  spawn    the wood's square %s -- %s\n", path.c_str(), e.c_str());
+            continue;
+        }
+        if (pickForestSpawnIn(path)) return true;
+    }
+    std::printf("  spawn    no spot in the wood round the lake -- the usual spawn\n");
+    return false;
+}
+
+// ...ONE FILE OF TREES' RECORDS (the whole map's, or one of a streamed map's squares)
+bool ForestApp::pickForestSpawnIn(const std::string &tp) {
+    auto *dt = clip_.demTilesForMesh();
     FILE *f = std::fopen(tp.c_str(), "rb");
     if (!f) return false;
     char magic[8] = {};
@@ -289,7 +333,6 @@ bool ForestApp::pickForestSpawn() {
         found = true;
     }
     std::fclose(f);
-    if (!found) std::printf("  spawn    no spot in the wood round the lake -- the usual spawn\n");
     return found;
 }
 
@@ -307,10 +350,15 @@ bool ForestApp::pickForestSpawn() {
 // ...THEN HOME 2 (user 2026-10-20: "make the player spawn default at home 2"): kHome2WorldX, facing south; a respawn
 // rolls round it. /home itself still goes to home 1.
 // ...A PLACE'S OWN HOME (world/place.h: the Elk Mountains' is by Maroon Lake, facing the Bells) when it has one.
+// ...AND A HOME YOU SET (/sethome, user 2026-10-30) over both: exactly there, every time
 bool ForestApp::pickFirstSpawn(bool exact) {
-    const double kFirstSpawnX = place().home ? place().homeX : kHome2WorldX;
-    const double kFirstSpawnZ = place().home ? place().homeZ : kHome2WorldZ, kFirstSpawnR = 250.0;
-    const float kFirstSpawnYaw = place().home ? place().homeYaw : kHome2Yaw;
+    const SetHome mine = setHome();
+    if (mine.on) exact = true;
+    // (...AT ITS HEIGHT, a launch's: a home set up in a cabin is stood on its floor -- houseResume reads resumeY_)
+    if (mine.on && mine.hasY) resumeY_ = mine.y, resumeHasY_ = true, resumeFly_ = false;   // (read at launch only)
+    const double kFirstSpawnX = mine.on ? mine.x : place().home ? place().homeX : kHome2WorldX;
+    const double kFirstSpawnZ = mine.on ? mine.z : place().home ? place().homeZ : kHome2WorldZ, kFirstSpawnR = 250.0;
+    const float kFirstSpawnYaw = mine.on ? mine.yaw : place().home ? place().homeYaw : kHome2Yaw;
     if (!clip_.ok) return false;
     auto *dt = clip_.demTilesForMesh();
     if (!dt) return false;
@@ -342,9 +390,64 @@ bool ForestApp::pickFirstSpawn(bool exact) {
     opt_.camZ = float(wz - clip_.originZ);
     opt_.yaw = kFirstSpawnYaw;
     opt_.pitch = 0.0f;
-    std::printf("  spawn    near %s's home: %.0f, %.0f (%.0f m from it) facing %.0f\n", place().name.c_str(), wx, wz,
-                std::hypot(wx - kFirstSpawnX, wz - kFirstSpawnZ), double(kFirstSpawnYaw));
+    std::printf("  spawn    near %s's %shome: %.0f, %.0f (%.0f m from it) facing %.0f\n", place().name.c_str(),
+                mine.on ? "SET " : "", wx, wz, std::hypot(wx - kFirstSpawnX, wz - kFirstSpawnZ), double(kFirstSpawnYaw));
     return true;
+}
+
+// /sethome's file: one line a map -- "<place> <world x> <world z> <yaw>" -- the other maps' lines kept
+static std::string setHomeFile() {
+    if (v2::gLicenseNewCustomer) return std::string();
+    const char *base = std::getenv("LOCALAPPDATA");
+    return base && *base ? std::string(base) + "\\voxelbit-home-dev.txt" : std::string();
+}
+
+ForestApp::SetHome ForestApp::setHome() const {
+    SetHome h;
+    if (opt_.playerBuild) return h;   // (the players' build has no /sethome, and reads none)
+    const std::string path = setHomeFile();
+    FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
+    if (!f) return h;
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+        char name[128];
+        double x = 0.0, z = 0.0;
+        float yaw = 0.0f, y = 0.0f;
+        const int got = std::sscanf(line, "%127s %lf %lf %f %f", name, &x, &z, &yaw, &y);   // (the feet's y since 10-30)
+        if (got >= 4 && place().name == name) h.on = true, h.x = x, h.z = z, h.yaw = yaw, h.hasY = got >= 5, h.y = y;
+    }
+    std::fclose(f);
+    return h;
+}
+
+std::string ForestApp::saveSetHome() {
+    if (opt_.playerBuild) return "unknown command: sethome";
+    if (!clip_.ok || world_.staged() || world_.levelOn()) return "sethome: only out in the world";
+    const std::string path = setHomeFile();
+    if (path.empty()) return "sethome: no LOCALAPPDATA to save it in";
+    const double wx = double(player_.pos.x) + clip_.originX, wz = double(player_.pos.z) + clip_.originZ;
+    std::string keep;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {   // every other map's line
+        char line[256];
+        while (std::fgets(line, sizeof line, f)) {
+            char name[128] = {};
+            if (std::sscanf(line, "%127s", name) == 1 && place().name != name) keep += line;
+        }
+        std::fclose(f);
+    }
+    char mine[192];
+    std::snprintf(mine, sizeof mine, "%s %.2f %.2f %.1f %.2f\n", place().name.c_str(), wx, wz, double(yaw_),
+                  double(player_.pos.y));   // (the feet's height too: a home up in a cabin -- houseResume)
+    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        std::fputs((keep + mine).c_str(), f);
+        std::fclose(f);
+    } else {
+        return "sethome: could not write " + path;
+    }
+    char reply[160];
+    std::snprintf(reply, sizeof reply, "home set: %.0f %.0f %.0f facing %.0f -- your spawn on %s from now on",
+                  double(player_.pos.x), double(player_.pos.y), double(player_.pos.z), double(yaw_), place().name.c_str());
+    return reply;
 }
 
 // (see the note over freshEachLaunch in app_spawn.inl)
@@ -371,26 +474,40 @@ bool ForestApp::resumeLastPos() {
     if (path.empty() || !clip_.ok) return false;
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
-    char name[260] = {};
-    double wx = 0.0, wz = 0.0;
-    float yaw = 0.0f, pitch = 0.0f, y = 0.0f;
-    int fly = 0;
-    const int got = std::fscanf(f, "%259s %lf %lf %f %f %f %d", name, &wx, &wz, &yaw, &pitch, &y, &fly);
-    // ...and the tool in hand, the rest of the line (a name can hold spaces; an older file has none)
-    char tool[128] = {};
-    if (got >= 7 && std::fgets(tool, sizeof tool, f)) {
-        std::string t(tool);
-        while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) t.pop_back();
-        while (!t.empty() && t.front() == ' ') t.erase(t.begin());
-        resumeTool_ = t;
-    }
-    std::fclose(f);
+    // A LINE A MAP (user 2026-10-30: "keep the positions across .bat files seperate" -- run.bat's Tahoe and canyon.bat's
+    // Grand Canyon were one line, and whichever ran last took it): this map's own line; else, a Tahoe map with none yet,
+    // another Tahoe's (below)
     // THE SAME WORLD, WHATEVER ITS FILE (user 2026-10-27: "if they autoupdate the game then it should also remember the
     // items in hand, as well as the location"): every Tahoe map shares the world's frame -- tahoe40, 60, 70, 80 put
     // world 0 and every saved coordinate in the one place -- so an update that ships a bigger Tahoe keeps the spot
     const auto tahoe = [](const std::string &m) { return m.rfind("tahoe", 0) == 0; };
     const std::string now = mapName(opt_.clipDem);
-    if (got < 5 || (now != name && !(tahoe(now) && tahoe(name)))) return false;
+    char name[260] = {};
+    double wx = 0.0, wz = 0.0;
+    float yaw = 0.0f, pitch = 0.0f, y = 0.0f;
+    int fly = 0, got = 0, pickedRank = 0;
+    char line[512];
+    while (std::fgets(line, sizeof line, f)) {
+        char n[260] = {};
+        double lx = 0.0, lz = 0.0;
+        float lyaw = 0.0f, lpitch = 0.0f, ly = 0.0f;
+        int lfly = 0, used = 0;
+        const int g = std::sscanf(line, "%259s %lf %lf %f %f %f %d%n", n, &lx, &lz, &lyaw, &lpitch, &ly, &lfly, &used);
+        if (g < 5) continue;
+        const int rank = now == n ? 2 : tahoe(now) && tahoe(n) ? 1 : 0;   // (its own line over a sibling Tahoe's)
+        if (rank <= pickedRank) continue;
+        pickedRank = rank;
+        std::snprintf(name, sizeof name, "%s", n);
+        wx = lx, wz = lz, yaw = lyaw, pitch = lpitch, y = ly, fly = lfly, got = g;
+        // ...and the tool in hand, the rest of the line (a name can hold spaces; an older line has none)
+        std::string t = g >= 7 && used > 0 ? std::string(line + used) : std::string();
+        while (!t.empty() && (t.back() == '\n' || t.back() == '\r' || t.back() == ' ')) t.pop_back();
+        while (!t.empty() && t.front() == ' ') t.erase(t.begin());
+        resumeTool_ = t;
+    }
+    std::fclose(f);
+    if (pickedRank == 0) return false;
+    resumedHere_ = pickedRank == 2;   // (a sibling Tahoe's line is not this map's own)
     opt_.camX = float(wx - clip_.originX);
     opt_.camZ = float(wz - clip_.originZ);
     opt_.yaw = yaw, opt_.pitch = pitch;
@@ -414,12 +531,25 @@ void ForestApp::saveLastPos() {
     if (path.empty()) return;
     // the tool in hand, by name, last (saveInventory's rule: the E menu's pencil is the menu's, not yours)
     int sel = held_.ready() ? held_.selected() : -1;
-    if (sel == featherTool_) sel = craftPrevTool_;
+    if (menuHandTool(sel)) sel = craftPrevTool_;
     const char *tool = sel >= 0 && sel < held_.count() && held_.tool(sel).name ? held_.tool(sel).name : "";
+    // (A LINE A MAP since 2026-10-30 -- see resumeLastPos: every other map's line kept as it was)
+    const std::string me = mapName(opt_.clipDem);
+    std::string keep;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {
+        char line[512];
+        while (std::fgets(line, sizeof line, f)) {
+            char n[260] = {};
+            if (std::sscanf(line, "%259s", n) == 1 && me != n) keep += line;
+        }
+        std::fclose(f);
+    }
+    char mine[512];
+    std::snprintf(mine, sizeof mine, "%s %.2f %.2f %.2f %.2f %.2f %d %s\n", me.c_str(), double(player_.pos.x) + clip_.originX,
+                  double(player_.pos.z) + clip_.originZ, double(yaw_), double(pitch_), double(player_.pos.y),
+                  player_.fly ? 1 : 0, tool);
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
-        std::fprintf(f, "%s %.2f %.2f %.2f %.2f %.2f %d %s\n", mapName(opt_.clipDem).c_str(), double(player_.pos.x) + clip_.originX,
-                     double(player_.pos.z) + clip_.originZ, double(yaw_), double(pitch_), double(player_.pos.y),
-                     player_.fly ? 1 : 0, tool);
+        std::fputs((keep + mine).c_str(), f);
         std::fclose(f);
     }
 }
@@ -427,7 +557,7 @@ void ForestApp::saveLastPos() {
 void ForestApp::resumeHeldTool() {
     if (resumeTool_.empty() || !held_.ready()) return;
     for (int i = 0; i < held_.count(); ++i) {
-        if (i == featherTool_ || !held_.tool(i).name || resumeTool_ != held_.tool(i).name) continue;
+        if (menuHandTool(i) || !held_.tool(i).name || resumeTool_ != held_.tool(i).name) continue;
         if (!held_.tool(i).carried) held_.give(i);   // (a fresh kit may not carry it: handed back, as --tool does)
         held_.select(i);
         std::printf("  kit      in hand as you left it: %s\n", resumeTool_.c_str());
@@ -574,11 +704,11 @@ void ForestApp::saveInventory() {
     if (!held_.ready() || opt_.background || !opt_.shotPath.empty() || freshEachLaunch()) return;
     std::string t = "voxelbit-inventory 1\n";
     int sel = held_.selected();
-    if (sel == featherTool_) sel = craftPrevTool_;   // (the E menu's pencil is the menu's, not yours)
+    if (menuHandTool(sel)) sel = craftPrevTool_;   // (the E menu's pencil is the menu's, not yours)
     if (sel >= 0 && sel < held_.count() && held_.tool(sel).name) t += std::string("sel ") + held_.tool(sel).name + "\n";
     const auto kit = held_.snapshotKit();
     for (int i = 0; i < held_.count() && i < int(kit.size()); ++i) {
-        if (i == featherTool_ || !held_.tool(i).name) continue;
+        if (menuHandTool(i) || !held_.tool(i).name) continue;
         t += "t " + std::to_string(kit[size_t(i)].first ? 1 : 0) + " " + std::to_string(kit[size_t(i)].second) + " " +
              held_.tool(i).name + "\n";
     }
@@ -609,7 +739,7 @@ void ForestApp::loadInventory() {
         if (ln.rfind("t ", 0) != 0 || std::sscanf(ln.c_str(), "t %d %d %n", &carried, &stack, &used0) < 2 || used0 <= 0) continue;
         const std::string name = ln.substr(size_t(used0));
         for (int i = 0; i < held_.count() && i < int(kit.size()); ++i)   // (the first of that name not yet given its line)
-            if (!used[size_t(i)] && i != featherTool_ && held_.tool(i).name && name == held_.tool(i).name) {
+            if (!used[size_t(i)] && !menuHandTool(i) && held_.tool(i).name && name == held_.tool(i).name) {
                 kit[size_t(i)] = {carried != 0, stack};
                 used[size_t(i)] = true;
                 ++got;

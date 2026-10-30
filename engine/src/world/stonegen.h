@@ -56,6 +56,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
@@ -175,11 +176,16 @@ constexpr uint8_t SG_MOSS = 15;      // moss, green
 constexpr uint8_t SG_MOSS2 = 16;     // moss, dark
 constexpr uint8_t SG_DUSK = 17;      // damp soil line
 constexpr uint8_t SG_LITTER = 18;    // needle and leaf litter lying on a top
-constexpr int SG_COUNT = 18;
+// ...GLACIER-POLISHED GRANITE (user 2026-10-29, the Sierra's pale smooth slabs and erratics: "our current rocks do not
+// look like that"): the lidar boulders' own stones (sgFromLidar) -- near white, and its sheen a shade warmer
+constexpr uint8_t SG_POLISH = 19;    // polished granite, pale
+constexpr uint8_t SG_POLISH2 = 20;   // polished granite, its warm sheen
+constexpr int SG_COUNT = 20;
 constexpr uint8_t kSgPal[SG_COUNT][3] = {
     {206, 188, 168}, {184, 164, 146}, {156, 138, 122}, {184, 184, 176}, {150, 150, 143}, {116, 116, 110},
     {68, 64, 62},    {82, 84, 76},    {146, 156, 126}, {204, 208, 188}, {176, 172, 92},  {186, 122, 80},
-    {48, 44, 40},    {122, 150, 62},  {92, 112, 56},   {62, 78, 44},    {104, 90, 74},   {140, 92, 52}};
+    {48, 44, 40},    {122, 150, 62},  {92, 112, 56},   {62, 78, 44},    {104, 90, 74},   {140, 92, 52},
+    {200, 198, 190}, {190, 186, 176}};
 
 // -- hashing and noise ---------------------------------------------------------
 inline uint32_t sgHash32(uint32_t x) {
@@ -856,6 +862,190 @@ struct Boulder {
     int ground = 0;                     // model z of the ground line
     bool alongY = false;                // its long side runs along the .vox's y (the world's z)
 };
+// -- THE LIDAR'S OWN STONES (user 2026-10-29: "implement all 3 bullet points for the rocks" -- each boulder from its own
+//    lidar shape, the rocks at 0.25 m, glacier-polished granite): tools/rock2boulders --shapes picks a few hundred of the
+//    map's real boulders across its spread of sizes and writes each one's top over the ground (<name>.vbbshapes, its
+//    cells along its long axis). A stone is grown from one: the top a Gaussian-weighted mean of the rock cells round each
+//    10 cm column (sigma ~0.85 cell), the outline where the rock holds 45% of the weight, the rim rounded down to 15% of
+//    its height (a dome from the outline in), buried `sink` voxels as the grown library's are. Aerial lidar never
+//    sees a boulder's underside, so a stone stands on its own footprint -- no stalks. Coloured as the Sierra's
+//    glacier-polished granite: pale and smooth, a little biotite fleck, sparse map lichen, dark water streaks down its
+//    sides, moss only in a shaded foot. The matcher (TreeStream) takes these instead of the grown library by size.
+struct LidarShape {
+    float len = 0, wid = 0, high = 0, cell = 0.25f;   // metres: its footprint's long and short side, its tallest; a cell
+    int gw = 0, gh = 0;                               // cells along its long axis, across it
+    std::vector<uint16_t> cm;                         // gw * gh, cm over the ground (0: not rock)
+};
+inline VoxModel sgFromLidar(const LidarShape &S, uint32_t seed, int *groundOut) {
+    VoxModel m;
+    constexpr float kVox = 0.1f;
+    constexpr int kPad = 2;
+    if (S.gw <= 0 || S.gh <= 0 || S.cm.size() < size_t(S.gw) * size_t(S.gh)) return m;
+    const int X = int(std::ceil(float(S.gw) * S.cell / kVox)) + 2 * kPad, Y = int(std::ceil(float(S.gh) * S.cell / kVox)) + 2 * kPad;
+    const int sink = std::clamp(int(std::lround(S.len / kVox * 0.25f)), 3, 40);
+    auto cmAt = [&](int i, int j) { return (i < 0 || j < 0 || i >= S.gw || j >= S.gh) ? 0.0f : float(S.cm[size_t(j) * S.gw + i]) * 0.01f; };
+    // ...WAY ROUNDER, SOFTER (user 2026-10-29: "make the rocks way more rounder. more softer"): the lidar's heights a
+    // wide soft mean (sigma 1.3 cells), the outline where the rock holds 45% of the weight; then every column's height
+    // a DOME from that outline in -- h = H sqrt(1 - (1 - d/R)^2), d the distance in to the outline, R as far in as the
+    // rock is tall (no vertical side over the ground at all) -- and the top blurred twice more (5 x 5): no ledges, no pits
+    std::vector<float> H(size_t(X) * size_t(Y), -1.0f);
+    // (the mean's width by the stone's size: a few cells' stone under a wide one never holds 45% of the weight)
+    int nCells = 0;
+    for (uint16_t v : S.cm) nCells += v > 0;
+    const float kSig = nCells < 12 ? 0.75f : (nCells < 40 ? 1.0f : 1.3f);
+    for (int y = 0; y < Y; ++y)
+        for (int x = 0; x < X; ++x) {
+            const float px = (float(x - kPad) + 0.5f) * kVox / S.cell - 0.5f, py = (float(y - kPad) + 0.5f) * kVox / S.cell - 0.5f;
+            float ws = 0.0f, wr = 0.0f, hs = 0.0f;
+            for (int j = int(std::floor(py)) - 3; j <= int(std::floor(py)) + 4; ++j)
+                for (int i = int(std::floor(px)) - 3; i <= int(std::floor(px)) + 4; ++i) {
+                    const float d2 = (float(i) - px) * (float(i) - px) + (float(j) - py) * (float(j) - py);
+                    const float w = std::exp(-d2 / (2.0f * kSig * kSig));
+                    const float h = cmAt(i, j);
+                    ws += w;
+                    if (h > 0.0f) wr += w, hs += w * h;
+                }
+            if (ws > 0.0f && wr / ws >= 0.45f && wr > 0.0f) H[size_t(y) * X + x] = hs / wr;
+        }
+    // (each column's distance in to the outline, voxels: a two-pass chamfer)
+    std::vector<float> D(size_t(X) * size_t(Y), 0.0f);
+    for (size_t k = 0; k < D.size(); ++k) D[k] = H[k] < 0.0f ? 0.0f : 1e9f;
+    auto at = [&](int x, int y) -> float & { return D[size_t(y) * X + x]; };
+    for (int y = 0; y < Y; ++y)
+        for (int x = 0; x < X; ++x) {
+            float &d = at(x, y);
+            if (d == 0.0f) continue;
+            if (x == 0 || y == 0) { d = 1.0f; continue; }
+            d = std::min({d, at(x - 1, y) + 1.0f, at(x, y - 1) + 1.0f, at(x - 1, y - 1) + 1.414f, (x + 1 < X ? at(x + 1, y - 1) : 0.0f) + 1.414f});
+        }
+    for (int y = Y - 1; y >= 0; --y)
+        for (int x = X - 1; x >= 0; --x) {
+            float &d = at(x, y);
+            if (d == 0.0f) continue;
+            if (x == X - 1 || y == Y - 1) { d = std::min(d, 1.0f); continue; }
+            d = std::min({d, at(x + 1, y) + 1.0f, at(x, y + 1) + 1.0f, at(x + 1, y + 1) + 1.414f, (x > 0 ? at(x - 1, y + 1) : 0.0f) + 1.414f});
+        }
+    std::vector<float> T(size_t(X) * size_t(Y), 0.0f);
+    for (int y = 0; y < Y; ++y)
+        for (int x = 0; x < X; ++x) {
+            const size_t k = size_t(y) * X + x;
+            if (H[k] < 0.0f) continue;
+            const float hv = H[k] / kVox, R = std::max(2.0f, 1.1f * hv);
+            const float t = std::min(1.0f, D[k] / R);
+            T[k] = hv * std::sqrt(std::max(0.0f, 1.0f - (1.0f - t) * (1.0f - t)));
+        }
+    float peak0 = 0.0f;
+    for (float t : T) peak0 = std::max(peak0, t);
+    for (int pass = 0; pass < 2; ++pass) {   // (the soft top: a 5 x 5 mean over the rock's own columns)
+        std::vector<float> U = T;
+        for (int y = 0; y < Y; ++y)
+            for (int x = 0; x < X; ++x) {
+                const size_t k = size_t(y) * X + x;
+                if (H[k] < 0.0f) continue;
+                float sum = 0.0f;
+                int n = 0;
+                for (int b = -2; b <= 2; ++b)
+                    for (int a = -2; a <= 2; ++a) {
+                        const int xx = x + a, yy = y + b;
+                        if (xx < 0 || yy < 0 || xx >= X || yy >= Y) { ++n; continue; }   // (outside: the ground, 0)
+                        sum += H[size_t(yy) * X + xx] < 0.0f ? 0.0f : T[size_t(yy) * X + xx];
+                        ++n;
+                    }
+                U[k] = std::min(T[k], sum / float(n)) * 0.5f + 0.5f * sum / float(n);
+            }
+        T.swap(U);
+    }
+    // (...as tall as before it: the blur's edge pulled a small stone down to nothing -- its peak is put back)
+    float peak1 = 0.0f;
+    for (float t : T) peak1 = std::max(peak1, t);
+    if (peak1 > 0.0f) for (float &t : T) t *= peak0 / peak1;
+    std::vector<int> topV(size_t(X) * size_t(Y), -1);
+    int maxV = 0;
+    for (size_t k = 0; k < T.size(); ++k) {
+        if (H[k] < 0.0f) continue;
+        const int v = std::max(1, int(std::lround(T[k])));
+        topV[k] = v;
+        maxV = std::max(maxV, v);
+    }
+    if (maxV <= 0) return m;
+    m.sx = X, m.sy = Y, m.sz = sink + maxV + 1;
+    m.m.assign(size_t(m.sx) * m.sy * m.sz, 0);
+    for (int i = 0; i < SG_COUNT; ++i) m.pal[size_t(i)] = {kSgPal[i][0], kSgPal[i][1], kSgPal[i][2], 255};
+    auto colTop = [&](int x, int y) { return (x < 0 || y < 0 || x >= X || y >= Y) ? -1 : topV[size_t(y) * X + x]; };
+    for (int y = 0; y < Y; ++y)
+        for (int x = 0; x < X; ++x) {
+            const int tv = colTop(x, y);
+            if (tv < 0) continue;
+            const int zTop = sink + tv;
+            // (a column's side faces: how much lower its four neighbours stand -- a side is in the open there)
+            const int nb = std::min({colTop(x + 1, y), colTop(x - 1, y), colTop(x, y + 1), colTop(x, y - 1)});
+            const bool streak = sgUnit(sgHash3(x, y, 7, seed ^ 0x5717u)) < 0.07f;   // (a water streak down this side)
+            for (int z = 0; z < zTop; ++z) {
+                const float u = sgUnit(sgHash3(x, y, z, seed));
+                const float patch = sgFbm(float(x) * 0.07f, float(y) * 0.07f, float(z) * 0.07f, seed ^ 0x22u, 3);
+                const float lich = sgFbm(float(x) * 0.13f, float(y) * 0.13f, float(z) * 0.13f, seed ^ 0x66u, 3);
+                const bool top = z == zTop - 1, side = !top && z >= sink + nb;
+                uint8_t c = patch > 0.3f ? SG_PALE : (u < 0.55f ? SG_POLISH : SG_POLISH2);   // (inside too: fresh granite)
+                if (z < sink) c = u < 0.5f ? SG_GREY : SG_PALE;                               // buried
+                else if (z < sink + 1 && (side || top)) c = u < 0.55f ? SG_DUSK : SG_PALE;   // the soil line
+                else if (top || side) {
+                    // (softer, 2026-10-29: a fleck in a hundred, lichen only in its thickest patches, no dark streaks)
+                    if (u < 0.01f) c = SG_FLECK;
+                    else if (u < 0.03f) c = SG_LWHITE;
+                    else if (lich > 0.62f && top) c = u < 0.5f ? SG_LYELLOW : SG_LGREEN;        // map lichen, sparse
+                    else if (side && streak && z < zTop - 2) c = u < 0.5f ? SG_PALE : SG_GREY;
+                    else if (side && z < sink + 3 && y > Y / 2 && lich > 0.2f) c = u < 0.6f ? SG_MOSS2 : SG_MOSS;   // shaded foot
+                    else if (patch > 0.3f) c = u < 0.6f ? SG_PALE : SG_GREY;
+                }
+                m.m[size_t(x) + size_t(y) * m.sx + size_t(z) * m.sx * m.sy] = c;
+            }
+        }
+    if (groundOut) *groundOut = sink;
+    return m;
+}
+inline std::vector<Boulder> boulderLibraryFromLidar(const std::vector<LidarShape> &shapes, uint32_t seed) {
+    std::vector<Boulder> out(shapes.size());
+    sgParallelFor(int(shapes.size()), [&](int i) {
+        Boulder &B = out[size_t(i)];
+        B.model = sgFromLidar(shapes[size_t(i)], seed + uint32_t(i) * 7919u, &B.ground);
+        const VoxModel &mo = B.model;
+        if (mo.sx <= 0) return;
+        int x0 = mo.sx, x1 = -1, y0 = mo.sy, y1 = -1, z1 = -1;
+        for (int z = B.ground; z < mo.sz; ++z)
+            for (int y = 0; y < mo.sy; ++y)
+                for (int x = 0; x < mo.sx; ++x)
+                    if (mo.at(x, y, z)) {
+                        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y);
+                        z1 = std::max(z1, z);
+                    }
+        const float ex = float(std::max(0, x1 - x0 + 1)) * 0.1f, ey = float(std::max(0, y1 - y0 + 1)) * 0.1f;
+        B.alongY = ey > ex;
+        B.len = std::max(ex, ey), B.wid = std::min(ex, ey);
+        B.high = float(std::max(0, z1 - B.ground + 1)) * 0.1f;
+    });
+    return out;
+}
+// <name>.vbbshapes: "VBBSHP1", int32 n, then each: float len, wid, high, cell; int32 gw, gh; uint16 cm[gw * gh]
+inline bool loadLidarShapes(const std::string &path, std::vector<LidarShape> *out) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char mg[8] = {};
+    int32_t n = 0;
+    bool ok = std::fread(mg, 8, 1, f) == 1 && std::memcmp(mg, "VBBSHP1", 7) == 0 && std::fread(&n, 4, 1, f) == 1 && n >= 0 && n < 100000;
+    for (int32_t i = 0; ok && i < n; ++i) {
+        LidarShape S;
+        float h4[4];
+        int32_t g2[2];
+        ok = std::fread(h4, 4, 4, f) == 4 && std::fread(g2, 4, 2, f) == 2 && g2[0] > 0 && g2[1] > 0 && g2[0] <= 256 && g2[1] <= 256;
+        if (!ok) break;
+        S.len = h4[0], S.wid = h4[1], S.high = h4[2], S.cell = h4[3], S.gw = g2[0], S.gh = g2[1];
+        S.cm.resize(size_t(S.gw) * S.gh);
+        ok = std::fread(S.cm.data(), 2, S.cm.size(), f) == S.cm.size();
+        out->push_back(std::move(S));
+    }
+    std::fclose(f);
+    return ok;
+}
 inline std::vector<Boulder> generateBoulderLibrary(uint32_t seed) {
     static const float kLen[] = {8, 11, 15, 20, 27, 36, 48, 64, 80};   // voxels
     static const float kWid[] = {0.55f, 0.85f};

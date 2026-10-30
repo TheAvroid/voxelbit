@@ -83,6 +83,7 @@ target_sources(v1 PRIVATE
     src/world/world_level.cpp
     src/world/demtiles.h
     src/world/demtiles.cpp     # the ground's data from disk, in tiles
+    src/world/mapstream.cpp    # the map from a server: its files and its ground's tiles (--map-url)
     src/world/rocktiles.h
     src/world/rocktiles.cpp    # the lidar rocks from disk, in tiles
     src/world/tilepack.h

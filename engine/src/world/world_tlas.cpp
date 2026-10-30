@@ -467,7 +467,9 @@ void World::rebuildTlasNow() {
     // THE BAND PACKED (treeRuns_): the descs hold only its runs; the infos keep every slot's place
     // (a new packing moves every desc, but no info -- an info sits at its SLOT: only the descs go up
     // whole; the infos, ~20 MB of them, only where written -- they overflowed the upload ring)
-    const bool descsAll = nt && repackTrees();
+    std::vector<std::pair<uint32_t, uint32_t>> freshRuns;
+    const int repacked = nt ? repackTrees(&freshRuns) : 0;
+    const bool descsAll = repacked == 2;
     const uint32_t np = nt ? treePacked_ : 0u;
     const uint32_t n = n0 + np + ng;          // descs: the top level's instances
     const uint32_t ni = n0 + nt + ng;         // infos: indexed by instance ID
@@ -532,6 +534,11 @@ void World::rebuildTlasNow() {
                 uploadTreeDescs(0, nt, [&](uint64_t at, const void *src, uint64_t bytes) {
                     upload(instanceDescBuf_.get(), src, bytes, at);
                 });
+            else   // (runs added at the end: theirs whole, their empty slots too)
+                for (const auto &r : freshRuns)
+                    uploadTreeDescs(r.first, r.second, [&](uint64_t at, const void *src, uint64_t bytes) {
+                        upload(instanceDescBuf_.get(), src, bytes, at);
+                    });
             std::sort(treeDirty_.begin(), treeDirty_.end());
             size_t a = 0, b = 0;
             for (const auto &r : treeDirty_) {
@@ -744,18 +751,60 @@ void World::writeTreeSlot(size_t s, bool keepPlace) {
     treeDescs_[s] = d;
     treeInfos_[s] = info;
     if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
-    treeLive_[s] = d.instanceMask != 0 ? 1u : 0u;
+    const uint8_t live = d.instanceMask != 0 ? 1u : 0u;
+    if (live != treeLive_[s]) {
+        treeLiveN_ += live ? 1 : size_t(-1);
+        if (live && (s >= treePos_.size() || treePos_[s] < 0)) treeUncovered_.push_back(uint32_t(s));
+    }
+    treeLive_[s] = live;
 }
 
 // THE RUNS OF THE BAND THAT HOLD SOMETHING (see treeRuns_): drawn slots, joined across gaps of
 // up to kGap empty ones (an empty slot inside a run is drawn nowhere -- mask 0 -- as before)
-bool World::repackTrees() {
+int World::repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh) {
     // ON (measured 2026-10-11: walking 68,883 instances a rebuild against 203,404, p99 18.0 vs 18.8 ms; flying
     // the rebuild pass off the median; the image the same). V2_TLAS_PACK=0: every slot, as before.
     static const bool kPack = !(std::getenv("V2_TLAS_PACK") && std::atoi(std::getenv("V2_TLAS_PACK")) == 0);
+    // V2_TLAS_KEEP=0: packed afresh at every change, as before 2026-10-28 (see treeRuns_)
+    static const bool kKeep = !(std::getenv("V2_TLAS_KEEP") && std::atoi(std::getenv("V2_TLAS_KEEP")) == 0);
     constexpr size_t kGap = 64;
     const size_t n = treeDescs_.size();
     if (treeLive_.size() != n) treeLive_.resize(n, 0u);
+    // -- RUNS ADDED AT THE END: the slots drawn since the last build that no run holds, joined across kGap empty
+    //    ones (never into a run that is there), each run's descs after the last
+    if (kPack && kKeep && treePos_.size() == n && !treeRuns_.empty()) {
+        std::vector<uint32_t> &u = treeUncovered_;
+        std::sort(u.begin(), u.end());
+        u.erase(std::unique(u.begin(), u.end()), u.end());
+        std::vector<std::pair<uint32_t, uint32_t>> add;
+        size_t addN = 0;
+        for (size_t i = 0; i < u.size();) {
+            const uint32_t a = u[i];
+            if (a >= n || !treeLive_[a] || treePos_[a] >= 0) { ++i; continue; }
+            uint32_t last = a;
+            for (++i; i < u.size() && u[i] - last <= kGap; ++i) {
+                bool clear = true;   // (no slot of a run between)
+                for (uint32_t q = last + 1; q <= u[i] && clear; ++q) clear = treePos_[q] < 0;
+                if (!clear) break;
+                if (treeLive_[u[i]]) last = u[i];
+            }
+            add.push_back({a, last + 1});
+            addN += last + 1 - a;
+        }
+        u.clear();
+        const size_t packed = size_t(treePacked_) + addN;
+        if (packed <= treeLiveN_ + treeLiveN_ / 4 + 4096) {   // (holes under a quarter: kept)
+            if (add.empty()) return 0;
+            for (const auto &r : add) {
+                for (uint32_t q = r.first; q < r.second; ++q) treePos_[q] = int32_t(treePacked_++);
+                treeRuns_.insert(std::upper_bound(treeRuns_.begin(), treeRuns_.end(), r), r);
+                if (fresh) fresh->push_back(r);
+            }
+            return 1;
+        }
+    }
+    treeUncovered_.clear();
+    // -- PACKED AFRESH, in slot order
     std::vector<std::pair<uint32_t, uint32_t>> runs;
     if (!kPack) {
         if (n) runs.push_back({0u, uint32_t(n)});
@@ -772,14 +821,25 @@ bool World::repackTrees() {
             t = last + 1;
         }
     }
-    if (runs == treeRuns_ && treePos_.size() == n) return false;
+    size_t liveN = 0;   // (the count kept honest at every fresh pack)
+    for (size_t t = 0; t < n; ++t) liveN += treeLive_[t];
+    treeLiveN_ = liveN;
+    if (runs == treeRuns_ && treePos_.size() == n) {
+        bool inOrder = true;   // (the same runs, already at their slot-order places)
+        uint32_t p = 0;
+        for (const auto &r : treeRuns_) {
+            if (r.second > r.first && treePos_[r.first] != int32_t(p)) { inOrder = false; break; }
+            p += r.second - r.first;
+        }
+        if (inOrder) return 0;
+    }
     treeRuns_.swap(runs);
     treePos_.assign(n, -1);
     uint32_t p = 0;
     for (const auto &r : treeRuns_)
         for (uint32_t q = r.first; q < r.second; ++q) treePos_[q] = int32_t(p++);
     treePacked_ = p;
-    return true;
+    return 2;
 }
 
 // the descs of slots [a, b) that are in the top level, each run's piece at its packed place

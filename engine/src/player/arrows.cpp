@@ -6,6 +6,7 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "player/arrows.h"
+#include "ai/lifehit.h"   // (LifeHits::kSpearShots)
 
 namespace v2 {
 
@@ -36,7 +37,7 @@ bool Arrows::isSpear(int slot) { return slot >= 0 && slot < kArrowSlots && gShaf
 
 void Arrows::launchSpear(const Vec3 &from, const Vec3 &vel, int model, int sx, int sy, int sz) {
     if (!ready() || model < 0) return;
-    launch(from, vel, 1);
+    launch(from, vel, LifeHits::kSpearShots);
     // (launch took the slot it put the shaft in: the newest live one at `from`)
     for (int i = 0; i < kArrowSlots; ++i)
         if (shafts_[size_t(i)].live && shafts_[size_t(i)].age == 0.0f && gShaftModel[i] < 0 &&

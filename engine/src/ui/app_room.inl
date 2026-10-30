@@ -136,9 +136,17 @@
     //    a time, standing in the deck's middle (TreeStream::deckTrees, read when the deck opens).
     std::vector<TreeStream::DeckTree> deckTrees_;
     int deckTree_ = 0;   // which of them -- kept across visits, so [I] brings you back to the tree you left
+    int deckGrown_ = -1;  // the deck tree grown for the deck alone (V2_DECK_ALL: a species the map has no model of), -1 none
+    float deckLeanX_ = 0.0f, deckLeanZ_ = 0.0f;   // the deck tree's lean in the wind, metres a metre (TreeStream::deckLean)
+    std::vector<float> deckPieceX_, deckPieceZ_;  // ...its crown pieces' flutter, metres (DeckTree::kit, kDeckKitSlot0..)
+    void releaseDeckGrown();                      // the deck-grown tree (deckGrown_) let go, its kit with it
+    float stageHoldY_ = std::numeric_limits<float>::quiet_NaN();   // the deck's walker's floor when flight ended under it (clampToStage)
     void publishDeckTree();
     bool deckTreeKey(const Falcor::KeyboardEvent &e);
-    void stepDeckTree(int d);   // d trees on, round the list ([,] [.] and the wheel)
+    void stepDeckTree(int d);   // d trees on, round the list ([,] [.])
+    // THE DECK SHOWS THE BARE HAND (user 2026-10-29: "in the asset editor, just show the players hand, nothing in
+    // inventory"): the tool held when the deck opened, handed back by leaveStage; -1 while off the deck
+    int deckHandWas_ = -1;
 
     void leaveStage();
 
@@ -855,6 +863,8 @@
     bool craftMake();   // true when the item was made
     void cycleCraftItem(int dir);
     void cycleCraftRow(int dir, bool wrap);   // shift + wheel (up/down, stops at the ends), right click (round)
+    std::string craftWhere() const;           // "row R, <item>" -- the console's /craftmake reply (tests)
+    void craftMoveKey();                      // [caps] over the menus: lift the selected item / put it down (2026-10-28)
     void loadVoxMem();
     void saveVoxMem() const;
     float craftClock_ = 0.0f;
@@ -871,7 +881,7 @@
     bool carriedItem(int c) const;   // the inventory holds kCraftables[c] (its tool carried, a stack with something on it)
     void cycleHandInRow(int d);   // the wheel in the hand: round the inventory row the held item is on
     void invTake();
-    void showcaseHand();   // the pencil over the crafting, the bare arm over the inventory
+    void showcaseHand();   // the hammer over the crafting, the feather over the inventory
     void tickCraft(float dt);
 
     // 0 pliers = quit, 1 hammer = back to the wood, 2 pencil = the Discord

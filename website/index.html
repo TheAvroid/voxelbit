@@ -515,6 +515,34 @@ h1 .tver {
   text-transform: lowercase;
   user-select: none;
 }
+/* ...PLAYERS ONLINE (user 2026-10-29: "# players online"; its lime pixel, fading in and out to the left, went the same
+   day -- "remove the square pixel to the left") */
+/* ...THE NUMBER BESIDE TWO LINES (user 2026-10-29: "players" over "online", centred, the number as tall as the two
+   lines together): one centred row -- the number, the stacked words */
+.buyers { display: flex; align-items: center; justify-content: center; }
+.buyers[hidden] { display: none; }
+.buyers .num { font-size: 2.45em; margin-right: 0.35em; }
+/* ...ON WHOLE PIXELS (2026-10-29): px3's pixel is a fifth of the font, so the number's size is rounded to a whole CSS
+   pixel a font pixel (4 px at the page's full 7.5 px) -- its squares then come out the same size each -- and the words'
+   line gap follows, so the two lines stay as tall as the number (their ink is the line gap + 0.967em) */
+@supports (font-size: round(nearest, 1.5px, 1px)) {
+  .buyers .num { font-size: calc(round(nearest, 0.49em, 1px) * 5); }
+  .buyers .lbl { line-height: calc(round(nearest, 0.49em, 1px) * 5 - 0.967em) !important; }
+}
+/* ...IN LIME (user 2026-10-29: "have the number be lime green"), THEN GOLD ("make the lime green number gold instead.
+   put a pixel gradient on it like earlier"), ON THE DIAGONAL ("make the gradient go diagonal like the empty white menu
+   squares. keep it gold"), and a 0 in the download button's red, the same way ("put the same red gradient on the 0
+   number"): every pixel of the digit one flat colour by its column + row, light top left to dark bottom right.
+   DRAWN, NOT TYPED (user 2026-10-29, a screenshot: "the pixel colors are alittle off centered"): it was px3 text with
+   the colours laid behind it (background-clip: text), lined up by measurement -- right at 100% and 200%, off at the
+   scales between. Now each pixel is its own square in an SVG (vbShowCount, below: px3's own 5 x 5 digits, a pixel of
+   space between), so a colour cannot leave its pixel at any zoom. 1em tall = the glyph's height as text. */
+.buyers .num { display: block; height: 1em; shape-rendering: crispEdges; position: relative; top: 0.5px; }   /* (measured: level with the words) */
+.buyers .lbl { display: flex; flex-direction: column; line-height: 1.5; text-align: left; }
+/* ...WITH A DROP SHADOW (user 2026-10-29: "give the player online and the number drop shadow" -> "make the drop shadow
+   match the download button" -> picked from three, recordings/65): the soft shadow the button casts (0 6px 14px at
+   35%), scaled to the row's height -- the number and the words cast it as one */
+.buyers { filter: drop-shadow(0 3.5px 8px rgba(0, 0, 0, 0.35)); }
 /* ...IN THE BUY BUTTON'S PLACE (2026-10-19): the refusal stands where the button did, under the apple */
 .nv.bad.deny { margin: 0; width: max-content; max-width: min(92vw, 600px); white-space: normal; }
 
@@ -838,7 +866,11 @@ main .row {
          as a file there is no server to ask, so it reads this browser's last-seen number, or 1 (the one buyer) -->
     <!-- ...BACK TO COPIES SOLD (user 2026-10-24: "change ... 'number of copies downloaded' to copies sold, like
          before"): count.php again -- Stripe's full-price, unrefunded payments, so a player who downloads, gets the
-         game's buy panel (buy.php?pc=) and pays is one more. Downloads are still tallied by downloads.php, unshown. -->
+         game's buy panel (buy.php?pc=) and pays is one more. Downloads are not counted at all since 2026-10-29. -->
+    <!-- ...THEN PLAYERS ONLINE (user 2026-10-29, after a minute of downloads: "instead of copies downloaded... do #
+         players online, with a lime green pixel fading in and out to the left"): online.php -- installed games that
+         said they were running in the last two and a half minutes. count.php and downloads.php stay on the server;
+         download clicks are still tallied, unshown. -->
     <p class="buyers" id="buyers"></p>
     <!-- ...AT ONCE (user 2026-10-19: "the 1 copy sold takes a second to load"): the ask starts here, the moment the
          line exists, not after the whole page's script -- and this browser's last-seen number shows meanwhile -->
@@ -846,13 +878,79 @@ main .row {
     (function () {
       var el = document.getElementById('buyers');
       window.vbShowCount = function (n) {
-        el.textContent = n + (n === 1 ? ' copy sold' : ' copies sold');
+        // the number, and "players" over "online" (see .buyers .num / .lbl)
+        var num = drawCount(n), lbl = document.createElement('span');
+        lbl.className = 'lbl';
+        var a = document.createElement('span'), b = document.createElement('span');
+        a.textContent = n === 1 ? 'player' : 'players';
+        b.textContent = 'online';
+        lbl.appendChild(a);
+        lbl.appendChild(b);
+        el.textContent = '';
+        el.appendChild(num);
+        el.appendChild(lbl);
         el.hidden = false;
+        snap();
+        if (ro) ro.observe(lbl);   // (again when the words' face comes in and changes their width)
       };
-      var n0 = 2;   // (sold when this went back to copies sold -- user 2026-10-24: "the current count is 2")
-      try { var s = localStorage.getItem('vb-sold'); if (s !== null && /^\d+$/.test(s)) n0 = +s; } catch (e) {}
+      // ON A WHOLE SCREEN PIXEL: the centred row puts the number a fraction of one off as often as not, and its outer
+      // squares' edges then fall half on the backdrop. The row is moved by that fraction (in the layout -- position,
+      // not a transform), at any zoom.
+      function snap() {
+        var num = el.querySelector('.num');
+        if (!num) return;
+        el.style.position = 'relative';
+        el.style.left = '0px';
+        num.style.top = '';   // (the stylesheet's half pixel down, level with the words)
+        var d = window.devicePixelRatio || 1, r = num.getBoundingClientRect();
+        var fx = r.left * d - Math.round(r.left * d), fy = r.top * d - Math.round(r.top * d);
+        if (Math.abs(fx) > 0.01) el.style.left = (-fx / d) + 'px';
+        if (Math.abs(fy) > 0.01) num.style.top = (0.5 - fy / d) + 'px';   // ...and its top on a whole one too
+      }
+      var ro = window.ResizeObserver ? new ResizeObserver(function () { snap(); }) : null;
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(snap);
+      window.addEventListener('load', snap);
+      window.addEventListener('resize', snap);
+      // THE NUMBER AS SQUARES (see .buyers .num): px3's digits, read off the font (5 x 5 pixels, # = ink), a digit every
+      // 7 pixels (px3's 6 and the one it had as letter-spacing); each square coloured by its column + row in the digit
+      var kDigits = {
+        '0': ['.###.', '#...#', '#...#', '#...#', '.###.'], '1': ['..#..', '###..', '..#..', '..#..', '#####'],
+        '2': ['####.', '....#', '.###.', '#....', '#####'], '3': ['####.', '....#', '.###.', '....#', '####.'],
+        '4': ['..##.', '.#.#.', '#..#.', '#####', '...#.'], '5': ['####.', '#....', '####.', '....#', '####.'],
+        '6': ['.###.', '#....', '####.', '#...#', '.###.'], '7': ['#####', '....#', '...#.', '..#..', '.#...'],
+        '8': ['.###.', '#...#', '.###.', '#...#', '.###.'], '9': ['.###.', '#...#', '.####', '....#', '.###.']
+      };
+      var kGold = ['#fff1b8', '#f5e2a4', '#ebd390', '#e1c47b', '#d8b667', '#cea753', '#c4983e', '#ba892a', '#b07a16'];
+      var kRed = ['#ff868c', '#f6787e', '#ec6a70', '#e25c62', '#d94e54', '#d04047', '#c63239', '#bc242b', '#b3161d'];
+      function drawCount(n) {
+        var NS = 'http://www.w3.org/2000/svg', t = String(n), w = 7 * t.length - 2, ramp = n > 0 ? kGold : kRed;
+        var svg = document.createElementNS(NS, 'svg');
+        svg.setAttribute('class', 'num');
+        svg.setAttribute('viewBox', '0 0 ' + w + ' 5');
+        svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', t);
+        svg.style.width = (w / 5) + 'em';
+        for (var i = 0; i < t.length; ++i) {
+          var g = kDigits[t.charAt(i)];
+          if (!g) continue;
+          for (var r = 0; r < 5; ++r)
+            for (var c = 0; c < 5; ++c) {
+              if (g[r].charAt(c) !== '#') continue;
+              var q = document.createElementNS(NS, 'rect');
+              q.setAttribute('x', 7 * i + c);
+              q.setAttribute('y', r);
+              q.setAttribute('width', 1);
+              q.setAttribute('height', 1);
+              q.setAttribute('fill', ramp[c + r]);
+              svg.appendChild(q);
+            }
+        }
+        return svg;
+      }
+      var n0 = 0;   // (this browser's last-seen number while the first answer comes -- a local file has only that)
+      try { var s = localStorage.getItem('vb-online'); if (s !== null && /^\d+$/.test(s)) n0 = +s; } catch (e) {}
       vbShowCount(n0);
-      if (window.fetch && location.protocol !== 'file:') window.vbCountFirst = fetch('count.php', { cache: 'no-store' });
+      if (window.fetch && location.protocol !== 'file:') window.vbCountFirst = fetch('online.php', { cache: 'no-store' });
     })();
     </script>
 
@@ -1074,153 +1172,10 @@ main .row {
 })();
 </script>
 
-<script>
-/* ---------------------------------------------------------------------------
-   WILL IT RUN HERE? (user 2026-10-17: "can you check their system before they buy the game that they have the
-   right hardware")
-
-   The graphics card the BROWSER reports (WebGL's unmasked renderer, e.g. "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070
-   ... Direct3D11 ...)"), read against the requirement under the button: an NVIDIA RTX 4000 series or newer, on
-   Windows.
-
-   ONLY GOOD NEWS (user 2026-10-17: "only display the green text instead of the grey text. if they dont have the
-   right graphics card just display the grey text. just have the rtx (name) found text"): an RTX 4000 series or
-   newer turns the requirement line (#req) into green "rtx 4070 found"; anything else -- an older card, AMD, a
-   laptop browser on its Intel chip, a hidden model, not Windows -- leaves the grey requirement as it is.
-
-   ...AND NO SALE WITHOUT IT (user 2026-10-18: "make it where it stops them from buying the game if they dont have
-   the right card. make it say something like: '(gpu) detected. game requires atleast a 4000 series card to run'.
-   make this text red."): a card that is NAMED and is not an RTX 4000+ on Windows greys the buy button out (.btn.off,
-   href gone) and turns #req into red "(gpu) detected. ...". Only a card the browser will not name -- no WebGL, or
-   Firefox's NVIDIA stand-in ("..., or similar", which reports a GTX 980 for every NVIDIA card) -- is let through on
-   the grey line, since that is not knowing, not a wrong card. Client-side only: buy.php itself cannot see a GPU.
---------------------------------------------------------------------------- */
-(function () {
-  var req = document.getElementById('req');
-  if (!req) return;
-
-  function renderer() {
-    try {
-      var c = document.createElement('canvas');
-      var gl = c.getContext('webgl') || c.getContext('experimental-webgl');
-      if (!gl) return '';
-      var ext = gl.getExtension('WEBGL_debug_renderer_info');
-      return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) || '');
-    } catch (e) { return ''; }
-  }
-
-  // THE CARD'S NAME when it is an RTX 4000 series or newer on Windows ("rtx 4070", "rtx 4060 laptop"), else ''
-  // (a workstation "RTX A4000" is not matched; Firefox's stand-in "..., or similar" is not trusted)
-  function goodCard(r, ua) {
-    if (!/Windows/i.test(ua) || /Windows Phone/i.test(ua) || /,\s*or similar/i.test(r)) return '';
-    var rtx = r.match(/RTX\s*(\d{4})/i);
-    if (!rtx || Math.floor(parseInt(rtx[1], 10) / 1000) < 4) return '';
-    return 'rtx ' + rtx[1] + (/laptop|mobile|max-q/i.test(r) ? ' laptop' : '');
-  }
-
-  // THE CARD AS A PERSON WOULD NAME IT: "ANGLE (NVIDIA, NVIDIA GeForce GTX 1060 6GB (0x00001C03) Direct3D11 ...)" ->
-  // "NVIDIA GeForce GTX 1060 6GB"; "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)" -> "Apple M2"
-  function cardName(r) {
-    var s = r.replace(/^ANGLE \(/i, '');
-    if (s !== r && s.indexOf(',') >= 0) s = s.slice(s.indexOf(',') + 1);
-    s = s.split(/\s*\(0x|\s+Direct3D|\s+OpenGL|\s+Vulkan|\s+vs_\d|,/i)[0];
-    return s.replace(/ANGLE Metal Renderer:\s*/i, '').replace(/\((R|TM)\)/gi, '').replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
-  }
-
-  var r = renderer(), ua = navigator.userAgent || '';
-  var name = goodCard(r, ua);
-  if (name) {
-    req.querySelector('span').textContent = name + ' found';
-    req.classList.add('ok');
-    return;
-  }
-
-  // NO SALE -- AT THE CLICK, IN THE BUTTON'S PLACE (user 2026-10-19: "bring back the function of detecting their graphics
-  // card. if they try to click on the buy button, have it deny them like in the past and put the reason why in replace
-  // of the buy button"): the button looks as it always does; a press goes nowhere (no checkout) and the button is
-  // replaced by the red reason (and an optional second line saying how to fix it) -- the old .nv.bad line, where the
-  // button stood. (Before: the button greyed out at load, the reason in #req under it -- #req is hidden now.)
-  function refuse(text, tipText) {
-    // ...AND A REFUSED DOWNLOAD IS NOT A DOWNLOAD (user 2026-10-23: "if they dont have the right hardware to download
-    // the game, then they cant download the game and it shouldnt count"): the count's click handler reads this
-    window.vbRefused = true;
-    ['buy', 'buykey'].forEach(function (id) {   // the $10 button and the top pill (2026-10-19)
-      var buy = document.getElementById(id);
-      if (!buy) return;
-      buy.addEventListener('click', function (e) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        var msg = document.createElement('p');
-        msg.className = 'nv bad deny';
-        msg.setAttribute('role', 'alert');
-        var line = document.createElement('span');
-        line.textContent = text;
-        if (tipText) {
-          var tip = document.createElement('span');
-          tip.style.cssText = 'display:block;margin-top:6px';
-          tip.textContent = tipText;
-          line.appendChild(tip);
-        }
-        msg.appendChild(line);
-        buy.replaceWith(msg);
-      });
-    });
-  }
-
-  // NOT A WINDOWS PC (user 2026-10-18: "apply the fix for phones"). Most visitors arrive from TikTok / Instagram on a
-  // phone, and naming its chip ("adreno 740 detected") reads as "you can't run this" to someone with a 4070 at home.
-  // Tell them where to buy instead -- the same for a Mac / iPad / Linux / Chromebook, whatever card it reports.
-  if (!/Windows/i.test(ua) || /Windows Phone/i.test(ua)) {
-    refuse('voxelbit is a windows pc game. open this page on your gaming pc to download');
-    return;
-  }
-
-  if (!r) return;   // CANNOT TELL -> leave it be (see the header)
-
-  // FIREFOX'S NVIDIA STAND-IN (user 2026-10-18: "can you fix the firefox nvidia card?"). Firefox reports every modern
-  // NVIDIA card as "GeForce GTX 980 ..., or similar", so WebGL cannot tell a 4070 from a 1060. WebGPU's adapter info
-  // names the ARCHITECTURE instead (Chrome on the dev 4070: vendor "nvidia", architecture "lovelace"): lovelace = RTX
-  // 40, blackwell = RTX 50. A newer one is a sale, an older one is refused like any named card, and no adapter or an
-  // empty answer leaves the grey line as before. UNVERIFIED IN FIREFOX ITSELF: headless Firefox 155 hands out no
-  // WebGPU adapter at all, so only Chrome's answer to the same call has been seen.
-  if (/,\s*or similar/i.test(r) && /nvidia/i.test(r)) {
-    if (!navigator.gpu || !navigator.gpu.requestAdapter) return;
-    var NEW = { lovelace: 'rtx 4000 series', blackwell: 'rtx 5000 series', rubin: 'rtx 6000 series' };
-    var OLD = { ampere: 'rtx 3000 series', turing: 'rtx 2000 / gtx 1600 series', volta: 'titan v',
-                pascal: 'gtx 1000 series', maxwell: 'gtx 900 series', kepler: 'gtx 600 / 700 series' };
-    navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).then(function (a) {
-      var arch = String((a && a.info && a.info.architecture) || '').toLowerCase();
-      if (NEW[arch]) {
-        req.querySelector('span').textContent = 'nvidia ' + NEW[arch] + ' found';
-        req.classList.add('ok');
-      } else if (OLD[arch]) {
-        refuse('nvidia ' + OLD[arch] + ' detected. game requires at least a 4000 series card to run');
-      }
-    }, function () {});
-    return;
-  }
-
-  // THE BROWSER IS NOT ON THE GPU AT ALL (user 2026-10-18: "fix bulletpoint 2"). With hardware acceleration off, or
-  // over remote desktop, WebGL is drawn on the CPU and reports a software renderer ("Google SwiftShader", "Microsoft
-  // Basic Render Driver") whatever card is in the PC -- so say that, not "swiftshader detected".
-  if (/swiftshader|basic render|llvmpipe|softpipe|software/i.test(r)) {
-    refuse('your browser is not using your graphics card',
-      "turn on 'use graphics acceleration when available' in your browser's system settings, then reload");
-    return;
-  }
-
-  // A LAPTOP'S BUILT-IN CHIP (user 2026-10-18: "fix it for the laptop buyer"). Gaming laptops run the browser on the
-  // Intel / AMD chip inside the CPU and keep the RTX for games (Optimus), so an RTX 4070 laptop reads as "Intel UHD"
-  // here. Tell them how to hand the browser the NVIDIA card; a reload then finds it and the button comes back.
-  var card = cardName(r);
-  refuse((card ? card + ' detected. ' : '') + 'game requires at least a 4000 series card to run',
-    /intel|radeon(\s*\(tm\))?\s+graphics|vega|radeon\s+\d{3}m\b/i.test(r)
-      // (user 2026-10-18, bullet 3: a desktop with its monitor in the MOTHERBOARD runs the browser on the CPU's chip
-      // too, and the same Windows setting fixes it -- so the line no longer says only "gaming laptop")
-      ? 'on a laptop, or is your monitor plugged into the motherboard? windows settings > system > display > graphics > your browser > high performance, then reload'
-      : '');
-})();
-</script>
+<!-- NO HARDWARE GATE (user 2026-10-29: "remove the download barrier from the website that checks the device. anyone
+     can download the game, doesnt matter what hardware they have"): the WILL IT RUN HERE? script (2026-10-17..23) that
+     read the browser's GPU and refused the download / buy on a wrong card, a phone or a software renderer is gone.
+     #req stays hidden. -->
 
 <script>
 /* ---------------------------------------------------------------------------
@@ -1255,6 +1210,7 @@ main .row {
    grey?"). count.php answers {"count":N} -- Stripe's full-price, unrefunded payments (the owner's $1 test left out) -- and the line under the button says
    "N copies sold", asked again every 30 s while the page is open (and at once when the tab is looked at again).
    No answer (opened from a file, the server down): the line stays hidden. None sold yet: "0 copies sold".
+   ...PLAYERS ONLINE (user 2026-10-29): the line is online.php's "N players online" now, asked the same way.
 --------------------------------------------------------------------------- */
 (function () {
   var el = document.getElementById('buyers');
@@ -1262,37 +1218,19 @@ main .row {
   function show(j) {
     if (!j || typeof j.count !== 'number') return;   // no answer: the last number stays
     window.vbShowCount(j.count);
-    try { localStorage.setItem('vb-sold', String(j.count)); } catch (e) {}
+    try { localStorage.setItem('vb-online', String(j.count)); } catch (e) {}
   }
   function ask() {
     // (the first ask was started under the button, see the script there)
-    var req = window.vbCountFirst || fetch('count.php', { cache: 'no-store' });
+    var req = window.vbCountFirst || fetch('online.php', { cache: 'no-store' });
     window.vbCountFirst = null;
     req.then(function (r) { return r.ok ? r.json() : null; }).then(show).catch(function () {});
   }
-  // A DOWNLOAD CLICKED IS ONE MORE (2026-10-23): told to downloads.php as it starts -- keepalive, so leaving the page
-  // for the download does not cancel it; the gold button and the top "Download the game" alike
-  // ...ONCE PER PLAYER (user 2026-10-23): download as often as you like -- a browser already counted does not ask again
-  // (vb-dl-counted), and downloads.php counts each internet address once, ever
-  var links = document.querySelectorAll('a[download]');
-  for (var i = 0; i < links.length; ++i)
-    links[i].addEventListener('click', function () {
-      if (window.vbRefused) return;   // the hardware check stopped this download (see refuse): not a download
-      var counted = false;
-      try { counted = localStorage.getItem('vb-dl-counted') === '1'; } catch (e) {}
-      if (counted) return;
-      // ...AND ONLY FROM A WINDOWS PC (user 2026-10-23: "the phone cant download it, but it still counted towards
-      // it. fix this across all devices") -- downloads.php checks the same
-      var ua = navigator.userAgent || '';
-      if (!/Windows NT/i.test(ua) || /Mobile|Phone|Android|Xbox|iPhone|iPad/i.test(ua)) return;
-      fetch('downloads.php', { method: 'POST', keepalive: true, cache: 'no-store' })
-        .then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-          if (j) try { localStorage.setItem('vb-dl-counted', '1'); } catch (e) {}
-          // (not shown -- the line is copies SOLD since 2026-10-24)
-        }).catch(function () {});
-    });
+  // (DOWNLOADS ARE NOT COUNTED since 2026-10-29, user: "dont count downloads" -- the click no longer tells
+  // downloads.php; the file stays on the server, unasked)
   ask();
-  setInterval(function () { if (!document.hidden) ask(); }, 30000);
+  // (every 15 s since 2026-10-29 -- a player who quits is off the count at once, so the page asks sooner)
+  setInterval(function () { if (!document.hidden) ask(); }, 15000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) ask(); });
 })();
 </script>

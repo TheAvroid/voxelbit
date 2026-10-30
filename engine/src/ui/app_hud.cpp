@@ -138,13 +138,17 @@ void ForestApp::drawVitals(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &t
     // screen"): both rims stop at step 3 -- the bars still run to 4 underneath, only the picture is capped
     // ...AND ONE STEP LESS AGAIN, BOTH (user 2026-10-18: "can you cut back the damage pixels by 1 phase?" -> "lower
     // cap", then "I want them too look the same when they are capped out"): red and gold both stop at step 2
-    constexpr int kVitalsShownMax = 2;
-    const int red = std::min(vitals_.redLevel(), kVitalsShownMax), gold = std::min(vitals_.goldLevel(), kVitalsShownMax);
-    if (red <= 0 && gold <= 0) return;
+    // ...SPREAD OVER THOSE TWO, NOT CUT AT THEM (user 2026-10-28: "when I spam eat the steak, sometime ... the red
+    // pixels on the screen do not adjust"): levels 2, 3 and 4 all drew as 2, so a bite from 1 hp to 2, or 2 to 3,
+    // changed nothing on screen. Now every point is its own step -- 0.5, 1, 1.5, 2 -- and the worst looks as it did
+    constexpr float kVitalsShownMax = 2.0f;
+    const float red = float(vitals_.redLevel()) * (kVitalsShownMax / 4.0f),
+                gold = float(vitals_.goldLevel()) * (kVitalsShownMax / 4.0f);
+    if (red <= 0.0f && gold <= 0.0f) return;
     auto var = vitalsPass_->getRootVar();
     var["gVitCB"]["gSize"] = float2(float(target->getWidth()), float(target->getHeight()));
-    var["gVitCB"]["gRedLevel"] = float(red);
-    var["gVitCB"]["gGoldLevel"] = float(gold);
+    var["gVitCB"]["gRedLevel"] = red;
+    var["gVitCB"]["gGoldLevel"] = gold;
     var["gVitCB"]["gHurtT"] = vitals_.hurtT;
     var["gVitCB"]["gSeed"] = float(vitSeed_);
     vitalsPass_->execute(ctx, target);
@@ -1629,13 +1633,10 @@ void ForestApp::setMapView(bool on) {
     // (the rise and the fall themselves are app_frame's: mapBlend_ -- only the switches are here)
     if (on) {
         if (!mapViewHeld_) mapPrevView_ = view_, mapViewHeld_ = true;   // (not again if pressed mid-fall)
-        mapCloudsWas_ = clouds_.enabled;
-        // (view_ goes to 1 -- the body drawn, the tool in its fist, not the first person's hand over the map -- once the
-        //  camera is a few metres up: app_frame, by mapBlend_)
-        clouds_.enabled = false;   // "remove the clouds for this. only in m mode" -- gone as the camera rises
+        // (THE CLOUDS STAY since 2026-10-30, user: "when pressing m for map, the clouds dissapear. keep the clouds now" --
+        //  they were switched off here on 10-25's "remove the clouds for this")
         setCapture(false);         // (the cursor, not the look: no control of the player's while it is up)
     } else {
-        clouds_.enabled = mapCloudsWas_;   // ...and back as it starts down: it falls through them
         if (!menuOpen_) setCapture(true);   // the look again
     }
 }
@@ -1693,7 +1694,6 @@ void ForestApp::drawMinimap() {
     const float u = std::max(1.0f, H / 1080.0f);   // a pixel at 1080p
     const float R = std::round(H * 0.13f), m = std::round(H * 0.025f);
     const ImVec2 c(W - m - R, m + R);
-    const float t = float(simMs_ * 0.001);
     // the square: a shadow, the map (no disc round it any more)
     dl->AddRectFilled(ImVec2(c.x - R + 2 * u, c.y - R + 3 * u), ImVec2(c.x + R + 2 * u, c.y + R + 3 * u), IM_COL32(0, 0, 0, 90),
                       3 * u);
@@ -1702,46 +1702,9 @@ void ForestApp::drawMinimap() {
         return ImVec2(c.x + float(wx / mapHalfM_) * R, c.y + float(wz / mapHalfM_) * R);
     };
 
-    // -- THE OLD 40 km MAP, A HOLOGRAM: faint blue scan lines drifting down inside it, a bright band sweeping through,
-    //    and its edge as blue voxels that shimmer, each with a glow behind it
-    const ImVec2 a = toMap(-kMap40HalfM, -kMap40HalfM), b = toMap(kMap40HalfM, kMap40HalfM);
-    dl->AddRectFilled(a, b, IM_COL32(40, 140, 255, 14));
-    const float gap = std::max(3.0f, 3.0f * u);
-    const float drift = std::fmod(t * 6.0f * u, gap);
-    for (float y = a.y + drift; y < b.y; y += gap) dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), IM_COL32(90, 180, 255, 26), u);
-    {
-        const float sy = a.y + std::fmod(t * 0.35f, 1.0f) * (b.y - a.y);
-        dl->AddRectFilledMultiColor(ImVec2(a.x, std::max(a.y, sy - 6 * u)), ImVec2(b.x, sy), IM_COL32(90, 190, 255, 0),
-                                    IM_COL32(90, 190, 255, 0), IM_COL32(110, 200, 255, 60), IM_COL32(110, 200, 255, 60));
-    }
-    const float vox = std::max(2.0f, std::round(2.0f * u));
-    const float pitch = vox + std::max(1.0f, std::round(u));
-    auto voxelEdge = [&](ImVec2 p0, ImVec2 p1, int seed) {
-        const float len = std::sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
-        const int n = std::max(1, int(len / pitch));
-        for (int k = 0; k <= n; ++k) {
-            const float f = float(k) / float(n);
-            const float x = std::round(p0.x + (p1.x - p0.x) * f), y = std::round(p0.y + (p1.y - p0.y) * f);
-            const float fl = 0.70f + 0.30f * std::sin(t * 5.3f + float(k + seed) * 0.61f);
-            dl->AddRectFilled(ImVec2(x - vox * 1.5f, y - vox * 1.5f), ImVec2(x + vox * 1.5f, y + vox * 1.5f),
-                              IM_COL32(60, 160, 255, int(40.0f * fl)));   // the glow
-            dl->AddRectFilled(ImVec2(x - vox * 0.5f, y - vox * 0.5f), ImVec2(x + vox * 0.5f, y + vox * 0.5f),
-                              IM_COL32(120, 205, 255, int(235.0f * fl)));
-        }
-    };
-    voxelEdge(a, ImVec2(b.x, a.y), 0);
-    voxelEdge(ImVec2(b.x, a.y), b, 97);
-    voxelEdge(b, ImVec2(a.x, b.y), 211);
-    voxelEdge(ImVec2(a.x, b.y), a, 353);
-    {
-        const char *lab = "40 km";
-        const float fs = std::max(10.0f, 11.0f * u);
-        ImFont *f = ImGui::GetFont();
-        const ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0.0f, lab);
-        dl->AddText(f, fs, ImVec2(std::round(a.x + 3 * u), std::round(a.y - ts.y - 2 * u)), IM_COL32(130, 210, 255, 230), lab);
-    }
-    // (NO 60 km EDGE since 2026-10-28: "remove the 60 km line from the minimap but also from the terrain map as well keep
-    //  the 40km" -- the ground's line, gClip11.w, is off too in app_frame)
+    // (NO 40 km HOLOGRAM SQUARE since 2026-10-29: "remove the blue overlay on the minimap in the top right corner" --
+    //  Tahoe's old 40 km bounds, drawn over Trinity Lake's 20 km map it was twice the map and painted all of it blue;
+    //  no 60 km edge since 10-28 either)
 
     // -- WHERE YOU ARE: an arrow the way you face, outlined (off the map: held on its edge)
     {

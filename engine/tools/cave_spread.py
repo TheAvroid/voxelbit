@@ -7,7 +7,7 @@ own seed 13); the engine grows only the nearest one (ForestApp::tickCaves).
 
     py -3 tools/cave_spread.py [--dem engine/assets/dem/tahoe80.vbdem] [--spacing 4000]
 """
-import sys, time
+import os, sys, time
 import numpy as np
 from scipy import ndimage
 
@@ -67,8 +67,10 @@ score = np.where(ok, r60 + 0.5 * r100, -1.0)
 cand = np.argwhere(ok)
 log('%d candidate feet (%.2f%% of the map)' % (len(cand), 100.0 * ok.mean()))
 order = np.argsort(-score[cand[:, 0], cand[:, 1]])
-picked = [(FIRST[0] + W / 2, FIRST[1] + W / 2)]
-lines = ['%.1f %.1f %.6f %.6f %d' % FIRST]
+# (Tahoe's first cave first -- another place has none of its own: 2026-10-28, the Weminuche)
+TAHOE_MAP = os.path.basename(DEM).startswith('tahoe')
+picked = [(FIRST[0] + W / 2, FIRST[1] + W / 2)] if TAHOE_MAP else []
+lines = ['%.1f %.1f %.6f %.6f %d' % FIRST] if TAHOE_MAP else []
 cell = SPACING
 grid = {}
 def near(x, z):
@@ -79,7 +81,8 @@ def near(x, z):
                 if (px - x) ** 2 + (pz - z) ** 2 < SPACING ** 2:
                     return True
     return False
-grid.setdefault((int(picked[0][0] // cell), int(picked[0][1] // cell)), []).append(picked[0])
+for p0 in picked:
+    grid.setdefault((int(p0[0] // cell), int(p0[1] // cell)), []).append(p0)
 for k in order:
     j, i = cand[k]
     x, z = (i + 0.5) * G, (j + 0.5) * G

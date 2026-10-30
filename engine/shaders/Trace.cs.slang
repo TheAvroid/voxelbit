@@ -568,6 +568,7 @@ void main(uint3 tid: SV_DispatchThreadID)
     for (int depth = 0; depth < gParams.maxDepth; ++depth)
     {
         Hit h;
+        bool heldWon = false;   // the camera ray found the hand or a 3D menu (MASK_HELD) -- nothing laid over it after
         if (depth == 0)
         {
             // -- THE TOOL WINS THE PIXEL, WHATEVER IS IN FRONT OF IT --------
@@ -594,6 +595,7 @@ void main(uint3 tid: SV_DispatchThreadID)
             if (gParams.heldOn != 0)
                 hh = traceRadiance(o, d, MASK_HELD);
             h = hh.hit ? hh : hw;
+            heldWon = hh.hit;
 
             // -- AND THE BURIED TOOL DOES NOT GO BLACK --------------------
             //
@@ -672,7 +674,9 @@ void main(uint3 tid: SV_DispatchThreadID)
         //
         // NOT THROUGH GLASS OR WATER either: `through` above is the refracted
         // segment and a flake found on it would be snow INSIDE the lake.
-        if (depth == 0 && gParams.snowFall > 0.0f && !inWater)
+        // (not over the hand or a menu -- user 2026-10-28: "the environment seems to block the menus and UIs ... make them
+        //  display at all times": a flake nearer than a menu's item took its pixel)
+        if (depth == 0 && gParams.snowFall > 0.0f && !inWater && !heldWon)
         {
             const FlakeHit fh = flakeNearest(o, d, h.hit ? h.t : kFlakeRangeM);
             if (fh.hit)
@@ -760,7 +764,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         // guides carry its depth, its face and how it moved. Its material is
         // the snow's own entry (mat::SNOW_0), nothing added. PRIMARY ONLY and
         // never in the water, for the overlay's reasons.
-        if (depth == 0 && gParams.snowInfo.x > 0.5f && !inWater)
+        if (depth == 0 && gParams.snowInfo.x > 0.5f && !inWater && !heldWon)
         {
             float3 sn, smoved;
             const float ts = snowFlake(o, d, min(h.hit ? h.t : 1e30f, kSnowRangeM), sn, smoved);
@@ -2031,7 +2035,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // reason: downstream asks which LOBE a photon left by, never
                 // which lamp it came from.
                 float3 bulbD, bulbS;
-                sampleBulbSplit(h, fr, wo, inWater, bulbD, bulbS);
+                sampleBulbSplit(h, fr, wo, rng, inWater, bulbD, bulbS);
                 neeD += bulbD;
                 neeS += bulbS;
                 L += beta * (neeD + neeS);
@@ -2045,7 +2049,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 const float3 skyC = float(depth) <= gClip6.x ? sampleSky(h, fr, wo, rng, depth, inWater) : float3(0.0f);
                 const float3 c =
                     beta * (sampleSun(h, fr, wo, rng, depth, inWater) + skyC +
-                            sampleBulb(h, fr, wo, inWater));
+                            sampleBulb(h, fr, wo, rng, inWater));
                 L += c;
                 Ldiff += c * wDiff;
                 Lspec += c * (1.0f - wDiff);
@@ -2567,7 +2571,7 @@ void sharcUpdateMain(uint3 tid: SV_DispatchThreadID)
         // lands in the same cell.
         const float3 direct = sampleSun(h, fr, wo, rng, 0, false) +
                               sampleSky(h, fr, wo, rng, 0, false) +
-                              sampleBulb(h, fr, wo, false);
+                              sampleBulb(h, fr, wo, rng, false);
 
         SharcHitData hd;
         hd.positionWorld = h.p;

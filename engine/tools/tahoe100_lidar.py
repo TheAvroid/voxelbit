@@ -44,8 +44,9 @@ ASSETS = 'C:/voxelbit/engine/assets/dem'
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 INVENTORY = PLACE + '/tnm_lpc_100km.json'
 SPAWN = P['spawn']   # world x, z the windows are baked nearest-first from (Tahoe's: /home 2)
-MAIN = 'CA_SierraNevada_B22'
-FILLERS = ['NV_USFSR4_D23', 'NV_WestCentral_EarthMRI_2020_D20', 'NV_Reno_Carson_Urban_Lidar_2017_B17']
+# (the TNM surveys -- a place's own: Yosemite's park survey, 2026-10-29, is on rockyweb only, not Amazon's copy)
+MAIN = P.get('tnm_main', 'CA_SierraNevada_B22')
+FILLERS = list(P.get('tnm_fillers', ['NV_USFSR4_D23', 'NV_WestCentral_EarthMRI_2020_D20', 'NV_Reno_Carson_Urban_Lidar_2017_B17']))
 FILL_TAG = P['fill_tag']   # every filler's file name has it, the main survey's never does (lpc2trees --fill-tag is a substring)
 
 A, F = 6378137.0, 1 / 298.257222101
@@ -337,14 +338,21 @@ def bake_window(i, j, ce, cn, tiles):
     env['PATH'] = 'C:/msys64/mingw64/bin;' + env.get('PATH', '')
     base = [os.path.join(TOOLS, 'lpc2trees.exe'), os.path.join(wd, 'laz'), os.path.join(wd, 'blk'), '%.6f' % lat, '%.6f' % lon, str(size)]
     tail = ['--src', 'utm', '--utm-block', str(int(e0w)), str(int(n1w)), '--utm-zone', str(ZONE), '--fill-tag', FILL_TAG, '--work', wd, '--force']
+    if P.get('max_chm'):   # (a place's tallest trees: Sequoia's giants stand 75-95 m -- over the 60 m cliff-face cut)
+        tail += ['--max-chm', str(P['max_chm'])]
     if 'min_ndvi' in P:   # (a place's grey scrub: the desert's creosote reads below the 0.15 default -- the new exe's flag)
         base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
         tail += ['--min-ndvi', str(P['min_ndvi']), '--min-ndvi-rock', str(P['min_ndvi'])]
     ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
     ok = True
+    # (a place's rock_cell -- Sequoia's 0.25 m, user 2026-10-29: "implement all 3 bullet points for the rocks": the rocks
+    #  read the points again at their own finer cell, after the shrubs, so the 0.5 m cache the trees made is not reused)
+    rockArgs = ['--reuse', '--layer', 'rocks', '--origin', str(ox), str(oz)]
+    if P.get('rock_cell'):
+        rockArgs = ['--layer', 'rocks', '--cell', str(P['rock_cell']), '--origin', str(ox), str(oz)]
     for lay, out, extra in (('trees', 'trees.vbtrees', []),
                             ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs']),
-                            ('rocks', 'rocks.vbrock', ['--reuse', '--layer', 'rocks', '--origin', str(ox), str(oz)])):
+                            ('rocks', 'rocks.vbrock', rockArgs)):
         dst = os.path.join(wd, out)
         if os.path.exists(dst):
             continue
@@ -565,8 +573,10 @@ def ept_info(name, url):
     d = os.path.join(EPT_DIR, name)
     os.makedirs(os.path.join(d, 'h'), exist_ok=True)
     p = os.path.join(d, 'ept.json')
-    if not os.path.exists(p):
-        open(p, 'wb').write(urllib.request.urlopen(url + 'ept.json', timeout=120).read())
+    with _hcache_lock:   # (2026-10-28: four fetchers wrote it at once and one read it half-written -- empty JSON)
+        if not os.path.exists(p):
+            open(p + '.part', 'wb').write(urllib.request.urlopen(url + 'ept.json', timeout=120).read())
+            os.replace(p + '.part', p)
     return json.load(open(p))
 
 
@@ -711,14 +721,21 @@ def bake_window_ept(i, j, ce, cn, lasdir):
     env['PATH'] = 'C:/msys64/mingw64/bin;' + env.get('PATH', '')
     base = [os.path.join(TOOLS, 'lpc2trees.exe'), lasdir, os.path.join(wd, 'blk'), '%.6f' % lat, '%.6f' % lon, str(size)]
     tail = ['--src', 'merc', '--utm-block', str(int(e0w)), str(int(n1w)), '--utm-zone', str(ZONE), '--fill-tag', FILL_TAG, '--work', wd, '--force']
+    if P.get('max_chm'):   # (a place's tallest trees: Sequoia's giants stand 75-95 m -- over the 60 m cliff-face cut)
+        tail += ['--max-chm', str(P['max_chm'])]
     if 'min_ndvi' in P:   # (a place's grey scrub: the desert's creosote reads below the 0.15 default -- the new exe's flag)
         base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
         tail += ['--min-ndvi', str(P['min_ndvi']), '--min-ndvi-rock', str(P['min_ndvi'])]
     ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
     ok = True
+    # (a place's rock_cell -- Sequoia's 0.25 m, user 2026-10-29: "implement all 3 bullet points for the rocks": the rocks
+    #  read the points again at their own finer cell, after the shrubs, so the 0.5 m cache the trees made is not reused)
+    rockArgs = ['--reuse', '--layer', 'rocks', '--origin', str(ox), str(oz)]
+    if P.get('rock_cell'):
+        rockArgs = ['--layer', 'rocks', '--cell', str(P['rock_cell']), '--origin', str(ox), str(oz)]
     for lay, out, extra in (('trees', 'trees.vbtrees', []),
                             ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs']),
-                            ('rocks', 'rocks.vbrock', ['--reuse', '--layer', 'rocks', '--origin', str(ox), str(oz)])):
+                            ('rocks', 'rocks.vbrock', rockArgs)):
         dst = os.path.join(wd, out)
         if os.path.exists(dst):
             continue
@@ -764,17 +781,56 @@ def keep_buildings(files, out, wd=None, e0w=0.0, n1w=0.0, size=0):
     import laspy
     parts = []
     surf = None
+    # ...AND THE FLOOR'S MOSS, SCANNED (user 2026-10-28: "try to scan for moss on the ground and create moss on the
+    # ground"): no survey names moss, but the laser is near-infrared (1064 nm), where a living moss mat is bright and
+    # needle litter, bare soil and dry grass are dull -- and it reaches the floor under the crowns, which no photograph
+    # does. Every 2 m cell: its ground returns' intensity (sum, count), its herb/shrub layer (non-ground returns
+    # 0.15-1 m up: moss is flat), and its canopy (first returns over 2 m, of all first returns: the shade moss grows in)
+    # -> moss.npz, the raw counts -- tools/moss_scan.py scores them into the block's .vbmoss (tuned without the points)
+    ms = size // 2
     if wd:
         with open(os.path.join(wd, 'blk.vbdem'), 'rb') as f:
             f.seek(104)
             ground = np.frombuffer(f.read(size * size * 4), np.float32).reshape(size, size)
         surf = np.zeros((size, size), np.uint16)
+        mI = np.zeros(ms * ms, np.float64)
+        mG, mLow, mCan, mFirst = (np.zeros(ms * ms, np.int64) for _ in range(4))
     for f in files:
         src = src_of(f)
         try:
             with laspy.open(f, laz_backend=laspy.LazBackend.Lazrs) as r:
                 for pts in r.chunk_iterator(4_000_000):
                     cl = np.asarray(pts.classification)
+                    if surf is not None:   # (the moss's counts: every return but noise)
+                        k = ~np.isin(cl, (7, 18))
+                        ax, ay, az = np.asarray(pts.x)[k], np.asarray(pts.y)[k], np.asarray(pts.z)[k]
+                        acl = cl[k]
+                        ain = np.asarray(pts.intensity)[k].astype(np.float64)
+                        afirst = np.asarray(pts.return_number)[k] == 1
+                        if src == 'merc':
+                            lon = np.degrees(ax / MERC_R)
+                            lat = np.degrees(2 * np.arctan(np.exp(ay / MERC_R)) - np.pi / 2)
+                            ax, ay = ll2utm_np(lat, lon)
+                        elif src == 'utm11':
+                            la, lo = utm2ll_np(ax, ay, 11)
+                            ax, ay = ll2utm_np(la, lo)
+                        elif src == 'albers':
+                            la, lo = albers2ll_np(ax, ay)
+                            ax, ay = ll2utm_np(la, lo)
+                        ci = np.floor(ax - e0w).astype(np.int64)
+                        cj = np.floor(n1w - ay).astype(np.int64)
+                        ok = (ci >= 0) & (cj >= 0) & (ci < size) & (cj < size)
+                        ci, cj, az, acl, ain, afirst = ci[ok], cj[ok], az[ok], acl[ok], ain[ok], afirst[ok]
+                        hag = az - ground[cj, ci]
+                        cell = (cj // 2) * ms + ci // 2
+                        cell = np.minimum(cell, ms * ms - 1)
+                        g = acl == 2
+                        mI += np.bincount(cell[g], weights=ain[g], minlength=ms * ms)
+                        mG += np.bincount(cell[g], minlength=ms * ms)
+                        lo_ = ~g & (acl != 9) & (hag > 0.15) & (hag < 1.0)
+                        mLow += np.bincount(cell[lo_], minlength=ms * ms)
+                        mFirst += np.bincount(cell[afirst], minlength=ms * ms)
+                        mCan += np.bincount(cell[afirst & (hag > 2.0) & (hag < 120.0)], minlength=ms * ms)
                     if surf is not None:
                         k = ~np.isin(cl, (2, 7, 9, 18))
                         if k.any():
@@ -817,6 +873,13 @@ def keep_buildings(files, out, wd=None, e0w=0.0, n1w=0.0, size=0):
     np.save(out, a)
     if surf is not None:   # the window's NW corner (UTM) rides along, so it needs no block to be read
         np.savez_compressed(os.path.join(wd, 'surface.npz'), h=surf, e0=np.float64(e0w), n1=np.float64(n1w))
+        sh = (ms, ms)
+        np.savez_compressed(os.path.join(wd, 'moss.npz'), i=(mI / np.maximum(mG, 1)).astype(np.float32).reshape(sh),
+                            g=np.minimum(mG, 65535).astype(np.uint16).reshape(sh),
+                            low=np.minimum(mLow, 65535).astype(np.uint16).reshape(sh),
+                            can=np.minimum(mCan, 65535).astype(np.uint16).reshape(sh),
+                            first=np.minimum(mFirst, 65535).astype(np.uint16).reshape(sh),
+                            e0=np.float64(e0w), n1=np.float64(n1w), cell=np.float64(2.0))
     return len(a)
 
 

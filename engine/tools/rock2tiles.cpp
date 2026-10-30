@@ -53,8 +53,8 @@ int main(int argc, char **argv) {
     const std::string out = argv[1];
     const double dx = std::atof(argv[2]), dz = std::atof(argv[3]);
     const double X0 = std::atof(argv[4]), Z0 = std::atof(argv[5]), size = std::atof(argv[6]), core = std::atof(argv[7]);
-    const double cell = 0.5;
-    const int N = int(std::lround(size / cell));
+    // (the windows' own cell -- 0.5 m, or a place's finer rock_cell: Sequoia's 0.25, 2026-10-29 -- all alike)
+    double cell = 0.0;
     std::vector<Win> wins;
     for (int a = 8; a < argc; ++a) {
         Win w;
@@ -64,14 +64,16 @@ int main(int argc, char **argv) {
         float hd[3] = {};
         int32_t wh[2] = {};
         if (!w.f || std::fread(mg, 8, 1, w.f) != 1 || std::memcmp(mg, "VBROCK1", 7) != 0 || std::fread(hd, 4, 3, w.f) != 3 ||
-            std::fread(wh, 4, 2, w.f) != 2 || std::fabs(hd[2] - cell) > 1e-6) {
+            std::fread(wh, 4, 2, w.f) != 2 || (cell > 0.0 && std::fabs(hd[2] - cell) > 1e-6)) {
             std::fprintf(stderr, "cannot read %s\n", argv[a]);
             return 1;
         }
+        if (cell <= 0.0) cell = hd[2];
         w.x0 = hd[0], w.z0 = hd[1], w.cell = hd[2], w.w = wh[0], w.h = wh[1];
         w.mx = w.x0 + w.w * cell * 0.5, w.mz = w.z0 + w.h * cell * 0.5;
         wins.push_back(w);
     }
+    const int N = int(std::lround(size / cell));
     const int tc = 256;
     const int tx = (N + tc - 1) / tc, ty = (N + tc - 1) / tc;
     constexpr int kApron = 4;

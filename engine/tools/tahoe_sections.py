@@ -253,6 +253,12 @@ def assemble():
         sys.path.insert(0, TOOLS)
         import naturalize
         naturalize.run(out, E0, N1)
+    # THE RIVER'S WATER ONLY (places.py river_only, m ASL -- the Grand Canyon, 2026-10-30): the cover's water not joined to
+    # a river below that height made bare ground (tools/canyon_water.py) -- shadow and road "ponds" in its photograph
+    if P.get('river_only'):
+        sys.path.insert(0, TOOLS)
+        import canyon_water
+        canyon_water.main()
     # (Tahoe: --align-datum tahoe40's, its shared ground rounds to the same voxels; a new place sets its own)
     r = subprocess.run([os.path.join(TOOLS, 'vbtiles.exe'), out + '.vbdem', out + '.vbcov', out + '.vbtile'] +
                        (['--align-datum', '1397.275146484375'] if TAHOE else []), capture_output=True, text=True)

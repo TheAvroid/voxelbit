@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from evt2raw import read_evt   # the int16 GeoTIFF reader (strips or tiles, uncompressed)
 from places import P, NAME
 
-YEAR = 2024
+YEAR = int(sys.argv[sys.argv.index("--year") + 1]) if "--year" in sys.argv else 2024   # (--year: 2026-10-28 LF2024's service failed every request; LF2023 answered)
 SVC = 'https://lfps.usgs.gov/arcgis/rest/services/Landfire_LF{y}/LF{y}_EVT_CONUS/ImageServer/exportImage'
 CELL = 30.0
 MAXPX = 2000

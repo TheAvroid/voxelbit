@@ -96,8 +96,9 @@ class DayNight {
     // at night and Sky::setSun is what deals with that -- the clock has no
     // opinion about how dark the sky gets.
     // -----------------------------------------------------------------------
-    float elevationDeg() const {
-        const float theta = (tday - 0.25f) * TWO_PI;
+    float elevationDeg() const { return elevationAt(tday); }
+    float elevationAt(float t) const {
+        const float theta = (t - 0.25f) * TWO_PI;
         return peakElevation * sinf(theta);
     }
 
@@ -127,16 +128,24 @@ class DayNight {
     //
     // A pleasant consequence rather than a fix: the full moon is now due south
     // and at its highest at midnight, which is where a full moon belongs.
-    float azimuthDeg() const {
-        if (tday >= 0.25f && tday <= 0.75f)     // daylight: the arc as it was
-            return azimuthBase + (tday - 0.5f) * 180.0f;
+    float azimuthDeg() const { return azimuthAt(tday); }
+    // THE MOON ON THE SUN'S OWN PATH (user 2026-10-30: "the moon doesnt seem to take the same path as the sun"): it was
+    // the sun's antipode, and the sun's night is 270 degrees of compass in twelve hours -- so the moon swept round the
+    // sky three times as fast as the sun crosses it, on a different arc. Now it is where the sun would be HALF A DAY
+    // LATER: up in the east at dusk, across the south at midnight, down in the west at dawn, at the sun's heights
+    float moonElevationDeg() const { return elevationAt(wrap01(tday + 0.5f)); }
+    float moonAzimuthDeg() const { return azimuthAt(wrap01(tday + 0.5f)); }
+    static float wrap01(float t) { return t - floorf(t); }
+    float azimuthAt(float t) const {
+        if (t >= 0.25f && t <= 0.75f)     // daylight: the arc as it was
+            return azimuthBase + (t - 0.5f) * 180.0f;
         // Night, covering the other 270 degrees over the other half of the day.
         // Written as two branches around midnight rather than one modular
         // expression so that each is obviously continuous with the daylight arc
         // it touches.
-        if (tday > 0.75f)
-            return azimuthBase + 45.0f + (tday - 0.75f) * 540.0f;   // dusk -> north
-        return azimuthBase + 180.0f + tday * 540.0f;                // north -> dawn
+        if (t > 0.75f)
+            return azimuthBase + 45.0f + (t - 0.75f) * 540.0f;   // dusk -> north
+        return azimuthBase + 180.0f + t * 540.0f;                // north -> dawn
     }
 
     bool isNight() const { return elevationDeg() <= 0.0f; }

@@ -19,7 +19,9 @@ setlocal
 if "%VOXELBIT_HIDDEN%"=="1" goto :run
 set "VOXELBIT_HIDDEN=1"
 set "VOXELBIT_RUNARGS=%*"
-powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath $env:ComSpec -ArgumentList '/c','%~f0' -WindowStyle Hidden"
+REM (relaunched through a HEADLESS console host, 2026-10-28: "opening player.bat is still opening up a terminal box" --
+REM  the PowerShell relaunch held the double-click's box open the second PowerShell takes to start; start returns at once)
+start "" "%SystemRoot%\System32\conhost.exe" --headless "%ComSpec%" /c "%~f0"
 exit /b 0
 
 :run

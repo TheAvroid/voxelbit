@@ -87,6 +87,15 @@ void World::loadVolumeSlider() {
     knob.m.assign(1, 1);
     knob.pal[0] = {255, 255, 255, 255};   // white
     volKnobModel_ = addFlyerModel(knob, "volume knob", &volKnobSx_, &volKnobSy_, &volKnobSz_, false, 0);
+    // THE GLASS PAST THE KNOB, every length (2026-10-28): the menus' dark glass, upright along z as the gold is
+    for (int len = 1; len <= kVolBarVox; ++len) {
+        VoxModel gl;
+        gl.sx = 1, gl.sy = 1, gl.sz = len;
+        gl.m.assign(size_t(len), 1);
+        gl.pal[0] = {kMenuGlassRgb[0], kMenuGlassRgb[1], kMenuGlassRgb[2], 255};
+        volGlassModel_[len] = addFlyerModel(gl, "volume glass", &volGlassSx_[len], &volGlassSy_[len], &volGlassSz_[len],
+                                            false, 0);
+    }
     // THE SWITCHES' TWO VOXELS -- plain palette colours like the gold, so the sun
     // lights them as it lights the bars (user 2026-10-07: "make those voxels the
     // same material as the gold")

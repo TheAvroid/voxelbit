@@ -323,6 +323,16 @@ struct ClipGround {
     int evtW_ = 0, evtH_ = 0;
     float evtX0_ = 0.0f, evtZ0_ = 0.0f, evtCell_ = 30.0f;
     bool loadStands(const std::string &path);
+    // THE FLOOR'S MOSS, SCANNED (user 2026-10-28: "try to scan for moss on the ground and create moss on the ground" --
+    // "it should be all scanned from the data"): <name>.vbmoss (tools/moss_scan.py) -- the lidar's near-infrared
+    // brightness of the floor under the crowns, ranked shade by shade, 0..255 a 2 m cell, in sparse tiles. With it the
+    // floor's moss is the scan's (texelAt), not LANDFIRE's fir stands; none loaded: the stands' rule as before.
+    std::vector<std::vector<uint8_t>> moss_;   // a tile each (empty: no moss in it)
+    int mossW_ = 0, mossH_ = 0, mossTile_ = 256, mossTX_ = 0, mossTY_ = 0;
+    double mossX0_ = 0.0, mossZ0_ = 0.0;
+    float mossCell_ = 2.0f;
+    bool loadMoss(const std::string &path);
+    float mossAt(double x, double z) const;   // 0..1, bilinear over the cells
     // how much of the stand at world (x, z) is RED FIR and HEMLOCK -- the shaded woods
     // v1.6 grew its floor moss in -- bilinear over the 30 m cells (0 with no map)
     float firAt(double x, double z) const;
@@ -443,6 +453,8 @@ struct ClipGround {
     const RockTiles &rockTiles() const { return rocks_; }
     // the 1 m samples under a WORLD rectangle, pinned (the trees' heights)
     DemTiles::View viewWorld(double x0, double z0, double x1, double z1) { return tiles_.view(0, x0, z0, x1, z1); }
+    // ...its tiles all here (a streamed map: asked for at once if not -- DemTiles::ready)
+    bool viewReady(double x0, double z0, double x1, double z1) { return tiles_.ready(0, x0, z0, x1, z1); }
     // THE PEAKS' SNOW there, metres deep (0: bare) -- off a viewWorld view with ~20 m of margin round
     // the point (any thread). The flowers and mushrooms do not grow in it.
     float peakSnowAt(const DemTiles::View &v, double wx, double wz) const;
